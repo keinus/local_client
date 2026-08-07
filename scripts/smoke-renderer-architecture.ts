@@ -266,9 +266,13 @@ const phase3OwnerContracts = [
   ['renderer/features/admin/config-form.ts', [
     'createAdminConfigForm', 'bytesToAdminMegabytes', 'previewMegabytesToBytes',
     'ensureMegabytesToBytes', 'ensurePositiveInt', 'ensureUnitNumber',
-    'previewPositiveInt', 'previewUnitNumber', 'adminApiPathDefaults',
+    'previewPositiveInt', 'previewUnitNumber', 'trackedFieldById',
+    'readTrackedFieldValue', 'writeTrackedFieldValue',
+    'readTrackedFieldValues', 'captureTrackedBaseline',
+    'setTrackedFieldError', 'validateTrackedField', 'trackConfigField',
+    'adminApiPathDefaults',
     'adminApiPaths', 'readAdminApiPath', 'buildAdminApiPathsFromForm',
-    'currentProfileId', 'syncAdminRangePair', 'syncConfigForm',
+    'currentProfileId', 'syncAdminRangePair', 'syncConfigForm', 'resetConfigDraft',
     'readConfigForm', 'buildModelCatalogRequestFromForm'
   ]],
   ['renderer/features/admin/agentic-admin.ts', ['createAgenticAdminView']],
@@ -304,7 +308,8 @@ const phase3OwnerContracts = [
   ]],
   ['renderer/features/admin/view.ts', [
     'createAdminView', 'adminPageByKey', 'adminPageTitle',
-    'adminCommandBarHtml', 'mountAdminView', 'renderAdminUi',
+    'adminCommandBarHtml', 'adminSearchResultsHtml', 'renderAdminDraftState',
+    'mountAdminView', 'renderAdminUi',
     'renderAdminOverview', 'renderAdminModelCatalog', 'renderTokenMeta',
     'selectHistoryReviewThread', 'renderAdminHistoryReview',
     'showAdminNotice', 'renderAdminView'
@@ -395,7 +400,7 @@ const phase3DependencyContracts = [
   ['renderer/features/admin/pages/mcp.ts', ['../../../shared/format']],
   ['renderer/features/admin/pages/agent-runtime.ts', ['../../../shared/format']],
   ['renderer/features/admin/pages/records.ts', ['../../../shared/format']],
-  ['renderer/features/admin/view.ts', ['../../shared/dom']],
+  ['renderer/features/admin/view.ts', ['../../shared/dom', '../../shared/format']],
   ['renderer/features/admin/index.ts', [
     '../../shared/dom', './agentic-admin', './config-form', './controller',
     './draft-state', './events', './jobs-view', './navigation',

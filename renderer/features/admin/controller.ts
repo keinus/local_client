@@ -627,6 +627,8 @@ function createAdminController({
   }
 
   async function saveAdminConfig() {
+    state.adminConfigSaving = true;
+    renderAdminUi();
     try {
       const config = readConfigForm();
       if (
@@ -666,6 +668,9 @@ function createAdminController({
       await refreshAdminModelCatalog(buildModelCatalogRequestFromForm());
     } catch (err) {
       showAdminNotice(`설정 저장 실패: ${err.message}`, 'danger');
+    } finally {
+      state.adminConfigSaving = false;
+      renderAdminUi();
     }
   }
 

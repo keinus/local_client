@@ -67,7 +67,7 @@ function createAdminRetrievalPage({ state, configHelpers, jobsView }) {
             <span class="admin-setting-control">
               <span class="admin-aligned-range-control">
                 <input id="adminUpstreamMaxBytesRange" type="range" min="${RETRIEVAL_MIN_UPSTREAM_BYTES}" max="${RETRIEVAL_MAX_UPSTREAM_BYTES}" step="1000" value="${RETRIEVAL_DEFAULT_UPSTREAM_BYTES}" />
-                <input id="adminUpstreamMaxBytes" type="number" min="${RETRIEVAL_MIN_UPSTREAM_BYTES}" max="${RETRIEVAL_MAX_UPSTREAM_BYTES}" step="1000" value="${RETRIEVAL_DEFAULT_UPSTREAM_BYTES}" aria-describedby="adminUpstreamMaxBytesHint" />
+                <input id="adminUpstreamMaxBytes" type="number" min="${RETRIEVAL_MIN_UPSTREAM_BYTES}" max="${RETRIEVAL_MAX_UPSTREAM_BYTES}" step="1" value="${RETRIEVAL_DEFAULT_UPSTREAM_BYTES}" aria-describedby="adminUpstreamMaxBytesHint" />
               </span>
               <span id="adminUpstreamMaxBytesHint" class="admin-field-hint"></span>
             </span>

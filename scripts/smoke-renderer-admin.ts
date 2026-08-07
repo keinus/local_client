@@ -121,7 +121,26 @@ function checkConfigFormConstruction() {
     'rangeNumber',
     'rangeInput'
   ]) {
-    elements[id] = { value: '', checked: false, min: '', max: '', step: '' };
+    elements[id] = {
+      id,
+      value: '',
+      checked: false,
+      min: '',
+      max: '',
+      step: '',
+      type: [
+        'adminRagEnabledDefault',
+        'adminRagMcpSearchEnabled',
+        'adminReversePacking',
+        'adminWikiSemanticSearchEnabled',
+        'adminWikiIncludeNeedsRefreshInRag',
+        'adminAgenticAlwaysAllow',
+        'adminAgenticSkillManageEnabled'
+      ].includes(id) ? 'checkbox' : 'text',
+      validity: { valid: true },
+      validationMessage: '',
+      closest: () => null
+    };
   }
   elements.upstreamToken.value = 'draft-token';
   elements.adminModelSelect.value = 'model-a';
@@ -135,6 +154,16 @@ function checkConfigFormConstruction() {
   const configModule = loadRendererModule(
     repoRoot,
     'renderer/features/admin/config-form.ts',
+    guard.globals
+  );
+  const draftModule = loadRendererModule(
+    repoRoot,
+    'renderer/features/admin/draft-state.ts',
+    guard.globals
+  );
+  const searchModule = loadRendererModule(
+    repoRoot,
+    'renderer/features/admin/settings-search.ts',
     guard.globals
   );
   assertExactKeys(configModule, [
@@ -203,6 +232,7 @@ function checkConfigFormConstruction() {
     }
   };
   const calls = [];
+  const draftState = draftModule.createAdminDraftState();
   const form = configModule.createAdminConfigForm({
     state: {
       configSnapshot: {
@@ -220,14 +250,22 @@ function checkConfigFormConstruction() {
     renderAdminMcpPanel: guard.boundary('renderAdminMcpPanel', () => calls.push('mcp')),
     renderAdminUi: guard.boundary('renderAdminUi', () => calls.push('ui')),
     renderAdminModelCatalog: guard.boundary('renderAdminModelCatalog', () => calls.push('models')),
-    renderAdminOverview: guard.boundary('renderAdminOverview', () => calls.push('overview'))
+    renderAdminOverview: guard.boundary('renderAdminOverview', () => calls.push('overview')),
+    draftState,
+    settingFields: searchModule.ADMIN_SETTING_FIELDS,
+    renderDraftState: guard.boundary('renderDraftState', () => calls.push('draft'))
   });
   guard.assertSilent('Admin config form');
   assertExactKeys(form, [
-    'syncConfigForm',
-    'readConfigForm',
     'buildModelCatalogRequestFromForm',
-    'currentProfileId'
+    'captureTrackedBaseline',
+    'currentProfileId',
+    'readConfigForm',
+    'readTrackedFieldValues',
+    'resetConfigDraft',
+    'syncConfigForm',
+    'trackConfigField',
+    'validateTrackedField'
   ], 'Admin config form API changed');
   assert(configModule.previewMegabytesToBytes('2', 1048576) === 2097152, 'Admin megabyte preview changed');
   assert(configModule.previewPositiveInt('3.9', 20) === 3, 'Admin positive integer preview changed');
@@ -236,7 +274,23 @@ function checkConfigFormConstruction() {
   assert(form.currentProfileId() === 'profile-a', 'Admin profile selection changed');
 
   form.syncConfigForm();
-  assert(JSON.stringify(calls) === JSON.stringify(['mcp', 'ui', 'models', 'overview']), 'Admin config sync render order changed');
+  assert(JSON.stringify(calls) === JSON.stringify(['mcp', 'ui', 'models', 'overview', 'draft']), 'Admin config sync render order changed');
+  assert(draftState.dirtyCount() === 0, 'sync must capture a clean baseline');
+  const baselineUrl = elements.adminBaseUrl.value;
+  elements.adminBaseUrl.value = 'http://changed';
+  form.trackConfigField(elements.adminBaseUrl);
+  assert(draftState.dirtyKeys()[0] === 'adminBaseUrl', 'field input was not tracked');
+  form.resetConfigDraft();
+  assert(elements.adminBaseUrl.value === baselineUrl, 'draft reset did not restore the DOM');
+  assert(draftState.dirtyCount() === 0, 'draft reset should clear dirty fields');
+  elements.adminUpstreamTimeoutMs.validity.valid = false;
+  elements.adminUpstreamTimeoutMs.validationMessage = '제한시간을 확인하세요.';
+  form.trackConfigField(elements.adminUpstreamTimeoutMs);
+  assert(draftState.hasErrors() && draftState.errorEntries()[0][0] === 'adminUpstreamTimeoutMs', 'native field validation changed');
+  elements.adminUpstreamTimeoutMs.validity.valid = true;
+  elements.adminUpstreamTimeoutMs.validationMessage = '';
+  form.trackConfigField(elements.adminUpstreamTimeoutMs);
+  assert(!draftState.hasErrors(), 'valid field should clear its draft error');
   assert(JSON.stringify(form.buildModelCatalogRequestFromForm({ strict: true })) === JSON.stringify({
     baseUrl: 'http://127.0.0.1:1234',
     token: 'draft-token',
@@ -724,13 +778,18 @@ function checkAdminControlDeckViewConstruction() {
   const elements: Record<string, any> = {};
   for (const id of [
     'view-admin', 'adminPageTitle', 'adminNavigationToggle',
-    'upstreamToken', 'toggleUpstreamTokenVisibility', 'adminNotice'
+    'upstreamToken', 'toggleUpstreamTokenVisibility', 'adminNotice',
+    'adminSettingsSearch', 'adminSettingsSearchResults', 'adminModifiedOnly',
+    'adminDirtyCount', 'saveConfigBtn', 'resetConfigDraftBtn'
   ]) {
     elements[id] = {
       hidden: false,
       innerHTML: '',
       textContent: '',
       type: '',
+      value: '',
+      checked: false,
+      disabled: false,
       attributes: {},
       classList: classList(),
       setAttribute(name, value) {
@@ -756,15 +815,50 @@ function checkAdminControlDeckViewConstruction() {
     hidden: false,
     classList: classList()
   }]));
+  const settingRows = ['adminBaseUrl', 'adminUpstreamTimeoutMs', 'adminWikiEmbeddingTimeoutMs'].map((id) => ({
+    dataset: { adminSettingId: id },
+    hidden: false,
+    attributes: {},
+    classList: classList(),
+    dirtyLabel: null,
+    setAttribute(name, value) {
+      this.attributes[name] = String(value);
+    },
+    removeAttribute(name) {
+      delete this.attributes[name];
+    },
+    querySelector(selector) {
+      if (selector === '.admin-setting-dirty-label') return this.dirtyLabel;
+      if (selector === '.admin-setting-label') {
+        return {
+          appendChild: (node) => {
+            this.dirtyLabel = node;
+          }
+        };
+      }
+      return null;
+    }
+  }));
   guard.globals.document = {
     getElementById: guard.boundary('document.getElementById', (id) => elements[id] || null),
+    createElement: guard.boundary('document.createElement', () => ({
+      className: '',
+      textContent: '',
+      hidden: false,
+      remove() {
+        this.hidden = true;
+      }
+    })),
     querySelectorAll: guard.boundary('document.querySelectorAll', (selector) => {
       if (selector === '[data-admin-page]') return Object.values(pageButtons);
       if (selector === '[data-admin-page-panel]') return Object.values(pagePanels);
+      if (selector === '[data-admin-setting-id]') return settingRows;
       return [];
     })
   };
   const navigationModule = loadRendererModule(repoRoot, 'renderer/features/admin/navigation.ts');
+  const draftModule = loadRendererModule(repoRoot, 'renderer/features/admin/draft-state.ts');
+  const searchModule = loadRendererModule(repoRoot, 'renderer/features/admin/settings-search.ts');
   const renderCalls = [];
   const pages = pageKeys.map((key) => ({
     key,
@@ -785,14 +879,24 @@ function checkAdminControlDeckViewConstruction() {
   const state = {
     adminSection: 'ai-connection',
     adminNavigationOpen: false,
-    adminTokenVisible: false
+    adminTokenVisible: false,
+    adminSettingsQuery: '',
+    adminSettingsModifiedOnly: false,
+    adminSettingsHighlightId: '',
+    adminConfigSaving: false
   };
+  const draftState = draftModule.createAdminDraftState();
+  draftState.captureBaseline({
+    adminBaseUrl: 'http://one',
+    adminUpstreamTimeoutMs: '900000',
+    adminWikiEmbeddingTimeoutMs: '60000'
+  });
   const adminView = viewModule.createAdminView({
     state,
     navigation: navigationModule,
     pages,
-    draftState: {},
-    settingsSearch: {},
+    draftState,
+    settingsSearch: searchModule,
     jobsView: {
       renderOpsSummary: guard.boundary('renderOpsSummary', () => undefined),
       renderAdminVectorStatus: guard.boundary('renderAdminVectorStatus', () => undefined)
@@ -823,6 +927,19 @@ function checkAdminControlDeckViewConstruction() {
   assert(pagePanels['ai-connection'].hidden === true && pagePanels.records.hidden === false, 'Admin page visibility changed');
   assert(renderCalls.at(-1) === 'records', 'Admin active page renderer changed');
   assert(adminView.selectHistoryReviewThread({ preferredThreadId: 'b' }) === 'b', 'Admin records delegation changed');
+
+  draftState.update('adminBaseUrl', 'http://changed');
+  state.adminSettingsQuery = 'timeout';
+  adminView.renderAdminUi();
+  assert(elements.adminDirtyCount.textContent === '변경 1', 'Admin dirty count changed');
+  assert(elements.saveConfigBtn.disabled === false && elements.saveConfigBtn.textContent === '변경사항 1개 저장', 'Admin save state changed');
+  assert(settingRows[0].attributes['data-admin-dirty'] === 'true', 'Admin dirty row marker missing');
+  assert(settingRows[0].dirtyLabel?.textContent === '변경됨', 'Admin dirty label missing');
+  assert(elements.adminSettingsSearchResults.innerHTML.includes('adminUpstreamTimeoutMs'), 'connection timeout search result missing');
+  assert(elements.adminSettingsSearchResults.innerHTML.includes('adminWikiEmbeddingTimeoutMs'), 'retrieval timeout search result missing');
+  state.adminSettingsModifiedOnly = true;
+  adminView.renderAdminUi();
+  assert(settingRows[0].hidden === false && settingRows[1].hidden === true, 'Admin modified-only visibility changed');
 }
 
 function checkAdminNavigation() {
@@ -855,6 +972,7 @@ function checkAdminNavigation() {
   assert(state.adminSettingsModifiedOnly === false, 'Admin modified filter default changed');
   assert(state.adminNavigationOpen === false, 'Admin navigation drawer default changed');
   assert(state.adminSettingsHighlightId === '', 'Admin highlight default changed');
+  assert(state.adminConfigSaving === false, 'Admin saving state default changed');
 }
 
 function checkAdminSettingsSearchAndDraft() {
@@ -1111,6 +1229,8 @@ async function checkAdminControllerConstruction() {
   let mcpRow: Record<string, any> | null = null;
   let skillRecord: Record<string, any> | null = null;
   let runtimeModelRefreshCount = 0;
+  let configSyncCount = 0;
+  let draftDirty = false;
   const catalogRequests = [];
   guard.globals.document = {
     getElementById: guard.boundary('document.getElementById', (id) => elements[id] || null)
@@ -1138,7 +1258,11 @@ async function checkAdminControllerConstruction() {
     state,
     getAppApi: guard.boundary('getAppApi', () => api),
     configForm: {
-      syncConfigForm: guard.boundary('syncConfigForm', () => calls.push(['admin:sync-form'])),
+      syncConfigForm: guard.boundary('syncConfigForm', () => {
+        configSyncCount += 1;
+        draftDirty = false;
+        calls.push(['admin:sync-form']);
+      }),
       readConfigForm: guard.boundary('readConfigForm', () => configDraft),
       buildModelCatalogRequestFromForm: guard.boundary('buildModelCatalogRequestFromForm', () => ({})),
       currentProfileId: guard.boundary('currentProfileId', () => 'profile-a')
@@ -1244,8 +1368,12 @@ async function checkAdminControllerConstruction() {
   calls.length = 0;
   notices.length = 0;
   configDraft = { upstream: { model: 'saved-model' }, wiki: {} };
+  draftDirty = true;
+  const syncCountBeforeSuccess = configSyncCount;
   let savedConfigPayload = null;
+  let savingStateObserved = false;
   api.saveRuntimeConfig = async (payload) => {
+    savingStateObserved = state.adminConfigSaving === true;
     savedConfigPayload = payload;
     return {
       saved: { upstream: { model: 'saved-model' } },
@@ -1260,13 +1388,21 @@ async function checkAdminControllerConstruction() {
   assert(state.model === 'saved-model', 'Admin config save model synchronization changed');
   assert(runtimeModelRefreshCount === 1 && catalogRequests.length === 1, 'Admin config save refresh fanout changed');
   assert(notices.at(-1)?.tone === 'good', 'Admin config save success notice changed');
+  assert(configSyncCount === syncCountBeforeSuccess + 1 && !draftDirty, 'Admin config save should commit the draft after persistence');
+  assert(savingStateObserved && state.adminConfigSaving === false, 'Admin config saving state changed');
 
   notices.length = 0;
+  draftDirty = true;
+  savingStateObserved = false;
+  const syncCountBeforeFailure = configSyncCount;
   api.saveRuntimeConfig = async () => {
+    savingStateObserved = state.adminConfigSaving === true;
     throw new Error('config rejected');
   };
   await controller.saveAdminConfig();
   assert(notices.at(-1)?.tone === 'danger' && notices.at(-1)?.message.includes('config rejected'), 'Admin config save error handling changed');
+  assert(configSyncCount === syncCountBeforeFailure && draftDirty === true, 'Admin config save failure should preserve the draft');
+  assert(savingStateObserved && state.adminConfigSaving === false, 'Admin config saving failure cleanup changed');
 
   notices.length = 0;
   let savedTokenPayload = null;
@@ -1502,13 +1638,20 @@ async function checkAdminFeatureConstruction() {
 
 function checkAdminEventRegistration() {
   const registrations = [];
+  const handlers: Record<string, any> = {};
+  const calls = [];
   const elements: Record<string, any> = {};
   const documentStub = {
     getElementById(id) {
       if (!elements[id]) {
         elements[id] = {
-          addEventListener(type) {
+          focused: false,
+          focus() {
+            this.focused = true;
+          },
+          addEventListener(type, handler) {
             registrations.push(`${id}:${type}`);
+            handlers[`${id}:${type}`] = handler;
           }
         };
       }
@@ -1518,22 +1661,33 @@ function checkAdminEventRegistration() {
   const eventsModule = loadRendererModule(
     repoRoot,
     'renderer/features/admin/events.ts',
-    { document: documentStub }
+    {
+      document: documentStub,
+      window: { confirm: () => true },
+      requestAnimationFrame: (callback) => callback(),
+      setTimeout: () => 1,
+      clearTimeout: () => undefined
+    }
   );
   assertExactKeys(eventsModule, ['bindAdminEvents'], 'Admin events module exports changed');
-  const methods = new Proxy({}, {
-    get() {
+  const proxyMethods = (overrides: Record<string, any> = {}) => new Proxy(overrides, {
+    get(target, property) {
+      if (typeof property === 'string' && property in target) return target[property];
       return () => undefined;
     }
   });
+  const state: Record<string, any> = {
+    adminSettingsQuery: '',
+    adminSettingsModifiedOnly: false
+  };
   eventsModule.bindAdminEvents({
-    state: {},
-    view: methods,
-    configForm: methods,
-    agenticAdminView: methods,
-    controller: methods,
-    jobsView: methods,
-    jobService: methods
+    state,
+    view: proxyMethods({ renderAdminUi: () => calls.push('render') }),
+    configForm: proxyMethods({ trackConfigField: (target) => calls.push(`track:${target.id}`) }),
+    agenticAdminView: proxyMethods(),
+    controller: proxyMethods(),
+    jobsView: proxyMethods(),
+    jobService: proxyMethods()
   });
   assert(registrations[0] === 'refreshJobs:click', 'Admin first listener changed');
   assert(registrations.includes('view-admin:keydown'), 'Admin keydown delegation missing');
@@ -1543,6 +1697,45 @@ function checkAdminEventRegistration() {
   assert(registrations.at(-1) === 'checkUpstreamToken:click', 'Admin final listener changed');
   const duplicateRegistrations = registrations.filter((registration, index) => registrations.indexOf(registration) !== index);
   assert(duplicateRegistrations.length === 0, `Admin listener registration duplicated: ${JSON.stringify(duplicateRegistrations)}`);
+
+  handlers['view-admin:input']({
+    target: { id: 'adminSettingsSearch', value: 'timeout' }
+  });
+  assert(state.adminSettingsQuery === 'timeout' && calls.at(-1) === 'render', 'Admin search input delegation changed');
+  handlers['view-admin:input']({
+    target: {
+      id: 'adminBaseUrl',
+      closest: (selector) => selector === '[data-admin-setting-id]' ? {} : null
+    }
+  });
+  assert(calls.at(-1) === 'track:adminBaseUrl', 'Admin config field input tracking changed');
+  const trackedCallCount = calls.filter((call) => call.startsWith('track:')).length;
+  handlers['view-admin:input']({
+    target: { id: 'upstreamToken', closest: () => null }
+  });
+  assert(calls.filter((call) => call.startsWith('track:')).length === trackedCallCount, 'Admin token input leaked into config tracking');
+  handlers['view-admin:change']({
+    target: { id: 'adminModifiedOnly', checked: true }
+  });
+  assert(state.adminSettingsModifiedOnly === true && calls.at(-1) === 'render', 'Admin modified filter delegation changed');
+  let prevented = false;
+  handlers['view-admin:keydown']({
+    key: '/',
+    target: { tagName: 'DIV', isContentEditable: false },
+    preventDefault() {
+      prevented = true;
+    }
+  });
+  assert(prevented && elements.adminSettingsSearch.focused, 'Admin search shortcut changed');
+  state.adminSettingsQuery = 'timeout';
+  handlers['view-admin:keydown']({
+    key: 'Escape',
+    target: { tagName: 'INPUT', isContentEditable: false },
+    preventDefault() {
+      prevented = true;
+    }
+  });
+  assert(state.adminSettingsQuery === '', 'Admin search Escape behavior changed');
 }
 
 async function main() {

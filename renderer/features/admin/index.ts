@@ -4,8 +4,6 @@ const { createAdminDraftState } = require('./draft-state');
 const { bindAdminEvents } = require('./events');
 const {
   createAdminConfigForm,
-  previewMegabytesToBytes,
-  previewPositiveInt,
   previewUnitNumber,
   syncAdminRangePair
 } = require('./config-form');
@@ -141,7 +139,10 @@ function createAdminFeature({
     renderAdminMcpPanel: agenticAdminView.renderAdminMcpPanel,
     renderAdminUi: adminView.renderAdminUi,
     renderAdminModelCatalog: adminView.renderAdminModelCatalog,
-    renderAdminOverview: adminView.renderAdminOverview
+    renderAdminOverview: adminView.renderAdminOverview,
+    draftState,
+    settingFields: settingsSearch.ADMIN_SETTING_FIELDS,
+    renderDraftState: adminView.renderAdminUi
   });
 
   const controller = createAdminController({

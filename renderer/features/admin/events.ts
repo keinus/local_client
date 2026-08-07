@@ -16,8 +16,9 @@ function bindAdminEvents({
     refreshAdminModelCatalog
   } = view;
   const {
-    syncConfigForm,
-    buildModelCatalogRequestFromForm
+    buildModelCatalogRequestFromForm,
+    resetConfigDraft,
+    trackConfigField
   } = configForm;
   const {
     renderAdminMcpUi,
@@ -56,6 +57,7 @@ function bindAdminEvents({
   } = controller;
   const { renderJobs } = jobsView;
   const { refreshJobs, cancelSelectedJob } = jobService;
+  let highlightTimer = null;
 
   function selectAdminPage(page) {
     state.adminSection = page;
@@ -64,6 +66,42 @@ function bindAdminEvents({
     if (state.adminSection === 'agent-runtime') void refreshAdminAgenticTools();
     if (state.adminSection === 'skills') void refreshAdminSkills();
     if (state.adminSection === 'mcp') void refreshAdminAgenticMcp();
+  }
+
+  function isEditableTarget(target) {
+    const tagName = String(target?.tagName || '').toLowerCase();
+    return ['input', 'textarea', 'select'].includes(tagName) || target?.isContentEditable === true;
+  }
+
+  function clearAdminSearch() {
+    state.adminSettingsQuery = '';
+    renderAdminUi();
+  }
+
+  function selectAdminSearchResult(button) {
+    const fieldId = String(button?.dataset?.adminSearchResult || '').trim();
+    const page = String(button?.dataset?.adminSearchPage || '').trim();
+    if (!fieldId || !page) return;
+    if (highlightTimer) {
+      clearTimeout(highlightTimer);
+      highlightTimer = null;
+    }
+    state.adminSettingsQuery = '';
+    state.adminSettingsHighlightId = fieldId;
+    selectAdminPage(page);
+    const targetField = document.getElementById(fieldId);
+    const targetRow = targetField?.closest?.('[data-admin-setting-id]') || null;
+    const targetDisclosure = targetRow?.closest?.('details.admin-advanced-disclosure') || null;
+    if (targetDisclosure) targetDisclosure.open = true;
+    requestAnimationFrame(() => {
+      targetRow?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+      targetField?.focus?.({ preventScroll: true });
+      highlightTimer = setTimeout(() => {
+        state.adminSettingsHighlightId = '';
+        highlightTimer = null;
+        requestAnimationFrame(renderAdminUi);
+      }, 1800);
+    });
   }
 
   document.getElementById('refreshJobs')?.addEventListener('click', refreshJobs);
@@ -85,7 +123,7 @@ function bindAdminEvents({
     await refreshAdminModelCatalog(buildModelCatalogRequestFromForm());
   });
   document.getElementById('resetConfigDraftBtn').addEventListener('click', () => {
-    syncConfigForm();
+    resetConfigDraft();
     showAdminNotice('저장된 설정값으로 폼을 되돌렸습니다. 아직 저장은 하지 않았습니다.', 'neutral');
   });
   document.getElementById('saveConfigBtn').addEventListener('click', saveAdminConfig);
@@ -103,6 +141,16 @@ function bindAdminEvents({
     renderAdminModelCatalog();
   });
   document.getElementById('view-admin').addEventListener('keydown', (event) => {
+    if (event.key === '/' && !isEditableTarget(event.target)) {
+      event.preventDefault();
+      document.getElementById('adminSettingsSearch')?.focus();
+      return;
+    }
+    if (event.key === 'Escape' && state.adminSettingsQuery) {
+      event.preventDefault();
+      clearAdminSearch();
+      return;
+    }
     const pageButton = event.target.closest('[data-admin-page]');
     if (!pageButton || !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
     const buttons = Array.from(document.querySelectorAll('[data-admin-page]'));
@@ -119,6 +167,11 @@ function bindAdminEvents({
     nextButton.focus();
   });
   document.getElementById('view-admin').addEventListener('click', (event) => {
+    const searchResult = event.target.closest('[data-admin-search-result]');
+    if (searchResult) {
+      selectAdminSearchResult(searchResult);
+      return;
+    }
     const pageButton = event.target.closest('[data-admin-page]');
     if (pageButton) {
       selectAdminPage(pageButton.dataset.adminPage);
@@ -171,6 +224,7 @@ function bindAdminEvents({
     }
     const processKillButton = event.target.closest('[data-admin-process-kill]');
     if (processKillButton) {
+      if (!window.confirm('이 실행 프로세스를 종료하시겠습니까? 진행 중인 에이전트 작업이 중단될 수 있습니다.')) return;
       void killAdminAgenticProcess(processKillButton.dataset.adminProcessKill || '');
       return;
     }
@@ -227,6 +281,7 @@ function bindAdminEvents({
     }
     const fullRebuildVectorButton = event.target.closest('#adminFullRebuildVectorIndexBtn');
     if (fullRebuildVectorButton) {
+      if (!window.confirm('전체 Vector 색인을 다시 생성하시겠습니까? 완료될 때까지 검색 품질과 시스템 부하에 영향을 줄 수 있습니다.')) return;
       void rebuildAdminVectorIndex(true);
       return;
     }
@@ -241,6 +296,11 @@ function bindAdminEvents({
     }
   });
   document.getElementById('view-admin').addEventListener('input', (event) => {
+    if (event.target?.id === 'adminSettingsSearch') {
+      state.adminSettingsQuery = String(event.target.value || '');
+      renderAdminUi();
+      return;
+    }
     if (event.target?.id === 'adminSkillQuery') {
       state.adminSkillQuery = String(event.target.value || '');
       renderAdminSkills();
@@ -260,8 +320,16 @@ function bindAdminEvents({
     if (event.target?.id === 'adminMcpManifestJson') {
       state.adminAgenticMcpManifestDraft = String(event.target.value || '');
     }
+    if (event.target?.closest?.('[data-admin-setting-id]')) {
+      trackConfigField(event.target);
+    }
   });
   document.getElementById('view-admin').addEventListener('change', (event) => {
+    if (event.target?.id === 'adminModifiedOnly') {
+      state.adminSettingsModifiedOnly = Boolean(event.target.checked);
+      renderAdminUi();
+      return;
+    }
     if (event.target?.id === 'adminSkillFilter') {
       state.adminSkillFilter = String(event.target.value || 'all');
       renderAdminSkills();
@@ -269,6 +337,10 @@ function bindAdminEvents({
     }
     if (event.target?.matches?.('[data-admin-mcp-enabled-toggle]')) {
       void setAdminAgenticMcpEnabled(Boolean(event.target.checked));
+      return;
+    }
+    if (event.target?.closest?.('[data-admin-setting-id]')) {
+      trackConfigField(event.target);
     }
   });
   [

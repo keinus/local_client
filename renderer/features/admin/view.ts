@@ -1,4 +1,5 @@
 const { setNotice } = require('../../shared/dom');
+const { esc, escAttr } = require('../../shared/format');
 
 function createAdminView({
   state,
@@ -50,6 +51,78 @@ function createAdminView({
     `;
   }
 
+  function adminSearchResultsHtml(results) {
+    const grouped = settingsSearch.groupAdminSearchResults(results);
+    const groups = Object.entries(grouped);
+    if (!groups.length) {
+      return '<p class="admin-search-empty">일치하는 설정이 없습니다.</p>';
+    }
+    return groups.map(([page, rows]) => `
+      <section class="admin-search-result-group" aria-label="${escAttr(adminPageTitle(page))}">
+        <p>${esc(adminPageTitle(page))}</p>
+        ${rows.map((row) => `
+          <button type="button" role="option" data-admin-search-result="${escAttr(row.id)}" data-admin-search-page="${escAttr(row.page)}">
+            <span>${esc(row.label)}</span>
+            <small>${esc(row.page)}</small>
+          </button>
+        `).join('')}
+      </section>
+    `).join('');
+  }
+
+  function renderAdminDraftState() {
+    const dirtyKeys = draftState.dirtyKeys();
+    const dirtyCount = draftState.dirtyCount();
+    const modifiedOnly = state.adminSettingsModifiedOnly === true;
+    document.querySelectorAll('[data-admin-setting-id]').forEach((row) => {
+      const fieldId = String(row.dataset.adminSettingId || '');
+      const dirty = draftState.isDirty(fieldId);
+      row.classList.toggle('admin-setting-dirty', dirty);
+      row.classList.toggle('admin-setting-highlight', fieldId === state.adminSettingsHighlightId);
+      if (dirty) row.setAttribute('data-admin-dirty', 'true');
+      else row.removeAttribute('data-admin-dirty');
+      row.hidden = modifiedOnly && !dirty;
+
+      let label = row.querySelector('.admin-setting-dirty-label');
+      if (!label && dirty) {
+        label = document.createElement('span');
+        label.className = 'admin-setting-dirty-label';
+        const labelHost = row.querySelector('.admin-setting-label') || row;
+        labelHost.appendChild(label);
+      }
+      if (label) {
+        label.textContent = '변경됨';
+        label.hidden = !dirty;
+      }
+    });
+
+    const count = document.getElementById('adminDirtyCount');
+    if (count) count.textContent = `변경 ${dirtyCount}`;
+    const save = document.getElementById('saveConfigBtn');
+    if (save) {
+      save.textContent = dirtyCount > 0 ? `변경사항 ${dirtyCount}개 저장` : '변경사항 저장';
+      save.disabled = dirtyCount === 0 || draftState.hasErrors() || state.adminConfigSaving === true;
+    }
+    const reset = document.getElementById('resetConfigDraftBtn');
+    if (reset) reset.disabled = dirtyCount === 0 || state.adminConfigSaving === true;
+
+    const searchInput = document.getElementById('adminSettingsSearch');
+    const query = String(state.adminSettingsQuery || '');
+    if (searchInput && searchInput.value !== query) searchInput.value = query;
+    const modifiedFilter = document.getElementById('adminModifiedOnly');
+    if (modifiedFilter) modifiedFilter.checked = modifiedOnly;
+    const searchResults = document.getElementById('adminSettingsSearchResults');
+    if (searchResults) {
+      const results = settingsSearch.searchAdminSettings(query, {
+        dirtyKeys,
+        modifiedOnly
+      });
+      searchResults.innerHTML = adminSearchResultsHtml(results);
+      searchResults.hidden = !query.trim();
+      searchInput?.setAttribute('aria-expanded', String(!searchResults.hidden));
+    }
+  }
+
   function mountAdminView() {
     const admin = document.getElementById('view-admin');
     if (!admin) return;
@@ -96,6 +169,8 @@ function createAdminView({
       tokenToggle.textContent = state.adminTokenVisible ? '숨기기' : '보기';
       tokenToggle.setAttribute('aria-pressed', String(state.adminTokenVisible));
     }
+
+    renderAdminDraftState();
 
     const activePage = adminPageByKey(state.adminSection);
     activePage?.render?.();

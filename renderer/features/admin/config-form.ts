@@ -80,12 +80,95 @@ function createAdminConfigForm({
   renderAdminMcpPanel,
   renderAdminUi,
   renderAdminModelCatalog,
-  renderAdminOverview
+  renderAdminOverview,
+  draftState,
+  settingFields = [],
+  renderDraftState = () => undefined
 }) {
   const {
     normalizeStoredModelMeta,
     findAdminModelRecord
   } = modelService;
+
+  function trackedFieldById(id) {
+    const key = String(id || '');
+    return settingFields.find((field) => field.id === key) || null;
+  }
+
+  function readTrackedFieldValue(field) {
+    const element = document.getElementById(field.id);
+    if (!element) return '';
+    return element.type === 'checkbox' ? Boolean(element.checked) : String(element.value || '');
+  }
+
+  function writeTrackedFieldValue(field, value) {
+    const element = document.getElementById(field.id);
+    if (!element) return;
+    if (element.type === 'checkbox') element.checked = Boolean(value);
+    else element.value = String(value ?? '');
+  }
+
+  function readTrackedFieldValues() {
+    return Object.fromEntries(
+      settingFields.map((field) => [field.id, readTrackedFieldValue(field)])
+    );
+  }
+
+  function captureTrackedBaseline() {
+    draftState.captureBaseline(readTrackedFieldValues());
+  }
+
+  function setTrackedFieldError(element, message) {
+    const fieldId = String(element?.id || '');
+    const row = element?.closest?.('[data-admin-setting-id]') || null;
+    let error = row?.querySelector?.(`[data-admin-field-error-for="${fieldId}"]`) || null;
+    if (!message) {
+      error?.remove?.();
+      return;
+    }
+    if (!error && row && typeof document.createElement === 'function') {
+      error = document.createElement('span');
+      error.className = 'admin-field-error';
+      error.dataset.adminFieldErrorFor = fieldId;
+      error.setAttribute('role', 'alert');
+      const control = row.querySelector?.('.admin-setting-control') || row;
+      control.appendChild(error);
+    }
+    if (error) error.textContent = message;
+  }
+
+  function validateTrackedField(target) {
+    const validationField = trackedFieldById(target?.id);
+    if (!validationField) return true;
+    const element = document.getElementById(validationField.id);
+    if (!element) return true;
+    let message = '';
+    if (element.validity && element.validity.valid === false) {
+      message = String(element.validationMessage || '올바른 값을 입력하세요.');
+    }
+    if (!message && validationField.id === 'adminContextDocsMaxChars') {
+      const docsValue = Number(element.value || 0);
+      const totalValue = Number(document.getElementById('adminContextMaxCharsTotal')?.value || 0);
+      if (Number.isFinite(docsValue) && Number.isFinite(totalValue) && docsValue > totalValue) {
+        message = '근거 context는 전체 context보다 클 수 없습니다.';
+      }
+    }
+    draftState.setError(validationField.id, message);
+    setTrackedFieldError(element, message);
+    return !message;
+  }
+
+  function trackConfigField(target) {
+    const trackedField = trackedFieldById(target?.id);
+    if (!trackedField) return false;
+    draftState.update(trackedField.id, readTrackedFieldValue(trackedField));
+    validateTrackedField(target);
+    if (trackedField.id === 'adminContextMaxCharsTotal') {
+      validateTrackedField(document.getElementById('adminContextDocsMaxChars'));
+    }
+    renderDraftState();
+    return true;
+  }
 
   function currentConfig() {
     return deepClone(getCurrentConfig());
@@ -169,6 +252,26 @@ function createAdminConfigForm({
     renderAdminUi();
     renderAdminModelCatalog();
     renderAdminOverview();
+    captureTrackedBaseline();
+    renderDraftState();
+  }
+
+  function resetConfigDraft() {
+    const baselineValues = draftState.resetToBaseline();
+    for (const baselineField of settingFields) {
+      writeTrackedFieldValue(baselineField, baselineValues[baselineField.id]);
+      validateTrackedField(document.getElementById(baselineField.id));
+    }
+    [
+      ['adminDocTopKDefault', 'adminDocTopKDefaultRange'],
+      ['adminContextMaxCharsTotal', 'adminContextMaxCharsTotalRange'],
+      ['adminContextDocsMaxChars', 'adminContextDocsMaxCharsRange'],
+      ['adminUpstreamMaxBytes', 'adminUpstreamMaxBytesRange']
+    ].forEach(([numberId, rangeId]) => syncAdminRangePair(numberId, rangeId));
+    renderAdminUi();
+    renderAdminModelCatalog();
+    renderAdminOverview();
+    renderDraftState();
   }
 
   function readConfigForm() {
@@ -281,10 +384,15 @@ function createAdminConfigForm({
   }
 
   return {
-    syncConfigForm,
-    readConfigForm,
     buildModelCatalogRequestFromForm,
-    currentProfileId
+    captureTrackedBaseline,
+    currentProfileId,
+    readConfigForm,
+    readTrackedFieldValues,
+    resetConfigDraft,
+    syncConfigForm,
+    trackConfigField,
+    validateTrackedField
   };
 }
 

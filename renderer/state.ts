@@ -52,6 +52,7 @@ function createRendererState(options: any = {}) {
     adminSettingsModifiedOnly: false,
     adminNavigationOpen: false,
     adminSettingsHighlightId: '',
+    adminConfigSaving: false,
     adminTokenVisible: false,
     adminSkills: [],
     adminSkillPacks: [],
