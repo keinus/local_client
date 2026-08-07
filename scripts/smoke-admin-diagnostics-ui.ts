@@ -28,6 +28,7 @@ function main() {
   const htmlText = readRepoFile('renderer', 'index.html');
   const ipcText = readRepoFile('src', 'ipc.ts');
   const preloadText = readRepoFile('preload.ts');
+  const adminCss = readRepoFile('renderer', 'styles-v3', '70-admin.css');
   const responsiveStylesText = readRepoFile('renderer', 'styles-v3', '90-responsive.css');
   const buildAdminApiPathsSource = rendererFunctionSource(rendererSources, 'buildAdminApiPathsFromForm');
   const buildModelCatalogRequestSource = rendererFunctionSource(rendererSources, 'buildModelCatalogRequestFromForm');
@@ -45,6 +46,14 @@ function main() {
   assert(rendererContains(rendererSources, 'adminSettingsSearch'), 'Admin should expose global settings search');
   assert(rendererContains(rendererSources, 'adminModifiedOnly'), 'Admin should expose the modified-only filter');
   assert(rendererContains(rendererSources, 'adminNavigationToggle'), 'Admin should expose mobile navigation controls');
+  assert(adminCss.includes('#view-admin {'), 'Admin token scope missing');
+  assert(adminCss.includes('--admin-bg: #0d1319'), 'graphite background token changed');
+  assert(adminCss.includes('--admin-accent: #39b88f'), 'Admin accent token changed');
+  assert(adminCss.includes('grid-template-columns: 216px minmax(0, 1fr)'), 'desktop navigation column changed');
+  assert(adminCss.includes('grid-template-columns: minmax(520px, 1fr) 304px'), 'desktop page columns changed');
+  assert(responsiveStylesText.includes('@media (max-width: 1180px)'), 'status rail breakpoint missing');
+  assert(responsiveStylesText.includes('@media (max-width: 900px)'), 'navigation drawer breakpoint missing');
+  assert(!adminCss.includes('.admin-subnav'), 'old subnav CSS remained');
   assert(rendererContains(rendererSources, "key: 'skills'"), 'Admin should expose Skills section');
   assert(rendererDeclarationSource(rendererSources, 'adminSkillsHtml').includes('function adminSkillsHtml()'), 'Admin should render Skills section');
   assert(rendererContains(rendererSources, "key: 'mcp'"), 'Admin should expose dedicated MCP section');

@@ -21,8 +21,33 @@
     grid-row: 1;
   }
 
-  .admin-overview-card {
-    padding-inline: 12px;
+  #view-admin .admin-command-bar {
+    min-height: 104px;
+    grid-template-columns: minmax(116px, 0.55fr) minmax(220px, 1fr) auto auto;
+    grid-template-rows: auto auto;
+  }
+
+  #view-admin .admin-command-bar #adminNotice {
+    grid-column: 1 / 4;
+    grid-row: 2;
+  }
+
+  #view-admin .admin-command-actions {
+    grid-column: 4;
+    grid-row: 2;
+  }
+
+  #view-admin .admin-page-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #view-admin .admin-status-rail {
+    position: static;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  #view-admin .admin-status-rail > :only-child {
+    grid-column: 1 / -1;
   }
 
   .wiki-source-split-editor,
@@ -243,46 +268,108 @@
     padding-inline: 22px;
   }
 
-  .admin-overview-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+  #view-admin .admin-command-bar {
+    min-height: 112px;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto auto auto;
+    padding-left: 66px;
   }
 
-  .admin-overview-card:nth-child(3) {
-    border-right: 0;
-  }
-
-  .admin-overview-card:nth-child(n + 4) {
-    border-top: 1px solid var(--v3-line);
-  }
-
-  .admin-overview-card:last-child {
-    border-right: 0;
-  }
-
-  .admin-config-grid,
-  .admin-runtime-layout,
-  .admin-skills-layout,
-  .admin-mcp-layout,
-  .admin-history-layout,
-  .admin-advanced-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .admin-runtime-upstream,
-  .admin-config-grid:not(.admin-runtime-layout) > .admin-section-panel:nth-child(odd) {
-    border-right: 0;
-    border-bottom: 1px solid var(--v3-line);
-    padding-right: 6px;
-  }
-
-  .admin-runtime-support,
-  .admin-config-grid:not(.admin-runtime-layout) > .admin-section-panel:nth-child(even) {
-    padding-left: 6px;
-  }
-
-  .admin-mcp-control-panel,
-  .admin-advanced-control-panel {
+  #view-admin .admin-command-title-group {
     grid-column: 1;
+    grid-row: 1;
+  }
+
+  #view-admin .admin-command-search {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  #view-admin .admin-modified-filter,
+  #view-admin .admin-dirty-count {
+    grid-row: 3;
+  }
+
+  #view-admin .admin-command-bar #adminNotice {
+    display: none;
+  }
+
+  #view-admin .admin-command-actions {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  #view-admin .admin-command-actions button:not(#saveConfigBtn) {
+    display: none;
+  }
+
+  #view-admin .admin-deck-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+    padding-right: 0;
+  }
+
+  #view-admin .admin-navigation-toggle {
+    position: absolute;
+    top: 17px;
+    left: 14px;
+    z-index: 45;
+    display: inline-flex;
+    min-width: 46px;
+    width: auto;
+    height: 38px;
+    overflow: hidden;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    color: var(--admin-text);
+    font-size: 11px;
+  }
+
+  #view-admin .admin-navigation {
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 40;
+    width: min(280px, 84vw);
+    padding-top: 128px;
+    border-right-color: var(--admin-border-strong);
+    box-shadow: 16px 0 36px rgba(0, 0, 0, 0.38);
+    transform: translateX(-104%);
+    transition: transform 180ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  #view-admin.admin-navigation-open .admin-navigation {
+    transform: translateX(0);
+  }
+
+  #view-admin .admin-navigation-scrim {
+    position: absolute;
+    inset: 0;
+    z-index: 35;
+    display: block;
+    width: 100%;
+    height: 100%;
+    border: 0;
+    border-radius: 0;
+    padding: 0;
+    opacity: 0;
+    pointer-events: none;
+    background: rgba(0, 0, 0, 0.48);
+    transition: opacity 160ms ease;
+  }
+
+  #view-admin.admin-navigation-open .admin-navigation-scrim {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  #view-admin .admin-page-host {
+    padding: 20px 16px 50px;
+  }
+
+  #view-admin .admin-page-layout,
+  #view-admin .admin-status-rail {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -522,102 +609,52 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .admin-retrieval-layout > .admin-section-panel {
-    padding-inline: 4px;
-  }
-
-  .admin-settings-folder > summary {
-    grid-template-columns: minmax(0, 1fr) 20px;
-    gap: 10px;
-  }
-
-  .admin-settings-folder-meta {
-    display: none;
-  }
-
-  .admin-settings-folder-body {
-    padding-inline: 4px;
-  }
-
-  .admin-setting-row {
+  #view-admin .admin-setting-row {
     grid-template-columns: minmax(0, 1fr);
     gap: 10px;
     padding-block: 14px;
   }
 
-  .admin-switch-setting-row {
+  #view-admin .admin-switch-setting-row {
     grid-template-columns: minmax(0, 1fr) auto;
   }
 
-  .admin-setting-switch-control {
-    align-self: center;
-  }
-
-  .admin-vector-maintenance-actions {
+  #view-admin .admin-aligned-range-control,
+  #view-admin .admin-token-row,
+  #view-admin .admin-skills-layout,
+  #view-admin .admin-history-layout,
+  #view-admin .admin-operations-summary,
+  #view-admin .admin-mcp-detail-grid,
+  #view-admin .admin-vector-status-grid,
+  #view-admin .model-meta-grid,
+  #view-admin .token-meta-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  #view-admin .admin-console {
-    padding: 8px 10px 0;
+  #view-admin .admin-aligned-range-control input[type='number'] {
+    width: 100%;
+    justify-self: stretch;
   }
 
-  .admin-command-bar {
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 8px;
-  }
-
-  .admin-command-bar #adminNotice {
-    grid-column: 1 / -1;
-    grid-row: 2;
-  }
-
-  .admin-command-actions {
-    grid-column: 2;
-    grid-row: 1;
-  }
-
-  .admin-command-actions button:not(#saveConfigBtn) {
-    display: none;
-  }
-
-  .admin-command-actions button {
-    min-width: 96px;
-  }
-
-  .admin-subnav {
-    gap: 2px;
-  }
-
-  .admin-subnav button,
-  .admin-subnav button.secondary {
-    min-width: 70px;
-    padding-inline: 8px;
-  }
-
-  .admin-overview-panel {
-    margin-block: 10px;
-    overflow-x: auto;
-  }
-
-  .admin-overview-grid {
-    width: max-content;
-    min-width: 100%;
-    grid-template-columns: repeat(5, minmax(154px, 1fr));
-  }
-
-  .admin-overview-card,
-  .admin-overview-card:nth-child(n + 4) {
-    border-top: 0;
-    border-right: 1px solid var(--v3-line);
-  }
-
-  .admin-skill-row,
-  .admin-mcp-row {
+  #view-admin .admin-skill-row,
+  #view-admin .admin-mcp-row {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .admin-skill-actions {
+  #view-admin .admin-skill-actions {
     justify-content: flex-start;
+  }
+
+  #view-admin .admin-command-bar {
+    padding-right: 10px;
+  }
+
+  #view-admin .admin-command-actions button {
+    min-width: 92px;
+  }
+
+  #view-admin .admin-page-host {
+    padding-inline: 10px;
   }
 
   .markdown-viewer table {

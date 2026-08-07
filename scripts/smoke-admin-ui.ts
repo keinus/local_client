@@ -178,6 +178,69 @@ function buildExpression() {
   `;
 }
 
+function buildLayoutExpression() {
+  return `
+    (async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      document.querySelector('[data-admin-page="ai-connection"]')?.click();
+      await wait(40);
+      const view = document.getElementById('view-admin');
+      const deck = document.querySelector('.admin-deck-layout');
+      const pageLayout = document.querySelector('[data-admin-page-panel="ai-connection"] .admin-page-layout');
+      const pageMain = pageLayout?.querySelector('.admin-page-main');
+      const rail = pageLayout?.querySelector('.admin-status-rail');
+      const navigation = document.getElementById('adminNavigation');
+      const navigationToggle = document.getElementById('adminNavigationToggle');
+      const search = document.getElementById('adminSettingsSearch');
+      const save = document.getElementById('saveConfigBtn');
+      if (!view || !deck || !pageLayout || !pageMain || !rail || !navigation || !search || !save) {
+        throw new Error('layout_target_missing');
+      }
+
+      search.focus();
+      const searchStyle = getComputedStyle(search);
+      const deckStyle = getComputedStyle(deck);
+      const pageStyle = getComputedStyle(pageLayout);
+      const navigationStyle = getComputedStyle(navigation);
+      const toggleStyle = getComputedStyle(navigationToggle);
+      const mainRect = pageMain.getBoundingClientRect();
+      const railRect = rail.getBoundingClientRect();
+      const navigationClosedRect = navigation.getBoundingClientRect();
+      const drawerExpected = window.innerWidth <= 900;
+      let drawerOpened = false;
+      if (drawerExpected) {
+        navigationToggle.click();
+        await wait(220);
+        drawerOpened = navigation.getBoundingClientRect().left >= -1
+          && document.getElementById('view-admin')?.classList.contains('admin-navigation-open');
+        document.querySelector('[data-admin-navigation-close]')?.click();
+        await wait(220);
+      }
+
+      return {
+        width: window.innerWidth,
+        height: window.innerHeight,
+        documentFits: document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1,
+        viewFits: view.scrollWidth <= view.clientWidth + 1,
+        deckFits: deck.scrollWidth <= deck.clientWidth + 1,
+        deckColumns: deckStyle.gridTemplateColumns,
+        pageColumns: pageStyle.gridTemplateColumns,
+        railBeside: railRect.left > mainRect.left + 200 && Math.abs(railRect.top - mainRect.top) <= 2,
+        railBelow: Math.abs(railRect.left - mainRect.left) <= 2 && railRect.top >= mainRect.bottom - 2,
+        saveHeight: Math.round(save.getBoundingClientRect().height),
+        searchHeight: Math.round(search.getBoundingClientRect().height),
+        focusOutlineWidth: searchStyle.outlineWidth,
+        focusOutlineStyle: searchStyle.outlineStyle,
+        navigationPosition: navigationStyle.position,
+        navigationClosed: navigationClosedRect.right <= 1 || navigationStyle.transform !== 'none',
+        toggleDisplay: toggleStyle.display,
+        drawerExpected,
+        drawerOpened
+      };
+    })();
+  `;
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   await waitForDebugger(args.port);
@@ -214,8 +277,46 @@ async function main() {
     assert(result.failureOutcome.danger === true, 'save rejection should show a danger notice');
     assert(result.restored === true, 'Admin smoke should restore the original logging setting');
 
-    console.log(JSON.stringify(result));
+    const viewportCases = [
+      { width: 1487, height: 1058 },
+      { width: 1440, height: 900 },
+      { width: 1180, height: 800 },
+      { width: 1024, height: 768 },
+      { width: 900, height: 768 }
+    ];
+    const layouts = [];
+    for (const viewport of viewportCases) {
+      await client.send('Emulation.setDeviceMetricsOverride', {
+        width: viewport.width,
+        height: viewport.height,
+        deviceScaleFactor: 1,
+        mobile: false
+      });
+      const layout = await client.evaluate(buildLayoutExpression());
+      layouts.push(layout);
+      assert(layout.width === viewport.width && layout.height === viewport.height, `viewport override changed: ${viewport.width}`);
+      assert(layout.documentFits && layout.viewFits && layout.deckFits, `Admin clipped horizontally at ${viewport.width}x${viewport.height}`);
+      assert(layout.saveHeight >= 34 && layout.saveHeight <= 36, `Admin save control height changed at ${viewport.width}`);
+      assert(layout.searchHeight >= 34 && layout.searchHeight <= 36, `Admin search control height changed at ${viewport.width}`);
+      assert(layout.focusOutlineWidth === '2px' && layout.focusOutlineStyle === 'solid', `Admin focus ring missing at ${viewport.width}`);
+      if (viewport.width > 1180) {
+        assert(layout.railBeside === true, `Admin status rail should stay beside the form at ${viewport.width}`);
+        assert(layout.deckColumns.split(' ').length >= 2, `Admin desktop navigation column missing at ${viewport.width}`);
+      } else {
+        assert(layout.railBelow === true, `Admin status rail should move below the form at ${viewport.width}`);
+      }
+      if (viewport.width > 900) {
+        assert(layout.navigationPosition !== 'absolute', `Admin navigation should stay inline at ${viewport.width}`);
+        assert(layout.toggleDisplay === 'none', `Admin drawer toggle should stay hidden at ${viewport.width}`);
+      } else {
+        assert(layout.navigationPosition === 'absolute', 'Admin navigation should become a drawer at 900px');
+        assert(layout.toggleDisplay !== 'none' && layout.navigationClosed && layout.drawerOpened, 'Admin navigation drawer behavior changed');
+      }
+    }
+
+    console.log(JSON.stringify({ ...result, layouts }));
   } finally {
+    await client.send('Emulation.clearDeviceMetricsOverride').catch(() => undefined);
     client.close();
   }
 }
