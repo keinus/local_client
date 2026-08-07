@@ -213,11 +213,17 @@ function checkView() {
   );
   const noop = guard.boundary('callback');
   const view = createChatView({
-    state: {},
+    state: {
+      model: 'local-mvp-model',
+      ragEnabled: true,
+      docTopK: 20
+    },
     modelService: {
       fallbackModelId: noop,
       availableModelRecords: noop,
-      findModelRecord: noop
+      findModelRecord: (id) => id === 'local-mvp-model'
+        ? { id, label: 'Local MVP' }
+        : null
     },
     history: {
       latestThreadPreview: noop,
@@ -226,8 +232,8 @@ function checkView() {
     },
     rag: { renderRagSearchDebugDetails: noop },
     messagesView: { renderMessages: noop },
-    sessionPresets: {},
-    sessionPresetLabels: {},
+    sessionPresets: { balanced: { docTopK: 20 } },
+    sessionPresetLabels: { balanced: 'Balanced' },
     shellPorts: {
       resizePromptElement: noop,
       nextPaintFrame: noop,
@@ -242,6 +248,9 @@ function checkView() {
     'scheduleWorkspaceConversationRender', 'flushWorkspaceConversationRender',
     'showChatNotice', 'workspacePromptElement', 'setActiveWorkspacePromptValue',
     'isCompactWorkspaceViewport', 'workspaceChatControlsExpanded',
+    'workspaceContextSummary', 'isWorkspaceConversationDrawer',
+    'syncWorkspaceChromeState', 'setWorkspaceConversationRailOpen',
+    'setWorkspaceContextOpen', 'setWorkspaceComposerMenuOpen',
     'workspacePromptMaxHeight', 'resizeWorkspacePrompt',
     'workspaceChatScrollElement', 'markWorkspaceChatProgrammaticScroll',
     'isWorkspaceChatProgrammaticScroll', 'rememberWorkspaceChatScroll',
@@ -263,6 +272,10 @@ function checkView() {
     'renderWorkspaceConversation', 'syncChatControls'
   ], 'view API changed');
   assert(view.normalizeSessionTuningValue('17', 20) === 17, 'session tuning normalization changed');
+  assert(
+    view.workspaceContextSummary() === 'Balanced · Local MVP · Wiki 20',
+    `Chat Context summary changed: ${view.workspaceContextSummary()}`
+  );
 }
 
 function checkController() {
@@ -334,6 +347,66 @@ function checkController() {
   assert(controller.sessionPresets.balanced.docTopK === 20, 'balanced preset changed');
   assert(controller.sessionPresetLabels.deep === 'Deep Wiki', 'preset label changed');
   assert(/^thread-/.test(controller.createNewThreadId()), 'thread id format changed');
+}
+
+function checkFocusedCanvasMarkup() {
+  const workspace = { innerHTML: '' };
+  const { createChatView } = loadRendererModule(
+    repoRoot,
+    'renderer/features/chat/view.ts',
+    {
+      window: {
+        innerHeight: 900,
+        matchMedia: () => ({ matches: false }),
+        requestAnimationFrame: (operation) => {
+          operation();
+          return 1;
+        }
+      },
+      document: {
+        getElementById: (id) => id === 'view-workspace' ? workspace : null,
+        querySelector: () => null
+      }
+    }
+  );
+  const noop = () => undefined;
+  const view = createChatView({
+    state: {},
+    modelService: {
+      fallbackModelId: noop,
+      availableModelRecords: () => [],
+      findModelRecord: noop
+    },
+    history: {
+      latestThreadPreview: noop,
+      threadDisplayTitle: noop,
+      threadSearchText: noop
+    },
+    rag: { renderRagSearchDebugDetails: () => '' },
+    messagesView: { renderMessages: noop },
+    sessionPresets: { balanced: { docTopK: 20 } },
+    sessionPresetLabels: { balanced: 'Balanced' },
+    shellPorts: {
+      resizePromptElement: noop,
+      nextPaintFrame: noop,
+      conversationFindToolbarHtml: () => '<div data-conversation-find></div>'
+    },
+    knowledgePorts: { wikiStatCount: () => 0 },
+    jobService: { activeJobCount: () => 0 }
+  });
+
+  view.mount();
+  const html = workspace.innerHTML;
+  assert(html.includes('id="workspaceConversationRail"'), 'Chat conversation rail owner missing');
+  assert(html.includes('id="openConversationRailBtn"'), 'Chat rail trigger missing');
+  assert(html.includes('id="workspaceRailScrim"'), 'Chat rail scrim missing');
+  assert(html.includes('id="workspaceContextSummary"'), 'Chat Context summary missing');
+  assert(html.includes('data-workspace-context-target="sources"'), 'Composer Sources trigger missing');
+  assert(html.includes('data-workspace-context-target="mode"'), 'Composer Mode trigger missing');
+  assert(html.includes('id="toggleComposerMenuBtn"'), 'Composer overflow trigger missing');
+  assert(!html.includes('id="conversationStatusStrip"'), 'Duplicate Chat status strip should be removed');
+  assert(!html.includes('workspace-session-panel'), 'Persistent session settings bar should be removed');
+  assert((html.match(/role="log"/g) || []).length === 1, 'Chat should own one live transcript');
 }
 
 function checkFeature() {
@@ -481,6 +554,7 @@ function main() {
   checkRag();
   checkMessagesView();
   checkView();
+  checkFocusedCanvasMarkup();
   checkController();
   checkFeature();
   checkEvents();

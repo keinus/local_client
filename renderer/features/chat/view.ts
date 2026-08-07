@@ -115,9 +115,81 @@ function createChatView({
     return Boolean(state.workspaceChatControlsExpanded);
   }
 
+  function workspaceContextSummary() {
+    const modelMeta = findModelRecord(state.model);
+    const modelLabel = String(modelMeta?.label || modelMeta?.id || state.model || 'Model').trim() || 'Model';
+    const presetKey = currentSessionPresetKey();
+    const presetLabel = sessionPresetLabels[presetKey] || '사용자 설정';
+    const sourcesLabel = state.ragEnabled ? `Wiki ${state.docTopK}` : 'Sources off';
+    return `${presetLabel} · ${modelLabel} · ${sourcesLabel}`;
+  }
+
+  function isWorkspaceConversationDrawer() {
+    try {
+      return Boolean(window.matchMedia && window.matchMedia('(max-width: 1024px)').matches);
+    } catch {
+      return false;
+    }
+  }
+
+  function syncWorkspaceChromeState() {
+    const drawerMode = isWorkspaceConversationDrawer();
+    const drawerOpen = drawerMode && Boolean(state.workspaceConversationDrawerOpen);
+    const railCollapsed = !drawerMode && Boolean(state.workspaceConversationRailCollapsed);
+    const shell = document.querySelector('.workspace-shell');
+    const rail = document.getElementById('workspaceConversationRail');
+    const openRailButton = document.getElementById('openConversationRailBtn');
+    const toggleRailButton = document.getElementById('toggleConversationRailBtn');
+    const railScrim = document.getElementById('workspaceRailScrim');
+    const contextPanel = document.getElementById('workspaceChatControlsPanel');
+    const contextButton = document.getElementById('toggleWorkspaceChatControlsBtn');
+    const contextSummary = document.getElementById('workspaceContextSummary');
+    const composerMenu = document.getElementById('workspaceComposerMenu');
+    const composerMenuButton = document.getElementById('toggleComposerMenuBtn');
+
+    if (shell) {
+      shell.dataset.railOpen = String(drawerOpen);
+      shell.dataset.railCollapsed = String(railCollapsed);
+      shell.dataset.contextOpen = String(workspaceChatControlsExpanded());
+      shell.dataset.composerMenuOpen = String(Boolean(state.workspaceComposerMenuOpen));
+    }
+    if (rail) rail.setAttribute('aria-hidden', String(drawerMode && !drawerOpen));
+    if (openRailButton) openRailButton.setAttribute('aria-expanded', String(drawerOpen));
+    if (toggleRailButton) toggleRailButton.setAttribute('aria-expanded', String(!railCollapsed));
+    if (railScrim) railScrim.hidden = !drawerOpen;
+    if (contextPanel) contextPanel.hidden = !workspaceChatControlsExpanded();
+    if (contextButton) contextButton.setAttribute('aria-expanded', String(workspaceChatControlsExpanded()));
+    if (contextSummary) contextSummary.textContent = workspaceContextSummary();
+    if (composerMenu) composerMenu.hidden = !state.workspaceComposerMenuOpen;
+    if (composerMenuButton) composerMenuButton.setAttribute('aria-expanded', String(Boolean(state.workspaceComposerMenuOpen)));
+  }
+
+  function setWorkspaceConversationRailOpen(open) {
+    if (isWorkspaceConversationDrawer()) {
+      state.workspaceConversationDrawerOpen = Boolean(open);
+    } else {
+      state.workspaceConversationRailCollapsed = !open;
+    }
+    syncWorkspaceChromeState();
+  }
+
+  function setWorkspaceContextOpen(open, focusTarget = '') {
+    state.workspaceChatControlsExpanded = Boolean(open);
+    syncWorkspaceChromeState();
+    if (!open || !focusTarget) return;
+    const target = document.querySelector(`[data-workspace-context-section="${focusTarget}"]`);
+    const focusable = target?.querySelector('select, input, button, [tabindex]:not([tabindex="-1"])');
+    window.requestAnimationFrame(() => focusable?.focus());
+  }
+
+  function setWorkspaceComposerMenuOpen(open) {
+    state.workspaceComposerMenuOpen = Boolean(open);
+    syncWorkspaceChromeState();
+  }
+
   function workspacePromptMaxHeight() {
-    const viewportLimit = Math.round((Number(window.innerHeight || 0) || 0) * 0.42);
-    return Math.max(180, Math.min(400, viewportLimit || 400));
+    const viewportLimit = Math.round((Number(window.innerHeight || 0) || 0) * 0.3);
+    return Math.max(160, Math.min(240, viewportLimit || 240));
   }
 
   function resizeWorkspacePrompt() {
@@ -386,15 +458,6 @@ function createChatView({
     const conversationThreadLabel = document.getElementById('conversationThreadLabel');
     if (conversationThreadLabel) {
       conversationThreadLabel.textContent = currentThreadTitle() + ' · ' + formatNumber(messageCount) + '개 메시지';
-    }
-
-    const conversationStatusStrip = document.getElementById('conversationStatusStrip');
-    if (conversationStatusStrip) {
-      conversationStatusStrip.innerHTML = [
-        workspaceStatusPillHtml('상태', chatStatus, chatTone),
-        workspaceStatusPillHtml('모델', modelLabel, ''),
-        workspaceStatusPillHtml('검색 범위', workspaceRetrievalLabel(), workspaceRagTone())
-      ].join('');
     }
 
     const workspaceStatus = document.getElementById('workspaceStatusSummary');
@@ -763,18 +826,17 @@ function createChatView({
     }
     if (chatControlsPanel) {
       chatControlsPanel.hidden = !chatControlsExpanded;
-      chatControlsPanel.classList.toggle('hidden', !chatControlsExpanded);
     }
     if (chatToggle) {
       chatToggle.hidden = false;
-      chatToggle.textContent = chatControlsExpanded ? '세부 설정 닫기' : '세부 설정';
       chatToggle.setAttribute('aria-expanded', String(chatControlsExpanded));
     }
     if (eyebrow) eyebrow.textContent = '대화';
-    if (title) title.textContent = '대화 작업면';
+    if (title) title.textContent = currentThreadTitle();
     if (composerLabel) composerLabel.textContent = '질문';
     renderChatAttachmentPreview();
     renderWorkspaceTuningUi();
+    syncWorkspaceChromeState();
     resizeWorkspacePrompt();
   }
 
@@ -795,24 +857,24 @@ function createChatView({
     renderSessionPresetButtons();
     renderWorkspaceTuningUi();
     syncChatComposerState();
+    syncWorkspaceChromeState();
   }
 
   function mountChatView() {
     const workspace = document.getElementById('view-workspace');
-  workspace.innerHTML = `
-      <div class="workspace-shell workspace-console-shell">
-        <aside class="panel workspace-conversation-rail nav-thread-panel" aria-labelledby="workspaceSidebarSectionLabel">
+    if (!workspace) return;
+    workspace.innerHTML = `
+      <div class="workspace-shell workspace-focused-shell" data-rail-open="false" data-rail-collapsed="false" data-context-open="false" data-composer-menu-open="false">
+        <aside id="workspaceConversationRail" class="workspace-conversation-rail nav-thread-panel" aria-labelledby="workspaceSidebarSectionLabel">
           <div class="workspace-rail-header">
-            <div class="workspace-rail-heading">
-              <p class="eyebrow">CHAT HISTORY</p>
-              <div class="workspace-rail-title-row nav-thread-head">
-                <h2 id="workspaceSidebarSectionLabel">대화</h2>
-                <span class="pill subtle" id="threadCountPill">0개</span>
-              </div>
+            <div class="workspace-rail-title-row nav-thread-head">
+              <h2 id="workspaceSidebarSectionLabel">대화</h2>
+              <span class="pill subtle" id="threadCountPill">0개</span>
             </div>
-            <div class="nav-actions workspace-rail-actions">
-              <button id="newThreadBtn" class="ghost-btn workspace-new-thread-btn" type="button">+ 새 대화</button>
-            </div>
+            <button id="toggleConversationRailBtn" class="ghost-btn workspace-rail-collapse-btn" type="button" aria-expanded="true" aria-controls="workspaceConversationRail">접기</button>
+          </div>
+          <div class="nav-actions workspace-rail-actions">
+            <button id="newThreadBtn" class="workspace-new-thread-btn" type="button">새 대화</button>
           </div>
           <label class="field compact-field nav-thread-search workspace-rail-search">
             <span id="workspaceSidebarSearchLabel">대화 검색</span>
@@ -825,116 +887,109 @@ function createChatView({
           <nav id="threadList" class="thread-list nav-thread-list workspace-rail-list" aria-label="저장된 대화"></nav>
         </aside>
 
-        <div class="workspace-main-canvas">
-          <section class="panel workspace-session-panel" aria-label="현재 대화 설정">
-          <div class="workspace-session-header">
-            <div class="workspace-session-title-block">
-              <p class="eyebrow">WIKI RAG</p>
-              <h2>Workspace</h2>
-            </div>
-          </div>
-          <div id="workspaceChatControls" class="workspace-mode-panel workspace-runtime-strip">
-            <div class="workspace-runtime-primary-bar">
-              <label class="field compact-field workspace-session-model-field model-select-field workspace-primary-model-field">
-                <span>모델</span>
-                <select id="workspaceModelSelect" aria-label="대화 모델"></select>
-              </label>
-              <div class="workspace-primary-presets" aria-label="Wiki RAG 프리셋">
-                ${Object.keys(sessionPresets)
-                  .map(
-                    (key) =>
-                      `<button type="button" class="session-preset" data-session-preset="${escAttr(key)}">${esc(sessionPresetLabels[key] || key)}</button>`
-                  )
-                  .join('')}
-              </div>
-              <button type="button" class="secondary slim-btn workspace-chat-controls-toggle" id="toggleWorkspaceChatControlsBtn" aria-expanded="false" aria-controls="workspaceChatControlsPanel">세부 설정</button>
-            </div>
-            <section id="workspaceChatControlsPanel" class="workspace-chat-controls-panel" hidden>
-              <div class="workspace-chat-controls-grid workspace-runtime-secondary-grid">
-                <section class="workspace-runtime-card workspace-runtime-model-card">
-                  <span class="workspace-runtime-label">모델 관리</span>
-                  <div class="workspace-model-maintenance">
-                    <button type="button" class="secondary slim-btn" id="refreshModelListBtn">모델 새로고침</button>
-                    <span id="workspaceModelNotice" class="notice neutral workspace-session-notice">모델 목록을 준비 중입니다.</span>
-                  </div>
-                </section>
-                <section class="workspace-runtime-card workspace-runtime-tuning-card workspace-runtime-controls-block">
-                  <div class="workspace-runtime-tuning-row workspace-runtime-tuning-head">
-                    <span class="workspace-runtime-label">응답 방식</span>
-                    <span class="workspace-runtime-help">현재 대화에만 적용됩니다.</span>
-                  </div>
-                  <div class="workspace-runtime-tuning-row workspace-runtime-tuning-controls">
-                    <div class="workspace-runtime-inline-controls">
-                      <label class="field checkbox-field compact-field workspace-runtime-toggle-field">
-                        <span>통합 RAG</span>
-                        <input id="sessionRagEnabled" type="checkbox" />
-                      </label>
-                      <label class="field checkbox-field compact-field workspace-runtime-toggle-field">
-                        <span>실시간 응답</span>
-                        <input id="sessionStream" type="checkbox" />
-                      </label>
-                    </div>
-                    <div class="workspace-topk-grid">
-                      <label class="field compact-field workspace-range-field">
-                        <span>근거 Top-K</span>
-                        <div class="workspace-range-control">
-                          <input id="sessionDocTopK" type="number" min="1" max="50" aria-label="근거 Top-K 값" />
-                          <input id="sessionDocTopKRange" type="range" min="1" max="50" step="1" aria-label="근거 Top-K 범위" />
-                        </div>
-                      </label>
-                    </div>
-                  </div>
-                </section>
-              </div>
-            </section>
-          </div>
-          </section>
+        <button id="workspaceRailScrim" class="workspace-rail-scrim" type="button" tabindex="-1" aria-label="대화 목록 닫기" hidden></button>
 
-          <section class="panel conversation-panel chat-stage-panel workspace-chat-layout" aria-labelledby="workspaceConversationTitle">
-          <div class="conversation-stage-head">
-            <div>
+        <div class="workspace-main-canvas">
+          <header class="conversation-stage-head">
+            <button id="openConversationRailBtn" class="ghost-btn conversation-rail-open-btn" type="button" aria-expanded="false" aria-controls="workspaceConversationRail">대화</button>
+            <div class="conversation-title-block">
               <p id="workspaceConversationEyebrow" class="eyebrow">대화</p>
-              <h2 id="workspaceConversationTitle">대화 작업면</h2>
+              <h2 id="workspaceConversationTitle">대화</h2>
               <p id="conversationThreadLabel" class="conversation-thread-label">기본 대화 · 0개 메시지</p>
             </div>
             <div class="conversation-head-actions">
+              <button type="button" class="workspace-context-trigger" id="toggleWorkspaceChatControlsBtn" aria-expanded="false" aria-controls="workspaceChatControlsPanel">
+                <span class="workspace-context-label">Context</span>
+                <span id="workspaceContextSummary">Balanced · local-mvp-model · Wiki 20</span>
+              </button>
               ${conversationFindToolbarHtml('workspace')}
-              <div id="conversationStatusStrip" class="conversation-status-strip"></div>
             </div>
-          </div>
-          <div class="chat-scroll-wrap workspace-message-stage">
-            <div id="chatMessages" class="messages chat-messages" role="log" aria-label="대화 메시지" aria-live="polite"></div>
-          </div>
+          </header>
 
-          <div class="composer-shell" data-workspace-mode="chat">
-            <label class="composer-field">
-              <span id="workspaceComposerLabel" class="composer-label">질문</span>
-              <div id="chatAttachmentPreview" class="chat-attachment-preview hidden"></div>
-              <div class="composer-input-shell">
-                <textarea id="chatPrompt" placeholder="메시지를 입력하세요. Enter 전송, Shift+Enter 줄바꿈"></textarea>
-                <button type="button" id="attachChatImageBtn" class="composer-attach-btn" title="Attach file" aria-label="Attach file">
-                  <span aria-hidden="true">+</span>
-                </button>
-                <input id="chatFileInput" type="file" accept="${CHAT_ATTACHMENT_ACCEPT}" multiple hidden />
+          <section id="workspaceChatControlsPanel" class="workspace-context-panel" aria-label="현재 대화 Context" hidden>
+            <div id="workspaceChatControls" class="workspace-mode-panel workspace-context-grid">
+              <section class="workspace-context-section" data-workspace-context-section="mode">
+                <span class="workspace-runtime-label">모드</span>
+                <div class="workspace-primary-presets" aria-label="Wiki RAG 프리셋">
+                  ${Object.keys(sessionPresets)
+                    .map(
+                      (key) =>
+                        `<button type="button" class="session-preset" data-session-preset="${escAttr(key)}">${esc(sessionPresetLabels[key] || key)}</button>`
+                    )
+                    .join('')}
+                </div>
+              </section>
+              <section class="workspace-context-section" data-workspace-context-section="model">
+                <label class="field compact-field workspace-session-model-field model-select-field">
+                  <span>모델</span>
+                  <select id="workspaceModelSelect" aria-label="대화 모델"></select>
+                </label>
+              </section>
+              <section class="workspace-context-section" data-workspace-context-section="sources">
+                <span class="workspace-runtime-label">출처</span>
+                <div class="workspace-runtime-inline-controls">
+                  <label class="field checkbox-field compact-field workspace-runtime-toggle-field">
+                    <span>Wiki RAG</span>
+                    <input id="sessionRagEnabled" type="checkbox" />
+                  </label>
+                  <label class="field compact-field workspace-range-field">
+                    <span>근거 Top-K</span>
+                    <div class="workspace-range-control">
+                      <input id="sessionDocTopK" type="number" min="1" max="50" aria-label="근거 Top-K 값" />
+                      <input id="sessionDocTopKRange" type="range" min="1" max="50" step="1" aria-label="근거 Top-K 범위" />
+                    </div>
+                  </label>
+                </div>
+              </section>
+              <section class="workspace-context-section" data-workspace-context-section="advanced">
+                <span class="workspace-runtime-label">고급</span>
+                <label class="field checkbox-field compact-field workspace-runtime-toggle-field">
+                  <span>실시간 응답</span>
+                  <input id="sessionStream" type="checkbox" />
+                </label>
+                <div class="workspace-model-maintenance">
+                  <button type="button" class="secondary slim-btn" id="refreshModelListBtn">모델 새로고침</button>
+                  <span id="workspaceModelNotice" class="notice neutral workspace-session-notice">모델 목록을 준비 중입니다.</span>
+                </div>
+              </section>
+            </div>
+          </section>
+
+          <section class="conversation-panel chat-stage-panel workspace-chat-layout" aria-labelledby="workspaceConversationTitle">
+            <div class="chat-scroll-wrap workspace-message-stage">
+              <div id="chatMessages" class="messages chat-messages" role="log" aria-label="대화 메시지" aria-live="polite"></div>
+            </div>
+
+            <div class="composer-shell" data-workspace-mode="chat">
+              <label class="composer-field">
+                <span id="workspaceComposerLabel" class="composer-label">질문</span>
+                <div id="chatAttachmentPreview" class="chat-attachment-preview hidden"></div>
+                <textarea id="chatPrompt" placeholder="질문을 입력하세요"></textarea>
+              </label>
+              <span id="chatSystemMessage" class="notice neutral"></span>
+              <div class="composer-footer">
+                <div class="workspace-composer-actions">
+                  <button type="button" id="attachChatImageBtn" class="composer-action-btn" aria-label="파일 첨부">첨부</button>
+                  <input id="chatFileInput" type="file" accept="${CHAT_ATTACHMENT_ACCEPT}" multiple hidden />
+                  <button type="button" class="composer-action-btn" data-workspace-context-target="sources" aria-controls="workspaceChatControlsPanel">출처</button>
+                  <button type="button" class="composer-action-btn" data-workspace-context-target="mode" aria-controls="workspaceChatControlsPanel">모드</button>
+                  <button type="button" id="toggleComposerMenuBtn" class="composer-action-btn" aria-expanded="false" aria-controls="workspaceComposerMenu">더보기</button>
+                </div>
+                <div class="composer-meta">
+                  <span id="workspaceComposerMeta" class="composer-tip"></span>
+                </div>
                 <button type="button" id="sendChatBtn" class="composer-send-btn">보내기</button>
               </div>
-            </label>
-            <div class="composer-footer">
-              <div class="composer-meta">
-                <span id="chatSystemMessage" class="notice neutral">준비됨</span>
-                <span id="workspaceComposerMeta" class="composer-tip"></span>
-              </div>
-              <div class="toolbar wrap workspace-composer-secondary-actions">
-                <button type="button" class="secondary slim-btn" id="clearChatPromptBtn">비우기</button>
+              <div id="workspaceComposerMenu" class="workspace-composer-menu" hidden>
+                <button type="button" class="secondary slim-btn" id="clearChatPromptBtn">입력 비우기</button>
               </div>
             </div>
-          </div>
           </section>
         </div>
-
       </div>
     `;
     syncWorkspaceStatusPanel();
+    syncWorkspaceChromeState();
   }
 
   return {
@@ -947,6 +1002,12 @@ function createChatView({
     setActiveWorkspacePromptValue,
     isCompactWorkspaceViewport,
     workspaceChatControlsExpanded,
+    workspaceContextSummary,
+    isWorkspaceConversationDrawer,
+    syncWorkspaceChromeState,
+    setWorkspaceConversationRailOpen,
+    setWorkspaceContextOpen,
+    setWorkspaceComposerMenuOpen,
     workspacePromptMaxHeight,
     resizeWorkspacePrompt,
     workspaceChatScrollElement,
