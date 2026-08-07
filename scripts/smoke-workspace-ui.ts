@@ -552,6 +552,7 @@ function buildFocusedLayoutExpression() {
       }));
       await waitFor(() => !document.body.classList.contains('nav-open'));
       await wait(80);
+      const activeAfterScrimDismiss = document.activeElement?.id || '';
       document.querySelector('[data-chat-source-toggle]')?.click();
       smokeStage = 'compact-source-open';
       await waitFor(() => document.querySelector('.chat-source-strip-body')?.hidden === false);
@@ -561,6 +562,11 @@ function buildFocusedLayoutExpression() {
       document.getElementById('toggleComposerMenuBtn')?.click();
       smokeStage = 'compact-overflow-open';
       await waitFor(() => document.getElementById('workspaceComposerMenu')?.hidden === false);
+
+      const inlineCitationTarget = rect('.markdown-citation-btn[data-rag-citation-id="D1"]');
+      document.querySelector('.markdown-citation-btn[data-rag-citation-id="D1"]')?.click();
+      smokeStage = 'compact-citation-modal-open';
+      await waitFor(() => document.getElementById('chatCitationModal'));
 
       const measuredTargets = (selectors) => [...new Set(selectors.flatMap((selector) => [
         ...document.querySelectorAll(selector)
@@ -592,6 +598,11 @@ function buildFocusedLayoutExpression() {
         '#workspaceChatControlsPanel button:not([hidden])'
       ]);
       const overflowControlTargets = measuredTargets(['#workspaceComposerMenu button:not([hidden])']);
+      const citationModalActionTargets = measuredTargets([
+        '#chatCitationModal [data-chat-citation-close]',
+        '#chatCitationModal [data-chat-citation-open-doc]'
+      ]);
+      document.querySelector('#chatCitationModal [data-chat-citation-close]')?.click();
 
       return {
         ok: true,
@@ -623,11 +634,13 @@ function buildFocusedLayoutExpression() {
         overflowTarget: { width: Math.round(overflowTarget?.width || 0), height: Math.round(overflowTarget?.height || 0) },
         sourceToggleTarget: { width: Math.round(sourceToggleTarget?.width || 0), height: Math.round(sourceToggleTarget?.height || 0) },
         sourceRowTarget: { width: Math.round(sourceRowTarget?.width || 0), height: Math.round(sourceRowTarget?.height || 0) },
+        inlineCitationTarget: { width: Math.round(inlineCitationTarget?.width || 0), height: Math.round(inlineCitationTarget?.height || 0) },
         contextControlTargets,
         overflowControlTargets,
+        citationModalActionTargets,
         scrimHitBeforeDismiss: hitBeforeDismiss?.id || '',
         scrimTabIndex: Number(scrim?.tabIndex),
-        activeAfterScrimDismiss: document.activeElement?.id || ''
+        activeAfterScrimDismiss
       };
     })();
   `;
@@ -768,15 +781,17 @@ async function main() {
         send: result.sendTarget,
         context: result.contextTarget,
         sourceToggle: result.sourceToggleTarget,
-        sourceRow: result.sourceRowTarget
+        sourceRow: result.sourceRowTarget,
+        inlineCitation: result.inlineCitationTarget
       })) {
         assert(target.width >= 44 && target.height >= 44, `${name} target is too small at ${width}px: ${JSON.stringify(target)}`);
       }
-      for (const target of [...result.contextControlTargets, ...result.overflowControlTargets]) {
+      for (const target of [...result.contextControlTargets, ...result.overflowControlTargets, ...result.citationModalActionTargets]) {
         assert(target.width >= 44 && target.height >= 44, `opened ${target.name} target is too small at ${width}px: ${JSON.stringify(target)}`);
       }
       assert(result.contextControlTargets.length >= 9, `Context target coverage is incomplete at ${width}px`);
       assert(result.overflowControlTargets.length >= 1, `Composer overflow target coverage is incomplete at ${width}px`);
+      assert(result.citationModalActionTargets.length >= 1, `Citation modal action coverage is incomplete at ${width}px`);
       assert(result.addTarget.width >= 44 && result.addTarget.height >= 44, `Attachment target is too small at ${width}px: ${JSON.stringify(result.addTarget)}`);
       assert(result.sendTarget.width >= 44 && result.sendTarget.height >= 44, `Send target is too small at ${width}px: ${JSON.stringify(result.sendTarget)}`);
       assert(result.contextTarget.width >= 44 && result.contextTarget.height >= 44, `Context target is too small at ${width}px: ${JSON.stringify(result.contextTarget)}`);

@@ -850,6 +850,13 @@
     min-height: 44px;
   }
 
+  #view-workspace .markdown-citation-btn,
+  .chat-citation-modal-card [data-chat-citation-close],
+  .chat-citation-modal-card [data-chat-citation-open-doc] {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
   #view-workspace .workspace-context-label {
     display: none;
   }
