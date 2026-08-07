@@ -468,33 +468,77 @@ function checkFeature() {
 function checkEvents() {
   const registrations = [];
   const targets = new Map();
+  let documentStub;
   function target(id) {
     if (!targets.has(id)) {
+      const listeners = new Map();
       targets.set(id, {
         id,
         dataset: {},
-        addEventListener(type) {
+        hidden: false,
+        attributes: {},
+        classList: {
+          toggle() {},
+          add() {},
+          remove() {}
+        },
+        addEventListener(type, handler) {
           registrations.push(`${id}:${type}`);
+          if (!listeners.has(type)) listeners.set(type, []);
+          listeners.get(type).push(handler);
+        },
+        dispatch(type, event = {}) {
+          const handlers = listeners.get(type) || [];
+          assert(handlers.length > 0, `${id}:${type} handler missing`);
+          handlers.forEach((handler) => handler({
+            key: '',
+            preventDefault() {},
+            target: this,
+            ...event
+          }));
+        },
+        setAttribute(name, value) {
+          this.attributes[name] = String(value);
+        },
+        querySelector() {
+          return null;
+        },
+        focus() {
+          documentStub.activeElement = this;
         }
       });
     }
     return targets.get(id);
   }
+  const state = {
+    workspaceConversationRailCollapsed: false,
+    workspaceConversationDrawerOpen: false,
+    workspaceChatControlsExpanded: false,
+    workspaceComposerMenuOpen: false
+  };
+  documentStub = {
+    activeElement: null,
+    getElementById: (id) => id === 'toggleWorkspaceStatusBtn' ? null : target(id),
+    querySelector: (selector) => selector === '.workspace-shell' ? target('workspace-shell') : null,
+    querySelectorAll: () => [target('session-preset-1'), target('session-preset-2')]
+  };
   const { createChatFeature } = loadRendererModule(
     repoRoot,
     'renderer/features/chat/index.ts',
     {
-      window: {},
-      document: {
-        activeElement: null,
-        getElementById: (id) => target(id),
-        querySelectorAll: () => [target('session-preset-1'), target('session-preset-2')]
-      }
+      window: {
+        matchMedia: () => ({ matches: true }),
+        requestAnimationFrame: (operation) => {
+          operation();
+          return 1;
+        }
+      },
+      document: documentStub
     }
   );
   const noop = () => undefined;
   const feature = createChatFeature({
-    state: {},
+    state,
     getAppApi: noop,
     modelService: {
       fallbackModelId: noop,
@@ -531,22 +575,43 @@ function checkEvents() {
   });
   feature.bindEvents();
   feature.bindEvents();
-  assert(
-    JSON.stringify(registrations) === JSON.stringify([
-      'view-workspace:click', 'view-workspace:input',
-      'workspaceModelSelect:change', 'sessionRagEnabled:change',
-      'sessionStream:change', 'sessionDocTopK:change',
-      'sessionDocTopK:input', 'sessionDocTopKRange:input',
-      'refreshModelListBtn:click', 'toggleWorkspaceStatusBtn:click',
-      'toggleWorkspaceChatControlsBtn:click', 'sendChatBtn:click',
-      'attachChatImageBtn:click', 'chatFileInput:change',
-      'chatAttachmentPreview:click', 'clearChatPromptBtn:click',
-      'chatPrompt:input', 'chatPrompt:keydown', 'chatPrompt:paste',
-      'chatMessages:scroll', 'chatMessages:click', 'view-workspace:scroll',
-      'session-preset-1:click', 'session-preset-2:click'
-    ]),
-    `Chat event registration changed: ${JSON.stringify(registrations)}`
-  );
+  const requiredRegistrations = [
+    'view-workspace:click', 'view-workspace:input', 'view-workspace:keydown',
+    'workspaceModelSelect:change', 'sessionRagEnabled:change',
+    'sessionStream:change', 'sessionDocTopK:change',
+    'sessionDocTopK:input', 'sessionDocTopKRange:input',
+    'refreshModelListBtn:click', 'openConversationRailBtn:click',
+    'toggleConversationRailBtn:click', 'workspaceRailScrim:click',
+    'toggleWorkspaceChatControlsBtn:click', 'toggleComposerMenuBtn:click',
+    'sendChatBtn:click', 'attachChatImageBtn:click', 'chatFileInput:change',
+    'chatAttachmentPreview:click', 'clearChatPromptBtn:click',
+    'chatPrompt:input', 'chatPrompt:keydown', 'chatPrompt:paste',
+    'chatMessages:scroll', 'chatMessages:click', 'view-workspace:scroll',
+    'session-preset-1:click', 'session-preset-2:click'
+  ];
+  requiredRegistrations.forEach((registration) => {
+    assert(
+      registrations.filter((value) => value === registration).length === 1,
+      `Chat event registration missing or duplicated: ${registration}`
+    );
+  });
+
+  target('openConversationRailBtn').dispatch('click');
+  assert(state.workspaceConversationDrawerOpen === true, 'Conversation drawer did not open');
+  target('toggleWorkspaceChatControlsBtn').dispatch('click');
+  assert(state.workspaceChatControlsExpanded === true, 'Context panel did not open');
+  target('toggleComposerMenuBtn').dispatch('click');
+  assert(state.workspaceComposerMenuOpen === true, 'Composer menu did not open');
+
+  target('view-workspace').dispatch('keydown', { key: 'Escape' });
+  assert(state.workspaceComposerMenuOpen === false, 'Escape did not close composer menu first');
+  assert(documentStub.activeElement === target('toggleComposerMenuBtn'), 'Composer menu focus did not return');
+  target('view-workspace').dispatch('keydown', { key: 'Escape' });
+  assert(state.workspaceChatControlsExpanded === false, 'Escape did not close Context second');
+  assert(documentStub.activeElement === target('toggleWorkspaceChatControlsBtn'), 'Context focus did not return');
+  target('view-workspace').dispatch('keydown', { key: 'Escape' });
+  assert(state.workspaceConversationDrawerOpen === false, 'Escape did not close conversation drawer last');
+  assert(documentStub.activeElement === target('openConversationRailBtn'), 'Conversation drawer focus did not return');
 }
 
 function main() {
