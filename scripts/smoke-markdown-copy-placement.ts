@@ -40,9 +40,10 @@ function main() {
 
   const messageBlock = functionBody(viewer, 'MessageCard');
   assert(
-    /<div className="message-body markdown-viewer">[\s\S]*<\/div>\s*<div className="message-footer">\s*<CopyButton text=\{copyContent\} label="Copy body" className="message-action message-copy-footer" \/>/s.test(messageBlock),
+    /<div className="message-body markdown-viewer">[\s\S]*<\/div>\s*<div className="message-footer">\s*<CopyButton text=\{copyContent\} label="본문 복사" className="message-action message-copy-footer" \/>/s.test(messageBlock),
     'message body copy button should render below the message body'
   );
+  assert(!messageBlock.includes('Copy body'), 'message body copy label should be Korean');
 
   assert(styles.includes('.markdown-code-footer'), 'styles should define the code footer');
   assert(/\.markdown-code-footer\s*\{[\s\S]*justify-content:\s*flex-end/.test(styles), 'code footer should align copy button to the bottom right');

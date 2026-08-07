@@ -1747,7 +1747,7 @@ function MessageCardBase({ message, index, layoutTier, inheritedCitations = {} }
         )}
       </div>
       <div className="message-footer">
-        <CopyButton text={copyContent} label="Copy body" className="message-action message-copy-footer" />
+        <CopyButton text={copyContent} label="본문 복사" className="message-action message-copy-footer" />
       </div>
     </article>
   );

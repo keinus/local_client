@@ -150,7 +150,7 @@ function checkMessagesView() {
   );
   const noop = guard.boundary('callback');
   const messagesView = createChatMessagesView({
-    state: {},
+    state: { model: 'local-mvp-model', sending: false },
     history: { pendingMessagesForThread: noop },
     rag: {
       messageRagTrace: noop,
@@ -161,12 +161,16 @@ function checkMessagesView() {
       ragTracePrelude: noop,
       citationAuditPrelude: noop
     },
-    modelService: { findModelRecord: noop },
-    getSessionPresetLabels: noop,
+    modelService: {
+      findModelRecord: (id) => id === 'local-mvp-model'
+        ? { id, label: 'Local MVP' }
+        : null
+    },
+    getSessionPresetLabels: () => ({ balanced: 'Balanced' }),
     view: {
-      currentSessionPresetKey: noop,
-      chatSuggestionCardHtml: noop,
-      workspaceRetrievalLabel: noop,
+      currentSessionPresetKey: () => 'balanced',
+      chatSuggestionCardHtml: (title, detail, prompt) => `<button data-prompt-suggestion="${prompt}">${title} · ${detail}</button>`,
+      workspaceRetrievalLabel: () => 'Wiki 20',
       workspacePromptElement: noop,
       resizeWorkspacePrompt: noop,
       afterConversationRender: noop,
@@ -179,7 +183,7 @@ function checkMessagesView() {
       syncConversationFindHighlights: noop
     },
     knowledgePorts: {
-      wikiStatCount: noop,
+      wikiStatCount: (_group, layer) => layer === 'wiki' ? 12 : 30,
       wikiDocSourceLinks: noop,
       slugifyClient: noop,
       wikiTypeFromPath: noop,
@@ -196,12 +200,18 @@ function checkMessagesView() {
     'mountChatWikiSaveActions', 'chatWikiDraftTitle',
     'closeChatWikiDraftModal', 'buildChatWikiDraft',
     'showChatWikiDraftModal', 'renderMessages', 'closeChatCitationModal',
-    'citationMetaHtml', 'showChatCitationModal', 'handleChatCitationClick'
+    'citationMetaHtml', 'showChatCitationModal', 'revealChatCitationSource',
+    'setChatCitationFeedback', 'handleChatCitationClick'
   ], 'messages view API changed');
   assert(
     messagesView.chatWikiDraftTitle({ content: '# Selected title\nbody' }) === 'Selected title',
     'Wiki draft title projection changed'
   );
+  const emptyHtml = messagesView.emptyConversationHtml();
+  assert(!emptyHtml.includes('START HERE'), 'Chat empty state should not expose an English eyebrow');
+  assert(!emptyHtml.includes('chat-empty-meta'), 'Chat empty state should not duplicate runtime Context');
+  assert(emptyHtml.includes('무엇을 함께 정리할까요?'), 'Chat empty state prompt changed');
+  assert((emptyHtml.match(/data-prompt-suggestion=/g) || []).length === 3, 'Chat starter action count changed');
 }
 
 function checkView() {

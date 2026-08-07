@@ -33,11 +33,8 @@ function createChatMessagesView({
     ragTracePrelude,
     citationAuditPrelude
   } = rag;
-  const { findModelRecord } = modelService;
   const {
-    currentSessionPresetKey,
     chatSuggestionCardHtml,
-    workspaceRetrievalLabel,
     workspacePromptElement,
     resizeWorkspacePrompt,
     afterConversationRender,
@@ -47,7 +44,6 @@ function createChatMessagesView({
   } = view;
   const { conversationFindState, syncConversationFindHighlights } = conversationFind;
   const {
-    wikiStatCount,
     wikiDocSourceLinks,
     slugifyClient,
     wikiTypeFromPath,
@@ -58,14 +54,6 @@ function createChatMessagesView({
   } = knowledgePorts;
 
   function emptyConversationHtml() {
-    const modelMeta = findModelRecord(state.model);
-    const modelLabel = String(modelMeta?.label || modelMeta?.id || state.model || 'Model').trim() || 'Model';
-    const presetKey = currentSessionPresetKey();
-    const presetLabel = getSessionPresetLabels()[presetKey] || '사용자 설정';
-    const wikiPageCount = wikiStatCount('byLayer', 'wiki');
-    const rawSourceCount = wikiStatCount('byLayer', 'raw');
-    const retrievalLabel = workspaceRetrievalLabel();
-    const knowledgeLabel = `${formatNumber(wikiPageCount)} wiki / ${formatNumber(rawSourceCount)} raw`;
     const suggestions = [
       chatSuggestionCardHtml(
         'Wiki 요약',
@@ -87,15 +75,8 @@ function createChatMessagesView({
     return `
       <section class="chat-empty-state">
         <div class="chat-empty-copy-block">
-          <span class="chat-empty-eyebrow">START HERE</span>
-          <h3 class="chat-empty-title">질문을 시작하면 이곳이 작업 타임라인이 됩니다.</h3>
-          <p class="chat-empty-copy">세로 화면에서는 첫 화면에서 바로 질문을 보낼 수 있어야 하므로, 자주 쓰는 시작 패턴을 카드로 배치했습니다.</p>
-        </div>
-        <div class="chat-empty-meta">
-          <span class="chat-empty-chip">프리셋 · ${esc(presetLabel)}</span>
-          <span class="chat-empty-chip">모델 · ${esc(modelLabel)}</span>
-          <span class="chat-empty-chip">검색 범위 · ${esc(retrievalLabel)}</span>
-          <span class="chat-empty-chip">지식 · ${esc(knowledgeLabel)}</span>
+          <h3 class="chat-empty-title">무엇을 함께 정리할까요?</h3>
+          <p class="chat-empty-copy">Wiki 근거를 찾아 요약하거나, 보강할 내용을 바로 시작할 수 있습니다.</p>
         </div>
         <div class="chat-empty-actions">
           ${suggestions}
@@ -158,9 +139,17 @@ function createChatMessagesView({
           strip.className = 'chat-source-strip';
           strip.dataset.chatSourceStrip = String(index);
           strip.setAttribute('aria-label', `답변 근거 ${citations.length}개`);
-          const label = document.createElement('span');
-          label.className = 'chat-source-strip-label';
-          label.textContent = `근거 ${citations.length}개`;
+          const toggle = document.createElement('button');
+          toggle.type = 'button';
+          toggle.className = 'chat-source-strip-toggle';
+          toggle.dataset.chatSourceToggle = '';
+          toggle.textContent = `출처 ${citations.length}개`;
+          toggle.setAttribute('aria-expanded', 'false');
+          const body = document.createElement('div');
+          body.id = `chatSourceStripBody-${index}`;
+          body.className = 'chat-source-strip-body';
+          body.hidden = true;
+          toggle.setAttribute('aria-controls', body.id);
           const list = document.createElement('div');
           list.className = 'chat-source-strip-list';
           citations.forEach((citation) => {
@@ -169,6 +158,8 @@ function createChatMessagesView({
             const sourceButton = document.createElement('button');
             sourceButton.type = 'button';
             sourceButton.className = 'message-source-chip';
+            sourceButton.dataset.chatCitationId = citationId;
+            sourceButton.setAttribute('aria-pressed', 'false');
             sourceButton.textContent = `${citationId} · ${citation?.title || citation?.wiki_path || '검색 근거'}`;
             sourceButton.title = citation?.wiki_path || citation?.source_uri || citation?.section_path || citation?.title || citationId;
             sourceButton.addEventListener('click', () => {
@@ -178,11 +169,53 @@ function createChatMessagesView({
             });
             list.appendChild(sourceButton);
           });
-          strip.append(label, list);
+          const feedback = document.createElement('p');
+          feedback.className = 'chat-source-feedback neutral';
+          feedback.setAttribute('role', 'status');
+          feedback.hidden = true;
+          body.append(list, feedback);
+          toggle.addEventListener('click', () => {
+            const expanded = toggle.getAttribute('aria-expanded') === 'true';
+            toggle.setAttribute('aria-expanded', String(!expanded));
+            body.hidden = expanded;
+          });
+          strip.append(toggle, body);
           article.insertBefore(strip, footer);
         }
       }
     });
+  }
+
+  function revealChatCitationSource(citationId) {
+    const normalized = normalizeRagCitationId(citationId);
+    if (!normalized) return null;
+    const sources = Array.from(document.querySelectorAll('#chatMessages [data-chat-citation-id]'));
+    const source = sources.find((node) => normalizeRagCitationId(node.dataset.chatCitationId) === normalized) || null;
+    const strip = source?.closest('[data-chat-source-strip]');
+    const body = strip?.querySelector('.chat-source-strip-body');
+    const toggle = strip?.querySelector('[data-chat-source-toggle]');
+    if (body) body.hidden = false;
+    toggle?.setAttribute('aria-expanded', 'true');
+    strip?.querySelectorAll('[data-chat-citation-id]').forEach((node) => {
+      const active = node === source;
+      node.classList.toggle('active', active);
+      node.setAttribute('aria-pressed', String(active));
+    });
+    return source;
+  }
+
+  function setChatCitationFeedback(citationId, text, tone = 'neutral') {
+    const source = revealChatCitationSource(citationId);
+    const strip = source?.closest('[data-chat-source-strip]')
+      || document.querySelector('#chatMessages [data-chat-source-strip]');
+    const feedback = strip?.querySelector('.chat-source-feedback');
+    if (!feedback) return null;
+    const normalizedTone = ['warning', 'danger'].includes(tone) ? tone : 'neutral';
+    const nextText = String(text || '').trim();
+    feedback.textContent = nextText;
+    feedback.className = `chat-source-feedback ${normalizedTone}`;
+    feedback.hidden = !nextText;
+    return feedback;
   }
 
   function chatWikiDraftTitle(message) {
@@ -555,8 +588,9 @@ function createChatMessagesView({
     const detail = event?.detail && typeof event.detail === 'object' ? event.detail : {};
     const citationId = normalizeRagCitationId(detail.citationId || detail.citation?.citation_id);
     const citation = detail.citation && typeof detail.citation === 'object' ? detail.citation : null;
+    revealChatCitationSource(citationId);
     if (!citationId || !citation) {
-      showChatNotice('근거 정보를 찾을 수 없습니다.', 'warning');
+      setChatCitationFeedback(citationId, '근거 정보를 찾을 수 없습니다.', 'warning');
       return;
     }
     const wikiPath = String(citation.wiki_path || wikiPathFromCitation(citation)).trim();
@@ -572,6 +606,7 @@ function createChatMessagesView({
           citation.mcp_tool_name ? `- Tool: ${citation.mcp_tool_name}` : '',
           citation.section_path ? `- Section: ${citation.section_path}` : ''
         ].filter(Boolean).join('\n');
+        setChatCitationFeedback(citationId, '');
         showChatCitationModal({
           citationId,
           citation,
@@ -579,19 +614,20 @@ function createChatMessagesView({
         });
         return;
       }
-      showChatNotice(`${citationId}는 열 수 있는 Wiki 문서가 아닙니다.`, 'warning');
+      setChatCitationFeedback(citationId, `${citationId}는 열 수 있는 Wiki 문서가 아닙니다.`, 'warning');
       return;
     }
 
     try {
       const doc = await getWikiDoc(wikiPath);
       if (!doc) {
-        showChatNotice(`${citationId} 문서를 찾을 수 없습니다: ${wikiPath}`, 'warning');
+        setChatCitationFeedback(citationId, `${citationId} 문서를 찾을 수 없습니다: ${wikiPath}`, 'warning');
         return;
       }
+      setChatCitationFeedback(citationId, '');
       showChatCitationModal({ citationId, citation: { ...citation, wiki_path: wikiPath }, doc });
     } catch (err) {
-      showChatNotice(`근거 문서 열기 실패: ${err.message}`, 'danger');
+      setChatCitationFeedback(citationId, `근거 문서 열기 실패: ${err.message}`, 'danger');
     }
   }
 
@@ -607,6 +643,8 @@ function createChatMessagesView({
     closeChatCitationModal,
     citationMetaHtml,
     showChatCitationModal,
+    revealChatCitationSource,
+    setChatCitationFeedback,
     handleChatCitationClick
   };
 }
