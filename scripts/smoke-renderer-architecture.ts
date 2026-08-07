@@ -243,6 +243,15 @@ const phase3OwnerContracts = [
     'renderAiConnectionModelCatalog', 'renderAiConnectionTokenMeta',
     'renderAiConnectionStatus'
   ]],
+  ['renderer/features/admin/pages/retrieval.ts', [
+    'createAdminRetrievalPage', 'retrievalSettingsHtml',
+    'retrievalAdvancedHtml', 'retrievalPageHtml', 'renderRetrievalHints',
+    'renderRetrievalStatus'
+  ]],
+  ['renderer/features/admin/pages/operations.ts', [
+    'createAdminOperationsPage', 'operationsMaintenanceHtml',
+    'operationsJobsHtml', 'operationsPageHtml', 'renderOperationsStatus'
+  ]],
   ['renderer/features/admin/config-form.ts', [
     'createAdminConfigForm', 'bytesToAdminMegabytes', 'previewMegabytesToBytes',
     'ensureMegabytesToBytes', 'ensurePositiveInt', 'ensureUnitNumber',
@@ -341,6 +350,8 @@ const phase3ExportContracts = [
   ]],
   ['renderer/features/admin/draft-state.ts', ['createAdminDraftState']],
   ['renderer/features/admin/pages/ai-connection.ts', ['createAdminAiConnectionPage']],
+  ['renderer/features/admin/pages/retrieval.ts', ['createAdminRetrievalPage']],
+  ['renderer/features/admin/pages/operations.ts', ['createAdminOperationsPage']],
   ['renderer/features/admin/config-form.ts', [
     'createAdminConfigForm', 'previewMegabytesToBytes',
     'previewPositiveInt', 'previewUnitNumber', 'syncAdminRangePair'
@@ -357,7 +368,11 @@ const phase3DependencyContracts = [
   ['renderer/features/admin/navigation.ts', ['../../shared/format']],
   ['renderer/features/admin/settings-search.ts', ['./navigation']],
   ['renderer/features/admin/draft-state.ts', []],
-  ['renderer/features/admin/pages/ai-connection.ts', ['../../../shared/format']]
+  ['renderer/features/admin/pages/ai-connection.ts', ['../../../shared/format']],
+  ['renderer/features/admin/pages/retrieval.ts', [
+    '../../../shared/attachments', '../../../shared/dom', '../../../shared/format'
+  ]],
+  ['renderer/features/admin/pages/operations.ts', []]
 ];
 
 const phase4OwnerContracts = [

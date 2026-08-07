@@ -28,9 +28,10 @@ function main() {
   const buildModelCatalogRequestSource = rendererFunctionSource(rendererSources, 'buildModelCatalogRequestFromForm');
   const readConfigFormSource = rendererFunctionSource(rendererSources, 'readConfigForm');
   const renderAdminVectorStatusSource = rendererFunctionSource(rendererSources, 'renderAdminVectorStatus');
+  const menuBlock = rendererDeclarationSource(rendererSources, 'MENU');
 
   assert(!htmlText.includes('view-operations'), 'top-level Operations view should be removed from index.html');
-  assert(!rendererContains(rendererSources, "{ key: 'operations'"), 'Operations should not be present in MENU');
+  assert(!menuBlock.includes("key: 'operations'"), 'Operations should not be present in MENU');
   assert(!rendererContains(rendererSources, 'operations.innerHTML'), 'Operations should not render as a standalone view');
   assert(rendererContains(rendererSources, "view === 'operations' ? 'admin'"), 'legacy operations navigation should redirect to Admin');
   assert(rendererContains(rendererSources, 'admin-command-bar'), 'Admin should use a compact command bar');
@@ -161,7 +162,6 @@ function main() {
   assert(!rendererContains(rendererSources, '운영 제어 센터'), 'Admin should not show verbose hero copy');
   assert(!rendererContains(rendererSources, '현재 위치에서 바로 저장'), 'Admin should not keep the verbose sticky action copy');
 
-  const menuBlock = rendererDeclarationSource(rendererSources, 'MENU');
   assert(menuBlock.includes("key: 'workspace'"), 'Workspace menu entry missing');
   assert(menuBlock.includes("key: 'knowledge'"), 'Knowledge menu entry missing');
   assert(menuBlock.includes("key: 'admin'"), 'Admin menu entry missing');

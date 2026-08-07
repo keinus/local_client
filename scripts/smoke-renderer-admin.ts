@@ -811,6 +811,85 @@ function checkAdminAiConnectionPage() {
   assert(html.includes('보안 저장소'), 'token persistence boundary is not explained');
 }
 
+function checkAdminRetrievalAndOperationsPages() {
+  const retrievalGuard = constructionGuard();
+  const retrievalModule = loadRendererModule(
+    repoRoot,
+    'renderer/features/admin/pages/retrieval.ts',
+    retrievalGuard.globals
+  );
+  assertExactKeys(
+    retrievalModule,
+    ['createAdminRetrievalPage'],
+    'Admin retrieval page exports changed'
+  );
+  const retrievalPage = retrievalModule.createAdminRetrievalPage({
+    state: {},
+    configHelpers: {
+      syncAdminRangePair: retrievalGuard.boundary('syncAdminRangePair', () => 20)
+    },
+    jobsView: {
+      renderAdminVectorStatus: retrievalGuard.boundary('renderAdminVectorStatus', () => undefined),
+      renderAdminVectorProgress: retrievalGuard.boundary('renderAdminVectorProgress', () => undefined)
+    }
+  });
+  retrievalGuard.assertSilent('Admin retrieval page');
+  assertExactKeys(
+    retrievalPage,
+    ['html', 'renderHints', 'renderStatus'],
+    'Admin retrieval page API changed'
+  );
+  const retrievalHtml = retrievalPage.html();
+  assert(retrievalHtml.includes('id="adminReversePacking"'), 'reverse packing missing from retrieval');
+  assert(retrievalHtml.includes('id="adminWikiRerankScoreWeight"'), 'rerank settings missing');
+  assert(!retrievalHtml.includes('id="adminFullRebuildVectorIndexBtn"'), 'maintenance leaked into retrieval');
+
+  const operationsGuard = constructionGuard();
+  const operationsModule = loadRendererModule(
+    repoRoot,
+    'renderer/features/admin/pages/operations.ts',
+    operationsGuard.globals
+  );
+  assertExactKeys(
+    operationsModule,
+    ['createAdminOperationsPage'],
+    'Admin operations page exports changed'
+  );
+  const operationsPage = operationsModule.createAdminOperationsPage({
+    agenticAdminView: {
+      adminAgenticProcessesHtml: operationsGuard.boundary(
+        'adminAgenticProcessesHtml',
+        () => '<section data-admin-processes></section>'
+      )
+    },
+    jobsView: {
+      renderAdminVectorStatus: operationsGuard.boundary('renderAdminVectorStatus', () => undefined),
+      renderAdminVectorProgress: operationsGuard.boundary('renderAdminVectorProgress', () => undefined),
+      renderOpsSummary: operationsGuard.boundary('renderOpsSummary', () => undefined),
+      renderJobs: operationsGuard.boundary('renderJobs', () => undefined),
+      renderRawJobs: operationsGuard.boundary('renderRawJobs', () => undefined)
+    }
+  });
+  operationsGuard.assertSilent('Admin operations page');
+  assertExactKeys(
+    operationsPage,
+    ['html', 'renderStatus'],
+    'Admin operations page API changed'
+  );
+  const operationsHtml = operationsPage.html();
+  for (const id of [
+    'adminPrewarmEmbeddingBtn', 'adminDrainVectorSyncBtn',
+    'adminRebuildVectorIndexBtn', 'adminFullRebuildVectorIndexBtn',
+    'adminVectorStatusGrid', 'adminVectorProgress', 'jobsList'
+  ]) {
+    assert(operationsHtml.includes(`id="${id}"`), `operations target missing: ${id}`);
+  }
+  assert(
+    operationsHtml.includes('data-admin-confirm-impact="full-reindex"'),
+    'full reindex impact metadata missing'
+  );
+}
+
 async function checkAdminControllerConstruction() {
   const guard = constructionGuard();
   const calls = [];
@@ -1279,6 +1358,7 @@ async function main() {
   checkAdminNavigation();
   checkAdminSettingsSearchAndDraft();
   checkAdminAiConnectionPage();
+  checkAdminRetrievalAndOperationsPages();
   checkAdminViewConstruction();
   await checkAdminControllerConstruction();
   await checkAdminFeatureConstruction();
