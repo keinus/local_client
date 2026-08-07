@@ -36,7 +36,7 @@ function main() {
   const agenticControllerSource = rendererSourceText(rendererSources, 'renderer/features/agentic/run-controller.ts');
   const agenticEventBindingsSource = rendererSourceText(rendererSources, 'renderer/features/agentic/events.ts');
   const agenticSmokeHookSource = rendererSourceText(rendererSources, 'renderer/features/agentic/smoke-hook.ts');
-  const agenticAdminSource = rendererSourceText(rendererSources, 'renderer/features/admin/agentic-admin.ts');
+  const agenticAdminSource = rendererSourceText(rendererSources, 'renderer/features/admin/pages/agent-runtime.ts');
   const adminConfigFormSource = rendererSourceText(rendererSources, 'renderer/features/admin/config-form.ts');
   const css = read('renderer/styles.css');
   const agenticCss = read('renderer/styles-v3/50-agentic.css');

@@ -429,6 +429,37 @@
   content: '';
 }
 
+#view-admin .admin-nav-item {
+  border-color: transparent;
+  color: var(--admin-muted);
+  background: transparent;
+}
+
+#view-admin .admin-nav-item:hover:not(:disabled) {
+  border-color: var(--admin-border);
+  color: var(--admin-text);
+  background: var(--admin-surface-raised);
+}
+
+#view-admin .admin-nav-item.active,
+#view-admin .admin-nav-item[aria-current='page'] {
+  border-color: rgba(57, 184, 143, 0.28);
+  color: var(--admin-accent-strong);
+  background: var(--admin-accent-soft);
+}
+
+#view-admin .admin-search-result-group button {
+  border-color: transparent;
+  color: var(--admin-text);
+  background: transparent;
+}
+
+#view-admin .admin-search-result-group button:hover:not(:disabled) {
+  border-color: var(--admin-border);
+  color: var(--admin-text);
+  background: var(--admin-surface-hover);
+}
+
 .admin-page-host {
   height: 100%;
   min-width: 0;
@@ -836,6 +867,66 @@
   color: var(--admin-text);
   font-size: 14px;
   text-overflow: ellipsis;
+}
+
+#view-admin .admin-meta-hero {
+  display: flex;
+  min-width: 0;
+  grid-column: 1 / -1;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  border: 1px solid var(--admin-border);
+  border-radius: var(--admin-radius-control);
+  padding: 11px 12px;
+  color: var(--admin-text);
+  background: var(--admin-surface-raised);
+}
+
+#view-admin .admin-meta-copy {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+
+#view-admin .admin-meta-label,
+#view-admin .admin-meta-note {
+  color: var(--admin-muted);
+  font-size: 10px;
+}
+
+#view-admin .admin-meta-title {
+  color: var(--admin-text);
+  font-size: 15px;
+  line-height: 1.35;
+  letter-spacing: -0.015em;
+}
+
+#view-admin .admin-meta-chip {
+  min-height: 23px;
+  border: 1px solid var(--admin-border-strong);
+  border-radius: 999px;
+  padding: 3px 7px;
+  color: var(--admin-muted);
+  background: #111920;
+  font-size: 9px;
+}
+
+#view-admin .admin-mini-stat,
+#view-admin .admin-mini-stat.good,
+#view-admin .admin-mini-stat.warning {
+  border-color: var(--admin-border);
+  border-radius: var(--admin-radius-control);
+  color: var(--admin-muted);
+  background: var(--admin-surface-raised);
+}
+
+#view-admin .admin-mini-stat.good {
+  border-color: rgba(57, 184, 143, 0.3);
+}
+
+#view-admin .admin-mini-stat.warning {
+  border-color: rgba(217, 164, 65, 0.34);
 }
 
 .admin-skills-layout,

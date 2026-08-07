@@ -1,5 +1,8 @@
 /* eslint-disable no-console */
 
+const fs = require('node:fs');
+const path = require('node:path');
+
 const {
   assert,
   parseArgs,
@@ -241,6 +244,49 @@ function buildLayoutExpression() {
   `;
 }
 
+async function captureAdminScreenshots(client, captureDir) {
+  const repoRoot = path.resolve(__dirname, '..', '..');
+  const allowedRoot = path.resolve(repoRoot, 'output', 'admin-settings-redesign');
+  const resolvedDir = path.resolve(repoRoot, captureDir);
+  if (resolvedDir !== allowedRoot && !resolvedDir.startsWith(`${allowedRoot}${path.sep}`)) {
+    throw new Error(`capture_directory_outside_admin_output:${resolvedDir}`);
+  }
+  fs.mkdirSync(resolvedDir, { recursive: true });
+  const viewports = [
+    { width: 1487, height: 1058 },
+    { width: 1440, height: 900 },
+    { width: 1024, height: 768 }
+  ];
+  const outputs = [];
+  for (const viewport of viewports) {
+    await client.send('Emulation.setDeviceMetricsOverride', {
+      width: viewport.width,
+      height: viewport.height,
+      deviceScaleFactor: 1,
+      mobile: false
+    });
+    await client.evaluate(`
+      (async () => {
+        document.querySelector('[data-view="admin"]')?.click();
+        document.querySelector('[data-admin-page="ai-connection"]')?.click();
+        await new Promise((resolve) => setTimeout(resolve, 120));
+      })();
+    `);
+    const screenshot = await client.send('Page.captureScreenshot', {
+      format: 'png',
+      fromSurface: true,
+      captureBeyondViewport: false
+    });
+    const fileName = `admin-${viewport.width}x${viewport.height}.png`;
+    const filePath = path.join(resolvedDir, fileName);
+    fs.writeFileSync(filePath, Buffer.from(screenshot.data, 'base64'));
+    const size = fs.statSync(filePath).size;
+    assert(size > 0, `empty Admin capture: ${fileName}`);
+    outputs.push({ fileName, filePath, size });
+  }
+  return outputs;
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   await waitForDebugger(args.port);
@@ -314,7 +360,11 @@ async function main() {
       }
     }
 
-    console.log(JSON.stringify({ ...result, layouts }));
+    const captures = process.env.ADMIN_UI_CAPTURE_DIR
+      ? await captureAdminScreenshots(client, process.env.ADMIN_UI_CAPTURE_DIR)
+      : [];
+
+    console.log(JSON.stringify({ ...result, layouts, ...(captures.length ? { captures } : {}) }));
   } finally {
     await client.send('Emulation.clearDeviceMetricsOverride').catch(() => undefined);
     client.close();

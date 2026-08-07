@@ -1,70 +1,80 @@
-# Full renderer UI design QA
+# Renderer UI Design QA — Admin 설정 화면 재설계
 
-## Scope
+**비교 대상**
 
-- Production renderer: `renderer/index.html`, `renderer/app.ts`, `renderer/chat-markdown-viewer.tsx`
-- Design system: `renderer/styles-v3/00-tokens.css` through `renderer/styles-v3/90-responsive.css`
-- Payload assembly: `scripts/build-renderer.ts`
-- Reference concepts:
-  - `docs/prototypes/chat-kb-agentic/concepts/chat-concept.png`
-  - `docs/prototypes/chat-kb-agentic/concepts/agentic-concept.png`
-  - `docs/prototypes/chat-kb-agentic/concepts/knowledge-concept.png`
-  - `docs/prototypes/chat-kb-agentic/concepts/admin-concept.png`
+- Source visual truth: `D:\study\local_client\.worktrees\admin-settings-redesign\docs\superpowers\specs\assets\2026-08-07-admin-settings-redesign-option-2.png`
+- Implementation screenshot: `D:\study\local_client\.worktrees\admin-settings-redesign\output\admin-settings-redesign\admin-1487x1058.png`
+- Side-by-side evidence: `D:\study\local_client\.worktrees\admin-settings-redesign\output\admin-settings-redesign\comparison-1487x1058.png`
+- Responsive evidence: `D:\study\local_client\.worktrees\admin-settings-redesign\output\admin-settings-redesign\admin-1440x900.png`, `D:\study\local_client\.worktrees\admin-settings-redesign\output\admin-settings-redesign\admin-1024x768.png`
+- Viewport: primary `1487 x 1058` CSS px; supplemental `1440 x 900`, `1024 x 768`
+- Pixels and density: source `1487 x 1058` px, implementation `1487 x 1058` px, CSS viewport `1487 x 1058`, device scale factor `1`; no density resampling
+- State: dark theme, Admin > AI 연결, populated local model state, saved settings success state
+- Crop normalization: source contains the native Windows title bar while the CDP implementation capture starts at the renderer viewport. This known chrome-only difference was excluded from product-layout findings.
 
-## Implementation result
+**Findings**
 
-The production renderer now shares one semantic token layer, one persistent dark navigation shell, consistent controls, and feature-owned layout modules. The existing Electron bridge, DOM IDs, delegated `data-*` actions, and asynchronous state machines remain intact.
+- No actionable P0/P1/P2 findings remain.
+- Fonts and typography: the implementation preserves the reference hierarchy through bold Korean display labels, compact uppercase eyebrows, readable 12–14px control copy, and restrained metadata text. Wrapping remains contained at the supplemental widths.
+- Spacing and layout rhythm: the 216px internal navigation, flexible main column, 304px status rail, 36px controls, 8px control radii, and 10px panel radii preserve the reference silhouette and density. At 1180px the status rail moves below the form; at 900px the internal navigation becomes a drawer.
+- Colors and visual tokens: graphite surfaces, muted blue-gray text, low-contrast borders, emerald selection/save states, amber token warning, and green healthy states map consistently to the selected direction.
+- Image quality and asset fidelity: the target is a data-dense settings UI without photographic or illustrative assets. Existing product icons and avatar treatment are retained; no placeholder imagery, emoji, CSS artwork, or custom SVG substitutes were introduced.
+- Copy and content: page labels, helper text, operational descriptions, connection/model/token status, and action names are coherent in Korean and match the underlying settings behavior.
+- Icons and affordances: existing icon-library assets remain aligned with navigation and actions. Active, hover, focus, disabled, dirty, success, warning, and disclosure states remain distinguishable.
+- Accessibility and resilience: focused controls show a 2px solid outline; persistent actions do not clip at the tested widths; the 900px drawer prevents the internal navigation from consuming the working area.
 
-- Global shell: four icon-led destinations, concise at-a-glance runtime facts, keyboard focus rings, drawer navigation below 1080px, and a transparent dismissal scrim.
-- Chat: conversation history is a dedicated rail; model, preset, and per-session RAG controls form a compact runtime header; the transcript remains the only flexible reading surface; the composer stays pinned and retains its 400px input cap.
-- Agentic: workspace, Git, TODO, and run history form the context rail; the transcript dominates the main surface; approvals, lazy tool details, live append behavior, and the compact command menu remain available.
-- Knowledge: real Wiki/Sources navigation remains master/detail, while creation, import, refresh, filter, bulk, maintenance, revision, lint, and change-set actions keep their current contracts.
-- Admin: save/reload/reset form a command bar; the seven sections use an ARIA tab contract; overview facts precede the connection form; endpoints and token management share a clear support column.
+**Full-view comparison evidence**
 
-## Concept comparison
+- `comparison-1487x1058.png` places the selected option 2 source and the revised implementation at the same pixel height and state.
+- The second comparison confirms the same four-region hierarchy: product navigation, Admin navigation, settings workspace, and connection/status rail.
+- Toolbar and card density differ slightly where the production app exposes real save/search state and richer model metadata; these are intentional functional constraints and do not change the selected visual direction.
 
-The concepts and implementation captures were inspected at the concepts' native 1586x992 size and at 900x1200 and 760x900.
+**Focused region comparison evidence**
 
-1. Navigation width, dark/light contrast, teal selection, and icon rhythm follow the same system across all four screens.
-2. Chat preserves the concept's conversation rail, compact model/preset controls, central reading surface, and bottom composer without replacing real RAG controls with mock data.
-3. Agentic preserves the concept's context-to-transcript hierarchy while keeping the production Git/TODO/run contracts and high-volume lazy rendering.
-4. Knowledge preserves the concept's library/detail split while rendering the actual path tree and lifecycle tools rather than a static document mock.
-5. Admin follows the generated concept's command bar, seven-section subnav, overview strip, and two-column connection layout while retaining every production field.
-6. At 761-1080px the global navigation becomes a drawer instead of leaving a reserved blank column. At 760px Chat keeps a 280px message viewport in the tested empty/default-collapsed state, while expanded settings scroll within a capped session panel.
+- A separate crop was not needed because both source and implementation are preserved at native 1:1 pixels, and the original implementation captures were inspected independently at full resolution.
+- Focused review covered the command bar, internal navigation active/inactive states, upstream/model cards, token card, status rail, typography weights, border contrast, and control radii. The `1440 x 900` and `1024 x 768` captures provided readable supplemental evidence for wrapping and responsive structure.
 
-Copy intentionally differs where the concepts use demonstration content. Production labels, live status copy, actual model metadata, Wiki counts, empty states, and security-sensitive token wording remain source-of-truth. Native Windows title/menu chrome is outside the renderer capture and was not recreated in HTML.
+**Comparison history**
 
-## Interaction and accessibility QA
+1. First comparison
+   - [P2] Every Admin navigation row inherited the emerald primary-button treatment instead of reserving the accent for the active destination.
+   - [P2] Legacy selector specificity made the model meta hero and warning stat much brighter than the graphite surface hierarchy in the source.
+   - Result: blocked.
+2. Fixes applied
+   - Added scoped inactive, hover, and active rules for `.admin-nav-item` and neutral rules for search-result buttons.
+   - Added scoped graphite rules for `.admin-meta-hero`, `.admin-mini-stat`, and their semantic variants.
+3. Revised comparison
+   - Rebuilt the renderer, restarted Electron, recaptured the same `1487 x 1058` state, regenerated the side-by-side image, and reinspected the full view plus supplemental responsive captures.
+   - The earlier P2 findings are no longer visible; no new actionable P0/P1/P2 differences were found.
 
-- Admin section tabs expose `tab`, `tabpanel`, `aria-selected`, roving `tabIndex`, and Left/Right/Home/End navigation.
-- Mobile navigation exposes `aria-expanded`, closes from its scrim and Escape, and restores focus to the menu button.
-- Chat and Agentic conversation find support Ctrl/Cmd+F, next/previous, Escape, and CSS Highlight ranges. Matching lazy Agentic tool output is hydrated only when needed and its ancestor details are revealed.
-- `:focus-visible`, reduced-motion, forced-colors, minimum mobile targets, and semantic live/log regions are preserved.
-- Agentic transcript/message segments retain `content-visibility:auto`; closed lazy code is absent from the DOM until opened or searched.
-- Knowledge and Admin keep explicit internal scroll owners. All captured viewports report no horizontal document overflow.
+**Open Questions**
 
-## Visual evidence
+- None blocking. The native title bar is intentionally outside the CDP renderer capture.
 
-- Native implementation: `C:/Users/keinu/.codex/artifacts/local-client-full-ui-qa/final-native-{workspace,agentic,knowledge,admin}.png`
-- Responsive implementation: `C:/Users/keinu/.codex/artifacts/local-client-full-ui-qa/final2-900-*.png`, `final2-760-*.png`
-- Browser method: the static concept prototype was inspected in the in-app Browser. Production UI verification used Electron CDP because the real renderer depends on the Electron preload and `window.appApi`; the in-app Browser tab did not retain that Electron-only state.
+**Implementation Checklist**
 
-## Verification
+- [x] Preserve the selected graphite/emerald visual direction.
+- [x] Keep the four-region desktop information hierarchy.
+- [x] Distinguish active navigation from inactive destinations.
+- [x] Normalize legacy bright surfaces inside the Admin scope.
+- [x] Verify desktop and compact responsive layouts.
+- [x] Verify primary search, navigation, form, save, disclosure, confirmation, and drawer interactions.
 
-- `npm.cmd run build`
-- `node build/scripts/smoke-renderer-bootstrap-resilience.js`
-- `node build/scripts/smoke-electron-security.js`
-- `node build/scripts/smoke-agentic-workspace-ui.js`
-- `node build/scripts/smoke-agentic-rendering.js`
-- `node build/scripts/smoke-conversation-find.js`
-- `node build/scripts/smoke-admin-diagnostics-ui.js`
-- `node build/scripts/smoke-knowledge-wiki-ui.js`
-- `node build/scripts/smoke-knowledge-kb-lifecycle-ui.js`
-- `node build/scripts/smoke-chat-attachment-paste-ui.js`
-- `node build/scripts/smoke-markdown-copy-placement.js`
-- `node build/scripts/smoke-html-preview.js`
-- `node build/scripts/smoke-workspace-ui.js --port 9335`
+**Verification Evidence**
 
-No unresolved horizontal overflow, renderer bootstrap, Electron security, or P0/P1 interaction regression remains in the implemented UI scope.
+- `npm.cmd run smoke:all`: build plus 128 product smoke suites passed.
+- Admin-focused regression: renderer Admin, renderer architecture, config, diagnostics UI, bootstrap resilience, Agentic Skills, Agentic MCP management, and history smokes passed.
+- Electron Admin interaction smoke passed search, seven-page navigation, draft retention, modified-only filtering, validation, successful save, failed-save retention, confirmation flows, and responsive layout checks at 1487, 1440, 1180, 1024, and 900px.
+- Electron workspace smoke passed after the Admin run, confirming the redesign did not break the surrounding product shell.
+- Residual test gap: the Admin-specific CDP script does not independently subscribe to console events. Renderer bootstrap and the broader Electron smoke paths passed without a surfaced runtime failure; direct Admin console capture remains P3 follow-up coverage.
 
-Final result: passed
+**Follow-up Polish**
+
+- [P3] A future release could replace the remaining Windows system-font fallback with a bundled Korean UI font if the product adopts one globally; this is not required for parity with the current app shell.
+
+**Previous full-renderer QA baseline**
+
+- The earlier repository-wide QA covered Chat, Agentic, Knowledge, and the previous Admin shell against the four concept images in `docs/prototypes/chat-kb-agentic/concepts/`.
+- It verified the shared semantic token layer, persistent dark navigation shell, feature-owned layouts, ARIA navigation contracts, keyboard find flows, lazy Agentic rendering, responsive drawers, reduced motion, forced colors, and internal scroll ownership.
+- Historical evidence remains under `C:\Users\keinu\.codex\artifacts\local-client-full-ui-qa\`. The current Admin comparison supersedes only the Admin portion of that baseline; it does not invalidate the other product-area findings.
+
+final result: passed

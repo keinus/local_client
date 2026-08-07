@@ -30,6 +30,7 @@ function main() {
   const preloadText = readRepoFile('preload.ts');
   const adminCss = readRepoFile('renderer', 'styles-v3', '70-admin.css');
   const responsiveStylesText = readRepoFile('renderer', 'styles-v3', '90-responsive.css');
+  const adminUiSmokeText = readRepoFile('scripts', 'smoke-admin-ui.ts');
   const buildAdminApiPathsSource = rendererFunctionSource(rendererSources, 'buildAdminApiPathsFromForm');
   const buildModelCatalogRequestSource = rendererFunctionSource(rendererSources, 'buildModelCatalogRequestFromForm');
   const readConfigFormSource = rendererFunctionSource(rendererSources, 'readConfigForm');
@@ -54,6 +55,8 @@ function main() {
   assert(responsiveStylesText.includes('@media (max-width: 1180px)'), 'status rail breakpoint missing');
   assert(responsiveStylesText.includes('@media (max-width: 900px)'), 'navigation drawer breakpoint missing');
   assert(!adminCss.includes('.admin-subnav'), 'old subnav CSS remained');
+  assert(adminUiSmokeText.includes('ADMIN_UI_CAPTURE_DIR'), 'Admin UI capture opt-in missing');
+  assert(adminUiSmokeText.includes("client.send('Page.captureScreenshot'"), 'Admin UI screenshot capture missing');
   assert(rendererContains(rendererSources, "key: 'skills'"), 'Admin should expose Skills section');
   assert(rendererDeclarationSource(rendererSources, 'adminSkillsHtml').includes('function adminSkillsHtml()'), 'Admin should render Skills section');
   assert(rendererContains(rendererSources, "key: 'mcp'"), 'Admin should expose dedicated MCP section');
