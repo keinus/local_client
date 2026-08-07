@@ -160,7 +160,17 @@ function createChatMessagesView({
             sourceButton.className = 'message-source-chip';
             sourceButton.dataset.chatCitationId = citationId;
             sourceButton.setAttribute('aria-pressed', 'false');
-            sourceButton.textContent = `${citationId} · ${citation?.title || citation?.wiki_path || '검색 근거'}`;
+            const sourceId = document.createElement('span');
+            sourceId.className = 'message-source-id';
+            sourceId.textContent = citationId;
+            const sourceCopy = document.createElement('span');
+            sourceCopy.className = 'message-source-copy';
+            const sourceTitle = document.createElement('strong');
+            sourceTitle.textContent = citation?.title || citation?.wiki_path || '검색 근거';
+            const sourceMeta = document.createElement('small');
+            sourceMeta.textContent = citation?.wiki_path || citation?.source_uri || citation?.section_path || '연결된 Wiki 근거';
+            sourceCopy.append(sourceTitle, sourceMeta);
+            sourceButton.append(sourceId, sourceCopy);
             sourceButton.title = citation?.wiki_path || citation?.source_uri || citation?.section_path || citation?.title || citationId;
             sourceButton.addEventListener('click', () => {
               window.dispatchEvent(new CustomEvent('chat:citation-click', {
@@ -440,7 +450,7 @@ function createChatMessagesView({
       box.innerHTML = combined
         .map((msg) => {
           const role = msg.role === 'user' ? 'user' : 'assistant';
-          const roleName = role === 'user' ? 'You' : 'Assistant';
+          const roleName = role === 'user' ? '나' : 'Assistant';
           const streaming = msg.streaming ? '<span class="message-streaming">streaming</span>' : '';
           const thinking = role === 'assistant' ? messageThinkingContent(msg) : '';
           const content = role === 'assistant'

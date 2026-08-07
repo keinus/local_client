@@ -1,4 +1,5 @@
 /* eslint-disable no-console */
+const fs = require('node:fs');
 const path = require('node:path');
 const { loadRendererModule } = require('./renderer-module-runtime');
 
@@ -142,6 +143,10 @@ function checkRag() {
 }
 
 function checkMessagesView() {
+  const source = fs.readFileSync(path.join(repoRoot, 'renderer', 'features', 'chat', 'messages-view.ts'), 'utf8');
+  assert(source.includes("role === 'user' ? '나' : 'Assistant'"), 'fallback Chat role label should stay localized');
+  assert(source.includes("sourceButton.className = 'message-source-chip'"), 'Chat source row owner changed');
+  assert(source.includes('message-source-id') && source.includes('message-source-copy'), 'Chat source rows should expose citation id and document metadata');
   const guard = constructionGuard();
   const { createChatMessagesView } = loadRendererModule(
     repoRoot,

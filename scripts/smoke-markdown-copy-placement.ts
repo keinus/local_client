@@ -44,6 +44,7 @@ function main() {
     'message body copy button should render below the message body'
   );
   assert(!messageBlock.includes('Copy body'), 'message body copy label should be Korean');
+  assert(messageBlock.includes("role === 'user' ? '나' : 'Assistant'"), 'user message role should use the approved Korean label');
 
   assert(styles.includes('.markdown-code-footer'), 'styles should define the code footer');
   assert(/\.markdown-code-footer\s*\{[\s\S]*justify-content:\s*flex-end/.test(styles), 'code footer should align copy button to the bottom right');

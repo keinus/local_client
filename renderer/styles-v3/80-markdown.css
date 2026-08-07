@@ -682,8 +682,8 @@
 }
 
 #view-workspace #chatMessages > .message.user {
-  width: min(72%, 700px);
-  max-width: 700px;
+  width: min(52%, 620px);
+  max-width: 620px;
   margin-left: auto;
   margin-right: max(0px, calc((100% - 980px) / 2));
   border-color: rgba(63, 131, 123, 0.34);
@@ -731,12 +731,54 @@
 }
 
 #view-workspace .message-source-chip {
-  min-height: 42px;
+  display: grid;
+  min-height: 58px;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
   border: 0;
   border-bottom: 1px solid var(--v3-line);
   border-radius: 0;
   padding: 9px 12px;
+  color: var(--v3-text);
+  background: var(--v3-surface);
   text-align: left;
+}
+
+#view-workspace .message-source-id {
+  display: inline-flex;
+  min-width: 34px;
+  min-height: 28px;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--v3-radius-xs);
+  color: var(--v3-accent-strong);
+  background: var(--v3-accent-soft);
+  font-size: var(--v3-text-xs);
+  font-weight: 800;
+}
+
+#view-workspace .message-source-copy {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+#view-workspace .message-source-copy strong,
+#view-workspace .message-source-copy small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#view-workspace .message-source-copy strong {
+  font-size: var(--v3-text-sm);
+}
+
+#view-workspace .message-source-copy small {
+  color: var(--v3-text-faint);
+  font-size: var(--v3-text-xs);
+  font-weight: 550;
 }
 
 #view-workspace .message-source-chip.active,

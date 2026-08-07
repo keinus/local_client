@@ -238,6 +238,10 @@ function main() {
   const ipcText = fs.readFileSync(path.join(repoRoot, 'src', 'ipc.ts'), 'utf8');
   const preloadText = fs.readFileSync(path.join(repoRoot, 'preload.ts'), 'utf8');
   const stylesText = fs.readFileSync(path.join(repoRoot, 'renderer', 'styles.css'), 'utf8');
+  const chatStylesText = [
+    '40-chat.css',
+    '80-markdown.css'
+  ].map((fileName) => fs.readFileSync(path.join(repoRoot, 'renderer', 'styles-v3', fileName), 'utf8')).join('\n');
   const knowledgeStylesText = fs.readFileSync(path.join(repoRoot, 'renderer', 'styles-v3', '60-knowledge.css'), 'utf8');
   const responsiveStylesText = fs.readFileSync(path.join(repoRoot, 'renderer', 'styles-v3', '90-responsive.css'), 'utf8');
   const markdownViewerText = fs.readFileSync(path.join(repoRoot, 'renderer', 'chat-markdown-viewer.tsx'), 'utf8');
@@ -385,29 +389,25 @@ function main() {
   assert(workspaceSidebarBlock.includes("searchLabel.textContent = '대화 검색';"), 'workspace search label should be readable Korean');
   assert(!workspaceSidebarBlock.includes("'+ ? ??'"), 'new chat button must not render question-mark replacement text');
   const workspaceModeBlock = rendererFunctionSource(rendererSources, 'renderWorkspaceModeUi');
-  assert(workspaceModeBlock.includes("chatToggle.textContent = chatControlsExpanded ? '세부 설정 닫기' : '세부 설정';"), 'workspace chat settings toggle copy should be readable Korean');
+  assert(workspaceModeBlock.includes("chatToggle.setAttribute('aria-expanded', String(chatControlsExpanded));"), 'workspace Context trigger should expose its expanded state');
   assert(workspaceModeBlock.includes("composerLabel.textContent = '질문';"), 'workspace composer label should be readable Korean');
   assert(!workspaceModeBlock.includes("'??"), 'workspace mode copy must not include broken question-mark labels');
-  assert(chatViewText.includes('workspace-shell workspace-console-shell'), 'workspace should use compact console shell chrome');
-  assert(chatViewText.includes('workspace-mode-panel workspace-runtime-strip'), 'workspace runtime controls should use compact Raw/Wiki-style strip chrome');
+  assert(chatViewText.includes('workspace-shell workspace-focused-shell'), 'workspace should use the Focused Canvas shell');
+  assert(chatViewText.includes('workspace-mode-panel workspace-context-grid'), 'workspace runtime controls should live in the Context grid');
+  assert(chatViewText.includes('workspace-context-label">Context'), 'workspace Context trigger should keep its approved visible label');
+  assert(chatViewText.includes('aria-label="현재 대화 Context"'), 'workspace Context panel should expose a readable accessible label');
   assert(rendererLacks(rendererSources, 'workspaceChatControlsNotice'), 'workspace should not render the duplicate top runtime summary pill');
-  assert(chatViewText.includes('workspace-runtime-primary-bar'), 'workspace should keep model and presets in a compact primary bar');
-  assert(chatViewText.includes('workspace-runtime-secondary-grid'), 'workspace should move advanced controls into a secondary panel');
+  assert(!chatViewText.includes('id="conversationStatusStrip"'), 'workspace should not render a duplicate status strip');
+  assert(!chatViewText.includes('workspace-session-panel'), 'workspace should not render persistent session settings');
   assert(chatViewText.includes('conversation-panel chat-stage-panel workspace-chat-layout'), 'workspace conversation should expose a dedicated balanced chat layout class');
   assert(chatViewText.includes('chat-scroll-wrap workspace-message-stage'), 'workspace message list should expose a dedicated flexible stage class');
-  assert(/\.workspace-console-shell\s*\{[\s\S]*grid-template-rows:\s*auto minmax\(0,\s*1fr\);/.test(stylesText), 'workspace shell should give the conversation the flexible row');
-  assert(/\.workspace-console-shell\s+\.workspace-session-header\s*\{[\s\S]*display:\s*none;/.test(stylesText), 'workspace should not spend vertical space on a large title header');
-  assert(/\.workspace-runtime-primary-bar\s*\{[\s\S]*grid-template-columns:\s*minmax\(220px,\s*1fr\) minmax\(300px,\s*auto\) auto;/.test(stylesText), 'workspace primary bar should align model, presets, and details toggle');
-  assert(/\.workspace-chat-controls-panel\[hidden\][\s\S]*display:\s*none\s*!important;/.test(stylesText), 'workspace advanced controls should honor the collapsed state');
-  assert(/\.workspace-runtime-secondary-grid,[\s\S]*grid-template-columns:\s*minmax\(230px,\s*0\.72fr\) minmax\(0,\s*1\.28fr\);/.test(stylesText), 'workspace advanced controls should use a compact two-column layout');
-  assert(/\.workspace-range-field\s*\{[^}]*grid-template-columns:\s*auto minmax\(0,\s*1fr\);/.test(stylesText), 'workspace Wiki Top-K should render as one horizontal row');
-  assert(/\.workspace-chat-layout\s*\{[\s\S]*grid-template-rows:\s*auto minmax\(0,\s*1fr\) auto;/.test(stylesText), 'workspace chat layout should keep messages between compact header and composer');
-  assert(/\.workspace-message-stage\s*\{[\s\S]*border:\s*1px solid var\(--line\);/.test(stylesText), 'workspace message stage should use the same bordered surface as Knowledge');
-  assert(/\.chat-messages\s+\.message\.assistant\s*\{[\s\S]*width:\s*min\(100%,\s*960px\);/.test(stylesText), 'assistant answers should get a wider reading column');
-  assert(/\.chat-messages\s+\.message\.user\s*\{[\s\S]*width:\s*min\(72%,\s*760px\);/.test(stylesText), 'user questions should stay narrower than assistant answers');
-  assert(/\.chat-messages\s*\{[\s\S]*--chat-prose-size:\s*14px !important;/.test(stylesText), 'workspace markdown prose should use a compact reading size');
-  assert(/\.chat-messages\s+\.markdown-viewer\s*\{[\s\S]*font-family:\s*'Noto Sans KR'/.test(stylesText), 'workspace markdown should explicitly use the app Korean UI font stack');
-  assert(/\.chat-messages\s+\.markdown-viewer h1\s*\{[\s\S]*font-size:\s*22px;/.test(stylesText), 'workspace markdown h1 should not render as oversized document title text');
+  assert(/#view-workspace \.workspace-focused-shell\s*\{[^}]*grid-template-columns:\s*minmax\(300px,\s*320px\) minmax\(0,\s*1fr\);/.test(chatStylesText), 'Focused Canvas should reserve a bounded desktop conversation rail');
+  assert(/#view-workspace \.workspace-context-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\);/.test(chatStylesText), 'Context controls should use a compact two-column grid');
+  assert(/#view-workspace \.workspace-chat-layout\s*\{[^}]*grid-template-rows:\s*minmax\(0,\s*1fr\) auto;/.test(chatStylesText), 'Focused Canvas should prioritize the transcript over the composer');
+  assert(/#view-workspace #chatMessages > \.message\s*\{[^}]*width:\s*min\(980px,\s*100%\);/.test(chatStylesText), 'assistant answers should retain the approved reading width');
+  assert(/#view-workspace #chatMessages > \.message\.user\s*\{[^}]*width:\s*min\(52%,\s*620px\);/.test(chatStylesText), 'user questions should stay narrower than assistant answers');
+  assert(/#view-workspace \.messages\s*\{[^}]*--chat-prose-size:\s*15px;/.test(chatStylesText), 'workspace markdown prose should retain the readable Focused Canvas size');
+  assert(/@media \(max-width:\s*1024px\)[\s\S]*#view-workspace \.workspace-focused-shell \.workspace-conversation-rail,[\s\S]*position:\s*fixed;/.test(responsiveStylesText), 'compact layouts should convert the conversation rail to an overlay');
   assert(bindKnowledgeEventsSource.includes("wikiRawSearch: 'wikiRawSearchDraft'") && bindKnowledgeEventsSource.includes("wikiDocSearch: 'wikiDocSearchDraft'"),
     'wiki search input should update draft state without applying the filter');
   const wikiSearchSubmitStart = bindKnowledgeEventsSource.indexOf("if (['wikiRawSearch', 'wikiDocSearch'].includes(event.target.id) && event.key === 'Enter')");

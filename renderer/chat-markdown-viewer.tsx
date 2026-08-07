@@ -1682,7 +1682,7 @@ function messageCardPropsEqual(prev, next) {
 
 function MessageCardBase({ message, index, layoutTier, inheritedCitations = {} }) {
   const role = message?.role === 'user' ? 'user' : 'assistant';
-  const roleName = role === 'user' ? 'You' : 'Assistant';
+  const roleName = role === 'user' ? '나' : 'Assistant';
   const content = String(message?.content || '');
   const thinking = String(message?.thinking || message?.reasoning || message?.reasoning_content || message?.thinking_content || '').trim();
   const attachments = role === 'user' && Array.isArray(message?.attachments) ? message.attachments : [];

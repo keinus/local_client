@@ -423,6 +423,8 @@ function buildFocusedLayoutExpression() {
         overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
         transcriptHeight: Math.round(rect('.workspace-message-stage')?.height || 0),
         railPosition: window.getComputedStyle(rail).position,
+        railTriggerWidth: Math.round(openRailButton?.getBoundingClientRect?.().width || 0),
+        railTriggerColor: window.getComputedStyle(openRailButton).color,
         railOpenAfterEscape: shell?.dataset.railOpen || '',
         railTriggerVisible: window.getComputedStyle(openRailButton).display !== 'none',
         railTriggerExpandedAfterEscape: openRailButton?.getAttribute('aria-expanded') || '',
@@ -471,8 +473,8 @@ async function main() {
     assert(desktop.composerHeight <= 120, `Short composer too tall: ${desktop.composerHeight}`);
     assert(desktop.proseWidth > 0 && desktop.proseWidth <= 800, `Assistant prose too wide: ${desktop.proseWidth}`);
     assert(
-      desktop.userWidth > 0 && desktop.userWidth <= desktop.assistantWidth * 0.72 + 2,
-      `User bubble exceeds 72% of answer width: ${desktop.userWidth}/${desktop.assistantWidth}`
+      desktop.userWidth > 0 && desktop.userWidth <= desktop.assistantWidth * 0.56 + 2,
+      `User bubble exceeds 56% of answer width: ${desktop.userWidth}/${desktop.assistantWidth}`
     );
     assert(desktop.duplicateStatusCards === 0, 'Duplicate Chat status cards remain');
     assert(desktop.persistentSessionPanel === false, 'Persistent Chat session panel remains');
@@ -534,6 +536,8 @@ async function main() {
       assert(result.transcriptHeight >= 460, `Transcript too short at ${width}px: ${result.transcriptHeight}`);
       assert(result.railPosition === 'fixed', `Conversation rail should be an overlay at ${width}px`);
       assert(result.railTriggerVisible === true, `Conversation rail trigger should be visible at ${width}px`);
+      assert(result.railTriggerWidth <= 96, `Conversation rail trigger is too wide at ${width}px: ${result.railTriggerWidth}`);
+      assert(result.railTriggerColor !== 'rgb(255, 255, 255)', `Conversation rail trigger should not use primary-button styling at ${width}px`);
       assert(result.workspaceScrimHit === 'workspaceRailScrim', `Conversation scrim missed at ${width}px: ${result.workspaceScrimHit}`);
       assert(result.workspaceScrimTabIndex === -1, `Conversation scrim should stay out of tab order at ${width}px`);
       assert(result.railOpenAfterEscape === 'false', `Escape did not close conversation rail at ${width}px`);

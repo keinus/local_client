@@ -423,6 +423,13 @@ function buildWorkspaceFocusAfterExpression() {
       }
       await wait(100);
       const prompt = document.getElementById('chatPrompt');
+      const focusProbe = document.createElement('div');
+      focusProbe.style.boxShadow = 'var(--v3-focus-ring)';
+      focusProbe.style.position = 'fixed';
+      focusProbe.style.visibility = 'hidden';
+      document.body.appendChild(focusProbe);
+      const expectedFocusRing = window.getComputedStyle(focusProbe).boxShadow;
+      focusProbe.remove();
       return {
         ok: document.getElementById('sendChatBtn')?.textContent?.trim() === '보내기',
         connected: Boolean(prompt?.isConnected),
@@ -430,7 +437,13 @@ function buildWorkspaceFocusAfterExpression() {
         disabled: Boolean(prompt?.disabled),
         readOnly: Boolean(prompt?.readOnly),
         value: prompt?.value || '',
-        boxShadow: prompt ? window.getComputedStyle(prompt).boxShadow : ''
+        boxShadow: prompt ? window.getComputedStyle(prompt).boxShadow : '',
+        focusVisible: Boolean(prompt?.matches?.(':focus-visible')),
+        composerFocusWithin: Boolean(prompt?.closest?.('.composer-shell')?.matches?.(':focus-within')),
+        composerBoxShadow: prompt?.closest?.('.composer-shell')
+          ? window.getComputedStyle(prompt.closest('.composer-shell')).boxShadow
+          : '',
+        expectedFocusRing
       };
     })();
   `;
@@ -727,7 +740,8 @@ async function main() {
       assert(focusAfter.activeId === 'chatPrompt', `workspace prompt focus should survive request release: ${JSON.stringify(focusResult)}`);
       assert(focusAfter.disabled === false && focusAfter.readOnly === false, `workspace prompt should be editable after request release: ${JSON.stringify(focusResult)}`);
       assert(focusAfter.value === 'draft while response finishes', `workspace draft should survive history refresh: ${JSON.stringify(focusResult)}`);
-      assert(String(focusAfter.boxShadow || '') !== '' && String(focusAfter.boxShadow || '') !== 'none', `focused workspace prompt should expose a visible focus ring: ${JSON.stringify(focusResult)}`);
+      assert(focusAfter.focusVisible === true && focusAfter.composerFocusWithin === true, `focused workspace prompt should own the composer focus state: ${JSON.stringify(focusResult)}`);
+      assert(focusAfter.composerBoxShadow === focusAfter.expectedFocusRing, `focused workspace composer should expose the design-token focus ring: ${JSON.stringify(focusResult)}`);
       await client.send('Emulation.setDeviceMetricsOverride', {
         width: 900,
         height: 800,

@@ -808,10 +808,21 @@
 
   #view-workspace .conversation-rail-open-btn {
     display: inline-flex;
+    width: auto;
     min-width: 52px;
     min-height: 44px;
+    flex: 0 0 auto;
     align-items: center;
     justify-content: center;
+    border-color: var(--v3-line);
+    color: var(--v3-text);
+    background: var(--v3-surface);
+  }
+
+  #view-workspace .conversation-rail-open-btn:hover:not(:disabled) {
+    border-color: rgba(63, 131, 123, 0.44);
+    color: var(--v3-accent-strong);
+    background: var(--v3-accent-soft);
   }
 
   #view-workspace .conversation-title-block {

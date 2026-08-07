@@ -1,80 +1,94 @@
-# Renderer UI Design QA — Admin 설정 화면 재설계
+# Focused Canvas Design QA
 
-**비교 대상**
+## Comparison target
 
-- Source visual truth: `docs/superpowers/specs/assets/2026-08-07-admin-settings-redesign-option-2.png`
-- Implementation screenshot: `output/admin-settings-redesign/admin-1487x1058.png`
-- Side-by-side evidence: `output/admin-settings-redesign/comparison-1487x1058.png`
-- Responsive evidence: `output/admin-settings-redesign/admin-1440x900.png`, `output/admin-settings-redesign/admin-1024x768.png`
-- Viewport: primary `1487 x 1058` CSS px; supplemental `1440 x 900`, `1024 x 768`
-- Pixels and density: source `1487 x 1058` px, implementation `1487 x 1058` px, CSS viewport `1487 x 1058`, device scale factor `1`; no density resampling
-- State: dark theme, Admin > AI 연결, populated local model state, saved settings success state
-- Crop normalization: source contains the native Windows title bar while the CDP implementation capture starts at the renderer viewport. This known chrome-only difference was excluded from product-layout findings.
+- Source visual truth: `D:\study\local_client\.worktrees\chat-focused-canvas\docs\superpowers\specs\assets\2026-08-07-chat-ui-redesign-option-1.png`
+- Primary implementation screenshot: `D:\study\local_client\.worktrees\chat-focused-canvas\output\chat-focused-canvas-qa-2026-08-07\03-conversation-1440x900.png`
+- Full-view comparison input: `D:\study\local_client\.worktrees\chat-focused-canvas\output\chat-focused-canvas-qa-2026-08-07\08-comparison-full.png`
+- Focused-region comparison input: `D:\study\local_client\.worktrees\chat-focused-canvas\output\chat-focused-canvas-qa-2026-08-07\09-comparison-focus.png`
+- Viewport: desktop `1440 × 900` CSS px; responsive checks at `900 × 900` and `760 × 900` CSS px.
+- Pixel dimensions and density: source `1487 × 1058` px; primary implementation `1440 × 900` px; comparison boards `1600 × 920` px. Electron captures used `deviceScaleFactor: 1`. The full-view board normalizes both images to equal column width; focused crops normalize the main conversation region to approximately 730 CSS px width.
+- State: light theme, active Chat workspace, realistic two-message customer-interview conversation, markdown table, one citation, collapsed source strip, short composer. Additional captures cover empty, Context-open, long-draft, source-expanded, tablet, and narrow layouts.
 
-**Findings**
+## Evidence
 
-- No actionable P0/P1/P2 findings remain.
-- Fonts and typography: the implementation preserves the reference hierarchy through bold Korean display labels, compact uppercase eyebrows, readable 12–14px control copy, and restrained metadata text. Wrapping remains contained at the supplemental widths.
-- Spacing and layout rhythm: the 216px internal navigation, flexible main column, 304px status rail, 36px controls, 8px control radii, and 10px panel radii preserve the reference silhouette and density. At 1180px the status rail moves below the form; at 900px the internal navigation becomes a drawer.
-- Colors and visual tokens: graphite surfaces, muted blue-gray text, low-contrast borders, emerald selection/save states, amber token warning, and green healthy states map consistently to the selected direction.
-- Image quality and asset fidelity: the target is a data-dense settings UI without photographic or illustrative assets. Existing product icons and avatar treatment are retained; no placeholder imagery, emoji, CSS artwork, or custom SVG substitutes were introduced.
-- Copy and content: page labels, helper text, operational descriptions, connection/model/token status, and action names are coherent in Korean and match the underlying settings behavior.
-- Icons and affordances: existing icon-library assets remain aligned with navigation and actions. Active, hover, focus, disabled, dirty, success, warning, and disclosure states remain distinguishable.
-- Accessibility and resilience: focused controls show a 2px solid outline; persistent actions do not clip at the tested widths; the 900px drawer prevents the internal navigation from consuming the working area.
+### Full-view comparison
 
-**Full-view comparison evidence**
+The combined full-view board shows the same three-region hierarchy as the source: a narrow global rail, a 320 px conversation rail, and one dominant transcript canvas with a bottom composer. The rendered app preserves the source's teal accent, white/soft-gray surfaces, restrained borders, right-aligned user question, centered answer column, table hierarchy, local source block, and short bottom composer.
 
-- `comparison-1487x1058.png` places the selected option 2 source and the revised implementation at the same pixel height and state.
-- The second comparison confirms the same four-region hierarchy: product navigation, Admin navigation, settings workspace, and connection/status rail.
-- Toolbar and card density differ slightly where the production app exposes real save/search state and richer model metadata; these are intentional functional constraints and do not change the selected visual direction.
+### Focused-region comparison
 
-**Focused region comparison evidence**
+The focused board makes the key details readable at a common scale: user-question measure, assistant heading/body hierarchy, table grid and row rhythm, citation placement, source ownership, composer height, action grouping, placeholder copy, and send-button placement. A focused comparison was required because those details were too small to judge reliably from the full-view board alone.
 
-- A separate crop was not needed because both source and implementation are preserved at native 1:1 pixels, and the original implementation captures were inspected independently at full resolution.
-- Focused review covered the command bar, internal navigation active/inactive states, upstream/model cards, token card, status rail, typography weights, border contrast, and control radii. The `1440 x 900` and `1024 x 768` captures provided readable supplemental evidence for wrapping and responsive structure.
+### Additional implementation captures
 
-**Comparison history**
+- Empty state: `output/chat-focused-canvas-qa-2026-08-07/01-empty-1440x900.png`
+- Context open: `output/chat-focused-canvas-qa-2026-08-07/02-context-open-1440x900.png`
+- Long draft: `output/chat-focused-canvas-qa-2026-08-07/04-long-draft-1440x900.png`
+- Citation source expanded: `output/chat-focused-canvas-qa-2026-08-07/05-citation-source-1440x900.png`
+- Composer keyboard focus: `output/chat-focused-canvas-qa-2026-08-07/10-composer-focus-1440x900.png`
+- Tablet: `output/chat-focused-canvas-qa-2026-08-07/06-conversation-900x900.png`
+- Narrow: `output/chat-focused-canvas-qa-2026-08-07/07-conversation-760x900.png`
 
-1. First comparison
-   - [P2] Every Admin navigation row inherited the emerald primary-button treatment instead of reserving the accent for the active destination.
-   - [P2] Legacy selector specificity made the model meta hero and warning stat much brighter than the graphite surface hierarchy in the source.
-   - Result: blocked.
-2. Fixes applied
-   - Added scoped inactive, hover, and active rules for `.admin-nav-item` and neutral rules for search-result buttons.
-   - Added scoped graphite rules for `.admin-meta-hero`, `.admin-mini-stat`, and their semantic variants.
-3. Revised comparison
-   - Rebuilt the renderer, restarted Electron, recaptured the same `1487 x 1058` state, regenerated the side-by-side image, and reinspected the full view plus supplemental responsive captures.
-   - The earlier P2 findings are no longer visible; no new actionable P0/P1/P2 differences were found.
+## Findings
 
-**Open Questions**
+No actionable P0, P1, or P2 findings remain.
 
-- None blocking. The native title bar is intentionally outside the CDP renderer capture.
+- Typography: the implementation uses the product's Korean UI stack (`Pretendard`, `Noto Sans KR`, `Malgun Gothic`, `Segoe UI` fallbacks), keeps 15 px answer prose with a readable line height, and preserves clear heading/table hierarchy. The user role is localized to `나`; Assistant remains the product's established label.
+- Spacing and layout rhythm: fixed navigation stays within the approved 92 px + 320 px footprint, answer prose stays at or below 800 px, the revised user bubble stays at or below 56% of answer width on desktop, and the short composer stays at or below 120 px. The 900 px and 760 px layouts use an overlay conversation drawer and do not introduce horizontal overflow.
+- Colors and tokens: teal accent, pale-teal user surface, neutral canvas, line colors, hover/selected states, and focus treatment consistently use existing V3 tokens. Prompt contrast remains at least 4.5:1 in the automated smoke check.
+- Image quality and asset fidelity: the target contains no photo, illustration, or decorative raster asset that needs reproduction. Existing product brand and navigation assets are retained; no CSS-art, emoji, placeholder illustration, or handcrafted SVG substitute was introduced.
+- Copy and content: visible Chat controls are concise Korean (`대화`, `첨부`, `출처`, `모드`, `더보기`, `보내기`, `본문 복사`). The source row exposes citation ID, document title, and path. Dynamic answer content differs only where the QA fixture is shorter than the mock.
+- Icons: the redesign intentionally retains the product's current shell icon family. Composer actions use the approved text labels instead of inventing new icons. The source's document/page/external glyphs are not reproduced when the live citation record does not guarantee equivalent metadata.
+- Interaction and accessibility: Context, source expansion, compact rail open/close, Escape dismissal, and focus return were exercised. Compact controls meet the 44 px target checks; scrims stay out of the tab order; no runtime console errors were captured.
 
-**Implementation Checklist**
+## Comparison history
 
-- [x] Preserve the selected graphite/emerald visual direction.
-- [x] Keep the four-region desktop information hierarchy.
-- [x] Distinguish active navigation from inactive destinations.
-- [x] Normalize legacy bright surfaces inside the Admin scope.
-- [x] Verify desktop and compact responsive layouts.
-- [x] Verify primary search, navigation, form, save, disclosure, confirmation, and drawer interactions.
+### Iteration 1 — blocked
 
-**Verification Evidence**
+- [P1] Compact conversation trigger expanded into a dominant full-width primary button at 900 px.
+  - Before evidence: `output/chat-focused-canvas-qa-2026-08-07/00-before-responsive-900x900.png`
+  - Fix: constrained the trigger to intrinsic width, removed flex growth, and applied a neutral surface treatment while preserving a 44 px target.
+  - Post-fix evidence: `output/chat-focused-canvas-qa-2026-08-07/06-conversation-900x900.png` and `07-conversation-760x900.png`.
+- [P2] Desktop user question occupied 72% of the answer width and visually dominated the assistant response.
+  - Before evidence: `output/chat-focused-canvas-qa-2026-08-07/00-before-conversation-1440x900.png`
+  - Fix: reduced the desktop user bubble to `min(52%, 620px)` while retaining the 88% narrow-layout override.
+  - Post-fix evidence: `output/chat-focused-canvas-qa-2026-08-07/03-conversation-1440x900.png` and the combined full-view board.
+- [P1] The borderless textarea removed the visible keyboard focus ring from the single-surface composer.
+  - Before evidence: `smoke:chat-attachment-paste-ui` reported an active, `:focus-visible` prompt with no token focus ring on the composer.
+  - Fix: moved focus ownership to `.composer-shell:focus-within` and applied `--v3-focus-ring` to the surface that visually owns the input.
+  - Post-fix evidence: `output/chat-focused-canvas-qa-2026-08-07/10-composer-focus-1440x900.png`; the smoke compares the resolved composer shadow with the resolved focus-ring token.
 
-- `npm.cmd run smoke:all`: build plus 128 product smoke suites passed.
-- Admin-focused regression: renderer Admin, renderer architecture, config, diagnostics UI, bootstrap resilience, Agentic Skills, Agentic MCP management, and history smokes passed.
-- Electron Admin interaction smoke passed search, seven-page navigation, draft retention, modified-only filtering, validation, successful save, failed-save retention, confirmation flows, and responsive layout checks at 1487, 1440, 1180, 1024, and 900px.
-- Electron workspace smoke passed after the Admin run, confirming the redesign did not break the surrounding product shell.
-- Residual test gap: the Admin-specific CDP script does not independently subscribe to console events. Renderer bootstrap and the broader Electron smoke paths passed without a surfaced runtime failure; direct Admin console capture remains P3 follow-up coverage.
+### Iteration 2 — passed
 
-**Follow-up Polish**
+- Re-captured the same desktop and compact states after the fixes.
+- Rebuilt the full-view and focused-region comparison inputs.
+- Confirmed no remaining actionable P0/P1/P2 mismatch in typography, spacing, colors, assets, copy, interaction states, responsiveness, or accessibility.
 
-- [P3] A future release could replace the remaining Windows system-font fallback with a bundled Korean UI font if the product adopts one globally; this is not required for parity with the current app shell.
+## Open questions
 
-**Previous full-renderer QA baseline**
+- None blocking. The English global shell labels (`Chat`, `Agentic`, `Knowledge`, `Admin`) remain an intentional existing-product convention outside the Chat-only redesign scope.
 
-- The earlier repository-wide QA covered Chat, Agentic, Knowledge, and the previous Admin shell against the four concept images in `docs/prototypes/chat-kb-agentic/concepts/`.
-- It verified the shared semantic token layer, persistent dark navigation shell, feature-owned layouts, ARIA navigation contracts, keyboard find flows, lazy Agentic rendering, responsive drawers, reduced motion, forced colors, and internal scroll ownership.
-- Historical evidence remains under `C:\Users\keinu\.codex\artifacts\local-client-full-ui-qa\`. The current Admin comparison supersedes only the Admin portion of that baseline; it does not invalidate the other product-area findings.
+## Implementation checklist
+
+- [x] Keep one dominant transcript canvas and one composer.
+- [x] Localize Context, source, copy, and composer actions.
+- [x] Keep conversation navigation fixed on desktop and overlay it below 1024 px.
+- [x] Keep source metadata attached to the owning assistant response.
+- [x] Preserve keyboard dismissal, focus return, touch targets, and overflow behavior.
+- [x] Capture and compare desktop, Context, long-draft, source-expanded, tablet, and narrow states.
+
+## Follow-up polish
+
+- [P3] If the global shell is localized in a later product-wide pass, align its English menu labels with the Korean Chat surface in one coordinated change.
+
+## Verification evidence
+
+- `npm.cmd run build`: passed.
+- Focused renderer, markdown, attachment, model-sync, conversation-find, long-prompt, Electron-security, and workspace UI smokes: passed.
+- `smoke:chat-attachment-paste-ui`: passed with the resolved composer shadow exactly matching `--v3-focus-ring` after response completion.
+- `smoke:knowledge-wiki-ui`: passed with Focused Canvas ownership assertions replacing the retired compact-console expectations.
+- `node build/scripts/smoke-all.js`: passed all 128 suites.
+- Capture run: no window, promise-rejection, or console errors recorded.
 
 final result: passed

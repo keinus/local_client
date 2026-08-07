@@ -867,6 +867,11 @@
   padding: 10px 14px;
 }
 
+#view-workspace .composer-shell:focus-within {
+  border-color: var(--v3-accent);
+  box-shadow: var(--v3-focus-ring);
+}
+
 #view-workspace .composer-label {
   position: absolute;
   width: 1px;
