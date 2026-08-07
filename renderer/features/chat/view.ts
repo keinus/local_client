@@ -193,7 +193,15 @@ function createChatView({
   }
 
   function resizeWorkspacePrompt() {
-    resizePromptElement(workspacePromptElement(), workspacePromptMaxHeight());
+    const prompt = workspacePromptElement();
+    const maxHeight = workspacePromptMaxHeight();
+    resizePromptElement(prompt, maxHeight);
+    if (!prompt) return;
+    prompt.style.height = 'auto';
+    const scrollHeight = Number(prompt.scrollHeight || 0);
+    const nextHeight = Math.max(42, Math.min(scrollHeight, maxHeight));
+    prompt.style.height = `${nextHeight}px`;
+    prompt.style.overflowY = scrollHeight > maxHeight ? 'auto' : 'hidden';
   }
 
   function workspaceChatScrollElement(el = null) {
@@ -964,7 +972,7 @@ function createChatView({
               <label class="composer-field">
                 <span id="workspaceComposerLabel" class="composer-label">질문</span>
                 <div id="chatAttachmentPreview" class="chat-attachment-preview hidden"></div>
-                <textarea id="chatPrompt" placeholder="질문을 입력하세요"></textarea>
+                <textarea id="chatPrompt" rows="1" placeholder="질문을 입력하세요"></textarea>
               </label>
               <span id="chatSystemMessage" class="notice neutral"></span>
               <div class="composer-footer">

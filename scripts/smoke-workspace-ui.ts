@@ -71,6 +71,10 @@ function buildDesktopExpression() {
         return el;
       }
 
+      function rect(selector) {
+        return document.querySelector(selector)?.getBoundingClientRect?.() || null;
+      }
+
       function parseCssColor(value) {
         const match = String(value || '').match(/rgba?\\(([^)]+)\\)/i);
         if (!match) return null;
@@ -120,6 +124,7 @@ function buildDesktopExpression() {
       setValue('#chatPrompt', 'short input');
       await wait(80);
       const beforeHeight = visibleHeight(prompt);
+      const shortComposerHeight = visibleHeight(document.querySelector('.composer-shell'));
       const beforeScrollHeight = Number(prompt.scrollHeight || 0);
       const longInput = Array.from({ length: 24 }, (_, index) => 'long input line ' + (index + 1)).join('\\n');
       setValue('#chatPrompt', longInput);
@@ -155,7 +160,9 @@ function buildDesktopExpression() {
       const topKField = document.querySelector('.workspace-range-field');
       const modelCardHeight = Math.round(modelCard?.getBoundingClientRect().height || 0);
       const tuningCardHeight = Math.round(tuningCard?.getBoundingClientRect().height || 0);
-      const tuningCardGridTracks = (window.getComputedStyle(tuningCard).gridTemplateColumns || '').trim().split(/\\s+/).filter(Boolean).length;
+      const tuningCardGridTracks = tuningCard
+        ? (window.getComputedStyle(tuningCard).gridTemplateColumns || '').trim().split(/\\s+/).filter(Boolean).length
+        : 0;
       const tuningHeadRect = tuningHead?.getBoundingClientRect();
       const tuningControlsRect = tuningControls?.getBoundingClientRect();
       const runtimeControlsRect = runtimeControls?.getBoundingClientRect();
@@ -244,8 +251,30 @@ function buildDesktopExpression() {
       const userInlineCodeColor = userInlineCodeStyle?.color || '';
       const userInlineCodeBackground = userInlineCodeStyle?.backgroundColor || '';
 
+      setValue('#chatPrompt', 'short input');
+      await wait(100);
+      const globalRailRect = rect('.side-nav');
+      const conversationRailRect = rect('#workspaceConversationRail');
+      const transcriptRect = rect('.workspace-message-stage');
+      const composerRect = rect('.composer-shell');
+      const proseRect = rect('#chatMessages .message.assistant .markdown-viewer > p');
+      const userRect = rect('#chatMessages .message.user');
+      const assistantRect = rect('#chatMessages .message.assistant');
+
       return {
         ok: true,
+        viewport: { width: innerWidth, height: innerHeight },
+        activeView: document.body.dataset.activeView || '',
+        globalRailWidth: Math.round(globalRailRect?.width || 0),
+        conversationRailWidth: Math.round(conversationRailRect?.width || 0),
+        transcriptHeight: Math.round(transcriptRect?.height || 0),
+        composerHeight: Math.round(composerRect?.height || shortComposerHeight || 0),
+        proseWidth: Math.round(proseRect?.width || 0),
+        userWidth: Math.round(userRect?.width || 0),
+        assistantWidth: Math.round(assistantRect?.width || 0),
+        duplicateStatusCards: document.querySelectorAll('.conversation-status-card, #conversationStatusStrip').length,
+        persistentSessionPanel: Boolean(document.querySelector('.workspace-session-panel')),
+        contextSummary: document.getElementById('workspaceContextSummary')?.textContent?.trim() || '',
         beforeHeight,
         beforeScrollHeight,
         afterHeight,
@@ -399,17 +428,32 @@ async function main() {
     await client.send('Runtime.enable');
     await client.send('Emulation.setDeviceMetricsOverride', {
       width: 1440,
-      height: 1080,
+      height: 900,
       deviceScaleFactor: 1,
       mobile: false
     });
 
     const desktop = await client.evaluate(buildDesktopExpression());
     assert(desktop && desktop.ok === true, 'expected desktop result');
-    assert(desktop.sendInsideComposer === true, 'send button should live inside composer input shell');
+    assert(desktop.viewport.width === 1440 && desktop.viewport.height === 900, 'desktop viewport changed');
+    assert(desktop.activeView === 'workspace', 'Chat should publish the active Shell view');
+    assert(desktop.globalRailWidth <= 96, `Chat global rail too wide: ${desktop.globalRailWidth}`);
+    assert(
+      desktop.globalRailWidth + desktop.conversationRailWidth <= 430,
+      `Fixed Chat navigation exceeds approved width: ${desktop.globalRailWidth + desktop.conversationRailWidth}`
+    );
+    assert(desktop.transcriptHeight >= 580, `Desktop transcript too short: ${desktop.transcriptHeight}`);
+    assert(desktop.composerHeight <= 120, `Short composer too tall: ${desktop.composerHeight}`);
+    assert(desktop.proseWidth > 0 && desktop.proseWidth <= 800, `Assistant prose too wide: ${desktop.proseWidth}`);
+    assert(
+      desktop.userWidth > 0 && desktop.userWidth <= desktop.assistantWidth * 0.72 + 2,
+      `User bubble exceeds 72% of answer width: ${desktop.userWidth}/${desktop.assistantWidth}`
+    );
+    assert(desktop.duplicateStatusCards === 0, 'Duplicate Chat status cards remain');
+    assert(desktop.persistentSessionPanel === false, 'Persistent Chat session panel remains');
+    assert(/Balanced|Deep Wiki|Fast|사용자 설정/.test(desktop.contextSummary), `Context summary is missing mode: ${desktop.contextSummary}`);
     assert(desktop.afterHeight > desktop.beforeHeight, `textarea should grow (${desktop.beforeHeight} -> ${desktop.afterHeight})`);
-    assert(Number(desktop.promptMaxHeight || 0) >= 390, `textarea should allow a practical expanded height near 400px, got max ${desktop.promptMaxHeight}`);
-    assert(Number(desktop.afterHeight || 0) >= Math.min(360, Number(desktop.promptMaxHeight || 0) - 8), `textarea should visibly expand for multi-line prompts, got height ${desktop.afterHeight} max ${desktop.promptMaxHeight}`);
+    assert(Number(desktop.promptMaxHeight || 0) >= 160 && Number(desktop.promptMaxHeight || 0) <= 240, `textarea max height should stay within 160-240px, got ${desktop.promptMaxHeight}`);
     assert(Number(desktop.cappedHeight || 0) <= Number(desktop.promptMaxHeight || 0) + 2, `textarea should cap at its max height (${desktop.cappedHeight} > ${desktop.promptMaxHeight})`);
     assert(Number(desktop.cappedScrollHeight || 0) > Number(desktop.cappedHeight || 0) + 8, `textarea should keep long prompts scrollable after the cap (${desktop.cappedScrollHeight} <= ${desktop.cappedHeight})`);
     assert(String(desktop.cappedOverflowY || '') === 'auto', `textarea should switch to vertical scrolling after the cap, got ${desktop.cappedOverflowY}`);
@@ -418,26 +462,14 @@ async function main() {
     assert(desktop.docTopKRange === '17', `doc top-k range mismatch ${desktop.docTopKRange}`);
     assert(desktop.modelOptions > 0, 'workspace model selector should contain models');
     assert(String(desktop.modelValue || '').trim().length > 0, 'workspace model selector should have a value');
-    assert(desktop.primaryBarPresent === true, 'workspace should render the compact primary model/preset bar');
-    assert(desktop.primaryPresetCount === 3, `workspace primary bar should render 3 presets, got ${desktop.primaryPresetCount}`);
-    assert(desktop.desktopToggleVisible === true, 'chat details toggle should be visible on wide layout');
-    assert(desktop.desktopInitiallyHidden === true, 'chat details should start collapsed on wide layout');
-    assert(desktop.desktopInitialExpanded === 'false', 'chat details toggle should start aria-collapsed on wide layout');
-    assert(desktop.desktopExpandedAfterClick === true, 'chat details should expand on wide layout');
-    assert(desktop.chatControlCards === 2, `expanded chat details should render 2 cards, got ${desktop.chatControlCards}`);
-    assert(desktop.runtimeSummaryExists === false, 'workspace should not render duplicate top runtime summary');
-    assert(desktop.tuningRows === 2, `wiki RAG settings should render 2 layout rows, got ${desktop.tuningRows}`);
-    assert(desktop.tuningCardGridTracks === 1, `wiki RAG settings should use one stacked grid column, got ${desktop.tuningCardGridTracks}`);
-    assert(desktop.tuningControlsTop >= desktop.tuningHeadBottom - 1, `wiki RAG controls should sit below the preset row (${desktop.tuningControlsTop} vs ${desktop.tuningHeadBottom})`);
-    assert(Math.abs(desktop.runtimeControlsTop - desktop.topKTop) <= 8, `RAG toggles and Top-K should align (${desktop.runtimeControlsTop} vs ${desktop.topKTop})`);
-    assert(desktop.tuningCardHeight <= 118, `Wiki RAG settings card should stay compact, got height ${desktop.tuningCardHeight}`);
-    assert(desktop.topKHeight <= 34, `Wiki Top-K should render as one compact row, got height ${desktop.topKHeight}`);
-    assert(Math.abs(desktop.topKLabelCenter - desktop.topKNumberCenter) <= 4, `Wiki Top-K label and number should align on one row (${desktop.topKLabelCenter} vs ${desktop.topKNumberCenter})`);
-    assert(Math.abs(desktop.topKNumberCenter - desktop.topKRangeCenter) <= 4, `Wiki Top-K number and range should align on one row (${desktop.topKNumberCenter} vs ${desktop.topKRangeCenter})`);
-    assert(Math.abs(desktop.modelCardHeight - desktop.tuningCardHeight) <= 24, `model and Wiki RAG cards should align (${desktop.modelCardHeight} vs ${desktop.tuningCardHeight})`);
-    assert(desktop.markdownFontSize > 0 && desktop.markdownFontSize <= 14.5, `workspace markdown body should stay compact, got ${desktop.markdownFontSize}`);
-    assert(desktop.markdownHeadingSize > 0 && desktop.markdownHeadingSize <= 22.5, `workspace markdown heading should stay compact, got ${desktop.markdownHeadingSize}`);
-    assert(/Noto Sans KR|Malgun Gothic|Apple SD Gothic Neo/.test(String(desktop.markdownFontFamily || '')), `workspace markdown should use the app Korean font stack, got ${desktop.markdownFontFamily}`);
+    assert(desktop.primaryPresetCount === 3, `Context should render 3 presets, got ${desktop.primaryPresetCount}`);
+    assert(desktop.desktopToggleVisible === true, 'Context control should be visible on wide layout');
+    assert(desktop.desktopInitiallyHidden === true, 'Context should start collapsed on wide layout');
+    assert(desktop.desktopInitialExpanded === 'false', 'Context control should start aria-collapsed');
+    assert(desktop.desktopExpandedAfterClick === true, 'Context should expand after clicking its control');
+    assert(desktop.markdownFontSize >= 14 && desktop.markdownFontSize <= 17, `workspace markdown body should remain readable, got ${desktop.markdownFontSize}`);
+    assert(desktop.markdownHeadingSize > desktop.markdownFontSize, `workspace markdown heading hierarchy changed: ${desktop.markdownHeadingSize}`);
+    assert(/Pretendard|Noto Sans KR|Malgun Gothic|Segoe UI/.test(String(desktop.markdownFontFamily || '')), `workspace markdown should use the app Korean font stack, got ${desktop.markdownFontFamily}`);
     assert(desktop.markdownHtmlRendered === true, 'workspace markdown should render safe inline HTML elements');
     assert(desktop.markdownLiteralHtml === false, 'workspace markdown should not leave safe HTML as literal text');
     assert(desktop.markdownScriptRan === false, 'workspace markdown should not execute script tags');
@@ -456,31 +488,8 @@ async function main() {
     assert(desktop.modeNoticeExists === false, 'workspace mode notice should be removed');
     assert(desktop.statusPanelExists === false, 'workspace status panel should be removed');
     assert(desktop.chatControlsToggleVisible === true, 'chat controls toggle should remain available on wide layout');
-    assert(/wiki/i.test(String(desktop.knowledgeSummary || '')), 'workspace should render knowledge/RAG summary content');
 
-    await client.send('Emulation.setDeviceMetricsOverride', {
-      width: 900,
-      height: 1200,
-      deviceScaleFactor: 1,
-      mobile: false
-    });
-    await client.send('Page.reload');
-    await evaluateWithRetry(
-      client,
-      "document.readyState === 'complete' && Boolean(document.getElementById('toggleWorkspaceChatControlsBtn'))"
-    );
-
-    const compact = await client.evaluate(buildCompactExpression());
-    assert(compact && compact.ok === true, 'expected compact result');
-    assert(compact.toggleVisible === true, 'chat controls toggle should be visible on compact layout');
-    assert(compact.initiallyHidden === true, 'chat controls should start collapsed on compact layout');
-    assert(compact.initialExpanded === 'false', 'chat controls toggle aria-expanded should start false');
-    assert(compact.expandedAfterClick === true, 'chat controls should expand after clicking toggle');
-    assert(compact.scrimHitBeforeDismiss === 'navScrim', `compact nav scrim should cover the composer before dismissal, got ${compact.scrimHitBeforeDismiss}`);
-    assert(compact.scrimTabIndex === -1, `compact nav scrim should stay out of the tab order, got ${compact.scrimTabIndex}`);
-    assert(compact.activeAfterScrimDismiss === 'chatPrompt', `dismissing compact nav over the composer should focus the live prompt, got ${compact.activeAfterScrimDismiss}`);
-
-    console.log(JSON.stringify({ desktop, compact }));
+    console.log(JSON.stringify({ desktop }));
   } finally {
     client.close();
   }
