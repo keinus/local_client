@@ -1,0 +1,98 @@
+const { adminPageKeys } = require('./navigation');
+
+function field(id, page, label, keywords = []) {
+  return Object.freeze({
+    id,
+    key: id,
+    page,
+    label,
+    keywords: Object.freeze([...keywords])
+  });
+}
+
+const ADMIN_SETTING_FIELDS = Object.freeze([
+  field('adminBaseUrl', 'ai-connection', 'Base URL', ['server', 'upstream', '연결']),
+  field('adminModelSelect', 'ai-connection', '기본 모델', ['model']),
+  field('adminProviderModelsPath', 'ai-connection', 'Local Provider models', ['endpoint', 'path']),
+  field('adminProviderChatCompletionsPath', 'ai-connection', 'Local Provider chat', ['endpoint', 'path']),
+  field('adminProviderWikiDocsPath', 'ai-connection', 'Provider Wiki docs', ['endpoint', 'path']),
+  field('adminProviderWikiQueryPath', 'ai-connection', 'Provider Wiki query', ['endpoint', 'path']),
+  field('adminUpstreamModelCatalogPath', 'ai-connection', 'Upstream models', ['endpoint', 'path']),
+  field('adminUpstreamChatCompletionsPath', 'ai-connection', 'Upstream chat', ['endpoint', 'path']),
+  field('adminUpstreamTimeoutMs', 'ai-connection', 'API 응답 제한시간', ['timeout', 'idle']),
+  field('adminRagEnabledDefault', 'retrieval', 'RAG 기본 사용', ['검색', '근거']),
+  field('adminRagMcpSearchEnabled', 'retrieval', 'MCP 데이터 근거 사용', ['검색', '근거']),
+  field('adminDocTopKDefault', 'retrieval', 'Top-K', ['문서', '개수']),
+  field('adminContextMaxCharsTotal', 'retrieval', '전체 context', ['budget', '문맥']),
+  field('adminContextDocsMaxChars', 'retrieval', '근거 context', ['budget', '문맥']),
+  field('adminUpstreamMaxBytes', 'retrieval', 'Upstream JSON budget', ['bytes', '응답']),
+  field('adminReversePacking', 'retrieval', 'Reverse Packing', ['순서', '배치']),
+  field('adminWikiSemanticSearchEnabled', 'retrieval', 'Semantic search', ['vector']),
+  field('adminWikiIncludeNeedsRefreshInRag', 'retrieval', '갱신 필요 Wiki 포함', ['stale']),
+  field('adminWikiSemanticScoreThreshold', 'retrieval', 'Score cutoff', ['threshold']),
+  field('adminWikiEmbeddingTimeoutMs', 'retrieval', 'Embedding timeout', ['제한시간']),
+  field('adminWikiRerankCandidateLimit', 'retrieval', 'Rerank candidates', ['후보']),
+  field('adminWikiRerankBatchSize', 'retrieval', 'Rerank batch', ['batch']),
+  field('adminWikiRerankMaxLength', 'retrieval', 'Rerank max tokens', ['length']),
+  field('adminWikiRerankTimeoutMs', 'retrieval', 'Rerank timeout', ['제한시간']),
+  field('adminWikiRerankScoreWeight', 'retrieval', 'Rerank weight', ['가중치']),
+  field('adminAgenticToolOutputMaxBytes', 'agent-runtime', 'Tool output max bytes', ['도구', '출력']),
+  field('adminAgenticToolPersistOverBytes', 'agent-runtime', 'Persist result over bytes', ['도구', '보관']),
+  field('adminAgenticApprovalMode', 'agent-runtime', 'Approval mode', ['승인']),
+  field('adminAgenticApprovalTimeoutMs', 'agent-runtime', 'Approval timeout', ['승인', '제한시간']),
+  field('adminAgenticAlwaysAllow', 'agent-runtime', 'Always allow', ['승인']),
+  field('adminAgenticTerminalBackend', 'agent-runtime', 'Terminal backend', ['터미널']),
+  field('adminAgenticTerminalTimeoutMs', 'agent-runtime', 'Terminal timeout', ['터미널', '제한시간']),
+  field('adminAgenticPythonPath', 'agent-runtime', 'Python path', ['실행환경']),
+  field('adminAgenticCodeMode', 'agent-runtime', 'Code mode', ['실행환경']),
+  field('adminAgenticSkillManageEnabled', 'agent-runtime', 'Skill 관리 허용', ['skill']),
+  field('adminAgenticSkillGuardMode', 'agent-runtime', 'Skill guard mode', ['skill']),
+  field('adminLogLevel', 'records', '로그 상세 수준', ['log']),
+  field('adminLogRotateMaxBytes', 'records', '로그 파일 최대 크기', ['log', 'rotation']),
+  field('adminLogRotateMaxFiles', 'records', '로그 보관 개수', ['log', 'rotation'])
+]);
+
+function normalizeSearchText(value) {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLocaleLowerCase();
+}
+
+function adminSettingById(id) {
+  const key = String(id || '');
+  return ADMIN_SETTING_FIELDS.find((row) => row.id === key) || null;
+}
+
+function searchAdminSettings(query, options = {}) {
+  const normalizedQuery = normalizeSearchText(query).trim();
+  const modifiedOnly = options.modifiedOnly === true;
+  const dirtyKeys = new Set(options.dirtyKeys || []);
+  return ADMIN_SETTING_FIELDS.filter((row) => {
+    if (modifiedOnly && !dirtyKeys.has(row.id)) return false;
+    if (!normalizedQuery) return true;
+    const haystack = normalizeSearchText([
+      row.id,
+      row.page,
+      row.label,
+      ...row.keywords
+    ].join(' '));
+    return haystack.includes(normalizedQuery);
+  });
+}
+
+function groupAdminSearchResults(results) {
+  const rows = Array.isArray(results) ? results.filter(Boolean) : [];
+  return Object.fromEntries(
+    adminPageKeys()
+      .map((page) => [page, rows.filter((row) => row.page === page)])
+      .filter(([, pageRows]) => pageRows.length > 0)
+  );
+}
+
+module.exports = {
+  ADMIN_SETTING_FIELDS,
+  adminSettingById,
+  groupAdminSearchResults,
+  searchAdminSettings
+};

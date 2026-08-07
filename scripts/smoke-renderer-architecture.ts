@@ -231,6 +231,11 @@ const phase3OwnerContracts = [
     'ADMIN_PAGE_GROUPS', 'ADMIN_PAGE_ALIASES', 'adminPageKeys',
     'normalizeAdminPage', 'adminNavigationHtml'
   ]],
+  ['renderer/features/admin/settings-search.ts', [
+    'ADMIN_SETTING_FIELDS', 'field', 'normalizeSearchText',
+    'adminSettingById', 'searchAdminSettings', 'groupAdminSearchResults'
+  ]],
+  ['renderer/features/admin/draft-state.ts', ['createAdminDraftState']],
   ['renderer/features/admin/config-form.ts', [
     'createAdminConfigForm', 'bytesToAdminMegabytes', 'previewMegabytesToBytes',
     'ensureMegabytesToBytes', 'ensurePositiveInt', 'ensureUnitNumber',
@@ -323,6 +328,11 @@ const phase3ExportContracts = [
     'ADMIN_PAGE_GROUPS', 'adminNavigationHtml', 'adminPageKeys',
     'normalizeAdminPage'
   ]],
+  ['renderer/features/admin/settings-search.ts', [
+    'ADMIN_SETTING_FIELDS', 'adminSettingById', 'groupAdminSearchResults',
+    'searchAdminSettings'
+  ]],
+  ['renderer/features/admin/draft-state.ts', ['createAdminDraftState']],
   ['renderer/features/admin/config-form.ts', [
     'createAdminConfigForm', 'previewMegabytesToBytes',
     'previewPositiveInt', 'previewUnitNumber', 'syncAdminRangePair'
@@ -336,7 +346,9 @@ const phase3ExportContracts = [
 ];
 
 const phase3DependencyContracts = [
-  ['renderer/features/admin/navigation.ts', ['../../shared/format']]
+  ['renderer/features/admin/navigation.ts', ['../../shared/format']],
+  ['renderer/features/admin/settings-search.ts', ['./navigation']],
+  ['renderer/features/admin/draft-state.ts', []]
 ];
 
 const phase4OwnerContracts = [

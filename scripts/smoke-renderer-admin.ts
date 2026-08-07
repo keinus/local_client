@@ -693,6 +693,66 @@ function checkAdminNavigation() {
   assert(state.adminSettingsHighlightId === '', 'Admin highlight default changed');
 }
 
+function checkAdminSettingsSearchAndDraft() {
+  const searchModule = loadRendererModule(
+    repoRoot,
+    'renderer/features/admin/settings-search.ts'
+  );
+  assertExactKeys(searchModule, [
+    'ADMIN_SETTING_FIELDS', 'adminSettingById', 'groupAdminSearchResults',
+    'searchAdminSettings'
+  ], 'Admin search exports changed');
+  assert(searchModule.ADMIN_SETTING_FIELDS.length === 39, 'tracked Admin field count changed');
+  assert(
+    searchModule.searchAdminSettings('timeout').map((row) => row.id).includes('adminUpstreamTimeoutMs'),
+    'timeout search missing connection setting'
+  );
+  assert(
+    searchModule.searchAdminSettings('로그').every((row) => row.page === 'records'),
+    'log search escaped the records page'
+  );
+  assert(
+    searchModule.searchAdminSettings('', {
+      dirtyKeys: ['adminBaseUrl'],
+      modifiedOnly: true
+    })[0].id === 'adminBaseUrl',
+    'modified filter changed'
+  );
+  assert(
+    Object.keys(searchModule.groupAdminSearchResults([
+      searchModule.adminSettingById('adminLogLevel'),
+      searchModule.adminSettingById('adminBaseUrl')
+    ])).join(',') === 'ai-connection,records',
+    'search result page order changed'
+  );
+
+  const draftModule = loadRendererModule(
+    repoRoot,
+    'renderer/features/admin/draft-state.ts'
+  );
+  assertExactKeys(draftModule, ['createAdminDraftState'], 'Admin draft exports changed');
+  const draft = draftModule.createAdminDraftState();
+  assertExactKeys(draft, [
+    'captureBaseline', 'commitCurrent', 'currentValues', 'dirtyCount',
+    'dirtyKeys', 'errorEntries', 'hasErrors', 'isDirty',
+    'resetToBaseline', 'setError', 'update'
+  ], 'Admin draft API changed');
+  draft.captureBaseline({ adminBaseUrl: 'http://one', adminRagEnabledDefault: true });
+  draft.update('adminBaseUrl', 'http://two');
+  assert(draft.dirtyCount() === 1 && draft.isDirty('adminBaseUrl'), 'draft dirty transition changed');
+  draft.setError('adminBaseUrl', 'URL을 입력하세요');
+  assert(draft.hasErrors() && draft.errorEntries()[0][0] === 'adminBaseUrl', 'draft error transition changed');
+  draft.update('adminBaseUrl', 'http://one');
+  draft.setError('adminBaseUrl', '');
+  assert(draft.dirtyCount() === 0 && !draft.hasErrors(), 'draft clean transition changed');
+  draft.update('adminRagEnabledDefault', false);
+  draft.commitCurrent();
+  assert(
+    draft.dirtyCount() === 0 && draft.currentValues().adminRagEnabledDefault === false,
+    'draft commit changed'
+  );
+}
+
 async function checkAdminControllerConstruction() {
   const guard = constructionGuard();
   const calls = [];
@@ -1159,6 +1219,7 @@ async function main() {
   checkAgenticAdminConstruction();
   checkAdminJobsViewConstruction();
   checkAdminNavigation();
+  checkAdminSettingsSearchAndDraft();
   checkAdminViewConstruction();
   await checkAdminControllerConstruction();
   await checkAdminFeatureConstruction();
