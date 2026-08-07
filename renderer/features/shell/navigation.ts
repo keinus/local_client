@@ -211,6 +211,7 @@ function createShellNavigation({
   }
 
   function render() {
+    document.body.dataset.activeView = state.view;
     Object.keys(VIEW_META).forEach((key) => {
       const el = document.getElementById(`view-${key}`);
       if (!el) return;

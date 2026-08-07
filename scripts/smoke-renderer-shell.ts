@@ -396,6 +396,7 @@ async function checkNavigationBehavior() {
   const root = { classList: classList('root') };
   const body = {
     classList: classList('body'),
+    dataset: {} as Record<string, string>,
     attributes: {},
     setAttribute(name, value) {
       calls.push(`body:set:${name}:${value}`);
@@ -514,6 +515,7 @@ async function checkNavigationBehavior() {
 
   calls.length = 0;
   navigation.render();
+  assert(body.dataset.activeView === 'workspace', `Shell active view dataset changed: ${body.dataset.activeView}`);
   assertSubsequence(calls, [
     'render-chat-sidebar',
     'render-chat-workspace',
@@ -532,6 +534,8 @@ async function checkNavigationBehavior() {
   allowNavigation = true;
   navigation.setView('operations');
   assert(state.view === 'admin', 'operations view alias changed');
+  navigation.render();
+  assert(body.dataset.activeView === 'admin', `Shell admin view dataset changed: ${body.dataset.activeView}`);
   navigation.setView('missing');
   assert(state.view === 'workspace', 'invalid view fallback changed');
 
