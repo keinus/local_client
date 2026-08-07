@@ -1,4 +1,4 @@
-function createChatSmokeHook({ state, view }) {
+function createChatSmokeHook({ state, view, messagesView }) {
   function chatSmokeRenderHookEnabled() {
     try {
       return String(window.localStorage?.getItem('personal-archive:chat-smoke-render-hook') || '').trim() === '1';
@@ -41,6 +41,10 @@ function createChatSmokeHook({ state, view }) {
         state.modelOptionsError = String(error || '');
         view.renderModelSelect();
         return this.snapshot();
+      },
+      showCitationModal(input = {}) {
+        messagesView.showChatCitationModal(input);
+        return Boolean(document.getElementById('chatCitationModal'));
       },
       snapshot() {
         const box = document.getElementById('chatMessages');

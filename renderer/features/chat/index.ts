@@ -97,7 +97,7 @@ function createChatFeature({
     knowledgePorts: { wikiStatCount: knowledgePorts.wikiStatCount },
     jobService
   });
-  const smokeHook = createChatSmokeHook({ state, view });
+  const smokeHook = createChatSmokeHook({ state, view, messagesView });
 
   function renderChatFeature() {
     view.renderWorkspaceModeUi();

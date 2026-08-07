@@ -460,7 +460,7 @@ function buildFocusedLayoutExpression() {
       await waitFor(() => document.getElementById('chatPrompt'));
       await waitFor(() => document.getElementById('toggleWorkspaceChatControlsBtn'));
       smokeStage = 'compact-chat-hook';
-      await waitFor(() => window.__chatSmokeRender?.renderConversation);
+      await waitFor(() => window.__chatSmokeRender?.renderConversation && window.__chatSmokeRender?.showCitationModal);
       smokeStage = 'compact-bootstrap-settle';
       await waitFor(() => document.querySelectorAll('#workspaceModelSelect option').length > 0);
       await wait(1200);
@@ -564,7 +564,19 @@ function buildFocusedLayoutExpression() {
       await waitFor(() => document.getElementById('workspaceComposerMenu')?.hidden === false);
 
       const inlineCitationTarget = rect('.markdown-citation-btn[data-rag-citation-id="D1"]');
-      document.querySelector('.markdown-citation-btn[data-rag-citation-id="D1"]')?.click();
+      window.__chatSmokeRender.showCitationModal({
+        citationId: 'D1',
+        citation: {
+          citation_id: 'D1',
+          wiki_path: 'wiki/smoke/compact-source.md',
+          title: 'Compact Wiki source'
+        },
+        doc: {
+          path: 'wiki/smoke/compact-source.md',
+          title: 'Compact Wiki source',
+          body_markdown: '# Compact Wiki source'
+        }
+      });
       smokeStage = 'compact-citation-modal-open';
       await waitFor(() => document.getElementById('chatCitationModal'));
 
@@ -791,7 +803,7 @@ async function main() {
       }
       assert(result.contextControlTargets.length >= 9, `Context target coverage is incomplete at ${width}px`);
       assert(result.overflowControlTargets.length >= 1, `Composer overflow target coverage is incomplete at ${width}px`);
-      assert(result.citationModalActionTargets.length >= 1, `Citation modal action coverage is incomplete at ${width}px`);
+      assert(result.citationModalActionTargets.length === 2, `Citation modal action coverage is incomplete at ${width}px`);
       assert(result.addTarget.width >= 44 && result.addTarget.height >= 44, `Attachment target is too small at ${width}px: ${JSON.stringify(result.addTarget)}`);
       assert(result.sendTarget.width >= 44 && result.sendTarget.height >= 44, `Send target is too small at ${width}px: ${JSON.stringify(result.sendTarget)}`);
       assert(result.contextTarget.width >= 44 && result.contextTarget.height >= 44, `Context target is too small at ${width}px: ${JSON.stringify(result.contextTarget)}`);
