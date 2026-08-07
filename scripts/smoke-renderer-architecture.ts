@@ -260,18 +260,28 @@ const phase3OwnerContracts = [
     'currentProfileId', 'syncAdminRangePair', 'syncConfigForm',
     'readConfigForm', 'buildModelCatalogRequestFromForm'
   ]],
-  ['renderer/features/admin/agentic-admin.ts', [
-    'createAgenticAdminView', 'adminSkillKey', 'adminSkillByKey',
+  ['renderer/features/admin/agentic-admin.ts', ['createAgenticAdminView']],
+  ['renderer/features/admin/pages/skills.ts', [
+    'createAdminSkillsPage', 'adminSkillKey', 'adminSkillByKey',
     'filteredAdminSkills', 'adminSkillRowHtml', 'defaultSkillTemplate',
     'adminSkillEditorHtml', 'adminSkillPackSummaryHtml', 'adminSkillsHtml',
-    'renderAdminSkills', 'defaultAgenticMcpSettings', 'adminAgenticMcpJson',
-    'adminAgenticMcpSecretWarning', 'updateAdminMcpSecretWarning',
-    'adminAgenticMcpStatusHtml', 'adminMcpConfig', 'adminMcpServersFromConfig',
-    'adminMcpStatusById', 'adminMcpInstalledRows', 'adminMcpStatusLabel',
-    'adminMcpMetricLine', 'adminMcpInstalledRowHtml', 'adminMcpManualFormHtml',
+    'renderAdminSkills'
+  ]],
+  ['renderer/features/admin/pages/mcp.ts', [
+    'createAdminMcpPage', 'mcpCurrentConfig', 'defaultAgenticMcpSettings',
+    'adminAgenticMcpJson', 'adminAgenticMcpSecretWarning',
+    'updateAdminMcpSecretWarning', 'adminAgenticMcpStatusHtml',
+    'adminMcpConfig', 'adminMcpServersFromConfig', 'adminMcpStatusById',
+    'adminMcpInstalledRows', 'adminMcpStatusLabel', 'adminMcpMetricLine',
+    'adminMcpInstalledRowHtml', 'adminMcpManualFormHtml',
     'adminMcpManifestFormHtml', 'adminMcpSelectedRow', 'adminMcpRowById',
     'adminMcpDetailsHtml', 'adminMcpManagementHtml', 'renderAdminMcpPanel',
-    'renderAdminMcpUi', 'adminAgenticToolsHtml'
+    'renderAdminMcpUi'
+  ]],
+  ['renderer/features/admin/pages/agent-runtime.ts', [
+    'createAdminAgentRuntimePage', 'adminAgenticRuntimeHtml',
+    'adminAgenticProcessesHtml', 'renderAdminAgenticRuntimeStatus',
+    'adminAgenticToolsHtml'
   ]],
   ['renderer/features/admin/jobs-view.ts', [
     'createAdminJobsView', 'metricCardHtml', 'adminMiniStatHtml',
@@ -357,6 +367,9 @@ const phase3ExportContracts = [
     'previewPositiveInt', 'previewUnitNumber', 'syncAdminRangePair'
   ]],
   ['renderer/features/admin/agentic-admin.ts', ['createAgenticAdminView']],
+  ['renderer/features/admin/pages/skills.ts', ['createAdminSkillsPage']],
+  ['renderer/features/admin/pages/mcp.ts', ['createAdminMcpPage']],
+  ['renderer/features/admin/pages/agent-runtime.ts', ['createAdminAgentRuntimePage']],
   ['renderer/features/admin/jobs-view.ts', ['createAdminJobsView']],
   ['renderer/features/admin/view.ts', ['createAdminView']],
   ['renderer/features/admin/controller.ts', ['createAdminController']],
@@ -372,7 +385,13 @@ const phase3DependencyContracts = [
   ['renderer/features/admin/pages/retrieval.ts', [
     '../../../shared/attachments', '../../../shared/dom', '../../../shared/format'
   ]],
-  ['renderer/features/admin/pages/operations.ts', []]
+  ['renderer/features/admin/pages/operations.ts', []],
+  ['renderer/features/admin/agentic-admin.ts', [
+    './pages/agent-runtime', './pages/mcp', './pages/skills'
+  ]],
+  ['renderer/features/admin/pages/skills.ts', ['../../../shared/format']],
+  ['renderer/features/admin/pages/mcp.ts', ['../../../shared/format']],
+  ['renderer/features/admin/pages/agent-runtime.ts', ['../../../shared/format']]
 ];
 
 const phase4OwnerContracts = [
@@ -1168,7 +1187,34 @@ const phase3FactoryContracts = [
       'adminAgenticMcpJson', 'adminAgenticMcpSecretWarning',
       'updateAdminMcpSecretWarning', 'adminMcpInstalledRows', 'adminMcpRowById',
       'adminMcpManagementHtml', 'renderAdminMcpPanel', 'renderAdminMcpUi',
-      'adminAgenticToolsHtml'
+      'adminAgenticProcessesHtml', 'adminAgenticRuntimeHtml',
+      'renderAdminAgenticRuntimeStatus', 'adminAgenticToolsHtml'
+    ]
+  },
+  {
+    relativePath: 'renderer/features/admin/pages/skills.ts',
+    factoryName: 'createAdminSkillsPage',
+    members: [
+      'adminSkillKey', 'adminSkillByKey', 'filteredAdminSkills',
+      'adminSkillsHtml', 'renderAdminSkills', 'defaultSkillTemplate'
+    ]
+  },
+  {
+    relativePath: 'renderer/features/admin/pages/mcp.ts',
+    factoryName: 'createAdminMcpPage',
+    members: [
+      'defaultAgenticMcpSettings', 'adminAgenticMcpJson',
+      'adminAgenticMcpSecretWarning', 'updateAdminMcpSecretWarning',
+      'adminMcpInstalledRows', 'adminMcpRowById', 'adminMcpManagementHtml',
+      'renderAdminMcpPanel', 'renderAdminMcpUi'
+    ]
+  },
+  {
+    relativePath: 'renderer/features/admin/pages/agent-runtime.ts',
+    factoryName: 'createAdminAgentRuntimePage',
+    members: [
+      'adminAgenticProcessesHtml', 'adminAgenticRuntimeHtml',
+      'renderAdminAgenticRuntimeStatus', 'adminAgenticToolsHtml'
     ]
   },
   {

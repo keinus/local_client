@@ -18,7 +18,8 @@ function readRepoFile(...parts) {
 function main() {
   const repoRoot = path.resolve(__dirname, '..', '..');
   const rendererSources = readRendererSources(repoRoot);
-  const agenticAdminText = rendererSourceText(rendererSources, 'renderer/features/admin/agentic-admin.ts');
+  const agenticAdminText = rendererSourceText(rendererSources, 'renderer/features/admin/pages/mcp.ts');
+  const skillsPageText = rendererSourceText(rendererSources, 'renderer/features/admin/pages/skills.ts');
   const htmlText = readRepoFile('renderer', 'index.html');
   const ipcText = readRepoFile('src', 'ipc.ts');
   const preloadText = readRepoFile('preload.ts');
@@ -79,9 +80,9 @@ function main() {
   assert(preloadText.includes('installAgenticMcpZip'), 'preload should expose MCP ZIP install bridge');
   assert(preloadText.includes('installAgenticMcpManifest'), 'preload should expose MCP manifest install bridge');
   assert(preloadText.includes('openPathInExplorer'), 'preload should expose Explorer open bridge');
-  assert(agenticAdminText.includes('data-admin-skill-action="import"'), 'Admin should expose skill folder import action');
-  assert(agenticAdminText.includes('data-admin-skill-action="new"'), 'Admin should expose new skill action');
-  assert(agenticAdminText.includes('data-admin-skill-action="install-superpowers"'), 'Admin should expose Superpowers skill pack install action');
+  assert(skillsPageText.includes('data-admin-skill-action="import"'), 'Admin should expose skill folder import action');
+  assert(skillsPageText.includes('data-admin-skill-action="new"'), 'Admin should expose new skill action');
+  assert(skillsPageText.includes('data-admin-skill-action="install-superpowers"'), 'Admin should expose Superpowers skill pack install action');
   assert(rendererContains(rendererSources, 'listAgenticSkillPacks'), 'Admin should call skill pack list API');
   assert(preloadText.includes('installSuperpowersSkillPack'), 'preload should expose Superpowers skill pack installer');
   assert(ipcText.includes("agentic:list-skill-packs"), 'IPC should expose skill pack list handler');

@@ -305,7 +305,7 @@ function checkAgenticAdminConstruction() {
     adminAgenticToolError: '',
     adminAgenticToolLoading: false
   };
-  const view = agenticModule.createAgenticAdminView({
+  const dependencies = {
     state,
     getCurrentConfig: guard.boundary('getCurrentConfig', () => ({
       agentic: {
@@ -324,31 +324,77 @@ function checkAgenticAdminConstruction() {
       }
     })),
     renderAdminUi: guard.boundary('renderAdminUi', () => undefined)
-  });
+  };
+
+  const skillsModule = loadRendererModule(
+    repoRoot,
+    'renderer/features/admin/pages/skills.ts',
+    guard.globals
+  );
+  const mcpModule = loadRendererModule(
+    repoRoot,
+    'renderer/features/admin/pages/mcp.ts',
+    guard.globals
+  );
+  const runtimeModule = loadRendererModule(
+    repoRoot,
+    'renderer/features/admin/pages/agent-runtime.ts',
+    guard.globals
+  );
+  assertExactKeys(skillsModule, ['createAdminSkillsPage'], 'Admin Skills page exports changed');
+  assertExactKeys(mcpModule, ['createAdminMcpPage'], 'Admin MCP page exports changed');
+  assertExactKeys(runtimeModule, ['createAdminAgentRuntimePage'], 'Admin runtime page exports changed');
+  const skillsPage = skillsModule.createAdminSkillsPage(dependencies);
+  const mcpPage = mcpModule.createAdminMcpPage(dependencies);
+  const runtimePage = runtimeModule.createAdminAgentRuntimePage(dependencies);
+  guard.assertSilent('Agentic Admin pages');
+  assertExactKeys(skillsPage, [
+    'adminSkillByKey', 'adminSkillKey', 'adminSkillsHtml',
+    'defaultSkillTemplate', 'filteredAdminSkills', 'renderAdminSkills'
+  ], 'Admin Skills page API changed');
+  assertExactKeys(mcpPage, [
+    'adminAgenticMcpJson', 'adminAgenticMcpSecretWarning',
+    'adminMcpInstalledRows', 'adminMcpManagementHtml', 'adminMcpRowById',
+    'defaultAgenticMcpSettings', 'renderAdminMcpPanel', 'renderAdminMcpUi',
+    'updateAdminMcpSecretWarning'
+  ], 'Admin MCP page API changed');
+  assertExactKeys(runtimePage, [
+    'adminAgenticProcessesHtml', 'adminAgenticRuntimeHtml',
+    'adminAgenticToolsHtml', 'renderAdminAgenticRuntimeStatus'
+  ], 'Admin runtime page API changed');
+  const runtimeHtml = runtimePage.adminAgenticRuntimeHtml();
+  for (const id of [
+    'adminAgenticToolOutputMaxBytes', 'adminAgenticToolPersistOverBytes',
+    'adminAgenticApprovalMode', 'adminAgenticApprovalTimeoutMs',
+    'adminAgenticAlwaysAllow', 'adminAgenticTerminalBackend',
+    'adminAgenticTerminalTimeoutMs', 'adminAgenticPythonPath',
+    'adminAgenticCodeMode', 'adminAgenticSkillManageEnabled',
+    'adminAgenticSkillGuardMode'
+  ]) {
+    assert(runtimeHtml.includes(`id="${id}"`), `Admin runtime setting missing: ${id}`);
+  }
+  assert(!runtimeHtml.includes('data-admin-process-kill'), 'process action leaked into runtime settings');
+  const processesHtml = runtimePage.adminAgenticProcessesHtml();
+  assert(processesHtml.includes('data-admin-process-kill="proc-a"'), 'Admin process action markup changed');
+  assert(!processesHtml.includes('id="adminAgenticToolOutputMaxBytes"'), 'runtime setting leaked into processes');
+
+  const view = agenticModule.createAgenticAdminView(dependencies);
   guard.assertSilent('Agentic Admin view');
   assertExactKeys(view, [
-    'adminSkillKey',
-    'adminSkillByKey',
-    'filteredAdminSkills',
-    'adminSkillsHtml',
-    'renderAdminSkills',
-    'defaultSkillTemplate',
-    'defaultAgenticMcpSettings',
-    'adminAgenticMcpJson',
-    'adminAgenticMcpSecretWarning',
-    'updateAdminMcpSecretWarning',
-    'adminMcpInstalledRows',
-    'adminMcpRowById',
-    'adminMcpManagementHtml',
-    'renderAdminMcpPanel',
-    'renderAdminMcpUi',
-    'adminAgenticToolsHtml'
-  ], 'Agentic Admin view API changed');
+    'adminAgenticMcpJson', 'adminAgenticMcpSecretWarning',
+    'adminAgenticProcessesHtml', 'adminAgenticRuntimeHtml',
+    'adminAgenticToolsHtml', 'adminMcpInstalledRows', 'adminMcpManagementHtml',
+    'adminMcpRowById', 'adminSkillByKey', 'adminSkillKey', 'adminSkillsHtml',
+    'defaultAgenticMcpSettings', 'defaultSkillTemplate', 'filteredAdminSkills',
+    'renderAdminAgenticRuntimeStatus', 'renderAdminMcpPanel',
+    'renderAdminMcpUi', 'renderAdminSkills',
+    'updateAdminMcpSecretWarning'
+  ], 'Agentic Admin compatibility API changed');
   assert(view.filteredAdminSkills().map((skill) => skill.name).join(',') === 'user-skill', 'Admin skill filtering changed');
   assert(view.adminSkillKey({ origin: 'user', name: 'user-skill' }) === 'user:user-skill', 'Admin skill key changed');
   assert(view.adminAgenticMcpSecretWarning().includes('server-a.API_KEY'), 'Admin MCP secret warning changed');
   assert(view.adminMcpInstalledRows().map((row) => row.id).join(',') === 'server-a,server-b', 'Admin MCP row merge order changed');
-  assert(view.adminAgenticToolsHtml().includes('data-admin-process-kill="proc-a"'), 'Admin process action markup changed');
+  assert(view.adminAgenticToolsHtml().includes('data-admin-process-kill="proc-a"'), 'Admin compatibility markup changed');
 }
 
 function checkAdminJobsViewConstruction() {
