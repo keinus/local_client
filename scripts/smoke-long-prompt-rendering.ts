@@ -143,20 +143,21 @@ async function main() {
 
       for (const [surface, snapshot] of Object.entries(result || {})) {
         const row: any = snapshot;
+        const expectedMaxHeight = surface === 'chat' ? '240px' : '400px';
         assert(
           Number(row?.longPrompt?.scrollHeightReads || 0) === 0,
           `${surface} long prompt should skip scrollHeight reads, got ${row?.longPrompt?.scrollHeightReads}`
         );
         assert(
-          row?.longPrompt?.height === '400px',
-          `${surface} long prompt should use the 400px cap, got ${row?.longPrompt?.height}`
+          row?.longPrompt?.height === expectedMaxHeight,
+          `${surface} long prompt should use the ${expectedMaxHeight} cap, got ${row?.longPrompt?.height}`
         );
         assert(
           row?.longPrompt?.overflowY === 'auto',
           `${surface} long prompt should scroll vertically, got ${row?.longPrompt?.overflowY}`
         );
         assert(
-          row?.longPrompt?.maxHeight === '400px',
+          row?.longPrompt?.maxHeight === expectedMaxHeight,
           `${surface} long prompt should retain the responsive max-height variable, got ${row?.longPrompt?.maxHeight}`
         );
         assert(

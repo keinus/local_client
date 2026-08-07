@@ -28,6 +28,8 @@ const {
   prepareChatTextAttachment
 } = require('../../shared/attachments');
 
+const CHAT_PROMPT_AUTOSIZE_CHAR_LIMIT = 32 * 1024;
+
 function createChatView({
   state,
   modelService,
@@ -195,8 +197,13 @@ function createChatView({
   function resizeWorkspacePrompt() {
     const prompt = workspacePromptElement();
     const maxHeight = workspacePromptMaxHeight();
-    resizePromptElement(prompt, maxHeight);
     if (!prompt) return;
+    prompt.style.setProperty('--workspace-prompt-max-height', `${maxHeight}px`);
+    if (String(prompt.value || '').length >= CHAT_PROMPT_AUTOSIZE_CHAR_LIMIT) {
+      prompt.style.height = `${maxHeight}px`;
+      prompt.style.overflowY = 'auto';
+      return;
+    }
     prompt.style.height = 'auto';
     const scrollHeight = Number(prompt.scrollHeight || 0);
     const nextHeight = Math.max(42, Math.min(scrollHeight, maxHeight));

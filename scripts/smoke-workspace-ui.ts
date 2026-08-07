@@ -351,7 +351,7 @@ function buildDesktopExpression() {
   `;
 }
 
-function buildCompactExpression() {
+function buildFocusedLayoutExpression() {
   return `
     (async () => {
       const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -371,22 +371,34 @@ function buildCompactExpression() {
       window.dispatchEvent(new Event('resize'));
       await wait(180);
 
-      const toggle = document.getElementById('toggleWorkspaceChatControlsBtn');
-      const panel = document.getElementById('workspaceChatControlsPanel');
-      const initiallyHidden = Boolean(panel?.hidden);
-      const toggleVisible = window.getComputedStyle(toggle).display !== 'none';
-      const initialExpanded = String(toggle?.getAttribute('aria-expanded') || '');
-
-      if (!toggleVisible) throw new Error('chat_toggle_not_visible');
-      toggle.click();
-      await waitFor(() => panel && !panel.hidden);
-
+      const rect = (selector) => document.querySelector(selector)?.getBoundingClientRect?.() || null;
+      const shell = document.querySelector('.workspace-shell');
       const prompt = document.getElementById('chatPrompt');
       const promptRect = prompt.getBoundingClientRect();
       const promptPoint = {
         x: promptRect.left + (promptRect.width / 2),
         y: promptRect.top + (promptRect.height / 2)
       };
+
+      const openRailButton = document.getElementById('openConversationRailBtn');
+      const rail = document.getElementById('workspaceConversationRail');
+      const workspaceScrim = document.getElementById('workspaceRailScrim');
+      openRailButton?.click();
+      await waitFor(() => shell?.dataset.railOpen === 'true');
+      const railRect = rail?.getBoundingClientRect();
+      const workspaceScrimPoint = {
+        x: Math.min(innerWidth - 12, (railRect?.right || 0) + 24),
+        y: Math.max(80, innerHeight / 2)
+      };
+      const workspaceScrimHit = document.elementFromPoint(workspaceScrimPoint.x, workspaceScrimPoint.y)?.id || '';
+      document.getElementById('view-workspace')?.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true
+      }));
+      await waitFor(() => shell?.dataset.railOpen === 'false');
+      const railFocusAfterEscape = document.activeElement?.id || '';
+
       document.getElementById('openNavBtn')?.click();
       await waitFor(() => document.body.classList.contains('nav-open'));
       const hitBeforeDismiss = document.elementFromPoint(promptPoint.x, promptPoint.y);
@@ -401,12 +413,25 @@ function buildCompactExpression() {
       await waitFor(() => !document.body.classList.contains('nav-open'));
       await wait(80);
 
+      const addTarget = rect('#attachChatImageBtn');
+      const sendTarget = rect('#sendChatBtn');
+      const contextTarget = rect('#toggleWorkspaceChatControlsBtn');
+
       return {
         ok: true,
-        toggleVisible,
-        initiallyHidden,
-        initialExpanded,
-        expandedAfterClick: !panel.hidden,
+        viewport: { width: innerWidth, height: innerHeight },
+        overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        transcriptHeight: Math.round(rect('.workspace-message-stage')?.height || 0),
+        railPosition: window.getComputedStyle(rail).position,
+        railOpenAfterEscape: shell?.dataset.railOpen || '',
+        railTriggerVisible: window.getComputedStyle(openRailButton).display !== 'none',
+        railTriggerExpandedAfterEscape: openRailButton?.getAttribute('aria-expanded') || '',
+        workspaceScrimHit,
+        workspaceScrimTabIndex: Number(workspaceScrim?.tabIndex),
+        railFocusAfterEscape,
+        addTarget: { width: Math.round(addTarget?.width || 0), height: Math.round(addTarget?.height || 0) },
+        sendTarget: { width: Math.round(sendTarget?.width || 0), height: Math.round(sendTarget?.height || 0) },
+        contextTarget: { width: Math.round(contextTarget?.width || 0), height: Math.round(contextTarget?.height || 0) },
         scrimHitBeforeDismiss: hitBeforeDismiss?.id || '',
         scrimTabIndex: Number(scrim?.tabIndex),
         activeAfterScrimDismiss: document.activeElement?.id || ''
@@ -489,7 +514,41 @@ async function main() {
     assert(desktop.statusPanelExists === false, 'workspace status panel should be removed');
     assert(desktop.chatControlsToggleVisible === true, 'chat controls toggle should remain available on wide layout');
 
-    console.log(JSON.stringify({ desktop }));
+    const compact = [];
+    for (const width of [900, 760]) {
+      await client.send('Emulation.setDeviceMetricsOverride', {
+        width,
+        height: 900,
+        deviceScaleFactor: 1,
+        mobile: false
+      });
+      await client.send('Page.reload');
+      await evaluateWithRetry(
+        client,
+        "document.readyState === 'complete' && Boolean(document.getElementById('openConversationRailBtn'))"
+      );
+      const result = await client.evaluate(buildFocusedLayoutExpression());
+      assert(result && result.ok === true, `expected focused layout result at ${width}px`);
+      assert(result.viewport.width === width && result.viewport.height === 900, `focused viewport changed at ${width}px`);
+      assert(result.overflowX === 0, `Horizontal overflow at ${width}px: ${result.overflowX}`);
+      assert(result.transcriptHeight >= 460, `Transcript too short at ${width}px: ${result.transcriptHeight}`);
+      assert(result.railPosition === 'fixed', `Conversation rail should be an overlay at ${width}px`);
+      assert(result.railTriggerVisible === true, `Conversation rail trigger should be visible at ${width}px`);
+      assert(result.workspaceScrimHit === 'workspaceRailScrim', `Conversation scrim missed at ${width}px: ${result.workspaceScrimHit}`);
+      assert(result.workspaceScrimTabIndex === -1, `Conversation scrim should stay out of tab order at ${width}px`);
+      assert(result.railOpenAfterEscape === 'false', `Escape did not close conversation rail at ${width}px`);
+      assert(result.railTriggerExpandedAfterEscape === 'false', `Conversation trigger aria state changed at ${width}px`);
+      assert(result.railFocusAfterEscape === 'openConversationRailBtn', `Conversation trigger focus did not return at ${width}px`);
+      assert(result.addTarget.width >= 44 && result.addTarget.height >= 44, `Attachment target is too small at ${width}px: ${JSON.stringify(result.addTarget)}`);
+      assert(result.sendTarget.width >= 44 && result.sendTarget.height >= 44, `Send target is too small at ${width}px: ${JSON.stringify(result.sendTarget)}`);
+      assert(result.contextTarget.width >= 44 && result.contextTarget.height >= 44, `Context target is too small at ${width}px: ${JSON.stringify(result.contextTarget)}`);
+      assert(result.scrimHitBeforeDismiss === 'navScrim', `Global nav scrim missed at ${width}px: ${result.scrimHitBeforeDismiss}`);
+      assert(result.scrimTabIndex === -1, `Global nav scrim should stay out of tab order at ${width}px`);
+      assert(result.activeAfterScrimDismiss === 'chatPrompt', `Global nav dismissal should focus Chat prompt at ${width}px`);
+      compact.push(result);
+    }
+
+    console.log(JSON.stringify({ desktop, compact }));
   } finally {
     client.close();
   }
