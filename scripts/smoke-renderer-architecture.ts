@@ -236,6 +236,13 @@ const phase3OwnerContracts = [
     'adminSettingById', 'searchAdminSettings', 'groupAdminSearchResults'
   ]],
   ['renderer/features/admin/draft-state.ts', ['createAdminDraftState']],
+  ['renderer/features/admin/pages/ai-connection.ts', [
+    'createAdminAiConnectionPage', 'aiConnectionModelMetaValue',
+    'aiConnectionCurrentConfig', 'aiConnectionSettingsHtml',
+    'aiConnectionEndpointsHtml', 'aiConnectionTokenHtml', 'aiConnectionHtml',
+    'renderAiConnectionModelCatalog', 'renderAiConnectionTokenMeta',
+    'renderAiConnectionStatus'
+  ]],
   ['renderer/features/admin/config-form.ts', [
     'createAdminConfigForm', 'bytesToAdminMegabytes', 'previewMegabytesToBytes',
     'ensureMegabytesToBytes', 'ensurePositiveInt', 'ensureUnitNumber',
@@ -333,6 +340,7 @@ const phase3ExportContracts = [
     'searchAdminSettings'
   ]],
   ['renderer/features/admin/draft-state.ts', ['createAdminDraftState']],
+  ['renderer/features/admin/pages/ai-connection.ts', ['createAdminAiConnectionPage']],
   ['renderer/features/admin/config-form.ts', [
     'createAdminConfigForm', 'previewMegabytesToBytes',
     'previewPositiveInt', 'previewUnitNumber', 'syncAdminRangePair'
@@ -348,7 +356,8 @@ const phase3ExportContracts = [
 const phase3DependencyContracts = [
   ['renderer/features/admin/navigation.ts', ['../../shared/format']],
   ['renderer/features/admin/settings-search.ts', ['./navigation']],
-  ['renderer/features/admin/draft-state.ts', []]
+  ['renderer/features/admin/draft-state.ts', []],
+  ['renderer/features/admin/pages/ai-connection.ts', ['../../../shared/format']]
 ];
 
 const phase4OwnerContracts = [

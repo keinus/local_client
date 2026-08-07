@@ -753,6 +753,64 @@ function checkAdminSettingsSearchAndDraft() {
   );
 }
 
+function checkAdminAiConnectionPage() {
+  const guard = constructionGuard();
+  const pageModule = loadRendererModule(
+    repoRoot,
+    'renderer/features/admin/pages/ai-connection.ts',
+    guard.globals
+  );
+  assertExactKeys(
+    pageModule,
+    ['createAdminAiConnectionPage'],
+    'AI connection page exports changed'
+  );
+  const page = pageModule.createAdminAiConnectionPage({
+    state: {
+      adminModelOptions: [],
+      adminModelOptionsLoading: false,
+      adminModelOptionsError: '',
+      adminModelOptionsSourceUrl: '',
+      configSnapshot: { saved: { upstream: { model: 'model-a' } } },
+      model: 'model-a',
+      status: { upstream: { appliedBaseUrl: 'http://127.0.0.1:8080' } },
+      tokenMeta: { exists: true }
+    },
+    getCurrentConfig: guard.boundary('getCurrentConfig', () => ({
+      provider: { upstreamTimeoutMs: 900000 },
+      upstream: { baseUrl: 'http://127.0.0.1:8080', model: 'model-a' }
+    })),
+    modelService: {
+      fallbackModelId: guard.boundary('fallbackModelId', () => 'model-a'),
+      availableAdminModelRecords: guard.boundary('availableAdminModelRecords', () => []),
+      findAdminModelRecord: guard.boundary('findAdminModelRecord', () => null),
+      findModelRecord: guard.boundary('findModelRecord', () => null)
+    },
+    adminMiniStatHtml: guard.boundary('adminMiniStatHtml', () => '<article></article>'),
+    setNotice: guard.boundary('setNotice', () => undefined)
+  });
+  guard.assertSilent('AI connection page');
+  assertExactKeys(
+    page,
+    ['html', 'renderModelCatalog', 'renderStatus', 'renderTokenMeta'],
+    'AI connection page API changed'
+  );
+  const html = page.html();
+  for (const id of [
+    'adminBaseUrl', 'adminModelSelect', 'adminProviderModelsPath',
+    'adminProviderChatCompletionsPath', 'adminProviderWikiDocsPath',
+    'adminProviderWikiQueryPath', 'adminUpstreamModelCatalogPath',
+    'adminUpstreamChatCompletionsPath', 'adminUpstreamTimeoutMs',
+    'upstreamToken', 'toggleUpstreamTokenVisibility', 'saveUpstreamToken',
+    'checkUpstreamToken', 'adminModelCatalogNotice', 'adminModelMetaGrid',
+    'adminTokenMeta'
+  ]) {
+    assert(html.includes(`id="${id}"`), `AI connection field missing: ${id}`);
+  }
+  assert(html.includes('data-admin-advanced="ai-connection"'), 'connection advanced disclosure missing');
+  assert(html.includes('보안 저장소'), 'token persistence boundary is not explained');
+}
+
 async function checkAdminControllerConstruction() {
   const guard = constructionGuard();
   const calls = [];
@@ -1220,6 +1278,7 @@ async function main() {
   checkAdminJobsViewConstruction();
   checkAdminNavigation();
   checkAdminSettingsSearchAndDraft();
+  checkAdminAiConnectionPage();
   checkAdminViewConstruction();
   await checkAdminControllerConstruction();
   await checkAdminFeatureConstruction();
