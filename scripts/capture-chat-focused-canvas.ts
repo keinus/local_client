@@ -439,6 +439,7 @@ async function main() {
         viewport: { desktop: '1440x900', compact: ['900x900', '760x900'], deviceScaleFactor: 1 }
       }));
     } finally {
+      await client.evaluate("window.localStorage.removeItem('personal-archive:chat-smoke-render-hook'); delete window.__chatSmokeRender; true;").catch(() => undefined);
       client.close();
     }
   } catch (err) {

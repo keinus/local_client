@@ -109,6 +109,7 @@ function createChatFeature({
     bindEvents: () => {
       if (eventsBound) return;
       bindChatEvents({ state, view, controller, history, messagesView, modelService, shellPorts });
+      smokeHook.installSmokeHook();
       eventsBound = true;
     },
     showNotice: view.showChatNotice,
@@ -131,8 +132,7 @@ function createChatFeature({
     send: controller.sendChat,
     handleStream: controller.handleChatStream,
     handleCitationClick: messagesView.handleChatCitationClick,
-    loadPromptResources: controller.loadPromptResources,
-    installSmokeHook: smokeHook.installSmokeHook
+    loadPromptResources: controller.loadPromptResources
   };
 }
 

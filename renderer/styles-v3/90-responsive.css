@@ -839,6 +839,17 @@
     min-height: 44px;
   }
 
+  #view-workspace .workspace-focused-shell .workspace-rail-search input,
+  #view-workspace .workspace-context-panel .session-preset,
+  #view-workspace .workspace-context-panel select,
+  #view-workspace .workspace-context-panel input[type='number'],
+  #view-workspace .workspace-context-panel input[type='range'],
+  #view-workspace .workspace-context-panel button,
+  #view-workspace .workspace-context-panel .workspace-runtime-toggle-field,
+  #view-workspace .workspace-composer-menu button {
+    min-height: 44px;
+  }
+
   #view-workspace .workspace-context-label {
     display: none;
   }

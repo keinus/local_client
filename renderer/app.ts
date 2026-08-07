@@ -340,7 +340,6 @@ async function bootstrap() {
   knowledgeFeature.bindEvents();
   adminFeature.bindEvents();
   agenticFeature.installSmokeHook();
-  chatFeature.installSmokeHook();
   chatFeature.syncControls();
   adminFeature.syncConfigForm();
 

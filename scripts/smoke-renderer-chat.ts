@@ -481,7 +481,7 @@ function checkFeature() {
     'persistActiveThreadId', 'applyInitialDefaults', 'applySessionPreset',
     'refreshHistory', 'pendingMessagesForThread', 'clearPendingStream',
     'cancel', 'send', 'handleStream', 'handleCitationClick',
-    'loadPromptResources', 'installSmokeHook'
+    'loadPromptResources'
   ], 'Chat feature API changed');
 }
 

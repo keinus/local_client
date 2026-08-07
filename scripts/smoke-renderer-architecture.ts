@@ -1189,7 +1189,7 @@ const phase4FactoryContracts = [
       'persistActiveThreadId', 'applyInitialDefaults', 'applySessionPreset',
       'refreshHistory', 'pendingMessagesForThread', 'clearPendingStream',
       'cancel', 'send', 'handleStream', 'handleCitationClick',
-      'loadPromptResources', 'installSmokeHook'
+      'loadPromptResources'
     ]
   }
 ];

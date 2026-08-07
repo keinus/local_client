@@ -167,7 +167,9 @@ function bindChatEvents({
     });
   });
   document.getElementById('openConversationRailBtn')?.addEventListener('click', () => {
+    const drawerMode = isWorkspaceConversationDrawer();
     setWorkspaceConversationRailOpen(true);
+    if (!drawerMode) focusElementWithoutScroll(document.getElementById('toggleConversationRailBtn'));
   });
   document.getElementById('toggleConversationRailBtn')?.addEventListener('click', () => {
     const drawerMode = isWorkspaceConversationDrawer();

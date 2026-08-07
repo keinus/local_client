@@ -69,10 +69,10 @@ No actionable P0, P1, or P2 findings remain.
 
 ### Iteration 3 — review remediation passed
 
-- Restored a visible, focused desktop opener after collapsing the conversation rail without losing the active query.
+- Restored a visible, focused desktop opener after collapsing the conversation rail without losing the active query, then moves focus into the restored rail when it is reopened.
 - Scoped citation reveal and feedback by stable answer key so repeated citation IDs cannot cross answer boundaries.
 - Closed the compact drawer even when the current thread is selected, moved focus to the prompt before applying `inert`, and removed hidden rail descendants from the tab order.
-- Raised the rail close and source-toggle targets to 44 px and expanded the responsive smoke to measure all new rail/composer/source/overflow controls.
+- Raised every compact rail, Context, composer-overflow, and source control to at least 44 px. The responsive smoke opens Context and composer overflow and measures their internal controls at both compact widths.
 - Added Context ownership guidance, model-error warning styling, and a direct Admin connection recovery action.
 - Removed hand-built source UI from the visual fixture; captures and smoke assertions now exercise the production Chat rendering path for source expansion, source selection, MCP success, and missing-document feedback.
 
@@ -96,7 +96,7 @@ No actionable P0, P1, or P2 findings remain.
 ## Verification evidence
 
 - `npm.cmd run build`: passed.
-- `node build/scripts/smoke-workspace-ui.js --port <isolated-port>`: passed at 1440 × 900, 900 × 900, and 760 × 900, including duplicate-`D1` ownership, model-error recovery, rail focus/inert behavior, and measured 44 px targets.
+- `node build/scripts/smoke-workspace-ui.js --port <isolated-port>`: passed at 1440 × 900, 900 × 900, and 760 × 900, including duplicate-`D1` ownership, model-error recovery, collapse/reopen focus, rail inert behavior, and measured 44 px targets for opened Context and overflow controls.
 - Focused renderer, markdown, attachment, model-sync, conversation-find, long-prompt, Electron-security, and workspace UI smokes: passed.
 - `smoke:chat-attachment-paste-ui`: passed with the resolved composer shadow exactly matching `--v3-focus-ring` after response completion.
 - `smoke:knowledge-wiki-ui`: passed with Focused Canvas ownership assertions replacing the retired compact-console expectations.

@@ -320,6 +320,7 @@ function buildDesktopExpression() {
       openRailButton?.click();
       smokeStage = 'desktop-rail-reopen';
       await waitFor(() => focusedShell?.dataset.railCollapsed === 'false');
+      const desktopRailFocusAfterReopen = document.activeElement?.id || '';
       const desktopRailExpandedAria = openRailButton?.getAttribute('aria-expanded') || '';
 
       window.__chatSmokeRender.setModelOptionsError('offline');
@@ -422,6 +423,7 @@ function buildDesktopExpression() {
         desktopRailOpenerVisibleWhenCollapsed,
         desktopRailCollapsedAria,
         desktopRailFocusAfterCollapse,
+        desktopRailFocusAfterReopen,
         desktopRailExpandedAria,
         desktopRailQueryWhileCollapsed,
         contextWarningVisible,
@@ -553,6 +555,25 @@ function buildFocusedLayoutExpression() {
       document.querySelector('[data-chat-source-toggle]')?.click();
       smokeStage = 'compact-source-open';
       await waitFor(() => document.querySelector('.chat-source-strip-body')?.hidden === false);
+      document.getElementById('toggleWorkspaceChatControlsBtn')?.click();
+      smokeStage = 'compact-context-open';
+      await waitFor(() => document.getElementById('workspaceChatControlsPanel')?.hidden === false);
+      document.getElementById('toggleComposerMenuBtn')?.click();
+      smokeStage = 'compact-overflow-open';
+      await waitFor(() => document.getElementById('workspaceComposerMenu')?.hidden === false);
+
+      const measuredTargets = (selectors) => [...new Set(selectors.flatMap((selector) => [
+        ...document.querySelectorAll(selector)
+      ]))]
+        .filter((element) => window.getComputedStyle(element).display !== 'none')
+        .map((element) => {
+          const box = element.getBoundingClientRect();
+          return {
+            name: element.id || element.getAttribute('aria-label') || element.textContent?.trim().slice(0, 32) || element.className,
+            width: Math.round(box.width || 0),
+            height: Math.round(box.height || 0)
+          };
+        });
 
       const addTarget = rect('#attachChatImageBtn');
       const sendTarget = rect('#sendChatBtn');
@@ -562,6 +583,15 @@ function buildFocusedLayoutExpression() {
       const overflowTarget = rect('#toggleComposerMenuBtn');
       const sourceToggleTarget = rect('[data-chat-source-toggle]');
       const sourceRowTarget = rect('[data-chat-citation-id="D1"]');
+      const contextControlTargets = measuredTargets([
+        '#workspaceChatControlsPanel .session-preset',
+        '#workspaceModelSelect',
+        '#workspaceChatControlsPanel .workspace-runtime-toggle-field',
+        '#sessionDocTopK',
+        '#sessionDocTopKRange',
+        '#workspaceChatControlsPanel button:not([hidden])'
+      ]);
+      const overflowControlTargets = measuredTargets(['#workspaceComposerMenu button:not([hidden])']);
 
       return {
         ok: true,
@@ -593,6 +623,8 @@ function buildFocusedLayoutExpression() {
         overflowTarget: { width: Math.round(overflowTarget?.width || 0), height: Math.round(overflowTarget?.height || 0) },
         sourceToggleTarget: { width: Math.round(sourceToggleTarget?.width || 0), height: Math.round(sourceToggleTarget?.height || 0) },
         sourceRowTarget: { width: Math.round(sourceRowTarget?.width || 0), height: Math.round(sourceRowTarget?.height || 0) },
+        contextControlTargets,
+        overflowControlTargets,
         scrimHitBeforeDismiss: hitBeforeDismiss?.id || '',
         scrimTabIndex: Number(scrim?.tabIndex),
         activeAfterScrimDismiss: document.activeElement?.id || ''
@@ -681,6 +713,7 @@ async function main() {
     assert(desktop.desktopRailOpenerVisibleWhenCollapsed === true, 'collapsed desktop conversation rail has no restore control');
     assert(desktop.desktopRailCollapsedAria === 'false', 'collapsed desktop rail trigger should report collapsed state');
     assert(desktop.desktopRailFocusAfterCollapse === 'openConversationRailBtn', 'desktop rail collapse should move focus to its restore control');
+    assert(desktop.desktopRailFocusAfterReopen === 'toggleConversationRailBtn', 'desktop rail reopen should move focus into the restored rail');
     assert(desktop.desktopRailExpandedAria === 'true', 'reopened desktop rail trigger should report expanded state');
     assert(desktop.desktopRailQueryWhileCollapsed === 'pasted', 'desktop rail collapse lost the conversation query');
     assert(desktop.contextWarningVisible === true, 'Context trigger should surface model-loading failures');
@@ -739,6 +772,11 @@ async function main() {
       })) {
         assert(target.width >= 44 && target.height >= 44, `${name} target is too small at ${width}px: ${JSON.stringify(target)}`);
       }
+      for (const target of [...result.contextControlTargets, ...result.overflowControlTargets]) {
+        assert(target.width >= 44 && target.height >= 44, `opened ${target.name} target is too small at ${width}px: ${JSON.stringify(target)}`);
+      }
+      assert(result.contextControlTargets.length >= 9, `Context target coverage is incomplete at ${width}px`);
+      assert(result.overflowControlTargets.length >= 1, `Composer overflow target coverage is incomplete at ${width}px`);
       assert(result.addTarget.width >= 44 && result.addTarget.height >= 44, `Attachment target is too small at ${width}px: ${JSON.stringify(result.addTarget)}`);
       assert(result.sendTarget.width >= 44 && result.sendTarget.height >= 44, `Send target is too small at ${width}px: ${JSON.stringify(result.sendTarget)}`);
       assert(result.contextTarget.width >= 44 && result.contextTarget.height >= 44, `Context target is too small at ${width}px: ${JSON.stringify(result.contextTarget)}`);
@@ -750,6 +788,7 @@ async function main() {
 
     console.log(JSON.stringify({ desktop, compact }));
   } finally {
+    await client.evaluate("window.localStorage.removeItem('personal-archive:chat-smoke-render-hook'); delete window.__chatSmokeRender; true;").catch(() => undefined);
     client.close();
   }
 }
