@@ -477,6 +477,10 @@ const phase4OwnerContracts = [
     'loadPromptResources'
   ]],
   ['renderer/features/chat/events.ts', ['bindChatEvents']],
+  ['renderer/features/chat/smoke-hook.ts', [
+    'createChatSmokeHook', 'chatSmokeRenderHookEnabled',
+    'installChatSmokeRenderHook'
+  ]],
   ['renderer/features/chat/index.ts', ['createChatFeature', 'renderChatFeature']]
 ];
 
@@ -487,6 +491,7 @@ const phase4ExportContracts = [
   ['renderer/features/chat/view.ts', ['createChatView']],
   ['renderer/features/chat/controller.ts', ['createChatController']],
   ['renderer/features/chat/events.ts', ['bindChatEvents']],
+  ['renderer/features/chat/smoke-hook.ts', ['createChatSmokeHook']],
   ['renderer/features/chat/index.ts', ['createChatFeature']]
 ];
 
@@ -1169,6 +1174,11 @@ const phase4FactoryContracts = [
     ]
   },
   {
+    relativePath: 'renderer/features/chat/smoke-hook.ts',
+    factoryName: 'createChatSmokeHook',
+    members: ['chatSmokeRenderHookEnabled', 'installSmokeHook']
+  },
+  {
     relativePath: 'renderer/features/chat/index.ts',
     factoryName: 'createChatFeature',
     members: [
@@ -1179,7 +1189,7 @@ const phase4FactoryContracts = [
       'persistActiveThreadId', 'applyInitialDefaults', 'applySessionPreset',
       'refreshHistory', 'pendingMessagesForThread', 'clearPendingStream',
       'cancel', 'send', 'handleStream', 'handleCitationClick',
-      'loadPromptResources'
+      'loadPromptResources', 'installSmokeHook'
     ]
   }
 ];

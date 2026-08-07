@@ -4,6 +4,7 @@ const { createChatMessagesView } = require('./messages-view');
 const { createChatView } = require('./view');
 const { createChatController } = require('./controller');
 const { bindChatEvents } = require('./events');
+const { createChatSmokeHook } = require('./smoke-hook');
 
 function createChatFeature({
   state,
@@ -96,6 +97,7 @@ function createChatFeature({
     knowledgePorts: { wikiStatCount: knowledgePorts.wikiStatCount },
     jobService
   });
+  const smokeHook = createChatSmokeHook({ state, view });
 
   function renderChatFeature() {
     view.renderWorkspaceModeUi();
@@ -106,7 +108,7 @@ function createChatFeature({
     render: renderChatFeature,
     bindEvents: () => {
       if (eventsBound) return;
-      bindChatEvents({ state, view, controller, history, messagesView, modelService });
+      bindChatEvents({ state, view, controller, history, messagesView, modelService, shellPorts });
       eventsBound = true;
     },
     showNotice: view.showChatNotice,
@@ -129,7 +131,8 @@ function createChatFeature({
     send: controller.sendChat,
     handleStream: controller.handleChatStream,
     handleCitationClick: messagesView.handleChatCitationClick,
-    loadPromptResources: controller.loadPromptResources
+    loadPromptResources: controller.loadPromptResources,
+    installSmokeHook: smokeHook.installSmokeHook
   };
 }
 

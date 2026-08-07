@@ -44,6 +44,7 @@ function buildDesktopExpression() {
   return `
     (async () => {
       const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      let smokeStage = 'desktop-start';
       async function waitFor(predicate, timeoutMs = 30000, stepMs = 120) {
         const started = Date.now();
         while (Date.now() - started < timeoutMs) {
@@ -51,7 +52,7 @@ function buildDesktopExpression() {
           if (value) return value;
           await wait(stepMs);
         }
-        throw new Error('wait_timeout');
+        throw new Error('wait_timeout:' + smokeStage);
       }
 
       function setValue(selector, value) {
@@ -104,12 +105,15 @@ function buildDesktopExpression() {
         return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
       }
 
+      smokeStage = 'desktop-app-api';
       await waitFor(() => window.appApi && typeof window.appApi.getStatus === 'function');
       document.querySelector('[data-view="workspace"]')?.click();
       await waitFor(() => document.getElementById('chatPrompt'));
       await waitFor(() => document.getElementById('sessionDocTopKRange'));
       await waitFor(() => document.getElementById('workspaceModelSelect'));
       await waitFor(() => document.querySelectorAll('#workspaceModelSelect option').length > 0);
+      smokeStage = 'desktop-chat-hook';
+      await waitFor(() => window.__chatSmokeRender?.renderConversation);
 
       const chatModeBtn = document.querySelector('[data-workspace-mode="chat"]');
       if (chatModeBtn) chatModeBtn.click();
@@ -174,18 +178,32 @@ function buildDesktopExpression() {
       const topKNumberRect = topKNumber?.getBoundingClientRect();
       const topKRangeRect = topKRange?.getBoundingClientRect();
 
-      if (window.ChatMarkdownViewer?.renderConversation) {
-        window.ChatMarkdownViewer.renderConversation(document.getElementById('chatMessages'), {
-          messages: [{
+      window.__chatSmokeRender.renderConversation({
+        threadId: 'chat-smoke-thread',
+        messages: [{
             role: 'user',
             content: [
               '| Input | Value |',
               '| --- | --- |',
               '| pasted [markdown](https://example.com) | \`white check\` |'
             ].join('\\n'),
-            created_at: Date.now() - 1
+            created_at: Date.now() - 2
           }, {
             role: 'assistant',
+            id: 'answer-one',
+            content: 'Earlier answer with its own source [D1].',
+            created_at: Date.now() - 1,
+            rag_trace: {
+              included_hits: [{
+                citation_id: 'D1',
+                source_uri: 'mcp://smoke/first',
+                title: 'First answer source',
+                mcp_server_title: 'Smoke MCP'
+              }]
+            }
+          }, {
+            role: 'assistant',
+            id: 'answer-two',
             content: [
               '# Workspace markdown',
               '',
@@ -200,39 +218,63 @@ function buildDesktopExpression() {
               '| A1 | B1 |',
               '| A2 | B2 |',
               '',
-              'Citation check [D1].'
+              'Citation check [D1] and missing document [D2].'
             ].join('\\n'),
             created_at: Date.now(),
-            citations: {
-              D1: {
+            rag_trace: {
+              included_hits: [{
                 citation_id: 'D1',
-                source_uri: 'wiki:wiki/concepts/example.md',
-                title: 'Example',
-                wiki_path: 'wiki/concepts/example.md'
-              }
+                source_uri: 'mcp://smoke/second',
+                title: 'Second answer source',
+                mcp_server_title: 'Smoke MCP'
+              }, {
+                citation_id: 'D2',
+                source_uri: 'wiki:smoke/missing-document.md',
+                title: 'Missing document'
+              }]
             }
           }]
-        });
-        await wait(180);
-      }
-      const markdownBody = document.querySelector('#chatMessages .message.assistant .markdown-viewer');
-      const markdownHeading = document.querySelector('#chatMessages .message.assistant .markdown-viewer h1');
-      const markdownHtmlMark = document.querySelector('#chatMessages .message.assistant .markdown-viewer mark');
-      const markdownTableWrap = document.querySelector('#chatMessages .message.assistant .markdown-table-wrap');
-      const markdownTableCell = document.querySelector('#chatMessages .message.assistant .markdown-viewer td');
-      const markdownTableHeader = document.querySelector('#chatMessages .message.assistant .markdown-viewer th');
+      });
+      smokeStage = 'desktop-source-strips';
+      await waitFor(() => document.querySelectorAll('#chatMessages [data-chat-source-strip]').length === 2);
+      const assistantArticles = [...document.querySelectorAll('#chatMessages .message.assistant')];
+      const firstAssistant = assistantArticles[0];
+      const secondAssistant = assistantArticles[1];
+      const markdownBody = secondAssistant?.querySelector('.markdown-viewer');
+      const markdownHeading = secondAssistant?.querySelector('.markdown-viewer h1');
+      const markdownHtmlMark = secondAssistant?.querySelector('.markdown-viewer mark');
+      const markdownTableWrap = secondAssistant?.querySelector('.markdown-table-wrap');
+      const markdownTableCell = secondAssistant?.querySelector('.markdown-viewer td');
+      const markdownTableHeader = secondAssistant?.querySelector('.markdown-viewer th');
       const userMarkdownTableWrap = document.querySelector('#chatMessages .message.user .markdown-table-wrap');
       const userMarkdownTableCell = document.querySelector('#chatMessages .message.user .markdown-viewer td');
       const userMarkdownTableHeader = document.querySelector('#chatMessages .message.user .markdown-viewer th');
       const userMarkdownTableLink = document.querySelector('#chatMessages .message.user .markdown-table-wrap a');
       const userMarkdownInlineCode = document.querySelector('#chatMessages .message.user .markdown-table-wrap .markdown-inline-code');
-      const citationButton = document.querySelector('#chatMessages .message.assistant .markdown-citation-btn[data-rag-citation-id="D1"]');
+      const citationButton = secondAssistant?.querySelector('.markdown-citation-btn[data-rag-citation-id="D1"]');
       let citationClicked = false;
+      let citationMessageKey = '';
       window.addEventListener('chat:citation-click', (event) => {
         citationClicked = event?.detail?.citationId === 'D1';
+        citationMessageKey = String(event?.detail?.messageKey || '');
       }, { once: true });
       citationButton?.click();
-      await wait(80);
+      smokeStage = 'desktop-citation-modal';
+      await waitFor(() => Boolean(document.getElementById('chatCitationModal')));
+      const firstSource = firstAssistant?.querySelector('[data-chat-citation-id="D1"]');
+      const secondSource = secondAssistant?.querySelector('[data-chat-citation-id="D1"]');
+      const citationScopedToSecondAnswer = secondSource?.classList.contains('active') === true
+        && firstSource?.classList.contains('active') !== true;
+      const citationSuccessText = document.getElementById('chatCitationModal')?.textContent || '';
+      document.querySelector('[data-chat-citation-close]')?.click();
+      const missingSource = secondAssistant?.querySelector('[data-chat-citation-id="D2"]');
+      missingSource?.click();
+      smokeStage = 'desktop-missing-feedback';
+      await waitFor(() => {
+        const feedback = secondAssistant?.querySelector('.chat-source-feedback');
+        return feedback && !feedback.hidden && String(feedback.textContent || '').trim();
+      });
+      const missingFeedback = secondAssistant?.querySelector('.chat-source-feedback')?.textContent?.trim() || '';
       const markdownLiteralHtml = (markdownBody?.textContent || '').includes('<mark>html-render-marker</mark>');
       const markdownStyle = markdownBody ? window.getComputedStyle(markdownBody) : null;
       const markdownHeadingStyle = markdownHeading ? window.getComputedStyle(markdownHeading) : null;
@@ -260,6 +302,38 @@ function buildDesktopExpression() {
       const proseRect = rect('#chatMessages .message.assistant .markdown-viewer > p');
       const userRect = rect('#chatMessages .message.user');
       const assistantRect = rect('#chatMessages .message.assistant');
+
+      const threadSearch = document.getElementById('threadSearch');
+      threadSearch.value = 'pasted';
+      threadSearch.dispatchEvent(new Event('input', { bubbles: true }));
+      await waitFor(() => document.getElementById('threadSearch')?.value === 'pasted');
+      const collapseRailButton = document.getElementById('toggleConversationRailBtn');
+      const openRailButton = document.getElementById('openConversationRailBtn');
+      const focusedShell = document.querySelector('.workspace-shell');
+      collapseRailButton?.click();
+      smokeStage = 'desktop-rail-collapse';
+      await waitFor(() => focusedShell?.dataset.railCollapsed === 'true');
+      const desktopRailOpenerVisibleWhenCollapsed = window.getComputedStyle(openRailButton).display !== 'none';
+      const desktopRailCollapsedAria = openRailButton?.getAttribute('aria-expanded') || '';
+      const desktopRailFocusAfterCollapse = document.activeElement?.id || '';
+      const desktopRailQueryWhileCollapsed = document.getElementById('threadSearch')?.value || '';
+      openRailButton?.click();
+      smokeStage = 'desktop-rail-reopen';
+      await waitFor(() => focusedShell?.dataset.railCollapsed === 'false');
+      const desktopRailExpandedAria = openRailButton?.getAttribute('aria-expanded') || '';
+
+      window.__chatSmokeRender.setModelOptionsError('offline');
+      const contextWarningVisible = document.getElementById('toggleWorkspaceChatControlsBtn')?.classList.contains('warning') === true;
+      const contextWarningDescribed = document.getElementById('toggleWorkspaceChatControlsBtn')?.getAttribute('aria-describedby') === 'workspaceModelNotice';
+      const contextOwnership = document.getElementById('workspaceContextOwnership')?.textContent?.trim() || '';
+      const adminRecoveryButton = document.getElementById('openChatAdminSettingsBtn');
+      const adminRecoveryVisible = Boolean(adminRecoveryButton && !adminRecoveryButton.hidden);
+      adminRecoveryButton?.click();
+      smokeStage = 'desktop-admin-recovery';
+      await waitFor(() => document.body.dataset.activeView === 'admin');
+      const adminRecoveryOpenedConnection = document.querySelector('[data-admin-page="ai-connection"]')?.classList.contains('active') === true;
+      document.querySelector('[data-view="workspace"]')?.click();
+      await waitFor(() => document.body.dataset.activeView === 'workspace');
 
       return {
         ok: true,
@@ -341,6 +415,20 @@ function buildDesktopExpression() {
         citationButtonExists: Boolean(citationButton),
         citationButtonDisabled: Boolean(citationButton?.disabled),
         citationClicked,
+        citationMessageKey,
+        citationScopedToSecondAnswer,
+        citationSuccessText,
+        missingFeedback,
+        desktopRailOpenerVisibleWhenCollapsed,
+        desktopRailCollapsedAria,
+        desktopRailFocusAfterCollapse,
+        desktopRailExpandedAria,
+        desktopRailQueryWhileCollapsed,
+        contextWarningVisible,
+        contextWarningDescribed,
+        contextOwnership,
+        adminRecoveryVisible,
+        adminRecoveryOpenedConnection,
         tuningRows: document.querySelectorAll('.workspace-runtime-tuning-row').length,
         chatControlsHidden: Boolean(controlsPanel?.hidden),
         modeNoticeExists: Boolean(document.getElementById('workspaceModeNotice')),
@@ -355,6 +443,7 @@ function buildFocusedLayoutExpression() {
   return `
     (async () => {
       const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      let smokeStage = 'compact-start';
       async function waitFor(predicate, timeoutMs = 30000, stepMs = 120) {
         const started = Date.now();
         while (Date.now() - started < timeoutMs) {
@@ -362,12 +451,39 @@ function buildFocusedLayoutExpression() {
           if (value) return value;
           await wait(stepMs);
         }
-        throw new Error('wait_timeout');
+        throw new Error('wait_timeout:' + smokeStage);
       }
 
       document.querySelector('[data-view="workspace"]')?.click();
       await waitFor(() => document.getElementById('chatPrompt'));
       await waitFor(() => document.getElementById('toggleWorkspaceChatControlsBtn'));
+      smokeStage = 'compact-chat-hook';
+      await waitFor(() => window.__chatSmokeRender?.renderConversation);
+      smokeStage = 'compact-bootstrap-settle';
+      await waitFor(() => document.querySelectorAll('#workspaceModelSelect option').length > 0);
+      await wait(1200);
+      window.__chatSmokeRender.renderConversation({
+        threadId: 'compact-chat-thread',
+        messages: [{
+          role: 'user',
+          content: 'Compact touch target prompt',
+          created_at: Date.now() - 1
+        }, {
+          role: 'assistant',
+          id: 'compact-answer',
+          content: 'Compact source answer [D1].',
+          created_at: Date.now(),
+          rag_trace: {
+            included_hits: [{
+              citation_id: 'D1',
+              source_uri: 'mcp://smoke/compact',
+              title: 'Compact source'
+            }]
+          }
+        }]
+      });
+      smokeStage = 'compact-source-strip';
+      await waitFor(() => document.querySelectorAll('#chatMessages [data-chat-source-strip]').length === 1);
       window.dispatchEvent(new Event('resize'));
       await wait(180);
 
@@ -384,6 +500,7 @@ function buildFocusedLayoutExpression() {
       const rail = document.getElementById('workspaceConversationRail');
       const workspaceScrim = document.getElementById('workspaceRailScrim');
       openRailButton?.click();
+      smokeStage = 'compact-rail-open';
       await waitFor(() => shell?.dataset.railOpen === 'true');
       const railRect = rail?.getBoundingClientRect();
       const workspaceScrimPoint = {
@@ -391,11 +508,32 @@ function buildFocusedLayoutExpression() {
         y: Math.max(80, innerHeight / 2)
       };
       const workspaceScrimHit = document.elementFromPoint(workspaceScrimPoint.x, workspaceScrimPoint.y)?.id || '';
+      const openRailTarget = rect('#openConversationRailBtn');
+      const closeRailTarget = rect('#toggleConversationRailBtn');
+      const newThreadTarget = rect('#newThreadBtn');
+      const threadTarget = rect('#threadList [data-thread-id][aria-current="true"]');
+      const threadSearch = document.getElementById('threadSearch');
+      threadSearch.value = 'compact';
+      threadSearch.dispatchEvent(new Event('input', { bubbles: true }));
+      smokeStage = 'compact-current-thread-filter';
+      await waitFor(() => document.querySelector('#threadList [data-thread-id][aria-current="true"]'));
+      document.querySelector('#threadList [data-thread-id][aria-current="true"]')?.click();
+      smokeStage = 'compact-current-thread-close';
+      await waitFor(() => shell?.dataset.railOpen === 'false');
+      const currentThreadFocus = document.activeElement?.id || '';
+      const railInertAfterCurrentThread = Boolean(rail?.inert);
+      const railAriaHiddenAfterCurrentThread = rail?.getAttribute('aria-hidden') || '';
+      const threadQueryAfterCurrentThread = document.getElementById('threadSearch')?.value || '';
+
+      openRailButton?.click();
+      smokeStage = 'compact-rail-reopen';
+      await waitFor(() => shell?.dataset.railOpen === 'true');
       document.getElementById('view-workspace')?.dispatchEvent(new KeyboardEvent('keydown', {
         key: 'Escape',
         bubbles: true,
         cancelable: true
       }));
+      smokeStage = 'compact-rail-escape';
       await waitFor(() => shell?.dataset.railOpen === 'false');
       const railFocusAfterEscape = document.activeElement?.id || '';
 
@@ -412,10 +550,18 @@ function buildFocusedLayoutExpression() {
       }));
       await waitFor(() => !document.body.classList.contains('nav-open'));
       await wait(80);
+      document.querySelector('[data-chat-source-toggle]')?.click();
+      smokeStage = 'compact-source-open';
+      await waitFor(() => document.querySelector('.chat-source-strip-body')?.hidden === false);
 
       const addTarget = rect('#attachChatImageBtn');
       const sendTarget = rect('#sendChatBtn');
       const contextTarget = rect('#toggleWorkspaceChatControlsBtn');
+      const sourceContextTarget = rect('[data-workspace-context-target="sources"]');
+      const modeContextTarget = rect('[data-workspace-context-target="mode"]');
+      const overflowTarget = rect('#toggleComposerMenuBtn');
+      const sourceToggleTarget = rect('[data-chat-source-toggle]');
+      const sourceRowTarget = rect('[data-chat-citation-id="D1"]');
 
       return {
         ok: true,
@@ -431,9 +577,22 @@ function buildFocusedLayoutExpression() {
         workspaceScrimHit,
         workspaceScrimTabIndex: Number(workspaceScrim?.tabIndex),
         railFocusAfterEscape,
+        currentThreadFocus,
+        railInertAfterCurrentThread,
+        railAriaHiddenAfterCurrentThread,
+        threadQueryAfterCurrentThread,
+        openRailTarget: { width: Math.round(openRailTarget?.width || 0), height: Math.round(openRailTarget?.height || 0) },
+        closeRailTarget: { width: Math.round(closeRailTarget?.width || 0), height: Math.round(closeRailTarget?.height || 0) },
+        newThreadTarget: { width: Math.round(newThreadTarget?.width || 0), height: Math.round(newThreadTarget?.height || 0) },
+        threadTarget: { width: Math.round(threadTarget?.width || 0), height: Math.round(threadTarget?.height || 0) },
         addTarget: { width: Math.round(addTarget?.width || 0), height: Math.round(addTarget?.height || 0) },
         sendTarget: { width: Math.round(sendTarget?.width || 0), height: Math.round(sendTarget?.height || 0) },
         contextTarget: { width: Math.round(contextTarget?.width || 0), height: Math.round(contextTarget?.height || 0) },
+        sourceContextTarget: { width: Math.round(sourceContextTarget?.width || 0), height: Math.round(sourceContextTarget?.height || 0) },
+        modeContextTarget: { width: Math.round(modeContextTarget?.width || 0), height: Math.round(modeContextTarget?.height || 0) },
+        overflowTarget: { width: Math.round(overflowTarget?.width || 0), height: Math.round(overflowTarget?.height || 0) },
+        sourceToggleTarget: { width: Math.round(sourceToggleTarget?.width || 0), height: Math.round(sourceToggleTarget?.height || 0) },
+        sourceRowTarget: { width: Math.round(sourceRowTarget?.width || 0), height: Math.round(sourceRowTarget?.height || 0) },
         scrimHitBeforeDismiss: hitBeforeDismiss?.id || '',
         scrimTabIndex: Number(scrim?.tabIndex),
         activeAfterScrimDismiss: document.activeElement?.id || ''
@@ -453,6 +612,9 @@ async function main() {
   try {
     await client.send('Page.enable');
     await client.send('Runtime.enable');
+    await client.evaluate("window.localStorage.setItem('personal-archive:chat-smoke-render-hook', '1'); true;");
+    await client.send('Page.reload');
+    await evaluateWithRetry(client, "document.readyState === 'complete' && Boolean(window.__chatSmokeRender)");
     await client.send('Emulation.setDeviceMetricsOverride', {
       width: 1440,
       height: 900,
@@ -512,6 +674,20 @@ async function main() {
     assert(desktop.citationButtonExists === true, 'workspace markdown citation should render as a clickable button');
     assert(desktop.citationButtonDisabled === false, 'workspace markdown citation button should be enabled when citation metadata exists');
     assert(desktop.citationClicked === true, 'workspace markdown citation click should dispatch citation detail');
+    assert(desktop.citationMessageKey === 'answer-two', `workspace citation lost answer ownership: ${desktop.citationMessageKey}`);
+    assert(desktop.citationScopedToSecondAnswer === true, 'duplicate D1 citation selected the wrong answer source strip');
+    assert(String(desktop.citationSuccessText || '').includes('Second answer source'), 'MCP citation success path did not open the selected answer source');
+    assert(/D2.*(찾을 수 없|열기 실패)/.test(String(desktop.missingFeedback || '')), `missing Wiki citation feedback changed: ${desktop.missingFeedback}`);
+    assert(desktop.desktopRailOpenerVisibleWhenCollapsed === true, 'collapsed desktop conversation rail has no restore control');
+    assert(desktop.desktopRailCollapsedAria === 'false', 'collapsed desktop rail trigger should report collapsed state');
+    assert(desktop.desktopRailFocusAfterCollapse === 'openConversationRailBtn', 'desktop rail collapse should move focus to its restore control');
+    assert(desktop.desktopRailExpandedAria === 'true', 'reopened desktop rail trigger should report expanded state');
+    assert(desktop.desktopRailQueryWhileCollapsed === 'pasted', 'desktop rail collapse lost the conversation query');
+    assert(desktop.contextWarningVisible === true, 'Context trigger should surface model-loading failures');
+    assert(desktop.contextWarningDescribed === true, 'Context warning should reference its recovery notice');
+    assert(String(desktop.contextOwnership || '').includes('현재 대화에만'), 'Context ownership guidance is missing');
+    assert(desktop.adminRecoveryVisible === true, 'Context model failure should reveal Admin recovery');
+    assert(desktop.adminRecoveryOpenedConnection === true, 'Context recovery should open Admin connection settings');
     assert(desktop.modeNoticeExists === false, 'workspace mode notice should be removed');
     assert(desktop.statusPanelExists === false, 'workspace status panel should be removed');
     assert(desktop.chatControlsToggleVisible === true, 'chat controls toggle should remain available on wide layout');
@@ -543,6 +719,26 @@ async function main() {
       assert(result.railOpenAfterEscape === 'false', `Escape did not close conversation rail at ${width}px`);
       assert(result.railTriggerExpandedAfterEscape === 'false', `Conversation trigger aria state changed at ${width}px`);
       assert(result.railFocusAfterEscape === 'openConversationRailBtn', `Conversation trigger focus did not return at ${width}px`);
+      assert(result.currentThreadFocus === 'chatPrompt', `Current thread selection did not move focus outside the drawer at ${width}px`);
+      assert(result.railInertAfterCurrentThread === true, `Closed conversation rail remained tabbable at ${width}px`);
+      assert(result.railAriaHiddenAfterCurrentThread === 'true', `Closed conversation rail remained exposed to assistive tech at ${width}px`);
+      assert(result.threadQueryAfterCurrentThread === 'compact', `Current thread selection lost the rail query at ${width}px`);
+      for (const [name, target] of Object.entries({
+        openRail: result.openRailTarget,
+        closeRail: result.closeRailTarget,
+        newThread: result.newThreadTarget,
+        thread: result.threadTarget,
+        attach: result.addTarget,
+        sources: result.sourceContextTarget,
+        mode: result.modeContextTarget,
+        overflow: result.overflowTarget,
+        send: result.sendTarget,
+        context: result.contextTarget,
+        sourceToggle: result.sourceToggleTarget,
+        sourceRow: result.sourceRowTarget
+      })) {
+        assert(target.width >= 44 && target.height >= 44, `${name} target is too small at ${width}px: ${JSON.stringify(target)}`);
+      }
       assert(result.addTarget.width >= 44 && result.addTarget.height >= 44, `Attachment target is too small at ${width}px: ${JSON.stringify(result.addTarget)}`);
       assert(result.sendTarget.width >= 44 && result.sendTarget.height >= 44, `Send target is too small at ${width}px: ${JSON.stringify(result.sendTarget)}`);
       assert(result.contextTarget.width >= 44 && result.contextTarget.height >= 44, `Context target is too small at ${width}px: ${JSON.stringify(result.contextTarget)}`);

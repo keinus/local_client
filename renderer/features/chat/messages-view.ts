@@ -100,6 +100,11 @@ function createChatMessagesView({
     });
   }
 
+  function chatMessageKey(message, index) {
+    const role = message?.role === 'user' ? 'user' : 'assistant';
+    return String(message?.message_id || message?.id || `${message?.created_at || 'msg'}-${role}-${index}`);
+  }
+
   function mountChatWikiSaveActions(box, messages) {
     if (!box) return;
     if (!box.__chatWikiActionObserver && typeof MutationObserver === 'function') {
@@ -118,6 +123,8 @@ function createChatMessagesView({
       if (message?.role !== 'assistant' || message?.streaming || !String(message?.content || '').trim()) return;
       const article = articles[index];
       if (!article) return;
+      const messageKey = chatMessageKey(message, index);
+      article.dataset.chatMessageKey = messageKey;
       let footer = article.querySelector('.message-footer');
       if (!footer) {
         footer = document.createElement('div');
@@ -138,6 +145,7 @@ function createChatMessagesView({
           const strip = document.createElement('section');
           strip.className = 'chat-source-strip';
           strip.dataset.chatSourceStrip = String(index);
+          strip.dataset.chatMessageKey = messageKey;
           strip.setAttribute('aria-label', `답변 근거 ${citations.length}개`);
           const toggle = document.createElement('button');
           toggle.type = 'button';
@@ -159,6 +167,7 @@ function createChatMessagesView({
             sourceButton.type = 'button';
             sourceButton.className = 'message-source-chip';
             sourceButton.dataset.chatCitationId = citationId;
+            sourceButton.dataset.chatMessageKey = messageKey;
             sourceButton.setAttribute('aria-pressed', 'false');
             const sourceId = document.createElement('span');
             sourceId.className = 'message-source-id';
@@ -174,7 +183,7 @@ function createChatMessagesView({
             sourceButton.title = citation?.wiki_path || citation?.source_uri || citation?.section_path || citation?.title || citationId;
             sourceButton.addEventListener('click', () => {
               window.dispatchEvent(new CustomEvent('chat:citation-click', {
-                detail: { citationId, citation }
+                detail: { citationId, citation, messageKey }
               }));
             });
             list.appendChild(sourceButton);
@@ -196,10 +205,17 @@ function createChatMessagesView({
     });
   }
 
-  function revealChatCitationSource(citationId) {
+  function revealChatCitationSource(citationId, messageKey = '') {
     const normalized = normalizeRagCitationId(citationId);
     if (!normalized) return null;
-    const sources = Array.from(document.querySelectorAll('#chatMessages [data-chat-citation-id]'));
+    const normalizedMessageKey = String(messageKey || '').trim();
+    const chatMessages = document.getElementById('chatMessages');
+    const owner = normalizedMessageKey
+      ? Array.from(chatMessages?.querySelectorAll('article.message') || [])
+        .find((article) => String(article.dataset.chatMessageKey || '') === normalizedMessageKey)
+      : chatMessages;
+    if (!owner) return null;
+    const sources = Array.from(owner.querySelectorAll('[data-chat-citation-id]'));
     const source = sources.find((node) => normalizeRagCitationId(node.dataset.chatCitationId) === normalized) || null;
     const strip = source?.closest('[data-chat-source-strip]');
     const body = strip?.querySelector('.chat-source-strip-body');
@@ -214,10 +230,10 @@ function createChatMessagesView({
     return source;
   }
 
-  function setChatCitationFeedback(citationId, text, tone = 'neutral') {
-    const source = revealChatCitationSource(citationId);
+  function setChatCitationFeedback(citationId, text, tone = 'neutral', messageKey = '') {
+    const source = revealChatCitationSource(citationId, messageKey);
     const strip = source?.closest('[data-chat-source-strip]')
-      || document.querySelector('#chatMessages [data-chat-source-strip]');
+      || (!String(messageKey || '').trim() ? document.querySelector('#chatMessages [data-chat-source-strip]') : null);
     const feedback = strip?.querySelector('.chat-source-feedback');
     if (!feedback) return null;
     const normalizedTone = ['warning', 'danger'].includes(tone) ? tone : 'neutral';
@@ -426,7 +442,7 @@ function createChatMessagesView({
       bindEmptyConversationActions(box);
     } else if (window.ChatMarkdownViewer?.renderConversation) {
       window.ChatMarkdownViewer.renderConversation(box, {
-        messages: combined.map((msg) => {
+        messages: combined.map((msg, index) => {
           const role = msg.role === 'user' ? 'user' : 'assistant';
           const ragTrace = messageRagTrace(msg);
           const thinking = role === 'assistant' ? messageThinkingContent(msg) : '';
@@ -434,7 +450,7 @@ function createChatMessagesView({
             ? stripDuplicateThinkingContent(`${agenticPrelude(msg)}${ragTracePrelude(msg)}${citationAuditPrelude(msg)}${String(msg.content || '')}`, thinking)
             : String(msg.content || '');
           return {
-            id: String(msg.message_id || msg.id || `${msg.created_at || 'msg'}-${role}`),
+            id: chatMessageKey(msg, index),
             role,
             content,
             thinking,
@@ -598,9 +614,10 @@ function createChatMessagesView({
     const detail = event?.detail && typeof event.detail === 'object' ? event.detail : {};
     const citationId = normalizeRagCitationId(detail.citationId || detail.citation?.citation_id);
     const citation = detail.citation && typeof detail.citation === 'object' ? detail.citation : null;
-    revealChatCitationSource(citationId);
+    const messageKey = String(detail.messageKey || '').trim();
+    revealChatCitationSource(citationId, messageKey);
     if (!citationId || !citation) {
-      setChatCitationFeedback(citationId, '근거 정보를 찾을 수 없습니다.', 'warning');
+      setChatCitationFeedback(citationId, '근거 정보를 찾을 수 없습니다.', 'warning', messageKey);
       return;
     }
     const wikiPath = String(citation.wiki_path || wikiPathFromCitation(citation)).trim();
@@ -616,7 +633,7 @@ function createChatMessagesView({
           citation.mcp_tool_name ? `- Tool: ${citation.mcp_tool_name}` : '',
           citation.section_path ? `- Section: ${citation.section_path}` : ''
         ].filter(Boolean).join('\n');
-        setChatCitationFeedback(citationId, '');
+        setChatCitationFeedback(citationId, '', 'neutral', messageKey);
         showChatCitationModal({
           citationId,
           citation,
@@ -624,20 +641,20 @@ function createChatMessagesView({
         });
         return;
       }
-      setChatCitationFeedback(citationId, `${citationId}는 열 수 있는 Wiki 문서가 아닙니다.`, 'warning');
+      setChatCitationFeedback(citationId, `${citationId}는 열 수 있는 Wiki 문서가 아닙니다.`, 'warning', messageKey);
       return;
     }
 
     try {
       const doc = await getWikiDoc(wikiPath);
       if (!doc) {
-        setChatCitationFeedback(citationId, `${citationId} 문서를 찾을 수 없습니다: ${wikiPath}`, 'warning');
+        setChatCitationFeedback(citationId, `${citationId} 문서를 찾을 수 없습니다: ${wikiPath}`, 'warning', messageKey);
         return;
       }
-      setChatCitationFeedback(citationId, '');
+      setChatCitationFeedback(citationId, '', 'neutral', messageKey);
       showChatCitationModal({ citationId, citation: { ...citation, wiki_path: wikiPath }, doc });
     } catch (err) {
-      setChatCitationFeedback(citationId, `근거 문서 열기 실패: ${err.message}`, 'danger');
+      setChatCitationFeedback(citationId, `근거 문서 열기 실패: ${err.message}`, 'danger', messageKey);
     }
   }
 

@@ -155,8 +155,12 @@ function createChatView({
       shell.dataset.contextOpen = String(workspaceChatControlsExpanded());
       shell.dataset.composerMenuOpen = String(Boolean(state.workspaceComposerMenuOpen));
     }
-    if (rail) rail.setAttribute('aria-hidden', String(drawerMode && !drawerOpen));
-    if (openRailButton) openRailButton.setAttribute('aria-expanded', String(drawerOpen));
+    const railHidden = drawerMode ? !drawerOpen : railCollapsed;
+    if (rail) {
+      rail.setAttribute('aria-hidden', String(railHidden));
+      rail.inert = railHidden;
+    }
+    if (openRailButton) openRailButton.setAttribute('aria-expanded', String(drawerMode ? drawerOpen : !railCollapsed));
     if (toggleRailButton) toggleRailButton.setAttribute('aria-expanded', String(!railCollapsed));
     if (railScrim) railScrim.hidden = !drawerOpen;
     if (contextPanel) contextPanel.hidden = !workspaceChatControlsExpanded();
@@ -724,6 +728,8 @@ function createChatView({
     const select = document.getElementById('workspaceModelSelect');
     const notice = document.getElementById('workspaceModelNotice');
     const refreshBtn = document.getElementById('refreshModelListBtn');
+    const contextButton = document.getElementById('toggleWorkspaceChatControlsBtn');
+    const adminRecoveryBtn = document.getElementById('openChatAdminSettingsBtn');
     if (!select || !notice) return;
 
     const options = availableModelRecords();
@@ -750,6 +756,12 @@ function createChatView({
     } else {
       setNotice('workspaceModelNotice', `${options.length}개 모델을 사용할 수 있습니다.`, 'neutral');
     }
+
+    const hasModelError = Boolean(state.modelOptionsError);
+    contextButton?.classList.toggle('warning', hasModelError);
+    if (hasModelError) contextButton?.setAttribute('aria-describedby', 'workspaceModelNotice');
+    else contextButton?.removeAttribute('aria-describedby');
+    if (adminRecoveryBtn) adminRecoveryBtn.hidden = !hasModelError;
   }
 
   function renderThreadList() {
@@ -922,6 +934,7 @@ function createChatView({
           </header>
 
           <section id="workspaceChatControlsPanel" class="workspace-context-panel" aria-label="현재 대화 Context" hidden>
+            <p id="workspaceContextOwnership" class="workspace-context-ownership">여기서 바꾼 값은 현재 대화에만 적용됩니다.</p>
             <div id="workspaceChatControls" class="workspace-mode-panel workspace-context-grid">
               <section class="workspace-context-section" data-workspace-context-section="mode">
                 <span class="workspace-runtime-label">모드</span>
@@ -963,7 +976,10 @@ function createChatView({
                   <input id="sessionStream" type="checkbox" />
                 </label>
                 <div class="workspace-model-maintenance">
-                  <button type="button" class="secondary slim-btn" id="refreshModelListBtn">모델 새로고침</button>
+                  <div class="workspace-model-maintenance-actions">
+                    <button type="button" class="secondary slim-btn" id="refreshModelListBtn">모델 새로고침</button>
+                    <button type="button" class="secondary slim-btn" id="openChatAdminSettingsBtn" hidden>Admin 연결 설정</button>
+                  </div>
                   <span id="workspaceModelNotice" class="notice neutral workspace-session-notice">모델 목록을 준비 중입니다.</span>
                 </div>
               </section>

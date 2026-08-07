@@ -50,6 +50,37 @@ async function evaluateWithRetry(client, expression, timeoutMs = 30000) {
 
 function installFixtureExpression(mode = 'conversation') {
   const shouldRenderConversation = mode !== 'empty';
+  const fixtureMessages = shouldRenderConversation ? [{
+    role: 'user',
+    content: '지난 분기 고객 인터뷰에서 반복된 핵심 문제를 요약하고, 우선순위와 다음 행동을 표로 정리해줘.',
+    created_at: Date.now() - 60000
+  }, {
+    id: 'focused-canvas-qa-answer',
+    role: 'assistant',
+    content: [
+      '# 핵심 요약',
+      '',
+      '인터뷰에서는 **검색 결과의 신뢰도**, **반복 작업의 자동화**, **팀 내 근거 공유**가 가장 자주 언급됐습니다.',
+      '',
+      '## 우선순위 및 다음 행동',
+      '',
+      '| 순위 | 문제 | 다음 행동 |',
+      '| --- | --- | --- |',
+      '| 1 | 검색 결과를 믿기 어려움 | 답변마다 출처와 최신성 표시 |',
+      '| 2 | 반복 정리 작업이 많음 | 저장 가능한 작업 템플릿 제공 |',
+      '| 3 | 결과 공유가 번거로움 | 문서 링크와 요약 내보내기 통합 |',
+      '',
+      '먼저 검색 근거의 상태를 명확히 보여주고, 이후 자동화와 공유 흐름을 연결하는 순서가 적절합니다. [D1]'
+    ].join('\n'),
+    created_at: Date.now(),
+    rag_trace: {
+      included_hits: [{
+        citation_id: 'D1',
+        source_uri: 'wiki:research/customer-interviews-2026-q2.md',
+        title: '고객 인터뷰 리포트_2026 Q2'
+      }]
+    }
+  }] : [];
   return `
     (async () => {
       const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -63,10 +94,17 @@ function installFixtureExpression(mode = 'conversation') {
         throw new Error('fixture_wait_timeout');
       }
 
-      await waitFor(() => window.appApi && window.ChatMarkdownViewer?.renderConversation);
+      await waitFor(() => window.appApi && window.ChatMarkdownViewer?.renderConversation && window.__chatSmokeRender?.renderConversation);
       document.querySelector('[data-view="workspace"]')?.click();
       await waitFor(() => document.getElementById('chatMessages'));
       await wait(1300);
+      const messageBox = document.getElementById('chatMessages');
+      window.__chatSmokeRender.renderConversation({
+        threadId: 'focused-canvas-qa-thread',
+        messages: ${JSON.stringify(fixtureMessages)}
+      });
+      await waitFor(() => messageBox.querySelectorAll('article.message').length === ${fixtureMessages.length});
+      ${shouldRenderConversation ? "await waitFor(() => messageBox.querySelectorAll('[data-chat-source-strip]').length === 1);" : ''}
 
       const text = (selector, value) => {
         const element = document.querySelector(selector);
@@ -116,98 +154,6 @@ function installFixtureExpression(mode = 'conversation') {
           '<span class="thread-item-preview">' + row[1] + '</span>',
           '</button>'
         ].join('')).join('');
-      }
-
-      const messageBox = document.getElementById('chatMessages');
-      if (!${shouldRenderConversation}) {
-        window.ChatMarkdownViewer.unmountConversation?.(messageBox);
-        messageBox.innerHTML = [
-          '<section class="chat-empty-state">',
-          '<div class="chat-empty-copy-block">',
-          '<h3 class="chat-empty-title">무엇을 함께 정리할까요?</h3>',
-          '<p class="chat-empty-copy">Wiki 근거를 찾아 요약하거나, 보강할 내용을 바로 질문해 보세요.</p>',
-          '</div>',
-          '<div class="chat-empty-actions">',
-          '<button type="button" class="chat-empty-action"><strong>Wiki 요약</strong><span>핵심 주제와 빈 부분을 빠르게 정리합니다.</span></button>',
-          '<button type="button" class="chat-empty-action"><strong>근거 찾기</strong><span>관련 Wiki와 원문 근거를 먼저 좁힙니다.</span></button>',
-          '<button type="button" class="chat-empty-action"><strong>수정 후보</strong><span>보강하면 좋을 문서와 내용을 제안합니다.</span></button>',
-          '</div>',
-          '</section>'
-        ].join('');
-      } else {
-        window.ChatMarkdownViewer.renderConversation(messageBox, {
-          messages: [{
-            role: 'user',
-            content: '지난 분기 고객 인터뷰에서 반복된 핵심 문제를 요약하고, 우선순위와 다음 행동을 표로 정리해줘.',
-            created_at: Date.now() - 60000
-          }, {
-            role: 'assistant',
-            content: [
-              '# 핵심 요약',
-              '',
-              '인터뷰에서는 **검색 결과의 신뢰도**, **반복 작업의 자동화**, **팀 내 근거 공유**가 가장 자주 언급됐습니다.',
-              '',
-              '## 우선순위 및 다음 행동',
-              '',
-              '| 순위 | 문제 | 다음 행동 |',
-              '| --- | --- | --- |',
-              '| 1 | 검색 결과를 믿기 어려움 | 답변마다 출처와 최신성 표시 |',
-              '| 2 | 반복 정리 작업이 많음 | 저장 가능한 작업 템플릿 제공 |',
-              '| 3 | 결과 공유가 번거로움 | 문서 링크와 요약 내보내기 통합 |',
-              '',
-              '먼저 검색 근거의 상태를 명확히 보여주고, 이후 자동화와 공유 흐름을 연결하는 순서가 적절합니다. [D1]'
-            ].join('\\n'),
-            created_at: Date.now(),
-            citations: {
-              D1: {
-                citation_id: 'D1',
-                source_uri: 'wiki:research/customer-interviews-2026-q2.md',
-                title: '고객 인터뷰 리포트_2026 Q2',
-                wiki_path: 'research/customer-interviews-2026-q2.md'
-              }
-            }
-          }]
-        });
-        await wait(180);
-        const assistant = messageBox.querySelector('article.message.assistant');
-        if (assistant) {
-          let footer = assistant.querySelector('.message-footer');
-          if (!footer) {
-            footer = document.createElement('div');
-            footer.className = 'message-footer';
-            assistant.appendChild(footer);
-          }
-          const wikiButton = document.createElement('button');
-          wikiButton.type = 'button';
-          wikiButton.className = 'message-action chat-save-wiki-action';
-          wikiButton.textContent = 'Wiki에 저장';
-          footer.prepend(wikiButton);
-
-          const strip = document.createElement('section');
-          strip.className = 'chat-source-strip';
-          strip.dataset.chatSourceStrip = '1';
-          strip.setAttribute('aria-label', '응답 근거 1개');
-          strip.innerHTML = [
-            '<button type="button" class="chat-source-strip-toggle" data-chat-source-toggle aria-expanded="false" aria-controls="qaSourceBody">출처 1개</button>',
-            '<div id="qaSourceBody" class="chat-source-strip-body" hidden>',
-            '<div class="chat-source-strip-list">',
-            '<button type="button" class="message-source-chip" data-chat-citation-id="D1" aria-pressed="false">',
-            '<span class="message-source-id">D1</span>',
-            '<span class="message-source-copy"><strong>고객 인터뷰 리포트_2026 Q2</strong><small>research/customer-interviews-2026-q2.md</small></span>',
-            '</button>',
-            '</div>',
-            '<p class="chat-source-feedback neutral" role="status" hidden></p>',
-            '</div>'
-          ].join('');
-          const sourceToggle = strip.querySelector('[data-chat-source-toggle]');
-          const sourceBody = strip.querySelector('.chat-source-strip-body');
-          sourceToggle.addEventListener('click', () => {
-            const expanded = sourceToggle.getAttribute('aria-expanded') === 'true';
-            sourceToggle.setAttribute('aria-expanded', String(!expanded));
-            sourceBody.hidden = expanded;
-          });
-          assistant.insertBefore(strip, footer);
-        }
       }
 
       if (prompt) {
@@ -370,6 +316,7 @@ async function main() {
           };
         `
       });
+      await client.evaluate("window.localStorage.setItem('personal-archive:chat-smoke-render-hook', '1'); true;");
 
       const captures = [];
       await setViewport(client, 1440, 900);

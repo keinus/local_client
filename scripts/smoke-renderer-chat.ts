@@ -147,6 +147,9 @@ function checkMessagesView() {
   assert(source.includes("role === 'user' ? '나' : 'Assistant'"), 'fallback Chat role label should stay localized');
   assert(source.includes("sourceButton.className = 'message-source-chip'"), 'Chat source row owner changed');
   assert(source.includes('message-source-id') && source.includes('message-source-copy'), 'Chat source rows should expose citation id and document metadata');
+  assert(source.includes('detail: { citationId, citation, messageKey }'), 'Chat source rows must preserve their owning message key');
+  assert(source.includes('function revealChatCitationSource(citationId, messageKey'), 'Chat citation reveal must accept an owning message key');
+  assert(source.includes('detail.messageKey'), 'Markdown citation events must scope feedback to their owning answer');
   const guard = constructionGuard();
   const { createChatMessagesView } = loadRendererModule(
     repoRoot,
@@ -416,6 +419,8 @@ function checkFocusedCanvasMarkup() {
   assert(html.includes('id="openConversationRailBtn"'), 'Chat rail trigger missing');
   assert(html.includes('id="workspaceRailScrim"'), 'Chat rail scrim missing');
   assert(html.includes('id="workspaceContextSummary"'), 'Chat Context summary missing');
+  assert(html.includes('id="workspaceContextOwnership"'), 'Chat Context ownership guidance missing');
+  assert(html.includes('id="openChatAdminSettingsBtn"'), 'Chat model recovery action missing');
   assert(html.includes('data-workspace-context-target="sources"'), 'Composer Sources trigger missing');
   assert(html.includes('data-workspace-context-target="mode"'), 'Composer Mode trigger missing');
   assert(html.includes('id="toggleComposerMenuBtn"'), 'Composer overflow trigger missing');
@@ -476,7 +481,7 @@ function checkFeature() {
     'persistActiveThreadId', 'applyInitialDefaults', 'applySessionPreset',
     'refreshHistory', 'pendingMessagesForThread', 'clearPendingStream',
     'cancel', 'send', 'handleStream', 'handleCitationClick',
-    'loadPromptResources'
+    'loadPromptResources', 'installSmokeHook'
   ], 'Chat feature API changed');
 }
 
@@ -484,18 +489,26 @@ function checkEvents() {
   const registrations = [];
   const targets = new Map();
   let documentStub;
+  let navigatedView = '';
   function target(id) {
     if (!targets.has(id)) {
       const listeners = new Map();
+      const classNames = new Set();
       targets.set(id, {
         id,
         dataset: {},
         hidden: false,
+        inert: false,
         attributes: {},
         classList: {
-          toggle() {},
-          add() {},
-          remove() {}
+          toggle(name, force) {
+            if (force === false) classNames.delete(name);
+            else if (force === true || !classNames.has(name)) classNames.add(name);
+            else classNames.delete(name);
+          },
+          add(name) { classNames.add(name); },
+          remove(name) { classNames.delete(name); },
+          contains(name) { return classNames.has(name); }
         },
         addEventListener(type, handler) {
           registrations.push(`${id}:${type}`);
@@ -515,6 +528,14 @@ function checkEvents() {
         setAttribute(name, value) {
           this.attributes[name] = String(value);
         },
+        removeAttribute(name) {
+          delete this.attributes[name];
+        },
+        closest(selector) {
+          if (selector.includes('#newThreadBtn') && this.id === 'newThreadBtn') return this;
+          if (selector.includes('#threadList [data-thread-id]') && this.dataset.threadId) return this;
+          return null;
+        },
         querySelector() {
           return null;
         },
@@ -526,6 +547,18 @@ function checkEvents() {
     return targets.get(id);
   }
   const state = {
+    threadId: 'thread-current',
+    threads: [{ threadId: 'thread-current', messages: [], updatedAt: Date.now() }],
+    messages: [],
+    pendingMessages: [],
+    chatAttachments: [],
+    model: 'local-mvp-model',
+    modelOptionsError: '',
+    modelOptionsLoading: false,
+    modelOptionsSourceUrl: '',
+    adminSection: 'history',
+    ragEnabled: true,
+    docTopK: 20,
     workspaceConversationRailCollapsed: false,
     workspaceConversationDrawerOpen: false,
     workspaceChatControlsExpanded: false,
@@ -557,15 +590,16 @@ function checkEvents() {
     getAppApi: noop,
     modelService: {
       fallbackModelId: noop,
-      availableModelRecords: noop,
-      findModelRecord: noop,
+      availableModelRecords: () => [{ id: 'local-mvp-model', label: 'Local MVP' }],
+      findModelRecord: (id) => id === 'local-mvp-model' ? { id, label: 'Local MVP' } : null,
       refreshRuntimeModels: noop
     },
     jobService: { activeJobCount: noop },
     shellPorts: {
       resizePromptElement: noop,
       nextPaintFrame: noop,
-      conversationFindToolbarHtml: noop
+      conversationFindToolbarHtml: noop,
+      setView: (view) => { navigatedView = view; }
     },
     conversationFind: {
       conversationFindState: noop,
@@ -597,6 +631,7 @@ function checkEvents() {
     'sessionDocTopK:input', 'sessionDocTopKRange:input',
     'refreshModelListBtn:click', 'openConversationRailBtn:click',
     'toggleConversationRailBtn:click', 'workspaceRailScrim:click',
+    'openChatAdminSettingsBtn:click',
     'toggleWorkspaceChatControlsBtn:click', 'toggleComposerMenuBtn:click',
     'sendChatBtn:click', 'attachChatImageBtn:click', 'chatFileInput:change',
     'chatAttachmentPreview:click', 'clearChatPromptBtn:click',
@@ -613,6 +648,16 @@ function checkEvents() {
 
   target('openConversationRailBtn').dispatch('click');
   assert(state.workspaceConversationDrawerOpen === true, 'Conversation drawer did not open');
+  assert(target('workspaceConversationRail').inert === false, 'Open conversation drawer must be interactive');
+  const currentThreadButton = target('current-thread');
+  currentThreadButton.dataset.threadId = 'thread-current';
+  target('view-workspace').dispatch('click', { target: currentThreadButton });
+  assert(state.workspaceConversationDrawerOpen === false, 'Selecting the current compact thread must close the drawer');
+  assert(documentStub.activeElement === target('chatPrompt'), 'Current compact thread selection must move focus to the prompt');
+  assert(target('workspaceConversationRail').inert === true, 'Closed conversation drawer must be inert');
+  assert(target('workspaceConversationRail').attributes['aria-hidden'] === 'true', 'Closed conversation drawer must be hidden from assistive tech');
+
+  target('openConversationRailBtn').dispatch('click');
   target('toggleWorkspaceChatControlsBtn').dispatch('click');
   assert(state.workspaceChatControlsExpanded === true, 'Context panel did not open');
   target('toggleComposerMenuBtn').dispatch('click');
@@ -627,6 +672,15 @@ function checkEvents() {
   target('view-workspace').dispatch('keydown', { key: 'Escape' });
   assert(state.workspaceConversationDrawerOpen === false, 'Escape did not close conversation drawer last');
   assert(documentStub.activeElement === target('openConversationRailBtn'), 'Conversation drawer focus did not return');
+
+  state.modelOptionsError = 'offline';
+  feature.onModelsChanged();
+  assert(target('toggleWorkspaceChatControlsBtn').classList.contains('warning'), 'Context trigger must surface model errors');
+  assert(target('toggleWorkspaceChatControlsBtn').attributes['aria-describedby'] === 'workspaceModelNotice', 'Context model warning must be described by its notice');
+  assert(target('openChatAdminSettingsBtn').hidden === false, 'Admin recovery action must appear for model errors');
+  target('openChatAdminSettingsBtn').dispatch('click');
+  assert(state.adminSection === 'ai-connection', 'Chat recovery action must select Admin connection settings');
+  assert(navigatedView === 'admin', 'Chat recovery action must navigate to Admin');
 }
 
 function main() {

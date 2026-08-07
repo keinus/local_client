@@ -7,7 +7,8 @@ function bindChatEvents({
   controller,
   history,
   messagesView,
-  modelService
+  modelService,
+  shellPorts
 }) {
   const {
     showChatNotice,
@@ -64,11 +65,14 @@ function bindChatEvents({
       state.chatDraft = '';
       state.chatAttachments = [];
       clearPendingStream();
+      if (isWorkspaceConversationDrawer()) {
+        focusElementWithoutScroll(workspacePromptElement());
+        setWorkspaceConversationRailOpen(false);
+      }
       renderWorkspaceSidebar();
       renderWorkspaceConversation({ forceScrollToBottom: true, forceScrollFromAnyPosition: true });
       renderStatusSummary();
       showChatNotice(`새 스레드 생성: ${state.threadId}`, 'neutral');
-      if (isWorkspaceConversationDrawer()) setWorkspaceConversationRailOpen(false);
       focusElementWithoutScroll(workspacePromptElement());
       await persistActiveThreadId(state.threadId);
       return;
@@ -77,17 +81,27 @@ function bindChatEvents({
     const button = event.target.closest('#threadList [data-thread-id]');
     if (!button) return;
     const nextThreadId = String(button.dataset.threadId || '').trim();
-    if (!nextThreadId || nextThreadId === state.threadId) return;
+    if (!nextThreadId) return;
+    if (nextThreadId === state.threadId) {
+      if (isWorkspaceConversationDrawer()) {
+        focusElementWithoutScroll(workspacePromptElement());
+        setWorkspaceConversationRailOpen(false);
+      }
+      return;
+    }
     state.historyRefreshGeneration = Math.max(0, Number(state.historyRefreshGeneration || 0)) + 1;
     state.threadId = nextThreadId;
     const current = state.threads.find((row) => row.threadId === state.threadId);
     state.messages = current ? current.messages : [];
     state.chatAttachments = [];
     clearPendingStream();
+    if (isWorkspaceConversationDrawer()) {
+      focusElementWithoutScroll(workspacePromptElement());
+      setWorkspaceConversationRailOpen(false);
+    }
     renderWorkspaceSidebar();
     renderWorkspaceConversation({ forceScrollToBottom: true, forceScrollFromAnyPosition: true });
     renderStatusSummary();
-    if (isWorkspaceConversationDrawer()) setWorkspaceConversationRailOpen(false);
     await persistActiveThreadId(state.threadId);
   });
   workspaceViewHost.addEventListener('input', (event) => {
@@ -111,8 +125,8 @@ function bindChatEvents({
     }
     if (isWorkspaceConversationDrawer() && state.workspaceConversationDrawerOpen) {
       event.preventDefault();
-      setWorkspaceConversationRailOpen(false);
       focusElementWithoutScroll(document.getElementById('openConversationRailBtn'));
+      setWorkspaceConversationRailOpen(false);
     }
   });
 
@@ -156,11 +170,18 @@ function bindChatEvents({
     setWorkspaceConversationRailOpen(true);
   });
   document.getElementById('toggleConversationRailBtn')?.addEventListener('click', () => {
+    const drawerMode = isWorkspaceConversationDrawer();
+    if (drawerMode) focusElementWithoutScroll(document.getElementById('openConversationRailBtn'));
     setWorkspaceConversationRailOpen(false);
+    if (!drawerMode) focusElementWithoutScroll(document.getElementById('openConversationRailBtn'));
   });
   document.getElementById('workspaceRailScrim')?.addEventListener('click', () => {
     setWorkspaceConversationRailOpen(false);
     focusElementWithoutScroll(document.getElementById('openConversationRailBtn'));
+  });
+  document.getElementById('openChatAdminSettingsBtn')?.addEventListener('click', () => {
+    state.adminSection = 'ai-connection';
+    shellPorts?.setView?.('admin');
   });
   document.getElementById('toggleWorkspaceChatControlsBtn').addEventListener('click', () => {
     setWorkspaceComposerMenuOpen(false);

@@ -240,7 +240,8 @@ chatFeature = createChatFeature({
   shellPorts: {
     resizePromptElement: (...args) => shellFeature.resizePromptElement(...args),
     nextPaintFrame: (...args) => shellFeature.nextPaintFrame(...args),
-    conversationFindToolbarHtml: (...args) => shellFeature.conversationFindToolbarHtml(...args)
+    conversationFindToolbarHtml: (...args) => shellFeature.conversationFindToolbarHtml(...args),
+    setView: (...args) => shellFeature.setView(...args)
   },
   conversationFind: {
     conversationFindState: (...args) => shellFeature.conversationFindState(...args),
@@ -339,6 +340,7 @@ async function bootstrap() {
   knowledgeFeature.bindEvents();
   adminFeature.bindEvents();
   agenticFeature.installSmokeHook();
+  chatFeature.installSmokeHook();
   chatFeature.syncControls();
   adminFeature.syncConfigForm();
 

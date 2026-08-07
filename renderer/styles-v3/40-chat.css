@@ -645,6 +645,14 @@
   pointer-events: none;
 }
 
+#view-workspace .workspace-focused-shell[data-rail-collapsed='true'] .conversation-rail-open-btn {
+  display: inline-flex;
+  min-width: 52px;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+}
+
 #view-workspace .workspace-focused-shell .workspace-conversation-rail {
   gap: 0;
   padding: 0;
@@ -675,7 +683,7 @@
 #view-workspace .workspace-focused-shell .workspace-rail-collapse-btn {
   width: auto;
   min-width: 52px;
-  min-height: 34px;
+  min-height: 44px;
   border-color: transparent;
   padding-inline: 8px;
   color: var(--v3-text-soft);
@@ -785,6 +793,12 @@
   background: var(--v3-surface-soft);
 }
 
+#view-workspace .workspace-context-trigger.warning {
+  border-color: var(--v3-warning-line, #b7791f);
+  color: var(--v3-warning-text, #8a4b08);
+  background: var(--v3-warning-soft, #fff8e7);
+}
+
 #view-workspace .workspace-context-label {
   color: var(--v3-accent-strong);
   font-size: var(--v3-text-xs);
@@ -809,6 +823,12 @@
   padding: 16px;
   background: var(--v3-surface);
   box-shadow: var(--v3-shadow-dialog);
+}
+
+#view-workspace .workspace-context-ownership {
+  margin: 0 0 10px;
+  color: var(--v3-text-soft);
+  font-size: var(--v3-text-sm);
 }
 
 #view-workspace .workspace-context-grid {
@@ -842,6 +862,12 @@
 
 #view-workspace .workspace-context-section .workspace-model-maintenance {
   grid-template-columns: auto minmax(0, 1fr);
+}
+
+#view-workspace .workspace-model-maintenance-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 #view-workspace .workspace-chat-layout {

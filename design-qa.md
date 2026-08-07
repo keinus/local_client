@@ -8,7 +8,7 @@
 - Focused-region comparison input: `D:\study\local_client\.worktrees\chat-focused-canvas\output\chat-focused-canvas-qa-2026-08-07\09-comparison-focus.png`
 - Viewport: desktop `1440 × 900` CSS px; responsive checks at `900 × 900` and `760 × 900` CSS px.
 - Pixel dimensions and density: source `1487 × 1058` px; primary implementation `1440 × 900` px; comparison boards `1600 × 920` px. Electron captures used `deviceScaleFactor: 1`. The full-view board normalizes both images to equal column width; focused crops normalize the main conversation region to approximately 730 CSS px width.
-- State: light theme, active Chat workspace, realistic two-message customer-interview conversation, markdown table, one citation, collapsed source strip, short composer. Additional captures cover empty, Context-open, long-draft, source-expanded, tablet, and narrow layouts.
+- State: light theme, active Chat workspace, realistic two-message customer-interview conversation, markdown table, one citation, collapsed source strip, short composer. The conversation and source strip are now produced through the guarded Chat smoke state hook and the production `renderMessages`/`mountChatWikiSaveActions` path. Additional captures cover empty, Context-open, long-draft, source-expanded, tablet, and narrow layouts.
 
 ## Evidence
 
@@ -40,7 +40,9 @@ No actionable P0, P1, or P2 findings remain.
 - Image quality and asset fidelity: the target contains no photo, illustration, or decorative raster asset that needs reproduction. Existing product brand and navigation assets are retained; no CSS-art, emoji, placeholder illustration, or handcrafted SVG substitute was introduced.
 - Copy and content: visible Chat controls are concise Korean (`대화`, `첨부`, `출처`, `모드`, `더보기`, `보내기`, `본문 복사`). The source row exposes citation ID, document title, and path. Dynamic answer content differs only where the QA fixture is shorter than the mock.
 - Icons: the redesign intentionally retains the product's current shell icon family. Composer actions use the approved text labels instead of inventing new icons. The source's document/page/external glyphs are not reproduced when the live citation record does not guarantee equivalent metadata.
-- Interaction and accessibility: Context, source expansion, compact rail open/close, Escape dismissal, and focus return were exercised. Compact controls meet the 44 px target checks; scrims stay out of the tab order; no runtime console errors were captured.
+- Interaction and accessibility: Context, source expansion, desktop rail collapse/restore, compact rail open/current-thread selection/Escape close, and focus return were exercised. Closed compact rails are `inert` and `aria-hidden`; every new rail, composer, source, Context, and overflow control meets the 44 px compact target checks. Scrims stay out of the tab order; no runtime console errors were captured.
+- Citation ownership: two assistant answers intentionally reuse `D1`. The product render path verifies that selecting the second answer activates only its own source strip, opens the correct MCP source, and keeps missing-document feedback inside the owning answer.
+- Recovery affordance: a model-list failure visibly marks the Context trigger, exposes its warning through `aria-describedby`, explains that Context values belong to the current conversation, and opens Admin directly on AI connection settings.
 
 ## Comparison history
 
@@ -65,6 +67,15 @@ No actionable P0, P1, or P2 findings remain.
 - Rebuilt the full-view and focused-region comparison inputs.
 - Confirmed no remaining actionable P0/P1/P2 mismatch in typography, spacing, colors, assets, copy, interaction states, responsiveness, or accessibility.
 
+### Iteration 3 — review remediation passed
+
+- Restored a visible, focused desktop opener after collapsing the conversation rail without losing the active query.
+- Scoped citation reveal and feedback by stable answer key so repeated citation IDs cannot cross answer boundaries.
+- Closed the compact drawer even when the current thread is selected, moved focus to the prompt before applying `inert`, and removed hidden rail descendants from the tab order.
+- Raised the rail close and source-toggle targets to 44 px and expanded the responsive smoke to measure all new rail/composer/source/overflow controls.
+- Added Context ownership guidance, model-error warning styling, and a direct Admin connection recovery action.
+- Removed hand-built source UI from the visual fixture; captures and smoke assertions now exercise the production Chat rendering path for source expansion, source selection, MCP success, and missing-document feedback.
+
 ## Open questions
 
 - None blocking. The English global shell labels (`Chat`, `Agentic`, `Knowledge`, `Admin`) remain an intentional existing-product convention outside the Chat-only redesign scope.
@@ -85,6 +96,7 @@ No actionable P0, P1, or P2 findings remain.
 ## Verification evidence
 
 - `npm.cmd run build`: passed.
+- `node build/scripts/smoke-workspace-ui.js --port <isolated-port>`: passed at 1440 × 900, 900 × 900, and 760 × 900, including duplicate-`D1` ownership, model-error recovery, rail focus/inert behavior, and measured 44 px targets.
 - Focused renderer, markdown, attachment, model-sync, conversation-find, long-prompt, Electron-security, and workspace UI smokes: passed.
 - `smoke:chat-attachment-paste-ui`: passed with the resolved composer shadow exactly matching `--v3-focus-ring` after response completion.
 - `smoke:knowledge-wiki-ui`: passed with Focused Canvas ownership assertions replacing the retired compact-console expectations.
