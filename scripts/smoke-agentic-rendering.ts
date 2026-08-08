@@ -1905,6 +1905,7 @@ function buildFocusedWorkspaceExpression(width) {
 function assertFocusedWorkspaceSnapshot(snapshot, width) {
   assert(snapshot?.initial?.documentOverflowX === false, `document overflow at ${width}px`);
   assert(snapshot?.initial?.runHeaderTitleFullyVisible === true, `run title clipped at ${width}px`);
+  assert(!String(snapshot?.initial?.runHeaderTitle || '').startsWith('/'), `slash command leaked into run title at ${width}px`);
   assert(snapshot?.initial?.cancelButtonSingleLine === true, `cancel action wrapped at ${width}px`);
   assert(snapshot?.initial?.conversationStartOffset >= 0 && snapshot.initial.conversationStartOffset <= 100, `conversation starts too low at ${width}px`);
   assert(snapshot?.initial?.composerVisible === true, `composer is not visible at ${width}px: ${JSON.stringify(snapshot?.initial?.composerRect || null)}`);

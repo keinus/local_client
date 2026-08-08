@@ -569,7 +569,7 @@ function createAgenticView(dependencies: any = {}) {
         </aside>
 
         <main class="panel agentic-run-canvas">
-          ${runWorkspaceView.renderAgenticRunHeader({ run, workspaceTitle, cancelable: state.agenticRunning && !state.agenticCanceling })}
+          ${runWorkspaceView.renderAgenticRunHeader({ run, runTitle: run ? agenticRunTitle(run) : '', workspaceTitle, cancelable: state.agenticRunning && !state.agenticCanceling })}
           ${runWorkspaceView.renderAgenticCenterTabs({
             changedFiles: Number(state.agenticGitStatus?.counts?.dirty || 0),
             activityCount: agenticRunEventList(run).length,

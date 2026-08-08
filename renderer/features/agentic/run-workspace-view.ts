@@ -77,7 +77,7 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
   function renderAgenticRunHeader(context: any = {}) {
     const run = context.run && typeof context.run === 'object' ? context.run : null;
     const presentation = agenticRunPresentation(run);
-    const title = String(run?.prompt || run?.task || '새 Agentic 작업').trim();
+    const title = String(context.runTitle || run?.prompt || run?.task || '새 Agentic 작업').trim();
     return `
       <header class="agentic-run-header" data-agentic-run-header tabindex="-1">
         <div class="agentic-run-title">

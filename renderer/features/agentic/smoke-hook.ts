@@ -254,6 +254,7 @@ function createAgenticSmokeHook(dependencies: any = {}) {
               const title = document.querySelector('[data-agentic-run-header] h2');
               return Boolean(title && title.scrollWidth <= title.clientWidth + 1);
             })(),
+            runHeaderTitle: String(document.querySelector('[data-agentic-run-header] h2')?.textContent || '').trim(),
             cancelButtonSingleLine: (() => {
               const button = document.getElementById('cancelAgenticRunBtn');
               return Boolean(button && getComputedStyle(button).whiteSpace === 'nowrap');
