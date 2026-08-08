@@ -625,14 +625,20 @@ curl http://127.0.0.1:17373/v1/chat/completions \
 
 Agentic은 Chat 안에서 켜는 모드가 아니라 왼쪽 메뉴의 `Agentic` 화면에서 실행합니다.
 
+Agentic 화면은 왼쪽 `작업 인박스`, 중앙 run canvas, 오른쪽 work inspector로 구성됩니다. 작업 인박스에서는 workspace 범위와 이전 실행을 고르고, run header에서는 현재 상태·현재 활동·`작업 계획` 완료 수·경과 시간을 확인합니다. 중앙의 `대화`, `변경 N`, `활동 N` 탭은 각각 사용자/모델 대화, 전체 Git 검토 화면, reasoning·tool·command 활동을 표시합니다.
+
+오른쪽 work inspector의 `작업 계획`은 완료 근거, 진행 중 항목, 대기 항목을 구분해 항상 보여 줍니다. 그 아래 Git 요약은 현재 branch, 변경 파일 수, staged 상태와 최대 5개 파일을 표시합니다. 파일이나 `변경 검토`를 선택하면 중앙 `변경` 탭으로 이동하고, work inspector는 그대로 유지되므로 Todo와 diff를 함께 확인할 수 있습니다.
+
+폭이 좁아지면 작업 인박스와 work inspector는 각각 run header의 `작업`, `계획 · Git` 버튼으로 여는 drawer가 됩니다. `Escape`로 닫으면 focus가 원래 버튼으로 돌아갑니다.
+
 1. `Agentic` 화면으로 이동합니다.
-2. `workspace 선택` 버튼으로 agent가 작업할 프로젝트 폴더를 선택합니다.
+2. `작업 인박스`의 `workspace 선택` 또는 `workspace 변경` 버튼으로 agent가 작업할 프로젝트 폴더를 선택합니다.
 3. 선택된 폴더 아래 `.agentic/workspace.json`과 `.agentic/policy.json`이 없으면 자동 생성됩니다.
-4. 화면의 scope panel에서 read roots, write mode, execute mode, deny paths를 확인합니다.
-5. 필요하면 workspace action에서 Explorer 또는 VS Code로 폴더를 엽니다.
+4. 작업 인박스의 scope 요약에서 read roots, write mode, execute mode를 확인합니다.
+5. 필요하면 `탐색기에서 열기` 또는 `VS Code에서 열기`로 폴더를 엽니다.
 6. 첫 실행 전 Agentic 모델을 선택합니다.
-7. task prompt를 입력하거나 파일을 첨부하고 `Run`을 누릅니다.
-8. runtime event, tool activity, TODO evidence, approval 대기, process 상태를 Agentic 화면에서 확인합니다.
+7. 후속 지시 입력창에 task prompt를 입력하거나 파일을 첨부하고 `실행`을 누릅니다.
+8. `대화`, `변경`, `활동`과 오른쪽 `작업 계획`에서 runtime event, tool activity, TODO evidence, approval 대기, Git 상태를 확인합니다.
 
 Agentic의 모델 선택은 Chat과 독립적입니다. 새 Agentic 대화에서는 첫 실행 전에 모델을 선택할 수 있고, 첫 실행 이후에는 해당 대화에 모델이 고정됩니다. 다른 모델을 사용하려면 `새 대화`를 시작하세요. 후속 실행과 approval 승인 후 재개도 처음 선택한 모델을 계속 사용합니다. renderer와 main IPC가 저장된 thread model을 함께 검사하므로 불일치는 `agentic_thread_model_mismatch`로 거부됩니다.
 
@@ -724,7 +730,7 @@ Agentic 출력은 step별로 읽습니다.
 
 Agentic output 영역이 맨 아래에 붙어 있는 상태라면 새 segment가 들어올 때 자동으로 bottom sticky scroll이 유지됩니다. 사용자가 중간 로그를 직접 보고 있으면 강제로 스크롤을 끌어내리지 않습니다.
 
-승인 요청은 별도 좌측 컴포넌트가 아니라 Agentic assistant message 안의 compact approval panel로 표시됩니다. 버튼이 보이지 않는데 `approval_required`가 stream에 있다면 `tool_result.output.approvalId`로 pending approval row를 합성해야 하는 상태입니다. Admin에서 `Always allow approvals`를 켠 뒤 새로 시작한 run은 file/terminal/process approval gate를 즉시 통과하지만, 이미 만들어진 pending approval이나 과거 기록은 소급 변경하지 않습니다.
+승인 요청은 `대화` 안의 구조화된 승인 카드로 표시됩니다. 카드에서 목적, 명령/입력, 영향 범위, 위험 수준, 승인 필요 이유를 확인한 뒤 승인하거나 거절합니다. 버튼이 보이지 않는데 `approval_required`가 stream에 있다면 `tool_result.output.approvalId`로 pending approval row를 합성해야 하는 상태입니다. Admin에서 `Always allow approvals`를 켠 뒤 새로 시작한 run은 file/terminal/process approval gate를 즉시 통과하지만, 이미 만들어진 pending approval이나 과거 기록은 소급 변경하지 않습니다.
 
 디버깅할 때는 세 곳을 함께 확인합니다.
 

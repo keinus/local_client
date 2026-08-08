@@ -31,6 +31,11 @@ function main() {
   }
   assert(readme.includes('agentic_workspace_required'), 'README should document required workspace error');
   assert(manual.includes('workspace 선택'), 'manual should document workspace selection');
+  for (const label of ['작업 인박스', '대화', '변경', '활동', '작업 계획', '변경 검토']) {
+    assert(manual.includes(label), `manual should document Agentic focused workspace label:${label}`);
+  }
+  assert(readme.includes('work inspector'), 'README should describe the Agentic work inspector');
+  assert(!manual.includes('계획 → 실행 → 검증 → 검토'), 'manual should not describe a fixed Agentic stepper');
   assert(prd.includes('approval-gated'), 'PRD should document approval-gated tools');
   console.log(JSON.stringify({ ok: true, docs: 3 }));
 }

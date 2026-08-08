@@ -145,6 +145,11 @@ Knowledge는 원본 자료와 정리된 Wiki 지식을 관리합니다.
 
 Agentic은 workspace 폴더를 지정해 Private Agent 방식 작업을 실행하는 화면입니다. 일반 Chat의 토글이 아니라 별도 작업 모드로 분리되어 있습니다.
 
+- 왼쪽 `작업 인박스`, 중앙 run canvas, 오른쪽 work inspector의 집중형 작업 공간
+- 중앙 `대화`·`변경`·`활동` 탭과 탭 우측 대화 내 `찾기`
+- work inspector에 유지되는 `작업 계획`과 Git branch/변경/staged 요약
+- `변경 검토`로 여는 전체 Git 파일·diff·stage/worktree 화면
+- 좁은 화면에서 `작업`, `계획 · Git` 버튼으로 여는 focus-trapped drawer
 - workspace-scoped file, patch, terminal, process 도구
 - workspace를 Explorer 또는 VS Code로 열기
 - 첫 실행 전 모델 선택과 대화별 모델 잠금
@@ -221,6 +226,8 @@ Local rerank는 항상 적용됩니다. 기본 모델은 `onnx-community/gte-mul
 ## Agentic runtime
 
 Agentic 실행 전에는 반드시 workspace 폴더를 선택해야 합니다. 선택된 폴더는 Private Agent의 `TERMINAL_CWD`/기본 `workdir`에 대응하며, renderer와 provider 요청은 절대 경로 대신 `workspace_id`를 사용합니다. Provider는 `metadata.agentic.enabled: true` 요청에서 `metadata.agentic.workspace_id`가 없거나 registry에 없으면 `agentic_workspace_required` 또는 `agentic_workspace_not_found`로 거부합니다.
+
+데스크톱 화면은 작업 인박스, run canvas, work inspector의 세 영역으로 나뉩니다. run header가 실행 상태·현재 활동·Todo 진행률·경과 시간을 요약하고, 오른쪽 work inspector는 중앙 탭을 바꾸어도 작업 계획과 Git 요약을 유지합니다. `변경 검토`나 Git 파일을 선택하면 중앙 `변경` 탭에서 전체 diff와 stage/worktree 작업을 수행합니다. 작은 화면에서는 두 보조 영역이 `작업`, `계획 · Git` drawer로 전환되고 `Escape`와 focus 복원을 지원합니다.
 
 Agentic 모델은 새 대화의 첫 실행 전에 선택합니다. 첫 run이 시작되면 해당 thread의 모델이 session DB와 workspace history에 고정되고, follow-up과 approval resume도 같은 모델을 사용합니다. 다른 모델이 필요하면 `새 대화`를 시작해야 하며, renderer와 IPC는 불일치 요청을 `agentic_thread_model_mismatch`로 거부합니다.
 
@@ -309,7 +316,7 @@ npm run smoke:mcp:duckduckgo
 
 MCP 서버의 `env`, `args`, stderr에는 secret이 섞일 수 있으므로 diagnostics와 event에는 redaction된 public 정보만 표시합니다. Provider key나 upstream token을 MCP 설정에 직접 저장하지 말고 필요한 경우 `envFromHost`로 로컬 환경 변수 이름만 전달하세요.
 
-Agentic 출력은 provider의 `agentic_event`를 renderer에서 step별 transcript segment로 재구성해 표시합니다. Reasoning은 `reasoning_delta`만 모아 step별 Markdown 블록으로 렌더링하고, 일반 답변은 `assistant_text`에만 표시합니다. 모델이 선택한 tool call은 `command`, 실행 로그와 반환값은 `tool_result`로 분리하며 둘 다 기본 folded 상태입니다.
+Agentic 출력은 provider의 `agentic_event`를 renderer에서 step별 transcript segment로 재구성합니다. 일반 답변과 승인 카드는 중앙 `대화`, 전체 Git diff는 `변경`, reasoning·command·tool result의 시간순 기록은 `활동`에서 확인합니다. Reasoning은 `reasoning_delta`만 모아 step별 Markdown 블록으로 렌더링하고, 일반 답변은 `assistant_text`에만 표시합니다. 모델이 선택한 tool call은 `command`, 실행 로그와 반환값은 `tool_result`로 분리하며 둘 다 기본 folded 상태입니다.
 
 ## Provider API
 
