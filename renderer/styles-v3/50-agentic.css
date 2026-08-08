@@ -247,16 +247,40 @@
   display: none;
 }
 
+#view-agentic .agentic-center-bar {
+  display: flex;
+  min-width: 0;
+  min-height: 48px;
+  align-items: stretch;
+  border-bottom: 1px solid var(--v3-line);
+  background: #ffffff;
+}
+
 #view-agentic .agentic-center-tabs {
   display: flex;
   min-width: 0;
   min-height: 48px;
+  flex: 1 1 auto;
   align-items: flex-end;
   gap: 18px;
   overflow-x: auto;
   padding: 0 18px;
-  border-bottom: 1px solid var(--v3-line);
+  border-bottom: 0;
   background: #ffffff;
+}
+
+#view-agentic .agentic-center-tools {
+  display: flex;
+  min-width: 0;
+  flex: 0 1 auto;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 6px 18px 6px 0;
+}
+
+#view-agentic .agentic-center-tools .conversation-find-shell {
+  width: auto;
 }
 
 #view-agentic .agentic-center-tabs [role='tab'] {

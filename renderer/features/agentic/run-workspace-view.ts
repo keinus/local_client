@@ -111,12 +111,15 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
       ['activity', `활동 ${formatNumber(Number(context.activityCount || 0))}`, 'agenticActivityPanel']
     ];
     return `
-      <div class="agentic-center-tabs" data-agentic-center-tabs role="tablist" aria-label="실행 보기">
-        ${centerViews.map(([view, label, panelId]) => `
-          <button id="agenticCenterTab-${view}" type="button" role="tab"
-            data-agentic-center-view="${view}" aria-controls="${panelId}"
-            aria-selected="${selected === view}" tabindex="${selected === view ? '0' : '-1'}">${esc(label)}</button>
-        `).join('')}
+      <div class="agentic-center-bar">
+        <div class="agentic-center-tabs" data-agentic-center-tabs role="tablist" aria-label="실행 보기">
+          ${centerViews.map(([view, label, panelId]) => `
+            <button id="agenticCenterTab-${view}" type="button" role="tab"
+              data-agentic-center-view="${view}" aria-controls="${panelId}"
+              aria-selected="${selected === view}" tabindex="${selected === view ? '0' : '-1'}">${esc(label)}</button>
+          `).join('')}
+        </div>
+        ${context.toolsHtml && selected === 'conversation' ? `<div class="agentic-center-tools">${context.toolsHtml}</div>` : ''}
       </div>
     `;
   }

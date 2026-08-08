@@ -407,16 +407,6 @@ function createAgenticView(dependencies: any = {}) {
     if (!run) {
       return `
         <section class="agentic-answer-viewer">
-          <div class="agentic-section-head">
-            <div>
-              <p class="eyebrow">답변</p>
-              <h3>새 작업</h3>
-            </div>
-            <div class="agentic-answer-actions">
-              <button type="button" class="secondary slim-btn agentic-jump-latest hidden" id="agenticJumpToLatestBtn" hidden>최신으로 이동</button>
-              ${conversationFindToolbarHtml('agentic')}
-            </div>
-          </div>
           <div class="chat-scroll-wrap workspace-message-stage agentic-message-stage">
             ${context.hasWorkspace ? '' : `
               <div class="agentic-empty-state">
@@ -432,25 +422,10 @@ function createAgenticView(dependencies: any = {}) {
       `;
     }
 
-    const status = String(run.status || 'completed');
     const finishedAt = agenticRunTimeLabel(run.completedAt || run.updatedAt || run.startedAt);
-    const commandBadge = renderAgenticCommandBadge(run);
 
     return `
       <section class="agentic-answer-viewer">
-        <div class="agentic-section-head">
-          <div>
-            <p class="eyebrow">답변</p>
-            <h3>${esc(agenticRunTitle(run))}</h3>
-            <p class="agentic-answer-subtitle">LLM 출력</p>
-          </div>
-          <div class="agentic-answer-actions">
-            <button type="button" class="secondary slim-btn agentic-jump-latest hidden" id="agenticJumpToLatestBtn" hidden>최신으로 이동</button>
-            ${conversationFindToolbarHtml('agentic')}
-            ${commandBadge}
-            <span class="pill ${agenticStatusTone(status)}">${esc(status)}</span>
-          </div>
-        </div>
         <div class="chat-scroll-wrap workspace-message-stage agentic-message-stage">
           <div id="agenticMessages" class="messages chat-messages agentic-messages" role="log" aria-label="Agentic 실행 대화"></div>
         </div>
@@ -597,7 +572,8 @@ function createAgenticView(dependencies: any = {}) {
           ${runWorkspaceView.renderAgenticRunHeader({ run, workspaceTitle, cancelable: state.agenticRunning && !state.agenticCanceling })}
           ${runWorkspaceView.renderAgenticCenterTabs({
             changedFiles: Number(state.agenticGitStatus?.counts?.dirty || 0),
-            activityCount: agenticRunEventList(run).length
+            activityCount: agenticRunEventList(run).length,
+            toolsHtml: `<button type="button" class="secondary slim-btn agentic-jump-latest hidden" id="agenticJumpToLatestBtn" hidden>최신으로 이동</button>${conversationFindToolbarHtml('agentic')}`
           })}
           <div class="agentic-center-stage">
             <section id="agenticConversationPanel" role="tabpanel" aria-labelledby="agenticCenterTab-conversation" data-agentic-center-panel="conversation" ${centerView === 'conversation' ? '' : 'hidden'}>${renderAgenticAnswerViewer({ hasWorkspace })}${renderAgenticOutcome(selectedAgenticRun())}</section>

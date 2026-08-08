@@ -266,6 +266,7 @@ function createAgenticSmokeHook(dependencies: any = {}) {
               return Math.round(message.getBoundingClientRect().top - panel.getBoundingClientRect().top);
             })(),
             composerVisible: elementVisible(document.querySelector('[data-agentic-composer]')),
+            conversationFindVisible: elementVisible(document.querySelector('[data-conversation-find-shell="agentic"]')),
             composerRect: (() => {
               const rect = document.querySelector('[data-agentic-composer]')?.getBoundingClientRect();
               return rect ? {
