@@ -51,7 +51,9 @@ function main() {
   assert(/id="agenticWorkspacePickerBtn"/.test(agenticView), 'Agentic view should include workspace picker button');
   assert(/id="agenticTaskPrompt"/.test(agenticView), 'Agentic view should include task textarea');
   assert(/id="startAgenticRunBtn"/.test(agenticView), 'Agentic view should include run button');
-  assert(/!state\.agenticWorkspaceId\s*\|\|\s*agenticInputBlocked\(run\)\s*\|\|\s*Number\(state\.agenticAttachmentPendingCount/.test(agenticView), 'Agentic run button should be disabled without workspace, during an active run, or while attachments are processing');
+  assert(/const\s+attachmentBusy\s*=\s*Number\(state\.agenticAttachmentPendingCount\s*\|\|\s*0\)\s*>\s*0/.test(agenticView), 'Agentic composer should derive attachment busy state');
+  assert(/const\s+inputBlocked\s*=\s*agenticInputBlocked\(run\)/.test(agenticView), 'Agentic render should derive active-run input blocking');
+  assert(/!context\.hasWorkspace\s*\|\|\s*context\.inputBlocked\s*\|\|\s*attachmentBusy\s*\?\s*'disabled'/.test(agenticView), 'Agentic run button should be disabled without workspace, during an active run, or while attachments are processing');
 
   assert(/id="view-agentic"/.test(html), 'index.html should include Agentic view host');
 
