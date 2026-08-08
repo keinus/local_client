@@ -898,7 +898,7 @@ const phase6OwnerContracts = [
     'installAgenticSmokeRenderHook'
   ]],
   ['renderer/features/agentic/index.ts', 'createAgenticFeature', [
-    'addAgenticWorkspaceOpenEvent', 'createAgenticFeature'
+    'addAgenticWorkspaceOpenEvent', 'createAgenticFeature', 'selectCenterView'
   ]]
 ];
 

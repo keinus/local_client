@@ -19,6 +19,23 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       actions.handleApprovalClick(approvalButton);
       return;
     }
+    const centerViewButton = target?.closest?.('[data-agentic-center-view]');
+    if (centerViewButton) {
+      event.preventDefault();
+      const viewName = String(centerViewButton.getAttribute('data-agentic-center-view') || 'conversation');
+      actions.selectCenterView(viewName, true);
+      return;
+    }
+    const inspectorSectionButton = target?.closest?.('[data-agentic-inspector-section]');
+    if (inspectorSectionButton) {
+      event.preventDefault();
+      const section = String(inspectorSectionButton.getAttribute('data-agentic-inspector-section') || '');
+      if (section === 'todos' || section === 'git') {
+        state.agenticInspectorSections[section] = state.agenticInspectorSections[section] === false;
+        actions.render({ preserveMessages: true });
+      }
+      return;
+    }
     const runButton = target?.closest?.('[data-agentic-run-id]');
     if (runButton) {
       state.agenticSelectedRunId = String(runButton.getAttribute('data-agentic-run-id') || '');
@@ -39,8 +56,7 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       event.preventDefault();
       event.stopPropagation();
       if (gitDetailsButton.disabled) return;
-      state.agenticCenterView = 'changes';
-      actions.render();
+      actions.selectCenterView('changes', true);
       return;
     }
     const gitRefreshButton = target?.closest?.('[data-agentic-git-refresh]');
@@ -73,6 +89,7 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       event.preventDefault();
       event.stopPropagation();
       state.agenticGitDiffPath = String(gitFileButton.getAttribute('data-agentic-git-file') || '').trim();
+      actions.selectCenterView('changes', false);
       void actions.refreshAgenticGit({ render: true });
       return;
     }
@@ -156,6 +173,22 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
     actions.render();
   });
   host.addEventListener('keydown', (event) => {
+    const centerTab = event.target?.closest?.('[role="tab"][data-agentic-center-view]');
+    if (centerTab && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(String(event.key || ''))) {
+      const tabs = [...document.querySelectorAll('[role="tab"][data-agentic-center-view]')];
+      const currentIndex = Math.max(0, tabs.indexOf(centerTab));
+      const nextIndex = event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? tabs.length - 1
+          : event.key === 'ArrowLeft'
+            ? (currentIndex - 1 + tabs.length) % tabs.length
+            : (currentIndex + 1) % tabs.length;
+      const viewName = String(tabs[nextIndex]?.getAttribute('data-agentic-center-view') || 'conversation');
+      event.preventDefault();
+      actions.selectCenterView(viewName, true);
+      return;
+    }
     if (state.agenticCommandMenuOpen && event.key === 'Escape') {
       event.preventDefault();
       state.agenticCommandMenuOpen = false;

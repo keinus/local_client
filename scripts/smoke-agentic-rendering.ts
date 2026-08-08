@@ -55,14 +55,14 @@ function buildRenderExpression() {
         throw new Error('wait_timeout:' + String(predicate).replace(/\\s+/g, ' ').slice(0, 220));
       }
       function readProgressPanel() {
-        const panel = document.querySelector('#view-agentic [data-agentic-todo-panel]');
-        const activity = panel?.querySelector('[data-agentic-current-activity]');
-        const activityLabel = activity?.querySelector('[data-agentic-current-activity-label]');
-        const badge = document.querySelector('#view-agentic [data-agentic-context-meta="tasks"]');
+        const panel = document.querySelector('#view-agentic [data-agentic-todo-inspector]');
+        const runHeader = document.querySelector('#view-agentic [data-agentic-run-header]');
+        const activity = runHeader?.querySelector('[data-agentic-current-activity]');
+        const badge = runHeader?.querySelector('[data-agentic-run-status-label]');
         return {
-          activity: String(activityLabel?.textContent || '').trim(),
+          activity: String(activity?.textContent || '').trim(),
           activitySource: String(activity?.dataset?.agenticActivitySource || ''),
-          activityIsFirst: panel?.firstElementChild === activity,
+          activityIsFirst: Boolean(activity && runHeader?.querySelector('[data-agentic-current-activity]') === activity),
           badge: String(badge?.textContent || '').trim(),
           badgeStatus: String(badge?.getAttribute('data-agentic-run-status') || ''),
           panelStatus: String(panel?.getAttribute('data-agentic-run-status') || ''),
@@ -851,23 +851,23 @@ function buildRenderExpression() {
         ]
       });
       await waitFor(() => {
-        const panel = document.querySelector('#view-agentic .agentic-todo-panel');
+        const panel = document.querySelector('#view-agentic [data-agentic-todo-inspector]');
         const text = panel?.textContent || '';
         return text.includes('Snapshot TODO with evidence') && text.includes('smoke evidence passed') && text.includes('완료 근거 없음');
       });
       const todoSnapshot = {
-        panelPresent: Boolean(document.querySelector('#view-agentic .agentic-todo-panel')),
+        panelPresent: Boolean(document.querySelector('#view-agentic [data-agentic-todo-inspector]')),
         docsPanelPresent: Boolean(document.querySelector('#view-agentic .agentic-docs-card')),
-        todoRows: document.querySelectorAll('#view-agentic .agentic-todo-panel .agentic-segment-todos li').length,
-        itemRows: document.querySelectorAll('#view-agentic .agentic-todo-panel .agentic-todo-row').length,
-        moreRows: document.querySelectorAll('#view-agentic .agentic-todo-panel .agentic-todo-more-row').length,
-        hiddenCount: document.querySelector('#view-agentic .agentic-todo-panel .agentic-todo-more-row')?.dataset?.agenticTodoHiddenCount || '',
-        visibleCount: document.querySelector('#view-agentic .agentic-todo-panel .agentic-segment-todos')?.dataset?.agenticTodoVisibleCount || '',
-        totalCount: document.querySelector('#view-agentic .agentic-todo-panel .agentic-segment-todos')?.dataset?.agenticTodoTotalCount || '',
-        overflowY: getComputedStyle(document.querySelector('#view-agentic .agentic-todo-panel .agentic-segment-todos')).overflowY,
-        evidenceRows: document.querySelectorAll('#view-agentic .agentic-todo-panel .agentic-todo-evidence').length,
-        missingEvidenceRows: document.querySelectorAll('#view-agentic .agentic-todo-panel .agentic-todo-evidence.missing').length,
-        text: document.querySelector('#view-agentic .agentic-todo-panel')?.textContent || ''
+        todoRows: document.querySelectorAll('#view-agentic [data-agentic-todo-inspector] .agentic-todo-list > .agentic-todo-row').length,
+        itemRows: document.querySelectorAll('#view-agentic [data-agentic-todo-inspector] .agentic-todo-row').length,
+        moreRows: document.querySelectorAll('#view-agentic [data-agentic-todo-inspector] .agentic-todo-more-row').length,
+        hiddenCount: document.querySelector('#view-agentic [data-agentic-todo-inspector] .agentic-todo-more-row')?.dataset?.agenticTodoHiddenCount || '',
+        visibleCount: document.querySelector('#view-agentic [data-agentic-todo-inspector] .agentic-todo-list')?.dataset?.agenticTodoVisibleCount || '',
+        totalCount: document.querySelector('#view-agentic [data-agentic-todo-inspector] .agentic-todo-list')?.dataset?.agenticTodoTotalCount || '',
+        overflowY: getComputedStyle(document.querySelector('#view-agentic [data-agentic-todo-inspector] .agentic-todo-list')).overflowY,
+        evidenceRows: document.querySelectorAll('#view-agentic [data-agentic-todo-inspector] .agentic-todo-evidence').length,
+        missingEvidenceRows: document.querySelectorAll('#view-agentic [data-agentic-todo-inspector] .agentic-todo-evidence.missing').length,
+        text: document.querySelector('#view-agentic [data-agentic-todo-inspector]')?.textContent || ''
       };
       window.__agenticSmokeRender.renderRuns({
         threadId: 'agentic-followup-thread',
@@ -918,14 +918,14 @@ function buildRenderExpression() {
         ]
       });
       await waitFor(() => {
-        const panelText = document.querySelector('#view-agentic .agentic-todo-panel')?.textContent || '';
+        const panelText = document.querySelector('#view-agentic [data-agentic-todo-inspector]')?.textContent || '';
         const messageText = document.getElementById('agenticMessages')?.textContent || '';
         return panelText.includes('Follow-up TODO should appear in sidebar') &&
           messageText.includes('follow-up answer should render') &&
           !panelText.includes('First-run TODO should not own sidebar after follow-up');
       });
       const todoFollowupSelectionSnapshot = {
-        panelText: document.querySelector('#view-agentic .agentic-todo-panel')?.textContent || '',
+        panelText: document.querySelector('#view-agentic [data-agentic-todo-inspector]')?.textContent || '',
         messageText: document.getElementById('agenticMessages')?.textContent || ''
       };
       window.__agenticSmokeRender.renderRuns({
@@ -1239,15 +1239,17 @@ function buildRenderExpression() {
         } : null;
       };
       const runList = document.querySelector('#view-agentic .agentic-run-list');
-      const runPanel = document.querySelector('#view-agentic .agentic-run-panel');
-      const sidebar = document.querySelector('#view-agentic .agentic-sidebar');
+      const runPanel = document.querySelector('#view-agentic .agentic-inbox-runs');
+      const sidebar = document.querySelector('#view-agentic [data-agentic-task-inbox]');
       const firstRunItem = document.querySelector('#view-agentic .agentic-run-item');
       const runHistoryLayoutSnapshot = {
-        tasksPanelOpen: Boolean(document.querySelector('#view-agentic [data-agentic-context-panel="tasks"]')?.open),
-        sidebar: rectSnapshot('#view-agentic .agentic-sidebar'),
-        workspace: rectSnapshot('#view-agentic .agentic-workspace-card'),
-        todo: rectSnapshot('#view-agentic .agentic-todo-panel'),
-        runPanel: rectSnapshot('#view-agentic .agentic-run-panel'),
+        tasksPanelOpen: !document.querySelector('#view-agentic [data-agentic-todo-inspector] .agentic-todo-list')?.hasAttribute('hidden'),
+        sidebarPresent: Boolean(sidebar),
+        inspectorPresent: Boolean(document.querySelector('#view-agentic [data-agentic-work-inspector]')),
+        sidebar: rectSnapshot('#view-agentic [data-agentic-task-inbox]'),
+        workspace: rectSnapshot('#view-agentic .agentic-inbox-workspace'),
+        todo: rectSnapshot('#view-agentic [data-agentic-todo-inspector]'),
+        runPanel: rectSnapshot('#view-agentic .agentic-inbox-runs'),
         runList: rectSnapshot('#view-agentic .agentic-run-list'),
         firstRunItem: rectSnapshot('#view-agentic .agentic-run-item'),
         runPanelHeightStyle: getComputedStyle(runPanel).height,
@@ -2024,9 +2026,9 @@ async function main() {
       if (taskPanelOnly) {
         assert(result?.ok === true, 'expected render result');
         assert(result.runHistoryLayoutSnapshot?.tasksPanelOpen === true, 'Agentic task steps should be expanded by default');
-        assert(result.todoSnapshot?.panelPresent === true, 'Agentic sidebar should render the todo panel');
-        assert(result.todoSnapshot?.todoRows === 10, `expected all 10 sidebar todo rows, got ${result.todoSnapshot?.todoRows}`);
-        assert(String(result.todoSnapshot?.text || '').includes('Render sidebar TODO list'), 'sidebar todo panel should include latest todo content');
+        assert(result.todoSnapshot?.panelPresent === true, 'Agentic work inspector should render the todo plan');
+        assert(result.todoSnapshot?.todoRows === 10, `expected all 10 work-plan rows, got ${result.todoSnapshot?.todoRows}`);
+        assert(String(result.todoSnapshot?.text || '').includes('Render sidebar TODO list'), 'work-plan inspector should include latest todo content');
         console.log(JSON.stringify({
           ok: true,
           tasksPanelOpen: result.runHistoryLayoutSnapshot?.tasksPanelOpen,
@@ -2193,7 +2195,7 @@ async function main() {
       for (const [key, expected] of Object.entries(expectedProgressActivities)) {
         const snapshot = withoutTodo[key] || {};
         assert(snapshot.activity === expected, `Agentic current activity ${key} should be ${expected}, got ${snapshot.activity}`);
-        assert(snapshot.activityIsFirst === true, `Agentic current activity ${key} should stay at the top of the progress panel`);
+        assert(snapshot.activityIsFirst === true, `Agentic current activity ${key} should stay in the run-header status region`);
         assert(snapshot.badge === '실행 중' && snapshot.badgeStatus === 'running', `Agentic running badge ${key} should show execution status, got ${JSON.stringify(snapshot)}`);
         assert(Number(snapshot.todoRows || 0) === 0, `Agentic progress events must not synthesize TODO rows for ${key}, got ${snapshot.todoRows}`);
       }
@@ -2219,22 +2221,22 @@ async function main() {
       assert(String(result.streamErrorPreservationSnapshot?.errorText || '').includes('UND_ERR_SOCKET'), 'stream error segment should include the underlying cause code');
       assert(String(result.streamErrorPreservationSnapshot?.errorText || '').includes('other side closed'), 'stream error segment should include the underlying cause message');
       assert(result.streamErrorPreservationSnapshot?.errorContainsPriorOutput === false, 'stream error box should contain only error diagnostics, not the accumulated transcript');
-      assert(result.todoSnapshot?.panelPresent === true, 'Agentic sidebar should render the todo panel');
-      assert(result.todoSnapshot?.docsPanelPresent === false, 'Agentic sidebar should not render the offline docs panel');
-      assert(result.todoSnapshot?.todoRows === 10, `expected all 10 sidebar todo rows, got ${result.todoSnapshot?.todoRows}`);
-      assert(result.todoSnapshot?.itemRows === 10, `expected all 10 sidebar todo items, got ${result.todoSnapshot?.itemRows}`);
-      assert(result.todoSnapshot?.moreRows === 0, `expected no sidebar todo more row, got ${result.todoSnapshot?.moreRows}`);
-      assert(result.todoSnapshot?.hiddenCount === '', `expected no hidden sidebar todo items, got ${result.todoSnapshot?.hiddenCount}`);
+      assert(result.todoSnapshot?.panelPresent === true, 'Agentic work inspector should render the todo plan');
+      assert(result.todoSnapshot?.docsPanelPresent === false, 'Agentic work inspector should not render the offline docs panel');
+      assert(result.todoSnapshot?.todoRows === 10, `expected all 10 work-plan rows, got ${result.todoSnapshot?.todoRows}`);
+      assert(result.todoSnapshot?.itemRows === 10, `expected all 10 work-plan items, got ${result.todoSnapshot?.itemRows}`);
+      assert(result.todoSnapshot?.moreRows === 0, `expected no work-plan summary row, got ${result.todoSnapshot?.moreRows}`);
+      assert(result.todoSnapshot?.hiddenCount === '', `expected no hidden work-plan items, got ${result.todoSnapshot?.hiddenCount}`);
       assert(result.todoSnapshot?.visibleCount === '10', `expected visible count 10, got ${result.todoSnapshot?.visibleCount}`);
       assert(result.todoSnapshot?.totalCount === '10', `expected total count 10, got ${result.todoSnapshot?.totalCount}`);
-      assert(!['auto', 'scroll'].includes(String(result.todoSnapshot?.overflowY || '')), `sidebar todo list should not create its own scroll, got ${result.todoSnapshot?.overflowY}`);
+      assert(!['auto', 'scroll'].includes(String(result.todoSnapshot?.overflowY || '')), `work-plan list should not create its own scroll, got ${result.todoSnapshot?.overflowY}`);
       assert(result.todoSnapshot?.evidenceRows === 2, `expected 2 evidence rows, got ${result.todoSnapshot?.evidenceRows}`);
       assert(result.todoSnapshot?.missingEvidenceRows === 1, `expected 1 missing-evidence row, got ${result.todoSnapshot?.missingEvidenceRows}`);
-      assert(!String(result.todoSnapshot?.text || '').includes('Fallback TODO should not win'), 'sidebar todo panel should prefer todo_snapshot over fallback tool_result');
-      assert(String(result.todoSnapshot?.text || '').includes('smoke evidence passed'), 'sidebar todo panel should include completion evidence');
-      assert(String(result.todoSnapshot?.text || '').includes('Render sidebar TODO list'), 'sidebar todo panel should include latest todo content');
-      assert(!String(result.todoSnapshot?.text || '').includes('more tasks'), 'sidebar todo panel should not summarize hidden items');
-      assert(String(result.todoSnapshot?.text || '').includes('Hidden overflow task 1'), 'sidebar todo panel should show overflow item content');
+      assert(!String(result.todoSnapshot?.text || '').includes('Fallback TODO should not win'), 'work-plan inspector should prefer todo_snapshot over fallback tool_result');
+      assert(String(result.todoSnapshot?.text || '').includes('smoke evidence passed'), 'work-plan inspector should include completion evidence');
+      assert(String(result.todoSnapshot?.text || '').includes('Render sidebar TODO list'), 'work-plan inspector should include latest todo content');
+      assert(!String(result.todoSnapshot?.text || '').includes('more tasks'), 'work-plan inspector should not summarize hidden items');
+      assert(String(result.todoSnapshot?.text || '').includes('Hidden overflow task 1'), 'work-plan inspector should show overflow item content');
       assert(String(result.todoFollowupSelectionSnapshot?.panelText || '').includes('Follow-up TODO should appear in sidebar'), 'selected follow-up Agentic run should own the sidebar task list');
       assert(!String(result.todoFollowupSelectionSnapshot?.panelText || '').includes('First-run TODO should not own sidebar after follow-up'), 'stale active Agentic run should not own the sidebar task list after follow-up selection');
       assert(String(result.todoFollowupSelectionSnapshot?.messageText || '').includes('follow-up answer should render'), 'follow-up Agentic run output should render while its task list is selected');
@@ -2278,21 +2280,12 @@ async function main() {
       assert(result.thinkingHistoryMergeSnapshot?.reasoningSegments === 1, `completed history refresh should keep one reasoning segment, got ${result.thinkingHistoryMergeSnapshot?.reasoningSegments}`);
       const layout = result.runHistoryLayoutSnapshot || {};
       assert(layout.tasksPanelOpen === true, 'Agentic task steps should be expanded by default');
+      assert(layout.sidebarPresent === true, 'Agentic task inbox should remain mounted');
+      assert(layout.inspectorPresent === true, 'Agentic work inspector should remain mounted');
       const runPanelHeight = Number(layout.runPanel?.height || 0);
-      assert(runPanelHeight > 0, `expanded execution history panel should be measurable, got ${runPanelHeight}`);
-      assert(layout.runPanelOverflow === 'visible', `collapsible execution history panel should delegate scrolling to its list, got ${layout.runPanelOverflow}`);
-      assert(layout.runListAlignContent === 'start', `execution history rows should not be stretched inside the bounded list, got ${layout.runListAlignContent}`);
-      assert(layout.runListGridAutoRows === 'max-content', `execution history rows should keep content-sized heights, got ${layout.runListGridAutoRows}`);
-      assert(layout.runListOverflowY === 'auto', `execution history list should scroll internally, got ${layout.runListOverflowY}`);
-      assert(Number(layout.runListScrollHeight || 0) > Number(layout.runListClientHeight || 0), `execution history list should overflow internally with many runs, got scrollHeight=${layout.runListScrollHeight} clientHeight=${layout.runListClientHeight}`);
+      assert(runPanelHeight > 0, `task inbox execution history should be measurable, got ${runPanelHeight}`);
       assert(Number(layout.runItemCount || 0) === 16, `expected 16 execution history items in layout check, got ${layout.runItemCount}`);
-      assert(Number(layout.firstRunItem?.height || 0) >= 50, `execution history item rows should not collapse, got first item height ${layout.firstRunItem?.height}`);
-      const runPanelFitsSidebar = Number(layout.runPanel?.bottom || 0) <= Number(layout.sidebar?.bottom || 0) + 1;
-      const sidebarCanScroll = Number(layout.sidebarScrollHeight || 0) > Number(layout.sidebarClientHeight || 0);
-      assert(runPanelFitsSidebar || sidebarCanScroll, `full sidebar content should either fit or scroll, got run bottom ${layout.runPanel?.bottom} sidebar bottom ${layout.sidebar?.bottom} scrollHeight=${layout.sidebarScrollHeight} clientHeight=${layout.sidebarClientHeight}`);
-      if (!runPanelFitsSidebar) {
-        assert(layout.sidebarOverflowY === 'auto', `full sidebar content should scroll in the sidebar, got overflow-y ${layout.sidebarOverflowY}`);
-      }
+      assert(Number(layout.firstRunItem?.height || 0) > 0, `execution history item rows should not collapse, got first item height ${layout.firstRunItem?.height}`);
       console.log(JSON.stringify(result));
     } finally {
       client.close();

@@ -105,6 +105,15 @@ function createAgenticFeature(dependencies: any = {}) {
     view.render();
   }
 
+  function selectCenterView(viewName, focus = false) {
+    const normalized = ['conversation', 'changes', 'activity'].includes(String(viewName || ''))
+      ? String(viewName)
+      : 'conversation';
+    state.agenticCenterView = normalized;
+    view.render({ preserveMessages: true });
+    if (focus) queueMicrotask(() => document.getElementById(`agenticCenterTab-${normalized}`)?.focus());
+  }
+
   workspace = createAgenticWorkspace({
     state,
     transcript,
@@ -118,7 +127,7 @@ function createAgenticFeature(dependencies: any = {}) {
     resetOutputScrollState: (...args) => transcriptView.resetOutputScrollState(...args),
     refreshApprovals: (...args) => controller.refreshApprovals(...args),
     refreshGit: (...args) => git.refreshAgenticGit(...args),
-    render: (...args) => view.render(...args),
+    render: (options: any = {}) => view.render({ preserveMessages: true, ...options }),
     addWorkspaceOpenEvent: addAgenticWorkspaceOpenEvent
   });
 
@@ -232,6 +241,7 @@ function createAgenticFeature(dependencies: any = {}) {
   const actions = {
     handleLazyDetailsToggle: transcriptView.handleLazyDetailsToggle,
     handleApprovalClick: controller.handleApprovalClick,
+    selectCenterView,
     resetOutputScrollState: transcriptView.resetOutputScrollState,
     render: view.render,
     openSelectedAgenticWorkspace: workspace.openSelectedAgenticWorkspace,

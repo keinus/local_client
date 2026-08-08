@@ -315,10 +315,15 @@ function main() {
   assert(/data-agentic-task-inbox/.test(agenticViewSource), 'Agentic task inbox missing');
   assert(/data-agentic-run-header/.test(runWorkspaceViewSource), 'Agentic run header missing');
   assert(/data-agentic-center-tabs/.test(runWorkspaceViewSource), 'Agentic center tabs missing');
+  assert(/role="tab"/.test(runWorkspaceViewSource) && /aria-controls=/.test(runWorkspaceViewSource) && /aria-selected=/.test(runWorkspaceViewSource), 'Agentic center tabs need complete ARIA state');
   assert(/data-agentic-work-inspector/.test(agenticViewSource), 'Agentic work inspector missing');
   assert(/data-agentic-todo-inspector/.test(runWorkspaceViewSource), 'Agentic work plan inspector missing');
   assert(/agentic-focused-workspace/.test(agenticViewSource), 'focused Agentic workspace missing');
   assert(/agentic-run-canvas/.test(agenticViewSource), 'Agentic run canvas missing');
+  assert((agenticViewSource.match(/role="tabpanel"/g) || []).length === 3, 'Agentic center panels should remain mounted as three tabpanels');
+  assert(/aria-labelledby="agenticCenterTab-conversation"/.test(agenticViewSource), 'conversation panel label binding missing');
+  assert(/aria-labelledby="agenticCenterTab-changes"/.test(agenticViewSource), 'changes panel label binding missing');
+  assert(/aria-labelledby="agenticCenterTab-activity"/.test(agenticViewSource), 'activity panel label binding missing');
   assert(/agentic-answer-viewer/.test(agenticViewSource), 'Agentic answer viewer missing');
   assert(answerPosition >= 0, 'Agentic output renderer should be placed in main column');
   assert(composerPosition >= 0, 'Agentic composer should be placed in main column');

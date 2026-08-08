@@ -32,6 +32,7 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
     const endMs = active ? Number(nowMs) : terminalMs;
     return {
       status: String(activity.status || 'idle'),
+      activitySource: String(activity.source || ''),
       statusLabel: String(activity.runLabel || '대기'),
       tone: String(activity.tone || 'subtle'),
       activityLabel: String(activity.activityLabel || '대기 중'),
@@ -85,8 +86,8 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
         </div>
         <div class="agentic-run-state">
           <span class="agentic-run-announcement" role="status" aria-live="polite">
-            <span class="pill ${escAttr(presentation.tone)}" data-agentic-run-status-label>${esc(presentation.statusLabel)}</span>
-            <span data-agentic-current-activity>${esc(presentation.activityLabel)}</span>
+            <span class="pill ${escAttr(presentation.tone)}" data-agentic-run-status-label data-agentic-run-status="${escAttr(presentation.status)}">${esc(presentation.statusLabel)}</span>
+            <span data-agentic-current-activity data-agentic-activity-source="${escAttr(presentation.activitySource)}">${esc(presentation.activityLabel)}</span>
           </span>
           <span data-agentic-todo-progress>${esc(presentation.todoLabel)}</span>
           <time data-agentic-elapsed>${esc(presentation.elapsedLabel)}</time>
@@ -100,14 +101,14 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
     const selected = ['conversation', 'changes', 'activity'].includes(String(state.agenticCenterView || ''))
       ? String(state.agenticCenterView)
       : 'conversation';
-    const views = [
+    const centerViews = [
       ['conversation', '대화', 'agenticConversationPanel'],
       ['changes', `변경 ${formatNumber(Number(context.changedFiles || 0))}`, 'agenticChangesPanel'],
       ['activity', `활동 ${formatNumber(Number(context.activityCount || 0))}`, 'agenticActivityPanel']
     ];
     return `
       <div class="agentic-center-tabs" data-agentic-center-tabs role="tablist" aria-label="실행 보기">
-        ${views.map(([view, label, panelId]) => `
+        ${centerViews.map(([view, label, panelId]) => `
           <button id="agenticCenterTab-${view}" type="button" role="tab"
             data-agentic-center-view="${view}" aria-controls="${panelId}"
             aria-selected="${selected === view}" tabindex="${selected === view ? '0' : '-1'}">${esc(label)}</button>
@@ -133,21 +134,22 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
 
   function renderAgenticTodoInspector(run) {
     const progress = agenticTodoProgress(run);
+    const presentation = agenticRunPresentation(run);
     const expanded = state.agenticInspectorSections?.todos !== false;
     return `
-      <section class="agentic-todo-inspector" data-agentic-todo-inspector>
+      <section class="agentic-todo-inspector" data-agentic-todo-inspector data-agentic-run-status="${escAttr(presentation.status)}">
         <header class="agentic-section-head">
           <div><p class="eyebrow">WORK PLAN</p><h3>작업 계획</h3></div>
           <button type="button" class="agentic-inspector-section-toggle" data-agentic-inspector-section="todos" aria-expanded="${expanded}">${esc(progress.label)}</button>
         </header>
-        <div class="agentic-todo-list" ${expanded ? '' : 'hidden'}>
+        <div class="agentic-todo-list" data-agentic-todo-visible-count="${progress.total}" data-agentic-todo-total-count="${progress.total}" ${expanded ? '' : 'hidden'}>
           ${progress.todos.length ? progress.todos.map((todo) => {
             const status = String(todo?.status || 'pending');
             const evidence = agenticTodoEvidenceText(todo);
             return `
               <article class="agentic-todo-row ${escAttr(agenticTodoStatusTone(todo))}" data-agentic-todo-status="${escAttr(status)}">
                 <span class="agentic-todo-state">${esc(agenticTodoStatusLabel(todo))}</span>
-                <div><strong class="agentic-todo-content">${esc(todo?.content || todo?.title || '')}</strong>${evidence ? `<small>${esc(evidence)}</small>` : ''}</div>
+                <div><strong class="agentic-todo-content">${esc(todo?.content || todo?.title || '')}</strong>${evidence ? `<small class="agentic-todo-evidence">${esc(evidence)}</small>` : status === 'completed' ? '<small class="agentic-todo-evidence missing">완료 근거 없음</small>' : ''}</div>
               </article>
             `;
           }).join('') : '<p class="empty-note">아직 작업 계획이 없습니다.</p>'}

@@ -65,13 +65,25 @@ function checkAgenticEventBinding(repoRoot) {
       if (property === 'handleApprovalClick') return (button) => calls.push(['approval', button.id]);
       if (property === 'startRun') return () => calls.push(['start']);
       if (property === 'handleLazyDetailsToggle') return () => calls.push(['toggle']);
+      if (property === 'selectCenterView') return (viewName, focus) => calls.push(['center', viewName, focus]);
+      if (property === 'render') return (options) => calls.push(['render', options]);
       return () => undefined;
     }
   });
+  const centerTabs = [
+    { getAttribute: () => 'conversation' },
+    { getAttribute: () => 'changes' },
+    { getAttribute: () => 'activity' }
+  ];
   const { bindAgenticToggleEvent, bindAgenticEvents } = loadRendererModule(
     repoRoot,
     'renderer/features/agentic/events.ts',
-    { document: { getElementById() { return null; } } }
+    {
+      document: {
+        getElementById() { return null; },
+        querySelectorAll() { return centerTabs; }
+      }
+    }
   );
   const dependencies = {
     host,
@@ -113,8 +125,26 @@ function checkAgenticEventBinding(repoRoot) {
     keyCode: 13,
     preventDefault() {}
   });
+  const centerButton = {
+    getAttribute(name) {
+      return name === 'data-agentic-center-view' ? 'activity' : '';
+    }
+  };
+  listeners.get('click')({
+    target: {
+      closest(selector) {
+        return selector === '[data-agentic-center-view]' ? centerButton : null;
+      }
+    },
+    preventDefault() {},
+    stopPropagation() {}
+  });
   assert(
-    JSON.stringify(calls) === JSON.stringify([['approval', 'approval-1'], ['start']]),
+    JSON.stringify(calls) === JSON.stringify([
+      ['approval', 'approval-1'],
+      ['start'],
+      ['center', 'activity', true]
+    ]),
     `Agentic named action routing changed:${JSON.stringify(calls)}`
   );
 }

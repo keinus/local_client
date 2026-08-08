@@ -748,6 +748,13 @@ function assertAuxiliaryContracts(sources) {
     AGENTIC_AUXILIARY_EXPORTS.events[0],
     { document: { getElementById() { return null; } } }
   );
+  const eventsSource = String(sources.get(AGENTIC_AUXILIARY_EXPORTS.events[0]) || '');
+  assert.match(eventsSource, /data-agentic-center-view/, 'Agentic center view click routing missing');
+  assert.match(eventsSource, /actions\.selectCenterView\(viewName,\s*true\)/, 'Agentic center view selection action missing');
+  assert.match(eventsSource, /data-agentic-git-details[\s\S]*selectCenterView\('changes'/, 'Git details should open changes view');
+  assert.match(eventsSource, /data-agentic-git-file[\s\S]*selectCenterView\('changes'/, 'Git file should open changes view');
+  assert.match(eventsSource, /data-agentic-inspector-section/, 'Agentic inspector expansion routing missing');
+  assert.match(eventsSource, /ArrowLeft|ArrowRight|Home|End/, 'Agentic tab keyboard navigation missing');
   const recorder = eventTargetRecorder();
   const actions = new Proxy({}, { get() { return () => undefined; } });
   const eventDependencies = {

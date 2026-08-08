@@ -517,6 +517,9 @@ function createAgenticView(dependencies: any = {}) {
     const hasWorkspace = Boolean(state.agenticWorkspaceId);
     const workspaceTitle = state.agenticWorkspaceDisplayName || '선택된 workspace 없음';
     const run = activeAgenticRun();
+    const centerView = ['conversation', 'changes', 'activity'].includes(String(state.agenticCenterView || ''))
+      ? String(state.agenticCenterView)
+      : 'conversation';
     const runStatus = String(run?.status || '').trim().toLowerCase();
     const inputBlocked = agenticInputBlocked(run);
     const runButtonLabel = runStatus === 'waiting_approval' ? '승인 대기' : inputBlocked ? '실행 중' : '실행';
@@ -540,9 +543,9 @@ function createAgenticView(dependencies: any = {}) {
             activityCount: agenticRunEventList(run).length
           })}
           <div class="agentic-center-stage">
-            <section id="agenticConversationPanel" role="tabpanel" data-agentic-center-panel="conversation">${renderAgenticAnswerViewer({ hasWorkspace })}</section>
-            <section id="agenticChangesPanel" role="tabpanel" data-agentic-center-panel="changes">${renderAgenticGitView(hasWorkspace)}</section>
-            <section id="agenticActivityPanel" role="tabpanel" data-agentic-center-panel="activity">${runWorkspaceView.renderAgenticActivityView(run)}</section>
+            <section id="agenticConversationPanel" role="tabpanel" aria-labelledby="agenticCenterTab-conversation" data-agentic-center-panel="conversation" ${centerView === 'conversation' ? '' : 'hidden'}>${renderAgenticAnswerViewer({ hasWorkspace })}</section>
+            <section id="agenticChangesPanel" role="tabpanel" aria-labelledby="agenticCenterTab-changes" data-agentic-center-panel="changes" ${centerView === 'changes' ? '' : 'hidden'}>${renderAgenticGitView(hasWorkspace)}</section>
+            <section id="agenticActivityPanel" role="tabpanel" aria-labelledby="agenticCenterTab-activity" data-agentic-center-panel="activity" ${centerView === 'activity' ? '' : 'hidden'}>${runWorkspaceView.renderAgenticActivityView(run)}</section>
           </div>
           ${renderAgenticComposer({ hasWorkspace, run, inputBlocked, runButtonLabel })}
         </main>
