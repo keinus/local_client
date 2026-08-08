@@ -12,6 +12,7 @@ const AGENTIC_MODULE_FACTORIES = Object.freeze({
   transcriptView: ['renderer/features/agentic/transcript-view.ts', 'createAgenticTranscriptView'],
   git: ['renderer/features/agentic/git.ts', 'createAgenticGit'],
   workspace: ['renderer/features/agentic/workspace.ts', 'createAgenticWorkspace'],
+  runWorkspaceView: ['renderer/features/agentic/run-workspace-view.ts', 'createAgenticRunWorkspaceView'],
   view: ['renderer/features/agentic/view.ts', 'createAgenticView'],
   controller: ['renderer/features/agentic/run-controller.ts', 'createAgenticRunController'],
   index: ['renderer/features/agentic/index.ts', 'createAgenticFeature']
@@ -91,6 +92,12 @@ const AGENTIC_FACTORY_MEMBERS = Object.freeze({
     'selectAgenticWorkspace', 'openSelectedAgenticWorkspace',
     'restoreAgenticWorkspaceSelection'
   ],
+  runWorkspaceView: [
+    'agenticTodoProgress', 'agenticRunPresentation',
+    'agenticApprovalPresentation', 'renderAgenticRunHeader',
+    'renderAgenticCenterTabs', 'renderAgenticActivityView',
+    'renderAgenticTodoInspector'
+  ],
   view: [
     'mount', 'render', 'resizePrompt', 'onModelsChanged',
     'renderAttachmentPreview', 'renderOutputApprovalPanel',
@@ -114,9 +121,9 @@ const STAGE_MODULES = Object.freeze({
   transcript: ['transcript'],
   'transcript-view': ['transcript', 'transcriptView'],
   'git-workspace': ['transcript', 'transcriptView', 'git', 'workspace'],
-  view: ['transcript', 'transcriptView', 'git', 'workspace', 'view'],
-  controller: ['transcript', 'transcriptView', 'git', 'workspace', 'view', 'controller'],
-  final: ['transcript', 'transcriptView', 'git', 'workspace', 'view', 'controller']
+  view: ['transcript', 'transcriptView', 'git', 'workspace', 'runWorkspaceView', 'view'],
+  controller: ['transcript', 'transcriptView', 'git', 'workspace', 'runWorkspaceView', 'view', 'controller'],
+  final: ['transcript', 'transcriptView', 'git', 'workspace', 'runWorkspaceView', 'view', 'controller']
 });
 
 function assertExactKeys(value, expectedKeys, message) {
@@ -272,6 +279,7 @@ async function assertFactoryContract(sources, key) {
   }
   if (key === 'transcriptView') assertTranscriptViewBehavior();
   if (key === 'workspace') assertWorkspaceModuleBehavior();
+  if (key === 'runWorkspaceView') assertRunWorkspaceViewBehavior(factory);
   if (key === 'view') assertViewTodoRowsBehavior();
   if (key === 'controller') await assertControllerBehavior(factory);
 }
@@ -369,6 +377,57 @@ function assertWorkspaceModuleBehavior() {
   } finally {
     Date.now = originalNow;
   }
+}
+
+function assertRunWorkspaceViewBehavior(factory) {
+  const api = factory({
+    state: {},
+    transcript: {
+      latestAgenticTodoOutput: (run) => run.todoOutput,
+      agenticTodosFromOutput: (output) => output?.todos || [],
+      agenticTodoEvidenceText: (todo) => String(todo.evidence || ''),
+      agenticTodoStatusTone: (todo) => String(todo.status || ''),
+      agenticTodoStatusLabel: (todo) => String(todo.status || ''),
+      agenticCurrentActivity: () => ({
+        status: 'running', runLabel: '실행 중', activityLabel: '문서 분류 중', tone: 'info'
+      }),
+      agenticRunEventList: (run) => run.events || [],
+      agenticRunTranscriptSegments: () => [],
+      agenticIsStepActivitySegment: () => false,
+      agenticSegmentTitle: () => '',
+      agenticSegmentSummary: () => ''
+    },
+    esc: String,
+    escAttr: String,
+    formatNumber: String
+  });
+  const run = {
+    status: 'running',
+    startedAt: '2026-08-08T00:00:00.000Z',
+    todoOutput: { todos: [
+      { status: 'completed', content: '완료 항목', evidence: 'smoke passed' },
+      { status: 'in_progress', content: '진행 항목' },
+      { status: 'pending', content: '대기 항목' }
+    ] }
+  };
+  assert.deepStrictEqual(
+    plainObject(api.agenticTodoProgress(run)),
+    { completed: 1, total: 3, label: '1/3 완료', todos: run.todoOutput.todos }
+  );
+  const presentation = api.agenticRunPresentation(run, Date.parse('2026-08-08T00:03:18.000Z'));
+  assert.equal(presentation.activityLabel, '문서 분류 중');
+  assert.equal(presentation.todoLabel, '1/3 완료');
+  assert.equal(presentation.elapsedLabel, '00:03:18');
+  assert.deepStrictEqual(
+    plainObject(api.agenticApprovalPresentation({
+      operation: 'terminal', arguments: { command: 'npm.cmd test' }, cwd: 'D:\\study\\local_client'
+    })),
+    {
+      purpose: '명령 실행', command: 'npm.cmd test', scope: 'D:\\study\\local_client',
+      riskLabel: '확인 필요', riskTone: 'warning',
+      reason: 'workspace에 변경 또는 실행 영향이 있어 승인이 필요합니다.'
+    }
+  );
 }
 
 function assertViewTodoRowsBehavior() {

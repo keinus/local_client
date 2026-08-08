@@ -73,21 +73,25 @@ function main() {
   const { createRendererState } = stateModule;
   const first = createRendererState({ initialAgenticThreadId: ' agentic-fixed ' });
   guard.assertSilent();
-  assert(Object.keys(first).length === 206, `state property count changed: ${Object.keys(first).length}`);
+  assert(Object.keys(first).length === 208, `state property count changed: ${Object.keys(first).length}`);
   assert(JSON.stringify(first) === JSON.stringify(stateDefaults), 'state defaults or property order changed');
   assert(first.workspaceConversationRailCollapsed === false, 'Chat rail should start expanded');
   assert(first.workspaceConversationDrawerOpen === false, 'Chat drawer should start closed');
   assert(first.workspaceComposerMenuOpen === false, 'Chat composer menu should start closed');
   assert(first.agenticWorkspacePolicy === null, 'Agentic workspace policy default changed');
   assert(first.agenticThreadId === 'agentic-fixed', 'injected Agentic thread ID normalization changed');
+  assert(first.agenticCenterView === 'conversation', 'Agentic center view default changed');
+  assert(first.agenticTaskInboxOpen === false, 'Agentic task inbox drawer default changed');
+  assert(first.agenticWorkInspectorOpen === false, 'Agentic inspector drawer default changed');
 
   first.messages.push({ role: 'user' });
-  first.agenticContextPanels.git = true;
+  first.agenticInspectorSections.todos = false;
   first.conversationFind.workspace.query = 'mutated';
   first.wikiTreeChildrenByPath.root = [];
   const second = createRendererState({ initialAgenticThreadId: 'agentic-fixed' });
   assert(second.messages.length === 0, 'message arrays are shared across state instances');
-  assert(second.agenticContextPanels.git === false, 'nested panel state is shared');
+  assert(second.agenticInspectorSections.todos === true, 'nested Agentic inspector state is shared');
+  assert(second.agenticInspectorSections.git === true, 'Agentic Git inspector should start expanded');
   assert(second.conversationFind.workspace.query === '', 'conversation find state is shared');
   assert(!Object.hasOwn(second.wikiTreeChildrenByPath, 'root'), 'nested maps are shared');
   console.log(JSON.stringify({ ok: true, properties: Object.keys(first).length }));

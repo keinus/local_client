@@ -93,10 +93,12 @@ const stateDefaults = {
   agenticProgrammaticScrollToken: 0,
   agenticProgrammaticScrollUntil: 0,
   agenticProgrammaticScrollTargetTop: 0,
-  agenticContextPanels: {
-    git: false,
-    tasks: true,
-    runs: true
+  agenticCenterView: 'conversation',
+  agenticTaskInboxOpen: false,
+  agenticWorkInspectorOpen: false,
+  agenticInspectorSections: {
+    todos: true,
+    git: true
   },
   conversationFind: {
     workspace: {
@@ -123,7 +125,6 @@ const stateDefaults = {
   agenticGitWorktrees: [],
   agenticGitScope: 'unstaged',
   agenticGitDiffPath: '',
-  agenticGitModalOpen: false,
   agenticGitBusy: false,
   agenticGitError: '',
   agenticGitCommitMessage: '',

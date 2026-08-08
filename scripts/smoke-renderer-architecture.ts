@@ -863,6 +863,11 @@ const phase6OwnerContracts = [
     'restoreAgenticWorkspaceSelection', 'selectAgenticWorkspace',
     'selectedAgenticRun', 'startNewAgenticConversation'
   ]],
+  ['renderer/features/agentic/run-workspace-view.ts', 'createAgenticRunWorkspaceView', [
+    'agenticApprovalPresentation', 'agenticRunPresentation', 'agenticTodoProgress',
+    'createAgenticRunWorkspaceView', 'elapsedLabel', 'renderAgenticActivityView',
+    'renderAgenticCenterTabs', 'renderAgenticRunHeader', 'renderAgenticTodoInspector'
+  ]],
   ['renderer/features/agentic/view.ts', 'createAgenticView', [
     'agenticApprovalRowsForRun', 'agenticContextPanelOpen', 'agenticStatusTone',
     'agenticWorkspaceActionIcon', 'bindAgenticContextPanels',
@@ -903,6 +908,7 @@ const phase6ExportContracts = [
   ['renderer/features/agentic/transcript-view.ts', ['createAgenticTranscriptView']],
   ['renderer/features/agentic/git.ts', ['createAgenticGit']],
   ['renderer/features/agentic/workspace.ts', ['createAgenticThreadId', 'createAgenticWorkspace']],
+  ['renderer/features/agentic/run-workspace-view.ts', ['createAgenticRunWorkspaceView']],
   ['renderer/features/agentic/view.ts', ['createAgenticView']],
   ['renderer/features/agentic/run-controller.ts', ['createAgenticRunController']],
   ['renderer/features/agentic/events.ts', ['bindAgenticEvents', 'bindAgenticToggleEvent']],
@@ -968,6 +974,16 @@ const phase6FactoryContracts = [
     ]
   },
   {
+    relativePath: 'renderer/features/agentic/run-workspace-view.ts',
+    factoryName: 'createAgenticRunWorkspaceView',
+    members: [
+      'agenticTodoProgress', 'agenticRunPresentation',
+      'agenticApprovalPresentation', 'renderAgenticRunHeader',
+      'renderAgenticCenterTabs', 'renderAgenticActivityView',
+      'renderAgenticTodoInspector'
+    ]
+  },
+  {
     relativePath: 'renderer/features/agentic/view.ts',
     factoryName: 'createAgenticView',
     members: [
@@ -1007,6 +1023,7 @@ const phase6DependencyContracts = [
   ['renderer/features/agentic/transcript-view.ts', []],
   ['renderer/features/agentic/git.ts', []],
   ['renderer/features/agentic/workspace.ts', []],
+  ['renderer/features/agentic/run-workspace-view.ts', []],
   ['renderer/features/agentic/view.ts', []],
   ['renderer/features/agentic/run-controller.ts', []],
   ['renderer/features/agentic/events.ts', []],
