@@ -310,7 +310,7 @@ function main() {
   assert(/agenticEventErrorMessage\(agentic\)/.test(streamHandlerSource), 'Agentic stream handler should mark runtime errors as failed runs');
   assert(/retrying[\s\S]*status:\s*'running'/.test(streamHandlerSource), 'Agentic retrying errors should keep the active run in running state');
   assert(/agentic-approval-banner/.test(agenticViewSource), 'Agentic approval should render as a compact inline banner');
-  assert(/agentic-approval-content/.test(agenticViewSource), 'Agentic approval rows should use compact content layout');
+  assert(/agentic-approval-interrupt/.test(agenticViewSource), 'Agentic approval should render a structured interrupt card');
   assert(!/>APPROVAL</.test(viewSource), 'Agentic view should not show oversized APPROVAL eyebrow copy');
   assert(/data-agentic-task-inbox/.test(agenticViewSource), 'Agentic task inbox missing');
   assert(/data-agentic-run-header/.test(runWorkspaceViewSource), 'Agentic run header missing');
@@ -445,6 +445,15 @@ function main() {
   assert(/data-agentic-approval/.test(agenticViewSource), 'approval buttons should carry approval id hook');
   assert(/data-agentic-approval-run-id/.test(agenticViewSource), 'approval buttons should carry their owning run id');
   assert(/data-agentic-decision/.test(agenticViewSource), 'approval buttons should carry decision hook');
+  assert(/data-agentic-approval-purpose/.test(agenticViewSource), 'approval purpose is missing');
+  assert(/data-agentic-approval-command/.test(agenticViewSource), 'approval command or input is missing');
+  assert(/data-agentic-approval-scope/.test(agenticViewSource), 'approval scope is missing');
+  assert(/data-agentic-approval-risk/.test(agenticViewSource), 'approval risk label is missing');
+  assert(/data-agentic-approval-reason/.test(agenticViewSource), 'approval reason is missing');
+  assert(/data-agentic-outcome/.test(agenticViewSource), 'terminal Agentic outcome surface is missing');
+  assert(/status\.startsWith\('cancel'\)/.test(agenticViewSource), 'cancelled outcome branch is missing');
+  assert(/data-agentic-outcome-status="\$\{normalized\}"/.test(agenticViewSource), 'normalized outcome status hook is missing');
+  assert(!/id="agenticMessages"[^>]*aria-live/.test(agenticViewSource), 'full Agentic transcript must not be a live region');
   assert(/function\s+handleAgenticApprovalClick/.test(agenticControllerSource), 'approval click handler helper missing');
   assert(/actions\.handleApprovalClick\(approvalButton\)/.test(agenticEventBindingsSource), 'approval click handler should be wired in Agentic view');
   assert(/approvalStreamRequestId/.test(decideApprovalSource), 'approval resume should allocate a stream request id');

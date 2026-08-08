@@ -80,7 +80,11 @@ function checkAgenticEventBinding(repoRoot) {
     'renderer/features/agentic/events.ts',
     {
       document: {
-        getElementById() { return null; },
+        getElementById(id) {
+          return id === 'agenticTaskPrompt'
+            ? { focus() { calls.push(['focus-composer']); } }
+            : null;
+        },
         querySelectorAll() { return centerTabs; }
       }
     }
@@ -139,11 +143,21 @@ function checkAgenticEventBinding(repoRoot) {
     preventDefault() {},
     stopPropagation() {}
   });
+  listeners.get('click')({
+    target: {
+      closest(selector) {
+        return selector === '[data-agentic-focus-composer]' ? {} : null;
+      }
+    },
+    preventDefault() {},
+    stopPropagation() {}
+  });
   assert(
     JSON.stringify(calls) === JSON.stringify([
       ['approval', 'approval-1'],
       ['start'],
-      ['center', 'activity', true]
+      ['center', 'activity', true],
+      ['focus-composer']
     ]),
     `Agentic named action routing changed:${JSON.stringify(calls)}`
   );

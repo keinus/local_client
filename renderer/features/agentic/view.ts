@@ -63,6 +63,7 @@ function createAgenticView(dependencies: any = {}) {
     { command: 'delegate', label: '분담' }
   ]);
   let agenticElapsedTimer = null;
+  let focusedApprovalId = '';
 
   function resizePrompt(promptEl = document.getElementById('agenticTaskPrompt')) {
     resizePromptElement(promptEl);
@@ -220,26 +221,34 @@ function createAgenticView(dependencies: any = {}) {
     `;
   }
 
+  function renderAgenticApprovalDecisionButtons(row, busy) {
+    const id = String(row?.id || '');
+    const runId = String(row?.runId || row?.run_id || '').trim();
+    return `
+      <button type="button" data-agentic-approval="${escAttr(id)}" data-agentic-approval-run-id="${escAttr(runId)}" data-agentic-decision="approve" ${busy ? 'disabled' : ''}>승인</button>
+      <button type="button" class="secondary danger" data-agentic-approval="${escAttr(id)}" data-agentic-approval-run-id="${escAttr(runId)}" data-agentic-decision="reject" ${busy ? 'disabled' : ''}>거절</button>
+    `;
+  }
+
   function renderAgenticApprovalList(approvals) {
     if (!approvals.length) {
       return '<p class="empty-note agentic-approval-empty">대기 중인 승인이 없습니다.</p>';
     }
     return approvals.map((approval) => {
       const id = String(approval?.id || '');
-      const runId = String(approval?.runId || approval?.run_id || '').trim();
       const busy = (Array.isArray(state.agenticApprovalBusyIds) ? state.agenticApprovalBusyIds : []).includes(id);
+      const presentation = runWorkspaceView.agenticApprovalPresentation(approval);
       return `
-        <article class="agentic-approval-item">
-          <span class="agentic-approval-status-dot" aria-hidden="true"></span>
-          <span class="agentic-approval-content">
-            <strong>${esc(approval?.operation || approval?.kind || 'approval')}</strong>
-            <span>${esc(approval?.summary || approval?.path || id)}</span>
-            <small>${busy ? '처리 중...' : '이 실행을 계속하려면 검토하세요.'}</small>
-          </span>
-          <div class="agentic-approval-actions">
-            <button type="button" data-agentic-approval="${escAttr(id)}" data-agentic-approval-run-id="${escAttr(runId)}" data-agentic-decision="approve" ${busy ? 'disabled' : ''}>승인</button>
-            <button type="button" class="secondary danger" data-agentic-approval="${escAttr(id)}" data-agentic-approval-run-id="${escAttr(runId)}" data-agentic-decision="reject" ${busy ? 'disabled' : ''}>거절</button>
-          </div>
+        <article class="agentic-approval-interrupt" data-agentic-interrupt="approval" data-agentic-approval-id="${escAttr(id)}" role="alert" tabindex="-1">
+          <header><span class="pill warning">확인 필요</span><h3 data-agentic-approval-purpose>${esc(presentation.purpose)}</h3></header>
+          <dl>
+            <div><dt>명령 / 입력</dt><dd data-agentic-approval-command>${esc(presentation.command)}</dd></div>
+            <div><dt>영향 범위</dt><dd data-agentic-approval-scope>${esc(presentation.scope)}</dd></div>
+            <div><dt>위험 수준</dt><dd data-agentic-approval-risk class="${escAttr(presentation.riskTone)}">${esc(presentation.riskLabel)}</dd></div>
+            <div><dt>승인이 필요한 이유</dt><dd data-agentic-approval-reason>${esc(presentation.reason)}</dd></div>
+          </dl>
+          ${busy ? '<p class="agentic-approval-busy">처리 중입니다.</p>' : ''}
+          <div class="agentic-approval-actions">${renderAgenticApprovalDecisionButtons(approval, busy)}</div>
         </article>
       `;
     }).join('');
@@ -302,6 +311,43 @@ function createAgenticView(dependencies: any = {}) {
         <span class="pill warning">${rows.length ? esc(rows.length) : '대기 중'}</span>
         ${rows.length ? `<div class="agentic-output-approval-list agentic-approval-list">${renderAgenticApprovalList(rows)}</div>` : ''}
       </div>
+    `;
+  }
+
+  function renderAgenticOutcome(run) {
+    const status = String(run?.status || '').toLowerCase();
+    if (!['completed', 'failed', 'error', 'cancelled', 'canceled'].includes(status)) return '';
+    const normalized = status === 'completed' ? 'completed' : status.startsWith('cancel') ? 'cancelled' : 'failed';
+    const progress = runWorkspaceView.agenticTodoProgress(run);
+    const dirty = Number(state.agenticGitStatus?.counts?.dirty || 0);
+    const incomplete = Math.max(0, progress.total - progress.completed);
+    const verificationCount = agenticRunEventList(run).filter((event) => {
+      const type = String(event?.type || event?.event || '');
+      const input = event?.input && typeof event.input === 'object' ? event.input : {};
+      const output = event?.output && typeof event.output === 'object' ? event.output : {};
+      return type === 'tool_result'
+        && /(?:smoke|test|build|lint)/i.test(String(input.command || output.command || ''))
+        && output.ok !== false;
+    }).length;
+    const title = normalized === 'completed' ? '작업 완료' : normalized === 'failed' ? '작업 실패' : '작업 취소';
+    const failure = normalized === 'failed'
+      ? String(run?.error || run?.statusDetail || '활동 로그에서 실패 원인을 확인하세요.')
+      : '';
+    return `
+      <section class="agentic-outcome" data-agentic-outcome data-agentic-outcome-status="${normalized}" aria-live="polite">
+        <header><strong>${title}</strong>${failure ? `<span>${esc(failure)}</span>` : ''}</header>
+        <dl class="agentic-outcome-summary">
+          <div><dt>변경</dt><dd>${formatNumber(dirty)}개 파일</dd></div>
+          <div><dt>검증</dt><dd>${verificationCount ? `${formatNumber(verificationCount)}개 성공 근거` : '기록된 검증 없음'}</dd></div>
+          <div><dt>남은 작업</dt><dd>${formatNumber(incomplete)}개</dd></div>
+        </dl>
+        <div class="agentic-outcome-actions">
+          ${dirty ? '<button type="button" class="secondary slim-btn" data-agentic-git-details>변경 검토</button>' : ''}
+          ${normalized === 'failed' ? '<button type="button" class="secondary slim-btn" data-agentic-center-view="activity">실패 로그 보기</button>' : ''}
+          <button type="button" class="secondary slim-btn" data-agentic-workspace-action="vscode">VS Code에서 열기</button>
+          <button type="button" class="secondary slim-btn" data-agentic-focus-composer>${normalized === 'failed' ? '수정 후 다시 실행' : '후속 지시'}</button>
+        </div>
+      </section>
     `;
   }
 
@@ -507,6 +553,17 @@ function createAgenticView(dependencies: any = {}) {
     }
   }
 
+  function syncAgenticApprovalFocus(run) {
+    const rows = agenticApprovalRowsForRun(run, state.agenticApprovals);
+    const nextId = String(rows[0]?.id || '');
+    if (nextId && nextId !== focusedApprovalId) {
+      queueMicrotask(() => document.querySelector(`[data-agentic-approval-id="${CSS.escape(nextId)}"]`)?.focus());
+    } else if (!nextId && focusedApprovalId) {
+      queueMicrotask(() => document.querySelector('[data-agentic-run-header]')?.focus({ preventScroll: true }));
+    }
+    focusedApprovalId = nextId;
+  }
+
   function render(options: any = {}) {
     const host = document.getElementById('view-agentic');
     if (!host) return;
@@ -543,7 +600,7 @@ function createAgenticView(dependencies: any = {}) {
             activityCount: agenticRunEventList(run).length
           })}
           <div class="agentic-center-stage">
-            <section id="agenticConversationPanel" role="tabpanel" aria-labelledby="agenticCenterTab-conversation" data-agentic-center-panel="conversation" ${centerView === 'conversation' ? '' : 'hidden'}>${renderAgenticAnswerViewer({ hasWorkspace })}</section>
+            <section id="agenticConversationPanel" role="tabpanel" aria-labelledby="agenticCenterTab-conversation" data-agentic-center-panel="conversation" ${centerView === 'conversation' ? '' : 'hidden'}>${renderAgenticAnswerViewer({ hasWorkspace })}${renderAgenticOutcome(selectedAgenticRun())}</section>
             <section id="agenticChangesPanel" role="tabpanel" aria-labelledby="agenticCenterTab-changes" data-agentic-center-panel="changes" ${centerView === 'changes' ? '' : 'hidden'}>${renderAgenticGitView(hasWorkspace)}</section>
             <section id="agenticActivityPanel" role="tabpanel" aria-labelledby="agenticCenterTab-activity" data-agentic-center-panel="activity" ${centerView === 'activity' ? '' : 'hidden'}>${runWorkspaceView.renderAgenticActivityView(run)}</section>
           </div>
@@ -568,6 +625,7 @@ function createAgenticView(dependencies: any = {}) {
     bindAgenticOutputScroll();
     restoreAgenticPromptFocus(host, promptFocus);
     syncAgenticElapsedClock(run);
+    syncAgenticApprovalFocus(selectedAgenticRun());
   }
 
   function mount() {

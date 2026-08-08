@@ -59,7 +59,7 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
         : /git/.test(operation)
           ? 'Git 작업'
           : '도구 실행';
-    const command = String(args.command || args.path || row?.request || operation || '요청 내용 없음');
+    const command = String(args.command || args.path || row?.summary || row?.request || operation || '요청 내용 없음');
     const scope = String(row?.cwd || args.cwd || args.workdir || state.agenticWorkspaceRootLabel || '현재 workspace');
     const lowRisk = /read|search|list|get/.test(operation);
     return {

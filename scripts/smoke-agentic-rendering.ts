@@ -1490,6 +1490,18 @@ function buildApprovalRenderExpression() {
       });
       await waitFor(() => document.querySelectorAll('[data-agentic-approval="approval_render_owned"]').length === 2);
       const owningRunSnapshot = window.__agenticSmokeRender.snapshot();
+      const owningApprovalCard = document.querySelector('[data-agentic-interrupt="approval"]');
+      const owningApprovalSnapshot = {
+        cardCount: document.querySelectorAll('[data-agentic-interrupt="approval"]').length,
+        purpose: owningApprovalCard?.querySelector('[data-agentic-approval-purpose]')?.textContent || '',
+        command: owningApprovalCard?.querySelector('[data-agentic-approval-command]')?.textContent || '',
+        scope: owningApprovalCard?.querySelector('[data-agentic-approval-scope]')?.textContent || '',
+        risk: owningApprovalCard?.querySelector('[data-agentic-approval-risk]')?.textContent || '',
+        reason: owningApprovalCard?.querySelector('[data-agentic-approval-reason]')?.textContent || '',
+        decisions: [...(owningApprovalCard?.querySelectorAll('[data-agentic-decision]') || [])].map((button) => button.textContent?.trim() || ''),
+        role: owningApprovalCard?.getAttribute('role') || '',
+        focused: document.activeElement === owningApprovalCard
+      };
       window.__agenticSmokeRender.renderRuns({
         threadId: 'approval-render-thread-a',
         selectedRunId: 'approval_render_run_a',
@@ -1507,6 +1519,7 @@ function buildApprovalRenderExpression() {
         completedSnapshot,
         unrelatedRunSnapshot,
         owningRunSnapshot,
+        owningApprovalSnapshot,
         finalizedSnapshot
       };
     })();
@@ -1699,6 +1712,7 @@ function buildCompletionRenderExpression() {
         .find((node) => node.dataset.agenticRunMessageId === 'agentic_prior_failed'
           && node.dataset.agenticRunMessageRole === 'assistant');
       const after = window.__agenticSmokeRender.snapshot();
+      const outcome = document.querySelector('[data-agentic-outcome]');
       return {
         ok: true,
         sameMessageBox: boxBefore === boxAfter,
@@ -1710,7 +1724,13 @@ function buildCompletionRenderExpression() {
         fullRenderDelta: Number(after?.fullRenderCount || 0) - Number(before?.fullRenderCount || 0),
         partialRenderDelta: Number(after?.partialRenderCount || 0) - Number(before?.partialRenderCount || 0),
         text: boxAfter?.innerText || '',
-        streamingBadges: boxAfter?.querySelectorAll('.message-streaming').length || 0
+        streamingBadges: boxAfter?.querySelectorAll('.message-streaming').length || 0,
+        outcome: {
+          present: Boolean(outcome),
+          status: outcome?.getAttribute('data-agentic-outcome-status') || '',
+          text: outcome?.textContent || '',
+          outsideTranscript: Boolean(outcome && !boxAfter?.contains(outcome))
+        }
       };
     })();
   `;
@@ -1959,6 +1979,15 @@ async function main() {
         assert(result.unrelatedRunSnapshot?.approvalControlCount === 0, 'approval controls should not render on an unrelated selected run');
         assert(result.owningRunSnapshot?.approvalControlCount === 2, 'pending approval controls should render on their owning run');
         assert((result.owningRunSnapshot?.approvalRunIds || []).every((runId) => runId === 'approval_render_run_a'), `approval controls should retain owning run id, got ${JSON.stringify(result.owningRunSnapshot?.approvalRunIds || [])}`);
+        assert(result.owningApprovalSnapshot?.cardCount === 1, `selected run should render one structured approval interrupt, got ${result.owningApprovalSnapshot?.cardCount}`);
+        assert(String(result.owningApprovalSnapshot?.purpose || '').includes('명령 실행'), `approval purpose missing: ${JSON.stringify(result.owningApprovalSnapshot)}`);
+        assert(String(result.owningApprovalSnapshot?.command || '').includes('npm test'), `approval command missing: ${JSON.stringify(result.owningApprovalSnapshot)}`);
+        assert(String(result.owningApprovalSnapshot?.scope || '').trim().length > 0, `approval scope missing: ${JSON.stringify(result.owningApprovalSnapshot)}`);
+        assert(String(result.owningApprovalSnapshot?.risk || '').trim().length > 0, `approval risk missing: ${JSON.stringify(result.owningApprovalSnapshot)}`);
+        assert(String(result.owningApprovalSnapshot?.reason || '').trim().length > 0, `approval reason missing: ${JSON.stringify(result.owningApprovalSnapshot)}`);
+        assert(JSON.stringify(result.owningApprovalSnapshot?.decisions || []) === JSON.stringify(['승인', '거절']), `approval decisions changed: ${JSON.stringify(result.owningApprovalSnapshot?.decisions || [])}`);
+        assert(result.owningApprovalSnapshot?.role === 'alert', `approval interrupt should be an alert, got ${result.owningApprovalSnapshot?.role}`);
+        assert(result.owningApprovalSnapshot?.focused === true, 'new approval interrupt should receive focus once');
         assert(result.finalizedSnapshot?.approvalControlCount === 0, 'locally finalized approval should not be synthesized after a refresh failure');
         console.log(JSON.stringify(result));
         return;
@@ -1976,6 +2005,9 @@ async function main() {
         assert(String(result.text || '').includes('prior failed output must remain mounted'), 'earlier failed output should stay visible');
         assert(String(result.text || '').includes('current final output'), 'completed output should replace the current partial output');
         assert(result.streamingBadges === 0, `completed output should not keep a streaming badge, got ${result.streamingBadges}`);
+        assert(result.outcome?.present === true && result.outcome?.status === 'completed', `completed outcome strip missing: ${JSON.stringify(result.outcome)}`);
+        assert(result.outcome?.outsideTranscript === true, 'terminal outcome must remain outside the transcript');
+        assert(String(result.outcome?.text || '').includes('작업 완료'), `completed outcome title missing: ${JSON.stringify(result.outcome)}`);
         console.log(JSON.stringify({
           ok: true,
           sameMessageBox: result.sameMessageBox,

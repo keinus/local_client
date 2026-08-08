@@ -871,14 +871,15 @@ const phase6OwnerContracts = [
   ['renderer/features/agentic/view.ts', 'createAgenticView', [
     'agenticApprovalRowsForRun', 'agenticStatusTone', 'captureAgenticPromptFocus',
     'createAgenticView', 'mount', 'onModelsChanged',
-    'render', 'renderAgenticAnswerViewer', 'renderAgenticApprovalList',
+    'render', 'renderAgenticAnswerViewer', 'renderAgenticApprovalDecisionButtons',
+    'renderAgenticApprovalList',
     'renderAgenticAttachmentPreview', 'renderAgenticCommandMenu',
     'renderAgenticComposer', 'renderAgenticModelControl',
-    'renderAgenticOutputApprovalPanel', 'renderAgenticRunList',
+    'renderAgenticOutcome', 'renderAgenticOutputApprovalPanel', 'renderAgenticRunList',
     'renderAgenticTodoPanelMount', 'renderAgenticTodoRows',
     'renderAgenticWorkspaceActions',
     'renderAgenticWorkspaceScopeSummary', 'resizePrompt',
-    'restoreAgenticPromptFocus', 'syncAgenticElapsedClock'
+    'restoreAgenticPromptFocus', 'syncAgenticApprovalFocus', 'syncAgenticElapsedClock'
   ]],
   ['renderer/features/agentic/run-controller.ts', 'createAgenticRunController', [
     'addAgenticAttachmentFiles', 'appendAgenticFinalReplayChunk',

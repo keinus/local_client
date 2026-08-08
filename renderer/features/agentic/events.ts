@@ -19,6 +19,11 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       actions.handleApprovalClick(approvalButton);
       return;
     }
+    if (target?.closest?.('[data-agentic-focus-composer]')) {
+      event.preventDefault();
+      document.getElementById('agenticTaskPrompt')?.focus();
+      return;
+    }
     const centerViewButton = target?.closest?.('[data-agentic-center-view]');
     if (centerViewButton) {
       event.preventDefault();
