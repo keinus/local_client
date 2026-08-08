@@ -344,7 +344,7 @@ function main() {
   assert(/actions\.applyCommandDraft\(commandMenuItem\.getAttribute\('data-agentic-command'\)\)/.test(bindEventsSource), 'Agentic command menu selection should write the slash token into the draft');
   assert(/state\.agenticCommandMenuOpen\s*=\s*!state\.agenticCommandMenuOpen/.test(bindEventsSource), 'Agentic plus button should toggle the command menu');
   assert(/id="agenticMessages"/.test(answerViewerSource), 'Agentic output should have a dedicated message host');
-  assert(/renderAgenticCommandBadge\(run\)/.test(answerViewerSource), 'Agentic output header should render the command badge');
+  assert(/toolsHtml:\s*`\$\{renderAgenticCommandBadge\(run\)\}/.test(agenticViewSource), 'Agentic center tools should render the command badge');
   assert(/renderAgenticCommandBadge\(run,\s*\{\s*compact:\s*true\s*\}\)/.test(runListSource), 'Agentic run history should render compact command badges');
   assert(/data-agentic-output-approval-panel/.test(agenticViewSource), 'Agentic output should include approval pending panel');
   assert(!/renderAgenticOutputApprovalPanel\(run,\s*state\.agenticApprovals\)/.test(answerViewerSource), 'Agentic approval should not render outside the message scroll area');
@@ -419,7 +419,7 @@ function main() {
   assert(/new\s+MutationObserver/.test(bindOutputScrollSource) && /scheduleAgenticLivePostMutation\(\)/.test(bindOutputScrollSource), 'Agentic bottom following should react to transcript DOM growth after render');
   assert((bindOutputScrollSource.match(/new\s+MutationObserver/g) || []).length === 1, 'Agentic output binding should create exactly one mutation observer');
   assert((bindOutputScrollSource.match(/agenticOutputMutationObserver\.observe\(/g) || []).length === 1, 'Agentic output binding should attach exactly one mutation observer');
-  assert(/id="agenticJumpToLatestBtn"/.test(answerViewerSource), 'Agentic output should expose a latest-output button when the reader is unpinned');
+  assert(/toolsHtml:[\s\S]*id="agenticJumpToLatestBtn"/.test(agenticViewSource), 'Agentic center tools should expose a latest-output button when the reader is unpinned');
   assert(/function\s+bindAgenticOutputScroll/.test(transcriptViewSource), 'Agentic output should track reader scrolling');
   assert(!/<pre\s+class="agentic-answer-content"/.test(answerViewerSource), 'Agentic output should not render as a preformatted text block');
   assert(/data-agentic-run-id/.test(agenticViewSource), 'run history selection hook missing');
@@ -488,7 +488,7 @@ function main() {
   assert(/cfg\.agentic\.approvals\.alwaysAllow/.test(adminConfigFormSource), 'Admin always allow option should be saved');
   assert(/waiting_approval/.test(agenticControllerSource), 'Agentic approval waiting status missing');
   assert(/approval_required/.test(transcriptSource), 'Agentic approval required event handling missing');
-  assert(/grid-template-columns:\s*clamp\(240px,\s*19vw,\s*300px\)\s+minmax\(560px,\s*1fr\)\s+clamp\(300px,\s*23vw,\s*340px\)/.test(agenticCss), 'desktop focused workspace grid missing');
+  assert(/grid-template-columns:\s*clamp\(244px,\s*22%,\s*292px\)\s+minmax\(0,\s*1fr\)\s+clamp\(292px,\s*26%,\s*340px\)/.test(agenticCss), 'desktop focused workspace grid missing');
   assert(/@media\s*\(max-width:\s*1319px\)[\s\S]*agentic-task-inbox[\s\S]*position:\s*fixed/.test(responsiveCss), 'task inbox drawer breakpoint missing');
   assert(/@media\s*\(max-width:\s*1023px\)[\s\S]*agentic-work-inspector[\s\S]*position:\s*fixed/.test(responsiveCss), 'work inspector drawer breakpoint missing');
   assert(/@media\s*\(max-width:\s*759px\)[\s\S]*min-height:\s*44px/.test(responsiveCss), 'narrow target size missing');

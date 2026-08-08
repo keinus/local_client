@@ -573,7 +573,7 @@ function createAgenticView(dependencies: any = {}) {
           ${runWorkspaceView.renderAgenticCenterTabs({
             changedFiles: Number(state.agenticGitStatus?.counts?.dirty || 0),
             activityCount: agenticRunEventList(run).length,
-            toolsHtml: `<button type="button" class="secondary slim-btn agentic-jump-latest hidden" id="agenticJumpToLatestBtn" hidden>최신으로 이동</button>${conversationFindToolbarHtml('agentic')}`
+            toolsHtml: `${renderAgenticCommandBadge(run)}<button type="button" class="secondary slim-btn agentic-jump-latest hidden" id="agenticJumpToLatestBtn" hidden>최신으로 이동</button>${conversationFindToolbarHtml('agentic')}`
           })}
           <div class="agentic-center-stage">
             <section id="agenticConversationPanel" role="tabpanel" aria-labelledby="agenticCenterTab-conversation" data-agentic-center-panel="conversation" ${centerView === 'conversation' ? '' : 'hidden'}>${renderAgenticAnswerViewer({ hasWorkspace })}${renderAgenticOutcome(selectedAgenticRun())}</section>
