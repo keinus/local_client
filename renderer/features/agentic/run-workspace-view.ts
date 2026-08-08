@@ -92,7 +92,11 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
           <span data-agentic-todo-progress>${esc(presentation.todoLabel)}</span>
           <time data-agentic-elapsed>${esc(presentation.elapsedLabel)}</time>
         </div>
-        ${context.cancelable ? '<button type="button" class="secondary slim-btn danger" id="cancelAgenticRunBtn">중지</button>' : ''}
+        <div class="agentic-run-toolbar">
+          <button id="agenticTaskInboxToggle" type="button" class="secondary agentic-drawer-trigger" data-agentic-task-inbox-toggle aria-controls="agenticTaskInbox" aria-expanded="${state.agenticTaskInboxOpen}">작업</button>
+          <button id="agenticInspectorToggle" type="button" class="secondary agentic-drawer-trigger" data-agentic-inspector-toggle aria-controls="agenticWorkInspector" aria-expanded="${state.agenticWorkInspectorOpen}">계획 · Git</button>
+          ${context.cancelable ? '<button type="button" class="secondary slim-btn danger" id="cancelAgenticRunBtn">중지</button>' : ''}
+        </div>
       </header>
     `;
   }

@@ -46,6 +46,13 @@
   box-shadow: none;
 }
 
+#view-agentic .agentic-messages > .message.assistant {
+  border-color: transparent;
+  padding-right: 4px;
+  padding-left: 4px;
+  background: transparent;
+}
+
 #view-agentic .agentic-messages > .message.user {
   border-color: rgba(63, 131, 123, 0.25);
   background: var(--v3-accent-soft);

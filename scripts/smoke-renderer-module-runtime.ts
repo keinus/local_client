@@ -57,6 +57,15 @@ function checkAgenticEventBinding(repoRoot) {
     addEventListener(type, listener, options = null) {
       registrations.push(['view', type, options]);
       listeners.set(type, listener);
+    },
+    querySelector(selector) {
+      if (!['[data-agentic-task-inbox]', '[data-agentic-work-inspector]'].includes(selector)) return null;
+      return {
+        querySelector() {
+          return { focus() { calls.push(['drawer-focus', selector]); } };
+        },
+        querySelectorAll() { return []; }
+      };
     }
   };
   const calls = [];
@@ -81,17 +90,25 @@ function checkAgenticEventBinding(repoRoot) {
     {
       document: {
         getElementById(id) {
-          return id === 'agenticTaskPrompt'
-            ? { focus() { calls.push(['focus-composer']); } }
-            : null;
+          if (id === 'agenticTaskPrompt') return { focus() { calls.push(['focus-composer']); } };
+          if (id === 'agenticTaskInboxToggle' || id === 'agenticInspectorToggle') {
+            return { focus() { calls.push(['trigger-focus', id]); } };
+          }
+          return null;
         },
-        querySelectorAll() { return centerTabs; }
-      }
+        querySelectorAll() { return centerTabs; },
+        activeElement: null
+      },
+      queueMicrotask(callback) { callback(); }
     }
   );
+  const state = {
+    agenticTaskInboxOpen: false,
+    agenticWorkInspectorOpen: false
+  };
   const dependencies = {
     host,
-    state: {},
+    state,
     actions,
     attachmentFilesFromClipboard: () => []
   };
@@ -152,12 +169,32 @@ function checkAgenticEventBinding(repoRoot) {
     preventDefault() {},
     stopPropagation() {}
   });
+  listeners.get('click')({
+    target: {
+      closest(selector) {
+        return selector === '[data-agentic-task-inbox-toggle]' ? {} : null;
+      }
+    },
+    preventDefault() {},
+    stopPropagation() {}
+  });
+  assert(state.agenticTaskInboxOpen === true && state.agenticWorkInspectorOpen === false, 'task inbox drawer state did not open exclusively');
+  listeners.get('keydown')({
+    target: {},
+    key: 'Escape',
+    preventDefault() {}
+  });
+  assert(state.agenticTaskInboxOpen === false && state.agenticWorkInspectorOpen === false, 'Escape did not close Agentic drawers');
   assert(
     JSON.stringify(calls) === JSON.stringify([
       ['approval', 'approval-1'],
       ['start'],
       ['center', 'activity', true],
-      ['focus-composer']
+      ['focus-composer'],
+      ['render', { preserveMessages: true }],
+      ['drawer-focus', '[data-agentic-task-inbox]'],
+      ['render', { preserveMessages: true }],
+      ['trigger-focus', 'agenticTaskInboxToggle']
     ]),
     `Agentic named action routing changed:${JSON.stringify(calls)}`
   );

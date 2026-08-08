@@ -892,7 +892,8 @@ const phase6OwnerContracts = [
     'updateAgenticRun'
   ]],
   ['renderer/features/agentic/events.ts', 'bindAgenticEvents', [
-    'bindAgenticEvents', 'bindAgenticToggleEvent'
+    'bindAgenticEvents', 'bindAgenticToggleEvent', 'closeAgenticDrawers',
+    'focusAgenticDrawer', 'trapAgenticDrawerFocus'
   ]],
   ['renderer/features/agentic/smoke-hook.ts', 'createAgenticSmokeHook', [
     'agenticSmokeRenderHookEnabled', 'createAgenticSmokeHook',

@@ -584,7 +584,7 @@ function createAgenticView(dependencies: any = {}) {
     if (!preservedMessages) unmountAgenticMessages();
     host.innerHTML = `
       <div class="agentic-focused-workspace" data-agentic-workspace-shell>
-        <aside class="panel agentic-task-inbox" data-agentic-task-inbox aria-label="작업 인박스">
+        <aside id="agenticTaskInbox" class="panel agentic-task-inbox ${state.agenticTaskInboxOpen ? 'is-open' : ''}" data-agentic-task-inbox aria-label="작업 인박스">
           <header class="agentic-task-inbox-head">
             <div><p class="eyebrow">AGENTIC</p><h2>작업 인박스</h2></div>
             <button type="button" class="primary slim-btn" id="newAgenticConversationBtn" ${inputBlocked ? 'disabled' : ''}>새 작업</button>
@@ -607,10 +607,11 @@ function createAgenticView(dependencies: any = {}) {
           ${renderAgenticComposer({ hasWorkspace, run, inputBlocked, runButtonLabel })}
         </main>
 
-        <aside class="panel agentic-work-inspector" data-agentic-work-inspector aria-label="작업 인스펙터">
+        <aside id="agenticWorkInspector" class="panel agentic-work-inspector ${state.agenticWorkInspectorOpen ? 'is-open' : ''}" data-agentic-work-inspector aria-label="작업 인스펙터">
           <div id="agenticTodoInspectorMount">${runWorkspaceView.renderAgenticTodoInspector(agenticTodoPanelRun())}</div>
           ${renderAgenticGitSummary(hasWorkspace)}
         </aside>
+        <button type="button" class="agentic-drawer-scrim" data-agentic-drawer-scrim aria-label="패널 닫기"></button>
       </div>
     `;
     if (preservedMessages) {

@@ -1,6 +1,35 @@
 const toggleBoundHosts = new WeakSet();
 const eventBoundHosts = new WeakSet();
 
+function focusAgenticDrawer(host, selector) {
+  const drawer = host?.querySelector?.(selector);
+  const first = drawer?.querySelector?.('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])');
+  first?.focus?.();
+}
+
+function closeAgenticDrawers(state, actions, focusId = '') {
+  if (!state.agenticTaskInboxOpen && !state.agenticWorkInspectorOpen) return;
+  state.agenticTaskInboxOpen = false;
+  state.agenticWorkInspectorOpen = false;
+  actions.render({ preserveMessages: true });
+  if (focusId) queueMicrotask(() => document.getElementById(focusId)?.focus());
+}
+
+function trapAgenticDrawerFocus(event, drawer) {
+  const focusable = [...drawer.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+    .filter((element) => !element.hasAttribute('hidden'));
+  if (!focusable.length) return;
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
 function bindAgenticToggleEvent({ host, actions }: any = {}) {
   if (!host || toggleBoundHosts.has(host)) return;
   toggleBoundHosts.add(host);
@@ -12,6 +41,29 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
   eventBoundHosts.add(host);
   host.addEventListener('click', (event) => {
     const target = event.target;
+    if (target?.closest?.('[data-agentic-task-inbox-toggle]')) {
+      const opening = !state.agenticTaskInboxOpen;
+      state.agenticTaskInboxOpen = opening;
+      state.agenticWorkInspectorOpen = false;
+      actions.render({ preserveMessages: true });
+      if (opening) focusAgenticDrawer(host, '[data-agentic-task-inbox]');
+      else queueMicrotask(() => document.getElementById('agenticTaskInboxToggle')?.focus());
+      return;
+    }
+    if (target?.closest?.('[data-agentic-inspector-toggle]')) {
+      const opening = !state.agenticWorkInspectorOpen;
+      state.agenticWorkInspectorOpen = opening;
+      state.agenticTaskInboxOpen = false;
+      actions.render({ preserveMessages: true });
+      if (opening) focusAgenticDrawer(host, '[data-agentic-work-inspector]');
+      else queueMicrotask(() => document.getElementById('agenticInspectorToggle')?.focus());
+      return;
+    }
+    if (target?.closest?.('[data-agentic-drawer-scrim]')) {
+      const focusId = state.agenticTaskInboxOpen ? 'agenticTaskInboxToggle' : 'agenticInspectorToggle';
+      closeAgenticDrawers(state, actions, focusId);
+      return;
+    }
     const approvalButton = target?.closest?.('[data-agentic-approval]');
     if (approvalButton) {
       event.preventDefault();
@@ -178,6 +230,17 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
     actions.render();
   });
   host.addEventListener('keydown', (event) => {
+    const openDrawer = state.agenticTaskInboxOpen
+      ? host.querySelector('[data-agentic-task-inbox]')
+      : state.agenticWorkInspectorOpen
+        ? host.querySelector('[data-agentic-work-inspector]')
+        : null;
+    if (openDrawer && event.key === 'Escape') {
+      event.preventDefault();
+      closeAgenticDrawers(state, actions, state.agenticTaskInboxOpen ? 'agenticTaskInboxToggle' : 'agenticInspectorToggle');
+      return;
+    }
+    if (openDrawer && event.key === 'Tab') trapAgenticDrawerFocus(event, openDrawer);
     const centerTab = event.target?.closest?.('[role="tab"][data-agentic-center-view]');
     if (centerTab && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(String(event.key || ''))) {
       const tabs = [...document.querySelectorAll('[role="tab"][data-agentic-center-view]')];

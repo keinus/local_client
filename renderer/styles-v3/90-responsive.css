@@ -884,6 +884,160 @@
   }
 }
 
+/* Agentic focused-workspace drawers. */
+@media (max-width: 1319px) {
+  #view-agentic .agentic-focused-workspace {
+    grid-template-columns: minmax(0, 1fr) 300px;
+  }
+
+  #view-agentic .agentic-task-inbox {
+    position: fixed;
+    top: 12px;
+    bottom: 12px;
+    left: calc(var(--v3-nav-width) + 12px);
+    z-index: 62;
+    width: min(300px, calc(100vw - var(--v3-nav-width) - 24px));
+    transform: translateX(-106%);
+    transition: transform var(--v3-motion-medium) var(--v3-ease);
+  }
+
+  #view-agentic .agentic-task-inbox.is-open {
+    transform: translateX(0);
+  }
+
+  #view-agentic [data-agentic-task-inbox-toggle] {
+    display: inline-flex;
+  }
+
+  #view-agentic .agentic-task-inbox.is-open ~ .agentic-drawer-scrim,
+  #view-agentic .agentic-work-inspector.is-open ~ .agentic-drawer-scrim {
+    position: fixed;
+    inset: 0 0 0 var(--v3-nav-width);
+    z-index: 58;
+    display: block;
+    width: auto;
+    height: auto;
+    border: 0;
+    border-radius: 0;
+    padding: 0;
+    background: rgba(16, 31, 28, 0.34);
+  }
+}
+
+@media (max-width: 1080px) {
+  #view-agentic .agentic-task-inbox {
+    top: 66px;
+    left: 12px;
+    width: min(300px, calc(100vw - 24px));
+  }
+
+  #view-agentic .agentic-task-inbox.is-open ~ .agentic-drawer-scrim,
+  #view-agentic .agentic-work-inspector.is-open ~ .agentic-drawer-scrim {
+    inset: 54px 0 0;
+  }
+}
+
+@media (max-width: 1023px) {
+  #view-agentic .agentic-focused-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #view-agentic .agentic-work-inspector {
+    position: fixed;
+    top: 66px;
+    right: 12px;
+    bottom: 12px;
+    z-index: 62;
+    width: min(340px, calc(100vw - 24px));
+    transform: translateX(106%);
+    transition: transform var(--v3-motion-medium) var(--v3-ease);
+  }
+
+  #view-agentic .agentic-work-inspector.is-open {
+    transform: translateX(0);
+  }
+
+  #view-agentic [data-agentic-inspector-toggle] {
+    display: inline-flex;
+  }
+}
+
+@media (max-width: 759px) {
+  #view-agentic .agentic-focused-workspace {
+    gap: 0;
+    padding: 0;
+  }
+
+  #view-agentic .agentic-run-canvas {
+    border: 0;
+    border-radius: 0;
+  }
+
+  #view-agentic .agentic-run-header {
+    min-height: 0;
+    align-items: flex-start;
+    flex-wrap: wrap;
+    padding: 10px 12px;
+  }
+
+  #view-agentic .agentic-run-state {
+    width: 100%;
+    justify-content: flex-start;
+    order: 3;
+  }
+
+  #view-agentic .agentic-run-toolbar {
+    margin-left: auto;
+  }
+
+  #view-agentic .agentic-drawer-trigger,
+  #view-agentic [role='tab'],
+  #view-agentic .composer-send-btn {
+    min-height: 44px;
+  }
+
+  #view-agentic .agentic-task-inbox,
+  #view-agentic .agentic-work-inspector {
+    width: min(88vw, 340px);
+  }
+
+  #view-agentic .agentic-center-tabs {
+    gap: 14px;
+    padding: 0 12px;
+  }
+
+  #view-agentic .agentic-answer-viewer > .agentic-section-head {
+    padding-right: 12px;
+    padding-left: 12px;
+  }
+
+  #view-agentic .agentic-messages {
+    padding-right: 12px;
+    padding-left: 12px;
+  }
+
+  #view-agentic .agentic-composer-panel {
+    margin: 8px;
+  }
+
+  #view-agentic .agentic-git-view-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(140px, 32%) minmax(0, 1fr);
+  }
+
+  #view-agentic .agentic-approval-interrupt dl,
+  #view-agentic .agentic-outcome-summary {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #view-agentic .agentic-task-inbox,
+  #view-agentic .agentic-work-inspector {
+    transition: none !important;
+  }
+}
+
 @media (max-width: 760px) {
   #view-workspace .workspace-focused-shell {
     grid-template-rows: minmax(0, 1fr);
