@@ -850,7 +850,7 @@ const phase6OwnerContracts = [
   ['renderer/features/agentic/git.ts', 'createAgenticGit', [
     'agenticGitCountSummary', 'agenticGitStatusLabel', 'agenticGitStatusTone',
     'createAgenticGit', 'initSelectedAgenticGitRepository', 'refreshAgenticGit',
-    'renderAgenticGitFileRows', 'renderAgenticGitModal', 'renderAgenticGitPanel',
+    'renderAgenticGitFileRows', 'renderAgenticGitSummary', 'renderAgenticGitView',
     'renderAgenticGitScopeButtons', 'renderAgenticGitWorktrees',
     'runSelectedAgenticGitAction'
   ]],
@@ -869,17 +869,16 @@ const phase6OwnerContracts = [
     'renderAgenticCenterTabs', 'renderAgenticRunHeader', 'renderAgenticTodoInspector'
   ]],
   ['renderer/features/agentic/view.ts', 'createAgenticView', [
-    'agenticApprovalRowsForRun', 'agenticContextPanelOpen', 'agenticStatusTone',
-    'agenticWorkspaceActionIcon', 'bindAgenticContextPanels',
-    'captureAgenticPromptFocus', 'createAgenticView', 'mount', 'onModelsChanged',
+    'agenticApprovalRowsForRun', 'agenticStatusTone', 'captureAgenticPromptFocus',
+    'createAgenticView', 'mount', 'onModelsChanged',
     'render', 'renderAgenticAnswerViewer', 'renderAgenticApprovalList',
     'renderAgenticAttachmentPreview', 'renderAgenticCommandMenu',
-    'renderAgenticContextPanel', 'renderAgenticModelControl',
+    'renderAgenticComposer', 'renderAgenticModelControl',
     'renderAgenticOutputApprovalPanel', 'renderAgenticRunList',
-    'renderAgenticTodoPanel', 'renderAgenticTodoPanelMount',
-    'renderAgenticTodoRows', 'renderAgenticWorkspaceActions',
+    'renderAgenticTodoPanelMount', 'renderAgenticTodoRows',
+    'renderAgenticWorkspaceActions',
     'renderAgenticWorkspaceScopeSummary', 'resizePrompt',
-    'restoreAgenticPromptFocus'
+    'restoreAgenticPromptFocus', 'syncAgenticElapsedClock'
   ]],
   ['renderer/features/agentic/run-controller.ts', 'createAgenticRunController', [
     'addAgenticAttachmentFiles', 'appendAgenticFinalReplayChunk',
@@ -957,7 +956,7 @@ const phase6FactoryContracts = [
     relativePath: 'renderer/features/agentic/git.ts',
     factoryName: 'createAgenticGit',
     members: [
-      'renderAgenticGitPanel', 'renderAgenticGitModal', 'refreshAgenticGit',
+      'renderAgenticGitSummary', 'renderAgenticGitView', 'refreshAgenticGit',
       'runSelectedAgenticGitAction', 'initSelectedAgenticGitRepository'
     ]
   },
@@ -1030,7 +1029,7 @@ const phase6DependencyContracts = [
   ['renderer/features/agentic/smoke-hook.ts', []],
   ['renderer/features/agentic/index.ts', [
     './events', './git', './run-controller', './smoke-hook', './transcript',
-    './transcript-view', './view', './workspace'
+    './transcript-view', './run-workspace-view', './view', './workspace'
   ]]
 ];
 

@@ -78,7 +78,7 @@ const AGENTIC_FACTORY_MEMBERS = Object.freeze({
     'bindOutputScroll', 'snapshotRenderCounters'
   ],
   git: [
-    'renderAgenticGitPanel', 'renderAgenticGitModal',
+    'renderAgenticGitSummary', 'renderAgenticGitView',
     'refreshAgenticGit', 'runSelectedAgenticGitAction',
     'initSelectedAgenticGitRepository'
   ],
@@ -466,6 +466,7 @@ function assertViewTodoRowsBehavior() {
     transcriptView: methods,
     git: methods,
     workspace: methods,
+    runWorkspaceView: methods,
     modelService: methods,
     esc: String,
     escAttr: String,

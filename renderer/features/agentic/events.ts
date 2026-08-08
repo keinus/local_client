@@ -34,20 +34,12 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       actions.openSelectedAgenticWorkspace(String(workspaceActionButton.getAttribute('data-agentic-workspace-action') || ''));
       return;
     }
-    const gitModalClose = target?.closest?.('[data-agentic-git-modal-close]');
-    if (gitModalClose || target?.getAttribute?.('data-agentic-git-modal-backdrop') != null) {
-      event.preventDefault();
-      event.stopPropagation();
-      state.agenticGitModalOpen = false;
-      actions.render();
-      return;
-    }
     const gitDetailsButton = target?.closest?.('[data-agentic-git-details]');
     if (gitDetailsButton) {
       event.preventDefault();
       event.stopPropagation();
       if (gitDetailsButton.disabled) return;
-      state.agenticGitModalOpen = true;
+      state.agenticCenterView = 'changes';
       actions.render();
       return;
     }
@@ -92,7 +84,7 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       void actions.runSelectedAgenticGitAction(gitActionButton);
       return;
     }
-    if (target?.closest?.('#agenticWorkspacePickerBtn')) {
+    if (target?.closest?.('#agenticWorkspacePickerBtn, [data-agentic-workspace-picker]')) {
       actions.selectAgenticWorkspace();
       return;
     }
@@ -164,12 +156,6 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
     actions.render();
   });
   host.addEventListener('keydown', (event) => {
-    if (state.agenticGitModalOpen && event.key === 'Escape') {
-      event.preventDefault();
-      state.agenticGitModalOpen = false;
-      actions.render();
-      return;
-    }
     if (state.agenticCommandMenuOpen && event.key === 'Escape') {
       event.preventDefault();
       state.agenticCommandMenuOpen = false;

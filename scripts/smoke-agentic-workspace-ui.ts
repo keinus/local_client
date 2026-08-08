@@ -32,6 +32,7 @@ function main() {
   const transcriptViewSource = rendererSourceText(rendererSources, 'renderer/features/agentic/transcript-view.ts');
   const agenticGitSource = rendererSourceText(rendererSources, 'renderer/features/agentic/git.ts');
   const agenticWorkspaceSource = rendererSourceText(rendererSources, 'renderer/features/agentic/workspace.ts');
+  const runWorkspaceViewSource = rendererSourceText(rendererSources, 'renderer/features/agentic/run-workspace-view.ts');
   const agenticViewSource = rendererSourceText(rendererSources, 'renderer/features/agentic/view.ts');
   const agenticControllerSource = rendererSourceText(rendererSources, 'renderer/features/agentic/run-controller.ts');
   const agenticEventBindingsSource = rendererSourceText(rendererSources, 'renderer/features/agentic/events.ts');
@@ -91,6 +92,11 @@ function main() {
   const decideApprovalSource = rendererFunctionSource(rendererSources, 'decideAgenticApproval');
   const approvalRowsSource = rendererFunctionSource(rendererSources, 'agenticApprovalRowsForRun');
   const viewSource = agenticViewSource;
+  const agenticRenderStart = agenticViewSource.indexOf('function render(options');
+  const agenticRenderEnd = agenticViewSource.indexOf('\n  function mount()', agenticRenderStart);
+  const agenticRenderSource = agenticRenderStart >= 0 && agenticRenderEnd > agenticRenderStart
+    ? agenticViewSource.slice(agenticRenderStart, agenticRenderEnd)
+    : '';
   const bindOutputScrollSource = rendererFunctionSource(rendererSources, 'bindAgenticOutputScroll');
   const runListSource = rendererFunctionSource(rendererSources, 'renderAgenticRunList');
   const startRunSource = rendererFunctionSource(rendererSources, 'startAgenticRun');
@@ -102,8 +108,8 @@ function main() {
   );
   const conversationRunsSource = rendererFunctionSource(rendererSources, 'agenticConversationRuns');
   const bindEventsSource = rendererFunctionSource(rendererSources, 'bindAgenticEvents');
-  const answerPosition = viewSource.indexOf('${renderAgenticAnswerViewer()}');
-  const composerPosition = viewSource.indexOf('agentic-composer-panel');
+  const answerPosition = agenticRenderSource.indexOf('renderAgenticAnswerViewer({ hasWorkspace })');
+  const composerPosition = agenticRenderSource.indexOf('renderAgenticComposer({ hasWorkspace');
   const legacyToolStepStart = agenticLoop.indexOf('if (isTextToolReplayMode(out.replayMode))');
   const legacyToolStepEnd = agenticLoop.indexOf("emit({ type: 'step_finish', step, finishReason: 'tool-calls' });", legacyToolStepStart);
   const legacyToolStepSource = legacyToolStepStart >= 0 && legacyToolStepEnd > legacyToolStepStart
@@ -128,8 +134,8 @@ function main() {
   assert(/function\s+renderAgenticWorkspaceScopeSummary/.test(agenticViewSource), 'compact workspace scope summary renderer missing');
   assert(/agentic-workspace-meta/.test(agenticViewSource), 'workspace card should own the compact scope summary');
   assert(/function\s+renderAgenticWorkspaceActions/.test(agenticViewSource), 'workspace card should render the action button row');
-  assert(/data-agentic-workspace-action="explorer"/.test(agenticViewSource), 'workspace card should expose an Explorer open icon action');
-  assert(/data-agentic-workspace-action="vscode"/.test(agenticViewSource), 'workspace card should expose a VS Code open icon action');
+  assert(/data-agentic-workspace-action="explorer"[^>]*>탐색기에서 열기</.test(agenticViewSource), 'workspace card should expose a labeled Explorer action');
+  assert(/data-agentic-workspace-action="vscode"[^>]*>VS Code에서 열기</.test(agenticViewSource), 'workspace card should expose a labeled VS Code action');
   assert(/function\s+openSelectedAgenticWorkspace/.test(agenticWorkspaceSource), 'workspace open action handler missing');
   assert(/읽기 root/.test(agenticViewSource), 'workspace summary should show read roots');
   assert(/쓰기/.test(agenticViewSource), 'workspace summary should show write mode');
@@ -306,9 +312,13 @@ function main() {
   assert(/agentic-approval-banner/.test(agenticViewSource), 'Agentic approval should render as a compact inline banner');
   assert(/agentic-approval-content/.test(agenticViewSource), 'Agentic approval rows should use compact content layout');
   assert(!/>APPROVAL</.test(viewSource), 'Agentic view should not show oversized APPROVAL eyebrow copy');
-  assert(/agentic-layout/.test(agenticViewSource), 'Codex-style Agentic layout missing');
-  assert(/agentic-sidebar/.test(agenticViewSource), 'Agentic sidebar missing');
-  assert(/agentic-main/.test(agenticViewSource), 'Agentic main column missing');
+  assert(/data-agentic-task-inbox/.test(agenticViewSource), 'Agentic task inbox missing');
+  assert(/data-agentic-run-header/.test(runWorkspaceViewSource), 'Agentic run header missing');
+  assert(/data-agentic-center-tabs/.test(runWorkspaceViewSource), 'Agentic center tabs missing');
+  assert(/data-agentic-work-inspector/.test(agenticViewSource), 'Agentic work inspector missing');
+  assert(/data-agentic-todo-inspector/.test(runWorkspaceViewSource), 'Agentic work plan inspector missing');
+  assert(/agentic-focused-workspace/.test(agenticViewSource), 'focused Agentic workspace missing');
+  assert(/agentic-run-canvas/.test(agenticViewSource), 'Agentic run canvas missing');
   assert(/agentic-answer-viewer/.test(agenticViewSource), 'Agentic answer viewer missing');
   assert(answerPosition >= 0, 'Agentic output renderer should be placed in main column');
   assert(composerPosition >= 0, 'Agentic composer should be placed in main column');
@@ -318,7 +328,7 @@ function main() {
   assert(/resizePrompt\(\)/.test(viewSource), 'Agentic composer should auto-size after each view render');
   assert(/#chatPrompt,\s*#agenticTaskPrompt\s*\{[\s\S]*max-height:\s*var\(--workspace-prompt-max-height,\s*400px\)/.test(css), 'Chat and Agentic composers should share the same auto-grow cap');
   assert(/\.agentic-composer-panel textarea\s*\{[\s\S]*max-height:\s*var\(--workspace-prompt-max-height,\s*400px\)/.test(agenticCss), 'Agentic v3 composer should honor the shared auto-grow cap');
-  assert(/renderAgenticCommandMenu\(!hasWorkspace\s*\|\|\s*agenticInputBlocked\(run\)\)/.test(viewSource), 'Agentic plus button should open the command menu instead of direct-only file attach');
+  assert(/renderAgenticCommandMenu\(!context\.hasWorkspace\s*\|\|\s*context\.inputBlocked\)/.test(viewSource), 'Agentic plus button should open the command menu instead of direct-only file attach');
   assert(/data-agentic-command-menu-action="attach"/.test(agenticViewSource), 'Agentic command menu should include file attachment action');
   assert(/data-agentic-command-menu-action="command"/.test(agenticViewSource), 'Agentic command menu should include command actions');
   assert(/data-agentic-command="\$\{escAttr\(item\.command\)\}"/.test(agenticViewSource), 'Agentic command menu items should carry command ids');
@@ -405,7 +415,6 @@ function main() {
   assert(/id="agenticJumpToLatestBtn"/.test(answerViewerSource), 'Agentic output should expose a latest-output button when the reader is unpinned');
   assert(/function\s+bindAgenticOutputScroll/.test(transcriptViewSource), 'Agentic output should track reader scrolling');
   assert(!/<pre\s+class="agentic-answer-content"/.test(answerViewerSource), 'Agentic output should not render as a preformatted text block');
-  assert(!/agentic-inspector/.test(agenticViewSource), 'permanent right inspector should be removed from Agentic view');
   assert(/data-agentic-run-id/.test(agenticViewSource), 'run history selection hook missing');
   assert(/const\s+streamRequestId\s*=/.test(startRunSource) && /\bstreamRequestId,/.test(startRunSource), 'agentic start should request streaming events with a run-local id');
   assert(/const\s+threadId\s*=\s*String\(state\.agenticThreadId/.test(startRunSource) && /\bthreadId,/.test(startRunSource), 'agentic start should snapshot the Agentic conversation thread id');
@@ -477,12 +486,10 @@ function main() {
   assert(/#view-agentic \.agentic-transcript-segment\s*\{[\s\S]*content-visibility:\s*auto;/.test(css), 'Agentic offscreen transcript segments should use native render skipping');
   assert(/#view-agentic \.agentic-messages > \.message\s*\{[\s\S]*content-visibility:\s*auto;/.test(css), 'Agentic offscreen messages should use native render skipping');
   assert(/#view-agentic \.agentic-messages\s*>\s*:[\s\S]*first-child\s*\{[\s\S]*margin-top:\s*auto;/.test(css), 'Agentic LLM output should stay sticky at the bottom when content is short');
-  assert(/renderAgenticGitPanel\(hasWorkspace\)/.test(viewSource), 'Agentic sidebar should render the Git management panel');
-  assert(/renderAgenticContextPanel\('git'/.test(viewSource), 'Agentic Git context should use a persistent collapsible panel');
-  assert(/renderAgenticContextPanel\('tasks'/.test(viewSource), 'Agentic task context should use a persistent collapsible panel');
-  assert(/renderAgenticContextPanel\('runs'/.test(viewSource), 'Agentic run history should use a persistent collapsible panel');
-  assert(/agenticContextPanels:\s*\{[\s\S]*tasks:\s*true/.test(stateSource), 'Agentic task steps should be expanded by default');
-  assert(/bindAgenticContextPanels\(host\)/.test(viewSource), 'Agentic context panel open state should survive whole-view rerenders');
+  assert(/renderAgenticGitSummary\(hasWorkspace\)/.test(viewSource), 'Agentic Git summary missing');
+  assert(/renderAgenticGitView\(hasWorkspace\)/.test(viewSource), 'central Agentic Git view missing');
+  assert(!/renderAgenticGitModal/.test(agenticViewSource), 'Agentic Git modal should be removed');
+  assert(!/계획\s*→\s*실행\s*→\s*검증\s*→\s*검토/.test(agenticViewSource), 'fixed Agentic stepper returned');
   assert(/data-agentic-git-action/.test(agenticGitSource) && /data-agentic-git-refresh/.test(agenticGitSource), 'Agentic Git panel action hooks missing');
   assert(/getAgenticGitStatus/.test(preload) && /runAgenticGitAction/.test(preload), 'preload should expose Agentic Git APIs');
   assert(/agentic:git-status/.test(ipc) && /agentic:git-action/.test(ipc), 'IPC should expose Agentic Git status and action handlers');
@@ -510,7 +517,6 @@ function main() {
   assert(/openAgenticWorkspaceInVSCode/.test(preload), 'preload should expose VS Code workspace open API');
   assert(/agentic:open-workspace-in-explorer/.test(ipc), 'IPC should open selected Agentic workspace in Explorer');
   assert(/agentic:open-workspace-in-vscode/.test(ipc), 'IPC should open selected Agentic workspace in VS Code');
-  assert(!/\.agentic-inspector/.test(css), 'Agentic inspector styles should be removed');
   assert(/skill_names:\s*agenticSkillNames/.test(ipc), 'Agentic IPC metadata should expose command skill names');
   assert(/rawPrompt/.test(ipc) && /agentic_command/.test(ipc), 'Agentic IPC should persist raw prompt and command metadata');
   assert(/function\s+normalizeAgenticCommandRecord/.test(workspaceHistory), 'workspace history should normalize agentic command metadata');

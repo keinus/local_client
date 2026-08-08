@@ -50,7 +50,7 @@ function createAgenticGit(dependencies: any = {}) {
 
   function renderAgenticGitFileRows(status) {
     const files = Array.isArray(status?.files) ? status.files.slice(0, 12) : [];
-    if (!files.length) return '<p class="empty-note agentic-git-empty">No changed files.</p>';
+    if (!files.length) return '<p class="empty-note agentic-git-empty">변경 사항 없음</p>';
     return `
       <div class="agentic-git-file-list">
         ${files.map((file) => {
@@ -61,7 +61,7 @@ function createAgenticGit(dependencies: any = {}) {
           const canRevert = file.unstaged && !file.untracked;
           return `
             <div class="agentic-git-file-row ${selected ? 'active' : ''}">
-              <button type="button" class="agentic-git-file-path" data-agentic-git-file="${escAttr(filePath)}" title="${escAttr(filePath)}">
+              <button type="button" class="agentic-git-file-path" data-agentic-git-file="${escAttr(filePath)}" title="${escAttr(filePath)}" aria-label="${escAttr(`${file.xy || ''} ${filePath}`.trim())}" aria-current="${selected}">
                 <span>${esc(file.xy || '')}</span>
                 <strong>${esc(filePath)}</strong>
               </button>
@@ -97,47 +97,49 @@ function createAgenticGit(dependencies: any = {}) {
     `;
   }
 
-  function renderAgenticGitPanel(hasWorkspace, options: any = {}) {
+  function renderAgenticGitSummary(hasWorkspace) {
     const status = state.agenticGitStatus && typeof state.agenticGitStatus === 'object' ? state.agenticGitStatus : null;
-    if (options.statusLabelOnly === true) return agenticGitStatusLabel(status);
-    const disabled = !hasWorkspace || state.agenticGitBusy;
-    const repoReady = hasWorkspace && Boolean(status) && status?.isRepo !== false && status?.ok !== false;
     const counts = status?.counts || {};
+    const files = Array.isArray(status?.files) ? status.files : [];
+    const repoReady = hasWorkspace && Boolean(status) && status?.isRepo !== false && status?.ok !== false;
+    const expanded = state.agenticInspectorSections?.git !== false;
     return `
-      <section class="agentic-git-panel compact" data-agentic-git-panel>
+      <section class="agentic-git-summary" data-agentic-git-summary>
         <div class="agentic-section-head">
-          <div>
-            <p class="eyebrow">GIT</p>
-            <h3>${esc(status?.branch || 'Repository')}</h3>
-          </div>
-          <span class="pill ${agenticGitStatusTone(status)}">${esc(agenticGitStatusLabel(status))}</span>
+          <div><p class="eyebrow">GIT</p><h3>${esc(status?.branch || 'Repository')}</h3></div>
+          <button type="button" class="agentic-inspector-section-toggle pill ${agenticGitStatusTone(status)}" data-agentic-inspector-section="git" aria-expanded="${expanded}">${esc(agenticGitStatusLabel(status))}</button>
         </div>
-        ${hasWorkspace ? `
-          <div class="agentic-git-compact-meta">
-            <span>${esc(status?.sha || 'no HEAD')}</span>
-            <span>${esc(status?.upstream || 'no upstream')}</span>
+        <div class="agentic-git-summary-body" ${expanded ? '' : 'hidden'}>
+          ${!hasWorkspace ? '<p class="empty-note agentic-git-empty">workspace를 선택하세요</p>' : `
+            <div class="agentic-git-counts" aria-label="Git change counts">
+              <span>변경 파일 ${esc(formatNumber(Number(counts.dirty || 0)))}</span>
+              <span>staged ${esc(formatNumber(Number(counts.staged || 0)))}</span>
+            </div>
+            ${state.agenticGitError ? `<p class="notice danger agentic-git-notice">${esc(state.agenticGitError)}</p>` : ''}
+            ${!status ? '<p class="empty-note agentic-git-empty">Git 상태를 불러오지 않았습니다.</p>' : status?.isRepo === false || status?.ok === false ? `
+              <p class="notice ${status?.code === 'git_unavailable' ? 'danger' : 'warning'} agentic-git-notice">${status?.code === 'git_unavailable' ? 'Git 실행 파일을 사용할 수 없습니다.' : 'Git 저장소가 아닙니다'}</p>
+              ${status?.isRepo === false && status?.canInit !== false ? '<button type="button" class="secondary slim-btn danger" data-agentic-git-init>Git 저장소 초기화</button>' : ''}
+            ` : status.clean ? '<p class="empty-note agentic-git-empty">변경 사항 없음</p>' : `
+              <div class="agentic-git-summary-files">
+                ${files.slice(0, 5).map((file) => `
+                  <button type="button" data-agentic-git-file="${escAttr(file.path)}" title="${escAttr(file.path)}" aria-label="${escAttr(`${file.xy || ''} ${file.path || ''}`.trim())}" aria-current="${state.agenticGitDiffPath === String(file.path || '')}">
+                    <span>${esc(file.xy || '')}</span><strong>${esc(file.path)}</strong>
+                  </button>
+                `).join('')}
+              </div>
+            `}
+          `}
+          <div class="agentic-git-summary-actions">
+            <button type="button" class="secondary slim-btn" data-agentic-git-refresh ${hasWorkspace && !state.agenticGitBusy ? '' : 'disabled'}>새로고침</button>
+            <button type="button" class="secondary slim-btn" data-agentic-git-action="stage" data-agentic-git-all="true" ${repoReady && Number(counts.unstaged || 0) > 0 ? '' : 'disabled'}>Stage all</button>
+            <button type="button" class="secondary slim-btn" data-agentic-git-details ${repoReady ? '' : 'disabled'}>변경 검토</button>
           </div>
-          <div class="agentic-git-counts" aria-label="Git change counts">
-            <span><strong>${esc(formatNumber(Number(counts.staged || 0)))}</strong> staged</span>
-            <span><strong>${esc(formatNumber(Number(counts.unstaged || 0)))}</strong> unstaged</span>
-            <span><strong>${esc(formatNumber(Number(counts.untracked || 0)))}</strong> untracked</span>
-          </div>
-          <div class="agentic-git-toolbar compact">
-            <button type="button" class="secondary slim-btn agentic-git-small-btn" data-agentic-git-refresh ${state.agenticGitBusy ? 'disabled' : ''}>Refresh</button>
-            ${repoReady ? `<button type="button" class="secondary slim-btn agentic-git-small-btn" data-agentic-git-details ${disabled ? 'disabled' : ''}>Details</button>` : ''}
-            ${status?.isRepo === false && status?.canInit !== false ? '<button type="button" class="secondary slim-btn danger agentic-git-small-btn" data-agentic-git-init>Init</button>' : ''}
-          </div>
-          ${state.agenticGitError ? `<p class="notice danger agentic-git-notice">${esc(state.agenticGitError)}</p>` : ''}
-          ${!status ? '<p class="empty-note agentic-git-empty">Git status has not been loaded.</p>' : status?.isRepo === false || status?.ok === false ? `
-            <p class="notice ${status?.code === 'git_unavailable' ? 'danger' : 'warning'} agentic-git-notice">${status?.code === 'git_unavailable' ? 'Git executable is not available.' : 'Not a Git repository.'}</p>
-          ` : ''}
-        ` : '<p class="empty-note agentic-git-empty">Select a workspace to inspect Git state.</p>'}
+        </div>
       </section>
     `;
   }
 
-  function renderAgenticGitModal(hasWorkspace) {
-    if (!state.agenticGitModalOpen) return '';
+  function renderAgenticGitView(hasWorkspace) {
     const status = state.agenticGitStatus && typeof state.agenticGitStatus === 'object' ? state.agenticGitStatus : null;
     const disabled = !hasWorkspace || state.agenticGitBusy;
     const repoReady = hasWorkspace && Boolean(status) && status?.isRepo !== false && status?.ok !== false;
@@ -146,37 +148,22 @@ function createAgenticGit(dependencies: any = {}) {
       : '';
     const diffNotice = repoReady
       ? state.agenticGitDiffPath
-        ? `${state.agenticGitScope} diff for ${state.agenticGitDiffPath}`
+        ? `${state.agenticGitScope} · ${state.agenticGitDiffPath}`
         : `${state.agenticGitScope} diff`
-      : 'Diff is available after Git repository detection.';
+      : 'Git 저장소가 확인되면 diff를 표시합니다.';
     return `
-      <div class="agentic-git-modal-backdrop" data-agentic-git-modal-backdrop>
-        <section class="agentic-git-modal" role="dialog" aria-modal="true" aria-label="Git management">
-          <div class="agentic-git-modal-head">
-            <div>
-              <p class="eyebrow">GIT</p>
-              <h3>${esc(status?.branch || 'Repository')}</h3>
-              <span>${esc(agenticGitCountSummary(status))}</span>
-            </div>
-            <button type="button" class="secondary slim-btn" data-agentic-git-modal-close>Close</button>
-          </div>
-          ${hasWorkspace ? `
-            <div class="agentic-git-meta">
-              <span>${esc(status?.sha || 'no HEAD')}</span>
-              <span>${esc(status?.upstream || 'no upstream')}</span>
-              <span>${esc(agenticGitStatusLabel(status))}</span>
-            </div>
-          <div class="agentic-git-toolbar">
-            <button type="button" class="secondary slim-btn" data-agentic-git-refresh ${state.agenticGitBusy ? 'disabled' : ''}>Refresh</button>
-            ${status?.isRepo === false && status?.canInit !== false ? '<button type="button" class="secondary slim-btn danger" data-agentic-git-init>Init</button>' : ''}
-          </div>
+      <section class="agentic-git-view" data-agentic-git-view aria-label="Git 변경 검토">
+        <header class="agentic-git-view-head">
+          <div><p class="eyebrow">GIT CHANGES</p><h3>${esc(status?.branch || 'Repository')}</h3><span>${esc(agenticGitCountSummary(status))}</span></div>
+          <button type="button" class="secondary slim-btn" data-agentic-git-refresh ${state.agenticGitBusy || !hasWorkspace ? 'disabled' : ''}>새로고침</button>
+        </header>
+        ${!hasWorkspace ? '<p class="empty-note agentic-git-empty">workspace를 선택하세요</p>' : `
           ${state.agenticGitError ? `<p class="notice danger agentic-git-notice">${esc(state.agenticGitError)}</p>` : ''}
-          ${!status ? '<p class="empty-note agentic-git-empty">Git status has not been loaded yet.</p>' : status?.isRepo === false || status?.ok === false ? `
-            <p class="notice ${status?.code === 'git_unavailable' ? 'danger' : 'warning'} agentic-git-notice">${status?.code === 'git_unavailable' ? 'Git executable is not available on this system path.' : 'This workspace is not a Git repository. Initialization requires an explicit user command.'}</p>
+          ${!status ? '<p class="empty-note agentic-git-empty">Git 상태를 불러오지 않았습니다.</p>' : status?.isRepo === false || status?.ok === false ? `
+            <p class="notice ${status?.code === 'git_unavailable' ? 'danger' : 'warning'} agentic-git-notice">${status?.code === 'git_unavailable' ? 'Git 실행 파일을 사용할 수 없습니다.' : 'Git 저장소가 아닙니다'}</p>
+            ${status?.isRepo === false && status?.canInit !== false ? '<button type="button" class="secondary slim-btn danger" data-agentic-git-init>Git 저장소 초기화</button>' : ''}
           ` : `
-            <div class="agentic-git-toolbar wrap">
-              ${renderAgenticGitScopeButtons(disabled)}
-            </div>
+            <div class="agentic-git-toolbar" aria-label="Git diff 범위">${renderAgenticGitScopeButtons(disabled)}</div>
             <div class="agentic-git-actions">
               <button type="button" class="secondary slim-btn" data-agentic-git-action="stage" data-agentic-git-all="true" ${disabled ? 'disabled' : ''}>Stage all</button>
               <button type="button" class="secondary slim-btn" data-agentic-git-action="unstage" data-agentic-git-all="true" ${disabled ? 'disabled' : ''}>Unstage all</button>
@@ -188,22 +175,24 @@ function createAgenticGit(dependencies: any = {}) {
               <input id="agenticGitCommitMessage" type="text" value="${escAttr(state.agenticGitCommitMessage || '')}" placeholder="Commit message" ${disabled ? 'disabled' : ''} />
               <button type="button" class="secondary slim-btn" data-agentic-git-action="commit" ${disabled ? 'disabled' : ''}>Commit</button>
             </div>
-            ${renderAgenticGitFileRows(status)}
-            <div class="agentic-git-diff-head">
-              <span>${esc(diffNotice)}</span>
-              ${state.agenticGitDiffPath ? '<button type="button" class="secondary slim-btn" data-agentic-git-file="">All files</button>' : ''}
+            <div class="agentic-git-view-layout">
+              <aside class="agentic-git-files" aria-label="변경 파일">${renderAgenticGitFileRows(status)}</aside>
+              <div class="agentic-git-diff-pane">
+                <div class="agentic-git-diff-head"><span>${esc(diffNotice)}</span>${state.agenticGitDiffPath ? '<button type="button" class="secondary slim-btn" data-agentic-git-file="">모든 파일</button>' : ''}</div>
+                <pre class="agentic-git-diff" tabindex="0">${esc(diffText || '이 범위에 diff가 없습니다.')}</pre>
+              </div>
             </div>
-            <pre class="agentic-git-diff">${esc(diffText || 'No diff for this scope.')}</pre>
-            <div class="agentic-git-worktree-create">
-              <input id="agenticGitWorktreeName" type="text" value="${escAttr(state.agenticGitWorktreeName || '')}" placeholder="Worktree name" ${disabled ? 'disabled' : ''} />
-              <input id="agenticGitWorktreeBase" type="text" value="${escAttr(state.agenticGitWorktreeBase || '')}" placeholder="Base ref" ${disabled ? 'disabled' : ''} />
-              <button type="button" class="secondary slim-btn" data-agentic-git-action="create_worktree" ${disabled ? 'disabled' : ''}>Add worktree</button>
-            </div>
-            ${renderAgenticGitWorktrees()}
+            <section class="agentic-git-worktrees" aria-label="Git worktree">
+              <div class="agentic-git-worktree-create">
+                <input id="agenticGitWorktreeName" type="text" value="${escAttr(state.agenticGitWorktreeName || '')}" placeholder="Worktree name" ${disabled ? 'disabled' : ''} />
+                <input id="agenticGitWorktreeBase" type="text" value="${escAttr(state.agenticGitWorktreeBase || '')}" placeholder="Base ref" ${disabled ? 'disabled' : ''} />
+                <button type="button" class="secondary slim-btn" data-agentic-git-action="create_worktree" ${disabled ? 'disabled' : ''}>Add worktree</button>
+              </div>
+              ${renderAgenticGitWorktrees()}
+            </section>
           `}
-        ` : '<p class="empty-note agentic-git-empty">Select a workspace to inspect Git state.</p>'}
-        </section>
-      </div>
+        `}
+      </section>
     `;
   }
 
@@ -330,8 +319,8 @@ function createAgenticGit(dependencies: any = {}) {
   }
 
   return {
-    renderAgenticGitPanel,
-    renderAgenticGitModal,
+    renderAgenticGitSummary,
+    renderAgenticGitView,
     refreshAgenticGit,
     runSelectedAgenticGitAction,
     initSelectedAgenticGitRepository
