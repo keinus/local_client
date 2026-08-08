@@ -63,6 +63,8 @@ function createAgenticTranscriptView(dependencies: any = {}) {
   let agenticLivePostMutationFrame = 0;
 
   let agenticOutputMutationObserver: MutationObserver | null = null;
+  let agenticScrollMutationGuardToken = 0;
+  let agenticScrollMutationGuardActive = false;
 
   let agenticLazyCodeByKey = new Map();
 
@@ -638,6 +640,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     const previousScrollTop = Number.isFinite(Number(scrollEl?.scrollTop))
       ? Number(scrollEl.scrollTop)
       : Number(state.agenticScrollTop || 0);
+    const scrollMutationGuardToken = beginAgenticScrollMutationGuard();
     const currentNodes = agenticRunMessageNodes(box, runId);
     const template = document.createElement('template');
     template.innerHTML = renderAgenticConversationRun(run, agenticRunIdValue(activeRun, 'pending')).trim();
@@ -657,7 +660,8 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     restoreAgenticOutputAfterMutation(scrollEl, {
       shouldStickToBottom,
       previousScrollTop,
-      frameCount: 8
+      frameCount: 8,
+      scrollMutationGuardToken
     });
     agenticRunPartialRenderCount += 1;
     return true;
@@ -776,7 +780,20 @@ function createAgenticTranscriptView(dependencies: any = {}) {
   }
 
   function markAgenticUserScrollIntent(durationMs = 1200) {
+    agenticScrollMutationGuardToken += 1;
+    agenticScrollMutationGuardActive = false;
     state.agenticUserScrollIntentUntil = Number(performance?.now?.() || Date.now()) + Math.max(100, Number(durationMs || 1200));
+  }
+
+  function beginAgenticScrollMutationGuard() {
+    agenticScrollMutationGuardToken += 1;
+    agenticScrollMutationGuardActive = true;
+    return agenticScrollMutationGuardToken;
+  }
+
+  function endAgenticScrollMutationGuard(token) {
+    if (agenticScrollMutationGuardToken !== token) return;
+    agenticScrollMutationGuardActive = false;
   }
 
   function hasAgenticUserScrollIntent() {
@@ -830,6 +847,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
 
   function rememberAgenticOutputScroll(scrollEl) {
     if (!scrollEl) return;
+    if (agenticScrollMutationGuardActive) return;
     const programmatic = isAgenticProgrammaticScroll(scrollEl);
     const explicitUserScroll = !programmatic && hasAgenticUserScrollIntent();
     if (explicitUserScroll) {
@@ -851,19 +869,26 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     const previousScrollTop = Number(options.previousScrollTop || 0);
     const scheduledUserScrollToken = state.agenticUserScrollToken;
     const frameCount = Math.max(1, Math.min(12, Number(options.frameCount || 2)));
+    const scrollMutationGuardToken = Number(options.scrollMutationGuardToken || beginAgenticScrollMutationGuard());
+    let restorePass = 0;
     const restoreToken = state.agenticScrollRestoreToken + 1;
     state.agenticScrollRestoreToken = restoreToken;
     if (shouldStickToBottom && state.agenticUserScrollToken === scheduledUserScrollToken) {
       pinAgenticOutputToBottom(scrollEl);
     }
     afterConversationRender(() => {
-      if (state.agenticScrollRestoreToken !== restoreToken) return;
+      restorePass += 1;
+      if (state.agenticScrollRestoreToken !== restoreToken) {
+        endAgenticScrollMutationGuard(scrollMutationGuardToken);
+        return;
+      }
       const target = agenticOutputScrollElement(document.getElementById('agenticMessages')) || scrollEl;
       if (shouldStickToBottom) {
         const userMovedAfterSchedule = state.agenticUserScrollToken !== scheduledUserScrollToken;
         if (userMovedAfterSchedule) {
           state.agenticScrollRestoreToken += 1;
           syncAgenticOutputScrollAfterRender(target, false);
+          endAgenticScrollMutationGuard(scrollMutationGuardToken);
           return;
         }
         pinAgenticOutputToBottom(target);
@@ -872,6 +897,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
         restoreScrollablePosition(target, previousScrollTop);
         syncAgenticOutputScrollAfterRender(target, false);
       }
+      if (restorePass >= frameCount) endAgenticScrollMutationGuard(scrollMutationGuardToken);
     }, frameCount);
   }
 

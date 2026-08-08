@@ -1764,7 +1764,11 @@ function buildEventScrollExpression() {
         }
       });
       await waitFor(() => (box.textContent || '').includes('event scroll runtime error'));
-      await wait(420);
+      await waitFor(() => {
+        const current = window.__agenticSmokeRender.scrollSnapshot();
+        return current.pinned === false
+          && Math.abs(Number(current.scrollTop || 0) - Number(before.scrollTop || 0)) <= 12;
+      }, 5000);
       const boxAfter = document.getElementById('agenticMessages');
       return {
         before,
