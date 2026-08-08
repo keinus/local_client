@@ -1,5 +1,6 @@
 /* eslint-disable no-console */
 const { spawn } = require('node:child_process');
+const fs = require('node:fs');
 const path = require('node:path');
 const electronPath = require('electron');
 const {
@@ -1814,6 +1815,200 @@ function assertEventScrollPreserved(snapshot) {
     `runtime event rerender should preserve the explicit reader position, got before=${snapshot.before?.scrollTop} after=${snapshot.after?.scrollTop}`);
 }
 
+function buildFocusedWorkspaceExpression(width) {
+  return `
+    (async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const waitFor = async (predicate) => {
+        const started = Date.now();
+        while (Date.now() - started < 10000) {
+          const value = predicate();
+          if (value) return value;
+          await wait(40);
+        }
+        throw new Error('focused_workspace_wait_timeout');
+      };
+      await waitFor(() => window.__agenticSmokeRender);
+      window.__agenticSmokeRender.renderRuns({
+        centerView: 'conversation',
+        activeRunId: 'focused-run',
+        selectedRunId: 'focused-run',
+        running: true,
+        gitStatus: {
+          ok: true,
+          isRepo: true,
+          branch: 'codex/agentic-focused-workspace',
+          clean: false,
+          counts: { dirty: 3, staged: 1, unstaged: 2, untracked: 0 },
+          files: [
+            { path: 'renderer/features/agentic/view.ts', xy: ' M', unstaged: true },
+            { path: 'renderer/features/agentic/git.ts', xy: 'M ', staged: true },
+            { path: 'renderer/styles-v3/50-agentic.css', xy: ' M', unstaged: true }
+          ]
+        },
+        gitDiff: { diff: 'diff --git a/renderer/features/agentic/view.ts b/renderer/features/agentic/view.ts\\n+focused workspace' },
+        runs: [{
+          runId: 'focused-run',
+          status: 'running',
+          prompt: 'Agentic 화면을 재설계해',
+          startedAt: '2026-08-08T00:00:00.000Z',
+          agenticEvents: [
+            { type: 'todo_snapshot', output: { todos: [
+              { id: '1', content: '현재 화면 분석', status: 'completed', evidence: 'renderer inspected' },
+              { id: '2', content: '집중형 작업 공간 구현', status: 'in_progress' },
+              { id: '3', content: '회귀 검증', status: 'pending' }
+            ] } },
+            { type: 'tool_start', step: 2, tool: 'write_file', input: { path: 'renderer/features/agentic/view.ts' } }
+          ]
+        }]
+      });
+      const initial = window.__agenticSmokeRender.snapshot().workspace;
+      let inboxFocusInside = null;
+      let inboxFocusRestored = null;
+      let inspectorFocusInside = null;
+      let inspectorFocusRestored = null;
+      if (${width} < 1320) {
+        document.getElementById('agenticTaskInboxToggle').click();
+        await waitFor(() => window.__agenticSmokeRender.snapshot().workspace?.taskInboxOpen);
+        inboxFocusInside = Boolean(document.activeElement?.closest?.('[data-agentic-task-inbox]'));
+        document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        await waitFor(() => !window.__agenticSmokeRender.snapshot().workspace?.taskInboxOpen);
+        await wait(0);
+        inboxFocusRestored = document.activeElement?.id === 'agenticTaskInboxToggle';
+      }
+      if (${width} < 1024) {
+        document.getElementById('agenticInspectorToggle').click();
+        await waitFor(() => window.__agenticSmokeRender.snapshot().workspace?.workInspectorOpen);
+        inspectorFocusInside = Boolean(document.activeElement?.closest?.('[data-agentic-work-inspector]'));
+        document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        await waitFor(() => !window.__agenticSmokeRender.snapshot().workspace?.workInspectorOpen);
+        await wait(0);
+        inspectorFocusRestored = document.activeElement?.id === 'agenticInspectorToggle';
+      }
+      document.getElementById('agenticCenterTab-changes').click();
+      await waitFor(() => window.__agenticSmokeRender.snapshot().workspace?.centerView === 'changes');
+      await waitFor(() => document.querySelector('#agenticChangesPanel [data-agentic-git-file]'));
+      return {
+        width: ${width},
+        initial,
+        changes: window.__agenticSmokeRender.snapshot().workspace,
+        inboxFocusInside,
+        inboxFocusRestored,
+        inspectorFocusInside,
+        inspectorFocusRestored,
+        changesPanelVisible: Boolean(document.getElementById('agenticChangesPanel')?.getClientRects().length)
+      };
+    })();
+  `;
+}
+
+function assertFocusedWorkspaceSnapshot(snapshot, width) {
+  assert(snapshot?.initial?.documentOverflowX === false, `document overflow at ${width}px`);
+  assert(snapshot?.initial?.runHeaderTitleFullyVisible === true, `run title clipped at ${width}px`);
+  assert(snapshot?.initial?.cancelButtonSingleLine === true, `cancel action wrapped at ${width}px`);
+  assert(snapshot?.initial?.conversationStartOffset >= 0 && snapshot.initial.conversationStartOffset <= 100, `conversation starts too low at ${width}px`);
+  assert(snapshot?.initial?.composerVisible === true, `composer is not visible at ${width}px: ${JSON.stringify(snapshot?.initial?.composerRect || null)}`);
+  assert(snapshot?.initial?.todoPresent === true, `work plan missing from DOM at ${width}px`);
+  assert(snapshot?.initial?.changedFileCount === 3, `Git count mismatch at ${width}px`);
+  assert(snapshot?.changes?.centerView === 'changes' && snapshot?.changesPanelVisible === true, `changes view failed at ${width}px`);
+  assert(snapshot?.changes?.todoPresent === true, `work plan disappeared in changes view at ${width}px`);
+  if (width >= 1320) {
+    assert(snapshot.initial.taskInboxVisible && snapshot.initial.workInspectorVisible && snapshot.initial.todoVisible, 'desktop rails must remain visible');
+    assert(snapshot.initial.runCanvasWidth >= 590, `run canvas too narrow at ${width}px`);
+  } else {
+    assert(snapshot.initial.taskInboxVisible === false, `task inbox should start closed at ${width}px`);
+    assert(snapshot.inboxFocusInside === true && snapshot.inboxFocusRestored === true, `inbox focus lifecycle failed at ${width}px`);
+  }
+  if (width >= 1024) {
+    assert(snapshot.initial.workInspectorVisible && snapshot.initial.todoVisible, `inspector must remain visible at ${width}px`);
+  } else {
+    assert(snapshot.initial.workInspectorVisible === false, 'narrow inspector should start closed');
+    assert(snapshot.inspectorFocusInside === true && snapshot.inspectorFocusRestored === true, 'inspector focus lifecycle failed');
+  }
+}
+
+function buildFocusedWorkspaceStatusExpression(targetStatus = 'cancelled') {
+  return `
+    (async () => {
+      const states = {};
+      for (const [status, expectedLabel] of [
+        ['waiting_approval', '승인 대기'],
+        ['completed', '완료'],
+        ['failed', '실패'],
+        ['cancelled', '취소']
+      ]) {
+        const runId = 'focused-' + status;
+        window.__agenticSmokeRender.renderRuns({
+          centerView: 'conversation',
+          activeRunId: runId,
+          selectedRunId: runId,
+          approvals: status === 'waiting_approval' ? [{
+            id: 'focused-approval',
+            runId,
+            status: 'pending',
+            operation: 'terminal',
+            arguments: { command: 'npm.cmd run smoke:all' },
+            cwd: 'D:\\study\\local_client'
+          }] : [],
+          gitStatus: {
+            ok: true,
+            isRepo: true,
+            branch: 'codex/agentic-focused-workspace',
+            clean: false,
+            counts: { dirty: 3, staged: 1, unstaged: 2, untracked: 0 },
+            files: [
+              { path: 'renderer/features/agentic/view.ts', xy: ' M', unstaged: true },
+              { path: 'renderer/features/agentic/git.ts', xy: 'M ', staged: true },
+              { path: 'renderer/styles-v3/50-agentic.css', xy: ' M', unstaged: true }
+            ]
+          },
+          runs: [{
+            runId,
+            status,
+            prompt: status + ' surface',
+            error: status === 'failed' ? 'focused failure' : '',
+            finalText: status === 'completed' ? 'focused completion' : '',
+            agenticEvents: [{ type: 'todo_snapshot', output: { todos: [
+              { id: '1', content: '현재 화면 분석', status: 'completed', evidence: 'renderer inspected' },
+              { id: '2', content: '집중형 작업 공간 구현', status: status === 'completed' ? 'completed' : 'in_progress' },
+              { id: '3', content: '회귀 검증', status: status === 'completed' ? 'completed' : 'pending' }
+            ] } }]
+          }]
+        });
+        const headerText = document.querySelector('[data-agentic-run-header]')?.textContent || '';
+        if (!headerText.includes(expectedLabel)) throw new Error('missing status label:' + status);
+        const outcome = document.querySelector('[data-agentic-outcome]');
+        const outcomeRect = outcome?.getBoundingClientRect();
+        const outcomePanelRect = document.getElementById('agenticConversationPanel')?.getBoundingClientRect();
+        states[status] = {
+          headerText,
+          approvalPresent: Boolean(document.querySelector('[data-agentic-interrupt="approval"]')),
+          approvalStructured: Boolean(document.querySelector('[data-agentic-approval-command]') && document.querySelector('[data-agentic-approval-scope]')),
+          outcomeStatus: outcome?.getAttribute('data-agentic-outcome-status') || '',
+          outcomeVisible: Boolean(
+            outcomeRect && outcomePanelRect
+            && outcomeRect.width > 0 && outcomeRect.height > 0
+            && outcomeRect.top >= outcomePanelRect.top
+            && outcomeRect.bottom <= outcomePanelRect.bottom + 1
+          )
+        };
+        if (status === '${targetStatus}') return states;
+      }
+      return states;
+    })();
+  `;
+}
+
+async function captureFocusedWorkspaceScreenshot(client, screenshotDir, name) {
+  if (!screenshotDir) return '';
+  const resolvedDir = path.isAbsolute(screenshotDir) ? screenshotDir : path.join(rootDir, screenshotDir);
+  fs.mkdirSync(resolvedDir, { recursive: true });
+  const result = await client.send('Page.captureScreenshot', { format: 'png', fromSurface: true });
+  const outputPath = path.join(resolvedDir, `${name}.png`);
+  fs.writeFileSync(outputPath, Buffer.from(String(result?.data || ''), 'base64'));
+  return outputPath;
+}
+
 function buildMobileNavExpression() {
   return `
     (async () => {
@@ -1896,6 +2091,82 @@ async function main() {
       const errorGroupOnly = process.argv.includes('--error-group-only');
       const finalReplayOnly = process.argv.includes('--final-replay-only');
       const contextCompressionOnly = process.argv.includes('--context-compression-only');
+      const focusedWorkspaceOnly = process.argv.includes('--focused-workspace-only');
+      if (focusedWorkspaceOnly) {
+        const snapshots = [];
+        const screenshotPaths = [];
+        const screenshotDir = String(process.env.LOCAL_CLIENT_SMOKE_SCREENSHOT_DIR || '').trim();
+        for (const width of [1440, 1180, 1024, 760]) {
+          await client.send('Emulation.setDeviceMetricsOverride', {
+            width,
+            height: 900,
+            deviceScaleFactor: 1,
+            mobile: false
+          });
+          const snapshot = await client.evaluate(buildFocusedWorkspaceExpression(width));
+          assertFocusedWorkspaceSnapshot(snapshot, width);
+          snapshots.push(snapshot);
+          if (screenshotDir) {
+            if (width === 1440) {
+              screenshotPaths.push(await captureFocusedWorkspaceScreenshot(client, screenshotDir, 'changes-1440'));
+              await client.evaluate("document.getElementById('agenticCenterTab-conversation')?.click(); true;");
+              await sleep(80);
+              screenshotPaths.push(await captureFocusedWorkspaceScreenshot(client, screenshotDir, 'running-1440'));
+            } else {
+              await client.evaluate("document.getElementById('agenticTaskInboxToggle')?.click(); true;");
+              await sleep(80);
+              screenshotPaths.push(await captureFocusedWorkspaceScreenshot(client, screenshotDir, `inbox-${width}`));
+              await client.evaluate("document.querySelector('[data-agentic-drawer-scrim]')?.click(); true;");
+              await sleep(80);
+              if (width < 1024) {
+                await client.evaluate("document.getElementById('agenticInspectorToggle')?.click(); true;");
+                await sleep(80);
+                screenshotPaths.push(await captureFocusedWorkspaceScreenshot(client, screenshotDir, `inspector-${width}`));
+                await client.evaluate("document.querySelector('[data-agentic-drawer-scrim]')?.click(); true;");
+                await sleep(80);
+              }
+            }
+          }
+        }
+        if (screenshotDir) {
+          await client.send('Emulation.setDeviceMetricsOverride', {
+            width: 1487,
+            height: 1058,
+            deviceScaleFactor: 1,
+            mobile: false
+          });
+          const referenceViewportSnapshot = await client.evaluate(buildFocusedWorkspaceExpression(1487));
+          assertFocusedWorkspaceSnapshot(referenceViewportSnapshot, 1487);
+          await client.evaluate("document.getElementById('agenticCenterTab-conversation')?.click(); true;");
+          await sleep(80);
+          screenshotPaths.push(await captureFocusedWorkspaceScreenshot(client, screenshotDir, 'running-reference-1487x1058'));
+        }
+        await client.send('Emulation.setDeviceMetricsOverride', {
+          width: 1440,
+          height: 900,
+          deviceScaleFactor: 1,
+          mobile: false
+        });
+        const terminalStates = await client.evaluate(buildFocusedWorkspaceStatusExpression());
+        assert(terminalStates?.waiting_approval?.approvalPresent === true, 'approval interrupt missing from focused workspace');
+        assert(terminalStates?.waiting_approval?.approvalStructured === true, 'approval interrupt is missing structured decision fields');
+        assert(terminalStates?.completed?.outcomeStatus === 'completed', 'completed outcome missing from focused workspace');
+        assert(terminalStates?.failed?.outcomeStatus === 'failed', 'failed outcome missing from focused workspace');
+        assert(terminalStates?.cancelled?.outcomeStatus === 'cancelled', 'cancelled outcome missing from focused workspace');
+        assert(terminalStates?.completed?.outcomeVisible === true, 'completed outcome is clipped from the focused workspace');
+        assert(terminalStates?.failed?.outcomeVisible === true, 'failed outcome is clipped from the focused workspace');
+        assert(terminalStates?.cancelled?.outcomeVisible === true, 'cancelled outcome is clipped from the focused workspace');
+        if (screenshotDir) {
+          for (const status of ['waiting_approval', 'completed', 'failed']) {
+            await client.evaluate(buildFocusedWorkspaceStatusExpression(status));
+            await sleep(80);
+            screenshotPaths.push(await captureFocusedWorkspaceScreenshot(client, screenshotDir, `${status.replace('waiting_', '')}-1440`));
+          }
+        }
+        await client.send('Emulation.clearDeviceMetricsOverride');
+        console.log(JSON.stringify({ ok: true, focusedWorkspace: snapshots, terminalStates, screenshotPaths }));
+        return;
+      }
       const focusedMode = process.argv.some((arg) => [
         '--approval-only',
         '--completion-only',

@@ -87,6 +87,13 @@ function createAgenticSmokeHook(dependencies: any = {}) {
         state.agenticFinalizedApprovalIds = Array.isArray(input.finalizedApprovalIds) ? input.finalizedApprovalIds : [];
         state.agenticApprovalsLoaded = input.approvalsLoaded !== false;
         state.agenticApprovalsRefreshing = input.approvalsRefreshing === true;
+        state.agenticCenterView = ['conversation', 'changes', 'activity'].includes(String(input.centerView || ''))
+          ? String(input.centerView)
+          : 'conversation';
+        state.agenticGitStatus = input.gitStatus && typeof input.gitStatus === 'object' ? input.gitStatus : null;
+        state.agenticGitDiff = input.gitDiff && typeof input.gitDiff === 'object' ? input.gitDiff : null;
+        state.agenticTaskInboxOpen = input.taskInboxOpen === true;
+        state.agenticWorkInspectorOpen = input.workInspectorOpen === true;
         state.agenticRunning = input.running === true || rows.some((row) => (
           agenticRunIdValue(row) === activeRunId && String(row?.status || '').toLowerCase() === 'running'
         ));
@@ -212,6 +219,14 @@ function createAgenticSmokeHook(dependencies: any = {}) {
       snapshot() {
         const box = document.getElementById('agenticMessages');
         const run = selectedAgenticRun();
+        const elementVisible = (element) => {
+          if (!element) return false;
+          const style = window.getComputedStyle(element);
+          const rect = element.getBoundingClientRect();
+          return style.display !== 'none' && style.visibility !== 'hidden'
+            && rect.width > 0 && rect.height > 0
+            && rect.right > 0 && rect.left < window.innerWidth;
+        };
         return {
           reasoningSegments: box ? box.querySelectorAll('[data-agentic-segment-kind="reasoning"]').length : 0,
           liveThinkingHosts: box ? box.querySelectorAll('[data-agentic-live-thinking="true"]').length : 0,
@@ -222,7 +237,45 @@ function createAgenticSmokeHook(dependencies: any = {}) {
           approvalRunIds: box ? [...box.querySelectorAll('[data-agentic-approval]')].map((button) => String(button.getAttribute('data-agentic-approval-run-id') || '')) : [],
           eventTypes: agenticRunEventList(run).map((event) => String(event?.type || event?.event || '')),
           finalText: String(run?.finalText || run?.final_text || ''),
-          text: box?.innerText || ''
+          text: box?.innerText || '',
+          workspace: {
+            centerView: String(state.agenticCenterView || 'conversation'),
+            runStatus: String(run?.status || ''),
+            todoPresent: Boolean(document.querySelector('[data-agentic-todo-inspector]')),
+            todoVisible: elementVisible(document.querySelector('[data-agentic-todo-inspector]')),
+            todoCount: document.querySelectorAll('[data-agentic-todo-inspector] .agentic-todo-row').length,
+            gitSummaryVisible: elementVisible(document.querySelector('[data-agentic-git-summary]')),
+            changedFileCount: Number(state.agenticGitStatus?.counts?.dirty || 0),
+            taskInboxVisible: elementVisible(document.querySelector('[data-agentic-task-inbox]')),
+            workInspectorVisible: elementVisible(document.querySelector('[data-agentic-work-inspector]')),
+            taskInboxOpen: Boolean(state.agenticTaskInboxOpen),
+            workInspectorOpen: Boolean(state.agenticWorkInspectorOpen),
+            runHeaderTitleFullyVisible: (() => {
+              const title = document.querySelector('[data-agentic-run-header] h2');
+              return Boolean(title && title.scrollWidth <= title.clientWidth + 1);
+            })(),
+            cancelButtonSingleLine: (() => {
+              const button = document.getElementById('cancelAgenticRunBtn');
+              return Boolean(button && getComputedStyle(button).whiteSpace === 'nowrap');
+            })(),
+            runCanvasWidth: Math.round(document.querySelector('.agentic-run-canvas')?.getBoundingClientRect().width || 0),
+            conversationStartOffset: (() => {
+              const panel = document.getElementById('agenticConversationPanel');
+              const message = document.querySelector('#agenticMessages > .message, #agenticMessages > [data-agentic-segment-kind]');
+              if (!panel || !message) return -1;
+              return Math.round(message.getBoundingClientRect().top - panel.getBoundingClientRect().top);
+            })(),
+            composerVisible: elementVisible(document.querySelector('[data-agentic-composer]')),
+            composerRect: (() => {
+              const rect = document.querySelector('[data-agentic-composer]')?.getBoundingClientRect();
+              return rect ? {
+                top: Math.round(rect.top),
+                bottom: Math.round(rect.bottom),
+                height: Math.round(rect.height)
+              } : null;
+            })(),
+            documentOverflowX: document.documentElement.scrollWidth > document.documentElement.clientWidth
+          }
         };
       }
     };

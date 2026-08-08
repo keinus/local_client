@@ -98,6 +98,7 @@
     "smoke:agentic-delegation": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-delegation.js",
     "smoke:agentic-workspace-ui": "npm run build && node build/scripts/smoke-agentic-workspace-ui.js",
     "smoke:agentic-rendering": "npm run build && node build/scripts/smoke-agentic-rendering.js",
+    "smoke:agentic-focused-workspace": "npm run build && node build/scripts/smoke-agentic-rendering.js --focused-workspace-only",
     "smoke:agentic-thinking-history-merge": "npm run build && node build/scripts/smoke-agentic-rendering.js --thinking-merge-only",
     "smoke:conversation-find": "npm run build && node build/scripts/smoke-conversation-find.js",
     "smoke:agentic-korean-output": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-korean-output.js",

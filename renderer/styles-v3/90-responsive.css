@@ -897,8 +897,11 @@
     left: calc(var(--v3-nav-width) + 12px);
     z-index: 62;
     width: min(300px, calc(100vw - var(--v3-nav-width) - 24px));
-    transform: translateX(-106%);
+    transform: translateX(calc(-100% - var(--v3-nav-width) - 24px));
     transition: transform var(--v3-motion-medium) var(--v3-ease);
+    border: 1px solid rgba(26, 48, 44, 0.12);
+    border-radius: 14px;
+    box-shadow: 0 12px 36px rgba(22, 46, 41, 0.16);
   }
 
   #view-agentic .agentic-task-inbox.is-open {
@@ -929,6 +932,7 @@
     top: 66px;
     left: 12px;
     width: min(300px, calc(100vw - 24px));
+    transform: translateX(-106%);
   }
 
   #view-agentic .agentic-task-inbox.is-open ~ .agentic-drawer-scrim,
@@ -951,6 +955,9 @@
     width: min(340px, calc(100vw - 24px));
     transform: translateX(106%);
     transition: transform var(--v3-motion-medium) var(--v3-ease);
+    border: 1px solid rgba(26, 48, 44, 0.12);
+    border-radius: 14px;
+    box-shadow: 0 12px 36px rgba(22, 46, 41, 0.16);
   }
 
   #view-agentic .agentic-work-inspector.is-open {
@@ -975,15 +982,18 @@
 
   #view-agentic .agentic-run-header {
     min-height: 0;
+    grid-template-areas:
+      'title'
+      'state'
+      'toolbar';
+    grid-template-columns: minmax(0, 1fr);
     align-items: flex-start;
-    flex-wrap: wrap;
     padding: 10px 12px;
   }
 
   #view-agentic .agentic-run-state {
     width: 100%;
     justify-content: flex-start;
-    order: 3;
   }
 
   #view-agentic .agentic-run-toolbar {

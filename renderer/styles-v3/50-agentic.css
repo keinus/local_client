@@ -12,11 +12,11 @@
   height: 100%;
   min-width: 0;
   min-height: 0;
-  grid-template-columns: clamp(240px, 19vw, 300px) minmax(560px, 1fr) clamp(300px, 23vw, 340px);
-  gap: 12px;
+  grid-template-columns: clamp(244px, 22%, 292px) minmax(0, 1fr) clamp(292px, 26%, 340px);
+  gap: 0;
   overflow: hidden;
-  padding: 12px;
-  background: #eef2f1;
+  padding: 0;
+  background: #ffffff;
 }
 
 #view-agentic .agentic-task-inbox,
@@ -26,10 +26,11 @@
   min-height: 0;
   margin: 0;
   overflow: hidden;
-  border: 1px solid rgba(26, 48, 44, 0.12);
-  border-radius: 14px;
+  border: 0;
+  border-right: 1px solid rgba(26, 48, 44, 0.12);
+  border-radius: 0;
   background: #ffffff;
-  box-shadow: 0 8px 28px rgba(22, 46, 41, 0.06);
+  box-shadow: none;
 }
 
 #view-agentic .agentic-task-inbox {
@@ -184,15 +185,21 @@
 }
 
 #view-agentic .agentic-run-header {
-  min-height: 76px;
+  display: grid;
+  min-height: 92px;
+  grid-template-areas:
+    'title toolbar'
+    'state toolbar';
+  grid-template-columns: minmax(0, 1fr) auto;
+  row-gap: 6px;
   padding: 14px 18px;
   border-bottom: 1px solid var(--v3-line);
   background: #ffffff;
 }
 
 #view-agentic .agentic-run-title {
+  grid-area: title;
   min-width: 0;
-  flex: 1 1 auto;
 }
 
 #view-agentic .agentic-run-title h2 {
@@ -212,10 +219,21 @@
 }
 
 #view-agentic .agentic-run-state {
+  grid-area: state;
   flex-wrap: wrap;
-  justify-content: flex-end;
+  justify-content: flex-start;
   color: var(--v3-text-soft);
   font-size: var(--v3-text-xs);
+}
+
+#view-agentic .agentic-run-toolbar {
+  grid-area: toolbar;
+  align-self: center;
+  flex-wrap: nowrap;
+}
+
+#view-agentic .agentic-run-toolbar button {
+  white-space: nowrap;
 }
 
 #view-agentic .agentic-run-announcement [data-agentic-current-activity] {
@@ -280,10 +298,16 @@
   display: none !important;
 }
 
+#view-agentic #agenticConversationPanel {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+
 #view-agentic .agentic-work-inspector {
   display: grid;
   grid-auto-rows: max-content;
   align-content: start;
+  border-right: 0;
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -322,12 +346,14 @@
 
 #view-agentic .agentic-inspector-section-toggle {
   min-height: 30px;
+  flex: 0 0 auto;
   border: 0;
   padding: 4px 8px;
   color: #315d55;
   background: #eaf5f2;
   font-size: 11px;
   font-weight: 800;
+  white-space: nowrap;
 }
 
 #view-agentic .agentic-todo-list {
@@ -500,7 +526,7 @@
   min-width: 0;
   min-height: 0;
   height: 100%;
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-rows: minmax(0, 1fr) auto;
   gap: 0;
   overflow: hidden;
   border: 0;
@@ -509,10 +535,7 @@
 }
 
 #view-agentic .agentic-answer-viewer > .agentic-section-head {
-  min-height: 50px;
-  padding: 8px 18px;
-  border-bottom: 1px solid #edf0ef;
-  background: #fbfcfc;
+  display: none;
 }
 
 #view-agentic .agentic-answer-viewer > .agentic-section-head .eyebrow {
@@ -563,7 +586,7 @@
 }
 
 #view-agentic .agentic-messages > :first-child {
-  margin-top: auto;
+  margin-top: 0;
 }
 
 #view-agentic .agentic-messages .message-meta {

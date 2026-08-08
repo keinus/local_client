@@ -137,8 +137,9 @@ function buildCompletionExpression() {
       document.getElementById('startAgenticRunBtn')?.click();
       const running = await waitFor('agentic_running', () => {
         const button = document.getElementById('startAgenticRunBtn');
+        const cancelButton = document.getElementById('cancelAgenticRunBtn');
         return button?.disabled && button.textContent?.trim() === '실행 중'
-          ? { disabled: true, label: button.textContent.trim() }
+          ? { disabled: true, label: button.textContent.trim(), cancelEnabled: Boolean(cancelButton && !cancelButton.disabled) }
           : null;
       });
       const completed = await waitFor('agentic_completed', () => {
@@ -149,7 +150,10 @@ function buildCompletionExpression() {
               enabled: true,
               label: button.textContent.trim(),
               outputVisible: true,
-              cancelDisabled: Boolean(document.getElementById('cancelAgenticRunBtn')?.disabled)
+              cancelUnavailable: (() => {
+                const cancelButton = document.getElementById('cancelAgenticRunBtn');
+                return !cancelButton || cancelButton.disabled;
+              })()
             }
           : null;
       });
@@ -212,9 +216,10 @@ async function main() {
       assert(Number(result?.bodyTextLength || 0) > 100, `renderer should not be blank: ${JSON.stringify(result)}`);
       assert(result?.viewVisible === true, `Agentic view should remain visible after completion: ${JSON.stringify(result)}`);
       assert(result?.running?.disabled === true && result?.running?.label === '실행 중', `Agentic button should enter running state: ${JSON.stringify(result)}`);
+      assert(result?.running?.cancelEnabled === true, `Agentic cancel button should be available while running: ${JSON.stringify(result)}`);
       assert(result?.completed?.enabled === true && result?.completed?.label === '실행', `Agentic button should return after completion: ${JSON.stringify(result)}`);
       assert(result?.completed?.outputVisible === true, `Agentic completed output should remain visible: ${JSON.stringify(result)}`);
-      assert(result?.completed?.cancelDisabled === true, `Agentic cancel button should disable after completion: ${JSON.stringify(result)}`);
+      assert(result?.completed?.cancelUnavailable === true, `Agentic cancel action should be unavailable after completion: ${JSON.stringify(result)}`);
       assert(fakeUpstream.requests.some((body) => body?.stream === true), 'Agentic smoke should reach the streaming upstream');
 
       const screenshotPath = String(process.env.LOCAL_CLIENT_SMOKE_SCREENSHOT || '').trim();

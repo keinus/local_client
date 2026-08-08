@@ -87,6 +87,8 @@ const suites = [
   electronScript('smoke-agentic-delegation'),
   electronScript('smoke-agentic-private-parity'),
   nodeScript('smoke-agentic-workspace-ui'),
+  nodeScript('smoke-agentic-rendering'),
+  [process.execPath, [path.join(scriptDir, 'smoke-agentic-rendering.js'), '--focused-workspace-only']],
   electronScript('smoke-agentic-korean-output'),
   electronScript('smoke-agentic-recovery-repeat'),
   nodeScript('smoke-agentic-docs'),
