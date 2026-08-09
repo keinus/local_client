@@ -508,6 +508,11 @@ const phase5OwnerContracts = [
     'renderWikiLegacyChangeSetReview', 'renderWikiChangeSetReview',
     'collectMaterializedDoc', 'findWikiChangeSet', 'collectWikiChangeSetDraft'
   ]],
+  ['renderer/features/knowledge/layout.ts', 'createKnowledgeLayout', [
+    'createKnowledgeLayout', 'preferenceStorage', 'clampExplorerWidth',
+    'persist', 'hydrate', 'setExplorerWidth', 'toggleExplorer',
+    'toggleSourceDrawer', 'toggleOutlineDrawer', 'closeDrawers'
+  ]],
   ['renderer/features/knowledge/tree.ts', 'createKnowledgeTree', [
     'createKnowledgeTree', 'wikiSearchMatches', 'wikiPageCategory',
     'requestMoreWikiTreeDocs', 'requestMoreWikiFilterDocs',
@@ -599,7 +604,7 @@ const phase5OwnerContracts = [
     'syncWikiImportState', 'syncWikiKbImportState'
   ]],
   ['renderer/features/knowledge/view.ts', 'createKnowledgeView', [
-    'createKnowledgeView', 'mountKnowledgeView', 'firstWikiDocForTab',
+    'createKnowledgeView', 'mountKnowledgeView', 'syncWikiLayout', 'firstWikiDocForTab',
     'selectedWikiDocForTab', 'showKnowledgeNotice', 'renderKnowledgeSummary',
     'wikiTabCount', 'renderWikiTabSwitch', 'wikiSourceTitleComparable',
     'wikiRawTitleLooksLikeFileName', 'wikiTitleLooksLikeFileName',
@@ -611,7 +616,8 @@ const phase5OwnerContracts = [
     'renderWikiPendingChangeSetsPanel', 'renderWikiSystemMaintenancePanel',
     'renderMaterializedDocEditor', 'renderWikiSourceReadHeader',
     'renderWikiDocContextSection', 'renderWikiDocContextPanel',
-    'wikiLintSummaryText', 'renderWikiLintPanel', 'renderWikiReadDetail',
+    'wikiLintSummaryText', 'renderWikiLintPanel', 'wikiSourceLinkIsStale',
+    'renderWikiSourceDrawer', 'renderWikiOutlineDrawer', 'renderWikiReadDetail',
     'renderWikiDocDetail', 'renderWikiDocRelations',
     'renderWikiKnowledgeWorkbench', 'renderKnowledgeWorkbench',
     'renderKnowledgeView', 'renderKnowledgeImportStatuses'
@@ -630,7 +636,7 @@ const phase5OwnerContracts = [
     'friendlyWikiErrorMessage', 'mergeWikiDocIntoState',
     'saveWikiRawSourceEditor', 'materializeWikiRawSource',
     'cancelWikiMaterialize', 'openWikiChangeSet', 'applyWikiChangeSet',
-    'rejectWikiChangeSet', 'draftWikiEditWithLlm', 'loadWikiRevisions',
+    'rejectWikiChangeSet', 'draftWikiEditWithLlm',
     'runWikiLint', 'canCancelWikiMaterialize',
     'synchronizeKnowledgeControllerJobs', 'getWikiDocument',
     'createWikiDocument', 'onWikiDraftSaved', 'openWikiDocument',
@@ -644,7 +650,8 @@ const phase5OwnerContracts = [
     'cancelKnowledgeJob'
   ]],
   ['renderer/features/knowledge/events.ts', 'bindKnowledgeEvents', [
-    'boundKnowledgeHosts', 'bindKnowledgeEvents'
+    'boundKnowledgeHosts', 'bindKnowledgeEvents', 'applyExplorerWidth',
+    'focusDrawerTrigger', 'finishExplorerResize'
   ]],
   ['renderer/features/knowledge/index.ts', 'createKnowledgeFeature', [
     'KNOWLEDGE_TAB_DEFS', 'KNOWLEDGE_TABS', 'KNOWLEDGE_FRESHNESS_META',
@@ -656,6 +663,7 @@ const phase5OwnerContracts = [
 
 const phase5ExportContracts = [
   ['renderer/features/knowledge/review.ts', ['createKnowledgeReview']],
+  ['renderer/features/knowledge/layout.ts', ['createKnowledgeLayout']],
   ['renderer/features/knowledge/tree.ts', ['createKnowledgeTree']],
   ['renderer/features/knowledge/editor.ts', ['createKnowledgeEditor']],
   ['renderer/features/knowledge/import.ts', ['createKnowledgeImport']],
@@ -678,6 +686,14 @@ const phase5FactoryContracts = [
       'setItemIncluded', 'includedItemIds', 'setOmissionAccepted',
       'acceptedOmissionIds', 'coverageBlockReason', 'buildApplyPayload',
       'clearDraft', 'isSingleMaterializeChangeSet'
+    ]
+  },
+  {
+    relativePath: 'renderer/features/knowledge/layout.ts',
+    factoryName: 'createKnowledgeLayout',
+    members: [
+      'hydrate', 'setExplorerWidth', 'toggleExplorer',
+      'toggleSourceDrawer', 'toggleOutlineDrawer', 'closeDrawers'
     ]
   },
   {
@@ -778,6 +794,7 @@ const phase5FactoryContracts = [
 
 const phase5DependencyContracts = [
   ['renderer/features/knowledge/review.ts', ['../../../src/wikiChangeSetReviewState']],
+  ['renderer/features/knowledge/layout.ts', []],
   ['renderer/features/knowledge/tree.ts', []],
   ['renderer/features/knowledge/editor.ts', []],
   ['renderer/features/knowledge/import.ts', []],
@@ -785,7 +802,7 @@ const phase5DependencyContracts = [
   ['renderer/features/knowledge/controller.ts', []],
   ['renderer/features/knowledge/events.ts', []],
   ['renderer/features/knowledge/index.ts', [
-    './review', './tree', './editor', './import', './view', './controller', './events'
+    './review', './layout', './tree', './editor', './import', './view', './controller', './events'
   ]]
 ];
 

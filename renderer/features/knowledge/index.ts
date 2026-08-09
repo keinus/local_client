@@ -1,4 +1,5 @@
 const { createKnowledgeReview } = require('./review');
+const { createKnowledgeLayout } = require('./layout');
 const { createKnowledgeTree } = require('./tree');
 const { createKnowledgeEditor } = require('./editor');
 const { createKnowledgeImport } = require('./import');
@@ -58,6 +59,11 @@ function createKnowledgeFeature(dependencies: any = {}) {
   let editor;
   let view;
   let controller;
+
+  const layout = createKnowledgeLayout({
+    state,
+    storage: dependencies.storage
+  });
 
   const review = createKnowledgeReview({
     state,
@@ -152,6 +158,7 @@ function createKnowledgeFeature(dependencies: any = {}) {
     editor,
     review,
     imports,
+    layout,
     callbacks: {
       renderSidebarSummary: (...args) => dependencies.renderSidebarSummary(...args),
       pathLeaf: (...args) => pathLeaf(...args),
@@ -190,6 +197,7 @@ function createKnowledgeFeature(dependencies: any = {}) {
     return bindKnowledgeEvents({
       host: document.getElementById('view-knowledge'),
       state,
+      layout,
       actions: {
         applyChangeSet: controller.applyChangeSet,
         bulkDeleteDocuments: controller.bulkDeleteDocuments,

@@ -6,6 +6,10 @@ const { loadRendererModule } = require('./renderer-module-runtime');
 
 const knowledgeEventOrder = [
   ['view', 'scroll', { passive: true, capture: true }],
+  ['view', 'pointerdown', null],
+  ['window', 'pointermove', null],
+  ['window', 'pointerup', null],
+  ['window', 'pointercancel', null],
   ['view', 'toggle', true],
   ['view', 'input', null],
   ['view', 'change', null],

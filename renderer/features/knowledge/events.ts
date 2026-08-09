@@ -1,6 +1,6 @@
 const boundKnowledgeHosts = new WeakSet();
 
-function bindKnowledgeEvents({ host, state, actions }: any = {}) {
+function bindKnowledgeEvents({ host, state, layout = {}, actions }: any = {}) {
   if (!host || boundKnowledgeHosts.has(host)) return false;
   const document = host.ownerDocument || globalThis.document;
   const resizeHost = document?.defaultView || globalThis.window;
@@ -76,8 +76,53 @@ function bindKnowledgeEvents({ host, state, actions }: any = {}) {
     updateRawBodySizeMeter: updateWikiRawBodySizeMeter,
     withUiBusy
   } = actions;
+  let explorerResizeState = null;
+
+  const applyExplorerWidth = (width) => {
+    const nextWidth = layout.setExplorerWidth?.(width) ?? width;
+    const stageBody = host.querySelector('.knowledge-stage-body');
+    stageBody?.style.setProperty('--wiki-explorer-width', `${nextWidth}px`);
+    const resizer = host.querySelector('[data-wiki-explorer-resizer]');
+    resizer?.setAttribute('aria-valuenow', String(nextWidth));
+    return nextWidth;
+  };
+
+  const focusDrawerTrigger = (drawer) => {
+    resizeHost.requestAnimationFrame?.(() => {
+      const selector = drawer === 'outline'
+        ? '[data-wiki-toggle-outline-drawer]'
+        : '[data-wiki-toggle-source-drawer]';
+      host.querySelector(selector)?.focus();
+    });
+  };
+
   boundKnowledgeHosts.add(host);
   host.addEventListener('scroll', handleKnowledgeTreeScroll, { passive: true, capture: true });
+  host.addEventListener('pointerdown', (event) => {
+    const resizer = event.target.closest?.('[data-wiki-explorer-resizer]');
+    if (!resizer || state.wikiExplorerCollapsed) return;
+    event.preventDefault();
+    explorerResizeState = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startWidth: Number(state.wikiExplorerWidth || 260),
+      target: resizer
+    };
+    resizer.setPointerCapture?.(event.pointerId);
+    document.documentElement.classList.add('wiki-explorer-resizing');
+  });
+  resizeHost.addEventListener('pointermove', (event) => {
+    if (!explorerResizeState || event.pointerId !== explorerResizeState.pointerId) return;
+    applyExplorerWidth(explorerResizeState.startWidth + event.clientX - explorerResizeState.startX);
+  });
+  const finishExplorerResize = (event) => {
+    if (!explorerResizeState || event.pointerId !== explorerResizeState.pointerId) return;
+    explorerResizeState.target?.releasePointerCapture?.(event.pointerId);
+    explorerResizeState = null;
+    document.documentElement.classList.remove('wiki-explorer-resizing');
+  };
+  resizeHost.addEventListener('pointerup', finishExplorerResize);
+  resizeHost.addEventListener('pointercancel', finishExplorerResize);
   host.addEventListener('toggle', (event) => {
     const menu = event.target?.closest?.('.wiki-tree-action-menu');
     if (!menu?.open) return;
@@ -266,6 +311,21 @@ function bindKnowledgeEvents({ host, state, actions }: any = {}) {
   });
 
   host.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && (state.wikiSourceDrawerOpen || state.wikiOutlineDrawerOpen)) {
+      event.preventDefault();
+      const drawer = state.wikiOutlineDrawerOpen ? 'outline' : 'source';
+      layout.closeDrawers?.();
+      renderKnowledgeWorkbench();
+      focusDrawerTrigger(drawer);
+      return;
+    }
+    const explorerResizer = event.target.closest?.('[data-wiki-explorer-resizer]');
+    if (explorerResizer && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
+      event.preventDefault();
+      const delta = event.key === 'ArrowRight' ? 16 : -16;
+      applyExplorerWidth(Number(state.wikiExplorerWidth || 260) + delta);
+      return;
+    }
     if (['wikiRawSearch', 'wikiDocSearch'].includes(event.target.id) && event.key === 'Enter') {
       if (event.isComposing || Number(event.keyCode) === 229) return;
       event.preventDefault();
@@ -359,6 +419,50 @@ function bindKnowledgeEvents({ host, state, actions }: any = {}) {
       host.querySelectorAll('.wiki-tree-action-menu[open]').forEach((menu) => {
         menu.open = false;
       });
+    }
+    if (!event.target.closest?.('.wiki-reader-more-actions')) {
+      host.querySelectorAll('.wiki-reader-more-actions[open]').forEach((menu) => {
+        menu.open = false;
+      });
+    }
+    const wikiToggleExplorerButton = event.target.closest('[data-wiki-toggle-explorer]');
+    if (wikiToggleExplorerButton) {
+      const collapse = wikiToggleExplorerButton.dataset.wikiToggleExplorer !== 'expand';
+      layout.toggleExplorer?.(collapse);
+      renderKnowledgeWorkbench();
+      if (!collapse) {
+        resizeHost.requestAnimationFrame?.(() => host.querySelector('#wikiDocSearch')?.focus());
+      }
+      return;
+    }
+    const wikiToggleSourceDrawerButton = event.target.closest('[data-wiki-toggle-source-drawer]');
+    if (wikiToggleSourceDrawerButton) {
+      layout.toggleSourceDrawer?.();
+      renderKnowledgeWorkbench();
+      resizeHost.requestAnimationFrame?.(() => host.querySelector('.wiki-source-drawer [data-wiki-close-drawers]')?.focus());
+      return;
+    }
+    const wikiToggleOutlineDrawerButton = event.target.closest('[data-wiki-toggle-outline-drawer]');
+    if (wikiToggleOutlineDrawerButton) {
+      layout.toggleOutlineDrawer?.();
+      renderKnowledgeWorkbench();
+      resizeHost.requestAnimationFrame?.(() => host.querySelector('.wiki-outline-drawer [data-wiki-close-drawers]')?.focus());
+      return;
+    }
+    const wikiCloseDrawersButton = event.target.closest('[data-wiki-close-drawers]');
+    if (wikiCloseDrawersButton) {
+      const drawer = wikiCloseDrawersButton.dataset.wikiCloseDrawers || (state.wikiOutlineDrawerOpen ? 'outline' : 'source');
+      layout.closeDrawers?.();
+      renderKnowledgeWorkbench();
+      focusDrawerTrigger(drawer);
+      return;
+    }
+    const wikiOutlineLink = event.target.closest('[data-wiki-scroll-heading]');
+    if (wikiOutlineLink) {
+      const index = Number(wikiOutlineLink.dataset.wikiScrollHeading || 0);
+      const headings = host.querySelectorAll('.wiki-page-markdown-section h1, .wiki-page-markdown-section h2, .wiki-page-markdown-section h3, .wiki-page-markdown-section h4');
+      headings[index]?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
     }
     const wikiSelectionModeButton = event.target.closest('[data-wiki-toggle-selection-mode]');
     if (wikiSelectionModeButton) {

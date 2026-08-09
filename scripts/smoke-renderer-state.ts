@@ -73,11 +73,15 @@ function main() {
   const { createRendererState } = stateModule;
   const first = createRendererState({ initialAgenticThreadId: ' agentic-fixed ' });
   guard.assertSilent();
-  assert(Object.keys(first).length === 210, `state property count changed: ${Object.keys(first).length}`);
+  assert(Object.keys(first).length === 212, `state property count changed: ${Object.keys(first).length}`);
   assert(JSON.stringify(first) === JSON.stringify(stateDefaults), 'state defaults or property order changed');
   assert(first.workspaceConversationRailCollapsed === false, 'Chat rail should start expanded');
   assert(first.workspaceConversationDrawerOpen === false, 'Chat drawer should start closed');
   assert(first.workspaceComposerMenuOpen === false, 'Chat composer menu should start closed');
+  assert(first.wikiExplorerWidth === 260, 'Wiki explorer should start at 260px');
+  assert(first.wikiExplorerCollapsed === false, 'Wiki explorer should start expanded');
+  assert(first.wikiSourceDrawerOpen === false, 'Wiki Source drawer should start closed');
+  assert(first.wikiOutlineDrawerOpen === false, 'Wiki outline drawer should start closed');
   assert(first.agenticWorkspacePolicy === null, 'Agentic workspace policy default changed');
   assert(first.agenticThreadId === 'agentic-fixed', 'injected Agentic thread ID normalization changed');
   assert(first.agenticCenterView === 'conversation', 'Agentic center view default changed');
