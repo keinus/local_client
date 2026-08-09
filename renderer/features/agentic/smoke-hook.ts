@@ -250,6 +250,11 @@ function createAgenticSmokeHook(dependencies: any = {}) {
             workInspectorVisible: elementVisible(document.querySelector('[data-agentic-work-inspector]')),
             taskInboxOpen: Boolean(state.agenticTaskInboxOpen),
             workInspectorOpen: Boolean(state.agenticWorkInspectorOpen),
+            historySearchValue: String(document.querySelector('[data-agentic-task-search]')?.value || ''),
+            historyVisibleRows: document.querySelectorAll('[data-agentic-history-list] [data-agentic-run-id]').length,
+            workspaceMenuOpen: String(state.agenticWorkspaceMenuOpen || ''),
+            historyWidth: Math.round(document.querySelector('[data-agentic-task-inbox]')?.getBoundingClientRect().width || 0),
+            workInspectorWidth: Math.round(document.querySelector('[data-agentic-work-inspector]')?.getBoundingClientRect().width || 0),
             runHeaderTitleFullyVisible: (() => {
               const title = document.querySelector('[data-agentic-run-header] h2');
               return Boolean(title && title.scrollWidth <= title.clientWidth + 1);

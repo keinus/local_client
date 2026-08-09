@@ -8,9 +8,10 @@ function focusAgenticDrawer(host, selector) {
 }
 
 function closeAgenticDrawers(state, actions, focusId = '') {
-  if (!state.agenticTaskInboxOpen && !state.agenticWorkInspectorOpen) return;
+  if (!state.agenticTaskInboxOpen && !state.agenticWorkInspectorOpen && !state.agenticWorkspaceMenuOpen) return;
   state.agenticTaskInboxOpen = false;
   state.agenticWorkInspectorOpen = false;
+  state.agenticWorkspaceMenuOpen = '';
   actions.render({ preserveMessages: true });
   if (focusId) queueMicrotask(() => document.getElementById(focusId)?.focus());
 }
@@ -45,6 +46,7 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       const opening = !state.agenticTaskInboxOpen;
       state.agenticTaskInboxOpen = opening;
       state.agenticWorkInspectorOpen = false;
+      state.agenticWorkspaceMenuOpen = '';
       actions.render({ preserveMessages: true });
       if (opening) focusAgenticDrawer(host, '[data-agentic-task-inbox]');
       else queueMicrotask(() => document.getElementById('agenticTaskInboxToggle')?.focus());
@@ -54,6 +56,7 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       const opening = !state.agenticWorkInspectorOpen;
       state.agenticWorkInspectorOpen = opening;
       state.agenticTaskInboxOpen = false;
+      state.agenticWorkspaceMenuOpen = '';
       actions.render({ preserveMessages: true });
       if (opening) focusAgenticDrawer(host, '[data-agentic-work-inspector]');
       else queueMicrotask(() => document.getElementById('agenticInspectorToggle')?.focus());
@@ -62,6 +65,30 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
     if (target?.closest?.('[data-agentic-drawer-scrim]')) {
       const focusId = state.agenticTaskInboxOpen ? 'agenticTaskInboxToggle' : 'agenticInspectorToggle';
       closeAgenticDrawers(state, actions, focusId);
+      return;
+    }
+    if (target?.closest?.('[data-agentic-history-close]')) {
+      event.preventDefault();
+      closeAgenticDrawers(state, actions, 'agenticTaskInboxToggle');
+      return;
+    }
+    const workspaceMenuToggle = target?.closest?.('[data-agentic-workspace-menu-toggle]');
+    if (workspaceMenuToggle) {
+      event.preventDefault();
+      event.stopPropagation();
+      const anchor = String(workspaceMenuToggle.getAttribute('data-agentic-workspace-menu-toggle') || 'canvas');
+      const opening = state.agenticWorkspaceMenuOpen !== anchor;
+      state.agenticWorkspaceMenuOpen = opening ? anchor : '';
+      actions.render({ preserveMessages: true });
+      queueMicrotask(() => {
+        if (opening) {
+          const menu = host.querySelector(`[data-agentic-workspace-menu="${anchor}"]`);
+          const firstItem = menu?.querySelectorAll?.('[role="menuitem"]:not([disabled])')?.[0];
+          firstItem?.focus?.();
+        } else {
+          host.querySelector(`[data-agentic-workspace-menu-toggle="${anchor}"]`)?.focus?.();
+        }
+      });
       return;
     }
     const approvalButton = target?.closest?.('[data-agentic-approval]');
@@ -96,8 +123,12 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
     const runButton = target?.closest?.('[data-agentic-run-id]');
     if (runButton) {
       state.agenticSelectedRunId = String(runButton.getAttribute('data-agentic-run-id') || '');
+      state.agenticTaskInboxOpen = false;
+      state.agenticTaskSearchQuery = '';
+      state.agenticWorkspaceMenuOpen = '';
       actions.resetOutputScrollState();
       actions.render();
+      queueMicrotask(() => document.querySelector('[data-agentic-run-header]')?.focus?.());
       return;
     }
     const workspaceActionButton = target?.closest?.('[data-agentic-workspace-action]');
@@ -105,6 +136,8 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       event.preventDefault();
       event.stopPropagation();
       if (workspaceActionButton.disabled) return;
+      state.agenticWorkspaceMenuOpen = '';
+      actions.render({ preserveMessages: true });
       actions.openSelectedAgenticWorkspace(String(workspaceActionButton.getAttribute('data-agentic-workspace-action') || ''));
       return;
     }
@@ -159,10 +192,15 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       return;
     }
     if (target?.closest?.('#agenticWorkspacePickerBtn, [data-agentic-workspace-picker]')) {
+      state.agenticWorkspaceMenuOpen = '';
+      actions.render({ preserveMessages: true });
       actions.selectAgenticWorkspace();
       return;
     }
     if (target?.closest?.('#newAgenticConversationBtn')) {
+      state.agenticTaskInboxOpen = false;
+      state.agenticTaskSearchQuery = '';
+      state.agenticWorkspaceMenuOpen = '';
       actions.startNewAgenticConversation();
       return;
     }
@@ -203,10 +241,18 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
     if (state.agenticCommandMenuOpen && !target?.closest?.('#agenticCommandMenu')) {
       state.agenticCommandMenuOpen = false;
       actions.render();
+      return;
+    }
+    if (state.agenticWorkspaceMenuOpen && !target?.closest?.('.agentic-workspace-menu-shell')) {
+      state.agenticWorkspaceMenuOpen = '';
+      actions.render({ preserveMessages: true });
     }
   });
   host.addEventListener('input', (event) => {
-    if (event.target?.id === 'agenticTaskPrompt') {
+    if (event.target?.matches?.('[data-agentic-task-search]')) {
+      state.agenticTaskSearchQuery = String(event.target.value || '');
+      actions.renderAgenticHistoryListMount();
+    } else if (event.target?.id === 'agenticTaskPrompt') {
       state.agenticTaskDraft = String(event.target.value || '');
       actions.resizePrompt(event.target);
     } else if (event.target?.id === 'agenticGitCommitMessage') {
@@ -230,6 +276,30 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
     actions.render();
   });
   host.addEventListener('keydown', (event) => {
+    const workspaceMenu = event.target?.closest?.('[data-agentic-workspace-menu]');
+    if (workspaceMenu && ['ArrowUp', 'ArrowDown', 'Home', 'End', 'Escape'].includes(String(event.key || ''))) {
+      const anchor = String(state.agenticWorkspaceMenuOpen || workspaceMenu.getAttribute?.('data-agentic-workspace-menu') || 'canvas');
+      event.preventDefault();
+      if (event.key === 'Escape') {
+        event.stopPropagation?.();
+        state.agenticWorkspaceMenuOpen = '';
+        actions.render({ preserveMessages: true });
+        queueMicrotask(() => host.querySelector(`[data-agentic-workspace-menu-toggle="${anchor}"]`)?.focus?.());
+        return;
+      }
+      const items = [...workspaceMenu.querySelectorAll('[role="menuitem"]:not([disabled])')];
+      if (!items.length) return;
+      const currentIndex = Math.max(0, items.indexOf(event.target));
+      const nextIndex = event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? items.length - 1
+          : event.key === 'ArrowUp'
+            ? (currentIndex - 1 + items.length) % items.length
+            : (currentIndex + 1) % items.length;
+      items[nextIndex]?.focus?.();
+      return;
+    }
     const openDrawer = state.agenticTaskInboxOpen
       ? host.querySelector('[data-agentic-task-inbox]')
       : state.agenticWorkInspectorOpen

@@ -256,6 +256,7 @@ function createAgenticFeature(dependencies: any = {}) {
     selectCenterView,
     resetOutputScrollState: transcriptView.resetOutputScrollState,
     render: view.render,
+    renderAgenticHistoryListMount: view.renderHistoryListMount,
     openSelectedAgenticWorkspace: workspace.openSelectedAgenticWorkspace,
     refreshAgenticGit: git.refreshAgenticGit,
     initSelectedAgenticGitRepository: git.initSelectedAgenticGitRepository,

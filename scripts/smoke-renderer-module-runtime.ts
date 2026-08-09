@@ -53,22 +53,52 @@ function checkKnowledgeEventBinding(repoRoot) {
 function checkAgenticEventBinding(repoRoot) {
   const registrations = [];
   const listeners = new Map();
+  const calls = [];
+  let activeElement = null;
+  const menuItem = (name) => ({
+    name,
+    focus() {
+      activeElement = this;
+      calls.push(['menu-focus', name]);
+    },
+    closest(selector) {
+      return selector === '[data-agentic-workspace-menu]' ? workspaceMenu : null;
+    }
+  });
+  const menuItems = [menuItem('explorer'), menuItem('vscode'), menuItem('picker')];
+  const workspaceMenu = {
+    querySelectorAll(selector) {
+      return selector === '[role="menuitem"]:not([disabled])' ? menuItems : [];
+    }
+  };
+  const canvasMenuTrigger = {
+    getAttribute(name) {
+      return name === 'data-agentic-workspace-menu-toggle' ? 'canvas' : '';
+    },
+    focus() {
+      activeElement = this;
+      calls.push(['menu-trigger-focus', 'canvas']);
+    }
+  };
   const host = {
     addEventListener(type, listener, options = null) {
       registrations.push(['view', type, options]);
       listeners.set(type, listener);
     },
     querySelector(selector) {
-      if (!['[data-agentic-task-inbox]', '[data-agentic-work-inspector]'].includes(selector)) return null;
-      return {
-        querySelector() {
-          return { focus() { calls.push(['drawer-focus', selector]); } };
-        },
-        querySelectorAll() { return []; }
-      };
+      if (['[data-agentic-task-inbox]', '[data-agentic-work-inspector]'].includes(selector)) {
+        return {
+          querySelector() {
+            return { focus() { calls.push(['drawer-focus', selector]); } };
+          },
+          querySelectorAll() { return []; }
+        };
+      }
+      if (selector === '[data-agentic-workspace-menu="canvas"]') return workspaceMenu;
+      if (selector === '[data-agentic-workspace-menu-toggle="canvas"]') return canvasMenuTrigger;
+      return null;
     }
   };
-  const calls = [];
   const actions = new Proxy({}, {
     get(_target, property) {
       if (property === 'handleApprovalClick') return (button) => calls.push(['approval', button.id]);
@@ -76,6 +106,8 @@ function checkAgenticEventBinding(repoRoot) {
       if (property === 'handleLazyDetailsToggle') return () => calls.push(['toggle']);
       if (property === 'selectCenterView') return (viewName, focus) => calls.push(['center', viewName, focus]);
       if (property === 'render') return (options) => calls.push(['render', options]);
+      if (property === 'renderAgenticHistoryListMount') return () => calls.push(['history-list-render']);
+      if (property === 'resetOutputScrollState') return () => calls.push(['reset-output-scroll']);
       return () => undefined;
     }
   });
@@ -97,13 +129,22 @@ function checkAgenticEventBinding(repoRoot) {
           return null;
         },
         querySelectorAll() { return centerTabs; },
-        activeElement: null
+        querySelector(selector) {
+          if (selector === '[data-agentic-run-header]') {
+            return { focus() { calls.push(['run-header-focus']); } };
+          }
+          return null;
+        },
+        get activeElement() { return activeElement; }
       },
       queueMicrotask(callback) { callback(); }
     }
   );
-  const state = {
+  const state: any = {
     agenticTaskInboxOpen: false,
+    agenticTaskSearchQuery: '',
+    agenticWorkspaceMenuOpen: '',
+    agenticSelectedRunId: '',
     agenticWorkInspectorOpen: false
   };
   const dependencies = {
@@ -198,6 +239,75 @@ function checkAgenticEventBinding(repoRoot) {
     ]),
     `Agentic named action routing changed:${JSON.stringify(calls)}`
   );
+
+  calls.length = 0;
+  listeners.get('input')({
+    target: {
+      value: '관리자',
+      matches(selector) { return selector === '[data-agentic-task-search]'; }
+    }
+  });
+  assert(state.agenticTaskSearchQuery === '관리자', 'history search state did not update');
+  assert(calls.some(([name]) => name === 'history-list-render'), 'history list did not rerender');
+
+  calls.length = 0;
+  listeners.get('click')({
+    target: {
+      closest(selector) {
+        return selector === '[data-agentic-workspace-menu-toggle]' ? canvasMenuTrigger : null;
+      }
+    },
+    preventDefault() {},
+    stopPropagation() {}
+  });
+  assert(state.agenticWorkspaceMenuOpen === 'canvas', 'workspace menu did not open beside its trigger');
+  assert(calls.some(([name, anchor]) => name === 'menu-focus' && anchor === 'explorer'), 'workspace menu did not focus its first enabled item');
+
+  listeners.get('keydown')({
+    target: menuItems[0],
+    key: 'End',
+    preventDefault() {}
+  });
+  assert(activeElement === menuItems[2], 'End did not focus the last workspace menu item');
+  listeners.get('keydown')({
+    target: menuItems[2],
+    key: 'Escape',
+    preventDefault() {},
+    stopPropagation() {}
+  });
+  assert(state.agenticWorkspaceMenuOpen === '', 'Escape did not close the workspace menu');
+  assert(activeElement === canvasMenuTrigger, 'Escape did not restore workspace menu trigger focus');
+
+  calls.length = 0;
+  state.agenticTaskInboxOpen = true;
+  state.agenticTaskSearchQuery = '관리자';
+  state.agenticWorkspaceMenuOpen = 'history';
+  const runButton = {
+    getAttribute(name) { return name === 'data-agentic-run-id' ? 'run-2' : ''; }
+  };
+  listeners.get('click')({
+    target: {
+      closest(selector) { return selector === '[data-agentic-run-id]' ? runButton : null; }
+    },
+    preventDefault() {},
+    stopPropagation() {}
+  });
+  assert(state.agenticSelectedRunId === 'run-2', 'history run selection did not update');
+  assert(state.agenticTaskInboxOpen === false, 'history did not close after run selection');
+  assert(state.agenticTaskSearchQuery === '', 'history search did not clear after run selection');
+  assert(state.agenticWorkspaceMenuOpen === '', 'workspace menu did not close after run selection');
+  assert(calls.some(([name]) => name === 'reset-output-scroll'), 'run selection did not reset transcript scroll');
+  assert(calls.some(([name]) => name === 'run-header-focus'), 'run selection did not move focus to the run header');
+
+  state.agenticTaskInboxOpen = true;
+  listeners.get('click')({
+    target: {
+      closest(selector) { return selector === '[data-agentic-history-close]' ? {} : null; }
+    },
+    preventDefault() {},
+    stopPropagation() {}
+  });
+  assert(state.agenticTaskInboxOpen === false, 'history close button did not close the overlay');
 }
 
 function main() {
