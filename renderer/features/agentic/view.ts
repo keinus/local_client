@@ -569,6 +569,14 @@ function createAgenticView(dependencies: any = {}) {
 
         <main class="panel agentic-run-canvas">
           ${runWorkspaceView.renderAgenticRunHeader({ run, runTitle: run ? agenticRunTitle(run) : '', workspaceTitle, cancelable: state.agenticRunning && !state.agenticCanceling })}
+          <div class="agentic-workspace-breadcrumb" data-agentic-workspace-breadcrumb>
+            <div class="agentic-workspace-breadcrumb-main">
+              ${hasWorkspace
+                ? `<strong title="${escAttr(workspaceTitle)}">${esc(workspaceTitle)}</strong>${renderAgenticWorkspaceScopeSummary()}`
+                : '<button type="button" class="secondary slim-btn" data-agentic-workspace-picker>workspace 선택</button>'}
+            </div>
+            ${historyView.renderAgenticWorkspaceMenu(hasWorkspace, 'canvas')}
+          </div>
           ${runWorkspaceView.renderAgenticCenterTabs({
             changedFiles: Number(state.agenticGitStatus?.counts?.dirty || 0),
             activityCount: agenticRunEventList(run).length,

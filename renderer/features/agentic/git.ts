@@ -100,40 +100,28 @@ function createAgenticGit(dependencies: any = {}) {
   function renderAgenticGitSummary(hasWorkspace) {
     const status = state.agenticGitStatus && typeof state.agenticGitStatus === 'object' ? state.agenticGitStatus : null;
     const counts = status?.counts || {};
-    const files = Array.isArray(status?.files) ? status.files : [];
-    const repoReady = hasWorkspace && Boolean(status) && status?.isRepo !== false && status?.ok !== false;
     const expanded = state.agenticInspectorSections?.git !== false;
+    const branch = String(status?.branch || 'Repository');
+    const gitSummaryText = !hasWorkspace
+      ? 'workspace를 선택하세요.'
+      : state.agenticGitError
+        ? String(state.agenticGitError)
+        : status?.code === 'git_unavailable'
+          ? 'Git 실행 파일을 사용할 수 없습니다.'
+          : status?.isRepo === false || status?.ok === false
+            ? 'Git 저장소가 아닙니다.'
+            : !status
+              ? 'Git 상태를 불러오지 않았습니다.'
+              : `변경 ${formatNumber(Number(counts.dirty || 0))} · staged ${formatNumber(Number(counts.staged || 0))}`;
     return `
       <section class="agentic-git-summary" data-agentic-git-summary>
         <div class="agentic-section-head">
-          <div><p class="eyebrow">GIT</p><h3>${esc(status?.branch || 'Repository')}</h3></div>
+          <div><p class="eyebrow">GIT</p><h3 title="${escAttr(branch)}">${esc(branch)}</h3></div>
           <button type="button" class="agentic-inspector-section-toggle pill ${agenticGitStatusTone(status)}" data-agentic-inspector-section="git" aria-expanded="${expanded}">${esc(agenticGitStatusLabel(status))}</button>
         </div>
-        <div class="agentic-git-summary-body" ${expanded ? '' : 'hidden'}>
-          ${!hasWorkspace ? '<p class="empty-note agentic-git-empty">workspace를 선택하세요</p>' : `
-            <div class="agentic-git-counts" aria-label="Git change counts">
-              <span>변경 파일 ${esc(formatNumber(Number(counts.dirty || 0)))}</span>
-              <span>staged ${esc(formatNumber(Number(counts.staged || 0)))}</span>
-            </div>
-            ${state.agenticGitError ? `<p class="notice danger agentic-git-notice">${esc(state.agenticGitError)}</p>` : ''}
-            ${!status ? '<p class="empty-note agentic-git-empty">Git 상태를 불러오지 않았습니다.</p>' : status?.isRepo === false || status?.ok === false ? `
-              <p class="notice ${status?.code === 'git_unavailable' ? 'danger' : 'warning'} agentic-git-notice">${status?.code === 'git_unavailable' ? 'Git 실행 파일을 사용할 수 없습니다.' : 'Git 저장소가 아닙니다'}</p>
-              ${status?.isRepo === false && status?.canInit !== false ? '<button type="button" class="secondary slim-btn danger" data-agentic-git-init>Git 저장소 초기화</button>' : ''}
-            ` : status.clean ? '<p class="empty-note agentic-git-empty">변경 사항 없음</p>' : `
-              <div class="agentic-git-summary-files">
-                ${files.slice(0, 5).map((file) => `
-                  <button type="button" data-agentic-git-file="${escAttr(file.path)}" title="${escAttr(file.path)}" aria-label="${escAttr(`${file.xy || ''} ${file.path || ''}`.trim())}" aria-current="${state.agenticGitDiffPath === String(file.path || '')}">
-                    <span>${esc(file.xy || '')}</span><strong>${esc(file.path)}</strong>
-                  </button>
-                `).join('')}
-              </div>
-            `}
-          `}
-          <div class="agentic-git-summary-actions">
-            <button type="button" class="secondary slim-btn" data-agentic-git-refresh ${hasWorkspace && !state.agenticGitBusy ? '' : 'disabled'}>새로고침</button>
-            <button type="button" class="secondary slim-btn" data-agentic-git-action="stage" data-agentic-git-all="true" ${repoReady && Number(counts.unstaged || 0) > 0 ? '' : 'disabled'}>Stage all</button>
-            <button type="button" class="secondary slim-btn" data-agentic-git-details ${repoReady ? '' : 'disabled'}>변경 검토</button>
-          </div>
+        <div class="agentic-git-compact-row" ${expanded ? '' : 'hidden'}>
+          <span title="${escAttr(gitSummaryText)}">${esc(gitSummaryText)}</span>
+          <button type="button" class="secondary slim-btn" data-agentic-git-details ${hasWorkspace ? '' : 'disabled'}>보기</button>
         </div>
       </section>
     `;

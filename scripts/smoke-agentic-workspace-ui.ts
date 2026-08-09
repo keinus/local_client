@@ -33,6 +33,7 @@ function main() {
   const agenticGitSource = rendererSourceText(rendererSources, 'renderer/features/agentic/git.ts');
   const agenticWorkspaceSource = rendererSourceText(rendererSources, 'renderer/features/agentic/workspace.ts');
   const runWorkspaceViewSource = rendererSourceText(rendererSources, 'renderer/features/agentic/run-workspace-view.ts');
+  const agenticHistoryViewSource = rendererSourceText(rendererSources, 'renderer/features/agentic/history-view.ts');
   const agenticViewSource = rendererSourceText(rendererSources, 'renderer/features/agentic/view.ts');
   const agenticControllerSource = rendererSourceText(rendererSources, 'renderer/features/agentic/run-controller.ts');
   const agenticEventBindingsSource = rendererSourceText(rendererSources, 'renderer/features/agentic/events.ts');
@@ -162,7 +163,7 @@ function main() {
   assert(/LAST_AGENTIC_THREAD_STORAGE_KEY/.test(storageSource), 'last agentic conversation storage key missing');
   assert(/function\s+saveStoredAgenticThreadId/.test(storageSource), 'agentic conversation local persistence helper missing');
   assert(/function\s+startNewAgenticConversation/.test(agenticWorkspaceSource), 'new Agentic conversation helper missing');
-  assert(/id="newAgenticConversationBtn"/.test(agenticViewSource), 'new Agentic conversation button missing');
+  assert(/id="newAgenticConversationBtn"/.test(agenticHistoryViewSource), 'new Agentic conversation button missing');
   assert(/actions\.startNewAgenticConversation\(\)/.test(agenticEventBindingsSource), 'new Agentic conversation click handler missing');
   assert(/agenticStreamRequestId:\s*''/.test(stateSource), 'agentic stream state missing');
   assert(/function\s+selectedAgenticRun/.test(agenticWorkspaceSource), 'selected run helper missing');
@@ -314,7 +315,7 @@ function main() {
   assert(/agentic-approval-banner/.test(agenticViewSource), 'Agentic approval should render as a compact inline banner');
   assert(/agentic-approval-interrupt/.test(agenticViewSource), 'Agentic approval should render a structured interrupt card');
   assert(!/>APPROVAL</.test(viewSource), 'Agentic view should not show oversized APPROVAL eyebrow copy');
-  assert(/data-agentic-task-inbox/.test(agenticViewSource), 'Agentic task inbox missing');
+  assert(/data-agentic-task-inbox/.test(agenticHistoryViewSource), 'Agentic task history overlay missing');
   assert(/data-agentic-run-header/.test(runWorkspaceViewSource), 'Agentic run header missing');
   assert(/data-agentic-center-tabs/.test(runWorkspaceViewSource), 'Agentic center tabs missing');
   assert(/role="tab"/.test(runWorkspaceViewSource) && /aria-controls=/.test(runWorkspaceViewSource) && /aria-selected=/.test(runWorkspaceViewSource), 'Agentic center tabs need complete ARIA state');
@@ -488,10 +489,13 @@ function main() {
   assert(/cfg\.agentic\.approvals\.alwaysAllow/.test(adminConfigFormSource), 'Admin always allow option should be saved');
   assert(/waiting_approval/.test(agenticControllerSource), 'Agentic approval waiting status missing');
   assert(/approval_required/.test(transcriptSource), 'Agentic approval required event handling missing');
-  assert(/grid-template-columns:\s*clamp\(244px,\s*22%,\s*292px\)\s+minmax\(0,\s*1fr\)\s+clamp\(292px,\s*26%,\s*340px\)/.test(agenticCss), 'desktop focused workspace grid missing');
-  assert(/@media\s*\(max-width:\s*1319px\)[\s\S]*agentic-task-inbox[\s\S]*position:\s*fixed/.test(responsiveCss), 'task inbox drawer breakpoint missing');
+  assert(/grid-template-columns:\s*minmax\(0,\s*1fr\)\s+240px/.test(agenticCss), 'desktop Focus Canvas two-column grid missing');
+  assert(/agentic-task-inbox\s*\{[\s\S]*position:\s*absolute;[\s\S]*width:\s*320px;[\s\S]*transform:\s*translateX/.test(agenticCss), '320px non-resizing history overlay missing');
+  assert(/@media\s*\(max-width:\s*1319px\)[\s\S]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+clamp\(224px,\s*23%,\s*240px\)/.test(responsiveCss), 'intermediate Focus Canvas grid missing');
   assert(/@media\s*\(max-width:\s*1023px\)[\s\S]*agentic-work-inspector[\s\S]*position:\s*fixed/.test(responsiveCss), 'work inspector drawer breakpoint missing');
   assert(/@media\s*\(max-width:\s*759px\)[\s\S]*min-height:\s*44px/.test(responsiveCss), 'narrow target size missing');
+  assert(/@media\s*\(max-width:\s*759px\)[\s\S]*width:\s*min\(88vw,\s*340px\)/.test(responsiveCss), 'mobile Agentic overlay width missing');
+  assert(/prefers-reduced-motion:\s*reduce[\s\S]*agentic-workspace-menu/.test(responsiveCss), 'workspace menu reduced-motion override missing');
   assert(/agentic-git-diff[\s\S]*overflow-x:\s*auto/.test(agenticCss), 'Git diff horizontal scrolling missing');
   assert(/agentic-messages\s*>\s*\.message\.assistant[\s\S]*background:\s*transparent/.test(markdownCss), 'Agentic assistant document surface missing');
   assert(/data-agentic-task-inbox-toggle/.test(runWorkspaceViewSource), 'task inbox drawer trigger missing');
@@ -517,7 +521,7 @@ function main() {
   assert(/data-agentic-git-action/.test(agenticGitSource) && /data-agentic-git-refresh/.test(agenticGitSource), 'Agentic Git panel action hooks missing');
   assert(/getAgenticGitStatus/.test(preload) && /runAgenticGitAction/.test(preload), 'preload should expose Agentic Git APIs');
   assert(/agentic:git-status/.test(ipc) && /agentic:git-action/.test(ipc), 'IPC should expose Agentic Git status and action handlers');
-  assert(/#view-agentic \.agentic-run-canvas\s*\{[\s\S]*grid-template-rows:\s*auto\s+auto\s+minmax\(0,\s*1fr\)\s+auto;/.test(agenticCss), 'Agentic run canvas should reserve the bottom row for the composer');
+  assert(/#view-agentic \.agentic-run-canvas\s*\{[\s\S]*grid-template-rows:\s*auto\s+auto\s+auto\s+minmax\(0,\s*1fr\)\s+auto;/.test(agenticCss), 'Agentic run canvas should reserve header, workspace, tabs, output, and composer rows');
   assert(/#view-agentic \.agentic-inbox-runs\s*\{[\s\S]*min-height:\s*0;[\s\S]*overflow:\s*hidden;/.test(agenticCss), 'task inbox history area should remain bounded');
   assert(/\.agentic-section-head/.test(css), 'Agentic section headers should have stable spacing');
   assert(/agentic-message-stage/.test(css), 'Agentic message stage style missing');

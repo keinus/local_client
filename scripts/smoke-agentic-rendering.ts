@@ -1853,6 +1853,7 @@ function buildFocusedWorkspaceExpression(width) {
           prompt: '/design Agentic 화면을 재설계해',
           startedAt: '2026-08-08T00:00:00.000Z',
           agenticEvents: [
+            { type: 'text_delta', step: 1, text: '현재 Agentic 화면은 보조 패널이 대화 영역을 압박하고 있습니다.\\n\\n- 대화 본문을 넓은 Focus Canvas로 확장\\n- 작업 히스토리는 고정 폭 오버레이로 전환\\n- Todo와 Git은 오른쪽 인스펙터에 요약\\n\\n이제 새 레이아웃을 적용하겠습니다.' },
             { type: 'todo_snapshot', output: { todos: [
               { id: '1', content: '현재 화면 분석', status: 'completed', evidence: 'renderer inspected' },
               { id: '2', content: '집중형 작업 공간 구현', status: 'in_progress' },
@@ -1860,22 +1861,67 @@ function buildFocusedWorkspaceExpression(width) {
             ] } },
             { type: 'tool_start', step: 2, tool: 'write_file', input: { path: 'renderer/features/agentic/view.ts' } }
           ]
+        }, {
+          runId: 'admin-run',
+          status: 'completed',
+          prompt: '관리자 설정 화면 개선',
+          updatedAt: '2026-08-08T00:10:00.000Z'
+        }, {
+          runId: 'chat-run',
+          status: 'completed',
+          prompt: 'Chat UI 전면 재검토',
+          updatedAt: '2026-08-07T00:10:00.000Z'
+        }, {
+          runId: 'network-run',
+          status: 'failed',
+          prompt: '인터넷 실패 원인 분석',
+          updatedAt: '2026-08-06T00:10:00.000Z'
+        }, {
+          runId: 'release-run',
+          status: 'completed',
+          prompt: '릴리즈 스모크 테스트',
+          updatedAt: '2026-08-05T00:10:00.000Z'
         }]
       });
       const initial = window.__agenticSmokeRender.snapshot().workspace;
-      let inboxFocusInside = null;
-      let inboxFocusRestored = null;
+      const initialHistoryElement = document.querySelector('[data-agentic-task-inbox]');
+      const initialHistoryRect = initialHistoryElement?.getBoundingClientRect();
+      const initialHistoryGeometry = initialHistoryRect ? {
+        left: Math.round(initialHistoryRect.left),
+        right: Math.round(initialHistoryRect.right),
+        width: Math.round(initialHistoryRect.width),
+        position: getComputedStyle(initialHistoryElement).position,
+        transform: getComputedStyle(initialHistoryElement).transform
+      } : null;
+      document.getElementById('agenticTaskInboxToggle').click();
+      await waitFor(() => window.__agenticSmokeRender.snapshot().workspace?.taskInboxOpen);
+      const openHistory = window.__agenticSmokeRender.snapshot().workspace;
+      const historySearch = document.querySelector('[data-agentic-task-search]');
+      historySearch.value = 'Agentic 화면';
+      historySearch.dispatchEvent(new Event('input', { bubbles: true }));
+      await waitFor(() => window.__agenticSmokeRender.snapshot().workspace?.historyVisibleRows === 1);
+      const filteredHistory = window.__agenticSmokeRender.snapshot().workspace;
+      document.querySelector('[data-agentic-history-list] [data-agentic-run-id]').click();
+      await waitFor(() => !window.__agenticSmokeRender.snapshot().workspace?.taskInboxOpen);
+      await waitFor(() => (document.querySelector('[data-agentic-run-header] h2')?.textContent || '').includes('Agentic 화면'));
+      await wait(0);
+      const afterRunSelection = window.__agenticSmokeRender.snapshot().workspace;
+
+      document.getElementById('agenticTaskInboxToggle').click();
+      await waitFor(() => window.__agenticSmokeRender.snapshot().workspace?.taskInboxOpen);
+      const inboxFocusInside = Boolean(document.activeElement?.closest?.('[data-agentic-task-inbox]'));
+      document.querySelector('[data-agentic-workspace-menu-toggle="history"]').click();
+      await waitFor(() => window.__agenticSmokeRender.snapshot().workspace?.workspaceMenuOpen === 'history');
+      const workspaceMenuLabels = [...document.querySelectorAll('[data-agentic-workspace-menu="history"] [role="menuitem"]')]
+        .map((item) => String(item.textContent || '').trim());
+      document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await waitFor(() => window.__agenticSmokeRender.snapshot().workspace?.workspaceMenuOpen === '');
+      document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await waitFor(() => !window.__agenticSmokeRender.snapshot().workspace?.taskInboxOpen);
+      await wait(0);
+      const inboxFocusRestored = document.activeElement?.id === 'agenticTaskInboxToggle';
       let inspectorFocusInside = null;
       let inspectorFocusRestored = null;
-      if (${width} < 1320) {
-        document.getElementById('agenticTaskInboxToggle').click();
-        await waitFor(() => window.__agenticSmokeRender.snapshot().workspace?.taskInboxOpen);
-        inboxFocusInside = Boolean(document.activeElement?.closest?.('[data-agentic-task-inbox]'));
-        document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-        await waitFor(() => !window.__agenticSmokeRender.snapshot().workspace?.taskInboxOpen);
-        await wait(0);
-        inboxFocusRestored = document.activeElement?.id === 'agenticTaskInboxToggle';
-      }
       if (${width} < 1024) {
         document.getElementById('agenticInspectorToggle').click();
         await waitFor(() => window.__agenticSmokeRender.snapshot().workspace?.workInspectorOpen);
@@ -1891,11 +1937,21 @@ function buildFocusedWorkspaceExpression(width) {
       return {
         width: ${width},
         initial,
+        initialHistoryGeometry,
+        openHistory,
+        filteredHistory,
+        afterRunSelection,
         changes: window.__agenticSmokeRender.snapshot().workspace,
         inboxFocusInside,
         inboxFocusRestored,
         inspectorFocusInside,
         inspectorFocusRestored,
+        workspaceMenuLabels,
+        compactGitSummary: {
+          fileListPresent: Boolean(document.querySelector('[data-agentic-git-summary] .agentic-git-summary-files')),
+          refreshPresent: Boolean(document.querySelector('[data-agentic-git-summary] [data-agentic-git-refresh]')),
+          stageAllPresent: Boolean(document.querySelector('[data-agentic-git-summary] [data-agentic-git-all="true"]'))
+        },
         changesPanelVisible: Boolean(document.getElementById('agenticChangesPanel')?.getClientRects().length)
       };
     })();
@@ -1913,14 +1969,25 @@ function assertFocusedWorkspaceSnapshot(snapshot, width) {
   assert(snapshot?.initial?.commandBadgeVisible === true, `slash command badge is not visible at ${width}px`);
   assert(snapshot?.initial?.todoPresent === true, `work plan missing from DOM at ${width}px`);
   assert(snapshot?.initial?.changedFileCount === 3, `Git count mismatch at ${width}px`);
+  assert(snapshot?.initial?.taskInboxVisible === false, `history should start closed at ${width}px: ${JSON.stringify(snapshot?.initialHistoryGeometry || null)}`);
+  assert(snapshot?.openHistory?.taskInboxVisible === true, `history did not open at ${width}px`);
+  assert(snapshot?.openHistory?.historyWidth >= 312 && snapshot.openHistory.historyWidth <= 328, `history width mismatch at ${width}px`);
+  assert(Math.abs(snapshot.openHistory.runCanvasWidth - snapshot.initial.runCanvasWidth) <= 1, `history resized canvas at ${width}px`);
+  assert(snapshot?.filteredHistory?.historyVisibleRows === 1, `history search did not filter to one run at ${width}px`);
+  assert(snapshot?.afterRunSelection?.taskInboxOpen === false, `history did not close after run selection at ${width}px`);
+  assert(snapshot?.afterRunSelection?.historySearchValue === '', `history search did not clear after run selection at ${width}px`);
+  assert(snapshot?.inboxFocusInside === true && snapshot?.inboxFocusRestored === true, `history focus lifecycle failed at ${width}px`);
+  assert(snapshot?.workspaceMenuLabels?.join('|') === '탐색기에서 열기|VS Code에서 열기|workspace 변경', `workspace menu actions mismatch at ${width}px`);
+  assert(snapshot?.compactGitSummary?.fileListPresent === false, `Git file list leaked into inspector at ${width}px`);
+  assert(snapshot?.compactGitSummary?.refreshPresent === false, `Git refresh leaked into inspector at ${width}px`);
+  assert(snapshot?.compactGitSummary?.stageAllPresent === false, `Git stage-all leaked into inspector at ${width}px`);
   assert(snapshot?.changes?.centerView === 'changes' && snapshot?.changesPanelVisible === true, `changes view failed at ${width}px`);
   assert(snapshot?.changes?.todoPresent === true, `work plan disappeared in changes view at ${width}px`);
   if (width >= 1320) {
-    assert(snapshot.initial.taskInboxVisible && snapshot.initial.workInspectorVisible && snapshot.initial.todoVisible, 'desktop rails must remain visible');
-    assert(snapshot.initial.runCanvasWidth >= 590, `run canvas too narrow at ${width}px`);
-  } else {
-    assert(snapshot.initial.taskInboxVisible === false, `task inbox should start closed at ${width}px`);
-    assert(snapshot.inboxFocusInside === true && snapshot.inboxFocusRestored === true, `inbox focus lifecycle failed at ${width}px`);
+    assert(snapshot.initial.runCanvasWidth >= 900, `run canvas too narrow at ${width}px`);
+    assert(snapshot.initial.workInspectorWidth <= 248, `inspector too wide at ${width}px`);
+  } else if (width >= 1024) {
+    assert(snapshot.initial.runCanvasWidth >= 720, `run canvas below the intermediate-width floor at ${width}px`);
   }
   if (width >= 1024) {
     assert(snapshot.initial.workInspectorVisible && snapshot.initial.todoVisible, `inspector must remain visible at ${width}px`);
@@ -2115,10 +2182,15 @@ async function main() {
               await client.evaluate("document.getElementById('agenticCenterTab-conversation')?.click(); true;");
               await sleep(80);
               screenshotPaths.push(await captureFocusedWorkspaceScreenshot(client, screenshotDir, 'running-1440'));
+              await client.evaluate("document.getElementById('agenticTaskInboxToggle')?.click(); true;");
+              await sleep(80);
+              screenshotPaths.push(await captureFocusedWorkspaceScreenshot(client, screenshotDir, 'history-1440'));
+              await client.evaluate("document.querySelector('[data-agentic-drawer-scrim]')?.click(); true;");
+              await sleep(80);
             } else {
               await client.evaluate("document.getElementById('agenticTaskInboxToggle')?.click(); true;");
               await sleep(80);
-              screenshotPaths.push(await captureFocusedWorkspaceScreenshot(client, screenshotDir, `inbox-${width}`));
+              screenshotPaths.push(await captureFocusedWorkspaceScreenshot(client, screenshotDir, `history-${width}`));
               await client.evaluate("document.querySelector('[data-agentic-drawer-scrim]')?.click(); true;");
               await sleep(80);
               if (width < 1024) {
@@ -2132,6 +2204,19 @@ async function main() {
           }
         }
         if (screenshotDir) {
+          await client.send('Emulation.setDeviceMetricsOverride', {
+            width: 1635,
+            height: 962,
+            deviceScaleFactor: 1,
+            mobile: false
+          });
+          const designQaSnapshot = await client.evaluate(buildFocusedWorkspaceExpression(1635));
+          assertFocusedWorkspaceSnapshot(designQaSnapshot, 1635);
+          await client.evaluate("document.getElementById('agenticCenterTab-conversation')?.click(); true;");
+          await client.evaluate("document.getElementById('agenticTaskInboxToggle')?.click(); true;");
+          await sleep(80);
+          screenshotPaths.push(await captureFocusedWorkspaceScreenshot(client, screenshotDir, 'history-reference-1635x962'));
+          await client.evaluate("document.querySelector('[data-agentic-drawer-scrim]')?.click(); true;");
           await client.send('Emulation.setDeviceMetricsOverride', {
             width: 1487,
             height: 1058,

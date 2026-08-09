@@ -7,12 +7,13 @@
 }
 
 #view-agentic .agentic-focused-workspace {
+  position: relative;
   display: grid;
   width: 100%;
   height: 100%;
   min-width: 0;
   min-height: 0;
-  grid-template-columns: clamp(244px, 22%, 292px) minmax(0, 1fr) clamp(292px, 26%, 340px);
+  grid-template-columns: minmax(0, 1fr) 240px;
   gap: 0;
   overflow: hidden;
   padding: 0;
@@ -34,8 +35,33 @@
 }
 
 #view-agentic .agentic-task-inbox {
+  position: absolute;
+  inset: 12px auto 12px 12px;
+  z-index: 62;
   display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr);
+  width: 320px;
+  grid-template-rows: auto auto auto minmax(0, 1fr);
+  overflow: hidden;
+  border: 1px solid rgba(26, 48, 44, 0.14);
+  border-radius: 14px;
+  background: #ffffff;
+  box-shadow: 0 14px 40px rgba(22, 46, 41, 0.16);
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(calc(-100% - 24px));
+  transition:
+    transform var(--v3-motion-medium) var(--v3-ease),
+    opacity var(--v3-motion-fast) var(--v3-ease),
+    visibility 0s linear var(--v3-motion-medium);
+}
+
+#view-agentic .agentic-task-inbox.is-open {
+  visibility: visible;
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateX(0);
+  transition-delay: 0s;
 }
 
 #view-agentic .agentic-task-inbox-head,
@@ -49,8 +75,8 @@
 }
 
 #view-agentic .agentic-task-inbox-head {
-  min-height: 66px;
-  padding: 14px 16px;
+  min-height: 58px;
+  padding: 12px 14px;
   border-bottom: 1px solid var(--v3-line);
 }
 
@@ -65,6 +91,89 @@
 
 #view-agentic .agentic-task-inbox-head h2 {
   font-size: 17px;
+}
+
+#view-agentic .agentic-task-inbox-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+#view-agentic .agentic-history-search {
+  display: block;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--v3-line);
+}
+
+#view-agentic .agentic-history-search input {
+  width: 100%;
+  min-width: 0;
+}
+
+#view-agentic .agentic-history-workspace,
+#view-agentic .agentic-workspace-breadcrumb {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+#view-agentic .agentic-history-workspace {
+  min-height: 46px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--v3-line);
+  background: #f8faf9;
+}
+
+#view-agentic .agentic-history-workspace > strong,
+#view-agentic .agentic-workspace-breadcrumb-main > strong {
+  min-width: 0;
+  overflow: hidden;
+  color: #24423c;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#view-agentic .agentic-workspace-menu-shell {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+#view-agentic .agentic-workspace-menu-trigger {
+  min-width: 0;
+}
+
+#view-agentic .agentic-workspace-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: var(--v3-z-popover);
+  display: grid;
+  width: 190px;
+  gap: 2px;
+  border: 1px solid var(--v3-line-strong);
+  border-radius: 10px;
+  padding: 6px;
+  background: #ffffff;
+  box-shadow: var(--v3-shadow-dialog);
+}
+
+#view-agentic .agentic-workspace-menu button {
+  min-height: 34px;
+  justify-content: flex-start;
+  border: 0;
+  padding: 6px 8px;
+  color: var(--v3-text);
+  background: transparent;
+  text-align: left;
+}
+
+#view-agentic .agentic-workspace-menu button:hover:not(:disabled),
+#view-agentic .agentic-workspace-menu button:focus-visible {
+  color: var(--v3-accent-strong);
+  background: var(--v3-accent-soft);
 }
 
 #view-agentic .eyebrow {
@@ -180,19 +289,18 @@
 #view-agentic .agentic-run-canvas {
   display: grid;
   height: 100%;
-  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+  border-right: 1px solid rgba(26, 48, 44, 0.12);
   background: #fbfcfc;
 }
 
 #view-agentic .agentic-run-header {
   display: grid;
-  min-height: 92px;
-  grid-template-areas:
-    'title toolbar'
-    'state toolbar';
-  grid-template-columns: minmax(0, 1fr) auto;
-  row-gap: 6px;
-  padding: 14px 18px;
+  min-height: 68px;
+  grid-template-areas: 'title state toolbar';
+  grid-template-columns: minmax(220px, 1fr) auto auto;
+  row-gap: 0;
+  padding: 12px 18px;
   border-bottom: 1px solid var(--v3-line);
   background: #ffffff;
 }
@@ -220,7 +328,7 @@
 
 #view-agentic .agentic-run-state {
   grid-area: state;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   justify-content: flex-start;
   color: var(--v3-text-soft);
   font-size: var(--v3-text-xs);
@@ -245,6 +353,36 @@
 
 #view-agentic .agentic-drawer-trigger {
   display: none;
+}
+
+#view-agentic .agentic-history-trigger {
+  display: inline-flex;
+}
+
+#view-agentic .agentic-workspace-breadcrumb {
+  min-height: 44px;
+  padding: 8px 18px;
+  border-bottom: 1px solid var(--v3-line);
+  background: #ffffff;
+}
+
+#view-agentic .agentic-workspace-breadcrumb-main {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 12px;
+}
+
+#view-agentic .agentic-workspace-breadcrumb .agentic-workspace-meta {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+  overflow: hidden;
+}
+
+#view-agentic .agentic-workspace-breadcrumb .agentic-workspace-meta > span {
+  max-width: 180px;
 }
 
 #view-agentic .agentic-center-bar {
@@ -329,6 +467,7 @@
 
 #view-agentic .agentic-work-inspector {
   display: grid;
+  width: 240px;
   grid-auto-rows: max-content;
   align-content: start;
   border-right: 0;
@@ -341,8 +480,8 @@
 #view-agentic .agentic-git-summary {
   display: grid;
   min-width: 0;
-  gap: 12px;
-  padding: 16px;
+  gap: 10px;
+  padding: 14px;
 }
 
 #view-agentic .agentic-git-summary {
@@ -383,20 +522,37 @@
 #view-agentic .agentic-todo-list {
   display: grid;
   min-width: 0;
-  gap: 10px;
+  gap: 7px;
 }
 
 #view-agentic .agentic-todo-row {
   display: grid;
   min-width: 0;
   grid-template-columns: auto minmax(0, 1fr);
-  gap: 9px;
-  padding: 0 0 10px;
+  align-items: start;
+  gap: 7px;
+  padding: 0 0 7px;
   border: 0;
   border-bottom: 1px solid #edf0ef;
   border-radius: 0;
   color: var(--v3-text);
   background: transparent;
+}
+
+#view-agentic details.agentic-todo-row {
+  display: block;
+}
+
+#view-agentic details.agentic-todo-row > summary {
+  cursor: pointer;
+}
+
+#view-agentic .agentic-todo-summary {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 7px;
 }
 
 #view-agentic .agentic-todo-row:last-child {
@@ -405,10 +561,10 @@
 }
 
 #view-agentic .agentic-todo-state {
-  min-width: 52px;
+  min-width: 44px;
   height: fit-content;
   border-radius: 999px;
-  padding: 3px 7px;
+  padding: 2px 6px;
   color: #64736f;
   background: #edf1f0;
   font-size: 10px;
@@ -431,13 +587,12 @@
   min-width: 0;
   color: #263d38;
   font-size: 12px;
-  line-height: 1.45;
+  line-height: 1.35;
 }
 
-#view-agentic .agentic-todo-evidence,
-#view-agentic .agentic-git-compact-meta {
+#view-agentic .agentic-todo-evidence {
   display: block;
-  margin-top: 3px;
+  margin: 4px 0 0 51px;
   color: var(--v3-text-soft);
   font-size: 10px;
   line-height: 1.45;
@@ -451,6 +606,23 @@
   display: grid;
   min-width: 0;
   gap: 10px;
+}
+
+#view-agentic .agentic-git-compact-row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#view-agentic .agentic-git-compact-row > span {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--v3-text-soft);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 #view-agentic .agentic-git-counts {
@@ -629,7 +801,9 @@
 
 #view-agentic .agentic-transcript {
   display: grid;
+  width: min(100%, 820px);
   min-width: 0;
+  margin-inline: auto;
   grid-auto-rows: max-content;
   align-content: start;
   gap: 6px;
@@ -644,6 +818,8 @@
 }
 
 #view-agentic .agentic-messages > .message {
+  width: min(100%, 820px);
+  margin-inline: auto;
   content-visibility: auto;
   contain-intrinsic-size: auto 160px;
 }
@@ -907,8 +1083,10 @@
 }
 
 #view-agentic .agentic-composer-panel {
+  width: min(calc(100% - 28px), 820px);
   min-width: 0;
-  margin: 10px 14px 14px;
+  min-height: 0;
+  margin: 8px auto 12px;
   padding: 10px;
   border-color: rgba(30, 74, 66, 0.18);
   border-radius: 12px;
@@ -1130,6 +1308,9 @@
   .agentic-run-item,
   .agentic-git-file-path,
   .agentic-drawer-trigger,
+  .agentic-history-trigger,
+  .agentic-workspace-menu-trigger,
+  .agentic-workspace-menu [role='menuitem'],
   .agentic-inspector-section-toggle,
   .agentic-drawer-scrim
 ):focus-visible {
@@ -1141,9 +1322,25 @@
   display: none;
 }
 
+#view-agentic .agentic-task-inbox.is-open ~ .agentic-drawer-scrim,
+#view-agentic .agentic-work-inspector.is-open ~ .agentic-drawer-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 58;
+  display: block;
+  width: auto;
+  height: auto;
+  border: 0;
+  border-radius: 0;
+  background: rgba(16, 31, 28, 0.035);
+  box-shadow: none;
+  transform: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   #view-agentic .agentic-task-inbox,
   #view-agentic .agentic-work-inspector,
+  #view-agentic .agentic-workspace-menu,
   #view-agentic .agentic-center-tabs [role='tab']::after {
     transition: none !important;
   }

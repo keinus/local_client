@@ -81,7 +81,6 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
     return `
       <header class="agentic-run-header" data-agentic-run-header tabindex="-1">
         <div class="agentic-run-title">
-          <p class="eyebrow">${esc(context.workspaceTitle || 'WORKSPACE')}</p>
           <h2>${esc(title)}</h2>
         </div>
         <div class="agentic-run-state">
@@ -93,8 +92,8 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
           <time data-agentic-elapsed>${esc(presentation.elapsedLabel)}</time>
         </div>
         <div class="agentic-run-toolbar">
-          <button id="agenticTaskInboxToggle" type="button" class="secondary agentic-drawer-trigger" data-agentic-task-inbox-toggle aria-controls="agenticTaskInbox" aria-expanded="${state.agenticTaskInboxOpen}">작업</button>
-          <button id="agenticInspectorToggle" type="button" class="secondary agentic-drawer-trigger" data-agentic-inspector-toggle aria-controls="agenticWorkInspector" aria-expanded="${state.agenticWorkInspectorOpen}">계획 · Git</button>
+          <button id="agenticTaskInboxToggle" type="button" class="secondary slim-btn agentic-history-trigger" data-agentic-task-inbox-toggle aria-controls="agenticTaskInbox" aria-expanded="${state.agenticTaskInboxOpen}">작업</button>
+          <button id="agenticInspectorToggle" type="button" class="secondary slim-btn agentic-drawer-trigger" data-agentic-inspector-toggle aria-controls="agenticWorkInspector" aria-expanded="${state.agenticWorkInspectorOpen}">작업 상태</button>
           ${context.cancelable ? '<button type="button" class="secondary slim-btn danger" id="cancelAgenticRunBtn">중지</button>' : ''}
         </div>
       </header>
@@ -153,10 +152,21 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
           ${progress.todos.length ? progress.todos.map((todo) => {
             const status = String(todo?.status || 'pending');
             const evidence = agenticTodoEvidenceText(todo);
+            const title = esc(todo?.content || todo?.title || '');
+            const stateLabel = esc(agenticTodoStatusLabel(todo));
+            const tone = escAttr(agenticTodoStatusTone(todo));
+            const statusAttr = escAttr(status);
+            if (evidence || status === 'completed') {
+              return `
+                <details class="agentic-todo-row ${tone}" data-agentic-todo-status="${statusAttr}">
+                  <summary><span class="agentic-todo-summary"><span class="agentic-todo-state">${stateLabel}</span><strong class="agentic-todo-content">${title}</strong></span></summary>
+                  ${evidence ? `<small class="agentic-todo-evidence">${esc(evidence)}</small>` : '<small class="agentic-todo-evidence missing">완료 근거 없음</small>'}
+                </details>
+              `;
+            }
             return `
-              <article class="agentic-todo-row ${escAttr(agenticTodoStatusTone(todo))}" data-agentic-todo-status="${escAttr(status)}">
-                <span class="agentic-todo-state">${esc(agenticTodoStatusLabel(todo))}</span>
-                <div><strong class="agentic-todo-content">${esc(todo?.content || todo?.title || '')}</strong>${evidence ? `<small class="agentic-todo-evidence">${esc(evidence)}</small>` : status === 'completed' ? '<small class="agentic-todo-evidence missing">완료 근거 없음</small>' : ''}</div>
+              <article class="agentic-todo-row ${tone}" data-agentic-todo-status="${statusAttr}">
+                <span class="agentic-todo-state">${stateLabel}</span><strong class="agentic-todo-content">${title}</strong>
               </article>
             `;
           }).join('') : '<p class="empty-note">아직 작업 계획이 없습니다.</p>'}

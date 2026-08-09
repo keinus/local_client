@@ -887,57 +887,13 @@
 /* Agentic focused-workspace drawers. */
 @media (max-width: 1319px) {
   #view-agentic .agentic-focused-workspace {
-    grid-template-columns: minmax(0, 1fr) 300px;
-  }
-
-  #view-agentic .agentic-task-inbox {
-    position: fixed;
-    top: 12px;
-    bottom: 12px;
-    left: calc(var(--v3-nav-width) + 12px);
-    z-index: 62;
-    width: min(300px, calc(100vw - var(--v3-nav-width) - 24px));
-    transform: translateX(calc(-100% - var(--v3-nav-width) - 24px));
-    transition: transform var(--v3-motion-medium) var(--v3-ease);
-    border: 1px solid rgba(26, 48, 44, 0.12);
-    border-radius: 14px;
-    box-shadow: 0 12px 36px rgba(22, 46, 41, 0.16);
-  }
-
-  #view-agentic .agentic-task-inbox.is-open {
-    transform: translateX(0);
-  }
-
-  #view-agentic [data-agentic-task-inbox-toggle] {
-    display: inline-flex;
-  }
-
-  #view-agentic .agentic-task-inbox.is-open ~ .agentic-drawer-scrim,
-  #view-agentic .agentic-work-inspector.is-open ~ .agentic-drawer-scrim {
-    position: fixed;
-    inset: 0 0 0 var(--v3-nav-width);
-    z-index: 58;
-    display: block;
-    width: auto;
-    height: auto;
-    border: 0;
-    border-radius: 0;
-    padding: 0;
-    background: rgba(16, 31, 28, 0.34);
+    grid-template-columns: minmax(0, 1fr) clamp(224px, 23%, 240px);
   }
 }
 
 @media (max-width: 1080px) {
-  #view-agentic .agentic-task-inbox {
-    top: 66px;
-    left: 12px;
-    width: min(300px, calc(100vw - 24px));
-    transform: translateX(-106%);
-  }
-
-  #view-agentic .agentic-task-inbox.is-open ~ .agentic-drawer-scrim,
-  #view-agentic .agentic-work-inspector.is-open ~ .agentic-drawer-scrim {
-    inset: 54px 0 0;
+  #view-agentic .agentic-workspace-breadcrumb .agentic-workspace-meta > span:nth-child(n + 2) {
+    display: none;
   }
 }
 
@@ -957,6 +913,7 @@
     transition: transform var(--v3-motion-medium) var(--v3-ease);
     border: 1px solid rgba(26, 48, 44, 0.12);
     border-radius: 14px;
+    background: #ffffff;
     box-shadow: 0 12px 36px rgba(22, 46, 41, 0.16);
   }
 
@@ -966,6 +923,12 @@
 
   #view-agentic [data-agentic-inspector-toggle] {
     display: inline-flex;
+  }
+
+  #view-agentic .agentic-task-inbox.is-open ~ .agentic-drawer-scrim,
+  #view-agentic .agentic-work-inspector.is-open ~ .agentic-drawer-scrim {
+    position: fixed;
+    inset: 54px 0 0;
   }
 }
 
@@ -1001,6 +964,7 @@
   }
 
   #view-agentic .agentic-drawer-trigger,
+  #view-agentic .agentic-history-trigger,
   #view-agentic [role='tab'],
   #view-agentic .composer-send-btn {
     min-height: 44px;
@@ -1027,6 +991,7 @@
   }
 
   #view-agentic .agentic-composer-panel {
+    width: calc(100% - 16px);
     margin: 8px;
   }
 
@@ -1043,7 +1008,8 @@
 
 @media (prefers-reduced-motion: reduce) {
   #view-agentic .agentic-task-inbox,
-  #view-agentic .agentic-work-inspector {
+  #view-agentic .agentic-work-inspector,
+  #view-agentic .agentic-workspace-menu {
     transition: none !important;
   }
 }
