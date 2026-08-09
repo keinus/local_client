@@ -770,13 +770,7 @@ function buildLifecycleExpression() {
         return host && String(host.textContent || '').includes(directEditMarker) ? host : null;
       });
 
-      findByData('[data-wiki-show-revisions]', 'wikiShowRevisions', targetPath)?.click();
-      markStep('revision_panel');
-      const revisionPanel = await waitFor('revision_panel_open', () => {
-        const panel = document.querySelector('.wiki-revision-panel[open]');
-        return panel && panel.querySelectorAll('.wiki-revision-row').length >= 2 ? panel : null;
-      });
-      const revisionRows = revisionPanel.querySelectorAll('.wiki-revision-row').length;
+      const revisionUiAbsent = !document.querySelector('.wiki-revision-panel, [data-wiki-show-revisions], [data-wiki-restore-revision]');
 
       const lintButtons = [...document.querySelectorAll('[data-wiki-run-lint]')]
         .filter((button) => String(button.dataset.wikiRunLint || '') === targetPath);
@@ -823,8 +817,7 @@ function buildLifecycleExpression() {
         directEditRevision: Number(directlyEditedDoc?.revision || 0),
         directEditPersisted: String(directlyEditedDoc?.body_markdown || '').includes(directEditMarker),
         scrollTailMarker,
-        revisionRows,
-        revisionPanelOpen: Boolean(revisionPanel.open),
+        revisionUiAbsent,
         lintPanelOpen: Boolean(lintPanel.open),
         lintSummary,
         newWikiFormRendered,
@@ -1031,8 +1024,8 @@ async function main() {
     assert(result.treeHeight >= 160, `Wiki tree computed height should be at least 160px, got ${result.treeHeight}`);
     assert(result.humanEditNoticeVisible === true, 'direct edit should render the human-edit protection notice');
     assert(result.directEditPersisted === true, 'direct Wiki edit should persist');
-    assert(result.directEditRevision >= 2, `direct Wiki edit should create a revision: ${result.directEditRevision}`);
-    assert(result.revisionPanelOpen === true && result.revisionRows >= 2, `revision UI should open with history: ${JSON.stringify(result)}`);
+    assert(result.directEditRevision >= 2, `direct Wiki edit should increment current-state metadata: ${result.directEditRevision}`);
+    assert(result.revisionUiAbsent === true, `revision history UI must be absent: ${JSON.stringify(result)}`);
     assert(result.lintPanelOpen === true && String(result.lintSummary || '').length > 0, `lint UI should open: ${JSON.stringify(result)}`);
     assert(result.newWikiFormRendered === true, 'direct new Wiki form should be visibly rendered');
     assert(String(result.newWikiManagementMode || '').length > 0, 'new Wiki form should render management mode');

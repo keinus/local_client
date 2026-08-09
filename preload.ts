@@ -96,8 +96,6 @@ contextBridge.exposeInMainWorld('appApi', {
   wikiGetChangeSet: (payload) => ipcRenderer.invoke('wiki:get-change-set', payload),
   wikiApplyChangeSet: (payload) => ipcRenderer.invoke('wiki:apply-change-set', payload),
   wikiRejectChangeSet: (payload) => ipcRenderer.invoke('wiki:reject-change-set', payload),
-  wikiListRevisions: (payload) => ipcRenderer.invoke('wiki:list-revisions', payload),
-  wikiRestoreRevision: (payload) => ipcRenderer.invoke('wiki:restore-revision', payload),
   wikiRunLint: (payload) => ipcRenderer.invoke('wiki:run-lint', payload),
   wikiSearch: (payload) => ipcRenderer.invoke('wiki:search', payload),
   wikiRelated: (payload) => ipcRenderer.invoke('wiki:related', payload),

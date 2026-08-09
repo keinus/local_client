@@ -37,7 +37,6 @@ function bindKnowledgeEvents({ host, state, actions }: any = {}) {
     loadDocument: loadWikiDocDetail,
     loadMoreFilterDocs: loadMoreWikiFilterDocs,
     loadMoreTreeDocs: loadMoreWikiTreeDocs,
-    loadRevisions: loadWikiRevisions,
     loadTreeChildren: loadWikiTreeChildren,
     materializeRawSource: materializeWikiRawSource,
     moveDocument,
@@ -58,7 +57,6 @@ function bindKnowledgeEvents({ host, state, actions }: any = {}) {
     renderChipItemsHtml,
     renderWorkbench: renderKnowledgeWorkbench,
     reorderDocuments,
-    restoreRevision,
     runAction: runWikiAction,
     runLint: runWikiLint,
     saveDocument,
@@ -473,21 +471,6 @@ function bindKnowledgeEvents({ host, state, actions }: any = {}) {
     const wikiAiEditButton = event.target.closest('[data-wiki-ai-edit]');
     if (wikiAiEditButton) {
       void draftWikiEditWithLlm(wikiAiEditButton.dataset.wikiAiEdit || '');
-      return;
-    }
-
-    const wikiShowRevisionsButton = event.target.closest('[data-wiki-show-revisions]');
-    if (wikiShowRevisionsButton) {
-      void loadWikiRevisions(wikiShowRevisionsButton.dataset.wikiShowRevisions || '');
-      return;
-    }
-
-    const wikiRestoreRevisionButton = event.target.closest('[data-wiki-restore-revision]');
-    if (wikiRestoreRevisionButton) {
-      const pathValue = String(wikiRestoreRevisionButton.dataset.wikiRestoreRevision || '').trim();
-      const revision = Number(wikiRestoreRevisionButton.dataset.wikiRevision || 0);
-      const revisionId = String(wikiRestoreRevisionButton.dataset.wikiRevisionId || '').trim();
-      void restoreRevision(pathValue, revision, revisionId);
       return;
     }
 

@@ -909,22 +909,6 @@ function createKnowledgeController({
     });
   }
 
-  async function loadWikiRevisions(docPath) {
-    const pathValue = String(docPath || '').trim();
-    if (!pathValue || typeof knowledgeAppApi()?.wikiListRevisions !== 'function') return;
-    state.wikiRevisionLoadingPaths = { ...(state.wikiRevisionLoadingPaths || {}), [pathValue]: true };
-    renderKnowledgeWorkbench();
-    try {
-      const out = await knowledgeAppApi().wikiListRevisions({ path: pathValue });
-      state.wikiRevisionsByPath = { ...(state.wikiRevisionsByPath || {}), [pathValue]: out };
-    } catch (err) {
-      showIngestNotice(`Revision 기록을 불러오지 못했습니다: ${err.message}`, 'danger');
-    } finally {
-      delete state.wikiRevisionLoadingPaths[pathValue];
-      renderKnowledgeWorkbench();
-    }
-  }
-
   async function runWikiLint(docPath) {
     const pathValue = String(docPath || '').trim();
     if (!pathValue || typeof knowledgeAppApi()?.wikiRunLint !== 'function') return;
@@ -1032,30 +1016,6 @@ function createKnowledgeController({
     }, '폴더로 이동했습니다.', {
       refresh: (out) => refreshWikiStateAfterDocMove(doc.path, out?.path || nextPath, out, { layer: doc.layer || 'wiki' })
     });
-  }
-
-  async function restoreWikiRevision(pathValue, revision, revisionId = '') {
-    const path = String(pathValue || '').trim();
-    const revisionNumber = Number(revision || 0);
-    const id = String(revisionId || '').trim();
-    if (!path || (!revisionNumber && !id) || typeof knowledgeAppApi()?.wikiRestoreRevision !== 'function') return null;
-    if (!editor.confirmNavigation('', { force: true, path })) return null;
-    if (!window.confirm(`${path}를 revision ${revisionNumber || id} 상태로 복원할까요? 현재 내용도 새 revision으로 보존됩니다.`)) return null;
-    return runWikiAction(async () => {
-      let currentDoc = wikiDocByPath(path);
-      if (!String(currentDoc?.content_hash || currentDoc?.contentHash || '')) currentDoc = await loadWikiDocDetail(path) || currentDoc;
-      const out = await knowledgeAppApi().wikiRestoreRevision({
-        path,
-        revision: revisionNumber,
-        revisionId: id,
-        baseContentHash: String(currentDoc?.content_hash || currentDoc?.contentHash || ''),
-        changeSummary: `restore ${currentDoc?.layer === 'raw' ? 'source ' : ''}revision ${revisionNumber || id}`
-      });
-      delete state.wikiRevisionsByPath?.[path];
-      state.wikiSelectedPath = out?.path || path;
-      clearWikiEditorMode();
-      return out;
-    }, `revision ${revisionNumber || id}을 복원했습니다.`);
   }
 
   async function bulkMoveWikiDocuments(layerValue = state.knowledgeTab) {
@@ -1498,14 +1458,12 @@ function createKnowledgeController({
     applyChangeSet: applyWikiChangeSet,
     rejectChangeSet: rejectWikiChangeSet,
     draftEditWithLlm: draftWikiEditWithLlm,
-    loadRevisions: loadWikiRevisions,
     runLint: runWikiLint,
     handleMaterializeStream: handleWikiMaterializeStream,
     ensureFilterDocs: ensureWikiFilterDocs,
     canCancelMaterialize: canCancelWikiMaterialize,
     synchronizeJobs: synchronizeKnowledgeControllerJobs,
     moveDocument: moveWikiDocument,
-    restoreRevision: restoreWikiRevision,
     bulkMoveDocuments: bulkMoveWikiDocuments,
     bulkDeleteDocuments: bulkDeleteWikiDocuments,
     exportKbZip: exportWikiKbZip,

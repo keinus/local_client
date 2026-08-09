@@ -285,7 +285,6 @@ function main() {
     ]],
     ['renderWikiReadDetail', ['data-wiki-ai-edit']],
     ['renderWikiKnowledgeWorkbench', ['data-wiki-new-page']],
-    ['renderWikiRevisionPanel', ['data-wiki-show-revisions', 'data-wiki-restore-revision']],
     ['renderWikiLintPanel', ['data-wiki-run-lint']],
     ['mountKnowledgeView', ['data-wiki-import-markdown-folder']],
     ['renderWikiImportPanel', ['data-wiki-import-pick-folder']],
@@ -338,8 +337,6 @@ function main() {
     'wikiGetChangeSet',
     'wikiApplyChangeSet',
     'wikiRejectChangeSet',
-    'wikiListRevisions',
-    'wikiRestoreRevision',
     'wikiRunLint',
     'wikiDraftEditWithLlm',
     'wikiCreateFolder',
@@ -664,7 +661,7 @@ function main() {
     'freshness badge should expose user-facing state copy'
   );
   assertIncludesAny(knowledgeViewText, ['Revision', '리비전', '버전 기록', '변경 이력'], 'Wiki detail should expose revision history');
-  assertIncludesAny(knowledgeViewText, ['복원', '이 버전으로 복원'], 'revision history should expose restore action');
+  assert(!knowledgeViewText.includes('data-wiki-restore-revision'), 'revision restore action must not be exposed');
   assertIncludesAny(knowledgeViewText, ['Lint', 'lint', '지식 점검'], 'Knowledge UI should expose lint findings');
   assert(chatMessagesText.includes('자동 저장하지 않습니다.'), 'Chat filing must be explicit rather than automatic');
   assert(chatMessagesText.includes('검토한 내용으로 Wiki 저장'), 'Chat filing should require a reviewed draft save');

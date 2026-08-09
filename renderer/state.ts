@@ -197,8 +197,6 @@ function createRendererState(options: any = {}) {
     wikiChangeSetAcceptedOmissionsById: {},
     wikiMaterializeDraftsById: {},
     wikiAiDrafts: {},
-    wikiRevisionsByPath: {},
-    wikiRevisionLoadingPaths: {},
     wikiLintByPath: {},
     wikiLintLoadingPaths: {},
     chatWikiDraft: null,

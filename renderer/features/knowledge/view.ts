@@ -517,54 +517,6 @@ function createKnowledgeView(dependencies: any = {}) {
     `;
   }
 
-  function normalizedWikiRevisionsForPath(docPath) {
-    const entry = state.wikiRevisionsByPath?.[String(docPath || '')];
-    const rows = Array.isArray(entry) ? entry : Array.isArray(entry?.revisions) ? entry.revisions : [];
-    return rows.map((row, index) => ({
-      ...row,
-      revision: Number(row?.revision || row?.revision_number || row?.rev || index + 1),
-      sourceRevision: Number(row?.sourceRevision || row?.source_revision || row?.revision || index + 1),
-      revisionId: String(row?.revisionId || row?.revision_id || row?.id || ''),
-      updatedAt: row?.updatedAt || row?.updated_at || row?.created_at || '',
-      title: String(row?.title || ''),
-      summary: String(row?.summary || ''),
-      managementMode: String(row?.managementMode || row?.management_mode || '')
-    })).sort((a, b) => b.revision - a.revision);
-  }
-
-  function renderWikiRevisionPanel(doc) {
-    const pathValue = String(doc?.path || '').trim();
-    if (!pathValue) return '';
-    const rows = normalizedWikiRevisionsForPath(pathValue);
-    const loading = Boolean(state.wikiRevisionLoadingPaths?.[pathValue]);
-    const loaded = Object.prototype.hasOwnProperty.call(state.wikiRevisionsByPath || {}, pathValue);
-    const body = loading
-      ? '<p class="empty-note compact">revision을 불러오는 중입니다.</p>'
-      : rows.length
-        ? `<div class="wiki-revision-list">${rows.map((row) => `
-            <article class="wiki-revision-row">
-              <div>
-                <strong>${doc.layer === 'raw' ? 'source revision' : 'revision'} ${esc(formatNumber(doc.layer === 'raw' ? row.sourceRevision || row.revision || 0 : row.revision || 0))}</strong>
-                <span>${esc([safeDateLabel(row.updatedAt), row.managementMode ? WIKI_MANAGEMENT_META[row.managementMode]?.label || row.managementMode : ''].filter(Boolean).join(' · '))}</span>
-                ${row.summary ? `<small>${esc(row.summary)}</small>` : ''}
-              </div>
-              <button type="button" class="secondary slim-btn" data-wiki-restore-revision="${escAttr(pathValue)}" data-wiki-revision="${escAttr(String(row.revision || ''))}" data-wiki-revision-id="${escAttr(row.revisionId)}" ${Number(row.revision || 0) === Number(doc.revision || doc.source_revision || 0) ? 'disabled' : ''}>복원</button>
-            </article>
-          `).join('')}</div>`
-        : loaded
-          ? '<p class="empty-note compact">저장된 revision이 없습니다.</p>'
-          : '<p class="empty-note compact">필요할 때 revision 기록을 불러옵니다.</p>';
-    return `
-      <details class="wiki-maintenance-panel wiki-revision-panel" ${loaded ? 'open' : ''}>
-        <summary><span>Revision history</span><span class="pill subtle">${esc(loaded ? formatNumber(rows.length) : 'load')}</span></summary>
-        <div class="wiki-maintenance-panel-body">
-          <div class="toolbar wrap"><button type="button" class="secondary slim-btn" data-wiki-show-revisions="${escAttr(pathValue)}" ${loading ? 'disabled' : ''}>${loading ? '불러오는 중' : '기록 새로고침'}</button></div>
-          ${body}
-        </div>
-      </details>
-    `;
-  }
-
   function wikiLintSummaryText(result, findings) {
     if (!result) return 'Source 연결, freshness, schema, evidence와 끊어진 링크를 점검합니다.';
     if (typeof result.summary === 'string' && result.summary.trim()) return result.summary.trim();
@@ -643,7 +595,6 @@ function createKnowledgeView(dependencies: any = {}) {
             ${state.wikiAiDrafts?.[doc.path] ? review.renderChangeSetReview(state.wikiAiDrafts[doc.path], { sourcePath: editor.docSourceLinks(doc)[0]?.raw_path || '' }) : ''}
             ${renderWikiDocContextPanel(doc)}
             ${tree.isGeneratedPath(doc.path) ? '' : `<div class="wiki-maintenance-grid">
-              ${renderWikiRevisionPanel(doc)}
               ${renderWikiLintPanel(doc)}
             </div>`}
           </main>
@@ -772,7 +723,6 @@ function createKnowledgeView(dependencies: any = {}) {
           <input id="wikiDetailSummary" value="${escAttr(currentDoc.summary || '')}" ${editable ? '' : 'readonly'} />
         </label>
       ` : ''}
-      ${currentDoc.path === 'schema.md' ? renderWikiRevisionPanel(currentDoc) : ''}
       ${!raw && editable ? `
         <aside class="wiki-human-edit-notice" data-wiki-human-edit-notice>
           <strong>직접 편집</strong>
@@ -788,7 +738,6 @@ function createKnowledgeView(dependencies: any = {}) {
         <div class="wiki-source-body-content">
           ${renderWikiSourceReadHeader(currentDoc)}
           ${editor.renderDocActionStrip(currentDoc, { editable, createMode })}
-          ${renderWikiRevisionPanel(currentDoc)}
           ${fieldsHtml}
         </div>
       `
@@ -806,7 +755,6 @@ function createKnowledgeView(dependencies: any = {}) {
               <span class="pill subtle">Source</span>
             </summary>
             <section class="wiki-source-editor-pane">
-              ${renderWikiRevisionPanel(currentDoc)}
               ${fieldsHtml}
             </section>
           </details>

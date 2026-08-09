@@ -197,8 +197,6 @@ const stateDefaults = {
   wikiChangeSetAcceptedOmissionsById: {},
   wikiMaterializeDraftsById: {},
   wikiAiDrafts: {},
-  wikiRevisionsByPath: {},
-  wikiRevisionLoadingPaths: {},
   wikiLintByPath: {},
   wikiLintLoadingPaths: {},
   chatWikiDraft: null,

@@ -1,6 +1,7 @@
 /* eslint-disable no-console */
 const {
   initWiki,
+  wikiDbPath,
   addRawSource,
   replaceRawSource,
   createWikiDoc,
@@ -19,8 +20,6 @@ const {
   getWikiChangeSet,
   applyWikiChangeSet,
   rejectWikiChangeSet,
-  listWikiRevisions,
-  restoreWikiRevision,
   runWikiLint
 } = require('../src/wikiStore');
 const { assert, tempDataRoot } = require('./wiki-smoke-utils');
@@ -145,8 +144,7 @@ async function main() {
     includeNeedsRefreshInRag: true
   }, config);
   assert(optedInQuery.citations.some((row) => row.path === wikiV1.path), 'explicit opt-in should include needs_refresh Wiki in query context');
-  const rawRevisions = listWikiRevisions(dataRoot, { path: rawV1.path }, config);
-  assert(rawRevisions[0].origin === 'source_replace', 'source revision history should record source_replace provenance');
+  assert(rawAfterReplace.body_markdown.includes('Version two says the lifecycle value is beta'), 'source replace should retain only the current Source body');
 
   const v2Claim = lifecycleClaim(rawV2, 'v2', 'The lifecycle value is beta.');
   const v2Evidence = lifecycleEvidence(rawV2, 'v2', v2Claim.claimId, 'Version two says the lifecycle value is beta and adds a related concept.');
@@ -363,25 +361,14 @@ async function main() {
   assert(afterManual.body_markdown.includes('Human-curated wording'), 'manual Wiki edit should be stored');
   assert(afterManual.claims[0].claim_id === v2Claim.claimId, 'manual body edit should preserve structured claims');
   assert(afterManual.evidence[0].source_hash === rawV2.content_hash, 'manual body edit should preserve evidence provenance');
-  const manualRevisions = listWikiRevisions(dataRoot, { path: syncedWiki.path }, config);
-  assert(manualRevisions[0].origin === 'manual', 'manual Wiki edit should retain manual revision provenance');
-  assert(manualRevisions[0].change_summary === 'human wording', 'manual Wiki edit should retain its change summary');
-  const llmRevision = manualRevisions.find((row) => row.origin === 'llm');
-  assert(llmRevision, 'change-set apply should create an llm revision');
-
-  const restored = restoreWikiRevision(dataRoot, {
-    path: syncedWiki.path,
-    revision: llmRevision.revision,
-    baseContentHash: manuallyEdited.content_hash
-  }, config);
-  assert(!restored.body_markdown.includes('Human-curated wording'), 'revision restore should restore the selected snapshot');
-  assert(Number(restored.revision) > Number(manuallyEdited.revision), 'restore should append a new revision instead of rewriting history');
-  const restoredRevisions = listWikiRevisions(dataRoot, { path: syncedWiki.path }, config);
-  assert(restoredRevisions[0].origin === 'restore', 'restored revision should retain restore provenance');
-  const restoredDoc = getWikiDoc(dataRoot, syncedWiki.path, config);
-  assert(restoredDoc.claims[0].claim_id === v2Claim.claimId, 'restore should restore structured claim snapshots');
-  assert(restoredDoc.evidence[0].source_hash === rawV2.content_hash, 'restore should restore evidence snapshots');
-  assert(getWikiDoc(dataRoot, 'log.md', config).body_markdown.includes('revision_restore'), 'Wiki log should retain revision restore entries');
+  assert(Number(afterManual.revision) > Number(syncedWiki.revision), 'manual Wiki edit should still increment lightweight revision metadata');
+  const Database = require('better-sqlite3');
+  const db = new Database(wikiDbPath(dataRoot, config));
+  const historyTable = db.prepare(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'wiki_revisions'"
+  ).get();
+  db.close();
+  assert(!historyTable, 'wiki_revisions must not exist after current-only migration');
 
   const orphan = createWikiDoc(dataRoot, {
     layer: 'wiki',
@@ -708,7 +695,7 @@ async function main() {
     rawId: rawV2.id,
     sourceRevision: rawV2.source_revision,
     appliedDocuments: applied.appliedDocs.length,
-    revisionCount: restoredRevisions.length,
+    currentRevision: afterManual.revision,
     lintFindings: findings.length
   }));
 }
