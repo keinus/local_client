@@ -95,6 +95,8 @@ const stateDefaults = {
   agenticProgrammaticScrollTargetTop: 0,
   agenticCenterView: 'conversation',
   agenticTaskInboxOpen: false,
+  agenticTaskSearchQuery: '',
+  agenticWorkspaceMenuOpen: '',
   agenticWorkInspectorOpen: false,
   agenticInspectorSections: {
     todos: true,
