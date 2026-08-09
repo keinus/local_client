@@ -13,6 +13,7 @@ const AGENTIC_MODULE_FACTORIES = Object.freeze({
   git: ['renderer/features/agentic/git.ts', 'createAgenticGit'],
   workspace: ['renderer/features/agentic/workspace.ts', 'createAgenticWorkspace'],
   runWorkspaceView: ['renderer/features/agentic/run-workspace-view.ts', 'createAgenticRunWorkspaceView'],
+  historyView: ['renderer/features/agentic/history-view.ts', 'createAgenticHistoryView'],
   view: ['renderer/features/agentic/view.ts', 'createAgenticView'],
   controller: ['renderer/features/agentic/run-controller.ts', 'createAgenticRunController'],
   index: ['renderer/features/agentic/index.ts', 'createAgenticFeature']
@@ -98,10 +99,14 @@ const AGENTIC_FACTORY_MEMBERS = Object.freeze({
     'renderAgenticCenterTabs', 'renderAgenticActivityView',
     'renderAgenticTodoInspector'
   ],
+  historyView: [
+    'filterAgenticHistoryRuns', 'renderAgenticWorkspaceMenu',
+    'renderAgenticHistoryList', 'renderAgenticHistoryOverlay'
+  ],
   view: [
     'mount', 'render', 'resizePrompt', 'onModelsChanged',
     'renderAttachmentPreview', 'renderOutputApprovalPanel',
-    'renderTodoPanelMount'
+    'renderTodoPanelMount', 'renderHistoryListMount'
   ],
   controller: [
     'hasDuplicateAttachment', 'addAttachmentFiles', 'removeAttachment',
@@ -121,9 +126,9 @@ const STAGE_MODULES = Object.freeze({
   transcript: ['transcript'],
   'transcript-view': ['transcript', 'transcriptView'],
   'git-workspace': ['transcript', 'transcriptView', 'git', 'workspace'],
-  view: ['transcript', 'transcriptView', 'git', 'workspace', 'runWorkspaceView', 'view'],
-  controller: ['transcript', 'transcriptView', 'git', 'workspace', 'runWorkspaceView', 'view', 'controller'],
-  final: ['transcript', 'transcriptView', 'git', 'workspace', 'runWorkspaceView', 'view', 'controller']
+  view: ['transcript', 'transcriptView', 'git', 'workspace', 'runWorkspaceView', 'historyView', 'view'],
+  controller: ['transcript', 'transcriptView', 'git', 'workspace', 'runWorkspaceView', 'historyView', 'view', 'controller'],
+  final: ['transcript', 'transcriptView', 'git', 'workspace', 'runWorkspaceView', 'historyView', 'view', 'controller']
 });
 
 function assertExactKeys(value, expectedKeys, message) {

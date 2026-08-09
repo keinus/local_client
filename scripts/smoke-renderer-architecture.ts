@@ -868,13 +868,18 @@ const phase6OwnerContracts = [
     'createAgenticRunWorkspaceView', 'elapsedLabel', 'renderAgenticActivityView',
     'renderAgenticCenterTabs', 'renderAgenticRunHeader', 'renderAgenticTodoInspector'
   ]],
+  ['renderer/features/agentic/history-view.ts', 'createAgenticHistoryView', [
+    'createAgenticHistoryView', 'filterAgenticHistoryRuns',
+    'renderAgenticHistoryList', 'renderAgenticHistoryOverlay',
+    'renderAgenticWorkspaceMenu'
+  ]],
   ['renderer/features/agentic/view.ts', 'createAgenticView', [
     'agenticApprovalRowsForRun', 'agenticStatusTone', 'captureAgenticPromptFocus',
     'createAgenticView', 'mount', 'onModelsChanged',
     'render', 'renderAgenticAnswerViewer', 'renderAgenticApprovalDecisionButtons',
     'renderAgenticApprovalList',
     'renderAgenticAttachmentPreview', 'renderAgenticCommandMenu',
-    'renderAgenticComposer', 'renderAgenticModelControl',
+    'renderAgenticComposer', 'renderAgenticHistoryListMount', 'renderAgenticModelControl',
     'renderAgenticOutcome', 'renderAgenticOutputApprovalPanel', 'renderAgenticRunList',
     'renderAgenticTodoPanelMount', 'renderAgenticTodoRows',
     'renderAgenticWorkspaceActions',
@@ -910,6 +915,7 @@ const phase6ExportContracts = [
   ['renderer/features/agentic/git.ts', ['createAgenticGit']],
   ['renderer/features/agentic/workspace.ts', ['createAgenticThreadId', 'createAgenticWorkspace']],
   ['renderer/features/agentic/run-workspace-view.ts', ['createAgenticRunWorkspaceView']],
+  ['renderer/features/agentic/history-view.ts', ['createAgenticHistoryView']],
   ['renderer/features/agentic/view.ts', ['createAgenticView']],
   ['renderer/features/agentic/run-controller.ts', ['createAgenticRunController']],
   ['renderer/features/agentic/events.ts', ['bindAgenticEvents', 'bindAgenticToggleEvent']],
@@ -985,11 +991,20 @@ const phase6FactoryContracts = [
     ]
   },
   {
+    relativePath: 'renderer/features/agentic/history-view.ts',
+    factoryName: 'createAgenticHistoryView',
+    members: [
+      'filterAgenticHistoryRuns', 'renderAgenticWorkspaceMenu',
+      'renderAgenticHistoryList', 'renderAgenticHistoryOverlay'
+    ]
+  },
+  {
     relativePath: 'renderer/features/agentic/view.ts',
     factoryName: 'createAgenticView',
     members: [
       'mount', 'render', 'resizePrompt', 'onModelsChanged',
-      'renderAttachmentPreview', 'renderOutputApprovalPanel', 'renderTodoPanelMount'
+      'renderAttachmentPreview', 'renderOutputApprovalPanel', 'renderTodoPanelMount',
+      'renderHistoryListMount'
     ]
   },
   {
@@ -1025,12 +1040,13 @@ const phase6DependencyContracts = [
   ['renderer/features/agentic/git.ts', []],
   ['renderer/features/agentic/workspace.ts', []],
   ['renderer/features/agentic/run-workspace-view.ts', []],
+  ['renderer/features/agentic/history-view.ts', []],
   ['renderer/features/agentic/view.ts', []],
   ['renderer/features/agentic/run-controller.ts', []],
   ['renderer/features/agentic/events.ts', []],
   ['renderer/features/agentic/smoke-hook.ts', []],
   ['renderer/features/agentic/index.ts', [
-    './events', './git', './run-controller', './smoke-hook', './transcript',
+    './events', './git', './history-view', './run-controller', './smoke-hook', './transcript',
     './transcript-view', './run-workspace-view', './view', './workspace'
   ]]
 ];

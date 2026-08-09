@@ -3,6 +3,7 @@ const { createAgenticWorkspace, createAgenticThreadId } = require('./workspace')
 const { createAgenticGit } = require('./git');
 const { createAgenticTranscriptView } = require('./transcript-view');
 const { createAgenticRunWorkspaceView } = require('./run-workspace-view');
+const { createAgenticHistoryView } = require('./history-view');
 const { createAgenticView } = require('./view');
 const { createAgenticRunController } = require('./run-controller');
 const { bindAgenticToggleEvent, bindAgenticEvents } = require('./events');
@@ -97,6 +98,16 @@ function createAgenticFeature(dependencies: any = {}) {
     formatNumber
   });
 
+  const historyView = createAgenticHistoryView({
+    state,
+    esc,
+    escAttr,
+    runIdValue: transcript.agenticRunIdValue,
+    runTitle: transcript.agenticRunTitle,
+    runTimeLabel: transcript.agenticRunTimeLabel,
+    runPresentation: runWorkspaceView.agenticRunPresentation
+  });
+
   function addAgenticWorkspaceOpenEvent(type, message) {
     state.agenticRunEvents = [
       ...(Array.isArray(state.agenticRunEvents) ? state.agenticRunEvents : []),
@@ -171,6 +182,7 @@ function createAgenticFeature(dependencies: any = {}) {
     git,
     workspace,
     runWorkspaceView,
+    historyView,
     modelService,
     esc,
     escAttr,

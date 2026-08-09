@@ -6,6 +6,7 @@ function createAgenticView(dependencies: any = {}) {
     git,
     workspace,
     runWorkspaceView,
+    historyView,
     modelService,
     esc,
     escAttr,
@@ -402,6 +403,11 @@ function createAgenticView(dependencies: any = {}) {
     if (progress) progress.textContent = presentation.todoLabel;
   }
 
+  function renderAgenticHistoryListMount() {
+    const mount = document.querySelector('[data-agentic-history-list]');
+    if (mount) mount.innerHTML = historyView.renderAgenticHistoryList();
+  }
+
   function renderAgenticAnswerViewer(context: any = {}) {
     const run = selectedAgenticRun();
     if (!run) {
@@ -559,14 +565,7 @@ function createAgenticView(dependencies: any = {}) {
     if (!preservedMessages) unmountAgenticMessages();
     host.innerHTML = `
       <div class="agentic-focused-workspace" data-agentic-workspace-shell>
-        <aside id="agenticTaskInbox" class="panel agentic-task-inbox ${state.agenticTaskInboxOpen ? 'is-open' : ''}" data-agentic-task-inbox aria-label="작업 인박스">
-          <header class="agentic-task-inbox-head">
-            <div><p class="eyebrow">AGENTIC</p><h2>작업 인박스</h2></div>
-            <button type="button" class="primary slim-btn" id="newAgenticConversationBtn" ${inputBlocked ? 'disabled' : ''}>새 작업</button>
-          </header>
-          <section class="agentic-inbox-workspace">${renderAgenticWorkspaceScopeSummary()}${renderAgenticWorkspaceActions(hasWorkspace)}</section>
-          <div class="agentic-inbox-runs">${renderAgenticRunList()}</div>
-        </aside>
+        ${historyView.renderAgenticHistoryOverlay({ hasWorkspace, workspaceTitle, newTaskDisabled: inputBlocked })}
 
         <main class="panel agentic-run-canvas">
           ${runWorkspaceView.renderAgenticRunHeader({ run, runTitle: run ? agenticRunTitle(run) : '', workspaceTitle, cancelable: state.agenticRunning && !state.agenticCanceling })}
@@ -623,7 +622,8 @@ function createAgenticView(dependencies: any = {}) {
     onModelsChanged,
     renderAttachmentPreview: renderAgenticAttachmentPreview,
     renderOutputApprovalPanel: renderAgenticOutputApprovalPanel,
-    renderTodoPanelMount: renderAgenticTodoPanelMount
+    renderTodoPanelMount: renderAgenticTodoPanelMount,
+    renderHistoryListMount: renderAgenticHistoryListMount
   };
 }
 
