@@ -785,6 +785,10 @@
   margin-top: 0;
 }
 
+#view-agentic .agentic-messages > * {
+  flex-shrink: 0;
+}
+
 #view-agentic .agentic-messages .message-meta {
   margin-bottom: 3px;
 }
@@ -817,11 +821,16 @@
   contain-intrinsic-size: auto 40px;
 }
 
+#view-agentic .agentic-transcript-segment.agentic-segment-text {
+  content-visibility: visible;
+  contain-intrinsic-size: none;
+}
+
 #view-agentic .agentic-messages > .message {
   width: min(100%, 820px);
   margin-inline: auto;
-  content-visibility: auto;
-  contain-intrinsic-size: auto 160px;
+  content-visibility: visible;
+  contain-intrinsic-size: none;
 }
 
 #view-agentic .agentic-step-activity-item,

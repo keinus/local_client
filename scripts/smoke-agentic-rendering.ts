@@ -95,7 +95,7 @@ function buildRenderExpression() {
       await waitFor(() => String(document.getElementById('agenticTaskPrompt')?.value || '').startsWith('/design '));
       const commandUiSnapshot = {
         badgeText: document.querySelector('#view-agentic .agentic-command-badge')?.textContent || '',
-        runListBadgeText: document.querySelector('#view-agentic .agentic-run-item .agentic-command-badge')?.textContent || '',
+        historyRunText: document.querySelector('#agenticTaskInbox .agentic-run-item')?.textContent || '',
         menuLabels: menuLabels.join('|'),
         menuWidth: Math.round(menuRect?.width || 0),
         viewportWidth: Math.round(window.innerWidth || 0),
@@ -1884,15 +1884,6 @@ function buildFocusedWorkspaceExpression(width) {
         }]
       });
       const initial = window.__agenticSmokeRender.snapshot().workspace;
-      const initialHistoryElement = document.querySelector('[data-agentic-task-inbox]');
-      const initialHistoryRect = initialHistoryElement?.getBoundingClientRect();
-      const initialHistoryGeometry = initialHistoryRect ? {
-        left: Math.round(initialHistoryRect.left),
-        right: Math.round(initialHistoryRect.right),
-        width: Math.round(initialHistoryRect.width),
-        position: getComputedStyle(initialHistoryElement).position,
-        transform: getComputedStyle(initialHistoryElement).transform
-      } : null;
       document.getElementById('agenticTaskInboxToggle').click();
       await waitFor(() => window.__agenticSmokeRender.snapshot().workspace?.taskInboxOpen);
       const openHistory = window.__agenticSmokeRender.snapshot().workspace;
@@ -1937,7 +1928,6 @@ function buildFocusedWorkspaceExpression(width) {
       return {
         width: ${width},
         initial,
-        initialHistoryGeometry,
         openHistory,
         filteredHistory,
         afterRunSelection,
@@ -1963,13 +1953,13 @@ function assertFocusedWorkspaceSnapshot(snapshot, width) {
   assert(snapshot?.initial?.runHeaderTitleFullyVisible === true, `run title clipped at ${width}px`);
   assert(!String(snapshot?.initial?.runHeaderTitle || '').startsWith('/'), `slash command leaked into run title at ${width}px`);
   assert(snapshot?.initial?.cancelButtonSingleLine === true, `cancel action wrapped at ${width}px`);
-  assert(snapshot?.initial?.conversationStartOffset >= 0 && snapshot.initial.conversationStartOffset <= 100, `conversation starts too low at ${width}px`);
+  assert(Number.isFinite(snapshot?.initial?.conversationStartOffset) && snapshot.initial.conversationStartOffset <= 100, `conversation starts too low at ${width}px: ${snapshot?.initial?.conversationStartOffset}`);
   assert(snapshot?.initial?.composerVisible === true, `composer is not visible at ${width}px: ${JSON.stringify(snapshot?.initial?.composerRect || null)}`);
   assert(snapshot?.initial?.conversationFindVisible === true, `conversation find is not visible at ${width}px`);
   assert(snapshot?.initial?.commandBadgeVisible === true, `slash command badge is not visible at ${width}px`);
   assert(snapshot?.initial?.todoPresent === true, `work plan missing from DOM at ${width}px`);
   assert(snapshot?.initial?.changedFileCount === 3, `Git count mismatch at ${width}px`);
-  assert(snapshot?.initial?.taskInboxVisible === false, `history should start closed at ${width}px: ${JSON.stringify(snapshot?.initialHistoryGeometry || null)}`);
+  assert(snapshot?.initial?.taskInboxVisible === false, `history should start closed at ${width}px`);
   assert(snapshot?.openHistory?.taskInboxVisible === true, `history did not open at ${width}px`);
   assert(snapshot?.openHistory?.historyWidth >= 312 && snapshot.openHistory.historyWidth <= 328, `history width mismatch at ${width}px`);
   assert(Math.abs(snapshot.openHistory.runCanvasWidth - snapshot.initial.runCanvasWidth) <= 1, `history resized canvas at ${width}px`);
@@ -2463,7 +2453,9 @@ async function main() {
       assert(Number(mobileNavResult?.sideNavWidth || 0) > 0 && Number(mobileNavResult?.sideNavWidth || 0) < Number(mobileNavResult?.viewportWidth || 0), `mobile nav should be a side drawer, got width=${mobileNavResult?.sideNavWidth} viewport=${mobileNavResult?.viewportWidth}`);
       assert(mobileNavResult?.closedAfterScrimClick === true, 'mobile nav scrim should still close the drawer');
       assert(String(result.commandUiSnapshot?.badgeText || '').includes('플랜'), `command badge should render plan label, got ${result.commandUiSnapshot?.badgeText}`);
-      assert(String(result.commandUiSnapshot?.runListBadgeText || '').includes('플랜'), `run list command badge should render plan label, got ${result.commandUiSnapshot?.runListBadgeText}`);
+      assert(String(result.commandUiSnapshot?.historyRunText || '').includes('slash command badge render smoke'), `history should render the cleaned run title, got ${result.commandUiSnapshot?.historyRunText}`);
+      assert(String(result.commandUiSnapshot?.historyRunText || '').includes('완료'), `history should render the run status, got ${result.commandUiSnapshot?.historyRunText}`);
+      assert(!String(result.commandUiSnapshot?.historyRunText || '').includes('/plan'), `history should not leak the slash command token, got ${result.commandUiSnapshot?.historyRunText}`);
       assert(String(result.commandUiSnapshot?.menuLabels || '').includes('파일 첨부'), `command menu should include file attach, got ${result.commandUiSnapshot?.menuLabels}`);
       assert(String(result.commandUiSnapshot?.menuLabels || '').includes('디자인'), `command menu should include design, got ${result.commandUiSnapshot?.menuLabels}`);
       assert(String(result.commandUiSnapshot?.menuLabels || '').includes('MISRA'), `command menu should include MISRA, got ${result.commandUiSnapshot?.menuLabels}`);

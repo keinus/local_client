@@ -31,7 +31,7 @@ function main() {
   }
   assert(readme.includes('agentic_workspace_required'), 'README should document required workspace error');
   assert(manual.includes('workspace 선택'), 'manual should document workspace selection');
-  for (const label of ['작업 인박스', '대화', '변경', '활동', '작업 계획', '변경 검토']) {
+  for (const label of ['작업 히스토리', '대화', '변경', '활동', '작업 계획', '작업 상태']) {
     assert(manual.includes(label), `manual should document Agentic focused workspace label:${label}`);
   }
   assert(readme.includes('work inspector'), 'README should describe the Agentic work inspector');

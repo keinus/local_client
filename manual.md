@@ -625,20 +625,20 @@ curl http://127.0.0.1:17373/v1/chat/completions \
 
 Agentic은 Chat 안에서 켜는 모드가 아니라 왼쪽 메뉴의 `Agentic` 화면에서 실행합니다.
 
-Agentic 화면은 왼쪽 `작업 인박스`, 중앙 run canvas, 오른쪽 work inspector로 구성됩니다. 작업 인박스에서는 workspace 범위와 이전 실행을 고르고, run header에서는 현재 상태·현재 활동·`작업 계획` 완료 수·경과 시간을 확인합니다. 중앙의 `대화`, `변경 N`, `활동 N` 탭은 각각 사용자/모델 대화, 전체 Git 검토 화면, reasoning·tool·command 활동을 표시합니다.
+Agentic 화면은 중앙 Focus Canvas와 오른쪽 240px work inspector를 기본으로 구성합니다. 상단 `작업` 버튼은 320px 작업 히스토리를 overlay로 열어 대화 본문 폭을 줄이지 않습니다. 히스토리에서는 현재 workspace의 이전 실행을 검색·선택하거나 `새 작업`을 시작할 수 있습니다. 실행을 선택하면 overlay가 닫히고 검색어가 초기화되며 focus가 run header로 돌아갑니다. 중앙의 `대화`, `변경 N`, `활동 N` 탭은 각각 사용자/모델 대화, 전체 Git 검토 화면, reasoning·tool·command 활동을 표시합니다.
 
-오른쪽 work inspector의 `작업 계획`은 완료 근거, 진행 중 항목, 대기 항목을 구분해 항상 보여 줍니다. 그 아래 Git 요약은 현재 branch, 변경 파일 수, staged 상태와 최대 5개 파일을 표시합니다. 파일이나 `변경 검토`를 선택하면 중앙 `변경` 탭으로 이동하고, work inspector는 그대로 유지되므로 Todo와 diff를 함께 확인할 수 있습니다.
+오른쪽 work inspector의 `작업 계획`은 완료·진행 중·대기 상태를 한 줄 Todo로 요약합니다. 완료 항목을 펼치면 evidence를 볼 수 있습니다. 그 아래 Git은 현재 branch와 변경/staged 수만 표시하고, `보기`를 누르면 중앙 `변경` 탭에서 전체 파일·diff·stage/worktree 작업을 수행합니다. 이 구성은 대화 본문을 넓게 유지하면서 필요한 작업 상태를 계속 보여 줍니다.
 
-폭이 좁아지면 작업 인박스와 work inspector는 각각 run header의 `작업`, `계획 · Git` 버튼으로 여는 drawer가 됩니다. `Escape`로 닫으면 focus가 원래 버튼으로 돌아갑니다.
+workspace 이름 옆 overflow menu에는 `탐색기에서 열기`, `VS Code에서 열기`, `workspace 변경`을 모았습니다. workspace를 선택하지 않은 상태에서는 열기 동작이 비활성화되고 이유가 안내됩니다. 폭이 1024px보다 좁아지면 work inspector는 run header의 `작업 상태` 버튼으로 여는 drawer가 됩니다. `Escape`로 overlay나 drawer를 닫으면 focus가 원래 버튼으로 돌아갑니다.
 
 1. `Agentic` 화면으로 이동합니다.
-2. `작업 인박스`의 `workspace 선택` 또는 `workspace 변경` 버튼으로 agent가 작업할 프로젝트 폴더를 선택합니다.
+2. workspace 이름 옆 메뉴의 `workspace 선택` 또는 `workspace 변경`으로 agent가 작업할 프로젝트 폴더를 선택합니다.
 3. 선택된 폴더 아래 `.agentic/workspace.json`과 `.agentic/policy.json`이 없으면 자동 생성됩니다.
-4. 작업 인박스의 scope 요약에서 read roots, write mode, execute mode를 확인합니다.
-5. 필요하면 `탐색기에서 열기` 또는 `VS Code에서 열기`로 폴더를 엽니다.
+4. 필요하면 같은 메뉴에서 `탐색기에서 열기` 또는 `VS Code에서 열기`로 폴더를 엽니다.
+5. 상단 `작업`을 눌러 이전 실행을 검색·선택하거나 `새 작업`을 시작합니다.
 6. 첫 실행 전 Agentic 모델을 선택합니다.
 7. 후속 지시 입력창에 task prompt를 입력하거나 파일을 첨부하고 `실행`을 누릅니다.
-8. `대화`, `변경`, `활동`과 오른쪽 `작업 계획`에서 runtime event, tool activity, TODO evidence, approval 대기, Git 상태를 확인합니다.
+8. `대화`, `변경`, `활동`과 오른쪽 `작업 계획`에서 runtime event, tool activity, TODO evidence, approval 대기, Git 상태를 확인합니다. 전체 Git 상세는 `변경` 탭에서 확인합니다.
 
 Agentic의 모델 선택은 Chat과 독립적입니다. 새 Agentic 대화에서는 첫 실행 전에 모델을 선택할 수 있고, 첫 실행 이후에는 해당 대화에 모델이 고정됩니다. 다른 모델을 사용하려면 `새 대화`를 시작하세요. 후속 실행과 approval 승인 후 재개도 처음 선택한 모델을 계속 사용합니다. renderer와 main IPC가 저장된 thread model을 함께 검사하므로 불일치는 `agentic_thread_model_mismatch`로 거부됩니다.
 

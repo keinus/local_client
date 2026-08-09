@@ -145,11 +145,14 @@ Knowledge는 원본 자료와 정리된 Wiki 지식을 관리합니다.
 
 Agentic은 workspace 폴더를 지정해 Private Agent 방식 작업을 실행하는 화면입니다. 일반 Chat의 토글이 아니라 별도 작업 모드로 분리되어 있습니다.
 
-- 왼쪽 `작업 인박스`, 중앙 run canvas, 오른쪽 work inspector의 집중형 작업 공간
+- 본문 폭을 유지한 채 `작업` 버튼으로 여는 320px 작업 히스토리 오버레이
+- 중앙 Focus Canvas와 240px work inspector의 집중형 작업 공간
 - 중앙 `대화`·`변경`·`활동` 탭과 탭 우측 대화 내 `찾기`
-- work inspector에 유지되는 `작업 계획`과 Git branch/변경/staged 요약
+- 검색·실행 선택·새 작업을 지원하는 workspace별 작업 히스토리
+- work inspector에 유지되는 compact Todo와 Git branch/변경/staged 요약
 - `변경 검토`로 여는 전체 Git 파일·diff·stage/worktree 화면
-- 좁은 화면에서 `작업`, `계획 · Git` 버튼으로 여는 focus-trapped drawer
+- workspace 이름 옆 메뉴에서 Explorer/VS Code 열기와 workspace 변경
+- 좁은 화면에서 `작업 상태` 버튼으로 여는 focus-trapped inspector drawer
 - workspace-scoped file, patch, terminal, process 도구
 - workspace를 Explorer 또는 VS Code로 열기
 - 첫 실행 전 모델 선택과 대화별 모델 잠금
@@ -227,7 +230,9 @@ Local rerank는 항상 적용됩니다. 기본 모델은 `onnx-community/gte-mul
 
 Agentic 실행 전에는 반드시 workspace 폴더를 선택해야 합니다. 선택된 폴더는 Private Agent의 `TERMINAL_CWD`/기본 `workdir`에 대응하며, renderer와 provider 요청은 절대 경로 대신 `workspace_id`를 사용합니다. Provider는 `metadata.agentic.enabled: true` 요청에서 `metadata.agentic.workspace_id`가 없거나 registry에 없으면 `agentic_workspace_required` 또는 `agentic_workspace_not_found`로 거부합니다.
 
-데스크톱 화면은 작업 인박스, run canvas, work inspector의 세 영역으로 나뉩니다. run header가 실행 상태·현재 활동·Todo 진행률·경과 시간을 요약하고, 오른쪽 work inspector는 중앙 탭을 바꾸어도 작업 계획과 Git 요약을 유지합니다. `변경 검토`나 Git 파일을 선택하면 중앙 `변경` 탭에서 전체 diff와 stage/worktree 작업을 수행합니다. 작은 화면에서는 두 보조 영역이 `작업`, `계획 · Git` drawer로 전환되고 `Escape`와 focus 복원을 지원합니다.
+데스크톱 화면은 넓은 run canvas와 240px work inspector를 기본으로 사용합니다. 상단 `작업` 버튼은 320px 작업 히스토리를 overlay로 열기 때문에 대화 본문 폭을 줄이지 않습니다. 히스토리에서는 workspace별 실행을 검색·선택하거나 새 작업을 시작할 수 있고, 실행을 고르면 overlay가 닫히며 run header로 focus가 돌아옵니다. workspace 이름 옆 overflow menu에는 Explorer/VS Code 열기와 workspace 변경을 모았습니다.
+
+run header는 실행 상태·현재 활동·Todo 진행률·경과 시간을 요약하고, 오른쪽 work inspector는 compact Todo와 Git branch/변경/staged 요약만 유지합니다. 완료 evidence는 Todo 행을 펼쳐 확인하고, 전체 Git 파일·diff·stage/worktree 작업은 `보기` 또는 `변경` 탭에서 수행합니다. 작은 화면에서는 work inspector가 `작업 상태` drawer로 전환되며 `Escape`와 focus 복원을 지원합니다.
 
 Agentic 모델은 새 대화의 첫 실행 전에 선택합니다. 첫 run이 시작되면 해당 thread의 모델이 session DB와 workspace history에 고정되고, follow-up과 approval resume도 같은 모델을 사용합니다. 다른 모델이 필요하면 `새 대화`를 시작해야 하며, renderer와 IPC는 불일치 요청을 `agentic_thread_model_mismatch`로 거부합니다.
 

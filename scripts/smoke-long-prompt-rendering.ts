@@ -36,19 +36,18 @@ function buildPromptResizeExpression() {
         throw new Error('wait_timeout:' + label);
       }
 
-      async function waitForFrames() {
-        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      }
-
       async function measurePrompt(view, promptId) {
         document.querySelector('[data-view="' + view + '"]')?.click();
         await waitFor('view_' + view, () => {
           const panel = document.getElementById('view-' + view);
           return panel && !panel.classList.contains('hidden');
         });
-        await waitForFrames();
-
         const prompt = await waitFor(promptId, () => document.getElementById(promptId));
+        await waitFor(promptId + '_layout', () => {
+          const rect = prompt.getBoundingClientRect();
+          const style = getComputedStyle(prompt);
+          return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden';
+        });
         prompt.disabled = false;
 
         let longScrollHeightReads = 0;
