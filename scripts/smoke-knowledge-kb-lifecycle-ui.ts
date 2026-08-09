@@ -1094,6 +1094,29 @@ async function main() {
         const detail = document.querySelector('.knowledge-detail');
         const reader = document.querySelector('.wiki-reader-content');
         const resizer = document.querySelector('[data-wiki-explorer-resizer]');
+        const captureExplorerCommandLayout = () => {
+          const row = document.querySelector('.wiki-explorer-command-row');
+          const buttons = [...(row?.querySelectorAll('button') || [])];
+          const rowRect = row?.getBoundingClientRect();
+          const buttonRects = buttons.map((button) => button.getBoundingClientRect());
+          const tops = buttonRects.map((rect) => Math.round(rect.top));
+          return {
+            buttonCount: buttons.length,
+            topSpread: tops.length ? Math.max(...tops) - Math.min(...tops) : -1,
+            horizontalOverflow: rowRect && buttonRects.length
+              ? Math.max(0, Math.round(Math.max(...buttonRects.map((rect) => rect.right)) - rowRect.right))
+              : -1,
+            whiteSpaces: buttons.map((button) => getComputedStyle(button).whiteSpace),
+            fontSizes: buttons.map((button) => getComputedStyle(button).fontSize),
+            heights: buttonRects.map((rect) => Math.round(rect.height))
+          };
+        };
+        const defaultCommandLayout = captureExplorerCommandLayout();
+        stage.style.setProperty('--wiki-explorer-width', '220px');
+        await wait(80);
+        const compactCommandLayout = captureExplorerCommandLayout();
+        stage.style.setProperty('--wiki-explorer-width', '260px');
+        await wait(80);
         const beforeKeyboardWidth = Math.round(sidebar.getBoundingClientRect().width);
         resizer.focus();
         resizer.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight' }));
@@ -1111,6 +1134,10 @@ async function main() {
           sourceTrigger: String(document.querySelector('[data-wiki-toggle-source-drawer]')?.textContent || '').replace(/\\s+/g, ' ').trim(),
           explorerWidth: Math.round(sidebar.getBoundingClientRect().width),
           keyboardResizeDelta: afterKeyboardWidth - beforeKeyboardWidth,
+          commandLayouts: {
+            default: defaultCommandLayout,
+            compact: compactCommandLayout
+          },
           detailWidthRatio: detailRect.width / stageRect.width,
           readerWidth: Math.round(reader.getBoundingClientRect().width),
           horizontalOverflow: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - innerWidth,
@@ -1127,6 +1154,18 @@ async function main() {
     assert(Number(readerEvidence?.detailWidthRatio || 0) >= 0.7, `reader should own at least 70% of the Knowledge stage: ${JSON.stringify(readerEvidence)}`);
     assert(Number(readerEvidence?.readerWidth || 0) >= 760 && Number(readerEvidence?.readerWidth || 0) <= 860, `reader measure should stay between 760px and 860px: ${JSON.stringify(readerEvidence)}`);
     assert(Number(readerEvidence?.keyboardResizeDelta || 0) === 16, `resizer keyboard step should be 16px: ${JSON.stringify(readerEvidence)}`);
+    const explorerCommandsFit = (layout) => layout?.buttonCount === 3
+      && Number(layout.topSpread) <= 1
+      && Number(layout.horizontalOverflow) <= 1
+      && Array.isArray(layout.whiteSpaces)
+      && layout.whiteSpaces.every((value) => value === 'nowrap');
+    assert(explorerCommandsFit(readerEvidence?.commandLayouts?.default),
+      `default explorer width should keep command buttons on one line: ${JSON.stringify(readerEvidence?.commandLayouts)}`);
+    assert(explorerCommandsFit(readerEvidence?.commandLayouts?.compact),
+      `compact explorer width should shrink command buttons without wrapping: ${JSON.stringify(readerEvidence?.commandLayouts)}`);
+    assert(readerEvidence?.commandLayouts?.default?.fontSizes?.every((value) => value === '11px')
+      && readerEvidence?.commandLayouts?.compact?.fontSizes?.every((value) => value === '10px'),
+      `explorer command font should scale with the available panel width: ${JSON.stringify(readerEvidence?.commandLayouts)}`);
     assert(Number(readerEvidence?.horizontalOverflow || 0) <= 1 && readerEvidence?.revisionUiAbsent === true,
       `reader should avoid overflow and removed revision UI: ${JSON.stringify(readerEvidence)}`);
     const readerScreenshot: any = await client.send('Page.captureScreenshot', { format: 'png', fromSurface: true });
