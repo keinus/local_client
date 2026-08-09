@@ -24,7 +24,7 @@ raw source -> reviewed Wiki -> cited answer -> reusable archive
 사유 기록은 다음 원칙을 우선합니다.
 
 - **내 자료는 내 쪽에 둔다.** 런타임 데이터는 저장소가 아니라 실행 파일 기준 `data/` 아래에 저장됩니다.
-- **원본과 근거를 섞지 않는다.** raw source는 revision이 남는 원본 보관층이고, 답변 근거는 검토된 Wiki page가 맡습니다.
+- **원본과 근거를 섞지 않는다.** raw source는 현재 원본을 보관하는 층이고, 답변 근거는 검토된 Wiki page가 맡습니다.
 - **정리 지식은 원본을 따라간다.** source가 바뀌면 연결된 Wiki를 `갱신 필요`로 표시하고 기본 검색/RAG에서 제외합니다. LLM 변경 세트를 검토·적용해 claim과 evidence를 함께 최신화하면 다시 답변 근거가 됩니다. 고급 호환 옵션 `wiki.includeNeedsRefreshInRag`의 기본값은 `false`입니다.
 - **답변에는 출처가 남아야 한다.** Chat 답변은 `[D1]`, `[D2]` 형식 citation과 trace를 통해 어떤 문서가 쓰였는지 드러냅니다.
 - **로컬 검색을 기본값으로 삼는다.** SQLite FTS, trigram, local embedding, local rerank를 조합해 개인 지식 저장소를 검색합니다.
@@ -34,11 +34,11 @@ raw source -> reviewed Wiki -> cited answer -> reusable archive
 
 ### 1. 보관한다
 
-Knowledge에서 raw source를 추가하고, Markdown folder를 가져오고, KB ZIP으로 내보내거나 복원합니다. Source의 고정 identity와 이전 revision은 유지되고, 필요한 자료만 Wiki page로 승격합니다.
+Knowledge에서 raw source를 추가하고, Markdown folder를 가져오고, KB ZIP으로 내보내거나 복원합니다. Source의 고정 identity와 현재 본문을 유지하고, 필요한 자료만 Wiki page로 승격합니다.
 
 ### 2. 정리한다
 
-raw source는 직접 Wiki 변경안으로 만들거나 LLM materialize로 정리합니다. LLM materialize는 Raw Source 하나에서 RAG용 Markdown 초안 하나를 만들고, 주요 내용은 보존하면서 문맥과 구조를 다시 구성합니다. 사용자는 제목·요약·태그·본문을 편집한 뒤 `반영`하며, 기존 Wiki가 있으면 초안 내용으로 전체 교체됩니다. Raw Source는 별도 revision으로 그대로 남습니다.
+raw source는 직접 Wiki 변경안으로 만들거나 LLM materialize로 정리합니다. LLM materialize는 Raw Source 하나에서 RAG용 Markdown 초안 하나를 만들고, 주요 내용은 보존하면서 문맥과 구조를 다시 구성합니다. 사용자는 제목·요약·태그·본문을 편집한 뒤 `반영`하며, 기존 Wiki가 있으면 초안 내용으로 전체 교체됩니다. Raw Source의 현재 본문은 이 과정에서 바뀌지 않습니다.
 
 ### 3. 묻는다
 
@@ -90,7 +90,7 @@ Knowledge에서 자료를 넣는 방법은 네 가지입니다.
 - Markdown folder import로 `.md` 파일들을 Wiki page로 가져옵니다.
 - KB ZIP export/import로 raw source, Wiki Markdown, metadata, source link를 백업하고 복원합니다.
 
-raw source는 원본 보관층입니다. 본문을 바꾸면 같은 source identity 아래 새 revision이 생기고 연결된 Wiki는 `갱신 필요`가 됩니다. Chat의 기본 RAG 답변에 곧바로 들어가지 않으므로, 변경안을 검토해 Wiki page에 반영해야 답변 근거로 쓰입니다.
+raw source는 원본 보관층입니다. 본문을 바꾸면 같은 source identity의 현재 레코드를 교체하고 `source_revision`과 hash가 증가하며, 연결된 Wiki는 `갱신 필요`가 됩니다. 이전 본문 사본은 보관하지 않습니다. Chat의 기본 RAG 답변에 곧바로 들어가지 않으므로, 변경안을 검토해 Wiki page에 반영해야 답변 근거로 쓰입니다.
 
 ### 5. 질문하기
 
@@ -124,17 +124,18 @@ Preset 기본값:
 
 Knowledge는 원본 자료와 정리된 Wiki 지식을 관리합니다.
 
-- Wiki page 목록, 검색, 상세 보기
+- 접고 220~420px로 조절할 수 있는 폴더/문서 혼합 Wiki 탐색기
+- 문서 한 번 클릭 또는 `Enter`로 여는 넓은 Wiki 리더와 상단 통합 검색
 - Wiki page 생성, 직접 수정, AI 수정, 이동, 삭제, 정렬
 - folder 생성, 이름 변경, 삭제
 - tag, category, source 기준 필터
-- raw source 추가, revision 교체, 삭제
+- raw source 추가, 현재 본문 교체, 삭제
 - source freshness와 연결 Wiki의 `최신`/`갱신 필요`/`충돌` 상태 확인
 - raw source에서 직접 Wiki 변경안 또는 LLM 기반 RAG Markdown 초안 생성
 - Raw Source 하나를 Wiki Markdown 초안 하나로 의미적으로 재구성하고, 제목·요약·태그·본문을 검토·편집
 - 원본 주요 내용의 `complete`/`incomplete`/`omitted` 검사 안내, 정확한 값 누락 및 자동 제외 내용 확인
 - `반영`으로 기존 Wiki 전체 교체, 충돌 감지와 전체 거절
-- Wiki revision 목록 확인과 이전 revision 복원
+- 연결 Source 개수·최신성·변경안 생성을 확인하는 오버레이 패널
 - schema/lint로 stale claim, orphan page, 누락된 source link 점검
 - 긴 문서 chunk materialize
 - Markdown folder import
@@ -190,15 +191,15 @@ Admin은 런타임 연결과 기본 정책을 관리합니다.
 
 | 층 | 의미 | 기본 역할 |
 | --- | --- | --- |
-| raw source | 아직 검토되지 않은 원본 자료와 revision history | 보관, 변환 후보 |
+| raw source | 아직 검토되지 않은 현재 원본 자료 | 보관, 변환 후보 |
 | Wiki change set | LLM이나 직접 승격 흐름이 제안한 하나 이상의 Wiki diff | 적용 전 검토·충돌 확인 |
 | Wiki page | 사용자가 검토·적용하거나 직접 편집한 정리 지식 | RAG 답변 근거 |
 | citation context | 질문마다 선택된 Wiki 문서 조각과 읽기 전용 MCP 결과 | 답변에 들어가는 근거 |
 | thread history | 질문, 답변, trace, citation 기록 | 재사용 가능한 작업 맥락 |
 
-이 구조는 원본을 곧바로 답변에 섞는 방식보다 느릴 수 있습니다. 대신 source revision과 Wiki revision을 연결해 어떤 자료가 답변에 쓰였는지, 사용자가 검토한 지식과 미검토 원본이 어디서 갈라지는지 더 분명합니다.
+이 구조는 원본을 곧바로 답변에 섞는 방식보다 느릴 수 있습니다. 대신 현재 source/Wiki의 revision·hash 메타데이터를 연결해 어떤 자료가 답변에 쓰였는지, 사용자가 검토한 지식과 미검토 원본이 어디서 갈라지는지 더 분명합니다.
 
-Source를 수정하면 기존 row를 삭제·재생성하지 않고 같은 source identity에 revision을 추가합니다. 연결된 Wiki는 마지막으로 반영한 source revision/hash와 현재 revision/hash를 비교해 freshness를 계산합니다. LLM materialize는 현재 Wiki와 source를 읽어 Raw Source 하나당 RAG용 Markdown 초안 하나를 만들며, 주요 내용을 보존한 의미적 재구성을 제안합니다. 적용 시 사용자가 편집한 제목·요약·태그·본문으로 기존 Wiki를 전체 교체하고, source link revision은 한 트랜잭션에서 갱신합니다. Raw Source revision은 이 과정에서 바뀌지 않습니다. Wiki를 직접 편집한 기록은 provenance와 revision에 남고, 이후 AI 변경은 그 편집을 조용히 덮어쓰지 않고 base revision 충돌로 검토를 요구합니다.
+Source를 수정하면 같은 source identity의 현재 row를 교체하고 `source_revision`과 hash를 증가시킵니다. 연결된 Wiki는 마지막으로 반영한 source revision/hash와 현재 값을 비교해 freshness를 계산합니다. LLM materialize는 현재 Wiki와 현재 source를 읽어 Raw Source 하나당 RAG용 Markdown 초안 하나를 만들며, 주요 내용을 보존한 의미적 재구성을 제안합니다. 적용 시 사용자가 편집한 제목·요약·태그·본문으로 기존 Wiki를 전체 교체하고, source link revision은 한 트랜잭션에서 갱신합니다. Raw Source는 이 과정에서 바뀌지 않습니다. Wiki 직접 편집은 현재 provenance와 revision 메타데이터에 반영되고, 이후 AI 변경은 base revision 충돌을 확인해 조용한 덮어쓰기를 막습니다. 과거 Markdown 본문 사본은 별도로 보관하지 않습니다.
 
 Chat 답변은 자동으로 지식이 되지 않습니다. 사용자가 답변의 `Wiki에 저장`을 선택한 경우에만 제목, path, Markdown 본문과 citation Source가 들어 있는 draft를 열고, 사용자가 검토·편집한 뒤 저장합니다.
 
