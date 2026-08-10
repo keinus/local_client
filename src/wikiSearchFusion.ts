@@ -5,6 +5,13 @@ const DEFAULT_WIKI_FUSION_CONFIG = Object.freeze({
   graphWeight: 0.2
 });
 
+const SEMANTIC_FIRST_CONFIG = Object.freeze({
+  rrfK: 60,
+  semanticWeight: 1,
+  lexicalFallbackWeight: 0.5,
+  graphFallbackWeight: 0.1
+});
+
 function positiveNumber(value, fallback) {
   const numberValue = Number(value);
   return Number.isFinite(numberValue) && numberValue > 0 ? numberValue : fallback;
@@ -70,8 +77,46 @@ function fuseWikiSearchCandidates(candidates, config: any = {}) {
     );
 }
 
+function rankWikiSearchCandidatesSemanticFirst(candidates) {
+  return (Array.isArray(candidates) ? candidates : [])
+    .map((candidate) => {
+      const ranks = { ...(candidate?.search_rank_details || {}) };
+      const semantic = reciprocalRankContribution(
+        ranks.semantic,
+        SEMANTIC_FIRST_CONFIG.semanticWeight,
+        SEMANTIC_FIRST_CONFIG.rrfK
+      );
+      const lexical = Math.max(
+        reciprocalRankContribution(ranks.bm25, SEMANTIC_FIRST_CONFIG.lexicalFallbackWeight, SEMANTIC_FIRST_CONFIG.rrfK),
+        reciprocalRankContribution(ranks.trigram, SEMANTIC_FIRST_CONFIG.lexicalFallbackWeight, SEMANTIC_FIRST_CONFIG.rrfK)
+      );
+      const graph = reciprocalRankContribution(
+        ranks.graph,
+        SEMANTIC_FIRST_CONFIG.graphFallbackWeight,
+        SEMANTIC_FIRST_CONFIG.rrfK
+      );
+      const tier = semantic > 0 ? 'semantic' : lexical > 0 ? 'lexical' : graph > 0 ? 'graph' : 'none';
+      const score = tier === 'semantic' ? semantic : tier === 'lexical' ? lexical : tier === 'graph' ? graph : 0;
+      return {
+        ...candidate,
+        search_sources: Array.isArray(candidate?.search_sources) ? [...candidate.search_sources] : candidate?.search_sources,
+        search_rank_details: ranks,
+        fusion_score: score,
+        search_score: score,
+        search_fusion_details: { tier, semantic, lexical, graph }
+      };
+    })
+    .sort((left, right) =>
+      Number(right.search_score || 0) - Number(left.search_score || 0) ||
+      binaryCompare(left.path, right.path) ||
+      binaryCompare(left.id, right.id)
+    );
+}
+
 module.exports = {
   DEFAULT_WIKI_FUSION_CONFIG,
+  SEMANTIC_FIRST_CONFIG,
   reciprocalRankContribution,
-  fuseWikiSearchCandidates
+  fuseWikiSearchCandidates,
+  rankWikiSearchCandidatesSemanticFirst
 };
