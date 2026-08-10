@@ -210,7 +210,7 @@ Every query must include at least two explicitly tracked irrelevant documents:
 1. a document sharing the central query terms but stating the opposite conclusion or condition; and
 2. a document discussing the same entity or topic without answering the query.
 
-Identifier cases include a near-miss identifier, such as a CVE differing by one digit. Cross-lingual cases include target-language hard negatives with the same translated terms and the wrong action or conclusion. These documents have relevance `0` and their IDs are listed in `hardNegativeIds` so they can be evaluated separately.
+Identifier cases include a near-miss identifier, such as a CVE differing by one digit. Cross-lingual cases include target-language hard negatives with the same translated terms and the wrong action or conclusion. These documents have relevance `0` and their stable Wiki paths are listed in `hardNegativePaths` so they can be evaluated separately.
 
 The complete suite therefore contains at least 200 lexical hard-negative documents in addition to relevant and ordinary distractor documents.
 
