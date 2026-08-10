@@ -75,6 +75,7 @@ const suites = [
   electronScript('smoke-rag-memory-no-preflush'),
   electronScript('smoke-rag-eval-metrics'),
   nodeScript('smoke-rag-ranking-fixture'),
+  nodeScript('smoke-wiki-search-fusion'),
   electronScript('smoke-agentic-cancel'),
   electronScript('smoke-agentic-long-form'),
   electronScript('smoke-agentic-tool-validation'),

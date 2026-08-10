@@ -123,6 +123,7 @@
     "smoke:rag-eval-suite": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-rag-eval-suite.js",
     "smoke:rag-eval-metrics": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-rag-eval-metrics.js",
     "smoke:rag-ranking-fixture": "npm run build && node build/scripts/smoke-rag-ranking-fixture.js",
+    "smoke:wiki-search-fusion": "npm run build && node build/scripts/smoke-wiki-search-fusion.js",
     "smoke:rag-chat-40-docs:real": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-rag-chat-40-docs-real-llm.js",
     "smoke:rag-chat-40-docs:real-natural": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-rag-chat-40-docs-real-llm-natural.js",
     "smoke:agentic-cancel": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-cancel.js",
