@@ -1,5 +1,8 @@
 /* eslint-disable no-console */
-const { rankWikiSearchCandidatesSemanticFirst } = require('../src/wikiSearchFusion');
+const {
+  groupSemanticChunkRowsByDoc,
+  rankWikiSearchCandidatesSemanticFirst
+} = require('../src/wikiSearchFusion');
 const { assert } = require('./wiki-smoke-utils');
 
 const rows = rankWikiSearchCandidatesSemanticFirst([
@@ -24,5 +27,25 @@ const tied = rankWikiSearchCandidatesSemanticFirst([
   { id: 'a', path: 'wiki/a.md', search_rank_details: { semantic: 1 } }
 ]);
 assert(tied.map((row) => row.path).join(',') === 'wiki/a.md,wiki/b.md', 'path tie-break is not deterministic');
+
+const grouped = groupSemanticChunkRowsByDoc([
+  { doc_id: 'repeated', semantic_relevance: 0.81, semantic_rank: 2, chunk_index: 0 },
+  { doc_id: 'repeated', semantic_relevance: 0.80, semantic_rank: 3, chunk_index: 1 },
+  { doc_id: 'single', semantic_relevance: 0.82, semantic_rank: 1, chunk_index: 0 },
+  { doc_id: 'tie-b', semantic_relevance: 0.70, semantic_rank: 4, chunk_index: 0 },
+  { doc_id: 'tie-a', semantic_relevance: 0.70, semantic_rank: 4, chunk_index: 0 },
+  { semantic_relevance: 1, semantic_rank: 0 }
+], 4);
+
+assert(
+  grouped.map((row) => row.doc_id).join(',') === 'single,repeated,tie-a,tie-b',
+  `best-chunk document order changed: ${grouped.map((row) => row.doc_id)}`
+);
+assert(grouped[1].semantic_relevance === 0.81, 'weaker repeated chunks inflated document relevance');
+assert(grouped[1].semantic_best_chunk_relevance === 0.81, 'best chunk relevance was not preserved');
+assert(grouped[1].semantic_chunk_count === 2, 'semantic chunk diagnostics changed');
+assert(grouped[1].semantic_multi_hit_boost === 0, 'multi-hit boost was not disabled');
+assert(groupSemanticChunkRowsByDoc(grouped, 2).length === 2, 'semantic document limit changed');
+assert(groupSemanticChunkRowsByDoc(null, 10).length === 0, 'invalid semantic rows should be empty');
 
 console.log(JSON.stringify({ ok: true }));

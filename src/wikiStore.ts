@@ -14,7 +14,10 @@ const {
   isWikiEmbeddingEnabled,
   searchWikiVectorDocs
 } = require('./wikiVectorStore');
-const { rankWikiSearchCandidatesSemanticFirst } = require('./wikiSearchFusion');
+const {
+  groupSemanticChunkRowsByDoc,
+  rankWikiSearchCandidatesSemanticFirst
+} = require('./wikiSearchFusion');
 const { runPagedText } = require('./llmClient');
 const { resolveOpenAiModelProfile, shouldUseThinkParam } = require('./openAiModelProfile');
 const { auditCitations } = require('./citationAudit');
@@ -7327,47 +7330,6 @@ function filterSemanticRowsByRelevance(rows, threshold) {
       semantic_relevance: semanticRowRelevance(row)
     }))
     .filter((row) => cutoff <= 0 || row.semantic_relevance >= cutoff);
-}
-
-function groupSemanticChunkRowsByDoc(rows, limit) {
-  const groups = new Map();
-  for (const row of Array.isArray(rows) ? rows : []) {
-    const docId = String(row?.doc_id || '').trim();
-    if (!docId) continue;
-    const existing = groups.get(docId) || {
-      doc_id: docId,
-      chunks: [],
-      best: null
-    };
-    existing.chunks.push(row);
-    if (!existing.best || Number(row.semantic_relevance || 0) > Number(existing.best.semantic_relevance || 0)) {
-      existing.best = row;
-    }
-    groups.set(docId, existing);
-  }
-  return Array.from(groups.values())
-    .map((group) => {
-      const best = group.best || {};
-      const chunkCount = group.chunks.length;
-      const multiHitBoost = Math.min(0.08, Math.max(0, (chunkCount - 1) * 0.015));
-      return {
-        ...best,
-        semantic_relevance: Math.min(1, Number(best.semantic_relevance || 0) + multiHitBoost),
-        semantic_best_chunk_relevance: Number(best.semantic_relevance || 0),
-        semantic_chunk_count: chunkCount,
-        semantic_multi_hit_boost: multiHitBoost
-      };
-    })
-    .sort((a, b) =>
-      Number(b.semantic_relevance || 0) - Number(a.semantic_relevance || 0) ||
-      Number(a.semantic_rank || 0) - Number(b.semantic_rank || 0) ||
-      String(a.doc_id || '').localeCompare(String(b.doc_id || ''))
-    )
-    .slice(0, Math.max(1, Math.min(100, Number(limit || 20))))
-    .map((row, index) => ({
-      ...row,
-      semantic_rank: index + 1
-    }));
 }
 
 function sqlPlaceholders(values) {

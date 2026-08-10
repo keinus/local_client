@@ -77,6 +77,39 @@ function fuseWikiSearchCandidates(candidates, config: any = {}) {
     );
 }
 
+function groupSemanticChunkRowsByDoc(rows, limit) {
+  const groups = new Map();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const docId = String(row?.doc_id || '').trim();
+    if (!docId) continue;
+    const existing = groups.get(docId) || { doc_id: docId, chunks: [], best: null };
+    existing.chunks.push(row);
+    if (!existing.best || Number(row.semantic_relevance || 0) > Number(existing.best.semantic_relevance || 0)) {
+      existing.best = row;
+    }
+    groups.set(docId, existing);
+  }
+  return Array.from(groups.values())
+    .map((group) => {
+      const best = group.best || {};
+      const bestRelevance = Number(best.semantic_relevance || 0);
+      return {
+        ...best,
+        semantic_relevance: bestRelevance,
+        semantic_best_chunk_relevance: bestRelevance,
+        semantic_chunk_count: group.chunks.length,
+        semantic_multi_hit_boost: 0
+      };
+    })
+    .sort((a, b) =>
+      Number(b.semantic_relevance || 0) - Number(a.semantic_relevance || 0) ||
+      Number(a.semantic_rank || 0) - Number(b.semantic_rank || 0) ||
+      binaryCompare(a.doc_id, b.doc_id)
+    )
+    .slice(0, Math.max(1, Math.min(100, Number(limit || 20))))
+    .map((row, index) => ({ ...row, semantic_rank: index + 1 }));
+}
+
 function rankWikiSearchCandidatesSemanticFirst(candidates) {
   return (Array.isArray(candidates) ? candidates : [])
     .map((candidate) => {
@@ -118,5 +151,6 @@ module.exports = {
   SEMANTIC_FIRST_CONFIG,
   reciprocalRankContribution,
   fuseWikiSearchCandidates,
+  groupSemanticChunkRowsByDoc,
   rankWikiSearchCandidatesSemanticFirst
 };
