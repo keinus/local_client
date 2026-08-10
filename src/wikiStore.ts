@@ -3,6 +3,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const { pathToFileURL } = require('node:url');
+const { performance } = require('node:perf_hooks');
 const {
   upsertWikiVectorDocs,
   deleteWikiVectorDocs,
@@ -13,7 +14,7 @@ const {
   isWikiEmbeddingEnabled,
   searchWikiVectorDocs
 } = require('./wikiVectorStore');
-const { rerankWikiDocs, isWikiRerankEnabled, DEFAULT_RERANK_MODEL } = require('./wikiReranker');
+const { rankWikiSearchCandidatesSemanticFirst } = require('./wikiSearchFusion');
 const { runPagedText } = require('./llmClient');
 const { resolveOpenAiModelProfile, shouldUseThinkParam } = require('./openAiModelProfile');
 const { auditCitations } = require('./citationAudit');
@@ -46,7 +47,7 @@ const DEFAULT_WIKI_CONFIG = Object.freeze({
   vectorSyncMode: 'manual',
   vectorSyncBatchSize: 64,
   rerankProvider: 'local_transformers',
-  rerankModel: DEFAULT_RERANK_MODEL,
+  rerankModel: 'onnx-community/gte-multilingual-reranker-base',
   rerankCandidateLimit: 24,
   rerankBatchSize: 8,
   rerankMaxLength: 512,
@@ -7369,46 +7370,6 @@ function groupSemanticChunkRowsByDoc(rows, limit) {
     }));
 }
 
-function reciprocalRankScore(rank, weight = 1) {
-  const n = Math.max(1, Number(rank || 1));
-  return Number(weight || 1) / (60 + n);
-}
-
-function normalizedSearchText(value) {
-  return String(value || '').toLowerCase();
-}
-
-function fieldContainsAnyTerm(value, terms) {
-  const haystack = normalizedSearchText(value);
-  if (!haystack) return false;
-  return (Array.isArray(terms) ? terms : []).some((term) => {
-    const needle = normalizedSearchText(term).trim();
-    return needle && haystack.includes(needle);
-  });
-}
-
-function wikiDocSearchBoost(doc, query, terms) {
-  const queryText = normalizedSearchText(query).trim();
-  const title = normalizedSearchText(doc?.title);
-  const pathValue = normalizedSearchText(doc?.path || doc?.source_uri);
-  const tags = normalizedSearchText(doc?.tags_text);
-  const summary = normalizedSearchText(doc?.summary);
-  let boost = 0;
-
-  if (queryText) {
-    if (title && title.includes(queryText)) boost += 0.0035;
-    if (pathValue && pathValue.includes(queryText)) boost += 0.0018;
-    if (tags && tags.includes(queryText)) boost += 0.0025;
-    if (summary && summary.includes(queryText)) boost += 0.0012;
-  }
-  if (fieldContainsAnyTerm(doc?.title, terms)) boost += 0.0018;
-  if (fieldContainsAnyTerm(doc?.path || doc?.source_uri, terms)) boost += 0.0012;
-  if (fieldContainsAnyTerm(doc?.tags_text, terms)) boost += 0.0015;
-  if (fieldContainsAnyTerm(doc?.summary, terms)) boost += 0.0008;
-
-  return Math.min(0.006, boost);
-}
-
 function sqlPlaceholders(values) {
   return (Array.isArray(values) ? values : []).map(() => '?').join(', ');
 }
@@ -7601,6 +7562,9 @@ async function searchWikiDocs(dataRoot, input: any = {}, config = {}) {
   const bm25Ms = Date.now() - bm25StartedAt;
   const bm25Rows = Array.isArray(bm25Detailed.bm25Rows) ? bm25Detailed.bm25Rows : bm25Detailed.rows;
   const trigramRows = Array.isArray(bm25Detailed.trigramRows) ? bm25Detailed.trigramRows : [];
+  const sourceWarnings = Array.isArray(bm25Detailed?.debug?.sourceWarnings)
+    ? [...bm25Detailed.debug.sourceWarnings]
+    : [];
   const merged = new Map();
   const addCandidate = (doc, source, rank, rawScore = 0) => {
     if (!doc?.id || doc.status !== 'active') return;
@@ -7610,16 +7574,11 @@ async function searchWikiDocs(dataRoot, input: any = {}, config = {}) {
     const key = doc.id;
     const existing = merged.get(key) || {
       ...doc,
-      search_score: 0,
-      search_rrf_score: 0,
       search_sources: [],
       search_rank_details: {},
       search_raw_scores: {}
     };
-    const sourceWeight = source === 'semantic' ? 0.9 : source === 'trigram' ? 0.7 : source === 'graph' ? 0.35 : 1;
     const sourceRank = Math.max(1, Number(rank || 1));
-    existing.search_rrf_score += reciprocalRankScore(sourceRank, sourceWeight);
-    existing.search_score = Number(existing.search_rrf_score || 0);
     existing.search_rank_details[source] = existing.search_rank_details[source]
       ? Math.min(Number(existing.search_rank_details[source]), sourceRank)
       : sourceRank;
@@ -7720,85 +7679,53 @@ async function searchWikiDocs(dataRoot, input: any = {}, config = {}) {
       });
     } catch (err) {
       semanticDebug.push({ error: err.message });
+      sourceWarnings.push({ channel: 'semantic', code: 'semantic_unavailable', error: err.message });
       // Semantic search is optional; BM25 remains authoritative fallback.
     } finally {
       semanticMs = Date.now() - semanticStartedAt;
     }
+  } else if (query && !rawOnly && input.semantic !== false) {
+    const reason = cfg.semanticSearchEnabled === false
+      ? 'disabled'
+      : vectorSyncedCount <= 0
+        ? 'no_synced_vectors'
+        : !semanticIdentity.ready
+          ? String(semanticIdentity.supportReason || semanticIdentity.rebuildState?.reason || 'vector_identity_unavailable')
+          : !isWikiEmbeddingEnabled(cfg)
+            ? 'embedding_disabled'
+            : 'unavailable';
+    sourceWarnings.push({ channel: 'semantic', code: 'semantic_unavailable', reason });
   }
 
   let graphDebug = [];
   let graphCandidateCount = 0;
   let graphMs = 0;
   if (query && input.graph !== false && merged.size > 0 && !rawOnly) {
-    const graph = searchWikiDocsGraphCandidates(
-      dataRoot,
-      Array.from(merged.values()),
-      { ...input, limit: Math.max(limit, Math.min(40, candidateLimit)) },
-      cfg
-    );
-    graphDebug = graph.debug;
-    graphCandidateCount = graph.rows.length;
-    graphMs = graph.ms;
-    graph.rows.forEach((doc, index) => addCandidate(doc, 'graph', index + 1, Number(doc.graph_score || 0)));
-  }
-
-  const terms = Array.isArray(bm25Detailed?.debug?.terms) ? bm25Detailed.debug.terms : [];
-  let rerankDebug: any = { enabled: false };
-  let rerankMs = 0;
-  const mergeStartedAt = Date.now();
-  const rankedCandidates = Array.from(merged.values())
-    .map((doc) => {
-      const boost = wikiDocSearchBoost(doc, query, terms);
-      const multiSourceBoost = Math.min(0.006, Math.max(0, (doc.search_sources.length - 1) * 0.003));
-      const finalScore = Number(doc.search_rrf_score || 0) + boost + multiSourceBoost;
-      return {
-        ...doc,
-        search_score: finalScore,
-        rerank_score: finalScore,
-        rerank_applied: false,
-        search_boost: boost,
-        search_multi_source_boost: multiSourceBoost
-      };
-    })
-    .sort((a, b) => b.search_score - a.search_score || String(a.path || '').localeCompare(String(b.path || '')));
-
-  let hits = rankedCandidates;
-  if (query && isWikiRerankEnabled(cfg) && rankedCandidates.length > 1) {
-    const rerankStartedAt = Date.now();
+    const graphStartedAt = Date.now();
     try {
-      const rerankCandidateLimit = Math.max(
-        limit,
-        Math.min(candidateLimit, Number(cfg.rerankCandidateLimit || 24))
-      );
-      const rerankInput = hydrateSearchDocs(
+      const graph = searchWikiDocsGraphCandidates(
         dataRoot,
-        rankedCandidates.slice(0, Math.max(1, Math.min(100, rerankCandidateLimit))),
+        Array.from(merged.values()),
+        { ...input, limit: Math.max(limit, Math.min(40, candidateLimit)) },
         cfg
       );
-      const reranked = await rerankWikiDocs(dataRoot, query, rerankInput, { wiki: cfg });
-      rerankDebug = reranked.debug || { enabled: true };
-      const rerankedIds = new Set((Array.isArray(reranked.hits) ? reranked.hits : []).map((row) => String(row.id || '')));
-      hits = [
-        ...(Array.isArray(reranked.hits) ? reranked.hits : []),
-        ...rankedCandidates.filter((row) => !rerankedIds.has(String(row.id || '')))
-      ].sort((a, b) =>
-        Number(b.rerank_score ?? b.search_score ?? 0) - Number(a.rerank_score ?? a.search_score ?? 0) ||
-        Number(b.search_score || 0) - Number(a.search_score || 0) ||
-        String(a.path || '').localeCompare(String(b.path || ''))
-      );
+      graphDebug = graph.debug;
+      graphCandidateCount = graph.rows.length;
+      graphMs = graph.ms;
+      graph.rows.forEach((doc, index) => addCandidate(doc, 'graph', index + 1, Number(doc.graph_score || 0)));
     } catch (err) {
-      rerankDebug = {
-        enabled: true,
-        error: err.message,
-        fallback: 'search_score'
-      };
-    } finally {
-      rerankMs = Date.now() - rerankStartedAt;
+      graphMs = Date.now() - graphStartedAt;
+      graphDebug = [{ error: err.message }];
+      sourceWarnings.push({ channel: 'graph', code: 'graph_unavailable', error: err.message });
     }
   }
 
-  hits = hydrateSearchDocs(dataRoot, hits.slice(0, limit), cfg);
-  const mergeMs = Date.now() - mergeStartedAt;
+  const rankingStartedAt = performance.now();
+  const rankedCandidates = rankWikiSearchCandidatesSemanticFirst(Array.from(merged.values())).slice(0, 100);
+  const rankingMs = performance.now() - rankingStartedAt;
+  const hydrateStartedAt = performance.now();
+  const hits = hydrateSearchDocs(dataRoot, rankedCandidates.slice(0, limit), cfg);
+  const hydrateMs = performance.now() - hydrateStartedAt;
   const totalMs = Date.now() - startedAt;
 
   if (input.debug === true) {
@@ -7820,8 +7747,8 @@ async function searchWikiDocs(dataRoot, input: any = {}, config = {}) {
           trigram: trigramRows.length,
           semantic: semanticCandidateCount,
           graph: graphCandidateCount,
-          rerank: Number(rerankDebug?.candidateCount || 0),
           merged: merged.size,
+          semanticFirst: rankedCandidates.length,
           returned: hits.length
         },
         timings: {
@@ -7831,23 +7758,32 @@ async function searchWikiDocs(dataRoot, input: any = {}, config = {}) {
           trigram_ms: Number(dbTimings.trigram_ms || 0),
           semantic_ms: semanticMs,
           graph_ms: graphMs,
-          rerank_ms: rerankMs,
-          merge_ms: mergeMs,
+          ranking_ms: rankingMs,
+          hydrate_ms: hydrateMs,
           db_total_ms: Number(dbTimings.total_ms || 0)
         },
+        sourceWarnings,
         semanticHits: semanticDebug,
         graphHits: graphDebug,
-        rerank: rerankDebug,
+        semanticFirstCandidates: rankedCandidates.map((row) => ({
+          id: row.id,
+          path: row.path,
+          title: row.title,
+          layer: row.layer,
+          type: row.type,
+          sources: row.search_sources,
+          ranks: row.search_rank_details,
+          rawScores: row.search_raw_scores,
+          score: Number(row.search_score || 0),
+          fusion: row.search_fusion_details
+        })),
         mergedHits: hits.map((row, index) => ({
           rank: index + 1,
           path: row.path,
           title: row.title,
           sources: row.search_sources,
           score: Number(row.search_score || 0),
-          rerankScore: row.rerank_score == null ? null : Number(row.rerank_score),
-          rerankModelScore: row.rerank_model_score == null ? null : Number(row.rerank_model_score),
-          rrfScore: Number(row.search_rrf_score || 0),
-          boost: Number(row.search_boost || 0),
+          fusion: row.search_fusion_details || {},
           ranks: row.search_rank_details || {}
         }))
       }
@@ -7866,7 +7802,16 @@ function searchWikiDocsInDbDetailed(db, input: any = {}) {
   const limit = Math.max(1, Math.min(100, Number(input.limit || input.bm25Limit || 20)));
   const search = buildWikiFtsSearch(query, { maxTerms: input.maxTerms || 16 });
   if (!query || !search.bm25Query) {
-    return { rows: [], debug: { ...search, bm25Hits: [], trigramHits: [], timings: { total_ms: Date.now() - startedAt, fts_ms: 0, trigram_ms: 0 } } };
+    return {
+      rows: [],
+      debug: {
+        ...search,
+        sourceWarnings: [],
+        bm25Hits: [],
+        trigramHits: [],
+        timings: { total_ms: Date.now() - startedAt, fts_ms: 0, trigram_ms: 0 }
+      }
+    };
   }
   const layerPredicate = wikiSearchLayerPredicate(input);
   const freshnessPredicate = wikiFreshnessRagPredicate(input, 'd');
@@ -7884,29 +7829,39 @@ function searchWikiDocsInDbDetailed(db, input: any = {}) {
     String(indexVersionRow?.vector_updated_at || '')
   ].join(':');
 
+  const sourceWarnings = [];
   const ftsStartedAt = Date.now();
-  const bm25Rows = db.prepare(
-    `SELECT ${WIKI_LIST_DOCS_METADATA_SELECT}, bm25(wiki_docs_fts, 0.0, 6.0, 3.0, 1.0, 1.0, 4.0) AS score
-     FROM wiki_docs_fts
-     JOIN wiki_docs d ON d.id = wiki_docs_fts.doc_id
-     WHERE wiki_docs_fts MATCH @query AND d.status = 'active' ${layerPredicate} ${freshnessPredicate}
-     ORDER BY score ASC, CASE WHEN d.layer = 'wiki' THEN 0 WHEN d.layer = 'system' THEN 1 ELSE 2 END
-     LIMIT @limit`
-  ).all({ query: search.bm25Query, limit });
+  let bm25Rows = [];
+  try {
+    bm25Rows = db.prepare(
+      `SELECT ${WIKI_LIST_DOCS_METADATA_SELECT}, bm25(wiki_docs_fts, 0.0, 6.0, 3.0, 1.0, 1.0, 4.0) AS score
+       FROM wiki_docs_fts
+       JOIN wiki_docs d ON d.id = wiki_docs_fts.doc_id
+       WHERE wiki_docs_fts MATCH @query AND d.status = 'active' ${layerPredicate} ${freshnessPredicate}
+       ORDER BY score ASC, CASE WHEN d.layer = 'wiki' THEN 0 WHEN d.layer = 'system' THEN 1 ELSE 2 END
+       LIMIT @limit`
+    ).all({ query: search.bm25Query, limit });
+  } catch (err) {
+    sourceWarnings.push({ channel: 'bm25', code: 'bm25_unavailable', error: err.message });
+  }
   const ftsMs = Date.now() - ftsStartedAt;
 
   let trigramRows = [];
   let trigramMs = 0;
   if (search.trigramQuery) {
     const trigramStartedAt = Date.now();
-    trigramRows = db.prepare(
-      `SELECT ${WIKI_LIST_DOCS_METADATA_SELECT}, bm25(wiki_docs_trigram_fts) AS score
-       FROM wiki_docs_trigram_fts
-       JOIN wiki_docs d ON d.id = wiki_docs_trigram_fts.doc_id
-       WHERE wiki_docs_trigram_fts MATCH @query AND d.status = 'active' ${layerPredicate} ${freshnessPredicate}
-       ORDER BY score ASC, CASE WHEN d.layer = 'wiki' THEN 0 WHEN d.layer = 'system' THEN 1 ELSE 2 END
-       LIMIT @limit`
-    ).all({ query: search.trigramQuery, limit });
+    try {
+      trigramRows = db.prepare(
+        `SELECT ${WIKI_LIST_DOCS_METADATA_SELECT}, bm25(wiki_docs_trigram_fts) AS score
+         FROM wiki_docs_trigram_fts
+         JOIN wiki_docs d ON d.id = wiki_docs_trigram_fts.doc_id
+         WHERE wiki_docs_trigram_fts MATCH @query AND d.status = 'active' ${layerPredicate} ${freshnessPredicate}
+         ORDER BY score ASC, CASE WHEN d.layer = 'wiki' THEN 0 WHEN d.layer = 'system' THEN 1 ELSE 2 END
+         LIMIT @limit`
+      ).all({ query: search.trigramQuery, limit });
+    } catch (err) {
+      sourceWarnings.push({ channel: 'trigram', code: 'trigram_unavailable', error: err.message });
+    }
     trigramMs = Date.now() - trigramStartedAt;
   }
   const bm25Docs = bm25Rows.map((row) => rowToDoc({ ...row, search_match_type: 'bm25' }));
@@ -7929,6 +7884,7 @@ function searchWikiDocsInDbDetailed(db, input: any = {}) {
       ...search,
       indexVersion,
       vectorSyncedCount: Number(indexVersionRow?.vector_synced_count || 0),
+      sourceWarnings,
       timings: {
         total_ms: Date.now() - startedAt,
         fts_ms: ftsMs,
