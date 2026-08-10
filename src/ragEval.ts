@@ -132,6 +132,23 @@ function summarizeRows(rows) {
   };
 }
 
+function evaluateRagQualityGates(actual: any = {}, baseline: any = {}) {
+  const thresholds = {
+    hitAtKRate: Number(baseline.hitAtKRate || 0) - 0.02,
+    ndcgAt5: Number(baseline.ndcgAt5 || 0) * 0.95,
+    hardNegativePairAccuracy: 0.95,
+    hardNegativeOutrankRate: Number(baseline.hardNegativeOutrankRate || 0) + 0.02
+  };
+  const epsilon = 1e-12;
+  const checks = {
+    hitAt5: Number(actual.hitAtKRate || 0) + epsilon >= thresholds.hitAtKRate,
+    ndcgAt5: Number(actual.ndcgAt5 || 0) + epsilon >= thresholds.ndcgAt5,
+    hardNegativePairAccuracy: Number(actual.hardNegativePairAccuracy || 0) + epsilon >= thresholds.hardNegativePairAccuracy,
+    hardNegativeOutrankRate: Number(actual.hardNegativeOutrankRate || 0) <= thresholds.hardNegativeOutrankRate + epsilon
+  };
+  return { passed: Object.values(checks).every(Boolean), checks, thresholds };
+}
+
 async function evaluateRagSearchCases(dataRoot, cases, config = {}, options: any = {}) {
   const rows = [];
   for (const testCase of asArray(cases)) {
@@ -210,6 +227,7 @@ function writeRagEvalReport(report, outputDir) {
 
 module.exports = {
   evaluateRankedHits,
+  evaluateRagQualityGates,
   evaluateRagSearchCase,
   evaluateRagSearchCases,
   renderRagEvalMarkdown,
