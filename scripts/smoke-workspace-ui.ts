@@ -27,6 +27,43 @@ async function evaluateWithRetry(client, expression, timeoutMs = 30000) {
   throw lastError || new Error('evaluate_timeout');
 }
 
+function buildPersistentNavigationExpression() {
+  return `
+    (async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const waitFor = async (predicate, timeoutMs = 30000) => {
+        const started = Date.now();
+        while (Date.now() - started < timeoutMs) {
+          if (predicate()) return;
+          await wait(100);
+        }
+        throw new Error('persistent_navigation_wait_timeout');
+      };
+      await waitFor(() => window.appApi && document.querySelectorAll('#menu [data-view]').length === 4);
+      const initialWorkspaceButton = document.querySelector('[data-view="workspace"]');
+      const snapshots = [];
+      for (const view of ['workspace', 'agentic', 'knowledge', 'admin', 'workspace']) {
+        document.querySelector('[data-view="' + view + '"]')?.click();
+        await waitFor(() => document.body.dataset.activeView === view);
+        await wait(50);
+        snapshots.push({
+          view,
+          width: Math.round(document.getElementById('sideNav')?.getBoundingClientRect?.().width || 0),
+          brandCopyVisible: window.getComputedStyle(document.querySelector('.brand > div:not(.brand-mark)')).display !== 'none',
+          menuDetailVisible: window.getComputedStyle(document.querySelector('.menu-item-detail')).display !== 'none',
+          overviewVisible: window.getComputedStyle(document.querySelector('.nav-overview')).display !== 'none',
+          workspaceButtonPreserved: initialWorkspaceButton === document.querySelector('[data-view="workspace"]')
+        });
+      }
+      return {
+        ok: true,
+        snapshots,
+        visibleViews: [...document.querySelectorAll('.main-panel > .view:not(.hidden)')].map((element) => element.id)
+      };
+    })();
+  `;
+}
+
 function assertWorkspaceStreamScrollPolicy() {
   const repoRoot = path.resolve(__dirname, '..', '..');
   const source = rendererFunctionSource(readRendererSources(repoRoot), 'renderMessages');
@@ -302,6 +339,7 @@ function buildDesktopExpression() {
       const proseRect = rect('#chatMessages .message.assistant .markdown-viewer > p');
       const userRect = rect('#chatMessages .message.user');
       const assistantRect = rect('#chatMessages .message.assistant');
+      const globalWorkspaceMenuButton = document.querySelector('[data-view="workspace"]');
 
       const threadSearch = document.getElementById('threadSearch');
       threadSearch.value = 'pasted';
@@ -335,12 +373,20 @@ function buildDesktopExpression() {
       const adminRecoveryOpenedConnection = document.querySelector('[data-admin-page="ai-connection"]')?.classList.contains('active') === true;
       document.querySelector('[data-view="workspace"]')?.click();
       await waitFor(() => document.body.dataset.activeView === 'workspace');
+      const globalBrandCopyVisible = window.getComputedStyle(document.querySelector('.brand > div:not(.brand-mark)')).display !== 'none';
+      const globalMenuDetailVisible = window.getComputedStyle(document.querySelector('.menu-item-detail')).display !== 'none';
+      const globalOverviewVisible = window.getComputedStyle(document.querySelector('.nav-overview')).display !== 'none';
+      const globalMenuButtonPreserved = globalWorkspaceMenuButton === document.querySelector('[data-view="workspace"]');
 
       return {
         ok: true,
         viewport: { width: innerWidth, height: innerHeight },
         activeView: document.body.dataset.activeView || '',
         globalRailWidth: Math.round(globalRailRect?.width || 0),
+        globalBrandCopyVisible,
+        globalMenuDetailVisible,
+        globalOverviewVisible,
+        globalMenuButtonPreserved,
         conversationRailWidth: Math.round(conversationRailRect?.width || 0),
         transcriptHeight: Math.round(transcriptRect?.height || 0),
         composerHeight: Math.round(composerRect?.height || shortComposerHeight || 0),
@@ -660,6 +706,7 @@ function buildFocusedLayoutExpression() {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
+  const navigationOnly = process.argv.includes('--navigation-only');
   assertWorkspaceStreamScrollPolicy();
   await waitForDebugger(args.port);
   const page = await pickPageTarget(args.port);
@@ -679,15 +726,33 @@ async function main() {
       mobile: false
     });
 
+    const navigation = await client.evaluate(buildPersistentNavigationExpression());
+    assert(navigation && navigation.ok === true, 'expected persistent navigation result');
+    for (const snapshot of navigation.snapshots || []) {
+      assert(snapshot.width === 246, `global navigation width changed in ${snapshot.view}: ${snapshot.width}`);
+      assert(snapshot.brandCopyVisible === true, `global brand copy hidden in ${snapshot.view}`);
+      assert(snapshot.menuDetailVisible === true, `global menu detail hidden in ${snapshot.view}`);
+      assert(snapshot.overviewVisible === true, `global overview hidden in ${snapshot.view}`);
+      assert(snapshot.workspaceButtonPreserved === true, `global menu DOM rebuilt in ${snapshot.view}`);
+    }
+    assert(JSON.stringify(navigation.visibleViews) === JSON.stringify(['view-workspace']),
+      `workspace visibility changed after navigation loop: ${JSON.stringify(navigation.visibleViews)}`);
+    if (navigationOnly) {
+      console.log(JSON.stringify({ navigation }));
+      return;
+    }
+
     const desktop = await client.evaluate(buildDesktopExpression());
     assert(desktop && desktop.ok === true, 'expected desktop result');
     assert(desktop.viewport.width === 1440 && desktop.viewport.height === 900, 'desktop viewport changed');
     assert(desktop.activeView === 'workspace', 'Chat should publish the active Shell view');
-    assert(desktop.globalRailWidth <= 96, `Chat global rail too wide: ${desktop.globalRailWidth}`);
-    assert(
-      desktop.globalRailWidth + desktop.conversationRailWidth <= 430,
-      `Fixed Chat navigation exceeds approved width: ${desktop.globalRailWidth + desktop.conversationRailWidth}`
-    );
+    assert(desktop.globalRailWidth === 246, `global navigation width changed: ${desktop.globalRailWidth}`);
+    assert(desktop.globalBrandCopyVisible === true, 'Chat hid global brand copy');
+    assert(desktop.globalMenuDetailVisible === true, 'Chat hid global menu detail');
+    assert(desktop.globalOverviewVisible === true, 'Chat hid global overview');
+    assert(desktop.globalMenuButtonPreserved === true, 'top-level navigation rebuilt the global menu DOM');
+    assert(desktop.conversationRailWidth >= 300 && desktop.conversationRailWidth <= 320,
+      `Chat conversation navigation width changed: ${desktop.conversationRailWidth}`);
     assert(desktop.transcriptHeight >= 580, `Desktop transcript too short: ${desktop.transcriptHeight}`);
     assert(desktop.composerHeight <= 120, `Short composer too tall: ${desktop.composerHeight}`);
     assert(desktop.proseWidth > 0 && desktop.proseWidth <= 800, `Assistant prose too wide: ${desktop.proseWidth}`);

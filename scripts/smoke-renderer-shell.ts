@@ -408,11 +408,42 @@ async function checkNavigationBehavior() {
     }
   };
   const knowledgeView = { inert: false, classList: classList('view-knowledge') };
+  let menuHtml = '';
+  let menuWrites = 0;
+  let menuButtons = [];
+  function menuButton(view) {
+    return {
+      dataset: { view },
+      classList: classList(`menu-${view}`),
+      attributes: {},
+      addEventListener(type, listener) {
+        calls.push(`menu-${view}:listen:${type}`);
+        this.listener = listener;
+      },
+      setAttribute(name, value) {
+        calls.push(`menu-${view}:set:${name}:${value}`);
+        this.attributes[name] = value;
+      },
+      removeAttribute(name) {
+        calls.push(`menu-${view}:remove:${name}`);
+        delete this.attributes[name];
+      }
+    };
+  }
   const menu = {
-    innerHTML: '',
+    get innerHTML() {
+      return menuHtml;
+    },
+    set innerHTML(value) {
+      menuHtml = value;
+      menuWrites += 1;
+      menuButtons = value
+        ? ['workspace', 'agentic', 'knowledge', 'admin'].map(menuButton)
+        : [];
+    },
     querySelectorAll(selector) {
       calls.push(`menu:query:${selector}`);
-      return [];
+      return selector === '.menu-item' ? menuButtons : [];
     }
   };
   const sidebarSummary = { innerHTML: '' };
@@ -516,28 +547,35 @@ async function checkNavigationBehavior() {
   calls.length = 0;
   navigation.render();
   assert(body.dataset.activeView === 'workspace', `Shell active view dataset changed: ${body.dataset.activeView}`);
-  assertSubsequence(calls, [
-    'render-chat-sidebar',
-    'render-chat-workspace',
-    'render-agentic',
-    'render-knowledge',
-    'render-admin',
-    'render-chat-conversation',
-    'after:2',
-    'sync-find:false'
-  ], 'Shell render order changed');
+  assert(menuWrites === 1, `Shell menu should mount once, got ${menuWrites} writes`);
+  assert(
+    JSON.stringify(calls.filter((entry) => entry.startsWith('render-'))) === JSON.stringify([
+      'render-chat-sidebar', 'render-chat-workspace', 'render-chat-conversation'
+    ]),
+    `workspace navigation rendered inactive features:${JSON.stringify(calls)}`
+  );
+  assertSubsequence(calls, ['after:2', 'sync-find:false'], 'workspace find sync order changed');
 
   state.view = 'knowledge';
   allowNavigation = false;
   navigation.setView('workspace');
   assert(state.view === 'knowledge', 'rejected Knowledge navigation mutated the active view');
   allowNavigation = true;
+  calls.length = 0;
   navigation.setView('operations');
   assert(state.view === 'admin', 'operations view alias changed');
-  navigation.render();
   assert(body.dataset.activeView === 'admin', `Shell admin view dataset changed: ${body.dataset.activeView}`);
+  assert(menuWrites === 1, `Shell menu DOM was rebuilt ${menuWrites} times`);
+  assert(
+    JSON.stringify(calls.filter((entry) => entry.startsWith('render-'))) === JSON.stringify(['render-admin']),
+    `Admin navigation rendered inactive features:${JSON.stringify(calls)}`
+  );
+  assert(menuButtons.find((button) => button.dataset.view === 'admin')?.attributes['aria-current'] === 'page',
+    'Admin navigation item was not synchronized on the stable menu');
+
   navigation.setView('missing');
   assert(state.view === 'workspace', 'invalid view fallback changed');
+  assert(menuWrites === 1, `Unknown-view fallback rebuilt the Shell menu: ${menuWrites}`);
 
   navigation.renderSidebarSummary();
   const upstreamIndex = sidebarSummary.innerHTML.indexOf('Upstream');

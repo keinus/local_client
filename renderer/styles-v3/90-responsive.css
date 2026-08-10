@@ -743,12 +743,8 @@
   }
 }
 
-/* Focused Canvas responsive behavior stays transcript-first. */
+/* Focused Canvas conversation rail stays transcript-first. */
 @media (max-width: 1180px) and (min-width: 1081px) {
-  body[data-active-view='workspace'] .app-shell {
-    grid-template-columns: 84px minmax(0, 1fr);
-  }
-
   #view-workspace .workspace-focused-shell {
     grid-template-columns: 260px minmax(0, 1fr);
   }

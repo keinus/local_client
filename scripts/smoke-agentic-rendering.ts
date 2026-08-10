@@ -1770,6 +1770,15 @@ function buildEventScrollExpression() {
       box.style.minHeight = '0';
       box.style.maxHeight = '260px';
       await waitFor(() => box.isConnected && box.scrollHeight > box.clientHeight + 2000);
+      let previousScrollHeight = -1;
+      let stableScrollFrames = 0;
+      await waitFor(async () => {
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+        const scrollHeight = box.scrollHeight;
+        stableScrollFrames = scrollHeight === previousScrollHeight ? stableScrollFrames + 1 : 0;
+        previousScrollHeight = scrollHeight;
+        return stableScrollFrames >= 2;
+      });
       box.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -240 }));
       box.scrollTop = Math.round((box.scrollHeight - box.clientHeight) * 0.55);
       box.dispatchEvent(new Event('scroll'));

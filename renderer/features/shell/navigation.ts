@@ -181,23 +181,33 @@ function createShellNavigation({
   function renderMenu() {
     const container = document.getElementById('menu');
     if (!container) return;
-    container.innerHTML = MENU.map((item) => {
-      const active = state.view === item.key ? 'active' : '';
-      return `
-        <button type="button" class="menu-item ${active}" data-view="${item.key}" ${active ? 'aria-current="page"' : ''}>
-          <span class="menu-item-icon">${navIconHtml(item.key)}</span>
-          <span class="menu-item-copy">
-            <span class="menu-item-label">${esc(item.label)}</span>
-            <span class="menu-item-detail">${esc(item.detail)}</span>
-          </span>
-        </button>
-      `;
-    }).join('');
-
-    container.querySelectorAll('.menu-item').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        setView(btn.dataset.view);
+    let buttons = Array.from(container.querySelectorAll('.menu-item'));
+    if (!buttons.length) {
+      container.innerHTML = MENU.map((item) => `
+          <button type="button" class="menu-item" data-view="${item.key}">
+            <span class="menu-item-icon">${navIconHtml(item.key)}</span>
+            <span class="menu-item-copy">
+              <span class="menu-item-label">${esc(item.label)}</span>
+              <span class="menu-item-detail">${esc(item.detail)}</span>
+            </span>
+          </button>
+        `).join('');
+      buttons = Array.from(container.querySelectorAll('.menu-item'));
+      buttons.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          setView(btn.dataset.view);
+        });
       });
+    }
+
+    buttons.forEach((btn) => {
+      const active = state.view === btn.dataset.view;
+      btn.classList.toggle('active', active);
+      if (active) {
+        btn.setAttribute('aria-current', 'page');
+      } else {
+        btn.removeAttribute('aria-current');
+      }
     });
   }
 
@@ -219,13 +229,19 @@ function createShellNavigation({
     });
 
     renderMenu();
-    renderChatSidebar();
-    renderChatWorkspaceMode();
-    renderAgentic();
-    renderKnowledge();
-    renderAdmin();
-    renderChatConversation();
-    afterConversationRender(() => syncVisibleConversationFindHighlights({ scroll: false }), 2);
+    if (state.view === 'workspace') {
+      renderChatSidebar();
+      renderChatWorkspaceMode();
+      renderChatConversation();
+      afterConversationRender(() => syncVisibleConversationFindHighlights({ scroll: false }), 2);
+    } else if (state.view === 'agentic') {
+      renderAgentic();
+      afterConversationRender(() => syncVisibleConversationFindHighlights({ scroll: false }), 2);
+    } else if (state.view === 'knowledge') {
+      renderKnowledge();
+    } else if (state.view === 'admin') {
+      renderAdmin();
+    }
   }
 
   return {
