@@ -4,11 +4,12 @@ const os = require('node:os');
 const path = require('node:path');
 const { performance } = require('node:perf_hooks');
 const { defaultConfig } = require('../src/config');
-const { initWiki, createWikiDoc, retryVectorSyncQueue, wikiStats } = require('../src/wikiStore');
+const { initWiki, createWikiDoc, retryVectorSyncQueue, searchWikiDocs, wikiStats } = require('../src/wikiStore');
 const { closeWikiVectorDbs } = require('../src/wikiVectorStore');
 const { installEmbeddingHost, closeEmbeddingHost } = require('../src/embeddingHost');
 const { closeAllAppDbs } = require('../src/sqliteDb');
-const { evaluateRagSearchCases } = require('../src/ragEval');
+const { evaluateRankedHits, evaluateRagQualityGates } = require('../src/ragEval');
+const { rankWikiSearchCandidatesSemanticFirst } = require('../src/wikiSearchFusion');
 const { seedDocs, cases, assertRankingFixture } = require('./fixtures/rag-ranking-eval-cases');
 
 function argValue(name, fallback = '') {
@@ -24,38 +25,37 @@ function rounded(value, digits = 3) {
   return Math.round(Number(value || 0) * factor) / factor;
 }
 
-function reportFor(system, config, evaluation, elapsedMs) {
+function average(rows, field) {
+  return rows.length ? rows.reduce((sum, row) => sum + Number(row[field] || 0), 0) / rows.length : 0;
+}
+
+function summarizeRows(rows) {
+  const values = Array.isArray(rows) ? rows : [];
   return {
-    system,
-    generatedAt: new Date().toISOString(),
-    config: {
-      embeddingProvider: config.wiki.embeddingProvider,
-      embeddingModel: config.wiki.embeddingModel,
-      embeddingDevice: config.wiki.embeddingDevice,
-      embeddingDtype: config.wiki.embeddingDtype,
-      bm25Limit: config.wiki.bm25Limit,
-      semanticLimit: config.wiki.semanticLimit,
-      semanticScoreThreshold: config.wiki.semanticScoreThreshold,
-      rerankModel: config.wiki.rerankModel,
-      rerankDtype: config.wiki.rerankDtype,
-      rerankCandidateLimit: config.wiki.rerankCandidateLimit,
-      rerankScoreWeight: config.wiki.rerankScoreWeight
-    },
-    elapsedMs: rounded(elapsedMs),
-    count: evaluation.count,
-    summary: evaluation.summary,
-    slices: evaluation.slices,
-    rows: evaluation.rows
+    count: values.length,
+    hitAtKRate: values.length ? values.filter((row) => row.hitAtK).length / values.length : 0,
+    mrrAt10: average(values, 'mrrAt10'),
+    ndcgAt5: average(values, 'ndcgAt5'),
+    hardNegativePairAccuracy: average(values, 'hardNegativePairAccuracy'),
+    hardNegativeOutrankRate: values.length ? values.filter((row) => row.hardNegativeOutrank).length / values.length : 0,
+    hardNegativeAt5Rate: values.length ? values.filter((row) => row.hardNegativeAt5).length / values.length : 0,
+    averageLatencyMs: average(values, 'elapsedMs')
   };
 }
 
-async function evaluateSystem(dataRoot, system, config) {
-  const startedAt = performance.now();
-  console.log(JSON.stringify({ type: 'evaluation_start', system, cases: cases.length }));
-  const evaluation = await evaluateRagSearchCases(dataRoot, cases, config, { topK: 5 });
-  const report = reportFor(system, config, evaluation, performance.now() - startedAt);
-  console.log(JSON.stringify({ type: 'evaluation_complete', system, summary: report.summary, elapsedMs: report.elapsedMs }));
-  return report;
+function summarizeSlices(rows) {
+  return Object.fromEntries(
+    [...new Set((Array.isArray(rows) ? rows : []).map((row) => String(row.slice || 'unspecified')))]
+      .map((slice) => [slice, summarizeRows(rows.filter((row) => row.slice === slice))])
+  );
+}
+
+function readBaseline(outputDir) {
+  const baselinePath = path.join(outputDir, 'gte-baseline.json');
+  if (!fs.existsSync(baselinePath)) throw new Error(`gte_baseline_missing:${baselinePath}`);
+  const report = JSON.parse(fs.readFileSync(baselinePath, 'utf8'));
+  if (report.system !== 'gte-q8' || report.count !== 100) throw new Error('gte_baseline_invalid');
+  return { baselinePath, report };
 }
 
 function writeReport(outputDir, filename, report) {
@@ -65,9 +65,72 @@ function writeReport(outputDir, filename, report) {
   return outputPath;
 }
 
+function candidatesFromDebug(result) {
+  return (result.debug?.fusionCandidates || []).map((row) => ({
+    id: row.id,
+    path: row.path,
+    search_sources: row.sources,
+    search_rank_details: row.ranks,
+    search_raw_scores: row.rawScores
+  }));
+}
+
+async function retrieveCasesOnce(dataRoot, selectedCases, config) {
+  const rows = [];
+  for (const testCase of selectedCases) {
+    const result = await searchWikiDocs(dataRoot, {
+      query: testCase.query,
+      limit: 10,
+      candidateLimit: 100,
+      semanticLimit: 60,
+      debug: true
+    }, config);
+    rows.push({ testCase, candidates: candidatesFromDebug(result), timings: result.debug?.timings || {} });
+  }
+  return rows;
+}
+
+async function runSemanticFirstValidation(dataRoot, config, outputDir, baseline) {
+  const validationCases = cases.filter((testCase) => testCase.partition === 'validation');
+  const startedAt = performance.now();
+  const baselineRows = baseline.rows.filter((row) => row.partition === 'validation');
+  const baselineSummary = summarizeRows(baselineRows);
+  const retrieved = await retrieveCasesOnce(dataRoot, validationCases, config);
+  const rows = retrieved.map(({ testCase, candidates, timings }) => {
+    const hits = rankWikiSearchCandidatesSemanticFirst(candidates).slice(0, 10);
+    const hitPaths = hits.slice(0, 5).map((row) => String(row.path || ''));
+    return {
+      id: testCase.id,
+      slice: testCase.slice,
+      partition: testCase.partition,
+      hitAtK: (testCase.expectedPaths || []).some((pathValue) => hitPaths.includes(String(pathValue))),
+      elapsedMs: Number(timings.total_ms || 0),
+      ...evaluateRankedHits(hits, testCase, 5)
+    };
+  });
+  const summary = summarizeRows(rows);
+  const gates = evaluateRagQualityGates(summary, baselineSummary);
+  const report = {
+    system: 'semantic-first-validation',
+    generatedAt: new Date().toISOString(),
+    partition: 'validation',
+    baseline: baselineSummary,
+    summary,
+    gates,
+    slices: summarizeSlices(rows),
+    retrievalElapsedMs: rounded(performance.now() - startedAt),
+    rows
+  };
+  const reportPath = writeReport(outputDir, 'semantic-first-validation.json', report);
+  console.log(JSON.stringify({ type: 'semantic_first_validation', reportPath, summary, gates }, null, 2));
+  if (!gates.passed) throw new Error(`semantic_first_validation_gate_failed:${reportPath}`);
+  return { reportPath, report };
+}
+
 async function main() {
-  const mode = argValue('mode', 'baseline');
-  if (mode !== 'baseline') throw new Error(`unsupported_benchmark_mode:${mode}`);
+  const mode = argValue('mode', 'semantic-first-validation');
+  if (mode === 'baseline') throw new Error('baseline_capture_requires_pre_removal_revision');
+  if (mode !== 'semantic-first-validation') throw new Error(`unsupported_benchmark_mode:${mode}`);
   assertRankingFixture(seedDocs, cases);
 
   const suppliedDataRoot = argValue('data-root', '').trim();
@@ -79,53 +142,32 @@ async function main() {
     'output-dir',
     path.join(process.cwd(), 'output', 'rag_eval', 'reranker-free-search')
   ));
+  const { baselinePath, report: baseline } = readBaseline(outputDir);
   let embeddingHostInstalled = false;
 
   try {
     if (suppliedDataRoot) fs.mkdirSync(dataRoot, { recursive: true });
-    const initial = wikiStats(dataRoot, defaultConfig());
+    const config = defaultConfig();
+    config.wiki.semanticLimit = 60;
+    const initial = wikiStats(dataRoot, config);
     if (Number(initial.docs || 0) > 0 || Number(initial.vectorPending || 0) > 0) {
       throw new Error('benchmark_data_root_must_be_empty');
     }
 
     installEmbeddingHost();
     embeddingHostInstalled = true;
-    const gteConfig = defaultConfig();
-    initWiki(dataRoot, gteConfig);
-    for (const doc of seedDocs) createWikiDoc(dataRoot, doc, gteConfig);
-    const beforeDrain = wikiStats(dataRoot, gteConfig);
-    const pending = Number(beforeDrain.vectorPending || 0);
+    initWiki(dataRoot, config);
+    for (const doc of seedDocs) createWikiDoc(dataRoot, doc, config);
+    const pending = Number(wikiStats(dataRoot, config).vectorPending || 0);
     if (pending !== seedDocs.length) throw new Error(`benchmark_pending_mismatch:${pending}:${seedDocs.length}`);
-    console.log(JSON.stringify({ type: 'vector_drain_start', docs: seedDocs.length, pending }));
-    const drain = await retryVectorSyncQueue(dataRoot, {
-      limit: pending,
-      progressTotal: pending,
-      onProgress: (progress) => {
-        const current = Number(progress?.current || 0);
-        if (current === pending || (current > 0 && current % 50 === 0)) {
-          console.log(JSON.stringify({ type: 'vector_drain_progress', current, total: pending }));
-        }
-      }
-    }, gteConfig);
+    console.log(JSON.stringify({ type: 'vector_drain_start', mode, docs: seedDocs.length, pending, baselinePath }));
+    const drain = await retryVectorSyncQueue(dataRoot, { limit: pending, progressTotal: pending }, config);
     if (!drain.ok || Number(drain.remaining || 0) !== 0) {
       throw new Error(`benchmark_vector_drain_failed:${JSON.stringify(drain.errors || [])}`);
     }
 
-    const gteReport = await evaluateSystem(dataRoot, 'gte-q8', gteConfig);
-    const legacyConfig = JSON.parse(JSON.stringify(gteConfig));
-    legacyConfig.wiki.rerankScoreWeight = 0;
-    const legacyReport = await evaluateSystem(dataRoot, 'legacy-rrf', legacyConfig);
-    const gtePath = writeReport(outputDir, 'gte-baseline.json', gteReport);
-    const legacyPath = writeReport(outputDir, 'legacy-rrf-baseline.json', legacyReport);
-    console.log(JSON.stringify({
-      ok: true,
-      dataRoot,
-      dataRootRetained: !ownsDataRoot,
-      gtePath,
-      legacyPath,
-      gte: gteReport.summary,
-      legacy: legacyReport.summary
-    }, null, 2));
+    const result = await runSemanticFirstValidation(dataRoot, config, outputDir, baseline);
+    console.log(JSON.stringify({ ok: true, mode, dataRootRetained: !ownsDataRoot, ...result }, null, 2));
   } finally {
     await closeWikiVectorDbs(dataRoot).catch(() => {});
     if (embeddingHostInstalled) await closeEmbeddingHost().catch(() => {});
