@@ -73,6 +73,7 @@ const suites = [
   electronScript('smoke-rag-upstream-prompt-budget'),
   electronScript('smoke-rag-large-stream-budget'),
   electronScript('smoke-rag-memory-no-preflush'),
+  electronScript('smoke-rag-eval-metrics'),
   electronScript('smoke-agentic-cancel'),
   electronScript('smoke-agentic-long-form'),
   electronScript('smoke-agentic-tool-validation'),
