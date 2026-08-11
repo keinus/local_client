@@ -159,6 +159,7 @@
     "smoke:openai-message-transform": "npm run build && node build/scripts/smoke-openai-message-transform.js",
     "smoke:upstream-adapters": "npm run build && node build/scripts/smoke-upstream-adapters.js",
     "smoke:upstream-llm-singleton": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-upstream-llm-singleton.js",
+    "smoke:upstream-llm-architecture": "npm run build:node && node build/scripts/smoke-upstream-llm-architecture.js",
     "smoke:worker-cancel": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-worker-cancel.js",
     "smoke:wiki-replacement-plan": "npm run build && node build/scripts/smoke-wiki-replacement-plan.js",
     "smoke:wiki-store": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-store.js",

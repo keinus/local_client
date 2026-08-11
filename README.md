@@ -81,6 +81,10 @@ npm run start
 
 Base URL에는 endpoint를 제외한 upstream 서버 기준 URL을 입력합니다. 예를 들어 `http://host:port` 또는 reverse proxy prefix가 있다면 `http://host:port/proxy`처럼 저장합니다. Chat, Wiki materialize, Agentic 실행, 모델 동기화는 이 Base URL 뒤에 Admin `API Paths`의 경로를 붙여 호출합니다.
 
+모든 upstream chat-completion 요청은 프로세스 전체에서 하나의 FIFO client를 공유합니다. 한 번에 LLM 요청 하나만 실행되며, Chat, RAG, Wiki materialize, 분석·압축, Agentic의 후속 요청은 앞선 응답이 끝날 때까지 비동기 대기합니다. 각 completion은 내부적으로 항상 streaming을 사용하고 요청마다 새 연결을 만든 뒤, `[DONE]` 또는 응답 끝까지 소비하고 연결을 닫은 후 다음 요청을 시작합니다. 따라서 긴 Chat이나 Agentic 응답은 뒤의 LLM 작업을 의도적으로 지연하지만 renderer IPC, 로컬 도구, 로컬 RAG 검색과 Node.js event loop는 차단하지 않습니다.
+
+모델 catalog 조회, embedding 요청, Electron IPC, main process와 embedded Provider 사이의 loopback HTTP는 이 LLM FIFO 대상이 아닙니다. 일반 Chat의 `stream: false` 응답은 외부에는 계속 JSON으로 보이지만 upstream LLM 통신 자체는 streaming으로 처리됩니다.
+
 ### 4. 자료 추가
 
 Knowledge에서 자료를 넣는 방법은 네 가지입니다.

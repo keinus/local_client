@@ -85,6 +85,10 @@ http://192.168.50.23:8080/proxy
 
 모델 목록 조회에 쓰는 endpoint 매핑은 Admin `API Paths`의 `Upstream chat`, `Upstream models` 값으로 결정됩니다. Open WebUI를 사용할 때는 이 두 값을 `/api/chat/completions`, `/api/v1/models`로 직접 설정합니다.
 
+모든 upstream chat-completion은 프로세스 전체에서 하나인 FIFO client를 거칩니다. Chat, RAG, Wiki materialize, 분석·압축, Agentic을 합쳐 한 번에 요청 하나만 실행하며, 나머지는 Promise queue에서 순서대로 대기합니다. 모든 completion 요청은 upstream에 `stream: true`로 전송되고 요청마다 새 연결을 사용합니다. client는 `[DONE]` 또는 응답 끝까지 받은 뒤 그 연결을 닫아야만 다음 요청을 시작합니다. 일반 Chat에서 `Stream`을 끈 경우에도 이 내부 규칙은 같고, 사용자에게 반환하는 응답 형식만 JSON입니다.
+
+긴 LLM 응답이 실행 중이면 뒤의 LLM 작업은 의도적으로 기다립니다. 이 대기는 Node.js event loop를 동기적으로 막지 않으므로 renderer IPC, 로컬 파일·도구 실행, Wiki/MCP 검색 같은 비-LLM 작업은 계속 진행할 수 있습니다. 모델 catalog, embedding, Electron IPC, main-to-embedded-provider loopback 통신은 이 FIFO에 포함되지 않습니다.
+
 ### 2.3 Token 저장
 
 Bearer token이 필요한 서버라면 token 영역에 값을 입력하고 저장합니다.
@@ -359,6 +363,8 @@ Admin의 연결 section에서 다음 값을 설정합니다.
 ### Provider timeout
 
 `provider.upstreamTimeoutMs`는 upstream 응답 헤더 또는 다음 스트림 청크를 기다리는 idle timeout입니다. 기본값은 `900000`ms(15분)이며 스트림 데이터가 들어올 때마다 다시 시작합니다. Agentic의 단일 모델 호출에는 `max(30분, idle timeout의 2배)`인 별도 overall timeout이 적용됩니다. 장시간 스트림은 앱이 이 두 한도를 직접 관리하므로 Undici의 기본 5분 body timeout이 먼저 연결을 끊지 않습니다.
+
+Timeout, 사용자 취소, 잘못된 SSE, 연결 오류가 발생하면 현재 요청 전용 연결을 파기한 뒤 FIFO lease를 해제합니다. Queue에서 아직 시작하지 않은 요청이 취소되면 upstream에 소켓이나 HTTP header를 만들지 않습니다.
 
 기존 기본값인 `60000`ms 또는 `600000`ms가 저장된 설정은 로드 시 15분 기본값으로 마이그레이션합니다. 사용자가 직접 지정한 다른 timeout 값은 유지합니다.
 
