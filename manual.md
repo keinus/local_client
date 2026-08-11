@@ -675,6 +675,8 @@ data/agentic/memories/workspaces/<workspace-id>/MEMORY.md
 
 Provider API로 직접 Agentic을 호출할 때는 `metadata.agentic.enabled: true`와 함께 `metadata.agentic.workspace_id`를 전달해야 합니다. workspace id가 없으면 `agentic_workspace_required`, registry에 없는 id면 `agentic_workspace_not_found`가 반환됩니다.
 
+유효한 Agentic 요청은 body의 `stream` 값과 무관하게 항상 `text/event-stream`으로 응답합니다. Provider는 응답을 시작할 때 SSE heartbeat comment를 즉시 쓰고 이후 15초마다 반복하며, `X-Accel-Buffering: no` 헤더를 보냅니다. Agentic tool call, JSON fallback, long-form plan/section, context compaction을 포함한 모든 upstream LLM 요청도 `stream: true`로 고정됩니다. 직접 API를 호출하는 client는 JSON 한 건을 기다리지 말고 SSE delta와 `agentic_event`를 소비한 뒤 `[DONE]`에서 종료해야 합니다. Reverse proxy가 응답 buffering 또는 더 짧은 first-byte/idle timeout을 강제하면 프록시에서도 buffering을 끄고 timeout을 15초보다 길게 설정해야 합니다. 일반 Chat의 `stream: false` 요청은 계속 JSON으로 응답합니다.
+
 기본 policy는 쓰기와 명령 실행을 즉시 수행하지 않고 approval 요청으로 남깁니다. `.env`, `.git`, `node_modules`, `dist`, `build`와 workspace 밖 symlink는 기본 차단됩니다.
 
 Approval을 승인하면 `agentic:decide-approval`은 승인 결정과 replay 결과를 저장하고, UI는 `agentic:resume-run`으로 같은 session message 흐름에 tool result를 붙여 Agentic 작업을 재개합니다. Background process는 `process` 도구의 `list`, `get`, `logs`, `notifications`, `stdin`, `wait`, `kill`, `close` operation으로 관리합니다.
@@ -919,6 +921,7 @@ npm run smoke:agentic-long-form
 npm run smoke:agentic-cancel
 npm run smoke:agentic-openai-json-fallback
 npm run smoke:agentic-openai-native-then-fallback
+npm run smoke:agentic-always-streaming
 npm run smoke:agentic-slash-commands
 npm run smoke:agentic-mcp-management
 npm run smoke:mcp-process-manager

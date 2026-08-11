@@ -108,6 +108,7 @@ const suites = [
   electronScript('smoke-agentic-file-staleness'),
   electronScript('smoke-agentic-v4a-patch'),
   electronScript('smoke-agentic-transport-recovery'),
+  electronScript('smoke-agentic-always-streaming'),
   electronScript('smoke-agentic-process-lifecycle'),
   electronScript('smoke-agentic-delegate-lineage'),
   nodeScript('smoke-agentic-ui-encoding'),
