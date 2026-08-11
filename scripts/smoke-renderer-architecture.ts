@@ -173,7 +173,7 @@ const phase2OwnerContracts = [
     'buildRagCitationMap', 'buildMarkdownCitationMap'
   ]],
   ['renderer/shared/agentic-events.ts', [
-    'agenticEventErrorMessage', 'agenticMergeableDeltaEvent', 'agenticAlwaysRetainEvent',
+    'agenticEventErrorMessage', 'agenticEventIpcSequence', 'agenticMergeableDeltaEvent', 'agenticAlwaysRetainEvent',
     'trimAgenticEventRows', 'agenticDeltaMergeKey', 'mergeAgenticRunEventList',
     'mergeAgenticFinalEventList', 'agenticEventFingerprint', 'agenticTerminalErrorMergeKey',
     'canonicalAgenticEventList', 'agenticTextDeltaEvent', 'agenticTextDeltaValue',
@@ -871,11 +871,11 @@ const phase6OwnerContracts = [
     'runSelectedAgenticGitAction'
   ]],
   ['renderer/features/agentic/workspace.ts', 'createAgenticWorkspace', [
-    'activeAgenticRun', 'agenticModelLocked', 'agenticRunMatchesCurrentThread',
+    'activeAgenticRun', 'agenticModelLocked', 'agenticRunLastSequence', 'agenticRunMatchesCurrentThread',
     'agenticThreadModel', 'agenticTodoPanelRun', 'applyAgenticWorkspaceSelection',
     'createAgenticThreadId', 'createAgenticWorkspace', 'explicitlySelectedAgenticRun',
     'latestCurrentThreadAgenticRun', 'openSelectedAgenticWorkspace',
-    'refreshAgenticRuns', 'resolveAgenticModelSelection',
+    'rebuildAgenticRunSequenceWatermarks', 'refreshAgenticRuns', 'resolveAgenticModelSelection',
     'restoreAgenticWorkspaceSelection', 'selectAgenticWorkspace',
     'selectedAgenticRun', 'startNewAgenticConversation'
   ]],
@@ -907,7 +907,7 @@ const phase6OwnerContracts = [
     'appendAgenticRunEvent', 'appendAgenticRunOutput', 'appendAgenticRunThinking',
     'applyAgenticCommandDraft', 'cancelAgenticRun', 'clearAgenticFinalReplay',
     'createAgenticRunController', 'currentAgenticRunIdForApproval',
-    'decideAgenticApproval', 'handleAgenticApprovalClick', 'handleAgenticStream',
+    'decideAgenticApproval', 'handleAgenticApprovalClick', 'handleAgenticRunEvent',
     'hasDuplicateAgenticAttachment', 'refreshAgenticApprovals',
     'removeAgenticAttachment', 'startAgenticRun', 'takeAgenticFinalReplayText',
     'updateAgenticRun'
@@ -1031,7 +1031,7 @@ const phase6FactoryContracts = [
       'applyCommandDraft', 'updateRun', 'appendRunOutput', 'appendRunThinking',
       'appendRunEvent', 'appendFinalReplayChunk', 'takeFinalReplayText',
       'clearFinalReplay', 'refreshApprovals', 'decideApproval',
-      'handleApprovalClick', 'startRun', 'cancelRun', 'handleStream'
+      'handleApprovalClick', 'startRun', 'cancelRun', 'handleRunEvent'
     ]
   },
   {
@@ -1044,7 +1044,7 @@ const phase6FactoryContracts = [
     factoryName: 'createAgenticFeature',
     members: [
       'mount', 'render', 'bindToggleEvent', 'bindEvents', 'resizePrompt',
-      'revealFindMatches', 'onModelsChanged', 'eventLabel', 'handleStream',
+      'revealFindMatches', 'onModelsChanged', 'eventLabel', 'handleRunEvent',
       'restoreWorkspaceSelection', 'installSmokeHook'
     ]
   }
@@ -1784,7 +1784,7 @@ function assertKnowledgeAppBoundary(appSource) {
 
 const phase6FacadeMembers = [
   'mount', 'render', 'bindToggleEvent', 'bindEvents', 'resizePrompt',
-  'revealFindMatches', 'onModelsChanged', 'eventLabel', 'handleStream',
+  'revealFindMatches', 'onModelsChanged', 'eventLabel', 'handleRunEvent',
   'restoreWorkspaceSelection', 'installSmokeHook'
 ];
 
@@ -1807,7 +1807,10 @@ function agenticAppStructure(appSource) {
   let hostListenerCount = 0;
 
   function containsDirectAgenticPolicy(node) {
-    const text = node.getText(sourceFile);
+    const text = node.getText(sourceFile).replace(
+      /(?:getAppApi\(\)|window\.appApi|appApi)(?:\?\.|\.)onAgenticRunEvent/g,
+      ''
+    );
     return /data-agentic-/i.test(text)
       || /state(?:\?\.)?\.agentic/i.test(text)
       || /state\s*\[\s*['"]agentic/i.test(text)
@@ -1967,9 +1970,11 @@ function agenticAppStructure(appSource) {
         /^(?:getAppApi|window\.appApi|appApi)\./.test(chain)
         || preloadBindings.has(rootName)
       ) {
-        preloadMembers.push(chain);
-        const ownerName = moduleExecutableOwnerName(node);
-        if (ownerName) policyBindings.push(ownerName);
+        if (!chain.endsWith('.onAgenticRunEvent')) {
+          preloadMembers.push(chain);
+          const ownerName = moduleExecutableOwnerName(node);
+          if (ownerName) policyBindings.push(ownerName);
+        }
       }
     }
     if (
