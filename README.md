@@ -237,7 +237,9 @@ Semantic 후보 상한은 60, metadata union 상한은 100으로 고정됩니다
 
 Agentic 실행 전에는 반드시 workspace 폴더를 선택해야 합니다. 선택된 폴더는 Private Agent의 `TERMINAL_CWD`/기본 `workdir`에 대응하며, renderer와 provider 요청은 절대 경로 대신 `workspace_id`를 사용합니다. Provider는 `metadata.agentic.enabled: true` 요청에서 `metadata.agentic.workspace_id`가 없거나 registry에 없으면 `agentic_workspace_required` 또는 `agentic_workspace_not_found`로 거부합니다.
 
-Agentic 통신은 요청의 `stream` 값과 관계없이 end-to-end streaming으로 동작합니다. Provider 응답은 항상 SSE이며 즉시 heartbeat comment를 보낸 뒤 15초마다 연결을 유지하고, 모든 Agentic 모델 호출과 context compaction 요청도 upstream에 `stream: true`로 전달됩니다. SSE 응답에는 `X-Accel-Buffering: no`가 포함되지만, reverse proxy가 자체적으로 buffering하거나 첫 바이트/idle timeout을 강제하면 프록시 설정에서도 buffering을 끄고 timeout을 heartbeat 간격보다 길게 잡아야 합니다. 일반 Chat의 `stream: false` JSON 응답 계약은 바뀌지 않습니다.
+데스크톱 Agentic 실행은 Electron main process가 소유합니다. 시작과 승인 후 재개 IPC는 동기 검증을 마치면 즉시 `accepted` 상태를 반환하고, 진행 상황은 전용 `agentic:run-event` IPC 채널로 전달합니다. 따라서 데스크톱 RAG나 tool 실행을 기다리는 동안 embedded Provider를 향한 HTTP 요청을 열어 두지 않습니다. Renderer가 reload되거나 window가 다시 만들어져도 실행은 취소되지 않으며, 실행 중 snapshot과 event sequence를 다시 읽어 놓친 진행 상황을 복원합니다.
+
+외부 client가 Provider API로 직접 보내는 Agentic REST 요청은 계속 SSE 전용입니다. Provider는 즉시 heartbeat comment를 보낸 뒤 15초마다 반복하고 `X-Accel-Buffering: no`를 포함합니다. 모든 Agentic model 호출과 context compaction 요청은 개별 model 응답이 끝날 때까지만 upstream `stream: true` 연결을 사용합니다. Reverse proxy가 buffering이나 더 짧은 first-byte/idle timeout을 강제한다면 프록시에서도 buffering을 끄고 timeout을 heartbeat 간격보다 길게 잡아야 합니다. 일반 Chat의 `stream: false` JSON 응답 계약은 바뀌지 않습니다.
 
 데스크톱 화면은 넓은 run canvas와 240px work inspector를 기본으로 사용합니다. 상단 `작업` 버튼은 320px 작업 히스토리를 overlay로 열기 때문에 대화 본문 폭을 줄이지 않습니다. 히스토리에서는 workspace별 실행을 검색·선택하거나 새 작업을 시작할 수 있고, 실행을 고르면 overlay가 닫히며 run header로 focus가 돌아옵니다. workspace 이름 옆 overflow menu에는 Explorer/VS Code 열기와 workspace 변경을 모았습니다.
 
@@ -331,7 +333,7 @@ npm run smoke:mcp:duckduckgo
 
 MCP 서버의 `env`, `args`, stderr에는 secret이 섞일 수 있으므로 diagnostics와 event에는 redaction된 public 정보만 표시합니다. Provider key나 upstream token을 MCP 설정에 직접 저장하지 말고 필요한 경우 `envFromHost`로 로컬 환경 변수 이름만 전달하세요.
 
-Agentic 출력은 provider의 `agentic_event`를 renderer에서 step별 transcript segment로 재구성합니다. 일반 답변과 승인 카드는 중앙 `대화`, 전체 Git diff는 `변경`, reasoning·command·tool result의 시간순 기록은 `활동`에서 확인합니다. Reasoning은 `reasoning_delta`만 모아 step별 Markdown 블록으로 렌더링하고, 일반 답변은 `assistant_text`에만 표시합니다. 모델이 선택한 tool call은 `command`, 실행 로그와 반환값은 `tool_result`로 분리하며 둘 다 기본 folded 상태입니다.
+Agentic 출력은 main process의 sequenced `agentic:run-event`를 renderer에서 step별 transcript segment로 재구성합니다. 외부 REST client에서는 같은 runtime event가 SSE `agentic_event`로 전달됩니다. 일반 답변과 승인 카드는 중앙 `대화`, 전체 Git diff는 `변경`, reasoning·command·tool result의 시간순 기록은 `활동`에서 확인합니다. Reasoning은 `reasoning_delta`만 모아 step별 Markdown 블록으로 렌더링하고, 일반 답변은 `assistant_text`에만 표시합니다. 모델이 선택한 tool call은 `command`, 실행 로그와 반환값은 `tool_result`로 분리하며 둘 다 기본 folded 상태입니다.
 
 ## Provider API
 

@@ -51,7 +51,7 @@
 - Produces: `executeAgenticRun(options) => Promise<AgenticRunResult>` using the default service.
 - Produces: `AgenticRunResult.status` normalized to `completed` or `waiting_approval` on successful runtime completion.
 
-- [ ] **Step 1: Write the failing shared-service smoke**
+- [x] **Step 1: Write the failing shared-service smoke**
 
 Create `scripts/smoke-agentic-run-service.ts` with a real service boundary and an injected run loop:
 
@@ -109,7 +109,7 @@ Also add a preserved-contract case to `scripts/smoke-agentic-rag.ts`. Give its c
 
 Keep the existing successful external request assertions for status, final content, and stored RAG/tool events. Add `Content-Type: text/event-stream`, `X-Accel-Buffering: no`, and `resp.doneSeen === true` assertions. Together these characterize both SSE compatibility and request-bound external cancellation before the provider is routed through the shared service.
 
-- [ ] **Step 2: Register and run the smoke to verify RED**
+- [x] **Step 2: Register and run the smoke to verify RED**
 
 Add this script to `package.json`:
 
@@ -128,7 +128,7 @@ node build/scripts/run-electron-node.js build/scripts/smoke-agentic-run-service.
 
 Expected: FAIL because `src/agentic/agenticRunService.ts` does not exist.
 
-- [ ] **Step 3: Implement the transport-neutral service**
+- [x] **Step 3: Implement the transport-neutral service**
 
 Create `src/agentic/agenticRunService.ts`:
 
@@ -171,7 +171,7 @@ module.exports = {
 };
 ```
 
-- [ ] **Step 4: Route external REST execution through the service**
+- [x] **Step 4: Route external REST execution through the service**
 
 In `src/providerServer.ts`, import `executeAgenticRun`, replace the direct `runAgenticLoop({...})` call with `executeAgenticRun({...})`, and use the returned normalized status:
 
@@ -218,7 +218,7 @@ const agenticStatus = String(result.status || 'completed');
 
 Keep the request abort controller, heartbeat start/stop, SSE event translation, final replay, session-store append, error event, and `[DONE]` branches unchanged.
 
-- [ ] **Step 5: Verify GREEN and external REST compatibility**
+- [x] **Step 5: Verify GREEN and external REST compatibility**
 
 Run:
 
@@ -231,7 +231,7 @@ npm.cmd run smoke:agentic-rag
 
 Expected: all commands exit 0; external Agentic REST remains SSE, client disconnect still aborts only its request-bound upstream work, and the shared service reports `waiting_approval` when an approval event exists.
 
-- [ ] **Step 6: Commit the shared service**
+- [x] **Step 6: Commit the shared service**
 
 ```powershell
 git add src/agentic/agenticRunService.ts src/providerServer.ts scripts/smoke-agentic-run-service.ts scripts/smoke-agentic-rag.ts package.json scripts/smoke-all.ts
@@ -254,7 +254,7 @@ git commit -m "refactor(agentic): share run execution service"
 - Produces methods: `start({ run, executeOptions })`, `getSnapshot(runId)`, `listSnapshots(filter?)`, `cancel(runId, reason?)`, `waitForRun(runId)`, and `shutdown(reason?)`.
 - Produces live/persisted events with `ipcSequence` and envelopes shaped as `{ runId, workspaceId, threadId, sequence, event }`.
 
-- [ ] **Step 1: Write the failing coordinator lifecycle smoke**
+- [x] **Step 1: Write the failing coordinator lifecycle smoke**
 
 Create `scripts/smoke-agentic-desktop-run-coordinator.ts` with a deferred fake service:
 
@@ -389,7 +389,7 @@ Add three more focused cases in the same smoke:
 
 Record persistence and publication in one `ordering` array for the first case and assert `persist:completed` appears before `publish:run_terminal`.
 
-- [ ] **Step 2: Register and run the coordinator smoke to verify RED**
+- [x] **Step 2: Register and run the coordinator smoke to verify RED**
 
 Add:
 
@@ -408,7 +408,7 @@ node build/scripts/run-electron-node.js build/scripts/smoke-agentic-desktop-run-
 
 Expected: FAIL because the coordinator module does not exist.
 
-- [ ] **Step 3: Implement active ownership and sequenced publication**
+- [x] **Step 3: Implement active ownership and sequenced publication**
 
 Create `src/agentic/desktopRunCoordinator.ts` with this core structure:
 
@@ -635,7 +635,7 @@ function createDesktopRunCoordinator(options: any = {}) {
 }
 ```
 
-- [ ] **Step 4: Verify GREEN**
+- [x] **Step 4: Verify GREEN**
 
 Run:
 
@@ -645,7 +645,7 @@ npm.cmd run smoke:agentic-desktop-run-coordinator
 
 Expected: accepted returns before the gate opens; sequences increase monotonically, including across a resumed run; text/reasoning/tool/recovery/approval/error/terminal envelopes retain order; terminal persistence occurs before terminal publication; publisher or history persistence failure does not mask the runtime result; cancellation stores one terminal state.
 
-- [ ] **Step 5: Commit the coordinator**
+- [x] **Step 5: Commit the coordinator**
 
 ```powershell
 git add src/agentic/desktopRunCoordinator.ts scripts/smoke-agentic-desktop-run-coordinator.ts package.json scripts/smoke-all.ts
@@ -667,7 +667,7 @@ git commit -m "feat(agentic): add desktop run coordinator"
 - Produces: active coordinator overlays in `agentic:list-runs` and `agentic:get-run`.
 - Preserves: workspace validation, thread model lock, command parsing, attachments, session history, cancellation, and stale-run interruption.
 
-- [ ] **Step 1: Rewrite the IPC integration assertions for the desired contract**
+- [x] **Step 1: Rewrite the IPC integration assertions for the desired contract**
 
 In `scripts/smoke-agentic-ipc-local-provider.ts`, replace `startDelayedProvider` with a controlled upstream model server:
 
@@ -816,7 +816,7 @@ assert(!/longLivedFetch\(localProviderChatUrl[\s\S]*agentic:start-run/.test(ipc)
 assert(/accepted:\s*true/.test(ipc), 'desktop start must return accepted state');
 ```
 
-- [ ] **Step 2: Run focused smokes to verify RED**
+- [x] **Step 2: Run focused smokes to verify RED**
 
 Run:
 
@@ -828,7 +828,7 @@ node build/scripts/smoke-agentic-entry-contract.js
 
 Expected: FAIL because start waits on embedded-provider SSE and emits `provider:chat-stream`.
 
-- [ ] **Step 3: Instantiate one coordinator inside `registerIpc`**
+- [x] **Step 3: Instantiate one coordinator inside `registerIpc`**
 
 Import the new modules and create a direct runtime builder:
 
@@ -879,7 +879,7 @@ const desktopAgenticRuns = createDesktopRunCoordinator({
 });
 ```
 
-- [ ] **Step 4: Add one internal start helper and migrate `agentic:start-run`**
+- [x] **Step 4: Add one internal start helper and migrate `agentic:start-run`**
 
 Define a helper used by all desktop entry paths:
 
@@ -929,7 +929,7 @@ function startDesktopAgenticExecution(input: any = {}) {
 
 Keep the existing start validation and `buildAgenticConversationMessages` call, then call this helper and return its accepted snapshot. Delete only the start handler's embedded-provider body, `longLivedFetch`/`postJson`, SSE decoder, response reader, and request-bound finalization branches.
 
-- [ ] **Step 5: Overlay active snapshots and migrate cancellation/shutdown**
+- [x] **Step 5: Overlay active snapshots and migrate cancellation/shutdown**
 
 For `agentic:list-runs`, perform the active overlay before stale-running reconciliation:
 
@@ -975,7 +975,7 @@ await desktopAgenticRuns.shutdown('app_shutdown');
 
 Preserve the existing stale workspace record conversion to `agentic_run_interrupted` when no active coordinator snapshot exists.
 
-- [ ] **Step 6: Verify GREEN**
+- [x] **Step 6: Verify GREEN**
 
 Run:
 
@@ -989,7 +989,7 @@ npm.cmd run smoke:main-lifecycle
 
 Expected: start returns while the upstream gate is closed; renderer destruction does not abort; cancellation and shutdown settle through the coordinator; no desktop provider stream event is emitted.
 
-- [ ] **Step 7: Commit desktop start migration**
+- [x] **Step 7: Commit desktop start migration**
 
 ```powershell
 git add src/ipc.ts scripts/smoke-agentic-ipc-local-provider.ts scripts/smoke-agentic-entry-contract.ts
@@ -1010,7 +1010,7 @@ git commit -m "feat(agentic): run desktop tasks outside provider HTTP"
 - Produces: accepted background results for `agentic:resume-run` and legacy `agentic:decide-approval` with `continue: true`.
 - Preserves: `resolveAgenticApprovalRunContext`, thread/model mismatch rejection, `buildAgenticApprovalResumeMetadata`, replay results, and approved tool execution.
 
-- [ ] **Step 1: Add failing approval acceptance assertions**
+- [x] **Step 1: Add failing approval acceptance assertions**
 
 Update the approval section of `scripts/smoke-agentic-ipc-local-provider.ts`:
 
@@ -1029,7 +1029,7 @@ assert(!sentRunEvents.some((row) => row.channel === 'provider:chat-stream'), 're
 
 For `decide-approval` with `continue: true`, assert `continuation.accepted === true`, then wait for the terminal stored run and verify the failed replay result is present in the model request's approval metadata.
 
-- [ ] **Step 2: Run approval smokes to verify RED**
+- [x] **Step 2: Run approval smokes to verify RED**
 
 Run:
 
@@ -1041,7 +1041,7 @@ npm.cmd run smoke:agentic-approval-resume
 
 Expected: FAIL because resume and legacy continuation still wait on an embedded-provider response.
 
-- [ ] **Step 3: Migrate both approval entry paths**
+- [x] **Step 3: Migrate both approval entry paths**
 
 Keep the existing approval validation and `resolveAgenticApprovalRunContext` call. Derive the persisted prompt fields explicitly:
 
@@ -1107,7 +1107,7 @@ The coordinator must retain the previous event journal and start continuation se
 
 After all three desktop paths have migrated, delete `agenticStreamStatus` from `src/ipc.ts`; no non-Agentic handler uses it.
 
-- [ ] **Step 4: Verify GREEN**
+- [x] **Step 4: Verify GREEN**
 
 Run:
 
@@ -1119,7 +1119,7 @@ npm.cmd run smoke:agentic-approval-safety
 
 Expected: approval execution still happens, continuation is accepted immediately, model/thread locks remain enforced, and terminal results arrive through storage and Agentic IPC events.
 
-- [ ] **Step 5: Commit approval migration**
+- [x] **Step 5: Commit approval migration**
 
 ```powershell
 git add src/ipc.ts scripts/smoke-agentic-ipc-local-provider.ts
@@ -1151,7 +1151,7 @@ git commit -m "refactor(agentic): detach approval resume transport"
 - Consumes: envelopes `{ runId, workspaceId, threadId, sequence, event }` and snapshots with `lastSequence` and events containing `ipcSequence`.
 - Removes: desktop Agentic dependence on `agenticStreamRequestId` and Chat's delegation to `agenticFeature.handleStream`.
 
-- [ ] **Step 1: Write failing preload and renderer contract assertions**
+- [x] **Step 1: Write failing preload and renderer contract assertions**
 
 Update `scripts/smoke-agentic-entry-contract.ts` and `scripts/smoke-agentic-workspace-ui.ts` to require:
 
@@ -1190,7 +1190,7 @@ Add two race assertions:
 - Start with no local run row, deliver live sequence 2, then resolve a previously started snapshot request containing only sequence 1. Assert the live handler creates a placeholder row and the merged run contains both sequences exactly once.
 - Make the fake `startAgenticRun` implementation deliver `run_terminal` before its accepted promise resolves. Assert the acceptance path does not set `agenticRunning` back to `true` or replace the terminal status.
 
-- [ ] **Step 2: Run renderer smokes to verify RED**
+- [x] **Step 2: Run renderer smokes to verify RED**
 
 Run:
 
@@ -1203,7 +1203,7 @@ node build/scripts/smoke-renderer-agentic.js
 
 Expected: FAIL because the preload bridge and renderer still use `provider:chat-stream` plus `agenticStreamRequestId`.
 
-- [ ] **Step 3: Expose and register the dedicated IPC channel**
+- [x] **Step 3: Expose and register the dedicated IPC channel**
 
 In `preload.ts` add:
 
@@ -1233,7 +1233,7 @@ agenticPorts: {
 
 In `renderer/features/chat/controller.ts`, delete only the early branch that delegates a matching `agenticStreamRequestId`; keep processing `event.agentic` for Chat-owned provider responses.
 
-- [ ] **Step 4: Make event merging sequence-aware**
+- [x] **Step 4: Make event merging sequence-aware**
 
 In `renderer/shared/agentic-events.ts`, add:
 
@@ -1261,7 +1261,7 @@ Wire the helper through the existing feature dependency path:
 2. Destructure it in `createAgenticFeature`, then pass it into `createAgenticWorkspace`.
 3. Destructure it in `createAgenticWorkspace` and use it when rebuilding snapshot watermarks in Step 6.
 
-- [ ] **Step 5: Replace the Agentic stream handler and accepted-result finalization**
+- [x] **Step 5: Replace the Agentic stream handler and accepted-result finalization**
 
 In renderer state, replace `agenticStreamRequestId` with:
 
@@ -1347,7 +1347,7 @@ function agenticInputBlocked(run = activeAgenticRun()) {
 }
 ```
 
-- [ ] **Step 6: Reconcile active snapshots after renderer reload**
+- [x] **Step 6: Reconcile active snapshots after renderer reload**
 
 In `refreshAgenticRuns`, preserve existing local merge behavior, then derive the active run and sequence watermarks from refreshed snapshots:
 
@@ -1377,7 +1377,7 @@ Because the live listener is registered before refresh, local live events remain
 
 When switching workspace or starting a new conversation, reset `state.agenticRunLastSequenceById = {}` instead of clearing `agenticStreamRequestId`. Update the smoke hook to call `handleRunEvent` with envelopes and remove its synthetic stream request ID setup.
 
-- [ ] **Step 7: Build and verify GREEN**
+- [x] **Step 7: Build and verify GREEN**
 
 Run:
 
@@ -1392,7 +1392,7 @@ npm.cmd run smoke:agentic-completion-ui
 
 Expected: live transcript behavior remains, duplicate sequences are ignored, terminal events release the composer, and refreshed active snapshots restore `agenticRunning` without provider stream IDs.
 
-- [ ] **Step 8: Commit renderer migration**
+- [x] **Step 8: Commit renderer migration**
 
 ```powershell
 git add preload.ts renderer/state.ts renderer/app.ts renderer/shared/agentic-events.ts renderer/features/chat/controller.ts renderer/features/agentic/index.ts renderer/features/agentic/run-controller.ts renderer/features/agentic/workspace.ts renderer/features/agentic/transcript.ts renderer/features/agentic/smoke-hook.ts scripts/smoke-agentic-entry-contract.ts scripts/smoke-agentic-workspace-ui.ts scripts/smoke-renderer-agentic.ts
@@ -1412,7 +1412,7 @@ git commit -m "feat(agentic): stream desktop progress over IPC"
 - Documents: desktop Main-owned IPC execution versus external REST SSE execution.
 - Verifies: upstream per-call streaming, no desktop embedded-provider POST, external REST compatibility, Chat/RAG isolation, cancellation, approval, renderer reload, and shutdown.
 
-- [ ] **Step 1: Update the transport documentation**
+- [x] **Step 1: Update the transport documentation**
 
 Replace the undifferentiated “Agentic is end-to-end SSE” wording with this contract:
 
@@ -1424,7 +1424,7 @@ Direct external Agentic REST requests remain SSE-only with 15-second heartbeat c
 
 Keep ordinary Chat `stream: false` JSON compatibility text unchanged.
 
-- [ ] **Step 2: Run the focused transport and lifecycle suite**
+- [x] **Step 2: Run the focused transport and lifecycle suite**
 
 Run:
 
@@ -1445,7 +1445,7 @@ npm.cmd run smoke:main-lifecycle
 
 Expected: every command exits 0 with no `SMOKE FAIL:` output.
 
-- [ ] **Step 3: Run isolation regressions**
+- [x] **Step 3: Run isolation regressions**
 
 Run:
 
@@ -1460,7 +1460,7 @@ npm.cmd run smoke:provider-nonstream-delayed-json
 
 Expected: ordinary Chat, RAG Chat, MCP RAG, and non-stream provider behavior remain unchanged.
 
-- [ ] **Step 4: Inspect the completed change**
+- [x] **Step 4: Inspect the completed change**
 
 Run:
 
@@ -1474,7 +1474,7 @@ rg -n "longLivedFetch\(localProviderChatUrl|postJson\(localProviderChatUrl" src/
 
 Expected: no whitespace errors; the two renderer legacy searches return no matches; any remaining local-provider fetch matches in `src/ipc.ts` belong to non-Agentic Chat/Wiki paths, not `agentic:start-run`, `agentic:resume-run`, or approval continuation.
 
-- [ ] **Step 5: Commit documentation and final plan state**
+- [x] **Step 5: Commit documentation and final plan state**
 
 ```powershell
 git add README.md manual.md docs/superpowers/plans/2026-08-11-agentic-detached-ipc-run.md
