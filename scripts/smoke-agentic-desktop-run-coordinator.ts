@@ -1,0 +1,206 @@
+import assert from 'node:assert/strict';
+
+const { createDesktopRunCoordinator } = require('../src/agentic/desktopRunCoordinator');
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+function baseRun(runId) {
+  return {
+    runId,
+    workspaceId: 'workspace-1',
+    workspaceRoot: 'D:/workspace',
+    threadId: 'thread-1',
+    model: 'model-1',
+    status: 'running'
+  };
+}
+
+async function main() {
+  const gate = deferred();
+  const persisted = [];
+  const published = [];
+  const ordering = [];
+  let executeOptions;
+  const coordinator = createDesktopRunCoordinator({
+    runService: {
+      async execute(options) {
+        executeOptions = options;
+        options.onEvent({ type: 'step_start', step: 1 });
+        options.onEvent({ type: 'text_delta', step: 1, text: 'partial' });
+        options.onEvent({ type: 'reasoning_delta', step: 1, reasoning: 'thinking' });
+        options.onEvent({ type: 'tool_start', step: 1, tool: 'rag_retrieve' });
+        options.onEvent({ type: 'tool_result', step: 1, tool: 'rag_retrieve', output: { ok: true } });
+        options.onEvent({ type: 'recovery', step: 1, message: 'recovered' });
+        await gate.promise;
+        return { ok: true, status: 'completed', finalText: 'done', events: [] };
+      }
+    },
+    persistRun: (snapshot) => {
+      persisted.push(structuredClone(snapshot));
+      ordering.push(`persist:${snapshot.status}`);
+    },
+    publishEvent: (envelope) => {
+      published.push(structuredClone(envelope));
+      ordering.push(`publish:${envelope.event.type}`);
+    },
+    now: () => '2026-08-11T00:00:00.000Z'
+  });
+
+  const accepted = coordinator.start({ run: baseRun('run-1'), executeOptions: {} });
+  assert.equal(accepted.accepted, true);
+  assert.equal(accepted.status, 'running');
+  assert.equal(accepted.workspaceRoot, undefined, 'public snapshot must hide workspaceRoot');
+  await new Promise((resolve) => setImmediate(resolve));
+  const active = coordinator.getSnapshot('run-1');
+  assert.equal(active.lastSequence, 6);
+  assert.equal(active.liveOutput, 'partial');
+  assert.equal(active.liveThinking, 'thinking');
+  assert.deepEqual(published.slice(0, 6).map((row) => row.sequence), [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(
+    published.slice(0, 6).map((row) => row.event.type),
+    ['step_start', 'text_delta', 'reasoning_delta', 'tool_start', 'tool_result', 'recovery']
+  );
+  assert(published.slice(0, 6).every((row) => row.event.ipcSequence === row.sequence));
+  assert(executeOptions.signal instanceof AbortSignal);
+
+  gate.resolve();
+  const completed = await coordinator.waitForRun('run-1');
+  assert.equal(completed.status, 'completed');
+  assert.equal(completed.finalText, 'done');
+  assert.equal(persisted.at(-1).status, 'completed');
+  assert.equal(published.at(-1).event.type, 'run_terminal');
+  assert(ordering.lastIndexOf('persist:completed') < ordering.lastIndexOf('publish:run_terminal'));
+  assert.equal(coordinator.getSnapshot('run-1'), null);
+
+  const seededPublished = [];
+  const seededCoordinator = createDesktopRunCoordinator({
+    runService: {
+      async execute(options) {
+        options.onEvent({ type: 'step_start', step: 2 });
+        return { ok: true, status: 'completed', finalText: 'resumed', events: [] };
+      }
+    },
+    persistRun: () => {},
+    publishEvent: (envelope) => seededPublished.push(structuredClone(envelope))
+  });
+  seededCoordinator.start({
+    run: {
+      ...baseRun('seeded-run'),
+      events: [{ type: 'tool_result', ipcSequence: 7 }],
+      lastSequence: 7
+    },
+    executeOptions: {}
+  });
+  const seeded = await seededCoordinator.waitForRun('seeded-run');
+  assert.equal(seededPublished[0].sequence, 8);
+  assert.equal(seeded.events[0].ipcSequence, 7);
+  assert.equal(seeded.events.at(-1).type, 'run_terminal');
+
+  const publishFailureGate = deferred();
+  const publishFailurePersisted = [];
+  const publishFailureCoordinator = createDesktopRunCoordinator({
+    runService: {
+      async execute(options) {
+        options.onEvent({ type: 'step_start', step: 1 });
+        await publishFailureGate.promise;
+        return { ok: true, status: 'completed', finalText: 'survived', events: [] };
+      }
+    },
+    persistRun: (snapshot) => publishFailurePersisted.push(structuredClone(snapshot)),
+    publishEvent: () => { throw new Error('renderer_destroyed'); }
+  });
+  publishFailureCoordinator.start({ run: baseRun('publish-failure'), executeOptions: {} });
+  publishFailureGate.resolve();
+  const publishFailureResult = await publishFailureCoordinator.waitForRun('publish-failure');
+  assert.equal(publishFailureResult.status, 'completed');
+  assert.equal(publishFailurePersisted.at(-1).status, 'completed');
+
+  const persistenceFailureCoordinator = createDesktopRunCoordinator({
+    runService: {
+      async execute() {
+        return { ok: true, status: 'completed', finalText: 'in-memory', events: [] };
+      }
+    },
+    persistRun: () => { throw new Error('workspace_unavailable'); },
+    publishEvent: () => {}
+  });
+  persistenceFailureCoordinator.start({ run: baseRun('persist-failure'), executeOptions: {} });
+  const persistenceFailureResult = await persistenceFailureCoordinator.waitForRun('persist-failure');
+  assert.equal(persistenceFailureResult.status, 'completed');
+  assert.equal(persistenceFailureResult.finalText, 'in-memory');
+
+  const approvalPublished = [];
+  const approvalCoordinator = createDesktopRunCoordinator({
+    runService: {
+      async execute(options) {
+        options.onEvent({ type: 'tool_result', tool: 'write_file', output: { approval_required: true } });
+        return { ok: true, status: 'waiting_approval', finalText: 'approval required', events: [] };
+      }
+    },
+    persistRun: () => {},
+    publishEvent: (envelope) => approvalPublished.push(structuredClone(envelope))
+  });
+  approvalCoordinator.start({ run: baseRun('approval-run'), executeOptions: {} });
+  const approvalResult = await approvalCoordinator.waitForRun('approval-run');
+  assert.equal(approvalResult.status, 'waiting_approval');
+  assert.deepEqual(approvalPublished.map((row) => row.sequence), [1, 2]);
+  assert.equal(approvalPublished[0].event.output.approval_required, true);
+  assert.equal(approvalPublished.filter((row) => row.event.type === 'run_terminal').length, 1);
+
+  const failedPublished = [];
+  const failedCoordinator = createDesktopRunCoordinator({
+    runService: { execute: async () => { throw new Error('runtime exploded'); } },
+    persistRun: () => {},
+    publishEvent: (envelope) => failedPublished.push(structuredClone(envelope))
+  });
+  failedCoordinator.start({ run: baseRun('failed-run'), executeOptions: {} });
+  const failed = await failedCoordinator.waitForRun('failed-run');
+  assert.equal(failed.status, 'failed');
+  assert.equal(failed.error, 'runtime exploded');
+  assert.deepEqual(failedPublished.map((row) => row.event.type), ['run_error', 'run_terminal']);
+
+  const cancelPersisted = [];
+  const cancelPublished = [];
+  let lateEvent;
+  const cancelCoordinator = createDesktopRunCoordinator({
+    runService: {
+      execute(options) {
+        lateEvent = options.onEvent;
+        return new Promise((_resolve, reject) => {
+          options.signal.addEventListener('abort', () => {
+            const error: any = new Error(String(options.signal.reason || 'aborted'));
+            error.name = 'AbortError';
+            reject(error);
+          }, { once: true });
+        });
+      }
+    },
+    persistRun: (snapshot) => cancelPersisted.push(structuredClone(snapshot)),
+    publishEvent: (envelope) => cancelPublished.push(structuredClone(envelope))
+  });
+  cancelCoordinator.start({ run: baseRun('cancel-run'), executeOptions: {} });
+  await new Promise((resolve) => setImmediate(resolve));
+  const cancelled = await cancelCoordinator.cancel('cancel-run', 'smoke_cancel');
+  assert.equal(cancelled.status, 'cancelled');
+  assert.equal(cancelPersisted.filter((row) => row.status === 'cancelled').length, 1);
+  assert.equal(cancelPublished.filter((row) => row.event.type === 'run_terminal').length, 1);
+  const cancelEventCount = cancelPublished.length;
+  lateEvent({ type: 'text_delta', text: 'too late' });
+  assert.equal(cancelPublished.length, cancelEventCount, 'late events must be ignored after terminal state');
+  assert.deepEqual(await cancelCoordinator.cancel('cancel-run'), {
+    ok: false,
+    runId: 'cancel-run',
+    reason: 'no_active_run'
+  });
+
+  console.log(JSON.stringify({ ok: true }));
+}
+
+void main().catch((error) => {
+  console.error(`SMOKE FAIL: ${error instanceof Error ? error.stack || error.message : String(error)}`);
+  process.exitCode = 1;
+});

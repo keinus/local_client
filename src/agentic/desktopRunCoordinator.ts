@@ -1,0 +1,299 @@
+function createDesktopRunCoordinator(options: any = {}) {
+  const active = new Map();
+  const recentResults = new Map();
+  const now = options.now || (() => new Date().toISOString());
+
+  function publicSnapshot(entry) {
+    const { workspaceRoot: _workspaceRoot, ...run } = entry.run;
+    return {
+      ...run,
+      accepted: entry.run.status === 'running',
+      events: entry.events.map((event) => ({ ...event })),
+      lastSequence: entry.sequence
+    };
+  }
+
+  function publish(envelope) {
+    if (!envelope) return;
+    try {
+      options.publishEvent?.(envelope);
+    } catch {
+      // Renderer delivery is best-effort; Main owns the run.
+    }
+  }
+
+  function eventTextDelta(event: any = {}) {
+    const type = String(event.type || '').trim();
+    if (!['text_delta', 'step_text_delta', 'section_delta'].includes(type)) return '';
+    return String(event.text || event.delta || '');
+  }
+
+  function eventReasoningDelta(event: any = {}) {
+    const type = String(event.type || '').trim();
+    if (type !== 'reasoning_delta' && !event.reasoning) return '';
+    return String(event.reasoning || event.reasoning_delta || '');
+  }
+
+  function appendEvent(entry, rawEvent, publishNow = true, terminalEvent = false) {
+    if (entry.terminal && !terminalEvent) return null;
+    if (String(rawEvent?.type || '') === 'run_terminal' && !terminalEvent) return null;
+    const sequence = entry.sequence + 1;
+    entry.sequence = sequence;
+    const event = { ...(rawEvent || {}), ipcSequence: sequence };
+    entry.events.push(event);
+    entry.run.events = entry.events;
+    entry.run.lastSequence = sequence;
+    const text = eventTextDelta(event);
+    if (text) entry.run.liveOutput = `${String(entry.run.liveOutput || '')}${text}`;
+    const reasoning = eventReasoningDelta(event);
+    if (reasoning) entry.run.liveThinking = `${String(entry.run.liveThinking || '')}${reasoning}`;
+    entry.run.updatedAt = now();
+    const envelope = {
+      runId: entry.run.runId,
+      workspaceId: entry.run.workspaceId,
+      threadId: entry.run.threadId,
+      sequence,
+      event
+    };
+    if (publishNow) publish(envelope);
+    return envelope;
+  }
+
+  function persist(entry) {
+    try {
+      options.persistRun?.(publicSnapshot(entry), {
+        workspaceRoot: String(entry.run.workspaceRoot || '')
+      });
+    } catch {
+      // Runtime and session state remain authoritative when workspace history is unavailable.
+    }
+  }
+
+  function rememberResult(runId, result) {
+    recentResults.delete(runId);
+    recentResults.set(runId, result);
+    while (recentResults.size > 100) {
+      recentResults.delete(recentResults.keys().next().value);
+    }
+  }
+
+  function copyResultMetadata(target, result: any = {}) {
+    const keys = [
+      'finishReason',
+      'messages',
+      'stats',
+      'systemMessage',
+      'systemPrompt',
+      'sessionId',
+      'persistedIncrementally',
+      'keepSessionOpen',
+      'longLivedSession',
+      'steps',
+      'toolCalls'
+    ];
+    for (const key of keys) {
+      if (Object.prototype.hasOwnProperty.call(result, key)) target[key] = result[key];
+    }
+  }
+
+  function settle(entry, rawResult: any = {}) {
+    if (entry.terminal) return entry.result;
+    entry.terminal = true;
+    const status = ['completed', 'waiting_approval'].includes(String(rawResult.status || ''))
+      ? String(rawResult.status)
+      : 'completed';
+    const finalText = String(rawResult.finalText || '');
+    Object.assign(entry.run, {
+      ok: rawResult.ok !== false,
+      status,
+      finalText,
+      liveOutput: String(entry.run.liveOutput || finalText),
+      completedAt: now(),
+      updatedAt: now()
+    });
+    copyResultMetadata(entry.run, rawResult);
+    const terminalEnvelope = appendEvent(entry, {
+      type: 'run_terminal',
+      output: {
+        ok: entry.run.ok,
+        status,
+        finalText: entry.run.finalText,
+        completedAt: entry.run.completedAt
+      }
+    }, false, true);
+    const result = publicSnapshot(entry);
+    entry.result = result;
+    persist(entry);
+    publish(terminalEnvelope);
+    active.delete(entry.run.runId);
+    rememberResult(entry.run.runId, result);
+    return result;
+  }
+
+  function normalizedErrorDetails(error) {
+    const details: any = {
+      message: String(error?.message || error || 'agentic_run_failed')
+    };
+    if (error?.name) details.name = String(error.name);
+    if (error?.code) details.code = String(error.code);
+    if (error?.errorDetails && typeof error.errorDetails === 'object') {
+      Object.assign(details, error.errorDetails);
+    }
+    return details;
+  }
+
+  function settleFailure(entry, error) {
+    if (entry.terminal) return entry.result;
+    const cancelled = entry.controller.signal.aborted || error?.name === 'AbortError';
+    const status = cancelled ? 'cancelled' : 'failed';
+    const message = cancelled
+      ? 'agentic_run_cancelled'
+      : String(error?.message || error || 'agentic_run_failed');
+    const errorDetails = cancelled ? null : normalizedErrorDetails(error);
+    if (!cancelled) {
+      appendEvent(entry, {
+        type: 'run_error',
+        message,
+        output: {
+          ok: false,
+          status,
+          error: message,
+          errorDetails
+        }
+      });
+    }
+    entry.terminal = true;
+    Object.assign(entry.run, {
+      ok: false,
+      status,
+      error: message,
+      errorDetails,
+      completedAt: now(),
+      updatedAt: now()
+    });
+    const terminalEnvelope = appendEvent(entry, {
+      type: 'run_terminal',
+      message,
+      output: {
+        ok: false,
+        status,
+        error: message,
+        errorDetails,
+        completedAt: entry.run.completedAt
+      }
+    }, false, true);
+    const result = publicSnapshot(entry);
+    entry.result = result;
+    persist(entry);
+    publish(terminalEnvelope);
+    active.delete(entry.run.runId);
+    rememberResult(entry.run.runId, result);
+    return result;
+  }
+
+  function start({ run, executeOptions }: any = {}) {
+    const runId = String(run?.runId || '').trim();
+    if (!runId) throw new Error('run_id_required');
+    if (active.has(runId)) throw new Error('agentic_run_already_active');
+    if (!options.runService || typeof options.runService.execute !== 'function') {
+      throw new Error('agentic_run_service_required');
+    }
+    const controller = new AbortController();
+    const initialEvents = Array.isArray(run.events)
+      ? run.events.map((event) => ({ ...event }))
+      : [];
+    const initialSequence = Math.max(
+      0,
+      Number(run.lastSequence || run.last_sequence || 0) || 0,
+      ...initialEvents.map((event) => Number(event.ipcSequence || event.ipc_sequence || 0) || 0)
+    );
+    const startedAt = run.startedAt || now();
+    const entry: any = {
+      run: {
+        ...run,
+        status: 'running',
+        startedAt,
+        updatedAt: startedAt,
+        events: initialEvents,
+        lastSequence: initialSequence
+      },
+      controller,
+      events: initialEvents,
+      sequence: initialSequence,
+      terminal: false,
+      result: null,
+      settled: null
+    };
+    recentResults.delete(runId);
+    active.set(runId, entry);
+    persist(entry);
+    entry.settled = Promise.resolve()
+      .then(() => options.runService.execute({
+        ...(executeOptions || {}),
+        signal: controller.signal,
+        onEvent: (event) => appendEvent(entry, event)
+      }))
+      .then((result) => settle(entry, result))
+      .catch((error) => settleFailure(entry, error));
+    return publicSnapshot(entry);
+  }
+
+  function getSnapshot(runId) {
+    const entry = active.get(String(runId || '').trim());
+    return entry ? publicSnapshot(entry) : null;
+  }
+
+  function listSnapshots(filter: any = {}) {
+    return [...active.values()]
+      .filter((entry) => !filter.workspaceId || entry.run.workspaceId === filter.workspaceId)
+      .filter((entry) => !filter.threadId || entry.run.threadId === filter.threadId)
+      .map(publicSnapshot);
+  }
+
+  async function waitForRun(runId) {
+    const id = String(runId || '').trim();
+    const entry = active.get(id);
+    if (entry?.settled) return await entry.settled;
+    return recentResults.get(id) || null;
+  }
+
+  async function waitForEntry(entry, timeoutMs = 5000) {
+    let timer;
+    const timedOut = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(null), timeoutMs);
+      timer.unref?.();
+    });
+    try {
+      return await Promise.race([entry.settled, timedOut]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function cancel(runId, reason = 'agentic_run_cancelled') {
+    const id = String(runId || '').trim();
+    const entry = active.get(id);
+    if (!entry) return { ok: false, runId: id, reason: 'no_active_run' };
+    if (!entry.controller.signal.aborted) entry.controller.abort(reason);
+    return await waitForEntry(entry) || { ok: true, runId: id, status: 'cancelling' };
+  }
+
+  async function shutdown(reason = 'app_shutdown') {
+    const entries = [...active.values()];
+    for (const entry of entries) {
+      if (!entry.controller.signal.aborted) entry.controller.abort(reason);
+    }
+    await Promise.allSettled(entries.map((entry) => waitForEntry(entry)));
+  }
+
+  return {
+    start,
+    getSnapshot,
+    listSnapshots,
+    cancel,
+    waitForRun,
+    shutdown
+  };
+}
+
+module.exports = { createDesktopRunCoordinator };
