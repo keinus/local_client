@@ -23,6 +23,7 @@ const { executeToolCalls } = require('../src/agentic/runtime/toolExecutor');
 const { AgenticSessionManager } = require('../src/agentic/runtime/sessionManager');
 const { decideApproval, listPendingApprovals } = require('../src/agentic/approvalStore');
 const { createAgenticSessionStore } = require('../src/agentic/sessionStore');
+const { postAgenticSse } = require('./agentic-smoke-http');
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -290,14 +291,15 @@ function startProvider({ upstream, dataRoot }) {
 }
 
 async function requestAgentic({ provider, providerKey, workspaceId, maxSteps, threadId }) {
-  const resp = await requestAgenticResponse({ provider, providerKey, workspaceId, maxSteps, threadId });
-  assert(resp.status === 200, `agentic artifact status ${resp.status}`);
-  return await resp.json();
+  const result = await requestAgenticResponse({ provider, providerKey, workspaceId, maxSteps, threadId });
+  assert(result.status === 200, `agentic artifact status ${result.status}`);
+  assert(result.doneSeen, 'agentic artifact SSE completion missing');
+  return result;
 }
 
 async function requestAgenticResponse({ provider, providerKey, workspaceId, maxSteps, threadId }) {
   const baseUrl = `http://127.0.0.1:${provider.address().port}`;
-  return await fetch(`${baseUrl}/v1/chat/completions`, {
+  return await postAgenticSse(`${baseUrl}/v1/chat/completions`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -336,7 +338,7 @@ async function runAllowedArtifactCase() {
       maxSteps: 5,
       threadId: 'agentic-artifact-allow-smoke'
     });
-    const finalText = String(payload.choices?.[0]?.message?.content || '');
+    const finalText = payload.finalText;
     const filePath = path.join(workspaceRoot, 'explain.md');
     assert(finalText.includes('완료'), `artifact final answer missing completion text: ${JSON.stringify({ finalText, calls: upstream.calls.length })}`);
     assert(fs.existsSync(filePath), 'requested explain.md was not created');
@@ -369,7 +371,7 @@ async function runTerminalCreatedArtifactCase() {
       maxSteps: 4,
       threadId: 'agentic-artifact-terminal-smoke'
     });
-    const finalText = String(payload.choices?.[0]?.message?.content || '');
+    const finalText = payload.finalText;
     const filePath = path.join(workspaceRoot, 'explain.md');
     assert(finalText.includes('terminal artifact complete'), 'terminal-created artifact final text mismatch');
     assert(fs.existsSync(filePath), 'terminal-created explain.md was not created');
@@ -521,7 +523,7 @@ async function runApprovalArtifactCase() {
       maxSteps: 3,
       threadId: 'agentic-artifact-approval-smoke'
     });
-    const finalText = String(payload.choices?.[0]?.message?.content || '');
+    const finalText = payload.finalText;
     assert(!fs.existsSync(path.join(workspaceRoot, 'explain.md')), 'approval-gated write should not create explain.md');
     assert(!finalText.includes('작성했습니다.'), 'approval-required write must not be reported as completed');
     assert(upstream.calls.length >= 3, `approval final should be blocked by recovery, got ${upstream.calls.length} calls`);
@@ -551,9 +553,9 @@ async function runArtifactRecoveryLimitCase() {
       maxSteps: 8,
       threadId
     });
-    assert(resp.status === 502, `repeated artifact recovery should fail fast with 502, got ${resp.status}`);
-    const payload = await resp.json();
-    const message = String(payload?.error?.message || '');
+    assert(resp.status === 200, `streaming artifact recovery should return SSE status 200, got ${resp.status}`);
+    assert(resp.doneSeen, 'artifact recovery error stream should finish with DONE');
+    const message = String(resp.events.find((event) => event.type === 'runtime_error')?.message || '');
     assert(/artifact_incomplete/.test(message), 'failure message should include repeated artifact recovery reason');
     assert(upstream.calls.length === 3, `artifact recovery should stop after 3 finalization recoveries, got ${upstream.calls.length} model calls`);
 

@@ -7,7 +7,8 @@ const { once } = require('node:events');
 const { startProviderServer } = require('../src/providerServer');
 const { initWiki } = require('../src/wikiStore');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
-const { getWorkspaceAgenticRun } = require('../src/agentic/workspaceHistory');
+const { getWorkspaceAgenticRun, listWorkspaceAgenticRuns } = require('../src/agentic/workspaceHistory');
+const { postAgenticSse } = require('./agentic-smoke-http');
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -77,7 +78,7 @@ async function main() {
   const localBaseUrl = `http://127.0.0.1:${provider.address().port}`;
 
   try {
-    const response = await fetch(`${localBaseUrl}/v1/chat/completions`, {
+    const response = await postAgenticSse(`${localBaseUrl}/v1/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -107,16 +108,16 @@ async function main() {
         }
       })
     });
-    const payload = await response.json();
-    assert(response.status === 200, `provider status ${response.status}: ${JSON.stringify(payload).slice(0, 1600)}`);
-    const answer = String(payload?.choices?.[0]?.message?.content || '');
+    assert(response.status === 200, `provider status ${response.status}: ${response.raw.slice(0, 1600)}`);
+    const answer = response.finalText;
     assert(answer.includes(marker), `Agentic answer missing file marker: ${answer.slice(0, 1200)}`);
-    assert(payload?.agentic?.status === 'completed', `Agentic status ${payload?.agentic?.status || ''}`);
 
-    const runId = String(payload?.agentic?.run_id || '').trim();
+    const latestRun = listWorkspaceAgenticRuns(workspaceRoot, { threadId: 'real-llm-agentic-tool-smoke', limit: 1 })[0];
+    const runId = String(latestRun?.runId || '').trim();
     assert(runId, 'Agentic response run id missing');
     const storedRun = getWorkspaceAgenticRun(workspaceRoot, runId);
     assert(storedRun, 'Agentic workspace run missing');
+    assert(storedRun.status === 'completed', `Agentic status ${storedRun.status || ''}`);
     const events = Array.isArray(storedRun.events) ? storedRun.events : [];
     assert(
       events.some((event) => event.type === 'tool_start' && event.tool === 'read_file'),

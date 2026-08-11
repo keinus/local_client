@@ -8,6 +8,7 @@ const { startProviderServer } = require('../src/providerServer');
 const { initWiki } = require('../src/wikiStore');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 const { createAgenticSessionStore } = require('../src/agentic/sessionStore');
+const { postAgenticSse } = require('./agentic-smoke-http');
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -112,7 +113,7 @@ async function main() {
   const threadId = 'agentic-recovery-repeat-smoke';
 
   try {
-    const resp = await fetch(`${baseUrl}/v1/chat/completions`, {
+    const resp = await postAgenticSse(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -130,8 +131,7 @@ async function main() {
       })
     });
     assert(resp.status === 200, `repeated recovery should continue and complete, got ${resp.status}`);
-    const payload = await resp.json();
-    const finalText = String(payload?.choices?.[0]?.message?.content || '');
+    const finalText = resp.finalText;
     assert(finalText === 'persistent recovery completed', `persistent recovery final mismatch: ${finalText}`);
     assert(upstream.calls.length === 7, `same recovery reason should retry after the former stop condition, got ${upstream.calls.length} model calls`);
 

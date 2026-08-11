@@ -4,11 +4,11 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { once } = require('node:events');
-const { postJson } = require('../src/localHttpJsonClient');
 const { startProviderServer } = require('../src/providerServer');
 const { initWiki, createWikiDoc } = require('../src/wikiStore');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 const { createAgenticSessionStore } = require('../src/agentic/sessionStore');
+const { postAgenticSse } = require('./agentic-smoke-http');
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -187,7 +187,7 @@ async function main() {
   await once(provider, 'listening');
 
   try {
-    const resp = await postJson(`http://127.0.0.1:${provider.address().port}/v1/chat/completions`, {
+    const resp = await postAgenticSse(`http://127.0.0.1:${provider.address().port}/v1/chat/completions`, {
       headers: {
         Authorization: `Bearer ${providerKey}`
       },
@@ -203,12 +203,11 @@ async function main() {
       },
       timeoutMs: 20000
     });
-    const payload = await resp.json();
     assert(
       resp.status === 200,
-      `provider status ${resp.status}: ${JSON.stringify(payload?.error || payload).slice(0, 200)} calls=${JSON.stringify(upstream.calls.map((call) => ({ stream: call.stream, messages: call.messages?.length || 0 })))} logs=${logs.slice(-10).join(' | ')}`
+      `provider status ${resp.status}: ${resp.raw.slice(0, 200)} calls=${JSON.stringify(upstream.calls.map((call) => ({ stream: call.stream, messages: call.messages?.length || 0 })))} logs=${logs.slice(-10).join(' | ')}`
     );
-    const answer = String(payload.choices?.[0]?.message?.content || '');
+    const answer = resp.finalText;
     assert(answer.includes('# Streaming Idle Timeout Report'), `planned report title missing: ${answer.slice(0, 300)}`);
     assert(answer.includes('## Streaming section'), 'streamed long-form section missing');
     assert(upstream.calls.length === 2, `expected one plan and one section call, got ${upstream.calls.length}`);

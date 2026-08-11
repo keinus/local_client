@@ -10,6 +10,7 @@ const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 const { runAgenticLoop } = require('../src/agentic/agenticLoop');
 const { requestToolChat } = require('../src/agentic/openAiToolClient');
 const { resolveOpenAiModelProfile } = require('../src/openAiModelProfile');
+const { postAgenticSse } = require('./agentic-smoke-http');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -402,7 +403,7 @@ async function main() {
   const baseUrl = `http://127.0.0.1:${provider.address().port}`;
 
   try {
-    const resp = await fetch(`${baseUrl}/v1/chat/completions`, {
+    const resp = await postAgenticSse(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -420,10 +421,9 @@ async function main() {
       })
     });
     assert(resp.status === 200, `agentic fallback status ${resp.status}`);
-    const payload = await resp.json();
     assert(
-      payload.choices?.[0]?.message?.content.includes('Fallback final answer'),
-      `fallback final answer missing: ${JSON.stringify(payload).slice(0, 500)}`
+      resp.finalText.includes('Fallback final answer'),
+      `fallback final answer missing: ${resp.raw.slice(0, 500)}`
     );
     assert(upstream.calls.length === 2, `fallback should call upstream twice, got ${upstream.calls.length}`);
 

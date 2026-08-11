@@ -11,6 +11,7 @@ const { createAgenticSessionStore } = require('../src/agentic/sessionStore');
 const { getAgenticThread, openAgenticSessionDb, upsertAgenticThread } = require('../src/agentic/sessionDb');
 const { PrivateAgentRuntime } = require('../src/agentic/runtime/privateAgentRuntime');
 const { AgenticSessionManager } = require('../src/agentic/runtime/sessionManager');
+const { postAgenticSse } = require('./agentic-smoke-http');
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -376,7 +377,7 @@ async function main() {
 
   try {
     const prompt = 'Inspect the runtime smoke project context and answer briefly.';
-    const resp = await fetch(`${baseUrl}/v1/chat/completions`, {
+    const resp = await postAgenticSse(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -394,8 +395,7 @@ async function main() {
       })
     });
     assert(resp.status === 200, `runtime status ${resp.status}`);
-    const payload = await resp.json();
-    assert(payload.choices?.[0]?.message?.content.includes('private runtime final'), 'final text missing');
+    assert(resp.finalText.includes('private runtime final'), 'final text missing');
     assert(upstream.calls.length === 1, `private loop should make one direct model call, got ${upstream.calls.length}`);
     const firstCall = upstream.calls[0] || {};
     assert(firstCall.messages?.[0]?.role === 'system', 'provider request should inject system as first message');
@@ -434,7 +434,7 @@ async function main() {
     assert(runtimeTodoStarted.output.todos.find((todo) => todo.id === 'runtime_task')?.content === prompt, 'runtime task should preserve the real user request');
     assert(runtimeTodoCompleted, 'runtime should publish a completed task after the final response');
 
-    const resp2 = await fetch(`${baseUrl}/v1/chat/completions`, {
+    const resp2 = await postAgenticSse(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

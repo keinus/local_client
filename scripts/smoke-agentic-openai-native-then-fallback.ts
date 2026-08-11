@@ -7,6 +7,7 @@ const { once } = require('node:events');
 const { startProviderServer } = require('../src/providerServer');
 const { initWiki, createWikiDoc } = require('../src/wikiStore');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
+const { postAgenticSse } = require('./agentic-smoke-http');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -232,7 +233,7 @@ async function main() {
   const baseUrl = `http://127.0.0.1:${provider.address().port}`;
 
   try {
-    const resp = await fetch(`${baseUrl}/v1/chat/completions`, {
+    const resp = await postAgenticSse(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -250,10 +251,9 @@ async function main() {
       })
     });
     assert(resp.status === 200, `agentic native-then-fallback status ${resp.status}`);
-    const payload = await resp.json();
     assert(
-      payload.choices?.[0]?.message?.content.includes('Native tool failure recovered through Qwen XML fallback'),
-      `fallback final answer missing: ${JSON.stringify(payload).slice(0, 500)}`
+      resp.finalText.includes('Native tool failure recovered through Qwen XML fallback'),
+      `fallback final answer missing: ${resp.raw.slice(0, 500)}`
     );
     assert(upstream.calls.length === 3, `native-then-fallback should call upstream three times, got ${upstream.calls.length}`);
     console.log(JSON.stringify({ ok: true, calls: upstream.calls.length }));

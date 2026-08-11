@@ -8,6 +8,7 @@ const { startProviderServer } = require('../src/providerServer');
 const { initWiki, createWikiDoc } = require('../src/wikiStore');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 const { createAgenticSessionStore } = require('../src/agentic/sessionStore');
+const { postAgenticSse } = require('./agentic-smoke-http');
 const {
   isAgenticExecutionRequest,
   isAgenticMutationRequest,
@@ -203,7 +204,7 @@ async function main() {
   const baseUrl = `http://127.0.0.1:${provider.address().port}`;
 
   try {
-    const resp = await fetch(`${baseUrl}/v1/chat/completions`, {
+    const resp = await postAgenticSse(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -221,8 +222,7 @@ async function main() {
       })
     });
     assert(resp.status === 200, `long-form status ${resp.status}`);
-    const payload = await resp.json();
-    const answer = String(payload.choices?.[0]?.message?.content || '');
+    const answer = resp.finalText;
     assert(
       answer.includes('# ATT&CK Mitigation Agentic Chat Client 보고서'),
       `private long-form planner report title missing: status=${resp.status} calls=${upstream.calls.length} answer=${answer.slice(0, 500)}`
@@ -246,7 +246,7 @@ async function main() {
     assert(completedTodoSnapshot.output.summary?.completed_with_evidence === 5, 'long-form task completion should preserve section evidence');
 
     const fallbackCallStart = upstream.calls.length;
-    const fallbackResp = await fetch(`${baseUrl}/v1/chat/completions`, {
+    const fallbackResp = await postAgenticSse(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -264,8 +264,7 @@ async function main() {
       })
     });
     assert(fallbackResp.status === 200, `fallback status ${fallbackResp.status}`);
-    const fallbackPayload = await fallbackResp.json();
-    const fallbackAnswer = String(fallbackPayload.choices?.[0]?.message?.content || '');
+    const fallbackAnswer = fallbackResp.finalText;
     assert(fallbackAnswer.includes('can\'t provide such a long answer'), `normal loop response should be returned without silently switching routes: ${fallbackAnswer}`);
     assert(upstream.calls.length - fallbackCallStart === 1, `length refusal must not trigger hidden RAG planning, got ${upstream.calls.length - fallbackCallStart} upstream calls`);
     const storedFallbackRuns = createAgenticSessionStore(dataRoot).listRuns('agentic-long-form-refusal-smoke', 1, { includeEvents: true });
@@ -274,7 +273,7 @@ async function main() {
     assert(!storedFallbackRuns[0].events.some((event) => event.type === 'tool_start' && event.tool === 'rag_retrieve'), 'length refusal must not force rag_retrieve');
 
     const genericCallStart = upstream.calls.length;
-    const genericResp = await fetch(`${baseUrl}/v1/chat/completions`, {
+    const genericResp = await postAgenticSse(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -292,8 +291,7 @@ async function main() {
       })
     });
     assert(genericResp.status === 200, `generic long-form status ${genericResp.status}`);
-    const genericPayload = await genericResp.json();
-    const genericAnswer = String(genericPayload.choices?.[0]?.message?.content || '');
+    const genericAnswer = genericResp.finalText;
     assert(genericAnswer.includes('# 재생 에너지 저장 전략 보고서'), 'generic long-form title missing');
     assert(genericAnswer.includes('## 결론'), 'generic long-form conclusion missing');
     assert(!genericAnswer.includes('ATT&CK'), 'generic long-form report must not leak ATT&CK-specific wording');

@@ -9,6 +9,7 @@ const { initWiki, createWikiDoc } = require('../src/wikiStore');
 const { createAgenticSessionStore } = require('../src/agentic/sessionStore');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 const { createAgenticToolRegistry } = require('../src/agentic/toolRegistry');
+const { postAgenticSse } = require('./agentic-smoke-http');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -176,7 +177,7 @@ async function main() {
   const baseUrl = `http://127.0.0.1:${provider.address().port}`;
 
   try {
-    const resp = await fetch(`${baseUrl}/v1/chat/completions`, {
+    const resp = await postAgenticSse(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -194,8 +195,7 @@ async function main() {
       })
     });
     assert(resp.status === 200, `agentic rag status ${resp.status}`);
-    const payload = await resp.json();
-    assert(payload.choices?.[0]?.message?.content.includes('RAG final answer'), 'agentic rag final answer missing');
+    assert(resp.finalText.includes('RAG final answer'), 'agentic rag final answer missing');
 
     const runs = createAgenticSessionStore(dataRoot).listRuns('agentic-rag-smoke', 1, { includeEvents: true, includeMessages: true });
     assert(runs.length === 1, 'agentic run was not stored');
