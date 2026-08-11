@@ -31,7 +31,7 @@ const DEFAULT_WIKI_CONFIG = Object.freeze({
   maxWikiPageChars: 40000,
   queryMaxPages: 8,
   bm25Limit: 20,
-  semanticLimit: 20,
+  semanticLimit: 60,
   semanticSearchEnabled: true,
   includeNeedsRefreshInRag: false,
   semanticScoreThreshold: 0.7,
@@ -48,16 +48,7 @@ const DEFAULT_WIKI_CONFIG = Object.freeze({
   writeQueryAnswers: 'manual',
   defaultQueryOutputFormat: 'markdown',
   vectorSyncMode: 'manual',
-  vectorSyncBatchSize: 64,
-  rerankProvider: 'local_transformers',
-  rerankModel: 'onnx-community/gte-multilingual-reranker-base',
-  rerankCandidateLimit: 24,
-  rerankBatchSize: 8,
-  rerankMaxLength: 512,
-  rerankTimeoutMs: 20000,
-  rerankScoreWeight: 0.8,
-  rerankAllowRemoteModels: false,
-  rerankDtype: 'q8'
+  vectorSyncBatchSize: 64
 });
 
 const WIKI_FTS_TOKENCHARS = '_-.:/@#%+~$';
@@ -8037,7 +8028,7 @@ async function relatedWikiDocs(dataRoot, input: any = {}, config = {}) {
     return bm25Fallback();
   }
   try {
-    const relatedLimit = Math.max(1, Math.min(100, Number(input.limit || cfg.semanticLimit || 20)));
+    const relatedLimit = Math.max(1, Math.min(100, Number(input.limit || cfg.semanticLimit || 60)));
     const semanticChunkLimit = Math.max(relatedLimit, Math.min(100, relatedLimit * 3));
     const rows = await searchWikiVectorDocs(dataRoot, queryText, {
       limit: semanticChunkLimit,

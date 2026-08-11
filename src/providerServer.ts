@@ -48,7 +48,6 @@ const RAG_PRELOAD_MODULES = Object.freeze([
   './contextCompactor',
   './wikiStore',
   './wikiVectorStore',
-  './wikiReranker',
   './ragOptions',
   './agentic/toolRegistry'
 ]);

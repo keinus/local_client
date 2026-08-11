@@ -154,29 +154,6 @@ function verifyE5EmbeddingModel(appOutDir) {
   console.log('[e5-embedding] afterPack verified bundled embedding model');
 }
 
-function verifyGteRerankerModel(appOutDir) {
-  const modelDir = path.join(
-    appOutDir,
-    'resources',
-    'models',
-    'transformers',
-    'onnx-community',
-    'gte-multilingual-reranker-base'
-  );
-  const required = [
-    path.join(modelDir, 'config.json'),
-    path.join(modelDir, 'tokenizer.json'),
-    path.join(modelDir, 'tokenizer_config.json'),
-    path.join(modelDir, 'special_tokens_map.json'),
-    path.join(modelDir, 'onnx', 'model_quantized.onnx')
-  ];
-  const missing = required.filter((filePath) => !fs.existsSync(filePath));
-  if (missing.length) {
-    throw new Error(`[gte-reranker] required reranker model files missing: ${missing.map((filePath) => path.relative(modelDir, filePath)).join(', ')}`);
-  }
-  console.log('[gte-reranker] afterPack verified bundled reranker model');
-}
-
 function verifyAsarRuntimeFile(appOutDir, packagePath) {
   const archivePath = path.join(appOutDir, 'resources', 'app.asar');
   if (!fs.existsSync(archivePath)) return;
@@ -239,7 +216,6 @@ module.exports = async function afterPack(context) {
   const arch = normalizeArch(context.arch);
   pruneOnnxRuntimeBinaries(context.appOutDir, platform, arch);
   verifyE5EmbeddingModel(context.appOutDir);
-  verifyGteRerankerModel(context.appOutDir);
   verifyLanceDbRuntimeDeps(context.appOutDir);
   verifyBundledRipgrep(context.appOutDir, platform, arch);
 

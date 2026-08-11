@@ -19,7 +19,6 @@ const {
   closeWikiVectorDrainHost
 } = require('./src/wikiVectorDrainHost');
 const { createMcpProcessHost } = require('./src/mcpProcessHost');
-const { scheduleWikiRerankerPrewarm } = require('./src/wikiReranker');
 
 let providerServer;
 let ipcLifecycle: any = null;
@@ -709,10 +708,6 @@ if (singleInstanceLockAcquired) app.whenReady().then(async () => {
     installEmbeddingHost();
     installWikiVectorDrainHost();
     initWiki(dataRoot, config);
-    scheduleWikiRerankerPrewarm(dataRoot, config, {
-      delayMs: 1500,
-      onError: (err) => logger.info(`reranker prewarm skipped: ${err?.message || err}`)
-    });
     const historyStore = createHistoryStore(dataRoot, config);
     const runtimeState = createRuntimeState(dataRoot, config);
     mcpProcessHost = createMcpProcessHost();
