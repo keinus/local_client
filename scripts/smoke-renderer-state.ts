@@ -89,11 +89,13 @@ function main() {
   assert(first.agenticTaskSearchQuery === '', 'Agentic history search should start empty');
   assert(first.agenticWorkspaceMenuOpen === '', 'Agentic workspace menu should start closed');
   assert(first.agenticWorkInspectorOpen === false, 'Agentic inspector drawer default changed');
+  assert(Object.keys(first.agenticRunLastSequenceById).length === 0, 'Agentic run sequence watermarks should start empty');
 
   first.messages.push({ role: 'user' });
   first.agenticInspectorSections.todos = false;
   first.agenticTaskSearchQuery = 'history query';
   first.agenticWorkspaceMenuOpen = 'canvas';
+  first.agenticRunLastSequenceById['run-1'] = 3;
   first.conversationFind.workspace.query = 'mutated';
   first.wikiTreeChildrenByPath.root = [];
   const second = createRendererState({ initialAgenticThreadId: 'agentic-fixed' });
@@ -102,6 +104,7 @@ function main() {
   assert(second.agenticInspectorSections.git === true, 'Agentic Git inspector should start expanded');
   assert(second.agenticTaskSearchQuery === '', 'Agentic history search state is shared');
   assert(second.agenticWorkspaceMenuOpen === '', 'Agentic workspace menu state is shared');
+  assert(!Object.hasOwn(second.agenticRunLastSequenceById, 'run-1'), 'Agentic run sequence watermarks are shared');
   assert(second.conversationFind.workspace.query === '', 'conversation find state is shared');
   assert(!Object.hasOwn(second.wikiTreeChildrenByPath, 'root'), 'nested maps are shared');
   console.log(JSON.stringify({ ok: true, properties: Object.keys(first).length }));
