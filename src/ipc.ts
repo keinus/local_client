@@ -46,6 +46,8 @@ const {
   getApproval
 } = require('./agentic/approvalStore');
 const { createAgenticSessionStore } = require('./agentic/sessionStore');
+const { createAgenticRunService } = require('./agentic/agenticRunService');
+const { createDesktopRunCoordinator } = require('./agentic/desktopRunCoordinator');
 const { getAgenticRun, listAgenticSessionMessages } = require('./agentic/sessionDb');
 const {
   saveWorkspaceAgenticRun,
@@ -1057,6 +1059,22 @@ function registerIpc({
     return String(runtimeState?.upstreamToken || '');
   }
 
+  function buildAgenticRuntime(model) {
+    const appliedConfig = getAppliedConfig();
+    const upstreamMaxBytes = Number(appliedConfig?.rag?.upstreamMaxBytes || 0) || undefined;
+    return {
+      baseUrl: String(appliedConfig?.upstream?.baseUrl || '').trim(),
+      model,
+      modelMeta: appliedConfig?.upstream?.modelMeta || {},
+      modelOverrides: appliedConfig?.upstream?.modelOverrides || {},
+      apiPaths: normalizeApiPaths(appliedConfig?.apiPaths),
+      token: getUpstreamToken(),
+      timeoutMs: Number(appliedConfig?.provider?.upstreamTimeoutMs || 900000),
+      upstreamMaxBytes,
+      maxBodyBytes: upstreamMaxBytes
+    };
+  }
+
   function agenticWorkspaceRootFromPayload(payload) {
     const p = asObject(payload);
     const workspaceId = asString(p, 'workspaceId', '', 160).trim();
@@ -1125,6 +1143,71 @@ function registerIpc({
   const activeChatRequestById = new Map();
   const activeAgenticRuns = new Map();
   const activeWikiMaterializeByStreamRequestId = new Map();
+  function publishDesktopAgenticEvent(envelope) {
+    const windows = typeof BrowserWindow?.getAllWindows === 'function'
+      ? BrowserWindow.getAllWindows()
+      : [];
+    for (const window of windows) {
+      const contents = window?.webContents;
+      if (!contents || contents.isDestroyed?.()) continue;
+      try {
+        contents.send('agentic:run-event', envelope);
+      } catch {
+        // Main owns the run independently from renderer delivery.
+      }
+    }
+  }
+  const desktopAgenticRuns = createDesktopRunCoordinator({
+    runService: createAgenticRunService(),
+    publishEvent: publishDesktopAgenticEvent,
+    persistRun: (snapshot, context) => {
+      const workspaceRoot = String(context?.workspaceRoot || '').trim();
+      if (!workspaceRoot) throw new Error('workspace_root_required');
+      saveWorkspaceAgenticRun(workspaceRoot, snapshot);
+    }
+  });
+
+  function startDesktopAgenticExecution(input: any = {}) {
+    const appliedConfig = getAppliedConfig();
+    const runtime = buildAgenticRuntime(input.model);
+    const modelProfile = resolveOpenAiModelProfile(
+      input.model,
+      appliedConfig?.upstream?.modelMeta,
+      appliedConfig?.upstream?.modelOverrides
+    );
+    return desktopAgenticRuns.start({
+      run: {
+        ...input.run,
+        workspaceRoot: input.workspace.root
+      },
+      executeOptions: {
+        runtime: { ...runtime, modelProfile },
+        modelProfile,
+        dataRoot,
+        wikiConfig: appliedConfig?.wiki || {},
+        historyStore,
+        threadId: input.run.threadId,
+        sessionId: input.run.runId,
+        runId: input.run.runId,
+        messages: input.messages,
+        approvalResume: input.approvalResume || null,
+        workspaceContext: {
+          workspaceId: input.workspace.id,
+          workspaceRoot: input.workspace.root,
+          rootLabel: input.workspace.rootLabel,
+          displayName: input.workspace.displayName,
+          policy: input.workspace.policy,
+          policyHash: input.workspace.policyHash
+        },
+        agenticCommand: input.agenticCommand || null,
+        longForm: input.longForm === true,
+        maxSteps: input.maxSteps,
+        agenticConfig: appliedConfig?.agentic || {},
+        ragConfig: appliedConfig?.rag || {},
+        createMcpClient
+      }
+    });
+  }
   let ipcShuttingDown = false;
   let ipcShutdownPromise: Promise<any> | null = null;
   const vectorWorkerCoordinator = createVectorWorkerCoordinator({
@@ -2349,13 +2432,25 @@ function registerIpc({
     if (workspaceId) {
       const workspace = getAgenticWorkspace(dataRoot, workspaceId);
       if (!workspace) throw new Error('workspace_unknown');
-      const runs = listWorkspaceAgenticRuns(workspace.root, {
-        threadId: p.threadScoped === true || p.thread_scoped === true ? threadId : '',
+      const scopedThreadId = p.threadScoped === true || p.thread_scoped === true ? threadId : '';
+      const activeSnapshots = desktopAgenticRuns.listSnapshots({
+        workspaceId,
+        ...(scopedThreadId ? { threadId: scopedThreadId } : {})
+      });
+      const activeById = new Map(activeSnapshots.map((run) => [String(run.runId || ''), run]));
+      let runs = listWorkspaceAgenticRuns(workspace.root, {
+        threadId: scopedThreadId,
         limit
-      }).map((run) => {
+      }).map((run) => activeById.get(String(run?.runId || run?.run_id || '')) || run);
+      for (const active of activeSnapshots) {
+        if (!runs.some((run) => String(run?.runId || run?.run_id || '') === active.runId)) {
+          runs.unshift(active);
+        }
+      }
+      runs = runs.slice(0, limit).map((run) => {
         if (String(run?.status || '').trim().toLowerCase() !== 'running') return run;
         const runId = String(run?.runId || run?.run_id || '').trim();
-        const activeRun = runId ? activeAgenticRuns.get(runId) : null;
+        const activeRun = runId ? desktopAgenticRuns.getSnapshot(runId) || activeAgenticRuns.get(runId) : null;
         if (activeRun && String(activeRun.workspaceId || '').trim() === workspace.id) return run;
         const completedAt = new Date().toISOString();
         return saveWorkspaceAgenticRun(workspace.root, {
@@ -2396,6 +2491,10 @@ function registerIpc({
     const runId = asString(p, 'runId', '', 160).trim();
     if (!runId) throw new Error('run_id_required');
     const workspaceId = asString(p, 'workspaceId', '', 160).trim();
+    const active = desktopAgenticRuns.getSnapshot(runId);
+    if (active && (!workspaceId || String(active.workspaceId || '') === workspaceId)) {
+      return { ok: true, run: active };
+    }
     if (workspaceId) {
       const workspace = getAgenticWorkspace(dataRoot, workspaceId);
       if (!workspace) throw new Error('workspace_unknown');
@@ -2418,7 +2517,7 @@ function registerIpc({
     };
   });
 
-  ipcMain.handle('agentic:start-run', async (event, payload) => {
+  ipcMain.handle('agentic:start-run', async (_event, payload) => {
     const p = asObject(payload);
     const workspaceId = asString(p, 'workspaceId', '', 160).trim();
     const rawPrompt = asString(p, 'prompt', '', 20000).trim();
@@ -2433,7 +2532,6 @@ function registerIpc({
     if (!rawPrompt) throw new Error('prompt_required');
     touchAgenticWorkspace(dataRoot, workspaceId);
     const appliedConfig = getAppliedConfig();
-    const apiPaths = normalizeApiPaths(config?.apiPaths);
     const threadId = asString(p, 'threadId', 'agentic', 256).trim() || 'agentic';
     const model = resolveAgenticThreadModel({
       workspaceRoot: workspace.root,
@@ -2445,73 +2543,33 @@ function registerIpc({
     const runId = /^[A-Za-z0-9_.:-]{1,160}$/.test(requestedRunId)
       ? requestedRunId
       : `agentic_run_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-    if (activeAgenticRuns.has(runId)) throw new Error('agentic_run_already_active');
+    if (desktopAgenticRuns.getSnapshot(runId) || activeAgenticRuns.has(runId)) {
+      throw new Error('agentic_run_already_active');
+    }
     const startedAt = new Date().toISOString();
-    const controller = new AbortController();
-    let resolveRunSettled = null;
-    const runSettled = new Promise((resolve) => {
-      resolveRunSettled = resolve;
+    const requestAttachments = sanitizeAgenticAttachmentList(p.attachments);
+    const currentContent = stripAgenticSlashCommandFromContent(
+      normalizeAgenticUserContent(p.userContent, rawPrompt)
+    );
+    const messages = buildAgenticConversationMessages(dataRoot, threadId, prompt, {
+      workspaceRoot: workspace.root,
+      currentContent
     });
-    const run: any = {
-      ok: true,
-      runId,
-      workspaceId,
-      workspace: publicAgenticWorkspace(workspace),
-      threadId,
+    const accepted = startDesktopAgenticExecution({
+      workspace,
       model,
-      status: 'running',
-      accepted: true,
-      startedAt,
-      controller,
-      settled: runSettled,
-      resolveSettled: resolveRunSettled
-    };
-    activeAgenticRuns.set(runId, run);
-    const streamedAgenticEvents = [];
-    try {
-      const streamRequestId = asString(p, 'streamRequestId', '', 128).trim();
-      const stream = p.stream === true || Boolean(streamRequestId);
-      const requestAttachments = sanitizeAgenticAttachmentList(p.attachments);
-      const currentContent = stripAgenticSlashCommandFromContent(
-        normalizeAgenticUserContent(p.userContent, rawPrompt)
-      );
-      const messages = buildAgenticConversationMessages(dataRoot, threadId, prompt, {
-        workspaceRoot: workspace.root,
-        currentContent
-      });
-      const body = {
-        model,
-        messages,
-        stream,
-        metadata: {
-          rag: { enabled: false },
-          agentic: {
-            enabled: true,
-            workspace_id: workspaceId,
-            max_steps: asPositiveInt(p, 'maxSteps', 60, 90),
-            ...(p.longForm === true || p.long_form === true ? { long_form: true } : {}),
-            ...(agenticCommand ? {
-              command: agenticCommand,
-              command_name: agenticCommand.command,
-              mode: agenticCommand.mode,
-              skill_names: agenticSkillNames
-            } : {})
-          },
-          thread_id: threadId,
-          client_request_id: runId,
-          ...(requestAttachments.length ? { attachments: requestAttachments } : {})
-        }
-      };
-      saveWorkspaceAgenticRun(workspace.root, {
+      run: {
         ok: true,
         runId,
-        threadId,
         workspaceId,
+        workspace: publicAgenticWorkspace(workspace),
+        threadId,
         model,
         status: 'running',
         prompt,
         rawPrompt,
         raw_prompt: rawPrompt,
+        ...(requestAttachments.length ? { attachments: requestAttachments } : {}),
         ...(agenticCommand ? {
           agenticCommand,
           agentic_command: agenticCommand,
@@ -2520,279 +2578,33 @@ function registerIpc({
           skillNames: agenticSkillNames,
           skill_names: agenticSkillNames
         } : {}),
-        startedAt,
-        completedAt: startedAt
-      });
-      const persistWorkspaceRun = (result: any = {}, extra: any = {}) => {
-        const record = {
-          ...result,
-          ...extra,
-          runId,
-          threadId,
-          workspaceId,
-          model,
-          prompt,
-          rawPrompt,
-          raw_prompt: rawPrompt,
-          ...(agenticCommand ? {
-            agenticCommand,
-            agentic_command: agenticCommand,
-            commandName: agenticCommand.command,
-            command_name: agenticCommand.command,
-            skillNames: agenticSkillNames,
-            skill_names: agenticSkillNames
-          } : {}),
-          startedAt: result.startedAt || startedAt,
-          completedAt: result.completedAt || new Date().toISOString()
-        };
-        try {
-          saveWorkspaceAgenticRun(workspace.root, record);
-        } catch {
-          // Workspace-local history must not break the agent run result.
-        }
-        return agenticCommand ? {
-          ...result,
-          agenticCommand,
-          agentic_command: agenticCommand
-        } : result;
-      };
-      if (stream) {
-        const resp = await longLivedFetch(localProviderChatUrl(appliedConfig, apiPaths), {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${providerKey}`
-          },
-          body: JSON.stringify(body),
-          signal: controller.signal
-        });
-        if (!resp.ok || !resp.body) {
-          const text = await resp.text();
-          let parsed;
-          try {
-            parsed = JSON.parse(text);
-          } catch {
-            parsed = { error: { message: text || 'stream_error' } };
-          }
-          return persistWorkspaceRun({
-            ok: false,
-            runId,
-            workspaceId,
-            workspace: publicAgenticWorkspace(workspace),
-            status: 'failed',
-            httpStatus: resp.status,
-            body: parsed,
-            startedAt,
-            completedAt: new Date().toISOString()
-          });
-        }
-        const reader = resp.body.getReader();
-        run.reader = reader;
-        const decoder = new TextDecoder();
-        let carry = '';
-        let doneSent = false;
-        let finalText = '';
-        let approvalRequired = false;
-        let agenticError = '';
-        const streamEvents = streamedAgenticEvents;
-        const handleFrameLine = (line) => {
-          if (!streamRequestId || !line) return;
-          if (line === '[DONE]') {
-            doneSent = true;
-            event.sender.send('provider:chat-stream', { streamRequestId, done: true });
-            return;
-          }
-          try {
-            const parsed = JSON.parse(line);
-            const agentic = parsed?.agentic_event || parsed?.choices?.[0]?.delta?.agentic_event;
-            if (agentic) {
-              streamEvents.push(agentic);
-              if (agentic.type === 'tool_result' && agentic.output?.approval_required === true) {
-                approvalRequired = true;
-              }
-              agenticError = agenticEventErrorMessage(agentic) || agenticError;
-              event.sender.send('provider:chat-stream', { streamRequestId, agentic });
-            }
-            const deltaParts = streamDeltaParts(parsed);
-            if (deltaParts.reasoning) {
-              event.sender.send('provider:chat-stream', { streamRequestId, reasoning: deltaParts.reasoning });
-            }
-            if (deltaParts.content) {
-              finalText += deltaParts.content;
-              event.sender.send('provider:chat-stream', { streamRequestId, delta: deltaParts.content });
-            }
-          } catch {
-            agenticError = agenticError || 'invalid_sse_frame';
-            streamEvents.push({ type: 'stream_error', message: 'invalid_sse_frame', output: { ok: false, error: 'invalid_sse_frame' } });
-            event.sender.send('provider:chat-stream', { streamRequestId, error: 'invalid_sse_frame' });
-          }
-        };
-        const consumeFrames = (chunkText) => {
-          carry += chunkText;
-          const shifted = shiftSseFrames(carry);
-          carry = shifted.remaining;
-          for (const frame of shifted.frames) {
-            const lines = extractSseDataLines(frame).map((line) => line.trim());
-            for (const line of lines) handleFrameLine(line);
-          }
-        };
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          consumeFrames(decoder.decode(value, { stream: true }));
-        }
-        consumeFrames(decoder.decode());
-        if (streamRequestId && !doneSent) {
-          event.sender.send('provider:chat-stream', { streamRequestId, done: true });
-        }
-        return persistWorkspaceRun({
-          ok: resp.ok,
-          runId,
-          workspaceId,
-          workspace: publicAgenticWorkspace(workspace),
-          status: agenticStreamStatus(resp.ok, approvalRequired, agenticError),
-          httpStatus: resp.status,
-          finalText: finalText.trim(),
-          events: streamEvents,
-          ...(agenticError ? { error: agenticError } : {}),
-          startedAt,
-          completedAt: new Date().toISOString()
-        });
-      }
-      const resp = await postJson(localProviderChatUrl(appliedConfig, apiPaths), {
-        headers: {
-          Authorization: `Bearer ${providerKey}`
-        },
-        body,
-        signal: controller.signal,
-        timeoutMs: localProviderRequestTimeoutMs(appliedConfig)
-      });
-      const responseBody = await resp.json();
-      const finalText = String(responseBody?.choices?.[0]?.message?.content || '').trim();
-      const agenticStatus = String(responseBody?.agentic?.status || '').trim();
-      return persistWorkspaceRun({
-        ok: resp.ok,
-        runId,
-        workspaceId,
-        workspace: publicAgenticWorkspace(workspace),
-        status: resp.ok ? (agenticStatus || 'completed') : 'failed',
-        httpStatus: resp.status,
-        finalText,
-        body: responseBody,
-        startedAt,
-        completedAt: new Date().toISOString()
-      });
-    } catch (err) {
-      if (controller.signal.aborted || err?.name === 'AbortError') {
-        try {
-          saveWorkspaceAgenticRun(workspace.root, {
-            ok: false,
-            runId,
-            threadId: asString(p, 'threadId', 'agentic', 256).trim() || 'agentic',
-            workspaceId,
-            model,
-            prompt,
-            rawPrompt,
-            raw_prompt: rawPrompt,
-            ...(agenticCommand ? {
-              agenticCommand,
-              agentic_command: agenticCommand,
-              commandName: agenticCommand.command,
-              command_name: agenticCommand.command,
-              skillNames: agenticSkillNames,
-              skill_names: agenticSkillNames
-            } : {}),
-            status: 'cancelled',
-            error: 'agentic_run_cancelled',
-            events: streamedAgenticEvents,
-            startedAt,
-            completedAt: new Date().toISOString()
-          });
-        } catch {
-          // Workspace-local history must not break cancellation.
-        }
-        return {
-          ok: false,
-          runId,
-          workspaceId,
-          status: 'cancelled',
-          error: 'agentic_run_cancelled',
-          events: streamedAgenticEvents,
-          ...(agenticCommand ? {
-            agenticCommand,
-            agentic_command: agenticCommand
-          } : {}),
-          startedAt,
-          completedAt: new Date().toISOString()
-        };
-      }
-      const errorEvent = createAgenticStreamErrorEvent(err, 'agentic_run_failed');
-      const errorMessage = String(errorEvent.message || 'agentic_run_failed');
-      const threadId = asString(p, 'threadId', 'agentic', 256).trim() || 'agentic';
-      const streamRequestId = asString(p, 'streamRequestId', '', 128).trim();
-      const completedAt = new Date().toISOString();
-      if (streamRequestId) {
-        event.sender.send('provider:chat-stream', {
-          streamRequestId,
-          error: errorMessage,
-          errorDetails: errorEvent.output
-        });
-        event.sender.send('provider:chat-stream', { streamRequestId, done: true });
-      }
-      try {
-        saveWorkspaceAgenticRun(workspace.root, {
-          ok: false,
-          runId,
-          threadId,
-          workspaceId,
-          model,
-          prompt,
-          rawPrompt,
-          raw_prompt: rawPrompt,
-          ...(agenticCommand ? {
-            agenticCommand,
-            agentic_command: agenticCommand,
-            commandName: agenticCommand.command,
-            command_name: agenticCommand.command,
-            skillNames: agenticSkillNames,
-            skill_names: agenticSkillNames
-          } : {}),
-          status: 'failed',
-          error: errorMessage,
-          errorDetails: errorEvent.output,
-          events: [errorEvent],
-          startedAt,
-          completedAt
-        });
-      } catch {
-        // Workspace-local history must not mask the original stream failure.
-      }
-      return {
-        ok: false,
-        runId,
-        workspaceId,
-        workspace: publicAgenticWorkspace(workspace),
-        status: 'failed',
-        error: errorMessage,
-        errorDetails: errorEvent.output,
-        events: [errorEvent],
-        ...(agenticCommand ? {
-          agenticCommand,
-          agentic_command: agenticCommand
-        } : {}),
-        startedAt,
-        completedAt
-      };
-    } finally {
-      run.resolveSettled?.();
-      if (activeAgenticRuns.get(runId) === run) activeAgenticRuns.delete(runId);
-    }
+        startedAt
+      },
+      messages,
+      agenticCommand,
+      longForm: p.longForm === true || p.long_form === true,
+      maxSteps: asPositiveInt(p, 'maxSteps', 60, 90)
+    });
+    return agenticCommand ? {
+      ...accepted,
+      agenticCommand,
+      agentic_command: agenticCommand
+    } : accepted;
   });
 
   ipcMain.handle('agentic:cancel-run', async (_event, payload) => {
     const p = asObject(payload);
     const runId = asString(p, 'runId', '', 160).trim();
     if (!runId) return { ok: false, reason: 'run_id_required' };
+    if (desktopAgenticRuns.getSnapshot(runId)) {
+      const result = await desktopAgenticRuns.cancel(
+        runId,
+        asString(p, 'reason', 'renderer_canceled', 128).trim() || 'renderer_canceled'
+      );
+      return ['cancelled', 'cancelling'].includes(String(result?.status || ''))
+        ? { ...result, ok: true }
+        : result;
+    }
     const run = activeAgenticRuns.get(runId);
     if (!run) return { ok: false, runId, reason: 'no_active_run' };
     const canceledAt = new Date().toISOString();
@@ -4571,6 +4383,8 @@ function registerIpc({
     ipcShutdownPromise = (async () => {
       const abortReason = 'app_shutting_down';
       const readerCancels: Promise<any>[] = [];
+      const activeDesktopAgenticCount = desktopAgenticRuns.listSnapshots().length;
+      const activeLegacyAgenticCount = activeAgenticRuns.size;
       for (const state of activeChatRequestById.values()) {
         state?.controller?.abort?.(abortReason);
         if (state?.reader && typeof state.reader.cancel === 'function') {
@@ -4593,6 +4407,7 @@ function registerIpc({
       }
       const workers = Array.from(activeWorkerByJobId.values());
       await Promise.allSettled([
+        desktopAgenticRuns.shutdown(abortReason),
         stopBackgroundVectorDrains(dataRoot, getAppliedConfig()),
         ...readerCancels,
         ...workers.map((worker) => cancelWorkerGracefully(worker))
@@ -4602,7 +4417,7 @@ function registerIpc({
         ok: true,
         canceledJobs,
         canceledWorkers: workers.length,
-        canceledRequests: activeChatRequestById.size + activeAgenticRuns.size + activeWikiMaterializeByStreamRequestId.size
+        canceledRequests: activeChatRequestById.size + activeDesktopAgenticCount + activeLegacyAgenticCount + activeWikiMaterializeByStreamRequestId.size
       };
     })();
     return ipcShutdownPromise;

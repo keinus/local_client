@@ -150,6 +150,7 @@ function createDesktopRunCoordinator(options: any = {}) {
       ? 'agentic_run_cancelled'
       : String(error?.message || error || 'agentic_run_failed');
     const errorDetails = cancelled ? null : normalizedErrorDetails(error);
+    const completedAt = now();
     if (!cancelled) {
       appendEvent(entry, {
         type: 'run_error',
@@ -168,8 +169,9 @@ function createDesktopRunCoordinator(options: any = {}) {
       status,
       error: message,
       errorDetails,
-      completedAt: now(),
-      updatedAt: now()
+      ...(cancelled ? { canceledAt: completedAt } : {}),
+      completedAt,
+      updatedAt: completedAt
     });
     const terminalEnvelope = appendEvent(entry, {
       type: 'run_terminal',

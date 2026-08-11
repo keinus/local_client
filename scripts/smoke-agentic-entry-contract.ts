@@ -30,6 +30,9 @@ function main() {
   const agenticView = rendererSourceText(rendererSources, 'renderer/features/agentic/view.ts');
   const preload = read('preload.ts');
   const ipc = read('src/ipc.ts');
+  const startHandlerStart = ipc.indexOf("ipcMain.handle('agentic:start-run'");
+  const startHandlerEnd = ipc.indexOf("ipcMain.handle('agentic:cancel-run'", startHandlerStart);
+  const startHandlerSource = ipc.slice(startHandlerStart, startHandlerEnd);
   const html = read('renderer/index.html');
   const app = read('renderer/app.ts');
 
@@ -69,11 +72,13 @@ function main() {
   assert(/function\s+mergeAgenticFinalEventList/.test(renderer), 'renderer should reconcile final Agentic events after a stream interruption');
   assert(/Array\.isArray\(out\?\.events\)/.test(renderer), 'renderer should read returned Agentic events from start-run');
   assert(/Array\.isArray\(continuation\?\.events\)/.test(renderer), 'renderer should read returned Agentic events from approval continuation');
-  assert(/const\s+streamEvents\s*=\s*\[\]/.test(ipc), 'agentic stream IPC should accumulate progress events for final reconciliation');
-  assert(/streamEvents\.push\(agentic\)/.test(ipc), 'agentic stream IPC should keep streamed agentic events');
-  assert(/events:\s*streamEvents/.test(ipc), 'agentic stream IPC should return accumulated events to the renderer');
+  assert(startHandlerStart >= 0 && startHandlerEnd > startHandlerStart, 'agentic start handler source missing');
+  assert(/startDesktopAgenticExecution\(/.test(startHandlerSource), 'desktop start should enter the Main-owned coordinator');
+  assert(!/localProviderChatUrl|longLivedFetch|postJson/.test(startHandlerSource), 'desktop start must not fetch the embedded provider');
+  assert(/accepted/.test(startHandlerSource), 'desktop start must return accepted state');
+  assert(/agentic:run-event/.test(ipc), 'Main should publish dedicated Agentic run events');
 
-  console.log(JSON.stringify({ ok: true, checks: 33 }));
+  console.log(JSON.stringify({ ok: true, checks: 35 }));
 }
 
 main();
