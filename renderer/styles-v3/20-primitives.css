@@ -138,19 +138,19 @@
 
 :is(.pill, .notice, .admin-overview-badge).good,
 :is(.pill, .notice, .admin-overview-badge).success {
-  border-color: rgba(38, 120, 94, 0.26);
+  border-color: var(--v3-accent);
   color: var(--v3-success);
   background: var(--v3-success-soft);
 }
 
 :is(.pill, .notice, .admin-overview-badge).warning {
-  border-color: rgba(138, 97, 24, 0.25);
+  border-color: var(--v3-warning);
   color: var(--v3-warning);
   background: var(--v3-warning-soft);
 }
 
 :is(.pill, .notice, .admin-overview-badge).danger {
-  border-color: rgba(170, 67, 63, 0.25);
+  border-color: var(--v3-danger);
   color: var(--v3-danger);
   background: var(--v3-danger-soft);
 }
@@ -193,7 +193,7 @@
 .segmented-control button.active,
 .segmented-control button[aria-selected='true'],
 .segmented-control button[aria-pressed='true'] {
-  color: #ffffff;
+  color: var(--v3-bg);
   background: var(--v3-accent);
 }
 
@@ -213,7 +213,7 @@ details > summary::marker {
   display: grid;
   place-items: center;
   padding: var(--v3-space-4);
-  background: rgba(10, 16, 23, 0.5);
+  background: rgba(2, 6, 11, 0.72);
   backdrop-filter: blur(3px);
 }
 

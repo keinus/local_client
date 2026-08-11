@@ -54,7 +54,7 @@ button {
   min-height: var(--v3-control-height);
   border: 1px solid var(--v3-accent);
   padding: 8px 12px;
-  color: #ffffff;
+  color: var(--v3-bg);
   background: var(--v3-accent);
   box-shadow: none;
   font-size: 13px;
@@ -95,14 +95,14 @@ button.ghost-btn-soft {
 
 button.secondary:hover:not(:disabled),
 button.ghost-btn-soft:hover:not(:disabled) {
-  border-color: rgba(63, 131, 123, 0.44);
+  border-color: var(--v3-accent-strong);
   color: var(--v3-accent-strong);
   background: var(--v3-accent-soft);
 }
 
 button.danger,
 button.secondary.danger {
-  border-color: rgba(170, 67, 63, 0.3);
+  border-color: var(--v3-danger);
   color: var(--v3-danger);
   background: var(--v3-danger-soft);
 }
@@ -110,7 +110,7 @@ button.secondary.danger {
 button.danger:hover:not(:disabled),
 button.secondary.danger:hover:not(:disabled) {
   border-color: var(--v3-danger);
-  color: #ffffff;
+  color: var(--v3-bg);
   background: var(--v3-danger);
 }
 
@@ -139,11 +139,11 @@ textarea {
 
 input::placeholder,
 textarea::placeholder {
-  color: #87949b;
+  color: var(--v3-text-faint);
 }
 
 select {
-  color-scheme: light;
+  color-scheme: dark;
 }
 
 pre,
@@ -168,19 +168,20 @@ pre {
 }
 
 :where(button, input, textarea, select, summary, a[href], [tabindex]):focus-visible {
-  outline: 2px solid transparent;
-  border-color: var(--v3-accent);
-  box-shadow: var(--v3-focus-ring);
+  outline: 2px solid var(--v3-accent-strong);
+  outline-offset: 2px;
+  border-color: var(--v3-accent-strong);
+  box-shadow: none;
 }
 
 ::selection {
   color: var(--v3-text);
-  background: rgba(63, 131, 123, 0.22);
+  background: var(--v3-accent-soft);
 }
 
 * {
   scrollbar-width: thin;
-  scrollbar-color: #b8c5ca transparent;
+  scrollbar-color: var(--v3-line-strong) transparent;
 }
 
 *::-webkit-scrollbar {
@@ -191,12 +192,12 @@ pre {
 *::-webkit-scrollbar-thumb {
   border: 2px solid transparent;
   border-radius: 999px;
-  background: #b8c5ca;
+  background: var(--v3-line-strong);
   background-clip: padding-box;
 }
 
 *::-webkit-scrollbar-thumb:hover {
-  background: #91a2a9;
+  background: var(--v3-accent);
   background-clip: padding-box;
 }
 

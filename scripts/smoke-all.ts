@@ -151,6 +151,7 @@ const suites = [
   nodeScript('smoke-knowledge-wiki-ui'),
   nodeScript('smoke-knowledge-kb-lifecycle-ui'),
   nodeScript('smoke-admin-diagnostics-ui'),
+  nodeScript('smoke-slate-theme'),
   electronScript('smoke-worker-cancel')
 ];
 

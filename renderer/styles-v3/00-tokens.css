@@ -1,29 +1,29 @@
 /* Personal Archive UI v3: semantic design tokens and legacy token bridge. */
 :root {
-  color-scheme: light;
+  color-scheme: dark;
 
-  --v3-bg: #eef2f4;
-  --v3-surface: #ffffff;
-  --v3-surface-soft: #f6f8f9;
-  --v3-surface-strong: #edf2f3;
-  --v3-nav: #111722;
-  --v3-nav-soft: #1a2530;
-  --v3-line: #d8e0e4;
-  --v3-line-strong: #bac6cb;
-  --v3-text: #182229;
-  --v3-text-soft: #53636b;
-  --v3-text-faint: #687981;
-  --v3-nav-text: #f7f9fa;
-  --v3-nav-muted: #aebbc2;
-  --v3-accent: #3f837b;
-  --v3-accent-strong: #2f6f68;
-  --v3-accent-soft: #e8f3f1;
-  --v3-success: #26785e;
-  --v3-success-soft: #e7f5ee;
-  --v3-warning: #8a6118;
-  --v3-warning-soft: #fff6df;
-  --v3-danger: #aa433f;
-  --v3-danger-soft: #fff0ef;
+  --v3-bg: #0c1118;
+  --v3-surface: #131b26;
+  --v3-surface-soft: #1a2533;
+  --v3-surface-strong: #202d3d;
+  --v3-nav: #0f1621;
+  --v3-nav-soft: #1a2533;
+  --v3-line: #304054;
+  --v3-line-strong: #41556d;
+  --v3-text: #eef2f7;
+  --v3-text-soft: #9ba8b8;
+  --v3-text-faint: #748297;
+  --v3-nav-text: #eef2f7;
+  --v3-nav-muted: #9ba8b8;
+  --v3-accent: #6f8fb7;
+  --v3-accent-strong: #94afd0;
+  --v3-accent-soft: rgba(111, 143, 183, 0.16);
+  --v3-success: var(--v3-accent);
+  --v3-success-soft: var(--v3-accent-soft);
+  --v3-warning: #c59a5a;
+  --v3-warning-soft: rgba(197, 154, 90, 0.14);
+  --v3-danger: #d4777b;
+  --v3-danger-soft: rgba(212, 119, 123, 0.14);
 
   --v3-font-ui: 'Pretendard Variable', 'Noto Sans KR', 'Malgun Gothic', 'Segoe UI', sans-serif;
   --v3-font-mono: 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace;
@@ -44,14 +44,14 @@
   --v3-space-6: 24px;
   --v3-space-8: 32px;
 
-  --v3-radius-xs: 5px;
-  --v3-radius-sm: 7px;
+  --v3-radius-xs: 6px;
+  --v3-radius-sm: 8px;
   --v3-radius-md: 10px;
   --v3-radius-lg: 12px;
-  --v3-shadow-raised: 0 8px 24px rgba(22, 34, 41, 0.09);
-  --v3-shadow-dialog: 0 18px 45px rgba(22, 34, 41, 0.16);
-  --v3-focus-ring: 0 0 0 3px rgba(63, 131, 123, 0.26);
-  --v3-control-height: 38px;
+  --v3-shadow-raised: 0 8px 24px rgba(0, 0, 0, 0.22);
+  --v3-shadow-dialog: 0 18px 45px rgba(0, 0, 0, 0.34);
+  --v3-focus-ring: 0 0 0 3px rgba(148, 175, 208, 0.24);
+  --v3-control-height: 36px;
   --v3-nav-width: 246px;
   --v3-chat-rail-width: 292px;
   --v3-agentic-rail-width: 306px;

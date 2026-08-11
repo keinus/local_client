@@ -8,7 +8,7 @@
   gap: 0;
   align-items: stretch;
   overflow: hidden;
-  background: var(--v3-surface);
+  background: var(--v3-bg);
 }
 
 .side-nav {
@@ -24,7 +24,7 @@
   color: var(--v3-nav-text);
   background: var(--v3-nav);
   border: 0;
-  border-right: 1px solid rgba(255, 255, 255, 0.08);
+  border-right: 1px solid var(--v3-line);
   border-radius: 0;
   box-shadow: none;
 }
@@ -36,7 +36,7 @@
   justify-content: space-between;
   gap: 10px;
   padding: 4px 0 14px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  border-bottom: 1px solid var(--v3-line);
 }
 
 .brand {
@@ -53,8 +53,8 @@
   height: 38px;
   place-items: center;
   border-radius: 9px;
-  color: #ffffff;
-  background: linear-gradient(145deg, #4d968d, #34766f);
+  color: var(--v3-bg);
+  background: var(--v3-accent);
   box-shadow: none;
   font-size: 14px;
   font-weight: 850;
@@ -104,16 +104,16 @@
 }
 
 .menu-item:hover:not(:disabled) {
-  border-color: transparent;
+  border-color: var(--v3-line);
   color: var(--v3-nav-text);
-  background: rgba(255, 255, 255, 0.065);
+  background: var(--v3-surface-strong);
 }
 
 .menu-item.active,
 .menu-item[aria-current='page'] {
-  border-color: rgba(105, 181, 171, 0.48);
-  color: #ffffff;
-  background: rgba(63, 131, 123, 0.28);
+  border-color: rgba(148, 175, 208, 0.42);
+  color: var(--v3-nav-text);
+  background: var(--v3-accent-soft);
 }
 
 .menu-item-icon {
@@ -126,7 +126,7 @@
 
 .menu-item.active .menu-item-icon,
 .menu-item[aria-current='page'] .menu-item-icon {
-  color: #d9f2ee;
+  color: var(--v3-accent-strong);
 }
 
 .nav-icon {
@@ -164,7 +164,7 @@
   overflow: auto;
   padding: 14px 0 0;
   border: 0;
-  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  border-top: 1px solid var(--v3-line);
   border-radius: 0;
   color: var(--v3-nav-text);
   background: transparent;
@@ -185,7 +185,7 @@
   gap: 2px;
   padding: 10px 0;
   border: 0;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  border-bottom: 1px solid var(--v3-line);
   border-radius: 0;
   color: var(--v3-nav-text);
   background: transparent;
@@ -212,7 +212,7 @@
   overflow: hidden;
   padding: 0;
   color: var(--v3-text);
-  background: var(--v3-surface);
+  background: var(--v3-bg);
 }
 
 .main-controls {
