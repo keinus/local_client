@@ -8,6 +8,7 @@ const { startProviderServer } = require('../src/providerServer');
 const { initWiki } = require('../src/wikiStore');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 const { createAgenticSessionStore } = require('../src/agentic/sessionStore');
+const { readAgenticSseResponse } = require('./agentic-smoke-http');
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -90,7 +91,7 @@ function startProvider({ upstream, dataRoot }) {
   return { provider, providerKey };
 }
 
-async function postJson(baseUrl, providerKey, metadata) {
+async function postRequest(baseUrl, providerKey, metadata) {
   const resp = await fetch(`${baseUrl}/v1/chat/completions`, {
     method: 'POST',
     headers: {
@@ -104,8 +105,11 @@ async function postJson(baseUrl, providerKey, metadata) {
       metadata
     })
   });
+  if (String(resp.headers.get('content-type') || '').includes('text/event-stream')) {
+    return await readAgenticSseResponse(resp);
+  }
   const payload = await resp.json();
-  return { status: resp.status, payload };
+  return { status: resp.status, payload, finalText: '', doneSeen: false };
 }
 
 async function main() {
@@ -121,7 +125,7 @@ async function main() {
   const baseUrl = `http://127.0.0.1:${provider.address().port}`;
 
   try {
-    const missing = await postJson(baseUrl, providerKey, {
+    const missing = await postRequest(baseUrl, providerKey, {
       rag: { enabled: false },
       agentic: { enabled: true },
       thread_id: 'missing-workspace'
@@ -129,7 +133,7 @@ async function main() {
     assert(missing.status === 400, `missing workspace should be 400, got ${missing.status}`);
     assert(missing.payload.error?.code === 'agentic_workspace_required', 'missing workspace error code mismatch');
 
-    const unknown = await postJson(baseUrl, providerKey, {
+    const unknown = await postRequest(baseUrl, providerKey, {
       rag: { enabled: false },
       agentic: { enabled: true, workspace_id: 'ws_00000000000000000000' },
       thread_id: 'unknown-workspace'
@@ -137,13 +141,14 @@ async function main() {
     assert(unknown.status === 400, `unknown workspace should be 400, got ${unknown.status}`);
     assert(unknown.payload.error?.code === 'agentic_workspace_not_found', 'unknown workspace error code mismatch');
 
-    const valid = await postJson(baseUrl, providerKey, {
+    const valid = await postRequest(baseUrl, providerKey, {
       rag: { enabled: false },
       agentic: { enabled: true, workspace_id: workspace.id, max_steps: 2 },
       thread_id: 'valid-workspace'
     });
     assert(valid.status === 200, `valid workspace should be 200, got ${valid.status}`);
-    assert(valid.payload.choices?.[0]?.message?.content.includes('workspace contract ok'), 'valid workspace response missing');
+    assert(valid.doneSeen, 'valid workspace SSE completion missing');
+    assert(valid.finalText.includes('workspace contract ok'), 'valid workspace response missing');
     assert(upstream.calls.length === 1, `only valid request should call upstream, got ${upstream.calls.length}`);
     const runs = createAgenticSessionStore(dataRoot).listRuns('valid-workspace', 1);
     assert(runs.length === 1 && runs[0].workspace_id === workspace.id, 'stored run should include workspace id');
