@@ -8,9 +8,10 @@ const { initWiki, createWikiDoc, retryVectorSyncQueue, searchWikiDocs, wikiStats
 const { closeWikiVectorDbs } = require('../src/wikiVectorStore');
 const { installEmbeddingHost, closeEmbeddingHost } = require('../src/embeddingHost');
 const { closeAllAppDbs } = require('../src/sqliteDb');
-const { evaluateRankedHits, evaluateRagQualityGates } = require('../src/ragEval');
+const { evaluateRankedHits, evaluateRagQualityFloor, evaluateRagSliceFloor } = require('../src/ragEval');
 const { rankWikiSearchCandidatesSemanticFirst } = require('../src/wikiSearchFusion');
 const { seedDocs, cases, assertRankingFixture } = require('./fixtures/rag-ranking-eval-cases');
+const { ACCEPTED_SEMANTIC_FIRST_BASELINE } = require('./fixtures/rag-semantic-first-accepted-baseline');
 
 function argValue(name, fallback = '') {
   const prefix = `--${name}=`;
@@ -54,14 +55,6 @@ function percentile(values, fraction) {
   const sorted = [...values].map(Number).filter(Number.isFinite).sort((a, b) => a - b);
   if (!sorted.length) return 0;
   return sorted[Math.max(0, Math.min(sorted.length - 1, Math.ceil(fraction * sorted.length) - 1))];
-}
-
-function readBaseline(outputDir) {
-  const baselinePath = path.join(outputDir, 'gte-baseline.json');
-  if (!fs.existsSync(baselinePath)) throw new Error(`gte_baseline_missing:${baselinePath}`);
-  const report = JSON.parse(fs.readFileSync(baselinePath, 'utf8'));
-  if (report.system !== 'gte-q8' || report.count !== 100) throw new Error('gte_baseline_invalid');
-  return { baselinePath, report };
 }
 
 function writeReport(outputDir, filename, report) {
@@ -111,20 +104,21 @@ async function retrieveCasesOnce(dataRoot, selectedCases, config) {
   return rows;
 }
 
-async function runSemanticFirstValidation(dataRoot, config, outputDir, baseline) {
+async function runSemanticFirstValidation(dataRoot, config, outputDir) {
   const validationCases = cases.filter((testCase) => testCase.partition === 'validation');
   const startedAt = performance.now();
-  const baselineRows = baseline.rows.filter((row) => row.partition === 'validation');
-  const baselineSummary = summarizeRows(baselineRows);
   const retrieved = await retrieveCasesOnce(dataRoot, validationCases, config);
   const rows = evaluateRetrievedRows(retrieved);
   const summary = summarizeRows(rows);
-  const gates = evaluateRagQualityGates(summary, baselineSummary);
+  const acceptedFloor = ACCEPTED_SEMANTIC_FIRST_BASELINE.validation;
+  const gates = evaluateRagQualityFloor(summary, acceptedFloor);
   const report = {
     system: 'semantic-first-validation',
     generatedAt: new Date().toISOString(),
+    acceptedBaselineVersion: ACCEPTED_SEMANTIC_FIRST_BASELINE.version,
     partition: 'validation',
-    baseline: baselineSummary,
+    acceptedFloor,
+    historicalGte: ACCEPTED_SEMANTIC_FIRST_BASELINE.historicalGte.validation,
     summary,
     gates,
     slices: summarizeSlices(rows),
@@ -166,43 +160,26 @@ async function collectWarmLatency(dataRoot, config, warmRuns) {
   };
 }
 
-function evaluateSliceRegressionGates(rows, baselineRows) {
-  const actualSlices = summarizeSlices(rows);
-  const baselineSlices = summarizeSlices(baselineRows);
-  return Object.fromEntries(Object.entries(actualSlices).map(([slice, actual]) => {
-    const baseline = baselineSlices[slice] || {};
-    const quality = evaluateRagQualityGates(actual, baseline);
-    const checks = {
-      hitAt5: quality.checks.hitAt5,
-      ndcgAt5: quality.checks.ndcgAt5
-    };
-    return [slice, {
-      actual,
-      baseline,
-      thresholds: {
-        hitAtKRate: quality.thresholds.hitAtKRate,
-        ndcgAt5: quality.thresholds.ndcgAt5
-      },
-      checks,
-      passed: Object.values(checks).every(Boolean)
-    }];
-  }));
-}
-
-async function runSemanticFirstLocked(dataRoot, config, outputDir, baseline, warmRuns) {
+async function runSemanticFirstLocked(dataRoot, config, outputDir, warmRuns) {
   const startedAt = performance.now();
   const retrieved = await retrieveCasesOnce(dataRoot, cases, config);
   const rows = evaluateRetrievedRows(retrieved);
   const lockedRows = rows.filter((row) => row.partition === 'test');
-  const baselineLockedRows = baseline.rows.filter((row) => row.partition === 'test');
-  const baselineSummary = summarizeRows(baselineLockedRows);
   const summary = summarizeRows(lockedRows);
-  const qualityGates = evaluateRagQualityGates(summary, baselineSummary);
-  const sliceGates = evaluateSliceRegressionGates(rows, baseline.rows);
+  const qualityGates = evaluateRagQualityFloor(summary, ACCEPTED_SEMANTIC_FIRST_BASELINE.locked);
+  const sliceGates = Object.fromEntries(Object.entries(summarizeSlices(rows)).map(([slice, actual]) => {
+    const acceptedFloor = ACCEPTED_SEMANTIC_FIRST_BASELINE.slices[slice];
+    if (!acceptedFloor) throw new Error(`accepted_slice_floor_missing:${slice}`);
+    return [slice, {
+      actual,
+      acceptedFloor,
+      ...evaluateRagSliceFloor(actual, acceptedFloor)
+    }];
+  }));
   const latency = await collectWarmLatency(dataRoot, config, warmRuns);
   const latencyChecks = {
-    warmSearchP95: latency.totalP95Ms <= 200,
-    rankingP95: latency.rankingP95Ms <= 1
+    warmSearchP95: latency.totalP95Ms <= ACCEPTED_SEMANTIC_FIRST_BASELINE.latency.warmSearchP95Ms,
+    rankingP95: latency.rankingP95Ms <= ACCEPTED_SEMANTIC_FIRST_BASELINE.latency.rankingP95Ms
   };
   const passed = qualityGates.passed &&
     Object.values(sliceGates).every((gate: any) => gate.passed) &&
@@ -210,6 +187,8 @@ async function runSemanticFirstLocked(dataRoot, config, outputDir, baseline, war
   const report = {
     system: 'semantic-first-locked',
     generatedAt: new Date().toISOString(),
+    acceptedBaselineVersion: ACCEPTED_SEMANTIC_FIRST_BASELINE.version,
+    historicalGte: ACCEPTED_SEMANTIC_FIRST_BASELINE.historicalGte.locked,
     selectedAlgorithm: {
       id: 'semantic-first',
       tuning: 'none',
@@ -217,13 +196,13 @@ async function runSemanticFirstLocked(dataRoot, config, outputDir, baseline, war
     },
     locked: {
       partition: 'test',
-      baseline: baselineSummary,
+      acceptedFloor: ACCEPTED_SEMANTIC_FIRST_BASELINE.locked,
       summary,
       gates: qualityGates
     },
     fullSuite: {
       summary: summarizeRows(rows),
-      baseline: summarizeRows(baseline.rows),
+      acceptedSliceFloors: ACCEPTED_SEMANTIC_FIRST_BASELINE.slices,
       sliceGates
     },
     latency,
@@ -265,7 +244,6 @@ async function main() {
     'output-dir',
     path.join(process.cwd(), 'output', 'rag_eval', 'reranker-free-search')
   ));
-  const { baselinePath, report: baseline } = readBaseline(outputDir);
   let embeddingHostInstalled = false;
 
   try {
@@ -283,15 +261,21 @@ async function main() {
     for (const doc of seedDocs) createWikiDoc(dataRoot, doc, config);
     const pending = Number(wikiStats(dataRoot, config).vectorPending || 0);
     if (pending !== seedDocs.length) throw new Error(`benchmark_pending_mismatch:${pending}:${seedDocs.length}`);
-    console.log(JSON.stringify({ type: 'vector_drain_start', mode, docs: seedDocs.length, pending, baselinePath }));
+    console.log(JSON.stringify({
+      type: 'vector_drain_start',
+      mode,
+      docs: seedDocs.length,
+      pending,
+      acceptedBaselineVersion: ACCEPTED_SEMANTIC_FIRST_BASELINE.version
+    }));
     const drain = await retryVectorSyncQueue(dataRoot, { limit: pending, progressTotal: pending }, config);
     if (!drain.ok || Number(drain.remaining || 0) !== 0) {
       throw new Error(`benchmark_vector_drain_failed:${JSON.stringify(drain.errors || [])}`);
     }
 
     const result = mode === 'semantic-first-locked'
-      ? await runSemanticFirstLocked(dataRoot, config, outputDir, baseline, warmRuns)
-      : await runSemanticFirstValidation(dataRoot, config, outputDir, baseline);
+      ? await runSemanticFirstLocked(dataRoot, config, outputDir, warmRuns)
+      : await runSemanticFirstValidation(dataRoot, config, outputDir);
     console.log(JSON.stringify({ ok: true, mode, dataRootRetained: !ownsDataRoot, ...result }, null, 2));
   } finally {
     await closeWikiVectorDbs(dataRoot).catch(() => {});

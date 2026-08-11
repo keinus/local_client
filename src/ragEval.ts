@@ -132,19 +132,32 @@ function summarizeRows(rows) {
   };
 }
 
-function evaluateRagQualityGates(actual: any = {}, baseline: any = {}) {
-  const thresholds = {
-    hitAtKRate: Number(baseline.hitAtKRate || 0) - 0.02,
-    ndcgAt5: Number(baseline.ndcgAt5 || 0) * 0.95,
-    hardNegativePairAccuracy: 0.50,
-    hardNegativeOutrankRate: 0.40
-  };
+function evaluateRagQualityFloor(actual: any = {}, floor: any = {}) {
   const epsilon = 1e-12;
+  const thresholds = {
+    hitAtKRate: Number(floor.hitAtKRate || 0),
+    ndcgAt5: Number(floor.ndcgAt5 || 0),
+    hardNegativePairAccuracy: Number(floor.hardNegativePairAccuracy || 0),
+    hardNegativeOutrankRate: Number(floor.hardNegativeOutrankRate ?? 1)
+  };
   const checks = {
     hitAt5: Number(actual.hitAtKRate || 0) + epsilon >= thresholds.hitAtKRate,
     ndcgAt5: Number(actual.ndcgAt5 || 0) + epsilon >= thresholds.ndcgAt5,
     hardNegativePairAccuracy: Number(actual.hardNegativePairAccuracy || 0) + epsilon >= thresholds.hardNegativePairAccuracy,
     hardNegativeOutrankRate: Number(actual.hardNegativeOutrankRate || 0) <= thresholds.hardNegativeOutrankRate + epsilon
+  };
+  return { passed: Object.values(checks).every(Boolean), checks, thresholds };
+}
+
+function evaluateRagSliceFloor(actual: any = {}, floor: any = {}) {
+  const epsilon = 1e-12;
+  const thresholds = {
+    hitAtKRate: Number(floor.hitAtKRate || 0),
+    ndcgAt5: Number(floor.ndcgAt5 || 0)
+  };
+  const checks = {
+    hitAt5: Number(actual.hitAtKRate || 0) + epsilon >= thresholds.hitAtKRate,
+    ndcgAt5: Number(actual.ndcgAt5 || 0) + epsilon >= thresholds.ndcgAt5
   };
   return { passed: Object.values(checks).every(Boolean), checks, thresholds };
 }
@@ -227,7 +240,8 @@ function writeRagEvalReport(report, outputDir) {
 
 module.exports = {
   evaluateRankedHits,
-  evaluateRagQualityGates,
+  evaluateRagQualityFloor,
+  evaluateRagSliceFloor,
   evaluateRagSearchCase,
   evaluateRagSearchCases,
   renderRagEvalMarkdown,

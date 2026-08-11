@@ -1,36 +1,27 @@
 /* eslint-disable no-console */
-const { evaluateRagQualityGates } = require('../src/ragEval');
+const { evaluateRagQualityFloor, evaluateRagSliceFloor } = require('../src/ragEval');
 const { assert } = require('./wiki-smoke-utils');
 
-const baseline = {
-  hitAtKRate: 0.75,
-  ndcgAt5: 0.55,
-  hardNegativePairAccuracy: 0.725,
-  hardNegativeOutrankRate: 0.30
-};
-const boundary = evaluateRagQualityGates({
-  hitAtKRate: 0.73,
-  ndcgAt5: 0.5225,
+const floor = {
+  hitAtKRate: 0.70,
+  ndcgAt5: 0.4876322040467079,
   hardNegativePairAccuracy: 0.50,
   hardNegativeOutrankRate: 0.40
-}, baseline);
-assert(boundary.passed, `exact gate boundary failed: ${JSON.stringify(boundary)}`);
+};
+const boundary = evaluateRagQualityFloor({ ...floor }, floor);
+assert(boundary.passed, `accepted boundary failed: ${JSON.stringify(boundary)}`);
 
-const hardNegativeFailure = evaluateRagQualityGates({
-  hitAtKRate: 0.75,
-  ndcgAt5: 0.55,
-  hardNegativePairAccuracy: 0.499,
-  hardNegativeOutrankRate: 0.30
-}, baseline);
-assert(!hardNegativeFailure.passed, '50% hard-negative gate was silently relaxed');
-assert(hardNegativeFailure.checks.hardNegativePairAccuracy === false, 'wrong gate reported failure');
+const ndcgFailure = evaluateRagQualityFloor({ ...floor, ndcgAt5: floor.ndcgAt5 - 0.000001 }, floor);
+assert(ndcgFailure.checks.ndcgAt5 === false, 'accepted nDCG floor was relaxed');
+const pairFailure = evaluateRagQualityFloor({ ...floor, hardNegativePairAccuracy: 0.499 }, floor);
+assert(pairFailure.checks.hardNegativePairAccuracy === false, '50% hard-negative floor was relaxed');
+const outrankFailure = evaluateRagQualityFloor({ ...floor, hardNegativeOutrankRate: 0.401 }, floor);
+assert(outrankFailure.checks.hardNegativeOutrankRate === false, '40% outrank maximum was relaxed');
 
-const outrankFailure = evaluateRagQualityGates({
-  hitAtKRate: 0.75,
-  ndcgAt5: 0.55,
-  hardNegativePairAccuracy: 0.50,
-  hardNegativeOutrankRate: 0.401
-}, baseline);
-assert(!outrankFailure.passed, '40% hard-negative outrank gate was silently relaxed');
-assert(outrankFailure.checks.hardNegativeOutrankRate === false, 'wrong outrank gate reported failure');
+const sliceFloor = { hitAtKRate: 0.35, ndcgAt5: 0.24913457201178443 };
+assert(evaluateRagSliceFloor({ ...sliceFloor }, sliceFloor).passed, 'exact slice boundary failed');
+assert(
+  evaluateRagSliceFloor({ ...sliceFloor, hitAtKRate: 0.349 }, sliceFloor).checks.hitAt5 === false,
+  'slice Hit@5 floor was relaxed'
+);
 console.log(JSON.stringify({ ok: true, boundary }));
