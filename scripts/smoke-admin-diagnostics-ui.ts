@@ -48,8 +48,10 @@ function main() {
   assert(rendererContains(rendererSources, 'adminModifiedOnly'), 'Admin should expose the modified-only filter');
   assert(rendererContains(rendererSources, 'adminNavigationToggle'), 'Admin should expose mobile navigation controls');
   assert(adminCss.includes('#view-admin {'), 'Admin token scope missing');
-  assert(adminCss.includes('--admin-bg: #0d1319'), 'graphite background token changed');
-  assert(adminCss.includes('--admin-accent: #39b88f'), 'Admin accent token changed');
+  assert(adminCss.includes('--admin-bg: var(--v3-bg)'), 'Admin background should use the shared slate token');
+  assert(adminCss.includes('--admin-accent: var(--v3-accent)'), 'Admin accent should use the shared slate token');
+  assert(!adminCss.includes('#39b88f'), 'legacy Admin emerald accent remained');
+  assert(!adminCss.includes('#52cfa5'), 'legacy Admin bright emerald accent remained');
   assert(adminCss.includes('grid-template-columns: 216px minmax(0, 1fr)'), 'desktop navigation column changed');
   assert(adminCss.includes('grid-template-columns: minmax(520px, 1fr) 304px'), 'desktop page columns changed');
   assert(responsiveStylesText.includes('@media (max-width: 1180px)'), 'status rail breakpoint missing');

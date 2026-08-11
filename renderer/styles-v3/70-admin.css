@@ -1,44 +1,22 @@
 /* Admin graphite control deck. All visual tokens stay scoped to the Admin view. */
 #view-admin {
-  --admin-bg: #0d1319;
-  --admin-surface: #121a22;
-  --admin-surface-raised: #18212a;
-  --admin-surface-hover: #1d2933;
-  --admin-border: #293641;
-  --admin-border-strong: #3a4a56;
-  --admin-accent: #39b88f;
-  --admin-accent-strong: #52cfa5;
-  --admin-accent-soft: rgba(57, 184, 143, 0.12);
-  --admin-text: #eef3f6;
-  --admin-muted: #94a1ad;
-  --admin-faint: #71808c;
-  --admin-warning: #d9a441;
-  --admin-danger: #e16d72;
+  --admin-bg: var(--v3-bg);
+  --admin-surface: var(--v3-surface);
+  --admin-surface-raised: var(--v3-surface-soft);
+  --admin-surface-hover: var(--v3-surface-strong);
+  --admin-border: var(--v3-line);
+  --admin-border-strong: var(--v3-line-strong);
+  --admin-accent: var(--v3-accent);
+  --admin-accent-strong: var(--v3-accent-strong);
+  --admin-accent-soft: var(--v3-accent-soft);
+  --admin-text: var(--v3-text);
+  --admin-muted: var(--v3-text-soft);
+  --admin-faint: var(--v3-text-faint);
+  --admin-warning: var(--v3-warning);
+  --admin-danger: var(--v3-danger);
   --admin-control-height: 36px;
   --admin-radius-control: 8px;
   --admin-radius-panel: 10px;
-
-  --v3-surface: var(--admin-surface);
-  --v3-surface-soft: var(--admin-surface-raised);
-  --v3-surface-strong: var(--admin-surface-hover);
-  --v3-line: var(--admin-border);
-  --v3-line-strong: var(--admin-border-strong);
-  --v3-text: var(--admin-text);
-  --v3-text-soft: var(--admin-muted);
-  --v3-text-faint: var(--admin-faint);
-  --v3-accent: var(--admin-accent);
-  --v3-accent-strong: var(--admin-accent-strong);
-  --v3-accent-soft: var(--admin-accent-soft);
-  --v3-success: var(--admin-accent-strong);
-  --v3-success-soft: var(--admin-accent-soft);
-  --v3-warning: var(--admin-warning);
-  --v3-warning-soft: rgba(217, 164, 65, 0.12);
-  --v3-danger: var(--admin-danger);
-  --v3-danger-soft: rgba(225, 109, 114, 0.12);
-  --v3-control-height: var(--admin-control-height);
-  --v3-radius-sm: var(--admin-radius-control);
-  --v3-radius-md: var(--admin-radius-panel);
-  --v3-focus-ring: 0 0 0 3px rgba(57, 184, 143, 0.2);
 
   --surface: var(--admin-surface);
   --surface-muted: var(--admin-surface-raised);
@@ -51,9 +29,9 @@
   --accent: var(--admin-accent);
   --accent-soft: var(--admin-accent-soft);
   --warning: var(--admin-warning);
-  --warning-soft: rgba(217, 164, 65, 0.12);
+  --warning-soft: var(--v3-warning-soft);
   --danger: var(--admin-danger);
-  --danger-soft: rgba(225, 109, 114, 0.12);
+  --danger-soft: var(--v3-danger-soft);
 
   color-scheme: dark;
   overflow: hidden;
@@ -62,7 +40,7 @@
 }
 
 #view-admin * {
-  scrollbar-color: #43535f transparent;
+  scrollbar-color: var(--admin-border-strong) transparent;
 }
 
 #view-admin :where(button, input, textarea, select) {
@@ -82,7 +60,7 @@
 
 #view-admin button {
   border-color: var(--admin-accent);
-  color: #07110e;
+  color: var(--admin-bg);
   background: var(--admin-accent);
 }
 
@@ -107,9 +85,9 @@
 
 #view-admin button.danger,
 #view-admin button.secondary.danger {
-  border-color: rgba(225, 109, 114, 0.42);
-  color: #ffb2b6;
-  background: rgba(225, 109, 114, 0.1);
+  border-color: var(--admin-danger);
+  color: var(--admin-danger);
+  background: var(--v3-danger-soft);
 }
 
 #view-admin :where(button, input, textarea, select, summary, [tabindex]):focus-visible {
@@ -131,21 +109,21 @@
 
 #view-admin .notice.good,
 #view-admin .notice.success {
-  border-color: rgba(57, 184, 143, 0.32);
+  border-color: var(--admin-accent);
   color: var(--admin-accent-strong);
   background: var(--admin-accent-soft);
 }
 
 #view-admin .notice.warning {
-  border-color: rgba(217, 164, 65, 0.34);
-  color: #edc26a;
-  background: rgba(217, 164, 65, 0.1);
+  border-color: var(--admin-warning);
+  color: var(--admin-warning);
+  background: var(--v3-warning-soft);
 }
 
 #view-admin .notice.danger {
-  border-color: rgba(225, 109, 114, 0.36);
-  color: #ffb2b6;
-  background: rgba(225, 109, 114, 0.1);
+  border-color: var(--admin-danger);
+  color: var(--admin-danger);
+  background: var(--v3-danger-soft);
 }
 
 .admin-control-deck {
@@ -171,7 +149,7 @@
   gap: 12px;
   border-bottom: 1px solid var(--admin-border);
   padding: 10px 18px;
-  background: rgba(13, 19, 25, 0.96);
+  background: rgba(12, 17, 24, 0.96);
   backdrop-filter: blur(14px);
 }
 
@@ -208,7 +186,7 @@
 .admin-search-field input {
   height: var(--admin-control-height);
   padding-right: 42px;
-  background: #101820;
+  background: var(--admin-surface);
 }
 
 .admin-search-field kbd {
@@ -238,7 +216,7 @@
   border: 1px solid var(--admin-border-strong);
   border-radius: var(--admin-radius-panel);
   padding: 7px;
-  background: #111a22;
+  background: var(--admin-surface-raised);
   box-shadow: 0 18px 36px rgba(0, 0, 0, 0.34);
 }
 
@@ -356,7 +334,7 @@
   overflow-y: auto;
   border-right: 1px solid var(--admin-border);
   padding: 18px 12px 30px 16px;
-  background: #0f161d;
+  background: var(--v3-nav);
 }
 
 .admin-nav-group + .admin-nav-group {
@@ -412,7 +390,7 @@
 
 .admin-nav-item.active,
 .admin-nav-item[aria-current='page'] {
-  border-color: rgba(57, 184, 143, 0.28);
+  border-color: rgba(148, 175, 208, 0.42);
   color: var(--admin-accent-strong);
   background: var(--admin-accent-soft);
 }
@@ -443,7 +421,7 @@
 
 #view-admin .admin-nav-item.active,
 #view-admin .admin-nav-item[aria-current='page'] {
-  border-color: rgba(57, 184, 143, 0.28);
+  border-color: rgba(148, 175, 208, 0.42);
   color: var(--admin-accent-strong);
   background: var(--admin-accent-soft);
 }
@@ -616,7 +594,8 @@
 }
 
 .admin-setting-dirty {
-  background: linear-gradient(90deg, rgba(57, 184, 143, 0.1), transparent 66%);
+  border-color: rgba(148, 175, 208, 0.34);
+  background: var(--admin-accent-soft);
 }
 
 .admin-setting-dirty::before {
@@ -631,7 +610,7 @@
 .admin-setting-dirty-label {
   width: max-content;
   margin-top: 2px;
-  border: 1px solid rgba(57, 184, 143, 0.32);
+  border: 1px solid rgba(148, 175, 208, 0.42);
   border-radius: 999px;
   padding: 1px 6px;
   color: var(--admin-accent-strong);
@@ -642,22 +621,22 @@
 
 .admin-setting-highlight {
   animation: admin-setting-highlight-pulse 820ms ease-out 2;
-  background: rgba(57, 184, 143, 0.13);
+  background: var(--admin-accent-soft);
 }
 
 @keyframes admin-setting-highlight-pulse {
-  0% { box-shadow: inset 0 0 0 1px rgba(82, 207, 165, 0.7); }
-  100% { box-shadow: inset 0 0 0 1px rgba(82, 207, 165, 0); }
+  0% { background: rgba(111, 143, 183, 0.24); }
+  100% { background: var(--admin-surface); }
 }
 
 .admin-field-error {
-  color: #ff9da3;
+  color: var(--admin-danger);
   font-size: 11px;
   line-height: 1.4;
 }
 
 .admin-risk-setting .admin-setting-label > small {
-  color: #ddb86b;
+  color: var(--admin-warning);
 }
 
 .admin-aligned-range-control {
@@ -719,7 +698,7 @@
   height: 23px;
   min-height: 23px;
   border-color: var(--admin-border-strong);
-  background: #202b34;
+  background: var(--admin-surface-hover);
 }
 
 #view-admin input[type='checkbox'].toggle-switch:checked {
@@ -908,7 +887,7 @@
   border-radius: 999px;
   padding: 3px 7px;
   color: var(--admin-muted);
-  background: #111920;
+  background: var(--admin-surface);
   font-size: 9px;
 }
 
@@ -922,11 +901,11 @@
 }
 
 #view-admin .admin-mini-stat.good {
-  border-color: rgba(57, 184, 143, 0.3);
+  border-color: var(--admin-accent);
 }
 
 #view-admin .admin-mini-stat.warning {
-  border-color: rgba(217, 164, 65, 0.34);
+  border-color: var(--admin-warning);
 }
 
 .admin-skills-layout,
@@ -1010,7 +989,7 @@
 .admin-mcp-row.active,
 .history-thread-card:hover,
 .history-thread-card.active {
-  border-color: rgba(57, 184, 143, 0.38);
+  border-color: rgba(148, 175, 208, 0.42);
   background: var(--admin-accent-soft);
 }
 
@@ -1037,7 +1016,7 @@
   border: 1px solid var(--admin-border);
   border-radius: var(--admin-radius-control);
   padding: 13px;
-  background: #101820;
+  background: var(--admin-surface);
 }
 
 .admin-skill-editor-head,
@@ -1083,7 +1062,7 @@
 .admin-raw-output {
   max-height: 260px;
   border-color: var(--admin-border);
-  background: #0b1116;
+  background: var(--admin-bg);
 }
 
 .job-progress-status,
@@ -1099,12 +1078,12 @@
 }
 
 .history-turn-message.user {
-  border-left-color: #6684df;
+  border-left-color: var(--admin-border-strong);
 }
 
 .history-turn-message.assistant {
   border-left-color: var(--admin-accent);
-  background: #111d21;
+  background: var(--admin-accent-soft);
 }
 
 .admin-navigation-toggle,

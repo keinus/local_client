@@ -27,6 +27,11 @@ const LEGACY_SHELL_ACCENTS = Object.freeze([
   'rgba(63, 131, 123', 'rgba(105, 181, 171'
 ]);
 
+const LEGACY_ADMIN_ACCENTS = Object.freeze([
+  '#39b88f', '#52cfa5', 'rgba(57, 184, 143', 'rgba(82, 207, 165',
+  'linear-gradient(90deg, rgba(57, 184, 143'
+]);
+
 function checkSharedTheme() {
   const html = read('renderer/index.html');
   const tokens = read('renderer/styles-v3/00-tokens.css');
@@ -56,9 +61,19 @@ function checkSharedTheme() {
   assertExcludesAny(`${tokens}\n${shell}`, LEGACY_SHELL_ACCENTS, 'shared shell');
 }
 
+function checkAdminTheme() {
+  const admin = read('renderer/styles-v3/70-admin.css');
+  assertIncludes(admin, '--admin-bg: var(--v3-bg);', 'Admin background should delegate to shared tokens');
+  assertIncludes(admin, '--admin-accent: var(--v3-accent);', 'Admin accent should delegate to shared tokens');
+  assertIncludes(admin, '--admin-accent-strong: var(--v3-accent-strong);', 'Admin strong accent changed');
+  assertIncludes(admin, '--admin-accent-soft: var(--v3-accent-soft);', 'Admin selected tint changed');
+  assertExcludesAny(admin, LEGACY_ADMIN_ACCENTS, 'Admin');
+}
+
 function main() {
   checkSharedTheme();
-  console.log(JSON.stringify({ ok: true, theme: 'slate', surfaces: ['shared', 'shell'] }));
+  checkAdminTheme();
+  console.log(JSON.stringify({ ok: true, theme: 'slate', surfaces: ['shared', 'shell', 'admin'] }));
 }
 
 try {

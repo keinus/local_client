@@ -55,6 +55,7 @@ function buildExpression() {
         'ai-connection', 'retrieval', 'agent-runtime', 'skills',
         'mcp', 'operations', 'records'
       ];
+      const adminRoot = document.querySelector('#view-admin');
       const navigation = {
         pageCount: document.querySelectorAll('[data-admin-page]').length,
         panelCount: document.querySelectorAll('[data-admin-page-panel]').length,
@@ -62,7 +63,7 @@ function buildExpression() {
           document.querySelector('[data-admin-page="' + key + '"]')
           && document.querySelector('[data-admin-page-panel="' + key + '"]')
         )),
-        oldTabsAbsent: !document.querySelector('[data-admin-section]') && !document.querySelector('[role="tablist"]')
+        oldTabsAbsent: !adminRoot.querySelector('[data-admin-section]') && !adminRoot.querySelector('[role="tablist"]')
       };
 
       const originalConfig = await window.appApi.getRuntimeConfig();
