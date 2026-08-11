@@ -25,7 +25,8 @@ const {
   getWikiDoc
 } = require('./wikiStore');
 const { auditCitations } = require('./citationAudit');
-const { runAgenticLoop, createAgenticRunId, summarizeAgenticEvents } = require('./agentic/agenticLoop');
+const { createAgenticRunId, summarizeAgenticEvents } = require('./agentic/agenticLoop');
+const { executeAgenticRun } = require('./agentic/agenticRunService');
 const { createAgenticSessionStore } = require('./agentic/sessionStore');
 const { getAgenticWorkspace } = require('./agentic/workspaceRegistry');
 const { saveWorkspaceAgenticRun } = require('./agentic/workspaceHistory');
@@ -3199,7 +3200,7 @@ function startProviderServer(options) {
               writeAgenticProgressEvent(res, body.model, compact, logStreamEvent);
             }
           };
-          const result = await runAgenticLoop({
+          const result = await executeAgenticRun({
             runtime: {
               ...live.upstreamConfig,
               model: body.model,
@@ -3234,8 +3235,8 @@ function startProviderServer(options) {
             createMcpClient: options.createMcpClient
           });
           const finalText = String(result.finalText || '').trim();
-          const stats = summarizeAgenticEvents(result.events);
-          const agenticStatus = String(stats.status || 'completed');
+          const stats = result.stats || summarizeAgenticEvents(result.events);
+          const agenticStatus = String(result.status || stats.status || 'completed');
           try {
             createAgenticSessionStore(dataRoot).appendRun({
               runId,

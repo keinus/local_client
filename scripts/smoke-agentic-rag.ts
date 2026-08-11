@@ -15,6 +15,16 @@ function assert(cond, message) {
   if (!cond) throw new Error(message);
 }
 
+async function waitFor(predicate, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const value = predicate();
+    if (value) return value;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error('wait_for_timeout');
+}
+
 function readJson(req) {
   return new Promise((resolve, reject) => {
     let raw = '';
@@ -62,16 +72,27 @@ function toolCall(id, name, args) {
 
 async function startAgenticRagUpstream() {
   const calls = [];
+  const disconnects = [];
   const server = http.createServer(async (req, res) => {
     const body: any = await readJson(req);
     calls.push(body);
     assert(body.model === 'selected-agentic-model', `agentic request used unexpected model ${body.model}`);
+    const messages = Array.isArray(body.messages) ? body.messages : [];
+    const messageText = messages.map((msg) => String(msg?.content || '')).join('\n');
     const toolMessages = Array.isArray(body.messages) ? body.messages.filter((msg) => msg.role === 'tool') : [];
+
+    if (messageText.includes('external disconnect probe')) {
+      assert(body.stream === true, 'external Agentic upstream request must stream');
+      res.on('close', () => disconnects.push({ closedAt: Date.now() }));
+      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+      res.write(': upstream-gated\n\n');
+      return;
+    }
+
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
 
     if (toolMessages.length === 0) {
       assert(Array.isArray(body.tools) && body.tools.some((tool) => tool.function?.name === 'rag_retrieve'), 'rag_retrieve tool missing');
-      const messageText = Array.isArray(body.messages) ? body.messages.map((msg) => msg.content).join('\n') : '';
       assert(!messageText.includes('Deep Evidence Target'), 'provider pre-RAG should be skipped for agentic requests');
       res.end(JSON.stringify(completion({
         role: 'assistant',
@@ -107,6 +128,7 @@ async function startAgenticRagUpstream() {
   return {
     server,
     calls,
+    disconnects,
     baseUrl: `http://127.0.0.1:${server.address().port}/v1/chat/completions`
   };
 }
@@ -195,6 +217,10 @@ async function main() {
       })
     });
     assert(resp.status === 200, `agentic rag status ${resp.status}`);
+    assert(String(resp.headers.get('content-type') || '').includes('text/event-stream'), 'external Agentic response must remain SSE');
+    assert(resp.headers.get('x-accel-buffering') === 'no', 'external Agentic response must disable proxy buffering');
+    assert(resp.raw.includes(': agentic-heartbeat\n\n'), 'external Agentic heartbeat missing');
+    assert(resp.doneSeen === true, 'external Agentic [DONE] marker missing');
     assert(resp.finalText.includes('RAG final answer'), 'agentic rag final answer missing');
 
     const runs = createAgenticSessionStore(dataRoot).listRuns('agentic-rag-smoke', 1, { includeEvents: true, includeMessages: true });
@@ -210,7 +236,41 @@ async function main() {
     assert(tailBody.includes(longTailMarker), 'rag_retrieve should return query-centered snippet for long Wiki docs');
     assert(tailBody.length <= 2200, 'rag_retrieve query-centered snippet should stay compact');
 
-    console.log(JSON.stringify({ ok: true, calls: upstream.calls.length, stored_events: runs[0].events.length }));
+    const disconnectController = new AbortController();
+    const disconnectResponse = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${providerKey}`
+      },
+      body: JSON.stringify({
+        model: 'selected-agentic-model',
+        messages: [{ role: 'user', content: 'external disconnect probe' }],
+        stream: true,
+        metadata: {
+          rag: { enabled: false },
+          agentic: { enabled: true, workspace_id: workspace.id, max_steps: 2 },
+          thread_id: 'agentic-rag-disconnect-probe'
+        }
+      }),
+      signal: disconnectController.signal
+    });
+    const disconnectBody = disconnectResponse.text().catch(() => '');
+    await waitFor(() => upstream.calls.some((body) => (
+      Array.isArray(body?.messages) && body.messages.some((msg) => String(msg?.content || '').includes('external disconnect probe'))
+    )));
+    disconnectController.abort('external_disconnect_probe');
+    await disconnectBody;
+    await waitFor(() => upstream.disconnects.length > 0);
+    const disconnectedRuns = createAgenticSessionStore(dataRoot).listRuns('agentic-rag-disconnect-probe', 5, { includeEvents: true });
+    assert(!disconnectedRuns.some((run) => run.status === 'completed'), 'disconnected external run must not persist as completed');
+
+    console.log(JSON.stringify({
+      ok: true,
+      calls: upstream.calls.length,
+      disconnects: upstream.disconnects.length,
+      stored_events: runs[0].events.length
+    }));
   } finally {
     provider.close();
     upstream.server.close();

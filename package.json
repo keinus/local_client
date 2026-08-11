@@ -94,6 +94,7 @@
     "smoke:agentic-bundled-ripgrep": "npm run build && node build/scripts/smoke-agentic-bundled-ripgrep.js",
     "smoke:agentic-terminal-process": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-terminal-process.js",
     "smoke:agentic-runtime-loop": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-runtime-loop.js",
+    "smoke:agentic-run-service": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-run-service.js",
     "smoke:agentic-artifact-completion": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-artifact-completion.js",
     "smoke:agentic-context-compression": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-context-compression.js",
     "smoke:agentic-context-recovery": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-context-recovery.js",
