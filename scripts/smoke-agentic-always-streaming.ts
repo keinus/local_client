@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 
 const { buildToolRequest } = require('../src/agentic/openAiToolClient');
 const { summarizeChunk } = require('../src/agentic/runtime/llmContextCompactor');
+const { chatJson } = require('../src/llmClient');
 const { __test: providerTest } = require('../src/providerServer');
 
 function createSummaryStreamResponse(): Response {
@@ -73,6 +74,24 @@ async function main(): Promise<void> {
   const summary = await summarizeChunk('dataset observations', { runtime, fetchImpl });
   assert.equal(summary, 'summary');
   assert.equal(capturedBody?.stream, true, 'Agentic context compaction must stream upstream');
+
+  let jsonBody: Record<string, unknown> | null = null;
+  const jsonResult = await chatJson({
+    runtime,
+    stream: false,
+    fetchImpl: async (_input, init) => {
+      jsonBody = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+      return new Response(JSON.stringify({
+        choices: [{ message: { content: '{"ok":true}' }, finish_reason: 'stop' }]
+      }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    },
+    messages: [{ role: 'user', content: 'Return JSON.' }]
+  });
+  assert.deepEqual(jsonResult, { ok: true });
+  assert.equal(jsonBody?.stream, true, 'chatJson must stream upstream even when the caller requests non-stream mode');
 
   const response: any = new EventEmitter();
   response.headersSent = false;

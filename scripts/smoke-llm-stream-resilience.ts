@@ -2,7 +2,7 @@
 const http = require('node:http');
 const { once } = require('node:events');
 const { Agent, getGlobalDispatcher, setGlobalDispatcher } = require('undici');
-const { chatCompletion, completionStreamText } = require('../src/llmClient');
+const { chatCompletion } = require('../src/llmClient');
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -133,7 +133,7 @@ async function requestStream(baseUrl, model, options: any = {}) {
       messages: [{ role: 'user', content: 'stream resilience smoke' }]
     }
   });
-  return completionStreamText(result.resp, { reasoningAsContent: false });
+  return result.completion;
 }
 
 async function expectError(promise, code) {

@@ -1,4 +1,4 @@
-const { chatCompletion, completionFinishReason, completionStreamText, extractJson: parseJsonSafe } = require('../llmClient');
+const { chatCompletion, extractJson: parseJsonSafe } = require('../llmClient');
 const { resolveOpenAiModelProfile, compactOpenAiModelProfile, shouldUseThinkParam } = require('../openAiModelProfile');
 const { transformChatBodyForModel } = require('../openAiModelTransform');
 const { formatPrompt } = require('../promptResources');
@@ -514,6 +514,12 @@ function buildToolRequest(options: any = {}) {
 
 async function requestToolChatOnce(options: any = {}) {
   const built = buildToolRequest(options);
+  const qwenProtocol = isQwenToolCallProfile(built.profile);
+  const deltaHandler = qwenProtocol
+    ? createQwenProtocolDeltaHandler(options.onDelta)
+    : built.strategy === 'json_fallback'
+      ? createJsonFallbackDeltaHandler(options.onDelta)
+      : options.onDelta;
   const result = await chatCompletion({
     runtime: options.runtime,
     timeoutCode: options.timeoutCode || 'agentic_llm_timeout',
@@ -521,58 +527,38 @@ async function requestToolChatOnce(options: any = {}) {
     fetchImpl: options.fetchImpl,
     disableBodyByteLimit: true,
     skipContextWindowPreflight: true,
+    modelProfile: built.profile,
+    reasoningAsContent: false,
+    onEvent: (event) => {
+      if (event.contentDelta) deltaHandler?.({ delta: event.contentDelta });
+      if (event.reasoningDelta) deltaHandler?.({ reasoning: event.reasoningDelta });
+      for (const toolCallDelta of event.toolCallDeltas || []) {
+        deltaHandler?.({ toolCallDelta });
+      }
+    },
     body: built.body
   });
-  const resp = result.resp;
-  if (!resp.ok) {
-    const text = await resp.text();
-    let payload: any = null;
-    try {
-      payload = text ? JSON.parse(text) : null;
-    } catch {
-      payload = null;
-    }
+  const completion = result.completion;
+  if (!completion.ok) {
+    const text = String(completion.errorText || '');
+    const payload = completion.payload && typeof completion.payload === 'object'
+      ? completion.payload
+      : null;
     const detail = payload?.error && typeof payload.error === 'object' ? payload.error : {};
-    const err: any = new Error(`agentic_llm_request_failed:${resp.status}:${String(detail.message || text).slice(0, 256)}`);
-    err.status = resp.status;
-    err.code = String(detail.code || payload?.code || '').trim() || `http_${resp.status}`;
+    const err: any = new Error(`agentic_llm_request_failed:${completion.status}:${String(detail.message || text).slice(0, 256)}`);
+    err.status = completion.status;
+    err.code = String(detail.code || payload?.code || '').trim() || `http_${completion.status}`;
     err.type = String(detail.type || payload?.type || '').trim();
     err.responseBody = text.slice(0, 4096);
     err.upstreamError = detail;
     throw err;
   }
 
-  let payload = null;
-  let content = '';
-  let finishReason = '';
-  let reasoningContent = '';
-  let streamedToolCalls = [];
-  if (built.body.stream) {
-    const qwenProtocol = isQwenToolCallProfile(built.profile);
-    const streamed = await completionStreamText(resp, {
-      onDelta: qwenProtocol
-        ? createQwenProtocolDeltaHandler(options.onDelta)
-        : built.strategy === 'json_fallback'
-          ? createJsonFallbackDeltaHandler(options.onDelta)
-          : options.onDelta,
-      reasoningAsContent: false,
-      profile: built.profile
-    });
-    content = String(streamed.content || '').trim();
-    finishReason = streamed.finishReason;
-    reasoningContent = String(streamed.reasoningContent || '').trim();
-    streamedToolCalls = Array.isArray(streamed.toolCalls) ? streamed.toolCalls : [];
-  } else {
-    const text = await resp.text();
-    payload = parseJsonSafe(text);
-    if (!payload || typeof payload !== 'object') {
-      throw new Error(`agentic_llm_invalid_json:${text.slice(0, 256)}`);
-    }
-    const message = payload?.choices?.[0]?.message || {};
-    content = extractTextContent(message.content || payload.output_text || payload.response || '');
-    reasoningContent = extractTextContent(message.reasoning_content || message.reasoning || message.reasoningContent || payload.reasoning || '');
-    finishReason = completionFinishReason(payload);
-  }
+  const payload = completion.payload;
+  const content = String(completion.content || '').trim();
+  const finishReason = completion.finishReason;
+  const reasoningContent = String(completion.reasoningContent || '').trim();
+  const streamedToolCalls = Array.isArray(completion.toolCalls) ? completion.toolCalls : [];
 
   if (
     built.strategy === 'qwen_xml_fallback' &&
@@ -624,7 +610,6 @@ async function requestToolChatOnce(options: any = {}) {
   const nativeCalls = Array.isArray(nativeRawCalls)
     ? nativeRawCalls.map(normalizeToolCall).filter(Boolean)
     : [];
-  const qwenProtocol = isQwenToolCallProfile(built.profile);
   const qwenParsed = qwenProtocol
     ? parseQwenToolCallContent(content)
     : { calls: [], errors: [], content };

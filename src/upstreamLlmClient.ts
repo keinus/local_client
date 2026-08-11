@@ -230,7 +230,7 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
 
   const consumeEvent = (raw) => {
     const dataLines = extractSseDataLines(raw);
-    if (!dataLines.length) return;
+    if (!dataLines.length) return false;
     const data = dataLines.join('\n');
     if (data === '[DONE]') {
       doneSeen = true;
@@ -244,7 +244,7 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
         toolCallDeltas: [],
         finishReason
       });
-      return;
+      return true;
     }
 
     let payload;
@@ -308,10 +308,11 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
       toolCallDeltas,
       finishReason
     });
+    return false;
   };
 
   try {
-    while (true) {
+    readLoop: while (true) {
       const { value, done } = await reader.read();
       if (done) break;
       options.onActivity?.();
@@ -335,9 +336,14 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
 
       const shifted = shiftSseFrames(buffer);
       buffer = shifted.remaining;
-      for (const frame of shifted.frames) consumeEvent(frame);
+      for (const frame of shifted.frames) {
+        if (consumeEvent(frame)) break readLoop;
+      }
     }
 
+    if (doneSeen) {
+      await reader.cancel?.('sse_done');
+    }
     const decodedTail = decoder.decode();
     if (mode === 'json') {
       rawJson += decodedTail;
@@ -354,11 +360,13 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
       };
     }
 
-    buffer += decodedTail;
-    const shifted = shiftSseFrames(buffer);
-    for (const frame of shifted.frames) consumeEvent(frame);
-    const tail = shifted.remaining.trim();
-    if (tail) consumeEvent(tail);
+    if (!doneSeen) {
+      buffer += decodedTail;
+      const shifted = shiftSseFrames(buffer);
+      for (const frame of shifted.frames) consumeEvent(frame);
+      const tail = shifted.remaining.trim();
+      if (tail) consumeEvent(tail);
+    }
     if (!doneSeen && !finishReason) {
       throw streamTerminationError(content, reasoningContent, finishReason);
     }

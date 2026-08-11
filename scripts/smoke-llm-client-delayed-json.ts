@@ -76,12 +76,12 @@ async function main() {
         messages: [{ role: 'user', content: 'delayed headers smoke' }]
       }
     });
-    assert(result.resp.status === 200, `status ${result.resp.status}`);
-    assert(result.resp.headers.get('x-upstream-smoke') === 'delayed', 'header lookup mismatch');
-    const payload = await result.resp.json();
-    assert(payload.choices?.[0]?.message?.content === 'delayed llm ok', 'payload content mismatch');
+    assert(result.completion.status === 200, `status ${result.completion.status}`);
+    assert(result.completion.headers.get('x-upstream-smoke') === 'delayed', 'header lookup mismatch');
+    assert(result.completion.content === 'delayed llm ok', 'payload content mismatch');
     assert(upstream.calls.length === 1, `expected one call, got ${upstream.calls.length}`);
     assert(upstream.calls[0].auth === 'Bearer upstream-smoke-token', 'token header mismatch');
+    assert(upstream.calls[0].body.stream === true, 'llmClient must force upstream streaming');
 
     let oversizedFetchCalls = 0;
     let rejectedOversizedBody = false;
@@ -124,8 +124,7 @@ async function main() {
         messages: [{ role: 'user', content: `custom high cap upstream body ${'z'.repeat(110000)}` }]
       }
     });
-    assert(highCapResult.resp.status === 200, `custom high cap status ${highCapResult.resp.status}`);
-    await highCapResult.resp.text();
+    assert(highCapResult.completion.status === 200, `custom high cap status ${highCapResult.completion.status}`);
     assert(upstream.calls.length === beforeHighCapCalls + 1, 'llmClient should send bodies allowed by runtime upstreamMaxBytes');
 
     let customCapFetchCalls = 0;

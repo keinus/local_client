@@ -11,11 +11,10 @@ const {
 const { formatPrompt } = require('./promptResources');
 const { assistantPartsFromMessage, textFromContentValue: textFromContent } = require('./thinkingContent');
 const { extractJsonFromText: extractJson } = require('./jsonParsing');
-const { postJsonFetch } = require('./localHttpJsonClient');
 const { shiftSseFrames, extractSseDataLines } = require('./sse');
 const { contextWindowState, contextWindowTooLargeError } = require('./contextWindow/requestPreflight');
 const { prepareUpstreamJsonBody } = require('./ragPromptBudget');
-const { longLivedFetch } = require('./longLivedFetch');
+const { consumeUpstreamLlmResponseForTest, getUpstreamLlmClient } = require('./upstreamLlmClient');
 const { TextDecoder } = require('node:util');
 
 function completionContentText(payload) {
@@ -188,7 +187,7 @@ async function cancelReader(reader, reason) {
   }
 }
 
-async function completionStreamText(resp, options: any = {}) {
+async function legacyCompletionStreamText(resp, options: any = {}) {
   const contentType = String(resp?.headers?.get?.('content-type') || '').toLowerCase();
   if (contentType && !contentType.includes('event-stream')) {
     const payload = await resp.json();
@@ -366,6 +365,22 @@ async function completionStreamText(resp, options: any = {}) {
   };
 }
 
+async function completionStreamText(resp, options: any = {}) {
+  return await consumeUpstreamLlmResponseForTest(resp, {
+    profile: options.profile,
+    reasoningAsContent: options.reasoningAsContent,
+    onActivity: options.onActivity,
+    onEvent: (event) => {
+      if (event.contentDelta) options.onDelta?.({ delta: event.contentDelta });
+      if (event.reasoningDelta) options.onDelta?.({ reasoning: event.reasoningDelta });
+      for (const toolCallDelta of event.toolCallDeltas || []) {
+        options.onDelta?.({ toolCallDelta });
+      }
+      options.onEvent?.(event);
+    }
+  });
+}
+
 function responseAbortError(signal, fallbackError = null) {
   if (!signal?.aborted) return fallbackError;
   const reason = String(signal.reason || 'aborted');
@@ -536,9 +551,11 @@ async function chatCompletion(options: any = {}): Promise<any> {
   const urls = buildChatCompletionUrls(runtime.baseUrl, runtime.apiPaths);
   if (!urls.length) throw new Error('upstream_chat_url_missing');
 
-  const body = options.body && typeof options.body === 'object' ? options.body : {};
+  const body = {
+    ...(options.body && typeof options.body === 'object' ? options.body : {}),
+    stream: true
+  };
   const url = urls[0];
-  const fetchImpl = options.fetchImpl || (body.stream ? longLivedFetch : postJsonFetch);
   const modelProfile = options.modelProfile || resolveOpenAiModelProfile(
     body.model || runtime.model,
     runtime.modelMeta,
@@ -567,27 +584,26 @@ async function chatCompletion(options: any = {}): Promise<any> {
       ? String(timeoutCode).replace(/_timeout$/, '_overall_timeout')
       : `${timeoutCode}_overall_timeout`
   );
-  const resp = await fetchWithTimeoutAndSignal(
+  const completion = await getUpstreamLlmClient().request({
     url,
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(runtime.token ? { Authorization: `Bearer ${runtime.token}` } : {}),
-        ...(options.headers && typeof options.headers === 'object' ? options.headers : {})
-      },
-      body: prepared.json
+    headers: {
+      'Content-Type': 'application/json',
+      ...(runtime.token ? { Authorization: `Bearer ${runtime.token}` } : {}),
+      ...(options.headers && typeof options.headers === 'object' ? options.headers : {})
     },
-    runtime.timeoutMs,
+    body: JSON.parse(prepared.json),
+    signal: options.signal,
+    idleTimeoutMs: runtime.timeoutMs,
+    overallTimeoutMs: runtime.overallTimeoutMs,
     timeoutCode,
-    options.signal,
-    fetchImpl,
-    {
-      overallTimeoutMs: runtime.overallTimeoutMs,
-      overallTimeoutCode
-    }
-  );
-  return { resp, url };
+    overallTimeoutCode,
+    profile: modelProfile,
+    reasoningAsContent: options.reasoningAsContent,
+    onEvent: options.onEvent,
+    onActivity: options.onActivity,
+    fetchImpl: options.fetchImpl
+  });
+  return { completion, url };
 }
 
 function buildChatBody({
@@ -680,27 +696,21 @@ async function requestJsonPayload({
       extraBody: buildJsonExtraBody(runtime, extraBody)
     })
   });
-  const resp = result.resp;
-  if (resp.ok) {
-    if (stream) {
-      const streamed = await completionStreamText(resp);
-      return {
-        payload: null,
-        content: streamed.content,
-        finishReason: streamed.finishReason,
-        url: result.url
-      };
-    }
-    const payload = await resp.json();
+  const completion = result.completion;
+  if (completion.ok) {
     return {
-      payload,
-      content: completionText(payload),
-      finishReason: completionFinishReason(payload),
+      payload: completion.payload,
+      content: completion.content,
+      finishReason: completion.finishReason,
       url: result.url
     };
   }
-  const detail = result.text != null ? String(result.text || '') : await resp.text();
-  throw createLlmRequestError('llm_json_request_failed', resp.status, detail, result.url);
+  throw createLlmRequestError(
+    'llm_json_request_failed',
+    completion.status,
+    completion.errorText,
+    result.url
+  );
 }
 
 function jsonContinuationMessages(baseMessages, content, reason) {
@@ -825,11 +835,28 @@ async function runPagedText(options: any = {}) {
   const reasoningAsContent = options.reasoningAsContent !== false;
 
   for (let attempt = 0; attempt <= maxContinuations; attempt += 1) {
+    const transformedProfile = transformChatBodyForModel({
+      model: String(runtime.model || ''),
+      messages,
+      stream: true
+    }, {
+      modelMeta: runtime.modelMeta || {},
+      modelOverrides: runtime.modelOverrides || {}
+    }).profile;
     const result = await chatCompletion({
       runtime,
       timeoutCode: options.timeoutCode || 'llm_text_timeout',
       signal: options.signal,
       fetchImpl: options.fetchImpl,
+      modelProfile: transformedProfile,
+      reasoningAsContent,
+      onEvent: (event) => {
+        if (event.contentDelta) options.onDelta?.({ delta: event.contentDelta });
+        if (event.reasoningDelta) options.onDelta?.({ reasoning: event.reasoningDelta });
+        for (const toolCallDelta of event.toolCallDeltas || []) {
+          options.onDelta?.({ toolCallDelta });
+        }
+      },
       body: buildChatBody({
         runtime,
         messages,
@@ -839,35 +866,14 @@ async function runPagedText(options: any = {}) {
         includeDefaultExtraBody: options.includeDefaultExtraBody !== false
       })
     });
-    if (!result.resp.ok) {
-      const detail = result.text != null ? String(result.text || '') : await result.resp.text();
-      throw new Error(`llm_text_request_failed:${result.resp.status}:${detail.slice(0, 256)}`);
+    const completion = result.completion;
+    if (!completion.ok) {
+      throw new Error(`llm_text_request_failed:${completion.status}:${String(completion.errorText || '').slice(0, 256)}`);
     }
-    let content = '';
-    let reasoningContent = '';
-    if (options.stream) {
-      const completion = await completionStreamText(result.resp, {
-        onDelta: options.onDelta,
-        reasoningAsContent,
-        profile: transformChatBodyForModel({
-          model: String(runtime.model || ''),
-          messages,
-          stream: true
-        }, {
-          modelMeta: runtime.modelMeta || {},
-          modelOverrides: runtime.modelOverrides || {}
-        }).profile
-      });
-      content = completion.content;
-      reasoningContent = completion.reasoningContent || '';
-      finishReason = completion.finishReason;
-    } else {
-      const payload = await result.resp.json();
-      content = completionContentText(payload);
-      reasoningContent = completionReasoningText(payload);
-      if (!content && reasoningAsContent) content = reasoningContent;
-      finishReason = completionFinishReason(payload);
-    }
+    let content = String(completion.content || '');
+    const reasoningContent = String(completion.reasoningContent || '');
+    if (!content && reasoningAsContent) content = reasoningContent;
+    finishReason = completion.finishReason;
     text += content;
     if (reasoningContent) reasoningText += reasoningContent;
     if (!isLengthFinishReason(finishReason)) break;
