@@ -216,7 +216,9 @@ multilingual E5 semantic candidates
 
 Semantic 후보가 있으면 E5 순서를 우선하고, semantic 결과에 포함되지 않은 BM25/trigram 후보와 graph-only 후보를 차례로 보강합니다. Lexical tier 안에서는 UUID·CVE·혼합 영숫자 같은 식별자형 term이 제목·요약·태그·경로에 정확히 일치할 때만 작은 우선순위를 줘, 같은 일반 단어가 많은 짧은 문서가 식별자 문서를 앞서는 경우를 막습니다. 최종 Top-K가 정해진 뒤에만 SQLite 본문을 hydrate하므로 모델 기반 query-document 재채점 없이도 검색 지연과 메모리 사용을 제한합니다.
 
-`rag.mcpSearchEnabled=true`이고 MCP 전체 설정이 활성화된 경우, 앱은 `autoApproveReadOnly=true`인 서버에서 `readOnlyHint=true`로 선언된 데이터 검색 도구만 추가 호출합니다. Airgap Docs의 `list_libraries`/`query_docs`와 Air-gap SAST의 `search_rules`가 기본 어댑터에 포함됩니다. MCP hit은 Wiki hit과 동일한 Top-K·문자·요청 byte budget 및 citation audit를 통과하며, MCP가 느리거나 실패해도 Wiki 검색은 계속됩니다.
+`rag.mcpSearchEnabled=true`이고 MCP 전체 설정이 활성화된 경우, 앱은 `autoApproveReadOnly=true`이고 `ragSearchEnabled`가 꺼지지 않은 서버에서 `readOnlyHint=true`로 선언된 데이터 검색 도구만 추가 호출합니다. Airgap Docs의 `list_libraries`/`query_docs`와 Air-gap SAST의 `search_rules`가 기본 어댑터에 포함됩니다. MCP hit은 Wiki hit과 동일한 Top-K·문자·요청 byte budget 및 citation audit를 통과합니다. Wiki와 MCP 검색은 동시에 시작하므로 검색 준비 시간은 두 경로의 합이 아니라 더 느린 경로를 중심으로 결정되며, MCP가 느리거나 실패해도 Wiki 검색은 계속됩니다.
+
+Admin > MCP의 서버별 `Chat RAG: On/Off`로 일반 Chat 검색에서만 서버를 제외할 수 있습니다. `Off`로 바꿔도 서버 자체와 Agentic tool/resource/prompt 접근은 계속 활성 상태로 남습니다. 기존 설정처럼 `ragSearchEnabled`가 없는 서버는 하위 호환을 위해 `true`로 처리합니다.
 
 MCP stdio 서버는 앱이 소유한 별도 utility process에서 관리됩니다. 활성 서버는 앱 시작 뒤 background discovery로 준비되고, 같은 연결과 discovery cache를 Chat RAG, Agentic runtime, 승인 replay, Admin 상태/테스트가 공유합니다. Chat 또는 Agentic 요청이 끝나면 해당 요청 scope와 대기 중 호출만 취소하며 정상 MCP 서버 프로세스는 유지됩니다. 서버 설정이 바뀌거나 비활성화되면 변경된 서버만 다시 시작하고, Admin의 `Reload all`은 활성 서버를 명시적으로 다시 discovery합니다.
 
@@ -226,7 +228,7 @@ Semantic vector는 기본 ON입니다. `wiki.embeddingProvider` 기본값은 `lo
 
 Admin의 Semantic Vector 카드에서는 embedding을 명시적으로 미리 준비하고, drain/rebuild의 처리 속도, 경과 시간, ETA, write batch 수를 확인할 수 있습니다. 앱 시작만으로 모델을 자동 적재하지는 않습니다. 로컬 embedding text batch는 메모리 안전 한도인 CPU 4개/WebGPU 8개를 유지하고, SQLite/LanceDB 문서 쓰기는 별도로 최대 32개 또는 본문 512 KiB 단위로 묶습니다. Full rebuild는 빈 table에 append-only로 기록한 뒤 작업 끝에 한 번만 optimize/index 점검을 수행합니다. 성공한 physical write는 작은 durable finalize marker로 추적하므로 앱이 중간 종료돼도 다음 drain에서 본문 전체를 메모리에 보관하거나 다시 임베딩하지 않고 상태 반영을 복구할 수 있습니다. 임베딩이 꺼진 동안 문서가 바뀌었거나 현재 embedding fingerprint의 LanceDB table과 마지막 완료 table이 다르면 durable `full rebuild required` 상태를 남깁니다. 명시적 full rebuild가 같은 generation에서 완전히 끝날 때만 이 상태를 해제하며, 그전에는 semantic vector만 건너뛰고 BM25/trigram 검색은 계속 동작합니다.
 
-Semantic 후보 상한은 60, metadata union 상한은 100으로 고정됩니다. 검색 trace는 정렬 단계의 `ranking_ms`와 Top-K 본문 적재 단계의 `hydrate_ms`를 기록합니다. 과거 설정에 남은 `rerank*` 키는 불러오기·저장 과정에서 제거되며, 이전 설치의 semantic 후보 상한은 최소 60으로 마이그레이션됩니다.
+Semantic 후보 상한은 60, metadata union 상한은 100으로 고정됩니다. 검색 trace는 graph 후보 확장의 `graph_ms`, 정렬 단계의 `ranking_ms`, Top-K 본문 적재 단계의 `hydrate_ms`를 기록합니다. 과거 설정에 남은 `rerank*` 키는 불러오기·저장 과정에서 제거되며, 이전 설치의 semantic 후보 상한은 최소 60으로 마이그레이션됩니다.
 
 버전 관리되는 locked 평가의 승인 하한은 Hit@5 `0.70`, nDCG@5 `0.4876322040467079`, hard-negative pair accuracy `0.50`이고, hard-negative outrank rate 상한은 `0.40`입니다. warm search p95는 `200 ms` 이하, semantic-first ranking p95는 `1 ms` 이하를 요구합니다. 언어별 Hit@5/nDCG@5 하한은 `ko-ko` `0.7666666666666667/0.5392236128228967`, `en-en` `0.90/0.7112411471351603`, `ko-en` `0.30/0.13984282650573865`, `en-ko` `0.35/0.24913457201178443`, exact `1.00/0.8436111914157038`입니다.
 
@@ -315,6 +317,7 @@ npm run smoke:mcp:duckduckgo
       "args": ["tools/mcp-server.js"],
       "discoveryTimeoutMs": 15000,
       "autoApproveReadOnly": true,
+      "ragSearchEnabled": true,
       "envFromHost": ["PATH"]
     }
   ]
@@ -623,7 +626,7 @@ upstream Base URL이나 기본 모델이 비어 있거나 호출에 실패했을
 
 ### 검색 순서 품질을 확인하고 싶습니다
 
-먼저 semantic vector 상태와 current Wiki의 색인 완료 여부를 확인하고 `npm run benchmark:wiki-search-fusion -- --mode semantic-first-locked --warm-runs 20`을 실행하세요. 상세 trace의 `ranking_ms`와 `hydrate_ms`로 후보 정렬과 본문 적재 중 어느 단계가 느린지 구분할 수 있습니다.
+먼저 semantic vector 상태와 current Wiki의 색인 완료 여부를 확인하고 `npm run benchmark:wiki-search-fusion -- --mode semantic-first-locked --warm-runs 20`을 실행하세요. 상세 trace의 `graph_ms`, `ranking_ms`, `hydrate_ms`로 graph 확장, 후보 정렬, 본문 적재 중 어느 단계가 느린지 구분할 수 있습니다.
 
 ### raw source가 채팅 근거로 바로 쓰이지 않습니다
 

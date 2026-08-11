@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { normalizeRagSettings } = require('../src/ragOptions');
-const { searchMcpRagHits } = require('../src/mcpRagSearch');
+const { searchMcpRagHits, serverMayProvideRagData } = require('../src/mcpRagSearch');
 const { __test: providerTest } = require('../src/providerServer');
 const { buildRagResult } = require('../src/workers/ragWorker');
 const { buildContextPackage } = require('../src/contextAssembler');
@@ -170,6 +170,16 @@ async function main() {
   });
   assert(ragConfig.mcpSearchEnabled === true, 'MCP RAG should default to enabled');
   assert(ragConfig.mcpSearchMaxHits === 6, 'MCP RAG max hits should normalize');
+  assert(
+    serverMayProvideRagData({
+      id: 'private_airgap_docs',
+      title: 'Private Airgap Docs MCP',
+      enabled: true,
+      autoApproveReadOnly: true,
+      ragSearchEnabled: false
+    }) === false,
+    'an MCP server explicitly excluded from Chat RAG must stay available only to Agentic tools'
+  );
 
   const searched = await searchMcpRagHits({
     query: 'MISRA strcpy buffer overflow rule',
@@ -241,6 +251,10 @@ async function main() {
       budgets: { contextMaxCharsTotal: 12000, contextDocsMaxChars: 10000 }
     });
     assert(result.ragTrace?.mcp_search?.retrieved_count === searched.hits.length, 'RAG trace should preserve MCP retrieval diagnostics');
+    assert(
+      Object.prototype.hasOwnProperty.call(result.ragTrace?.timings || {}, 'search_graph_ms'),
+      'RAG trace should expose graph search time separately'
+    );
     assert(result.ragTrace?.included_hits?.some((hit) => hit.source_type === 'mcp'), 'MCP hits should enter the standard citation trace');
     assert(
       result.ragTrace?.included_hits?.some((hit) => hit.mcp_server_id === 'airgap_llm_sast'),
@@ -248,6 +262,44 @@ async function main() {
     );
     assert(result.messages.some((message) => String(message.content || '').includes('mcp://')), 'MCP evidence should use the standard RAG context message');
     assert(result.messages.some((message) => String(message.content || '').includes('[D1]')), 'MCP evidence should receive standard D citations');
+
+    const parallelPayload = {
+      dataRoot,
+      queryForRetrieval: 'parallel retrieval smoke',
+      safeDocTopK: 6,
+      ragConfig,
+      wikiConfig,
+      messages: [{ role: 'user', content: 'parallel retrieval smoke' }],
+      budgets: { contextMaxCharsTotal: 12000, contextDocsMaxChars: 10000 }
+    };
+    const parallelStartedAt = Date.now();
+    const parallelResult = await buildRagResult(parallelPayload, {
+      searchWikiDocs: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 180));
+        return {
+          hits: [],
+          debug: {
+            candidateLimit: 0,
+            candidateCounts: {},
+            timings: { total_ms: 180, graph_ms: 7 }
+          }
+        };
+      },
+      externalPayloadPromise: new Promise((resolve) => {
+        setTimeout(() => resolve({
+          ...parallelPayload,
+          externalDocHits: [searched.hits[0]],
+          mcpSearchTrace: { duration_ms: 180, retrieved_count: 1, servers: [] }
+        }), 180);
+      })
+    });
+    const parallelElapsedMs = Date.now() - parallelStartedAt;
+    assert(parallelResult.ragTrace?.mcp_search?.retrieved_count === 1, 'parallel RAG should await and merge MCP evidence');
+    assert(parallelResult.ragTrace?.timings?.search_graph_ms === 7, 'parallel RAG should preserve Wiki graph timing');
+    assert(
+      parallelElapsedMs < 310,
+      `Wiki and MCP retrieval should overlap instead of adding their latency: ${parallelElapsedMs}ms`
+    );
   } finally {
     closeAppDb(dataRoot, wikiConfig);
     fs.rmSync(dataRoot, { recursive: true, force: true });

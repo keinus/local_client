@@ -140,6 +140,7 @@ function genericSearchTool(discovery) {
 }
 
 function serverMayProvideRagData(server) {
+  if (server?.ragSearchEnabled === false || server?.rag_search_enabled === false) return false;
   const allowTools = asArray(server?.allowTools || server?.allow_tools).map(String).filter(Boolean);
   if (allowTools.length) return allowTools.some((name) => DATA_SEARCH_TOOL_NAMES.has(name));
   return DATA_SERVER_NAME_PATTERN.test(`${String(server?.id || '')} ${String(server?.title || '')}`);

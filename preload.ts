@@ -30,6 +30,7 @@ contextBridge.exposeInMainWorld('appApi', {
   setAgenticMcpEnabled: (payload) => ipcRenderer.invoke('agentic:set-mcp-enabled', payload),
   saveAgenticMcpServer: (payload) => ipcRenderer.invoke('agentic:save-mcp-server', payload),
   setAgenticMcpServerEnabled: (payload) => ipcRenderer.invoke('agentic:set-mcp-server-enabled', payload),
+  setAgenticMcpServerRagSearchEnabled: (payload) => ipcRenderer.invoke('agentic:set-mcp-server-rag-search-enabled', payload),
   removeAgenticMcpServer: (payload) => ipcRenderer.invoke('agentic:remove-mcp-server', payload),
   reloadAgenticMcp: () => ipcRenderer.invoke('agentic:reload-mcp'),
   testAgenticMcpServer: (payload) => ipcRenderer.invoke('agentic:test-mcp-server', payload),

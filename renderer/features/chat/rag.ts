@@ -101,6 +101,7 @@ function createChatRag({
     const bm25Ms = firstTiming('search_bm25_ms');
     const ftsMs = firstTiming('search_fts_ms');
     const semanticMs = firstTiming('search_semantic_ms');
+    const graphMs = firstTiming('search_graph_ms');
     const rankingMs = firstTiming('search_ranking_ms');
     const hydrateMs = firstTiming('search_hydrate_ms');
     const mapMs = firstTiming('map_docs_ms');
@@ -127,6 +128,7 @@ function createChatRag({
       timingLabel('BM25', bm25Ms),
       timingLabel('FTS', ftsMs),
       timingLabel('Vector', semanticMs),
+      timingLabel('Graph', graphMs),
       timingLabel('Ranking', rankingMs),
       timingLabel('Hydrate', hydrateMs),
       timingLabel('Map', mapMs),
@@ -380,6 +382,7 @@ function createChatRag({
       timingPart('BM25', firstTiming('search_bm25_ms')),
       timingPart('FTS', firstTiming('search_fts_ms')),
       timingPart('Vector', firstTiming('search_semantic_ms')),
+      timingPart('Graph', firstTiming('search_graph_ms')),
       timingPart('Ranking', firstTiming('search_ranking_ms')),
       timingPart('Hydrate', firstTiming('search_hydrate_ms')),
       timingPart('Map', firstTiming('map_docs_ms')),

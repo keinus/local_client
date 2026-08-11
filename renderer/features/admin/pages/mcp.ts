@@ -164,6 +164,7 @@ function createAdminMcpPage({ state, getCurrentConfig, renderAdminUi }) {
   function adminMcpInstalledRowHtml(row) {
     const status = adminMcpStatusLabel(row);
     const selected = state.adminAgenticMcpSelectedServerId === row.id;
+    const ragSearchEnabled = row.ragSearchEnabled !== false && row.rag_search_enabled !== false;
     return `
       <article class="admin-mcp-row ${selected ? 'active' : ''}" data-admin-mcp-row="${escAttr(row.id)}">
         <div class="admin-mcp-row-main">
@@ -178,6 +179,7 @@ function createAdminMcpPage({ state, getCurrentConfig, renderAdminUi }) {
         <div class="toolbar wrap">
           <button type="button" class="secondary" data-admin-mcp-action="test" data-admin-mcp-server-id="${escAttr(row.id)}">Test</button>
           <button type="button" class="secondary" data-admin-mcp-action="toggle-server" data-admin-mcp-server-id="${escAttr(row.id)}" data-admin-mcp-enabled="${row.enabled === true ? 'false' : 'true'}">${row.enabled === true ? 'Disable' : 'Enable'}</button>
+          <button type="button" class="secondary" data-admin-mcp-action="toggle-rag-search" data-admin-mcp-server-id="${escAttr(row.id)}" data-admin-mcp-rag-search-enabled="${ragSearchEnabled ? 'false' : 'true'}">${ragSearchEnabled ? 'Chat RAG: On' : 'Chat RAG: Off'}</button>
           <button type="button" class="secondary" data-admin-mcp-action="details" data-admin-mcp-server-id="${escAttr(row.id)}">Details</button>
           <button type="button" class="danger" data-admin-mcp-action="remove" data-admin-mcp-server-id="${escAttr(row.id)}">Remove</button>
         </div>
@@ -198,6 +200,7 @@ function createAdminMcpPage({ state, getCurrentConfig, renderAdminUi }) {
           <label class="field"><span>Args (one per line)</span><textarea id="adminMcpManualArgs" rows="4" spellcheck="false" placeholder="tools/mcp-server.js"></textarea></label>
           <label class="field"><span>envFromHost (one per line)</span><textarea id="adminMcpManualEnvFromHost" rows="4" spellcheck="false" placeholder="PATH"></textarea></label>
           <label class="field checkbox-field"><span>Auto approve read-only tools</span><input id="adminMcpManualAutoApprove" type="checkbox" /></label>
+          <label class="field checkbox-field"><span>Include in Chat RAG</span><input id="adminMcpManualRagSearch" type="checkbox" checked /></label>
         </div>
         <div class="toolbar wrap"><button type="button" data-admin-mcp-action="save-manual">Add MCP server</button></div>
       </section>
@@ -252,6 +255,7 @@ function createAdminMcpPage({ state, getCurrentConfig, renderAdminUi }) {
             <span><strong>envFromHost</strong>${esc((row.envFromHost || row.env_from_host || []).join(', ') || '-')}</span>
             <span><strong>discoveryTimeoutMs</strong>${esc(row.discoveryTimeoutMs || row.discovery_timeout_ms || adminMcpConfig().discoveryTimeoutMs || 5000)}</span>
             <span><strong>autoApproveReadOnly</strong>${esc(row.autoApproveReadOnly === true || row.auto_approve_read_only === true ? 'true' : 'false')}</span>
+            <span><strong>ragSearchEnabled</strong>${esc(row.ragSearchEnabled !== false && row.rag_search_enabled !== false ? 'true' : 'false')}</span>
           </div>
         ` : '<p class="empty-note">Install or add an MCP server to see details.</p>'}
         <details class="admin-mcp-advanced">

@@ -308,6 +308,31 @@ function createAdminController({
     }
   }
 
+  async function setAdminAgenticMcpServerRagSearchEnabled(serverId, enabled) {
+    if (typeof getAppApi()?.setAgenticMcpServerRagSearchEnabled !== 'function') return;
+    const id = String(serverId || '').trim();
+    if (!id) return;
+    state.adminAgenticMcpSelectedServerId = id;
+    state.adminAgenticMcpBusy = true;
+    state.adminAgenticMcpError = '';
+    renderAdminMcpUi();
+    try {
+      const out = await getAppApi().setAgenticMcpServerRagSearchEnabled({ serverId: id, enabled: enabled === true });
+      if (out?.configSnapshot) {
+        state.configSnapshot = out.configSnapshot;
+        state.adminAgenticMcpJsonDraft = '';
+        syncConfigForm();
+      }
+      state.adminAgenticMcpInstallations = out?.installations || state.adminAgenticMcpInstallations;
+      await refreshAdminAgenticMcp({ force: true });
+    } catch (err) {
+      state.adminAgenticMcpError = err?.message || String(err || 'agentic_mcp_server_rag_search_toggle_failed');
+    } finally {
+      state.adminAgenticMcpBusy = false;
+      renderAdminMcpUi();
+    }
+  }
+
   async function removeAdminAgenticMcpServer(serverId) {
     if (typeof getAppApi()?.removeAgenticMcpServer !== 'function') return;
     const id = String(serverId || '').trim();
@@ -389,7 +414,8 @@ function createAdminController({
         args: linesFromTextarea('adminMcpManualArgs'),
         cwd: String(document.getElementById('adminMcpManualCwd')?.value || '').trim(),
         envFromHost: linesFromTextarea('adminMcpManualEnvFromHost'),
-        autoApproveReadOnly: Boolean(document.getElementById('adminMcpManualAutoApprove')?.checked)
+        autoApproveReadOnly: Boolean(document.getElementById('adminMcpManualAutoApprove')?.checked),
+        ragSearchEnabled: Boolean(document.getElementById('adminMcpManualRagSearch')?.checked)
       };
       const out = await getAppApi().saveAgenticMcpServer({ server });
       if (out?.configSnapshot) {
@@ -787,6 +813,7 @@ function createAdminController({
     installAdminAgenticMcpZip,
     setAdminAgenticMcpEnabled,
     setAdminAgenticMcpServerEnabled,
+    setAdminAgenticMcpServerRagSearchEnabled,
     removeAdminAgenticMcpServer,
     saveManualAdminAgenticMcpServer,
     installAdminAgenticMcpManifest,

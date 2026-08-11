@@ -400,6 +400,7 @@ function normalizeManifestPackage(manifest, packageRoot) {
       allowTools: asArray(rawServer.allowTools || rawServer.allow_tools).map(String).filter(Boolean),
       denyTools: asArray(rawServer.denyTools || rawServer.deny_tools).map(String).filter(Boolean),
       autoApproveReadOnly: rawServer.autoApproveReadOnly === true || rawServer.auto_approve_read_only === true,
+      ragSearchEnabled: rawServer.ragSearchEnabled !== false && rawServer.rag_search_enabled !== false,
       ...(discoveryTimeout ? { discoveryTimeoutMs: discoveryTimeout } : {})
     }
   };
@@ -461,6 +462,20 @@ function setMcpServerEnabledConfig(config, serverId, enabled) {
     if (String(server?.id || server?.name || '').trim() !== id) return server;
     found = true;
     return { ...server, enabled: enabled === true };
+  });
+  if (!found) throw new Error(`mcp_server_not_found:${id}`);
+  return next;
+}
+
+function setMcpServerRagSearchEnabledConfig(config, serverId, enabled) {
+  const id = String(serverId || '').trim();
+  if (!id) throw new Error('mcp_server_id_required');
+  const next = normalizedMcpConfig(config);
+  let found = false;
+  next.agentic.mcp.servers = asArray(next.agentic.mcp.servers).map((server) => {
+    if (String(server?.id || server?.name || '').trim() !== id) return server;
+    found = true;
+    return { ...server, ragSearchEnabled: enabled === true };
   });
   if (!found) throw new Error(`mcp_server_not_found:${id}`);
   return next;
@@ -541,6 +556,7 @@ function listMcpInstallations(dataRoot, config) {
       cwd: String(server?.cwd || ''),
       envFromHost: asArray(server?.envFromHost || server?.env_from_host).map(String),
       autoApproveReadOnly: server?.autoApproveReadOnly === true || server?.auto_approve_read_only === true,
+      ragSearchEnabled: server?.ragSearchEnabled !== false && server?.rag_search_enabled !== false,
       discoveryTimeoutMs: Number(server?.discoveryTimeoutMs || server?.discovery_timeout_ms || 0),
       managed: Boolean(packageRoot),
       packageId: metadata?.packageId || '',
@@ -655,6 +671,7 @@ module.exports = {
   removeMcpServerConfig,
   setMcpEnabledConfig,
   setMcpServerEnabledConfig,
+  setMcpServerRagSearchEnabledConfig,
   upsertMcpServerConfig,
   __test: {
     detectMcpPackage,

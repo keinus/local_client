@@ -7,6 +7,7 @@ const {
   installMcpManifestPackage,
   installMcpZipPackage,
   removeMcpServerConfig,
+  setMcpServerRagSearchEnabledConfig,
   upsertMcpServerConfig,
   __test
 } = require('../src/agentic/mcpInstallStore');
@@ -172,6 +173,15 @@ async function main() {
   assert(installed.config.agentic.mcp.servers.length === 1, 'install should add one server');
   assert(String(installed.server.args[0]).includes('server.js'), 'server args should resolve packageRoot template');
   assert(installed.server.discoveryTimeoutMs === 12000, 'manifest server discovery timeout should be preserved');
+  const excludedFromChatRag = setMcpServerRagSearchEnabledConfig(installed.config, 'mock_mcp', false);
+  assert(
+    excludedFromChatRag.agentic.mcp.servers[0].ragSearchEnabled === false,
+    'MCP server should support Chat RAG exclusion without disabling the server'
+  );
+  assert(
+    excludedFromChatRag.agentic.mcp.servers[0].enabled === true,
+    'Chat RAG exclusion must not disable Agentic MCP access'
+  );
   assert(fs.existsSync(path.join(installed.installation.dir, 'mcp-installation.json')), 'install metadata should be written');
   const configWithExtension = defaultConfig();
   configWithExtension.agentic.mcp.customRuntimeOption = { preserve: true };
@@ -191,8 +201,9 @@ async function main() {
   const finalRemoval = removeMcpServerConfig(dataRoot, firstRemoval.config, 'mock_mcp_shared');
   assert(finalRemoval.packageDir === installed.installation.dir, 'last managed package reference should resolve to the package root');
 
-  const saved = saveRuntimeConfig(dataRoot, installed.config);
+  const saved = saveRuntimeConfig(dataRoot, excludedFromChatRag);
   assert(saved.agentic.mcp.servers[0].discoveryTimeoutMs === 12000, 'saved config should preserve server discovery timeout');
+  assert(saved.agentic.mcp.servers[0].ragSearchEnabled === false, 'saved config should preserve MCP Chat RAG exclusion');
   const rawConfig = fs.readFileSync(path.join(dataRoot, 'app-config.json'));
   assert(rawConfig[0] !== 0xEF, 'saved app-config.json should not start with UTF-8 BOM');
 

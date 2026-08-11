@@ -398,6 +398,11 @@ function checkAgenticAdminConstruction() {
     'defaultAgenticMcpSettings', 'renderAdminMcpPanel', 'renderAdminMcpUi',
     'updateAdminMcpSecretWarning'
   ], 'Admin MCP page API changed');
+  const mcpHtml = mcpPage.adminMcpManagementHtml();
+  assert(mcpHtml.includes('data-admin-mcp-action="toggle-rag-search"'), 'Admin MCP rows should expose a Chat RAG inclusion toggle');
+  state.adminAgenticMcpManualOpen = true;
+  assert(mcpPage.adminMcpManagementHtml().includes('id="adminMcpManualRagSearch"'), 'manual MCP form should configure Chat RAG inclusion');
+  state.adminAgenticMcpManualOpen = false;
   assertExactKeys(runtimePage, [
     'adminAgenticProcessesHtml', 'adminAgenticRuntimeHtml',
     'adminAgenticToolsHtml', 'renderAdminAgenticRuntimeStatus'
@@ -1212,6 +1217,7 @@ async function checkAdminControllerConstruction() {
     adminMcpManualCwd: { value: 'C:\\workspace' },
     adminMcpManualEnvFromHost: { value: 'TOKEN\nHOME' },
     adminMcpManualAutoApprove: { checked: true },
+    adminMcpManualRagSearch: { checked: true },
     adminMcpManifestJson: { value: '{"name":"manifest-one"}' },
     adminSkillNameInput: { value: 'demo-skill' },
     adminSkillContentInput: { value: '# Demo' },
@@ -1314,6 +1320,7 @@ async function checkAdminControllerConstruction() {
     'installAdminAgenticMcpZip',
     'setAdminAgenticMcpEnabled',
     'setAdminAgenticMcpServerEnabled',
+    'setAdminAgenticMcpServerRagSearchEnabled',
     'removeAdminAgenticMcpServer',
     'saveManualAdminAgenticMcpServer',
     'installAdminAgenticMcpManifest',
@@ -1428,10 +1435,23 @@ async function checkAdminControllerConstruction() {
       args: ['server.js', '--stdio'],
       cwd: 'C:\\workspace',
       envFromHost: ['TOKEN', 'HOME'],
-      autoApproveReadOnly: true
+      autoApproveReadOnly: true,
+      ragSearchEnabled: true
     }
   }), 'Admin manual MCP payload changed');
   assert(state.adminAgenticMcpBusy === false, 'Admin manual MCP busy cleanup changed');
+
+  let ragSearchTogglePayload = null;
+  api.setAgenticMcpServerRagSearchEnabled = async (payload) => {
+    ragSearchTogglePayload = payload;
+    return { installations: { installations: [] } };
+  };
+  await controller.setAdminAgenticMcpServerRagSearchEnabled('manual-one', false);
+  assert(
+    JSON.stringify(ragSearchTogglePayload) === JSON.stringify({ serverId: 'manual-one', enabled: false }),
+    'Admin MCP Chat RAG toggle payload changed'
+  );
+  assert(state.adminAgenticMcpBusy === false, 'Admin MCP Chat RAG toggle busy cleanup changed');
 
   let manifestPayload = null;
   api.installAgenticMcpManifest = async (payload) => {

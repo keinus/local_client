@@ -567,7 +567,7 @@ function main() {
   assert(/\.markdown-viewer th,\s*\.markdown-viewer td\s*\{[^}]*border-right:\s*1px solid var\(--line\);/.test(stylesText), 'markdown table columns should have visible dividers');
   assert(/\.markdown-table-wrap\s*\{[^}]*margin:\s*[^;]+;/.test(stylesText), 'markdown tables should have surrounding margin on the wrapper');
   const ragTracePreludeBlock = rendererFunctionSource(rendererSources, 'ragTraceTimingParts');
-  for (const label of ['검색전', '검색후', 'Map', 'Budget', 'Pack', 'Compact', 'Repack', 'Trace', 'Inject', 'Worker']) {
+  for (const label of ['검색전', '검색후', 'Graph', 'Map', 'Budget', 'Pack', 'Compact', 'Repack', 'Trace', 'Inject', 'Worker']) {
     assert(ragTracePreludeBlock.includes(label), `RAG trace prelude should display ${label} timing`);
   }
   const renderMessagesBlock = rendererFunctionSource(rendererSources, 'renderMessages');

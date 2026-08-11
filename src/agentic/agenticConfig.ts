@@ -57,6 +57,7 @@ function normalizeMcpServer(value: any = {}, index = 0) {
     allowTools: normalizeStringArray(raw.allowTools || raw.allow_tools, [], 200),
     denyTools: normalizeStringArray(raw.denyTools || raw.deny_tools, [], 200),
     autoApproveReadOnly: raw.autoApproveReadOnly === true || raw.auto_approve_read_only === true,
+    ragSearchEnabled: raw.ragSearchEnabled !== false && raw.rag_search_enabled !== false,
     ...(discoveryTimeout == null || discoveryTimeout === '' ? {} : {
       discoveryTimeoutMs: clampNumber(discoveryTimeout, 5000, 1000, 60000)
     })

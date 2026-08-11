@@ -35,6 +35,7 @@ function bindAdminEvents({
     installAdminAgenticMcpZip,
     setAdminAgenticMcpEnabled,
     setAdminAgenticMcpServerEnabled,
+    setAdminAgenticMcpServerRagSearchEnabled,
     removeAdminAgenticMcpServer,
     saveManualAdminAgenticMcpServer,
     installAdminAgenticMcpManifest,
@@ -207,6 +208,12 @@ function bindAdminEvents({
       }
       if (action === 'toggle-server') {
         void setAdminAgenticMcpServerEnabled(serverId, mcpButton.dataset.adminMcpEnabled === 'true');
+      }
+      if (action === 'toggle-rag-search') {
+        void setAdminAgenticMcpServerRagSearchEnabled(
+          serverId,
+          mcpButton.dataset.adminMcpRagSearchEnabled === 'true'
+        );
       }
       if (action === 'remove') void removeAdminAgenticMcpServer(serverId);
       if (action === 'toggle-manual') {

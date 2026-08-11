@@ -97,6 +97,7 @@ const {
   removeMcpServerConfig,
   setMcpEnabledConfig,
   setMcpServerEnabledConfig,
+  setMcpServerRagSearchEnabledConfig,
   upsertMcpServerConfig
 } = require('./agentic/mcpInstallStore');
 const {
@@ -1827,6 +1828,21 @@ function registerIpc({
     const p = asObject(payload);
     const serverId = asString(p, 'serverId', '', 200).trim() || asString(p, 'id', '', 200).trim();
     const snapshot = saveMcpRuntimeConfig(setMcpServerEnabledConfig(getAppliedConfig(), serverId, p.enabled === true));
+    return {
+      ok: true,
+      configSnapshot: snapshot,
+      installations: listMcpInstallations(dataRoot, snapshot.applied)
+    };
+  });
+
+  ipcMain.handle('agentic:set-mcp-server-rag-search-enabled', async (_event, payload) => {
+    const p = asObject(payload);
+    const serverId = asString(p, 'serverId', '', 200).trim() || asString(p, 'id', '', 200).trim();
+    const snapshot = saveMcpRuntimeConfig(setMcpServerRagSearchEnabledConfig(
+      getAppliedConfig(),
+      serverId,
+      p.enabled === true
+    ));
     return {
       ok: true,
       configSnapshot: snapshot,

@@ -356,7 +356,7 @@ async function buildContextErrorCompactedPackage({
     : null;
 }
 
-async function buildRagResult(inputPayload) {
+async function buildRagResult(inputPayload, options: any = {}) {
   const startedAt = Date.now();
   const payload = inputPayload && typeof inputPayload === 'object' ? inputPayload : {};
   const dataRoot = String(payload.dataRoot || '');
@@ -391,16 +391,32 @@ async function buildRagResult(inputPayload) {
   timings.init_ms = Date.now() - initStartedAt;
   const searchStartedAt = Date.now();
   timings.pre_search_ms = Math.max(0, searchStartedAt - startedAt);
-  const searchOutput = queryForRetrieval
-    ? await searchWikiDocs(dataRoot, {
+  const searchWikiDocsImpl = typeof options.searchWikiDocs === 'function'
+    ? options.searchWikiDocs
+    : searchWikiDocs;
+  const wikiSearchPromise = Promise.resolve().then(() => queryForRetrieval
+    ? searchWikiDocsImpl(dataRoot, {
         query: queryForRetrieval,
         limit: safeDocTopK,
         includeRaw: false,
         includeSystem: false,
         debug: true
       }, { wiki: wikiConfig })
-    : [];
-  timings.search_ms = Date.now() - searchStartedAt;
+    : []
+  ).then((output) => {
+    timings.search_ms = Date.now() - searchStartedAt;
+    return output;
+  });
+  const externalPayloadPromise = options.externalPayloadPromise
+    ? Promise.resolve(options.externalPayloadPromise)
+    : Promise.resolve(payload);
+  const [searchOutput, resolvedExternalPayload] = await Promise.all([
+    wikiSearchPromise,
+    externalPayloadPromise
+  ]);
+  const externalPayload = resolvedExternalPayload && typeof resolvedExternalPayload === 'object'
+    ? resolvedExternalPayload
+    : payload;
   const postSearchStartedAt = Date.now();
   const wikiRows = Array.isArray(searchOutput)
     ? searchOutput
@@ -417,6 +433,7 @@ async function buildRagResult(inputPayload) {
   timings.search_fts_ms = Number(searchTimings.fts_ms || 0);
   timings.search_trigram_ms = Number(searchTimings.trigram_ms || 0);
   timings.search_semantic_ms = Number(searchTimings.semantic_ms || 0);
+  timings.search_graph_ms = Number(searchTimings.graph_ms || 0);
   timings.search_ranking_ms = Number(searchTimings.ranking_ms || 0);
   timings.search_hydrate_ms = Number(searchTimings.hydrate_ms || 0);
   timings.search_db_total_ms = Number(searchTimings.db_total_ms || 0);
@@ -426,10 +443,10 @@ async function buildRagResult(inputPayload) {
   timings.sqlite_db_estimated_resident_bytes = Number(dbEstimate.estimatedResidentBytes || 0);
   const mapStartedAt = Date.now();
   const wikiDocHits = wikiRows.map(wikiDocToDocHit).filter((hit) => hit.text);
-  const externalDocHits = Array.isArray(payload.externalDocHits) ? payload.externalDocHits : [];
+  const externalDocHits = Array.isArray(externalPayload.externalDocHits) ? externalPayload.externalDocHits : [];
   const docHits = mergeExternalDocHits(wikiDocHits, externalDocHits, safeDocTopK, ragConfig);
-  const mcpSearchTrace = payload.mcpSearchTrace && typeof payload.mcpSearchTrace === 'object'
-    ? payload.mcpSearchTrace
+  const mcpSearchTrace = externalPayload.mcpSearchTrace && typeof externalPayload.mcpSearchTrace === 'object'
+    ? externalPayload.mcpSearchTrace
     : {};
   timings.mcp_search_ms = Number(mcpSearchTrace.duration_ms || 0);
   timings.map_docs_ms = Date.now() - mapStartedAt;

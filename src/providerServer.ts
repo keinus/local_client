@@ -230,6 +230,7 @@ function summarizeRagTrace(trace: any = {}) {
     `bm25_ms=${Number(timings.search_bm25_ms || timings.search_fts_ms || 0)}`,
     `fts_ms=${Number(timings.search_fts_ms || 0)}`,
     `semantic_ms=${Number(timings.search_semantic_ms || 0)}`,
+    `graph_ms=${Number(timings.search_graph_ms || 0)}`,
     `ranking_ms=${Number(timings.search_ranking_ms || 0)}`,
     `hydrate_ms=${Number(timings.search_hydrate_ms || 0)}`,
     `map_ms=${Number(timings.map_docs_ms || 0)}`,
@@ -2450,10 +2451,10 @@ function isMemoryWikiConfig(wikiConfig: any = {}) {
   return false;
 }
 
-async function runRagInProviderProcess(workerData, signal) {
+async function runRagInProviderProcess(workerData, signal, options: any = {}) {
   if (signal?.aborted) throw createAbortError(signal.reason || 'rag_worker_aborted');
   const startedAt = Date.now();
-  const result = await buildRagResult(workerData);
+  const result = await buildRagResult(workerData, options);
   if (signal?.aborted) throw createAbortError(signal.reason || 'rag_worker_aborted');
   return addProviderWorkerTimings(result, startedAt, 'inline_memory');
 }
@@ -2585,11 +2586,11 @@ function runReusableRagWorker(workerData, signal) {
 }
 
 async function runRagWorker(workerData, signal, options: any = {}) {
-  const preparedWorkerData = await prepareMcpRagPayload(workerData, {
+  const externalPayloadPromise = prepareMcpRagPayload(workerData, {
     signal,
     createMcpClient: options.createMcpClient
   });
-  return runRagInProviderProcess(preparedWorkerData, signal);
+  return runRagInProviderProcess(workerData, signal, { externalPayloadPromise });
 }
 
 function normalizeRateLimit(value) {

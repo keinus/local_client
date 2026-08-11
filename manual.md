@@ -140,7 +140,7 @@ Workspace는 질문하고 답변을 받는 기본 작업 화면입니다.
 전송하면 앱은 다음 순서로 동작합니다.
 
 1. 마지막 사용자 질문을 retrieval query로 사용합니다.
-2. Wiki page와 허용된 읽기 전용 데이터 MCP를 검색합니다.
+2. Wiki page와 허용된 읽기 전용 데이터 MCP를 동시에 검색합니다.
 3. context budget에 맞게 문서를 고릅니다.
 4. system message 뒤에 RAG context를 삽입합니다.
 5. upstream chat completions endpoint로 요청합니다.
@@ -452,7 +452,7 @@ multilingual E5 semantic candidates
 -> citation context
 ```
 
-Semantic 후보 상한은 60, metadata union 상한은 100입니다. BM25와 semantic 점수를 가중합하거나 RRF로 합치지 않고 tier 순서를 고정하므로 BM25 점수가 semantic 결과를 덮지 않습니다. Lexical tier 안에서는 UUID·CVE·혼합 영숫자 같은 식별자형 term이 제목·요약·태그·경로에 정확히 일치할 때만 작은 tie-break bonus를 적용합니다. 최종 Top-K를 고른 뒤에만 SQLite 본문을 hydrate합니다. trace의 `ranking_ms`는 정렬 시간, `hydrate_ms`는 이 본문 적재 시간을 뜻합니다.
+Semantic 후보 상한은 60, metadata union 상한은 100입니다. BM25와 semantic 점수를 가중합하거나 RRF로 합치지 않고 tier 순서를 고정하므로 BM25 점수가 semantic 결과를 덮지 않습니다. Lexical tier 안에서는 UUID·CVE·혼합 영숫자 같은 식별자형 term이 제목·요약·태그·경로에 정확히 일치할 때만 작은 tie-break bonus를 적용합니다. 최종 Top-K를 고른 뒤에만 SQLite 본문을 hydrate합니다. trace의 `graph_ms`는 graph 후보 확장 시간, `ranking_ms`는 정렬 시간, `hydrate_ms`는 이 본문 적재 시간을 뜻합니다.
 
 기존 설치의 설정에 `rerank*` 키가 남아 있으면 불러오기·저장 과정에서 제거됩니다. 이 마이그레이션은 이전 semantic 후보 상한도 최소 60으로 올리며, 사용자에게 별도의 정렬 가중치나 모델 설정을 노출하지 않습니다.
 
@@ -683,9 +683,9 @@ Admin > Skills의 `Install Superpowers`는 `obra/Superpowers`를 앱 data의 `ag
 
 Agentic 작업 입력 첫 줄의 slash command는 해당 turn에만 적용됩니다. `/plan`은 plan/writing-plans 계열 skill, `/구현`은 test-driven-development 계열 skill, `/debug`는 systematic-debugging, `/review`는 requesting-code-review, `/delegate`는 subagent-driven-development를 우선 적용합니다. `/design`은 workspace 루트의 `design.md` 또는 `DESIGN.md`를 Project Design Context로 읽고 UI, frontend, renderer, CSS, visual, transcript rendering 관련 작업에만 참고합니다. 일반 요청에도 해당 디자인 키워드가 있으면 같은 컨텍스트를 자동 적용합니다. `/misra`는 설정된 Private Airgap Docs MCP의 `MISRA 룰북`(`/standards/misra`)에 `query_docs`를 실행하도록 MCP route를 제한합니다. 필요한 서버나 library가 없으면 unavailable을 명시하고 다른 근거로 자동 대체하지 않습니다.
 
-MCP의 전체 tool/resource/prompt 기능은 Agentic에서 사용하고, 일반 Chat은 허용된 읽기 전용 데이터 검색 결과만 RAG 근거로 사용합니다. Admin > MCP에서 `Install manifest`, `Import MCP ZIP`, `Add stdio server` 중 하나로 서버를 등록합니다. 등록 후 앱은 `agentic.mcp.servers[]` 설정을 자동으로 갱신하고 즉시 discovery test를 실행합니다. v1은 tools/list, tools/call, resources/list, resources/templates/list, resources/read, prompts/list, prompts/get을 지원하지만 transport는 stdio만 지원합니다. `dist/private-agent-airgap-mcp-0.5.22.zip`은 `Import MCP ZIP`으로 설치하며, Python 표준 라이브러리만으로 seed 문서를 조회하는 MCP 서버로 실행됩니다.
+MCP의 전체 tool/resource/prompt 기능은 Agentic에서 사용하고, 일반 Chat은 허용된 읽기 전용 데이터 검색 결과만 RAG 근거로 사용합니다. Admin > MCP에서 `Install manifest`, `Import MCP ZIP`, `Add stdio server` 중 하나로 서버를 등록합니다. 서버별 `Chat RAG: On/Off`는 일반 Chat 검색 포함 여부만 바꾸며, `Off`여도 Agentic MCP 기능과 서버 프로세스는 계속 사용할 수 있습니다. 기존 서버는 `ragSearchEnabled`가 없으면 `On`으로 처리됩니다. 등록 후 앱은 `agentic.mcp.servers[]` 설정을 자동으로 갱신하고 즉시 discovery test를 실행합니다. v1은 tools/list, tools/call, resources/list, resources/templates/list, resources/read, prompts/list, prompts/get을 지원하지만 transport는 stdio만 지원합니다. `dist/private-agent-airgap-mcp-0.5.22.zip`은 `Import MCP ZIP`으로 설치하며, Python 표준 라이브러리만으로 seed 문서를 조회하는 MCP 서버로 실행됩니다.
 
-앱은 MCP stdio 서버를 별도 utility process에서 장기 실행합니다. 앱 시작은 서버 warmup 완료를 기다리지 않으며, background discovery가 진행되는 동안 첫 요청이 오면 같은 시작 작업에 합류합니다. 준비된 연결은 Chat RAG, Agentic, 승인 replay, Admin 사이에서 공유되므로 두 번째 이후 요청은 일반적으로 프로세스 시작과 discovery 시간을 다시 내지 않습니다. 요청 취소나 화면 작업 종료는 해당 scope만 닫고, 앱 종료·서버 비활성화·설정 변경·Admin reload만 실제 서버 전송을 닫습니다.
+앱은 MCP stdio 서버를 별도 utility process에서 장기 실행합니다. 앱 시작은 서버 warmup 완료를 기다리지 않으며, background discovery가 진행되는 동안 첫 요청이 오면 같은 시작 작업에 합류합니다. 준비된 연결은 Chat RAG, Agentic, 승인 replay, Admin 사이에서 공유되므로 두 번째 이후 요청은 일반적으로 프로세스 시작과 discovery 시간을 다시 내지 않습니다. Chat RAG에서는 MCP 조회와 Wiki 검색을 동시에 시작해 두 검색 시간의 합만큼 기다리지 않습니다. 요청 취소나 화면 작업 종료는 해당 scope만 닫고, 앱 종료·서버 비활성화·설정 변경·Admin reload만 실제 서버 전송을 닫습니다.
 
 Admin > MCP 상태의 `warm/cold`, discovery ms, call ms, restart 횟수로 병목을 구분합니다. Chat RAG 상세 정보의 `MCP cold`는 프로세스 시작/discovery가 포함된 경우이고 `MCP warm`은 연결 재사용, `MCP timeout`은 요청 상한 초과입니다. MCP가 실패해도 일반 Chat은 Wiki-only 검색을 계속합니다. 설정의 env/args 및 stderr에 포함될 수 있는 비밀값은 상태와 trace에서 redaction됩니다.
 
@@ -724,7 +724,8 @@ npm run smoke:mcp:duckduckgo
       "command": "node",
       "args": ["tools/mcp-server.js"],
       "discoveryTimeoutMs": 15000,
-      "autoApproveReadOnly": true
+      "autoApproveReadOnly": true,
+      "ragSearchEnabled": true
     }
   ]
 }
@@ -1034,7 +1035,7 @@ Workspace는 history compaction summary를 사용해 payload를 줄이려고 시
 
 ### 검색 순서 품질이나 지연을 확인하고 싶습니다
 
-current Wiki가 E5 table에 모두 반영됐는지 먼저 확인하고, `npm run benchmark:wiki-search-fusion -- --mode semantic-first-locked --warm-runs 20`으로 승인 품질·지연 기준을 검사합니다. trace의 `ranking_ms`가 높으면 후보 정렬 경로를, `hydrate_ms`가 높으면 SQLite Top-K 본문 적재 경로를 점검합니다. Semantic vector가 실패한 상태에서는 BM25/trigram fallback만 사용되므로 한국어·영문 의미 검색 품질이 낮아질 수 있습니다.
+current Wiki가 E5 table에 모두 반영됐는지 먼저 확인하고, `npm run benchmark:wiki-search-fusion -- --mode semantic-first-locked --warm-runs 20`으로 승인 품질·지연 기준을 검사합니다. trace의 `graph_ms`가 높으면 graph 후보 확장 경로를, `ranking_ms`가 높으면 후보 정렬 경로를, `hydrate_ms`가 높으면 SQLite Top-K 본문 적재 경로를 점검합니다. Semantic vector가 실패한 상태에서는 BM25/trigram fallback만 사용되므로 한국어·영문 의미 검색 품질이 낮아질 수 있습니다.
 
 ### raw source가 답변에 안 들어갑니다
 
