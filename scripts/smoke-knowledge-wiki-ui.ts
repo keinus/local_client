@@ -580,6 +580,9 @@ function main() {
   assert(citationAuditPreludeBlock.includes('function citationAuditPrelude'), 'citation audit prelude renderer missing');
   assert(citationAuditPreludeBlock.includes('BM25'), 'citation audit prelude should display BM25 timing');
   assert(citationAuditPreludeBlock.includes('Semantic'), 'citation audit prelude should display semantic search timing');
+  assert(citationAuditPreludeBlock.includes('Ranking'), 'citation audit prelude should display semantic ranking timing');
+  assert(citationAuditPreludeBlock.includes('Hydrate'), 'citation audit prelude should display hydration timing');
+  assert(!citationAuditPreludeBlock.includes('Rerank'), 'citation audit prelude should not display rerank timing');
   assert(rendererFunctionSource(rendererSources, 'parseContextCapacityError').includes('function parseContextCapacityError'), 'workspace chat should parse 400/413 context capacity errors');
   assert(chatControllerText.includes('compact_on_context_error'), 'workspace chat should request RAG compaction only after context capacity errors');
   assert(chatControllerText.includes('context_error: contextCapacityError'), 'workspace chat should pass parsed context limit to RAG prepare');
@@ -589,7 +592,6 @@ function main() {
   assert(ragWorkerText.includes('modelProfileWithContextLimit(modelProfile'), 'RAG worker should size budgets from the upstream-reported context limit');
   assert(ragWorkerText.includes("compaction_strategy: 'context_error_retry'"), 'RAG worker should mark context-error retry compaction in trace');
   assert(ragWorkerText.includes('compaction_estimated_input_tokens'), 'RAG worker should report estimated retry input tokens');
-  assert(citationAuditPreludeBlock.includes('Rerank'), 'citation audit prelude should display rerank timing');
   assert(markdownViewerText.includes('className="mermaid-error"'), 'Mermaid errors should render in the diagram stage');
   assert(markdownBundleText.includes('renderMarkdown'), 'shared markdown document renderer bundle is stale');
   const setKnowledgeDetailHtmlBlock = rendererFunctionSource(rendererSources, 'setKnowledgeDetailHtml');

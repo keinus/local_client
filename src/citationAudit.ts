@@ -110,10 +110,12 @@ function ragSearchTimingSummary(options: any = {}) {
   const out: any = {};
   const bm25Ms = timingValue(timings, ['search_bm25_ms', 'bm25_total_ms', 'search_fts_ms', 'fts_ms']);
   const semanticMs = timingValue(timings, ['search_semantic_ms', 'semantic_ms']);
-  const rerankMs = timingValue(timings, ['search_rerank_ms', 'rerank_ms']);
+  const rankingMs = timingValue(timings, ['search_ranking_ms', 'ranking_ms']);
+  const hydrateMs = timingValue(timings, ['search_hydrate_ms', 'hydrate_ms']);
   if (bm25Ms !== null) out.bm25Ms = bm25Ms;
   if (semanticMs !== null) out.semanticMs = semanticMs;
-  if (rerankMs !== null) out.rerankMs = rerankMs;
+  if (rankingMs !== null) out.rankingMs = rankingMs;
+  if (hydrateMs !== null) out.hydrateMs = hydrateMs;
   return Object.keys(out).length ? out : null;
 }
 

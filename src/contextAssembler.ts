@@ -142,7 +142,7 @@ const DEFAULT_RELEVANCE = Object.freeze({
 });
 
 function finalScore(hit) {
-  return Number(hit.rerank_score ?? hit.score ?? 0);
+  return Number(hit.score ?? 0);
 }
 
 function normalizeDocHit(hit) {
@@ -163,7 +163,6 @@ function normalizeDocHit(hit) {
     preserve_line_breaks: hit.preserve_line_breaks === true || hit.preserveLineBreaks === true,
     match_offsets: hit.match_offsets || null,
     score: Number(hit.score || 0),
-    rerank_score: hit.rerank_score == null ? null : Number(hit.rerank_score),
     dense_rank: hit.dense_rank == null ? null : Number(hit.dense_rank),
     sparse_rank: hit.sparse_rank == null ? null : Number(hit.sparse_rank),
     retrieval_rationale: String(hit.retrieval_rationale || ''),

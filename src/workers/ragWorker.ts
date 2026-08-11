@@ -21,8 +21,7 @@ function wikiDocToDocHit(row, index) {
   const path = String(row?.path || '').trim();
   const summary = String(row?.summary || '').trim();
   const tags = String(row?.tags_text || '').trim();
-  const score = Number(row?.search_score || Math.max(1, 100 - index));
-  const rerankScore = row?.rerank_score == null ? score : Number(row.rerank_score);
+  const score = Number(row?.search_score ?? Math.max(1, 100 - index));
   const rankDetails = row?.search_rank_details && typeof row.search_rank_details === 'object' ? row.search_rank_details : {};
   const contextText = [
     summary ? `Summary:\n${summary}` : '',
@@ -53,7 +52,6 @@ function wikiDocToDocHit(row, index) {
     preserve_line_breaks: true,
     match_offsets: matchOffsets,
     score,
-    rerank_score: Number.isFinite(rerankScore) ? rerankScore : score,
     dense_rank: Number.isFinite(Number(rankDetails.semantic)) ? Number(rankDetails.semantic) : null,
     sparse_rank: Number.isFinite(Number(rankDetails.bm25 || rankDetails.trigram)) ? Number(rankDetails.bm25 || rankDetails.trigram) : index + 1,
     retrieval_rationale: `wiki-doc:${Array.isArray(row?.search_sources) ? row.search_sources.join('+') : 'search'}${semanticChunkId ? ` semantic-chunk:${semanticChunkId}` : ''}`,
@@ -64,7 +62,7 @@ function wikiDocToDocHit(row, index) {
 }
 
 function docHitScore(hit) {
-  const value = Number(hit?.rerank_score ?? hit?.score ?? 0);
+  const value = Number(hit?.score ?? 0);
   return Number.isFinite(value) && value > 0 ? value : 0;
 }
 
@@ -87,8 +85,7 @@ function mergeExternalDocHits(wikiDocHits, externalDocHits, safeDocTopK, ragConf
     const score = topWikiScore > 0 ? Math.max(0.012, topWikiScore * relative) : Math.max(0.1, 1 - index * 0.035);
     return {
       ...hit,
-      score,
-      rerank_score: score
+      score
     };
   });
   return [...selectedWiki, ...selectedExternal];
@@ -420,8 +417,8 @@ async function buildRagResult(inputPayload) {
   timings.search_fts_ms = Number(searchTimings.fts_ms || 0);
   timings.search_trigram_ms = Number(searchTimings.trigram_ms || 0);
   timings.search_semantic_ms = Number(searchTimings.semantic_ms || 0);
-  timings.search_rerank_ms = Number(searchTimings.rerank_ms || 0);
-  timings.search_merge_ms = Number(searchTimings.merge_ms || 0);
+  timings.search_ranking_ms = Number(searchTimings.ranking_ms || 0);
+  timings.search_hydrate_ms = Number(searchTimings.hydrate_ms || 0);
   timings.search_db_total_ms = Number(searchTimings.db_total_ms || 0);
   timings.sqlite_db_mode = String(dbEstimate.mode || '');
   timings.sqlite_db_memory = dbEstimate.mode === 'memory';

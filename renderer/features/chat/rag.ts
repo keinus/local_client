@@ -101,7 +101,8 @@ function createChatRag({
     const bm25Ms = firstTiming('search_bm25_ms');
     const ftsMs = firstTiming('search_fts_ms');
     const semanticMs = firstTiming('search_semantic_ms');
-    const rerankMs = firstTiming('search_rerank_ms');
+    const rankingMs = firstTiming('search_ranking_ms');
+    const hydrateMs = firstTiming('search_hydrate_ms');
     const mapMs = firstTiming('map_docs_ms');
     const budgetMs = firstTiming('adaptive_budget_ms');
     const packMs = firstTiming('context_pack_ms');
@@ -126,7 +127,8 @@ function createChatRag({
       timingLabel('BM25', bm25Ms),
       timingLabel('FTS', ftsMs),
       timingLabel('Vector', semanticMs),
-      timingLabel('Rerank', rerankMs),
+      timingLabel('Ranking', rankingMs),
+      timingLabel('Hydrate', hydrateMs),
       timingLabel('Map', mapMs),
       timingLabel('Budget', budgetMs),
       timingLabel('Pack', packMs),
@@ -378,7 +380,8 @@ function createChatRag({
       timingPart('BM25', firstTiming('search_bm25_ms')),
       timingPart('FTS', firstTiming('search_fts_ms')),
       timingPart('Vector', firstTiming('search_semantic_ms')),
-      timingPart('Rerank', firstTiming('search_rerank_ms')),
+      timingPart('Ranking', firstTiming('search_ranking_ms')),
+      timingPart('Hydrate', firstTiming('search_hydrate_ms')),
       timingPart('Map', firstTiming('map_docs_ms')),
       timingPart('Budget', firstTiming('adaptive_budget_ms')),
       timingPart('Pack', firstTiming('context_pack_ms')),
@@ -431,7 +434,8 @@ function createChatRag({
     };
     timingPart('bm25Ms', 'BM25');
     timingPart('semanticMs', 'Semantic');
-    timingPart('rerankMs', 'Rerank');
+    timingPart('rankingMs', 'Ranking');
+    timingPart('hydrateMs', 'Hydrate');
     return parts;
   }
 

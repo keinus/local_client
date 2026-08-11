@@ -79,6 +79,16 @@ async function run() {
     ],
     budgets
   });
+  const legacyRerankIgnored = buildContextMessage({
+    docHits: [{
+      source_uri: 'legacy-rerank.txt',
+      title: 'Legacy rerank field',
+      text: 'A low final score must remain below the context threshold.',
+      score: 0.001,
+      rerank_score: 1
+    }],
+    budgets
+  });
 
   assert(out1.role === 'system', 'role must be system');
   assert(out1.content === out2.content, 'context output must be deterministic');
@@ -89,6 +99,7 @@ async function run() {
   assert(out1.content.includes('source=b.txt'), 'top doc hit should remain');
   assert(!out1.content.includes('source=a.txt'), 'low-score doc hit should be filtered');
   assert(out3 === null, 'context should be omitted when all hits fall below relevance threshold');
+  assert(legacyRerankIgnored === null, 'legacy rerank_score must not override the final score');
   assert(out4.content.includes('Matched chunk:\nMATCH'), 'matched child section should be preserved in final context');
   assert(out4.content.includes('Previous sibling:\nBEFORE'), 'previous sibling should be preserved in final context');
   assert(out4.content.includes('Next sibling:\nAFTER'), 'next sibling should be preserved in final context');

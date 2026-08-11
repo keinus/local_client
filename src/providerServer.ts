@@ -197,7 +197,7 @@ function summarizeRagHit(kind, hits) {
     kind === 'doc' || kind === 'wiki'
       ? compactLogField(top?.title || top?.source_uri || top?.matched_child_id || '')
       : compactLogField(top?.repo_rel_path || top?.path || '');
-  const topScore = Number(top?.rerank_score ?? top?.score ?? 0);
+  const topScore = Number(top?.score ?? 0);
   const topClass = compactLogField(top?.query_class || '', 24);
   const expansionProvider = compactLogField(top?.query_expansion_effective_provider || top?.query_expansion_provider || '', 24);
   return [
@@ -231,7 +231,8 @@ function summarizeRagTrace(trace: any = {}) {
     `bm25_ms=${Number(timings.search_bm25_ms || timings.search_fts_ms || 0)}`,
     `fts_ms=${Number(timings.search_fts_ms || 0)}`,
     `semantic_ms=${Number(timings.search_semantic_ms || 0)}`,
-    `rerank_ms=${Number(timings.search_rerank_ms || 0)}`,
+    `ranking_ms=${Number(timings.search_ranking_ms || 0)}`,
+    `hydrate_ms=${Number(timings.search_hydrate_ms || 0)}`,
     `map_ms=${Number(timings.map_docs_ms || 0)}`,
     `budget_ms=${Number(timings.adaptive_budget_ms || 0)}`,
     `pack_ms=${Number(timings.context_pack_ms || 0)}`,
