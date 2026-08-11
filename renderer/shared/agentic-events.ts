@@ -1,5 +1,10 @@
 const { appendAgenticReasoningChunk } = require('./conversation-text');
 
+function agenticEventIpcSequence(event) {
+  const value = Number(event?.ipcSequence || event?.ipc_sequence || 0);
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+}
+
 function agenticEventErrorMessage(event) {
   if (!event || typeof event !== 'object') return '';
   const type = String(event.type || event.event || '').trim();
@@ -106,6 +111,8 @@ function mergeAgenticRunEventList(events, event) {
       merged.text = `${String(row.text || row.delta || '')}${String(event.text || event.delta || '')}`;
       delete merged.delta;
     }
+    const mergedSequence = Math.max(agenticEventIpcSequence(row), agenticEventIpcSequence(event));
+    if (mergedSequence > 0) merged.ipcSequence = mergedSequence;
     rows[index] = merged;
     return trimAgenticEventRows(rows, 240);
   }
@@ -169,6 +176,8 @@ function mergeAgenticTextDeltaSnapshots(localEvent, remoteEvent) {
       ? localText
       : remoteText.length > localText.length ? remoteText : localText;
   const merged = { ...localEvent, ...remoteEvent };
+  const mergedSequence = Math.max(agenticEventIpcSequence(localEvent), agenticEventIpcSequence(remoteEvent));
+  if (mergedSequence > 0) merged.ipcSequence = mergedSequence;
   if (String(merged.type || merged.event || '').trim() === 'reasoning_delta') {
     merged.reasoning = preferredText;
     delete merged.reasoning_content;
@@ -184,8 +193,11 @@ function mergeAgenticTextDeltaSnapshots(localEvent, remoteEvent) {
 function mergeAgenticEventListsPreservingLocal(localEvents, remoteEvents) {
   let rows = canonicalAgenticEventList(localEvents);
   const seen = new Set(rows.map(agenticEventFingerprint));
+  const seenSequences = new Set(rows.map(agenticEventIpcSequence).filter((sequence) => sequence > 0));
   const incoming = canonicalAgenticEventList(remoteEvents);
   for (const event of incoming) {
+    const sequence = agenticEventIpcSequence(event);
+    if (sequence > 0 && seenSequences.has(sequence)) continue;
     const key = agenticEventFingerprint(event);
     if (seen.has(key)) continue;
     const terminalErrorKey = agenticTerminalErrorMergeKey(event);
@@ -200,6 +212,7 @@ function mergeAgenticEventListsPreservingLocal(localEvents, remoteEvents) {
           output: { ...localOutput, ...remoteOutput }
         };
         seen.add(agenticEventFingerprint(rows[localIndex]));
+        if (sequence > 0) seenSequences.add(sequence);
         continue;
       }
     }
@@ -211,11 +224,13 @@ function mergeAgenticEventListsPreservingLocal(localEvents, remoteEvents) {
       if (localIndex >= 0) {
         rows[localIndex] = mergeAgenticTextDeltaSnapshots(rows[localIndex], event);
         seen.add(agenticEventFingerprint(rows[localIndex]));
+        if (sequence > 0) seenSequences.add(sequence);
         continue;
       }
     }
     rows = mergeAgenticRunEventList(rows, event);
     seen.add(key);
+    if (sequence > 0) seenSequences.add(sequence);
   }
   return rows;
 }
@@ -256,6 +271,7 @@ function agenticEventRequiresApproval(event) {
 }
 
 module.exports = {
+  agenticEventIpcSequence,
   agenticEventErrorMessage,
   agenticMergeableDeltaEvent,
   agenticAlwaysRetainEvent,

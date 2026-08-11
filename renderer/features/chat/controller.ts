@@ -61,10 +61,7 @@ function createChatController({
     scheduleWorkspaceConversationRender
   } = view;
   const adminFeature = adminPorts;
-  const {
-    handleStream: handleAgenticStream,
-    eventLabel: agenticEventLabel
-  } = agenticPorts;
+  const { eventLabel: agenticEventLabel } = agenticPorts;
   const { nextPaintFrame } = shellPorts;
 
   const SESSION_PRESETS = {
@@ -402,10 +399,6 @@ function createChatController({
   }
 
   function handleChatStream(event) {
-    if (state.agenticStreamRequestId && event?.streamRequestId === state.agenticStreamRequestId) {
-      handleAgenticStream(event);
-      return;
-    }
     if (!event || event.streamRequestId !== state.activeStreamRequestId) return;
     const pendingAssistant = state.pendingMessages.find((msg) => (
       msg.role === 'assistant' &&

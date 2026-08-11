@@ -13,7 +13,8 @@ function createAgenticWorkspace(dependencies: any = {}) {
     refreshApprovals,
     refreshGit,
     render,
-    addWorkspaceOpenEvent
+    addWorkspaceOpenEvent,
+    agenticEventIpcSequence
   } = dependencies;
   const {
     agenticRunIdValue,
@@ -30,6 +31,25 @@ function createAgenticWorkspace(dependencies: any = {}) {
     saveStoredAgenticThreadId,
     saveStoredAgenticWorkspaceId
   } = storage;
+
+  function agenticRunLastSequence(run) {
+    const events = Array.isArray(run?.agenticEvents)
+      ? run.agenticEvents
+      : Array.isArray(run?.events) ? run.events : [];
+    return Math.max(
+      0,
+      Number(run?.lastSequence || run?.last_sequence || 0) || 0,
+      ...events.map((event) => agenticEventIpcSequence(event))
+    );
+  }
+
+  function rebuildAgenticRunSequenceWatermarks(runs) {
+    state.agenticRunLastSequenceById = Object.fromEntries(
+      (Array.isArray(runs) ? runs : [])
+        .map((run) => [agenticRunIdValue(run), agenticRunLastSequence(run)])
+        .filter(([runId, sequence]) => runId && Number(sequence) > 0)
+    );
+  }
 
   function agenticThreadModel(threadId = state.agenticThreadId) {
     const wantedThreadId = String(threadId || '').trim();
@@ -111,6 +131,7 @@ function createAgenticWorkspace(dependencies: any = {}) {
     state.agenticRuns = [];
     state.agenticRunId = '';
     state.agenticSelectedRunId = '';
+    state.agenticRunLastSequenceById = {};
     state.agenticApprovals = [];
     state.agenticApprovalBusyIds = [];
     state.agenticFinalizedApprovalIds = [];
@@ -147,14 +168,14 @@ function createAgenticWorkspace(dependencies: any = {}) {
       ? options.selectedRunId
       : state.agenticSelectedRunId || state.agenticRunId || '').trim();
     const autoSelect = options.autoSelect !== false;
-    const localRuns = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
-    const localRunById = new Map(localRuns.map((run) => [agenticRunIdValue(run), run]).filter(([id]) => id));
-    const activeRun = state.agenticRunning ? activeAgenticRun() : null;
     const out = await appApi.listAgenticRuns({
       workspaceId,
       limit: 100
     });
     if (refreshGeneration !== state.agenticRunsRefreshGeneration || workspaceId !== String(state.agenticWorkspaceId || '').trim()) return;
+    const localRuns = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
+    const localRunById = new Map(localRuns.map((run) => [agenticRunIdValue(run), run]).filter(([id]) => id));
+    const activeRun = state.agenticRunning ? activeAgenticRun() : null;
     let runs = Array.isArray(out?.runs) ? out.runs : [];
     runs = runs.map((run) => mergeAgenticRunPreservingLocal(run, localRunById.get(agenticRunIdValue(run))));
     if (activeRun) {
@@ -164,9 +185,20 @@ function createAgenticWorkspace(dependencies: any = {}) {
       }
     }
     state.agenticRuns = runs.slice(0, 100);
+    rebuildAgenticRunSequenceWatermarks(state.agenticRuns);
     const lockedModel = agenticThreadModel();
     state.agenticModel = lockedModel || resolveAgenticModelSelection();
-    const activeId = state.agenticRunning ? agenticRunIdValue(activeRun) : '';
+    const previousActiveId = String(state.agenticRunId || '').trim();
+    const currentThreadId = String(state.agenticThreadId || '').trim();
+    const runningRun = state.agenticRuns.find((run) => (
+      String(run?.status || '').trim().toLowerCase() === 'running' &&
+      agenticRunIdValue(run) === previousActiveId
+    )) || state.agenticRuns.find((run) => (
+      String(run?.status || '').trim().toLowerCase() === 'running' &&
+      agenticRunThreadId(run) === currentThreadId
+    )) || state.agenticRuns.find((run) => String(run?.status || '').trim().toLowerCase() === 'running');
+    const activeId = agenticRunIdValue(runningRun);
+    state.agenticRunning = Boolean(activeId);
     if (activeId && state.agenticRuns.some((run) => agenticRunIdValue(run) === activeId)) {
       state.agenticSelectedRunId = activeId;
     } else if (selectedId && state.agenticRuns.some((run) => agenticRunIdValue(run) === selectedId)) {
@@ -176,7 +208,9 @@ function createAgenticWorkspace(dependencies: any = {}) {
     } else {
       state.agenticSelectedRunId = '';
     }
-    if (!state.agenticRunId || !state.agenticRunning) {
+    if (activeId) {
+      state.agenticRunId = activeId;
+    } else {
       state.agenticRunId = state.agenticSelectedRunId;
     }
     if (options.render !== false) render();
@@ -192,7 +226,7 @@ function createAgenticWorkspace(dependencies: any = {}) {
     state.agenticRunEvents = [{ type: 'conversation_new', message: threadId }];
     state.agenticRunId = '';
     state.agenticSelectedRunId = '';
-    state.agenticStreamRequestId = '';
+    state.agenticRunLastSequenceById = {};
     state.agenticCanceling = false;
     state.agenticModel = defaultAgenticModelId();
     state.agenticFinalReplayChunksByRunId = {};

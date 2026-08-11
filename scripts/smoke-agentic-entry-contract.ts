@@ -25,7 +25,8 @@ function main() {
     'createRendererState',
     'mergeAgenticFinalEventList',
     'startAgenticRun',
-    'decideAgenticApproval'
+    'decideAgenticApproval',
+    'handleAgenticRunEvent'
   ]);
   const agenticView = rendererSourceText(rendererSources, 'renderer/features/agentic/view.ts');
   const preload = read('preload.ts');
@@ -66,6 +67,8 @@ function main() {
   for (const api of ['selectAgenticWorkspace', 'listAgenticWorkspaces', 'startAgenticRun', 'cancelAgenticRun']) {
     assert(preload.includes(api), `preload should expose ${api}`);
   }
+  assert(/onAgenticRunEvent:\s*\(listener\)/.test(preload), 'preload should expose the dedicated Agentic run event subscription');
+  assert(/ipcRenderer\.on\('agentic:run-event'/.test(preload), 'preload should subscribe to the dedicated Agentic run event channel');
 
   for (const channel of ['agentic:select-workspace', 'agentic:list-workspaces', 'agentic:start-run', 'agentic:cancel-run']) {
     assert(ipc.includes(channel), `ipc should handle ${channel}`);
@@ -73,8 +76,12 @@ function main() {
 
   assert(/workspace_required/.test(ipc), 'agentic start-run should reject missing workspace');
   assert(/function\s+mergeAgenticFinalEventList/.test(renderer), 'renderer should reconcile final Agentic events after a stream interruption');
-  assert(/Array\.isArray\(out\?\.events\)/.test(renderer), 'renderer should read returned Agentic events from start-run');
-  assert(/Array\.isArray\(continuation\?\.events\)/.test(renderer), 'renderer should read returned Agentic events from approval continuation');
+  assert(/function\s+handleAgenticRunEvent/.test(renderer), 'renderer should own a dedicated sequenced Agentic event handler');
+  assert(!/streamRequestId/.test(renderer), 'Agentic start and approval continuation should not create provider stream request IDs');
+  const runEventRegistration = app.indexOf('appApi.onAgenticRunEvent(agenticFeature.handleRunEvent)');
+  const workspaceRestore = app.indexOf('agenticFeature.restoreWorkspaceSelection()');
+  assert(runEventRegistration >= 0, 'renderer should subscribe to Agentic run events');
+  assert(workspaceRestore >= 0 && runEventRegistration < workspaceRestore, 'renderer should subscribe before restoring Agentic workspace history');
   assert(startHandlerStart >= 0 && startHandlerEnd > startHandlerStart, 'agentic start handler source missing');
   assert(/startDesktopAgenticExecution\(/.test(startHandlerSource), 'desktop start should enter the Main-owned coordinator');
   assert(!/localProviderChatUrl|longLivedFetch|postJson/.test(startHandlerSource), 'desktop start must not fetch the embedded provider');
@@ -84,7 +91,7 @@ function main() {
   assert(/startDesktopApprovalContinuation\(/.test(approvalHandlerSource), 'approval continuation should enter the Main-owned coordinator');
   assert(!/localProviderChatUrl|longLivedFetch|postJson/.test(approvalHandlerSource), 'approval continuation must not fetch the embedded provider');
 
-  console.log(JSON.stringify({ ok: true, checks: 38 }));
+  console.log(JSON.stringify({ ok: true, checks: 43 }));
 }
 
 main();

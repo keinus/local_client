@@ -27,7 +27,7 @@ const AGENTIC_INDEX_EXPORTS = Object.freeze([
 const AGENTIC_FACADE_MEMBERS = Object.freeze([
   'mount', 'render', 'bindToggleEvent', 'bindEvents',
   'resizePrompt', 'revealFindMatches', 'onModelsChanged',
-  'eventLabel', 'handleStream', 'restoreWorkspaceSelection',
+  'eventLabel', 'handleRunEvent', 'restoreWorkspaceSelection',
   'installSmokeHook'
 ]);
 
@@ -114,7 +114,7 @@ const AGENTIC_FACTORY_MEMBERS = Object.freeze({
     'appendRunThinking', 'appendRunEvent', 'appendFinalReplayChunk',
     'takeFinalReplayText', 'clearFinalReplay', 'refreshApprovals',
     'decideApproval', 'handleApprovalClick', 'startRun', 'cancelRun',
-    'handleStream'
+    'handleRunEvent'
   ],
   smokeHook: [
     'agenticSmokeRenderHookEnabled', 'installSmokeHook'
@@ -493,8 +493,9 @@ async function assertControllerBehavior(createAgenticRunController) {
     agenticRuns: [{ runId: 'run-1', liveOutput: '', agenticEvents: [] }],
     agenticRunId: 'run-1',
     agenticSelectedRunId: 'run-1',
-    agenticStreamRequestId: 'stream-current',
+    agenticRunLastSequenceById: {},
     agenticWorkspaceId: 'workspace-1',
+    agenticRunning: true,
     agenticApprovals: [{ id: 'approval-existing' }],
     agenticApprovalsRefreshGeneration: 0,
     agenticApprovalsRefreshing: false,
@@ -566,6 +567,7 @@ async function assertControllerBehavior(createAgenticRunController) {
     },
     events: {
       agenticEventErrorMessage: () => '',
+      agenticEventIpcSequence: (event) => Math.max(0, Math.floor(Number(event?.ipcSequence || event?.ipc_sequence || 0) || 0)),
       mergeAgenticRunEventList: (rows, event) => [...rows, event],
       mergeAgenticFinalEventList: (left, right) => [...left, ...right]
     },
@@ -580,17 +582,32 @@ async function assertControllerBehavior(createAgenticRunController) {
   await controller.addAttachmentFiles([{ name: 'duplicate.txt' }]);
   assert.equal(state.agenticAttachments.length, 1, 'duplicate attachment should not append');
 
-  controller.handleStream({
-    streamRequestId: 'stream-stale',
-    agentic: { type: 'text_delta', text: 'stale' }
+  controller.handleRunEvent({
+    runId: 'run-1', workspaceId: 'workspace-other', threadId: 'thread-1', sequence: 1,
+    event: { type: 'text_delta', text: 'stale' }
   });
-  assert.equal(state.agenticRuns[0].liveOutput, '', 'stale stream request should not mutate the run');
-  controller.handleStream({
-    streamRequestId: 'stream-current',
-    agentic: { type: 'text_delta', text: 'once' }
+  assert.equal(state.agenticRuns[0].liveOutput, '', 'another workspace event should not mutate the run');
+  controller.handleRunEvent({
+    runId: 'run-1', workspaceId: 'workspace-1', threadId: 'thread-1', sequence: 1,
+    event: { type: 'text_delta', text: 'once' }
   });
-  assert.equal(state.agenticRuns[0].liveOutput, 'once', 'matching text delta should append once');
-  assert.equal(scheduleCount, 1, 'matching text delta should schedule one coalesced render');
+  controller.handleRunEvent({
+    runId: 'run-1', workspaceId: 'workspace-1', threadId: 'thread-1', sequence: 1,
+    event: { type: 'text_delta', text: 'duplicate' }
+  });
+  assert.equal(state.agenticRuns[0].liveOutput, 'once', 'a sequenced text delta should append once');
+  assert.equal(scheduleCount, 1, 'a sequenced text delta should schedule one coalesced render');
+  controller.handleRunEvent({
+    runId: 'run-race', workspaceId: 'workspace-1', threadId: 'thread-race', sequence: 1,
+    event: { type: 'run_start', message: 'race' }
+  });
+  assert(state.agenticRuns.some((run) => run.runId === 'run-race'), 'an event arriving before history refresh should create a placeholder run');
+  controller.handleRunEvent({
+    runId: 'run-1', workspaceId: 'workspace-1', threadId: 'thread-1', sequence: 2,
+    event: { type: 'run_terminal', output: { ok: true, status: 'completed', finalText: 'once', completedAt: '2026-08-11T00:00:00.000Z' } }
+  });
+  assert.equal(state.agenticRuns.find((run) => run.runId === 'run-1').status, 'completed');
+  assert.equal(state.agenticRunning, false, 'terminal event should release the active run');
 
   let resolveApprovals;
   api.listAgenticApprovals = () => new Promise((resolve) => { resolveApprovals = resolve; });
@@ -622,6 +639,17 @@ function assertTranscriptBehavior(createAgenticTranscript) {
   const format = loadRendererModule(repoRoot, 'renderer/shared/format.ts');
   const conversationText = loadRendererModule(repoRoot, 'renderer/shared/conversation-text.ts');
   const events = loadRendererModule(repoRoot, 'renderer/shared/agentic-events.ts');
+  assert.equal(events.agenticEventIpcSequence({ ipc_sequence: 7.9 }), 7);
+  const sequencedMerge = events.mergeAgenticEventListsPreservingLocal(
+    [{ type: 'tool_result', ipcSequence: 4, output: { ok: true } }],
+    [{ type: 'tool_result', ipcSequence: 4, output: { ok: true } }]
+  );
+  assert.equal(sequencedMerge.length, 1, 'matching positive IPC sequences should deduplicate snapshot events');
+  const deltaSnapshot = events.mergeAgenticTextDeltaSnapshots(
+    { type: 'text_delta', text: 'alpha', ipcSequence: 5 },
+    { type: 'text_delta', text: 'alpha beta', ipcSequence: 8 }
+  );
+  assert.equal(deltaSnapshot.ipcSequence, 8, 'delta snapshot merge should preserve the greatest IPC sequence');
   const state = {
     agenticRuns: [],
     agenticThreadId: 'thread-current',
@@ -629,7 +657,7 @@ function assertTranscriptBehavior(createAgenticTranscript) {
     agenticRunId: '',
     agenticRunning: false,
     agenticCanceling: false,
-    agenticStreamRequestId: ''
+    agenticRunLastSequenceById: {}
   };
   const transcript = createAgenticTranscript({
     state,
@@ -700,6 +728,14 @@ function assertTranscriptBehavior(createAgenticTranscript) {
   assert.equal(merged.finalText, localFinalText);
   assert.equal(merged.errorDetails.phase, 'local');
   assert.equal(transcript.agenticRunEventList(merged).length, 2);
+
+  const terminalRaceMerge = transcript.mergeAgenticRunPreservingLocal({
+    runId: 'run-race', status: 'running', lastSequence: 4
+  }, {
+    runId: 'run-race', status: 'completed', completedAt: '2026-08-11T00:00:00.000Z', lastSequence: 5
+  });
+  assert.equal(terminalRaceMerge.status, 'completed', 'an in-flight running snapshot must not overwrite a local terminal event');
+  assert.equal(terminalRaceMerge.lastSequence, 5);
 
   const segments = transcript.agenticRunTranscriptSegments({
     runId: 'run-segments',

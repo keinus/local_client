@@ -66,6 +66,7 @@ const {
 } = require('./shared/citations');
 const {
   agenticEventErrorMessage,
+  agenticEventIpcSequence,
   agenticMergeableDeltaEvent,
   agenticAlwaysRetainEvent,
   trimAgenticEventRows,
@@ -170,6 +171,7 @@ agenticFeature = createAgenticFeature({
   LEGACY_AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY,
   readStoragePreference,
   agenticEventErrorMessage,
+  agenticEventIpcSequence,
   agenticEventRequiresApproval: sharedAgenticEventRequiresApproval,
   agenticEventNeedsTranscriptRender: sharedAgenticEventNeedsTranscriptRender,
   agenticEventCanPatchLiveTranscript: sharedAgenticEventCanPatchLiveTranscript,
@@ -263,7 +265,6 @@ chatFeature = createChatFeature({
     onHistoryChanged: (...args) => adminFeature.onHistoryChanged(...args)
   },
   agenticPorts: {
-    handleStream: agenticFeature.handleStream,
     eventLabel: agenticFeature.eventLabel
   }
 });
@@ -354,6 +355,9 @@ async function bootstrap() {
 
   if (typeof appApi.onChatStream === 'function') {
     appApi.onChatStream(chatFeature.handleStream);
+  }
+  if (typeof appApi.onAgenticRunEvent === 'function') {
+    appApi.onAgenticRunEvent(agenticFeature.handleRunEvent);
   }
   if (typeof appApi.onWikiMaterializeStream === 'function') {
     appApi.onWikiMaterializeStream(knowledgeFeature.handleMaterializeStream);

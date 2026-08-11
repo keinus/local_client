@@ -210,6 +210,13 @@ function createAgenticTranscript(dependencies: any = {}) {
       ...local,
       ...remote
     };
+    const localStatus = String(local.status || '').trim().toLowerCase();
+    const remoteStatus = String(remote.status || '').trim().toLowerCase();
+    const terminalStatuses = new Set(['completed', 'failed', 'cancelled', 'canceled', 'rejected', 'waiting_approval']);
+    if (terminalStatuses.has(localStatus) && !terminalStatuses.has(remoteStatus)) {
+      merged.status = local.status;
+      merged.completedAt = local.completedAt || local.completed_at || merged.completedAt;
+    }
     if (!agenticRunThreadId(merged) && agenticRunThreadId(local)) {
       merged.threadId = agenticRunThreadId(local);
       merged.thread_id = agenticRunThreadId(local);
@@ -224,6 +231,11 @@ function createAgenticTranscript(dependencies: any = {}) {
       delete merged.events;
       delete merged.agentic_events;
     }
+    merged.lastSequence = Math.max(
+      0,
+      Number(local.lastSequence || local.last_sequence || 0) || 0,
+      Number(remote.lastSequence || remote.last_sequence || 0) || 0
+    );
     if (liveOutput || remoteLiveOutput) {
       merged.liveOutput = longerAgenticText(remote.liveOutput || remote.live_output || '', local.liveOutput || local.live_output || '');
       merged.live_output = merged.liveOutput;
@@ -1197,7 +1209,6 @@ function createAgenticTranscript(dependencies: any = {}) {
     const status = String(run?.status || '').trim().toLowerCase();
     return state.agenticRunning === true ||
       state.agenticCanceling === true ||
-      Boolean(state.agenticStreamRequestId) ||
       status === 'running' ||
       status === 'queued' ||
       status === 'pending' ||

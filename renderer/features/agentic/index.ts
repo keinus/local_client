@@ -48,6 +48,7 @@ function createAgenticFeature(dependencies: any = {}) {
     LEGACY_AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY,
     readStoragePreference,
     agenticEventErrorMessage,
+    agenticEventIpcSequence,
     agenticEventRequiresApproval,
     agenticEventNeedsTranscriptRender,
     agenticEventCanPatchLiveTranscript,
@@ -139,7 +140,8 @@ function createAgenticFeature(dependencies: any = {}) {
     refreshApprovals: (...args) => controller.refreshApprovals(...args),
     refreshGit: (...args) => git.refreshAgenticGit(...args),
     render: (options: any = {}) => view.render({ preserveMessages: true, ...options }),
-    addWorkspaceOpenEvent: addAgenticWorkspaceOpenEvent
+    addWorkspaceOpenEvent: addAgenticWorkspaceOpenEvent,
+    agenticEventIpcSequence
   });
 
   git = createAgenticGit({
@@ -219,6 +221,7 @@ function createAgenticFeature(dependencies: any = {}) {
     },
     events: {
       agenticEventErrorMessage,
+      agenticEventIpcSequence,
       mergeAgenticRunEventList,
       mergeAgenticFinalEventList
     },
@@ -290,7 +293,7 @@ function createAgenticFeature(dependencies: any = {}) {
     revealFindMatches: transcriptView.revealFindMatches,
     onModelsChanged: view.onModelsChanged,
     eventLabel: transcript.agenticEventLabel,
-    handleStream: controller.handleStream,
+    handleRunEvent: controller.handleRunEvent,
     restoreWorkspaceSelection: workspace.restoreAgenticWorkspaceSelection,
     installSmokeHook: smokeHook.installSmokeHook
   };

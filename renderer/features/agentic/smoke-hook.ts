@@ -35,7 +35,9 @@ function createAgenticSmokeHook(dependencies: any = {}) {
     appendRunOutput: appendAgenticRunOutput,
     appendRunThinking: appendAgenticRunThinking,
     appendRunEvent: appendAgenticRunEvent,
-    handleStream: handleAgenticStream
+    appendFinalReplayChunk: appendAgenticFinalReplayChunk,
+    takeFinalReplayText: takeAgenticFinalReplayText,
+    handleRunEvent: handleAgenticRunEvent
   } = controller;
   const { selectedAgenticRun } = workspace;
   const { mergeAgenticFinalEventList } = events;
@@ -99,6 +101,7 @@ function createAgenticSmokeHook(dependencies: any = {}) {
         ));
         state.agenticRunId = activeRunId;
         state.agenticSelectedRunId = selectedRunId;
+        state.agenticRunLastSequenceById = {};
         const localRunById = new Map((Array.isArray(state.agenticRuns) ? state.agenticRuns : [])
           .map((row) => [agenticRunIdValue(row), row])
           .filter(([id]) => id));
@@ -130,6 +133,10 @@ function createAgenticSmokeHook(dependencies: any = {}) {
           };
           return mergeAgenticRunPreservingLocal(normalized, localRunById.get(itemRunId));
         });
+        state.agenticRunLastSequenceById = Object.fromEntries(state.agenticRuns.map((run) => [
+          agenticRunIdValue(run),
+          Math.max(0, Number(run?.lastSequence || run?.last_sequence || 0) || 0)
+        ]));
         renderViews();
         updateView();
         return this.snapshot();
@@ -156,7 +163,6 @@ function createAgenticSmokeHook(dependencies: any = {}) {
           completedAt: input.completedAt || new Date().toISOString()
         });
         state.agenticRunning = false;
-        state.agenticStreamRequestId = '';
         state.agenticRunId = runId;
         state.agenticSelectedRunId = runId;
         if (!flushAgenticMessagesRender() && !renderAgenticRunMessagesFromState(runId)) {
@@ -188,9 +194,31 @@ function createAgenticSmokeHook(dependencies: any = {}) {
       },
       streamEvent(event) {
         const input = event && typeof event === 'object' ? event : {};
-        const streamRequestId = String(input.streamRequestId || state.agenticStreamRequestId || 'agentic-smoke-stream').trim();
-        state.agenticStreamRequestId = streamRequestId;
-        handleAgenticStream({ ...input, streamRequestId });
+        const runId = String(state.agenticRunId || state.agenticSelectedRunId || '').trim();
+        if (!runId) return this.snapshot();
+        if (input.delta) {
+          appendAgenticFinalReplayChunk(runId, input.delta);
+          return this.snapshot();
+        }
+        const runEvent = input.agentic || (input.done
+          ? {
+              type: 'run_terminal',
+              output: {
+                ok: true,
+                status: 'completed',
+                finalText: takeAgenticFinalReplayText(runId).trim()
+              }
+            }
+          : input.event);
+        if (!runEvent || typeof runEvent !== 'object') return this.snapshot();
+        const sequence = Math.max(0, Number(state.agenticRunLastSequenceById?.[runId] || 0) || 0) + 1;
+        handleAgenticRunEvent({
+          runId,
+          workspaceId: String(state.agenticWorkspaceId || 'agentic-smoke-workspace'),
+          threadId: String(state.agenticThreadId || 'agentic-smoke-thread'),
+          sequence,
+          event: runEvent
+        });
         flushAgenticMessagesRender();
         return this.snapshot();
       },

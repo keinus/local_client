@@ -149,7 +149,7 @@ function createRendererState(options: any = {}) {
     agenticCanceling: false,
     agenticRunId: '',
     agenticSelectedRunId: '',
-    agenticStreamRequestId: '',
+    agenticRunLastSequenceById: {},
     agenticRunsRefreshGeneration: 0,
     agenticFinalReplayChunksByRunId: {},
     uiBusyCount: 0,

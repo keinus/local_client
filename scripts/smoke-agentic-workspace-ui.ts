@@ -59,7 +59,7 @@ function main() {
   const transcriptSegmentSource = rendererFunctionSource(rendererSources, 'renderAgenticTranscriptSegment');
   const liveMessagesSource = rendererFunctionSource(rendererSources, 'renderAgenticLiveMessages');
   const conversationRunSource = rendererFunctionSource(rendererSources, 'renderAgenticConversationRun');
-  const streamHandlerSource = rendererFunctionSource(rendererSources, 'handleAgenticStream');
+  const runEventHandlerSource = rendererFunctionSource(rendererSources, 'handleAgenticRunEvent');
   const chatStreamHandlerSource = rendererFunctionSource(rendererSources, 'handleChatStream');
   const chatRenderSchedulerSource = rendererFunctionSource(
     rendererSources,
@@ -165,7 +165,8 @@ function main() {
   assert(/function\s+startNewAgenticConversation/.test(agenticWorkspaceSource), 'new Agentic conversation helper missing');
   assert(/id="newAgenticConversationBtn"/.test(agenticHistoryViewSource), 'new Agentic conversation button missing');
   assert(/actions\.startNewAgenticConversation\(\)/.test(agenticEventBindingsSource), 'new Agentic conversation click handler missing');
-  assert(/agenticStreamRequestId:\s*''/.test(stateSource), 'agentic stream state missing');
+  assert(/agenticRunLastSequenceById:\s*\{\}/.test(stateSource), 'agentic run sequence watermark state missing');
+  assert(!/agenticStreamRequestId/.test(stateSource), 'provider stream request ownership should be removed from Agentic state');
   assert(/function\s+selectedAgenticRun/.test(agenticWorkspaceSource), 'selected run helper missing');
   assert(/function\s+appendAgenticRunOutput/.test(agenticControllerSource), 'agentic live output appender missing');
   assert(/function\s+appendAgenticRunThinking/.test(agenticControllerSource), 'agentic thinking appender missing');
@@ -175,9 +176,10 @@ function main() {
   assert(/function\s+appendAgenticLiveThinking/.test(transcriptViewSource), 'agentic DOM live thinking appender missing');
   assert(/function\s+agenticOutputScrollElement/.test(transcriptViewSource), 'Agentic output should resolve the actual inner scroll surface');
   assert(/function\s+scrollAgenticOutputToBottom/.test(transcriptViewSource), 'Agentic output should scroll its actual scroll surface to bottom');
-  assert(/function\s+handleAgenticStream/.test(agenticControllerSource), 'agentic stream handler missing');
-  assert(!/if\s*\(event\.done\)\s*\{\s*state\.agenticStreamRequestId\s*=\s*''/.test(streamHandlerSource), 'Agentic done event must not release request ownership before start-run IPC settles');
-  assert(/if\s*\(state\.agenticStreamRequestId\s*===\s*streamRequestId\)\s*\{\s*state\.agenticRunning\s*=\s*false;\s*state\.agenticStreamRequestId\s*=\s*'';/.test(startRunSource), 'Agentic start-run finally should release the matching request and running state together');
+  assert(/function\s+handleAgenticRunEvent/.test(agenticControllerSource), 'sequenced Agentic run event handler missing');
+  assert(/sequence\s*<=\s*previousSequence/.test(runEventHandlerSource), 'Agentic run event handler should ignore duplicate or stale sequences');
+  assert(/type\s*===\s*'run_terminal'/.test(runEventHandlerSource), 'Agentic run terminal event handling missing');
+  assert(!/finally\s*\{[\s\S]*?state\.agenticRunning\s*=\s*false/.test(startRunSource), 'Agentic start finally must not terminate an accepted running task');
   assert(/function\s+scheduleWorkspaceConversationRender/.test(chatRenderSchedulerSource), 'workspace chat stream render scheduler missing');
   assert(/scheduleWorkspaceConversationRender\(\)/.test(chatStreamHandlerSource), 'Workspace chat stream handler should coalesce conversation renders');
   assert(/flushWorkspaceConversationRender\(\)/.test(chatStreamHandlerSource), 'Workspace chat stream completion should flush pending conversation renders');
@@ -215,10 +217,10 @@ function main() {
   assert(/function\s+agenticEventOutputText/.test(transcriptSource), 'Agentic progress events should be convertible to visible output text');
   assert(/function\s+agenticRecoveryOutputLine/.test(transcriptSource), 'Agentic recovery output should use reason-specific renderer text');
   assert(!/조정된 지시로 다시 시도합니다/.test(transcriptSource), 'Agentic recovery output should not use the ambiguous generic retry phrase');
-  assert(/agenticEventOutputText\(agentic\)/.test(streamHandlerSource), 'Agentic stream handler should surface user-visible progress in LLM output');
+  assert(/agenticEventOutputText\(agentic\)/.test(runEventHandlerSource), 'Agentic run event handler should surface user-visible progress in LLM output');
   assert(/function\s+agenticRunTranscriptSegments/.test(transcriptSource), 'Agentic output should build renderer-local transcript segments from events');
   assert(/function\s+appendAgenticRunEvent/.test(agenticControllerSource), 'Agentic stream handler should persist events on the active run for segmented rendering');
-  assert(/appendAgenticRunEvent\(runId,\s*agentic\)/.test(streamHandlerSource), 'Agentic stream handler should append each agentic event to the active run');
+  assert(/appendAgenticRunEvent\(runId,\s*agentic\)/.test(runEventHandlerSource), 'Agentic run event handler should append each agentic event to the active run');
   assert(/function\s+appendAgenticReasoningChunk/.test(conversationTextSource), 'Agentic reasoning should use a dedicated readable chunk joiner');
   assert(/function\s+normalizeAgenticAssistantDisplayText/.test(conversationTextSource), 'Agentic assistant display text should trim excessive edge whitespace');
   assert(/function\s+mergeAgenticRunEventList/.test(agenticEventsSource), 'Agentic streaming deltas should be coalesced before event retention caps are applied');
@@ -301,17 +303,17 @@ function main() {
   assert(/LLM이 다음 행동을 결정 중입니다/.test(transcriptSegmentsSource), 'Agentic step headers should show the current LLM decision phase');
   assert(/type\s*===\s*'text_delta'/.test(agenticControllerSource), 'Agentic renderer should render final LLM text delta events before completion logs');
   assert(/function\s+appendAgenticFinalReplayChunk/.test(agenticControllerSource), 'Agentic renderer should buffer final replay chunks to avoid duplicate stream text');
-  assert(/type\s*===\s*'text_delta'\s*\|\|\s*type\s*===\s*'step_text_delta'\s*\|\|\s*type\s*===\s*'section_delta'/.test(streamHandlerSource), 'Agentic renderer should mirror all visible agentic text deltas');
+  assert(/type\s*===\s*'text_delta'\s*\|\|\s*type\s*===\s*'step_text_delta'\s*\|\|\s*type\s*===\s*'section_delta'/.test(runEventHandlerSource), 'Agentic renderer should mirror all visible agentic text deltas');
   assert(/function\s+takeAgenticFinalReplayText/.test(agenticControllerSource), 'Agentic renderer should promote buffered final replay text on completion');
-  assert(/appendAgenticFinalReplayChunk\(runId,\s*event\.delta\)/.test(streamHandlerSource), 'Agentic final replay deltas should stay buffered while progress events are visible');
+  assert(/finalText/.test(runEventHandlerSource) && /run_terminal/.test(runEventHandlerSource), 'Agentic terminal events should promote the coordinator final text');
   assert(/runtime_error/.test(transcriptSource), 'Agentic runtime errors should be recognized by the renderer');
   assert(/runtime_retry/.test(transcriptSource), 'Agentic retrying runtime errors should be recognized by the renderer');
   assert(/recovery_limit/.test(transcriptSource), 'Agentic repeated recovery limit should be recognized by the renderer');
   assert(/recovery_partial_final/.test(transcriptSource), 'Agentic partial recovery final should be recognized by the renderer');
   assert(/Agentic 오류/.test(transcriptSource), 'Agentic runtime errors should be rendered in the visible Agentic output');
   assert(/\[복구:/.test(transcriptSource), 'Agentic recovery output should show the recovery reason');
-  assert(/agenticEventErrorMessage\(agentic\)/.test(streamHandlerSource), 'Agentic stream handler should mark runtime errors as failed runs');
-  assert(/retrying[\s\S]*status:\s*'running'/.test(streamHandlerSource), 'Agentic retrying errors should keep the active run in running state');
+  assert(/agenticEventErrorMessage\(agentic\)/.test(runEventHandlerSource), 'Agentic event handler should mark runtime errors as failed runs');
+  assert(/retrying[\s\S]*status:\s*'running'/.test(runEventHandlerSource), 'Agentic retrying errors should keep the active run in running state');
   assert(/agentic-approval-banner/.test(agenticViewSource), 'Agentic approval should render as a compact inline banner');
   assert(/agentic-approval-interrupt/.test(agenticViewSource), 'Agentic approval should render a structured interrupt card');
   assert(!/>APPROVAL</.test(viewSource), 'Agentic view should not show oversized APPROVAL eyebrow copy');
@@ -380,7 +382,7 @@ function main() {
   assert(/agenticFinalizedApprovalIds/.test(approvalRowsSource), 'locally finalized approvals should not be synthesized again after a decision');
   assert(/function\s+agenticInputBlocked/.test(transcriptSource), 'Agentic run button should use explicit busy/waiting-approval state');
   assert(/agenticInputBlocked\(run\)/.test(viewSource), 'Agentic run button should stay disabled while the active run is live or waiting for approval');
-  assert(/updateAgenticRun\(runId,\s*\{\s*status:\s*'running'/.test(streamHandlerSource), 'Agentic progress events should keep active run status running until terminal result arrives');
+  assert(/updateAgenticRun\(runId,\s*\{\s*status:\s*'running'/.test(runEventHandlerSource), 'Agentic progress events should keep active run status running until terminal result arrives');
   assert(/messages chat-messages agentic-messages/.test(answerViewerSource), 'Agentic output should reuse workspace message classes');
   assert(/markdownViewer\(\)\.renderConversation/.test(renderMessagesSource), 'Agentic output should use the injected shared markdown renderer');
   const markdownUnmountPosition = renderMessagesSource.indexOf('markdownViewer().unmountConversation(box)');
@@ -393,11 +395,10 @@ function main() {
     'Agentic Markdown lifecycle must unmount before transcript replacement and mount after replacement'
   );
   assert(/function\s+scheduleAgenticMessagesRender/.test(transcriptViewSource), 'Agentic stream handler should have a coalesced render scheduler');
-  assert(/scheduleAgenticMessagesRender\(\)/.test(streamHandlerSource), 'Agentic stream handler should schedule coalesced transcript renders');
+  assert(/scheduleAgenticMessagesRender\(\)/.test(runEventHandlerSource), 'Agentic event handler should schedule coalesced transcript renders');
   assert(/function\s+agenticEventCanPatchLiveTranscript/.test(agenticEventsSource), 'Agentic stream handler should distinguish patchable text deltas from structural events');
-  assert(/appendAgenticLiveOutput\(runId,\s*chunk\)/.test(streamHandlerSource), 'Agentic text deltas should append to the live output host without remounting the full transcript');
-  assert(/takeAgenticFinalReplayText\(runId\)\.trim\(\)/.test(streamHandlerSource), 'Agentic final replay text should be promoted only when the stream completes');
-  assert(/agenticEventCanPatchLiveTranscript\(type\)/.test(streamHandlerSource), 'Agentic patchable deltas should bypass structural transcript rerenders after a successful live patch');
+  assert(/appendAgenticLiveOutput\(runId,\s*chunk\)/.test(runEventHandlerSource), 'Agentic text deltas should append to the live output host without remounting the full transcript');
+  assert(/agenticEventCanPatchLiveTranscript\(type\)/.test(runEventHandlerSource), 'Agentic patchable deltas should bypass structural transcript rerenders after a successful live patch');
   assert(/function\s+agenticEventNeedsTranscriptRender/.test(agenticEventsSource), 'Agentic structural stream events should trigger transcript remounts');
   assert(agenticEventLabelSource.includes('function agenticEventLabel'), 'Agentic renderer should have one transcript event label implementation');
   assert(
@@ -406,8 +407,8 @@ function main() {
     'Agentic message prelude should use its own filtered event label implementation'
   );
   assert(/'reasoning_delta'/.test(agenticEventNeedsTranscriptRenderSource), 'Agentic reasoning deltas should be classified for immediate transcript visibility');
-  assert(/agenticEventNeedsTranscriptRender\(type\)[\s\S]*transcriptNeedsRender\s*=\s*true/.test(streamHandlerSource), 'Agentic structural events should request segmented transcript rerenders');
-  assert(!/renderAgenticView\(\)/.test(streamHandlerSource), 'Agentic stream handler should not rerender the whole view per delta');
+  assert(/agenticEventNeedsTranscriptRender\(type\)[\s\S]*transcriptNeedsRender\s*=\s*true/.test(runEventHandlerSource), 'Agentic structural events should request segmented transcript rerenders');
+  assert(!/renderAgenticView\(\)/.test(runEventHandlerSource), 'Agentic event handler should not rerender the whole view per delta');
   assert(/function\s+renderAgenticLazyCodeBlock/.test(transcriptViewSource), 'Agentic folded command/result details should use lazy code rendering');
   assert(/data-agentic-lazy-code-host/.test(transcriptViewSource), 'Agentic folded detail bodies should render lightweight lazy hosts');
   assert(/actions\.handleLazyDetailsToggle/.test(agenticEventBindingsSource), 'Agentic lazy detail bodies should hydrate when details are opened');
@@ -424,12 +425,12 @@ function main() {
   assert(/function\s+bindAgenticOutputScroll/.test(transcriptViewSource), 'Agentic output should track reader scrolling');
   assert(!/<pre\s+class="agentic-answer-content"/.test(answerViewerSource), 'Agentic output should not render as a preformatted text block');
   assert(/data-agentic-run-id/.test(agenticViewSource), 'run history selection hook missing');
-  assert(/const\s+streamRequestId\s*=/.test(startRunSource) && /\bstreamRequestId,/.test(startRunSource), 'agentic start should request streaming events with a run-local id');
+  assert(!/streamRequestId|stream:\s*true/.test(startRunSource), 'agentic start should use accepted-response IPC without provider stream fields');
   assert(/const\s+threadId\s*=\s*String\(state\.agenticThreadId/.test(startRunSource) && /\bthreadId,/.test(startRunSource), 'agentic start should snapshot the Agentic conversation thread id');
   assert(/threadId,/.test(startRunSource) && /thread_id:\s*threadId/.test(startRunSource), 'Agentic pending/final runs should retain their snapshotted conversation thread id for filtering');
   assert(/appendAgenticRunEvent\(runId,\s*cancelEvent\)/.test(cancelRunSource) && /status:\s*'cancelled'/.test(cancelRunSource), 'Agentic cancel should mark the current run cancelled without dropping its transcript events');
   assert(!/threadId:\s*state\.threadId/.test(viewSource), 'Agentic view should not use Workspace chat thread id');
-  assert(/stream:\s*true/.test(agenticControllerSource), 'agentic start should use provider stream mode');
+  assert(/accepted/.test(startRunSource), 'agentic start should treat the invoke result as an accepted response');
   assert(/state\.agenticTaskDraft\s*=\s*''/.test(startRunSource), 'Agentic start should clear the task draft after accepting a command');
   assert(/const\s+promptCommand\s*=\s*agenticCommandFromPrompt\(prompt\)/.test(startRunSource), 'Agentic start should derive command metadata for the pending run');
   assert(/prompt:\s*displayPrompt/.test(startRunSource), 'Agentic pending/final runs should show slash-stripped prompts');
@@ -440,7 +441,7 @@ function main() {
   assert(/agenticTaskPrompt[\s\S]*keydown/.test(bindEventsSource), 'Agentic composer should listen for keyboard submission');
   assert(/event\.key\s*===\s*'Enter'\s*&&\s*!event\.shiftKey/.test(bindEventsSource), 'Agentic Enter should submit without Shift');
   assert(/event\.preventDefault\(\)[\s\S]*actions\.startRun\(\)/.test(bindEventsSource), 'Agentic Enter submit should prevent newline and start the run');
-  assert(/event\.streamRequestId\s*!==\s*state\.agenticStreamRequestId/.test(agenticControllerSource), 'agentic stream id guard missing');
+  assert(/agenticRunLastSequenceById/.test(agenticControllerSource), 'agentic run sequence guard missing');
   assert(/liveOutput/.test(agenticControllerSource), 'agentic live output state missing');
   assert(!/agenticApprovalPanel/.test(viewSource), 'left Agentic approval panel should be removed from the sidebar');
   assert(!/<section class="agentic-approval-panel">/.test(viewSource), 'Agentic sidebar should not contain a separate approval section');
@@ -459,23 +460,20 @@ function main() {
   assert(!/id="agenticMessages"[^>]*aria-live/.test(agenticViewSource), 'full Agentic transcript must not be a live region');
   assert(/function\s+handleAgenticApprovalClick/.test(agenticControllerSource), 'approval click handler helper missing');
   assert(/actions\.handleApprovalClick\(approvalButton\)/.test(agenticEventBindingsSource), 'approval click handler should be wired in Agentic view');
-  assert(/approvalStreamRequestId/.test(decideApprovalSource), 'approval resume should allocate a stream request id');
+  assert(!/approvalStreamRequestId/.test(decideApprovalSource), 'approval resume should not allocate a provider stream request id');
   assert(/continue:\s*false/.test(decideApprovalSource), 'approval decision should not use legacy inline continuation by default');
   assert(/resumeAgenticRun/.test(decideApprovalSource), 'approval approval should call the resume IPC bridge');
-  assert(/stream:\s*true/.test(decideApprovalSource), 'approval resume should request streaming when approved');
-  assert(/streamRequestId:\s*approvalStreamRequestId/.test(decideApprovalSource), 'approval resume should pass stream request id to IPC');
+  assert(!/streamRequestId|stream:\s*true/.test(decideApprovalSource), 'approval resume should use accepted-response IPC without provider stream fields');
   assert(/approvalRunId\s*\|\|\s*listedApproval\?\.runId/.test(decideApprovalSource), 'approval resume should prefer the approval-owned run id');
   assert(/targetThreadId\s*\?\s*\{\s*threadId:\s*targetThreadId\s*\}/.test(decideApprovalSource), 'approval resume should only send a thread id resolved from the owning run');
   assert(/approval_already_decided/.test(decideApprovalSource) && /approval_stale/.test(decideApprovalSource), 'stale approval clicks should retire without surfacing a fatal approval error');
   assert(/runId:\s*approval\.runId/.test(ipc) && /toolCallId:\s*approval\.toolCallId/.test(ipc), 'approval list IPC should preserve run and tool-call ownership metadata');
   assert(/state\.agenticRunning\s*=\s*true/.test(decideApprovalSource), 'approved Agentic run should return to running state while continuing');
   assert(/승인됨/.test(decideApprovalSource), 'approved continuation should mark output with a Korean continuation message');
-  assert(/appendAgenticRunThinking\(runId,\s*event\.reasoning\)/.test(streamHandlerSource), 'Agentic reasoning stream should be stored as thinking, not mixed into answer text');
-  assert(/event\.reasoning[\s\S]*transcriptNeedsRender\s*=\s*true/.test(streamHandlerSource), 'Agentic reasoning stream should request a coalesced visible thinking update');
-  assert(/appendAgenticRunThinking\(runId,\s*agentic\.reasoning\)/.test(streamHandlerSource), 'Agentic progress reasoning should be stored as thinking');
-  assert(/agentic\.reasoning[\s\S]*transcriptNeedsRender\s*=\s*true/.test(streamHandlerSource), 'Agentic progress reasoning should request a coalesced visible thinking update');
+  assert(/appendAgenticRunThinking\(runId,\s*agentic\.reasoning\)/.test(runEventHandlerSource), 'Agentic progress reasoning should be stored as thinking');
+  assert(/agentic\.reasoning[\s\S]*transcriptNeedsRender\s*=\s*true/.test(runEventHandlerSource), 'Agentic progress reasoning should request a coalesced visible thinking update');
   assert(/reasoning_content\s*=\s*appendReadableTextChunk\(String\(pendingAssistant\.reasoning_content\s*\|\|\s*''\),\s*event\.reasoning\)/.test(chatStreamHandlerSource), 'Workspace thinking chunks should be joined with a readable boundary');
-  assert(!/appendAgenticRunOutput\(runId,\s*event\.reasoning\)/.test(streamHandlerSource), 'Agentic reasoning should not be appended as plain answer text');
+  assert(!/appendAgenticRunOutput\(runId,\s*agentic\.reasoning\)/.test(runEventHandlerSource), 'Agentic reasoning should not be appended as plain answer text');
   assert(/command:\s*commandText/.test(read('src/agentic/tools/terminalTool.ts')) && /cwd,/.test(read('src/agentic/tools/terminalTool.ts')), 'Terminal tool result should retain command and cwd context');
   assert(/function\s+eventTextField/.test(providerServer), 'Agentic provider stream should preserve text/reasoning whitespace in wire events');
   assert(/agenticRunIdFromClientRequest\(clientRequestId\)\s*\|\|\s*createAgenticRunId\(\)/.test(providerServer), 'Agentic provider should reuse renderer client request id as run id to avoid duplicate workspace history');
