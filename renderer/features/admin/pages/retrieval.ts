@@ -107,26 +107,6 @@ function createAdminRetrievalPage({ state, configHelpers, jobsView }) {
             <span class="admin-setting-label"><strong>Embedding timeout</strong><small>Embedding 응답을 기다리는 최대 시간입니다.</small></span>
             <span class="admin-setting-control admin-setting-value-control"><input id="adminWikiEmbeddingTimeoutMs" type="number" min="1000" value="60000" /><span class="admin-control-unit">ms</span></span>
           </label>
-          <label class="admin-setting-row" data-admin-setting-id="adminWikiRerankCandidateLimit">
-            <span class="admin-setting-label"><strong>Rerank candidates</strong><small>Reranker에 전달할 검색 후보 수입니다.</small></span>
-            <span class="admin-setting-control"><input id="adminWikiRerankCandidateLimit" type="number" min="1" max="100" value="24" /></span>
-          </label>
-          <label class="admin-setting-row" data-admin-setting-id="adminWikiRerankBatchSize">
-            <span class="admin-setting-label"><strong>Rerank batch</strong><small>한 번에 처리할 rerank 후보 수입니다.</small></span>
-            <span class="admin-setting-control"><input id="adminWikiRerankBatchSize" type="number" min="1" max="32" value="8" /></span>
-          </label>
-          <label class="admin-setting-row" data-admin-setting-id="adminWikiRerankMaxLength">
-            <span class="admin-setting-label"><strong>Rerank max tokens</strong><small>후보 한 건의 최대 토큰 수입니다.</small></span>
-            <span class="admin-setting-control"><input id="adminWikiRerankMaxLength" type="number" min="64" max="2048" value="512" /></span>
-          </label>
-          <label class="admin-setting-row" data-admin-setting-id="adminWikiRerankTimeoutMs">
-            <span class="admin-setting-label"><strong>Rerank timeout</strong><small>Reranker 응답을 기다리는 최대 시간입니다.</small></span>
-            <span class="admin-setting-control admin-setting-value-control"><input id="adminWikiRerankTimeoutMs" type="number" min="1000" value="20000" /><span class="admin-control-unit">ms</span></span>
-          </label>
-          <label class="admin-setting-row" data-admin-setting-id="adminWikiRerankScoreWeight">
-            <span class="admin-setting-label"><strong>Rerank weight</strong><small>최종 검색 점수에서 rerank가 차지하는 비율입니다.</small></span>
-            <span class="admin-setting-control"><input id="adminWikiRerankScoreWeight" type="number" min="0" max="1" step="0.05" value="0.8" /></span>
-          </label>
         </div>
       </details>
     `;
@@ -140,7 +120,7 @@ function createAdminRetrievalPage({ state, configHelpers, jobsView }) {
             <header class="admin-page-heading">
               <p class="eyebrow">CONFIGURATION</p>
               <h1 id="admin-retrieval-page-title">검색·근거</h1>
-              <p>검색 범위, 문맥 예산, embedding 및 rerank 정책을 관리합니다.</p>
+              <p>Local E5 semantic-first ranking과 BM25/trigram·graph fallback, 문맥 예산을 관리합니다.</p>
             </header>
             ${retrievalSettingsHtml()}
             ${retrievalAdvancedHtml()}

@@ -133,6 +133,7 @@ function main() {
   assert(!rendererContains(rendererSources, 'Open WebUI models'), 'Admin should not render Open WebUI model path label');
   assert(!rendererContains(rendererSources, 'Open WebUI chat'), 'Admin should not render Open WebUI chat path label');
   assert(readConfigFormSource.includes('cfg.apiPaths'), 'Admin config form should read and write apiPaths');
+  assert(!/rerank/i.test(readConfigFormSource), 'Admin config form should not read or write reranker settings');
   assert(rendererContains(rendererSources, 'placeholder="http://192.168.50.23:8080"'), 'Admin Base URL should be the immutable upstream base URL, not a full endpoint');
   assert(retrievalPageText.includes('class="admin-settings-list"'), 'Retrieval should use the shared settings-row layout');
   assert(retrievalPageText.includes('class="admin-aligned-range-control"'), 'Retrieval ranges should share one slider/value layout');
@@ -143,11 +144,21 @@ function main() {
     'adminUpstreamMaxBytes',
     'adminReversePacking',
     'adminWikiSemanticScoreThreshold',
-    'adminWikiEmbeddingTimeoutMs',
-    'adminWikiRerankCandidateLimit'
+    'adminWikiEmbeddingTimeoutMs'
   ]) {
     assert(retrievalPageText.includes(settingId), `Retrieval page should own ${settingId}`);
   }
+  for (const legacyId of [
+    'adminWikiRerankCandidateLimit',
+    'adminWikiRerankBatchSize',
+    'adminWikiRerankMaxLength',
+    'adminWikiRerankTimeoutMs',
+    'adminWikiRerankScoreWeight'
+  ]) {
+    assert(!rendererContains(rendererSources, legacyId), `Admin renderer should remove ${legacyId}`);
+  }
+  assert(/semantic-first/i.test(retrievalPageText), 'Retrieval page should describe semantic-first ranking');
+  assert(!/rerank/i.test(retrievalPageText), 'Retrieval page should not describe reranking');
   assert(!retrievalPageText.includes('adminFullRebuildVectorIndexBtn'), 'Retrieval page should not own vector maintenance actions');
   for (const operationId of [
     'adminPrewarmEmbeddingBtn',

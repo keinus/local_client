@@ -227,11 +227,6 @@ function createAdminConfigForm({
     setChecked('adminWikiIncludeNeedsRefreshInRag', cfg.wiki?.includeNeedsRefreshInRag === true);
     setValue('adminWikiSemanticScoreThreshold', cfg.wiki?.semanticScoreThreshold ?? 0.7);
     setValue('adminWikiEmbeddingTimeoutMs', cfg.wiki?.embeddingTimeoutMs || 60000);
-    setValue('adminWikiRerankCandidateLimit', cfg.wiki?.rerankCandidateLimit || 24);
-    setValue('adminWikiRerankBatchSize', cfg.wiki?.rerankBatchSize || 8);
-    setValue('adminWikiRerankMaxLength', cfg.wiki?.rerankMaxLength || 512);
-    setValue('adminWikiRerankTimeoutMs', cfg.wiki?.rerankTimeoutMs || 20000);
-    setValue('adminWikiRerankScoreWeight', cfg.wiki?.rerankScoreWeight ?? 0.8);
 
     setValue('adminLogLevel', cfg.logging?.level || 'INFO');
     setValue('adminLogRotateMaxBytes', bytesToAdminMegabytes(cfg.logging?.rotateMaxBytes, 20 * BYTES_PER_MB));
@@ -328,15 +323,6 @@ function createAdminConfigForm({
     cfg.wiki.embeddingBaseUrl = '';
     cfg.wiki.embeddingTokenEnv = 'UPSTREAM_BEARER_TOKEN';
     cfg.wiki.embeddingTimeoutMs = ensurePositiveInt(document.getElementById('adminWikiEmbeddingTimeoutMs').value, 'Embedding Timeout', 60000, 1000);
-    cfg.wiki.rerankProvider = 'local_transformers';
-    cfg.wiki.rerankModel = 'onnx-community/gte-multilingual-reranker-base';
-    cfg.wiki.rerankCandidateLimit = ensurePositiveInt(document.getElementById('adminWikiRerankCandidateLimit').value, 'Rerank Candidates', 24);
-    cfg.wiki.rerankBatchSize = ensurePositiveInt(document.getElementById('adminWikiRerankBatchSize').value, 'Rerank Batch', 8);
-    cfg.wiki.rerankMaxLength = ensurePositiveInt(document.getElementById('adminWikiRerankMaxLength').value, 'Rerank Max Tokens', 512, 64);
-    cfg.wiki.rerankTimeoutMs = ensurePositiveInt(document.getElementById('adminWikiRerankTimeoutMs').value, 'Rerank Timeout', 20000, 1000);
-    cfg.wiki.rerankScoreWeight = Number(document.getElementById('adminWikiRerankScoreWeight').value || 0.8);
-    cfg.wiki.rerankAllowRemoteModels = false;
-    cfg.wiki.rerankDtype = 'q8';
 
     cfg.logging.level = document.getElementById('adminLogLevel').value;
     cfg.logging.rotateMaxBytes = ensureMegabytesToBytes(document.getElementById('adminLogRotateMaxBytes').value, 'Rotate Max Size', 20 * BYTES_PER_MB);

@@ -10,8 +10,13 @@ const {
   defaultRagSettings,
   normalizeRagSettings
 } = require('../src/ragOptions');
-const { isWikiRerankEnabled, normalizeWikiRerankConfig } = require('../src/wikiReranker');
 const { loadOpenWebUiToken, saveOpenWebUiToken, tokenFilename } = require('../src/secretStore');
+
+const LEGACY_RERANK_KEYS = [
+  'rerankEnabled', 'rerankProvider', 'rerankModel', 'rerankCandidateLimit',
+  'rerankBatchSize', 'rerankMaxLength', 'rerankTimeoutMs', 'rerankScoreWeight',
+  'rerankAllowRemoteModels', 'rerankDtype'
+];
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -44,7 +49,7 @@ function baseConfig() {
       maxWikiPageChars: 40000,
       queryMaxPages: 8,
       bm25Limit: 20,
-      semanticLimit: 20,
+      semanticLimit: 60,
       semanticSearchEnabled: true,
       includeNeedsRefreshInRag: false,
       semanticScoreThreshold: 0.7,
@@ -60,16 +65,7 @@ function baseConfig() {
       rawSourceEditMode: 'replace_row',
       writeQueryAnswers: 'manual',
       defaultQueryOutputFormat: 'markdown',
-      vectorSyncMode: 'after_commit',
-      rerankProvider: 'local_transformers',
-      rerankModel: 'onnx-community/gte-multilingual-reranker-base',
-      rerankCandidateLimit: 24,
-      rerankBatchSize: 8,
-      rerankMaxLength: 512,
-      rerankTimeoutMs: 20000,
-      rerankScoreWeight: 0.8,
-      rerankAllowRemoteModels: false,
-      rerankDtype: 'q8'
+      vectorSyncMode: 'after_commit'
     },
     logging: { level: 'INFO', rotateMaxBytes: 1024, rotateMaxFiles: 5 }
   };
@@ -125,9 +121,10 @@ function main() {
   assert(!Object.prototype.hasOwnProperty.call(defaults.apiPaths, 'upstreamOpenWebUiModelCatalogPath'), 'Open WebUI model catalog path should not exist in default apiPaths');
   assert(!Object.prototype.hasOwnProperty.call(defaults.apiPaths, 'upstreamOpenWebUiChatCompletionsPath'), 'Open WebUI chat path should not exist in default apiPaths');
   assert(!Object.prototype.hasOwnProperty.call(defaults.apiPaths, 'upstreamOpenWebUiV1ChatCompletionsPath'), 'Open WebUI v1 chat path should not exist in default apiPaths');
-  assert(!Object.prototype.hasOwnProperty.call(defaults.wiki, 'rerankEnabled'), 'rerank enabled flag should not exist in default config');
-  assert(isWikiRerankEnabled({ wiki: { rerankEnabled: false, rerankProvider: 'disabled' } }) === true, 'rerank should remain enabled even for stale disabled settings');
-  assert(normalizeWikiRerankConfig({ wiki: { rerankEnabled: false, rerankProvider: 'disabled' } }).provider === 'local_transformers', 'stale disabled rerank provider should normalize to local_transformers');
+  assert(defaults.wiki.semanticLimit === 60, 'semantic candidate limit should default to 60');
+  for (const key of LEGACY_RERANK_KEYS) {
+    assert(!Object.prototype.hasOwnProperty.call(defaults.wiki, key), `default config should not contain legacy ${key}`);
+  }
   const freshRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-config-fresh-'));
   const freshConfig = loadRuntimeConfig(freshRoot);
   const freshPersisted = JSON.parse(fs.readFileSync(path.join(freshRoot, 'app-config.json'), 'utf8'));
@@ -220,7 +217,19 @@ function main() {
   persisted.wiki.semanticSearchEnabled = false;
   persisted.wiki.embeddingModel = '';
   persisted.wiki.embeddingDimensions = 0;
-  persisted.wiki.rerankEnabled = false;
+  persisted.wiki.semanticLimit = 20;
+  Object.assign(persisted.wiki, {
+    rerankEnabled: false,
+    rerankProvider: 'disabled',
+    rerankModel: 'legacy/model',
+    rerankCandidateLimit: 12,
+    rerankBatchSize: 2,
+    rerankMaxLength: 128,
+    rerankTimeoutMs: 1000,
+    rerankScoreWeight: 0.5,
+    rerankAllowRemoteModels: true,
+    rerankDtype: 'fp32'
+  });
   persisted.wiki.vectorSyncMode = 'manual';
   delete persisted.wiki.vectorSyncModeVersion;
   persisted.rag.contextCompactionEnabled = false;
@@ -238,7 +247,18 @@ function main() {
   assert(migrated.wiki.embeddingDtype === 'q8', 'persisted disabled embedding dtype should migrate to q8');
   assert(migrated.wiki.vectorSyncMode === 'after_commit', 'legacy manual vector sync should migrate to background after-commit mode');
   assert(migrated.wiki.vectorSyncModeVersion === 2, 'legacy vector sync should persist migration version 2');
-  assert(!Object.prototype.hasOwnProperty.call(migrated.wiki, 'rerankEnabled'), 'persisted rerank enabled flag should be removed while loading');
+  assert(migrated.wiki.semanticLimit === 60, 'legacy reranker config should migrate semanticLimit to 60');
+  for (const key of LEGACY_RERANK_KEYS) {
+    assert(!Object.prototype.hasOwnProperty.call(migrated.wiki, key), `loaded config should remove legacy ${key}`);
+  }
+  const savedMigrated = saveRuntimeConfig(migratedRoot, migrated);
+  const persistedMigrated = JSON.parse(fs.readFileSync(path.join(migratedRoot, 'app-config.json'), 'utf8'));
+  assert(savedMigrated.wiki.semanticLimit === 60, 'saved migrated config should keep semanticLimit 60');
+  assert(persistedMigrated.wiki.semanticLimit === 60, 'persisted migrated config should keep semanticLimit 60');
+  for (const key of LEGACY_RERANK_KEYS) {
+    assert(!Object.prototype.hasOwnProperty.call(savedMigrated.wiki, key), `save result should remove legacy ${key}`);
+    assert(!Object.prototype.hasOwnProperty.call(persistedMigrated.wiki, key), `persisted config should remove legacy ${key}`);
+  }
   assert(migrated.rag.contextCompactionEnabled === false, 'context compaction enabled flag should remain user-configurable');
   assert(!Object.prototype.hasOwnProperty.call(migrated.rag, 'contextCompactionUseLlm'), 'persisted compaction useLlm should be removed while loading');
   assert(!Object.prototype.hasOwnProperty.call(migrated.rag, 'contextCompactionTargetChars'), 'persisted compaction target chars should be removed while loading');
@@ -408,12 +428,6 @@ function main() {
   expectInvalid((c) => {
     c.wiki.embeddingDtype = 'fp16';
   }, 'wiki.embeddingDtype');
-  expectInvalid((c) => {
-    c.wiki.rerankProvider = 'external_api';
-  }, 'wiki.rerankProvider');
-  expectInvalid((c) => {
-    c.wiki.rerankScoreWeight = 1.5;
-  }, 'wiki.rerankScoreWeight');
   expectInvalid((c) => {
     c.wiki.embeddingProvider = 'openai_compatible';
     c.wiki.embeddingModel = '';

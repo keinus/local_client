@@ -98,11 +98,6 @@ function checkConfigFormConstruction() {
     'adminWikiIncludeNeedsRefreshInRag',
     'adminWikiSemanticScoreThreshold',
     'adminWikiEmbeddingTimeoutMs',
-    'adminWikiRerankCandidateLimit',
-    'adminWikiRerankBatchSize',
-    'adminWikiRerankMaxLength',
-    'adminWikiRerankTimeoutMs',
-    'adminWikiRerankScoreWeight',
     'adminLogLevel',
     'adminLogRotateMaxBytes',
     'adminLogRotateMaxFiles',
@@ -210,16 +205,7 @@ function checkConfigFormConstruction() {
       embeddingDtype: 'q8',
       embeddingBaseUrl: '',
       embeddingTokenEnv: 'UPSTREAM_BEARER_TOKEN',
-      embeddingTimeoutMs: 61000,
-      rerankProvider: 'local_transformers',
-      rerankModel: 'onnx-community/gte-multilingual-reranker-base',
-      rerankCandidateLimit: 30,
-      rerankBatchSize: 6,
-      rerankMaxLength: 640,
-      rerankTimeoutMs: 21000,
-      rerankScoreWeight: 0.75,
-      rerankAllowRemoteModels: false,
-      rerankDtype: 'q8'
+      embeddingTimeoutMs: 61000
     },
     logging: { level: 'DEBUG', rotateMaxBytes: 2097152, rotateMaxFiles: 7 },
     agentic: {
@@ -984,7 +970,7 @@ function checkAdminSettingsSearchAndDraft() {
     'ADMIN_SETTING_FIELDS', 'adminSettingById', 'groupAdminSearchResults',
     'searchAdminSettings'
   ], 'Admin search exports changed');
-  assert(searchModule.ADMIN_SETTING_FIELDS.length === 39, 'tracked Admin field count changed');
+  assert(searchModule.ADMIN_SETTING_FIELDS.length === 34, 'tracked Admin field count changed');
   assert(
     searchModule.searchAdminSettings('timeout').map((row) => row.id).includes('adminUpstreamTimeoutMs'),
     'timeout search missing connection setting'
@@ -1123,7 +1109,17 @@ function checkAdminRetrievalAndOperationsPages() {
   );
   const retrievalHtml = retrievalPage.html();
   assert(retrievalHtml.includes('id="adminReversePacking"'), 'reverse packing missing from retrieval');
-  assert(retrievalHtml.includes('id="adminWikiRerankScoreWeight"'), 'rerank settings missing');
+  for (const legacyId of [
+    'adminWikiRerankCandidateLimit',
+    'adminWikiRerankBatchSize',
+    'adminWikiRerankMaxLength',
+    'adminWikiRerankTimeoutMs',
+    'adminWikiRerankScoreWeight'
+  ]) {
+    assert(!retrievalHtml.includes(`id="${legacyId}"`), `legacy retrieval control remains: ${legacyId}`);
+  }
+  assert(/semantic-first/i.test(retrievalHtml), 'retrieval page should describe semantic-first ranking');
+  assert(!/rerank/i.test(retrievalHtml), 'retrieval page should not describe reranking');
   assert(!retrievalHtml.includes('id="adminFullRebuildVectorIndexBtn"'), 'maintenance leaked into retrieval');
 
   const operationsGuard = constructionGuard();

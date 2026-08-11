@@ -373,11 +373,6 @@ function bindAdminEvents({
     'adminWikiSemanticSearchEnabled',
     'adminWikiIncludeNeedsRefreshInRag',
     'adminWikiEmbeddingTimeoutMs',
-    'adminWikiRerankCandidateLimit',
-    'adminWikiRerankBatchSize',
-    'adminWikiRerankMaxLength',
-    'adminWikiRerankTimeoutMs',
-    'adminWikiRerankScoreWeight',
     'adminLogLevel',
     'adminLogRotateMaxBytes'
   ].forEach((id) => {

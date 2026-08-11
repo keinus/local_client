@@ -15,8 +15,12 @@ const DEFAULT_LOCAL_EMBEDDING_MODEL = 'intfloat/multilingual-e5-small';
 const DEFAULT_LOCAL_EMBEDDING_DIMENSIONS = 384;
 const DEFAULT_LOCAL_EMBEDDING_DEVICE = 'auto';
 const DEFAULT_LOCAL_EMBEDDING_DTYPE = 'q8';
-const DEFAULT_RERANK_MODEL = 'onnx-community/gte-multilingual-reranker-base';
 const VECTOR_SYNC_MODE_VERSION = 2;
+const LEGACY_WIKI_RERANK_KEYS = Object.freeze([
+  'rerankEnabled', 'rerankProvider', 'rerankModel', 'rerankCandidateLimit',
+  'rerankBatchSize', 'rerankMaxLength', 'rerankTimeoutMs', 'rerankScoreWeight',
+  'rerankAllowRemoteModels', 'rerankDtype'
+]);
 
 function configPath(dataRoot) {
   return path.join(dataRoot, 'app-config.json');
@@ -24,9 +28,6 @@ function configPath(dataRoot) {
 
 function stripPersistedSecrets(config) {
   const cloned = JSON.parse(JSON.stringify(config || {}));
-  if (cloned.wiki && Object.prototype.hasOwnProperty.call(cloned.wiki, 'rerankEnabled')) {
-    delete cloned.wiki.rerankEnabled;
-  }
   if (cloned.upstream && Object.prototype.hasOwnProperty.call(cloned.upstream, 'token')) {
     delete cloned.upstream.token;
   }
@@ -73,7 +74,7 @@ function defaultConfig() {
       maxWikiPageChars: 40000,
       queryMaxPages: 8,
       bm25Limit: 20,
-      semanticLimit: 20,
+      semanticLimit: 60,
       semanticSearchEnabled: true,
       includeNeedsRefreshInRag: false,
       semanticScoreThreshold: 0.7,
@@ -90,16 +91,7 @@ function defaultConfig() {
       writeQueryAnswers: 'manual',
       defaultQueryOutputFormat: 'markdown',
       vectorSyncMode: 'after_commit',
-      vectorSyncModeVersion: VECTOR_SYNC_MODE_VERSION,
-      rerankProvider: 'local_transformers',
-      rerankModel: DEFAULT_RERANK_MODEL,
-      rerankCandidateLimit: 24,
-      rerankBatchSize: 8,
-      rerankMaxLength: 512,
-      rerankTimeoutMs: 20000,
-      rerankScoreWeight: 0.8,
-      rerankAllowRemoteModels: false,
-      rerankDtype: 'q8'
+      vectorSyncModeVersion: VECTOR_SYNC_MODE_VERSION
     },
     logging: {
       level: 'INFO',
@@ -124,7 +116,7 @@ function mergeConfig(defaults, raw) {
   forceWikiDatabaseFileMode(merged);
   migrateUpstreamTimeout(merged, raw);
   migrateAlwaysOnLocalEmbedding(merged);
-  migrateAlwaysOnRerank(merged);
+  migrateRemovedWikiReranker(merged, raw);
   migrateBackgroundVectorSync(merged, raw);
   return merged;
 }
@@ -174,17 +166,13 @@ function migrateAlwaysOnLocalEmbedding(config) {
   return config;
 }
 
-function migrateAlwaysOnRerank(config) {
+function migrateRemovedWikiReranker(config, rawConfig: any = {}) {
   const wiki = config?.wiki;
   if (!wiki || typeof wiki !== 'object') return config;
-  delete wiki.rerankEnabled;
-  const provider = String(wiki.rerankProvider || '').trim().toLowerCase().replace(/-/g, '_');
-  if (!provider || provider === 'disabled') {
-    wiki.rerankProvider = 'local_transformers';
-  }
-  wiki.rerankModel = DEFAULT_RERANK_MODEL;
-  wiki.rerankAllowRemoteModels = false;
-  wiki.rerankDtype = 'q8';
+  const rawWiki = rawConfig?.wiki && typeof rawConfig.wiki === 'object' ? rawConfig.wiki : {};
+  const hadLegacyKeys = LEGACY_WIKI_RERANK_KEYS.some((key) => Object.prototype.hasOwnProperty.call(rawWiki, key));
+  if (hadLegacyKeys) wiki.semanticLimit = Math.max(60, Number(wiki.semanticLimit || 0));
+  for (const key of LEGACY_WIKI_RERANK_KEYS) delete wiki[key];
   return config;
 }
 
@@ -459,27 +447,6 @@ function validateRuntimeConfig(config) {
   }
   if (config.wiki.vectorSyncModeVersion != null) {
     assertPositiveInteger(config.wiki.vectorSyncModeVersion, 'wiki.vectorSyncModeVersion');
-  }
-  const rerankProvider = String(config.wiki.rerankProvider || 'local_transformers').trim().toLowerCase().replace(/-/g, '_');
-  if (rerankProvider !== 'local_transformers') {
-    throw new Error('invalid_config: wiki.rerankProvider must be local_transformers');
-  }
-  if (typeof config.wiki.rerankModel !== 'string' || config.wiki.rerankModel.trim() === '') {
-    throw new Error('invalid_config: wiki.rerankModel must be a non-empty string');
-  }
-  assertPositiveInteger(config.wiki.rerankCandidateLimit, 'wiki.rerankCandidateLimit');
-  assertPositiveInteger(config.wiki.rerankBatchSize, 'wiki.rerankBatchSize');
-  assertPositiveInteger(config.wiki.rerankMaxLength, 'wiki.rerankMaxLength');
-  assertPositiveInteger(config.wiki.rerankTimeoutMs, 'wiki.rerankTimeoutMs');
-  if (typeof config.wiki.rerankAllowRemoteModels !== 'boolean') {
-    throw new Error('invalid_config: wiki.rerankAllowRemoteModels must be boolean');
-  }
-  if (typeof config.wiki.rerankDtype !== 'string') {
-    throw new Error('invalid_config: wiki.rerankDtype must be a string');
-  }
-  const rerankScoreWeight = Number(config.wiki.rerankScoreWeight);
-  if (!Number.isFinite(rerankScoreWeight) || rerankScoreWeight < 0 || rerankScoreWeight > 1) {
-    throw new Error('invalid_config: wiki.rerankScoreWeight must be between 0 and 1');
   }
   assertPositiveNumber(config.logging.rotateMaxBytes, 'logging.rotateMaxBytes');
   assertPositiveNumber(config.logging.rotateMaxFiles, 'logging.rotateMaxFiles');
