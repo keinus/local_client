@@ -63,7 +63,7 @@ npm run start
 Admin은 여러 section으로 나뉩니다.
 
 - `연결`: Base URL, token, 모델 목록
-- `RAG`: retrieval, context, semantic vector, rerank
+- `RAG`: retrieval, context, semantic vector
 - `History`: 대화 저장소 검토
 - `고급`: API timeout, logging, reverse packing
 
@@ -342,7 +342,7 @@ Admin의 연결 section에서 다음 값을 설정합니다.
 - 기본 모델
 - Provider/API endpoint path
 
-설정 저장 후 provider request body limit, upstream idle timeout, rate limit, API path, RAG, Agentic, upstream 연결 설정은 실행 중인 runtime에 반영됩니다. 저장한 upstream token도 현재 profile과 같으면 즉시 적용됩니다. Provider listen host/port, Wiki 저장·검색·embedding/rerank 설정, logging 설정은 시작 시 구성된 store와 service가 계속 사용하므로 `재시작 필요`가 표시됩니다.
+설정 저장 후 provider request body limit, upstream idle timeout, rate limit, API path, RAG, Agentic, upstream 연결 설정은 실행 중인 runtime에 반영됩니다. 저장한 upstream token도 현재 profile과 같으면 즉시 적용됩니다. Provider listen host/port, Wiki 저장·검색·embedding 설정, logging 설정은 시작 시 구성된 store와 service가 계속 사용하므로 `재시작 필요`가 표시됩니다.
 
 기본 endpoint path:
 
@@ -428,7 +428,7 @@ Semantic vector는 기본 ON이며 bundled multilingual E5 local embedding을 �
 | embedding dimensions | `384` |
 | embedding device | `auto` |
 | embedding dtype | `q8` |
-| semantic limit | `20` |
+| semantic limit | `60` |
 | vector sync mode | `after_commit` |
 
 Vector relevance는 cosine distance를 `1 / (1 + distance)`로 변환합니다. `semanticScoreThreshold` 미만의 vector hit는 제거됩니다. 값을 `0`으로 두면 cutoff를 끕니다.
@@ -439,27 +439,45 @@ Admin의 `Warm embedding`은 사용자가 눌렀을 때만 모델을 미리 적�
 
 Wiki가 생성되거나 갱신되면 semantic vector queue는 기본 `after_commit` 모드에서 짧게 지연·병합된 뒤 전용 vector drain 프로세스에서 자동 처리됩니다. SQLite queue 조회, embedding text 준비, hash 계산, LanceDB write/finalize는 Electron 메인 이벤트 루프에서 실행하지 않습니다. 앱 재시작 때 남아 있는 queue도 자동으로 이어서 처리합니다. 기존 설치의 과거 기본값 `manual`은 최초 로드 때 `vectorSyncModeVersion=2`와 함께 `after_commit`으로 한 번 마이그레이션됩니다. 이후 `manual` 모드를 명시한 환경에서는 Admin drain을 실행할 때까지 queue를 유지합니다.
 
-### Local rerank
+### Semantic-first 검색
 
-Local rerank는 BM25, trigram, semantic, graph로 모은 후보를 CPU cross-encoder로 다시 정렬합니다. 항상 적용되며 별도 on/off 설정은 없습니다.
+한국어와 영문을 지원하는 bundled `intfloat/multilingual-e5-small`이 검색의 첫 tier를 담당합니다. `auto` device는 Intel을 포함한 WebGPU fp32를 먼저 시도하고, 사용할 수 없으면 CPU q8과 CPU fp32 순서로 fallback합니다.
 
-기본값:
+```text
+multilingual E5 semantic candidates
+-> semantic-tier order
+-> BM25/trigram-only fallback
+-> graph-only fallback
+-> Top-K hydration
+-> citation context
+```
 
-| 설정 | 기본값 |
-| --- | --- |
-| provider | `local_transformers` |
-| model | `onnx-community/gte-multilingual-reranker-base` |
-| candidate limit | `24` |
-| batch size | `8` |
-| max length | `512` |
-| timeout ms | `20000` |
-| score weight | `0.8` |
-| allow remote models | `false` |
-| dtype | `q8` |
+Semantic 후보 상한은 60, metadata union 상한은 100입니다. BM25와 semantic 점수를 가중합하거나 RRF로 합치지 않고 tier 순서를 고정하므로 BM25 점수가 semantic 결과를 덮지 않습니다. Lexical tier 안에서는 UUID·CVE·혼합 영숫자 같은 식별자형 term이 제목·요약·태그·경로에 정확히 일치할 때만 작은 tie-break bonus를 적용합니다. 최종 Top-K를 고른 뒤에만 SQLite 본문을 hydrate합니다. trace의 `ranking_ms`는 정렬 시간, `hydrate_ms`는 이 본문 적재 시간을 뜻합니다.
 
-패키지에는 기본 q8 reranker 파일이 `resources/models/transformers/onnx-community/gte-multilingual-reranker-base/` 아래에 포함됩니다. tokenizer는 Transformers.js를 사용하고 ONNX session은 `onnxruntime-node`로 CPU에서 직접 실행합니다. 모델은 8192 token까지 지원하지만 기본 `rerankMaxLength`는 노트북 latency를 우선해 512로 유지합니다. 런타임에서는 원격 모델 다운로드를 허용하지 않으므로 offline 환경에서도 기본 rerank가 로컬 파일만 사용합니다.
+기존 설치의 설정에 `rerank*` 키가 남아 있으면 불러오기·저장 과정에서 제거됩니다. 이 마이그레이션은 이전 semantic 후보 상한도 최소 60으로 올리며, 사용자에게 별도의 정렬 가중치나 모델 설정을 노출하지 않습니다.
 
-Reranker tokenizer와 ONNX session은 앱 시작 후 1.5초 지연된 background prewarm으로 준비합니다. 앱 시작 자체를 기다리게 하지는 않으며, 첫 검색이 prewarm과 겹치면 같은 model-load promise를 재사용합니다.
+Locked 평가의 승인 기준:
+
+| Metric | 기준 |
+| --- | ---: |
+| Hit@5 | `>= 0.70` |
+| nDCG@5 | `>= 0.4876322040467079` |
+| hard-negative pair accuracy | `>= 0.50` |
+| hard-negative outrank rate | `<= 0.40` |
+| warm search p95 | `<= 200 ms` |
+| semantic-first ranking p95 | `<= 1 ms` |
+
+언어 slice별 Hit@5/nDCG@5 하한:
+
+| Slice | Hit@5 | nDCG@5 |
+| --- | ---: | ---: |
+| `ko-ko` | `0.7666666666666667` | `0.5392236128228967` |
+| `en-en` | `0.90` | `0.7112411471351603` |
+| `ko-en` | `0.30` | `0.13984282650573865` |
+| `en-ko` | `0.35` | `0.24913457201178443` |
+| `exact` | `1.00` | `0.8436111914157038` |
+
+Validation 평가의 승인 하한은 Hit@5 `0.75`, nDCG@5 `0.5331530121845518`, hard-negative pair accuracy `0.50`이며 hard-negative outrank rate 상한은 `0.40`입니다.
 
 ### 운영 상태
 
@@ -553,11 +571,9 @@ npm run benchmark:wiki-vector-drain -- --mode=stub --fixture=create --docs=4 --c
 
 raw-only 검색에서는 graph expansion을 사용하지 않습니다.
 
-### 4.6 Rerank
+### 4.6 Semantic-first ranking
 
-rerank가 켜져 있으면 상위 후보를 query-document pair로 scoring합니다. rerank score는 모델 relevance와 기존 retrieval score를 `rerankScoreWeight`로 섞은 composite score입니다.
-
-Timeout이 발생하면 해당 worker를 종료하고 기존 search score 정렬로 fallback합니다.
+E5 semantic hit은 각 문서의 가장 높은 chunk relevance로 중복을 제거하고 첫 tier에 둡니다. semantic에 포함되지 않은 BM25/trigram 문서를 다음 tier에, 검색 관계로만 발견한 graph 문서를 마지막 tier에 둡니다. 결과는 `search_score`, downstream context는 `score` 하나만 사용합니다. Semantic vector가 준비되지 않았거나 실패하면 BM25/trigram과 graph fallback만으로 같은 검색 요청을 계속 처리합니다.
 
 ### 4.7 Context 조립
 
@@ -935,10 +951,12 @@ npm run smoke:open-source-license-notice
 npm run smoke:packaged-lancedb-deps
 ```
 
-실제 LLM 또는 모델 다운로드가 필요한 검증:
+실제 bundled E5 또는 LLM이 필요한 검증:
 
 ```bash
-npm run smoke:wiki-reranker-real
+npm run benchmark:wiki-search-fusion -- --mode semantic-first-validation
+npm run benchmark:wiki-search-fusion -- --mode semantic-first-locked --warm-runs 20
+npm run smoke:search-semantic-first-bundled-assets
 npm run smoke:rag-chat-40-docs:real
 npm run smoke:rag-chat-40-docs:real-natural
 ```
@@ -1014,21 +1032,9 @@ Workspace는 history compaction summary를 사용해 payload를 줄이려고 시
 - `full rebuild required` 또는 vector table identity mismatch가 표시되는지
 - repair resync, drain, 또는 explicit full rebuild가 필요한지
 
-### Rerank가 실패합니다
+### 검색 순서 품질이나 지연을 확인하고 싶습니다
 
-확인할 것:
-
-- `@huggingface/transformers` 설치 상태
-- bundled reranker 모델 파일 위치
-- offline 모델 cache 위치
-- `LOCAL_RAG_TRANSFORMERS_MODEL_PATH`
-- timeout과 max length
-
-실제 모델 검증:
-
-```bash
-npm run smoke:wiki-reranker-real
-```
+current Wiki가 E5 table에 모두 반영됐는지 먼저 확인하고, `npm run benchmark:wiki-search-fusion -- --mode semantic-first-locked --warm-runs 20`으로 승인 품질·지연 기준을 검사합니다. trace의 `ranking_ms`가 높으면 후보 정렬 경로를, `hydrate_ms`가 높으면 SQLite Top-K 본문 적재 경로를 점검합니다. Semantic vector가 실패한 상태에서는 BM25/trigram fallback만 사용되므로 한국어·영문 의미 검색 품질이 낮아질 수 있습니다.
 
 ### raw source가 답변에 안 들어갑니다
 
@@ -1045,7 +1051,7 @@ npm run smoke:wiki-reranker-real
 
 - 처음에는 BM25와 trigram 기본 검색만으로 시작합니다.
 - semantic vector는 기본 ON 상태로 유지합니다.
-- 검색 순서가 어색할 때 local rerank 후보 수와 max length를 조정합니다.
+- 검색 순서가 어색할 때 vector queue와 table identity를 확인하고 locked 품질 benchmark를 실행합니다.
 - raw source는 바로 답변에 쓰지 말고 Wiki page로 정리합니다.
 - UI 변경 후에는 관련 Playwright/CDP smoke를 우선 실행합니다.
 - 보안 기본값인 Electron sandbox와 context isolation은 약화하지 않습니다.

@@ -40,7 +40,7 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 - raw source와 검토된 Wiki page를 명확히 분리한다.
 - Chat 답변은 Wiki 근거와 citation trace를 남긴다.
 - upstream 모델 서버는 교체 가능해야 한다.
-- semantic vector와 rerank는 로컬 모델을 기본으로 사용한다.
+- 한국어·영문 semantic vector는 bundled E5 로컬 모델을 기본으로 사용한다.
 - Agentic 작업은 workspace policy와 approval gate를 통해 통제한다.
 - 주요 동작은 smoke script로 반복 검증할 수 있어야 한다.
 - README, PRD, spec이 같은 제품 방향과 용어를 사용해야 한다.
@@ -187,7 +187,7 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 | PRD-RAG-004 | 사용자는 citation modal에서 근거 문서를 확인할 수 있어야 한다. | P0 |
 | PRD-RAG-005 | RAG trace는 검색, 포함, 생략, budget 정보를 제공해야 한다. | P1 |
 | PRD-RAG-006 | semantic vector가 실패해도 BM25/trigram 검색은 계속 동작해야 한다. | P0 |
-| PRD-RAG-007 | rerank가 실패해도 검색 전체가 실패하면 안 된다. | P0 |
+| PRD-RAG-007 | 검색은 E5 semantic tier, BM25/trigram-only fallback, graph-only fallback 순서를 유지하고 Top-K 선택 뒤 본문을 hydrate해야 한다. | P0 |
 | PRD-RAG-008 | upstream body budget 초과 시 context/history fitting을 수행해야 한다. | P0 |
 | PRD-RAG-009 | 기본 검색과 RAG는 freshness가 `current`인 Wiki만 사용하고 `needs_refresh` 또는 충돌 page는 검토·적용 전까지 후보에서 제외해야 한다. | P0 |
 | PRD-RAG-010 | Chat RAG는 명시적으로 자동 승인된 read-only 데이터 MCP 검색 결과를 기존 citation/budget 경로에 포함하고 MCP 실패 시 Wiki-only로 계속해야 한다. | P0 |
@@ -238,7 +238,7 @@ Agentic session, memory, approval, process 상태는 앱의 `data/agentic` home�
 | PRD-ADMIN-002 | model catalog sync와 model profile 확인을 제공해야 한다. | P0 |
 | PRD-ADMIN-003 | RAG context budget, 통합 근거 Top-K, MCP 근거 포함 여부를 조정할 수 있어야 한다. | P1 |
 | PRD-ADMIN-004 | semantic vector 상태와 vector repair/rebuild 기능을 제공해야 한다. | P0 |
-| PRD-ADMIN-005 | local rerank 설정과 상태를 확인할 수 있어야 한다. | P1 |
+| PRD-ADMIN-005 | semantic ranking과 Top-K hydration 시간을 구분해 확인할 수 있어야 한다. | P1 |
 | PRD-ADMIN-006 | Agentic tool policy와 process 상태를 확인할 수 있어야 한다. | P1 |
 | PRD-ADMIN-007 | runtime status와 logging level을 확인/조정할 수 있어야 한다. | P1 |
 | PRD-ADMIN-008 | Agentic MCP JSON 설정, server status, reload/test 기능을 제공해야 한다. | P1 |
@@ -272,7 +272,7 @@ Agentic session, memory, approval, process 상태는 앱의 `data/agentic` home�
 
 ### 8.3 Reliability
 
-- semantic vector, rerank, upstream stream, Agentic tool call 실패는 구조화된 오류 또는 fallback으로 처리한다.
+- semantic vector, upstream stream, Agentic tool call 실패는 구조화된 오류 또는 fallback으로 처리한다.
 - 앱 시작 실패는 bootstrap error log에 남긴다.
 - 긴 RAG/history 요청은 upstream body budget fitting을 거친다.
 - MCP, embedding, automatic vector drain은 앱 소유 utility process에서 격리하고 비정상 종료 후 다음 요청에서 재생성한다.
@@ -284,7 +284,10 @@ Agentic session, memory, approval, process 상태는 앱의 `data/agentic` home�
 - RAG 검색은 worker에서 수행해 UI blocking을 피한다.
 - automatic vector drain은 utility process에서 수행하고, 명시적 vector sync/rebuild와 import는 취소 가능한 job 흐름을 따른다.
 - MCP server connection과 discovery cache는 Chat RAG, Agentic, approval replay, Admin 사이에서 재사용한다.
-- rerank는 local CPU q8 모델을 기본으로 하며 candidate limit과 max length로 latency를 제한한다.
+- semantic 후보 상한은 60, metadata union 상한은 100으로 제한하고 최종 Top-K만 hydrate한다.
+- locked 검색 평가는 Hit@5 `>= 0.70`, nDCG@5 `>= 0.4876322040467079`, hard-negative pair accuracy `>= 0.50`, hard-negative outrank rate `<= 0.40`을 만족해야 한다.
+- locked latency는 warm search p95 `<= 200 ms`, semantic-first ranking p95 `<= 1 ms`를 만족해야 한다.
+- 언어 slice Hit@5/nDCG@5 하한은 `ko-ko` `0.7666666666666667/0.5392236128228967`, `en-en` `0.90/0.7112411471351603`, `ko-en` `0.30/0.13984282650573865`, `en-ko` `0.35/0.24913457201178443`, exact `1.00/0.8436111914157038`이다.
 - context budget은 모델 context window와 upstream body byte budget을 함께 고려한다.
 
 ### 8.5 Maintainability
@@ -340,7 +343,7 @@ README는 다음 순서로 읽혀야 한다.
 
 - `사유 기록` 표시명과 `PersonalArchive` artifact naming
 - SQLite 기반 raw/Wiki/history와 revision·freshness·change set 관리
-- FTS/trigram, bundled E5 vector, local GTE rerank, citation-aware RAG
+- FTS/trigram fallback, bundled E5 semantic-first ranking, citation-aware RAG
 - Chat/Agentic image·text attachment와 conversation find
 - workspace-scoped Agentic runtime, thread model lock, approval replay, skills와 slash command
 - stdio MCP ZIP/manifest/manual 설치, persistent connection reuse, Agentic full capability와 read-only Chat RAG
@@ -366,7 +369,7 @@ README는 다음 순서로 읽혀야 한다.
 
 ### Phase 2. Retrieval and Agentic foundation — 완료
 
-- local semantic vector/rerank와 context budget fitting
+- local semantic-first vector search와 context budget fitting
 - workspace Agentic, approval replay, session/memory/process/skills
 - Wiki lifecycle, materialize, change set, import/export
 

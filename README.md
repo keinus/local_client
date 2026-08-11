@@ -27,7 +27,7 @@ raw source -> reviewed Wiki -> cited answer -> reusable archive
 - **원본과 근거를 섞지 않는다.** raw source는 revision이 남는 원본 보관층이고, 답변 근거는 검토된 Wiki page가 맡습니다.
 - **정리 지식은 원본을 따라간다.** source가 바뀌면 연결된 Wiki를 `갱신 필요`로 표시하고 기본 검색/RAG에서 제외합니다. LLM 변경 세트를 검토·적용해 claim과 evidence를 함께 최신화하면 다시 답변 근거가 됩니다. 고급 호환 옵션 `wiki.includeNeedsRefreshInRag`의 기본값은 `false`입니다.
 - **답변에는 출처가 남아야 한다.** Chat 답변은 `[D1]`, `[D2]` 형식 citation과 trace를 통해 어떤 문서가 쓰였는지 드러냅니다.
-- **로컬 검색을 기본값으로 삼는다.** SQLite FTS, trigram, local embedding, local rerank를 조합해 개인 지식 저장소를 검색합니다.
+- **로컬 검색을 기본값으로 삼는다.** SQLite FTS, trigram, bundled multilingual E5 semantic search를 조합해 개인 지식 저장소를 검색합니다.
 - **자동 작업은 통제 가능해야 한다.** Agentic 실행은 workspace policy와 approval gate를 거쳐 file, patch, terminal, process 작업을 수행합니다.
 
 ## 핵심 경험
@@ -178,7 +178,6 @@ Admin은 런타임 연결과 기본 정책을 관리합니다.
 - `갱신 필요` Wiki를 기본 RAG에 포함할지 결정하는 명시적 고급 옵션(기본 off)
 - semantic vector 상태와 내장 embedding runtime 확인
 - vector drain, repair resync, explicit full rebuild
-- local rerank model과 재정렬 튜닝 설정
 - history review
 - runtime status와 vector status 요약
 - Agentic tool policy, MCP server 상태, process 상태, approval 기본값
@@ -204,15 +203,18 @@ Chat 답변은 자동으로 지식이 되지 않습니다. 사용자가 답변�
 
 ## 검색과 RAG
 
-Wiki 검색은 여러 신호를 합쳐 문서를 정렬합니다.
+Wiki 검색은 질문에서 phrase, UUID, CVE, MITRE ATT&CK ID, STIX-like ID, 특수문자 포함 token을 추출한 뒤 다음 고정 순서로 문서를 정렬합니다.
 
-1. 질문에서 phrase, UUID, CVE, MITRE ATT&CK ID, STIX-like ID, 특수문자 포함 token을 추출합니다.
-2. SQLite FTS5 BM25로 `title`, `summary`, `body_text`, `body_markdown`, `tags_text`를 검색합니다.
-3. trigram FTS로 특수문자와 식별자 검색을 보강합니다.
-4. Bundled multilingual E5 local embeddings와 LanceDB semantic search를 추가합니다.
-5. link, backlink, shared evidence, tag 기반 graph expansion을 추가합니다.
-6. local cross-encoder rerank를 적용합니다.
-7. context budget과 요청 Top-K를 적용해 `[D#]` citation context로 조립합니다.
+```text
+multilingual E5 semantic candidates
+-> semantic-tier order
+-> BM25/trigram-only fallback
+-> graph-only fallback
+-> Top-K hydration
+-> citation context
+```
+
+Semantic 후보가 있으면 E5 순서를 우선하고, semantic 결과에 포함되지 않은 BM25/trigram 후보와 graph-only 후보를 차례로 보강합니다. Lexical tier 안에서는 UUID·CVE·혼합 영숫자 같은 식별자형 term이 제목·요약·태그·경로에 정확히 일치할 때만 작은 우선순위를 줘, 같은 일반 단어가 많은 짧은 문서가 식별자 문서를 앞서는 경우를 막습니다. 최종 Top-K가 정해진 뒤에만 SQLite 본문을 hydrate하므로 모델 기반 query-document 재채점 없이도 검색 지연과 메모리 사용을 제한합니다.
 
 `rag.mcpSearchEnabled=true`이고 MCP 전체 설정이 활성화된 경우, 앱은 `autoApproveReadOnly=true`인 서버에서 `readOnlyHint=true`로 선언된 데이터 검색 도구만 추가 호출합니다. Airgap Docs의 `list_libraries`/`query_docs`와 Air-gap SAST의 `search_rules`가 기본 어댑터에 포함됩니다. MCP hit은 Wiki hit과 동일한 Top-K·문자·요청 byte budget 및 citation audit를 통과하며, MCP가 느리거나 실패해도 Wiki 검색은 계속됩니다.
 
@@ -220,11 +222,13 @@ MCP stdio 서버는 앱이 소유한 별도 utility process에서 관리됩니�
 
 Chat RAG 상세 trace의 MCP 서버 행에는 `connection_reused`, `wait_ms`, `discovery_ms`, `tool_ms`, `restart_count`가 표시됩니다. `MCP warm`은 기존 연결과 discovery cache를 재사용한 요청, `MCP cold`는 시작 또는 discovery 비용을 낸 요청, `MCP timeout`은 요청별 `mcpSearchTimeoutMs` 안에 끝나지 않은 요청입니다. Admin > MCP에서는 서버별 warm/cold 상태, 최근 discovery/call 시간, 재시작 횟수와 redaction된 마지막 오류를 확인할 수 있습니다.
 
-Semantic vector는 기본 ON입니다. `wiki.embeddingProvider` 기본값은 `local_transformers`이고, 내장 모델은 `intfloat/multilingual-e5-small` (384 dims)로 고정됩니다. query 입력은 `query:`, 문서 chunk 입력은 `passage:` prefix를 붙입니다. 색인은 계속 chunk 단위로 저장·검색하며, Markdown 구조로 후보 경계를 빠르게 잡은 뒤 실제 E5 tokenizer로 각 최종 passage를 검증합니다. 기본 body target은 384 content token, overlap은 최대 64 content token입니다. title·summary·tags를 합친 metadata는 body 예산을 남기기 위해 특수 토큰을 포함해 최대 128 token으로 잘릴 수 있으며, 최종 passage 전체는 모델 특수 토큰까지 포함해 512 token을 넘지 않습니다. `auto` device는 WebGPU fp32를 먼저 시도하고 실패하면 CPU q8, CPU fp32 순서로 fallback합니다. fallback 결과는 저장 설정으로 쓰지 않고 runtime 상태로만 표시합니다.
+Semantic vector는 기본 ON입니다. `wiki.embeddingProvider` 기본값은 `local_transformers`이고, 한국어와 영문을 지원하는 내장 모델은 `intfloat/multilingual-e5-small` (384 dims)로 고정됩니다. query 입력은 `query:`, 문서 chunk 입력은 `passage:` prefix를 붙입니다. 색인은 계속 chunk 단위로 저장·검색하며, Markdown 구조로 후보 경계를 빠르게 잡은 뒤 실제 E5 tokenizer로 각 최종 passage를 검증합니다. 기본 body target은 384 content token, overlap은 최대 64 content token입니다. title·summary·tags를 합친 metadata는 body 예산을 남기기 위해 특수 토큰을 포함해 최대 128 token으로 잘릴 수 있으며, 최종 passage 전체는 모델 특수 토큰까지 포함해 512 token을 넘지 않습니다. `auto` device는 Intel을 포함한 WebGPU fp32를 먼저 시도하고 실패하면 CPU q8, CPU fp32 순서로 fallback합니다. fallback 결과는 저장 설정으로 쓰지 않고 runtime 상태로만 표시합니다.
 
 Admin의 Semantic Vector 카드에서는 embedding을 명시적으로 미리 준비하고, drain/rebuild의 처리 속도, 경과 시간, ETA, write batch 수를 확인할 수 있습니다. 앱 시작만으로 모델을 자동 적재하지는 않습니다. 로컬 embedding text batch는 메모리 안전 한도인 CPU 4개/WebGPU 8개를 유지하고, SQLite/LanceDB 문서 쓰기는 별도로 최대 32개 또는 본문 512 KiB 단위로 묶습니다. Full rebuild는 빈 table에 append-only로 기록한 뒤 작업 끝에 한 번만 optimize/index 점검을 수행합니다. 성공한 physical write는 작은 durable finalize marker로 추적하므로 앱이 중간 종료돼도 다음 drain에서 본문 전체를 메모리에 보관하거나 다시 임베딩하지 않고 상태 반영을 복구할 수 있습니다. 임베딩이 꺼진 동안 문서가 바뀌었거나 현재 embedding fingerprint의 LanceDB table과 마지막 완료 table이 다르면 durable `full rebuild required` 상태를 남깁니다. 명시적 full rebuild가 같은 generation에서 완전히 끝날 때만 이 상태를 해제하며, 그전에는 semantic vector만 건너뛰고 BM25/trigram 검색은 계속 동작합니다.
 
-Local rerank는 항상 적용됩니다. 기본 모델은 `onnx-community/gte-multilingual-reranker-base`이며, tokenizer는 Transformers.js를 사용하고 q8 ONNX session은 `onnxruntime-node`로 CPU에서 직접 실행합니다. 모델 자체는 8192 token까지 지원하지만, 노트북 latency를 우선해 기본 `rerankMaxLength`는 512로 유지합니다.
+Semantic 후보 상한은 60, metadata union 상한은 100으로 고정됩니다. 검색 trace는 정렬 단계의 `ranking_ms`와 Top-K 본문 적재 단계의 `hydrate_ms`를 기록합니다. 과거 설정에 남은 `rerank*` 키는 불러오기·저장 과정에서 제거되며, 이전 설치의 semantic 후보 상한은 최소 60으로 마이그레이션됩니다.
+
+버전 관리되는 locked 평가의 승인 하한은 Hit@5 `0.70`, nDCG@5 `0.4876322040467079`, hard-negative pair accuracy `0.50`이고, hard-negative outrank rate 상한은 `0.40`입니다. warm search p95는 `200 ms` 이하, semantic-first ranking p95는 `1 ms` 이하를 요구합니다. 언어별 Hit@5/nDCG@5 하한은 `ko-ko` `0.7666666666666667/0.5392236128228967`, `en-en` `0.90/0.7112411471351603`, `ko-en` `0.30/0.13984282650573865`, `en-ko` `0.35/0.24913457201178443`, exact `1.00/0.8436111914157038`입니다.
 
 ## Agentic runtime
 
@@ -439,7 +443,6 @@ upstream token과 provider key는 config JSON에 저장하지 않고 local AES-G
 │  ├─ historyStore.ts              # SQLite 기반 chat thread 저장
 │  ├─ wikiStore.ts                 # SQLite Wiki, FTS, import/export, materialize
 │  ├─ wikiVectorStore.ts           # embedding 호출과 LanceDB vector index
-│  ├─ wikiReranker.ts              # Transformers.js local rerank
 │  ├─ contextAssembler.ts          # citation context packing
 │  ├─ contextCompactor.ts          # 긴 context 압축
 │  ├─ llmClient.ts                 # OpenAI 호환 LLM 호출 공통 유틸
@@ -453,7 +456,7 @@ upstream token과 provider key는 config JSON에 저장하지 않고 local AES-G
 ├─ resources/
 │  ├─ prompts/                     # runtime prompt templates
 │  ├─ mcp/                         # packageable MCP runtime resources
-│  ├─ models/transformers/         # bundled embedding/reranker models
+│  ├─ models/transformers/         # bundled E5 embedding model
 │  ├─ skills/                      # bundled/optional Agentic skills
 │  ├─ THIRD_PARTY_MODELS.md
 │  └─ licenses/
@@ -555,10 +558,12 @@ npm run smoke:help-about-menu
 npm run smoke:open-source-license-notice
 ```
 
-실제 모델 다운로드와 네트워크가 필요한 검증:
+실제 bundled E5 모델이 필요한 검색 품질 검증:
 
 ```bash
-npm run smoke:wiki-reranker-real
+npm run benchmark:wiki-search-fusion -- --mode semantic-first-validation
+npm run benchmark:wiki-search-fusion -- --mode semantic-first-locked --warm-runs 20
+npm run smoke:search-semantic-first-bundled-assets
 npm run smoke:rag-chat-40-docs:real
 npm run smoke:rag-chat-40-docs:real-natural
 ```
@@ -616,9 +621,9 @@ upstream Base URL이나 기본 모델이 비어 있거나 호출에 실패했을
 
 `wiki.embeddingProvider` 기본값은 `local_transformers`입니다. Bundled multilingual E5 모델 파일, LanceDB native module, vector queue/reindex 이유, `full rebuild required`와 table identity 상태, WebGPU fallback 상태를 Admin에서 확인하세요. 전체 재구축이 필요하다고 표시되면 증분 repair가 아니라 `Full rebuild`를 실행해야 하며, 완료 전에도 BM25/trigram 검색은 계속 사용할 수 있습니다.
 
-### Local rerank가 느립니다
+### 검색 순서 품질을 확인하고 싶습니다
 
-rerank는 CPU에서 query-document pair를 다시 scoring합니다. 느리면 `rerankCandidateLimit`, `rerankBatchSize`, `rerankMaxLength`를 줄이세요.
+먼저 semantic vector 상태와 current Wiki의 색인 완료 여부를 확인하고 `npm run benchmark:wiki-search-fusion -- --mode semantic-first-locked --warm-runs 20`을 실행하세요. 상세 trace의 `ranking_ms`와 `hydrate_ms`로 후보 정렬과 본문 적재 중 어느 단계가 느린지 구분할 수 있습니다.
 
 ### raw source가 채팅 근거로 바로 쓰이지 않습니다
 
