@@ -285,7 +285,6 @@ function main() {
     ]],
     ['renderWikiReadDetail', ['data-wiki-ai-edit']],
     ['renderWikiKnowledgeWorkbench', ['data-wiki-new-page']],
-    ['renderWikiRevisionPanel', ['data-wiki-show-revisions', 'data-wiki-restore-revision']],
     ['renderWikiLintPanel', ['data-wiki-run-lint']],
     ['mountKnowledgeView', ['data-wiki-import-markdown-folder']],
     ['renderWikiImportPanel', ['data-wiki-import-pick-folder']],
@@ -338,8 +337,6 @@ function main() {
     'wikiGetChangeSet',
     'wikiApplyChangeSet',
     'wikiRejectChangeSet',
-    'wikiListRevisions',
-    'wikiRestoreRevision',
     'wikiRunLint',
     'wikiDraftEditWithLlm',
     'wikiCreateFolder',
@@ -422,6 +419,14 @@ function main() {
   assert(knowledgeTreeText.includes('renderWikiTreeLeaf'), 'wiki navigator should render compact page leaf rows');
   assert(knowledgeTreeText.includes('wiki-tree-list'), 'wiki navigator should expose a tree list class');
   assert(knowledgeTreeText.includes('wikiTreeCollapsedPaths'), 'wiki navigator should support collapsed tree folders');
+  assert(knowledgeViewText.includes('data-wiki-toggle-explorer'), 'Wiki explorer collapse control missing');
+  assert(knowledgeViewText.includes('data-wiki-explorer-resizer'), 'Wiki explorer resizer missing');
+  assert(!knowledgeViewText.includes('wiki-navigator-search-panel'), 'duplicate navigator panel must be removed');
+  assert(stylesText.includes('--wiki-explorer-width'), 'explorer width CSS variable missing');
+  assert(
+    /grid-template-columns:\s*var\(--wiki-explorer-width\)\s+minmax\(0,\s*1fr\)/.test(stylesText),
+    'reader-first grid missing'
+  );
   assert(knowledgeControllerText.includes('loadWikiTreeChildren'), 'wiki tree should load children on demand');
   assert(knowledgeControllerText.includes("loadWikiTreeChildren('wiki', 'wiki'"), 'wiki refresh should load only the wiki root tree');
   assert(knowledgeControllerText.includes("loadWikiTreeChildren('raw', 'raw'"), 'wiki refresh should load only the raw root tree');
@@ -502,6 +507,12 @@ function main() {
   assert(knowledgeViewText.includes('renderWikiReadDetail'), 'wiki read detail layout missing');
   assert(knowledgeViewText.includes('renderWikiDocContextPanel'), 'wiki context renderer missing');
   assert(knowledgeViewText.includes('renderWikiDocContextSection'), 'wiki context sections missing');
+  assert(knowledgeViewText.includes('data-wiki-toggle-source-drawer'), 'Source drawer trigger missing');
+  assert(knowledgeViewText.includes('wiki-source-drawer'), 'Source drawer missing');
+  assert(knowledgeViewText.includes('wiki-reader-more-actions'), 'secondary Wiki management actions should be grouped');
+  assert(knowledgeViewText.includes('자동 반영되지 않습니다'), 'manual freshness copy missing');
+  const readerLayoutCss = stylesText.match(/\.wiki-page-detail-layout\s*\{([^}]*)\}/)?.[1] || '';
+  assert(!/grid-template-columns:[^;]*repeat\(3/.test(readerLayoutCss), 'reader must not reserve three permanent columns');
   assert(knowledgeViewText.includes('data-wiki-open-source'), 'wiki detail should navigate back to linked source');
   assert(knowledgeEditorText.includes('data-wiki-open-linked-wiki'), 'source detail should navigate to linked wiki page');
   assert(knowledgeEditorText.includes('data-wiki-linked-page-select'), 'source detail should provide linked wiki dropdown when multiple wiki pages exist');
@@ -537,11 +548,14 @@ function main() {
   assert(directActionBlock.includes('wikiCreateChangeSet'), 'direct Source promotion must create a reviewable change set');
   assert(!directActionBlock.includes('wikiCreateDoc(') && !directActionBlock.includes('wikiUpdateDoc('), 'direct Source promotion must not publish Wiki immediately');
   const readDetailBlock = rendererFunctionSource(rendererSources, 'renderWikiReadDetail');
-  assert(readDetailBlock.includes('renderWikiDocContextPanel(doc)'), 'wiki detail should include the context panel after the markdown body');
+  assert(readDetailBlock.includes('renderWikiSourceDrawer(doc)'), 'wiki detail should render Source context through the overlay drawer');
+  assert(!readDetailBlock.includes('renderWikiDocContextPanel(doc)'), 'wiki reader must not keep Source context inline');
+  const sourceDrawerBlock = rendererFunctionSource(rendererSources, 'renderWikiSourceDrawer');
+  assert(sourceDrawerBlock.includes('renderWikiDocContextPanel(doc)'), 'Source drawer should retain Wiki context details');
   assert(!readDetailBlock.includes('wiki-breadcrumb'), 'wiki read detail should not spend vertical space on a breadcrumb');
   assert(!readDetailBlock.includes('knowledge-markdown-head'), 'wiki read detail should not render a redundant markdown label row');
   assert(readDetailBlock.includes('wiki-page-command-strip'), 'wiki read detail should use a compact Raw-style command strip');
-  assert(/\.wiki-page-main\s*\{[\s\S]*grid-template-rows:\s*auto auto minmax\(0,\s*1fr\) auto;/.test(stylesText), 'wiki read detail should give the markdown body the flexible row');
+  assert(/\.wiki-reader-content\s*\{[^}]*width:\s*min\(100%,\s*860px\);/.test(stylesText), 'wiki reader should use the approved wide reading measure');
   const contextBlock = rendererFunctionSource(rendererSources, 'renderWikiDocContextPanel');
   assert(contextBlock.includes('Source Links'), 'wiki context should include source links');
   assert(knowledgeViewText.includes('wiki-context-grid'), 'wiki context panel should expose a responsive grid');
@@ -666,7 +680,7 @@ function main() {
     'freshness badge should expose user-facing state copy'
   );
   assertIncludesAny(knowledgeViewText, ['Revision', '리비전', '버전 기록', '변경 이력'], 'Wiki detail should expose revision history');
-  assertIncludesAny(knowledgeViewText, ['복원', '이 버전으로 복원'], 'revision history should expose restore action');
+  assert(!knowledgeViewText.includes('data-wiki-restore-revision'), 'revision restore action must not be exposed');
   assertIncludesAny(knowledgeViewText, ['Lint', 'lint', '지식 점검'], 'Knowledge UI should expose lint findings');
   assert(chatMessagesText.includes('자동 저장하지 않습니다.'), 'Chat filing must be explicit rather than automatic');
   assert(chatMessagesText.includes('검토한 내용으로 Wiki 저장'), 'Chat filing should require a reviewed draft save');
@@ -767,11 +781,12 @@ function main() {
   assert(/\.wiki-navigator-stack,[\s\S]*\.wiki-source-stack[\s\S]*display:\s*flex;[\s\S]*flex-direction:\s*column;/.test(stylesText), 'Knowledge sidebars should use a flexible tree-centered column');
   assert(stylesText.includes('.wiki-source-stack .wiki-raw-composer'), 'raw source toolbar should use compact sidebar chrome');
   assert(knowledgeViewText.includes('wiki-source-library-compact-head'), 'raw source search panel should use a compact header');
-  assert(knowledgeViewText.includes('wiki-navigator-search-panel'), 'wiki navigator should use a compact search panel like raw');
-  assert(/\.wiki-navigator-stack \.wiki-navigator-tree-section,[\s\S]*flex:\s*1 1 auto;/.test(stylesText), 'wiki navigator should give its true path tree the flexible height');
+  assert(knowledgeViewText.includes('wiki-explorer-head'), 'wiki navigator should use the integrated explorer header');
+  assert(knowledgeViewText.includes('knowledge-global-search'), 'Wiki search should use the wide top toolbar');
+  assert(!knowledgeViewText.includes('wiki-explorer-search'), 'Wiki explorer should not constrain the primary search field');
+  assert(/\.wiki-explorer \.wiki-navigator-tree-section\s*\{[\s\S]*flex:\s*1 1 auto;/.test(stylesText), 'wiki navigator should give its true path tree the flexible height');
   assert(/\.knowledge-utility-drawer\s*\{[\s\S]*flex:\s*0 0 auto;/.test(stylesText), 'Knowledge utilities should stay collapsed outside the tree scroll surface');
-  assert(/\.wiki-navigator-search-panel\s+\.knowledge-search-field\s*\{[\s\S]*grid-template-columns:\s*auto minmax\(0,\s*1fr\);/.test(stylesText), 'wiki structure search should be a compact inline control');
-  assert(/\.wiki-navigator-search-panel input\s*\{[\s\S]*min-height:\s*28px;/.test(stylesText), 'wiki structure search input should not spend excess vertical space');
+  assert(stylesText.includes('.knowledge-global-search input'), 'wiki structure search should use the wide global search slot');
   const knowledgeWorkbenchSource = rendererFunctionSource(rendererSources, 'renderWikiKnowledgeWorkbench');
   const rawWorkbenchStart = knowledgeWorkbenchSource.indexOf("if (state.knowledgeTab === 'raw')");
   const rawWorkbenchEnd = knowledgeWorkbenchSource.indexOf("} else if (state.knowledgeTab === 'wiki')", rawWorkbenchStart);

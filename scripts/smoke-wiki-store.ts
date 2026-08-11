@@ -249,13 +249,13 @@ function main() {
     'wiki_source_links',
     'wiki_assets',
     'wiki_events',
-    'wiki_revisions',
     'wiki_change_sets',
     'wiki_change_set_items',
     'wiki_lint_findings',
     'wiki_folders',
     'vector_sync_queue'
   ].forEach((name) => assert(tables.has(name), `missing table ${name}`));
+  assert(!tables.has('wiki_revisions'), 'wiki_revisions must be removed by current-only migration');
   assert(ftsColumns.includes('body_markdown'), 'wiki FTS should index body_markdown');
   assert(indexes.has('idx_wiki_docs_tree'), 'wiki tree index should exist');
   ['doc_chunks', 'doc_parents', 'parents'].forEach((name) => assert(!tables.has(name), `chunk table should not exist: ${name}`));
@@ -269,6 +269,9 @@ function main() {
   const deterministicIndex = getWikiDoc(dataRoot, 'index.md');
   assert(deterministicIndex.layer === 'system' && deterministicIndex.type === 'index', 'index should remain a system-owned derived page');
   assert(deterministicIndex.body_markdown.startsWith('# Wiki Index'), 'index should use deterministic Wiki Index content');
+  initWiki(dataRoot);
+  const deterministicIndexAfterReinit = getWikiDoc(dataRoot, 'index.md');
+  assert(deterministicIndexAfterReinit.content_hash === deterministicIndex.content_hash, 'repeated current-only migration must preserve current Wiki content');
   assert(slugify('한글 테스트', 'fallback') === '한글-테스트', 'slugify should preserve Hangul syllables');
   assert(slugify('Café 한글', 'fallback') === 'cafe-한글', 'slugify should preserve Hangul and strip Latin accents');
 

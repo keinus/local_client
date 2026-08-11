@@ -67,13 +67,18 @@
 }
 
 .knowledge-stage-body {
+  --wiki-explorer-width: 260px;
   display: grid;
   min-width: 0;
   min-height: 0;
   height: 100%;
-  grid-template-columns: var(--v3-knowledge-rail-width) minmax(0, 1fr);
+  grid-template-columns: var(--wiki-explorer-width) minmax(0, 1fr);
   gap: 0;
   overflow: hidden;
+}
+
+.knowledge-stage-body.wiki-explorer-collapsed {
+  grid-template-columns: 0 minmax(0, 1fr);
 }
 
 .knowledge-sidebar {
@@ -473,7 +478,7 @@
   scrollbar-gutter: stable;
   scrollbar-width: thin;
   scrollbar-color: rgba(63, 131, 123, 0.48) transparent;
-  padding: 30px clamp(22px, 4vw, 52px) 70px;
+  padding: 30px 16px 70px;
 }
 
 .wiki-page-detail-layout::-webkit-scrollbar {

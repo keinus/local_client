@@ -127,8 +127,6 @@ const {
   getWikiChangeSet,
   applyWikiChangeSet,
   rejectWikiChangeSet,
-  listWikiRevisions,
-  restoreWikiRevision,
   runWikiLint,
   searchWikiDocs,
   queryWiki,
@@ -4129,38 +4127,6 @@ function registerIpc({
     return rejectWikiChangeSet(dataRoot, {
       changeSetId,
       reason: asString(p, 'reason', '', 4096)
-    }, getAppliedConfig());
-  });
-
-  ipcMain.handle('wiki:list-revisions', async (_event, payload) => {
-    const p = asObject(payload);
-    const id = asString(p, 'id', '', 1024).trim() || asString(p, 'path', '', 1024).trim();
-    if (!id) throw new Error('wiki_doc_id_required');
-    ensureWikiInitialized();
-    return listWikiRevisions(dataRoot, {
-      id,
-      path: id,
-      limit: asPositiveInt(p, 'limit', 100, 1000)
-    }, getAppliedConfig());
-  });
-
-  ipcMain.handle('wiki:restore-revision', async (_event, payload) => {
-    const p = asObject(payload);
-    const id = asString(p, 'id', '', 1024).trim() || asString(p, 'path', '', 1024).trim();
-    const revision = asPositiveInt(p, 'revision', 0, 1000000);
-    if (!id) throw new Error('wiki_doc_id_required');
-    if (!revision) throw new Error('wiki_revision_required');
-    ensureWikiInitialized();
-    return restoreWikiRevision(dataRoot, {
-      id,
-      path: id,
-      revision,
-      baseContentHash: asString(p, 'baseContentHash', '', 128).trim()
-        || asString(p, 'base_content_hash', '', 128).trim(),
-      editOrigin: 'human_restore',
-      changeSummary: asString(p, 'changeSummary', '', 1024).trim()
-        || asString(p, 'change_summary', '', 1024).trim()
-        || `restore revision ${revision}`
     }, getAppliedConfig());
   });
 

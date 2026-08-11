@@ -693,19 +693,6 @@ CREATE TABLE IF NOT EXISTS wiki_events (
   meta_json TEXT NOT NULL DEFAULT '{}',
   created_at TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS wiki_revisions (
-  id TEXT PRIMARY KEY,
-  doc_id TEXT NOT NULL,
-  revision INTEGER NOT NULL,
-  body_markdown TEXT NOT NULL,
-  summary TEXT NOT NULL DEFAULT '',
-  change_summary TEXT NOT NULL DEFAULT '',
-  origin TEXT NOT NULL DEFAULT 'system',
-  source_revision INTEGER NOT NULL DEFAULT 1,
-  content_hash TEXT NOT NULL DEFAULT '',
-  snapshot_json TEXT NOT NULL DEFAULT '{}',
-  created_at TEXT NOT NULL
-);
 CREATE TABLE IF NOT EXISTS wiki_change_sets (
   id TEXT PRIMARY KEY,
   title TEXT NOT NULL DEFAULT '',
@@ -796,7 +783,6 @@ CREATE INDEX IF NOT EXISTS idx_wiki_evidence_source ON wiki_evidence(source_path
 CREATE INDEX IF NOT EXISTS idx_wiki_source_links_raw ON wiki_source_links(raw_path);
 CREATE INDEX IF NOT EXISTS idx_wiki_source_links_wiki ON wiki_source_links(wiki_doc_id);
 CREATE INDEX IF NOT EXISTS idx_wiki_folders_layer_path ON wiki_folders(layer, path);
-CREATE INDEX IF NOT EXISTS idx_wiki_revisions_doc_revision ON wiki_revisions(doc_id, revision);
 CREATE INDEX IF NOT EXISTS idx_wiki_change_sets_status ON wiki_change_sets(status, updated_at);
 CREATE INDEX IF NOT EXISTS idx_wiki_change_set_items_set ON wiki_change_set_items(change_set_id, position);
 CREATE INDEX IF NOT EXISTS idx_wiki_lint_findings_run ON wiki_lint_findings(run_id, code, path);
@@ -907,10 +893,6 @@ function initSchema(db, options: any = {}) {
   ensureWikiDocColumn(db, 'vector_indexed_revision', 'INTEGER NOT NULL DEFAULT 0');
   ensureWikiDocColumn(db, 'management_mode', "TEXT NOT NULL DEFAULT 'hybrid'");
   ensureWikiDocColumn(db, 'freshness_status', "TEXT NOT NULL DEFAULT 'current'");
-  ensureTableColumn(db, 'wiki_revisions', 'origin', "TEXT NOT NULL DEFAULT 'system'");
-  ensureTableColumn(db, 'wiki_revisions', 'source_revision', 'INTEGER NOT NULL DEFAULT 1');
-  ensureTableColumn(db, 'wiki_revisions', 'content_hash', "TEXT NOT NULL DEFAULT ''");
-  ensureTableColumn(db, 'wiki_revisions', 'snapshot_json', "TEXT NOT NULL DEFAULT '{}'");
   ensureTableColumn(db, 'wiki_change_sets', 'review_note', "TEXT NOT NULL DEFAULT ''");
   ensureTableColumn(db, 'wiki_change_sets', 'rejection_reason', "TEXT NOT NULL DEFAULT ''");
   ensureTableColumn(db, 'wiki_change_sets', 'coverage_json', "TEXT NOT NULL DEFAULT '{}'");
@@ -942,7 +924,7 @@ function initSchema(db, options: any = {}) {
      WHERE type = 'page'`
   ).run();
   db.exec('CREATE INDEX IF NOT EXISTS idx_wiki_docs_sidebar ON wiki_docs(layer, category, sort_order, path)');
-  backfillInitialRevisions(db);
+  db.exec('DROP TABLE IF EXISTS wiki_revisions');
 }
 
 function initWikiSchema(db, options: any = {}) {
@@ -1610,54 +1592,6 @@ function docRevisionSnapshot(db, doc) {
   };
 }
 
-function recordDocRevision(db, doc, options: any = {}) {
-  const row = getDocById(db, doc?.id || doc);
-  if (!row) return null;
-  const now = String(options.createdAt || isoNow());
-  const revision = Math.max(1, Number(options.revision || row.revision || 1) || 1);
-  const existing = db.prepare('SELECT id FROM wiki_revisions WHERE doc_id = ? AND revision = ? ORDER BY created_at DESC LIMIT 1').get(row.id, revision);
-  if (existing && options.replace !== true) return existing;
-  if (existing) db.prepare('DELETE FROM wiki_revisions WHERE id = ?').run(existing.id);
-  const revisionRow = {
-    id: randomId('rev'),
-    doc_id: row.id,
-    revision,
-    body_markdown: row.body_markdown,
-    summary: row.summary,
-    change_summary: String(options.changeSummary || 'update'),
-    origin: String(options.origin || 'system'),
-    source_revision: Math.max(1, Number(row.source_revision || 1) || 1),
-    content_hash: row.content_hash,
-    snapshot_json: JSON.stringify(docRevisionSnapshot(db, row)),
-    created_at: now
-  };
-  db.prepare(
-    `INSERT INTO wiki_revisions(
-      id, doc_id, revision, body_markdown, summary, change_summary, origin,
-      source_revision, content_hash, snapshot_json, created_at
-    ) VALUES (
-      @id, @doc_id, @revision, @body_markdown, @summary, @change_summary, @origin,
-      @source_revision, @content_hash, @snapshot_json, @created_at
-    )`
-  ).run(revisionRow);
-  return revisionRow;
-}
-
-function backfillInitialRevisions(db) {
-  const rows = db.prepare(
-    `SELECT d.* FROM wiki_docs d
-     WHERE NOT EXISTS (SELECT 1 FROM wiki_revisions r WHERE r.doc_id = d.id)`
-  ).all();
-  for (const row of rows) {
-    recordDocRevision(db, row, {
-      revision: Number(row.revision || 1),
-      changeSummary: 'initial snapshot',
-      origin: 'create',
-      createdAt: row.created_at || isoNow()
-    });
-  }
-}
-
 function insertDocRow(db, input, options: any = {}) {
   const doc = buildDocInput(input);
   const now = isoNow();
@@ -1687,12 +1621,6 @@ function insertDocRow(db, input, options: any = {}) {
   rebuildClaimsAndEvidence(db, row, input.claims || input.wiki_claims, input.evidence || input.wiki_evidence);
   rebuildSourceLinks(db, row, input);
   upsertAssets(db, row);
-  recordDocRevision(db, row, {
-    revision: row.revision,
-    changeSummary: String(options.changeSummary || input.change_summary || input.changeSummary || 'create'),
-    origin: String(options.revisionOrigin || input.revision_origin || input.revisionOrigin || input.origin || 'create'),
-    createdAt: row.created_at
-  });
   if (row.layer === 'wiki' && options.vectorSyncEnabled !== false) queueVectorSync(db, row.id, 'upsert');
   if (row.layer === 'wiki' && options.vectorSyncEnabled === false) {
     markWikiVectorFullRebuildRequired(db, 'embedding_disabled_write');
@@ -1797,12 +1725,6 @@ function updateDocRow(db, idOrPath, patch, options: any = {}) {
   rebuildClaimsAndEvidence(db, row, preservedClaims, preservedEvidence);
   rebuildSourceLinks(db, row, patch);
   upsertAssets(db, row);
-  recordDocRevision(db, row, {
-    revision: nextRevision,
-    changeSummary: String(options.changeSummary || patch.change_summary || patch.changeSummary || 'update'),
-    origin: String(options.revisionOrigin || patch.revision_origin || patch.revisionOrigin || patch.origin || (existing.layer === 'wiki' ? 'manual' : 'system')),
-    createdAt: now
-  });
   if (row.layer === 'wiki' && options.vectorSyncEnabled !== false) queueVectorSync(db, row.id, 'upsert');
   if (row.layer === 'wiki' && options.vectorSyncEnabled === false) {
     markWikiVectorFullRebuildRequired(db, 'embedding_disabled_write');
@@ -1822,7 +1744,6 @@ function createDocDeleteStatements(db) {
     deleteEvidence: db.prepare('DELETE FROM wiki_evidence WHERE doc_id = ?'),
     deleteSourceLinksForWiki: db.prepare('DELETE FROM wiki_source_links WHERE wiki_doc_id = ?'),
     deleteAssets: db.prepare('DELETE FROM wiki_assets WHERE owner_doc_id = ?'),
-    deleteRevisions: db.prepare('DELETE FROM wiki_revisions WHERE doc_id = ?'),
     deleteVectorQueue: db.prepare('DELETE FROM vector_sync_queue WHERE doc_id = ?'),
     deleteDoc: db.prepare('DELETE FROM wiki_docs WHERE id = ?')
   };
@@ -1857,7 +1778,6 @@ function deleteDocRow(db, idOrPath, hardDelete = true, options: any = {}) {
     deleteStatements.deleteSourceLinksForWiki.run(existing.id);
   }
   deleteStatements.deleteAssets.run(existing.id);
-  deleteStatements.deleteRevisions.run(existing.id);
   deleteStatements.deleteVectorQueue.run(existing.id);
   deleteStatements.deleteDoc.run(existing.id);
   deleteFts(db, existing.id, deleteStatements);
@@ -1953,12 +1873,6 @@ function moveDocRow(db, idOrPath, input: any = {}, options: any = {}) {
   const moved = getDocById(db, existing.id);
   rebuildLinks(db, moved);
   if (recordMutation) {
-    recordDocRevision(db, moved, {
-      revision: nextRevision,
-      changeSummary: `move ${existing.path} -> ${nextPath}`,
-      origin: String(options.revisionOrigin || input.revision_origin || input.revisionOrigin || input.origin || 'move'),
-      createdAt: now
-    });
     if (moved.layer === 'wiki' && options.vectorSyncEnabled !== false) queueVectorSync(db, existing.id, 'upsert');
     if (moved.layer === 'wiki' && options.vectorSyncEnabled === false) {
       markWikiVectorFullRebuildRequired(db, 'embedding_disabled_write');
@@ -2765,9 +2679,9 @@ function schemaSeed() {
 
 ## Role split
 
-- Human curates versioned raw source revisions, gives editing directions, reviews diffs, and approves change sets.
+- Human curates the current raw source, gives editing directions, reviews diffs, and approves change sets.
 - LLM maintains source-based wiki pages, links, summaries, claims, evidence, and exact provenance.
-- Saved raw revisions are immutable history. Editing a source appends a new revision without replacing its identity or links.
+- Editing a source replaces its current body without replacing its identity or links. Lightweight counters and hashes track freshness and conflicts.
 - Wiki pages use one management mode: llm_managed, human_curated, or hybrid. Human-authored content must not be silently discarded.
 
 ## Page conventions
@@ -2787,7 +2701,7 @@ function schemaSeed() {
 
 ## Ingest workflow
 
-1. Read the current and previous saved raw revision, the current schema, linked wiki pages, and their other sources.
+1. Read the current raw source, the current schema, linked wiki pages, and their other current sources.
 2. Produce a multi-page change set when source knowledge affects a source summary, concepts, entities, or synthesis pages.
 3. Keep the linked source-summary page as the primary target and preserve its stable path and document identity.
 4. Attach claim IDs, evidence IDs, source revision, source hash, locator, and quote details.
@@ -2798,7 +2712,7 @@ function schemaSeed() {
 
 1. Direct human edits are allowed for wiki pages.
 2. Preserve claims, evidence, source links, and human text unless the edit explicitly replaces them.
-3. Record every revision with origin and change summary.
+3. Keep only the current page body while retaining lightweight edit metadata for conflicts and freshness.
 4. LLM edits start from the existing page and linked sources, then return a reviewable change set.
 
 ## Maintenance and lint
@@ -3669,12 +3583,6 @@ function reorderWikiDocs(dataRoot, input: any = {}, config = {}) {
            WHERE id = @id`
         ).run(row);
         if (vectorSyncEnabled) queueVectorSync(db, row.id, 'upsert');
-        recordDocRevision(db, row, {
-          revision: row.revision,
-          changeSummary: 'reorder wiki page',
-          origin: String(input.editOrigin || input.edit_origin || 'manual'),
-          createdAt: row.updated_at
-        });
         appendEvent(db, 'doc_reorder', existing.id, `Reordered ${existing.path}`, {
           path: existing.path,
           category: row.category,
@@ -4034,112 +3942,6 @@ function getWikiDoc(dataRoot, idOrPath, config: any = {}) {
     ).all(doc.path);
     return { ...doc, links, backlinks, claims, evidence, sourceEvidence };
   });
-}
-
-function listWikiRevisions(dataRoot, input: any = {}, config = {}) {
-  const idOrPath = String(typeof input === 'string' ? input : input.id || input.path || input.docId || input.doc_id || '').trim();
-  if (!idOrPath) throw new Error('wiki_revision_doc_required');
-  return withDb(dataRoot, config, (db) => {
-    const doc = getDocById(db, idOrPath);
-    if (!doc) throw new Error(`wiki_doc_not_found:${idOrPath}`);
-    const limit = Math.max(1, Math.min(1000, Number(typeof input === 'object' ? input.limit : 100) || 100));
-    return db.prepare(
-      'SELECT * FROM wiki_revisions WHERE doc_id = ? ORDER BY revision DESC, created_at DESC LIMIT ?'
-    ).all(doc.id, limit).map((row) => ({
-      ...row,
-      docId: row.doc_id,
-      changeSummary: row.change_summary,
-      sourceRevision: Number(row.source_revision || 1),
-      contentHash: row.content_hash,
-      snapshot: parseStoredJson(row.snapshot_json, {}),
-      createdAt: row.created_at
-    }));
-  });
-}
-
-function restoreWikiRevision(dataRoot, input: any = {}, config = {}) {
-  const cfg = normalizeConfig(config);
-  const vectorSyncEnabled = shouldQueueVectorSyncForConfig(cfg);
-  const idOrPath = String(input.id || input.path || input.docId || input.doc_id || '').trim();
-  const revisionValue = input.revisionId || input.revision_id || input.revision;
-  if (!idOrPath) throw new Error('wiki_revision_doc_required');
-  if (revisionValue == null || revisionValue === '') throw new Error('wiki_revision_required');
-  const out = withDb(dataRoot, cfg, (db) => db.transaction(() => {
-    const doc = getDocById(db, idOrPath);
-    if (!doc) throw new Error(`wiki_doc_not_found:${idOrPath}`);
-    if (!['wiki', 'raw', 'schema'].includes(doc.layer)) throw new Error(`wiki_revision_restore_unsupported:${doc.path}`);
-    const baseContentHash = String(input.baseContentHash || input.base_content_hash || '').trim();
-    if (baseContentHash && baseContentHash !== doc.content_hash) throw new Error(`wiki_revision_conflict:${doc.path}`);
-    const numericRevision = Number(revisionValue);
-    const revision = db.prepare(
-      'SELECT * FROM wiki_revisions WHERE doc_id = ? AND (id = ? OR revision = ?) ORDER BY created_at DESC LIMIT 1'
-    ).get(doc.id, String(revisionValue), Number.isFinite(numericRevision) ? numericRevision : -1);
-    if (!revision) throw new Error(`wiki_revision_not_found:${doc.path}:${revisionValue}`);
-    const snapshot = parseStoredJson(revision.snapshot_json, {}) || {};
-    if (doc.layer === 'raw') {
-      const nextSourceRevision = Number(doc.source_revision || 1) + 1;
-      const restoredRaw = updateDocRow(db, doc.id, {
-        title: snapshot.title || doc.title,
-        sourceUri: Object.prototype.hasOwnProperty.call(snapshot, 'sourceUri') ? snapshot.sourceUri : doc.source_uri,
-        bodyMarkdown: Object.prototype.hasOwnProperty.call(snapshot, 'bodyMarkdown') ? snapshot.bodyMarkdown : revision.body_markdown,
-        summary: Object.prototype.hasOwnProperty.call(snapshot, 'summary') ? snapshot.summary : revision.summary,
-        tags: Array.isArray(snapshot.tags) ? snapshot.tags : tagsFromRow(doc),
-        status: 'active',
-        managementMode: 'source',
-        freshnessStatus: 'current',
-        sourceRevision: nextSourceRevision,
-        origin: 'restore'
-      }, {
-        allowRawUpdate: true,
-        vectorSyncEnabled: false,
-        changeSummary: String(input.changeSummary || input.change_summary || `restore source revision ${revision.source_revision || revision.revision}`),
-        revisionOrigin: 'restore'
-      });
-      const linked = db.prepare('SELECT DISTINCT wiki_doc_id AS doc_id FROM wiki_source_links WHERE raw_path = ?').all(doc.path);
-      const markStale = db.prepare("UPDATE wiki_docs SET status = 'active', freshness_status = 'needs_refresh', updated_at = ? WHERE id = ? AND freshness_status != 'conflict'");
-      for (const row of linked) markStale.run(isoNow(), row.doc_id);
-      appendEvent(db, 'source_restore', restoredRaw.id, `Restored ${doc.path} as source revision ${nextSourceRevision}`, {
-        path: doc.path,
-        restored_from_revision: Number(revision.source_revision || revision.revision || 1),
-        source_revision: nextSourceRevision,
-        stale_docs: linked.length
-      });
-      appendLog(db, 'revision_restore', doc.title, [
-        `Restored [[${doc.path}]] from source revision ${revision.source_revision || revision.revision} as new source revision ${nextSourceRevision}.`,
-        `${linked.length} linked Wiki pages require refresh.`
-      ]);
-      return { ...restoredRaw, stale_docs: linked.length };
-    }
-    const patch: any = {
-      type: snapshot.type || doc.type,
-      category: Object.prototype.hasOwnProperty.call(snapshot, 'category') ? snapshot.category : doc.category,
-      sortOrder: Object.prototype.hasOwnProperty.call(snapshot, 'sortOrder') ? snapshot.sortOrder : doc.sort_order,
-      title: snapshot.title || doc.title,
-      sourceUri: Object.prototype.hasOwnProperty.call(snapshot, 'sourceUri') ? snapshot.sourceUri : doc.source_uri,
-      bodyMarkdown: Object.prototype.hasOwnProperty.call(snapshot, 'bodyMarkdown') ? snapshot.bodyMarkdown : revision.body_markdown,
-      summary: Object.prototype.hasOwnProperty.call(snapshot, 'summary') ? snapshot.summary : revision.summary,
-      tags: Array.isArray(snapshot.tags) ? snapshot.tags : tagsFromRow(doc),
-      status: snapshot.status === 'stale' ? 'active' : (snapshot.status || doc.status),
-      managementMode: snapshot.managementMode || doc.management_mode || (doc.layer === 'schema' ? 'system' : 'hybrid'),
-      freshnessStatus: snapshot.freshnessStatus || doc.freshness_status || 'current',
-      origin: 'restore'
-    };
-    if (Array.isArray(snapshot.claims)) patch.claims = snapshot.claims;
-    if (Array.isArray(snapshot.evidence)) patch.evidence = snapshot.evidence;
-    if (Array.isArray(snapshot.sourceLinks)) patch.sourceLinks = snapshot.sourceLinks;
-    const restored = updateDocRow(db, doc.id, patch, {
-      vectorSyncEnabled,
-      changeSummary: String(input.changeSummary || input.change_summary || `restore revision ${revision.revision}`),
-      revisionOrigin: 'restore'
-    });
-    rebuildWikiIndex(db);
-    appendLog(db, 'revision_restore', doc.title, [
-      `Restored [[${doc.path}]] from revision ${revision.revision} as revision ${restored.revision}.`
-    ]);
-    return restored;
-  })());
-  scheduleVectorSyncAfterWrite(dataRoot, cfg, out);
-  return out;
 }
 
 function addRawSource(dataRoot, input: any = {}, config = {}) {
@@ -4533,12 +4335,6 @@ function materializeMarkdownBlocks(value) {
 
 function buildMaterializeContext(db, raw, cfg, input: any = {}) {
   const schema = getDocByPath(db, 'schema.md');
-  const previousRevision = db.prepare(
-    `SELECT * FROM wiki_revisions
-     WHERE doc_id = ? AND source_revision < ?
-     ORDER BY source_revision DESC, revision DESC, created_at DESC LIMIT 1`
-  ).get(raw.id, Number(raw.source_revision || 1));
-  const previousSnapshot = parseStoredJson(previousRevision?.snapshot_json, {}) || {};
   const linkedWikiRows = db.prepare(
     `SELECT d.* FROM wiki_source_links sl
      JOIN wiki_docs d ON d.id = sl.wiki_doc_id
@@ -4563,11 +4359,10 @@ function buildMaterializeContext(db, raw, cfg, input: any = {}) {
   const linkedWiki = budgetContextRows(linkedWikiRows, 20000, 7000);
   const relatedSources = budgetContextRows(relatedSourceRows.slice(0, 12), 10000, 3500);
   const related = [...linkedWiki, ...relatedSources].filter(Boolean);
-  const previousBody = String(previousSnapshot.bodyMarkdown || previousRevision?.body_markdown || '');
   const rawBody = String(raw.body_markdown || '');
   const sourceBlockSet = materializeMarkdownBlocks(rawBody);
   return {
-    trace: ['schema', previousRevision ? 'previous_raw_revision' : '', linkedWikiRows.length ? 'linked_wiki' : '', relatedSourceRows.length ? 'related_sources' : '', 'raw'].filter(Boolean),
+    trace: ['schema', linkedWikiRows.length ? 'linked_wiki' : '', relatedSourceRows.length ? 'related_sources' : '', 'raw'].filter(Boolean),
     schema: budgetContextDoc(schema, 8000),
     raw: budgetContextDoc(raw, 48000),
     rawRecord: { ...raw },
@@ -4578,13 +4373,6 @@ function buildMaterializeContext(db, raw, cfg, input: any = {}) {
     sourceUnits: sourceBlockSet.blocks,
     rawFullBodyMarkdown: rawBody,
     rawFullBodyText: String(raw.body_text || normalizeBodyText(rawBody)),
-    previousRaw: previousRevision ? {
-      revision: Number(previousRevision.revision || 1),
-      sourceRevision: Number(previousRevision.source_revision || 1),
-      contentHash: String(previousRevision.content_hash || previousSnapshot.contentHash || ''),
-      summary: truncateUtf8(previousSnapshot.summary || previousRevision.summary || '', 800),
-      diff: rawRevisionDiffExcerpt(previousBody, rawBody, 6000)
-    } : null,
     linkedWiki,
     relatedSources,
     primaryTarget: primary ? {
@@ -4679,8 +4467,7 @@ function contextMeta(context) {
     relatedPaths: Array.isArray(context?.relatedPaths) ? context.relatedPaths : [],
     primaryTarget: context?.primaryTarget || null,
     sourceUnitCount: Array.isArray(context?.sourceUnits) ? context.sourceUnits.length : 0,
-    sourceRevision: Number(context?.raw?.sourceRevision || 1),
-    previousSourceRevision: Number(context?.previousRaw?.sourceRevision || 0)
+    sourceRevision: Number(context?.raw?.sourceRevision || 1)
   };
 }
 
@@ -5880,14 +5667,6 @@ function compactMaterializeContext(context, rawBody, options: any = {}) {
       bodyText: truncateUtf8(context.schema.bodyText || '', 600)
     } : null,
     raw,
-    previousRaw: context.previousRaw ? {
-      ...context.previousRaw,
-      diff: asObject(context.previousRaw.diff) && {
-        ...context.previousRaw.diff,
-        previousExcerpt: truncateUtf8(context.previousRaw.diff.previousExcerpt || '', 1200),
-        currentExcerpt: truncateUtf8(context.previousRaw.diff.currentExcerpt || '', 1200)
-      }
-    } : null,
     linkedWiki: (Array.isArray(context.linkedWiki) ? context.linkedWiki : []).slice(0, 8).map((row) => ({
       ...row,
       bodyMarkdown: truncateUtf8(row.bodyMarkdown || '', linkedItemBytes),
@@ -8329,8 +8108,7 @@ function exportKbZip(dataRoot, input: any = {}, config = {}) {
       folders: db.prepare("SELECT layer, path, name, sort_order AS sortOrder FROM wiki_folders WHERE path LIKE 'raw/%' OR path LIKE 'wiki/%' ORDER BY path").all(),
       sourceLinks: [],
       claims: [],
-      evidence: [],
-      revisionHistory: []
+      evidence: []
     };
     if (docIds.length) {
       manifest.sourceLinks = db.prepare(
@@ -8358,19 +8136,6 @@ function exportKbZip(dataRoot, input: any = {}, config = {}) {
          WHERE d.status != 'archived'
          ORDER BY d.path, e.claim_id, e.evidence_id`
       ).all();
-      manifest.revisionHistory = db.prepare(
-        `SELECT d.path AS docPath, r.revision, r.body_markdown AS bodyMarkdown,
-                r.summary, r.change_summary AS changeSummary, r.origin,
-                r.source_revision AS sourceRevision, r.content_hash AS contentHash,
-                r.snapshot_json AS snapshotJson, r.created_at AS createdAt
-         FROM wiki_revisions r
-         JOIN wiki_docs d ON d.id = r.doc_id
-         WHERE d.status != 'archived' AND (d.path = 'schema.md' OR d.path LIKE 'raw/%' OR d.path LIKE 'wiki/%')
-         ORDER BY d.path, r.revision, r.created_at`
-      ).all().map((row) => ({
-        ...row,
-        snapshot: parseStoredJson(row.snapshotJson, {})
-      }));
     }
     const entries = [{
       name: 'kb-export.json',
@@ -8502,7 +8267,6 @@ function createKbImportStats() {
     wikiUpdated: 0,
     schemaImported: 0,
     schemaUpdated: 0,
-    revisionHistoryRestored: 0,
     skipped: 0,
     errors: 0
   };
@@ -8659,52 +8423,6 @@ function vectorSyncTiming(startedAt, current, remaining, writeBatches) {
   };
 }
 
-function restoreKbRevisionHistory(db, rows, allowedPaths) {
-  const grouped = groupedByDocPath(rows);
-  let restored = 0;
-  for (const [docPath, revisions] of grouped) {
-    if (allowedPaths && !allowedPaths.has(docPath)) continue;
-    const doc = getDocByPath(db, docPath);
-    if (!doc || !Array.isArray(revisions) || !revisions.length) continue;
-    db.prepare('DELETE FROM wiki_revisions WHERE doc_id = ?').run(doc.id);
-    const insert = db.prepare(
-      `INSERT INTO wiki_revisions(
-        id, doc_id, revision, body_markdown, summary, change_summary, origin,
-        source_revision, content_hash, snapshot_json, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    );
-    let maxRevision = 1;
-    const seen = new Set();
-    for (const row of [...revisions].sort((a, b) => Number(a.revision || 1) - Number(b.revision || 1))) {
-      const revision = Math.max(1, Number(row?.revision || 1) || 1);
-      if (seen.has(revision)) continue;
-      seen.add(revision);
-      maxRevision = Math.max(maxRevision, revision);
-      const snapshot = asObject(row?.snapshot || parseStoredJson(row?.snapshotJson || row?.snapshot_json, {}));
-      insert.run(
-        randomId('rev'),
-        doc.id,
-        revision,
-        String(row?.bodyMarkdown || row?.body_markdown || snapshot.bodyMarkdown || ''),
-        String(row?.summary || snapshot.summary || ''),
-        String(row?.changeSummary || row?.change_summary || 'KB ZIP import'),
-        String(row?.origin || 'import'),
-        Math.max(1, Number(row?.sourceRevision || row?.source_revision || snapshot.sourceRevision || 1) || 1),
-        String(row?.contentHash || row?.content_hash || snapshot.contentHash || ''),
-        JSON.stringify({ ...snapshot, id: doc.id, path: doc.path }),
-        String(row?.createdAt || row?.created_at || isoNow())
-      );
-    }
-    if (!seen.size) {
-      recordDocRevision(db, doc, { revision: doc.revision, changeSummary: 'KB ZIP import', origin: 'import' });
-    } else {
-      db.prepare('UPDATE wiki_docs SET revision = ? WHERE id = ?').run(maxRevision, doc.id);
-    }
-    restored += seen.size;
-  }
-  return restored;
-}
-
 function docsForKbLayer(manifest, layer) {
   return manifest.docs.filter((doc) => String(doc?.layer || '').trim() === layer);
 }
@@ -8732,7 +8450,6 @@ function importKbZip(dataRoot, input: any = {}, config = {}) {
     const tx = db.transaction(() => {
       importKbFolderRows(db, manifest.folders);
       const rawByPath = new Map();
-      const revisionHistoryPaths = new Set();
       let current = 0;
       for (const doc of docsForKbLayer(manifest, 'schema')) {
         assertNotKbImportCanceled(shouldCancel);
@@ -8755,7 +8472,6 @@ function importKbZip(dataRoot, input: any = {}, config = {}) {
               revisionOrigin: 'import'
             });
             stats.schemaUpdated += 1;
-            revisionHistoryPaths.add(row.path);
           }
         } else {
           row = insertDocRow(db, inputDoc, {
@@ -8764,7 +8480,6 @@ function importKbZip(dataRoot, input: any = {}, config = {}) {
             revisionOrigin: 'import'
           });
           stats.schemaImported += 1;
-          revisionHistoryPaths.add(row.path);
         }
         importedPaths.push(row.path);
         emitKbImportStatus(onStatus, {
@@ -8814,7 +8529,6 @@ function importKbZip(dataRoot, input: any = {}, config = {}) {
             sourceRevision: Math.max(1, Number(doc?.sourceRevision || doc?.source_revision || 1) || 1)
           }, { vectorSyncEnabled: false, changeSummary: 'KB ZIP import', revisionOrigin: 'import' });
           stats.rawImported += 1;
-          revisionHistoryPaths.add(row.path);
         }
         rawByPath.set(row.path, row);
         importedPaths.push(row.path);
@@ -8862,7 +8576,6 @@ function importKbZip(dataRoot, input: any = {}, config = {}) {
             evidence
           }, { vectorSyncEnabled, changeSummary: 'KB ZIP import', revisionOrigin: 'import' });
           stats.wikiImported += 1;
-          revisionHistoryPaths.add(row.path);
         }
         if (!preserveExistingRelations) {
           restoreSourceLinksForDoc(db, row, sourceLinksByPath.get(docPath) || [], rawByPath);
@@ -8875,11 +8588,6 @@ function importKbZip(dataRoot, input: any = {}, config = {}) {
           meta: { current_path: row.path }
         });
       }
-      stats.revisionHistoryRestored = restoreKbRevisionHistory(
-        db,
-        Array.isArray(manifest.revisionHistory) ? manifest.revisionHistory : [],
-        revisionHistoryPaths
-      );
       appendLog(db, 'kb_zip_import', 'wiki/kb-import.md', [
         `Imported KB ZIP ${path.basename(zipPath)}.`,
         `Raw created ${stats.rawImported}, raw updated ${stats.rawUpdated}, wiki created ${stats.wikiImported}, wiki updated ${stats.wikiUpdated}, skipped ${stats.skipped}.`
@@ -10866,8 +10574,6 @@ module.exports = {
   importMarkdownFolder,
   listWikiDocs,
   getWikiDoc,
-  listWikiRevisions,
-  restoreWikiRevision,
   addRawSource,
   replaceRawSource,
   suggestSplit,

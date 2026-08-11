@@ -35,8 +35,6 @@ function main() {
     'wiki:get-change-set',
     'wiki:apply-change-set',
     'wiki:reject-change-set',
-    'wiki:list-revisions',
-    'wiki:restore-revision',
     'wiki:run-lint',
     'wiki:draft-edit-with-llm',
     'wiki:query',
@@ -64,8 +62,6 @@ function main() {
     'wikiGetChangeSet',
     'wikiApplyChangeSet',
     'wikiRejectChangeSet',
-    'wikiListRevisions',
-    'wikiRestoreRevision',
     'wikiRunLint',
     'wikiDraftEditWithLlm',
     'wikiSearch',
@@ -84,7 +80,13 @@ function main() {
   assert(storeText.includes('CREATE TABLE IF NOT EXISTS wiki_change_sets'), 'reviewable Wiki change-set schema missing');
   assert(storeText.includes('CREATE TABLE IF NOT EXISTS wiki_change_set_items'), 'per-document Wiki change-set item schema missing');
   assert(storeText.includes('CREATE TABLE IF NOT EXISTS wiki_lint_findings'), 'Wiki lint finding schema missing');
-  assert(storeText.includes('origin TEXT NOT NULL'), 'Wiki revisions should retain change provenance');
+  assert(!storeText.includes('CREATE TABLE IF NOT EXISTS wiki_revisions'), 'Wiki revision body history must not be persisted');
+  for (const removed of ['wiki:list-revisions', 'wiki:restore-revision']) {
+    assert(!ipcText.includes(removed), `removed revision IPC remains: ${removed}`);
+  }
+  for (const removed of ['wikiListRevisions', 'wikiRestoreRevision']) {
+    assert(!preloadText.includes(`${removed}:`), `removed revision bridge remains: ${removed}`);
+  }
   assert(storeText.includes('management_mode TEXT NOT NULL'), 'Wiki pages should retain their management policy');
   assert(storeText.includes('freshness_status TEXT NOT NULL'), 'Wiki pages should expose source freshness');
   assert(!storeText.includes('requireApprovalForWikiWrites'), 'approval config should be removed');

@@ -12,6 +12,7 @@ function createKnowledgeView(dependencies: any = {}) {
   const editor = dependencies.editor || {};
   const review = dependencies.review || {};
   const imports = dependencies.imports || {};
+  const layout = dependencies.layout || {};
   const callbacks = dependencies.callbacks || {};
   const WIKI_TAB_DEFS = dependencies.tabDefs || [];
   const WIKI_TABS = dependencies.tabs || new Set(WIKI_TAB_DEFS.map((tab) => tab.id));
@@ -22,6 +23,7 @@ function createKnowledgeView(dependencies: any = {}) {
   function mountKnowledgeView() {
     const knowledge = document.getElementById('view-knowledge');
     if (!knowledge) return;
+    layout.hydrate?.();
     knowledge.innerHTML = `
       <section class="panel knowledge-shell-panel">
         <div class="knowledge-shell-header">
@@ -31,6 +33,7 @@ function createKnowledgeView(dependencies: any = {}) {
                 <button type="button" class="secondary" data-knowledge-tab="wiki">Wiki</button>
                 <button type="button" class="secondary" data-knowledge-tab="raw">Sources</button>
               </div>
+              <div id="knowledgeGlobalSearch" class="knowledge-global-search"></div>
               <div class="toolbar wrap knowledge-shell-action-buttons">
                 <button type="button" class="secondary" data-wiki-import-markdown-folder>Markdown 가져오기</button>
                 <button type="button" data-wiki-refresh="all">새로고침</button>
@@ -44,7 +47,19 @@ function createKnowledgeView(dependencies: any = {}) {
           <aside class="knowledge-sidebar">
             <div id="knowledgeSidebar"></div>
           </aside>
+          <button
+            type="button"
+            class="wiki-explorer-resizer"
+            data-wiki-explorer-resizer
+            role="separator"
+            aria-label="Wiki 탐색기 너비 조절"
+            aria-orientation="vertical"
+            aria-valuemin="220"
+            aria-valuemax="420"
+            aria-valuenow="260"
+          ></button>
           <section class="knowledge-detail">
+            <button type="button" class="secondary wiki-explorer-restore" data-wiki-toggle-explorer="expand" hidden>탐색기 열기</button>
             <div class="knowledge-status-panel hidden" hidden>
               <span id="ingestResultNotice" class="notice neutral"></span>
             </div>
@@ -53,6 +68,22 @@ function createKnowledgeView(dependencies: any = {}) {
         </div>
       </section>
     `;
+  }
+
+  function syncWikiLayout() {
+    const stageBody = document.querySelector('.knowledge-stage-body');
+    if (!stageBody) return;
+    const width = Math.min(420, Math.max(220, Number(state.wikiExplorerWidth || 260)));
+    const collapsed = Boolean(state.wikiExplorerCollapsed) && state.knowledgeTab === 'wiki';
+    stageBody.style.setProperty('--wiki-explorer-width', `${width}px`);
+    stageBody.classList.toggle('wiki-explorer-collapsed', collapsed);
+    const resizer = stageBody.querySelector('[data-wiki-explorer-resizer]');
+    if (resizer) {
+      resizer.setAttribute('aria-valuenow', String(width));
+      resizer.hidden = state.knowledgeTab !== 'wiki';
+    }
+    const restoreButton = stageBody.querySelector('.wiki-explorer-restore');
+    if (restoreButton) restoreButton.hidden = !collapsed;
   }
 
   function firstWikiDocForTab(tab, rows = null) {
@@ -517,54 +548,6 @@ function createKnowledgeView(dependencies: any = {}) {
     `;
   }
 
-  function normalizedWikiRevisionsForPath(docPath) {
-    const entry = state.wikiRevisionsByPath?.[String(docPath || '')];
-    const rows = Array.isArray(entry) ? entry : Array.isArray(entry?.revisions) ? entry.revisions : [];
-    return rows.map((row, index) => ({
-      ...row,
-      revision: Number(row?.revision || row?.revision_number || row?.rev || index + 1),
-      sourceRevision: Number(row?.sourceRevision || row?.source_revision || row?.revision || index + 1),
-      revisionId: String(row?.revisionId || row?.revision_id || row?.id || ''),
-      updatedAt: row?.updatedAt || row?.updated_at || row?.created_at || '',
-      title: String(row?.title || ''),
-      summary: String(row?.summary || ''),
-      managementMode: String(row?.managementMode || row?.management_mode || '')
-    })).sort((a, b) => b.revision - a.revision);
-  }
-
-  function renderWikiRevisionPanel(doc) {
-    const pathValue = String(doc?.path || '').trim();
-    if (!pathValue) return '';
-    const rows = normalizedWikiRevisionsForPath(pathValue);
-    const loading = Boolean(state.wikiRevisionLoadingPaths?.[pathValue]);
-    const loaded = Object.prototype.hasOwnProperty.call(state.wikiRevisionsByPath || {}, pathValue);
-    const body = loading
-      ? '<p class="empty-note compact">revision을 불러오는 중입니다.</p>'
-      : rows.length
-        ? `<div class="wiki-revision-list">${rows.map((row) => `
-            <article class="wiki-revision-row">
-              <div>
-                <strong>${doc.layer === 'raw' ? 'source revision' : 'revision'} ${esc(formatNumber(doc.layer === 'raw' ? row.sourceRevision || row.revision || 0 : row.revision || 0))}</strong>
-                <span>${esc([safeDateLabel(row.updatedAt), row.managementMode ? WIKI_MANAGEMENT_META[row.managementMode]?.label || row.managementMode : ''].filter(Boolean).join(' · '))}</span>
-                ${row.summary ? `<small>${esc(row.summary)}</small>` : ''}
-              </div>
-              <button type="button" class="secondary slim-btn" data-wiki-restore-revision="${escAttr(pathValue)}" data-wiki-revision="${escAttr(String(row.revision || ''))}" data-wiki-revision-id="${escAttr(row.revisionId)}" ${Number(row.revision || 0) === Number(doc.revision || doc.source_revision || 0) ? 'disabled' : ''}>복원</button>
-            </article>
-          `).join('')}</div>`
-        : loaded
-          ? '<p class="empty-note compact">저장된 revision이 없습니다.</p>'
-          : '<p class="empty-note compact">필요할 때 revision 기록을 불러옵니다.</p>';
-    return `
-      <details class="wiki-maintenance-panel wiki-revision-panel" ${loaded ? 'open' : ''}>
-        <summary><span>Revision history</span><span class="pill subtle">${esc(loaded ? formatNumber(rows.length) : 'load')}</span></summary>
-        <div class="wiki-maintenance-panel-body">
-          <div class="toolbar wrap"><button type="button" class="secondary slim-btn" data-wiki-show-revisions="${escAttr(pathValue)}" ${loading ? 'disabled' : ''}>${loading ? '불러오는 중' : '기록 새로고침'}</button></div>
-          ${body}
-        </div>
-      </details>
-    `;
-  }
-
   function wikiLintSummaryText(result, findings) {
     if (!result) return 'Source 연결, freshness, schema, evidence와 끊어진 링크를 점검합니다.';
     if (typeof result.summary === 'string' && result.summary.trim()) return result.summary.trim();
@@ -604,50 +587,153 @@ function createKnowledgeView(dependencies: any = {}) {
     `;
   }
 
+  function wikiSourceLinkIsStale(link) {
+    const linkedRevision = Number(link?.raw_revision || link?.source_revision || 0);
+    const currentRevision = Number(link?.current_raw_revision || link?.raw?.source_revision || linkedRevision || 0);
+    const linkedHash = String(link?.raw_hash || link?.source_hash || '').trim();
+    const currentHash = String(link?.current_raw_hash || link?.raw?.content_hash || linkedHash).trim();
+    return (linkedRevision > 0 && currentRevision > 0 && linkedRevision !== currentRevision)
+      || Boolean(linkedHash && currentHash && linkedHash !== currentHash);
+  }
+
+  function renderWikiSourceDrawer(doc) {
+    if (!state.wikiSourceDrawerOpen) return '';
+    const sourceLinks = editor.docSourceLinks(doc);
+    const rows = sourceLinks.length
+      ? sourceLinks.map((link) => {
+        const stale = wikiSourceLinkIsStale(link);
+        const updatedAt = link?.raw?.updated_at || link?.current_raw_updated_at || link?.updated_at;
+        return `
+          <article class="wiki-source-drawer-row ${stale ? 'is-stale' : ''}">
+            <div class="wiki-source-drawer-row-copy">
+              <strong>${esc(link.title || link.raw?.title || link.raw_path)}</strong>
+              <span>${esc(link.raw_path || '')}</span>
+              <span>${esc(updatedAt ? `수정 ${safeDateLabel(updatedAt)}` : '현재 Source')}</span>
+            </div>
+            <div class="toolbar wrap">
+              <span class="wiki-status-badge ${stale ? 'warning' : 'good'} compact">${stale ? '갱신 필요' : '최신'}</span>
+              <button type="button" class="secondary slim-btn" data-wiki-open-source="${escAttr(link.raw_path)}">Source 열기</button>
+              <button type="button" class="secondary slim-btn" data-wiki-direct-page-from-source="${escAttr(link.raw_path)}">갱신안 만들기</button>
+            </div>
+          </article>
+        `;
+      }).join('')
+      : '<p class="empty-note">연결된 Source가 없습니다.</p>';
+    return `
+      <div class="wiki-drawer-layer is-open" data-wiki-drawer-layer="source">
+        <button type="button" class="wiki-drawer-backdrop" data-wiki-close-drawers="source" aria-label="Source 패널 닫기"></button>
+        <aside class="wiki-context-drawer wiki-source-drawer" role="dialog" aria-modal="false" aria-label="연결된 Source">
+          <header class="wiki-context-drawer-head">
+            <div>
+              <p class="eyebrow">SOURCE CONTEXT</p>
+              <h3>연결된 Source ${esc(String(sourceLinks.length))}</h3>
+            </div>
+            <button type="button" class="secondary slim-btn" data-wiki-close-drawers="source">닫기</button>
+          </header>
+          <p class="wiki-context-drawer-copy">Source가 바뀌면 Wiki는 갱신 필요로 표시되며 자동 반영되지 않습니다.</p>
+          <div class="wiki-source-drawer-list">${rows}</div>
+          ${renderWikiDocContextPanel(doc)}
+        </aside>
+      </div>
+    `;
+  }
+
+  function renderWikiOutlineDrawer(doc) {
+    if (!state.wikiOutlineDrawerOpen) return '';
+    const headings = String(doc?.body_markdown || '')
+      .split(/\r?\n/)
+      .map((line) => line.match(/^(#{1,4})\s+(.+)$/))
+      .filter(Boolean)
+      .map((match) => ({ depth: match[1].length, label: match[2].replace(/\s+#+\s*$/, '').trim() }));
+    return `
+      <div class="wiki-drawer-layer is-open" data-wiki-drawer-layer="outline">
+        <button type="button" class="wiki-drawer-backdrop" data-wiki-close-drawers="outline" aria-label="목차 패널 닫기"></button>
+        <aside class="wiki-context-drawer wiki-outline-drawer" role="dialog" aria-modal="false" aria-label="문서 목차">
+          <header class="wiki-context-drawer-head">
+            <div>
+              <p class="eyebrow">ON THIS PAGE</p>
+              <h3>문서 목차</h3>
+            </div>
+            <button type="button" class="secondary slim-btn" data-wiki-close-drawers="outline">닫기</button>
+          </header>
+          <nav class="wiki-outline-list" aria-label="Wiki 문서 목차">
+            ${headings.length ? headings.map((heading, index) => `
+              <button type="button" class="wiki-outline-link depth-${escAttr(String(heading.depth))}" data-wiki-scroll-heading="${escAttr(String(index))}">${esc(heading.label)}</button>
+            `).join('') : '<p class="empty-note">표시할 제목이 없습니다.</p>'}
+          </nav>
+        </aside>
+      </div>
+    `;
+  }
+
   function renderWikiReadDetail(doc) {
     const sourceLinks = editor.docSourceLinks(doc);
     const canEdit = tree.canEditDoc(doc);
     const canDelete = tree.canDeleteDoc(doc);
     const title = wikiPageDisplayTitle(doc);
-    const sourceAction = sourceLinks.length === 1
-      ? `<button type="button" class="secondary" data-wiki-open-source="${escAttr(sourceLinks[0].raw_path)}">Source 보기</button>`
-      : sourceLinks.length > 1
-        ? `<button type="button" class="secondary" data-wiki-open-source="${escAttr(sourceLinks[0].raw_path)}">첫 Source 보기</button>`
-        : '';
-    const actionsHtml = [
-      canEdit ? `<button type="button" data-wiki-ai-edit="${escAttr(doc.path)}">AI로 수정</button>` : '',
-      canEdit ? `<button type="button" class="secondary" data-wiki-direct-edit="${escAttr(doc.path)}" data-wiki-edit-doc="${escAttr(doc.path)}">직접 편집</button>` : '',
+    const sourceStale = editor.docFreshnessStatus(doc) === 'needs_refresh' || sourceLinks.some(wikiSourceLinkIsStale);
+    const sourceAction = `
+      <button type="button" class="secondary" data-wiki-toggle-source-drawer aria-expanded="${state.wikiSourceDrawerOpen ? 'true' : 'false'}">
+        연결된 Source ${esc(String(sourceLinks.length))}
+        ${sourceStale ? '<span class="wiki-status-badge warning compact">갱신 필요</span>' : ''}
+      </button>
+    `;
+    const primaryActionsHtml = [
+      canEdit ? `<button type="button" data-wiki-direct-edit="${escAttr(doc.path)}" data-wiki-edit-doc="${escAttr(doc.path)}">Wiki 편집</button>` : '',
+      sourceAction,
+      `<button type="button" class="secondary" data-wiki-toggle-outline-drawer aria-expanded="${state.wikiOutlineDrawerOpen ? 'true' : 'false'}">목차</button>`
+    ].filter(Boolean).join('');
+    const moreActionsHtml = [
+      canEdit ? `<button type="button" class="secondary" data-wiki-ai-edit="${escAttr(doc.path)}">AI로 수정</button>` : '',
       `<button type="button" class="secondary" data-wiki-new-page="1">새 Wiki</button>`,
       tree.renderMoveControl(doc),
-      sourceAction,
       canDelete ? `<button type="button" class="danger" data-wiki-delete-doc="${escAttr(doc.path)}">삭제</button>` : ''
     ].filter(Boolean).join('');
+    const actionsHtml = `
+      ${primaryActionsHtml}
+      ${moreActionsHtml ? `
+        <details class="wiki-reader-more-actions">
+          <summary>관리</summary>
+          <div class="wiki-reader-more-popover">${moreActionsHtml}</div>
+        </details>
+      ` : ''}
+    `;
     return `
       <article class="knowledge-editor-panel knowledge-editor-canvas knowledge-detail-card wiki-page-detail-card">
         <div class="wiki-page-detail-layout">
           <main class="wiki-page-main">
-            <header class="wiki-page-header">
-              <div class="wiki-page-title-block">
-                ${editor.renderMobileBackButton()}
-                <div>
-                  <h2>${esc(title)}</h2>
-                  ${doc.summary ? `<p class="panel-copy">${esc(doc.summary)}</p>` : ''}
+            <div class="wiki-reader-content">
+              <header class="wiki-page-header">
+                <div class="wiki-page-title-block">
+                  ${editor.renderMobileBackButton()}
+                  <div>
+                    <p class="eyebrow">WIKI</p>
+                    <h2>${esc(title)}</h2>
+                    ${doc.summary ? `<p class="panel-copy">${esc(doc.summary)}</p>` : ''}
+                    <div class="toolbar wrap wiki-reader-tags">${renderWikiInlineTags(doc.tags)}</div>
+                  </div>
                 </div>
-              </div>
-              <div class="toolbar wrap wiki-page-header-badges">${editor.renderFreshnessBadge(doc)}${editor.renderManagementBadge(doc)}</div>
-            </header>
-            ${actionsHtml ? `<section class="knowledge-action-strip wiki-page-command-strip"><div class="toolbar wrap wiki-page-actions">${actionsHtml}</div></section>` : ''}
-            <section class="knowledge-markdown-section wiki-page-markdown-section" aria-label="Wiki 본문">
-              <div class="wiki-markdown-render-host" data-wiki-markdown-doc="${escAttr(doc.path || '')}"></div>
-            </section>
-            ${state.wikiAiDrafts?.[doc.path] ? review.renderChangeSetReview(state.wikiAiDrafts[doc.path], { sourcePath: editor.docSourceLinks(doc)[0]?.raw_path || '' }) : ''}
-            ${renderWikiDocContextPanel(doc)}
-            ${tree.isGeneratedPath(doc.path) ? '' : `<div class="wiki-maintenance-grid">
-              ${renderWikiRevisionPanel(doc)}
-              ${renderWikiLintPanel(doc)}
-            </div>`}
+                <div class="toolbar wrap wiki-page-header-badges">${editor.renderFreshnessBadge(doc)}${editor.renderManagementBadge(doc)}</div>
+              </header>
+              ${sourceStale ? `
+                <div class="wiki-source-change-banner" role="status">
+                  <span>연결된 Source가 변경되었습니다. Wiki에는 자동 반영되지 않습니다.</span>
+                  ${sourceLinks[0]?.raw_path ? `<button type="button" class="secondary slim-btn" data-wiki-direct-page-from-source="${escAttr(sourceLinks[0].raw_path)}">변경 검토</button>` : ''}
+                </div>
+              ` : ''}
+              ${actionsHtml ? `<section class="knowledge-action-strip wiki-page-command-strip"><div class="toolbar wrap wiki-page-actions">${actionsHtml}</div></section>` : ''}
+              <section class="knowledge-markdown-section wiki-page-markdown-section" aria-label="Wiki 본문">
+                <div class="wiki-markdown-render-host" data-wiki-markdown-doc="${escAttr(doc.path || '')}"></div>
+              </section>
+              ${state.wikiAiDrafts?.[doc.path] ? review.renderChangeSetReview(state.wikiAiDrafts[doc.path], { sourcePath: sourceLinks[0]?.raw_path || '' }) : ''}
+              ${tree.isGeneratedPath(doc.path) ? '' : `<div class="wiki-maintenance-grid">
+                ${renderWikiLintPanel(doc)}
+              </div>`}
+            </div>
           </main>
         </div>
+        ${renderWikiSourceDrawer(doc)}
+        ${renderWikiOutlineDrawer(doc)}
       </article>
     `;
   }
@@ -772,7 +858,6 @@ function createKnowledgeView(dependencies: any = {}) {
           <input id="wikiDetailSummary" value="${escAttr(currentDoc.summary || '')}" ${editable ? '' : 'readonly'} />
         </label>
       ` : ''}
-      ${currentDoc.path === 'schema.md' ? renderWikiRevisionPanel(currentDoc) : ''}
       ${!raw && editable ? `
         <aside class="wiki-human-edit-notice" data-wiki-human-edit-notice>
           <strong>직접 편집</strong>
@@ -788,7 +873,6 @@ function createKnowledgeView(dependencies: any = {}) {
         <div class="wiki-source-body-content">
           ${renderWikiSourceReadHeader(currentDoc)}
           ${editor.renderDocActionStrip(currentDoc, { editable, createMode })}
-          ${renderWikiRevisionPanel(currentDoc)}
           ${fieldsHtml}
         </div>
       `
@@ -806,7 +890,6 @@ function createKnowledgeView(dependencies: any = {}) {
               <span class="pill subtle">Source</span>
             </summary>
             <section class="wiki-source-editor-pane">
-              ${renderWikiRevisionPanel(currentDoc)}
               ${fieldsHtml}
             </section>
           </details>
@@ -911,6 +994,13 @@ function createKnowledgeView(dependencies: any = {}) {
     if (tabSwitch) {
       tabSwitch.innerHTML = renderWikiTabSwitch();
     }
+    const globalSearch = document.getElementById('knowledgeGlobalSearch');
+    if (globalSearch) {
+      globalSearch.innerHTML = state.knowledgeTab === 'wiki'
+        ? `<label class="field"><span>Wiki 검색</span><input id="wikiDocSearch" value="${escAttr(state.wikiDocSearchDraft)}" placeholder="Wiki 검색 (제목, 내용, 태그)" /></label>`
+        : '';
+      globalSearch.classList.toggle('hidden', state.knowledgeTab !== 'wiki');
+    }
 
     document.querySelectorAll('[data-knowledge-tab]').forEach((button) => {
       const active = button.dataset.knowledgeTab === state.knowledgeTab;
@@ -967,46 +1057,45 @@ function createKnowledgeView(dependencies: any = {}) {
       const selected = specialEditingDoc || selectedWikiDocForTab('wiki', rows);
       activeSelectedDoc = selected;
       sidebar.innerHTML = `
-        <div class="knowledge-column-stack knowledge-library-stack wiki-navigator-stack ${tree.activeFolderDraft('wiki') || tree.activeFolderMoveDraft('wiki') ? 'has-folder-draft' : ''}">
-          <section class="knowledge-rail-panel knowledge-library-panel wiki-navigator-toolbar-panel">
-            <div class="panel-head compact knowledge-section-head">
+        <div class="knowledge-column-stack knowledge-library-stack wiki-navigator-stack wiki-explorer ${tree.activeFolderDraft('wiki') || tree.activeFolderMoveDraft('wiki') ? 'has-folder-draft' : ''}">
+          <header class="wiki-explorer-head">
+            <div class="wiki-explorer-title-row">
               <div>
-                <p class="eyebrow">WIKI</p>
-                <h3>Wiki 탐색기</h3>
+                <p class="eyebrow">LIBRARY</p>
+                <h3>Wiki</h3>
               </div>
-              <div class="toolbar wrap">
-                <button type="button" class="secondary" data-wiki-add-folder="wiki" data-wiki-folder-layer="wiki">새 폴더</button>
-                <button type="button" data-wiki-new-page="1">새 Wiki</button>
+              <div class="toolbar wrap wiki-explorer-title-actions">
+                <span class="pill subtle">${esc(`${rows.length}개`)}</span>
+                <button type="button" class="secondary slim-btn" data-wiki-toggle-explorer="collapse">탐색기 접기</button>
               </div>
             </div>
-          </section>
-          ${renderWikiPendingChangeSetsPanel()}
+            <div class="wiki-explorer-command-row">
+              <div class="toolbar wrap">
+                <button type="button" class="secondary slim-btn" data-wiki-add-folder="wiki" data-wiki-folder-layer="wiki">새 폴더</button>
+                <button type="button" class="slim-btn" data-wiki-new-page="1">새 Wiki</button>
+              </div>
+              ${tree.renderSelectionModeToggle('wiki')}
+            </div>
+            <details class="wiki-explorer-filter-details">
+              <summary>필터와 정렬${filterActive ? ' · 적용 중' : ''}</summary>
+              ${tree.renderNavigatorFilters(rows)}
+            </details>
+            ${tree.selectionModeEnabled('wiki') ? '<p class="wiki-selection-hint">체크박스로 여러 Wiki를 선택해 이동하거나 삭제할 수 있습니다.</p>' : ''}
+          </header>
           ${tree.renderFolderDraftPanel('wiki')}
           ${tree.renderFolderMovePanel('wiki')}
-          <section class="knowledge-rail-panel knowledge-library-panel wiki-navigator-search-panel">
-            <div class="wiki-source-library-compact-head">
-              <strong>지식 구조</strong>
-              <span class="wiki-tree-list-tools">
-                <span class="pill subtle">${esc(`${rows.length}개`)}</span>
-                ${tree.renderSelectionModeToggle('wiki')}
-              </span>
-            </div>
-            <label class="field knowledge-search-field">
-              <span>Wiki 검색</span>
-              <input id="wikiDocSearch" value="${escAttr(state.wikiDocSearchDraft)}" placeholder="Wiki 제목, 본문, 태그 검색" />
-            </label>
-            ${tree.selectionModeEnabled('wiki') ? '<p class="wiki-selection-hint">체크박스로 여러 Wiki를 선택해 이동하거나 삭제할 수 있습니다.</p>' : ''}
-            ${tree.renderNavigatorFilters(rows)}
-          </section>
-          ${tree.renderBulkMoveBar('wiki')}
-          <section class="knowledge-collection knowledge-list-section wiki-navigator-tree-section">
+          ${tree.selectionModeEnabled('wiki') ? tree.renderBulkMoveBar('wiki') : ''}
+          <section class="knowledge-list-section wiki-navigator-tree-section" aria-label="Wiki 폴더와 문서">
             <div class="wiki-structure-list">${tree.renderStructureList(rows, {
               layer: 'wiki',
               filterActive
             })}</div>
           </section>
-          ${renderWikiSystemMaintenancePanel()}
-          ${imports.renderKbZipPanel()}
+          <footer class="wiki-explorer-utilities">
+            ${renderWikiPendingChangeSetsPanel()}
+            ${renderWikiSystemMaintenancePanel()}
+            ${imports.renderKbZipPanel()}
+          </footer>
         </div>
       `;
       if (state.wikiEditorMode === 'import') {
@@ -1023,6 +1112,7 @@ function createKnowledgeView(dependencies: any = {}) {
     if (stageBody) {
       stageBody.dataset.mobilePane = editor.currentMobilePane(Boolean(activeSelectedDoc));
     }
+    syncWikiLayout();
   }
 
   function renderKnowledgeWorkbench() {

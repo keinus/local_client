@@ -97,7 +97,7 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 
 1. 사용자가 Knowledge에서 raw source를 추가한다.
 2. 앱은 raw source를 원본 보관층으로 저장한다.
-3. source 수정은 같은 identity 아래 새 revision으로 남고, 연결 Wiki의 freshness가 갱신된다.
+3. source 수정은 같은 identity의 현재 본문과 revision/hash 메타데이터를 갱신하고, 연결 Wiki의 freshness를 `갱신 필요`로 바꾼다.
 4. 사용자는 source를 확인하고 Wiki change set을 만든다.
 5. 필요하면 LLM materialize가 현재 Wiki, 관련 source와 schema를 읽어 여러 page의 변경안을 만든다.
 6. 사용자는 문서별 diff를 검토해 적용하거나 거부한다.
@@ -165,17 +165,18 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 | PRD-KB-006 | Wiki page는 folder, tag, category, source link, evidence를 관리해야 한다. | P0 |
 | PRD-KB-007 | Markdown folder import와 Wiki Markdown export를 지원해야 한다. | P0 |
 | PRD-KB-008 | KB ZIP export/import로 archive를 백업하고 복원할 수 있어야 한다. | P0 |
-| PRD-KB-009 | raw source 교체는 source identity와 source link를 유지하고 새 revision을 추가해야 한다. | P0 |
+| PRD-KB-009 | raw source 교체는 source identity와 source link를 유지하고 현재 본문과 source revision/hash 메타데이터를 갱신해야 한다. | P0 |
 | PRD-KB-010 | 연결 Wiki는 마지막 반영 source revision/hash를 기준으로 `최신`, `갱신 필요`, `충돌` freshness를 표시해야 한다. | P0 |
 | PRD-KB-011 | source 저장과 LLM 갱신을 하나의 사용자 작업으로 실행할 수 있어야 한다. | P0 |
-| PRD-KB-012 | materialize는 현재 Wiki, 관련 source, source 변경분과 schema를 context로 사용하고 여러 Wiki page의 change set을 만들 수 있어야 한다. | P0 |
+| PRD-KB-012 | materialize는 현재 Wiki, 현재 관련 source와 schema를 context로 사용하고 Wiki change set을 만들 수 있어야 한다. | P0 |
 | PRD-KB-013 | change set은 문서별 diff 검토, 적용, 거부를 지원하고 base revision 충돌 시 원자적으로 적용을 중단해야 한다. | P0 |
 | PRD-KB-014 | change set 적용 시 Wiki 본문, claim, evidence, source link revision/hash와 vector revision을 일관되게 갱신해야 한다. | P0 |
-| PRD-KB-015 | 사용자는 Wiki를 직접 편집하거나 AI 변경안을 만들 수 있고, human/AI provenance가 revision history에 보존되어야 한다. | P0 |
-| PRD-KB-016 | 사용자는 Wiki revision을 조회하고 이전 내용을 새 revision으로 복원할 수 있어야 한다. | P1 |
+| PRD-KB-015 | 사용자는 Wiki를 직접 편집하거나 AI 변경안을 만들 수 있고, 마지막 human/AI provenance가 현재 레코드에 보존되어야 한다. | P0 |
+| PRD-KB-016 | 사용자는 폴더·문서 혼합 탐색기에서 Wiki를 한 번 클릭해 열고, 탐색기를 접거나 220~420px 범위에서 조절할 수 있어야 한다. | P1 |
 | PRD-KB-017 | schema/lint는 stale claim, evidence 누락, orphan page, 끊어진 source link와 schema 위반을 finding으로 보고해야 한다. | P1 |
-| PRD-KB-018 | Wiki는 `llm_managed`, `human_curated`, `hybrid` 관리 방식을 제공하고 revision마다 origin과 변경 요약을 남겨야 한다. | P1 |
+| PRD-KB-018 | Wiki는 `llm_managed`, `human_curated`, `hybrid` 관리 방식을 제공하고 현재 revision metadata에 origin과 변경 요약을 남겨야 한다. | P1 |
 | PRD-KB-019 | assistant 답변은 자동 저장하지 않고, 사용자가 명시적으로 선택할 때만 편집 가능한 Wiki draft와 citation Source 검토를 거쳐 저장해야 한다. | P1 |
+| PRD-KB-020 | Wiki는 넓은 리더를 기본으로 제공하고, Source 변경은 자동 반영하지 않으며 Source 패널에서 명시적 갱신안을 만들 수 있어야 한다. | P0 |
 
 ### 7.3 Chat and RAG
 

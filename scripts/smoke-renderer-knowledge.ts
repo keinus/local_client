@@ -13,6 +13,7 @@ const repoRoot = path.resolve(__dirname, '..', '..');
 
 const moduleContracts = [
   ['renderer/features/knowledge/review.ts', ['createKnowledgeReview']],
+  ['renderer/features/knowledge/layout.ts', ['createKnowledgeLayout']],
   ['renderer/features/knowledge/tree.ts', ['createKnowledgeTree']],
   ['renderer/features/knowledge/editor.ts', ['createKnowledgeEditor']],
   ['renderer/features/knowledge/import.ts', ['createKnowledgeImport']],
@@ -371,6 +372,43 @@ function checkNavigationModes() {
   );
 }
 
+function checkKnowledgeLayoutPreferences() {
+  const writes = new Map();
+  const storage = {
+    getItem(key) {
+      if (key === 'knowledge.wikiExplorerWidth') return '999';
+      if (key === 'knowledge.wikiExplorerCollapsed') return 'false';
+      return null;
+    },
+    setItem(key, value) {
+      writes.set(key, String(value));
+    }
+  };
+  const { createKnowledgeLayout } = loadRendererModule(
+    repoRoot,
+    'renderer/features/knowledge/layout.ts'
+  );
+  const state: any = {};
+  const layout = createKnowledgeLayout({ state, storage });
+  assertExactKeys(layout, [
+    'hydrate', 'setExplorerWidth', 'toggleExplorer',
+    'toggleSourceDrawer', 'toggleOutlineDrawer', 'closeDrawers'
+  ], 'Knowledge layout API changed');
+  layout.hydrate();
+  assert(state.wikiExplorerWidth === 420, 'stored explorer width must clamp to 420');
+  layout.setExplorerWidth(100);
+  assert(state.wikiExplorerWidth === 220, 'explorer width must clamp to 220');
+  assert(writes.get('knowledge.wikiExplorerWidth') === '220', 'explorer width preference must persist');
+  layout.toggleExplorer(true);
+  assert(state.wikiExplorerCollapsed === true, 'explorer must collapse');
+  layout.toggleSourceDrawer(true);
+  assert(state.wikiSourceDrawerOpen === true && state.wikiOutlineDrawerOpen === false, 'Source drawer must close outline drawer');
+  layout.toggleOutlineDrawer(true);
+  assert(state.wikiOutlineDrawerOpen === true && state.wikiSourceDrawerOpen === false, 'outline drawer must close Source drawer');
+  layout.closeDrawers();
+  assert(state.wikiSourceDrawerOpen === false && state.wikiOutlineDrawerOpen === false, 'closeDrawers must close both drawers');
+}
+
 function checkKnowledgeControllerComposition(sources) {
   for (const dependencyOwner of ['knowledgeDocDetailCache', 'knowledgePathLeaf', 'knowledgeLintFindings']) {
     const declaration = rendererDeclaration(sources, dependencyOwner);
@@ -523,6 +561,7 @@ function checkKnowledgeFeature() {
 function main() {
   checkExactKeyGuard();
   checkNavigationModes();
+  checkKnowledgeLayoutPreferences();
   const sources = readRendererSources(repoRoot);
   checkKnowledgeControllerComposition(sources);
   assertFactoryMembers('renderer/features/knowledge/review.ts', 'createKnowledgeReview', [
@@ -588,9 +627,9 @@ function main() {
     'refresh', 'refreshStats', 'runAction', 'saveRawSource',
     'materializeRawSource', 'cancelMaterialize', 'openChangeSet',
     'applyChangeSet', 'rejectChangeSet', 'draftEditWithLlm',
-    'loadRevisions', 'runLint', 'handleMaterializeStream',
+    'runLint', 'handleMaterializeStream',
     'ensureFilterDocs', 'canCancelMaterialize', 'synchronizeJobs',
-    'moveDocument', 'restoreRevision', 'bulkMoveDocuments',
+    'moveDocument', 'bulkMoveDocuments',
     'bulkDeleteDocuments', 'exportKbZip', 'importKbZip',
     'selectImportFolder', 'startMarkdownImport', 'createFolder',
     'renameFolder', 'moveFolder', 'deleteFolder', 'reorderDocuments',
