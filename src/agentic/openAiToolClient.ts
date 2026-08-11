@@ -503,6 +503,7 @@ function buildToolRequest(options: any = {}) {
     includeDefaultExtraBody: options.includeDefaultExtraBody === true,
     sessionId: options.sessionId
   });
+  transformed.body.stream = true;
   return {
     body: transformed.body,
     profile: transformed.profile,

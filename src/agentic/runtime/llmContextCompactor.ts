@@ -74,7 +74,7 @@ async function summarizeChunk(chunk, options: any = {}, depth = 0): Promise<stri
       maxTokens: Number(options.maxTokens || 3000),
       signal: options.signal,
       fetchImpl: options.fetchImpl,
-      stream: false,
+      stream: true,
       forceJsonFallback: false
     });
     return String(result.content || '').trim();
