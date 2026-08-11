@@ -156,7 +156,7 @@ async function main() {
   const baseUrl = `http://127.0.0.1:${provider.address().port}`;
 
   try {
-    const nonStreamResp = await fetch(`${baseUrl}/v1/chat/completions`, {
+    const forcedStreamResp = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -173,9 +173,13 @@ async function main() {
         }
       })
     });
-    assert(nonStreamResp.status === 200, `agentic non-stream status ${nonStreamResp.status}`);
-    const nonStreamJson = await nonStreamResp.json();
-    assert(nonStreamJson.choices?.[0]?.message?.content.includes('Agentic final answer'), 'agentic non-stream final answer missing');
+    assert(forcedStreamResp.status === 200, `agentic forced-stream status ${forcedStreamResp.status}`);
+    assert(String(forcedStreamResp.headers.get('content-type')).includes('text/event-stream'), 'agentic response should force SSE');
+    assert(forcedStreamResp.headers.get('x-accel-buffering') === 'no', 'agentic SSE should disable proxy buffering');
+    const forcedSse = await readText(forcedStreamResp);
+    assert(forcedSse.includes(': agentic-heartbeat'), 'agentic SSE should emit an immediate heartbeat');
+    assert(forcedSse.includes('Agentic final answer'), 'agentic forced-stream final answer missing');
+    assert((forcedSse.match(/data: \[DONE\]/g) || []).length === 1, 'agentic forced stream should emit one DONE');
 
     const streamResp = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',
@@ -199,6 +203,7 @@ async function main() {
     assert(sse.includes('agentic_event'), 'agentic stream should include progress events');
     assert(sse.includes('Agentic final answer'), 'agentic stream should include final text');
     assert((sse.match(/data: \[DONE\]/g) || []).length === 1, 'agentic stream should emit one DONE');
+    assert(upstream.calls.every((call) => call.stream === true), 'all Agentic upstream calls should stream');
     assert(historyCalls.length === 0, `agentic runs should not be added to general Chat history by default: ${JSON.stringify(historyCalls).slice(0, 500)}`);
 
     console.log(JSON.stringify({ ok: true, calls: upstream.calls.length }));

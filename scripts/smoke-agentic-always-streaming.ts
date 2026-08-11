@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 
 const { buildToolRequest } = require('../src/agentic/openAiToolClient');
 const { summarizeChunk } = require('../src/agentic/runtime/llmContextCompactor');
+const { __test: providerTest } = require('../src/providerServer');
 
 function createSummaryStreamResponse(): Response {
   const chunks = [
@@ -71,6 +73,29 @@ async function main(): Promise<void> {
   const summary = await summarizeChunk('dataset observations', { runtime, fetchImpl });
   assert.equal(summary, 'summary');
   assert.equal(capturedBody?.stream, true, 'Agentic context compaction must stream upstream');
+
+  const response: any = new EventEmitter();
+  response.headersSent = false;
+  response.writableEnded = false;
+  response.chunks = [];
+  response.writeHead = (status, headers) => {
+    response.status = status;
+    response.headers = headers;
+    response.headersSent = true;
+  };
+  response.write = (chunk) => {
+    response.chunks.push(String(chunk));
+    return true;
+  };
+  const stopHeartbeat = providerTest.startSseHeartbeat(response, { intervalMs: 10 });
+  await new Promise((resolve) => setTimeout(resolve, 35));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers['X-Accel-Buffering'], 'no');
+  assert.ok(response.chunks.filter((chunk) => chunk === ': agentic-heartbeat\n\n').length >= 2);
+  stopHeartbeat();
+  const stoppedChunkCount = response.chunks.length;
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal(response.chunks.length, stoppedChunkCount, 'heartbeat must stop after cleanup');
 
   console.log(JSON.stringify({ ok: true }));
 }

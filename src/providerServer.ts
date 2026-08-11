@@ -763,8 +763,42 @@ function writeSseHeaders(res) {
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
     'Cache-Control': 'no-cache',
-    Connection: 'keep-alive'
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no'
   });
+}
+
+function startSseHeartbeat(res, options: any = {}) {
+  const intervalMs = Math.max(10, Math.floor(Number(options.intervalMs || 15_000)));
+  let timer: any = null;
+  let stopped = false;
+  const onClose = () => stop();
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    clearInterval(timer);
+    timer = null;
+    res.removeListener?.('close', onClose);
+  };
+  const writeHeartbeat = () => {
+    if (stopped || res.writableEnded || res.destroyed) {
+      stop();
+      return;
+    }
+    try {
+      if (!res.headersSent) writeSseHeaders(res);
+      res.write(': agentic-heartbeat\n\n');
+    } catch {
+      stop();
+    }
+  };
+  res.once?.('close', onClose);
+  writeHeartbeat();
+  if (!stopped) {
+    timer = setInterval(writeHeartbeat, intervalMs);
+    timer.unref?.();
+  }
+  return stop;
 }
 
 function createChunk(model, delta, finishReason = null) {
@@ -2910,6 +2944,7 @@ function startProviderServer(options) {
         policy: workspace.policy,
         policyHash: workspace.policyHash
       };
+      body.stream = true;
     }
     const preRagEnabled = Boolean(ragEnabled && !agenticEnabled && !ragAlreadyApplied);
     const continuationSpec = shouldUseContinuationProtocol(body, agenticEnabled)
@@ -3153,6 +3188,7 @@ function startProviderServer(options) {
         const runId = agenticRunIdFromClientRequest(clientRequestId) || createAgenticRunId();
         const runStartedAt = Date.now();
         const streamEvents = [];
+        const stopAgenticHeartbeat = startSseHeartbeat(res);
         try {
           const onAgenticEvent = (event) => {
             const compact = compactAgenticEvent(event);
@@ -3364,6 +3400,8 @@ function startProviderServer(options) {
             }
           });
           return;
+        } finally {
+          stopAgenticHeartbeat();
         }
       }
 
@@ -3804,6 +3842,7 @@ module.exports = {
     createRateLimiter,
     compactRagTraceForHeader,
     preloadRagModules,
+    startSseHeartbeat,
     isRagWorkerKeepAliveEnabled: () => RAG_WORKER_KEEP_ALIVE
   }
 };
