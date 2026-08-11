@@ -672,7 +672,7 @@ async function main() {
   assert(llmMaterialized.provider === 'llm', 'materialize should report llm provider for live calls');
   assert(materializeCallCount === 1, 'short raw materialize should make exactly one upstream request');
   assert(streamedMaterializeText === '' && streamedMaterializeReasoning === '', 'materialize plan should not stream partial content or reasoning');
-  assert(capturedMaterializeBody?.stream === false, 'materialize plan request should be one non-stream completion');
+  assert(capturedMaterializeBody?.stream === true, 'materialize plan request must stream upstream');
   assert(!capturedMaterializeBody?.response_format, 'materialize plan should not depend on JSON response_format retries');
   assert(capturedMaterializeBody?.metadata?.rag?.enabled === false, 'materialize LLM request must disable RAG metadata');
   assert(capturedMaterializeBody?.metadata?.source === 'wiki_materialize', 'materialize LLM request should identify the caller');
@@ -1239,7 +1239,7 @@ async function main() {
   });
   assert(thinkingMaterialized.document.targetPath === 'wiki/sources/qwen-materialize-plan.md', 'Qwen single-document materialize path mismatch');
   assert(thinkingBodies.length === 1, 'materialize should make one bounded Markdown request');
-  assert(thinkingBodies[0]?.stream === false, 'materialize Markdown request should not stream');
+  assert(thinkingBodies[0]?.stream === true, 'materialize Markdown request must stream upstream');
   assert(thinkingBodies[0]?.reasoning_effort === 'none', 'materialize must disable reasoning for the current Qwen endpoint');
   assert(!Object.prototype.hasOwnProperty.call(thinkingBodies[0], 'think'), 'current Qwen materialize request should omit the ignored think control');
   assert(!Object.prototype.hasOwnProperty.call(thinkingBodies[0], 'enable_thinking'), 'current Qwen materialize request should omit the ignored enable_thinking control');
@@ -1282,7 +1282,7 @@ async function main() {
   });
   assert(gptMaterialized.document.targetPath === 'wiki/sources/gpt-bounded-materialize.md', 'GPT single-document materialize path mismatch');
   assert(gptBodies.length === 1, 'GPT materialize must remain one bounded request');
-  assert(gptBodies[0]?.stream === false, 'GPT materialize request should not stream');
+  assert(gptBodies[0]?.stream === true, 'GPT materialize request must stream upstream');
   assert(gptBodies[0]?.reasoning_effort === 'none', 'GPT materialize must explicitly disable reasoning');
   assert(gptBodies[0]?.max_completion_tokens === 8192, 'GPT materialize must retain the 8192 output cap after model transformation');
   assert(!Object.prototype.hasOwnProperty.call(gptBodies[0], 'max_tokens'), 'GPT materialize should use max_completion_tokens instead of max_tokens');
