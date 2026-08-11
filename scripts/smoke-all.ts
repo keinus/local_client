@@ -117,6 +117,7 @@ const suites = [
   nodeScript('smoke-agentic-ui-encoding'),
   electronScript('smoke-agentic-error-surface'),
   nodeScript('smoke-upstream-adapters'),
+  electronScript('smoke-upstream-llm-singleton'),
   nodeScript('smoke-wiki-replacement-plan'),
   electronScript('smoke-wiki-store'),
   electronScript('smoke-wiki-assets'),
