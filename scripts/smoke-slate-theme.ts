@@ -40,6 +40,10 @@ const LEGACY_AGENTIC_ACCENTS = Object.freeze([
   '#1f806f', '#3b8c7c', 'rgba(31, 128, 111', '#eaf5f2', '#dcf3eb', '#edf7f4'
 ]);
 
+const LEGACY_KNOWLEDGE_ACCENTS = Object.freeze([
+  '#3f837b', 'rgba(63, 131, 123', '#eef5f4', '#edf7f5', '#fbfcfc'
+]);
+
 function checkSharedTheme() {
   const html = read('renderer/index.html');
   const tokens = read('renderer/styles-v3/00-tokens.css');
@@ -100,12 +104,24 @@ function checkAgenticTheme() {
   assertExcludesAny(agentic, LEGACY_AGENTIC_ACCENTS, 'Agentic');
 }
 
+function checkKnowledgeTheme() {
+  const knowledge = read('renderer/styles-v3/60-knowledge.css');
+  assertIncludes(knowledge, '#view-knowledge {', 'Knowledge theme scope missing');
+  assertIncludes(knowledge, '.knowledge-detail-host', 'Knowledge detail host selector missing');
+  assertIncludes(knowledge, '.wiki-explorer', 'Knowledge explorer selector missing');
+  assertIncludes(knowledge, '.knowledge-editor-panel', 'Knowledge editor selector missing');
+  assertIncludes(knowledge, '.wiki-change-set-review', 'Knowledge review selector missing');
+  assert(!/background:\s*#(?:fff|ffffff|fbfcfc|eef5f4|edf7f5)/i.test(knowledge), 'Knowledge retained a light work surface');
+  assertExcludesAny(knowledge, LEGACY_KNOWLEDGE_ACCENTS, 'Knowledge');
+}
+
 function main() {
   checkSharedTheme();
   checkAdminTheme();
   checkChatTheme();
   checkAgenticTheme();
-  console.log(JSON.stringify({ ok: true, theme: 'slate', surfaces: ['shared', 'shell', 'admin', 'chat', 'agentic'] }));
+  checkKnowledgeTheme();
+  console.log(JSON.stringify({ ok: true, theme: 'slate', surfaces: ['shared', 'shell', 'admin', 'chat', 'agentic', 'knowledge'] }));
 }
 
 try {

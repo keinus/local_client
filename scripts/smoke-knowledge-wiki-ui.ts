@@ -249,6 +249,23 @@ function main() {
   const navigationSource = rendererSourceText(rendererSources, 'renderer/features/shell/navigation.ts');
   const eventsSource = rendererSourceText(rendererSources, 'renderer/features/shell/events.ts');
   runWikiChangeSetReviewStateSmoke();
+  for (const selector of [
+    '#view-knowledge {',
+    '.knowledge-shell-header',
+    '.knowledge-stage-body',
+    '.knowledge-sidebar',
+    '.knowledge-detail-host',
+    '.wiki-explorer',
+    '.knowledge-editor-panel',
+    '.wiki-change-set-review',
+    '.knowledge-sticky-actions'
+  ]) {
+    assert(knowledgeStylesText.includes(selector), `Knowledge slate surface selector missing: ${selector}`);
+  }
+  assert(knowledgeStylesText.includes('background: var(--v3-bg);'), 'Knowledge canvas should use the shared slate background');
+  assert(knowledgeStylesText.includes('background: var(--v3-surface);'), 'Knowledge panels should use the shared slate surface');
+  assert(knowledgeStylesText.includes('color: var(--v3-text);'), 'Knowledge content should use shared slate text');
+  assert(!/background:\s*#(?:fff|ffffff|fbfcfc|eef5f4|edf7f5)/i.test(knowledgeStylesText), 'Knowledge must not retain a light work surface');
   const tabs = ['wiki', 'raw'];
   for (const tab of tabs) {
     assert(knowledgeViewText.includes(`data-knowledge-tab="${tab}"`), `missing wiki tab ${tab}`);

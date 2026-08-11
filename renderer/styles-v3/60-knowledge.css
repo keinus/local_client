@@ -1,4 +1,10 @@
 /* Knowledge master/detail workbench and document surfaces. */
+#view-knowledge {
+  color-scheme: dark;
+  color: var(--v3-text);
+  background: var(--v3-bg);
+}
+
 #view-knowledge .knowledge-shell-panel {
   display: grid;
   width: 100%;
@@ -17,7 +23,7 @@
   z-index: 4;
   display: grid;
   min-width: 0;
-  min-height: 64px;
+  min-height: 72px;
   align-items: center;
   border-bottom: 1px solid var(--v3-line);
   padding: 10px 18px;
@@ -53,7 +59,7 @@
   border-radius: 999px;
   padding: 0 5px;
   color: inherit;
-  background: rgba(127, 144, 151, 0.14);
+  background: var(--v3-surface-strong);
   font-size: 10px;
 }
 
@@ -75,6 +81,7 @@
   grid-template-columns: var(--wiki-explorer-width) minmax(0, 1fr);
   gap: 0;
   overflow: hidden;
+  background: var(--v3-bg);
 }
 
 .knowledge-stage-body.wiki-explorer-collapsed {
@@ -87,7 +94,12 @@
   height: 100%;
   overflow: hidden;
   border-right: 1px solid var(--v3-line);
-  background: #fbfcfc;
+  background: var(--v3-nav);
+}
+
+.wiki-explorer {
+  color: var(--v3-text);
+  background: var(--v3-nav);
 }
 
 #knowledgeSidebar.knowledge-sidebar,
@@ -261,7 +273,7 @@
 
 .wiki-tree-page.active,
 .wiki-tree-page[aria-current='page'] {
-  border-color: rgba(63, 131, 123, 0.36);
+  border-color: rgba(148, 175, 208, 0.42);
   color: var(--v3-accent-strong);
   background: var(--v3-accent-soft);
 }
@@ -373,7 +385,7 @@
 }
 
 .wiki-bulk-move-panel:not(.is-idle) {
-  border-color: rgba(63, 131, 123, 0.34);
+  border-color: rgba(148, 175, 208, 0.42);
   background: var(--v3-accent-soft);
 }
 
@@ -477,7 +489,7 @@
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
   scrollbar-width: thin;
-  scrollbar-color: rgba(63, 131, 123, 0.48) transparent;
+  scrollbar-color: var(--v3-line-strong) transparent;
   padding: 30px 16px 70px;
 }
 
@@ -492,12 +504,12 @@
 .wiki-page-detail-layout::-webkit-scrollbar-thumb {
   border: 2px solid transparent;
   border-radius: 999px;
-  background: rgba(63, 131, 123, 0.42);
+  background: var(--v3-line-strong);
   background-clip: padding-box;
 }
 
 .wiki-page-detail-layout:hover::-webkit-scrollbar-thumb {
-  background: rgba(63, 131, 123, 0.62);
+  background: var(--v3-accent);
   background-clip: padding-box;
 }
 
@@ -590,7 +602,7 @@
   border: 0;
   border-radius: 0;
   padding: 0;
-  color: #27373d;
+  color: var(--v3-text);
   background: transparent;
 }
 
@@ -601,7 +613,7 @@
 
 .wiki-page-markdown-section .markdown-viewer p,
 .wiki-page-markdown-section .markdown-viewer li {
-  color: #2c3d43;
+  color: var(--v3-text);
 }
 
 .wiki-page-markdown-section .markdown-viewer p {
@@ -612,7 +624,7 @@
 .wiki-page-markdown-section .markdown-viewer h2,
 .wiki-page-markdown-section .markdown-viewer h3,
 .wiki-page-markdown-section .markdown-viewer h4 {
-  color: #17262d;
+  color: var(--v3-text);
   text-wrap: balance;
 }
 
@@ -663,8 +675,8 @@
   border-left-width: 3px;
   border-radius: 0 var(--v3-radius-sm) var(--v3-radius-sm) 0;
   padding: 14px 18px;
-  color: #274944;
-  background: rgba(63, 131, 123, 0.08);
+  color: var(--v3-text-soft);
+  background: var(--v3-accent-soft);
 }
 
 .wiki-page-markdown-section .markdown-blockquote > :last-child {
@@ -672,17 +684,17 @@
 }
 
 .wiki-page-markdown-section .markdown-inline-code {
-  border-color: rgba(63, 131, 123, 0.2);
+  border-color: rgba(148, 175, 208, 0.42);
   padding: 0.12em 0.38em;
-  color: #19544d;
-  background: rgba(63, 131, 123, 0.1);
+  color: var(--v3-accent-strong);
+  background: var(--v3-accent-soft);
 }
 
 .wiki-page-markdown-section .markdown-code-shell,
 .wiki-page-markdown-section .markdown-table-wrap {
   border-color: var(--v3-line-strong);
   border-radius: 10px;
-  box-shadow: 0 10px 28px rgba(22, 32, 41, 0.06);
+  box-shadow: none;
 }
 
 .wiki-page-markdown-section .markdown-code-toolbar,
@@ -693,8 +705,8 @@
 
 .wiki-page-markdown-section .markdown-pre {
   padding: 18px;
-  color: #e2ecea;
-  background: #132029;
+  color: #dfe8f2;
+  background: #0f1722;
   font-size: 13px;
   line-height: 1.65;
 }
@@ -709,8 +721,8 @@
 }
 
 .wiki-page-markdown-section .markdown-viewer th {
-  color: #1e3838;
-  background: #eef5f4;
+  color: var(--v3-text);
+  background: var(--v3-surface-soft);
 }
 
 .wiki-page-markdown-section .markdown-viewer th,
@@ -735,8 +747,8 @@
   justify-content: flex-end;
   border-top: 1px solid var(--v3-line);
   padding: 10px 18px;
-  background: rgba(255, 255, 255, 0.96);
-  backdrop-filter: blur(10px);
+  background: var(--v3-surface);
+  backdrop-filter: none;
 }
 
 .knowledge-body-field textarea,
