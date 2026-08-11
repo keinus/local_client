@@ -377,6 +377,13 @@ function buildDesktopExpression() {
       const globalMenuDetailVisible = window.getComputedStyle(document.querySelector('.menu-item-detail')).display !== 'none';
       const globalOverviewVisible = window.getComputedStyle(document.querySelector('.nav-overview')).display !== 'none';
       const globalMenuButtonPreserved = globalWorkspaceMenuButton === document.querySelector('[data-view="workspace"]');
+      const chatCanvasStyle = window.getComputedStyle(document.querySelector('.workspace-main-canvas'));
+      const chatRailStyle = window.getComputedStyle(document.querySelector('.workspace-conversation-rail'));
+      const chatHeaderStyle = window.getComputedStyle(document.querySelector('.conversation-stage-head'));
+      const messageStageStyle = window.getComputedStyle(document.querySelector('.workspace-message-stage'));
+      const composerStyle = window.getComputedStyle(document.querySelector('.composer-shell'));
+      prompt.focus({ preventScroll: true });
+      const promptFocusStyle = window.getComputedStyle(prompt);
 
       return {
         ok: true,
@@ -387,6 +394,12 @@ function buildDesktopExpression() {
         globalMenuDetailVisible,
         globalOverviewVisible,
         globalMenuButtonPreserved,
+        chatCanvasBackground: chatCanvasStyle.backgroundColor,
+        chatRailBackground: chatRailStyle.backgroundColor,
+        chatHeaderBorder: chatHeaderStyle.borderBottomColor,
+        messageStageBackground: messageStageStyle.backgroundColor,
+        composerBackground: composerStyle.backgroundColor,
+        promptFocusOutlineWidth: promptFocusStyle.outlineWidth,
         conversationRailWidth: Math.round(conversationRailRect?.width || 0),
         transcriptHeight: Math.round(transcriptRect?.height || 0),
         composerHeight: Math.round(composerRect?.height || shortComposerHeight || 0),
@@ -751,6 +764,11 @@ async function main() {
     assert(desktop.globalMenuDetailVisible === true, 'Chat hid global menu detail');
     assert(desktop.globalOverviewVisible === true, 'Chat hid global overview');
     assert(desktop.globalMenuButtonPreserved === true, 'top-level navigation rebuilt the global menu DOM');
+    assert(desktop.chatCanvasBackground === 'rgb(12, 17, 24)', `Chat canvas color changed: ${desktop.chatCanvasBackground}`);
+    assert(desktop.chatRailBackground === 'rgb(15, 22, 33)', `Chat rail color changed: ${desktop.chatRailBackground}`);
+    assert(desktop.chatHeaderBorder === 'rgb(48, 64, 84)', `Chat command bar border changed: ${desktop.chatHeaderBorder}`);
+    assert(desktop.composerBackground !== 'rgb(255, 255, 255)', 'Chat composer returned to a light surface');
+    assert(desktop.promptFocusOutlineWidth === '2px', `Chat prompt focus outline changed: ${desktop.promptFocusOutlineWidth}`);
     assert(desktop.conversationRailWidth >= 300 && desktop.conversationRailWidth <= 320,
       `Chat conversation navigation width changed: ${desktop.conversationRailWidth}`);
     assert(desktop.transcriptHeight >= 580, `Desktop transcript too short: ${desktop.transcriptHeight}`);

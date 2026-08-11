@@ -32,6 +32,10 @@ const LEGACY_ADMIN_ACCENTS = Object.freeze([
   'linear-gradient(90deg, rgba(57, 184, 143'
 ]);
 
+const LEGACY_CHAT_ACCENTS = Object.freeze([
+  '#3f837b', '#2f6f68', 'rgba(63, 131, 123', '#fbfcfc', '#edf7f5'
+]);
+
 function checkSharedTheme() {
   const html = read('renderer/index.html');
   const tokens = read('renderer/styles-v3/00-tokens.css');
@@ -70,10 +74,23 @@ function checkAdminTheme() {
   assertExcludesAny(admin, LEGACY_ADMIN_ACCENTS, 'Admin');
 }
 
+function checkChatTheme() {
+  const chat = read('renderer/styles-v3/40-chat.css');
+  const markdown = read('renderer/styles-v3/80-markdown.css');
+  assertIncludes(chat, '#view-workspace {', 'Chat theme scope missing');
+  assertIncludes(chat, 'background: var(--v3-bg);', 'Chat root should use slate background');
+  assertIncludes(chat, '.conversation-stage-head', 'Chat command bar selector missing');
+  assertIncludes(chat, '.workspace-message-stage', 'Chat message canvas selector missing');
+  assertIncludes(markdown, 'color: var(--v3-text);', 'Markdown text should use slate text');
+  assert(!/background:\s*#(?:fff|ffffff|fbfcfc|edf7f5)/i.test(`${chat}\n${markdown}`), 'Chat retained a light work surface');
+  assertExcludesAny(`${chat}\n${markdown}`, LEGACY_CHAT_ACCENTS, 'Chat');
+}
+
 function main() {
   checkSharedTheme();
   checkAdminTheme();
-  console.log(JSON.stringify({ ok: true, theme: 'slate', surfaces: ['shared', 'shell', 'admin'] }));
+  checkChatTheme();
+  console.log(JSON.stringify({ ok: true, theme: 'slate', surfaces: ['shared', 'shell', 'admin', 'chat'] }));
 }
 
 try {

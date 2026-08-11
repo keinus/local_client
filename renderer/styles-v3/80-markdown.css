@@ -1,4 +1,11 @@
 /* ChatMarkdownViewer output, rich content, code, tables, and message anatomy. */
+.chat-markdown,
+.wiki-markdown,
+.agentic-markdown,
+.markdown-viewer {
+  color: var(--v3-text);
+}
+
 .messages {
   --assistant-message-max-width: 900px;
   --user-message-max-width: 900px;
@@ -27,7 +34,7 @@
   width: min(900px, 100%);
   max-width: 900px;
   margin-inline: auto;
-  border: 1px solid rgba(63, 131, 123, 0.2);
+  border: 1px solid rgba(148, 175, 208, 0.34);
   border-radius: var(--v3-radius-md);
   padding: 16px 18px;
   color: var(--v3-text);
@@ -54,7 +61,7 @@
 }
 
 #view-agentic .agentic-messages > .message.user {
-  border-color: rgba(63, 131, 123, 0.25);
+  border-color: rgba(148, 175, 208, 0.34);
   background: var(--v3-accent-soft);
 }
 
@@ -87,7 +94,7 @@
 }
 
 .message.user .message-role {
-  color: #ffffff;
+  color: var(--v3-bg);
   background: var(--v3-accent);
 }
 
@@ -133,16 +140,16 @@
 .message-action:hover:not(:disabled),
 .markdown-copy-btn:hover:not(:disabled),
 .mermaid-export-btn:hover:not(:disabled) {
-  border-color: rgba(63, 131, 123, 0.38);
+  border-color: rgba(148, 175, 208, 0.42);
   color: var(--v3-accent-strong);
   background: var(--v3-accent-soft);
 }
 
 .message.user .message-action,
 .message.user .markdown-copy-btn.message-action {
-  border-color: rgba(63, 131, 123, 0.25);
+  border-color: var(--v3-line-strong);
   color: var(--v3-accent-strong);
-  background: rgba(255, 255, 255, 0.66);
+  background: var(--v3-surface-soft);
 }
 
 .message-attachments {
@@ -185,7 +192,7 @@
 .markdown-viewer {
   display: block;
   min-width: 0;
-  color: inherit;
+  color: var(--v3-text);
   font-family: var(--v3-font-ui);
   font-size: var(--chat-prose-size);
   line-height: var(--chat-prose-line-height);
@@ -283,7 +290,7 @@
   align-items: center;
   justify-content: center;
   margin: 0 1px;
-  border: 1px solid rgba(63, 131, 123, 0.3);
+  border: 1px solid rgba(148, 175, 208, 0.42);
   border-radius: var(--v3-radius-xs);
   padding: 2px 6px;
   color: var(--v3-accent-strong);
@@ -296,7 +303,7 @@
 
 .markdown-citation-btn:hover:not(:disabled) {
   border-color: var(--v3-accent);
-  color: #ffffff;
+  color: var(--v3-bg);
   background: var(--v3-accent);
 }
 
@@ -310,11 +317,11 @@
 }
 
 .markdown-inline-code {
-  border: 1px solid rgba(63, 131, 123, 0.15);
+  border: 1px solid var(--v3-line);
   border-radius: var(--v3-radius-xs);
   padding: 0.14em 0.4em;
-  color: #244f4a;
-  background: var(--v3-accent-soft);
+  color: var(--v3-text);
+  background: var(--v3-surface-soft);
   font-family: var(--v3-font-mono);
   font-size: 0.9em;
 }
@@ -325,7 +332,7 @@
   overflow: hidden;
   border: 1px solid var(--v3-line);
   border-radius: var(--v3-radius-md);
-  background: #fbfcfd;
+  background: var(--v3-surface);
   box-shadow: none;
 }
 
@@ -373,8 +380,8 @@
   border: 0;
   border-radius: 0;
   padding: var(--chat-block-padding);
-  color: #dbe7e5;
-  background: #162029;
+  color: #dfe8f2;
+  background: #0f1722;
   white-space: pre;
 }
 
@@ -426,6 +433,36 @@
   font-weight: 800;
 }
 
+.message.user .markdown-viewer a {
+  color: var(--v3-accent-strong);
+  border-bottom-color: rgba(148, 175, 208, 0.42);
+}
+
+.message.user .markdown-inline-code,
+.message.user .markdown-table-wrap .markdown-inline-code {
+  border-color: var(--v3-line);
+  color: var(--v3-text);
+  background: var(--v3-surface-soft);
+}
+
+.message.user .markdown-code-shell,
+.message.user .markdown-table-wrap,
+.message.user .markdown-viewer th {
+  border-color: var(--v3-line);
+  color: var(--v3-text);
+  background: var(--v3-surface);
+}
+
+.message.user .markdown-viewer th {
+  background: var(--v3-surface-soft);
+}
+
+.message.user .markdown-viewer th,
+.message.user .markdown-viewer td {
+  border-color: var(--v3-line);
+  color: var(--v3-text);
+}
+
 .markdown-blockquote {
   margin: 0 0 var(--chat-block-gap);
   border: 0;
@@ -434,6 +471,16 @@
   padding: 10px 13px;
   color: var(--v3-text);
   background: var(--v3-accent-soft);
+}
+
+.message.user .markdown-blockquote {
+  border-left-color: var(--v3-accent);
+  color: var(--v3-text);
+  background: var(--v3-surface-soft);
+}
+
+.message.user .markdown-anchor {
+  color: var(--v3-accent-strong);
 }
 
 .markdown-image {
@@ -453,8 +500,8 @@
   border: 1px solid var(--v3-line);
   border-radius: 8px;
   padding: 8px 10px;
-  color: var(--v3-text-muted);
-  background: var(--v3-surface-muted);
+  color: var(--v3-text-soft);
+  background: var(--v3-surface-soft);
 }
 
 .markdown-remote-image-blocked a {
@@ -538,7 +585,7 @@
   border: 1px solid var(--v3-line);
   border-radius: var(--v3-radius-sm);
   padding: 3px;
-  background: rgba(255, 255, 255, 0.94);
+  background: var(--v3-surface-soft);
 }
 
 .mermaid-diagram {
@@ -561,7 +608,7 @@
 }
 
 .mermaid-error {
-  border: 1px solid rgba(170, 67, 63, 0.24);
+  border: 1px solid var(--v3-danger);
   border-radius: var(--v3-radius-sm);
   padding: 14px;
   background: var(--v3-danger-soft);
@@ -619,7 +666,7 @@
 }
 
 .chat-empty-action:hover:not(:disabled) {
-  border-color: rgba(63, 131, 123, 0.4);
+  border-color: rgba(148, 175, 208, 0.42);
   color: var(--v3-text);
   background: var(--v3-accent-soft);
 }
@@ -654,7 +701,7 @@
 
 .message-source-chip {
   min-height: 30px;
-  border-color: rgba(63, 131, 123, 0.28);
+  border-color: rgba(148, 175, 208, 0.42);
   color: var(--v3-accent-strong);
   background: var(--v3-accent-soft);
 }
@@ -693,10 +740,10 @@
   max-width: 620px;
   margin-left: auto;
   margin-right: max(0px, calc((100% - 980px) / 2));
-  border-color: rgba(63, 131, 123, 0.34);
+  border-color: rgba(148, 175, 208, 0.42);
   border-radius: var(--v3-radius-md);
   padding: 14px 16px;
-  background: #edf7f5;
+  background: var(--v3-accent-soft);
 }
 
 #view-workspace .message-footer {
@@ -842,11 +889,11 @@
 ::highlight(localrag-workspace-find-match),
 ::highlight(localrag-agentic-find-match) {
   color: inherit;
-  background-color: rgba(233, 190, 62, 0.42);
+  background-color: var(--v3-warning-soft);
 }
 
 ::highlight(localrag-workspace-find-active),
 ::highlight(localrag-agentic-find-active) {
-  color: #15211f;
-  background-color: #f0b84a;
+  color: var(--v3-bg);
+  background-color: var(--v3-warning);
 }
