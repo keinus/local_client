@@ -3,6 +3,7 @@ const {
   groupSemanticChunkRowsByDoc,
   rankWikiSearchCandidatesSemanticFirst
 } = require('../src/wikiSearchFusion');
+const { buildContextMessage } = require('../src/contextAssembler');
 const { assert } = require('./wiki-smoke-utils');
 
 const rows = rankWikiSearchCandidatesSemanticFirst([
@@ -17,16 +18,35 @@ assert(
   `semantic-first tier order changed: ${rows.map((row) => row.id)}`
 );
 assert(rows[1].search_fusion_details.tier === 'semantic', 'lexical evidence changed a semantic candidate tier');
-assert(rows[2].search_fusion_details.lexical === 0.5 / 61, 'better lexical rank was not used once');
+assert(rows[2].search_fusion_details.lexical === 0.01, 'better lexical rank was not used once');
 assert(rows[0].search_score > rows[1].search_score, 'semantic ranks are not monotonic');
 assert(rows[1].search_score > rows[2].search_score, 'lexical-only candidate entered the semantic tier');
 assert(rows[2].search_score > rows[3].search_score, 'graph-only candidate entered the lexical tier');
+
+const fallbackContext = buildContextMessage({
+  docHits: [
+    { source_uri: 'wiki:lexical-only', title: 'Lexical fallback', text: 'lexical fallback evidence', score: rows[2].search_score },
+    { source_uri: 'wiki:graph-only', title: 'Graph fallback', text: 'graph fallback evidence', score: rows[3].search_score }
+  ],
+  budgets: { contextMaxCharsTotal: 8000, contextDocsMaxChars: 6000 }
+});
+assert(fallbackContext?.content.includes('source=wiki:lexical-only'), 'lexical-only fallback was filtered before context');
+assert(fallbackContext?.content.includes('source=wiki:graph-only'), 'graph-only fallback was filtered before context');
 
 const tied = rankWikiSearchCandidatesSemanticFirst([
   { id: 'b', path: 'wiki/b.md', search_rank_details: { semantic: 1 } },
   { id: 'a', path: 'wiki/a.md', search_rank_details: { semantic: 1 } }
 ]);
 assert(tied.map((row) => row.path).join(',') === 'wiki/a.md,wiki/b.md', 'path tie-break is not deterministic');
+
+const exactIdentifierLexical = rankWikiSearchCandidatesSemanticFirst([
+  { id: 'generic', path: 'wiki/generic.md', search_rank_details: { bm25: 1 }, search_exact_term_matches: 0 },
+  { id: 'identifier', path: 'wiki/identifier.md', search_rank_details: { bm25: 2 }, search_exact_term_matches: 1 }
+]);
+assert(
+  exactIdentifierLexical[0].id === 'identifier',
+  'exact identifier metadata match did not beat an adjacent generic lexical result'
+);
 
 const grouped = groupSemanticChunkRowsByDoc([
   { doc_id: 'repeated', semantic_relevance: 0.81, semantic_rank: 2, chunk_index: 0 },

@@ -7199,6 +7199,18 @@ function buildWikiFtsSearch(query, options: any = {}) {
   };
 }
 
+function exactIdentifierSearchTerms(terms) {
+  return uniqueTags((Array.isArray(terms) ? terms : [])
+    .map((term) => String(term || '').normalize('NFKC').trim().toLocaleLowerCase())
+    .filter((term) => {
+      if (term.length < 6) return false;
+      const hasLetter = /\p{L}/u.test(term);
+      const hasDigit = /\p{N}/u.test(term);
+      const hasIdentifierSeparator = /[._:/\\-]/.test(term);
+      return (hasLetter && hasDigit) || hasIdentifierSeparator;
+    }), 16);
+}
+
 function searchWikiDocsBm25(dataRoot, input: any = {}, config = {}) {
   const cfg = normalizeConfig(config);
   return withDb(dataRoot, cfg, (db) => searchWikiDocsInDb(db, {
@@ -7518,6 +7530,7 @@ async function searchWikiDocs(dataRoot, input: any = {}, config = {}) {
   const sourceWarnings = Array.isArray(bm25Detailed?.debug?.sourceWarnings)
     ? [...bm25Detailed.debug.sourceWarnings]
     : [];
+  const exactIdentifierTerms = exactIdentifierSearchTerms(bm25Detailed?.debug?.terms);
   const merged = new Map();
   const addCandidate = (doc, source, rank, rawScore = 0) => {
     if (!doc?.id || doc.status !== 'active') return;
@@ -7536,6 +7549,11 @@ async function searchWikiDocs(dataRoot, input: any = {}, config = {}) {
       ? Math.min(Number(existing.search_rank_details[source]), sourceRank)
       : sourceRank;
     existing.search_raw_scores[source] = Number(rawScore || 0);
+    const metadataText = [doc.title, doc.summary, doc.path, doc.tags_text].filter(Boolean).join('\n');
+    existing.search_exact_term_matches = Math.max(
+      Number(existing.search_exact_term_matches || 0),
+      countTokenMatches(metadataText, exactIdentifierTerms).length
+    );
     if (!existing.search_sources.includes(source)) existing.search_sources.push(source);
     if (source === 'semantic') {
       for (const [field, value] of Object.entries(doc || {})) {
@@ -7727,6 +7745,7 @@ async function searchWikiDocs(dataRoot, input: any = {}, config = {}) {
           sources: row.search_sources,
           ranks: row.search_rank_details,
           rawScores: row.search_raw_scores,
+          exactTermMatches: Number(row.search_exact_term_matches || 0),
           score: Number(row.search_score || 0),
           fusion: row.search_fusion_details
         })),
