@@ -36,6 +36,10 @@ const LEGACY_CHAT_ACCENTS = Object.freeze([
   '#3f837b', '#2f6f68', 'rgba(63, 131, 123', '#fbfcfc', '#edf7f5'
 ]);
 
+const LEGACY_AGENTIC_ACCENTS = Object.freeze([
+  '#1f806f', '#3b8c7c', 'rgba(31, 128, 111', '#eaf5f2', '#dcf3eb', '#edf7f4'
+]);
+
 function checkSharedTheme() {
   const html = read('renderer/index.html');
   const tokens = read('renderer/styles-v3/00-tokens.css');
@@ -86,11 +90,22 @@ function checkChatTheme() {
   assertExcludesAny(`${chat}\n${markdown}`, LEGACY_CHAT_ACCENTS, 'Chat');
 }
 
+function checkAgenticTheme() {
+  const agentic = read('renderer/styles-v3/50-agentic.css');
+  assertIncludes(agentic, '#view-agentic {', 'Agentic theme scope missing');
+  assertIncludes(agentic, '.agentic-run-canvas', 'Agentic run canvas selector missing');
+  assertIncludes(agentic, '.agentic-work-inspector', 'Agentic inspector selector missing');
+  assertIncludes(agentic, '[data-agentic-run-status=', 'Agentic semantic status selector missing');
+  assert(!/background:\s*#(?:fff|ffffff|fbfcfc|f8faf9|f3f7f5)/i.test(agentic), 'Agentic retained a light work surface');
+  assertExcludesAny(agentic, LEGACY_AGENTIC_ACCENTS, 'Agentic');
+}
+
 function main() {
   checkSharedTheme();
   checkAdminTheme();
   checkChatTheme();
-  console.log(JSON.stringify({ ok: true, theme: 'slate', surfaces: ['shared', 'shell', 'admin', 'chat'] }));
+  checkAgenticTheme();
+  console.log(JSON.stringify({ ok: true, theme: 'slate', surfaces: ['shared', 'shell', 'admin', 'chat', 'agentic'] }));
 }
 
 try {

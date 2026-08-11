@@ -125,6 +125,12 @@ function main() {
     : '';
 
   assert(/id="view-agentic"/.test(read('renderer/index.html')), 'Agentic view host missing');
+  assert(agenticCss.includes('#view-agentic {'), 'Agentic slate root scope missing');
+  assert(agenticCss.includes('.agentic-run-canvas'), 'Agentic slate run canvas missing');
+  assert(agenticCss.includes('.agentic-work-inspector'), 'Agentic slate inspector missing');
+  assert(agenticCss.includes("[data-agentic-run-status='waiting_approval']"), 'Agentic approval status styling missing');
+  assert(agenticCss.includes('.agentic-todo-row.warning'), 'Agentic warning todo styling missing');
+  assert(agenticCss.includes('.agentic-error-group'), 'Agentic error group styling missing');
   assert(/function\s+render\(/.test(agenticViewSource), 'Agentic view render operation missing');
   assert(/agenticWorkspacePolicy:\s*null/.test(stateSource), 'agenticWorkspacePolicy state missing');
   assert(/LAST_AGENTIC_WORKSPACE_STORAGE_KEY/.test(storageSource), 'last agentic workspace storage key missing');
