@@ -115,12 +115,31 @@ function checkKnowledgeTheme() {
   assertExcludesAny(knowledge, LEGACY_KNOWLEDGE_ACCENTS, 'Knowledge');
 }
 
+function checkCrossSurfaceSmokeContract() {
+  const packageJson = JSON.parse(read('package.json'));
+  const smokePath = path.join(repoRoot, 'scripts', 'smoke-cross-surface-ui.ts');
+  assert(fs.existsSync(smokePath), 'cross-surface CDP smoke is missing');
+  assertIncludes(
+    String(packageJson.scripts?.['smoke:cross-surface-ui'] || ''),
+    'smoke-cross-surface-ui.js',
+    'cross-surface package script is missing'
+  );
+  const smoke = fs.readFileSync(smokePath, 'utf8');
+  for (const view of ['workspace', 'agentic', 'knowledge', 'admin']) {
+    assertIncludes(smoke, `'${view}'`, `cross-surface smoke is missing ${view}`);
+  }
+  for (const width of ['1440', '1024', '760']) {
+    assertIncludes(smoke, width, `cross-surface smoke is missing ${width}px coverage`);
+  }
+}
+
 function main() {
   checkSharedTheme();
   checkAdminTheme();
   checkChatTheme();
   checkAgenticTheme();
   checkKnowledgeTheme();
+  checkCrossSurfaceSmokeContract();
   console.log(JSON.stringify({ ok: true, theme: 'slate', surfaces: ['shared', 'shell', 'admin', 'chat', 'agentic', 'knowledge'] }));
 }
 
