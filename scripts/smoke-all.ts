@@ -18,6 +18,7 @@ const suites = [
   nodeScript('smoke-electron-security'),
   nodeScript('smoke-main-lifecycle'),
   nodeScript('smoke-markdown-security'),
+  nodeScript('smoke-native-rebuild-metadata'),
   electronScript('smoke-history'),
   electronScript('smoke-sqlite-memory'),
   electronScript('smoke-sqlite-init'),

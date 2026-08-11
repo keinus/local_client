@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { invalidateBetterSqliteElectronRebuildMetadata } = require('./native-rebuild-metadata');
 
 const rootDir = path.resolve(__dirname, '..', '..');
 const binDir = path.join(rootDir, 'node_modules', '.bin');
@@ -114,6 +115,7 @@ function main() {
   }
 
   process.stdout.write('[native-deps] step 2/2: electron-builder install-app-deps\n');
+  invalidateBetterSqliteElectronRebuildMetadata(rootDir);
   const rebuild = runElectronRebuild();
   if (rebuild.status !== 0) {
     fail('[native-deps] native rebuild failed. Check network/header availability and rerun `npm run rebuild:native`.');

@@ -35,6 +35,7 @@
     "smoke:open-source-license-notice": "npm run build && node build/scripts/smoke-open-source-license-notice.js",
     "smoke:markdown-copy-placement": "npm run build:chat-viewer && node build/scripts/smoke-markdown-copy-placement.js",
     "smoke:markdown-security": "npm run build:chat-viewer && node build/scripts/smoke-markdown-security.js",
+    "smoke:native-rebuild-metadata": "npm run build:node && node build/scripts/smoke-native-rebuild-metadata.js",
     "smoke:html-preview": "npm run build && node build/scripts/smoke-html-preview.js",
     "smoke:history": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-history.js",
     "smoke:sqlite-memory": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-sqlite-memory.js",
