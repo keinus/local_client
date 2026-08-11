@@ -393,20 +393,6 @@ function streamDeltaParts(parsed) {
   };
 }
 
-function agenticEventErrorMessage(event: any = {}) {
-  if (!event || typeof event !== 'object') return '';
-  const type = String(event.type || event.event || '').trim();
-  if (!new Set(['runtime_error', 'run_failed', 'stream_error', 'recovery_limit']).has(type)) return '';
-  const output = event.output && typeof event.output === 'object' ? event.output : {};
-  if (output.retrying === true || String(output.status || '').trim() === 'retrying') return '';
-  return String(event.message || output.error || output.message || event.error || type).trim();
-}
-
-function agenticStreamStatus(respOk, approvalRequired, agenticError) {
-  if (!respOk || agenticError) return 'failed';
-  return approvalRequired ? 'waiting_approval' : 'completed';
-}
-
 const extractTextContent = textFromTextPartsOnly;
 
 function createAbortError(reason) {
@@ -1141,7 +1127,6 @@ function registerIpc({
   const jobs = createJobManager();
   const activeWorkerByJobId = new Map();
   const activeChatRequestById = new Map();
-  const activeAgenticRuns = new Map();
   const activeWikiMaterializeByStreamRequestId = new Map();
   function publishDesktopAgenticEvent(envelope) {
     const windows = typeof BrowserWindow?.getAllWindows === 'function'
@@ -1206,6 +1191,94 @@ function registerIpc({
         ragConfig: appliedConfig?.rag || {},
         createMcpClient
       }
+    });
+  }
+
+  function startDesktopApprovalContinuation(payload: any = {}, approval: any = {}) {
+    const p = asObject(payload);
+    const workspaceId = String(approval.workspaceId || '').trim();
+    const workspace = workspaceId ? getAgenticWorkspace(dataRoot, workspaceId) : null;
+    if (!workspace) throw new Error('workspace_unknown');
+    const appliedConfig = getAppliedConfig();
+    const approvalContext = resolveAgenticApprovalRunContext(
+      dataRoot,
+      workspace,
+      approval,
+      asString(p, 'threadId', '', 256)
+    );
+    const previousRun = approvalContext.previousRun;
+    const previousWorkspaceRun = approvalContext.previousWorkspaceRun;
+    const threadId = approvalContext.threadId;
+    const model = resolveAgenticThreadModel({
+      workspaceRoot: workspace.root,
+      threadId,
+      requestedModel: asString(p, 'model', '', 256),
+      previousModel: approvalContext.previousModel,
+      fallbackModel: appliedConfig?.upstream?.model
+    });
+    const requestedRunId = asString(p, 'runId', '', 160).trim() || String(approval.runId || '').trim();
+    const runId = /^[A-Za-z0-9_.:-]{1,160}$/.test(requestedRunId)
+      ? requestedRunId
+      : `agentic_resume_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    if (desktopAgenticRuns.getSnapshot(runId)) throw new Error('agentic_run_already_active');
+    const previousPrompt = String(
+      previousRun?.prompt ||
+      previousRun?.task ||
+      previousWorkspaceRun?.prompt ||
+      previousWorkspaceRun?.task ||
+      ''
+    );
+    const previousRawPrompt = String(
+      previousRun?.raw_prompt ||
+      previousRun?.rawPrompt ||
+      previousRun?.prompt ||
+      previousWorkspaceRun?.rawPrompt ||
+      previousWorkspaceRun?.raw_prompt ||
+      previousWorkspaceRun?.prompt ||
+      ''
+    );
+    const previousEvents = Array.isArray(previousWorkspaceRun?.events)
+      ? previousWorkspaceRun.events
+      : Array.isArray(previousRun?.events)
+        ? previousRun.events
+        : [];
+    const previousLastSequence = Math.max(
+      Number(previousWorkspaceRun?.lastSequence || previousWorkspaceRun?.last_sequence || 0) || 0,
+      Number(previousRun?.lastSequence || previousRun?.last_sequence || 0) || 0,
+      ...previousEvents.map((event) => Number(event?.ipcSequence || event?.ipc_sequence || 0) || 0),
+      0
+    );
+    const agenticCommand = previousWorkspaceRun?.agenticCommand ||
+      previousWorkspaceRun?.agentic_command ||
+      previousRun?.agenticCommand ||
+      previousRun?.agentic_command ||
+      null;
+    return startDesktopAgenticExecution({
+      workspace,
+      model,
+      run: {
+        ok: true,
+        runId,
+        workspaceId: workspace.id,
+        workspace: publicAgenticWorkspace(workspace),
+        threadId,
+        model,
+        status: 'running',
+        prompt: previousPrompt,
+        rawPrompt: previousRawPrompt,
+        raw_prompt: previousRawPrompt,
+        events: previousEvents,
+        lastSequence: previousLastSequence,
+        ...(agenticCommand ? {
+          agenticCommand,
+          agentic_command: agenticCommand
+        } : {}),
+        startedAt: previousWorkspaceRun?.startedAt || previousRun?.created_at || new Date().toISOString()
+      },
+      messages: buildAgenticApprovalResumePlaceholderMessages(),
+      approvalResume: buildAgenticApprovalResumeMetadata(approval),
+      agenticCommand,
+      maxSteps: asPositiveInt(p, 'maxSteps', 60, 90)
     });
   }
   let ipcShuttingDown = false;
@@ -2018,7 +2091,7 @@ function registerIpc({
     };
   });
 
-  ipcMain.handle('agentic:decide-approval', async (event, payload) => {
+  ipcMain.handle('agentic:decide-approval', async (_event, payload) => {
     const p = asObject(payload);
     const approvalId = asString(p, 'approvalId', '', 200).trim();
     if (!approvalId) throw new Error('approval_id_required');
@@ -2031,160 +2104,7 @@ function registerIpc({
     let continuation = null;
     if (p.approved === true && p.continue === true && approval?.decision?.execution) {
       try {
-        const workspaceId = String(approval.workspaceId || '').trim();
-        const workspace = workspaceId ? getAgenticWorkspace(dataRoot, workspaceId) : null;
-        const appliedConfig = getAppliedConfig();
-        const apiPaths = normalizeApiPaths(config?.apiPaths);
-        if (workspace) {
-          const requestedRunId = asString(p, 'runId', '', 160).trim() || String(approval.runId || '').trim();
-          const runId = /^[A-Za-z0-9_.:-]{1,160}$/.test(requestedRunId)
-            ? requestedRunId
-            : `agentic_approval_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-          const approvalContext = resolveAgenticApprovalRunContext(
-            dataRoot,
-            workspace,
-            approval,
-            asString(p, 'threadId', '', 256)
-          );
-          const threadId = approvalContext.threadId;
-          const model = resolveAgenticThreadModel({
-            workspaceRoot: workspace.root,
-            threadId,
-            requestedModel: asString(p, 'model', '', 256),
-            previousModel: approvalContext.previousModel,
-            fallbackModel: appliedConfig?.upstream?.model
-          });
-          const streamRequestId = asString(p, 'streamRequestId', '', 128).trim();
-          const stream = p.stream === true || Boolean(streamRequestId);
-          const body = {
-            model,
-            messages: buildAgenticApprovalResumePlaceholderMessages(),
-            stream,
-            metadata: {
-              rag: { enabled: false },
-              agentic: {
-                enabled: true,
-                workspace_id: workspace.id,
-                max_steps: asPositiveInt(p, 'maxSteps', 30, 90)
-              },
-              thread_id: threadId,
-              client_request_id: runId,
-              approval_resume: buildAgenticApprovalResumeMetadata(approval)
-            }
-          };
-          if (stream) {
-            const resp = await longLivedFetch(localProviderChatUrl(appliedConfig, apiPaths), {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${providerKey}`
-              },
-              body: JSON.stringify(body)
-            });
-            if (!resp.ok || !resp.body) {
-              const text = await resp.text();
-              let parsed;
-              try {
-                parsed = JSON.parse(text);
-              } catch {
-                parsed = { error: { message: text || 'stream_error' } };
-              }
-              continuation = {
-                ok: false,
-                runId,
-                status: 'failed',
-                httpStatus: resp.status,
-                finalText: '',
-                body: parsed
-              };
-            } else {
-              const reader = resp.body.getReader();
-              const decoder = new TextDecoder();
-              let carry = '';
-              let doneSent = false;
-              let finalText = '';
-              let approvalRequired = false;
-              let agenticError = '';
-              const streamEvents = [];
-              const handleFrameLine = (line) => {
-                if (!streamRequestId || !line) return;
-                if (line === '[DONE]') {
-                  doneSent = true;
-                  event.sender.send('provider:chat-stream', { streamRequestId, done: true });
-                  return;
-                }
-                try {
-                  const parsed = JSON.parse(line);
-                  const agentic = parsed?.agentic_event || parsed?.choices?.[0]?.delta?.agentic_event;
-                  if (agentic) {
-                    streamEvents.push(agentic);
-                    if (agentic.type === 'tool_result' && agentic.output?.approval_required === true) {
-                      approvalRequired = true;
-                    }
-                    agenticError = agenticEventErrorMessage(agentic) || agenticError;
-                    event.sender.send('provider:chat-stream', { streamRequestId, agentic });
-                  }
-                  const deltaParts = streamDeltaParts(parsed);
-                  if (deltaParts.reasoning) {
-                    event.sender.send('provider:chat-stream', { streamRequestId, reasoning: deltaParts.reasoning });
-                  }
-                  if (deltaParts.content) {
-                    finalText += deltaParts.content;
-                    event.sender.send('provider:chat-stream', { streamRequestId, delta: deltaParts.content });
-                  }
-                } catch {
-                  agenticError = agenticError || 'invalid_sse_frame';
-                  streamEvents.push({ type: 'stream_error', message: 'invalid_sse_frame', output: { ok: false, error: 'invalid_sse_frame' } });
-                  event.sender.send('provider:chat-stream', { streamRequestId, error: 'invalid_sse_frame' });
-                }
-              };
-              const consumeFrames = (chunkText) => {
-                carry += chunkText;
-                const shifted = shiftSseFrames(carry);
-                carry = shifted.remaining;
-                for (const frame of shifted.frames) {
-                  const lines = extractSseDataLines(frame).map((line) => line.trim());
-                  for (const line of lines) handleFrameLine(line);
-                }
-              };
-              while (true) {
-                const { done, value } = await reader.read();
-                if (done) break;
-                consumeFrames(decoder.decode(value, { stream: true }));
-              }
-              consumeFrames(decoder.decode());
-              if (streamRequestId && !doneSent) {
-                event.sender.send('provider:chat-stream', { streamRequestId, done: true });
-              }
-              continuation = {
-                ok: resp.ok,
-                runId,
-                status: agenticStreamStatus(resp.ok, approvalRequired, agenticError),
-                httpStatus: resp.status,
-                finalText: finalText.trim(),
-                events: streamEvents,
-                ...(agenticError ? { error: agenticError } : {})
-              };
-            }
-          } else {
-            const resp = await postJson(localProviderChatUrl(appliedConfig, apiPaths), {
-            headers: {
-              Authorization: `Bearer ${providerKey}`
-            },
-            body,
-            timeoutMs: localProviderRequestTimeoutMs(appliedConfig)
-          });
-            const responseBody = await resp.json();
-            continuation = {
-              ok: resp.ok,
-              runId,
-              status: resp.ok ? (String(responseBody?.agentic?.status || '').trim() || 'completed') : 'failed',
-              httpStatus: resp.status,
-              finalText: String(responseBody?.choices?.[0]?.message?.content || '').trim(),
-              body: responseBody
-            };
-          }
-        }
+        continuation = startDesktopApprovalContinuation(p, approval);
       } catch (err) {
         continuation = {
           ok: false,
@@ -2199,229 +2119,14 @@ function registerIpc({
     };
   });
 
-  ipcMain.handle('agentic:resume-run', async (event, payload) => {
+  ipcMain.handle('agentic:resume-run', async (_event, payload) => {
     const p = asObject(payload);
     const approvalId = asString(p, 'approvalId', '', 200).trim();
     if (!approvalId) throw new Error('approval_id_required');
     const approval = getApproval(dataRoot, approvalId);
     if (!approval) throw new Error('approval_not_found');
     if (approval.status !== 'approved') throw new Error('approval_not_approved');
-    const workspaceId = String(approval.workspaceId || '').trim();
-    const workspace = workspaceId ? getAgenticWorkspace(dataRoot, workspaceId) : null;
-    if (!workspace) throw new Error('workspace_unknown');
-    const appliedConfig = getAppliedConfig();
-    const apiPaths = normalizeApiPaths(config?.apiPaths);
-    const approvalContext = resolveAgenticApprovalRunContext(
-      dataRoot,
-      workspace,
-      approval,
-      asString(p, 'threadId', '', 256)
-    );
-    const previousRun = approvalContext.previousRun;
-    const previousWorkspaceRun = approvalContext.previousWorkspaceRun;
-    const threadId = approvalContext.threadId;
-    const model = resolveAgenticThreadModel({
-      workspaceRoot: workspace.root,
-      threadId,
-      requestedModel: asString(p, 'model', '', 256),
-      previousModel: approvalContext.previousModel,
-      fallbackModel: appliedConfig?.upstream?.model
-    });
-    const requestedRunId = asString(p, 'runId', '', 160).trim() || String(approval.runId || '').trim();
-    const runId = /^[A-Za-z0-9_.:-]{1,160}$/.test(requestedRunId)
-      ? requestedRunId
-      : `agentic_resume_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-    if (activeAgenticRuns.has(runId)) throw new Error('agentic_run_already_active');
-    const streamRequestId = asString(p, 'streamRequestId', '', 128).trim();
-    const stream = p.stream === true || Boolean(streamRequestId);
-    const body = {
-      model,
-      messages: buildAgenticApprovalResumePlaceholderMessages(),
-      stream,
-      metadata: {
-        rag: { enabled: false },
-        agentic: {
-          enabled: true,
-          workspace_id: workspace.id,
-          max_steps: asPositiveInt(p, 'maxSteps', 60, 90)
-        },
-        thread_id: threadId,
-        client_request_id: runId,
-        approval_resume: buildAgenticApprovalResumeMetadata(approval)
-      }
-    };
-    const persistWorkspaceResumeRun = (result: any = {}, extra: any = {}) => {
-      const completedAt = result.completedAt || new Date().toISOString();
-      try {
-        saveWorkspaceAgenticRun(workspace.root, {
-          ...result,
-          ...extra,
-          runId,
-          threadId,
-          workspaceId: workspace.id,
-          model,
-          prompt: String(previousRun?.prompt || previousRun?.task || previousWorkspaceRun?.prompt || previousWorkspaceRun?.task || ''),
-          rawPrompt: String(previousRun?.raw_prompt || previousRun?.rawPrompt || previousRun?.prompt || previousWorkspaceRun?.rawPrompt || previousWorkspaceRun?.raw_prompt || previousWorkspaceRun?.prompt || ''),
-          raw_prompt: String(previousRun?.raw_prompt || previousRun?.rawPrompt || previousRun?.prompt || previousWorkspaceRun?.rawPrompt || previousWorkspaceRun?.raw_prompt || previousWorkspaceRun?.prompt || ''),
-          startedAt: result.startedAt || completedAt,
-          completedAt
-        });
-      } catch {
-        // Workspace-local history must not break approval continuation.
-      }
-      return result;
-    };
-    const controller = new AbortController();
-    const activeRun: any = {
-      ok: true,
-      runId,
-      workspaceId: workspace.id,
-      workspace: publicAgenticWorkspace(workspace),
-      status: 'running',
-      accepted: true,
-      startedAt: new Date().toISOString(),
-      controller
-    };
-    activeAgenticRuns.set(runId, activeRun);
-    try {
-      if (stream) {
-      const resp = await longLivedFetch(localProviderChatUrl(appliedConfig, apiPaths), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${providerKey}`
-        },
-        body: JSON.stringify(body),
-        signal: controller.signal
-      });
-      if (!resp.ok || !resp.body) {
-        const text = await resp.text();
-        let parsed;
-        try {
-          parsed = JSON.parse(text);
-        } catch {
-          parsed = { error: { message: text || 'stream_error' } };
-        }
-        return persistWorkspaceResumeRun({
-          ok: false,
-          runId,
-          status: 'failed',
-          httpStatus: resp.status,
-          finalText: '',
-          body: parsed
-        });
-      }
-      const reader = resp.body.getReader();
-      activeRun.reader = reader;
-      const decoder = new TextDecoder();
-      let carry = '';
-      let doneSent = false;
-      let finalText = '';
-      let approvalRequired = false;
-      let agenticError = '';
-      const streamEvents = [];
-      const handleFrameLine = (line) => {
-        if (!streamRequestId || !line) return;
-        if (line === '[DONE]') {
-          doneSent = true;
-          event.sender.send('provider:chat-stream', { streamRequestId, done: true });
-          return;
-        }
-        try {
-          const parsed = JSON.parse(line);
-          const agentic = parsed?.agentic_event || parsed?.choices?.[0]?.delta?.agentic_event;
-          if (agentic) {
-            streamEvents.push(agentic);
-            if (agentic.type === 'tool_result' && agentic.output?.approval_required === true) {
-              approvalRequired = true;
-            }
-            agenticError = agenticEventErrorMessage(agentic) || agenticError;
-            event.sender.send('provider:chat-stream', { streamRequestId, agentic });
-          }
-          const deltaParts = streamDeltaParts(parsed);
-          if (deltaParts.reasoning) {
-            event.sender.send('provider:chat-stream', { streamRequestId, reasoning: deltaParts.reasoning });
-          }
-          if (deltaParts.content) {
-            finalText += deltaParts.content;
-            event.sender.send('provider:chat-stream', { streamRequestId, delta: deltaParts.content });
-          }
-        } catch {
-          agenticError = agenticError || 'invalid_sse_frame';
-          streamEvents.push({ type: 'stream_error', message: 'invalid_sse_frame', output: { ok: false, error: 'invalid_sse_frame' } });
-          event.sender.send('provider:chat-stream', { streamRequestId, error: 'invalid_sse_frame' });
-        }
-      };
-      const consumeFrames = (chunkText) => {
-        carry += chunkText;
-        const shifted = shiftSseFrames(carry);
-        carry = shifted.remaining;
-        for (const frame of shifted.frames) {
-          const lines = extractSseDataLines(frame).map((line) => line.trim());
-          for (const line of lines) handleFrameLine(line);
-        }
-      };
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        consumeFrames(decoder.decode(value, { stream: true }));
-      }
-      consumeFrames(decoder.decode());
-      if (streamRequestId && !doneSent) {
-        event.sender.send('provider:chat-stream', { streamRequestId, done: true });
-      }
-      return persistWorkspaceResumeRun({
-        ok: resp.ok,
-        runId,
-        status: agenticStreamStatus(resp.ok, approvalRequired, agenticError),
-        httpStatus: resp.status,
-        finalText: finalText.trim(),
-        events: streamEvents,
-        ...(agenticError ? { error: agenticError } : {})
-      });
-      }
-      const resp = await postJson(localProviderChatUrl(appliedConfig, apiPaths), {
-      headers: {
-        Authorization: `Bearer ${providerKey}`
-      },
-      body,
-      signal: controller.signal,
-      timeoutMs: localProviderRequestTimeoutMs(appliedConfig)
-      });
-      const responseBody = await resp.json();
-      return persistWorkspaceResumeRun({
-        ok: resp.ok,
-        runId,
-        status: resp.ok ? (String(responseBody?.agentic?.status || '').trim() || 'completed') : 'failed',
-        httpStatus: resp.status,
-        finalText: String(responseBody?.choices?.[0]?.message?.content || '').trim(),
-        body: responseBody
-      });
-    } catch (err) {
-      const cancelled = controller.signal.aborted || err?.name === 'AbortError';
-      const errorEvent = cancelled
-        ? { type: 'cancelled', message: 'agentic_run_cancelled', output: { ok: false, status: 'cancelled', error: 'agentic_run_cancelled' } }
-        : createAgenticStreamErrorEvent(err, 'approval_continuation_failed');
-      const error = String(errorEvent.message || 'approval_continuation_failed');
-      if (streamRequestId) {
-        event.sender.send('provider:chat-stream', {
-          streamRequestId,
-          error,
-          errorDetails: errorEvent.output
-        });
-        event.sender.send('provider:chat-stream', { streamRequestId, done: true });
-      }
-      return persistWorkspaceResumeRun({
-        ok: false,
-        runId,
-        status: cancelled ? 'cancelled' : 'failed',
-        error,
-        errorDetails: errorEvent.output,
-        events: [errorEvent]
-      });
-    } finally {
-      if (activeAgenticRuns.get(runId) === activeRun) activeAgenticRuns.delete(runId);
-    }
+    return startDesktopApprovalContinuation(p, approval);
   });
 
   ipcMain.handle('agentic:list-runs', async (_event, payload) => {
@@ -2450,7 +2155,7 @@ function registerIpc({
       runs = runs.slice(0, limit).map((run) => {
         if (String(run?.status || '').trim().toLowerCase() !== 'running') return run;
         const runId = String(run?.runId || run?.run_id || '').trim();
-        const activeRun = runId ? desktopAgenticRuns.getSnapshot(runId) || activeAgenticRuns.get(runId) : null;
+        const activeRun = runId ? desktopAgenticRuns.getSnapshot(runId) : null;
         if (activeRun && String(activeRun.workspaceId || '').trim() === workspace.id) return run;
         const completedAt = new Date().toISOString();
         return saveWorkspaceAgenticRun(workspace.root, {
@@ -2543,7 +2248,7 @@ function registerIpc({
     const runId = /^[A-Za-z0-9_.:-]{1,160}$/.test(requestedRunId)
       ? requestedRunId
       : `agentic_run_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-    if (desktopAgenticRuns.getSnapshot(runId) || activeAgenticRuns.has(runId)) {
+    if (desktopAgenticRuns.getSnapshot(runId)) {
       throw new Error('agentic_run_already_active');
     }
     const startedAt = new Date().toISOString();
@@ -2605,32 +2310,7 @@ function registerIpc({
         ? { ...result, ok: true }
         : result;
     }
-    const run = activeAgenticRuns.get(runId);
-    if (!run) return { ok: false, runId, reason: 'no_active_run' };
-    const canceledAt = new Date().toISOString();
-    run.controller?.abort?.('agentic_run_cancelled');
-    if (run.reader && typeof run.reader.cancel === 'function') {
-      try {
-        await run.reader.cancel('agentic_run_cancelled');
-      } catch {
-        // Reader cancellation is best-effort after abort.
-      }
-    }
-    run.status = 'cancelled';
-    run.canceledAt = canceledAt;
-    if (run.settled && typeof run.settled.then === 'function') {
-      await Promise.race([
-        run.settled,
-        new Promise((resolve) => setTimeout(resolve, 5000))
-      ]);
-    }
-    if (activeAgenticRuns.get(runId) === run) activeAgenticRuns.delete(runId);
-    return {
-      ok: true,
-      runId,
-      status: 'cancelled',
-      canceledAt
-    };
+    return { ok: false, runId, reason: 'no_active_run' };
   });
 
   ipcMain.handle('agentic:list-processes', async (_event, payload) => {
@@ -4384,17 +4064,10 @@ function registerIpc({
       const abortReason = 'app_shutting_down';
       const readerCancels: Promise<any>[] = [];
       const activeDesktopAgenticCount = desktopAgenticRuns.listSnapshots().length;
-      const activeLegacyAgenticCount = activeAgenticRuns.size;
       for (const state of activeChatRequestById.values()) {
         state?.controller?.abort?.(abortReason);
         if (state?.reader && typeof state.reader.cancel === 'function') {
           readerCancels.push(Promise.resolve(state.reader.cancel(abortReason)).catch(() => {}));
-        }
-      }
-      for (const run of activeAgenticRuns.values()) {
-        run?.controller?.abort?.(abortReason);
-        if (run?.reader && typeof run.reader.cancel === 'function') {
-          readerCancels.push(Promise.resolve(run.reader.cancel(abortReason)).catch(() => {}));
         }
       }
       for (const state of activeWikiMaterializeByStreamRequestId.values()) {
@@ -4417,7 +4090,7 @@ function registerIpc({
         ok: true,
         canceledJobs,
         canceledWorkers: workers.length,
-        canceledRequests: activeChatRequestById.size + activeDesktopAgenticCount + activeLegacyAgenticCount + activeWikiMaterializeByStreamRequestId.size
+        canceledRequests: activeChatRequestById.size + activeDesktopAgenticCount + activeWikiMaterializeByStreamRequestId.size
       };
     })();
     return ipcShutdownPromise;

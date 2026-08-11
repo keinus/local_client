@@ -86,6 +86,26 @@ async function startControlledUpstream() {
     calls.push(record);
     assert(body.stream === true, 'every desktop Agentic upstream request must stream');
 
+    if (messageText.includes('APPROVAL_WRITE') || toolMessages.some((message) => String(message?.content || '').includes('approved.txt'))) {
+      if (!toolMessages.length) {
+        const legacyApproval = messageText.includes('LEGACY_APPROVAL_WRITE');
+        writeToolCall(res, body.model, 'call_approval_write', 'write_file', {
+          path: legacyApproval ? 'legacy-approved.txt' : 'approved.txt',
+          content: legacyApproval ? 'legacy approved content' : 'approved content'
+        });
+        return;
+      }
+      const toolText = toolMessages.map((message) => String(message?.content || '')).join('\n');
+      writeTextCompletion(
+        res,
+        body.model,
+        toolText.includes('approval_required')
+          ? 'Approval is required before I can continue.'
+          : 'approval continuation complete'
+      );
+      return;
+    }
+
     if (messageText.includes('DESKTOP_RAG')) {
       if (!toolMessages.length) {
         assert(Array.isArray(body.tools) && body.tools.some((tool) => tool?.function?.name === 'rag_retrieve'), 'desktop RAG tool missing');
@@ -239,10 +259,16 @@ async function main() {
     const listHandler = electronMock.handlers.get('agentic:list-runs');
     const getHandler = electronMock.handlers.get('agentic:get-run');
     const cancelHandler = electronMock.handlers.get('agentic:cancel-run');
+    const listApprovalsHandler = electronMock.handlers.get('agentic:list-approvals');
+    const decideApprovalHandler = electronMock.handlers.get('agentic:decide-approval');
+    const resumeHandler = electronMock.handlers.get('agentic:resume-run');
     assert(typeof startHandler === 'function', 'agentic:start-run handler missing');
     assert(typeof listHandler === 'function', 'agentic:list-runs handler missing');
     assert(typeof getHandler === 'function', 'agentic:get-run handler missing');
     assert(typeof cancelHandler === 'function', 'agentic:cancel-run handler missing');
+    assert(typeof listApprovalsHandler === 'function', 'agentic:list-approvals handler missing');
+    assert(typeof decideApprovalHandler === 'function', 'agentic:decide-approval handler missing');
+    assert(typeof resumeHandler === 'function', 'agentic:resume-run handler missing');
 
     const requestedRunId = 'agentic_run_client_smoke';
     const originEvents = [];
@@ -345,6 +371,93 @@ async function main() {
     const stale = staleList.runs.find((run) => run.runId === 'agentic_stale_running');
     assert(stale?.status === 'failed' && stale.error === 'agentic_run_interrupted', 'stale run reconciliation missing');
 
+    const approvalRunId = 'agentic_run_approval_smoke';
+    const approvalSequenceStart = electronMock.sentRunEvents.length;
+    const approvalCallsStart = upstream.calls.length;
+    await startHandler({ sender: { send: () => {} } }, {
+      workspaceId: workspace.id,
+      model: 'agentic-smoke-model',
+      prompt: 'APPROVAL_WRITE create approved.txt.',
+      runId: approvalRunId,
+      threadId: 'agentic-approval-direct-smoke',
+      maxSteps: 5
+    });
+    const waitingApproval = await waitFor(() => {
+      const run = getWorkspaceAgenticRun(workspaceRoot, approvalRunId);
+      return run?.status === 'waiting_approval' ? run : null;
+    });
+    assert(upstream.calls.length === approvalCallsStart + 2, 'approval pause should close each of its two upstream responses');
+    const approvals = await listApprovalsHandler({}, { workspaceId: workspace.id });
+    const approval = approvals.approvals.find((row) => row.runId === approvalRunId);
+    assert(approval?.id, 'pending approval missing');
+    const decision = await decideApprovalHandler({}, {
+      approvalId: approval.id,
+      approved: true,
+      continue: false
+    });
+    assert(decision.ok === true && decision.approval?.status === 'approved', 'approval decision failed');
+    const resumed = await resumeHandler({ sender: { send: () => {} } }, {
+      approvalId: approval.id,
+      runId: approvalRunId,
+      threadId: 'agentic-approval-direct-smoke',
+      model: 'agentic-smoke-model',
+      stream: true,
+      streamRequestId: 'legacy-approval-stream-id'
+    });
+    assert(resumed.accepted === true && resumed.status === 'running', 'resume must return accepted');
+    const resumedTerminal = await waitFor(() => {
+      const run = getWorkspaceAgenticRun(workspaceRoot, approvalRunId);
+      return run?.status === 'completed' ? run : null;
+    });
+    assert(resumedTerminal.model === 'agentic-smoke-model', 'resume must preserve model lock');
+    assert(fs.readFileSync(path.join(workspaceRoot, 'approved.txt'), 'utf8') === 'approved content', 'approved write was not executed');
+    assert(upstream.calls.length === approvalCallsStart + 3, 'approval resume should open one new upstream request');
+    const approvalRunEvents = electronMock.sentRunEvents
+      .slice(approvalSequenceStart)
+      .filter((row) => row.payload?.runId === approvalRunId);
+    const oldMaxSequence = Math.max(...waitingApproval.events.map((event) => Number(event.ipcSequence || 0)), 0);
+    const resumedSequences = approvalRunEvents
+      .map((row) => Number(row.payload?.sequence || 0))
+      .filter((sequence) => sequence > oldMaxSequence);
+    assert(resumedSequences.length > 0 && Math.min(...resumedSequences) === oldMaxSequence + 1, 'approval resume sequence must continue monotonically');
+    assert(!electronMock.sentRunEvents.some((row) => row.channel === 'provider:chat-stream'), 'approval resume must not use provider stream');
+
+    const legacyRunId = 'agentic_run_legacy_approval_smoke';
+    const legacyCallsStart = upstream.calls.length;
+    await startHandler({ sender: { send: () => {} } }, {
+      workspaceId: workspace.id,
+      model: 'agentic-smoke-model',
+      prompt: 'LEGACY_APPROVAL_WRITE create legacy-approved.txt.',
+      runId: legacyRunId,
+      threadId: 'agentic-legacy-approval-smoke',
+      maxSteps: 5
+    });
+    await waitFor(() => getWorkspaceAgenticRun(workspaceRoot, legacyRunId)?.status === 'waiting_approval');
+    const legacyApprovals = await listApprovalsHandler({}, { workspaceId: workspace.id });
+    const legacyApproval = legacyApprovals.approvals.find((row) => row.runId === legacyRunId);
+    assert(legacyApproval?.id, 'legacy continuation approval missing');
+    const legacyDecision = await decideApprovalHandler({}, {
+      approvalId: legacyApproval.id,
+      approved: true,
+      continue: true,
+      runId: legacyRunId,
+      threadId: 'agentic-legacy-approval-smoke',
+      model: 'agentic-smoke-model',
+      stream: true,
+      streamRequestId: 'legacy-decide-stream-id'
+    });
+    assert(legacyDecision.ok === true, 'legacy approval decision failed');
+    assert(legacyDecision.continuation?.accepted === true, 'legacy continuation must return accepted');
+    await waitFor(() => getWorkspaceAgenticRun(workspaceRoot, legacyRunId)?.status === 'completed');
+    assert(fs.readFileSync(path.join(workspaceRoot, 'legacy-approved.txt'), 'utf8') === 'legacy approved content', 'legacy approved write was not executed');
+    assert(upstream.calls.length === legacyCallsStart + 3, 'legacy approval continuation request count mismatch');
+    const legacyResumeBody = upstream.calls.at(-1).body;
+    const legacyToolText = legacyResumeBody.messages
+      .filter((message) => message?.role === 'tool')
+      .map((message) => String(message?.content || ''))
+      .join('\n');
+    assert(legacyToolText.includes('legacy-approved.txt') && legacyToolText.includes('"ok":true'), 'approved replay result missing from continuation request');
+
     const shutdownRunId = 'agentic_run_shutdown_smoke';
     await startHandler({ sender: { send: () => {} } }, {
       workspaceId: workspace.id,
@@ -353,7 +466,7 @@ async function main() {
       runId: shutdownRunId,
       threadId: 'agentic-shutdown-direct-smoke'
     });
-    await waitFor(() => upstream.calls.length === beforeRagCalls + 4);
+    await waitFor(() => upstream.calls.length === legacyCallsStart + 4);
     const shutdown = await lifecycle.beginShutdown();
     assert(shutdown.ok === true && shutdown.canceledRequests >= 1, 'shutdown must cancel active coordinator runs');
     const shutdownStored = getWorkspaceAgenticRun(workspaceRoot, shutdownRunId);

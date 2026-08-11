@@ -33,6 +33,9 @@ function main() {
   const startHandlerStart = ipc.indexOf("ipcMain.handle('agentic:start-run'");
   const startHandlerEnd = ipc.indexOf("ipcMain.handle('agentic:cancel-run'", startHandlerStart);
   const startHandlerSource = ipc.slice(startHandlerStart, startHandlerEnd);
+  const approvalHandlerStart = ipc.indexOf("ipcMain.handle('agentic:decide-approval'");
+  const approvalHandlerEnd = ipc.indexOf("ipcMain.handle('agentic:list-runs'", approvalHandlerStart);
+  const approvalHandlerSource = ipc.slice(approvalHandlerStart, approvalHandlerEnd);
   const html = read('renderer/index.html');
   const app = read('renderer/app.ts');
 
@@ -77,8 +80,11 @@ function main() {
   assert(!/localProviderChatUrl|longLivedFetch|postJson/.test(startHandlerSource), 'desktop start must not fetch the embedded provider');
   assert(/accepted/.test(startHandlerSource), 'desktop start must return accepted state');
   assert(/agentic:run-event/.test(ipc), 'Main should publish dedicated Agentic run events');
+  assert(approvalHandlerStart >= 0 && approvalHandlerEnd > approvalHandlerStart, 'approval handler source missing');
+  assert(/startDesktopApprovalContinuation\(/.test(approvalHandlerSource), 'approval continuation should enter the Main-owned coordinator');
+  assert(!/localProviderChatUrl|longLivedFetch|postJson/.test(approvalHandlerSource), 'approval continuation must not fetch the embedded provider');
 
-  console.log(JSON.stringify({ ok: true, checks: 35 }));
+  console.log(JSON.stringify({ ok: true, checks: 38 }));
 }
 
 main();
