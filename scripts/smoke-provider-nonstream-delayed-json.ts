@@ -135,6 +135,7 @@ async function main() {
     assert(payload.choices?.[0]?.message?.content === 'provider delayed upstream ok', 'provider content mismatch');
     assert(upstream.calls.length === 1, `expected one upstream call, got ${upstream.calls.length}`);
     assert(upstream.calls[0].auth === 'Bearer upstream-smoke-token', 'upstream token header mismatch');
+    assert(upstream.calls[0].body.stream === true, 'provider non-stream responses must still use upstream streaming');
     assert(logs.some((line) => line.includes('history_submit_error=history_append_message_smoke_failure')), 'history submit failure was not isolated and logged');
     assert(logs.some((line) => line.includes('history_complete_error=history_append_turn_smoke_failure')), 'history completion failure was not isolated and logged');
 

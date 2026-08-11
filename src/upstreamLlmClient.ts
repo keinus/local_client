@@ -48,11 +48,11 @@ function completionToolCalls(payload) {
     : Array.isArray(message.toolCalls) ? message.toolCalls : [];
 }
 
-function completionFromPayload(payload) {
+function completionFromPayload(payload, options: any = {}) {
   const content = completionContentText(payload);
   const reasoningContent = completionReasoningText(payload);
   return {
-    content: content || reasoningContent,
+    content: content || (options.reasoningAsContent === false ? '' : reasoningContent),
     reasoningContent,
     finishReason: completionFinishReason(payload),
     toolCalls: completionToolCalls(payload),
@@ -204,7 +204,7 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
       status,
       ok,
       headers: response?.headers,
-      ...completionFromPayload(payload),
+      ...completionFromPayload(payload, options),
       payload,
       errorText: '',
       doneSeen: false,
@@ -352,7 +352,7 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
         status,
         ok,
         headers: response?.headers,
-        ...completionFromPayload(payload),
+        ...completionFromPayload(payload, options),
         payload,
         errorText: '',
         doneSeen: false,

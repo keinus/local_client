@@ -13,8 +13,7 @@ const { normalizeApiPaths, sameApiPath } = require('./apiPaths');
 const { completionFinishReason, isLengthFinishReason, textContinuationMessages } = require('./llmClient');
 const { resolveOpenAiModelProfile } = require('./openAiModelProfile');
 const { transformChatBodyForModel } = require('./openAiModelTransform');
-const { postJsonFetch } = require('./localHttpJsonClient');
-const { longLivedFetch } = require('./longLivedFetch');
+const { getUpstreamLlmClient } = require('./upstreamLlmClient');
 const { shiftSseFrames, extractSseDataLines } = require('./sse');
 const { contextWindowState, contextWindowTooLargeError } = require('./contextWindow/requestPreflight');
 const { sanitizeChatAttachmentMetadata } = require('./attachmentStore');
@@ -1551,6 +1550,25 @@ function completionPayloadWithText(payload, text, finishReason = 'stop') {
   return out;
 }
 
+function normalizedCompletionPayload(completion, model = '') {
+  const payload = completionPayloadWithText(
+    completion?.payload,
+    completion?.content,
+    completion?.finishReason || 'stop'
+  );
+  if (!payload.model && model) payload.model = String(model);
+  const choice = payload?.choices?.[0];
+  const message = choice?.message;
+  if (message && completion?.reasoningContent) {
+    message.reasoning_content = String(completion.reasoningContent);
+  }
+  if (message && Array.isArray(completion?.toolCalls) && completion.toolCalls.length) {
+    message.tool_calls = completion.toolCalls;
+  }
+  if (completion?.usage && !payload.usage) payload.usage = completion.usage;
+  return payload;
+}
+
 function countRegexMatches(text, re) {
   return (String(text || '').match(re) || []).length;
 }
@@ -1585,20 +1603,35 @@ function emptyResponseRetryMessages(baseMessages) {
   ];
 }
 
-async function fetchCompletionPayload({ baseUrl, token, upstreamBody, signal, onAttempt, apiPaths = null, ragConfig = null }) {
+async function fetchCompletionPayload({
+  baseUrl,
+  token,
+  upstreamBody,
+  modelProfile,
+  signal,
+  onAttempt,
+  apiPaths = null,
+  ragConfig = null
+}) {
   const upstreamResult = await fetchUpstreamChatCompletion({
     baseUrl,
     token,
     upstreamBody,
+    modelProfile,
     signal,
     onAttempt,
     apiPaths,
     ragConfig
   });
-  const resp = upstreamResult.resp;
-  const text = await resp.text();
-  const payload = parseJsonSafe(text);
-  return { resp, text, payload, url: upstreamResult.url };
+  const completion = upstreamResult.completion;
+  return {
+    completion,
+    text: String(completion.errorText || ''),
+    payload: completion.ok
+      ? normalizedCompletionPayload(completion, upstreamBody?.model)
+      : completion.payload,
+    url: upstreamResult.url
+  };
 }
 
 function localUpstreamInputTooLarge(error) {
@@ -1655,21 +1688,30 @@ async function completeNonStreamWithContinuation({
       baseUrl,
       token,
       upstreamBody: prepareBudgetedAttemptBody(requestBody, { modelProfile, ragConfig }),
+      modelProfile,
       signal,
       onAttempt,
       apiPaths,
       ragConfig
     });
-    if (!out.resp.ok) return { ok: false, status: out.resp.status, text: out.text, payload: out.payload, continuationCount };
+    if (!out.completion.ok) {
+      return {
+        ok: false,
+        status: out.completion.status,
+        text: out.text,
+        payload: out.payload,
+        continuationCount
+      };
+    }
     lastPayload = out.payload || {};
-    const parts = extractAssistantPartsFromCompletionPayload(lastPayload, { preserveWhitespace: true });
-    const rawChunk = parts.content;
-    if (parts.reasoning) accumulatedReasoning += parts.reasoning;
+    const rawChunk = String(out.completion.content || '');
+    const reasoningChunk = String(out.completion.reasoningContent || '');
+    if (reasoningChunk) accumulatedReasoning += reasoningChunk;
     const strippedChunk = stripContinuationSentinel(rawChunk, sentinel);
     const chunk = strippedChunk.text;
     accumulated += chunk;
-    const finishReason = completionFinishReason(lastPayload);
-    const hasReasoningOnlyFinal = !String(parts.content || '').trim() && String(parts.reasoning || '').trim();
+    const finishReason = String(out.completion.finishReason || completionFinishReason(lastPayload));
+    const hasReasoningOnlyFinal = !String(rawChunk || '').trim() && Boolean(reasoningChunk.trim());
     const emptyFinal = !String(accumulated || '').trim() && !String(chunk || '').trim() && !hasReasoningOnlyFinal && !isLengthFinishReason(finishReason);
     if (emptyFinal && emptyRetryCount < MAX_EMPTY_CHAT_RETRIES) {
       emptyRetryCount += 1;
@@ -1688,7 +1730,7 @@ async function completeNonStreamWithContinuation({
     if (!needsContinuation || continuationCount >= MAX_CHAT_CONTINUATIONS) {
       return {
         ok: true,
-        status: out.resp.status,
+        status: out.completion.status,
         payload: completionPayloadWithText(
           lastPayload,
           accumulated,
@@ -1716,6 +1758,151 @@ async function completeNonStreamWithContinuation({
     emptyRetryCount,
     reasoningText: accumulatedReasoning
   };
+}
+
+function createSingletonStreamRelay(res, onStreamEvent, options: any = {}) {
+  const suppressDone = Boolean(options.suppressDone);
+  const suppressLengthFinish = Boolean(options.suppressLengthFinish);
+  const continuationSentinel = String(options.continuationSentinel || '').trim();
+  const sentinelFilter = createSentinelTextFilter(continuationSentinel);
+  const defaultModel = String(options.model || 'model');
+  let doneSeen = false;
+  let assistantText = '';
+  let reasoningText = '';
+  let finishReason = '';
+  let sentinelFound = false;
+
+  const writeRaw = (raw) => {
+    if (res.destroyed || res.writableEnded) return;
+    res.write(raw);
+    onStreamEvent?.(raw);
+  };
+  const payloadModel = (payload) => String(payload?.model || defaultModel || 'model');
+  const writePayload = (payload) => writeRaw(`data: ${JSON.stringify(payload)}\n\n`);
+  const writeContent = (text, sourcePayload = null) => {
+    const content = String(text || '');
+    if (!content) return;
+    assistantText += content;
+    const choices = Array.isArray(sourcePayload?.choices) ? [...sourcePayload.choices] : null;
+    if (choices?.length) {
+      const choice = choices[0] && typeof choices[0] === 'object' ? { ...choices[0] } : {};
+      const sourceDelta = choice.delta && typeof choice.delta === 'object' ? choice.delta : {};
+      choice.delta = { content };
+      const sourceReasoning = reasoningTextFromDelta(sourceDelta);
+      if (typeof sourceDelta.content === 'string' && sourceReasoning) {
+        choice.delta.reasoning_content = sourceReasoning;
+      }
+      choice.finish_reason = null;
+      choices[0] = choice;
+      writePayload({ ...(sourcePayload || {}), choices });
+      return;
+    }
+    writePayload(createChunk(payloadModel(sourcePayload), { content }, null));
+  };
+  const flushSentinelFilter = (sourcePayload = null) => {
+    if (!continuationSentinel) return;
+    const flushed = sentinelFilter.flush();
+    sentinelFound = sentinelFound || flushed.found;
+    writeContent(flushed.text, sourcePayload);
+  };
+  const writeNonContentDelta = (payload, choice, delta) => {
+    const rest = { ...(delta || {}) };
+    delete rest.content;
+    delete rest.reasoning_content;
+    if (!Object.keys(rest).length) return;
+    const choices = Array.isArray(payload?.choices) ? [...payload.choices] : [];
+    choices[0] = { ...(choice || {}), delta: rest, finish_reason: null };
+    writePayload({ ...(payload || {}), choices });
+  };
+  const writeFinish = (reason, sourcePayload = null) => {
+    const normalized = String(reason || '').trim();
+    if (!normalized) return;
+    const choices = Array.isArray(sourcePayload?.choices) ? [...sourcePayload.choices] : null;
+    if (choices?.length) {
+      const choice = choices[0] && typeof choices[0] === 'object' ? { ...choices[0] } : {};
+      choice.delta = {};
+      choice.finish_reason = normalized;
+      choices[0] = choice;
+      writePayload({ ...(sourcePayload || {}), choices });
+      return;
+    }
+    writePayload(createChunk(payloadModel(sourcePayload), {}, normalized));
+  };
+
+  const onEvent = (event) => {
+    if (!res.headersSent) writeSseHeaders(res);
+    if (event.done) {
+      doneSeen = true;
+      flushSentinelFilter();
+      if (!suppressDone) writeRaw('data: [DONE]\n\n');
+      return;
+    }
+    const payload = event.payload || {};
+    const choice = payload?.choices?.[0] || {};
+    const delta = choice.delta && typeof choice.delta === 'object' ? choice.delta : {};
+    const contentDelta = String(event.contentDelta || '');
+    const reasoningDelta = String(event.reasoningDelta || '');
+    const deltaText = visibleDeltaText(delta);
+    const reason = String(event.finishReason || choice.finish_reason || choice.finishReason || '').trim();
+    if (reason) finishReason = reason;
+
+    if (!continuationSentinel) {
+      if (contentDelta) assistantText += contentDelta;
+      if (reasoningDelta) reasoningText += reasoningDelta;
+      if (suppressLengthFinish && isLengthFinishReason(reason) && typeof deltaText !== 'string') return;
+      writeRaw(`data: ${event.data}\n\n`);
+      return;
+    }
+
+    if (reasoningDelta) reasoningText += reasoningDelta;
+    if (typeof deltaText === 'string') {
+      writeNonContentDelta(payload, choice, delta);
+      const filtered = sentinelFilter.push(deltaText);
+      sentinelFound = sentinelFound || filtered.found;
+      writeContent(filtered.text, normalizeVisibleDeltaPayload(payload, choice, delta, deltaText));
+    } else {
+      flushSentinelFilter(payload);
+    }
+    if (!reason) {
+      if (typeof deltaText !== 'string') writeRaw(`data: ${event.data}\n\n`);
+      return;
+    }
+    flushSentinelFilter(payload);
+    if (suppressLengthFinish && isLengthFinishReason(reason)) return;
+    if (!sentinelFound) writeFinish(reason, payload);
+  };
+
+  const finish = async (completion) => {
+    if (completion.transportMode === 'json') {
+      return await relayJsonCompletionTextAsSse(
+        JSON.stringify(normalizedCompletionPayload(completion, defaultModel)),
+        res,
+        onStreamEvent,
+        options
+      );
+    }
+    flushSentinelFilter(completion?.payload);
+    return {
+      doneSeen: doneSeen || completion.doneSeen === true,
+      assistantText,
+      reasoningText,
+      finishReason: finishReason || String(completion.finishReason || ''),
+      sentinelFound,
+      transportMode: 'upstream_stream'
+    };
+  };
+
+  const attachError = (error) => {
+    if (error && typeof error === 'object') {
+      error.partialAssistantText = String(assistantText || error.partialAssistantText || '');
+      error.partialReasoningText = String(reasoningText || error.partialReasoningText || '');
+      error.streamDoneSeen = doneSeen;
+      error.streamFinishReason = finishReason;
+    }
+    return error;
+  };
+
+  return { attachError, finish, onEvent };
 }
 
 async function relayStreamWithContinuation({
@@ -1748,23 +1935,49 @@ async function relayStreamWithContinuation({
   };
 
   for (let attempt = 0; attempt <= MAX_CHAT_CONTINUATIONS; attempt += 1) {
-    const upstreamResult = await fetchUpstreamChatCompletion({
-      baseUrl,
-      token,
-      upstreamBody: prepareBudgetedAttemptBody(requestBody, { modelProfile, ragConfig }),
-      signal,
-      onAttempt,
-      apiPaths,
-      ragConfig
+    const relay = createSingletonStreamRelay(res, onStreamEvent, {
+      model: String(upstreamBody?.model || 'model'),
+      continuationSentinel: sentinel,
+      suppressDone: true,
+      suppressLengthFinish: true,
+      end: false
     });
-    const upstreamResp = upstreamResult.resp;
-    if (!upstreamResp.ok) {
+    let completion;
+    try {
+      const upstreamResult = await fetchUpstreamChatCompletion({
+        baseUrl,
+        token,
+        upstreamBody: prepareBudgetedAttemptBody(requestBody, { modelProfile, ragConfig }),
+        modelProfile,
+        signal,
+        onAttempt,
+        onEvent: relay.onEvent,
+        onActivity: onStreamActivity,
+        apiPaths,
+        ragConfig
+      });
+      completion = upstreamResult.completion;
+    } catch (err) {
+      const attached = relay.attachError(err);
+      const partialAssistantText = String(attached?.partialAssistantText || '');
+      const partialReasoningText = String(attached?.partialReasoningText || '');
+      if (partialAssistantText) accumulated += partialAssistantText;
+      if (partialReasoningText) accumulatedReasoning += partialReasoningText;
+      if (attached && typeof attached === 'object') {
+        attached.assistantText = accumulated;
+        attached.reasoningText = accumulatedReasoning;
+      }
+      throw attached;
+    }
+    if (!completion.ok) {
       if (!res.headersSent) {
-        await forwardNonStream(upstreamResp, res);
+        const payload = completion.payload || upstreamErrorPayload(completion.status, completion.errorText);
+        res.writeHead(completion.status, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify(payload));
         return { assistantText: accumulated, doneSeen: false, continuationCount };
       }
-      const text = await upstreamResp.text();
-      const chunk = createChunk(String(upstreamBody?.model || 'model'), { content: `\n\n[Continuation failed: HTTP ${upstreamResp.status}]` }, 'stop');
+      const text = String(completion.errorText || '');
+      const chunk = createChunk(String(upstreamBody?.model || 'model'), { content: `\n\n[Continuation failed: HTTP ${completion.status}]` }, 'stop');
       const raw = `data: ${JSON.stringify(chunk)}\n\n`;
       res.write(raw);
       onStreamEvent(raw);
@@ -1773,27 +1986,7 @@ async function relayStreamWithContinuation({
       return { assistantText: accumulated, reasoningText: accumulatedReasoning, doneSeen: true, continuationCount };
     }
 
-    let streamed;
-    try {
-      streamed = await relayUpstreamStream(upstreamResp, res, onStreamEvent, {
-        model: String(upstreamBody?.model || 'model'),
-        continuationSentinel: sentinel,
-        suppressDone: true,
-        suppressLengthFinish: true,
-        onActivity: onStreamActivity,
-        end: false
-      });
-    } catch (err) {
-      const partialAssistantText = String(err?.partialAssistantText || '');
-      const partialReasoningText = String(err?.partialReasoningText || '');
-      if (partialAssistantText) accumulated += partialAssistantText;
-      if (partialReasoningText) accumulatedReasoning += partialReasoningText;
-      if (err && typeof err === 'object') {
-        err.assistantText = accumulated;
-        err.reasoningText = accumulatedReasoning;
-      }
-      throw err;
-    }
+    const streamed = await relay.finish(completion);
     if (streamed.transportMode === 'json_sse_compat') transportMode = 'json_sse_compat';
     accumulated += streamed.assistantText;
     accumulatedReasoning += String(streamed.reasoningText || '');
@@ -1834,7 +2027,18 @@ async function relayStreamWithContinuation({
   };
 }
 
-async function fetchUpstreamChatCompletion({ baseUrl, token, upstreamBody, signal, onAttempt, apiPaths = null, ragConfig = null }) {
+async function fetchUpstreamChatCompletion({
+  baseUrl,
+  token,
+  upstreamBody,
+  modelProfile = null,
+  signal,
+  onAttempt,
+  onEvent = null,
+  onActivity = null,
+  apiPaths = null,
+  ragConfig = null
+}) {
   const urls = buildChatCompletionUrls(baseUrl, apiPaths);
   if (!urls.length) {
     throw new Error('upstream_chat_url_missing');
@@ -1842,21 +2046,28 @@ async function fetchUpstreamChatCompletion({ baseUrl, token, upstreamBody, signa
 
   const url = urls[0];
   onAttempt?.(url);
-  const fetchImpl = upstreamBody?.stream ? longLivedFetch : postJsonFetch;
   const budget = normalizeUpstreamMaxBudget(ragConfig || {});
-  const prepared = prepareUpstreamJsonBody(upstreamBody, { maxBytes: budget.maxBytes });
-  const resp = await fetchImpl(url, {
-    method: 'POST',
+  const prepared = prepareUpstreamJsonBody({
+    ...(upstreamBody && typeof upstreamBody === 'object' ? upstreamBody : {}),
+    stream: true
+  }, { maxBytes: budget.maxBytes });
+  const completion = await getUpstreamLlmClient().request({
+    url,
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {})
     },
-    body: prepared.json,
+    body: JSON.parse(prepared.json),
     signal,
-    timeoutMs: 2147483647,
-    timeoutCode: 'upstream_timeout'
+    idleTimeoutMs: 2147483647,
+    overallTimeoutMs: 2147483647,
+    timeoutCode: 'upstream_timeout',
+    profile: modelProfile,
+    reasoningAsContent: false,
+    onEvent,
+    onActivity
   });
-  return { resp, url };
+  return { completion, url };
 }
 
 function buildUpstreamBody(body, ragEnabled, opts: any = {}) {

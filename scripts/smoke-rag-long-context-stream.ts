@@ -136,8 +136,8 @@ async function startLongContextUpstream({ prefix, count, model }) {
     try {
       const body: any = await readJson(req);
       state.calls.push(body);
-      if (body.stream === true) {
-        state.failures.push('long-context synthesis upstream calls should stay non-stream');
+      if (body.stream !== true) {
+        state.failures.push('long-context synthesis upstream calls must stream');
         res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: { message: state.failures[state.failures.length - 1] } }));
         return;
@@ -341,8 +341,8 @@ async function main() {
     assert(upstream.state.groupCalls === 2, `expected two group synthesis calls, got ${upstream.state.groupCalls}`);
     assert(upstream.state.finalCalls === 1, `expected one final synthesis call, got ${upstream.state.finalCalls}`);
     assert(
-      upstream.state.calls.every((call) => call.stream === false),
-      'all internal long-context upstream calls should be non-stream'
+      upstream.state.calls.every((call) => call.stream === true),
+      'all internal long-context upstream calls should stream'
     );
 
     const ragTrace = decodeRagTrace(resp.headers.get('x-rag-trace'));

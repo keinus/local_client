@@ -341,13 +341,15 @@ function continuationSentinelFromMessages(messages) {
 }
 
 async function startProviderUpstream() {
-  const calls = { nonStream: 0, stream: 0, emptyRetry: 0, sentinelNonStream: 0, sentinelStream: 0, reasoningNonStream: 0, reasoningStream: 0, ollamaReasoningNonStream: 0, ollamaReasoningStream: 0 };
+  const calls = { nonStream: 0, stream: 0, emptyRetry: 0, sentinelNonStream: 0, sentinelStream: 0, reasoningNonStream: 0, reasoningStream: 0, ollamaReasoningNonStream: 0, ollamaReasoningStream: 0, bodies: [] };
   const server = http.createServer(async (req, res) => {
     const body: any = await readJson(req);
     const messages = Array.isArray(body.messages) ? body.messages : [];
     const lastUser = [...messages].reverse().find((msg) => msg.role === 'user')?.content || '';
     const messageText = messages.map((msg) => String(msg?.content || '')).join('\n');
-    if (body.stream) {
+    calls.bodies.push(body);
+    const nonStreamFixture = /(?:non stream|non-stream|empty retry)/i.test(messageText);
+    if (body.stream && !nonStreamFixture) {
       if (String(messageText).includes('ollama reasoning stream')) {
         calls.ollamaReasoningStream += 1;
         res.writeHead(200, {
@@ -543,6 +545,7 @@ async function runProviderSuite() {
       `provider non-stream should combine continuation, got ${JSON.stringify(nonStreamJson.choices?.[0]?.message?.content)} calls=${upstream.calls.nonStream}`
     );
     assert(upstream.calls.nonStream === 2, `provider non-stream should call upstream twice, got ${upstream.calls.nonStream}`);
+    assert(upstream.calls.bodies.every((body) => body.stream === true), 'all provider completion attempts must stream upstream');
 
     const sentinelNonStreamResp = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',
