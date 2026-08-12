@@ -447,6 +447,93 @@
   font-size: 24px;
 }
 
+/* Keep the reader-first Wiki states on the shared dark workbench. */
+#view-knowledge .knowledge-detail-host,
+#view-knowledge .knowledge-editor-canvas,
+#view-knowledge .knowledge-subpanel {
+  color: var(--v3-text);
+  background: var(--v3-surface);
+}
+
+#view-knowledge .knowledge-empty-state {
+  border-color: var(--v3-line-strong);
+  color: var(--v3-text);
+  background: var(--v3-surface);
+}
+
+#view-knowledge .wiki-explorer {
+  border-color: var(--v3-line);
+  background: var(--v3-nav);
+}
+
+#view-knowledge .wiki-explorer-head,
+#view-knowledge .wiki-explorer .wiki-navigator-tree-section,
+#view-knowledge .wiki-explorer-utilities {
+  border-color: var(--v3-line);
+  background: var(--v3-nav);
+}
+
+#view-knowledge .knowledge-global-search input {
+  border-color: var(--v3-line-strong);
+  color: var(--v3-text);
+  background: var(--v3-surface-soft);
+}
+
+#view-knowledge .wiki-explorer .wiki-tree-page.active {
+  border-color: rgba(148, 175, 208, 0.42);
+  color: var(--v3-accent-strong);
+  background: var(--v3-accent-soft);
+}
+
+#view-knowledge .wiki-explorer-utilities > details {
+  border-bottom-color: var(--v3-line);
+}
+
+#view-knowledge .wiki-explorer-resizer:hover::after,
+#view-knowledge .wiki-explorer-resizer:focus-visible::after,
+.wiki-explorer-resizing #view-knowledge .wiki-explorer-resizer::after {
+  background: var(--v3-accent);
+}
+
+#view-knowledge .wiki-reader-more-actions > summary {
+  border-color: var(--v3-line-strong);
+  color: var(--v3-text-soft);
+  background: var(--v3-surface);
+}
+
+#view-knowledge .wiki-reader-more-actions[open] > summary,
+#view-knowledge .wiki-reader-more-actions > summary:hover,
+#view-knowledge .wiki-reader-more-actions > summary:focus-visible {
+  border-color: var(--v3-accent);
+  color: var(--v3-accent-strong);
+  background: var(--v3-accent-soft);
+}
+
+#view-knowledge .wiki-reader-more-popover,
+#view-knowledge .wiki-context-drawer,
+#view-knowledge .wiki-source-drawer-row {
+  border-color: var(--v3-line);
+  color: var(--v3-text);
+  background: var(--v3-surface);
+  box-shadow: var(--v3-shadow-dialog);
+}
+
+#view-knowledge .wiki-source-change-banner,
+#view-knowledge .wiki-source-drawer-row.is-stale {
+  border-color: var(--v3-warning);
+  color: var(--v3-warning);
+  background: var(--v3-warning-soft);
+}
+
+#view-knowledge .wiki-drawer-backdrop {
+  background: rgba(2, 6, 11, 0.58);
+}
+
+#view-knowledge .wiki-context-drawer-copy {
+  color: var(--v3-text-soft);
+  background: var(--v3-surface-soft);
+}
+
 .knowledge-editor-panel,
 .knowledge-detail-card,
 .wiki-page-detail-card {

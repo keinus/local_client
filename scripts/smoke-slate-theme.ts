@@ -131,6 +131,8 @@ function checkCrossSurfaceSmokeContract() {
   for (const width of ['1440', '1024', '760']) {
     assertIncludes(smoke, width, `cross-surface smoke is missing ${width}px coverage`);
   }
+  assertIncludes(smoke, 'SLATE_UI_CAPTURE_DIR', 'cross-surface capture opt-in is missing');
+  assertIncludes(smoke, 'Page.captureScreenshot', 'cross-surface screenshot capture is missing');
 }
 
 function main() {

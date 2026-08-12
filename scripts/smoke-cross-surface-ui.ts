@@ -1,4 +1,6 @@
 /* eslint-disable no-console */
+const fs = require('node:fs');
+const path = require('node:path');
 const {
   assert,
   sleep,
@@ -14,28 +16,39 @@ const VIEW_CASES = Object.freeze([
     root: '#view-workspace',
     surface: '.workspace-main-canvas',
     header: '.conversation-stage-head',
-    focus: '#chatPrompt'
+    focus: '#chatPrompt',
+    guards: ['.workspace-conversation-rail', '.workspace-message-stage', '.composer-shell']
   },
   {
     key: 'agentic',
     root: '#view-agentic',
     surface: '.agentic-run-canvas',
     header: '.agentic-run-header',
-    focus: '[data-agentic-task-inbox-toggle]'
+    focus: '[data-agentic-task-inbox-toggle]',
+    guards: ['.agentic-run-canvas', '.agentic-work-inspector', '.agentic-composer-shell']
   },
   {
     key: 'knowledge',
     root: '#view-knowledge',
     surface: '.knowledge-shell-panel',
     header: '.knowledge-shell-header',
-    focus: '[data-knowledge-tab="wiki"]'
+    focus: '[data-knowledge-tab="wiki"]',
+    guards: [
+      '.knowledge-empty-state',
+      '.wiki-explorer',
+      '.wiki-explorer-head',
+      '.wiki-explorer .wiki-navigator-tree-section',
+      '.wiki-explorer-utilities',
+      '.knowledge-global-search input'
+    ]
   },
   {
     key: 'admin',
     root: '#view-admin',
     surface: '.admin-control-deck',
     header: '.admin-command-bar',
-    focus: '#adminSettingsSearch'
+    focus: '#adminSettingsSearch',
+    guards: ['.admin-control-deck', '.admin-workspace', '.admin-surface']
   }
 ]);
 
@@ -44,6 +57,37 @@ const VIEWPORTS = Object.freeze([
   { width: 1024, height: 800 },
   { width: 760, height: 900 }
 ]);
+
+const repoRoot = path.resolve(__dirname, '..', '..');
+const allowedCaptureRoot = path.join(repoRoot, 'output', 'cross-surface-slate-redesign');
+
+function resolveCaptureDir(rawValue) {
+  if (!rawValue) return '';
+  const resolved = path.resolve(repoRoot, String(rawValue));
+  const relative = path.relative(allowedCaptureRoot, resolved);
+  assert(
+    relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative)),
+    `SLATE_UI_CAPTURE_DIR must stay under ${allowedCaptureRoot}`
+  );
+  fs.mkdirSync(resolved, { recursive: true });
+  return resolved;
+}
+
+async function captureViewport(client, captureDir, viewCase, viewport) {
+  await client.evaluate("document.activeElement instanceof HTMLElement && document.activeElement.blur(); true;");
+  await sleep(40);
+  const screenshot = await client.send('Page.captureScreenshot', {
+    format: 'png',
+    fromSurface: true,
+    captureBeyondViewport: false
+  });
+  const fileName = `${viewCase.key}-${viewport.width}x${viewport.height}.png`;
+  const filePath = path.join(captureDir, fileName);
+  fs.writeFileSync(filePath, Buffer.from(screenshot.data, 'base64'));
+  const size = fs.statSync(filePath).size;
+  assert(size > 0, `empty cross-surface capture: ${fileName}`);
+  return { view: viewCase.key, viewport, filePath, size };
+}
 
 function snapshotExpression(viewCase) {
   return `
@@ -63,6 +107,7 @@ function snapshotExpression(viewCase) {
       const surfaceSelector = ${JSON.stringify(viewCase.surface)};
       const headerSelector = ${JSON.stringify(viewCase.header)};
       const focusSelector = ${JSON.stringify(viewCase.focus)};
+      const guardSelectors = ${JSON.stringify(viewCase.guards)};
 
       await waitFor('menu-' + view, () => document.querySelector('[data-view="' + view + '"]'));
       document.querySelector('[data-view="' + view + '"]').click();
@@ -84,8 +129,18 @@ function snapshotExpression(viewCase) {
       const surfaceStyle = getComputedStyle(surface);
       const headerStyle = getComputedStyle(header);
       const focusStyle = getComputedStyle(focusControl);
+      const mainControls = document.querySelector('.main-controls');
+      const mainControlsStyle = mainControls ? getComputedStyle(mainControls) : null;
       const rootRect = root.getBoundingClientRect();
       const surfaceRect = surface.getBoundingClientRect();
+      const headerRect = header.getBoundingClientRect();
+      const guardedSurfaces = guardSelectors.flatMap((selector) =>
+        [...document.querySelectorAll(selector)].map((element) => ({
+          selector,
+          background: getComputedStyle(element).backgroundColor,
+          color: getComputedStyle(element).color
+        }))
+      );
       const parseColor = (value) => {
         const match = String(value || '').match(/rgba?\\(([^)]+)\\)/i);
         if (!match) return null;
@@ -118,12 +173,15 @@ function snapshotExpression(viewCase) {
         surfaceBackground: surfaceStyle.backgroundColor,
         headerBackground: headerStyle.backgroundColor,
         headerBorder: headerStyle.borderBottomColor,
+        mainControlsBackground: mainControlsStyle?.backgroundColor || '',
+        mainControlsHeight: Math.round(mainControls?.getBoundingClientRect?.().height || 0),
         accentToken: rootStyle.getPropertyValue('--v3-accent').trim(),
         accentStrongToken: rootStyle.getPropertyValue('--v3-accent-strong').trim(),
         focusOutlineWidth: focusStyle.outlineWidth,
         focusOutlineStyle: focusStyle.outlineStyle,
         focusOutlineColor: focusStyle.outlineColor,
         focused: document.activeElement === focusControl,
+        guardedSurfaces,
         contrast: contrast(rootStyle.color, rootStyle.backgroundColor),
         documentOverflowX: Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth),
         rootOverflowX: Math.max(0, root.scrollWidth - root.clientWidth),
@@ -138,6 +196,10 @@ function snapshotExpression(viewCase) {
           right: Math.round(surfaceRect.right),
           width: Math.round(surfaceRect.width),
           height: Math.round(surfaceRect.height)
+        },
+        headerRect: {
+          width: Math.round(headerRect.width),
+          height: Math.round(headerRect.height)
         }
       };
     })();
@@ -164,12 +226,33 @@ function assertSnapshot(snapshot, viewport, viewCase) {
     `${viewCase.key} returned to a light surface: ${snapshot.surfaceBackground}`
   );
   assert(snapshot.headerBorder === 'rgb(48, 64, 84)', `${viewCase.key} header divider changed: ${snapshot.headerBorder}`);
+  if (viewport.width <= 1080) {
+    assert(
+      snapshot.mainControlsBackground !== 'rgba(255, 255, 255, 0.96)'
+        && snapshot.mainControlsBackground !== 'rgb(255, 255, 255)',
+      `${viewCase.key} mobile shell header returned to a light surface at ${viewport.width}px: ${snapshot.mainControlsBackground}`
+    );
+    assert(snapshot.mainControlsHeight === 54, `${viewCase.key} mobile shell header height changed: ${snapshot.mainControlsHeight}`);
+  }
   assert(snapshot.focused === true, `${viewCase.key} focus target did not receive focus`);
   assert(
     snapshot.focusOutlineWidth === '2px' && snapshot.focusOutlineStyle === 'solid',
     `${viewCase.key} focus ring changed: ${snapshot.focusOutlineWidth} ${snapshot.focusOutlineStyle}`
   );
   assert(snapshot.focusOutlineColor === 'rgb(148, 175, 208)', `${viewCase.key} focus color changed: ${snapshot.focusOutlineColor}`);
+  const forbiddenLightSurfaces = new Set([
+    'rgb(255, 255, 255)',
+    'rgb(251, 252, 252)',
+    'rgb(251, 252, 253)',
+    'rgb(238, 245, 244)',
+    'rgb(244, 247, 248)'
+  ]);
+  for (const guarded of snapshot.guardedSurfaces || []) {
+    assert(
+      !forbiddenLightSurfaces.has(guarded.background),
+      `${viewCase.key} retained a light ${guarded.selector} surface at ${viewport.width}px: ${guarded.background}`
+    );
+  }
   assert(snapshot.contrast >= 7, `${viewCase.key} root contrast is too low: ${snapshot.contrast}`);
   assert(snapshot.documentOverflowX <= 1, `${viewCase.key} document overflowed at ${viewport.width}px: ${snapshot.documentOverflowX}`);
   assert(snapshot.rootOverflowX <= 1, `${viewCase.key} root overflowed at ${viewport.width}px: ${snapshot.rootOverflowX}`);
@@ -177,6 +260,13 @@ function assertSnapshot(snapshot, viewport, viewCase) {
   assert(snapshot.surfaceRect.width > 0 && snapshot.surfaceRect.height > 0, `${viewCase.key} surface collapsed at ${viewport.width}px`);
   assert(snapshot.rootRect.left >= 0, `${viewCase.key} root escaped left at ${viewport.width}px`);
   assert(snapshot.rootRect.right <= viewport.width + 1, `${viewCase.key} root escaped right at ${viewport.width}px`);
+  if (viewCase.key === 'knowledge' && viewport.width === 760) {
+    assert(snapshot.headerRect.height <= 220, `Knowledge mobile command header is too tall: ${snapshot.headerRect.height}`);
+    assert(
+      snapshot.rootRect.height - snapshot.headerRect.height >= 500,
+      `Knowledge mobile content stage is too short: ${snapshot.rootRect.height - snapshot.headerRect.height}`
+    );
+  }
 }
 
 async function main() {
@@ -186,6 +276,8 @@ async function main() {
   const client = new CdpClient(page.webSocketDebuggerUrl);
   await client.connect();
   const snapshots = [];
+  const captures = [];
+  const captureDir = resolveCaptureDir(process.env.SLATE_UI_CAPTURE_DIR);
 
   try {
     await client.send('Page.enable');
@@ -212,10 +304,19 @@ async function main() {
         const snapshot = await client.evaluate(snapshotExpression(viewCase));
         assertSnapshot(snapshot, viewport, viewCase);
         snapshots.push(snapshot);
+        if (captureDir) {
+          captures.push(await captureViewport(client, captureDir, viewCase, viewport));
+        }
       }
     }
 
-    console.log(JSON.stringify({ ok: true, viewports: VIEWPORTS.length, surfaces: VIEW_CASES.length, snapshots }));
+    console.log(JSON.stringify({
+      ok: true,
+      viewports: VIEWPORTS.length,
+      surfaces: VIEW_CASES.length,
+      snapshots,
+      ...(captures.length ? { captures } : {})
+    }));
   } finally {
     await client.send('Emulation.clearDeviceMetricsOverride').catch(() => undefined);
     client.close();

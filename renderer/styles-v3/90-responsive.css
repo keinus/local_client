@@ -114,8 +114,8 @@
     align-items: center;
     padding: 6px 10px;
     border-bottom: 1px solid var(--v3-line);
-    background: rgba(255, 255, 255, 0.96);
-    backdrop-filter: blur(10px);
+    background: var(--v3-nav);
+    backdrop-filter: none;
   }
 
   .main-controls .nav-toggle {
@@ -431,8 +431,8 @@
     align-items: center;
     padding: 6px 10px;
     border-bottom: 1px solid var(--v3-line);
-    background: rgba(255, 255, 255, 0.96);
-    backdrop-filter: blur(10px);
+    background: var(--v3-nav);
+    backdrop-filter: none;
   }
 
   .main-controls .nav-toggle {
@@ -566,6 +566,19 @@
   .knowledge-shell-actions {
     align-items: stretch;
     flex-direction: column;
+    gap: 8px;
+  }
+
+  .knowledge-shell-toolbar {
+    border-bottom: 0;
+    padding: 0;
+  }
+
+  .knowledge-global-search {
+    width: 100%;
+    max-width: none;
+    flex: 0 0 auto;
+    margin-inline: 0;
   }
 
   .knowledge-tab-switch {
@@ -816,7 +829,7 @@
   }
 
   #view-workspace .conversation-rail-open-btn:hover:not(:disabled) {
-    border-color: rgba(63, 131, 123, 0.44);
+    border-color: rgba(148, 175, 208, 0.42);
     color: var(--v3-accent-strong);
     background: var(--v3-accent-soft);
   }
@@ -907,10 +920,10 @@
     width: min(340px, calc(100vw - 24px));
     transform: translateX(106%);
     transition: transform var(--v3-motion-medium) var(--v3-ease);
-    border: 1px solid rgba(26, 48, 44, 0.12);
-    border-radius: 14px;
-    background: #ffffff;
-    box-shadow: 0 12px 36px rgba(22, 46, 41, 0.16);
+    border: 1px solid var(--v3-line-strong);
+    border-radius: var(--v3-radius-panel);
+    background: var(--v3-surface);
+    box-shadow: var(--v3-shadow-dialog);
   }
 
   #view-agentic .agentic-work-inspector.is-open {
