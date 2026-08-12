@@ -501,4 +501,3 @@ git commit -m "docs(knowledge): record reference fidelity acceptance"
 - [ ] **Step 7: Handoff with images first**
 
 Show the user the same-state comparison and the `1586`, `1024`, and `760` captures. State any remaining P3 differences plainly; do not claim pixel fidelity beyond the measured and visually inspected evidence.
-
