@@ -215,7 +215,7 @@ Knowledge는 raw source와 검토된 Wiki page를 관리하는 화면이며, 진
 
 1. `Knowledge > Wiki`를 엽니다.
 2. 검색창에 제목이나 본문을 입력하고 문서를 선택합니다. 키보드에서는 `ArrowUp`/`ArrowDown`으로 결과를 이동하고 `Enter`로 열며 `Escape`로 검색 결과를 닫습니다.
-3. 선택한 문서를 reader에서 읽습니다. 데스크톱의 문서 탐색기는 기본 200px이며, 1180px 미만에서는 drawer로 열리고 760px 이하에서는 목록과 문서를 별도 화면처럼 전환합니다.
+3. 선택한 문서를 reader에서 읽습니다. 데스크톱의 문서 탐색기는 기본 268px이며, 1180px 미만에서는 drawer로 열리고 760px 이하에서는 목록과 문서를 별도 화면처럼 전환합니다.
 4. 내용을 바꾸려면 `직접 편집`을 열어 수정한 뒤 sticky action의 저장 버튼으로 반영합니다.
 5. 연결 Source, backlink/outlink, revision, claim/evidence, lint는 `문서 정보` drawer에서 확인합니다. drawer를 닫으면 열기 버튼으로 focus가 돌아갑니다.
 6. 원본을 나중에 다시 찾거나 교체하려면 `Sources`로 전환합니다. Sources는 raw-only lookup과 freshness 검토용이며 기본 Wiki RAG의 승인 문서 대신 사용되지 않습니다.
@@ -224,7 +224,7 @@ Knowledge는 raw source와 검토된 Wiki page를 관리하는 화면이며, 진
 
 - 문서 검색
 - 폴더와 문서를 한 탐색기에서 보고 한 번 클릭 또는 `Enter`로 문서 열기
-- 기본 200px 탐색기를 접거나 반응형 문서 목록 drawer로 열기
+- 기본 268px 탐색기를 접거나 반응형 문서 목록 drawer로 열기
 - 넓은 문서 reader와 `문서 정보` drawer 사용
 - 새 Wiki page 생성
 - 문서 직접 수정 또는 `AI로 수정`

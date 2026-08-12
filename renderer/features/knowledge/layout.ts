@@ -1,8 +1,8 @@
 const WIKI_EXPLORER_WIDTH_KEY = 'knowledge.wikiExplorerWidth';
 const WIKI_EXPLORER_COLLAPSED_KEY = 'knowledge.wikiExplorerCollapsed';
-const WIKI_EXPLORER_MIN_WIDTH = 180;
-const WIKI_EXPLORER_MAX_WIDTH = 280;
-const WIKI_EXPLORER_DEFAULT_WIDTH = 200;
+const WIKI_EXPLORER_MIN_WIDTH = 220;
+const WIKI_EXPLORER_MAX_WIDTH = 320;
+const WIKI_EXPLORER_DEFAULT_WIDTH = 268;
 
 function createKnowledgeLayout(dependencies: any = {}) {
   const { state = {}, storage = null } = dependencies;

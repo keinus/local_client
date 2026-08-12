@@ -1782,6 +1782,18 @@ function registerIpc({
     return { ok: true, path: targetPath };
   });
 
+  ipcMain.handle('app:open-help', async () => {
+    const manualPath = path.resolve(__dirname, '..', 'manual.md');
+    const target = fs.existsSync(manualPath)
+      ? manualPath
+      : 'https://github.com/keinus/local_client#readme';
+    const error = target.startsWith('https://')
+      ? await shell.openExternal(target).then(() => '')
+      : await shell.openPath(target);
+    if (error) throw new Error(`open_help_failed:${error}`);
+    return { ok: true };
+  });
+
   ipcMain.handle('agentic:open-workspace-in-explorer', async (_event, payload) => {
     const targetPath = agenticWorkspaceRootFromPayload(payload);
     const error = await shell.openPath(targetPath);

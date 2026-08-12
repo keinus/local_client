@@ -33,10 +33,10 @@ function createKnowledgeView(dependencies: any = {}) {
             <div class="segmented-control knowledge-tab-switch" aria-label="Knowledge 영역"></div>
             <div id="knowledgeGlobalSearch" class="knowledge-global-search"></div>
             <div class="knowledge-shell-action-buttons">
-              <button type="button" class="secondary" data-knowledge-open-document-list aria-expanded="false">문서 목록</button>
-              <button type="button" data-knowledge-add-data>데이터 추가</button>
-              <details class="knowledge-more-actions">
-                <summary aria-label="Knowledge 관리">관리</summary>
+              <button type="button" class="secondary" data-knowledge-open-document-list aria-expanded="false"><span class="wiki-ui-icon" aria-hidden="true">&#xE8FD;</span><span>문서 목록</span></button>
+              <button type="button" data-knowledge-add-data><span class="wiki-ui-icon" aria-hidden="true">&#xE710;</span><span>데이터 추가</span></button>
+              <details class="knowledge-mobile-utility-actions">
+                <summary aria-label="Knowledge 관리"><span class="wiki-ui-icon" aria-hidden="true">&#xE713;</span><span>관리</span></summary>
                 <div class="knowledge-more-popover">
                   <button type="button" class="secondary" data-wiki-refresh="all">새로고침</button>
                 </div>
@@ -58,9 +58,9 @@ function createKnowledgeView(dependencies: any = {}) {
             role="separator"
             aria-label="Wiki 탐색기 너비 조절"
             aria-orientation="vertical"
-            aria-valuemin="180"
-            aria-valuemax="280"
-            aria-valuenow="200"
+            aria-valuemin="220"
+            aria-valuemax="320"
+            aria-valuenow="268"
           ></button>
           <section class="knowledge-detail">
             <button type="button" class="secondary wiki-explorer-restore" data-wiki-toggle-explorer="expand" hidden>탐색기 열기</button>
@@ -78,7 +78,7 @@ function createKnowledgeView(dependencies: any = {}) {
   function syncWikiLayout() {
     const stageBody = document.querySelector('.knowledge-stage-body');
     if (!stageBody) return;
-    const width = Math.min(280, Math.max(180, Number(state.wikiExplorerWidth || 200)));
+    const width = Math.min(320, Math.max(220, Number(state.wikiExplorerWidth || 268)));
     const collapsed = Boolean(state.wikiExplorerCollapsed) && state.knowledgeTab === 'wiki';
     stageBody.style.setProperty('--wiki-explorer-width', `${width}px`);
     stageBody.classList.toggle('wiki-explorer-collapsed', collapsed);
@@ -90,7 +90,7 @@ function createKnowledgeView(dependencies: any = {}) {
     if (explorerBackdrop) explorerBackdrop.hidden = !explorerDrawerOpen;
     const listButton = document.querySelector('[data-knowledge-open-document-list]');
     if (listButton) {
-      listButton.hidden = !overlayMode && !editor.isStackMode?.() && !state.wikiExplorerCollapsed;
+      listButton.hidden = false;
       listButton.setAttribute('aria-expanded', overlayMode && state.wikiExplorerDrawerOpen ? 'true' : 'false');
     }
     const resizer = stageBody.querySelector('[data-wiki-explorer-resizer]');
@@ -145,10 +145,10 @@ function createKnowledgeView(dependencies: any = {}) {
   function renderWikiTabSwitch() {
     return WIKI_TAB_DEFS.map((tab) => {
       const count = wikiTabCount(tab.id);
+      const label = count == null ? tab.label : `${tab.label} ${formatNumber(count)}개`;
       return `
-        <button type="button" class="secondary" data-knowledge-tab="${escAttr(tab.id)}">
+        <button type="button" class="secondary" data-knowledge-tab="${escAttr(tab.id)}" aria-label="${escAttr(label)}">
           <span class="knowledge-tab-label">${esc(tab.label)}</span>
-          ${count == null ? '' : `<span class="knowledge-tab-count">${esc(formatNumber(count))}</span>`}
         </button>
       `;
     }).join('');
@@ -671,6 +671,17 @@ function createKnowledgeView(dependencies: any = {}) {
       .map((match) => ({ depth: match[1].length, label: match[2].replace(/\s+#+\s*$/, '').trim() }));
   }
 
+  function renderWikiReaderBreadcrumb(doc) {
+    const pathParts = String(doc?.path || '')
+      .split('/')
+      .filter(Boolean)
+      .slice(1, -1);
+    if (!pathParts.length) return '';
+    return `<nav class="wiki-reader-breadcrumb" aria-label="문서 경로">${pathParts.map((part, index) => `
+      <span class="wiki-reader-breadcrumb-item${index === pathParts.length - 1 ? ' current' : ''}">${esc(part)}</span>
+    `).join('')}</nav>`;
+  }
+
   function renderWikiDocumentInfoDrawer(doc) {
     if (!state.wikiDocumentInfoDrawerOpen) return '';
     const headings = wikiDocumentHeadings(doc);
@@ -708,10 +719,11 @@ function createKnowledgeView(dependencies: any = {}) {
     const canDelete = tree.canDeleteDoc(doc);
     const title = wikiPageDisplayTitle(doc);
     const sourceStale = editor.docFreshnessStatus(doc) === 'needs_refresh' || sourceLinks.some(wikiSourceLinkIsStale);
-    const primaryActionsHtml = [
-      canEdit ? `<button type="button" data-wiki-direct-edit="${escAttr(doc.path)}" data-wiki-edit-doc="${escAttr(doc.path)}">Wiki 편집</button>` : '',
-      `<button type="button" class="secondary" data-wiki-toggle-document-info aria-expanded="${state.wikiDocumentInfoDrawerOpen ? 'true' : 'false'}">문서 정보</button>`
-    ].filter(Boolean).join('');
+    const editActionHtml = canEdit
+      ? `<button type="button" class="secondary wiki-reader-edit-action" data-wiki-direct-edit="${escAttr(doc.path)}" data-wiki-edit-doc="${escAttr(doc.path)}" aria-label="${escAttr(`${title} 편집`)}"><span class="wiki-ui-icon" aria-hidden="true">&#xE70F;</span><span>편집</span></button>`
+      : '';
+    const documentInfoActionHtml = `<button type="button" class="secondary wiki-reader-info-action" data-wiki-toggle-document-info aria-expanded="${state.wikiDocumentInfoDrawerOpen ? 'true' : 'false'}"><span>문서 정보</span><span class="wiki-ui-icon" aria-hidden="true">&#xE70D;</span></button>`;
+    const statusHtml = `${editor.renderFreshnessBadge(doc)}${editor.renderManagementBadge(doc)}`;
     const moreActionsHtml = [
       canEdit ? `<button type="button" class="secondary" data-wiki-ai-edit="${escAttr(doc.path)}">AI로 수정</button>` : '',
       `<button type="button" class="secondary" data-wiki-new-page="1">새 Wiki</button>`,
@@ -730,17 +742,19 @@ function createKnowledgeView(dependencies: any = {}) {
         <div class="wiki-page-detail-layout">
           <main class="wiki-page-main">
             <div class="wiki-reader-content">
+              ${renderWikiReaderBreadcrumb(doc)}
               <header class="wiki-page-header">
                 <div class="wiki-page-title-block">
                   ${editor.renderMobileBackButton()}
-                  <div>
-                    <p class="eyebrow">WIKI</p>
-                    <h2>${esc(title)}</h2>
+                  <div class="wiki-page-title-copy">
+                    <div class="wiki-page-title-line">
+                      <h2>${esc(title)}</h2>
+                      ${editActionHtml}
+                    </div>
                     ${doc.summary ? `<p class="panel-copy">${esc(doc.summary)}</p>` : ''}
-                    <div class="toolbar wrap wiki-reader-tags">${renderWikiInlineTags(doc.tags)}</div>
                   </div>
                 </div>
-                <div class="toolbar wrap wiki-page-header-badges">${editor.renderFreshnessBadge(doc)}${editor.renderManagementBadge(doc)}${primaryActionsHtml}${actionsHtml}</div>
+                <div class="toolbar wrap wiki-page-header-badges">${statusHtml}${documentInfoActionHtml}${actionsHtml}</div>
               </header>
               ${sourceStale ? `
                 <div class="wiki-source-change-banner" role="status">
@@ -1067,22 +1081,46 @@ function createKnowledgeView(dependencies: any = {}) {
 
   function renderWikiExplorer(rows, filterActive) {
     const searchActive = Boolean(String(state.wikiDocSearch || '').trim());
+    const activeDescendant = state.wikiSearchActiveIndex >= 0 ? `wikiSearchResult-${state.wikiSearchActiveIndex}` : '';
     return `
       <div class="knowledge-library-stack wiki-navigator-stack wiki-explorer ${tree.activeFolderDraft('wiki') || tree.activeFolderMoveDraft('wiki') ? 'has-folder-draft' : ''}">
         ${state.wikiLibraryLoading && !rows.length ? renderKnowledgeLibrarySkeleton() : ''}
         <header class="wiki-explorer-head">
           <div class="wiki-explorer-title-row">
-            <strong>문서</strong>
-            <span class="pill subtle">${esc(String(rows.length))}</span>
+            <strong>문서 목록</strong>
+            <button type="button" class="secondary slim-btn wiki-explorer-collapse" data-wiki-toggle-explorer="collapse" aria-label="문서 목록 접기"><span class="wiki-ui-icon" aria-hidden="true">&#xE76B;</span></button>
           </div>
-          <details class="wiki-explorer-filter-details">
-            <summary>필터${filterActive ? ' · 적용 중' : ''}</summary>
-            ${tree.renderNavigatorFilters(rows)}
-          </details>
-          <div class="wiki-explorer-compact-actions">
-            <button type="button" class="secondary slim-btn" data-wiki-add-folder="wiki" data-wiki-folder-layer="wiki">폴더</button>
-            ${tree.renderSelectionModeToggle('wiki')}
-            <button type="button" class="secondary slim-btn" data-wiki-toggle-explorer="collapse">접기</button>
+          <div class="wiki-explorer-search-row">
+            <label class="wiki-explorer-search-field">
+              <span class="wiki-ui-icon wiki-explorer-search-icon" aria-hidden="true">&#xE721;</span>
+              <span class="sr-only">문서 검색</span>
+              <input
+                id="wikiExplorerSearch"
+                data-wiki-search-input
+                value="${escAttr(state.wikiDocSearchDraft)}"
+                placeholder="문서 검색"
+                role="combobox"
+                aria-autocomplete="list"
+                aria-controls="knowledgeWikiSearchResults"
+                aria-activedescendant="${activeDescendant}"
+                aria-expanded="${String(searchActive)}"
+              />
+            </label>
+            <details class="wiki-explorer-filter-details">
+              <summary aria-label="문서 탐색 옵션"><span class="wiki-ui-icon" aria-hidden="true">&#xE71C;</span><span class="sr-only">문서 탐색 옵션${filterActive ? ' · 적용 중' : ''}</span></summary>
+              <div class="wiki-explorer-filter-popover">
+                ${tree.renderNavigatorFilters(rows)}
+                <section class="wiki-explorer-management" aria-label="문서 관리">
+                  <div class="wiki-explorer-compact-actions">
+                    <button type="button" class="secondary slim-btn" data-wiki-add-folder="wiki" data-wiki-folder-layer="wiki">폴더</button>
+                    ${tree.renderSelectionModeToggle('wiki')}
+                    <button type="button" class="secondary slim-btn" data-wiki-refresh="all">새로고침</button>
+                  </div>
+                </section>
+                ${renderWikiPendingChangeSetsPanel()}
+                ${renderWikiSystemMaintenancePanel()}
+              </div>
+            </details>
           </div>
         </header>
         ${tree.renderFolderDraftPanel('wiki')}
@@ -1093,10 +1131,6 @@ function createKnowledgeView(dependencies: any = {}) {
             ? renderWikiSearchResults(rows)
             : `<div class="wiki-structure-list">${tree.renderStructureList(rows, { layer: 'wiki', filterActive })}</div>`}
         </section>
-        <footer class="wiki-explorer-utilities">
-          ${renderWikiPendingChangeSetsPanel()}
-          ${renderWikiSystemMaintenancePanel()}
-        </footer>
       </div>
     `;
   }
@@ -1105,7 +1139,10 @@ function createKnowledgeView(dependencies: any = {}) {
     return `
       <div class="knowledge-library-stack wiki-source-stack ${tree.activeFolderDraft('raw') || tree.activeFolderMoveDraft('raw') ? 'has-folder-draft' : ''}">
         ${state.wikiLibraryLoading && !rows.length ? renderKnowledgeLibrarySkeleton() : ''}
-        ${editor.renderRawToolbar()}
+        <div class="wiki-source-explorer-head">
+          ${editor.renderRawToolbar()}
+          <button type="button" class="secondary slim-btn" data-wiki-refresh="all">새로고침</button>
+        </div>
         <label class="field knowledge-search-field">
           <span>Source 검색</span>
           <input id="wikiRawSearch" value="${escAttr(state.wikiRawSearchDraft)}" placeholder="제목, 내용, 태그 검색" />
@@ -1134,7 +1171,7 @@ function createKnowledgeView(dependencies: any = {}) {
     const globalSearch = document.getElementById('knowledgeGlobalSearch');
     if (globalSearch) {
       globalSearch.innerHTML = state.knowledgeTab === 'wiki'
-        ? `<label class="field"><span>Wiki 검색</span><input id="wikiDocSearch" value="${escAttr(state.wikiDocSearchDraft)}" placeholder="Wiki 검색 (제목, 내용, 태그)" role="combobox" aria-autocomplete="list" aria-controls="knowledgeWikiSearchResults" aria-activedescendant="${state.wikiSearchActiveIndex >= 0 ? `wikiSearchResult-${state.wikiSearchActiveIndex}` : ''}" aria-expanded="${String(Boolean(String(state.wikiDocSearch || '').trim()))}" /></label>`
+        ? `<label class="field"><span class="wiki-ui-icon knowledge-global-search-icon" aria-hidden="true">&#xE721;</span><span class="sr-only">검색</span><input id="wikiDocSearch" data-wiki-search-input value="${escAttr(state.wikiDocSearchDraft)}" placeholder="검색" role="combobox" aria-autocomplete="list" aria-controls="knowledgeWikiSearchResults" aria-activedescendant="${state.wikiSearchActiveIndex >= 0 ? `wikiSearchResult-${state.wikiSearchActiveIndex}` : ''}" aria-expanded="${String(Boolean(String(state.wikiDocSearch || '').trim()))}" /></label>`
         : '';
       globalSearch.classList.toggle('hidden', state.knowledgeTab !== 'wiki');
     }

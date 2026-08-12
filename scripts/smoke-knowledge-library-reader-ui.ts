@@ -33,13 +33,13 @@ function main() {
   const readmeKnowledge = markdownSection(read('README.md'), '### Knowledge', '### Agentic');
   const manualKnowledge = markdownSection(read('manual.md'), '## 3.2 Knowledge', '## 3.3 Admin');
   const testSpecKnowledge = markdownSection(read('qs-test-spec.md'), '### QS-KNOW-001', '### QS-ADMIN-001');
-  for (const phrase of ['데이터 추가', '문서 정보', '200px', '1180px', '760px']) {
+  for (const phrase of ['데이터 추가', '문서 정보', '268px', '1180px', '760px']) {
     assert(readmeKnowledge.includes(phrase), `README Knowledge section missing ${phrase}`);
   }
   for (const phrase of ['데이터 추가', '문서 정보', '.md', '.markdown', '.txt']) {
     assert(manualKnowledge.includes(phrase), `manual Knowledge section missing ${phrase}`);
   }
-  for (const phrase of ['데이터 추가', '문서 정보', '200px', '1180px', '760px']) {
+  for (const phrase of ['데이터 추가', '문서 정보', '268px', '1180px', '760px']) {
     assert(testSpecKnowledge.includes(phrase), `QS-KNOW-001 missing ${phrase}`);
   }
   assert(view.includes('data-knowledge-open-document-list'), 'document-list action missing');
@@ -57,7 +57,7 @@ function main() {
   assert(view.includes('renderSourceExplorer'), 'secondary Sources explorer renderer missing');
   assert(view.includes('wiki-library-skeleton'), 'library loading skeleton missing');
   assert(view.includes('data-wiki-retry-document'), 'document retry action missing');
-  assert(styles.includes('--wiki-explorer-width: 200px'), 'desktop explorer default must be 200px');
+  assert(styles.includes('--wiki-explorer-width: 268px'), 'desktop explorer default must match the 268px reference width');
   assert(styles.includes('minmax(0, 1fr)'), 'reader track must remain fluid');
   const searchResultsStart = styles.indexOf('#view-knowledge .wiki-search-results {');
   const searchResultsEnd = styles.indexOf('}', searchResultsStart);
@@ -76,17 +76,16 @@ function main() {
   const headerStart = styles.indexOf('.knowledge-shell-header {');
   const headerEnd = styles.indexOf('}', headerStart);
   const header = styles.slice(headerStart, headerEnd);
-  assert(header.includes('min-height: 44px;'), 'command bar must have an exact 44px minimum height');
-  assert(header.includes('padding: 0 18px;'), 'command bar must not add vertical padding');
-  assert(view.includes('<summary aria-label="Knowledge 관리">관리</summary>'), 'overflow summary markup must close its label and summary tag');
-  assert(view.includes('<div class="knowledge-more-popover">\n                  <button'), 'refresh must remain inside the overflow popover');
+  assert(header.includes('min-height: 70px;'), 'command bar must have the exact 70px reference height');
+  assert(header.includes('padding: 0 31px 0 25px;'), 'command bar must use the measured reference insets');
+  assert(!view.includes('<summary aria-label="Knowledge 관리">관리</summary>'), 'command bar must not expose the redundant management group');
   const loadDocument = functionSource(controller, 'loadWikiDocDetail', 'refreshSelectedWikiDocDetail');
   const loadingState = loadDocument.indexOf('state.wikiDocLoadingPath = pathValue;');
   const loadingRender = loadDocument.indexOf('renderKnowledgeWorkbench();');
   const request = loadDocument.indexOf('await knowledgeAppApi().wikiGetDoc');
   assert(loadingState >= 0 && loadingRender > loadingState && request > loadingRender, 'document load must render the intermediate reader skeleton before requesting data');
-  const enterStart = events.indexOf("if (event.target.id === 'wikiDocSearch' && event.key === 'Enter')");
-  const enterSelection = events.slice(enterStart, events.indexOf("if (['wikiRawSearch', 'wikiDocSearch'].includes", enterStart));
+  const enterStart = events.indexOf("if (wikiSearchInput && event.key === 'Enter')");
+  const enterSelection = events.slice(enterStart, events.indexOf("if (event.target.id === 'wikiRawSearch' && event.key === 'Enter')", enterStart));
   assert(enterSelection.indexOf('renderKnowledgeWorkbench();') < enterSelection.indexOf('void loadWikiDocDetail(target.path)'), 'Enter selection must render its closed drawer/loading state before detail loading settles');
   assert(events.includes('const wikiRetryDocumentButton'), 'retry should route through document loading');
   assert(events.includes('const wikiSelectDocButton'), 'selection should route through document loading');
@@ -100,9 +99,9 @@ function main() {
   assert(view.includes('role="complementary"'), 'document info must be a complementary region');
   assert(view.includes('aria-label="문서 정보"'), 'document-info accessible name missing');
   assert(view.includes('wiki-editor-sticky-actions'), 'editor sticky actions missing');
-  assert(styles.includes('max-width: 860px'), 'reader max width must be 860px');
-  assert(styles.includes('font-size: 17px'), 'reader font size must be 17px');
-  assert(styles.includes('line-height: 1.7'), 'reader line height must be 1.7');
+  assert(styles.includes('width: auto;'), 'reader must use the full reference surface');
+  assert(styles.includes('--chat-prose-size: 14px'), 'reader font size must match the reference density');
+  assert(styles.includes('--chat-prose-line-height: 1.55'), 'reader line height must match the reference density');
   for (const key of ['ArrowUp', 'ArrowDown', 'Enter', 'Escape']) {
     assert(events.includes(`'${key}'`), `Wiki search keyboard handler missing ${key}`);
   }

@@ -398,10 +398,10 @@ function checkKnowledgeLayoutPreferences() {
     'toggleExplorerDrawer', 'toggleDocumentInfo', 'closeOverlays'
   ], 'Knowledge layout API changed');
   layout.hydrate();
-  assert(state.wikiExplorerWidth === 280, 'stored explorer width must clamp to 280');
+  assert(state.wikiExplorerWidth === 320, 'stored explorer width must clamp to 320');
   layout.setExplorerWidth(100);
-  assert(state.wikiExplorerWidth === 180, 'explorer width must clamp to 180');
-  assert(writes.get('knowledge.wikiExplorerWidth') === '180', 'explorer width preference must persist');
+  assert(state.wikiExplorerWidth === 220, 'explorer width must clamp to 220');
+  assert(writes.get('knowledge.wikiExplorerWidth') === '220', 'explorer width preference must persist');
   layout.toggleExplorer(true);
   assert(state.wikiExplorerCollapsed === true, 'explorer must collapse');
   layout.toggleExplorerDrawer(true);
@@ -510,7 +510,12 @@ function checkWikiSearchKeyboardSelection() {
       }
     }
   });
-  const searchInput = { id: 'wikiDocSearch', value: 'narrow', closest() { return null; } };
+  const searchInput = {
+    id: 'wikiExplorerSearch',
+    value: 'narrow',
+    closest() { return null; },
+    matches(selector) { return selector === '[data-wiki-search-input]'; }
+  };
   listeners.get('input')({ target: searchInput });
   assert(state.wikiSearchActiveIndex === -1, 'changing a Wiki search query must reset its active result');
   state.wikiSearchActiveIndex = 5;
@@ -827,7 +832,7 @@ function checkWikiOutlineNavigationPreservesReader() {
 function checkWikiReaderHeaderCommands() {
   const renderedMarkdown = [];
   const markdownHost = {
-    dataset: { wikiMarkdownDoc: 'wiki/reader.md' },
+    dataset: { wikiMarkdownDoc: 'wiki/security/reader.md' },
     innerHTML: ''
   };
   const detail = {
@@ -849,7 +854,7 @@ function checkWikiReaderHeaderCommands() {
   };
   const doc = {
     layer: 'wiki',
-    path: 'wiki/reader.md',
+    path: 'wiki/security/reader.md',
     title: 'Reader',
     summary: 'Summary',
     tags: ['reader'],
@@ -940,8 +945,10 @@ function checkWikiReaderHeaderCommands() {
   view.renderWorkbench();
   const html = detail.innerHTML;
   const header = html.slice(html.indexOf('<header class="wiki-page-header">'), html.indexOf('</header>') + 9);
+  assert(html.includes('wiki-reader-breadcrumb'), 'reader breadcrumb missing');
   assert(header.includes('data-reader-freshness') && header.includes('data-reader-management'), 'reader header badges missing');
-  assert(header.includes('data-wiki-direct-edit') && header.includes('data-wiki-toggle-document-info'), 'reader primary commands must share the badge header');
+  assert(header.includes('data-wiki-direct-edit') && header.includes('data-wiki-toggle-document-info'), 'reader primary commands must remain in the reader header');
+  assert(header.indexOf('data-wiki-direct-edit') < header.indexOf('wiki-page-header-badges'), 'reader edit action must stay beside the title rather than in the right badge group');
   assert(header.includes('wiki-reader-more-actions') && header.includes('data-wiki-run-lint'), 'reader overflow commands must remain keyboard-accessible inside the header action group');
   assert(!html.includes('wiki-page-command-strip'), 'reader must not render a standalone management strip');
   assert(html.indexOf('wiki-source-change-banner') > html.indexOf('</header>'), 'stale warning must follow the unified header');
@@ -1130,6 +1137,31 @@ async function main() {
   assert(layoutMembers.includes('toggleDocumentInfo'), 'single document-info toggle missing');
   assert(layoutMembers.includes('closeOverlays'), 'overlay close API missing');
   assert(viewText.includes('renderWikiDocumentInfoDrawer'), 'document-info drawer renderer missing');
+  const mountKnowledgeViewSource = rendererFunctionSource(sources, 'mountKnowledgeView');
+  const commandTabsIndex = mountKnowledgeViewSource.indexOf('knowledge-tab-switch');
+  const commandSearchIndex = mountKnowledgeViewSource.indexOf('knowledge-global-search');
+  const commandListIndex = mountKnowledgeViewSource.indexOf('data-knowledge-open-document-list');
+  const commandAddIndex = mountKnowledgeViewSource.indexOf('data-knowledge-add-data');
+  assert(
+    commandTabsIndex >= 0
+      && commandSearchIndex > commandTabsIndex
+      && commandListIndex > commandSearchIndex
+      && commandAddIndex > commandListIndex,
+    'Knowledge command bar must render tabs, search, document list, and data add in reference order'
+  );
+  assert(!mountKnowledgeViewSource.includes('knowledge-more-actions'), 'Knowledge command bar must not expose a fifth management group');
+  const renderWikiExplorerSource = rendererFunctionSource(sources, 'renderWikiExplorer');
+  assert(renderWikiExplorerSource.includes('<strong>문서 목록</strong>'), 'Wiki explorer must use the reference 문서 목록 heading');
+  assert(renderWikiExplorerSource.includes('data-wiki-toggle-explorer="collapse"'), 'Wiki explorer collapse control missing from heading row');
+  assert(renderWikiExplorerSource.includes('class="wiki-explorer-search-row"'), 'Wiki explorer compact search row missing');
+  assert(renderWikiExplorerSource.includes('id="wikiExplorerSearch"'), 'Wiki explorer search must use its stable secondary input identity');
+  assert(renderWikiExplorerSource.includes('data-wiki-search-input'), 'Wiki explorer search must share the Wiki search state contract');
+  assert(renderWikiExplorerSource.includes('wiki-explorer-filter-details'), 'Wiki explorer filter disclosure missing from search row');
+  const explorerHeaderEnd = renderWikiExplorerSource.indexOf('</header>');
+  const explorerHeaderSource = renderWikiExplorerSource.slice(0, explorerHeaderEnd);
+  assert(explorerHeaderSource.includes('wiki-explorer-filter-popover') && explorerHeaderSource.includes('wiki-explorer-compact-actions'), 'Wiki explorer management controls must stay collapsed inside the options popover');
+  const renderWikiTabSwitchSource = rendererFunctionSource(sources, 'renderWikiTabSwitch');
+  assert(!renderWikiTabSwitchSource.includes('knowledge-tab-count'), 'Knowledge desktop tabs must not render visible count pills');
   assert(!viewText.includes('renderWikiSourceDrawer'), 'legacy Source drawer must be removed');
   assert(!viewText.includes('renderWikiOutlineDrawer'), 'legacy outline drawer must be removed');
   assert(knowledgeStylesText.includes('.wiki-page-markdown-section .markdown-viewer td'), 'Wiki table body override missing');

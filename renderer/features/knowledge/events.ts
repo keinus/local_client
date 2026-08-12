@@ -189,7 +189,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     explorerResizeState = {
       pointerId: event.pointerId,
       startX: event.clientX,
-      startWidth: Number(state.wikiExplorerWidth || 260),
+      startWidth: Number(state.wikiExplorerWidth || 268),
       target: resizer
     };
     resizer.setPointerCapture?.(event.pointerId);
@@ -263,9 +263,16 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
       }
     }
     if (event.target.matches?.('[id^="wikiDetail"]')) rememberWikiEditorDraftFromForm();
+    const wikiSearchInput = event.target.matches?.('[data-wiki-search-input]');
+    if (wikiSearchInput) {
+      state.wikiDocSearchDraft = event.target.value || '';
+      library.resetSearchSelection();
+      renderKnowledgeWorkbench();
+      restoreKnowledgeInputFocus(event.target.id || 'wikiDocSearch');
+      return;
+    }
     const wikiFieldMap = {
       wikiRawSearch: 'wikiRawSearchDraft',
-      wikiDocSearch: 'wikiDocSearchDraft',
       wikiSearchScope: 'wikiSearchScope',
       wikiCategoryFilter: 'wikiCategoryFilter',
       wikiSourceFilter: 'wikiSourceFilter',
@@ -280,10 +287,8 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     const wikiStateKey = wikiFieldMap[event.target.id];
     if (wikiStateKey) {
       state[wikiStateKey] = event.target.value || '';
-      if (event.target.id === 'wikiDocSearch') library.resetSearchSelection();
-      if (['wikiRawSearch', 'wikiDocSearch', 'wikiSearchScope', 'wikiCategoryFilter', 'wikiSourceFilter', 'wikiSortMode'].includes(wikiStateKey)) {
+      if (['wikiRawSearch', 'wikiSearchScope', 'wikiCategoryFilter', 'wikiSourceFilter', 'wikiSortMode'].includes(wikiStateKey)) {
         renderKnowledgeWorkbench();
-        if (event.target.id === 'wikiDocSearch') restoreKnowledgeInputFocus('wikiDocSearch');
       }
       return;
     }
@@ -444,28 +449,30 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     if (explorerResizer && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
       event.preventDefault();
       const delta = event.key === 'ArrowRight' ? 16 : -16;
-      applyExplorerWidth(Number(state.wikiExplorerWidth || 260) + delta);
+      applyExplorerWidth(Number(state.wikiExplorerWidth || 268) + delta);
       return;
     }
-    if (event.target.id === 'wikiDocSearch' && ['ArrowUp', 'ArrowDown'].includes(event.key)) {
+    const wikiSearchInput = event.target.matches?.('[data-wiki-search-input]');
+    const searchInputId = event.target.id || 'wikiDocSearch';
+    if (wikiSearchInput && ['ArrowUp', 'ArrowDown'].includes(event.key)) {
       event.preventDefault();
       const query = synchronizeWikiDocumentSearch(event.target);
       const results = currentWikiSearchResults(query);
       library.moveSearchSelection(results, event.key === 'ArrowUp' ? -1 : 1);
       renderKnowledgeWorkbench();
-      restoreKnowledgeInputFocus('wikiDocSearch', { preserveSelection: true });
+      restoreKnowledgeInputFocus(searchInputId, { preserveSelection: true });
       return;
     }
-    if (event.target.id === 'wikiDocSearch' && event.key === 'Escape' && state.wikiDocSearch) {
+    if (wikiSearchInput && event.key === 'Escape' && state.wikiDocSearch) {
       event.preventDefault();
       state.wikiDocSearch = '';
       state.wikiDocSearchDraft = '';
       library.resetSearchSelection();
       renderKnowledgeWorkbench();
-      restoreKnowledgeInputFocus('wikiDocSearch');
+      restoreKnowledgeInputFocus(searchInputId);
       return;
     }
-    if (event.target.id === 'wikiDocSearch' && event.key === 'Enter') {
+    if (wikiSearchInput && event.key === 'Enter') {
       if (event.isComposing || Number(event.keyCode) === 229) return;
       event.preventDefault();
       const query = synchronizeWikiDocumentSearch(event.target);
@@ -486,12 +493,11 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
       }
       return;
     }
-    if (['wikiRawSearch', 'wikiDocSearch'].includes(event.target.id) && event.key === 'Enter') {
+    if (event.target.id === 'wikiRawSearch' && event.key === 'Enter') {
       if (event.isComposing || Number(event.keyCode) === 229) return;
       event.preventDefault();
-      const rawSearch = event.target.id === 'wikiRawSearch';
-      const draftKey = rawSearch ? 'wikiRawSearchDraft' : 'wikiDocSearchDraft';
-      const searchKey = rawSearch ? 'wikiRawSearch' : 'wikiDocSearch';
+      const draftKey = 'wikiRawSearchDraft';
+      const searchKey = 'wikiRawSearch';
       state[draftKey] = event.target.value || '';
       state[searchKey] = state[draftKey];
       state.wikiSelectedPath = '';
@@ -687,6 +693,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     if (openListButton) {
       if (isKnowledgeStackMode()) setKnowledgeMobilePane('list');
       else if (isKnowledgeExplorerDrawerMode()) layout.toggleExplorerDrawer?.(true);
+      else layout.toggleExplorer?.(false);
       renderKnowledgeWorkbench();
       resizeHost.requestAnimationFrame?.(() => host.querySelector('.knowledge-sidebar button, .knowledge-sidebar input')?.focus());
       return;

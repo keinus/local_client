@@ -78,7 +78,7 @@ function main() {
   assert(first.workspaceConversationRailCollapsed === false, 'Chat rail should start expanded');
   assert(first.workspaceConversationDrawerOpen === false, 'Chat drawer should start closed');
   assert(first.workspaceComposerMenuOpen === false, 'Chat composer menu should start closed');
-  assert(first.wikiExplorerWidth === 200, 'Wiki explorer should start at 200px');
+  assert(first.wikiExplorerWidth === 268, 'Wiki explorer should start at the 268px reference width');
   assert(first.wikiExplorerCollapsed === false, 'Wiki explorer should start expanded');
   assert(first.wikiSearchActiveIndex === -1, 'Wiki search should start without an active result');
   assert(first.wikiDocumentInfoDrawerOpen === false, 'document info drawer should start closed');

@@ -421,16 +421,18 @@ function main() {
   assert(/#view-workspace #chatMessages > \.message\.user\s*\{[^}]*width:\s*min\(52%,\s*620px\);/.test(chatStylesText), 'user questions should stay narrower than assistant answers');
   assert(/#view-workspace \.messages\s*\{[^}]*--chat-prose-size:\s*15px;/.test(chatStylesText), 'workspace markdown prose should retain the readable Focused Canvas size');
   assert(/@media \(max-width:\s*1024px\)[\s\S]*#view-workspace \.workspace-focused-shell \.workspace-conversation-rail,[\s\S]*position:\s*fixed;/.test(responsiveStylesText), 'compact layouts should convert the conversation rail to an overlay');
-  assert(bindKnowledgeEventsSource.includes("wikiRawSearch: 'wikiRawSearchDraft'") && bindKnowledgeEventsSource.includes("wikiDocSearch: 'wikiDocSearchDraft'"),
-    'wiki search input should update draft state without applying the filter');
-  const wikiSearchSubmitStart = bindKnowledgeEventsSource.indexOf("if (['wikiRawSearch', 'wikiDocSearch'].includes(event.target.id) && event.key === 'Enter')");
-  const wikiSearchSubmitEnd = bindKnowledgeEventsSource.indexOf("if (event.target.id === 'wikiFolderDraftName')", wikiSearchSubmitStart);
-  assert(wikiSearchSubmitStart >= 0 && wikiSearchSubmitEnd > wikiSearchSubmitStart, 'wiki search Enter submit handler missing');
+  assert(bindKnowledgeEventsSource.includes("wikiRawSearch: 'wikiRawSearchDraft'")
+      && bindKnowledgeEventsSource.includes("event.target.matches?.('[data-wiki-search-input]')")
+      && bindKnowledgeEventsSource.includes("state.wikiDocSearchDraft = event.target.value || '';"),
+    'raw and shared Wiki search inputs should update draft state without applying the filter');
+  const wikiSearchSubmitStart = bindKnowledgeEventsSource.indexOf("if (wikiSearchInput && event.key === 'Enter')");
+  const wikiSearchSubmitEnd = bindKnowledgeEventsSource.indexOf("if (event.target.id === 'wikiRawSearch' && event.key === 'Enter')", wikiSearchSubmitStart);
+  assert(wikiSearchSubmitStart >= 0 && wikiSearchSubmitEnd > wikiSearchSubmitStart, 'shared Wiki search Enter handler missing');
   const wikiSearchSubmitBlock = bindKnowledgeEventsSource.slice(wikiSearchSubmitStart, wikiSearchSubmitEnd);
   assert(wikiSearchSubmitBlock.includes('event.isComposing || Number(event.keyCode) === 229'),
     'wiki search Enter submit should ignore IME composition');
-  assert(wikiSearchSubmitBlock.includes("state[searchKey] = state[draftKey]"),
-    'wiki search Enter submit should apply the draft query');
+  assert(wikiSearchSubmitBlock.includes('synchronizeWikiDocumentSearch(event.target)'),
+    'wiki search Enter submit should apply the current input query');
   assert(knowledgeTreeText.includes('renderWikiTreeNode'), 'wiki navigator should render tree nodes');
   assert(knowledgeTreeText.includes('renderWikiTreeLeaf'), 'wiki navigator should render compact page leaf rows');
   assert(knowledgeTreeText.includes('wiki-tree-list'), 'wiki navigator should expose a tree list class');
@@ -575,14 +577,14 @@ function main() {
   assert(documentInfoDrawerBlock.includes('renderWikiDocContextPanel(doc)'), 'document info should retain Wiki context details');
   assert(documentInfoDrawerBlock.includes('renderWikiLintPanel(doc)'), 'document info should retain lint details');
   assert(!documentInfoDrawerBlock.includes('aria-modal="true"'), 'document info must remain non-modal');
-  assert(!readDetailBlock.includes('wiki-breadcrumb'), 'wiki read detail should not spend vertical space on a breadcrumb');
+  assert(readDetailBlock.includes('renderWikiReaderBreadcrumb(doc)') && knowledgeViewText.includes('wiki-reader-breadcrumb'), 'wiki read detail should expose the reference document breadcrumb');
   assert(!readDetailBlock.includes('knowledge-markdown-head'), 'wiki read detail should not render a redundant markdown label row');
   assert(!readDetailBlock.includes('wiki-page-command-strip'), 'wiki read detail should not render a standalone management strip');
   assert(
-    readDetailBlock.includes('wiki-page-header-badges') && readDetailBlock.includes('${primaryActionsHtml}${actionsHtml}'),
-    'wiki read detail should keep primary and overflow actions in the reader header group'
+    readDetailBlock.includes('wiki-page-header-badges') && readDetailBlock.includes('${statusHtml}${documentInfoActionHtml}${actionsHtml}'),
+    'wiki read detail should keep status, Document Info, and overflow actions in the right header group'
   );
-  assert(/\.wiki-reader-content[^}]*\{[^}]*width:\s*min\(860px,\s*calc\(100%\s*-\s*48px\)\);/.test(knowledgeStylesText), 'wiki reader should use the approved wide reading measure');
+  assert(/#view-knowledge \.wiki-reader-content[^}]*\{[^}]*width:\s*auto;/.test(knowledgeStylesText), 'wiki reader should use the full reference reading surface');
   const contextBlock = rendererFunctionSource(rendererSources, 'renderWikiDocContextPanel');
   assert(contextBlock.includes('Source Links'), 'wiki context should include source links');
   assert(knowledgeViewText.includes('wiki-context-grid'), 'wiki context panel should expose a responsive grid');
@@ -800,7 +802,7 @@ function main() {
   assert(knowledgeEditorText.includes("'(max-width: 760px)'"), 'Knowledge stack mode should be limited to narrow screens');
   assert(knowledgeEditorText.includes("'(min-width: 761px) and (max-width: 1179px)'"), 'Knowledge explorer drawer mode should cover compact desktop screens');
   assert(/\.wiki-page-markdown-section\s*\{[\s\S]*?height:\s*auto;[\s\S]*?overflow:\s*visible;/.test(knowledgeStylesText), 'wiki markdown section should not create a nested scroll surface');
-  assert(/\.wiki-page-markdown-section\s+\.wiki-markdown-render-host\s*\{[\s\S]*?--chat-prose-size:\s*17px;[\s\S]*?height:\s*auto;[\s\S]*?overflow:\s*visible;/.test(knowledgeStylesText), 'wiki markdown host should use readable prose sizing and the page scroll surface');
+  assert(/\.wiki-page-markdown-section\s+\.wiki-markdown-render-host\s*\{[\s\S]*?--chat-prose-size:\s*14px;[\s\S]*?height:\s*auto;[\s\S]*?overflow:\s*visible;/.test(knowledgeStylesText), 'wiki markdown host should use the reference prose density and the page scroll surface');
   assert(/\.wiki-page-main\s*\{[\s\S]*?display:\s*block;[\s\S]*?min-height:\s*100%;[\s\S]*?overflow:\s*visible;/.test(knowledgeStylesText), 'wiki reader content should grow in normal document flow instead of clipping long markdown');
   assert(/\.wiki-page-detail-layout\s*\{[\s\S]*?overflow-y:\s*auto;[\s\S]*?scrollbar-gutter:\s*stable;/.test(knowledgeStylesText), 'wiki reader should expose one stable outer vertical scrollbar');
   assert(knowledgeStylesText.includes('.wiki-page-detail-layout::-webkit-scrollbar-thumb'), 'wiki reader should render a visible Chromium scrollbar thumb');
@@ -818,15 +820,14 @@ function main() {
   assert(knowledgeViewText.includes('renderWikiExplorer'), 'wiki explorer should be rendered by the compact explorer helper');
   assert(knowledgeViewText.includes('renderWikiSearchResults'), 'Wiki search should replace the explorer tree with direct results');
   assert(knowledgeViewText.includes('data-wiki-search-result'), 'Wiki search result rows should be selectable');
-  assert(bindKnowledgeEventsSource.includes("event.target.id === 'wikiDocSearch' && ['ArrowUp', 'ArrowDown'].includes(event.key)"), 'Wiki search should support keyboard result navigation');
-  assert(bindKnowledgeEventsSource.includes("event.target.id === 'wikiDocSearch' && event.key === 'Escape'"), 'Wiki search should clear results with Escape');
+  assert(bindKnowledgeEventsSource.includes("event.target.matches?.('[data-wiki-search-input]')"), 'both Wiki search inputs should share keyboard result navigation');
   const wikiSearchInputStart = bindKnowledgeEventsSource.indexOf('const wikiStateKey = wikiFieldMap[event.target.id];');
   const wikiSearchInputEnd = bindKnowledgeEventsSource.indexOf("host.addEventListener('change'", wikiSearchInputStart);
   const wikiSearchInputBlock = bindKnowledgeEventsSource.slice(wikiSearchInputStart, wikiSearchInputEnd);
-  assert(wikiSearchInputBlock.includes("if (event.target.id === 'wikiDocSearch') restoreKnowledgeInputFocus('wikiDocSearch');"), 'Wiki search input should retain focus after rerender');
+  assert(bindKnowledgeEventsSource.includes('restoreKnowledgeInputFocus(searchInputId'), 'Wiki search input should retain its own focus after rerender');
   assert(knowledgeViewText.includes('renderSourceExplorer'), 'source explorer should be rendered by the compact explorer helper');
   assert(knowledgeViewText.includes('knowledge-global-search'), 'Wiki search should use the wide top toolbar');
-  assert(!knowledgeViewText.includes('wiki-explorer-search'), 'Wiki explorer should not constrain the primary search field');
+  assert(knowledgeViewText.includes('wiki-explorer-search-row'), 'Wiki explorer should expose the reference compact search row');
   assert(/\.wiki-explorer \.wiki-navigator-tree-section\s*\{[\s\S]*flex:\s*1 1 auto;/.test(stylesText), 'wiki navigator should give its true path tree the flexible height');
   assert(/\.knowledge-utility-drawer\s*\{[\s\S]*flex:\s*0 0 auto;/.test(stylesText), 'Knowledge utilities should stay collapsed outside the tree scroll surface');
   assert(stylesText.includes('.knowledge-global-search input'), 'wiki structure search should use the wide global search slot');

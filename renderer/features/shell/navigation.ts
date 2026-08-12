@@ -211,7 +211,27 @@ function createShellNavigation({
     });
   }
 
+  function bindNavFooter() {
+    const settingsButton = document.querySelector('[data-nav-open-settings]');
+    if (settingsButton && !settingsButton.dataset.bound) {
+      settingsButton.dataset.bound = 'true';
+      settingsButton.addEventListener('click', () => setView('admin'));
+    }
+    const helpButton = document.querySelector('[data-nav-open-help]');
+    if (helpButton && !helpButton.dataset.bound) {
+      helpButton.dataset.bound = 'true';
+      helpButton.addEventListener('click', async () => {
+        try {
+          await window.appApi?.openHelp?.();
+        } catch (err) {
+          showBootstrapWarning(`도움말을 열지 못했습니다: ${err?.message || err}`, 'warning');
+        }
+      });
+    }
+  }
+
   function mount() {
+    bindNavFooter();
     mountChat();
     mountAgentic();
 

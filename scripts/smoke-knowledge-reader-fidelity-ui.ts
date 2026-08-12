@@ -22,15 +22,17 @@ const portablePrefix = 'local-rag-knowledge-reader-fidelity-';
 const REFERENCE_DOCUMENT_MARKDOWN = [
   '# Suricata × ATT&CK 위협 융합 코피스 안내',
   '',
-  'Suricata 탐지 데이터를 MITRE ATT&CK 기술과 결합하여 위협 탐지, 분석, 대응을 자동화하기 위한 검증 문서입니다.',
-  '',
   '## 개요',
   '',
-  '- 데이터 소스: Suricata EVE JSON, 총로그, 파일 추출물',
-  '- 매핑 기준: ATT&CK 기술(TTP), 데이터 소스, 탐지 대상',
-  '- 사용 목적: 탐지 정확도 향상, 위협 연계, 대응 플레이북 자동화',
+  'Suricata에서 생성되는 이벤트는 네트워크 트래픽의 다양한 지표를 포함합니다. 이를 ATT&CK 기술과 매핑하여 위협 행위의 의도와 맥락을 파악하고 탐지 룰 개선 및 대응 자동화에 활용합니다.',
+  '',
+  '- 데이터 소스: Suricata EVE JSON, 룰, 플로우, 파일 추출물',
+  '- 매핑 기준: ATT&CK 기술(TTP), 데이터 소스, 탐지 타입',
+  '- 활용 목적: 탐지 정확도 향상, 위협 헌팅, 대응 플레이북 자동화',
   '',
   '## 데이터 구성',
+  '',
+  '코피스는 문서 메타데이터, 원본 이벤트, ATT&CK 매핑, 탐지 룰, 대응 정보로 구성됩니다.',
   '',
   '| 항목 | 설명 | 값 |',
   '| --- | --- | --- |',
@@ -38,16 +40,24 @@ const REFERENCE_DOCUMENT_MARKDOWN = [
   '| 문서 유형 | 문서 분류 | corpus-guide |',
   '| 기준 | ATT&CK 버전 및 데이터 기준 | ATT&CK Enterprise v13.1, Suricata EVE JSON |',
   '| 원본 이벤트 | Suricata EVE 이벤트 참고 | eve.alert, eve.flow, eve.fileinfo |',
-  '| 매핑 기술 | 연결 ATT&CK | T1041 |',
+  '| 매핑 기술 | 연관된 ATT&CK 기술 | T1041, T1047 |',
+  '| 탐지 룰 | 관련 Suricata 규칙 SID | SID 2100498, 2100506 |',
+  '| 대응 절차 | 권장 대응 조치 | 격리, 차단, 포렌식 수집 |',
   '',
-  '## 사용 방법',
+  '## 활용 방법',
   '',
   '1. 원본 이벤트 수집: Suricata EVE JSON을 파싱하여 지표를 추출',
   '2. 기술 매핑: 추출된 지표를 ATT&CK 기술과 연결',
-  '3. 검증 및 개선: 탐지 결과를 피드백하여 정확도를 평가'
+  '3. 룰/대응 연결: 관련 탐지 룰과 대응 절차 연결',
+  '4. 검증 및 개선: 탐지 결과를 피드백하여 룰과 매핑 지속 개선',
+  '',
+  '## 참고',
+  '',
+  '- ATT&CK 매핑은 탐지 맥락에 따라 다중 기술이 연결될 수 있습니다.',
+  '- 룰 업데이트 시 코피스와 연결 정보를 함께 갱신해야 합니다.'
 ].join('\n');
 
-const FIDELITY_FIXTURE_ROOT = 'wiki/fidelity/security/Suricata × ATT&CK';
+const FIDELITY_FIXTURE_ROOT = 'wiki/security/Suricata × ATT&CK';
 const FIDELITY_SELECTED_PATH = `${FIDELITY_FIXTURE_ROOT}/위협 융합 코피스 안내.md`;
 const FIDELITY_DISPLAY_TITLE = 'Suricata × ATT&CK 위협 융합 코피스 안내';
 const FIDELITY_PAGES = [
@@ -160,13 +170,12 @@ async function createFixture(client) {
           if (typeof appApi?.[method] !== 'function') throw new Error('fixture_api_missing:' + method);
         }
         const rows = await appApi.wikiListDocs({ layer: 'wiki', status: 'active', limit: 1000 });
-        if ((rows || []).some((row) => String(row?.path || '').startsWith('wiki/fidelity/'))) {
-          throw new Error('fixture_path_collision:wiki/fidelity');
+        if ((rows || []).some((row) => ${JSON.stringify(FIDELITY_EXPECTED_PATHS)}.includes(String(row?.path || '')))) {
+          throw new Error('fixture_path_collision:' + root);
         }
         ownershipClaimed = true;
-        await appApi.wikiCreateFolder({ layer: 'wiki', path: 'wiki/fidelity', name: 'fidelity' });
         for (const name of topLevelFolders) {
-          await appApi.wikiCreateFolder({ layer: 'wiki', path: 'wiki/fidelity/' + name, name });
+          await appApi.wikiCreateFolder({ layer: 'wiki', path: 'wiki/' + name, name });
         }
         await appApi.wikiCreateFolder({ layer: 'wiki', path: root, name: root.split('/').pop() });
         for (const [title, bodyMarkdown] of pages) {
@@ -174,16 +183,20 @@ async function createFixture(client) {
           const displayTitle = pathValue === ${JSON.stringify(FIDELITY_SELECTED_PATH)}
             ? ${JSON.stringify(FIDELITY_DISPLAY_TITLE)}
             : title;
+          const summary = pathValue === ${JSON.stringify(FIDELITY_SELECTED_PATH)}
+            ? '이 문서는 Suricata 탐지 데이터를 MITRE ATT&CK 기술과 융합하여 위협 탐지, 분석, 대응 자동화를 지원하는 코피스의 구성과 활용 방법을 설명합니다.'
+            : 'Reference-state fidelity fixture.';
           const result = await appApi.wikiCreateDoc({
             layer: 'wiki', path: pathValue, type: 'concept', category: 'concept', title: displayTitle,
-            summary: 'Reference-state fidelity fixture.', bodyMarkdown, tags: ['fidelity', 'suricata'], status: 'active',
+            summary, bodyMarkdown, tags: ['fidelity', 'suricata'], status: 'active',
+            sortOrder: pages.findIndex(([pageTitle]) => pageTitle === title),
             managementMode: 'human_curated', editOrigin: 'ui_smoke_fixture', changeSummary: 'create knowledge reader fidelity fixture'
           });
           const stored = await appApi.wikiGetDoc({ path: pathValue });
           if (String(result?.path || '') !== pathValue || String(stored?.path || '') !== pathValue) {
             throw new Error('fixture_create_not_confirmed:' + pathValue);
           }
-          if (String(stored?.summary || '') !== 'Reference-state fidelity fixture.') {
+          if (!Array.isArray(stored?.tags) || !stored.tags.includes('fidelity')) {
             throw new Error('fixture_marker_not_confirmed:' + pathValue);
           }
         }
@@ -213,19 +226,21 @@ async function cleanupFixture(client) {
       const appApi = window.appApi;
       const expectedPaths = new Set(${JSON.stringify(FIDELITY_EXPECTED_PATHS)});
       const rows = await appApi.wikiListDocs({ layer: 'wiki', status: 'active', limit: 1000 });
-      const owned = (rows || []).filter((row) => String(row?.path || '').startsWith('wiki/fidelity/'));
+      const owned = (rows || []).filter((row) => expectedPaths.has(String(row?.path || '')));
       for (const row of owned) {
         const pathValue = String(row?.path || '');
         if (!expectedPaths.has(pathValue)) throw new Error('fixture_cleanup_unowned_path:' + pathValue);
         const stored = await appApi.wikiGetDoc({ path: pathValue });
-        if (String(stored?.summary || '') !== 'Reference-state fidelity fixture.') {
+        if (!Array.isArray(stored?.tags) || !stored.tags.includes('fidelity')) {
           throw new Error('fixture_cleanup_ownership_mismatch:' + pathValue);
         }
       }
       for (const row of owned) await appApi.wikiDeleteDoc({ path: String(row.path) });
-      await appApi.wikiDeleteFolder({ layer: 'wiki', path: 'wiki/fidelity' });
+      for (const name of ${JSON.stringify(FIDELITY_TOP_LEVEL_FOLDERS)}) {
+        await appApi.wikiDeleteFolder({ layer: 'wiki', path: 'wiki/' + name });
+      }
       const remaining = await appApi.wikiListDocs({ layer: 'wiki', status: 'active', limit: 1000 });
-      if ((remaining || []).some((row) => String(row?.path || '').startsWith('wiki/fidelity/'))) throw new Error('fixture_cleanup_failed:wiki/fidelity');
+      if ((remaining || []).some((row) => expectedPaths.has(String(row?.path || '')))) throw new Error('fixture_cleanup_failed:' + ${JSON.stringify(FIDELITY_FIXTURE_ROOT)});
       return { removed: true, removedDocumentCount: owned.length };
     })()
   `, 'cleanup_fixture');
@@ -237,7 +252,7 @@ async function prepareReferenceState(client) {
     (async () => {
       const selectedPath = ${JSON.stringify(FIDELITY_SELECTED_PATH)};
       const fixtureRoot = ${JSON.stringify(FIDELITY_FIXTURE_ROOT)};
-      const folderPaths = ['wiki/fidelity', 'wiki/fidelity/security', fixtureRoot];
+      const folderPaths = ['wiki/security', fixtureRoot];
       const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
       const waitFor = async (label, predicate, timeoutMs = 30000) => {
         const started = Date.now();
@@ -320,6 +335,7 @@ async function collectEvidence(client) {
     return {
       viewport: { width: window.innerWidth, height: window.innerHeight },
       globalNav: getRect('.side-nav'), commandBar: getRect('.knowledge-shell-header'), explorer: getRect('.knowledge-sidebar'), reader: getRect('.knowledge-detail'),
+      detailHost: getRect('.knowledge-detail-host'), readerCard: getRect('.wiki-page-detail-card'), readerLayout: getRect('.wiki-page-detail-layout'), readerMain: getRect('.wiki-page-main'), readerContent: getRect('.wiki-reader-content'),
       title: getRect('.wiki-page-title-block h2'), search: getRect('#wikiDocSearch'), documentListButton: getRect('[data-knowledge-open-document-list]'), addDataButton: getRect('[data-knowledge-add-data]'),
       searchActive: Boolean(String(document.getElementById('wikiDocSearch')?.value || '').trim()),
       visibleNestedDocumentCount: [...document.querySelectorAll('[data-wiki-select-doc]')].filter((row) => String(row.dataset.wikiSelectDoc || '').startsWith(${JSON.stringify(`${FIDELITY_FIXTURE_ROOT}/`)})).length,
@@ -328,6 +344,67 @@ async function collectEvidence(client) {
       commandBarControlOrder: controls
     };
   })()`, 'collect_evidence');
+}
+
+async function prepareResponsiveReferenceState(client, width, height, options: any = {}) {
+  await setViewport(client, width, height);
+  return evaluateWithDiagnostics(client, `
+    (async () => {
+      const selectedPath = ${JSON.stringify(FIDELITY_SELECTED_PATH)};
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const waitFor = async (label, predicate, timeoutMs = 30000) => {
+        const started = Date.now();
+        while (Date.now() - started < timeoutMs) {
+          const value = await predicate();
+          if (value) return value;
+          await wait(100);
+        }
+        throw new Error('responsive_state_timeout:' + label);
+      };
+      const search = await waitFor('wiki_search', () => document.getElementById('wikiDocSearch'));
+      if (search.value !== '') {
+        search.value = '';
+        search.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward', data: null }));
+      }
+      document.querySelector('.wiki-document-info-drawer [data-wiki-close-overlays]')?.click();
+      if (${Boolean(options.openExplorer)}) {
+        const listButton = await waitFor('document_list', () => document.querySelector('[data-knowledge-open-document-list]'));
+        if (listButton.getAttribute('aria-expanded') !== 'true') listButton.click();
+        await waitFor('explorer_drawer_open', () => document.querySelector('.knowledge-stage-body')?.dataset.explorerDrawer === 'open');
+      } else {
+        document.querySelector('[data-wiki-close-explorer-drawer]')?.click();
+        if (document.querySelector('.knowledge-stage-body')?.dataset.mobilePane !== 'detail') {
+          const selectedRow = await waitFor('selected_mobile_row', () => [...document.querySelectorAll('[data-wiki-select-doc]')]
+            .find((element) => String(element.dataset.wikiSelectDoc || '') === selectedPath));
+          selectedRow.click();
+        }
+        await waitFor('detail_pane', () => document.querySelector('.knowledge-stage-body')?.dataset.mobilePane === 'detail');
+      }
+      await waitFor('selected_title', () => document.querySelector('.wiki-page-title-block h2')?.textContent?.trim() === ${JSON.stringify(FIDELITY_DISPLAY_TITLE)});
+      await waitFor('selected_path', () => document.querySelector('[data-wiki-markdown-doc]')?.dataset.wikiMarkdownDoc === selectedPath);
+      const body = document.body.getBoundingClientRect();
+      const sidebar = document.querySelector('.knowledge-sidebar')?.getBoundingClientRect();
+      const detail = document.querySelector('.knowledge-detail')?.getBoundingClientRect();
+      return {
+        viewport: { width: innerWidth, height: innerHeight },
+        selectedPath: document.querySelector('[data-wiki-markdown-doc]')?.dataset.wikiMarkdownDoc || '',
+        explorerDrawer: document.querySelector('.knowledge-stage-body')?.dataset.explorerDrawer || '',
+        mobilePane: document.querySelector('.knowledge-stage-body')?.dataset.mobilePane || '',
+        documentListExpanded: document.querySelector('[data-knowledge-open-document-list]')?.getAttribute('aria-expanded') || '',
+        backdropVisible: (() => {
+          const element = document.querySelector('.wiki-explorer-drawer-backdrop');
+          return Boolean(element && !element.hidden && getComputedStyle(element).display !== 'none');
+        })(),
+        sidebarWidth: Math.round(sidebar?.width || 0),
+        detailWidth: Math.round(detail?.width || 0),
+        documentOverflowX: Math.max(0, Math.round(document.documentElement.scrollWidth - body.width)),
+        mobileBackVisible: (() => {
+          const element = document.querySelector('[data-knowledge-mobile-back]');
+          return Boolean(element && getComputedStyle(element).display !== 'none');
+        })()
+      };
+    })()
+  `, `prepare_responsive_reference_state_${width}`);
 }
 
 function assertEvidence(evidence) {
@@ -344,14 +421,17 @@ function assertEvidence(evidence) {
   assert(lefts.every((left, index) => index === 0 || left > lefts[index - 1]), `command bar controls out of order: ${JSON.stringify(evidence.commandBarControlOrder)}`);
 }
 
-async function capture(client) {
+async function capture(client, fileName = 'knowledge-reader-1586x992.png', options: any = {}) {
   await client.evaluate("document.activeElement instanceof HTMLElement && document.activeElement.blur(); true;");
   await sleep(40);
   fs.mkdirSync(outputDir, { recursive: true });
   const screenshot = await client.send('Page.captureScreenshot', { format: 'png', fromSurface: true, captureBeyondViewport: false });
-  const filePath = path.join(outputDir, 'knowledge-reader-1586x992.png');
+  const filePath = path.join(outputDir, fileName);
   fs.writeFileSync(filePath, Buffer.from(screenshot.data, 'base64'));
   assert(fs.statSync(filePath).size > 0, 'empty knowledge reader fidelity capture');
+  if (options.restoreExplorerFocus) {
+    await client.evaluate("document.querySelector('[data-knowledge-open-document-list]')?.focus(); true;");
+  }
   return filePath;
 }
 
@@ -391,6 +471,23 @@ async function runFidelity(port) {
     capturePath = await capture(client);
     fs.writeFileSync(path.join(outputDir, 'knowledge-reader-1586x992.geometry.json'), `${JSON.stringify(evidence, null, 2)}\n`);
     assertEvidence(evidence);
+    stage = 'responsive_1024';
+    const responsive1024 = await prepareResponsiveReferenceState(client, 1024, 800, { openExplorer: true });
+    assert(responsive1024.selectedPath === FIDELITY_SELECTED_PATH, `1024 selected document changed: ${responsive1024.selectedPath}`);
+    assert(responsive1024.explorerDrawer === 'open' && responsive1024.documentListExpanded === 'true', `1024 explorer drawer state changed: ${JSON.stringify(responsive1024)}`);
+    assert(responsive1024.backdropVisible === true && responsive1024.sidebarWidth > 0, `1024 explorer drawer is not visible: ${JSON.stringify(responsive1024)}`);
+    assert(responsive1024.documentOverflowX <= 1, `1024 horizontal overflow: ${responsive1024.documentOverflowX}`);
+    const capture1024 = await capture(client, 'knowledge-reader-1024x800.png', { restoreExplorerFocus: true });
+    stage = 'responsive_760';
+    const responsive760 = await prepareResponsiveReferenceState(client, 760, 900);
+    assert(responsive760.selectedPath === FIDELITY_SELECTED_PATH, `760 selected document changed: ${responsive760.selectedPath}`);
+    assert(responsive760.mobilePane === 'detail' && responsive760.detailWidth > 0 && responsive760.sidebarWidth === 0, `760 detail pane changed: ${JSON.stringify(responsive760)}`);
+    assert(responsive760.mobileBackVisible === true, '760 목록으로 control is not visible');
+    assert(responsive760.documentOverflowX <= 1, `760 horizontal overflow: ${responsive760.documentOverflowX}`);
+    const capture760 = await capture(client, 'knowledge-reader-760x900.png');
+    evidence.responsive = { '1024x800': responsive1024, '760x900': responsive760 };
+    evidence.capturePaths = [capturePath, capture1024, capture760];
+    fs.writeFileSync(path.join(outputDir, 'knowledge-reader-1586x992.geometry.json'), `${JSON.stringify(evidence, null, 2)}\n`);
   } catch (err) {
     failure = new Error(`${stage}:${err.message || err}`);
   } finally {

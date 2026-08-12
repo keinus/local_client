@@ -180,6 +180,42 @@
   gap: 0;
 }
 
+.nav-footer {
+  display: grid;
+  flex: 0 0 auto;
+  gap: 2px;
+  margin-top: auto;
+  border-top: 1px solid var(--v3-line);
+  padding-top: 10px;
+}
+
+.nav-footer-item {
+  display: flex;
+  min-height: 42px;
+  align-items: center;
+  gap: 12px;
+  border-color: transparent;
+  padding: 8px 10px;
+  color: var(--v3-nav-muted);
+  background: transparent;
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+}
+
+.nav-footer-item:hover:not(:disabled) {
+  border-color: var(--v3-line);
+  color: var(--v3-nav-text);
+  background: var(--v3-surface-strong);
+}
+
+.nav-footer-icon {
+  width: 16px;
+  font-family: 'Segoe Fluent Icons', 'Segoe MDL2 Assets';
+  font-size: 16px;
+  font-weight: 400;
+}
+
 .side-nav .compact-metric {
   display: grid;
   gap: 2px;

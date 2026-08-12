@@ -128,7 +128,7 @@ Preset 기본값:
 
 Knowledge는 원본 자료와 정리된 Wiki 지식을 관리합니다.
 
-- 기본 200px 문서 탐색기와 화면 대부분을 사용하는 Wiki reader/editor
+- 기본 268px 문서 탐색기와 화면 대부분을 사용하는 Wiki reader/editor
 - 1180px 미만 문서 목록 drawer, 760px 이하 목록/문서 전환
 - 연결 Source, backlink/outlink, revision, claim/evidence, lint를 묶은 `문서 정보` drawer
 - `데이터 추가`에서 텍스트 파일, 붙여넣기, Markdown folder, KB ZIP, 빈 Wiki를 시작하는 단계형 흐름

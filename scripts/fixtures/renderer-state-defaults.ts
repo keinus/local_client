@@ -176,7 +176,7 @@ const stateDefaults = {
   wikiSortMode: 'sidebar',
   wikiTagFilter: '',
   wikiTreeCollapsedPaths: {},
-  wikiExplorerWidth: 200,
+  wikiExplorerWidth: 268,
   wikiExplorerCollapsed: false,
   wikiExplorerDrawerOpen: false,
   wikiDocumentInfoDrawerOpen: false,

@@ -1306,10 +1306,10 @@ async function main() {
     assert(readerEvidence?.searchKeyboardEvidence?.activeDescendant === readerEvidence?.searchKeyboardEvidence?.activeId,
       `immediate Wiki keyboard navigation must expose the matching active descendant: ${JSON.stringify(readerEvidence?.searchKeyboardEvidence)}`);
     assert(Number(readerEvidence?.detailWidthRatio || 0) >= 0.7, `reader should own at least 70% of the Knowledge stage: ${JSON.stringify(readerEvidence)}`);
-    assert(Number(readerEvidence?.readerWidth || 0) >= 760 && Number(readerEvidence?.readerWidth || 0) <= 860, `reader measure should stay between 760px and 860px: ${JSON.stringify(readerEvidence)}`);
+    assert(Number(readerEvidence?.readerWidth || 0) >= 760 && Number(readerEvidence?.readerWidth || 0) <= 980, `reader should use the widened reference surface without overflow: ${JSON.stringify(readerEvidence)}`);
     assert(Number(readerEvidence?.keyboardResizeDelta || 0) === 16, `resizer keyboard step should be 16px: ${JSON.stringify(readerEvidence)}`);
-    assert(readerEvidence?.commandBarLayout?.height === 44 && readerEvidence?.commandBarLayout?.minHeight === '44px',
-      `Knowledge command bar must retain the 44px contract: ${JSON.stringify(readerEvidence?.commandBarLayout)}`);
+    assert(readerEvidence?.commandBarLayout?.height === 70 && readerEvidence?.commandBarLayout?.minHeight === '70px',
+      `Knowledge command bar must retain the 70px reference contract: ${JSON.stringify(readerEvidence?.commandBarLayout)}`);
     assert(Number(readerEvidence?.commandBarLayout?.controlCount || 0) === 3 && Number(readerEvidence?.commandBarLayout?.topSpread || 0) <= 3,
       `Knowledge command bar should expose exactly the tab switch, search, and action groups on one line: ${JSON.stringify(readerEvidence?.commandBarLayout)}`);
     assert(Number(readerEvidence?.commandBarLayout?.horizontalOverflow || 0) <= 1,

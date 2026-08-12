@@ -633,7 +633,7 @@ const phase5OwnerContracts = [
     'renderMaterializedDocEditor', 'renderWikiSourceReadHeader',
     'renderWikiDocContextSection', 'renderWikiDocContextPanel',
     'wikiLintSummaryText', 'renderWikiLintPanel', 'wikiSourceLinkIsStale',
-    'wikiDocumentHeadings', 'renderWikiDocumentInfoDrawer', 'renderWikiReadDetail',
+    'wikiDocumentHeadings', 'renderWikiReaderBreadcrumb', 'renderWikiDocumentInfoDrawer', 'renderWikiReadDetail',
     'renderWikiDocDetail', 'renderWikiDocRelations',
     'renderKnowledgeLibrarySkeleton', 'renderWikiSearchResults',
     'renderWikiExplorer', 'renderSourceExplorer',
@@ -1133,7 +1133,7 @@ const phase7OwnerContracts = [
     'createShellNavigation', 'compactMetricHtml', 'showBootstrapWarning',
     'syncUiBusyState', 'beginUiBusy', 'withUiBusy', 'resizePromptElement',
     'nextPaintFrame', 'setPrimaryNavigationOpen', 'setView',
-    'renderSidebarSummary', 'navIconHtml', 'renderMenu', 'mount', 'render'
+    'renderSidebarSummary', 'navIconHtml', 'renderMenu', 'bindNavFooter', 'mount', 'render'
   ]],
   ['renderer/features/shell/shutdown.ts', 'createShutdownView', [
     'createShutdownView', 'formatShutdownElapsed', 'renderShutdownProgress'
