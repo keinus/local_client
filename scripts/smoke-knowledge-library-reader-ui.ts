@@ -9,9 +9,18 @@ function assert(condition, message) {
   if (!condition) throw new Error(message);
 }
 
+function functionSource(text, name, nextName) {
+  const start = text.indexOf(`function ${name}(`);
+  const end = text.indexOf(`function ${nextName}(`, start + 1);
+  assert(start >= 0 && end > start, `unable to inspect ${name}`);
+  return text.slice(start, end);
+}
+
 function main() {
   const view = read('renderer/features/knowledge/view.ts');
   const styles = read('renderer/styles-v3/60-knowledge.css');
+  const controller = read('renderer/features/knowledge/controller.ts');
+  const events = read('renderer/features/knowledge/events.ts');
   assert(view.includes('data-knowledge-open-document-list'), 'document-list action missing');
   assert(view.includes('data-knowledge-add-data'), 'single data-add action missing');
   assert(!view.includes('data-wiki-import-markdown-folder>'), 'Markdown import must leave the permanent header');
@@ -21,6 +30,20 @@ function main() {
   assert(view.includes('data-wiki-retry-document'), 'document retry action missing');
   assert(styles.includes('--wiki-explorer-width: 200px'), 'desktop explorer default must be 200px');
   assert(styles.includes('minmax(0, 1fr)'), 'reader track must remain fluid');
+  const headerStart = styles.indexOf('.knowledge-shell-header {');
+  const headerEnd = styles.indexOf('}', headerStart);
+  const header = styles.slice(headerStart, headerEnd);
+  assert(header.includes('min-height: 44px;'), 'command bar must have an exact 44px minimum height');
+  assert(header.includes('padding: 0 18px;'), 'command bar must not add vertical padding');
+  assert(view.includes('<summary aria-label="Knowledge 관리">관리</summary>'), 'overflow summary markup must close its label and summary tag');
+  assert(view.includes('<div class="knowledge-more-popover">\n                  <button'), 'refresh must remain inside the overflow popover');
+  const loadDocument = functionSource(controller, 'loadWikiDocDetail', 'refreshSelectedWikiDocDetail');
+  const loadingState = loadDocument.indexOf('state.wikiDocLoadingPath = pathValue;');
+  const loadingRender = loadDocument.indexOf('renderKnowledgeWorkbench();');
+  const request = loadDocument.indexOf('await knowledgeAppApi().wikiGetDoc');
+  assert(loadingState >= 0 && loadingRender > loadingState && request > loadingRender, 'document load must render the intermediate reader skeleton before requesting data');
+  assert(events.includes('const wikiRetryDocumentButton'), 'retry should route through document loading');
+  assert(events.includes('const wikiSelectDocButton'), 'selection should route through document loading');
   console.log(JSON.stringify({ ok: true, suite: 'knowledge-library-reader-ui' }));
 }
 

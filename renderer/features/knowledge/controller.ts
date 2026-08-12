@@ -365,6 +365,7 @@ function createKnowledgeController({
     if (!pathValue || typeof knowledgeAppApi()?.wikiGetDoc !== 'function') return null;
     state.wikiDocLoadingPath = pathValue;
     state.wikiDocErrorByPath = { ...(state.wikiDocErrorByPath || {}), [pathValue]: '' };
+    renderKnowledgeWorkbench();
     try {
       const detail = await knowledgeAppApi().wikiGetDoc({ path: pathValue });
       return cacheWikiDocDetail(detail);
