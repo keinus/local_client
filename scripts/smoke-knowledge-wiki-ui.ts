@@ -663,6 +663,12 @@ function main() {
   assert(materializeReviewBlock.includes('data-wiki-change-set-editor="${'), 'materialize review should expose one editable draft');
   assert(materializeReviewBlock.includes('data-wiki-change-set-preview="${'), 'materialize review should render a Markdown preview');
   assert(knowledgeControllerText.includes('collectWikiChangeSetDraft'), 'apply should collect reviewed draft fields');
+  assert(knowledgeControllerText.includes("addData.rememberChangeSetResult(changeSet.id, 'applied', appliedPaths)"), 'data-add apply must preserve applied result paths before cleanup');
+  assert(knowledgeControllerText.includes("addData.rememberChangeSetResult(changeSet.id, 'rejected', [])"), 'data-add reject must preserve a terminal result before cleanup');
+  assert(bindKnowledgeEventsSource.includes('function synchronizeAddDataChangeSetResult()'), 'data-add reviews must synchronize only after every change set is terminal');
+  assert(bindKnowledgeEventsSource.includes("new Set(['applied', 'rejected'])"), 'conflict must remain non-terminal in data-add review');
+  assert(bindKnowledgeEventsSource.includes('Promise.resolve(applyWikiChangeSet(id)).then(() => {'), 'data-add apply must synchronize after the existing apply promise settles');
+  assert(bindKnowledgeEventsSource.includes('Promise.resolve(rejectWikiChangeSet(id)).then(() => {'), 'data-add reject must synchronize after the existing reject promise settles');
   assert(legacyChangeSetReviewBlock.includes('function renderWikiLegacyChangeSetReview'), 'direct, AI, and multi-item sets should retain the legacy review renderer');
   assert(changeSetReviewBlock.includes('isSingleMaterializeChangeSet(changeSet)'), 'editable review must be scoped to a single materialize change set');
   assert(legacyChangeSetReviewBlock.includes('data-wiki-change-set-include="${'), 'legacy review should retain per-item selection');

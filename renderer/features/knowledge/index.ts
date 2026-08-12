@@ -145,7 +145,9 @@ function createKnowledgeFeature(dependencies: any = {}) {
       clearEditorMode: (...args) => editor.clearEditorMode(...args),
       refreshState: (...args) => controller.refresh(...args),
       renderSummary: (...args) => view.renderSummary(...args),
-      renderSidebar: (...args) => dependencies.renderWorkspaceSidebar(...args)
+      renderSidebar: (...args) => dependencies.renderWorkspaceSidebar(...args),
+      onMarkdownImportCompleted: (...args) => controller.onMarkdownImportCompleted(...args),
+      onKbImportCompleted: (...args) => controller.onKbImportCompleted(...args)
     }
   });
 
@@ -220,7 +222,7 @@ function createKnowledgeFeature(dependencies: any = {}) {
       library,
       actions: {
         applyChangeSet: controller.applyChangeSet,
-        advanceKnowledgeAddData: (...args) => controller.advanceAddData?.(...args),
+        advanceAddData: controller.advanceAddData,
         bulkDeleteDocuments: controller.bulkDeleteDocuments,
         bulkMoveDocuments: controller.bulkMoveDocuments,
         cancelJob: controller.cancelJob,
@@ -258,6 +260,7 @@ function createKnowledgeFeature(dependencies: any = {}) {
         moveDocument: controller.moveDocument,
         moveFolder: controller.moveFolder,
         openChangeSet: controller.openChangeSet,
+        openAddDataResult: controller.openAddDataResult,
         openFolderDraft: tree.openFolderDraft,
         openFolderMoveDraft: tree.openFolderMoveDraft,
         parseDelimitedValues: dependencies.parseDelimitedValues,
@@ -288,7 +291,7 @@ function createKnowledgeFeature(dependencies: any = {}) {
         showNotice: view.showNotice,
         startMarkdownImport: controller.startMarkdownImport,
         selectImportFolder: controller.selectImportFolder,
-        submitKnowledgeAddData: (...args) => controller.submitAddData?.(...args),
+        submitAddData: controller.submitAddData,
         syncLayout: view.syncLayout,
         syncSourceDirtyUi: editor.syncSourceDirtyUi,
         treeLayer: tree.treeLayer,

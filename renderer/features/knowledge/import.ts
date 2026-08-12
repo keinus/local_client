@@ -14,6 +14,8 @@ function createKnowledgeImport(dependencies: any = {}) {
   const refreshKnowledgeAfterImport = (...args) => callbacks.refreshState(...args);
   const renderKnowledgeSummaryAfterImport = (...args) => callbacks.renderSummary(...args);
   const renderKnowledgeSidebarAfterImport = (...args) => callbacks.renderSidebar(...args);
+  const onMarkdownImportCompleted = (...args) => callbacks.onMarkdownImportCompleted?.(...args);
+  const onKbImportCompleted = (...args) => callbacks.onKbImportCompleted?.(...args);
 
   function wikiImportJobs() {
     return (Array.isArray(state.jobs) ? state.jobs : []).filter((job) => String(job.kind || '') === 'wiki_import');
@@ -484,9 +486,13 @@ function createKnowledgeImport(dependencies: any = {}) {
     ) {
       state.lastNotifiedWikiImportJobId = latestJobId;
       if (latestStatus === 'failed') {
-        showKnowledgeImportNotice(`Markdown 가져오기에 실패했습니다. ${wikiImportErrorMessage(latestJob.error)}`, 'danger');
+        const message = `Markdown 가져오기에 실패했습니다. ${wikiImportErrorMessage(latestJob.error)}`;
+        showKnowledgeImportNotice(message, 'danger');
+        onMarkdownImportCompleted([], message);
       } else if (latestStatus === 'canceled') {
-        showKnowledgeImportNotice('Markdown 가져오기를 취소했습니다.', 'warning');
+        const message = 'Markdown 가져오기를 취소했습니다.';
+        showKnowledgeImportNotice(message, 'warning');
+        onMarkdownImportCompleted([], message);
       }
     }
     const completedJobId = String(latestCompleted?.job_id || '').trim();
@@ -500,7 +506,11 @@ function createKnowledgeImport(dependencies: any = {}) {
     state.lastNotifiedWikiImportJobId = completedJobId;
     showKnowledgeImportNotice(wikiImportCompletionMessage(latestCompleted), 'good');
     const result = latestCompleted?.result && typeof latestCompleted.result === 'object' ? latestCompleted.result : null;
-    const firstImported = Array.isArray(result?.importedPaths) ? String(result.importedPaths[0] || '').trim() : '';
+    const importedPaths = Array.isArray(result?.importedPaths)
+      ? result.importedPaths.map((value) => String(value || '').trim()).filter(Boolean)
+      : [];
+    onMarkdownImportCompleted(importedPaths);
+    const firstImported = importedPaths[0] || '';
     if (firstImported) {
       state.wikiSelectedPath = firstImported;
       if (state.wikiEditorMode === 'import') {
@@ -528,9 +538,13 @@ function createKnowledgeImport(dependencies: any = {}) {
     ) {
       state.lastNotifiedWikiKbImportJobId = latestJobId;
       if (latestStatus === 'failed') {
-        showKnowledgeImportNotice(`KB ZIP 가져오기에 실패했습니다. ${wikiKbImportErrorMessage(latestJob.error)}`, 'danger');
+        const message = `KB ZIP 가져오기에 실패했습니다. ${wikiKbImportErrorMessage(latestJob.error)}`;
+        showKnowledgeImportNotice(message, 'danger');
+        onKbImportCompleted([], message);
       } else if (latestStatus === 'canceled') {
-        showKnowledgeImportNotice('KB ZIP 가져오기를 취소했습니다.', 'warning');
+        const message = 'KB ZIP 가져오기를 취소했습니다.';
+        showKnowledgeImportNotice(message, 'warning');
+        onKbImportCompleted([], message);
       }
     }
     const completedJobId = String(latestCompleted?.job_id || '').trim();
@@ -544,7 +558,11 @@ function createKnowledgeImport(dependencies: any = {}) {
     state.lastNotifiedWikiKbImportJobId = completedJobId;
     showKnowledgeImportNotice(wikiKbImportCompletionMessage(latestCompleted), 'good');
     const result = latestCompleted?.result && typeof latestCompleted.result === 'object' ? latestCompleted.result : null;
-    const firstImported = Array.isArray(result?.importedPaths) ? String(result.importedPaths[0] || '').trim() : '';
+    const importedPaths = Array.isArray(result?.importedPaths)
+      ? result.importedPaths.map((value) => String(value || '').trim()).filter(Boolean)
+      : [];
+    onKbImportCompleted(importedPaths);
+    const firstImported = importedPaths[0] || '';
     if (firstImported) {
       state.wikiSelectedPath = firstImported;
     }

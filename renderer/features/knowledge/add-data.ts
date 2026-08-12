@@ -104,6 +104,7 @@ function createKnowledgeAddData(dependencies: any = {}) {
   function goTo(step) {
     if (!ADD_DATA_STEPS.includes(step)) throw new Error(`unsupported_add_data_step:${step}`);
     active().step = step;
+    active().busy = false;
     active().error = '';
     return active();
   }

@@ -7,6 +7,7 @@ function createKnowledgeController({
   editor,
   review,
   imports,
+  addData,
   view,
   library = {},
   getAppApi,
@@ -857,6 +858,19 @@ function createKnowledgeController({
         showIngestNotice(`충돌 ${formatNumber(conflicts.length || 1)}건이 있어 적용하지 못했습니다. 현재 Wiki와 다시 비교하세요.`, 'danger');
         return out;
       }
+      const appliedDocs = Array.isArray(out?.appliedDocs) ? out.appliedDocs : Array.isArray(out?.applied_docs) ? out.applied_docs : [];
+      const appliedPaths = appliedDocs
+        .map((doc) => String(doc?.path || doc?.targetPath || doc?.target_path || '').trim())
+        .filter(Boolean);
+      if (!appliedPaths.length) {
+        appliedPaths.push(...changeSet.items
+          .filter((item) => editableMaterialize || includedItemIds.includes(item.itemId))
+          .map((item) => String(item.targetPath || '').trim())
+          .filter(Boolean));
+      }
+      if (state.knowledgeAddData?.open && state.knowledgeAddData?.changeSetIds?.includes(changeSet.id)) {
+        addData.rememberChangeSetResult(changeSet.id, 'applied', appliedPaths);
+      }
       state.wikiChangeSets = (state.wikiChangeSets || []).filter((row) => String(row?.id || '') !== String(changeSet.id));
       Object.keys(state.wikiMaterializedDocs || {}).forEach((key) => {
         if (normalizeWikiChangeSet(state.wikiMaterializedDocs[key])?.id === changeSet.id) delete state.wikiMaterializedDocs[key];
@@ -865,11 +879,8 @@ function createKnowledgeController({
         if (normalizeWikiChangeSet(state.wikiAiDrafts[key])?.id === changeSet.id) delete state.wikiAiDrafts[key];
       });
       state.wikiMaterializeDraftsById = clearMaterializeDraft(state.wikiMaterializeDraftsById, changeSet.id);
-      const appliedDocs = Array.isArray(out?.appliedDocs) ? out.appliedDocs : Array.isArray(out?.applied_docs) ? out.applied_docs : [];
       const appliedPath = String(
-        appliedDocs[0]?.path
-        || appliedDocs[0]?.targetPath
-        || changeSet.items.find((item) => editableMaterialize || includedItemIds.includes(item.itemId))?.targetPath
+        appliedPaths[0]
         || ''
       );
       state.knowledgeTab = 'wiki';
@@ -891,6 +902,9 @@ function createKnowledgeController({
     if (!window.confirm('이 Wiki 변경 초안 전체를 거절할까요?')) return;
     await runWikiAction(async () => {
       const out = await knowledgeAppApi().wikiRejectChangeSet({ changeSetId: changeSet.id });
+      if (state.knowledgeAddData?.open && state.knowledgeAddData?.changeSetIds?.includes(changeSet.id)) {
+        addData.rememberChangeSetResult(changeSet.id, 'rejected', []);
+      }
       state.wikiChangeSets = (state.wikiChangeSets || []).filter((row) => String(row?.id || '') !== String(changeSet.id));
       Object.keys(state.wikiMaterializedDocs || {}).forEach((key) => {
         if (normalizeWikiChangeSet(state.wikiMaterializedDocs[key])?.id === changeSet.id) delete state.wikiMaterializedDocs[key];
@@ -1170,6 +1184,146 @@ function createKnowledgeController({
       showIngestNotice(`오류: ${imports.importErrorMessage(err)}`, 'danger');
       return null;
     }
+  }
+
+  function startBlankWikiFromAddData() {
+    addData.close();
+    state.knowledgeTab = 'wiki';
+    state.wikiEditorMode = 'create';
+    state.wikiEditingPath = '';
+    state.wikiCreateDraft = null;
+    setKnowledgeMobilePane('detail');
+    renderKnowledgeWorkbench();
+    return true;
+  }
+
+  async function openKnowledgeAddDataResult(path) {
+    const value = String(path || '').trim();
+    if (!value) return null;
+    addData.close();
+    state.knowledgeTab = value.startsWith('raw/') ? 'raw' : 'wiki';
+    state.wikiSelectedPath = value;
+    library.rememberSelection(value, state.knowledgeTab);
+    clearWikiEditorMode();
+    setKnowledgeMobilePane('detail');
+    await loadWikiDocDetail(value).catch(() => null);
+    renderKnowledgeWorkbench();
+    return value;
+  }
+
+  async function saveAddDataSourceCandidates() {
+    const flow = addData.active();
+    const rows = addData.reviewRows(wikiDocs().filter((row) => row.layer === 'raw'))
+      .filter((row) => row.included && row.status === 'ready');
+    if (!rows.length) throw new Error('저장할 Source가 없습니다.');
+    const sourceCandidates = flow.grouping === 'combined'
+      ? [{
+          title: String(flow.combinedTitle || '').trim(),
+          bodyMarkdown: rows.map((row) => row.bodyMarkdown).join('\n\n---\n\n'),
+          tags: [...new Set(rows.flatMap((row) => row.tags || []))]
+        }]
+      : rows;
+    if (flow.grouping === 'combined' && !sourceCandidates[0].title) {
+      throw new Error('묶음 제목을 입력하세요.');
+    }
+    const savedPaths = [];
+    for (const candidate of sourceCandidates) {
+      const out = await createWikiRawSource({
+        title: candidate.title,
+        summary: '',
+        tags: candidate.tags,
+        bodyMarkdown: candidate.bodyMarkdown,
+        resetQuickDraft: false
+      });
+      if (out?.status === 'split_required') throw new Error('원본이 너무 큽니다. 본문을 나눠서 추가하세요.');
+      if (!out?.path) throw new Error('Source를 저장하지 못했습니다.');
+      savedPaths.push(out.path);
+    }
+    return savedPaths;
+  }
+
+  async function submitKnowledgeAddData() {
+    const flow = addData.active();
+    addData.markProgress();
+    renderKnowledgeWorkbench();
+    try {
+      switch (flow.mode) {
+        case 'files':
+        case 'paste': {
+          const sourcePaths = await saveAddDataSourceCandidates();
+          if (flow.organization === 'source_only') {
+            addData.markResult({ paths: sourcePaths });
+            state.knowledgeTab = 'raw';
+            state.wikiSelectedPath = sourcePaths[0] || '';
+            break;
+          }
+          const changeSetIds = [];
+          for (const rawPath of sourcePaths) {
+            const out = await materializeWikiRawSource(rawPath);
+            const id = String(out?.id || out?.changeSet?.id || out?.change_set?.id || '').trim();
+            if (!id) throw new Error('검토 가능한 Wiki 변경 초안을 만들지 못했습니다.');
+            changeSetIds.push(id);
+          }
+          flow.changeSetIds = changeSetIds;
+          addData.goTo('wiki_review');
+          break;
+        }
+        case 'markdown_folder': {
+          const out = await startWikiMarkdownImport();
+          if (!out?.job_id) addData.goTo('organize');
+          else addData.markProgress();
+          break;
+        }
+        case 'kb_zip': {
+          const out = await importWikiKbZip();
+          if (!out?.job_id) addData.goTo('select');
+          else addData.markProgress();
+          break;
+        }
+        case 'blank_wiki':
+          return startBlankWikiFromAddData();
+      }
+    } catch (err) {
+      addData.markResult({ error: String(err?.message || err) });
+    }
+    renderKnowledgeWorkbench();
+    return addData.active();
+  }
+
+  async function advanceKnowledgeAddData() {
+    const flow = addData.active();
+    if (flow.step === 'select') {
+      if (flow.mode === 'blank_wiki') return startBlankWikiFromAddData();
+      if (flow.mode === 'kb_zip') return submitKnowledgeAddData();
+      if (flow.mode === 'markdown_folder' && !String(state.wikiImportFolderPath || '').trim()) {
+        return selectWikiImportFolder();
+      }
+      addData.goTo(flow.mode === 'markdown_folder' ? 'organize' : 'review');
+    } else if (flow.step === 'review') {
+      addData.goTo('organize');
+    } else if (flow.step === 'organize') {
+      return submitKnowledgeAddData();
+    }
+    renderKnowledgeWorkbench();
+    return addData.active();
+  }
+
+  function onMarkdownImportCompleted(paths, error = '') {
+    const flow = state.knowledgeAddData;
+    if (flow?.open && flow.mode === 'markdown_folder' && (flow.step === 'progress' || Boolean(error) && flow.step === 'result')) {
+      addData.markResult(error ? { error } : { paths });
+      renderKnowledgeWorkbench();
+    }
+    return flow || null;
+  }
+
+  function onKbImportCompleted(paths, error = '') {
+    const flow = state.knowledgeAddData;
+    if (flow?.open && flow.mode === 'kb_zip' && (flow.step === 'progress' || Boolean(error) && flow.step === 'result')) {
+      addData.markResult(error ? { error } : { paths });
+      renderKnowledgeWorkbench();
+    }
+    return flow || null;
   }
 
   async function saveWikiFolderDraft(expectedMode) {
@@ -1488,6 +1642,12 @@ function createKnowledgeController({
     importKbZip: importWikiKbZip,
     selectImportFolder: selectWikiImportFolder,
     startMarkdownImport: startWikiMarkdownImport,
+    advanceAddData: advanceKnowledgeAddData,
+    submitAddData: submitKnowledgeAddData,
+    startBlankWikiFromAddData,
+    openAddDataResult: openKnowledgeAddDataResult,
+    onMarkdownImportCompleted,
+    onKbImportCompleted,
     createFolder: createWikiFolder,
     renameFolder: renameWikiFolder,
     moveFolder: moveWikiFolder,

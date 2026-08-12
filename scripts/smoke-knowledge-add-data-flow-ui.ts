@@ -1,4 +1,5 @@
 /* eslint-disable no-console */
+const fs = require('node:fs');
 const path = require('node:path');
 const { loadRendererModule } = require('./renderer-module-runtime');
 
@@ -8,9 +9,32 @@ function assert(condition, message) {
 
 async function main() {
   const repoRoot = path.resolve(__dirname, '..', '..');
+  const controllerText = fs.readFileSync(path.join(repoRoot, 'renderer/features/knowledge/controller.ts'), 'utf8');
+  const importText = fs.readFileSync(path.join(repoRoot, 'renderer/features/knowledge/import.ts'), 'utf8');
+  const eventText = fs.readFileSync(path.join(repoRoot, 'renderer/features/knowledge/events.ts'), 'utf8');
+  assert(controllerText.includes('async function submitKnowledgeAddData'), 'data-add submit adapter missing');
+  assert(controllerText.includes("case 'files':"), 'file Source route missing');
+  assert(controllerText.includes("case 'paste':"), 'paste Source route missing');
+  assert(controllerText.includes("case 'markdown_folder':"), 'Markdown folder route missing');
+  assert(controllerText.includes("case 'kb_zip':"), 'KB ZIP route missing');
+  assert(controllerText.includes("case 'blank_wiki':"), 'blank Wiki route missing');
+  assert(controllerText.includes('materializeWikiRawSource'), 'Wiki draft must use the reviewed materialize path');
+  assert(!controllerText.includes('wikiCreateDoc({ bodyMarkdown: candidate.bodyMarkdown'), 'Source intake must not publish Wiki directly');
+  assert(importText.includes('onMarkdownImportCompleted'), 'Markdown completion callback missing');
+  assert(importText.includes('onKbImportCompleted'), 'KB completion callback missing');
+  assert(eventText.includes('openKnowledgeAddDataResult'), 'data-add result navigation event missing');
+  assert(controllerText.includes("flow.step === 'progress' || Boolean(error) && flow.step === 'result'"), 'parsed import cancellation must update the existing inline result');
+  assert(controllerText.includes("if (!rows.length) throw new Error('저장할 Source가 없습니다.')"), 'empty or blocked Source intake must not report success');
+  assert(controllerText.includes("out?.status === 'split_required'"), 'oversized Source intake must keep the existing split-required error path');
+  assert(controllerText.includes("if (!out?.job_id) addData.goTo('organize')"), 'Markdown start cancellation must recover to organization');
+  assert(controllerText.includes("if (!out?.job_id) addData.goTo('select')"), 'KB ZIP picker cancellation must recover to selection');
   const { createKnowledgeAddData } = loadRendererModule(
     repoRoot,
     'renderer/features/knowledge/add-data.ts'
+  );
+  const { createKnowledgeImport } = loadRendererModule(
+    repoRoot,
+    'renderer/features/knowledge/import.ts'
   );
   const state = { knowledgeAddData: null };
   const flow = createKnowledgeAddData({
@@ -98,9 +122,77 @@ async function main() {
   assert(flow.active().grouping === 'combined' && flow.active().combinedTitle === 'Collection', 'combined organization draft missing');
   flow.markProgress();
   assert(flow.active().step === 'progress' && flow.active().busy === true, 'progress transition missing');
+  flow.goTo('wiki_review');
+  assert(flow.active().busy === false, 'leaving progress must clear busy state');
+  flow.markProgress();
   flow.markResult({ paths: ['raw/pasted-note.md'] });
   assert(flow.active().step === 'result' && flow.active().busy === false, 'result transition missing');
   assert(flow.renderWorkspace().includes('data-knowledge-open-add-data-result="raw/pasted-note.md"'), 'result path action missing');
+
+  const importCallbacks = [];
+  const importState: any = {
+    jobs: [{
+      job_id: 'markdown-completed',
+      kind: 'wiki_import',
+      status: 'completed',
+      result: { importedPaths: ['wiki/imported/a.md', '', 'wiki/imported/b.md'] }
+    }]
+  };
+  const imports = createKnowledgeImport({
+    state: importState,
+    esc: String,
+    escAttr: String,
+    formatNumber: String,
+    jobTone: () => 'good',
+    terminalJobStatuses: new Set(['completed', 'failed', 'canceled']),
+    callbacks: {
+      syncVectorState() {},
+      showNotice() {},
+      clearEditorMode() {},
+      async refreshState() {},
+      renderSummary() {},
+      renderSidebar() {},
+      onMarkdownImportCompleted(paths, error) {
+        importCallbacks.push({ kind: 'markdown', paths, error: String(error || '') });
+      },
+      onKbImportCompleted(paths, error) {
+        importCallbacks.push({ kind: 'kb', paths, error: String(error || '') });
+      }
+    }
+  });
+  await imports.syncImportState();
+  await imports.syncImportState();
+  assert(importCallbacks.length === 1, 'Markdown completion callback must be idempotent');
+  assert(importCallbacks[0].paths.join('|') === 'wiki/imported/a.md|wiki/imported/b.md', 'Markdown completion paths missing');
+  importState.jobs = [{
+    job_id: 'markdown-failed',
+    kind: 'wiki_import',
+    status: 'failed',
+    error: 'markdown_import_no_markdown_files'
+  }, ...importState.jobs];
+  await imports.syncImportState();
+  await imports.syncImportState();
+  assert(importCallbacks.length === 2 && importCallbacks[1].error.includes('Markdown 파일(.md)이 없습니다'), 'Markdown failure must update the same inline callback once');
+
+  importState.jobs = [{
+    job_id: 'kb-completed',
+    kind: 'wiki_kb_import',
+    status: 'completed',
+    result: { importedPaths: ['raw/restored.md', 'wiki/restored.md'] }
+  }, ...importState.jobs];
+  await imports.syncKbImportState();
+  await imports.syncKbImportState();
+  assert(importCallbacks.length === 3, 'KB completion callback must be idempotent');
+  assert(importCallbacks[2].paths.join('|') === 'raw/restored.md|wiki/restored.md', 'KB completion paths missing');
+  importState.jobs = [{
+    job_id: 'kb-canceled',
+    kind: 'wiki_kb_import',
+    status: 'canceled',
+    error: 'job_canceled'
+  }, ...importState.jobs];
+  await imports.syncKbImportState();
+  await imports.syncKbImportState();
+  assert(importCallbacks.length === 4 && importCallbacks[3].error === 'KB ZIP 가져오기를 취소했습니다.', 'KB cancellation must update the same inline callback once');
 
   console.log(JSON.stringify({ ok: true, suite: 'knowledge-add-data-flow-ui' }));
 }

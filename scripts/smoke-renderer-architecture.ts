@@ -591,6 +591,7 @@ const phase5OwnerContracts = [
     'synchronizeVectorStateForImport', 'showKnowledgeImportNotice',
     'clearEditorModeAfterImport', 'refreshKnowledgeAfterImport',
     'renderKnowledgeSummaryAfterImport', 'renderKnowledgeSidebarAfterImport',
+    'onMarkdownImportCompleted', 'onKbImportCompleted',
     'latestWikiImportJob', 'activeWikiImportJob',
     'latestCompletedWikiImportJob', 'currentWikiImportPanelJob',
     'latestWikiKbImportJob', 'activeWikiKbImportJob',
@@ -660,6 +661,10 @@ const phase5OwnerContracts = [
     'moveWikiDocument', 'bulkMoveWikiDocuments',
     'bulkDeleteWikiDocuments', 'exportWikiKbZip', 'importWikiKbZip',
     'selectWikiImportFolder', 'startWikiMarkdownImport',
+    'startBlankWikiFromAddData', 'openKnowledgeAddDataResult',
+    'saveAddDataSourceCandidates', 'submitKnowledgeAddData',
+    'advanceKnowledgeAddData', 'onMarkdownImportCompleted',
+    'onKbImportCompleted',
     'saveWikiFolderDraft', 'createWikiFolder', 'renameWikiFolder',
     'moveWikiFolder', 'deleteWikiFolder', 'reorderWikiDocuments',
     'createWikiRawSource', 'createWikiChangeSetFromSource',
@@ -667,7 +672,8 @@ const phase5OwnerContracts = [
     'cancelKnowledgeJob'
   ]],
   ['renderer/features/knowledge/events.ts', 'bindKnowledgeEvents', [
-    'boundKnowledgeHosts', 'bindKnowledgeEvents', 'applyExplorerWidth',
+    'boundKnowledgeHosts', 'bindKnowledgeEvents', 'trapAddDataFocus',
+    'synchronizeAddDataChangeSetResult', 'applyExplorerWidth',
     'focusDrawerTrigger', 'finishExplorerResize'
   ]],
   ['renderer/features/knowledge/index.ts', 'createKnowledgeFeature', [
@@ -812,6 +818,8 @@ const phase5FactoryContracts = [
       'moveDocument', 'bulkMoveDocuments',
       'bulkDeleteDocuments', 'exportKbZip', 'importKbZip',
       'selectImportFolder', 'startMarkdownImport', 'createFolder',
+      'advanceAddData', 'submitAddData', 'startBlankWikiFromAddData',
+      'openAddDataResult', 'onMarkdownImportCompleted', 'onKbImportCompleted',
       'renameFolder', 'moveFolder', 'deleteFolder', 'reorderDocuments',
       'createRawSource', 'createChangeSetFromSource', 'saveDocument',
       'deleteDocument', 'saveMaterializedDocument', 'cancelJob'

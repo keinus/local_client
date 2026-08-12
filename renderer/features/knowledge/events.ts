@@ -7,6 +7,8 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
   if (!document || !resizeHost) return false;
   const {
     applyChangeSet: applyWikiChangeSet,
+    advanceAddData: advanceKnowledgeAddData,
+    advanceKnowledgeAddData: legacyAdvanceKnowledgeAddData,
     bulkDeleteDocuments,
     bulkMoveDocuments,
     cancelJob,
@@ -43,6 +45,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     materializeRawSource: materializeWikiRawSource,
     moveDocument,
     moveFolder,
+    openAddDataResult: openKnowledgeAddDataResult,
     openChangeSet: openWikiChangeSet,
     openFolderDraft: openWikiFolderDraft,
     openFolderMoveDraft: openWikiFolderMoveDraft,
@@ -74,6 +77,8 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     showNotice: showIngestNotice,
     startMarkdownImport,
     selectImportFolder,
+    submitAddData: submitKnowledgeAddData,
+    submitKnowledgeAddData: legacySubmitKnowledgeAddData,
     syncLayout: syncWikiLayout,
     syncSourceDirtyUi: syncWikiSourceDirtyUi,
     treeLayer: wikiTreeLayer,
@@ -81,6 +86,45 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     withUiBusy
   } = actions;
   let explorerResizeState = null;
+
+  function trapAddDataFocus(event) {
+    const layer = host.querySelector('[data-knowledge-add-data-layer]');
+    if (!layer || event.key !== 'Tab') return false;
+    const focusable = Array.from(layer.querySelectorAll('button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [href], [tabindex]:not([tabindex="-1"])'))
+      .filter((element: any) => !element.hidden && (element.getClientRects?.().length || 0) > 0);
+    if (!focusable.length) return false;
+    const first: any = focusable[0];
+    const last: any = focusable[focusable.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+      return true;
+    }
+    if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+      return true;
+    }
+    return false;
+  }
+
+  function synchronizeAddDataChangeSetResult() {
+    const flow = state.knowledgeAddData;
+    if (!flow?.open || flow.step !== 'wiki_review' || !flow.changeSetIds.length) return flow || null;
+    const changeSets = flow.changeSetIds.map((id) => {
+      const live = findWikiChangeSet(id);
+      const result = flow.changeSetResults?.[id];
+      return live || (result ? {
+        id,
+        status: result.status,
+        items: result.paths.map((targetPath) => ({ targetPath }))
+      } : null);
+    }).filter(Boolean);
+    const terminal = new Set(['applied', 'rejected']);
+    if (!changeSets.length || changeSets.some((row) => !terminal.has(String(row.status || '').toLowerCase()))) return flow;
+    const paths = changeSets.flatMap((row) => flow.changeSetResults?.[row.id]?.paths || []);
+    return addData.markResult({ paths });
+  }
 
   const applyExplorerWidth = (width) => {
     const nextWidth = layout.setExplorerWidth?.(width) ?? width;
@@ -338,6 +382,17 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
   });
 
   host.addEventListener('keydown', (event) => {
+    if (state.knowledgeAddData?.open) {
+      if (trapAddDataFocus(event)) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        const returnSelector = addData.active().returnFocusSelector;
+        addData.close();
+        renderKnowledgeWorkbench();
+        resizeHost.requestAnimationFrame?.(() => host.querySelector(returnSelector)?.focus());
+        return;
+      }
+    }
     if (event.key === 'Escape' && state.wikiDocumentInfoDrawerOpen) {
       event.preventDefault();
       layout.closeOverlays?.();
@@ -545,12 +600,24 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     }
     const addDataNext = event.target.closest('[data-knowledge-add-data-next]');
     if (addDataNext) {
-      actions.advanceKnowledgeAddData?.();
+      void (advanceKnowledgeAddData || legacyAdvanceKnowledgeAddData)?.();
       return;
     }
     const addDataSubmit = event.target.closest('[data-knowledge-submit-add-data]');
     if (addDataSubmit) {
-      actions.submitKnowledgeAddData?.();
+      void (submitKnowledgeAddData || legacySubmitKnowledgeAddData)?.();
+      return;
+    }
+    const addDataResult = event.target.closest('[data-knowledge-open-add-data-result]');
+    if (addDataResult) {
+      void openKnowledgeAddDataResult(addDataResult.dataset.knowledgeOpenAddDataResult || '').then(() => {
+        resizeHost.requestAnimationFrame?.(() => {
+          const heading = host.querySelector('.wiki-source-read-header h2, .wiki-page-header h2');
+          if (!heading) return;
+          heading.setAttribute('tabindex', '-1');
+          heading.focus();
+        });
+      });
       return;
     }
     const addDataRestart = event.target.closest('[data-knowledge-restart-add-data]');
@@ -723,13 +790,21 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
 
     const wikiApplyChangeSetButton = event.target.closest('[data-wiki-apply-change-set]');
     if (wikiApplyChangeSetButton) {
-      void applyWikiChangeSet(wikiApplyChangeSetButton.dataset.wikiApplyChangeSet || '');
+      const id = wikiApplyChangeSetButton.dataset.wikiApplyChangeSet || '';
+      void Promise.resolve(applyWikiChangeSet(id)).then(() => {
+        synchronizeAddDataChangeSetResult();
+        renderKnowledgeWorkbench();
+      });
       return;
     }
 
     const wikiRejectChangeSetButton = event.target.closest('[data-wiki-reject-change-set]');
     if (wikiRejectChangeSetButton) {
-      void rejectWikiChangeSet(wikiRejectChangeSetButton.dataset.wikiRejectChangeSet || '');
+      const id = wikiRejectChangeSetButton.dataset.wikiRejectChangeSet || '';
+      void Promise.resolve(rejectWikiChangeSet(id)).then(() => {
+        synchronizeAddDataChangeSetResult();
+        renderKnowledgeWorkbench();
+      });
       return;
     }
 
@@ -785,7 +860,13 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
 
     const wikiJobCancelButton = event.target.closest('[data-job-cancel]');
     if (wikiJobCancelButton) {
-      void cancelJob(wikiJobCancelButton.dataset.jobCancel || '');
+      const addDataLayer = wikiJobCancelButton.closest('[data-knowledge-add-data-layer]');
+      void Promise.resolve(cancelJob(wikiJobCancelButton.dataset.jobCancel || '')).then(() => {
+        if (addDataLayer && state.knowledgeAddData?.open) {
+          addData.markResult({ error: '작업을 취소했습니다.' });
+          renderKnowledgeWorkbench();
+        }
+      });
       return;
     }
 

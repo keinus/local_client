@@ -545,7 +545,24 @@ async function checkKnowledgeAddDataDelegation() {
   let renderCount = 0;
   let advanceCount = 0;
   let submitCount = 0;
+  let cancelCount = 0;
   const focusedSelectors = [];
+  let document;
+  const firstDialogControl: any = {
+    hidden: false,
+    closest() { return null; },
+    getClientRects() { return [{}]; },
+    focus() { document.activeElement = this; }
+  };
+  const lastDialogControl: any = {
+    hidden: false,
+    closest() { return null; },
+    getClientRects() { return [{}]; },
+    focus() { document.activeElement = this; }
+  };
+  const addDataLayer = {
+    querySelectorAll() { return [firstDialogControl, lastDialogControl]; }
+  };
   const fields = {
     '[data-knowledge-add-data-paste-title]': { value: 'Delegated paste' },
     '[data-knowledge-add-data-paste-tags]': { value: 'one, two' },
@@ -556,8 +573,9 @@ async function checkKnowledgeAddDataDelegation() {
     confirm() { return true; },
     requestAnimationFrame(callback) { callback(); }
   };
-  const document = {
+  document = {
     defaultView: resizeHost,
+    activeElement: null,
     documentElement: { classList: { add() {}, remove() {} } },
     getElementById() { return null; }
   };
@@ -569,6 +587,7 @@ async function checkKnowledgeAddDataDelegation() {
       listeners.set(type, rows);
     },
     querySelector(selector) {
+      if (selector === '[data-knowledge-add-data-layer]') return addDataLayer;
       if (fields[selector]) return fields[selector];
       return { focus() { focusedSelectors.push(selector); } };
     },
@@ -579,6 +598,7 @@ async function checkKnowledgeAddDataDelegation() {
     state,
     addData,
     actions: {
+      cancelJob() { cancelCount += 1; return Promise.resolve({ ok: true }); },
       advanceKnowledgeAddData() { advanceCount += 1; },
       handleTreeScroll() {},
       parseTags: (value) => String(value).split(',').map((tag) => tag.trim()).filter(Boolean),
@@ -588,6 +608,9 @@ async function checkKnowledgeAddDataDelegation() {
   });
   const fire = (type, target) => {
     for (const listener of listeners.get(type) || []) listener({ target });
+  };
+  const fireEvent = (type, event) => {
+    for (const listener of listeners.get(type) || []) listener(event);
   };
   const targetFor = (selector, dataset: any = {}, extra: any = {}) => ({
     dataset,
@@ -607,6 +630,33 @@ async function checkKnowledgeAddDataDelegation() {
   fire('input', targetFor('[data-knowledge-add-data-paste-title]'));
   assert(addData.active().paste.title === 'Delegated paste', 'paste input delegation missing');
   assert(addData.active().paste.tags.join('|') === 'one|two', 'paste tag parsing missing');
+  let focusTrapPrevented = 0;
+  document.activeElement = firstDialogControl;
+  fireEvent('keydown', {
+    target: firstDialogControl,
+    key: 'Tab',
+    shiftKey: true,
+    preventDefault() { focusTrapPrevented += 1; }
+  });
+  assert(document.activeElement === lastDialogControl && focusTrapPrevented === 1, 'Shift+Tab must wrap to the last data-add control');
+  document.activeElement = lastDialogControl;
+  fireEvent('keydown', {
+    target: lastDialogControl,
+    key: 'Tab',
+    shiftKey: false,
+    preventDefault() { focusTrapPrevented += 1; }
+  });
+  assert(document.activeElement === firstDialogControl && focusTrapPrevented === 2, 'Tab must wrap to the first data-add control');
+  const pasteBeforeEscape = JSON.stringify(addData.active().paste);
+  fireEvent('keydown', {
+    target: firstDialogControl,
+    key: 'Escape',
+    shiftKey: false,
+    preventDefault() { focusTrapPrevented += 1; }
+  });
+  assert(addData.active().open === false, 'Escape must close the data-add dialog');
+  assert(JSON.stringify(addData.active().paste) === pasteBeforeEscape, 'Escape close must preserve the data-add draft');
+  fire('click', targetFor('[data-knowledge-add-data]'));
   fire('input', targetFor('[data-knowledge-add-data-combined-title]', {}, { value: 'Delegated collection' }));
   assert(addData.active().combinedTitle === 'Delegated collection', 'combined title input delegation missing');
   fire('click', targetFor('[data-knowledge-add-data-next]'));
@@ -630,6 +680,22 @@ async function checkKnowledgeAddDataDelegation() {
   fire('change', fileInput);
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert(addData.active().candidates[0]?.title === 'Event', 'file input delegation missing');
+
+  state.knowledgeAddData = null;
+  addData.open('kb_zip');
+  addData.markProgress();
+  const cancelTarget = {
+    dataset: { jobCancel: 'kb-job-1' },
+    closest(selector) {
+      if (selector === '[data-job-cancel]' || selector === '[data-knowledge-add-data-layer]') return this;
+      return null;
+    }
+  };
+  fire('click', cancelTarget);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert(cancelCount === 1, 'data-add job cancellation must use the existing cancel action');
+  assert(addData.active().step === 'result' && addData.active().busy === false, 'data-add cancellation must clear progress busy state');
+  assert(addData.active().error === '작업을 취소했습니다.', 'data-add cancellation must render an inline result error');
 }
 
 function checkKnowledgeAddDataStartsClosed() {
@@ -1085,6 +1151,8 @@ async function main() {
     'moveDocument', 'bulkMoveDocuments',
     'bulkDeleteDocuments', 'exportKbZip', 'importKbZip',
     'selectImportFolder', 'startMarkdownImport', 'createFolder',
+    'advanceAddData', 'submitAddData', 'startBlankWikiFromAddData',
+    'openAddDataResult', 'onMarkdownImportCompleted', 'onKbImportCompleted',
     'renameFolder', 'moveFolder', 'deleteFolder', 'reorderDocuments',
     'createRawSource', 'createChangeSetFromSource', 'saveDocument',
     'deleteDocument', 'saveMaterializedDocument', 'cancelJob'

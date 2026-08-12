@@ -336,6 +336,9 @@ function assertUsableReviewLayout(layout, expectedViewport, options: any = {}) {
 
 function buildLifecycleExpression() {
   const rawPath = 'raw/ui-smoke-source.md';
+  const addDataRawPath = 'raw/data-add-paste-source.md';
+  const addDataTitle = 'Data Add Paste Source';
+  const addDataBody = '# Data Add Paste Source\n\nCreated through the reviewed Source-only intake flow.';
   const initialBody = '# KB lifecycle UI source\n\nHome | Docs | Contact\n\n## Source facts\n\nInitial source fact for the rendered lifecycle smoke.\n\nRequired literal: `MISSING_LITERAL_20260729`.\n\n- The lifecycle review keeps source edits visible.\n- The saved Wiki must preserve the reviewed Markdown.';
   const savedMarker = 'Rendered source edit marker: revision two.';
   const directEditMarker = 'Rendered direct Wiki edit marker.';
@@ -343,6 +346,9 @@ function buildLifecycleExpression() {
   return `
     (async () => {
       const rawPath = ${JSON.stringify(rawPath)};
+      const addDataRawPath = ${JSON.stringify(addDataRawPath)};
+      const addDataTitle = ${JSON.stringify(addDataTitle)};
+      const addDataBody = ${JSON.stringify(addDataBody)};
       const initialBody = ${JSON.stringify(initialBody)};
       const savedMarker = ${JSON.stringify(savedMarker)};
       const directEditMarker = ${JSON.stringify(directEditMarker)};
@@ -435,6 +441,46 @@ function buildLifecycleExpression() {
         return api && typeof api.wikiAddRawSource === 'function' && typeof api.wikiCreateChangeSet === 'function' ? api : null;
       }, 45000);
       await appApi.wikiInit();
+      const knowledgeNav = await waitFor('knowledge_nav', () => document.querySelector('[data-view="knowledge"]'), 45000);
+      markStep('open_knowledge');
+      knowledgeNav.click();
+      await waitFor('knowledge_view', () => {
+        const view = document.getElementById('view-knowledge');
+        return view && !view.classList.contains('hidden') ? view : null;
+      });
+
+      markStep('add_data_paste_source_only');
+      (await waitFor('add_data_open', () => document.querySelector('[data-knowledge-add-data]'))).click();
+      (await waitFor('add_data_paste_mode', () => document.querySelector('[data-knowledge-add-data-mode="paste"]'))).click();
+      const pasteTitle = await waitFor('add_data_paste_title', () => document.querySelector('[data-knowledge-add-data-paste-title]'));
+      const pasteBody = document.querySelector('[data-knowledge-add-data-paste-body]');
+      pasteTitle.value = addDataTitle;
+      pasteTitle.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: addDataTitle }));
+      pasteBody.value = addDataBody;
+      pasteBody.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: addDataBody }));
+      (await waitFor('add_data_review_next', () => document.querySelector('[data-knowledge-add-data-next]:not([disabled])'))).click();
+      await waitFor('add_data_paste_review', () => document.querySelector('[data-knowledge-add-data-candidate="paste"]'));
+      (await waitFor('add_data_organize_next', () => document.querySelector('[data-knowledge-add-data-next]:not([disabled])'))).click();
+      const sourceOnly = await waitFor('add_data_source_only', () => document.querySelector('[data-knowledge-add-data-organization][value="source_only"]'));
+      sourceOnly.click();
+      (await waitFor('add_data_submit', () => document.querySelector('[data-knowledge-submit-add-data]:not([disabled])'))).click();
+      const addDataResult = await waitFor('add_data_source_result', () => findByData(
+        '[data-knowledge-open-add-data-result]',
+        'knowledgeOpenAddDataResult',
+        addDataRawPath
+      ));
+      const savedAddDataSource = await appApi.wikiGetDoc({ path: addDataRawPath });
+      if (!savedAddDataSource || String(savedAddDataSource.layer || '') !== 'raw') throw new Error('add_data_source_not_saved');
+      addDataResult.click();
+      const openedAddDataSource = await waitFor('add_data_source_opened', () => {
+        const activeTab = document.querySelector('[data-knowledge-tab="raw"].active');
+        const detail = findByData('[data-wiki-source-body]', 'wikiSourceBody', addDataRawPath);
+        const heading = document.querySelector('.wiki-source-read-header h2');
+        return activeTab && detail && document.activeElement === heading && String(heading?.textContent || '').trim() === addDataTitle
+          ? { path: addDataRawPath, title: String(heading.textContent || '').trim(), headingFocused: true }
+          : null;
+      });
+
       markStep('seed_source');
       await appApi.wikiAddRawSource({
         path: rawPath,
@@ -444,13 +490,6 @@ function buildLifecycleExpression() {
         bodyMarkdown: initialBody
       });
 
-      const knowledgeNav = await waitFor('knowledge_nav', () => document.querySelector('[data-view="knowledge"]'), 45000);
-      markStep('open_knowledge');
-      knowledgeNav.click();
-      await waitFor('knowledge_view', () => {
-        const view = document.getElementById('view-knowledge');
-        return view && !view.classList.contains('hidden') ? view : null;
-      });
       findByData('[data-knowledge-tab]', 'knowledgeTab', 'raw')?.click();
       await waitFor('raw_tab', () => document.querySelector('[data-knowledge-tab="raw"].active'));
       const refreshButton = document.querySelector('[data-wiki-refresh="all"]');
@@ -808,6 +847,7 @@ function buildLifecycleExpression() {
       return {
         ok: true,
         page: { url: location.href, title: document.title },
+        addDataSource: openedAddDataSource,
         rawPath,
         targetPath,
         beforeRevision,
@@ -990,6 +1030,8 @@ async function main() {
     assert(result?.ok === true, `expected lifecycle result: ${JSON.stringify(result)}`);
     assert(String(result.page?.url || '').includes('index.html'), `unexpected Electron page URL: ${result.page?.url}`);
     assert(String(result.page?.title || '').trim().length > 0, 'Electron page title should be present');
+    assert(result.addDataSource?.path === 'raw/data-add-paste-source.md' && result.addDataSource?.title === 'Data Add Paste Source' && result.addDataSource?.headingFocused === true,
+      `paste Source-only intake should reopen the created raw Source: ${JSON.stringify(result.addDataSource)}`);
     assert(result.savedRevision === result.beforeRevision + 1, `Source save should create exactly one revision: ${JSON.stringify(result)}`);
     assert(result.optimisticPayloadGuarded === true, 'stale Source revision/hash payload should be rejected');
     assert(result.reviewEvidence?.editorCount === 1, `change-set review should render exactly one editable draft: ${JSON.stringify(result.reviewEvidence)}`);
