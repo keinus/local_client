@@ -81,6 +81,13 @@ function createKnowledgeView(dependencies: any = {}) {
     const collapsed = Boolean(state.wikiExplorerCollapsed) && state.knowledgeTab === 'wiki';
     stageBody.style.setProperty('--wiki-explorer-width', `${width}px`);
     stageBody.classList.toggle('wiki-explorer-collapsed', collapsed);
+    const overlayMode = editor.isExplorerDrawerMode?.() || false;
+    stageBody.setAttribute('data-explorer-drawer', overlayMode && state.wikiExplorerDrawerOpen ? 'open' : 'closed');
+    const listButton = document.querySelector('[data-knowledge-open-document-list]');
+    if (listButton) {
+      listButton.hidden = !overlayMode && !state.wikiExplorerCollapsed;
+      listButton.setAttribute('aria-expanded', state.wikiExplorerDrawerOpen ? 'true' : 'false');
+    }
     const resizer = stageBody.querySelector('[data-wiki-explorer-resizer]');
     if (resizer) {
       resizer.setAttribute('aria-valuenow', String(width));
@@ -1128,7 +1135,7 @@ function createKnowledgeView(dependencies: any = {}) {
 
     const stageBody = document.querySelector('.knowledge-stage-body');
     if (stageBody) {
-      stageBody.dataset.mobilePane = editor.currentMobilePane(Boolean(activeSelectedDoc));
+      stageBody.setAttribute('data-mobile-pane', editor.currentMobilePane(Boolean(activeSelectedDoc)));
     }
     syncWikiLayout();
   }
@@ -1162,6 +1169,7 @@ function createKnowledgeView(dependencies: any = {}) {
     showNotice: showKnowledgeNotice,
     renderSummary: renderKnowledgeSummary,
     renderWorkbench: renderKnowledgeWorkbench,
+    syncLayout: syncWikiLayout,
     setDetailHtml: setKnowledgeDetailHtml,
     renderMarkdownHosts: renderWikiMarkdownHosts,
     refreshInputFocus: focusWikiFolderDraftName,

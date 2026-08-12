@@ -246,10 +246,14 @@ function createKnowledgeEditor(dependencies: any = {}) {
 
   function isKnowledgeStackMode() {
     try {
-      return Boolean(window.matchMedia && window.matchMedia('(max-width: 980px), (max-width: 1080px) and (orientation: portrait)').matches);
+      return Boolean(globalThis.matchMedia?.('(max-width: 760px)').matches);
     } catch {
       return false;
     }
+  }
+
+  function isExplorerDrawerMode() {
+    return Boolean(globalThis.matchMedia?.('(max-width: 1179px)').matches);
   }
 
   function setKnowledgeMobilePane(pane) {
@@ -540,6 +544,7 @@ function createKnowledgeEditor(dependencies: any = {}) {
     clearEditorBaseline: clearWikiEditorBaseline,
     confirmNavigation: confirmWikiSourceNavigation,
     isStackMode: isKnowledgeStackMode,
+    isExplorerDrawerMode,
     setMobilePane: setKnowledgeMobilePane,
     chipFieldLimitForId,
     chipFieldValuesFromId,

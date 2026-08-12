@@ -59,7 +59,7 @@ const VIEWPORTS = Object.freeze([
 ]);
 
 const repoRoot = path.resolve(__dirname, '..', '..');
-const allowedCaptureRoot = path.join(repoRoot, 'output', 'cross-surface-slate-redesign');
+const allowedCaptureRoot = path.join(repoRoot, 'output');
 
 function resolveCaptureDir(rawValue) {
   if (!rawValue) return '';
@@ -134,6 +134,15 @@ function snapshotExpression(viewCase) {
       const rootRect = root.getBoundingClientRect();
       const surfaceRect = surface.getBoundingClientRect();
       const headerRect = header.getBoundingClientRect();
+      const rectSnapshot = (selector) => {
+        const rect = document.querySelector(selector)?.getBoundingClientRect();
+        return rect ? {
+          left: Math.round(rect.left),
+          right: Math.round(rect.right),
+          width: Math.round(rect.width),
+          height: Math.round(rect.height)
+        } : { left: 0, right: 0, width: 0, height: 0 };
+      };
       const guardedSurfaces = guardSelectors.flatMap((selector) =>
         [...document.querySelectorAll(selector)].map((element) => ({
           selector,
@@ -200,7 +209,10 @@ function snapshotExpression(viewCase) {
         headerRect: {
           width: Math.round(headerRect.width),
           height: Math.round(headerRect.height)
-        }
+        },
+        sidebarRect: rectSnapshot('.knowledge-sidebar'),
+        detailRect: rectSnapshot('.knowledge-detail'),
+        readerRect: rectSnapshot('.wiki-reader-content')
       };
     })();
   `;
@@ -260,6 +272,13 @@ function assertSnapshot(snapshot, viewport, viewCase) {
   assert(snapshot.surfaceRect.width > 0 && snapshot.surfaceRect.height > 0, `${viewCase.key} surface collapsed at ${viewport.width}px`);
   assert(snapshot.rootRect.left >= 0, `${viewCase.key} root escaped left at ${viewport.width}px`);
   assert(snapshot.rootRect.right <= viewport.width + 1, `${viewCase.key} root escaped right at ${viewport.width}px`);
+  if (viewCase.key === 'knowledge' && viewport.width === 1440) {
+    assert(snapshot.sidebarRect.width >= 180 && snapshot.sidebarRect.width <= 280, 'desktop Wiki explorer width drifted');
+    assert(snapshot.detailRect.width >= snapshot.surfaceRect.width * 0.75, 'desktop reader lost dominant width');
+  }
+  if (viewCase.key === 'knowledge' && viewport.width === 1024) {
+    assert(snapshot.detailRect.width >= snapshot.surfaceRect.width * 0.9, '1024px reader should own the stage');
+  }
   if (viewCase.key === 'knowledge' && viewport.width === 760) {
     assert(snapshot.headerRect.height <= 220, `Knowledge mobile command header is too tall: ${snapshot.headerRect.height}`);
     assert(

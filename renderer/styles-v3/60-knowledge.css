@@ -141,6 +141,10 @@
   overflow: hidden;
 }
 
+#view-knowledge .wiki-explorer-drawer-backdrop {
+  display: none;
+}
+
 .wiki-explorer {
   color: var(--v3-text);
   background: var(--v3-nav);

@@ -1168,6 +1168,32 @@ async function main() {
       `explorer command font should scale with the available panel width: ${JSON.stringify(readerEvidence?.commandLayouts)}`);
     assert(Number(readerEvidence?.horizontalOverflow || 0) <= 1 && readerEvidence?.revisionUiAbsent === true,
       `reader should avoid overflow and removed revision UI: ${JSON.stringify(readerEvidence)}`);
+    const resizeSelectionEvidence: Array<any> = [];
+    for (const viewport of [
+      { width: 1024, height: 800 },
+      { width: 760, height: 900 },
+      { width: 1440, height: 1024 }
+    ]) {
+      await client.send('Emulation.setDeviceMetricsOverride', {
+        ...viewport,
+        deviceScaleFactor: 1,
+        mobile: false
+      });
+      await sleep(150);
+      resizeSelectionEvidence.push(await client.evaluate(`
+        (() => {
+          const targetPath = ${JSON.stringify(result.targetPath)};
+          const reader = document.querySelector('[data-wiki-markdown-doc="' + CSS.escape(targetPath) + '"]');
+          return {
+            viewport: innerWidth,
+            selectedPath: String(reader?.dataset?.wikiMarkdownDoc || ''),
+            mobilePane: String(document.querySelector('.knowledge-stage-body')?.getAttribute('data-mobile-pane') || '')
+          };
+        })()
+      `));
+    }
+    assert(resizeSelectionEvidence.every((entry) => entry?.selectedPath === result.targetPath),
+      `selected Wiki document must survive 1440→1024→760→1440 resize: ${JSON.stringify(resizeSelectionEvidence)}`);
     const readerScreenshot: any = await client.send('Page.captureScreenshot', { format: 'png', fromSurface: true });
     const readerBytes = Buffer.from(String(readerScreenshot?.data || ''), 'base64');
     assert(readerBytes.length > 1000, 'expanded reader screenshot should contain pixels');

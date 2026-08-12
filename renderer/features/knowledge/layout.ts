@@ -60,6 +60,11 @@ function createKnowledgeLayout(dependencies: any = {}) {
     return state.wikiExplorerCollapsed;
   }
 
+  function toggleExplorerDrawer(open = !state.wikiExplorerDrawerOpen) {
+    state.wikiExplorerDrawerOpen = Boolean(open);
+    return state.wikiExplorerDrawerOpen;
+  }
+
   function toggleDocumentInfo(open = !state.wikiDocumentInfoDrawerOpen) {
     state.wikiDocumentInfoDrawerOpen = Boolean(open);
     return state.wikiDocumentInfoDrawerOpen;
@@ -74,6 +79,7 @@ function createKnowledgeLayout(dependencies: any = {}) {
     hydrate,
     setExplorerWidth,
     toggleExplorer,
+    toggleExplorerDrawer,
     toggleDocumentInfo,
     closeOverlays
   };
