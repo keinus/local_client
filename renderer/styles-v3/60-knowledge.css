@@ -745,6 +745,17 @@
   overflow: visible;
 }
 
+#view-knowledge .wiki-page-main {
+  width: 100%;
+  min-width: 0;
+}
+
+#view-knowledge .wiki-reader-content,
+#view-knowledge .wiki-document-canvas .knowledge-editor-form {
+  width: min(860px, calc(100% - 48px));
+  margin-inline: auto;
+}
+
 .wiki-page-header,
 .knowledge-editor-head,
 .knowledge-detail-topbar {
@@ -773,6 +784,11 @@
   font-size: clamp(25px, 3vw, 36px);
   line-height: 1.18;
   letter-spacing: -0.035em;
+}
+
+#view-knowledge .wiki-page-title-block h2 {
+  font-size: clamp(28px, 2.4vw, 32px);
+  line-height: 1.2;
 }
 
 .wiki-page-header-badges,
@@ -832,6 +848,12 @@
 .wiki-page-markdown-section .markdown-document {
   max-width: 820px;
   margin: 0 auto;
+}
+
+#view-knowledge .wiki-page-markdown-section .markdown-document {
+  max-width: 860px;
+  font-size: 17px;
+  line-height: 1.7;
 }
 
 .wiki-page-markdown-section .markdown-viewer p,
@@ -948,6 +970,17 @@
   background: var(--v3-surface-soft);
 }
 
+#view-knowledge .wiki-page-markdown-section .markdown-viewer th {
+  background: var(--surface-dark-soft);
+  color: var(--text-main);
+}
+
+#view-knowledge .wiki-page-markdown-section .markdown-viewer td {
+  background: var(--surface-muted);
+  color: var(--text);
+  border-color: var(--line);
+}
+
 .wiki-page-markdown-section .markdown-viewer th,
 .wiki-page-markdown-section .markdown-viewer td {
   padding: 11px 13px;
@@ -972,6 +1005,17 @@
   padding: 10px 18px;
   background: var(--v3-surface);
   backdrop-filter: none;
+}
+
+#view-knowledge .wiki-editor-sticky-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 4;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 0;
+  background: linear-gradient(180deg, transparent, var(--surface) 32%);
 }
 
 .knowledge-body-field textarea,

@@ -50,6 +50,13 @@ function main() {
   assert(view.includes('role="combobox"'), 'Wiki search input should expose combobox semantics');
   assert(view.includes('aria-autocomplete="list"'), 'Wiki search input should expose list autocomplete semantics');
   assert(view.includes('data-wiki-search-result'), 'Wiki search results should expose direct selection actions');
+  assert(view.includes('data-wiki-toggle-document-info'), 'document-info action missing');
+  assert(view.includes('role="complementary"'), 'document info must be a complementary region');
+  assert(view.includes('aria-label="문서 정보"'), 'document-info accessible name missing');
+  assert(view.includes('wiki-editor-sticky-actions'), 'editor sticky actions missing');
+  assert(styles.includes('max-width: 860px'), 'reader max width must be 860px');
+  assert(styles.includes('font-size: 17px'), 'reader font size must be 17px');
+  assert(styles.includes('line-height: 1.7'), 'reader line height must be 1.7');
   for (const key of ['ArrowUp', 'ArrowDown', 'Enter', 'Escape']) {
     assert(events.includes(`'${key}'`), `Wiki search keyboard handler missing ${key}`);
   }

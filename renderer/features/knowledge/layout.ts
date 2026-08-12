@@ -43,8 +43,8 @@ function createKnowledgeLayout(dependencies: any = {}) {
     state.wikiExplorerCollapsed = storedCollapsed === null
       ? Boolean(state.wikiExplorerCollapsed)
       : storedCollapsed === 'true';
-    state.wikiSourceDrawerOpen = false;
-    state.wikiOutlineDrawerOpen = false;
+    state.wikiDocumentInfoDrawerOpen = false;
+    state.wikiExplorerDrawerOpen = false;
     return state;
   }
 
@@ -60,30 +60,22 @@ function createKnowledgeLayout(dependencies: any = {}) {
     return state.wikiExplorerCollapsed;
   }
 
-  function toggleSourceDrawer(open = !state.wikiSourceDrawerOpen) {
-    state.wikiSourceDrawerOpen = Boolean(open);
-    if (state.wikiSourceDrawerOpen) state.wikiOutlineDrawerOpen = false;
-    return state.wikiSourceDrawerOpen;
+  function toggleDocumentInfo(open = !state.wikiDocumentInfoDrawerOpen) {
+    state.wikiDocumentInfoDrawerOpen = Boolean(open);
+    return state.wikiDocumentInfoDrawerOpen;
   }
 
-  function toggleOutlineDrawer(open = !state.wikiOutlineDrawerOpen) {
-    state.wikiOutlineDrawerOpen = Boolean(open);
-    if (state.wikiOutlineDrawerOpen) state.wikiSourceDrawerOpen = false;
-    return state.wikiOutlineDrawerOpen;
-  }
-
-  function closeDrawers() {
-    state.wikiSourceDrawerOpen = false;
-    state.wikiOutlineDrawerOpen = false;
+  function closeOverlays() {
+    state.wikiDocumentInfoDrawerOpen = false;
+    state.wikiExplorerDrawerOpen = false;
   }
 
   return {
     hydrate,
     setExplorerWidth,
     toggleExplorer,
-    toggleSourceDrawer,
-    toggleOutlineDrawer,
-    closeDrawers
+    toggleDocumentInfo,
+    closeOverlays
   };
 }
 

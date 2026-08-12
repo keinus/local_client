@@ -370,7 +370,7 @@ function createKnowledgeEditor(dependencies: any = {}) {
       : `<button type="button" data-wiki-save-doc="${escAttr(doc.path)}">저장</button>`;
     return `
       ${saveButton}
-      <button type="button" class="secondary" data-wiki-cancel-edit="1">취소</button>
+      <button type="button" class="secondary" data-wiki-cancel-edit="${escAttr(doc.path || '1')}">취소</button>
       ${!createMode ? wikiDeleteButtonHtml(doc) : ''}
     `;
   }

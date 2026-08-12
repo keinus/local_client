@@ -511,12 +511,12 @@ const phase5OwnerContracts = [
   ['renderer/features/knowledge/layout.ts', 'createKnowledgeLayout', [
     'createKnowledgeLayout', 'preferenceStorage', 'clampExplorerWidth',
     'persist', 'hydrate', 'setExplorerWidth', 'toggleExplorer',
-    'toggleSourceDrawer', 'toggleOutlineDrawer', 'closeDrawers'
+    'toggleDocumentInfo', 'closeOverlays'
   ]],
   ['renderer/features/knowledge/library.ts', 'createKnowledgeLibrary', [
     'createKnowledgeLibrary', 'preferenceStorage', 'readJson', 'write', 'hydrate',
     'preferredDocument', 'rememberSelection', 'rememberReaderScroll', 'readerScrollFor',
-    'moveSearchSelection', 'resetSearchSelection'
+    'moveSearchSelection', 'resetSearchSelection', 'searchResultRows'
   ]],
   ['renderer/features/knowledge/tree.ts', 'createKnowledgeTree', [
     'createKnowledgeTree', 'wikiSearchMatches', 'wikiPageCategory',
@@ -622,8 +622,10 @@ const phase5OwnerContracts = [
     'renderMaterializedDocEditor', 'renderWikiSourceReadHeader',
     'renderWikiDocContextSection', 'renderWikiDocContextPanel',
     'wikiLintSummaryText', 'renderWikiLintPanel', 'wikiSourceLinkIsStale',
-    'renderWikiSourceDrawer', 'renderWikiOutlineDrawer', 'renderWikiReadDetail',
+    'wikiDocumentHeadings', 'renderWikiDocumentInfoDrawer', 'renderWikiReadDetail',
     'renderWikiDocDetail', 'renderWikiDocRelations',
+    'renderKnowledgeLibrarySkeleton', 'renderWikiSearchResults',
+    'renderWikiExplorer', 'renderSourceExplorer',
     'renderWikiKnowledgeWorkbench', 'renderKnowledgeWorkbench',
     'renderKnowledgeView', 'renderKnowledgeImportStatuses'
   ]],
@@ -699,7 +701,7 @@ const phase5FactoryContracts = [
     factoryName: 'createKnowledgeLayout',
     members: [
       'hydrate', 'setExplorerWidth', 'toggleExplorer',
-      'toggleSourceDrawer', 'toggleOutlineDrawer', 'closeDrawers'
+      'toggleDocumentInfo', 'closeOverlays'
     ]
   },
   {
@@ -707,7 +709,7 @@ const phase5FactoryContracts = [
     factoryName: 'createKnowledgeLibrary',
     members: [
       'hydrate', 'preferredDocument', 'rememberSelection', 'rememberReaderScroll',
-      'readerScrollFor', 'moveSearchSelection', 'resetSearchSelection'
+      'readerScrollFor', 'moveSearchSelection', 'resetSearchSelection', 'searchResultRows'
     ]
   },
   {
@@ -769,7 +771,7 @@ const phase5FactoryContracts = [
     members: [
       'mount', 'render', 'showNotice', 'renderSummary', 'renderWorkbench',
       'setDetailHtml', 'renderMarkdownHosts', 'refreshInputFocus',
-      'renderImportStatuses', 'sourceDisplayTitle'
+      'restoreInputFocus', 'renderImportStatuses', 'sourceDisplayTitle'
     ]
   },
   {
@@ -2689,6 +2691,23 @@ function main() {
 
   const repoRoot = path.resolve(__dirname, '..', '..');
   const sources = readRendererSources(repoRoot);
+  const layoutMembers = rendererFactoryMemberNames(
+    sources,
+    'renderer/features/knowledge/layout.ts',
+    'createKnowledgeLayout'
+  );
+  const knowledgeViewText = rendererSourceText(sources, 'renderer/features/knowledge/view.ts');
+  const knowledgeStylesText = fs.readFileSync(
+    path.join(repoRoot, 'renderer', 'styles-v3', '60-knowledge.css'),
+    'utf8'
+  );
+  assert(layoutMembers.includes('toggleDocumentInfo'), 'single document-info toggle missing');
+  assert(layoutMembers.includes('closeOverlays'), 'overlay close API missing');
+  assert(knowledgeViewText.includes('renderWikiDocumentInfoDrawer'), 'document-info drawer renderer missing');
+  assert(!knowledgeViewText.includes('renderWikiSourceDrawer'), 'legacy Source drawer must be removed');
+  assert(!knowledgeViewText.includes('renderWikiOutlineDrawer'), 'legacy outline drawer must be removed');
+  assert(knowledgeStylesText.includes('.wiki-page-markdown-section .markdown-viewer td'), 'Wiki table body override missing');
+  assert(knowledgeStylesText.includes('background: var(--surface-muted)'), 'Wiki table body must use a dark surface');
   checkChatAppBoundary(sources);
   assertKnowledgeAppBoundary(rendererSourceText(sources, 'renderer/app.ts'));
   assertAgenticAppBoundary(rendererSourceText(sources, 'renderer/app.ts'));

@@ -1,4 +1,5 @@
 /* eslint-disable no-console */
+const fs = require('node:fs');
 const path = require('node:path');
 const { readRendererSources, rendererSourceText } = require('./renderer-source-index');
 const {
@@ -393,7 +394,7 @@ function checkKnowledgeLayoutPreferences() {
   const layout = createKnowledgeLayout({ state, storage });
   assertExactKeys(layout, [
     'hydrate', 'setExplorerWidth', 'toggleExplorer',
-    'toggleSourceDrawer', 'toggleOutlineDrawer', 'closeDrawers'
+    'toggleDocumentInfo', 'closeOverlays'
   ], 'Knowledge layout API changed');
   layout.hydrate();
   assert(state.wikiExplorerWidth === 280, 'stored explorer width must clamp to 280');
@@ -402,12 +403,12 @@ function checkKnowledgeLayoutPreferences() {
   assert(writes.get('knowledge.wikiExplorerWidth') === '180', 'explorer width preference must persist');
   layout.toggleExplorer(true);
   assert(state.wikiExplorerCollapsed === true, 'explorer must collapse');
-  layout.toggleSourceDrawer(true);
-  assert(state.wikiSourceDrawerOpen === true && state.wikiOutlineDrawerOpen === false, 'Source drawer must close outline drawer');
-  layout.toggleOutlineDrawer(true);
-  assert(state.wikiOutlineDrawerOpen === true && state.wikiSourceDrawerOpen === false, 'outline drawer must close Source drawer');
-  layout.closeDrawers();
-  assert(state.wikiSourceDrawerOpen === false && state.wikiOutlineDrawerOpen === false, 'closeDrawers must close both drawers');
+  layout.toggleDocumentInfo(true);
+  assert(state.wikiDocumentInfoDrawerOpen === true, 'document info drawer must open');
+  state.wikiExplorerDrawerOpen = true;
+  layout.closeOverlays();
+  assert(state.wikiDocumentInfoDrawerOpen === false, 'closeOverlays must close document info');
+  assert(state.wikiExplorerDrawerOpen === false, 'closeOverlays must close responsive explorer');
 }
 
 function checkKnowledgeLibraryPreferences() {
@@ -463,6 +464,7 @@ function checkWikiSearchKeyboardSelection() {
   const { createKnowledgeLibrary } = loadRendererModule(repoRoot, 'renderer/features/knowledge/library.ts');
   const { bindKnowledgeEvents } = loadRendererModule(repoRoot, 'renderer/features/knowledge/events.ts');
   const listeners = new Map();
+  const scrollListeners = [];
   const resizeHost = {
     addEventListener() {},
     requestAnimationFrame(callback) { callback(); }
@@ -475,7 +477,13 @@ function checkWikiSearchKeyboardSelection() {
   };
   const host = {
     ownerDocument: document,
-    addEventListener(type, listener) { listeners.set(type, listener); },
+    addEventListener(type, listener) {
+      if (type === 'scroll') {
+        scrollListeners.push(listener);
+        return;
+      }
+      listeners.set(type, listener);
+    },
     querySelector() { return null; },
     querySelectorAll() { return []; }
   };
@@ -489,6 +497,7 @@ function checkWikiSearchKeyboardSelection() {
     library,
     actions: {
       filteredPages: () => rows,
+      handleTreeScroll() {},
       renderWorkbench() {},
       restoreInputFocus() {},
       isStackMode: () => false,
@@ -510,6 +519,13 @@ function checkWikiSearchKeyboardSelection() {
     preventDefault() {}
   });
   assert(loadedPaths[0] === 'wiki/narrow.md', 'Enter must fall back to the first current result when the active index is stale');
+  const reader = {
+    scrollTop: 38.7,
+    closest(selector) { return selector === '.wiki-page-detail-layout' ? this : null; },
+    querySelector() { return { dataset: { wikiMarkdownDoc: 'wiki/narrow.md' } }; }
+  };
+  for (const listener of scrollListeners) listener({ target: reader });
+  assert(library.readerScrollFor('wiki/narrow.md') === 39, 'reader scroll events must persist the selected document position');
 }
 
 function checkKnowledgeControllerComposition(sources) {
@@ -668,6 +684,22 @@ function main() {
   checkKnowledgeLibraryPreferences();
   checkWikiSearchKeyboardSelection();
   const sources = readRendererSources(repoRoot);
+  const layoutMembers = rendererDeclarationSource(
+    sources,
+    'createKnowledgeLayout'
+  );
+  const viewText = rendererSourceText(sources, 'renderer/features/knowledge/view.ts');
+  const knowledgeStylesText = fs.readFileSync(
+    path.join(repoRoot, 'renderer', 'styles-v3', '60-knowledge.css'),
+    'utf8'
+  );
+  assert(layoutMembers.includes('toggleDocumentInfo'), 'single document-info toggle missing');
+  assert(layoutMembers.includes('closeOverlays'), 'overlay close API missing');
+  assert(viewText.includes('renderWikiDocumentInfoDrawer'), 'document-info drawer renderer missing');
+  assert(!viewText.includes('renderWikiSourceDrawer'), 'legacy Source drawer must be removed');
+  assert(!viewText.includes('renderWikiOutlineDrawer'), 'legacy outline drawer must be removed');
+  assert(knowledgeStylesText.includes('.wiki-page-markdown-section .markdown-viewer td'), 'Wiki table body override missing');
+  assert(knowledgeStylesText.includes('background: var(--surface-muted)'), 'Wiki table body must use a dark surface');
   checkKnowledgeControllerComposition(sources);
   assertFactoryMembers('renderer/features/knowledge/review.ts', 'createKnowledgeReview', [
     'activeMaterializedDocForRaw', 'activeMaterializeStreamForRaw',

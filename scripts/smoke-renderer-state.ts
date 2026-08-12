@@ -73,7 +73,7 @@ function main() {
   const { createRendererState } = stateModule;
   const first = createRendererState({ initialAgenticThreadId: ' agentic-fixed ' });
   guard.assertSilent();
-  assert(Object.keys(first).length === 222, `state property count changed: ${Object.keys(first).length}`);
+  assert(Object.keys(first).length === 220, `state property count changed: ${Object.keys(first).length}`);
   assert(JSON.stringify(first) === JSON.stringify(stateDefaults), 'state defaults or property order changed');
   assert(first.workspaceConversationRailCollapsed === false, 'Chat rail should start expanded');
   assert(first.workspaceConversationDrawerOpen === false, 'Chat drawer should start closed');
@@ -88,8 +88,8 @@ function main() {
   assert(first.wikiDocErrorByPath && typeof first.wikiDocErrorByPath === 'object', 'document reader errors should start as a map');
   assert(first.wikiReaderScrollByPath && typeof first.wikiReaderScrollByPath === 'object', 'reader scroll map missing');
   assert(first.knowledgeAddData === null, 'data-add flow should be lazy');
-  assert(first.wikiSourceDrawerOpen === false, 'Wiki Source drawer should start closed');
-  assert(first.wikiOutlineDrawerOpen === false, 'Wiki outline drawer should start closed');
+  assert(!Object.prototype.hasOwnProperty.call(first, 'wikiSourceDrawerOpen'), 'legacy Wiki Source drawer state must be absent');
+  assert(!Object.prototype.hasOwnProperty.call(first, 'wikiOutlineDrawerOpen'), 'legacy Wiki outline drawer state must be absent');
   assert(first.agenticWorkspacePolicy === null, 'Agentic workspace policy default changed');
   assert(first.agenticThreadId === 'agentic-fixed', 'injected Agentic thread ID normalization changed');
   assert(first.agenticCenterView === 'conversation', 'Agentic center view default changed');

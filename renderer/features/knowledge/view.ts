@@ -321,6 +321,13 @@ function createKnowledgeView(dependencies: any = {}) {
     unmountWikiMarkdownHosts(detail);
     detail.innerHTML = html;
     renderWikiMarkdownHosts(detail);
+    const reader = detail.querySelector('.wiki-page-detail-layout');
+    const path = String(detail.querySelector('[data-wiki-markdown-doc]')?.dataset.wikiMarkdownDoc || '');
+    if (reader && path) {
+      requestAnimationFrame(() => {
+        reader.scrollTop = library.readerScrollFor(path);
+      });
+    }
   }
 
 
@@ -602,71 +609,40 @@ function createKnowledgeView(dependencies: any = {}) {
       || Boolean(linkedHash && currentHash && linkedHash !== currentHash);
   }
 
-  function renderWikiSourceDrawer(doc) {
-    if (!state.wikiSourceDrawerOpen) return '';
-    const sourceLinks = editor.docSourceLinks(doc);
-    const rows = sourceLinks.length
-      ? sourceLinks.map((link) => {
-        const stale = wikiSourceLinkIsStale(link);
-        const updatedAt = link?.raw?.updated_at || link?.current_raw_updated_at || link?.updated_at;
-        return `
-          <article class="wiki-source-drawer-row ${stale ? 'is-stale' : ''}">
-            <div class="wiki-source-drawer-row-copy">
-              <strong>${esc(link.title || link.raw?.title || link.raw_path)}</strong>
-              <span>${esc(link.raw_path || '')}</span>
-              <span>${esc(updatedAt ? `수정 ${safeDateLabel(updatedAt)}` : '현재 Source')}</span>
-            </div>
-            <div class="toolbar wrap">
-              <span class="wiki-status-badge ${stale ? 'warning' : 'good'} compact">${stale ? '갱신 필요' : '최신'}</span>
-              <button type="button" class="secondary slim-btn" data-wiki-open-source="${escAttr(link.raw_path)}">Source 열기</button>
-              <button type="button" class="secondary slim-btn" data-wiki-direct-page-from-source="${escAttr(link.raw_path)}">갱신안 만들기</button>
-            </div>
-          </article>
-        `;
-      }).join('')
-      : '<p class="empty-note">연결된 Source가 없습니다.</p>';
-    return `
-      <div class="wiki-drawer-layer is-open" data-wiki-drawer-layer="source">
-        <button type="button" class="wiki-drawer-backdrop" data-wiki-close-drawers="source" aria-label="Source 패널 닫기"></button>
-        <aside class="wiki-context-drawer wiki-source-drawer" role="dialog" aria-modal="false" aria-label="연결된 Source">
-          <header class="wiki-context-drawer-head">
-            <div>
-              <p class="eyebrow">SOURCE CONTEXT</p>
-              <h3>연결된 Source ${esc(String(sourceLinks.length))}</h3>
-            </div>
-            <button type="button" class="secondary slim-btn" data-wiki-close-drawers="source">닫기</button>
-          </header>
-          <p class="wiki-context-drawer-copy">Source가 바뀌면 Wiki는 갱신 필요로 표시되며 자동 반영되지 않습니다.</p>
-          <div class="wiki-source-drawer-list">${rows}</div>
-          ${renderWikiDocContextPanel(doc)}
-        </aside>
-      </div>
-    `;
-  }
-
-  function renderWikiOutlineDrawer(doc) {
-    if (!state.wikiOutlineDrawerOpen) return '';
-    const headings = String(doc?.body_markdown || '')
+  function wikiDocumentHeadings(doc) {
+    return String(doc?.body_markdown || '')
       .split(/\r?\n/)
       .map((line) => line.match(/^(#{1,4})\s+(.+)$/))
       .filter(Boolean)
       .map((match) => ({ depth: match[1].length, label: match[2].replace(/\s+#+\s*$/, '').trim() }));
+  }
+
+  function renderWikiDocumentInfoDrawer(doc) {
+    if (!state.wikiDocumentInfoDrawerOpen) return '';
+    const headings = wikiDocumentHeadings(doc);
     return `
-      <div class="wiki-drawer-layer is-open" data-wiki-drawer-layer="outline">
-        <button type="button" class="wiki-drawer-backdrop" data-wiki-close-drawers="outline" aria-label="목차 패널 닫기"></button>
-        <aside class="wiki-context-drawer wiki-outline-drawer" role="dialog" aria-modal="false" aria-label="문서 목차">
+      <div class="wiki-drawer-layer is-open" data-wiki-drawer-layer="document-info">
+        <button type="button" class="wiki-drawer-backdrop" data-wiki-close-overlays aria-label="문서 정보 닫기"></button>
+        <aside class="wiki-context-drawer wiki-document-info-drawer" role="complementary" aria-label="문서 정보">
           <header class="wiki-context-drawer-head">
-            <div>
-              <p class="eyebrow">ON THIS PAGE</p>
-              <h3>문서 목차</h3>
-            </div>
-            <button type="button" class="secondary slim-btn" data-wiki-close-drawers="outline">닫기</button>
+            <div><p class="eyebrow">DOCUMENT</p><h3>문서 정보</h3></div>
+            <button type="button" class="secondary slim-btn" data-wiki-close-overlays>닫기</button>
           </header>
-          <nav class="wiki-outline-list" aria-label="Wiki 문서 목차">
-            ${headings.length ? headings.map((heading, index) => `
-              <button type="button" class="wiki-outline-link depth-${escAttr(String(heading.depth))}" data-wiki-scroll-heading="${escAttr(String(index))}">${esc(heading.label)}</button>
-            `).join('') : '<p class="empty-note">표시할 제목이 없습니다.</p>'}
-          </nav>
+          ${renderWikiDocContextPanel(doc)}
+          <section class="wiki-context-section">
+            <div class="wiki-context-section-head"><strong>문서 위치</strong></div>
+            <dl class="wiki-inspector-meta">
+              <div><dt>Path</dt><dd>${esc(doc.path || '')}</dd></div>
+              <div><dt>Revision</dt><dd>${esc(String(doc.revision || 1))}</dd></div>
+            </dl>
+          </section>
+          <section class="wiki-context-section">
+            <div class="wiki-context-section-head"><strong>목차</strong><span>${esc(String(headings.length))}</span></div>
+            <nav class="wiki-outline-list" aria-label="Wiki 문서 목차">
+              ${headings.map((heading, index) => `<button type="button" class="wiki-outline-link depth-${escAttr(String(heading.depth))}" data-wiki-scroll-heading="${escAttr(String(index))}">${esc(heading.label)}</button>`).join('') || '<p class="empty-note">표시할 제목이 없습니다.</p>'}
+            </nav>
+          </section>
+          ${renderWikiLintPanel(doc)}
         </aside>
       </div>
     `;
@@ -678,21 +654,15 @@ function createKnowledgeView(dependencies: any = {}) {
     const canDelete = tree.canDeleteDoc(doc);
     const title = wikiPageDisplayTitle(doc);
     const sourceStale = editor.docFreshnessStatus(doc) === 'needs_refresh' || sourceLinks.some(wikiSourceLinkIsStale);
-    const sourceAction = `
-      <button type="button" class="secondary" data-wiki-toggle-source-drawer aria-expanded="${state.wikiSourceDrawerOpen ? 'true' : 'false'}">
-        연결된 Source ${esc(String(sourceLinks.length))}
-        ${sourceStale ? '<span class="wiki-status-badge warning compact">갱신 필요</span>' : ''}
-      </button>
-    `;
     const primaryActionsHtml = [
       canEdit ? `<button type="button" data-wiki-direct-edit="${escAttr(doc.path)}" data-wiki-edit-doc="${escAttr(doc.path)}">Wiki 편집</button>` : '',
-      sourceAction,
-      `<button type="button" class="secondary" data-wiki-toggle-outline-drawer aria-expanded="${state.wikiOutlineDrawerOpen ? 'true' : 'false'}">목차</button>`
+      `<button type="button" class="secondary" data-wiki-toggle-document-info aria-expanded="${state.wikiDocumentInfoDrawerOpen ? 'true' : 'false'}">문서 정보</button>`
     ].filter(Boolean).join('');
     const moreActionsHtml = [
       canEdit ? `<button type="button" class="secondary" data-wiki-ai-edit="${escAttr(doc.path)}">AI로 수정</button>` : '',
       `<button type="button" class="secondary" data-wiki-new-page="1">새 Wiki</button>`,
       tree.renderMoveControl(doc),
+      `<button type="button" class="secondary" data-wiki-run-lint="${escAttr(doc.path)}">Lint 실행</button>`,
       canDelete ? `<button type="button" class="danger" data-wiki-delete-doc="${escAttr(doc.path)}">삭제</button>` : ''
     ].filter(Boolean).join('');
     const actionsHtml = `
@@ -705,7 +675,7 @@ function createKnowledgeView(dependencies: any = {}) {
       ` : ''}
     `;
     return `
-      <article class="knowledge-editor-panel knowledge-editor-canvas knowledge-detail-card wiki-page-detail-card">
+      <article class="knowledge-editor-panel knowledge-editor-canvas knowledge-detail-card wiki-page-detail-card wiki-document-canvas">
         <div class="wiki-page-detail-layout">
           <main class="wiki-page-main">
             <div class="wiki-reader-content">
@@ -732,14 +702,10 @@ function createKnowledgeView(dependencies: any = {}) {
                 <div class="wiki-markdown-render-host" data-wiki-markdown-doc="${escAttr(doc.path || '')}"></div>
               </section>
               ${state.wikiAiDrafts?.[doc.path] ? review.renderChangeSetReview(state.wikiAiDrafts[doc.path], { sourcePath: sourceLinks[0]?.raw_path || '' }) : ''}
-              ${tree.isGeneratedPath(doc.path) ? '' : `<div class="wiki-maintenance-grid">
-                ${renderWikiLintPanel(doc)}
-              </div>`}
             </div>
           </main>
         </div>
-        ${renderWikiSourceDrawer(doc)}
-        ${renderWikiOutlineDrawer(doc)}
+        ${renderWikiDocumentInfoDrawer(doc)}
       </article>
     `;
   }
@@ -842,32 +808,11 @@ function createKnowledgeView(dependencies: any = {}) {
               </select>
             </label>
           ` : ''}
-          ${raw ? '' : `
-            <label class="field">
-              <span>Path</span>
-              <input id="wikiDetailPath" value="${escAttr(currentDoc.path || '')}" ${canEditPath ? '' : 'readonly'} placeholder="wiki/topic.md" />
-            </label>
-          `}
           <label class="field">
             <span>제목</span>
             <input id="wikiDetailTitle" value="${escAttr(currentDoc.title || '')}" ${editable ? '' : 'readonly'} />
           </label>
           ${raw ? '' : `
-            <label class="field">
-              <span>Type</span>
-              <input id="wikiDetailType" value="${escAttr(currentDoc.type || editor.typeFromPath(currentDoc.path) || 'source_summary')}" ${editable ? '' : 'readonly'} />
-            </label>
-            <label class="field">
-              <span>카테고리</span>
-              <input id="wikiDetailCategory" value="${escAttr(categoryValue)}" list="wikiCategoryOptionsList" ${editable ? '' : 'readonly'} />
-              <datalist id="wikiCategoryOptionsList">
-                ${tree.renderCategoryOptions(categoryValue)}
-              </datalist>
-            </label>
-            <label class="field">
-              <span>Sidebar 순서</span>
-              <input id="wikiDetailSortOrder" type="number" min="0" step="1" value="${escAttr(String(tree.sortOrder(currentDoc)))}" ${editable ? '' : 'readonly'} />
-            </label>
             <label class="field">
               <span>관리 방식</span>
               <select id="wikiDetailManagementMode" ${editable ? '' : 'disabled'}>
@@ -886,6 +831,32 @@ function createKnowledgeView(dependencies: any = {}) {
           <span>요약</span>
           <input id="wikiDetailSummary" value="${escAttr(currentDoc.summary || '')}" ${editable ? '' : 'readonly'} />
         </label>
+        ${raw ? '' : `
+          <details class="knowledge-advanced-details-panel wiki-editor-management-fields">
+            <summary>문서 관리</summary>
+            <div class="field-grid two">
+              <label class="field">
+                <span>Path</span>
+                <input id="wikiDetailPath" value="${escAttr(currentDoc.path || '')}" ${canEditPath ? '' : 'readonly'} placeholder="wiki/topic.md" />
+              </label>
+              <label class="field">
+                <span>Type</span>
+                <input id="wikiDetailType" value="${escAttr(currentDoc.type || editor.typeFromPath(currentDoc.path) || 'source_summary')}" ${editable ? '' : 'readonly'} />
+              </label>
+              <label class="field">
+                <span>카테고리</span>
+                <input id="wikiDetailCategory" value="${escAttr(categoryValue)}" list="wikiCategoryOptionsList" ${editable ? '' : 'readonly'} />
+                <datalist id="wikiCategoryOptionsList">
+                  ${tree.renderCategoryOptions(categoryValue)}
+                </datalist>
+              </label>
+              <label class="field">
+                <span>Sidebar 순서</span>
+                <input id="wikiDetailSortOrder" type="number" min="0" step="1" value="${escAttr(String(tree.sortOrder(currentDoc)))}" ${editable ? '' : 'readonly'} />
+              </label>
+            </div>
+          </details>
+        `}
       ` : ''}
       ${!raw && editable ? `
         <aside class="wiki-human-edit-notice" data-wiki-human-edit-notice>
@@ -927,9 +898,9 @@ function createKnowledgeView(dependencies: any = {}) {
       : rawReadLayoutHtml || `${fieldsHtml}${createMode || raw ? '' : renderWikiDocRelations(currentDoc)}`;
     const detailBodyHtml = bodyContentHtml;
     return `
-      <article class="knowledge-editor-panel knowledge-editor-canvas knowledge-detail-card ${rawReadMode ? 'wiki-raw-detail-card' : ''} ${sourceSplit ? 'wiki-materialize-detail-card' : ''}">
+      <article class="knowledge-editor-panel knowledge-editor-canvas knowledge-detail-card ${raw ? '' : 'wiki-document-canvas'} ${rawReadMode ? 'wiki-raw-detail-card' : ''} ${sourceSplit ? 'wiki-materialize-detail-card' : ''}">
         <div class="knowledge-detail-frame">
-          <div class="knowledge-detail-scroll">
+          <div class="knowledge-detail-scroll ${!raw && (editable || createMode) ? 'knowledge-editor-form' : ''}">
             ${rawReadMode ? '' : `<div class="knowledge-detail-topbar">
                 ${editor.renderMobileBackButton()}
                 ${raw ? '' : `<span class="pill subtle">${esc(currentDoc.type || 'wiki')}</span>`}
@@ -962,14 +933,14 @@ function createKnowledgeView(dependencies: any = {}) {
             ${rawReadMode && !sourceSplit ? '' : !raw && (editable || createMode) ? '' : editor.renderDocActionStrip(currentDoc, { editable, createMode })}
             ${detailBodyHtml}
           </div>
-          ${rawReadMode ? '' : `<div class="toolbar wrap knowledge-detail-actions knowledge-sticky-actions">
+          ${rawReadMode ? '' : `<div class="toolbar wrap knowledge-detail-actions knowledge-sticky-actions ${!raw && editable && !createMode ? 'wiki-editor-sticky-actions' : ''}">
             ${
               createMode
                 ? raw
                   ? '<button type="button" data-wiki-create-raw="1">원본 저장</button><button type="button" class="secondary" data-wiki-cancel-edit="1">취소</button>'
                   : '<button type="button" data-wiki-create-doc="1">Wiki 저장</button><button type="button" class="secondary" data-wiki-cancel-edit="1">취소</button>'
                 : editable
-                  ? `<button type="button" data-wiki-save-doc="${escAttr(currentDoc.path)}">저장</button><button type="button" class="secondary" data-wiki-cancel-edit="1">취소</button>`
+                  ? `<button type="button" data-wiki-save-doc="${escAttr(currentPath)}">저장</button><button type="button" class="secondary" data-wiki-cancel-edit="${escAttr(currentPath)}">취소</button>`
                   : tree.canEditDoc(currentDoc)
                     ? `<button type="button" data-wiki-edit-doc="${escAttr(currentDoc.path)}">수정</button>`
                     : ''

@@ -185,8 +185,6 @@ function createRendererState(options: any = {}) {
     wikiLastPath: '',
     wikiLastSourcePath: '',
     knowledgeAddData: null,
-    wikiSourceDrawerOpen: false,
-    wikiOutlineDrawerOpen: false,
     wikiRawSearch: '',
     wikiRawSearchDraft: '',
     wikiDocDetails: {},
