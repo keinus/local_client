@@ -13,6 +13,7 @@ function main() {
   const storeText = fs.readFileSync(path.join(root, 'src', 'wikiStore.ts'), 'utf8');
   const vectorText = fs.readFileSync(path.join(root, 'src', 'wikiVectorStore.ts'), 'utf8');
   const rendererSources = readRendererSources(root);
+  const knowledgeIndexText = rendererSourceText(rendererSources, 'renderer/features/knowledge/index.ts');
   const knowledgeViewText = rendererSourceText(rendererSources, 'renderer/features/knowledge/view.ts');
   const knowledgeReviewText = rendererSourceText(rendererSources, 'renderer/features/knowledge/review.ts');
   const preloadText = fs.readFileSync(path.join(root, 'preload.ts'), 'utf8');
@@ -110,18 +111,26 @@ function main() {
   assert(afterPackText.includes('model_quantized.onnx'), 'afterPack should verify E5 quantized model for CPU fallback');
   assert(!fs.existsSync(path.join(root, 'resources', 'models', 'transformers', 'Xenova', `${'bge'}-${'m3'}`)), 'removed embedding model directory should not be bundled');
 
+  const tabDefsStart = knowledgeIndexText.indexOf('const KNOWLEDGE_TAB_DEFS');
+  const tabDefsEnd = knowledgeIndexText.indexOf('const KNOWLEDGE_TABS', tabDefsStart);
+  assert(tabDefsStart >= 0 && tabDefsEnd > tabDefsStart, 'Knowledge tab ownership missing');
+  const knowledgeTabDefsText = knowledgeIndexText.slice(tabDefsStart, tabDefsEnd);
   ['wiki', 'raw'].forEach((tab) => {
-    assert(knowledgeViewText.includes(`data-knowledge-tab="${tab}"`), `Knowledge UI missing wiki tab ${tab}`);
+    assert(knowledgeTabDefsText.includes(`id: '${tab}'`), `Knowledge UI missing ${tab} tab definition`);
   });
-  assert(!knowledgeViewText.includes('data-knowledge-tab="lint"'), 'Knowledge UI should not expose lint tab');
-  assert(!knowledgeViewText.includes('data-knowledge-tab="drafts"'), 'Knowledge UI should not expose draft tab');
+  assert(knowledgeViewText.includes('data-knowledge-tab="${escAttr(tab.id)}"'), 'Knowledge UI should render configured tabs');
+  assert(!knowledgeTabDefsText.includes("id: 'lint'") && !knowledgeViewText.includes('data-knowledge-tab="lint"'), 'Knowledge UI should not expose lint tab');
+  assert(!knowledgeTabDefsText.includes("id: 'drafts'") && !knowledgeViewText.includes('data-knowledge-tab="drafts"'), 'Knowledge UI should not expose draft tab');
   assert(knowledgeViewText.includes('data-wiki-run-lint'), 'Knowledge UI should expose schema/lint findings');
   assert(knowledgeReviewText.includes('data-wiki-change-set-item'), 'Knowledge UI should expose multi-document change-set review');
   ['overview', 'query', 'schema', 'index', 'log', 'graph', 'health'].forEach((tab) => {
-    assert(!knowledgeViewText.includes(`data-knowledge-tab="${tab}"`), `Knowledge UI should not expose legacy tab ${tab}`);
+    assert(
+      !knowledgeTabDefsText.includes(`id: '${tab}'`) && !knowledgeViewText.includes(`data-knowledge-tab="${tab}"`),
+      `Knowledge UI should not expose legacy tab ${tab}`
+    );
   });
-  assert(!knowledgeViewText.includes('data-knowledge-tab="docs"'), 'legacy docs tab must not be exposed in Knowledge UI');
-  assert(!knowledgeViewText.includes('data-knowledge-tab="code"'), 'legacy code tab must not be exposed in Knowledge UI');
+  assert(!knowledgeTabDefsText.includes("id: 'docs'") && !knowledgeViewText.includes('data-knowledge-tab="docs"'), 'legacy docs tab must not be exposed in Knowledge UI');
+  assert(!knowledgeTabDefsText.includes("id: 'code'") && !knowledgeViewText.includes('data-knowledge-tab="code"'), 'legacy code tab must not be exposed in Knowledge UI');
 
   console.log(JSON.stringify({ ok: true }));
 }
