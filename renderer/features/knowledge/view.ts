@@ -82,11 +82,15 @@ function createKnowledgeView(dependencies: any = {}) {
     stageBody.style.setProperty('--wiki-explorer-width', `${width}px`);
     stageBody.classList.toggle('wiki-explorer-collapsed', collapsed);
     const overlayMode = editor.isExplorerDrawerMode?.() || false;
-    stageBody.setAttribute('data-explorer-drawer', overlayMode && state.wikiExplorerDrawerOpen ? 'open' : 'closed');
+    if (!overlayMode && state.wikiExplorerDrawerOpen) state.wikiExplorerDrawerOpen = false;
+    const explorerDrawerOpen = overlayMode && state.wikiExplorerDrawerOpen;
+    stageBody.setAttribute('data-explorer-drawer', explorerDrawerOpen ? 'open' : 'closed');
+    const explorerBackdrop = stageBody.querySelector('.wiki-explorer-drawer-backdrop');
+    if (explorerBackdrop) explorerBackdrop.hidden = !explorerDrawerOpen;
     const listButton = document.querySelector('[data-knowledge-open-document-list]');
     if (listButton) {
-      listButton.hidden = !overlayMode && !state.wikiExplorerCollapsed;
-      listButton.setAttribute('aria-expanded', state.wikiExplorerDrawerOpen ? 'true' : 'false');
+      listButton.hidden = !overlayMode && !editor.isStackMode?.() && !state.wikiExplorerCollapsed;
+      listButton.setAttribute('aria-expanded', overlayMode && state.wikiExplorerDrawerOpen ? 'true' : 'false');
     }
     const resizer = stageBody.querySelector('[data-wiki-explorer-resizer]');
     if (resizer) {
@@ -332,7 +336,11 @@ function createKnowledgeView(dependencies: any = {}) {
     const path = String(detail.querySelector('[data-wiki-markdown-doc]')?.dataset.wikiMarkdownDoc || '');
     if (reader && path) {
       requestAnimationFrame(() => {
-        reader.scrollTop = library.readerScrollFor(path);
+        const scrollTop = library.readerScrollFor(path);
+        reader.scrollTop = scrollTop;
+        requestAnimationFrame(() => {
+          reader.scrollTop = scrollTop;
+        });
       });
     }
   }
@@ -1145,6 +1153,12 @@ function createKnowledgeView(dependencies: any = {}) {
     const detail = document.getElementById('knowledgeDetail');
     if (!sidebar || !detail) return;
     const listScrollSnapshot = tree.captureListScroll();
+    const reader = detail.querySelector('.wiki-page-detail-layout');
+    const readerPath = String(reader?.querySelector('[data-wiki-markdown-doc]')?.dataset.wikiMarkdownDoc || state.wikiSelectedPath || '');
+    const existingPane = document.querySelector('.knowledge-stage-body')?.getAttribute('data-mobile-pane');
+    if (reader && readerPath && existingPane !== 'list' && getComputedStyle(reader).display !== 'none') {
+      library.rememberReaderScroll(readerPath, reader.scrollTop);
+    }
     if (!WIKI_TABS.has(String(state.knowledgeTab || ''))) {
       state.knowledgeTab = 'raw';
     }

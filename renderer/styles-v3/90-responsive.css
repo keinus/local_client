@@ -446,6 +446,10 @@
     width: min(100%, calc(100% - 24px));
   }
 
+  #view-knowledge .wiki-document-info-drawer {
+    width: 100%;
+  }
+
   #view-workspace .workspace-shell {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(132px, 18vh) minmax(0, 1fr);

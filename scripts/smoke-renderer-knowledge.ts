@@ -27,7 +27,7 @@ const moduleContracts = [
 
 const facadeMembers = [
   'mount', 'render', 'bindEvents', 'showNotice', 'confirmNavigation',
-  'isStackMode', 'setMobilePane', 'statCount', 'docSourceLinks',
+  'isStackMode', 'isExplorerDrawerMode', 'setMobilePane', 'statCount', 'docSourceLinks',
   'typeFromPath', 'getDocument', 'createDocument', 'onDraftSaved',
   'openDocument', 'renderSummary', 'synchronizeJobs', 'refresh',
   'refreshStats', 'handleMaterializeStream', 'clearEditorMode',
@@ -394,7 +394,7 @@ function checkKnowledgeLayoutPreferences() {
   const layout = createKnowledgeLayout({ state, storage });
   assertExactKeys(layout, [
     'hydrate', 'setExplorerWidth', 'toggleExplorer',
-    'toggleDocumentInfo', 'closeOverlays'
+    'toggleExplorerDrawer', 'toggleDocumentInfo', 'closeOverlays'
   ], 'Knowledge layout API changed');
   layout.hydrate();
   assert(state.wikiExplorerWidth === 280, 'stored explorer width must clamp to 280');
@@ -403,6 +403,8 @@ function checkKnowledgeLayoutPreferences() {
   assert(writes.get('knowledge.wikiExplorerWidth') === '180', 'explorer width preference must persist');
   layout.toggleExplorer(true);
   assert(state.wikiExplorerCollapsed === true, 'explorer must collapse');
+  layout.toggleExplorerDrawer(true);
+  assert(state.wikiExplorerDrawerOpen === true, 'responsive explorer drawer must open');
   layout.toggleDocumentInfo(true);
   assert(state.wikiDocumentInfoDrawerOpen === true, 'document info drawer must open');
   state.wikiExplorerDrawerOpen = true;
@@ -916,7 +918,7 @@ function main() {
     'statCount', 'rawSourceLimitChars', 'renderRawBodySizeMeter',
     'updateRawBodySizeMeter', 'docFreshnessStatus', 'docManagementMode',
     'sourceDraftIsDirty', 'rememberEditorDraftFromForm', 'clearEditorMode',
-    'clearEditorBaseline', 'confirmNavigation', 'isStackMode', 'setMobilePane',
+    'clearEditorBaseline', 'confirmNavigation', 'isStackMode', 'isExplorerDrawerMode', 'setMobilePane',
     'chipFieldLimitForId', 'chipFieldValuesFromId', 'renderChipItemsHtml',
     'detailFormPayload', 'typeFromPath', 'docSourceLinks', 'sourceEditorValue',
     'renderFreshnessBadge', 'renderManagementBadge', 'sourceDraftState',
@@ -932,7 +934,7 @@ function main() {
   ]);
   assertFactoryMembers('renderer/features/knowledge/view.ts', 'createKnowledgeView', [
     'mount', 'render', 'showNotice', 'renderSummary', 'renderWorkbench',
-    'setDetailHtml', 'renderMarkdownHosts', 'refreshInputFocus', 'restoreInputFocus',
+    'setDetailHtml', 'renderMarkdownHosts', 'refreshInputFocus', 'restoreInputFocus', 'syncLayout',
     'renderImportStatuses', 'sourceDisplayTitle'
   ], guardedKnowledgeViewDependencies);
   assertFactoryMembers('renderer/features/knowledge/controller.ts', 'createKnowledgeController', [

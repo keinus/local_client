@@ -22,12 +22,16 @@ function main() {
   const responsive = read('renderer/styles-v3/90-responsive.css');
   const controller = read('renderer/features/knowledge/controller.ts');
   const events = read('renderer/features/knowledge/events.ts');
+  const editor = read('renderer/features/knowledge/editor.ts');
   assert(view.includes('data-knowledge-open-document-list'), 'document-list action missing');
   assert(responsive.includes('@media (max-width: 1179px)'), '1180px explorer breakpoint missing');
   assert(responsive.includes('@media (max-width: 760px)'), '760px pane breakpoint missing');
   assert(responsive.includes("[data-explorer-drawer='open']"), 'responsive explorer open state missing');
   assert(view.includes('data-explorer-drawer'), 'stage explorer state missing');
   assert(view.includes('data-mobile-pane'), 'mobile list/detail state missing');
+  assert(responsive.includes('#view-knowledge .wiki-document-info-drawer'), 'mobile Document Info drawer override missing');
+  assert(responsive.includes('width: 100%;'), 'mobile Document Info drawer must use full width');
+  assert(editor.includes("'(min-width: 761px) and (max-width: 1179px)'"), 'explorer drawer mode must exclude mobile stack widths');
   assert(view.includes('data-knowledge-add-data'), 'single data-add action missing');
   assert(!view.includes('data-wiki-import-markdown-folder>'), 'Markdown import must leave the permanent header');
   assert(view.includes('renderWikiExplorer'), 'compact Wiki explorer renderer missing');
@@ -48,6 +52,9 @@ function main() {
   const loadingRender = loadDocument.indexOf('renderKnowledgeWorkbench();');
   const request = loadDocument.indexOf('await knowledgeAppApi().wikiGetDoc');
   assert(loadingState >= 0 && loadingRender > loadingState && request > loadingRender, 'document load must render the intermediate reader skeleton before requesting data');
+  const enterStart = events.indexOf("if (event.target.id === 'wikiDocSearch' && event.key === 'Enter')");
+  const enterSelection = events.slice(enterStart, events.indexOf("if (['wikiRawSearch', 'wikiDocSearch'].includes", enterStart));
+  assert(enterSelection.indexOf('renderKnowledgeWorkbench();') < enterSelection.indexOf('void loadWikiDocDetail(target.path)'), 'Enter selection must render its closed drawer/loading state before detail loading settles');
   assert(events.includes('const wikiRetryDocumentButton'), 'retry should route through document loading');
   assert(events.includes('const wikiSelectDocButton'), 'selection should route through document loading');
   assert(view.includes('role="listbox"'), 'Wiki search results should expose a listbox');
