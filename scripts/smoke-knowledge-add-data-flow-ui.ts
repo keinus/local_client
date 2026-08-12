@@ -31,6 +31,7 @@ async function main() {
     assert(selectionHtml.includes(`data-knowledge-add-data-mode="${mode}"`), `data-add mode missing:${mode}`);
   }
   assert(selectionHtml.includes('role="dialog"') && selectionHtml.includes('aria-modal="true"'), 'data-add dialog semantics missing');
+  assert(selectionHtml.includes('class="knowledge-add-data-backdrop"') && selectionHtml.includes('tabindex="-1"'), 'data-add backdrop must stay out of the keyboard tab order');
 
   const candidates = await flow.readFiles([
     { name: 'Guide.md', text: async () => '# Guide\nready' },
@@ -69,6 +70,26 @@ async function main() {
   flow.open();
   assert(flow.active().mode === 'blank_wiki', 'reopening should preserve the blank Wiki mode');
   assert(flow.active().step === 'wiki_review', 'reopening should preserve the blank Wiki step');
+
+  const progressContext = {
+    importStatusHtml: '<p data-import-status>Markdown import</p>',
+    kbStatusHtml: '<p data-kb-status>KB import</p>'
+  };
+  flow.setMode('markdown_folder');
+  flow.markProgress();
+  const markdownProgressHtml = flow.renderWorkspace(progressContext);
+  assert(markdownProgressHtml.includes('data-import-status') && !markdownProgressHtml.includes('data-kb-status'), 'Markdown folder progress must use only Markdown import status');
+  flow.setMode('kb_zip');
+  flow.markProgress();
+  const kbProgressHtml = flow.renderWorkspace(progressContext);
+  assert(kbProgressHtml.includes('data-kb-status') && !kbProgressHtml.includes('data-import-status'), 'KB ZIP progress must use only KB import status');
+  for (const mode of ['files', 'paste', 'blank_wiki']) {
+    flow.setMode(mode);
+    flow.markProgress();
+    const genericProgressHtml = flow.renderWorkspace(progressContext);
+    assert(genericProgressHtml.includes('자료를 처리하고 있습니다.'), `generic progress copy missing:${mode}`);
+    assert(!genericProgressHtml.includes('data-import-status') && !genericProgressHtml.includes('data-kb-status'), `unrelated import status leaked into progress:${mode}`);
+  }
 
   flow.setOrganization('source_only');
   flow.setGrouping('combined');

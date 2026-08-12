@@ -80,3 +80,71 @@ Observed final results:
 - Source duplicate checks use only the supplied raw Source rows, preserving the Source/Wiki boundary.
 - The flow does not open during normal workbench rendering; only the explicit open action activates lazy state.
 - Next and Submit remain intentionally inert in the real runtime until Task 7 provides controller actions.
+
+## Review round 1
+
+### Finding 1: dialog focus target and backdrop keyboard order
+
+Added behavior coverage before production changes:
+
+- `smoke-knowledge-add-data-flow-ui` requires the rendered backdrop to be outside the keyboard tab order with `tabindex="-1"`.
+- `smoke-renderer-knowledge` records the selector whose returned element receives focus. It requires the first selector after Open to be `.knowledge-add-data-workspace button, .knowledge-add-data-workspace input, .knowledge-add-data-workspace textarea, .knowledge-add-data-workspace select`, and separately verifies trigger focus restoration on Close.
+
+RED evidence:
+
+```text
+npm.cmd run build:node; node build/scripts/smoke-knowledge-add-data-flow-ui.js
+SMOKE FAIL: data-add backdrop must stay out of the keyboard tab order
+
+npm.cmd run smoke:renderer-knowledge
+SMOKE FAIL: data-add must focus a control inside the dialog:[data-knowledge-add-data-layer] button, [data-knowledge-add-data-layer] input
+```
+
+Minimal fix:
+
+- Added `tabindex="-1"` to the backdrop while retaining pointer close behavior.
+- Scoped the post-open focus selector to controls inside `.knowledge-add-data-workspace`; the existing workspace control rule supplies the required 2px `:focus-visible` ring.
+
+### Finding 2: mode-specific progress status
+
+Added state/render cases with both `importStatusHtml` and `kbStatusHtml` supplied simultaneously:
+
+- `markdown_folder` must render only Markdown import status.
+- `kb_zip` must render only KB import status.
+- `files`, `paste`, and `blank_wiki` must render generic progress and neither historical import status.
+
+After the focus fix exposed the next assertion, RED evidence was:
+
+```text
+npm.cmd run build:node; node build/scripts/smoke-knowledge-add-data-flow-ui.js
+SMOKE FAIL: KB ZIP progress must use only KB import status
+```
+
+Minimal fix: progress content now selects `importStatusHtml` only for `markdown_folder`, `kbStatusHtml` only for `kb_zip`, and generic copy for every other mode.
+
+### Review round 1 GREEN evidence
+
+Focused verification:
+
+```text
+npm.cmd run build:node
+node build/scripts/smoke-knowledge-add-data-flow-ui.js
+{"ok":true,"suite":"knowledge-add-data-flow-ui"}
+
+npm.cmd run smoke:renderer-knowledge
+{"ok":true}
+```
+
+The full Task 6 suite was then run sequentially from the final review-round working tree; all commands exited 0:
+
+```powershell
+npm.cmd run build:node
+node build/scripts/smoke-knowledge-add-data-flow-ui.js
+npm.cmd run smoke:renderer-knowledge
+npm.cmd run smoke:renderer-architecture
+npm.cmd run smoke:knowledge-wiki-ui
+```
+
+Observed results were unchanged except for the updated renderer payload size (`gzipBytes: 1479383`): add-data flow, renderer knowledge, renderer architecture, full renderer build, and knowledge Wiki UI all passed.
+
+Review-round self-review found no Task 7 backend behavior, new dependency, generated-file edit, or Source/Wiki boundary change.

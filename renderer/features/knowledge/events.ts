@@ -504,7 +504,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     if (addDataOpen) {
       addData.open();
       renderKnowledgeWorkbench();
-      resizeHost.requestAnimationFrame?.(() => host.querySelector('[data-knowledge-add-data-layer] button, [data-knowledge-add-data-layer] input')?.focus());
+      resizeHost.requestAnimationFrame?.(() => host.querySelector('.knowledge-add-data-workspace button, .knowledge-add-data-workspace input, .knowledge-add-data-workspace textarea, .knowledge-add-data-workspace select')?.focus());
       return;
     }
     const addDataClose = event.target.closest('[data-knowledge-close-add-data]');

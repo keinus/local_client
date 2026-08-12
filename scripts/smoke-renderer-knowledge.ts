@@ -545,13 +545,12 @@ async function checkKnowledgeAddDataDelegation() {
   let renderCount = 0;
   let advanceCount = 0;
   let submitCount = 0;
-  let focusCount = 0;
+  const focusedSelectors = [];
   const fields = {
     '[data-knowledge-add-data-paste-title]': { value: 'Delegated paste' },
     '[data-knowledge-add-data-paste-tags]': { value: 'one, two' },
     '[data-knowledge-add-data-paste-body]': { value: '# Body' }
   };
-  const focusTarget = { focus() { focusCount += 1; } };
   const resizeHost = {
     addEventListener() {},
     confirm() { return true; },
@@ -570,7 +569,8 @@ async function checkKnowledgeAddDataDelegation() {
       listeners.set(type, rows);
     },
     querySelector(selector) {
-      return fields[selector] || focusTarget;
+      if (fields[selector]) return fields[selector];
+      return { focus() { focusedSelectors.push(selector); } };
     },
     querySelectorAll() { return []; }
   };
@@ -598,6 +598,10 @@ async function checkKnowledgeAddDataDelegation() {
 
   fire('click', targetFor('[data-knowledge-add-data]'));
   assert(addData.active().open === true && renderCount === 1, 'data-add open action must render');
+  assert(
+    focusedSelectors[0] === '.knowledge-add-data-workspace button, .knowledge-add-data-workspace input, .knowledge-add-data-workspace textarea, .knowledge-add-data-workspace select',
+    `data-add must focus a control inside the dialog:${focusedSelectors[0]}`
+  );
   fire('click', targetFor('[data-knowledge-add-data-mode]', { knowledgeAddDataMode: 'paste' }));
   assert(addData.active().mode === 'paste', 'data-add mode action missing');
   fire('input', targetFor('[data-knowledge-add-data-paste-title]'));
@@ -614,7 +618,7 @@ async function checkKnowledgeAddDataDelegation() {
   assert(addData.active().step === 'select', 'Back must delegate to the flow state machine');
   fire('click', targetFor('[data-knowledge-close-add-data]'));
   assert(addData.active().open === false, 'data-add close action missing');
-  assert(focusCount >= 2, 'data-add open/close focus restoration missing');
+  assert(focusedSelectors.includes('[data-knowledge-add-data]'), 'data-add close must restore focus to its trigger');
   addData.open('blank_wiki');
   addData.goTo('wiki_review');
   fire('click', targetFor('[data-knowledge-restart-add-data]'));
