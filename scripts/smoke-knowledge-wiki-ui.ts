@@ -267,9 +267,8 @@ function main() {
   assert(knowledgeStylesText.includes('color: var(--v3-text);'), 'Knowledge content should use shared slate text');
   assert(!/background:\s*#(?:fff|ffffff|fbfcfc|eef5f4|edf7f5)/i.test(knowledgeStylesText), 'Knowledge must not retain a light work surface');
   const tabs = ['wiki', 'raw'];
-  for (const tab of tabs) {
-    assert(knowledgeViewText.includes(`data-knowledge-tab="${tab}"`), `missing wiki tab ${tab}`);
-  }
+  const tabSwitchBlock = rendererFunctionSource(rendererSources, 'renderWikiTabSwitch');
+  assert(tabSwitchBlock.includes('data-knowledge-tab="${escAttr(tab.id)}"'), 'Knowledge tab switch should render configured tabs');
   for (const tab of ['overview', 'graph', 'health', 'query', 'schema', 'index', 'log', 'lint']) {
     assert(rendererLacks(rendererSources, `data-knowledge-tab="${tab}"`), `extra wiki tab must not be exposed: ${tab}`);
   }
@@ -301,9 +300,8 @@ function main() {
       'data-wiki-reject-change-set'
     ]],
     ['renderWikiReadDetail', ['data-wiki-ai-edit']],
-    ['renderWikiKnowledgeWorkbench', ['data-wiki-new-page']],
     ['renderWikiLintPanel', ['data-wiki-run-lint']],
-    ['mountKnowledgeView', ['data-wiki-import-markdown-folder']],
+    ['mountKnowledgeView', ['data-knowledge-open-document-list', 'data-knowledge-add-data']],
     ['renderWikiImportPanel', ['data-wiki-import-pick-folder']],
     ['renderWikiImportActionsHtml', ['data-wiki-import-run']],
     ['renderKbZipPanel', ['data-kb-export-zip', 'data-kb-import-zip']]
@@ -797,8 +795,10 @@ function main() {
   assert(/\.wiki-source-body-content\s*\{[\s\S]*grid-template-rows:\s*auto auto minmax\(0,\s*1fr\);/.test(stylesText), 'raw source detail should assign the flexible row to the body editor');
   assert(/\.wiki-navigator-stack,[\s\S]*\.wiki-source-stack[\s\S]*display:\s*flex;[\s\S]*flex-direction:\s*column;/.test(stylesText), 'Knowledge sidebars should use a flexible tree-centered column');
   assert(stylesText.includes('.wiki-source-stack .wiki-raw-composer'), 'raw source toolbar should use compact sidebar chrome');
-  assert(knowledgeViewText.includes('wiki-source-library-compact-head'), 'raw source search panel should use a compact header');
+  assert(knowledgeViewText.includes('renderSourceExplorer'), 'raw source search panel should use the compact source explorer');
   assert(knowledgeViewText.includes('wiki-explorer-head'), 'wiki navigator should use the integrated explorer header');
+  assert(knowledgeViewText.includes('renderWikiExplorer'), 'wiki explorer should be rendered by the compact explorer helper');
+  assert(knowledgeViewText.includes('renderSourceExplorer'), 'source explorer should be rendered by the compact explorer helper');
   assert(knowledgeViewText.includes('knowledge-global-search'), 'Wiki search should use the wide top toolbar');
   assert(!knowledgeViewText.includes('wiki-explorer-search'), 'Wiki explorer should not constrain the primary search field');
   assert(/\.wiki-explorer \.wiki-navigator-tree-section\s*\{[\s\S]*flex:\s*1 1 auto;/.test(stylesText), 'wiki navigator should give its true path tree the flexible height');
@@ -809,12 +809,12 @@ function main() {
   const rawWorkbenchEnd = knowledgeWorkbenchSource.indexOf("} else if (state.knowledgeTab === 'wiki')", rawWorkbenchStart);
   assert(rawWorkbenchStart >= 0 && rawWorkbenchEnd > rawWorkbenchStart, 'raw Knowledge workbench block missing');
   const rawWorkbenchBlock = knowledgeWorkbenchSource.slice(rawWorkbenchStart, rawWorkbenchEnd);
-  assert(rawWorkbenchBlock.indexOf('renderKbZipPanel()') > rawWorkbenchBlock.indexOf('knowledge-list-section'), 'raw portability panel should sit under the source tree');
+  assert(!rawWorkbenchBlock.includes('renderKbZipPanel()'), 'raw portability actions must leave the permanent explorer');
   const wikiWorkbenchStart = rawWorkbenchEnd;
   const wikiWorkbenchEnd = knowledgeWorkbenchSource.indexOf('const stageBody', wikiWorkbenchStart);
   assert(wikiWorkbenchEnd > wikiWorkbenchStart, 'wiki Knowledge workbench block missing');
   const wikiWorkbenchBlock = knowledgeWorkbenchSource.slice(wikiWorkbenchStart, wikiWorkbenchEnd);
-  assert(wikiWorkbenchBlock.indexOf('renderKbZipPanel()') > wikiWorkbenchBlock.indexOf('knowledge-list-section'), 'wiki portability panel should sit under the wiki tree');
+  assert(!wikiWorkbenchBlock.includes('renderKbZipPanel()'), 'wiki portability actions must leave the permanent explorer');
   const kbPanelBlock = rendererFunctionSource(rendererSources, 'renderKbZipPanel');
   assert(kbPanelBlock.includes('kb-portability-panel'), 'portability panel should use compact portability styling');
   assert(!kbPanelBlock.includes('<h3>KB ZIP</h3>'), 'portability panel should not show a KB ZIP heading');

@@ -73,7 +73,7 @@ function main() {
   const { createRendererState } = stateModule;
   const first = createRendererState({ initialAgenticThreadId: ' agentic-fixed ' });
   guard.assertSilent();
-  assert(Object.keys(first).length === 219, `state property count changed: ${Object.keys(first).length}`);
+  assert(Object.keys(first).length === 222, `state property count changed: ${Object.keys(first).length}`);
   assert(JSON.stringify(first) === JSON.stringify(stateDefaults), 'state defaults or property order changed');
   assert(first.workspaceConversationRailCollapsed === false, 'Chat rail should start expanded');
   assert(first.workspaceConversationDrawerOpen === false, 'Chat drawer should start closed');
@@ -83,6 +83,9 @@ function main() {
   assert(first.wikiSearchActiveIndex === -1, 'Wiki search should start without an active result');
   assert(first.wikiDocumentInfoDrawerOpen === false, 'document info drawer should start closed');
   assert(first.wikiExplorerDrawerOpen === false, 'responsive explorer drawer should start closed');
+  assert(first.wikiLibraryLoading === false, 'knowledge library should start idle');
+  assert(first.wikiDocLoadingPath === '', 'document reader should start without a pending load');
+  assert(first.wikiDocErrorByPath && typeof first.wikiDocErrorByPath === 'object', 'document reader errors should start as a map');
   assert(first.wikiReaderScrollByPath && typeof first.wikiReaderScrollByPath === 'object', 'reader scroll map missing');
   assert(first.knowledgeAddData === null, 'data-add flow should be lazy');
   assert(first.wikiSourceDrawerOpen === false, 'Wiki Source drawer should start closed');

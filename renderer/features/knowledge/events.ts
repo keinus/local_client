@@ -1,6 +1,6 @@
 const boundKnowledgeHosts = new WeakSet();
 
-function bindKnowledgeEvents({ host, state, layout = {}, actions }: any = {}) {
+function bindKnowledgeEvents({ host, state, layout = {}, library = {}, actions }: any = {}) {
   if (!host || boundKnowledgeHosts.has(host)) return false;
   const document = host.ownerDocument || globalThis.document;
   const resizeHost = document?.defaultView || globalThis.window;
@@ -495,6 +495,18 @@ function bindKnowledgeEvents({ host, state, layout = {}, actions }: any = {}) {
       return;
     }
 
+    const wikiRetryDocumentButton = event.target.closest('[data-wiki-retry-document]');
+    if (wikiRetryDocumentButton) {
+      const pathValue = String(wikiRetryDocumentButton.dataset.wikiRetryDocument || '').trim();
+      if (!pathValue) return;
+      state.wikiDocErrorByPath = { ...(state.wikiDocErrorByPath || {}), [pathValue]: '' };
+      renderKnowledgeWorkbench();
+      void loadWikiDocDetail(pathValue)
+        .catch(() => null)
+        .finally(() => renderKnowledgeWorkbench());
+      return;
+    }
+
     const wikiNewPageButton = event.target.closest('[data-wiki-new-page]');
     if (wikiNewPageButton) {
       if (!confirmWikiSourceNavigation('', { force: true })) return;
@@ -825,6 +837,7 @@ function bindKnowledgeEvents({ host, state, layout = {}, actions }: any = {}) {
       const nextPath = wikiSelectDocButton.dataset.wikiSelectDoc || '';
       if (!confirmWikiSourceNavigation(nextPath)) return;
       state.wikiSelectedPath = nextPath;
+      library.rememberSelection?.(nextPath, wikiDocByPath(nextPath)?.layer || wikiPathLayer(nextPath));
       clearWikiEditorMode();
       if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
       renderKnowledgeWorkbench();

@@ -8,6 +8,7 @@ function createKnowledgeController({
   review,
   imports,
   view,
+  library = {},
   getAppApi,
   withUiBusy,
   jobService,
@@ -362,8 +363,17 @@ function createKnowledgeController({
   async function loadWikiDocDetail(docPath) {
     const pathValue = String(docPath || '').trim();
     if (!pathValue || typeof knowledgeAppApi()?.wikiGetDoc !== 'function') return null;
-    const detail = await knowledgeAppApi().wikiGetDoc({ path: pathValue });
-    return cacheWikiDocDetail(detail);
+    state.wikiDocLoadingPath = pathValue;
+    state.wikiDocErrorByPath = { ...(state.wikiDocErrorByPath || {}), [pathValue]: '' };
+    try {
+      const detail = await knowledgeAppApi().wikiGetDoc({ path: pathValue });
+      return cacheWikiDocDetail(detail);
+    } catch (err) {
+      state.wikiDocErrorByPath = { ...(state.wikiDocErrorByPath || {}), [pathValue]: String(err?.message || err) };
+      throw err;
+    } finally {
+      if (state.wikiDocLoadingPath === pathValue) state.wikiDocLoadingPath = '';
+    }
   }
 
   async function refreshSelectedWikiDocDetail() {
@@ -466,41 +476,48 @@ function createKnowledgeController({
   async function refreshWikiState() {
     if (typeof knowledgeAppApi()?.wikiInit !== 'function') return;
     const selectedPathBeforeRefresh = String(state.wikiSelectedPath || '').trim();
-    await knowledgeAppApi().wikiInit();
-    const stats = await knowledgeAppApi().wikiStats();
-    state.wikiStats = stats || null;
-    state.wikiDocs = [];
-    state.wikiFolders = [];
-    state.wikiDocDetails = {};
-    state.wikiTreeChildrenByPath = {};
-    state.wikiTreeLoadingPaths = {};
-    state.wikiTreeErrorByPath = {};
-    state.wikiFilterDocsByKey = {};
-    state.wikiFilterLoadingByKey = {};
-    state.wikiFilterErrorByKey = {};
-    await Promise.all([
-      loadWikiTreeChildren('wiki', 'wiki', { force: true, skipRender: true }),
-      loadWikiTreeChildren('raw', 'raw', { force: true, skipRender: true }),
-      refreshWikiChangeSets()
-    ]);
-    await rehydrateExpandedWikiTreePaths();
-    if (state.wikiCategoryFilter !== 'all' && !wikiAvailableCategories().includes(state.wikiCategoryFilter)) {
-      state.wikiCategoryFilter = 'all';
-    }
-
-    if (selectedPathBeforeRefresh && !wikiDocByPath(selectedPathBeforeRefresh)) {
-      try {
-        const selectedDetail = await loadWikiDocDetail(selectedPathBeforeRefresh);
-        if (selectedDetail?.path) mergeWikiDocs([selectedDetail]);
-      } catch {
-        // The selected item may have been deleted by the action that triggered this refresh.
+    state.wikiLibraryLoading = true;
+    renderKnowledgeWorkbench();
+    try {
+      await knowledgeAppApi().wikiInit();
+      const stats = await knowledgeAppApi().wikiStats();
+      state.wikiStats = stats || null;
+      state.wikiDocs = [];
+      state.wikiFolders = [];
+      state.wikiDocDetails = {};
+      state.wikiTreeChildrenByPath = {};
+      state.wikiTreeLoadingPaths = {};
+      state.wikiTreeErrorByPath = {};
+      state.wikiFilterDocsByKey = {};
+      state.wikiFilterLoadingByKey = {};
+      state.wikiFilterErrorByKey = {};
+      await Promise.all([
+        loadWikiTreeChildren('wiki', 'wiki', { force: true, skipRender: true }),
+        loadWikiTreeChildren('raw', 'raw', { force: true, skipRender: true }),
+        refreshWikiChangeSets()
+      ]);
+      await rehydrateExpandedWikiTreePaths();
+      if (state.wikiCategoryFilter !== 'all' && !wikiAvailableCategories().includes(state.wikiCategoryFilter)) {
+        state.wikiCategoryFilter = 'all';
       }
+      if (selectedPathBeforeRefresh && !wikiDocByPath(selectedPathBeforeRefresh)) {
+        try {
+          const selectedDetail = await loadWikiDocDetail(selectedPathBeforeRefresh);
+          if (selectedDetail?.path) mergeWikiDocs([selectedDetail]);
+        } catch {
+          // The selected item may have been deleted by the action that triggered this refresh.
+        }
+      }
+      if (!wikiDocByPath(state.wikiSelectedPath)) {
+        const fallback = library.preferredDocument?.(state.wikiDocs, 'wiki');
+        state.wikiSelectedPath = fallback?.path || '';
+        if (fallback) library.rememberSelection?.(fallback.path, 'wiki');
+      }
+      await refreshSelectedWikiDocDetail();
+      callbacks.renderVectorStatus();
+    } finally {
+      state.wikiLibraryLoading = false;
     }
-    if (!wikiDocByPath(state.wikiSelectedPath)) {
-      state.wikiSelectedPath = state.wikiDocs[0]?.path || '';
-    }
-    await refreshSelectedWikiDocDetail();
-    callbacks.renderVectorStatus();
   }
 
   async function syncVectorState() {
