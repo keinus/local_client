@@ -528,6 +528,182 @@ function checkWikiSearchKeyboardSelection() {
   assert(library.readerScrollFor('wiki/narrow.md') === 39, 'reader scroll events must persist the selected document position');
 }
 
+function checkWikiOutlineNavigationPreservesReader() {
+  const { bindKnowledgeEvents } = loadRendererModule(repoRoot, 'renderer/features/knowledge/events.ts');
+  const listeners = new Map();
+  const headingScrolls = [];
+  let drawerRemoved = false;
+  let renderCount = 0;
+  const heading = {
+    isConnected: true,
+    scrollIntoView(options) { headingScrolls.push(options); }
+  };
+  const trigger = {
+    focus() {},
+    setAttribute(name, value) { this[name] = value; }
+  };
+  const drawer = { remove() { drawerRemoved = true; } };
+  const resizeHost = {
+    addEventListener() {},
+    requestAnimationFrame(callback) { callback(); }
+  };
+  const document = {
+    defaultView: resizeHost,
+    documentElement: { classList: { add() {}, remove() {} } }
+  };
+  const host = {
+    ownerDocument: document,
+    addEventListener(type, listener) { listeners.set(type, listener); },
+    querySelector(selector) {
+      return selector === '[data-wiki-toggle-document-info]' ? trigger : null;
+    },
+    querySelectorAll(selector) {
+      return selector.startsWith('.wiki-page-markdown-section') ? [heading] : [];
+    }
+  };
+  const state: any = { wikiDocumentInfoDrawerOpen: true };
+  const layout = {
+    toggleDocumentInfo(open) {
+      state.wikiDocumentInfoDrawerOpen = Boolean(open);
+    }
+  };
+  bindKnowledgeEvents({
+    host,
+    state,
+    layout,
+    actions: {
+      handleTreeScroll() {},
+      renderWorkbench() {
+        renderCount += 1;
+        heading.isConnected = false;
+      }
+    }
+  });
+  const outlineLink = {
+    dataset: { wikiScrollHeading: '0' },
+    closest(selector) {
+      if (selector === '[data-wiki-scroll-heading]') return this;
+      if (selector === '[data-wiki-drawer-layer="document-info"]') return drawer;
+      return null;
+    }
+  };
+  listeners.get('click')({ target: outlineLink });
+  assert(
+    JSON.stringify(headingScrolls) === JSON.stringify([{ behavior: 'smooth', block: 'start' }]),
+    `outline navigation must scroll the live heading:${JSON.stringify(headingScrolls)}`
+  );
+  assert(renderCount === 0 && heading.isConnected, 'outline navigation must not rebuild or detach the reader');
+  assert(drawerRemoved, 'outline navigation must remove only the document-info drawer');
+  assert(state.wikiDocumentInfoDrawerOpen === false, 'outline navigation must close document-info state');
+  assert(trigger['aria-expanded'] === 'false', 'outline navigation must collapse the document-info trigger');
+}
+
+function checkWikiReaderHeaderCommands() {
+  const detail = {
+    innerHTML: '',
+    querySelector() { return null; },
+    querySelectorAll() { return []; }
+  };
+  const sidebar = { innerHTML: '' };
+  const document = {
+    getElementById(id) {
+      if (id === 'knowledgeDetail') return detail;
+      if (id === 'knowledgeSidebar') return sidebar;
+      return null;
+    },
+    querySelector() { return null; },
+    querySelectorAll() { return []; }
+  };
+  const doc = {
+    layer: 'wiki',
+    path: 'wiki/reader.md',
+    title: 'Reader',
+    summary: 'Summary',
+    tags: ['reader'],
+    body_markdown: '# Reader',
+    freshness_status: 'needs_refresh',
+    revision: 3
+  };
+  const { createKnowledgeView } = loadRendererModule(
+    repoRoot,
+    'renderer/features/knowledge/view.ts',
+    { document, window: {}, requestAnimationFrame(callback) { callback(); } }
+  );
+  const tree = {
+    activeFolderDraft() { return null; },
+    activeFolderMoveDraft() { return null; },
+    canDeleteDoc() { return false; },
+    canEditDoc() { return true; },
+    captureListScroll() { return null; },
+    docByPath(pathValue) { return pathValue === doc.path ? doc : null; },
+    filterModeActive() { return false; },
+    filteredPages() { return [doc]; },
+    isGeneratedPath() { return false; },
+    pageCategory() { return 'general'; },
+    renderBulkMoveBar() { return ''; },
+    renderFolderDraftPanel() { return ''; },
+    renderFolderMovePanel() { return ''; },
+    renderMoveControl() { return ''; },
+    renderNavigatorFilters() { return ''; },
+    renderSelectionModeToggle() { return ''; },
+    renderStructureList() { return ''; },
+    restoreListScroll() {},
+    selectionModeEnabled() { return false; },
+    sortOrder() { return 0; }
+  };
+  const editor = {
+    captureEditorBaseline() {},
+    currentMobilePane() { return 'detail'; },
+    docFreshnessStatus() { return 'needs_refresh'; },
+    docManagementMode() { return 'human_curated'; },
+    docSourceLinks() {
+      return [{ raw_path: 'raw/reader.md', raw_revision: 1, current_raw_revision: 2 }];
+    },
+    editorSessionKey() { return 'view'; },
+    renderFreshnessBadge() { return '<span data-reader-freshness>fresh</span>'; },
+    renderManagementBadge() { return '<span data-reader-management>managed</span>'; },
+    renderMobileBackButton() { return ''; }
+  };
+  const view = createKnowledgeView({
+    state: {
+      knowledgeTab: 'wiki',
+      wikiSelectedPath: doc.path,
+      wikiEditorMode: 'view',
+      wikiEditingPath: '',
+      wikiDocumentInfoDrawerOpen: false,
+      wikiDocSearch: '',
+      wikiDocSearchDraft: '',
+      wikiSearchActiveIndex: -1,
+      wikiChangeSets: [],
+      wikiAiDrafts: {}
+    },
+    esc: (value) => String(value ?? ''),
+    escAttr: (value) => String(value ?? ''),
+    formatNumber: (value) => String(value ?? 0),
+    safeDateLabel: () => '',
+    buildMarkdownCitationMap: () => ({}),
+    setNotice() {},
+    tabDefs: [{ id: 'wiki', label: 'Wiki' }],
+    tabs: new Set(['wiki']),
+    freshnessMeta: {},
+    managementMeta: {},
+    tree,
+    editor,
+    review: { renderChangeSetReview() { return ''; } },
+    imports: {},
+    library: { preferredDocument() { return doc; } },
+    callbacks: { ensureFilterDocs() {}, lintFindings() { return []; } }
+  });
+  view.renderWorkbench();
+  const html = detail.innerHTML;
+  const header = html.slice(html.indexOf('<header class="wiki-page-header">'), html.indexOf('</header>') + 9);
+  const commandStrip = html.slice(html.indexOf('wiki-page-command-strip'), html.indexOf('wiki-page-markdown-section'));
+  assert(header.includes('data-reader-freshness') && header.includes('data-reader-management'), 'reader header badges missing');
+  assert(header.includes('data-wiki-direct-edit') && header.includes('data-wiki-toggle-document-info'), 'reader primary commands must share the badge header');
+  assert(!commandStrip.includes('data-wiki-direct-edit') && !commandStrip.includes('data-wiki-toggle-document-info'), 'reader primary commands must not remain in the management strip');
+  assert(html.indexOf('wiki-source-change-banner') > html.indexOf('</header>'), 'stale warning must follow the unified header');
+}
+
 function checkKnowledgeControllerComposition(sources) {
   for (const dependencyOwner of ['knowledgeDocDetailCache', 'knowledgePathLeaf', 'knowledgeLintFindings']) {
     const declaration = rendererDeclaration(sources, dependencyOwner);
@@ -683,6 +859,8 @@ function main() {
   checkKnowledgeLayoutPreferences();
   checkKnowledgeLibraryPreferences();
   checkWikiSearchKeyboardSelection();
+  checkWikiOutlineNavigationPreservesReader();
+  checkWikiReaderHeaderCommands();
   const sources = readRendererSources(repoRoot);
   const layoutMembers = rendererDeclarationSource(
     sources,

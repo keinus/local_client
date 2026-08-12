@@ -61,3 +61,57 @@ node build/scripts/smoke-knowledge-library-reader-ui.js
 - No dependencies, assets, generated files, Electron security defaults, editor baseline keys, expected revision payloads, or conflict branches changed.
 - Legacy drawer state, methods, renderer names, and event selectors are absent from production sources.
 - Stale Source warning/review, dirty navigation, Markdown sanitization, and change-set review remain covered by the prescribed regression suite.
+
+## Review Round 1
+
+### Fixes
+
+- Kept the live reader DOM intact when an outline entry is activated. The handler now scrolls the existing heading, closes document-info state, removes only the document-info layer, and updates the trigger's expanded state without calling `renderKnowledgeWorkbench()`.
+- Moved primary Edit and Document Info controls into the same Wiki header toolbar as freshness/management badges. The stale Source warning remains immediately after the unified header, and the following command strip now contains only the management disclosure.
+- Added delegated click behavior coverage proving outline navigation does not rebuild/detach the reader, plus real rendered-reader HTML coverage proving badges and primary commands share the header and do not remain in the management strip.
+
+### TDD RED
+
+Command:
+
+```powershell
+npm.cmd run smoke:renderer-knowledge
+```
+
+First behavior failure:
+
+```text
+SMOKE FAIL: outline navigation must not rebuild or detach the reader
+```
+
+After the outline fix, the rendered-reader fixture was completed and the second behavior failed as intended:
+
+```text
+SMOKE FAIL: reader primary commands must share the badge header
+```
+
+### TDD GREEN
+
+Commands and exact success results:
+
+```powershell
+npm.cmd run smoke:renderer-knowledge
+# {"ok":true}
+
+npm.cmd run smoke:knowledge-wiki-ui
+# {"ok":true,"tabs":2,"actions":39}
+
+node build/scripts/smoke-knowledge-library-reader-ui.js
+# {"ok":true,"suite":"knowledge-library-reader-ui"}
+
+npm.cmd run smoke:renderer-architecture
+# {"ok":true}
+
+git diff --check
+# exit 0, no whitespace errors
+```
+
+### Review Notes
+
+- The reader and Markdown mount are not replaced during outline navigation, so the scheduled reader-scroll restoration path is not invoked by the outline click.
+- Stale warning placement, drawer contents, change-set review, editor/conflict behavior, and deferred focus work were not changed.

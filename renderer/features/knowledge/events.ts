@@ -502,7 +502,8 @@ function bindKnowledgeEvents({ host, state, layout = {}, library = {}, actions }
       const headings = host.querySelectorAll('.wiki-page-markdown-section h1, .wiki-page-markdown-section h2, .wiki-page-markdown-section h3, .wiki-page-markdown-section h4');
       headings[index]?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       layout.toggleDocumentInfo?.(false);
-      renderKnowledgeWorkbench();
+      wikiOutlineLink.closest('[data-wiki-drawer-layer="document-info"]')?.remove();
+      host.querySelector('[data-wiki-toggle-document-info]')?.setAttribute('aria-expanded', 'false');
       focusDrawerTrigger();
       return;
     }

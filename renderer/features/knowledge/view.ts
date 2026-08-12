@@ -665,15 +665,12 @@ function createKnowledgeView(dependencies: any = {}) {
       `<button type="button" class="secondary" data-wiki-run-lint="${escAttr(doc.path)}">Lint 실행</button>`,
       canDelete ? `<button type="button" class="danger" data-wiki-delete-doc="${escAttr(doc.path)}">삭제</button>` : ''
     ].filter(Boolean).join('');
-    const actionsHtml = `
-      ${primaryActionsHtml}
-      ${moreActionsHtml ? `
+    const actionsHtml = moreActionsHtml ? `
         <details class="wiki-reader-more-actions">
           <summary>관리</summary>
           <div class="wiki-reader-more-popover">${moreActionsHtml}</div>
         </details>
-      ` : ''}
-    `;
+      ` : '';
     return `
       <article class="knowledge-editor-panel knowledge-editor-canvas knowledge-detail-card wiki-page-detail-card wiki-document-canvas">
         <div class="wiki-page-detail-layout">
@@ -689,7 +686,7 @@ function createKnowledgeView(dependencies: any = {}) {
                     <div class="toolbar wrap wiki-reader-tags">${renderWikiInlineTags(doc.tags)}</div>
                   </div>
                 </div>
-                <div class="toolbar wrap wiki-page-header-badges">${editor.renderFreshnessBadge(doc)}${editor.renderManagementBadge(doc)}</div>
+                <div class="toolbar wrap wiki-page-header-badges">${editor.renderFreshnessBadge(doc)}${editor.renderManagementBadge(doc)}${primaryActionsHtml}</div>
               </header>
               ${sourceStale ? `
                 <div class="wiki-source-change-banner" role="status">
