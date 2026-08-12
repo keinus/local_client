@@ -1081,16 +1081,33 @@ async function main() {
           const freshness = String(row?.freshness_status || row?.freshnessStatus || '');
           return freshness === 'needs_refresh' ? row : null;
         });
+        const searchFixturePrefix = 'KB Lifecycle UI responsive fixture';
+        const searchFixtureCount = 18;
+        await Promise.all(Array.from({ length: searchFixtureCount }, (_unused, index) => appApi.wikiCreateDoc({
+          layer: 'wiki',
+          path: 'wiki/fixtures/kb-lifecycle-responsive-' + String(index + 1).padStart(2, '0') + '.md',
+          type: 'concept',
+          category: 'concept',
+          title: searchFixturePrefix + ' ' + String(index + 1).padStart(2, '0'),
+          summary: 'Lifecycle smoke search result fixture for responsive scroll preservation.',
+          bodyMarkdown: '# ' + searchFixturePrefix + ' ' + String(index + 1).padStart(2, '0') + '\\n\\nResponsive search-result scroll fixture.',
+          tags: ['ui-smoke', 'responsive-fixture'],
+          status: 'active',
+          managementMode: 'human_curated',
+          editOrigin: 'ui_smoke_fixture',
+          changeSummary: 'create responsive search fixture'
+        })));
         document.querySelector('[data-wiki-refresh="all"]')?.click();
         await waitFor('refresh_started', () => document.body.getAttribute('aria-busy') === 'true', 5000);
         await waitFor('refresh_complete', () => document.body.getAttribute('aria-busy') !== 'true');
         document.querySelector('[data-knowledge-tab="wiki"]')?.click();
         const search = await waitFor('wiki_search', () => document.getElementById('wikiDocSearch'));
-        search.value = String(staleWiki.title || 'KB Lifecycle UI Smoke reviewed');
+        search.value = 'KB Lifecycle UI';
         search.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
         search.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter' }));
         const row = await waitFor('target_row', () => [...document.querySelectorAll('[data-wiki-search-result]')]
           .find((node) => String(node.dataset.wikiSearchResult || '') === targetPath));
+        await waitFor('responsive_search_fixtures', () => document.querySelectorAll('[data-wiki-search-result]').length >= searchFixtureCount + 1);
         row.click();
         const host = await waitFor('reader_host', () => {
           const candidate = document.querySelector('[data-wiki-markdown-doc="' + CSS.escape(targetPath) + '"]');
@@ -1133,7 +1150,7 @@ async function main() {
         return {
           targetPath,
           oneClickTitle: String(document.querySelector('.wiki-page-header h2')?.textContent || '').trim(),
-          staleFreshness: String(document.querySelector('[data-wiki-freshness]')?.dataset?.wikiFreshness || ''),
+          staleFreshness: String(document.querySelector('.wiki-page-header [data-wiki-freshness]')?.dataset?.wikiFreshness || ''),
           staleBanner: String(banner.textContent || '').replace(/\\s+/g, ' ').trim(),
           documentInfoControl: Boolean(document.querySelector('[data-wiki-toggle-document-info]')),
           explorerWidth: Math.round(sidebar.getBoundingClientRect().width),
@@ -1171,7 +1188,7 @@ async function main() {
     `);
     await sleep(100);
     const resizeStateBefore = await client.evaluate(`
-      (() => {
+      (async () => {
         const targetPath = ${JSON.stringify(result.targetPath)};
         const reader = document.querySelector('.wiki-page-detail-layout');
         const searchResults = document.querySelector('#knowledgeWikiSearchResults');
@@ -1179,16 +1196,30 @@ async function main() {
         reader.dispatchEvent(new Event('scroll', { bubbles: true }));
         searchResults.scrollTop = Math.min(48, Math.max(0, searchResults.scrollHeight - searchResults.clientHeight));
         searchResults.dispatchEvent(new Event('scroll', { bubbles: true }));
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const activeResult = document.querySelector('[data-wiki-search-result].active');
         return {
           selectedPath: String(document.querySelector('[data-wiki-markdown-doc="' + CSS.escape(targetPath) + '"]')?.dataset?.wikiMarkdownDoc || ''),
-          activeSearchPath: String(document.querySelector('[data-wiki-search-result].active')?.dataset?.wikiSearchResult || ''),
+          activeSearchPath: String(activeResult?.dataset?.wikiSearchResult || ''),
+          activeSearchId: String(activeResult?.id || ''),
           activeDescendant: String(document.getElementById('wikiDocSearch')?.getAttribute('aria-activedescendant') || ''),
           readerScrollTop: Number(reader.scrollTop || 0),
-          listScrollTop: Number(searchResults.scrollTop || 0)
+          listScrollTop: Number(searchResults.scrollTop || 0),
+          listScrollHeight: Number(searchResults.scrollHeight || 0),
+          listClientHeight: Number(searchResults.clientHeight || 0),
+          searchResultCount: Number(searchResults.querySelectorAll('[data-wiki-search-result]').length || 0)
         };
       })()
     `);
     assert(resizeStateBefore.readerScrollTop > 0, `reader must be truly scrollable before resize: ${JSON.stringify(resizeStateBefore)}`);
+    assert(resizeStateBefore.activeSearchPath && resizeStateBefore.activeDescendant && resizeStateBefore.activeSearchId,
+      `active search selection must be concrete before resize: ${JSON.stringify(resizeStateBefore)}`);
+    assert(resizeStateBefore.activeDescendant === resizeStateBefore.activeSearchId,
+      `active descendant must identify the active search result before resize: ${JSON.stringify(resizeStateBefore)}`);
+    assert(resizeStateBefore.searchResultCount > 1 && resizeStateBefore.listScrollHeight > resizeStateBefore.listClientHeight,
+      `search result fixtures must create a real scroll range before resize: ${JSON.stringify(resizeStateBefore)}`);
+    assert(resizeStateBefore.listScrollTop > 0,
+      `search result list must be truly scrollable before resize: ${JSON.stringify(resizeStateBefore)}`);
     await client.send('Emulation.setDeviceMetricsOverride', {
       width: 1024,
       height: 800,
@@ -1242,6 +1273,7 @@ async function main() {
             expanded: String(listButton?.getAttribute('aria-expanded') || ''),
             backdropDisplay: backdrop ? getComputedStyle(backdrop).display : '',
             activeSearchPath: String(document.querySelector('[data-wiki-search-result].active')?.dataset?.wikiSearchResult || ''),
+            activeSearchId: String(document.querySelector('[data-wiki-search-result].active')?.id || ''),
             activeDescendant: String(document.getElementById('wikiDocSearch')?.getAttribute('aria-activedescendant') || ''),
             readerScrollTop: Number(readerLayout?.scrollTop || 0),
             listScrollTop: Number(searchResults?.scrollTop || 0)
@@ -1251,13 +1283,16 @@ async function main() {
     }
     assert(resizeSelectionEvidence.every((entry) => entry?.selectedPath === result.targetPath),
       `selected Wiki document must survive 1440→1024→760→1440 resize: ${JSON.stringify(resizeSelectionEvidence)}`);
-    assert(resizeSelectionEvidence.every((entry) => entry?.activeSearchPath === resizeStateBefore.activeSearchPath && entry?.activeDescendant === resizeStateBefore.activeDescendant),
+    assert(resizeSelectionEvidence.every((entry) => entry?.activeSearchPath === resizeStateBefore.activeSearchPath &&
+      entry?.activeSearchId === resizeStateBefore.activeSearchId && entry?.activeDescendant === resizeStateBefore.activeDescendant),
       `active Wiki search selection must survive resize: ${JSON.stringify(resizeSelectionEvidence)}`);
     assert(resizeSelectionEvidence.filter((entry) => entry?.mobilePane !== 'list')
       .every((entry) => Math.abs(Number(entry?.readerScrollTop || 0) - resizeStateBefore.readerScrollTop) <= 1),
       `reader scroll must survive resize: ${JSON.stringify({ resizeStateBefore, resizeSelectionEvidence })}`);
     assert(resizeSelectionEvidence.every((entry) => Math.abs(Number(entry?.listScrollTop || 0) - resizeStateBefore.listScrollTop) <= 1),
       `search result list scroll must survive resize: ${JSON.stringify({ resizeStateBefore, resizeSelectionEvidence })}`);
+    readerEvidence.resizeStateBefore = resizeStateBefore;
+    readerEvidence.resizeSelectionEvidence = resizeSelectionEvidence;
     const mobileResizeState = resizeSelectionEvidence.find((entry) => entry?.viewport === 760);
     assert(mobileResizeState?.drawer === 'closed' && mobileResizeState?.expanded === 'false' && mobileResizeState?.backdropDisplay === 'none',
       `760px stack mode must clear explorer overlay state: ${JSON.stringify(mobileResizeState)}`);
