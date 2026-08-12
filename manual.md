@@ -209,18 +209,23 @@ Citation audit는 다음을 요약합니다.
 
 ## 3.2 Knowledge
 
-Knowledge는 raw source와 Wiki page를 관리하는 화면입니다.
+Knowledge는 raw source와 검토된 Wiki page를 관리하는 화면이며, 진입하면 Wiki reader가 먼저 열립니다.
 
-### Wiki tab
+### Wiki reader 사용 순서
 
-Wiki tab에서는 정리된 문서를 관리합니다.
+1. `Knowledge > Wiki`를 엽니다.
+2. 검색창에 제목이나 본문을 입력하고 문서를 선택합니다. 키보드에서는 `ArrowUp`/`ArrowDown`으로 결과를 이동하고 `Enter`로 열며 `Escape`로 검색 결과를 닫습니다.
+3. 선택한 문서를 reader에서 읽습니다. 데스크톱의 문서 탐색기는 기본 268px이며, 1180px 미만에서는 drawer로 열리고 760px 이하에서는 목록과 문서를 별도 화면처럼 전환합니다.
+4. 내용을 바꾸려면 `직접 편집`을 열어 수정한 뒤 sticky action의 저장 버튼으로 반영합니다.
+5. 연결 Source, backlink/outlink, revision, claim/evidence, lint는 `문서 정보` drawer에서 확인합니다. drawer를 닫으면 열기 버튼으로 focus가 돌아갑니다.
+6. 원본을 나중에 다시 찾거나 교체하려면 `Sources`로 전환합니다. Sources는 raw-only lookup과 freshness 검토용이며 기본 Wiki RAG의 승인 문서 대신 사용되지 않습니다.
 
 가능한 작업:
 
 - 문서 검색
 - 폴더와 문서를 한 탐색기에서 보고 한 번 클릭 또는 `Enter`로 문서 열기
-- 탐색기를 접거나 220~420px 범위에서 폭 조절
-- 넓은 문서 리더와 Source/목차 오버레이 패널 사용
+- 기본 268px 탐색기를 접거나 반응형 문서 목록 drawer로 열기
+- 넓은 문서 reader와 `문서 정보` drawer 사용
 - 새 Wiki page 생성
 - 문서 직접 수정 또는 `AI로 수정`
 - 문서 이동
@@ -252,6 +257,16 @@ Sources tab은 raw source를 관리합니다.
 - 연결된 Wiki의 `최신`, `갱신 필요`, `충돌` 상태 확인
 
 raw source는 미검토 자료입니다. `raw_search_sources` agentic tool은 raw-only 검색을 할 수 있지만, 결과에는 `not_approved_for_answer: true` 성격이 붙습니다.
+
+### 데이터 추가
+
+Knowledge 상단의 `데이터 추가`는 Knowledge 내부 overlay/full-screen workspace로 열립니다. 텍스트 파일, 붙여넣기, Markdown folder, KB ZIP, 빈 Wiki 중 시작 방법을 고른 뒤 다음 순서로 검토합니다.
+
+1. Source 단계에서 원본과 파일별 validation 결과를 확인합니다.
+2. 정리 단계에서 문서 분할과 대상 Wiki 구성을 확인하고 필요한 항목을 수정합니다.
+3. Wiki 검토 단계에서 생성될 초안을 확인한 뒤 명시적으로 저장합니다.
+
+개별 텍스트 파일은 `.md`, `.markdown`, `.txt`만 허용합니다. 그 밖의 개별 파일 형식은 이 흐름에서 거부되며, 폴더 단위 Markdown과 KB ZIP은 각각 전용 선택 항목을 사용합니다. 진행 중 job과 초안은 workspace를 닫았다 다시 열어도 재개할 수 있습니다.
 
 ### Source 현재 상태와 freshness
 

@@ -1,8 +1,8 @@
 const WIKI_EXPLORER_WIDTH_KEY = 'knowledge.wikiExplorerWidth';
 const WIKI_EXPLORER_COLLAPSED_KEY = 'knowledge.wikiExplorerCollapsed';
 const WIKI_EXPLORER_MIN_WIDTH = 220;
-const WIKI_EXPLORER_MAX_WIDTH = 420;
-const WIKI_EXPLORER_DEFAULT_WIDTH = 260;
+const WIKI_EXPLORER_MAX_WIDTH = 320;
+const WIKI_EXPLORER_DEFAULT_WIDTH = 268;
 
 function createKnowledgeLayout(dependencies: any = {}) {
   const { state = {}, storage = null } = dependencies;
@@ -43,8 +43,8 @@ function createKnowledgeLayout(dependencies: any = {}) {
     state.wikiExplorerCollapsed = storedCollapsed === null
       ? Boolean(state.wikiExplorerCollapsed)
       : storedCollapsed === 'true';
-    state.wikiSourceDrawerOpen = false;
-    state.wikiOutlineDrawerOpen = false;
+    state.wikiDocumentInfoDrawerOpen = false;
+    state.wikiExplorerDrawerOpen = false;
     return state;
   }
 
@@ -60,30 +60,28 @@ function createKnowledgeLayout(dependencies: any = {}) {
     return state.wikiExplorerCollapsed;
   }
 
-  function toggleSourceDrawer(open = !state.wikiSourceDrawerOpen) {
-    state.wikiSourceDrawerOpen = Boolean(open);
-    if (state.wikiSourceDrawerOpen) state.wikiOutlineDrawerOpen = false;
-    return state.wikiSourceDrawerOpen;
+  function toggleExplorerDrawer(open = !state.wikiExplorerDrawerOpen) {
+    state.wikiExplorerDrawerOpen = Boolean(open);
+    return state.wikiExplorerDrawerOpen;
   }
 
-  function toggleOutlineDrawer(open = !state.wikiOutlineDrawerOpen) {
-    state.wikiOutlineDrawerOpen = Boolean(open);
-    if (state.wikiOutlineDrawerOpen) state.wikiSourceDrawerOpen = false;
-    return state.wikiOutlineDrawerOpen;
+  function toggleDocumentInfo(open = !state.wikiDocumentInfoDrawerOpen) {
+    state.wikiDocumentInfoDrawerOpen = Boolean(open);
+    return state.wikiDocumentInfoDrawerOpen;
   }
 
-  function closeDrawers() {
-    state.wikiSourceDrawerOpen = false;
-    state.wikiOutlineDrawerOpen = false;
+  function closeOverlays() {
+    state.wikiDocumentInfoDrawerOpen = false;
+    state.wikiExplorerDrawerOpen = false;
   }
 
   return {
     hydrate,
     setExplorerWidth,
     toggleExplorer,
-    toggleSourceDrawer,
-    toggleOutlineDrawer,
-    closeDrawers
+    toggleExplorerDrawer,
+    toggleDocumentInfo,
+    closeOverlays
   };
 }
 

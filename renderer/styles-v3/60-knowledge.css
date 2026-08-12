@@ -5,7 +5,14 @@
   background: var(--v3-bg);
 }
 
+@media (min-width: 1081px) {
+  body[data-active-view='knowledge'] .app-shell {
+    grid-template-columns: 232px minmax(0, 1fr);
+  }
+}
+
 #view-knowledge .knowledge-shell-panel {
+  position: relative;
   display: grid;
   width: 100%;
   height: 100%;
@@ -23,25 +30,45 @@
   z-index: 4;
   display: grid;
   min-width: 0;
-  min-height: 72px;
+  height: 70px;
+  min-height: 70px;
   align-items: center;
   border-bottom: 1px solid var(--v3-line);
-  padding: 10px 18px;
+  padding: 0 31px 0 25px;
   background: var(--v3-surface);
 }
 
 .knowledge-shell-toolbar,
 .knowledge-shell-actions {
-  display: flex;
   min-width: 0;
   align-items: center;
-  justify-content: space-between;
   gap: 12px;
 }
 
+.knowledge-shell-toolbar {
+  display: grid;
+  width: 100%;
+  grid-template-columns: 170px minmax(0, 1fr) auto;
+  column-gap: 24px;
+  padding: 0;
+}
+
+.knowledge-shell-actions {
+  display: flex;
+  justify-content: space-between;
+}
+
 .knowledge-tab-switch {
-  width: min(216px, 100%);
+  width: 170px;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.knowledge-tab-switch,
+.knowledge-tab-switch button,
+.knowledge-global-search input,
+.knowledge-shell-action-buttons button {
+  height: 38px;
+  min-height: 38px;
 }
 
 .knowledge-tab-switch button {
@@ -64,7 +91,89 @@
 }
 
 .knowledge-shell-action-buttons {
+  display: flex;
+  align-items: center;
   justify-content: flex-end;
+  gap: 50px;
+  justify-self: end;
+  transform: translateX(24px);
+}
+
+.knowledge-global-search {
+  position: absolute;
+  left: calc(50% - 161px);
+  width: 360px;
+  max-width: 100%;
+  justify-self: center;
+}
+
+.knowledge-shell-action-buttons [data-knowledge-open-document-list] {
+  min-width: 116px;
+}
+
+.knowledge-global-search .field {
+  position: relative;
+  margin: 0;
+}
+
+.knowledge-global-search-icon,
+.wiki-explorer-search-icon {
+  position: absolute;
+  top: 50%;
+  left: 12px;
+  z-index: 1;
+  width: auto;
+  height: auto;
+  clip: auto;
+  transform: translateY(-50%);
+  color: var(--v3-text-muted);
+}
+
+#view-knowledge .knowledge-global-search input,
+#view-knowledge .wiki-explorer-search-field input {
+  padding-left: 36px;
+}
+
+.knowledge-more-actions,
+.knowledge-mobile-utility-actions {
+  position: relative;
+}
+
+.knowledge-more-actions > summary,
+.knowledge-mobile-utility-actions > summary {
+  min-height: 34px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.knowledge-more-actions > summary::-webkit-details-marker,
+.knowledge-mobile-utility-actions > summary::-webkit-details-marker {
+  display: none;
+}
+
+.knowledge-mobile-utility-actions {
+  display: none;
+}
+
+.knowledge-more-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: var(--v3-z-popover);
+  display: grid;
+  min-width: 108px;
+  border: 1px solid var(--v3-line);
+  border-radius: var(--v3-radius-sm);
+  padding: 6px;
+  background: var(--v3-surface);
+  box-shadow: var(--v3-shadow-dialog);
+}
+
+.wiki-explorer-compact-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 
 .knowledge-ops-board:empty,
@@ -73,7 +182,7 @@
 }
 
 .knowledge-stage-body {
-  --wiki-explorer-width: 260px;
+  --wiki-explorer-width: 268px;
   display: grid;
   min-width: 0;
   min-height: 0;
@@ -95,6 +204,16 @@
   overflow: hidden;
   border-right: 1px solid var(--v3-line);
   background: var(--v3-nav);
+}
+
+#view-knowledge .knowledge-sidebar {
+  min-width: 0;
+  overflow: hidden;
+  padding: 0;
+}
+
+#view-knowledge .wiki-explorer-drawer-backdrop {
+  display: none;
 }
 
 .wiki-explorer {
@@ -198,6 +317,10 @@
   padding: 6px;
 }
 
+#view-knowledge .wiki-explorer .wiki-navigator-tree-section {
+  padding: 8px 12px;
+}
+
 #knowledgeSidebar .wiki-structure-list {
   display: grid;
   width: 100%;
@@ -256,12 +379,78 @@
 }
 
 .wiki-tree-folder-head {
-  grid-template-columns: 14px minmax(0, 1fr) auto;
+  grid-template-columns: 12px 16px minmax(0, 1fr) auto;
   gap: 5px;
 }
 
 .wiki-tree-page {
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: 16px minmax(0, 1fr) 6px;
+  gap: 7px;
+}
+
+.wiki-ui-icon {
+  display: inline-block;
+  font-family: 'Segoe Fluent Icons', 'Segoe MDL2 Assets';
+  font-size: 14px;
+  font-style: normal;
+  font-weight: 400;
+  line-height: 1;
+  speak: none;
+}
+
+.wiki-tree-folder-icon,
+.wiki-tree-document-icon {
+  color: var(--v3-text-muted);
+}
+
+#view-knowledge :is(.knowledge-shell-toolbar, .wiki-explorer) button {
+  font-weight: 600;
+}
+
+#view-knowledge :is(.wiki-tree-folder-name, .wiki-tree-page-copy strong) {
+  font-weight: 500;
+}
+
+.wiki-tree-active-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--v3-accent);
+}
+
+#view-knowledge .wiki-tree-folder,
+#view-knowledge .wiki-tree-page {
+  min-height: 34px;
+}
+
+#view-knowledge .wiki-tree-folder,
+#view-knowledge .wiki-tree-page-shell {
+  grid-template-columns: minmax(0, 1fr) 30px;
+  gap: 1px;
+}
+
+#view-knowledge .wiki-tree-children {
+  padding-left: 16px;
+}
+
+#view-knowledge .wiki-tree-folder.depth-1,
+#view-knowledge .wiki-tree-folder.depth-2,
+#view-knowledge .wiki-tree-folder.depth-3,
+#view-knowledge .wiki-tree-folder.depth-4,
+#view-knowledge .wiki-tree-folder.depth-5,
+#view-knowledge .wiki-tree-folder.depth-6,
+#view-knowledge .wiki-tree-row.depth-1,
+#view-knowledge .wiki-tree-row.depth-2,
+#view-knowledge .wiki-tree-row.depth-3,
+#view-knowledge .wiki-tree-row.depth-4,
+#view-knowledge .wiki-tree-row.depth-5,
+#view-knowledge .wiki-tree-row.depth-6 {
+  padding-left: 0;
+}
+
+#view-knowledge .wiki-tree-page {
+  min-height: 34px;
+  padding-inline: 8px;
 }
 
 .wiki-tree-folder-head:hover,
@@ -290,7 +479,7 @@
   display: block;
   overflow: hidden;
   font-size: 12.5px;
-  font-weight: 680;
+  font-weight: 560;
   line-height: 1.35;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -429,6 +618,326 @@
   overflow: hidden;
 }
 
+.wiki-tree-count {
+  display: none;
+}
+
+#view-knowledge .knowledge-detail,
+#view-knowledge .knowledge-detail-host {
+  min-width: 0;
+  width: 100%;
+}
+
+#view-knowledge .knowledge-detail-host {
+  padding: 0;
+}
+
+.wiki-library-skeleton,
+.wiki-reader-skeleton {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+}
+
+#view-knowledge .wiki-navigator-stack {
+  gap: 0;
+  padding: 0;
+}
+
+#view-knowledge .wiki-explorer-head {
+  display: grid;
+  gap: 8px;
+  border-bottom: 1px solid var(--v3-line);
+  padding: 12px 14px 3px;
+}
+
+.wiki-explorer-title-row,
+.wiki-explorer-search-row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wiki-explorer-title-row > strong {
+  font-size: 14px;
+}
+
+.wiki-explorer-collapse {
+  width: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+}
+
+.wiki-explorer-search-field {
+  position: relative;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.wiki-explorer-search-field input {
+  width: 100%;
+  min-height: 38px;
+}
+
+.wiki-explorer-search-row .wiki-explorer-filter-details {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.wiki-explorer-filter-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: var(--v3-z-popover);
+  display: grid;
+  width: 228px;
+  gap: 8px;
+  border: 1px solid var(--v3-line-strong);
+  border-radius: var(--v3-radius-sm);
+  padding: 10px;
+  color: var(--v3-text);
+  background: var(--v3-surface);
+  box-shadow: var(--v3-shadow-dialog);
+}
+
+.wiki-explorer-filter-popover .wiki-navigator-filters {
+  margin: 0;
+}
+
+.wiki-explorer-filter-popover .wiki-pending-change-sets,
+.wiki-explorer-filter-popover .knowledge-utility-drawer {
+  border-radius: var(--v3-radius-xs);
+}
+
+.wiki-explorer-search-row .wiki-explorer-filter-details > summary {
+  display: grid;
+  width: 38px;
+  min-height: 38px;
+  place-items: center;
+  color: var(--v3-text-soft);
+  cursor: pointer;
+  list-style: none;
+}
+
+.wiki-explorer-search-row .wiki-explorer-filter-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.wiki-library-skeleton span,
+.wiki-reader-skeleton span {
+  min-height: 18px;
+  border-radius: var(--v3-radius-xs);
+  background: linear-gradient(90deg, var(--v3-surface-soft), var(--v3-surface-strong), var(--v3-surface-soft));
+  background-size: 200% 100%;
+  animation: wiki-skeleton-shimmer 1.4s ease-in-out infinite;
+  animation-delay: calc(var(--skeleton-index, 0) * 70ms);
+}
+
+.wiki-reader-skeleton {
+  height: 100%;
+  align-content: start;
+  padding: 24px;
+}
+
+.wiki-reader-skeleton span:nth-child(1) {
+  width: 40%;
+  min-height: 34px;
+}
+
+.wiki-reader-skeleton span:nth-child(3) {
+  width: 82%;
+}
+
+.wiki-document-error {
+  display: grid;
+  gap: 10px;
+  margin: 24px;
+  border: 1px solid var(--v3-danger);
+  border-radius: var(--v3-radius-sm);
+  padding: 16px;
+  color: var(--v3-text);
+  background: var(--v3-surface);
+}
+
+#view-knowledge .knowledge-add-data-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: grid;
+  place-items: center;
+}
+
+#view-knowledge .knowledge-add-data-backdrop {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  background: rgba(4, 8, 13, 0.72);
+}
+
+#view-knowledge .knowledge-add-data-workspace {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  width: min(1040px, calc(100% - 40px));
+  max-height: calc(100% - 40px);
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  overflow: auto;
+  border: 1px solid var(--line-strong);
+  border-radius: 18px;
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+}
+
+#view-knowledge .knowledge-add-data-head,
+#view-knowledge .knowledge-add-data-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px;
+}
+
+#view-knowledge .knowledge-add-data-head {
+  border-bottom: 1px solid var(--v3-line);
+}
+
+#view-knowledge .knowledge-add-data-head h2,
+#view-knowledge .knowledge-add-data-head p {
+  margin: 0;
+}
+
+#view-knowledge .knowledge-add-data-steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 12px 20px;
+  list-style: none;
+  color: var(--v3-text-muted);
+  font-size: 12px;
+}
+
+#view-knowledge .knowledge-add-data-steps li {
+  border-bottom: 2px solid var(--v3-line-strong);
+  padding: 6px 0;
+}
+
+#view-knowledge .knowledge-add-data-steps li.active {
+  border-color: var(--v3-accent);
+  color: var(--v3-text);
+  font-weight: 700;
+}
+
+#view-knowledge .knowledge-add-data-body {
+  min-height: 280px;
+  overflow: auto;
+  padding: 20px;
+}
+
+#view-knowledge .knowledge-add-data-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
+
+#view-knowledge .knowledge-add-data-mode {
+  display: grid;
+  min-height: 108px;
+  align-content: center;
+  gap: 8px;
+  border: 1px solid var(--v3-line-strong);
+  color: var(--v3-text);
+  background: var(--v3-surface-soft);
+  text-align: left;
+}
+
+#view-knowledge .knowledge-add-data-mode span {
+  color: var(--v3-text-muted);
+  font-size: 12px;
+}
+
+#view-knowledge .knowledge-add-data-mode.active {
+  border-color: var(--v3-accent);
+  background: var(--v3-accent-soft);
+}
+
+#view-knowledge .knowledge-add-data-dropzone,
+#view-knowledge .knowledge-add-data-import-entry,
+#view-knowledge .knowledge-add-data-paste,
+#view-knowledge .knowledge-add-data-organization,
+#view-knowledge .knowledge-add-data-progress,
+#view-knowledge .knowledge-add-data-result {
+  display: grid;
+  gap: 12px;
+  margin-top: 18px;
+  border: 1px solid var(--v3-line);
+  border-radius: var(--v3-radius-md);
+  padding: 18px;
+  background: var(--v3-surface-soft);
+}
+
+#view-knowledge .knowledge-add-data-dropzone {
+  min-height: 140px;
+  place-items: center;
+  border-style: dashed;
+  cursor: pointer;
+}
+
+#view-knowledge .knowledge-add-data-candidates {
+  display: grid;
+  gap: 10px;
+}
+
+#view-knowledge .knowledge-add-data-candidate {
+  display: grid;
+  gap: 6px;
+  border: 1px solid var(--v3-line);
+  border-radius: var(--v3-radius-sm);
+  padding: 12px;
+  background: var(--v3-surface-soft);
+}
+
+#view-knowledge .knowledge-add-data-candidate > span {
+  font-size: 12px;
+  font-weight: 700;
+}
+
+#view-knowledge .knowledge-add-data-candidate.status-duplicate > span,
+#view-knowledge .knowledge-add-data-candidate.status-unsupported > span,
+#view-knowledge .knowledge-add-data-candidate.status-empty > span {
+  color: var(--v3-warning);
+}
+
+#view-knowledge .knowledge-add-data-candidate p {
+  margin: 0;
+  color: var(--v3-text-muted);
+}
+
+#view-knowledge .knowledge-add-data-actions {
+  justify-content: flex-end;
+  border-top: 1px solid var(--v3-line);
+}
+
+#view-knowledge .knowledge-add-data-workspace :where(button, input, textarea, select):focus-visible {
+  outline: 2px solid var(--v3-accent);
+  outline-offset: 2px;
+}
+
+.wiki-document-error p {
+  margin: 0;
+  color: var(--v3-text-soft);
+}
+
+@keyframes wiki-skeleton-shimmer {
+  to { background-position: -200% 0; }
+}
+
 .knowledge-detail-host > .knowledge-empty-state {
   height: 100%;
   overflow: auto;
@@ -462,6 +971,8 @@
 }
 
 #view-knowledge .wiki-explorer {
+  border: 0;
+  border-radius: 0;
   border-color: var(--v3-line);
   background: var(--v3-nav);
 }
@@ -477,6 +988,45 @@
   border-color: var(--v3-line-strong);
   color: var(--v3-text);
   background: var(--v3-surface-soft);
+}
+
+#view-knowledge .wiki-search-results {
+  display: grid;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  align-content: start;
+  grid-auto-rows: max-content;
+  gap: 4px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 6px;
+}
+
+#view-knowledge .wiki-search-result {
+  display: grid;
+  gap: 3px;
+  width: 100%;
+  padding: 9px;
+  color: var(--v3-text);
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+}
+
+#view-knowledge .wiki-search-result .wiki-status-badge.compact {
+  justify-self: start;
+  border-color: var(--v3-line-strong);
+  color: var(--v3-text-soft);
+  background: var(--v3-surface-soft);
+}
+
+#view-knowledge .wiki-search-result.active,
+#view-knowledge .wiki-search-result:focus-visible {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 #view-knowledge .wiki-explorer .wiki-tree-page.active {
@@ -547,6 +1097,12 @@
   background: var(--v3-surface);
 }
 
+#view-knowledge .knowledge-editor-panel,
+#view-knowledge .knowledge-detail-card,
+#view-knowledge .wiki-page-detail-card {
+  padding: 0;
+}
+
 .knowledge-detail-frame {
   display: grid;
   width: 100%;
@@ -577,7 +1133,7 @@
   scrollbar-gutter: stable;
   scrollbar-width: thin;
   scrollbar-color: var(--v3-line-strong) transparent;
-  padding: 30px 16px 70px;
+  padding: 0;
 }
 
 .wiki-page-detail-layout::-webkit-scrollbar {
@@ -609,6 +1165,51 @@
   overflow: visible;
 }
 
+#view-knowledge .wiki-page-main {
+  width: 100%;
+  min-width: 0;
+}
+
+#view-knowledge .wiki-reader-content,
+#view-knowledge .wiki-document-canvas .knowledge-editor-form {
+  width: auto;
+  margin: 0;
+}
+
+#view-knowledge .wiki-reader-content {
+  display: grid;
+  min-height: 100%;
+  gap: 0;
+  padding: 18px 21px 40px 35px;
+}
+
+.wiki-reader-breadcrumb {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0;
+  margin-bottom: 18px;
+  color: var(--v3-text-muted);
+  font-size: 12px;
+}
+
+.wiki-reader-breadcrumb-item {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wiki-reader-breadcrumb-item + .wiki-reader-breadcrumb-item::before {
+  content: '›';
+  margin: 0 8px;
+  color: var(--v3-text-faint);
+}
+
+.wiki-reader-breadcrumb-item.current {
+  color: var(--v3-text-soft);
+}
+
 .wiki-page-header,
 .knowledge-editor-head,
 .knowledge-detail-topbar {
@@ -620,14 +1221,35 @@
 }
 
 .wiki-page-header {
-  margin-bottom: 16px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--v3-line);
+  padding-bottom: 26px;
 }
 
 .wiki-page-title-block {
   display: flex;
   min-width: 0;
   align-items: flex-start;
-  gap: 10px;
+  gap: 14px;
+}
+
+.wiki-page-title-block > div {
+  min-width: 0;
+}
+
+.wiki-page-title-copy {
+  display: grid;
+  gap: 0;
+}
+
+.wiki-page-title-line {
+  display: flex;
+  min-width: 0;
+  align-items: flex-start;
+  gap: 14px;
 }
 
 .wiki-page-title-block h2,
@@ -639,12 +1261,55 @@
   letter-spacing: -0.035em;
 }
 
+#view-knowledge .wiki-page-title-block h2 {
+  font-size: 28px;
+  font-weight: 650;
+  line-height: 1.25;
+  letter-spacing: -0.025em;
+  text-wrap: pretty;
+}
+
+#view-knowledge .wiki-page-title-block .panel-copy {
+  max-width: 680px;
+  margin: 14px 0 0;
+  color: var(--v3-text-soft);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.wiki-reader-edit-action,
+.wiki-reader-info-action,
+.wiki-reader-more-actions > summary {
+  min-height: 36px;
+}
+
+.wiki-reader-edit-action {
+  flex: 0 0 auto;
+  min-width: 80px;
+  margin-top: -2px;
+  margin-left: 58px;
+}
+
+.wiki-reader-info-action {
+  min-width: 136px;
+}
+
 .wiki-page-header-badges,
 .knowledge-detail-meta-row {
   display: flex;
   min-width: 0;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+#view-knowledge .wiki-page-header-badges {
+  align-items: center;
+  justify-content: flex-end;
+}
+
+#view-knowledge .wiki-page-header-badges .wiki-status-badge,
+#view-knowledge .wiki-page-header-badges .wiki-reader-more-actions {
+  display: none;
 }
 
 .knowledge-detail-meta-row {
@@ -674,14 +1339,14 @@
   height: auto;
   min-height: 0;
   overflow: visible;
-  border-top: 1px solid var(--v3-line);
-  padding: 28px 0 34px;
+  border-top: 0;
+  padding: 0 0 34px;
 }
 
 .wiki-page-markdown-section .wiki-markdown-render-host {
-  --chat-prose-size: 17px;
-  --chat-prose-line-height: 1.78;
-  --chat-block-gap: 18px;
+  --chat-prose-size: 14px;
+  --chat-prose-line-height: 1.55;
+  --chat-block-gap: 10px;
   --chat-block-padding: 18px;
   height: auto;
   min-height: 0;
@@ -694,8 +1359,23 @@
 }
 
 .wiki-page-markdown-section .markdown-document {
-  max-width: 820px;
-  margin: 0 auto;
+  max-width: none;
+  margin: 0;
+}
+
+#view-knowledge .wiki-page-markdown-section .markdown-document {
+  max-width: none;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.55;
+}
+
+#view-knowledge .wiki-page-markdown-section .markdown-viewer :is(h1, h2, h3, h4) {
+  font-weight: 600;
+}
+
+#view-knowledge .wiki-page-markdown-section .markdown-viewer :is(strong, th) {
+  font-weight: 600;
 }
 
 .wiki-page-markdown-section .markdown-viewer p,
@@ -704,7 +1384,7 @@
 }
 
 .wiki-page-markdown-section .markdown-viewer p {
-  margin-bottom: 1.15em;
+  margin-bottom: 0.65em;
 }
 
 .wiki-page-markdown-section .markdown-viewer h1,
@@ -725,11 +1405,12 @@
 }
 
 .wiki-page-markdown-section .markdown-viewer h2 {
-  margin-top: 42px;
+  margin-top: 6px;
+  margin-bottom: 4px;
   border-bottom: 1px solid var(--v3-line);
-  padding-bottom: 8px;
-  font-size: clamp(23px, 3vw, 29px);
-  line-height: 1.22;
+  padding-bottom: 6px;
+  font-size: 21px;
+  line-height: 1.3;
 }
 
 .wiki-page-markdown-section .markdown-viewer h3 {
@@ -755,7 +1436,7 @@
 }
 
 .wiki-page-markdown-section .markdown-viewer li + li {
-  margin-top: 6px;
+  margin-top: 3px;
 }
 
 .wiki-page-markdown-section .markdown-blockquote {
@@ -799,7 +1480,8 @@
 }
 
 .wiki-page-markdown-section .markdown-table-wrap {
-  margin-block: 24px;
+  width: min(730px, 100%);
+  margin-block: 8px 18px;
 }
 
 .wiki-page-markdown-section .markdown-viewer table {
@@ -812,9 +1494,27 @@
   background: var(--v3-surface-soft);
 }
 
+#view-knowledge .wiki-page-markdown-section .markdown-viewer th {
+  background: var(--surface-dark-soft);
+  color: var(--text-main);
+}
+
+#view-knowledge .wiki-page-markdown-section .markdown-viewer td {
+  background: var(--surface-muted);
+  color: var(--text);
+  border-color: var(--line);
+}
+
 .wiki-page-markdown-section .markdown-viewer th,
 .wiki-page-markdown-section .markdown-viewer td {
-  padding: 11px 13px;
+  padding: 3px 12px;
+  line-height: 1.35;
+}
+
+#view-knowledge .wiki-page-markdown-section .markdown-viewer > p,
+#view-knowledge .wiki-page-markdown-section .markdown-viewer > ul,
+#view-knowledge .wiki-page-markdown-section .markdown-viewer > ol {
+  max-width: 730px;
 }
 
 .wiki-page-markdown-section .markdown-task-box {
@@ -836,6 +1536,17 @@
   padding: 10px 18px;
   background: var(--v3-surface);
   backdrop-filter: none;
+}
+
+#view-knowledge .wiki-editor-sticky-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 4;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 0;
+  background: linear-gradient(180deg, transparent, var(--surface) 32%);
 }
 
 .knowledge-body-field textarea,

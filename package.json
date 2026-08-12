@@ -48,7 +48,8 @@
     "smoke:admin-mcp-responsive-ui": "npm run build && node build/scripts/smoke-admin-mcp-responsive-ui.js",
     "smoke:admin-diagnostics-ui": "npm run build && node build/scripts/smoke-admin-diagnostics-ui.js",
     "smoke:slate-theme": "npm run build:node && node build/scripts/smoke-slate-theme.js",
-    "smoke:cross-surface-ui": "npm run build && node build/scripts/smoke-cross-surface-ui.js --port 9222",
+    "smoke:cross-surface-ui": "npm run build && node build/scripts/smoke-cross-surface-ui.js --launch-isolated",
+    "smoke:knowledge-reader-fidelity-ui": "npm run build && node build/scripts/smoke-knowledge-reader-fidelity-ui.js --launch-isolated",
     "smoke:renderer-bootstrap-resilience": "npm run build && node build/scripts/smoke-renderer-bootstrap-resilience.js",
     "smoke:renderer-source-index": "npm run build:node && node build/scripts/smoke-renderer-source-index.js",
     "smoke:renderer-architecture": "npm run build:node && node build/scripts/smoke-renderer-architecture.js",
@@ -203,6 +204,8 @@
     "smoke:wiki-import-folder": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-import-folder.js",
     "smoke:wiki-rest-api": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-rest-api.js",
     "smoke:knowledge-wiki-ui": "npm run build && node build/scripts/smoke-knowledge-wiki-ui.js",
+    "smoke:knowledge-library-reader-ui": "npm run build:node && node build/scripts/smoke-knowledge-library-reader-ui.js",
+    "smoke:knowledge-add-data-flow-ui": "npm run build:node && node build/scripts/smoke-knowledge-add-data-flow-ui.js",
     "smoke:knowledge-kb-lifecycle-ui": "npm run build && node build/scripts/smoke-knowledge-kb-lifecycle-ui.js",
     "smoke:all": "npm run build && node build/scripts/smoke-all.js",
     "read:provider-key": "npm run build && node build/scripts/read-provider-key.js"

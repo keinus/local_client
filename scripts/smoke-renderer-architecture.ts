@@ -511,7 +511,12 @@ const phase5OwnerContracts = [
   ['renderer/features/knowledge/layout.ts', 'createKnowledgeLayout', [
     'createKnowledgeLayout', 'preferenceStorage', 'clampExplorerWidth',
     'persist', 'hydrate', 'setExplorerWidth', 'toggleExplorer',
-    'toggleSourceDrawer', 'toggleOutlineDrawer', 'closeDrawers'
+    'toggleExplorerDrawer', 'toggleDocumentInfo', 'closeOverlays'
+  ]],
+  ['renderer/features/knowledge/library.ts', 'createKnowledgeLibrary', [
+    'createKnowledgeLibrary', 'preferenceStorage', 'readJson', 'write', 'hydrate',
+    'preferredDocument', 'rememberSelection', 'rememberReaderScroll', 'readerScrollFor',
+    'moveSearchSelection', 'resetSearchSelection', 'searchResultRows'
   ]],
   ['renderer/features/knowledge/tree.ts', 'createKnowledgeTree', [
     'createKnowledgeTree', 'wikiSearchMatches', 'wikiPageCategory',
@@ -571,7 +576,7 @@ const phase5OwnerContracts = [
     'wikiEditorFormIsDirty', 'rememberWikiEditorDraftFromForm',
     'clearWikiEditorBaseline', 'rememberWikiSourceDraft',
     'clearWikiSourceDraft', 'syncWikiSourceDirtyUi', 'discardWikiSourceDraft',
-    'confirmWikiSourceNavigation', 'isKnowledgeStackMode',
+    'confirmWikiSourceNavigation', 'isKnowledgeStackMode', 'isExplorerDrawerMode',
     'setKnowledgeMobilePane', 'currentKnowledgeMobilePane',
     'chipFieldKindForId', 'chipFieldPrefix', 'chipFieldLimitForId',
     'chipFieldValuesFromId', 'renderChipItemsHtml',
@@ -586,6 +591,7 @@ const phase5OwnerContracts = [
     'synchronizeVectorStateForImport', 'showKnowledgeImportNotice',
     'clearEditorModeAfterImport', 'refreshKnowledgeAfterImport',
     'renderKnowledgeSummaryAfterImport', 'renderKnowledgeSidebarAfterImport',
+    'onMarkdownImportCompleted', 'onKbImportCompleted',
     'latestWikiImportJob', 'activeWikiImportJob',
     'latestCompletedWikiImportJob', 'currentWikiImportPanelJob',
     'latestWikiKbImportJob', 'activeWikiKbImportJob',
@@ -600,8 +606,17 @@ const phase5OwnerContracts = [
     'renderWikiImportActionsHtml', 'syncWikiImportControlsState',
     'renderWikiImportStatus', 'renderKbZipStatusHtml',
     'renderKbZipStatusPillHtml', 'renderKbZipPanel', 'renderKbZipStatus',
-    'renderWikiImportPanel', 'synchronizeKnowledgeJobs',
+    'renderWikiImportPanel', 'renderImportStatusHtml', 'currentImportJob',
+    'currentKbImportJob', 'synchronizeKnowledgeJobs',
     'syncWikiImportState', 'syncWikiKbImportState'
+  ]],
+  ['renderer/features/knowledge/add-data.ts', 'createKnowledgeAddData', [
+    'createKnowledgeAddData', 'initialState', 'active', 'open', 'close', 'setMode',
+    'readFiles', 'setPasteDraft', 'reviewRows', 'setCandidateIncluded', 'goTo',
+    'back', 'markProgress', 'markResult', 'setOrganization', 'setGrouping',
+    'setCombinedTitle', 'rememberChangeSetResult', 'renderModeButton',
+    'renderCandidateRows', 'renderStepBody', 'currentStepCanContinue',
+    'renderStepActions', 'renderWorkspace'
   ]],
   ['renderer/features/knowledge/view.ts', 'createKnowledgeView', [
     'createKnowledgeView', 'mountKnowledgeView', 'syncWikiLayout', 'firstWikiDocForTab',
@@ -612,14 +627,18 @@ const phase5OwnerContracts = [
     'wikiExtractLinks', 'wikiDocOutlinks', 'wikiDocBacklinks',
     'renderWikiInlineTags', 'focusInputById', 'restoreInputFocusAfterRender',
     'focusWikiFolderDraftName', 'unmountWikiMarkdownHosts',
+    'normalizeWikiReaderHeading', 'wikiReaderPresentationMarkdown',
     'renderWikiMarkdownHosts', 'setKnowledgeDetailHtml',
     'renderWikiPendingChangeSetsPanel', 'renderWikiSystemMaintenancePanel',
     'renderMaterializedDocEditor', 'renderWikiSourceReadHeader',
     'renderWikiDocContextSection', 'renderWikiDocContextPanel',
     'wikiLintSummaryText', 'renderWikiLintPanel', 'wikiSourceLinkIsStale',
-    'renderWikiSourceDrawer', 'renderWikiOutlineDrawer', 'renderWikiReadDetail',
+    'wikiDocumentHeadings', 'renderWikiReaderBreadcrumb', 'renderWikiDocumentInfoDrawer', 'renderWikiReadDetail',
     'renderWikiDocDetail', 'renderWikiDocRelations',
-    'renderWikiKnowledgeWorkbench', 'renderKnowledgeWorkbench',
+    'renderKnowledgeLibrarySkeleton', 'renderWikiSearchResults',
+    'renderWikiExplorer', 'renderSourceExplorer',
+    'renderWikiKnowledgeWorkbench', 'renderAddDataChangeSetReviews',
+    'renderAddDataWorkspace', 'renderKnowledgeWorkbench',
     'renderKnowledgeView', 'renderKnowledgeImportStatuses'
   ]],
   ['renderer/features/knowledge/controller.ts', 'createKnowledgeController', [
@@ -643,6 +662,10 @@ const phase5OwnerContracts = [
     'moveWikiDocument', 'bulkMoveWikiDocuments',
     'bulkDeleteWikiDocuments', 'exportWikiKbZip', 'importWikiKbZip',
     'selectWikiImportFolder', 'startWikiMarkdownImport',
+    'startBlankWikiFromAddData', 'openKnowledgeAddDataResult',
+    'saveAddDataSourceCandidates', 'submitKnowledgeAddData',
+    'advanceKnowledgeAddData', 'onMarkdownImportCompleted',
+    'onKbImportCompleted',
     'saveWikiFolderDraft', 'createWikiFolder', 'renameWikiFolder',
     'moveWikiFolder', 'deleteWikiFolder', 'reorderWikiDocuments',
     'createWikiRawSource', 'createWikiChangeSetFromSource',
@@ -650,8 +673,10 @@ const phase5OwnerContracts = [
     'cancelKnowledgeJob'
   ]],
   ['renderer/features/knowledge/events.ts', 'bindKnowledgeEvents', [
-    'boundKnowledgeHosts', 'bindKnowledgeEvents', 'applyExplorerWidth',
-    'focusDrawerTrigger', 'finishExplorerResize'
+    'boundKnowledgeHosts', 'bindKnowledgeEvents', 'trapAddDataFocus',
+    'synchronizeAddDataChangeSetResult', 'applyExplorerWidth',
+    'focusKnowledgeControlAfterRender', 'focusDrawerTrigger', 'focusAddDataControl',
+    'synchronizeWikiDocumentSearch', 'currentWikiSearchResults', 'finishExplorerResize'
   ]],
   ['renderer/features/knowledge/index.ts', 'createKnowledgeFeature', [
     'KNOWLEDGE_TAB_DEFS', 'KNOWLEDGE_TABS', 'KNOWLEDGE_FRESHNESS_META',
@@ -664,9 +689,11 @@ const phase5OwnerContracts = [
 const phase5ExportContracts = [
   ['renderer/features/knowledge/review.ts', ['createKnowledgeReview']],
   ['renderer/features/knowledge/layout.ts', ['createKnowledgeLayout']],
+  ['renderer/features/knowledge/library.ts', ['createKnowledgeLibrary']],
   ['renderer/features/knowledge/tree.ts', ['createKnowledgeTree']],
   ['renderer/features/knowledge/editor.ts', ['createKnowledgeEditor']],
   ['renderer/features/knowledge/import.ts', ['createKnowledgeImport']],
+  ['renderer/features/knowledge/add-data.ts', ['createKnowledgeAddData']],
   ['renderer/features/knowledge/view.ts', ['createKnowledgeView']],
   ['renderer/features/knowledge/controller.ts', ['createKnowledgeController']],
   ['renderer/features/knowledge/events.ts', ['bindKnowledgeEvents']],
@@ -693,7 +720,15 @@ const phase5FactoryContracts = [
     factoryName: 'createKnowledgeLayout',
     members: [
       'hydrate', 'setExplorerWidth', 'toggleExplorer',
-      'toggleSourceDrawer', 'toggleOutlineDrawer', 'closeDrawers'
+      'toggleExplorerDrawer', 'toggleDocumentInfo', 'closeOverlays'
+    ]
+  },
+  {
+    relativePath: 'renderer/features/knowledge/library.ts',
+    factoryName: 'createKnowledgeLibrary',
+    members: [
+      'hydrate', 'preferredDocument', 'rememberSelection', 'rememberReaderScroll',
+      'readerScrollFor', 'moveSearchSelection', 'resetSearchSelection', 'searchResultRows'
     ]
   },
   {
@@ -730,7 +765,7 @@ const phase5FactoryContracts = [
       'statCount', 'rawSourceLimitChars', 'renderRawBodySizeMeter',
       'updateRawBodySizeMeter', 'docFreshnessStatus', 'docManagementMode',
       'sourceDraftIsDirty', 'rememberEditorDraftFromForm', 'clearEditorMode',
-      'clearEditorBaseline', 'confirmNavigation', 'isStackMode', 'setMobilePane',
+      'clearEditorBaseline', 'confirmNavigation', 'isStackMode', 'isExplorerDrawerMode', 'setMobilePane',
       'chipFieldLimitForId', 'chipFieldValuesFromId', 'renderChipItemsHtml',
       'detailFormPayload', 'typeFromPath', 'docSourceLinks', 'sourceEditorValue',
       'renderFreshnessBadge', 'renderManagementBadge', 'sourceDraftState',
@@ -746,7 +781,18 @@ const phase5FactoryContracts = [
     members: [
       'importErrorMessage', 'kbImportErrorMessage', 'renderImportPanel',
       'renderImportStatus', 'renderKbZipPanel', 'renderKbZipStatus',
-      'synchronizeJobs', 'syncImportState', 'syncKbImportState'
+      'synchronizeJobs', 'syncImportState', 'syncKbImportState',
+      'renderImportStatusHtml', 'renderKbZipStatusHtml', 'currentImportJob', 'currentKbImportJob'
+    ]
+  },
+  {
+    relativePath: 'renderer/features/knowledge/add-data.ts',
+    factoryName: 'createKnowledgeAddData',
+    members: [
+      'open', 'close', 'setMode', 'readFiles', 'setPasteDraft', 'reviewRows',
+      'setCandidateIncluded', 'goTo', 'back', 'markProgress', 'markResult',
+      'setOrganization', 'setGrouping', 'setCombinedTitle', 'rememberChangeSetResult',
+      'active', 'renderWorkspace'
     ]
   },
   {
@@ -755,7 +801,8 @@ const phase5FactoryContracts = [
     members: [
       'mount', 'render', 'showNotice', 'renderSummary', 'renderWorkbench',
       'setDetailHtml', 'renderMarkdownHosts', 'refreshInputFocus',
-      'renderImportStatuses', 'sourceDisplayTitle'
+      'restoreInputFocus', 'syncLayout', 'renderImportStatuses',
+      'renderAddDataWorkspace', 'sourceDisplayTitle'
     ]
   },
   {
@@ -773,6 +820,8 @@ const phase5FactoryContracts = [
       'moveDocument', 'bulkMoveDocuments',
       'bulkDeleteDocuments', 'exportKbZip', 'importKbZip',
       'selectImportFolder', 'startMarkdownImport', 'createFolder',
+      'advanceAddData', 'submitAddData', 'startBlankWikiFromAddData',
+      'openAddDataResult', 'onMarkdownImportCompleted', 'onKbImportCompleted',
       'renameFolder', 'moveFolder', 'deleteFolder', 'reorderDocuments',
       'createRawSource', 'createChangeSetFromSource', 'saveDocument',
       'deleteDocument', 'saveMaterializedDocument', 'cancelJob'
@@ -783,7 +832,7 @@ const phase5FactoryContracts = [
     factoryName: 'createKnowledgeFeature',
     members: [
       'mount', 'render', 'bindEvents', 'showNotice', 'confirmNavigation',
-      'isStackMode', 'setMobilePane', 'statCount', 'docSourceLinks',
+      'isStackMode', 'isExplorerDrawerMode', 'setMobilePane', 'statCount', 'docSourceLinks',
       'typeFromPath', 'getDocument', 'createDocument', 'onDraftSaved',
       'openDocument', 'renderSummary', 'synchronizeJobs', 'refresh',
       'refreshStats', 'handleMaterializeStream', 'clearEditorMode',
@@ -795,14 +844,16 @@ const phase5FactoryContracts = [
 const phase5DependencyContracts = [
   ['renderer/features/knowledge/review.ts', ['../../../src/wikiChangeSetReviewState']],
   ['renderer/features/knowledge/layout.ts', []],
+  ['renderer/features/knowledge/library.ts', []],
   ['renderer/features/knowledge/tree.ts', []],
   ['renderer/features/knowledge/editor.ts', []],
   ['renderer/features/knowledge/import.ts', []],
+  ['renderer/features/knowledge/add-data.ts', []],
   ['renderer/features/knowledge/view.ts', []],
   ['renderer/features/knowledge/controller.ts', []],
   ['renderer/features/knowledge/events.ts', []],
   ['renderer/features/knowledge/index.ts', [
-    './review', './layout', './tree', './editor', './import', './view', './controller', './events'
+    './review', './layout', './library', './tree', './editor', './import', './add-data', './view', './controller', './events'
   ]]
 ];
 
@@ -1082,7 +1133,7 @@ const phase7OwnerContracts = [
     'createShellNavigation', 'compactMetricHtml', 'showBootstrapWarning',
     'syncUiBusyState', 'beginUiBusy', 'withUiBusy', 'resizePromptElement',
     'nextPaintFrame', 'setPrimaryNavigationOpen', 'setView',
-    'renderSidebarSummary', 'navIconHtml', 'renderMenu', 'mount', 'render'
+    'renderSidebarSummary', 'navIconHtml', 'renderMenu', 'bindNavFooter', 'mount', 'render'
   ]],
   ['renderer/features/shell/shutdown.ts', 'createShutdownView', [
     'createShutdownView', 'formatShutdownElapsed', 'renderShutdownProgress'
@@ -2674,6 +2725,23 @@ function main() {
 
   const repoRoot = path.resolve(__dirname, '..', '..');
   const sources = readRendererSources(repoRoot);
+  const layoutMembers = rendererFactoryMemberNames(
+    sources,
+    'renderer/features/knowledge/layout.ts',
+    'createKnowledgeLayout'
+  );
+  const knowledgeViewText = rendererSourceText(sources, 'renderer/features/knowledge/view.ts');
+  const knowledgeStylesText = fs.readFileSync(
+    path.join(repoRoot, 'renderer', 'styles-v3', '60-knowledge.css'),
+    'utf8'
+  );
+  assert(layoutMembers.includes('toggleDocumentInfo'), 'single document-info toggle missing');
+  assert(layoutMembers.includes('closeOverlays'), 'overlay close API missing');
+  assert(knowledgeViewText.includes('renderWikiDocumentInfoDrawer'), 'document-info drawer renderer missing');
+  assert(!knowledgeViewText.includes('renderWikiSourceDrawer'), 'legacy Source drawer must be removed');
+  assert(!knowledgeViewText.includes('renderWikiOutlineDrawer'), 'legacy outline drawer must be removed');
+  assert(knowledgeStylesText.includes('.wiki-page-markdown-section .markdown-viewer td'), 'Wiki table body override missing');
+  assert(knowledgeStylesText.includes('background: var(--surface-muted)'), 'Wiki table body must use a dark surface');
   checkChatAppBoundary(sources);
   assertKnowledgeAppBoundary(rendererSourceText(sources, 'renderer/app.ts'));
   assertAgenticAppBoundary(rendererSourceText(sources, 'renderer/app.ts'));

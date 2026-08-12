@@ -1,4 +1,5 @@
 /* eslint-disable no-console */
+const fs = require('node:fs');
 const path = require('node:path');
 const { readRendererSources, rendererSourceText } = require('./renderer-source-index');
 const {
@@ -14,9 +15,11 @@ const repoRoot = path.resolve(__dirname, '..', '..');
 const moduleContracts = [
   ['renderer/features/knowledge/review.ts', ['createKnowledgeReview']],
   ['renderer/features/knowledge/layout.ts', ['createKnowledgeLayout']],
+  ['renderer/features/knowledge/library.ts', ['createKnowledgeLibrary']],
   ['renderer/features/knowledge/tree.ts', ['createKnowledgeTree']],
   ['renderer/features/knowledge/editor.ts', ['createKnowledgeEditor']],
   ['renderer/features/knowledge/import.ts', ['createKnowledgeImport']],
+  ['renderer/features/knowledge/add-data.ts', ['createKnowledgeAddData']],
   ['renderer/features/knowledge/view.ts', ['createKnowledgeView']],
   ['renderer/features/knowledge/controller.ts', ['createKnowledgeController']],
   ['renderer/features/knowledge/events.ts', ['bindKnowledgeEvents']],
@@ -25,7 +28,7 @@ const moduleContracts = [
 
 const facadeMembers = [
   'mount', 'render', 'bindEvents', 'showNotice', 'confirmNavigation',
-  'isStackMode', 'setMobilePane', 'statCount', 'docSourceLinks',
+  'isStackMode', 'isExplorerDrawerMode', 'setMobilePane', 'statCount', 'docSourceLinks',
   'typeFromPath', 'getDocument', 'createDocument', 'onDraftSaved',
   'openDocument', 'renderSummary', 'synchronizeJobs', 'refresh',
   'refreshStats', 'handleMaterializeStream', 'clearEditorMode',
@@ -392,21 +395,574 @@ function checkKnowledgeLayoutPreferences() {
   const layout = createKnowledgeLayout({ state, storage });
   assertExactKeys(layout, [
     'hydrate', 'setExplorerWidth', 'toggleExplorer',
-    'toggleSourceDrawer', 'toggleOutlineDrawer', 'closeDrawers'
+    'toggleExplorerDrawer', 'toggleDocumentInfo', 'closeOverlays'
   ], 'Knowledge layout API changed');
   layout.hydrate();
-  assert(state.wikiExplorerWidth === 420, 'stored explorer width must clamp to 420');
+  assert(state.wikiExplorerWidth === 320, 'stored explorer width must clamp to 320');
   layout.setExplorerWidth(100);
   assert(state.wikiExplorerWidth === 220, 'explorer width must clamp to 220');
   assert(writes.get('knowledge.wikiExplorerWidth') === '220', 'explorer width preference must persist');
   layout.toggleExplorer(true);
   assert(state.wikiExplorerCollapsed === true, 'explorer must collapse');
-  layout.toggleSourceDrawer(true);
-  assert(state.wikiSourceDrawerOpen === true && state.wikiOutlineDrawerOpen === false, 'Source drawer must close outline drawer');
-  layout.toggleOutlineDrawer(true);
-  assert(state.wikiOutlineDrawerOpen === true && state.wikiSourceDrawerOpen === false, 'outline drawer must close Source drawer');
-  layout.closeDrawers();
-  assert(state.wikiSourceDrawerOpen === false && state.wikiOutlineDrawerOpen === false, 'closeDrawers must close both drawers');
+  layout.toggleExplorerDrawer(true);
+  assert(state.wikiExplorerDrawerOpen === true, 'responsive explorer drawer must open');
+  layout.toggleDocumentInfo(true);
+  assert(state.wikiDocumentInfoDrawerOpen === true, 'document info drawer must open');
+  state.wikiExplorerDrawerOpen = true;
+  layout.closeOverlays();
+  assert(state.wikiDocumentInfoDrawerOpen === false, 'closeOverlays must close document info');
+  assert(state.wikiExplorerDrawerOpen === false, 'closeOverlays must close responsive explorer');
+}
+
+function checkKnowledgeLibraryPreferences() {
+  const writes = new Map();
+  const storage = {
+    getItem(key) {
+      if (key === 'knowledge.lastWikiPath') return 'wiki/remembered.md';
+      return null;
+    },
+    setItem(key, value) {
+      writes.set(key, String(value));
+    }
+  };
+  const { createKnowledgeLibrary } = loadRendererModule(
+    repoRoot,
+    'renderer/features/knowledge/library.ts'
+  );
+  const state: any = {};
+  const library = createKnowledgeLibrary({ state, storage });
+  assertExactKeys(library, [
+    'hydrate', 'preferredDocument', 'rememberSelection', 'rememberReaderScroll',
+    'readerScrollFor', 'moveSearchSelection', 'resetSearchSelection', 'searchResultRows'
+  ], 'Knowledge library API changed');
+  library.hydrate();
+  const rows = [
+    { path: 'wiki/old.md', layer: 'wiki', updated_at: '2026-01-01T00:00:00.000Z' },
+    { path: 'wiki/remembered.md', layer: 'wiki', updated_at: '2026-02-01T00:00:00.000Z' },
+    { path: 'wiki/new.md', layer: 'wiki', updated_at: '2026-03-01T00:00:00.000Z' }
+  ];
+  assert(library.preferredDocument(rows)?.path === 'wiki/remembered.md', 'remembered selection must win');
+  state.wikiLastPath = 'wiki/missing.md';
+  assert(library.preferredDocument(rows)?.path === 'wiki/new.md', 'missing selection must fall back to most recently updated row');
+  library.rememberSelection('wiki/new.md');
+  assert(writes.get('knowledge.lastWikiPath') === 'wiki/new.md', 'selected wiki path must persist');
+  assert(library.rememberReaderScroll('wiki/new.md', 24.6) === 25, 'reader scroll must round before persistence');
+  assert(library.readerScrollFor('wiki/new.md') === 25, 'reader scroll must round-trip');
+  assert(library.moveSearchSelection(rows, 1) === 0, 'search selection must start at the first result');
+  assert(library.moveSearchSelection(rows, -1) === 2, 'search selection must wrap backwards');
+  assert(library.resetSearchSelection() === -1, 'search selection reset must clear the active result');
+  const results = library.searchResultRows([{
+    layer: 'wiki',
+    path: 'wiki/security/token.md',
+    title: 'Token rotation',
+    summary: 'Rotate credentials before expiry',
+    tags: ['security']
+  }], 'rotate');
+  assert(results.length === 1, 'search rows should retain the matching Wiki');
+  assert(results[0].snippet.includes('Rotate credentials'), 'search result snippet missing');
+  assert(results[0].tags[0] === 'security', 'search result tags missing');
+}
+
+function checkWikiSearchKeyboardSelection() {
+  const { createKnowledgeLibrary } = loadRendererModule(repoRoot, 'renderer/features/knowledge/library.ts');
+  const { bindKnowledgeEvents } = loadRendererModule(repoRoot, 'renderer/features/knowledge/events.ts');
+  const listeners = new Map();
+  const scrollListeners = [];
+  const resizeHost = {
+    addEventListener() {},
+    requestAnimationFrame(callback) { callback(); }
+  };
+  const document = {
+    defaultView: resizeHost,
+    documentElement: { classList: { add() {}, remove() {} } },
+    getElementById() { return null; },
+    querySelector() { return null; }
+  };
+  const host = {
+    ownerDocument: document,
+    addEventListener(type, listener) {
+      if (type === 'scroll') {
+        scrollListeners.push(listener);
+        return;
+      }
+      listeners.set(type, listener);
+    },
+    querySelector() { return null; },
+    querySelectorAll() { return []; }
+  };
+  const state: any = { wikiSearchActiveIndex: 5, wikiDocSearch: 'broad' };
+  const library = createKnowledgeLibrary({ state });
+  const rows = [{ layer: 'wiki', path: 'wiki/narrow.md', title: 'Narrow result', summary: 'narrow' }];
+  const loadedPaths = [];
+  bindKnowledgeEvents({
+    host,
+    state,
+    library,
+    actions: {
+      filteredPages: () => rows,
+      handleTreeScroll() {},
+      renderWorkbench() {},
+      restoreInputFocus() {},
+      isStackMode: () => false,
+      loadDocument(pathValue) {
+        loadedPaths.push(pathValue);
+        return Promise.resolve();
+      }
+    }
+  });
+  const searchInput = {
+    id: 'wikiExplorerSearch',
+    value: 'narrow',
+    closest() { return null; },
+    matches(selector) { return selector === '[data-wiki-search-input]'; }
+  };
+  listeners.get('input')({ target: searchInput });
+  assert(state.wikiSearchActiveIndex === -1, 'changing a Wiki search query must reset its active result');
+  state.wikiSearchActiveIndex = 5;
+  listeners.get('keydown')({
+    target: searchInput,
+    key: 'Enter',
+    isComposing: false,
+    keyCode: 13,
+    preventDefault() {}
+  });
+  assert(loadedPaths[0] === 'wiki/narrow.md', 'Enter must fall back to the first current result when the active index is stale');
+  const reader = {
+    scrollTop: 38.7,
+    closest(selector) { return selector === '.wiki-page-detail-layout' ? this : null; },
+    querySelector() { return { dataset: { wikiMarkdownDoc: 'wiki/narrow.md' } }; }
+  };
+  for (const listener of scrollListeners) listener({ target: reader });
+  assert(library.readerScrollFor('wiki/narrow.md') === 39, 'reader scroll events must persist the selected document position');
+}
+
+async function checkKnowledgeAddDataDelegation() {
+  const { createKnowledgeAddData } = loadRendererModule(repoRoot, 'renderer/features/knowledge/add-data.ts');
+  const { bindKnowledgeEvents } = loadRendererModule(repoRoot, 'renderer/features/knowledge/events.ts');
+  const listeners = new Map();
+  const state: any = { knowledgeAddData: null };
+  const addData = createKnowledgeAddData({
+    state,
+    esc: String,
+    escAttr: String,
+    slugifyClient: (value) => String(value).toLowerCase().replace(/[^a-z0-9]+/g, '-')
+  });
+  let renderCount = 0;
+  let advanceCount = 0;
+  let submitCount = 0;
+  let cancelCount = 0;
+  let closedChangeSetApplyCount = 0;
+  const focusedSelectors = [];
+  let document;
+  const firstDialogControl: any = {
+    hidden: false,
+    closest() { return null; },
+    getClientRects() { return [{}]; },
+    focus() { document.activeElement = this; }
+  };
+  const lastDialogControl: any = {
+    hidden: false,
+    closest() { return null; },
+    getClientRects() { return [{}]; },
+    focus() { document.activeElement = this; }
+  };
+  const addDataLayer = {
+    querySelectorAll() { return [firstDialogControl, lastDialogControl]; }
+  };
+  const fields = {
+    '[data-knowledge-add-data-paste-title]': { value: 'Delegated paste' },
+    '[data-knowledge-add-data-paste-tags]': { value: 'one, two' },
+    '[data-knowledge-add-data-paste-body]': { value: '# Body' }
+  };
+  const resizeHost = {
+    addEventListener() {},
+    confirm() { return true; },
+    requestAnimationFrame(callback) { callback(); }
+  };
+  document = {
+    defaultView: resizeHost,
+    activeElement: null,
+    documentElement: { classList: { add() {}, remove() {} } },
+    getElementById() { return null; }
+  };
+  const host = {
+    ownerDocument: document,
+    addEventListener(type, listener) {
+      const rows = listeners.get(type) || [];
+      rows.push(listener);
+      listeners.set(type, rows);
+    },
+    querySelector(selector) {
+      if (selector === '[data-knowledge-add-data-layer]') return addDataLayer;
+      if (fields[selector]) return fields[selector];
+      return { focus() { focusedSelectors.push(selector); } };
+    },
+    querySelectorAll() { return []; }
+  };
+  bindKnowledgeEvents({
+    host,
+    state,
+    addData,
+    actions: {
+      applyChangeSet(changeSetId) {
+        closedChangeSetApplyCount += 1;
+        addData.rememberChangeSetResult(changeSetId, 'applied', ['wiki/closed-event.md']);
+        return Promise.resolve({ status: 'applied' });
+      },
+      cancelJob() { cancelCount += 1; return Promise.resolve({ ok: true }); },
+      advanceKnowledgeAddData() { advanceCount += 1; },
+      findChangeSet() { return null; },
+      handleTreeScroll() {},
+      parseTags: (value) => String(value).split(',').map((tag) => tag.trim()).filter(Boolean),
+      renderWorkbench() { renderCount += 1; },
+      submitKnowledgeAddData() { submitCount += 1; }
+    }
+  });
+  const fire = (type, target) => {
+    for (const listener of listeners.get(type) || []) listener({ target });
+  };
+  const fireEvent = (type, event) => {
+    for (const listener of listeners.get(type) || []) listener(event);
+  };
+  const targetFor = (selector, dataset: any = {}, extra: any = {}) => ({
+    dataset,
+    closest(candidate) { return candidate === selector ? this : null; },
+    matches(candidate) { return String(candidate).split(',').map((value) => value.trim()).includes(selector); },
+    ...extra
+  });
+
+  fire('click', targetFor('[data-knowledge-add-data]'));
+  assert(addData.active().open === true && renderCount === 1, 'data-add open action must render');
+  assert(
+    focusedSelectors[0] === '.knowledge-add-data-workspace button, .knowledge-add-data-workspace input, .knowledge-add-data-workspace textarea, .knowledge-add-data-workspace select',
+    `data-add must focus a control inside the dialog:${focusedSelectors[0]}`
+  );
+  fire('click', targetFor('[data-knowledge-add-data-mode]', { knowledgeAddDataMode: 'paste' }));
+  assert(addData.active().mode === 'paste', 'data-add mode action missing');
+  fire('input', targetFor('[data-knowledge-add-data-paste-title]'));
+  assert(addData.active().paste.title === 'Delegated paste', 'paste input delegation missing');
+  assert(addData.active().paste.tags.join('|') === 'one|two', 'paste tag parsing missing');
+  let focusTrapPrevented = 0;
+  document.activeElement = firstDialogControl;
+  fireEvent('keydown', {
+    target: firstDialogControl,
+    key: 'Tab',
+    shiftKey: true,
+    preventDefault() { focusTrapPrevented += 1; }
+  });
+  assert(document.activeElement === lastDialogControl && focusTrapPrevented === 1, 'Shift+Tab must wrap to the last data-add control');
+  document.activeElement = lastDialogControl;
+  fireEvent('keydown', {
+    target: lastDialogControl,
+    key: 'Tab',
+    shiftKey: false,
+    preventDefault() { focusTrapPrevented += 1; }
+  });
+  assert(document.activeElement === firstDialogControl && focusTrapPrevented === 2, 'Tab must wrap to the first data-add control');
+  const pasteBeforeEscape = JSON.stringify(addData.active().paste);
+  fireEvent('keydown', {
+    target: firstDialogControl,
+    key: 'Escape',
+    shiftKey: false,
+    preventDefault() { focusTrapPrevented += 1; }
+  });
+  assert(addData.active().open === false, 'Escape must close the data-add dialog');
+  assert(JSON.stringify(addData.active().paste) === pasteBeforeEscape, 'Escape close must preserve the data-add draft');
+  fire('click', targetFor('[data-knowledge-add-data]'));
+  fire('input', targetFor('[data-knowledge-add-data-combined-title]', {}, { value: 'Delegated collection' }));
+  assert(addData.active().combinedTitle === 'Delegated collection', 'combined title input delegation missing');
+  fire('click', targetFor('[data-knowledge-add-data-next]'));
+  fire('click', targetFor('[data-knowledge-submit-add-data]'));
+  assert(advanceCount === 1, 'Next must delegate to Task 7 advance action');
+  assert(submitCount === 1, 'Submit must delegate to Task 7 submit action');
+  addData.goTo('review');
+  fire('click', targetFor('[data-knowledge-add-data-back]'));
+  assert(addData.active().step === 'select', 'Back must delegate to the flow state machine');
+  fire('click', targetFor('[data-knowledge-close-add-data]'));
+  assert(addData.active().open === false, 'data-add close action missing');
+  assert(focusedSelectors.includes('[data-knowledge-add-data]'), 'data-add close must restore focus to its trigger');
+  addData.open('blank_wiki');
+  addData.goTo('wiki_review');
+  fire('click', targetFor('[data-knowledge-restart-add-data]'));
+  assert(addData.active().mode === 'files' && addData.active().step === 'select', 'confirmed restart must reset the flow');
+
+  const fileInput = targetFor('[data-knowledge-add-data-files]', {}, {
+    files: [{ name: 'Event.md', text: async () => 'event body' }]
+  });
+  fire('change', fileInput);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert(addData.active().candidates[0]?.title === 'Event', 'file input delegation missing');
+
+  state.knowledgeAddData = null;
+  addData.open('kb_zip');
+  addData.markProgress();
+  const cancelTarget = {
+    dataset: { jobCancel: 'kb-job-1' },
+    closest(selector) {
+      if (selector === '[data-job-cancel]' || selector === '[data-knowledge-add-data-layer]') return this;
+      return null;
+    }
+  };
+  fire('click', cancelTarget);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert(cancelCount === 1, 'data-add job cancellation must use the existing cancel action');
+  assert(addData.active().step === 'result' && addData.active().busy === false, 'data-add cancellation must clear progress busy state');
+  assert(addData.active().error === '작업을 취소했습니다.', 'data-add cancellation must render an inline result error');
+
+  state.knowledgeAddData = null;
+  addData.open('files');
+  addData.goTo('wiki_review');
+  addData.active().changeSetIds = ['closed-change-set'];
+  addData.close();
+  const rendersBeforeClosedApply = renderCount;
+  fire('click', targetFor('[data-wiki-apply-change-set]', { wikiApplyChangeSet: 'closed-change-set' }));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert(closedChangeSetApplyCount === 1, 'closed preserved change set must keep the existing apply action authoritative');
+  assert(addData.active().open === false && addData.active().step === 'result', 'closed preserved change set must synchronize to a terminal result');
+  assert(addData.active().resultPaths.join('|') === 'wiki/closed-event.md', 'closed change-set synchronization must preserve applied paths');
+  assert(renderCount === rendersBeforeClosedApply, 'closed change-set synchronization must not render the hidden overlay');
+
+  state.knowledgeAddData = null;
+  addData.open('files');
+  addData.goTo('wiki_review');
+  addData.active().changeSetIds = ['partial-change-set'];
+  addData.active().resultPaths = ['raw/partial-one.md', 'raw/partial-two.md'];
+  addData.active().error = 'one draft failed';
+  fire('click', targetFor('[data-wiki-apply-change-set]', { wikiApplyChangeSet: 'partial-change-set' }));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert(addData.active().step === 'result' && addData.active().error === 'one draft failed', 'partial materialize error must survive terminal change-set synchronization');
+  assert(addData.active().resultPaths.join('|') === 'raw/partial-one.md|raw/partial-two.md|wiki/closed-event.md', 'partial error result must retain raw and applied recovery paths');
+}
+
+function checkKnowledgeAddDataStartsClosed() {
+  const layer = { innerHTML: 'stale' };
+  const document = {
+    getElementById(id) { return id === 'knowledgeAddDataLayer' ? layer : null; }
+  };
+  const state: any = { knowledgeAddData: null };
+  const { createKnowledgeAddData } = loadRendererModule(repoRoot, 'renderer/features/knowledge/add-data.ts');
+  const { createKnowledgeView } = loadRendererModule(
+    repoRoot,
+    'renderer/features/knowledge/view.ts',
+    { document }
+  );
+  const addData = createKnowledgeAddData({ state, esc: String, escAttr: String });
+  const view = createKnowledgeView({
+    state,
+    addData,
+    tree: { filteredRawDocs() { return []; } },
+    review: {},
+    imports: {}
+  });
+  view.renderAddDataWorkspace();
+  assert(state.knowledgeAddData === null, 'workbench render must not activate a closed lazy data-add flow');
+  assert(layer.innerHTML === '', 'closed data-add layer must render empty');
+}
+
+function checkWikiOutlineNavigationPreservesReader() {
+  const { bindKnowledgeEvents } = loadRendererModule(repoRoot, 'renderer/features/knowledge/events.ts');
+  const listeners = new Map();
+  const headingScrolls = [];
+  let drawerRemoved = false;
+  let renderCount = 0;
+  const heading = {
+    isConnected: true,
+    scrollIntoView(options) { headingScrolls.push(options); }
+  };
+  const trigger = {
+    focus() {},
+    setAttribute(name, value) { this[name] = value; }
+  };
+  const drawer = { remove() { drawerRemoved = true; } };
+  const resizeHost = {
+    addEventListener() {},
+    requestAnimationFrame(callback) { callback(); }
+  };
+  const document = {
+    defaultView: resizeHost,
+    documentElement: { classList: { add() {}, remove() {} } }
+  };
+  const host = {
+    ownerDocument: document,
+    addEventListener(type, listener) { listeners.set(type, listener); },
+    querySelector(selector) {
+      return selector === '[data-wiki-toggle-document-info]' ? trigger : null;
+    },
+    querySelectorAll(selector) {
+      return selector.startsWith('.wiki-page-markdown-section') ? [heading] : [];
+    }
+  };
+  const state: any = { wikiDocumentInfoDrawerOpen: true };
+  const layout = {
+    toggleDocumentInfo(open) {
+      state.wikiDocumentInfoDrawerOpen = Boolean(open);
+    }
+  };
+  bindKnowledgeEvents({
+    host,
+    state,
+    layout,
+    actions: {
+      handleTreeScroll() {},
+      renderWorkbench() {
+        renderCount += 1;
+        heading.isConnected = false;
+      }
+    }
+  });
+  const outlineLink = {
+    dataset: { wikiScrollHeading: '0' },
+    closest(selector) {
+      if (selector === '[data-wiki-scroll-heading]') return this;
+      if (selector === '[data-wiki-drawer-layer="document-info"]') return drawer;
+      return null;
+    }
+  };
+  listeners.get('click')({ target: outlineLink });
+  assert(
+    JSON.stringify(headingScrolls) === JSON.stringify([{ behavior: 'smooth', block: 'start' }]),
+    `outline navigation must scroll the live heading:${JSON.stringify(headingScrolls)}`
+  );
+  assert(renderCount === 0 && heading.isConnected, 'outline navigation must not rebuild or detach the reader');
+  assert(drawerRemoved, 'outline navigation must remove only the document-info drawer');
+  assert(state.wikiDocumentInfoDrawerOpen === false, 'outline navigation must close document-info state');
+  assert(trigger['aria-expanded'] === 'false', 'outline navigation must collapse the document-info trigger');
+}
+
+function checkWikiReaderHeaderCommands() {
+  const renderedMarkdown = [];
+  const markdownHost = {
+    dataset: { wikiMarkdownDoc: 'wiki/security/reader.md' },
+    innerHTML: ''
+  };
+  const detail = {
+    innerHTML: '',
+    querySelector() { return null; },
+    querySelectorAll(selector) {
+      return selector === '[data-wiki-markdown-doc]' ? [markdownHost] : [];
+    }
+  };
+  const sidebar = { innerHTML: '' };
+  const document = {
+    getElementById(id) {
+      if (id === 'knowledgeDetail') return detail;
+      if (id === 'knowledgeSidebar') return sidebar;
+      return null;
+    },
+    querySelector() { return null; },
+    querySelectorAll() { return []; }
+  };
+  const doc = {
+    layer: 'wiki',
+    path: 'wiki/security/reader.md',
+    title: 'Reader',
+    summary: 'Summary',
+    tags: ['reader'],
+    body_markdown: '# Reader\n\nReader body.\n\n# Retained section',
+    freshness_status: 'needs_refresh',
+    revision: 3
+  };
+  const { createKnowledgeView } = loadRendererModule(
+    repoRoot,
+    'renderer/features/knowledge/view.ts',
+    {
+      document,
+      window: {
+        ChatMarkdownViewer: {
+          renderMarkdown(_host, options) {
+            renderedMarkdown.push(options.content);
+          }
+        }
+      },
+      requestAnimationFrame(callback) { callback(); }
+    }
+  );
+  const tree = {
+    activeFolderDraft() { return null; },
+    activeFolderMoveDraft() { return null; },
+    canDeleteDoc() { return false; },
+    canEditDoc() { return true; },
+    captureListScroll() { return null; },
+    docByPath(pathValue) { return pathValue === doc.path ? doc : null; },
+    filterModeActive() { return false; },
+    filteredPages() { return [doc]; },
+    isGeneratedPath() { return false; },
+    pageCategory() { return 'general'; },
+    renderBulkMoveBar() { return ''; },
+    renderFolderDraftPanel() { return ''; },
+    renderFolderMovePanel() { return ''; },
+    renderMoveControl() { return ''; },
+    renderNavigatorFilters() { return ''; },
+    renderSelectionModeToggle() { return ''; },
+    renderStructureList() { return ''; },
+    restoreListScroll() {},
+    selectionModeEnabled() { return false; },
+    sortOrder() { return 0; }
+  };
+  const editor = {
+    captureEditorBaseline() {},
+    currentMobilePane() { return 'detail'; },
+    docFreshnessStatus() { return 'needs_refresh'; },
+    docManagementMode() { return 'human_curated'; },
+    docSourceLinks() {
+      return [{ raw_path: 'raw/reader.md', raw_revision: 1, current_raw_revision: 2 }];
+    },
+    editorSessionKey() { return 'view'; },
+    renderFreshnessBadge() { return '<span data-reader-freshness>fresh</span>'; },
+    renderManagementBadge() { return '<span data-reader-management>managed</span>'; },
+    renderMobileBackButton() { return ''; }
+  };
+  const view = createKnowledgeView({
+    state: {
+      knowledgeTab: 'wiki',
+      wikiSelectedPath: doc.path,
+      wikiEditorMode: 'view',
+      wikiEditingPath: '',
+      wikiDocumentInfoDrawerOpen: false,
+      wikiDocSearch: '',
+      wikiDocSearchDraft: '',
+      wikiSearchActiveIndex: -1,
+      wikiChangeSets: [],
+      wikiAiDrafts: {}
+    },
+    esc: (value) => String(value ?? ''),
+    escAttr: (value) => String(value ?? ''),
+    formatNumber: (value) => String(value ?? 0),
+    safeDateLabel: () => '',
+    buildMarkdownCitationMap: () => ({}),
+    setNotice() {},
+    tabDefs: [{ id: 'wiki', label: 'Wiki' }],
+    tabs: new Set(['wiki']),
+    freshnessMeta: {},
+    managementMeta: {},
+    tree,
+    editor,
+    review: { renderChangeSetReview() { return ''; } },
+    imports: {},
+    library: { preferredDocument() { return doc; } },
+    callbacks: { ensureFilterDocs() {}, lintFindings() { return []; } }
+  });
+  view.renderWorkbench();
+  const html = detail.innerHTML;
+  const header = html.slice(html.indexOf('<header class="wiki-page-header">'), html.indexOf('</header>') + 9);
+  assert(html.includes('wiki-reader-breadcrumb'), 'reader breadcrumb missing');
+  assert(header.includes('data-reader-freshness') && header.includes('data-reader-management'), 'reader header badges missing');
+  assert(header.includes('data-wiki-direct-edit') && header.includes('data-wiki-toggle-document-info'), 'reader primary commands must remain in the reader header');
+  assert(header.indexOf('data-wiki-direct-edit') < header.indexOf('wiki-page-header-badges'), 'reader edit action must stay beside the title rather than in the right badge group');
+  assert(header.includes('wiki-reader-more-actions') && header.includes('data-wiki-run-lint'), 'reader overflow commands must remain keyboard-accessible inside the header action group');
+  assert(!html.includes('wiki-page-command-strip'), 'reader must not render a standalone management strip');
+  assert(html.indexOf('wiki-source-change-banner') > html.indexOf('</header>'), 'stale warning must follow the unified header');
+  const matchingSource = doc.body_markdown;
+  assert(renderedMarkdown.length === 1, `reader Markdown render count changed:${renderedMarkdown.length}`);
+  assert(!renderedMarkdown[0].startsWith('# Reader'), `matching reader title H1 must be omitted from presentation:${renderedMarkdown[0]}`);
+  assert(renderedMarkdown[0].includes('# Retained section'), 'later reader headings must remain in presentation Markdown');
+  assert(doc.body_markdown === matchingSource, 'reader presentation must not mutate stored Markdown');
+
+  doc.body_markdown = '# Context\n\nReader body.';
+  const nonmatchingSource = doc.body_markdown;
+  view.renderMarkdownHosts(detail);
+  assert(renderedMarkdown.at(-1) === nonmatchingSource, 'a nonmatching first H1 must remain in presentation Markdown');
+  assert(doc.body_markdown === nonmatchingSource, 'nonmatching reader presentation must not mutate stored Markdown');
 }
 
 function checkKnowledgeControllerComposition(sources) {
@@ -558,11 +1114,58 @@ function checkKnowledgeFeature() {
   assertExactKeys(feature, facadeMembers, 'Knowledge feature API changed');
 }
 
-function main() {
+async function main() {
   checkExactKeyGuard();
   checkNavigationModes();
   checkKnowledgeLayoutPreferences();
+  checkKnowledgeLibraryPreferences();
+  checkWikiSearchKeyboardSelection();
+  await checkKnowledgeAddDataDelegation();
+  checkKnowledgeAddDataStartsClosed();
+  checkWikiOutlineNavigationPreservesReader();
+  checkWikiReaderHeaderCommands();
   const sources = readRendererSources(repoRoot);
+  const layoutMembers = rendererDeclarationSource(
+    sources,
+    'createKnowledgeLayout'
+  );
+  const viewText = rendererSourceText(sources, 'renderer/features/knowledge/view.ts');
+  const knowledgeStylesText = fs.readFileSync(
+    path.join(repoRoot, 'renderer', 'styles-v3', '60-knowledge.css'),
+    'utf8'
+  );
+  assert(layoutMembers.includes('toggleDocumentInfo'), 'single document-info toggle missing');
+  assert(layoutMembers.includes('closeOverlays'), 'overlay close API missing');
+  assert(viewText.includes('renderWikiDocumentInfoDrawer'), 'document-info drawer renderer missing');
+  const mountKnowledgeViewSource = rendererFunctionSource(sources, 'mountKnowledgeView');
+  const commandTabsIndex = mountKnowledgeViewSource.indexOf('knowledge-tab-switch');
+  const commandSearchIndex = mountKnowledgeViewSource.indexOf('knowledge-global-search');
+  const commandListIndex = mountKnowledgeViewSource.indexOf('data-knowledge-open-document-list');
+  const commandAddIndex = mountKnowledgeViewSource.indexOf('data-knowledge-add-data');
+  assert(
+    commandTabsIndex >= 0
+      && commandSearchIndex > commandTabsIndex
+      && commandListIndex > commandSearchIndex
+      && commandAddIndex > commandListIndex,
+    'Knowledge command bar must render tabs, search, document list, and data add in reference order'
+  );
+  assert(!mountKnowledgeViewSource.includes('knowledge-more-actions'), 'Knowledge command bar must not expose a fifth management group');
+  const renderWikiExplorerSource = rendererFunctionSource(sources, 'renderWikiExplorer');
+  assert(renderWikiExplorerSource.includes('<strong>문서 목록</strong>'), 'Wiki explorer must use the reference 문서 목록 heading');
+  assert(renderWikiExplorerSource.includes('data-wiki-toggle-explorer="collapse"'), 'Wiki explorer collapse control missing from heading row');
+  assert(renderWikiExplorerSource.includes('class="wiki-explorer-search-row"'), 'Wiki explorer compact search row missing');
+  assert(renderWikiExplorerSource.includes('id="wikiExplorerSearch"'), 'Wiki explorer search must use its stable secondary input identity');
+  assert(renderWikiExplorerSource.includes('data-wiki-search-input'), 'Wiki explorer search must share the Wiki search state contract');
+  assert(renderWikiExplorerSource.includes('wiki-explorer-filter-details'), 'Wiki explorer filter disclosure missing from search row');
+  const explorerHeaderEnd = renderWikiExplorerSource.indexOf('</header>');
+  const explorerHeaderSource = renderWikiExplorerSource.slice(0, explorerHeaderEnd);
+  assert(explorerHeaderSource.includes('wiki-explorer-filter-popover') && explorerHeaderSource.includes('wiki-explorer-compact-actions'), 'Wiki explorer management controls must stay collapsed inside the options popover');
+  const renderWikiTabSwitchSource = rendererFunctionSource(sources, 'renderWikiTabSwitch');
+  assert(!renderWikiTabSwitchSource.includes('knowledge-tab-count'), 'Knowledge desktop tabs must not render visible count pills');
+  assert(!viewText.includes('renderWikiSourceDrawer'), 'legacy Source drawer must be removed');
+  assert(!viewText.includes('renderWikiOutlineDrawer'), 'legacy outline drawer must be removed');
+  assert(knowledgeStylesText.includes('.wiki-page-markdown-section .markdown-viewer td'), 'Wiki table body override missing');
+  assert(knowledgeStylesText.includes('background: var(--surface-muted)'), 'Wiki table body must use a dark surface');
   checkKnowledgeControllerComposition(sources);
   assertFactoryMembers('renderer/features/knowledge/review.ts', 'createKnowledgeReview', [
     'activeMaterializedDocForRaw', 'activeMaterializeStreamForRaw',
@@ -601,7 +1204,7 @@ function main() {
     'statCount', 'rawSourceLimitChars', 'renderRawBodySizeMeter',
     'updateRawBodySizeMeter', 'docFreshnessStatus', 'docManagementMode',
     'sourceDraftIsDirty', 'rememberEditorDraftFromForm', 'clearEditorMode',
-    'clearEditorBaseline', 'confirmNavigation', 'isStackMode', 'setMobilePane',
+    'clearEditorBaseline', 'confirmNavigation', 'isStackMode', 'isExplorerDrawerMode', 'setMobilePane',
     'chipFieldLimitForId', 'chipFieldValuesFromId', 'renderChipItemsHtml',
     'detailFormPayload', 'typeFromPath', 'docSourceLinks', 'sourceEditorValue',
     'renderFreshnessBadge', 'renderManagementBadge', 'sourceDraftState',
@@ -613,12 +1216,19 @@ function main() {
   assertFactoryMembers('renderer/features/knowledge/import.ts', 'createKnowledgeImport', [
     'importErrorMessage', 'kbImportErrorMessage', 'renderImportPanel',
     'renderImportStatus', 'renderKbZipPanel', 'renderKbZipStatus',
-    'synchronizeJobs', 'syncImportState', 'syncKbImportState'
+    'synchronizeJobs', 'syncImportState', 'syncKbImportState',
+    'renderImportStatusHtml', 'renderKbZipStatusHtml', 'currentImportJob', 'currentKbImportJob'
+  ]);
+  assertFactoryMembers('renderer/features/knowledge/add-data.ts', 'createKnowledgeAddData', [
+    'open', 'close', 'setMode', 'readFiles', 'setPasteDraft', 'reviewRows',
+    'setCandidateIncluded', 'goTo', 'back', 'markProgress', 'markResult',
+    'setOrganization', 'setGrouping', 'setCombinedTitle', 'rememberChangeSetResult',
+    'active', 'renderWorkspace'
   ]);
   assertFactoryMembers('renderer/features/knowledge/view.ts', 'createKnowledgeView', [
     'mount', 'render', 'showNotice', 'renderSummary', 'renderWorkbench',
-    'setDetailHtml', 'renderMarkdownHosts', 'refreshInputFocus',
-    'renderImportStatuses', 'sourceDisplayTitle'
+    'setDetailHtml', 'renderMarkdownHosts', 'refreshInputFocus', 'restoreInputFocus', 'syncLayout',
+    'renderImportStatuses', 'renderAddDataWorkspace', 'sourceDisplayTitle'
   ], guardedKnowledgeViewDependencies);
   assertFactoryMembers('renderer/features/knowledge/controller.ts', 'createKnowledgeController', [
     'getDocument', 'createDocument', 'onDraftSaved', 'openDocument',
@@ -632,6 +1242,8 @@ function main() {
     'moveDocument', 'bulkMoveDocuments',
     'bulkDeleteDocuments', 'exportKbZip', 'importKbZip',
     'selectImportFolder', 'startMarkdownImport', 'createFolder',
+    'advanceAddData', 'submitAddData', 'startBlankWikiFromAddData',
+    'openAddDataResult', 'onMarkdownImportCompleted', 'onKbImportCompleted',
     'renameFolder', 'moveFolder', 'deleteFolder', 'reorderDocuments',
     'createRawSource', 'createChangeSetFromSource', 'saveDocument',
     'deleteDocument', 'saveMaterializedDocument', 'cancelJob'
@@ -643,9 +1255,7 @@ function main() {
   console.log(JSON.stringify({ ok: true }));
 }
 
-try {
-  main();
-} catch (err) {
+main().catch((err) => {
   console.error(`SMOKE FAIL: ${err?.message || err}`);
   process.exit(1);
-}
+});

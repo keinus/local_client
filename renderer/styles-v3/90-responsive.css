@@ -155,34 +155,57 @@
   }
 }
 
-@media (min-width: 981px) and (max-width: 1080px) and (orientation: portrait) {
-  .knowledge-stage-body {
-    position: relative;
+@media (max-width: 1179px) {
+  #view-knowledge .knowledge-shell-toolbar {
+    grid-template-columns: 170px minmax(240px, 360px) auto;
+    column-gap: 16px;
+  }
+
+  #view-knowledge .knowledge-global-search {
+    position: static;
+    left: auto;
+  }
+
+  #view-knowledge .knowledge-shell-action-buttons {
+    gap: 8px;
+    transform: none;
+  }
+
+  #view-knowledge .knowledge-stage-body {
     grid-template-columns: minmax(0, 1fr);
+    position: relative;
   }
 
-  .knowledge-sidebar,
-  .knowledge-detail {
-    grid-column: 1;
-    grid-row: 1;
-    border-right: 0;
+  #view-knowledge .knowledge-sidebar {
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 18;
+    width: min(320px, 86vw);
+    transform: translateX(-104%);
+    transition: transform 160ms ease;
+    box-shadow: var(--shadow-md);
   }
 
-  .knowledge-stage-body[data-mobile-pane='list'] .knowledge-detail {
+  #view-knowledge .wiki-explorer-drawer-backdrop {
     display: none;
+    position: absolute;
+    inset: 0;
+    z-index: 17;
+    border: 0;
+    border-radius: 0;
+    background: rgba(4, 8, 13, 0.64);
   }
 
-  .knowledge-stage-body[data-mobile-pane='detail'] .knowledge-sidebar {
+  #view-knowledge .knowledge-stage-body[data-explorer-drawer='open'] .knowledge-sidebar {
+    transform: translateX(0);
+  }
+
+  #view-knowledge .knowledge-stage-body[data-explorer-drawer='open'] .wiki-explorer-drawer-backdrop {
+    display: block;
+  }
+
+  #view-knowledge .wiki-explorer-resizer {
     display: none;
-  }
-
-  .knowledge-mobile-back {
-    display: inline-flex;
-  }
-
-  .knowledge-detail-scroll,
-  .wiki-page-detail-layout {
-    padding-inline: clamp(28px, 6vw, 64px);
   }
 }
 
@@ -259,35 +282,6 @@
     width: min(240px, calc(100% - 16px));
     max-width: 240px;
     max-height: 240px;
-  }
-
-  .knowledge-stage-body {
-    position: relative;
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .knowledge-sidebar,
-  .knowledge-detail {
-    grid-column: 1;
-    grid-row: 1;
-    border-right: 0;
-  }
-
-  .knowledge-stage-body[data-mobile-pane='list'] .knowledge-detail {
-    display: none;
-  }
-
-  .knowledge-stage-body[data-mobile-pane='detail'] .knowledge-sidebar {
-    display: none;
-  }
-
-  .knowledge-mobile-back {
-    display: inline-flex;
-  }
-
-  .knowledge-detail-scroll,
-  .wiki-page-detail-layout {
-    padding-inline: 22px;
   }
 
   #view-admin .admin-command-bar {
@@ -396,6 +390,21 @@
 }
 
 @media (max-width: 760px) {
+  #view-knowledge .knowledge-add-data-workspace {
+    width: 100%;
+    height: 100%;
+    max-height: none;
+    border-radius: 0;
+  }
+
+  #view-knowledge .knowledge-add-data-mode-grid {
+    grid-template-columns: 1fr;
+  }
+
+  #view-knowledge .knowledge-add-data-steps {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   body {
     overflow: hidden;
   }
@@ -469,6 +478,28 @@
     grid-row: 2;
     height: 100%;
     min-height: 0;
+  }
+
+  #view-knowledge .knowledge-stage-body[data-mobile-pane='list'] .knowledge-sidebar {
+    position: relative;
+    inset: auto;
+    width: 100%;
+    transform: none;
+    box-shadow: none;
+  }
+
+  #view-knowledge .knowledge-stage-body[data-mobile-pane='list'] .knowledge-detail,
+  #view-knowledge .knowledge-stage-body[data-mobile-pane='detail'] .knowledge-sidebar {
+    display: none;
+  }
+
+  #view-knowledge .wiki-reader-content,
+  #view-knowledge .wiki-document-canvas .knowledge-editor-form {
+    width: min(100%, calc(100% - 24px));
+  }
+
+  #view-knowledge .wiki-document-info-drawer {
+    width: 100%;
   }
 
   #view-workspace .workspace-shell {
@@ -581,6 +612,7 @@
   }
 
   .knowledge-shell-header {
+    height: auto;
     min-height: 58px;
     padding: 8px 10px;
   }
@@ -592,11 +624,15 @@
   }
 
   .knowledge-shell-toolbar {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
     border-bottom: 0;
     padding: 0;
   }
 
   .knowledge-global-search {
+    position: static;
+    left: auto;
     width: 100%;
     max-width: none;
     flex: 0 0 auto;
@@ -610,11 +646,55 @@
   .knowledge-shell-action-buttons {
     display: grid;
     width: 100%;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
-  .knowledge-shell-action-buttons button {
+  .knowledge-shell-action-buttons button,
+  .knowledge-mobile-utility-actions,
+  .knowledge-mobile-utility-actions > summary {
     width: 100%;
+  }
+
+  .knowledge-mobile-utility-actions {
+    display: block;
+  }
+
+  .knowledge-mobile-utility-actions > summary {
+    display: inline-flex;
+    min-height: 38px;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    border: 1px solid var(--v3-line);
+    border-radius: var(--v3-radius-sm);
+    color: var(--v3-text);
+    background: var(--v3-surface-raised);
+  }
+
+  #view-knowledge .knowledge-mobile-back {
+    display: inline-flex;
+  }
+
+  #view-knowledge .wiki-page-title-block {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #view-knowledge .knowledge-mobile-back {
+    margin-bottom: 10px;
+    justify-self: start;
+  }
+
+  #view-knowledge .wiki-page-title-line {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+    gap: 10px;
+  }
+
+  #view-knowledge .wiki-reader-edit-action {
+    min-width: 72px;
+    margin: 0;
   }
 
   .knowledge-detail-scroll,
@@ -627,6 +707,14 @@
   .knowledge-detail-topbar {
     align-items: stretch;
     flex-direction: column;
+  }
+
+  #view-knowledge .wiki-page-header {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #view-knowledge .wiki-page-header-badges {
+    justify-content: flex-start;
   }
 
   .wiki-page-title-block h2,
@@ -749,6 +837,13 @@
   .wiki-page-markdown-section .markdown-viewer h3 {
     margin-top: 28px;
     font-size: 19px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #view-knowledge .knowledge-sidebar,
+  #view-knowledge .wiki-drawer-layer {
+    transition: none;
   }
 }
 

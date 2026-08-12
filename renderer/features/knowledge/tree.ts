@@ -9,6 +9,7 @@ function createKnowledgeTree(dependencies: any = {}) {
   const docDetailCache = dependencies.docDetailCache;
   const restoreScrollPosition = dependencies.restoreScrollablePosition;
   const WIKI_SOURCE_FILE_EXTENSION_RE = /\.(?:md|markdown|txt|pdf|docx?|html?|csv|json|ya?ml|xlsx?|pptx?|hwp|hwpx)$/i;
+  const WIKI_ROOT_FOLDER_ORDER = ['security', 'detections', 'mitigations', 'guides', 'references', 'runbooks', 'techniques', 'templates'];
   const requestMoreWikiTreeDocs = (...args) => callbacks.loadMoreTreeDocs(...args);
   const requestMoreWikiFilterDocs = (...args) => callbacks.loadMoreFilterDocs(...args);
 
@@ -100,14 +101,16 @@ function createKnowledgeTree(dependencies: any = {}) {
       .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')));
   }
 
-  function filteredWikiPages() {
+  function filteredWikiPages(sourceRows = null) {
     const categoryFilter = String(knowledgeState.wikiCategoryFilter || 'all').trim();
     const sourceFilter = String(knowledgeState.wikiSourceFilter || 'all').trim();
     const tagFilter = String(knowledgeState.wikiTagFilter || '').trim();
     const sortMode = String(knowledgeState.wikiSortMode || 'sidebar').trim();
     const searchScope = String(knowledgeState.wikiSearchScope || 'all').trim();
     const query = String(knowledgeState.wikiDocSearch || '').trim().toLowerCase();
-    const rows = wikiRowsForLayer('wiki')
+    const rows = (Array.isArray(sourceRows)
+      ? sourceRows.filter((row) => String(row?.layer || '') === 'wiki')
+      : wikiRowsForLayer('wiki'))
       .filter((row) => !isAdminWikiSystemPath(row.path))
       .filter((row) => {
         if (!query) return true;
@@ -443,7 +446,12 @@ function createKnowledgeTree(dependencies: any = {}) {
 
   function wikiTreeLeafTitle(row) {
     const title = String(row?.title || '').trim();
-    if (title) return title;
+    if (title) {
+      const parts = String(row?.path || '').split('/').filter(Boolean);
+      const parentTitle = parts.length > 1 ? String(parts[parts.length - 2] || '').trim() : '';
+      if (parentTitle && title.startsWith(`${parentTitle} `)) return title.slice(parentTitle.length).trim();
+      return title;
+    }
     const leaf = pathLeaf(row?.path || '').replace(WIKI_SOURCE_FILE_EXTENSION_RE, '').trim();
     if (!leaf) return row?.layer === 'raw' ? '원본' : '제목 없음';
     try {
@@ -747,7 +755,7 @@ function createKnowledgeTree(dependencies: any = {}) {
   }
 
   function captureKnowledgeListScroll() {
-    const el = document.querySelector('#knowledgeSidebar .wiki-structure-list');
+    const el = document.querySelector('#knowledgeSidebar .wiki-structure-list, #knowledgeSidebar .wiki-search-results');
     if (!el) return null;
     return {
       tab: knowledgeListTabFromElement(el),
@@ -758,7 +766,7 @@ function createKnowledgeTree(dependencies: any = {}) {
   function restoreKnowledgeListScroll(snapshot) {
     if (!snapshot || snapshot.tab !== String(knowledgeState.knowledgeTab || '')) return;
     const restore = () => {
-      const el = document.querySelector('#knowledgeSidebar .wiki-structure-list');
+      const el = document.querySelector('#knowledgeSidebar .wiki-structure-list, #knowledgeSidebar .wiki-search-results');
       if (!el || knowledgeListTabFromElement(el) !== snapshot.tab) return;
       restoreScrollPosition(el, snapshot.scrollTop);
     };
@@ -967,9 +975,11 @@ function createKnowledgeTree(dependencies: any = {}) {
           <input type="checkbox" aria-label="${escapeAttribute(`${title} 여러 항목 선택`)}" data-wiki-select-move-doc="${escapeAttribute(row.path || '')}" data-wiki-select-move-layer="${escapeAttribute(row.layer || wikiPathLayer(row.path))}" ${checked ? 'checked' : ''} ${moveable ? '' : 'disabled'} />
         </label>
         <button type="button" class="wiki-tree-page ${active ? 'active' : ''}" data-wiki-select-doc="${escapeAttribute(row.path || '')}" role="treeitem" aria-selected="${active ? 'true' : 'false'}" aria-label="${escapeAttribute(`${title} 열기`)}">
+          <span class="wiki-ui-icon wiki-tree-document-icon" aria-hidden="true">&#xE8A5;</span>
           <span class="wiki-tree-page-copy" title="${escapeAttribute(title)}">
             <strong>${escapeHtml(title)}</strong>
           </span>
+          ${active ? '<span class="wiki-tree-active-dot" aria-hidden="true"></span>' : ''}
         </button>
         ${renderWikiTreeDocActions(row)}
       </div>
@@ -1106,6 +1116,7 @@ function createKnowledgeTree(dependencies: any = {}) {
       <section class="wiki-tree-folder depth-${folderDepth}" role="none">
         <button type="button" class="wiki-tree-folder-head" data-wiki-toggle-tree="${escapeAttribute(folderPath)}" role="treeitem" aria-expanded="${expanded ? 'true' : 'false'}">
           <span class="wiki-tree-caret" aria-hidden="true">${expanded ? 'v' : '>'}</span>
+          <span class="wiki-ui-icon wiki-tree-folder-icon" aria-hidden="true">&#xE8B7;</span>
           <span class="wiki-tree-folder-name">${escapeHtml(folder.name || fallbackName)}</span>
           <span class="wiki-tree-count">${escapeHtml(`${formatCount(childDocCount)}개`)}</span>
         </button>
@@ -1126,7 +1137,19 @@ function createKnowledgeTree(dependencies: any = {}) {
     if (error) return renderWikiTreeErrorRow(error, 0);
     if (!root) return '<p class="empty-note">목록을 불러오지 않았습니다.</p>';
     const docs = Array.isArray(root.docs) ? root.docs : [];
-    const folders = Array.isArray(root.folders) ? root.folders : [];
+    const folders = Array.isArray(root.folders) ? [...root.folders].sort((a, b) => {
+      const aName = String(a?.name || '').trim().toLowerCase();
+      const bName = String(b?.name || '').trim().toLowerCase();
+      const aPriority = WIKI_ROOT_FOLDER_ORDER.indexOf(aName);
+      const bPriority = WIKI_ROOT_FOLDER_ORDER.indexOf(bName);
+      if (aPriority >= 0 || bPriority >= 0) {
+        if (aPriority < 0) return 1;
+        if (bPriority < 0) return -1;
+        if (aPriority !== bPriority) return aPriority - bPriority;
+      }
+      return Number(a?.sort_order || 0) - Number(b?.sort_order || 0)
+        || aName.localeCompare(bName, 'ko');
+    }) : [];
     if (!docs.length && !folders.length) return `<p class="empty-note">${layerValue === 'raw' ? 'Source가 없습니다.' : 'Wiki가 없습니다.'}</p>`;
     return `
       <div class="wiki-tree-list" role="tree" aria-label="Wiki tree">
@@ -1164,6 +1187,7 @@ function createKnowledgeTree(dependencies: any = {}) {
       <section class="wiki-tree-folder depth-${folderDepth}" role="none">
         <button type="button" class="wiki-tree-folder-head" data-wiki-toggle-tree="${escapeAttribute(nodeKey)}" role="treeitem" aria-expanded="${expanded ? 'true' : 'false'}">
           <span class="wiki-tree-caret" aria-hidden="true">${expanded ? '▾' : '▸'}</span>
+          <span class="wiki-ui-icon wiki-tree-folder-icon" aria-hidden="true">&#xE8B7;</span>
           <span class="wiki-tree-folder-name">${escapeHtml(node.name)}</span>
           <span class="wiki-tree-count">${escapeHtml(`${childDocCount}개`)}</span>
         </button>

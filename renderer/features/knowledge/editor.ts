@@ -246,10 +246,14 @@ function createKnowledgeEditor(dependencies: any = {}) {
 
   function isKnowledgeStackMode() {
     try {
-      return Boolean(window.matchMedia && window.matchMedia('(max-width: 980px), (max-width: 1080px) and (orientation: portrait)').matches);
+      return Boolean(globalThis.matchMedia?.('(max-width: 760px)').matches);
     } catch {
       return false;
     }
+  }
+
+  function isExplorerDrawerMode() {
+    return Boolean(globalThis.matchMedia?.('(min-width: 761px) and (max-width: 1179px)').matches);
   }
 
   function setKnowledgeMobilePane(pane) {
@@ -370,7 +374,7 @@ function createKnowledgeEditor(dependencies: any = {}) {
       : `<button type="button" data-wiki-save-doc="${escAttr(doc.path)}">저장</button>`;
     return `
       ${saveButton}
-      <button type="button" class="secondary" data-wiki-cancel-edit="1">취소</button>
+      <button type="button" class="secondary" data-wiki-cancel-edit="${escAttr(doc.path || '1')}">취소</button>
       ${!createMode ? wikiDeleteButtonHtml(doc) : ''}
     `;
   }
@@ -540,6 +544,7 @@ function createKnowledgeEditor(dependencies: any = {}) {
     clearEditorBaseline: clearWikiEditorBaseline,
     confirmNavigation: confirmWikiSourceNavigation,
     isStackMode: isKnowledgeStackMode,
+    isExplorerDrawerMode,
     setMobilePane: setKnowledgeMobilePane,
     chipFieldLimitForId,
     chipFieldValuesFromId,

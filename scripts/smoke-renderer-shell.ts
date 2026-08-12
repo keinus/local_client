@@ -447,6 +447,17 @@ async function checkNavigationBehavior() {
     }
   };
   const sidebarSummary = { innerHTML: '' };
+  function navFooterButton(name) {
+    return {
+      dataset: {},
+      addEventListener(type, listener) {
+        calls.push(`${name}:listen:${type}`);
+        this.listener = listener;
+      }
+    };
+  }
+  const settingsFooterButton = navFooterButton('settings-footer');
+  const helpFooterButton = navFooterButton('help-footer');
   const openNavBtn = {
     attributes: {},
     setAttribute(name, value) {
@@ -469,6 +480,11 @@ async function checkNavigationBehavior() {
     getElementById(id) {
       calls.push(`get:${id}`);
       return elements[id] || null;
+    },
+    querySelector(selector) {
+      if (selector === '[data-nav-open-settings]') return settingsFooterButton;
+      if (selector === '[data-nav-open-help]') return helpFooterButton;
+      return null;
     }
   };
   const window = {
@@ -539,6 +555,7 @@ async function checkNavigationBehavior() {
   navigation.mount();
   assert(
     JSON.stringify(calls) === JSON.stringify([
+      'settings-footer:listen:click', 'help-footer:listen:click',
       'mount-chat', 'mount-agentic', 'mount-knowledge', 'mount-admin'
     ]),
     `Shell mount order changed:${JSON.stringify(calls)}`

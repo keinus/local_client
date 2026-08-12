@@ -36,6 +36,8 @@ function main() {
   assert(has(text, 'await providerServer.ready'), 'bootstrap should wait for provider listen readiness');
   assert(has(text, "rawMessage.includes('EADDRINUSE')"), 'provider port conflicts should have a user-facing startup explanation');
   assert(has(ipcText, 'createTrustedIpcMain'), 'IPC handlers should share a trusted sender boundary');
+  assert(has(ipcText, "ipcMain.handle('app:open-help'"), 'Help bridge must stay inside the trusted IPC boundary');
+  assert(has(ipcText, "'https://github.com/keinus/local_client#readme'"), 'Help fallback must use the fixed project URL');
   assert(has(ipcText, 'if (event?.senderFrame)') && has(ipcText, 'event.senderFrame.url'), 'IPC sender validation should use senderFrame URL');
   assert(has(ipcText, "throw new Error('ipc_sender_not_trusted')"), 'untrusted IPC senders should fail closed');
 

@@ -1,67 +1,42 @@
-# Cross-surface slate redesign QA
+# Knowledge Library Reader Fidelity QA
 
-## Comparison target
+## Prior verdict correction
 
-- Source visual truth path: `docs/superpowers/specs/assets/2026-08-12-cross-surface-slate-redesign.png`
-- Implementation screenshot path: `output/cross-surface-slate-redesign/admin-1440x900.png`
-- Combined full-view evidence: `output/cross-surface-slate-redesign/comparison-admin-full.png`
-- Combined focused evidence: `output/cross-surface-slate-redesign/comparison-admin-focus.png`
-- Cross-surface desktop evidence: `output/cross-surface-slate-redesign/cross-surface-1440-board.png`
-- Cross-surface responsive evidence: `output/cross-surface-slate-redesign/cross-surface-responsive-board.png`
-- Viewport: 1440 x 900 CSS px for the source-to-implementation comparison; additional checks at 1024 x 800 and 760 x 900 CSS px.
-- Pixel dimensions and density normalization: the source is 1586 x 992 px and was proportionally normalized to 1440 x 900 px for the comparison board. The implementation capture is 1440 x 900 px at `deviceScaleFactor: 1`, matching its 1440 x 900 CSS viewport. The aspect ratios differ by less than 0.1%, so no crop or device-frame compensation was required.
-- State: Admin > AI 연결, clean configuration state, isolated Electron smoke-test data. The implementation's saved-state notice reflects live runtime state; this expected dynamic copy differs from the static source notice.
+이전 판정은 원본과 다른 문서, 검색 결과 상태, 뷰포트를 비교했으므로 무효이며 이 보고서로 대체한다.
 
-## Full-view comparison evidence
+## Evidence
 
-The combined full-view board shows the same persistent navigation width, command bar height, secondary Admin navigation, primary form measure, right status rail, 1px divider system, flat 8–10px surface radii, and low-saturation slate-blue selection treatment. The implementation preserves the source hierarchy without gradients, green accents, neon controls, or bright work surfaces. The live notice copy is longer than the static source copy but remains within the reserved command-bar region without overlap or truncation.
+- Reference: `docs/superpowers/specs/assets/2026-08-12-knowledge-library-reader-redesign.png`
+- Same-state implementation: `output/knowledge-library-reader-fidelity/knowledge-reader-1586x992.png`
+- Comparison: `output/knowledge-library-reader-fidelity/comparison-1586x992.png`
+- Responsive implementation: `output/knowledge-library-reader-fidelity/knowledge-reader-1024x800.png`, `output/knowledge-library-reader-fidelity/knowledge-reader-760x900.png`
 
-## Focused region comparison evidence
+모든 구현 캡처는 격리한 Electron 프로필에서 동일한 `security / Suricata × ATT&CK / 위협 융합 코퍼스 안내` fixture를 생성해 사용했다. 캡처 후에는 해당 fixture와 portable 프로필을 확인하고 정리했다.
 
-The focused header/navigation/form board was required because the full-view board reduces input borders, small labels, and command controls. At full pixel density, typography weight, search height, tab selection, input fill, border color, button fill, and form-row spacing align with the source. The product uses the same Korean system font stack and PA brand mark in both artifacts. No source photography, illustration, or decorative image asset is present, so there is no raster crop, compression, masking, or replacement-asset mismatch to resolve.
+## Same-state comparison
 
-## Required fidelity surfaces
+- 전역 navigation: 기준과 구현 모두 `232px`.
+- Knowledge command bar: 기준과 구현 모두 `70px`.
+- 문서 탐색기: `x=232`, 너비 `268px`.
+- reader: `x=500`에서 시작.
+- command control 순서: `Wiki / Sources`, 검색, 문서 목록, 데이터 추가.
+- 기본 화면은 검색 결과가 아닌 동일한 8개 최상위 폴더와 확장된 Suricata 문서 5개를 표시한다.
+- breadcrumb, 제목, 소개 문장, 개요, 데이터 구성 표, 활용 방법, 참고를 동일 상태로 대조했다.
+- 문서 정보는 닫힌 상태이며 제목과 동일한 대형 Markdown H1은 중복 표시하지 않는다.
 
-- Fonts and typography: Korean UI text uses the existing Noto Sans KR / Malgun Gothic / Segoe UI fallback stack, with matching compact labels, section hierarchy, line height, and truncation behavior. No actionable type-size, weight, or wrapping drift remains.
-- Spacing and layout rhythm: desktop region proportions match the source. At 1024 and 760 px, navigation becomes a dark 54px shell bar, drawers replace fixed rails where required, and all inspected roots remain free of horizontal overflow.
-- Colors and visual tokens: canvas `#0c1118`, navigation `#0f1621`, panels `#131b26`, borders `#304054`, selection `rgba(111, 143, 183, 0.16)`, accent `#6f8fb7`, warning amber, and danger coral are consistent across Admin, Chat, Agentic, and Knowledge. Computed root text contrast is 16.84:1 and focus rings are 2px `#94afd0`.
-- Image quality and asset fidelity: no image-led content is part of this workbench target. The source and implementation share the same app mark and icon treatment; no placeholder art, generated substitute, custom illustration, or low-resolution asset was introduced.
-- Copy and content: stable product labels and navigation copy match. Differences are limited to live configuration/status values and are expected for the isolated runtime state.
-- Interaction and accessibility: top-level view switching, Admin navigation and save states, Chat rail/context/citation controls, Agentic status surfaces, Knowledge Wiki/Raw layout, keyboard focus, compact drawers, and responsive overflow were exercised. Focus indicators remain visible and semantic status is not conveyed by green alone.
+## Responsive and interaction evidence
 
-## Findings
+- `1024 × 800`: 문서 목록 drawer가 `aria-expanded=true`로 열리고 backdrop과 320px explorer가 표시되며 선택 문서와 검색 상태를 유지한다.
+- `760 × 900`: detail-only pane, 동작하는 `목록으로`, 3개 mobile command action, 가로 overflow 없음.
+- 문서 검색 키보드 선택, 문서 정보 focus 복원, add-data focus trap과 모든 입력 경로는 lifecycle smoke로 검증했다.
+- 설정 및 지원은 고정한 프로젝트 문서 경로/URL만 여는 trusted IPC를 사용한다.
 
-No actionable P0, P1, or P2 findings remain.
+## Visual review
 
-Residual P3: the static source notice and isolated runtime notice contain different status sentences. This is expected dynamic content and does not change layout, hierarchy, or task completion.
+동일 뷰포트와 동일 콘텐츠를 나란히 둔 comparison board에서 P0/P1/P2를 재검토했다. 주요 앱 경계, 상단 action 경계, folder tree, reader header, 본문 내 섹션 배치, footer navigation은 기준 화면과 같은 구조를 사용한다. 남은 차이는 시스템 글꼴 rasterization과 일부 아이콘 glyph의 미세한 형태 차이로, 정보 구조와 사용성을 바꾸지 않는 P3다.
 
-## Comparison history
+## Verdict
 
-### Iteration 1 — blocked
-
-- [P1] Knowledge retained legacy white empty-state, explorer header, tree, search, and utility surfaces. Initial evidence showed a bright document canvas against otherwise dark Admin, Chat, and Agentic workspaces; computed background was `rgb(255, 255, 255)`.
-- Fix: added scoped Knowledge workbench overrides for empty, explorer, reader, editor, drawer, warning, and review states in `renderer/styles-v3/60-knowledge.css`.
-- Post-fix evidence: `cross-surface-1440-board.png`; guarded Knowledge surfaces now compute to `rgb(19, 27, 38)`, `rgb(15, 22, 33)`, or `rgb(26, 37, 51)`.
-
-### Iteration 2 — blocked
-
-- [P1] The 1024px and 760px global shell header still used a white translucent legacy background.
-- [P2] At 760px, the Knowledge global search's desktop flex basis expanded vertically, producing a 704px command header and leaving only 124px for the library.
-- Fix: moved compact shell controls to `--v3-nav`, removed the light blur treatment, reset the Knowledge search flex basis, and removed duplicate compact toolbar padding in `renderer/styles-v3/90-responsive.css`. The Agentic compact inspector also received the dark shared surface and border tokens.
-- Post-fix evidence: `cross-surface-responsive-board.png`; the shell bar is dark at both responsive widths, Knowledge's 760px command header is 196px, and 632px remains available for content.
-
-### Iteration 3 — passed
-
-- Re-captured all 12 surface/viewport combinations from a fresh isolated Electron process.
-- Re-ran the computed-style gate for exact canvas/text/accent tokens, 2px focus indicators, guarded inner surfaces, visible-view isolation, and horizontal overflow.
-- Re-compared the normalized Admin source and implementation through the combined full-view and focused boards. No actionable P0/P1/P2 difference remained.
-
-## Implementation checklist
-
-- [x] Match the selected Admin source at 1440 x 900.
-- [x] Apply the same slate tokens to Chat, Agentic, and Knowledge.
-- [x] Remove remaining green, fluorescent, white work-surface, gradient, and glow treatments.
-- [x] Verify focus, contrast, view switching, and overflow at 1440, 1024, and 760 px.
-- [x] Re-capture and compare after every P1/P2 fix.
+해결하지 않은 P0, P1, P2는 없다.
 
 final result: passed

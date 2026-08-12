@@ -630,19 +630,29 @@ v0.6.23의 Agentic 회귀 기준은 thread model invariant, persistent session/r
   - `smoke:wiki-vector-drain-process`
   - `smoke:wiki-vector-lancedb-missing`
 
-### QS-KNOW-001 Knowledge UI와 job 상태
+### QS-KNOW-001 Knowledge library reader와 데이터 추가
 
-- 목적: Knowledge 화면의 Wiki/Raw 목록, import 진행률, 지식 정리 job 상태가 UI에 반영되는지 확인한다.
+- 목적: Knowledge의 Wiki reader, 반응형 문서 탐색, `문서 정보`, `데이터 추가` workspace와 재개 가능한 job 상태가 하나의 흐름으로 동작하는지 확인한다.
 - 절차:
-  1. Knowledge > Wiki/Raw tab을 전환한다.
-  2. Markdown 가져오기 또는 KB ZIP 가져오기를 시작한다.
-  3. 진행률/결과 표시를 확인한다.
+  1. 1440px에서 Knowledge > Wiki를 열고 기본 268px 문서 탐색기에서 검색한다.
+  2. 검색 결과를 `ArrowUp`/`ArrowDown`으로 이동하고 `Enter`로 선택한 뒤 `Escape`로 결과를 닫는다.
+  3. 문서를 읽고 편집·저장한 뒤 `문서 정보` drawer를 열어 Source, backlink/outlink, revision, claim/evidence, lint를 확인하고 닫는다.
+  4. 1180px 미만에서 문서 목록 drawer를 열고, 760px 이하에서 목록/문서 전환을 확인한다.
+  5. Sources로 전환해 raw-only 조회를 확인한 뒤 `데이터 추가`에서 텍스트 파일 또는 붙여넣기를 선택한다.
+  6. Source 검토 → 정리 → Wiki 초안 검토를 진행하고, 중간에 workspace를 닫았다 다시 열어 job을 재개한다.
 - 기대결과:
-  - 진행 중 job은 phase/progress/stats/error를 표시한다.
-  - 완료 후 목록과 detail pane이 갱신된다.
-  - 별도 작업 화면을 전제로 하지 않고 Knowledge/Admin 내부 상태 표시를 기준으로 본다.
+  - 1440px에서는 Wiki reader가 화면 대부분을 사용하고 268px 탐색기가 유지된다.
+  - 1180px 미만에서는 탐색기가 overlay drawer이며, 760px 이하에서는 목록과 문서가 동시에 겹치지 않는다.
+  - 키보드 검색 선택 후 reader loading 상태가 먼저 보이고, `문서 정보`를 닫으면 열기 버튼으로 focus가 복원된다.
+  - Sources 결과는 raw-only이며 승인 Wiki 대신 기본 RAG 근거로 사용되지 않는다.
+  - Wiki 초안은 검토 전 저장되지 않고, 진행 중 job은 phase/progress/stats/error와 함께 재개된다.
+  - reader의 Markdown table header/body와 `문서 정보`, `데이터 추가` surface는 literal white가 아닌 dark theme token을 사용한다.
+  - 완료 후 문서 목록과 detail pane이 갱신된다.
 - 자동화 기준:
+  - `smoke:knowledge-library-reader-ui`
+  - `smoke:knowledge-add-data-flow-ui`
   - `smoke:knowledge-wiki-ui`
+  - `smoke:knowledge-kb-lifecycle-ui`
   - `smoke:job-manager`
 
 ### QS-ADMIN-001 설정 저장과 hot reload/restartRequired

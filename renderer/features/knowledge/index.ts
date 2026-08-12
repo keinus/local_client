@@ -1,8 +1,10 @@
 const { createKnowledgeReview } = require('./review');
 const { createKnowledgeLayout } = require('./layout');
+const { createKnowledgeLibrary } = require('./library');
 const { createKnowledgeTree } = require('./tree');
 const { createKnowledgeEditor } = require('./editor');
 const { createKnowledgeImport } = require('./import');
+const { createKnowledgeAddData } = require('./add-data');
 const { createKnowledgeView } = require('./view');
 const { createKnowledgeController } = require('./controller');
 const { bindKnowledgeEvents } = require('./events');
@@ -61,6 +63,11 @@ function createKnowledgeFeature(dependencies: any = {}) {
   let controller;
 
   const layout = createKnowledgeLayout({
+    state,
+    storage: dependencies.storage
+  });
+
+  const library = createKnowledgeLibrary({
     state,
     storage: dependencies.storage
   });
@@ -138,8 +145,17 @@ function createKnowledgeFeature(dependencies: any = {}) {
       clearEditorMode: (...args) => editor.clearEditorMode(...args),
       refreshState: (...args) => controller.refresh(...args),
       renderSummary: (...args) => view.renderSummary(...args),
-      renderSidebar: (...args) => dependencies.renderWorkspaceSidebar(...args)
+      renderSidebar: (...args) => dependencies.renderWorkspaceSidebar(...args),
+      onMarkdownImportCompleted: (...args) => controller.onMarkdownImportCompleted(...args),
+      onKbImportCompleted: (...args) => controller.onKbImportCompleted(...args)
     }
+  });
+
+  const addData = createKnowledgeAddData({
+    state,
+    esc: dependencies.esc,
+    escAttr: dependencies.escAttr,
+    slugifyClient: dependencies.slugifyClient
   });
 
   view = createKnowledgeView({
@@ -158,7 +174,9 @@ function createKnowledgeFeature(dependencies: any = {}) {
     editor,
     review,
     imports,
+    addData,
     layout,
+    library,
     callbacks: {
       renderSidebarSummary: (...args) => dependencies.renderSidebarSummary(...args),
       pathLeaf: (...args) => pathLeaf(...args),
@@ -177,7 +195,9 @@ function createKnowledgeFeature(dependencies: any = {}) {
     editor,
     review,
     imports,
+    addData,
     view,
+    library,
     getAppApi: dependencies.getAppApi,
     withUiBusy: dependencies.withUiBusy,
     jobService: dependencies.jobService,
@@ -197,9 +217,12 @@ function createKnowledgeFeature(dependencies: any = {}) {
     return bindKnowledgeEvents({
       host: document.getElementById('view-knowledge'),
       state,
+      addData,
       layout,
+      library,
       actions: {
         applyChangeSet: controller.applyChangeSet,
+        advanceAddData: controller.advanceAddData,
         bulkDeleteDocuments: controller.bulkDeleteDocuments,
         bulkMoveDocuments: controller.bulkMoveDocuments,
         cancelJob: controller.cancelJob,
@@ -223,9 +246,12 @@ function createKnowledgeFeature(dependencies: any = {}) {
         exportKbZip: controller.exportKbZip,
         findChangeSet: review.findChangeSet,
         folderDraftTargetPath: tree.folderDraftTargetPath,
+        filteredPages: tree.filteredPages,
+        pages: tree.docs,
         handleTreeScroll: tree.handleTreeScroll,
         importKbZip: controller.importKbZip,
         isSingleMaterializeChangeSet: review.isSingleMaterializeChangeSet,
+        isExplorerDrawerMode: editor.isExplorerDrawerMode,
         isStackMode: editor.isStackMode,
         loadDocument: controller.loadDocument,
         loadMoreFilterDocs: controller.loadMoreFilterDocs,
@@ -235,6 +261,7 @@ function createKnowledgeFeature(dependencies: any = {}) {
         moveDocument: controller.moveDocument,
         moveFolder: controller.moveFolder,
         openChangeSet: controller.openChangeSet,
+        openAddDataResult: controller.openAddDataResult,
         openFolderDraft: tree.openFolderDraft,
         openFolderMoveDraft: tree.openFolderMoveDraft,
         parseDelimitedValues: dependencies.parseDelimitedValues,
@@ -242,6 +269,7 @@ function createKnowledgeFeature(dependencies: any = {}) {
         pathLayer: tree.pathLayer,
         refresh: controller.refresh,
         refreshInputFocus: view.refreshInputFocus,
+        restoreInputFocus: view.restoreInputFocus,
         rejectChangeSet: controller.rejectChangeSet,
         rememberEditorDraftFromForm: editor.rememberEditorDraftFromForm,
         rememberSourceDraft: editor.rememberSourceDraft,
@@ -264,6 +292,8 @@ function createKnowledgeFeature(dependencies: any = {}) {
         showNotice: view.showNotice,
         startMarkdownImport: controller.startMarkdownImport,
         selectImportFolder: controller.selectImportFolder,
+        submitAddData: controller.submitAddData,
+        syncLayout: view.syncLayout,
         syncSourceDirtyUi: editor.syncSourceDirtyUi,
         treeLayer: tree.treeLayer,
         updateRawBodySizeMeter: editor.updateRawBodySizeMeter,
@@ -278,6 +308,7 @@ function createKnowledgeFeature(dependencies: any = {}) {
     bindEvents: bindKnowledgeFeatureEvents,
     showNotice: view.showNotice,
     confirmNavigation: editor.confirmNavigation,
+    isExplorerDrawerMode: editor.isExplorerDrawerMode,
     isStackMode: editor.isStackMode,
     setMobilePane: editor.setMobilePane,
     statCount: editor.statCount,

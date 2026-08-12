@@ -7,7 +7,9 @@ function createKnowledgeController({
   editor,
   review,
   imports,
+  addData,
   view,
+  library = {},
   getAppApi,
   withUiBusy,
   jobService,
@@ -362,8 +364,18 @@ function createKnowledgeController({
   async function loadWikiDocDetail(docPath) {
     const pathValue = String(docPath || '').trim();
     if (!pathValue || typeof knowledgeAppApi()?.wikiGetDoc !== 'function') return null;
-    const detail = await knowledgeAppApi().wikiGetDoc({ path: pathValue });
-    return cacheWikiDocDetail(detail);
+    state.wikiDocLoadingPath = pathValue;
+    state.wikiDocErrorByPath = { ...(state.wikiDocErrorByPath || {}), [pathValue]: '' };
+    renderKnowledgeWorkbench();
+    try {
+      const detail = await knowledgeAppApi().wikiGetDoc({ path: pathValue });
+      return cacheWikiDocDetail(detail);
+    } catch (err) {
+      state.wikiDocErrorByPath = { ...(state.wikiDocErrorByPath || {}), [pathValue]: String(err?.message || err) };
+      throw err;
+    } finally {
+      if (state.wikiDocLoadingPath === pathValue) state.wikiDocLoadingPath = '';
+    }
   }
 
   async function refreshSelectedWikiDocDetail() {
@@ -466,41 +478,48 @@ function createKnowledgeController({
   async function refreshWikiState() {
     if (typeof knowledgeAppApi()?.wikiInit !== 'function') return;
     const selectedPathBeforeRefresh = String(state.wikiSelectedPath || '').trim();
-    await knowledgeAppApi().wikiInit();
-    const stats = await knowledgeAppApi().wikiStats();
-    state.wikiStats = stats || null;
-    state.wikiDocs = [];
-    state.wikiFolders = [];
-    state.wikiDocDetails = {};
-    state.wikiTreeChildrenByPath = {};
-    state.wikiTreeLoadingPaths = {};
-    state.wikiTreeErrorByPath = {};
-    state.wikiFilterDocsByKey = {};
-    state.wikiFilterLoadingByKey = {};
-    state.wikiFilterErrorByKey = {};
-    await Promise.all([
-      loadWikiTreeChildren('wiki', 'wiki', { force: true, skipRender: true }),
-      loadWikiTreeChildren('raw', 'raw', { force: true, skipRender: true }),
-      refreshWikiChangeSets()
-    ]);
-    await rehydrateExpandedWikiTreePaths();
-    if (state.wikiCategoryFilter !== 'all' && !wikiAvailableCategories().includes(state.wikiCategoryFilter)) {
-      state.wikiCategoryFilter = 'all';
-    }
-
-    if (selectedPathBeforeRefresh && !wikiDocByPath(selectedPathBeforeRefresh)) {
-      try {
-        const selectedDetail = await loadWikiDocDetail(selectedPathBeforeRefresh);
-        if (selectedDetail?.path) mergeWikiDocs([selectedDetail]);
-      } catch {
-        // The selected item may have been deleted by the action that triggered this refresh.
+    state.wikiLibraryLoading = true;
+    renderKnowledgeWorkbench();
+    try {
+      await knowledgeAppApi().wikiInit();
+      const stats = await knowledgeAppApi().wikiStats();
+      state.wikiStats = stats || null;
+      state.wikiDocs = [];
+      state.wikiFolders = [];
+      state.wikiDocDetails = {};
+      state.wikiTreeChildrenByPath = {};
+      state.wikiTreeLoadingPaths = {};
+      state.wikiTreeErrorByPath = {};
+      state.wikiFilterDocsByKey = {};
+      state.wikiFilterLoadingByKey = {};
+      state.wikiFilterErrorByKey = {};
+      await Promise.all([
+        loadWikiTreeChildren('wiki', 'wiki', { force: true, skipRender: true }),
+        loadWikiTreeChildren('raw', 'raw', { force: true, skipRender: true }),
+        refreshWikiChangeSets()
+      ]);
+      await rehydrateExpandedWikiTreePaths();
+      if (state.wikiCategoryFilter !== 'all' && !wikiAvailableCategories().includes(state.wikiCategoryFilter)) {
+        state.wikiCategoryFilter = 'all';
       }
+      if (selectedPathBeforeRefresh && !wikiDocByPath(selectedPathBeforeRefresh)) {
+        try {
+          const selectedDetail = await loadWikiDocDetail(selectedPathBeforeRefresh);
+          if (selectedDetail?.path) mergeWikiDocs([selectedDetail]);
+        } catch {
+          // The selected item may have been deleted by the action that triggered this refresh.
+        }
+      }
+      if (!wikiDocByPath(state.wikiSelectedPath)) {
+        const fallback = library.preferredDocument?.(state.wikiDocs, 'wiki');
+        state.wikiSelectedPath = fallback?.path || '';
+        if (fallback) library.rememberSelection?.(fallback.path, 'wiki');
+      }
+      await refreshSelectedWikiDocDetail();
+      callbacks.renderVectorStatus();
+    } finally {
+      state.wikiLibraryLoading = false;
     }
-    if (!wikiDocByPath(state.wikiSelectedPath)) {
-      state.wikiSelectedPath = state.wikiDocs[0]?.path || '';
-    }
-    await refreshSelectedWikiDocDetail();
-    callbacks.renderVectorStatus();
   }
 
   async function syncVectorState() {
@@ -839,6 +858,19 @@ function createKnowledgeController({
         showIngestNotice(`충돌 ${formatNumber(conflicts.length || 1)}건이 있어 적용하지 못했습니다. 현재 Wiki와 다시 비교하세요.`, 'danger');
         return out;
       }
+      const appliedDocs = Array.isArray(out?.appliedDocs) ? out.appliedDocs : Array.isArray(out?.applied_docs) ? out.applied_docs : [];
+      const appliedPaths = appliedDocs
+        .map((doc) => String(doc?.path || doc?.targetPath || doc?.target_path || '').trim())
+        .filter(Boolean);
+      if (!appliedPaths.length) {
+        appliedPaths.push(...changeSet.items
+          .filter((item) => editableMaterialize || includedItemIds.includes(item.itemId))
+          .map((item) => String(item.targetPath || '').trim())
+          .filter(Boolean));
+      }
+      if (state.knowledgeAddData?.changeSetIds?.includes(changeSet.id)) {
+        addData.rememberChangeSetResult(changeSet.id, 'applied', appliedPaths);
+      }
       state.wikiChangeSets = (state.wikiChangeSets || []).filter((row) => String(row?.id || '') !== String(changeSet.id));
       Object.keys(state.wikiMaterializedDocs || {}).forEach((key) => {
         if (normalizeWikiChangeSet(state.wikiMaterializedDocs[key])?.id === changeSet.id) delete state.wikiMaterializedDocs[key];
@@ -847,11 +879,8 @@ function createKnowledgeController({
         if (normalizeWikiChangeSet(state.wikiAiDrafts[key])?.id === changeSet.id) delete state.wikiAiDrafts[key];
       });
       state.wikiMaterializeDraftsById = clearMaterializeDraft(state.wikiMaterializeDraftsById, changeSet.id);
-      const appliedDocs = Array.isArray(out?.appliedDocs) ? out.appliedDocs : Array.isArray(out?.applied_docs) ? out.applied_docs : [];
       const appliedPath = String(
-        appliedDocs[0]?.path
-        || appliedDocs[0]?.targetPath
-        || changeSet.items.find((item) => editableMaterialize || includedItemIds.includes(item.itemId))?.targetPath
+        appliedPaths[0]
         || ''
       );
       state.knowledgeTab = 'wiki';
@@ -873,6 +902,9 @@ function createKnowledgeController({
     if (!window.confirm('이 Wiki 변경 초안 전체를 거절할까요?')) return;
     await runWikiAction(async () => {
       const out = await knowledgeAppApi().wikiRejectChangeSet({ changeSetId: changeSet.id });
+      if (state.knowledgeAddData?.changeSetIds?.includes(changeSet.id)) {
+        addData.rememberChangeSetResult(changeSet.id, 'rejected', []);
+      }
       state.wikiChangeSets = (state.wikiChangeSets || []).filter((row) => String(row?.id || '') !== String(changeSet.id));
       Object.keys(state.wikiMaterializedDocs || {}).forEach((key) => {
         if (normalizeWikiChangeSet(state.wikiMaterializedDocs[key])?.id === changeSet.id) delete state.wikiMaterializedDocs[key];
@@ -1095,6 +1127,9 @@ function createKnowledgeController({
       if (picked?.canceled || !picked?.path) return null;
       const out = await api.startWikiKbImportJob({ zipPath: picked.path, conflictPolicy: 'overwrite' });
       state.wikiKbImportJobId = String(out?.job_id || '');
+      if (state.knowledgeAddData?.mode === 'kb_zip' && state.knowledgeAddData?.step === 'progress') {
+        state.knowledgeAddData.jobId = state.wikiKbImportJobId;
+      }
       showIngestNotice('KB ZIP 가져오기를 시작했습니다.', 'good');
       await refreshJobs();
       renderKnowledgeWorkbench();
@@ -1144,6 +1179,9 @@ function createKnowledgeController({
         conflictPolicy: state.wikiImportConflictPolicy
       });
       state.wikiImportJobId = String(out?.job_id || '');
+      if (state.knowledgeAddData?.mode === 'markdown_folder' && state.knowledgeAddData?.step === 'progress') {
+        state.knowledgeAddData.jobId = state.wikiImportJobId;
+      }
       showIngestNotice('Markdown 가져오기를 시작했습니다.', 'good');
       await refreshJobs();
       renderKnowledgeWorkbench();
@@ -1152,6 +1190,161 @@ function createKnowledgeController({
       showIngestNotice(`오류: ${imports.importErrorMessage(err)}`, 'danger');
       return null;
     }
+  }
+
+  function startBlankWikiFromAddData() {
+    addData.close();
+    state.knowledgeTab = 'wiki';
+    state.wikiEditorMode = 'create';
+    state.wikiEditingPath = '';
+    state.wikiCreateDraft = null;
+    setKnowledgeMobilePane('detail');
+    renderKnowledgeWorkbench();
+    return true;
+  }
+
+  async function openKnowledgeAddDataResult(path) {
+    const value = String(path || '').trim();
+    if (!value) return null;
+    addData.close();
+    state.knowledgeTab = value.startsWith('raw/') ? 'raw' : 'wiki';
+    state.wikiSelectedPath = value;
+    library.rememberSelection(value, state.knowledgeTab);
+    clearWikiEditorMode();
+    setKnowledgeMobilePane('detail');
+    await loadWikiDocDetail(value).catch(() => null);
+    renderKnowledgeWorkbench();
+    return value;
+  }
+
+  async function saveAddDataSourceCandidates() {
+    const flow = addData.active();
+    const rows = addData.reviewRows(wikiDocs().filter((row) => row.layer === 'raw'))
+      .filter((row) => row.included && row.status === 'ready');
+    if (!rows.length) throw new Error('저장할 Source가 없습니다.');
+    const sourceCandidates = flow.grouping === 'combined'
+      ? [{
+          title: String(flow.combinedTitle || '').trim(),
+          bodyMarkdown: rows.map((row) => row.bodyMarkdown).join('\n\n---\n\n'),
+          tags: [...new Set(rows.flatMap((row) => row.tags || []))]
+        }]
+      : rows;
+    if (flow.grouping === 'combined' && !sourceCandidates[0].title) {
+      throw new Error('묶음 제목을 입력하세요.');
+    }
+    const savedPaths = [];
+    for (const candidate of sourceCandidates) {
+      const out = await createWikiRawSource({
+        title: candidate.title,
+        summary: '',
+        tags: candidate.tags,
+        bodyMarkdown: candidate.bodyMarkdown,
+        resetQuickDraft: false
+      });
+      if (out?.status === 'split_required') throw new Error('원본이 너무 큽니다. 본문을 나눠서 추가하세요.');
+      if (!out?.path) throw new Error('Source를 저장하지 못했습니다.');
+      savedPaths.push(out.path);
+      flow.resultPaths = [...savedPaths];
+    }
+    return savedPaths;
+  }
+
+  async function submitKnowledgeAddData() {
+    const flow = addData.active();
+    addData.markProgress();
+    renderKnowledgeWorkbench();
+    try {
+      switch (flow.mode) {
+        case 'files':
+        case 'paste': {
+          flow.resultPaths = [];
+          flow.changeSetIds = [];
+          const sourcePaths = await saveAddDataSourceCandidates();
+          if (flow.organization === 'source_only') {
+            addData.markResult({ paths: sourcePaths });
+            state.knowledgeTab = 'raw';
+            state.wikiSelectedPath = sourcePaths[0] || '';
+            break;
+          }
+          for (const rawPath of sourcePaths) {
+            const out = await materializeWikiRawSource(rawPath);
+            const id = String(out?.id || out?.changeSet?.id || out?.change_set?.id || '').trim();
+            if (!id) throw new Error('검토 가능한 Wiki 변경 초안을 만들지 못했습니다.');
+            flow.changeSetIds = [...flow.changeSetIds, id];
+          }
+          addData.goTo('wiki_review');
+          break;
+        }
+        case 'markdown_folder': {
+          const out = await startWikiMarkdownImport();
+          if (!out?.job_id) addData.goTo('organize');
+          else {
+            flow.jobId = String(out.job_id);
+            if (flow.step !== 'result') addData.markProgress();
+          }
+          break;
+        }
+        case 'kb_zip': {
+          const out = await importWikiKbZip();
+          if (!out?.job_id) addData.goTo('select');
+          else {
+            flow.jobId = String(out.job_id);
+            if (flow.step !== 'result') addData.markProgress();
+          }
+          break;
+        }
+        case 'blank_wiki':
+          return startBlankWikiFromAddData();
+      }
+    } catch (err) {
+      const error = String(err?.message || err);
+      if (flow.changeSetIds.length) {
+        addData.goTo('wiki_review');
+        flow.error = error;
+      } else {
+        addData.markResult({ paths: flow.resultPaths, error });
+      }
+    }
+    renderKnowledgeWorkbench();
+    return addData.active();
+  }
+
+  async function advanceKnowledgeAddData() {
+    const flow = addData.active();
+    if (flow.step === 'select') {
+      if (flow.mode === 'blank_wiki') return startBlankWikiFromAddData();
+      if (flow.mode === 'kb_zip') return submitKnowledgeAddData();
+      if (flow.mode === 'markdown_folder' && !String(state.wikiImportFolderPath || '').trim()) {
+        return selectWikiImportFolder();
+      }
+      addData.goTo(flow.mode === 'markdown_folder' ? 'organize' : 'review');
+    } else if (flow.step === 'review') {
+      addData.goTo('organize');
+    } else if (flow.step === 'organize') {
+      return submitKnowledgeAddData();
+    }
+    renderKnowledgeWorkbench();
+    return addData.active();
+  }
+
+  function onMarkdownImportCompleted(paths, error = '', jobId = '') {
+    const flow = state.knowledgeAddData;
+    const expectedJobId = String(flow?.jobId || state.wikiImportJobId || '').trim();
+    if (flow?.mode === 'markdown_folder' && expectedJobId && expectedJobId === String(jobId || '').trim() && (flow.step === 'progress' || Boolean(error) && flow.step === 'result')) {
+      addData.markResult(error ? { error } : { paths });
+      if (flow.open) renderKnowledgeWorkbench();
+    }
+    return flow || null;
+  }
+
+  function onKbImportCompleted(paths, error = '', jobId = '') {
+    const flow = state.knowledgeAddData;
+    const expectedJobId = String(flow?.jobId || state.wikiKbImportJobId || '').trim();
+    if (flow?.mode === 'kb_zip' && expectedJobId && expectedJobId === String(jobId || '').trim() && (flow.step === 'progress' || Boolean(error) && flow.step === 'result')) {
+      addData.markResult(error ? { error } : { paths });
+      if (flow.open) renderKnowledgeWorkbench();
+    }
+    return flow || null;
   }
 
   async function saveWikiFolderDraft(expectedMode) {
@@ -1470,6 +1663,12 @@ function createKnowledgeController({
     importKbZip: importWikiKbZip,
     selectImportFolder: selectWikiImportFolder,
     startMarkdownImport: startWikiMarkdownImport,
+    advanceAddData: advanceKnowledgeAddData,
+    submitAddData: submitKnowledgeAddData,
+    startBlankWikiFromAddData,
+    openAddDataResult: openKnowledgeAddDataResult,
+    onMarkdownImportCompleted,
+    onKbImportCompleted,
     createFolder: createWikiFolder,
     renameFolder: renameWikiFolder,
     moveFolder: moveWikiFolder,
