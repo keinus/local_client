@@ -44,6 +44,13 @@ function main() {
   assert(loadingState >= 0 && loadingRender > loadingState && request > loadingRender, 'document load must render the intermediate reader skeleton before requesting data');
   assert(events.includes('const wikiRetryDocumentButton'), 'retry should route through document loading');
   assert(events.includes('const wikiSelectDocButton'), 'selection should route through document loading');
+  assert(view.includes('role="listbox"'), 'Wiki search results should expose a listbox');
+  assert(view.includes('role="option"'), 'Wiki search results should expose options');
+  assert(view.includes('aria-activedescendant'), 'Wiki search input should expose active result');
+  assert(view.includes('data-wiki-search-result'), 'Wiki search results should expose direct selection actions');
+  for (const key of ['ArrowUp', 'ArrowDown', 'Enter', 'Escape']) {
+    assert(events.includes(`'${key}'`), `Wiki search keyboard handler missing ${key}`);
+  }
   console.log(JSON.stringify({ ok: true, suite: 'knowledge-library-reader-ui' }));
 }
 

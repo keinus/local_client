@@ -92,6 +92,25 @@ function createKnowledgeLibrary(dependencies: any = {}) {
     return -1;
   }
 
+  function searchResultRows(rows, query) {
+    const needle = String(query || '').trim().toLocaleLowerCase('ko');
+    if (!needle) return [];
+    return (Array.isArray(rows) ? rows : []).map((row) => {
+      const body = String(row.summary || row.body_markdown || row.body_text || '').replace(/\s+/g, ' ').trim();
+      const lowerBody = body.toLocaleLowerCase('ko');
+      const matchIndex = lowerBody.indexOf(needle);
+      const start = Math.max(0, matchIndex < 0 ? 0 : matchIndex - 48);
+      const snippet = body.slice(start, start + 150);
+      return {
+        row,
+        title: String(row.title || row.path || ''),
+        path: String(row.path || ''),
+        snippet: `${start > 0 ? '…' : ''}${snippet}${start + 150 < body.length ? '…' : ''}`,
+        tags: Array.isArray(row.tags) ? row.tags.slice(0, 3) : []
+      };
+    });
+  }
+
   return {
     hydrate,
     preferredDocument,
@@ -99,7 +118,8 @@ function createKnowledgeLibrary(dependencies: any = {}) {
     rememberReaderScroll,
     readerScrollFor,
     moveSearchSelection,
-    resetSearchSelection
+    resetSearchSelection,
+    searchResultRows
   };
 }
 

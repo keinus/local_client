@@ -49,6 +49,7 @@ function bindKnowledgeEvents({ host, state, layout = {}, library = {}, actions }
     pathLayer: wikiPathLayer,
     refresh: refreshWikiState,
     refreshInputFocus: refreshKnowledgeInputFocus,
+    restoreInputFocus: restoreKnowledgeInputFocus,
     rejectChangeSet: rejectWikiChangeSet,
     rememberEditorDraftFromForm: rememberWikiEditorDraftFromForm,
     rememberSourceDraft: rememberWikiSourceDraft,
@@ -185,6 +186,7 @@ function bindKnowledgeEvents({ host, state, layout = {}, library = {}, actions }
       state[wikiStateKey] = event.target.value || '';
       if (['wikiRawSearch', 'wikiDocSearch', 'wikiSearchScope', 'wikiCategoryFilter', 'wikiSourceFilter', 'wikiSortMode'].includes(wikiStateKey)) {
         renderKnowledgeWorkbench();
+        if (event.target.id === 'wikiDocSearch') restoreKnowledgeInputFocus('wikiDocSearch');
       }
       return;
     }
@@ -324,6 +326,44 @@ function bindKnowledgeEvents({ host, state, layout = {}, library = {}, actions }
       event.preventDefault();
       const delta = event.key === 'ArrowRight' ? 16 : -16;
       applyExplorerWidth(Number(state.wikiExplorerWidth || 260) + delta);
+      return;
+    }
+    if (event.target.id === 'wikiDocSearch' && ['ArrowUp', 'ArrowDown'].includes(event.key)) {
+      event.preventDefault();
+      if (!state.wikiDocSearch) {
+        state.wikiDocSearch = String(event.target.value || '').trim();
+      }
+      const results = library.searchResultRows(tree.filteredPages(), state.wikiDocSearch);
+      library.moveSearchSelection(results, event.key === 'ArrowUp' ? -1 : 1);
+      renderKnowledgeWorkbench();
+      restoreKnowledgeInputFocus('wikiDocSearch', { preserveSelection: true });
+      return;
+    }
+    if (event.target.id === 'wikiDocSearch' && event.key === 'Escape' && state.wikiDocSearch) {
+      event.preventDefault();
+      state.wikiDocSearch = '';
+      state.wikiDocSearchDraft = '';
+      library.resetSearchSelection();
+      renderKnowledgeWorkbench();
+      restoreKnowledgeInputFocus('wikiDocSearch');
+      return;
+    }
+    if (event.target.id === 'wikiDocSearch' && event.key === 'Enter') {
+      if (event.isComposing || Number(event.keyCode) === 229) return;
+      event.preventDefault();
+      state.wikiDocSearchDraft = event.target.value || '';
+      state.wikiDocSearch = state.wikiDocSearchDraft.trim();
+      const results = library.searchResultRows(tree.filteredPages(), state.wikiDocSearch);
+      const index = state.wikiSearchActiveIndex >= 0 ? state.wikiSearchActiveIndex : 0;
+      const target = results[index]?.row;
+      if (target?.path) {
+        state.wikiSelectedPath = target.path;
+        library.rememberSelection(target.path, 'wiki');
+        if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
+        void loadWikiDocDetail(target.path).finally(() => renderKnowledgeWorkbench());
+      } else {
+        renderKnowledgeWorkbench();
+      }
       return;
     }
     if (['wikiRawSearch', 'wikiDocSearch'].includes(event.target.id) && event.key === 'Enter') {
@@ -832,9 +872,9 @@ function bindKnowledgeEvents({ host, state, layout = {}, library = {}, actions }
       return;
     }
 
-    const wikiSelectDocButton = event.target.closest('[data-wiki-select-doc]');
+    const wikiSelectDocButton = event.target.closest('[data-wiki-select-doc], [data-wiki-search-result]');
     if (wikiSelectDocButton) {
-      const nextPath = wikiSelectDocButton.dataset.wikiSelectDoc || '';
+      const nextPath = wikiSelectDocButton.dataset.wikiSelectDoc || wikiSelectDocButton.dataset.wikiSearchResult || '';
       if (!confirmWikiSourceNavigation(nextPath)) return;
       state.wikiSelectedPath = nextPath;
       library.rememberSelection?.(nextPath, wikiDocByPath(nextPath)?.layer || wikiPathLayer(nextPath));

@@ -798,6 +798,14 @@ function main() {
   assert(knowledgeViewText.includes('renderSourceExplorer'), 'raw source search panel should use the compact source explorer');
   assert(knowledgeViewText.includes('wiki-explorer-head'), 'wiki navigator should use the integrated explorer header');
   assert(knowledgeViewText.includes('renderWikiExplorer'), 'wiki explorer should be rendered by the compact explorer helper');
+  assert(knowledgeViewText.includes('renderWikiSearchResults'), 'Wiki search should replace the explorer tree with direct results');
+  assert(knowledgeViewText.includes('data-wiki-search-result'), 'Wiki search result rows should be selectable');
+  assert(bindKnowledgeEventsSource.includes("event.target.id === 'wikiDocSearch' && ['ArrowUp', 'ArrowDown'].includes(event.key)"), 'Wiki search should support keyboard result navigation');
+  assert(bindKnowledgeEventsSource.includes("event.target.id === 'wikiDocSearch' && event.key === 'Escape'"), 'Wiki search should clear results with Escape');
+  const wikiSearchInputStart = bindKnowledgeEventsSource.indexOf('const wikiStateKey = wikiFieldMap[event.target.id];');
+  const wikiSearchInputEnd = bindKnowledgeEventsSource.indexOf("host.addEventListener('change'", wikiSearchInputStart);
+  const wikiSearchInputBlock = bindKnowledgeEventsSource.slice(wikiSearchInputStart, wikiSearchInputEnd);
+  assert(wikiSearchInputBlock.includes("if (event.target.id === 'wikiDocSearch') restoreKnowledgeInputFocus('wikiDocSearch');"), 'Wiki search input should retain focus after rerender');
   assert(knowledgeViewText.includes('renderSourceExplorer'), 'source explorer should be rendered by the compact explorer helper');
   assert(knowledgeViewText.includes('knowledge-global-search'), 'Wiki search should use the wide top toolbar');
   assert(!knowledgeViewText.includes('wiki-explorer-search'), 'Wiki explorer should not constrain the primary search field');

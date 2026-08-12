@@ -429,7 +429,7 @@ function checkKnowledgeLibraryPreferences() {
   const library = createKnowledgeLibrary({ state, storage });
   assertExactKeys(library, [
     'hydrate', 'preferredDocument', 'rememberSelection', 'rememberReaderScroll',
-    'readerScrollFor', 'moveSearchSelection', 'resetSearchSelection'
+    'readerScrollFor', 'moveSearchSelection', 'resetSearchSelection', 'searchResultRows'
   ], 'Knowledge library API changed');
   library.hydrate();
   const rows = [
@@ -447,6 +447,16 @@ function checkKnowledgeLibraryPreferences() {
   assert(library.moveSearchSelection(rows, 1) === 0, 'search selection must start at the first result');
   assert(library.moveSearchSelection(rows, -1) === 2, 'search selection must wrap backwards');
   assert(library.resetSearchSelection() === -1, 'search selection reset must clear the active result');
+  const results = library.searchResultRows([{
+    layer: 'wiki',
+    path: 'wiki/security/token.md',
+    title: 'Token rotation',
+    summary: 'Rotate credentials before expiry',
+    tags: ['security']
+  }], 'rotate');
+  assert(results.length === 1, 'search rows should retain the matching Wiki');
+  assert(results[0].snippet.includes('Rotate credentials'), 'search result snippet missing');
+  assert(results[0].tags[0] === 'security', 'search result tags missing');
 }
 
 function checkKnowledgeControllerComposition(sources) {
@@ -658,7 +668,7 @@ function main() {
   ]);
   assertFactoryMembers('renderer/features/knowledge/view.ts', 'createKnowledgeView', [
     'mount', 'render', 'showNotice', 'renderSummary', 'renderWorkbench',
-    'setDetailHtml', 'renderMarkdownHosts', 'refreshInputFocus',
+    'setDetailHtml', 'renderMarkdownHosts', 'refreshInputFocus', 'restoreInputFocus',
     'renderImportStatuses', 'sourceDisplayTitle'
   ], guardedKnowledgeViewDependencies);
   assertFactoryMembers('renderer/features/knowledge/controller.ts', 'createKnowledgeController', [

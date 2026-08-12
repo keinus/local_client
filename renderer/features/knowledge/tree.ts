@@ -747,7 +747,7 @@ function createKnowledgeTree(dependencies: any = {}) {
   }
 
   function captureKnowledgeListScroll() {
-    const el = document.querySelector('#knowledgeSidebar .wiki-structure-list');
+    const el = document.querySelector('#knowledgeSidebar .wiki-structure-list, #knowledgeSidebar .wiki-search-results');
     if (!el) return null;
     return {
       tab: knowledgeListTabFromElement(el),
@@ -758,7 +758,7 @@ function createKnowledgeTree(dependencies: any = {}) {
   function restoreKnowledgeListScroll(snapshot) {
     if (!snapshot || snapshot.tab !== String(knowledgeState.knowledgeTab || '')) return;
     const restore = () => {
-      const el = document.querySelector('#knowledgeSidebar .wiki-structure-list');
+      const el = document.querySelector('#knowledgeSidebar .wiki-structure-list, #knowledgeSidebar .wiki-search-results');
       if (!el || knowledgeListTabFromElement(el) !== snapshot.tab) return;
       restoreScrollPosition(el, snapshot.scrollTop);
     };

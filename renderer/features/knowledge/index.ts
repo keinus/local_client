@@ -251,6 +251,7 @@ function createKnowledgeFeature(dependencies: any = {}) {
         pathLayer: tree.pathLayer,
         refresh: controller.refresh,
         refreshInputFocus: view.refreshInputFocus,
+        restoreInputFocus: view.restoreInputFocus,
         rejectChangeSet: controller.rejectChangeSet,
         rememberEditorDraftFromForm: editor.rememberEditorDraftFromForm,
         rememberSourceDraft: editor.rememberSourceDraft,
