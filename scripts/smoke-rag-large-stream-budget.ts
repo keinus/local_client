@@ -105,13 +105,21 @@ async function startBudgetCheckingUpstream(model) {
       if (messageText.includes('Large Stream Continuation Budget LS-02')) {
         state.continuationCalls.push({ body, bytes });
         const callIndex = state.continuationCalls.length;
+        const continuationSentinel = messageText.match(/<<<LOCAL_RAG_CONTINUE:[^>]+>>>/)?.[0] || '';
         res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
         writeStreamChunk(res, streamChunk(model, { role: 'assistant' }));
         if (callIndex === 1) {
-          writeStreamChunk(res, streamChunk(model, { content: `continuation budget part 1 ${'a'.repeat(20000)}` }));
-          writeStreamChunk(res, streamChunk(model, {}, 'length'));
+          assert(continuationSentinel, 'continuation fixture should receive the private sentinel');
+          const sentinelSplit = Math.max(1, Math.floor(continuationSentinel.length / 2));
+          writeStreamChunk(res, streamChunk(model, { content: `${'a'.repeat(20000)} retained paragraph` }));
+          writeStreamChunk(res, streamChunk(model, { content: '\n\n' }));
+          writeStreamChunk(res, streamChunk(model, { content: 'continuation budget fir' }));
+          writeStreamChunk(res, streamChunk(model, { content: '\n\n' }));
+          writeStreamChunk(res, streamChunk(model, { content: continuationSentinel.slice(0, sentinelSplit) }));
+          writeStreamChunk(res, streamChunk(model, { content: continuationSentinel.slice(sentinelSplit) }));
+          writeStreamChunk(res, streamChunk(model, {}, 'stop'));
         } else {
-          writeStreamChunk(res, streamChunk(model, { content: 'continuation budget part 2' }));
+          writeStreamChunk(res, streamChunk(model, { content: 'st second' }));
           writeStreamChunk(res, streamChunk(model, {}, 'stop'));
         }
         res.end('data: [DONE]\n\n');
@@ -406,21 +414,22 @@ async function main() {
     );
     const continuationAnswer = extractStreamText(continuationText);
     assert(
+      continuationAnswer.includes('retained paragraph\n\ncontinuation budget'),
+      'ordinary paragraph newlines should remain in streamed content'
+    );
+    assert(
       upstream.state.continuationCalls.every((call) => call.body.stream === true),
       'all continuation calls should preserve stream true'
     );
     assert(
-      continuationAnswer.indexOf('continuation budget part 1') < continuationAnswer.indexOf('continuation budget part 2'),
-      'continuation text order should be preserved'
+      continuationAnswer.endsWith('continuation budget first second'),
+      `word-split continuation should remove sentinel boundary newlines: ${JSON.stringify(continuationAnswer.slice(-80))}`
     );
     assert(
-      (continuationAnswer.match(/continuation budget part 1/g) || []).length === 1,
-      'first continuation text should not be duplicated'
+      (continuationAnswer.match(/continuation budget first second/g) || []).length === 1,
+      'word-split continuation text should not be duplicated'
     );
-    assert(
-      (continuationAnswer.match(/continuation budget part 2/g) || []).length === 1,
-      'second continuation text should not be duplicated'
-    );
+    assert(!continuationAnswer.includes('LOCAL_RAG_CONTINUE'), 'continuation sentinel should not reach the client');
     assert(continuationText.includes('data: [DONE]'), 'continuation stream should end with DONE');
     assert(upstream.state.calls.length === callsBeforeContinuation + 2, `expected two new upstream calls, got ${upstream.state.calls.length - callsBeforeContinuation}`);
 

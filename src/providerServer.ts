@@ -864,6 +864,19 @@ function withContinuationProtocolMessages(messages, continuationSpec: any = null
   return injectAfterFirstSystem(baseMessages, continuationProtocolMessage(sentinel));
 }
 
+const SENTINEL_BOUNDARY_NEWLINES_RE = /(?:(?:\r\n|\r|\n)[ \t]*){1,2}$/;
+
+function stripSentinelBoundaryNewlines(text) {
+  return String(text || '')
+    .replace(/[ \t]*$/, '')
+    .replace(SENTINEL_BOUNDARY_NEWLINES_RE, '');
+}
+
+function sentinelBoundaryTailLength(text) {
+  const match = String(text || '').match(SENTINEL_BOUNDARY_NEWLINES_RE);
+  return match ? match[0].length : 0;
+}
+
 function stripContinuationSentinel(text, sentinel) {
   const marker = String(sentinel || '').trim();
   let raw = String(text || '');
@@ -873,9 +886,8 @@ function stripContinuationSentinel(text, sentinel) {
   let idx = raw.indexOf(marker);
   while (idx >= 0) {
     found = true;
-    let before = raw.slice(0, idx).replace(/[ \t]*$/, '');
+    const before = stripSentinelBoundaryNewlines(raw.slice(0, idx));
     let after = raw.slice(idx + marker.length).replace(/^[ \t]*/, '');
-    before = before.replace(/\r?\n[ \t]*$/, '');
     after = after.replace(/^\r?\n[ \t]*/, '');
     const joiner = before && after && !/\s$/.test(before) && !/^\s/.test(after) ? '\n' : '';
     raw = `${before}${joiner}${after}`;
@@ -907,7 +919,7 @@ function createSentinelTextFilter(sentinel) {
       let idx = pending.indexOf(marker);
       while (idx >= 0) {
         found = true;
-        out += pending.slice(0, idx).replace(/[ \t]*$/, '').replace(/\r?\n[ \t]*$/, '');
+        out += stripSentinelBoundaryNewlines(pending.slice(0, idx));
         pending = pending.slice(idx + marker.length).replace(/^[ \t]*(?:\r?\n[ \t]*)?/, '');
         idx = pending.indexOf(marker);
       }
@@ -918,8 +930,11 @@ function createSentinelTextFilter(sentinel) {
         return { text: out, found };
       }
 
-      const keepChars = prefixTailLength(pending);
-      const emitChars = pending.length - keepChars;
+      const markerPrefixChars = prefixTailLength(pending);
+      const boundaryChars = sentinelBoundaryTailLength(
+        pending.slice(0, pending.length - markerPrefixChars)
+      );
+      const emitChars = pending.length - markerPrefixChars - boundaryChars;
       out = pending.slice(0, emitChars);
       pending = pending.slice(emitChars);
       return { text: out, found };
