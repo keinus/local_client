@@ -391,10 +391,12 @@ function snapshotExpression(viewCase) {
         const rect = document.querySelector(selector)?.getBoundingClientRect();
         return rect ? {
           left: Math.round(rect.left),
+          top: Math.round(rect.top),
           right: Math.round(rect.right),
+          bottom: Math.round(rect.bottom),
           width: Math.round(rect.width),
           height: Math.round(rect.height)
-        } : { left: 0, right: 0, width: 0, height: 0 };
+        } : { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
       };
       const guardCounts = requiredGuardSelectors.map((selector) => ({
         selector,
@@ -465,6 +467,10 @@ function snapshotExpression(viewCase) {
           height: Math.round(surfaceRect.height)
         },
         headerRect: {
+          left: Math.round(headerRect.left),
+          top: Math.round(headerRect.top),
+          right: Math.round(headerRect.right),
+          bottom: Math.round(headerRect.bottom),
           width: Math.round(headerRect.width),
           height: Math.round(headerRect.height)
         },
@@ -473,6 +479,8 @@ function snapshotExpression(viewCase) {
         detailRect: rectSnapshot('.knowledge-detail'),
         readerRect: rectSnapshot('.wiki-reader-content'),
         documentInfoRect: rectSnapshot('.wiki-document-info-drawer'),
+        managementOverflowCount: document.querySelectorAll('.knowledge-more-actions > summary').length,
+        managementOverflowRect: rectSnapshot('.knowledge-more-actions > summary'),
         explorerDrawer: document.querySelector('.knowledge-stage-body')?.dataset.explorerDrawer || '',
         documentListExpanded: document.querySelector('[data-knowledge-open-document-list]')?.getAttribute('aria-expanded') || '',
         explorerBackdrop: (() => {
@@ -575,6 +583,28 @@ function assertSnapshot(snapshot, viewport, viewCase) {
     assert(
       snapshot.rootRect.height - snapshot.headerRect.height >= 500,
       `Knowledge mobile content stage is too short: ${snapshot.rootRect.height - snapshot.headerRect.height}`
+    );
+    assert(snapshot.managementOverflowCount > 0, 'Knowledge mobile management overflow control is missing');
+    assert(
+      snapshot.managementOverflowRect.top >= snapshot.headerRect.top
+        && snapshot.managementOverflowRect.bottom <= snapshot.headerRect.bottom,
+      `Knowledge mobile management overflow escaped the command header: ${JSON.stringify({
+        header: snapshot.headerRect,
+        management: snapshot.managementOverflowRect
+      })}`
+    );
+    const intersects = (first, second) => first.left < second.right
+      && first.right > second.left
+      && first.top < second.bottom
+      && first.bottom > second.top;
+    assert(
+      !intersects(snapshot.managementOverflowRect, snapshot.detailRect)
+        && !intersects(snapshot.managementOverflowRect, snapshot.readerRect),
+      `Knowledge mobile management overflow intersects reader content: ${JSON.stringify({
+        management: snapshot.managementOverflowRect,
+        detail: snapshot.detailRect,
+        reader: snapshot.readerRect
+      })}`
     );
   }
 }

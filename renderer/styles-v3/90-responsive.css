@@ -575,6 +575,7 @@
   }
 
   .knowledge-shell-header {
+    height: auto;
     min-height: 58px;
     padding: 8px 10px;
   }
