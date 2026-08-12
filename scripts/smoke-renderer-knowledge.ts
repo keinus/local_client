@@ -546,6 +546,7 @@ async function checkKnowledgeAddDataDelegation() {
   let advanceCount = 0;
   let submitCount = 0;
   let cancelCount = 0;
+  let closedChangeSetApplyCount = 0;
   const focusedSelectors = [];
   let document;
   const firstDialogControl: any = {
@@ -598,8 +599,14 @@ async function checkKnowledgeAddDataDelegation() {
     state,
     addData,
     actions: {
+      applyChangeSet(changeSetId) {
+        closedChangeSetApplyCount += 1;
+        addData.rememberChangeSetResult(changeSetId, 'applied', ['wiki/closed-event.md']);
+        return Promise.resolve({ status: 'applied' });
+      },
       cancelJob() { cancelCount += 1; return Promise.resolve({ ok: true }); },
       advanceKnowledgeAddData() { advanceCount += 1; },
+      findChangeSet() { return null; },
       handleTreeScroll() {},
       parseTags: (value) => String(value).split(',').map((tag) => tag.trim()).filter(Boolean),
       renderWorkbench() { renderCount += 1; },
@@ -696,6 +703,30 @@ async function checkKnowledgeAddDataDelegation() {
   assert(cancelCount === 1, 'data-add job cancellation must use the existing cancel action');
   assert(addData.active().step === 'result' && addData.active().busy === false, 'data-add cancellation must clear progress busy state');
   assert(addData.active().error === '작업을 취소했습니다.', 'data-add cancellation must render an inline result error');
+
+  state.knowledgeAddData = null;
+  addData.open('files');
+  addData.goTo('wiki_review');
+  addData.active().changeSetIds = ['closed-change-set'];
+  addData.close();
+  const rendersBeforeClosedApply = renderCount;
+  fire('click', targetFor('[data-wiki-apply-change-set]', { wikiApplyChangeSet: 'closed-change-set' }));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert(closedChangeSetApplyCount === 1, 'closed preserved change set must keep the existing apply action authoritative');
+  assert(addData.active().open === false && addData.active().step === 'result', 'closed preserved change set must synchronize to a terminal result');
+  assert(addData.active().resultPaths.join('|') === 'wiki/closed-event.md', 'closed change-set synchronization must preserve applied paths');
+  assert(renderCount === rendersBeforeClosedApply, 'closed change-set synchronization must not render the hidden overlay');
+
+  state.knowledgeAddData = null;
+  addData.open('files');
+  addData.goTo('wiki_review');
+  addData.active().changeSetIds = ['partial-change-set'];
+  addData.active().resultPaths = ['raw/partial-one.md', 'raw/partial-two.md'];
+  addData.active().error = 'one draft failed';
+  fire('click', targetFor('[data-wiki-apply-change-set]', { wikiApplyChangeSet: 'partial-change-set' }));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert(addData.active().step === 'result' && addData.active().error === 'one draft failed', 'partial materialize error must survive terminal change-set synchronization');
+  assert(addData.active().resultPaths.join('|') === 'raw/partial-one.md|raw/partial-two.md|wiki/closed-event.md', 'partial error result must retain raw and applied recovery paths');
 }
 
 function checkKnowledgeAddDataStartsClosed() {

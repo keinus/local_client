@@ -18,6 +18,7 @@ function createKnowledgeAddData(dependencies: any = {}) {
       changeSetIds: [],
       changeSetResults: {},
       resultPaths: [],
+      jobId: '',
       error: '',
       busy: false,
       returnFocusSelector: '[data-knowledge-add-data]'
@@ -195,7 +196,12 @@ function createKnowledgeAddData(dependencies: any = {}) {
     if (flow.step === 'organize') {
       return `<fieldset class="knowledge-add-data-organization"><legend>정리 방식</legend><label><input type="radio" name="knowledgeAddDataOrganization" value="source_only" data-knowledge-add-data-organization ${flow.organization === 'source_only' ? 'checked' : ''} />Source만 보관</label><label><input type="radio" name="knowledgeAddDataOrganization" value="wiki_draft" data-knowledge-add-data-organization ${flow.organization === 'wiki_draft' ? 'checked' : ''} />Wiki 초안 만들기</label><label><input type="radio" name="knowledgeAddDataGrouping" value="per_source" data-knowledge-add-data-grouping ${flow.grouping === 'per_source' ? 'checked' : ''} />자료별 Wiki</label><label><input type="radio" name="knowledgeAddDataGrouping" value="combined" data-knowledge-add-data-grouping ${flow.grouping === 'combined' ? 'checked' : ''} />하나로 묶기</label>${flow.grouping === 'combined' ? `<label class="field"><span>묶음 제목</span><input data-knowledge-add-data-combined-title value="${escAttr(flow.combinedTitle || '')}" /></label>` : ''}</fieldset>`;
     }
-    if (flow.step === 'wiki_review') return context.reviewHtml || '<p class="empty-note">검토할 Wiki 변경안이 없습니다.</p>';
+    if (flow.step === 'wiki_review') {
+      const recoveryHtml = flow.error
+        ? `<p class="notice danger">${esc(flow.error)}</p>${flow.resultPaths.map((path) => `<button type="button" data-knowledge-open-add-data-result="${escAttr(path)}">${esc(path)} 열기</button>`).join('')}`
+        : '';
+      return `${recoveryHtml}${context.reviewHtml || '<p class="empty-note">검토할 Wiki 변경안이 없습니다.</p>'}`;
+    }
     if (flow.step === 'progress') {
       const progressStatusHtml = flow.mode === 'markdown_folder'
         ? context.importStatusHtml
@@ -204,7 +210,7 @@ function createKnowledgeAddData(dependencies: any = {}) {
           : '';
       return `<div class="knowledge-add-data-progress" role="status" aria-live="polite" aria-busy="${flow.busy ? 'true' : 'false'}">${progressStatusHtml || '<p>자료를 처리하고 있습니다.</p>'}${flow.error ? `<p class="notice danger">${esc(flow.error)}</p>` : ''}</div>`;
     }
-    return `<div class="knowledge-add-data-result" role="status"><h3>${flow.error ? '처리를 완료하지 못했습니다.' : '데이터 추가 완료'}</h3>${flow.error ? `<p class="notice danger">${esc(flow.error)}</p>` : flow.resultPaths.map((path) => `<button type="button" data-knowledge-open-add-data-result="${escAttr(path)}">${esc(path)} 열기</button>`).join('')}</div>`;
+    return `<div class="knowledge-add-data-result" role="status"><h3>${flow.error ? '처리를 완료하지 못했습니다.' : '데이터 추가 완료'}</h3>${flow.error ? `<p class="notice danger">${esc(flow.error)}</p>` : ''}${flow.resultPaths.map((path) => `<button type="button" data-knowledge-open-add-data-result="${escAttr(path)}">${esc(path)} 열기</button>`).join('')}</div>`;
   }
 
   function currentStepCanContinue(flow) {

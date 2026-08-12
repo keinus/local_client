@@ -110,7 +110,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
 
   function synchronizeAddDataChangeSetResult() {
     const flow = state.knowledgeAddData;
-    if (!flow?.open || flow.step !== 'wiki_review' || !flow.changeSetIds.length) return flow || null;
+    if (!flow || flow.step !== 'wiki_review' || !flow.changeSetIds.length) return flow || null;
     const changeSets = flow.changeSetIds.map((id) => {
       const live = findWikiChangeSet(id);
       const result = flow.changeSetResults?.[id];
@@ -123,7 +123,8 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     const terminal = new Set(['applied', 'rejected']);
     if (!changeSets.length || changeSets.some((row) => !terminal.has(String(row.status || '').toLowerCase()))) return flow;
     const paths = changeSets.flatMap((row) => flow.changeSetResults?.[row.id]?.paths || []);
-    return addData.markResult({ paths });
+    const resultPaths = flow.error ? [...new Set([...(flow.resultPaths || []), ...paths])] : paths;
+    return addData.markResult({ paths: resultPaths, error: flow.error });
   }
 
   const applyExplorerWidth = (width) => {
@@ -793,7 +794,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
       const id = wikiApplyChangeSetButton.dataset.wikiApplyChangeSet || '';
       void Promise.resolve(applyWikiChangeSet(id)).then(() => {
         synchronizeAddDataChangeSetResult();
-        renderKnowledgeWorkbench();
+        if (state.knowledgeAddData?.open) renderKnowledgeWorkbench();
       });
       return;
     }
@@ -803,7 +804,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
       const id = wikiRejectChangeSetButton.dataset.wikiRejectChangeSet || '';
       void Promise.resolve(rejectWikiChangeSet(id)).then(() => {
         synchronizeAddDataChangeSetResult();
-        renderKnowledgeWorkbench();
+        if (state.knowledgeAddData?.open) renderKnowledgeWorkbench();
       });
       return;
     }

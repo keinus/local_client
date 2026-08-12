@@ -868,7 +868,7 @@ function createKnowledgeController({
           .map((item) => String(item.targetPath || '').trim())
           .filter(Boolean));
       }
-      if (state.knowledgeAddData?.open && state.knowledgeAddData?.changeSetIds?.includes(changeSet.id)) {
+      if (state.knowledgeAddData?.changeSetIds?.includes(changeSet.id)) {
         addData.rememberChangeSetResult(changeSet.id, 'applied', appliedPaths);
       }
       state.wikiChangeSets = (state.wikiChangeSets || []).filter((row) => String(row?.id || '') !== String(changeSet.id));
@@ -902,7 +902,7 @@ function createKnowledgeController({
     if (!window.confirm('이 Wiki 변경 초안 전체를 거절할까요?')) return;
     await runWikiAction(async () => {
       const out = await knowledgeAppApi().wikiRejectChangeSet({ changeSetId: changeSet.id });
-      if (state.knowledgeAddData?.open && state.knowledgeAddData?.changeSetIds?.includes(changeSet.id)) {
+      if (state.knowledgeAddData?.changeSetIds?.includes(changeSet.id)) {
         addData.rememberChangeSetResult(changeSet.id, 'rejected', []);
       }
       state.wikiChangeSets = (state.wikiChangeSets || []).filter((row) => String(row?.id || '') !== String(changeSet.id));
@@ -1127,6 +1127,9 @@ function createKnowledgeController({
       if (picked?.canceled || !picked?.path) return null;
       const out = await api.startWikiKbImportJob({ zipPath: picked.path, conflictPolicy: 'overwrite' });
       state.wikiKbImportJobId = String(out?.job_id || '');
+      if (state.knowledgeAddData?.mode === 'kb_zip' && state.knowledgeAddData?.step === 'progress') {
+        state.knowledgeAddData.jobId = state.wikiKbImportJobId;
+      }
       showIngestNotice('KB ZIP 가져오기를 시작했습니다.', 'good');
       await refreshJobs();
       renderKnowledgeWorkbench();
@@ -1176,6 +1179,9 @@ function createKnowledgeController({
         conflictPolicy: state.wikiImportConflictPolicy
       });
       state.wikiImportJobId = String(out?.job_id || '');
+      if (state.knowledgeAddData?.mode === 'markdown_folder' && state.knowledgeAddData?.step === 'progress') {
+        state.knowledgeAddData.jobId = state.wikiImportJobId;
+      }
       showIngestNotice('Markdown 가져오기를 시작했습니다.', 'good');
       await refreshJobs();
       renderKnowledgeWorkbench();
@@ -1238,6 +1244,7 @@ function createKnowledgeController({
       if (out?.status === 'split_required') throw new Error('원본이 너무 큽니다. 본문을 나눠서 추가하세요.');
       if (!out?.path) throw new Error('Source를 저장하지 못했습니다.');
       savedPaths.push(out.path);
+      flow.resultPaths = [...savedPaths];
     }
     return savedPaths;
   }
@@ -1250,6 +1257,8 @@ function createKnowledgeController({
       switch (flow.mode) {
         case 'files':
         case 'paste': {
+          flow.resultPaths = [];
+          flow.changeSetIds = [];
           const sourcePaths = await saveAddDataSourceCandidates();
           if (flow.organization === 'source_only') {
             addData.markResult({ paths: sourcePaths });
@@ -1257,34 +1266,44 @@ function createKnowledgeController({
             state.wikiSelectedPath = sourcePaths[0] || '';
             break;
           }
-          const changeSetIds = [];
           for (const rawPath of sourcePaths) {
             const out = await materializeWikiRawSource(rawPath);
             const id = String(out?.id || out?.changeSet?.id || out?.change_set?.id || '').trim();
             if (!id) throw new Error('검토 가능한 Wiki 변경 초안을 만들지 못했습니다.');
-            changeSetIds.push(id);
+            flow.changeSetIds = [...flow.changeSetIds, id];
           }
-          flow.changeSetIds = changeSetIds;
           addData.goTo('wiki_review');
           break;
         }
         case 'markdown_folder': {
           const out = await startWikiMarkdownImport();
           if (!out?.job_id) addData.goTo('organize');
-          else addData.markProgress();
+          else {
+            flow.jobId = String(out.job_id);
+            if (flow.step !== 'result') addData.markProgress();
+          }
           break;
         }
         case 'kb_zip': {
           const out = await importWikiKbZip();
           if (!out?.job_id) addData.goTo('select');
-          else addData.markProgress();
+          else {
+            flow.jobId = String(out.job_id);
+            if (flow.step !== 'result') addData.markProgress();
+          }
           break;
         }
         case 'blank_wiki':
           return startBlankWikiFromAddData();
       }
     } catch (err) {
-      addData.markResult({ error: String(err?.message || err) });
+      const error = String(err?.message || err);
+      if (flow.changeSetIds.length) {
+        addData.goTo('wiki_review');
+        flow.error = error;
+      } else {
+        addData.markResult({ paths: flow.resultPaths, error });
+      }
     }
     renderKnowledgeWorkbench();
     return addData.active();
@@ -1308,20 +1327,22 @@ function createKnowledgeController({
     return addData.active();
   }
 
-  function onMarkdownImportCompleted(paths, error = '') {
+  function onMarkdownImportCompleted(paths, error = '', jobId = '') {
     const flow = state.knowledgeAddData;
-    if (flow?.open && flow.mode === 'markdown_folder' && (flow.step === 'progress' || Boolean(error) && flow.step === 'result')) {
+    const expectedJobId = String(flow?.jobId || state.wikiImportJobId || '').trim();
+    if (flow?.mode === 'markdown_folder' && expectedJobId && expectedJobId === String(jobId || '').trim() && (flow.step === 'progress' || Boolean(error) && flow.step === 'result')) {
       addData.markResult(error ? { error } : { paths });
-      renderKnowledgeWorkbench();
+      if (flow.open) renderKnowledgeWorkbench();
     }
     return flow || null;
   }
 
-  function onKbImportCompleted(paths, error = '') {
+  function onKbImportCompleted(paths, error = '', jobId = '') {
     const flow = state.knowledgeAddData;
-    if (flow?.open && flow.mode === 'kb_zip' && (flow.step === 'progress' || Boolean(error) && flow.step === 'result')) {
+    const expectedJobId = String(flow?.jobId || state.wikiKbImportJobId || '').trim();
+    if (flow?.mode === 'kb_zip' && expectedJobId && expectedJobId === String(jobId || '').trim() && (flow.step === 'progress' || Boolean(error) && flow.step === 'result')) {
       addData.markResult(error ? { error } : { paths });
-      renderKnowledgeWorkbench();
+      if (flow.open) renderKnowledgeWorkbench();
     }
     return flow || null;
   }

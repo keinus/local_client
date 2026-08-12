@@ -488,11 +488,11 @@ function createKnowledgeImport(dependencies: any = {}) {
       if (latestStatus === 'failed') {
         const message = `Markdown 가져오기에 실패했습니다. ${wikiImportErrorMessage(latestJob.error)}`;
         showKnowledgeImportNotice(message, 'danger');
-        onMarkdownImportCompleted([], message);
+        onMarkdownImportCompleted([], message, latestJobId);
       } else if (latestStatus === 'canceled') {
         const message = 'Markdown 가져오기를 취소했습니다.';
         showKnowledgeImportNotice(message, 'warning');
-        onMarkdownImportCompleted([], message);
+        onMarkdownImportCompleted([], message, latestJobId);
       }
     }
     const completedJobId = String(latestCompleted?.job_id || '').trim();
@@ -509,7 +509,7 @@ function createKnowledgeImport(dependencies: any = {}) {
     const importedPaths = Array.isArray(result?.importedPaths)
       ? result.importedPaths.map((value) => String(value || '').trim()).filter(Boolean)
       : [];
-    onMarkdownImportCompleted(importedPaths);
+    onMarkdownImportCompleted(importedPaths, '', completedJobId);
     const firstImported = importedPaths[0] || '';
     if (firstImported) {
       state.wikiSelectedPath = firstImported;
@@ -540,11 +540,11 @@ function createKnowledgeImport(dependencies: any = {}) {
       if (latestStatus === 'failed') {
         const message = `KB ZIP 가져오기에 실패했습니다. ${wikiKbImportErrorMessage(latestJob.error)}`;
         showKnowledgeImportNotice(message, 'danger');
-        onKbImportCompleted([], message);
+        onKbImportCompleted([], message, latestJobId);
       } else if (latestStatus === 'canceled') {
         const message = 'KB ZIP 가져오기를 취소했습니다.';
         showKnowledgeImportNotice(message, 'warning');
-        onKbImportCompleted([], message);
+        onKbImportCompleted([], message, latestJobId);
       }
     }
     const completedJobId = String(latestCompleted?.job_id || '').trim();
@@ -561,7 +561,7 @@ function createKnowledgeImport(dependencies: any = {}) {
     const importedPaths = Array.isArray(result?.importedPaths)
       ? result.importedPaths.map((value) => String(value || '').trim()).filter(Boolean)
       : [];
-    onKbImportCompleted(importedPaths);
+    onKbImportCompleted(importedPaths, '', completedJobId);
     const firstImported = importedPaths[0] || '';
     if (firstImported) {
       state.wikiSelectedPath = firstImported;
