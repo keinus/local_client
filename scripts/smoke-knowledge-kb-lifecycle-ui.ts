@@ -726,7 +726,7 @@ function buildLifecycleExpression() {
         cancelable: true,
         key: 'Enter'
       }));
-      const targetTreeButton = await waitFor('applied_wiki_search_result', () => findByData('[data-wiki-select-doc]', 'wikiSelectDoc', targetPath));
+      const targetTreeButton = await waitFor('applied_wiki_search_result', () => findByData('[data-wiki-search-result]', 'wikiSearchResult', targetPath));
       const searchEvidence = {
         appliedBeforeEnter: searchAppliedBeforeEnter,
         appliedDuringComposition: searchAppliedDuringComposition,
