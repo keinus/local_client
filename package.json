@@ -47,7 +47,7 @@
     "smoke:admin-ui": "npm run build && node build/scripts/smoke-admin-ui.js --port 9222",
     "smoke:admin-diagnostics-ui": "npm run build && node build/scripts/smoke-admin-diagnostics-ui.js",
     "smoke:slate-theme": "npm run build:node && node build/scripts/smoke-slate-theme.js",
-    "smoke:cross-surface-ui": "npm run build && node build/scripts/smoke-cross-surface-ui.js --port 9222",
+    "smoke:cross-surface-ui": "npm run build && node build/scripts/smoke-cross-surface-ui.js --launch-isolated",
     "smoke:renderer-bootstrap-resilience": "npm run build && node build/scripts/smoke-renderer-bootstrap-resilience.js",
     "smoke:renderer-source-index": "npm run build:node && node build/scripts/smoke-renderer-source-index.js",
     "smoke:renderer-architecture": "npm run build:node && node build/scripts/smoke-renderer-architecture.js",

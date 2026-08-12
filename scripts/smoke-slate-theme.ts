@@ -22,6 +22,34 @@ function assertExcludesAny(source, values, label) {
   }
 }
 
+function cssRuleBodies(source, selector) {
+  const bodies = [];
+  const rulePattern = /([^{}]+)\{([^{}]*)\}/g;
+  const normalizedSource = source.replace(/\/\*[\s\S]*?\*\//g, '');
+  let match;
+  while ((match = rulePattern.exec(normalizedSource))) {
+    const selectors = match[1]
+      .split(',')
+      .map((value) => value.trim().replace(/^@media[^\n]*\s+/, ''));
+    if (selectors.includes(selector)) bodies.push(match[2]);
+  }
+  return bodies;
+}
+
+function assertRuleUsesToken(source, selector, property, allowedTokens, label) {
+  const bodies = cssRuleBodies(source, selector);
+  assert(bodies.length > 0, `${label} rule missing: ${selector}`);
+  const declaration = new RegExp(`(?:^|;)\\s*${property}\\s*:\\s*([^;]+)`, 'i');
+  const values = bodies
+    .map((body) => body.match(declaration)?.[1]?.trim())
+    .filter(Boolean);
+  assert(values.length > 0, `${label} ${property} declaration missing: ${selector}`);
+  assert(
+    values.some((value) => allowedTokens.includes(value)),
+    `${label} ${property} must use an approved dark slate token; got ${values.join(', ')}`
+  );
+}
+
 const LEGACY_SHELL_ACCENTS = Object.freeze([
   '#3f837b', '#2f6f68', '#4d968d', '#34766f',
   'rgba(63, 131, 123', 'rgba(105, 181, 171'
@@ -105,10 +133,12 @@ function checkAgenticTheme() {
 }
 
 function checkKnowledgeTheme() {
-  const knowledge = [
-    read('renderer/styles-v3/60-knowledge.css'),
-    read('renderer/styles-v3/90-responsive.css')
-  ].join('\n');
+  const tokens = read('renderer/styles-v3/00-tokens.css');
+  const knowledgeStyles = read('renderer/styles-v3/60-knowledge.css');
+  const markdownStyles = read('renderer/styles-v3/80-markdown.css');
+  const responsiveStyles = read('renderer/styles-v3/90-responsive.css');
+  const view = read('renderer/features/knowledge/view.ts');
+  const knowledge = [knowledgeStyles, markdownStyles, responsiveStyles].join('\n');
   assertIncludes(knowledge, '#view-knowledge {', 'Knowledge theme scope missing');
   assertIncludes(knowledge, '.knowledge-detail-host', 'Knowledge detail host selector missing');
   assertIncludes(knowledge, '.wiki-explorer', 'Knowledge explorer selector missing');
@@ -116,6 +146,84 @@ function checkKnowledgeTheme() {
   assertIncludes(knowledge, '.wiki-change-set-review', 'Knowledge review selector missing');
   assert(knowledge.includes('.wiki-document-info-drawer'), 'Knowledge document-info surface missing');
   assert(knowledge.includes('.knowledge-add-data-workspace'), 'Knowledge data-add surface missing');
+  for (const [alias, sharedToken] of [
+    ['--surface', '--v3-surface'],
+    ['--surface-muted', '--v3-surface-soft'],
+    ['--surface-dark-soft', '--v3-nav-soft'],
+    ['--text', '--v3-text'],
+    ['--text-main', '--v3-text'],
+    ['--line', '--v3-line']
+  ]) {
+    assertIncludes(tokens, `${alias}: var(${sharedToken});`, `Knowledge slate alias changed: ${alias}`);
+  }
+  assertRuleUsesToken(
+    knowledgeStyles,
+    '#view-knowledge .wiki-page-markdown-section .markdown-viewer th',
+    'background',
+    ['var(--surface-dark-soft)', 'var(--v3-nav-soft)', 'var(--v3-surface-soft)'],
+    'Knowledge table header'
+  );
+  assertRuleUsesToken(
+    knowledgeStyles,
+    '#view-knowledge .wiki-page-markdown-section .markdown-viewer th',
+    'color',
+    ['var(--text-main)', 'var(--v3-text)'],
+    'Knowledge table header'
+  );
+  assertRuleUsesToken(
+    knowledgeStyles,
+    '#view-knowledge .wiki-page-markdown-section .markdown-viewer td',
+    'background',
+    ['var(--surface-muted)', 'var(--v3-surface-soft)'],
+    'Knowledge table body'
+  );
+  assertRuleUsesToken(
+    knowledgeStyles,
+    '#view-knowledge .wiki-page-markdown-section .markdown-viewer td',
+    'color',
+    ['var(--text)', 'var(--v3-text)'],
+    'Knowledge table body'
+  );
+  assertRuleUsesToken(
+    markdownStyles,
+    '.markdown-table-wrap',
+    'background',
+    ['var(--v3-surface)'],
+    'shared Markdown table wrapper'
+  );
+  assertIncludes(
+    view,
+    'class="wiki-context-drawer wiki-document-info-drawer"',
+    'Document Info must retain its dark context-drawer style owner'
+  );
+  assertRuleUsesToken(
+    knowledgeStyles,
+    '#view-knowledge .wiki-context-drawer',
+    'background',
+    ['var(--v3-surface)'],
+    'Knowledge Document Info drawer'
+  );
+  assertRuleUsesToken(
+    knowledgeStyles,
+    '#view-knowledge .wiki-context-drawer',
+    'color',
+    ['var(--v3-text)'],
+    'Knowledge Document Info drawer'
+  );
+  assertRuleUsesToken(
+    knowledgeStyles,
+    '#view-knowledge .knowledge-add-data-workspace',
+    'background',
+    ['var(--surface)', 'var(--v3-surface)'],
+    'Knowledge data-add workspace'
+  );
+  assertRuleUsesToken(
+    knowledgeStyles,
+    '#view-knowledge',
+    'color',
+    ['var(--v3-text)'],
+    'Knowledge data-add inherited text'
+  );
   assert(!/\.wiki-page-markdown-section[^}]*background:\s*(?:#fff|white)/i.test(knowledge), 'Wiki reader returned to a white surface');
   assert(!/background:\s*#(?:fff|ffffff|fbfcfc|eef5f4|edf7f5)/i.test(knowledge), 'Knowledge retained a light work surface');
   assertExcludesAny(knowledge, LEGACY_KNOWLEDGE_ACCENTS, 'Knowledge');
@@ -139,6 +247,14 @@ function checkCrossSurfaceSmokeContract() {
   }
   assertIncludes(smoke, 'SLATE_UI_CAPTURE_DIR', 'cross-surface capture opt-in is missing');
   assertIncludes(smoke, 'Page.captureScreenshot', 'cross-surface screenshot capture is missing');
+  assertIncludes(smoke, 'cross-surface-fixture-', 'cross-surface Knowledge fixture must be collision-proof');
+  assertIncludes(smoke, 'wikiCreateDoc', 'cross-surface Knowledge fixture creation is missing');
+  assertIncludes(smoke, 'wikiDeleteDoc', 'cross-surface Knowledge fixture cleanup is missing');
+  assertIncludes(smoke, '.markdown-viewer table', 'cross-surface rendered Markdown table gate is missing');
+  assertIncludes(smoke, 'data-wiki-toggle-document-info', 'cross-surface Document Info exercise is missing');
+  assertIncludes(smoke, 'data-knowledge-add-data', 'cross-surface data-add exercise is missing');
+  assertIncludes(smoke, "data-explorer-drawer='open'", 'cross-surface 1024px explorer overlay gate is missing');
+  assertIncludes(smoke, 'requiredGuardSelectors', 'cross-surface required guard non-vacuity is missing');
 }
 
 function main() {
