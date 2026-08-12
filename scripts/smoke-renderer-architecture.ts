@@ -513,6 +513,11 @@ const phase5OwnerContracts = [
     'persist', 'hydrate', 'setExplorerWidth', 'toggleExplorer',
     'toggleSourceDrawer', 'toggleOutlineDrawer', 'closeDrawers'
   ]],
+  ['renderer/features/knowledge/library.ts', 'createKnowledgeLibrary', [
+    'createKnowledgeLibrary', 'preferenceStorage', 'readJson', 'write', 'hydrate',
+    'preferredDocument', 'rememberSelection', 'rememberReaderScroll', 'readerScrollFor',
+    'moveSearchSelection', 'resetSearchSelection'
+  ]],
   ['renderer/features/knowledge/tree.ts', 'createKnowledgeTree', [
     'createKnowledgeTree', 'wikiSearchMatches', 'wikiPageCategory',
     'requestMoreWikiTreeDocs', 'requestMoreWikiFilterDocs',
@@ -664,6 +669,7 @@ const phase5OwnerContracts = [
 const phase5ExportContracts = [
   ['renderer/features/knowledge/review.ts', ['createKnowledgeReview']],
   ['renderer/features/knowledge/layout.ts', ['createKnowledgeLayout']],
+  ['renderer/features/knowledge/library.ts', ['createKnowledgeLibrary']],
   ['renderer/features/knowledge/tree.ts', ['createKnowledgeTree']],
   ['renderer/features/knowledge/editor.ts', ['createKnowledgeEditor']],
   ['renderer/features/knowledge/import.ts', ['createKnowledgeImport']],
@@ -694,6 +700,14 @@ const phase5FactoryContracts = [
     members: [
       'hydrate', 'setExplorerWidth', 'toggleExplorer',
       'toggleSourceDrawer', 'toggleOutlineDrawer', 'closeDrawers'
+    ]
+  },
+  {
+    relativePath: 'renderer/features/knowledge/library.ts',
+    factoryName: 'createKnowledgeLibrary',
+    members: [
+      'hydrate', 'preferredDocument', 'rememberSelection', 'rememberReaderScroll',
+      'readerScrollFor', 'moveSearchSelection', 'resetSearchSelection'
     ]
   },
   {
@@ -795,6 +809,7 @@ const phase5FactoryContracts = [
 const phase5DependencyContracts = [
   ['renderer/features/knowledge/review.ts', ['../../../src/wikiChangeSetReviewState']],
   ['renderer/features/knowledge/layout.ts', []],
+  ['renderer/features/knowledge/library.ts', []],
   ['renderer/features/knowledge/tree.ts', []],
   ['renderer/features/knowledge/editor.ts', []],
   ['renderer/features/knowledge/import.ts', []],
@@ -802,7 +817,7 @@ const phase5DependencyContracts = [
   ['renderer/features/knowledge/controller.ts', []],
   ['renderer/features/knowledge/events.ts', []],
   ['renderer/features/knowledge/index.ts', [
-    './review', './layout', './tree', './editor', './import', './view', './controller', './events'
+    './review', './layout', './library', './tree', './editor', './import', './view', './controller', './events'
   ]]
 ];
 

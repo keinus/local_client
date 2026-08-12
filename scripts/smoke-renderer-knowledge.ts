@@ -14,6 +14,7 @@ const repoRoot = path.resolve(__dirname, '..', '..');
 const moduleContracts = [
   ['renderer/features/knowledge/review.ts', ['createKnowledgeReview']],
   ['renderer/features/knowledge/layout.ts', ['createKnowledgeLayout']],
+  ['renderer/features/knowledge/library.ts', ['createKnowledgeLibrary']],
   ['renderer/features/knowledge/tree.ts', ['createKnowledgeTree']],
   ['renderer/features/knowledge/editor.ts', ['createKnowledgeEditor']],
   ['renderer/features/knowledge/import.ts', ['createKnowledgeImport']],
@@ -395,10 +396,10 @@ function checkKnowledgeLayoutPreferences() {
     'toggleSourceDrawer', 'toggleOutlineDrawer', 'closeDrawers'
   ], 'Knowledge layout API changed');
   layout.hydrate();
-  assert(state.wikiExplorerWidth === 420, 'stored explorer width must clamp to 420');
+  assert(state.wikiExplorerWidth === 280, 'stored explorer width must clamp to 280');
   layout.setExplorerWidth(100);
-  assert(state.wikiExplorerWidth === 220, 'explorer width must clamp to 220');
-  assert(writes.get('knowledge.wikiExplorerWidth') === '220', 'explorer width preference must persist');
+  assert(state.wikiExplorerWidth === 180, 'explorer width must clamp to 180');
+  assert(writes.get('knowledge.wikiExplorerWidth') === '180', 'explorer width preference must persist');
   layout.toggleExplorer(true);
   assert(state.wikiExplorerCollapsed === true, 'explorer must collapse');
   layout.toggleSourceDrawer(true);
@@ -407,6 +408,45 @@ function checkKnowledgeLayoutPreferences() {
   assert(state.wikiOutlineDrawerOpen === true && state.wikiSourceDrawerOpen === false, 'outline drawer must close Source drawer');
   layout.closeDrawers();
   assert(state.wikiSourceDrawerOpen === false && state.wikiOutlineDrawerOpen === false, 'closeDrawers must close both drawers');
+}
+
+function checkKnowledgeLibraryPreferences() {
+  const writes = new Map();
+  const storage = {
+    getItem(key) {
+      if (key === 'knowledge.lastWikiPath') return 'wiki/remembered.md';
+      return null;
+    },
+    setItem(key, value) {
+      writes.set(key, String(value));
+    }
+  };
+  const { createKnowledgeLibrary } = loadRendererModule(
+    repoRoot,
+    'renderer/features/knowledge/library.ts'
+  );
+  const state: any = {};
+  const library = createKnowledgeLibrary({ state, storage });
+  assertExactKeys(library, [
+    'hydrate', 'preferredDocument', 'rememberSelection', 'rememberReaderScroll',
+    'readerScrollFor', 'moveSearchSelection', 'resetSearchSelection'
+  ], 'Knowledge library API changed');
+  library.hydrate();
+  const rows = [
+    { path: 'wiki/old.md', layer: 'wiki', updated_at: '2026-01-01T00:00:00.000Z' },
+    { path: 'wiki/remembered.md', layer: 'wiki', updated_at: '2026-02-01T00:00:00.000Z' },
+    { path: 'wiki/new.md', layer: 'wiki', updated_at: '2026-03-01T00:00:00.000Z' }
+  ];
+  assert(library.preferredDocument(rows)?.path === 'wiki/remembered.md', 'remembered selection must win');
+  state.wikiLastPath = 'wiki/missing.md';
+  assert(library.preferredDocument(rows)?.path === 'wiki/new.md', 'missing selection must fall back to most recently updated row');
+  library.rememberSelection('wiki/new.md');
+  assert(writes.get('knowledge.lastWikiPath') === 'wiki/new.md', 'selected wiki path must persist');
+  assert(library.rememberReaderScroll('wiki/new.md', 24.6) === 25, 'reader scroll must round before persistence');
+  assert(library.readerScrollFor('wiki/new.md') === 25, 'reader scroll must round-trip');
+  assert(library.moveSearchSelection(rows, 1) === 0, 'search selection must start at the first result');
+  assert(library.moveSearchSelection(rows, -1) === 2, 'search selection must wrap backwards');
+  assert(library.resetSearchSelection() === -1, 'search selection reset must clear the active result');
 }
 
 function checkKnowledgeControllerComposition(sources) {
@@ -562,6 +602,7 @@ function main() {
   checkExactKeyGuard();
   checkNavigationModes();
   checkKnowledgeLayoutPreferences();
+  checkKnowledgeLibraryPreferences();
   const sources = readRendererSources(repoRoot);
   checkKnowledgeControllerComposition(sources);
   assertFactoryMembers('renderer/features/knowledge/review.ts', 'createKnowledgeReview', [
