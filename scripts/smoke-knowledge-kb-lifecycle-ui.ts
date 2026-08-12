@@ -774,10 +774,18 @@ function buildLifecycleExpression() {
 
       const lintButtons = [...document.querySelectorAll('[data-wiki-run-lint]')]
         .filter((button) => String(button.dataset.wikiRunLint || '') === targetPath);
+      const documentInfoBeforeLint = document.querySelector('[data-wiki-toggle-document-info]');
       lintButtons[lintButtons.length - 1]?.click();
       markStep('lint_panel');
+      const documentInfoAfterLint = await waitFor('document_info_after_lint', () => {
+        const button = document.querySelector('[data-wiki-toggle-document-info]');
+        return button && button !== documentInfoBeforeLint ? button : null;
+      });
+      documentInfoAfterLint.click();
       const lintPanel = await waitFor('lint_panel_open', () => document.querySelector('.wiki-lint-panel[open]'));
       const lintSummary = String(lintPanel.querySelector('summary')?.textContent || '').trim();
+      document.querySelector('[data-wiki-close-overlays]')?.click();
+      await waitFor('document_info_closed_after_lint', () => !document.querySelector('.wiki-document-info-drawer'));
 
       document.querySelector('[data-wiki-new-page]')?.click();
       markStep('new_wiki_form');
@@ -1081,8 +1089,8 @@ async function main() {
         search.value = String(staleWiki.title || 'KB Lifecycle UI Smoke reviewed');
         search.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
         search.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter' }));
-        const row = await waitFor('target_row', () => [...document.querySelectorAll('[data-wiki-select-doc]')]
-          .find((node) => String(node.dataset.wikiSelectDoc || '') === targetPath));
+        const row = await waitFor('target_row', () => [...document.querySelectorAll('[data-wiki-search-result]')]
+          .find((node) => String(node.dataset.wikiSearchResult || '') === targetPath));
         row.click();
         const host = await waitFor('reader_host', () => {
           const candidate = document.querySelector('[data-wiki-markdown-doc="' + CSS.escape(targetPath) + '"]');
@@ -1094,29 +1102,24 @@ async function main() {
         const detail = document.querySelector('.knowledge-detail');
         const reader = document.querySelector('.wiki-reader-content');
         const resizer = document.querySelector('[data-wiki-explorer-resizer]');
-        const captureExplorerCommandLayout = () => {
-          const row = document.querySelector('.wiki-explorer-command-row');
-          const buttons = [...(row?.querySelectorAll('button') || [])];
-          const rowRect = row?.getBoundingClientRect();
-          const buttonRects = buttons.map((button) => button.getBoundingClientRect());
-          const tops = buttonRects.map((rect) => Math.round(rect.top));
+        const captureCommandBarLayout = () => {
+          const header = document.querySelector('.knowledge-shell-header');
+          const toolbar = header?.querySelector('.knowledge-shell-toolbar');
+          const controls = [...(toolbar?.children || [])].filter((control) => {
+            const style = getComputedStyle(control);
+            const rect = control.getBoundingClientRect();
+            return style.display !== 'none' && rect.width > 0 && rect.height > 0;
+          });
+          const headerRect = header?.getBoundingClientRect();
+          const tops = controls.map((control) => Math.round(control.getBoundingClientRect().top));
           return {
-            buttonCount: buttons.length,
+            height: Math.round(headerRect?.height || 0),
+            minHeight: getComputedStyle(header).minHeight,
+            controlCount: controls.length,
             topSpread: tops.length ? Math.max(...tops) - Math.min(...tops) : -1,
-            horizontalOverflow: rowRect && buttonRects.length
-              ? Math.max(0, Math.round(Math.max(...buttonRects.map((rect) => rect.right)) - rowRect.right))
-              : -1,
-            whiteSpaces: buttons.map((button) => getComputedStyle(button).whiteSpace),
-            fontSizes: buttons.map((button) => getComputedStyle(button).fontSize),
-            heights: buttonRects.map((rect) => Math.round(rect.height))
+            horizontalOverflow: header ? Math.max(0, header.scrollWidth - header.clientWidth) : -1
           };
         };
-        const defaultCommandLayout = captureExplorerCommandLayout();
-        stage.style.setProperty('--wiki-explorer-width', '220px');
-        await wait(80);
-        const compactCommandLayout = captureExplorerCommandLayout();
-        stage.style.setProperty('--wiki-explorer-width', '260px');
-        await wait(80);
         const beforeKeyboardWidth = Math.round(sidebar.getBoundingClientRect().width);
         resizer.focus();
         resizer.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight' }));
@@ -1124,6 +1127,7 @@ async function main() {
         const afterKeyboardWidth = Math.round(sidebar.getBoundingClientRect().width);
         resizer.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowLeft' }));
         await wait(50);
+        const commandBarLayout = captureCommandBarLayout();
         const stageRect = stage.getBoundingClientRect();
         const detailRect = detail.getBoundingClientRect();
         return {
@@ -1131,13 +1135,10 @@ async function main() {
           oneClickTitle: String(document.querySelector('.wiki-page-header h2')?.textContent || '').trim(),
           staleFreshness: String(document.querySelector('[data-wiki-freshness]')?.dataset?.wikiFreshness || ''),
           staleBanner: String(banner.textContent || '').replace(/\\s+/g, ' ').trim(),
-          sourceTrigger: String(document.querySelector('[data-wiki-toggle-source-drawer]')?.textContent || '').replace(/\\s+/g, ' ').trim(),
+          documentInfoControl: Boolean(document.querySelector('[data-wiki-toggle-document-info]')),
           explorerWidth: Math.round(sidebar.getBoundingClientRect().width),
           keyboardResizeDelta: afterKeyboardWidth - beforeKeyboardWidth,
-          commandLayouts: {
-            default: defaultCommandLayout,
-            compact: compactCommandLayout
-          },
+          commandBarLayout,
           detailWidthRatio: detailRect.width / stageRect.width,
           readerWidth: Math.round(reader.getBoundingClientRect().width),
           horizontalOverflow: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - innerWidth,
@@ -1150,22 +1151,16 @@ async function main() {
     assert(readerEvidence?.oneClickTitle === result.appliedTitle, `single-click explorer selection should open the Wiki reader: ${JSON.stringify(readerEvidence)}`);
     assert(readerEvidence?.staleFreshness === 'needs_refresh', `changed Source should visibly stale the linked Wiki: ${JSON.stringify(readerEvidence)}`);
     assert(String(readerEvidence?.staleBanner || '').includes('자동 반영되지 않습니다'), `stale banner should explain manual review: ${JSON.stringify(readerEvidence)}`);
-    assert(String(readerEvidence?.sourceTrigger || '').includes('연결된 Source 1'), `reader should expose linked Source count: ${JSON.stringify(readerEvidence)}`);
+    assert(readerEvidence?.documentInfoControl === true, `reader should expose the document-info control: ${JSON.stringify(readerEvidence)}`);
     assert(Number(readerEvidence?.detailWidthRatio || 0) >= 0.7, `reader should own at least 70% of the Knowledge stage: ${JSON.stringify(readerEvidence)}`);
     assert(Number(readerEvidence?.readerWidth || 0) >= 760 && Number(readerEvidence?.readerWidth || 0) <= 860, `reader measure should stay between 760px and 860px: ${JSON.stringify(readerEvidence)}`);
     assert(Number(readerEvidence?.keyboardResizeDelta || 0) === 16, `resizer keyboard step should be 16px: ${JSON.stringify(readerEvidence)}`);
-    const explorerCommandsFit = (layout) => layout?.buttonCount === 3
-      && Number(layout.topSpread) <= 1
-      && Number(layout.horizontalOverflow) <= 1
-      && Array.isArray(layout.whiteSpaces)
-      && layout.whiteSpaces.every((value) => value === 'nowrap');
-    assert(explorerCommandsFit(readerEvidence?.commandLayouts?.default),
-      `default explorer width should keep command buttons on one line: ${JSON.stringify(readerEvidence?.commandLayouts)}`);
-    assert(explorerCommandsFit(readerEvidence?.commandLayouts?.compact),
-      `compact explorer width should shrink command buttons without wrapping: ${JSON.stringify(readerEvidence?.commandLayouts)}`);
-    assert(readerEvidence?.commandLayouts?.default?.fontSizes?.every((value) => value === '11px')
-      && readerEvidence?.commandLayouts?.compact?.fontSizes?.every((value) => value === '10px'),
-      `explorer command font should scale with the available panel width: ${JSON.stringify(readerEvidence?.commandLayouts)}`);
+    assert(readerEvidence?.commandBarLayout?.height === 44 && readerEvidence?.commandBarLayout?.minHeight === '44px',
+      `Knowledge command bar must retain the 44px contract: ${JSON.stringify(readerEvidence?.commandBarLayout)}`);
+    assert(Number(readerEvidence?.commandBarLayout?.controlCount || 0) >= 3 && Number(readerEvidence?.commandBarLayout?.topSpread || 0) <= 3,
+      `Knowledge command bar should keep visible primary controls on one line: ${JSON.stringify(readerEvidence?.commandBarLayout)}`);
+    assert(Number(readerEvidence?.commandBarLayout?.horizontalOverflow || 0) <= 1,
+      `Knowledge command bar should not overflow horizontally: ${JSON.stringify(readerEvidence?.commandBarLayout)}`);
     assert(Number(readerEvidence?.horizontalOverflow || 0) <= 1 && readerEvidence?.revisionUiAbsent === true,
       `reader should avoid overflow and removed revision UI: ${JSON.stringify(readerEvidence)}`);
     const resizeSelectionEvidence: Array<any> = [];
@@ -1231,36 +1226,39 @@ async function main() {
         const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
         document.querySelector('.wiki-explorer-restore')?.click();
         await wait(120);
-        document.querySelector('[data-wiki-toggle-source-drawer]')?.click();
-        await wait(120);
-        const drawer = document.querySelector('.wiki-source-drawer');
+        document.querySelector('[data-wiki-toggle-document-info]')?.click();
+        const started = Date.now();
+        let drawer = null;
+        while (!drawer && Date.now() - started < 8000) {
+          drawer = document.querySelector('.wiki-document-info-drawer');
+          if (!drawer) await wait(80);
+        }
         return {
           visible: Boolean(drawer && getComputedStyle(drawer).display !== 'none'),
           text: String(drawer?.textContent || '').replace(/\\s+/g, ' ').trim(),
-          sourcePathVisible: String(drawer?.textContent || '').includes(${JSON.stringify(result.rawPath)}),
-          proposalVisible: String(drawer?.textContent || '').includes('갱신안 만들기')
+          sourcePathVisible: String(drawer?.textContent || '').includes(${JSON.stringify(result.rawPath)})
         };
       })()
     `);
-    assert(drawerEvidence?.visible === true && drawerEvidence?.sourcePathVisible === true && drawerEvidence?.proposalVisible === true,
-      `Source drawer should show the changed Source and explicit proposal action: ${JSON.stringify(drawerEvidence)}`);
+    assert(drawerEvidence?.visible === true && drawerEvidence?.sourcePathVisible === true,
+      `Document Info should show the changed Source path: ${JSON.stringify(drawerEvidence)}`);
     const sourceDrawerScreenshot: any = await client.send('Page.captureScreenshot', { format: 'png', fromSurface: true });
     const sourceDrawerBytes = Buffer.from(String(sourceDrawerScreenshot?.data || ''), 'base64');
     assert(sourceDrawerBytes.length > 1000, 'Source drawer screenshot should contain pixels');
-    sourceDrawerScreenshotPath = path.join(readerOutputDir, 'wiki-reader-source-drawer.png');
+    sourceDrawerScreenshotPath = path.join(readerOutputDir, 'wiki-reader-document-info-drawer.png');
     fs.writeFileSync(sourceDrawerScreenshotPath, sourceDrawerBytes);
     const drawerFocusRestored = await client.evaluate(`
       (async () => {
         const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-        document.querySelector('.wiki-source-drawer')?.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' }));
+        document.querySelector('.wiki-document-info-drawer')?.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' }));
         await wait(120);
-        return document.activeElement?.matches?.('[data-wiki-toggle-source-drawer]') === true;
+        return document.activeElement?.matches?.('[data-wiki-toggle-document-info]') === true;
       })()
     `);
-    assert(drawerFocusRestored === true, 'closing the Source drawer with Escape should return focus to its trigger');
+    assert(drawerFocusRestored === true, 'closing Document Info with Escape should return focus to its trigger');
     await client.send('Emulation.setDeviceMetricsOverride', {
-      width: 1080,
-      height: 1920,
+      width: 760,
+      height: 900,
       deviceScaleFactor: 1,
       mobile: false
     });
@@ -1287,7 +1285,7 @@ async function main() {
       '      return candidate.isConnected && finder() === candidate ? candidate : null;',
       '    }, timeoutMs);',
       '  };',
-      '  const rowForTarget = () => [...document.querySelectorAll("[data-wiki-select-doc]")].find((row) => String(row.dataset.wikiSelectDoc || "") === targetPath);',
+      '  const rowForTarget = () => [...document.querySelectorAll("[data-wiki-search-result], [data-wiki-select-doc]")].find((row) => String(row.dataset.wikiSearchResult || row.dataset.wikiSelectDoc || "") === targetPath);',
       '  const initialRow = await waitFor("initial_row", rowForTarget);',
       '  initialRow.click();',
       '  const host = await waitForStableElement("markdown_host", () => [...document.querySelectorAll("[data-wiki-markdown-doc]")].find((row) => String(row.dataset.wikiMarkdownDoc || "") === targetPath));',
@@ -1295,14 +1293,14 @@ async function main() {
       '  const stage = document.querySelector(".knowledge-stage-body");',
       '  const sidebar = document.querySelector(".knowledge-sidebar");',
       '  const detail = document.querySelector(".knowledge-detail");',
-      '  const back = document.querySelector(".knowledge-mobile-back");',
+      '  const listControl = document.querySelector("[data-knowledge-open-document-list]");',
       '  const section = document.querySelector(".wiki-page-markdown-section");',
       '  const detailLayout = document.querySelector(".wiki-page-detail-layout");',
       '  const detailSnapshot = {',
       '    pane: String(stage?.dataset?.mobilePane || ""),',
       '    sidebarDisplay: sidebar ? getComputedStyle(sidebar).display : "",',
       '    detailDisplay: detail ? getComputedStyle(detail).display : "",',
-      '    backDisplay: back ? getComputedStyle(back).display : "",',
+      '    listControlDisplay: listControl ? getComputedStyle(listControl).display : "",',
       '    detailOverflowY: detailLayout ? getComputedStyle(detailLayout).overflowY : "",',
       '    sectionOverflow: section ? getComputedStyle(section).overflow : "",',
       '    sectionHeight: section ? getComputedStyle(section).height : "",',
@@ -1323,17 +1321,17 @@ async function main() {
       '  const detailRect = detailLayout.getBoundingClientRect();',
       '  detailSnapshot.scrollTopAfter = Number(detailLayout.scrollTop || 0);',
       '  detailSnapshot.tailVisibleAfterScroll = Boolean(tailRect && tailRect.bottom > detailRect.top && tailRect.top < detailRect.bottom);',
-      '  const backForClick = await waitFor("back_button", () => document.querySelector(".knowledge-mobile-back"));',
-      '  backForClick.click();',
+      '  const listControlForClick = await waitFor("list_control", () => document.querySelector("[data-knowledge-open-document-list]"));',
+      '  listControlForClick.click();',
       '  await waitFor("list_pane", () => stage?.dataset?.mobilePane === "list" && getComputedStyle(sidebar).display !== "none");',
       '  const listRow = await waitFor("list_row", rowForTarget);',
       '  const listSnapshot = {',
       '    pane: String(stage?.dataset?.mobilePane || ""),',
       '    sidebarDisplay: getComputedStyle(sidebar).display,',
       '    detailDisplay: getComputedStyle(detail).display,',
-      '    treeLabel: String(listRow.querySelector(".wiki-tree-page-copy strong")?.textContent || "").trim(),',
-      '    treeRowHeight: Math.round(listRow.getBoundingClientRect().height || 0),',
-      '    visibleStatusRows: listRow.querySelectorAll(".wiki-tree-status-row, .wiki-tree-page-badge").length',
+      '    label: String(listRow.querySelector("strong, .wiki-tree-page-copy strong")?.textContent || "").trim(),',
+      '    searchResultPath: String(listRow.dataset.wikiSearchResult || ""),',
+      '    rowHeight: Math.round(listRow.getBoundingClientRect().height || 0)',
       '  };',
       '  listRow.click();',
       '  await waitFor("detail_pane", () => stage?.dataset?.mobilePane === "detail" && getComputedStyle(detail).display !== "none");',
@@ -1341,32 +1339,35 @@ async function main() {
       '})()'
     ].join('\n');
     portraitLayout = await client.evaluate(portraitExpression);
-    assert(portraitLayout?.viewport?.width === 1080 && portraitLayout?.viewport?.height === 1920,
-      'portrait viewport should be 1080x1920: ' + JSON.stringify(portraitLayout));
+    assert(portraitLayout?.viewport?.width === 760 && portraitLayout?.viewport?.height === 900,
+      'mobile viewport should be 760x900: ' + JSON.stringify(portraitLayout));
     assert(portraitLayout?.detail?.pane === 'detail' && portraitLayout?.detail?.sidebarDisplay === 'none' && portraitLayout?.detail?.detailDisplay !== 'none',
-      'portrait Wiki reader should show one detail column: ' + JSON.stringify(portraitLayout));
-    assert(portraitLayout?.detail?.backDisplay !== 'none', 'portrait Wiki reader should expose the back button');
+      'mobile Wiki reader should show one detail pane: ' + JSON.stringify(portraitLayout));
+    assert(portraitLayout?.detail?.listControlDisplay !== 'none', 'mobile Wiki reader should expose the document-list control');
     assert(['auto', 'scroll'].includes(String(portraitLayout?.detail?.detailOverflowY || '')),
-      'portrait Wiki reader should keep one page scroll surface: ' + JSON.stringify(portraitLayout));
+      'mobile Wiki reader should keep one page scroll surface: ' + JSON.stringify(portraitLayout));
     assert(String(portraitLayout?.detail?.sectionOverflow || '') === 'visible' && String(portraitLayout?.detail?.hostOverflow || '') === 'visible',
-      'portrait Wiki markdown should not create nested scroll surfaces: ' + JSON.stringify(portraitLayout));
-    assert(Number(portraitLayout?.detail?.markdownWidth || 0) >= 640, 'portrait Wiki prose column should remain comfortably readable');
-    assert(Number(portraitLayout?.detail?.markdownParagraphs || 0) >= 1, 'portrait Wiki markdown should render document paragraphs');
-    assert(Number(portraitLayout?.detail?.horizontalOverflow || 0) <= 1, 'portrait Wiki reader should not overflow horizontally');
+      'mobile Wiki markdown should not create nested scroll surfaces: ' + JSON.stringify(portraitLayout));
+    assert(Number(portraitLayout?.detail?.markdownWidth || 0) >= Number(portraitLayout?.viewport?.width || 0) * 0.75,
+      'mobile Wiki prose column should retain at least 75% of the viewport width');
+    assert(Number(portraitLayout?.detail?.markdownParagraphs || 0) >= 1, 'mobile Wiki markdown should render document paragraphs');
+    assert(Number(portraitLayout?.detail?.horizontalOverflow || 0) <= 1, 'mobile Wiki reader should not overflow horizontally');
     assert(Number(portraitLayout?.detail?.scrollHeight || 0) > Number(portraitLayout?.detail?.clientHeight || 0) + 500,
       'long Wiki content should expand the outer reader scroll range: ' + JSON.stringify(portraitLayout));
     assert(Number(portraitLayout?.detail?.scrollTopAfter || 0) > Number(portraitLayout?.detail?.scrollTopBefore || 0) &&
       portraitLayout?.detail?.tailVisibleAfterScroll === true,
       'long Wiki reader should scroll to the final rendered paragraph: ' + JSON.stringify(portraitLayout));
     assert(portraitLayout?.list?.pane === 'list' && portraitLayout?.list?.sidebarDisplay !== 'none' && portraitLayout?.list?.detailDisplay === 'none',
-      'portrait back action should restore the tree-only list pane: ' + JSON.stringify(portraitLayout));
-    assert(String(portraitLayout?.list?.treeLabel || '') === String(result.appliedTitle || '').trim(),
-      'Wiki tree should show the stored title rather than the first body line: ' + JSON.stringify(portraitLayout));
-    assert(Number(portraitLayout?.list?.treeRowHeight || 0) <= 36 && Number(portraitLayout?.list?.visibleStatusRows || 0) === 0,
-      'Wiki tree rows should remain compact and omit status clutter: ' + JSON.stringify(portraitLayout));
+      'mobile document-list control should restore the list pane: ' + JSON.stringify(portraitLayout));
+    assert(String(portraitLayout?.list?.searchResultPath || '') === String(result.targetPath || ''),
+      'mobile list should preserve the applied search result: ' + JSON.stringify(portraitLayout));
+    assert(String(portraitLayout?.list?.label || '') === String(result.appliedTitle || '').trim(),
+      'mobile search result should show the stored title: ' + JSON.stringify(portraitLayout));
+    assert(Number(portraitLayout?.list?.rowHeight || 0) > 0 && Number(portraitLayout?.list?.rowHeight || 0) <= 160,
+      'mobile search result should retain visible, clickable geometry: ' + JSON.stringify(portraitLayout));
     const portraitScreenshot: any = await client.send('Page.captureScreenshot', { format: 'png', fromSurface: true });
     const portraitBytes = Buffer.from(String(portraitScreenshot?.data || ''), 'base64');
-    assert(portraitBytes.length > 1000, 'portrait screenshot should contain pixels');
+    assert(portraitBytes.length > 1000, 'mobile screenshot should contain pixels');
     const requestedPortraitPath = String(process.env.WIKI_PORTRAIT_SCREENSHOT_PATH || '').trim();
     if (requestedPortraitPath) {
       fs.mkdirSync(path.dirname(requestedPortraitPath), { recursive: true });
