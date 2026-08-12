@@ -1113,7 +1113,7 @@ function createKnowledgeView(dependencies: any = {}) {
     const globalSearch = document.getElementById('knowledgeGlobalSearch');
     if (globalSearch) {
       globalSearch.innerHTML = state.knowledgeTab === 'wiki'
-        ? `<label class="field"><span>Wiki 검색</span><input id="wikiDocSearch" value="${escAttr(state.wikiDocSearchDraft)}" placeholder="Wiki 검색 (제목, 내용, 태그)" aria-controls="knowledgeWikiSearchResults" aria-activedescendant="${state.wikiSearchActiveIndex >= 0 ? `wikiSearchResult-${state.wikiSearchActiveIndex}` : ''}" aria-expanded="${String(Boolean(String(state.wikiDocSearch || '').trim()))}" /></label>`
+        ? `<label class="field"><span>Wiki 검색</span><input id="wikiDocSearch" value="${escAttr(state.wikiDocSearchDraft)}" placeholder="Wiki 검색 (제목, 내용, 태그)" role="combobox" aria-autocomplete="list" aria-controls="knowledgeWikiSearchResults" aria-activedescendant="${state.wikiSearchActiveIndex >= 0 ? `wikiSearchResult-${state.wikiSearchActiveIndex}` : ''}" aria-expanded="${String(Boolean(String(state.wikiDocSearch || '').trim()))}" /></label>`
         : '';
       globalSearch.classList.toggle('hidden', state.knowledgeTab !== 'wiki');
     }

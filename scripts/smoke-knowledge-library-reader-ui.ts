@@ -47,6 +47,8 @@ function main() {
   assert(view.includes('role="listbox"'), 'Wiki search results should expose a listbox');
   assert(view.includes('role="option"'), 'Wiki search results should expose options');
   assert(view.includes('aria-activedescendant'), 'Wiki search input should expose active result');
+  assert(view.includes('role="combobox"'), 'Wiki search input should expose combobox semantics');
+  assert(view.includes('aria-autocomplete="list"'), 'Wiki search input should expose list autocomplete semantics');
   assert(view.includes('data-wiki-search-result'), 'Wiki search results should expose direct selection actions');
   for (const key of ['ArrowUp', 'ArrowDown', 'Enter', 'Escape']) {
     assert(events.includes(`'${key}'`), `Wiki search keyboard handler missing ${key}`);

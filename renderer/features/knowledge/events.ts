@@ -30,6 +30,7 @@ function bindKnowledgeEvents({ host, state, layout = {}, library = {}, actions }
     exportKbZip,
     findChangeSet: findWikiChangeSet,
     folderDraftTargetPath: wikiFolderDraftTargetPath,
+    filteredPages: filteredWikiPages,
     handleTreeScroll: handleKnowledgeTreeScroll,
     importKbZip,
     isSingleMaterializeChangeSet,
@@ -184,6 +185,7 @@ function bindKnowledgeEvents({ host, state, layout = {}, library = {}, actions }
     const wikiStateKey = wikiFieldMap[event.target.id];
     if (wikiStateKey) {
       state[wikiStateKey] = event.target.value || '';
+      if (event.target.id === 'wikiDocSearch') library.resetSearchSelection();
       if (['wikiRawSearch', 'wikiDocSearch', 'wikiSearchScope', 'wikiCategoryFilter', 'wikiSourceFilter', 'wikiSortMode'].includes(wikiStateKey)) {
         renderKnowledgeWorkbench();
         if (event.target.id === 'wikiDocSearch') restoreKnowledgeInputFocus('wikiDocSearch');
@@ -333,7 +335,7 @@ function bindKnowledgeEvents({ host, state, layout = {}, library = {}, actions }
       if (!state.wikiDocSearch) {
         state.wikiDocSearch = String(event.target.value || '').trim();
       }
-      const results = library.searchResultRows(tree.filteredPages(), state.wikiDocSearch);
+      const results = library.searchResultRows(filteredWikiPages(), state.wikiDocSearch);
       library.moveSearchSelection(results, event.key === 'ArrowUp' ? -1 : 1);
       renderKnowledgeWorkbench();
       restoreKnowledgeInputFocus('wikiDocSearch', { preserveSelection: true });
@@ -353,8 +355,10 @@ function bindKnowledgeEvents({ host, state, layout = {}, library = {}, actions }
       event.preventDefault();
       state.wikiDocSearchDraft = event.target.value || '';
       state.wikiDocSearch = state.wikiDocSearchDraft.trim();
-      const results = library.searchResultRows(tree.filteredPages(), state.wikiDocSearch);
-      const index = state.wikiSearchActiveIndex >= 0 ? state.wikiSearchActiveIndex : 0;
+      const results = library.searchResultRows(filteredWikiPages(), state.wikiDocSearch);
+      const index = state.wikiSearchActiveIndex >= 0 && state.wikiSearchActiveIndex < results.length
+        ? state.wikiSearchActiveIndex
+        : 0;
       const target = results[index]?.row;
       if (target?.path) {
         state.wikiSelectedPath = target.path;

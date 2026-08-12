@@ -232,6 +232,7 @@ function createKnowledgeFeature(dependencies: any = {}) {
         exportKbZip: controller.exportKbZip,
         findChangeSet: review.findChangeSet,
         folderDraftTargetPath: tree.folderDraftTargetPath,
+        filteredPages: tree.filteredPages,
         handleTreeScroll: tree.handleTreeScroll,
         importKbZip: controller.importKbZip,
         isSingleMaterializeChangeSet: review.isSingleMaterializeChangeSet,

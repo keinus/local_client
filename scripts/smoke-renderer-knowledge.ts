@@ -459,6 +459,59 @@ function checkKnowledgeLibraryPreferences() {
   assert(results[0].tags[0] === 'security', 'search result tags missing');
 }
 
+function checkWikiSearchKeyboardSelection() {
+  const { createKnowledgeLibrary } = loadRendererModule(repoRoot, 'renderer/features/knowledge/library.ts');
+  const { bindKnowledgeEvents } = loadRendererModule(repoRoot, 'renderer/features/knowledge/events.ts');
+  const listeners = new Map();
+  const resizeHost = {
+    addEventListener() {},
+    requestAnimationFrame(callback) { callback(); }
+  };
+  const document = {
+    defaultView: resizeHost,
+    documentElement: { classList: { add() {}, remove() {} } },
+    getElementById() { return null; },
+    querySelector() { return null; }
+  };
+  const host = {
+    ownerDocument: document,
+    addEventListener(type, listener) { listeners.set(type, listener); },
+    querySelector() { return null; },
+    querySelectorAll() { return []; }
+  };
+  const state: any = { wikiSearchActiveIndex: 5, wikiDocSearch: 'broad' };
+  const library = createKnowledgeLibrary({ state });
+  const rows = [{ layer: 'wiki', path: 'wiki/narrow.md', title: 'Narrow result', summary: 'narrow' }];
+  const loadedPaths = [];
+  bindKnowledgeEvents({
+    host,
+    state,
+    library,
+    actions: {
+      filteredPages: () => rows,
+      renderWorkbench() {},
+      restoreInputFocus() {},
+      isStackMode: () => false,
+      loadDocument(pathValue) {
+        loadedPaths.push(pathValue);
+        return Promise.resolve();
+      }
+    }
+  });
+  const searchInput = { id: 'wikiDocSearch', value: 'narrow', closest() { return null; } };
+  listeners.get('input')({ target: searchInput });
+  assert(state.wikiSearchActiveIndex === -1, 'changing a Wiki search query must reset its active result');
+  state.wikiSearchActiveIndex = 5;
+  listeners.get('keydown')({
+    target: searchInput,
+    key: 'Enter',
+    isComposing: false,
+    keyCode: 13,
+    preventDefault() {}
+  });
+  assert(loadedPaths[0] === 'wiki/narrow.md', 'Enter must fall back to the first current result when the active index is stale');
+}
+
 function checkKnowledgeControllerComposition(sources) {
   for (const dependencyOwner of ['knowledgeDocDetailCache', 'knowledgePathLeaf', 'knowledgeLintFindings']) {
     const declaration = rendererDeclaration(sources, dependencyOwner);
@@ -613,6 +666,7 @@ function main() {
   checkNavigationModes();
   checkKnowledgeLayoutPreferences();
   checkKnowledgeLibraryPreferences();
+  checkWikiSearchKeyboardSelection();
   const sources = readRendererSources(repoRoot);
   checkKnowledgeControllerComposition(sources);
   assertFactoryMembers('renderer/features/knowledge/review.ts', 'createKnowledgeReview', [
