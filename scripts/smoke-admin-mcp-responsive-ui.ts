@@ -1,0 +1,226 @@
+/* eslint-disable no-console */
+
+const path = require('node:path');
+const { spawn, spawnSync } = require('node:child_process');
+const {
+  assert,
+  sleep,
+  findFreePort,
+  createIsolatedElectronEnv,
+  waitForDebugger,
+  pickPageTarget,
+  CdpClient
+} = require('./cdp-smoke-utils');
+const { loadRuntimeConfig, saveRuntimeConfig } = require('../src/config');
+
+const VIEWPORTS = Object.freeze([
+  { width: 1920, height: 1080 },
+  { width: 1440, height: 900 },
+  { width: 1180, height: 800 },
+  { width: 1080, height: 800 },
+  { width: 920, height: 800 },
+  { width: 900, height: 800 },
+  { width: 760, height: 900 }
+]);
+
+function configureMcpFixture(dataRoot) {
+  const config = loadRuntimeConfig(dataRoot);
+  config.agentic.mcp = {
+    enabled: false,
+    discoveryTimeoutMs: 5000,
+    callTimeoutMs: 300000,
+    cacheTtlMs: 30000,
+    servers: [
+      {
+        id: 'context7-documentation',
+        title: 'Context7 Documentation MCP Server',
+        type: 'stdio',
+        enabled: false,
+        command: 'npx',
+        args: ['-y', '@upstash/context7-mcp@latest'],
+        ragSearchEnabled: true,
+        envFromHost: ['PATH']
+      }
+    ]
+  };
+  saveRuntimeConfig(dataRoot, config);
+}
+
+function stopElectron(child) {
+  if (!child?.pid) return;
+  spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+    stdio: 'ignore',
+    windowsHide: true
+  });
+}
+
+function buildSnapshotExpression() {
+  return `
+    (async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      document.querySelector('[data-view="admin"]')?.click();
+      await wait(80);
+      document.querySelector('[data-admin-page="mcp"]')?.click();
+      await wait(140);
+      document.querySelector('[data-admin-mcp-action="details"]')?.click();
+      await wait(80);
+
+      const view = document.getElementById('view-admin');
+      const deck = document.querySelector('.admin-deck-layout');
+      const pageHost = document.querySelector('.admin-page-host');
+      const pageLayout = document.querySelector('[data-admin-page-panel="mcp"] .admin-page-layout');
+      const pageMain = pageLayout?.querySelector('.admin-page-main');
+      const statusRail = pageLayout?.querySelector('.admin-status-rail');
+      const section = document.querySelector('.admin-mcp-control-panel');
+      const sectionHeading = section?.querySelector('.admin-section-heading');
+      const heading = section?.querySelector('h2');
+      const headingToolbar = sectionHeading?.querySelector('.toolbar');
+      const row = document.querySelector('.admin-mcp-row');
+      const rowMain = row?.querySelector('.admin-mcp-row-main');
+      const rowTitle = row?.querySelector('.admin-mcp-row-title strong');
+      const rowToolbar = row?.querySelector('.toolbar');
+      const detailsTitle = document.querySelector('.admin-mcp-details-panel h2');
+      if (!view || !deck || !pageHost || !pageLayout || !pageMain || !statusRail || !section || !sectionHeading || !heading || !headingToolbar || !row || !rowMain || !rowTitle || !rowToolbar) {
+        throw new Error('mcp_layout_target_missing');
+      }
+
+      const rect = (element) => {
+        const value = element.getBoundingClientRect();
+        return {
+          left: Math.round(value.left),
+          right: Math.round(value.right),
+          top: Math.round(value.top),
+          bottom: Math.round(value.bottom),
+          width: Math.round(value.width),
+          height: Math.round(value.height)
+        };
+      };
+      const lineCount = (element) => {
+        const lineHeight = Number.parseFloat(getComputedStyle(element).lineHeight);
+        return lineHeight > 0 ? Math.round(element.getBoundingClientRect().height / lineHeight) : 0;
+      };
+
+      return {
+        width: innerWidth,
+        height: innerHeight,
+        documentFits: document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1,
+        viewFits: view.scrollWidth <= view.clientWidth + 1,
+        deck: rect(deck),
+        pageHost: rect(pageHost),
+        pageLayout: rect(pageLayout),
+        pageMain: rect(pageMain),
+        statusRail: rect(statusRail),
+        pageColumns: getComputedStyle(pageLayout).gridTemplateColumns,
+        headingDirection: getComputedStyle(sectionHeading).flexDirection,
+        heading: rect(heading),
+        headingLines: lineCount(heading),
+        headingToolbar: rect(headingToolbar),
+        row: rect(row),
+        rowMain: rect(rowMain),
+        rowTitle: rect(rowTitle),
+        rowTitleLines: lineCount(rowTitle),
+        rowToolbar: rect(rowToolbar),
+        rowColumns: getComputedStyle(row).gridTemplateColumns,
+        detailsSelected: detailsTitle?.textContent?.trim() || ''
+      };
+    })();
+  `;
+}
+
+function assertSnapshot(snapshot, viewport) {
+  assert(snapshot.width === viewport.width && snapshot.height === viewport.height, `viewport changed at ${viewport.width}px`);
+  assert(snapshot.documentFits && snapshot.viewFits, `MCP page overflowed horizontally at ${viewport.width}px`);
+  assert(snapshot.detailsSelected === 'Context7 Documentation MCP Server', `MCP details interaction failed at ${viewport.width}px`);
+
+  const shouldStack = snapshot.pageMain.width <= 880;
+  if (shouldStack) {
+    assert(snapshot.headingDirection === 'column', `MCP control heading should stack at ${viewport.width}px`);
+    assert(snapshot.headingLines === 1, `MCP control heading wrapped at ${viewport.width}px`);
+    assert(
+      snapshot.headingToolbar.top >= snapshot.heading.bottom,
+      `MCP control toolbar should follow the heading at ${viewport.width}px`
+    );
+    assert(snapshot.rowColumns.split(' ').length === 1, `MCP server row should stack at ${viewport.width}px`);
+    assert(snapshot.rowTitleLines === 1, `MCP server title wrapped vertically at ${viewport.width}px`);
+    assert(snapshot.rowMain.width >= 300, `MCP server summary became too narrow at ${viewport.width}px`);
+    assert(
+      snapshot.rowToolbar.top >= snapshot.rowMain.bottom,
+      `MCP server actions should follow the server summary at ${viewport.width}px`
+    );
+  } else {
+    assert(snapshot.headingDirection === 'row', `MCP control heading should remain inline at ${viewport.width}px`);
+    assert(snapshot.pageMain.width >= 520, `MCP page main column collapsed at ${viewport.width}px`);
+    assert(
+      snapshot.rowMain.width >= 300,
+      `MCP server summary collapsed at ${viewport.width}px: ${JSON.stringify({
+        deck: snapshot.deck,
+        pageHost: snapshot.pageHost,
+        pageLayout: snapshot.pageLayout,
+        pageMain: snapshot.pageMain,
+        statusRail: snapshot.statusRail,
+        pageColumns: snapshot.pageColumns,
+        rowColumns: snapshot.rowColumns
+      })}`
+    );
+    assert(snapshot.rowTitleLines <= 2, `MCP server title wrapped vertically at ${viewport.width}px`);
+    assert(snapshot.rowToolbar.left >= snapshot.rowMain.right, `MCP server actions should remain inline at ${viewport.width}px`);
+  }
+}
+
+async function main() {
+  const isolated = await createIsolatedElectronEnv('local-rag-admin-mcp-responsive-');
+  configureMcpFixture(isolated.dataRoot);
+  const port = await findFreePort();
+  const electronPath = require('electron');
+  const child = spawn(electronPath, [`--remote-debugging-port=${port}`, '--disable-gpu', '.'], {
+    cwd: path.resolve(__dirname, '..', '..'),
+    env: isolated.env,
+    stdio: 'ignore',
+    windowsHide: true
+  });
+  let client = null;
+  const snapshots = [];
+
+  try {
+    await waitForDebugger(port, 30000);
+    const page = await pickPageTarget(port, 30000);
+    client = new CdpClient(page.webSocketDebuggerUrl);
+    await client.connect();
+    await client.send('Page.enable');
+    await client.send('Runtime.enable');
+
+    const readyStarted = Date.now();
+    while (Date.now() - readyStarted < 30000) {
+      const ready = await client.evaluate(
+        "document.readyState === 'complete' && Boolean(window.appApi) && Boolean(document.querySelector('[data-view=\"admin\"]'))"
+      ).catch(() => false);
+      if (ready) break;
+      await sleep(120);
+    }
+
+    for (const viewport of VIEWPORTS) {
+      await client.send('Emulation.setDeviceMetricsOverride', {
+        width: viewport.width,
+        height: viewport.height,
+        deviceScaleFactor: 1,
+        mobile: false
+      });
+      const snapshot = await client.evaluate(buildSnapshotExpression());
+      assertSnapshot(snapshot, viewport);
+      snapshots.push(snapshot);
+    }
+
+    console.log(JSON.stringify({ ok: true, snapshots }));
+  } finally {
+    if (client) {
+      await client.send('Emulation.clearDeviceMetricsOverride').catch(() => undefined);
+      client.close();
+    }
+    stopElectron(child);
+  }
+}
+
+main().catch((err) => {
+  console.error(`SMOKE FAIL: ${err.message}`);
+  process.exit(1);
+});

@@ -469,6 +469,15 @@
   gap: 16px;
 }
 
+.admin-page-main > .admin-mcp-control-panel,
+.admin-page-main > .admin-mcp-installed-panel,
+.admin-page-main > .admin-mcp-catalog-panel,
+.admin-page-main > .admin-mcp-manifest-panel,
+.admin-page-main > .admin-mcp-manual-panel,
+.admin-page-main > .admin-mcp-details-panel {
+  grid-column: auto;
+}
+
 .admin-page-heading {
   min-width: 0;
   padding: 1px 2px 4px;

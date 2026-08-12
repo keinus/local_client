@@ -1,4 +1,26 @@
 /* Desktop compression, 900px workbench collapse, 760px mobile shell. */
+#view-admin .admin-page-main {
+  container-name: admin-page-main;
+  container-type: inline-size;
+}
+
+@container admin-page-main (max-width: 880px) {
+  #view-admin .admin-mcp-control-panel .admin-section-heading {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  #view-admin .admin-mcp-control-panel .admin-section-heading > .toolbar,
+  #view-admin .admin-mcp-row > .toolbar {
+    justify-content: flex-start;
+  }
+
+  #view-admin .admin-mcp-row {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+  }
+}
+
 @media (max-width: 1180px) {
   :root {
     --v3-nav-width: 224px;

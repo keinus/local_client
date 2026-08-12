@@ -45,6 +45,7 @@
     "smoke:logger": "npm run build && node build/scripts/smoke-logger.js",
     "smoke:prompt-resources": "npm run build && node build/scripts/smoke-prompt-resources.js",
     "smoke:admin-ui": "npm run build && node build/scripts/smoke-admin-ui.js --port 9222",
+    "smoke:admin-mcp-responsive-ui": "npm run build && node build/scripts/smoke-admin-mcp-responsive-ui.js",
     "smoke:admin-diagnostics-ui": "npm run build && node build/scripts/smoke-admin-diagnostics-ui.js",
     "smoke:slate-theme": "npm run build:node && node build/scripts/smoke-slate-theme.js",
     "smoke:cross-surface-ui": "npm run build && node build/scripts/smoke-cross-surface-ui.js --port 9222",
