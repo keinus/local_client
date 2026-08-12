@@ -304,12 +304,50 @@ function createKnowledgeView(dependencies: any = {}) {
     });
   }
 
+  function normalizeWikiReaderHeading(value) {
+    const entities = {
+      '&amp;': '&',
+      '&lt;': '<',
+      '&gt;': '>',
+      '&quot;': '"',
+      '&#39;': "'"
+    };
+    return String(value || '')
+      .normalize('NFKC')
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+      .replace(/<[^>]*>/g, ' ')
+      .replace(/\\([\\`*_{}\[\]()#+\-.!])/g, '$1')
+      .replace(/[`*_~]/g, '')
+      .replace(/&(amp|lt|gt|quot|#39);/g, (entity) => entities[entity] || entity)
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLocaleLowerCase();
+  }
+
+  function wikiReaderPresentationMarkdown(doc) {
+    const markdown = String(doc?.body_markdown || '');
+    const firstH1 = markdown.match(/^[ \t]{0,3}#(?!#)[ \t]+([^\r\n]+)[ \t]*$/m);
+    if (!firstH1) return markdown;
+    const headingText = String(firstH1[1] || '').replace(/[ \t]+#+[ \t]*$/, '');
+    const displayedTitle = wikiPageDisplayTitle(doc);
+    if (!normalizeWikiReaderHeading(headingText)
+      || normalizeWikiReaderHeading(headingText) !== normalizeWikiReaderHeading(displayedTitle)) {
+      return markdown;
+    }
+    const start = firstH1.index || 0;
+    let end = start + firstH1[0].length;
+    if (markdown.slice(end, end + 2) === '\r\n') end += 2;
+    else if (markdown[end] === '\n') end += 1;
+    return `${markdown.slice(0, start)}${markdown.slice(end)}`;
+  }
+
 
   function renderWikiMarkdownHosts(root) {
     if (!root) return;
     root.querySelectorAll('[data-wiki-markdown-doc]').forEach((host) => {
       const doc = tree.docByPath(host.dataset.wikiMarkdownDoc);
-      const markdown = String(doc?.body_markdown || '');
+      const markdown = wikiReaderPresentationMarkdown(doc);
       if (window.ChatMarkdownViewer?.renderMarkdown) {
         window.ChatMarkdownViewer.renderMarkdown(host, {
           content: markdown,
@@ -626,7 +664,7 @@ function createKnowledgeView(dependencies: any = {}) {
   }
 
   function wikiDocumentHeadings(doc) {
-    return String(doc?.body_markdown || '')
+    return wikiReaderPresentationMarkdown(doc)
       .split(/\r?\n/)
       .map((line) => line.match(/^(#{1,4})\s+(.+)$/))
       .filter(Boolean)
@@ -702,7 +740,7 @@ function createKnowledgeView(dependencies: any = {}) {
                     <div class="toolbar wrap wiki-reader-tags">${renderWikiInlineTags(doc.tags)}</div>
                   </div>
                 </div>
-                <div class="toolbar wrap wiki-page-header-badges">${editor.renderFreshnessBadge(doc)}${editor.renderManagementBadge(doc)}${primaryActionsHtml}</div>
+                <div class="toolbar wrap wiki-page-header-badges">${editor.renderFreshnessBadge(doc)}${editor.renderManagementBadge(doc)}${primaryActionsHtml}${actionsHtml}</div>
               </header>
               ${sourceStale ? `
                 <div class="wiki-source-change-banner" role="status">
@@ -710,7 +748,6 @@ function createKnowledgeView(dependencies: any = {}) {
                   ${sourceLinks[0]?.raw_path ? `<button type="button" class="secondary slim-btn" data-wiki-direct-page-from-source="${escAttr(sourceLinks[0].raw_path)}">변경 검토</button>` : ''}
                 </div>
               ` : ''}
-              ${actionsHtml ? `<section class="knowledge-action-strip wiki-page-command-strip"><div class="toolbar wrap wiki-page-actions">${actionsHtml}</div></section>` : ''}
               <section class="knowledge-markdown-section wiki-page-markdown-section" aria-label="Wiki 본문">
                 <div class="wiki-markdown-render-host" data-wiki-markdown-doc="${escAttr(doc.path || '')}"></div>
               </section>

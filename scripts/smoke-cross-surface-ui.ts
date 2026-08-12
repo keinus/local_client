@@ -142,7 +142,8 @@ function knowledgeFixture() {
   return {
     path: `wiki/fixtures/cross-surface-fixture-${runId}.md`,
     title: `Cross-surface fixture ${runId}`,
-    marker: `CROSS_SURFACE_FIXTURE_${runId.replace(/-/g, '_')}`
+    marker: `CROSS_SURFACE_FIXTURE_${runId.replace(/-/g, '_')}`,
+    nonmatchingHeading: `Rendered evidence ${runId}`
   };
 }
 
@@ -163,6 +164,8 @@ async function createKnowledgeFixture(client, fixture) {
           '# ' + fixture.title,
           '',
           fixture.marker,
+          '',
+          '# ' + fixture.nonmatchingHeading,
           '',
           '| Surface | State |',
           '| --- | --- |',
@@ -266,6 +269,14 @@ async function prepareKnowledgeEvidence(client, fixture, viewport) {
         const headerCell = table?.querySelector('th');
         const bodyCell = table?.querySelector('td');
         if (!currentHost || !table || !headerCell || !bodyCell) return null;
+        const displayedTitle = document.querySelector('.wiki-page-title-block h2')?.textContent?.trim() || '';
+        const renderedH1s = [...currentHost.querySelectorAll('.markdown-viewer h1')].map((heading) => {
+          const content = heading.cloneNode(true);
+          content.querySelectorAll('.markdown-anchor').forEach((anchor) => anchor.remove());
+          return content.textContent?.trim() || '';
+        });
+        const headerActions = document.querySelector('.wiki-page-header-badges');
+        const overflow = headerActions?.querySelector('.wiki-reader-more-actions');
         return {
           path: String(currentHost.dataset.wikiMarkdownDoc || ''),
           tableCount: currentHost.querySelectorAll('.markdown-viewer table').length,
@@ -274,9 +285,19 @@ async function prepareKnowledgeEvidence(client, fixture, viewport) {
           headerBackground: getComputedStyle(headerCell).backgroundColor,
           headerColor: getComputedStyle(headerCell).color,
           bodyBackground: getComputedStyle(bodyCell).backgroundColor,
-          bodyColor: getComputedStyle(bodyCell).color
+          bodyColor: getComputedStyle(bodyCell).color,
+          displayedTitle,
+          renderedH1s,
+          duplicateTitleCount: renderedH1s.filter((heading) => heading.toLocaleLowerCase() === displayedTitle.toLocaleLowerCase()).length,
+          nonmatchingHeadingCount: renderedH1s.filter((heading) => heading === fixture.nonmatchingHeading).length,
+          commandStripCount: document.querySelectorAll('.wiki-page-command-strip').length,
+          headerOverflowCount: headerActions?.querySelectorAll('.wiki-reader-more-actions').length || 0,
+          overflowSummaryCount: overflow?.querySelectorAll(':scope > summary').length || 0
         };
       });
+      const stored = await window.appApi.wikiGetDoc({ path: fixture.path });
+      tableEvidence.storedMatchingHeadingPreserved = String(stored?.body_markdown || '').startsWith('# ' + fixture.title + '\\n');
+      tableEvidence.storedNonmatchingHeadingPreserved = String(stored?.body_markdown || '').includes('\\n# ' + fixture.nonmatchingHeading + '\\n');
       if (viewport.width === 1024) {
         const listButton = await waitFor('document_list_control', () => document.querySelector('[data-knowledge-open-document-list]'));
         listButton.click();
@@ -683,6 +704,18 @@ async function runCrossSurface(port) {
           assert(
             knowledgeEvidence.tableCount > 0 && knowledgeEvidence.headerCount > 0 && knowledgeEvidence.bodyCount > 0,
             `Knowledge rendered Markdown table gate is empty: ${JSON.stringify(knowledgeEvidence)}`
+          );
+          assert(knowledgeEvidence.duplicateTitleCount === 0, `Knowledge reader repeated its displayed title H1: ${JSON.stringify(knowledgeEvidence)}`);
+          assert(knowledgeEvidence.nonmatchingHeadingCount === 1, `Knowledge reader removed a nonmatching H1: ${JSON.stringify(knowledgeEvidence)}`);
+          assert(
+            knowledgeEvidence.storedMatchingHeadingPreserved && knowledgeEvidence.storedNonmatchingHeadingPreserved,
+            `Knowledge reader presentation mutated stored Markdown: ${JSON.stringify(knowledgeEvidence)}`
+          );
+          assert(
+            knowledgeEvidence.commandStripCount === 0
+              && knowledgeEvidence.headerOverflowCount === 1
+              && knowledgeEvidence.overflowSummaryCount === 1,
+            `Knowledge reader overflow must live in the header without a command strip: ${JSON.stringify(knowledgeEvidence)}`
           );
           for (const [surface, background] of [
             ['header', knowledgeEvidence.headerBackground],

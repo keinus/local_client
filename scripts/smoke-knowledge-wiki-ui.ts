@@ -577,7 +577,11 @@ function main() {
   assert(!documentInfoDrawerBlock.includes('aria-modal="true"'), 'document info must remain non-modal');
   assert(!readDetailBlock.includes('wiki-breadcrumb'), 'wiki read detail should not spend vertical space on a breadcrumb');
   assert(!readDetailBlock.includes('knowledge-markdown-head'), 'wiki read detail should not render a redundant markdown label row');
-  assert(readDetailBlock.includes('wiki-page-command-strip'), 'wiki read detail should use a compact Raw-style command strip');
+  assert(!readDetailBlock.includes('wiki-page-command-strip'), 'wiki read detail should not render a standalone management strip');
+  assert(
+    readDetailBlock.includes('wiki-page-header-badges') && readDetailBlock.includes('${primaryActionsHtml}${actionsHtml}'),
+    'wiki read detail should keep primary and overflow actions in the reader header group'
+  );
   assert(/\.wiki-reader-content[^}]*\{[^}]*width:\s*min\(860px,\s*calc\(100%\s*-\s*48px\)\);/.test(knowledgeStylesText), 'wiki reader should use the approved wide reading measure');
   const contextBlock = rendererFunctionSource(rendererSources, 'renderWikiDocContextPanel');
   assert(contextBlock.includes('Source Links'), 'wiki context should include source links');

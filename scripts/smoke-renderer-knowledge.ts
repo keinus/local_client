@@ -825,10 +825,17 @@ function checkWikiOutlineNavigationPreservesReader() {
 }
 
 function checkWikiReaderHeaderCommands() {
+  const renderedMarkdown = [];
+  const markdownHost = {
+    dataset: { wikiMarkdownDoc: 'wiki/reader.md' },
+    innerHTML: ''
+  };
   const detail = {
     innerHTML: '',
     querySelector() { return null; },
-    querySelectorAll() { return []; }
+    querySelectorAll(selector) {
+      return selector === '[data-wiki-markdown-doc]' ? [markdownHost] : [];
+    }
   };
   const sidebar = { innerHTML: '' };
   const document = {
@@ -846,14 +853,24 @@ function checkWikiReaderHeaderCommands() {
     title: 'Reader',
     summary: 'Summary',
     tags: ['reader'],
-    body_markdown: '# Reader',
+    body_markdown: '# Reader\n\nReader body.\n\n# Retained section',
     freshness_status: 'needs_refresh',
     revision: 3
   };
   const { createKnowledgeView } = loadRendererModule(
     repoRoot,
     'renderer/features/knowledge/view.ts',
-    { document, window: {}, requestAnimationFrame(callback) { callback(); } }
+    {
+      document,
+      window: {
+        ChatMarkdownViewer: {
+          renderMarkdown(_host, options) {
+            renderedMarkdown.push(options.content);
+          }
+        }
+      },
+      requestAnimationFrame(callback) { callback(); }
+    }
   );
   const tree = {
     activeFolderDraft() { return null; },
@@ -923,11 +940,22 @@ function checkWikiReaderHeaderCommands() {
   view.renderWorkbench();
   const html = detail.innerHTML;
   const header = html.slice(html.indexOf('<header class="wiki-page-header">'), html.indexOf('</header>') + 9);
-  const commandStrip = html.slice(html.indexOf('wiki-page-command-strip'), html.indexOf('wiki-page-markdown-section'));
   assert(header.includes('data-reader-freshness') && header.includes('data-reader-management'), 'reader header badges missing');
   assert(header.includes('data-wiki-direct-edit') && header.includes('data-wiki-toggle-document-info'), 'reader primary commands must share the badge header');
-  assert(!commandStrip.includes('data-wiki-direct-edit') && !commandStrip.includes('data-wiki-toggle-document-info'), 'reader primary commands must not remain in the management strip');
+  assert(header.includes('wiki-reader-more-actions') && header.includes('data-wiki-run-lint'), 'reader overflow commands must remain keyboard-accessible inside the header action group');
+  assert(!html.includes('wiki-page-command-strip'), 'reader must not render a standalone management strip');
   assert(html.indexOf('wiki-source-change-banner') > html.indexOf('</header>'), 'stale warning must follow the unified header');
+  const matchingSource = doc.body_markdown;
+  assert(renderedMarkdown.length === 1, `reader Markdown render count changed:${renderedMarkdown.length}`);
+  assert(!renderedMarkdown[0].startsWith('# Reader'), `matching reader title H1 must be omitted from presentation:${renderedMarkdown[0]}`);
+  assert(renderedMarkdown[0].includes('# Retained section'), 'later reader headings must remain in presentation Markdown');
+  assert(doc.body_markdown === matchingSource, 'reader presentation must not mutate stored Markdown');
+
+  doc.body_markdown = '# Context\n\nReader body.';
+  const nonmatchingSource = doc.body_markdown;
+  view.renderMarkdownHosts(detail);
+  assert(renderedMarkdown.at(-1) === nonmatchingSource, 'a nonmatching first H1 must remain in presentation Markdown');
+  assert(doc.body_markdown === nonmatchingSource, 'nonmatching reader presentation must not mutate stored Markdown');
 }
 
 function checkKnowledgeControllerComposition(sources) {

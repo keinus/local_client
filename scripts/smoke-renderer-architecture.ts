@@ -627,6 +627,7 @@ const phase5OwnerContracts = [
     'wikiExtractLinks', 'wikiDocOutlinks', 'wikiDocBacklinks',
     'renderWikiInlineTags', 'focusInputById', 'restoreInputFocusAfterRender',
     'focusWikiFolderDraftName', 'unmountWikiMarkdownHosts',
+    'normalizeWikiReaderHeading', 'wikiReaderPresentationMarkdown',
     'renderWikiMarkdownHosts', 'setKnowledgeDetailHtml',
     'renderWikiPendingChangeSetsPanel', 'renderWikiSystemMaintenancePanel',
     'renderMaterializedDocEditor', 'renderWikiSourceReadHeader',
