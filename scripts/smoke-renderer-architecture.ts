@@ -675,7 +675,8 @@ const phase5OwnerContracts = [
   ['renderer/features/knowledge/events.ts', 'bindKnowledgeEvents', [
     'boundKnowledgeHosts', 'bindKnowledgeEvents', 'trapAddDataFocus',
     'synchronizeAddDataChangeSetResult', 'applyExplorerWidth',
-    'focusDrawerTrigger', 'finishExplorerResize'
+    'focusKnowledgeControlAfterRender', 'focusDrawerTrigger', 'focusAddDataControl',
+    'synchronizeWikiDocumentSearch', 'currentWikiSearchResults', 'finishExplorerResize'
   ]],
   ['renderer/features/knowledge/index.ts', 'createKnowledgeFeature', [
     'KNOWLEDGE_TAB_DEFS', 'KNOWLEDGE_TABS', 'KNOWLEDGE_FRESHNESS_META',

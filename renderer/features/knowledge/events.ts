@@ -33,6 +33,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     findChangeSet: findWikiChangeSet,
     folderDraftTargetPath: wikiFolderDraftTargetPath,
     filteredPages: filteredWikiPages,
+    pages: wikiPages,
     handleTreeScroll: handleKnowledgeTreeScroll,
     importKbZip,
     isSingleMaterializeChangeSet,
@@ -136,10 +137,41 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     return nextWidth;
   };
 
-  const focusDrawerTrigger = () => {
+  const focusKnowledgeControlAfterRender = (findControl) => {
+    const focus = () => findControl?.()?.focus();
+    focus();
     resizeHost.requestAnimationFrame?.(() => {
-      host.querySelector('[data-wiki-toggle-document-info]')?.focus();
+      focus();
+      resizeHost.requestAnimationFrame?.(focus);
     });
+  };
+
+  const focusDrawerTrigger = () => {
+    focusKnowledgeControlAfterRender(() => host.querySelector('[data-wiki-toggle-document-info]'));
+  };
+
+  const focusAddDataControl = (findControl, fallbackSelector = '') => {
+    focusKnowledgeControlAfterRender(() => {
+      const layer = host.querySelector('[data-knowledge-add-data-layer]');
+      if (!layer) return null;
+      return findControl?.(layer)
+        || (fallbackSelector ? layer.querySelector?.(fallbackSelector) : null)
+        || layer.querySelector?.('button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled])');
+    });
+  };
+
+  const synchronizeWikiDocumentSearch = (input) => {
+    const draft = String(input?.value || '');
+    const query = draft.trim();
+    if (query !== String(state.wikiDocSearch || '')) library.resetSearchSelection();
+    state.wikiDocSearchDraft = draft;
+    state.wikiDocSearch = query;
+    return query;
+  };
+
+  const currentWikiSearchResults = (query) => {
+    const sourceRows = typeof wikiPages === 'function' ? wikiPages() : null;
+    return library.searchResultRows(filteredWikiPages(sourceRows), query);
   };
 
   boundKnowledgeHosts.add(host);
@@ -417,10 +449,8 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     }
     if (event.target.id === 'wikiDocSearch' && ['ArrowUp', 'ArrowDown'].includes(event.key)) {
       event.preventDefault();
-      if (!state.wikiDocSearch) {
-        state.wikiDocSearch = String(event.target.value || '').trim();
-      }
-      const results = library.searchResultRows(filteredWikiPages(), state.wikiDocSearch);
+      const query = synchronizeWikiDocumentSearch(event.target);
+      const results = currentWikiSearchResults(query);
       library.moveSearchSelection(results, event.key === 'ArrowUp' ? -1 : 1);
       renderKnowledgeWorkbench();
       restoreKnowledgeInputFocus('wikiDocSearch', { preserveSelection: true });
@@ -438,9 +468,8 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     if (event.target.id === 'wikiDocSearch' && event.key === 'Enter') {
       if (event.isComposing || Number(event.keyCode) === 229) return;
       event.preventDefault();
-      state.wikiDocSearchDraft = event.target.value || '';
-      state.wikiDocSearch = state.wikiDocSearchDraft.trim();
-      const results = library.searchResultRows(filteredWikiPages(), state.wikiDocSearch);
+      const query = synchronizeWikiDocumentSearch(event.target);
+      const results = currentWikiSearchResults(query);
       const index = state.wikiSearchActiveIndex >= 0 && state.wikiSearchActiveIndex < results.length
         ? state.wikiSearchActiveIndex
         : 0;
@@ -573,30 +602,55 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     }
     const modeButton = event.target.closest('[data-knowledge-add-data-mode]');
     if (modeButton) {
-      addData.setMode(modeButton.dataset.knowledgeAddDataMode || 'files');
+      const mode = modeButton.dataset.knowledgeAddDataMode || 'files';
+      addData.setMode(mode);
       renderKnowledgeWorkbench();
+      focusAddDataControl((layer) => [...layer.querySelectorAll('[data-knowledge-add-data-mode]')]
+        .find((control) => control.dataset?.knowledgeAddDataMode === mode));
       return;
     }
     const includeCandidate = event.target.closest('[data-knowledge-add-data-candidate]');
     if (includeCandidate) {
-      addData.setCandidateIncluded(includeCandidate.dataset.knowledgeAddDataCandidate || '', includeCandidate.checked);
+      const candidateId = includeCandidate.dataset.knowledgeAddDataCandidate || '';
+      addData.setCandidateIncluded(candidateId, includeCandidate.checked);
       renderKnowledgeWorkbench();
+      focusAddDataControl((layer) => [...layer.querySelectorAll('[data-knowledge-add-data-candidate]')]
+        .find((control) => control.dataset?.knowledgeAddDataCandidate === candidateId));
       return;
     }
     if (event.target.matches?.('[data-knowledge-add-data-organization]')) {
-      addData.setOrganization(event.target.value);
+      const organization = event.target.value;
+      addData.setOrganization(organization);
       renderKnowledgeWorkbench();
+      focusAddDataControl((layer) => [...layer.querySelectorAll('[data-knowledge-add-data-organization]')]
+        .find((control) => control.value === organization));
       return;
     }
     if (event.target.matches?.('[data-knowledge-add-data-grouping]')) {
-      addData.setGrouping(event.target.value);
+      const grouping = event.target.value;
+      addData.setGrouping(grouping);
       renderKnowledgeWorkbench();
+      focusAddDataControl((layer) => [...layer.querySelectorAll('[data-knowledge-add-data-grouping]')]
+        .find((control) => control.value === grouping));
       return;
     }
     const addDataBack = event.target.closest('[data-knowledge-add-data-back]');
     if (addDataBack) {
-      addData.back();
+      const flow = addData.back();
       renderKnowledgeWorkbench();
+      focusAddDataControl((layer) => {
+        if (flow.step === 'select') {
+          return [...layer.querySelectorAll('[data-knowledge-add-data-mode]')]
+            .find((control) => control.dataset?.knowledgeAddDataMode === flow.mode);
+        }
+        if (flow.step === 'review') {
+          return layer.querySelector('[data-knowledge-add-data-candidate]:not([disabled])');
+        }
+        if (flow.step === 'organize') {
+          return layer.querySelector('[data-knowledge-add-data-organization]:checked');
+        }
+        return null;
+      }, '[data-knowledge-add-data-next], [data-knowledge-submit-add-data]');
       return;
     }
     const addDataNext = event.target.closest('[data-knowledge-add-data-next]');
@@ -656,9 +710,14 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     }
     const wikiToggleDocumentInfoButton = event.target.closest('[data-wiki-toggle-document-info]');
     if (wikiToggleDocumentInfoButton) {
+      const opening = !state.wikiDocumentInfoDrawerOpen;
       layout.toggleDocumentInfo?.();
       renderKnowledgeWorkbench();
-      resizeHost.requestAnimationFrame?.(() => host.querySelector('.wiki-document-info-drawer [data-wiki-close-overlays]')?.focus());
+      if (opening) {
+        focusKnowledgeControlAfterRender(() => host.querySelector('.wiki-document-info-drawer [data-wiki-close-overlays]'));
+      } else {
+        focusDrawerTrigger();
+      }
       return;
     }
     const wikiCloseOverlaysButton = event.target.closest('[data-wiki-close-overlays]');

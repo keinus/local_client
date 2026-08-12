@@ -100,14 +100,16 @@ function createKnowledgeTree(dependencies: any = {}) {
       .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')));
   }
 
-  function filteredWikiPages() {
+  function filteredWikiPages(sourceRows = null) {
     const categoryFilter = String(knowledgeState.wikiCategoryFilter || 'all').trim();
     const sourceFilter = String(knowledgeState.wikiSourceFilter || 'all').trim();
     const tagFilter = String(knowledgeState.wikiTagFilter || '').trim();
     const sortMode = String(knowledgeState.wikiSortMode || 'sidebar').trim();
     const searchScope = String(knowledgeState.wikiSearchScope || 'all').trim();
     const query = String(knowledgeState.wikiDocSearch || '').trim().toLowerCase();
-    const rows = wikiRowsForLayer('wiki')
+    const rows = (Array.isArray(sourceRows)
+      ? sourceRows.filter((row) => String(row?.layer || '') === 'wiki')
+      : wikiRowsForLayer('wiki'))
       .filter((row) => !isAdminWikiSystemPath(row.path))
       .filter((row) => {
         if (!query) return true;

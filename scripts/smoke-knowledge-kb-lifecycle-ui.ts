@@ -450,8 +450,15 @@ function buildLifecycleExpression() {
       });
 
       markStep('add_data_paste_source_only');
+      const addDataFocusEvidence = {};
       (await waitFor('add_data_open', () => document.querySelector('[data-knowledge-add-data]'))).click();
+      await wait(100);
       (await waitFor('add_data_paste_mode', () => document.querySelector('[data-knowledge-add-data-mode="paste"]'))).click();
+      await waitFor('add_data_paste_mode_focus', () => {
+        const control = document.querySelector('[data-knowledge-add-data-mode="paste"]');
+        return document.activeElement === control ? control : null;
+      });
+      addDataFocusEvidence.mode = true;
       const pasteTitle = await waitFor('add_data_paste_title', () => document.querySelector('[data-knowledge-add-data-paste-title]'));
       const pasteBody = document.querySelector('[data-knowledge-add-data-paste-body]');
       pasteTitle.value = addDataTitle;
@@ -459,10 +466,45 @@ function buildLifecycleExpression() {
       pasteBody.value = addDataBody;
       pasteBody.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: addDataBody }));
       (await waitFor('add_data_review_next', () => document.querySelector('[data-knowledge-add-data-next]:not([disabled])'))).click();
-      await waitFor('add_data_paste_review', () => document.querySelector('[data-knowledge-add-data-candidate="paste"]'));
+      (await waitFor('add_data_paste_review', () => document.querySelector('[data-knowledge-add-data-candidate="paste"]'))).click();
+      await waitFor('add_data_candidate_focus', () => {
+        const control = document.querySelector('[data-knowledge-add-data-candidate="paste"]');
+        return document.activeElement === control ? control : null;
+      });
+      addDataFocusEvidence.candidate = true;
+      document.querySelector('[data-knowledge-add-data-back]')?.click();
+      await waitFor('add_data_review_back_focus', () => {
+        const control = document.querySelector('[data-knowledge-add-data-mode="paste"]');
+        return document.activeElement === control ? control : null;
+      });
+      addDataFocusEvidence.reviewBack = true;
+      (await waitFor('add_data_review_next_again', () => document.querySelector('[data-knowledge-add-data-next]:not([disabled])'))).click();
+      await waitFor('add_data_paste_review_again', () => document.querySelector('[data-knowledge-add-data-candidate="paste"]'));
       (await waitFor('add_data_organize_next', () => document.querySelector('[data-knowledge-add-data-next]:not([disabled])'))).click();
-      const sourceOnly = await waitFor('add_data_source_only', () => document.querySelector('[data-knowledge-add-data-organization][value="source_only"]'));
-      sourceOnly.click();
+      (await waitFor('add_data_source_only', () => document.querySelector('[data-knowledge-add-data-organization][value="source_only"]'))).click();
+      await waitFor('add_data_organization_focus', () => {
+        const control = document.querySelector('[data-knowledge-add-data-organization][value="source_only"]');
+        return document.activeElement === control ? control : null;
+      });
+      addDataFocusEvidence.organization = true;
+      document.querySelector('[data-knowledge-add-data-grouping][value="combined"]')?.click();
+      await waitFor('add_data_grouping_focus', () => {
+        const control = document.querySelector('[data-knowledge-add-data-grouping][value="combined"]');
+        return document.activeElement === control ? control : null;
+      });
+      addDataFocusEvidence.grouping = true;
+      document.querySelector('[data-knowledge-add-data-grouping][value="per_source"]')?.click();
+      await waitFor('add_data_grouping_restored_focus', () => {
+        const control = document.querySelector('[data-knowledge-add-data-grouping][value="per_source"]');
+        return document.activeElement === control ? control : null;
+      });
+      document.querySelector('[data-knowledge-add-data-back]')?.click();
+      await waitFor('add_data_organize_back_focus', () => {
+        const control = document.querySelector('[data-knowledge-add-data-candidate="paste"]');
+        return document.activeElement === control ? control : null;
+      });
+      addDataFocusEvidence.organizeBack = true;
+      (await waitFor('add_data_organize_next_again', () => document.querySelector('[data-knowledge-add-data-next]:not([disabled])'))).click();
       (await waitFor('add_data_submit', () => document.querySelector('[data-knowledge-submit-add-data]:not([disabled])'))).click();
       const addDataResult = await waitFor('add_data_source_result', () => findByData(
         '[data-knowledge-open-add-data-result]',
@@ -823,8 +865,16 @@ function buildLifecycleExpression() {
       documentInfoAfterLint.click();
       const lintPanel = await waitFor('lint_panel_open', () => document.querySelector('.wiki-lint-panel[open]'));
       const lintSummary = String(lintPanel.querySelector('summary')?.textContent || '').trim();
-      document.querySelector('[data-wiki-close-overlays]')?.click();
+      await waitFor('document_info_open_focus', () => {
+        const close = document.querySelector('.wiki-document-info-drawer [data-wiki-close-overlays]');
+        return document.activeElement === close ? close : null;
+      });
+      document.querySelector('[data-wiki-toggle-document-info]')?.click();
       await waitFor('document_info_closed_after_lint', () => !document.querySelector('.wiki-document-info-drawer'));
+      await waitFor('document_info_self_toggle_focus_restored', () => {
+        const opener = document.querySelector('[data-wiki-toggle-document-info]');
+        return document.activeElement === opener ? opener : null;
+      });
 
       document.querySelector('[data-wiki-new-page]')?.click();
       markStep('new_wiki_form');
@@ -848,6 +898,7 @@ function buildLifecycleExpression() {
         ok: true,
         page: { url: location.href, title: document.title },
         addDataSource: openedAddDataSource,
+        addDataFocusEvidence,
         rawPath,
         targetPath,
         beforeRevision,
@@ -867,6 +918,7 @@ function buildLifecycleExpression() {
         scrollTailMarker,
         revisionUiAbsent,
         lintPanelOpen: Boolean(lintPanel.open),
+        documentInfoSelfToggleFocusRestored: true,
         lintSummary,
         newWikiFormRendered,
         newWikiManagementMode: String(managementSelect?.value || ''),
@@ -1032,6 +1084,8 @@ async function main() {
     assert(String(result.page?.title || '').trim().length > 0, 'Electron page title should be present');
     assert(result.addDataSource?.path === 'raw/data-add-paste-source.md' && result.addDataSource?.title === 'Data Add Paste Source' && result.addDataSource?.headingFocused === true,
       `paste Source-only intake should reopen the created raw Source: ${JSON.stringify(result.addDataSource)}`);
+    assert(Object.values(result.addDataFocusEvidence || {}).filter(Boolean).length === 6,
+      `data-add rerenders must preserve a logical focus target across controls and Back transitions: ${JSON.stringify(result.addDataFocusEvidence)}`);
     assert(result.savedRevision === result.beforeRevision + 1, `Source save should create exactly one revision: ${JSON.stringify(result)}`);
     assert(result.optimisticPayloadGuarded === true, 'stale Source revision/hash payload should be rejected');
     assert(result.reviewEvidence?.editorCount === 1, `change-set review should render exactly one editable draft: ${JSON.stringify(result.reviewEvidence)}`);
@@ -1081,6 +1135,7 @@ async function main() {
     assert(result.directEditRevision >= 2, `direct Wiki edit should increment current-state metadata: ${result.directEditRevision}`);
     assert(result.revisionUiAbsent === true, `revision history UI must be absent: ${JSON.stringify(result)}`);
     assert(result.lintPanelOpen === true && String(result.lintSummary || '').length > 0, `lint UI should open: ${JSON.stringify(result)}`);
+    assert(result.documentInfoSelfToggleFocusRestored === true, 'closing Document Info with its own toggle should restore focus to the persistent opener');
     assert(result.newWikiFormRendered === true, 'direct new Wiki form should be visibly rendered');
     assert(String(result.newWikiManagementMode || '').length > 0, 'new Wiki form should render management mode');
     await client.send('Emulation.setDeviceMetricsOverride', {
@@ -1143,13 +1198,44 @@ async function main() {
         await waitFor('refresh_started', () => document.body.getAttribute('aria-busy') === 'true', 5000);
         await waitFor('refresh_complete', () => document.body.getAttribute('aria-busy') !== 'true');
         document.querySelector('[data-knowledge-tab="wiki"]')?.click();
-        const search = await waitFor('wiki_search', () => document.getElementById('wikiDocSearch'));
+        let search = await waitFor('wiki_search', () => document.getElementById('wikiDocSearch'));
         search.value = 'KB Lifecycle UI';
         search.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+        search = await waitFor('wiki_search_after_broad_draft', () => document.getElementById('wikiDocSearch'));
+        search.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter' }));
+        await waitFor('responsive_search_fixtures', () => document.querySelectorAll('[data-wiki-search-result]').length >= searchFixtureCount + 1);
+        const immediateQuery = searchFixturePrefix + ' 18';
+        const immediatePath = 'wiki/fixtures/kb-lifecycle-responsive-18.md';
+        search = await waitFor('wiki_search_before_immediate_keyboard', () => document.getElementById('wikiDocSearch'));
+        search.value = immediateQuery;
+        search.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+        search = document.getElementById('wikiDocSearch');
+        search.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowDown' }));
+        search = document.getElementById('wikiDocSearch');
+        search.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter' }));
+        await waitFor('immediate_keyboard_selected_matching_result', () => (
+          document.querySelector('[data-wiki-markdown-doc="' + CSS.escape(immediatePath) + '"]')
+        ));
+        await waitFor('immediate_query_results_rendered', () => {
+          const rows = [...document.querySelectorAll('[data-wiki-search-result]')];
+          return rows.length === 1 && String(rows[0]?.dataset?.wikiSearchResult || '') === immediatePath ? rows[0] : null;
+        });
+        const immediateRows = [...document.querySelectorAll('[data-wiki-search-result]')];
+        const immediateActive = document.querySelector('[data-wiki-search-result].active');
+        const searchKeyboardEvidence = {
+          query: String(document.getElementById('wikiDocSearch')?.value || ''),
+          resultPaths: immediateRows.map((node) => String(node.dataset.wikiSearchResult || '')),
+          activePath: String(immediateActive?.dataset?.wikiSearchResult || ''),
+          activeDescendant: String(document.getElementById('wikiDocSearch')?.getAttribute('aria-activedescendant') || ''),
+          activeId: String(immediateActive?.id || '')
+        };
+        search = await waitFor('wiki_search_restore_broad_query', () => document.getElementById('wikiDocSearch'));
+        search.value = 'KB Lifecycle UI';
+        search.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+        search = document.getElementById('wikiDocSearch');
         search.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter' }));
         const row = await waitFor('target_row', () => [...document.querySelectorAll('[data-wiki-search-result]')]
           .find((node) => String(node.dataset.wikiSearchResult || '') === targetPath));
-        await waitFor('responsive_search_fixtures', () => document.querySelectorAll('[data-wiki-search-result]').length >= searchFixtureCount + 1);
         row.click();
         const host = await waitFor('reader_host', () => {
           const candidate = document.querySelector('[data-wiki-markdown-doc="' + CSS.escape(targetPath) + '"]');
@@ -1195,6 +1281,7 @@ async function main() {
           staleFreshness: String(document.querySelector('.wiki-page-header [data-wiki-freshness]')?.dataset?.wikiFreshness || ''),
           staleBanner: String(banner.textContent || '').replace(/\\s+/g, ' ').trim(),
           documentInfoControl: Boolean(document.querySelector('[data-wiki-toggle-document-info]')),
+          searchKeyboardEvidence,
           explorerWidth: Math.round(sidebar.getBoundingClientRect().width),
           keyboardResizeDelta: afterKeyboardWidth - beforeKeyboardWidth,
           commandBarLayout,
@@ -1211,13 +1298,20 @@ async function main() {
     assert(readerEvidence?.staleFreshness === 'needs_refresh', `changed Source should visibly stale the linked Wiki: ${JSON.stringify(readerEvidence)}`);
     assert(String(readerEvidence?.staleBanner || '').includes('자동 반영되지 않습니다'), `stale banner should explain manual review: ${JSON.stringify(readerEvidence)}`);
     assert(readerEvidence?.documentInfoControl === true, `reader should expose the document-info control: ${JSON.stringify(readerEvidence)}`);
+    assert(readerEvidence?.searchKeyboardEvidence?.query === 'KB Lifecycle UI responsive fixture 18'
+      && readerEvidence?.searchKeyboardEvidence?.resultPaths?.length === 1
+      && readerEvidence?.searchKeyboardEvidence?.resultPaths?.[0] === 'wiki/fixtures/kb-lifecycle-responsive-18.md'
+      && readerEvidence?.searchKeyboardEvidence?.activePath === 'wiki/fixtures/kb-lifecycle-responsive-18.md',
+    `newly typed Wiki query must drive immediate keyboard navigation: ${JSON.stringify(readerEvidence?.searchKeyboardEvidence)}`);
+    assert(readerEvidence?.searchKeyboardEvidence?.activeDescendant === readerEvidence?.searchKeyboardEvidence?.activeId,
+      `immediate Wiki keyboard navigation must expose the matching active descendant: ${JSON.stringify(readerEvidence?.searchKeyboardEvidence)}`);
     assert(Number(readerEvidence?.detailWidthRatio || 0) >= 0.7, `reader should own at least 70% of the Knowledge stage: ${JSON.stringify(readerEvidence)}`);
     assert(Number(readerEvidence?.readerWidth || 0) >= 760 && Number(readerEvidence?.readerWidth || 0) <= 860, `reader measure should stay between 760px and 860px: ${JSON.stringify(readerEvidence)}`);
     assert(Number(readerEvidence?.keyboardResizeDelta || 0) === 16, `resizer keyboard step should be 16px: ${JSON.stringify(readerEvidence)}`);
     assert(readerEvidence?.commandBarLayout?.height === 44 && readerEvidence?.commandBarLayout?.minHeight === '44px',
       `Knowledge command bar must retain the 44px contract: ${JSON.stringify(readerEvidence?.commandBarLayout)}`);
-    assert(Number(readerEvidence?.commandBarLayout?.controlCount || 0) >= 3 && Number(readerEvidence?.commandBarLayout?.topSpread || 0) <= 3,
-      `Knowledge command bar should keep visible primary controls on one line: ${JSON.stringify(readerEvidence?.commandBarLayout)}`);
+    assert(Number(readerEvidence?.commandBarLayout?.controlCount || 0) === 3 && Number(readerEvidence?.commandBarLayout?.topSpread || 0) <= 3,
+      `Knowledge command bar should expose exactly the tab switch, search, and action groups on one line: ${JSON.stringify(readerEvidence?.commandBarLayout)}`);
     assert(Number(readerEvidence?.commandBarLayout?.horizontalOverflow || 0) <= 1,
       `Knowledge command bar should not overflow horizontally: ${JSON.stringify(readerEvidence?.commandBarLayout)}`);
     assert(Number(readerEvidence?.horizontalOverflow || 0) <= 1 && readerEvidence?.revisionUiAbsent === true,

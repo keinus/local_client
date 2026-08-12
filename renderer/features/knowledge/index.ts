@@ -247,6 +247,7 @@ function createKnowledgeFeature(dependencies: any = {}) {
         findChangeSet: review.findChangeSet,
         folderDraftTargetPath: tree.folderDraftTargetPath,
         filteredPages: tree.filteredPages,
+        pages: tree.docs,
         handleTreeScroll: tree.handleTreeScroll,
         importKbZip: controller.importKbZip,
         isSingleMaterializeChangeSet: review.isSingleMaterializeChangeSet,
