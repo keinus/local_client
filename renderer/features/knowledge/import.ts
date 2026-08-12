@@ -552,6 +552,19 @@ function createKnowledgeImport(dependencies: any = {}) {
     renderKnowledgeSummaryAfterImport();
     renderKnowledgeSidebarAfterImport();
   }
+
+  function renderImportStatusHtml(job) {
+    return renderWikiImportStatusHtml(job);
+  }
+
+  function currentImportJob() {
+    return currentWikiImportPanelJob();
+  }
+
+  function currentKbImportJob() {
+    return currentWikiKbImportPanelJob();
+  }
+
   return {
     importErrorMessage: wikiImportErrorMessage,
     kbImportErrorMessage: wikiKbImportErrorMessage,
@@ -561,7 +574,11 @@ function createKnowledgeImport(dependencies: any = {}) {
     renderKbZipStatus,
     synchronizeJobs: synchronizeKnowledgeJobs,
     syncImportState: syncWikiImportState,
-    syncKbImportState: syncWikiKbImportState
+    syncKbImportState: syncWikiKbImportState,
+    renderImportStatusHtml,
+    renderKbZipStatusHtml,
+    currentImportJob,
+    currentKbImportJob
   };
 }
 

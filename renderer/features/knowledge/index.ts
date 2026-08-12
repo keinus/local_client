@@ -4,6 +4,7 @@ const { createKnowledgeLibrary } = require('./library');
 const { createKnowledgeTree } = require('./tree');
 const { createKnowledgeEditor } = require('./editor');
 const { createKnowledgeImport } = require('./import');
+const { createKnowledgeAddData } = require('./add-data');
 const { createKnowledgeView } = require('./view');
 const { createKnowledgeController } = require('./controller');
 const { bindKnowledgeEvents } = require('./events');
@@ -148,6 +149,13 @@ function createKnowledgeFeature(dependencies: any = {}) {
     }
   });
 
+  const addData = createKnowledgeAddData({
+    state,
+    esc: dependencies.esc,
+    escAttr: dependencies.escAttr,
+    slugifyClient: dependencies.slugifyClient
+  });
+
   view = createKnowledgeView({
     state,
     esc: dependencies.esc,
@@ -164,6 +172,7 @@ function createKnowledgeFeature(dependencies: any = {}) {
     editor,
     review,
     imports,
+    addData,
     layout,
     library,
     callbacks: {
@@ -184,6 +193,7 @@ function createKnowledgeFeature(dependencies: any = {}) {
     editor,
     review,
     imports,
+    addData,
     view,
     library,
     getAppApi: dependencies.getAppApi,
@@ -205,10 +215,12 @@ function createKnowledgeFeature(dependencies: any = {}) {
     return bindKnowledgeEvents({
       host: document.getElementById('view-knowledge'),
       state,
+      addData,
       layout,
       library,
       actions: {
         applyChangeSet: controller.applyChangeSet,
+        advanceKnowledgeAddData: (...args) => controller.advanceAddData?.(...args),
         bulkDeleteDocuments: controller.bulkDeleteDocuments,
         bulkMoveDocuments: controller.bulkMoveDocuments,
         cancelJob: controller.cancelJob,
@@ -276,6 +288,7 @@ function createKnowledgeFeature(dependencies: any = {}) {
         showNotice: view.showNotice,
         startMarkdownImport: controller.startMarkdownImport,
         selectImportFolder: controller.selectImportFolder,
+        submitKnowledgeAddData: (...args) => controller.submitAddData?.(...args),
         syncLayout: view.syncLayout,
         syncSourceDirtyUi: editor.syncSourceDirtyUi,
         treeLayer: tree.treeLayer,

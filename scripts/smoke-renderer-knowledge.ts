@@ -19,6 +19,7 @@ const moduleContracts = [
   ['renderer/features/knowledge/tree.ts', ['createKnowledgeTree']],
   ['renderer/features/knowledge/editor.ts', ['createKnowledgeEditor']],
   ['renderer/features/knowledge/import.ts', ['createKnowledgeImport']],
+  ['renderer/features/knowledge/add-data.ts', ['createKnowledgeAddData']],
   ['renderer/features/knowledge/view.ts', ['createKnowledgeView']],
   ['renderer/features/knowledge/controller.ts', ['createKnowledgeController']],
   ['renderer/features/knowledge/events.ts', ['bindKnowledgeEvents']],
@@ -530,6 +531,128 @@ function checkWikiSearchKeyboardSelection() {
   assert(library.readerScrollFor('wiki/narrow.md') === 39, 'reader scroll events must persist the selected document position');
 }
 
+async function checkKnowledgeAddDataDelegation() {
+  const { createKnowledgeAddData } = loadRendererModule(repoRoot, 'renderer/features/knowledge/add-data.ts');
+  const { bindKnowledgeEvents } = loadRendererModule(repoRoot, 'renderer/features/knowledge/events.ts');
+  const listeners = new Map();
+  const state: any = { knowledgeAddData: null };
+  const addData = createKnowledgeAddData({
+    state,
+    esc: String,
+    escAttr: String,
+    slugifyClient: (value) => String(value).toLowerCase().replace(/[^a-z0-9]+/g, '-')
+  });
+  let renderCount = 0;
+  let advanceCount = 0;
+  let submitCount = 0;
+  let focusCount = 0;
+  const fields = {
+    '[data-knowledge-add-data-paste-title]': { value: 'Delegated paste' },
+    '[data-knowledge-add-data-paste-tags]': { value: 'one, two' },
+    '[data-knowledge-add-data-paste-body]': { value: '# Body' }
+  };
+  const focusTarget = { focus() { focusCount += 1; } };
+  const resizeHost = {
+    addEventListener() {},
+    confirm() { return true; },
+    requestAnimationFrame(callback) { callback(); }
+  };
+  const document = {
+    defaultView: resizeHost,
+    documentElement: { classList: { add() {}, remove() {} } },
+    getElementById() { return null; }
+  };
+  const host = {
+    ownerDocument: document,
+    addEventListener(type, listener) {
+      const rows = listeners.get(type) || [];
+      rows.push(listener);
+      listeners.set(type, rows);
+    },
+    querySelector(selector) {
+      return fields[selector] || focusTarget;
+    },
+    querySelectorAll() { return []; }
+  };
+  bindKnowledgeEvents({
+    host,
+    state,
+    addData,
+    actions: {
+      advanceKnowledgeAddData() { advanceCount += 1; },
+      handleTreeScroll() {},
+      parseTags: (value) => String(value).split(',').map((tag) => tag.trim()).filter(Boolean),
+      renderWorkbench() { renderCount += 1; },
+      submitKnowledgeAddData() { submitCount += 1; }
+    }
+  });
+  const fire = (type, target) => {
+    for (const listener of listeners.get(type) || []) listener({ target });
+  };
+  const targetFor = (selector, dataset: any = {}, extra: any = {}) => ({
+    dataset,
+    closest(candidate) { return candidate === selector ? this : null; },
+    matches(candidate) { return String(candidate).split(',').map((value) => value.trim()).includes(selector); },
+    ...extra
+  });
+
+  fire('click', targetFor('[data-knowledge-add-data]'));
+  assert(addData.active().open === true && renderCount === 1, 'data-add open action must render');
+  fire('click', targetFor('[data-knowledge-add-data-mode]', { knowledgeAddDataMode: 'paste' }));
+  assert(addData.active().mode === 'paste', 'data-add mode action missing');
+  fire('input', targetFor('[data-knowledge-add-data-paste-title]'));
+  assert(addData.active().paste.title === 'Delegated paste', 'paste input delegation missing');
+  assert(addData.active().paste.tags.join('|') === 'one|two', 'paste tag parsing missing');
+  fire('input', targetFor('[data-knowledge-add-data-combined-title]', {}, { value: 'Delegated collection' }));
+  assert(addData.active().combinedTitle === 'Delegated collection', 'combined title input delegation missing');
+  fire('click', targetFor('[data-knowledge-add-data-next]'));
+  fire('click', targetFor('[data-knowledge-submit-add-data]'));
+  assert(advanceCount === 1, 'Next must delegate to Task 7 advance action');
+  assert(submitCount === 1, 'Submit must delegate to Task 7 submit action');
+  addData.goTo('review');
+  fire('click', targetFor('[data-knowledge-add-data-back]'));
+  assert(addData.active().step === 'select', 'Back must delegate to the flow state machine');
+  fire('click', targetFor('[data-knowledge-close-add-data]'));
+  assert(addData.active().open === false, 'data-add close action missing');
+  assert(focusCount >= 2, 'data-add open/close focus restoration missing');
+  addData.open('blank_wiki');
+  addData.goTo('wiki_review');
+  fire('click', targetFor('[data-knowledge-restart-add-data]'));
+  assert(addData.active().mode === 'files' && addData.active().step === 'select', 'confirmed restart must reset the flow');
+
+  const fileInput = targetFor('[data-knowledge-add-data-files]', {}, {
+    files: [{ name: 'Event.md', text: async () => 'event body' }]
+  });
+  fire('change', fileInput);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert(addData.active().candidates[0]?.title === 'Event', 'file input delegation missing');
+}
+
+function checkKnowledgeAddDataStartsClosed() {
+  const layer = { innerHTML: 'stale' };
+  const document = {
+    getElementById(id) { return id === 'knowledgeAddDataLayer' ? layer : null; }
+  };
+  const state: any = { knowledgeAddData: null };
+  const { createKnowledgeAddData } = loadRendererModule(repoRoot, 'renderer/features/knowledge/add-data.ts');
+  const { createKnowledgeView } = loadRendererModule(
+    repoRoot,
+    'renderer/features/knowledge/view.ts',
+    { document }
+  );
+  const addData = createKnowledgeAddData({ state, esc: String, escAttr: String });
+  const view = createKnowledgeView({
+    state,
+    addData,
+    tree: { filteredRawDocs() { return []; } },
+    review: {},
+    imports: {}
+  });
+  view.renderAddDataWorkspace();
+  assert(state.knowledgeAddData === null, 'workbench render must not activate a closed lazy data-add flow');
+  assert(layer.innerHTML === '', 'closed data-add layer must render empty');
+}
+
 function checkWikiOutlineNavigationPreservesReader() {
   const { bindKnowledgeEvents } = loadRendererModule(repoRoot, 'renderer/features/knowledge/events.ts');
   const listeners = new Map();
@@ -855,12 +978,14 @@ function checkKnowledgeFeature() {
   assertExactKeys(feature, facadeMembers, 'Knowledge feature API changed');
 }
 
-function main() {
+async function main() {
   checkExactKeyGuard();
   checkNavigationModes();
   checkKnowledgeLayoutPreferences();
   checkKnowledgeLibraryPreferences();
   checkWikiSearchKeyboardSelection();
+  await checkKnowledgeAddDataDelegation();
+  checkKnowledgeAddDataStartsClosed();
   checkWikiOutlineNavigationPreservesReader();
   checkWikiReaderHeaderCommands();
   const sources = readRendererSources(repoRoot);
@@ -930,12 +1055,19 @@ function main() {
   assertFactoryMembers('renderer/features/knowledge/import.ts', 'createKnowledgeImport', [
     'importErrorMessage', 'kbImportErrorMessage', 'renderImportPanel',
     'renderImportStatus', 'renderKbZipPanel', 'renderKbZipStatus',
-    'synchronizeJobs', 'syncImportState', 'syncKbImportState'
+    'synchronizeJobs', 'syncImportState', 'syncKbImportState',
+    'renderImportStatusHtml', 'renderKbZipStatusHtml', 'currentImportJob', 'currentKbImportJob'
+  ]);
+  assertFactoryMembers('renderer/features/knowledge/add-data.ts', 'createKnowledgeAddData', [
+    'open', 'close', 'setMode', 'readFiles', 'setPasteDraft', 'reviewRows',
+    'setCandidateIncluded', 'goTo', 'back', 'markProgress', 'markResult',
+    'setOrganization', 'setGrouping', 'setCombinedTitle', 'rememberChangeSetResult',
+    'active', 'renderWorkspace'
   ]);
   assertFactoryMembers('renderer/features/knowledge/view.ts', 'createKnowledgeView', [
     'mount', 'render', 'showNotice', 'renderSummary', 'renderWorkbench',
     'setDetailHtml', 'renderMarkdownHosts', 'refreshInputFocus', 'restoreInputFocus', 'syncLayout',
-    'renderImportStatuses', 'sourceDisplayTitle'
+    'renderImportStatuses', 'renderAddDataWorkspace', 'sourceDisplayTitle'
   ], guardedKnowledgeViewDependencies);
   assertFactoryMembers('renderer/features/knowledge/controller.ts', 'createKnowledgeController', [
     'getDocument', 'createDocument', 'onDraftSaved', 'openDocument',
@@ -960,9 +1092,7 @@ function main() {
   console.log(JSON.stringify({ ok: true }));
 }
 
-try {
-  main();
-} catch (err) {
+main().catch((err) => {
   console.error(`SMOKE FAIL: ${err?.message || err}`);
   process.exit(1);
-}
+});

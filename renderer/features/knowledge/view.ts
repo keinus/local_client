@@ -12,6 +12,7 @@ function createKnowledgeView(dependencies: any = {}) {
   const editor = dependencies.editor || {};
   const review = dependencies.review || {};
   const imports = dependencies.imports || {};
+  const addData = dependencies.addData || {};
   const layout = dependencies.layout || {};
   const library = dependencies.library || {};
   const callbacks = dependencies.callbacks || {};
@@ -1148,6 +1149,27 @@ function createKnowledgeView(dependencies: any = {}) {
     syncWikiLayout();
   }
 
+  function renderAddDataChangeSetReviews() {
+    const ids = state.knowledgeAddData?.changeSetIds || [];
+    return ids.map((id) => {
+      const changeSet = review.findChangeSet?.(id);
+      return changeSet
+        ? review.renderChangeSetReview?.(changeSet, { sourcePath: changeSet.sourcePath || '' }) || ''
+        : '';
+    }).join('');
+  }
+
+  function renderAddDataWorkspace() {
+    const host = document.getElementById('knowledgeAddDataLayer');
+    if (!host) return;
+    host.innerHTML = addData.renderWorkspace?.({
+      existingSources: tree.filteredRawDocs?.() || [],
+      importStatusHtml: imports.renderImportStatusHtml?.(imports.currentImportJob?.()) || '',
+      kbStatusHtml: imports.renderKbZipStatusHtml?.(imports.currentKbImportJob?.()) || '',
+      reviewHtml: renderAddDataChangeSetReviews()
+    }) || '';
+  }
+
   function renderKnowledgeWorkbench() {
     const sidebar = document.getElementById('knowledgeSidebar');
     const detail = document.getElementById('knowledgeDetail');
@@ -1165,6 +1187,7 @@ function createKnowledgeView(dependencies: any = {}) {
     renderWikiKnowledgeWorkbench(sidebar, detail);
     tree.restoreListScroll(listScrollSnapshot);
     editor.captureEditorBaseline();
+    renderAddDataWorkspace();
   }
 
   function renderKnowledgeView() {
@@ -1189,6 +1212,7 @@ function createKnowledgeView(dependencies: any = {}) {
     refreshInputFocus: focusWikiFolderDraftName,
     restoreInputFocus: restoreInputFocusAfterRender,
     renderImportStatuses: renderKnowledgeImportStatuses,
+    renderAddDataWorkspace,
     sourceDisplayTitle: wikiSourceDisplayTitle
   };
 }

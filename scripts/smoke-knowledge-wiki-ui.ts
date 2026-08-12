@@ -787,8 +787,8 @@ function main() {
   assert(/\.wiki-tree-action-menu\s*>\s*summary\s*\{[\s\S]*?width:\s*28px;/.test(knowledgeStylesText), 'wiki tree secondary actions should use a compact icon trigger');
   assert(/\.wiki-tree-page-shell\s*>\s*\.wiki-tree-action-menu,[\s\S]*?opacity:\s*0;/.test(knowledgeStylesText), 'wiki tree action menus should stay quiet until hover or focus');
   assert(knowledgeTreeText.includes('class="wiki-tree-more-icon"'), 'wiki tree action menus should use an icon instead of repeated management text');
-  assert(knowledgeEditorText.includes("'(max-width: 980px), (max-width: 1080px) and (orientation: portrait)'"), 'Knowledge stack mode should include 1080px portrait screens');
-  assert(/@media\s*\(min-width:\s*981px\)\s*and\s*\(max-width:\s*1080px\)\s*and\s*\(orientation:\s*portrait\)/.test(responsiveStylesText), 'Knowledge portrait breakpoint should stack the reader at 981-1080px');
+  assert(knowledgeEditorText.includes("'(max-width: 760px)'"), 'Knowledge stack mode should be limited to narrow screens');
+  assert(knowledgeEditorText.includes("'(min-width: 761px) and (max-width: 1179px)'"), 'Knowledge explorer drawer mode should cover compact desktop screens');
   assert(/\.wiki-page-markdown-section\s*\{[\s\S]*?height:\s*auto;[\s\S]*?overflow:\s*visible;/.test(knowledgeStylesText), 'wiki markdown section should not create a nested scroll surface');
   assert(/\.wiki-page-markdown-section\s+\.wiki-markdown-render-host\s*\{[\s\S]*?--chat-prose-size:\s*17px;[\s\S]*?height:\s*auto;[\s\S]*?overflow:\s*visible;/.test(knowledgeStylesText), 'wiki markdown host should use readable prose sizing and the page scroll surface');
   assert(/\.wiki-page-main\s*\{[\s\S]*?display:\s*block;[\s\S]*?min-height:\s*100%;[\s\S]*?overflow:\s*visible;/.test(knowledgeStylesText), 'wiki reader content should grow in normal document flow instead of clipping long markdown');

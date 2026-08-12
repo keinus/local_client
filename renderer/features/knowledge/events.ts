@@ -1,6 +1,6 @@
 const boundKnowledgeHosts = new WeakSet();
 
-function bindKnowledgeEvents({ host, state, layout = {}, library = {}, actions }: any = {}) {
+function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library = {}, actions }: any = {}) {
   if (!host || boundKnowledgeHosts.has(host)) return false;
   const document = host.ownerDocument || globalThis.document;
   const resizeHost = document?.defaultView || globalThis.window;
@@ -138,6 +138,19 @@ function bindKnowledgeEvents({ host, state, layout = {}, library = {}, actions }
     });
   }, true);
   host.addEventListener('input', (event) => {
+    if (event.target.matches?.('[data-knowledge-add-data-combined-title]')) {
+      addData.setCombinedTitle(event.target.value);
+      return;
+    }
+    if (event.target.matches?.(
+      '[data-knowledge-add-data-paste-title], [data-knowledge-add-data-paste-tags], [data-knowledge-add-data-paste-body]'
+    )) {
+      const title = host.querySelector('[data-knowledge-add-data-paste-title]')?.value || '';
+      const tags = host.querySelector('[data-knowledge-add-data-paste-tags]')?.value || '';
+      const bodyMarkdown = host.querySelector('[data-knowledge-add-data-paste-body]')?.value || '';
+      addData.setPasteDraft({ title, tags: parseTags(tags), bodyMarkdown });
+      return;
+    }
     if (event.target.id === 'wikiFolderDraftName') {
       state.wikiFolderDraft = {
         ...(state.wikiFolderDraft || {}),
@@ -200,6 +213,10 @@ function bindKnowledgeEvents({ host, state, layout = {}, library = {}, actions }
   });
 
   host.addEventListener('change', (event) => {
+    if (event.target.matches?.('[data-knowledge-add-data-files]')) {
+      void addData.readFiles(event.target.files).then(() => renderKnowledgeWorkbench());
+      return;
+    }
     if (event.target.matches?.('[id^="wikiDetail"]')) rememberWikiEditorDraftFromForm();
     if (![
       'wikiSearchScope',
@@ -482,6 +499,67 @@ function bindKnowledgeEvents({ host, state, layout = {}, library = {}, actions }
       host.querySelectorAll('.wiki-reader-more-actions[open]').forEach((menu) => {
         menu.open = false;
       });
+    }
+    const addDataOpen = event.target.closest('[data-knowledge-add-data]');
+    if (addDataOpen) {
+      addData.open();
+      renderKnowledgeWorkbench();
+      resizeHost.requestAnimationFrame?.(() => host.querySelector('[data-knowledge-add-data-layer] button, [data-knowledge-add-data-layer] input')?.focus());
+      return;
+    }
+    const addDataClose = event.target.closest('[data-knowledge-close-add-data]');
+    if (addDataClose) {
+      const returnSelector = addData.active().returnFocusSelector;
+      addData.close();
+      renderKnowledgeWorkbench();
+      resizeHost.requestAnimationFrame?.(() => host.querySelector(returnSelector)?.focus());
+      return;
+    }
+    const modeButton = event.target.closest('[data-knowledge-add-data-mode]');
+    if (modeButton) {
+      addData.setMode(modeButton.dataset.knowledgeAddDataMode || 'files');
+      renderKnowledgeWorkbench();
+      return;
+    }
+    const includeCandidate = event.target.closest('[data-knowledge-add-data-candidate]');
+    if (includeCandidate) {
+      addData.setCandidateIncluded(includeCandidate.dataset.knowledgeAddDataCandidate || '', includeCandidate.checked);
+      renderKnowledgeWorkbench();
+      return;
+    }
+    if (event.target.matches?.('[data-knowledge-add-data-organization]')) {
+      addData.setOrganization(event.target.value);
+      renderKnowledgeWorkbench();
+      return;
+    }
+    if (event.target.matches?.('[data-knowledge-add-data-grouping]')) {
+      addData.setGrouping(event.target.value);
+      renderKnowledgeWorkbench();
+      return;
+    }
+    const addDataBack = event.target.closest('[data-knowledge-add-data-back]');
+    if (addDataBack) {
+      addData.back();
+      renderKnowledgeWorkbench();
+      return;
+    }
+    const addDataNext = event.target.closest('[data-knowledge-add-data-next]');
+    if (addDataNext) {
+      actions.advanceKnowledgeAddData?.();
+      return;
+    }
+    const addDataSubmit = event.target.closest('[data-knowledge-submit-add-data]');
+    if (addDataSubmit) {
+      actions.submitKnowledgeAddData?.();
+      return;
+    }
+    const addDataRestart = event.target.closest('[data-knowledge-restart-add-data]');
+    if (addDataRestart) {
+      if (!resizeHost.confirm?.('현재 데이터 추가 초안을 지울까요?')) return;
+      state.knowledgeAddData = null;
+      addData.open();
+      renderKnowledgeWorkbench();
+      return;
     }
     const openListButton = event.target.closest('[data-knowledge-open-document-list]');
     if (openListButton) {
