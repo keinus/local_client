@@ -39,7 +39,10 @@ const VIEW_CASES = Object.freeze([
       '.wiki-explorer-head',
       '.wiki-explorer .wiki-navigator-tree-section',
       '.wiki-explorer-utilities',
-      '.knowledge-global-search input'
+      '.knowledge-global-search input',
+      '.wiki-page-markdown-section .markdown-viewer td',
+      '.wiki-document-info-drawer',
+      '.knowledge-add-data-workspace'
     ]
   },
   {
@@ -210,9 +213,11 @@ function snapshotExpression(viewCase) {
           width: Math.round(headerRect.width),
           height: Math.round(headerRect.height)
         },
+        mobilePane: document.querySelector('.knowledge-stage-body')?.dataset.mobilePane || '',
         sidebarRect: rectSnapshot('.knowledge-sidebar'),
         detailRect: rectSnapshot('.knowledge-detail'),
-        readerRect: rectSnapshot('.wiki-reader-content')
+        readerRect: rectSnapshot('.wiki-reader-content'),
+        documentInfoRect: rectSnapshot('.wiki-document-info-drawer')
       };
     })();
   `;
@@ -275,11 +280,15 @@ function assertSnapshot(snapshot, viewport, viewCase) {
   if (viewCase.key === 'knowledge' && viewport.width === 1440) {
     assert(snapshot.sidebarRect.width >= 180 && snapshot.sidebarRect.width <= 280, 'desktop Wiki explorer width drifted');
     assert(snapshot.detailRect.width >= snapshot.surfaceRect.width * 0.75, 'desktop reader lost dominant width');
+    assert(snapshot.documentInfoRect.width === 0, 'desktop reader gained a permanent document-info rail');
   }
   if (viewCase.key === 'knowledge' && viewport.width === 1024) {
     assert(snapshot.detailRect.width >= snapshot.surfaceRect.width * 0.9, '1024px reader should own the stage');
   }
   if (viewCase.key === 'knowledge' && viewport.width === 760) {
+    const listVisible = snapshot.sidebarRect.width > 0;
+    const detailVisible = snapshot.detailRect.width > 0;
+    assert(listVisible !== detailVisible, `Knowledge mobile list/detail panes overlapped in ${snapshot.mobilePane} mode`);
     assert(snapshot.headerRect.height <= 220, `Knowledge mobile command header is too tall: ${snapshot.headerRect.height}`);
     assert(
       snapshot.rootRect.height - snapshot.headerRect.height >= 500,

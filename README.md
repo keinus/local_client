@@ -128,8 +128,10 @@ Preset 기본값:
 
 Knowledge는 원본 자료와 정리된 Wiki 지식을 관리합니다.
 
-- 접고 220~420px로 조절할 수 있는 폴더/문서 혼합 Wiki 탐색기
-- 문서 한 번 클릭 또는 `Enter`로 여는 넓은 Wiki 리더와 상단 통합 검색
+- 기본 200px 문서 탐색기와 화면 대부분을 사용하는 Wiki reader/editor
+- 1180px 미만 문서 목록 drawer, 760px 이하 목록/문서 전환
+- 연결 Source, backlink/outlink, revision, claim/evidence, lint를 묶은 `문서 정보` drawer
+- `데이터 추가`에서 텍스트 파일, 붙여넣기, Markdown folder, KB ZIP, 빈 Wiki를 시작하는 단계형 흐름
 - Wiki page 생성, 직접 수정, AI 수정, 이동, 삭제, 정렬
 - folder 생성, 이름 변경, 삭제
 - tag, category, source 기준 필터
@@ -139,7 +141,6 @@ Knowledge는 원본 자료와 정리된 Wiki 지식을 관리합니다.
 - Raw Source 하나를 Wiki Markdown 초안 하나로 의미적으로 재구성하고, 제목·요약·태그·본문을 검토·편집
 - 원본 주요 내용의 `complete`/`incomplete`/`omitted` 검사 안내, 정확한 값 누락 및 자동 제외 내용 확인
 - `반영`으로 기존 Wiki 전체 교체, 충돌 감지와 전체 거절
-- 연결 Source 개수·최신성·변경안 생성을 확인하는 오버레이 패널
 - schema/lint로 stale claim, orphan page, 누락된 source link 점검
 - 긴 문서 chunk materialize
 - Markdown folder import

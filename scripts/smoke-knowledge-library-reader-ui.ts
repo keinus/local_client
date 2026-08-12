@@ -16,6 +16,13 @@ function functionSource(text, name, nextName) {
   return text.slice(start, end);
 }
 
+function markdownSection(text, startHeading, nextHeading) {
+  const start = text.indexOf(startHeading);
+  const end = text.indexOf(nextHeading, start + startHeading.length);
+  assert(start >= 0 && end > start, `unable to inspect ${startHeading}`);
+  return text.slice(start, end);
+}
+
 function main() {
   const view = read('renderer/features/knowledge/view.ts');
   const styles = read('renderer/styles-v3/60-knowledge.css');
@@ -23,6 +30,18 @@ function main() {
   const controller = read('renderer/features/knowledge/controller.ts');
   const events = read('renderer/features/knowledge/events.ts');
   const editor = read('renderer/features/knowledge/editor.ts');
+  const readmeKnowledge = markdownSection(read('README.md'), '### Knowledge', '### Agentic');
+  const manualKnowledge = markdownSection(read('manual.md'), '## 3.2 Knowledge', '## 3.3 Admin');
+  const testSpecKnowledge = markdownSection(read('qs-test-spec.md'), '### QS-KNOW-001', '### QS-ADMIN-001');
+  for (const phrase of ['데이터 추가', '문서 정보', '200px', '1180px', '760px']) {
+    assert(readmeKnowledge.includes(phrase), `README Knowledge section missing ${phrase}`);
+  }
+  for (const phrase of ['데이터 추가', '문서 정보', '.md', '.markdown', '.txt']) {
+    assert(manualKnowledge.includes(phrase), `manual Knowledge section missing ${phrase}`);
+  }
+  for (const phrase of ['데이터 추가', '문서 정보', '200px', '1180px', '760px']) {
+    assert(testSpecKnowledge.includes(phrase), `QS-KNOW-001 missing ${phrase}`);
+  }
   assert(view.includes('data-knowledge-open-document-list'), 'document-list action missing');
   assert(responsive.includes('@media (max-width: 1179px)'), '1180px explorer breakpoint missing');
   assert(responsive.includes('@media (max-width: 760px)'), '760px pane breakpoint missing');

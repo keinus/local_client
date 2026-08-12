@@ -149,6 +149,8 @@ const suites = [
   electronScript('smoke-wiki-import-folder'),
   electronScript('smoke-wiki-rest-api'),
   nodeScript('smoke-knowledge-wiki-ui'),
+  nodeScript('smoke-knowledge-library-reader-ui'),
+  nodeScript('smoke-knowledge-add-data-flow-ui'),
   nodeScript('smoke-knowledge-kb-lifecycle-ui'),
   nodeScript('smoke-admin-diagnostics-ui'),
   nodeScript('smoke-slate-theme'),

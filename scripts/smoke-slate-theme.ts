@@ -105,12 +105,18 @@ function checkAgenticTheme() {
 }
 
 function checkKnowledgeTheme() {
-  const knowledge = read('renderer/styles-v3/60-knowledge.css');
+  const knowledge = [
+    read('renderer/styles-v3/60-knowledge.css'),
+    read('renderer/styles-v3/90-responsive.css')
+  ].join('\n');
   assertIncludes(knowledge, '#view-knowledge {', 'Knowledge theme scope missing');
   assertIncludes(knowledge, '.knowledge-detail-host', 'Knowledge detail host selector missing');
   assertIncludes(knowledge, '.wiki-explorer', 'Knowledge explorer selector missing');
   assertIncludes(knowledge, '.knowledge-editor-panel', 'Knowledge editor selector missing');
   assertIncludes(knowledge, '.wiki-change-set-review', 'Knowledge review selector missing');
+  assert(knowledge.includes('.wiki-document-info-drawer'), 'Knowledge document-info surface missing');
+  assert(knowledge.includes('.knowledge-add-data-workspace'), 'Knowledge data-add surface missing');
+  assert(!/\.wiki-page-markdown-section[^}]*background:\s*(?:#fff|white)/i.test(knowledge), 'Wiki reader returned to a white surface');
   assert(!/background:\s*#(?:fff|ffffff|fbfcfc|eef5f4|edf7f5)/i.test(knowledge), 'Knowledge retained a light work surface');
   assertExcludesAny(knowledge, LEGACY_KNOWLEDGE_ACCENTS, 'Knowledge');
 }
