@@ -611,26 +611,26 @@
     margin: 0;
   }
 
-  .knowledge-shell-header {
+  #view-knowledge .knowledge-shell-header {
     height: auto;
     min-height: 58px;
     padding: 8px 10px;
   }
 
-  .knowledge-shell-actions {
+  #view-knowledge .knowledge-shell-actions {
     align-items: stretch;
     flex-direction: column;
     gap: 8px;
   }
 
-  .knowledge-shell-toolbar {
+  #view-knowledge .knowledge-shell-toolbar {
     grid-template-columns: minmax(0, 1fr);
     gap: 8px;
     border-bottom: 0;
     padding: 0;
   }
 
-  .knowledge-global-search {
+  #view-knowledge .knowledge-global-search {
     position: static;
     left: auto;
     width: 100%;
@@ -639,27 +639,27 @@
     margin-inline: 0;
   }
 
-  .knowledge-tab-switch {
+  #view-knowledge .knowledge-tab-switch {
     width: 100%;
   }
 
-  .knowledge-shell-action-buttons {
+  #view-knowledge .knowledge-shell-action-buttons {
     display: grid;
     width: 100%;
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
-  .knowledge-shell-action-buttons button,
-  .knowledge-mobile-utility-actions,
-  .knowledge-mobile-utility-actions > summary {
+  #view-knowledge .knowledge-shell-action-buttons button,
+  #view-knowledge .knowledge-mobile-utility-actions,
+  #view-knowledge .knowledge-mobile-utility-actions > summary {
     width: 100%;
   }
 
-  .knowledge-mobile-utility-actions {
+  #view-knowledge .knowledge-mobile-utility-actions {
     display: block;
   }
 
-  .knowledge-mobile-utility-actions > summary {
+  #view-knowledge .knowledge-mobile-utility-actions > summary {
     display: inline-flex;
     min-height: 38px;
     align-items: center;

@@ -94,15 +94,14 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 50px;
+  gap: var(--v3-space-2);
   justify-self: end;
-  transform: translateX(24px);
+  transform: none;
 }
 
 .knowledge-global-search {
-  position: absolute;
-  left: calc(50% - 161px);
-  width: 360px;
+  position: static;
+  width: min(360px, 100%);
   max-width: 100%;
   justify-self: center;
 }
@@ -315,6 +314,11 @@
   max-height: none;
   overflow: hidden;
   padding: 6px;
+}
+
+#view-knowledge .wiki-source-tree-section {
+  border-color: var(--v3-line);
+  background: var(--v3-nav);
 }
 
 #view-knowledge .wiki-explorer .wiki-navigator-tree-section {
@@ -1556,6 +1560,35 @@
   font-family: var(--v3-font-mono);
   font-size: 12px;
   line-height: 1.6;
+}
+
+#view-knowledge .knowledge-body-field textarea {
+  border-color: var(--v3-line-strong);
+  color: var(--v3-text);
+  background: var(--v3-surface-soft);
+  caret-color: var(--v3-text);
+}
+
+#view-knowledge .wiki-body-size-meter {
+  border-color: var(--v3-line);
+  color: var(--v3-text-soft);
+  background: var(--v3-surface-strong);
+}
+
+#view-knowledge .wiki-body-size-meter.good {
+  border-color: var(--v3-accent);
+  background: var(--v3-accent-soft);
+}
+
+#view-knowledge .wiki-body-size-meter.danger {
+  border-color: var(--v3-danger);
+  color: var(--v3-danger);
+  background: var(--v3-danger-soft);
+}
+
+#view-knowledge .wiki-body-size-meter strong,
+#view-knowledge .wiki-body-size-label {
+  color: var(--v3-text);
 }
 
 .wiki-source-split-editor,

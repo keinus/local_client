@@ -69,6 +69,9 @@ const FIDELITY_PAGES = [
 ];
 const FIDELITY_TOP_LEVEL_FOLDERS = ['security', 'detections', 'mitigations', 'guides', 'references', 'runbooks', 'techniques', 'templates'];
 const FIDELITY_EXPECTED_PATHS = FIDELITY_PAGES.map(([title]) => `${FIDELITY_FIXTURE_ROOT}/${title}.md`);
+const SOURCE_FIXTURE_PATH = 'raw/fidelity-source-contrast.md';
+const SOURCE_FIXTURE_TITLE = 'Knowledge Source Contrast Fixture';
+const SOURCE_FIXTURE_BODY = '# Source contrast fixture\n\nThis text must remain readable on the Source editor surface.';
 
 function assertNear(actual, expected, tolerance, label) {
   assert(Math.abs(Number(actual) - expected) <= tolerance, `${label}: expected ${expected}±${tolerance}, received ${actual}`);
@@ -166,12 +169,16 @@ async function createFixture(client) {
         const pages = ${JSON.stringify(FIDELITY_PAGES)};
         const topLevelFolders = ${JSON.stringify(FIDELITY_TOP_LEVEL_FOLDERS)};
         const appApi = window.appApi;
-        for (const method of ['wikiListDocs', 'wikiGetDoc', 'wikiCreateDoc', 'wikiDeleteDoc', 'wikiCreateFolder', 'wikiDeleteFolder']) {
+        for (const method of ['wikiListDocs', 'wikiGetDoc', 'wikiCreateDoc', 'wikiDeleteDoc', 'wikiCreateFolder', 'wikiDeleteFolder', 'wikiAddRawSource']) {
           if (typeof appApi?.[method] !== 'function') throw new Error('fixture_api_missing:' + method);
         }
         const rows = await appApi.wikiListDocs({ layer: 'wiki', status: 'active', limit: 1000 });
         if ((rows || []).some((row) => ${JSON.stringify(FIDELITY_EXPECTED_PATHS)}.includes(String(row?.path || '')))) {
           throw new Error('fixture_path_collision:' + root);
+        }
+        const rawRows = await appApi.wikiListDocs({ layer: 'raw', status: 'active', limit: 1000 });
+        if ((rawRows || []).some((row) => String(row?.path || '') === ${JSON.stringify(SOURCE_FIXTURE_PATH)})) {
+          throw new Error('fixture_path_collision:' + ${JSON.stringify(SOURCE_FIXTURE_PATH)});
         }
         ownershipClaimed = true;
         for (const name of topLevelFolders) {
@@ -200,18 +207,35 @@ async function createFixture(client) {
             throw new Error('fixture_marker_not_confirmed:' + pathValue);
           }
         }
+        const rawResult = await appApi.wikiAddRawSource({
+          path: ${JSON.stringify(SOURCE_FIXTURE_PATH)},
+          title: ${JSON.stringify(SOURCE_FIXTURE_TITLE)},
+          summary: 'Rendered Source contrast fixture.',
+          tags: ['fidelity', 'source-contrast'],
+          bodyMarkdown: ${JSON.stringify(SOURCE_FIXTURE_BODY)}
+        });
+        const storedRaw = await appApi.wikiGetDoc({ path: ${JSON.stringify(SOURCE_FIXTURE_PATH)} });
+        if (String(rawResult?.path || '') !== ${JSON.stringify(SOURCE_FIXTURE_PATH)} || String(storedRaw?.path || '') !== ${JSON.stringify(SOURCE_FIXTURE_PATH)}) {
+          throw new Error('fixture_create_not_confirmed:' + ${JSON.stringify(SOURCE_FIXTURE_PATH)});
+        }
+        if (!Array.isArray(storedRaw?.tags) || !storedRaw.tags.includes('source-contrast')) {
+          throw new Error('fixture_marker_not_confirmed:' + ${JSON.stringify(SOURCE_FIXTURE_PATH)});
+        }
         return {
           ownershipClaimed,
           root,
           selectedPath: ${JSON.stringify(FIDELITY_SELECTED_PATH)},
+          rawPath: ${JSON.stringify(SOURCE_FIXTURE_PATH)},
           expectedPaths: ${JSON.stringify(FIDELITY_EXPECTED_PATHS)},
-          pageCount: pages.length
+          pageCount: pages.length,
+          rawCreated: true
         };
       } catch (err) {
         return {
           ownershipClaimed,
           root: ${JSON.stringify(FIDELITY_FIXTURE_ROOT)},
           selectedPath: ${JSON.stringify(FIDELITY_SELECTED_PATH)},
+          rawPath: ${JSON.stringify(SOURCE_FIXTURE_PATH)},
           expectedPaths: ${JSON.stringify(FIDELITY_EXPECTED_PATHS)},
           fixtureError: String(err?.stack || err?.message || err)
         };
@@ -236,12 +260,23 @@ async function cleanupFixture(client) {
         }
       }
       for (const row of owned) await appApi.wikiDeleteDoc({ path: String(row.path) });
+      const rawRows = await appApi.wikiListDocs({ layer: 'raw', status: 'active', limit: 1000 });
+      const ownedRaw = (rawRows || []).find((row) => String(row?.path || '') === ${JSON.stringify(SOURCE_FIXTURE_PATH)});
+      if (ownedRaw) {
+        const storedRaw = await appApi.wikiGetDoc({ path: ${JSON.stringify(SOURCE_FIXTURE_PATH)} });
+        if (!Array.isArray(storedRaw?.tags) || !storedRaw.tags.includes('source-contrast')) {
+          throw new Error('fixture_cleanup_ownership_mismatch:' + ${JSON.stringify(SOURCE_FIXTURE_PATH)});
+        }
+        await appApi.wikiDeleteDoc({ path: ${JSON.stringify(SOURCE_FIXTURE_PATH)} });
+      }
       for (const name of ${JSON.stringify(FIDELITY_TOP_LEVEL_FOLDERS)}) {
         await appApi.wikiDeleteFolder({ layer: 'wiki', path: 'wiki/' + name });
       }
       const remaining = await appApi.wikiListDocs({ layer: 'wiki', status: 'active', limit: 1000 });
       if ((remaining || []).some((row) => expectedPaths.has(String(row?.path || '')))) throw new Error('fixture_cleanup_failed:' + ${JSON.stringify(FIDELITY_FIXTURE_ROOT)});
-      return { removed: true, removedDocumentCount: owned.length };
+      const remainingRaw = await appApi.wikiListDocs({ layer: 'raw', status: 'active', limit: 1000 });
+      if ((remainingRaw || []).some((row) => String(row?.path || '') === ${JSON.stringify(SOURCE_FIXTURE_PATH)})) throw new Error('fixture_cleanup_failed:' + ${JSON.stringify(SOURCE_FIXTURE_PATH)});
+      return { removed: true, removedDocumentCount: owned.length + (ownedRaw ? 1 : 0) };
     })()
   `, 'cleanup_fixture');
 }
@@ -346,6 +381,95 @@ async function collectEvidence(client) {
   })()`, 'collect_evidence');
 }
 
+async function prepareSourceContrastState(client) {
+  await setViewport(client, 1586, 992);
+  return evaluateWithDiagnostics(client, `
+    (async () => {
+      const rawPath = ${JSON.stringify(SOURCE_FIXTURE_PATH)};
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const waitFor = async (label, predicate, timeoutMs = 30000) => {
+        const started = Date.now();
+        while (Date.now() - started < timeoutMs) {
+          const value = await predicate();
+          if (value) return value;
+          await wait(100);
+        }
+        throw new Error('source_contrast_state_timeout:' + label);
+      };
+      const parseColor = (value) => {
+        const parts = String(value || '').match(/[\\d.]+/g)?.map(Number) || [];
+        return { r: parts[0] || 0, g: parts[1] || 0, b: parts[2] || 0, a: parts.length > 3 ? parts[3] : 1 };
+      };
+      const composite = (foreground, background) => {
+        const alpha = foreground.a + background.a * (1 - foreground.a);
+        if (!alpha) return { r: 0, g: 0, b: 0, a: 0 };
+        return {
+          r: (foreground.r * foreground.a + background.r * background.a * (1 - foreground.a)) / alpha,
+          g: (foreground.g * foreground.a + background.g * background.a * (1 - foreground.a)) / alpha,
+          b: (foreground.b * foreground.a + background.b * background.a * (1 - foreground.a)) / alpha,
+          a: alpha
+        };
+      };
+      const effectiveBackground = (element) => {
+        let result = parseColor(getComputedStyle(element).backgroundColor);
+        let parent = element.parentElement;
+        while (result.a < 0.999 && parent) {
+          result = composite(result, parseColor(getComputedStyle(parent).backgroundColor));
+          parent = parent.parentElement;
+        }
+        return result.a < 0.999 ? composite(result, { r: 255, g: 255, b: 255, a: 1 }) : result;
+      };
+      const luminance = (color) => {
+        const channel = (value) => {
+          const normalized = value / 255;
+          return normalized <= 0.04045 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4;
+        };
+        return 0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b);
+      };
+      const styleEvidence = (selector) => {
+        const element = document.querySelector(selector);
+        if (!element) throw new Error('source_contrast_selector_missing:' + selector);
+        const style = getComputedStyle(element);
+        const foreground = parseColor(style.color);
+        const background = effectiveBackground(element);
+        const light = luminance(foreground);
+        const dark = luminance(background);
+        return {
+          selector,
+          color: style.color,
+          backgroundColor: style.backgroundColor,
+          effectiveBackground: background,
+          backgroundLuminance: dark,
+          contrast: (Math.max(light, dark) + 0.05) / (Math.min(light, dark) + 0.05)
+        };
+      };
+
+      const rawTrigger = await waitFor('raw_trigger', () => document.querySelector('[data-knowledge-tab="raw"]'));
+      rawTrigger.click();
+      await waitFor('raw_tab', () => document.querySelector('[data-knowledge-tab="raw"].active'));
+      const search = await waitFor('raw_search', () => document.getElementById('wikiRawSearch'));
+      if (search.value !== '') {
+        search.value = '';
+        search.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward', data: null }));
+      }
+      const row = await waitFor('raw_row', () => [...document.querySelectorAll('[data-wiki-select-doc]')]
+        .find((element) => String(element.dataset.wikiSelectDoc || '') === rawPath));
+      row.click();
+      await waitFor('source_editor', () => [...document.querySelectorAll('[data-wiki-source-body]')]
+        .find((element) => String(element.dataset.wikiSourceBody || '') === rawPath));
+      await waitFor('source_meter', () => document.querySelector('[data-wiki-raw-body-size-meter]'));
+
+      return {
+        selectedPath: [...document.querySelectorAll('[data-wiki-source-body]')]
+          .find((element) => String(element.dataset.wikiSourceBody || '') === rawPath)?.dataset.wikiSourceBody || '',
+        tree: styleEvidence('.wiki-source-tree-section'),
+        textarea: styleEvidence('[data-wiki-source-body]'),
+        meter: styleEvidence('[data-wiki-raw-body-size-meter]')
+      };
+    })()
+  `, 'prepare_source_contrast_state');
+}
+
 async function prepareResponsiveReferenceState(client, width, height, options: any = {}) {
   await setViewport(client, width, height);
   return evaluateWithDiagnostics(client, `
@@ -385,6 +509,22 @@ async function prepareResponsiveReferenceState(client, width, height, options: a
       const body = document.body.getBoundingClientRect();
       const sidebar = document.querySelector('.knowledge-sidebar')?.getBoundingClientRect();
       const detail = document.querySelector('.knowledge-detail')?.getBoundingClientRect();
+      const rect = (element) => {
+        const value = element?.getBoundingClientRect();
+        return value ? { left: value.left, top: value.top, right: value.right, bottom: value.bottom, width: value.width, height: value.height } : null;
+      };
+      const commandBar = rect(document.querySelector('.knowledge-shell-toolbar'));
+      const commandControls = [
+        document.querySelector('.knowledge-tab-switch'),
+        document.querySelector('.knowledge-global-search:not(.hidden)'),
+        document.querySelector('.knowledge-shell-action-buttons')
+      ].filter(Boolean).map((element) => ({ className: element.className, ...rect(element) }));
+      const overlaps = commandControls.flatMap((first, index) => commandControls.slice(index + 1).map((second) => ({
+        first: first.className,
+        second: second.className,
+        area: Math.max(0, Math.min(first.right, second.right) - Math.max(first.left, second.left))
+          * Math.max(0, Math.min(first.bottom, second.bottom) - Math.max(first.top, second.top))
+      }))).filter((item) => item.area > 1);
       return {
         viewport: { width: innerWidth, height: innerHeight },
         selectedPath: document.querySelector('[data-wiki-markdown-doc]')?.dataset.wikiMarkdownDoc || '',
@@ -398,6 +538,11 @@ async function prepareResponsiveReferenceState(client, width, height, options: a
         sidebarWidth: Math.round(sidebar?.width || 0),
         detailWidth: Math.round(detail?.width || 0),
         documentOverflowX: Math.max(0, Math.round(document.documentElement.scrollWidth - body.width)),
+        commandBar,
+        commandControls,
+        commandControlOverlaps: overlaps,
+        commandControlsContained: commandControls.every((control) => control.left >= commandBar.left - 1 && control.right <= commandBar.right + 1),
+        commandControlsStacked: commandControls.every((control, index) => index === 0 || control.top >= commandControls[index - 1].bottom - 1),
         mobileBackVisible: (() => {
           const element = document.querySelector('[data-knowledge-mobile-back]');
           return Boolean(element && getComputedStyle(element).display !== 'none');
@@ -419,6 +564,16 @@ function assertEvidence(evidence) {
   assert(evidence.documentInfoOpen === false, 'Document Info must be closed');
   const lefts = evidence.commandBarControlOrder.map((control) => control.left);
   assert(lefts.every((left, index) => index === 0 || left > lefts[index - 1]), `command bar controls out of order: ${JSON.stringify(evidence.commandBarControlOrder)}`);
+}
+
+function assertSourceContrast(evidence) {
+  assert(evidence.selectedPath === SOURCE_FIXTURE_PATH, `Source selection changed: ${evidence.selectedPath}`);
+  for (const item of [evidence.textarea, evidence.meter]) {
+    assert(item.contrast >= 4.5, `${item.selector} contrast is ${item.contrast.toFixed(2)}:1 (${item.color} on ${item.backgroundColor})`);
+  }
+  for (const item of [evidence.tree, evidence.textarea, evidence.meter]) {
+    assert(item.backgroundLuminance < 0.35, `${item.selector} resolved to a light surface (${item.backgroundColor})`);
+  }
 }
 
 async function capture(client, fileName = 'knowledge-reader-1586x992.png', options: any = {}) {
@@ -458,6 +613,7 @@ async function runFidelity(port) {
     assert(!fixture?.fixtureError, `fixture setup failed: ${fixture?.fixtureError}`);
     assert(fixture?.ownershipClaimed === true, `fixture ownership was not claimed: ${JSON.stringify(fixture)}`);
     assert(fixture?.pageCount === 5, `fixture page count changed: ${JSON.stringify(fixture)}`);
+    assert(fixture?.rawCreated === true, `Source fixture was not created: ${JSON.stringify(fixture)}`);
     stage = 'fixture_reload';
     await client.send('Page.reload');
     await waitForReady(client);
@@ -477,6 +633,8 @@ async function runFidelity(port) {
     assert(responsive1024.explorerDrawer === 'open' && responsive1024.documentListExpanded === 'true', `1024 explorer drawer state changed: ${JSON.stringify(responsive1024)}`);
     assert(responsive1024.backdropVisible === true && responsive1024.sidebarWidth > 0, `1024 explorer drawer is not visible: ${JSON.stringify(responsive1024)}`);
     assert(responsive1024.documentOverflowX <= 1, `1024 horizontal overflow: ${responsive1024.documentOverflowX}`);
+    assert(responsive1024.commandControlOverlaps.length === 0, `1024 command bar controls overlap: ${JSON.stringify(responsive1024.commandControlOverlaps)}`);
+    assert(responsive1024.commandControlsContained === true, `1024 command bar controls escape the toolbar: ${JSON.stringify(responsive1024.commandControls)}`);
     const capture1024 = await capture(client, 'knowledge-reader-1024x800.png', { restoreExplorerFocus: true });
     stage = 'responsive_760';
     const responsive760 = await prepareResponsiveReferenceState(client, 760, 900);
@@ -484,9 +642,17 @@ async function runFidelity(port) {
     assert(responsive760.mobilePane === 'detail' && responsive760.detailWidth > 0 && responsive760.sidebarWidth === 0, `760 detail pane changed: ${JSON.stringify(responsive760)}`);
     assert(responsive760.mobileBackVisible === true, '760 목록으로 control is not visible');
     assert(responsive760.documentOverflowX <= 1, `760 horizontal overflow: ${responsive760.documentOverflowX}`);
+    assert(responsive760.commandControlOverlaps.length === 0, `760 command bar controls overlap: ${JSON.stringify(responsive760.commandControlOverlaps)}`);
+    assert(responsive760.commandControlsContained === true, `760 command bar controls escape the toolbar: ${JSON.stringify(responsive760.commandControls)}`);
+    assert(responsive760.commandControlsStacked === true, `760 command bar controls are not stacked: ${JSON.stringify(responsive760.commandControls)}`);
     const capture760 = await capture(client, 'knowledge-reader-760x900.png');
+    stage = 'source_contrast';
+    const sourceContrast = await prepareSourceContrastState(client);
+    const sourceCapture = await capture(client, 'knowledge-source-1586x992.png');
+    assertSourceContrast(sourceContrast);
     evidence.responsive = { '1024x800': responsive1024, '760x900': responsive760 };
-    evidence.capturePaths = [capturePath, capture1024, capture760];
+    evidence.sourceContrast = sourceContrast;
+    evidence.capturePaths = [capturePath, capture1024, capture760, sourceCapture];
     fs.writeFileSync(path.join(outputDir, 'knowledge-reader-1586x992.geometry.json'), `${JSON.stringify(evidence, null, 2)}\n`);
   } catch (err) {
     failure = new Error(`${stage}:${err.message || err}`);
