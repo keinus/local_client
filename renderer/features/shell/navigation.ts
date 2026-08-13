@@ -12,7 +12,7 @@ const MENU = [
   { key: 'admin', label: 'Admin', detail: '런타임 설정' }
 ];
 
-const PROMPT_AUTOSIZE_CHAR_LIMIT = 32 * 1024;
+const PROMPT_AUTOSIZE_CHAR_LIMIT = 8 * 1024;
 
 function createShellNavigation({
   state,
@@ -94,7 +94,10 @@ function createShellNavigation({
     const requested = Number(requestedMaxHeight);
     const maxHeight = Number.isFinite(requested) && requested > 0 ? requested : defaultMaxHeight;
     promptEl.style.setProperty('--workspace-prompt-max-height', `${maxHeight}px`);
-    if (String(promptEl.value || '').length >= PROMPT_AUTOSIZE_CHAR_LIMIT) {
+    const promptLength = typeof promptEl.textLength === 'number'
+      ? promptEl.textLength
+      : String(promptEl.value || '').length;
+    if (promptLength >= PROMPT_AUTOSIZE_CHAR_LIMIT) {
       promptEl.style.height = `${maxHeight}px`;
       promptEl.style.overflowY = 'auto';
       return;

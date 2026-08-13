@@ -40,6 +40,16 @@ function bindAgenticToggleEvent({ host, actions }: any = {}) {
 function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard }: any = {}) {
   if (!host || eventBoundHosts.has(host)) return;
   eventBoundHosts.add(host);
+  let promptResizeFrame = 0;
+
+  function schedulePromptResize() {
+    if (promptResizeFrame) return;
+    promptResizeFrame = window.requestAnimationFrame(() => {
+      promptResizeFrame = 0;
+      actions.resizePrompt();
+    });
+  }
+
   host.addEventListener('click', (event) => {
     const target = event.target;
     if (target?.closest?.('[data-agentic-task-inbox-toggle]')) {
@@ -254,7 +264,7 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       actions.renderAgenticHistoryListMount();
     } else if (event.target?.id === 'agenticTaskPrompt') {
       state.agenticTaskDraft = String(event.target.value || '');
-      actions.resizePrompt(event.target);
+      schedulePromptResize();
     } else if (event.target?.id === 'agenticGitCommitMessage') {
       state.agenticGitCommitMessage = String(event.target.value || '');
     } else if (event.target?.id === 'agenticGitWorktreeName') {

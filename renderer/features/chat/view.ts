@@ -28,7 +28,7 @@ const {
   prepareChatTextAttachment
 } = require('../../shared/attachments');
 
-const CHAT_PROMPT_AUTOSIZE_CHAR_LIMIT = 32 * 1024;
+const CHAT_PROMPT_AUTOSIZE_CHAR_LIMIT = 8 * 1024;
 
 function createChatView({
   state,
@@ -203,7 +203,10 @@ function createChatView({
     const maxHeight = workspacePromptMaxHeight();
     if (!prompt) return;
     prompt.style.setProperty('--workspace-prompt-max-height', `${maxHeight}px`);
-    if (String(prompt.value || '').length >= CHAT_PROMPT_AUTOSIZE_CHAR_LIMIT) {
+    const promptLength = typeof prompt.textLength === 'number'
+      ? prompt.textLength
+      : String(prompt.value || '').length;
+    if (promptLength >= CHAT_PROMPT_AUTOSIZE_CHAR_LIMIT) {
       prompt.style.height = `${maxHeight}px`;
       prompt.style.overflowY = 'auto';
       return;
@@ -995,7 +998,7 @@ function createChatView({
               <label class="composer-field">
                 <span id="workspaceComposerLabel" class="composer-label">질문</span>
                 <div id="chatAttachmentPreview" class="chat-attachment-preview hidden"></div>
-                <textarea id="chatPrompt" rows="1" placeholder="질문을 입력하세요"></textarea>
+                <textarea id="chatPrompt" rows="1" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="질문을 입력하세요"></textarea>
               </label>
               <span id="chatSystemMessage" class="notice neutral"></span>
               <div class="composer-footer">

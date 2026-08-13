@@ -44,6 +44,15 @@ function bindChatEvents({
   const { clearPendingStream, pendingMessagesForThread } = history;
   const { showChatWikiDraftModal } = messagesView;
   const { fallbackModelId, refreshRuntimeModels } = modelService;
+  let chatPromptResizeFrame = 0;
+
+  function scheduleChatPromptResize() {
+    if (chatPromptResizeFrame) return;
+    chatPromptResizeFrame = window.requestAnimationFrame(() => {
+      chatPromptResizeFrame = 0;
+      resizeWorkspacePrompt();
+    });
+  }
 
   const workspaceViewHost = document.getElementById('view-workspace');
   workspaceViewHost.addEventListener('click', async (event) => {
@@ -227,7 +236,7 @@ function bindChatEvents({
   });
   document.getElementById('chatPrompt').addEventListener('input', (event) => {
     setActiveWorkspacePromptValue(event.target.value || '');
-    resizeWorkspacePrompt();
+    scheduleChatPromptResize();
   });
   document.getElementById('chatPrompt').addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && !event.shiftKey) {

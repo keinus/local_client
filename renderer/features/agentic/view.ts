@@ -510,7 +510,7 @@ function createAgenticView(dependencies: any = {}) {
           <span class="composer-label">후속 지시</span>
           <div id="agenticAttachmentPreview" class="chat-attachment-preview hidden"></div>
           <div class="composer-input-shell">
-            <textarea id="agenticTaskPrompt" ${context.hasWorkspace ? '' : 'disabled'} placeholder="작업 내용을 입력하세요. Enter 전송, Shift+Enter 줄바꿈">${esc(state.agenticTaskDraft || '')}</textarea>
+            <textarea id="agenticTaskPrompt" ${context.hasWorkspace ? '' : 'disabled'} spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="작업 내용을 입력하세요. Enter 전송, Shift+Enter 줄바꿈">${esc(state.agenticTaskDraft || '')}</textarea>
             ${renderAgenticCommandMenu(!context.hasWorkspace || context.inputBlocked)}
             <input id="agenticFileInput" type="file" accept="${CHAT_ATTACHMENT_ACCEPT}" multiple hidden />
             <button type="button" id="startAgenticRunBtn" class="composer-send-btn" ${!context.hasWorkspace || context.inputBlocked || attachmentBusy ? 'disabled' : ''}>${esc(attachmentBusy ? '첨부 처리 중...' : context.runButtonLabel)}</button>
