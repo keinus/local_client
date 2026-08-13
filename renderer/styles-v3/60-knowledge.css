@@ -1355,6 +1355,9 @@
 
 .wiki-markdown-render-host {
   min-width: 0;
+  border-color: var(--v3-line);
+  color: var(--v3-text);
+  background: var(--v3-surface-soft);
 }
 
 .wiki-page-markdown-section {

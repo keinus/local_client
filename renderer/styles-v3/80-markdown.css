@@ -403,6 +403,11 @@
   background: var(--v3-surface);
 }
 
+.wiki-markdown-render-host .markdown-code-shell,
+.wiki-markdown-render-host .markdown-table-wrap {
+  background: var(--v3-surface);
+}
+
 .markdown-viewer table {
   width: 100%;
   min-width: 420px;

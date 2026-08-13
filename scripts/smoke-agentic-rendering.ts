@@ -177,6 +177,8 @@ function buildRenderExpression() {
       const step1 = hosts.find((host) => String(host.dataset.agenticSegmentId || '').includes(':1:reasoning:'));
       const step2 = hosts.find((host) => String(host.dataset.agenticSegmentId || '').includes(':2:reasoning:'));
       const step3 = hosts.find((host) => String(host.dataset.agenticSegmentId || '').includes(':3:reasoning:'));
+      const activityDetails = document.querySelector('.agentic-step-activity-details');
+      const activityItems = [...document.querySelectorAll('.agentic-step-activity-item')];
       const segmentSnapshot = {
         reasoningSegments: hosts.length,
         liveThinkingHosts: live.length,
@@ -200,6 +202,9 @@ function buildRenderExpression() {
         activityOpenStates: [...document.querySelectorAll('.agentic-step-activity-group details.agentic-step-activity-details')].map((row) => row.open),
         activityText: document.querySelector('.agentic-step-activity-group')?.textContent || '',
         activityItemKinds: [...document.querySelectorAll('.agentic-step-activity-group [data-agentic-segment-kind]')].map((row) => row.getAttribute('data-agentic-segment-kind')).join('|'),
+        activityDetailsBackground: getComputedStyle(activityDetails).backgroundColor,
+        activityItemBackgrounds: activityItems.map((row) => getComputedStyle(row).backgroundColor),
+        activityItemBorders: activityItems.map((row) => getComputedStyle(row).borderColor),
         commandText: document.querySelector('[data-agentic-segment-kind="command"]')?.textContent || '',
         modelText: document.querySelector('[data-agentic-segment-kind="model_status"]')?.textContent || '',
         consoleText: document.querySelector('.agentic-segment-console')?.textContent || '',
@@ -1304,6 +1309,195 @@ function buildRenderExpression() {
   `;
 }
 
+function buildActivityThemeRenderExpression() {
+  return `
+    (async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const startedAt = Date.now();
+      while (!(window.__agenticSmokeRender && window.ChatMarkdownViewer?.renderMarkdown)) {
+        if (Date.now() - startedAt > 10000) throw new Error('activity_theme_render_timeout');
+        await wait(80);
+      }
+      window.__agenticSmokeRender.renderRun({
+        runId: 'agentic_activity_theme_smoke',
+        status: 'completed',
+        prompt: 'activity theme smoke',
+        agenticEvents: [
+          { type: 'step_start', step: 1 },
+          { type: 'model_step', step: 1, output: { finish_reason: 'tool_calls', tool_calls: 1 } },
+          { type: 'tool_start', step: 1, tool: 'read_file', callId: 'call_theme', input: { path: 'README.md' } },
+          { type: 'tool_delta', step: 1, tool: 'terminal', callId: 'call_theme_console', output: { stream: 'stdout', text: 'activity theme output' } },
+          { type: 'tool_result', step: 1, tool: 'read_file', callId: 'call_theme', output: { ok: true, content: 'done' } },
+          { type: 'step_finish', step: 1, finishReason: 'tool-calls' }
+        ]
+      });
+      const details = document.querySelector('.agentic-step-activity-details');
+      if (!details) throw new Error('activity_theme_details_missing');
+      details.open = true;
+      await wait(80);
+      const items = [...details.querySelectorAll('.agentic-step-activity-item')];
+      return {
+        title: document.title,
+        url: location.href,
+        detailsBackground: getComputedStyle(details).backgroundColor,
+        itemBackgrounds: items.map((row) => getComputedStyle(row).backgroundColor),
+        itemBorders: items.map((row) => getComputedStyle(row).borderColor),
+        visibleItems: items.filter((row) => {
+          const rect = row.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0;
+        }).length
+      };
+    })();
+  `;
+}
+
+function buildDarkSurfaceAuditExpression() {
+  return `
+    (async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const waitFor = async (label, predicate, timeoutMs = 15000) => {
+        const startedAt = Date.now();
+        while (Date.now() - startedAt < timeoutMs) {
+          const value = predicate();
+          if (value) return value;
+          await wait(80);
+        }
+        throw new Error('dark_surface_audit_timeout:' + label);
+      };
+      await waitFor('hooks', () => window.__chatSmokeRender && window.__agenticSmokeRender && window.ChatMarkdownViewer?.renderMarkdown);
+
+      const parseColor = (value) => {
+        const parts = String(value || '').match(/[\\d.]+/g)?.map(Number) || [];
+        return { r: parts[0] || 0, g: parts[1] || 0, b: parts[2] || 0, a: parts.length > 3 ? parts[3] : 1 };
+      };
+      const composite = (foreground, background) => {
+        const alpha = foreground.a + background.a * (1 - foreground.a);
+        if (!alpha) return { r: 0, g: 0, b: 0, a: 0 };
+        return {
+          r: (foreground.r * foreground.a + background.r * background.a * (1 - foreground.a)) / alpha,
+          g: (foreground.g * foreground.a + background.g * background.a * (1 - foreground.a)) / alpha,
+          b: (foreground.b * foreground.a + background.b * background.a * (1 - foreground.a)) / alpha,
+          a: alpha
+        };
+      };
+      const effectiveBackground = (element) => {
+        let result = parseColor(getComputedStyle(element).backgroundColor);
+        let parent = element.parentElement;
+        while (result.a < 0.999 && parent) {
+          result = composite(result, parseColor(getComputedStyle(parent).backgroundColor));
+          parent = parent.parentElement;
+        }
+        return result.a < 0.999 ? composite(result, { r: 12, g: 17, b: 24, a: 1 }) : result;
+      };
+      const luminance = (color) => {
+        const channel = (value) => {
+          const normalized = value / 255;
+          return normalized <= 0.04045 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4;
+        };
+        return 0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b);
+      };
+      const labelFor = (element) => element.id
+        ? '#' + element.id
+        : element.tagName.toLowerCase() + [...element.classList].slice(0, 4).map((name) => '.' + name).join('');
+      const audit = (root) => [root, ...root.querySelectorAll('*')].flatMap((element) => {
+        if (element.matches('img, canvas, svg, video')) return [];
+        const style = getComputedStyle(element);
+        const ownBackground = parseColor(style.backgroundColor);
+        const rect = element.getBoundingClientRect();
+        if (
+          ownBackground.a < 0.15
+          || style.display === 'none'
+          || style.visibility === 'hidden'
+          || Number(style.opacity || 1) < 0.15
+          || rect.width * rect.height < 1600
+          || rect.right <= 0
+          || rect.bottom <= 0
+          || rect.left >= innerWidth
+          || rect.top >= innerHeight
+        ) return [];
+        const effective = effectiveBackground(element);
+        if (luminance(effective) < 0.5) return [];
+        return [{
+          label: labelFor(element),
+          background: style.backgroundColor,
+          effectiveBackground: 'rgb(' + [effective.r, effective.g, effective.b].map(Math.round).join(', ') + ')',
+          width: Math.round(rect.width),
+          height: Math.round(rect.height)
+        }];
+      });
+
+      document.querySelector('[data-view="workspace"]')?.click();
+      await waitFor('workspace', () => document.body.dataset.activeView === 'workspace');
+      window.__chatSmokeRender.renderConversation({
+        threadId: 'dark-surface-audit-chat',
+        messages: [{
+          id: 'dark-surface-audit-answer',
+          role: 'assistant',
+          content: '# Dark surface audit\\n\\nCitation [D1].',
+          created_at: Date.now(),
+          rag_trace: { included_hits: [{ citation_id: 'D1', source_uri: 'wiki:audit/source.md', title: 'Audit source' }] }
+        }]
+      });
+      await wait(120);
+      const chat = audit(document.getElementById('view-workspace'));
+      const citationPayload = {
+        citationId: 'D1',
+        citation: { citation_id: 'D1', source_uri: 'wiki:audit/source.md', title: 'Audit source', start_line: 1, end_line: 4 },
+        doc: { path: 'wiki/audit/source.md', title: 'Audit source', body_markdown: '# Audit source\\n\\n| Key | Value |\\n| --- | --- |\\n| Theme | Dark |' }
+      };
+      window.__chatSmokeRender.showCitationModal(citationPayload);
+      const citationModal = await waitFor('citation_modal', () => document.getElementById('chatCitationModal'));
+      await wait(120);
+      const citation = {
+        cardBackground: getComputedStyle(citationModal.querySelector('.chat-citation-modal-card')).backgroundColor,
+        bodyBackground: getComputedStyle(citationModal.querySelector('.chat-citation-modal-body')).backgroundColor,
+        metaBackgrounds: [...citationModal.querySelectorAll('.chat-citation-meta > div')].map((row) => getComputedStyle(row).backgroundColor),
+        brightSurfaces: audit(citationModal)
+      };
+      citationModal.querySelector('[data-chat-citation-close]')?.click();
+
+      document.querySelector('[data-view="agentic"]')?.click();
+      await waitFor('agentic', () => document.body.dataset.activeView === 'agentic');
+      window.__agenticSmokeRender.renderRun({
+        runId: 'dark-surface-audit-agentic',
+        status: 'completed',
+        prompt: 'dark surface audit',
+        agenticEvents: [
+          { type: 'step_start', step: 1 },
+          { type: 'tool_start', step: 1, tool: 'read_file', callId: 'audit-call', input: { path: 'README.md' } },
+          { type: 'tool_result', step: 1, tool: 'read_file', callId: 'audit-call', output: { ok: true, content: 'done' } },
+          { type: 'step_finish', step: 1, finishReason: 'tool-calls' }
+        ]
+      });
+      const activity = await waitFor('activity', () => document.querySelector('.agentic-step-activity-details'));
+      activity.open = true;
+      await wait(80);
+      const agentic = audit(document.getElementById('view-agentic'));
+
+      document.querySelector('[data-view="knowledge"]')?.click();
+      await waitFor('knowledge', () => document.body.dataset.activeView === 'knowledge');
+      await wait(120);
+      const knowledge = audit(document.getElementById('view-knowledge'));
+
+      document.querySelector('[data-view="admin"]')?.click();
+      await waitFor('admin', () => document.body.dataset.activeView === 'admin');
+      await wait(120);
+      const admin = audit(document.getElementById('view-admin'));
+
+      document.querySelector('[data-view="workspace"]')?.click();
+      await waitFor('workspace_final', () => document.body.dataset.activeView === 'workspace');
+      window.__chatSmokeRender.showCitationModal(citationPayload);
+      await waitFor('citation_modal_final', () => {
+        const modal = document.getElementById('chatCitationModal');
+        return modal && !modal.hidden ? modal : null;
+      });
+      await wait(80);
+
+      return { title: document.title, url: location.href, chat, citation, agentic, knowledge, admin };
+    })();
+  `;
+}
+
 function buildErrorGroupRenderExpression() {
   return `
     (async () => {
@@ -2152,6 +2346,7 @@ async function main() {
       await client.send('Page.enable');
       await client.send('Runtime.enable');
       await client.evaluate("window.localStorage.setItem('personal-archive:agentic-smoke-render-hook', '1'); true;");
+      await client.evaluate("window.localStorage.setItem('personal-archive:chat-smoke-render-hook', '1'); true;");
       await client.send('Page.reload');
       await evaluateWithRetry(client, 'Boolean(window.__agenticSmokeRender && window.ChatMarkdownViewer?.renderMarkdown)');
       const completionOnly = process.argv.includes('--completion-only');
@@ -2160,7 +2355,72 @@ async function main() {
       const errorGroupOnly = process.argv.includes('--error-group-only');
       const finalReplayOnly = process.argv.includes('--final-replay-only');
       const contextCompressionOnly = process.argv.includes('--context-compression-only');
+      const activityThemeOnly = process.argv.includes('--activity-theme-only');
+      const darkSurfaceAuditOnly = process.argv.includes('--dark-surface-audit-only');
       const focusedWorkspaceOnly = process.argv.includes('--focused-workspace-only');
+      if (darkSurfaceAuditOnly) {
+        const snapshots = [];
+        const screenshotPaths = [];
+        const screenshotDir = String(process.env.LOCAL_CLIENT_SMOKE_SCREENSHOT_DIR || '').trim();
+        for (const width of [1440, 760]) {
+          await client.send('Emulation.setDeviceMetricsOverride', {
+            width,
+            height: 900,
+            deviceScaleFactor: 1,
+            mobile: false
+          });
+          const snapshot = await client.evaluate(buildDarkSurfaceAuditExpression());
+          assert(String(snapshot?.title || '') === '사유 기록', `unexpected dark surface audit page title at ${width}px: ${snapshot?.title}`);
+          assert(String(snapshot?.url || '').includes('/build/renderer/index.html'), `unexpected dark surface audit page URL at ${width}px: ${snapshot?.url}`);
+          const brightSurfaceFindings = Object.entries({
+            chat: snapshot?.chat || [],
+            citation: snapshot?.citation?.brightSurfaces || [],
+            agentic: snapshot?.agentic || [],
+            knowledge: snapshot?.knowledge || [],
+            admin: snapshot?.admin || []
+          }).filter(([, rows]) => rows.length > 0);
+          assert(brightSurfaceFindings.length === 0, `visible bright surfaces remained at ${width}px: ${JSON.stringify(brightSurfaceFindings)}`);
+          assert(snapshot?.citation?.cardBackground === 'rgb(19, 27, 38)', `citation modal card should use the dark surface at ${width}px, got ${snapshot?.citation?.cardBackground}`);
+          assert(snapshot?.citation?.bodyBackground === 'rgb(26, 37, 51)', `citation modal body should use the dark soft surface at ${width}px, got ${snapshot?.citation?.bodyBackground}`);
+          assert((snapshot?.citation?.metaBackgrounds || []).length > 0, `citation metadata should render themed rows at ${width}px`);
+          assert((snapshot?.citation?.metaBackgrounds || []).every((color) => color === 'rgb(26, 37, 51)'), `citation metadata should use the dark soft surface at ${width}px, got ${JSON.stringify(snapshot?.citation?.metaBackgrounds)}`);
+          snapshots.push({ width, ...snapshot });
+          if (screenshotDir) screenshotPaths.push(await captureFocusedWorkspaceScreenshot(client, screenshotDir, `citation-theme-${width}`));
+        }
+        await client.send('Emulation.clearDeviceMetricsOverride');
+        console.log(JSON.stringify({ ok: true, darkSurfaceAuditSnapshots: snapshots, screenshotPaths }));
+        return;
+      }
+      if (activityThemeOnly) {
+        const snapshots = [];
+        const screenshotPaths = [];
+        const screenshotDir = String(process.env.LOCAL_CLIENT_SMOKE_SCREENSHOT_DIR || '').trim();
+        for (const width of screenshotDir ? [1440, 760] : [1440]) {
+          await client.send('Emulation.setDeviceMetricsOverride', {
+            width,
+            height: 900,
+            deviceScaleFactor: 1,
+            mobile: false
+          });
+          const snapshot = await client.evaluate(buildActivityThemeRenderExpression());
+          assert(String(snapshot?.title || '') === '사유 기록', `unexpected Agentic page title: ${snapshot?.title}`);
+          assert(String(snapshot?.url || '').includes('/build/renderer/index.html'), `unexpected Agentic page URL: ${snapshot?.url}`);
+          assert(String(snapshot?.detailsBackground || '') === 'rgb(19, 27, 38)', `step activity container should use the dark surface, got ${snapshot?.detailsBackground}`);
+          assert((snapshot?.itemBackgrounds || []).length === 4, `expected four themed step activity items, got ${JSON.stringify(snapshot?.itemBackgrounds)}`);
+          assert((snapshot?.itemBackgrounds || []).every((color) => color === 'rgb(26, 37, 51)'), `step activity items should use the dark soft surface, got ${JSON.stringify(snapshot?.itemBackgrounds)}`);
+          assert((snapshot?.itemBorders || []).every((color) => color === 'rgb(48, 64, 84)'), `step activity item borders should use the slate divider, got ${JSON.stringify(snapshot?.itemBorders)}`);
+          assert(Number(snapshot?.visibleItems || 0) === 4, `all step activity items should be visible after expansion, got ${snapshot?.visibleItems}`);
+          snapshots.push({ width, ...snapshot });
+          if (screenshotDir) {
+            await client.evaluate("(() => { const details = document.querySelector('.agentic-step-activity-details'); if (details) details.open = true; return true; })();");
+            await sleep(80);
+            screenshotPaths.push(await captureFocusedWorkspaceScreenshot(client, screenshotDir, `activity-theme-${width}`));
+          }
+        }
+        await client.send('Emulation.clearDeviceMetricsOverride');
+        console.log(JSON.stringify({ ok: true, activityThemeSnapshots: snapshots, screenshotPaths }));
+        return;
+      }
       if (focusedWorkspaceOnly) {
         const snapshots = [];
         const screenshotPaths = [];
@@ -2508,6 +2768,10 @@ async function main() {
       assert(JSON.stringify(result.activityOpenStates || []) === JSON.stringify([false]), `completed step activity should collapse by default, got ${JSON.stringify(result.activityOpenStates)}`);
       assert(String(result.activityText || '').includes('Step 1 activity'), 'step activity group title missing');
       assert(String(result.activityItemKinds || '') === 'model_status|command|tool_stream|tool_result', `step activity group should combine model, command, stream, and result rows, got ${result.activityItemKinds}`);
+      assert(String(result.activityDetailsBackground || '') === 'rgb(19, 27, 38)', `step activity container should use the dark surface, got ${result.activityDetailsBackground}`);
+      assert((result.activityItemBackgrounds || []).length === 4, `expected four themed step activity items, got ${JSON.stringify(result.activityItemBackgrounds)}`);
+      assert((result.activityItemBackgrounds || []).every((color) => color === 'rgb(26, 37, 51)'), `step activity items should use the dark soft surface, got ${JSON.stringify(result.activityItemBackgrounds)}`);
+      assert((result.activityItemBorders || []).every((color) => color === 'rgb(48, 64, 84)'), `step activity item borders should use the slate divider, got ${JSON.stringify(result.activityItemBorders)}`);
       assert(result.debugParitySnapshot?.assistantSegments === 1, `debug stream text should render as one assistant segment, got ${result.debugParitySnapshot?.assistantSegments}`);
       assert(result.debugParitySnapshot?.assistantMarkdownHosts === 1, `debug stream text should expose one assistant markdown host, got ${result.debugParitySnapshot?.assistantMarkdownHosts}`);
       assert(result.debugParitySnapshot?.reasoningSegments === 1, `debug stream reasoning should render as one reasoning segment, got ${result.debugParitySnapshot?.reasoningSegments}`);

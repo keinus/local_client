@@ -302,7 +302,14 @@ function buildDesktopExpression() {
       const secondSource = secondAssistant?.querySelector('[data-chat-citation-id="D1"]');
       const citationScopedToSecondAnswer = secondSource?.classList.contains('active') === true
         && firstSource?.classList.contains('active') !== true;
-      const citationSuccessText = document.getElementById('chatCitationModal')?.textContent || '';
+      const citationModal = document.getElementById('chatCitationModal');
+      const citationModalCard = citationModal?.querySelector('.chat-citation-modal-card');
+      const citationModalBody = citationModal?.querySelector('.chat-citation-modal-body');
+      const citationMetaRows = [...(citationModal?.querySelectorAll('.chat-citation-meta > div') || [])];
+      const citationSuccessText = citationModal?.textContent || '';
+      const citationModalCardBackground = citationModalCard ? getComputedStyle(citationModalCard).backgroundColor : '';
+      const citationModalBodyBackground = citationModalBody ? getComputedStyle(citationModalBody).backgroundColor : '';
+      const citationMetaBackgrounds = citationMetaRows.map((row) => getComputedStyle(row).backgroundColor);
       document.querySelector('[data-chat-citation-close]')?.click();
       const missingSource = secondAssistant?.querySelector('[data-chat-citation-id="D2"]');
       missingSource?.click();
@@ -478,6 +485,9 @@ function buildDesktopExpression() {
         citationMessageKey,
         citationScopedToSecondAnswer,
         citationSuccessText,
+        citationModalCardBackground,
+        citationModalBodyBackground,
+        citationMetaBackgrounds,
         missingFeedback,
         desktopRailOpenerVisibleWhenCollapsed,
         desktopRailCollapsedAria,
@@ -817,6 +827,10 @@ async function main() {
     assert(desktop.citationMessageKey === 'answer-two', `workspace citation lost answer ownership: ${desktop.citationMessageKey}`);
     assert(desktop.citationScopedToSecondAnswer === true, 'duplicate D1 citation selected the wrong answer source strip');
     assert(String(desktop.citationSuccessText || '').includes('Second answer source'), 'MCP citation success path did not open the selected answer source');
+    assert(desktop.citationModalCardBackground === 'rgb(19, 27, 38)', `citation modal card should use the dark surface, got ${desktop.citationModalCardBackground}`);
+    assert(desktop.citationModalBodyBackground === 'rgb(26, 37, 51)', `citation document body should use the dark soft surface, got ${desktop.citationModalBodyBackground}`);
+    assert((desktop.citationMetaBackgrounds || []).length > 0, 'citation metadata should render at least one themed row');
+    assert((desktop.citationMetaBackgrounds || []).every((color) => color === 'rgb(26, 37, 51)'), `citation metadata rows should use the dark soft surface, got ${JSON.stringify(desktop.citationMetaBackgrounds)}`);
     assert(/D2.*(찾을 수 없|열기 실패)/.test(String(desktop.missingFeedback || '')), `missing Wiki citation feedback changed: ${desktop.missingFeedback}`);
     assert(desktop.desktopRailOpenerVisibleWhenCollapsed === true, 'collapsed desktop conversation rail has no restore control');
     assert(desktop.desktopRailCollapsedAria === 'false', 'collapsed desktop rail trigger should report collapsed state');

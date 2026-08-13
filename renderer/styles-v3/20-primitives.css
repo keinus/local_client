@@ -245,3 +245,13 @@ details > summary::marker {
   overflow: auto;
   padding: var(--v3-space-5);
 }
+
+.chat-citation-modal-body {
+  border-color: var(--v3-line);
+  background: var(--v3-surface-soft);
+}
+
+.chat-citation-meta > div {
+  border-color: var(--v3-line);
+  background: var(--v3-surface-soft);
+}

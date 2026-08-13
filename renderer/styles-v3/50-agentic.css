@@ -199,7 +199,9 @@
   display: grid;
   min-width: 0;
   gap: 5px;
+  border-color: var(--v3-line);
   color: var(--v3-text-soft);
+  background: var(--v3-surface-soft);
   font-size: var(--v3-text-xs);
   line-height: 1.45;
 }
@@ -867,6 +869,11 @@
 #view-agentic .agentic-segment-code-slot {
   content-visibility: auto;
   contain-intrinsic-size: auto 44px;
+}
+
+#view-agentic .agentic-step-activity-item {
+  border-color: var(--v3-line);
+  background: var(--v3-surface-soft);
 }
 
 #view-agentic :is(.agentic-segment-details, .agentic-step-activity-details) {
