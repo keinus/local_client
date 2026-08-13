@@ -55,7 +55,12 @@ const REFERENCE_DOCUMENT_MARKDOWN = [
   '',
   '- ATT&CK 매핑은 탐지 맥락에 따라 다중 기술이 연결될 수 있습니다.',
   '- 룰 업데이트 시 코피스와 연결 정보를 함께 갱신해야 합니다.'
-].join('\n');
+].concat([
+  '',
+  '```text',
+  'Detection Strategy(DET) --detects--> Technique(attack-pattern)',
+  '```'
+]).join('\n');
 
 const FIDELITY_FIXTURE_ROOT = 'wiki/security/Suricata × ATT&CK';
 const FIDELITY_SELECTED_PATH = `${FIDELITY_FIXTURE_ROOT}/위협 융합 코피스 안내.md`;
@@ -360,18 +365,59 @@ async function prepareReferenceState(client) {
 
 async function collectEvidence(client) {
   return evaluateWithDiagnostics(client, `(() => {
-    const getRect = (selector) => {
-      const element = document.querySelector(selector);
-      if (!element) throw new Error('evidence_selector_missing:' + selector);
+    const rectFor = (element) => {
+      if (!element) return null;
       const value = element.getBoundingClientRect();
       return { left: Math.round(value.left), top: Math.round(value.top), right: Math.round(value.right), bottom: Math.round(value.bottom), width: Math.round(value.width), height: Math.round(value.height) };
     };
+    const getRect = (selector) => {
+      const element = document.querySelector(selector);
+      if (!element) throw new Error('evidence_selector_missing:' + selector);
+      return rectFor(element);
+    };
+    const buttonContentEvidence = (selector) => {
+      const element = document.querySelector(selector);
+      if (!element) throw new Error('button_evidence_selector_missing:' + selector);
+      const style = getComputedStyle(element);
+      const buttonRect = rectFor(element);
+      const children = [...element.children].map((child) => rectFor(child));
+      const buttonCenter = (buttonRect.top + buttonRect.bottom) / 2;
+      return {
+        display: style.display,
+        alignItems: style.alignItems,
+        justifyContent: style.justifyContent,
+        children,
+        maxVerticalCenterDelta: children.length
+          ? Math.max(...children.map((child) => Math.abs(((child.top + child.bottom) / 2) - buttonCenter)))
+          : 0
+      };
+    };
     const controls = ['.knowledge-tab-switch', '#knowledgeGlobalSearch', '[data-knowledge-open-document-list]', '[data-knowledge-add-data]'].map((selector) => ({ selector, left: getRect(selector).left }));
+    const tabSwitch = getRect('.knowledge-tab-switch');
+    const activeTab = getRect('.knowledge-tab-switch [data-knowledge-tab].active');
+    const editAction = document.querySelector('.wiki-reader-edit-action');
+    const infoAction = document.querySelector('.wiki-reader-info-action');
+    const infoIcon = infoAction?.querySelector('.wiki-ui-icon');
+    const prose = getRect('.wiki-page-markdown-section .markdown-viewer > p');
+    const codeShell = getRect('.wiki-page-markdown-section .markdown-code-shell');
     return {
       viewport: { width: window.innerWidth, height: window.innerHeight },
       globalNav: getRect('.side-nav'), commandBar: getRect('.knowledge-shell-header'), explorer: getRect('.knowledge-sidebar'), reader: getRect('.knowledge-detail'),
       detailHost: getRect('.knowledge-detail-host'), readerCard: getRect('.wiki-page-detail-card'), readerLayout: getRect('.wiki-page-detail-layout'), readerMain: getRect('.wiki-page-main'), readerContent: getRect('.wiki-reader-content'),
       title: getRect('.wiki-page-title-block h2'), search: getRect('#wikiDocSearch'), documentListButton: getRect('[data-knowledge-open-document-list]'), addDataButton: getRect('[data-knowledge-add-data]'),
+      commandBarBorderBottomWidth: getComputedStyle(document.querySelector('.knowledge-shell-header')).borderBottomWidth,
+      tabSwitch,
+      activeTab,
+      activeTabContained: activeTab.left > tabSwitch.left && activeTab.top > tabSwitch.top && activeTab.right < tabSwitch.right && activeTab.bottom < tabSwitch.bottom,
+      documentListContent: buttonContentEvidence('[data-knowledge-open-document-list]'),
+      addDataContent: buttonContentEvidence('[data-knowledge-add-data]'),
+      editAction: rectFor(editAction),
+      infoAction: rectFor(infoAction),
+      readerActionsShareParent: Boolean(editAction && infoAction && editAction.parentElement === infoAction.parentElement && editAction.parentElement?.classList.contains('wiki-page-header-badges')),
+      infoActionContent: buttonContentEvidence('.wiki-reader-info-action'),
+      infoIconCodePoint: infoIcon?.textContent?.codePointAt(0) || 0,
+      prose,
+      codeShell,
       searchActive: Boolean(String(document.getElementById('wikiDocSearch')?.value || '').trim()),
       visibleNestedDocumentCount: [...document.querySelectorAll('[data-wiki-select-doc]')].filter((row) => String(row.dataset.wikiSelectDoc || '').startsWith(${JSON.stringify(`${FIDELITY_FIXTURE_ROOT}/`)})).length,
       displayedTitle: document.querySelector('.wiki-page-title-block h2')?.textContent?.trim() || '',
@@ -562,6 +608,21 @@ function assertEvidence(evidence) {
   assert(evidence.visibleNestedDocumentCount === 5, 'Suricata folder must show five document rows');
   assert(evidence.displayedTitle === FIDELITY_DISPLAY_TITLE, `displayed title changed: ${evidence.displayedTitle}`);
   assert(evidence.documentInfoOpen === false, 'Document Info must be closed');
+  assert(evidence.activeTabContained === true, `active Knowledge tab must stay inside its background: ${JSON.stringify({ switch: evidence.tabSwitch, active: evidence.activeTab })}`);
+  assert(evidence.commandBarBorderBottomWidth === '0px', `Knowledge command bar divider must be removed: ${evidence.commandBarBorderBottomWidth}`);
+  for (const [label, content] of [
+    ['Document List', evidence.documentListContent],
+    ['Add Data', evidence.addDataContent],
+    ['Document Info', evidence.infoActionContent]
+  ]) {
+    assert(['flex', 'inline-flex'].includes(content.display), `${label} content must use a flex layout: ${JSON.stringify(content)}`);
+    assert(content.alignItems === 'center' && content.justifyContent === 'center', `${label} content must be centered: ${JSON.stringify(content)}`);
+    assert(content.maxVerticalCenterDelta <= 1, `${label} icon and text are vertically misaligned: ${JSON.stringify(content)}`);
+  }
+  assert(evidence.readerActionsShareParent === true, 'Edit and Document Info must share the reader header action group');
+  assert(evidence.editAction.right <= evidence.infoAction.left, `Edit must be left of Document Info: ${JSON.stringify({ edit: evidence.editAction, info: evidence.infoAction })}`);
+  assert(evidence.infoIconCodePoint === 0xE70D, `Document Info must use the Segoe chevron-down icon: ${evidence.infoIconCodePoint}`);
+  assertNear(evidence.codeShell.width, evidence.prose.width, 1, 'Markdown code block reading width');
   const lefts = evidence.commandBarControlOrder.map((control) => control.left);
   assert(lefts.every((left, index) => index === 0 || left > lefts[index - 1]), `command bar controls out of order: ${JSON.stringify(evidence.commandBarControlOrder)}`);
 }

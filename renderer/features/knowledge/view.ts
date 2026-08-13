@@ -722,7 +722,7 @@ function createKnowledgeView(dependencies: any = {}) {
     const editActionHtml = canEdit
       ? `<button type="button" class="secondary wiki-reader-edit-action" data-wiki-direct-edit="${escAttr(doc.path)}" data-wiki-edit-doc="${escAttr(doc.path)}" aria-label="${escAttr(`${title} 편집`)}"><span class="wiki-ui-icon" aria-hidden="true">&#xE70F;</span><span>편집</span></button>`
       : '';
-    const documentInfoActionHtml = `<button type="button" class="secondary wiki-reader-info-action" data-wiki-toggle-document-info aria-expanded="${state.wikiDocumentInfoDrawerOpen ? 'true' : 'false'}"><span>문서 정보</span><span class="wiki-ui-icon" aria-hidden="true">&#xE70D;</span></button>`;
+    const documentInfoActionHtml = `<button type="button" class="secondary wiki-reader-info-action" data-wiki-toggle-document-info aria-expanded="${state.wikiDocumentInfoDrawerOpen ? 'true' : 'false'}"><span>문서 정보</span><span class="wiki-ui-icon wiki-reader-info-chevron" aria-hidden="true">&#xE70D;</span></button>`;
     const statusHtml = `${editor.renderFreshnessBadge(doc)}${editor.renderManagementBadge(doc)}`;
     const moreActionsHtml = [
       canEdit ? `<button type="button" class="secondary" data-wiki-ai-edit="${escAttr(doc.path)}">AI로 수정</button>` : '',
@@ -749,12 +749,11 @@ function createKnowledgeView(dependencies: any = {}) {
                   <div class="wiki-page-title-copy">
                     <div class="wiki-page-title-line">
                       <h2>${esc(title)}</h2>
-                      ${editActionHtml}
                     </div>
                     ${doc.summary ? `<p class="panel-copy">${esc(doc.summary)}</p>` : ''}
                   </div>
                 </div>
-                <div class="toolbar wrap wiki-page-header-badges">${statusHtml}${documentInfoActionHtml}${actionsHtml}</div>
+                <div class="toolbar wrap wiki-page-header-badges">${statusHtml}${editActionHtml}${documentInfoActionHtml}${actionsHtml}</div>
               </header>
               ${sourceStale ? `
                 <div class="wiki-source-change-banner" role="status">

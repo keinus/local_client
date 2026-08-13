@@ -948,7 +948,11 @@ function checkWikiReaderHeaderCommands() {
   assert(html.includes('wiki-reader-breadcrumb'), 'reader breadcrumb missing');
   assert(header.includes('data-reader-freshness') && header.includes('data-reader-management'), 'reader header badges missing');
   assert(header.includes('data-wiki-direct-edit') && header.includes('data-wiki-toggle-document-info'), 'reader primary commands must remain in the reader header');
-  assert(header.indexOf('data-wiki-direct-edit') < header.indexOf('wiki-page-header-badges'), 'reader edit action must stay beside the title rather than in the right badge group');
+  const readerActionGroupIndex = header.indexOf('wiki-page-header-badges');
+  const readerEditIndex = header.indexOf('data-wiki-direct-edit');
+  const readerInfoIndex = header.indexOf('data-wiki-toggle-document-info');
+  assert(readerEditIndex > readerActionGroupIndex, 'reader edit action must stay in the right header action group');
+  assert(readerInfoIndex > readerEditIndex, 'reader edit action must stay left of Document Info');
   assert(header.includes('wiki-reader-more-actions') && header.includes('data-wiki-run-lint'), 'reader overflow commands must remain keyboard-accessible inside the header action group');
   assert(!html.includes('wiki-page-command-strip'), 'reader must not render a standalone management strip');
   assert(html.indexOf('wiki-source-change-banner') > html.indexOf('</header>'), 'stale warning must follow the unified header');

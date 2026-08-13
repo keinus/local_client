@@ -581,8 +581,8 @@ function main() {
   assert(!readDetailBlock.includes('knowledge-markdown-head'), 'wiki read detail should not render a redundant markdown label row');
   assert(!readDetailBlock.includes('wiki-page-command-strip'), 'wiki read detail should not render a standalone management strip');
   assert(
-    readDetailBlock.includes('wiki-page-header-badges') && readDetailBlock.includes('${statusHtml}${documentInfoActionHtml}${actionsHtml}'),
-    'wiki read detail should keep status, Document Info, and overflow actions in the right header group'
+    readDetailBlock.includes('wiki-page-header-badges') && readDetailBlock.includes('${statusHtml}${editActionHtml}${documentInfoActionHtml}${actionsHtml}'),
+    'wiki read detail should keep Edit left of Document Info in the right header group'
   );
   assert(/#view-knowledge \.wiki-reader-content[^}]*\{[^}]*width:\s*auto;/.test(knowledgeStylesText), 'wiki reader should use the full reference reading surface');
   const contextBlock = rendererFunctionSource(rendererSources, 'renderWikiDocContextPanel');
