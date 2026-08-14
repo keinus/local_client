@@ -174,8 +174,64 @@ function requestOptions(timeoutMs, signal) {
   };
 }
 
-function operationSignal(managerOptions: any = {}, operationOptions: any = {}) {
-  return operationOptions.signal || managerOptions.signal || null;
+function composeSignals(...values) {
+  const signals = [...new Set(values.filter((value) => (
+    value && typeof value.addEventListener === 'function' && typeof value.removeEventListener === 'function'
+  )))];
+  if (signals.length <= 1) {
+    return { signal: signals[0] || null, cleanup: () => {} };
+  }
+  const controller = new AbortController();
+  const listeners = new Map();
+  const cleanup = () => {
+    for (const [signal, listener] of listeners) signal.removeEventListener('abort', listener);
+    listeners.clear();
+  };
+  const abortFrom = (signal) => {
+    if (!controller.signal.aborted) controller.abort(signal.reason);
+    cleanup();
+  };
+  for (const signal of signals) {
+    if (signal.aborted) {
+      abortFrom(signal);
+      break;
+    }
+    const listener = () => abortFrom(signal);
+    listeners.set(signal, listener);
+    signal.addEventListener('abort', listener, { once: true });
+  }
+  return { signal: controller.signal, cleanup };
+}
+
+function signalError(signal) {
+  if (signal?.reason instanceof Error) return signal.reason;
+  const err: any = new Error(String(signal?.reason || 'mcp_operation_aborted'));
+  err.name = 'AbortError';
+  return err;
+}
+
+async function waitWithSignal(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) throw signalError(signal);
+  let listener;
+  const aborted = new Promise((_, reject) => {
+    listener = () => reject(signalError(signal));
+    signal.addEventListener('abort', listener, { once: true });
+  });
+  try {
+    return await Promise.race([promise, aborted]);
+  } finally {
+    signal.removeEventListener('abort', listener);
+  }
+}
+
+async function withOperationSignal(managerOptions, operationOptions, invoke) {
+  const composed = composeSignals(managerOptions?.signal, operationOptions?.signal);
+  try {
+    return await invoke(composed.signal);
+  } finally {
+    composed.cleanup();
+  }
 }
 
 function createSdk() {
@@ -279,7 +335,7 @@ class AgenticMcpManager {
     return env;
   }
 
-  async connectServer(server) {
+  async connectServer(server, options: any = {}) {
     if (this.closed) throw new Error('mcp_manager_closed');
     if (!this.enabled()) throw new Error('mcp_disabled');
     if (!server) throw new Error('mcp_server_not_found');
@@ -289,21 +345,25 @@ class AgenticMcpManager {
     const existing = this.clients.get(server.id);
     if (existing?.client) return existing;
 
-    const inFlight = this.connecting.get(server.id);
-    if (inFlight) return inFlight;
-
-    const connectionPromise = this.openConnection(server);
-    this.connecting.set(server.id, connectionPromise);
+    const composed = composeSignals(this.options.signal, options.signal);
     try {
-      return await connectionPromise;
+      const inFlight = this.connecting.get(server.id);
+      if (inFlight) return await waitWithSignal(inFlight, composed.signal);
+
+      const connectionPromise = this.openConnection(server, composed.signal);
+      this.connecting.set(server.id, connectionPromise);
+      connectionPromise.finally(() => {
+        if (this.connecting.get(server.id) === connectionPromise) {
+          this.connecting.delete(server.id);
+        }
+      }).catch(() => {});
+      return await waitWithSignal(connectionPromise, composed.signal);
     } finally {
-      if (this.connecting.get(server.id) === connectionPromise) {
-        this.connecting.delete(server.id);
-      }
+      composed.cleanup();
     }
   }
 
-  async openConnection(server) {
+  async openConnection(server, signal: any = null) {
     const { Client, StdioClientTransport } = createSdk();
     const client = new Client({ name: 'localrag-agentic', version: '1.0.0' });
     const transport = makeCloseOnce(new StdioClientTransport({
@@ -331,7 +391,7 @@ class AgenticMcpManager {
       }
     });
     try {
-      await client.connect(transport, requestOptions(this.discoveryTimeoutMs(server), this.options.signal));
+      await client.connect(transport, requestOptions(this.discoveryTimeoutMs(server), signal));
       if (this.closed) throw new Error('mcp_manager_closed');
       row.connectedAt = new Date().toISOString();
       this.clients.set(server.id, row);
@@ -345,15 +405,17 @@ class AgenticMcpManager {
   }
 
   async listPaged(method, caller, server, key, timeoutMs, options: any = {}) {
-    const rows = [];
-    let cursor = undefined;
-    for (let page = 0; page < 50; page += 1) {
-      const result = await caller({ cursor }, requestOptions(timeoutMs, operationSignal(this.options, options)));
-      rows.push(...asArray(result?.[key]));
-      cursor = result?.nextCursor;
-      if (!cursor) break;
-    }
-    return rows;
+    return withOperationSignal(this.options, options, async (signal) => {
+      const rows = [];
+      let cursor = undefined;
+      for (let page = 0; page < 50; page += 1) {
+        const result = await caller({ cursor }, requestOptions(timeoutMs, signal));
+        rows.push(...asArray(result?.[key]));
+        cursor = result?.nextCursor;
+        if (!cursor) break;
+      }
+      return rows;
+    });
   }
 
   async discoverServer(serverId, options: any = {}) {
@@ -370,7 +432,7 @@ class AgenticMcpManager {
 
     const startedAt = Date.now();
     try {
-      const connection = await this.connectServer(server);
+      const connection = await this.connectServer(server, options);
       const client = connection.client;
       const caps = client.getServerCapabilities?.() || {};
       const timeoutMs = this.discoveryTimeoutMs(server);
@@ -506,13 +568,13 @@ class AgenticMcpManager {
     const server = this.getServer(serverId);
     if (!server) throw new Error(`mcp_server_not_found:${serverId}`);
     if (!toolAllowedByServer(server, toolName)) throw new Error(`mcp_tool_not_allowed:${server.id}:${toolName}`);
-    const connection = await this.connectServer(server);
+    const connection = await this.connectServer(server, options);
     try {
-      const result = await connection.client.callTool(
+      const result = await withOperationSignal(this.options, options, (signal) => connection.client.callTool(
         { name: String(toolName || ''), arguments: args && typeof args === 'object' ? args : {} },
         undefined,
-        requestOptions(this.callTimeoutMs(), operationSignal(this.options, options))
-      );
+        requestOptions(this.callTimeoutMs(), signal)
+      ));
       return {
         ok: result?.isError !== true,
         serverId: server.id,
@@ -537,12 +599,12 @@ class AgenticMcpManager {
   async readResource(serverId, uri, options: any = {}) {
     const server = this.getServer(serverId);
     if (!server) throw new Error(`mcp_server_not_found:${serverId}`);
-    const connection = await this.connectServer(server);
+    const connection = await this.connectServer(server, options);
     try {
-      const result = await connection.client.readResource(
+      const result = await withOperationSignal(this.options, options, (signal) => connection.client.readResource(
         { uri: String(uri || '') },
-        requestOptions(this.callTimeoutMs(), operationSignal(this.options, options))
-      );
+        requestOptions(this.callTimeoutMs(), signal)
+      ));
       return {
         ok: true,
         serverId: server.id,
@@ -565,12 +627,12 @@ class AgenticMcpManager {
   async getPrompt(serverId, name, args: any = {}, options: any = {}) {
     const server = this.getServer(serverId);
     if (!server) throw new Error(`mcp_server_not_found:${serverId}`);
-    const connection = await this.connectServer(server);
+    const connection = await this.connectServer(server, options);
     try {
-      const result = await connection.client.getPrompt(
+      const result = await withOperationSignal(this.options, options, (signal) => connection.client.getPrompt(
         { name: String(name || ''), arguments: args && typeof args === 'object' ? args : {} },
-        requestOptions(this.callTimeoutMs(), operationSignal(this.options, options))
-      );
+        requestOptions(this.callTimeoutMs(), signal)
+      ));
       return {
         ok: true,
         serverId: server.id,
