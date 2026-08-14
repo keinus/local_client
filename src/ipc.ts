@@ -882,11 +882,14 @@ function runRagWorkerForPrepare(workerData, signal, options: any = {}) {
   return (async () => {
     if (signal?.aborted) throw createAbortError(signal.reason || 'rag_prepare_aborted');
     const startedAt = Date.now();
-    const preparedWorkerData = await prepareMcpRagPayload(workerData, {
+    const externalPayloadPromise = prepareMcpRagPayload(workerData, {
       signal,
       createMcpClient: options.createMcpClient
     });
-    const result = await buildRagResult(preparedWorkerData);
+    const result = await buildRagResult(workerData, {
+      externalPayloadPromise,
+      ...(typeof options.searchWikiDocs === 'function' ? { searchWikiDocs: options.searchWikiDocs } : {})
+    });
     if (signal?.aborted) throw createAbortError(signal.reason || 'rag_prepare_aborted');
     return addPrepareRagTimings(result, startedAt, 'inline_rerank');
   })();
@@ -4125,6 +4128,7 @@ module.exports = {
     getManagedMcpStatus,
     isTrustedRendererUrl,
     reloadManagedMcp,
+    runRagWorkerForPrepare,
     testManagedMcpServer,
     trustedRendererUrl
   }

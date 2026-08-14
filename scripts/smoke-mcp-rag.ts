@@ -4,6 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { normalizeRagSettings } = require('../src/ragOptions');
 const { searchMcpRagHits, serverMayProvideRagData } = require('../src/mcpRagSearch');
+const { __test: ipcTest } = require('../src/ipc');
 const { __test: providerTest } = require('../src/providerServer');
 const { buildRagResult } = require('../src/workers/ragWorker');
 const { buildContextPackage } = require('../src/contextAssembler');
@@ -918,6 +919,41 @@ async function main() {
       parallelElapsedMs < 310,
       `Wiki and MCP retrieval should overlap instead of adding their latency: ${parallelElapsedMs}ms`
     );
+
+    const delayedFastClient = () => {
+      const client = createMcpClient();
+      return {
+        ...client,
+        async callTool(serverId, toolName, args, callOptions) {
+          await new Promise((resolve) => setTimeout(resolve, 180));
+          return client.callTool(serverId, toolName, args, callOptions);
+        }
+      };
+    };
+    const delayedWikiSearch = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 180));
+      return {
+        hits: [],
+        debug: {
+          candidateLimit: 0,
+          candidateCounts: {},
+          timings: { total_ms: 180, graph_ms: 7 }
+        }
+      };
+    };
+    const desktopParallelPayload = {
+      ...parallelPayload,
+      agenticConfig: { mcp: { enabled: true, servers: [privateServer] } }
+    };
+    const desktopStartedAt = Date.now();
+    const desktopResult = await ipcTest.runRagWorkerForPrepare(desktopParallelPayload, null, {
+      createMcpClient: delayedFastClient,
+      searchWikiDocs: delayedWikiSearch
+    });
+    const desktopElapsedMs = Date.now() - desktopStartedAt;
+    assert(desktopElapsedMs < 310, `Desktop Wiki and MCP should overlap: ${desktopElapsedMs}ms`);
+    assert(desktopResult.ragTrace?.mcp_search?.retrieved_count === 1, 'Desktop parallel path must merge MCP evidence');
+    assert(desktopResult.ragTrace?.timings?.search_graph_ms === 7, 'Desktop parallel path must preserve Wiki timings');
   } finally {
     closeAppDb(dataRoot, wikiConfig);
     fs.rmSync(dataRoot, { recursive: true, force: true });
