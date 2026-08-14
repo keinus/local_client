@@ -582,6 +582,7 @@ async function searchMcpRagHits(options: any = {}) {
   else externalSignal?.addEventListener?.('abort', abortFromExternal, { once: true });
   let globalTimeoutFired = false;
   const timer = setTimeout(() => {
+    if (controller.signal.aborted) return;
     globalTimeoutFired = true;
     controller.abort('mcp_rag_timeout');
   }, settings.timeoutMs);

@@ -432,6 +432,42 @@ async function main() {
   assert(lateExternalMarkerCount === 1, `later external abort must not erase or duplicate global timeout attribution: ${JSON.stringify(lateExternalTimeout.trace.errors)}`);
   assert(globalCatchMarkerCount === 1, `outer catch should finalize one canonical global timeout marker: ${JSON.stringify(globalCatchTimeout.trace.errors)}`);
 
+  const externalFirstController = new AbortController();
+  const externalFirstStartedAt = Date.now();
+  let externalFirstAbortTimer;
+  let externalFirstSettleTimer;
+  let externalFirstTimeout;
+  try {
+    const searchPromise = searchMcpRagHits({
+      query: 'external cancellation before global deadline',
+      ragConfig: { ...ragConfig, mcpSearchTimeoutMs: 1000 },
+      agenticConfig: { mcp: { enabled: true, servers: [sastServer] } },
+      signal: externalFirstController.signal,
+      createMcpClient: () => ({
+        async discoverServer() {
+          return discovery(sastServer);
+        },
+        async callTool() {
+          return new Promise((resolve) => {
+            externalFirstSettleTimer = setTimeout(() => {
+              resolve(textResult({ rules: [{ id: 'C.EXTERNAL.001', content: 'External cancellation attribution.' }] }));
+            }, 1100);
+          });
+        },
+        async close() {}
+      })
+    });
+    externalFirstAbortTimer = setTimeout(() => externalFirstController.abort('fixture_external_first_abort'), 20);
+    externalFirstTimeout = await searchPromise;
+  } finally {
+    clearTimeout(externalFirstAbortTimer);
+    clearTimeout(externalFirstSettleTimer);
+  }
+  const externalFirstElapsedMs = Date.now() - externalFirstStartedAt;
+  const externalFirstMarkerCount = externalFirstTimeout.trace.errors.filter((error) => error === 'mcp_rag_timeout').length;
+  assert(externalFirstElapsedMs >= 1000, `external-first fixture must remain pending beyond the global deadline: ${externalFirstElapsedMs}ms`);
+  assert(externalFirstMarkerCount === 0, `external-first cancellation must not be misattributed as a global timeout: ${JSON.stringify(externalFirstTimeout.trace.errors)}`);
+
   assert(ragConfig.mcpSearchEnabled === true, 'MCP RAG should default to enabled');
   assert(ragConfig.mcpSearchMaxHits === 6, 'MCP RAG max hits should normalize');
   assert(
