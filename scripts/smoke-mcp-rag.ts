@@ -148,29 +148,48 @@ async function main() {
                 heading_path: 'LINQ / Grouping',
                 content: 'Use GroupBy to partition C# sequences by a stable key.'
               }],
-              result_count: 1,
-              candidate_count: 7,
-              documents_read: 3,
-              partial: true,
+              result_count: 1.9,
+              candidate_count: Number.POSITIVE_INFINITY,
+              documents_read: false,
+              partial: 'true',
               timed_out: true,
-              fallback_used: false,
+              fallback_used: 1,
               routing: {
-                selected: [{
-                  library_id: '/languages/csharp',
-                  scope_id: 'linq',
-                  estimated_document_count: 42,
-                  path: 'C:\\private\\SECRET_FIXTURE_VALUE\\linq'
-                }],
+                selected: [
+                  {
+                    library_id: 123,
+                    scope_id: null,
+                    estimated_document_count: 999,
+                    path: 'C:\\private\\SECRET_FIXTURE_VALUE\\invalid'
+                  },
+                  {
+                    library_id: '/languages/csharp\u0000',
+                    scope_id: 'linq\u0007',
+                    estimated_document_count: 42.9,
+                    path: 'C:\\private\\SECRET_FIXTURE_VALUE\\linq'
+                  },
+                  {
+                    library_id: `/${'x'.repeat(200)}`,
+                    scope_id: 'scope-two',
+                    estimated_document_count: 8,
+                    content: 'SECRET_FIXTURE_VALUE'
+                  },
+                  {
+                    library_id: '/must/not/appear',
+                    scope_id: 'third',
+                    estimated_document_count: 1000
+                  }
+                ],
                 considered_postings: 4,
-                target_count: 1,
+                target_count: 4,
                 warning: 'SECRET_FIXTURE_VALUE',
                 root: 'C:\\private\\SECRET_FIXTURE_VALUE'
               },
               timing_ms: {
-                route: 1.5,
-                ripgrep: 2,
-                hydrate: 3.25,
-                rank: 0.75,
+                route: '1.5',
+                ripgrep: -2,
+                hydrate: null,
+                rank: [],
                 total: 7.5,
                 path: 'C:\\private\\SECRET_FIXTURE_VALUE'
               },
@@ -275,18 +294,29 @@ async function main() {
   const privateTrace = searched.trace.servers.find((row) => row.id === 'private_airgap_docs');
   assert.deepStrictEqual(
     privateTrace.airgap.selected,
-    [{ library_id: '/languages/csharp', scope_id: 'linq' }],
+    [
+      { library_id: '/languages/csharp', scope_id: 'linq' },
+      { library_id: `/${'x'.repeat(159)}`, scope_id: 'scope-two' }
+    ],
     'full MCP trace should retain only public routed scope IDs'
   );
   assert(privateTrace.airgap.mode === 'fast', 'full MCP trace should identify fast routing');
-  assert(privateTrace.airgap.partial === true && privateTrace.airgap.timed_out === true, 'full MCP trace should retain structured partial timeout state');
-  assert(privateTrace.airgap.candidate_count === 7, 'full MCP trace should retain candidate count');
-  assert(privateTrace.airgap.estimated_document_count === 42, 'full MCP trace should sum selected document estimates');
+  assert(privateTrace.airgap.partial === false && privateTrace.airgap.timed_out === true && privateTrace.airgap.fallback_used === false, 'full MCP trace should accept strict booleans only');
+  assert(privateTrace.airgap.result_count === 1 && privateTrace.airgap.candidate_count === 0 && privateTrace.airgap.documents_read === 0, 'full MCP trace should integer-normalize only finite nonnegative numeric counts');
+  assert(privateTrace.airgap.estimated_document_count === 50, 'full MCP trace should sum the two retained document estimates');
   assert.deepStrictEqual(
     privateTrace.airgap.timing_ms,
-    { route: 1.5, ripgrep: 2, hydrate: 3.25, rank: 0.75, total: 7.5 },
-    'full MCP trace should retain allowlisted phase timings'
+    { route: 0, ripgrep: 0, hydrate: 0, rank: 0, total: 7.5 },
+    'full MCP trace should retain only finite nonnegative numeric phase timings'
   );
+  assert.deepStrictEqual(
+    Object.keys(privateTrace.airgap).sort(),
+    ['candidate_count', 'documents_read', 'estimated_document_count', 'fallback_used', 'mode', 'partial', 'result_count', 'selected', 'timed_out', 'timing_ms'].sort(),
+    'full MCP trace should expose the exact Airgap diagnostics allowlist'
+  );
+  assert.deepStrictEqual(Object.keys(privateTrace.airgap.timing_ms).sort(), ['hydrate', 'rank', 'ripgrep', 'route', 'total'], 'full MCP trace should expose only approved timing phases');
+  assert(privateTrace.airgap.selected.length === 2 && privateTrace.airgap.selected.every((row) => Object.keys(row).sort().join(',') === 'library_id,scope_id'), 'full MCP trace should expose at most two exact public target rows');
+  assert(privateTrace.airgap.selected[1].library_id.length === 160, 'full MCP trace should cap public IDs at 160 characters');
   assert(!JSON.stringify(privateTrace).includes('C:\\private') && !JSON.stringify(privateTrace).includes('SECRET_FIXTURE_VALUE'), 'full MCP trace must reconstruct diagnostics without private fields');
 
   const balanced = await searchMcpRagHits({
@@ -310,11 +340,49 @@ async function main() {
   });
   const compactWarm = compactTrace.mcp_search.servers.find((row) => row.id === 'private_airgap_docs');
   assert(compactWarm.connection_reused === true && compactWarm.discovery_ms === 0, 'compact Provider trace should preserve warm MCP timing');
-  assert.deepStrictEqual(compactWarm.airgap.selected, [{ library_id: '/languages/csharp', scope_id: 'linq' }], 'compact Provider trace should retain public routed scope IDs');
-  assert(compactWarm.airgap.partial === true && compactWarm.airgap.timed_out === true, 'compact Provider trace should retain structured partial timeout state');
-  assert(compactWarm.airgap.candidate_count === 7 && compactWarm.airgap.estimated_document_count === 42, 'compact Provider trace should retain safe search counts');
-  assert.deepStrictEqual(compactWarm.airgap.timing_ms, { route: 1.5, ripgrep: 2, hydrate: 3.25, rank: 0.75, total: 7.5 }, 'compact Provider trace should retain allowlisted phase timings');
+  assert.deepStrictEqual(compactWarm.airgap, privateTrace.airgap, 'compact Provider trace should reconstruct the same approved Airgap diagnostics as the full trace');
   assert(!JSON.stringify(compactWarm).includes('C:\\private') && !JSON.stringify(compactWarm).includes('SECRET_FIXTURE_VALUE'), 'compact Provider trace must reconstruct diagnostics without private fields');
+  const hostileCompact = providerTest.compactRagTraceForHeader({
+    mcp_search: {
+      servers: [{
+        id: 'private_airgap_docs',
+        airgap: {
+          mode: 'fast',
+          partial: 'true',
+          timed_out: true,
+          fallback_used: 1,
+          result_count: '9',
+          candidate_count: Number.NaN,
+          documents_read: false,
+          estimated_document_count: 50.9,
+          selected: [
+            { library_id: 123, scope_id: null },
+            { library_id: '/languages/csharp\u0000', scope_id: 'linq\u0007' },
+            { library_id: `/${'y'.repeat(200)}`, scope_id: 'scope-two' },
+            { library_id: '/must/not/appear', scope_id: 'third' }
+          ],
+          timing_ms: { route: '1', ripgrep: -1, hydrate: null, rank: [], total: 7.5, secret: 'SECRET_FIXTURE_VALUE' },
+          root: 'C:\\private\\SECRET_FIXTURE_VALUE'
+        }
+      }]
+    }
+  }).mcp_search.servers[0].airgap;
+  assert.deepStrictEqual(hostileCompact, {
+    mode: 'fast',
+    partial: false,
+    timed_out: true,
+    fallback_used: false,
+    result_count: 0,
+    candidate_count: 0,
+    documents_read: 0,
+    estimated_document_count: 50,
+    selected: [
+      { library_id: '/languages/csharp', scope_id: 'linq' },
+      { library_id: `/${'y'.repeat(159)}`, scope_id: 'scope-two' }
+    ],
+    timing_ms: { route: 0, ripgrep: 0, hydrate: 0, rank: 0, total: 7.5 }
+  }, 'compact Provider trace should independently enforce the exact strict Airgap allowlist');
+  assert(!JSON.stringify(hostileCompact).includes('SECRET_FIXTURE_VALUE') && !JSON.stringify(hostileCompact).includes('C:\\private'), 'compact Provider trace should discard unknown nested fields independently');
   assert(balanced.hits.some((hit) => hit.mcp_server_id === 'private_airgap_docs'), 'bounded MCP results should retain Airgap evidence');
   assert(balanced.hits.some((hit) => hit.mcp_server_id === 'airgap_llm_sast'), 'bounded MCP results should not let one server starve SAST evidence');
 
@@ -360,13 +428,134 @@ async function main() {
       async close() {}
     })
   });
-  assert(legacyCalls.some((row) => row.toolName === 'list_libraries'), 'legacy package should list libraries');
-  assert(legacyCalls.some((row) => row.toolName === 'query_docs' && row.args.libraryId === '/local'), 'legacy package should query the local library');
-  assert(legacyCalls.some((row) => row.toolName === 'query_docs' && row.args.libraryId === '/standards/misra'), 'legacy package should query the matching MISRA library');
+  assert.deepStrictEqual(legacyCalls.filter((row) => row.toolName === 'list_libraries').map((row) => row.args), [{}], 'legacy package should list libraries with the unchanged empty arguments');
+  assert.deepStrictEqual(
+    legacyCalls.filter((row) => row.toolName === 'query_docs').map((row) => row.args),
+    [
+      { libraryId: '/local', query: 'MISRA strcpy buffer overflow rule', tokens: 3000 },
+      { libraryId: '/standards/misra', query: 'MISRA strcpy buffer overflow rule', tokens: 3000 }
+    ],
+    'legacy package should preserve exact query_docs arguments and token budgeting'
+  );
   assert(legacyCalls.every((row) => Object.keys(row.callOptions || {}).length === 0), 'legacy calls should preserve the empty call options seam');
+  assert(legacyResult.hits.length === 2, 'legacy fallback should return non-empty evidence for both selected libraries');
   assert(legacyResult.hits.every((hit) => hit.source_uri.includes('/query_docs/')), 'legacy hits should preserve query_docs provenance');
   assert(legacyResult.trace.servers[0].airgap.mode === 'legacy', 'legacy trace should identify the fallback mode');
   assert(legacyRecoveries === 0, 'successful legacy search must not schedule server recovery');
+
+  const searchTool = discovery(legacyServer).tools.find((tool) => tool.name === 'search_docs');
+  const legacyTools = discovery(legacyServer).tools.filter((tool) => tool.name !== 'search_docs');
+  const mutatingSearchTool = { ...searchTool, annotations: { readOnlyHint: false, destructiveHint: false } };
+  const duplicateCases = [
+    { name: 'read-only then mutating', tools: [searchTool, mutatingSearchTool, ...legacyTools] },
+    { name: 'mutating then read-only', tools: [mutatingSearchTool, searchTool, ...legacyTools] },
+    { name: 'repeated read-only', tools: [searchTool, { ...searchTool }, ...legacyTools] }
+  ];
+  for (const duplicateCase of duplicateCases) {
+    const duplicateCalls = [];
+    const duplicateResult = await searchMcpRagHits({
+      query: 'MISRA duplicate capability',
+      ragConfig,
+      agenticConfig: { mcp: { enabled: true, servers: [legacyServer] } },
+      createMcpClient: () => ({
+        async discoverServer() {
+          return { available: true, server: legacyServer, tools: duplicateCase.tools };
+        },
+        async callTool(serverId, toolName, args) {
+          duplicateCalls.push({ serverId, toolName, args });
+          if (toolName === 'list_libraries') {
+            return textResult({ libraries: [{ id: '/standards/misra', name: 'MISRA rulebook', aliases: ['MISRA'] }] });
+          }
+          if (toolName === 'query_docs') {
+            return textResult({ results: [{ chunk_id: 'duplicate-legacy#1', content: 'Safe legacy evidence.' }] });
+          }
+          return { ok: false, error: 'ambiguous_search_docs_must_not_be_called' };
+        },
+        async close() {}
+      })
+    });
+    assert(!duplicateCalls.some((row) => row.toolName === 'search_docs'), `${duplicateCase.name} duplicate search_docs must not authorize a fast call`);
+    assert.deepStrictEqual(duplicateCalls.map((row) => row.toolName), ['list_libraries', 'query_docs'], `${duplicateCase.name} duplicate search_docs should use the safe legacy fallback`);
+    assert(duplicateResult.hits.length === 1 && duplicateResult.hits[0].source_uri.includes('/query_docs/'), `${duplicateCase.name} duplicate search_docs should retain legacy evidence`);
+  }
+
+  const ambiguousOnlyCalls = [];
+  const ambiguousOnly = await searchMcpRagHits({
+    query: 'ambiguous capability without legacy',
+    ragConfig,
+    agenticConfig: { mcp: { enabled: true, servers: [legacyServer] } },
+    createMcpClient: () => ({
+      async discoverServer() {
+        return { available: true, server: legacyServer, tools: [searchTool, { ...searchTool }] };
+      },
+      async callTool(serverId, toolName, args) {
+        ambiguousOnlyCalls.push({ serverId, toolName, args });
+        return { ok: false, error: 'ambiguous_capability_called' };
+      },
+      async close() {}
+    })
+  });
+  assert(ambiguousOnlyCalls.length === 0, 'duplicate search_docs without legacy tools must not be re-authorized by generic capability search');
+  assert(ambiguousOnly.hits.length === 0 && ambiguousOnly.trace.servers[0].skipped === 'no_supported_read_only_search_tool', 'duplicate-only capability should be safely skipped');
+
+  const failureCalls = [];
+  const fastFailure = await searchMcpRagHits({
+    query: 'private query SECRET_FIXTURE_VALUE',
+    ragConfig,
+    agenticConfig: { mcp: { enabled: true, servers: [legacyServer] } },
+    createMcpClient: () => ({
+      async discoverServer() {
+        return { available: true, server: legacyServer, tools: [searchTool] };
+      },
+      async callTool(serverId, toolName, args) {
+        failureCalls.push({ serverId, toolName, args });
+        return {
+          ok: false,
+          error: 'query=private path=C:\\private\\SECRET_FIXTURE_VALUE root=D:\\docs SECRET_FIXTURE_VALUE',
+          structuredContent: {
+            partial: true,
+            timed_out: false,
+            candidate_count: -7,
+            routing: {
+              selected: [{ library_id: '/safe', scope_id: 'failure', estimated_document_count: 2 }],
+              root: 'C:\\private\\SECRET_FIXTURE_VALUE'
+            },
+            timing_ms: { total: 2, secret: 'SECRET_FIXTURE_VALUE' },
+            query: 'private query SECRET_FIXTURE_VALUE'
+          }
+        };
+      },
+      async close() {}
+    })
+  });
+  assert.deepStrictEqual(failureCalls.map((row) => row.toolName), ['search_docs'], 'failed fast search should still make only one capability call');
+  assert(fastFailure.hits.length === 0, 'failed fast search must not create evidence hits');
+  assert(fastFailure.trace.servers[0].error === 'mcp_search_docs_failed', 'failed fast search should expose only a stable error code');
+  assert.deepStrictEqual(fastFailure.trace.errors, ['private_airgap_docs:mcp_search_docs_failed'], 'global MCP trace errors should expose only stable fast-search failure codes');
+  assert(fastFailure.trace.servers[0].airgap.partial === true && fastFailure.trace.servers[0].airgap.selected[0].scope_id === 'failure', 'failed fast search should retain sanitized structured diagnostics');
+  const compactFailure = providerTest.compactRagTraceForHeader({ mcp_search: fastFailure.trace });
+  assert(compactFailure.mcp_search.servers[0].error === 'mcp_search_docs_failed', 'compact failed-search trace should retain only the stable failure code');
+  assert(!JSON.stringify(fastFailure.trace).includes('private query') && !JSON.stringify(fastFailure.trace).includes('C:\\private') && !JSON.stringify(fastFailure.trace).includes('SECRET_FIXTURE_VALUE'), 'full failed-search trace must not retain provider error or diagnostic secrets');
+  assert(!JSON.stringify(compactFailure).includes('private query') && !JSON.stringify(compactFailure).includes('C:\\private') && !JSON.stringify(compactFailure).includes('SECRET_FIXTURE_VALUE'), 'compact failed-search trace must not retain provider error or diagnostic secrets');
+
+  const thrownFailure = await searchMcpRagHits({
+    query: 'throwing private query SECRET_FIXTURE_VALUE',
+    ragConfig,
+    agenticConfig: { mcp: { enabled: true, servers: [legacyServer] } },
+    createMcpClient: () => ({
+      async discoverServer() {
+        return { available: true, server: legacyServer, tools: [searchTool] };
+      },
+      async callTool() {
+        throw new Error('query=throwing path=C:\\private\\SECRET_FIXTURE_VALUE SECRET_FIXTURE_VALUE');
+      },
+      async close() {}
+    })
+  });
+  assert(thrownFailure.trace.servers[0].tool === 'search_docs', 'thrown fast search should retain stable tool provenance');
+  assert(thrownFailure.trace.servers[0].error === 'mcp_search_docs_failed', 'thrown fast search should expose only the stable failure code');
+  assert(thrownFailure.trace.servers[0].airgap.mode === 'fast', 'thrown fast search should retain empty sanitized fast diagnostics');
+  assert(!JSON.stringify(thrownFailure.trace).includes('throwing private') && !JSON.stringify(thrownFailure.trace).includes('C:\\private') && !JSON.stringify(thrownFailure.trace).includes('SECRET_FIXTURE_VALUE'), 'thrown fast-search trace must not retain provider error secrets');
 
   const directContext = buildContextPackage({
     docHits: searched.hits,

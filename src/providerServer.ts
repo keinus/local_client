@@ -265,23 +265,21 @@ function compactMcpSearchTrace(value: any = {}) {
     .replace(/\s+/g, ' ')
     .slice(0, maxLength);
   const safeNumber = (input, integer = false) => {
-    const numeric = Number(input);
-    if (!Number.isFinite(numeric) || numeric < 0) return 0;
-    return integer ? Math.floor(numeric) : numeric;
+    if (typeof input !== 'number' || !Number.isFinite(input) || input < 0) return 0;
+    return integer ? Math.floor(input) : input;
   };
-  const safeId = (input) => String(input || '')
-    .replace(/[\u0000-\u001f\u007f-\u009f]/g, '')
-    .trim()
-    .slice(0, 160);
+  const safeId = (input) => typeof input === 'string'
+    ? input.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim().slice(0, 160)
+    : '';
   const compactAirgap = (input) => {
     const source = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
     const timing = source.timing_ms && typeof source.timing_ms === 'object' && !Array.isArray(source.timing_ms)
       ? source.timing_ms
       : {};
-    const selected = Array.isArray(source.selected) ? source.selected.slice(0, 2).map((item) => ({
+    const selected = Array.isArray(source.selected) ? source.selected.map((item) => ({
       library_id: safeId(item?.library_id),
       scope_id: safeId(item?.scope_id)
-    })).filter((item) => item.library_id && item.scope_id) : [];
+    })).filter((item) => item.library_id && item.scope_id).slice(0, 2) : [];
     return {
       mode: source.mode === 'legacy' ? 'legacy' : 'fast',
       partial: source.partial === true,

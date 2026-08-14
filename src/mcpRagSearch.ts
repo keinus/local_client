@@ -127,19 +127,20 @@ function isReadOnlySearchTool(server, tool) {
 }
 
 function findReadOnlyTool(discovery, name) {
-  const tool = asArray(discovery?.tools)
-    .find((candidate) => String(candidate?.name || '') === String(name || ''));
-  return tool && isReadOnlySearchTool(discovery?.server, tool) ? tool : null;
+  const matches = asArray(discovery?.tools)
+    .filter((candidate) => String(candidate?.name || '') === String(name || ''));
+  if (matches.length !== 1) return null;
+  return isReadOnlySearchTool(discovery?.server, matches[0]) ? matches[0] : null;
 }
 
 function nonnegativeNumber(value, integer = false) {
-  const numeric = Number(value);
-  if (!Number.isFinite(numeric) || numeric < 0) return 0;
-  return integer ? Math.floor(numeric) : numeric;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return 0;
+  return integer ? Math.floor(value) : value;
 }
 
 function publicAirgapId(value) {
-  return String(value || '')
+  if (typeof value !== 'string') return '';
+  return value
     .replace(/[\u0000-\u001f\u007f-\u009f]/g, '')
     .trim()
     .slice(0, 160);
@@ -149,7 +150,6 @@ function sanitizeAirgapDiagnostics(payload, mode) {
   const source = asObject(payload);
   const routing = asObject(source.routing);
   const selected = asArray(routing.selected)
-    .slice(0, 2)
     .map((value) => {
       const row = asObject(value);
       return {
@@ -158,7 +158,8 @@ function sanitizeAirgapDiagnostics(payload, mode) {
         estimated_document_count: nonnegativeNumber(row.estimated_document_count, true)
       };
     })
-    .filter((row) => row.library_id && row.scope_id);
+    .filter((row) => row.library_id && row.scope_id)
+    .slice(0, 2);
   const timing = asObject(source.timing_ms);
   return {
     mode: mode === 'legacy' ? 'legacy' : 'fast',
@@ -188,8 +189,8 @@ function sanitizeAirgapDiagnostics(payload, mode) {
 
 function genericSearchTool(discovery) {
   for (const name of GENERIC_SEARCH_TOOL_NAMES) {
-    const tool = asArray(discovery?.tools).find((candidate) => String(candidate?.name || '') === name);
-    if (!tool || !isReadOnlySearchTool(discovery?.server, tool)) continue;
+    const tool = findReadOnlyTool(discovery, name);
+    if (!tool) continue;
     const schema = toolSchema(tool);
     const queryArg = ['query', 'q', 'text', 'term'].find((key) => schema.properties[key]);
     if (!queryArg) continue;
@@ -350,11 +351,21 @@ async function searchAirgapDocs(manager, discovery, query, settings, recordTrace
   const callOptions = {};
   const fastTool = findReadOnlyTool(discovery, 'search_docs');
   if (fastTool) {
-    const result = await manager.callTool(discovery.server.id, 'search_docs', {
-      query,
-      mode: 'fast',
-      max_results: Math.min(settings.maxHits, 20)
-    }, callOptions);
+    let result;
+    try {
+      result = await manager.callTool(discovery.server.id, 'search_docs', {
+        query,
+        mode: 'fast',
+        max_results: Math.min(settings.maxHits, 20)
+      }, callOptions);
+    } catch {
+      return {
+        hits: [],
+        toolName: 'search_docs',
+        error: 'mcp_search_docs_failed',
+        diagnostics: sanitizeAirgapDiagnostics({}, 'fast')
+      };
+    }
     recordTrace(discovery.server.id, result);
     const payload = payloadFromToolResult(result);
     return {
@@ -365,7 +376,7 @@ async function searchAirgapDocs(manager, discovery, query, settings, recordTrace
         maxCharsPerHit: settings.maxCharsPerHit
       }) : [],
       toolName: 'search_docs',
-      error: result?.ok === true ? '' : compactError(result?.error || 'mcp_search_docs_failed'),
+      error: result?.ok === true ? '' : 'mcp_search_docs_failed',
       diagnostics: sanitizeAirgapDiagnostics(payload, 'fast')
     };
   }
