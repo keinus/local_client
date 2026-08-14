@@ -277,6 +277,7 @@ class AgenticMcpManager {
   connectionAttempts: Set<any>;
   discoveryCache: Map<string, any>;
   stderrBuffers: Map<string, string>;
+  connectionController: AbortController;
   closed: boolean;
   closePromise: Promise<void> | null;
 
@@ -290,6 +291,7 @@ class AgenticMcpManager {
     this.connectionAttempts = new Set();
     this.discoveryCache = new Map();
     this.stderrBuffers = new Map();
+    this.connectionController = new AbortController();
     this.closed = false;
     this.closePromise = null;
   }
@@ -335,6 +337,19 @@ class AgenticMcpManager {
     return env;
   }
 
+  async waitForConnection(promise, operationSignal: any = null) {
+    const caller = composeSignals(
+      this.options.signal,
+      this.connectionController.signal,
+      operationSignal
+    );
+    try {
+      return await waitWithSignal(promise, caller.signal);
+    } finally {
+      caller.cleanup();
+    }
+  }
+
   async connectServer(server, options: any = {}) {
     if (this.closed) throw new Error('mcp_manager_closed');
     if (!this.enabled()) throw new Error('mcp_disabled');
@@ -343,24 +358,21 @@ class AgenticMcpManager {
     if (server.type !== 'stdio') throw new Error(`mcp_transport_unsupported:${server.type}`);
     if (!server.command) throw new Error(`mcp_command_required:${server.id}`);
     const existing = this.clients.get(server.id);
-    if (existing?.client) return existing;
+    if (existing?.client) return this.waitForConnection(Promise.resolve(existing), options.signal);
 
-    const composed = composeSignals(this.options.signal, options.signal);
-    try {
-      const inFlight = this.connecting.get(server.id);
-      if (inFlight) return await waitWithSignal(inFlight, composed.signal);
+    const inFlight = this.connecting.get(server.id);
+    if (inFlight) return this.waitForConnection(inFlight, options.signal);
 
-      const connectionPromise = this.openConnection(server, composed.signal);
-      this.connecting.set(server.id, connectionPromise);
-      connectionPromise.finally(() => {
-        if (this.connecting.get(server.id) === connectionPromise) {
-          this.connecting.delete(server.id);
-        }
-      }).catch(() => {});
-      return await waitWithSignal(connectionPromise, composed.signal);
-    } finally {
-      composed.cleanup();
-    }
+    const lifecycle = composeSignals(this.options.signal, this.connectionController.signal);
+    const connectionPromise = this.openConnection(server, lifecycle.signal);
+    this.connecting.set(server.id, connectionPromise);
+    connectionPromise.finally(() => {
+      lifecycle.cleanup();
+      if (this.connecting.get(server.id) === connectionPromise) {
+        this.connecting.delete(server.id);
+      }
+    }).catch(() => {});
+    return this.waitForConnection(connectionPromise, options.signal);
   }
 
   async openConnection(server, signal: any = null) {
@@ -656,6 +668,7 @@ class AgenticMcpManager {
   async close() {
     if (this.closePromise) return this.closePromise;
     this.closed = true;
+    this.connectionController.abort('mcp_manager_closed');
     this.closePromise = (async () => {
       const pending = [...this.connecting.values()];
       const rows = new Set([...this.connectionAttempts, ...this.clients.values()]);

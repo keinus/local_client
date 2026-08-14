@@ -82,6 +82,28 @@ function boundedRecoveryMs(value, fallback, min, max) {
   return Number.isFinite(parsed) ? Math.max(min, Math.min(max, Math.floor(parsed))) : fallback;
 }
 
+function signalError(signal) {
+  if (signal?.reason instanceof Error) return signal.reason;
+  const err: any = new Error(String(signal?.reason || 'mcp_operation_aborted'));
+  err.name = 'AbortError';
+  return err;
+}
+
+async function waitWithSignal(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) throw signalError(signal);
+  let listener;
+  const aborted = new Promise((_, reject) => {
+    listener = () => reject(signalError(signal));
+    signal.addEventListener('abort', listener, { once: true });
+  });
+  try {
+    return await Promise.race([promise, aborted]);
+  } finally {
+    signal.removeEventListener('abort', listener);
+  }
+}
+
 function createMcpConnectionRegistry(dependencies: any = {}) {
   const managerFactory = dependencies.managerFactory || createMcpManager;
   const emit = typeof dependencies.onEvent === 'function' ? dependencies.onEvent : () => {};
@@ -197,6 +219,7 @@ function createMcpConnectionRegistry(dependencies: any = {}) {
   }
 
   async function ensureWarm(entry, options: any = {}) {
+    if (options.signal?.aborted) throw signalError(options.signal);
     entry = await replaceFailedEntry(entry);
     if (entry.discovery?.available === true && options.force !== true) {
       entry.lastConnectionReused = true;
@@ -207,15 +230,14 @@ function createMcpConnectionRegistry(dependencies: any = {}) {
         discoveryMs: 0
       }));
     }
-    if (entry.warmPromise) return entry.warmPromise;
+    if (entry.warmPromise) return waitWithSignal(entry.warmPromise, options.signal);
     const startedAt = Date.now();
     const connectionReused = entry.state === 'ready' && Boolean(entry.discovery);
     entry.state = 'starting';
     const warmPromise = Promise.resolve()
       .then(() => entry.manager.discoverServer(entry.server.id, {
         force: options.force === true,
-        probeAll: options.probeAll === true,
-        signal: options.signal
+        probeAll: options.probeAll === true
       }))
       .then((discovery) => {
         entry.lastDiscoveryMs = Math.max(0, Number(discovery?.durationMs || Date.now() - startedAt));
@@ -245,7 +267,7 @@ function createMcpConnectionRegistry(dependencies: any = {}) {
         if (entry.warmPromise === warmPromise) entry.warmPromise = null;
       });
     entry.warmPromise = warmPromise;
-    return warmPromise;
+    return waitWithSignal(warmPromise, options.signal);
   }
 
   async function discoverServer(serverId, options: any = {}) {

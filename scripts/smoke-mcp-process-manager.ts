@@ -72,10 +72,13 @@ server.registerTool('delayed_identity', {
   const identity = { pid: process.pid, callCount };
   return { content: [{ type: 'text', text: JSON.stringify(identity) }], structuredContent: identity };
 });
-server.connect(new StdioServerTransport()).catch((err) => {
-  console.error(err && err.stack ? err.stack : String(err));
-  process.exit(1);
-});
+const connectDelayMs = Math.max(0, Number(process.env.MCP_CONNECT_DELAY_MS || 0));
+setTimeout(() => {
+  server.connect(new StdioServerTransport()).catch((err) => {
+    console.error(err && err.stack ? err.stack : String(err));
+    process.exit(1);
+  });
+}, connectDelayMs);
 `;
   fs.writeFileSync(filePath, source, 'utf8');
   return filePath;
@@ -529,6 +532,7 @@ async function main() {
   const hangingServerPath = writeHangingMcpServer(dataRoot);
   const startLog = path.join(dataRoot, 'identity-starts.log');
   const facadeRecoveryLog = path.join(dataRoot, 'facade-recovery-starts.log');
+  const sharedColdLog = path.join(dataRoot, 'shared-cold-starts.log');
   const modulePath = path.resolve(__dirname, '..', 'src', 'workers', 'mcpProcess.js');
   await smokeColdRecoverySignal(dataRoot, hangingServerPath);
   let child = null;
@@ -613,6 +617,8 @@ async function main() {
   let firstClient = null;
   let secondClient = null;
   let thirdClient = null;
+  let sharedFirstClient = null;
+  let sharedSecondClient = null;
   const observedHostMcpPids = new Set();
   try {
     await host.configure(agenticConfig(
@@ -628,8 +634,37 @@ async function main() {
         args: [hangingServerPath],
         env: { MCP_START_LOG: facadeRecoveryLog },
         discoveryTimeoutMs: 5000
+      }),
+      server('shared_cold', {
+        command: nodeCommand(),
+        args: [identityServerPath],
+        env: { MCP_START_LOG: sharedColdLog, MCP_CONNECT_DELAY_MS: '500' },
+        allowTools: ['server_identity'],
+        discoveryTimeoutMs: 5000
       })
     ));
+    sharedFirstClient = host.createClient({ purpose: 'shared_cold_first' });
+    sharedSecondClient = host.createClient({ purpose: 'shared_cold_second' });
+    const sharedFirstPending = sharedFirstClient.callTool('shared_cold', 'server_identity', {});
+    await waitUntil(() => startedPids(sharedColdLog).length === 1);
+    const sharedSecondPending = sharedSecondClient.callTool('shared_cold', 'server_identity', {});
+    await waitUntil(() => host.getStatus().activeRequests === 2);
+    const sharedAbortStartedAt = Date.now();
+    await sharedFirstClient.close();
+    const sharedFirstError = await rejectionMessage(sharedFirstPending);
+    assert(Date.now() - sharedAbortStartedAt < 1000, 'closing the initiating facade should reject its cold-connect caller promptly');
+    assert(/scope.*closed|cancel/i.test(sharedFirstError), 'initiating facade should receive only its scoped cancellation');
+    const sharedSecond = await sharedSecondPending;
+    const sharedPids = startedPids(sharedColdLog);
+    observedHostMcpPids.add(sharedSecond.structuredContent.pid);
+    assert(sharedPids.length === 1, 'two cold callers with one canceled scope must share one server start');
+    assert(sharedSecond.structuredContent.pid === sharedPids[0], 'remaining facade should complete on the original shared connection PID');
+    const sharedStatus = await sharedSecondClient.status();
+    const sharedStatusRow = sharedStatus.servers.find((row) => row.id === 'shared_cold');
+    assert(sharedStatusRow?.state === 'ready' && sharedStatusRow.restartCount === 0, 'caller abort must not fail or replace the shared registry entry');
+    assert(host.getStatus().activeRequests === 0, 'settled shared cold callers must not leak host request promises');
+    await sharedSecondClient.close();
+
     const firstEvents = [];
     const secondEvents = [];
     firstClient = host.createClient({ purpose: 'smoke_first', onEvent: (event) => firstEvents.push(event) });
@@ -686,7 +721,9 @@ async function main() {
     await Promise.allSettled([
       Promise.resolve(firstClient?.close?.()),
       Promise.resolve(secondClient?.close?.()),
-      Promise.resolve(thirdClient?.close?.())
+      Promise.resolve(thirdClient?.close?.()),
+      Promise.resolve(sharedFirstClient?.close?.()),
+      Promise.resolve(sharedSecondClient?.close?.())
     ]);
     await host.close().catch(() => {});
     for (const hostChild of hostChildren) {
@@ -696,7 +733,8 @@ async function main() {
     await cleanupPids([
       ...observedHostMcpPids,
       ...startedPids(startLog),
-      ...startedPids(facadeRecoveryLog)
+      ...startedPids(facadeRecoveryLog),
+      ...startedPids(sharedColdLog)
     ]);
   }
 
