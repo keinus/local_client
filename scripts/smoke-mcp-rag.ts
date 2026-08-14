@@ -20,6 +20,35 @@ function textResult(value) {
   };
 }
 
+function trackedSelected(length, rowAt) {
+  let rowAccessCount = 0;
+  const target = new Array(length);
+  const arrayIndex = (property) => {
+    if (typeof property !== 'string' || !/^(?:0|[1-9]\d*)$/.test(property)) return -1;
+    const index = Number(property);
+    return Number.isSafeInteger(index) ? index : -1;
+  };
+  const selected = new Proxy(target, {
+    has(source, property) {
+      const index = arrayIndex(property);
+      if (index >= 0 && index < length) return true;
+      return Reflect.has(source, property);
+    },
+    get(source, property, receiver) {
+      const index = arrayIndex(property);
+      if (index >= 0 && index < length) {
+        rowAccessCount += 1;
+        return rowAt(index);
+      }
+      return Reflect.get(source, property, receiver);
+    }
+  });
+  return {
+    selected,
+    rowAccessCount: () => rowAccessCount
+  };
+}
+
 function discovery(server) {
   if (server.id === 'private_airgap_docs') {
     return {
@@ -556,6 +585,78 @@ async function main() {
   assert(thrownFailure.trace.servers[0].error === 'mcp_search_docs_failed', 'thrown fast search should expose only the stable failure code');
   assert(thrownFailure.trace.servers[0].airgap.mode === 'fast', 'thrown fast search should retain empty sanitized fast diagnostics');
   assert(!JSON.stringify(thrownFailure.trace).includes('throwing private') && !JSON.stringify(thrownFailure.trace).includes('C:\\private') && !JSON.stringify(thrownFailure.trace).includes('SECRET_FIXTURE_VALUE'), 'thrown fast-search trace must not retain provider error secrets');
+
+  const runTrackedFullDiagnostics = async (tracker) => searchMcpRagHits({
+    query: 'bounded selected diagnostics',
+    ragConfig,
+    agenticConfig: { mcp: { enabled: true, servers: [legacyServer] } },
+    createMcpClient: () => ({
+      async discoverServer() {
+        return { available: true, server: legacyServer, tools: [searchTool] };
+      },
+      async callTool() {
+        return {
+          ok: true,
+          structuredContent: {
+            results: [],
+            routing: { selected: tracker.selected },
+            timing_ms: {}
+          }
+        };
+      },
+      async close() {}
+    })
+  });
+  const invalidTrackedRow = { library_id: 123, scope_id: null, estimated_document_count: 999 };
+  const fullAllInvalid = trackedSelected(100000, () => invalidTrackedRow);
+  const fullAllInvalidResult = await runTrackedFullDiagnostics(fullAllInvalid);
+  assert(fullAllInvalid.rowAccessCount() <= 16, `full sanitizer must inspect at most 16 rows from a hostile all-invalid selection: ${fullAllInvalid.rowAccessCount()}`);
+  assert.deepStrictEqual(fullAllInvalidResult.trace.servers[0].airgap.selected, [], 'full sanitizer should return no targets for bounded all-invalid input');
+
+  const fullInvalidThenValid = trackedSelected(100000, (index) => {
+    if (index === 4) return { library_id: '/first', scope_id: 'scope-one', estimated_document_count: 5 };
+    if (index === 7) return { library_id: '/second', scope_id: 'scope-two', estimated_document_count: 7 };
+    if (index === 8) return { library_id: '/third', scope_id: 'must-not-be-read', estimated_document_count: 1000 };
+    return invalidTrackedRow;
+  });
+  const fullInvalidThenValidResult = await runTrackedFullDiagnostics(fullInvalidThenValid);
+  assert(fullInvalidThenValid.rowAccessCount() === 8, `full sanitizer should stop immediately after the second valid target: ${fullInvalidThenValid.rowAccessCount()}`);
+  assert.deepStrictEqual(fullInvalidThenValidResult.trace.servers[0].airgap.selected, [
+    { library_id: '/first', scope_id: 'scope-one' },
+    { library_id: '/second', scope_id: 'scope-two' }
+  ], 'full sanitizer should preserve the first two valid targets in order');
+  assert(fullInvalidThenValidResult.trace.servers[0].airgap.estimated_document_count === 12, 'full sanitizer should sum estimates from exactly the retained targets');
+
+  const compactAllInvalid = trackedSelected(100000, () => invalidTrackedRow);
+  const compactAllInvalidResult = providerTest.compactRagTraceForHeader({
+    mcp_search: { servers: [{ airgap: { mode: 'fast', selected: compactAllInvalid.selected } }] }
+  }).mcp_search.servers[0].airgap;
+  assert(compactAllInvalid.rowAccessCount() <= 16, `compact sanitizer must inspect at most 16 rows from a hostile all-invalid selection: ${compactAllInvalid.rowAccessCount()}`);
+  assert.deepStrictEqual(compactAllInvalidResult.selected, [], 'compact sanitizer should return no targets for bounded all-invalid input');
+
+  const compactInvalidThenValid = trackedSelected(100000, (index) => {
+    if (index === 4) return { library_id: '/first', scope_id: 'scope-one' };
+    if (index === 7) return { library_id: '/second', scope_id: 'scope-two' };
+    if (index === 8) return { library_id: '/third', scope_id: 'must-not-be-read' };
+    return invalidTrackedRow;
+  });
+  const compactInvalidThenValidResult = providerTest.compactRagTraceForHeader({
+    mcp_search: {
+      servers: [{
+        airgap: {
+          mode: 'fast',
+          estimated_document_count: 12,
+          selected: compactInvalidThenValid.selected
+        }
+      }]
+    }
+  }).mcp_search.servers[0].airgap;
+  assert(compactInvalidThenValid.rowAccessCount() === 8, `compact sanitizer should stop immediately after the second valid target: ${compactInvalidThenValid.rowAccessCount()}`);
+  assert.deepStrictEqual(compactInvalidThenValidResult.selected, [
+    { library_id: '/first', scope_id: 'scope-one' },
+    { library_id: '/second', scope_id: 'scope-two' }
+  ], 'compact sanitizer should preserve the first two valid targets in order');
+  assert(compactInvalidThenValidResult.estimated_document_count === 12, 'compact sanitizer should retain the bounded full-trace estimate sum');
 
   const directContext = buildContextPackage({
     docHits: searched.hits,

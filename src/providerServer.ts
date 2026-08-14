@@ -258,6 +258,8 @@ function summarizeRagTrace(trace: any = {}) {
   ].join(' ');
 }
 
+const MAX_AIRGAP_SELECTED_ROWS_INSPECTED = 16;
+
 function compactMcpSearchTrace(value: any = {}) {
   const trace = value && typeof value === 'object' ? value : {};
   const safeText = (input, maxLength = 240) => String(input || '')
@@ -276,10 +278,16 @@ function compactMcpSearchTrace(value: any = {}) {
     const timing = source.timing_ms && typeof source.timing_ms === 'object' && !Array.isArray(source.timing_ms)
       ? source.timing_ms
       : {};
-    const selected = Array.isArray(source.selected) ? source.selected.map((item) => ({
-      library_id: safeId(item?.library_id),
-      scope_id: safeId(item?.scope_id)
-    })).filter((item) => item.library_id && item.scope_id).slice(0, 2) : [];
+    const sourceSelected = Array.isArray(source.selected) ? source.selected : [];
+    const selected = [];
+    const inspectedCount = Math.min(sourceSelected.length, MAX_AIRGAP_SELECTED_ROWS_INSPECTED);
+    for (let index = 0; index < inspectedCount && selected.length < 2; index += 1) {
+      const item = sourceSelected[index];
+      const libraryId = safeId(item?.library_id);
+      const scopeId = safeId(item?.scope_id);
+      if (!libraryId || !scopeId) continue;
+      selected.push({ library_id: libraryId, scope_id: scopeId });
+    }
     return {
       mode: source.mode === 'legacy' ? 'legacy' : 'fast',
       partial: source.partial === true,

@@ -14,6 +14,7 @@ const DATA_SEARCH_TOOL_NAMES = new Set([
   ...GENERIC_SEARCH_TOOL_NAMES
 ]);
 const DATA_SERVER_NAME_PATTERN = /(?:docs?|documents?|knowledge|reference|rules?|sast|catalog|library|libraries|corpus|data)/i;
+const MAX_AIRGAP_SELECTED_ROWS_INSPECTED = 16;
 
 function clampInt(value, fallback, min, max) {
   const n = Number(value);
@@ -149,17 +150,20 @@ function publicAirgapId(value) {
 function sanitizeAirgapDiagnostics(payload, mode) {
   const source = asObject(payload);
   const routing = asObject(source.routing);
-  const selected = asArray(routing.selected)
-    .map((value) => {
-      const row = asObject(value);
-      return {
-        library_id: publicAirgapId(row.library_id),
-        scope_id: publicAirgapId(row.scope_id),
-        estimated_document_count: nonnegativeNumber(row.estimated_document_count, true)
-      };
-    })
-    .filter((row) => row.library_id && row.scope_id)
-    .slice(0, 2);
+  const sourceSelected = asArray(routing.selected);
+  const selected = [];
+  const inspectedCount = Math.min(sourceSelected.length, MAX_AIRGAP_SELECTED_ROWS_INSPECTED);
+  for (let index = 0; index < inspectedCount && selected.length < 2; index += 1) {
+    const row = asObject(sourceSelected[index]);
+    const libraryId = publicAirgapId(row.library_id);
+    const scopeId = publicAirgapId(row.scope_id);
+    if (!libraryId || !scopeId) continue;
+    selected.push({
+      library_id: libraryId,
+      scope_id: scopeId,
+      estimated_document_count: nonnegativeNumber(row.estimated_document_count, true)
+    });
+  }
   const timing = asObject(source.timing_ms);
   return {
     mode: mode === 'legacy' ? 'legacy' : 'fast',
