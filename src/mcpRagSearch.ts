@@ -126,6 +126,66 @@ function isReadOnlySearchTool(server, tool) {
   return annotations.readOnlyHint === true && annotations.destructiveHint !== true;
 }
 
+function findReadOnlyTool(discovery, name) {
+  const tool = asArray(discovery?.tools)
+    .find((candidate) => String(candidate?.name || '') === String(name || ''));
+  return tool && isReadOnlySearchTool(discovery?.server, tool) ? tool : null;
+}
+
+function nonnegativeNumber(value, integer = false) {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric) || numeric < 0) return 0;
+  return integer ? Math.floor(numeric) : numeric;
+}
+
+function publicAirgapId(value) {
+  return String(value || '')
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, '')
+    .trim()
+    .slice(0, 160);
+}
+
+function sanitizeAirgapDiagnostics(payload, mode) {
+  const source = asObject(payload);
+  const routing = asObject(source.routing);
+  const selected = asArray(routing.selected)
+    .slice(0, 2)
+    .map((value) => {
+      const row = asObject(value);
+      return {
+        library_id: publicAirgapId(row.library_id),
+        scope_id: publicAirgapId(row.scope_id),
+        estimated_document_count: nonnegativeNumber(row.estimated_document_count, true)
+      };
+    })
+    .filter((row) => row.library_id && row.scope_id);
+  const timing = asObject(source.timing_ms);
+  return {
+    mode: mode === 'legacy' ? 'legacy' : 'fast',
+    partial: source.partial === true,
+    timed_out: source.timed_out === true,
+    fallback_used: source.fallback_used === true,
+    result_count: nonnegativeNumber(source.result_count, true),
+    candidate_count: nonnegativeNumber(source.candidate_count, true),
+    documents_read: nonnegativeNumber(source.documents_read, true),
+    estimated_document_count: nonnegativeNumber(
+      selected.reduce((total, row) => total + row.estimated_document_count, 0),
+      true
+    ),
+    selected: selected.map((row) => ({
+      library_id: row.library_id,
+      scope_id: row.scope_id
+    })),
+    timing_ms: {
+      route: nonnegativeNumber(timing.route),
+      ripgrep: nonnegativeNumber(timing.ripgrep),
+      hydrate: nonnegativeNumber(timing.hydrate),
+      rank: nonnegativeNumber(timing.rank),
+      total: nonnegativeNumber(timing.total)
+    }
+  };
+}
+
 function genericSearchTool(discovery) {
   for (const name of GENERIC_SEARCH_TOOL_NAMES) {
     const tool = asArray(discovery?.tools).find((candidate) => String(candidate?.name || '') === name);
@@ -217,24 +277,36 @@ function interleaveServerHits(searched, maxHits) {
   return [...deduped.values()];
 }
 
-async function searchAirgapDocs(manager, discovery, query, settings, recordTrace = (_serverId, _result) => {}) {
+async function searchAirgapDocsLegacy(manager, discovery, query, settings, recordTrace = (_serverId, _result) => {}, callOptions = {}) {
   const tools = asArray(discovery.tools);
   const queryTool = tools.find((tool) => String(tool?.name || '') === 'query_docs');
   const listTool = tools.find((tool) => String(tool?.name || '') === 'list_libraries');
   if (!queryTool || !listTool) return null;
   if (!isReadOnlySearchTool(discovery.server, queryTool) || !isReadOnlySearchTool(discovery.server, listTool)) return null;
 
-  const listed = await manager.callTool(discovery.server.id, 'list_libraries', {});
+  const listed = await manager.callTool(discovery.server.id, 'list_libraries', {}, callOptions);
   recordTrace(discovery.server.id, listed);
   if (listed?.ok !== true) {
-    return { hits: [], toolName: 'query_docs', error: compactError(listed?.error || 'mcp_list_libraries_failed') };
+    return {
+      hits: [],
+      toolName: 'query_docs',
+      error: compactError(listed?.error || 'mcp_list_libraries_failed'),
+      diagnostics: sanitizeAirgapDiagnostics({}, 'legacy')
+    };
   }
   const libraries = selectAirgapLibraries(
     payloadFromToolResult(listed),
     query,
     settings.maxLibrariesPerServer
   );
-  if (!libraries.length) return { hits: [], toolName: 'query_docs', error: '' };
+  if (!libraries.length) {
+    return {
+      hits: [],
+      toolName: 'query_docs',
+      error: '',
+      diagnostics: sanitizeAirgapDiagnostics({}, 'legacy')
+    };
+  }
 
   const tokens = clampInt(
     Math.floor((settings.maxHits * settings.maxCharsPerHit) / Math.max(1, libraries.length) / 4),
@@ -248,7 +320,7 @@ async function searchAirgapDocs(manager, discovery, query, settings, recordTrace
       libraryId,
       query,
       tokens
-    });
+    }, callOptions);
     recordTrace(discovery.server.id, result);
     return { libraryId, result };
   }));
@@ -266,7 +338,38 @@ async function searchAirgapDocs(manager, discovery, query, settings, recordTrace
       maxCharsPerHit: settings.maxCharsPerHit
     }));
   }
-  return { hits, toolName: 'query_docs', error: errors.join('; ').slice(0, 320) };
+  return {
+    hits,
+    toolName: 'query_docs',
+    error: errors.join('; ').slice(0, 320),
+    diagnostics: sanitizeAirgapDiagnostics({ result_count: hits.length }, 'legacy')
+  };
+}
+
+async function searchAirgapDocs(manager, discovery, query, settings, recordTrace = (_serverId, _result) => {}) {
+  const callOptions = {};
+  const fastTool = findReadOnlyTool(discovery, 'search_docs');
+  if (fastTool) {
+    const result = await manager.callTool(discovery.server.id, 'search_docs', {
+      query,
+      mode: 'fast',
+      max_results: Math.min(settings.maxHits, 20)
+    }, callOptions);
+    recordTrace(discovery.server.id, result);
+    const payload = payloadFromToolResult(result);
+    return {
+      hits: result?.ok === true ? mcpResultToHits({
+        server: discovery.server,
+        toolName: 'search_docs',
+        payload,
+        maxCharsPerHit: settings.maxCharsPerHit
+      }) : [],
+      toolName: 'search_docs',
+      error: result?.ok === true ? '' : compactError(result?.error || 'mcp_search_docs_failed'),
+      diagnostics: sanitizeAirgapDiagnostics(payload, 'fast')
+    };
+  }
+  return searchAirgapDocsLegacy(manager, discovery, query, settings, recordTrace, callOptions);
 }
 
 async function searchGenericDataTool(manager, discovery, query, settings, recordTrace = (_serverId, _result) => {}) {
@@ -417,12 +520,14 @@ async function searchMcpRagHits(options: any = {}) {
     }));
 
     for (const row of searched) {
+      const diagnostics = (row as any).diagnostics;
       trace.servers.push({
         id: String(row.server?.id || ''),
         title: String(row.server?.title || row.server?.id || ''),
         tool: String(row.toolName || ''),
         retrieved_count: asArray(row.hits).length,
         ...(processTraces.get(String(row.server?.id || '')) || {}),
+        ...(diagnostics ? { airgap: diagnostics } : {}),
         ...(row.skipped ? { skipped: row.skipped } : {}),
         ...(row.error ? { error: row.error } : {})
       });

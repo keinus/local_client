@@ -27,6 +27,19 @@ function discovery(server) {
       server,
       tools: [
         {
+          name: 'search_docs',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              query: { type: 'string' },
+              mode: { type: 'string', enum: ['fast'] },
+              max_results: { type: 'integer' }
+            },
+            required: ['query']
+          },
+          annotations: READ_ONLY
+        },
+        {
           name: 'list_libraries',
           inputSchema: { type: 'object', properties: {} },
           annotations: READ_ONLY
@@ -112,8 +125,62 @@ async function main() {
         }
         return traced(managed.discoveryCache.get(serverId));
       },
-      async callTool(serverId, toolName, args) {
-        calls.push({ serverId, toolName, args });
+      async callTool(serverId, toolName, args, callOptions) {
+        calls.push({ serverId, toolName, args, callOptions });
+        if (serverId === 'private_airgap_docs' && toolName === 'search_docs') {
+          return traced({
+            ok: true,
+            content: [{
+              type: 'text',
+              text: JSON.stringify({
+                results: [{ content: 'content fallback must not hide structured results' }],
+                partial: false,
+                timed_out: false
+              })
+            }],
+            structuredContent: {
+              success: true,
+              backend: 'live-ripgrep',
+              mode: 'fast',
+              results: [{
+                chunk_id: '/languages/csharp:linq#1',
+                title: 'C# LINQ GroupBy guidance',
+                heading_path: 'LINQ / Grouping',
+                content: 'Use GroupBy to partition C# sequences by a stable key.'
+              }],
+              result_count: 1,
+              candidate_count: 7,
+              documents_read: 3,
+              partial: true,
+              timed_out: true,
+              fallback_used: false,
+              routing: {
+                selected: [{
+                  library_id: '/languages/csharp',
+                  scope_id: 'linq',
+                  estimated_document_count: 42,
+                  path: 'C:\\private\\SECRET_FIXTURE_VALUE\\linq'
+                }],
+                considered_postings: 4,
+                target_count: 1,
+                warning: 'SECRET_FIXTURE_VALUE',
+                root: 'C:\\private\\SECRET_FIXTURE_VALUE'
+              },
+              timing_ms: {
+                route: 1.5,
+                ripgrep: 2,
+                hydrate: 3.25,
+                rank: 0.75,
+                total: 7.5,
+                path: 'C:\\private\\SECRET_FIXTURE_VALUE'
+              },
+              query: 'SECRET_FIXTURE_VALUE',
+              path: 'C:\\private\\SECRET_FIXTURE_VALUE',
+              _meta: { secret: 'SECRET_FIXTURE_VALUE' },
+              secret: 'SECRET_FIXTURE_VALUE'
+            }
+          }, 5);
+        }
         if (serverId === 'private_airgap_docs' && toolName === 'list_libraries') {
           return traced(textResult({
             success: true,
@@ -190,16 +257,37 @@ async function main() {
   assert(managed.serverStarts === 1, 'first MCP RAG search should start one shared connection manager');
   assert(managed.connectionCloses === 0, 'MCP RAG scope close must not stop shared connections');
   assert(managed.scopeCloses === 1, 'first MCP RAG search should release its request scope');
-  assert(searched.hits.some((hit) => hit.source_uri.startsWith('mcp://private_airgap_docs/query_docs/')), 'Airgap Docs query results should become MCP RAG hits');
+  assert(searched.hits.some((hit) => hit.source_uri.startsWith('mcp://private_airgap_docs/search_docs/')), 'Airgap Docs fast search results should become MCP RAG hits');
   assert(searched.hits.some((hit) => hit.source_uri.startsWith('mcp://airgap_llm_sast/search_rules/')), 'SAST rule search results should become MCP RAG hits');
   assert(searched.hits.every((hit) => hit.source_type === 'mcp' && hit.mcp_server_id && hit.mcp_tool_name), 'MCP hits should retain provider provenance');
-  assert(calls.some((call) => call.toolName === 'query_docs' && call.args.libraryId === '/local'), 'Airgap local library should be queried');
-  assert(calls.some((call) => call.toolName === 'query_docs' && call.args.libraryId === '/standards/misra'), 'Airgap query should route to the matching MISRA library');
+  const privateCalls = calls.filter((row) => row.serverId === 'private_airgap_docs');
+  assert(privateCalls.length === 1, 'new Airgap MCP should receive one tool call');
+  assert(privateCalls[0].toolName === 'search_docs', 'search_docs should win capability selection');
+  assert(privateCalls[0].args.mode === 'fast', 'Chat should request fast mode');
+  assert(privateCalls[0].args.max_results === 6, 'Chat hit budget should be sent as max_results');
+  assert.deepStrictEqual(privateCalls[0].callOptions, {}, 'Task 2 should preserve the call options seam without adding a timeout guard');
+  assert(!privateCalls.some((row) => row.toolName === 'list_libraries' || row.toolName === 'query_docs'), 'new package must skip legacy tools');
   assert(calls.some((call) => call.toolName === 'search_rules' && call.args.query.includes('strcpy')), 'SAST search_rules should receive the Chat query');
   assert(!calls.some((call) => call.toolName === 'start_security_review'), 'Chat RAG must never invoke mutating MCP tools');
   assert(!discoveries.includes('browser_automation'), 'unrelated MCP servers should not be started by Chat RAG');
   assert(searched.trace.searched_server_count === 2, 'only supported read-only MCP search servers should count as searched');
   assert(searched.trace.error_count === 1, 'an unavailable MCP server should be isolated in trace');
+  const privateTrace = searched.trace.servers.find((row) => row.id === 'private_airgap_docs');
+  assert.deepStrictEqual(
+    privateTrace.airgap.selected,
+    [{ library_id: '/languages/csharp', scope_id: 'linq' }],
+    'full MCP trace should retain only public routed scope IDs'
+  );
+  assert(privateTrace.airgap.mode === 'fast', 'full MCP trace should identify fast routing');
+  assert(privateTrace.airgap.partial === true && privateTrace.airgap.timed_out === true, 'full MCP trace should retain structured partial timeout state');
+  assert(privateTrace.airgap.candidate_count === 7, 'full MCP trace should retain candidate count');
+  assert(privateTrace.airgap.estimated_document_count === 42, 'full MCP trace should sum selected document estimates');
+  assert.deepStrictEqual(
+    privateTrace.airgap.timing_ms,
+    { route: 1.5, ripgrep: 2, hydrate: 3.25, rank: 0.75, total: 7.5 },
+    'full MCP trace should retain allowlisted phase timings'
+  );
+  assert(!JSON.stringify(privateTrace).includes('C:\\private') && !JSON.stringify(privateTrace).includes('SECRET_FIXTURE_VALUE'), 'full MCP trace must reconstruct diagnostics without private fields');
 
   const balanced = await searchMcpRagHits({
     query: 'MISRA strcpy buffer overflow rule',
@@ -222,8 +310,63 @@ async function main() {
   });
   const compactWarm = compactTrace.mcp_search.servers.find((row) => row.id === 'private_airgap_docs');
   assert(compactWarm.connection_reused === true && compactWarm.discovery_ms === 0, 'compact Provider trace should preserve warm MCP timing');
+  assert.deepStrictEqual(compactWarm.airgap.selected, [{ library_id: '/languages/csharp', scope_id: 'linq' }], 'compact Provider trace should retain public routed scope IDs');
+  assert(compactWarm.airgap.partial === true && compactWarm.airgap.timed_out === true, 'compact Provider trace should retain structured partial timeout state');
+  assert(compactWarm.airgap.candidate_count === 7 && compactWarm.airgap.estimated_document_count === 42, 'compact Provider trace should retain safe search counts');
+  assert.deepStrictEqual(compactWarm.airgap.timing_ms, { route: 1.5, ripgrep: 2, hydrate: 3.25, rank: 0.75, total: 7.5 }, 'compact Provider trace should retain allowlisted phase timings');
+  assert(!JSON.stringify(compactWarm).includes('C:\\private') && !JSON.stringify(compactWarm).includes('SECRET_FIXTURE_VALUE'), 'compact Provider trace must reconstruct diagnostics without private fields');
   assert(balanced.hits.some((hit) => hit.mcp_server_id === 'private_airgap_docs'), 'bounded MCP results should retain Airgap evidence');
   assert(balanced.hits.some((hit) => hit.mcp_server_id === 'airgap_llm_sast'), 'bounded MCP results should not let one server starve SAST evidence');
+
+  const legacyCalls = [];
+  let legacyRecoveries = 0;
+  const legacyServer = servers.find((server) => server.id === 'private_airgap_docs');
+  const legacyResult = await searchMcpRagHits({
+    query: 'MISRA strcpy buffer overflow rule',
+    ragConfig,
+    agenticConfig: { mcp: { enabled: true, servers: [legacyServer] } },
+    createMcpClient: () => ({
+      async discoverServer() {
+        const current = discovery(legacyServer);
+        return { ...current, tools: current.tools.filter((tool) => tool.name !== 'search_docs') };
+      },
+      async callTool(serverId, toolName, args, callOptions) {
+        legacyCalls.push({ serverId, toolName, args, callOptions });
+        if (toolName === 'list_libraries') {
+          return textResult({
+            success: true,
+            libraries: [
+              { id: '/local', name: 'Local operator docs', aliases: ['private docs'] },
+              { id: '/standards/misra', name: 'MISRA rulebook', aliases: ['MISRA C'] }
+            ]
+          });
+        }
+        if (toolName === 'query_docs') {
+          return textResult({
+            success: true,
+            library_id: args.libraryId,
+            results: [{
+              chunk_id: `${args.libraryId}:legacy#1`,
+              title: `${args.libraryId} legacy result`,
+              content: 'Legacy Airgap result.'
+            }]
+          });
+        }
+        return { ok: false, error: 'unexpected_legacy_tool_call' };
+      },
+      async scheduleServerRecovery() {
+        legacyRecoveries += 1;
+      },
+      async close() {}
+    })
+  });
+  assert(legacyCalls.some((row) => row.toolName === 'list_libraries'), 'legacy package should list libraries');
+  assert(legacyCalls.some((row) => row.toolName === 'query_docs' && row.args.libraryId === '/local'), 'legacy package should query the local library');
+  assert(legacyCalls.some((row) => row.toolName === 'query_docs' && row.args.libraryId === '/standards/misra'), 'legacy package should query the matching MISRA library');
+  assert(legacyCalls.every((row) => Object.keys(row.callOptions || {}).length === 0), 'legacy calls should preserve the empty call options seam');
+  assert(legacyResult.hits.every((hit) => hit.source_uri.includes('/query_docs/')), 'legacy hits should preserve query_docs provenance');
+  assert(legacyResult.trace.servers[0].airgap.mode === 'legacy', 'legacy trace should identify the fallback mode');
+  assert(legacyRecoveries === 0, 'successful legacy search must not schedule server recovery');
 
   const directContext = buildContextPackage({
     docHits: searched.hits,

@@ -264,6 +264,43 @@ function compactMcpSearchTrace(value: any = {}) {
     .replace(/((?:token|key|secret|password)[^=:\s]{0,40}[=:])[^\s,;]+/gi, '$1[redacted]')
     .replace(/\s+/g, ' ')
     .slice(0, maxLength);
+  const safeNumber = (input, integer = false) => {
+    const numeric = Number(input);
+    if (!Number.isFinite(numeric) || numeric < 0) return 0;
+    return integer ? Math.floor(numeric) : numeric;
+  };
+  const safeId = (input) => String(input || '')
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, '')
+    .trim()
+    .slice(0, 160);
+  const compactAirgap = (input) => {
+    const source = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+    const timing = source.timing_ms && typeof source.timing_ms === 'object' && !Array.isArray(source.timing_ms)
+      ? source.timing_ms
+      : {};
+    const selected = Array.isArray(source.selected) ? source.selected.slice(0, 2).map((item) => ({
+      library_id: safeId(item?.library_id),
+      scope_id: safeId(item?.scope_id)
+    })).filter((item) => item.library_id && item.scope_id) : [];
+    return {
+      mode: source.mode === 'legacy' ? 'legacy' : 'fast',
+      partial: source.partial === true,
+      timed_out: source.timed_out === true,
+      fallback_used: source.fallback_used === true,
+      result_count: safeNumber(source.result_count, true),
+      candidate_count: safeNumber(source.candidate_count, true),
+      documents_read: safeNumber(source.documents_read, true),
+      estimated_document_count: safeNumber(source.estimated_document_count, true),
+      selected,
+      timing_ms: {
+        route: safeNumber(timing.route),
+        ripgrep: safeNumber(timing.ripgrep),
+        hydrate: safeNumber(timing.hydrate),
+        rank: safeNumber(timing.rank),
+        total: safeNumber(timing.total)
+      }
+    };
+  };
   return {
     enabled: trace.enabled === true,
     skipped: trace.skipped === true,
@@ -283,6 +320,7 @@ function compactMcpSearchTrace(value: any = {}) {
       discovery_ms: Math.max(0, Number(row?.discovery_ms || 0)),
       tool_ms: Math.max(0, Number(row?.tool_ms || 0)),
       restart_count: Math.max(0, Number(row?.restart_count || 0)),
+      ...(row?.airgap && typeof row.airgap === 'object' ? { airgap: compactAirgap(row.airgap) } : {}),
       skipped: safeText(row?.skipped, 160),
       error: safeText(row?.error, 240)
     })) : [],
