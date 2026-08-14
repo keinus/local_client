@@ -20,19 +20,22 @@ const PRIVATE_DOCS_TIMEOUT_MS = 2500;
 const TEST_TIMING_MIN_MS = 10;
 const TEST_TIMING_MAX_MS = 500;
 const LOCAL_PRIVATE_DOCS_TIMEOUT = Symbol('local_private_docs_timeout');
+const PUBLIC_AIRGAP_LIBRARY_CATEGORIES = new Set([
+  'languages',
+  'stdlib',
+  'dotnet',
+  'frameworks',
+  'markup',
+  'diagrams',
+  'standards',
+  'databases',
+  'tools'
+]);
 
 function clampInt(value, fallback, min, max) {
   const n = Number(value);
   if (!Number.isFinite(n)) return fallback;
   return Math.max(min, Math.min(max, Math.floor(n)));
-}
-
-function compactError(value) {
-  return String(value?.message || value || 'mcp_rag_search_failed')
-    .replace(/\s+/g, ' ')
-    .replace(/((?:token|key|secret|password)[^=:\s]{0,40}[=:])[^\s,;]+/gi, '$1[redacted]')
-    .trim()
-    .slice(0, 320);
 }
 
 function asObject(value) {
@@ -195,12 +198,20 @@ function nonnegativeNumber(value, integer = false) {
   return integer ? Math.floor(value) : value;
 }
 
-function publicAirgapId(value) {
+function publicAirgapLibraryId(value) {
   if (typeof value !== 'string') return '';
-  return value
-    .replace(/[\u0000-\u001f\u007f-\u009f]/g, '')
-    .trim()
-    .slice(0, 160);
+  if (value === '/local') return value;
+  if (value.length > 160 || !value.startsWith('/')) return '';
+  const segments = value.slice(1).split('/');
+  if (segments.length < 2 || !PUBLIC_AIRGAP_LIBRARY_CATEGORIES.has(segments[0])) return '';
+  if (segments.some((segment) => !/^[A-Za-z0-9._-]+$/.test(segment) || segment === '.' || segment === '..')) return '';
+  return value;
+}
+
+function publicAirgapScopeId(value) {
+  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$/.test(value)
+    ? value
+    : '';
 }
 
 function sanitizeAirgapDiagnostics(payload, mode) {
@@ -211,8 +222,8 @@ function sanitizeAirgapDiagnostics(payload, mode) {
   const inspectedCount = Math.min(sourceSelected.length, MAX_AIRGAP_SELECTED_ROWS_INSPECTED);
   for (let index = 0; index < inspectedCount && selected.length < 2; index += 1) {
     const row = asObject(sourceSelected[index]);
-    const libraryId = publicAirgapId(row.library_id);
-    const scopeId = publicAirgapId(row.scope_id);
+    const libraryId = publicAirgapLibraryId(row.library_id);
+    const scopeId = publicAirgapScopeId(row.scope_id);
     if (!libraryId || !scopeId) continue;
     selected.push({
       library_id: libraryId,
@@ -226,9 +237,12 @@ function sanitizeAirgapDiagnostics(payload, mode) {
     partial: source.partial === true,
     timed_out: source.timed_out === true,
     fallback_used: source.fallback_used === true,
+    recovery_scheduled: source.recovery_scheduled === true,
     result_count: nonnegativeNumber(source.result_count, true),
     candidate_count: nonnegativeNumber(source.candidate_count, true),
     documents_read: nonnegativeNumber(source.documents_read, true),
+    considered_postings: nonnegativeNumber(routing.considered_postings, true),
+    target_count: nonnegativeNumber(routing.target_count, true),
     estimated_document_count: nonnegativeNumber(
       selected.reduce((total, row) => total + row.estimated_document_count, 0),
       true
@@ -355,7 +369,7 @@ async function searchAirgapDocsLegacy(manager, discovery, query, settings, recor
     return {
       hits: [],
       toolName: 'query_docs',
-      error: compactError(listed?.error || 'mcp_list_libraries_failed'),
+      error: 'mcp_list_libraries_failed',
       diagnostics: sanitizeAirgapDiagnostics({}, 'legacy')
     };
   }
@@ -393,7 +407,7 @@ async function searchAirgapDocsLegacy(manager, discovery, query, settings, recor
   const errors = [];
   for (const row of results) {
     if (row.result?.ok !== true) {
-      errors.push(`${row.libraryId}:${compactError(row.result?.error || 'mcp_query_docs_failed')}`);
+      errors.push('mcp_query_docs_failed');
       continue;
     }
     hits.push(...mcpResultToHits({
@@ -406,7 +420,7 @@ async function searchAirgapDocsLegacy(manager, discovery, query, settings, recor
   return {
     hits,
     toolName: 'query_docs',
-    error: errors.join('; ').slice(0, 320),
+    error: errors.length ? 'mcp_query_docs_failed' : '',
     diagnostics: sanitizeAirgapDiagnostics({ result_count: hits.length }, 'legacy')
   };
 }
@@ -512,7 +526,7 @@ async function searchGenericDataTool(manager, discovery, query, settings, record
   const result = await manager.callTool(discovery.server.id, selected.tool.name, args);
   recordTrace(discovery.server.id, result);
   if (result?.ok !== true) {
-    return { hits: [], toolName: selected.tool.name, error: compactError(result?.error || 'mcp_search_tool_failed') };
+    return { hits: [], toolName: selected.tool.name, error: 'mcp_search_tool_failed' };
   }
   return {
     hits: mcpResultToHits({
@@ -635,7 +649,9 @@ async function searchMcpRagHits(options: any = {}) {
   } catch (err) {
     clearTimeout(timer);
     externalSignal?.removeEventListener?.('abort', abortFromExternal);
-    trace.errors.push(compactError(err));
+    trace.errors.push(String((err as any)?.message || '') === 'mcp_process_client_unavailable'
+      ? 'mcp_process_client_unavailable'
+      : 'mcp_process_client_initialization_failed');
     finalizeTrace();
     return { hits: [], trace };
   }
@@ -652,7 +668,7 @@ async function searchMcpRagHits(options: any = {}) {
           server: discovery?.server || {},
           toolName: '',
           hits: [],
-          error: compactError(discovery?.error || 'mcp_discovery_unavailable')
+          error: 'mcp_discovery_unavailable'
         };
       }
       try {
@@ -666,7 +682,7 @@ async function searchMcpRagHits(options: any = {}) {
         if (!result) return { server: discovery.server, toolName: '', hits: [], error: '', skipped: 'no_supported_read_only_search_tool' };
         return { server: discovery.server, ...result };
       } catch (err) {
-        return { server: discovery.server, toolName: '', hits: [], error: compactError(err) };
+        return { server: discovery.server, toolName: '', hits: [], error: 'mcp_search_tool_failed' };
       }
     }));
 
@@ -690,7 +706,7 @@ async function searchMcpRagHits(options: any = {}) {
     finalizeTrace();
     return { hits, trace };
   } catch (err) {
-    trace.errors.push(compactError(err));
+    trace.errors.push('mcp_discovery_failed');
     finalizeTrace();
     return { hits: [], trace };
   } finally {

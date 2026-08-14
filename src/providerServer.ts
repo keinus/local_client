@@ -259,6 +259,30 @@ function summarizeRagTrace(trace: any = {}) {
 }
 
 const MAX_AIRGAP_SELECTED_ROWS_INSPECTED = 16;
+const PUBLIC_AIRGAP_LIBRARY_CATEGORIES = new Set([
+  'languages',
+  'stdlib',
+  'dotnet',
+  'frameworks',
+  'markup',
+  'diagrams',
+  'standards',
+  'databases',
+  'tools'
+]);
+const PUBLIC_MCP_ERROR_CODES = new Set([
+  'mcp_discovery_failed',
+  'mcp_discovery_unavailable',
+  'mcp_list_libraries_failed',
+  'mcp_process_client_initialization_failed',
+  'mcp_process_client_unavailable',
+  'mcp_query_docs_failed',
+  'mcp_rag_search_failed',
+  'mcp_rag_timeout',
+  'mcp_search_docs_failed',
+  'mcp_search_tool_failed',
+  'private_airgap_docs_timeout'
+]);
 
 function compactMcpSearchTrace(value: any = {}) {
   const trace = value && typeof value === 'object' ? value : {};
@@ -270,9 +294,28 @@ function compactMcpSearchTrace(value: any = {}) {
     if (typeof input !== 'number' || !Number.isFinite(input) || input < 0) return 0;
     return integer ? Math.floor(input) : input;
   };
-  const safeId = (input) => typeof input === 'string'
-    ? input.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim().slice(0, 160)
+  const safeLibraryId = (input) => {
+    if (typeof input !== 'string') return '';
+    if (input === '/local') return input;
+    if (input.length > 160 || !input.startsWith('/')) return '';
+    const segments = input.slice(1).split('/');
+    if (segments.length < 2 || !PUBLIC_AIRGAP_LIBRARY_CATEGORIES.has(segments[0])) return '';
+    if (segments.some((segment) => !/^[A-Za-z0-9._-]+$/.test(segment) || segment === '.' || segment === '..')) return '';
+    return input;
+  };
+  const safeScopeId = (input) => typeof input === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$/.test(input)
+    ? input
     : '';
+  const safeError = (input) => {
+    if (typeof input !== 'string') return '';
+    const value = input.trim();
+    if (PUBLIC_MCP_ERROR_CODES.has(value)) return value;
+    const separator = value.indexOf(':');
+    if (separator <= 0 || value.indexOf(':', separator + 1) >= 0) return '';
+    const sourceId = value.slice(0, separator);
+    const code = value.slice(separator + 1);
+    return safeScopeId(sourceId) && PUBLIC_MCP_ERROR_CODES.has(code) ? `${sourceId}:${code}` : '';
+  };
   const compactAirgap = (input) => {
     const source = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
     const timing = source.timing_ms && typeof source.timing_ms === 'object' && !Array.isArray(source.timing_ms)
@@ -283,8 +326,8 @@ function compactMcpSearchTrace(value: any = {}) {
     const inspectedCount = Math.min(sourceSelected.length, MAX_AIRGAP_SELECTED_ROWS_INSPECTED);
     for (let index = 0; index < inspectedCount && selected.length < 2; index += 1) {
       const item = sourceSelected[index];
-      const libraryId = safeId(item?.library_id);
-      const scopeId = safeId(item?.scope_id);
+      const libraryId = safeLibraryId(item?.library_id);
+      const scopeId = safeScopeId(item?.scope_id);
       if (!libraryId || !scopeId) continue;
       selected.push({ library_id: libraryId, scope_id: scopeId });
     }
@@ -293,10 +336,13 @@ function compactMcpSearchTrace(value: any = {}) {
       partial: source.partial === true,
       timed_out: source.timed_out === true,
       fallback_used: source.fallback_used === true,
+      recovery_scheduled: source.recovery_scheduled === true,
       result_count: safeNumber(source.result_count, true),
       candidate_count: safeNumber(source.candidate_count, true),
       documents_read: safeNumber(source.documents_read, true),
       estimated_document_count: safeNumber(source.estimated_document_count, true),
+      considered_postings: safeNumber(source.considered_postings, true),
+      target_count: safeNumber(source.target_count, true),
       selected,
       timing_ms: {
         route: safeNumber(timing.route),
@@ -328,9 +374,9 @@ function compactMcpSearchTrace(value: any = {}) {
       restart_count: Math.max(0, Number(row?.restart_count || 0)),
       ...(row?.airgap && typeof row.airgap === 'object' ? { airgap: compactAirgap(row.airgap) } : {}),
       skipped: safeText(row?.skipped, 160),
-      error: safeText(row?.error, 240)
+      error: safeError(row?.error)
     })) : [],
-    errors: Array.isArray(trace.errors) ? trace.errors.slice(0, 10).map((row) => safeText(row, 240)) : []
+    errors: Array.isArray(trace.errors) ? trace.errors.slice(0, 10).map(safeError).filter(Boolean) : []
   };
 }
 

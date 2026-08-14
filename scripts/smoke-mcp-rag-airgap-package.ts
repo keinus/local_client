@@ -43,13 +43,16 @@ const SERVER_TRACE_KEYS = [
 ];
 const AIRGAP_TRACE_KEYS = [
   'candidate_count',
+  'considered_postings',
   'documents_read',
   'estimated_document_count',
   'fallback_used',
   'mode',
   'partial',
+  'recovery_scheduled',
   'result_count',
   'selected',
+  'target_count',
   'timed_out',
   'timing_ms'
 ];
@@ -247,10 +250,13 @@ function validateSuccessfulTrace(result, label) {
   assert(airgap.partial === false, `${label} Airgap result must be complete`);
   assert(airgap.timed_out === false, `${label} Airgap result must not time out`);
   assert(airgap.fallback_used === false, `${label} Airgap result must not use fallback`);
+  assert(airgap.recovery_scheduled === false, `${label} Airgap result must not schedule recovery`);
   finiteNumber(airgap.result_count, `${label} result_count`, { integer: true, min: 1 });
   assert(airgap.result_count === hitCount, `${label} result_count must match returned hits`);
   finiteNumber(airgap.documents_read, `${label} documents_read`, { integer: true, min: 1, max: 64 });
   finiteNumber(airgap.candidate_count, `${label} candidate_count`, { integer: true, min: airgap.documents_read });
+  finiteNumber(airgap.considered_postings, `${label} considered_postings`, { integer: true, min: 1 });
+  finiteNumber(airgap.target_count, `${label} target_count`, { integer: true, min: 1 });
   finiteNumber(airgap.estimated_document_count, `${label} estimated_document_count`, { integer: true, min: airgap.documents_read });
   assert(Array.isArray(airgap.selected) && airgap.selected.length === 1, `${label} Airgap trace must select one scope`);
   const selected = exactKeys(airgap.selected[0], SELECTED_TRACE_KEYS, `${label} selected scope`);
@@ -286,10 +292,13 @@ function validateSuccessfulTrace(result, label) {
         partial: false,
         timed_out: false,
         fallback_used: false,
+        recovery_scheduled: false,
         result_count: airgap.result_count,
         candidate_count: airgap.candidate_count,
+        considered_postings: airgap.considered_postings,
         documents_read: airgap.documents_read,
         estimated_document_count: airgap.estimated_document_count,
+        target_count: airgap.target_count,
         selected: [{ library_id: '/languages/csharp', scope_id: 'linq' }],
         timing_ms: {
           route: timing.route,
@@ -337,10 +346,13 @@ function validUnitResult() {
           partial: false,
           timed_out: false,
           fallback_used: false,
+          recovery_scheduled: false,
           result_count: 1,
           candidate_count: 1,
+          considered_postings: 1,
           documents_read: 1,
           estimated_document_count: 1,
+          target_count: 1,
           selected: [{ library_id: '/languages/csharp', scope_id: 'linq' }],
           timing_ms: { route: 0.1, ripgrep: 0.1, hydrate: 0.1, rank: 0.1, total: 1 }
         }
@@ -355,8 +367,10 @@ function runUnitChecks() {
   const zeroTelemetryResult = validUnitResult();
   zeroTelemetryResult.trace.servers[0].tool_ms = 0;
   zeroTelemetryResult.trace.servers[0].airgap.candidate_count = 0;
+  zeroTelemetryResult.trace.servers[0].airgap.considered_postings = 0;
   zeroTelemetryResult.trace.servers[0].airgap.documents_read = 0;
   zeroTelemetryResult.trace.servers[0].airgap.estimated_document_count = 0;
+  zeroTelemetryResult.trace.servers[0].airgap.target_count = 0;
   zeroTelemetryResult.trace.servers[0].airgap.timing_ms.total = 0;
   let rejected = false;
   try {

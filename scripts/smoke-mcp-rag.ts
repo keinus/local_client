@@ -184,6 +184,7 @@ async function main() {
               partial: 'true',
               timed_out: true,
               fallback_used: 1,
+              recovery_scheduled: 'true',
               routing: {
                 selected: [
                   {
@@ -192,26 +193,19 @@ async function main() {
                     estimated_document_count: 999,
                     path: 'C:\\private\\SECRET_FIXTURE_VALUE\\invalid'
                   },
-                  {
-                    library_id: '/languages/csharp\u0000',
-                    scope_id: 'linq\u0007',
-                    estimated_document_count: 42.9,
-                    path: 'C:\\private\\SECRET_FIXTURE_VALUE\\linq'
-                  },
-                  {
-                    library_id: `/${'x'.repeat(200)}`,
-                    scope_id: 'scope-two',
-                    estimated_document_count: 8,
-                    content: 'SECRET_FIXTURE_VALUE'
-                  },
-                  {
-                    library_id: '/must/not/appear',
-                    scope_id: 'third',
-                    estimated_document_count: 1000
-                  }
+                  { library_id: 'C:\\private\\SECRET_FIXTURE_VALUE', scope_id: 'drive-path', estimated_document_count: 999 },
+                  { library_id: '\\\\private-server\\share\\SECRET_FIXTURE_VALUE', scope_id: 'unc-path', estimated_document_count: 999 },
+                  { library_id: '/languages/../SECRET_FIXTURE_VALUE', scope_id: 'traversal', estimated_document_count: 999 },
+                  { library_id: '/etc/SECRET_FIXTURE_VALUE', scope_id: 'posix-path', estimated_document_count: 999 },
+                  { library_id: '/languages/csharp\u0000', scope_id: 'control', estimated_document_count: 999 },
+                  { library_id: '/languages/csharp', scope_id: 'query=SECRET_FIXTURE_VALUE', estimated_document_count: 999 },
+                  { library_id: { path: 'C:\\private\\SECRET_FIXTURE_VALUE' }, scope_id: 'object', estimated_document_count: 999 },
+                  { library_id: '/languages/csharp', scope_id: 'linq', estimated_document_count: 42.9 },
+                  { library_id: '/tools/ripgrep/v1.2', scope_id: 'scope-two', estimated_document_count: 8 },
+                  { library_id: '/standards/misra', scope_id: 'third', estimated_document_count: 1000 }
                 ],
-                considered_postings: 4,
-                target_count: 4,
+                considered_postings: 14.9,
+                target_count: 3.9,
                 warning: 'SECRET_FIXTURE_VALUE',
                 root: 'C:\\private\\SECRET_FIXTURE_VALUE'
               },
@@ -284,6 +278,27 @@ async function main() {
     contextDocsMaxChars: 10000,
     finalContextChunkCount: 6
   });
+
+  const compactErrorFirewall = providerTest.compactRagTraceForHeader({
+    mcp_search: {
+      servers: [{
+        error: 'query=SECRET_FIXTURE_VALUE path=C:\\private\\SECRET_FIXTURE_VALUE'
+      }],
+      errors: [
+        'mcp_rag_timeout',
+        'private_airgap_docs:mcp_search_docs_failed',
+        'query=SECRET_FIXTURE_VALUE',
+        'private_airgap_docs:C:\\private\\SECRET_FIXTURE_VALUE'
+      ]
+    }
+  }).mcp_search;
+  assert(compactErrorFirewall.servers[0].error === '', 'compact Provider server errors must reject arbitrary query and path text');
+  assert.deepStrictEqual(
+    compactErrorFirewall.errors,
+    ['mcp_rag_timeout', 'private_airgap_docs:mcp_search_docs_failed'],
+    'compact Provider trace errors must retain only stable code or stable composite forms'
+  );
+  assert(!JSON.stringify(compactErrorFirewall).includes('SECRET_FIXTURE_VALUE') && !JSON.stringify(compactErrorFirewall).includes('C:\\private'), 'compact Provider errors must not leak raw query or path text');
 
   const privateServer = servers.find((server) => server.id === 'private_airgap_docs');
   const sastServer = servers.find((server) => server.id === 'airgap_llm_sast');
@@ -380,6 +395,36 @@ async function main() {
   assert(timedPrivateCalls.every((row) => row.callOptions.timeoutMs === 60 && row.callOptions.signal === timedPrivateCalls[0].callOptions.signal), 'the whole legacy sequence should share one private deadline and call options');
   assert(!timed.trace.errors.includes('mcp_rag_timeout'), 'local Private Docs timeout must not duplicate the global timeout error');
   assert(structuredCalls[0].callOptions.timeoutMs === 60 && structuredCalls[0].callOptions.signal, 'fast Private Docs should receive the direct bounded call options');
+
+  const unscheduledTimeout = await searchMcpRagHits({
+    query: 'legacy Private Docs timeout without recovery scheduling',
+    ragConfig: { ...ragConfig, mcpSearchTimeoutMs: 1000 },
+    agenticConfig: { mcp: { enabled: true, servers: [privateServer] } },
+    privateDocsTimeoutMs: 60,
+    legacyRecoveryGraceMs: 20,
+    legacyRecoveryProbeMs: 20,
+    createMcpClient: () => ({
+      async discoverServer() {
+        const current = discovery(privateServer);
+        return { ...current, tools: current.tools.filter((tool) => tool.name !== 'search_docs') };
+      },
+      async callTool(_serverId, toolName) {
+        if (toolName === 'list_libraries') return textResult({ libraries: [{ id: '/local', name: 'Local operator docs' }] });
+        if (toolName === 'query_docs') return new Promise(() => {});
+        return { ok: false, error: 'unexpected_unscheduled_timeout_call' };
+      },
+      async scheduleServerRecovery() {
+        return { scheduled: false };
+      },
+      async close() {}
+    })
+  });
+  const unscheduledAirgap = unscheduledTimeout.trace.servers[0].airgap;
+  assert(unscheduledAirgap.timed_out === true && unscheduledAirgap.recovery_scheduled === false, 'legacy timeout must report recovery_scheduled=false when recovery is not scheduled');
+  const compactUnscheduledAirgap = providerTest.compactRagTraceForHeader({ mcp_search: unscheduledTimeout.trace }).mcp_search.servers[0].airgap;
+  assert(compactUnscheduledAirgap.timed_out === true && compactUnscheduledAirgap.recovery_scheduled === false, 'compact legacy timeout must preserve recovery_scheduled=false');
+  const compactScheduledAirgap = providerTest.compactRagTraceForHeader({ mcp_search: timed.trace }).mcp_search.servers.find((row) => row.id === 'private_airgap_docs').airgap;
+  assert(compactScheduledAirgap.timed_out === true && compactScheduledAirgap.recovery_scheduled === true, 'compact legacy timeout must preserve recovery_scheduled=true');
 
   const globalCatchTimeout = await searchMcpRagHits({
     query: 'global timeout outer catch attribution',
@@ -511,13 +556,15 @@ async function main() {
     privateTrace.airgap.selected,
     [
       { library_id: '/languages/csharp', scope_id: 'linq' },
-      { library_id: `/${'x'.repeat(159)}`, scope_id: 'scope-two' }
+      { library_id: '/tools/ripgrep/v1.2', scope_id: 'scope-two' }
     ],
     'full MCP trace should retain only public routed scope IDs'
   );
   assert(privateTrace.airgap.mode === 'fast', 'full MCP trace should identify fast routing');
   assert(privateTrace.airgap.partial === false && privateTrace.airgap.timed_out === true && privateTrace.airgap.fallback_used === false, 'full MCP trace should accept strict booleans only');
   assert(privateTrace.airgap.result_count === 1 && privateTrace.airgap.candidate_count === 0 && privateTrace.airgap.documents_read === 0, 'full MCP trace should integer-normalize only finite nonnegative numeric counts');
+  assert(privateTrace.airgap.recovery_scheduled === false, 'full MCP trace should strictly normalize recovery scheduling');
+  assert(privateTrace.airgap.considered_postings === 14 && privateTrace.airgap.target_count === 3, 'full MCP trace should preserve exact routed count diagnostics');
   assert(privateTrace.airgap.estimated_document_count === 50, 'full MCP trace should sum the two retained document estimates');
   assert.deepStrictEqual(
     privateTrace.airgap.timing_ms,
@@ -526,13 +573,12 @@ async function main() {
   );
   assert.deepStrictEqual(
     Object.keys(privateTrace.airgap).sort(),
-    ['candidate_count', 'documents_read', 'estimated_document_count', 'fallback_used', 'mode', 'partial', 'result_count', 'selected', 'timed_out', 'timing_ms'].sort(),
+    ['candidate_count', 'considered_postings', 'documents_read', 'estimated_document_count', 'fallback_used', 'mode', 'partial', 'recovery_scheduled', 'result_count', 'selected', 'target_count', 'timed_out', 'timing_ms'].sort(),
     'full MCP trace should expose the exact Airgap diagnostics allowlist'
   );
   assert.deepStrictEqual(Object.keys(privateTrace.airgap.timing_ms).sort(), ['hydrate', 'rank', 'ripgrep', 'route', 'total'], 'full MCP trace should expose only approved timing phases');
   assert(privateTrace.airgap.selected.length === 2 && privateTrace.airgap.selected.every((row) => Object.keys(row).sort().join(',') === 'library_id,scope_id'), 'full MCP trace should expose at most two exact public target rows');
-  assert(privateTrace.airgap.selected[1].library_id.length === 160, 'full MCP trace should cap public IDs at 160 characters');
-  assert(!JSON.stringify(privateTrace).includes('C:\\private') && !JSON.stringify(privateTrace).includes('SECRET_FIXTURE_VALUE'), 'full MCP trace must reconstruct diagnostics without private fields');
+  assert(!JSON.stringify(privateTrace).includes('C:\\private') && !JSON.stringify(privateTrace).includes('private-server') && !JSON.stringify(privateTrace).includes('../') && !JSON.stringify(privateTrace).includes('/etc/') && !JSON.stringify(privateTrace).includes('SECRET_FIXTURE_VALUE'), 'full MCP trace must reject path, traversal, query, and sentinel identifiers');
 
   const balanced = await searchMcpRagHits({
     query: 'MISRA strcpy buffer overflow rule',
@@ -566,16 +612,26 @@ async function main() {
           partial: 'true',
           timed_out: true,
           fallback_used: 1,
+          recovery_scheduled: true,
           result_count: '9',
           candidate_count: Number.NaN,
           documents_read: false,
           estimated_document_count: 50.9,
+          considered_postings: 14.9,
+          target_count: 3.9,
           selected: [
-            { library_id: 123, scope_id: null },
-            { library_id: '/languages/csharp\u0000', scope_id: 'linq\u0007' },
-            { library_id: `/${'y'.repeat(200)}`, scope_id: 'scope-two' },
-            { library_id: '/must/not/appear', scope_id: 'third' }
-          ],
+             { library_id: 123, scope_id: null },
+             { library_id: 'C:\\private\\SECRET_FIXTURE_VALUE', scope_id: 'drive-path' },
+             { library_id: '\\\\private-server\\share\\SECRET_FIXTURE_VALUE', scope_id: 'unc-path' },
+             { library_id: '/languages/../SECRET_FIXTURE_VALUE', scope_id: 'traversal' },
+             { library_id: '/etc/SECRET_FIXTURE_VALUE', scope_id: 'posix-path' },
+             { library_id: '/languages/csharp\u0000', scope_id: 'control' },
+             { library_id: '/languages/csharp', scope_id: 'query=SECRET_FIXTURE_VALUE' },
+             { library_id: { path: 'C:\\private\\SECRET_FIXTURE_VALUE' }, scope_id: 'object' },
+             { library_id: '/languages/csharp', scope_id: 'linq' },
+             { library_id: '/tools/ripgrep/v1.2', scope_id: 'scope-two' },
+             { library_id: '/standards/misra', scope_id: 'third' }
+           ],
           timing_ms: { route: '1', ripgrep: -1, hydrate: null, rank: [], total: 7.5, secret: 'SECRET_FIXTURE_VALUE' },
           root: 'C:\\private\\SECRET_FIXTURE_VALUE'
         }
@@ -587,17 +643,20 @@ async function main() {
     partial: false,
     timed_out: true,
     fallback_used: false,
+    recovery_scheduled: true,
     result_count: 0,
     candidate_count: 0,
     documents_read: 0,
     estimated_document_count: 50,
+    considered_postings: 14,
+    target_count: 3,
     selected: [
       { library_id: '/languages/csharp', scope_id: 'linq' },
-      { library_id: `/${'y'.repeat(159)}`, scope_id: 'scope-two' }
+      { library_id: '/tools/ripgrep/v1.2', scope_id: 'scope-two' }
     ],
     timing_ms: { route: 0, ripgrep: 0, hydrate: 0, rank: 0, total: 7.5 }
   }, 'compact Provider trace should independently enforce the exact strict Airgap allowlist');
-  assert(!JSON.stringify(hostileCompact).includes('SECRET_FIXTURE_VALUE') && !JSON.stringify(hostileCompact).includes('C:\\private'), 'compact Provider trace should discard unknown nested fields independently');
+  assert(!JSON.stringify(hostileCompact).includes('SECRET_FIXTURE_VALUE') && !JSON.stringify(hostileCompact).includes('C:\\private') && !JSON.stringify(hostileCompact).includes('private-server') && !JSON.stringify(hostileCompact).includes('../') && !JSON.stringify(hostileCompact).includes('/etc/'), 'compact Provider trace should reject path, traversal, query, and sentinel identifiers');
   assert(balanced.hits.some((hit) => hit.mcp_server_id === 'private_airgap_docs'), 'bounded MCP results should retain Airgap evidence');
   assert(balanced.hits.some((hit) => hit.mcp_server_id === 'airgap_llm_sast'), 'bounded MCP results should not let one server starve SAST evidence');
 
@@ -732,7 +791,7 @@ async function main() {
             timed_out: false,
             candidate_count: -7,
             routing: {
-              selected: [{ library_id: '/safe', scope_id: 'failure', estimated_document_count: 2 }],
+              selected: [{ library_id: '/languages/safe', scope_id: 'failure', estimated_document_count: 2 }],
               root: 'C:\\private\\SECRET_FIXTURE_VALUE'
             },
             timing_ms: { total: 2, secret: 'SECRET_FIXTURE_VALUE' },
@@ -772,6 +831,70 @@ async function main() {
   assert(thrownFailure.trace.servers[0].airgap.mode === 'fast', 'thrown fast search should retain empty sanitized fast diagnostics');
   assert(!JSON.stringify(thrownFailure.trace).includes('throwing private') && !JSON.stringify(thrownFailure.trace).includes('C:\\private') && !JSON.stringify(thrownFailure.trace).includes('SECRET_FIXTURE_VALUE'), 'thrown fast-search trace must not retain provider error secrets');
 
+  const rawError = 'query=SECRET_FIXTURE_VALUE path=C:\\private\\SECRET_FIXTURE_VALUE unc=\\\\private-server\\share posix=/etc/SECRET_FIXTURE_VALUE traversal=../SECRET_FIXTURE_VALUE';
+  const runLegacyError = (stage) => searchMcpRagHits({
+    query: 'legacy error SECRET_FIXTURE_VALUE',
+    ragConfig,
+    agenticConfig: { mcp: { enabled: true, servers: [legacyServer] } },
+    createMcpClient: () => ({
+      async discoverServer() {
+        if (stage === 'discovery-unavailable') return { available: false, server: legacyServer, error: rawError };
+        if (stage === 'discovery-throw') throw new Error(rawError);
+        return { available: true, server: legacyServer, tools: legacyTools };
+      },
+      async callTool(_serverId, toolName) {
+        if (toolName === 'list_libraries') {
+          return stage === 'list'
+            ? { ok: false, error: rawError }
+            : textResult({ libraries: [{ id: '/local', name: 'Local operator docs' }] });
+        }
+        if (toolName === 'query_docs') return { ok: false, error: rawError };
+        return { ok: false, error: rawError };
+      },
+      async close() {}
+    })
+  });
+  const legacyListError = await runLegacyError('list');
+  const legacyQueryError = await runLegacyError('query');
+  const discoveryUnavailable = await runLegacyError('discovery-unavailable');
+  const discoveryThrown = await runLegacyError('discovery-throw');
+  const genericError = await searchMcpRagHits({
+    query: 'generic error SECRET_FIXTURE_VALUE',
+    ragConfig,
+    agenticConfig: { mcp: { enabled: true, servers: [sastServer] } },
+    createMcpClient: () => ({
+      async discoverServer() {
+        return discovery(sastServer);
+      },
+      async callTool() {
+        return { ok: false, error: rawError };
+      },
+      async close() {}
+    })
+  });
+  const managerInitializationError = await searchMcpRagHits({
+    query: 'manager error SECRET_FIXTURE_VALUE',
+    ragConfig,
+    agenticConfig: { mcp: { enabled: true, servers: [legacyServer] } },
+    createMcpClient: () => {
+      throw new Error(rawError);
+    }
+  });
+  assert.deepStrictEqual(legacyListError.trace.errors, ['private_airgap_docs:mcp_list_libraries_failed'], 'legacy list failure must use one stable public error code');
+  assert.deepStrictEqual(legacyQueryError.trace.errors, ['private_airgap_docs:mcp_query_docs_failed'], 'legacy query failure must use one stable public error code');
+  assert.deepStrictEqual(genericError.trace.errors, ['airgap_llm_sast:mcp_search_tool_failed'], 'generic search failure must use one stable public error code');
+  assert.deepStrictEqual(discoveryUnavailable.trace.errors, ['private_airgap_docs:mcp_discovery_unavailable'], 'discovery-unavailable failure must use one stable public error code');
+  assert.deepStrictEqual(discoveryThrown.trace.errors, ['mcp_discovery_failed'], 'outer discovery failure must use one stable public error code');
+  assert.deepStrictEqual(managerInitializationError.trace.errors, ['mcp_process_client_initialization_failed'], 'manager initialization failure must use one stable public error code');
+  for (const result of [legacyListError, legacyQueryError, genericError, discoveryUnavailable, discoveryThrown, managerInitializationError]) {
+    const fullJson = JSON.stringify(result.trace);
+    const compactJson = JSON.stringify(providerTest.compactRagTraceForHeader({ mcp_search: result.trace }));
+    for (const sentinel of ['SECRET_FIXTURE_VALUE', 'C:\\private', 'private-server', '/etc/', '../']) {
+      assert(!fullJson.includes(sentinel), `full MCP trace must not leak raw error sentinel ${sentinel}`);
+      assert(!compactJson.includes(sentinel), `compact MCP trace must not leak raw error sentinel ${sentinel}`);
+    }
+  }
+
   const runTrackedFullDiagnostics = async (tracker) => searchMcpRagHits({
     query: 'bounded selected diagnostics',
     ragConfig,
@@ -800,16 +923,16 @@ async function main() {
   assert.deepStrictEqual(fullAllInvalidResult.trace.servers[0].airgap.selected, [], 'full sanitizer should return no targets for bounded all-invalid input');
 
   const fullInvalidThenValid = trackedSelected(100000, (index) => {
-    if (index === 4) return { library_id: '/first', scope_id: 'scope-one', estimated_document_count: 5 };
-    if (index === 7) return { library_id: '/second', scope_id: 'scope-two', estimated_document_count: 7 };
-    if (index === 8) return { library_id: '/third', scope_id: 'must-not-be-read', estimated_document_count: 1000 };
+    if (index === 4) return { library_id: '/languages/first', scope_id: 'scope-one', estimated_document_count: 5 };
+    if (index === 7) return { library_id: '/tools/second', scope_id: 'scope-two', estimated_document_count: 7 };
+    if (index === 8) return { library_id: '/standards/third', scope_id: 'must-not-be-read', estimated_document_count: 1000 };
     return invalidTrackedRow;
   });
   const fullInvalidThenValidResult = await runTrackedFullDiagnostics(fullInvalidThenValid);
   assert(fullInvalidThenValid.rowAccessCount() === 8, `full sanitizer should stop immediately after the second valid target: ${fullInvalidThenValid.rowAccessCount()}`);
   assert.deepStrictEqual(fullInvalidThenValidResult.trace.servers[0].airgap.selected, [
-    { library_id: '/first', scope_id: 'scope-one' },
-    { library_id: '/second', scope_id: 'scope-two' }
+    { library_id: '/languages/first', scope_id: 'scope-one' },
+    { library_id: '/tools/second', scope_id: 'scope-two' }
   ], 'full sanitizer should preserve the first two valid targets in order');
   assert(fullInvalidThenValidResult.trace.servers[0].airgap.estimated_document_count === 12, 'full sanitizer should sum estimates from exactly the retained targets');
 
@@ -821,9 +944,9 @@ async function main() {
   assert.deepStrictEqual(compactAllInvalidResult.selected, [], 'compact sanitizer should return no targets for bounded all-invalid input');
 
   const compactInvalidThenValid = trackedSelected(100000, (index) => {
-    if (index === 4) return { library_id: '/first', scope_id: 'scope-one' };
-    if (index === 7) return { library_id: '/second', scope_id: 'scope-two' };
-    if (index === 8) return { library_id: '/third', scope_id: 'must-not-be-read' };
+    if (index === 4) return { library_id: '/languages/first', scope_id: 'scope-one' };
+    if (index === 7) return { library_id: '/tools/second', scope_id: 'scope-two' };
+    if (index === 8) return { library_id: '/standards/third', scope_id: 'must-not-be-read' };
     return invalidTrackedRow;
   });
   const compactInvalidThenValidResult = providerTest.compactRagTraceForHeader({
@@ -839,8 +962,8 @@ async function main() {
   }).mcp_search.servers[0].airgap;
   assert(compactInvalidThenValid.rowAccessCount() === 8, `compact sanitizer should stop immediately after the second valid target: ${compactInvalidThenValid.rowAccessCount()}`);
   assert.deepStrictEqual(compactInvalidThenValidResult.selected, [
-    { library_id: '/first', scope_id: 'scope-one' },
-    { library_id: '/second', scope_id: 'scope-two' }
+    { library_id: '/languages/first', scope_id: 'scope-one' },
+    { library_id: '/tools/second', scope_id: 'scope-two' }
   ], 'compact sanitizer should preserve the first two valid targets in order');
   assert(compactInvalidThenValidResult.estimated_document_count === 12, 'compact sanitizer should retain the bounded full-trace estimate sum');
 
