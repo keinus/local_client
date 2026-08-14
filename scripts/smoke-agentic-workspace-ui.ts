@@ -443,7 +443,8 @@ function main() {
   assert(/rawPrompt:\s*prompt/.test(startRunSource), 'Agentic pending/final runs should retain the raw slash prompt');
   assert(/agenticCommand:\s*promptCommand/.test(startRunSource) || /agenticCommand:\s*completedCommand/.test(startRunSource), 'Agentic pending/final runs should retain command metadata for badges');
   assert(/promptEl\.value\s*=\s*''/.test(startRunSource), 'Agentic start should clear the visible task textarea after accepting a command');
-  assert(/agenticTaskPrompt[\s\S]*actions\.resizePrompt\(event\.target\)/.test(bindEventsSource), 'Agentic composer input should resize with its content');
+  assert(/agenticTaskPrompt[\s\S]*schedulePromptResize\(\)/.test(bindEventsSource), 'Agentic composer input should schedule resizing with its content');
+  assert(/function\s+schedulePromptResize\(\)[\s\S]*requestAnimationFrame[\s\S]*actions\.resizePrompt\(\)/.test(bindEventsSource), 'Agentic composer resize scheduling should flush through the shared resize action');
   assert(/agenticTaskPrompt[\s\S]*keydown/.test(bindEventsSource), 'Agentic composer should listen for keyboard submission');
   assert(/event\.key\s*===\s*'Enter'\s*&&\s*!event\.shiftKey/.test(bindEventsSource), 'Agentic Enter should submit without Shift');
   assert(/event\.preventDefault\(\)[\s\S]*actions\.startRun\(\)/.test(bindEventsSource), 'Agentic Enter submit should prevent newline and start the run');

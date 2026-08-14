@@ -37,6 +37,7 @@ function buildPromptResizeExpression() {
       }
 
       async function measurePrompt(view, promptId) {
+        const expectedMaxHeight = promptId === 'chatPrompt' ? '240px' : '400px';
         document.querySelector('[data-view="' + view + '"]')?.click();
         await waitFor('view_' + view, () => {
           const panel = document.getElementById('view-' + view);
@@ -63,6 +64,11 @@ function buildPromptResizeExpression() {
           bubbles: true,
           inputType: 'insertFromPaste'
         }));
+        await waitFor(promptId + '_long_resize', () => (
+          prompt.style.height === expectedMaxHeight &&
+          prompt.style.overflowY === 'auto' &&
+          prompt.style.getPropertyValue('--workspace-prompt-max-height') === expectedMaxHeight
+        ));
         const longPrompt = {
           scrollHeightReads: longScrollHeightReads,
           height: prompt.style.height,
@@ -84,6 +90,9 @@ function buildPromptResizeExpression() {
           bubbles: true,
           inputType: 'insertText'
         }));
+        await waitFor(promptId + '_short_resize', () => (
+          prompt.style.height === '160px' && prompt.style.overflowY === 'hidden'
+        ));
         const shortPrompt = {
           scrollHeightReads: shortScrollHeightReads,
           height: prompt.style.height,
@@ -98,6 +107,10 @@ function buildPromptResizeExpression() {
         document.getElementById('chatPrompt') &&
         document.querySelector('[data-view="agentic"]')
       ));
+      await waitFor('bootstrap_models', () => (
+        document.querySelectorAll('#workspaceModelSelect option').length > 0
+      ));
+      await wait(1200);
 
       return {
         chat: await measurePrompt('workspace', 'chatPrompt'),
