@@ -283,6 +283,103 @@ async function main() {
     contextDocsMaxChars: 10000,
     finalContextChunkCount: 6
   });
+
+  const privateServer = servers.find((server) => server.id === 'private_airgap_docs');
+  const sastServer = servers.find((server) => server.id === 'airgap_llm_sast');
+  const structuredRecoveries = [];
+  const structuredCalls = [];
+  const structuredTimeout = await searchMcpRagHits({
+    query: 'structured Private Docs timeout',
+    ragConfig,
+    agenticConfig: { mcp: { enabled: true, servers: [privateServer] } },
+    privateDocsTimeoutMs: 60,
+    legacyRecoveryGraceMs: 20,
+    legacyRecoveryProbeMs: 20,
+    createMcpClient: () => ({
+      async discoverServer() {
+        return { available: true, server: privateServer, tools: [discovery(privateServer).tools[0]] };
+      },
+      async callTool(serverId, toolName, args, callOptions) {
+        structuredCalls.push({ serverId, toolName, args, callOptions });
+        return textResult({
+          results: [{ chunk_id: 'structured-timeout#1', content: 'Partial fast evidence.' }],
+          partial: true,
+          timed_out: true
+        });
+      },
+      async scheduleServerRecovery(serverId, options) {
+        structuredRecoveries.push({ serverId, options });
+        return { scheduled: true };
+      },
+      async close() {}
+    })
+  });
+  assert(structuredTimeout.hits.length === 1, 'structured fast partial timeout should retain returned evidence');
+  assert(structuredTimeout.trace.servers[0].airgap.partial === true && structuredTimeout.trace.servers[0].airgap.timed_out === true, 'structured fast timeout should remain server diagnostics');
+  assert(structuredRecoveries.length === 0, 'structured fast timeout must not schedule legacy recovery');
+
+  const recoveries = [];
+  const timedCalls = [];
+  let timeoutWatchdog;
+  const timedStartedAt = Date.now();
+  let timed;
+  try {
+    timed = await Promise.race([
+      searchMcpRagHits({
+        query: 'legacy Private Docs timeout isolation',
+        ragConfig: { ...ragConfig, mcpSearchTimeoutMs: 1000 },
+        agenticConfig: { mcp: { enabled: true, servers: [privateServer, sastServer] } },
+        privateDocsTimeoutMs: 60,
+        legacyRecoveryGraceMs: 20,
+        legacyRecoveryProbeMs: 20,
+        createMcpClient: () => ({
+          async discoverServer(serverId) {
+            const target = serverId === privateServer.id ? privateServer : sastServer;
+            const current = discovery(target);
+            return serverId === privateServer.id
+              ? { ...current, tools: current.tools.filter((tool) => tool.name !== 'search_docs') }
+              : current;
+          },
+          async callTool(serverId, toolName, args, callOptions) {
+            timedCalls.push({ serverId, toolName, args, callOptions });
+            if (serverId === privateServer.id && toolName === 'list_libraries') {
+              return textResult({ libraries: [{ id: '/local', name: 'Local operator docs', aliases: ['private docs'] }] });
+            }
+            if (serverId === privateServer.id && toolName === 'query_docs') {
+              return new Promise(() => {});
+            }
+            if (serverId === sastServer.id && toolName === 'search_rules') {
+              return textResult({ rules: [{ id: 'C.TIMEOUT.001', content: 'SAST evidence survives.' }] });
+            }
+            return { ok: false, error: 'unexpected_timeout_fixture_call' };
+          },
+          async scheduleServerRecovery(serverId, options) {
+            recoveries.push({ serverId, options });
+            return { scheduled: true };
+          },
+          async close() {}
+        })
+      }),
+      new Promise((_resolve, reject) => {
+        timeoutWatchdog = setTimeout(() => reject(new Error('legacy timeout fixture exceeded its test watchdog')), 350);
+      })
+    ]);
+  } finally {
+    clearTimeout(timeoutWatchdog);
+  }
+  assert(Date.now() - timedStartedAt < 200, 'test seam should bound the stalled Private Docs server');
+  assert(timed.hits.some((hit) => hit.mcp_server_id === 'airgap_llm_sast'), 'SAST evidence must survive Private Docs timeout');
+  const timedPrivateTrace = timed.trace.servers.find((row) => row.id === 'private_airgap_docs');
+  assert(timedPrivateTrace.airgap.timed_out === true, 'Private Docs timeout should be structured');
+  assert(timedPrivateTrace.airgap.recovery_scheduled === true, 'legacy timeout should schedule isolated recovery');
+  assert(recoveries.length === 1 && recoveries[0].serverId === 'private_airgap_docs', 'only Private Docs should recover');
+  assert.deepStrictEqual(recoveries[0].options, { graceMs: 20, probeTimeoutMs: 20, warm: true }, 'legacy recovery should receive the direct bounded timing seams');
+  const timedPrivateCalls = timedCalls.filter((row) => row.serverId === 'private_airgap_docs');
+  assert.deepStrictEqual(timedPrivateCalls.map((row) => row.toolName), ['list_libraries', 'query_docs'], 'legacy timeout fixture should reach query_docs after listing once');
+  assert(timedPrivateCalls.every((row) => row.callOptions.timeoutMs === 60 && row.callOptions.signal === timedPrivateCalls[0].callOptions.signal), 'the whole legacy sequence should share one private deadline and call options');
+  assert(!timed.trace.errors.includes('mcp_rag_timeout'), 'local Private Docs timeout must not duplicate the global timeout error');
+  assert(structuredCalls[0].callOptions.timeoutMs === 60 && structuredCalls[0].callOptions.signal, 'fast Private Docs should receive the direct bounded call options');
+
   assert(ragConfig.mcpSearchEnabled === true, 'MCP RAG should default to enabled');
   assert(ragConfig.mcpSearchMaxHits === 6, 'MCP RAG max hits should normalize');
   assert(
@@ -298,7 +395,7 @@ async function main() {
 
   const searched = await searchMcpRagHits({
     query: 'MISRA strcpy buffer overflow rule',
-    ragConfig,
+    ragConfig: { ...ragConfig, privateDocsTimeoutMs: 10 },
     agenticConfig: { mcp: { enabled: true, servers } },
     createMcpClient
   });
@@ -313,7 +410,7 @@ async function main() {
   assert(privateCalls[0].toolName === 'search_docs', 'search_docs should win capability selection');
   assert(privateCalls[0].args.mode === 'fast', 'Chat should request fast mode');
   assert(privateCalls[0].args.max_results === 6, 'Chat hit budget should be sent as max_results');
-  assert.deepStrictEqual(privateCalls[0].callOptions, {}, 'Task 2 should preserve the call options seam without adding a timeout guard');
+  assert(privateCalls[0].callOptions.timeoutMs === 2500 && privateCalls[0].callOptions.signal, 'production fast Private Docs should use the fixed 2,500ms guard and ignore ragConfig overrides');
   assert(!privateCalls.some((row) => row.toolName === 'list_libraries' || row.toolName === 'query_docs'), 'new package must skip legacy tools');
   assert(calls.some((call) => call.toolName === 'search_rules' && call.args.query.includes('strcpy')), 'SAST search_rules should receive the Chat query');
   assert(!calls.some((call) => call.toolName === 'start_security_review'), 'Chat RAG must never invoke mutating MCP tools');
@@ -466,7 +563,7 @@ async function main() {
     ],
     'legacy package should preserve exact query_docs arguments and token budgeting'
   );
-  assert(legacyCalls.every((row) => Object.keys(row.callOptions || {}).length === 0), 'legacy calls should preserve the empty call options seam');
+  assert(legacyCalls.every((row) => row.callOptions.timeoutMs === 2500 && row.callOptions.signal === legacyCalls[0].callOptions.signal), 'successful legacy calls should share the production 2,500ms guard');
   assert(legacyResult.hits.length === 2, 'legacy fallback should return non-empty evidence for both selected libraries');
   assert(legacyResult.hits.every((hit) => hit.source_uri.includes('/query_docs/')), 'legacy hits should preserve query_docs provenance');
   assert(legacyResult.trace.servers[0].airgap.mode === 'legacy', 'legacy trace should identify the fallback mode');

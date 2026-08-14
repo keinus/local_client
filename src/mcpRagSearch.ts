@@ -15,6 +15,11 @@ const DATA_SEARCH_TOOL_NAMES = new Set([
 ]);
 const DATA_SERVER_NAME_PATTERN = /(?:docs?|documents?|knowledge|reference|rules?|sast|catalog|library|libraries|corpus|data)/i;
 const MAX_AIRGAP_SELECTED_ROWS_INSPECTED = 16;
+const PRIVATE_AIRGAP_DOCS_SERVER_ID = 'private_airgap_docs';
+const PRIVATE_DOCS_TIMEOUT_MS = 2500;
+const TEST_TIMING_MIN_MS = 10;
+const TEST_TIMING_MAX_MS = 500;
+const LOCAL_PRIVATE_DOCS_TIMEOUT = Symbol('local_private_docs_timeout');
 
 function clampInt(value, fallback, min, max) {
   const n = Number(value);
@@ -127,6 +132,57 @@ function isReadOnlySearchTool(server, tool) {
   return annotations.readOnlyHint === true && annotations.destructiveHint !== true;
 }
 
+function directTestTiming(options, name, productionValue) {
+  const value = Number(asObject(options)[name]);
+  if (!Number.isFinite(value)) return productionValue;
+  return clampInt(value, productionValue, TEST_TIMING_MIN_MS, TEST_TIMING_MAX_MS);
+}
+
+function privateDocsTimeoutError() {
+  const error: any = new Error('private_airgap_docs_timeout');
+  error[LOCAL_PRIVATE_DOCS_TIMEOUT] = true;
+  return error;
+}
+
+function linkedPrivateDeadline(parentSignal, timeoutMs) {
+  const controller = new AbortController();
+  let deadlineSettled = false;
+  let rejectDeadline = (_error) => {};
+  const deadline = new Promise((_resolve, reject) => {
+    rejectDeadline = reject;
+  });
+  const rejectOnce = (error) => {
+    if (deadlineSettled) return;
+    deadlineSettled = true;
+    rejectDeadline(error);
+  };
+  const abortFromParent = () => {
+    const reason = parentSignal?.reason || 'mcp_rag_aborted';
+    controller.abort(reason);
+    rejectOnce(new Error(String(reason)));
+  };
+  if (parentSignal?.aborted) abortFromParent();
+  else parentSignal?.addEventListener?.('abort', abortFromParent, { once: true });
+  const timer = setTimeout(() => {
+    const error = privateDocsTimeoutError();
+    rejectOnce(error);
+    controller.abort('private_airgap_docs_timeout');
+  }, timeoutMs);
+  return {
+    signal: controller.signal,
+    timeoutMs,
+    async race(operation): Promise<any> {
+      const operationPromise = Promise.resolve().then(operation);
+      operationPromise.catch(() => {});
+      return Promise.race([operationPromise, deadline]);
+    },
+    close() {
+      clearTimeout(timer);
+      parentSignal?.removeEventListener?.('abort', abortFromParent);
+    }
+  };
+}
+
 function findReadOnlyTool(discovery, name) {
   const matches = asArray(discovery?.tools)
     .filter((candidate) => String(candidate?.name || '') === String(name || ''));
@@ -189,6 +245,10 @@ function sanitizeAirgapDiagnostics(payload, mode) {
       total: nonnegativeNumber(timing.total)
     }
   };
+}
+
+function emptyAirgapDiagnostics(mode) {
+  return sanitizeAirgapDiagnostics({}, mode);
 }
 
 function genericSearchTool(discovery) {
@@ -351,25 +411,13 @@ async function searchAirgapDocsLegacy(manager, discovery, query, settings, recor
   };
 }
 
-async function searchAirgapDocs(manager, discovery, query, settings, recordTrace = (_serverId, _result) => {}) {
-  const callOptions = {};
-  const fastTool = findReadOnlyTool(discovery, 'search_docs');
+async function executeAirgapDocsSearch(manager, discovery, query, settings, recordTrace, fastTool, callOptions) {
   if (fastTool) {
-    let result;
-    try {
-      result = await manager.callTool(discovery.server.id, 'search_docs', {
-        query,
-        mode: 'fast',
-        max_results: Math.min(settings.maxHits, 20)
-      }, callOptions);
-    } catch {
-      return {
-        hits: [],
-        toolName: 'search_docs',
-        error: 'mcp_search_docs_failed',
-        diagnostics: sanitizeAirgapDiagnostics({}, 'fast')
-      };
-    }
+    const result = await manager.callTool(discovery.server.id, 'search_docs', {
+      query,
+      mode: 'fast',
+      max_results: Math.min(settings.maxHits, 20)
+    }, callOptions);
     recordTrace(discovery.server.id, result);
     const payload = payloadFromToolResult(result);
     return {
@@ -385,6 +433,75 @@ async function searchAirgapDocs(manager, discovery, query, settings, recordTrace
     };
   }
   return searchAirgapDocsLegacy(manager, discovery, query, settings, recordTrace, callOptions);
+}
+
+async function searchAirgapDocs(manager, discovery, query, settings, recordTrace = (_serverId, _result) => {}, deadlineOptions: any = {}) {
+  const fastTool = findReadOnlyTool(discovery, 'search_docs');
+  if (String(discovery.server?.id || '') !== PRIVATE_AIRGAP_DOCS_SERVER_ID) {
+    try {
+      return await executeAirgapDocsSearch(manager, discovery, query, settings, recordTrace, fastTool, {});
+    } catch (err) {
+      if (!fastTool) throw err;
+      return {
+        hits: [],
+        toolName: 'search_docs',
+        error: 'mcp_search_docs_failed',
+        diagnostics: emptyAirgapDiagnostics('fast')
+      };
+    }
+  }
+
+  const timeoutMs = Number(deadlineOptions.timeoutMs || PRIVATE_DOCS_TIMEOUT_MS);
+  const deadline = linkedPrivateDeadline(deadlineOptions.signal, timeoutMs);
+  const callOptions = { signal: deadline.signal, timeoutMs };
+  try {
+    return await deadline.race(() => executeAirgapDocsSearch(
+      manager,
+      discovery,
+      query,
+      settings,
+      recordTrace,
+      fastTool,
+      callOptions
+    ));
+  } catch (err) {
+    if ((err as any)?.[LOCAL_PRIVATE_DOCS_TIMEOUT] === true) {
+      const mode = fastTool ? 'fast' : 'legacy';
+      const diagnostics: any = {
+        ...emptyAirgapDiagnostics(mode),
+        partial: true,
+        timed_out: true,
+        recovery_scheduled: false
+      };
+      if (!fastTool) {
+        try {
+          const scheduled = await manager.scheduleServerRecovery(discovery.server.id, {
+            graceMs: deadlineOptions.legacyRecoveryGraceMs,
+            probeTimeoutMs: deadlineOptions.legacyRecoveryProbeMs,
+            warm: true
+          });
+          diagnostics.recovery_scheduled = scheduled?.scheduled === true;
+        } catch {
+          diagnostics.recovery_scheduled = false;
+        }
+      }
+      return {
+        hits: [],
+        toolName: fastTool ? 'search_docs' : 'query_docs',
+        error: 'private_airgap_docs_timeout',
+        diagnostics
+      };
+    }
+    if (!fastTool) throw err;
+    return {
+      hits: [],
+      toolName: 'search_docs',
+      error: 'mcp_search_docs_failed',
+      diagnostics: emptyAirgapDiagnostics('fast')
+    };
+  } finally {
+    deadline.close();
+  }
 }
 
 async function searchGenericDataTool(manager, discovery, query, settings, recordTrace = (_serverId, _result) => {}) {
@@ -440,6 +557,9 @@ async function searchMcpRagHits(options: any = {}) {
   const query = String(options.query || '').trim();
   const ragConfig = asObject(options.ragConfig);
   const settings = normalizedSettings(ragConfig);
+  const privateDocsTimeoutMs = directTestTiming(options, 'privateDocsTimeoutMs', PRIVATE_DOCS_TIMEOUT_MS);
+  const legacyRecoveryGraceMs = directTestTiming(options, 'legacyRecoveryGraceMs', 100);
+  const legacyRecoveryProbeMs = directTestTiming(options, 'legacyRecoveryProbeMs', 100);
   const agenticConfig = asObject(options.agenticConfig);
   const mcpConfig = asObject(agenticConfig.mcp);
   if (!settings.enabled) return { hits: [], trace: emptyTrace(false, 'mcp_rag_disabled') };
@@ -525,7 +645,12 @@ async function searchMcpRagHits(options: any = {}) {
         };
       }
       try {
-        const airgap = await searchAirgapDocs(manager, discovery, query, settings, recordProcessTrace);
+        const airgap = await searchAirgapDocs(manager, discovery, query, settings, recordProcessTrace, {
+          signal: controller.signal,
+          timeoutMs: privateDocsTimeoutMs,
+          legacyRecoveryGraceMs,
+          legacyRecoveryProbeMs
+        });
         const result = airgap || await searchGenericDataTool(manager, discovery, query, settings, recordProcessTrace);
         if (!result) return { server: discovery.server, toolName: '', hits: [], error: '', skipped: 'no_supported_read_only_search_tool' };
         return { server: discovery.server, ...result };
