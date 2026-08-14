@@ -580,7 +580,11 @@ async function searchMcpRagHits(options: any = {}) {
   const abortFromExternal = () => controller.abort(externalSignal?.reason || 'mcp_rag_aborted');
   if (externalSignal?.aborted) abortFromExternal();
   else externalSignal?.addEventListener?.('abort', abortFromExternal, { once: true });
-  const timer = setTimeout(() => controller.abort('mcp_rag_timeout'), settings.timeoutMs);
+  let globalTimeoutFired = false;
+  const timer = setTimeout(() => {
+    globalTimeoutFired = true;
+    controller.abort('mcp_rag_timeout');
+  }, settings.timeoutMs);
   const managerConfig = {
     ...agenticConfig,
     mcp: {
@@ -592,6 +596,13 @@ async function searchMcpRagHits(options: any = {}) {
   };
   const trace = emptyTrace(true);
   trace.attempted_server_count = eligibleServers.length;
+  const finalizeTrace = () => {
+    if (globalTimeoutFired && !trace.errors.includes('mcp_rag_timeout')) {
+      trace.errors.push('mcp_rag_timeout');
+    }
+    trace.error_count = trace.errors.length;
+    trace.duration_ms = Date.now() - startedAt;
+  };
   const processTraces = new Map();
   const recordProcessTrace = (serverId, result) => {
     const next = asObject(result?._mcpProcessTrace);
@@ -624,8 +635,7 @@ async function searchMcpRagHits(options: any = {}) {
     clearTimeout(timer);
     externalSignal?.removeEventListener?.('abort', abortFromExternal);
     trace.errors.push(compactError(err));
-    trace.error_count = trace.errors.length;
-    trace.duration_ms = Date.now() - startedAt;
+    finalizeTrace();
     return { hits: [], trace };
   }
 
@@ -676,17 +686,11 @@ async function searchMcpRagHits(options: any = {}) {
     }
     const hits = interleaveServerHits(searched, settings.maxHits);
     trace.retrieved_count = hits.length;
-    trace.error_count = trace.errors.length;
-    trace.duration_ms = Date.now() - startedAt;
-    if (controller.signal.aborted && !externalSignal?.aborted) {
-      trace.errors.push('mcp_rag_timeout');
-      trace.error_count = trace.errors.length;
-    }
+    finalizeTrace();
     return { hits, trace };
   } catch (err) {
     trace.errors.push(compactError(err));
-    trace.error_count = trace.errors.length;
-    trace.duration_ms = Date.now() - startedAt;
+    finalizeTrace();
     return { hits: [], trace };
   } finally {
     clearTimeout(timer);

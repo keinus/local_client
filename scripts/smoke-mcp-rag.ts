@@ -380,6 +380,58 @@ async function main() {
   assert(!timed.trace.errors.includes('mcp_rag_timeout'), 'local Private Docs timeout must not duplicate the global timeout error');
   assert(structuredCalls[0].callOptions.timeoutMs === 60 && structuredCalls[0].callOptions.signal, 'fast Private Docs should receive the direct bounded call options');
 
+  const globalCatchTimeout = await searchMcpRagHits({
+    query: 'global timeout outer catch attribution',
+    ragConfig: { ...ragConfig, mcpSearchTimeoutMs: 1000 },
+    agenticConfig: { mcp: { enabled: true, servers: [sastServer] } },
+    createMcpClient: ({ signal }) => ({
+      async discoverServer() {
+        return new Promise((_resolve, reject) => {
+          const rejectOnAbort = () => reject(new Error('fixture_discovery_aborted'));
+          if (signal.aborted) rejectOnAbort();
+          else signal.addEventListener('abort', rejectOnAbort, { once: true });
+        });
+      },
+      async close() {}
+    })
+  });
+
+  const lateExternalController = new AbortController();
+  const lateExternalState = { globalTimerFiredBeforeExternal: false };
+  let lateExternalTimer;
+  let lateExternalTimeout;
+  try {
+    const searchPromise = searchMcpRagHits({
+      query: 'global timeout before external cancellation',
+      ragConfig: { ...ragConfig, mcpSearchTimeoutMs: 1000 },
+      agenticConfig: { mcp: { enabled: true, servers: [sastServer] } },
+      signal: lateExternalController.signal,
+      createMcpClient: ({ signal }) => ({
+        async discoverServer() {
+          return discovery(sastServer);
+        },
+        async callTool() {
+          return new Promise((resolve) => {
+            lateExternalController.signal.addEventListener('abort', () => {
+              lateExternalState.globalTimerFiredBeforeExternal = signal.aborted && signal.reason === 'mcp_rag_timeout';
+              resolve(textResult({ rules: [{ id: 'C.GLOBAL.001', content: 'Global timeout attribution.' }] }));
+            }, { once: true });
+          });
+        },
+        async close() {}
+      })
+    });
+    lateExternalTimer = setTimeout(() => lateExternalController.abort('fixture_external_abort'), 1050);
+    lateExternalTimeout = await searchPromise;
+  } finally {
+    clearTimeout(lateExternalTimer);
+  }
+  const globalCatchMarkerCount = globalCatchTimeout.trace.errors.filter((error) => error === 'mcp_rag_timeout').length;
+  const lateExternalMarkerCount = lateExternalTimeout.trace.errors.filter((error) => error === 'mcp_rag_timeout').length;
+  assert(lateExternalState.globalTimerFiredBeforeExternal === true, 'global timer fixture should fire before the external abort');
+  assert(lateExternalMarkerCount === 1, `later external abort must not erase or duplicate global timeout attribution: ${JSON.stringify(lateExternalTimeout.trace.errors)}`);
+  assert(globalCatchMarkerCount === 1, `outer catch should finalize one canonical global timeout marker: ${JSON.stringify(globalCatchTimeout.trace.errors)}`);
+
   assert(ragConfig.mcpSearchEnabled === true, 'MCP RAG should default to enabled');
   assert(ragConfig.mcpSearchMaxHits === 6, 'MCP RAG max hits should normalize');
   assert(
