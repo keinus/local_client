@@ -73,6 +73,15 @@ function withProcessTrace(result, trace) {
     : result;
 }
 
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function boundedRecoveryMs(value, fallback, min, max) {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? Math.max(min, Math.min(max, Math.floor(parsed))) : fallback;
+}
+
 function createMcpConnectionRegistry(dependencies: any = {}) {
   const managerFactory = dependencies.managerFactory || createMcpManager;
   const emit = typeof dependencies.onEvent === 'function' ? dependencies.onEvent : () => {};
@@ -83,6 +92,7 @@ function createMcpConnectionRegistry(dependencies: any = {}) {
   let generation = 0;
   let closed = false;
   let closePromise = null;
+  const recoveryTasks = new Set<Promise<any>>();
 
   function createEntry(server, fingerprint, previous: any = null) {
     const scopedConfig = {
@@ -243,6 +253,42 @@ function createMcpConnectionRegistry(dependencies: any = {}) {
     return ensureWarm(entry, options);
   }
 
+  async function scheduleServerRecovery(serverId, options: any = {}) {
+    const id = String(serverId || '').trim();
+    const captured = getEntry(id);
+    const graceMs = boundedRecoveryMs(options.graceMs, 100, 0, 1000);
+    const probeTimeoutMs = boundedRecoveryMs(options.probeTimeoutMs, 100, 10, 1000);
+    const task = (async () => {
+      if (graceMs) await delay(graceMs);
+      if (closed || entries.get(id) !== captured) return;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort('mcp_recovery_probe_timeout'), probeTimeoutMs);
+      let healthy = false;
+      try {
+        const discovery = await captured.manager.discoverServer(id, {
+          force: true,
+          probeAll: false,
+          signal: controller.signal
+        });
+        healthy = discovery?.available === true;
+      } catch {
+        healthy = false;
+      } finally {
+        clearTimeout(timer);
+      }
+      if (healthy || closed || entries.get(id) !== captured) return;
+      const replacement = createEntry(captured.server, captured.fingerprint, captured);
+      entries.set(id, replacement);
+      await closeEntry(captured);
+      if (options.warm !== false && !closed && entries.get(id) === replacement) {
+        await ensureWarm(replacement).catch(() => {});
+      }
+    })();
+    recoveryTasks.add(task);
+    task.finally(() => recoveryTasks.delete(task)).catch(() => {});
+    return { ok: true, scheduled: true, serverId: id, graceMs, probeTimeoutMs };
+  }
+
   async function discoverAll(options: any = {}) {
     return Promise.all([...entries.values()].map((entry) => ensureWarm(entry, options)));
   }
@@ -341,7 +387,9 @@ function createMcpConnectionRegistry(dependencies: any = {}) {
     closed = true;
     const active = [...entries.values()];
     entries = new Map();
-    closePromise = Promise.all(active.map(closeEntry)).then(() => undefined);
+    closePromise = Promise.all(active.map(closeEntry))
+      .then(() => Promise.allSettled([...recoveryTasks]))
+      .then(() => undefined);
     return closePromise;
   }
 
@@ -349,6 +397,7 @@ function createMcpConnectionRegistry(dependencies: any = {}) {
     configure,
     warm,
     discoverServer,
+    scheduleServerRecovery,
     discoverAll,
     status,
     callTool,

@@ -297,6 +297,12 @@ function createMcpProcessHost(dependencies: any = {}) {
         serverId,
         options: payloadOptions(callOptions)
       }, operationOptions(callOptions)),
+      scheduleServerRecovery: (serverId, recoveryOptions: any = {}) => request(
+        scope,
+        'scheduleServerRecovery',
+        { serverId, options: recoveryOptions },
+        { timeoutMs: 1000 }
+      ),
       discoverAll: (callOptions: any = {}) => request(scope, 'discoverAll', {
         options: payloadOptions(callOptions)
       }, operationOptions(callOptions)),

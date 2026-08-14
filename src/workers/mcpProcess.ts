@@ -54,6 +54,8 @@ async function dispatchOperation(request, signal) {
       return registry.warm(operationOptions);
     case 'discoverServer':
       return registry.discoverServer(payload.serverId, operationOptions);
+    case 'scheduleServerRecovery':
+      return registry.scheduleServerRecovery(payload.serverId, operationOptions);
     case 'discoverAll':
       return registry.discoverAll(operationOptions);
     case 'status':

@@ -177,6 +177,15 @@ async function waitForProcessExit(pid, timeoutMs = 5000) {
   throw new Error(`SMOKE FAIL: MCP server process remained alive: ${pid}`);
 }
 
+async function waitUntil(condition, timeoutMs = 1000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (condition()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error('SMOKE FAIL: timed out waiting for condition');
+}
+
 async function rejectionMessage(promise) {
   try {
     await promise;
@@ -200,8 +209,30 @@ function createFakeManagerFactory() {
       server: configuredServer,
       closed: false,
       failed: false,
-      async discoverServer() {
+      probeBlocked: false,
+      async discoverServer(_serverId, discoverOptions: any = {}) {
         discoveries.set(id, (discoveries.get(id) || 0) + 1);
+        if (this.probeBlocked) {
+          await new Promise((resolve) => {
+            if (discoverOptions.signal?.aborted) return resolve(undefined);
+            discoverOptions.signal?.addEventListener?.('abort', resolve, { once: true });
+          });
+          return {
+            ok: false,
+            available: false,
+            server: { id, title: configuredServer.title, enabled: true, type: 'stdio' },
+            capabilities: {},
+            serverVersion: null,
+            instructions: '',
+            tools: [],
+            resources: [],
+            resourceTemplates: [],
+            prompts: [],
+            stderr: '',
+            durationMs: 0,
+            error: 'probe aborted'
+          };
+        }
         await new Promise((resolve) => setTimeout(resolve, 20));
         return {
           ok: true,
@@ -261,11 +292,48 @@ async function main() {
   assert(fake.starts.get('docs_b') === 1, 'warmup should start every enabled server');
   assert(fake.discoveries.get('docs_b') === 1, 'concurrent warmup should deduplicate docs_b discovery');
 
+  const startsBeforeRecovery = fake.starts.get('docs_a') || 0;
+  const docsBStartsBeforeRecovery = fake.starts.get('docs_b') || 0;
+  const activeDocsA = fake.managers.filter((row) => row.server.id === 'docs_a').at(-1);
+  activeDocsA.probeBlocked = true;
+  const scheduled = await registry.scheduleServerRecovery('docs_a', {
+    graceMs: 20,
+    probeTimeoutMs: 20,
+    warm: true
+  });
+  assert(
+    scheduled.ok === true
+      && scheduled.scheduled === true
+      && scheduled.serverId === 'docs_a'
+      && scheduled.graceMs === 20
+      && scheduled.probeTimeoutMs === 20,
+    'server recovery should return its normalized scheduling contract'
+  );
+  await waitUntil(() => (fake.starts.get('docs_a') || 0) === startsBeforeRecovery + 1);
+  assert((fake.starts.get('docs_b') || 0) === docsBStartsBeforeRecovery, 'docs_a recovery must not restart docs_b');
+  assert(activeDocsA.closed === true, 'failed legacy connection should close after replacement');
+
+  const healthyStartsBefore = fake.starts.get('docs_a') || 0;
+  const healthyEntry = fake.managers.filter((row) => row.server.id === 'docs_a').at(-1);
+  await registry.scheduleServerRecovery('docs_a', { graceMs: 0, probeTimeoutMs: 20, warm: true });
+  await waitUntil(() => (fake.discoveries.get('docs_a') || 0) >= 3);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert((fake.starts.get('docs_a') || 0) === healthyStartsBefore, 'healthy recovery probe must retain the active manager');
+  assert(healthyEntry.closed === false, 'healthy recovery probe must not close the active manager');
+
+  const staleStartsBefore = fake.starts.get('docs_a') || 0;
+  const staleScheduled = await registry.scheduleServerRecovery('docs_a', { graceMs: 50, probeTimeoutMs: 20, warm: true });
+  assert(staleScheduled.scheduled === true, 'stale recovery check should schedule before configuration replacement');
   await registry.configure(agenticConfig({ ...docsA, args: ['changed.js'] }, docsB));
-  assert(fake.closes.get('docs_a') === 1, 'changed server should close exactly once');
+  const configuredReplacement = fake.managers.filter((row) => row.server.id === 'docs_a').at(-1);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert((fake.starts.get('docs_a') || 0) === staleStartsBefore + 1, 'stale recovery timer must not replace a newer configuration entry');
+  assert(configuredReplacement.closed === false, 'stale recovery timer must not close a newer configuration entry');
+
+  assert(fake.closes.get('docs_a') === 2, 'changed server should close exactly once');
   assert((fake.closes.get('docs_b') || 0) === 0, 'unchanged server should remain connected');
   await registry.warm();
-  assert(fake.starts.get('docs_a') === 2, 'changed server should create one replacement manager');
+  assert(fake.starts.get('docs_a') === 3, 'changed server should create one replacement manager');
   assert(fake.starts.get('docs_b') === 1, 'unchanged server should keep its original manager');
 
   await registry.configure(agenticConfig(
@@ -293,7 +361,7 @@ async function main() {
   assert(!dispatchedFailure.includes('SECRET_FIXTURE_VALUE'), 'registry errors should redact secrets');
   const recovered = await registry.callTool('docs_a', 'search_docs', { query: 'later request' });
   assert(recovered.ok === true, 'a later request should reconnect after a server transport failure');
-  assert(fake.starts.get('docs_a') === 4, 'later recovery should create one replacement manager');
+  assert(fake.starts.get('docs_a') === 5, 'later recovery should create one replacement manager');
   assert((fake.calls.get('docs_a') || 0) === 4, 'later recovery should dispatch exactly once on the replacement');
   assert(fake.starts.get('docs_b') === 1, 'docs_a failure must not restart unrelated docs_b');
 
@@ -303,7 +371,7 @@ async function main() {
   assert(status.servers.every((row) => /^[a-f0-9]{64}$/.test(row.fingerprint)), 'status should expose only opaque fingerprints');
 
   await registry.configure(agenticConfig({ ...docsA, enabled: false }, docsB));
-  assert(fake.closes.get('docs_a') === 4, 'disabling a server should close the active replacement');
+  assert(fake.closes.get('docs_a') === 5, 'disabling a server should close the active replacement');
   await registry.close();
   assert(fake.closes.get('docs_b') === 1, 'registry close should close retained servers');
 
@@ -392,15 +460,27 @@ async function main() {
   const hostSecond = await secondClient.callTool('persistent_docs', 'server_identity', {});
   assert(hostSecond.structuredContent.pid === hostFirst.structuredContent.pid, 'another facade should retain the warm MCP server after scope close');
 
-  const exitedPending = secondClient.callTool('persistent_docs', 'delayed_identity', { delayMs: 2000 });
+  const hostRecovery = await secondClient.scheduleServerRecovery('persistent_docs', {
+    graceMs: 0,
+    probeTimeoutMs: 100,
+    warm: true
+  });
+  assert(hostRecovery.scheduled === true, 'host facade should schedule server-scoped recovery');
+  await secondClient.close();
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const thirdClient = host.createClient({ purpose: 'smoke_third' });
+  const afterHealthyRecovery = await thirdClient.callTool('persistent_docs', 'server_identity', {});
+  assert(afterHealthyRecovery.structuredContent.pid === hostFirst.structuredContent.pid, 'healthy recovery after facade close must retain the MCP server PID');
+
+  const exitedPending = thirdClient.callTool('persistent_docs', 'delayed_identity', { delayMs: 2000 });
   setTimeout(() => hostChildren[0].kill(), 50);
   const exitError = await rejectionMessage(exitedPending);
   assert(/exited|disconnect|closed/i.test(exitError), 'utility exit should reject every active facade request');
-  const restarted = await secondClient.callTool('persistent_docs', 'server_identity', {});
+  const restarted = await thirdClient.callTool('persistent_docs', 'server_identity', {});
   assert(hostChildren.length === 2, 'the next request should start exactly one replacement utility process');
   assert(restarted.structuredContent.pid !== hostFirst.structuredContent.pid, 'replacement utility process should create a new MCP server process');
   assert(host.getStatus().restartCount === 1, 'host status should count one utility-process restart');
-  await secondClient.close();
+  await thirdClient.close();
   const hostClose = await host.close();
   assert(hostClose.exited === true, 'host close should wait for graceful utility-process exit');
   await waitForProcessExit(restarted.structuredContent.pid);
