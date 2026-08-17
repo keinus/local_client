@@ -792,7 +792,6 @@ Agentic output 영역이 맨 아래에 붙어 있는 상태라면 새 segment가
   "metadata": {
     "agentic": {
       "enabled": true,
-      "max_steps": 5,
       "tool_timeout_ms": 15000,
       "tool_output_max_chars": 12000
     },
@@ -804,7 +803,7 @@ Agentic output 영역이 맨 아래에 붙어 있는 상태라면 새 segment가
 }
 ```
 
-Agentic mode는 Wiki/conversation 조회뿐 아니라 workspace policy와 approval gate를 통과한 file, patch, terminal/process, memory, session search 도구를 사용합니다. 데스크톱 renderer에는 sequenced `agentic:run-event` IPC가 진행 상황을 전달하고, 외부 Provider REST 요청에는 `agentic_event` SSE가 같은 runtime 진행 상황을 전달합니다. Renderer는 IPC event를 step별 transcript로 복원하므로, reasoning text를 일반 답변 text에 섞거나 run 전체 thinking 블록 하나로 합치면 안 됩니다.
+Agentic mode는 step 수로 실행을 종료하지 않습니다. Wiki/conversation 조회뿐 아니라 workspace policy와 approval gate를 통과한 file, patch, terminal/process, memory, session search 도구를 사용합니다. 데스크톱 renderer에는 sequenced `agentic:run-event` IPC가 진행 상황을 전달하고, 외부 Provider REST 요청에는 `agentic_event` SSE가 같은 runtime 진행 상황을 전달합니다. Renderer는 IPC event를 step별 transcript로 복원하므로, reasoning text를 일반 답변 text에 섞거나 run 전체 thinking 블록 하나로 합치면 안 됩니다.
 
 ### 5.7 Local Wiki REST API
 

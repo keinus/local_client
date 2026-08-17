@@ -76,6 +76,39 @@ async function main() {
   assert(ordering.lastIndexOf('persist:completed') < ordering.lastIndexOf('publish:run_terminal'));
   assert.equal(coordinator.getSnapshot('run-1'), null);
 
+  const attemptGate = deferred();
+  const attemptPublished = [];
+  const attemptCoordinator = createDesktopRunCoordinator({
+    runService: {
+      async execute(options) {
+        options.onEvent({ type: 'model_attempt_start', step: 1, attemptId: 'native-attempt' });
+        options.onEvent({ type: 'text_delta', step: 1, attemptId: 'native-attempt', text: 'discarded-output' });
+        options.onEvent({ type: 'reasoning_delta', step: 1, attemptId: 'native-attempt', reasoning: 'discarded-thinking' });
+        options.onEvent({ type: 'model_attempt_superseded', step: 1, attemptId: 'native-attempt', output: { reason: 'invalid_native_tool_call' } });
+        options.onEvent({ type: 'model_attempt_start', step: 1, attemptId: 'fallback-attempt' });
+        options.onEvent({ type: 'text_delta', step: 1, attemptId: 'fallback-attempt', text: 'committed-output' });
+        options.onEvent({ type: 'reasoning_delta', step: 1, attemptId: 'fallback-attempt', reasoning: 'committed-thinking' });
+        options.onEvent({ type: 'model_attempt_commit', step: 1, attemptId: 'fallback-attempt' });
+        await attemptGate.promise;
+        return { ok: true, status: 'completed', finalText: 'committed-output', events: [] };
+      }
+    },
+    persistRun: () => {},
+    publishEvent: (envelope) => attemptPublished.push(structuredClone(envelope))
+  });
+  attemptCoordinator.start({ run: baseRun('attempt-rollback-run'), executeOptions: {} });
+  await new Promise((resolve) => setImmediate(resolve));
+  const attemptActive = attemptCoordinator.getSnapshot('attempt-rollback-run');
+  assert.equal(attemptActive.liveOutput, 'committed-output');
+  assert.equal(attemptActive.liveThinking, 'committed-thinking');
+  const supersededEvent = attemptPublished.find((row) => row.event.type === 'model_attempt_superseded')?.event;
+  assert.equal(supersededEvent?.output?.liveOutputChars, 0);
+  assert.equal(supersededEvent?.output?.liveThinkingChars, 0);
+  assert(attemptActive.events.some((event) => event.type === 'text_delta' && event.text === 'discarded-output'), 'raw audit events should retain superseded output');
+  assert(attemptActive.events.some((event) => event.type === 'reasoning_delta' && event.reasoning === 'discarded-thinking'), 'raw audit events should retain superseded reasoning');
+  attemptGate.resolve();
+  await attemptCoordinator.waitForRun('attempt-rollback-run');
+
   const seededPublished = [];
   const seededCoordinator = createDesktopRunCoordinator({
     runService: {

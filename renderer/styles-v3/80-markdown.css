@@ -9,17 +9,20 @@
 .messages {
   --assistant-message-max-width: 900px;
   --user-message-max-width: 900px;
+  --markdown-content-max-width: 900px;
+  --markdown-prose-max-width: 800px;
   --chat-prose-size: 14px;
   --chat-prose-line-height: 1.68;
   --chat-block-gap: 11px;
   --chat-block-padding: 14px;
+  --markdown-table-min-width: 420px;
   --chat-mermaid-width: 100%;
   max-height: none;
 }
 
 #chatMessages > .message {
-  width: min(900px, 100%);
-  max-width: 900px;
+  width: min(100%, var(--assistant-message-max-width));
+  max-width: var(--assistant-message-max-width);
   margin-inline: auto;
   border: 0;
   border-bottom: 1px solid var(--v3-line);
@@ -31,8 +34,8 @@
 }
 
 #chatMessages > .message.user {
-  width: min(900px, 100%);
-  max-width: 900px;
+  width: min(100%, var(--user-message-max-width));
+  max-width: var(--user-message-max-width);
   margin-inline: auto;
   border: 1px solid rgba(148, 175, 208, 0.34);
   border-radius: var(--v3-radius-md);
@@ -42,8 +45,8 @@
 }
 
 #view-agentic .agentic-messages > .message {
-  width: min(var(--v3-content-width), 100%);
-  max-width: var(--v3-content-width);
+  width: min(100%, var(--agentic-conversation-max-width, var(--assistant-message-max-width)));
+  max-width: var(--agentic-conversation-max-width, var(--assistant-message-max-width));
   margin-inline: auto;
   border: 1px solid var(--v3-line);
   border-radius: var(--v3-radius-md);
@@ -54,9 +57,9 @@
 }
 
 #view-agentic .agentic-messages > .message.assistant {
-  border-color: transparent;
-  padding-right: 4px;
-  padding-left: 4px;
+  border: 0;
+  padding-right: 0;
+  padding-left: 0;
   background: transparent;
 }
 
@@ -202,7 +205,15 @@
 .markdown-document,
 .message-think-markdown .markdown-document,
 #view-agentic .agentic-live-output .markdown-document {
+  width: min(100%, var(--markdown-content-max-width, 900px));
+  max-width: 100%;
+  margin-inline: auto;
   white-space: normal;
+}
+
+#view-agentic [data-agentic-segment-markdown] {
+  --markdown-content-max-width: 100% !important;
+  --markdown-prose-max-width: 100% !important;
 }
 
 .markdown-viewer > :first-child,
@@ -213,6 +224,13 @@
 .markdown-viewer > :last-child,
 .markdown-document > :last-child {
   margin-bottom: 0;
+}
+
+.message.assistant > .message-body > :where(h1, h2, h3, h4, h5, h6, p, ul, ol, dl, blockquote, hr, .message-stream-plain, .message-think-details, .markdown-table-wrap, .markdown-code-shell, .mermaid-shell),
+.markdown-document > :where(h1, h2, h3, h4, h5, h6, p, ul, ol, dl, blockquote, hr, .message-stream-plain, .message-think-details, .markdown-table-wrap, .markdown-code-shell, .mermaid-shell) {
+  width: min(100%, var(--markdown-prose-max-width, 800px));
+  margin-right: auto;
+  margin-left: auto;
 }
 
 .markdown-viewer p,
@@ -329,6 +347,8 @@
 .markdown-code-shell,
 .mermaid-shell {
   min-width: 0;
+  margin-right: auto;
+  margin-left: 0;
   overflow: hidden;
   border: 1px solid var(--v3-line);
   border-radius: var(--v3-radius-md);
@@ -396,7 +416,7 @@
 
 .markdown-table-wrap {
   max-width: 100%;
-  margin: 4px 0 var(--chat-block-gap);
+  margin: 4px auto var(--chat-block-gap) 0;
   overflow-x: auto;
   border: 1px solid var(--v3-line);
   border-radius: var(--v3-radius-sm);
@@ -410,7 +430,7 @@
 
 .markdown-viewer table {
   width: 100%;
-  min-width: 420px;
+  min-width: var(--markdown-table-min-width, 420px);
   margin: 0;
   border-collapse: collapse;
 }
@@ -512,6 +532,280 @@
 .markdown-remote-image-blocked a {
   color: var(--v3-accent-strong);
   font-weight: 700;
+}
+
+.markdown-artifacts {
+  display: grid;
+  width: 100%;
+  min-width: 0;
+  gap: 10px;
+  border-top: 1px solid var(--v3-line);
+  padding-top: 14px;
+}
+
+.markdown-artifacts-heading {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--v3-text-soft);
+  font-size: var(--v3-text-xs);
+  font-weight: 800;
+}
+
+.markdown-artifacts-heading > :last-child {
+  display: inline-flex;
+  min-width: 22px;
+  min-height: 22px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  color: var(--v3-accent-strong);
+  background: var(--v3-accent-soft);
+}
+
+.markdown-artifacts-list {
+  display: grid;
+  min-width: 0;
+  gap: 14px;
+}
+
+.markdown-artifact {
+  display: grid;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--v3-line);
+  border-radius: var(--v3-radius-md);
+  background: var(--v3-surface);
+}
+
+.markdown-artifact-preview {
+  display: grid;
+  width: 100%;
+  min-width: 0;
+  min-height: 180px;
+  max-height: min(54vh, 560px);
+  place-items: center;
+  overflow: hidden;
+  border: 0;
+  border-bottom: 1px solid var(--v3-line);
+  border-radius: 0;
+  padding: 0;
+  color: var(--v3-text-soft);
+  background: color-mix(in srgb, var(--v3-bg) 86%, #000 14%);
+  cursor: zoom-in;
+}
+
+.markdown-artifact-preview:disabled {
+  cursor: default;
+  opacity: 1;
+}
+
+.markdown-artifact-preview img {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  max-height: min(54vh, 560px);
+  object-fit: contain;
+}
+
+.markdown-artifact-state {
+  padding: 32px 18px;
+  color: var(--v3-text-soft);
+  font-size: var(--v3-text-sm);
+}
+
+.markdown-artifact-state-error,
+.markdown-artifact-action-error {
+  color: var(--v3-danger);
+}
+
+.markdown-artifact-meta {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 12px;
+}
+
+.markdown-artifact-identity {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 8px;
+}
+
+.markdown-artifact-link {
+  min-width: 0;
+  overflow: hidden;
+  border: 0;
+  padding: 0;
+  color: var(--v3-accent-strong);
+  background: transparent;
+  font: inherit;
+  font-weight: 800;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--v3-accent-strong) 45%, transparent);
+  text-underline-offset: 3px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: zoom-in;
+}
+
+.markdown-artifact-link:disabled {
+  color: var(--v3-text-soft);
+  cursor: default;
+}
+
+.markdown-artifact-path {
+  grid-column: 1 / -1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--v3-text-faint);
+  font-family: var(--v3-font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.markdown-artifact-size {
+  color: var(--v3-text-faint);
+  font-size: var(--v3-text-xs);
+  white-space: nowrap;
+}
+
+.markdown-artifact-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.markdown-artifact-actions > button {
+  min-height: 30px;
+  border: 1px solid var(--v3-line);
+  border-radius: var(--v3-radius-sm);
+  padding: 4px 9px;
+  color: var(--v3-text-soft);
+  background: var(--v3-surface-soft);
+  font: inherit;
+  font-size: var(--v3-text-xs);
+  font-weight: 750;
+  cursor: pointer;
+}
+
+.markdown-artifact-actions > button:hover {
+  border-color: var(--v3-accent);
+  color: var(--v3-accent-strong);
+}
+
+.markdown-artifact-action-error {
+  margin: 0;
+  border-top: 1px solid var(--v3-line);
+  padding: 8px 12px;
+  font-size: var(--v3-text-xs);
+}
+
+.markdown-artifact-lightbox {
+  position: fixed;
+  z-index: var(--v3-z-dialog);
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(2, 8, 18, 0.84);
+}
+
+.markdown-artifact-lightbox-panel {
+  display: grid;
+  width: min(96vw, 1440px);
+  max-height: 94vh;
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden;
+  border: 1px solid var(--v3-line-strong);
+  border-radius: var(--v3-radius-md);
+  background: var(--v3-bg);
+  box-shadow: var(--v3-shadow-dialog);
+}
+
+.markdown-artifact-lightbox-toolbar {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid var(--v3-line);
+  padding: 9px 10px 9px 14px;
+  color: var(--v3-text);
+  background: var(--v3-surface);
+  font-size: var(--v3-text-sm);
+  font-weight: 750;
+}
+
+.markdown-artifact-lightbox-toolbar > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.markdown-artifact-lightbox-toolbar > button {
+  min-height: 32px;
+  border: 1px solid var(--v3-line);
+  border-radius: var(--v3-radius-sm);
+  padding: 4px 11px;
+  color: var(--v3-text);
+  background: var(--v3-surface-soft);
+  font: inherit;
+  cursor: pointer;
+}
+
+.markdown-artifact-lightbox-panel > img {
+  display: block;
+  max-width: 96vw;
+  max-height: calc(94vh - 52px);
+  margin: auto;
+  object-fit: contain;
+}
+
+@media (max-width: 640px) {
+  .markdown-artifact-preview {
+    min-height: 140px;
+  }
+
+  .markdown-artifact-meta {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .markdown-artifact-actions {
+    justify-content: flex-start;
+  }
+
+  .markdown-artifact-actions > button {
+    flex: 1 1 auto;
+  }
+
+  .markdown-artifact-lightbox {
+    padding: 8px;
+  }
+
+  .markdown-artifact-lightbox-panel {
+    width: calc(100vw - 16px);
+    max-height: calc(100vh - 16px);
+  }
+
+  .markdown-artifact-lightbox-panel > img {
+    max-width: calc(100vw - 16px);
+    max-height: calc(100vh - 68px);
+  }
 }
 
 .message-stream-plain {
@@ -711,40 +1005,34 @@
   background: var(--v3-accent-soft);
 }
 
-/* Focused Canvas message widths and local source anatomy. */
-#view-workspace .messages {
-  --assistant-message-max-width: 980px;
-  --user-message-max-width: 720px;
-  --chat-prose-size: 15px;
-  --chat-prose-line-height: 1.72;
-}
-
+/* Focused Canvas message alignment and local source anatomy. */
 #view-workspace #chatMessages > .message {
-  width: min(980px, 100%);
-  max-width: 980px;
+  width: min(100%, var(--assistant-message-max-width));
+  max-width: var(--assistant-message-max-width);
   margin-inline: auto;
   border-bottom: 0;
   padding: 18px 0 30px;
 }
 
-#view-workspace #chatMessages > .message.assistant .message-body > :not(.markdown-table-wrap):not(.markdown-code-shell):not(.mermaid-shell) {
-  width: min(800px, 100%);
-  max-width: 800px;
+#view-workspace #chatMessages > .message.assistant .message-body > * {
+  width: min(100%, var(--markdown-prose-max-width));
+  max-width: var(--markdown-prose-max-width);
   margin-inline: auto;
 }
 
 #view-workspace #chatMessages > .message.assistant .message-meta,
 #view-workspace #chatMessages > .message.assistant .message-footer,
 #view-workspace #chatMessages > .message.assistant .chat-source-strip {
-  width: min(800px, 100%);
+  width: min(100%, var(--markdown-prose-max-width));
+  max-width: var(--markdown-prose-max-width);
   margin-inline: auto;
 }
 
 #view-workspace #chatMessages > .message.user {
-  width: min(52%, 620px);
-  max-width: 620px;
+  width: min(100%, var(--user-message-max-width));
+  max-width: var(--user-message-max-width);
   margin-left: auto;
-  margin-right: max(0px, calc((100% - 980px) / 2));
+  margin-right: max(0px, calc((100% - var(--assistant-message-max-width)) / 2));
   border-color: rgba(148, 175, 208, 0.42);
   border-radius: var(--v3-radius-md);
   padding: 14px 16px;

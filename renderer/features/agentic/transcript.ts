@@ -195,6 +195,47 @@ function createAgenticTranscript(dependencies: any = {}) {
     return [];
   }
 
+  function normalizeAgenticImageArtifact(value) {
+    const artifact = value && typeof value === 'object' ? value : {};
+    const relativePath = String(artifact.relativePath || artifact.relative_path || artifact.path || '').trim().replaceAll('\\', '/');
+    if (!relativePath || !/\.(?:png|jpe?g|webp|gif)$/i.test(relativePath)) return null;
+    const mimeType = String(artifact.mimeType || artifact.mime_type || '').trim().toLowerCase();
+    if (mimeType && !['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(mimeType)) return null;
+    const previewDataUrl = String(artifact.previewDataUrl || artifact.preview_data_url || '').trim();
+    const safePreviewDataUrl = previewDataUrl.length <= 3 * 1024 * 1024 && /^data:image\/(?:png|jpe?g|webp|gif);base64,/i.test(previewDataUrl)
+      ? previewDataUrl
+      : '';
+    return {
+      id: String(artifact.id || `artifact-${relativePath}`).trim(),
+      kind: 'image',
+      name: String(artifact.name || relativePath.split('/').pop() || 'image').trim(),
+      relativePath,
+      mimeType,
+      byteSize: Math.max(0, Number(artifact.byteSize ?? artifact.byte_size ?? artifact.size ?? 0) || 0),
+      sha256: String(artifact.sha256 || '').trim(),
+      updatedAt: String(artifact.updatedAt || artifact.updated_at || '').trim(),
+      ...(safePreviewDataUrl ? { previewDataUrl: safePreviewDataUrl } : {})
+    };
+  }
+
+  function agenticRunImageArtifacts(run) {
+    const byPath = new Map();
+    const add = (value) => {
+      const artifact = normalizeAgenticImageArtifact(value);
+      if (!artifact) return;
+      byPath.set(artifact.relativePath, artifact);
+    };
+    const direct = Array.isArray(run?.artifacts) ? run.artifacts : [];
+    direct.forEach(add);
+    for (const event of agenticRunEventList(run)) {
+      if (String(event?.type || event?.event || '').trim() !== 'artifact_created') continue;
+      const output = event?.output && typeof event.output === 'object' ? event.output : {};
+      if (Array.isArray(output.artifacts)) output.artifacts.forEach(add);
+      add(output.artifact);
+    }
+    return [...byPath.values()];
+  }
+
   function mergeAgenticRunPreservingLocal(refreshed, local) {
     if (!local || typeof local !== 'object') return refreshed;
     const remote = refreshed && typeof refreshed === 'object' ? refreshed : {};
@@ -445,11 +486,17 @@ function createAgenticTranscript(dependencies: any = {}) {
   function agenticRunTranscriptSegments(run, options: any = {}) {
     const runId = agenticRunIdValue(run, 'pending');
     const events = agenticRunEventList(run);
+    const supersededAttemptIds = new Set(events
+      .filter((event) => String(event?.type || event?.event || '').trim() === 'model_attempt_superseded')
+      .map((event) => String(event?.attemptId || event?.attempt_id || '').trim())
+      .filter(Boolean));
     const supersededTextSteps = agenticSupersededTextSteps(events);
     const segments = [];
     for (let index = 0; index < events.length; index += 1) {
       const event = events[index] && typeof events[index] === 'object' ? events[index] : {};
       const type = String(event.type || event.event || '').trim();
+      const attemptId = String(event.attemptId || event.attempt_id || '').trim();
+      if (attemptId && supersededAttemptIds.has(attemptId) && !type.startsWith('model_attempt_')) continue;
       const step = Number(event.step || 0) || 0;
       const tool = String(event.tool || '').trim();
       const callId = String(event.callId || event.call_id || '').trim();
@@ -1379,6 +1426,7 @@ function createAgenticTranscript(dependencies: any = {}) {
     agenticRunThreadId,
     agenticRunWorkspaceId,
     agenticRunEventList,
+    agenticRunImageArtifacts,
     mergeAgenticRunPreservingLocal,
     agenticRunTranscriptSegments,
     agenticLatestReasoningSegment,

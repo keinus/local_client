@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -301,12 +302,14 @@ function pickResponsiveLayout(width) {
   if (layoutName === 'cinema') {
     return {
       name: layoutName,
-      assistantMaxWidth: `${clampNumber(safeWidth - 96, 980, 1440)}px`,
-      userMaxWidth: `${clampNumber(Math.round(safeWidth * 0.76), 420, 1120)}px`,
+      assistantMaxWidth: `${clampNumber(safeWidth - 64, 1040, 1480)}px`,
+      userMaxWidth: `${clampNumber(Math.round(safeWidth * 0.62), 420, 900)}px`,
+      proseMaxWidth: `${clampNumber(safeWidth - 160, 920, 1040)}px`,
       proseSize: '16.8px',
       proseLineHeight: '1.82',
       blockGap: '18px',
       blockPadding: '20px',
+      tableMinWidth: '520px',
       mermaidWidth: '100%'
     };
   }
@@ -314,12 +317,14 @@ function pickResponsiveLayout(width) {
   if (layoutName === 'wide') {
     return {
       name: layoutName,
-      assistantMaxWidth: `${clampNumber(safeWidth - 72, 860, 1180)}px`,
-      userMaxWidth: `${clampNumber(Math.round(safeWidth * 0.8), 400, 980)}px`,
+      assistantMaxWidth: `${clampNumber(safeWidth - 40, 900, 1260)}px`,
+      userMaxWidth: `${clampNumber(Math.round(safeWidth * 0.64), 400, 800)}px`,
+      proseMaxWidth: `${clampNumber(safeWidth - 120, 840, 960)}px`,
       proseSize: '16px',
       proseLineHeight: '1.76',
       blockGap: '16px',
       blockPadding: '18px',
+      tableMinWidth: '520px',
       mermaidWidth: '100%'
     };
   }
@@ -327,24 +332,28 @@ function pickResponsiveLayout(width) {
   if (layoutName === 'cozy') {
     return {
       name: layoutName,
-      assistantMaxWidth: `${clampNumber(safeWidth - 44, 620, 860)}px`,
-      userMaxWidth: `${clampNumber(Math.round(safeWidth * 0.88), 360, 760)}px`,
+      assistantMaxWidth: `${clampNumber(safeWidth - 20, 640, 900)}px`,
+      userMaxWidth: `${clampNumber(Math.round(safeWidth * 0.68), 360, 620)}px`,
+      proseMaxWidth: `${clampNumber(safeWidth - 20, 640, 900)}px`,
       proseSize: '15px',
       proseLineHeight: '1.72',
       blockGap: '14px',
       blockPadding: '16px',
+      tableMinWidth: '420px',
       mermaidWidth: '100%'
     };
   }
 
   return {
     name: layoutName,
-    assistantMaxWidth: `${clampNumber(safeWidth - 28, 280, 640)}px`,
+    assistantMaxWidth: `${clampNumber(safeWidth - 16, 300, 720)}px`,
     userMaxWidth: `${clampNumber(safeWidth - 20, 260, 620)}px`,
+    proseMaxWidth: '100%',
     proseSize: '14px',
     proseLineHeight: '1.68',
     blockGap: '12px',
     blockPadding: '14px',
+    tableMinWidth: '360px',
     mermaidWidth: '100%'
   };
 }
@@ -355,10 +364,13 @@ function applyResponsiveLayout(container, width) {
   container.dataset.layout = layout.name;
   container.style.setProperty('--assistant-message-max-width', layout.assistantMaxWidth);
   container.style.setProperty('--user-message-max-width', layout.userMaxWidth);
+  container.style.setProperty('--markdown-content-max-width', layout.assistantMaxWidth);
+  container.style.setProperty('--markdown-prose-max-width', layout.proseMaxWidth);
   container.style.setProperty('--chat-prose-size', layout.proseSize);
   container.style.setProperty('--chat-prose-line-height', layout.proseLineHeight);
   container.style.setProperty('--chat-block-gap', layout.blockGap);
   container.style.setProperty('--chat-block-padding', layout.blockPadding);
+  container.style.setProperty('--markdown-table-min-width', layout.tableMinWidth);
   container.style.setProperty('--chat-mermaid-width', layout.mermaidWidth);
   return layout;
 }
@@ -1815,6 +1827,170 @@ function MarkdownDocumentView({ content, emptyText, layoutTier, citations = {}, 
   );
 }
 
+function formatArtifactBytes(value) {
+  const bytes = Math.max(0, Number(value || 0));
+  if (!bytes) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} MB`;
+}
+
+function normalizeImageArtifact(value) {
+  const artifact = value && typeof value === 'object' ? value : {};
+  const relativePath = String(artifact.relativePath || artifact.relative_path || artifact.path || '').trim().replaceAll('\\', '/');
+  if (!relativePath || !/\.(?:png|jpe?g|webp|gif)$/i.test(relativePath)) return null;
+  const previewDataUrl = String(artifact.previewDataUrl || artifact.preview_data_url || '').trim();
+  return {
+    id: String(artifact.id || `artifact-${relativePath}`),
+    kind: 'image',
+    name: String(artifact.name || relativePath.split('/').pop() || 'image'),
+    relativePath,
+    mimeType: String(artifact.mimeType || artifact.mime_type || ''),
+    byteSize: Math.max(0, Number(artifact.byteSize ?? artifact.byte_size ?? artifact.size ?? 0) || 0),
+    updatedAt: String(artifact.updatedAt || artifact.updated_at || ''),
+    previewDataUrl: previewDataUrl.length <= 3 * 1024 * 1024 && /^data:image\/(?:png|jpe?g|webp|gif);base64,/i.test(previewDataUrl)
+      ? previewDataUrl
+      : ''
+  };
+}
+
+function ArtifactLightbox({ preview, onClose }) {
+  useEffect(() => {
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onClose]);
+
+  if (!preview?.src || !document.body) return null;
+  return createPortal(
+    <div className="markdown-artifact-lightbox" role="dialog" aria-modal="true" aria-label={`${preview.artifact.name} 크게 보기`} onMouseDown={onClose}>
+      <div className="markdown-artifact-lightbox-panel" onMouseDown={(event) => event.stopPropagation()}>
+        <div className="markdown-artifact-lightbox-toolbar">
+          <span title={preview.artifact.relativePath}>{preview.artifact.name}</span>
+          <button type="button" onClick={onClose} aria-label="이미지 크게 보기 닫기">닫기</button>
+        </div>
+        <img src={preview.src} alt={preview.artifact.name} />
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+function ArtifactImageItem({ artifact, workspaceId, onPreview }) {
+  const [previewSrc, setPreviewSrc] = useState(artifact.previewDataUrl || '');
+  const [status, setStatus] = useState(artifact.previewDataUrl ? 'ready' : 'loading');
+  const [actionError, setActionError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    if (artifact.previewDataUrl) {
+      setPreviewSrc(artifact.previewDataUrl);
+      setStatus('ready');
+      return () => { active = false; };
+    }
+    const api = (window as any).appApi;
+    if (!workspaceId || typeof api?.resolveAgenticArtifact !== 'function') {
+      setPreviewSrc('');
+      setStatus('error');
+      return () => { active = false; };
+    }
+    setPreviewSrc('');
+    setStatus('loading');
+    Promise.resolve(api.resolveAgenticArtifact({ workspaceId, path: artifact.relativePath }))
+      .then((result) => {
+        if (!active) return;
+        const src = String(result?.dataUrl || '');
+        if (result?.ok !== true || !/^data:image\/(?:png|jpe?g|webp|gif);base64,/i.test(src)) {
+          throw new Error('image_artifact_preview_invalid');
+        }
+        setPreviewSrc(src);
+        setStatus('ready');
+      })
+      .catch(() => {
+        if (!active) return;
+        setPreviewSrc('');
+        setStatus('error');
+      });
+    return () => { active = false; };
+  }, [artifact.previewDataUrl, artifact.relativePath, workspaceId]);
+
+  async function runArtifactAction(method) {
+    const api = (window as any).appApi;
+    setActionError('');
+    try {
+      if (!workspaceId || typeof api?.[method] !== 'function') throw new Error('artifact_action_unavailable');
+      await api[method]({ workspaceId, path: artifact.relativePath });
+    } catch {
+      setActionError('파일 작업을 완료하지 못했습니다.');
+    }
+  }
+
+  const openPreview = () => {
+    if (previewSrc) onPreview({ artifact, src: previewSrc });
+  };
+  const sizeLabel = formatArtifactBytes(artifact.byteSize);
+  return (
+    <article className="markdown-artifact" data-markdown-artifact={artifact.relativePath}>
+      <button
+        type="button"
+        className="markdown-artifact-preview"
+        onClick={openPreview}
+        disabled={!previewSrc}
+        aria-label={`${artifact.name} 크게 보기`}
+        data-markdown-artifact-preview
+      >
+        {status === 'ready' && previewSrc ? <img src={previewSrc} alt={artifact.name} loading="lazy" /> : null}
+        {status === 'loading' ? <span className="markdown-artifact-state">이미지 불러오는 중...</span> : null}
+        {status === 'error' ? <span className="markdown-artifact-state markdown-artifact-state-error">이미지를 불러올 수 없습니다.</span> : null}
+      </button>
+      <div className="markdown-artifact-meta">
+        <div className="markdown-artifact-identity">
+          <button type="button" className="markdown-artifact-link" onClick={openPreview} disabled={!previewSrc} title={artifact.relativePath}>
+            {artifact.name}
+          </button>
+          <span className="markdown-artifact-path" title={artifact.relativePath}>{artifact.relativePath}</span>
+          {sizeLabel ? <span className="markdown-artifact-size">{sizeLabel}</span> : null}
+        </div>
+        <div className="markdown-artifact-actions" aria-label={`${artifact.name} 파일 작업`}>
+          <button type="button" onClick={() => runArtifactAction('openAgenticArtifact')}>파일 열기</button>
+          <button type="button" onClick={() => runArtifactAction('revealAgenticArtifact')}>탐색기</button>
+          <CopyButton text={artifact.relativePath} label="경로 복사" doneLabel="복사됨" className="markdown-artifact-copy" />
+        </div>
+      </div>
+      {actionError ? <p className="markdown-artifact-action-error" role="status">{actionError}</p> : null}
+    </article>
+  );
+}
+
+function ArtifactGallery({ artifacts, resourceContext = {} }) {
+  const normalized = useMemo(() => (Array.isArray(artifacts) ? artifacts : []).map(normalizeImageArtifact).filter(Boolean), [artifacts]);
+  const [preview, setPreview] = useState(null);
+  if (!normalized.length) return null;
+  return (
+    <>
+      <section className="markdown-artifacts" aria-label="생성된 이미지">
+        <div className="markdown-artifacts-heading">
+          <span>생성된 이미지</span>
+          <span>{normalized.length}</span>
+        </div>
+        <div className="markdown-artifacts-list">
+          {normalized.map((artifact) => (
+            <ArtifactImageItem
+              key={`${artifact.id}-${artifact.relativePath}`}
+              artifact={artifact}
+              workspaceId={String(resourceContext.workspaceId || resourceContext.workspace_id || '')}
+              onPreview={setPreview}
+            />
+          ))}
+        </div>
+      </section>
+      {preview ? <ArtifactLightbox preview={preview} onClose={() => setPreview(null)} /> : null}
+    </>
+  );
+}
+
 function renderConversationElement(payload, layoutTier) {
   return (
     <ConversationView
@@ -1835,6 +2011,10 @@ function renderMarkdownElement(payload, layoutTier) {
       layoutTier={layoutTier}
     />
   );
+}
+
+function renderArtifactsElement(payload, _layoutTier) {
+  return <ArtifactGallery artifacts={payload.artifacts} resourceContext={payload.resourceContext} />;
 }
 
 function unmountViewer(container) {
@@ -1922,6 +2102,17 @@ function renderMarkdown(container, payload = {}) {
   viewer.render({ preserveScroll: true });
 }
 
+function renderArtifacts(container, payload = {}) {
+  if (!container) return;
+  const viewer = getResponsiveViewer(container, 'artifacts', renderArtifactsElement);
+  viewer.payload = {
+    artifacts: Array.isArray(payload.artifacts) ? payload.artifacts : [],
+    resourceContext: payload.resourceContext && typeof payload.resourceContext === 'object' ? payload.resourceContext : {}
+  };
+  applyResponsiveLayout(container);
+  viewer.render({ preserveScroll: true });
+}
+
 function unmountConversation(container) {
   unmountViewer(container);
 }
@@ -1930,11 +2121,17 @@ function unmountMarkdown(container) {
   unmountViewer(container);
 }
 
+function unmountArtifacts(container) {
+  unmountViewer(container);
+}
+
 window.ChatMarkdownViewer = {
   renderConversation,
   renderMarkdown,
+  renderArtifacts,
   unmountConversation,
   unmountMarkdown,
+  unmountArtifacts,
   applyFindHighlights,
   clearFindHighlights
 };

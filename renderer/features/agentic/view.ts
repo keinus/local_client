@@ -575,7 +575,7 @@ function createAgenticView(dependencies: any = {}) {
                 ? `<strong title="${escAttr(workspaceTitle)}">${esc(workspaceTitle)}</strong>${renderAgenticWorkspaceScopeSummary()}`
                 : '<button type="button" class="secondary slim-btn" data-agentic-workspace-picker>workspace 선택</button>'}
             </div>
-            ${historyView.renderAgenticWorkspaceMenu(hasWorkspace, 'canvas')}
+            ${historyView.renderAgenticWorkspaceActions(hasWorkspace, 'canvas')}
           </div>
           ${runWorkspaceView.renderAgenticCenterTabs({
             changedFiles: Number(state.agenticGitStatus?.counts?.dirty || 0),

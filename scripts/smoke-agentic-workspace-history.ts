@@ -37,7 +37,26 @@ function main() {
     },
     finalText: 'first workspace-local answer',
     status: 'completed',
-    events: [{ type: 'run_completed', message: 'done' }],
+    events: [
+      { type: 'run_completed', message: 'done' },
+      {
+        type: 'artifact_created',
+        step: 2,
+        tool: 'terminal',
+        callId: 'capture-one',
+        output: {
+          artifact: {
+            id: 'artifact-history-one',
+            kind: 'image',
+            name: 'capture.png',
+            relativePath: 'output/capture.png',
+            mimeType: 'image/png',
+            byteSize: 68,
+            sha256: 'fixture-sha256'
+          }
+        }
+      }
+    ],
     startedAt: '2026-06-19T00:00:00.000Z',
     completedAt: '2026-06-19T00:00:01.000Z'
   });
@@ -133,7 +152,10 @@ function main() {
   assert(firstThreadRun?.agenticCommand?.command === 'plan', 'agentic command should round-trip');
   assert(Array.isArray(firstThreadRun?.skillNames) && firstThreadRun.skillNames.includes('writing-plans'), 'agentic skill names should round-trip');
   assert(firstThreadRun?.finalText === 'first workspace-local answer', 'final text should round-trip');
-  assert(Array.isArray(firstThreadRun?.events) && firstThreadRun.events.length === 1, 'events should round-trip');
+  assert(Array.isArray(firstThreadRun?.events) && firstThreadRun.events.length === 2, 'events should round-trip');
+  const restoredArtifact = firstThreadRun.events.find((event) => event?.type === 'artifact_created')?.output?.artifact;
+  assert(restoredArtifact?.relativePath === 'output/capture.png', 'image artifact metadata should survive workspace history restore');
+  assert(!restoredArtifact?.dataUrl && !restoredArtifact?.absolutePath, 'workspace history must not contain image bytes or absolute paths');
   const failed = all.find((row) => row.runId === 'agentic-run-error');
   assert(failed?.status === 'failed', 'terminated status should normalize to failed');
   assert(String(failed?.statusDetail || '').includes('terminal_timeout'), 'failed status detail should include error');

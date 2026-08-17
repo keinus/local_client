@@ -41,6 +41,11 @@ const {
   publicAgenticWorkspace
 } = require('./agentic/workspaceRegistry');
 const {
+  inspectAgenticImageArtifact,
+  publicAgenticImageArtifact,
+  agenticImageArtifactDataUrl
+} = require('./agentic/imageArtifacts');
+const {
   listPendingApprovals,
   decideApproval,
   getApproval
@@ -1081,6 +1086,22 @@ function registerIpc({
     return targetPath;
   }
 
+  function agenticImageArtifactFromPayload(payload) {
+    const p = asObject(payload);
+    const workspaceId = asString(p, 'workspaceId', '', 160).trim();
+    const artifactPath = asString(p, 'path', '', 4096).trim();
+    if (!workspaceId) throw new Error('workspace_required');
+    if (!artifactPath) throw new Error('image_artifact_path_required');
+    const workspace = getAgenticWorkspace(dataRoot, workspaceId);
+    if (!workspace?.root) throw new Error('workspace_unknown');
+    return inspectAgenticImageArtifact({
+      workspaceRoot: workspace.root,
+      workspaceId,
+      policy: workspace.policy || {},
+      path: artifactPath
+    });
+  }
+
   function buildRagWorkerUpstreamConfig() {
     const appliedConfig = getAppliedConfig();
     const upstreamMaxBytes = Number(appliedConfig?.rag?.upstreamMaxBytes || 0) || undefined;
@@ -1281,7 +1302,7 @@ function registerIpc({
       messages: buildAgenticApprovalResumePlaceholderMessages(),
       approvalResume: buildAgenticApprovalResumeMetadata(approval),
       agenticCommand,
-      maxSteps: asPositiveInt(p, 'maxSteps', 60, 90)
+      maxSteps: asNonNegativeInt(p, 'maxSteps', 0, Number.MAX_SAFE_INTEGER)
     });
   }
   let ipcShuttingDown = false;
@@ -1811,6 +1832,28 @@ function registerIpc({
     return { ok: true, path: targetPath };
   });
 
+  ipcMain.handle('agentic:resolve-artifact', async (_event, payload) => {
+    const artifact = agenticImageArtifactFromPayload(payload);
+    return {
+      ok: true,
+      artifact: publicAgenticImageArtifact(artifact),
+      dataUrl: agenticImageArtifactDataUrl(artifact)
+    };
+  });
+
+  ipcMain.handle('agentic:open-artifact', async (_event, payload) => {
+    const artifact = agenticImageArtifactFromPayload(payload);
+    const error = await shell.openPath(artifact.absolutePath);
+    if (error) throw new Error(`open_artifact_failed:${error}`);
+    return { ok: true, artifact: publicAgenticImageArtifact(artifact) };
+  });
+
+  ipcMain.handle('agentic:reveal-artifact', async (_event, payload) => {
+    const artifact = agenticImageArtifactFromPayload(payload);
+    shell.showItemInFolder(artifact.absolutePath);
+    return { ok: true, artifact: publicAgenticImageArtifact(artifact) };
+  });
+
   ipcMain.handle('agentic:select-workspace', async (event, payload) => {
     const p = asObject(payload);
     const win = BrowserWindow.fromWebContents(event.sender);
@@ -2303,7 +2346,7 @@ function registerIpc({
       messages,
       agenticCommand,
       longForm: p.longForm === true || p.long_form === true,
-      maxSteps: asPositiveInt(p, 'maxSteps', 60, 90)
+      maxSteps: asNonNegativeInt(p, 'maxSteps', 0, Number.MAX_SAFE_INTEGER)
     });
     return agenticCommand ? {
       ...accepted,

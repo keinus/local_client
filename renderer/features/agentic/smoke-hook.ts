@@ -25,6 +25,7 @@ function createAgenticSmokeHook(dependencies: any = {}) {
     renderMessages: renderAgenticMessages,
     appendLiveOutput: appendAgenticLiveOutput,
     appendLiveThinking: appendAgenticLiveThinking,
+    discardLiveAttempt: discardAgenticLiveAttempt,
     resetOutputScrollState: resetAgenticOutputScrollState,
     outputScrollElement: agenticOutputScrollElement,
     snapshotRenderCounters: snapshotAgenticRenderCounters
@@ -176,15 +177,22 @@ function createAgenticSmokeHook(dependencies: any = {}) {
         const type = String(event?.type || '').trim();
         let patched = false;
         appendAgenticRunEvent(runId, event);
+        if (type === 'model_attempt_superseded') {
+          discardAgenticLiveAttempt(runId, event.attemptId || event.attempt_id || '');
+        }
         if (event?.reasoning) {
           appendAgenticRunThinking(runId, event.reasoning);
-          patched = appendAgenticLiveThinking(runId, event.reasoning) || patched;
+          patched = appendAgenticLiveThinking(runId, event.reasoning, {
+            attemptId: event.attemptId || event.attempt_id || ''
+          }) || patched;
         }
         if (event?.text || event?.delta) {
           const chunk = event.text || event.delta;
           appendAgenticRunOutput(runId, chunk);
           if (type === 'text_delta' || type === 'step_text_delta' || type === 'section_delta') {
-            patched = appendAgenticLiveOutput(runId, chunk) || patched;
+            patched = appendAgenticLiveOutput(runId, chunk, {
+              attemptId: event.attemptId || event.attempt_id || ''
+            }) || patched;
           }
         }
         if (!patched || !agenticEventCanPatchLiveTranscript(type)) {

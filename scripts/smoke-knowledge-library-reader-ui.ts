@@ -26,6 +26,7 @@ function markdownSection(text, startHeading, nextHeading) {
 function main() {
   const view = read('renderer/features/knowledge/view.ts');
   const styles = read('renderer/styles-v3/60-knowledge.css');
+  const markdownStyles = read('renderer/styles-v3/80-markdown.css');
   const responsive = read('renderer/styles-v3/90-responsive.css');
   const controller = read('renderer/features/knowledge/controller.ts');
   const events = read('renderer/features/knowledge/events.ts');
@@ -100,8 +101,9 @@ function main() {
   assert(view.includes('aria-label="문서 정보"'), 'document-info accessible name missing');
   assert(view.includes('wiki-editor-sticky-actions'), 'editor sticky actions missing');
   assert(styles.includes('width: auto;'), 'reader must use the full reference surface');
-  assert(styles.includes('--chat-prose-size: 14px'), 'reader font size must match the reference density');
-  assert(styles.includes('--chat-prose-line-height: 1.55'), 'reader line height must match the reference density');
+  assert(!styles.includes('--chat-prose-size:'), 'reader must not override the shared responsive Markdown font size');
+  assert(!styles.includes('--chat-prose-line-height:'), 'reader must not override the shared responsive Markdown line height');
+  assert(markdownStyles.includes('--markdown-prose-max-width'), 'reader must inherit the shared Markdown auto-layout contract');
   for (const key of ['ArrowUp', 'ArrowDown', 'Enter', 'Escape']) {
     assert(events.includes(`'${key}'`), `Wiki search keyboard handler missing ${key}`);
   }

@@ -868,7 +868,7 @@ const phase6OwnerContracts = [
     'agenticIsStepActivitySegment', 'agenticLatestReasoningSegment',
     'agenticMergeSegmentObject', 'agenticModelStepSummary', 'agenticRecoveryOutputLine',
     'agenticRecoveryReasonMessage', 'agenticRunAnswerText', 'agenticRunDisplayPrompt',
-    'agenticRunErrorLogRows', 'agenticRunEventList', 'agenticRunIdValue',
+    'agenticRunErrorLogRows', 'agenticRunEventList', 'agenticRunIdValue', 'agenticRunImageArtifacts',
     'agenticRunMessages', 'agenticRunThinkingText', 'agenticRunThreadId',
     'agenticRunTimeLabel', 'agenticRunTitle', 'agenticRunTranscriptSegments',
     'agenticRunWorkspaceId', 'agenticSegmentAppendText', 'agenticSegmentDataText',
@@ -881,7 +881,7 @@ const phase6OwnerContracts = [
     'agenticTranscriptSegmentId', 'agenticUpsertSegment', 'canonicalAgenticCommandName',
     'createAgenticTranscript', 'isAgenticRunLive', 'latestAgenticTodoOutput',
     'longerAgenticText', 'mergeAgenticRunPreservingLocal',
-    'normalizeAgenticCommandForDisplay', 'preferredAgenticFinalText',
+    'normalizeAgenticCommandForDisplay', 'normalizeAgenticImageArtifact', 'preferredAgenticFinalText',
     'renderAgenticCommandBadge', 'shouldRenderAgenticManualMessages'
   ]],
   ['renderer/features/agentic/transcript-view.ts', 'createAgenticTranscriptView', [
@@ -892,13 +892,13 @@ const phase6OwnerContracts = [
     'appendAgenticLiveThinking', 'beginAgenticScrollMutationGuard',
     'bindAgenticOutputScroll', 'clearAgenticLazyCodeHosts',
     'createAgenticTranscriptView', 'detachAgenticMessagesForViewRender',
-    'endAgenticScrollMutationGuard',
-    'findAgenticLiveThinkingHost', 'flushAgenticMessagesRender',
+    'discardAgenticLiveAttempt', 'endAgenticScrollMutationGuard',
+    'findAgenticLiveThinkingHost', 'flushAgenticLiveDeltaPatches', 'flushAgenticMessagesRender',
     'handleAgenticLazyDetailsToggle', 'hasAgenticUserScrollIntent',
     'hydrateAgenticLazyCodeHosts', 'isAgenticProgrammaticScroll',
     'markAgenticProgrammaticScroll', 'markAgenticUserScrollIntent', 'markdownViewer',
     'pinAgenticOutputToBottom', 'prepareAgenticLivePlainHost',
-    'registerAgenticLazyCode', 'rememberAgenticOutputScroll',
+    'queueAgenticLiveDeltaPatch', 'registerAgenticLazyCode', 'rememberAgenticOutputScroll',
     'renderAgenticConversationRun', 'renderAgenticErrorGroup',
     'renderAgenticLazyCodeBlock', 'renderAgenticLiveMessages',
     'renderAgenticLiveThinkingHtml', 'renderAgenticLiveThinkingMarkdownHosts',
@@ -938,7 +938,7 @@ const phase6OwnerContracts = [
   ['renderer/features/agentic/history-view.ts', 'createAgenticHistoryView', [
     'createAgenticHistoryView', 'filterAgenticHistoryRuns',
     'renderAgenticHistoryList', 'renderAgenticHistoryOverlay',
-    'renderAgenticWorkspaceMenu'
+    'renderAgenticWorkspaceActions'
   ]],
   ['renderer/features/agentic/view.ts', 'createAgenticView', [
     'agenticApprovalRowsForRun', 'agenticStatusTone', 'captureAgenticPromptFocus',
@@ -999,7 +999,7 @@ const phase6FactoryContracts = [
       'normalizeAgenticCommandForDisplay', 'agenticCommandFromRun',
       'agenticRunDisplayPrompt', 'renderAgenticCommandBadge', 'agenticRunTitle',
       'agenticRunTimeLabel', 'agenticRunIdValue', 'agenticRunThreadId',
-      'agenticRunWorkspaceId', 'agenticRunEventList', 'mergeAgenticRunPreservingLocal',
+      'agenticRunWorkspaceId', 'agenticRunEventList', 'agenticRunImageArtifacts', 'mergeAgenticRunPreservingLocal',
       'agenticRunTranscriptSegments', 'agenticLatestReasoningSegment',
       'agenticEventLabel', 'agenticEventSummary', 'agenticEventOutputText',
       'agenticEventRequiresApproval', 'agenticEventNeedsTranscriptRender',
@@ -1022,7 +1022,7 @@ const phase6FactoryContracts = [
     members: [
       'scheduleMessagesRender', 'flushMessagesRender', 'renderRunMessagesFromState',
       'renderMessages', 'unmountMessages', 'detachMessagesForViewRender',
-      'appendLiveOutput', 'appendLiveThinking', 'resetOutputScrollState',
+      'appendLiveOutput', 'appendLiveThinking', 'discardLiveAttempt', 'resetOutputScrollState',
       'outputScrollElement', 'revealFindMatches', 'handleLazyDetailsToggle',
       'bindOutputScroll', 'snapshotRenderCounters'
     ]
@@ -1061,7 +1061,7 @@ const phase6FactoryContracts = [
     relativePath: 'renderer/features/agentic/history-view.ts',
     factoryName: 'createAgenticHistoryView',
     members: [
-      'filterAgenticHistoryRuns', 'renderAgenticWorkspaceMenu',
+      'filterAgenticHistoryRuns', 'renderAgenticWorkspaceActions',
       'renderAgenticHistoryList', 'renderAgenticHistoryOverlay'
     ]
   },
@@ -2735,13 +2735,18 @@ function main() {
     path.join(repoRoot, 'renderer', 'styles-v3', '60-knowledge.css'),
     'utf8'
   );
+  const markdownStylesText = fs.readFileSync(
+    path.join(repoRoot, 'renderer', 'styles-v3', '80-markdown.css'),
+    'utf8'
+  );
   assert(layoutMembers.includes('toggleDocumentInfo'), 'single document-info toggle missing');
   assert(layoutMembers.includes('closeOverlays'), 'overlay close API missing');
   assert(knowledgeViewText.includes('renderWikiDocumentInfoDrawer'), 'document-info drawer renderer missing');
   assert(!knowledgeViewText.includes('renderWikiSourceDrawer'), 'legacy Source drawer must be removed');
   assert(!knowledgeViewText.includes('renderWikiOutlineDrawer'), 'legacy outline drawer must be removed');
-  assert(knowledgeStylesText.includes('.wiki-page-markdown-section .markdown-viewer td'), 'Wiki table body override missing');
-  assert(knowledgeStylesText.includes('background: var(--surface-muted)'), 'Wiki table body must use a dark surface');
+  assert(!knowledgeStylesText.includes('.wiki-page-markdown-section .markdown-viewer td'), 'Wiki table body must inherit the shared Markdown contract');
+  assert(/\.markdown-viewer th,\s*\.markdown-viewer td\s*\{[\s\S]*border-right:\s*1px solid var\(--v3-line\)/.test(markdownStylesText), 'shared Markdown table cell contract missing');
+  assert(/\.markdown-table-wrap\s*\{[\s\S]*background:\s*var\(--v3-surface\)/.test(markdownStylesText), 'shared Markdown table surface missing');
   checkChatAppBoundary(sources);
   assertKnowledgeAppBoundary(rendererSourceText(sources, 'renderer/app.ts'));
   assertAgenticAppBoundary(rendererSourceText(sources, 'renderer/app.ts'));

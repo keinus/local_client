@@ -44,6 +44,7 @@ export interface AgenticRuntimeEvent {
   step?: number;
   tool?: string;
   callId?: string;
+  attemptId?: string;
   message?: string;
   input?: unknown;
   output?: unknown;

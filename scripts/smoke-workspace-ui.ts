@@ -785,8 +785,8 @@ async function main() {
     assert(desktop.composerHeight <= 120, `Short composer too tall: ${desktop.composerHeight}`);
     assert(desktop.proseWidth > 0 && desktop.proseWidth <= 800, `Assistant prose too wide: ${desktop.proseWidth}`);
     assert(
-      desktop.userWidth > 0 && desktop.userWidth <= desktop.assistantWidth * 0.56 + 2,
-      `User bubble exceeds 56% of answer width: ${desktop.userWidth}/${desktop.assistantWidth}`
+      desktop.userWidth > 0 && desktop.userWidth <= desktop.assistantWidth * 0.8 + 2,
+      `User bubble escaped the responsive answer measure: ${desktop.userWidth}/${desktop.assistantWidth}`
     );
     assert(desktop.duplicateStatusCards === 0, 'Duplicate Chat status cards remain');
     assert(desktop.persistentSessionPanel === false, 'Persistent Chat session panel remains');

@@ -13,6 +13,7 @@ const {
   createRepeatedRecoveryError
 } = require('./runtime/responseRecovery');
 const { resolveToolExecutionTimeoutMs } = require('./runtime/toolExecutor');
+const { createIterationBudget, normalizeStepLimit } = require('./runtime/iterationBudget');
 
 function clampInt(value, fallback, min, max) {
   const n = Number(value);
@@ -192,15 +193,17 @@ function emitStepTextDeltas(emit, step, text) {
 }
 
 function emitStreamingModelDelta(emit, step, streamed, delta) {
+  const attemptId = String(delta?.attemptId || delta?.attempt_id || '').trim();
+  const attemptFields = attemptId ? { attemptId } : {};
   const text = String(delta?.delta || delta?.content || delta?.text || '');
   if (text) {
     streamed.text += text;
-    emit({ type: 'text_delta', step, text });
+    emit({ type: 'text_delta', step, text, ...attemptFields });
   }
   const reasoning = String(delta?.reasoning || delta?.reasoning_content || '');
   if (reasoning) {
     streamed.reasoning += reasoning;
-    emit({ type: 'reasoning_delta', step, reasoning });
+    emit({ type: 'reasoning_delta', step, reasoning, ...attemptFields });
   }
   const toolCallDelta = delta?.toolCallDelta || delta?.tool_call_delta;
   if (toolCallDelta && typeof toolCallDelta === 'object') {
@@ -216,9 +219,43 @@ function emitStreamingModelDelta(emit, step, streamed, delta) {
       step,
       tool: String(toolCallDelta.name || '').trim(),
       callId: String(toolCallDelta.id || '').trim(),
-      input
+      input,
+      ...attemptFields
     });
   }
+}
+
+function emitModelStreamAttempt(emit, step, streamed, attempt: any = {}) {
+  const status = String(attempt.status || '').trim();
+  const attemptId = String(attempt.attemptId || attempt.attempt_id || '').trim();
+  if (!attemptId || !['start', 'commit', 'superseded', 'failed'].includes(status)) return;
+  if (!(streamed.attemptSnapshots instanceof Map)) streamed.attemptSnapshots = new Map();
+  if (status === 'start') {
+    streamed.attemptSnapshots.set(attemptId, {
+      textChars: String(streamed.text || '').length,
+      reasoningChars: String(streamed.reasoning || '').length
+    });
+  } else if (status === 'superseded') {
+    const snapshot = streamed.attemptSnapshots.get(attemptId);
+    if (snapshot) {
+      streamed.text = String(streamed.text || '').slice(0, snapshot.textChars);
+      streamed.reasoning = String(streamed.reasoning || '').slice(0, snapshot.reasoningChars);
+    }
+    streamed.attemptSnapshots.delete(attemptId);
+  } else if (status === 'commit') {
+    streamed.attemptSnapshots.delete(attemptId);
+  }
+  emit({
+    type: `model_attempt_${status}`,
+    step,
+    attemptId,
+    output: {
+      mode: String(attempt.mode || '').trim(),
+      reason: String(attempt.reason || '').trim(),
+      ...(Array.isArray(attempt.errors) ? { errors: attempt.errors.slice(0, 8) } : {}),
+      ...(attempt.error ? { error: String(attempt.error).slice(0, 500) } : {})
+    }
+  });
 }
 
 function normalizeQwenToolMessages(toolCall, result) {
@@ -403,7 +440,8 @@ async function runAgenticLoop(options: any = {}) {
   if (!runtime.baseUrl || !runtime.model) throw new Error('agentic_runtime_required');
 
   const signal = options.signal;
-  const maxSteps = clampInt(options.maxSteps, 60, 1, 90);
+  const maxSteps = normalizeStepLimit(options.maxSteps ?? options.max_steps);
+  const canContinueAfterStep = (step) => maxSteps === null || step < maxSteps;
   const registry = createAgenticToolRegistry({
     dataRoot: options.dataRoot,
     wikiConfig: options.wikiConfig,
@@ -451,6 +489,10 @@ async function runAgenticLoop(options: any = {}) {
   let usedToolCount = 0;
   let activeReplayMode = '';
   const recoveryReasonCounts = new Map();
+  const iterationBudget = createIterationBudget({
+    maxSteps,
+    maxToolCalls: options.maxToolCalls ?? options.max_tool_calls ?? 200
+  });
   if (modelProfile) {
     emit({
       type: 'model_profile',
@@ -502,7 +544,8 @@ async function runAgenticLoop(options: any = {}) {
     });
   }
 
-  for (let step = 1; step <= maxSteps; step += 1) {
+  for (let step = 1; maxSteps === null || step <= maxSteps; step += 1) {
+    iterationBudget.nextStep();
     assertNotAborted(signal);
     emit({ type: 'step_start', step });
     const streamed = { text: '', reasoning: '' };
@@ -520,7 +563,8 @@ async function runAgenticLoop(options: any = {}) {
       signal,
       fetchImpl: options.fetchImpl,
       stream: true,
-      onDelta: (delta) => emitStreamingModelDelta(emit, step, streamed, delta)
+      onDelta: (delta) => emitStreamingModelDelta(emit, step, streamed, delta),
+      onAttemptEvent: (attempt) => emitModelStreamAttempt(emit, step, streamed, attempt)
     });
     finishReason = out.finishReason;
     activeReplayMode = activeReplayMode || out.replayMode || 'native';
@@ -557,7 +601,7 @@ async function runAgenticLoop(options: any = {}) {
         toolCalls: out.toolCalls,
         reasoning: out.reasoning || streamed.reasoning
       });
-      if (failure.recoverable && step < maxSteps) {
+      if (failure.recoverable && canContinueAfterStep(step)) {
         const failureDetails = Array.isArray(failure.details) ? [...failure.details] : [];
         if (failure.reasoningOnly && !isTextToolReplayMode(activeReplayMode)) {
           activeReplayMode = isQwenToolCallProfile(modelProfile) ? 'qwen_xml_fallback' : 'json_fallback';
@@ -589,6 +633,25 @@ async function runAgenticLoop(options: any = {}) {
         messages
       };
     }
+
+    const budgetBeforeBatch = iterationBudget.snapshot();
+    if (budgetBeforeBatch.toolCalls + out.toolCalls.length > budgetBeforeBatch.maxToolCalls) {
+      const err: any = new Error('agentic_tool_budget_exceeded');
+      err.code = 'agentic_tool_budget_exceeded';
+      err.maxToolCalls = budgetBeforeBatch.maxToolCalls;
+      err.attemptedToolCalls = budgetBeforeBatch.toolCalls + out.toolCalls.length;
+      emit({
+        type: 'tool_budget_exceeded',
+        step,
+        output: {
+          ok: false,
+          maxToolCalls: err.maxToolCalls,
+          attemptedToolCalls: err.attemptedToolCalls
+        }
+      });
+      throw err;
+    }
+    for (const _call of out.toolCalls) iterationBudget.nextToolCall();
 
     if (isTextToolReplayMode(out.replayMode)) {
       messages.push({
@@ -655,7 +718,8 @@ async function runAgenticLoop(options: any = {}) {
     signal,
     fetchImpl: options.fetchImpl,
     stream: true,
-    onDelta: (delta) => emitStreamingModelDelta(emit, maxSteps + 1, streamed, delta)
+    onDelta: (delta) => emitStreamingModelDelta(emit, maxSteps + 1, streamed, delta),
+    onAttemptEvent: (attempt) => emitModelStreamAttempt(emit, maxSteps + 1, streamed, attempt)
   });
   finalText = String(out.content || '').trim();
   finishReason = out.finishReason || 'stop';

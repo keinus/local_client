@@ -871,7 +871,7 @@ select:focus {
 #view-agentic .agentic-live-output {
   margin: 0;
   min-height: 0;
-  line-height: 1.42;
+  line-height: var(--chat-prose-line-height, 1.68);
 }
 
 #view-agentic .agentic-live-output .markdown-document {
@@ -2706,55 +2706,8 @@ select:focus {
   color: var(--text-soft);
 }
 
-#view-agentic .message-think-summary {
-  min-height: 36px;
-}
-
-#view-agentic .message-think-body {
-  padding: 0 10px 10px;
-}
-
 #view-agentic .message-think-details:not([open]) > .message-think-body {
   display: none;
-}
-
-#view-agentic .message-think-toolbar {
-  padding-top: 7px;
-  margin-bottom: 6px;
-}
-
-#view-agentic .message-think-markdown {
-  --chat-prose-line-height: 1.48;
-  --chat-block-gap: 3px;
-  --chat-block-padding: 8px;
-}
-
-#view-agentic .markdown-viewer p,
-#view-agentic .markdown-viewer ul,
-#view-agentic .markdown-viewer ol,
-#view-agentic .markdown-viewer dl,
-#view-agentic .markdown-viewer table,
-#view-agentic .markdown-viewer blockquote,
-#view-agentic .markdown-viewer pre,
-#view-agentic .markdown-viewer hr {
-  margin-bottom: 0;
-}
-
-#view-agentic .markdown-viewer li + li {
-  margin-top: 1px;
-}
-
-#view-agentic .markdown-viewer li > p {
-  margin-bottom: 1px;
-}
-
-#view-agentic .markdown-viewer h1,
-#view-agentic .markdown-viewer h2,
-#view-agentic .markdown-viewer h3,
-#view-agentic .markdown-viewer h4,
-#view-agentic .markdown-viewer h5,
-#view-agentic .markdown-viewer h6 {
-  margin: 7px 0 3px;
 }
 
 .markdown-inline-code {
@@ -6003,11 +5956,6 @@ select:focus {
 }
 
 .wiki-markdown-render-host {
-  --chat-prose-size: 15px;
-  --chat-prose-line-height: 1.72;
-  --chat-block-gap: 14px;
-  --chat-block-padding: 16px;
-  --chat-mermaid-width: 100%;
   min-height: 320px;
   padding: 18px;
   border: 1px solid #e3e7ec;
@@ -6019,10 +5967,6 @@ select:focus {
   min-height: 0;
   height: 100%;
   overflow: auto;
-}
-
-.wiki-markdown-render-host .markdown-document {
-  max-width: 980px;
 }
 
 .wiki-markdown-render-host .markdown-code-shell,
@@ -8971,48 +8915,6 @@ select:focus {
   overflow: auto;
 }
 
-.chat-messages {
-  --chat-prose-size: 14px !important;
-  --chat-prose-line-height: 1.68 !important;
-  --chat-block-gap: 12px !important;
-  --chat-block-padding: 14px !important;
-}
-
-.chat-messages .markdown-viewer {
-  font-family: 'Noto Sans KR', 'Noto Sans CJK KR', 'Malgun Gothic', 'Apple SD Gothic Neo', 'Segoe UI', sans-serif;
-  letter-spacing: 0;
-}
-
-.chat-messages .markdown-viewer h1 {
-  margin: 18px 0 8px;
-  font-size: 22px;
-  line-height: 1.3;
-  letter-spacing: 0;
-}
-
-.chat-messages .markdown-viewer h2 {
-  margin: 16px 0 8px;
-  font-size: 19px;
-  line-height: 1.32;
-  letter-spacing: 0;
-}
-
-.chat-messages .markdown-viewer h3 {
-  margin: 14px 0 7px;
-  font-size: 16px;
-  line-height: 1.35;
-  letter-spacing: 0;
-}
-
-.chat-messages .markdown-viewer h4,
-.chat-messages .markdown-viewer h5,
-.chat-messages .markdown-viewer h6 {
-  margin: 12px 0 6px;
-  font-size: 14px;
-  line-height: 1.4;
-  letter-spacing: 0;
-}
-
 .chat-empty-state {
   width: min(100%, 880px);
   padding: 0;
@@ -9812,8 +9714,6 @@ select:focus {
   flex-direction: column;
   gap: 8px;
   padding: 12px 14px 10px;
-  --chat-block-gap: 2px !important;
-  --chat-prose-line-height: 1.42 !important;
 }
 
 #view-agentic .agentic-messages .message-meta {

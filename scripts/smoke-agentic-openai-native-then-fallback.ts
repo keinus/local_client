@@ -88,6 +88,8 @@ function streamNativeInvalidToolCompletion(res) {
         index: 0,
         delta: {
           role: 'assistant',
+          reasoning_content: 'NATIVE_REASONING_TO_DISCARD',
+          content: 'NATIVE_TEXT_TO_DISCARD',
           tool_calls: [
             {
               index: 0,
@@ -256,6 +258,14 @@ async function main() {
       `fallback final answer missing: ${resp.raw.slice(0, 500)}`
     );
     assert(upstream.calls.length === 3, `native-then-fallback should call upstream three times, got ${upstream.calls.length}`);
+    const superseded = resp.events.find((event) => event.type === 'model_attempt_superseded');
+    const discardedText = resp.events.find((event) => event.type === 'text_delta' && String(event.text || '').includes('NATIVE_TEXT_TO_DISCARD'));
+    const discardedReasoning = resp.events.find((event) => event.type === 'reasoning_delta' && String(event.reasoning || '').includes('NATIVE_REASONING_TO_DISCARD'));
+    const fallbackCommit = resp.events.find((event) => event.type === 'model_attempt_commit' && event.attemptId !== superseded?.attemptId);
+    assert(Boolean(superseded?.attemptId), `native invalid tool attempt should emit superseded lifecycle: ${JSON.stringify(resp.events.slice(0, 20))}`);
+    assert(discardedText?.attemptId === superseded.attemptId, 'discarded native text delta should belong to the superseded attempt');
+    assert(discardedReasoning?.attemptId === superseded.attemptId, 'discarded native reasoning delta should belong to the superseded attempt');
+    assert(Boolean(fallbackCommit?.attemptId), 'fallback attempt should emit a distinct commit lifecycle event');
     console.log(JSON.stringify({ ok: true, calls: upstream.calls.length }));
   } finally {
     provider.close();

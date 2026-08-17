@@ -34,15 +34,49 @@ function createDesktopRunCoordinator(options: any = {}) {
     return String(event.reasoning || event.reasoning_delta || '');
   }
 
+  function eventAttemptId(event: any = {}) {
+    return String(event.attemptId || event.attempt_id || '').trim();
+  }
+
   function appendEvent(entry, rawEvent, publishNow = true, terminalEvent = false) {
     if (entry.terminal && !terminalEvent) return null;
     if (String(rawEvent?.type || '') === 'run_terminal' && !terminalEvent) return null;
+    const eventType = String(rawEvent?.type || '').trim();
+    const attemptId = eventAttemptId(rawEvent);
+    let attemptSnapshot = attemptId ? entry.attemptSnapshots?.get(attemptId) : null;
+    if (eventType === 'model_attempt_start' && attemptId) {
+      attemptSnapshot = {
+        liveOutputChars: String(entry.run.liveOutput || '').length,
+        liveThinkingChars: String(entry.run.liveThinking || '').length
+      };
+      entry.attemptSnapshots.set(attemptId, attemptSnapshot);
+    }
+    const eventOutput = rawEvent?.output && typeof rawEvent.output === 'object'
+      ? rawEvent.output
+      : {};
+    const enrichedRawEvent = attemptSnapshot && ['model_attempt_start', 'model_attempt_superseded'].includes(eventType)
+      ? {
+          ...rawEvent,
+          output: {
+            ...eventOutput,
+            liveOutputChars: attemptSnapshot.liveOutputChars,
+            liveThinkingChars: attemptSnapshot.liveThinkingChars
+          }
+        }
+      : rawEvent;
     const sequence = entry.sequence + 1;
     entry.sequence = sequence;
-    const event = { ...(rawEvent || {}), ipcSequence: sequence };
+    const event = { ...(enrichedRawEvent || {}), ipcSequence: sequence };
     entry.events.push(event);
     entry.run.events = entry.events;
     entry.run.lastSequence = sequence;
+    if (eventType === 'model_attempt_superseded' && attemptSnapshot) {
+      entry.run.liveOutput = String(entry.run.liveOutput || '').slice(0, attemptSnapshot.liveOutputChars);
+      entry.run.liveThinking = String(entry.run.liveThinking || '').slice(0, attemptSnapshot.liveThinkingChars);
+      entry.attemptSnapshots.delete(attemptId);
+    } else if (eventType === 'model_attempt_commit' && attemptId) {
+      entry.attemptSnapshots.delete(attemptId);
+    }
     const text = eventTextDelta(event);
     if (text) entry.run.liveOutput = `${String(entry.run.liveOutput || '')}${text}`;
     const reasoning = eventReasoningDelta(event);
@@ -222,6 +256,7 @@ function createDesktopRunCoordinator(options: any = {}) {
       controller,
       events: initialEvents,
       sequence: initialSequence,
+      attemptSnapshots: new Map(),
       terminal: false,
       result: null,
       settled: null

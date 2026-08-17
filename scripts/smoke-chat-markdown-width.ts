@@ -15,7 +15,7 @@ const {
 } = require('./cdp-smoke-utils');
 
 const rootDir = path.resolve(__dirname, '..', '..');
-const viewports = [1440, 900, 760];
+const viewports = [1440, 900, 760, 720];
 
 function killElectron(child) {
   if (!child || child.killed) return;
@@ -97,6 +97,7 @@ function markdownWidthExpression() {
         };
       };
       const hostRect = host.getBoundingClientRect();
+      const hostStyle = getComputedStyle(host);
       return {
         viewportWidth: innerWidth,
         layoutTier: host.dataset.layout,
@@ -107,9 +108,20 @@ function markdownWidthExpression() {
           scrollWidth: host.scrollWidth
         },
         message: measure('article.message.assistant'),
+        prose: measure('article.message.assistant .markdown-viewer > p'),
         tableWrap: measure('.markdown-table-wrap'),
         codeShell: measure('.markdown-code-shell'),
         codePre: measure('.markdown-pre'),
+        responsiveMetrics: {
+          inlineAssistantMaxWidth: host.style.getPropertyValue('--assistant-message-max-width').trim(),
+          computedAssistantMaxWidth: hostStyle.getPropertyValue('--assistant-message-max-width').trim(),
+          inlineProseMaxWidth: host.style.getPropertyValue('--markdown-prose-max-width').trim(),
+          computedProseMaxWidth: hostStyle.getPropertyValue('--markdown-prose-max-width').trim(),
+          inlineProseSize: host.style.getPropertyValue('--chat-prose-size').trim(),
+          computedProseSize: hostStyle.getPropertyValue('--chat-prose-size').trim(),
+          inlineTableMinWidth: host.style.getPropertyValue('--markdown-table-min-width').trim(),
+          computedTableMinWidth: hostStyle.getPropertyValue('--markdown-table-min-width').trim()
+        },
         consoleErrors: [...(window.__markdownWidthSmokeErrors || [])]
       };
     })();
@@ -188,8 +200,32 @@ async function main() {
           `chatMessages should not overflow horizontally at ${width}px: ${JSON.stringify(snapshot.host)}`
         );
         assertContained(snapshot, 'message');
+        assertContained(snapshot, 'prose');
         assertContained(snapshot, 'tableWrap');
         assertContained(snapshot, 'codeShell');
+        const metrics = snapshot.responsiveMetrics || {};
+        for (const key of ['AssistantMaxWidth', 'ProseMaxWidth', 'ProseSize', 'TableMinWidth']) {
+          assert(
+            metrics[`inline${key}`] && metrics[`inline${key}`] === metrics[`computed${key}`],
+            `responsive Markdown metric ${key} was overridden at ${width}px: ${JSON.stringify(metrics)}`
+          );
+        }
+        assert(
+          snapshot.message.width <= parseFloat(metrics.computedAssistantMaxWidth) + 1,
+          `assistant message ignored its responsive max width at ${width}px: ${JSON.stringify({ message: snapshot.message, metrics })}`
+        );
+        assert(
+          snapshot.prose.width <= snapshot.message.width + 1,
+          `prose escaped its responsive message width at ${width}px: ${JSON.stringify({ message: snapshot.message, prose: snapshot.prose })}`
+        );
+        for (const blockKey of ['tableWrap', 'codeShell']) {
+          const block = snapshot[blockKey];
+          assert(
+            Math.abs(block.left - snapshot.prose.left) <= 1
+              && Math.abs(block.right - snapshot.prose.right) <= 1,
+            `${blockKey} must share the prose width and axis at ${width}px: ${JSON.stringify({ prose: snapshot.prose, block })}`
+          );
+        }
         assert(
           snapshot.codePre.scrollWidth > snapshot.codePre.clientWidth,
           `long code should scroll inside its pre element at ${width}px: ${JSON.stringify(snapshot.codePre)}`
@@ -203,6 +239,11 @@ async function main() {
           `renderer errors at ${width}px: ${JSON.stringify(snapshot.consoleErrors)}`
         );
       }
+
+      assert(
+        new Set(snapshots.map((snapshot) => snapshot.layoutTier)).size >= 2,
+        `Markdown auto-layout tier did not respond across viewports: ${JSON.stringify(snapshots.map((snapshot) => snapshot.layoutTier))}`
+      );
 
       let screenshotPath = '';
       if (process.argv.includes('--screenshot')) {

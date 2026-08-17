@@ -36,6 +36,7 @@ function createAgenticRunController(dependencies: any = {}) {
     renderMessages: renderAgenticMessages,
     appendLiveOutput: appendAgenticLiveOutput,
     appendLiveThinking: appendAgenticLiveThinking,
+    discardLiveAttempt: discardAgenticLiveAttempt,
     resetOutputScrollState: resetAgenticOutputScrollState
   } = transcriptView;
   const {
@@ -669,6 +670,25 @@ function createAgenticRunController(dependencies: any = {}) {
         agentic
       ].slice(-120);
       const type = String(agentic.type || '');
+      if (type === 'model_attempt_superseded') {
+        const currentRun = (Array.isArray(state.agenticRuns) ? state.agenticRuns : [])
+          .find((run) => agenticRunIdValue(run) === runId);
+        const output = agentic.output && typeof agentic.output === 'object' ? agentic.output : {};
+        const hasOutputSnapshot = Number.isFinite(Number(output.liveOutputChars));
+        const hasThinkingSnapshot = Number.isFinite(Number(output.liveThinkingChars));
+        updateAgenticRun(runId, {
+          ...(hasOutputSnapshot ? {
+            liveOutput: String(currentRun?.liveOutput || '').slice(0, Math.max(0, Number(output.liveOutputChars)))
+          } : {}),
+          ...(hasThinkingSnapshot ? {
+            liveThinking: String(currentRun?.liveThinking || currentRun?.thinking || currentRun?.reasoning || '')
+              .slice(0, Math.max(0, Number(output.liveThinkingChars)))
+          } : {}),
+          updatedAt: new Date().toISOString()
+        });
+        discardAgenticLiveAttempt(runId, agentic.attemptId || agentic.attempt_id || '');
+        transcriptNeedsRender = true;
+      }
       if (type === 'run_terminal') {
         const output = agentic.output && typeof agentic.output === 'object' ? agentic.output : {};
         const currentRun = (Array.isArray(state.agenticRuns) ? state.agenticRuns : [])
@@ -724,14 +744,18 @@ function createAgenticRunController(dependencies: any = {}) {
         if (chunk) {
           appendAgenticRunOutput(runId, chunk);
           if (type === 'text_delta' || type === 'step_text_delta' || type === 'section_delta') {
-            liveTranscriptPatched = appendAgenticLiveOutput(runId, chunk);
+            liveTranscriptPatched = appendAgenticLiveOutput(runId, chunk, {
+              attemptId: agentic.attemptId || agentic.attempt_id || ''
+            });
             if (!liveTranscriptPatched) transcriptNeedsRender = true;
           }
         }
       }
       if (agentic.reasoning) {
         appendAgenticRunThinking(runId, agentic.reasoning);
-        const thinkingPatched = appendAgenticLiveThinking(runId, agentic.reasoning);
+        const thinkingPatched = appendAgenticLiveThinking(runId, agentic.reasoning, {
+          attemptId: agentic.attemptId || agentic.attempt_id || ''
+        });
         liveTranscriptPatched = thinkingPatched || liveTranscriptPatched;
         if (!thinkingPatched) transcriptNeedsRender = true;
       }

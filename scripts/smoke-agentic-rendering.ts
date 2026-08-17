@@ -144,6 +144,7 @@ function buildRenderExpression() {
           { type: 'reasoning_delta', step: 1, reasoning: '### Step 1 Reasoning\\n\\n- first item' },
           { type: 'model_step', step: 1, output: { tool_call_strategy: 'native', replay_mode: 'native', finish_reason: 'tool_calls', tool_calls: 1, streamed_text_chars: 24, streamed_reasoning_chars: 18 } },
           { type: 'tool_start', step: 1, tool: 'read_file', callId: 'call_1', input: { path: 'prd.md' } },
+          { type: 'text_delta', step: 1, text: 'Activity events remain grouped even when assistant text appears between them.' },
           { type: 'tool_delta', step: 1, tool: 'terminal', callId: 'call_console', output: { stream: 'stdout', text: 'console line one\\n' } },
           { type: 'tool_result', step: 1, tool: 'read_file', callId: 'call_1', output: { ok: true, content: 'read ok' } },
           { type: 'step_finish', step: 1, finishReason: 'tool-calls' },
@@ -230,7 +231,17 @@ function buildRenderExpression() {
       await waitFor(() => document.querySelectorAll('#view-agentic [data-agentic-segment-kind="assistant_text"]').length === 2);
       await waitFor(() => document.querySelector('#view-agentic .agentic-step-activity-group') && document.querySelector('#view-agentic [data-agentic-segment-kind="reasoning"]'));
       const spacingTranscript = document.querySelector('#view-agentic [data-agentic-transcript-run-id="agentic_spacing_smoke"]');
-      const spacingRows = [...(spacingTranscript?.querySelectorAll(':scope > .agentic-transcript-segment') || [])]
+      const spacingStepGroups = [...(spacingTranscript?.querySelectorAll(':scope > .agentic-transcript-step') || [])]
+        .map((group) => {
+          const rect = group.getBoundingClientRect();
+          return {
+            step: group.getAttribute('data-agentic-transcript-step') || '',
+            top: Math.round(rect.top),
+            bottom: Math.round(rect.bottom),
+            height: Math.round(rect.height)
+          };
+        });
+      const spacingRows = [...(spacingTranscript?.querySelectorAll(':scope > .agentic-transcript-step > .agentic-transcript-segment') || [])]
         .map((row) => {
           const rect = row.getBoundingClientRect();
           return {
@@ -260,6 +271,9 @@ function buildRenderExpression() {
         liveAssistantLineHeight: liveSpacingLineHeight,
         gapAfterFirstText: spacingTextRows[0] && spacingActivityRow ? spacingActivityRow.top - spacingTextRows[0].bottom : null,
         gapBeforeLiveText: spacingReasoningRow && spacingTextRows[1] ? spacingTextRows[1].top - spacingReasoningRow.bottom : null,
+        stepGroupGap: parseFloat(getComputedStyle(spacingTranscript || document.body).rowGap || '0'),
+        stepGroupGaps: spacingStepGroups.slice(1).map((group, index) => group.top - spacingStepGroups[index].bottom),
+        stepGroups: spacingStepGroups,
         rows: spacingRows
       };
       const singleNewlineMarkdownText = 'Alpha line\\nBeta line\\nGamma line';
@@ -288,6 +302,46 @@ function buildRenderExpression() {
         paragraphHeight: Math.round(singleNewlineParagraph?.getBoundingClientRect().height || 0),
         lineHeight: singleNewlineLineHeight,
         text: singleNewlineHost.textContent || ''
+      };
+      const markdownWidthTransitionText = '## Width transition\\n\\nRendered text keeps the streaming width.\\n\\n- first item\\n- second item';
+      window.__agenticSmokeRender.renderRun({
+        runId: 'agentic_markdown_width_transition_smoke',
+        status: 'running',
+        prompt: 'markdown width transition smoke',
+        agenticEvents: [
+          { type: 'step_start', step: 1 },
+          { type: 'text_delta', step: 1, text: markdownWidthTransitionText }
+        ]
+      });
+      const liveWidthTransitionHost = await waitFor(() => {
+        const host = document.querySelector('[data-agentic-transcript-run-id="agentic_markdown_width_transition_smoke"] [data-agentic-segment-markdown="assistant"]');
+        return host?.dataset?.agenticLivePlain === 'true' ? host : null;
+      });
+      const liveWidthTransitionWidth = Math.round(liveWidthTransitionHost.getBoundingClientRect().width);
+      window.__agenticSmokeRender.renderRun({
+        runId: 'agentic_markdown_width_transition_smoke',
+        status: 'completed',
+        prompt: 'markdown width transition smoke',
+        finalText: markdownWidthTransitionText,
+        agenticEvents: [
+          { type: 'step_start', step: 1 },
+          { type: 'text_delta', step: 1, text: markdownWidthTransitionText },
+          { type: 'final_text', step: 1, text: markdownWidthTransitionText }
+        ]
+      });
+      const completedWidthTransitionHost = await waitFor(() => {
+        const host = document.querySelector('[data-agentic-transcript-run-id="agentic_markdown_width_transition_smoke"] [data-agentic-segment-markdown="assistant"]');
+        return host?.querySelector('.markdown-document > h2') && host?.querySelector('.markdown-document > ul') ? host : null;
+      });
+      const completedWidthTransitionDocument = completedWidthTransitionHost.querySelector('.markdown-document');
+      const completedWidthTransitionStyle = getComputedStyle(completedWidthTransitionHost);
+      const markdownWidthTransitionSnapshot = {
+        liveHostWidth: liveWidthTransitionWidth,
+        completedHostWidth: Math.round(completedWidthTransitionHost.getBoundingClientRect().width),
+        documentWidth: Math.round(completedWidthTransitionDocument?.getBoundingClientRect().width || 0),
+        blockWidths: [...(completedWidthTransitionDocument?.children || [])].map((block) => Math.round(block.getBoundingClientRect().width)),
+        contentMaxWidth: completedWidthTransitionStyle.getPropertyValue('--markdown-content-max-width').trim(),
+        proseMaxWidth: completedWidthTransitionStyle.getPropertyValue('--markdown-prose-max-width').trim()
       };
       const debugExpectedReasoning = '### Debug Stream Reasoning\\n\\n- reason chunk 1\\n- reason chunk 2';
       const debugExpectedAnswer = '## Debug Stream Answer\\n\\n- content chunk 1\\n- content chunk 2';
@@ -328,6 +382,39 @@ function buildRenderExpression() {
         hasExpectedReasoning: (document.querySelector('[data-agentic-segment-kind="reasoning"]')?.textContent || '').includes('reason chunk 2'),
         hasAnswerHeading: Boolean(answerHost?.querySelector('h2')),
         hasAnswerList: Boolean(answerHost?.querySelector('li'))
+      };
+      const discardedAttemptMarker = 'DISCARDED_NATIVE_ATTEMPT_MARKER';
+      const committedAttemptMarker = 'COMMITTED_FALLBACK_ATTEMPT_MARKER';
+      window.__agenticSmokeRender.renderRun({
+        runId: 'agentic_attempt_rollback_smoke',
+        status: 'running',
+        prompt: 'attempt rollback render smoke',
+        agenticEvents: [{ type: 'step_start', step: 1 }]
+      });
+      window.__agenticSmokeRender.appendEvent({ type: 'model_attempt_start', step: 1, attemptId: 'native-attempt' });
+      window.__agenticSmokeRender.appendEvent({ type: 'reasoning_delta', step: 1, attemptId: 'native-attempt', reasoning: discardedAttemptMarker });
+      window.__agenticSmokeRender.appendEvent({ type: 'text_delta', step: 1, attemptId: 'native-attempt', text: discardedAttemptMarker });
+      await waitFor(() => (document.getElementById('agenticMessages')?.textContent || '').includes(discardedAttemptMarker));
+      window.__agenticSmokeRender.appendEvent({
+        type: 'model_attempt_superseded',
+        step: 1,
+        attemptId: 'native-attempt',
+        output: { reason: 'invalid_native_tool_call', liveOutputChars: 0, liveThinkingChars: 0 }
+      });
+      window.__agenticSmokeRender.appendEvent({ type: 'model_attempt_start', step: 1, attemptId: 'fallback-attempt' });
+      window.__agenticSmokeRender.appendEvent({ type: 'reasoning_delta', step: 1, attemptId: 'fallback-attempt', reasoning: committedAttemptMarker });
+      window.__agenticSmokeRender.appendEvent({ type: 'text_delta', step: 1, attemptId: 'fallback-attempt', text: committedAttemptMarker });
+      window.__agenticSmokeRender.appendEvent({ type: 'model_attempt_commit', step: 1, attemptId: 'fallback-attempt' });
+      await waitFor(() => {
+        const text = document.getElementById('agenticMessages')?.textContent || '';
+        return text.includes(committedAttemptMarker) && !text.includes(discardedAttemptMarker);
+      });
+      const attemptRollbackText = document.getElementById('agenticMessages')?.textContent || '';
+      const attemptRollbackSnapshot = {
+        discardedRemoved: !attemptRollbackText.includes(discardedAttemptMarker),
+        committedVisible: attemptRollbackText.includes(committedAttemptMarker),
+        reasoningSegments: document.querySelectorAll('[data-agentic-segment-kind="reasoning"]').length,
+        assistantSegments: document.querySelectorAll('[data-agentic-segment-kind="assistant_text"]').length
       };
       window.__agenticSmokeRender.renderRun({
         runId: 'agentic_render_final_duplicate_smoke',
@@ -1276,12 +1363,14 @@ function buildRenderExpression() {
         beforeAppend,
         ...segmentSnapshot,
         debugParitySnapshot,
+        attemptRollbackSnapshot,
         completedSnapshot,
         recoveredFinalSnapshot,
         truncationRecoverySnapshot,
         emptyMarkdownSnapshot,
         spacingSnapshot,
         singleNewlineSnapshot,
+        markdownWidthTransitionSnapshot,
         longFinalSnapshot,
         liveDeltaPerformanceSnapshot,
         liveReasoningPerformanceSnapshot,
@@ -2086,7 +2175,57 @@ function buildFocusedWorkspaceExpression(width) {
           updatedAt: '2026-08-05T00:10:00.000Z'
         }]
       });
+      await wait(80);
+      const captureContentGeometry = () => {
+        const runCanvas = document.querySelector('.agentic-run-canvas');
+        const messages = document.getElementById('agenticMessages');
+        const assistantMessage = document.querySelector('#agenticMessages > .message.assistant');
+        const transcript = document.querySelector('#agenticMessages [data-agentic-transcript-run-id="focused-run"]');
+        const markdownRenderer = transcript?.querySelector('.agentic-live-output');
+        const composer = document.querySelector('[data-agentic-composer]');
+        const messagesStyle = messages ? getComputedStyle(messages) : null;
+        const transcriptStyle = transcript ? getComputedStyle(transcript) : null;
+        const stepGroups = [...(transcript?.querySelectorAll(':scope > .agentic-transcript-step') || [])];
+        const rect = (element) => {
+          const bounds = element?.getBoundingClientRect();
+          return bounds ? {
+            left: Math.round(bounds.left),
+            right: Math.round(bounds.right),
+            width: Math.round(bounds.width)
+          } : null;
+        };
+        return {
+          runCanvas: rect(runCanvas),
+          messages: rect(messages),
+          messagesPaddingInline: Math.round(
+            Number.parseFloat(messagesStyle?.paddingLeft || '0') +
+            Number.parseFloat(messagesStyle?.paddingRight || '0')
+          ),
+          messagesContentWidth: Math.round(
+            Number(messages?.clientWidth || 0) -
+            Number.parseFloat(messagesStyle?.paddingLeft || '0') -
+            Number.parseFloat(messagesStyle?.paddingRight || '0')
+          ),
+          assistantMessage: rect(assistantMessage),
+          transcript: rect(transcript),
+          transcriptStepGap: Math.round(Number.parseFloat(transcriptStyle?.rowGap || '0')),
+          transcriptSteps: stepGroups.map((group) => ({
+            step: String(group.getAttribute('data-agentic-transcript-step') || ''),
+            ...rect(group)
+          })),
+          transcriptStepGaps: stepGroups.slice(1).map((group, index) => {
+            const previousBounds = stepGroups[index].getBoundingClientRect();
+            const bounds = group.getBoundingClientRect();
+            return Math.round(bounds.top - previousBounds.bottom);
+          }),
+          markdownRenderer: rect(markdownRenderer),
+          composer: rect(composer),
+          conversationMaxWidth: Math.round(Number.parseFloat(transcriptStyle?.getPropertyValue('--agentic-conversation-max-width') || '0')),
+          canvasContainerType: runCanvas ? getComputedStyle(runCanvas).containerType : ''
+        };
+      };
       const initial = window.__agenticSmokeRender.snapshot().workspace;
+      const initialContentGeometry = captureContentGeometry();
       document.getElementById('agenticTaskInboxToggle').click();
       await waitFor(() => window.__agenticSmokeRender.snapshot().workspace?.taskInboxOpen);
       const openHistory = window.__agenticSmokeRender.snapshot().workspace;
@@ -2104,12 +2243,8 @@ function buildFocusedWorkspaceExpression(width) {
       document.getElementById('agenticTaskInboxToggle').click();
       await waitFor(() => window.__agenticSmokeRender.snapshot().workspace?.taskInboxOpen);
       const inboxFocusInside = Boolean(document.activeElement?.closest?.('[data-agentic-task-inbox]'));
-      document.querySelector('[data-agentic-workspace-menu-toggle="history"]').click();
-      await waitFor(() => window.__agenticSmokeRender.snapshot().workspace?.workspaceMenuOpen === 'history');
-      const workspaceMenuLabels = [...document.querySelectorAll('[data-agentic-workspace-menu="history"] [role="menuitem"]')]
+      const workspaceActionLabels = [...document.querySelectorAll('[data-agentic-workspace-actions="history"] button')]
         .map((item) => String(item.textContent || '').trim());
-      document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-      await waitFor(() => window.__agenticSmokeRender.snapshot().workspace?.workspaceMenuOpen === '');
       document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
       await waitFor(() => !window.__agenticSmokeRender.snapshot().workspace?.taskInboxOpen);
       await wait(0);
@@ -2131,6 +2266,7 @@ function buildFocusedWorkspaceExpression(width) {
       return {
         width: ${width},
         initial,
+        initialContentGeometry,
         openHistory,
         filteredHistory,
         afterRunSelection,
@@ -2139,7 +2275,7 @@ function buildFocusedWorkspaceExpression(width) {
         inboxFocusRestored,
         inspectorFocusInside,
         inspectorFocusRestored,
-        workspaceMenuLabels,
+        workspaceActionLabels,
         compactGitSummary: {
           fileListPresent: Boolean(document.querySelector('[data-agentic-git-summary] .agentic-git-summary-files')),
           refreshPresent: Boolean(document.querySelector('[data-agentic-git-summary] [data-agentic-git-refresh]')),
@@ -2152,7 +2288,32 @@ function buildFocusedWorkspaceExpression(width) {
 }
 
 function assertFocusedWorkspaceSnapshot(snapshot, width) {
+  const geometry = snapshot?.initialContentGeometry || {};
+  const conversationMaxWidth = Number(geometry.conversationMaxWidth || 0);
+  const messagesContentWidth = Number(geometry.messagesContentWidth || 0);
+  const transcriptWidth = Number(geometry.transcript?.width || 0);
+  const composerWidth = Number(geometry.composer?.width || 0);
+  const expectedTranscriptWidth = Math.min(messagesContentWidth, conversationMaxWidth);
+  const expectedComposerWidth = Math.min(
+    Number(geometry.messages?.width || 0) - Number(geometry.messagesPaddingInline || 0),
+    conversationMaxWidth
+  );
   assert(snapshot?.initial?.documentOverflowX === false, `document overflow at ${width}px`);
+  assert(geometry.canvasContainerType === 'inline-size', `Agentic canvas is not an inline-size container at ${width}px: ${geometry.canvasContainerType}`);
+  assert(conversationMaxWidth > 0 && messagesContentWidth > 0, `Agentic responsive width contract is missing at ${width}px: ${JSON.stringify(geometry)}`);
+  assert(JSON.stringify((geometry.transcriptSteps || []).map((group) => group.step)) === JSON.stringify(['1', '2']), `Agentic transcript should preserve step groups at ${width}px: ${JSON.stringify(geometry.transcriptSteps)}`);
+  assert(Number(geometry.transcriptStepGap || 0) >= 18, `Agentic step spacing is too tight at ${width}px: ${JSON.stringify(geometry)}`);
+  assert((geometry.transcriptStepGaps || []).every((gap) => Math.abs(Number(gap || 0) - Number(geometry.transcriptStepGap || 0)) <= 1), `Agentic step spacing is inconsistent at ${width}px: ${JSON.stringify(geometry)}`);
+  assert(Math.abs(transcriptWidth - expectedTranscriptWidth) <= 2, `Agentic transcript did not fill its responsive content width at ${width}px: ${JSON.stringify(geometry)}`);
+  assert(Math.abs(Number(geometry.markdownRenderer?.width || 0) - transcriptWidth) <= 2, `Agentic Markdown renderer did not fill the transcript at ${width}px: ${JSON.stringify(geometry)}`);
+  assert(Math.abs(composerWidth - expectedComposerWidth) <= 2, `Agentic composer did not fill its responsive content width at ${width}px: ${JSON.stringify(geometry)}`);
+  assert(Math.abs(transcriptWidth - composerWidth) <= 12, `Agentic transcript/composer widths diverged at ${width}px: ${JSON.stringify(geometry)}`);
+  if (width >= 1400 && width < 1600) {
+    assert(transcriptWidth > 820 && composerWidth > 820, `Agentic content stayed at the legacy 820px cap at ${width}px: ${JSON.stringify(geometry)}`);
+  }
+  if (width >= 1900) {
+    assert(conversationMaxWidth >= 1260 && transcriptWidth > 1000, `Agentic content did not enter its wide canvas tier at ${width}px: ${JSON.stringify(geometry)}`);
+  }
   assert(snapshot?.initial?.runHeaderTitleFullyVisible === true, `run title clipped at ${width}px`);
   assert(!String(snapshot?.initial?.runHeaderTitle || '').startsWith('/'), `slash command leaked into run title at ${width}px`);
   assert(snapshot?.initial?.cancelButtonSingleLine === true, `cancel action wrapped at ${width}px`);
@@ -2170,7 +2331,7 @@ function assertFocusedWorkspaceSnapshot(snapshot, width) {
   assert(snapshot?.afterRunSelection?.taskInboxOpen === false, `history did not close after run selection at ${width}px`);
   assert(snapshot?.afterRunSelection?.historySearchValue === '', `history search did not clear after run selection at ${width}px`);
   assert(snapshot?.inboxFocusInside === true && snapshot?.inboxFocusRestored === true, `history focus lifecycle failed at ${width}px`);
-  assert(snapshot?.workspaceMenuLabels?.join('|') === '탐색기에서 열기|VS Code에서 열기|workspace 변경', `workspace menu actions mismatch at ${width}px`);
+  assert(snapshot?.workspaceActionLabels?.join('|') === '탐색기|VS Code|workspace 변경', `direct workspace actions mismatch at ${width}px`);
   assert(snapshot?.compactGitSummary?.fileListPresent === false, `Git file list leaked into inspector at ${width}px`);
   assert(snapshot?.compactGitSummary?.refreshPresent === false, `Git refresh leaked into inspector at ${width}px`);
   assert(snapshot?.compactGitSummary?.stageAllPresent === false, `Git stage-all leaked into inspector at ${width}px`);
@@ -2320,6 +2481,111 @@ function buildMobileNavExpression() {
   `;
 }
 
+function buildArtifactPreviewExpression() {
+  return `
+    (async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const waitFor = async (predicate, timeoutMs = 15000) => {
+        const started = Date.now();
+        while (Date.now() - started < timeoutMs) {
+          const value = predicate();
+          if (value) return value;
+          await wait(60);
+        }
+        throw new Error('artifact_preview_wait_timeout');
+      };
+      await waitFor(() => window.__agenticSmokeRender && window.ChatMarkdownViewer?.renderArtifacts);
+      const canvas = document.createElement('canvas');
+      canvas.width = 960;
+      canvas.height = 420;
+      const context = canvas.getContext('2d');
+      const gradient = context.createLinearGradient(0, 0, canvas.width, canvas.height);
+      gradient.addColorStop(0, '#152434');
+      gradient.addColorStop(1, '#244b57');
+      context.fillStyle = gradient;
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.fillStyle = '#e8f1f7';
+      context.font = '700 34px sans-serif';
+      context.fillText('Agentic capture preview', 54, 74);
+      context.fillStyle = '#7fc8bd';
+      context.fillRect(54, 106, 230, 8);
+      context.fillStyle = 'rgba(232, 241, 247, 0.12)';
+      context.fillRect(54, 150, 852, 208);
+      context.fillStyle = '#a7b8c6';
+      context.font = '22px sans-serif';
+      context.fillText('output/capture.png', 82, 205);
+      context.fillStyle = '#7895ad';
+      context.fillRect(82, 235, 670, 18);
+      context.fillRect(82, 275, 540, 18);
+      context.fillRect(82, 315, 410, 18);
+      const previewDataUrl = canvas.toDataURL('image/png');
+      window.__agenticSmokeRender.renderRun({
+        runId: 'agentic_artifact_preview_smoke',
+        workspaceId: 'agentic-smoke-workspace',
+        status: 'completed',
+        prompt: '현재 화면을 캡처해서 이미지로 보여줘',
+        finalText: '화면 캡처를 완료했습니다.',
+        agenticEvents: [
+          { type: 'step_start', step: 1 },
+          { type: 'tool_result', step: 1, tool: 'terminal', callId: 'capture-one', output: { ok: true, stdout: 'output/capture.png' } },
+          { type: 'artifact_created', step: 1, tool: 'terminal', callId: 'capture-one', output: { artifact: {
+            id: 'artifact-preview-one',
+            kind: 'image',
+            name: 'capture.png',
+            relativePath: 'output/capture.png',
+            mimeType: 'image/png',
+            byteSize: 68,
+            previewDataUrl
+          } } },
+          { type: 'final_text', step: 2, text: '화면 캡처를 완료했습니다.' }
+        ]
+      });
+      const image = await waitFor(() => {
+        const node = document.querySelector('[data-markdown-artifact-preview] img');
+        return node?.complete ? node : null;
+      });
+      await wait(120);
+      const host = document.querySelector('[data-agentic-artifacts-run-id="agentic_artifact_preview_smoke"]');
+      const transcript = document.querySelector('[data-agentic-transcript-run-id="agentic_artifact_preview_smoke"]');
+      const gallery = host?.querySelector('.markdown-artifacts');
+      const artifact = host?.querySelector('[data-markdown-artifact]');
+      const preview = host?.querySelector('[data-markdown-artifact-preview]');
+      const link = host?.querySelector('.markdown-artifact-link');
+      const rect = (node) => {
+        const value = node?.getBoundingClientRect();
+        return { width: Math.round(value?.width || 0), left: Math.round(value?.left || 0), right: Math.round(value?.right || 0) };
+      };
+      link?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      await waitFor(() => document.querySelector('.markdown-artifact-lightbox'));
+      const lightboxVisible = Boolean(document.querySelector('.markdown-artifact-lightbox img'));
+      document.querySelector('.markdown-artifact-lightbox-toolbar button')?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      await waitFor(() => !document.querySelector('.markdown-artifact-lightbox'));
+      const scrollHost = document.getElementById('agenticMessages');
+      const scrollRect = scrollHost?.getBoundingClientRect();
+      const hostRect = host?.getBoundingClientRect();
+      if (scrollHost && scrollRect && hostRect) {
+        scrollHost.scrollTop += hostRect.top - scrollRect.top - 18;
+        await wait(80);
+      }
+      return {
+        title: document.querySelector('#view-agentic [data-agentic-run-header]')?.textContent || '',
+        heading: host?.querySelector('.markdown-artifacts-heading')?.textContent || '',
+        linkText: link?.textContent || '',
+        pathText: host?.querySelector('.markdown-artifact-path')?.textContent || '',
+        actions: [...(host?.querySelectorAll('.markdown-artifact-actions button') || [])].map((button) => String(button.textContent || '').trim()),
+        host: rect(host),
+        transcript: rect(transcript),
+        gallery: rect(gallery),
+        artifact: rect(artifact),
+        preview: rect(preview),
+        imageNaturalWidth: Number(image.naturalWidth || 0),
+        lightboxVisible,
+        horizontalOverflow: Math.max(0, document.documentElement.scrollWidth - window.innerWidth)
+      };
+    })();
+  `;
+}
+
 async function main() {
   const port = await findFreePort();
   const isolated = await createIsolatedElectronEnv('local-rag-agentic-rendering-ui-');
@@ -2358,6 +2624,37 @@ async function main() {
       const activityThemeOnly = process.argv.includes('--activity-theme-only');
       const darkSurfaceAuditOnly = process.argv.includes('--dark-surface-audit-only');
       const focusedWorkspaceOnly = process.argv.includes('--focused-workspace-only');
+      const artifactPreviewOnly = process.argv.includes('--artifact-preview-only');
+      if (artifactPreviewOnly) {
+        const snapshots = [];
+        const screenshotPaths = [];
+        const screenshotDir = String(process.env.LOCAL_CLIENT_SMOKE_SCREENSHOT_DIR || '').trim();
+        for (const width of [1440, 760]) {
+          await client.send('Emulation.setDeviceMetricsOverride', {
+            width,
+            height: 900,
+            deviceScaleFactor: 1,
+            mobile: false
+          });
+          const snapshot = await client.evaluate(buildArtifactPreviewExpression());
+          assert(String(snapshot?.heading || '').includes('생성된 이미지'), `artifact heading missing at ${width}px`);
+          assert(snapshot?.linkText === 'capture.png', `artifact filename link missing at ${width}px`);
+          assert(snapshot?.pathText === 'output/capture.png', `artifact relative path missing at ${width}px`);
+          assert(JSON.stringify(snapshot?.actions || []) === JSON.stringify(['파일 열기', '탐색기', '경로 복사']), `artifact actions changed at ${width}px: ${JSON.stringify(snapshot?.actions)}`);
+          assert(Number(snapshot?.imageNaturalWidth || 0) > 0, `artifact preview image failed at ${width}px`);
+          assert(snapshot?.lightboxVisible === true, `artifact lightbox failed at ${width}px`);
+          assert(Math.abs(Number(snapshot?.host?.width || 0) - Number(snapshot?.transcript?.width || 0)) <= 2, `artifact host width diverged from transcript at ${width}px: ${JSON.stringify(snapshot)}`);
+          assert(Math.abs(Number(snapshot?.gallery?.width || 0) - Number(snapshot?.host?.width || 0)) <= 2, `artifact gallery did not fill host at ${width}px: ${JSON.stringify(snapshot)}`);
+          assert(Math.abs(Number(snapshot?.artifact?.width || 0) - Number(snapshot?.gallery?.width || 0)) <= 2, `artifact card did not fill gallery at ${width}px: ${JSON.stringify(snapshot)}`);
+          assert(Math.abs(Number(snapshot?.preview?.width || 0) - Number(snapshot?.artifact?.width || 0)) <= 2, `artifact preview did not fill card at ${width}px: ${JSON.stringify(snapshot)}`);
+          assert(Number(snapshot?.horizontalOverflow || 0) <= 1, `artifact UI caused horizontal overflow at ${width}px: ${snapshot?.horizontalOverflow}`);
+          snapshots.push({ width, ...snapshot });
+          if (screenshotDir) screenshotPaths.push(await captureFocusedWorkspaceScreenshot(client, screenshotDir, `artifact-preview-${width}`));
+        }
+        await client.send('Emulation.clearDeviceMetricsOverride');
+        console.log(JSON.stringify({ ok: true, artifactPreviewSnapshots: snapshots, screenshotPaths }));
+        return;
+      }
       if (darkSurfaceAuditOnly) {
         const snapshots = [];
         const screenshotPaths = [];
@@ -2425,7 +2722,7 @@ async function main() {
         const snapshots = [];
         const screenshotPaths = [];
         const screenshotDir = String(process.env.LOCAL_CLIENT_SMOKE_SCREENSHOT_DIR || '').trim();
-        for (const width of [1440, 1180, 1024, 760]) {
+        for (const width of [1920, 1440, 1180, 1024, 760]) {
           await client.send('Emulation.setDeviceMetricsOverride', {
             width,
             height: 900,
@@ -2436,7 +2733,11 @@ async function main() {
           assertFocusedWorkspaceSnapshot(snapshot, width);
           snapshots.push(snapshot);
           if (screenshotDir) {
-            if (width === 1440) {
+            if (width === 1920) {
+              await client.evaluate("document.getElementById('agenticCenterTab-conversation')?.click(); true;");
+              await sleep(80);
+              screenshotPaths.push(await captureFocusedWorkspaceScreenshot(client, screenshotDir, 'running-1920'));
+            } else if (width === 1440) {
               screenshotPaths.push(await captureFocusedWorkspaceScreenshot(client, screenshotDir, 'changes-1440'));
               await client.evaluate("document.getElementById('agenticCenterTab-conversation')?.click(); true;");
               await sleep(80);
@@ -2778,6 +3079,10 @@ async function main() {
       assert(result.debugParitySnapshot?.hasExpectedAnswer === true, 'debug stream answer chunks missing from rendered transcript');
       assert(result.debugParitySnapshot?.hasAnswerHeading === true && result.debugParitySnapshot?.hasAnswerList === true, 'debug stream answer should render as markdown');
       assert(result.debugParitySnapshot?.hasExpectedReasoning === true, 'debug stream reasoning chunks missing from rendered transcript');
+      assert(result.attemptRollbackSnapshot?.discardedRemoved === true, 'superseded native-attempt text and reasoning should be removed from the transcript');
+      assert(result.attemptRollbackSnapshot?.committedVisible === true, 'committed fallback-attempt text and reasoning should remain visible');
+      assert(result.attemptRollbackSnapshot?.reasoningSegments === 1, `attempt rollback should leave one reasoning segment, got ${result.attemptRollbackSnapshot?.reasoningSegments}`);
+      assert(result.attemptRollbackSnapshot?.assistantSegments === 1, `attempt rollback should leave one assistant segment, got ${result.attemptRollbackSnapshot?.assistantSegments}`);
       assert(result.completedSnapshot?.assistantSegments === 1, `duplicate final_text should not add another assistant segment, got ${result.completedSnapshot?.assistantSegments}`);
       assert(String(result.completedSnapshot?.text || '').includes('final answer body'), 'completed run final text missing from transcript');
       assert(result.recoveredFinalSnapshot?.assistantSegments === 1, `recovered candidate should leave one final assistant segment, got ${result.recoveredFinalSnapshot?.assistantSegments}`);
@@ -2797,11 +3102,34 @@ async function main() {
       assert(Number(result.spacingSnapshot?.liveAssistantRowHeight || 0) <= Number(result.spacingSnapshot?.liveAssistantHeight || 0) + 8, `assistant transcript row should fit its text content, got row=${result.spacingSnapshot?.liveAssistantRowHeight} text=${result.spacingSnapshot?.liveAssistantHeight}`);
       assert(Number(result.spacingSnapshot?.gapAfterFirstText || 0) <= 24, `assistant text should sit close to the following activity block, got gap ${result.spacingSnapshot?.gapAfterFirstText}`);
       assert(Number(result.spacingSnapshot?.gapBeforeLiveText || 0) <= 24, `assistant text should sit close to the previous component block, got gap ${result.spacingSnapshot?.gapBeforeLiveText}`);
+      assert(JSON.stringify((result.spacingSnapshot?.stepGroups || []).map((group) => group.step)) === JSON.stringify(['1', '2', '3']), `Agentic transcript should render one auto-layout group per step, got ${JSON.stringify(result.spacingSnapshot?.stepGroups)}`);
+      assert(Number(result.spacingSnapshot?.stepGroupGap || 0) >= 18, `Agentic steps should have a readable vertical gap, got ${result.spacingSnapshot?.stepGroupGap}`);
+      assert((result.spacingSnapshot?.stepGroupGaps || []).every((gap) => Math.abs(Number(gap || 0) - Number(result.spacingSnapshot?.stepGroupGap || 0)) <= 1), `Agentic step gaps should be consistent, got ${JSON.stringify(result.spacingSnapshot?.stepGroupGaps)}`);
       assert(result.singleNewlineSnapshot?.paragraphCount === 1, `single-newline markdown should stay in one paragraph, got ${result.singleNewlineSnapshot?.paragraphCount}`);
       assert(result.singleNewlineSnapshot?.brCount === 2, `single-newline markdown should render exactly two line breaks, got ${result.singleNewlineSnapshot?.brCount}`);
       assert(String(result.singleNewlineSnapshot?.documentWhiteSpace || '') === 'normal', `rendered Agentic markdown should not inherit pre-wrap whitespace, got ${result.singleNewlineSnapshot?.documentWhiteSpace}`);
       assert(String(result.singleNewlineSnapshot?.paragraphWhiteSpace || '') === 'normal', `rendered Agentic markdown paragraphs should use normal whitespace, got ${result.singleNewlineSnapshot?.paragraphWhiteSpace}`);
       assert(Number(result.singleNewlineSnapshot?.paragraphHeight || 0) <= Number(result.singleNewlineSnapshot?.lineHeight || 20) * 3.35, `single-newline markdown should not double-space rendered lines, got height=${result.singleNewlineSnapshot?.paragraphHeight} lineHeight=${result.singleNewlineSnapshot?.lineHeight}`);
+      assert(
+        Math.abs(Number(result.markdownWidthTransitionSnapshot?.liveHostWidth || 0) - Number(result.markdownWidthTransitionSnapshot?.completedHostWidth || 0)) <= 2,
+        'Agentic assistant width changed after Markdown rendering: ' + JSON.stringify(result.markdownWidthTransitionSnapshot)
+      );
+      assert(
+        Math.abs(Number(result.markdownWidthTransitionSnapshot?.completedHostWidth || 0) - Number(result.markdownWidthTransitionSnapshot?.documentWidth || 0)) <= 2,
+        'Agentic Markdown document did not fill its host: ' + JSON.stringify(result.markdownWidthTransitionSnapshot)
+      );
+      assert(
+        (result.markdownWidthTransitionSnapshot?.blockWidths || []).length >= 3 &&
+          (result.markdownWidthTransitionSnapshot?.blockWidths || []).every((width) =>
+            Math.abs(Number(width || 0) - Number(result.markdownWidthTransitionSnapshot?.documentWidth || 0)) <= 2
+          ),
+        'Agentic Markdown blocks did not share the document width: ' + JSON.stringify(result.markdownWidthTransitionSnapshot)
+      );
+      assert(
+        result.markdownWidthTransitionSnapshot?.contentMaxWidth === '100%' &&
+          result.markdownWidthTransitionSnapshot?.proseMaxWidth === '100%',
+        'Agentic Markdown width tokens were narrowed after rendering: ' + JSON.stringify(result.markdownWidthTransitionSnapshot)
+      );
       assert(result.longFinalSnapshot?.hasTail === true, 'long final text tail should remain visible');
       assert(Number(result.longFinalSnapshot?.textLength || 0) > 120000, `long final text should not be clipped at 120000 chars, got ${result.longFinalSnapshot?.textLength}`);
       assert(result.liveDeltaPerformanceSnapshot?.hasTail === true, 'live delta stream tail should remain visible');
@@ -2811,13 +3139,15 @@ async function main() {
       assert(result.liveReasoningPerformanceSnapshot?.liveHostPlain === true, 'live reasoning should stay in plain streaming mode instead of reparsing markdown per delta');
       assert(Number(result.liveReasoningPerformanceSnapshot?.childElementCount || 0) === 0 && Number(result.liveReasoningPerformanceSnapshot?.textNodeCount || 0) === 1, 'live reasoning should remain one incremental text node');
       assert(Number(result.liveReasoningPerformanceSnapshot?.fullRenderDelta || 0) <= 2, 'live reasoning deltas should not trigger full transcript renders per chunk, got ' + result.liveReasoningPerformanceSnapshot?.fullRenderDelta);
-      assert(Number(result.liveReasoningPerformanceSnapshot?.livePatchDelta || 0) >= Number(result.liveReasoningPerformanceSnapshot?.chunkCount || 0) - 2, 'live reasoning deltas should patch the live thinking host, got ' + result.liveReasoningPerformanceSnapshot?.livePatchDelta + ' patches for ' + result.liveReasoningPerformanceSnapshot?.chunkCount + ' chunks');
+      assert(Number(result.liveReasoningPerformanceSnapshot?.livePatchDelta || 0) >= 1, 'live reasoning deltas should patch the live thinking host at least once');
+      assert(Number(result.liveReasoningPerformanceSnapshot?.livePatchDelta || 0) <= 4, 'live reasoning deltas should be coalesced by animation frame, got ' + result.liveReasoningPerformanceSnapshot?.livePatchDelta + ' patches');
       assert(result.finalReplaySnapshot?.progressOccurrences === 1, 'Agentic progress text should render once before final replay, got ' + result.finalReplaySnapshot?.progressOccurrences);
       assert(result.finalReplaySnapshot?.bufferedOccurrences === 1, 'Agentic final replay chunks should stay buffered instead of rendering a second copy, got ' + result.finalReplaySnapshot?.bufferedOccurrences);
       assert(result.finalReplaySnapshot?.doneOccurrences === 1, 'Agentic final replay should still render exactly once after completion, got ' + result.finalReplaySnapshot?.doneOccurrences);
       assert(result.finalReplaySnapshot?.finalText === 'AGENTIC_FINAL_REPLAY_MARKER', 'Agentic final replay should be promoted to finalText on completion, got ' + result.finalReplaySnapshot?.finalText);
       assert(Number(result.liveDeltaPerformanceSnapshot?.fullRenderDelta || 0) <= 2, `live text deltas should not trigger full transcript renders per chunk, got ${result.liveDeltaPerformanceSnapshot?.fullRenderDelta}`);
-      assert(Number(result.liveDeltaPerformanceSnapshot?.liveAppendDelta || 0) >= Number(result.liveDeltaPerformanceSnapshot?.chunkCount || 0) - 2, `live text deltas should append to the live output host, got ${result.liveDeltaPerformanceSnapshot?.liveAppendDelta} appends for ${result.liveDeltaPerformanceSnapshot?.chunkCount} chunks`);
+      assert(Number(result.liveDeltaPerformanceSnapshot?.liveAppendDelta || 0) >= 1, 'live text deltas should append to the live output host at least once');
+      assert(Number(result.liveDeltaPerformanceSnapshot?.liveAppendDelta || 0) <= 4, `live text deltas should be coalesced by animation frame, got ${result.liveDeltaPerformanceSnapshot?.liveAppendDelta} appends`);
       assert(Number(result.lazyDetailsSnapshot?.hostCount || 0) >= 1, `folded command/result details should render lazy hosts, got ${result.lazyDetailsSnapshot?.hostCount}`);
       assert(result.lazyDetailsSnapshot?.markerInClosedDom === false, 'folded command/result detail body should not be present in the DOM while closed');
       assert(result.lazyDetailsSnapshot?.markerAfterOpen === true, 'folded command/result detail body should hydrate when opened');

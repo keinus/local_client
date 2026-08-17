@@ -398,6 +398,7 @@ async function collectEvidence(client) {
     const editAction = document.querySelector('.wiki-reader-edit-action');
     const infoAction = document.querySelector('.wiki-reader-info-action');
     const infoIcon = infoAction?.querySelector('.wiki-ui-icon');
+    const markdownHost = document.querySelector('[data-wiki-markdown-doc]');
     const prose = getRect('.wiki-page-markdown-section .markdown-viewer > p');
     const codeShell = getRect('.wiki-page-markdown-section .markdown-code-shell');
     return {
@@ -416,6 +417,10 @@ async function collectEvidence(client) {
       readerActionsShareParent: Boolean(editAction && infoAction && editAction.parentElement === infoAction.parentElement && editAction.parentElement?.classList.contains('wiki-page-header-badges')),
       infoActionContent: buttonContentEvidence('.wiki-reader-info-action'),
       infoIconCodePoint: infoIcon?.textContent?.codePointAt(0) || 0,
+      markdownDocument: getRect('.wiki-page-markdown-section .markdown-document'),
+      markdownLayoutTier: markdownHost?.dataset.layout || '',
+      markdownContentMaxWidth: markdownHost?.style.getPropertyValue('--markdown-content-max-width') || '',
+      markdownProseMaxWidth: markdownHost?.style.getPropertyValue('--markdown-prose-max-width') || '',
       prose,
       codeShell,
       searchActive: Boolean(String(document.getElementById('wikiDocSearch')?.value || '').trim()),
@@ -622,7 +627,11 @@ function assertEvidence(evidence) {
   assert(evidence.readerActionsShareParent === true, 'Edit and Document Info must share the reader header action group');
   assert(evidence.editAction.right <= evidence.infoAction.left, `Edit must be left of Document Info: ${JSON.stringify({ edit: evidence.editAction, info: evidence.infoAction })}`);
   assert(evidence.infoIconCodePoint === 0xE70D, `Document Info must use the Segoe chevron-down icon: ${evidence.infoIconCodePoint}`);
-  assertNear(evidence.codeShell.width, evidence.prose.width, 1, 'Markdown code block reading width');
+  assert(['cinema', 'wide', 'cozy', 'compact'].includes(evidence.markdownLayoutTier), `Knowledge Markdown layout tier missing: ${evidence.markdownLayoutTier}`);
+  assert(Boolean(evidence.markdownContentMaxWidth) && Boolean(evidence.markdownProseMaxWidth), `Knowledge Markdown responsive metrics missing: ${JSON.stringify({ content: evidence.markdownContentMaxWidth, prose: evidence.markdownProseMaxWidth })}`);
+  assertNear(evidence.codeShell.width, evidence.prose.width, 1, 'Markdown code block prose width');
+  assertNear(evidence.codeShell.left, evidence.prose.left, 1, 'Markdown block left alignment');
+  assert(evidence.codeShell.right <= evidence.readerContent.right + 1, `Markdown code block escapes reader content: ${JSON.stringify({ code: evidence.codeShell, reader: evidence.readerContent })}`);
   const lefts = evidence.commandBarControlOrder.map((control) => control.left);
   assert(lefts.every((left, index) => index === 0 || left > lefts[index - 1]), `command bar controls out of order: ${JSON.stringify(evidence.commandBarControlOrder)}`);
 }

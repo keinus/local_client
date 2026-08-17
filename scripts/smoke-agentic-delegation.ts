@@ -96,8 +96,7 @@ async function main() {
       context: 'Use a tiny smoke response.',
       role: 'leaf',
       tasks: ['Summarize child work.', 'Check child work.'],
-      toolsets: ['conversation'],
-      maxSteps: 2
+      toolsets: ['conversation']
     });
     assert(result.ok === true, 'delegate_task should succeed');
     assert(result.finalText.includes('delegated child result'), 'delegate_task result missing child final text');

@@ -34,9 +34,8 @@ function createDelegateTools(options: any = {}) {
     toolset: 'delegation',
     mutates: false,
     dynamicSchemaOverrides() {
-      const maxSteps = Math.max(1, Math.min(8, Number(options.maxSteps || 3)));
       return {
-        description: `Run child AIAgents with narrowed toolsets in the same workspace context. Default maxSteps=${maxSteps}.`
+        description: 'Run child AIAgents with narrowed toolsets in the same workspace context without a step cap.'
       };
     },
     spec: toolSpec('delegate_task', 'Run one or more child AIAgents with narrowed toolsets in the same workspace context.', {
@@ -47,9 +46,7 @@ function createDelegateTools(options: any = {}) {
           context: { type: 'string' },
           tasks: { type: 'array', items: { type: 'string' } },
           role: { type: 'string', enum: ['leaf', 'orchestrator'] },
-          toolsets: { type: 'array', items: { type: 'string' } },
-          maxSteps: { type: 'integer', minimum: 1, maximum: 8 },
-          max_iterations: { type: 'integer', minimum: 1, maximum: 8 }
+          toolsets: { type: 'array', items: { type: 'string' } }
         },
         additionalProperties: false
     }),
@@ -65,7 +62,6 @@ function createDelegateTools(options: any = {}) {
         }
         const { PrivateAgentRuntime } = require('../runtime/privateAgentRuntime');
         const role = String(input.role || 'leaf').trim() || 'leaf';
-        const maxSteps = Math.max(1, Math.min(8, Number(input.maxSteps || input.max_iterations || 3)));
         const maxConcurrent = Math.max(1, Math.min(3, Number(input.maxConcurrentChildren || input.max_concurrent_children || 3)));
         const allEvents = [];
         const results = [];
@@ -92,7 +88,6 @@ function createDelegateTools(options: any = {}) {
             parentSessionId: options.sessionId || '',
             workspaceContext: options.workspaceContext,
             messages: [{ role: 'user', content: childPrompt }],
-            maxSteps,
             toolsets: normalizeToolsets(input.toolsets, role),
             toolTimeoutMs: options.toolTimeoutMs,
             toolOutputMaxChars: options.toolOutputMaxChars,
@@ -147,9 +142,7 @@ function createDelegateTools(options: any = {}) {
           context: { type: 'string' },
           tasks: { type: 'array', items: { type: 'string' } },
           role: { type: 'string', enum: ['leaf', 'orchestrator'] },
-          toolsets: { type: 'array', items: { type: 'string' } },
-          maxSteps: { type: 'integer', minimum: 1, maximum: 8 },
-          max_iterations: { type: 'integer', minimum: 1, maximum: 8 }
+          toolsets: { type: 'array', items: { type: 'string' } }
         },
         additionalProperties: false
       })

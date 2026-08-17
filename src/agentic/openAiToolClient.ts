@@ -14,6 +14,51 @@ const {
   stringifyQwenToolResult
 } = require('../qwenAgenticSupport');
 
+let modelStreamAttemptSequence = 0;
+
+function createModelStreamAttemptId(mode) {
+  modelStreamAttemptSequence += 1;
+  return `model-attempt-${Date.now().toString(36)}-${modelStreamAttemptSequence.toString(36)}-${String(mode || 'native')}`;
+}
+
+function beginModelStreamAttempt(options, mode) {
+  const attemptId = createModelStreamAttemptId(mode);
+  const notify = (status, details: any = {}) => {
+    options.onAttemptEvent?.({
+      status,
+      attemptId,
+      mode,
+      ...details
+    });
+  };
+  notify('start');
+  return {
+    attemptId,
+    onDelta(delta) {
+      if (typeof options.onDelta !== 'function') return;
+      options.onDelta({
+        ...(delta && typeof delta === 'object' ? delta : {}),
+        attemptId
+      });
+    },
+    commit(details: any = {}) {
+      notify('commit', details);
+    },
+    supersede(reason, details: any = {}) {
+      notify('superseded', { reason: String(reason || 'fallback'), ...details });
+    },
+    fail(error) {
+      notify('failed', {
+        reason: String(error?.message || error || 'request_failed').slice(0, 500)
+      });
+      if (error && typeof error === 'object') {
+        error.streamAttemptId = attemptId;
+        error.streamAttemptMode = mode;
+      }
+    }
+  };
+}
+
 function normalizeToolArguments(value) {
   if (value && typeof value === 'object' && !Array.isArray(value)) return value;
   const parsed = parseJsonSafe(value);
@@ -433,11 +478,13 @@ function shouldDisableJsonFallbackThinking(options: any = {}, profile: any = {})
   return profile?.options?.defaultExtraBody?.think === true || shouldUseThinkParam(model, meta);
 }
 
-function createQwenProtocolDeltaHandler(onDelta) {
+function createQwenProtocolDeltaHandler(onDelta, options: any = {}) {
   if (typeof onDelta !== 'function') return undefined;
   return (delta) => {
     const reasoning = String(delta?.reasoning || delta?.reasoning_content || '');
     if (reasoning) onDelta({ reasoning });
+    const text = String(delta?.delta || delta?.content || delta?.text || '');
+    if (options.includeContent === true && text) onDelta({ delta: text });
     const toolCallDelta = delta?.toolCallDelta || delta?.tool_call_delta;
     if (toolCallDelta) onDelta({ toolCallDelta });
   };
@@ -516,7 +563,7 @@ async function requestToolChatOnce(options: any = {}) {
   const built = buildToolRequest(options);
   const qwenProtocol = isQwenToolCallProfile(built.profile);
   const deltaHandler = qwenProtocol
-    ? createQwenProtocolDeltaHandler(options.onDelta)
+    ? createQwenProtocolDeltaHandler(options.onDelta, { includeContent: built.strategy !== 'qwen_xml_fallback' })
     : built.strategy === 'json_fallback'
       ? createJsonFallbackDeltaHandler(options.onDelta)
       : options.onDelta;
@@ -680,48 +727,62 @@ async function requestToolChat(options: any = {}) {
     });
   }
   const canAttemptFallback = strategy === 'native_then_json_fallback' && Array.isArray(options.tools) && options.tools.length > 0;
-  const bufferedNativeDeltas = [];
+  if (!canAttemptFallback) {
+    return await requestToolChatOnce({ ...options, profile, strategy });
+  }
+  const nativeAttempt = beginModelStreamAttempt(options, 'native');
   const nativeOptions = canAttemptFallback
     ? {
         ...options,
         onDelta: (delta) => {
           options.onActivity?.({ phase: 'native_stream', delta });
-          bufferedNativeDeltas.push(delta);
+          nativeAttempt.onDelta(delta);
         }
       }
     : options;
-  const flushNativeDeltas = () => {
-    if (typeof options.onDelta !== 'function') return;
-    for (const delta of bufferedNativeDeltas) options.onDelta(delta);
-  };
-  try {
-    const out = await requestToolChatOnce({ ...nativeOptions, profile, strategy });
-    if (strategy === 'native_then_json_fallback' && out.invalidToolCallErrors.length && !out.toolCalls.length && Array.isArray(options.tools) && options.tools.length) {
-      return await requestToolChatOnce({
+  const requestFallback = async (reason) => {
+    const fallbackAttempt = beginModelStreamAttempt(options, fallbackStrategy);
+    try {
+      const out = await requestToolChatOnce({
         ...options,
         profile,
         strategy: fallbackStrategy,
         forceJsonFallback: !qwenProtocol,
-        forceQwenToolFallback: qwenProtocol
+        forceQwenToolFallback: qwenProtocol,
+        onDelta: (delta) => {
+          options.onActivity?.({ phase: 'fallback_stream', delta });
+          fallbackAttempt.onDelta(delta);
+        }
       });
+      fallbackAttempt.commit({ reason: String(reason || 'fallback') });
+      return out;
+    } catch (error) {
+      fallbackAttempt.fail(error);
+      throw error;
     }
-    flushNativeDeltas();
+  };
+  try {
+    const out = await requestToolChatOnce({ ...nativeOptions, profile, strategy });
+    if (strategy === 'native_then_json_fallback' && out.invalidToolCallErrors.length && !out.toolCalls.length && Array.isArray(options.tools) && options.tools.length) {
+      nativeAttempt.supersede('invalid_native_tool_call', {
+        errors: out.invalidToolCallErrors.slice(0, 8)
+      });
+      return requestFallback('invalid_native_tool_call');
+    }
+    nativeAttempt.commit();
     return out;
   } catch (err) {
     const canFallback = strategy === 'native_then_json_fallback'
       && isNativeToolFallbackError(err)
       && !isContextLengthExceeded(err);
     if (!canFallback) {
-      flushNativeDeltas();
+      nativeAttempt.fail(err);
       throw err;
     }
-    return await requestToolChatOnce({
-      ...options,
-      profile,
-      strategy: fallbackStrategy,
-      forceJsonFallback: !qwenProtocol,
-      forceQwenToolFallback: qwenProtocol
+    nativeAttempt.supersede('native_transport_fallback', {
+      error: String(err?.message || err || '').slice(0, 500)
     });
+    return requestFallback('native_transport_fallback');
   }
 }
 

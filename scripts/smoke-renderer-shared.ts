@@ -154,6 +154,7 @@ async function main() {
   assert(events.agenticEventErrorMessage({ type: 'runtime_error', output: { message: 'broken' } }) === 'broken', 'nested Agentic error extraction changed');
   assert(events.agenticEventRequiresApproval({ type: 'tool_result', output: { approval_required: true } }) === true, 'approval predicate changed');
   assert(events.agenticEventNeedsTranscriptRender('tool_result') === true, 'transcript render predicate changed');
+  assert(events.agenticEventNeedsTranscriptRender('artifact_created') === true, 'image artifact events should trigger transcript rendering');
   assert(events.agenticEventCanPatchLiveTranscript('reasoning_delta') === true, 'live patch predicate changed');
   assert(events.agenticEventCanPatchLiveTranscript('tool_result') === false, 'non-delta live patch predicate changed');
   const mergedDelta = events.mergeAgenticFinalEventList([

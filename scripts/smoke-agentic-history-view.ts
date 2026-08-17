@@ -59,7 +59,10 @@ function main() {
   });
   assert.match(overlay, /data-agentic-task-search/, 'history search input missing');
   assert.match(overlay, /aria-current="true"/, 'selected history row missing');
-  assert.match(overlay, /data-agentic-workspace-menu-toggle="history"/, 'history workspace menu anchor missing');
+  assert.match(overlay, /data-agentic-workspace-actions="history"/, 'history workspace action group missing');
+  assert.equal((overlay.match(/data-agentic-workspace-action=/g) || []).length, 2, 'workspace open actions should be directly visible');
+  assert.equal((overlay.match(/data-agentic-workspace-picker/g) || []).length, 1, 'workspace picker should be directly visible');
+  assert.doesNotMatch(overlay, />더보기</, 'workspace actions should not be hidden behind a more menu');
   assert.match(overlay, /탐색기에서 열기/, 'Explorer workspace action missing');
   assert.match(overlay, /VS Code에서 열기/, 'VS Code workspace action missing');
   assert.match(overlay, /workspace 변경/, 'workspace picker action missing');
@@ -68,10 +71,9 @@ function main() {
   const emptySearch = historyView.renderAgenticHistoryList();
   assert.match(emptySearch, /일치하는 작업이 없습니다/, 'filtered history empty state missing');
 
-  state.agenticWorkspaceMenuOpen = 'canvas';
-  const unavailableMenu = historyView.renderAgenticWorkspaceMenu(false, 'canvas');
-  assert.match(unavailableMenu, /disabled/, 'workspace open actions should be disabled without a workspace');
-  assert.match(unavailableMenu, /먼저 workspace를 선택하세요/, 'disabled workspace actions need an accessible reason');
+  const unavailableActions = historyView.renderAgenticWorkspaceActions(false, 'canvas');
+  assert.match(unavailableActions, /disabled/, 'workspace open actions should be disabled without a workspace');
+  assert.match(unavailableActions, /먼저 workspace를 선택하세요/, 'disabled workspace actions need an accessible reason');
 
   console.log(JSON.stringify({ ok: true, filteredRuns: filtered.length }));
 }

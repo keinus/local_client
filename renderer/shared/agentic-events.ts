@@ -23,6 +23,7 @@ function agenticAlwaysRetainEvent(event) {
   const type = String(event?.type || event?.event || '').trim();
   return [
     'tool_result',
+    'artifact_created',
     'todo_snapshot',
     'approval_required',
     'approval_approved',
@@ -31,6 +32,10 @@ function agenticAlwaysRetainEvent(event) {
     'approval_continuation',
     'approval_continuation_error',
     'model_step',
+    'model_attempt_start',
+    'model_attempt_commit',
+    'model_attempt_superseded',
+    'model_attempt_failed',
     'runtime_error',
     'runtime_retry',
     'context_compression',
@@ -70,7 +75,8 @@ function agenticDeltaMergeKey(event) {
   const section = String(event?.section || event?.message || '').trim();
   const callId = String(event?.callId || event?.call_id || '').trim();
   const streamName = String(event?.output?.stream || '').trim();
-  return `${type}:${step}:${callId}:${streamName}:${section}`;
+  const attemptId = String(event?.attemptId || event?.attempt_id || '').trim();
+  return `${type}:${step}:${attemptId}:${callId}:${streamName}:${section}`;
 }
 
 function mergeAgenticRunEventList(events, event) {
@@ -242,10 +248,15 @@ function agenticEventNeedsTranscriptRender(type) {
     'reasoning_delta',
     'step_finish',
     'model_step',
+    'model_attempt_start',
+    'model_attempt_commit',
+    'model_attempt_superseded',
+    'model_attempt_failed',
     'tool_start',
     'tool_call_delta',
     'tool_delta',
     'tool_result',
+    'artifact_created',
     'todo_snapshot',
     'tool_batch_start',
     'context_compression',

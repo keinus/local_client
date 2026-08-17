@@ -1048,6 +1048,13 @@ function clampAgenticInt(value, fallback, min, max) {
   return Math.max(min, Math.min(max, Math.floor(n)));
 }
 
+function optionalAgenticStepLimit(value) {
+  if (value == null || value === '') return 0;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(Number.MAX_SAFE_INTEGER, Math.floor(n));
+}
+
 function agenticRunIdFromClientRequest(clientRequestId) {
   const value = String(clientRequestId || '').trim();
   return /^[A-Za-z0-9_.:-]{1,160}$/.test(value) ? value : '';
@@ -1060,6 +1067,7 @@ function compactAgenticEvent(event: any = {}) {
   };
   if (event.tool) out.tool = String(event.tool || '');
   if (event.callId) out.callId = String(event.callId || '');
+  if (event.attemptId || event.attempt_id) out.attemptId = String(event.attemptId || event.attempt_id || '');
   if (event.finishReason) out.finishReason = String(event.finishReason || '');
   if (event.message) out.message = compactLogField(event.message, 240);
   if (event.text) out.text = eventTextField(event.text, 1200);
@@ -2978,7 +2986,7 @@ function startProviderServer(options) {
     const continuationSpec = shouldUseContinuationProtocol(body, agenticEnabled)
       ? { sentinel: createContinuationSentinel(reqId) }
       : null;
-    const agenticMaxSteps = clampAgenticInt(agenticMetadata.max_steps || agenticMetadata.maxSteps, 60, 1, 90);
+    const agenticMaxSteps = optionalAgenticStepLimit(agenticMetadata.max_steps ?? agenticMetadata.maxSteps);
     const agenticToolTimeoutMs = clampAgenticInt(
       agenticMetadata.tool_timeout_ms || agenticMetadata.toolTimeoutMs,
       live.agenticConfig?.terminal?.defaultTimeoutMs || 300000,

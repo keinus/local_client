@@ -70,9 +70,14 @@ const {
   extractRequestedArtifactPathsFromMessages,
   isApprovalStatusFinal
 } = require('../artifactCompletion');
+const {
+  extractImageArtifactCandidates,
+  inspectAgenticImageArtifact,
+  publicAgenticImageArtifact
+} = require('../imageArtifacts');
 const { getContextLengthExceededInfo } = require('../../contextWindow/contextLengthError');
 const { estimateChatBodyTokens } = require('../../contextWindow/tokenEstimation');
-const { createIterationBudget } = require('./iterationBudget');
+const { createIterationBudget, normalizeStepLimit } = require('./iterationBudget');
 
 function clampInt(value, fallback, min, max) {
   const n = Number(value);
@@ -416,15 +421,17 @@ function emitStepTextDeltas(emit, step, text) {
 }
 
 function emitStreamingModelDelta(emit, step, streamed, delta) {
+  const attemptId = String(delta?.attemptId || delta?.attempt_id || '').trim();
+  const attemptFields = attemptId ? { attemptId } : {};
   const text = String(delta?.delta || delta?.content || delta?.text || '');
   if (text) {
     streamed.text += text;
-    emit({ type: 'text_delta', step, text });
+    emit({ type: 'text_delta', step, text, ...attemptFields });
   }
   const reasoning = String(delta?.reasoning || delta?.reasoning_content || '');
   if (reasoning) {
     streamed.reasoning += reasoning;
-    emit({ type: 'reasoning_delta', step, reasoning });
+    emit({ type: 'reasoning_delta', step, reasoning, ...attemptFields });
   }
   const toolCallDelta = delta?.toolCallDelta || delta?.tool_call_delta;
   if (toolCallDelta && typeof toolCallDelta === 'object') {
@@ -440,9 +447,43 @@ function emitStreamingModelDelta(emit, step, streamed, delta) {
       step,
       tool: String(toolCallDelta.name || '').trim(),
       callId: String(toolCallDelta.id || '').trim(),
-      input
+      input,
+      ...attemptFields
     });
   }
+}
+
+function emitModelStreamAttempt(emit, step, streamed, attempt: any = {}) {
+  const status = String(attempt.status || '').trim();
+  const attemptId = String(attempt.attemptId || attempt.attempt_id || '').trim();
+  if (!attemptId || !['start', 'commit', 'superseded', 'failed'].includes(status)) return;
+  if (!(streamed.attemptSnapshots instanceof Map)) streamed.attemptSnapshots = new Map();
+  if (status === 'start') {
+    streamed.attemptSnapshots.set(attemptId, {
+      textChars: String(streamed.text || '').length,
+      reasoningChars: String(streamed.reasoning || '').length
+    });
+  } else if (status === 'superseded') {
+    const snapshot = streamed.attemptSnapshots.get(attemptId);
+    if (snapshot) {
+      streamed.text = String(streamed.text || '').slice(0, snapshot.textChars);
+      streamed.reasoning = String(streamed.reasoning || '').slice(0, snapshot.reasoningChars);
+    }
+    streamed.attemptSnapshots.delete(attemptId);
+  } else if (status === 'commit') {
+    streamed.attemptSnapshots.delete(attemptId);
+  }
+  emit({
+    type: `model_attempt_${status}`,
+    step,
+    attemptId,
+    output: {
+      mode: String(attempt.mode || '').trim(),
+      reason: String(attempt.reason || '').trim(),
+      ...(Array.isArray(attempt.errors) ? { errors: attempt.errors.slice(0, 8) } : {}),
+      ...(attempt.error ? { error: String(attempt.error).slice(0, 500) } : {})
+    }
+  });
 }
 
 function emitUnstreamedTextDeltas(emit, step, finalText, streamedText) {
@@ -748,6 +789,7 @@ class PrivateAgentRuntime {
   artifactTargets: any[];
   artifactBaseline: Map<string, any>;
   fileMutationState: Map<string, any>;
+  imageArtifactIds: Set<string>;
   recoveryReasonCounts: Map<string, number>;
   currentTurnSnapshot: any;
   todoStore: any;
@@ -779,6 +821,7 @@ class PrivateAgentRuntime {
     this.artifactTargets = [];
     this.artifactBaseline = new Map();
     this.fileMutationState = new Map();
+    this.imageArtifactIds = new Set();
     this.recoveryReasonCounts = new Map();
     this.currentTurnSnapshot = null;
     this.continuationLifecycle = 'empty';
@@ -880,6 +923,7 @@ class PrivateAgentRuntime {
     this.artifactTargets = [];
     this.artifactBaseline = new Map();
     this.fileMutationState = new Map();
+    this.imageArtifactIds = new Set();
     if (!hasActiveTodos) this.workLedger = this.createEmptyWorkLedger();
     this.toolCallHistory = new Map();
     this.handledQwenProviderToolCallIds = new Set();
@@ -1376,8 +1420,7 @@ class PrivateAgentRuntime {
         parentSessionId: input.parentSessionId || input.parent_session_id || '',
         model: input.runtime?.model || '',
         config: {
-          toolsets: input.toolsets || input.toolset || 'private_agent',
-          maxSteps: input.maxSteps
+          toolsets: input.toolsets || input.toolset || 'private_agent'
         },
         systemPrompt: systemMessage.content || '',
         promptSnapshotHash: systemMessage.promptSnapshotHash || ''
@@ -1778,6 +1821,7 @@ class PrivateAgentRuntime {
       this.latestUserInstruction = '';
     }
     this.events = [];
+    this.imageArtifactIds = new Set();
     this.compressedOnce = false;
     this.compressionCount = 0;
     this.recoveryReasonCounts = new Map();
@@ -2217,6 +2261,49 @@ class PrivateAgentRuntime {
     };
   }
 
+  emitImageArtifactsForToolResult(call: any = {}, output: any = {}, step = 0, options: any = {}) {
+    const workspace = this.options.workspaceContext || {};
+    const workspaceRoot = String(workspace.workspaceRoot || workspace.root || '').trim();
+    const workspaceId = String(workspace.workspaceId || workspace.workspace_id || '').trim();
+    if (!workspaceRoot || !workspaceId || !toolOutputSucceeded(output)) return [];
+    const tool = String(call.name || '').trim();
+    const consoleTool = ['terminal', 'process', 'execute_code'].includes(tool);
+    const startedAt = Math.max(0, Number(options.startedAt || 0));
+    const candidates = extractImageArtifactCandidates({
+      tool,
+      input: consoleTool ? this.toolEventInput(call) : null,
+      output
+    });
+    const emitted = [];
+    for (const candidate of candidates.slice(0, 20)) {
+      if (candidate.source === 'input' && !consoleTool) continue;
+      try {
+        const artifact = inspectAgenticImageArtifact({
+          workspaceRoot,
+          workspaceId,
+          policy: workspace.policy || {},
+          path: candidate.path
+        });
+        const recentFileRequired = candidate.source === 'input' || candidate.confidence !== 'high';
+        if (recentFileRequired && startedAt > 0 && artifact.mtimeMs < startedAt - 5000) continue;
+        if (this.imageArtifactIds.has(artifact.id)) continue;
+        this.imageArtifactIds.add(artifact.id);
+        const publicArtifact = publicAgenticImageArtifact(artifact);
+        this.emit({
+          type: 'artifact_created',
+          step,
+          tool,
+          callId: String(call.id || call.callId || ''),
+          output: { artifact: publicArtifact }
+        });
+        emitted.push(publicArtifact);
+      } catch {
+        // Tool output can mention arbitrary image-like text. Only verified workspace images become artifacts.
+      }
+    }
+    return emitted;
+  }
+
   blockRepeatedToolCallResult(call: any = {}) {
     const key = toolCallRepeatKey(call);
     if (!key) return null;
@@ -2284,6 +2371,7 @@ class PrivateAgentRuntime {
 
   async executeToolCalls(toolCalls, step, replayMode) {
     const calls = Array.isArray(toolCalls) ? toolCalls : [];
+    const artifactDiscoveryStartedAt = Date.now();
     const blockedByCallId = new Map();
     const executableCalls = [];
     for (const call of calls) {
@@ -2347,6 +2435,11 @@ class PrivateAgentRuntime {
         input: this.toolEventInput(call),
         output: toolOutput
       });
+      if (result.ok) {
+        this.emitImageArtifactsForToolResult(call, toolOutput, step, {
+          startedAt: artifactDiscoveryStartedAt
+        });
+      }
       if (result.name === 'todo') {
         const todoSnapshot = todoSnapshotFromToolOutput(toolOutput);
         if (todoSnapshot) {
@@ -2739,6 +2832,18 @@ class PrivateAgentRuntime {
         runtime: candidate
       });
     };
+    const supersedeFailedAttempt = (error, reason, details: any = {}) => {
+      const attemptId = String(error?.streamAttemptId || '').trim();
+      if (!attemptId || error?.streamAttemptSuperseded === true) return;
+      params.onAttemptEvent?.({
+        status: 'superseded',
+        attemptId,
+        mode: String(error?.streamAttemptMode || '').trim(),
+        reason,
+        ...details
+      });
+      error.streamAttemptSuperseded = true;
+    };
     let lastError: any = null;
     let recoveryRuntime = primary;
     try {
@@ -2754,6 +2859,10 @@ class PrivateAgentRuntime {
           ...runtimes[index],
           model: runtimes[index].model || primary.model
         };
+        supersedeFailedAttempt(lastError, 'provider_fallback', {
+          from: runtimes[index - 1]?.model || primary.model || '',
+          to: candidate.model || ''
+        });
         this.emit({
           type: 'provider_fallback',
           step,
@@ -2776,6 +2885,7 @@ class PrivateAgentRuntime {
       if (!isUpstreamInputTooLargeError(lastError)) throw lastError;
     }
 
+    supersedeFailedAttempt(lastError, 'context_recovery');
     const deterministicBaseCount = this.compressionCount;
     this.maybeCompressContext(this.options, step, {
       force: true,
@@ -2848,6 +2958,7 @@ class PrivateAgentRuntime {
       if (!isUpstreamInputTooLargeError(err)) throw err;
     }
     if (llmApplied) {
+      supersedeFailedAttempt(lastError, 'context_recovery');
       params = { ...params, messages: this.buildRequestMessages(params) };
       try {
         return await requestCandidate(recoveryRuntime, params);
@@ -2875,6 +2986,7 @@ class PrivateAgentRuntime {
       requestAttempt: 4,
       recoveryAttempt: 3
     });
+    supersedeFailedAttempt(lastError, 'context_recovery');
     params = { ...params, messages: this.buildRequestMessages(params) };
     try {
       return await requestCandidate(recoveryRuntime, params);
@@ -2928,7 +3040,8 @@ class PrivateAgentRuntime {
     }
     this.seedRuntimeTaskTodo(0);
 
-    const maxSteps = clampInt(options.maxSteps, 60, 1, 90);
+    const maxSteps = normalizeStepLimit(options.maxSteps ?? options.max_steps);
+    const canContinueAfterStep = (step) => maxSteps === null || step < maxSteps;
     let finalText = '';
     let finishReason = '';
     let usedToolCount = 0;
@@ -2940,7 +3053,7 @@ class PrivateAgentRuntime {
         options.max_tool_calls ??
         options.agenticConfig?.runtime?.maxToolCalls ??
         options.agenticConfig?.runtime?.max_tool_calls ??
-        maxSteps * 8
+        (maxSteps === null ? 200 : Math.min(200, maxSteps * 8))
     });
     this.rebuildHandledQwenProviderToolCallIds(modelProfile);
     if (modelProfile) {
@@ -2969,7 +3082,7 @@ class PrivateAgentRuntime {
       });
     }
 
-    for (let step = 1; step <= maxSteps; step += 1) {
+    for (let step = 1; maxSteps === null || step <= maxSteps; step += 1) {
       iterationBudget.nextStep();
       this.assertNotAborted();
       this.refreshToolSpecs();
@@ -2989,7 +3102,8 @@ class PrivateAgentRuntime {
         fetchImpl: options.fetchImpl,
         stream: true,
         onActivity: options.onActivity,
-        onDelta: (delta) => emitStreamingModelDelta((event) => this.emit(event), step, streamed, delta)
+        onDelta: (delta) => emitStreamingModelDelta((event) => this.emit(event), step, streamed, delta),
+        onAttemptEvent: (attempt) => emitModelStreamAttempt((event) => this.emit(event), step, streamed, attempt)
       }, step);
       finishReason = out.finishReason;
       this.activeReplayMode = this.activeReplayMode || out.replayMode || 'native';
@@ -3037,23 +3151,23 @@ class PrivateAgentRuntime {
           }
           await this.recover(failure.reason, step, failureDetails);
           this.emit({ type: 'step_finish', step, finishReason: 'recovery' });
-          if (step < maxSteps) continue;
+          if (canContinueAfterStep(step)) continue;
           break;
         }
         const artifactRecovery = await this.verifyArtifactTargetsBeforeFinal(step, finalText);
-        if (artifactRecovery && step < maxSteps) {
+        if (artifactRecovery && canContinueAfterStep(step)) {
           this.recoverFinalization('artifact_incomplete', artifactRecovery, step);
           this.emit({ type: 'step_finish', step, finishReason: 'recovery' });
           continue;
         }
         const actionRecovery = this.actionFinalizationRecoveryInstruction(finalText);
-        if (actionRecovery && step < maxSteps) {
+        if (actionRecovery && canContinueAfterStep(step)) {
           this.recoverFinalization('action_not_executed', actionRecovery, step);
           this.emit({ type: 'step_finish', step, finishReason: 'recovery' });
           continue;
         }
         const workRecovery = this.finalizationRecoveryInstruction(step, finalText, usedToolCount);
-        if (workRecovery && step < maxSteps) {
+        if (workRecovery && canContinueAfterStep(step)) {
           this.recoverFinalization('insufficient_work_coverage', workRecovery, step);
           this.emit({ type: 'step_finish', step, finishReason: 'recovery' });
           continue;
@@ -3166,7 +3280,8 @@ class PrivateAgentRuntime {
       fetchImpl: options.fetchImpl,
       stream: true,
       onActivity: options.onActivity,
-      onDelta: (delta) => emitStreamingModelDelta((event) => this.emit(event), maxSteps + 1, streamed, delta)
+      onDelta: (delta) => emitStreamingModelDelta((event) => this.emit(event), maxSteps + 1, streamed, delta),
+      onAttemptEvent: (attempt) => emitModelStreamAttempt((event) => this.emit(event), maxSteps + 1, streamed, attempt)
     }, maxSteps + 1);
     finalText = String(out.content || '').trim();
     finishReason = out.finishReason || 'stop';

@@ -48,7 +48,7 @@ const AGENTIC_FACTORY_MEMBERS = Object.freeze({
     'normalizeAgenticCommandForDisplay', 'agenticCommandFromRun',
     'agenticRunDisplayPrompt', 'renderAgenticCommandBadge',
     'agenticRunTitle', 'agenticRunTimeLabel', 'agenticRunIdValue',
-    'agenticRunThreadId', 'agenticRunWorkspaceId', 'agenticRunEventList',
+    'agenticRunThreadId', 'agenticRunWorkspaceId', 'agenticRunEventList', 'agenticRunImageArtifacts',
     'mergeAgenticRunPreservingLocal', 'agenticRunTranscriptSegments',
     'agenticLatestReasoningSegment',
     'agenticEventLabel', 'agenticEventSummary', 'agenticEventOutputText',
@@ -73,7 +73,7 @@ const AGENTIC_FACTORY_MEMBERS = Object.freeze({
     'scheduleMessagesRender', 'flushMessagesRender',
     'renderRunMessagesFromState', 'renderMessages',
     'unmountMessages', 'detachMessagesForViewRender',
-    'appendLiveOutput', 'appendLiveThinking',
+    'appendLiveOutput', 'appendLiveThinking', 'discardLiveAttempt',
     'resetOutputScrollState', 'outputScrollElement',
     'revealFindMatches', 'handleLazyDetailsToggle',
     'bindOutputScroll', 'snapshotRenderCounters'
@@ -100,7 +100,7 @@ const AGENTIC_FACTORY_MEMBERS = Object.freeze({
     'renderAgenticTodoInspector'
   ],
   historyView: [
-    'filterAgenticHistoryRuns', 'renderAgenticWorkspaceMenu',
+    'filterAgenticHistoryRuns', 'renderAgenticWorkspaceActions',
     'renderAgenticHistoryList', 'renderAgenticHistoryOverlay'
   ],
   view: [
@@ -702,6 +702,15 @@ function assertTranscriptBehavior(createAgenticTranscript) {
   assert.equal(transcript.agenticRunIdValue({ run_id: 'run-1' }), 'run-1');
   assert.equal(transcript.agenticRunThreadId({ thread_id: 'thread-1' }), 'thread-1');
   assert.equal(transcript.agenticRunWorkspaceId({ workspace_id: 'workspace-1' }), 'workspace-1');
+  const imageArtifacts = transcript.agenticRunImageArtifacts({
+    agenticEvents: [
+      { type: 'artifact_created', output: { artifact: { id: 'one', relativePath: 'output/old.png', mimeType: 'image/png' } } },
+      { type: 'artifact_created', output: { artifact: { id: 'two', relativePath: 'output/old.png', mimeType: 'image/png', sha256: 'new' } } },
+      { type: 'artifact_created', output: { artifact: { id: 'ignored', relativePath: '../notes.txt', mimeType: 'text/plain' } } }
+    ]
+  });
+  assert.equal(imageArtifacts.length, 1, 'artifact collector should deduplicate the same workspace-relative image path');
+  assert.equal(imageArtifacts[0].id, 'two', 'artifact collector should keep the newest image metadata');
 
   const localFinalText = 'complete local final answer preserved after truncated history refresh';
   const merged = transcript.mergeAgenticRunPreservingLocal({

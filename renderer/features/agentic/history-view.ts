@@ -19,26 +19,20 @@ function createAgenticHistoryView(dependencies: any = {}) {
     });
   }
 
-  function renderAgenticWorkspaceMenu(hasWorkspace, anchor = 'canvas') {
+  function renderAgenticWorkspaceActions(hasWorkspace, anchor = 'canvas') {
     const normalizedAnchor = anchor === 'history' ? 'history' : 'canvas';
-    const open = state.agenticWorkspaceMenuOpen === normalizedAnchor;
     const disabled = hasWorkspace ? '' : ' disabled';
-    const descriptionId = `agentic-workspace-menu-description-${normalizedAnchor}`;
-    const menuId = `agentic-workspace-menu-${normalizedAnchor}`;
+    const descriptionId = `agentic-workspace-actions-description-${normalizedAnchor}`;
     const unavailableDescription = hasWorkspace ? '' : ` aria-describedby="${descriptionId}"`;
     return `
-      <div class="agentic-workspace-menu-shell">
-        <button type="button" class="secondary slim-btn agentic-workspace-menu-trigger"
-          data-agentic-workspace-menu-toggle="${normalizedAnchor}"
-          aria-controls="${menuId}" aria-haspopup="menu" aria-expanded="${open}">더보기</button>
-        ${open ? `
-          <div id="${menuId}" class="agentic-workspace-menu" role="menu" data-agentic-workspace-menu="${normalizedAnchor}">
-            <button type="button" role="menuitem" data-agentic-workspace-action="explorer"${unavailableDescription}${disabled}>탐색기에서 열기</button>
-            <button type="button" role="menuitem" data-agentic-workspace-action="vscode"${unavailableDescription}${disabled}>VS Code에서 열기</button>
-            <button type="button" role="menuitem" data-agentic-workspace-picker>workspace 변경</button>
-            ${hasWorkspace ? '' : `<p id="${descriptionId}" class="sr-only">먼저 workspace를 선택하세요.</p>`}
-          </div>
-        ` : ''}
+      <div class="agentic-workspace-quick-actions" role="group" aria-label="workspace 작업" data-agentic-workspace-actions="${normalizedAnchor}">
+        <button type="button" class="secondary slim-btn" data-agentic-workspace-action="explorer"
+          aria-label="탐색기에서 열기" title="탐색기에서 열기"${unavailableDescription}${disabled}>탐색기</button>
+        <button type="button" class="secondary slim-btn" data-agentic-workspace-action="vscode"
+          aria-label="VS Code에서 열기" title="VS Code에서 열기"${unavailableDescription}${disabled}>VS Code</button>
+        <button type="button" class="secondary slim-btn" data-agentic-workspace-picker
+          aria-label="workspace 변경" title="workspace 변경">workspace 변경</button>
+        ${hasWorkspace ? '' : `<p id="${descriptionId}" class="sr-only">먼저 workspace를 선택하세요.</p>`}
       </div>
     `;
   }
@@ -90,7 +84,7 @@ function createAgenticHistoryView(dependencies: any = {}) {
           <span class="sr-only">작업 검색</span>
           <input type="search" value="${escAttr(state.agenticTaskSearchQuery || '')}" placeholder="작업 검색" data-agentic-task-search />
         </label>
-        <div class="agentic-history-workspace">${workspaceControl}${renderAgenticWorkspaceMenu(context.hasWorkspace, 'history')}</div>
+        <div class="agentic-history-workspace">${workspaceControl}${renderAgenticWorkspaceActions(context.hasWorkspace, 'history')}</div>
         <div class="agentic-inbox-runs" data-agentic-history-list>${renderAgenticHistoryList()}</div>
       </aside>
     `;
@@ -98,7 +92,7 @@ function createAgenticHistoryView(dependencies: any = {}) {
 
   return {
     filterAgenticHistoryRuns,
-    renderAgenticWorkspaceMenu,
+    renderAgenticWorkspaceActions,
     renderAgenticHistoryList,
     renderAgenticHistoryOverlay
   };

@@ -243,6 +243,7 @@ function main() {
     '40-chat.css',
     '80-markdown.css'
   ].map((fileName) => fs.readFileSync(path.join(repoRoot, 'renderer', 'styles-v3', fileName), 'utf8')).join('\n');
+  const markdownStylesText = fs.readFileSync(path.join(repoRoot, 'renderer', 'styles-v3', '80-markdown.css'), 'utf8');
   const knowledgeStylesText = fs.readFileSync(path.join(repoRoot, 'renderer', 'styles-v3', '60-knowledge.css'), 'utf8');
   const responsiveStylesText = fs.readFileSync(path.join(repoRoot, 'renderer', 'styles-v3', '90-responsive.css'), 'utf8');
   const markdownViewerText = fs.readFileSync(path.join(repoRoot, 'renderer', 'chat-markdown-viewer.tsx'), 'utf8');
@@ -417,9 +418,9 @@ function main() {
   assert(/#view-workspace \.workspace-focused-shell\s*\{[^}]*grid-template-columns:\s*minmax\(300px,\s*320px\) minmax\(0,\s*1fr\);/.test(chatStylesText), 'Focused Canvas should reserve a bounded desktop conversation rail');
   assert(/#view-workspace \.workspace-context-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\);/.test(chatStylesText), 'Context controls should use a compact two-column grid');
   assert(/#view-workspace \.workspace-chat-layout\s*\{[^}]*grid-template-rows:\s*minmax\(0,\s*1fr\) auto;/.test(chatStylesText), 'Focused Canvas should prioritize the transcript over the composer');
-  assert(/#view-workspace #chatMessages > \.message\s*\{[^}]*width:\s*min\(980px,\s*100%\);/.test(chatStylesText), 'assistant answers should retain the approved reading width');
-  assert(/#view-workspace #chatMessages > \.message\.user\s*\{[^}]*width:\s*min\(52%,\s*620px\);/.test(chatStylesText), 'user questions should stay narrower than assistant answers');
-  assert(/#view-workspace \.messages\s*\{[^}]*--chat-prose-size:\s*15px;/.test(chatStylesText), 'workspace markdown prose should retain the readable Focused Canvas size');
+  assert(/#view-workspace #chatMessages > \.message\s*\{[^}]*width:\s*min\(100%,\s*var\(--assistant-message-max-width\)\);/.test(chatStylesText), 'assistant answers should use the shared responsive message width');
+  assert(/#view-workspace #chatMessages > \.message\.user\s*\{[^}]*width:\s*min\(100%,\s*var\(--user-message-max-width\)\);/.test(chatStylesText), 'user questions should use the shared responsive message width');
+  assert(markdownViewerText.includes("setProperty('--markdown-prose-max-width'"), 'workspace Markdown prose should receive the shared responsive reading width');
   assert(/@media \(max-width:\s*1024px\)[\s\S]*#view-workspace \.workspace-focused-shell \.workspace-conversation-rail,[\s\S]*position:\s*fixed;/.test(responsiveStylesText), 'compact layouts should convert the conversation rail to an overlay');
   assert(bindKnowledgeEventsSource.includes("wikiRawSearch: 'wikiRawSearchDraft'")
       && bindKnowledgeEventsSource.includes("event.target.matches?.('[data-wiki-search-input]')")
@@ -530,8 +531,8 @@ function main() {
   assert(knowledgeViewText.includes('renderWikiDocumentInfoDrawer'), 'document-info drawer renderer missing');
   assert(!knowledgeViewText.includes('renderWikiSourceDrawer'), 'legacy Source drawer must be removed');
   assert(!knowledgeViewText.includes('renderWikiOutlineDrawer'), 'legacy outline drawer must be removed');
-  assert(knowledgeStylesText.includes('.wiki-page-markdown-section .markdown-viewer td'), 'Wiki table body override missing');
-  assert(knowledgeStylesText.includes('background: var(--surface-muted)'), 'Wiki table body must use a dark surface');
+  assert(!knowledgeStylesText.includes('.wiki-page-markdown-section .markdown-viewer td'), 'Wiki table body should not override the shared Markdown table design');
+  assert(markdownStylesText.includes('.markdown-viewer th,') && markdownStylesText.includes('.markdown-viewer td'), 'shared Markdown table design missing');
   assert(knowledgeViewText.includes('wiki-reader-more-actions'), 'secondary Wiki management actions should be grouped');
   assert(knowledgeViewText.includes('자동 반영되지 않습니다'), 'manual freshness copy missing');
   const readerLayoutCss = stylesText.match(/\.wiki-page-detail-layout\s*\{([^}]*)\}/)?.[1] || '';
@@ -802,12 +803,14 @@ function main() {
   assert(knowledgeEditorText.includes("'(max-width: 760px)'"), 'Knowledge stack mode should be limited to narrow screens');
   assert(knowledgeEditorText.includes("'(min-width: 761px) and (max-width: 1179px)'"), 'Knowledge explorer drawer mode should cover compact desktop screens');
   assert(/\.wiki-page-markdown-section\s*\{[\s\S]*?height:\s*auto;[\s\S]*?overflow:\s*visible;/.test(knowledgeStylesText), 'wiki markdown section should not create a nested scroll surface');
-  assert(/\.wiki-page-markdown-section\s+\.wiki-markdown-render-host\s*\{[\s\S]*?--chat-prose-size:\s*14px;[\s\S]*?height:\s*auto;[\s\S]*?overflow:\s*visible;/.test(knowledgeStylesText), 'wiki markdown host should use the reference prose density and the page scroll surface');
+  assert(/\.wiki-page-markdown-section\s+\.wiki-markdown-render-host\s*\{[\s\S]*?height:\s*auto;[\s\S]*?overflow:\s*visible;/.test(knowledgeStylesText), 'wiki markdown host should retain the page scroll surface');
+  assert(!/\.wiki-page-markdown-section[\s\S]*--chat-prose-(?:size|line-height):/.test(knowledgeStylesText), 'wiki markdown host should not override shared responsive typography');
   assert(/\.wiki-page-main\s*\{[\s\S]*?display:\s*block;[\s\S]*?min-height:\s*100%;[\s\S]*?overflow:\s*visible;/.test(knowledgeStylesText), 'wiki reader content should grow in normal document flow instead of clipping long markdown');
   assert(/\.wiki-page-detail-layout\s*\{[\s\S]*?overflow-y:\s*auto;[\s\S]*?scrollbar-gutter:\s*stable;/.test(knowledgeStylesText), 'wiki reader should expose one stable outer vertical scrollbar');
   assert(knowledgeStylesText.includes('.wiki-page-detail-layout::-webkit-scrollbar-thumb'), 'wiki reader should render a visible Chromium scrollbar thumb');
   for (const selector of ['.markdown-viewer h1', '.markdown-blockquote', '.markdown-code-shell', '.markdown-viewer table']) {
-    assert(knowledgeStylesText.includes(`.wiki-page-markdown-section ${selector}`), `wiki markdown reader polish missing: ${selector}`);
+    assert(markdownStylesText.includes(selector), `shared markdown polish missing: ${selector}`);
+    assert(!knowledgeStylesText.includes(`.wiki-page-markdown-section ${selector}`), `wiki markdown should not fork shared styling: ${selector}`);
   }
   assert(stylesText.includes('.wiki-raw-body-panel'), 'raw source body should use a dedicated full-height panel');
   assert(stylesText.includes('.wiki-body-size-meter'), 'raw source body should style the size meter under the editor');

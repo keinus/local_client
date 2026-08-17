@@ -507,6 +507,9 @@ async function main() {
       assert(nativeToolRun.finalText === 'Native streamed tool final answer.', `native tool final mismatch: ${nativeToolRun.finalText}`);
       assert(nativeLiveStepText === 'I will search the wiki.', `native live step text missing: ${JSON.stringify(nativeLiveStepText)}`);
       assert(nativeReplayedStepText === '', `streamed native step text should not be replayed: ${JSON.stringify(nativeReplayedStepText)}`);
+      const nativeCommitIndex = nativeToolEvents.findIndex((event) => event.type === 'model_step' && Number(event.step || 0) === 1);
+      const nativeToolStartIndex = nativeToolEvents.findIndex((event) => event.type === 'tool_start' && Number(event.step || 0) === 1);
+      assert(nativeCommitIndex >= 0 && nativeToolStartIndex > nativeCommitIndex, 'native tool execution must start only after the streamed response is fully parsed and validated');
       assert(nativeToolUpstream.calls.length === 2, `native streamed tool run should call upstream twice, got ${nativeToolUpstream.calls.length}`);
     } finally {
       nativeToolUpstream.server.close();
@@ -515,7 +518,11 @@ async function main() {
 
     const nativeReasoningDeltas = [];
     const nativeReasoningVisibleDeltas = [];
-    const nativeReasoningTool = await requestToolChat({
+    const nativeReasoningAttemptEvents = [];
+    let releaseNativeReasoningStream;
+    const nativeReasoningStreamGate = new Promise((resolve) => { releaseNativeReasoningStream = resolve; });
+    let nativeReasoningSettled = false;
+    const nativeReasoningToolPromise = requestToolChat({
       runtime: {
         baseUrl: 'http://native-reasoning-tool.local/v1/chat/completions',
         model: 'qwen/qwen3.6-27b',
@@ -545,14 +552,22 @@ async function main() {
         const encoder = new TextEncoder();
         const chunk = (payload) => encoder.encode(`data: ${JSON.stringify(payload)}\n\n`);
         return new Response(new ReadableStream({
-          start(controller) {
+          async start(controller) {
             controller.enqueue(chunk({
               id: 'chatcmpl-native-reasoning-tool',
               object: 'chat.completion.chunk',
               created: Math.floor(Date.now() / 1000),
               model: body.model || 'qwen/qwen3.6-27b',
-              choices: [{ index: 0, delta: { reasoning_content: 'I need to inspect README.md before answering.' }, finish_reason: null }]
+              choices: [{
+                index: 0,
+                delta: {
+                  reasoning_content: 'I need to inspect README.md before answering.',
+                  content: 'I will inspect README.md.'
+                },
+                finish_reason: null
+              }]
             }));
+            await nativeReasoningStreamGate;
             controller.enqueue(chunk({
               id: 'chatcmpl-native-reasoning-tool',
               object: 'chat.completion.chunk',
@@ -592,13 +607,29 @@ async function main() {
       onDelta: (delta) => {
         if (delta?.reasoning) nativeReasoningDeltas.push(delta.reasoning);
         if (delta?.delta) nativeReasoningVisibleDeltas.push(delta.delta);
-      }
+      },
+      onAttemptEvent: (event) => nativeReasoningAttemptEvents.push(event)
     });
-    assert(nativeReasoningTool.content === '', `native reasoning must not become answer content: ${JSON.stringify(nativeReasoningTool.content)}`);
-    assert(nativeReasoningTool.rawContent === '', `native reasoning must not become raw content: ${JSON.stringify(nativeReasoningTool.rawContent)}`);
+    void nativeReasoningToolPromise.then(
+      () => { nativeReasoningSettled = true; },
+      () => { nativeReasoningSettled = true; }
+    );
+    await waitFor(
+      () => nativeReasoningDeltas.length > 0 && nativeReasoningVisibleDeltas.length > 0,
+      1000,
+      'native reasoning and text deltas before response completion'
+    );
+    assert(nativeReasoningSettled === false, 'native request should remain unsettled while reasoning and text deltas are already visible');
+    releaseNativeReasoningStream();
+    const nativeReasoningTool = await nativeReasoningToolPromise;
+    assert(nativeReasoningTool.content === 'I will inspect README.md.', `native text content mismatch: ${JSON.stringify(nativeReasoningTool.content)}`);
+    assert(nativeReasoningTool.rawContent === 'I will inspect README.md.', `native raw text content mismatch: ${JSON.stringify(nativeReasoningTool.rawContent)}`);
     assert(nativeReasoningTool.reasoning.includes('inspect README.md'), 'native reasoning should be preserved as thinking');
     assert(nativeReasoningDeltas.join('').includes('inspect README.md'), 'native reasoning should stream through onDelta reasoning');
-    assert(nativeReasoningVisibleDeltas.join('') === '', `native reasoning should not stream as visible text: ${JSON.stringify(nativeReasoningVisibleDeltas.join(''))}`);
+    assert(nativeReasoningVisibleDeltas.join('') === 'I will inspect README.md.', `native text should stream immediately without exposing reasoning: ${JSON.stringify(nativeReasoningVisibleDeltas.join(''))}`);
+    assert(nativeReasoningAttemptEvents[0]?.status === 'start', `native stream attempt should start before deltas: ${JSON.stringify(nativeReasoningAttemptEvents)}`);
+    assert(nativeReasoningAttemptEvents.at(-1)?.status === 'commit', `valid native stream attempt should commit: ${JSON.stringify(nativeReasoningAttemptEvents)}`);
+    assert(nativeReasoningAttemptEvents[0]?.attemptId === nativeReasoningAttemptEvents.at(-1)?.attemptId, 'native stream attempt lifecycle should use one stable attemptId');
     assert(nativeReasoningTool.toolCalls.length === 1 && nativeReasoningTool.toolCalls[0].name === 'read_file', 'native reasoning tool call should still be parsed');
 
     const reasoningOnlyUpstream = await startReasoningOnlyUpstream();

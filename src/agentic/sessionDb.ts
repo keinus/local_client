@@ -66,7 +66,8 @@ function agenticDeltaMergeKey(event: any = {}) {
   if (!MERGEABLE_AGENTIC_DELTA_TYPES.has(type)) return '';
   const step = String(event.step ?? '');
   const section = String(event.section || event.message || event.heading || '');
-  return `${type}:${step}:${section}`;
+  const attemptId = String(event.attemptId || event.attempt_id || '');
+  return `${type}:${step}:${attemptId}:${section}`;
 }
 
 function agenticDeltaChunk(event: any = {}) {
