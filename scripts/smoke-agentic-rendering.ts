@@ -946,11 +946,20 @@ function buildRenderExpression() {
       await waitFor(() => {
         const panel = document.querySelector('#view-agentic [data-agentic-todo-inspector]');
         const text = panel?.textContent || '';
-        return text.includes('Snapshot TODO with evidence') && text.includes('smoke evidence passed') && text.includes('완료 근거 없음');
+        return text.includes('Snapshot TODO with evidence') &&
+          text.includes('Render sidebar TODO list') &&
+          panel?.querySelectorAll('.agentic-todo-row').length === 10 &&
+          !panel?.querySelector('details.agentic-todo-row') &&
+          !panel?.querySelector('[data-agentic-inspector-section]');
       });
       const todoSnapshot = {
         panelPresent: Boolean(document.querySelector('#view-agentic [data-agentic-todo-inspector]')),
         docsPanelPresent: Boolean(document.querySelector('#view-agentic .agentic-docs-card')),
+        gitSummaryPresent: Boolean(document.querySelector('#view-agentic [data-agentic-git-summary]')),
+        collapseTogglePresent: Boolean(document.querySelector('#view-agentic [data-agentic-todo-inspector] [data-agentic-inspector-section]')),
+        detailsRows: document.querySelectorAll('#view-agentic [data-agentic-todo-inspector] details.agentic-todo-row').length,
+        statusRows: document.querySelectorAll('#view-agentic [data-agentic-todo-inspector] .agentic-todo-state').length,
+        progressText: document.querySelector('#view-agentic [data-agentic-todo-inspector] [data-agentic-todo-summary]')?.textContent || '',
         todoRows: document.querySelectorAll('#view-agentic [data-agentic-todo-inspector] .agentic-todo-list > .agentic-todo-row').length,
         itemRows: document.querySelectorAll('#view-agentic [data-agentic-todo-inspector] .agentic-todo-row').length,
         moreRows: document.querySelectorAll('#view-agentic [data-agentic-todo-inspector] .agentic-todo-more-row').length,
@@ -2322,6 +2331,10 @@ function assertFocusedWorkspaceSnapshot(snapshot, width) {
   assert(snapshot?.initial?.conversationFindVisible === true, `conversation find is not visible at ${width}px`);
   assert(snapshot?.initial?.commandBadgeVisible === true, `slash command badge is not visible at ${width}px`);
   assert(snapshot?.initial?.todoPresent === true, `work plan missing from DOM at ${width}px`);
+  assert(snapshot?.initial?.todoCollapseTogglePresent === false, `work plan collapse control should be removed at ${width}px`);
+  assert(snapshot?.initial?.todoDetailsCount === 0, `work plan items should not render disclosure rows at ${width}px`);
+  assert(String(snapshot?.initial?.todoProgressText || '').includes('완료'), `work plan progress status missing at ${width}px`);
+  assert(snapshot?.initial?.gitSummaryVisible === false, `Git/folder summary should be removed from the work inspector at ${width}px`);
   assert(snapshot?.initial?.changedFileCount === 3, `Git count mismatch at ${width}px`);
   assert(snapshot?.initial?.taskInboxVisible === false, `history should start closed at ${width}px`);
   assert(snapshot?.openHistory?.taskInboxVisible === true, `history did not open at ${width}px`);
@@ -3209,6 +3222,11 @@ async function main() {
       assert(result.streamErrorPreservationSnapshot?.errorContainsPriorOutput === false, 'stream error box should contain only error diagnostics, not the accumulated transcript');
       assert(result.todoSnapshot?.panelPresent === true, 'Agentic work inspector should render the todo plan');
       assert(result.todoSnapshot?.docsPanelPresent === false, 'Agentic work inspector should not render the offline docs panel');
+      assert(result.todoSnapshot?.gitSummaryPresent === false, 'Agentic work inspector should not render the Git/folder summary');
+      assert(result.todoSnapshot?.collapseTogglePresent === false, 'Agentic work inspector should not render a work-plan collapse button');
+      assert(result.todoSnapshot?.detailsRows === 0, `work-plan items should not render foldable detail rows, got ${result.todoSnapshot?.detailsRows}`);
+      assert(result.todoSnapshot?.statusRows === 10, `each work-plan item should retain its status, got ${result.todoSnapshot?.statusRows}`);
+      assert(String(result.todoSnapshot?.progressText || '').includes('2/10 완료'), `work-plan progress status is missing, got ${result.todoSnapshot?.progressText}`);
       assert(result.todoSnapshot?.todoRows === 10, `expected all 10 work-plan rows, got ${result.todoSnapshot?.todoRows}`);
       assert(result.todoSnapshot?.itemRows === 10, `expected all 10 work-plan items, got ${result.todoSnapshot?.itemRows}`);
       assert(result.todoSnapshot?.moreRows === 0, `expected no work-plan summary row, got ${result.todoSnapshot?.moreRows}`);
@@ -3216,10 +3234,11 @@ async function main() {
       assert(result.todoSnapshot?.visibleCount === '10', `expected visible count 10, got ${result.todoSnapshot?.visibleCount}`);
       assert(result.todoSnapshot?.totalCount === '10', `expected total count 10, got ${result.todoSnapshot?.totalCount}`);
       assert(!['auto', 'scroll'].includes(String(result.todoSnapshot?.overflowY || '')), `work-plan list should not create its own scroll, got ${result.todoSnapshot?.overflowY}`);
-      assert(result.todoSnapshot?.evidenceRows === 2, `expected 2 evidence rows, got ${result.todoSnapshot?.evidenceRows}`);
-      assert(result.todoSnapshot?.missingEvidenceRows === 1, `expected 1 missing-evidence row, got ${result.todoSnapshot?.missingEvidenceRows}`);
+      assert(result.todoSnapshot?.evidenceRows === 0, `work-plan evidence content should be hidden, got ${result.todoSnapshot?.evidenceRows}`);
+      assert(result.todoSnapshot?.missingEvidenceRows === 0, `work-plan missing-evidence content should be hidden, got ${result.todoSnapshot?.missingEvidenceRows}`);
       assert(!String(result.todoSnapshot?.text || '').includes('Fallback TODO should not win'), 'work-plan inspector should prefer todo_snapshot over fallback tool_result');
-      assert(String(result.todoSnapshot?.text || '').includes('smoke evidence passed'), 'work-plan inspector should include completion evidence');
+      assert(!String(result.todoSnapshot?.text || '').includes('smoke evidence passed'), 'work-plan inspector should omit completion evidence content');
+      assert(!String(result.todoSnapshot?.text || '').includes('완료 근거 없음'), 'work-plan inspector should omit missing-evidence content');
       assert(String(result.todoSnapshot?.text || '').includes('Render sidebar TODO list'), 'work-plan inspector should include latest todo content');
       assert(!String(result.todoSnapshot?.text || '').includes('more tasks'), 'work-plan inspector should not summarize hidden items');
       assert(String(result.todoSnapshot?.text || '').includes('Hidden overflow task 1'), 'work-plan inspector should show overflow item content');

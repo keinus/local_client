@@ -43,7 +43,7 @@ function createAgenticView(dependencies: any = {}) {
     renderMessages: renderAgenticMessages,
     bindOutputScroll: bindAgenticOutputScroll
   } = transcriptView;
-  const { renderAgenticGitSummary, renderAgenticGitView } = git;
+  const { renderAgenticGitView } = git;
   const {
     selectedAgenticRun,
     activeAgenticRun,
@@ -592,7 +592,6 @@ function createAgenticView(dependencies: any = {}) {
 
         <aside id="agenticWorkInspector" class="panel agentic-work-inspector ${state.agenticWorkInspectorOpen ? 'is-open' : ''}" data-agentic-work-inspector aria-label="작업 인스펙터">
           <div id="agenticTodoInspectorMount">${runWorkspaceView.renderAgenticTodoInspector(agenticTodoPanelRun())}</div>
-          ${renderAgenticGitSummary(hasWorkspace)}
         </aside>
         <button type="button" class="agentic-drawer-scrim" data-agentic-drawer-scrim aria-label="패널 닫기"></button>
       </div>

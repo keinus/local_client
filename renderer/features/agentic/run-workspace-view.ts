@@ -1,7 +1,7 @@
 function createAgenticRunWorkspaceView(dependencies: any = {}) {
   const { state, transcript, esc, escAttr, formatNumber } = dependencies;
   const {
-    latestAgenticTodoOutput, agenticTodosFromOutput, agenticTodoEvidenceText,
+    latestAgenticTodoOutput, agenticTodosFromOutput,
     agenticTodoStatusTone, agenticTodoStatusLabel, agenticCurrentActivity,
     agenticRunEventList, agenticRunTranscriptSegments,
     agenticIsStepActivitySegment, agenticSegmentTitle, agenticSegmentSummary
@@ -141,29 +141,19 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
   function renderAgenticTodoInspector(run) {
     const progress = agenticTodoProgress(run);
     const presentation = agenticRunPresentation(run);
-    const expanded = state.agenticInspectorSections?.todos !== false;
     return `
       <section class="agentic-todo-inspector" data-agentic-todo-inspector data-agentic-run-status="${escAttr(presentation.status)}">
         <header class="agentic-section-head">
           <div><p class="eyebrow">WORK PLAN</p><h3>작업 계획</h3></div>
-          <button type="button" class="agentic-inspector-section-toggle" data-agentic-inspector-section="todos" aria-expanded="${expanded}">${esc(progress.label)}</button>
+          <span class="pill agentic-todo-progress" data-agentic-todo-summary>${esc(progress.label)}</span>
         </header>
-        <div class="agentic-todo-list" data-agentic-todo-visible-count="${progress.total}" data-agentic-todo-total-count="${progress.total}" ${expanded ? '' : 'hidden'}>
+        <div class="agentic-todo-list" data-agentic-todo-visible-count="${progress.total}" data-agentic-todo-total-count="${progress.total}">
           ${progress.todos.length ? progress.todos.map((todo) => {
             const status = String(todo?.status || 'pending');
-            const evidence = agenticTodoEvidenceText(todo);
             const title = esc(todo?.content || todo?.title || '');
             const stateLabel = esc(agenticTodoStatusLabel(todo));
             const tone = escAttr(agenticTodoStatusTone(todo));
             const statusAttr = escAttr(status);
-            if (evidence || status === 'completed') {
-              return `
-                <details class="agentic-todo-row ${tone}" data-agentic-todo-status="${statusAttr}">
-                  <summary><span class="agentic-todo-summary"><span class="agentic-todo-state">${stateLabel}</span><strong class="agentic-todo-content">${title}</strong></span></summary>
-                  ${evidence ? `<small class="agentic-todo-evidence">${esc(evidence)}</small>` : '<small class="agentic-todo-evidence missing">완료 근거 없음</small>'}
-                </details>
-              `;
-            }
             return `
               <article class="agentic-todo-row ${tone}" data-agentic-todo-status="${statusAttr}">
                 <span class="agentic-todo-state">${stateLabel}</span><strong class="agentic-todo-content">${title}</strong>
