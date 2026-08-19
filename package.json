@@ -34,6 +34,7 @@
     "smoke:help-about-menu": "npm run build && node build/scripts/smoke-help-about-menu.js",
     "smoke:open-source-license-notice": "npm run build && node build/scripts/smoke-open-source-license-notice.js",
     "smoke:markdown-copy-placement": "npm run build:chat-viewer && node build/scripts/smoke-markdown-copy-placement.js",
+    "smoke:markdown-selection": "npm run build:chat-viewer && node build/scripts/smoke-markdown-selection.js",
     "smoke:markdown-security": "npm run build:chat-viewer && node build/scripts/smoke-markdown-security.js",
     "smoke:chat-markdown-width": "npm run build && node build/scripts/smoke-chat-markdown-width.js",
     "smoke:native-rebuild-metadata": "npm run build:node && node build/scripts/smoke-native-rebuild-metadata.js",

@@ -204,6 +204,13 @@
   letter-spacing: 0;
 }
 
+.markdown-viewer::selection,
+.markdown-viewer ::selection {
+  color: var(--v3-bg);
+  background: var(--v3-accent-strong);
+  text-shadow: none;
+}
+
 .markdown-document,
 .message-think-markdown .markdown-document,
 #view-agentic .agentic-live-output .markdown-document {
