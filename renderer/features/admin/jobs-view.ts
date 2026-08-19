@@ -16,8 +16,7 @@ function createAdminJobsView({
   jobService,
   jobTone,
   previewUnitNumber,
-  renderSidebarSummary,
-  renderAdminOverview
+  renderSidebarSummary
 }) {
   const {
     isTerminalJobStatus,
@@ -343,6 +342,8 @@ function createAdminJobsView({
   }
 
   function renderOpsSummary() {
+    renderSidebarSummary();
+    if (state.view !== 'admin' || state.adminSection !== 'operations') return;
     const el = document.getElementById('opsSummary');
     if (!el) return;
 
@@ -357,8 +358,6 @@ function createAdminJobsView({
       metricCardHtml('Failed', formatNumber(failed), '오류 또는 실패', failed > 0 ? 'warning' : ''),
       metricCardHtml('History Store', state.historyMeta?.mode || state.status?.historyStoreMode || '-', `${formatNumber(threads)}개 thread`, '')
     ].join('');
-    renderSidebarSummary();
-    renderAdminOverview();
   }
 
   function renderJobs() {
@@ -409,6 +408,7 @@ function createAdminJobsView({
             ${job.error ? `<div class="job-error">${esc(job.error)}</div>` : ''}
             ${job.result ? `<details class="details-block"><summary>결과</summary><pre>${esc(JSON.stringify(job.result, null, 2))}</pre></details>` : ''}
             ${Array.isArray(job.history) && job.history.length > 0 ? `<details class="details-block"><summary>상태 이력</summary><pre>${esc(JSON.stringify(job.history, null, 2))}</pre></details>` : ''}
+            ${!job.details_loaded && (job.has_result || Number(job.history_count || 0) > 0) ? `<div class="toolbar"><button type="button" class="secondary" data-job-details="${esc(job.job_id)}">상세 불러오기</button></div>` : ''}
             ${canCancel ? `<div class="toolbar"><button type="button" class="danger" data-job-cancel="${esc(job.job_id)}">이 작업 취소</button></div>` : ''}
           </article>
         `;
@@ -423,6 +423,12 @@ function createAdminJobsView({
   }
 
   function renderRawJobs() {
+    const output = document.getElementById('jobsRaw');
+    const disclosure = output?.closest?.('details');
+    if (output && disclosure && !disclosure.open) {
+      output.textContent = '펼치면 최신 작업 원본 데이터를 표시합니다.';
+      return;
+    }
     setInfo('jobsRaw', state.jobs);
   }
 

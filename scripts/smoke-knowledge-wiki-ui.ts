@@ -878,11 +878,12 @@ function main() {
   }
   const adminJobRefreshBlock = rendererFunctionSource(rendererSources, 'onJobsChanged');
   const adminJobRefreshOrder = [
-    'setJobControls({ activeJob });',
     'await synchronizeKnowledgeJobs();',
+    'renderOpsSummary();',
+    "if (state.view !== 'admin' || state.adminSection !== 'operations') return;",
+    'setJobControls({ activeJob });',
     'renderAdminVectorStatus();',
     'renderJobs();',
-    'renderOpsSummary();',
     'renderRawJobs();'
   ];
   let priorJobRefreshIndex = -1;

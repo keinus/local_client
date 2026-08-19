@@ -51,8 +51,7 @@ function createAdminFeature({
     jobService,
     jobTone,
     previewUnitNumber,
-    renderSidebarSummary,
-    renderAdminOverview: () => adminView.renderAdminOverview()
+    renderSidebarSummary
   });
 
   const aiConnectionPage = createAdminAiConnectionPage({
@@ -164,11 +163,12 @@ function createAdminFeature({
   });
 
   async function onJobsChanged({ activeJob }) {
-    jobsView.setJobControls({ activeJob });
     await synchronizeKnowledgeJobs();
+    jobsView.renderOpsSummary();
+    if (state.view !== 'admin' || state.adminSection !== 'operations') return;
+    jobsView.setJobControls({ activeJob });
     jobsView.renderAdminVectorStatus();
     jobsView.renderJobs();
-    jobsView.renderOpsSummary();
     jobsView.renderRawJobs();
   }
 

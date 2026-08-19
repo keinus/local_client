@@ -4101,7 +4101,10 @@ function registerIpc({
 
   ipcMain.handle('job:list', async (_event, payload) => {
     const p = asObject(payload);
-    return jobs.listJobs(asPositiveInt(p, 'limit', 100, 500));
+    return jobs.listJobs(asPositiveInt(p, 'limit', 100, 500), {
+      includeHistory: asBoolean(p, 'includeHistory', true),
+      includeResult: asBoolean(p, 'includeResult', true)
+    });
   });
 
   ipcMain.handle('job:cancel', async (_event, payload) => {

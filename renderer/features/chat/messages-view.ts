@@ -105,15 +105,21 @@ function createChatMessagesView({
     return String(message?.message_id || message?.id || `${message?.created_at || 'msg'}-${role}-${index}`);
   }
 
+  function mutationAddsChatMessage(records) {
+    return Array.from(records || []).some((record) => Array.from(record?.addedNodes || []).some((node) => (
+      node?.nodeType === 1 && (
+        node.matches?.('article.message') ||
+        node.querySelector?.('article.message')
+      )
+    )));
+  }
+
   function mountChatWikiSaveActions(box, messages) {
     if (!box) return;
     if (!box.__chatWikiActionObserver && typeof MutationObserver === 'function') {
-      const observer = new MutationObserver(() => {
-        if (box.__chatWikiActionFrame) return;
-        box.__chatWikiActionFrame = window.requestAnimationFrame(() => {
-          box.__chatWikiActionFrame = 0;
-          mountChatWikiSaveActions(box, [...state.messages, ...state.pendingMessages]);
-        });
+      const observer = new MutationObserver((records) => {
+        if (!mutationAddsChatMessage(records)) return;
+        scheduleChatWikiSaveActions(box, box.__chatWikiActionMessages || []);
       });
       observer.observe(box, { childList: true, subtree: true });
       box.__chatWikiActionObserver = observer;
@@ -124,6 +130,10 @@ function createChatMessagesView({
       const article = articles[index];
       if (!article) return;
       const messageKey = chatMessageKey(message, index);
+      if (
+        article.dataset.chatWikiActionsReady === messageKey &&
+        article.querySelector('[data-chat-save-wiki]')
+      ) return;
       article.dataset.chatMessageKey = messageKey;
       let footer = article.querySelector('.message-footer');
       if (!footer) {
@@ -202,6 +212,17 @@ function createChatMessagesView({
           article.insertBefore(strip, footer);
         }
       }
+      article.dataset.chatWikiActionsReady = messageKey;
+    });
+  }
+
+  function scheduleChatWikiSaveActions(box, messages) {
+    if (!box) return;
+    box.__chatWikiActionMessages = Array.isArray(messages) ? messages : [];
+    if (box.__chatWikiActionFrame) return;
+    box.__chatWikiActionFrame = window.requestAnimationFrame(() => {
+      box.__chatWikiActionFrame = 0;
+      mountChatWikiSaveActions(box, box.__chatWikiActionMessages || []);
     });
   }
 
@@ -503,18 +524,17 @@ function createChatMessagesView({
         .join('');
     }
 
-    mountChatWikiSaveActions(box, combined);
-    afterConversationRender(() => mountChatWikiSaveActions(box, combined), hasStreamingMessage ? 8 : 2);
+    scheduleChatWikiSaveActions(box, combined);
 
     restoreWorkspaceChatScrollAfterRender(workspaceChatScrollElement(box), {
       forceScrollToBottom,
       shouldStickToBottom,
       previousScrollTop,
-      scrollFrameCount: hasStreamingMessage ? 8 : 2
+      scrollFrameCount: 2
     });
     const find = conversationFindState('workspace');
     if (find.open && String(find.query || '').trim()) {
-      afterConversationRender(() => syncConversationFindHighlights('workspace', { scroll: false }), hasStreamingMessage ? 8 : 2);
+      afterConversationRender(() => syncConversationFindHighlights('workspace', { scroll: false }), 2);
     }
   }
 

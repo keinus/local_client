@@ -494,6 +494,8 @@ function checkAdminJobsViewConstruction() {
     stats: { processed: 2, remaining: 3, failed: 0 }
   };
   const state = {
+    view: 'admin',
+    adminSection: 'operations',
     jobs: [
       drainJob,
       {
@@ -592,13 +594,25 @@ function checkAdminJobsViewConstruction() {
 
   jobsView.setJobControls({ activeJob: drainJob });
   assert(elements.cancelJobId.value === 'drain-active' && elements.jobFilter.value === 'all', 'Admin job controls changed');
+  const rawDisclosure = { open: false };
+  elements.jobsRaw.closest = () => rawDisclosure;
+  jobsView.renderRawJobs();
+  assert(elements.jobsRaw.textContent.includes('펼치면'), 'Closed Admin raw jobs should stay lazy');
+  rawDisclosure.open = true;
   jobsView.renderRawJobs();
   assert(elements.jobsRaw.textContent.includes('drain-active'), 'Admin raw jobs rendering changed');
   jobsView.renderCancelError(new Error('cancel failed'));
   assert(elements.jobsRaw.textContent === '오류: cancel failed', 'Admin cancel error rendering changed');
 
   jobsView.renderOpsSummary();
-  assert(calls.join(',') === 'sidebar,overview', 'Admin operations callback order changed');
+  assert(calls.join(',') === 'sidebar', 'Admin operations callback order changed');
+  assert(elements.opsSummary.innerHTML.includes('Active Jobs'), 'Admin operations summary did not render while visible');
+  calls.length = 0;
+  elements.opsSummary.innerHTML = 'preserved';
+  state.view = 'workspace';
+  jobsView.renderOpsSummary();
+  assert(calls.join(',') === 'sidebar', 'Hidden Admin job refresh should only update the sidebar');
+  assert(elements.opsSummary.innerHTML === 'preserved', 'Hidden Admin job refresh rewrote operations DOM');
 }
 
 function checkAdminViewConstruction() {
@@ -1569,6 +1583,7 @@ async function checkAdminFeatureConstruction() {
   );
   assertExactKeys(featureModule, ['createAdminFeature'], 'Admin feature module exports changed');
   const state: Record<string, any> = {
+    view: 'workspace',
     jobs: [],
     threads: [],
     messages: [],
@@ -1576,7 +1591,7 @@ async function checkAdminFeatureConstruction() {
     status: { wikiVectorSupport: { ok: false } },
     wikiStats: null,
     configSnapshot: { saved: { upstream: {}, rag: {}, wiki: {}, logging: {}, agentic: {} } },
-    adminSection: 'runtime',
+    adminSection: 'operations',
     adminModelOptions: []
   };
   const feature = featureModule.createAdminFeature({
@@ -1642,14 +1657,20 @@ async function checkAdminFeatureConstruction() {
 
   await feature.onJobsChanged({ activeJob: { job_id: 'job-one', status: 'running' } });
   const notificationOrder = renderOrder.filter((name) => ['controls', 'knowledge', 'vector', 'jobs', 'ops', 'raw'].includes(name));
-  assert(JSON.stringify(notificationOrder) === JSON.stringify([
-    'controls',
+  assert(JSON.stringify(notificationOrder) === JSON.stringify(['knowledge']), `Hidden Admin job refresh rendered heavy DOM: ${JSON.stringify(notificationOrder)}`);
+
+  renderOrder.length = 0;
+  state.view = 'admin';
+  await feature.onJobsChanged({ activeJob: { job_id: 'job-one', status: 'running' } });
+  const visibleNotificationOrder = renderOrder.filter((name) => ['controls', 'knowledge', 'vector', 'jobs', 'ops', 'raw'].includes(name));
+  assert(JSON.stringify(visibleNotificationOrder) === JSON.stringify([
     'knowledge',
+    'ops',
+    'controls',
     'vector',
     'jobs',
-    'ops',
     'raw'
-  ]), `Admin job notification order changed: ${JSON.stringify(notificationOrder)}`);
+  ]), `Visible Admin job notification order changed: ${JSON.stringify(visibleNotificationOrder)}`);
 }
 
 function checkAdminEventRegistration() {
@@ -1706,6 +1727,7 @@ function checkAdminEventRegistration() {
     jobService: proxyMethods()
   });
   assert(registrations[0] === 'refreshJobs:click', 'Admin first listener changed');
+  assert(registrations.includes('jobsRawDisclosure:toggle'), 'Admin raw jobs lazy rendering listener missing');
   assert(registrations.includes('view-admin:keydown'), 'Admin keydown delegation missing');
   assert(registrations.includes('view-admin:click'), 'Admin click delegation missing');
   assert(registrations.includes('view-admin:input'), 'Admin input delegation missing');

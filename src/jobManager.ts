@@ -107,8 +107,23 @@ function createJobManager() {
     return jobs.get(jobId) || null;
   }
 
-  function listJobs(limit = 100) {
-    return [...jobs.values()].sort((a, b) => b.created_at - a.created_at).slice(0, limit);
+  function listJobs(limit = 100, options: any = {}) {
+    const rows = [...jobs.values()].sort((a, b) => b.created_at - a.created_at).slice(0, limit);
+    const includeHistory = options?.includeHistory !== false;
+    const includeResult = options?.includeResult !== false;
+    if (includeHistory && includeResult) return rows;
+    return rows.map((row) => {
+      const summary = { ...row };
+      if (!includeHistory) {
+        summary.history_count = Array.isArray(row.history) ? row.history.length : 0;
+        delete summary.history;
+      }
+      if (!includeResult) {
+        summary.has_result = row.result != null;
+        delete summary.result;
+      }
+      return summary;
+    });
   }
 
   function trimOldJobs() {

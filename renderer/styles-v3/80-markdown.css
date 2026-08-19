@@ -24,6 +24,8 @@
   width: min(100%, var(--assistant-message-max-width));
   max-width: var(--assistant-message-max-width);
   margin-inline: auto;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 160px;
   border: 0;
   border-bottom: 1px solid var(--v3-line);
   border-radius: 0;

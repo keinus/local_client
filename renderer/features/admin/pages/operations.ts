@@ -40,7 +40,7 @@ function createAdminOperationsPage({ agenticAdminView, jobsView }) {
         </div>
         <div id="opsSummary" class="admin-operations-summary"></div>
         <div id="jobsList" class="jobs-list"></div>
-        <details class="admin-advanced-disclosure">
+        <details id="jobsRawDisclosure" class="admin-advanced-disclosure">
           <summary>작업 직접 취소와 원본 데이터</summary>
           <div class="admin-operation-inline-form">
             <input id="cancelJobId" placeholder="job id" aria-label="취소할 작업 ID" />

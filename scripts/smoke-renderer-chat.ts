@@ -150,6 +150,10 @@ function checkMessagesView() {
   assert(source.includes('detail: { citationId, citation, messageKey }'), 'Chat source rows must preserve their owning message key');
   assert(source.includes('function revealChatCitationSource(citationId, messageKey'), 'Chat citation reveal must accept an owning message key');
   assert(source.includes('detail.messageKey'), 'Markdown citation events must scope feedback to their owning answer');
+  assert(source.includes('scheduleChatWikiSaveActions(box, combined);'), 'Chat action mounting should be coalesced after conversation rendering');
+  assert(source.includes('if (!mutationAddsChatMessage(records)) return;'), 'Chat action observer should ignore streaming text mutations');
+  assert(!source.includes('mountChatWikiSaveActions(box, combined);'), 'Chat rendering should not synchronously scan every message');
+  assert(!source.includes('hasStreamingMessage ? 8 : 2'), 'Chat streaming should not schedule eight follow-up frames per update');
   const guard = constructionGuard();
   const { createChatMessagesView } = loadRendererModule(
     repoRoot,

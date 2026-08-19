@@ -32,6 +32,14 @@ function main() {
   assert(Array.isArray(row.history) && row.history.length >= 3, 'history should be recorded');
   assert(row.history.some((h) => h.result_set === true), 'result_set history missing');
 
+  const summaries = jobs.listJobs(10, { includeHistory: false, includeResult: false });
+  assert(summaries.length === 1, 'compact job list should preserve rows');
+  assert(!Object.prototype.hasOwnProperty.call(summaries[0], 'history'), 'compact job list leaked history');
+  assert(!Object.prototype.hasOwnProperty.call(summaries[0], 'result'), 'compact job list leaked result');
+  assert(summaries[0].history_count === row.history.length, 'compact job list history count changed');
+  assert(summaries[0].has_result === true, 'compact job list result marker changed');
+  assert(jobs.getJob(jobId) === row, 'compact job list mutated the stored job');
+
   const activeJobs = createJobManager();
   const oldestActiveId = activeJobs.startJob('long_running', {});
   activeJobs.setStatus(oldestActiveId, 'running');

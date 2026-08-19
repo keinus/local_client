@@ -56,8 +56,8 @@ function bindAdminEvents({
     rebuildAdminVectorIndex,
     startAdminVectorDrain
   } = controller;
-  const { renderJobs } = jobsView;
-  const { refreshJobs, cancelSelectedJob } = jobService;
+  const { renderJobs, renderRawJobs } = jobsView;
+  const { refreshJobs, loadJobDetails, cancelSelectedJob } = jobService;
   let highlightTimer = null;
 
   function selectAdminPage(page) {
@@ -105,17 +105,28 @@ function bindAdminEvents({
     });
   }
 
-  document.getElementById('refreshJobs')?.addEventListener('click', refreshJobs);
+  document.getElementById('refreshJobs')?.addEventListener('click', () => refreshJobs({ force: true }));
   document.getElementById('jobFilter')?.addEventListener('change', (event) => {
     state.jobFilter = event.target.value || 'all';
     renderJobs();
   });
   document.getElementById('cancelJob')?.addEventListener('click', () => cancelSelectedJob(document.getElementById('cancelJobId')?.value?.trim() || ''));
   document.getElementById('jobsList')?.addEventListener('click', (event) => {
+    const detailsButton = event.target.closest('[data-job-details]');
+    if (detailsButton) {
+      detailsButton.disabled = true;
+      loadJobDetails(detailsButton.dataset.jobDetails).catch((err) => {
+        detailsButton.disabled = false;
+        detailsButton.textContent = '상세 다시 불러오기';
+        jobsView.renderCancelError(err);
+      });
+      return;
+    }
     const button = event.target.closest('[data-job-cancel]');
     if (!button) return;
     cancelSelectedJob(button.dataset.jobCancel);
   });
+  document.getElementById('jobsRawDisclosure')?.addEventListener('toggle', renderRawJobs);
 
   document.getElementById('refreshStatus')?.addEventListener('click', refreshStatus);
   document.getElementById('refreshHistory').addEventListener('click', refreshHistory);

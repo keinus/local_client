@@ -208,11 +208,13 @@ async function checkJobs() {
   const { createJobService } = jobModule;
   const state = {
     jobs: [],
+    wikiImportJobId: '',
+    wikiKbImportJobId: '',
     wikiVectorDrainJobId: '',
     wikiVectorRebuildJobId: ''
   };
   const calls = [];
-  let listResult = [
+  let listResult: any[] = [
     { job_id: 'done', status: 'completed' },
     { job_id: 'active-first', status: 'running' },
     { job_id: 'active-later', status: 'queued' },
@@ -223,6 +225,11 @@ async function checkJobs() {
     async listJobs(payload) {
       calls.push(['list', payload]);
       return listResult;
+    },
+    async getJob(payload) {
+      calls.push(['get', payload]);
+      const summary = listResult.find((job) => job.job_id === payload.jobId);
+      return summary ? { ...summary, result: { ok: true }, history: [{ status: summary.status }] } : null;
     },
     async cancelJob(payload) {
       calls.push(['cancel', payload]);
@@ -245,6 +252,7 @@ async function checkJobs() {
     service,
     [
       'refreshJobs',
+      'loadJobDetails',
       'cancelSelectedJob',
       'isTerminalJobStatus',
       'activeJobCount',
@@ -261,17 +269,59 @@ async function checkJobs() {
   );
   await service.refreshJobs();
   assert(JSON.stringify(calls) === JSON.stringify([
-    ['list', { limit: 50 }],
+    ['list', { limit: 50, includeHistory: false, includeResult: false }],
     ['changed', 4, 'active-first']
   ]), `job refresh order changed: ${JSON.stringify(calls)}`);
-  assert(state.jobs === listResult, 'job list assignment identity changed');
+  assert(JSON.stringify(state.jobs) === JSON.stringify(listResult), 'job list assignment changed');
+
+  calls.length = 0;
+  const unchanged = await service.refreshJobs();
+  assert(JSON.stringify(calls) === JSON.stringify([
+    ['list', { limit: 50, includeHistory: false, includeResult: false }]
+  ]), `unchanged job refresh should not notify: ${JSON.stringify(calls)}`);
+  assert(unchanged.changed === false, 'unchanged job refresh marker changed');
+
+  calls.length = 0;
+  listResult = [{
+    job_id: 'import-complete',
+    kind: 'wiki_import',
+    status: 'completed',
+    updated_at: 1,
+    has_result: true,
+    history_count: 2
+  }];
+  await service.refreshJobs();
+  assert(JSON.stringify(calls) === JSON.stringify([
+    ['list', { limit: 50, includeHistory: false, includeResult: false }],
+    ['get', { jobId: 'import-complete' }],
+    ['changed', 1, '']
+  ]), `knowledge job detail hydration changed: ${JSON.stringify(calls)}`);
+  assert(state.jobs[0].details_loaded === true && state.jobs[0].result?.ok === true, 'knowledge job result was not hydrated');
+
+  calls.length = 0;
+  listResult = [{
+    job_id: 'detail-job',
+    status: 'completed',
+    updated_at: 2,
+    has_result: true,
+    history_count: 1
+  }];
+  await service.refreshJobs();
+  await service.loadJobDetails('detail-job');
+  assert(JSON.stringify(calls) === JSON.stringify([
+    ['list', { limit: 50, includeHistory: false, includeResult: false }],
+    ['changed', 1, ''],
+    ['get', { jobId: 'detail-job' }],
+    ['changed', 1, '']
+  ]), `on-demand job details changed: ${JSON.stringify(calls)}`);
+  assert(state.jobs[0].details_loaded === true && state.jobs[0].result?.ok === true, 'job details were not hydrated');
 
   calls.length = 0;
   listResult = [];
   await service.cancelSelectedJob('active-first');
   assert(JSON.stringify(calls) === JSON.stringify([
     ['cancel', { jobId: 'active-first' }],
-    ['list', { limit: 50 }],
+    ['list', { limit: 50, includeHistory: false, includeResult: false }],
     ['changed', 0, '']
   ]), `job cancel/refresh order changed: ${JSON.stringify(calls)}`);
 
