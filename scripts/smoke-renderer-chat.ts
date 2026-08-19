@@ -367,6 +367,147 @@ function checkController() {
   assert(/^thread-/.test(controller.createNewThreadId()), 'thread id format changed');
 }
 
+async function checkHistoryRefreshReconciliation() {
+  const localStorage = {
+    getItem: () => '',
+    setItem: () => undefined,
+    removeItem: () => undefined
+  };
+  const globals = {
+    window: { localStorage },
+    document: {
+      activeElement: null,
+      body: {},
+      documentElement: {},
+      getElementById: () => null,
+      querySelector: () => null
+    }
+  };
+  const { createChatHistory } = loadRendererModule(
+    repoRoot,
+    'renderer/features/chat/history.ts',
+    globals
+  );
+  const { createChatController } = loadRendererModule(
+    repoRoot,
+    'renderer/features/chat/controller.ts',
+    globals
+  );
+  const clientRequestId = 'chat-reconciliation-request';
+  const state = {
+    threadId: 'thread-reconciliation',
+    historyInitialized: true,
+    historyRefreshGeneration: 0,
+    historyReviewThreadId: 'thread-reconciliation',
+    threads: [],
+    messages: [],
+    pendingMessages: [
+      {
+        role: 'user',
+        content: '질문',
+        created_at: 100,
+        thread_id: 'thread-reconciliation',
+        metadata_json: { client_request_id: clientRequestId }
+      },
+      {
+        role: 'assistant',
+        content: '동일 답변',
+        created_at: 101,
+        streaming: true,
+        thread_id: 'thread-reconciliation',
+        metadata_json: { client_request_id: clientRequestId }
+      }
+    ],
+    activeChatThreadId: 'thread-reconciliation',
+    activeStreamRequestId: 'stream-reconciliation',
+    workspaceChatUserScrollToken: 0,
+    model: 'local-mvp-model',
+    ragEnabled: false
+  };
+  const storedMessages = [
+    {
+      message_id: 'stored-user',
+      role: 'user',
+      content: '질문',
+      created_at: 200,
+      thread_id: 'thread-reconciliation',
+      metadata_json: { client_request_id: clientRequestId }
+    },
+    {
+      message_id: 'stored-assistant',
+      role: 'assistant',
+      content: '동일 답변',
+      created_at: 201,
+      thread_id: 'thread-reconciliation',
+      metadata_json: { client_request_id: clientRequestId }
+    }
+  ];
+  const renderSnapshots = [];
+  const noop = () => undefined;
+  let history;
+  const renderWorkspaceConversation = () => {
+    const pendingCount = history.pendingMessagesForThread(state.threadId).length;
+    renderSnapshots.push({
+      historyCount: state.messages.length,
+      pendingCount,
+      combinedCount: state.messages.length + pendingCount
+    });
+  };
+  history = createChatHistory({
+    state,
+    renderWorkspaceConversation,
+    restoreWorkspacePromptFocusAfterRequest: noop,
+    syncChatComposerState: noop,
+    flushWorkspaceConversationRender: noop,
+    messageThinkingContent: () => ''
+  });
+  const appApi = {
+    listHistory: async () => storedMessages,
+    listHistoryThreads: async () => [{ thread_id: 'thread-reconciliation', updated_at: 201 }],
+    historyMeta: async () => ({ lastActiveThreadId: 'thread-reconciliation' }),
+    setActiveHistoryThread: async () => ({ ok: true })
+  };
+  const controller = createChatController({
+    state,
+    getAppApi: () => appApi,
+    modelService: { fallbackModelId: () => 'local-mvp-model' },
+    history,
+    rag: { applyRagTraceToDebug: noop, resetCompactionNotice: noop },
+    view: {
+      syncChatControls: noop,
+      renderStatusSummary: noop,
+      renderWorkspaceSidebar: noop,
+      renderWorkspaceConversation,
+      shouldHonorAsyncWorkspaceForceScroll: (requested) => Boolean(requested),
+      flushWorkspaceConversationRender: noop,
+      workspacePromptElement: () => null,
+      syncChatComposerState: noop,
+      showChatNotice: noop,
+      renderModelSelect: noop,
+      resizeWorkspacePrompt: noop,
+      renderChatAttachmentPreview: noop,
+      scheduleWorkspaceConversationRender: noop
+    },
+    adminPorts: {
+      selectHistoryReviewThread: () => 'thread-reconciliation',
+      renderOpsSummary: noop,
+      onHistoryChanged: noop
+    },
+    agenticPorts: { eventLabel: () => '' },
+    shellPorts: { nextPaintFrame: async () => undefined }
+  });
+
+  await controller.refreshHistoryPreservingPending({
+    forceScrollToBottom: true,
+    preferredThreadId: 'thread-reconciliation'
+  });
+
+  assert(renderSnapshots.length === 1, `History reconciliation rendered ${renderSnapshots.length} times`);
+  assert(renderSnapshots[0].combinedCount === 2, `History reconciliation exposed ${renderSnapshots[0].combinedCount} messages`);
+  assert(renderSnapshots[0].pendingCount === 0, 'History reconciliation rendered pending messages after persistence');
+  assert(state.pendingMessages.length === 0, 'History reconciliation did not clear persisted pending messages');
+}
+
 function checkFocusedCanvasMarkup() {
   const workspace = { innerHTML: '' };
   const { createChatView } = loadRendererModule(
@@ -683,21 +824,20 @@ function checkEvents() {
   assert(navigatedView === 'admin', 'Chat recovery action must navigate to Admin');
 }
 
-function main() {
+async function main() {
   checkHistory();
   checkRag();
   checkMessagesView();
   checkView();
   checkFocusedCanvasMarkup();
   checkController();
+  await checkHistoryRefreshReconciliation();
   checkFeature();
   checkEvents();
   console.log(JSON.stringify({ ok: true }));
 }
 
-try {
-  main();
-} catch (err) {
+main().catch((err) => {
   console.error(`SMOKE FAIL: ${err?.message || err}`);
   process.exit(1);
-}
+});

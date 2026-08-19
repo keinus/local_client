@@ -323,7 +323,9 @@ function createChatController({
     const forceScrollToBottom = shouldHonorAsyncWorkspaceForceScroll(requestedForceScrollToBottom, forceScrollUserToken);
 
     renderWorkspaceSidebar();
-    renderWorkspaceConversation({ forceScrollToBottom });
+    if (!options.deferConversationRender) {
+      renderWorkspaceConversation({ forceScrollToBottom });
+    }
     adminFeature.renderOpsSummary();
     renderStatusSummary();
     adminFeature.onHistoryChanged({ messages: all || [], groups, meta });
@@ -343,7 +345,11 @@ function createChatController({
     const forceScrollUserToken = state.workspaceChatUserScrollToken;
     const shouldForceScrollToBottom = () => shouldHonorAsyncWorkspaceForceScroll(requestedForceScrollToBottom, forceScrollUserToken);
     try {
-      const refreshed = await refreshHistory({ ...options, preferredThreadId: targetThreadId });
+      const refreshed = await refreshHistory({
+        ...options,
+        preferredThreadId: targetThreadId,
+        deferConversationRender: true
+      });
       if (!refreshed || String(state.threadId || '').trim() !== targetThreadId) return false;
       state.pendingMessages = fallbackMessages.filter((msg) => !hasMatchingHistoryMessage(msg));
       state.activeStreamRequestId = '';
