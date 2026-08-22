@@ -28,7 +28,7 @@ function postToParent(message) {
   }
 }
 
-function runtimeTimings(runtimeStartedAt, processStartedAt, coldStart, runtimeMs: any = null) {
+function runtimeTimings(runtimeStartedAt, processStartedAt, coldStart, runtimeMs: any = null, textCount = 0) {
   const measuredRuntimeMs = runtimeMs == null
     ? roundedDurationMs(performance.now() - runtimeStartedAt, 0)
     : roundedDurationMs(runtimeMs, 0);
@@ -38,7 +38,9 @@ function runtimeTimings(runtimeStartedAt, processStartedAt, coldStart, runtimeMs
     coldStart,
     modelLoadMs: coldStart ? null : 0,
     inferenceMs: coldStart ? null : measuredRuntimeMs,
-    coldStartRuntimeMs: coldStart ? measuredRuntimeMs : null
+    coldStartRuntimeMs: coldStart ? measuredRuntimeMs : null,
+    textCount: Math.max(0, Number(textCount || 0)),
+    textsPerSecond: Math.max(0, Number(textCount || 0)) * 1000 / Math.max(1, measuredRuntimeMs)
   };
 }
 
@@ -65,7 +67,7 @@ async function handleEmbed(msg: any = {}) {
       requestId,
       vectors,
       statusKey,
-      timings: runtimeTimings(runtimeStartedAt, processStartedAt, coldStart, runtimeMs),
+      timings: runtimeTimings(runtimeStartedAt, processStartedAt, coldStart, runtimeMs, texts.length),
       runtimeStatus: {
         runtimeDevice: String(support.embeddingRuntimeDevice || ''),
         fallbackReason: String(support.embeddingDeviceFallbackReason || '')
@@ -76,7 +78,7 @@ async function handleEmbed(msg: any = {}) {
       type: 'error',
       requestId,
       statusKey,
-      timings: runtimeTimings(runtimeStartedAt, processStartedAt, coldStart, runtimeMs),
+      timings: runtimeTimings(runtimeStartedAt, processStartedAt, coldStart, runtimeMs, Array.isArray(msg.texts) ? msg.texts.length : 0),
       error: normalizeError(err, 'embedding_process_failed')
     });
   }

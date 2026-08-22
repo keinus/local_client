@@ -54,14 +54,44 @@ function createAdminJobsView({
     const current = Number(progress.current || 0);
     const total = Number(progress.total || 0);
     const unit = String(progress.unit || 'items').trim() || 'items';
+    const parts = [];
     if (total > 0) {
       const percent = Math.min(100, Math.max(0, Math.round((current / total) * 100)));
-      return `${formatNumber(current)} / ${formatNumber(total)} ${unit} · ${percent}%`;
+      parts.push(`${formatNumber(current)} / ${formatNumber(total)} ${unit} · ${percent}%`);
+    } else if (current > 0) {
+      parts.push(`${formatNumber(current)} ${unit}`);
     }
-    if (current > 0) {
-      return `${formatNumber(current)} ${unit}`;
+    const stageCurrent = Number(progress.stageCurrent || 0);
+    const stageTotal = Number(progress.stageTotal || 0);
+    const stageUnit = String(progress.stageUnit || 'rows').trim() || 'rows';
+    if (stageTotal > 0) {
+      const stagePercent = Math.min(100, Math.max(0, Math.round((stageCurrent / stageTotal) * 100)));
+      parts.push(`stage ${formatNumber(stageCurrent)} / ${formatNumber(stageTotal)} ${stageUnit} · ${stagePercent}%`);
     }
-    return '';
+    const stageElapsedMs = Number(progress.stageElapsedMs || 0);
+    if (stageElapsedMs > 0 && stageCurrent < stageTotal) {
+      parts.push(`stage elapsed=${formatCompactJobDuration(stageElapsedMs)}`);
+    }
+    const documentPath = String(progress.documentPath || '').trim();
+    const documentCurrent = Number(progress.documentCurrent || 0);
+    const documentTotal = Number(progress.documentTotal || 0);
+    if (documentPath) {
+      const position = documentTotal > 0 ? `${formatNumber(documentCurrent)} / ${formatNumber(documentTotal)}` : formatNumber(documentCurrent);
+      parts.push(`doc ${position}: ${documentPath}`);
+    }
+    const chunkCurrent = Number(progress.chunkCurrent || progress.chunkCount || 0);
+    const charCurrent = Number(progress.charCurrent || 0);
+    const charTotal = Number(progress.charTotal || progress.documentChars || 0);
+    if (chunkCurrent > 0) parts.push(`chunks=${formatNumber(chunkCurrent)}`);
+    if (charTotal > 0 && charCurrent > 0) {
+      parts.push(`chars=${formatNumber(Math.min(charCurrent, charTotal))}/${formatNumber(charTotal)}`);
+    }
+    if (progress.reusedChunks === true) parts.push('chunks=reused');
+    const budgetChecks = Number(progress.budgetChecks || 0);
+    if (budgetChecks > 0) parts.push(`token checks=${formatNumber(budgetChecks)}`);
+    const documentElapsedMs = Number(progress.documentElapsedMs || 0);
+    if (documentElapsedMs > 0) parts.push(`doc elapsed=${formatCompactJobDuration(documentElapsedMs)}`);
+    return parts.join(' · ');
   }
 
   function formatCompactJobDuration(value) {
@@ -161,49 +191,15 @@ function createAdminJobsView({
     return 'Disabled';
   }
 
-  function vectorReasonLabel(reason) {
-    const key = String(reason || '').trim();
-    const labels = {
-      pending_write: '문서 변경 후 drain 대기',
-      delete_cleanup: '삭제 문서 벡터 정리 대기',
-      retry_after_failure: 'sync 실패 후 재시도 대기',
-      doc_missing_cleanup: '사라진 문서 큐 정리 대기',
-      non_wiki_cleanup: '비활성/비-Wiki 큐 정리 대기',
-      support_unavailable: 'Embedding 또는 LanceDB 사용 불가',
-      queue_pending: '벡터 큐가 남아 있음',
-      failed_rows: '실패 상태 문서가 있음',
-      config_changed_or_unknown: '현재 설정에 맞는 synced 벡터가 없음',
-      vector_hash_mismatch: '현재 설정/문서 hash와 기존 벡터가 다름',
-      vector_table_missing_for_synced_docs: '모델/차원 변경으로 전체 rebuild 필요'
-    };
-    return labels[key] || key || '알 수 없음';
-  }
-
-  function vectorReasonRowsHtml(id, title, rows) {
-    const items = Array.isArray(rows) ? rows : [];
-    const body = items.length
-      ? items.map((row) => {
-          const reason = typeof row === 'string' ? row : row.reason;
-          const count = typeof row === 'string' ? 0 : Number(row.count || 0);
-          return `<span class="admin-meta-chip">${esc(vectorReasonLabel(reason))}${count ? ` ${formatNumber(count)}` : ''}</span>`;
-        }).join('')
-      : '<span class="admin-meta-chip">없음</span>';
-    return `
-      <section class="admin-mini-stat two-col" id="${escAttr(id)}">
-        <span class="admin-mini-stat-label">${esc(title)}</span>
-        <div class="admin-meta-chip-row">${body}</div>
-      </section>
-    `;
-  }
-
   function renderAdminVectorStatus() {
     const grid = document.getElementById('adminVectorStatusGrid');
     const notice = document.getElementById('adminVectorNotice');
     if (!grid || !notice) return;
     const cfg = currentConfig();
     const wiki = cfg.wiki || {};
-    const support = state.status?.wikiVectorSupport || state.wikiStats?.vectorSupport || {};
+    const support = state.status?.wikiVectorSupport || {};
     const stats = state.wikiStats || {};
+    const searchStatus = state.status?.wikiSearchStatus || stats.wikiSearchStatus || {};
     const enabledField = document.getElementById('adminWikiSemanticSearchEnabled');
     const cutoffField = document.getElementById('adminWikiSemanticScoreThreshold');
     const semanticEnabled = enabledField ? Boolean(enabledField.checked) : wiki.semanticSearchEnabled !== false;
@@ -213,11 +209,10 @@ function createAdminJobsView({
     const device = String(support.embeddingDevice || wiki.embeddingDevice || 'auto');
     const dtype = String(support.embeddingDtype || wiki.embeddingDtype || 'q8');
     const scoreCutoff = previewUnitNumber(cutoffField?.value, Number(wiki.semanticScoreThreshold ?? 0.7));
-    const lanceOk = Boolean(support.lanceOk ?? state.status?.lanceEnabled);
+    const lanceOk = Boolean(searchStatus.ok ?? stats.searchSupport?.ok ?? state.status?.lanceEnabled);
     const supportEnabled = Boolean(support.ok ?? (support.embeddingEnabled && lanceOk));
     const reason = String(support.reason || (semanticEnabled && provider !== 'disabled' ? 'pending_status' : 'embedding_disabled'));
-    const vectorQueue = stats.vectorQueue && typeof stats.vectorQueue === 'object' ? stats.vectorQueue : {};
-    const vectorReindex = stats.vectorReindex && typeof stats.vectorReindex === 'object' ? stats.vectorReindex : {};
+    const searchState = stats.searchState && typeof stats.searchState === 'object' ? stats.searchState : {};
     const activeDrain = activeVectorDrainJob();
     const activeDrainStats = activeDrain?.stats && typeof activeDrain.stats === 'object' ? activeDrain.stats : {};
     const activeDrainProgress = activeDrain?.progress && typeof activeDrain.progress === 'object' ? activeDrain.progress : {};
@@ -231,29 +226,35 @@ function createAdminJobsView({
       && typeof lastEmbedding.coldStart === 'boolean'
       ? ` · ${lastEmbedding.coldStart ? 'cold' : 'warm'}`
       : '';
-    const durablePending = Number(vectorQueue.total ?? stats.vectorPending ?? 0);
-    const durableStaged = Math.max(0, Number(vectorQueue.staged || 0));
+    const durablePending = Math.max(0, Number(stats.searchPending || 0));
     const liveStaged = Number(activeDrainProgress.staged);
     const staged = activeDrain && Number.isFinite(liveStaged)
       ? Math.max(0, liveStaged)
-      : durableStaged;
-    const failed = Math.max(Number(stats.vectorFailed || 0), Number(activeDrainStats.failed || 0));
-    const queueProgressValue = `${formatNumber(durablePending)} / ${formatNumber(staged)}`;
-    const queueDetail = [
-      'total / staged',
-      `${formatNumber(failed)} failed`
-    ].join(' · ');
-    const tableName = String(support.tableName || '').trim();
-    const statusValue = supportEnabled ? 'Enabled' : semanticEnabled && provider !== 'disabled' ? 'Check' : 'Disabled';
-    const statusTone = supportEnabled ? 'good' : semanticEnabled && provider !== 'disabled' ? 'warning' : '';
-    const issueText = (Array.isArray(support.errors) && support.errors.length)
-      ? support.errors[0]
-      : reason || 'ready';
+      : 0;
+    const failed = Math.max(Number(stats.searchFailed || 0), Number(activeDrainStats.failed || 0));
+    const queueProgressValue = formatNumber(durablePending);
+    const searchable = Math.max(0, Number(stats.searchSearchable || 0));
+    const lexicalPending = Math.max(0, Number(stats.searchLexicalPending || 0));
+    const vectorPending = Math.max(0, Number(stats.searchVectorPending || 0));
+    const vectorSynced = Math.max(0, Number(stats.searchVectorSynced || 0));
+    const queueDetail = `${formatNumber(failed)} failed${staged ? ` · ${formatNumber(staged)} in flight` : ''}`;
+    const manifest = searchStatus.manifest && typeof searchStatus.manifest === 'object' ? searchStatus.manifest : {};
+    const searchTables = searchStatus.tables && typeof searchStatus.tables === 'object' ? searchStatus.tables : {};
+    const requiredIndices = searchStatus.required && typeof searchStatus.required === 'object' ? searchStatus.required : {};
+    const tableName = String(manifest.chunks_table || support.tableName || '').trim();
+    const searchReady = searchStatus.ready === true;
+    const statusValue = searchReady ? 'Ready' : 'Check';
+    const statusTone = searchReady ? 'good' : 'warning';
+    const issueText = (Array.isArray(searchStatus.errors) && searchStatus.errors.length)
+      ? searchStatus.errors[0]
+      : String(searchStatus.reason || reason || 'ready');
+    const readyIndexCount = Object.values(requiredIndices).filter(Boolean).length;
+    const requiredIndexCount = Object.keys(requiredIndices).length;
 
     grid.innerHTML = `
       <section class="admin-meta-hero compact two-col">
         <div class="admin-meta-copy">
-          <span class="admin-meta-label">Semantic vector</span>
+          <span class="admin-meta-label">LanceDB hybrid search</span>
           <strong class="admin-meta-title">${esc(statusValue)}</strong>
           <span class="admin-meta-note">${esc(issueText)}</span>
         </div>
@@ -266,12 +267,20 @@ function createAdminJobsView({
         </div>
       </section>
       ${adminMiniStatHtml('LanceDB', lanceOk ? 'Ready' : 'Missing', support.loadedName || 'native module', lanceOk ? 'good' : 'warning')}
-      ${adminMiniStatHtml('Vector', statusValue, supportEnabled ? 'search enabled' : reason || 'disabled', statusTone)}
-      ${adminMiniStatHtml('Cutoff', scoreCutoff > 0 ? scoreCutoff.toFixed(2) : 'Off', 'semantic score', '')}
+      ${adminMiniStatHtml('Generation', formatNumber(searchStatus.generation || 0), searchReady ? 'active and verified' : issueText, statusTone)}
+      ${adminMiniStatHtml('ANN', semanticEnabled ? 'Enabled' : 'Disabled', `cutoff ${scoreCutoff > 0 ? scoreCutoff.toFixed(2) : 'off'}`, semanticEnabled && supportEnabled ? 'good' : '')}
       ${adminMiniStatHtml('Queue', queueProgressValue, queueDetail, failed ? 'warning' : '')}
+      ${adminMiniStatHtml('Searchable', formatNumber(searchable), `${formatNumber(lexicalPending)} lexical pending`, lexicalPending ? 'warning' : 'good')}
+      ${adminMiniStatHtml('Vectors', formatNumber(vectorSynced), `${formatNumber(vectorPending)} pending`, vectorPending ? 'warning' : 'good')}
+      ${adminMiniStatHtml(
+        'Projection state',
+        searchState.requiresFullRebuild ? 'Rebuild required' : 'Current',
+        searchState.reason || `active generation ${formatNumber(searchState.activeGeneration || 0)}`,
+        searchState.requiresFullRebuild ? 'warning' : 'good'
+      )}
       ${adminMiniStatHtml('Table', tableName || '-', tableName ? 'active schema' : 'not created', '')}
-      ${adminMiniStatHtml('Rows', formatNumber(support.rowCount || 0), support.vectorIndexReady ? 'vector_idx ready' : 'vector_idx pending', support.vectorIndexReady ? 'good' : '')}
-      ${adminMiniStatHtml('Doc index', support.docIdIndexReady ? 'Ready' : 'Pending', 'doc_id_idx', support.docIdIndexReady ? 'good' : '')}
+      ${adminMiniStatHtml('Rows', `${formatNumber(searchTables.chunks || 0)} / ${formatNumber(searchTables.vectors || 0)}`, `chunks / vectors · edges ${formatNumber(searchTables.edges || 0)} · heads ${formatNumber(searchTables.heads || 0)}`, searchReady ? 'good' : '')}
+      ${adminMiniStatHtml('Indices', `${formatNumber(readyIndexCount)} / ${formatNumber(requiredIndexCount)}`, 'BM25 · n-gram · ANN · scalar · labels', readyIndexCount === requiredIndexCount && requiredIndexCount ? 'good' : 'warning')}
       ${lastEmbedding ? adminMiniStatHtml(
         'Embedding last',
         formatCompactJobDuration(Number(lastEmbedding.hostTotalMs || 0)),
@@ -279,17 +288,13 @@ function createAdminJobsView({
         lastEmbedding.outcome === 'completed' ? 'good' : 'warning'
       ) : ''}
       ${support.embeddingDeviceFallbackReason ? adminMiniStatHtml('Fallback', 'CPU', support.embeddingDeviceFallbackReason, 'warning') : ''}
-      ${vectorReasonRowsHtml('adminVectorQueueReasons', 'Queue reasons', vectorQueue.reasons || [])}
-      ${vectorReasonRowsHtml('adminVectorReindexReasons', vectorReindex.needed ? 'Reindex/drain needed' : 'Reindex/drain', vectorReindex.reasons || [])}
     `;
     setNotice(
       'adminVectorNotice',
-      supportEnabled
-        ? 'Embedding vector 검색을 사용할 수 있습니다.'
-        : semanticEnabled && provider !== 'disabled'
-          ? `Embedding 설정을 확인하세요: ${issueText}`
-          : 'Semantic vector 검색은 비활성화되어 있습니다.',
-      supportEnabled ? 'good' : semanticEnabled && provider !== 'disabled' ? 'warning' : 'neutral'
+      searchReady
+        ? 'LanceDB hybrid 검색 generation과 필수 인덱스가 준비됐습니다.'
+        : `검색 인덱스를 확인하세요: ${issueText}`,
+      searchReady ? 'good' : 'warning'
     );
     renderAdminVectorProgress();
   }
@@ -320,7 +325,9 @@ function createAdminJobsView({
     const failed = Number(stats.failed || job.result?.failed || 0);
     const remaining = Number(stats.remaining || job.result?.remaining || 0);
     const processed = Number(stats.processed || job.result?.processed || 0);
-    const kind = String(job.kind || '') === 'wiki_vector_drain' ? 'Vector drain' : 'Vector 재색인';
+    const kind = String(job.kind || '') === 'wiki_search_drain'
+      ? 'Search projection drain'
+      : 'Search index 재구축';
     const details = [
       progressText,
       throughputText,

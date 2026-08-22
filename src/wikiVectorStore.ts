@@ -1,18 +1,9 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { performance } = require('node:perf_hooks');
 const { resolveTransformersModelRoot } = require('./paths');
 
-const WIKI_VECTOR_SCHEMA_VERSION = 'wiki-e5-chunk-embedding-v3';
-const WIKI_VECTOR_TEXT_VERSION = 'e5-title-summary-tags-markdown-chunk-v1';
-const WIKI_VECTOR_CHUNK_VERSION = 'markdown-verified-1800-token384-overlap64-special512-meta128-v3';
-const WIKI_VECTOR_DISTANCE_TYPE = 'cosine';
-const WIKI_VECTOR_INDEX_MIN_ROWS = 4096;
-const WIKI_VECTOR_INDEX_NPROBES = 16;
-const WIKI_VECTOR_INDEX_REFINE_FACTOR = 2;
-const WIKI_VECTOR_SEARCH_CACHE_TTL_MS = 60 * 1000;
-const WIKI_VECTOR_SEARCH_CACHE_MAX = 64;
-const WIKI_VECTOR_TABLE_EXISTS_TTL_MS = 30 * 1000;
 const DEFAULT_EMBEDDING_TIMEOUT_MS = 60000;
 const DEFAULT_LOCAL_EMBEDDING_MODEL = 'intfloat/multilingual-e5-small';
 const DEFAULT_LOCAL_EMBEDDING_RUNTIME_MODEL = 'intfloat/multilingual-e5-small';
@@ -20,61 +11,26 @@ const DEFAULT_LOCAL_EMBEDDING_DIMENSIONS = 384;
 const DEFAULT_LOCAL_EMBEDDING_DEVICE = 'auto';
 const DEFAULT_LOCAL_EMBEDDING_DTYPE = 'q8';
 const E5_MAX_TOKENS = 512;
-const E5_BODY_TARGET_TOKENS = 384;
-const E5_BODY_OVERLAP_TOKENS = 64;
+const E5_BODY_TARGET_TOKENS = 448;
+const E5_BODY_OVERLAP_TOKENS = 32;
 const E5_METADATA_TARGET_TOKENS = E5_MAX_TOKENS - E5_BODY_TARGET_TOKENS;
 const OPENAI_COMPATIBLE_EMBEDDING_TEXT_BATCH_MAX = 128;
-const LOCAL_TRANSFORMERS_CPU_EMBEDDING_TEXT_BATCH_MAX = 4;
-const LOCAL_TRANSFORMERS_WEBGPU_EMBEDDING_TEXT_BATCH_MAX = 8;
+const LOCAL_TRANSFORMERS_CPU_EMBEDDING_TEXT_BATCH_MAX = 8;
+const LOCAL_TRANSFORMERS_WEBGPU_EMBEDDING_TEXT_BATCH_MAX = 32;
 const SUPPORTED_EMBEDDING_PROVIDERS = new Set(['disabled', 'openai_compatible', 'local_transformers']);
 const SUPPORTED_LOCAL_EMBEDDING_DEVICES = new Set(['auto', 'cpu', 'webgpu']);
 const SUPPORTED_LOCAL_EMBEDDING_DTYPES = new Set(['fp32', 'q8', 'q4']);
-const WIKI_VECTOR_CHUNK_TARGET_CHARS = 1800;
-const WIKI_VECTOR_CHUNK_OVERLAP_CHARS = 300;
-const WIKI_VECTOR_RESULT_COLUMNS = [
-  'chunk_id',
-  'doc_id',
-  'chunk_index',
-  'start_offset',
-  'end_offset',
-  'indexed_revision',
-  '_distance'
-];
-
-let cachedLanceModuleResult: any = null;
-const vectorDbCache = new Map();
-const vectorTableCache = new Map();
-const vectorTableExistsCache = new Map();
-const vectorSearchCache = new Map();
-const vectorConfigFingerprintByDir = new Map();
+const WIKI_VECTOR_CHUNK_TARGET_CHARS = 2400;
+const WIKI_VECTOR_CHUNK_OVERLAP_CHARS = 120;
 const localEmbeddingPipelineCache = new Map();
 const localEmbeddingTokenizerCache = new Map();
 const localEmbeddingRuntimeStatusByKey = new Map();
+const adaptiveEmbeddingBatchState = new Map();
 let localEmbeddingRunner: any = null;
 let localEmbeddingRuntimeStatusProvider: any = null;
 
 function asObject(value): any {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
-}
-
-function escapeSqlString(value) {
-  return String(value || '').replace(/'/g, "''");
-}
-
-function wikiVectorDir(dataRoot) {
-  return path.join(String(dataRoot || ''), 'lancedb', 'wiki_vectors');
-}
-
-function wikiVectorDirKey(dataRoot) {
-  return path.resolve(wikiVectorDir(dataRoot));
-}
-
-function wikiVectorDirExists(dataRoot) {
-  try {
-    return fs.existsSync(wikiVectorDir(dataRoot));
-  } catch {
-    return false;
-  }
 }
 
 function existingDir(value) {
@@ -216,6 +172,18 @@ function normalizeWikiEmbeddingConfig(config: any = {}) {
     : requestedModel;
   const device = normalizeLocalEmbeddingDevice(wiki.embeddingDevice ?? wiki.device ?? nested.device ?? defaultDeviceForLocalModel(model));
   const dtype = normalizeLocalEmbeddingDtype(wiki.embeddingDtype ?? wiki.dtype ?? nested.dtype ?? DEFAULT_LOCAL_EMBEDDING_DTYPE);
+  const batchMode = String(wiki.embeddingBatchMode ?? nested.batchMode ?? 'auto').trim().toLowerCase() === 'fixed'
+    ? 'fixed'
+    : 'auto';
+  const batchSize = Math.max(1, Math.min(128, Math.floor(Number(
+    wiki.embeddingBatchSize ?? nested.batchSize ?? (device === 'cpu' ? 4 : 16)
+  ) || (device === 'cpu' ? 4 : 16))));
+  const maxBatchSize = Math.max(batchSize, Math.min(128, Math.floor(Number(
+    wiki.embeddingMaxBatchSize ?? nested.maxBatchSize ?? (device === 'cpu' ? 8 : 32)
+  ) || (device === 'cpu' ? 8 : 32))));
+  const maxBatchTokens = Math.max(E5_MAX_TOKENS, Math.min(65536, Math.floor(Number(
+    wiki.embeddingMaxBatchTokens ?? nested.maxBatchTokens ?? 16384
+  ) || 16384)));
   return {
     semanticSearchEnabled,
     provider,
@@ -225,6 +193,10 @@ function normalizeWikiEmbeddingConfig(config: any = {}) {
       : rawDimensions,
     device,
     dtype,
+    batchMode,
+    batchSize,
+    maxBatchSize,
+    maxBatchTokens,
     baseUrl: String(wiki.embeddingBaseUrl ?? wiki.baseUrl ?? nested.baseUrl ?? upstream.baseUrl ?? process.env.UPSTREAM_BASE_URL ?? '').trim(),
     tokenEnv: String(wiki.embeddingTokenEnv ?? wiki.tokenEnv ?? nested.tokenEnv ?? 'UPSTREAM_BEARER_TOKEN').trim(),
     timeoutMs
@@ -284,56 +256,12 @@ function isWikiEmbeddingEnabled(config: any = {}) {
   return getWikiEmbeddingRuntimeStatus(config).enabled === true;
 }
 
-function tryLoadLanceModule() {
-  if (cachedLanceModuleResult) return cachedLanceModuleResult;
-  const candidates = ['@lancedb/lancedb', 'vectordb'];
-  const errors = [];
-  for (const name of candidates) {
-    try {
-      // eslint-disable-next-line import/no-dynamic-require, global-require
-      const mod = require(name);
-      const connect = mod?.connect || mod?.default?.connect;
-      if (typeof connect === 'function') {
-        cachedLanceModuleResult = { loaded: { name, connect, Index: mod?.Index || mod?.default?.Index || null }, errors };
-        return cachedLanceModuleResult;
-      }
-      errors.push(`${name}: connect export missing`);
-    } catch (err) {
-      errors.push(`${name}: ${err && err.message ? err.message : String(err)}`);
-    }
-  }
-  cachedLanceModuleResult = { loaded: null, errors };
-  return cachedLanceModuleResult;
-}
-
 function getWikiVectorSupportStatus(config: any = {}) {
   const embedding = getWikiEmbeddingRuntimeStatus(config);
   const embeddingAny: any = embedding;
-  if (!embedding.enabled) {
-    return {
-      ok: false,
-      lanceOk: false,
-      loadedName: null,
-      embeddingEnabled: false,
-      embeddingProvider: embedding.provider,
-      embeddingModel: embedding.model,
-      embeddingDimensions: embedding.dimensions,
-      embeddingDevice: embedding.device,
-      embeddingDtype: embedding.dtype,
-      embeddingRuntimeDevice: embeddingAny.runtimeDevice || '',
-      embeddingDeviceFallbackReason: embeddingAny.deviceFallbackReason || '',
-      tableName: '',
-      reason: embedding.reason,
-      errors: embedding.errors || []
-    };
-  }
-  const lance = tryLoadLanceModule();
-  const lanceErrors = lance.loaded ? [] : lance.errors;
   return {
-    ok: Boolean(lance.loaded && embedding.enabled),
-    lanceOk: Boolean(lance.loaded),
-    loadedName: lance.loaded?.name || null,
-    embeddingEnabled: embedding.enabled,
+    ok: embedding.enabled === true,
+    embeddingEnabled: embedding.enabled === true,
     embeddingProvider: embedding.provider,
     embeddingModel: embedding.model,
     embeddingDimensions: embedding.dimensions,
@@ -341,20 +269,9 @@ function getWikiVectorSupportStatus(config: any = {}) {
     embeddingDtype: embedding.dtype,
     embeddingRuntimeDevice: embeddingAny.runtimeDevice || '',
     embeddingDeviceFallbackReason: embeddingAny.deviceFallbackReason || '',
-    tableName: embedding.enabled ? wikiVectorTableName(config) : '',
-    reason: embedding.enabled ? (lance.loaded ? '' : 'lancedb_unavailable') : embedding.reason,
-    errors: [...(embedding.errors || []), ...lanceErrors]
+    reason: String(embedding.reason || ''),
+    errors: Array.isArray(embedding.errors) ? embedding.errors : []
   };
-}
-
-function isWikiVectorSupportAvailable(config: any = {}) {
-  return getWikiVectorSupportStatus(config).ok === true;
-}
-
-function vectorUnavailableError(support) {
-  const reason = String(support?.reason || 'wiki_vector_unavailable');
-  const detail = (support?.errors || []).map((error) => String(error || '')).filter(Boolean).join(' | ');
-  return detail ? `wiki_vector_unavailable:${reason}:${detail}` : `wiki_vector_unavailable:${reason}`;
 }
 
 function buildWikiVectorText(doc) {
@@ -434,21 +351,6 @@ async function tokenizerTokenCount(tokenizer, text, addSpecialTokens = false) {
     truncation: false
   });
   return countTokenizerInputIds(tokens?.input_ids || tokens?.inputIds || tokens);
-}
-
-function createTokenizerTextCounter(tokenizer) {
-  const cache = new Map();
-  return async (value) => {
-    const text = String(value || '');
-    if (!cache.has(text)) {
-      const pending = tokenizerTokenCount(tokenizer, text).catch((err) => {
-        cache.delete(text);
-        throw err;
-      });
-      cache.set(text, pending);
-    }
-    return cache.get(text);
-  };
 }
 
 function tokenizerTensorRows(value, expectedRows) {
@@ -580,22 +482,25 @@ function proportionalChunkEnd(start, end, budget) {
   return Math.max(start + 1, Math.min(end - 1, start + Math.floor((end - start) * ratio)));
 }
 
-async function fitVerifiedChunkEnd(tokenizer, text, start, candidateEnd, metadataText) {
+async function fitVerifiedChunkEnd(tokenizer, text, start, candidateEnd, metadataText, metrics: any = {}) {
   let end = normalizeUtf16Boundary(text, candidateEnd, 'backward');
   if (end <= start) end = normalizeUtf16Boundary(text, start + 1, 'forward');
-  let lastBudget: any = null;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    lastBudget = await inspectChunkTokenBudget(tokenizer, text, start, end, metadataText);
-    if (lastBudget.ok) return end;
-    if (attempt >= 2) break;
-    const proportionalEnd = normalizeUtf16Boundary(text, proportionalChunkEnd(start, end, lastBudget), 'backward');
-    const preferredEnd = preferredChunkEnd(text, start, proportionalEnd);
-    end = preferredEnd > start + 1 ? preferredEnd : proportionalEnd;
-  }
+  let lastBudget = await inspectChunkTokenBudget(tokenizer, text, start, end, metadataText);
+  metrics.budgetChecks = Number(metrics.budgetChecks || 0) + 1;
+  if (lastBudget.ok) return { end, budget: lastBudget };
+
+  const proportionalEnd = normalizeUtf16Boundary(text, proportionalChunkEnd(start, end, lastBudget), 'backward');
+  const preferredEnd = preferredChunkEnd(text, start, proportionalEnd);
+  end = preferredEnd > start + 1 ? preferredEnd : proportionalEnd;
+  lastBudget = await inspectChunkTokenBudget(tokenizer, text, start, end, metadataText);
+  metrics.budgetChecks += 1;
+  if (lastBudget.ok) return { end, budget: lastBudget };
 
   let low = start + 1;
   let high = end - 1;
   let best = start;
+  let bestBudget: any = null;
+  metrics.fallbackSearches = Number(metrics.fallbackSearches || 0) + 1;
   while (low <= high) {
     const mid = Math.floor((low + high) / 2);
     const safeMid = normalizeUtf16Boundary(text, mid, 'backward');
@@ -604,8 +509,10 @@ async function fitVerifiedChunkEnd(tokenizer, text, start, candidateEnd, metadat
       continue;
     }
     const budget = await inspectChunkTokenBudget(tokenizer, text, start, safeMid, metadataText);
+    metrics.budgetChecks += 1;
     if (budget.ok) {
       best = safeMid;
+      bestBudget = budget;
       low = mid + 1;
     } else {
       high = mid - 1;
@@ -614,66 +521,67 @@ async function fitVerifiedChunkEnd(tokenizer, text, start, candidateEnd, metadat
   if (best <= start) {
     throw new Error(`wiki_vector_chunk_token_budget_exceeded:${lastBudget?.bodyTokens || 0}:${lastBudget?.passageTokens || 0}`);
   }
-  return best;
+  return { end: best, budget: bestBudget || lastBudget };
 }
 
-async function verifiedOverlapStart(tokenizer, text, chunkStart, end, countTextTokens) {
-  const availableSpan = Math.max(0, end - Math.min(end, chunkStart + 1));
-  const maxSpan = Math.min(
-    availableSpan,
-    Math.max(WIKI_VECTOR_CHUNK_OVERLAP_CHARS, Math.floor((end - chunkStart) * 0.5))
-  );
-  if (maxSpan <= 0) return end;
-  const minStart = end - maxSpan;
-  let span = Math.min(WIKI_VECTOR_CHUNK_OVERLAP_CHARS, maxSpan);
-  let candidate = normalizeUtf16Boundary(text, end - span, 'forward');
-  span = end - candidate;
-  let count = await countTextTokens(text.slice(candidate, end));
-
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    if (count <= E5_BODY_OVERLAP_TOKENS && (count >= 48 || candidate <= minStart)) return candidate;
-    const targetTokens = count > E5_BODY_OVERLAP_TOKENS ? 60 : 50;
-    const ratio = targetTokens / Math.max(1, count);
-    let nextSpan = Math.max(1, Math.min(maxSpan, Math.round(span * ratio)));
-    if (nextSpan === span) nextSpan = Math.max(1, Math.min(maxSpan, span + (count < 48 ? 1 : -1)));
-    span = nextSpan;
-    candidate = normalizeUtf16Boundary(text, end - span, 'forward');
-    span = end - candidate;
-    count = await countTextTokens(text.slice(candidate, end));
+function estimatedOverlapStart(text, chunkStart, end, budget) {
+  const span = Math.max(1, end - chunkStart);
+  const bodyTokens = Math.max(1, Number(budget?.bodyTokens || 0));
+  const charsPerToken = span / bodyTokens;
+  const maxOverlapChars = Math.max(1, Math.floor(span * 0.5));
+  const estimatedChars = Math.max(1, Math.min(
+    maxOverlapChars,
+    Math.round(charsPerToken * E5_BODY_OVERLAP_TOKENS)
+  ));
+  let candidate = normalizeUtf16Boundary(text, end - estimatedChars, 'forward');
+  const wordBoundary = text.slice(candidate, Math.min(end, candidate + 24)).search(/\s/u);
+  if (wordBoundary >= 0) {
+    candidate = normalizeUtf16Boundary(text, candidate + wordBoundary + 1, 'forward');
   }
-
-  if (count <= E5_BODY_OVERLAP_TOKENS && (count >= 48 || candidate <= minStart)) return candidate;
-  let low = minStart;
-  let high = end - 1;
-  let best = end;
-  while (low <= high) {
-    const mid = Math.floor((low + high) / 2);
-    const safeMid = normalizeUtf16Boundary(text, mid, 'forward');
-    const tokens = await countTextTokens(text.slice(safeMid, end));
-    if (tokens <= E5_BODY_OVERLAP_TOKENS) {
-      best = safeMid;
-      high = mid - 1;
-    } else {
-      low = mid + 1;
-    }
-  }
-  return best;
+  return Math.max(chunkStart + 1, Math.min(candidate, end));
 }
 
-async function tokenChunkBoundaries(markdown, tokenizer, metadataText) {
+async function tokenChunkBoundaries(markdown, tokenizer, metadataText, options: any = {}) {
   const text = String(markdown || '');
   if (!text.trim() || typeof tokenizer !== 'function') return [];
-  const countTextTokens = createTokenizerTextCounter(tokenizer);
   const out = [];
+  const metrics = options.metrics || {};
+  metrics.budgetChecks = Number(metrics.budgetChecks || 0);
+  metrics.fallbackSearches = Number(metrics.fallbackSearches || 0);
+  metrics.overlapMode = 'estimated';
+  let estimatedCharsPerToken = 0;
+  let estimatedBodyTokenBudget = E5_BODY_TARGET_TOKENS;
   let start = 0;
   while (start < text.length) {
-    const maxEnd = normalizeUtf16Boundary(text, Math.min(text.length, start + WIKI_VECTOR_CHUNK_TARGET_CHARS), 'backward');
+    const adaptiveTargetChars = estimatedCharsPerToken > 0
+      ? Math.max(64, Math.min(
+          WIKI_VECTOR_CHUNK_TARGET_CHARS,
+          Math.floor(estimatedCharsPerToken * estimatedBodyTokenBudget * 0.98)
+        ))
+      : WIKI_VECTOR_CHUNK_TARGET_CHARS;
+    const maxEnd = normalizeUtf16Boundary(text, Math.min(text.length, start + adaptiveTargetChars), 'backward');
     let candidateEnd = preferredChunkEnd(text, start, maxEnd);
     if (candidateEnd <= start + 1) candidateEnd = maxEnd;
-    const end = await fitVerifiedChunkEnd(tokenizer, text, start, candidateEnd, metadataText);
+    const fitted = await fitVerifiedChunkEnd(tokenizer, text, start, candidateEnd, metadataText, metrics);
+    const end = fitted.end;
     out.push({ start, end });
+    const chunkSpan = Math.max(1, end - start);
+    const bodyTokens = Math.max(1, Number(fitted.budget?.bodyTokens || 0));
+    const passageTokens = Math.max(bodyTokens, Number(fitted.budget?.passageTokens || bodyTokens));
+    estimatedCharsPerToken = chunkSpan / bodyTokens;
+    estimatedBodyTokenBudget = Math.max(1, Math.min(
+      E5_BODY_TARGET_TOKENS,
+      E5_MAX_TOKENS - Math.max(0, passageTokens - bodyTokens)
+    ));
+    options.onChunk?.({
+      chunkCurrent: out.length,
+      charCurrent: end,
+      charTotal: text.length,
+      budgetChecks: metrics.budgetChecks,
+      fallbackSearches: metrics.fallbackSearches
+    });
     if (end >= text.length) break;
-    const overlapStart = await verifiedOverlapStart(tokenizer, text, start, end, countTextTokens);
+    const overlapStart = estimatedOverlapStart(text, start, end, fitted.budget);
     start = normalizeUtf16Boundary(text, Math.max(start + 1, Math.min(overlapStart, end)), 'forward');
   }
   return out;
@@ -707,20 +615,36 @@ async function loadLocalEmbeddingTokenizer(config) {
   }
 }
 
-async function buildWikiVectorChunks(doc, config: any = {}) {
+async function buildWikiVectorChunks(doc, config: any = {}, options: any = {}) {
   const body = String(doc?.body_markdown || doc?.body_text || '');
   const cfg = normalizeWikiEmbeddingConfig(config);
-  const tokenizer = await loadLocalEmbeddingTokenizer(cfg);
-  if (cfg.provider === 'local_transformers' && !tokenizer) {
+  const lexicalOnly = options.lexicalOnly === true || options.lexical_only === true;
+  const tokenizer = lexicalOnly ? null : await loadLocalEmbeddingTokenizer(cfg);
+  if (!lexicalOnly && cfg.provider === 'local_transformers' && !tokenizer) {
     throw new Error('local_transformers_tokenizer_unavailable');
   }
   const fallback = passageMetadataText(doc);
   const metadataText = tokenizer && body.trim()
     ? await fitE5PassageTextToBudget(tokenizer, fallback, E5_METADATA_TARGET_TOKENS)
     : fallback;
-  const boundaries = tokenizer
-    ? await tokenChunkBoundaries(body, tokenizer, metadataText)
-    : markdownChunkBoundaries(body);
+  const suppliedBoundaries = Array.isArray(options.boundaries)
+    ? options.boundaries.map((boundary) => ({
+        start: Math.max(0, Number(boundary?.start || 0)),
+        end: Math.max(0, Number(boundary?.end || 0))
+      }))
+    : null;
+  const metrics: any = {};
+  const boundaries = suppliedBoundaries || (tokenizer
+    ? await tokenChunkBoundaries(body, tokenizer, metadataText, {
+        metrics,
+        onChunk: options.onChunk
+      })
+    : markdownChunkBoundaries(body));
+  options.onMetrics?.({
+    ...metrics,
+    chunks: boundaries.length,
+    reusedBoundaries: Boolean(suppliedBoundaries)
+  });
   if (!boundaries.length) {
     const fallbackText = fallback || String(doc?.path || doc?.id || '').trim();
     const text = tokenizer
@@ -747,30 +671,6 @@ async function buildWikiVectorChunks(doc, config: any = {}) {
   }).filter((chunk) => String(chunk.text || '').trim());
 }
 
-function wikiEmbeddingFingerprint(config: any = {}) {
-  const cfg = normalizeWikiEmbeddingConfig(config);
-  return JSON.stringify({
-    schema: WIKI_VECTOR_SCHEMA_VERSION,
-    text: WIKI_VECTOR_TEXT_VERSION,
-    chunking: WIKI_VECTOR_CHUNK_VERSION,
-    provider: cfg.provider,
-    model: cfg.model,
-    dimensions: cfg.dimensions,
-    device: cfg.provider === 'local_transformers' ? cfg.device : '',
-    dtype: cfg.provider === 'local_transformers' ? cfg.dtype : '',
-    normalized: true
-  });
-}
-
-function wikiVectorTableName(config: any = {}) {
-  const suffix = crypto.createHash('sha256').update(wikiEmbeddingFingerprint(config)).digest('hex').slice(0, 16);
-  return `wiki_docs_${suffix}`;
-}
-
-function wikiVectorHash(doc, config: any = {}) {
-  return String(Math.max(0, Number(doc?.revision || 0) || 0));
-}
-
 function chunkIdForDoc(doc, index, startOffset, endOffset) {
   const source = [
     String(doc?.id || ''),
@@ -780,302 +680,6 @@ function chunkIdForDoc(doc, index, startOffset, endOffset) {
     String(endOffset || 0)
   ].join(':');
   return `wch_${crypto.createHash('sha256').update(source).digest('hex').slice(0, 24)}`;
-}
-
-function vectorTableCacheKey(dataRoot, config: any = {}) {
-  return `${wikiVectorDirKey(dataRoot)}\n${wikiVectorTableName(config)}`;
-}
-
-function getCachedTableExists(cacheKey) {
-  const cached = vectorTableExistsCache.get(cacheKey);
-  if (!cached) return null;
-  if (Date.now() - Number(cached.createdAt || 0) > WIKI_VECTOR_TABLE_EXISTS_TTL_MS) {
-    vectorTableExistsCache.delete(cacheKey);
-    return null;
-  }
-  return cached.exists === true;
-}
-
-function setCachedTableExists(cacheKey, exists) {
-  vectorTableExistsCache.set(cacheKey, {
-    exists: exists === true,
-    createdAt: Date.now()
-  });
-}
-
-function clearWikiVectorTableExistsCache(dataRoot = null) {
-  if (!dataRoot) {
-    vectorTableExistsCache.clear();
-    return;
-  }
-  const prefix = `${wikiVectorDirKey(dataRoot)}\n`;
-  for (const key of Array.from(vectorTableExistsCache.keys())) {
-    if (String(key).startsWith(prefix)) vectorTableExistsCache.delete(key);
-  }
-}
-
-async function ensureWikiVectorConfigCache(dataRoot, config: any = {}) {
-  const dirKey = wikiVectorDirKey(dataRoot);
-  const fingerprint = wikiEmbeddingFingerprint(config);
-  const previous = vectorConfigFingerprintByDir.get(dirKey);
-  if (previous && previous !== fingerprint) {
-    await closeWikiVectorDbs(dataRoot);
-  }
-  vectorConfigFingerprintByDir.set(dirKey, fingerprint);
-}
-
-async function openWikiVectorDb(dataRoot, options: any = {}) {
-  const dirKey = wikiVectorDirKey(dataRoot);
-  const cached = vectorDbCache.get(dirKey);
-  if (cached) return cached;
-  if (!options.create && !wikiVectorDirExists(dataRoot)) return null;
-  const result = tryLoadLanceModule();
-  if (!result.loaded) {
-    const detail = result.errors.slice(0, 3).join(' | ');
-    throw new Error(detail ? `wiki_lancedb_unavailable:${detail}` : 'wiki_lancedb_unavailable');
-  }
-  const dir = wikiVectorDir(dataRoot);
-  if (options.create) {
-    fs.mkdirSync(dir, { recursive: true });
-  } else if (!wikiVectorDirExists(dataRoot)) {
-    return null;
-  }
-  const connectionPromise = result.loaded.connect(dir).catch((err) => {
-    vectorDbCache.delete(dirKey);
-    throw err;
-  });
-  vectorDbCache.set(dirKey, connectionPromise);
-  return connectionPromise;
-}
-
-function normalizeOpenTableOptions(options: any = {}) {
-  if (Array.isArray(options)) return { createRows: options };
-  if (!options) return { createRows: [] };
-  return {
-    createRows: Array.isArray(options.createRows) ? options.createRows : [],
-    create: options.create === true
-  };
-}
-
-async function openWikiVectorTableWithState(dataRoot, config: any = {}, options: any = {}) {
-  await ensureWikiVectorConfigCache(dataRoot, config);
-  const tableName = wikiVectorTableName(config);
-  const cacheKey = vectorTableCacheKey(dataRoot, config);
-  const cached = vectorTableCache.get(cacheKey);
-  if (cached) return { table: await cached, created: false };
-  const normalized = normalizeOpenTableOptions(options);
-  const createRows = normalized.createRows;
-  const create = normalized.create || createRows.length > 0;
-  if (!create && getCachedTableExists(cacheKey) === false) {
-    return { table: null, created: false };
-  }
-  const statePromise = (async () => {
-    const db = await openWikiVectorDb(dataRoot, { create });
-    if (!db) {
-      setCachedTableExists(cacheKey, false);
-      return { table: null, created: false };
-    }
-    const names = (await db.tableNames()) || [];
-    if (names.includes(tableName)) {
-      setCachedTableExists(cacheKey, true);
-      return { table: await db.openTable(tableName), created: false };
-    }
-    if (!Array.isArray(createRows) || createRows.length === 0) {
-      setCachedTableExists(cacheKey, false);
-      return { table: null, created: false };
-    }
-    try {
-      const table = await db.createTable(tableName, createRows);
-      setCachedTableExists(cacheKey, true);
-      return { table, created: true };
-    } catch (err) {
-      const refreshed = (await db.tableNames()) || [];
-      if (refreshed.includes(tableName)) {
-        setCachedTableExists(cacheKey, true);
-        return { table: await db.openTable(tableName), created: false };
-      }
-      throw err;
-    }
-  })().then((state) => {
-    if (!state.table) vectorTableCache.delete(cacheKey);
-    return state;
-  }).catch((err) => {
-    vectorTableCache.delete(cacheKey);
-    vectorTableExistsCache.delete(cacheKey);
-    throw err;
-  });
-  vectorTableCache.set(cacheKey, statePromise.then((state) => state.table));
-  return statePromise;
-}
-
-async function openWikiVectorTable(dataRoot, config: any = {}, options: any = {}) {
-  return openWikiVectorTableWithState(dataRoot, config, options).then((state) => {
-    const table = state.table;
-    const cacheKey = vectorTableCacheKey(dataRoot, config);
-    if (!table) vectorTableCache.delete(cacheKey);
-    return table;
-  });
-}
-
-async function countWikiVectorRows(table) {
-  if (!table || typeof table.countRows !== 'function') return 0;
-  try {
-    return Math.max(0, Number(await table.countRows()) || 0);
-  } catch {
-    return 0;
-  }
-}
-
-async function listWikiVectorIndices(table) {
-  if (!table || typeof table.listIndices !== 'function') return [];
-  try {
-    const indices = await table.listIndices();
-    return Array.isArray(indices) ? indices : [];
-  } catch {
-    return [];
-  }
-}
-
-function indexExists(indices, column) {
-  const target = String(column || '').trim();
-  return (Array.isArray(indices) ? indices : []).some((row) => {
-    const columns = Array.isArray(row?.columns) ? row.columns.map((value) => String(value || '')) : [];
-    return columns.includes(target) || String(row?.name || '') === `${target}_idx`;
-  });
-}
-
-function vectorIndexPartitions(rowCount) {
-  const count = Math.max(0, Number(rowCount || 0) || 0);
-  return Math.max(64, Math.min(1024, Math.round(Math.sqrt(count))));
-}
-
-async function createWikiVectorIndex(table, column, options: any = {}) {
-  if (!table || typeof table.createIndex !== 'function') return { created: false, skipped: true, reason: 'createIndex_unavailable' };
-  const before = await listWikiVectorIndices(table);
-  if (indexExists(before, column)) return { created: false, skipped: true, reason: 'already_exists' };
-  try {
-    await table.createIndex(column, options);
-    if (typeof table.waitForIndex === 'function') {
-      await table.waitForIndex([`${column}_idx`], 120).catch(() => {});
-    }
-    if (typeof table.prewarmIndex === 'function') {
-      await table.prewarmIndex(`${column}_idx`).catch(() => {});
-    }
-    return { created: true, skipped: false, reason: '' };
-  } catch (err) {
-    return { created: false, skipped: false, reason: err?.message || String(err || 'index_create_failed') };
-  }
-}
-
-async function ensureWikiVectorTableIndexes(table) {
-  const out: any = {
-    rowCount: await countWikiVectorRows(table),
-    vector: { created: false, skipped: true, reason: '' },
-    docId: { created: false, skipped: true, reason: '' }
-  };
-  if (!table) return out;
-  out.docId = await createWikiVectorIndex(table, 'doc_id');
-  if (out.rowCount < WIKI_VECTOR_INDEX_MIN_ROWS) {
-    out.vector = { created: false, skipped: true, reason: `row_count_below_${WIKI_VECTOR_INDEX_MIN_ROWS}` };
-    return out;
-  }
-  const lance = tryLoadLanceModule();
-  const config = lance.loaded?.Index?.ivfPq
-    ? {
-        config: lance.loaded.Index.ivfPq({
-          distanceType: WIKI_VECTOR_DISTANCE_TYPE,
-          numSubVectors: 24,
-          numPartitions: vectorIndexPartitions(out.rowCount)
-        })
-      }
-    : {};
-  out.vector = await createWikiVectorIndex(table, 'vector', config);
-  return out;
-}
-
-async function getWikiVectorDiagnostics(dataRoot, config: any = {}) {
-  const support = getWikiVectorSupportStatus(config);
-  if (!support.ok || !wikiVectorDirExists(dataRoot)) {
-    return {
-      ...support,
-      rowCount: 0,
-      indices: [],
-      vectorIndexReady: false,
-      docIdIndexReady: false
-    };
-  }
-  const table = await openWikiVectorTable(dataRoot, config, null);
-  if (!table) {
-    return {
-      ...support,
-      rowCount: 0,
-      indices: [],
-      vectorIndexReady: false,
-      docIdIndexReady: false
-    };
-  }
-  const [rowCount, indices] = await Promise.all([
-    countWikiVectorRows(table),
-    listWikiVectorIndices(table)
-  ]);
-  return {
-    ...support,
-    rowCount,
-    indices,
-    vectorIndexReady: indexExists(indices, 'vector'),
-    docIdIndexReady: indexExists(indices, 'doc_id')
-  };
-}
-
-async function wikiVectorTableExists(dataRoot, config: any = {}) {
-  if (!isWikiVectorSupportAvailable(config)) return false;
-  if (!wikiVectorDirExists(dataRoot)) return false;
-  const table = await openWikiVectorTable(dataRoot, config, null);
-  return Boolean(table);
-}
-
-function wikiVectorSearchCacheKey(dataRoot, query, limit, cacheVersion = '', config: any = {}) {
-  return [
-    wikiVectorDirKey(dataRoot),
-    wikiVectorTableName(config),
-    WIKI_VECTOR_DISTANCE_TYPE,
-    String(cacheVersion || ''),
-    Math.max(1, Math.min(100, Number(limit || 20))),
-    String(query || '').trim()
-  ].join('\n');
-}
-
-function cloneVectorRows(rows) {
-  return (Array.isArray(rows) ? rows : []).map((row) => ({ ...row }));
-}
-
-function getCachedWikiVectorSearch(key) {
-  const cached = vectorSearchCache.get(key);
-  if (!cached) return null;
-  if (Date.now() - Number(cached.createdAt || 0) > WIKI_VECTOR_SEARCH_CACHE_TTL_MS) {
-    vectorSearchCache.delete(key);
-    return null;
-  }
-  return cloneVectorRows(cached.rows);
-}
-
-function setCachedWikiVectorSearch(key, rows) {
-  vectorSearchCache.set(key, {
-    createdAt: Date.now(),
-    rows: cloneVectorRows(rows)
-  });
-  while (vectorSearchCache.size > WIKI_VECTOR_SEARCH_CACHE_MAX) {
-    const firstKey = vectorSearchCache.keys().next().value;
-    if (!firstKey) break;
-    vectorSearchCache.delete(firstKey);
-  }
-}
-
-function clearWikiVectorSearchCache(dataRoot) {
-  const prefix = `${wikiVectorDirKey(dataRoot)}\n`;
-  for (const key of Array.from(vectorSearchCache.keys())) {
-    if (String(key).startsWith(prefix)) vectorSearchCache.delete(key);
-  }
 }
 
 function normalizeEmbeddingVector(raw, expectedDimensions, options: any = {}) {
@@ -1387,27 +991,111 @@ async function embedTexts(texts, config: any = {}, options: any = {}) {
 function embeddingTextBatchSizeFor(config: any = {}) {
   const cfg = normalizeWikiEmbeddingConfig(config);
   if (cfg.provider === 'local_transformers') {
-    return cfg.device === 'cpu'
+    const deviceLimit = cfg.device === 'cpu'
       ? LOCAL_TRANSFORMERS_CPU_EMBEDDING_TEXT_BATCH_MAX
       : LOCAL_TRANSFORMERS_WEBGPU_EMBEDDING_TEXT_BATCH_MAX;
+    return Math.max(1, Math.min(deviceLimit, cfg.maxBatchSize, Math.floor(cfg.maxBatchTokens / E5_MAX_TOKENS)));
   }
-  if (cfg.provider === 'openai_compatible') return OPENAI_COMPATIBLE_EMBEDDING_TEXT_BATCH_MAX;
+  if (cfg.provider === 'openai_compatible') {
+    return Math.max(1, Math.min(OPENAI_COMPATIBLE_EMBEDDING_TEXT_BATCH_MAX, cfg.maxBatchSize));
+  }
   return OPENAI_COMPATIBLE_EMBEDDING_TEXT_BATCH_MAX;
 }
 
-async function embedDocumentTextsBatched(texts, config: any = {}) {
+function embeddingBatchPressureError(error) {
+  return /out[ -]?of[ -]?memory|\boom\b|allocat|buffer.*(?:large|size)|webgpu.*(?:device|memory)|device.*lost|resource.*exhaust/i
+    .test(String(error?.message || error || ''));
+}
+
+function embeddingBatchStateFor(cfg, ceiling) {
+  const key = localEmbeddingRuntimeStatusKey(cfg) || `${cfg.provider}:${cfg.model}:${cfg.device}:${cfg.dtype}`;
+  if (!adaptiveEmbeddingBatchState.has(key)) {
+    adaptiveEmbeddingBatchState.set(key, {
+      key,
+      size: Math.max(1, Math.min(ceiling, cfg.batchSize)),
+      ceiling,
+      configuredCeiling: ceiling,
+      pressureLimit: 0,
+      successes: 0,
+      fallbackCount: 0,
+      lastError: ''
+    });
+  }
+  const state = adaptiveEmbeddingBatchState.get(key);
+  state.configuredCeiling = ceiling;
+  state.ceiling = state.pressureLimit > 0 ? Math.min(ceiling, state.pressureLimit) : ceiling;
+  state.size = Math.max(1, Math.min(state.ceiling, state.size));
+  return state;
+}
+
+function getEmbeddingBatchRuntimeStatus(config: any = {}) {
+  const cfg = normalizeWikiEmbeddingConfig(config);
+  const key = localEmbeddingRuntimeStatusKey(cfg) || `${cfg.provider}:${cfg.model}:${cfg.device}:${cfg.dtype}`;
+  const state = adaptiveEmbeddingBatchState.get(key);
+  return state ? { ...state } : null;
+}
+
+async function embedDocumentTextsBatched(texts, config: any = {}, options: any = {}) {
   const cfg = normalizeWikiEmbeddingConfig(config);
   const cleanTexts = (Array.isArray(texts) ? texts : [texts]).map((text) => String(text || ''));
   if (!cleanTexts.length) return [];
-  const batchSize = Math.max(1, embeddingTextBatchSizeFor(cfg));
+  const requestedBatchSize = Number(options.maxBatchSize || options.batchSize || 0);
+  const ceiling = Math.max(1, Math.min(
+    embeddingTextBatchSizeFor(cfg),
+    Number.isFinite(requestedBatchSize) && requestedBatchSize > 0
+      ? Math.floor(requestedBatchSize)
+      : Number.MAX_SAFE_INTEGER
+  ));
+  const state = embeddingBatchStateFor(cfg, ceiling);
+  if (cfg.batchMode === 'fixed') state.size = Math.max(1, Math.min(ceiling, cfg.batchSize));
   const vectors = [];
-  for (let offset = 0; offset < cleanTexts.length; offset += batchSize) {
+  let offset = 0;
+  while (offset < cleanTexts.length) {
+    const batchSize = Math.max(1, Math.min(state.size, cleanTexts.length - offset));
     const batchTexts = cleanTexts.slice(offset, offset + batchSize);
-    const batchVectors = await embedTexts(batchTexts, cfg, { inputType: 'document' });
-    if (!Array.isArray(batchVectors) || batchVectors.length !== batchTexts.length) {
-      throw new Error(`embedding_count_mismatch:${batchTexts.length}:${Array.isArray(batchVectors) ? batchVectors.length : 0}`);
+    const startedAt = performance.now();
+    try {
+      const batchVectors = await embedTexts(batchTexts, cfg, { inputType: 'document' });
+      if (!Array.isArray(batchVectors) || batchVectors.length !== batchTexts.length) {
+        throw new Error(`embedding_count_mismatch:${batchTexts.length}:${Array.isArray(batchVectors) ? batchVectors.length : 0}`);
+      }
+      vectors.push(...batchVectors);
+      offset += batchTexts.length;
+      state.successes += 1;
+      state.lastError = '';
+      const elapsedMs = performance.now() - startedAt;
+      options.onBatch?.({
+        batchSize: batchTexts.length,
+        elapsedMs,
+        textsPerSecond: batchTexts.length * 1000 / Math.max(1, elapsedMs),
+        completed: offset,
+        total: cleanTexts.length,
+        fallbackCount: state.fallbackCount
+      });
+      if (cfg.batchMode === 'auto' && state.successes >= 4 && state.size < ceiling) {
+        state.size = Math.min(ceiling, Math.max(state.size + 4, state.size * 2));
+        state.successes = 0;
+      }
+    } catch (error) {
+      if (cfg.batchMode !== 'auto' || batchSize <= 1 || !embeddingBatchPressureError(error)) throw error;
+      state.size = Math.max(1, Math.floor(batchSize / 2));
+      state.pressureLimit = state.pressureLimit > 0
+        ? Math.min(state.pressureLimit, state.size)
+        : state.size;
+      state.ceiling = Math.min(state.ceiling, state.pressureLimit);
+      state.successes = 0;
+      state.fallbackCount += 1;
+      state.lastError = String(error?.message || error || '').slice(0, 500);
+      options.onBatch?.({
+        batchSize,
+        elapsedMs: performance.now() - startedAt,
+        completed: offset,
+        total: cleanTexts.length,
+        fallbackCount: state.fallbackCount,
+        fallbackTo: state.size,
+        error: state.lastError
+      });
     }
-    vectors.push(...batchVectors);
   }
   return vectors;
 }
@@ -1426,6 +1114,7 @@ async function closeLocalEmbeddingRuntimes() {
   localEmbeddingPipelineCache.clear();
   localEmbeddingTokenizerCache.clear();
   localEmbeddingRuntimeStatusByKey.clear();
+  adaptiveEmbeddingBatchState.clear();
   for (const runtime of runtimes) {
     for (const target of [runtime.extractor, runtime.model, runtime.tokenizer]) {
       if (target && typeof target.dispose === 'function') {
@@ -1440,314 +1129,14 @@ async function closeLocalEmbeddingRuntimes() {
   return { ok: errors.length === 0, closed: runtimes.length, errors };
 }
 
-async function rowsForDocs(docs, config: any = {}) {
-  const cfg = normalizeWikiEmbeddingConfig(config);
-  const cleanDocs = (Array.isArray(docs) ? docs : [docs]).filter((doc) => doc && String(doc.id || '').trim());
-  if (!cleanDocs.length) return [];
-  const chunkItems = [];
-  for (const doc of cleanDocs) {
-    const chunks = await buildWikiVectorChunks(doc, cfg);
-    chunks.forEach((chunk) => chunkItems.push({ doc, chunk }));
-  }
-  if (!chunkItems.length) return [];
-  const texts = chunkItems.map((item) => item.chunk.text);
-  const vectors = await embedDocumentTextsBatched(texts, cfg);
-  return chunkItems.map(({ doc, chunk }, index) => ({
-    chunk_id: String(chunk.chunk_id || ''),
-    doc_id: String(doc.id || ''),
-    chunk_index: Number(chunk.chunk_index || 0),
-    start_offset: Number(chunk.start_offset || 0),
-    end_offset: Number(chunk.end_offset || 0),
-    indexed_revision: Math.max(0, Number(doc.revision || 0) || 0),
-    embedding_provider: cfg.provider,
-    embedding_model: cfg.model,
-    embedding_dimensions: cfg.dimensions,
-    vector: vectors[index]
-  }));
-}
-
-function docIdDeleteFilter(docIds) {
-  const ids = [
-    ...new Set(
-      (Array.isArray(docIds) ? docIds : [docIds])
-        .map((id) => String(id || '').trim())
-        .filter(Boolean)
-    )
-  ];
-  if (!ids.length) return '';
-  return ids.map((id) => `doc_id = '${escapeSqlString(id)}'`).join(' OR ');
-}
-
-async function upsertWikiVectorDocs(dataRoot, docs, config: any = {}, options: any = {}) {
-  const cfg = normalizeWikiEmbeddingConfig(config);
-  const writeOptions = asObject(options);
-  const appendOnly = writeOptions.appendOnly === true;
-  const deferIndexes = writeOptions.deferIndexes === true;
-  const support = getWikiVectorSupportStatus(cfg);
-  if (!support.ok) {
-    throw new Error(vectorUnavailableError(support));
-  }
-  const rows = await rowsForDocs(docs, cfg);
-  if (!rows.length) return { ok: true, count: 0, doc_ids: [], indexed_revisions: {}, vector_hashes: {} };
-  const state = await openWikiVectorTableWithState(dataRoot, cfg, { createRows: rows });
-  const table = state.table;
-  if (!table) throw new Error('wiki_lancedb_table_unavailable');
-  if (!state.created && !appendOnly && typeof table.delete === 'function') {
-    await table.delete(docIdDeleteFilter(rows.map((row) => row.doc_id)));
-  }
-  if (!state.created && typeof table.add !== 'function') {
-    throw new Error('wiki_lancedb_add_unavailable');
-  }
-  if (!state.created) await table.add(rows);
-  if (!deferIndexes) await ensureWikiVectorTableIndexes(table).catch(() => null);
-  clearWikiVectorSearchCache(dataRoot);
-  clearWikiVectorTableExistsCache(dataRoot);
-  return {
-    ok: true,
-    count: rows.length,
-    mode: String(writeOptions.mode || 'incremental'),
-    append_only: appendOnly,
-    deferred_indexes: deferIndexes,
-    doc_ids: [...new Set(rows.map((row) => row.doc_id))],
-    indexed_revisions: Object.fromEntries(rows.map((row) => [row.doc_id, row.indexed_revision])),
-    vector_hashes: Object.fromEntries(rows.map((row) => [row.doc_id, '']))
-  };
-}
-
-async function finalizeWikiVectorWrites(dataRoot, config: any = {}, options: any = {}) {
-  const cfg = normalizeWikiEmbeddingConfig(config);
-  const writeOptions = asObject(options);
-  const mode = String(writeOptions.mode || 'incremental');
-  const writeBatches = Math.max(0, Math.floor(Number(writeOptions.writeBatches || 0)));
-  const recoveredFinalizePending = Math.max(
-    0,
-    Math.floor(Number(writeOptions.recoveredFinalizePending || 0))
-  );
-  if (!wikiVectorDirExists(dataRoot)) {
-    return { ok: true, skipped: true, reason: 'vector_dir_missing', mode, writeBatches };
-  }
-  const table = await openWikiVectorTable(dataRoot, cfg, null);
-  if (!table) {
-    return { ok: true, skipped: true, reason: 'vector_table_missing', mode, writeBatches };
-  }
-  const shouldOptimize = mode === 'full_rebuild' || writeBatches >= 20 || recoveredFinalizePending >= 20;
-  let optimized = false;
-  if (shouldOptimize && typeof table.optimize === 'function') {
-    await table.optimize();
-    optimized = true;
-  }
-  const indexes = await ensureWikiVectorTableIndexes(table);
-  const indexFailures = [indexes.docId, indexes.vector]
-    .filter((result) => result && result.created === false && result.skipped === false)
-    .map((result) => String(result.reason || 'index_create_failed'));
-  if (indexFailures.length > 0) {
-    throw new Error(`wiki_vector_finalize_index_failed:${indexFailures.join(' | ')}`);
-  }
-  clearWikiVectorSearchCache(dataRoot);
-  clearWikiVectorTableExistsCache(dataRoot);
-  return {
-    ok: true,
-    skipped: false,
-    mode,
-    writeBatches,
-    optimized,
-    indexes
-  };
-}
-
-async function deleteWikiVectorDoc(dataRoot, docId, config: any = {}) {
-  const out = await deleteWikiVectorDocs(dataRoot, [docId], config);
-  return { ok: true, skipped: out.skipped, doc_id: String(docId || '') };
-}
-
-async function deleteWikiVectorDocs(dataRoot, docIds, config: any = {}) {
-  const cfg = normalizeWikiEmbeddingConfig(config);
-  const ids = (Array.isArray(docIds) ? docIds : [docIds]).map((id) => String(id || '').trim()).filter(Boolean);
-  if (!ids.length) return { ok: true, count: 0, skipped: true };
-  if (!isWikiVectorSupportAvailable(cfg)) {
-    clearWikiVectorSearchCache(dataRoot);
-    return { ok: true, count: ids.length, skipped: true };
-  }
-  if (!wikiVectorDirExists(dataRoot)) {
-    clearWikiVectorSearchCache(dataRoot);
-    return { ok: true, count: ids.length, skipped: true };
-  }
-  const table = await openWikiVectorTable(dataRoot, cfg, null);
-  if (!table) {
-    clearWikiVectorSearchCache(dataRoot);
-    return { ok: true, count: ids.length, skipped: true };
-  }
-  if (typeof table.delete !== 'function') {
-    throw new Error('wiki_lancedb_delete_unavailable');
-  }
-  await table.delete(docIdDeleteFilter(ids));
-  clearWikiVectorSearchCache(dataRoot);
-  return { ok: true, count: ids.length, skipped: false };
-}
-
-async function resetWikiVectorIndex(dataRoot, config: any = {}) {
-  const cfg = normalizeWikiEmbeddingConfig(config);
-  const support = getWikiVectorSupportStatus(cfg);
-  if (!support.ok) {
-    throw new Error(vectorUnavailableError(support));
-  }
-  await closeWikiVectorDbs(dataRoot);
-  if (!wikiVectorDirExists(dataRoot)) {
-    clearWikiVectorSearchCache(dataRoot);
-    clearWikiVectorTableExistsCache(dataRoot);
-    return { ok: true, dropped: false, tableName: wikiVectorTableName(cfg) };
-  }
-  const db = await openWikiVectorDb(dataRoot, { create: false });
-  if (!db) {
-    clearWikiVectorSearchCache(dataRoot);
-    clearWikiVectorTableExistsCache(dataRoot);
-    return { ok: true, dropped: false, tableName: wikiVectorTableName(cfg) };
-  }
-  const tableName = wikiVectorTableName(cfg);
-  const names = (await db.tableNames()) || [];
-  const vectorTableNames = names.filter((name) => String(name || '').startsWith('wiki_docs_'));
-  if (vectorTableNames.length && typeof db.dropTable !== 'function') {
-    throw new Error('wiki_lancedb_drop_table_unavailable');
-  }
-  let dropped = false;
-  for (const name of vectorTableNames) {
-    if (name !== tableName) {
-      await db.dropTable(name).catch(() => {});
-      dropped = true;
-    }
-  }
-  if (!names.includes(tableName)) {
-    clearWikiVectorSearchCache(dataRoot);
-    clearWikiVectorTableExistsCache(dataRoot);
-    return { ok: true, dropped, tableName };
-  }
-  await db.dropTable(tableName);
-  dropped = true;
-  await closeWikiVectorDbs(dataRoot);
-  clearWikiVectorSearchCache(dataRoot);
-  clearWikiVectorTableExistsCache(dataRoot);
-  return { ok: true, dropped, tableName };
-}
-
-async function searchWikiVectorDocs(dataRoot, query, options: any = {}) {
-  const config = options.embeddingConfig || options.config || options.wikiConfig || options;
-  if (!isWikiVectorSupportAvailable(config)) return [];
-  if (!wikiVectorDirExists(dataRoot)) return [];
-  const limit = Math.max(1, Math.min(100, Number(options.limit || 20)));
-  const cacheKey = wikiVectorSearchCacheKey(dataRoot, query, limit, options.cacheVersion, config);
-  const cachedRows = getCachedWikiVectorSearch(cacheKey);
-  if (cachedRows) return cachedRows;
-  const table = await openWikiVectorTable(dataRoot, config, null);
-  if (!table) return [];
-  if (typeof table.search !== 'function') {
-    throw new Error('wiki_lancedb_search_unavailable');
-  }
-  const [vector] = await embedTexts([query], config, { inputType: 'query' });
-  let vectorQuery = table.search(vector);
-  if (typeof vectorQuery.distanceType === 'function') {
-    vectorQuery = vectorQuery.distanceType(WIKI_VECTOR_DISTANCE_TYPE);
-  }
-  if (typeof vectorQuery.nprobes === 'function') {
-    vectorQuery = vectorQuery.nprobes(WIKI_VECTOR_INDEX_NPROBES);
-  }
-  if (typeof vectorQuery.refineFactor === 'function') {
-    vectorQuery = vectorQuery.refineFactor(WIKI_VECTOR_INDEX_REFINE_FACTOR);
-  }
-  if (typeof vectorQuery.select === 'function') {
-    vectorQuery = vectorQuery.select(WIKI_VECTOR_RESULT_COLUMNS);
-  }
-  const rows = await vectorQuery.limit(limit).toArray();
-  const out = rows.map((row, index) => ({
-    chunk_id: String(row.chunk_id || ''),
-    doc_id: String(row.doc_id || ''),
-    chunk_index: Number(row.chunk_index || 0),
-    start_offset: Number(row.start_offset || 0),
-    end_offset: Number(row.end_offset || 0),
-    indexed_revision: Number(row.indexed_revision || 0),
-    metric: WIKI_VECTOR_DISTANCE_TYPE,
-    distance: Number.isFinite(Number(row._distance)) ? Number(row._distance) : index,
-    score: Number.isFinite(Number(row._distance)) ? Number(row._distance) : index
-  }));
-  setCachedWikiVectorSearch(cacheKey, out);
-  return cloneVectorRows(out);
-}
-
-function cacheKeyMatchesDataRoot(cacheKey, dataRoot) {
-  if (!dataRoot) return true;
-  return String(cacheKey || '').startsWith(`${wikiVectorDirKey(dataRoot)}\n`) || String(cacheKey || '') === wikiVectorDirKey(dataRoot);
-}
-
-async function closeResolvedHandle(handle, closeErrors) {
-  try {
-    const resolved = await handle;
-    if (resolved && typeof resolved.close === 'function') {
-      await resolved.close();
-      return true;
-    }
-  } catch (err) {
-    closeErrors.push(err && err.message ? err.message : String(err || 'close_failed'));
-  }
-  return false;
-}
-
-async function closeWikiVectorDbs(dataRoot = null) {
-  const closeErrors = [];
-  const closedTables = new Set();
-  const closedDbs = new Set();
-  for (const [key, tablePromise] of Array.from(vectorTableCache.entries())) {
-    if (!cacheKeyMatchesDataRoot(key, dataRoot)) continue;
-    vectorTableCache.delete(key);
-    const table = await Promise.resolve(tablePromise).catch((err) => {
-      closeErrors.push(err && err.message ? err.message : String(err || 'table_close_failed'));
-      return null;
-    });
-    if (!table || closedTables.has(table)) continue;
-    closedTables.add(table);
-    await closeResolvedHandle(Promise.resolve(table), closeErrors);
-  }
-  for (const [key, dbPromise] of Array.from(vectorDbCache.entries())) {
-    if (!cacheKeyMatchesDataRoot(key, dataRoot)) continue;
-    vectorDbCache.delete(key);
-    const db = await Promise.resolve(dbPromise).catch((err) => {
-      closeErrors.push(err && err.message ? err.message : String(err || 'db_close_failed'));
-      return null;
-    });
-    if (!db || closedDbs.has(db)) continue;
-    closedDbs.add(db);
-    await closeResolvedHandle(Promise.resolve(db), closeErrors);
-  }
-  if (dataRoot) {
-    clearWikiVectorSearchCache(dataRoot);
-    clearWikiVectorTableExistsCache(dataRoot);
-    vectorConfigFingerprintByDir.delete(wikiVectorDirKey(dataRoot));
-  } else {
-    vectorSearchCache.clear();
-    vectorTableExistsCache.clear();
-    vectorConfigFingerprintByDir.clear();
-  }
-  return {
-    ok: closeErrors.length === 0,
-    closedTables: closedTables.size,
-    closedDbs: closedDbs.size,
-    errors: closeErrors
-  };
-}
-
 module.exports = {
   getWikiVectorSupportStatus,
   isWikiEmbeddingEnabled,
-  wikiVectorHash,
+  buildWikiVectorChunks,
   embedTexts,
   embedTextsDirect,
-  upsertWikiVectorDocs,
-  finalizeWikiVectorWrites,
-  deleteWikiVectorDocs,
-  deleteWikiVectorDoc,
-  resetWikiVectorIndex,
-  wikiVectorTableExists,
-  searchWikiVectorDocs,
-  getWikiVectorDiagnostics,
-  closeWikiVectorDbs,
+  embedDocumentTextsBatched,
+  getEmbeddingBatchRuntimeStatus,
   closeLocalEmbeddingRuntimes,
   localEmbeddingRuntimeStatusKey,
   setLocalEmbeddingRunner,

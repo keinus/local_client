@@ -299,7 +299,7 @@ function bindAdminEvents({
     }
     const fullRebuildVectorButton = event.target.closest('#adminFullRebuildVectorIndexBtn');
     if (fullRebuildVectorButton) {
-      if (!window.confirm('전체 Vector 색인을 다시 생성하시겠습니까? 완료될 때까지 검색 품질과 시스템 부하에 영향을 줄 수 있습니다.')) return;
+      if (!window.confirm('전체 검색 색인을 별도 프로세스에서 다시 생성하시겠습니까? 처리량 모드는 GPU와 디스크 부하가 커질 수 있습니다.')) return;
       void rebuildAdminVectorIndex(true);
       return;
     }
@@ -389,6 +389,7 @@ function bindAdminEvents({
     'adminRagMcpSearchEnabled',
     'adminUpstreamTimeoutMs',
     'adminWikiSemanticSearchEnabled',
+    'adminWikiGraphEnabled',
     'adminWikiIncludeNeedsRefreshInRag',
     'adminWikiEmbeddingTimeoutMs',
     'adminLogLevel',

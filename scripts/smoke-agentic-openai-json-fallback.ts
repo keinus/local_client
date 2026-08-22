@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { once } = require('node:events');
 const { startProviderServer } = require('../src/providerServer');
-const { initWiki, createWikiDoc } = require('../src/wikiStore');
+const { initWiki, createWikiDoc, retrySearchIndexQueue } = require('../src/wikiStore');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 const { runAgenticLoop } = require('../src/agentic/agenticLoop');
 const { requestToolChat } = require('../src/agentic/openAiToolClient');
@@ -351,7 +351,7 @@ async function startEmptyStreamUpstream() {
   };
 }
 
-function startProvider({ upstream, dataRoot }) {
+function startProvider({ upstream, dataRoot, wikiConfig }) {
   const providerKey = 'provider-smoke-key';
   const provider = startProviderServer({
     host: '127.0.0.1',
@@ -374,7 +374,7 @@ function startProvider({ upstream, dataRoot }) {
         rag: {
           enabledDefault: false
         },
-        wiki: {}
+        wiki: wikiConfig
       }
     })
   });
@@ -384,9 +384,16 @@ function startProvider({ upstream, dataRoot }) {
 async function main() {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-agentic-json-fallback-'));
   const workspaceRoot = path.join(dataRoot, 'agentic-workspace');
+  const wikiConfig = {
+    searchSyncMode: 'manual',
+    semanticSearchEnabled: false,
+    annEnabled: false,
+    embeddingProvider: 'disabled'
+  };
+  const config = { wiki: wikiConfig };
   fs.mkdirSync(workspaceRoot, { recursive: true });
   const workspace = ensureAgenticWorkspace(dataRoot, workspaceRoot);
-  initWiki(dataRoot);
+  initWiki(dataRoot, config);
   createWikiDoc(dataRoot, {
     layer: 'wiki',
     type: 'concept',
@@ -394,11 +401,12 @@ async function main() {
     title: 'Fallback Target',
     summary: 'Fallback target evidence.',
     bodyMarkdown: '# Fallback Target\n\nFallback target body.'
-  });
+  }, config);
+  await retrySearchIndexQueue(dataRoot, { limit: 100 }, config);
 
   const upstream = await startJsonFallbackUpstream();
   const legacyUpstream = await startLegacyInvalidFallbackUpstream();
-  const { provider, providerKey } = startProvider({ upstream, dataRoot });
+  const { provider, providerKey } = startProvider({ upstream, dataRoot, wikiConfig });
   await once(provider, 'listening');
   const baseUrl = `http://127.0.0.1:${provider.address().port}`;
 
@@ -434,14 +442,15 @@ async function main() {
       title: 'Legacy Fallback Target',
       summary: 'Legacy fallback target evidence.',
       bodyMarkdown: '# Legacy Fallback Target\n\nLegacy fallback target body.'
-    });
+    }, config);
+    await retrySearchIndexQueue(dataRoot, { limit: 100 }, config);
     const legacy = await runAgenticLoop({
       runtime: {
         baseUrl: legacyUpstream.baseUrl,
         model: 'llama-3.1-8b-instruct'
       },
       dataRoot,
-      wikiConfig: {},
+      wikiConfig,
       messages: [{ role: 'user', content: 'Use local evidence for legacy fallback target.' }],
       maxSteps: 4
     });
@@ -457,7 +466,7 @@ async function main() {
           model: 'llama-3.1-8b-instruct'
         },
         dataRoot,
-        wikiConfig: {},
+        wikiConfig,
         messages: [{ role: 'user', content: 'Return a live final answer.' }],
         maxSteps: 2,
         onEvent: (event) => liveEvents.push(event)
@@ -491,7 +500,7 @@ async function main() {
           model: 'gpt-4o-mini'
         },
         dataRoot,
-        wikiConfig: {},
+        wikiConfig,
         messages: [{ role: 'user', content: 'Search local evidence with a native tool.' }],
         maxSteps: 3,
         onEvent: (event) => nativeToolEvents.push(event)

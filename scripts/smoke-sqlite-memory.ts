@@ -165,11 +165,11 @@ CREATE TABLE history_messages (
     historyRetentionDays: 30,
     historyKeepThreads: 1,
     historyMessagesPerThread: 2,
-    vacuum: false,
-    optimizeFts: false
+    vacuum: false
   });
   assert(skipMaintenance.vacuumSkipped === true, 'maintenance should report skipped vacuum when requested');
-  assert(skipMaintenance.optimizedFtsTables === 0, 'maintenance should skip FTS optimize when requested');
+  assert(!Object.prototype.hasOwnProperty.call(skipMaintenance, 'optimizedFtsTables'),
+    'SQLite maintenance should not expose removed Wiki FTS maintenance state');
 
   closeAppDb(dataRoot, config);
   console.log(JSON.stringify({ ok: true, mode: dirtyEstimate.mode, flushSkipped: flush.skipped, maintenance }));

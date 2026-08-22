@@ -187,14 +187,15 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 | PRD-RAG-003 | 답변에는 `[D#]` citation을 표시할 수 있어야 한다. | P0 |
 | PRD-RAG-004 | 사용자는 citation modal에서 근거 문서를 확인할 수 있어야 한다. | P0 |
 | PRD-RAG-005 | RAG trace는 검색, 포함, 생략, budget 정보를 제공해야 한다. | P1 |
-| PRD-RAG-006 | semantic vector가 실패해도 BM25/trigram 검색은 계속 동작해야 한다. | P0 |
-| PRD-RAG-007 | 검색은 E5 semantic tier, BM25/trigram-only fallback, graph-only fallback 순서를 유지하고 Top-K 선택 뒤 본문을 hydrate해야 한다. | P0 |
+| PRD-RAG-006 | ANN 또는 embedding이 실패해도 LanceDB BM25/n-gram/exact/graph 검색은 계속 동작해야 한다. | P0 |
+| PRD-RAG-007 | 검색은 LanceDB의 ANN, BM25, n-gram, scalar/label-list filter, graph와 weighted RRF를 사용하고 current revision의 matched chunk만 반환해야 한다. 검색 요청 중 SQLite hydrate를 수행하지 않아야 한다. | P0 |
 | PRD-RAG-008 | upstream body budget 초과 시 context/history fitting을 수행해야 한다. | P0 |
 | PRD-RAG-009 | 기본 검색과 RAG는 freshness가 `current`인 Wiki만 사용하고 `needs_refresh` 또는 충돌 page는 검토·적용 전까지 후보에서 제외해야 한다. | P0 |
 | PRD-RAG-010 | Chat RAG는 명시적으로 자동 승인된 read-only 데이터 MCP 검색 결과를 기존 citation/budget 경로에 포함하고 MCP 실패 시 Wiki-only로 계속해야 한다. | P0 |
 | PRD-RAG-011 | Chat과 Agentic은 최대 4개의 image/text attachment를 받아야 하며, 크기·MIME·binary 여부를 renderer와 main 경계에서 제한해야 한다. | P1 |
 | PRD-RAG-012 | Chat UI는 attachment가 있는 요청에서 통합 RAG를 비활성화해 첨부 해석과 archive 검색을 암묵적으로 혼합하지 않아야 한다. | P1 |
 | PRD-RAG-013 | Chat과 Agentic은 현재 렌더링된 대화 안에서 일치 결과를 이동하는 conversation find를 제공해야 한다. | P1 |
+| PRD-RAG-014 | 문서 projection은 lexical/graph/head를 vector보다 먼저 확정해 embedding 지연 중에도 검색 가능해야 하며, vector 작업은 durable queue에서 재개할 수 있어야 한다. | P0 |
 
 ### 7.4 Provider gateway
 
@@ -276,16 +277,17 @@ Agentic session, memory, approval, process 상태는 앱의 `data/agentic` home�
 - semantic vector, upstream stream, Agentic tool call 실패는 구조화된 오류 또는 fallback으로 처리한다.
 - 앱 시작 실패는 bootstrap error log에 남긴다.
 - 긴 RAG/history 요청은 upstream body budget fitting을 거친다.
-- MCP, embedding, automatic vector drain은 앱 소유 utility process에서 격리하고 비정상 종료 후 다음 요청에서 재생성한다.
-- 앱 종료는 Provider, IPC job, MCP/vector/embedding process, LanceDB와 SQLite를 순서대로 정리하고 진행 상태를 renderer에 표시한다.
+- MCP, embedding, automatic search projection drain은 앱 소유 utility process에서 격리하고 비정상 종료 후 다음 요청에서 재생성한다.
+- 앱 종료는 Provider, IPC job, MCP/search projection/embedding process, LanceDB와 SQLite를 순서대로 정리하고 진행 상태를 renderer에 표시한다.
 - smoke script로 주요 회귀를 재현할 수 있어야 한다.
 
 ### 8.4 Performance
 
 - RAG 검색은 worker에서 수행해 UI blocking을 피한다.
-- automatic vector drain은 utility process에서 수행하고, 명시적 vector sync/rebuild와 import는 취소 가능한 job 흐름을 따른다.
+- automatic search projection drain은 utility process에서 수행하고, 명시적 projection drain/rebuild와 import는 취소 가능한 job 흐름을 따른다.
+- embedding은 장치·token 상한 안에서 동적 batch 축소를 지원하고, projection은 bounded pipeline과 fingerprint 기반 embedding cache를 사용해야 한다.
 - MCP server connection과 discovery cache는 Chat RAG, Agentic, approval replay, Admin 사이에서 재사용한다.
-- semantic 후보 상한은 60, metadata union 상한은 100으로 제한하고 최종 Top-K만 hydrate한다.
+- channel별 후보 상한을 적용하고 final RRF 상위 후보만 head 검증과 matched-chunk fetch를 수행한다.
 - locked 검색 평가는 Hit@5 `>= 0.70`, nDCG@5 `>= 0.4876322040467079`, hard-negative pair accuracy `>= 0.50`, hard-negative outrank rate `<= 0.40`을 만족해야 한다.
 - locked latency는 warm search p95 `<= 200 ms`, semantic-first ranking p95 `<= 1 ms`를 만족해야 한다.
 - 언어 slice Hit@5/nDCG@5 하한은 `ko-ko` `0.7666666666666667/0.5392236128228967`, `en-en` `0.90/0.7112411471351603`, `ko-en` `0.30/0.13984282650573865`, `en-ko` `0.35/0.24913457201178443`, exact `1.00/0.8436111914157038`이다.
@@ -343,12 +345,12 @@ README는 다음 순서로 읽혀야 한다.
 ### 11.1 현재 구현 범위
 
 - `사유 기록` 표시명과 `PersonalArchive` artifact naming
-- SQLite 기반 raw/Wiki/history와 revision·freshness·change set 관리
-- FTS/trigram fallback, bundled E5 semantic-first ranking, citation-aware RAG
+- SQLite 기반 raw/Wiki/history와 revision·freshness·change set·durable projection queue 관리
+- LanceDB ANN/BM25/n-gram/graph weighted-RRF 검색과 citation-aware matched-chunk RAG
 - Chat/Agentic image·text attachment와 conversation find
 - workspace-scoped Agentic runtime, thread model lock, approval replay, skills와 slash command
 - stdio MCP ZIP/manifest/manual 설치, persistent connection reuse, Agentic full capability와 read-only Chat RAG
-- embedding, automatic vector drain, MCP utility process와 graceful shutdown
+- embedding, automatic search projection drain, MCP utility process와 graceful shutdown
 - Windows installer/portable/zip, Linux package와 app.asar-only release 흐름
 
 ### 11.2 후속 범위
@@ -370,7 +372,7 @@ README는 다음 순서로 읽혀야 한다.
 
 ### Phase 2. Retrieval and Agentic foundation — 완료
 
-- local semantic-first vector search와 context budget fitting
+- LanceDB hybrid weighted-RRF search와 context budget fitting
 - workspace Agentic, approval replay, session/memory/process/skills
 - Wiki lifecycle, materialize, change set, import/export
 

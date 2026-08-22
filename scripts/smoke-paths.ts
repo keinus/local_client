@@ -34,8 +34,7 @@ function main() {
     'secrets',
     path.join('attachments', 'chat'),
     'doc_kb',
-    'wiki_assets',
-    'wiki_vectors'
+    'wiki_assets'
   ];
   for (const d of required) {
     assert(fs.existsSync(path.join(tempRoot, d)), `missing dir: ${d}`);

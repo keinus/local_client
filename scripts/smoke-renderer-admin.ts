@@ -95,9 +95,25 @@ function checkConfigFormConstruction() {
     'adminUpstreamMaxBytes',
     'adminReversePacking',
     'adminWikiSemanticSearchEnabled',
+    'adminWikiAnnLimit',
+    'adminWikiBm25Limit',
+    'adminWikiNgramLimit',
+    'adminWikiGraphEnabled',
+    'adminWikiGraphTotalLimit',
+    'adminWikiRrfK',
+    'adminWikiAnnWeight',
+    'adminWikiBm25Weight',
+    'adminWikiNgramWeight',
+    'adminWikiExactWeight',
+    'adminWikiGraphWeight',
     'adminWikiIncludeNeedsRefreshInRag',
     'adminWikiSemanticScoreThreshold',
     'adminWikiEmbeddingTimeoutMs',
+    'adminWikiEmbeddingBatchSize',
+    'adminWikiEmbeddingMaxBatchSize',
+    'adminWikiSearchProjectionPipelineDepth',
+    'adminWikiSearchLexicalFirst',
+    'adminWikiEmbeddingCacheEnabled',
     'adminLogLevel',
     'adminLogRotateMaxBytes',
     'adminLogRotateMaxFiles',
@@ -128,7 +144,10 @@ function checkConfigFormConstruction() {
         'adminRagMcpSearchEnabled',
         'adminReversePacking',
         'adminWikiSemanticSearchEnabled',
+        'adminWikiGraphEnabled',
         'adminWikiIncludeNeedsRefreshInRag',
+        'adminWikiSearchLexicalFirst',
+        'adminWikiEmbeddingCacheEnabled',
         'adminAgenticAlwaysAllow',
         'adminAgenticSkillManageEnabled'
       ].includes(id) ? 'checkbox' : 'text',
@@ -196,6 +215,18 @@ function checkConfigFormConstruction() {
     },
     wiki: {
       semanticSearchEnabled: true,
+      annEnabled: true,
+      annLimit: 60,
+      bm25Limit: 40,
+      ngramLimit: 40,
+      graphEnabled: true,
+      graphTotalLimit: 60,
+      rrfK: 60,
+      annWeight: 1,
+      bm25Weight: 0.85,
+      ngramWeight: 0.7,
+      exactWeight: 1.2,
+      graphWeight: 0.2,
       includeNeedsRefreshInRag: true,
       semanticScoreThreshold: 0.65,
       embeddingProvider: 'local_transformers',
@@ -205,7 +236,14 @@ function checkConfigFormConstruction() {
       embeddingDtype: 'q8',
       embeddingBaseUrl: '',
       embeddingTokenEnv: 'UPSTREAM_BEARER_TOKEN',
-      embeddingTimeoutMs: 61000
+      embeddingTimeoutMs: 61000,
+      embeddingBatchMode: 'auto',
+      embeddingBatchSize: 16,
+      embeddingMaxBatchSize: 32,
+      embeddingMaxBatchTokens: 16384,
+      embeddingCacheEnabled: true,
+      searchLexicalFirst: true,
+      searchProjectionPipelineDepth: 2
     },
     logging: { level: 'DEBUG', rotateMaxBytes: 2097152, rotateMaxFiles: 7 },
     agentic: {
@@ -453,6 +491,7 @@ function checkAdminJobsViewConstruction() {
     'adminVectorProgress',
     'adminRebuildVectorIndexBtn',
     'adminFullRebuildVectorIndexBtn',
+    'adminWikiSearchRebuildExecutionMode',
     'adminDrainVectorSyncBtn',
     'adminPrewarmEmbeddingBtn',
     'adminWikiSemanticSearchEnabled',
@@ -485,12 +524,23 @@ function checkAdminJobsViewConstruction() {
   assertExactKeys(jobsModule, ['createAdminJobsView'], 'Admin jobs module exports changed');
   const drainJob = {
     job_id: 'drain-active',
-    kind: 'wiki_vector_drain',
+    kind: 'wiki_search_drain',
     status: 'running',
-    phase: 'write',
+    phase: 'writing_graph',
     created_at: '2026-08-04T00:00:00.000Z',
     payload: { mode: 'repair' },
-    progress: { current: 2, total: 5, unit: 'docs', processed: 2, remaining: 3, elapsedMs: 2000 },
+    progress: {
+      current: 2,
+      total: 5,
+      unit: 'docs',
+      processed: 2,
+      remaining: 3,
+      elapsedMs: 2000,
+      stageCurrent: 25,
+      stageTotal: 100,
+      stageUnit: 'edges',
+      stageElapsedMs: 1200
+    },
     stats: { processed: 2, remaining: 3, failed: 0 }
   };
   const state = {
@@ -515,24 +565,27 @@ function checkAdminJobsViewConstruction() {
       lanceEnabled: true,
       wikiVectorSupport: {
         ok: true,
-        lanceOk: true,
         embeddingEnabled: true,
         embeddingProvider: 'local_transformers',
         embeddingModel: 'intfloat/multilingual-e5-small',
         embeddingDimensions: 384,
         embeddingDevice: 'auto',
-        embeddingDtype: 'q8',
-        tableName: 'wiki_vectors',
-        rowCount: 2,
-        vectorIndexReady: true,
-        docIdIndexReady: true
+        embeddingDtype: 'q8'
+      },
+      wikiSearchStatus: {
+        ready: true,
+        generation: 1,
+        manifest: { chunks_table: 'wiki_search_chunks_v2_g1' },
+        tables: { chunks: 4, vectors: 4, edges: 1, heads: 2 },
+        required: { bm25: true, ngram: true, ann: true, scalar: true, labels: true },
+        errors: []
       }
     },
     wikiStats: {
-      vectorPending: 3,
-      vectorFailed: 0,
-      vectorQueue: { total: 3, staged: 2, reasons: [{ reason: 'queue_pending', count: 3 }] },
-      vectorReindex: { needed: false, reasons: [] }
+      searchPending: 3,
+      searchFailed: 0,
+      searchState: { activeGeneration: 1, requiresFullRebuild: false, reason: '' },
+      searchSupport: { ok: true }
     }
   };
   const calls = [];
@@ -577,7 +630,7 @@ function checkAdminJobsViewConstruction() {
   ], 'Admin jobs view API changed');
 
   jobsView.renderJobs();
-  assert(elements.jobsList.innerHTML.includes('wiki_vector_drain'), 'Admin job kind rendering changed');
+  assert(elements.jobsList.innerHTML.includes('wiki_search_drain'), 'Admin job kind rendering changed');
   assert(elements.jobsList.innerHTML.includes('data-job-cancel="drain-active"'), 'Admin cancel action changed');
 
   state.jobFilter = 'completed';
@@ -586,11 +639,38 @@ function checkAdminJobsViewConstruction() {
   state.jobFilter = 'all';
 
   jobsView.renderAdminVectorStatus();
-  assert(elements.adminVectorStatusGrid.innerHTML.includes('Semantic vector'), 'Admin vector support rendering changed');
+  assert(elements.adminVectorStatusGrid.innerHTML.includes('LanceDB hybrid search'), 'Admin LanceDB search status rendering changed');
+  assert(elements.adminVectorStatusGrid.innerHTML.includes('BM25 · n-gram · ANN'), 'Admin hybrid index rendering changed');
   jobsView.renderAdminVectorProgress();
   assert(elements.adminVectorProgress.className.includes('warning'), 'Admin vector progress tone changed');
   assert(elements.adminVectorProgress.innerHTML.includes('remaining='), 'Admin vector progress detail changed');
+  assert(elements.adminVectorProgress.innerHTML.includes('stage 25 / 100 edges'), 'Admin graph row progress is missing');
+  assert(elements.adminVectorProgress.innerHTML.includes('stage elapsed=2s'), 'Admin graph heartbeat elapsed time is missing');
   assert(elements.adminDrainVectorSyncBtn.disabled === true, 'Admin vector action disablement changed');
+
+  drainJob.phase = 'chunking';
+  drainJob.progress = {
+    ...drainJob.progress,
+    stageCurrent: 3,
+    stageTotal: 5,
+    stageUnit: 'documents',
+    documentCurrent: 4,
+    documentTotal: 5,
+    documentPath: 'wiki/concepts/fast-token-chunking.md',
+    chunkCurrent: 7,
+    charCurrent: 4096,
+    charTotal: 8192,
+    reusedChunks: true,
+    budgetChecks: 9,
+    documentElapsedMs: 1750
+  } as any;
+  jobsView.renderAdminVectorProgress();
+  assert(elements.adminVectorProgress.innerHTML.includes('doc 4 / 5: wiki/concepts/fast-token-chunking.md'),
+    'Admin document chunking progress is missing');
+  assert(elements.adminVectorProgress.innerHTML.includes('chunks=7') && elements.adminVectorProgress.innerHTML.includes('chunks=reused'),
+    'Admin chunk count/reuse progress is missing');
+  assert(elements.adminVectorProgress.innerHTML.includes('token checks=9') && elements.adminVectorProgress.innerHTML.includes('doc elapsed=2s'),
+    'Admin tokenizer/document timing progress is missing');
 
   jobsView.setJobControls({ activeJob: drainJob });
   assert(elements.cancelJobId.value === 'drain-active' && elements.jobFilter.value === 'all', 'Admin job controls changed');
@@ -989,7 +1069,7 @@ function checkAdminSettingsSearchAndDraft() {
     'ADMIN_SETTING_FIELDS', 'adminSettingById', 'groupAdminSearchResults',
     'searchAdminSettings'
   ], 'Admin search exports changed');
-  assert(searchModule.ADMIN_SETTING_FIELDS.length === 34, 'tracked Admin field count changed');
+  assert(searchModule.ADMIN_SETTING_FIELDS.length === 50, 'tracked Admin field count changed');
   assert(
     searchModule.searchAdminSettings('timeout').map((row) => row.id).includes('adminUpstreamTimeoutMs'),
     'timeout search missing connection setting'
@@ -1137,7 +1217,7 @@ function checkAdminRetrievalAndOperationsPages() {
   ]) {
     assert(!retrievalHtml.includes(`id="${legacyId}"`), `legacy retrieval control remains: ${legacyId}`);
   }
-  assert(/semantic-first/i.test(retrievalHtml), 'retrieval page should describe semantic-first ranking');
+  assert(/weighted RRF/i.test(retrievalHtml), 'retrieval page should describe weighted RRF ranking');
   assert(!/rerank/i.test(retrievalHtml), 'retrieval page should not describe reranking');
   assert(!retrievalHtml.includes('id="adminFullRebuildVectorIndexBtn"'), 'maintenance leaked into retrieval');
 
@@ -1177,6 +1257,7 @@ function checkAdminRetrievalAndOperationsPages() {
   for (const id of [
     'adminPrewarmEmbeddingBtn', 'adminDrainVectorSyncBtn',
     'adminRebuildVectorIndexBtn', 'adminFullRebuildVectorIndexBtn',
+    'adminWikiSearchRebuildExecutionMode',
     'adminVectorStatusGrid', 'adminVectorProgress', 'jobsList'
   ]) {
     assert(operationsHtml.includes(`id="${id}"`), `operations target missing: ${id}`);
@@ -1239,6 +1320,7 @@ async function checkAdminControllerConstruction() {
     adminPrewarmEmbeddingBtn: { disabled: false },
     adminRebuildVectorIndexBtn: { disabled: false },
     adminFullRebuildVectorIndexBtn: { disabled: false },
+    adminWikiSearchRebuildExecutionMode: { value: 'balanced' },
     adminDrainVectorSyncBtn: { disabled: false }
   };
   let configDraft: Record<string, any> = {};
@@ -1515,18 +1597,21 @@ async function checkAdminControllerConstruction() {
 
   calls.length = 0;
   let rebuildPayload = null;
-  api.startWikiVectorRebuildJob = async (payload) => {
+  api.startWikiSearchRebuildJob = async (payload) => {
     rebuildPayload = payload;
     return { job_id: 'rebuild-one' };
   };
   await controller.rebuildAdminVectorIndex(true);
-  assert(JSON.stringify(rebuildPayload) === JSON.stringify({ forceFullRebuild: true }), 'Admin vector rebuild payload changed');
+  assert(JSON.stringify(rebuildPayload) === JSON.stringify({
+    executionMode: 'balanced',
+    forceFullRebuild: true
+  }), 'Admin vector rebuild payload changed');
   assert(state.wikiVectorRebuildJobId === 'rebuild-one', 'Admin vector rebuild job state changed');
   assert(calls.filter(([name]) => name === 'admin:vector-progress').length === 2, 'Admin vector rebuild finally render changed');
 
   calls.length = 0;
   let drainPayload = null;
-  api.startWikiVectorDrainJob = async (payload) => {
+  api.startWikiSearchDrainJob = async (payload) => {
     drainPayload = payload;
     return { job_id: 'drain-one', reason: 'queue_empty' };
   };

@@ -157,31 +157,17 @@ function checkKnowledgeTheme() {
     assertIncludes(tokens, `${alias}: var(${sharedToken});`, `Knowledge slate alias changed: ${alias}`);
   }
   assertRuleUsesToken(
-    knowledgeStyles,
-    '#view-knowledge .wiki-page-markdown-section .markdown-viewer th',
+    markdownStyles,
+    '.markdown-viewer th',
     'background',
-    ['var(--surface-dark-soft)', 'var(--v3-nav-soft)', 'var(--v3-surface-soft)'],
+    ['var(--v3-surface-soft)'],
     'Knowledge table header'
   );
   assertRuleUsesToken(
-    knowledgeStyles,
-    '#view-knowledge .wiki-page-markdown-section .markdown-viewer th',
+    markdownStyles,
+    '.markdown-viewer',
     'color',
-    ['var(--text-main)', 'var(--v3-text)'],
-    'Knowledge table header'
-  );
-  assertRuleUsesToken(
-    knowledgeStyles,
-    '#view-knowledge .wiki-page-markdown-section .markdown-viewer td',
-    'background',
-    ['var(--surface-muted)', 'var(--v3-surface-soft)'],
-    'Knowledge table body'
-  );
-  assertRuleUsesToken(
-    knowledgeStyles,
-    '#view-knowledge .wiki-page-markdown-section .markdown-viewer td',
-    'color',
-    ['var(--text)', 'var(--v3-text)'],
+    ['var(--v3-text)'],
     'Knowledge table body'
   );
   assertRuleUsesToken(

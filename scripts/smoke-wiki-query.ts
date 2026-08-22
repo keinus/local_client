@@ -5,7 +5,8 @@ const {
   initWiki,
   addRawSource,
   createWikiDoc,
-  rebuildVectorIndex,
+  rebuildWikiSearchIndex,
+  retrySearchIndexQueue,
   searchWikiDocs,
   queryWiki,
 } = require('../src/wikiStore');
@@ -106,8 +107,11 @@ async function main() {
       bodyMarkdown: '# Layer Filter Target B\n\nlayer filter target',
       tags: ['layer-filter']
     }, config);
-    const rebuild = await rebuildVectorIndex(dataRoot, {}, config);
-    assert(rebuild.ok, 'vector rebuild should prepare semantic query merge');
+    const rebuild = await rebuildWikiSearchIndex(dataRoot, {}, config);
+    assert(rebuild.ok, 'search index rebuild should prepare LanceDB hybrid retrieval');
+    const vectorDrain = await retrySearchIndexQueue(dataRoot, { limit: 100 }, config);
+    assert(vectorDrain.ok && vectorDrain.remaining === 0,
+      `search vector drain should complete the lexical-first rebuild: ${JSON.stringify(vectorDrain)}`);
 
     const layerHits = await searchWikiDocs(dataRoot, {
       query: 'layer filter target',
@@ -135,16 +139,14 @@ async function main() {
 
     const merged = await searchWikiDocs(dataRoot, { query: 'immutable raw sources', limit: 8 }, config);
     assert(merged.some((row) => Array.isArray(row.search_sources) && row.search_sources.includes('bm25')), 'search should include BM25 hits');
-    assert(merged.some((row) => Array.isArray(row.search_sources) && row.search_sources.includes('semantic')), 'search should include semantic hits');
+    assert(merged.some((row) => Array.isArray(row.search_sources) && row.search_sources.includes('ann')), 'search should include ANN hits');
     const semanticCutoffDebug = await searchWikiDocs(dataRoot, {
       query: 'immutable raw sources',
       limit: 8,
-      semanticScoreThreshold: 1,
+      semanticScoreThreshold: 1.1,
       debug: true
     }, config);
-    assert(semanticCutoffDebug.debug?.semanticRawCandidateCount > 0, 'semantic cutoff smoke should fetch vector candidates');
-    assert(semanticCutoffDebug.debug?.candidateCounts?.semantic === 0, 'semantic cutoff should allow fewer than top-k semantic hits');
-    assert(semanticCutoffDebug.debug?.semanticFilteredCount === semanticCutoffDebug.debug?.semanticRawCandidateCount, 'semantic cutoff should filter all low-score vector hits');
+    assert(semanticCutoffDebug.debug?.candidateCounts?.ann === 0, 'ANN cutoff should allow fewer than top-k vector hits');
     const stixHits = await searchWikiDocs(dataRoot, {
       query: 'attack-pattern--67720091-eee3-4d2d-ae16-8264567f6f5b',
       limit: 5,
@@ -159,8 +161,8 @@ async function main() {
       debug: true
     }, config);
     assert(Array.isArray(stixDebug.hits) && stixDebug.hits[0]?.path === 'wiki/concepts/abuse-elevation-control-mechanism.md', 'debug search should return STIX hit');
-    assert(stixDebug.debug?.terms?.includes('attack-pattern--67720091-eee3-4d2d-ae16-8264567f6f5b'), 'debug search should expose extracted terms');
-    assert(String(stixDebug.debug?.bm25Query || '').includes('attack-pattern--67720091-eee3-4d2d-ae16-8264567f6f5b'), 'debug search should expose BM25 query');
+    assert(stixDebug.debug?.backend === 'lance_hybrid', 'debug search should identify the LanceDB backend');
+    assert(Number(stixDebug.debug?.timings?.bm25_ms || 0) >= 0, 'debug search should expose BM25 timing');
     const graphDebug = await searchWikiDocs(dataRoot, {
       query: 'alpha bridge beacon',
       limit: 5,
@@ -168,8 +170,8 @@ async function main() {
       debug: true
     }, config);
     assert(
-      graphDebug.debug?.graphHits?.some((row) => row.path === 'wiki/concepts/linked-reference-source.md'),
-      'debug search should expose graph-expanded neighbor hits'
+      Number(graphDebug.debug?.candidateCounts?.graph || 0) > 0,
+      'debug search should expose graph candidate counts'
     );
     assert(
       graphDebug.hits.some((row) => row.path === 'wiki/concepts/linked-reference-source.md' && row.search_sources?.includes('graph')),

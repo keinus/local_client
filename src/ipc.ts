@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const crypto = require('node:crypto');
+const { EventEmitter } = require('node:events');
 const { BrowserWindow, dialog, ipcMain: electronIpcMain, shell } = require('electron');
 const path = require('node:path');
 const { fileURLToPath, pathToFileURL } = require('node:url');
@@ -19,7 +20,8 @@ const { buildRagResult } = require('./workers/ragWorker');
 const { runRagWorkerOnce } = require('./ragWorkerRunner');
 const { prepareMcpRagPayload } = require('./mcpRagSearch');
 const { messageReasoningText, textFromTextPartsOnly } = require('./thinkingContent');
-const { getWikiVectorSupportStatus, getWikiVectorDiagnostics } = require('./wikiVectorStore');
+const { getWikiVectorSupportStatus } = require('./wikiVectorStore');
+const { getWikiSearchDiagnostics, optimizeWikiSearchIndex } = require('./wikiSearchStore');
 const { settleSavedEmbeddingDevice } = require('./embeddingDeviceProbe');
 const {
   installEmbeddingHost,
@@ -29,7 +31,10 @@ const {
   prewarmEmbeddingHost,
   resetEmbeddingHost
 } = require('./embeddingHost');
-const { getWikiVectorDrainHostStatus } = require('./wikiVectorDrainHost');
+const {
+  getWikiSearchProjectionHostStatus,
+  runWikiSearchProjectionProcess
+} = require('./wikiSearchProjectionHost');
 const { loadPrompt, normalizePromptId } = require('./promptResources');
 const { readChatAttachmentDataUrl, sanitizeChatAttachmentMetadata, saveChatAttachment } = require('./attachmentStore');
 const { estimateAppDbMemory, runAppDbMaintenance } = require('./sqliteDb');
@@ -143,14 +148,15 @@ const {
   importKbZip,
   importMarkdownFolder,
   wikiStats,
-  vectorSyncBatchSizeFor,
-  scheduleVectorSyncDrain,
-  pauseBackgroundVectorDrains,
-  resumeBackgroundVectorDrains,
-  stopBackgroundVectorDrains
+  scheduleSearchProjectionDrain,
+  pauseBackgroundSearchProjectionDrains,
+  resumeBackgroundSearchProjectionDrains,
+  stopBackgroundSearchProjectionDrains
 } = require('./wikiStore');
 
 const STREAM_RETURN_PREVIEW_CHARS = 32768;
+const WIKI_SEARCH_PROJECTION_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
+const WIKI_SEARCH_PROJECTION_OVERALL_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 const MAX_RAG_DOC_TOP_K = 100;
 const HTML_PREVIEW_MAX_BYTES = 2 * 1024 * 1024;
 const WIKI_LIST_DOCS_LIMIT_MAX = 100000;
@@ -202,12 +208,12 @@ function createTrustedIpcMain(delegate, options: any = {}) {
   };
 }
 
-function createVectorWorkerCoordinator({ getAppliedConfig, pause, resume }) {
+function createSearchProjectionWorkerCoordinator({ getAppliedConfig, pause, resume }) {
   let active = false;
 
   function busyError() {
-    const err = new Error('vector_worker_busy');
-    (err as any).code = 'vector_worker_busy';
+    const err = new Error('search_projection_worker_busy');
+    (err as any).code = 'search_projection_worker_busy';
     return err;
   }
 
@@ -365,13 +371,13 @@ function asString(input, key, defaultValue = '', maxLen = 4096) {
   return value;
 }
 
-function fileModeManualVectorConfig(config) {
+function fileModeManualSearchConfig(config) {
   const cfg = fileModeConfig(config);
   return {
     ...cfg,
     wiki: {
       ...asObject(cfg.wiki),
-      vectorSyncMode: 'manual'
+      searchSyncMode: 'manual'
     }
   };
 }
@@ -860,8 +866,58 @@ function startWikiKbImportWorker(jobData, onMessage, onError, onExit) {
   return startWorker('wikiKbImportWorker.js', jobData, onMessage, onError, onExit);
 }
 
-function startWikiVectorSyncWorker(jobData, onMessage, onError, onExit) {
-  return startWorker('wikiVectorSyncWorker.js', jobData, onMessage, onError, onExit);
+function startWikiSearchProjectionProcess(jobData, onMessage, onError, onExit) {
+  const emitter: any = new EventEmitter();
+  const controller = new AbortController();
+  let settled = false;
+  let finishCompletion;
+  const completion = new Promise((resolve) => {
+    finishCompletion = resolve;
+  });
+  emitter.on('message', onMessage);
+  emitter.on('error', onError);
+  emitter.on('exit', onExit);
+  emitter.postMessage = (message) => {
+    if (message?.type === 'cancel' && !controller.signal.aborted) {
+      controller.abort('job_canceled');
+    }
+  };
+  emitter.terminate = async () => {
+    if (!controller.signal.aborted) controller.abort('job_canceled');
+    await completion;
+    return 0;
+  };
+  emitter.unref = () => emitter;
+  setImmediate(async () => {
+    try {
+      const payload = jobData && typeof jobData === 'object' ? jobData : {};
+      const result = await runWikiSearchProjectionProcess(
+        String(payload.dataRoot || ''),
+        payload,
+        payload.wikiConfig || {},
+        {
+          signal: controller.signal,
+          keepAlive: true,
+          idleTimeoutMs: WIKI_SEARCH_PROJECTION_IDLE_TIMEOUT_MS,
+          overallTimeoutMs: WIKI_SEARCH_PROJECTION_OVERALL_TIMEOUT_MS,
+          onStatus: (status) => emitter.emit('message', status)
+        }
+      );
+      emitter.emit('message', { type: 'result', result });
+    } catch (err) {
+      emitter.emit('message', {
+        type: 'error',
+        error: normalizeError(err, 'wiki_search_projection_process_failed')
+      });
+    } finally {
+      if (!settled) {
+        settled = true;
+        emitter.emit('exit', controller.signal.aborted ? 1 : 0);
+        finishCompletion();
+      }
+    }
+  });
+  return emitter;
 }
 
 function addPrepareRagTimings(result, startedAt, mode = 'worker') {
@@ -1307,10 +1363,10 @@ function registerIpc({
   }
   let ipcShuttingDown = false;
   let ipcShutdownPromise: Promise<any> | null = null;
-  const vectorWorkerCoordinator = createVectorWorkerCoordinator({
+  const searchProjectionWorkerCoordinator = createSearchProjectionWorkerCoordinator({
     getAppliedConfig,
-    pause: (appliedConfig) => pauseBackgroundVectorDrains(dataRoot, appliedConfig),
-    resume: (appliedConfig) => resumeBackgroundVectorDrains(dataRoot, appliedConfig)
+    pause: (appliedConfig) => pauseBackgroundSearchProjectionDrains(dataRoot, appliedConfig),
+    resume: (appliedConfig) => resumeBackgroundSearchProjectionDrains(dataRoot, appliedConfig)
   });
   const workerExtras = (value, result, msg) => {
     return typeof value === 'function' ? value(result, msg) : value || null;
@@ -1365,7 +1421,7 @@ function registerIpc({
     return true;
   }
 
-  function wikiVectorWorkerConfig(configValue: any = null) {
+  function wikiSearchProjectionConfig(configValue: any = null) {
     const cfg = configValue && typeof configValue === 'object' ? configValue : getAppliedConfig()?.wiki || {};
     return {
       ...(cfg.wiki && typeof cfg.wiki === 'object' ? cfg.wiki : cfg),
@@ -1373,9 +1429,10 @@ function registerIpc({
     };
   }
 
-  function wikiVectorWorkerBatchSize(configValue: any = null, input: any = {}) {
-    if (typeof vectorSyncBatchSizeFor !== 'function') return 1;
-    return vectorSyncBatchSizeFor(input, wikiVectorWorkerConfig(configValue));
+  function wikiSearchProjectionBatchSize(configValue: any = null, input: any = {}) {
+    const cfg = wikiSearchProjectionConfig(configValue);
+    const value = Number(input.batchSize ?? input.batch_size ?? cfg.searchProjectionBatchSize ?? 64);
+    return Math.max(1, Math.min(256, Number.isFinite(value) ? Math.floor(value) : 64));
   }
 
   function embeddingRuntimeConfigFingerprint(configValue: any = null) {
@@ -1424,43 +1481,19 @@ function registerIpc({
     }
   }
 
-  function runWikiVectorWorkerOnce(payload: any = {}, options: any = {}) {
-    return new Promise((resolve, reject) => {
-      let settled = false;
-      const finish = (fn, value) => {
-        if (settled) return;
-        settled = true;
-        fn(value);
-      };
-      let worker;
-      try {
-        worker = startWikiVectorSyncWorker(
-          payload,
-          (msg) => {
-            if (!msg || typeof msg !== 'object') return;
-            if (handleWorkerEmbeddingRequest(worker, msg)) return;
-            if (msg.type === 'result') {
-              finish(resolve, msg.result || null);
-            } else if (msg.type === 'error') {
-              const normalized = normalizeError(msg.error, 'wiki_vector_sync_worker_failed');
-              const err = new Error(`${normalized.code}:${normalized.message}`);
-              (err as any).code = normalized.code;
-              finish(reject, err);
-            }
-          },
-          (err) => finish(reject, err),
-          () => {
-            if (!settled) finish(reject, new Error('wiki_vector_worker_exited_without_result'));
-          }
-        );
-      } catch (err) {
-        finish(reject, err);
-        return;
+  function runWikiSearchProjectionOnce(payload: any = {}, options: any = {}) {
+    return runWikiSearchProjectionProcess(
+      String(payload.dataRoot || ''),
+      payload,
+      payload.wikiConfig || {},
+      {
+        signal: options.signal,
+        keepAlive: true,
+        idleTimeoutMs: WIKI_SEARCH_PROJECTION_IDLE_TIMEOUT_MS,
+        overallTimeoutMs: WIKI_SEARCH_PROJECTION_OVERALL_TIMEOUT_MS,
+        onStatus: options.onStatus
       }
-      if (worker && typeof worker.unref === 'function' && options.unref === true) {
-        worker.unref();
-      }
-    });
+    );
   }
 
   function applyDetailedWorkerStatus(jobId, msg) {
@@ -1550,12 +1583,12 @@ function registerIpc({
             // Follow-up background work must not change the completed import result.
           }
         }
-        if (String(kind || '').startsWith('wiki_vector_') && result && result.ok === false) {
+        if (String(kind || '').startsWith('wiki_search_') && result && result.ok === false) {
           const resultError = String(
             result.reason ||
             result.errors?.[0]?.error ||
             errorCode ||
-            'wiki_vector_job_failed'
+            'wiki_search_job_failed'
           );
           finalize('failed', resultError, workerExtras(failedExtras, result, {
             ...msg,
@@ -1647,10 +1680,12 @@ function registerIpc({
     const savedConfig = loadRuntimeConfig(dataRoot);
     const appliedProfileId = getUpstreamProfileId();
     const savedProfileId = String(savedConfig?.upstream?.profileId || appliedProfileId || 'default');
-    const wikiVectorSupportBase = getWikiVectorSupportStatus(appliedConfig);
-    const wikiVectorSupport = typeof getWikiVectorDiagnostics === 'function'
-      ? await getWikiVectorDiagnostics(dataRoot, appliedConfig).catch(() => wikiVectorSupportBase)
-      : wikiVectorSupportBase;
+    const wikiVectorSupport = getWikiVectorSupportStatus(appliedConfig);
+    const wikiSearchStatus = await getWikiSearchDiagnostics(dataRoot, appliedConfig).catch((err) => ({
+      ready: false,
+      reason: 'wiki_search_diagnostics_failed',
+      errors: [err?.message || String(err || '')]
+    }));
     const embeddingHostTelemetry = typeof getEmbeddingHostTelemetry === 'function'
       ? getEmbeddingHostTelemetry(appliedConfig)
       : null;
@@ -1662,12 +1697,17 @@ function registerIpc({
       providerKeyHint: `${providerKey.slice(0, 6)}...`,
       historyStoreMode: historyStore.getStoreMode(),
       historyStorePath: historyStore.getStorePath(),
-      lanceEnabled: wikiVectorSupport.lanceOk,
-      lanceStatus: wikiVectorSupport,
+      lanceEnabled: wikiSearchStatus.ok === true,
+      lanceStatus: wikiSearchStatus,
       wikiVectorSupport,
+      wikiSearchStatus,
+      lanceSearchStatus: wikiSearchStatus,
+      searchGeneration: Number(wikiSearchStatus.generation || 0),
+      searchTables: wikiSearchStatus.tables || {},
+      searchIndices: wikiSearchStatus.indices || {},
       embeddingHostTelemetry,
-      vectorDrainHost: typeof getWikiVectorDrainHostStatus === 'function'
-        ? getWikiVectorDrainHostStatus()
+      searchProjectionHost: typeof getWikiSearchProjectionHostStatus === 'function'
+        ? getWikiSearchProjectionHostStatus()
         : null,
       disable_reason: wikiVectorSupport.ok ? '' : String(wikiVectorSupport.errors?.[0] || ''),
       pendingRestart: configSnapshot.restartRequired,
@@ -1716,8 +1756,7 @@ function registerIpc({
       historyRetentionDays: Number(p.historyRetentionDays || 0) || undefined,
       historyKeepThreads: Number.isFinite(Number(p.historyKeepThreads)) ? Number(p.historyKeepThreads) : undefined,
       historyMessagesPerThread: Number(p.historyMessagesPerThread || 0) || undefined,
-      vacuum: p.vacuum !== false,
-      optimizeFts: p.optimizeFts !== false
+      vacuum: p.vacuum !== false
     });
     const flushed = { ok: true, skipped: 'app_lifecycle_only', bytes: 0 };
     return { ...out, flushed };
@@ -3051,13 +3090,19 @@ function registerIpc({
   ipcMain.handle('wiki:stats', async () => {
     ensureWikiInitialized();
     const appliedConfig = getAppliedConfig();
+    const wikiSearchStatus = await getWikiSearchDiagnostics(dataRoot, appliedConfig).catch((err) => ({
+      ready: false,
+      reason: 'wiki_search_diagnostics_failed',
+      errors: [err?.message || String(err || '')]
+    }));
     return {
       ...wikiStats(dataRoot, appliedConfig),
+      wikiSearchStatus,
       embeddingHostTelemetry: typeof getEmbeddingHostTelemetry === 'function'
         ? getEmbeddingHostTelemetry(appliedConfig)
         : null,
-      vectorDrainHost: typeof getWikiVectorDrainHostStatus === 'function'
-        ? getWikiVectorDrainHostStatus()
+      searchProjectionHost: typeof getWikiSearchProjectionHostStatus === 'function'
+        ? getWikiSearchProjectionHostStatus()
         : null
     };
   });
@@ -3696,7 +3741,15 @@ function registerIpc({
     return searchWikiDocs(dataRoot, {
       query: asString(p, 'query', '', 512).trim(),
       limit: asPositiveInt(p, 'limit', 20, 100),
-      semantic: p.semantic !== false,
+      includeRaw: p.includeRaw === true || p.include_raw === true,
+      rawOnly: p.rawOnly === true || p.raw_only === true,
+      includeSystem: p.includeSystem === true || p.include_system === true,
+      layer: asString(p, 'layer', '', 64).trim(),
+      types: asStringArray(p, 'types', 32, 128),
+      tagsAny: asStringArray(p, 'tagsAny', 32, 128) || asStringArray(p, 'tags_any', 32, 128),
+      tagsAll: asStringArray(p, 'tagsAll', 32, 128) || asStringArray(p, 'tags_all', 32, 128),
+      ann: p.ann !== false && p.semantic !== false,
+      graph: p.graph !== false,
       debug: p.debug === true
     }, getAppliedConfig());
   });
@@ -3744,60 +3797,65 @@ function registerIpc({
     if (typeof prewarmEmbeddingHost !== 'function') {
       return { ok: false, skipped: true, reason: 'embedding_host_prewarm_unavailable', warmed: false };
     }
-    return prewarmEmbeddingHost(wikiVectorWorkerConfig(), {
+    return prewarmEmbeddingHost(wikiSearchProjectionConfig(), {
       force: p.force === true,
       timeoutMs: asPositiveInt(p, 'timeoutMs', 60000, 10 * 60 * 1000)
     });
   });
 
-  ipcMain.handle('wiki:retry-vector-sync', async (_event, payload) => {
+  const retryWikiSearchSyncHandler = async (_event, payload) => {
     const p = asObject(payload);
     ensureWikiInitialized();
     const batchSize = hasPayloadKey(p, 'batchSize') || hasPayloadKey(p, 'batch_size')
       ? asPositiveInt(p, hasPayloadKey(p, 'batchSize') ? 'batchSize' : 'batch_size', 1, 256)
       : 0;
-    return vectorWorkerCoordinator.run((appliedConfig) => runWikiVectorWorkerOnce({
+    return searchProjectionWorkerCoordinator.run((appliedConfig) => runWikiSearchProjectionOnce({
       mode: 'retry',
       dataRoot,
-      wikiConfig: wikiVectorWorkerConfig(appliedConfig),
+      wikiConfig: wikiSearchProjectionConfig(appliedConfig),
       limit: asPositiveInt(p, 'limit', 1000, 1000),
       ...(batchSize ? { batchSize } : {}),
       preferDocId: asString(p, 'preferDocId', '', 128).trim() || asString(p, 'docId', '', 128).trim(),
       progressTotal: asPositiveInt(p, 'limit', 1000, 1000)
     }));
-  });
+  };
+  ipcMain.handle('wiki:retry-search-sync', retryWikiSearchSyncHandler);
 
-  ipcMain.handle('wiki:rebuild-vector-index', async (_event, payload) => {
+  const rebuildWikiSearchIndexHandler = async (_event, payload) => {
     ensureWikiInitialized();
     const p = asObject(payload);
     const batchSize = hasPayloadKey(p, 'batchSize') || hasPayloadKey(p, 'batch_size')
       ? asPositiveInt(p, hasPayloadKey(p, 'batchSize') ? 'batchSize' : 'batch_size', 64, 256)
       : 0;
-    return vectorWorkerCoordinator.run((appliedConfig) => runWikiVectorWorkerOnce({
+    return searchProjectionWorkerCoordinator.run((appliedConfig) => runWikiSearchProjectionOnce({
       mode: 'rebuild',
       dataRoot,
-      wikiConfig: wikiVectorWorkerConfig(appliedConfig),
+      wikiConfig: wikiSearchProjectionConfig(appliedConfig),
       ...(batchSize ? { batchSize } : {}),
+      executionMode: String(p.executionMode || p.execution_mode || '').toLowerCase() === 'throughput'
+        ? 'throughput'
+        : 'balanced',
       forceFullRebuild: p.forceFullRebuild === true || p.force_full_rebuild === true,
       progressIntervalMs: 500
     }));
-  });
+  };
+  ipcMain.handle('wiki:rebuild-search-index', rebuildWikiSearchIndexHandler);
 
-  ipcMain.handle('job:start-wiki-vector-drain', async () => {
+  const startWikiSearchDrainHandler = async () => {
     ensureWikiInitialized();
-    const coordination = await vectorWorkerCoordinator.begin();
+    const coordination = await searchProjectionWorkerCoordinator.begin();
     try {
       const stats = wikiStats(dataRoot, coordination.appliedConfig);
-      const queueTotal = Math.max(0, Math.floor(Number(stats?.vectorQueue?.total ?? stats?.vectorPending ?? 0) || 0));
+      const queueTotal = Math.max(0, Math.floor(Number(stats?.searchPending || 0)));
       if (queueTotal <= 0) {
         coordination.finalize();
         return { ok: true, skipped: true, reason: 'queue_empty', job_id: '' };
       }
-      const batchSize = wikiVectorWorkerBatchSize(coordination.appliedConfig);
+      const batchSize = wikiSearchProjectionBatchSize(coordination.appliedConfig);
       return startManagedWorkerJob({
-        kind: 'wiki_vector_drain',
+        kind: 'wiki_search_drain',
         payload: {
-          kind: 'wiki_vector_drain',
+          kind: 'wiki_search_drain',
           limit: queueTotal,
           batchSize
         },
@@ -3807,11 +3865,11 @@ function registerIpc({
           progress: { current: 0, total: queueTotal, unit: 'docs', batchSize },
           stats: { processed: 0, failed: 0, skipped: 0, remaining: queueTotal }
         },
-        startWorker: startWikiVectorSyncWorker,
+        startWorker: startWikiSearchProjectionProcess,
         workerData: (jobId) => ({
           mode: 'retry',
           dataRoot,
-          wikiConfig: wikiVectorWorkerConfig(coordination.appliedConfig),
+          wikiConfig: wikiSearchProjectionConfig(coordination.appliedConfig),
           jobId,
           limit: queueTotal,
           batchSize,
@@ -3839,31 +3897,35 @@ function registerIpc({
           }
         }),
         onFinalize: coordination.finalize,
-        errorCode: 'wiki_vector_drain_failed',
-        workerErrorFallback: 'wiki_vector_drain_worker_error',
-        exitFallback: 'wiki_vector_drain_worker_exited_without_result'
+        errorCode: 'wiki_search_drain_failed',
+        workerErrorFallback: 'wiki_search_drain_worker_error',
+        exitFallback: 'wiki_search_drain_worker_exited_without_result'
       });
     } catch (err) {
       coordination.finalize();
       throw err;
     }
-  });
+  };
+  ipcMain.handle('job:start-wiki-search-drain', startWikiSearchDrainHandler);
 
-  ipcMain.handle('job:start-wiki-vector-rebuild', async (_event, payload) => {
+  const startWikiSearchRebuildHandler = async (_event, payload) => {
     const p = asObject(payload);
     ensureWikiInitialized();
     const batchSize = hasPayloadKey(p, 'batchSize') || hasPayloadKey(p, 'batch_size')
       ? asPositiveInt(p, hasPayloadKey(p, 'batchSize') ? 'batchSize' : 'batch_size', 64, 256)
       : 0;
     const jobPayload: any = {
-      kind: 'wiki_vector_rebuild',
+      kind: 'wiki_search_rebuild',
       batchSize: batchSize || undefined,
+      executionMode: String(p.executionMode || p.execution_mode || '').toLowerCase() === 'throughput'
+        ? 'throughput'
+        : 'balanced',
       forceFullRebuild: p.forceFullRebuild === true || p.force_full_rebuild === true
     };
-    const coordination = await vectorWorkerCoordinator.begin();
+    const coordination = await searchProjectionWorkerCoordinator.begin();
     try {
       return startManagedWorkerJob({
-        kind: 'wiki_vector_rebuild',
+        kind: 'wiki_search_rebuild',
         payload: jobPayload,
         initialStatus: 'running',
         initialExtras: {
@@ -3871,13 +3933,14 @@ function registerIpc({
           progress: { current: 0, total: 0, unit: 'docs' },
           stats: { processed: 0, failed: 0, skipped: 0, remaining: 0 }
         },
-        startWorker: startWikiVectorSyncWorker,
+        startWorker: startWikiSearchProjectionProcess,
         workerData: (jobId) => ({
           mode: 'rebuild',
           dataRoot,
-          wikiConfig: wikiVectorWorkerConfig(coordination.appliedConfig),
+          wikiConfig: wikiSearchProjectionConfig(coordination.appliedConfig),
           jobId,
           ...(batchSize ? { batchSize } : {}),
+          executionMode: jobPayload.executionMode,
           forceFullRebuild: jobPayload.forceFullRebuild,
           progressIntervalMs: 500
         }),
@@ -3902,14 +3965,36 @@ function registerIpc({
           }
         }),
         onFinalize: coordination.finalize,
-        errorCode: 'wiki_vector_rebuild_failed',
-        workerErrorFallback: 'wiki_vector_rebuild_worker_error',
-        exitFallback: 'wiki_vector_rebuild_worker_exited_without_result'
+        errorCode: 'wiki_search_rebuild_failed',
+        workerErrorFallback: 'wiki_search_rebuild_worker_error',
+        exitFallback: 'wiki_search_rebuild_worker_exited_without_result'
       });
     } catch (err) {
       coordination.finalize();
       throw err;
     }
+  };
+  ipcMain.handle('job:start-wiki-search-rebuild', startWikiSearchRebuildHandler);
+
+  ipcMain.handle('job:start-wiki-search-optimize', async (_event, payload) => {
+    const p = asObject(payload);
+    ensureWikiInitialized();
+    return startManagedInlineJob({
+      kind: 'wiki_search_optimize',
+      payload: { cleanup: p.cleanup !== false },
+      initialExtras: { phase: 'optimizing' },
+      run: () => optimizeWikiSearchIndex(dataRoot, getAppliedConfig(), { cleanup: p.cleanup !== false }),
+      completedExtras: (result) => ({
+        phase: 'completed',
+        stats: {
+          generation: Number(result?.generation || 0),
+          dropped: Number(result?.cleanup?.dropped?.length || 0)
+        }
+      }),
+      canceledExtras: { phase: 'canceled' },
+      failedExtras: { phase: 'failed' },
+      errorCode: 'wiki_search_optimize_failed'
+    });
   });
 
   ipcMain.handle('job:start-wiki-import', async (_event, payload) => {
@@ -3994,7 +4079,7 @@ function registerIpc({
         targetMode,
         targetPath,
         conflictPolicy,
-        wikiConfig: fileModeManualVectorConfig(getAppliedConfig())
+        wikiConfig: fileModeManualSearchConfig(getAppliedConfig())
       }),
       errorCode: 'wiki_import_worker_failed',
       workerErrorFallback: 'wiki_import_worker_error',
@@ -4002,8 +4087,8 @@ function registerIpc({
       onStatus: applyDetailedWorkerStatus,
       completedExtras,
       onResult: () => {
-        const pending = Number(wikiStats(dataRoot, getAppliedConfig())?.vectorPending || 0);
-        if (pending > 0) scheduleVectorSyncDrain(dataRoot, { limit: Math.max(100, pending), delayMs: 25 }, getAppliedConfig());
+        const pending = Number(wikiStats(dataRoot, getAppliedConfig())?.searchPending || 0);
+        if (pending > 0) scheduleSearchProjectionDrain(dataRoot, { limit: Math.max(100, pending), delayMs: 25 }, getAppliedConfig());
       },
       canceledExtras: { phase: 'canceled' },
       failedExtras: { phase: 'failed' }
@@ -4078,7 +4163,7 @@ function registerIpc({
         dataRoot,
         zipPath,
         conflictPolicy,
-        wikiConfig: fileModeManualVectorConfig(getAppliedConfig())
+        wikiConfig: fileModeManualSearchConfig(getAppliedConfig())
       }),
       errorCode: 'wiki_kb_import_worker_failed',
       workerErrorFallback: 'wiki_kb_import_worker_error',
@@ -4086,8 +4171,8 @@ function registerIpc({
       onStatus: applyDetailedWorkerStatus,
       completedExtras,
       onResult: () => {
-        const pending = Number(wikiStats(dataRoot, getAppliedConfig())?.vectorPending || 0);
-        if (pending > 0) scheduleVectorSyncDrain(dataRoot, { limit: Math.max(100, pending), delayMs: 25 }, getAppliedConfig());
+        const pending = Number(wikiStats(dataRoot, getAppliedConfig())?.searchPending || 0);
+        if (pending > 0) scheduleSearchProjectionDrain(dataRoot, { limit: Math.max(100, pending), delayMs: 25 }, getAppliedConfig());
       },
       canceledExtras: { phase: 'canceled' },
       failedExtras: { phase: 'failed' }
@@ -4142,7 +4227,7 @@ function registerIpc({
       const workers = Array.from(activeWorkerByJobId.values());
       await Promise.allSettled([
         desktopAgenticRuns.shutdown(abortReason),
-        stopBackgroundVectorDrains(dataRoot, getAppliedConfig()),
+        stopBackgroundSearchProjectionDrains(dataRoot, getAppliedConfig()),
         ...readerCancels,
         ...workers.map((worker) => cancelWorkerGracefully(worker))
       ]);
@@ -4169,7 +4254,7 @@ module.exports = {
     agenticStreamErrorDetails,
     configureMcpAfterSave,
     createAgenticStreamErrorEvent,
-    createVectorWorkerCoordinator,
+    createSearchProjectionWorkerCoordinator,
     createTrustedIpcMain,
     getManagedMcpStatus,
     isTrustedRendererUrl,

@@ -12,12 +12,12 @@ const { createHistoryStore } = require('./src/historyStore');
 const { createRuntimeState } = require('./src/runtimeState');
 const { closeAllAppDbs, initializeAppDb } = require('./src/sqliteDb');
 const { initWiki } = require('./src/wikiStore');
-const { closeWikiVectorDbs } = require('./src/wikiVectorStore');
+const { closeWikiSearchDbs } = require('./src/wikiSearchStore');
 const { installEmbeddingHost, closeEmbeddingHost } = require('./src/embeddingHost');
 const {
-  installWikiVectorDrainHost,
-  closeWikiVectorDrainHost
-} = require('./src/wikiVectorDrainHost');
+  installWikiSearchProjectionHost,
+  closeWikiSearchProjectionHost
+} = require('./src/wikiSearchProjectionHost');
 const { createMcpProcessHost } = require('./src/mcpProcessHost');
 
 let providerServer;
@@ -128,9 +128,9 @@ function createBeforeQuitHandler({
   getIpcLifecycle = () => null,
   closeIpcLifecycleFn = async (lifecycle) => lifecycle?.beginShutdown?.(),
   closeMcpProcessHostFn = async () => {},
-  closeWikiVectorDrainHostFn,
+  closeWikiSearchProjectionHostFn,
   closeEmbeddingHostFn,
-  closeWikiVectorDbsFn,
+  closeWikiSearchDbsFn = async () => {},
   closeAllAppDbsFn,
   minimumVisibleMs = 0,
   onProgress = (_progress: any) => {},
@@ -173,14 +173,14 @@ function createBeforeQuitHandler({
       }
       await providerClosePromise;
       await runStep('stopping_mcp', () => closeMcpProcessHostFn());
-      await runStep('stopping_vector_drain', () => closeWikiVectorDrainHostFn());
+      await runStep('stopping_search_projection', () => closeWikiSearchProjectionHostFn());
       await runStep('stopping_gpu', () => closeEmbeddingHostFn({
         onProgress: (progress) => emitProgress({
           ...progress,
           elapsedMs: Date.now() - startedAt
         })
       }));
-      await runStep('closing_storage', () => closeWikiVectorDbsFn());
+      await runStep('closing_search_storage', () => closeWikiSearchDbsFn());
       await runStep('closing_database', () => closeAllAppDbsFn());
       const remainingVisibleMs = Math.max(0, Number(minimumVisibleMs || 0) - (Date.now() - startedAt));
       if (remainingVisibleMs > 0) {
@@ -706,7 +706,7 @@ if (singleInstanceLockAcquired) app.whenReady().then(async () => {
     const logger = createLogger(dataRoot, config.logging);
     initializeAppDb(dataRoot, config);
     installEmbeddingHost();
-    installWikiVectorDrainHost();
+    installWikiSearchProjectionHost();
     initWiki(dataRoot, config);
     const historyStore = createHistoryStore(dataRoot, config);
     const runtimeState = createRuntimeState(dataRoot, config);
@@ -769,9 +769,9 @@ quitRequestHandler = createBeforeQuitHandler({
   closeProviderServerFn: closeProviderServer,
   getIpcLifecycle: () => ipcLifecycle,
   closeMcpProcessHostFn: () => mcpProcessHost?.close?.(),
-  closeWikiVectorDrainHostFn: closeWikiVectorDrainHost,
+  closeWikiSearchProjectionHostFn: closeWikiSearchProjectionHost,
   closeEmbeddingHostFn: closeEmbeddingHost,
-  closeWikiVectorDbsFn: closeWikiVectorDbs,
+  closeWikiSearchDbsFn: closeWikiSearchDbs,
   closeAllAppDbsFn: closeAllAppDbs,
   minimumVisibleMs: 700,
   onProgress: broadcastShutdownProgress,

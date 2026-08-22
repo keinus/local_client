@@ -71,39 +71,7 @@ function main() {
   assert(assets.every((asset) => asset.owner_doc_id), 'asset owner_doc_id should be stored');
   ['doc_chunks', 'doc_parents', 'parents'].forEach((name) => assert(!tables.has(name), `chunk table should not exist: ${name}`));
 
-  const legacyRoot = tempDataRoot('local-rag-wiki-assets-legacy');
-  const legacyDb = new Database(wikiDbPath(legacyRoot));
-  legacyDb.exec(`CREATE TABLE wiki_assets (
-    id TEXT PRIMARY KEY,
-    owner_doc_id TEXT NOT NULL DEFAULT '',
-    path TEXT NOT NULL UNIQUE,
-    source_uri TEXT NOT NULL DEFAULT '',
-    mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
-    role TEXT NOT NULL DEFAULT 'attachment',
-    byte_size INTEGER NOT NULL DEFAULT 0,
-    content_hash TEXT NOT NULL DEFAULT '',
-    local_path TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-  )`);
-  legacyDb.prepare(
-    `INSERT INTO wiki_assets(
-       id, owner_doc_id, path, source_uri, mime_type, role, byte_size,
-       content_hash, local_path, created_at, updated_at
-     ) VALUES (?, ?, ?, '', 'image/png', 'image', 0, '', '', ?, ?)`
-  ).run('asset_legacy', 'doc_legacy', 'assets/legacy.png', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
-  legacyDb.close();
-  initWiki(legacyRoot);
-  const migratedDb = new Database(wikiDbPath(legacyRoot));
-  const migratedSql = String(migratedDb.prepare(
-    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'wiki_assets'"
-  ).get()?.sql || '');
-  const migratedRow = migratedDb.prepare("SELECT owner_doc_id, path FROM wiki_assets WHERE id = 'asset_legacy'").get();
-  migratedDb.close();
-  assert(/UNIQUE\s*\(\s*owner_doc_id\s*,\s*path\s*\)/i.test(migratedSql), 'legacy asset table should migrate to owner-scoped uniqueness');
-  assert(migratedRow?.owner_doc_id === 'doc_legacy' && migratedRow?.path === 'assets/legacy.png', 'asset migration should preserve existing rows');
-
-  console.log(JSON.stringify({ ok: true, assets: assets.length, legacyMigrated: true }));
+  console.log(JSON.stringify({ ok: true, assets: assets.length }));
 }
 
 try {

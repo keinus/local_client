@@ -1,17 +1,25 @@
 /* eslint-disable no-console */
 const fs = require('node:fs');
 const { defaultConfig } = require('../src/config');
-const { initWiki, createWikiDoc, searchWikiDocs } = require('../src/wikiStore');
-const { getAppDb, closeAllAppDbs } = require('../src/sqliteDb');
+const { initWiki, createWikiDoc, searchWikiDocs, rebuildWikiSearchIndex } = require('../src/wikiStore');
+const { closeAllAppDbs } = require('../src/sqliteDb');
+const {
+  openWikiSearchDb,
+  readActiveWikiSearchManifest,
+  closeWikiSearchDbs
+} = require('../src/wikiSearchStore');
 const { assert, tempDataRoot } = require('./wiki-smoke-utils');
 
 function fixtureConfig() {
   const config = defaultConfig();
   config.wiki.semanticSearchEnabled = false;
+  config.wiki.annEnabled = false;
+  config.wiki.embeddingProvider = 'disabled';
+  config.wiki.searchSyncMode = 'manual';
   return config;
 }
 
-function seedFixture(label) {
+async function seedFixture(label) {
   const dataRoot = tempDataRoot(`local-rag-fusion-${label}`);
   const config = fixtureConfig();
   initWiki(dataRoot, config);
@@ -36,6 +44,8 @@ function seedFixture(label) {
     title: '그래프 이웃',
     bodyMarkdown: '# 그래프 이웃\n\n검색어 없이 링크를 통해서만 발견되는 문서다.'
   }, config);
+  const projection = await rebuildWikiSearchIndex(dataRoot, { reason: `smoke_fusion_${label}` }, config);
+  assert(projection.ok, `LanceDB projection failed for ${label}: ${JSON.stringify(projection.warnings || [])}`);
   return { dataRoot, config };
 }
 
@@ -43,10 +53,29 @@ function warningFor(result, channel) {
   return (result.debug?.sourceWarnings || []).some((warning) => warning.channel === channel);
 }
 
+async function dropChunkIndex(fixture, column) {
+  const manifest = await readActiveWikiSearchManifest(fixture.dataRoot, fixture.config, { fresh: true });
+  const db = await openWikiSearchDb(fixture.dataRoot, { create: false });
+  const table = await db.openTable(manifest.chunks_table);
+  const index = (await table.listIndices()).find((row) => Array.isArray(row.columns) && row.columns.includes(column));
+  assert(index?.name, `${column} LanceDB index missing before failure injection`);
+  await table.dropIndex(index.name);
+  await table.dropColumns([column]);
+  await closeWikiSearchDbs(fixture.dataRoot);
+}
+
+async function dropGraphTable(fixture) {
+  const manifest = await readActiveWikiSearchManifest(fixture.dataRoot, fixture.config, { fresh: true });
+  await closeWikiSearchDbs(fixture.dataRoot);
+  const db = await openWikiSearchDb(fixture.dataRoot, { create: false });
+  await db.dropTable(manifest.edges_table);
+  await closeWikiSearchDbs(fixture.dataRoot);
+}
+
 async function main() {
   const roots = [];
   try {
-    const normal = seedFixture('normal');
+    const normal = await seedFixture('normal');
     roots.push(normal.dataRoot);
     const result = await searchWikiDocs(normal.dataRoot, {
       query: '결합검색-비콘',
@@ -55,44 +84,52 @@ async function main() {
       debug: true
     }, normal.config);
     assert(result.hits.every((row) => row.rerank_score == null), 'search still emitted rerank_score');
-    assert(result.hits.every((row) => Number.isFinite(Number(row.search_score))), 'semantic-first search score missing');
+    assert(result.hits.every((row) => Number.isFinite(Number(row.search_score))), 'weighted RRF search score missing');
+    assert(result.debug.backend === 'lance_hybrid', `unexpected backend ${result.debug.backend}`);
+    assert(Number(result.debug.generation || 0) > 0, 'active LanceDB generation missing');
     assert(result.debug.candidateCounts.rerank == null, 'rerank candidate count remains');
-    assert(Number.isFinite(Number(result.debug.timings.ranking_ms)), 'semantic-first ranking timing missing');
-    assert(Number.isFinite(Number(result.debug.timings.hydrate_ms)), 'hydrate timing missing');
+    for (const key of ['ann', 'bm25', 'ngram', 'exact', 'graph', 'merged', 'headValidated', 'returned']) {
+      assert(Number.isFinite(Number(result.debug.candidateCounts[key])), `candidate count missing: ${key}`);
+    }
+    for (const key of ['ann_ms', 'bm25_ms', 'ngram_ms', 'seed_rrf_ms', 'graph_ms', 'final_rrf_ms', 'head_validate_ms', 'fetch_ms']) {
+      assert(Number.isFinite(Number(result.debug.timings[key])), `LanceDB timing missing: ${key}`);
+    }
+    assert(Number(result.debug.timings.hydrate_ms) === 0, 'SQLite hydrate compatibility timing must remain zero');
     assert(result.debug.timings.rerank_ms == null, 'rerank timing remains');
     assert(result.debug.timings.merge_ms == null, 'misleading merge timing remains');
-    assert(result.debug.semanticFirstCandidates.length <= 100, 'candidate cap changed');
+    assert(result.debug.semanticFirstCandidates == null, 'legacy semantic-first candidate dump remains');
+    assert(result.hits.every((row) => Array.isArray(row.matched_chunks) && row.retrieval_text), 'LanceDB retrieval payload missing');
     assert(result.hits.some((row) => row.search_sources?.includes('graph')), 'graph-linked candidate missing');
 
-    const semanticUnavailable = await searchWikiDocs(normal.dataRoot, {
+    const lexicalOnly = await searchWikiDocs(normal.dataRoot, {
       query: '결합검색-비콘',
       limit: 5,
       debug: true
     }, normal.config);
-    assert(semanticUnavailable.hits.length > 0, 'lexical fallback returned no hits');
-    assert(warningFor(semanticUnavailable, 'semantic'), 'semantic_unavailable diagnostic missing');
+    assert(lexicalOnly.hits.length > 0, 'LanceDB lexical search returned no hits with ANN disabled');
+    assert(lexicalOnly.debug.candidateCounts.ann === 0, 'ANN candidates should remain disabled');
 
-    const bm25Failure = seedFixture('bm25-failure');
+    const bm25Failure = await seedFixture('bm25-failure');
     roots.push(bm25Failure.dataRoot);
-    getAppDb(bm25Failure.dataRoot, bm25Failure.config).exec('DROP TABLE wiki_docs_fts');
+    await dropChunkIndex(bm25Failure, 'search_text');
     const trigramFallback = await searchWikiDocs(bm25Failure.dataRoot, {
       query: '결합검색-비콘', limit: 5, semantic: false, graph: false, debug: true
     }, bm25Failure.config);
-    assert(trigramFallback.hits.some((row) => row.search_sources?.includes('trigram')), 'trigram fallback returned no hits');
+    assert(trigramFallback.hits.some((row) => row.search_sources?.includes('ngram')), 'n-gram fallback returned no hits');
     assert(warningFor(trigramFallback, 'bm25'), 'BM25 failure diagnostic missing');
 
-    const trigramFailure = seedFixture('trigram-failure');
+    const trigramFailure = await seedFixture('trigram-failure');
     roots.push(trigramFailure.dataRoot);
-    getAppDb(trigramFailure.dataRoot, trigramFailure.config).exec('DROP TABLE wiki_docs_trigram_fts');
+    await dropChunkIndex(trigramFailure, 'identifier_text');
     const bm25Fallback = await searchWikiDocs(trigramFailure.dataRoot, {
       query: '결합검색-비콘', limit: 5, semantic: false, graph: false, debug: true
     }, trigramFailure.config);
     assert(bm25Fallback.hits.some((row) => row.search_sources?.includes('bm25')), 'BM25 fallback returned no hits');
-    assert(warningFor(bm25Fallback, 'trigram'), 'trigram failure diagnostic missing');
+    assert(warningFor(bm25Fallback, 'ngram'), 'n-gram failure diagnostic missing');
 
-    const graphFailure = seedFixture('graph-failure');
+    const graphFailure = await seedFixture('graph-failure');
     roots.push(graphFailure.dataRoot);
-    getAppDb(graphFailure.dataRoot, graphFailure.config).exec('DROP TABLE wiki_links');
+    await dropGraphTable(graphFailure);
     const graphFallback = await searchWikiDocs(graphFailure.dataRoot, {
       query: '결합검색-비콘', limit: 5, semantic: false, debug: true
     }, graphFailure.config);
@@ -102,11 +139,19 @@ async function main() {
     console.log(JSON.stringify({
       ok: true,
       hits: result.hits.length,
-      semanticFirstCandidates: result.debug.semanticFirstCandidates.length
+      generation: result.debug.generation,
+      candidateCounts: result.debug.candidateCounts
     }));
   } finally {
     closeAllAppDbs();
-    for (const dataRoot of roots) fs.rmSync(dataRoot, { recursive: true, force: true });
+    for (const dataRoot of roots) {
+      await closeWikiSearchDbs(dataRoot).catch(() => {});
+      try {
+        fs.rmSync(dataRoot, { recursive: true, force: true });
+      } catch {
+        // LanceDB native handles can finish releasing just after Electron exits.
+      }
+    }
   }
 }
 

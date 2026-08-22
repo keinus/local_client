@@ -32,7 +32,6 @@ function main() {
   const mainText = read('main.ts');
   const providerText = read('src/providerServer.ts');
   const wikiStoreText = read('src/wikiStore.ts');
-  const sqliteText = read('src/sqliteDb.ts');
   assert(countMatches(mainText, /\binitializeAppDb\(/g) === 1, 'main should initialize sqlite once');
   assert(countMatches(mainText, /\binitWiki\(/g) === 1, 'main should initialize wiki once');
   assert(
@@ -41,37 +40,36 @@ function main() {
     'main should close/flush sqlite once through the lifecycle handler'
   );
   assert(
-    countMatches(mainText, /\bcloseWikiVectorDbsFn\(\)/g) === 1 &&
-      countMatches(mainText, /closeWikiVectorDbsFn:\s*closeWikiVectorDbs/g) === 1,
-    'main should close LanceDB handles once through the lifecycle handler'
+    countMatches(mainText, /\bcloseWikiSearchDbsFn\(\)/g) === 1 &&
+      countMatches(mainText, /closeWikiSearchDbsFn:\s*closeWikiSearchDbs/g) === 1,
+    'main should close LanceDB search handles once through the lifecycle handler'
   );
   assert(mainText.indexOf('initializeAppDb(') < mainText.indexOf('initWiki('), 'wiki init should run after sqlite init');
   assert(
-    countMatches(mainText, /\binstallWikiVectorDrainHost\(\)/g) === 1 &&
-      mainText.indexOf('installWikiVectorDrainHost()') < mainText.indexOf('initWiki('),
-    'main should install the vector drain host before Wiki scheduling can start'
+    countMatches(mainText, /\binstallWikiSearchProjectionHost\(\)/g) === 1 &&
+      mainText.indexOf('installWikiSearchProjectionHost()') < mainText.indexOf('initWiki('),
+    'main should install the search projection host before Wiki scheduling can start'
   );
   assert(
-    countMatches(mainText, /\bcloseWikiVectorDrainHostFn\(\)/g) === 1 &&
-      countMatches(mainText, /closeWikiVectorDrainHostFn:\s*closeWikiVectorDrainHost/g) === 1,
-    'main should close the vector drain process once through the lifecycle handler'
+    countMatches(mainText, /\bcloseWikiSearchProjectionHostFn\(\)/g) === 1 &&
+      countMatches(mainText, /closeWikiSearchProjectionHostFn:\s*closeWikiSearchProjectionHost/g) === 1,
+    'main should close the search projection process once through the lifecycle handler'
   );
   assert(
-    mainText.indexOf('closeWikiVectorDrainHostFn()') < mainText.indexOf('closeEmbeddingHostFn('),
-    'vector drain process should close before the shared embedding host'
+    mainText.indexOf('closeWikiSearchProjectionHostFn()') < mainText.indexOf('closeEmbeddingHostFn('),
+    'search projection process should close before the shared embedding host'
   );
   assert(
-    mainText.indexOf('closeWikiVectorDbsFn()') < mainText.indexOf('closeAllAppDbsFn()'),
+    mainText.indexOf('closeWikiSearchDbsFn()') < mainText.indexOf('closeAllAppDbsFn()'),
     'LanceDB handles should close before sqlite handles'
   );
-  assert(providerText.includes('installWikiVectorDrainHost()'),
-    'standalone provider startup should install the automatic vector drain host');
+  assert(providerText.includes('installWikiSearchProjectionHost()'),
+    'standalone provider startup should install the automatic search projection host');
 
-  assert(wikiStoreText.includes('FTS_REBUILD_BATCH_SIZE'), 'wiki FTS rebuild should use a named batch size');
-  assert(!wikiStoreText.includes("const docs = db.prepare('SELECT * FROM wiki_docs').all();"), 'wiki FTS rebuild should not load every doc at once');
+  assert(!wikiStoreText.includes('CREATE VIRTUAL TABLE'), 'SQLite should not create search FTS tables');
+  assert(!wikiStoreText.includes('vector_sync_queue'), 'SQLite should not create the removed vector queue');
   assert(wikiStoreText.includes('createDocDeleteStatements'), 'bulk wiki deletes should reuse prepared statements');
   assert(wikiStoreText.includes('deleteStatements'), 'deleteDocRow should accept reusable delete statements');
-  assert(sqliteText.includes('optimizeFts is only called from explicit maintenance'), 'FTS optimize policy should be documented near maintenance');
 
   for (const file of [
     'src/ipc.ts',

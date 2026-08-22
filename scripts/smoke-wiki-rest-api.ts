@@ -1,6 +1,7 @@
 /* eslint-disable no-console */
 const { defaultConfig } = require('../src/config');
 const { startProviderServer } = require('../src/providerServer');
+const { retrySearchIndexQueue } = require('../src/wikiStore');
 const { tempDataRoot, assert } = require('./wiki-smoke-utils');
 
 function waitForListening(server) {
@@ -128,6 +129,9 @@ async function main() {
     });
     assert(invalidPath.resp.status === 400, 'wiki docs should reject non-wiki path');
     assert(invalidPath.json?.error?.code === 'invalid_wiki_path', 'invalid path code mismatch');
+
+    const indexed = await retrySearchIndexQueue(dataRoot, { limit: 1000 }, config.wiki);
+    assert(indexed?.ok, `wiki search queue should drain before query: ${JSON.stringify(indexed?.errors || [])}`);
 
     const query = await postJson(baseUrl, config.apiPaths.providerWikiQueryPath, {
       query: 'Alpha REST integration',

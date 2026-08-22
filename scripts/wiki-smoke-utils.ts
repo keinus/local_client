@@ -107,6 +107,8 @@ function startSmokeEmbeddingServer(options: any = {}) {
         },
         close: () => new Promise((closeResolve, closeReject) => {
           server.close((err) => (err ? closeReject(err) : closeResolve(undefined)));
+          server.closeIdleConnections?.();
+          server.closeAllConnections?.();
         })
       });
     });

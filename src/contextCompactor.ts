@@ -127,6 +127,9 @@ function normalizeLlmCompact(parsed, hit, query, targetChars) {
     text: compactedText,
     matched_child_text: compactedText,
     matched_child_excerpt: '',
+    sibling_before_text: '',
+    sibling_after_text: '',
+    parent_summary: '',
     context_compacted: true,
     compact_mode: 'llm',
     ...compactMetadata(hit, query, targetChars)

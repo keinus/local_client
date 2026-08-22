@@ -1,8 +1,9 @@
+const os = require('node:os');
 const { normalizeError } = require('../errors');
 const { closeAllAppDbs } = require('../sqliteDb');
-const { closeWikiVectorDbs } = require('../wikiVectorStore');
+const { closeWikiSearchDbs } = require('../wikiSearchStore');
 const { createWikiVectorEmbeddingRpcClient } = require('../wikiVectorEmbeddingRpc');
-const { runWikiVectorSyncTask } = require('../wikiVectorSyncTask');
+const { runWikiSearchSyncTask } = require('../wikiSearchSyncTask');
 
 const utilityParentPort = (process as any).parentPort || null;
 let activeCommand: any = null;
@@ -43,6 +44,12 @@ const embeddingRpc = createWikiVectorEmbeddingRpcClient(transport, {
   requestPrefix: 'vector_process_embedding'
 });
 
+try {
+  os.setPriority(0, os.constants.priority.PRIORITY_BELOW_NORMAL);
+} catch {
+  // Process priority is a best-effort UI-isolation measure.
+}
+
 async function runDrain(message: any = {}) {
   const commandId = String(message.commandId || '');
   if (!commandId) return;
@@ -50,7 +57,7 @@ async function runDrain(message: any = {}) {
     postToParent({
       type: 'error',
       commandId,
-      error: normalizeError(new Error('wiki_vector_drain_process_stopping'), 'wiki_vector_drain_process_failed')
+      error: normalizeError(new Error('wiki_search_projection_process_stopping'), 'wiki_search_projection_process_failed')
     });
     return;
   }
@@ -58,7 +65,7 @@ async function runDrain(message: any = {}) {
     postToParent({
       type: 'error',
       commandId,
-      error: normalizeError(new Error('wiki_vector_drain_process_busy'), 'wiki_vector_drain_process_failed')
+      error: normalizeError(new Error('wiki_search_projection_process_busy'), 'wiki_search_projection_process_failed')
     });
     return;
   }
@@ -69,9 +76,8 @@ async function runDrain(message: any = {}) {
   };
   activeCommand = command;
   try {
-    const result = await runWikiVectorSyncTask({
-      ...(message.payload && typeof message.payload === 'object' ? message.payload : {}),
-      mode: 'retry'
+    const result = await runWikiSearchSyncTask({
+      ...(message.payload && typeof message.payload === 'object' ? message.payload : {})
     }, {
       shouldCancel: () => command.canceled === true,
       onStatus: (status) => postToParent({
@@ -89,7 +95,7 @@ async function runDrain(message: any = {}) {
     postToParent({
       type: 'error',
       commandId,
-      error: normalizeError(err, 'wiki_vector_drain_process_failed')
+      error: normalizeError(err, 'wiki_search_projection_process_failed')
     });
   } finally {
     if (activeCommand === command) activeCommand = null;
@@ -101,9 +107,9 @@ async function shutdown() {
   shuttingDown = true;
   if (activeCommand) activeCommand.canceled = true;
   if (activePromise) await activePromise.catch(() => {});
-  embeddingRpc.close(new Error('wiki_vector_drain_process_stopping'));
+  embeddingRpc.close(new Error('wiki_search_projection_process_stopping'));
   try {
-    await closeWikiVectorDbs();
+    await closeWikiSearchDbs();
   } finally {
     closeAllAppDbs();
   }

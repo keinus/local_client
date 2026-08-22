@@ -367,7 +367,7 @@ function main() {
     'wikiPrewarmEmbedding',
     'startWikiImportJob',
     'startWikiKbImportJob',
-    'startWikiVectorRebuildJob'
+    'startWikiSearchRebuildJob'
   ];
   for (const method of apiMethods) {
     assert(preloadText.includes(method), `missing preload method ${method}`);
@@ -623,9 +623,9 @@ function main() {
   assert(citationAuditPreludeBlock.includes('ragSearchTimings'), 'citation audit prelude should read RAG search timings');
   assert(citationAuditPreludeBlock.includes('function citationAuditPrelude'), 'citation audit prelude renderer missing');
   assert(citationAuditPreludeBlock.includes('BM25'), 'citation audit prelude should display BM25 timing');
-  assert(citationAuditPreludeBlock.includes('Semantic'), 'citation audit prelude should display semantic search timing');
-  assert(citationAuditPreludeBlock.includes('Ranking'), 'citation audit prelude should display semantic ranking timing');
-  assert(citationAuditPreludeBlock.includes('Hydrate'), 'citation audit prelude should display hydration timing');
+  assert(citationAuditPreludeBlock.includes('ANN'), 'citation audit prelude should display ANN search timing');
+  assert(citationAuditPreludeBlock.includes('RRF'), 'citation audit prelude should display RRF fusion timing');
+  assert(citationAuditPreludeBlock.includes('Fetch'), 'citation audit prelude should display LanceDB fetch timing');
   assert(!citationAuditPreludeBlock.includes('Rerank'), 'citation audit prelude should not display rerank timing');
   assert(rendererFunctionSource(rendererSources, 'parseContextCapacityError').includes('function parseContextCapacityError'), 'workspace chat should parse 400/413 context capacity errors');
   assert(chatControllerText.includes('compact_on_context_error'), 'workspace chat should request RAG compaction only after context capacity errors');
@@ -899,8 +899,8 @@ function main() {
   assert(chatRagText.includes('function maybeShowRagCompactionNotice'), 'renderer should surface RAG/history compaction notices');
   assert(chatRagText.includes('history_compaction_applied'), 'renderer should inspect history compaction trace');
   assert(chatRagText.includes('요청이 커서 RAG 문서와 이전 대화를 압축해 보냈습니다.'), 'renderer should tell the user when RAG and history were compacted');
-  assert(rendererFunctionSource(rendererSources, 'vectorRebuildJobs').includes('wiki_vector_rebuild'), 'renderer should track vector rebuild jobs');
-  assert(rendererFunctionSource(rendererSources, 'vectorDrainJobs').includes('wiki_vector_drain'), 'renderer should track vector drain jobs');
+  assert(rendererFunctionSource(rendererSources, 'vectorRebuildJobs').includes('wiki_search_rebuild'), 'renderer should track search rebuild jobs');
+  assert(rendererFunctionSource(rendererSources, 'vectorDrainJobs').includes('wiki_search_drain'), 'renderer should track search projection drain jobs');
   const vectorProgressBlock = rendererFunctionSource(rendererSources, 'renderAdminVectorProgress');
   const vectorThroughputBlock = rendererFunctionSource(rendererSources, 'formatVectorJobThroughput');
   const vectorStatusBlock = rendererFunctionSource(rendererSources, 'renderAdminVectorStatus');
@@ -910,8 +910,8 @@ function main() {
     assert(vectorThroughputBlock.includes(`vectorJobMetric(sources, '${metric}')`), `Vector progress should read optional ${metric}`);
   }
   assert(vectorProgressBlock.includes('formatVectorJobThroughput(job)'), 'Admin vector progress should append throughput details when available');
-  assert(rendererFilesContaining(rendererSources, '.startWikiVectorRebuildJob').length > 0, 'Vector rebuild should start through the background job API');
-  assert(rendererFilesContaining(rendererSources, '.startWikiVectorDrainJob').length > 0, 'Vector drain should start through the background job API');
+  assert(rendererFilesContaining(rendererSources, '.startWikiSearchRebuildJob').length > 0, 'Search rebuild should start through the background job API');
+  assert(rendererFilesContaining(rendererSources, '.startWikiSearchDrainJob').length > 0, 'Search projection drain should start through the background job API');
   assert(rendererLacks(rendererSources, 'adminWikiEmbeddingDevice'), 'Admin should not expose local embedding device selection');
   assert(rendererLacks(rendererSources, 'adminWikiEmbeddingDtype'), 'Admin should not expose local embedding dtype selection');
   assert(rendererFilesContaining(rendererSources, 'adminFullRebuildVectorIndexBtn').length > 0, 'Admin should expose explicit full vector rebuild separate from repair resync');
@@ -938,19 +938,22 @@ function main() {
   );
   assert(vectorStatusBlock.includes("lastEmbedding.outcome === 'completed'"), 'Admin embedding telemetry should label cold/warm only for completed requests');
   assert(vectorStatusBlock.includes("typeof lastEmbedding.coldStart === 'boolean'"), 'Admin embedding telemetry should keep unknown cold/warm state unlabeled');
-  assert(vectorStatusBlock.includes('adminVectorQueueReasons'), 'Admin should render vector queue reason summary');
-  assert(vectorStatusBlock.includes('adminVectorReindexReasons'), 'Admin should render vector reindex reason summary');
+  assert(vectorStatusBlock.includes("'Projection state'"), 'Admin should render search projection state');
+  assert(!vectorStatusBlock.includes('vectorQueue'), 'Admin must not read the removed vector queue contract');
+  assert(!vectorStatusBlock.includes('vectorReindex'), 'Admin must not read the removed vector reindex contract');
   assert(vectorStatusBlock.includes('const activeDrain = activeVectorDrainJob();'), 'Admin vector queue should use the active drain job');
-  assert(vectorStatusBlock.includes('const durablePending = Number(vectorQueue.total ?? stats.vectorPending ?? 0);'), 'Admin vector queue should show durable pending rows');
+  assert(vectorStatusBlock.includes('const durablePending = Math.max(0, Number(stats.searchPending || 0));'), 'Admin search queue should show durable pending rows');
   assert(vectorStatusBlock.includes('const liveStaged = Number(activeDrainProgress.staged);'), 'Admin vector queue should prefer live staged progress while draining');
-  assert(vectorStatusBlock.includes('const queueProgressValue = `${formatNumber(durablePending)} / ${formatNumber(staged)}`;'), 'Admin vector queue should distinguish total and staged rows');
+  assert(vectorStatusBlock.includes('const queueProgressValue = formatNumber(durablePending);'), 'Admin search queue should render current pending rows');
   assert(adminJobRefreshBlock.includes('renderAdminVectorStatus();'), 'job polling should refresh the Admin vector queue card');
-  assert(ipcText.includes("startWorker('wikiVectorSyncWorker.js'"), 'Vector sync should have a dedicated worker entrypoint');
+  assert(ipcText.includes('startWikiSearchProjectionProcess'), 'Search sync should use a dedicated utility-process adapter');
+  assert(ipcText.includes('runWikiSearchProjectionProcess'), 'Search sync should delegate LanceDB work outside the Electron main process');
+  assert(!ipcText.includes("startWorker('wikiVectorSyncWorker.js'"), 'Managed search sync must not share the Electron main process');
   assert(!ipcText.includes('setVectorSyncDrainRunner'), 'Vector background drain hook should be removed for manual drain mode');
-  assert(ipcText.includes("kind: 'wiki_vector_drain'") && ipcText.includes('startManagedWorkerJob'), 'Vector drain jobs should run through worker job infrastructure');
-  assert(ipcText.includes("kind: 'wiki_vector_rebuild'") && ipcText.includes('startManagedWorkerJob'), 'Vector rebuild jobs should run through worker job infrastructure');
+  assert(ipcText.includes("kind: 'wiki_search_drain'") && ipcText.includes('startManagedWorkerJob'), 'Search drain jobs should run through managed process job infrastructure');
+  assert(ipcText.includes("kind: 'wiki_search_rebuild'") && ipcText.includes('startManagedWorkerJob'), 'Search rebuild jobs should run through managed process job infrastructure');
   assert(!ipcText.includes("return retryVectorSyncQueue(dataRoot, {"), 'Vector retry IPC must not run queue sync inline on the main process');
-  assert(!ipcText.includes("return startManagedInlineJob({\n      kind: 'wiki_vector_rebuild'"), 'Vector rebuild job must not use inline job execution');
+  assert(!ipcText.includes("return startManagedInlineJob({\n      kind: 'wiki_search_rebuild'"), 'Search rebuild job must not use inline job execution');
   assert(rendererLacks(rendererSources, 'data-knowledge-' + 'analysis-run'), 'removed batch analysis controls should not be rendered');
   assert(rendererLacks(rendererSources, 'startKnowledgeAnalysisFromKnowledge'), 'removed batch analysis starter should not remain in renderer');
   assert(knowledgeControllerText.includes("out?.status === 'split_required' ? '' : 'Raw Source를 추가했습니다.'"), 'split-required raw add must not show success copy');

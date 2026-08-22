@@ -3,20 +3,24 @@ function createAdminOperationsPage({ agenticAdminView, jobsView }) {
     return `
       <section class="admin-settings-section" aria-labelledby="admin-vector-maintenance-heading">
         <div class="admin-section-heading">
-          <div><p class="eyebrow">VECTOR</p><h2 id="admin-vector-maintenance-heading">Vector 유지보수</h2></div>
+          <div><p class="eyebrow">LANCEDB SEARCH</p><h2 id="admin-vector-maintenance-heading">검색 인덱스 유지보수</h2></div>
         </div>
-        <p class="admin-section-copy">대기열 처리, 부분 복구, 전체 재색인은 설정 저장과 별도로 즉시 실행됩니다.</p>
+        <p class="admin-section-copy">대기열 처리, 부분 복구, 전체 재색인은 별도 저우선순위 프로세스에서 실행됩니다.</p>
         <div class="admin-operation-actions">
+          <select id="adminWikiSearchRebuildExecutionMode" aria-label="검색 재색인 실행 모드">
+            <option value="balanced" selected>균형 모드 (UI 우선)</option>
+            <option value="throughput">처리량 모드</option>
+          </select>
           <button type="button" class="secondary" id="adminPrewarmEmbeddingBtn">Embedding 준비</button>
           <button type="button" class="secondary" id="adminDrainVectorSyncBtn">대기열 처리</button>
-          <button type="button" class="secondary" id="adminRebuildVectorIndexBtn">Vector 복구</button>
+          <button type="button" class="secondary" id="adminRebuildVectorIndexBtn">검색 인덱스 복구</button>
           <button type="button" id="adminFullRebuildVectorIndexBtn" data-admin-confirm-impact="full-reindex">전체 재색인</button>
         </div>
-        <span id="adminVectorNotice" class="notice neutral" role="status">Embedding 상태를 준비 중입니다.</span>
+        <span id="adminVectorNotice" class="notice neutral" role="status">검색 인덱스 상태를 준비 중입니다.</span>
         <div id="adminVectorProgress" class="job-progress-status muted" hidden></div>
       </section>
       <section class="admin-settings-section" aria-labelledby="admin-vector-diagnostics-heading">
-        <div class="admin-section-heading"><div><p class="eyebrow">DIAGNOSTICS</p><h2 id="admin-vector-diagnostics-heading">Vector 진단</h2></div></div>
+        <div class="admin-section-heading"><div><p class="eyebrow">DIAGNOSTICS</p><h2 id="admin-vector-diagnostics-heading">LanceDB 검색 진단</h2></div></div>
         <div id="adminVectorStatusGrid" class="model-meta-grid admin-vector-status-grid"></div>
       </section>
     `;

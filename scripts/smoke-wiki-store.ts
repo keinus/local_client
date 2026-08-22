@@ -19,18 +19,18 @@ const {
 const { closeAppDb } = require('../src/sqliteDb');
 const { assert, tempDataRoot } = require('./wiki-smoke-utils');
 
-function assertLegacyIndexCleanup() {
-  const legacyRoot = tempDataRoot('local-rag-wiki-store-legacy-index');
-  initWiki(legacyRoot);
-  closeAppDb(legacyRoot);
+function assertDerivedIndexRepair() {
+  const repairRoot = tempDataRoot('local-rag-wiki-store-index-repair');
+  initWiki(repairRoot);
+  closeAppDb(repairRoot);
   const Database = require('better-sqlite3');
-  const db = new Database(wikiDbPath(legacyRoot));
+  const db = new Database(wikiDbPath(repairRoot));
   db.prepare("UPDATE wiki_docs SET title = 'Index', summary = 'Legacy catalog', body_markdown = '# Index\\n\\n- [[wiki/concepts/legacy.md]]', body_text = 'Index legacy' WHERE path = 'index.md'").run();
   db.close();
   delete require.cache[require.resolve('../src/wikiStore')];
   const freshWikiStore = require('../src/wikiStore');
-  freshWikiStore.initWiki(legacyRoot);
-  const rebuilt = freshWikiStore.getWikiDoc(legacyRoot, 'index.md');
+  freshWikiStore.initWiki(repairRoot);
+  const rebuilt = freshWikiStore.getWikiDoc(repairRoot, 'index.md');
   assert(rebuilt?.layer === 'system' && rebuilt?.type === 'index', 'wiki init should retain a deterministic system index');
   assert(rebuilt.body_markdown.startsWith('# Wiki Index'), 'wiki init should rebuild legacy index content deterministically');
   assert(!rebuilt.body_markdown.includes('wiki/concepts/legacy.md'), 'wiki init should remove stale legacy index links');
@@ -49,11 +49,11 @@ function assertLargeWikiListSupportsKnowledgeTree() {
     `INSERT INTO wiki_docs(
       id, layer, type, path, category, sort_order, title, source_uri, mime_type, output_format,
       body_markdown, body_text, summary, tags_json, tags_text, status, immutable, content_hash,
-      source_revision, vector_hash, vector_status, vector_updated_at, vector_indexed_revision, revision, created_at, updated_at
+      source_revision, revision, created_at, updated_at
     ) VALUES (
       @id, 'wiki', 'concept', @path, 'bulk', 0, @title, '', 'text/markdown', 'markdown',
       @body, @bodyText, @summary, '[]', '', 'active', 0, @hash,
-      1, '', 'skipped', '', 0, 1, @now, @now
+      1, 1, @now, @now
     )`
   );
   seedDb.transaction(() => {
@@ -90,11 +90,11 @@ function assertLargeWikiListSupportsKnowledgeTree() {
     `INSERT INTO wiki_docs(
       id, layer, type, path, category, sort_order, title, source_uri, mime_type, output_format,
       body_markdown, body_text, summary, tags_json, tags_text, status, immutable, content_hash,
-      source_revision, vector_hash, vector_status, vector_updated_at, vector_indexed_revision, revision, created_at, updated_at
+      source_revision, revision, created_at, updated_at
     ) VALUES (
       @id, 'wiki', 'concept', @path, 'bulk-direct', 0, @title, '', 'text/markdown', 'markdown',
       @body, @bodyText, @summary, '[]', '', 'active', 0, @hash,
-      1, '', 'skipped', '', 0, 1, @now, @now
+      1, 1, @now, @now
     )`
   );
   const tx = db.transaction((count) => {
@@ -237,12 +237,9 @@ function main() {
   const db = new Database(wikiDbPath(dataRoot));
   const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type IN ('table', 'view')").all().map((row) => row.name));
   const indexes = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all().map((row) => row.name));
-  const ftsColumns = db.prepare('PRAGMA table_info(wiki_docs_fts)').all().map((row) => row.name);
   db.close();
   [
     'wiki_docs',
-    'wiki_docs_fts',
-    'wiki_docs_trigram_fts',
     'wiki_links',
     'wiki_claims',
     'wiki_evidence',
@@ -253,10 +250,13 @@ function main() {
     'wiki_change_set_items',
     'wiki_lint_findings',
     'wiki_folders',
-    'vector_sync_queue'
+    'wiki_search_state',
+    'wiki_search_doc_state',
+    'wiki_search_rebuild_checkpoint',
+    'search_index_sync_queue'
   ].forEach((name) => assert(tables.has(name), `missing table ${name}`));
-  assert(!tables.has('wiki_revisions'), 'wiki_revisions must be removed by current-only migration');
-  assert(ftsColumns.includes('body_markdown'), 'wiki FTS should index body_markdown');
+  ['wiki_revisions', 'wiki_docs_fts', 'wiki_docs_trigram_fts', 'vector_sync_queue', 'wiki_vector_state']
+    .forEach((name) => assert(!tables.has(name), `legacy table must not exist: ${name}`));
   assert(indexes.has('idx_wiki_docs_tree'), 'wiki tree index should exist');
   ['doc_chunks', 'doc_parents', 'parents'].forEach((name) => assert(!tables.has(name), `chunk table should not exist: ${name}`));
 
@@ -275,7 +275,7 @@ function main() {
   assert(slugify('한글 테스트', 'fallback') === '한글-테스트', 'slugify should preserve Hangul syllables');
   assert(slugify('Café 한글', 'fallback') === 'cafe-한글', 'slugify should preserve Hangul and strip Latin accents');
 
-  assertLegacyIndexCleanup();
+  assertDerivedIndexRepair();
   assertLargeWikiListSupportsKnowledgeTree();
   assertLazyWikiTreeChildren();
 

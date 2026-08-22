@@ -7,7 +7,7 @@ const { fitChatBodyToByteBudget, fitRagBodyToByteBudget, normalizeUpstreamMaxBud
 const { compactHitsForContext, normalizeCompactionSettings } = require('./contextCompactor');
 const { normalizeError } = require('./errors');
 const { installEmbeddingHost } = require('./embeddingHost');
-const { installWikiVectorDrainHost } = require('./wikiVectorDrainHost');
+const { installWikiSearchProjectionHost } = require('./wikiSearchProjectionHost');
 const { buildChatCompletionUrls, fetchModelCatalog, fallbackModelCatalog, modelCatalogPayload } = require('./modelCatalog');
 const { normalizeApiPaths, sameApiPath } = require('./apiPaths');
 const { completionFinishReason, isLengthFinishReason, textContinuationMessages } = require('./llmClient');
@@ -228,11 +228,14 @@ function summarizeRagTrace(trace: any = {}) {
     `search_ms=${Number(timings.search_ms || timings.search_total_ms || 0)}`,
     `post_search_ms=${Number(timings.post_search_ms || 0)}`,
     `bm25_ms=${Number(timings.search_bm25_ms || timings.search_fts_ms || 0)}`,
-    `fts_ms=${Number(timings.search_fts_ms || 0)}`,
-    `semantic_ms=${Number(timings.search_semantic_ms || 0)}`,
+    `ngram_ms=${Number(timings.search_ngram_ms || timings.search_trigram_ms || 0)}`,
+    `embed_ms=${Number(timings.search_embedding_ms || 0)}`,
+    `ann_ms=${Number(timings.search_ann_ms || timings.search_semantic_ms || 0)}`,
     `graph_ms=${Number(timings.search_graph_ms || 0)}`,
-    `ranking_ms=${Number(timings.search_ranking_ms || 0)}`,
-    `hydrate_ms=${Number(timings.search_hydrate_ms || 0)}`,
+    `seed_rrf_ms=${Number(timings.search_seed_rrf_ms || 0)}`,
+    `rrf_ms=${Number(timings.search_final_rrf_ms || timings.search_ranking_ms || 0)}`,
+    `head_ms=${Number(timings.search_head_validate_ms || 0)}`,
+    `fetch_ms=${Number(timings.search_fetch_ms || 0)}`,
     `map_ms=${Number(timings.map_docs_ms || 0)}`,
     `budget_ms=${Number(timings.adaptive_budget_ms || 0)}`,
     `pack_ms=${Number(timings.context_pack_ms || 0)}`,
@@ -2596,7 +2599,7 @@ function ensureReusableRagWorker() {
 function runReusableRagWorker(workerData, signal) {
   const state = ensureReusableRagWorker();
   if (state.busy) {
-    return runRagWorkerOnce(workerData, signal);
+    return runRagInProviderProcess(workerData, signal);
   }
   return new Promise((resolve, reject) => {
     const startedAt = Date.now();
@@ -2697,7 +2700,7 @@ function createRateLimiter(maxPerMinute = 240) {
 
 function startProviderServer(options) {
   installEmbeddingHost();
-  installWikiVectorDrainHost();
+  installWikiSearchProjectionHost();
   const {
     host,
     port,

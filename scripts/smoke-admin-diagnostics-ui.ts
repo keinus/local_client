@@ -159,7 +159,7 @@ function main() {
   ]) {
     assert(!rendererContains(rendererSources, legacyId), `Admin renderer should remove ${legacyId}`);
   }
-  assert(/semantic-first/i.test(retrievalPageText), 'Retrieval page should describe semantic-first ranking');
+  assert(/weighted RRF/i.test(retrievalPageText), 'Retrieval page should describe LanceDB weighted RRF fusion');
   assert(!/rerank/i.test(retrievalPageText), 'Retrieval page should not describe reranking');
   assert(!retrievalPageText.includes('adminFullRebuildVectorIndexBtn'), 'Retrieval page should not own vector maintenance actions');
   for (const operationId of [
@@ -186,11 +186,12 @@ function main() {
   assert(rendererContains(rendererSources, 'adminFullRebuildVectorIndexBtn'), 'Admin should expose explicit full vector rebuild action');
   assert(renderAdminVectorStatusSource.includes('embeddingRuntimeDevice'), 'Admin should render the active embedding runtime device when available');
   assert(renderAdminVectorStatusSource.includes('embeddingDeviceFallbackReason'), 'Admin should render WebGPU-to-CPU fallback reason');
-  assert(renderAdminVectorStatusSource.includes('vectorIndexReady'), 'Admin should render vector index readiness');
-  assert(renderAdminVectorStatusSource.includes('docIdIndexReady'), 'Admin should render doc_id index readiness');
-  assert(renderAdminVectorStatusSource.includes('vectorQueue.staged'), 'Admin should read the durable staged vector count');
-  assert(renderAdminVectorStatusSource.includes("'total / staged'"), 'Admin Queue should explain total and staged values');
-  assert(renderAdminVectorStatusSource.includes("adminMiniStatHtml('Queue', queueProgressValue"), 'Admin Queue should render combined progress');
+  assert(renderAdminVectorStatusSource.includes('searchStatus.ready === true'), 'Admin should render active search generation readiness');
+  assert(renderAdminVectorStatusSource.includes('requiredIndices'), 'Admin should render required LanceDB index readiness');
+  assert(renderAdminVectorStatusSource.includes('stats.searchPending'), 'Admin should read the current search projection queue count');
+  assert(renderAdminVectorStatusSource.includes('stats.searchFailed'), 'Admin should read current search projection failures');
+  assert(renderAdminVectorStatusSource.includes("adminMiniStatHtml('Queue', queueProgressValue"), 'Admin Queue should render projection progress');
+  assert(renderAdminVectorStatusSource.includes("'Projection state'"), 'Admin should render the current search projection state');
   assert(ipcText.includes('settleSavedEmbeddingDevice'), 'config save IPC should settle the local embedding device before saving');
   assert(renderAdminVectorStatusSource.includes('wikiVectorSupport'), 'Admin should render vector support status');
   assert(!rendererContains(rendererSources, 'admin-hero-panel'), 'Admin should not use the old hero layout');

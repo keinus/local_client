@@ -5,7 +5,14 @@ const os = require('node:os');
 const path = require('node:path');
 const { once } = require('node:events');
 const { startProviderServer } = require('../src/providerServer');
-const { initWiki, createWikiDoc } = require('../src/wikiStore');
+const { initWiki, createWikiDoc, rebuildWikiSearchIndex, searchWikiDocs } = require('../src/wikiStore');
+
+const WIKI_CONFIG = {
+  searchSyncMode: 'manual',
+  semanticSearchEnabled: false,
+  annEnabled: false,
+  embeddingProvider: 'disabled'
+};
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -239,7 +246,7 @@ async function startFallbackUpstream({ prefix, count, model, failStatus = 413, f
   };
 }
 
-function createDocs(dataRoot, prefix, count, bodyRepeats = 0) {
+function createDocs(dataRoot, prefix, count, bodyRepeats = 0, config = {}) {
   for (const row of expectedRows(prefix, count)) {
     createWikiDoc(dataRoot, {
       layer: 'wiki',
@@ -259,7 +266,7 @@ function createDocs(dataRoot, prefix, count, bodyRepeats = 0) {
         )
       ].join('\n'),
       tags: ['rag-error-fallback', row.siteId]
-    });
+    }, config);
   }
 }
 
@@ -310,7 +317,7 @@ function startProvider({
           longContextSynthesisMinDocs: 24,
           longContextSynthesisGroupSize: 10
         },
-        wiki: {}
+        wiki: WIKI_CONFIG
       }
     })
   });
@@ -340,8 +347,21 @@ async function runCase({
 }) {
   const model = `rag-error-fallback-${prefix.toLowerCase()}-model`;
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), `local-rag-error-fallback-${prefix.toLowerCase()}-`));
-  initWiki(dataRoot);
-  createDocs(dataRoot, prefix, count, bodyRepeats);
+  const storeConfig = { wiki: WIKI_CONFIG };
+  initWiki(dataRoot, storeConfig);
+  createDocs(dataRoot, prefix, count, bodyRepeats, storeConfig);
+  const projection = await rebuildWikiSearchIndex(dataRoot, { reason: `smoke_rag_error_${prefix}` }, storeConfig);
+  assert(projection.ok, `LanceDB search projection failed: ${JSON.stringify(projection.warnings || [])}`);
+  const projectedHits = await searchWikiDocs(dataRoot, {
+    query: `rag upstream error fallback marker ${prefix}`,
+    limit: count,
+    semantic: false
+  }, storeConfig);
+  for (const hit of projectedHits) {
+    const siteId = String(hit.path || '').match(/\/([A-Z]+-\d+)\.md$/)?.[1] || '';
+    assert(siteId && String(hit.retrieval_text || '').includes(`Fallback Site ID: ${siteId}`),
+      `LanceDB head/chunk mismatch for ${siteId}: ${String(hit.retrieval_text || '').slice(0, 240)}`);
+  }
 
   const upstream = await startFallbackUpstream({ prefix, count, model, failStatus, failMessage });
   const { provider, providerKey, logs } = startProvider({

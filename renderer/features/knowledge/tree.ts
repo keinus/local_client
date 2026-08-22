@@ -768,8 +768,10 @@ function createKnowledgeTree(dependencies: any = {}) {
     const restore = () => {
       const el = document.querySelector('#knowledgeSidebar .wiki-structure-list, #knowledgeSidebar .wiki-search-results');
       if (!el || knowledgeListTabFromElement(el) !== snapshot.tab) return;
+      if (getComputedStyle(el).display === 'none') return;
       restoreScrollPosition(el, snapshot.scrollTop);
     };
+    restore();
     window.requestAnimationFrame(() => {
       restore();
       window.requestAnimationFrame(restore);

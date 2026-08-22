@@ -116,6 +116,9 @@ function telemetryStateFor(key) {
       totalColdStartRuntimeMs: 0,
       coldStartRuntimeSamples: 0,
       maxQueueWaitMs: 0,
+      totalTexts: 0,
+      totalTextsPerSecond: 0,
+      throughputSamples: 0,
       last: null,
       recent: []
     });
@@ -161,6 +164,7 @@ function recordEmbeddingHostTelemetry(request, outcome, workerTimings: any = {},
     inferenceMs,
     coldStartRuntimeMs,
     coldStart: coldStartMeasured ? workerTimings.coldStart === true : null,
+    textsPerSecond: roundedDurationMs(workerTimings.textsPerSecond),
     outcome: String(outcome || 'unknown'),
     error: error ? String(error?.message || error).slice(0, 500) : ''
   };
@@ -172,6 +176,11 @@ function recordEmbeddingHostTelemetry(request, outcome, workerTimings: any = {},
   state.totalQueueWaitMs += queueWaitMs;
   state.totalHostMs += hostTotalMs;
   state.maxQueueWaitMs = Math.max(state.maxQueueWaitMs, queueWaitMs);
+  state.totalTexts += entry.textCount;
+  if (entry.textsPerSecond != null) {
+    state.totalTextsPerSecond += entry.textsPerSecond;
+    state.throughputSamples += 1;
+  }
   if (workerRuntimeMs != null) {
     state.totalWorkerRuntimeMs += workerRuntimeMs;
     state.workerRuntimeSamples += 1;
@@ -219,7 +228,11 @@ function getEmbeddingHostTelemetry(config: any = null) {
       averageColdStartRuntimeMs: state.coldStartRuntimeSamples > 0
         ? roundedDurationMs(state.totalColdStartRuntimeMs / state.coldStartRuntimeSamples, 0)
         : null,
-      maxQueueWaitMs: roundedDurationMs(state.maxQueueWaitMs, 0)
+      maxQueueWaitMs: roundedDurationMs(state.maxQueueWaitMs, 0),
+      totalTexts: state.totalTexts,
+      averageTextsPerSecond: state.throughputSamples > 0
+        ? roundedDurationMs(state.totalTextsPerSecond / state.throughputSamples, 0)
+        : null
     },
     last: cloneValue(state.last),
     recent: cloneValue(state.recent)
@@ -270,6 +283,16 @@ function terminateProcessState(state) {
   }
 }
 
+function refEmbeddingProcess(state) {
+  state?.process?.ref?.();
+  state?.process?.channel?.ref?.();
+}
+
+function unrefEmbeddingProcess(state) {
+  state?.process?.channel?.unref?.();
+  state?.process?.unref?.();
+}
+
 function failProcess(state, err) {
   if (processState === state) processState = null;
   terminateProcessState(state);
@@ -294,6 +317,7 @@ function handleProcessMessage(state, rawMessage) {
     current.resolve(current.returnTelemetry ? { vectors, telemetry: cloneValue(telemetry) } : vectors);
     notifyHostIdle();
     if (hostState === 'running') drainQueue();
+    if (!activeRequest) unrefEmbeddingProcess(state);
     return;
   }
   if (msg.type === 'error') {
@@ -301,11 +325,13 @@ function handleProcessMessage(state, rawMessage) {
     rejectRequest(current, new Error(`${e.code}:${e.message}`), 'worker_error', msg.timings || {}, msg.statusKey || '');
     notifyHostIdle();
     if (hostState === 'running') drainQueue();
+    if (!activeRequest) unrefEmbeddingProcess(state);
     return;
   }
   rejectRequest(current, new Error('embedding_worker_unknown_message'), 'worker_unknown_message');
   notifyHostIdle();
   if (hostState === 'running') drainQueue();
+  if (!activeRequest) unrefEmbeddingProcess(state);
 }
 
 function ensureProcess() {
@@ -346,6 +372,8 @@ function drainQueue() {
   request.dispatchedAt = performance.now();
   activeRequest = request;
   const state = ensureProcess();
+  if (request.options?.hostKeepAlive === false) unrefEmbeddingProcess(state);
+  else refEmbeddingProcess(state);
   request.timer = setTimeout(() => {
     if (activeRequest !== request) return;
     failProcess(state, new Error('embedding_host_timeout'));

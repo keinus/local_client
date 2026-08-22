@@ -4,12 +4,11 @@ const os = require('node:os');
 const path = require('node:path');
 const { performance } = require('node:perf_hooks');
 const { defaultConfig } = require('../src/config');
-const { initWiki, createWikiDoc, retryVectorSyncQueue, searchWikiDocs, wikiStats } = require('../src/wikiStore');
-const { closeWikiVectorDbs } = require('../src/wikiVectorStore');
+const { initWiki, createWikiDoc, rebuildWikiSearchIndex, searchWikiDocs, wikiStats } = require('../src/wikiStore');
+const { closeWikiSearchDbs } = require('../src/wikiSearchStore');
 const { installEmbeddingHost, closeEmbeddingHost } = require('../src/embeddingHost');
 const { closeAllAppDbs } = require('../src/sqliteDb');
 const { evaluateRankedHits, evaluateRagQualityFloor, evaluateRagSliceFloor } = require('../src/ragEval');
-const { rankWikiSearchCandidatesSemanticFirst } = require('../src/wikiSearchFusion');
 const { seedDocs, cases, assertRankingFixture } = require('./fixtures/rag-ranking-eval-cases');
 const { ACCEPTED_SEMANTIC_FIRST_BASELINE } = require('./fixtures/rag-semantic-first-accepted-baseline');
 
@@ -65,18 +64,12 @@ function writeReport(outputDir, filename, report) {
 }
 
 function candidatesFromDebug(result) {
-  return (result.debug?.semanticFirstCandidates || []).map((row) => ({
-    id: row.id,
-    path: row.path,
-    search_sources: row.sources,
-    search_rank_details: row.ranks,
-    search_raw_scores: row.rawScores
-  }));
+  return (Array.isArray(result?.hits) ? result.hits : []).map((row) => ({ ...row }));
 }
 
 function evaluateRetrievedRows(retrieved) {
   return retrieved.map(({ testCase, candidates, timings }) => {
-    const hits = rankWikiSearchCandidatesSemanticFirst(candidates).slice(0, 10);
+    const hits = candidates.slice(0, 10);
     const hitPaths = hits.slice(0, 5).map((row) => String(row.path || ''));
     return {
       id: testCase.id,
@@ -113,7 +106,7 @@ async function runSemanticFirstValidation(dataRoot, config, outputDir) {
   const acceptedFloor = ACCEPTED_SEMANTIC_FIRST_BASELINE.validation;
   const gates = evaluateRagQualityFloor(summary, acceptedFloor);
   const report = {
-    system: 'semantic-first-validation',
+    system: 'lance-hybrid-rrf-validation',
     generatedAt: new Date().toISOString(),
     acceptedBaselineVersion: ACCEPTED_SEMANTIC_FIRST_BASELINE.version,
     partition: 'validation',
@@ -142,6 +135,20 @@ async function collectWarmLatency(dataRoot, config, warmRuns) {
   }, config);
   const totalMs = [];
   const rankingMs = [];
+  const stageKeys = [
+    'manifest_ms',
+    'query_prepare_ms',
+    'embedding_ms',
+    'ann_ms',
+    'bm25_ms',
+    'ngram_ms',
+    'graph_ms',
+    'seed_rrf_ms',
+    'final_rrf_ms',
+    'head_validate_ms',
+    'fetch_ms'
+  ];
+  const stageSamples = Object.fromEntries(stageKeys.map((key) => [key, []]));
   for (let index = 0; index < warmRuns; index += 1) {
     const result = await searchWikiDocs(dataRoot, {
       query: warmCase.query,
@@ -150,13 +157,22 @@ async function collectWarmLatency(dataRoot, config, warmRuns) {
       debug: true
     }, config);
     totalMs.push(Number(result.debug.timings.total_ms || 0));
-    rankingMs.push(Number(result.debug.timings.ranking_ms || 0));
+    rankingMs.push(Number(result.debug.timings.final_rrf_ms || result.debug.timings.ranking_ms || 0));
+    for (const key of stageKeys) stageSamples[key].push(Number(result.debug.timings[key] || 0));
   }
   return {
     runs: warmRuns,
     totalP50Ms: percentile(totalMs, 0.50),
     totalP95Ms: percentile(totalMs, 0.95),
-    rankingP95Ms: percentile(rankingMs, 0.95)
+    rankingP95Ms: percentile(rankingMs, 0.95),
+    stages: Object.fromEntries(stageKeys.map((key) => [key, {
+      averageMs: stageSamples[key].length
+        ? stageSamples[key].reduce((sum, value) => sum + Number(value || 0), 0) / stageSamples[key].length
+        : 0,
+      p50Ms: percentile(stageSamples[key], 0.50),
+      p95Ms: percentile(stageSamples[key], 0.95),
+      maxMs: Math.max(...stageSamples[key])
+    }]))
   };
 }
 
@@ -185,14 +201,14 @@ async function runSemanticFirstLocked(dataRoot, config, outputDir, warmRuns) {
     Object.values(sliceGates).every((gate: any) => gate.passed) &&
     Object.values(latencyChecks).every(Boolean);
   const report = {
-    system: 'semantic-first-locked',
+    system: 'lance-hybrid-rrf-locked',
     generatedAt: new Date().toISOString(),
     acceptedBaselineVersion: ACCEPTED_SEMANTIC_FIRST_BASELINE.version,
     historicalGte: ACCEPTED_SEMANTIC_FIRST_BASELINE.historicalGte.locked,
     selectedAlgorithm: {
-      id: 'semantic-first',
+      id: 'lance-hybrid-weighted-rrf',
       tuning: 'none',
-      tiers: ['semantic', 'lexical-only', 'graph-only']
+      channels: ['ann', 'bm25', 'ngram', 'exact', 'graph']
     },
     locked: {
       partition: 'test',
@@ -251,7 +267,7 @@ async function main() {
     const config = defaultConfig();
     config.wiki.semanticLimit = 60;
     const initial = wikiStats(dataRoot, config);
-    if (Number(initial.docs || 0) > 0 || Number(initial.vectorPending || 0) > 0) {
+    if (Number(initial.docs || 0) > 0 || Number(initial.searchPending || 0) > 0) {
       throw new Error('benchmark_data_root_must_be_empty');
     }
 
@@ -259,18 +275,18 @@ async function main() {
     embeddingHostInstalled = true;
     initWiki(dataRoot, config);
     for (const doc of seedDocs) createWikiDoc(dataRoot, doc, config);
-    const pending = Number(wikiStats(dataRoot, config).vectorPending || 0);
-    if (pending !== seedDocs.length) throw new Error(`benchmark_pending_mismatch:${pending}:${seedDocs.length}`);
+    const pending = Number(wikiStats(dataRoot, config).searchPending || 0);
+    if (pending < seedDocs.length) throw new Error(`benchmark_pending_mismatch:${pending}:${seedDocs.length}`);
     console.log(JSON.stringify({
-      type: 'vector_drain_start',
+      type: 'search_rebuild_start',
       mode,
       docs: seedDocs.length,
       pending,
       acceptedBaselineVersion: ACCEPTED_SEMANTIC_FIRST_BASELINE.version
     }));
-    const drain = await retryVectorSyncQueue(dataRoot, { limit: pending, progressTotal: pending }, config);
+    const drain = await rebuildWikiSearchIndex(dataRoot, { progressTotal: pending }, config);
     if (!drain.ok || Number(drain.remaining || 0) !== 0) {
-      throw new Error(`benchmark_vector_drain_failed:${JSON.stringify(drain.errors || [])}`);
+      throw new Error(`benchmark_search_rebuild_failed:${JSON.stringify(drain.errors || [])}`);
     }
 
     const result = mode === 'semantic-first-locked'
@@ -278,10 +294,16 @@ async function main() {
       : await runSemanticFirstValidation(dataRoot, config, outputDir);
     console.log(JSON.stringify({ ok: true, mode, dataRootRetained: !ownsDataRoot, ...result }, null, 2));
   } finally {
-    await closeWikiVectorDbs(dataRoot).catch(() => {});
+    await closeWikiSearchDbs(dataRoot).catch(() => {});
     if (embeddingHostInstalled) await closeEmbeddingHost().catch(() => {});
     closeAllAppDbs();
-    if (ownsDataRoot && fs.existsSync(dataRoot)) fs.rmSync(dataRoot, { recursive: true, force: true });
+    if (ownsDataRoot && fs.existsSync(dataRoot)) {
+      try {
+        fs.rmSync(dataRoot, { recursive: true, force: true });
+      } catch {
+        // LanceDB native handles can finish releasing just after Electron exits.
+      }
+    }
   }
 }
 

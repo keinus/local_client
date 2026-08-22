@@ -41,6 +41,15 @@ function ensureUnitNumber(raw, label, fallback) {
   return value;
 }
 
+function ensureRangeNumber(raw, label, fallback, min, max) {
+  if (raw == null || raw === '') return fallback;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < min || value > max) {
+    throw new Error(`${label} 값이 올바르지 않습니다.`);
+  }
+  return value;
+}
+
 function previewPositiveInt(raw, fallback, min = 1) {
   if (raw == null || raw === '') return fallback;
   const value = Number(raw);
@@ -223,10 +232,26 @@ function createAdminConfigForm({
     setValue('adminContextDocsMaxChars', cfg.rag?.contextDocsMaxChars || 52000);
     setValue('adminUpstreamMaxBytes', cfg.rag?.upstreamMaxBytes || DEFAULT_UPSTREAM_MAX_BYTES);
     setChecked('adminReversePacking', cfg.rag?.reversePacking ?? true);
-    setChecked('adminWikiSemanticSearchEnabled', cfg.wiki?.semanticSearchEnabled !== false);
+    setChecked('adminWikiSemanticSearchEnabled', cfg.wiki?.annEnabled !== false && cfg.wiki?.semanticSearchEnabled !== false);
+    setValue('adminWikiAnnLimit', cfg.wiki?.annLimit || cfg.wiki?.semanticLimit || 60);
+    setValue('adminWikiBm25Limit', cfg.wiki?.bm25Limit || 40);
+    setValue('adminWikiNgramLimit', cfg.wiki?.ngramLimit || 40);
+    setChecked('adminWikiGraphEnabled', cfg.wiki?.graphEnabled !== false);
+    setValue('adminWikiGraphTotalLimit', cfg.wiki?.graphTotalLimit || 60);
+    setValue('adminWikiRrfK', cfg.wiki?.rrfK || 60);
+    setValue('adminWikiAnnWeight', cfg.wiki?.annWeight ?? 1);
+    setValue('adminWikiBm25Weight', cfg.wiki?.bm25Weight ?? 0.85);
+    setValue('adminWikiNgramWeight', cfg.wiki?.ngramWeight ?? 0.7);
+    setValue('adminWikiExactWeight', cfg.wiki?.exactWeight ?? 1.2);
+    setValue('adminWikiGraphWeight', cfg.wiki?.graphWeight ?? 0.2);
     setChecked('adminWikiIncludeNeedsRefreshInRag', cfg.wiki?.includeNeedsRefreshInRag === true);
     setValue('adminWikiSemanticScoreThreshold', cfg.wiki?.semanticScoreThreshold ?? 0.7);
     setValue('adminWikiEmbeddingTimeoutMs', cfg.wiki?.embeddingTimeoutMs || 60000);
+    setValue('adminWikiEmbeddingBatchSize', cfg.wiki?.embeddingBatchSize || 16);
+    setValue('adminWikiEmbeddingMaxBatchSize', cfg.wiki?.embeddingMaxBatchSize || 32);
+    setValue('adminWikiSearchProjectionPipelineDepth', cfg.wiki?.searchProjectionPipelineDepth || 2);
+    setChecked('adminWikiSearchLexicalFirst', cfg.wiki?.searchLexicalFirst !== false);
+    setChecked('adminWikiEmbeddingCacheEnabled', cfg.wiki?.embeddingCacheEnabled !== false);
 
     setValue('adminLogLevel', cfg.logging?.level || 'INFO');
     setValue('adminLogRotateMaxBytes', bytesToAdminMegabytes(cfg.logging?.rotateMaxBytes, 20 * BYTES_PER_MB));
@@ -312,7 +337,19 @@ function createAdminConfigForm({
       MIN_UPSTREAM_MAX_BYTES
     );
     cfg.rag.reversePacking = Boolean(document.getElementById('adminReversePacking').checked);
-    cfg.wiki.semanticSearchEnabled = true;
+    cfg.wiki.annEnabled = Boolean(document.getElementById('adminWikiSemanticSearchEnabled')?.checked);
+    cfg.wiki.semanticSearchEnabled = cfg.wiki.annEnabled;
+    cfg.wiki.annLimit = ensurePositiveInt(document.getElementById('adminWikiAnnLimit')?.value, 'ANN candidate limit', 60);
+    cfg.wiki.bm25Limit = ensurePositiveInt(document.getElementById('adminWikiBm25Limit')?.value, 'BM25 candidate limit', 40);
+    cfg.wiki.ngramLimit = ensurePositiveInt(document.getElementById('adminWikiNgramLimit')?.value, 'n-gram candidate limit', 40);
+    cfg.wiki.graphEnabled = Boolean(document.getElementById('adminWikiGraphEnabled')?.checked);
+    cfg.wiki.graphTotalLimit = ensurePositiveInt(document.getElementById('adminWikiGraphTotalLimit')?.value, 'Graph candidate limit', 60);
+    cfg.wiki.rrfK = ensurePositiveInt(document.getElementById('adminWikiRrfK')?.value, 'RRF k', 60);
+    cfg.wiki.annWeight = ensureRangeNumber(document.getElementById('adminWikiAnnWeight')?.value, 'ANN weight', 1, 0, 10);
+    cfg.wiki.bm25Weight = ensureRangeNumber(document.getElementById('adminWikiBm25Weight')?.value, 'BM25 weight', 0.85, 0, 10);
+    cfg.wiki.ngramWeight = ensureRangeNumber(document.getElementById('adminWikiNgramWeight')?.value, 'n-gram weight', 0.7, 0, 10);
+    cfg.wiki.exactWeight = ensureRangeNumber(document.getElementById('adminWikiExactWeight')?.value, 'Exact weight', 1.2, 0, 10);
+    cfg.wiki.graphWeight = ensureRangeNumber(document.getElementById('adminWikiGraphWeight')?.value, 'Graph weight', 0.2, 0, 10);
     cfg.wiki.includeNeedsRefreshInRag = Boolean(document.getElementById('adminWikiIncludeNeedsRefreshInRag')?.checked);
     cfg.wiki.semanticScoreThreshold = ensureUnitNumber(document.getElementById('adminWikiSemanticScoreThreshold').value, 'Semantic Score Cutoff', 0.7);
     cfg.wiki.embeddingProvider = 'local_transformers';
@@ -323,6 +360,13 @@ function createAdminConfigForm({
     cfg.wiki.embeddingBaseUrl = '';
     cfg.wiki.embeddingTokenEnv = 'UPSTREAM_BEARER_TOKEN';
     cfg.wiki.embeddingTimeoutMs = ensurePositiveInt(document.getElementById('adminWikiEmbeddingTimeoutMs').value, 'Embedding Timeout', 60000, 1000);
+    cfg.wiki.embeddingBatchMode = 'auto';
+    cfg.wiki.embeddingBatchSize = ensurePositiveInt(document.getElementById('adminWikiEmbeddingBatchSize').value, 'Embedding batch', 16, 1);
+    cfg.wiki.embeddingMaxBatchSize = ensurePositiveInt(document.getElementById('adminWikiEmbeddingMaxBatchSize').value, 'Embedding max batch', 32, cfg.wiki.embeddingBatchSize);
+    cfg.wiki.embeddingMaxBatchTokens = Math.max(512, Number(cfg.wiki.embeddingMaxBatchTokens || 16384));
+    cfg.wiki.embeddingCacheEnabled = Boolean(document.getElementById('adminWikiEmbeddingCacheEnabled').checked);
+    cfg.wiki.searchLexicalFirst = Boolean(document.getElementById('adminWikiSearchLexicalFirst').checked);
+    cfg.wiki.searchProjectionPipelineDepth = ensurePositiveInt(document.getElementById('adminWikiSearchProjectionPipelineDepth').value, 'Projection pipeline', 2, 1);
 
     cfg.logging.level = document.getElementById('adminLogLevel').value;
     cfg.logging.rotateMaxBytes = ensureMegabytesToBytes(document.getElementById('adminLogRotateMaxBytes').value, 'Rotate Max Size', 20 * BYTES_PER_MB);

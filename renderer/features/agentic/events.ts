@@ -4,7 +4,13 @@ const eventBoundHosts = new WeakSet();
 function focusAgenticDrawer(host, selector) {
   const drawer = host?.querySelector?.(selector);
   const first = drawer?.querySelector?.('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])');
-  first?.focus?.();
+  if (first) {
+    first.focus?.();
+    return;
+  }
+  if (!drawer) return;
+  if (!drawer.hasAttribute?.('tabindex')) drawer.setAttribute?.('tabindex', '-1');
+  drawer.focus?.();
 }
 
 function closeAgenticDrawers(state, actions, focusId = '') {

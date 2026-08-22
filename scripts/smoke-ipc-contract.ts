@@ -39,8 +39,8 @@ async function main() {
     ipcText.includes("ragEnabled: hasPayloadKey(p, 'ragEnabled') ? Boolean(p.ragEnabled) : undefined"),
     'active thread IPC should preserve RAG enabled false'
   );
-  assert(ipcText.includes('pauseBackgroundVectorDrains'), 'manual vector IPC should pause background drains');
-  assert(ipcText.includes('resumeBackgroundVectorDrains'), 'manual vector IPC should resume background drains');
+  assert(ipcText.includes('pauseBackgroundSearchProjectionDrains'), 'manual vector IPC should pause background drains');
+  assert(ipcText.includes('resumeBackgroundSearchProjectionDrains'), 'manual vector IPC should resume background drains');
   const appStatusBlock = ipcText.slice(
     ipcText.indexOf("ipcMain.handle('app:get-status'"),
     ipcText.indexOf("ipcMain.handle('config:get'")
@@ -49,31 +49,47 @@ async function main() {
     ipcText.indexOf("ipcMain.handle('wiki:stats'"),
     ipcText.indexOf("ipcMain.handle('wiki:list-docs'")
   );
-  assert(appStatusBlock.includes('getWikiVectorDrainHostStatus()'),
-    'app status should expose automatic vector drain host diagnostics');
-  assert(wikiStatsBlock.includes('getWikiVectorDrainHostStatus()'),
-    'Wiki stats should expose automatic vector drain host diagnostics');
+  assert(appStatusBlock.includes('getWikiSearchProjectionHostStatus()'),
+    'app status should expose automatic search projection host diagnostics');
+  assert(wikiStatsBlock.includes('getWikiSearchProjectionHostStatus()'),
+    'Wiki stats should expose automatic search projection host diagnostics');
+  assert(!appStatusBlock.includes('vectorDrainHost:'), 'app status must not expose the removed vector drain alias');
+  assert(!wikiStatsBlock.includes('vectorDrainHost:'), 'Wiki stats must not expose the removed vector drain alias');
   assert(ipcText.includes('onFinalize: coordination.finalize'), 'managed vector workers should resume background drains on every final status');
-  const retryVectorBlock = ipcText.slice(
-    ipcText.indexOf("ipcMain.handle('wiki:retry-vector-sync'"),
-    ipcText.indexOf("ipcMain.handle('wiki:rebuild-vector-index'")
+  const retrySearchBlock = ipcText.slice(
+    ipcText.indexOf('const retryWikiSearchSyncHandler'),
+    ipcText.indexOf('const rebuildWikiSearchIndexHandler')
   );
-  const rebuildVectorBlock = ipcText.slice(
-    ipcText.indexOf("ipcMain.handle('wiki:rebuild-vector-index'"),
-    ipcText.indexOf("ipcMain.handle('job:start-wiki-vector-drain'")
+  const rebuildSearchBlock = ipcText.slice(
+    ipcText.indexOf('const rebuildWikiSearchIndexHandler'),
+    ipcText.indexOf('const startWikiSearchDrainHandler')
   );
   const managedDrainBlock = ipcText.slice(
-    ipcText.indexOf("ipcMain.handle('job:start-wiki-vector-drain'"),
-    ipcText.indexOf("ipcMain.handle('job:start-wiki-vector-rebuild'")
+    ipcText.indexOf('const startWikiSearchDrainHandler'),
+    ipcText.indexOf('const startWikiSearchRebuildHandler')
   );
   const managedRebuildBlock = ipcText.slice(
-    ipcText.indexOf("ipcMain.handle('job:start-wiki-vector-rebuild'"),
-    ipcText.indexOf("ipcMain.handle('job:start-wiki-import'")
+    ipcText.indexOf('const startWikiSearchRebuildHandler'),
+    ipcText.indexOf("ipcMain.handle('job:start-wiki-search-optimize'")
   );
-  assert(retryVectorBlock.includes('vectorWorkerCoordinator.run('), 'direct vector retry should claim the shared vector worker coordinator');
-  assert(rebuildVectorBlock.includes('vectorWorkerCoordinator.run('), 'direct vector rebuild should claim the shared vector worker coordinator');
-  assert(managedDrainBlock.includes('vectorWorkerCoordinator.begin()'), 'managed vector drain should claim the shared vector worker coordinator');
-  assert(managedRebuildBlock.includes('vectorWorkerCoordinator.begin()'), 'managed vector rebuild should claim the shared vector worker coordinator');
+  assert(retrySearchBlock.includes('searchProjectionWorkerCoordinator.run('), 'direct search sync retry should claim the shared worker coordinator');
+  assert(rebuildSearchBlock.includes('searchProjectionWorkerCoordinator.run('), 'direct search index rebuild should claim the shared worker coordinator');
+  assert(managedDrainBlock.includes('searchProjectionWorkerCoordinator.begin()'), 'managed search drain should claim the shared worker coordinator');
+  assert(managedRebuildBlock.includes('searchProjectionWorkerCoordinator.begin()'), 'managed search rebuild should claim the shared worker coordinator');
+  assert(managedDrainBlock.includes('startWorker: startWikiSearchProjectionProcess'),
+    'managed search drain should run in the utility process');
+  assert(managedRebuildBlock.includes('startWorker: startWikiSearchProjectionProcess'),
+    'managed search rebuild should run in the utility process');
+  assert(ipcText.includes('runWikiSearchProjectionProcess'),
+    'direct search maintenance should delegate to the utility process host');
+  assert(!ipcText.includes("startWorker('wikiVectorSyncWorker.js'"),
+    'search maintenance must not use an Electron main-process worker thread');
+  assert(managedRebuildBlock.includes('executionMode: jobPayload.executionMode'),
+    'managed rebuild should forward the balanced/throughput execution mode');
+  assert(ipcText.includes("ipcMain.handle('wiki:retry-search-sync', retryWikiSearchSyncHandler)"), 'search sync IPC missing');
+  assert(ipcText.includes("ipcMain.handle('wiki:rebuild-search-index', rebuildWikiSearchIndexHandler)"), 'search rebuild IPC missing');
+  assert(!ipcText.includes('wiki:retry-vector-sync'), 'legacy vector retry IPC alias must be removed');
+  assert(!ipcText.includes('wiki:rebuild-vector-index'), 'legacy vector rebuild IPC alias must be removed');
   assert(
     ipcText.includes('const ipcMain = createTrustedIpcMain(ipcMainDelegate'),
     'registerIpc should route every handler through the trusted sender wrapper'
@@ -88,7 +104,7 @@ async function main() {
 
   const ipcModule = require(path.join(__dirname, '..', 'src', 'ipc.js'));
   const ipcTest = ipcModule?.__test;
-  assert(typeof ipcTest?.createVectorWorkerCoordinator === 'function', 'vector worker coordinator test hook missing');
+  assert(typeof ipcTest?.createSearchProjectionWorkerCoordinator === 'function', 'vector worker coordinator test hook missing');
   assert(typeof ipcTest?.createTrustedIpcMain === 'function', 'trusted IPC wrapper test hook missing');
   assert(typeof ipcTest?.trustedRendererUrl === 'function', 'trusted renderer URL test hook missing');
   assert(typeof ipcTest?.agenticStreamErrorDetails === 'function', 'Agentic stream error detail test hook missing');
@@ -265,7 +281,7 @@ async function main() {
 
   const coordinationEvents: string[] = [];
   let manualTaskCalls = 0;
-  const vectorCoordinator = ipcTest.createVectorWorkerCoordinator({
+  const vectorCoordinator = ipcTest.createSearchProjectionWorkerCoordinator({
     getAppliedConfig: () => ({ marker: 'active-config' }),
     pause: async (config) => coordinationEvents.push(`pause:${config.marker}`),
     resume: (config) => coordinationEvents.push(`resume:${config.marker}`)
@@ -277,7 +293,7 @@ async function main() {
       manualTaskCalls += 1;
     });
   } catch (err) {
-    directWhileManagedRejected = err?.code === 'vector_worker_busy' && err?.message === 'vector_worker_busy';
+    directWhileManagedRejected = err?.code === 'search_projection_worker_busy' && err?.message === 'search_projection_worker_busy';
   }
   assert(directWhileManagedRejected, 'direct vector work must be rejected while a managed vector worker owns the coordinator');
   assert(manualTaskCalls === 0, 'rejected direct vector work must not enter its task');
@@ -300,7 +316,7 @@ async function main() {
   try {
     await vectorCoordinator.begin();
   } catch (err) {
-    managedWhileDirectRejected = err?.code === 'vector_worker_busy' && err?.message === 'vector_worker_busy';
+    managedWhileDirectRejected = err?.code === 'search_projection_worker_busy' && err?.message === 'search_projection_worker_busy';
   }
   assert(managedWhileDirectRejected, 'managed vector work must be rejected while direct vector work owns the coordinator');
   releaseManualTask();
@@ -310,7 +326,7 @@ async function main() {
   assert(
     coordinationEvents.filter((event) => event.startsWith('pause:')).length ===
       coordinationEvents.filter((event) => event.startsWith('resume:')).length,
-    'every vector coordinator claim attempt should balance background drain pause and resume'
+    'every search projection coordinator claim attempt should balance background drain pause and resume'
   );
 
   console.log(
@@ -319,7 +335,7 @@ async function main() {
       handle_count: handles.length,
       invoke_count: invokes.length,
       trusted_sender_boundary: true,
-      vector_worker_coordination: true
+      search_projection_coordination: true
     })
   );
 }

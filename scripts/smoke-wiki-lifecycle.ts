@@ -20,7 +20,9 @@ const {
   getWikiChangeSet,
   applyWikiChangeSet,
   rejectWikiChangeSet,
-  runWikiLint
+  runWikiLint,
+  rebuildWikiSearchIndex,
+  retrySearchIndexQueue
 } = require('../src/wikiStore');
 const { assert, tempDataRoot } = require('./wiki-smoke-utils');
 
@@ -58,7 +60,13 @@ function lintFindings(result) {
 
 async function main() {
   const dataRoot = tempDataRoot('local-rag-wiki-lifecycle');
-  const config = { semanticSearchEnabled: false, embeddingProvider: 'disabled', queryRawFallback: false };
+  const config = {
+    semanticSearchEnabled: false,
+    annEnabled: false,
+    embeddingProvider: 'disabled',
+    searchSyncMode: 'manual',
+    queryRawFallback: false
+  };
   initWiki(dataRoot, config);
 
   const schemaV1 = getWikiDoc(dataRoot, 'schema.md', config);
@@ -110,6 +118,8 @@ async function main() {
   assert(linkedV1.source_link_count === 1, 'initial Wiki should have one stable source link');
   assert(linkedV1.freshness_status === 'current', 'initial Wiki/source revision should be current');
   assert(linkedV1.management_mode === 'hybrid', 'Wiki should default to hybrid management');
+  const initialProjection = await rebuildWikiSearchIndex(dataRoot, { reason: 'smoke_wiki_lifecycle' }, config);
+  assert(initialProjection.ok, `initial LanceDB projection failed: ${JSON.stringify(initialProjection.warnings || [])}`);
 
   const rawV2 = replaceRawSource(dataRoot, {
     path: rawV1.path,
@@ -126,6 +136,8 @@ async function main() {
   assert(rawAfterReplace.wiki_link_count === 1, 'source replace must preserve Wiki links');
   assert(staleWiki.source_links[0].raw_revision === rawV1.source_revision, 'link should retain the last applied source revision before review');
   assert(staleWiki.freshness_status === 'needs_refresh', 'source replace must mark linked Wiki as needing refresh');
+  const staleProjection = await retrySearchIndexQueue(dataRoot, { limit: 100 }, config);
+  assert(staleProjection.ok, `stale LanceDB projection failed: ${JSON.stringify(staleProjection.errors || [])}`);
   const staleSearch = await searchWikiDocs(dataRoot, { query: 'lifecycle value alpha', semantic: false, limit: 10 }, config);
   assert(!staleSearch.some((row) => row.path === wikiV1.path), 'needs_refresh Wiki must be excluded from default search candidates');
   const staleQuery = await queryWiki(dataRoot, {
@@ -206,6 +218,8 @@ async function main() {
   assert(getWikiChangeSet(dataRoot, draft.id, config).reviewNote === 'reviewed in draft editor', 'apply should persist the reviewer note');
   assert(getWikiChangeSet(dataRoot, draft.id, config).coverage.status !== 'complete', 'edited apply should preserve advisory incomplete coverage');
   assert(getWikiDoc(dataRoot, rawV2.path, config).body_markdown.includes('Version two says the lifecycle value is beta'), 'edited apply must not modify Raw Source content');
+  const appliedProjection = await retrySearchIndexQueue(dataRoot, { limit: 100 }, config);
+  assert(appliedProjection.ok, `applied LanceDB projection failed: ${JSON.stringify(appliedProjection.errors || [])}`);
   const currentSearch = await searchWikiDocs(dataRoot, { query: 'reviewed lifecycle', semantic: false, limit: 10 }, config);
   assert(currentSearch.some((row) => row.path === syncedWiki.path), 'current Wiki should return to default search after apply');
   const currentQuery = await queryWiki(dataRoot, {
@@ -440,6 +454,8 @@ async function main() {
     freshnessStatus: 'conflict',
     bodyMarkdown: '# Conflict Freshness Marker\n\nUnique conflict-only retrieval token zephyrcollision.\n'
   }, config);
+  const conflictProjection = await retrySearchIndexQueue(dataRoot, { limit: 100 }, config);
+  assert(conflictProjection.ok, `conflict LanceDB projection failed: ${JSON.stringify(conflictProjection.errors || [])}`);
   const conflictSearch = await searchWikiDocs(dataRoot, {
     query: 'zephyrcollision',
     semantic: false,
@@ -685,6 +701,8 @@ async function main() {
   const tombstonedWiki = getWikiDoc(dataRoot, deletedWiki.path, config);
   assert(tombstonedWiki.source_link_count === 1 && tombstonedWiki.source_links[0].raw_exists === 0, 'raw deletion must preserve a source-link tombstone');
   assert(tombstonedWiki.freshness_status === 'needs_refresh', 'raw deletion must mark linked Wiki stale');
+  const deletionProjection = await retrySearchIndexQueue(dataRoot, { limit: 100 }, config);
+  assert(deletionProjection.ok, `deletion LanceDB projection failed: ${JSON.stringify(deletionProjection.errors || [])}`);
   const deletedSearch = await searchWikiDocs(dataRoot, { query: 'Dependency tombstone quote', semantic: false }, config);
   assert(!deletedSearch.some((row) => row.path === deletedWiki.path), 'missing raw dependency must exclude Wiki from default RAG');
   const deletedLint = runWikiLint(dataRoot, { path: deletedWiki.path }, config);

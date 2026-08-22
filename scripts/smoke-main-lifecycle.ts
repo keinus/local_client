@@ -117,14 +117,14 @@ async function main() {
     closeMcpProcessHostFn: async () => {
       calls.push('mcp');
     },
-    closeWikiVectorDrainHostFn: async () => {
-      calls.push('vector-drain');
+    closeWikiSearchProjectionHostFn: async () => {
+      calls.push('search-projection');
     },
     closeEmbeddingHostFn: async (options) => {
       calls.push('embedding');
       options?.onProgress?.({ phase: 'waiting_for_gpu', active: true });
     },
-    closeWikiVectorDbsFn: async () => calls.push('wiki-vector'),
+    closeWikiSearchDbsFn: async () => calls.push('lance-search'),
     closeAllAppDbsFn: () => calls.push('sqlite'),
     onProgress: (row) => progress.push(row),
     onError: () => calls.push('error')
@@ -145,12 +145,12 @@ async function main() {
   releaseProviderClose();
   await waitFor(() => exitCodes.length === 1);
   assert(
-    calls.join(',') === 'ipc,provider:start,provider:done,mcp,vector-drain,embedding,wiki-vector,sqlite,exit:0',
+    calls.join(',') === 'ipc,provider:start,provider:done,mcp,search-projection,embedding,lance-search,sqlite,exit:0',
     `shutdown order mismatch: ${calls.join(',')}`
   );
   assert(progress[0]?.phase === 'starting', `shutdown should publish its initial phase: ${JSON.stringify(progress)}`);
-  assert(progress.some((row) => row.phase === 'stopping_vector_drain'),
-    `shutdown should publish vector drain process cleanup: ${JSON.stringify(progress)}`);
+  assert(progress.some((row) => row.phase === 'stopping_search_projection'),
+    `shutdown should publish search projection process cleanup: ${JSON.stringify(progress)}`);
   assert(progress.some((row) => row.phase === 'stopping_mcp'),
     `shutdown should publish MCP process cleanup: ${JSON.stringify(progress)}`);
   assert(progress.some((row) => row.phase === 'waiting_for_gpu'), `GPU wait progress should be forwarded: ${JSON.stringify(progress)}`);

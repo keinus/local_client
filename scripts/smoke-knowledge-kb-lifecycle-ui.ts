@@ -389,26 +389,16 @@ function buildLifecycleExpression() {
       function contentHash(doc) {
         return String(doc?.content_hash || doc?.contentHash || '');
       }
-      function preApplyWikiMutationSnapshot(docs, stats) {
+      function preApplyWikiMutationSnapshot(docs) {
         return {
           docs: (Array.isArray(docs) ? docs : [])
             .map((doc) => ({
               id: String(doc?.id || ''),
               path: String(doc?.path || ''),
               revision: Number(doc?.revision || 0),
-              vectorStatus: String(doc?.vector_status || doc?.vectorStatus || ''),
-              vectorIndexedRevision: Number(doc?.vector_indexed_revision || doc?.vectorIndexedRevision || 0)
+              contentHash: String(doc?.content_hash || doc?.contentHash || '')
             }))
-            .sort((left, right) => left.path.localeCompare(right.path)),
-          vector: {
-            pending: Number(stats?.vectorPending || 0),
-            failed: Number(stats?.vectorFailed || 0),
-            queueTotal: Number(stats?.vectorQueue?.total || 0),
-            queueStaged: Number(stats?.vectorQueue?.staged || 0),
-            activeWiki: Number(stats?.vectorReindex?.activeWiki || 0),
-            syncedWiki: Number(stats?.vectorReindex?.syncedWiki || 0),
-            failedWiki: Number(stats?.vectorReindex?.failedWiki || 0)
-          }
+            .sort((left, right) => left.path.localeCompare(right.path))
         };
       }
       function findByData(selector, key, value) {
@@ -608,8 +598,7 @@ function buildLifecycleExpression() {
       }
 
       const wikiDocsBeforeMaterialize = await appApi.wikiListDocs({ layer: 'wiki', status: 'active', limit: 1000 });
-      const wikiStatsBeforeMaterialize = await appApi.wikiStats();
-      const wikiMutationBaseline = preApplyWikiMutationSnapshot(wikiDocsBeforeMaterialize, wikiStatsBeforeMaterialize);
+      const wikiMutationBaseline = preApplyWikiMutationSnapshot(wikiDocsBeforeMaterialize);
       const materializeButton = await waitFor('llm_wiki_generate_button', () => findByData('[data-wiki-materialize]', 'wikiMaterialize', rawPath));
       if (!String(materializeButton.textContent || '').includes('LLM으로 Wiki 생성')) throw new Error('llm_wiki_generate_label_missing');
       markStep('generate_wiki');
@@ -646,8 +635,7 @@ function buildLifecycleExpression() {
       const applyButton = findByData('[data-wiki-apply-change-set]', 'wikiApplyChangeSet', changeSetId);
       const targetBeforeApply = await appApi.wikiGetDoc({ path: targetPath });
       const wikiDocsBeforeApply = await appApi.wikiListDocs({ layer: 'wiki', status: 'active', limit: 1000 });
-      const wikiStatsBeforeApply = await appApi.wikiStats();
-      const wikiMutationBeforeApply = preApplyWikiMutationSnapshot(wikiDocsBeforeApply, wikiStatsBeforeApply);
+      const wikiMutationBeforeApply = preApplyWikiMutationSnapshot(wikiDocsBeforeApply);
       const coveragePanel = review.querySelector('.wiki-coverage-review');
       const automaticOmission = [...review.querySelectorAll('.wiki-coverage-auto-omission')]
         .find((node) => String(node.textContent || '').includes('Home | Docs | Contact')) || null;
@@ -739,11 +727,7 @@ function buildLifecycleExpression() {
       });
       const targetAfterReviewEditBeforeApply = await appApi.wikiGetDoc({ path: targetPath });
       const wikiDocsAfterReviewEditBeforeApply = await appApi.wikiListDocs({ layer: 'wiki', status: 'active', limit: 1000 });
-      const wikiStatsAfterReviewEditBeforeApply = await appApi.wikiStats();
-      const wikiMutationAfterReviewEditBeforeApply = preApplyWikiMutationSnapshot(
-        wikiDocsAfterReviewEditBeforeApply,
-        wikiStatsAfterReviewEditBeforeApply
-      );
+      const wikiMutationAfterReviewEditBeforeApply = preApplyWikiMutationSnapshot(wikiDocsAfterReviewEditBeforeApply);
       reviewEvidence.targetWikiExistsAfterReviewEditBeforeApply = Boolean(targetAfterReviewEditBeforeApply);
       reviewEvidence.wikiMutationAfterReviewEditBeforeApplyUnchanged =
         JSON.stringify(wikiMutationAfterReviewEditBeforeApply) === JSON.stringify(wikiMutationBaseline);
@@ -1115,7 +1099,7 @@ async function main() {
     assert(result.reviewEvidence?.targetWikiExistsBeforeApply === false && result.reviewEvidence?.wikiMutationBeforeApplyUnchanged === true &&
       result.reviewEvidence?.targetWikiExistsAfterReviewEditBeforeApply === false &&
       result.reviewEvidence?.wikiMutationAfterReviewEditBeforeApplyUnchanged === true,
-      `materialize review should not create a Wiki document or mutate vector-index state before apply: ${JSON.stringify(result.reviewEvidence)}`);
+      `materialize review should not create or mutate a Wiki document before apply: ${JSON.stringify(result.reviewEvidence)}`);
     assert(result.reviewEvidence?.settingsDialogVisible === false, 'LLM Wiki generation should start without a settings dialog');
     assert(result.reviewEvidence?.runningMaterializeStatusVisible === true, 'LLM Wiki generation should show a concise running status');
     assert(result.reviewEvidence?.visibleMaterializeThinkingCount === 0 && result.reviewEvidence?.openMaterializeThinkingCount === 0,
@@ -1425,7 +1409,8 @@ async function main() {
     assert(resizeSelectionEvidence.filter((entry) => entry?.mobilePane !== 'list')
       .every((entry) => Math.abs(Number(entry?.readerScrollTop || 0) - resizeStateBefore.readerScrollTop) <= 1),
       `reader scroll must survive resize: ${JSON.stringify({ resizeStateBefore, resizeSelectionEvidence })}`);
-    assert(resizeSelectionEvidence.every((entry) => Math.abs(Number(entry?.listScrollTop || 0) - resizeStateBefore.listScrollTop) <= 1),
+    assert(resizeSelectionEvidence.filter((entry) => entry?.mobilePane !== 'detail')
+      .every((entry) => Math.abs(Number(entry?.listScrollTop || 0) - resizeStateBefore.listScrollTop) <= 1),
       `search result list scroll must survive resize: ${JSON.stringify({ resizeStateBefore, resizeSelectionEvidence })}`);
     readerEvidence.resizeStateBefore = resizeStateBefore;
     readerEvidence.resizeSelectionEvidence = resizeSelectionEvidence;

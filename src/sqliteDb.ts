@@ -396,21 +396,6 @@ function deleteOldHistory(db, nowMs, retentionDays, keepThreads, messagesPerThre
   };
 }
 
-function optimizeFts(db) {
-  // optimizeFts is only called from explicit maintenance, never from ordinary write paths.
-  let optimized = 0;
-  for (const tableName of ['wiki_docs_fts', 'wiki_docs_trigram_fts']) {
-    if (!tableExists(db, tableName)) continue;
-    try {
-      db.prepare(`INSERT INTO ${tableName}(${tableName}) VALUES ('optimize')`).run();
-      optimized += 1;
-    } catch {
-      // FTS optimize is best-effort and should not block retention cleanup.
-    }
-  }
-  return optimized;
-}
-
 function runAppDbMaintenance(dataRoot, config: any = {}, options: any = {}) {
   const cfg = normalizeDbConfig(config);
   const db = getAppDb(dataRoot, config);
@@ -428,7 +413,6 @@ function runAppDbMaintenance(dataRoot, config: any = {}, options: any = {}) {
     return { deletedRevisions, deletedEvents, ...history };
   });
   const out = tx();
-  const optimizedFtsTables = options.optimizeFts === false ? 0 : optimizeFts(db);
   let vacuumed = false;
   if (options.vacuum !== false) {
     try {
@@ -441,7 +425,6 @@ function runAppDbMaintenance(dataRoot, config: any = {}, options: any = {}) {
   return {
     ok: true,
     ...out,
-    optimizedFtsTables,
     vacuumed,
     vacuumSkipped: options.vacuum === false,
     estimate: estimateAppDbMemory(dataRoot, config)

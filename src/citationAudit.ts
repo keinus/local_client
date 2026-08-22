@@ -109,13 +109,17 @@ function ragSearchTimingSummary(options: any = {}) {
   const timings = { ...traceTimings, ...directTimings };
   const out: any = {};
   const bm25Ms = timingValue(timings, ['search_bm25_ms', 'bm25_total_ms', 'search_fts_ms', 'fts_ms']);
-  const semanticMs = timingValue(timings, ['search_semantic_ms', 'semantic_ms']);
-  const rankingMs = timingValue(timings, ['search_ranking_ms', 'ranking_ms']);
-  const hydrateMs = timingValue(timings, ['search_hydrate_ms', 'hydrate_ms']);
+  const annMs = timingValue(timings, ['search_ann_ms', 'ann_ms', 'search_semantic_ms', 'semantic_ms']);
+  const ngramMs = timingValue(timings, ['search_ngram_ms', 'ngram_ms', 'search_trigram_ms', 'trigram_ms']);
+  const graphMs = timingValue(timings, ['search_graph_ms', 'graph_ms']);
+  const rrfMs = timingValue(timings, ['search_final_rrf_ms', 'final_rrf_ms', 'search_ranking_ms', 'ranking_ms']);
+  const fetchMs = timingValue(timings, ['search_fetch_ms', 'fetch_ms']);
   if (bm25Ms !== null) out.bm25Ms = bm25Ms;
-  if (semanticMs !== null) out.semanticMs = semanticMs;
-  if (rankingMs !== null) out.rankingMs = rankingMs;
-  if (hydrateMs !== null) out.hydrateMs = hydrateMs;
+  if (annMs !== null) out.annMs = annMs;
+  if (ngramMs !== null) out.ngramMs = ngramMs;
+  if (graphMs !== null) out.graphMs = graphMs;
+  if (rrfMs !== null) out.rrfMs = rrfMs;
+  if (fetchMs !== null) out.fetchMs = fetchMs;
   return Object.keys(out).length ? out : null;
 }
 

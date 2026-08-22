@@ -753,15 +753,26 @@ function createAdminController({
   async function rebuildAdminVectorIndex(forceFullRebuild = false) {
     const button = document.getElementById(forceFullRebuild ? 'adminFullRebuildVectorIndexBtn' : 'adminRebuildVectorIndexBtn');
     if (button) button.disabled = true;
-    showAdminNotice('Wiki vector index 재색인을 백그라운드에서 시작합니다.', 'neutral');
+    const executionMode = document.getElementById('adminWikiSearchRebuildExecutionMode')?.value === 'throughput'
+      ? 'throughput'
+      : 'balanced';
+    showAdminNotice(
+      `LanceDB 검색 인덱스 재구축을 별도 프로세스에서 시작합니다 (${executionMode === 'throughput' ? '처리량' : '균형'} 모드).`,
+      'neutral'
+    );
     try {
-      const out = await getAppApi().startWikiVectorRebuildJob(forceFullRebuild ? { forceFullRebuild: true } : {});
+      const api = getAppApi();
+      const startRebuild = api.startWikiSearchRebuildJob;
+      const out = await startRebuild({
+        executionMode,
+        ...(forceFullRebuild ? { forceFullRebuild: true } : {})
+      });
       state.wikiVectorRebuildJobId = String(out?.job_id || '').trim();
       await refreshJobs();
       renderAdminVectorProgress();
-      showAdminNotice('Vector 재색인 작업을 시작했습니다. 진행률은 Semantic Vector 카드에서 확인할 수 있습니다.', 'neutral');
+      showAdminNotice('검색 인덱스 재구축을 시작했습니다. 진행률은 LanceDB 검색 카드에서 확인할 수 있습니다.', 'neutral');
     } catch (err) {
-      showAdminNotice(`Vector 재색인 실패: ${err.message}`, 'danger');
+      showAdminNotice(`검색 인덱스 재구축 실패: ${err.message}`, 'danger');
     } finally {
       renderAdminVectorProgress();
     }
@@ -770,19 +781,21 @@ function createAdminController({
   async function startAdminVectorDrain() {
     const button = document.getElementById('adminDrainVectorSyncBtn');
     if (button) button.disabled = true;
-    showAdminNotice('Wiki vector drain 작업을 시작합니다.', 'neutral');
+    showAdminNotice('검색 projection 대기열 처리를 시작합니다.', 'neutral');
     try {
-      const out = await getAppApi().startWikiVectorDrainJob({});
+      const api = getAppApi();
+      const startDrain = api.startWikiSearchDrainJob;
+      const out = await startDrain({});
       state.wikiVectorDrainJobId = String(out?.job_id || '').trim();
       await refreshJobs();
       renderAdminVectorProgress();
       if (out?.reason === 'queue_empty') {
-        showAdminNotice('Vector drain 대기열이 비어 있습니다.', 'neutral');
+        showAdminNotice('검색 projection 대기열이 비어 있습니다.', 'neutral');
       } else {
-        showAdminNotice('Vector drain 작업을 시작했습니다. 진행률은 Semantic Vector 카드에서 확인할 수 있습니다.', 'neutral');
+        showAdminNotice('검색 projection 작업을 시작했습니다. 진행률은 LanceDB 검색 카드에서 확인할 수 있습니다.', 'neutral');
       }
     } catch (err) {
-      showAdminNotice(`Vector drain 시작 실패: ${err.message}`, 'danger');
+      showAdminNotice(`검색 projection 시작 실패: ${err.message}`, 'danger');
     } finally {
       renderAdminVectorProgress();
     }

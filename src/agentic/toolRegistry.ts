@@ -1,8 +1,11 @@
 const {
   searchWikiDocs,
-  getWikiDoc,
-  listWikiDocs
+  getWikiDoc
 } = require('../wikiStore');
+const {
+  fetchWikiSearchChunks,
+  readActiveWikiSearchManifest
+} = require('../wikiSearchStore');
 const {
   resolveToolsetNames,
   resolveAllowedToolNames,
@@ -119,8 +122,24 @@ function assertApprovedWikiDoc(row, docPath = '') {
 function compactDoc(row, options: any = {}) {
   const bodyLimit = clampInt(options.bodyLimit, 1800, 200, 12000);
   const layer = String(row?.layer || '');
-  const body = row?.body_markdown || row?.bodyMarkdown || row?.body_text || '';
-  const matchedChunk = semanticMatchedChunk(row, body);
+  const body = row?.retrieval_text || row?.body_markdown || row?.bodyMarkdown || row?.body_text || '';
+  const lanceMatchedChunk = Array.isArray(row?.matched_chunks) && row.matched_chunks.length
+    ? {
+        chunk_id: String(row.matched_chunks[0]?.chunk_id || ''),
+        chunk_index: Math.max(0, Number(row.matched_chunks[0]?.chunk_index || 0)),
+        start_offset: Math.max(0, Number(row.matched_chunks[0]?.start_offset ?? row.matched_chunks[0]?.char_start ?? 0)),
+        end_offset: Math.max(0, Number(row.matched_chunks[0]?.end_offset ?? row.matched_chunks[0]?.char_end ?? 0)),
+        indexed_revision: Math.max(0, Number(row.matched_chunks[0]?.indexed_revision ?? row?.revision ?? 0)),
+        score: Number(row.matched_chunks[0]?.score || 0),
+        sources: Array.isArray(row.matched_chunks[0]?.sources) ? row.matched_chunks[0].sources.slice(0, 4) : [],
+        body: String(row.matched_chunks[0]?.text || '')
+      }
+    : null;
+  const matchedChunk = lanceMatchedChunk || semanticMatchedChunk(row, body);
+  const compactBody = matchedChunk
+    ? compactTextAroundQuery(matchedChunk.body, options.query || '', bodyLimit)
+    : compactTextAroundQuery(body, options.query || '', bodyLimit);
+  const compactMatchedChunk = matchedChunk ? { ...matchedChunk, body: compactBody } : null;
   const approvedWiki = isApprovedWikiDoc(row);
   return {
     path: String(row?.path || ''),
@@ -132,8 +151,8 @@ function compactDoc(row, options: any = {}) {
     summary: compactText(row?.summary || '', 800),
     score: Number(row?.search_score || row?.score || 0),
     sources: Array.isArray(row?.search_sources) ? row.search_sources.slice(0, 4) : [],
-    body: matchedChunk?.body || compactTextAroundQuery(body, options.query || '', bodyLimit),
-    ...(matchedChunk ? { matched_chunk: matchedChunk } : {})
+    body: compactBody,
+    ...(compactMatchedChunk ? { matched_chunk: compactMatchedChunk } : {})
   };
 }
 
@@ -214,50 +233,26 @@ function scoreChunk(chunk, query) {
   }, 0);
 }
 
-function augmentExactWikiMatches(dataRoot, rows, query, limit, wikiConfig) {
-  const out = Array.isArray(rows) ? [...rows] : [];
-  const terms = chunkTokenize(query).filter((term) => term.length >= 3);
-  if (!terms.length) return out.slice(0, limit);
-  const seen = new Set(out.map((row) => String(row?.path || '')));
-  try {
-    const exact = listWikiDocs(dataRoot, {
-      layer: 'wiki',
-      query,
-      limit: Math.max(limit, 20)
-    }, { wiki: wikiConfig })
-      .filter((row) => isApprovedWikiDoc(row))
-      .filter((row) => {
-        const haystack = `${row?.title || ''} ${row?.path || ''} ${row?.summary || ''}`.toLowerCase();
-        return terms.every((term) => haystack.includes(term));
-      })
-      .filter((row) => {
-        const path = String(row?.path || '');
-        if (!path || seen.has(path)) return false;
-        seen.add(path);
-        return true;
-      });
-    out.push(...exact);
-  } catch {
-    // FTS result remains authoritative if the fallback scan is unavailable.
-  }
-  return out.slice(0, limit);
-}
-
 function parseChunkRef(input: any = {}) {
   const chunkId = String(input.chunkId || input.chunk_id || '').trim();
   if (chunkId) {
+    if (/^wch_[a-f0-9]{24}$/i.test(chunkId)) {
+      return { path: '', chunkIndex: 0, chunkId, lanceChunkId: chunkId };
+    }
     const match = chunkId.match(/^(.*)#chunk-(\d+)$/);
     if (!match) throw new Error('invalid_chunk_id');
     return {
       path: String(match[1] || '').trim(),
       chunkIndex: Number(match[2] || 0),
-      chunkId
+      chunkId,
+      lanceChunkId: ''
     };
   }
   return {
     path: String(input.path || '').trim().replaceAll('\\', '/'),
     chunkIndex: Number(input.chunkIndex || input.chunk_index || 0),
-    chunkId: ''
+    chunkId: '',
+    lanceChunkId: ''
   };
 }
 
@@ -297,8 +292,51 @@ function createAgenticToolRegistry(options: any = {}) {
     }
   }
 
-  function readWikiDocForChunk(input: any = {}) {
+  function lanceToolChunk(row) {
+    return {
+      chunk_id: String(row.chunk_id || ''),
+      path: String(row.path || ''),
+      title: String(row.title || ''),
+      heading: String(row.heading || row.title || ''),
+      chunk_index: Math.max(1, Number(row.chunk_index || 0) + 1),
+      start_line: Math.max(1, Number(row.start_line || 1)),
+      end_line: Math.max(1, Number(row.end_line || row.start_line || 1)),
+      body: String(row.chunk_text || ''),
+      trust_level: 'approved_wiki',
+      not_approved_for_answer: false
+    };
+  }
+
+  async function readWikiDocForChunk(input: any = {}) {
     const ref = parseChunkRef(input);
+    if (ref.lanceChunkId) {
+      const manifest = await readActiveWikiSearchManifest(dataRoot, { wiki: wikiConfig });
+      if (!manifest) throw new Error('wiki_search_index_not_ready');
+      const rows = await fetchWikiSearchChunks(dataRoot, [ref.lanceChunkId], [], {
+        tableName: manifest.chunks_table,
+        limit: 2
+      });
+      const row = rows.find((candidate) => String(candidate.chunk_id || '') === ref.lanceChunkId);
+      if (!row) throw new Error(`wiki_chunk_not_found:${ref.lanceChunkId}`);
+      const doc = getWikiDoc(dataRoot, String(row.path || ''), { wiki: wikiConfig });
+      if (!doc) throw new Error(`wiki_doc_not_found:${row.path || row.doc_id}`);
+      if (String(doc.layer || '') === 'raw') throw new Error('raw_doc_not_allowed');
+      assertApprovedWikiDoc(doc, String(row.path || ''));
+      if (Number(row.revision || 0) !== Number(doc.revision || 0)) {
+        throw new Error(`wiki_chunk_stale:${ref.lanceChunkId}`);
+      }
+      const allRows = await fetchWikiSearchChunks(dataRoot, [], [String(row.doc_id || '')], {
+        tableName: manifest.chunks_table,
+        limit: 1000
+      });
+      const chunks = allRows
+        .filter((candidate) => Number(candidate.revision || 0) === Number(doc.revision || 0))
+        .sort((left, right) => Number(left.chunk_index || 0) - Number(right.chunk_index || 0))
+        .map(lanceToolChunk);
+      const chunk = chunks.find((candidate) => candidate.chunk_id === ref.lanceChunkId);
+      if (!chunk) throw new Error(`wiki_chunk_not_found:${ref.lanceChunkId}`);
+      return { doc, chunks, chunk };
+    }
     if (!isSafeWikiPath(ref.path)) throw new Error('invalid_wiki_path');
     if (!Number.isInteger(ref.chunkIndex) || ref.chunkIndex <= 0) throw new Error('invalid_chunk_index');
     const doc = getWikiDoc(dataRoot, ref.path, { wiki: wikiConfig });
@@ -363,13 +401,9 @@ function createAgenticToolRegistry(options: any = {}) {
           includeRaw: false
         }, { wiki: wikiConfig });
         assertNotAborted(ctx.signal);
-        const hits = augmentExactWikiMatches(
-          dataRoot,
-          (Array.isArray(rows?.hits) ? rows.hits : rows).filter((row) => isApprovedWikiDoc(row)),
-          query,
-          limit,
-          wikiConfig
-        );
+        const hits = (Array.isArray(rows?.hits) ? rows.hits : rows)
+          .filter((row) => isApprovedWikiDoc(row))
+          .slice(0, limit);
         return {
           query,
           results: hits
@@ -428,12 +462,27 @@ function createAgenticToolRegistry(options: any = {}) {
           includeRaw: false
         }, { wiki: wikiConfig });
         const docs = (Array.isArray(rows?.hits) ? rows.hits : rows).filter((row) => isApprovedWikiDoc(row));
-        const chunks = docs.flatMap((row) => chunkMarkdownDoc(row).map((chunk) => ({
-          ...chunk,
-          document_score: Number(row.search_score || row.score || 0),
-          chunk_score: scoreChunk(chunk, query),
-          search_sources: Array.isArray(row.search_sources) ? row.search_sources.slice(0, 4) : []
-        })));
+        const chunks = docs.flatMap((row) => {
+          const matched = Array.isArray(row.matched_chunks) && row.matched_chunks.length
+            ? row.matched_chunks.map((chunk) => ({
+                ...chunk,
+                path: row.path,
+                title: row.title,
+                chunk_index: Math.max(1, Number(chunk.chunk_index || 0) + 1),
+                body: String(chunk.text || ''),
+                trust_level: 'approved_wiki',
+                not_approved_for_answer: false
+              }))
+            : chunkMarkdownDoc(row);
+          return matched.map((chunk) => ({
+            ...chunk,
+            document_score: Number(row.search_score || row.score || 0),
+            chunk_score: Number(chunk.score || scoreChunk(chunk, query)),
+            search_sources: Array.isArray(chunk.sources)
+              ? chunk.sources.slice(0, 4)
+              : Array.isArray(row.search_sources) ? row.search_sources.slice(0, 4) : []
+          }));
+        });
         assertNotAborted(ctx.signal);
         return {
           query,
@@ -464,7 +513,7 @@ function createAgenticToolRegistry(options: any = {}) {
       }),
       async execute(input: any = {}, ctx: any = {}) {
         assertNotAborted(ctx.signal);
-        const { chunk } = readWikiDocForChunk(input);
+        const { chunk } = await readWikiDocForChunk(input);
         assertNotAborted(ctx.signal);
         return { chunk: { ...chunk, body: compactText(chunk.body, maxOutputChars) } };
       }
@@ -485,7 +534,7 @@ function createAgenticToolRegistry(options: any = {}) {
         assertNotAborted(ctx.signal);
         const before = clampInt(input.before, 1, 0, 5);
         const after = clampInt(input.after, 1, 0, 5);
-        const { doc, chunks, chunk } = readWikiDocForChunk(input);
+        const { doc, chunks, chunk } = await readWikiDocForChunk(input);
         const start = Math.max(0, Number(chunk.chunk_index || 1) - 1 - before);
         const end = Math.min(chunks.length, Number(chunk.chunk_index || 1) + after);
         assertNotAborted(ctx.signal);

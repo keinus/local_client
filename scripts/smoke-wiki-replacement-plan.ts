@@ -12,6 +12,8 @@ function main() {
   const ipcText = fs.readFileSync(path.join(root, 'src', 'ipc.ts'), 'utf8');
   const storeText = fs.readFileSync(path.join(root, 'src', 'wikiStore.ts'), 'utf8');
   const vectorText = fs.readFileSync(path.join(root, 'src', 'wikiVectorStore.ts'), 'utf8');
+  const projectionText = fs.readFileSync(path.join(root, 'src', 'wikiSearchProjection.ts'), 'utf8');
+  const searchStoreText = fs.readFileSync(path.join(root, 'src', 'wikiSearchStore.ts'), 'utf8');
   const rendererSources = readRendererSources(root);
   const knowledgeIndexText = rendererSourceText(rendererSources, 'renderer/features/knowledge/index.ts');
   const knowledgeViewText = rendererSourceText(rendererSources, 'renderer/features/knowledge/view.ts');
@@ -42,8 +44,8 @@ function main() {
     'wiki:search',
     'wiki:related',
     'wiki:export-markdown',
-    'wiki:retry-vector-sync',
-    'wiki:rebuild-vector-index'
+    'wiki:retry-search-sync',
+    'wiki:rebuild-search-index'
   ].forEach((channel) => {
     assert(ipcText.includes(`'${channel}'`) || ipcText.includes(`"${channel}"`), `missing wiki IPC ${channel}`);
   });
@@ -69,19 +71,23 @@ function main() {
     'wikiRelated',
     'wikiQuery',
     'wikiExportMarkdown',
-    'wikiRetryVectorSync',
-    'wikiRebuildVectorIndex'
+    'wikiRetrySearchSync',
+    'wikiRebuildSearchIndex'
   ].forEach((method) => {
     assert(preloadText.includes(`${method}:`), `missing preload method ${method}`);
   });
 
   assert(storeText.includes('CREATE TABLE IF NOT EXISTS wiki_docs'), 'wiki_docs schema missing');
-  assert(storeText.includes('CREATE VIRTUAL TABLE IF NOT EXISTS wiki_docs_fts'), 'wiki FTS schema missing');
-  assert(storeText.includes('CREATE TABLE IF NOT EXISTS vector_sync_queue'), 'vector outbox schema missing');
+  assert(storeText.includes('CREATE TABLE IF NOT EXISTS search_index_sync_queue'), 'search projection outbox schema missing');
+  assert(storeText.includes('CREATE TABLE IF NOT EXISTS wiki_search_state'), 'search generation state schema missing');
+  assert(storeText.includes('CREATE TABLE IF NOT EXISTS wiki_search_doc_state'), 'per-document search state schema missing');
   assert(storeText.includes('CREATE TABLE IF NOT EXISTS wiki_change_sets'), 'reviewable Wiki change-set schema missing');
   assert(storeText.includes('CREATE TABLE IF NOT EXISTS wiki_change_set_items'), 'per-document Wiki change-set item schema missing');
   assert(storeText.includes('CREATE TABLE IF NOT EXISTS wiki_lint_findings'), 'Wiki lint finding schema missing');
   assert(!storeText.includes('CREATE TABLE IF NOT EXISTS wiki_revisions'), 'Wiki revision body history must not be persisted');
+  for (const removed of ['wiki_docs_fts', 'wiki_docs_trigram_fts', 'vector_sync_queue', 'wiki_vector_state', 'ALTER TABLE']) {
+    assert(!storeText.includes(removed), `legacy DB schema or migration remains: ${removed}`);
+  }
   for (const removed of ['wiki:list-revisions', 'wiki:restore-revision']) {
     assert(!ipcText.includes(removed), `removed revision IPC remains: ${removed}`);
   }
@@ -95,8 +101,8 @@ function main() {
   ['doc_chunks', 'doc_parents', 'parents'].forEach((name) => {
     assert(!storeText.includes(`CREATE TABLE IF NOT EXISTS ${name}`), `wikiStore must not recreate chunk table ${name}`);
   });
-  assert(vectorText.includes('doc_id'), 'wiki vector rows should carry doc_id');
-  assert(vectorText.includes('chunk_id'), 'wiki vector store should be chunk-level');
+  assert(projectionText.includes('doc_id'), 'search projection rows should carry doc_id');
+  assert(projectionText.includes('chunk_id') && searchStoreText.includes('chunk_id'), 'LanceDB search projection should be chunk-level');
   assert(vectorText.includes('local_transformers'), 'wiki vector store should support local transformer embeddings');
   assert(vectorText.includes('intfloat/multilingual-e5-small'), 'wiki vector store should default to multilingual E5');
   [`BAAI/${'bge'}-${'m3'}`, `Xenova/${'bge'}-${'m3'}`, `BGE_${'M3'}`, `${'bge'}-${'m3'}`].forEach((forbidden) => {

@@ -19,17 +19,17 @@ function createJobService({
 
   function vectorRebuildJobs() {
     return (Array.isArray(state.jobs) ? state.jobs : [])
-      .filter((job) => String(job.kind || '') === 'wiki_vector_rebuild');
+      .filter((job) => String(job.kind || '') === 'wiki_search_rebuild');
   }
 
   function vectorDrainJobs() {
     return (Array.isArray(state.jobs) ? state.jobs : [])
-      .filter((job) => String(job.kind || '') === 'wiki_vector_drain');
+      .filter((job) => String(job.kind || '') === 'wiki_search_drain');
   }
 
   function vectorJobs() {
     return (Array.isArray(state.jobs) ? state.jobs : [])
-      .filter((job) => new Set(['wiki_vector_drain', 'wiki_vector_rebuild']).has(String(job.kind || '')));
+      .filter((job) => new Set(['wiki_search_drain', 'wiki_search_rebuild']).has(String(job.kind || '')));
   }
 
   function latestVectorRebuildJob() {

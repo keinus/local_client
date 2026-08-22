@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { once } = require('node:events');
 const { startProviderServer } = require('../src/providerServer');
-const { initWiki, createWikiDoc } = require('../src/wikiStore');
+const { initWiki, createWikiDoc, retrySearchIndexQueue } = require('../src/wikiStore');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 
 function assert(cond, message) {
@@ -99,7 +99,7 @@ async function startAgenticUpstream() {
   };
 }
 
-function startProvider({ upstream, dataRoot }) {
+function startProvider({ upstream, dataRoot, wikiConfig }) {
   const providerKey = 'provider-smoke-key';
   const historyCalls = [];
   const provider = startProviderServer({
@@ -127,7 +127,7 @@ function startProvider({ upstream, dataRoot }) {
         rag: {
           enabledDefault: false
         },
-        wiki: {}
+        wiki: wikiConfig
       }
     })
   });
@@ -137,9 +137,17 @@ function startProvider({ upstream, dataRoot }) {
 async function main() {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-agentic-loop-'));
   const workspaceRoot = path.join(dataRoot, 'agentic-workspace');
+  const wikiConfig = {
+    databaseFile: 'llm_wiki.sqlite',
+    searchSyncMode: 'manual',
+    semanticSearchEnabled: false,
+    annEnabled: false,
+    embeddingProvider: 'disabled'
+  };
+  const config = { wiki: wikiConfig };
   fs.mkdirSync(workspaceRoot, { recursive: true });
   const workspace = ensureAgenticWorkspace(dataRoot, workspaceRoot);
-  initWiki(dataRoot);
+  initWiki(dataRoot, config);
   createWikiDoc(dataRoot, {
     layer: 'wiki',
     type: 'concept',
@@ -148,10 +156,11 @@ async function main() {
     summary: 'Agentic target evidence for smoke tests.',
     bodyMarkdown: '# Agentic Target\n\nAgentic target evidence for smoke tests.',
     tags: ['agentic']
-  });
+  }, config);
+  await retrySearchIndexQueue(dataRoot, { limit: 100 }, config);
 
   const upstream = await startAgenticUpstream();
-  const { provider, providerKey, historyCalls } = startProvider({ upstream, dataRoot });
+  const { provider, providerKey, historyCalls } = startProvider({ upstream, dataRoot, wikiConfig });
   await once(provider, 'listening');
   const baseUrl = `http://127.0.0.1:${provider.address().port}`;
 

@@ -103,6 +103,12 @@ function createKnowledgeView(dependencies: any = {}) {
     stageBody.style.setProperty('--wiki-explorer-width', `${width}px`);
     stageBody.classList.toggle('wiki-explorer-collapsed', collapsed);
     const overlayMode = editor.isExplorerDrawerMode?.() || false;
+    const stackMode = editor.isStackMode?.() || false;
+    if (stackMode && state.wikiExplorerDrawerOpen) {
+      state.wikiExplorerDrawerOpen = false;
+      editor.setMobilePane?.('detail');
+      stageBody.setAttribute('data-mobile-pane', 'detail');
+    }
     if (!overlayMode && state.wikiExplorerDrawerOpen) state.wikiExplorerDrawerOpen = false;
     const explorerDrawerOpen = overlayMode && state.wikiExplorerDrawerOpen;
     stageBody.setAttribute('data-explorer-drawer', explorerDrawerOpen ? 'open' : 'closed');
@@ -110,7 +116,6 @@ function createKnowledgeView(dependencies: any = {}) {
     if (explorerBackdrop) explorerBackdrop.hidden = !explorerDrawerOpen;
     const listButton = document.querySelector('[data-knowledge-open-document-list]');
     if (listButton) {
-      const stackMode = editor.isStackMode?.() || false;
       const expanded = stackMode
         ? stageBody.getAttribute('data-mobile-pane') === 'list'
         : overlayMode
@@ -1265,7 +1270,6 @@ function createKnowledgeView(dependencies: any = {}) {
     if (stageBody) {
       stageBody.setAttribute('data-mobile-pane', editor.currentMobilePane(Boolean(activeSelectedDoc)));
     }
-    syncWikiLayout();
   }
 
   function renderAddDataChangeSetReviews() {
@@ -1305,6 +1309,7 @@ function createKnowledgeView(dependencies: any = {}) {
     }
     renderWikiKnowledgeWorkbench(sidebar, detail);
     tree.restoreListScroll(listScrollSnapshot);
+    syncWikiLayout();
     editor.captureEditorBaseline();
     renderAddDataWorkspace();
   }

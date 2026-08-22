@@ -16,7 +16,7 @@ raw source -> reviewed Wiki -> cited answer -> reusable archive
 - 패키징 이름: `PersonalArchive`
 - 현재 버전: `0.6.23`
 - 문서 기준일: `2026-08-01`
-- 주요 기술: Electron, TypeScript, SQLite FTS5, LanceDB, Transformers.js, React, OpenAI-compatible API
+- 주요 기술: Electron, TypeScript, SQLite, LanceDB, Transformers.js, React, OpenAI-compatible API
 - 관련 문서: [사용자 매뉴얼](./manual.md), [제품 요구사항](./prd.md), [기술 사양](./spec.md), [RAG 설계 문서](./rag.md)
 
 ## 브랜드 원칙
@@ -27,7 +27,7 @@ raw source -> reviewed Wiki -> cited answer -> reusable archive
 - **원본과 근거를 섞지 않는다.** raw source는 현재 원본을 보관하는 층이고, 답변 근거는 검토된 Wiki page가 맡습니다.
 - **정리 지식은 원본을 따라간다.** source가 바뀌면 연결된 Wiki를 `갱신 필요`로 표시하고 기본 검색/RAG에서 제외합니다. LLM 변경 세트를 검토·적용해 claim과 evidence를 함께 최신화하면 다시 답변 근거가 됩니다. 고급 호환 옵션 `wiki.includeNeedsRefreshInRag`의 기본값은 `false`입니다.
 - **답변에는 출처가 남아야 한다.** Chat 답변은 `[D1]`, `[D2]` 형식 citation과 trace를 통해 어떤 문서가 쓰였는지 드러냅니다.
-- **로컬 검색을 기본값으로 삼는다.** SQLite FTS, trigram, bundled multilingual E5 semantic search를 조합해 개인 지식 저장소를 검색합니다.
+- **로컬 검색을 기본값으로 삼는다.** SQLite는 문서 원본·revision·상태·durable queue를 관리하고, 실제 검색은 LanceDB의 ANN, BM25 FTS, n-gram FTS, graph와 weighted RRF로 수행합니다.
 - **자동 작업은 통제 가능해야 한다.** Agentic 실행은 workspace policy와 approval gate를 거쳐 file, patch, terminal, process 작업을 수행합니다.
 
 ## 핵심 경험
@@ -209,18 +209,19 @@ Chat 답변은 자동으로 지식이 되지 않습니다. 사용자가 답변�
 
 ## 검색과 RAG
 
-Wiki 검색은 질문에서 phrase, UUID, CVE, MITRE ATT&CK ID, STIX-like ID, 특수문자 포함 token을 추출한 뒤 다음 고정 순서로 문서를 정렬합니다.
+Wiki 검색은 질문에서 phrase, UUID, CVE, MITRE ATT&CK ID, STIX-like ID, 특수문자 포함 token을 추출한 뒤 LanceDB 채널을 결합합니다.
 
 ```text
-multilingual E5 semantic candidates
--> semantic-tier order
--> BM25/trigram-only fallback
--> graph-only fallback
--> Top-K hydration
+ANN + BM25 + n-gram candidates
+-> seed weighted RRF
+-> graph expansion
+-> final weighted RRF
+-> revision head validation
+-> matched chunk fetch
 -> citation context
 ```
 
-Semantic 후보가 있으면 E5 순서를 우선하고, semantic 결과에 포함되지 않은 BM25/trigram 후보와 graph-only 후보를 차례로 보강합니다. Lexical tier 안에서는 UUID·CVE·혼합 영숫자 같은 식별자형 term이 제목·요약·태그·경로에 정확히 일치할 때만 작은 우선순위를 줘, 같은 일반 단어가 많은 짧은 문서가 식별자 문서를 앞서는 경우를 막습니다. 최종 Top-K가 정해진 뒤에만 SQLite 본문을 hydrate하므로 모델 기반 query-document 재채점 없이도 검색 지연과 메모리 사용을 제한합니다.
+ANN, BM25, n-gram, exact identifier와 graph 후보를 weighted RRF로 합칩니다. UUID·CVE·혼합 영숫자 같은 식별자형 term은 제목·요약·태그·경로의 실제 일치를 확인해 exact channel로 보강합니다. 최종 후보는 LanceDB head의 current revision과 일치하는지 검증하고 matched chunk만 가져옵니다. 검색 요청 중 SQLite FTS나 본문 hydrate는 수행하지 않습니다.
 
 `rag.mcpSearchEnabled=true`이고 MCP 전체 설정이 활성화된 경우, 앱은 `autoApproveReadOnly=true`이고 `ragSearchEnabled`가 꺼지지 않은 서버에서 `readOnlyHint=true`로 선언된 데이터 검색 도구만 추가 호출합니다. 새 Private Airgap Docs 패키지는 Chat 질문당 `search_docs` 한 번을 우선 호출하고, 이 capability가 없는 기존 패키지는 `list_libraries`/`query_docs` 경로로 자동 fallback합니다. Air-gap SAST의 `search_rules`도 기본 어댑터에 포함됩니다. MCP hit은 Wiki hit과 동일한 Top-K·문자·요청 byte budget 및 citation audit를 통과합니다. Wiki와 MCP 검색은 겹쳐 실행되므로 검색 준비 시간은 두 경로의 합보다 느린 branch에 가까우며, MCP가 느리거나 실패해도 Wiki 검색은 계속됩니다.
 
@@ -232,11 +233,13 @@ Private Docs 검색에는 앱의 2.5초 guard와 패키지 내부의 2초 deadli
 
 Chat RAG 상세 trace의 MCP 서버 행에는 `connection_reused`, `wait_ms`, `discovery_ms`, `tool_ms`, `restart_count`가 표시됩니다. Airgap 상세 timing의 `route_ms`, `ripgrep_ms`, `hydrate_ms`, `rank_ms`(JSON에서는 각각 `airgap.timing_ms.route`, `ripgrep`, `hydrate`, `rank`)는 범위 선택, 후보 검색, 본문 적재, 최종 정렬 시간을 뜻합니다. 선택된 scope ID와 `candidate_count`/`documents_read`는 router가 고른 공개 범위, 검색 후보 수, 실제 읽은 문서 수이며, `recovery_scheduled`는 legacy timeout 뒤 해당 연결의 100ms recovery probe가 예약됐음을 뜻합니다. `MCP warm`은 기존 연결과 discovery cache를 재사용한 요청, `MCP cold`는 시작 또는 discovery 비용을 낸 요청, `MCP timeout`은 요청 상한 초과입니다. Admin > MCP에서는 서버별 warm/cold 상태, 최근 discovery/call 시간, 재시작 횟수와 redaction된 마지막 오류를 확인할 수 있습니다.
 
-Semantic vector는 기본 ON입니다. `wiki.embeddingProvider` 기본값은 `local_transformers`이고, 한국어와 영문을 지원하는 내장 모델은 `intfloat/multilingual-e5-small` (384 dims)로 고정됩니다. query 입력은 `query:`, 문서 chunk 입력은 `passage:` prefix를 붙입니다. 색인은 계속 chunk 단위로 저장·검색하며, Markdown 구조로 후보 경계를 빠르게 잡은 뒤 실제 E5 tokenizer로 각 최종 passage를 검증합니다. 기본 body target은 384 content token, overlap은 최대 64 content token입니다. title·summary·tags를 합친 metadata는 body 예산을 남기기 위해 특수 토큰을 포함해 최대 128 token으로 잘릴 수 있으며, 최종 passage 전체는 모델 특수 토큰까지 포함해 512 token을 넘지 않습니다. `auto` device는 Intel을 포함한 WebGPU fp32를 먼저 시도하고 실패하면 CPU q8, CPU fp32 순서로 fallback합니다. fallback 결과는 저장 설정으로 쓰지 않고 runtime 상태로만 표시합니다.
+Semantic vector는 기본 ON입니다. `wiki.embeddingProvider` 기본값은 `local_transformers`이고, 한국어와 영문을 지원하는 내장 모델은 `intfloat/multilingual-e5-small` (384 dims)로 고정됩니다. query 입력은 `query:`, 문서 chunk 입력은 `passage:` prefix를 붙입니다. 색인은 계속 chunk 단위로 저장·검색하며, Markdown 구조로 후보 경계를 빠르게 잡은 뒤 실제 E5 tokenizer로 각 최종 passage를 검증합니다. 기본 body target은 448 content token, overlap은 최대 32 content token입니다. title·summary·tags를 합친 metadata는 body 예산을 남기기 위해 특수 토큰을 포함해 최대 64 token으로 잘릴 수 있으며, 최종 passage 전체는 모델 특수 토큰까지 포함해 512 token을 넘지 않습니다. `auto` device는 Intel을 포함한 WebGPU fp32를 먼저 시도하고 실패하면 CPU q8, CPU fp32 순서로 fallback합니다. fallback 결과는 저장 설정으로 쓰지 않고 runtime 상태로만 표시합니다.
 
-Admin의 Semantic Vector 카드에서는 embedding을 명시적으로 미리 준비하고, drain/rebuild의 처리 속도, 경과 시간, ETA, write batch 수를 확인할 수 있습니다. 앱 시작만으로 모델을 자동 적재하지는 않습니다. 로컬 embedding text batch는 메모리 안전 한도인 CPU 4개/WebGPU 8개를 유지하고, SQLite/LanceDB 문서 쓰기는 별도로 최대 32개 또는 본문 512 KiB 단위로 묶습니다. Full rebuild는 빈 table에 append-only로 기록한 뒤 작업 끝에 한 번만 optimize/index 점검을 수행합니다. 성공한 physical write는 작은 durable finalize marker로 추적하므로 앱이 중간 종료돼도 다음 drain에서 본문 전체를 메모리에 보관하거나 다시 임베딩하지 않고 상태 반영을 복구할 수 있습니다. 임베딩이 꺼진 동안 문서가 바뀌었거나 현재 embedding fingerprint의 LanceDB table과 마지막 완료 table이 다르면 durable `full rebuild required` 상태를 남깁니다. 명시적 full rebuild가 같은 generation에서 완전히 끝날 때만 이 상태를 해제하며, 그전에는 semantic vector만 건너뛰고 BM25/trigram 검색은 계속 동작합니다.
+Admin의 Semantic Vector 카드에서는 embedding을 명시적으로 미리 준비하고, projection drain/rebuild의 처리 속도, 경과 시간, ETA, 검색 가능 문서 수와 vector 대기 수를 확인할 수 있습니다. 앱 시작만으로 모델을 자동 적재하지는 않습니다. 로컬 embedding text batch는 기본 16개에서 시작하되 CPU 8개/WebGPU 32개와 16,384 token 상한 안에서 동작하고, 메모리 압력 오류가 나면 자동으로 절반씩 줄여 재시도합니다. projection은 기본 깊이 2의 bounded pipeline으로 다음 batch의 chunk 준비·embedding과 직전 LanceDB commit을 겹칩니다.
 
-Semantic 후보 상한은 60, metadata union 상한은 100으로 고정됩니다. 검색 trace는 graph 후보 확장의 `graph_ms`, 정렬 단계의 `ranking_ms`, Top-K 본문 적재 단계의 `hydrate_ms`를 기록합니다. 과거 설정에 남은 `rerank*` 키는 불러오기·저장 과정에서 제거되며, 이전 설치의 semantic 후보 상한은 최소 60으로 마이그레이션됩니다.
+색인은 기본적으로 두 단계입니다. 먼저 BM25/n-gram/graph/head를 commit해 문서를 즉시 검색 가능하게 만들고, vector mask만 durable queue에 남겨 같은 utility process가 이어서 채웁니다. embedding text와 model/dimensions/dtype/chunk-policy fingerprint가 같은 벡터는 LanceDB cache에서 재사용합니다. Full rebuild는 새 shadow generation에 append-only로 기록한 뒤 FTS·scalar·label-list index와 head/revision/hash를 검증해 먼저 전환하고, ANN은 후속 vector 단계가 완료된 뒤 사용할 수 있습니다. ANN을 사용할 수 없어도 LanceDB BM25/n-gram/exact/graph 검색은 계속 동작합니다.
+
+검색 trace는 `embedding_ms`, `ann_ms`, `bm25_ms`, `ngram_ms`, `seed_rrf_ms`, `graph_ms`, `final_rrf_ms`, `head_validate_ms`, `fetch_ms`를 구분합니다. 과거 설정에 남은 `rerank*` 키는 불러오기·저장 과정에서 제거되며 별도 reranker는 사용하지 않습니다.
 
 버전 관리되는 locked 평가의 승인 하한은 Hit@5 `0.70`, nDCG@5 `0.4876322040467079`, hard-negative pair accuracy `0.50`이고, hard-negative outrank rate 상한은 `0.40`입니다. warm search p95는 `200 ms` 이하, semantic-first ranking p95는 `1 ms` 이하를 요구합니다. 언어별 Hit@5/nDCG@5 하한은 `ko-ko` `0.7666666666666667/0.5392236128228967`, `en-en` `0.90/0.7112411471351603`, `ko-en` `0.30/0.13984282650573865`, `en-ko` `0.35/0.24913457201178443`, exact `1.00/0.8436111914157038`입니다.
 
@@ -456,18 +459,21 @@ upstream token과 provider key는 config JSON에 저장하지 않고 local AES-G
 │  ├─ attachmentStore.ts           # image attachment 저장·검증
 │  ├─ sqliteDb.ts                  # 공용 SQLite 연결, WAL/maintenance
 │  ├─ historyStore.ts              # SQLite 기반 chat thread 저장
-│  ├─ wikiStore.ts                 # SQLite Wiki, FTS, import/export, materialize
-│  ├─ wikiVectorStore.ts           # embedding 호출과 LanceDB vector index
+│  ├─ wikiStore.ts                 # SQLite Wiki, 상태, projection queue, import/export
+│  ├─ wikiSearchProjection.ts      # SQLite 변경분의 LanceDB projection/rebuild
+│  ├─ wikiSearchStore.ts           # LanceDB hybrid index와 query
+│  ├─ wikiSearchFusion.ts          # weighted RRF candidate fusion
+│  ├─ wikiVectorStore.ts           # tokenizer-aware chunking과 embedding 호출
 │  ├─ contextAssembler.ts          # citation context packing
 │  ├─ contextCompactor.ts          # 긴 context 압축
 │  ├─ llmClient.ts                 # OpenAI 호환 LLM 호출 공통 유틸
 │  ├─ modelCatalog.ts              # upstream 모델 목록 정규화
 │  ├─ openAi*Transform.ts          # 모델별 메시지, token, tool schema 변환
 │  ├─ embeddingHost.ts             # shared embedding utility-process RPC
-│  ├─ wikiVectorDrainHost.ts       # automatic vector drain utility-process RPC
+│  ├─ wikiSearchProjectionHost.ts  # search projection utility-process RPC
 │  ├─ mcpProcessHost.ts            # persistent MCP utility-process RPC
 │  ├─ agentic/                     # workspace-scoped Agentic runtime
-│  └─ workers/                     # RAG/import/vector/MCP/embedding entrypoints
+│  └─ workers/                     # RAG/import/search projection/MCP/embedding entrypoints
 ├─ resources/
 │  ├─ prompts/                     # runtime prompt templates
 │  ├─ mcp/                         # packageable MCP runtime resources
@@ -542,7 +548,7 @@ npm run smoke:context
 npm run smoke:wiki-store
 npm run smoke:wiki-lifecycle
 npm run smoke:wiki-query
-npm run smoke:wiki-vector-sync
+npm run smoke:wiki-search-projection
 npm run smoke:wiki-rag-worker
 npm run smoke:wiki-import-folder
 npm run smoke:wiki-kb-zip
@@ -566,7 +572,7 @@ npm run smoke:agentic-slash-commands
 npm run smoke:agentic-mcp-management
 npm run smoke:mcp-process-manager
 npm run smoke:mcp-rag
-npm run smoke:wiki-vector-drain-process
+npm run smoke:wiki-search-rebuild-process
 npm run smoke:long-prompt-rendering
 npm run smoke:graceful-gpu-shutdown
 npm run smoke:help-about-menu
@@ -634,11 +640,11 @@ upstream Base URL이나 기본 모델이 비어 있거나 호출에 실패했을
 
 ### Semantic vector가 동작하지 않습니다
 
-`wiki.embeddingProvider` 기본값은 `local_transformers`입니다. Bundled multilingual E5 모델 파일, LanceDB native module, vector queue/reindex 이유, `full rebuild required`와 table identity 상태, WebGPU fallback 상태를 Admin에서 확인하세요. 전체 재구축이 필요하다고 표시되면 증분 repair가 아니라 `Full rebuild`를 실행해야 하며, 완료 전에도 BM25/trigram 검색은 계속 사용할 수 있습니다.
+`wiki.embeddingProvider` 기본값은 `local_transformers`입니다. Bundled multilingual E5 모델 파일, LanceDB native module, search projection queue/reindex 이유, active generation과 WebGPU fallback 상태를 Admin에서 확인하세요. 전체 재구축이 필요하다고 표시되면 증분 복구가 아니라 `전체 재색인`을 실행하세요. 기본 균형 모드는 UI 응답성을 우선하고 처리량 모드는 GPU·디스크 사용량을 높입니다. 작업은 별도 utility process에서 실행되며 중단된 shadow generation은 SQLite checkpoint에서 재개됩니다. 완료 전 검색은 마지막으로 검증된 active LanceDB generation을 계속 사용합니다.
 
 ### 검색 순서 품질을 확인하고 싶습니다
 
-먼저 semantic vector 상태와 current Wiki의 색인 완료 여부를 확인하고 `npm run benchmark:wiki-search-fusion -- --mode semantic-first-locked --warm-runs 20`을 실행하세요. 상세 trace의 `graph_ms`, `ranking_ms`, `hydrate_ms`로 graph 확장, 후보 정렬, 본문 적재 중 어느 단계가 느린지 구분할 수 있습니다.
+먼저 ANN 상태와 current Wiki의 색인 완료 여부를 확인하고 `npm run benchmark:wiki-search-fusion -- --mode semantic-first-locked --warm-runs 20`을 실행하세요. 상세 trace의 `search_graph_ms`, `search_final_rrf_ms`, `search_head_validate_ms`, `search_fetch_ms`로 graph 확장, RRF 결합, revision 검증, LanceDB chunk fetch 중 어느 단계가 느린지 구분할 수 있습니다.
 
 ### raw source가 채팅 근거로 바로 쓰이지 않습니다
 

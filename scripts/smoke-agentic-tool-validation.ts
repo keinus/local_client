@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createAgenticToolRegistry } = require('../src/agentic/toolRegistry');
-const { initWiki, createWikiDoc, addRawSource } = require('../src/wikiStore');
+const { initWiki, createWikiDoc, addRawSource, retrySearchIndexQueue } = require('../src/wikiStore');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -21,7 +21,15 @@ async function expectReject(promise, code) {
 
 async function main() {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-agentic-validation-'));
-  initWiki(dataRoot);
+  const wikiConfig = {
+    includeNeedsRefreshInRag: true,
+    searchSyncMode: 'manual',
+    semanticSearchEnabled: false,
+    annEnabled: false,
+    embeddingProvider: 'disabled'
+  };
+  const config = { wiki: wikiConfig };
+  initWiki(dataRoot, config);
   createWikiDoc(dataRoot, {
     layer: 'wiki',
     type: 'concept',
@@ -29,7 +37,7 @@ async function main() {
     title: 'Validation Target',
     summary: 'Validation target summary.',
     bodyMarkdown: '# Validation Target\n\nValidation target body.\n\n## Details\n\nChunk retrieval target phrase lives here.'
-  });
+  }, config);
   for (let i = 0; i < 25; i += 1) {
     createWikiDoc(dataRoot, {
       layer: 'wiki',
@@ -38,13 +46,13 @@ async function main() {
       title: `Raw Shadow ${i}`,
       summary: 'Wiki page that would crowd a mixed wiki+raw search.',
       bodyMarkdown: '# Raw Shadow\n\nvalidation target raw evidence'
-    });
+    }, config);
   }
   addRawSource(dataRoot, {
     title: 'Validation Raw Target',
     path: 'raw/validation-target.md',
     bodyMarkdown: '# Validation Raw Target\n\nValidation target raw evidence should be isolated.'
-  });
+  }, config);
   createWikiDoc(dataRoot, {
     layer: 'wiki',
     type: 'concept',
@@ -53,10 +61,11 @@ async function main() {
     summary: 'Stale validation target must never be labeled approved.',
     bodyMarkdown: '# Stale Validation Target\n\nStale exact fallback sentinel.\n',
     freshnessStatus: 'needs_refresh'
-  });
+  }, config);
+  await retrySearchIndexQueue(dataRoot, { limit: 100 }, config);
   const registry = createAgenticToolRegistry({
     dataRoot,
-    wikiConfig: { includeNeedsRefreshInRag: true },
+    wikiConfig,
     threadId: 'default'
   });
   assert(registry.toolSpecs().some((tool) => tool.function?.name === 'wiki_get_doc'), 'wiki_get_doc spec missing');
@@ -82,7 +91,8 @@ async function main() {
   assert(raw.results.some((row) => row.path === 'raw/validation-target.md'), 'raw_search_sources should expose raw source evidence');
   assert(raw.results.every((row) => row.not_approved_for_answer === true), 'raw_search_sources should mark raw evidence as not approved');
   const chunks = await registry.execute('wiki_search_chunks', { query: 'chunk retrieval target phrase', limit: 3 });
-  assert(chunks.results.some((row) => String(row.chunk_id || '').includes('#chunk-')), 'wiki_search_chunks should return chunk ids');
+  assert(chunks.results.some((row) => /^(wch_[a-f0-9]{24}|wiki\/.+#chunk-\d+)$/i.test(String(row.chunk_id || ''))),
+    'wiki_search_chunks should return readable chunk ids');
   const chunk = await registry.execute('wiki_read_chunk', { chunkId: chunks.results[0].chunk_id });
   assert(chunk.chunk.path === 'wiki/concepts/validation-target.md', 'wiki_read_chunk should read selected chunk');
   const neighbors = await registry.execute('wiki_read_neighbors', { chunkId: chunks.results[0].chunk_id, before: 1, after: 1 });

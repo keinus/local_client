@@ -85,6 +85,7 @@ async function assertGatewayTimeoutFallsBackToQwenProtocol() {
 async function assertTerminatedStreamFallsBackToQwenProtocol() {
   const calls = [];
   const visibleDeltas = [];
+  const attemptEvents = [];
   const fetchImpl = async (url, options: any = {}) => {
     const body = JSON.parse(String(options.body || '{}'));
     calls.push(body);
@@ -143,15 +144,20 @@ async function assertTerminatedStreamFallsBackToQwenProtocol() {
     toolChoice: 'auto',
     fetchImpl,
     stream: true,
-    onDelta: (delta) => visibleDeltas.push(delta)
+    onDelta: (delta) => visibleDeltas.push(delta),
+    onAttemptEvent: (event) => attemptEvents.push(event)
   });
   assert(calls.length === 2, `expected terminated native request plus Qwen fallback, got ${calls.length}`);
   assert(result.replayMode === 'qwen_xml_fallback', `unexpected terminated replay mode ${result.replayMode}`);
   assert(result.content === 'Recovered after terminated stream.', `unexpected terminated fallback content ${result.content}`);
-  assert(
-    !visibleDeltas.some((delta) => String(delta?.delta || delta?.content || delta?.text || '').includes('PARTIAL_NATIVE_MUST_BE_DISCARDED')),
-    'partial deltas from the failed native attempt must not leak before fallback output'
+  const partial = visibleDeltas.find((delta) =>
+    String(delta?.delta || delta?.content || delta?.text || '').includes('PARTIAL_NATIVE_MUST_BE_DISCARDED')
   );
+  assert(partial?.attemptId, 'partial native delta should be scoped to a rollback-capable attempt');
+  assert(attemptEvents.some((event) => event.status === 'superseded' && event.attemptId === partial.attemptId),
+    'failed native attempt should be superseded before fallback output is committed');
+  assert(attemptEvents.some((event) => event.status === 'commit' && event.mode === 'qwen_xml_fallback'),
+    'fallback attempt should be committed');
 }
 
 async function assertDuplicateToolCallIdsAreNormalized() {

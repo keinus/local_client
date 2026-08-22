@@ -63,9 +63,7 @@ function main() {
   assert(getWikiDoc(dataRoot, 'wiki/guides/alpha.md').body_markdown.includes('[[wiki/guides/beta-renamed.md]]'), 'move should rewrite wiki links');
 
   const db = getAppDb(dataRoot);
-  db.prepare("UPDATE wiki_docs SET vector_status = 'synced', vector_indexed_revision = revision WHERE id IN (?, ?)")
-    .run(alpha.id, beta.id);
-  db.prepare('DELETE FROM vector_sync_queue WHERE doc_id IN (?, ?)').run(alpha.id, beta.id);
+  db.prepare('DELETE FROM search_index_sync_queue WHERE doc_id IN (?, ?)').run(alpha.id, beta.id);
 
   const reordered = reorderWikiDocs(dataRoot, {
     items: [
@@ -74,15 +72,14 @@ function main() {
     ]
   });
   assert(reordered.length === 2, 'reorder should update two docs');
-  const reorderedVectorRows = db.prepare(
-    'SELECT id, vector_status, vector_indexed_revision FROM wiki_docs WHERE id IN (?, ?) ORDER BY id'
+  const reorderedQueueRows = db.prepare(
+    `SELECT q.doc_id, q.op, q.target_revision, d.revision
+     FROM search_index_sync_queue q JOIN wiki_docs d ON d.id = q.doc_id
+     WHERE q.doc_id IN (?, ?) ORDER BY q.doc_id`
   ).all(alpha.id, beta.id);
-  assert(reorderedVectorRows.every((row) => row.vector_status === 'pending'), 'reorder should mark vectors pending');
-  assert(reorderedVectorRows.every((row) => Number(row.vector_indexed_revision || 0) === 0), 'reorder should clear indexed revision');
-  assert(
-    Number(db.prepare('SELECT COUNT(*) AS n FROM vector_sync_queue WHERE doc_id IN (?, ?)').get(alpha.id, beta.id).n || 0) === 2,
-    'reorder should queue both docs for vector sync'
-  );
+  assert(reorderedQueueRows.length === 2, 'reorder should queue both docs for search projection');
+  assert(reorderedQueueRows.every((row) => row.op === 'upsert'), 'reorder queue operations should be upserts');
+  assert(reorderedQueueRows.every((row) => Number(row.target_revision) === Number(row.revision)), 'queued revisions should match reordered docs');
 
   const rows = listWikiDocs(dataRoot, { layer: 'wiki', limit: 100 });
   assert(Number(docByPath(rows, 'wiki/guides/beta-renamed.md').sort_order) === 10, 'beta sort order should be persisted');

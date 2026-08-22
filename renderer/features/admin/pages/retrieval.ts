@@ -75,12 +75,17 @@ function createAdminRetrievalPage({ state, configHelpers, jobsView }) {
         </div>
       </section>
       <section class="admin-settings-section" aria-labelledby="admin-semantic-heading">
-        <div class="admin-section-heading"><div><p class="eyebrow">SEMANTIC</p><h2 id="admin-semantic-heading">Semantic Vector</h2></div></div>
+        <div class="admin-section-heading"><div><p class="eyebrow">LANCEDB HYBRID</p><h2 id="admin-semantic-heading">검색 채널</h2></div></div>
         <div class="admin-settings-list">
           <label class="admin-setting-row admin-switch-setting-row" data-admin-setting-id="adminWikiSemanticSearchEnabled">
-            <span class="admin-setting-label"><strong>Semantic search</strong><small id="adminWikiSemanticSearchEnabledHint">로컬 embedding 검색을 기본으로 사용합니다.</small></span>
-            <span class="admin-setting-control"><input id="adminWikiSemanticSearchEnabled" class="toggle-switch" type="checkbox" aria-describedby="adminWikiSemanticSearchEnabledHint" disabled /></span>
+            <span class="admin-setting-label"><strong>ANN vector search</strong><small id="adminWikiSemanticSearchEnabledHint">로컬 embedding ANN 채널을 사용합니다. 꺼도 BM25와 n-gram 검색은 유지됩니다.</small></span>
+            <span class="admin-setting-control"><input id="adminWikiSemanticSearchEnabled" class="toggle-switch" type="checkbox" aria-describedby="adminWikiSemanticSearchEnabledHint" /></span>
           </label>
+          <label class="admin-setting-row" data-admin-setting-id="adminWikiAnnLimit"><span class="admin-setting-label"><strong>ANN candidates</strong><small>벡터 검색 후보 수입니다.</small></span><span class="admin-setting-control"><input id="adminWikiAnnLimit" type="number" min="1" max="1000" value="60" /></span></label>
+          <label class="admin-setting-row" data-admin-setting-id="adminWikiBm25Limit"><span class="admin-setting-label"><strong>BM25 candidates</strong><small>단어 기반 FTS 후보 수입니다.</small></span><span class="admin-setting-control"><input id="adminWikiBm25Limit" type="number" min="1" max="1000" value="40" /></span></label>
+          <label class="admin-setting-row" data-admin-setting-id="adminWikiNgramLimit"><span class="admin-setting-label"><strong>n-gram candidates</strong><small>부분어·식별자 검색 후보 수입니다.</small></span><span class="admin-setting-control"><input id="adminWikiNgramLimit" type="number" min="1" max="1000" value="40" /></span></label>
+          <label class="admin-setting-row admin-switch-setting-row" data-admin-setting-id="adminWikiGraphEnabled"><span class="admin-setting-label"><strong>Graph expansion</strong><small>링크·공통 근거·태그 관계로 후보를 확장합니다.</small></span><span class="admin-setting-control"><input id="adminWikiGraphEnabled" class="toggle-switch" type="checkbox" /></span></label>
+          <label class="admin-setting-row" data-admin-setting-id="adminWikiGraphTotalLimit"><span class="admin-setting-label"><strong>Graph candidates</strong><small>그래프 확장 후보의 상한입니다.</small></span><span class="admin-setting-control"><input id="adminWikiGraphTotalLimit" type="number" min="1" max="1000" value="60" /></span></label>
           <label class="admin-setting-row" data-admin-setting-id="adminWikiSemanticScoreThreshold">
             <span class="admin-setting-label"><strong>Score cutoff</strong><small id="adminWikiSemanticScoreThresholdHint">낮을수록 더 많은 후보를 포함합니다.</small></span>
             <span class="admin-setting-control"><input id="adminWikiSemanticScoreThreshold" type="number" min="0" max="1" step="0.01" value="0.7" aria-describedby="adminWikiSemanticScoreThresholdHint" /></span>
@@ -107,6 +112,32 @@ function createAdminRetrievalPage({ state, configHelpers, jobsView }) {
             <span class="admin-setting-label"><strong>Embedding timeout</strong><small>Embedding 응답을 기다리는 최대 시간입니다.</small></span>
             <span class="admin-setting-control admin-setting-value-control"><input id="adminWikiEmbeddingTimeoutMs" type="number" min="1000" value="60000" /><span class="admin-control-unit">ms</span></span>
           </label>
+          <label class="admin-setting-row" data-admin-setting-id="adminWikiEmbeddingBatchSize">
+            <span class="admin-setting-label"><strong>Embedding batch</strong><small>자동 조정이 시작할 초기 chunk 배치 크기입니다.</small></span>
+            <span class="admin-setting-control"><input id="adminWikiEmbeddingBatchSize" type="number" min="1" max="128" value="16" /></span>
+          </label>
+          <label class="admin-setting-row" data-admin-setting-id="adminWikiEmbeddingMaxBatchSize">
+            <span class="admin-setting-label"><strong>Embedding max batch</strong><small>장치가 안정적으로 처리할 수 있는 자동 배치 상한입니다.</small></span>
+            <span class="admin-setting-control"><input id="adminWikiEmbeddingMaxBatchSize" type="number" min="1" max="128" value="32" /></span>
+          </label>
+          <label class="admin-setting-row" data-admin-setting-id="adminWikiSearchProjectionPipelineDepth">
+            <span class="admin-setting-label"><strong>Projection pipeline</strong><small>chunk 준비·임베딩·LanceDB 저장의 bounded pipeline 깊이입니다.</small></span>
+            <span class="admin-setting-control"><input id="adminWikiSearchProjectionPipelineDepth" type="number" min="1" max="4" value="2" /></span>
+          </label>
+          <label class="admin-setting-row admin-switch-setting-row" data-admin-setting-id="adminWikiSearchLexicalFirst">
+            <span class="admin-setting-label"><strong>Lexical 우선</strong><small>BM25·n-gram·graph를 먼저 공개하고 vector는 백그라운드에서 채웁니다.</small></span>
+            <span class="admin-setting-control"><input id="adminWikiSearchLexicalFirst" class="toggle-switch" type="checkbox" /></span>
+          </label>
+          <label class="admin-setting-row admin-switch-setting-row" data-admin-setting-id="adminWikiEmbeddingCacheEnabled">
+            <span class="admin-setting-label"><strong>Embedding cache</strong><small>동일 chunk 벡터를 LanceDB에서 재사용합니다.</small></span>
+            <span class="admin-setting-control"><input id="adminWikiEmbeddingCacheEnabled" class="toggle-switch" type="checkbox" /></span>
+          </label>
+          <label class="admin-setting-row" data-admin-setting-id="adminWikiRrfK"><span class="admin-setting-label"><strong>RRF k</strong><small>채널 순위를 결합할 때 사용하는 완화 상수입니다.</small></span><span class="admin-setting-control"><input id="adminWikiRrfK" type="number" min="1" max="1000" value="60" /></span></label>
+          <label class="admin-setting-row" data-admin-setting-id="adminWikiAnnWeight"><span class="admin-setting-label"><strong>ANN weight</strong></span><span class="admin-setting-control"><input id="adminWikiAnnWeight" type="number" min="0" max="10" step="0.05" value="1" /></span></label>
+          <label class="admin-setting-row" data-admin-setting-id="adminWikiBm25Weight"><span class="admin-setting-label"><strong>BM25 weight</strong></span><span class="admin-setting-control"><input id="adminWikiBm25Weight" type="number" min="0" max="10" step="0.05" value="0.85" /></span></label>
+          <label class="admin-setting-row" data-admin-setting-id="adminWikiNgramWeight"><span class="admin-setting-label"><strong>n-gram weight</strong></span><span class="admin-setting-control"><input id="adminWikiNgramWeight" type="number" min="0" max="10" step="0.05" value="0.7" /></span></label>
+          <label class="admin-setting-row" data-admin-setting-id="adminWikiExactWeight"><span class="admin-setting-label"><strong>Exact weight</strong></span><span class="admin-setting-control"><input id="adminWikiExactWeight" type="number" min="0" max="10" step="0.05" value="1.2" /></span></label>
+          <label class="admin-setting-row" data-admin-setting-id="adminWikiGraphWeight"><span class="admin-setting-label"><strong>Graph weight</strong></span><span class="admin-setting-control"><input id="adminWikiGraphWeight" type="number" min="0" max="10" step="0.05" value="0.2" /></span></label>
         </div>
       </details>
     `;
@@ -120,7 +151,7 @@ function createAdminRetrievalPage({ state, configHelpers, jobsView }) {
             <header class="admin-page-heading">
               <p class="eyebrow">CONFIGURATION</p>
               <h1 id="admin-retrieval-page-title">검색·근거</h1>
-              <p>Local E5 semantic-first ranking과 BM25/trigram·graph fallback, 문맥 예산을 관리합니다.</p>
+              <p>LanceDB ANN·BM25·n-gram·graph 채널과 weighted RRF, 문맥 예산을 관리합니다.</p>
             </header>
             ${retrievalSettingsHtml()}
             ${retrievalAdvancedHtml()}
@@ -129,7 +160,7 @@ function createAdminRetrievalPage({ state, configHelpers, jobsView }) {
             <section class="admin-status-section">
               <p class="eyebrow">RETRIEVAL</p>
               <h2>검색 상태</h2>
-              <p class="admin-section-copy">Vector 색인과 대기열의 상세 상태는 상태·작업에서 확인할 수 있습니다.</p>
+              <p class="admin-section-copy">LanceDB 검색 generation과 projection 대기열은 상태·작업에서 확인할 수 있습니다.</p>
             </section>
           </aside>
         </div>

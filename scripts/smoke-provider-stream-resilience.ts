@@ -6,7 +6,10 @@ const path = require('node:path');
 const { once } = require('node:events');
 const { Agent, getGlobalDispatcher, setGlobalDispatcher } = require('undici');
 const { startProviderServer } = require('../src/providerServer');
-const { initWiki } = require('../src/wikiStore');
+const { initWiki, stopBackgroundSearchProjectionDrains } = require('../src/wikiStore');
+const { closeAllAppDbs } = require('../src/sqliteDb');
+const { closeWikiSearchDbs } = require('../src/wikiSearchStore');
+const { closeWikiSearchProjectionHost } = require('../src/wikiSearchProjectionHost');
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -372,6 +375,10 @@ async function main() {
     upstream.server.closeAllConnections?.();
     upstream.server.close();
     await once(upstream.server, 'close');
+    await stopBackgroundSearchProjectionDrains(dataRoot).catch(() => {});
+    await closeWikiSearchProjectionHost().catch(() => {});
+    await closeWikiSearchDbs(dataRoot).catch(() => {});
+    closeAllAppDbs();
   }
 }
 

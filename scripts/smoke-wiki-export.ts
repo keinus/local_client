@@ -7,7 +7,7 @@ const {
   addRawSource,
   createWikiDoc,
   exportMarkdown,
-  rebuildVectorIndex,
+  rebuildWikiSearchIndex,
   wikiStats
 } = require('../src/wikiStore');
 const { assert, tempDataRoot, tempExportDir, sampleRawMarkdown } = require('./wiki-smoke-utils');
@@ -15,7 +15,15 @@ const { assert, tempDataRoot, tempExportDir, sampleRawMarkdown } = require('./wi
 async function main() {
   const dataRoot = tempDataRoot('local-rag-wiki-export');
   const targetDir = tempExportDir('local-rag-wiki');
-  initWiki(dataRoot);
+  const config = {
+    wiki: {
+      semanticSearchEnabled: false,
+      annEnabled: false,
+      embeddingProvider: 'disabled',
+      searchSyncMode: 'manual'
+    }
+  };
+  initWiki(dataRoot, config);
   addRawSource(dataRoot, {
     title: 'Export Source',
     path: 'raw/export-source.md',
@@ -48,23 +56,11 @@ async function main() {
   dbAfter.close();
   assert(eventCountAfter === eventCountBefore, 'export should not mutate wiki_events');
 
-  const previousModelPath = process.env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH;
-  process.env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH = tempDataRoot('local-rag-empty-transformers-models');
-  let vector;
-  try {
-    vector = await rebuildVectorIndex(dataRoot);
-    assert(!vector.ok, 'default vector rebuild should fail loudly when bundled local embedding model files are missing');
-    assert(vector.support?.reason === 'local_transformers_model_missing', `default vector rebuild should report missing local model, got ${vector.support?.reason}`);
-    assert((vector.support?.errors || []).some((error) => String(error).includes('intfloat/multilingual-e5-small')), 'missing local model error should name multilingual E5');
-  } finally {
-    if (previousModelPath == null) {
-      delete process.env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH;
-    } else {
-      process.env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH = previousModelPath;
-    }
-  }
-  const stats = wikiStats(dataRoot);
-  assert(Number(stats.vectorPending || 0) > 0, 'missing local model should keep vector queue retryable');
+  const projection = await rebuildWikiSearchIndex(dataRoot, {}, config);
+  assert(projection.ok, 'lexical search projection rebuild should succeed without embeddings');
+  assert(Number(projection.vectors || 0) === 0, 'embedding-disabled rebuild should not write vector rows');
+  const stats = wikiStats(dataRoot, config);
+  assert(Number(stats.searchPending || 0) === 0, 'successful search projection rebuild should clear the queue');
   console.log(JSON.stringify({ ok: true, fileCount: out.fileCount }));
 }
 

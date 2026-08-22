@@ -2120,14 +2120,14 @@ function buildFocusedWorkspaceExpression(width) {
   return `
     (async () => {
       const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-      const waitFor = async (predicate) => {
+      const waitFor = async (predicate, label = 'condition') => {
         const started = Date.now();
         while (Date.now() - started < 10000) {
           const value = predicate();
           if (value) return value;
           await wait(40);
         }
-        throw new Error('focused_workspace_wait_timeout');
+        throw new Error('focused_workspace_wait_timeout:' + label);
       };
       await waitFor(() => window.__agenticSmokeRender);
       window.__agenticSmokeRender.renderRuns({
@@ -2251,23 +2251,31 @@ function buildFocusedWorkspaceExpression(width) {
 
       document.getElementById('agenticTaskInboxToggle').click();
       await waitFor(() => window.__agenticSmokeRender.snapshot().workspace?.taskInboxOpen);
-      const inboxFocusInside = Boolean(document.activeElement?.closest?.('[data-agentic-task-inbox]'));
+      await waitFor(
+        () => Boolean(document.activeElement?.closest?.('[data-agentic-task-inbox]')),
+        'inbox_focus_inside'
+      );
+      const inboxFocusInside = true;
       const workspaceActionLabels = [...document.querySelectorAll('[data-agentic-workspace-actions="history"] button')]
         .map((item) => String(item.textContent || '').trim());
       document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
       await waitFor(() => !window.__agenticSmokeRender.snapshot().workspace?.taskInboxOpen);
-      await wait(0);
-      const inboxFocusRestored = document.activeElement?.id === 'agenticTaskInboxToggle';
+      await waitFor(() => document.activeElement?.id === 'agenticTaskInboxToggle', 'inbox_focus_restored');
+      const inboxFocusRestored = true;
       let inspectorFocusInside = null;
       let inspectorFocusRestored = null;
       if (${width} < 1024) {
         document.getElementById('agenticInspectorToggle').click();
         await waitFor(() => window.__agenticSmokeRender.snapshot().workspace?.workInspectorOpen);
-        inspectorFocusInside = Boolean(document.activeElement?.closest?.('[data-agentic-work-inspector]'));
+        await waitFor(
+          () => Boolean(document.activeElement?.closest?.('[data-agentic-work-inspector]')),
+          'inspector_focus_inside'
+        );
+        inspectorFocusInside = true;
         document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
         await waitFor(() => !window.__agenticSmokeRender.snapshot().workspace?.workInspectorOpen);
-        await wait(0);
-        inspectorFocusRestored = document.activeElement?.id === 'agenticInspectorToggle';
+        await waitFor(() => document.activeElement?.id === 'agenticInspectorToggle', 'inspector_focus_restored');
+        inspectorFocusRestored = true;
       }
       document.getElementById('agenticCenterTab-changes').click();
       await waitFor(() => window.__agenticSmokeRender.snapshot().workspace?.centerView === 'changes');

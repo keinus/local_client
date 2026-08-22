@@ -15,7 +15,7 @@ const DEFAULT_LOCAL_EMBEDDING_MODEL = 'intfloat/multilingual-e5-small';
 const DEFAULT_LOCAL_EMBEDDING_DIMENSIONS = 384;
 const DEFAULT_LOCAL_EMBEDDING_DEVICE = 'auto';
 const DEFAULT_LOCAL_EMBEDDING_DTYPE = 'q8';
-const VECTOR_SYNC_MODE_VERSION = 2;
+const SEARCH_SYNC_MODE_VERSION = 1;
 const LEGACY_WIKI_RERANK_KEYS = Object.freeze([
   'rerankEnabled', 'rerankProvider', 'rerankModel', 'rerankCandidateLimit',
   'rerankBatchSize', 'rerankMaxLength', 'rerankTimeoutMs', 'rerankScoreWeight',
@@ -73,9 +73,30 @@ function defaultConfig() {
       maxRawSourceChars: 40000,
       maxWikiPageChars: 40000,
       queryMaxPages: 8,
-      bm25Limit: 20,
+      bm25Limit: 40,
       semanticLimit: 60,
       semanticSearchEnabled: true,
+      searchSchemaVersion: 2,
+      annEnabled: true,
+      annLimit: 60,
+      ngramLimit: 40,
+      exactLimit: 20,
+      graphEnabled: true,
+      graphSeedLimit: 8,
+      graphPerSeedLimit: 12,
+      graphTotalLimit: 60,
+      rrfK: 60,
+      annWeight: 1,
+      bm25Weight: 0.85,
+      ngramWeight: 0.7,
+      exactWeight: 1.2,
+      graphWeight: 0.2,
+      maxChunksPerDoc: 3,
+      searchManifestCacheTtlMs: 5000,
+      searchOptimizeWriteBatchThreshold: 20,
+      searchGenerationRetention: 2,
+      searchSyncMode: 'after_commit',
+      searchSyncModeVersion: SEARCH_SYNC_MODE_VERSION,
       includeNeedsRefreshInRag: false,
       semanticScoreThreshold: 0.7,
       embeddingProvider: DEFAULT_LOCAL_EMBEDDING_PROVIDER,
@@ -83,15 +104,22 @@ function defaultConfig() {
       embeddingDimensions: DEFAULT_LOCAL_EMBEDDING_DIMENSIONS,
       embeddingDevice: DEFAULT_LOCAL_EMBEDDING_DEVICE,
       embeddingDtype: DEFAULT_LOCAL_EMBEDDING_DTYPE,
+      embeddingBatchMode: 'auto',
+      embeddingBatchSize: 16,
+      embeddingMaxBatchSize: 32,
+      embeddingMaxBatchTokens: 16384,
+      embeddingCacheEnabled: true,
+      embeddingCacheMaxEntries: 250000,
+      embeddingChunkPolicyVersion: 2,
+      searchLexicalFirst: true,
+      searchProjectionPipelineDepth: 2,
       embeddingBaseUrl: '',
       embeddingTokenEnv: 'UPSTREAM_BEARER_TOKEN',
       embeddingTimeoutMs: 60000,
       queryRawFallback: true,
       rawSourceEditMode: 'replace_row',
       writeQueryAnswers: 'manual',
-      defaultQueryOutputFormat: 'markdown',
-      vectorSyncMode: 'after_commit',
-      vectorSyncModeVersion: VECTOR_SYNC_MODE_VERSION
+      defaultQueryOutputFormat: 'markdown'
     },
     logging: {
       level: 'INFO',
@@ -117,7 +145,9 @@ function mergeConfig(defaults, raw) {
   migrateUpstreamTimeout(merged, raw);
   migrateAlwaysOnLocalEmbedding(merged);
   migrateRemovedWikiReranker(merged, raw);
-  migrateBackgroundVectorSync(merged, raw);
+  delete merged.wiki.searchBackend;
+  delete merged.wiki.vectorSyncMode;
+  delete merged.wiki.vectorSyncModeVersion;
   return merged;
 }
 
@@ -173,17 +203,6 @@ function migrateRemovedWikiReranker(config, rawConfig: any = {}) {
   const hadLegacyKeys = LEGACY_WIKI_RERANK_KEYS.some((key) => Object.prototype.hasOwnProperty.call(rawWiki, key));
   if (hadLegacyKeys) wiki.semanticLimit = Math.max(60, Number(wiki.semanticLimit || 0));
   for (const key of LEGACY_WIKI_RERANK_KEYS) delete wiki[key];
-  return config;
-}
-
-function migrateBackgroundVectorSync(config, rawConfig: any = {}) {
-  const wiki = config?.wiki;
-  if (!wiki || typeof wiki !== 'object') return config;
-  const version = Number(rawConfig?.wiki?.vectorSyncModeVersion || 0);
-  if (!Number.isInteger(version) || version < VECTOR_SYNC_MODE_VERSION) {
-    wiki.vectorSyncMode = 'after_commit';
-    wiki.vectorSyncModeVersion = VECTOR_SYNC_MODE_VERSION;
-  }
   return config;
 }
 
@@ -326,6 +345,12 @@ function assertPositiveNumber(value, key) {
   }
 }
 
+function assertNumberRange(value, key, min, max) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
+    throw new Error(`invalid_config: ${key} must be between ${min} and ${max}`);
+  }
+}
+
 function assertNonNegativeInteger(value, key) {
   if (!Number.isInteger(value) || value < 0) {
     throw new Error(`invalid_config: ${key} must be a non-negative integer`);
@@ -398,6 +423,39 @@ function validateRuntimeConfig(config) {
   assertPositiveNumber(config.wiki.queryMaxPages, 'wiki.queryMaxPages');
   assertPositiveNumber(config.wiki.bm25Limit, 'wiki.bm25Limit');
   assertPositiveNumber(config.wiki.semanticLimit, 'wiki.semanticLimit');
+  assertPositiveInteger(config.wiki.searchSchemaVersion ?? 2, 'wiki.searchSchemaVersion');
+  if (Number(config.wiki.searchSchemaVersion ?? 2) !== 2) {
+    throw new Error('invalid_config: wiki.searchSchemaVersion must be 2');
+  }
+  for (const key of ['annEnabled', 'graphEnabled']) {
+    if (config.wiki[key] != null && typeof config.wiki[key] !== 'boolean') {
+      throw new Error(`invalid_config: wiki.${key} must be boolean`);
+    }
+  }
+  const searchLimits = {
+    annLimit: 60, ngramLimit: 40, exactLimit: 20, graphSeedLimit: 8,
+    graphPerSeedLimit: 12, graphTotalLimit: 60
+  };
+  for (const [key, fallback] of Object.entries(searchLimits)) {
+    assertNumberRange(config.wiki[key] ?? fallback, `wiki.${key}`, 1, 1000);
+  }
+  assertNumberRange(config.wiki.rrfK ?? 60, 'wiki.rrfK', 1, 1000);
+  for (const [key, fallback] of Object.entries({
+    annWeight: 1, bm25Weight: 0.85, ngramWeight: 0.7, exactWeight: 1.2, graphWeight: 0.2
+  })) assertNumberRange(config.wiki[key] ?? fallback, `wiki.${key}`, 0, 10);
+  assertNumberRange(config.wiki.maxChunksPerDoc ?? 3, 'wiki.maxChunksPerDoc', 1, 10);
+  assertPositiveNumber(config.wiki.searchManifestCacheTtlMs ?? 5000, 'wiki.searchManifestCacheTtlMs');
+  assertPositiveNumber(config.wiki.searchOptimizeWriteBatchThreshold ?? 20, 'wiki.searchOptimizeWriteBatchThreshold');
+  assertPositiveNumber(config.wiki.searchGenerationRetention ?? 2, 'wiki.searchGenerationRetention');
+  if ((config.wiki.graphPerSeedLimit ?? 12) > (config.wiki.graphTotalLimit ?? 60)) {
+    throw new Error('invalid_config: wiki.graphPerSeedLimit must not exceed wiki.graphTotalLimit');
+  }
+  if (!new Set(['manual', 'after_commit']).has(String(config.wiki.searchSyncMode || 'after_commit'))) {
+    throw new Error('invalid_config: wiki.searchSyncMode must be manual|after_commit');
+  }
+  if (config.wiki.searchSyncModeVersion != null) {
+    assertPositiveInteger(config.wiki.searchSyncModeVersion, 'wiki.searchSyncModeVersion');
+  }
   if (typeof config.wiki.semanticSearchEnabled !== 'boolean') {
     throw new Error('invalid_config: wiki.semanticSearchEnabled must be boolean');
   }
@@ -413,6 +471,23 @@ function validateRuntimeConfig(config) {
     throw new Error('invalid_config: wiki.embeddingProvider must be disabled|openai_compatible|local_transformers');
   }
   assertPositiveNumber(config.wiki.embeddingTimeoutMs, 'wiki.embeddingTimeoutMs');
+  if (!new Set(['auto', 'fixed']).has(String(config.wiki.embeddingBatchMode || 'auto'))) {
+    throw new Error('invalid_config: wiki.embeddingBatchMode must be auto|fixed');
+  }
+  assertNumberRange(config.wiki.embeddingBatchSize ?? 16, 'wiki.embeddingBatchSize', 1, 128);
+  assertNumberRange(config.wiki.embeddingMaxBatchSize ?? 32, 'wiki.embeddingMaxBatchSize', 1, 128);
+  if (Number(config.wiki.embeddingBatchSize ?? 16) > Number(config.wiki.embeddingMaxBatchSize ?? 32)) {
+    throw new Error('invalid_config: wiki.embeddingBatchSize must be less than or equal to wiki.embeddingMaxBatchSize');
+  }
+  assertNumberRange(config.wiki.embeddingMaxBatchTokens ?? 16384, 'wiki.embeddingMaxBatchTokens', 512, 65536);
+  assertNumberRange(config.wiki.embeddingCacheMaxEntries ?? 250000, 'wiki.embeddingCacheMaxEntries', 1000, 2000000);
+  assertNumberRange(config.wiki.embeddingChunkPolicyVersion ?? 2, 'wiki.embeddingChunkPolicyVersion', 1, 1000);
+  assertNumberRange(config.wiki.searchProjectionPipelineDepth ?? 2, 'wiki.searchProjectionPipelineDepth', 1, 4);
+  for (const key of ['embeddingCacheEnabled', 'searchLexicalFirst']) {
+    if (config.wiki[key] != null && typeof config.wiki[key] !== 'boolean') {
+      throw new Error(`invalid_config: wiki.${key} must be boolean`);
+    }
+  }
   if (embeddingProvider !== 'disabled') {
     if (typeof config.wiki.embeddingModel !== 'string' || config.wiki.embeddingModel.trim() === '') {
       throw new Error('invalid_config: wiki.embeddingModel must be a non-empty string');
@@ -441,12 +516,6 @@ function validateRuntimeConfig(config) {
   }
   if (!new Set(['markdown']).has(String(config.wiki.defaultQueryOutputFormat || ''))) {
     throw new Error('invalid_config: wiki.defaultQueryOutputFormat must be markdown');
-  }
-  if (!new Set(['manual', 'after_commit']).has(String(config.wiki.vectorSyncMode || ''))) {
-    throw new Error('invalid_config: wiki.vectorSyncMode must be manual|after_commit');
-  }
-  if (config.wiki.vectorSyncModeVersion != null) {
-    assertPositiveInteger(config.wiki.vectorSyncModeVersion, 'wiki.vectorSyncModeVersion');
   }
   assertPositiveNumber(config.logging.rotateMaxBytes, 'logging.rotateMaxBytes');
   assertPositiveNumber(config.logging.rotateMaxFiles, 'logging.rotateMaxFiles');

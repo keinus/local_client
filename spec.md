@@ -37,7 +37,7 @@ raw source는 보관과 변환 후보일 뿐, 기본 답변 근거가 아니다.
 
 ### 2.4 Degrade gracefully
 
-로컬 vector, rerank, upstream 모델, streaming, Agentic tool call 중 일부가 실패해도 전체 앱이 무너지지 않아야 한다. semantic vector가 준비되지 않으면 BM25/trigram으로 fallback하고, rerank 실패 시 기존 score 순서를 사용하며, upstream stream 오류는 구조화된 오류 또는 fallback 경로로 표면화한다.
+로컬 ANN, upstream 모델, streaming, Agentic tool call 중 일부가 실패해도 전체 앱이 무너지지 않아야 한다. embedding 또는 ANN이 준비되지 않으면 LanceDB BM25/n-gram/exact/graph로 검색을 계속하고, upstream stream 오류는 구조화된 오류 또는 fallback 경로로 표면화한다.
 
 ### 2.5 Approval before mutation
 
@@ -51,19 +51,19 @@ flowchart LR
   Renderer --> Preload[preload.ts<br/>window.appApi]
   Preload --> IPC[src/ipc.ts<br/>IPC contracts]
   IPC --> Stores[SQLite / files<br/>history, wiki, config, secrets]
-  IPC --> Jobs[Worker threads<br/>import, explicit vector jobs]
-  IPC --> VectorHost[Vector drain host]
-  VectorHost --> VectorProcess[Vector drain utility process]
+  IPC --> Jobs[Worker threads / utility processes<br/>import, search projection jobs]
+  IPC --> SearchHost[Search projection host]
+  SearchHost --> SearchProcess[Search projection utility process]
   IPC --> McpHost[MCP process host]
   McpHost --> McpProcess[MCP utility process<br/>persistent server registry]
   Renderer --> Provider[Local Provider<br/>127.0.0.1:17373]
   Provider --> RAG[Reusable RAG worker<br/>search, context, budget]
-  RAG --> Wiki[Wiki store<br/>SQLite FTS5 + LanceDB]
+  RAG --> Wiki[Wiki store + search<br/>SQLite control plane + LanceDB]
   Provider --> Upstream[OpenAI-compatible upstream]
   Provider --> Agentic[Agentic runtime<br/>workspace tools, approvals, sessions]
   Agentic --> Workspace[Selected workspace]
   Agentic --> McpHost
-  VectorProcess --> EmbeddingHost[Shared embedding host<br/>utility process RPC]
+  SearchProcess --> EmbeddingHost[Shared embedding host<br/>utility process RPC]
 ```
 
 | 계층 | 주요 파일 | 책임 |
@@ -72,11 +72,11 @@ flowchart LR
 | Renderer UI | `renderer/app.ts`, `renderer/chat-markdown-viewer.tsx`, `renderer/styles.css` | Chat, Knowledge, Agentic, Admin 화면과 markdown/citation 렌더링 |
 | IPC orchestration | `src/ipc.ts` | renderer-main 계약, 작업 취소, worker job orchestration, dialog/window control |
 | Provider gateway | `src/providerServer.ts` | OpenAI-compatible endpoint, 인증, RAG 적용, upstream relay, stream parsing |
-| Wiki/RAG engine | `src/wikiStore.ts`, `src/wikiVectorStore.ts`, `src/wikiReranker.ts`, `src/workers/ragWorker.ts` | SQLite Wiki, FTS/trigram, semantic vector, rerank, context packaging |
+| Wiki/RAG engine | `src/wikiStore.ts`, `src/wikiSearchProjection.ts`, `src/wikiSearchStore.ts`, `src/wikiSearchFusion.ts`, `src/wikiVectorStore.ts`, `src/workers/ragWorker.ts` | SQLite Wiki/state, LanceDB hybrid search, weighted RRF, context packaging |
 | Context budget | `src/contextAssembler.ts`, `src/ragPromptBudget.ts`, `src/contextCompactor.ts` | citation context 조립, body byte budget fitting, fallback compaction |
 | MCP RAG adapter | `src/mcpRagSearch.ts` | 읽기 전용 데이터 검색 tool 탐지, 결과 표준화, timeout/failure 격리 |
 | Agentic runtime | `src/agentic/**` | workspace registry, policy, private agent loop, tool registry, approvals, session DB |
-| Process isolation | `src/mcpProcessHost.ts`, `src/wikiVectorDrainHost.ts`, `src/embeddingHost.ts`, `src/workers/*Process.ts` | MCP connection, automatic vector drain, local embedding을 앱 소유 utility process로 격리 |
+| Process isolation | `src/mcpProcessHost.ts`, `src/wikiSearchProjectionHost.ts`, `src/embeddingHost.ts`, `src/workers/*Process.ts` | MCP connection, automatic search projection, local embedding을 앱 소유 utility process로 격리 |
 | Attachment handling | `src/attachmentStore.ts`, `renderer/app.ts` | image 저장/검증, text prompt 삽입, history metadata |
 | Build and smoke | `scripts/**` | build, packaging, smoke 검증, Electron Node runner |
 
@@ -86,11 +86,11 @@ flowchart LR
 
 1. `resolveDataRoot()`로 data root를 결정한다.
 2. `assertInstallDirWritable()`로 설치 위치와 data root 쓰기 가능 여부를 확인한다.
-3. `ensureDataLayout()`로 `logs`, `secrets`, `attachments/chat`, `doc_kb`, `wiki_assets`, `wiki_vectors` 디렉터리를 만든다. 실제 LanceDB `lancedb/wiki_vectors`와 model cache는 사용하는 subsystem이 지연 생성한다.
+3. `ensureDataLayout()`로 `logs`, `secrets`, `attachments/chat`, `doc_kb`, `wiki_assets` 디렉터리를 만든다. LanceDB `lancedb/wiki_vectors`와 model cache는 사용하는 subsystem이 지연 생성한다.
 4. `loadRuntimeConfig()`로 `data/app-config.json`을 읽고 기본값을 병합한다.
 5. `loadOrCreateProviderKey()`로 Provider key를 secret store에서 읽거나 생성한다.
-6. 공용 SQLite를 초기화하고 embedding host와 automatic vector drain host를 설치한다.
-7. Wiki store를 초기화하고 local reranker prewarm을 1.5초 지연 예약한다.
+6. 공용 SQLite를 초기화하고 embedding host와 automatic search projection host를 설치한다.
+7. Wiki store를 초기화한다.
 8. history store와 hot-reload 가능한 runtime state를 구성한다.
 9. MCP process host를 만들고 활성 server 설정을 utility process에 적용한 뒤 background warmup을 예약한다.
 10. `startProviderServer()`를 호출하고 listen readiness를 기다린다.
@@ -158,7 +158,7 @@ Provider route와 upstream route는 분리되어 있다. Admin의 `API Paths`는
 
 ### 7.3 Wiki 검색 설정
 
-Wiki는 file database mode를 강제한다. semantic search는 local Transformers 기반 `intfloat/multilingual-e5-small`, 384 dims가 기본이며, rerank는 `onnx-community/gte-multilingual-reranker-base` q8 CPU runtime이 기본이다. remote rerank model은 허용하지 않는다.
+Wiki는 file database mode를 강제한다. semantic ANN은 local Transformers 기반 `intfloat/multilingual-e5-small`, 384 dims가 기본이다. embedding batch는 `auto`, 시작 16, 최대 32, 최대 16,384 token이며 lexical-first와 embedding cache, projection pipeline depth 2를 기본으로 한다. 최종 순위는 별도 reranker 없이 LanceDB channel rank의 weighted RRF로 계산한다.
 
 ### 7.4 RAG budget 설정
 
@@ -166,9 +166,9 @@ RAG는 context 문자 예산과 upstream JSON body byte 예산을 모두 고려�
 
 ### 7.5 저장값과 적용값
 
-`config:save`는 먼저 전체 설정을 검증해 atomic write한 뒤 runtime에 적용할 수 있는 부분만 병합한다. provider request body limit, upstream timeout, rate limit, API paths, RAG, Agentic, upstream 연결은 hot reload된다. 현재 profile의 token 저장도 runtime token state를 즉시 갱신한다. Provider listen host/port, Wiki store·embedding·rerank 설정과 logging은 시작 시 만든 service가 계속 사용하므로 saved/applied snapshot이 다르면 `restartRequired`가 true다.
+`config:save`는 먼저 전체 설정을 검증해 atomic write한 뒤 runtime에 적용할 수 있는 부분만 병합한다. provider request body limit, upstream timeout, rate limit, API paths, RAG, Agentic, upstream 연결은 hot reload된다. 현재 profile의 token 저장도 runtime token state를 즉시 갱신한다. Provider listen host/port, Wiki store·embedding 설정과 logging은 시작 시 만든 service가 계속 사용하므로 saved/applied snapshot이 다르면 `restartRequired`가 true다.
 
-Wiki vector sync 기본값은 `after_commit`이며 `vectorSyncModeVersion=2` migration이 과거 기본 `manual` 값을 한 번 갱신한다. 사용자가 이후 명시적으로 `manual`을 저장하면 Admin drain 전까지 queue를 유지한다.
+Wiki search projection 기본값은 `searchSyncMode=after_commit`이다. `manual`을 저장하면 Admin drain/rebuild 전까지 `search_index_sync_queue`를 유지한다.
 
 ## 8. Provider API 설계
 
@@ -219,30 +219,30 @@ raw source는 직접 승격 change set 또는 LLM materialize/chunk materialize�
 
 ## 10. Wiki 검색 로직
 
-`src/wikiStore.ts`의 검색은 여러 후보 신호를 합쳐 recall과 precision을 맞춘다.
+Wiki 검색은 LanceDB active generation의 여러 후보 신호를 합쳐 recall과 precision을 맞춘다.
 
 1. query에서 phrase, UUID, CVE, MITRE ATT&CK ID, STIX-like ID, 특수문자 포함 token을 추출한다.
-2. SQLite FTS5 BM25로 title, summary, body, tags를 검색한다.
-3. trigram FTS로 특수문자와 부분 문자열 matching을 보강한다.
-4. semantic vector search가 가능하면 E5 query embedding으로 LanceDB nearest neighbor를 찾는다.
-5. link, backlink, shared evidence, tag 기반 graph expansion 후보를 추가한다.
-6. 후보를 merge하고 source별 rank detail을 보존한다.
-7. local reranker로 최종 후보를 재점수화한다.
+2. LanceDB BM25와 2~3자 n-gram FTS를 병렬 실행한다.
+3. identifier 실제 일치를 exact channel로 보강한다.
+4. semantic ANN이 가능하면 E5 query embedding으로 vector candidate를 찾는다.
+5. seed weighted RRF 뒤 link, backlink, shared tag 기반 graph 후보를 확장한다.
+6. final weighted RRF로 channel별 rank detail을 합친다.
+7. LanceDB head에서 current revision을 검증하고 matched chunk를 가져온다.
 8. 후보 수와 relevance threshold에 따라 context assembler로 넘길 문서를 고른다.
 
 검색 결과는 단순 title/body row가 아니라 score, rank detail, semantic chunk id, match offset, search source를 포함한다. 이 metadata는 trace와 citation context 품질을 높이는 데 쓰인다.
 
-## 11. Semantic vector와 rerank 설계
+## 11. Search projection과 ANN 설계
 
-### 11.1 Vector indexing
+### 11.1 Generation indexing
 
-Wiki 문서는 chunk 단위로 vector화된다. query에는 `query:`, 문서 chunk에는 `passage:` prefix를 붙인다. E5 tokenizer 기준 512 token 이하로 chunk를 자르고, title, summary, tags, body snippet을 함께 반영한다.
+Wiki 문서는 chunk 단위로 vector화된다. query에는 `query:`, 문서 chunk에는 `passage:` prefix를 붙인다. E5 tokenizer 기준 body target 448, overlap 32, metadata 64, hard max 512 token으로 chunk를 자르고 title, summary, tags, body snippet을 함께 반영한다.
 
-LanceDB row는 원문 전문 저장소가 아니라 vector search metadata 저장소다. 원본 본문은 SQLite Wiki DB가 가진다. 문서 생성, 수정, 삭제 시 vector sync queue가 upsert/delete를 처리하고, vector hash가 맞지 않으면 재색인 대상이 된다.
+LanceDB generation은 chunk 검색 text, vector, graph edge, current revision head를 분리 저장한다. 원본 Wiki 문서는 SQLite가 가진다. 문서 생성·수정·삭제 시 `search_index_sync_queue`가 upsert/delete를 기록하고 `wiki_search_doc_state`가 channel별 projection 상태를 관리한다. 기본 lexical-first 경로는 lexical/graph/head mask를 먼저 확정하고 vector mask만 queue에 남긴다. vector embedding은 model/dimensions/dtype/chunk-policy/text hash fingerprint cache를 조회한 뒤 누락분만 생성한다.
 
-### 11.2 Rerank
+### 11.2 Weighted RRF
 
-Rerank는 local ONNX runtime을 사용한다. remote model download는 비활성화한다. rerank 실패는 검색 실패가 아니라 fallback 신호다. 이 경우 merged search score 순서를 유지하고 trace에 fallback 이유를 남긴다.
+ANN, BM25, n-gram, exact, graph channel은 `weight / (rrfK + rank)` contribution으로 합친다. 별도 cross-encoder reranker는 사용하지 않는다.
 
 ## 12. RAG context 조립
 
@@ -356,7 +356,7 @@ Agentic renderer는 provider의 `agentic_event`를 segment로 복원한다. segm
 
 ### 16.3 Admin rendering
 
-Admin은 upstream connection, API path, RAG budget, vector status, rerank, history, Agentic tool/process 상태를 관리한다. 설정 변경은 IPC를 통해 main/runtime config에 반영된다.
+Admin은 upstream connection, API path, RAG budget, search projection/embedding 상태, history, Agentic tool/process 상태를 관리한다. 설정 변경은 IPC를 통해 main/runtime config에 반영된다.
 
 ## 17. Worker 설계
 
@@ -368,13 +368,11 @@ Worker thread와 Electron utility process는 UI와 main process의 응답성을 
 | Reusable worker thread | `src/workers/ragWorker.ts` | Wiki/MCP 근거 병합, context 조립, budget fitting |
 | Cancellable worker thread | `src/workers/wikiImportWorker.ts` | Markdown folder import |
 | Cancellable worker thread | `src/workers/wikiKbImportWorker.ts` | KB ZIP import |
-| Managed worker thread | `src/workers/wikiVectorSyncWorker.ts` | 명시적 drain/rebuild embedding/vector queue 처리 |
-| Utility process | `src/workers/wikiVectorDrainProcess.ts` | `after_commit` automatic drain, retry, finalize recovery |
+| Search projection utility process | `src/workers/wikiSearchProjectionProcess.ts` | `after_commit` 및 명시적 drain/rebuild, chunk/vector/edge/head projection 처리 |
 | Utility process | `src/workers/embeddingProcess.ts` | shared local embedding RPC와 device fallback |
 | Utility process | `src/workers/mcpProcess.ts` | persistent stdio MCP server registry와 request RPC |
-| Reranker worker thread | `src/wikiReranker.ts` | local cross-encoder inference |
 
-RAG worker는 keep-alive 방식으로 재사용된다. Import와 명시적 vector job은 `SharedArrayBuffer`/message 기반 취소를 지원한다. Utility process request는 scope id와 request id로 취소하며, Chat/Agentic scope 종료는 공유 MCP transport나 embedding runtime을 닫지 않는다. 앱 종료는 새 작업을 차단한 뒤 Provider, IPC jobs, MCP, vector drain, embedding, LanceDB, SQLite 순으로 닫는다.
+RAG worker는 keep-alive 방식으로 재사용된다. Import와 명시적 search projection job은 message 기반 취소를 지원한다. Utility process request는 scope id와 request id로 취소하며, Chat/Agentic scope 종료는 공유 MCP transport나 embedding runtime을 닫지 않는다. 앱 종료는 새 작업을 차단한 뒤 Provider, IPC jobs, MCP, search projection, embedding, LanceDB, SQLite 순으로 닫는다.
 
 ## 18. 오류와 복구
 
@@ -384,10 +382,9 @@ RAG worker는 keep-alive 방식으로 재사용된다. Import와 명시적 vecto
 | Native module | SQLite/LanceDB 로드 실패 | rebuild 안내, fallback 가능 영역은 degrade |
 | Upstream timeout | 504 또는 stream terminated | 구조화된 오류, Agentic fallback/recovery |
 | Body too large | upstream body limit 초과 | RAG 축소, history fitting, current input 검사 |
-| Vector unavailable | semantic search 실패 | BM25/trigram fallback |
-| Rerank unavailable | rerank model/session 실패 | merged search score fallback |
+| ANN unavailable | embedding/vector search 실패 | LanceDB BM25/n-gram/exact/graph 계속 사용 |
 | MCP utility process 종료 | 진행 중 MCP RPC 실패 | inline fallback 없이 다음 요청에서 process 재생성·최신 설정 재적용 |
-| Vector drain process 종료 | automatic queue 중단 | backoff 후 재시작하고 durable finalize/queue 상태로 재개 |
+| Search projection process 종료 | automatic queue 중단 | backoff 후 재시작하고 durable queue/checkpoint 상태로 재개 |
 | Agentic approval | mutation 대기 | pending approval 상태 유지, resume으로 재개 |
 | Artifact incomplete | 산출물 미검증 | finalization recovery |
 
@@ -433,9 +430,9 @@ npm run smoke:renderer-bootstrap-resilience
 ```bash
 npm run smoke:wiki-store
 npm run smoke:wiki-query
-npm run smoke:wiki-vector-sync
-npm run smoke:wiki-vector-drain-process
-npm run smoke:wiki-vector-repair-resync
+npm run smoke:wiki-search-projection
+npm run smoke:wiki-search-rebuild-process
+npm run smoke:wiki-search-lance-only
 npm run smoke:wiki-rag-worker
 npm run smoke:wiki-import-folder
 npm run smoke:wiki-kb-zip
@@ -470,7 +467,7 @@ npm run smoke:conversation-find
 1. 사용자가 Knowledge에 raw source를 추가한다.
 2. raw source는 SQLite Wiki DB의 raw layer와 관련 metadata로 저장된다.
 3. 사용자가 직접 저장 또는 materialize로 Wiki page를 만든다.
-4. Wiki page는 FTS index와 vector sync queue 대상이 된다.
+4. Wiki page 변경은 search projection queue에 기록되고 LanceDB active generation에 반영된다.
 5. Chat에서 질문이 들어오면 Provider가 RAG worker를 호출한다.
 6. RAG worker가 Wiki page를 검색하고 context package를 만든다.
 7. Provider가 upstream body를 budget에 맞춰 조립한다.
@@ -489,16 +486,17 @@ npm run smoke:conversation-find
 8. 사용자가 승인하면 resume run이 tool result를 투입해 이어진다.
 9. runtime이 todo/evidence/artifact completion을 확인한 뒤 final answer를 저장한다.
 
-### 22.3 Vector sync
+### 22.3 Search projection
 
-1. Wiki page 생성/수정이 vector sync queue에 upsert를 넣는다.
-2. 기본 `after_commit` 모드는 짧은 delay 동안 write를 병합하고 vector drain utility process를 지연 시작한다.
-3. utility process가 SQLite queue를 batch로 읽고 text fingerprint와 tokenizer-aware chunk를 만든다.
-4. shared embedding host에 `index` priority RPC를 보내 local Transformers vector를 받는다.
-5. LanceDB table에 chunk metadata와 vector를 batch write하고 durable finalize marker를 남긴다.
-6. SQLite row의 vector status/hash/revision을 갱신하고 남은 queue를 이어 처리한다.
-7. 실패하면 exponential backoff와 status/reason을 남기고 BM25/trigram 검색은 계속 가능하게 둔다.
-8. Admin manual drain/rebuild는 별도 managed worker job을 사용한다.
+1. Wiki page 생성/수정이 `search_index_sync_queue`에 revision/hash와 upsert를 넣는다.
+2. 기본 `after_commit` 모드는 짧은 delay 동안 write를 병합하고 search projection utility process를 지연 시작한다.
+3. utility process가 SQLite queue를 batch로 읽고 tokenizer-aware chunk를 만든다.
+4. 첫 단계에서 LanceDB chunk/edge/head를 commit해 lexical 검색 가능 상태를 만들고 vector mask만 queue에 남긴다.
+5. 둘째 단계에서 embedding cache를 조회하고, 누락 text는 CPU 8/WebGPU 32 및 token 상한 안의 동적 batch로 shared embedding host에 `index` priority RPC를 보낸다. 메모리 압력 오류는 batch를 절반으로 줄여 재시도한다.
+6. 깊이 2의 bounded pipeline으로 다음 batch의 chunk 준비·embedding과 직전 batch의 LanceDB commit을 겹친다.
+7. SQLite `wiki_search_doc_state`의 channel 상태와 indexed revision/hash를 갱신하고 남은 queue를 이어 처리한다.
+8. 실패하면 exponential backoff와 status/reason을 남기고 기존 active generation 검색은 계속 가능하게 둔다.
+9. Admin manual drain/rebuild도 같은 utility process host를 사용한다.
 
 ### 22.4 Release artifact 생성
 

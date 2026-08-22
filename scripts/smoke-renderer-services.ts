@@ -338,9 +338,9 @@ async function checkJobs() {
   assert(calls.length === 0, 'empty job ID no longer returns early');
 
   state.jobs = [
-    { job_id: 'drain-old', kind: 'wiki_vector_drain', status: 'completed' },
-    { job_id: 'rebuild-active', kind: 'wiki_vector_rebuild', status: 'running' },
-    { job_id: 'drain-active', kind: 'wiki_vector_drain', status: 'queued' },
+    { job_id: 'drain-old', kind: 'wiki_search_drain', status: 'completed' },
+    { job_id: 'rebuild-active', kind: 'wiki_search_rebuild', status: 'running' },
+    { job_id: 'drain-active', kind: 'wiki_search_drain', status: 'queued' },
     { job_id: 'other', kind: 'wiki_import', status: 'failed' }
   ];
   state.wikiVectorDrainJobId = 'drain-active';

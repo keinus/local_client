@@ -6,7 +6,14 @@ const os = require('node:os');
 const path = require('node:path');
 const { once } = require('node:events');
 const { startProviderServer } = require('../src/providerServer');
-const { initWiki, createWikiDoc, addRawSource } = require('../src/wikiStore');
+const { initWiki, createWikiDoc, addRawSource, rebuildWikiSearchIndex } = require('../src/wikiStore');
+
+const WIKI_CONFIG = {
+  searchSyncMode: 'manual',
+  semanticSearchEnabled: false,
+  annEnabled: false,
+  embeddingProvider: 'disabled'
+};
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -154,7 +161,7 @@ function startProvider({ upstream, dataRoot }) {
           contextMaxCharsTotal: 8000,
           contextDocsMaxChars: 6000
         },
-        wiki: {}
+        wiki: WIKI_CONFIG
       }
     })
   });
@@ -178,7 +185,8 @@ async function main() {
     rawOnlyMarker: `RAW-ONLY-${suffix}`
   };
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-llm-qa-'));
-  initWiki(dataRoot);
+  const storeConfig = { wiki: WIKI_CONFIG };
+  initWiki(dataRoot, storeConfig);
   createWikiDoc(dataRoot, {
     layer: 'wiki',
     type: 'concept',
@@ -197,7 +205,7 @@ async function main() {
       'The values above are the authoritative generated QA probe facts for this smoke test.'
     ].join('\n'),
     tags: ['rag', 'llm', 'qa', expected.probeId]
-  });
+  }, storeConfig);
   createWikiDoc(dataRoot, {
     layer: 'wiki',
     type: 'concept',
@@ -214,12 +222,14 @@ async function main() {
       '- Checksum phrase: wrong-checksum'
     ].join('\n'),
     tags: ['rag', 'llm', 'qa']
-  });
+  }, storeConfig);
   addRawSource(dataRoot, {
     title: 'Raw-only QA Source',
     path: `raw/rag-llm-qa-${suffix}.md`,
     bodyMarkdown: `# Raw-only QA Source\n\n${expected.rawOnlyMarker} must not appear in default chat RAG context.`
-  });
+  }, storeConfig);
+  const projection = await rebuildWikiSearchIndex(dataRoot, { reason: 'smoke_rag_llm_qa' }, storeConfig);
+  assert(projection.ok, `LanceDB search projection failed: ${JSON.stringify(projection.warnings || [])}`);
 
   const upstream = await startRagAwareUpstream(expected);
   const { provider, providerKey } = startProvider({ upstream, dataRoot });

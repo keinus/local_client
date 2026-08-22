@@ -99,11 +99,14 @@ function createChatRag({
     const mcpSearchMs = firstTiming('mcp_search_ms');
     const postSearchMs = firstTiming('post_search_ms');
     const bm25Ms = firstTiming('search_bm25_ms');
-    const ftsMs = firstTiming('search_fts_ms');
-    const semanticMs = firstTiming('search_semantic_ms');
+    const ngramMs = firstTiming('search_ngram_ms', 'search_trigram_ms');
+    const embeddingMs = firstTiming('search_embedding_ms');
+    const annMs = firstTiming('search_ann_ms', 'search_semantic_ms');
     const graphMs = firstTiming('search_graph_ms');
-    const rankingMs = firstTiming('search_ranking_ms');
-    const hydrateMs = firstTiming('search_hydrate_ms');
+    const seedRrfMs = firstTiming('search_seed_rrf_ms');
+    const finalRrfMs = firstTiming('search_final_rrf_ms', 'search_ranking_ms');
+    const headMs = firstTiming('search_head_validate_ms');
+    const fetchMs = firstTiming('search_fetch_ms');
     const mapMs = firstTiming('map_docs_ms');
     const budgetMs = firstTiming('adaptive_budget_ms');
     const packMs = firstTiming('context_pack_ms');
@@ -126,11 +129,14 @@ function createChatRag({
       timingLabel(mcpState || 'MCP', mcpSearchMs),
       timingLabel('검색후', postSearchMs),
       timingLabel('BM25', bm25Ms),
-      timingLabel('FTS', ftsMs),
-      timingLabel('Vector', semanticMs),
+      timingLabel('n-gram', ngramMs),
+      timingLabel('Embed', embeddingMs),
+      timingLabel('ANN', annMs),
       timingLabel('Graph', graphMs),
-      timingLabel('Ranking', rankingMs),
-      timingLabel('Hydrate', hydrateMs),
+      timingLabel('Seed RRF', seedRrfMs),
+      timingLabel('RRF', finalRrfMs),
+      timingLabel('Head', headMs),
+      timingLabel('Fetch', fetchMs),
       timingLabel('Map', mapMs),
       timingLabel('Budget', budgetMs),
       timingLabel('Pack', packMs),
@@ -380,11 +386,14 @@ function createChatRag({
       timingPart(mcpState || 'MCP', firstTiming('mcp_search_ms')),
       timingPart('검색후', firstTiming('post_search_ms')),
       timingPart('BM25', firstTiming('search_bm25_ms')),
-      timingPart('FTS', firstTiming('search_fts_ms')),
-      timingPart('Vector', firstTiming('search_semantic_ms')),
+      timingPart('n-gram', firstTiming('search_ngram_ms', 'search_trigram_ms')),
+      timingPart('Embed', firstTiming('search_embedding_ms')),
+      timingPart('ANN', firstTiming('search_ann_ms', 'search_semantic_ms')),
       timingPart('Graph', firstTiming('search_graph_ms')),
-      timingPart('Ranking', firstTiming('search_ranking_ms')),
-      timingPart('Hydrate', firstTiming('search_hydrate_ms')),
+      timingPart('Seed RRF', firstTiming('search_seed_rrf_ms')),
+      timingPart('RRF', firstTiming('search_final_rrf_ms', 'search_ranking_ms')),
+      timingPart('Head', firstTiming('search_head_validate_ms')),
+      timingPart('Fetch', firstTiming('search_fetch_ms')),
       timingPart('Map', firstTiming('map_docs_ms')),
       timingPart('Budget', firstTiming('adaptive_budget_ms')),
       timingPart('Pack', firstTiming('context_pack_ms')),
@@ -436,9 +445,11 @@ function createChatRag({
       if (Number.isFinite(value) && value >= 0) parts.push(`${label} ${formatNumber(value)}ms`);
     };
     timingPart('bm25Ms', 'BM25');
-    timingPart('semanticMs', 'Semantic');
-    timingPart('rankingMs', 'Ranking');
-    timingPart('hydrateMs', 'Hydrate');
+    timingPart('annMs', 'ANN');
+    timingPart('ngramMs', 'n-gram');
+    timingPart('graphMs', 'Graph');
+    timingPart('rrfMs', 'RRF');
+    timingPart('fetchMs', 'Fetch');
     return parts;
   }
 

@@ -5,9 +5,15 @@ const os = require('node:os');
 const path = require('node:path');
 const { once } = require('node:events');
 const { startProviderServer } = require('../src/providerServer');
-const { initWiki, createWikiDoc } = require('../src/wikiStore');
+const { initWiki, createWikiDoc, rebuildWikiSearchIndex } = require('../src/wikiStore');
 
 const DOC_COUNT = 40;
+const WIKI_CONFIG = {
+  searchSyncMode: 'manual',
+  semanticSearchEnabled: false,
+  annEnabled: false,
+  embeddingProvider: 'disabled'
+};
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -270,7 +276,7 @@ function startProvider({ upstream, dataRoot }) {
           contextCompactionEnabled: false,
           longContextSynthesisEnabled: false
         },
-        wiki: {}
+        wiki: WIKI_CONFIG
       }
     })
   });
@@ -282,7 +288,7 @@ function decodeRagTrace(headerValue) {
   return JSON.parse(Buffer.from(String(headerValue), 'base64').toString('utf8'));
 }
 
-function createDocs(dataRoot) {
+function createDocs(dataRoot, config) {
   for (let index = 1; index <= DOC_COUNT; index += 1) {
     const siteId = `GQ-${String(index).padStart(2, '0')}`;
     createWikiDoc(dataRoot, {
@@ -302,14 +308,17 @@ function createDocs(dataRoot) {
         'This short wiki page must be included as one evidence document in normal chat RAG.'
       ].join('\n'),
       tags: ['general-query-40', 'rag-chat']
-    });
+    }, config);
   }
 }
 
 async function main() {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-chat-40-'));
-  initWiki(dataRoot);
-  createDocs(dataRoot);
+  const storeConfig = { wiki: WIKI_CONFIG };
+  initWiki(dataRoot, storeConfig);
+  createDocs(dataRoot, storeConfig);
+  const projection = await rebuildWikiSearchIndex(dataRoot, { reason: 'smoke_rag_chat_40' }, storeConfig);
+  assert(projection.ok, `LanceDB search projection failed: ${JSON.stringify(projection.warnings || [])}`);
 
   const upstream = await startRagContextCountingUpstream();
   const { provider, providerKey } = startProvider({ upstream, dataRoot });

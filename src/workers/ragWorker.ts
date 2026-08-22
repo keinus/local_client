@@ -3,7 +3,7 @@ if (workerData?.keepRagModulesAlive === true) {
   process.env.LOCAL_RAG_KEEP_RAG_MODULES_ALIVE = '1';
 }
 const { searchWikiDocs } = require('../wikiStore');
-const { estimateAppDbMemory } = require('../sqliteDb');
+const { closeWikiSearchDbs } = require('../wikiSearchStore');
 const { buildContextPackage, injectAfterFirstSystem } = require('../contextAssembler');
 const { fitRagBodyToByteBudget } = require('../ragPromptBudget');
 const { compactHitsForContext, normalizeCompactionSettings } = require('../contextCompactor');
@@ -17,47 +17,46 @@ function clampInt(value, fallback, min, max) {
 }
 
 function wikiDocToDocHit(row, index) {
-  const body = String(row?.body_markdown || row?.body_text || row?.summary || '').trim();
+  const matchedChunks = Array.isArray(row?.matched_chunks) ? row.matched_chunks : [];
+  const body = String(row?.retrieval_text || row?.body_markdown || row?.body_text || row?.summary || '').trim();
   const path = String(row?.path || '').trim();
   const summary = String(row?.summary || '').trim();
-  const tags = String(row?.tags_text || '').trim();
+  const tags = Array.isArray(row?.tags)
+    ? row.tags.map((tag) => String(tag || '').trim()).filter(Boolean).join(', ')
+    : String(row?.tags_text || '').trim();
   const score = Number(row?.search_score ?? Math.max(1, 100 - index));
   const rankDetails = row?.search_rank_details && typeof row.search_rank_details === 'object' ? row.search_rank_details : {};
-  const contextText = [
-    summary ? `Summary:\n${summary}` : '',
-    tags ? `Tags:\n${tags}` : '',
-    body ? `Body:\n${body}` : ''
-  ].filter(Boolean).join('\n\n');
-  const semanticStart = Number(row?.semantic_start_offset);
-  const semanticEnd = Number(row?.semantic_end_offset);
-  const bodyStartInContext = body ? Math.max(0, contextText.indexOf(body)) : -1;
-  const matchOffsets = bodyStartInContext >= 0 && Number.isFinite(semanticStart) && Number.isFinite(semanticEnd) && semanticEnd > semanticStart
-    ? {
-        start: bodyStartInContext + Math.max(0, semanticStart),
-        end: bodyStartInContext + Math.max(semanticStart + 1, semanticEnd)
-      }
+  const primaryChunk = matchedChunks[0] || null;
+  const primaryChunkText = String(primaryChunk?.chunk_text || primaryChunk?.text || '').trim();
+  const primaryChunkStart = primaryChunkText && body ? Math.max(0, body.indexOf(primaryChunkText)) : 0;
+  const matchOffsets = primaryChunkText
+    ? { start: primaryChunkStart, end: primaryChunkStart + primaryChunkText.length }
     : null;
-  const semanticChunkId = String(row?.semantic_chunk_id || '').trim();
+  const semanticChunkId = String(primaryChunk?.chunk_id || row?.semantic_chunk_id || '').trim();
   return {
     source_uri: path ? `wiki:${path}` : 'wiki',
     title: String(row?.title || path || 'Wiki').trim(),
     section_path: path,
     excerpt: summary,
-    text: contextText || body,
+    text: body,
     raw_body_text: body,
     retrieval_text: body,
+    matched_chunks: matchedChunks,
     matched_child_id: semanticChunkId,
-    matched_child_text: '',
-    matched_child_excerpt: '',
+    matched_child_text: body,
+    matched_child_excerpt: body,
+    parent_summary: [summary, tags ? `Tags: ${tags}` : ''].filter(Boolean).join('\n'),
     preserve_line_breaks: true,
     match_offsets: matchOffsets,
     score,
-    dense_rank: Number.isFinite(Number(rankDetails.semantic)) ? Number(rankDetails.semantic) : null,
-    sparse_rank: Number.isFinite(Number(rankDetails.bm25 || rankDetails.trigram)) ? Number(rankDetails.bm25 || rankDetails.trigram) : index + 1,
-    retrieval_rationale: `wiki-doc:${Array.isArray(row?.search_sources) ? row.search_sources.join('+') : 'search'}${semanticChunkId ? ` semantic-chunk:${semanticChunkId}` : ''}`,
-    context_unit: 'document',
-    start_line: 1,
-    end_line: Math.max(1, body.split(/\r?\n/).length)
+    dense_rank: Number.isFinite(Number(rankDetails.ann ?? rankDetails.semantic)) ? Number(rankDetails.ann ?? rankDetails.semantic) : null,
+    sparse_rank: Number.isFinite(Number(rankDetails.bm25 ?? rankDetails.ngram ?? rankDetails.exact ?? rankDetails.trigram))
+      ? Number(rankDetails.bm25 ?? rankDetails.ngram ?? rankDetails.exact ?? rankDetails.trigram)
+      : index + 1,
+    retrieval_rationale: `wiki-doc:${Array.isArray(row?.search_sources) ? row.search_sources.join('+') : 'search'}${semanticChunkId ? ` matched-chunk:${semanticChunkId}` : ''}`,
+    context_unit: 'chunk_group',
+    start_line: Math.max(1, Number(primaryChunk?.start_line || 1)),
+    end_line: Math.max(1, Number(primaryChunk?.end_line || body.split(/\r?\n/).length))
   };
 }
 
@@ -369,8 +368,13 @@ async function buildRagResult(inputPayload, options: any = {}) {
     ...ragConfig,
     finalContextChunkCount: Math.max(1, Math.min(100, Math.floor(safeDocTopK || 20)))
   };
+  const hasWikiConfig = payload.wikiConfig && typeof payload.wikiConfig === 'object';
   const wikiConfig = {
-    ...(payload.wikiConfig && typeof payload.wikiConfig === 'object' ? payload.wikiConfig : {}),
+    ...(hasWikiConfig ? payload.wikiConfig : {
+      annEnabled: false,
+      semanticSearchEnabled: false,
+      embeddingProvider: 'disabled'
+    }),
     databaseMode: 'file'
   };
   const upstreamConfig = payload.upstreamConfig && typeof payload.upstreamConfig === 'object' ? payload.upstreamConfig : {};
@@ -427,20 +431,23 @@ async function buildRagResult(inputPayload, options: any = {}) {
     ? searchOutput.debug || {}
     : {};
   const searchTimings = searchDebug?.timings && typeof searchDebug.timings === 'object' ? searchDebug.timings : {};
-  const dbEstimate = estimateAppDbMemory(dataRoot, { wiki: wikiConfig });
   timings.search_total_ms = Number(searchTimings.total_ms || timings.search_ms);
-  timings.search_bm25_ms = Number(searchTimings.bm25_total_ms ?? searchTimings.fts_ms ?? 0);
-  timings.search_fts_ms = Number(searchTimings.fts_ms || 0);
-  timings.search_trigram_ms = Number(searchTimings.trigram_ms || 0);
+  timings.search_manifest_ms = Number(searchTimings.manifest_ms || 0);
+  timings.search_query_prepare_ms = Number(searchTimings.query_prepare_ms || 0);
+  timings.search_embedding_ms = Number(searchTimings.embedding_ms || 0);
+  timings.search_ann_ms = Number(searchTimings.ann_ms || 0);
+  timings.search_bm25_ms = Number(searchTimings.bm25_ms ?? searchTimings.bm25_total_ms ?? searchTimings.fts_ms ?? 0);
+  timings.search_fts_ms = Number(searchTimings.bm25_ms ?? searchTimings.fts_ms ?? 0);
+  timings.search_ngram_ms = Number(searchTimings.ngram_ms ?? searchTimings.trigram_ms ?? 0);
+  timings.search_trigram_ms = timings.search_ngram_ms;
   timings.search_semantic_ms = Number(searchTimings.semantic_ms || 0);
   timings.search_graph_ms = Number(searchTimings.graph_ms || 0);
-  timings.search_ranking_ms = Number(searchTimings.ranking_ms || 0);
-  timings.search_hydrate_ms = Number(searchTimings.hydrate_ms || 0);
-  timings.search_db_total_ms = Number(searchTimings.db_total_ms || 0);
-  timings.sqlite_db_mode = String(dbEstimate.mode || '');
-  timings.sqlite_db_memory = dbEstimate.mode === 'memory';
-  timings.sqlite_db_loaded_bytes = Number(dbEstimate.loadedBytes || 0);
-  timings.sqlite_db_estimated_resident_bytes = Number(dbEstimate.estimatedResidentBytes || 0);
+  timings.search_seed_rrf_ms = Number(searchTimings.seed_rrf_ms || 0);
+  timings.search_final_rrf_ms = Number(searchTimings.final_rrf_ms || searchTimings.ranking_ms || 0);
+  timings.search_ranking_ms = timings.search_final_rrf_ms;
+  timings.search_head_validate_ms = Number(searchTimings.head_validate_ms || 0);
+  timings.search_fetch_ms = Number(searchTimings.fetch_ms || 0);
+  timings.search_backend = String(searchDebug?.backend || '');
   const mapStartedAt = Date.now();
   const wikiDocHits = wikiRows.map(wikiDocToDocHit).filter((hit) => hit.text);
   const externalDocHits = Array.isArray(externalPayload.externalDocHits) ? externalPayload.externalDocHits : [];
@@ -594,8 +601,14 @@ async function buildRagResult(inputPayload, options: any = {}) {
 async function postRagResult(payload, requestId = '') {
   try {
     const result = await buildRagResult(payload);
+    if (workerData?.persistent !== true) {
+      await closeWikiSearchDbs(String(payload?.dataRoot || '')).catch(() => {});
+    }
     parentPort?.postMessage({ type: 'result', requestId, result });
   } catch (err) {
+    if (workerData?.persistent !== true) {
+      await closeWikiSearchDbs(String(payload?.dataRoot || '')).catch(() => {});
+    }
     parentPort?.postMessage({ type: 'error', requestId, error: normalizeError(err, 'rag_worker_failed') });
   }
 }

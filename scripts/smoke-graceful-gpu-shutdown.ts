@@ -70,7 +70,7 @@ async function main() {
   config.wiki.embeddingDtype = 'q8';
   config.wiki.embeddingTimeoutMs = 120000;
   config.wiki.databaseMode = 'file';
-  config.wiki.vectorSyncMode = 'manual';
+  config.wiki.searchSyncMode = 'manual';
   saveRuntimeConfig(dataRoot, config);
 
   const packagedExecutable = String(process.env.LOCAL_CLIENT_SMOKE_EXECUTABLE || '').trim();

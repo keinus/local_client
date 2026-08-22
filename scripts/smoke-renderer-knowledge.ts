@@ -1138,6 +1138,10 @@ async function main() {
     path.join(repoRoot, 'renderer', 'styles-v3', '60-knowledge.css'),
     'utf8'
   );
+  const markdownStylesText = fs.readFileSync(
+    path.join(repoRoot, 'renderer', 'styles-v3', '80-markdown.css'),
+    'utf8'
+  );
   assert(layoutMembers.includes('toggleDocumentInfo'), 'single document-info toggle missing');
   assert(layoutMembers.includes('closeOverlays'), 'overlay close API missing');
   assert(viewText.includes('renderWikiDocumentInfoDrawer'), 'document-info drawer renderer missing');
@@ -1168,8 +1172,8 @@ async function main() {
   assert(!renderWikiTabSwitchSource.includes('knowledge-tab-count'), 'Knowledge desktop tabs must not render visible count pills');
   assert(!viewText.includes('renderWikiSourceDrawer'), 'legacy Source drawer must be removed');
   assert(!viewText.includes('renderWikiOutlineDrawer'), 'legacy outline drawer must be removed');
-  assert(knowledgeStylesText.includes('.wiki-page-markdown-section .markdown-viewer td'), 'Wiki table body override missing');
-  assert(knowledgeStylesText.includes('background: var(--surface-muted)'), 'Wiki table body must use a dark surface');
+  assert(markdownStylesText.includes('.markdown-viewer td'), 'Wiki table must inherit shared Markdown cell styling');
+  assert(markdownStylesText.includes('background: var(--v3-surface-soft)'), 'Wiki table must inherit the shared dark surface');
   checkKnowledgeControllerComposition(sources);
   assertFactoryMembers('renderer/features/knowledge/review.ts', 'createKnowledgeReview', [
     'activeMaterializedDocForRaw', 'activeMaterializeStreamForRaw',

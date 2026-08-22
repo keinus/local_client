@@ -1,4 +1,5 @@
-const { retryVectorSyncQueue, rebuildVectorIndex } = require('./wikiStore');
+const wikiStore = require('./wikiStore');
+const { retrySearchIndexQueue, rebuildWikiSearchIndex } = wikiStore;
 
 function asObject(value) {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
@@ -28,12 +29,15 @@ function progressStats(progress: any = {}) {
 
 function createProgressEmitter(onStatus, minIntervalMs = 500) {
   let lastAt = 0;
+  let lastPhase = '';
   return (progress: any = {}) => {
     const now = Date.now();
     const phase = String(progress.phase || 'syncing');
     const terminal = ['completed', 'failed', 'canceled'].includes(phase);
-    if (!terminal && now - lastAt < minIntervalMs) return;
+    const phaseChanged = phase !== lastPhase;
+    if (!terminal && !phaseChanged && now - lastAt < minIntervalMs) return;
     lastAt = now;
+    lastPhase = phase;
     onStatus?.({
       type: 'status',
       status: 'running',
@@ -44,7 +48,7 @@ function createProgressEmitter(onStatus, minIntervalMs = 500) {
   };
 }
 
-async function runWikiVectorSyncTask(payloadValue: any = {}, options: any = {}) {
+async function runWikiSearchSyncTask(payloadValue: any = {}, options: any = {}) {
   const payload = asObject(payloadValue);
   const mode = String(payload.mode || 'retry');
   const dataRoot = String(payload.dataRoot || '');
@@ -85,17 +89,26 @@ async function runWikiVectorSyncTask(payloadValue: any = {}, options: any = {}) 
 
   const commonInput = {
     ...(payload.batchSize ? { batchSize: positiveInt(payload.batchSize, 1, 256) } : {}),
+    executionMode: String(payload.executionMode || payload.execution_mode || '').toLowerCase() === 'throughput'
+      ? 'throughput'
+      : 'balanced',
+    ...(payload.embeddingBatchSize ? {
+      embeddingBatchSize: positiveInt(payload.embeddingBatchSize, 1, 32)
+    } : {}),
+    ...(payload.writeBatchSize ? {
+      writeBatchSize: positiveInt(payload.writeBatchSize, 128, 10000)
+    } : {}),
     onProgress: emitProgress,
     shouldCancel
   };
 
   const result = mode === 'rebuild' || mode === 'repair'
-    ? await rebuildVectorIndex(dataRoot, {
+    ? await rebuildWikiSearchIndex(dataRoot, {
         ...commonInput,
         forceFullRebuild: payload.forceFullRebuild === true || payload.force_full_rebuild === true,
         mode
       }, wikiConfig)
-    : await retryVectorSyncQueue(dataRoot, {
+    : await retrySearchIndexQueue(dataRoot, {
         ...commonInput,
         limit: positiveInt(payload.limit, 1),
         preferDocId: String(payload.preferDocId || payload.docId || '').trim(),
@@ -109,5 +122,5 @@ async function runWikiVectorSyncTask(payloadValue: any = {}, options: any = {}) 
 }
 
 module.exports = {
-  runWikiVectorSyncTask
+  runWikiSearchSyncTask
 };

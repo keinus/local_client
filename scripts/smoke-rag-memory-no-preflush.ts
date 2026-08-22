@@ -7,7 +7,7 @@ const { startProviderServer } = require('../src/providerServer');
 const { createRuntimeState } = require('../src/runtimeState');
 const { createHistoryStore } = require('../src/historyStore');
 const { closeAllAppDbs, initializeAppDb } = require('../src/sqliteDb');
-const { createWikiDoc, initWiki } = require('../src/wikiStore');
+const { createWikiDoc, initWiki, rebuildWikiSearchIndex } = require('../src/wikiStore');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -91,7 +91,9 @@ async function main() {
     wiki: {
       databaseFile: 'llm_wiki.sqlite',
       databaseMode: 'memory',
+      searchSyncMode: 'manual',
       semanticSearchEnabled: false,
+      annEnabled: false,
       embeddingProvider: 'disabled',
       queryMaxPages: 8,
       bm25Limit: 20
@@ -109,6 +111,8 @@ async function main() {
       summary: 'memory-coerced-file-marker should be retrievable from file SQLite.',
       bodyMarkdown: '# Memory Coerced File RAG\n\nmemory-coerced-file-marker is persisted through file-backed SQLite.'
     }, config);
+    const projection = await rebuildWikiSearchIndex(dataRoot, { reason: 'smoke_rag_memory_no_preflush' }, config);
+    assert(projection.ok, `LanceDB search projection failed: ${JSON.stringify(projection.warnings || [])}`);
     assert(fs.existsSync(dbPath), 'memory sqlite request should still create a file-backed sqlite database');
 
     const runtimeState = createRuntimeState(dataRoot, config);
@@ -139,14 +143,14 @@ async function main() {
       included.some((hit) => String(hit.source_uri || '').includes('wiki/concepts/memory-coerced-file-rag.md')),
       `RAG should retrieve the file-backed wiki doc: ${JSON.stringify(included)}`
     );
-    assert(trace.timings?.sqlite_db_mode === 'file', `RAG should coerce sqlite mode to file, got ${trace.timings?.sqlite_db_mode}`);
-    assert(trace.timings?.sqlite_db_memory === false, 'RAG sqlite memory flag should be false');
+    assert(trace.timings?.search_backend === 'lance_hybrid', `RAG should use LanceDB search, got ${trace.timings?.search_backend}`);
+    assert(trace.timings?.search_hydrate_ms == null, 'RAG trace should not report a SQLite hydrate phase');
 
     await closeServer(server);
     server = null;
     closeAllAppDbs();
     assert(fs.existsSync(dbPath), 'file-backed sqlite database should remain after shutdown');
-    console.log(JSON.stringify({ ok: true, dbPath, sqliteMode: trace.timings?.sqlite_db_mode }));
+    console.log(JSON.stringify({ ok: true, dbPath, searchBackend: trace.timings?.search_backend }));
   } finally {
     if (server) await closeServer(server);
     closeAllAppDbs();

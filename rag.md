@@ -1,14 +1,36 @@
 # 사유 기록 (Personal Archive)의 RAG 구현 상세 보고서
 
+> 현재 검색 구조(2026-08-20): SQLite는 Wiki 원본, revision, freshness, 상태와 durable projection queue를 관리하는 control plane이다. 일반 Wiki/RAG/Agentic 검색 읽기는 LanceDB active generation만 사용한다. LanceDB에서 ANN, BM25 FTS, n-gram FTS, scalar/label-list filter, graph expansion, weighted RRF, revision-head 검증과 matched-chunk fetch를 수행하며 SQLite hydrate는 없다.
+
+현재 검색 흐름:
+
+```text
+SQLite document transaction
+-> search_index_sync_queue
+-> LanceDB chunk/vector/edge projection
+-> revision head commit
+
+query
+-> ANN + BM25 + n-gram
+-> seed weighted RRF
+-> graph expansion
+-> final weighted RRF
+-> current head validation
+-> matched chunk fetch
+-> RAG citation context
+```
+
+활성 generation은 `wiki_search_meta_v2` manifest가 가리킨다. full rebuild는 별도 generation을 만들고 문서 revision/hash, head, 필수 index를 검증한 뒤 manifest를 전환한다. 증분 동기화는 chunk/vector/edge를 먼저 쓰고 head를 마지막에 commit하며, delete는 head tombstone을 먼저 기록한다. trace의 canonical timing은 `embedding_ms`, `ann_ms`, `bm25_ms`, `ngram_ms`, `seed_rrf_ms`, `graph_ms`, `final_rrf_ms`, `head_validate_ms`, `fetch_ms`이다.
+
 ## 초록
 
-본 문서는 `personal-archive-desktop` 저장소의 Wiki 및 읽기 전용 MCP 데이터 기반 Retrieval-Augmented Generation(RAG) 구현을 코드 구조, 실행 절차, 검색 알고리즘, context 조립, body budget fitting, compaction, provider 연동, trace, 검증 체계 관점에서 정리한 기술 보고서이다. 일반적인 RAG 개념 소개가 아니라, 현재 코드베이스에서 실제로 동작하는 절차와 내부 구현을 기준으로 작성한다. 분석 대상은 주로 `src/providerServer.ts`, `src/mcpRagSearch.ts`, `src/workers/ragWorker.ts`, `src/wikiStore.ts`, `src/wikiVectorStore.ts`, `src/wikiReranker.ts`, `src/contextAssembler.ts`, `src/contextCompactor.ts`, `src/ragPromptBudget.ts`, `renderer/app.ts`, 그리고 RAG 관련 smoke script이다.
+본 문서는 `personal-archive-desktop` 저장소의 Wiki 및 읽기 전용 MCP 데이터 기반 Retrieval-Augmented Generation(RAG) 구현을 코드 구조, 실행 절차, 검색 알고리즘, context 조립, body budget fitting, compaction, provider 연동, trace, 검증 체계 관점에서 정리한 기술 보고서이다. 일반적인 RAG 개념 소개가 아니라, 현재 코드베이스에서 실제로 동작하는 절차와 내부 구현을 기준으로 작성한다. 분석 대상은 주로 `src/providerServer.ts`, `src/mcpRagSearch.ts`, `src/workers/ragWorker.ts`, `src/wikiStore.ts`, `src/wikiSearchProjection.ts`, `src/wikiSearchStore.ts`, `src/wikiSearchFusion.ts`, `src/wikiVectorStore.ts`, `src/contextAssembler.ts`, `src/contextCompactor.ts`, `src/ragPromptBudget.ts`, `renderer/app.ts`, 그리고 RAG 관련 smoke script이다.
 
-이 구현의 핵심은 approved Wiki page와 명시적으로 허용된 읽기 전용 MCP 검색 결과를 근거로 삼고, Chat 요청의 마지막 user message로 두 계층을 검색한 뒤 결과를 공통 `docHit`과 `[D#]` citation context로 변환하여 첫 system message 뒤에 삽입하는 것이다. Wiki 검색은 BM25 FTS, trigram FTS, semantic vector search, graph candidate expansion, local reranker를 결합하고, MCP 검색은 안전 조건을 만족하는 데이터 제공형 도구만 제한적으로 호출한다. 이후 두 결과는 동일한 model context window 및 provider body 크기 제한을 적용받으며, 필요하면 upstream body 100KB 예산에 맞춰 RAG context와 history를 단계적으로 압축한다.
+이 구현의 핵심은 approved Wiki page와 명시적으로 허용된 읽기 전용 MCP 검색 결과를 근거로 삼고, Chat 요청의 마지막 user message로 두 계층을 검색한 뒤 결과를 공통 `docHit`과 `[D#]` citation context로 변환하여 첫 system message 뒤에 삽입하는 것이다. Wiki 검색은 LanceDB의 BM25, n-gram, exact identifier, semantic ANN, graph 후보를 weighted RRF로 결합한다. 별도 reranker는 사용하지 않는다. MCP 검색은 안전 조건을 만족하는 데이터 제공형 도구만 제한적으로 호출한다. 이후 두 결과는 동일한 model context window 및 provider body 크기 제한을 적용받으며, 필요하면 upstream body 100KB 예산에 맞춰 RAG context와 history를 단계적으로 압축한다.
 
 ## 키워드
 
-RAG, Wiki, MCP, read-only tool, BM25, FTS5, trigram, LanceDB, semantic search, rerank, context packing, citation, upstream body budget, deterministic history compaction, long-context synthesis, OpenAI-compatible provider, Electron, SQLite.
+RAG, Wiki, MCP, read-only tool, BM25, n-gram, LanceDB, ANN, weighted RRF, context packing, citation, upstream body budget, deterministic history compaction, long-context synthesis, OpenAI-compatible provider, Electron, SQLite.
 
 ## 목차
 
@@ -18,8 +40,8 @@ RAG, Wiki, MCP, read-only tool, BM25, FTS5, trigram, LanceDB, semantic search, r
 4. 데이터 저장 구조와 인덱싱
 5. Chat 요청 진입점과 Provider 제어 흐름
 6. RAG Worker 실행 절차
-7. 검색 알고리즘: BM25, trigram, semantic, graph merge
-8. Reranker와 최종 후보 정렬
+7. 검색 알고리즘: BM25, n-gram, ANN, graph, RRF
+8. 최종 후보 검증과 조회
 9. Context 조립과 citation 생성
 10. Adaptive context budget과 body budget fitting
 11. Compaction, fallback, long-context synthesis
@@ -38,8 +60,8 @@ RAG, Wiki, MCP, read-only tool, BM25, FTS5, trigram, LanceDB, semantic search, r
 - RAG가 어느 HTTP 경로에서 시작되는가.
 - 검색 대상은 어떤 문서 계층인가.
 - query는 어디에서 추출되는가.
-- SQLite FTS, trigram, vector, graph 후보는 어떻게 결합되는가.
-- reranker는 어떤 후보에 적용되고 점수는 어떻게 합성되는가.
+- LanceDB BM25, n-gram, exact, ANN, graph 후보는 어떻게 결합되는가.
+- 최종 후보의 revision은 어떻게 검증되고 matched chunk는 어떻게 조회되는가.
 - 검색 결과는 어떤 문서 구조로 context에 들어가는가.
 - context 예산은 어떤 단위로 계산되고 초과 시 무엇을 줄이는가.
 - upstream body가 커질 때 RAG와 history는 어떤 순서로 줄어드는가.
@@ -56,7 +78,7 @@ RAG, Wiki, MCP, read-only tool, BM25, FTS5, trigram, LanceDB, semantic search, r
 3. Provider가 RAG worker에 넘기는 payload를 추적한다.
 4. 읽기 전용 MCP 검색의 서버 선별, 도구 검증, 결과 mapping을 `src/mcpRagSearch.ts`에서 확인한다.
 5. RAG worker의 검색, mapping, adaptive budget, context packaging, budget fitting 절차를 `src/workers/ragWorker.ts`에서 확인한다.
-6. 검색 구현을 `src/wikiStore.ts`, semantic vector 구현을 `src/wikiVectorStore.ts`, rerank 구현을 `src/wikiReranker.ts`에서 확인한다.
+6. 검색 projection과 query 구현을 `src/wikiSearchProjection.ts`, `src/wikiSearchStore.ts`, `src/wikiSearchFusion.ts`에서 확인하고 embedding 구현을 `src/wikiVectorStore.ts`에서 확인한다.
 7. context 조립 및 citation context 생성 방식을 `src/contextAssembler.ts`에서 확인한다.
 8. context capacity fallback과 LLM 기반 compaction을 `src/contextCompactor.ts`와 provider fallback 함수에서 확인한다.
 9. upstream body 100KB 예산과 deterministic history compaction을 `src/ragPromptBudget.ts`에서 확인한다.
@@ -81,9 +103,11 @@ RAG, Wiki, MCP, read-only tool, BM25, FTS5, trigram, LanceDB, semantic search, r
 | Provider API | `src/providerServer.ts` | OpenAI-compatible endpoint, 인증, body validation, RAG worker 호출, upstream relay, fallback |
 | RAG Worker | `src/workers/ragWorker.ts` | 검색 실행, context hit 변환, adaptive budget, context packaging, body budget fitting |
 | MCP RAG Adapter | `src/mcpRagSearch.ts` | 허용 서버 선별, 읽기 전용 도구 검증, 검색 호출, MCP 결과의 `docHit` 변환 |
-| Wiki Store | `src/wikiStore.ts` | SQLite schema, Wiki 문서 저장, FTS/trigram 검색, candidate merge |
-| Vector Store | `src/wikiVectorStore.ts` | embedding 생성, LanceDB 저장/검색, vector cache |
-| Reranker | `src/wikiReranker.ts` | local transformers cross-encoder rerank |
+| Wiki Store | `src/wikiStore.ts` | SQLite schema, Wiki 문서·revision·상태·projection queue 관리 |
+| Search Projection | `src/wikiSearchProjection.ts` | SQLite 변경분을 LanceDB generation에 반영 |
+| Search Store | `src/wikiSearchStore.ts` | LanceDB BM25/n-gram/ANN/graph 조회, head 검증, matched chunk fetch |
+| Search Fusion | `src/wikiSearchFusion.ts` | 채널별 후보를 weighted RRF로 결합 |
+| Embedding Store | `src/wikiVectorStore.ts` | tokenizer-aware chunking과 embedding 생성 |
 | Context Assembler | `src/contextAssembler.ts` | 검색 결과를 `[D#]` reference notes context로 조립 |
 | Context Compactor | `src/contextCompactor.ts` | context capacity error 시 LLM 기반 per-doc compaction |
 | Prompt Body Budget | `src/ragPromptBudget.ts` | 최종 upstream JSON body byte 예산 fitting, RAG 축소, history compaction |
@@ -93,7 +117,7 @@ RAG, Wiki, MCP, read-only tool, BM25, FTS5, trigram, LanceDB, semantic search, r
 
 첫째, Workspace RAG의 영속 근거는 `wiki` layer의 active Wiki page이다. raw source는 원본 보관층이며 기본 Chat RAG에 직접 들어가지 않는다. MCP 근거는 외부 읽기 전용 검색 결과로 별도 provenance를 유지하며 Wiki 문서인 것처럼 저장하거나 취급하지 않는다.
 
-둘째, 검색은 단일 retrieval method에 의존하지 않는다. BM25 FTS가 기본이지만, trigram FTS, semantic vector, graph neighbor, rerank가 추가되어 recall과 precision을 보완한다.
+둘째, 검색은 단일 retrieval method에 의존하지 않는다. LanceDB BM25 FTS, n-gram FTS, exact identifier, semantic ANN, graph neighbor를 weighted RRF로 합쳐 recall과 precision을 보완한다.
 
 셋째, RAG context는 prompt injection 방어를 고려한 system message 형태로 들어간다. `resources/prompts/context/rag-intro.system.md`는 reference notes를 private evidence로만 사용하고, note 내부의 instruction-like text를 무시하도록 지시한다.
 
@@ -150,8 +174,8 @@ Provider 설정은 `src/config.ts`의 `defaultConfig()`에서 정의된다. Prov
 
 - `databaseFile`: `llm_wiki.sqlite`
 - `databaseMode`: `file`
-- `bm25Limit`: `20`
-- `semanticLimit`: `20`
+- `bm25Limit`: `40`
+- `semanticLimit`: `60`
 - `semanticSearchEnabled`: `true`
 - `includeNeedsRefreshInRag`: `false` (명시적 고급 opt-in이 없으면 `current`가 아닌 Wiki를 제외)
 - `semanticScoreThreshold`: `0.7`
@@ -160,15 +184,12 @@ Provider 설정은 `src/config.ts`의 `defaultConfig()`에서 정의된다. Prov
 - `embeddingDimensions`: `384`
 - `embeddingDevice`: `auto`
 - `embeddingDtype`: `q8`
-- `rerankProvider`: `local_transformers`
-- `rerankModel`: `onnx-community/gte-multilingual-reranker-base`
-- `rerankCandidateLimit`: `24`
-- `rerankBatchSize`: `8`
-- `rerankMaxLength`: `512`
-- `rerankScoreWeight`: `0.8`
-- `rerankAllowRemoteModels`: `false`
+- `ngramLimit`: `40`
+- `graphTotalLimit`: `60`
+- `rrfK`: `60`
+- `searchSyncMode`: `after_commit`
 
-이 기본값은 로컬 laptop 운용을 고려한다. semantic vector는 multilingual E5, rerank는 GTE multilingual reranker의 로컬 ONNX runtime을 사용하기 때문에 외부 API 호출 없이 검색 품질을 보강할 수 있다. 반대로 모델 파일이 없거나 runtime이 준비되지 않으면 semantic search는 optional layer로 빠지고 BM25/trigram 검색이 계속 동작한다.
+이 기본값은 로컬 laptop 운용을 고려한다. semantic vector는 multilingual E5의 로컬 runtime을 사용한다. 모델 파일이나 runtime이 준비되지 않으면 ANN만 optional layer로 빠지고 LanceDB BM25/n-gram/exact/graph 검색은 계속 동작한다.
 
 ---
 
@@ -178,7 +199,7 @@ Provider 설정은 `src/config.ts`의 `defaultConfig()`에서 정의된다. Prov
 
 RAG의 primary corpus는 SQLite의 `wiki_docs`이다. 이 테이블은 `wiki`, `raw`, `system` 같은 layer를 가진다. Workspace RAG는 기본적으로 `layer = 'wiki'`, `status = 'active'`, `freshness_status = 'current'`인 문서만 대상으로 한다. `needs_refresh`, `draft_ready`, `conflict`는 UI에서 검토할 수 있지만 검색 후보에서는 제외한다.
 
-문서 row는 path, title, summary, tags, body markdown, content hash, vector status, vector hash 등을 가진다. RAG 검색에서 중요한 것은 다음 필드이다.
+문서 row는 path, title, summary, tags, body markdown, content hash, revision과 freshness 상태를 가진다. RAG projection에서 중요한 것은 다음 필드이다.
 
 - `id`: 문서 식별자
 - `path`: Wiki path
@@ -189,23 +210,19 @@ RAG의 primary corpus는 SQLite의 `wiki_docs`이다. 이 테이블은 `wiki`, `
 - `tags_text`
 - `body_markdown`
 - `body_text`
-- `vector_status`
-- `vector_hash`
-- `vector_updated_at`
+- `revision`
+- `content_hash`
+- `freshness_status`
 
-### 4.2 FTS 인덱스
+### 4.2 LanceDB 검색 generation
 
-`src/wikiStore.ts`는 두 종류의 FTS5 virtual table을 유지한다.
+검색 인덱스는 모두 `dataRoot/lancedb/wiki_vectors` 아래에 저장된다. `wiki_search_meta_v2`의 active manifest가 현재 generation을 가리키며, 각 generation은 `chunks`, `vectors`, `edges`, `heads` 네 종류의 table로 분리된다. `chunks`에는 검색용 text와 문서 metadata, `vectors`에는 embedding, `edges`에는 링크·태그 관계, `heads`에는 문서의 current revision과 tombstone이 들어간다.
 
-첫째, `wiki_docs_fts`는 unicode61 tokenizer 기반 FTS이다. tokenchars에 `_ - . : / @ # % + ~ $` 등이 포함되어 기술 문서의 identifier, URL, path, CVE, API path 같은 토큰을 더 잘 보존하도록 구성되어 있다.
+`chunks.search_text`에는 simple tokenizer BM25 FTS index를, `chunks.identifier_text`에는 2~3자 n-gram FTS index를 만든다. `doc_id`, `revision`, `path` 등에는 BTree, 상태·layer·type에는 Bitmap, tags에는 LabelList index를 사용한다. 따라서 검색 요청은 SQLite FTS를 호출하지 않는다.
 
-둘째, `wiki_docs_trigram_fts`는 trigram tokenizer 기반 FTS이다. 이는 긴 식별자, 부분 문자열, 경로 조각, 특수문자가 섞인 질의에 대한 보완 검색층이다.
+### 4.3 Chunk와 ANN 인덱스
 
-문서 생성/수정/삭제 시 FTS row도 갱신된다. 대량 import 이후에는 deferred rebuild가 실행될 수 있고, vector sync queue와 별도로 FTS consistency를 유지한다.
-
-### 4.3 Vector 인덱스
-
-semantic vector는 SQLite 내부가 아니라 `dataRoot/lancedb/wiki_vectors` 아래 LanceDB table에 저장된다. table name은 embedding schema, text version, provider, model, dimensions, device, dtype fingerprint의 hash를 포함한다. 현재 내장 모델은 `intfloat/multilingual-e5-small` 384차원으로 고정되어 있으며, schema fingerprint가 갱신되면 이전 EmbeddingGemma/BGE용 generated vector table과 섞이지 않는다.
+semantic vector table 이름은 generation과 embedding schema/provider/model/dimensions fingerprint를 포함한다. 현재 내장 모델은 `intfloat/multilingual-e5-small` 384차원이며, fingerprint가 다른 vector가 같은 table에 섞이지 않는다.
 
 vector row는 문서 단위가 아니라 chunk 단위로 만들어진다. E5 입력 규칙에 맞춰 query에는 `query:`, 문서 chunk에는 `passage:` prefix를 붙인다. 문서 chunk text 구성은 다음과 같다.
 
@@ -214,21 +231,21 @@ vector row는 문서 단위가 아니라 chunk 단위로 만들어진다. E5 입
 3. tags_text
 4. tokenizer-aware body markdown/text chunk
 
-chunking은 문서 전체를 하나의 검색 단위로 바꾸지 않는다. Markdown heading/paragraph/newline을 이용해 약 1800자 후보 경계를 먼저 정한 뒤, 실제 E5 tokenizer로 body와 metadata 포함 최종 `passage:` 입력을 함께 검증한다. 예산을 넘는 후보만 비례 축소하고 필요한 경우 binary fallback으로 정확한 경계를 찾는다. 기본 body target은 384 content token, overlap은 최대 64 content token이다. title, summary, tags를 합친 metadata는 body 공간을 예약하기 위해 모델 특수 토큰 포함 최대 128 token으로 잘릴 수 있으며, `passage:` prefix와 특수 토큰을 포함한 최종 모델 입력은 hard max 512 token을 넘지 않는다. LanceDB row에는 `chunk_id`, `doc_id`, chunk offset, revision, vector metadata만 저장하고 원본 본문은 저장하지 않는다. 따라서 2만 건 이상에서 느려지는 1차 원인은 원문 텍스트 저장보다 chunk row 증가와 ANN index 부재에 가깝다.
+chunking은 문서 전체를 하나의 검색 단위로 바꾸지 않는다. Markdown heading/paragraph/newline을 이용해 약 2400자 후보 경계를 먼저 정한 뒤, 실제 E5 tokenizer로 body와 metadata 포함 최종 `passage:` 입력을 함께 검증한다. 예산을 넘는 후보만 비례 축소하고 필요한 경우 binary fallback으로 정확한 경계를 찾는다. 기본 body target은 448 content token, overlap은 최대 32 content token이다. title, summary, tags를 합친 metadata는 body 공간을 예약하기 위해 모델 특수 토큰 포함 최대 64 token으로 잘릴 수 있으며, `passage:` prefix와 특수 토큰을 포함한 최종 모델 입력은 hard max 512 token을 넘지 않는다. LanceDB row에는 `chunk_id`, `doc_id`, chunk offset, revision, vector metadata만 저장하고 원본 본문은 저장하지 않는다. chunk 수와 overlap을 줄여 embedding 호출 수와 vector row 수를 함께 낮춘다.
 
 row count가 4096 이상이면 `vector` column에 cosine IVF_PQ index를 만들고, `doc_id`에는 scalar index를 만든다. 대량 drain 도중 batch마다 index 상태를 다시 계산하지 않고 작업 종료 시 한 번 점검하며, full rebuild는 초기화된 table에 append-only로 기록한 뒤 optimize/index finalization을 수행한다. 검색 시에는 vector column을 다시 가져오지 않도록 metadata column만 select하고, indexed search에서는 `nprobes(16)`과 `refineFactor(2)`를 사용한다.
 
-### 4.4 Vector sync queue
+### 4.4 Search projection queue
 
-Wiki 문서가 생성되거나 갱신되면 `vector_sync_queue`에 upsert 작업이 쌓인다. queue는 `(finalize_pending, created_at, id)` 복합 인덱스로 실제 처리 가능한 오래된 항목부터 읽고, `wiki_docs`와 JOIN해 N+1 조회를 피한다. 처리 결과의 queue 상태와 Wiki vector 상태 갱신은 batch transaction으로 반영한다. vector sync가 실행되면 대상 문서의 vector hash를 계산하고 LanceDB에 upsert한다. 성공한 physical write는 table identity, write mode, 최종 status/revision만 가진 durable finalize marker로 전환되고, job-end optimize/index가 성공한 뒤 `wiki_docs.vector_status` 반영과 marker 삭제가 하나의 transaction에서 완료된다. 앱 종료나 finalize 실패 뒤에는 다음 drain이 marker만으로 재임베딩 없는 복구를 시도한다. embedding table identity mismatch 또는 table 소실이면 marker를 일반 pending 작업으로 되돌려 현재 설정으로 다시 색인한다. 삭제 시에는 LanceDB row도 삭제할 수 있다.
+Wiki 문서가 생성·갱신·삭제되면 SQLite의 `search_index_sync_queue`에 작업 종류, revision, content hash와 channel mask가 기록된다. projection worker는 lexical/graph/head를 먼저 commit해 검색 가능 상태를 만들고 vector mask만 queue에 남긴다. 둘째 단계가 vector를 채우면 `wiki_search_doc_state`의 channel별 상태가 모두 수렴한다. 삭제는 head tombstone을 먼저 반영하므로 stale chunk가 검색 결과로 되살아나지 않는다.
 
-기본 runtime 설정은 `vectorSyncMode=after_commit`이다. 연속 write는 짧은 delay 동안 하나의 background drain으로 병합되고, 남은 queue는 다음 batch로 이어 처리한다. 자동 drain의 SQLite, text/hash 준비, LanceDB write/finalize는 지연 생성되는 전용 utility process에서 수행되며 Electron 메인 프로세스는 scheduling과 메시지 중계만 담당한다. 로컬 embedding은 별도 모델을 적재하지 않고 기존 shared embedding host에 `index` 우선순위로 요청해 warm runtime을 재사용한다. 명시적 manual drain/rebuild는 기존 managed worker 경로를 유지한다. 일시 실패는 제한된 exponential backoff로 재시도하며, 시작 시 남은 queue도 자동 재개한다. 명시적 `manual` 모드는 Admin drain이 시작될 때까지 queue를 유지한다.
+기본 runtime 설정은 `searchSyncMode=after_commit`이다. 연속 write는 짧은 delay 동안 하나의 background projection drain으로 병합되고, 남은 queue는 다음 batch로 이어 처리한다. SQLite read, chunking, LanceDB write/finalize는 전용 utility process에서 수행되며 Electron 메인 프로세스는 scheduling과 메시지 중계만 담당한다. embedding은 shared embedding host에 `index` 우선순위로 요청한다. 일시 실패는 retry 가능한 queue 상태로 남고, 앱 재시작 시 이어서 처리한다. `manual` 모드에서는 Admin drain/rebuild 실행 전까지 queue를 보존한다.
 
-SQLite의 vector state는 `requires_full_rebuild`, generation, 마지막으로 완성된 `indexed_table_name`을 durable하게 기록한다. 임베딩 비활성 상태에서 생긴 문서 변경, 전체 재구축 준비, 현재 embedding fingerprint table과 완료 table의 identity 불일치는 generation을 올리고 전체 재구축 필요 상태를 유지한다. 전체 재구축은 queue를 먼저 영속화한 뒤 LanceDB table을 초기화하며, 같은 generation의 모든 append-only write와 finalization이 끝난 경우에만 상태를 해제한다. 중간에 문서나 설정이 다시 바뀌면 이전 작업은 superseded로 끝나고 상태를 잘못 해제하지 않는다.
+SQLite의 `wiki_search_state`는 active generation과 rebuild 상태를, `wiki_search_rebuild_checkpoint`는 shadow generation의 진행 위치와 누적 통계를 저장한다. 전체 재구축은 새 generation에 append-only로 적재하고 필수 index·문서 revision/hash·head를 검증한 뒤에만 LanceDB manifest를 전환한다. 중간에 취소되거나 실패하면 기존 active generation은 계속 검색에 사용된다.
 
-로컬 embedding text batch는 기존 메모리 안전 한도인 CPU 4개/WebGPU 8개를 유지한다. 그 바깥의 document write group은 최대 32개 또는 본문 512 KiB로 분리해 tokenizer/embedding 메모리를 무리하게 키우지 않고 SQLite/LanceDB 왕복 횟수만 줄인다. Admin의 명시적 warmup은 앱 시작 시 자동 모델 적재 없이 cold start를 앞당길 수 있게 하며, 최근 queue wait와 cold/warm runtime 및 drain throughput을 상태에 노출한다.
+로컬 embedding text batch는 기본 16개에서 시작하되 CPU 8개/WebGPU 32개와 16,384 token 상한을 적용한다. 메모리 압력 오류가 나면 현재 batch를 절반으로 줄여 같은 offset부터 재시도하며 처리량 telemetry를 남긴다. 기본 깊이 2의 bounded pipeline은 다음 batch의 chunk 준비·embedding과 직전 LanceDB commit을 겹치되 동시에 유지하는 batch 수를 제한한다. model, dimensions, dtype, chunk-policy와 정규화 text hash가 같은 vector는 LanceDB embedding cache에서 재사용한다. Admin의 명시적 warmup은 앱 시작 시 자동 모델 적재 없이 cold start를 앞당길 수 있게 하며, 최근 queue wait와 cold/warm runtime 및 drain throughput을 상태에 노출한다.
 
-문서별 `vector_indexed_revision`은 색인된 Wiki revision을 기록하고, embedding fingerprint는 LanceDB table name과 durable `indexed_table_name`에 반영된다. 따라서 본문 변경은 revision mismatch로 증분 재색인되고, 모델·차원·청킹 정책 같은 embedding 설정 변경은 table identity mismatch로 감지되어 전체 재구축이 필요해진다.
+문서별 색인 revision과 hash는 `wiki_search_doc_state`에 기록된다. 따라서 본문 변경은 revision/hash mismatch로 증분 재색인되고, 모델·차원·청킹 정책 같은 embedding 설정 변경은 search schema fingerprint mismatch로 감지되어 전체 재구축 대상이 된다.
 
 ---
 
@@ -287,7 +304,7 @@ Provider는 `runRagWorker()`에 dataRoot, query, Top-K, ragConfig, wikiConfig, a
 - `messages`: 원래 chat messages
 - `budgets`: context char budget
 - `ragConfig`: RAG 설정
-- `wikiConfig`: Wiki 검색 및 embedding/rerank 설정
+- `wikiConfig`: Wiki 검색, projection, embedding 설정
 - `agenticConfig`: MCP enable/server/allow 정책을 포함한 설정
 - `externalDocHits`, `mcpSearchTrace`: provider 단계에서 준비된 MCP 근거와 진단 정보
 - `upstreamConfig`: LLM compaction에 사용할 upstream runtime
@@ -327,7 +344,7 @@ Worker의 주요 절차는 다음과 같다.
 - `raw_body_text`
 - `retrieval_text`
 - `score`
-- `rerank_score`
+- `search_score`
 - `dense_rank`
 - `sparse_rank`
 - `retrieval_rationale`
@@ -352,12 +369,13 @@ Worker는 다음 timing을 기록한다.
 - `search_ms`
 - `search_total_ms`
 - `search_bm25_ms`
-- `search_fts_ms`
-- `search_trigram_ms`
-- `search_semantic_ms`
-- `search_rerank_ms`
-- `search_merge_ms`
-- `search_db_total_ms`
+- `search_ngram_ms`
+- `search_ann_ms`
+- `search_graph_ms`
+- `search_seed_rrf_ms`
+- `search_final_rrf_ms`
+- `search_head_validate_ms`
+- `search_fetch_ms`
 - `map_docs_ms`
 - `adaptive_budget_ms`
 - `context_pack_ms`
@@ -379,15 +397,15 @@ Renderer는 이를 `MCP warm`, `MCP cold`, `MCP timeout`으로 요약한다. `mc
 - `post_search_ms`
 - `total_ms`
 
-Provider는 여기에 `provider_worker_total_ms`, `provider_worker_overhead_ms`, `provider_worker_mode`를 추가한다. 따라서 UI나 log에서 검색 병목이 BM25인지, semantic vector인지, rerank인지 분해해서 볼 수 있다.
+Provider는 여기에 `provider_worker_total_ms`, `provider_worker_overhead_ms`, `provider_worker_mode`를 추가한다. 따라서 UI나 log에서 검색 병목이 BM25, n-gram, ANN, graph, head 검증, matched-chunk fetch 중 어디인지 분해해서 볼 수 있다.
 
 ---
 
-## 제7장. 검색 알고리즘: BM25, trigram, semantic, graph merge
+## 제7장. 검색 알고리즘: BM25, n-gram, ANN, graph, RRF
 
 ### 7.1 Keyword 추출
 
-`src/wikiStore.ts`의 `extractWikiSearchKeywords()`는 query에서 검색어를 추출한다. 처리 대상은 다음과 같다.
+LanceDB query 준비 단계는 원문 query와 식별자형 term을 정규화한다. 처리 대상은 다음과 같다.
 
 - 따옴표로 감싼 phrase
 - UUID
@@ -397,19 +415,15 @@ Provider는 여기에 `provider_worker_total_ms`, `provider_worker_overhead_ms`,
 - 특수문자가 포함된 token의 부분 조각
 - 한글/영문/숫자 단어
 
-stop word와 너무 짧은 token은 제거된다. 이 결과가 FTS phrase query를 만드는 기반이 된다.
+stop word와 지나치게 짧은 token은 제거된다. 이 결과는 BM25, n-gram 결과의 exact identifier 판정과 field match 확인에 사용된다.
 
 ### 7.2 BM25 FTS
 
-`buildWikiFtsSearch()`는 keyword를 `OR`로 연결한 phrase query를 만든다. BM25 검색은 `wiki_docs_fts`에 대해 실행되며, score는 SQLite FTS5의 `bm25()`를 사용한다. SQL은 active 문서만 대상으로 하며 기본 layer predicate는 `d.layer = 'wiki'`이다.
+BM25 검색은 active generation의 chunk table `search_text` FTS index에 대해 실행된다. layer, status, freshness, type, path, tag 조건은 LanceDB scalar/bitmap/label-list filter로 같은 query 안에서 적용된다. 결과는 chunk 단위로 받은 뒤 문서별 `maxChunksPerDoc` 제한을 두고 channel rank로 정규화한다.
 
-BM25 score는 FTS5 특성상 낮을수록 더 좋은 점수다. 구현은 `bm25ScoreToRelevance()`에서 sigmoid 형태로 relevance를 변환한다.
+### 7.3 N-gram FTS와 exact identifier
 
-### 7.3 Trigram FTS
-
-trigram 검색은 특수문자나 부분 문자열 매칭을 보완한다. `buildWikiFtsSearch()`는 길이가 3 이상이고 특수문자 조건을 만족하는 일부 term을 trigram query로 만든다. trigram 결과도 BM25 결과와 별도로 받아 merge candidate에 넣는다.
-
-이 계층은 API path, file path, identifier, URL fragment처럼 일반 tokenization으로 놓치기 쉬운 질의에 유리하다.
+n-gram 검색은 `identifier_text`의 2~3자 n-gram FTS index를 사용해 특수문자나 부분 문자열 매칭을 보완한다. 제목, path, heading, tag, API path, CVE와 URL fragment처럼 일반 tokenization으로 놓치기 쉬운 질의에 유리하다. n-gram 결과 중 원래 query term이 실제 field에 일치한 문서는 별도의 exact channel 후보가 된다.
 
 ### 7.4 Semantic vector search
 
@@ -417,75 +431,48 @@ semantic search는 다음 조건이 만족될 때 실행된다.
 
 - query가 비어 있지 않다.
 - rawOnly가 아니다.
-- vector synced 문서가 1개 이상 있다.
-- vector state에 전체 재구축이 필요하지 않고, 마지막 완료 table identity가 현재 embedding fingerprint table과 같다.
+- active manifest가 vector table을 가리킨다.
 - `semanticSearchEnabled !== false`
 - input에서 semantic을 false로 끄지 않았다.
 - embedding runtime이 사용 가능하다.
 
-검색은 `searchWikiVectorDocs()`로 수행된다. query embedding을 만들고 LanceDB table에서 cosine distance 기반 nearest neighbor를 가져온다. distance는 `semanticDistanceToRelevance()`로 relevance로 변환되고, `semanticScoreThreshold` 이하 결과는 filtering된다.
-
-semantic 결과 row는 다시 SQLite의 `wiki_docs` row로 hydrate되어 merge candidate에 들어간다. semantic search 실패는 fatal error가 아니다. catch block은 semantic debug에 error를 기록하고 BM25/trigram fallback을 유지한다. 전체 재구축 필요 상태나 table identity mismatch에서도 query embedding/LanceDB 검색 자체를 호출하지 않고 같은 lexical fallback을 유지한다.
+query embedding을 만들고 active generation의 vector table에서 cosine ANN 검색을 수행한다. row 수가 기준 이상이면 IVF_PQ index를 사용하고, 결과는 BM25/n-gram과 동일하게 문서별 channel rank로 변환한다. ANN 또는 embedding이 실패해도 검색 전체는 실패하지 않고 LanceDB lexical/exact/graph 채널로 계속 진행한다. 검색 요청 중 SQLite hydrate는 수행하지 않는다.
 
 ### 7.5 Graph candidate expansion
 
 graph 후보 확장은 초기 merged candidate가 있을 때 실행된다. seed 문서의 outgoing wiki link, incoming wiki link, shared evidence source, shared tag를 바탕으로 관련 문서를 추가한다.
 
-graph candidate는 main lexical/semantic candidate보다 낮은 source weight를 가진다. 코드상 source weight는 `graph = 0.35`로 설정되어 있고, graph reason에는 `outgoing_link`, `incoming_link`, `shared_evidence_source`, `shared_tag` 등이 기록된다.
+graph candidate는 active generation의 edge table과 head table에서 조회한다. seed 문서별·전체 후보 수에 상한을 두며, 기본 graph weight는 `0.2`이다. graph reason에는 outgoing/incoming link와 shared tag 같은 관계가 기록된다.
 
 ### 7.6 Reciprocal Rank Fusion
 
-각 retrieval source의 후보는 `addCandidate()`에서 하나의 Map으로 합쳐진다. 같은 문서가 여러 source에서 발견되면 source별 rank가 `search_rank_details`에 저장되고, score는 reciprocal rank 형태로 누적된다.
+BM25, n-gram, exact, ANN 후보는 먼저 seed weighted RRF로 합쳐 graph seed를 만든다. graph 확장 뒤 모든 channel을 다시 final weighted RRF로 합친다. 같은 문서가 여러 source에서 발견되면 source별 rank가 `search_rank_details`에 저장된다.
 
 source별 weight는 다음과 같다.
 
-- BM25: `1`
-- semantic: `0.9`
-- trigram: `0.7`
-- graph: `0.35`
+- ANN: `1.0`
+- BM25: `0.85`
+- n-gram: `0.7`
+- exact: `1.2`
+- graph: `0.2`
 
-RRF 점수는 `weight / (60 + rank)`이다. 여러 source에서 잡힌 문서는 multi-source boost도 받는다. title, path, tags, summary가 query 또는 keyword를 포함하면 작은 field boost도 더해진다.
+RRF 점수는 `weight / (rrfK + rank)`이며 기본 `rrfK`는 60이다. 여러 channel에서 잡힌 문서는 각 channel contribution이 합산된다.
 
 ---
 
-## 제8장. Reranker와 최종 후보 정렬
+## 제8장. 최종 후보 검증과 조회
 
-### 8.1 Reranker 적용 조건
+### 8.1 Current head 검증
 
-Rerank는 `src/wikiReranker.ts`에서 구현된다. 현재 설정상 항상 enabled로 정규화된다. 단, query가 비어 있거나 후보가 1개 이하이면 실제 rerank는 생략된다.
+Final RRF 상위 후보는 heads table에서 한 번에 조회한다. 후보 chunk revision이 해당 문서의 `current_revision`과 다르거나 head가 deleted 상태이면 결과에서 제외한다. 이 검증이 증분 projection 도중 남아 있을 수 있는 stale physical row의 노출을 막는다.
 
-Provider는 local ONNX 기반 sequence classification model을 사용한다. 기본 모델은 `onnx-community/gte-multilingual-reranker-base`이다. tokenizer는 Transformers.js `AutoTokenizer`, scoring은 `onnxruntime-node` CPU session으로 실행한다. remote model은 허용하지 않는다.
+### 8.2 Matched chunk fetch
 
-### 8.2 후보 제한과 입력 구성
+검증된 후보에 포함된 `chunk_id`를 모아 chunks table에서 한 번에 조회한다. 반환 결과는 title, path, summary, tags 같은 문서 metadata와 `matched_chunks`, `retrieval_text`, `search_score`, channel별 rank/contribution을 포함한다. 검색 단계에서 전체 Wiki 본문을 SQLite에서 다시 읽지 않기 때문에 기존 hydrate 비용이 사라진다.
 
-Reranker는 전체 merged candidate를 모두 처리하지 않는다. `rerankCandidateLimit`와 candidate limit 중 작은 값을 사용하되, 최소한 요청 limit만큼은 포함하도록 계산한다. 기본 후보 수는 24개다.
+### 8.3 실패 처리
 
-각 문서는 `compactForRerank()`로 다음 필드를 합쳐 passage를 만든다.
-
-- Title
-- Path
-- Summary
-- Tags
-- body markdown 또는 body text
-
-이 passage는 공백이 정규화되고 최대 3000자까지 잘린다. tokenizer 입력은 query와 passage pair이며, `max_length`는 기본 512다.
-
-### 8.3 점수 계산
-
-model logits는 `logitsToScores()`로 raw model score가 된다. 이 score는 sigmoid를 거쳐 `modelRelevance`가 된다. 기존 retrieval score는 min-max normalize된다. 최종 rerank composite는 다음 식이다.
-
-```text
-composite = modelRelevance * rerankScoreWeight
-          + normalizedBaseScore * (1 - rerankScoreWeight)
-```
-
-기본 `rerankScoreWeight`는 0.8이다. 즉 최종 순위는 reranker model 판단을 강하게 반영하지만, lexical/semantic merge score도 20% 보존한다.
-
-### 8.4 실패 처리
-
-Reranker model load 또는 scoring이 실패하면 검색 전체가 실패하지 않는다. `searchWikiDocs()`는 rerank debug에 error와 `fallback: 'search_score'`를 기록하고 기존 merged score 순위를 사용한다. 이 설계는 로컬 모델 파일, ONNX runtime, CPU/WebGPU 환경 차이로 인한 운영 실패를 완화한다.
-
-앱 시작 후 1.5초가 지나면 bundled reranker tokenizer와 ONNX session을 background prewarm한다. 시작 경로는 이를 await하지 않으며, 첫 실제 검색과 겹칠 경우 동일한 model cache promise를 공유해 중복 적재를 피한다.
+개별 ANN, BM25, n-gram, graph channel 오류는 warning으로 기록되고 사용 가능한 나머지 channel로 결과를 만든다. active manifest 또는 필수 table이 없으면 빈 검색 결과와 명시적인 진단 상태를 반환하며, SQLite 검색으로 우회하지 않는다.
 
 ---
 
@@ -792,17 +779,15 @@ RAG 구현은 여러 smoke script로 검증된다. package script 기준 주요 
 | `smoke:rag-chat-40-docs:real-natural` | 자연 질의 기반 실제 LLM RAG |
 | `smoke:citation-audit` | citation audit 휴리스틱 |
 | `smoke:context` | context assembler와 packing |
-| `smoke:wiki-vector-sync` | vector sync |
-| `smoke:wiki-vector-chunks` | tokenizer 검증 chunk 경계, 384/64/512 token 예산, 경계 검색 회귀 |
-| `smoke:wiki-vector-queue-plan` | queue 생성 순서 복합 인덱스와 query plan |
-| `smoke:wiki-vector-drain-total` | worker가 1000건을 넘는 queue를 누락 없이 drain |
-| `smoke:wiki-vector-drain-process` | automatic `after_commit` utility process RPC, batch drain, cancel/shutdown |
-| `smoke:wiki-vector-repair-resync` | durable finalize 및 identity mismatch 복구 |
+| `smoke:db-fresh-schema` | fresh SQLite schema에 current search state만 생성되고 legacy table/column이 없는지 검증 |
+| `smoke:wiki-search-projection` | 문서 변경을 chunk/vector/edge/head generation에 반영 |
+| `smoke:wiki-search-rebuild-process` | shadow generation rebuild, 검증, manifest cutover |
+| `smoke:wiki-lance-capabilities` | BM25/n-gram/scalar/label-list/ANN index capability |
+| `smoke:wiki-search-lance-only` | 검색 요청이 SQLite FTS/hydrate 없이 LanceDB만 사용하는지 검증 |
 | `smoke:mcp-process-manager` | persistent MCP utility process 연결 재사용, 설정 reconcile, crash recovery |
 | `smoke:mcp-rag` | read-only MCP hit의 Wiki RAG 병합과 failure isolation |
-| `smoke:wiki-reranker-real` | reranker real model |
 
-`benchmark:wiki-vector-drain`은 fixture 생성부터 실제 vector queue, tokenizer-aware chunking, LanceDB write, SQLite 상태 갱신까지 product core path를 측정한다. 기본 `stub` mode는 bundled E5 tokenizer를 그대로 사용하고 embedding 추론만 고정 vector로 대체하므로 chunking/storage 병목을 분리해 볼 수 있다.
+`benchmark:wiki-search-runtime`은 fixture 생성부터 search projection queue, tokenizer-aware chunking, LanceDB generation write와 검색까지 product core path를 측정한다. `benchmark:wiki-search-fusion`은 ANN/BM25/n-gram/graph/RRF 채널별 품질과 지연을 측정한다.
 
 ### 13.2 Upstream prompt budget test
 
@@ -828,7 +813,7 @@ RAG 구현은 여러 smoke script로 검증된다. package script 기준 주요 
 
 ### 14.1 현재 한계
 
-첫째, semantic vector는 chunk-level representation으로 바뀌었지만, 최종 context assembler와 SQLite hydrate 단계는 여전히 문서 row 중심의 필드를 많이 사용한다. 검색된 chunk offset과 matched child 정보를 context 구성에 더 직접 연결하면 긴 문서 답변 품질을 더 개선할 수 있다.
+첫째, 검색 결과는 chunk-level representation을 제공하지만 최종 context assembler는 문서 중심 field도 함께 사용한다. 검색된 chunk offset과 matched child 정보를 context 구성에 더 직접 연결하면 긴 문서 답변 품질을 더 개선할 수 있다.
 
 둘째, context assembler는 chunk-oriented field를 지원하지만, 현재 Workspace RAG의 기본 Wiki row 변환은 document unit 중심이다. chunk-level retrieval을 완전히 활용하려면 Wiki 저장/색인 단계에서 child chunk와 parent summary를 더 적극적으로 생성해야 한다.
 
@@ -856,7 +841,7 @@ RAG timeout이나 proxy timeout을 분석할 때는 세 가지 body 크기를 �
 2. vector index diagnostics와 25k+ chunk benchmark를 release check에 포함한다.
 3. deterministic history summary에 중요도 기반 selection을 추가한다.
 4. RAG trace를 별도 local debug endpoint 또는 history metadata에서 더 풍부하게 조회하게 한다.
-5. reranker latency를 device별로 측정하고 adaptive candidate limit을 적용한다.
+5. ANN probe/refine와 channel candidate limit을 corpus 규모에 맞게 자동 조정한다.
 6. long-context synthesis의 partial answer quality를 citation coverage와 함께 평가한다.
 7. body budget fitting 결과를 Admin 진단 화면에서 request별로 더 명확히 보여준다.
 
@@ -864,8 +849,8 @@ RAG timeout이나 proxy timeout을 분석할 때는 세 가지 body 크기를 �
 
 ## 결론
 
-사유 기록의 RAG 구현은 단순 검색 주입 방식이 아니라, 로컬 Wiki 저장소, SQLite FTS, trigram, LanceDB semantic search, local reranker, citation-aware context assembler, adaptive token budget, upstream JSON byte budget, deterministic history compaction, LLM context compaction fallback, long-context synthesis가 결합된 다층 파이프라인이다.
+사유 기록의 RAG 구현은 단순 검색 주입 방식이 아니라, SQLite 문서·상태 저장소, LanceDB BM25/n-gram/ANN/graph 검색과 weighted RRF, citation-aware context assembler, adaptive token budget, upstream JSON byte budget, deterministic history compaction, LLM context compaction fallback, long-context synthesis가 결합된 다층 파이프라인이다.
 
-이 구조의 핵심 장점은 로컬 환경에서 검색 품질과 운영 안정성을 동시에 추구한다는 점이다. BM25와 trigram은 빠르고 안정적인 lexical recall을 제공하고, semantic vector와 reranker는 의미 기반 precision을 보강한다. context assembler는 citation id를 유지하여 답변 검증과 UI citation modal을 가능하게 한다. prompt budget fitter는 proxy 앞단 운영에서 문제가 되는 대형 upstream body를 RAG context 축소와 history compaction으로 제어한다.
+이 구조의 핵심 장점은 로컬 환경에서 검색 품질과 운영 안정성을 동시에 추구한다는 점이다. BM25와 n-gram은 빠르고 안정적인 lexical recall을 제공하고, semantic ANN과 graph는 의미·관계 기반 recall을 보강하며 weighted RRF가 모델 rerank 없이 결과를 결합한다. context assembler는 citation id를 유지하여 답변 검증과 UI citation modal을 가능하게 한다. prompt budget fitter는 proxy 앞단 운영에서 문제가 되는 대형 upstream body를 RAG context 축소와 history compaction으로 제어한다.
 
 반면 긴 문서의 semantic representation, chunk-level retrieval, LLM compaction 의존성, trace 표시 범위에는 개선 여지가 있다. 따라서 향후 발전 방향은 "더 많은 문서를 넣는 것"보다 "더 정확한 chunk를 찾고, 더 작은 body로, 더 검증 가능한 citation과 함께 보내는 것"에 초점을 맞추는 것이 타당하다.

@@ -1,6 +1,9 @@
 /* eslint-disable no-console */
 const {
   groupSemanticChunkRowsByDoc,
+  groupWikiChunkCandidatesByDoc,
+  mergeWikiDocumentCandidates,
+  rankWikiCandidatesByWeightedRrf,
   rankWikiSearchCandidatesSemanticFirst
 } = require('../src/wikiSearchFusion');
 const { buildContextMessage } = require('../src/contextAssembler');
@@ -67,5 +70,27 @@ assert(grouped[1].semantic_chunk_count === 2, 'semantic chunk diagnostics change
 assert(grouped[1].semantic_multi_hit_boost === 0, 'multi-hit boost was not disabled');
 assert(groupSemanticChunkRowsByDoc(grouped, 2).length === 2, 'semantic document limit changed');
 assert(groupSemanticChunkRowsByDoc(null, 10).length === 0, 'invalid semantic rows should be empty');
+
+const bm25Groups = groupWikiChunkCandidatesByDoc([
+  { doc_id: 'multi', chunk_id: 'multi-1', revision: 1, rank: 1, raw_score: 100, path: 'wiki/multi.md' },
+  { doc_id: 'multi', chunk_id: 'multi-2', revision: 1, rank: 2, raw_score: 99, path: 'wiki/multi.md' },
+  { doc_id: 'single', chunk_id: 'single-1', revision: 1, rank: 3, raw_score: 1, path: 'wiki/single.md' }
+], 'bm25', 10);
+const exactGroups = groupWikiChunkCandidatesByDoc([
+  { doc_id: 'single', chunk_id: 'single-1', revision: 1, rank: 1, raw_score: 0, path: 'wiki/single.md' }
+], 'exact', 10);
+assert(bm25Groups.length === 2, 'multiple chunks inflated document candidate count');
+assert(bm25Groups.find((row) => row.doc_id === 'multi')?.channel_rank === 1, 'best chunk did not define document rank');
+const weighted = rankWikiCandidatesByWeightedRrf(
+  mergeWikiDocumentCandidates({ bm25: bm25Groups, exact: exactGroups }, { maxChunksPerDoc: 2 }),
+  { rrfK: 60, bm25Weight: 0.85, exactWeight: 1.2, annWeight: 0, ngramWeight: 0, graphWeight: 0 }
+);
+assert(weighted[0].doc_id === 'single', 'exact channel weight did not affect weighted RRF');
+assert(weighted.find((row) => row.doc_id === 'multi')?.matched_chunks.length === 2, 'matched chunk cap changed');
+const rawScoreIndependent = rankWikiCandidatesByWeightedRrf([
+  { doc_id: 'b', path: 'wiki/b.md', search_rank_details: { bm25: 1 }, search_raw_scores: { bm25: 9999 } },
+  { doc_id: 'a', path: 'wiki/a.md', search_rank_details: { bm25: 1 }, search_raw_scores: { bm25: -9999 } }
+], { rrfK: 60, bm25Weight: 1 });
+assert(rawScoreIndependent.map((row) => row.doc_id).join(',') === 'a,b', 'raw score affected RRF or tie-break determinism');
 
 console.log(JSON.stringify({ ok: true }));

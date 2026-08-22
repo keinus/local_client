@@ -535,7 +535,6 @@ function main() {
   assert(/#view-agentic \.agentic-transcript-segment\s*\{[\s\S]*content-visibility:\s*auto;/.test(css), 'Agentic offscreen transcript segments should use native render skipping');
   assert(/#view-agentic \.agentic-messages > \.message\s*\{[\s\S]*content-visibility:\s*auto;/.test(css), 'Agentic offscreen messages should use native render skipping');
   assert(/#view-agentic \.agentic-messages\s*>\s*:[\s\S]*first-child\s*\{[\s\S]*margin-top:\s*auto;/.test(css), 'Agentic LLM output should stay sticky at the bottom when content is short');
-  assert(/renderAgenticGitSummary\(hasWorkspace\)/.test(viewSource), 'Agentic Git summary missing');
   assert(/renderAgenticGitView\(hasWorkspace\)/.test(viewSource), 'central Agentic Git view missing');
   assert(!/renderAgenticGitModal/.test(agenticViewSource), 'Agentic Git modal should be removed');
   assert(!/계획\s*→\s*실행\s*→\s*검증\s*→\s*검토/.test(agenticViewSource), 'fixed Agentic stepper returned');

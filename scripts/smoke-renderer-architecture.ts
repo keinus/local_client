@@ -302,8 +302,8 @@ const phase3OwnerContracts = [
     'createAdminJobsView', 'metricCardHtml', 'adminMiniStatHtml',
     'formatJobProgress', 'formatCompactJobDuration', 'vectorJobMetric',
     'formatVectorJobThroughput', 'summarizeJobStats', 'filteredJobs',
-    'embeddingProviderLabel', 'vectorReasonLabel', 'vectorReasonRowsHtml',
-    'renderAdminVectorStatus', 'renderAdminVectorProgress', 'renderOpsSummary',
+    'embeddingProviderLabel', 'renderAdminVectorStatus',
+    'renderAdminVectorProgress', 'renderOpsSummary',
     'renderJobs', 'setJobControls', 'renderRawJobs', 'renderCancelError'
   ]],
   ['renderer/features/admin/view.ts', [
@@ -619,7 +619,8 @@ const phase5OwnerContracts = [
     'renderStepActions', 'renderWorkspace'
   ]],
   ['renderer/features/knowledge/view.ts', 'createKnowledgeView', [
-    'createKnowledgeView', 'mountKnowledgeView', 'syncWikiLayout', 'firstWikiDocForTab',
+    'createKnowledgeView', 'ensureSelectedDocumentDetail', 'mountKnowledgeView',
+    'syncWikiLayout', 'firstWikiDocForTab',
     'selectedWikiDocForTab', 'showKnowledgeNotice', 'renderKnowledgeSummary',
     'wikiTabCount', 'renderWikiTabSwitch', 'wikiSourceTitleComparable',
     'wikiRawTitleLooksLikeFileName', 'wikiTitleLooksLikeFileName',

@@ -65,7 +65,7 @@ function baseConfig() {
       rawSourceEditMode: 'replace_row',
       writeQueryAnswers: 'manual',
       defaultQueryOutputFormat: 'markdown',
-      vectorSyncMode: 'after_commit'
+      searchSyncMode: 'after_commit'
     },
     logging: { level: 'INFO', rotateMaxBytes: 1024, rotateMaxFiles: 5 }
   };
@@ -110,8 +110,16 @@ function main() {
   assert(defaults.wiki.embeddingDimensions === 384, 'default embedding dimensions should be 384 for multilingual-e5-small');
   assert(defaults.wiki.embeddingDevice === 'auto', 'default embedding device should be auto');
   assert(defaults.wiki.embeddingDtype === 'q8', 'default embedding dtype should be q8');
-  assert(defaults.wiki.vectorSyncMode === 'after_commit', 'vector sync should default to background after-commit mode');
-  assert(defaults.wiki.vectorSyncModeVersion === 2, 'vector sync mode migration version should default to 2');
+  assert(defaults.wiki.embeddingBatchMode === 'auto', 'embedding batch mode should default to auto');
+  assert(defaults.wiki.embeddingBatchSize === 16 && defaults.wiki.embeddingMaxBatchSize === 32,
+    'embedding batch start/max defaults should be 16/32');
+  assert(defaults.wiki.embeddingMaxBatchTokens === 16384, 'embedding batch token limit should default to 16384');
+  assert(defaults.wiki.embeddingCacheEnabled === true, 'embedding cache should be enabled by default');
+  assert(defaults.wiki.searchLexicalFirst === true, 'lexical-first projection should be enabled by default');
+  assert(defaults.wiki.searchProjectionPipelineDepth === 2, 'projection pipeline depth should default to 2');
+  assert(defaults.wiki.searchSyncMode === 'after_commit', 'search projection sync should default to background after-commit mode');
+  assert(defaults.wiki.searchSyncModeVersion === 1, 'search projection sync mode should carry schema version 1');
+  assert(!Object.prototype.hasOwnProperty.call(defaults.wiki, 'vectorSyncMode'), 'legacy vector sync mode must not exist in defaults');
   assert(defaults.apiPaths.providerChatCompletionsPath === '/v1/chat/completions', 'provider chat path should default to OpenAI-compatible path');
   assert(defaults.apiPaths.providerModelsPath === '/v1/models', 'provider model path should default to OpenAI-compatible path');
   assert(Array.isArray(defaults.agentic.skills.bootstrapSkillNames), 'agentic skills bootstrap list should exist');
@@ -245,8 +253,9 @@ function main() {
   assert(migrated.wiki.embeddingDimensions === 384, 'persisted disabled embedding dimensions should migrate to 384');
   assert(migrated.wiki.embeddingDevice === 'auto', 'persisted disabled embedding device should migrate to auto');
   assert(migrated.wiki.embeddingDtype === 'q8', 'persisted disabled embedding dtype should migrate to q8');
-  assert(migrated.wiki.vectorSyncMode === 'after_commit', 'legacy manual vector sync should migrate to background after-commit mode');
-  assert(migrated.wiki.vectorSyncModeVersion === 2, 'legacy vector sync should persist migration version 2');
+  assert(migrated.wiki.searchSyncMode === 'after_commit', 'search projection sync should keep the current after-commit default');
+  assert(!Object.prototype.hasOwnProperty.call(migrated.wiki, 'vectorSyncMode'), 'legacy vector sync mode should be discarded');
+  assert(!Object.prototype.hasOwnProperty.call(migrated.wiki, 'vectorSyncModeVersion'), 'legacy vector sync mode version should be discarded');
   assert(migrated.wiki.semanticLimit === 60, 'legacy reranker config should migrate semanticLimit to 60');
   for (const key of LEGACY_RERANK_KEYS) {
     assert(!Object.prototype.hasOwnProperty.call(migrated.wiki, key), `loaded config should remove legacy ${key}`);
@@ -414,6 +423,15 @@ function main() {
   expectInvalid((c) => { c.wiki.includeNeedsRefreshInRag = 'yes'; }, 'wiki.includeNeedsRefreshInRag');
   expectInvalid((c) => { c.wiki.semanticScoreThreshold = 1.1; }, 'wiki.semanticScoreThreshold');
   expectInvalid((c) => { c.wiki.embeddingProvider = 'local_hash'; }, 'wiki.embeddingProvider');
+  expectInvalid((c) => { c.wiki.embeddingBatchMode = 'unbounded'; }, 'wiki.embeddingBatchMode');
+  expectInvalid((c) => {
+    c.wiki.embeddingBatchSize = 33;
+    c.wiki.embeddingMaxBatchSize = 32;
+  }, 'wiki.embeddingBatchSize must be less than or equal');
+  expectInvalid((c) => { c.wiki.embeddingMaxBatchTokens = 128; }, 'wiki.embeddingMaxBatchTokens');
+  expectInvalid((c) => { c.wiki.embeddingCacheEnabled = 'yes'; }, 'wiki.embeddingCacheEnabled');
+  expectInvalid((c) => { c.wiki.searchLexicalFirst = 'yes'; }, 'wiki.searchLexicalFirst');
+  expectInvalid((c) => { c.wiki.searchProjectionPipelineDepth = 5; }, 'wiki.searchProjectionPipelineDepth');
   const localEmbeddingConfig = baseConfig();
   localEmbeddingConfig.wiki.embeddingProvider = 'local_transformers';
   localEmbeddingConfig.wiki.embeddingModel = 'intfloat/multilingual-e5-small';

@@ -3,26 +3,28 @@ const {
   initWiki,
   createWikiDoc,
   addRawSource,
-  retryVectorSyncQueue
+  retrySearchIndexQueue,
+  rebuildWikiSearchIndex
 } = require('../src/wikiStore');
-const { runRagWorkerOnce } = require('../src/ragWorkerRunner');
-const { closeWikiVectorDbs } = require('../src/wikiVectorStore');
+const { buildRagResult } = require('../src/workers/ragWorker');
+const { closeWikiSearchDbs } = require('../src/wikiSearchStore');
 const { closeAllAppDbs } = require('../src/sqliteDb');
-const { assert, tempDataRoot, startSmokeEmbeddingServer } = require('./wiki-smoke-utils');
+const { assert, tempDataRoot } = require('./wiki-smoke-utils');
 
 function runWorker(workerData): Promise<any> {
-  return runRagWorkerOnce({ workerData });
+  return buildRagResult(workerData);
 }
 
 async function main() {
-  const embedding: any = await startSmokeEmbeddingServer({ dimensions: 8 });
-  const fileDataRoot = tempDataRoot('local-rag-wiki-rag-worker-file-default');
+  const dataRoot = tempDataRoot('local-rag-wiki-rag-worker');
+  const fileDataRoot = dataRoot;
   const fileStoreConfig = {
     wiki: {
       databaseMode: 'file',
       semanticSearchEnabled: false,
+      annEnabled: false,
       embeddingProvider: 'disabled',
-      vectorSyncMode: 'manual'
+      searchSyncMode: 'manual'
     }
   };
   initWiki(fileDataRoot, fileStoreConfig);
@@ -35,6 +37,8 @@ async function main() {
     bodyMarkdown: '# File Default RAG Worker\n\nfile-default-marker proves default worker storage mode.',
     tags: ['wiki', 'rag', 'file']
   }, fileStoreConfig);
+  const fileSearchRebuild = await rebuildWikiSearchIndex(fileDataRoot, {}, fileStoreConfig);
+  assert(fileSearchRebuild.ok, `file-backed search rebuild failed: ${JSON.stringify(fileSearchRebuild)}`);
   const fileDefaultResult = await runWorker({
     dataRoot: fileDataRoot,
     queryForRetrieval: 'file-default-marker',
@@ -48,20 +52,18 @@ async function main() {
   });
   assert(
     fileDefaultResult.docHits.some((hit) => String(hit.source_uri || '').includes('wiki/concepts/file-default-rag-worker.md')),
-    'worker should retrieve file-backed wiki docs when wikiConfig is omitted'
+    `worker should retrieve file-backed wiki docs when wikiConfig is omitted: ${JSON.stringify(fileDefaultResult.ragTrace || {})}`
   );
-  assert(
-    fileDefaultResult.ragTrace?.timings?.sqlite_db_mode === 'file',
-    `worker should default to file sqlite mode, got ${fileDefaultResult.ragTrace?.timings?.sqlite_db_mode}`
-  );
-  assert(fileDefaultResult.ragTrace?.timings?.sqlite_db_memory === false, 'worker default sqlite memory flag should be false');
+  assert(fileDefaultResult.ragTrace?.timings?.search_backend === 'lance_hybrid', 'worker should default to LanceDB hybrid search');
 
-  const dataRoot = tempDataRoot('local-rag-wiki-rag-worker');
   const wikiConfig = {
-    ...embedding.config.wiki,
+    semanticSearchEnabled: false,
+    annEnabled: false,
+    embeddingProvider: 'disabled',
+    embeddingDimensions: 384,
     databaseMode: 'memory',
     semanticScoreThreshold: 0,
-    vectorSyncMode: 'manual'
+    searchSyncMode: 'manual'
   };
   const storeConfig = { wiki: wikiConfig };
   initWiki(dataRoot, storeConfig);
@@ -95,8 +97,8 @@ async function main() {
     bodyMarkdown: '# Raw RAG Worker Source\n\nThis raw source mentions approved Wiki pages, but it should not enter default chat context.',
     tags: ['wiki', 'rag', 'raw']
   }, storeConfig);
-  const initialVectorSync = await retryVectorSyncQueue(dataRoot, { limit: 100 }, storeConfig);
-  assert(initialVectorSync.ok, `initial vector sync failed: ${JSON.stringify(initialVectorSync.errors || [])}`);
+  const initialSearchRebuild = await rebuildWikiSearchIndex(dataRoot, {}, storeConfig);
+  assert(initialSearchRebuild.ok, `initial search rebuild failed: ${JSON.stringify(initialSearchRebuild.errors || [])}`);
 
   const result = await runWorker({
     dataRoot,
@@ -122,26 +124,32 @@ async function main() {
   );
   assert(
     JSON.stringify(result.messages || []).includes('Full body evidence marker: approved wiki page contents reach the LLM.'),
-    'worker should inject full wiki body content into messages'
+    'worker should inject matched Wiki chunk content into messages'
   );
   assert(
-    JSON.stringify(result.messages || []).includes('Document body:\\nSummary:'),
-    'worker should inject document-level context sections'
+    JSON.stringify(result.messages || []).includes('Matched chunk:'),
+    'worker should inject matched chunk context sections'
   );
+  assert(result.docHits.some((hit) => hit.context_unit === 'chunk_group'), 'worker should expose chunk-group context units');
   assert(
-    JSON.stringify(result.messages || []).includes('Body:\\n# Wiki RAG Worker'),
-    'worker should preserve wiki markdown body in injected document context'
+    result.docHits.some((hit) => Array.isArray(hit.matched_chunks) && hit.matched_chunks.some((chunk) => String(chunk.chunk_id || '').trim())),
+    'worker should preserve matched chunk citation metadata'
   );
   assert(result.ragTrace?.timings && typeof result.ragTrace.timings === 'object', 'worker should include RAG timing trace');
-  assert(result.ragTrace.timings.sqlite_db_mode === 'file', `worker should coerce legacy memory sqlite db to file, got ${result.ragTrace.timings.sqlite_db_mode}`);
-  assert(result.ragTrace.timings.sqlite_db_memory === false, 'worker sqlite memory flag should be false');
+  assert(result.ragTrace.timings.search_backend === 'lance_hybrid', 'worker should use LanceDB hybrid retrieval');
   assert(Object.prototype.hasOwnProperty.call(result.ragTrace.timings, 'pre_search_ms'), 'worker timing should include pre_search_ms');
   assert(Number(result.ragTrace.timings.search_ms || 0) >= 0, 'worker timing should include search_ms');
   assert(Object.prototype.hasOwnProperty.call(result.ragTrace.timings, 'post_search_ms'), 'worker timing should include post_search_ms');
   assert(Object.prototype.hasOwnProperty.call(result.ragTrace.timings, 'search_bm25_ms'), 'worker timing should include BM25 search timing');
-  assert(Object.prototype.hasOwnProperty.call(result.ragTrace.timings, 'search_semantic_ms'), 'worker timing should include semantic search timing');
-  assert(Object.prototype.hasOwnProperty.call(result.ragTrace.timings, 'search_ranking_ms'), 'ranking timing missing');
-  assert(Object.prototype.hasOwnProperty.call(result.ragTrace.timings, 'search_hydrate_ms'), 'hydrate timing missing');
+  assert(Object.prototype.hasOwnProperty.call(result.ragTrace.timings, 'search_ann_ms'), 'worker timing should include ANN timing');
+  assert(Object.prototype.hasOwnProperty.call(result.ragTrace.timings, 'search_ngram_ms'), 'worker timing should include n-gram timing');
+  assert(Object.prototype.hasOwnProperty.call(result.ragTrace.timings, 'search_graph_ms'), 'worker timing should include graph timing');
+  assert(Object.prototype.hasOwnProperty.call(result.ragTrace.timings, 'search_seed_rrf_ms'), 'seed RRF timing missing');
+  assert(Object.prototype.hasOwnProperty.call(result.ragTrace.timings, 'search_final_rrf_ms'), 'final RRF timing missing');
+  assert(Object.prototype.hasOwnProperty.call(result.ragTrace.timings, 'search_head_validate_ms'), 'head validation timing missing');
+  assert(Object.prototype.hasOwnProperty.call(result.ragTrace.timings, 'search_fetch_ms'), 'Lance fetch timing missing');
+  assert(!Object.prototype.hasOwnProperty.call(result.ragTrace.timings, 'search_hydrate_ms'), 'hydrate timing remains');
+  assert(!Object.prototype.hasOwnProperty.call(result.ragTrace.timings, 'search_db_total_ms'), 'SQLite DB total timing remains');
   assert(!Object.prototype.hasOwnProperty.call(result.ragTrace.timings, 'search_rerank_ms'), 'rerank timing remains');
   assert(Object.prototype.hasOwnProperty.call(result.ragTrace.timings, 'adaptive_budget_ms'), 'worker timing should include adaptive budget timing');
   assert(Object.prototype.hasOwnProperty.call(result.ragTrace.timings, 'trace_finalize_ms'), 'worker timing should include trace finalize timing');
@@ -149,9 +157,11 @@ async function main() {
   assert(Number(result.ragTrace.timings.pre_search_ms) >= 0, 'worker pre-search timing should be numeric');
   assert(Number(result.ragTrace.timings.post_search_ms) >= 0, 'worker post-search timing should be numeric');
   assert(Number(result.ragTrace.timings.search_bm25_ms) >= 0, 'worker BM25 search timing should be numeric');
-  assert(Number(result.ragTrace.timings.search_semantic_ms) >= 0, 'worker semantic search timing should be numeric');
-  assert(Number(result.ragTrace.timings.search_ranking_ms) >= 0, 'ranking timing should be numeric');
-  assert(Number(result.ragTrace.timings.search_hydrate_ms) >= 0, 'hydrate timing should be numeric');
+  assert(Number(result.ragTrace.timings.search_ann_ms) >= 0, 'worker ANN timing should be numeric');
+  assert(Number(result.ragTrace.timings.search_ngram_ms) >= 0, 'worker n-gram timing should be numeric');
+  assert(Number(result.ragTrace.timings.search_graph_ms) >= 0, 'worker graph timing should be numeric');
+  assert(Number(result.ragTrace.timings.search_final_rrf_ms) >= 0, 'RRF timing should be numeric');
+  assert(Number(result.ragTrace.timings.search_fetch_ms) >= 0, 'Lance fetch timing should be numeric');
   assert(result.docHits.every((hit) => !Object.prototype.hasOwnProperty.call(hit, 'rerank_score')), 'rerank score remains on worker hits');
   assert(Number(result.ragTrace.timings.adaptive_budget_ms) >= 0, 'worker adaptive budget timing should be numeric');
   assert(Number(result.ragTrace.timings.trace_finalize_ms) >= 0, 'worker trace finalize timing should be numeric');
@@ -194,8 +204,8 @@ async function main() {
       tags: ['adaptive-window-marker']
     }, storeConfig);
   }
-  const adaptiveVectorSync = await retryVectorSyncQueue(dataRoot, { limit: 100 }, storeConfig);
-  assert(adaptiveVectorSync.ok, `adaptive vector sync failed: ${JSON.stringify(adaptiveVectorSync.errors || [])}`);
+  const adaptiveSearchSync = await retrySearchIndexQueue(dataRoot, { limit: 100 }, storeConfig);
+  assert(adaptiveSearchSync.ok, `adaptive search sync failed: ${JSON.stringify(adaptiveSearchSync.errors || [])}`);
 
   const adaptiveResult = await runWorker({
     dataRoot,
@@ -226,8 +236,8 @@ async function main() {
     'rerank candidate count remains'
   );
   assert(
-    Number(adaptiveResult.ragTrace?.search_candidate_counts?.semanticFirst || 0) > 0,
-    `semantic-first candidates missing: ${JSON.stringify(adaptiveResult.ragTrace?.search_candidate_counts || {})}`
+    Number(adaptiveResult.ragTrace?.search_candidate_counts?.bm25 || 0) > 0,
+    `Lance BM25 candidates missing: ${JSON.stringify(adaptiveResult.ragTrace?.search_candidate_counts || {})}`
   );
   assert(adaptiveResult.ragTrace?.context_window_fit === true, 'adaptive context should fit the model window');
   assert(
@@ -266,11 +276,8 @@ async function main() {
   );
 
   console.log(JSON.stringify({ ok: true, docHits: result.docHits.length, timings: result.ragTrace.timings }));
-  await closeWikiVectorDbs(fileDataRoot);
-  await closeWikiVectorDbs(dataRoot);
+  await closeWikiSearchDbs(dataRoot);
   closeAllAppDbs();
-  await embedding.close();
-  process.exit(0);
 }
 
 main().catch((err) => {

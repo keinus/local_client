@@ -3,21 +3,33 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const { pathToFileURL } = require('node:url');
-const { performance } = require('node:perf_hooks');
 const {
-  upsertWikiVectorDocs,
-  deleteWikiVectorDocs,
-  resetWikiVectorIndex,
-  finalizeWikiVectorWrites,
-  wikiVectorTableExists,
-  getWikiVectorSupportStatus,
-  isWikiEmbeddingEnabled,
-  searchWikiVectorDocs
+  isWikiEmbeddingEnabled
 } = require('./wikiVectorStore');
 const {
-  groupSemanticChunkRowsByDoc,
-  rankWikiSearchCandidatesSemanticFirst
-} = require('./wikiSearchFusion');
+  WIKI_SEARCH_CHANNEL_MASK,
+  WIKI_SEARCH_PRIMARY_MASK,
+  WIKI_SEARCH_ALL_MASK
+} = require('./wikiSearchTypes');
+const {
+  WIKI_SEARCH_SCHEMA_VERSION,
+  searchIndexSupport,
+  wikiSearchTableNames,
+  openWikiSearchDb,
+  createWikiSearchGeneration,
+  finalizeWikiSearchGeneration,
+  verifyWikiSearchGeneration,
+  readActiveWikiSearchManifest,
+  writeActiveWikiSearchManifest,
+  getWikiSearchDiagnostics,
+  searchWikiLanceHybrid,
+  readWikiSearchDocument
+} = require('./wikiSearchStore');
+const {
+  projectWikiSearchDocuments,
+  projectWikiSearchDocumentBatches,
+  projectWikiSearchDeletes
+} = require('./wikiSearchProjection');
 const { runPagedText } = require('./llmClient');
 const { resolveOpenAiModelProfile, shouldUseThinkParam } = require('./openAiModelProfile');
 const { auditCitations } = require('./citationAudit');
@@ -30,9 +42,30 @@ const DEFAULT_WIKI_CONFIG = Object.freeze({
   maxRawSourceChars: 40000,
   maxWikiPageChars: 40000,
   queryMaxPages: 8,
-  bm25Limit: 20,
+  bm25Limit: 40,
   semanticLimit: 60,
   semanticSearchEnabled: true,
+  searchSchemaVersion: 2,
+  annEnabled: true,
+  annLimit: 60,
+  ngramLimit: 40,
+  exactLimit: 20,
+  graphEnabled: true,
+  graphSeedLimit: 8,
+  graphPerSeedLimit: 12,
+  graphTotalLimit: 60,
+  rrfK: 60,
+  annWeight: 1,
+  bm25Weight: 0.85,
+  ngramWeight: 0.7,
+  exactWeight: 1.2,
+  graphWeight: 0.2,
+  maxChunksPerDoc: 3,
+  searchManifestCacheTtlMs: 5000,
+  searchOptimizeWriteBatchThreshold: 20,
+  searchGenerationRetention: 2,
+  searchSyncMode: 'after_commit',
+  searchSyncModeVersion: 1,
   includeNeedsRefreshInRag: false,
   semanticScoreThreshold: 0.7,
   embeddingProvider: 'local_transformers',
@@ -40,40 +73,23 @@ const DEFAULT_WIKI_CONFIG = Object.freeze({
   embeddingDimensions: 384,
   embeddingDevice: 'auto',
   embeddingDtype: 'q8',
+  embeddingBatchMode: 'auto',
+  embeddingBatchSize: 16,
+  embeddingMaxBatchSize: 32,
+  embeddingMaxBatchTokens: 16384,
+  embeddingCacheEnabled: true,
+  embeddingCacheMaxEntries: 250000,
+  embeddingChunkPolicyVersion: 2,
+  searchLexicalFirst: true,
+  searchProjectionPipelineDepth: 2,
   embeddingBaseUrl: '',
   embeddingTokenEnv: 'UPSTREAM_BEARER_TOKEN',
   embeddingTimeoutMs: 60000,
   queryRawFallback: true,
   rawSourceEditMode: 'replace_row',
   writeQueryAnswers: 'manual',
-  defaultQueryOutputFormat: 'markdown',
-  vectorSyncMode: 'manual',
-  vectorSyncBatchSize: 64
+  defaultQueryOutputFormat: 'markdown'
 });
-
-const WIKI_FTS_TOKENCHARS = '_-.:/@#%+~$';
-const WIKI_DOCS_FTS_SQL = `
-CREATE VIRTUAL TABLE IF NOT EXISTS wiki_docs_fts USING fts5(
-  doc_id UNINDEXED,
-  title,
-  summary,
-  body_text,
-  body_markdown,
-  tags_text,
-  tokenize = "unicode61 tokenchars '${WIKI_FTS_TOKENCHARS}' remove_diacritics 2"
-)`;
-const WIKI_DOCS_TRIGRAM_FTS_SQL = `
-CREATE VIRTUAL TABLE IF NOT EXISTS wiki_docs_trigram_fts USING fts5(
-  doc_id UNINDEXED,
-  body_markdown,
-  tokenize = "trigram"
-)`;
-const FTS_REBUILD_BATCH_SIZE = 500;
-const DEFERRED_FTS_REBUILD_BATCH_SIZE = 100;
-const DEFERRED_FTS_REBUILD_DELAY_MS = 1000;
-const LOCAL_TRANSFORMERS_VECTOR_SYNC_BATCH_MAX = 32;
-const LOCAL_TRANSFORMERS_WEBGPU_VECTOR_SYNC_BATCH_MAX = 32;
-const VECTOR_WRITE_BODY_CHARS_MAX = 512 * 1024;
 const KB_ZIP_SCHEMA_VERSION = 2;
 const KB_ZIP_MAX_ARCHIVE_BYTES = 512 * 1024 * 1024;
 const KB_ZIP_MAX_ENTRY_BYTES = 16 * 1024 * 1024;
@@ -102,10 +118,6 @@ const WIKI_LIST_DOCS_METADATA_COLUMN_NAMES = [
   'immutable',
   'content_hash',
   'source_revision',
-  'vector_hash',
-  'vector_status',
-  'vector_updated_at',
-  'vector_indexed_revision',
   'revision',
   'created_at',
   'updated_at'
@@ -165,7 +177,8 @@ function asObject(value): any {
 }
 
 function normalizeConfig(config: any = {}) {
-  return { ...DEFAULT_WIKI_CONFIG, ...(asObject(config.wiki || config)) };
+  const raw = asObject(config.wiki || config);
+  return { ...DEFAULT_WIKI_CONFIG, ...raw };
 }
 
 function maxWikiPageChars(cfg, options: any = {}) {
@@ -564,10 +577,6 @@ function buildDocInput(input: any = {}) {
     immutable: Number(input.immutable || 0) ? 1 : 0,
     content_hash: sha256(bodyMarkdown),
     source_revision: Math.max(1, Number(input.source_revision || input.sourceRevision || 1) || 1),
-    vector_hash: String(input.vector_hash || ''),
-    vector_status: String(input.vector_status || (layer === 'wiki' ? 'pending' : 'skipped')),
-    vector_updated_at: String(input.vector_updated_at || ''),
-    vector_indexed_revision: Math.max(0, Number(input.vector_indexed_revision ?? input.vectorIndexedRevision ?? 0) || 0),
     revision: Math.max(1, Number(input.revision || 1) || 1)
   };
 }
@@ -597,16 +606,10 @@ CREATE TABLE IF NOT EXISTS wiki_docs (
   immutable INTEGER NOT NULL DEFAULT 0,
   content_hash TEXT NOT NULL,
   source_revision INTEGER NOT NULL DEFAULT 1,
-  vector_hash TEXT NOT NULL DEFAULT '',
-  vector_status TEXT NOT NULL DEFAULT 'pending',
-  vector_updated_at TEXT NOT NULL DEFAULT '',
-  vector_indexed_revision INTEGER NOT NULL DEFAULT 0,
   revision INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
-${WIKI_DOCS_FTS_SQL};
-${WIKI_DOCS_TRIGRAM_FTS_SQL};
 CREATE TABLE IF NOT EXISTS wiki_links (
   id TEXT PRIMARY KEY,
   from_doc_id TEXT NOT NULL,
@@ -752,27 +755,57 @@ CREATE TABLE IF NOT EXISTS wiki_lint_findings (
   created_at TEXT NOT NULL,
   resolved_at TEXT NOT NULL DEFAULT ''
 );
-CREATE TABLE IF NOT EXISTS vector_sync_queue (
-  id TEXT PRIMARY KEY,
-  doc_id TEXT NOT NULL,
-  op TEXT NOT NULL,
-  attempts INTEGER NOT NULL DEFAULT 0,
+CREATE TABLE IF NOT EXISTS wiki_search_state (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  schema_version INTEGER NOT NULL DEFAULT 2,
+  active_generation INTEGER NOT NULL DEFAULT 0,
+  building_generation INTEGER NOT NULL DEFAULT 0,
+  requires_full_rebuild INTEGER NOT NULL DEFAULT 1,
+  reason TEXT NOT NULL DEFAULT 'initial_v2_build',
+  active_manifest_json TEXT NOT NULL DEFAULT '{}',
+  last_verified_at TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS wiki_search_doc_state (
+  doc_id TEXT PRIMARY KEY,
+  target_revision INTEGER NOT NULL DEFAULT 0,
+  target_hash TEXT NOT NULL DEFAULT '',
+  target_generation INTEGER NOT NULL DEFAULT 0,
+  lexical_status TEXT NOT NULL DEFAULT 'pending',
+  vector_status TEXT NOT NULL DEFAULT 'pending',
+  graph_status TEXT NOT NULL DEFAULT 'pending',
+  head_status TEXT NOT NULL DEFAULT 'pending',
+  indexed_revision INTEGER NOT NULL DEFAULT 0,
+  indexed_hash TEXT NOT NULL DEFAULT '',
   last_error TEXT NOT NULL DEFAULT '',
-  finalize_pending INTEGER NOT NULL DEFAULT 0,
-  finalize_table_name TEXT NOT NULL DEFAULT '',
-  finalize_mode TEXT NOT NULL DEFAULT '',
-  finalize_status TEXT NOT NULL DEFAULT '',
-  finalize_revision INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS wiki_search_rebuild_checkpoint (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  generation INTEGER NOT NULL,
+  fingerprint TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'building',
+  execution_mode TEXT NOT NULL DEFAULT 'balanced',
+  last_doc_pk INTEGER NOT NULL DEFAULT 0,
+  total_docs INTEGER NOT NULL DEFAULT 0,
+  processed_docs INTEGER NOT NULL DEFAULT 0,
+  stats_json TEXT NOT NULL DEFAULT '{}',
+  started_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS wiki_vector_state (
-  id INTEGER PRIMARY KEY CHECK (id = 1),
-  requires_full_rebuild INTEGER NOT NULL DEFAULT 0,
-  reason TEXT NOT NULL DEFAULT '',
-  generation INTEGER NOT NULL DEFAULT 0,
-  indexed_table_name TEXT NOT NULL DEFAULT '',
-  updated_at TEXT NOT NULL DEFAULT ''
+CREATE TABLE IF NOT EXISTS search_index_sync_queue (
+  id TEXT PRIMARY KEY,
+  doc_id TEXT NOT NULL UNIQUE,
+  op TEXT NOT NULL,
+  target_revision INTEGER NOT NULL DEFAULT 0,
+  target_content_hash TEXT NOT NULL DEFAULT '',
+  target_path TEXT NOT NULL DEFAULT '',
+  target_layer TEXT NOT NULL DEFAULT '',
+  required_mask INTEGER NOT NULL DEFAULT 0,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_wiki_docs_layer_type ON wiki_docs(layer, type);
 CREATE INDEX IF NOT EXISTS idx_wiki_docs_path ON wiki_docs(path);
@@ -786,145 +819,24 @@ CREATE INDEX IF NOT EXISTS idx_wiki_folders_layer_path ON wiki_folders(layer, pa
 CREATE INDEX IF NOT EXISTS idx_wiki_change_sets_status ON wiki_change_sets(status, updated_at);
 CREATE INDEX IF NOT EXISTS idx_wiki_change_set_items_set ON wiki_change_set_items(change_set_id, position);
 CREATE INDEX IF NOT EXISTS idx_wiki_lint_findings_run ON wiki_lint_findings(run_id, code, path);
+CREATE INDEX IF NOT EXISTS idx_wiki_assets_path ON wiki_assets(path);
+CREATE INDEX IF NOT EXISTS idx_wiki_assets_owner ON wiki_assets(owner_doc_id);
+CREATE INDEX IF NOT EXISTS idx_wiki_docs_sidebar ON wiki_docs(layer, category, sort_order, path);
+CREATE INDEX IF NOT EXISTS idx_wiki_search_doc_state_status
+  ON wiki_search_doc_state(lexical_status, vector_status, graph_status, head_status);
+CREATE INDEX IF NOT EXISTS idx_search_index_sync_queue_ready
+  ON search_index_sync_queue(created_at, id);
 `;
 }
 
-function dedupeVectorSyncQueue(db) {
-  const duplicates = db.prepare(
-    `SELECT doc_id
-     FROM vector_sync_queue
-     GROUP BY doc_id
-     HAVING COUNT(*) > 1`
-  ).all();
-  if (!duplicates.length) return;
-
-  const selectRows = db.prepare('SELECT * FROM vector_sync_queue WHERE doc_id = ? ORDER BY created_at ASC, updated_at ASC');
-  const deleteRows = db.prepare('DELETE FROM vector_sync_queue WHERE doc_id = ?');
-  const insertRow = db.prepare(
-    `INSERT INTO vector_sync_queue(id, doc_id, op, attempts, last_error, created_at, updated_at)
-     VALUES (@id, @doc_id, @op, @attempts, @last_error, @created_at, @updated_at)`
-  );
-
-  const mergeDuplicates = db.transaction(() => {
-    for (const item of duplicates) {
-      const rows = selectRows.all(item.doc_id);
-      if (!rows.length) continue;
-      const createdAt = rows.reduce((min, row) => String(row.created_at || '') < min ? String(row.created_at || '') : min, String(rows[0].created_at || isoNow()));
-      const updatedAt = rows.reduce((max, row) => String(row.updated_at || '') > max ? String(row.updated_at || '') : max, String(rows[0].updated_at || isoNow()));
-      const lastErrorRow = [...rows].reverse().find((row) => String(row.last_error || '').trim());
-      deleteRows.run(item.doc_id);
-      insertRow.run({
-        id: randomId('vsq'),
-        doc_id: item.doc_id,
-        op: rows.some((row) => row.op === 'delete') ? 'delete' : 'upsert',
-        attempts: Math.max(0, ...rows.map((row) => Number(row.attempts || 0))),
-        last_error: String(lastErrorRow?.last_error || '').slice(0, 1000),
-        created_at: createdAt || isoNow(),
-        updated_at: updatedAt || isoNow()
-      });
-    }
-  });
-  mergeDuplicates();
-}
-
-function ensureVectorSyncQueueIndexes(db) {
-  dedupeVectorSyncQueue(db);
-  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_vector_sync_queue_doc_id ON vector_sync_queue(doc_id)');
-  db.exec('CREATE INDEX IF NOT EXISTS idx_vector_sync_queue_updated ON vector_sync_queue(updated_at)');
-  db.exec('CREATE INDEX IF NOT EXISTS idx_vector_sync_queue_created ON vector_sync_queue(created_at, id)');
-  db.exec('CREATE INDEX IF NOT EXISTS idx_vector_sync_queue_ready ON vector_sync_queue(finalize_pending, created_at, id)');
-}
-
-function ensureWikiAssetsOwnerScope(db) {
-  const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'wiki_assets'").get();
-  const sql = String(row?.sql || '');
-  const ownerScoped = /UNIQUE\s*\(\s*owner_doc_id\s*,\s*path\s*\)/i.test(sql);
-  if (!ownerScoped) {
-    const migrate = db.transaction(() => {
-      db.exec('ALTER TABLE wiki_assets RENAME TO wiki_assets_legacy_owner_scope');
-      db.exec(`CREATE TABLE wiki_assets (
-        id TEXT PRIMARY KEY,
-        owner_doc_id TEXT NOT NULL DEFAULT '',
-        path TEXT NOT NULL,
-        source_uri TEXT NOT NULL DEFAULT '',
-        mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
-        role TEXT NOT NULL DEFAULT 'attachment',
-        byte_size INTEGER NOT NULL DEFAULT 0,
-        content_hash TEXT NOT NULL DEFAULT '',
-        local_path TEXT NOT NULL DEFAULT '',
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL,
-        UNIQUE(owner_doc_id, path)
-      )`);
-      db.exec(`INSERT INTO wiki_assets(
-        id, owner_doc_id, path, source_uri, mime_type, role, byte_size,
-        content_hash, local_path, created_at, updated_at
-      )
-      SELECT id, COALESCE(owner_doc_id, ''), path, source_uri, mime_type, role, byte_size,
-             content_hash, local_path, created_at, updated_at
-      FROM wiki_assets_legacy_owner_scope`);
-      db.exec('DROP TABLE wiki_assets_legacy_owner_scope');
-    });
-    migrate();
-  }
-  db.exec('CREATE INDEX IF NOT EXISTS idx_wiki_assets_path ON wiki_assets(path)');
-  db.exec('CREATE INDEX IF NOT EXISTS idx_wiki_assets_owner ON wiki_assets(owner_doc_id)');
-}
-
-function initSchema(db, options: any = {}) {
+function initSchema(db, _options: any = {}) {
   db.exec(createSchemaSql());
-  ensureWikiAssetsOwnerScope(db);
-  ensureTableColumn(db, 'wiki_vector_state', 'generation', 'INTEGER NOT NULL DEFAULT 0');
-  ensureTableColumn(db, 'wiki_vector_state', 'indexed_table_name', "TEXT NOT NULL DEFAULT ''");
   db.prepare(
-    `INSERT OR IGNORE INTO wiki_vector_state(
-       id, requires_full_rebuild, reason, generation, indexed_table_name, updated_at
-     ) VALUES (1, 0, '', 0, '', '')`
-  ).run();
-  ensureTableColumn(db, 'vector_sync_queue', 'finalize_pending', 'INTEGER NOT NULL DEFAULT 0');
-  ensureTableColumn(db, 'vector_sync_queue', 'finalize_table_name', "TEXT NOT NULL DEFAULT ''");
-  ensureTableColumn(db, 'vector_sync_queue', 'finalize_mode', "TEXT NOT NULL DEFAULT ''");
-  ensureTableColumn(db, 'vector_sync_queue', 'finalize_status', "TEXT NOT NULL DEFAULT ''");
-  ensureTableColumn(db, 'vector_sync_queue', 'finalize_revision', 'INTEGER NOT NULL DEFAULT 0');
-  ensureVectorSyncQueueIndexes(db);
-  db.exec('DROP TABLE IF EXISTS wiki_draft_changes; DROP TABLE IF EXISTS wiki_draft_sets;');
-  ensureWikiDocColumn(db, 'category', "TEXT NOT NULL DEFAULT ''");
-  ensureWikiDocColumn(db, 'sort_order', 'INTEGER NOT NULL DEFAULT 0');
-  ensureWikiDocColumn(db, 'vector_indexed_revision', 'INTEGER NOT NULL DEFAULT 0');
-  ensureWikiDocColumn(db, 'management_mode', "TEXT NOT NULL DEFAULT 'hybrid'");
-  ensureWikiDocColumn(db, 'freshness_status', "TEXT NOT NULL DEFAULT 'current'");
-  ensureTableColumn(db, 'wiki_change_sets', 'review_note', "TEXT NOT NULL DEFAULT ''");
-  ensureTableColumn(db, 'wiki_change_sets', 'rejection_reason', "TEXT NOT NULL DEFAULT ''");
-  ensureTableColumn(db, 'wiki_change_sets', 'coverage_json', "TEXT NOT NULL DEFAULT '{}'");
-  ensureTableColumn(db, 'wiki_change_set_items', 'base_revision', 'INTEGER NOT NULL DEFAULT 0');
-  ensureTableColumn(db, 'wiki_change_set_items', 'base_snapshot_json', "TEXT NOT NULL DEFAULT '{}'");
-  ensureTableColumn(db, 'wiki_change_set_items', 'sort_order', 'INTEGER NOT NULL DEFAULT 0');
-  db.prepare(
-    `UPDATE wiki_docs
-     SET freshness_status = CASE WHEN status = 'stale' THEN 'needs_refresh' ELSE freshness_status END,
-         status = CASE WHEN status = 'stale' THEN 'active' ELSE status END,
-         management_mode = CASE
-           WHEN layer = 'raw' THEN 'source'
-           WHEN layer IN ('schema', 'system') THEN 'system'
-           WHEN management_mode NOT IN ('llm_managed', 'human_curated', 'hybrid') THEN 'hybrid'
-           ELSE management_mode
-         END`
-  ).run();
-  ensureWikiSearchTables(db, {
-    deferRebuild: true,
-    filePath: options.filePath
-  });
-  db.prepare(
-    `UPDATE wiki_docs
-     SET type = CASE WHEN path LIKE 'wiki/sources/%' THEN 'source_summary' ELSE 'concept' END,
-         category = CASE
-           WHEN category IN ('', 'page') THEN CASE WHEN path LIKE 'wiki/sources/%' THEN 'source_summary' ELSE 'concept' END
-           ELSE category
-         END
-     WHERE type = 'page'`
-  ).run();
-  db.exec('CREATE INDEX IF NOT EXISTS idx_wiki_docs_sidebar ON wiki_docs(layer, category, sort_order, path)');
-  db.exec('DROP TABLE IF EXISTS wiki_revisions');
+    `INSERT OR IGNORE INTO wiki_search_state(
+       id, schema_version, active_generation, building_generation,
+       requires_full_rebuild, reason, active_manifest_json, last_verified_at, updated_at
+     ) VALUES (1, ?, 0, 0, 1, 'initial_v2_build', '{}', '', ?)`
+  ).run(WIKI_SEARCH_SCHEMA_VERSION, isoNow());
 }
 
 function initWikiSchema(db, options: any = {}) {
@@ -933,274 +845,12 @@ function initWikiSchema(db, options: any = {}) {
 
 registerAppDbInitializer('wiki', initWikiSchema);
 
-const pendingSearchRebuilds = new Map();
-
-function searchRebuildKey(filePath) {
-  const value = String(filePath || '').trim();
-  return value ? path.resolve(value) : '';
-}
-
-function markSearchRebuildPending(filePath, reasons = [], meta: any = {}) {
-  const key = searchRebuildKey(filePath);
-  if (!key) return false;
-  const existing = pendingSearchRebuilds.get(key) || {};
-  const nextReasons = [
-    ...new Set([
-      ...(Array.isArray(existing.reasons) ? existing.reasons : []),
-      ...(Array.isArray(reasons) ? reasons : [reasons]).map((reason) => String(reason || '').trim()).filter(Boolean)
-    ])
-  ];
-  pendingSearchRebuilds.set(key, {
-    ...existing,
-    key,
-    filePath: key,
-    pending: true,
-    reasons: nextReasons,
-    meta: { ...(existing.meta || {}), ...(meta || {}) },
-    updatedAt: isoNow()
-  });
-  return true;
-}
-
-function wikiSearchIndexStatus(dataRoot, config: any = {}) {
-  const key = searchRebuildKey(wikiDbPath(dataRoot, config));
-  const pending = key ? pendingSearchRebuilds.get(key) : null;
-  return {
-    pending: Boolean(pending),
-    scheduled: Boolean(pending?.timer),
-    running: Boolean(pending?.running),
-    reasons: Array.isArray(pending?.reasons) ? pending.reasons : [],
-    error: String(pending?.lastError || ''),
-    updatedAt: String(pending?.updatedAt || '')
-  };
-}
-
-function delay(ms) {
-  return new Promise((resolve) => {
-    setTimeout(resolve, Math.max(0, Number(ms || 0) || 0));
-  });
-}
-
-function sqliteTableSql(db, tableName) {
-  const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(tableName);
-  return String(row?.sql || '');
-}
-
-function ftsRowCount(db, tableName) {
-  try {
-    return Number(db.prepare(`SELECT COUNT(*) AS n FROM ${tableName}`).get().n || 0);
-  } catch {
-    return -1;
-  }
-}
-
-function ensureWikiSearchTables(db, options: any = {}) {
-  const ftsSql = sqliteTableSql(db, 'wiki_docs_fts');
-  let rebuild = false;
-  const reasons = [];
-  if (!ftsSql || !ftsSql.includes('body_markdown') || !ftsSql.includes(WIKI_FTS_TOKENCHARS)) {
-    db.exec('DROP TABLE IF EXISTS wiki_docs_fts');
-    db.exec(`${WIKI_DOCS_FTS_SQL};`);
-    rebuild = true;
-    reasons.push('wiki_docs_fts_schema');
-  }
-
-  const trigramSql = sqliteTableSql(db, 'wiki_docs_trigram_fts');
-  if (!trigramSql || !trigramSql.includes('tokenize = "trigram"')) {
-    db.exec('DROP TABLE IF EXISTS wiki_docs_trigram_fts');
-    db.exec(`${WIKI_DOCS_TRIGRAM_FTS_SQL};`);
-    rebuild = true;
-    reasons.push('wiki_docs_trigram_fts_schema');
-  }
-
-  const docCount = Number(db.prepare('SELECT COUNT(*) AS n FROM wiki_docs').get().n || 0);
-  const ftsCount = ftsRowCount(db, 'wiki_docs_fts');
-  const trigramCount = ftsRowCount(db, 'wiki_docs_trigram_fts');
-  if (ftsCount !== docCount || trigramCount !== docCount) {
-    rebuild = true;
-    reasons.push('fts_row_count_mismatch');
-  }
-  if (!rebuild) return;
-  if (options.deferRebuild === true && markSearchRebuildPending(options.filePath, reasons, {
-    docCount,
-    ftsCount,
-    trigramCount
-  })) {
-    return;
-  }
-  rebuildSearchIndexes(db);
-}
-
-function ensureWikiDocColumn(db, columnName, definition) {
-  ensureTableColumn(db, 'wiki_docs', columnName, definition);
-}
-
-function ensureTableColumn(db, tableName, columnName, definition) {
-  const rows = db.prepare(`PRAGMA table_info(${tableName})`).all();
-  if (rows.some((row) => row.name === columnName)) return;
-  db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${definition}`);
-}
-
 function getDocByPath(db, docPath) {
   return db.prepare('SELECT * FROM wiki_docs WHERE path = ?').get(docPath);
 }
 
 function getDocById(db, id) {
   return db.prepare('SELECT * FROM wiki_docs WHERE id = ? OR path = ?').get(id, id);
-}
-
-function createFtsStatements(db) {
-  return {
-    deleteFts: db.prepare('DELETE FROM wiki_docs_fts WHERE doc_id = ?'),
-    insertFts: db.prepare(
-      'INSERT INTO wiki_docs_fts(doc_id, title, summary, body_text, body_markdown, tags_text) VALUES (?, ?, ?, ?, ?, ?)'
-    ),
-    deleteTrigramFts: db.prepare('DELETE FROM wiki_docs_trigram_fts WHERE doc_id = ?'),
-    insertTrigramFts: db.prepare(
-      'INSERT INTO wiki_docs_trigram_fts(doc_id, body_markdown) VALUES (?, ?)'
-    )
-  };
-}
-
-function insertFts(db, doc, statements: any = null) {
-  const ftsStatements = statements || createFtsStatements(db);
-  ftsStatements.deleteFts.run(doc.id);
-  ftsStatements.insertFts.run(doc.id, doc.title, doc.summary, doc.body_text, doc.body_markdown, doc.tags_text);
-  ftsStatements.deleteTrigramFts.run(doc.id);
-  ftsStatements.insertTrigramFts.run(doc.id, doc.body_markdown);
-}
-
-function deleteFts(db, docId, statements: any = null) {
-  const ftsStatements = statements || createFtsStatements(db);
-  ftsStatements.deleteFts.run(docId);
-  ftsStatements.deleteTrigramFts.run(docId);
-}
-
-function rebuildSearchIndexes(db, options: any = {}) {
-  db.prepare('DELETE FROM wiki_docs_fts').run();
-  db.prepare('DELETE FROM wiki_docs_trigram_fts').run();
-  const batchSize = Math.max(1, Math.min(5000, Number(options.batchSize || FTS_REBUILD_BATCH_SIZE) || FTS_REBUILD_BATCH_SIZE));
-  const totalDocs = Number(db.prepare('SELECT COUNT(*) AS n FROM wiki_docs').get().n || 0);
-  const selectBatch = db.prepare(
-    `SELECT *
-     FROM wiki_docs
-     WHERE doc_pk > @afterDocPk
-     ORDER BY doc_pk ASC
-     LIMIT @limit`
-  );
-  const ftsStatements = createFtsStatements(db);
-  let afterDocPk = 0;
-  let indexed = 0;
-  let batchIndex = 0;
-  appendEvent(db, 'fts_rebuild_start', '', 'Rebuilding wiki search indexes', { total_docs: totalDocs, batch_size: batchSize });
-  while (true) {
-    const docs = selectBatch.all({ afterDocPk, limit: batchSize });
-    if (!docs.length) break;
-    batchIndex += 1;
-    for (const doc of docs) {
-      insertFts(db, doc, ftsStatements);
-      afterDocPk = Math.max(afterDocPk, Number(doc.doc_pk || 0));
-      indexed += 1;
-    }
-    if (batchIndex === 1 || indexed >= totalDocs || batchIndex % 10 === 0) {
-      appendEvent(db, 'fts_rebuild_progress', '', 'Rebuilding wiki search indexes', {
-        indexed_docs: indexed,
-        total_docs: totalDocs,
-        batch: batchIndex
-      });
-    }
-  }
-  appendEvent(db, 'fts_rebuild_done', '', 'Rebuilt wiki search indexes', { indexed_docs: indexed, total_docs: totalDocs });
-}
-
-async function rebuildSearchIndexesIncremental(dataRoot, config: any = {}, options: any = {}) {
-  const db = openWikiDb(dataRoot, config);
-  db.prepare('DELETE FROM wiki_docs_fts').run();
-  db.prepare('DELETE FROM wiki_docs_trigram_fts').run();
-  const batchSize = Math.max(
-    1,
-    Math.min(1000, Number(options.batchSize || DEFERRED_FTS_REBUILD_BATCH_SIZE) || DEFERRED_FTS_REBUILD_BATCH_SIZE)
-  );
-  const yieldMs = Math.max(0, Math.min(1000, Number(options.yieldMs ?? 10) || 0));
-  const totalDocs = Number(db.prepare('SELECT COUNT(*) AS n FROM wiki_docs').get().n || 0);
-  const selectBatch = db.prepare(
-    `SELECT *
-     FROM wiki_docs
-     WHERE doc_pk > @afterDocPk
-     ORDER BY doc_pk ASC
-     LIMIT @limit`
-  );
-  const ftsStatements = createFtsStatements(db);
-  let afterDocPk = 0;
-  let indexed = 0;
-  let batchIndex = 0;
-  appendEvent(db, 'fts_rebuild_deferred_start', '', 'Deferred wiki search index rebuild started', { total_docs: totalDocs, batch_size: batchSize });
-  while (true) {
-    const docs = selectBatch.all({ afterDocPk, limit: batchSize });
-    if (!docs.length) break;
-    batchIndex += 1;
-    for (const doc of docs) {
-      insertFts(db, doc, ftsStatements);
-      afterDocPk = Math.max(afterDocPk, Number(doc.doc_pk || 0));
-      indexed += 1;
-    }
-    if (batchIndex === 1 || indexed >= totalDocs || batchIndex % 10 === 0) {
-      appendEvent(db, 'fts_rebuild_deferred_progress', '', 'Deferred wiki search index rebuild progress', {
-        indexed_docs: indexed,
-        total_docs: totalDocs,
-        batch: batchIndex
-      });
-    }
-    if (yieldMs > 0 && indexed < totalDocs) {
-      await delay(yieldMs);
-    }
-  }
-  appendEvent(db, 'fts_rebuild_deferred_done', '', 'Deferred wiki search index rebuild done', { indexed_docs: indexed, total_docs: totalDocs });
-  return { ok: true, indexed, totalDocs };
-}
-
-async function runDeferredSearchRebuild(key, dataRoot, config: any = {}, options: any = {}) {
-  const pending = pendingSearchRebuilds.get(key);
-  if (!pending || pending.running) return { ok: false, reason: 'not_pending' };
-  pending.running = true;
-  pending.timer = null;
-  pending.updatedAt = isoNow();
-  pendingSearchRebuilds.set(key, pending);
-  try {
-    const out = await rebuildSearchIndexesIncremental(dataRoot, config, options);
-    pendingSearchRebuilds.delete(key);
-    return out;
-  } catch (err) {
-    pending.running = false;
-    pending.lastError = err && err.message ? err.message : String(err || 'fts_rebuild_failed');
-    pending.updatedAt = isoNow();
-    pendingSearchRebuilds.set(key, pending);
-    return { ok: false, error: pending.lastError };
-  }
-}
-
-function scheduleDeferredSearchRebuild(dataRoot, config: any = {}, options: any = {}) {
-  const key = searchRebuildKey(wikiDbPath(dataRoot, config));
-  const pending = key ? pendingSearchRebuilds.get(key) : null;
-  if (!pending) return { scheduled: false, pending: false };
-  if (pending.running) return { scheduled: false, pending: true, running: true };
-  if (pending.timer) return { scheduled: true, pending: true, running: false };
-  const delayMs = Math.max(0, Math.min(60000, Number(options.delayMs ?? DEFERRED_FTS_REBUILD_DELAY_MS) || 0));
-  pending.timer = setTimeout(() => {
-    runDeferredSearchRebuild(key, dataRoot, config, {
-      batchSize: options.batchSize || DEFERRED_FTS_REBUILD_BATCH_SIZE,
-      yieldMs: options.yieldMs ?? 10
-    }).catch(() => {});
-  }, delayMs);
-  if (typeof pending.timer.unref === 'function') pending.timer.unref();
-  pending.updatedAt = isoNow();
-  pendingSearchRebuilds.set(key, pending);
-  return {
-    scheduled: true,
-    pending: true,
-    running: false,
-    reasons: Array.isArray(pending.reasons) ? pending.reasons : []
-  };
 }
 
 function appendEvent(db, eventType, docId, message, meta: any = {}) {
@@ -1220,92 +870,88 @@ function appendEvent(db, eventType, docId, message, meta: any = {}) {
   return row;
 }
 
-function wikiVectorRebuildState(db) {
-  const row = db.prepare(
-    `SELECT requires_full_rebuild, reason, generation, indexed_table_name, updated_at
-     FROM wiki_vector_state WHERE id = 1`
-  ).get();
-  return {
-    required: Number(row?.requires_full_rebuild || 0) === 1,
-    reason: String(row?.reason || ''),
-    generation: Math.max(0, Number(row?.generation || 0)),
-    indexedTableName: String(row?.indexed_table_name || ''),
-    updatedAt: String(row?.updated_at || '')
-  };
+function searchProjectionMask(doc, op = 'upsert') {
+  if (op === 'delete' || String(doc?.status || 'active') !== 'active') return 8;
+  const layer = String(doc?.layer || 'wiki');
+  if (layer === 'wiki') return 15;
+  if (layer === 'raw') return 13;
+  return 9;
 }
 
-function markWikiVectorFullRebuildRequired(db, reason = 'vector_state_dirty') {
-  db.prepare(
-    `INSERT INTO wiki_vector_state(id, requires_full_rebuild, reason, generation, updated_at)
-     VALUES (1, 1, ?, 1, ?)
-     ON CONFLICT(id) DO UPDATE SET
-       requires_full_rebuild = 1,
-       reason = excluded.reason,
-       generation = wiki_vector_state.generation + 1,
-       updated_at = excluded.updated_at`
-  ).run(String(reason || 'vector_state_dirty'), isoNow());
-  return wikiVectorRebuildState(db);
-}
-
-function clearWikiVectorFullRebuildRequired(db, expectedGeneration, indexedTableName) {
-  const out = db.prepare(
-    `UPDATE wiki_vector_state
-     SET requires_full_rebuild = 0, reason = '', indexed_table_name = ?, updated_at = ?
-     WHERE id = 1 AND generation = ?`
-  ).run(
-    String(indexedTableName || ''),
-    isoNow(),
-    Math.max(0, Number(expectedGeneration || 0))
-  );
-  return Number(out.changes || 0) === 1;
-}
-
-function recordWikiVectorIndexedTable(db, tableName, expectedGeneration) {
-  const cleanTableName = String(tableName || '').trim();
-  if (!cleanTableName) return false;
-  const out = db.prepare(
-    `UPDATE wiki_vector_state
-     SET indexed_table_name = ?, updated_at = ?
-     WHERE id = 1 AND requires_full_rebuild = 0 AND generation = ?`
-  ).run(cleanTableName, isoNow(), Math.max(0, Number(expectedGeneration || 0)));
-  return Number(out.changes || 0) === 1;
-}
-
-function queueVectorSync(db, docId, op) {
-  const cleanDocId = String(docId || '').trim();
-  if (!cleanDocId) return null;
+function queueSearchIndex(db, docOrId, op = 'upsert', options: any = {}) {
+  const doc = docOrId && typeof docOrId === 'object' ? docOrId : null;
+  const docId = String(doc?.id || doc?.doc_id || docOrId || '').trim();
+  if (!docId) return null;
   const cleanOp = op === 'delete' ? 'delete' : 'upsert';
   const now = isoNow();
+  const revision = Math.max(0, Number(options.revision ?? doc?.revision ?? 0));
+  const contentHash = String(options.contentHash ?? doc?.content_hash ?? '');
+  const docPath = String(options.path ?? doc?.path ?? '');
+  const layer = String(options.layer ?? doc?.layer ?? '');
+  const requiredMask = Math.max(0, Number(options.requiredMask ?? searchProjectionMask(doc || { layer }, cleanOp)));
   db.prepare(
-    `INSERT INTO vector_sync_queue(id, doc_id, op, attempts, last_error, created_at, updated_at)
-     VALUES (@id, @doc_id, @op, 0, '', @created_at, @updated_at)`
-    + ` ON CONFLICT(doc_id) DO UPDATE SET
-        id = excluded.id,
-        op = CASE
-          WHEN excluded.op = 'delete' THEN 'delete'
-          WHEN vector_sync_queue.op = 'delete' THEN 'delete'
-          ELSE 'upsert'
-        END,
-        attempts = 0,
-        last_error = '',
-        finalize_pending = 0,
-        finalize_table_name = '',
-        finalize_mode = '',
-        finalize_status = '',
-        finalize_revision = 0,
-        created_at = CASE
-          WHEN excluded.created_at > vector_sync_queue.created_at THEN excluded.created_at
-          ELSE vector_sync_queue.created_at || '~'
-        END,
-        updated_at = excluded.updated_at`
+    `INSERT INTO search_index_sync_queue(
+       id, doc_id, op, target_revision, target_content_hash, target_path, target_layer,
+       required_mask, attempts, last_error, created_at, updated_at
+     ) VALUES (
+       @id, @doc_id, @op, @target_revision, @target_content_hash, @target_path, @target_layer,
+       @required_mask, 0, '', @created_at, @updated_at
+     )
+     ON CONFLICT(doc_id) DO UPDATE SET
+       id = excluded.id,
+       op = excluded.op,
+       target_revision = excluded.target_revision,
+       target_content_hash = excluded.target_content_hash,
+       target_path = excluded.target_path,
+       target_layer = excluded.target_layer,
+       required_mask = excluded.required_mask,
+       attempts = 0,
+       last_error = '',
+       updated_at = excluded.updated_at`
   ).run({
-    id: randomId('vsq'),
-    doc_id: cleanDocId,
+    id: randomId('sisq'),
+    doc_id: docId,
     op: cleanOp,
+    target_revision: revision,
+    target_content_hash: contentHash,
+    target_path: docPath,
+    target_layer: layer,
+    required_mask: requiredMask,
     created_at: now,
     updated_at: now
   });
-  return cleanDocId;
+  db.prepare(
+    `INSERT INTO wiki_search_doc_state(
+       doc_id, target_revision, target_hash, target_generation,
+       lexical_status, vector_status, graph_status, head_status,
+       indexed_revision, indexed_hash, last_error, updated_at
+     ) VALUES (?, ?, ?, 0, 'pending', 'pending', 'pending', 'pending', 0, '', '', ?)
+     ON CONFLICT(doc_id) DO UPDATE SET
+       target_revision = excluded.target_revision,
+       target_hash = excluded.target_hash,
+       lexical_status = 'pending',
+       vector_status = 'pending',
+       graph_status = 'pending',
+       head_status = 'pending',
+       last_error = '',
+       updated_at = excluded.updated_at`
+  ).run(docId, revision, contentHash, now);
+  return docId;
+}
+
+function queueSearchGraphDependents(db, doc) {
+  const docId = String(doc?.id || '').trim();
+  const docPath = String(doc?.path || '').trim();
+  if (!docId && !docPath) return 0;
+  const rows = db.prepare(
+    `SELECT DISTINCT d.*
+     FROM wiki_docs d
+     JOIN wiki_links l ON l.from_doc_id = d.id
+     WHERE d.status = 'active'
+       AND (l.to_doc_id = ? OR l.target_path = ?)`
+  ).all(docId, docPath);
+  for (const row of rows) queueSearchIndex(db, row, 'upsert', { requiredMask: 12 });
+  return rows.length;
 }
 
 function rebuildLinks(db, doc) {
@@ -1600,31 +1246,23 @@ function insertDocRow(db, input, options: any = {}) {
     created_at: options.createdAt || now,
     updated_at: options.updatedAt || now
   };
-  if (row.layer === 'wiki' && options.vectorSyncEnabled === false) {
-    row.vector_status = 'skipped';
-    row.vector_hash = '';
-    row.vector_indexed_revision = 0;
-  }
   db.prepare(
     `INSERT INTO wiki_docs(
       id, layer, type, path, category, sort_order, title, source_uri, mime_type, output_format, body_markdown, body_text, summary,
-      tags_json, tags_text, status, management_mode, freshness_status, immutable, content_hash, source_revision, vector_hash, vector_status,
-      vector_updated_at, vector_indexed_revision, revision, created_at, updated_at
+      tags_json, tags_text, status, management_mode, freshness_status, immutable, content_hash, source_revision,
+      revision, created_at, updated_at
     ) VALUES (
       @id, @layer, @type, @path, @category, @sort_order, @title, @source_uri, @mime_type, @output_format, @body_markdown, @body_text, @summary,
-      @tags_json, @tags_text, @status, @management_mode, @freshness_status, @immutable, @content_hash, @source_revision, @vector_hash, @vector_status,
-      @vector_updated_at, @vector_indexed_revision, @revision, @created_at, @updated_at
+      @tags_json, @tags_text, @status, @management_mode, @freshness_status, @immutable, @content_hash, @source_revision,
+      @revision, @created_at, @updated_at
     )`
   ).run(row);
-  insertFts(db, row, options.ftsStatements || null);
   rebuildLinks(db, row);
   rebuildClaimsAndEvidence(db, row, input.claims || input.wiki_claims, input.evidence || input.wiki_evidence);
   rebuildSourceLinks(db, row, input);
   upsertAssets(db, row);
-  if (row.layer === 'wiki' && options.vectorSyncEnabled !== false) queueVectorSync(db, row.id, 'upsert');
-  if (row.layer === 'wiki' && options.vectorSyncEnabled === false) {
-    markWikiVectorFullRebuildRequired(db, 'embedding_disabled_write');
-  }
+  queueSearchIndex(db, row, 'upsert');
+  queueSearchGraphDependents(db, row);
   appendEvent(db, 'doc_create', row.id, `Created ${row.path}`, { path: row.path, type: row.type });
   return row;
 }
@@ -1695,9 +1333,6 @@ function updateDocRow(db, idOrPath, patch, options: any = {}) {
     content_hash: sha256(bodyMarkdown),
     source_revision: Math.max(1, Number(sourceRevisionValue || 1) || 1),
     revision: nextRevision,
-    vector_status: existing.layer === 'wiki' && options.vectorSyncEnabled !== false ? 'pending' : 'skipped',
-    vector_hash: '',
-    vector_indexed_revision: 0,
     updated_at: now
   };
   db.prepare(
@@ -1708,11 +1343,9 @@ function updateDocRow(db, idOrPath, patch, options: any = {}) {
       tags_json = @tags_json, tags_text = @tags_text, status = @status,
       management_mode = @management_mode, freshness_status = @freshness_status,
       content_hash = @content_hash, source_revision = @source_revision,
-      revision = @revision, updated_at = @updated_at, vector_status = @vector_status,
-      vector_hash = @vector_hash, vector_indexed_revision = @vector_indexed_revision
+      revision = @revision, updated_at = @updated_at
      WHERE id = @id`
   ).run(row);
-  insertFts(db, row, options.ftsStatements || null);
   rebuildLinks(db, row);
   const claimsExplicit = hasArrayPatch(patch, ['claims', 'wiki_claims']);
   const evidenceExplicit = hasArrayPatch(patch, ['evidence', 'wiki_evidence']);
@@ -1725,17 +1358,15 @@ function updateDocRow(db, idOrPath, patch, options: any = {}) {
   rebuildClaimsAndEvidence(db, row, preservedClaims, preservedEvidence);
   rebuildSourceLinks(db, row, patch);
   upsertAssets(db, row);
-  if (row.layer === 'wiki' && options.vectorSyncEnabled !== false) queueVectorSync(db, row.id, 'upsert');
-  if (row.layer === 'wiki' && options.vectorSyncEnabled === false) {
-    markWikiVectorFullRebuildRequired(db, 'embedding_disabled_write');
-  }
+  queueSearchIndex(db, row, 'upsert');
+  queueSearchGraphDependents(db, existing);
+  if (String(existing.path || '') !== String(row.path || '')) queueSearchGraphDependents(db, row);
   appendEvent(db, 'doc_update', row.id, `Updated ${row.path}`, { path: row.path, revision: nextRevision });
   return getDocById(db, row.id);
 }
 
 function createDocDeleteStatements(db) {
   return {
-    ...createFtsStatements(db),
     deleteLinks: db.prepare('DELETE FROM wiki_links WHERE from_doc_id = ?'),
     clearIncomingLinks: db.prepare("UPDATE wiki_links SET to_doc_id = '' WHERE to_doc_id = ?"),
     clearEvidenceSourceDoc: db.prepare("UPDATE wiki_evidence SET source_doc_id = '' WHERE source_doc_id = ?"),
@@ -1744,7 +1375,6 @@ function createDocDeleteStatements(db) {
     deleteEvidence: db.prepare('DELETE FROM wiki_evidence WHERE doc_id = ?'),
     deleteSourceLinksForWiki: db.prepare('DELETE FROM wiki_source_links WHERE wiki_doc_id = ?'),
     deleteAssets: db.prepare('DELETE FROM wiki_assets WHERE owner_doc_id = ?'),
-    deleteVectorQueue: db.prepare('DELETE FROM vector_sync_queue WHERE doc_id = ?'),
     deleteDoc: db.prepare('DELETE FROM wiki_docs WHERE id = ?')
   };
 }
@@ -1758,9 +1388,10 @@ function deleteDocRow(db, idOrPath, hardDelete = true, options: any = {}) {
   if (!hardDelete) {
     return updateDocRow(db, existing.id, { status: 'archived' }, {
       changeSummary: 'archive',
-      vectorSyncEnabled: options.vectorSyncEnabled
+      searchProjectionEnabled: options.searchProjectionEnabled
     });
   }
+  queueSearchGraphDependents(db, existing);
   const deleteStatements = options.deleteStatements || createDocDeleteStatements(db);
   deleteStatements.deleteLinks.run(existing.id);
   deleteStatements.clearIncomingLinks.run(existing.id);
@@ -1769,22 +1400,25 @@ function deleteDocRow(db, idOrPath, hardDelete = true, options: any = {}) {
   deleteStatements.deleteClaims.run(existing.id);
   deleteStatements.deleteEvidence.run(existing.id);
   if (existing.layer === 'raw') {
-    db.prepare(
-      `UPDATE wiki_docs SET freshness_status = 'needs_refresh', updated_at = ?
+    const staleDocs = db.prepare(
+      `SELECT * FROM wiki_docs
        WHERE layer = 'wiki' AND freshness_status != 'conflict'
          AND id IN (SELECT wiki_doc_id FROM wiki_source_links WHERE raw_path = ?)`
-    ).run(isoNow(), existing.path);
+    ).all(existing.path);
+    const staleAt = isoNow();
+    const markStale = db.prepare(
+      `UPDATE wiki_docs SET freshness_status = 'needs_refresh', updated_at = ? WHERE id = ?`
+    );
+    for (const doc of staleDocs) {
+      markStale.run(staleAt, doc.id);
+      queueSearchIndex(db, { ...doc, freshness_status: 'needs_refresh', updated_at: staleAt }, 'upsert', { requiredMask: 9 });
+    }
   } else {
     deleteStatements.deleteSourceLinksForWiki.run(existing.id);
   }
   deleteStatements.deleteAssets.run(existing.id);
-  deleteStatements.deleteVectorQueue.run(existing.id);
   deleteStatements.deleteDoc.run(existing.id);
-  deleteFts(db, existing.id, deleteStatements);
-  if (existing.layer === 'wiki' && options.vectorSyncEnabled !== false) queueVectorSync(db, existing.id, 'delete');
-  if (existing.layer === 'wiki' && options.vectorSyncEnabled === false) {
-    markWikiVectorFullRebuildRequired(db, 'embedding_disabled_write');
-  }
+  queueSearchIndex(db, existing, 'delete');
   appendEvent(db, 'doc_delete', existing.id, `Deleted ${existing.path}`, { path: existing.path });
   return { ok: true, id: existing.id, path: existing.path };
 }
@@ -1837,19 +1471,14 @@ function moveDocRow(db, idOrPath, input: any = {}, options: any = {}) {
     category,
     sort_order: sortOrder,
     revision: nextRevision,
-    vector_status: existing.layer === 'wiki' && options.vectorSyncEnabled !== false ? 'pending' : 'skipped',
-    vector_hash: '',
-    vector_indexed_revision: 0,
     updated_at: now
   };
   db.prepare(
     `UPDATE wiki_docs SET
       path = @path, title = @title, type = @type, category = @category, sort_order = @sort_order,
-      revision = @revision, updated_at = @updated_at, vector_status = @vector_status,
-      vector_hash = @vector_hash, vector_indexed_revision = @vector_indexed_revision
+      revision = @revision, updated_at = @updated_at
      WHERE id = @id`
   ).run(row);
-  insertFts(db, row);
 
   if (nextPath !== existing.path) {
     db.prepare('UPDATE wiki_links SET target_path = ? WHERE target_path = ?').run(nextPath, existing.path);
@@ -1864,7 +1493,7 @@ function moveDocRow(db, idOrPath, input: any = {}, options: any = {}) {
       if (rewritten !== ref.body_markdown) {
         updateDocRow(db, ref.id, { body_markdown: rewritten }, {
           changeSummary: `rewrite link ${existing.path} -> ${nextPath}`,
-          vectorSyncEnabled: options.vectorSyncEnabled
+          searchProjectionEnabled: options.searchProjectionEnabled
         });
       }
     }
@@ -1873,10 +1502,6 @@ function moveDocRow(db, idOrPath, input: any = {}, options: any = {}) {
   const moved = getDocById(db, existing.id);
   rebuildLinks(db, moved);
   if (recordMutation) {
-    if (moved.layer === 'wiki' && options.vectorSyncEnabled !== false) queueVectorSync(db, existing.id, 'upsert');
-    if (moved.layer === 'wiki' && options.vectorSyncEnabled === false) {
-      markWikiVectorFullRebuildRequired(db, 'embedding_disabled_write');
-    }
     appendEvent(db, 'doc_move', existing.id, `Moved ${existing.path} to ${nextPath}`, {
       old_path: existing.path,
       path: nextPath,
@@ -2069,7 +1694,7 @@ function createWikiFolder(dataRoot, input: any = {}, config = {}) {
 
 function renameWikiFolder(dataRoot, input: any = {}, config = {}) {
   const cfg = normalizeConfig(config);
-  const vectorSyncEnabled = shouldQueueVectorSyncForConfig(cfg);
+  const searchProjectionEnabled = shouldScheduleSearchProjectionForConfig(cfg);
   const out = withDb(dataRoot, cfg, (db) => {
     const tx = db.transaction(() => {
       const oldPath = normalizeFolderPath(input.path || input.oldPath, input.layer || 'wiki');
@@ -2099,7 +1724,7 @@ function renameWikiFolder(dataRoot, input: any = {}, config = {}) {
       const docs = db.prepare("SELECT id, path FROM wiki_docs WHERE path LIKE ? ESCAPE '!'")
         .all(`${escapeSqlLike(oldPath)}/%`);
       for (const doc of docs) {
-        moveDocRow(db, doc.id, { newPath: rewritePathPrefix(doc.path, oldPath, newPath) }, { vectorSyncEnabled });
+        moveDocRow(db, doc.id, { newPath: rewritePathPrefix(doc.path, oldPath, newPath) }, { searchProjectionEnabled });
       }
       appendEvent(db, 'folder_rename', existing?.id || '', `Renamed folder ${oldPath} to ${newPath}`, { old_path: oldPath, path: newPath });
       if (folderLayerFromPath(oldPath) === 'wiki' && docs.length) {
@@ -2110,7 +1735,7 @@ function renameWikiFolder(dataRoot, input: any = {}, config = {}) {
     });
     return tx();
   });
-  scheduleVectorSyncDrain(dataRoot, { limit: 100 }, cfg);
+  scheduleSearchProjectionDrain(dataRoot, { limit: 100 }, cfg);
   return out;
 }
 
@@ -2148,7 +1773,7 @@ function moveWikiFolder(dataRoot, input: any = {}, config = {}) {
 
 function deleteWikiFolder(dataRoot, input: any = {}, config = {}) {
   const cfg = normalizeConfig(config);
-  const vectorSyncEnabled = shouldQueueVectorSyncForConfig(cfg);
+  const searchProjectionEnabled = shouldScheduleSearchProjectionForConfig(cfg);
   const out = withDb(dataRoot, cfg, (db) => {
     const tx = db.transaction(() => {
       const folderPath = normalizeFolderPath(input.path, input.layer || 'wiki');
@@ -2158,7 +1783,7 @@ function deleteWikiFolder(dataRoot, input: any = {}, config = {}) {
       ).all(`${escapeSqlLike(folderPath)}/%`);
       const deleteStatements = createDocDeleteStatements(db);
       for (const doc of childDocs) {
-        deleteDocRow(db, doc.id, true, { vectorSyncEnabled, deleteStatements });
+        deleteDocRow(db, doc.id, true, { searchProjectionEnabled, deleteStatements });
       }
       const folderDelete = db.prepare("DELETE FROM wiki_folders WHERE path = ? OR path LIKE ? ESCAPE '!'")
         .run(folderPath, `${escapeSqlLike(folderPath)}/%`);
@@ -2180,8 +1805,8 @@ function deleteWikiFolder(dataRoot, input: any = {}, config = {}) {
     });
     return tx();
   });
-  if (vectorSyncEnabled && Number(out?.deletedDocs || 0) > 0) {
-    scheduleVectorSyncDrain(dataRoot, { limit: Math.max(100, Number(out.deletedDocs || 0) + 1), delayMs: 25 }, cfg);
+  if (searchProjectionEnabled && Number(out?.deletedDocs || 0) > 0) {
+    scheduleSearchProjectionDrain(dataRoot, { limit: Math.max(100, Number(out.deletedDocs || 0) + 1), delayMs: 25 }, cfg);
   }
   return out;
 }
@@ -2538,7 +2163,7 @@ function markdownImportStatus(onStatus, row: any = {}) {
 
 function importMarkdownFolder(dataRoot, input: any = {}, config = {}) {
   const cfg = normalizeConfig(config);
-  const vectorSyncEnabled = shouldQueueVectorSyncForConfig(cfg);
+  const searchProjectionEnabled = shouldScheduleSearchProjectionForConfig(cfg);
   const shouldCancel = typeof input.shouldCancel === 'function' ? input.shouldCancel : null;
   const onStatus = createMarkdownImportStatusEmitter(input.onStatus);
   const root = markdownImportSourceRoot(input.folderPath || input.folder_path);
@@ -2572,7 +2197,6 @@ function importMarkdownFolder(dataRoot, input: any = {}, config = {}) {
   });
   const out = withDb(dataRoot, cfg, (db) => {
     const tx = db.transaction(() => {
-      const ftsStatements = createFtsStatements(db);
       const planned = planMarkdownImportTargets(db, files, baseWikiPath, conflictPolicy);
       for (const item of planned) {
         if (item.action !== 'skipped' && item.targetPath) {
@@ -2630,12 +2254,11 @@ function importMarkdownFolder(dataRoot, input: any = {}, config = {}) {
           row = updateDocRow(db, item.existingId || item.targetPath, docInput, {
             changeSummary: 'markdown folder import',
             revisionOrigin: 'import',
-            vectorSyncEnabled,
-            ftsStatements
+            searchProjectionEnabled
           });
           stats.updated += 1;
         } else {
-          row = insertDocRow(db, docInput, { vectorSyncEnabled, ftsStatements, revisionOrigin: 'import' });
+          row = insertDocRow(db, docInput, { searchProjectionEnabled, revisionOrigin: 'import' });
           stats.created += 1;
         }
         stats.imported += 1;
@@ -2664,7 +2287,7 @@ function importMarkdownFolder(dataRoot, input: any = {}, config = {}) {
     });
     return tx();
   });
-  scheduleVectorSyncDrain(dataRoot, { limit: Math.max(100, stats.imported + 1), delayMs: 25 }, cfg);
+  scheduleSearchProjectionDrain(dataRoot, { limit: Math.max(100, stats.imported + 1), delayMs: 25 }, cfg);
   return out;
 }
 
@@ -2706,7 +2329,7 @@ function schemaSeed() {
 3. Keep the linked source-summary page as the primary target and preserve its stable path and document identity.
 4. Attach claim IDs, evidence IDs, source revision, source hash, locator, and quote details.
 5. Show the complete diff for review before apply. Apply an approved change set atomically.
-6. Re-run lint and vector synchronization after apply. Never hide stale dependencies or conflicts.
+6. Re-run lint and search projection synchronization after apply. Never hide stale dependencies or conflicts.
 
 ## Direct edit workflow
 
@@ -2767,15 +2390,13 @@ function rebuildWikiIndex(db) {
       management_mode: 'system',
       body_markdown: bodyMarkdown,
       origin: 'system'
-    }, { vectorSyncEnabled: false, revisionOrigin: 'system', changeSummary: 'rebuild wiki index' });
+    }, { searchProjectionEnabled: false, revisionOrigin: 'system', changeSummary: 'rebuild wiki index' });
   }
   if (existing.layer !== 'system' || existing.type !== 'index' || existing.management_mode !== 'system') {
     db.prepare(
       `UPDATE wiki_docs SET layer = 'system', type = 'index', category = '', status = 'active',
-       management_mode = 'system', freshness_status = 'current', vector_status = 'skipped',
-       vector_hash = '', vector_indexed_revision = 0 WHERE id = ?`
+       management_mode = 'system', freshness_status = 'current' WHERE id = ?`
     ).run(existing.id);
-    queueVectorSync(db, existing.id, 'delete');
     existing = getDocById(db, existing.id);
   }
   if (existing.body_markdown === bodyMarkdown && existing.summary === 'Deterministic index of active Wiki pages') return existing;
@@ -2785,7 +2406,7 @@ function rebuildWikiIndex(db) {
     management_mode: 'system',
     origin: 'system'
   }, {
-    vectorSyncEnabled: false,
+    searchProjectionEnabled: false,
     revisionOrigin: 'system',
     changeSummary: 'rebuild wiki index',
     allowSystemPageMutation: true
@@ -2812,78 +2433,29 @@ function appendLog(db, eventType, title, bullets = []) {
   }, {
     changeSummary: `append log ${eventType}`,
     revisionOrigin: 'system',
-    vectorSyncEnabled: false,
+    searchProjectionEnabled: false,
     allowSystemPageMutation: true
   });
 }
 
-function vectorDrainKey(dataRoot, config: any = {}) {
+function searchProjectionDrainKey(dataRoot, config: any = {}) {
   return wikiDbPath(dataRoot, config);
 }
 
-const backgroundVectorDrains = new Map();
-let backgroundVectorDrainRunner: any = null;
+const backgroundSearchProjectionDrains = new Map();
+let backgroundSearchProjectionRunner: any = null;
 
-function setBackgroundVectorDrainRunner(runner) {
-  backgroundVectorDrainRunner = typeof runner === 'function' ? runner : null;
+function setBackgroundSearchProjectionRunner(runner) {
+  backgroundSearchProjectionRunner = typeof runner === 'function' ? runner : null;
 }
 
-function clampVectorSyncLimit(value, fallback = 100, maxValue = Number.MAX_SAFE_INTEGER) {
+function clampSearchProjectionLimit(value, fallback = 100, maxValue = Number.MAX_SAFE_INTEGER) {
   const n = Number(value);
   if (!Number.isFinite(n) || n <= 0) return fallback;
   return Math.max(1, Math.min(maxValue, Math.floor(n)));
 }
 
-function vectorSyncEmbeddingProvider(cfg: any = {}) {
-  return String(cfg.embeddingProvider || '').trim().toLowerCase().replace(/-/g, '_');
-}
-
-function vectorSyncBatchMaxFor(cfg: any = {}): number {
-  if (vectorSyncEmbeddingProvider(cfg) !== 'local_transformers') return 256;
-  const device = String(cfg.embeddingDevice || '').trim().toLowerCase();
-  return device === 'webgpu' || device === 'auto'
-    ? LOCAL_TRANSFORMERS_WEBGPU_VECTOR_SYNC_BATCH_MAX
-    : LOCAL_TRANSFORMERS_VECTOR_SYNC_BATCH_MAX;
-}
-
-function clampVectorSyncBatchSize(value, fallback: number = Number(DEFAULT_WIKI_CONFIG.vectorSyncBatchSize), maxValue: number = 256) {
-  const n = Number(value);
-  if (!Number.isFinite(n) || n <= 0) return fallback;
-  return Math.max(1, Math.min(maxValue, Math.floor(n)));
-}
-
-function vectorSyncBatchSizeFor(input: any = {}, cfg: any = {}) {
-  const maxBatchSize = vectorSyncBatchMaxFor(cfg);
-  const fallback = Math.min(DEFAULT_WIKI_CONFIG.vectorSyncBatchSize, maxBatchSize);
-  return clampVectorSyncBatchSize(input.batchSize ?? input.batch_size ?? cfg.vectorSyncBatchSize, fallback, maxBatchSize);
-}
-
-function vectorWriteBodyChars(item) {
-  const doc = item?.doc || {};
-  return String(doc.body_markdown || doc.body_text || '').length;
-}
-
-function splitVectorWriteGroups(items, maxDocs, maxBodyChars = VECTOR_WRITE_BODY_CHARS_MAX) {
-  const groups = [];
-  const docLimit = Math.max(1, Math.floor(Number(maxDocs || 1)));
-  const charLimit = Math.max(1, Math.floor(Number(maxBodyChars || VECTOR_WRITE_BODY_CHARS_MAX)));
-  let current = [];
-  let currentChars = 0;
-  for (const item of Array.isArray(items) ? items : []) {
-    const itemChars = Math.max(0, vectorWriteBodyChars(item));
-    if (current.length > 0 && (current.length >= docLimit || currentChars + itemChars > charLimit)) {
-      groups.push(current);
-      current = [];
-      currentChars = 0;
-    }
-    current.push(item);
-    currentChars += itemChars;
-  }
-  if (current.length > 0) groups.push(current);
-  return groups;
-}
-
-function emitVectorSyncProgress(input: any = {}, progress: any = {}) {
+function emitSearchProjectionProgress(input: any = {}, progress: any = {}) {
   if (typeof input.onProgress !== 'function') return;
   try {
     input.onProgress({
@@ -2901,143 +2473,21 @@ function emitVectorSyncProgress(input: any = {}, progress: any = {}) {
       ...progress
     });
   } catch {
-    // Progress reporting is observational and must not fail vector indexing.
+    // Progress reporting is observational and must not fail search projection.
   }
 }
 
-function throwIfVectorSyncCanceled(input: any = {}) {
+function throwIfSearchProjectionCanceled(input: any = {}) {
   if (typeof input.shouldCancel === 'function' && input.shouldCancel()) {
     throw new Error('job_canceled');
   }
 }
 
-function pendingVectorSyncCount(db) {
-  try {
-    return Number(db.prepare('SELECT COUNT(*) AS n FROM vector_sync_queue').get().n || 0);
-  } catch {
-    return 0;
-  }
-}
-
-function pushReason(map, reason, count = 1) {
-  const key = String(reason || '').trim();
-  if (!key || count <= 0) return;
-  map.set(key, Number(map.get(key) || 0) + count);
-}
-
-function vectorQueueSummary(db, config: any = {}) {
-  const support = getWikiVectorSupportStatus(config);
-  const rows = db.prepare(
-    `SELECT q.op, q.attempts, q.last_error, q.finalize_pending,
-            d.id AS wiki_doc_id, d.layer, d.status, d.vector_status
-     FROM vector_sync_queue q
-     LEFT JOIN wiki_docs d ON d.id = q.doc_id
-     ORDER BY q.created_at ASC`
-  ).all();
-  const byOp: any = {};
-  const byStatus: any = {};
-  const reasonCounts = new Map();
-  let staged = 0;
-  for (const row of rows) {
-    const op = String(row.op || 'unknown');
-    const vectorStatus = row.wiki_doc_id ? String(row.vector_status || 'unknown') : 'missing';
-    if (Number(row.finalize_pending || 0) === 1) staged += 1;
-    byOp[op] = Number(byOp[op] || 0) + 1;
-    byStatus[vectorStatus] = Number(byStatus[vectorStatus] || 0) + 1;
-    if (op === 'delete') {
-      pushReason(reasonCounts, 'delete_cleanup');
-    } else if (!row.wiki_doc_id) {
-      pushReason(reasonCounts, 'doc_missing_cleanup');
-    } else if (String(row.layer || '') !== 'wiki' || String(row.status || '') !== 'active') {
-      pushReason(reasonCounts, 'non_wiki_cleanup');
-    } else if (Number(row.attempts || 0) > 0 || String(row.last_error || '').trim() || String(row.vector_status || '') === 'failed') {
-      pushReason(reasonCounts, 'retry_after_failure');
-    } else {
-      pushReason(reasonCounts, 'pending_write');
-    }
-  }
-  if (rows.length > 0 && !support.ok && support.reason !== 'embedding_disabled') {
-    pushReason(reasonCounts, 'support_unavailable', rows.length);
-  }
-  return {
-    total: rows.length,
-    staged,
-    byOp,
-    byStatus,
-    reasons: [...reasonCounts.entries()]
-      .map(([reason, count]) => ({ reason, count }))
-      .sort((a, b) => Number(b.count || 0) - Number(a.count || 0) || String(a.reason).localeCompare(String(b.reason))),
-    support
-  };
-}
-
-function sampledVectorRevisionMismatchCount(db, _config: any = {}, limit = 200) {
-  const rows = db.prepare(
-    `SELECT *
-     FROM wiki_docs
-     WHERE status = 'active' AND layer = 'wiki' AND vector_status = 'synced'
-     ORDER BY vector_updated_at DESC
-     LIMIT ?`
-  ).all(Math.max(1, Math.min(1000, Number(limit || 200))));
-  let mismatches = 0;
-  for (const row of rows) {
-    if (Number(row.vector_indexed_revision || 0) !== Number(row.revision || 0)) mismatches += 1;
-  }
-  return { sampled: rows.length, mismatches };
-}
-
-function vectorReindexStatus(db, dataRoot, config: any = {}, queue: any = null) {
-  const support = getWikiVectorSupportStatus(config);
-  const queueSummary = queue || vectorQueueSummary(db, config);
-  const rebuildState = wikiVectorRebuildState(db);
-  const activeWiki = Number(db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE status = 'active' AND layer = 'wiki'").get().n || 0);
-  const syncedWiki = Number(
-    db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE status = 'active' AND layer = 'wiki' AND vector_status = 'synced' AND vector_indexed_revision = revision").get().n || 0
-  );
-  const failedWiki = Number(db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE vector_status = 'failed'").get().n || 0);
-  const currentTable = String(support.tableName || '');
-  const identityMismatch = Boolean(
-    currentTable && rebuildState.indexedTableName && rebuildState.indexedTableName !== currentTable
-  );
-  const identityUntracked = Boolean(currentTable && !rebuildState.indexedTableName && syncedWiki > 0);
-  const fullRebuildRequired = rebuildState.required || identityMismatch || identityUntracked;
-  const reasons = [];
-  if (rebuildState.required) {
-    reasons.push('vector_state_requires_full_rebuild');
-    if (rebuildState.reason) reasons.push(rebuildState.reason);
-  }
-  if (identityMismatch) reasons.push('vector_table_identity_changed');
-  if (identityUntracked) reasons.push('vector_table_identity_untracked');
-  if (Number(queueSummary.total || 0) > 0) reasons.push('queue_pending');
-  if (failedWiki > 0) reasons.push('failed_rows');
-  if (!support.ok && support.reason !== 'embedding_disabled' && (activeWiki > 0 || Number(queueSummary.total || 0) > 0)) {
-    reasons.push('support_unavailable');
-  }
-  if (support.ok && activeWiki > 0 && syncedWiki === 0 && Number(queueSummary.total || 0) === 0) {
-    reasons.push('config_changed_or_unknown');
-  }
-  const mismatchSample = support.ok && syncedWiki > 0 ? sampledVectorRevisionMismatchCount(db, config) : { sampled: 0, mismatches: 0 };
-  if (mismatchSample.mismatches > 0) reasons.push('vector_revision_mismatch');
-  return {
-    needed: reasons.length > 0,
-    fullRebuildRequired,
-    rebuildState,
-    reasons,
-    currentTable,
-    supportReason: String(support.reason || ''),
-    activeWiki,
-    syncedWiki,
-    failedWiki,
-    mismatchSample,
-    dataRoot: String(dataRoot || '')
-  };
-}
-
-function scheduleVectorSyncDrain(dataRoot, input: any = {}, config = {}) {
+function scheduleSearchProjectionDrain(dataRoot, input: any = {}, config = {}) {
   const cfg = normalizeConfig(config);
-  const mode = String(cfg.vectorSyncMode || 'manual');
+  const mode = String(cfg.searchSyncMode || 'manual');
   const requested = {
-    limit: clampVectorSyncLimit(input?.limit, 100),
+    limit: clampSearchProjectionLimit(input?.limit, 100),
     batchSize: Number(input?.batchSize ?? input?.batch_size ?? 0) || 0,
     preferDocId: String(input?.preferDocId || input?.docId || '').trim()
   };
@@ -3045,19 +2495,19 @@ function scheduleVectorSyncDrain(dataRoot, input: any = {}, config = {}) {
     return {
       scheduled: false,
       running: false,
-      reason: 'manual_vector_sync',
+      reason: 'manual_search_projection',
       mode,
       requested
     };
   }
 
-  const key = vectorDrainKey(dataRoot, cfg);
-  let state = backgroundVectorDrains.get(key);
+  const key = searchProjectionDrainKey(dataRoot, cfg);
+  let state = backgroundSearchProjectionDrains.get(key);
   if (state?.stopping) {
     return {
       scheduled: false,
       running: state.running,
-      reason: 'background_vector_sync_stopping',
+      reason: 'background_search_projection_stopping',
       mode,
       requested
     };
@@ -3077,7 +2527,7 @@ function scheduleVectorSyncDrain(dataRoot, input: any = {}, config = {}) {
       cancelRequested: false,
       request: requested
     };
-    backgroundVectorDrains.set(key, state);
+    backgroundSearchProjectionDrains.set(key, state);
   } else {
     state.dataRoot = dataRoot;
     state.config = cfg;
@@ -3104,10 +2554,10 @@ function scheduleVectorSyncDrain(dataRoot, input: any = {}, config = {}) {
       state.activeController = controller;
       const task = (async () => {
         try {
-          if (typeof backgroundVectorDrainRunner !== 'function') {
-            throw new Error('background_vector_drain_runner_unavailable');
+          if (typeof backgroundSearchProjectionRunner !== 'function') {
+            throw new Error('background_search_projection_runner_unavailable');
           }
-          const result = await backgroundVectorDrainRunner(
+          const result = await backgroundSearchProjectionRunner(
             runDataRoot,
             request,
             runConfig,
@@ -3138,7 +2588,7 @@ function scheduleVectorSyncDrain(dataRoot, input: any = {}, config = {}) {
             const retryDelay = state.retryCount > 0 ? Math.min(30000, 1000 * (2 ** (state.retryCount - 1))) : 25;
             arm(retryDelay);
           } else if (!state.pending && Number(state.pauseCount || 0) === 0) {
-            backgroundVectorDrains.delete(key);
+            backgroundSearchProjectionDrains.delete(key);
           }
         }
       })();
@@ -3152,15 +2602,15 @@ function scheduleVectorSyncDrain(dataRoot, input: any = {}, config = {}) {
   return {
     scheduled: true,
     running: state.running,
-    reason: state.running ? 'background_vector_sync_running' : 'background_vector_sync_scheduled',
+    reason: state.running ? 'background_search_projection_running' : 'background_search_projection_scheduled',
     mode,
     requested: state.request
   };
 }
 
-async function pauseBackgroundVectorDrains(dataRoot, config: any = {}) {
-  const key = vectorDrainKey(dataRoot, normalizeConfig(config));
-  let state = backgroundVectorDrains.get(key);
+async function pauseBackgroundSearchProjectionDrains(dataRoot, config: any = {}) {
+  const key = searchProjectionDrainKey(dataRoot, normalizeConfig(config));
+  let state = backgroundSearchProjectionDrains.get(key);
   if (!state) {
     state = {
       dataRoot,
@@ -3176,7 +2626,7 @@ async function pauseBackgroundVectorDrains(dataRoot, config: any = {}) {
       cancelRequested: false,
       request: { limit: 100, batchSize: 0, preferDocId: '' }
     };
-    backgroundVectorDrains.set(key, state);
+    backgroundSearchProjectionDrains.set(key, state);
   }
   state.pauseCount = Math.max(0, Number(state.pauseCount || 0)) + 1;
   if (state.timer) {
@@ -3185,33 +2635,33 @@ async function pauseBackgroundVectorDrains(dataRoot, config: any = {}) {
   }
   if (state.activeController) {
     state.pending = true;
-    state.activeController.abort('background_vector_sync_paused');
+    state.activeController.abort('background_search_projection_paused');
   }
   const active = state.activePromise;
   if (active) await active.catch(() => {});
   return { ok: true, paused: true, key };
 }
 
-function resumeBackgroundVectorDrains(dataRoot, config: any = {}) {
-  const key = vectorDrainKey(dataRoot, normalizeConfig(config));
-  const state = backgroundVectorDrains.get(key);
+function resumeBackgroundSearchProjectionDrains(dataRoot, config: any = {}) {
+  const key = searchProjectionDrainKey(dataRoot, normalizeConfig(config));
+  const state = backgroundSearchProjectionDrains.get(key);
   if (!state) return { ok: true, resumed: false };
   if (state.stopping) {
-    return { ok: true, resumed: false, reason: 'background_vector_sync_stopping' };
+    return { ok: true, resumed: false, reason: 'background_search_projection_stopping' };
   }
   state.pauseCount = Math.max(0, Number(state.pauseCount || 0) - 1);
   if (state.pauseCount > 0) return { ok: true, resumed: false, nested: true };
   if (state.pending) {
-    scheduleVectorSyncDrain(state.dataRoot, { ...state.request, delayMs: 0 }, state.config);
+    scheduleSearchProjectionDrain(state.dataRoot, { ...state.request, delayMs: 0 }, state.config);
   } else if (!state.running) {
-    backgroundVectorDrains.delete(key);
+    backgroundSearchProjectionDrains.delete(key);
   }
   return { ok: true, resumed: true };
 }
 
-async function stopBackgroundVectorDrains(dataRoot, config: any = {}) {
-  const key = vectorDrainKey(dataRoot, normalizeConfig(config));
-  const state = backgroundVectorDrains.get(key);
+async function stopBackgroundSearchProjectionDrains(dataRoot, config: any = {}) {
+  const key = searchProjectionDrainKey(dataRoot, normalizeConfig(config));
+  const state = backgroundSearchProjectionDrains.get(key);
   if (!state) return { ok: true, stopped: false, running: false };
   const wasRunning = state.running === true;
   state.stopping = true;
@@ -3221,27 +2671,27 @@ async function stopBackgroundVectorDrains(dataRoot, config: any = {}) {
     clearTimeout(state.timer);
     state.timer = null;
   }
-  state.activeController?.abort('background_vector_sync_stopping');
+  state.activeController?.abort('background_search_projection_stopping');
   const active = state.activePromise;
   if (active) await active.catch(() => {});
   return { ok: true, stopped: true, running: wasRunning };
 }
 
-function scheduleVectorSyncAfterWrite(dataRoot, config: any = {}, rowOrResult: any = {}) {
+function scheduleSearchProjectionAfterWrite(dataRoot, config: any = {}, rowOrResult: any = {}) {
   const docId = String(rowOrResult?.id || rowOrResult?.doc_id || '').trim();
-  return scheduleVectorSyncDrain(dataRoot, { limit: 100, preferDocId: docId }, config);
+  return scheduleSearchProjectionDrain(dataRoot, { limit: 100, preferDocId: docId }, config);
 }
 
-const vectorRetryLocks = new Map();
+const searchProjectionLocks = new Map();
 
-function withVectorRetryLock(dataRoot, config, fn) {
-  const key = vectorDrainKey(dataRoot, config);
-  const previous = vectorRetryLocks.get(key) || Promise.resolve();
+function withSearchProjectionLock(dataRoot, config, fn) {
+  const key = searchProjectionDrainKey(dataRoot, config);
+  const previous = searchProjectionLocks.get(key) || Promise.resolve();
   const next = previous.catch(() => {}).then(fn);
   const stored = next.catch(() => {}).finally(() => {
-    if (vectorRetryLocks.get(key) === stored) vectorRetryLocks.delete(key);
+    if (searchProjectionLocks.get(key) === stored) searchProjectionLocks.delete(key);
   });
-  vectorRetryLocks.set(key, stored);
+  searchProjectionLocks.set(key, stored);
   return next;
 }
 
@@ -3281,15 +2731,11 @@ function initWiki(dataRoot, config: any = {}) {
     ok: true,
     databaseFile: wikiDbPath(dataRoot, config),
     docs: db.prepare('SELECT COUNT(*) AS n FROM wiki_docs').get().n,
-    vectorPending: pendingVectorSyncCount(db),
-    searchIndexRebuild: scheduleDeferredSearchRebuild(dataRoot, config, {
-      delayMs: DEFERRED_FTS_REBUILD_DELAY_MS,
-      batchSize: DEFERRED_FTS_REBUILD_BATCH_SIZE,
-      yieldMs: 10
-    })
+    searchPending: pendingSearchIndexSyncCount(db)
   };
-  if (Number(out.vectorPending || 0) > 0) {
-    scheduleVectorSyncDrain(dataRoot, { limit: Math.max(100, Number(out.vectorPending || 0)), delayMs: 500 }, config);
+  const pendingProjectionCount = Number(out.searchPending || 0);
+  if (pendingProjectionCount > 0) {
+    scheduleSearchProjectionDrain(dataRoot, { limit: Math.max(100, pendingProjectionCount), delayMs: 500 }, config);
   }
   wikiInitResults.set(key, out);
   return out;
@@ -3302,7 +2748,7 @@ function withDb(dataRoot, config, fn) {
 
 function createWikiDoc(dataRoot, input, config: any = {}) {
   const cfg = normalizeConfig(config);
-  const vectorSyncEnabled = shouldQueueVectorSyncForConfig(cfg);
+  const searchProjectionEnabled = shouldScheduleSearchProjectionForConfig(cfg);
   const body = String(input?.body_markdown || input?.bodyMarkdown || '');
   const layer = String(input?.layer || 'wiki');
   if (layer !== 'raw' && body.length > maxWikiPageChars(cfg)) {
@@ -3311,7 +2757,7 @@ function createWikiDoc(dataRoot, input, config: any = {}) {
   const out = withDb(dataRoot, config, (db) => {
     const tx = db.transaction(() => {
       const row = insertDocRow(db, input, {
-        vectorSyncEnabled,
+        searchProjectionEnabled,
         changeSummary: input?.changeSummary || input?.change_summary || 'create',
         revisionOrigin: input?.editOrigin || input?.edit_origin || input?.revisionOrigin || input?.revision_origin || input?.origin || 'create'
       });
@@ -3325,13 +2771,13 @@ function createWikiDoc(dataRoot, input, config: any = {}) {
     });
     return tx();
   });
-  scheduleVectorSyncAfterWrite(dataRoot, cfg, out);
+  scheduleSearchProjectionAfterWrite(dataRoot, cfg, out);
   return out;
 }
 
 function updateWikiDoc(dataRoot, id, patch, config: any = {}) {
   const cfg = normalizeConfig(config);
-  const vectorSyncEnabled = shouldQueueVectorSyncForConfig(cfg);
+  const searchProjectionEnabled = shouldScheduleSearchProjectionForConfig(cfg);
   const out = withDb(dataRoot, config, (db) => {
     const existing = getDocById(db, id);
     if (!existing) throw new Error(`wiki_doc_not_found:${id}`);
@@ -3359,7 +2805,7 @@ function updateWikiDoc(dataRoot, id, patch, config: any = {}) {
         throw new Error(`wiki_update_conflict:${current.path}`);
       }
       const row = updateDocRow(db, id, patch, {
-        vectorSyncEnabled,
+        searchProjectionEnabled,
         changeSummary: patch.changeSummary || patch.change_summary || 'update',
         revisionOrigin: patch.editOrigin || patch.edit_origin || patch.revisionOrigin || patch.revision_origin || patch.origin || 'manual'
       });
@@ -3373,16 +2819,16 @@ function updateWikiDoc(dataRoot, id, patch, config: any = {}) {
     });
     return tx();
   });
-  scheduleVectorSyncAfterWrite(dataRoot, cfg, out);
+  scheduleSearchProjectionAfterWrite(dataRoot, cfg, out);
   return out;
 }
 
 function moveWikiDoc(dataRoot, id, input: any = {}, config = {}) {
   const cfg = normalizeConfig(config);
-  const vectorSyncEnabled = shouldQueueVectorSyncForConfig(cfg);
+  const searchProjectionEnabled = shouldScheduleSearchProjectionForConfig(cfg);
   const out = withDb(dataRoot, cfg, (db) => {
     const tx = db.transaction(() => {
-      const row = moveDocRow(db, id, input, { vectorSyncEnabled });
+      const row = moveDocRow(db, id, input, { searchProjectionEnabled });
       if (row.layer === 'wiki') {
         rebuildWikiIndex(db);
         appendLog(db, 'edit', row.title, [`Moved Wiki page to [[${row.path}]].`]);
@@ -3391,13 +2837,13 @@ function moveWikiDoc(dataRoot, id, input: any = {}, config = {}) {
     });
     return tx();
   });
-  scheduleVectorSyncAfterWrite(dataRoot, cfg, out);
+  scheduleSearchProjectionAfterWrite(dataRoot, cfg, out);
   return out;
 }
 
 function moveAndUpdateWikiDoc(dataRoot, id, input: any = {}, config = {}) {
   const cfg = normalizeConfig(config);
-  const vectorSyncEnabled = shouldQueueVectorSyncForConfig(cfg);
+  const searchProjectionEnabled = shouldScheduleSearchProjectionForConfig(cfg);
   const body = Object.prototype.hasOwnProperty.call(input, 'body_markdown')
     ? String(input.body_markdown || '')
     : Object.prototype.hasOwnProperty.call(input, 'bodyMarkdown')
@@ -3439,13 +2885,13 @@ function moveAndUpdateWikiDoc(dataRoot, id, input: any = {}, config = {}) {
           sortOrder: input.sortOrder ?? input.sort_order ?? existing.sort_order,
           origin: editOrigin
         }, {
-          vectorSyncEnabled,
+          searchProjectionEnabled,
           revisionOrigin: editOrigin,
           recordMutation: false
         });
       }
       const row = updateDocRow(db, target.id, patch, {
-        vectorSyncEnabled,
+        searchProjectionEnabled,
         changeSummary,
         revisionOrigin: editOrigin
       });
@@ -3471,13 +2917,13 @@ function moveAndUpdateWikiDoc(dataRoot, id, input: any = {}, config = {}) {
     });
     return tx();
   });
-  scheduleVectorSyncAfterWrite(dataRoot, cfg, out);
+  scheduleSearchProjectionAfterWrite(dataRoot, cfg, out);
   return out;
 }
 
 function moveWikiDocs(dataRoot, input: any = {}, config = {}) {
   const cfg = normalizeConfig(config);
-  const vectorSyncEnabled = shouldQueueVectorSyncForConfig(cfg);
+  const searchProjectionEnabled = shouldScheduleSearchProjectionForConfig(cfg);
   const rawPaths = Array.isArray(input.paths) ? input.paths : Array.isArray(input.items) ? input.items : [];
   const paths = rawPaths
     .map((item) => String(item?.path || item?.id || item || '').trim())
@@ -3519,7 +2965,7 @@ function moveWikiDocs(dataRoot, input: any = {}, config = {}) {
           type: existing.type,
           category: existing.category,
           sortOrder: existing.sort_order
-        }, { vectorSyncEnabled }));
+        }, { searchProjectionEnabled }));
       }
       appendEvent(db, 'doc_bulk_move', '', `Bulk moved ${moved.length} docs to ${targetFolder}`, {
         path: targetFolder,
@@ -3543,15 +2989,15 @@ function moveWikiDocs(dataRoot, input: any = {}, config = {}) {
     });
     return tx();
   });
-  if (vectorSyncEnabled && Number(out?.movedCount || 0) > 0 && targetLayer === 'wiki') {
-    scheduleVectorSyncDrain(dataRoot, { limit: Math.max(100, Number(out.movedCount || 0) + 1), delayMs: 25 }, cfg);
+  if (searchProjectionEnabled && Number(out?.movedCount || 0) > 0 && targetLayer === 'wiki') {
+    scheduleSearchProjectionDrain(dataRoot, { limit: Math.max(100, Number(out.movedCount || 0) + 1), delayMs: 25 }, cfg);
   }
   return out;
 }
 
 function reorderWikiDocs(dataRoot, input: any = {}, config = {}) {
   const cfg = normalizeConfig(config);
-  const vectorSyncEnabled = shouldQueueVectorSyncForConfig(cfg);
+  const searchProjectionEnabled = shouldScheduleSearchProjectionForConfig(cfg);
   const items = Array.isArray(input.items) ? input.items : [];
   const out = withDb(dataRoot, cfg, (db) => {
     const tx = db.transaction(() => {
@@ -3570,29 +3016,25 @@ function reorderWikiDocs(dataRoot, input: any = {}, config = {}) {
           category,
           sort_order: Number.isFinite(sortOrder) ? Math.max(0, Math.floor(sortOrder)) : 0,
           revision: Number(existing.revision || 1) + 1,
-          vector_status: vectorSyncEnabled ? 'pending' : 'skipped',
-          vector_hash: '',
-          vector_indexed_revision: 0,
           updated_at: isoNow()
         };
         db.prepare(
           `UPDATE wiki_docs
            SET category = @category, sort_order = @sort_order, revision = @revision,
-               vector_status = @vector_status, vector_hash = @vector_hash,
-               vector_indexed_revision = @vector_indexed_revision, updated_at = @updated_at
+               updated_at = @updated_at
            WHERE id = @id`
         ).run(row);
-        if (vectorSyncEnabled) queueVectorSync(db, row.id, 'upsert');
         appendEvent(db, 'doc_reorder', existing.id, `Reordered ${existing.path}`, {
           path: existing.path,
           category: row.category,
           sort_order: row.sort_order,
           revision: row.revision
         });
-        updated.push(getDocById(db, existing.id));
+        const updatedDoc = getDocById(db, existing.id);
+        queueSearchIndex(db, updatedDoc, 'upsert');
+        updated.push(updatedDoc);
       }
       if (updated.length) {
-        if (!vectorSyncEnabled) markWikiVectorFullRebuildRequired(db, 'embedding_disabled_write');
         rebuildWikiIndex(db);
         appendLog(db, 'edit', 'Wiki reorder', [`Reordered ${updated.length} Wiki pages.`]);
       }
@@ -3600,22 +3042,22 @@ function reorderWikiDocs(dataRoot, input: any = {}, config = {}) {
     });
     return tx();
   });
-  if (vectorSyncEnabled && out.length > 0) {
-    scheduleVectorSyncDrain(dataRoot, { limit: Math.max(100, out.length + 1), delayMs: 25 }, cfg);
+  if (searchProjectionEnabled && out.length > 0) {
+    scheduleSearchProjectionDrain(dataRoot, { limit: Math.max(100, out.length + 1), delayMs: 25 }, cfg);
   }
   return out;
 }
 
 function deleteWikiDoc(dataRoot, id, config: any = {}) {
   const cfg = normalizeConfig(config);
-  const vectorSyncEnabled = shouldQueueVectorSyncForConfig(cfg);
+  const searchProjectionEnabled = shouldScheduleSearchProjectionForConfig(cfg);
   const out = withDb(dataRoot, cfg, (db) => {
     const tx = db.transaction(() => {
       const existing = getDocById(db, id);
       if (existing && ['schema.md', 'index.md', 'log.md'].includes(existing.path)) {
         throw new Error(`wiki_system_page_delete_blocked:${existing.path}`);
       }
-      const out = deleteDocRow(db, id, true, { vectorSyncEnabled });
+      const out = deleteDocRow(db, id, true, { searchProjectionEnabled });
       if (existing?.layer === 'wiki') {
         rebuildWikiIndex(db);
         appendLog(db, 'edit', existing.title, [`Deleted ${existing.path}.`]);
@@ -3624,13 +3066,13 @@ function deleteWikiDoc(dataRoot, id, config: any = {}) {
     });
     return tx();
   });
-  scheduleVectorSyncDrain(dataRoot, { limit: 100, preferDocId: out?.id }, cfg);
+  scheduleSearchProjectionDrain(dataRoot, { limit: 100, preferDocId: out?.id }, cfg);
   return out;
 }
 
 function deleteWikiDocs(dataRoot, input: any = {}, config: any = {}) {
   const cfg = normalizeConfig(config);
-  const vectorSyncEnabled = shouldQueueVectorSyncForConfig(cfg);
+  const searchProjectionEnabled = shouldScheduleSearchProjectionForConfig(cfg);
   const rawPaths = Array.isArray(input.paths) ? input.paths : Array.isArray(input.items) ? input.items : [];
   const paths = rawPaths
     .map((item) => String(item?.path || item?.id || item || '').trim())
@@ -3655,7 +3097,7 @@ function deleteWikiDocs(dataRoot, input: any = {}, config: any = {}) {
         if (['schema.md', 'index.md', 'log.md'].includes(existing.path)) {
           throw new Error(`wiki_system_page_delete_blocked:${existing.path}`);
         }
-        deleted.push(deleteDocRow(db, existing.id, true, { vectorSyncEnabled, deleteStatements }));
+        deleted.push(deleteDocRow(db, existing.id, true, { searchProjectionEnabled, deleteStatements }));
       }
       appendEvent(db, 'doc_bulk_delete', '', `Bulk deleted ${deleted.length} docs`, {
         deleted_docs: deleted.length,
@@ -3676,8 +3118,8 @@ function deleteWikiDocs(dataRoot, input: any = {}, config: any = {}) {
     });
     return tx();
   });
-  if (vectorSyncEnabled && Number(out?.deletedCount || 0) > 0) {
-    scheduleVectorSyncDrain(dataRoot, { limit: Math.max(100, Number(out.deletedCount || 0) + 1), delayMs: 25 }, cfg);
+  if (searchProjectionEnabled && Number(out?.deletedCount || 0) > 0) {
+    scheduleSearchProjectionDrain(dataRoot, { limit: Math.max(100, Number(out.deletedCount || 0) + 1), delayMs: 25 }, cfg);
   }
   return out;
 }
@@ -3750,8 +3192,8 @@ function attachSourceLinkSummary(db, doc) {
   };
 }
 
-function shouldQueueVectorSyncForConfig(cfg: any = {}) {
-  return cfg.semanticSearchEnabled !== false && vectorSyncEmbeddingProvider(cfg) !== 'disabled';
+function shouldScheduleSearchProjectionForConfig(cfg: any = {}) {
+  return String(cfg.searchSyncMode || 'manual') === 'after_commit';
 }
 
 function uniqueStrings(values) {
@@ -4024,7 +3466,7 @@ function replaceRawSource(dataRoot, input: any = {}, config = {}) {
         management_mode: 'source'
       }, {
         allowRawUpdate: true,
-        vectorSyncEnabled: false,
+        searchProjectionEnabled: false,
         changeSummary: String(input.changeSummary || input.change_summary || `source revision ${nextRevision}`),
         revisionOrigin: String(input.editOrigin || input.edit_origin || 'source_replace')
       });
@@ -4036,7 +3478,12 @@ function replaceRawSource(dataRoot, input: any = {}, config = {}) {
          WHERE source_path = ? AND (source_revision != ? OR source_hash != ?)`
       ).all(sourcePath, row.source_revision, row.content_hash, sourcePath, row.source_revision, row.content_hash);
       const markStale = db.prepare("UPDATE wiki_docs SET status = 'active', freshness_status = 'needs_refresh', updated_at = ? WHERE id = ? AND freshness_status != 'conflict'");
-      for (const item of staleEvidence) markStale.run(isoNow(), item.doc_id);
+      const staleAt = isoNow();
+      for (const item of staleEvidence) {
+        markStale.run(staleAt, item.doc_id);
+        const staleDoc = getDocById(db, item.doc_id);
+        if (staleDoc) queueSearchIndex(db, staleDoc, 'upsert', { requiredMask: 9 });
+      }
       appendEvent(db, 'source_replace', row.id, `Replaced ${sourcePath}`, {
         path: sourcePath,
         source_revision: nextRevision,
@@ -4050,7 +3497,7 @@ function replaceRawSource(dataRoot, input: any = {}, config = {}) {
     });
     return tx();
   });
-  scheduleVectorSyncAfterWrite(dataRoot, cfg, out);
+  scheduleSearchProjectionAfterWrite(dataRoot, cfg, out);
   return out;
 }
 
@@ -6458,7 +5905,7 @@ function revalidateMaterializeCoverageForApply(changeSet, item) {
 
 function applyWikiChangeSet(dataRoot, input: any = {}, config = {}) {
   const cfg = normalizeConfig(config);
-  const vectorSyncEnabled = shouldQueueVectorSyncForConfig(cfg);
+  const searchProjectionEnabled = shouldScheduleSearchProjectionForConfig(cfg);
   const id = String(input.changeSetId || input.change_set_id || input.id || '').trim();
   if (!id) throw new Error('wiki_change_set_id_required');
   const included = new Set((input.includedItemIds || input.included_item_ids || []).map((value) => String(value || '').trim()).filter(Boolean));
@@ -6495,7 +5942,7 @@ function applyWikiChangeSet(dataRoot, input: any = {}, config = {}) {
       for (const item of appliedItems) {
         const existing = getDocById(db, item.targetDocId || item.targetPath);
         if (item.changeType === 'delete') {
-          appliedDocs.push(deleteDocRow(db, existing.id, true, { vectorSyncEnabled }));
+          appliedDocs.push(deleteDocRow(db, existing.id, true, { searchProjectionEnabled }));
         } else {
           const docInput = {
             layer: 'wiki',
@@ -6517,12 +5964,12 @@ function applyWikiChangeSet(dataRoot, input: any = {}, config = {}) {
           };
           appliedDocs.push(existing
             ? updateDocRow(db, existing.id, docInput, {
-                vectorSyncEnabled,
+                searchProjectionEnabled,
                 changeSummary: `apply change set ${id}`,
                 revisionOrigin: 'llm'
               })
             : insertDocRow(db, docInput, {
-                vectorSyncEnabled,
+                searchProjectionEnabled,
                 changeSummary: `apply change set ${id}`,
                 revisionOrigin: 'llm'
               }));
@@ -6554,7 +6001,7 @@ function applyWikiChangeSet(dataRoot, input: any = {}, config = {}) {
       throw err;
     }
   });
-  if (vectorSyncEnabled) scheduleVectorSyncDrain(dataRoot, { limit: Math.max(100, out.appliedDocs.length + 1), delayMs: 25 }, cfg);
+  if (searchProjectionEnabled) scheduleSearchProjectionDrain(dataRoot, { limit: Math.max(100, out.appliedDocs.length + 1), delayMs: 25 }, cfg);
   return out;
 }
 
@@ -6962,48 +6409,8 @@ function ftsPhrase(term) {
   return `"${String(term || '').replace(/"/g, '""')}"`;
 }
 
-function buildWikiFtsSearch(query, options: any = {}) {
-  const terms = extractWikiSearchKeywords(query, options.maxTerms || 16);
-  const bm25Query = terms.map(ftsPhrase).join(' OR ');
-  const trigramTerms = terms
-    .filter((term) => term.length >= 3 && /[^A-Za-z0-9가-힣\s]/.test(term))
-    .slice(0, 8);
-  const trigramQuery = trigramTerms.map(ftsPhrase).join(' OR ');
-  return {
-    query: String(query || '').trim(),
-    terms,
-    bm25Query,
-    trigramTerms,
-    trigramQuery
-  };
-}
-
-function exactIdentifierSearchTerms(terms) {
-  return uniqueTags((Array.isArray(terms) ? terms : [])
-    .map((term) => String(term || '').normalize('NFKC').trim().toLocaleLowerCase())
-    .filter((term) => {
-      if (term.length < 6) return false;
-      const hasLetter = /\p{L}/u.test(term);
-      const hasDigit = /\p{N}/u.test(term);
-      const hasIdentifierSeparator = /[._:/\\-]/.test(term);
-      return (hasLetter && hasDigit) || hasIdentifierSeparator;
-    }), 16);
-}
-
-function searchWikiDocsBm25(dataRoot, input: any = {}, config = {}) {
-  const cfg = normalizeConfig(config);
-  return withDb(dataRoot, cfg, (db) => searchWikiDocsInDb(db, {
-    includeNeedsRefreshInRag: cfg.includeNeedsRefreshInRag === true,
-    ...input
-  }));
-}
-
-function searchWikiDocsBm25Detailed(dataRoot, input: any = {}, config = {}) {
-  const cfg = normalizeConfig(config);
-  return withDb(dataRoot, cfg, (db) => searchWikiDocsInDbDetailed(db, {
-    includeNeedsRefreshInRag: cfg.includeNeedsRefreshInRag === true,
-    ...input
-  }));
+async function searchWikiDocs(dataRoot, input: any = {}, config = {}) {
+  return searchWikiLanceHybrid(dataRoot, input, normalizeConfig(config));
 }
 
 function includeNeedsRefreshInRag(input: any = {}, cfg: any = {}) {
@@ -7012,685 +6419,18 @@ function includeNeedsRefreshInRag(input: any = {}, cfg: any = {}) {
   return cfg.includeNeedsRefreshInRag === true;
 }
 
-function wikiFreshnessRagPredicate(input: any = {}, alias = 'd') {
-  if (includeNeedsRefreshInRag(input)) {
-    return `AND (${alias}.layer != 'wiki' OR ${alias}.freshness_status != 'conflict')`;
-  }
-  return `AND (${alias}.layer != 'wiki' OR (
-    ${alias}.freshness_status = 'current' AND NOT EXISTS (
-      SELECT 1 FROM wiki_source_links freshness_sl
-      LEFT JOIN wiki_docs freshness_raw ON freshness_raw.path = freshness_sl.raw_path AND freshness_raw.layer = 'raw'
-      WHERE freshness_sl.wiki_doc_id = ${alias}.id AND (
-        freshness_raw.id IS NULL OR freshness_sl.raw_revision != freshness_raw.source_revision OR freshness_sl.raw_hash != freshness_raw.content_hash
-      )
-    ) AND NOT EXISTS (
-      SELECT 1 FROM wiki_evidence freshness_ev
-      LEFT JOIN wiki_docs freshness_evidence_raw ON freshness_evidence_raw.path = freshness_ev.source_path AND freshness_evidence_raw.layer = 'raw'
-      WHERE freshness_ev.doc_id = ${alias}.id AND freshness_ev.source_path LIKE 'raw/%' AND (
-        freshness_evidence_raw.id IS NULL OR freshness_ev.source_revision != freshness_evidence_raw.source_revision
-          OR freshness_ev.source_hash != freshness_evidence_raw.content_hash
-      )
-    )
-  ))`;
-}
-
-function wikiDocAllowedForRag(db, doc, input: any = {}, cfg: any = {}) {
-  if (!doc || doc.status !== 'active') return false;
-  if (doc.layer !== 'wiki') return true;
-  const freshness = String(doc.freshness_status || 'current');
-  if (freshness === 'conflict') return false;
-  if (includeNeedsRefreshInRag(input, cfg)) return true;
-  if (freshness !== 'current') return false;
-  const stale = db.prepare(
-    `SELECT 1 FROM (
-       SELECT sl.raw_path AS source_path, sl.raw_revision AS source_revision, sl.raw_hash AS source_hash
-       FROM wiki_source_links sl WHERE sl.wiki_doc_id = ?
-       UNION ALL
-       SELECT ev.source_path, ev.source_revision, ev.source_hash
-       FROM wiki_evidence ev WHERE ev.doc_id = ? AND ev.source_path LIKE 'raw/%'
-     ) dependency
-     LEFT JOIN wiki_docs raw ON raw.path = dependency.source_path AND raw.layer = 'raw'
-     WHERE raw.id IS NULL OR dependency.source_revision != raw.source_revision OR dependency.source_hash != raw.content_hash
-     LIMIT 1`
-  ).get(doc.id, doc.id);
-  return !stale;
-}
-
-function wikiSearchLayerPredicate(input: any = {}) {
-  const rawOnly = input.rawOnly === true || String(input.layer || '').trim() === 'raw';
-  const includeRaw = input.includeRaw === true || rawOnly;
-  const includeSystem = input.includeSystem === true;
-  if (rawOnly) return "AND d.layer = 'raw'";
-  if (includeRaw && includeSystem) return '';
-  if (includeRaw) return "AND d.layer IN ('wiki', 'raw')";
-  if (includeSystem) return "AND d.layer <> 'raw'";
-  return "AND d.layer = 'wiki'";
-}
-
-function bm25ScoreToRelevance(score) {
-  const n = Number(score);
-  if (!Number.isFinite(n)) return 0;
-  const clamped = Math.max(-60, Math.min(60, n));
-  return 1 / (1 + Math.exp(clamped));
-}
-
-function semanticDistanceToRelevance(distance) {
-  const n = Number(distance);
-  if (!Number.isFinite(n)) return 0;
-  return 1 / (1 + Math.max(0, n));
-}
-
-function normalizeSemanticScoreThreshold(value, fallback = DEFAULT_WIKI_CONFIG.semanticScoreThreshold) {
-  const n = Number(value);
-  const base = Number.isFinite(n) ? n : Number(fallback);
-  if (!Number.isFinite(base)) return DEFAULT_WIKI_CONFIG.semanticScoreThreshold;
-  return Math.max(0, Math.min(1, base));
-}
-
-function semanticScoreThresholdFor(input: any = {}, cfg: any = {}) {
-  const configured = input.semanticScoreThreshold ?? input.semantic_score_threshold ?? input.relevanceThreshold ?? cfg.semanticScoreThreshold;
-  return normalizeSemanticScoreThreshold(configured);
-}
-
-function semanticRowDistance(row) {
-  const raw = row?.distance ?? row?.score;
-  const distance = Number(raw);
-  return Number.isFinite(distance) ? Math.max(0, distance) : Number.POSITIVE_INFINITY;
-}
-
-function semanticRowRelevance(row) {
-  return semanticDistanceToRelevance(semanticRowDistance(row));
-}
-
-function filterSemanticRowsByRelevance(rows, threshold) {
-  const cutoff = normalizeSemanticScoreThreshold(threshold);
-  return (Array.isArray(rows) ? rows : [])
-    .map((row, index) => ({
-      ...row,
-      semantic_rank: index + 1,
-      semantic_distance: semanticRowDistance(row),
-      semantic_relevance: semanticRowRelevance(row)
-    }))
-    .filter((row) => cutoff <= 0 || row.semantic_relevance >= cutoff);
-}
-
-function sqlPlaceholders(values) {
-  return (Array.isArray(values) ? values : []).map(() => '?').join(', ');
-}
-
-function hydrateSearchDocsInDb(db, docs) {
-  const rows: any[] = Array.isArray(docs) ? docs.filter((doc) => doc && typeof doc === 'object') : [];
-  const ids = uniqueTags(
-    rows.map((doc) => String(doc?.id || '').trim()).filter(Boolean),
-    200
-  );
-  if (!ids.length) return rows;
-  const placeholders = sqlPlaceholders(ids);
-  const fullRows = db.prepare(`SELECT * FROM wiki_docs WHERE id IN (${placeholders})`).all(...ids);
-  const fullById = new Map(fullRows.map((row) => [String(row.id || ''), rowToDoc(row)]));
-  return rows.map((doc) => {
-    const full: any = fullById.get(String(doc?.id || ''));
-    return full ? { ...full, ...doc } : doc;
-  });
-}
-
-function hydrateSearchDocs(dataRoot, docs, config = {}) {
-  return withDb(dataRoot, config, (db) => hydrateSearchDocsInDb(db, docs));
-}
-
-function wikiGraphLayerPredicate(includeRaw, includeSystem, rawOnly = false) {
-  if (rawOnly) return "d.layer = 'raw'";
-  if (includeRaw) return "d.layer IN ('wiki', 'raw')";
-  if (includeSystem) return "d.layer <> 'raw'";
-  return "d.layer = 'wiki'";
-}
-
-function pushGraphCandidate(candidates, row, reason, fromPath, score) {
-  if (!row?.id || row.status !== 'active') return;
-  const key = String(row.id);
-  const existing = candidates.get(key);
-  const nextScore = Number(score || 0);
-  if (existing && Number(existing.graph_score || 0) >= nextScore) return;
-  candidates.set(key, {
-    ...rowToDoc(row),
-    graph_reason: reason,
-    graph_from_path: fromPath,
-    graph_score: nextScore
-  });
-}
-
-function searchWikiDocsGraphCandidates(dataRoot, seedDocs, input: any = {}, config = {}) {
-  const seeds = (Array.isArray(seedDocs) ? seedDocs : [])
-    .filter((doc) => doc?.id && doc.status === 'active' && doc.layer === 'wiki')
-    .slice(0, 12);
-  if (!seeds.length) return { rows: [], debug: [], ms: 0 };
-  const startedAt = Date.now();
-  const includeSystem = input.includeSystem === true;
-  const rawOnly = input.rawOnly === true || String(input.layer || '').trim() === 'raw';
-  const includeRaw = input.includeRaw === true || rawOnly;
-  const limit = Math.max(1, Math.min(60, Number(input.graphLimit || input.limit || 20)));
-  const seedIds = uniqueTags(seeds.map((doc) => String(doc.id || '')).filter(Boolean));
-  const seedPaths = uniqueTags(seeds.map((doc) => String(doc.path || '')).filter(Boolean));
-  const seedPathById = new Map(seeds.map((doc) => [String(doc.id || ''), String(doc.path || '')]));
-  const candidates = withDb(dataRoot, config, (db) => {
-    const out = new Map();
-    const idMarks = sqlPlaceholders(seedIds);
-    const pathMarks = sqlPlaceholders(seedPaths);
-    const layerPredicate = wikiGraphLayerPredicate(includeRaw, includeSystem, rawOnly);
-    const freshnessPredicate = wikiFreshnessRagPredicate({
-      includeNeedsRefreshInRag: includeNeedsRefreshInRag(input, normalizeConfig(config))
-    }, 'd');
-
-    if (seedIds.length) {
-      const outgoing = db.prepare(
-        `SELECT ${WIKI_LIST_DOCS_METADATA_SELECT}, l.from_doc_id AS graph_seed_id, l.target_path AS graph_target_path
-         FROM wiki_links l
-         JOIN wiki_docs d ON d.id = l.to_doc_id OR (l.to_doc_id = '' AND d.path = l.target_path)
-         WHERE l.from_doc_id IN (${idMarks}) AND d.status = 'active' AND ${layerPredicate} ${freshnessPredicate}
-         LIMIT ?`
-      ).all(...seedIds, limit * 3);
-      for (const row of outgoing) {
-        pushGraphCandidate(out, row, 'outgoing_link', seedPathById.get(String(row.graph_seed_id || '')) || '', 1);
-      }
-
-      const evidence = db.prepare(
-        `SELECT ${WIKI_LIST_DOCS_METADATA_SELECT}, seed.wiki_doc_id AS graph_seed_id, seed.raw_path AS graph_raw_path
-         FROM wiki_source_links seed
-         JOIN wiki_source_links sl ON sl.raw_path = seed.raw_path AND sl.wiki_doc_id != seed.wiki_doc_id
-         JOIN wiki_docs d ON d.id = sl.wiki_doc_id
-         WHERE seed.wiki_doc_id IN (${idMarks}) AND d.status = 'active' AND ${layerPredicate} ${freshnessPredicate}
-         LIMIT ?`
-      ).all(...seedIds, limit * 3);
-      for (const row of evidence) {
-        pushGraphCandidate(out, row, 'shared_evidence_source', seedPathById.get(String(row.graph_seed_id || '')) || '', 0.85);
-      }
-    }
-
-    if (seedPaths.length) {
-      const incoming = db.prepare(
-        `SELECT ${WIKI_LIST_DOCS_METADATA_SELECT}, l.target_path AS graph_target_path
-         FROM wiki_links l
-         JOIN wiki_docs d ON d.id = l.from_doc_id
-         WHERE l.target_path IN (${pathMarks}) AND d.status = 'active' AND ${layerPredicate} ${freshnessPredicate}
-         LIMIT ?`
-      ).all(...seedPaths, limit * 3);
-      for (const row of incoming) {
-        pushGraphCandidate(out, row, 'incoming_link', String(row.graph_target_path || ''), 0.9);
-      }
-    }
-
-    const seedTags = uniqueTags(seeds.flatMap((doc) => tagsFromRow(doc))).slice(0, 8);
-    if (seedTags.length && seedIds.length) {
-      const tagSql = `SELECT ${WIKI_LIST_DOCS_METADATA_SELECT} FROM wiki_docs d
-        WHERE d.status = 'active' AND ${layerPredicate} ${freshnessPredicate}
-          AND d.id NOT IN (${idMarks}) AND lower(d.tags_text) LIKE ?
-        ORDER BY d.updated_at DESC, d.path ASC LIMIT ?`;
-      for (const tag of seedTags) {
-        const tagText = String(tag || '').trim().toLowerCase();
-        if (tagText.length < 2) continue;
-        const tagged = db.prepare(tagSql).all(...seedIds, `%${tagText}%`, Math.max(3, Math.ceil(limit / 2)));
-        for (const row of tagged) {
-          pushGraphCandidate(out, row, 'shared_tag', tagText, 0.55);
-        }
-      }
-    }
-
-    for (const seed of seeds) out.delete(String(seed.id || ''));
-    return Array.from(out.values())
-      .sort((a, b) => Number(b.graph_score || 0) - Number(a.graph_score || 0) || String(a.path || '').localeCompare(String(b.path || '')))
-      .slice(0, limit);
-  });
-  return {
-    rows: candidates,
-    debug: candidates.slice(0, 20).map((row, index) => ({
-      rank: index + 1,
-      path: row.path,
-      title: row.title,
-      reason: row.graph_reason,
-      fromPath: row.graph_from_path,
-      score: Number(row.graph_score || 0)
-    })),
-    ms: Date.now() - startedAt
-  };
-}
-
-function wikiVectorIdentityStatus(dataRoot, config: any = {}, knownVectorSyncedCount: any = null) {
-  return withDb(dataRoot, config, (db) => {
-    const rebuildState = wikiVectorRebuildState(db);
-    const parsedKnownCount = Number(knownVectorSyncedCount);
-    const vectorSyncedCount = knownVectorSyncedCount != null && Number.isFinite(parsedKnownCount)
-      ? Math.max(0, parsedKnownCount)
-      : Number(db.prepare(
-          "SELECT COUNT(*) AS n FROM wiki_docs WHERE status = 'active' AND layer = 'wiki' AND vector_status = 'synced' AND vector_indexed_revision = revision"
-        ).get().n || 0);
-    if (vectorSyncedCount <= 0) {
-      return {
-        ready: false,
-        currentTable: '',
-        rebuildState,
-        vectorSyncedCount,
-        supportOk: null,
-        supportReason: 'no_synced_vectors'
-      };
-    }
-    const support = getWikiVectorSupportStatus(config);
-    const currentTable = String(support.tableName || '');
-    return {
-      ready: Boolean(
-        support.ok &&
-        !rebuildState.required &&
-        rebuildState.indexedTableName &&
-        currentTable &&
-        rebuildState.indexedTableName === currentTable
-      ),
-      currentTable,
-      rebuildState,
-      vectorSyncedCount,
-      supportOk: support.ok === true,
-      supportReason: String(support.reason || '')
-    };
-  });
-}
-
-async function searchWikiDocs(dataRoot, input: any = {}, config = {}) {
-  const startedAt = Date.now();
-  const cfg = normalizeConfig(config);
-  const query = String(input.query || '').trim();
-  const limit = Math.max(1, Math.min(100, Number(input.limit || input.bm25Limit || cfg.bm25Limit || 20)));
-  const candidateLimit = Math.max(limit, Math.min(100, Number(input.candidateLimit || input.retrievalLimit || Math.max(50, limit * 5))));
-  const includeSystem = input.includeSystem === true;
-  const rawOnly = input.rawOnly === true || String(input.layer || '').trim() === 'raw';
-  const includeRaw = input.includeRaw === true || rawOnly;
-  const bm25StartedAt = Date.now();
-  const bm25Detailed = searchWikiDocsBm25Detailed(dataRoot, { ...input, limit: candidateLimit, includeRaw, includeSystem, rawOnly }, cfg);
-  const bm25Ms = Date.now() - bm25StartedAt;
-  const bm25Rows = Array.isArray(bm25Detailed.bm25Rows) ? bm25Detailed.bm25Rows : bm25Detailed.rows;
-  const trigramRows = Array.isArray(bm25Detailed.trigramRows) ? bm25Detailed.trigramRows : [];
-  const sourceWarnings = Array.isArray(bm25Detailed?.debug?.sourceWarnings)
-    ? [...bm25Detailed.debug.sourceWarnings]
-    : [];
-  const exactIdentifierTerms = exactIdentifierSearchTerms(bm25Detailed?.debug?.terms);
-  const merged = new Map();
-  const addCandidate = (doc, source, rank, rawScore = 0) => {
-    if (!doc?.id || doc.status !== 'active') return;
-    if (rawOnly && doc.layer !== 'raw') return;
-    if (doc.layer === 'raw' && !includeRaw) return;
-    if (doc.layer !== 'wiki' && doc.layer !== 'raw' && !includeSystem) return;
-    const key = doc.id;
-    const existing = merged.get(key) || {
-      ...doc,
-      search_sources: [],
-      search_rank_details: {},
-      search_raw_scores: {}
-    };
-    const sourceRank = Math.max(1, Number(rank || 1));
-    existing.search_rank_details[source] = existing.search_rank_details[source]
-      ? Math.min(Number(existing.search_rank_details[source]), sourceRank)
-      : sourceRank;
-    existing.search_raw_scores[source] = Number(rawScore || 0);
-    const metadataText = [doc.title, doc.summary, doc.path, doc.tags_text].filter(Boolean).join('\n');
-    existing.search_exact_term_matches = Math.max(
-      Number(existing.search_exact_term_matches || 0),
-      countTokenMatches(metadataText, exactIdentifierTerms).length
-    );
-    if (!existing.search_sources.includes(source)) existing.search_sources.push(source);
-    if (source === 'semantic') {
-      for (const [field, value] of Object.entries(doc || {})) {
-        if (String(field).startsWith('semantic_')) existing[field] = value;
-      }
-    }
-    merged.set(key, existing);
-  };
-  bm25Rows.forEach((doc, index) => addCandidate(doc, 'bm25', index + 1, bm25ScoreToRelevance(doc.score)));
-  trigramRows.forEach((doc, index) => addCandidate(doc, 'trigram', index + 1, bm25ScoreToRelevance(doc.score)));
-
-  const semanticDebug = [];
-  let semanticCandidateCount = 0;
-  let semanticRawCandidateCount = 0;
-  let semanticFilteredCount = 0;
-  let semanticCandidateLimit = 0;
-  const semanticScoreThreshold = semanticScoreThresholdFor(input, cfg);
-  const vectorSyncedCount = Number(bm25Detailed?.debug?.vectorSyncedCount || 0);
-  const semanticIdentity = wikiVectorIdentityStatus(dataRoot, cfg, vectorSyncedCount);
-  let semanticMs = 0;
-  if (
-    query &&
-    !rawOnly &&
-    vectorSyncedCount > 0 &&
-    semanticIdentity.ready &&
-    cfg.semanticSearchEnabled !== false &&
-    input.semantic !== false &&
-    isWikiEmbeddingEnabled(cfg)
-  ) {
-    const semanticStartedAt = Date.now();
-    try {
-      const configuredSemanticLimit = Number(input.semanticLimit || cfg.semanticLimit || 0);
-      semanticCandidateLimit = Math.max(
-        limit,
-        Number.isFinite(configuredSemanticLimit) && configuredSemanticLimit > 0
-          ? configuredSemanticLimit
-          : Math.min(candidateLimit, 40)
-      );
-      const semanticChunkLimit = Math.max(semanticCandidateLimit, Math.min(100, semanticCandidateLimit * 3));
-      const semanticRows = await searchWikiVectorDocs(dataRoot, query, {
-        limit: Math.max(1, Math.min(100, semanticChunkLimit)),
-        cacheVersion: bm25Detailed?.debug?.indexVersion || '',
-        embeddingConfig: cfg
-      });
-      semanticRawCandidateCount = semanticRows.length;
-      const filteredSemanticRows = filterSemanticRowsByRelevance(semanticRows, semanticScoreThreshold);
-      const groupedSemanticRows = groupSemanticChunkRowsByDoc(filteredSemanticRows, semanticCandidateLimit);
-      semanticCandidateCount = groupedSemanticRows.length;
-      semanticFilteredCount = Math.max(0, semanticRawCandidateCount - filteredSemanticRows.length);
-      semanticDebug.push(...semanticRows.slice(0, 20).map((row, index) => {
-        const distance = semanticRowDistance(row);
-        const relevance = semanticDistanceToRelevance(distance);
-        return {
-          rank: index + 1,
-          chunk_id: row.chunk_id || '',
-          doc_id: row.doc_id || '',
-          chunk_index: Number(row.chunk_index || 0),
-          start_offset: Number(row.start_offset || 0),
-          end_offset: Number(row.end_offset || 0),
-          indexed_revision: Number(row.indexed_revision || 0),
-          distance,
-          score: relevance,
-          threshold: semanticScoreThreshold,
-          accepted: relevance >= semanticScoreThreshold
-        };
-      }));
-      const docs = withDb(dataRoot, cfg, (db) => groupedSemanticRows
-        .map((semanticRow) => ({
-          semanticRow,
-          doc: semanticRow.doc_id ? getDocById(db, semanticRow.doc_id) : null
-        }))
-        .filter((row) =>
-          row.doc &&
-          row.doc.status === 'active' &&
-          wikiDocAllowedForRag(db, row.doc, input, cfg) &&
-          Number(row.semanticRow.indexed_revision || 0) === Number(row.doc.revision || 0)
-        )
-        .map((row) => ({
-          ...row,
-          doc: {
-            ...rowToDoc(row.doc),
-            semantic_chunk_id: String(row.semanticRow.chunk_id || ''),
-            semantic_chunk_index: Number(row.semanticRow.chunk_index || 0),
-            semantic_start_offset: Number(row.semanticRow.start_offset || 0),
-            semantic_end_offset: Number(row.semanticRow.end_offset || 0),
-            semantic_indexed_revision: Number(row.semanticRow.indexed_revision || 0),
-            semantic_chunk_count: Number(row.semanticRow.semantic_chunk_count || 1),
-            semantic_best_chunk_relevance: Number(row.semanticRow.semantic_best_chunk_relevance || row.semanticRow.semantic_relevance || 0),
-            semantic_multi_hit_boost: Number(row.semanticRow.semantic_multi_hit_boost || 0)
-          }
-        })));
-      docs.forEach(({ doc, semanticRow }) => {
-        addCandidate(doc, 'semantic', semanticRow.semantic_rank || 1, semanticRow.semantic_relevance);
-      });
-    } catch (err) {
-      semanticDebug.push({ error: err.message });
-      sourceWarnings.push({ channel: 'semantic', code: 'semantic_unavailable', error: err.message });
-      // Semantic search is optional; BM25 remains authoritative fallback.
-    } finally {
-      semanticMs = Date.now() - semanticStartedAt;
-    }
-  } else if (query && !rawOnly && input.semantic !== false) {
-    const reason = cfg.semanticSearchEnabled === false
-      ? 'disabled'
-      : vectorSyncedCount <= 0
-        ? 'no_synced_vectors'
-        : !semanticIdentity.ready
-          ? String(semanticIdentity.supportReason || semanticIdentity.rebuildState?.reason || 'vector_identity_unavailable')
-          : !isWikiEmbeddingEnabled(cfg)
-            ? 'embedding_disabled'
-            : 'unavailable';
-    sourceWarnings.push({ channel: 'semantic', code: 'semantic_unavailable', reason });
-  }
-
-  let graphDebug = [];
-  let graphCandidateCount = 0;
-  let graphMs = 0;
-  if (query && input.graph !== false && merged.size > 0 && !rawOnly) {
-    const graphStartedAt = Date.now();
-    try {
-      const graph = searchWikiDocsGraphCandidates(
-        dataRoot,
-        Array.from(merged.values()),
-        { ...input, limit: Math.max(limit, Math.min(40, candidateLimit)) },
-        cfg
-      );
-      graphDebug = graph.debug;
-      graphCandidateCount = graph.rows.length;
-      graphMs = graph.ms;
-      graph.rows.forEach((doc, index) => addCandidate(doc, 'graph', index + 1, Number(doc.graph_score || 0)));
-    } catch (err) {
-      graphMs = Date.now() - graphStartedAt;
-      graphDebug = [{ error: err.message }];
-      sourceWarnings.push({ channel: 'graph', code: 'graph_unavailable', error: err.message });
-    }
-  }
-
-  const rankingStartedAt = performance.now();
-  const rankedCandidates = rankWikiSearchCandidatesSemanticFirst(Array.from(merged.values())).slice(0, 100);
-  const rankingMs = performance.now() - rankingStartedAt;
-  const hydrateStartedAt = performance.now();
-  const hits = hydrateSearchDocs(dataRoot, rankedCandidates.slice(0, limit), cfg);
-  const hydrateMs = performance.now() - hydrateStartedAt;
-  const totalMs = Date.now() - startedAt;
-
-  if (input.debug === true) {
-    const dbTimings = bm25Detailed?.debug?.timings && typeof bm25Detailed.debug.timings === 'object'
-      ? bm25Detailed.debug.timings
-      : {};
-    return {
-      hits,
-      debug: {
-        ...bm25Detailed.debug,
-        candidateLimit,
-        semanticCandidateLimit,
-        semanticScoreThreshold,
-        semanticIdentity,
-        semanticRawCandidateCount,
-        semanticFilteredCount,
-        candidateCounts: {
-          bm25: bm25Rows.length,
-          trigram: trigramRows.length,
-          semantic: semanticCandidateCount,
-          graph: graphCandidateCount,
-          merged: merged.size,
-          semanticFirst: rankedCandidates.length,
-          returned: hits.length
-        },
-        timings: {
-          total_ms: totalMs,
-          bm25_total_ms: bm25Ms,
-          fts_ms: Number(dbTimings.fts_ms || 0),
-          trigram_ms: Number(dbTimings.trigram_ms || 0),
-          semantic_ms: semanticMs,
-          graph_ms: graphMs,
-          ranking_ms: rankingMs,
-          hydrate_ms: hydrateMs,
-          db_total_ms: Number(dbTimings.total_ms || 0)
-        },
-        sourceWarnings,
-        semanticHits: semanticDebug,
-        graphHits: graphDebug,
-        semanticFirstCandidates: rankedCandidates.map((row) => ({
-          id: row.id,
-          path: row.path,
-          title: row.title,
-          layer: row.layer,
-          type: row.type,
-          sources: row.search_sources,
-          ranks: row.search_rank_details,
-          rawScores: row.search_raw_scores,
-          exactTermMatches: Number(row.search_exact_term_matches || 0),
-          score: Number(row.search_score || 0),
-          fusion: row.search_fusion_details
-        })),
-        mergedHits: hits.map((row, index) => ({
-          rank: index + 1,
-          path: row.path,
-          title: row.title,
-          sources: row.search_sources,
-          score: Number(row.search_score || 0),
-          fusion: row.search_fusion_details || {},
-          ranks: row.search_rank_details || {}
-        }))
-      }
-    };
-  }
-  return hits;
-}
-
-function searchWikiDocsInDb(db, input: any = {}) {
-  return searchWikiDocsInDbDetailed(db, input).rows;
-}
-
-function searchWikiDocsInDbDetailed(db, input: any = {}) {
-  const startedAt = Date.now();
-  const query = String(input.query || '').trim();
-  const limit = Math.max(1, Math.min(100, Number(input.limit || input.bm25Limit || 20)));
-  const search = buildWikiFtsSearch(query, { maxTerms: input.maxTerms || 16 });
-  if (!query || !search.bm25Query) {
-    return {
-      rows: [],
-      debug: {
-        ...search,
-        sourceWarnings: [],
-        bm25Hits: [],
-        trigramHits: [],
-        timings: { total_ms: Date.now() - startedAt, fts_ms: 0, trigram_ms: 0 }
-      }
-    };
-  }
-  const layerPredicate = wikiSearchLayerPredicate(input);
-  const freshnessPredicate = wikiFreshnessRagPredicate(input, 'd');
-  const indexVersionRow = db.prepare(
-    `SELECT COUNT(*) AS count,
-            COALESCE(MAX(updated_at), '') AS updated_at,
-            COALESCE(MAX(vector_updated_at), '') AS vector_updated_at,
-            COALESCE(SUM(CASE WHEN vector_status = 'synced' AND vector_indexed_revision = revision THEN 1 ELSE 0 END), 0) AS vector_synced_count
-     FROM wiki_docs d
-     WHERE status = 'active' AND layer = 'wiki' ${freshnessPredicate}`
-  ).get();
-  const indexVersion = [
-    Number(indexVersionRow?.count || 0),
-    String(indexVersionRow?.updated_at || ''),
-    String(indexVersionRow?.vector_updated_at || '')
-  ].join(':');
-
-  const sourceWarnings = [];
-  const ftsStartedAt = Date.now();
-  let bm25Rows = [];
-  try {
-    bm25Rows = db.prepare(
-      `SELECT ${WIKI_LIST_DOCS_METADATA_SELECT}, bm25(wiki_docs_fts, 0.0, 6.0, 3.0, 1.0, 1.0, 4.0) AS score
-       FROM wiki_docs_fts
-       JOIN wiki_docs d ON d.id = wiki_docs_fts.doc_id
-       WHERE wiki_docs_fts MATCH @query AND d.status = 'active' ${layerPredicate} ${freshnessPredicate}
-       ORDER BY score ASC, CASE WHEN d.layer = 'wiki' THEN 0 WHEN d.layer = 'system' THEN 1 ELSE 2 END
-       LIMIT @limit`
-    ).all({ query: search.bm25Query, limit });
-  } catch (err) {
-    sourceWarnings.push({ channel: 'bm25', code: 'bm25_unavailable', error: err.message });
-  }
-  const ftsMs = Date.now() - ftsStartedAt;
-
-  let trigramRows = [];
-  let trigramMs = 0;
-  if (search.trigramQuery) {
-    const trigramStartedAt = Date.now();
-    try {
-      trigramRows = db.prepare(
-        `SELECT ${WIKI_LIST_DOCS_METADATA_SELECT}, bm25(wiki_docs_trigram_fts) AS score
-         FROM wiki_docs_trigram_fts
-         JOIN wiki_docs d ON d.id = wiki_docs_trigram_fts.doc_id
-         WHERE wiki_docs_trigram_fts MATCH @query AND d.status = 'active' ${layerPredicate} ${freshnessPredicate}
-         ORDER BY score ASC, CASE WHEN d.layer = 'wiki' THEN 0 WHEN d.layer = 'system' THEN 1 ELSE 2 END
-         LIMIT @limit`
-      ).all({ query: search.trigramQuery, limit });
-    } catch (err) {
-      sourceWarnings.push({ channel: 'trigram', code: 'trigram_unavailable', error: err.message });
-    }
-    trigramMs = Date.now() - trigramStartedAt;
-  }
-  const bm25Docs = bm25Rows.map((row) => rowToDoc({ ...row, search_match_type: 'bm25' }));
-  const trigramDocs = trigramRows.map((row) => rowToDoc({ ...row, search_match_type: 'trigram' }));
-  const seen = new Set();
-  const rows = [];
-  for (const row of [...bm25Docs, ...trigramDocs]) {
-    const key = String(row?.id || row?.path || '').trim();
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
-    rows.push(row);
-    if (rows.length >= limit) break;
-  }
-
-  return {
-    rows,
-    bm25Rows: bm25Docs,
-    trigramRows: trigramDocs,
-    debug: {
-      ...search,
-      indexVersion,
-      vectorSyncedCount: Number(indexVersionRow?.vector_synced_count || 0),
-      sourceWarnings,
-      timings: {
-        total_ms: Date.now() - startedAt,
-        fts_ms: ftsMs,
-        trigram_ms: trigramMs
-      },
-      bm25Hits: bm25Rows.slice(0, 20).map((row, index) => ({
-        rank: index + 1,
-        path: row.path,
-        title: row.title,
-        score: Number(row.score || 0)
-      })),
-      trigramHits: trigramRows.slice(0, 20).map((row, index) => ({
-        rank: index + 1,
-        path: row.path,
-        title: row.title,
-        score: Number(row.score || 0)
-      }))
-    }
-  };
-}
-
-function buildQueryRowsInDb(db, hits, cfg, input: any = {}) {
-  const detailedHits = hits
-    .map((row) => getDocById(db, row.id || row.path))
-    .filter((row) => row && wikiDocAllowedForRag(db, row, input, cfg));
-  const wikiHits = detailedHits.filter((row) => row.layer !== 'raw').slice(0, Number(cfg.queryMaxPages || 8));
-  const rawHits = detailedHits.filter((row) => row.layer === 'raw').slice(0, 3);
-  const hasEvidence = wikiHits.some((row) =>
-    db.prepare('SELECT COUNT(*) AS n FROM wiki_evidence WHERE doc_id = ?').get(row.id).n > 0 ||
-    /\n##\s+(Sources|Evidence)\b/i.test(row.body_markdown || '')
-  );
-  const contextRows = wikiHits.length && (hasEvidence || cfg.queryRawFallback === false)
-    ? wikiHits
-    : [...wikiHits, ...rawHits].slice(0, Number(cfg.queryMaxPages || 8));
-  return {
-    contextRows,
-    wikiHits,
-    rawHits,
-    rawFallbackUsed: contextRows.some((row) => row.layer === 'raw')
-  };
-}
-
 function citationFromRow(row) {
   return {
     path: row.path,
     title: row.title,
-    type: row.type,
+    type: row.type || row.doc_type || '',
     layer: row.layer
   };
 }
 
 function normalizeQueryCitations(input, defaultCitations = []) {
   const defaultsByPath = new Map(defaultCitations.map((row) => [row.path, row]));
-  const rows = Array.isArray(input) ? input : [];
-  const citations = rows.map((row) => {
+  const citations = (Array.isArray(input) ? input : []).map((row) => {
     if (typeof row === 'string') {
       const pathValue = row.trim();
       return defaultsByPath.get(pathValue) || { path: pathValue, title: pathValue, type: '', layer: '' };
@@ -7757,7 +6497,12 @@ async function queryWiki(dataRoot, input: any = {}, config = {}) {
     includeNeedsRefreshInRag: includeNeedsRefreshInRag(input, cfg)
   }, cfg);
   return withDb(dataRoot, cfg, (db) => {
-    const { contextRows, rawFallbackUsed } = buildQueryRowsInDb(db, hits, cfg, input);
+    const contextRows = (Array.isArray(hits) ? hits : []).map((row) => ({
+      ...row,
+      body_text: String(row.retrieval_text || row.summary || ''),
+      body_markdown: String(row.retrieval_text || row.summary || '')
+    })).slice(0, Number(cfg.queryMaxPages || 8));
+    const rawFallbackUsed = contextRows.some((row) => row.layer === 'raw');
     const picked = pickStructuredResponse(input, 'query_response', [
       'fixtureResponse',
       'fixture_response',
@@ -7772,7 +6517,7 @@ async function queryWiki(dataRoot, input: any = {}, config = {}) {
     const queryResponse = normalizeQueryResponse(picked.response, question, contextRows, picked.provider);
     const citationAudit = auditCitations(queryResponse.answer, { citations: queryResponse.citations });
     const contextTrace = [
-      'search:bm25-semantic-merge',
+      'search:lancedb-hybrid-rrf',
       'context:wiki-first',
       rawFallbackUsed ? 'context:raw-fallback' : 'context:wiki-only',
       ...contextRows.map((row) => row.path),
@@ -7807,63 +6552,21 @@ async function queryWiki(dataRoot, input: any = {}, config = {}) {
 async function relatedWikiDocs(dataRoot, input: any = {}, config = {}) {
   const cfg = normalizeConfig(config);
   const idOrPath = String(input.id || input.path || '').trim();
-  const queryText = idOrPath
-    ? withDb(dataRoot, cfg, (db) => {
-        const doc = getDocById(db, idOrPath);
-        if (!doc) throw new Error(`wiki_doc_not_found:${idOrPath}`);
-        return [doc.title, doc.summary, doc.body_text].filter(Boolean).join('\n\n');
-      })
+  const source = idOrPath ? await readWikiSearchDocument(dataRoot, idOrPath, { config: cfg }) : null;
+  if (idOrPath && !source) throw new Error(`wiki_doc_not_found:${idOrPath}`);
+  const queryText = source
+    ? [source.title, source.summary, source.retrieval_text].filter(Boolean).join('\n\n')
     : String(input.query || '').trim();
   if (!queryText) return [];
-  const bm25Fallback = () => searchWikiDocsBm25(dataRoot, {
-      query: queryText,
-      limit: Number(input.limit || cfg.bm25Limit || 20),
-      includeNeedsRefreshInRag: includeNeedsRefreshInRag(input, cfg)
-    }, cfg)
-    .filter((row) => !idOrPath || (row.id !== idOrPath && row.path !== idOrPath));
-  const vectorIdentity = wikiVectorIdentityStatus(dataRoot, cfg);
-  if (!vectorIdentity.ready) {
-    return bm25Fallback();
-  }
-  try {
-    const relatedLimit = Math.max(1, Math.min(100, Number(input.limit || cfg.semanticLimit || 60)));
-    const semanticChunkLimit = Math.max(relatedLimit, Math.min(100, relatedLimit * 3));
-    const rows = await searchWikiVectorDocs(dataRoot, queryText, {
-      limit: semanticChunkLimit,
-      embeddingConfig: cfg
-    });
-    const filteredRows = filterSemanticRowsByRelevance(rows, semanticScoreThresholdFor(input, cfg));
-    return withDb(dataRoot, cfg, (db) => {
-      const docsByKey = new Map();
-      const docForSemanticRow = (semanticRow) => {
-        const key = semanticRow.doc_id
-          ? `id:${semanticRow.doc_id}`
-          : `path:${semanticRow.path || ''}`;
-        if (!docsByKey.has(key)) {
-          docsByKey.set(
-            key,
-            semanticRow.doc_id ? getDocById(db, semanticRow.doc_id) : getDocByPath(db, semanticRow.path)
-          );
-        }
-        return docsByKey.get(key);
-      };
-      const eligibleRows = filteredRows.filter((semanticRow) => {
-        const doc = docForSemanticRow(semanticRow);
-        return Boolean(
-          doc &&
-          doc.status === 'active' &&
-          doc.layer === 'wiki' &&
-          Number(semanticRow.indexed_revision || 0) === Number(doc.revision || 0) &&
-          wikiDocAllowedForRag(db, doc, input, cfg) &&
-          (!idOrPath || doc.id !== idOrPath && doc.path !== idOrPath)
-        );
-      });
-      return groupSemanticChunkRowsByDoc(eligibleRows, relatedLimit)
-        .map((semanticRow) => rowToDoc(docForSemanticRow(semanticRow)));
-    });
-  } catch {
-    return bm25Fallback();
-  }
+  const limit = Math.max(1, Math.min(100, Number(input.limit || cfg.bm25Limit || 20)));
+  const rows = await searchWikiLanceHybrid(dataRoot, {
+    ...input,
+    query: queryText,
+    limit: Math.min(100, limit + (source ? 1 : 0))
+  }, cfg);
+  return (Array.isArray(rows) ? rows : [])
+    .filter((row) => !source || (row.id !== source.id && row.path !== source.path))
+    .slice(0, limit);
 }
 
 function exportMarkdown(dataRoot, input: any = {}, config = {}) {
@@ -8404,25 +7107,6 @@ function restoreSourceLinksForDoc(db, doc, rows, rawByPath) {
   }
 }
 
-function vectorSyncTiming(startedAt, current, remaining, writeBatches) {
-  const normalizedStartedAt = Number(startedAt);
-  const elapsedMs = Number.isFinite(normalizedStartedAt) && normalizedStartedAt > 0
-    ? Math.max(0, Date.now() - normalizedStartedAt)
-    : 0;
-  const touched = Math.max(0, Number(current || 0));
-  const rawRate = elapsedMs > 0 ? (touched * 1000) / elapsedMs : 0;
-  const docsPerSecond = Number.isFinite(rawRate) && rawRate > 0 ? Number(rawRate.toFixed(2)) : 0;
-  const rawEtaMs = Number.isFinite(rawRate) && rawRate > 0
-    ? (Math.max(0, Number(remaining || 0)) / rawRate) * 1000
-    : 0;
-  return {
-    elapsedMs,
-    docsPerSecond,
-    etaMs: Number.isFinite(rawEtaMs) && rawEtaMs > 0 ? Math.round(rawEtaMs) : 0,
-    writeBatches: Math.max(0, Math.floor(Number(writeBatches || 0)))
-  };
-}
-
 function docsForKbLayer(manifest, layer) {
   return manifest.docs.filter((doc) => String(doc?.layer || '').trim() === layer);
 }
@@ -8444,7 +7128,7 @@ function importKbZip(dataRoot, input: any = {}, config = {}) {
     stats
   });
   const cfg = normalizeConfig(config);
-  const vectorSyncEnabled = shouldQueueVectorSyncForConfig(cfg);
+  const searchProjectionEnabled = shouldScheduleSearchProjectionForConfig(cfg);
   const importedPaths = [];
   const out = withDb(dataRoot, cfg, (db) => {
     const tx = db.transaction(() => {
@@ -8467,7 +7151,7 @@ function importKbZip(dataRoot, input: any = {}, config = {}) {
             row = existing;
           } else {
             row = updateDocRow(db, existing.id, inputDoc, {
-              vectorSyncEnabled: false,
+              searchProjectionEnabled: false,
               changeSummary: 'KB ZIP schema import',
               revisionOrigin: 'import'
             });
@@ -8475,7 +7159,7 @@ function importKbZip(dataRoot, input: any = {}, config = {}) {
           }
         } else {
           row = insertDocRow(db, inputDoc, {
-            vectorSyncEnabled: false,
+            searchProjectionEnabled: false,
             changeSummary: 'KB ZIP schema import',
             revisionOrigin: 'import'
           });
@@ -8516,7 +7200,7 @@ function importKbZip(dataRoot, input: any = {}, config = {}) {
               managementMode: 'source'
             }, {
               allowRawUpdate: true,
-              vectorSyncEnabled: false,
+              searchProjectionEnabled: false,
               changeSummary: 'KB ZIP import',
               revisionOrigin: 'import'
             });
@@ -8527,7 +7211,7 @@ function importKbZip(dataRoot, input: any = {}, config = {}) {
             ...inputDoc,
             immutable: 1,
             sourceRevision: Math.max(1, Number(doc?.sourceRevision || doc?.source_revision || 1) || 1)
-          }, { vectorSyncEnabled: false, changeSummary: 'KB ZIP import', revisionOrigin: 'import' });
+          }, { searchProjectionEnabled: false, changeSummary: 'KB ZIP import', revisionOrigin: 'import' });
           stats.rawImported += 1;
         }
         rawByPath.set(row.path, row);
@@ -8566,7 +7250,7 @@ function importKbZip(dataRoot, input: any = {}, config = {}) {
               ...inputDoc,
               claims,
               evidence
-            }, { vectorSyncEnabled, changeSummary: 'KB ZIP import', revisionOrigin: 'import' });
+            }, { searchProjectionEnabled, changeSummary: 'KB ZIP import', revisionOrigin: 'import' });
             stats.wikiUpdated += 1;
           }
         } else {
@@ -8574,7 +7258,7 @@ function importKbZip(dataRoot, input: any = {}, config = {}) {
             ...inputDoc,
             claims,
             evidence
-          }, { vectorSyncEnabled, changeSummary: 'KB ZIP import', revisionOrigin: 'import' });
+          }, { searchProjectionEnabled, changeSummary: 'KB ZIP import', revisionOrigin: 'import' });
           stats.wikiImported += 1;
         }
         if (!preserveExistingRelations) {
@@ -8597,1646 +7281,734 @@ function importKbZip(dataRoot, input: any = {}, config = {}) {
     });
     return tx();
   });
-  scheduleVectorSyncDrain(dataRoot, { limit: Math.max(100, stats.wikiImported + stats.wikiUpdated + 1), delayMs: 25 }, cfg);
+  scheduleSearchProjectionDrain(dataRoot, { limit: Math.max(100, stats.wikiImported + stats.wikiUpdated + 1), delayMs: 25 }, cfg);
   return out;
 }
 
-async function retryVectorSyncQueue(dataRoot, input: any = {}, config = {}) {
-  const cfg = normalizeConfig(config);
-  return withVectorRetryLock(dataRoot, cfg, () => retryVectorSyncQueueUnlocked(dataRoot, input, cfg));
-}
-
-function vectorSyncQueueItemFromJoinedRow(joined: any = {}) {
-  const {
-    queue_id: queueId,
-    queue_doc_id: queueDocId,
-    queue_op: queueOp,
-    queue_attempts: queueAttempts,
-    queue_last_error: queueLastError,
-    queue_created_at: queueCreatedAt,
-    queue_updated_at: queueUpdatedAt,
-    ...docRow
-  } = joined || {};
-  return {
-    row: {
-      id: String(queueId || ''),
-      doc_id: String(queueDocId || ''),
-      op: String(queueOp || 'upsert'),
-      attempts: Number(queueAttempts || 0),
-      last_error: String(queueLastError || ''),
-      created_at: String(queueCreatedAt || ''),
-      updated_at: String(queueUpdatedAt || '')
-    },
-    doc: String(docRow.id || '').trim() ? docRow : null
-  };
-}
-
-function createVectorSyncQueueReader(db) {
-  const selectColumns = `SELECT
-      q.id AS queue_id,
-      q.doc_id AS queue_doc_id,
-      q.op AS queue_op,
-      q.attempts AS queue_attempts,
-      q.last_error AS queue_last_error,
-      q.created_at AS queue_created_at,
-      q.updated_at AS queue_updated_at,
-      d.*
-    FROM vector_sync_queue q
-    LEFT JOIN wiki_docs d ON d.id = q.doc_id`;
-  const selectPreferred = db.prepare(`${selectColumns} WHERE q.finalize_pending = 0 AND q.doc_id = ? LIMIT 1`);
-  const selectAfterPreferred = db.prepare(
-    `${selectColumns} WHERE q.finalize_pending = 0 AND q.doc_id != ? ORDER BY q.created_at, q.id LIMIT ?`
-  );
-  const selectOldest = db.prepare(`${selectColumns} WHERE q.finalize_pending = 0 ORDER BY q.created_at, q.id LIMIT ?`);
-  return {
-    read(preferDocId, limit) {
-      const preferred = String(preferDocId || '').trim();
-      const preferredRows = preferred ? [selectPreferred.get(preferred)].filter(Boolean) : [];
-      const remainingLimit = Math.max(0, Number(limit || 0) - preferredRows.length);
-      const otherRows = remainingLimit <= 0
-        ? []
-        : preferred
-          ? selectAfterPreferred.all(preferred, remainingLimit)
-          : selectOldest.all(remainingLimit);
-      return [...preferredRows, ...otherRows]
-        .slice(0, Math.max(0, Number(limit || 0)))
-        .map(vectorSyncQueueItemFromJoinedRow);
-    }
-  };
-}
-
-function vectorFinalizeMode(input: any = {}) {
-  return String(input.vectorWriteMode || input.writeMode || 'incremental') === 'full_rebuild'
-    ? 'full_rebuild'
-    : 'incremental';
-}
-
-function createVectorFinalizeMarkerManager(db) {
-  const countAll = db.prepare('SELECT COUNT(*) AS n FROM vector_sync_queue WHERE finalize_pending = 1');
-  const countTarget = db.prepare(
-    'SELECT COUNT(*) AS n FROM vector_sync_queue WHERE finalize_pending = 1 AND finalize_table_name = ?'
-  );
-  const selectTargetModes = db.prepare(
-    `SELECT finalize_mode, COUNT(*) AS n
-     FROM vector_sync_queue
-     WHERE finalize_pending = 1 AND finalize_table_name = ?
-     GROUP BY finalize_mode`
-  );
-  const updateDocsForCondition = (condition) => db.prepare(
-    `UPDATE wiki_docs
-     SET vector_status = 'pending', vector_hash = '', vector_indexed_revision = 0
-     WHERE status = 'active' AND layer = 'wiki'
-       AND id IN (
-         SELECT doc_id FROM vector_sync_queue
-         WHERE finalize_pending = 1 AND ${condition}
-       )`
-  );
-  const resetRowsForCondition = (condition) => db.prepare(
-    `UPDATE vector_sync_queue AS q
-     SET op = CASE
-           WHEN EXISTS (
-             SELECT 1 FROM wiki_docs d
-             WHERE d.id = q.doc_id AND d.status = 'active' AND d.layer = 'wiki'
-           ) THEN 'upsert'
-           ELSE q.op
-         END,
-         finalize_pending = 0,
-         finalize_table_name = '',
-         finalize_mode = '',
-         finalize_status = '',
-         finalize_revision = 0
-     WHERE finalize_pending = 1 AND ${condition}`
-  );
-  const resetAllDocs = updateDocsForCondition('1 = 1');
-  const resetAllRows = resetRowsForCondition('1 = 1');
-  const resetMismatchedDocs = updateDocsForCondition('finalize_table_name != ?');
-  const resetMismatchedRows = resetRowsForCondition('finalize_table_name != ?');
-  const resetTargetDocs = updateDocsForCondition('finalize_table_name = ?');
-  const resetTargetRows = resetRowsForCondition('finalize_table_name = ?');
-  const selectTargetRows = db.prepare(
-    `SELECT id, doc_id, op, finalize_status, finalize_revision
-     FROM vector_sync_queue
-     WHERE finalize_pending = 1 AND finalize_table_name = ?
-     ORDER BY created_at, id LIMIT ?`
-  );
-  const selectCommitDoc = db.prepare(
-    'SELECT id, revision, status, layer FROM wiki_docs WHERE id = ?'
-  );
-  const updateSyncedDoc = db.prepare(
-    `UPDATE wiki_docs
-     SET vector_status = 'synced', vector_updated_at = ?, vector_hash = '', vector_indexed_revision = ?
-     WHERE id = ? AND revision = ? AND status = 'active' AND layer = 'wiki'`
-  );
-  const updateSkippedDoc = db.prepare(
-    `UPDATE wiki_docs
-     SET vector_status = 'skipped', vector_updated_at = ?, vector_hash = '', vector_indexed_revision = 0
-     WHERE id = ? AND revision = ?`
-  );
-  const updatePendingDoc = db.prepare(
-    `UPDATE wiki_docs
-     SET vector_status = 'pending', vector_hash = '', vector_indexed_revision = 0
-     WHERE id = ? AND status = 'active' AND layer = 'wiki'`
-  );
-  const deleteTargetRow = db.prepare(
-    'DELETE FROM vector_sync_queue WHERE id = ? AND finalize_pending = 1 AND finalize_table_name = ?'
-  );
-  const resetTargetRow = db.prepare(
-    `UPDATE vector_sync_queue
-     SET op = ?, finalize_pending = 0, finalize_table_name = '', finalize_mode = '',
-         finalize_status = '', finalize_revision = 0
-     WHERE id = ? AND finalize_pending = 1 AND finalize_table_name = ?`
-  );
-  const resetAll = db.transaction(() => {
-    const count = Number(countAll.get().n || 0);
-    if (count <= 0) return 0;
-    resetAllDocs.run();
-    resetAllRows.run();
-    return count;
-  });
-  const resetMismatched = db.transaction((tableName) => {
-    if (!String(tableName || '').trim()) return resetAll();
-    const count = Number(db.prepare(
-      'SELECT COUNT(*) AS n FROM vector_sync_queue WHERE finalize_pending = 1 AND finalize_table_name != ?'
-    ).get(tableName).n || 0);
-    if (count <= 0) return 0;
-    resetMismatchedDocs.run(tableName);
-    resetMismatchedRows.run(tableName);
-    return count;
-  });
-  const resetTarget = db.transaction((tableName) => {
-    const count = Number(countTarget.get(tableName).n || 0);
-    if (count <= 0) return 0;
-    resetTargetDocs.run(tableName);
-    resetTargetRows.run(tableName);
-    return count;
-  });
-  const commitTarget = db.transaction((tableName, now, limit, identityOptions: any = {}) => {
-    const count = Number(countTarget.get(tableName).n || 0);
-    if (count <= 0) {
-      return { committed: 0, syncedCommitted: 0, requeued: 0, identityRecorded: false };
-    }
-    const rowLimit = Math.max(1, Math.min(count, Math.floor(Number(limit || count))));
-    let committed = 0;
-    let syncedCommitted = 0;
-    let requeued = 0;
-    for (const row of selectTargetRows.all(tableName, rowLimit)) {
-      const doc = selectCommitDoc.get(row.doc_id);
-      const revision = Number(row.finalize_revision || 0);
-      const revisionMatches = !doc || Number(doc.revision || 0) === revision;
-      const activeWiki = Boolean(doc && doc.status === 'active' && doc.layer === 'wiki');
-      const syncedEligible = row.finalize_status === 'synced' && activeWiki && revisionMatches;
-      const skippedEligible = row.finalize_status === 'skipped' && revisionMatches && (
-        !doc || row.op === 'delete' || !activeWiki
-      );
-      let statusApplied = false;
-      if (syncedEligible) {
-        statusApplied = Number(updateSyncedDoc.run(now, revision, row.doc_id, revision).changes || 0) === 1;
-      } else if (skippedEligible) {
-        statusApplied = !doc || Number(updateSkippedDoc.run(now, row.doc_id, revision).changes || 0) === 1;
-      }
-      if (statusApplied) {
-        const deleted = Number(deleteTargetRow.run(row.id, tableName).changes || 0);
-        committed += deleted;
-        if (syncedEligible) syncedCommitted += deleted;
-        continue;
-      }
-      if (activeWiki) updatePendingDoc.run(row.doc_id);
-      requeued += Number(resetTargetRow.run(activeWiki ? 'upsert' : 'delete', row.id, tableName).changes || 0);
-    }
-    let identityRecorded = false;
-    if (syncedCommitted > 0 && identityOptions.recordIdentity === true) {
-      const indexedTableName = String(identityOptions.indexedTableName || '').trim();
-      if (!indexedTableName || indexedTableName !== String(tableName || '')) {
-        throw new Error('wiki_vector_incremental_sync_superseded');
-      }
-      identityRecorded = recordWikiVectorIndexedTable(
-        db,
-        indexedTableName,
-        identityOptions.expectedGeneration
-      );
-      if (!identityRecorded) throw new Error('wiki_vector_incremental_sync_superseded');
-    }
-    return { committed, syncedCommitted, requeued, identityRecorded };
-  });
-  return {
-    count() {
-      return Number(countAll.get().n || 0);
-    },
-    target(tableName) {
-      const count = Number(countTarget.get(tableName).n || 0);
-      const modes = selectTargetModes.all(tableName);
-      return {
-        count,
-        mode: modes.some((row) => String(row.finalize_mode || '') === 'full_rebuild')
-          ? 'full_rebuild'
-          : 'incremental'
-      };
-    },
-    resetMismatched(tableName) {
-      return resetMismatched(String(tableName || ''));
-    },
-    resetTarget(tableName) {
-      return resetTarget(String(tableName || ''));
-    },
-    commitTarget(tableName, limit = Number.MAX_SAFE_INTEGER, options: any = {}) {
-      return commitTarget(String(tableName || ''), isoNow(), limit, options);
-    }
-  };
-}
-
-function createVectorSyncStatusWriter(db) {
-  const selectQueue = db.prepare('SELECT * FROM vector_sync_queue WHERE id = ?');
-  const selectDoc = db.prepare('SELECT * FROM wiki_docs WHERE id = ?');
-  const deleteQueue = db.prepare(
-    'DELETE FROM vector_sync_queue WHERE id = ? AND updated_at = ? AND finalize_pending = ?'
-  );
-  const stageQueue = db.prepare(
-    `UPDATE vector_sync_queue
-     SET finalize_pending = 1,
-         finalize_table_name = @table_name,
-         finalize_mode = @mode,
-         finalize_status = @status,
-         finalize_revision = @revision
-     WHERE id = @id AND updated_at = @updated_at AND finalize_pending = 0`
-  );
-  const updateFailure = db.prepare(
-    `UPDATE vector_sync_queue
-     SET attempts = attempts + 1, last_error = ?, updated_at = ?, finalize_pending = 0,
-         finalize_table_name = '', finalize_mode = '', finalize_status = '', finalize_revision = 0
-     WHERE id = ? AND updated_at = ? AND finalize_pending = 0`
-  );
-  const updateDocFailed = db.prepare("UPDATE wiki_docs SET vector_status = 'failed', updated_at = ? WHERE id = ?");
-  const updateDocSkipped = db.prepare(
-    "UPDATE wiki_docs SET vector_status = 'skipped', vector_updated_at = ?, vector_hash = '', vector_indexed_revision = 0 WHERE id = ?"
-  );
-  const queueSnapshotMatches = (item, finalizePending) => {
-    const current = selectQueue.get(item.row.id);
-    return Boolean(
-      current &&
-      String(current.doc_id || '') === String(item.row.doc_id || '') &&
-      String(current.op || '') === String(item.row.op || '') &&
-      String(current.updated_at || '') === String(item.row.updated_at || '') &&
-      Number(current.finalize_pending || 0) === Number(finalizePending || 0)
-    );
-  };
-  const docSnapshotMatches = (item) => {
-    const current = selectDoc.get(item.row.doc_id);
-    if (!item.doc) return !current;
-    return Boolean(
-      current &&
-      String(current.id || '') === String(item.doc.id || '') &&
-      String(current.layer || '') === String(item.doc.layer || '') &&
-      String(current.status || '') === String(item.doc.status || '') &&
-      String(current.content_hash || '') === String(item.doc.content_hash || '') &&
-      String(current.vector_status || '') === String(item.doc.vector_status || '') &&
-      Number(current.revision || 0) === Number(item.doc.revision || 0) &&
-      Number(current.vector_indexed_revision || 0) === Number(item.doc.vector_indexed_revision || 0)
-    );
-  };
-  const snapshotMatches = (item, finalizePending) => (
-    queueSnapshotMatches(item, finalizePending) && docSnapshotMatches(item)
-  );
-  const removeRows = db.transaction((items) => {
-    const applied = [];
-    const stale = [];
-    for (const item of items) {
-      if (!snapshotMatches(item, 0)) {
-        stale.push(item);
-        continue;
-      }
-      const out = deleteQueue.run(item.row.id, item.row.updated_at, 0);
-      (Number(out.changes || 0) === 1 ? applied : stale).push(item);
-    }
-    return { applied, stale };
-  });
-  const markSkipped = db.transaction((items, now, options: any = {}) => {
-    const applied = [];
-    const stale = [];
-    if (options.requiresFullRebuild === true) {
-      markWikiVectorFullRebuildRequired(db, options.reason || 'embedding_disabled_drain');
-    }
-    for (const item of items) {
-      if (!snapshotMatches(item, 0)) {
-        stale.push(item);
-        continue;
-      }
-      if (item.doc && item.doc.layer === 'wiki') updateDocSkipped.run(now, item.doc.id);
-      const out = deleteQueue.run(item.row.id, item.row.updated_at, 0);
-      (Number(out.changes || 0) === 1 ? applied : stale).push(item);
-    }
-    return { applied, stale };
-  });
-  const stageRows = db.transaction((records, tableName, mode) => {
-    const staged = [];
-    const stale = [];
-    for (const record of records) {
-      const item = record.item;
-      if (!snapshotMatches(item, 0)) {
-        stale.push(record);
-        continue;
-      }
-      const out = stageQueue.run({
-        id: item.row.id,
-        updated_at: item.row.updated_at,
-        table_name: tableName,
-        mode,
-        status: record.kind,
-        revision: Number(record.indexedRevision || 0) || 0
-      });
-      (Number(out.changes || 0) === 1 ? staged : stale).push(record);
-    }
-    return { staged, stale };
-  });
-  const markFailed = db.transaction((item, message, now) => {
-    if (!snapshotMatches(item, 0)) return false;
-    const out = updateFailure.run(message.slice(0, 1000), now, item.row.id, item.row.updated_at);
-    if (Number(out.changes || 0) !== 1) return false;
-    if (item.row.op !== 'delete') updateDocFailed.run(now, item.row.doc_id);
-    return true;
-  });
-  return {
-    remove(items) {
-      return items.length ? removeRows(items) : { applied: [], stale: [] };
-    },
-    skipImmediately(items, options: any = {}) {
-      return items.length || options.requiresFullRebuild === true
-        ? markSkipped(items, isoNow(), options)
-        : { applied: [], stale: [] };
-    },
-    stageSynced(items, indexedRevisions, finalize) {
-      const records = items.map((item) => ({
-        item,
-        kind: 'synced',
-        indexedRevision: Number(indexedRevisions?.[item.doc.id] ?? item.doc.revision ?? 0) || 0
-      }));
-      return records.length
-        ? stageRows(records, String(finalize?.tableName || ''), vectorFinalizeMode(finalize))
-        : { staged: [], stale: [] };
-    },
-    stageSkipped(items, finalize) {
-      const records = items.map((item) => ({
-        item,
-        kind: 'skipped',
-        indexedRevision: Number(item.doc?.revision || 0) || 0
-      }));
-      return records.length
-        ? stageRows(records, String(finalize?.tableName || ''), vectorFinalizeMode(finalize))
-        : { staged: [], stale: [] };
-    },
-    failed(item, err) {
-      const message = err && err.message ? err.message : String(err || 'vector_sync_failed');
-      const applied = markFailed(item, message, isoNow());
-      return {
-        applied,
-        failure: { id: item.row.id, error: message },
-        stale: applied ? null : item
-      };
-    }
-  };
-}
-
-function vectorSyncRemainingAfter(input, db, removed) {
-  const estimate = Number(input.remainingEstimate);
-  if (Number.isFinite(estimate) && estimate >= 0) {
-    return Math.max(0, Math.floor(estimate) - Math.max(0, Number(removed || 0)));
-  }
-  return pendingVectorSyncCount(db);
-}
-
-async function retryVectorDeleteBatch(
-  dataRoot,
-  cfg,
-  items,
-  failed,
-  skipped,
-  stale,
-  statusWriter,
-  writeStats,
-  stageStats,
-  finalize,
-  writtenDocIds
-) {
-  if (!items.length) return;
-  let out;
+function pendingSearchIndexSyncCount(db) {
   try {
-    out = await deleteWikiVectorDocs(dataRoot, items.map((item) => item.row.doc_id), cfg);
-    if (!out?.skipped) {
-      writeStats.batches += 1;
-      writeStats.docs += items.length;
-      writeStats.maxDocs = Math.max(writeStats.maxDocs, items.length);
-    }
-  } catch (err) {
-    if (items.length <= 1) {
-      const outcome = statusWriter.failed(items[0], err);
-      if (outcome.applied) failed.push(outcome.failure);
-      else if (outcome.stale) stale.push(outcome.stale);
-      return;
-    }
-    const midpoint = Math.ceil(items.length / 2);
-    await retryVectorDeleteBatch(
-      dataRoot, cfg, items.slice(0, midpoint), failed, skipped, stale,
-      statusWriter, writeStats, stageStats, finalize, writtenDocIds
-    );
-    await retryVectorDeleteBatch(
-      dataRoot, cfg, items.slice(midpoint), failed, skipped, stale,
-      statusWriter, writeStats, stageStats, finalize, writtenDocIds
-    );
-    return;
+    return Number(db.prepare('SELECT COUNT(*) AS n FROM search_index_sync_queue').get().n || 0);
+  } catch {
+    return 0;
   }
-  if (out?.skipped) {
-    const outcome = statusWriter.skipImmediately(items);
-    skipped.push(...outcome.applied.map((item) => item.row.id));
-    stale.push(...outcome.stale);
-    return;
-  }
-  if (writtenDocIds) {
-    for (const item of items) writtenDocIds.add(String(item.row.doc_id || ''));
-  }
-  const outcome = statusWriter.stageSkipped(items, finalize);
-  stageStats.count += outcome.staged.length;
-  stale.push(...outcome.stale.map((record) => record.item));
 }
 
-async function retryVectorUpsertBatch(
-  dataRoot,
-  cfg,
-  items,
-  failed,
-  stale,
-  statusWriter,
-  writeOptions,
-  writeStats,
-  stageStats,
-  finalize,
-  writtenDocIds
-) {
-  if (!items.length) return;
-  let out;
-  try {
-    out = await upsertWikiVectorDocs(dataRoot, items.map((item) => item.doc), cfg, writeOptions);
-    writeStats.batches += 1;
-    writeStats.docs += items.length;
-    writeStats.maxDocs = Math.max(writeStats.maxDocs, items.length);
-  } catch (err) {
-    if (items.length <= 1) {
-      const outcome = statusWriter.failed(items[0], err);
-      if (outcome.applied) failed.push(outcome.failure);
-      else if (outcome.stale) stale.push(outcome.stale);
-      return;
-    }
-    const midpoint = Math.ceil(items.length / 2);
-    await retryVectorUpsertBatch(
-      dataRoot,
-      cfg,
-      items.slice(0, midpoint),
-      failed,
-      stale,
-      statusWriter,
-      writeOptions,
-      writeStats,
-      stageStats,
-      finalize,
-      writtenDocIds
-    );
-    await retryVectorUpsertBatch(
-      dataRoot,
-      cfg,
-      items.slice(midpoint),
-      failed,
-      stale,
-      statusWriter,
-      writeOptions,
-      writeStats,
-      stageStats,
-      finalize,
-      writtenDocIds
-    );
-    return;
-  }
-  if (writtenDocIds) {
-    for (const item of items) writtenDocIds.add(String(item.row.doc_id || ''));
-  }
-  const indexedRevisions = out.indexed_revisions || {};
-  const outcome = statusWriter.stageSynced(items, indexedRevisions, finalize);
-  stageStats.count += outcome.staged.length;
-  stale.push(...outcome.stale.map((record) => record.item));
+function wikiSearchState(db) {
+  const row = db.prepare('SELECT * FROM wiki_search_state WHERE id = 1').get() || {};
+  return {
+    schemaVersion: Number(row.schema_version || WIKI_SEARCH_SCHEMA_VERSION),
+    activeGeneration: Number(row.active_generation || 0),
+    buildingGeneration: Number(row.building_generation || 0),
+    requiresFullRebuild: Number(row.requires_full_rebuild || 0) === 1,
+    reason: String(row.reason || ''),
+    activeManifest: parseStoredJson(row.active_manifest_json, {}),
+    lastVerifiedAt: String(row.last_verified_at || ''),
+    updatedAt: String(row.updated_at || '')
+  };
 }
 
-async function retryVectorSyncQueueBatchUnlocked(dataRoot, input: any = {}, config = {}) {
+function reserveWikiSearchGeneration(db, reason = 'manual_rebuild') {
+  const tx = db.transaction(() => {
+    const state = wikiSearchState(db);
+    const generation = Math.max(state.activeGeneration, state.buildingGeneration, 0) + 1;
+    db.prepare(
+      `UPDATE wiki_search_state
+       SET schema_version = ?, building_generation = ?, requires_full_rebuild = 1,
+           reason = ?, updated_at = ?
+       WHERE id = 1`
+    ).run(WIKI_SEARCH_SCHEMA_VERSION, generation, String(reason || 'manual_rebuild'), isoNow());
+    return generation;
+  });
+  return tx();
+}
+
+function wikiSearchRebuildExecutionMode(input: any = {}) {
+  return String(input.executionMode || input.execution_mode || '').trim().toLowerCase() === 'throughput'
+    ? 'throughput'
+    : 'balanced';
+}
+
+function wikiSearchRebuildFingerprint(config: any = {}, executionMode = 'balanced') {
   const cfg = normalizeConfig(config);
-  const limit = clampVectorSyncLimit(input.limit || 1000, 1000, 1000);
-  const preferDocId = String(input.preferDocId || input.docId || '').trim();
-  const db = input.db || openWikiDb(dataRoot, cfg);
-  const queueReader = input.queueReader || createVectorSyncQueueReader(db);
-  const statusWriter = input.statusWriter || createVectorSyncStatusWriter(db);
-  const selectedItems = queueReader.read(preferDocId, limit);
-  const writtenDocIds = input.writtenDocIds instanceof Set ? input.writtenDocIds : null;
-  const repeatedItems = writtenDocIds
-    ? selectedItems.filter((item) => writtenDocIds.has(String(item.row.doc_id || '')))
-    : [];
-  const items = repeatedItems.length
-    ? selectedItems.filter((item) => !writtenDocIds.has(String(item.row.doc_id || '')))
-    : selectedItems;
-  const rows = selectedItems.map((item) => item.row);
-  const support = getWikiVectorSupportStatus(cfg);
-  if (!support.ok) {
-    if (support.reason !== 'embedding_disabled') {
-      return {
-        ok: false,
-        processed: 0,
-        failed: 0,
-        reason: support.reason || 'wiki_vector_unavailable',
-        support,
-        remaining: vectorSyncRemainingAfter(input, db, 0),
-        selected: rows.length,
-        writeBatches: 0,
-        writtenDocs: 0,
-        errors: (support.errors || []).map((error) => ({ id: '', error }))
-      };
-    }
-    const outcome = statusWriter.skipImmediately(items, {
-      requiresFullRebuild: true,
-      reason: 'embedding_disabled_drain'
-    });
+  return sha256(JSON.stringify({
+    schemaVersion: WIKI_SEARCH_SCHEMA_VERSION,
+    executionMode,
+    embeddingProvider: cfg.embeddingProvider,
+    embeddingModel: cfg.embeddingModel,
+    embeddingDimensions: cfg.embeddingDimensions,
+    embeddingDevice: cfg.embeddingDevice,
+    embeddingDtype: cfg.embeddingDtype,
+    embeddingBatchMode: cfg.embeddingBatchMode,
+    embeddingChunkPolicyVersion: Number(cfg.embeddingChunkPolicyVersion || 2),
+    searchLexicalFirst: cfg.searchLexicalFirst !== false,
+    semanticSearchEnabled: cfg.semanticSearchEnabled !== false
+  }));
+}
+
+function readWikiSearchRebuildCheckpoint(db) {
+  const row = db.prepare('SELECT * FROM wiki_search_rebuild_checkpoint WHERE id = 1').get();
+  if (!row) return null;
+  return {
+    generation: Number(row.generation || 0),
+    fingerprint: String(row.fingerprint || ''),
+    status: String(row.status || ''),
+    executionMode: String(row.execution_mode || 'balanced'),
+    lastDocPk: Number(row.last_doc_pk || 0),
+    totalDocs: Number(row.total_docs || 0),
+    processedDocs: Number(row.processed_docs || 0),
+    stats: parseStoredJson(row.stats_json, {}),
+    startedAt: String(row.started_at || ''),
+    updatedAt: String(row.updated_at || '')
+  };
+}
+
+function writeWikiSearchRebuildCheckpoint(db, checkpoint: any = {}) {
+  const now = isoNow();
+  db.prepare(
+    `INSERT INTO wiki_search_rebuild_checkpoint(
+       id, generation, fingerprint, status, execution_mode, last_doc_pk,
+       total_docs, processed_docs, stats_json, started_at, updated_at
+     ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       generation = excluded.generation,
+       fingerprint = excluded.fingerprint,
+       status = excluded.status,
+       execution_mode = excluded.execution_mode,
+       last_doc_pk = excluded.last_doc_pk,
+       total_docs = excluded.total_docs,
+       processed_docs = excluded.processed_docs,
+       stats_json = excluded.stats_json,
+       started_at = excluded.started_at,
+       updated_at = excluded.updated_at`
+  ).run(
+    Number(checkpoint.generation || 0),
+    String(checkpoint.fingerprint || ''),
+    String(checkpoint.status || 'building'),
+    String(checkpoint.executionMode || 'balanced'),
+    Number(checkpoint.lastDocPk || 0),
+    Number(checkpoint.totalDocs || 0),
+    Number(checkpoint.processedDocs || 0),
+    JSON.stringify(checkpoint.stats || {}),
+    String(checkpoint.startedAt || now),
+    now
+  );
+}
+
+async function wikiSearchGenerationTablesExist(dataRoot, generation, config: any = {}) {
+  const lanceDb = await openWikiSearchDb(dataRoot, { create: false });
+  if (!lanceDb) return false;
+  const tableNames = await lanceDb.tableNames();
+  const names = wikiSearchTableNames(generation, config);
+  return [names.chunks, names.vectors, names.edges, names.heads]
+    .every((tableName) => tableNames.includes(tableName));
+}
+
+function searchProjectionSnapshots(db, queueRows) {
+  const rows = Array.isArray(queueRows) ? queueRows : [];
+  const docIds = [...new Set(rows
+    .map((row) => String(row?.doc?.id || row?.doc_id || row?.queue?.doc_id || ''))
+    .filter(Boolean))];
+  if (!docIds.length) return [];
+  const marks = docIds.map(() => '?').join(', ');
+  const links = db.prepare(
+    `SELECT
+       l.id, l.from_doc_id,
+       COALESCE(NULLIF(l.to_doc_id, ''), target.id, '') AS to_doc_id,
+       l.target_path, l.link_text, l.link_type, l.confidence, l.created_at,
+       COALESCE(target.revision, 0) AS to_revision
+     FROM wiki_links l
+     LEFT JOIN wiki_docs target
+       ON target.id = l.to_doc_id
+       OR (l.to_doc_id = '' AND target.path = l.target_path AND target.status = 'active')
+     WHERE l.from_doc_id IN (${marks})`
+  ).all(...docIds);
+  const sourceLinks = db.prepare(
+    `SELECT * FROM wiki_source_links WHERE wiki_doc_id IN (${marks})`
+  ).all(...docIds);
+  const linksByDoc = new Map();
+  const sourceByDoc = new Map();
+  for (const row of links) {
+    const key = String(row.from_doc_id || '');
+    if (!linksByDoc.has(key)) linksByDoc.set(key, []);
+    linksByDoc.get(key).push(row);
+  }
+  for (const row of sourceLinks) {
+    const key = String(row.wiki_doc_id || '');
+    if (!sourceByDoc.has(key)) sourceByDoc.set(key, []);
+    sourceByDoc.get(key).push(row);
+  }
+  return rows.filter((row) => row.doc).map((row) => ({
+    queue: row.queue,
+    doc: row.doc,
+    links: linksByDoc.get(String(row.doc.id || '')) || [],
+    sourceLinks: sourceByDoc.get(String(row.doc.id || '')) || []
+  }));
+}
+
+function readSearchIndexQueueBatch(db, limit = 100, preferDocId = '') {
+  const rows = db.prepare(
+    `SELECT q.id AS queue_id, q.doc_id AS queue_doc_id, q.op AS queue_op,
+            q.target_revision, q.target_content_hash, q.target_path, q.target_layer,
+            q.required_mask, q.attempts, q.last_error, q.created_at AS queue_created_at,
+            q.updated_at AS queue_updated_at, d.*
+     FROM search_index_sync_queue q
+     LEFT JOIN wiki_docs d ON d.id = q.doc_id
+     ORDER BY CASE WHEN (q.required_mask & ${WIKI_SEARCH_PRIMARY_MASK}) != 0 THEN 0 ELSE 1 END,
+              CASE WHEN q.doc_id = ? THEN 0 ELSE 1 END,
+              q.created_at, q.id
+     LIMIT ?`
+  ).all(
+    String(preferDocId || '').trim(),
+    Math.max(1, Math.min(1000, Number(limit || 100)))
+  );
+  return rows.map((row) => {
+    const {
+      queue_id, queue_doc_id, queue_op, target_revision, target_content_hash,
+      target_path, target_layer, required_mask, attempts, last_error,
+      queue_created_at, queue_updated_at, ...doc
+    } = row;
     return {
-      ok: true,
-      processed: 0,
-      failed: 0,
-      skipped: outcome.applied.length,
-      stale: outcome.stale.length,
-      support,
-      reason: 'embedding_disabled',
-      remaining: vectorSyncRemainingAfter(input, db, outcome.applied.length),
-      selected: rows.length,
-      writeBatches: 0,
-      writtenDocs: 0,
-      errors: []
+      queue: {
+        id: String(queue_id || ''),
+        doc_id: String(queue_doc_id || ''),
+        op: String(queue_op || 'upsert'),
+        target_revision: Number(target_revision || 0),
+        target_content_hash: String(target_content_hash || ''),
+        target_path: String(target_path || ''),
+        target_layer: String(target_layer || ''),
+        required_mask: Number(required_mask || 0),
+        attempts: Number(attempts || 0),
+        last_error: String(last_error || ''),
+        created_at: String(queue_created_at || ''),
+        updated_at: String(queue_updated_at || '')
+      },
+      doc: String(doc.id || '').trim() ? doc : null
     };
-  }
-  const processed = [];
-  const failed = [];
-  const skipped = [];
-  const stale = [...repeatedItems];
-  const deleteItems = [];
-  const upsertItems = [];
-  const alreadySyncedItems = [];
-  for (const item of items) {
-    const { row, doc } = item;
-    try {
-      if (row.op === 'delete' || !doc || doc.status !== 'active' || doc.layer !== 'wiki') {
-        deleteItems.push(item);
-        continue;
-      }
-      if (String(doc.vector_status || '') === 'synced' && Number(doc.vector_indexed_revision || 0) === Number(doc.revision || 0)) {
-        alreadySyncedItems.push(item);
-        continue;
-      }
-      upsertItems.push(item);
-    } catch (err) {
-      const outcome = statusWriter.failed(item, err);
-      if (outcome.applied) failed.push(outcome.failure);
-      else if (outcome.stale) stale.push(outcome.stale);
-    }
-  }
-  const removed = statusWriter.remove(alreadySyncedItems);
-  processed.push(...removed.applied.map((item) => item.row.id));
-  stale.push(...removed.stale);
-  const writeOptions = {
-    mode: vectorFinalizeMode(input),
-    appendOnly: input.appendOnly === true,
-    deferIndexes: input.deferIndexes !== false
-  };
-  const writeStats = input.writeStats || { batches: 0, docs: 0, maxDocs: 0 };
-  const stageStats = input.stageStats || { count: 0 };
-  const stagedBefore = stageStats.count;
-  const finalize = {
-    ...input,
-    tableName: String(input.finalizeTableName || '')
-  };
-  const writeBatchesBefore = writeStats.batches;
-  const writtenDocsBefore = writeStats.docs;
-  const upsertGroups = splitVectorWriteGroups(upsertItems, limit);
-  const writeBatchSize = Math.max(
-    deleteItems.length,
-    ...upsertGroups.map((group) => group.length),
-    0
+  });
+}
+
+function markSearchProjectionSuccess(db, item, generation, result: any = {}, completedMask = WIKI_SEARCH_ALL_MASK) {
+  const currentQueue = db.prepare('SELECT * FROM search_index_sync_queue WHERE id = ?').get(item.queue.id);
+  const currentDoc = item.doc ? db.prepare('SELECT * FROM wiki_docs WHERE id = ?').get(item.doc.id) : null;
+  const queueMatches = currentQueue && String(currentQueue.updated_at || '') === String(item.queue.updated_at || '');
+  const docMatches = !item.doc || Boolean(
+    currentDoc &&
+    Number(currentDoc.revision || 0) === Number(item.doc.revision || 0) &&
+    String(currentDoc.content_hash || '') === String(item.doc.content_hash || '')
   );
-  await retryVectorDeleteBatch(
-    dataRoot, cfg, deleteItems, failed, skipped, stale,
-    statusWriter, writeStats, stageStats, finalize, writtenDocIds
-  );
-  for (const group of upsertGroups) {
-    await retryVectorUpsertBatch(
-      dataRoot,
-      cfg,
-      group,
-      failed,
-      stale,
-      statusWriter,
-      writeOptions,
-      writeStats,
-      stageStats,
-      finalize,
-      writtenDocIds
+  if (!queueMatches || !docMatches) return false;
+  const appliedMask = Math.max(0, Number(completedMask || 0)) & Math.max(0, Number(currentQueue.required_mask || 0));
+  const remainingMask = Math.max(0, Number(currentQueue.required_mask || 0)) & ~appliedMask;
+  if (remainingMask === 0) {
+    db.prepare('DELETE FROM search_index_sync_queue WHERE id = ? AND updated_at = ?').run(item.queue.id, item.queue.updated_at);
+  } else {
+    db.prepare(
+      `UPDATE search_index_sync_queue
+       SET required_mask = ?, attempts = 0, last_error = '', updated_at = ?
+       WHERE id = ? AND updated_at = ?`
+    ).run(remainingMask, isoNow(), item.queue.id, item.queue.updated_at);
+  }
+  if (item.doc) {
+    db.prepare(
+      `INSERT INTO wiki_search_doc_state(
+         doc_id, target_revision, target_hash, target_generation,
+         lexical_status, vector_status, graph_status, head_status,
+         indexed_revision, indexed_hash, last_error, updated_at
+       ) VALUES (?, ?, ?, 0, 'pending', 'pending', 'pending', 'pending', 0, '', '', ?)
+       ON CONFLICT(doc_id) DO NOTHING`
+    ).run(
+      item.doc.id, item.doc.revision, item.doc.content_hash, isoNow()
     );
+    const updates = ['target_revision = ?', 'target_hash = ?', 'target_generation = ?', "last_error = ''", 'updated_at = ?'];
+    const values: any[] = [item.doc.revision, item.doc.content_hash, generation, isoNow()];
+    if (appliedMask & WIKI_SEARCH_CHANNEL_MASK.lexical) updates.push("lexical_status = 'synced'");
+    if (appliedMask & WIKI_SEARCH_CHANNEL_MASK.vector) {
+      updates.push(`vector_status = '${result.vectorSkipped ? 'skipped' : 'synced'}'`);
+    }
+    if (appliedMask & WIKI_SEARCH_CHANNEL_MASK.graph) updates.push("graph_status = 'synced'");
+    if (appliedMask & WIKI_SEARCH_CHANNEL_MASK.head) {
+      updates.push("head_status = 'synced'", 'indexed_revision = ?', 'indexed_hash = ?');
+      values.push(item.doc.revision, item.doc.content_hash);
+    }
+    values.push(item.doc.id);
+    db.prepare(`UPDATE wiki_search_doc_state SET ${updates.join(', ')} WHERE doc_id = ?`).run(...values);
+  } else {
+    db.prepare('DELETE FROM wiki_search_doc_state WHERE doc_id = ?').run(item.queue.doc_id);
   }
-  return {
-    ok: failed.length === 0,
-    processed: processed.length,
-    failed: failed.length,
-    skipped: skipped.length,
-    stale: stale.length,
-    staged: stageStats.count - stagedBefore,
-    support: getWikiVectorSupportStatus(cfg),
-    remaining: vectorSyncRemainingAfter(
-      input,
-      db,
-      processed.length + skipped.length + stageStats.count - stagedBefore
-    ),
-    selected: rows.length,
-    writeBatches: writeStats.batches - writeBatchesBefore,
-    writtenDocs: writeStats.docs - writtenDocsBefore,
-    writeBatchSize,
-    errors: failed
-  };
+  return true;
 }
 
-function vectorFinalizeResultMissing(result: any = {}) {
-  return result?.skipped === true && new Set(['vector_dir_missing', 'vector_table_missing']).has(String(result.reason || ''));
+function markSearchProjectionFailure(db, item, error, failedMask = WIKI_SEARCH_ALL_MASK) {
+  const vectorOnly = (Number(failedMask || 0) & WIKI_SEARCH_CHANNEL_MASK.vector) !== 0 &&
+    (Number(failedMask || 0) & WIKI_SEARCH_PRIMARY_MASK) === 0;
+  const message = String(error?.error || error?.message || error || 'wiki_search_projection_failed').slice(0, 1000);
+  db.prepare(
+    `UPDATE search_index_sync_queue
+     SET attempts = attempts + 1, last_error = ?, updated_at = ?
+     WHERE id = ? AND updated_at = ?`
+  ).run(message, isoNow(), item.queue.id, item.queue.updated_at);
+  db.prepare(vectorOnly
+    ? `UPDATE wiki_search_doc_state
+       SET last_error = ?, lexical_status = 'synced', vector_status = 'failed',
+           graph_status = 'synced', head_status = 'synced', updated_at = ?
+       WHERE doc_id = ?`
+    : `UPDATE wiki_search_doc_state
+       SET last_error = ?, lexical_status = 'failed', graph_status = 'failed', head_status = 'failed', updated_at = ?
+       WHERE doc_id = ?`
+  ).run(message, isoNow(), item.queue.doc_id);
+  return message;
 }
 
-async function finalizeVectorMarkerTarget(dataRoot, cfg, markerManager, tableName, options: any = {}) {
-  const target = markerManager.target(tableName);
-  if (target.count <= 0) return { ok: true, count: 0, committed: 0, mode: target.mode, result: null };
-  if (typeof finalizeWikiVectorWrites !== 'function') throw new Error('wiki_vector_finalize_unavailable');
-  const result = await finalizeWikiVectorWrites(dataRoot, cfg, {
-    ...options,
-    mode: target.mode,
-    writeBatches: Math.max(0, Number(options.writeBatches || 0)),
-    recoveredFinalizePending: Math.max(0, Number(options.recoveredFinalizePending ?? target.count) || 0)
-  });
-  if (result?.ok === false) throw new Error(String(result.reason || 'wiki_vector_finalize_failed'));
-  if (vectorFinalizeResultMissing(result)) {
-    const requeued = markerManager.resetTarget(tableName);
-    return { ok: false, missing: true, count: target.count, committed: 0, requeued, mode: target.mode, result };
-  }
-  const commit = markerManager.commitTarget(tableName, options.commitLimit ?? target.count, {
-    recordIdentity: options.recordIdentity === true,
-    indexedTableName: String(options.indexedTableName || ''),
-    expectedGeneration: options.expectedGeneration
-  });
-  return {
-    ok: true,
-    count: target.count,
-    committed: Number(commit?.committed || 0),
-    syncedCommitted: Number(commit?.syncedCommitted || 0),
-    requeued: Number(commit?.requeued || 0),
-    identityRecorded: commit?.identityRecorded === true,
-    mode: target.mode,
-    result
-  };
-}
-
-function vectorFullRebuildRequiredQueueResult(input, support, rebuildState, remaining, reasons = []) {
-  const pending = Math.max(0, Number(remaining || 0));
-  const cleanReasons = [...new Set([
-    'vector_state_requires_full_rebuild',
-    ...reasons.map((reason) => String(reason || '')).filter(Boolean)
-  ])];
-  const progress = {
-    phase: 'full_rebuild_required',
-    current: 0,
-    total: pending,
-    processed: 0,
-    failed: 0,
-    skipped: 0,
-    remaining: pending,
-    batchSize: 0
-  };
-  emitVectorSyncProgress(input, progress);
-  return {
-    ok: true,
-    processed: 0,
-    failed: 0,
-    skipped: 0,
-    stale: 0,
-    staged: 0,
-    support,
-    reason: cleanReasons[cleanReasons.length - 1],
-    reasons: cleanReasons,
-    remaining: pending,
-    progress,
-    fullRebuildRequired: true,
-    rebuildState,
-    writeBatches: 0,
-    writtenDocs: 0,
-    maxWriteBatchSize: 0,
-    errors: []
-  };
-}
-
-async function retryVectorSyncQueueUnlocked(dataRoot, input: any = {}, config = {}) {
+async function rebuildWikiSearchIndexUnlocked(dataRoot, input: any = {}, config = {}) {
   const cfg = normalizeConfig(config);
-  const startedAt = Date.now();
-  throwIfVectorSyncCanceled(input);
-  const totalLimit = clampVectorSyncLimit(input.limit || 1000, 1000);
-  const batchSize = Math.min(totalLimit, vectorSyncBatchSizeFor(input, cfg));
-  const progressTotal = Math.max(0, Number(input.progressTotal ?? input.total ?? totalLimit) || 0);
   const db = openWikiDb(dataRoot, cfg);
-  const queueReader = createVectorSyncQueueReader(db);
-  const statusWriter = createVectorSyncStatusWriter(db);
-  const markerManager = createVectorFinalizeMarkerManager(db);
-  const writeStats = { batches: 0, docs: 0, maxDocs: 0 };
-  const stageStats = { count: 0 };
-  const writtenDocIds = input.appendOnly === true ? new Set<string>() : null;
-  const initialSupport: any = getWikiVectorSupportStatus(cfg);
-  const finalizeTableName = initialSupport.embeddingEnabled !== false
-    ? String(initialSupport.tableName || '')
-    : '';
-  let initialRebuildState = wikiVectorRebuildState(db);
-  if (input.appendOnly !== true) {
-    const syncedWiki = Number(db.prepare(
-      "SELECT COUNT(*) AS n FROM wiki_docs WHERE status = 'active' AND layer = 'wiki' AND vector_status = 'synced'"
-    ).get().n || 0);
-    const currentRevisionSyncedWiki = Number(db.prepare(
-      `SELECT COUNT(*) AS n
-       FROM wiki_docs
-       WHERE status = 'active' AND layer = 'wiki'
-         AND vector_status = 'synced' AND vector_indexed_revision = revision`
-    ).get().n || 0);
-    const recoverableUntrackedIdentity = Boolean(
-      initialSupport.ok &&
-      finalizeTableName &&
-      !initialRebuildState.indexedTableName &&
-      syncedWiki > 0 &&
-      currentRevisionSyncedWiki === syncedWiki &&
-      (
-        !initialRebuildState.required ||
-        initialRebuildState.reason === 'vector_table_identity_untracked'
-      )
-    );
-    if (recoverableUntrackedIdentity) {
-      const physicalVerification = await findPhysicalVectorMismatches(dataRoot, cfg, initialSupport);
-      if (
-        physicalVerification.verified === true &&
-        Array.isArray(physicalVerification.mismatchedDocIds) &&
-        physicalVerification.mismatchedDocIds.length === 0
-      ) {
-        withDb(dataRoot, cfg, (stateDb) => {
-          const tx = stateDb.transaction(() => clearWikiVectorFullRebuildRequired(
-            stateDb,
-            initialRebuildState.generation,
-            finalizeTableName
-          ));
-          tx();
-        });
-        initialRebuildState = wikiVectorRebuildState(db);
-      }
-    }
-    let rebuildReason = initialRebuildState.required ? initialRebuildState.reason : '';
-    if (
-      !rebuildReason &&
-      finalizeTableName &&
-      initialRebuildState.indexedTableName &&
-      initialRebuildState.indexedTableName !== finalizeTableName
-    ) {
-      rebuildReason = 'vector_table_identity_changed';
-    }
-    if (!rebuildReason && finalizeTableName && !initialRebuildState.indexedTableName) {
-      if (syncedWiki > 0) rebuildReason = 'vector_table_identity_untracked';
-    }
-    if (
-      !rebuildReason &&
-      initialSupport.ok &&
-      finalizeTableName &&
-      syncedWiki > 0 &&
-      typeof wikiVectorTableExists === 'function'
-    ) {
-      const tableExists = await wikiVectorTableExists(dataRoot, cfg);
-      if (!tableExists) rebuildReason = 'vector_table_missing_for_synced_docs';
-    }
-    if (rebuildReason && !initialRebuildState.required) {
-      const tx = db.transaction(() => markWikiVectorFullRebuildRequired(db, rebuildReason));
-      initialRebuildState = tx();
-    }
-    if (rebuildReason) {
-      return vectorFullRebuildRequiredQueueResult(
-        input,
-        initialSupport,
-        initialRebuildState,
-        pendingVectorSyncCount(db),
-        [rebuildReason]
-      );
-    }
-  }
-  const mismatchedFinalizePending = markerManager.resetMismatched(finalizeTableName);
-  const recoverable = finalizeTableName ? markerManager.target(finalizeTableName) : { count: 0, mode: 'incremental' };
-  const recoveredFinalizePending = Number(recoverable.count || 0);
-  let recoveredFinalized = 0;
-  let requeuedFinalizePending = mismatchedFinalizePending;
-  let recoveryFinalizeResult: any = null;
-  let recoveryError: any = null;
-  if (recoveredFinalizePending > 0) {
-    try {
-      const recovery = await finalizeVectorMarkerTarget(dataRoot, cfg, markerManager, finalizeTableName, {
-        appendOnly: recoverable.mode === 'full_rebuild',
-        deferIndexes: true,
-        writeBatches: 0,
-        recoveredFinalizePending,
-        commitLimit: totalLimit,
-        recordIdentity: input.appendOnly !== true,
-        indexedTableName: finalizeTableName,
-        expectedGeneration: initialRebuildState.generation
-      });
-      recoveryFinalizeResult = recovery.result;
-      requeuedFinalizePending += Number(recovery.requeued || 0);
-      if (!recovery.missing) recoveredFinalized = Number(recovery.committed || 0);
-    } catch (err) {
-      recoveryError = err;
-    }
-  }
-
-  let remainingEstimate = pendingVectorSyncCount(db);
-  const aggregate: any = {
-    ok: !recoveryError,
-    processed: recoveredFinalized,
-    failed: 0,
-    skipped: 0,
-    stale: 0,
-    staged: 0,
-    recoveredFinalizePending,
-    recoveredFinalized,
-    requeuedFinalizePending,
-    writeBatches: 0,
-    writtenDocs: 0,
-    maxWriteBatchSize: 0,
-    support: initialSupport,
-    errors: []
+  const executionMode = wikiSearchRebuildExecutionMode(input);
+  const fingerprint = wikiSearchRebuildFingerprint(cfg, executionMode);
+  const state = wikiSearchState(db);
+  const savedCheckpoint = readWikiSearchRebuildCheckpoint(db);
+  const canResume = input.forceFullRebuild !== true &&
+    savedCheckpoint &&
+    savedCheckpoint.generation > 0 &&
+    savedCheckpoint.generation === state.buildingGeneration &&
+    savedCheckpoint.fingerprint === fingerprint &&
+    ['building', 'paused', 'failed'].includes(savedCheckpoint.status) &&
+    await wikiSearchGenerationTablesExist(dataRoot, savedCheckpoint.generation, cfg);
+  const generation = canResume
+    ? savedCheckpoint.generation
+    : reserveWikiSearchGeneration(db, input.reason || 'full_rebuild');
+  const startedAt = canResume && savedCheckpoint.startedAt ? savedCheckpoint.startedAt : isoNow();
+  const created = canResume
+    ? { names: wikiSearchTableNames(generation, cfg) }
+    : await createWikiSearchGeneration(dataRoot, generation, cfg, { deferIndexes: true });
+  const tableOptions = {
+    generation,
+    chunksTable: created.names.chunks,
+    vectorsTable: created.names.vectors,
+    edgesTable: created.names.edges,
+    headsTable: created.names.heads
   };
-  if (recoveryError) {
-    aggregate.reason = 'wiki_vector_finalize_failed';
-    aggregate.errors.push({
-      id: '',
-      error: recoveryError?.message ? recoveryError.message : String(recoveryError || 'wiki_vector_finalize_failed')
-    });
-  }
-  let lastProgress: any = {
-    phase: recoveryError ? 'failed' : 'syncing',
-    current: Math.min(progressTotal, recoveredFinalized),
-    total: progressTotal,
-    processed: recoveredFinalized,
-    failed: 0,
-    skipped: 0,
-    stale: 0,
-    staged: markerManager.count(),
-    remaining: remainingEstimate,
-    batchSize,
-    ...vectorSyncTiming(startedAt, recoveredFinalized, remainingEstimate, 0)
-  };
-  let preferDocId = String(input.preferDocId || input.docId || '').trim();
-  let primaryError: any = null;
-  if (!recoveryError) {
-    try {
-      while (aggregate.processed + aggregate.failed + aggregate.skipped + aggregate.stale + stageStats.count < totalLimit) {
-        if (
-          input.appendOnly === true &&
-          stageStats.count > 0 &&
-          markerManager.target(finalizeTableName).count < stageStats.count
-        ) {
-          aggregate.ok = false;
-          aggregate.reason = 'wiki_vector_append_only_stale';
-          break;
-        }
-        const remainingLimit = totalLimit
-          - aggregate.processed
-          - aggregate.failed
-          - aggregate.skipped
-          - aggregate.stale
-          - stageStats.count;
-        const batch = await retryVectorSyncQueueBatchUnlocked(dataRoot, {
-          ...input,
-          db,
-          queueReader,
-          statusWriter,
-          writeStats,
-          stageStats,
-          writtenDocIds,
-          finalizeTableName,
-          remainingEstimate,
-          limit: Math.min(batchSize, remainingLimit),
-          preferDocId
-        }, cfg);
-        const processed = Number(batch.processed || 0);
-        const failed = Number(batch.failed || 0);
-        const skipped = Number(batch.skipped || 0);
-        const stale = Number(batch.stale || 0);
-        const staged = Number(batch.staged || 0);
-        aggregate.processed += processed;
-        aggregate.failed += failed;
-        aggregate.skipped += skipped;
-        aggregate.stale += stale;
-        aggregate.staged = stageStats.count;
-        aggregate.writeBatches = writeStats.batches;
-        aggregate.writtenDocs = writeStats.docs;
-        aggregate.maxWriteBatchSize = Math.max(
-          aggregate.maxWriteBatchSize,
-          Math.max(0, Number(batch.writeBatchSize || 0))
-        );
-        aggregate.support = batch.support || aggregate.support;
-        aggregate.remaining = Number(batch.remaining || 0);
-        remainingEstimate = aggregate.remaining;
-        if (batch.reason) aggregate.reason = batch.reason;
-        if (Array.isArray(batch.errors)) aggregate.errors.push(...batch.errors);
-        preferDocId = '';
-        const touched = processed + failed + skipped + stale + staged;
-        const completed = aggregate.processed + aggregate.failed + aggregate.skipped;
-        const attempted = completed + aggregate.stale + stageStats.count;
-        lastProgress = {
-          phase: batch.ok ? 'syncing' : 'failed',
-          current: Math.min(progressTotal, attempted),
-          total: progressTotal,
-          processed: aggregate.processed,
-          failed: aggregate.failed,
-          skipped: aggregate.skipped,
-          stale: aggregate.stale,
-          staged: markerManager.count(),
-          remaining: aggregate.remaining,
-          batchSize: Math.max(0, Number(batch.writeBatchSize || 0)),
-          ...vectorSyncTiming(startedAt, attempted, aggregate.remaining, aggregate.writeBatches)
-        };
-        emitVectorSyncProgress(input, lastProgress);
-        throwIfVectorSyncCanceled(input);
-        if (!batch.ok || failed > 0) {
-          aggregate.ok = false;
-          break;
-        }
-        if (input.appendOnly === true && stale > 0) {
-          aggregate.ok = false;
-          aggregate.reason = 'wiki_vector_append_only_stale';
-          break;
-        }
-        if (touched === 0) break;
-      }
-    } catch (err) {
-      primaryError = err;
-    }
-  }
-  aggregate.writeBatches = writeStats.batches;
-  aggregate.writtenDocs = writeStats.docs;
-  aggregate.maxWriteBatchSize = Math.max(aggregate.maxWriteBatchSize, writeStats.maxDocs);
-
-  let finalizeResult: any = recoveryFinalizeResult;
-  let finalizeError: any = null;
-  const currentMarkers = finalizeTableName ? markerManager.target(finalizeTableName).count : 0;
-  const invalidatedBeforeFinalize = input.appendOnly === true
-    ? Math.max(0, stageStats.count - currentMarkers)
-    : 0;
-  if (invalidatedBeforeFinalize > 0) {
-    aggregate.stale += invalidatedBeforeFinalize;
-    aggregate.ok = false;
-    aggregate.reason = 'wiki_vector_append_only_stale';
-  }
-  const finalizeNeeded = aggregate.writeBatches > 0 || stageStats.count > 0;
-  if (!recoveryError && finalizeNeeded) {
-    try {
-      if (currentMarkers > 0) {
-        const finalized = await finalizeVectorMarkerTarget(dataRoot, cfg, markerManager, finalizeTableName, {
-          appendOnly: input.appendOnly === true,
-          deferIndexes: input.deferIndexes !== false,
-          writeBatches: aggregate.writeBatches,
-          processed: aggregate.processed,
-          writtenDocs: aggregate.writtenDocs,
-          maxWriteBatchSize: aggregate.maxWriteBatchSize,
-          recoveredFinalizePending: 0,
-          commitLimit: stageStats.count,
-          recordIdentity: input.appendOnly !== true,
-          indexedTableName: finalizeTableName,
-          expectedGeneration: initialRebuildState.generation
-        });
-        finalizeResult = finalized.result;
-        aggregate.requeuedFinalizePending += Number(finalized.requeued || 0);
-        if (finalized.missing) {
-          throw new Error(String(finalized.result?.reason || 'wiki_vector_finalize_target_missing'));
-        }
-        const committed = Math.min(stageStats.count, Number(finalized.committed || 0));
-        const invalidated = Math.max(0, stageStats.count - committed);
-        aggregate.processed += committed;
-        aggregate.stale += Math.max(0, invalidated - invalidatedBeforeFinalize);
-        if (input.appendOnly === true && invalidated > 0) {
-          aggregate.ok = false;
-          aggregate.reason = 'wiki_vector_append_only_stale';
-        }
-      } else if (aggregate.writeBatches > 0) {
-        finalizeResult = await finalizeWikiVectorWrites(dataRoot, cfg, {
-          mode: vectorFinalizeMode(input),
-          appendOnly: input.appendOnly === true,
-          deferIndexes: input.deferIndexes !== false,
-          writeBatches: aggregate.writeBatches,
-          processed: aggregate.processed,
-          writtenDocs: aggregate.writtenDocs,
-          maxWriteBatchSize: aggregate.maxWriteBatchSize,
-          recoveredFinalizePending: 0
-        });
-        if (finalizeResult?.ok === false || vectorFinalizeResultMissing(finalizeResult)) {
-          throw new Error(String(finalizeResult?.reason || 'wiki_vector_finalize_failed'));
-        }
-      }
-    } catch (err) {
-      finalizeError = err;
-    }
-  }
-
-  aggregate.remaining = pendingVectorSyncCount(db);
-  if (input.appendOnly === true && aggregate.remaining > 0 && aggregate.failed === 0) {
-    aggregate.ok = false;
-    aggregate.reason = 'wiki_vector_append_only_stale';
-  }
-  aggregate.staged = markerManager.count();
-  const completed = aggregate.processed + aggregate.failed + aggregate.skipped;
-  const attempted = completed + aggregate.stale + aggregate.staged;
-  lastProgress = {
-    ...lastProgress,
-    phase: recoveryError || finalizeError || aggregate.ok === false || aggregate.failed > 0
-      ? 'failed'
-      : lastProgress.phase,
-    current: Math.min(progressTotal, completed),
-    processed: aggregate.processed,
-    failed: aggregate.failed,
-    skipped: aggregate.skipped,
-    stale: aggregate.stale,
-    staged: aggregate.staged,
-    remaining: aggregate.remaining,
-    ...vectorSyncTiming(startedAt, attempted, aggregate.remaining, aggregate.writeBatches)
-  };
-  if (primaryError) throw primaryError;
-  if (finalizeError) {
-    const message = finalizeError?.message ? finalizeError.message : String(finalizeError || 'wiki_vector_finalize_failed');
-    aggregate.ok = false;
-    aggregate.reason = 'wiki_vector_finalize_failed';
-    aggregate.errors.push({ id: '', error: message });
-  }
-  return {
-    ok: aggregate.ok && aggregate.failed === 0,
-    processed: aggregate.processed,
-    failed: aggregate.failed,
-    skipped: aggregate.skipped,
-    stale: aggregate.stale,
-    staged: aggregate.staged,
-    recoveredFinalizePending: aggregate.recoveredFinalizePending,
-    recoveredFinalized: aggregate.recoveredFinalized,
-    requeuedFinalizePending: aggregate.requeuedFinalizePending,
-    fullRebuildRequired: aggregate.fullRebuildRequired === true,
-    rebuildState: aggregate.rebuildState,
-    support: aggregate.support,
-    reason: aggregate.reason,
-    remaining: aggregate.remaining || 0,
-    progress: lastProgress,
-    writeBatches: aggregate.writeBatches,
-    writtenDocs: aggregate.writtenDocs,
-    maxWriteBatchSize: aggregate.maxWriteBatchSize,
-    elapsedMs: Number(lastProgress.elapsedMs || 0),
-    docsPerSecond: Number(lastProgress.docsPerSecond || 0),
-    etaMs: Number(lastProgress.etaMs || 0),
-    finalize: finalizeResult,
-    errors: aggregate.errors
-  };
-}
-
-function vectorSupportUnavailableResult(input, support) {
-  const progress = {
-    phase: 'failed',
-    current: 0,
-    total: 0,
-    processed: 0,
-    failed: 0,
-    skipped: 0,
-    remaining: 0
-  };
-  emitVectorSyncProgress(input, progress);
-  return {
-    ok: false,
-    processed: 0,
-    failed: 0,
-    reason: support.reason || 'wiki_vector_unavailable',
-    support,
-    progress,
-    errors: (support.errors || []).map((error) => ({ id: '', error }))
-  };
-}
-
-function skipVectorIndexWhenEmbeddingDisabled(dataRoot, input: any = {}, cfg: any = {}, support: any = {}) {
-  const skipped = withDb(dataRoot, cfg, (db) => {
-    const tx = db.transaction(() => {
-      const row = db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE status = 'active' AND layer = 'wiki'").get();
-      markWikiVectorFullRebuildRequired(db, 'embedding_disabled_cleanup');
-      db.prepare('DELETE FROM vector_sync_queue').run();
-      db.prepare("UPDATE wiki_docs SET vector_status = CASE WHEN layer = 'wiki' THEN 'skipped' ELSE vector_status END, vector_hash = '', vector_indexed_revision = 0 WHERE status = 'active'").run();
-      return Number(row.n || 0);
-    });
-    return tx();
+  const lexicalFirst = cfg.searchLexicalFirst !== false && isWikiEmbeddingEnabled(cfg);
+  const rebuildChannelsMask = lexicalFirst ? WIKI_SEARCH_PRIMARY_MASK : WIKI_SEARCH_ALL_MASK;
+  const total = Number(db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE status = 'active'").get().n || 0);
+  const defaultBatchSize = executionMode === 'throughput' ? 128 : 24;
+  const batchSize = Math.max(1, Math.min(128, Number(input.batchSize || input.batch_size || defaultBatchSize)));
+  const embeddingBatchSize = Math.max(1, Math.min(128, Number(
+    input.embeddingBatchSize || input.embedding_batch_size || cfg.embeddingBatchSize || (executionMode === 'throughput' ? 16 : 8)
+  )));
+  const writeBatchSize = Math.max(128, Math.min(10000, Number(
+    input.writeBatchSize || input.write_batch_size || (executionMode === 'throughput' ? 5000 : 2000)
+  )));
+  const pipelineDepth = Math.max(1, Math.min(4, Number(
+    input.pipelineDepth || input.pipeline_depth || cfg.searchProjectionPipelineDepth || 2
+  )));
+  let lastDocPk = canResume ? savedCheckpoint.lastDocPk : 0;
+  let processed = canResume ? savedCheckpoint.processedDocs : 0;
+  let chunks = canResume ? Number(savedCheckpoint.stats?.chunks || 0) : 0;
+  let vectors = canResume ? Number(savedCheckpoint.stats?.vectors || 0) : 0;
+  let embeddedVectors = canResume ? Number(savedCheckpoint.stats?.embeddedVectors || 0) : 0;
+  let missingVectors = canResume ? Number(savedCheckpoint.stats?.missingVectors || 0) : 0;
+  let edges = canResume ? Number(savedCheckpoint.stats?.edges || 0) : 0;
+  const warnings = [];
+  const vectorFailureDocIds = new Set();
+  let resumeCleanupPending = canResume;
+  const rebuildStartedMs = Date.parse(startedAt) || Date.now();
+  const checkpointSnapshot = (status = 'building') => ({
+    generation,
+    fingerprint,
+    status,
+    executionMode,
+    lastDocPk,
+    totalDocs: total,
+    processedDocs: processed,
+    stats: { chunks, vectors, embeddedVectors, missingVectors, edges },
+    startedAt
   });
-  const progress = {
-    phase: 'completed',
-    current: skipped,
-    total: skipped,
-    processed: 0,
-    failed: 0,
-    skipped,
-    remaining: 0
-  };
-  emitVectorSyncProgress(input, progress);
-  return {
-    ok: true,
-    processed: 0,
-    failed: 0,
-    skipped,
-    support,
-    reason: 'embedding_disabled',
-    progress,
-    errors: []
-  };
-}
-
-function escapeVectorFilterValue(value) {
-  return String(value || '').replace(/'/g, "''");
-}
-
-async function findPhysicalVectorMismatches(dataRoot, cfg: any = {}, support: any = {}) {
-  const docs = withDb(dataRoot, cfg, (db) => db.prepare(
-    `SELECT id, revision
-     FROM wiki_docs
-     WHERE status = 'active' AND layer = 'wiki'
-       AND vector_status = 'synced' AND vector_indexed_revision = revision
-     ORDER BY id`
-  ).all());
-  if (!docs.length) return { checked: 0, mismatchedDocIds: [], verified: true };
-  const moduleName = String(support.loadedName || '').trim();
-  const tableName = String(support.tableName || '').trim();
-  if (!moduleName || !tableName) {
-    return { checked: 0, mismatchedDocIds: [], verified: false, reason: 'vector_physical_verifier_unavailable' };
-  }
-
-  let db = null;
-  let table = null;
+  if (!canResume) writeWikiSearchRebuildCheckpoint(db, checkpointSnapshot());
   try {
-    // eslint-disable-next-line import/no-dynamic-require, global-require
-    const lanceModule = require(moduleName);
-    const connect = lanceModule?.connect || lanceModule?.default?.connect;
-    if (typeof connect !== 'function') {
-      return { checked: 0, mismatchedDocIds: [], verified: false, reason: 'vector_physical_connect_unavailable' };
+  while (processed < total) {
+    throwIfSearchProjectionCanceled(input);
+    const docs = db.prepare(
+      `SELECT * FROM wiki_docs
+       WHERE status = 'active' AND doc_pk > ?
+       ORDER BY doc_pk
+       LIMIT ?`
+    ).all(lastDocPk, batchSize * pipelineDepth);
+    if (!docs.length) break;
+    const docBatches = [];
+    for (let index = 0; index < docs.length; index += batchSize) {
+      docBatches.push(docs.slice(index, index + batchSize));
     }
-    db = await connect(path.join(String(dataRoot || ''), 'lancedb', 'wiki_vectors'));
-    const names = typeof db?.tableNames === 'function' ? await db.tableNames() : [];
-    if (!Array.isArray(names) || !names.includes(tableName)) {
-      return {
-        checked: docs.length,
-        mismatchedDocIds: docs.map((doc) => String(doc.id || '')).filter(Boolean),
-        verified: true,
-        reason: 'vector_table_missing'
-      };
-    }
-    table = await db.openTable(tableName);
-    if (!table || typeof table.countRows !== 'function') {
-      return { checked: 0, mismatchedDocIds: [], verified: false, reason: 'vector_physical_count_unavailable' };
-    }
-    const mismatchedDocIds = [];
-    for (let offset = 0; offset < docs.length; offset += 16) {
-      const batch = docs.slice(offset, offset + 16);
-      const counts = await Promise.all(batch.map((doc) => table.countRows(
-        `doc_id = '${escapeVectorFilterValue(doc.id)}' AND indexed_revision = ${Math.max(0, Number(doc.revision || 0))}`
-      )));
-      counts.forEach((count, index) => {
-        if (Math.max(0, Number(count || 0)) === 0) mismatchedDocIds.push(String(batch[index].id || ''));
+    const snapshotBatches = docBatches.map((docBatch) => searchProjectionSnapshots(db, docBatch.map((doc) => ({
+      queue: { id: '', doc_id: doc.id, op: 'upsert', updated_at: '' },
+      doc
+    }))));
+    const results = await projectWikiSearchDocumentBatches(dataRoot, snapshotBatches, cfg, {
+      ...tableOptions,
+      channelsMask: rebuildChannelsMask,
+      embedMissingVectors: !lexicalFirst && input.embedMissingVectors !== false,
+      appendOnly: !resumeCleanupPending,
+      writeBatchSize,
+      embeddingBatchSize,
+      pipelineDepth,
+      shouldCancel: input.shouldCancel,
+      onStage: (phase, meta) => emitSearchProjectionProgress(input, {
+        current: processed,
+        total,
+        processed,
+        remaining: Math.max(0, total - processed),
+        phase,
+        executionMode,
+        resumed: Boolean(canResume),
+        ...meta
+      })
+    });
+    for (let index = 0; index < docBatches.length; index += 1) {
+      throwIfSearchProjectionCanceled(input);
+      const docBatch = docBatches[index];
+      const result = results[index] || {};
+      processed += docBatch.length;
+      chunks += Number(result.chunkCount || 0);
+      vectors += Number(result.vectorCount || 0);
+      embeddedVectors += Number(result.embeddedVectorCount || 0);
+      missingVectors += Number(result.missingVectorCount || 0);
+      edges += Number(result.edgeCount || 0);
+      warnings.push(...(result.warnings || []));
+      if ((result.warnings || []).some((warning) => warning?.code === 'projection_vector_failed')) {
+        for (const doc of docBatch) if (doc.layer === 'wiki') vectorFailureDocIds.add(String(doc.id || ''));
+      }
+      lastDocPk = Math.max(lastDocPk, ...docBatch.map((doc) => Number(doc.doc_pk || 0)));
+      resumeCleanupPending = false;
+      writeWikiSearchRebuildCheckpoint(db, checkpointSnapshot());
+      const elapsedMs = Math.max(1, Date.now() - rebuildStartedMs);
+      const docsPerSecond = processed * 1000 / elapsedMs;
+      emitSearchProjectionProgress(input, {
+        current: processed,
+        total,
+        processed,
+        remaining: Math.max(0, total - processed),
+        phase: 'search_projection_rebuild',
+        executionMode,
+        resumed: Boolean(canResume),
+        elapsedMs,
+        docsPerSecond,
+        etaMs: docsPerSecond > 0 ? Math.round(Math.max(0, total - processed) * 1000 / docsPerSecond) : 0
       });
     }
-    return { checked: docs.length, mismatchedDocIds, verified: true };
-  } catch (err) {
-    return {
-      checked: 0,
-      mismatchedDocIds: [],
-      verified: false,
-      reason: 'vector_physical_verify_failed',
-      error: err?.message ? err.message : String(err || 'vector_physical_verify_failed')
-    };
-  } finally {
-    if (table && typeof table.close === 'function') {
-      try {
-        await table.close();
-      } catch {}
-    }
-    if (db && typeof db.close === 'function') {
-      try {
-        await db.close();
-      } catch {}
-    }
   }
-}
-
-function queueVectorRepairCandidates(dataRoot, cfg: any = {}, physicalMismatchDocIds = []) {
-  return withDb(dataRoot, cfg, (db) => {
-    const candidateWhere = `status = 'active'
-      AND layer = 'wiki'
-      AND NOT (vector_status = 'synced' AND vector_indexed_revision = revision)
-      AND NOT EXISTS (
-        SELECT 1 FROM vector_sync_queue finalize_queue
-        WHERE finalize_queue.doc_id = wiki_docs.id
-          AND finalize_queue.finalize_pending = 1
-      )`;
-    const countActive = db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE status = 'active' AND layer = 'wiki'");
-    const countCandidates = db.prepare(`SELECT COUNT(*) AS n FROM wiki_docs WHERE ${candidateWhere}`);
-    const countFinalizePending = db.prepare(
-      `SELECT COUNT(*) AS n
-       FROM wiki_docs
-       WHERE status = 'active' AND layer = 'wiki'
-         AND EXISTS (
-           SELECT 1 FROM vector_sync_queue finalize_queue
-           WHERE finalize_queue.doc_id = wiki_docs.id
-             AND finalize_queue.finalize_pending = 1
-         )`
-    );
-    const queueCandidates = db.prepare(
-      `INSERT INTO vector_sync_queue(id, doc_id, op, attempts, last_error, created_at, updated_at)
-       SELECT 'vsq_' || lower(hex(randomblob(16))), id, 'upsert', 0, '', @created_at, @updated_at
-       FROM wiki_docs
-       WHERE ${candidateWhere}
+  const expectedDocuments = db.prepare(
+    `SELECT id, path, revision, content_hash, status, layer
+     FROM wiki_docs WHERE status = 'active' ORDER BY doc_pk`
+  ).all();
+  await finalizeWikiSearchGeneration(dataRoot, generation, cfg, {
+    optimize: true,
+    optimizeVectors: !lexicalFirst,
+    onPhase: (phase) => emitSearchProjectionProgress(input, {
+      current: processed,
+      total,
+      processed,
+      remaining: Math.max(0, total - processed),
+      phase,
+      executionMode,
+      resumed: Boolean(canResume)
+    })
+  });
+  emitSearchProjectionProgress(input, {
+    current: processed, total, processed, remaining: 0,
+    phase: 'verifying', executionMode, resumed: Boolean(canResume)
+  });
+  const verification = await verifyWikiSearchGeneration(dataRoot, generation, expectedDocuments, cfg);
+  if (!verification.ok) {
+    const err: any = new Error(`wiki_search_rebuild_verification_failed:${verification.errors.join('|')}`);
+    err.code = 'wiki_search_rebuild_verification_failed';
+    throw err;
+  }
+  const projectionHash = sha256(JSON.stringify({ generation, total, chunks, vectors, edges }));
+  emitSearchProjectionProgress(input, {
+    current: processed, total, processed, remaining: 0,
+    phase: 'cutover', executionMode, resumed: Boolean(canResume)
+  });
+  const manifest = await writeActiveWikiSearchManifest(dataRoot, generation, cfg, {
+    vectorsEnabled: isWikiEmbeddingEnabled(cfg),
+    projectionHash
+  });
+  const activatedManifest = await readActiveWikiSearchManifest(dataRoot, cfg, { fresh: true });
+  if (!activatedManifest || Number(activatedManifest.generation || 0) !== generation) {
+    throw new Error('wiki_search_manifest_invalid:cutover_generation_mismatch');
+  }
+  const verifiedAt = isoNow();
+  db.transaction(() => {
+    db.prepare(
+      `UPDATE wiki_search_state
+       SET schema_version = ?, active_generation = ?, building_generation = 0,
+           requires_full_rebuild = 0, reason = '', active_manifest_json = ?,
+           last_verified_at = ?, updated_at = ?
+       WHERE id = 1`
+    ).run(WIKI_SEARCH_SCHEMA_VERSION, generation, JSON.stringify(manifest), verifiedAt, verifiedAt);
+    const upsertDocState = db.prepare(
+      `INSERT INTO wiki_search_doc_state(
+         doc_id, target_revision, target_hash, target_generation,
+         lexical_status, vector_status, graph_status, head_status,
+         indexed_revision, indexed_hash, last_error, updated_at
+       ) VALUES (?, ?, ?, ?, 'synced', ?, 'synced', 'synced', ?, ?, ?, ?)
        ON CONFLICT(doc_id) DO UPDATE SET
-         id = excluded.id,
-         op = CASE WHEN vector_sync_queue.op = 'delete' THEN 'delete' ELSE 'upsert' END,
-         attempts = 0,
-         last_error = '',
-         finalize_pending = 0,
-         finalize_table_name = '',
-         finalize_mode = '',
-         finalize_status = '',
-         finalize_revision = 0,
+         target_revision = excluded.target_revision,
+         target_hash = excluded.target_hash,
+         target_generation = excluded.target_generation,
+         lexical_status = excluded.lexical_status,
+         vector_status = excluded.vector_status,
+         graph_status = excluded.graph_status,
+         head_status = excluded.head_status,
+         indexed_revision = excluded.indexed_revision,
+         indexed_hash = excluded.indexed_hash,
+         last_error = excluded.last_error,
          updated_at = excluded.updated_at`
     );
-    const updatePending = db.prepare(
-      `UPDATE wiki_docs
-       SET vector_status = 'pending', vector_hash = '', vector_indexed_revision = 0
-       WHERE ${candidateWhere}`
-    );
-    const tx = db.transaction(() => {
-      const physicalIds = uniqueStrings(physicalMismatchDocIds);
-      for (const idBatch of chunks(physicalIds, 900)) {
-        const marks = sqlPlaceholders(idBatch);
-        db.prepare(
-          `UPDATE wiki_docs
-           SET vector_status = 'pending', vector_hash = '', vector_indexed_revision = 0
-           WHERE id IN (${marks}) AND status = 'active' AND layer = 'wiki'`
-        ).run(...idBatch);
-      }
-      const queueBefore = pendingVectorSyncCount(db);
-      const scanned = Number(countActive.get().n || 0);
-      const queued = Number(countCandidates.get().n || 0);
-      const finalizePending = Number(countFinalizePending.get().n || 0);
-      const now = isoNow();
-      if (queued > 0) {
-        queueCandidates.run({ created_at: now, updated_at: now });
-        updatePending.run();
-      }
-      return {
-        scanned,
-        queued,
-        alreadySynced: Math.max(0, scanned - queued - finalizePending),
-        finalizePending,
-        queueBefore,
-        queueAfter: pendingVectorSyncCount(db)
-      };
-    });
-    return tx();
-  });
-}
-
-async function fullRebuildVectorIndexUnlocked(dataRoot, input: any = {}, cfg: any = {}, support: any = {}) {
-  const rebuildPreparation = withDb(dataRoot, cfg, (db) => {
-    const tx = db.transaction(() => {
-      const row = db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE status = 'active' AND layer = 'wiki'").get();
-      const now = isoNow();
-      const rebuildState = markWikiVectorFullRebuildRequired(db, 'explicit_full_rebuild_pending');
-      db.prepare('DELETE FROM vector_sync_queue').run();
-      db.prepare(
-        `INSERT INTO vector_sync_queue(id, doc_id, op, attempts, last_error, created_at, updated_at)
-         SELECT 'vsq_' || lower(hex(randomblob(16))), id, 'upsert', 0, '', @created_at, @updated_at
-         FROM wiki_docs
-         WHERE status = 'active' AND layer = 'wiki'`
-      ).run({ created_at: now, updated_at: now });
-      db.prepare("UPDATE wiki_docs SET vector_status = CASE WHEN layer = 'wiki' THEN 'pending' ELSE 'skipped' END, vector_hash = '', vector_indexed_revision = 0 WHERE status = 'active'").run();
-      return {
-        queued: Number(row.n || 0),
-        generation: Number(rebuildState.generation || 0)
-      };
-    });
-    return tx();
-  });
-  const queued = Number(rebuildPreparation.queued || 0);
-  const rebuildGeneration = Number(rebuildPreparation.generation || 0);
-  let resetResult: any = null;
-  if (typeof resetWikiVectorIndex === 'function') {
-    try {
-      resetResult = await resetWikiVectorIndex(dataRoot, cfg);
-    } catch (err) {
-      return {
-        ok: false,
-        processed: 0,
-        failed: 0,
-        reason: 'wiki_vector_reset_failed',
-        support,
-        remaining: queued,
-        errors: [{ id: '', error: err && err.message ? err.message : String(err || 'wiki_vector_reset_failed') }]
-      };
+    for (const doc of expectedDocuments) {
+      const vectorFailed = vectorFailureDocIds.has(String(doc.id || ''));
+      const vectorStatus = doc.layer !== 'wiki' || !isWikiEmbeddingEnabled(cfg)
+        ? 'skipped'
+        : lexicalFirst ? 'pending' : vectorFailed ? 'failed' : 'synced';
+      upsertDocState.run(
+        doc.id, doc.revision, doc.content_hash, generation, vectorStatus,
+        doc.revision, doc.content_hash, vectorFailed ? 'projection_vector_failed' : '', verifiedAt
+      );
     }
-  }
-  emitVectorSyncProgress(input, {
-    phase: 'queued',
-    current: 0,
-    total: queued,
-    processed: 0,
+    db.prepare(
+      `DELETE FROM search_index_sync_queue
+       WHERE updated_at <= ? AND doc_id NOT IN (
+         SELECT doc_id FROM wiki_search_doc_state WHERE vector_status = 'failed'
+       ) AND (
+         op = 'delete' OR EXISTS (
+           SELECT 1 FROM wiki_docs d
+           WHERE d.id = search_index_sync_queue.doc_id
+             AND d.revision = search_index_sync_queue.target_revision
+             AND d.content_hash = search_index_sync_queue.target_content_hash
+         )
+       )`
+    ).run(startedAt);
+    if (lexicalFirst) {
+      const queueVector = db.prepare(
+        `INSERT INTO search_index_sync_queue(
+           id, doc_id, op, target_revision, target_content_hash, target_path, target_layer,
+           required_mask, attempts, last_error, created_at, updated_at
+         ) VALUES (?, ?, 'upsert', ?, ?, ?, ?, ?, 0, '', ?, ?)
+         ON CONFLICT(doc_id) DO UPDATE SET
+           op = 'upsert',
+           target_revision = excluded.target_revision,
+           target_content_hash = excluded.target_content_hash,
+           target_path = excluded.target_path,
+           target_layer = excluded.target_layer,
+           required_mask = search_index_sync_queue.required_mask | excluded.required_mask,
+           attempts = 0,
+           last_error = '',
+           updated_at = excluded.updated_at`
+      );
+      for (const doc of expectedDocuments) {
+        if (doc.layer !== 'wiki') continue;
+        queueVector.run(
+          randomId('sisq'), doc.id, doc.revision, doc.content_hash,
+          String(doc.path || ''), doc.layer, WIKI_SEARCH_CHANNEL_MASK.vector,
+          verifiedAt, verifiedAt
+        );
+      }
+    }
+    db.prepare('DELETE FROM wiki_search_rebuild_checkpoint WHERE id = 1 AND generation = ?').run(generation);
+  })();
+  return {
+    ok: true,
+    fullRebuild: true,
+    generation,
+    executionMode,
+    resumed: Boolean(canResume),
+    processed,
     failed: 0,
     skipped: 0,
-    remaining: queued,
-    batchSize: vectorSyncBatchSizeFor(input, cfg),
-    mode: 'full_rebuild'
-  });
-  throwIfVectorSyncCanceled(input);
-  let out = await retryVectorSyncQueueUnlocked(dataRoot, {
-    ...input,
-    limit: queued,
-    progressTotal: queued,
-    vectorWriteMode: 'full_rebuild',
-    appendOnly: true,
-    deferIndexes: true
-  }, cfg);
-  if (out.ok && Number(out.remaining || 0) === 0) {
-    const cleared = withDb(dataRoot, cfg, (db) => {
-      const tx = db.transaction(() => clearWikiVectorFullRebuildRequired(
-        db,
-        rebuildGeneration,
-        String(support.tableName || '')
-      ));
-      return tx();
-    });
-    if (!cleared) {
-      out = {
-        ...out,
-        ok: false,
-        reason: 'wiki_vector_full_rebuild_superseded',
-        fullRebuildRequired: true,
-        reasons: ['vector_state_requires_full_rebuild', 'wiki_vector_full_rebuild_superseded'],
-        rebuildState: withDb(dataRoot, cfg, (db) => wikiVectorRebuildState(db))
-      };
-    }
-  }
-  const current = Number(out.processed || 0) + Number(out.failed || 0) + Number(out.skipped || 0);
-  const progress = {
-    ...(out.progress || {}),
-    phase: out.ok ? 'completed' : 'failed',
-    current,
-    total: queued,
-    processed: Number(out.processed || 0),
-    failed: Number(out.failed || 0),
-    skipped: Number(out.skipped || 0),
-    remaining: Number(out.remaining || 0),
-    batchSize: Math.max(0, Number(out.progress?.batchSize || 0)),
-    mode: 'full_rebuild'
+    remaining: pendingSearchIndexSyncCount(db),
+    chunks,
+    vectors,
+    embeddedVectors,
+    missingVectors,
+    edges,
+    warnings,
+    manifest: activatedManifest,
+    verification
   };
-  emitVectorSyncProgress(input, progress);
-  return { ...out, progress, reset: resetResult, fullRebuild: true };
+  } catch (err) {
+    const canceled = String(err?.code || err?.message || err || '').includes('job_canceled');
+    writeWikiSearchRebuildCheckpoint(db, checkpointSnapshot(canceled ? 'paused' : 'failed'));
+    throw err;
+  }
 }
 
-async function repairVectorIndexUnlocked(dataRoot, input: any = {}, cfg: any = {}, support: any = {}) {
-  const rebuildState = withDb(dataRoot, cfg, (db) => wikiVectorRebuildState(db));
-  if (rebuildState.required) {
-    const activeWiki = withDb(dataRoot, cfg, (db) => Number(
-      db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE status = 'active' AND layer = 'wiki'").get().n || 0
-    ));
-    const reasons = [
-      'vector_state_requires_full_rebuild',
-      ...(rebuildState.reason ? [rebuildState.reason] : [])
-    ];
-    const progress = {
-      phase: 'full_rebuild_required',
-      current: 0,
-      total: activeWiki,
-      processed: 0,
-      failed: 0,
-      skipped: 0,
-      remaining: activeWiki,
-      batchSize: 0,
-      mode: 'repair'
-    };
-    emitVectorSyncProgress(input, progress);
-    return {
-      ok: true,
-      processed: 0,
-      failed: 0,
-      skipped: 0,
-      remaining: activeWiki,
-      support,
-      progress,
-      fullRebuildRequired: true,
-      rebuildState,
-      reasons,
-      errors: []
-    };
-  }
-  const tableExists = typeof wikiVectorTableExists === 'function'
-    ? await wikiVectorTableExists(dataRoot, cfg)
-    : true;
-  const dbStats = withDb(dataRoot, cfg, (db) => ({
-    activeWiki: Number(db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE status = 'active' AND layer = 'wiki'").get().n || 0),
-    syncedWiki: Number(db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE status = 'active' AND layer = 'wiki' AND vector_status = 'synced' AND vector_indexed_revision = revision").get().n || 0),
-    queueTotal: pendingVectorSyncCount(db)
-  }));
-  const currentTableName = String(support.tableName || '');
-  const identityReason = currentTableName && rebuildState.indexedTableName && rebuildState.indexedTableName !== currentTableName
-    ? 'vector_table_identity_changed'
-    : currentTableName && !rebuildState.indexedTableName && dbStats.syncedWiki > 0
-      ? 'vector_table_identity_untracked'
-      : '';
-  if (identityReason) {
-    const identityState = withDb(dataRoot, cfg, (db) => {
-      const tx = db.transaction(() => markWikiVectorFullRebuildRequired(db, identityReason));
-      return tx();
-    });
-    const reasons = ['vector_state_requires_full_rebuild', identityReason];
-    const progress = {
-      phase: 'full_rebuild_required',
-      current: 0,
-      total: dbStats.activeWiki,
-      processed: 0,
-      failed: 0,
-      skipped: 0,
-      remaining: dbStats.activeWiki,
-      batchSize: 0,
-      mode: 'repair'
-    };
-    emitVectorSyncProgress(input, progress);
-    return {
-      ok: true,
-      processed: 0,
-      failed: 0,
-      skipped: 0,
-      remaining: dbStats.activeWiki,
-      support,
-      progress,
-      fullRebuildRequired: true,
-      rebuildState: identityState,
-      reasons,
-      errors: []
-    };
-  }
-  if (!tableExists && dbStats.syncedWiki > 0) {
-    const reasons = ['vector_table_missing_for_synced_docs'];
-    const missingTableState = withDb(dataRoot, cfg, (db) => {
-      const tx = db.transaction(() => markWikiVectorFullRebuildRequired(db, reasons[0]));
-      return tx();
-    });
-    const progress = {
-      phase: 'full_rebuild_required',
-      current: 0,
-      total: dbStats.activeWiki,
-      processed: 0,
-      failed: 0,
-      skipped: 0,
-      remaining: dbStats.activeWiki,
-      batchSize: 0,
-      mode: 'repair'
-    };
-    emitVectorSyncProgress(input, progress);
-    return {
-      ok: true,
-      processed: 0,
-      failed: 0,
-      skipped: 0,
-      remaining: dbStats.activeWiki,
-      support,
-      progress,
-      fullRebuildRequired: true,
-      rebuildState: missingTableState,
-      reasons,
-      errors: []
-    };
-  }
-
-  const physicalVerification = await findPhysicalVectorMismatches(dataRoot, cfg, support);
-  if (!physicalVerification.verified) {
-    const message = String(
-      physicalVerification.error || physicalVerification.reason || 'vector_physical_verify_failed'
-    );
-    const progress = {
-      phase: 'failed',
-      current: 0,
-      total: dbStats.activeWiki,
-      processed: 0,
-      failed: 0,
-      skipped: 0,
-      remaining: dbStats.queueTotal,
-      batchSize: 0,
-      mode: 'repair'
-    };
-    emitVectorSyncProgress(input, progress);
-    return {
-      ok: false,
-      processed: 0,
-      failed: 0,
-      skipped: 0,
-      remaining: dbStats.queueTotal,
-      support,
-      progress,
-      reason: 'vector_physical_verify_failed',
-      physicalVerification,
-      errors: [{ id: '', error: message }]
-    };
-  }
-  const repairStats: any = queueVectorRepairCandidates(
-    dataRoot,
-    cfg,
-    physicalVerification.mismatchedDocIds
-  );
-  repairStats.physicalVerification = physicalVerification;
-  const total = Math.max(0, Number(repairStats.queueAfter || 0));
-  emitVectorSyncProgress(input, {
-    phase: 'queued',
-    current: 0,
-    total,
-    processed: 0,
-    failed: 0,
-    skipped: Number(repairStats.alreadySynced || 0),
-    remaining: total,
-    batchSize: vectorSyncBatchSizeFor(input, cfg),
-    mode: 'repair',
-    scanned: Number(repairStats.scanned || 0),
-    queued: Number(repairStats.queued || 0)
-  });
-  throwIfVectorSyncCanceled(input);
-  if (total <= 0) {
-    const progress = {
-      phase: 'completed',
-      current: 0,
-      total: 0,
-      processed: 0,
-      failed: 0,
-      skipped: Number(repairStats.alreadySynced || 0),
-      remaining: 0,
-      batchSize: 0,
-      mode: 'repair',
-      scanned: Number(repairStats.scanned || 0),
-      queued: 0
-    };
-    emitVectorSyncProgress(input, progress);
-    return {
-      ok: true,
-      processed: 0,
-      failed: 0,
-      skipped: 0,
-      remaining: 0,
-      support,
-      progress,
-      repair: repairStats,
-      errors: []
-    };
-  }
-  const out = await retryVectorSyncQueueUnlocked(dataRoot, {
-    ...input,
-    limit: total,
-    progressTotal: total,
-    vectorWriteMode: 'incremental',
-    appendOnly: false,
-    deferIndexes: true
-  }, cfg);
-  const current = Number(out.processed || 0) + Number(out.failed || 0) + Number(out.skipped || 0);
-  const progress = {
-    ...(out.progress || {}),
-    phase: out.ok ? 'completed' : 'failed',
-    current,
-    total,
-    processed: Number(out.processed || 0),
-    failed: Number(out.failed || 0),
-    skipped: Number(out.skipped || 0),
-    remaining: Number(out.remaining || 0),
-    batchSize: Math.max(0, Number(out.progress?.batchSize || 0)),
-    mode: 'repair',
-    scanned: Number(repairStats.scanned || 0),
-    queued: Number(repairStats.queued || 0)
-  };
-  emitVectorSyncProgress(input, progress);
-  return { ...out, progress, repair: repairStats, fullRebuild: false };
-}
-
-async function rebuildVectorIndex(dataRoot, input: any = {}, config = {}) {
+async function retrySearchIndexQueueUnlocked(dataRoot, input: any = {}, config = {}) {
   const cfg = normalizeConfig(config);
-  return withVectorRetryLock(dataRoot, cfg, async () => {
-    const support = getWikiVectorSupportStatus(cfg);
-    if (!support.ok) {
-      if (support.reason !== 'embedding_disabled') return vectorSupportUnavailableResult(input, support);
-      return skipVectorIndexWhenEmbeddingDisabled(dataRoot, input, cfg, support);
+  const db = openWikiDb(dataRoot, cfg);
+  let manifest = await readActiveWikiSearchManifest(dataRoot, cfg).catch(() => null);
+  let state = wikiSearchState(db);
+  if (manifest && Number(state.activeGeneration || 0) !== Number(manifest.generation || 0)) {
+    const diagnostics = await getWikiSearchDiagnostics(dataRoot, cfg).catch(() => null);
+    if (diagnostics?.ready) {
+      const reconciledAt = isoNow();
+      db.prepare(
+        `UPDATE wiki_search_state
+         SET schema_version = ?, active_generation = ?, building_generation = 0,
+             requires_full_rebuild = 0, reason = '', active_manifest_json = ?,
+             last_verified_at = ?, updated_at = ?
+         WHERE id = 1`
+      ).run(
+        WIKI_SEARCH_SCHEMA_VERSION,
+        manifest.generation,
+        JSON.stringify(manifest),
+        reconciledAt,
+        reconciledAt
+      );
+      state = wikiSearchState(db);
     }
-    const forceFullRebuild = input.forceFullRebuild === true || input.force_full_rebuild === true || input.mode === 'full_rebuild';
-    return forceFullRebuild
-      ? fullRebuildVectorIndexUnlocked(dataRoot, input, cfg, support)
-      : repairVectorIndexUnlocked(dataRoot, input, cfg, support);
+  }
+  if (!manifest || state.requiresFullRebuild || Number(state.activeGeneration || 0) <= 0) {
+    return rebuildWikiSearchIndexUnlocked(dataRoot, { ...input, reason: state.reason || 'search_index_not_ready' }, cfg);
+  }
+  const limit = Math.max(1, Math.floor(Number(input.limit || 100)));
+  const options = {
+    generation: manifest.generation,
+    chunksTable: manifest.chunks_table,
+    vectorsTable: manifest.vectors_table,
+    edgesTable: manifest.edges_table,
+    headsTable: manifest.heads_table,
+    embeddingBatchSize: input.embeddingBatchSize || input.embedding_batch_size || 0,
+    writeBatchSize: input.writeBatchSize || input.write_batch_size || 0,
+    pipelineDepth: input.pipelineDepth || input.pipeline_depth || cfg.searchProjectionPipelineDepth || 2,
+    shouldCancel: input.shouldCancel,
+    onStage: (phase, meta) => emitSearchProjectionProgress(input, {
+      phase,
+      processed,
+      failed,
+      remaining: pendingSearchIndexSyncCount(db),
+      ...meta
+    })
+  };
+  let processed = 0;
+  let failed = 0;
+  let selectedTotal = 0;
+  const errors = [];
+  const warnings = [];
+  const batchSize = Math.max(1, Math.min(64, Number(input.batchSize || input.batch_size || 16)));
+  while (selectedTotal < limit) {
+    throwIfSearchProjectionCanceled(input);
+    const selected = readSearchIndexQueueBatch(
+      db,
+      Math.min(1000, limit - selectedTotal),
+      input.preferDocId || input.prefer_doc_id || input.docId || input.doc_id
+    );
+    if (!selected.length) break;
+    selectedTotal += selected.length;
+    const failedBefore = failed;
+    const upserts = selected.filter((item) => item.queue.op !== 'delete' && item.doc);
+    const deletes = selected.filter((item) => item.queue.op === 'delete' || !item.doc);
+    const phaseGroups = new Map();
+    for (const item of upserts) {
+      const requiredMask = Math.max(0, Number(item.queue.required_mask || 0));
+      const phaseMask = requiredMask & WIKI_SEARCH_PRIMARY_MASK
+        ? requiredMask & WIKI_SEARCH_PRIMARY_MASK
+        : requiredMask & WIKI_SEARCH_CHANNEL_MASK.vector;
+      if (!phaseMask) continue;
+      if (!phaseGroups.has(phaseMask)) phaseGroups.set(phaseMask, []);
+      phaseGroups.get(phaseMask).push(item);
+    }
+    const orderedGroups = Array.from(phaseGroups.entries()).sort((a: any, b: any) => {
+      const aVector = (Number(a[0]) & WIKI_SEARCH_PRIMARY_MASK) === 0;
+      const bVector = (Number(b[0]) & WIKI_SEARCH_PRIMARY_MASK) === 0;
+      return Number(aVector) - Number(bVector);
+    });
+    for (const [phaseMaskValue, group] of orderedGroups as any) {
+      const phaseMask = Number(phaseMaskValue || 0);
+      const batches = [];
+      for (let index = 0; index < group.length; index += batchSize) batches.push(group.slice(index, index + batchSize));
+      try {
+        const results = await projectWikiSearchDocumentBatches(
+          dataRoot,
+          batches.map((batch) => searchProjectionSnapshots(db, batch)),
+          cfg,
+          { ...options, channelsMask: phaseMask }
+        );
+        results.forEach((result, index) => {
+          if (Array.isArray(result?.warnings)) warnings.push(...result.warnings);
+          const batch = batches[index];
+          const channelFailure = (result?.warnings || []).find((warning) =>
+            phaseMask & WIKI_SEARCH_CHANNEL_MASK.vector
+              ? warning?.code === 'projection_vector_failed'
+              : warning?.channel !== 'vector_cache'
+          );
+          if (channelFailure) {
+            for (const item of batch) errors.push({
+              id: item.queue.id,
+              error: markSearchProjectionFailure(db, item, channelFailure, phaseMask)
+            });
+            failed += batch.length;
+          } else {
+            for (const item of batch) {
+              if (markSearchProjectionSuccess(db, item, manifest.generation, result, phaseMask)) processed += 1;
+            }
+          }
+        });
+      } catch (err) {
+        for (const batch of batches) {
+          for (const item of batch) errors.push({
+            id: item.queue.id,
+            error: markSearchProjectionFailure(db, item, err, phaseMask)
+          });
+          failed += batch.length;
+        }
+      }
+    }
+    for (let index = 0; index < deletes.length; index += batchSize) {
+      throwIfSearchProjectionCanceled(input);
+      const batch = deletes.slice(index, index + batchSize);
+      try {
+        await projectWikiSearchDeletes(dataRoot, batch.map((item) => item.queue), cfg, options);
+        for (const item of batch) {
+          if (markSearchProjectionSuccess(db, item, manifest.generation, { vectorSkipped: true }, item.queue.required_mask)) processed += 1;
+        }
+      } catch (err) {
+        for (const item of batch) errors.push({
+          id: item.queue.id,
+          error: markSearchProjectionFailure(db, item, err, item.queue.required_mask)
+        });
+        failed += batch.length;
+      }
+    }
+    const remaining = pendingSearchIndexSyncCount(db);
+    emitSearchProjectionProgress(input, {
+      current: processed + failed,
+      total: Math.min(limit, selectedTotal + remaining),
+      processed,
+      failed,
+      remaining,
+      phase: 'search_projection_drain'
+    });
+    if (failed > failedBefore) break;
+  }
+  if (selectedTotal <= 0) {
+    return { ok: true, processed: 0, failed: 0, skipped: 0, remaining: 0, generation: manifest.generation };
+  }
+  const optimizeVectors = selectedTotal >= Math.max(1, Number(cfg.searchOptimizeWriteBatchThreshold || 20));
+  await finalizeWikiSearchGeneration(dataRoot, manifest.generation, cfg, { optimize: true, optimizeVectors }).catch((err) => {
+    errors.push({ id: '', error: err?.message || String(err || '') });
   });
+  const remaining = pendingSearchIndexSyncCount(db);
+  const result = { ok: failed === 0, processed, failed, skipped: 0, remaining, generation: manifest.generation, errors, warnings };
+  emitSearchProjectionProgress(input, { current: processed + failed, total: selectedTotal, processed, failed, remaining, phase: 'search_projection_drain' });
+  return result;
+}
+
+async function retrySearchIndexQueue(dataRoot, input: any = {}, config = {}) {
+  const cfg = normalizeConfig(config);
+  return withSearchProjectionLock(dataRoot, cfg, () => retrySearchIndexQueueUnlocked(dataRoot, input, cfg));
+}
+
+async function rebuildWikiSearchIndex(dataRoot, input: any = {}, config = {}) {
+  const cfg = normalizeConfig(config);
+  return withSearchProjectionLock(dataRoot, cfg, () => rebuildWikiSearchIndexUnlocked(dataRoot, input, cfg));
 }
 
 function wikiLintFinding(code, severity, row, message, meta: any = {}) {
@@ -10348,7 +8120,10 @@ function runWikiLint(dataRoot, input: any = {}, config = {}) {
     for (const doc of activeWikiDocs) {
       if (!scope.matches(doc) || doc.freshness_status === 'conflict') continue;
       const next = staleDocIds.has(doc.id) ? 'needs_refresh' : 'current';
-      if (doc.freshness_status !== next) setFreshness.run(next, freshnessNow, doc.id);
+      if (doc.freshness_status !== next) {
+        setFreshness.run(next, freshnessNow, doc.id);
+        queueSearchIndex(db, { ...doc, freshness_status: next, updated_at: freshnessNow }, 'upsert', { requiredMask: 9 });
+      }
     }
     for (const row of staleRows) {
       findings.push(wikiLintFinding('stale_dependency', 'error', row,
@@ -10417,18 +8192,21 @@ function runWikiLint(dataRoot, input: any = {}, config = {}) {
     for (const row of missingEvidenceRows) findings.push(wikiLintFinding('missing_evidence', 'error', row,
       `Claim has no evidence: ${row.claim_id}`, { claimId: row.claim_id, claimText: row.claim_text }));
 
-    const vectorRows = db.prepare(
-      `SELECT id AS doc_id, path, layer, revision, vector_status, vector_indexed_revision
-       FROM wiki_docs
-       WHERE layer = 'wiki' AND status = 'active'
-         AND (vector_status IN ('pending', 'failed') OR (vector_status = 'synced' AND vector_indexed_revision != revision))
-       ORDER BY path`
+    const searchIndexRows = db.prepare(
+      `SELECT d.id AS doc_id, d.path, d.layer, d.revision,
+              COALESCE(s.vector_status, 'pending') AS vector_status,
+              COALESCE(s.indexed_revision, 0) AS indexed_revision
+       FROM wiki_docs d
+       LEFT JOIN wiki_search_doc_state s ON s.doc_id = d.id
+       WHERE d.layer = 'wiki' AND d.status = 'active'
+         AND (s.doc_id IS NULL OR s.vector_status IN ('pending', 'failed') OR s.indexed_revision != d.revision)
+       ORDER BY d.path`
     ).all().filter((row) => scope.matches(row));
-    for (const row of vectorRows) findings.push(wikiLintFinding('vector_mismatch', row.vector_status === 'failed' ? 'error' : 'warning', row,
-      `Vector index is not synchronized for revision ${row.revision}`, {
+    for (const row of searchIndexRows) findings.push(wikiLintFinding('search_index_mismatch', row.vector_status === 'failed' ? 'error' : 'warning', row,
+      `Search index is not synchronized for revision ${row.revision}`, {
         vectorStatus: row.vector_status,
         revision: Number(row.revision || 0),
-        indexedRevision: Number(row.vector_indexed_revision || 0)
+        indexedRevision: Number(row.indexed_revision || 0)
       }));
 
     const schema = getDocByPath(db, 'schema.md');
@@ -10537,18 +8315,34 @@ function wikiStats(dataRoot, config: any = {}) {
   return withDb(dataRoot, cfg, (db) => {
     const byLayer = db.prepare('SELECT layer, COUNT(*) AS count FROM wiki_docs GROUP BY layer').all();
     const byType = db.prepare('SELECT type, COUNT(*) AS count FROM wiki_docs GROUP BY type').all();
-    const vectorPending = db.prepare('SELECT COUNT(*) AS n FROM vector_sync_queue').get().n;
-    const vectorFailed = db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE vector_status = 'failed'").get().n;
-    const vectorQueue = vectorQueueSummary(db, cfg);
+    const searchPending = pendingSearchIndexSyncCount(db);
+    const searchState = wikiSearchState(db);
+    const searchChannelState = db.prepare(
+      `SELECT
+         SUM(CASE WHEN lexical_status = 'synced' AND head_status = 'synced' THEN 1 ELSE 0 END) AS searchable,
+         SUM(CASE WHEN lexical_status = 'pending' OR head_status = 'pending' THEN 1 ELSE 0 END) AS lexical_pending,
+         SUM(CASE WHEN vector_status = 'pending' THEN 1 ELSE 0 END) AS vector_pending,
+         SUM(CASE WHEN vector_status = 'synced' THEN 1 ELSE 0 END) AS vector_synced,
+         SUM(CASE WHEN vector_status = 'skipped' THEN 1 ELSE 0 END) AS vector_skipped
+       FROM wiki_search_doc_state`
+    ).get() || {};
+    const searchFailed = Number(db.prepare(
+      `SELECT COUNT(*) AS n FROM wiki_search_doc_state
+       WHERE lexical_status = 'failed' OR vector_status = 'failed'
+          OR graph_status = 'failed' OR head_status = 'failed'`
+    ).get().n || 0);
     return {
       byLayer,
       byType,
-      vectorPending,
-      vectorFailed,
-      vectorQueue,
-      vectorReindex: vectorReindexStatus(db, dataRoot, cfg, vectorQueue),
-      vectorSupport: getWikiVectorSupportStatus(cfg),
-      searchIndexRebuild: wikiSearchIndexStatus(dataRoot, cfg)
+      searchPending,
+      searchSearchable: Number(searchChannelState.searchable || 0),
+      searchLexicalPending: Number(searchChannelState.lexical_pending || 0),
+      searchVectorPending: Number(searchChannelState.vector_pending || 0),
+      searchVectorSynced: Number(searchChannelState.vector_synced || 0),
+      searchVectorSkipped: Number(searchChannelState.vector_skipped || 0),
+      searchState,
+      searchSupport: searchIndexSupport(),
+      searchFailed
     };
   });
 }
@@ -10591,14 +8385,13 @@ module.exports = {
   exportMarkdown,
   exportKbZip,
   importKbZip,
-  retryVectorSyncQueue,
-  rebuildVectorIndex,
-  vectorSyncBatchSizeFor,
-  scheduleVectorSyncDrain,
-  setBackgroundVectorDrainRunner,
-  pauseBackgroundVectorDrains,
-  resumeBackgroundVectorDrains,
-  stopBackgroundVectorDrains,
+  retrySearchIndexQueue,
+  rebuildWikiSearchIndex,
+  scheduleSearchProjectionDrain,
+  setBackgroundSearchProjectionRunner,
+  pauseBackgroundSearchProjectionDrains,
+  resumeBackgroundSearchProjectionDrains,
+  stopBackgroundSearchProjectionDrains,
   wikiStats,
   slugify,
   sha256

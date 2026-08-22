@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { once } = require('node:events');
 const { startProviderServer } = require('../src/providerServer');
-const { initWiki, createWikiDoc } = require('../src/wikiStore');
+const { initWiki, createWikiDoc, rebuildWikiSearchIndex } = require('../src/wikiStore');
 const { createAgenticSessionStore } = require('../src/agentic/sessionStore');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 const { createAgenticToolRegistry } = require('../src/agentic/toolRegistry');
@@ -133,7 +133,7 @@ async function startAgenticRagUpstream() {
   };
 }
 
-function startProvider({ upstream, dataRoot }) {
+function startProvider({ upstream, dataRoot, wikiConfig }) {
   const providerKey = 'provider-smoke-key';
   const provider = startProviderServer({
     host: '127.0.0.1',
@@ -156,7 +156,7 @@ function startProvider({ upstream, dataRoot }) {
         rag: {
           enabledDefault: false
         },
-        wiki: {}
+        wiki: wikiConfig
       }
     })
   });
@@ -168,7 +168,14 @@ async function main() {
   const workspaceRoot = path.join(dataRoot, 'agentic-workspace');
   fs.mkdirSync(workspaceRoot, { recursive: true });
   const workspace = ensureAgenticWorkspace(dataRoot, workspaceRoot);
-  initWiki(dataRoot);
+  const wikiConfig = {
+    searchSyncMode: 'manual',
+    semanticSearchEnabled: false,
+    annEnabled: false,
+    embeddingProvider: 'disabled'
+  };
+  const wikiStoreConfig = { wiki: wikiConfig };
+  initWiki(dataRoot, wikiStoreConfig);
   createWikiDoc(dataRoot, {
     layer: 'wiki',
     type: 'concept',
@@ -177,7 +184,7 @@ async function main() {
     summary: 'Deep evidence target summary for agentic RAG smoke tests.',
     bodyMarkdown: '# Deep Evidence Target\n\nDeep Evidence Body for agentic RAG smoke tests.',
     tags: ['agentic', 'rag']
-  });
+  }, wikiStoreConfig);
   const longTailMarker = 'LONG_TAIL_RAG_MARKER_6b4d9f1c';
   createWikiDoc(dataRoot, {
     layer: 'wiki',
@@ -191,10 +198,12 @@ async function main() {
       longTailMarker
     ].join('\n'),
     tags: ['agentic', 'rag']
-  });
+  }, wikiStoreConfig);
+  const searchRebuild = await rebuildWikiSearchIndex(dataRoot, {}, wikiStoreConfig);
+  assert(searchRebuild.ok, `agentic RAG search rebuild failed: ${JSON.stringify(searchRebuild)}`);
 
   const upstream = await startAgenticRagUpstream();
-  const { provider, providerKey } = startProvider({ upstream, dataRoot });
+  const { provider, providerKey } = startProvider({ upstream, dataRoot, wikiConfig });
   await once(provider, 'listening');
   const baseUrl = `http://127.0.0.1:${provider.address().port}`;
 
@@ -229,7 +238,7 @@ async function main() {
     assert(runs[0].events.some((event) => event.tool === 'wiki_get_doc'), 'stored trace missing wiki_get_doc');
     assert(runs[0].messages.some((message) => message.role === 'tool'), 'stored messages missing tool replay part');
 
-    const registry = createAgenticToolRegistry({ dataRoot, maxOutputChars: 100000, toolsets: 'rag' });
+    const registry = createAgenticToolRegistry({ dataRoot, wikiConfig, maxOutputChars: 100000, toolsets: 'rag' });
     const tailRag = await registry.execute('rag_retrieve', { query: longTailMarker, topK: 5 });
     const tailBody = String(tailRag.results?.[0]?.body || '');
     assert(tailRag.results?.[0]?.path === 'wiki/concepts/long-tail-rag-snippet.md', 'rag_retrieve should find long tail Wiki doc');

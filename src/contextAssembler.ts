@@ -154,6 +154,7 @@ function normalizeDocHit(hit) {
     excerpt: String(hit.excerpt || ''),
     text: String(hit.text || hit.retrieval_text || ''),
     raw_body_text: String(hit.raw_body_text || ''),
+    matched_chunks: Array.isArray(hit.matched_chunks) ? hit.matched_chunks : [],
     matched_child_id: String(hit.matched_child_id || ''),
     matched_child_text: String(hit.matched_child_text || ''),
     matched_child_excerpt: String(hit.matched_child_excerpt || ''),

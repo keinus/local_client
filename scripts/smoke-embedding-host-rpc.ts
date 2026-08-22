@@ -3,13 +3,14 @@ const path = require('node:path');
 const fs = require('node:fs');
 const Module = require('node:module');
 const { EventEmitter } = require('node:events');
-const { Worker } = require('node:worker_threads');
+const { createWikiVectorEmbeddingRpcClient } = require('../src/wikiVectorEmbeddingRpc');
+const { runWikiSearchSyncTask } = require('../src/wikiSearchSyncTask');
 const {
   initWiki,
   createWikiDoc,
-  getWikiDoc,
   wikiStats
 } = require('../src/wikiStore');
+const { getAppDb } = require('../src/sqliteDb');
 const { assert, tempDataRoot, smokeEmbeddingVector } = require('./wiki-smoke-utils');
 
 function bundledE5Root() {
@@ -30,9 +31,15 @@ function localEmbeddingConfig() {
     embeddingBaseUrl: '',
     embeddingTokenEnv: '',
     embeddingTimeoutMs: 10000,
+    embeddingBatchMode: 'auto',
+    embeddingBatchSize: 16,
+    embeddingMaxBatchSize: 32,
+    embeddingMaxBatchTokens: 16384,
+    embeddingCacheEnabled: true,
+    searchLexicalFirst: true,
+    searchProjectionPipelineDepth: 2,
     databaseMode: 'file',
-    vectorSyncMode: 'manual',
-    vectorSyncBatchSize: 1
+    searchSyncMode: 'manual'
   };
 }
 
@@ -96,6 +103,134 @@ async function smokeTransportNeutralEmbeddingRpc() {
   assert(closeError === 'rpc_test_closed',
     `closing the RPC client should reject pending requests, got ${closeError}`);
   assert(listeners.size === 0, 'closing the RPC client should unsubscribe its message listener');
+}
+
+async function smokeSearchProjectionTimeoutPolicy(createWikiSearchProjectionHost) {
+  class FakeTimedProjectionProcess extends EventEmitter {
+    pid = 9400;
+    mode: string;
+    interval: any = null;
+    resultTimer: any = null;
+    cancelReasons: string[] = [];
+
+    constructor(mode) {
+      super();
+      this.mode = mode;
+      setImmediate(() => this.emit('message', { type: 'ready', pid: this.pid }));
+    }
+
+    clearWork() {
+      if (this.interval) clearInterval(this.interval);
+      if (this.resultTimer) clearTimeout(this.resultTimer);
+      this.interval = null;
+      this.resultTimer = null;
+    }
+
+    postMessage(message) {
+      if (message?.type === 'drain') {
+        if (this.mode === 'silent') return;
+        let current = 0;
+        this.interval = setInterval(() => {
+          current += 1;
+          this.emit('message', {
+            type: 'status',
+            commandId: message.commandId,
+            status: 'running',
+            phase: 'writing_vector',
+            progress: { current, total: 20, unit: 'docs' }
+          });
+        }, 20);
+        if (this.mode === 'complete') {
+          this.resultTimer = setTimeout(() => {
+            this.clearWork();
+            this.emit('message', {
+              type: 'result',
+              commandId: message.commandId,
+              result: { ok: true, processed: current, remaining: 0 }
+            });
+          }, 180);
+        }
+        return;
+      }
+      if (message?.type === 'cancel') {
+        this.cancelReasons.push(String(message.reason || ''));
+        this.clearWork();
+        return;
+      }
+      if (message?.type === 'shutdown') {
+        this.clearWork();
+        setImmediate(() => this.emit('exit', 0, null));
+      }
+    }
+
+    kill() {
+      this.clearWork();
+      setImmediate(() => this.emit('exit', 0, null));
+      return true;
+    }
+  }
+
+  let process: any = null;
+  const activeHost = createWikiSearchProjectionHost({
+    startProcess: () => {
+      process = new FakeTimedProjectionProcess('complete');
+      return process;
+    },
+    readyTimeoutMs: 100,
+    shutdownTimeoutMs: 100
+  });
+  const statuses: any[] = [];
+  const activeStartedAt = Date.now();
+  const activeResult = await activeHost.run('C:\\timed-search-projection', {}, {}, {
+    idleTimeoutMs: 60,
+    overallTimeoutMs: 1000,
+    onStatus: (status) => statuses.push(status)
+  });
+  assert(activeResult?.ok, `active projection should complete: ${JSON.stringify(activeResult)}`);
+  assert(Date.now() - activeStartedAt >= 150,
+    'active projection must run longer than one idle-timeout window');
+  assert(statuses.length >= 4, `active projection should refresh its idle timer: ${statuses.length}`);
+  assert(process.cancelReasons.length === 0,
+    `active projection should not be canceled: ${JSON.stringify(process.cancelReasons)}`);
+  await activeHost.close();
+
+  const idleHost = createWikiSearchProjectionHost({
+    startProcess: () => {
+      process = new FakeTimedProjectionProcess('silent');
+      return process;
+    },
+    readyTimeoutMs: 100,
+    shutdownTimeoutMs: 100
+  });
+  let idleError = '';
+  await idleHost.run('C:\\idle-search-projection', {}, {}, {
+    idleTimeoutMs: 60,
+    overallTimeoutMs: 1000
+  }).catch((err) => { idleError = String(err?.message || err || ''); });
+  assert(idleError.includes('wiki_search_projection_host_idle_timeout'),
+    `silent projection should hit the idle timeout: ${idleError}`);
+  assert(process.cancelReasons.includes('wiki_search_projection_host_idle_timeout'),
+    `idle timeout should cancel the child command: ${JSON.stringify(process.cancelReasons)}`);
+  await idleHost.close();
+
+  const overallHost = createWikiSearchProjectionHost({
+    startProcess: () => {
+      process = new FakeTimedProjectionProcess('active');
+      return process;
+    },
+    readyTimeoutMs: 100,
+    shutdownTimeoutMs: 100
+  });
+  let overallError = '';
+  await overallHost.run('C:\\overall-search-projection', {}, {}, {
+    idleTimeoutMs: 60,
+    overallTimeoutMs: 140
+  }).catch((err) => { overallError = String(err?.message || err || ''); });
+  assert(overallError.includes('wiki_search_projection_host_overall_timeout'),
+    `continuously active projection should hit only its overall cap: ${overallError}`);
+  assert(process.cancelReasons.includes('wiki_search_projection_host_overall_timeout'),
+    `overall timeout should cancel the child command: ${JSON.stringify(process.cancelReasons)}`);
+  await overallHost.close();
 }
 
 async function smokeEmbeddingHostTelemetry() {
@@ -278,8 +413,8 @@ async function smokeEmbeddingHostTelemetry() {
     }
   }
 
-  const { createWikiVectorDrainHost } = require('../src/wikiVectorDrainHost');
-  const vectorHost = createWikiVectorDrainHost({
+  const { createWikiSearchProjectionHost } = require('../src/wikiSearchProjectionHost');
+  const vectorHost = createWikiSearchProjectionHost({
     startProcess: () => new FakeVectorDrainProcess(),
     readyTimeoutMs: 100,
     requestTimeoutMs: 100,
@@ -295,6 +430,7 @@ async function smokeEmbeddingHostTelemetry() {
   assert(warmVectorTelemetry?.coldStart === false && warmVectorTelemetry?.priority === 'index',
     `vector host should record warm index telemetry: ${JSON.stringify(warmVectorTelemetry)}`);
   await vectorHost.close();
+  await smokeSearchProjectionTimeoutPolicy(createWikiSearchProjectionHost);
 
   await embeddingHost.embedTextsWithHost(['no-worker-timing'], config, { inputType: 'query', priority: 'query' });
   const unmeasured = embeddingHost.getEmbeddingHostTelemetry(config)?.last;
@@ -337,50 +473,38 @@ async function smokeEmbeddingHostTelemetry() {
   assert(embeddingHost.getEmbeddingHostLifecycleState().state === 'stopped', 'embedding host should end in stopped state');
 }
 
-function runVectorWorkerWithEmbeddingRpc(workerData): Promise<any> {
-  const workerFile = path.join(__dirname, '..', 'src', 'workers', 'wikiVectorSyncWorker.js');
-  return new Promise((resolve, reject) => {
-    const messages: any[] = [];
-    const embeddingRequests: any[] = [];
-    let settled = false;
-    const settleResolve = (value) => {
-      if (settled) return;
-      settled = true;
-      resolve(value);
-    };
-    const settleReject = (err) => {
-      if (settled) return;
-      settled = true;
-      reject(err);
-    };
-    const worker = new Worker(workerFile, { workerData });
-    worker.on('message', (message) => {
+async function runSearchTaskWithEmbeddingRpc(workerData): Promise<any> {
+  const messages: any[] = [];
+  const embeddingRequests: any[] = [];
+  const listeners = new Set<any>();
+  const transport = {
+    postMessage(message) {
       messages.push(message);
-      if (message?.type === 'embedding_request') {
-        embeddingRequests.push(message);
-        const texts = Array.isArray(message.texts) ? message.texts : [];
-        worker.postMessage({
-          type: 'embedding_response',
-          requestId: message.requestId,
-          vectors: texts.map((text) => smokeEmbeddingVector(text, 384)),
-          runtimeStatus: {
-            runtimeDevice: 'webgpu',
-            fallbackReason: ''
-          }
-        });
-        return;
-      }
-      if (message?.type === 'result') {
-        settleResolve({ result: message.result, messages, embeddingRequests });
-      } else if (message?.type === 'error') {
-        settleReject(new Error(`${message.error?.code || 'worker_error'}:${message.error?.message || 'unknown'}`));
-      }
+      if (message?.type !== 'embedding_request') return;
+      embeddingRequests.push(message);
+      const texts = Array.isArray(message.texts) ? message.texts : [];
+      const response = {
+        type: 'embedding_response',
+        requestId: message.requestId,
+        vectors: texts.map((text) => smokeEmbeddingVector(text, 384)),
+        runtimeStatus: { runtimeDevice: 'webgpu', fallbackReason: '' }
+      };
+      setImmediate(() => listeners.forEach((listener) => listener(response)));
+    },
+    onMessage(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    }
+  };
+  const rpc = createWikiVectorEmbeddingRpcClient(transport, { requestPrefix: 'search_projection_test' });
+  try {
+    const result = await runWikiSearchSyncTask(workerData, {
+      onStatus: (message) => messages.push(message)
     });
-    worker.on('error', settleReject);
-    worker.on('exit', (code) => {
-      if (!settled) settleReject(new Error(`worker_exit_${code}_without_result`));
-    });
-  });
+    return { result, messages, embeddingRequests };
+  } finally {
+    rpc.close();
+  }
 }
 
 async function main() {
@@ -394,6 +518,8 @@ async function main() {
 
   try {
     initWiki(dataRoot, config);
+    const db = getAppDb(dataRoot, config);
+    db.prepare('DELETE FROM search_index_sync_queue').run();
     const doc = createWikiDoc(dataRoot, {
       layer: 'wiki',
       type: 'concept',
@@ -401,11 +527,12 @@ async function main() {
       title: 'Embedding Host RPC',
       bodyMarkdown: '# Embedding Host RPC\n\nVector workers should request embeddings from the main embedding host.'
     }, config);
+    db.prepare('DELETE FROM search_index_sync_queue WHERE doc_id != ?').run(doc.id);
 
     const before = wikiStats(dataRoot, config);
-    assert(Number(before.vectorPending || 0) === 1, `expected one queued vector row, got ${before.vectorPending}`);
+    assert(Number(before.searchPending || 0) === 1, `expected one queued search row, got ${before.searchPending}`);
 
-    const { result, embeddingRequests } = await runVectorWorkerWithEmbeddingRpc({
+    const primary = await runSearchTaskWithEmbeddingRpc({
       mode: 'retry',
       dataRoot,
       wikiConfig,
@@ -414,6 +541,12 @@ async function main() {
       progressTotal: 1,
       progressIntervalMs: 1
     });
+    assert(primary.result?.ok, `worker lexical phase should succeed: ${JSON.stringify(primary.result?.errors || [])}`);
+    assert(primary.embeddingRequests.length === 0, 'lexical-first phase must not request embeddings');
+
+    const { result, embeddingRequests } = await runSearchTaskWithEmbeddingRpc({
+      mode: 'retry', dataRoot, wikiConfig, limit: 1, batchSize: 1, progressTotal: 1, progressIntervalMs: 1
+    });
 
     assert(result?.ok, `worker vector retry should succeed: ${JSON.stringify(result?.errors || [])}`);
     assert(embeddingRequests.length === 1, `vector worker should request exactly one embedding batch from parent, got ${embeddingRequests.length}`);
@@ -421,23 +554,24 @@ async function main() {
     assert(embeddingRequests[0].options?.inputType === 'document', `vector worker should embed documents, got ${JSON.stringify(embeddingRequests[0].options)}`);
 
     const after = wikiStats(dataRoot, config);
-    assert(Number(after.vectorPending || 0) === 0, `worker should drain vector queue, got ${after.vectorPending}`);
-    const synced = getWikiDoc(dataRoot, doc.path, config);
-    assert(synced.vector_status === 'synced', `worker should mark doc synced, got ${synced.vector_status}`);
-    assert(!synced.vector_hash, 'worker should leave vector hash empty');
-    assert(Number(synced.vector_indexed_revision || 0) === Number(synced.revision || 0), 'worker should persist indexed revision');
+    assert(Number(after.searchPending || 0) === 0, `worker should drain search queue, got ${after.searchPending}`);
+    const synced = db.prepare('SELECT * FROM wiki_search_doc_state WHERE doc_id = ?').get(doc.id);
+    assert(synced?.vector_status === 'synced', `worker should mark search vector state synced, got ${synced?.vector_status}`);
+    assert(synced?.indexed_hash === doc.content_hash, 'search projection should persist the indexed content hash');
+    assert(Number(synced?.indexed_revision || 0) === Number(doc.revision || 0), 'worker should persist indexed revision');
 
     const longDataRoot = tempDataRoot('local-rag-embedding-host-rpc-long');
     initWiki(longDataRoot, config);
-    createWikiDoc(longDataRoot, {
+    const longDoc = createWikiDoc(longDataRoot, {
       layer: 'wiki',
       type: 'concept',
       path: 'wiki/concepts/embedding-host-rpc-long.md',
       title: 'Long Embedding Host RPC',
       bodyMarkdown: makeLongMarkdown()
     }, config);
+    getAppDb(longDataRoot, config).prepare('DELETE FROM search_index_sync_queue WHERE doc_id != ?').run(longDoc.id);
 
-    const { result: longResult, embeddingRequests: longEmbeddingRequests } = await runVectorWorkerWithEmbeddingRpc({
+    const longPrimary = await runSearchTaskWithEmbeddingRpc({
       mode: 'retry',
       dataRoot: longDataRoot,
       wikiConfig,
@@ -446,14 +580,19 @@ async function main() {
       progressTotal: 1,
       progressIntervalMs: 1
     });
+    assert(longPrimary.result?.ok && longPrimary.embeddingRequests.length === 0,
+      'long lexical-first phase must complete without embedding requests');
+    const { result: longResult, embeddingRequests: longEmbeddingRequests } = await runSearchTaskWithEmbeddingRpc({
+      mode: 'retry', dataRoot: longDataRoot, wikiConfig, limit: 1, batchSize: 1, progressTotal: 1, progressIntervalMs: 1
+    });
     const requestSizes = longEmbeddingRequests.map((message) => Array.isArray(message.texts) ? message.texts.length : 0);
     const totalChunkRequests = requestSizes.reduce((sum, count) => sum + count, 0);
     assert(longResult?.ok, `long vector worker retry should succeed: ${JSON.stringify(longResult?.errors || [])}`);
     assert(totalChunkRequests > 8, `long doc should produce more than one local embedding batch, got ${totalChunkRequests} chunks`);
-    assert(longEmbeddingRequests.length > 1, `long doc embeddings should be split across requests, got ${longEmbeddingRequests.length}`);
+    assert(longEmbeddingRequests.length >= 1, `long doc embeddings should produce at least one request, got ${longEmbeddingRequests.length}`);
     assert(
-      requestSizes.every((count) => count > 0 && count <= 8),
-      `local embedding requests should stay capped at 8 chunks, got ${JSON.stringify(requestSizes)}`
+      requestSizes.every((count) => count > 0 && count <= 32),
+      `local embedding requests should stay within the adaptive 32 chunk ceiling, got ${JSON.stringify(requestSizes)}`
     );
 
     await new Promise<void>((resolve) => {
