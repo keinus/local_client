@@ -445,6 +445,21 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
       resizeHost.requestAnimationFrame?.(() => host.querySelector('[data-knowledge-open-document-list]')?.focus());
       return;
     }
+    const knowledgeTab = event.target.closest?.('[data-knowledge-tab]');
+    if (knowledgeTab && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
+      const tabs = Array.from(host.querySelectorAll('[data-knowledge-tab]'));
+      const currentIndex = tabs.indexOf(knowledgeTab);
+      if (currentIndex >= 0 && tabs.length) {
+        event.preventDefault();
+        const nextIndex = event.key === 'Home'
+          ? 0
+          : event.key === 'End'
+            ? tabs.length - 1
+            : (currentIndex + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+        tabs[nextIndex]?.focus();
+      }
+      return;
+    }
     const explorerResizer = event.target.closest?.('[data-wiki-explorer-resizer]');
     if (explorerResizer && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
       event.preventDefault();
@@ -483,6 +498,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
       const target = results[index]?.row;
       if (target?.path) {
         state.wikiSelectedPath = target.path;
+        state.wikiDocLoadingPath = state.wikiDocDetails?.[target.path] ? '' : target.path;
         library.rememberSelection(target.path, 'wiki');
         layout.toggleExplorerDrawer?.(false);
         if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
@@ -691,11 +707,23 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     }
     const openListButton = event.target.closest('[data-knowledge-open-document-list]');
     if (openListButton) {
-      if (isKnowledgeStackMode()) setKnowledgeMobilePane('list');
-      else if (isKnowledgeExplorerDrawerMode()) layout.toggleExplorerDrawer?.(true);
-      else layout.toggleExplorer?.(false);
+      let opening = true;
+      if (isKnowledgeStackMode()) {
+        opening = host.querySelector('.knowledge-stage-body')?.getAttribute('data-mobile-pane') !== 'list';
+        setKnowledgeMobilePane(opening ? 'list' : 'detail');
+      } else if (isKnowledgeExplorerDrawerMode()) {
+        opening = !state.wikiExplorerDrawerOpen;
+        layout.toggleExplorerDrawer?.(opening);
+      } else {
+        opening = Boolean(state.wikiExplorerCollapsed);
+        layout.toggleExplorer?.(!opening);
+      }
       renderKnowledgeWorkbench();
-      resizeHost.requestAnimationFrame?.(() => host.querySelector('.knowledge-sidebar button, .knowledge-sidebar input')?.focus());
+      if (opening) {
+        resizeHost.requestAnimationFrame?.(() => host.querySelector('.knowledge-sidebar button, .knowledge-sidebar input')?.focus());
+      } else {
+        resizeHost.requestAnimationFrame?.(() => host.querySelector('[data-knowledge-open-document-list]')?.focus());
+      }
       return;
     }
     const closeListButton = event.target.closest('[data-wiki-close-explorer-drawer]');
@@ -708,9 +736,17 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     const wikiToggleExplorerButton = event.target.closest('[data-wiki-toggle-explorer]');
     if (wikiToggleExplorerButton) {
       const collapse = wikiToggleExplorerButton.dataset.wikiToggleExplorer !== 'expand';
-      layout.toggleExplorer?.(collapse);
+      if (collapse && isKnowledgeStackMode()) {
+        setKnowledgeMobilePane('detail');
+      } else if (collapse && isKnowledgeExplorerDrawerMode()) {
+        layout.toggleExplorerDrawer?.(false);
+      } else {
+        layout.toggleExplorer?.(collapse);
+      }
       renderKnowledgeWorkbench();
-      if (!collapse) {
+      if (collapse && (isKnowledgeStackMode() || isKnowledgeExplorerDrawerMode())) {
+        resizeHost.requestAnimationFrame?.(() => host.querySelector('[data-knowledge-open-document-list]')?.focus());
+      } else if (!collapse) {
         resizeHost.requestAnimationFrame?.(() => host.querySelector('#wikiDocSearch')?.focus());
       }
       return;
@@ -1137,6 +1173,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
       const nextPath = wikiSelectDocButton.dataset.wikiSelectDoc || wikiSelectDocButton.dataset.wikiSearchResult || '';
       if (!confirmWikiSourceNavigation(nextPath)) return;
       state.wikiSelectedPath = nextPath;
+      state.wikiDocLoadingPath = state.wikiDocDetails?.[nextPath] ? '' : nextPath;
       library.rememberSelection?.(nextPath, wikiDocByPath(nextPath)?.layer || wikiPathLayer(nextPath));
       clearWikiEditorMode();
       layout.toggleExplorerDrawer?.(false);

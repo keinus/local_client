@@ -181,6 +181,7 @@ function createKnowledgeFeature(dependencies: any = {}) {
       renderSidebarSummary: (...args) => dependencies.renderSidebarSummary(...args),
       pathLeaf: (...args) => pathLeaf(...args),
       ensureFilterDocs: (...args) => controller.ensureFilterDocs(...args),
+      loadDocument: (...args) => controller.loadDocument(...args),
       lintFindings: (...args) => lintFindings(...args),
       canCancelMaterialize: (...args) => controller.canCancelMaterialize(...args)
     }

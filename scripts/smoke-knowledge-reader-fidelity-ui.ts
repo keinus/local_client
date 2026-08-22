@@ -65,6 +65,8 @@ const REFERENCE_DOCUMENT_MARKDOWN = [
 const FIDELITY_FIXTURE_ROOT = 'wiki/security/Suricata × ATT&CK';
 const FIDELITY_SELECTED_PATH = `${FIDELITY_FIXTURE_ROOT}/위협 융합 코피스 안내.md`;
 const FIDELITY_DISPLAY_TITLE = 'Suricata × ATT&CK 위협 융합 코피스 안내';
+const SEARCH_HYDRATION_TITLE = '개요';
+const SEARCH_HYDRATION_PATH = `${FIDELITY_FIXTURE_ROOT}/${SEARCH_HYDRATION_TITLE}.md`;
 const FIDELITY_PAGES = [
   ['개요', '# 개요\n\nSuricata와 ATT&CK의 연결 개요입니다.'],
   ['위협 융합 코피스 안내', REFERENCE_DOCUMENT_MARKDOWN],
@@ -315,6 +317,11 @@ async function prepareReferenceState(client) {
         const current = document.getElementById('wikiDocSearch');
         return current && current.value === '' ? current : null;
       });
+      search.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' }));
+      search = await waitFor('cleared_search_results', () => {
+        const current = document.getElementById('wikiDocSearch');
+        return current && current.value === '' && !document.getElementById('knowledgeWikiSearchResults') ? current : null;
+      });
       document.querySelector('.wiki-document-info-drawer [data-wiki-close-overlays]')?.click();
       document.querySelector('[data-wiki-close-explorer-drawer]')?.click();
       document.querySelector('[data-wiki-toggle-explorer="expand"]')?.click();
@@ -338,6 +345,17 @@ async function prepareReferenceState(client) {
         const host = [...document.querySelectorAll('[data-wiki-markdown-doc]')]
           .find((element) => String(element.dataset.wikiMarkdownDoc || '') === selectedPath);
         return host?.querySelector('.markdown-viewer table');
+      });
+      await waitFor('markdown_prose', () => {
+        const host = [...document.querySelectorAll('[data-wiki-markdown-doc]')]
+          .find((element) => String(element.dataset.wikiMarkdownDoc || '') === selectedPath);
+        return host?.querySelector('.markdown-viewer p');
+      });
+      await wait(750);
+      await waitFor('stable_markdown', () => {
+        const host = [...document.querySelectorAll('[data-wiki-markdown-doc]')]
+          .find((element) => String(element.dataset.wikiMarkdownDoc || '') === selectedPath);
+        return host?.querySelector('.markdown-viewer p') && host?.querySelector('.markdown-viewer table') ? host : null;
       });
       return {
         selectedPath: document.querySelector('[data-wiki-markdown-doc]')?.dataset.wikiMarkdownDoc || '',
@@ -399,7 +417,7 @@ async function collectEvidence(client) {
     const infoAction = document.querySelector('.wiki-reader-info-action');
     const infoIcon = infoAction?.querySelector('.wiki-ui-icon');
     const markdownHost = document.querySelector('[data-wiki-markdown-doc]');
-    const prose = getRect('.wiki-page-markdown-section .markdown-viewer > p');
+    const prose = getRect('.wiki-page-markdown-section .markdown-viewer p');
     const codeShell = getRect('.wiki-page-markdown-section .markdown-code-shell');
     return {
       viewport: { width: window.innerWidth, height: window.innerHeight },
@@ -430,6 +448,70 @@ async function collectEvidence(client) {
       commandBarControlOrder: controls
     };
   })()`, 'collect_evidence');
+}
+
+async function exerciseSearchResultHydration(client) {
+  return evaluateWithDiagnostics(client, `
+    (async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const waitFor = async (label, predicate, timeoutMs = 15000) => {
+        const started = Date.now();
+        while (Date.now() - started < timeoutMs) {
+          const value = await predicate();
+          if (value) return value;
+          await wait(50);
+        }
+        throw new Error('search_hydration_timeout:' + label);
+      };
+      let search = await waitFor('search', () => document.getElementById('wikiDocSearch'));
+      search.value = ${JSON.stringify(SEARCH_HYDRATION_TITLE)};
+      search.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: ${JSON.stringify(SEARCH_HYDRATION_TITLE)} }));
+      search = await waitFor('search_after_input', () => document.getElementById('wikiDocSearch'));
+      search.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter' }));
+      const host = await waitFor('hydrated_markdown', () => {
+        const candidate = document.querySelector('[data-wiki-markdown-doc="' + CSS.escape(${JSON.stringify(SEARCH_HYDRATION_PATH)}) + '"]');
+        return candidate?.querySelector('.markdown-document')?.textContent?.trim() ? candidate : null;
+      });
+      return {
+        selectedPath: host.dataset.wikiMarkdownDoc || '',
+        emptyVisible: Boolean(host.querySelector('.empty-note')),
+        loadingVisible: Boolean(document.querySelector('.wiki-reader-skeleton')),
+        errorVisible: Boolean(document.querySelector('.wiki-document-error'))
+      };
+    })()
+  `, 'exercise_search_result_hydration');
+}
+
+async function collectDocumentInfoEvidence(client) {
+  return evaluateWithDiagnostics(client, `
+    (async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const waitFor = async (label, predicate, timeoutMs = 10000) => {
+        const started = Date.now();
+        while (Date.now() - started < timeoutMs) {
+          const value = await predicate();
+          if (value) return value;
+          await wait(50);
+        }
+        throw new Error('document_info_timeout:' + label);
+      };
+      document.querySelector('[data-wiki-toggle-document-info]')?.click();
+      const drawer = await waitFor('drawer', () => document.querySelector('.wiki-document-info-drawer'));
+      const rows = [...drawer.querySelectorAll('.wiki-inspector-meta > div')].map((row) => {
+        const rect = row.getBoundingClientRect();
+        return { left: rect.left, right: rect.right, width: rect.width };
+      });
+      const evidence = {
+        clientWidth: drawer.clientWidth,
+        scrollWidth: drawer.scrollWidth,
+        horizontalOverflow: Math.max(0, drawer.scrollWidth - drawer.clientWidth),
+        rowsContained: rows.every((row) => row.left >= drawer.getBoundingClientRect().left - 1 && row.right <= drawer.getBoundingClientRect().right + 1)
+      };
+      drawer.querySelector('[data-wiki-close-overlays]')?.click();
+      await waitFor('closed', () => !document.querySelector('.wiki-document-info-drawer'));
+      return evidence;
+    })()
+  `, 'collect_document_info_evidence');
 }
 
 async function prepareSourceContrastState(client) {
@@ -543,8 +625,11 @@ async function prepareResponsiveReferenceState(client, width, height, options: a
       }
       document.querySelector('.wiki-document-info-drawer [data-wiki-close-overlays]')?.click();
       if (${Boolean(options.openExplorer)}) {
+        const stage = await waitFor('drawer_layout', () => matchMedia('(min-width: 761px) and (max-width: 1180px)').matches
+          ? document.querySelector('.knowledge-stage-body')
+          : null);
         const listButton = await waitFor('document_list', () => document.querySelector('[data-knowledge-open-document-list]'));
-        if (listButton.getAttribute('aria-expanded') !== 'true') listButton.click();
+        if (stage.dataset.explorerDrawer !== 'open') listButton.click();
         await waitFor('explorer_drawer_open', () => document.querySelector('.knowledge-stage-body')?.dataset.explorerDrawer === 'open');
       } else {
         document.querySelector('[data-wiki-close-explorer-drawer]')?.click();
@@ -593,6 +678,7 @@ async function prepareResponsiveReferenceState(client, width, height, options: a
         commandControls,
         commandControlOverlaps: overlaps,
         commandControlsContained: commandControls.every((control) => control.left >= commandBar.left - 1 && control.right <= commandBar.right + 1),
+        commandControlRows: new Set(commandControls.map((control) => Math.round(control.top))).size,
         commandControlsStacked: commandControls.every((control, index) => index === 0 || control.top >= commandControls[index - 1].bottom - 1),
         mobileBackVisible: (() => {
           const element = document.querySelector('[data-knowledge-mobile-back]');
@@ -601,6 +687,64 @@ async function prepareResponsiveReferenceState(client, width, height, options: a
       };
     })()
   `, `prepare_responsive_reference_state_${width}`);
+}
+
+async function exerciseResponsiveExplorerControls(client, mode) {
+  return evaluateWithDiagnostics(client, `
+    (async () => {
+      const mode = ${JSON.stringify(mode)};
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const waitFor = async (label, predicate, timeoutMs = 10000) => {
+        const started = Date.now();
+        while (Date.now() - started < timeoutMs) {
+          const value = await predicate();
+          if (value) return value;
+          await wait(50);
+        }
+        throw new Error('responsive_control_timeout:' + label);
+      };
+      const stage = await waitFor('stage', () => document.querySelector('.knowledge-stage-body'));
+      const listButton = await waitFor('list_button', () => document.querySelector('[data-knowledge-open-document-list]'));
+      const explorerButton = await waitFor('explorer_button', () => document.querySelector('[data-wiki-toggle-explorer="collapse"]'));
+      explorerButton.click();
+      if (mode === 'drawer') {
+        await waitFor('drawer_closed', () => stage.dataset.explorerDrawer === 'closed');
+      } else {
+        await waitFor('detail_after_explorer_close', () => stage.dataset.mobilePane === 'detail');
+      }
+      const afterExplorerClose = {
+        explorerDrawer: stage.dataset.explorerDrawer || '',
+        mobilePane: stage.dataset.mobilePane || '',
+        expanded: listButton.getAttribute('aria-expanded') || ''
+      };
+      listButton.click();
+      if (mode === 'drawer') {
+        await waitFor('drawer_reopened', () => stage.dataset.explorerDrawer === 'open');
+      } else {
+        await waitFor('list_opened', () => stage.dataset.mobilePane === 'list');
+      }
+      const afterListOpen = {
+        explorerDrawer: stage.dataset.explorerDrawer || '',
+        mobilePane: stage.dataset.mobilePane || '',
+        expanded: listButton.getAttribute('aria-expanded') || ''
+      };
+      listButton.click();
+      if (mode === 'drawer') {
+        await waitFor('drawer_closed_from_list_button', () => stage.dataset.explorerDrawer === 'closed');
+      } else {
+        await waitFor('detail_restored', () => stage.dataset.mobilePane === 'detail');
+      }
+      return {
+        afterExplorerClose,
+        afterListOpen,
+        afterListClose: {
+          explorerDrawer: stage.dataset.explorerDrawer || '',
+          mobilePane: stage.dataset.mobilePane || '',
+          expanded: listButton.getAttribute('aria-expanded') || ''
+        }
+      };
+    })()
+  `, `exercise_responsive_explorer_controls_${mode}`);
 }
 
 function assertEvidence(evidence) {
@@ -691,8 +835,17 @@ async function runFidelity(port) {
     assert(menuViews.includes('knowledge'), `knowledge menu trigger missing after fixture reload: ${JSON.stringify(menuViews)}`);
     stage = 'prepare_reference_state';
     await prepareReferenceState(client);
+    stage = 'search_result_hydration';
+    const searchHydration = await exerciseSearchResultHydration(client);
+    assert(searchHydration.selectedPath === SEARCH_HYDRATION_PATH, `search hydration selected the wrong document: ${JSON.stringify(searchHydration)}`);
+    assert(searchHydration.emptyVisible === false && searchHydration.loadingVisible === false && searchHydration.errorVisible === false, `search result did not hydrate cleanly: ${JSON.stringify(searchHydration)}`);
+    stage = 'restore_reference_state';
+    await prepareReferenceState(client);
     stage = 'collect_evidence';
     evidence = await collectEvidence(client);
+    const documentInfo = await collectDocumentInfoEvidence(client);
+    assert(documentInfo.horizontalOverflow <= 1, `Document Info drawer has horizontal overflow: ${JSON.stringify(documentInfo)}`);
+    assert(documentInfo.rowsContained === true, `Document Info metadata rows escape the drawer: ${JSON.stringify(documentInfo)}`);
     stage = 'capture';
     capturePath = await capture(client);
     fs.writeFileSync(path.join(outputDir, 'knowledge-reader-1586x992.geometry.json'), `${JSON.stringify(evidence, null, 2)}\n`);
@@ -706,23 +859,53 @@ async function runFidelity(port) {
     assert(responsive1024.commandControlOverlaps.length === 0, `1024 command bar controls overlap: ${JSON.stringify(responsive1024.commandControlOverlaps)}`);
     assert(responsive1024.commandControlsContained === true, `1024 command bar controls escape the toolbar: ${JSON.stringify(responsive1024.commandControls)}`);
     const capture1024 = await capture(client, 'knowledge-reader-1024x800.png', { restoreExplorerFocus: true });
+    const controls1024 = await exerciseResponsiveExplorerControls(client, 'drawer');
+    assert(controls1024.afterExplorerClose.explorerDrawer === 'closed' && controls1024.afterExplorerClose.expanded === 'false', `1024 explorer collapse did not close the drawer: ${JSON.stringify(controls1024)}`);
+    assert(controls1024.afterListOpen.explorerDrawer === 'open' && controls1024.afterListOpen.expanded === 'true', `1024 Document List did not reopen the drawer: ${JSON.stringify(controls1024)}`);
+    assert(controls1024.afterListClose.explorerDrawer === 'closed' && controls1024.afterListClose.expanded === 'false', `1024 Document List did not close the drawer: ${JSON.stringify(controls1024)}`);
     stage = 'responsive_760';
     const responsive760 = await prepareResponsiveReferenceState(client, 760, 900);
     assert(responsive760.selectedPath === FIDELITY_SELECTED_PATH, `760 selected document changed: ${responsive760.selectedPath}`);
     assert(responsive760.mobilePane === 'detail' && responsive760.detailWidth > 0 && responsive760.sidebarWidth === 0, `760 detail pane changed: ${JSON.stringify(responsive760)}`);
-    assert(responsive760.mobileBackVisible === true, '760 목록으로 control is not visible');
+    assert(responsive760.documentListExpanded === 'false', `760 Document List must reflect the detail pane: ${JSON.stringify(responsive760)}`);
+    assert(responsive760.mobileBackVisible === false, '760 must use the persistent Document List control instead of a duplicate 목록으로 button');
     assert(responsive760.documentOverflowX <= 1, `760 horizontal overflow: ${responsive760.documentOverflowX}`);
     assert(responsive760.commandControlOverlaps.length === 0, `760 command bar controls overlap: ${JSON.stringify(responsive760.commandControlOverlaps)}`);
     assert(responsive760.commandControlsContained === true, `760 command bar controls escape the toolbar: ${JSON.stringify(responsive760.commandControls)}`);
-    assert(responsive760.commandControlsStacked === true, `760 command bar controls are not stacked: ${JSON.stringify(responsive760.commandControls)}`);
+    assert(responsive760.commandControlRows === 2, `760 command bar should use two compact rows: ${JSON.stringify(responsive760.commandControls)}`);
     const capture760 = await capture(client, 'knowledge-reader-760x900.png');
+    const controls760 = await exerciseResponsiveExplorerControls(client, 'stack');
+    assert(controls760.afterExplorerClose.mobilePane === 'detail' && controls760.afterExplorerClose.expanded === 'false', `760 explorer collapse did not keep detail visible: ${JSON.stringify(controls760)}`);
+    assert(controls760.afterListOpen.mobilePane === 'list' && controls760.afterListOpen.expanded === 'true', `760 Document List did not open the list pane: ${JSON.stringify(controls760)}`);
+    assert(controls760.afterListClose.mobilePane === 'detail' && controls760.afterListClose.expanded === 'false', `760 Document List did not restore the detail pane: ${JSON.stringify(controls760)}`);
+    stage = 'responsive_560';
+    const responsive560 = await prepareResponsiveReferenceState(client, 560, 900);
+    assert(responsive560.selectedPath === FIDELITY_SELECTED_PATH, `560 selected document changed: ${responsive560.selectedPath}`);
+    assert(responsive560.mobilePane === 'detail' && responsive560.detailWidth > 0 && responsive560.sidebarWidth === 0, `560 detail pane changed: ${JSON.stringify(responsive560)}`);
+    assert(responsive560.documentListExpanded === 'false', `560 Document List must reflect the detail pane: ${JSON.stringify(responsive560)}`);
+    assert(responsive560.mobileBackVisible === false, '560 must use the persistent Document List control instead of a duplicate 목록으로 button');
+    assert(responsive560.documentOverflowX <= 1, `560 horizontal overflow: ${responsive560.documentOverflowX}`);
+    assert(responsive560.commandControlOverlaps.length === 0, `560 command bar controls overlap: ${JSON.stringify(responsive560.commandControlOverlaps)}`);
+    assert(responsive560.commandControlsContained === true, `560 command bar controls escape the toolbar: ${JSON.stringify(responsive560.commandControls)}`);
+    assert(responsive560.commandControlRows === 3 && responsive560.commandControlsStacked === true, `560 command bar should use three stacked rows: ${JSON.stringify(responsive560.commandControls)}`);
+    const capture560 = await capture(client, 'knowledge-reader-560x900.png');
+    const controls560 = await exerciseResponsiveExplorerControls(client, 'stack');
+    assert(controls560.afterExplorerClose.mobilePane === 'detail' && controls560.afterExplorerClose.expanded === 'false', `560 explorer collapse did not keep detail visible: ${JSON.stringify(controls560)}`);
+    assert(controls560.afterListOpen.mobilePane === 'list' && controls560.afterListOpen.expanded === 'true', `560 Document List did not open the list pane: ${JSON.stringify(controls560)}`);
+    assert(controls560.afterListClose.mobilePane === 'detail' && controls560.afterListClose.expanded === 'false', `560 Document List did not restore the detail pane: ${JSON.stringify(controls560)}`);
     stage = 'source_contrast';
     const sourceContrast = await prepareSourceContrastState(client);
     const sourceCapture = await capture(client, 'knowledge-source-1586x992.png');
     assertSourceContrast(sourceContrast);
-    evidence.responsive = { '1024x800': responsive1024, '760x900': responsive760 };
+    evidence.responsive = {
+      '1024x800': { ...responsive1024, controls: controls1024 },
+      '760x900': { ...responsive760, controls: controls760 },
+      '560x900': { ...responsive560, controls: controls560 }
+    };
+    evidence.searchHydration = searchHydration;
+    evidence.documentInfo = documentInfo;
     evidence.sourceContrast = sourceContrast;
-    evidence.capturePaths = [capturePath, capture1024, capture760, sourceCapture];
+    evidence.capturePaths = [capturePath, capture1024, capture760, capture560, sourceCapture];
     fs.writeFileSync(path.join(outputDir, 'knowledge-reader-1586x992.geometry.json'), `${JSON.stringify(evidence, null, 2)}\n`);
   } catch (err) {
     failure = new Error(`${stage}:${err.message || err}`);

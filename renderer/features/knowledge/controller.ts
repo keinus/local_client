@@ -369,6 +369,9 @@ function createKnowledgeController({
     renderKnowledgeWorkbench();
     try {
       const detail = await knowledgeAppApi().wikiGetDoc({ path: pathValue });
+      if (!detail?.path) {
+        throw new Error('문서를 찾을 수 없습니다. 문서 목록을 새로고침한 뒤 다시 시도하세요.');
+      }
       return cacheWikiDocDetail(detail);
     } catch (err) {
       state.wikiDocErrorByPath = { ...(state.wikiDocErrorByPath || {}), [pathValue]: String(err?.message || err) };

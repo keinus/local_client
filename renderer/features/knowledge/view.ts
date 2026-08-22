@@ -21,6 +21,26 @@ function createKnowledgeView(dependencies: any = {}) {
   const WIKI_FRESHNESS_META = dependencies.freshnessMeta || {};
   const WIKI_MANAGEMENT_META = dependencies.managementMeta || {};
   const WIKI_SOURCE_FILE_EXTENSION_RE = /\.(?:md|markdown|txt|pdf|docx?|html?|csv|json|ya?ml|xlsx?|pptx?|hwp|hwpx)$/i;
+  const queuedDocumentLoads = new Set();
+
+  function ensureSelectedDocumentDetail(doc) {
+    const docPath = String(doc?.path || '').trim();
+    if (!docPath || state.wikiDocDetails?.[docPath] || state.wikiDocErrorByPath?.[docPath]
+      || state.wikiDocLoadingPath === docPath || queuedDocumentLoads.has(docPath)
+      || typeof callbacks.loadDocument !== 'function') return;
+    const inlineBody = String(doc?.body_markdown || doc?.bodyMarkdown || doc?.body_text || '').trim();
+    if (inlineBody) return;
+    queuedDocumentLoads.add(docPath);
+    state.wikiDocLoadingPath = docPath;
+    queueMicrotask(() => {
+      void callbacks.loadDocument(docPath)
+        .catch(() => null)
+        .finally(() => {
+          queuedDocumentLoads.delete(docPath);
+          renderKnowledgeWorkbench();
+        });
+    });
+  }
 
   function mountKnowledgeView() {
     const knowledge = document.getElementById('view-knowledge');
@@ -30,7 +50,7 @@ function createKnowledgeView(dependencies: any = {}) {
       <section class="panel knowledge-shell-panel">
         <div class="knowledge-shell-header">
           <div class="knowledge-shell-toolbar">
-            <div class="segmented-control knowledge-tab-switch" aria-label="Knowledge 영역"></div>
+            <div class="segmented-control knowledge-tab-switch" role="tablist" aria-label="Knowledge 영역"></div>
             <div id="knowledgeGlobalSearch" class="knowledge-global-search"></div>
             <div class="knowledge-shell-action-buttons">
               <button type="button" class="secondary" data-knowledge-open-document-list aria-expanded="false"><span class="wiki-ui-icon" aria-hidden="true">&#xE8FD;</span><span>문서 목록</span></button>
@@ -79,7 +99,7 @@ function createKnowledgeView(dependencies: any = {}) {
     const stageBody = document.querySelector('.knowledge-stage-body');
     if (!stageBody) return;
     const width = Math.min(320, Math.max(220, Number(state.wikiExplorerWidth || 268)));
-    const collapsed = Boolean(state.wikiExplorerCollapsed) && state.knowledgeTab === 'wiki';
+    const collapsed = Boolean(state.wikiExplorerCollapsed);
     stageBody.style.setProperty('--wiki-explorer-width', `${width}px`);
     stageBody.classList.toggle('wiki-explorer-collapsed', collapsed);
     const overlayMode = editor.isExplorerDrawerMode?.() || false;
@@ -90,8 +110,16 @@ function createKnowledgeView(dependencies: any = {}) {
     if (explorerBackdrop) explorerBackdrop.hidden = !explorerDrawerOpen;
     const listButton = document.querySelector('[data-knowledge-open-document-list]');
     if (listButton) {
+      const stackMode = editor.isStackMode?.() || false;
+      const expanded = stackMode
+        ? stageBody.getAttribute('data-mobile-pane') === 'list'
+        : overlayMode
+          ? explorerDrawerOpen
+          : !collapsed;
       listButton.hidden = false;
-      listButton.setAttribute('aria-expanded', overlayMode && state.wikiExplorerDrawerOpen ? 'true' : 'false');
+      listButton.classList.toggle('is-open', expanded);
+      listButton.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+      listButton.setAttribute('aria-label', expanded ? '문서 목록 닫기' : '문서 목록 열기');
     }
     const resizer = stageBody.querySelector('[data-wiki-explorer-resizer]');
     if (resizer) {
@@ -114,11 +142,15 @@ function createKnowledgeView(dependencies: any = {}) {
     const visibleRows = Array.isArray(rows) ? rows : null;
     const candidates = visibleRows || (layer === 'raw' ? tree.filteredRawDocs() : tree.filteredPages());
     const selected = tree.docByPath(state.wikiSelectedPath);
-    if (selected?.layer === layer && candidates.some((row) => row.path === selected.path)) return selected;
+    if (selected?.layer === layer && candidates.some((row) => row.path === selected.path)) {
+      ensureSelectedDocumentDetail(selected);
+      return selected;
+    }
     const fallback = library.preferredDocument?.(candidates, layer) || firstWikiDocForTab(tab, candidates);
     if (fallback) {
       state.wikiSelectedPath = fallback.path;
       library.rememberSelection?.(fallback.path, layer);
+      ensureSelectedDocumentDetail(fallback);
     }
     return fallback;
   }
@@ -147,7 +179,17 @@ function createKnowledgeView(dependencies: any = {}) {
       const count = wikiTabCount(tab.id);
       const label = count == null ? tab.label : `${tab.label} ${formatNumber(count)}개`;
       return `
-        <button type="button" class="secondary" data-knowledge-tab="${escAttr(tab.id)}" aria-label="${escAttr(label)}">
+        <button
+          type="button"
+          class="secondary"
+          id="knowledgeTab-${escAttr(tab.id)}"
+          role="tab"
+          data-knowledge-tab="${escAttr(tab.id)}"
+          aria-label="${escAttr(label)}"
+          aria-controls="knowledgeSidebar knowledgeDetail"
+          aria-selected="false"
+          tabindex="-1"
+        >
           <span class="knowledge-tab-label">${esc(tab.label)}</span>
         </button>
       `;
@@ -794,7 +836,9 @@ function createKnowledgeView(dependencies: any = {}) {
     const cachedDoc = docPath ? state.wikiDocDetails?.[docPath] : null;
     const cachedBody = String(cachedDoc?.body_markdown || cachedDoc?.bodyMarkdown || cachedDoc?.body_text || '').trim();
     const docError = docPath ? String(state.wikiDocErrorByPath?.[docPath] || '').trim() : '';
-    if (!createMode && docPath && state.wikiDocLoadingPath === docPath && !cachedBody) {
+    const inlineBody = String(doc?.body_markdown || doc?.bodyMarkdown || doc?.body_text || '').trim();
+    const detailPending = !cachedDoc && !inlineBody;
+    if (!createMode && docPath && (state.wikiDocLoadingPath === docPath || detailPending) && !cachedBody) {
       return `
         <section class="wiki-reader-skeleton" aria-busy="true" aria-label="문서 불러오는 중">
           <span></span><span></span><span></span><span></span><span></span>
@@ -1179,6 +1223,8 @@ function createKnowledgeView(dependencies: any = {}) {
       const active = button.dataset.knowledgeTab === state.knowledgeTab;
       button.classList.toggle('active', active);
       button.classList.toggle('secondary', !active);
+      button.setAttribute('aria-selected', active ? 'true' : 'false');
+      button.setAttribute('tabindex', active ? '0' : '-1');
     });
 
     if (state.knowledgeTab === 'raw') {
