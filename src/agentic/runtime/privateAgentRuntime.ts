@@ -592,6 +592,14 @@ function agenticRequestEstimateBody(options: any = {}, params: any = {}) {
   }).body;
 }
 
+function estimateJsonUtf8Bytes(value) {
+  try {
+    return Buffer.byteLength(JSON.stringify(value == null ? null : value), 'utf8');
+  } catch {
+    return Number.MAX_SAFE_INTEGER;
+  }
+}
+
 function contextCompressionMaxCharsForTokenBudget(messages, estimatedTokens, targetTokens) {
   const rows = Array.isArray(messages) ? messages : [];
   const totalChars = rows.reduce((sum, message) => sum + messageContentText(message?.content).length, 0);
@@ -600,8 +608,13 @@ function contextCompressionMaxCharsForTokenBudget(messages, estimatedTokens, tar
   return Math.max(1000, Math.min(60000, Math.floor(totalChars * ratio * 0.72)));
 }
 
-const MAX_PREFLIGHT_CONTEXT_COMPRESSIONS = 6;
+const MAX_PREFLIGHT_CONTEXT_COMPRESSIONS = 1;
 const MIN_PREFLIGHT_COMPRESSION_PROGRESS_TOKENS = 128;
+const MIN_ACCEPTED_COMPRESSION_PROGRESS_TOKENS = 32;
+const MIN_ACCEPTED_COMPRESSION_PROGRESS_BYTES = 128;
+const MAX_WORK_STATE_CHARS = 4000;
+const MAX_WORK_STATE_TODOS = 12;
+const MAX_WORK_STATE_TODO_CHARS = 240;
 const RUNTIME_TASK_TODO_ID = 'runtime_task';
 
 function latestUserTaskText(messages) {
@@ -1234,16 +1247,24 @@ class PrivateAgentRuntime {
   formatWorkStateForInjection() {
     const task = this.ensureWorkLedgerTask();
     const activeTodos = typeof this.todoStore?.active === 'function' ? this.todoStore.active() : [];
-    const reads = Array.isArray(this.workLedger?.reads) ? this.workLedger.reads.slice(-12) : [];
-    const evidence = Array.isArray(this.workLedger?.evidence) ? this.workLedger.evidence.slice(-8) : [];
-    const stored = Array.isArray(this.workLedger?.storedResults) ? this.workLedger.storedResults.slice(-8) : [];
-    const notes = Array.isArray(this.workLedger?.notes) ? this.workLedger.notes.slice(-6) : [];
+    const prioritizedTodos = [...activeTodos].sort((left, right) => {
+      const rank = (item) => item.status === 'in_progress' ? 0 : 1;
+      return rank(left) - rank(right);
+    });
+    const injectedTodos = prioritizedTodos.slice(0, MAX_WORK_STATE_TODOS);
+    const omittedTodos = Math.max(0, activeTodos.length - injectedTodos.length);
+    const reads = Array.isArray(this.workLedger?.reads) ? this.workLedger.reads.slice(-6) : [];
+    const evidence = Array.isArray(this.workLedger?.evidence) ? this.workLedger.evidence.slice(-4) : [];
+    const stored = Array.isArray(this.workLedger?.storedResults) ? this.workLedger.storedResults.slice(-4) : [];
+    const notes = Array.isArray(this.workLedger?.notes) ? this.workLedger.notes.slice(-4) : [];
     if (!isBroadAnalysisTask(task) && !activeTodos.length && !reads.length && !evidence.length && !stored.length && !notes.length) return '';
-    return [
+    const reminder = 'Use this as a compact checklist only. The latest real user request and fresh tool results win; use tools to re-read exact state.';
+    const body = [
       '[Agentic working state - runtime maintained]',
-      task ? `task: ${compactLedgerText(task, 800)}` : '',
-      activeTodos.length ? 'active_todos:' : '',
-      ...activeTodos.map((item) => `- ${item.id}: ${item.content} (${item.status})`),
+      task ? `task: ${compactLedgerText(task, 600)}` : '',
+      injectedTodos.length ? `active_todos: ${activeTodos.length}` : '',
+      ...injectedTodos.map((item) => `- ${compactLedgerText(item.id, 80)}: ${compactLedgerText(item.content, MAX_WORK_STATE_TODO_CHARS)} (${item.status})`),
+      omittedTodos ? `- ... ${omittedTodos} additional active todo(s) omitted; call todo action="list" for the full list.` : '',
       reads.length ? 'read_coverage:' : '',
       ...reads.map((row) => {
         const next = row.nextOffset == null ? 'complete' : `next=${row.nextOffset}`;
@@ -1251,13 +1272,17 @@ class PrivateAgentRuntime {
         return `- ${row.tool}:${row.source} offset=${row.offset} limit=${row.limit} ${next} ${total}`.trim();
       }),
       evidence.length ? 'evidence_notes:' : '',
-      ...evidence.map((row) => `- ${row.source}: ${compactLedgerText(row.summary, 500)}`),
+      ...evidence.map((row) => `- ${row.source}: ${compactLedgerText(row.summary, 240)}`),
       stored.length ? 'stored_tool_results:' : '',
       ...stored.map((row) => `- ${row.tool}:${row.resultId} bytes=${row.bytes}`),
       notes.length ? 'runtime_notes:' : '',
-      ...notes.map((note) => `- ${compactLedgerText(note, 300)}`),
-      'Use this as a compact checklist only. The latest real user request and fresh tool results win; re-read exact source sections before making precise claims.'
+      ...notes.map((note) => `- ${compactLedgerText(note, 180)}`)
     ].filter(Boolean).join('\n');
+    const bodyLimit = Math.max(200, MAX_WORK_STATE_CHARS - reminder.length - 1);
+    const compactedBody = body.length <= bodyLimit
+      ? body
+      : `${body.slice(0, Math.max(1, bodyLimit - 64)).trimEnd()}\n[working state truncated; use tools for full state]`;
+    return `${compactedBody}\n${reminder}`;
   }
 
   partialFinalForRecoveryLimit(reason, usedToolCount = 0) {
@@ -1788,20 +1813,58 @@ class PrivateAgentRuntime {
     ].filter(Boolean).join('\n');
   }
 
-  buildRequestMessages(_params: any = {}) {
-    const history = sanitizeHistoryMessages(this.messages);
-    this.messages = history;
-    const system = sanitizeMessage(this.systemMessage || null);
+  requestMessagesForHistory(messages, _params: any = {}, systemMessage: any = this.systemMessage) {
+    const history = sanitizeHistoryMessages(messages);
+    let latestRecoveryIndex = -1;
+    for (let index = history.length - 1; index >= 0; index -= 1) {
+      const internal = String(history[index]?.agenticInternal || history[index]?.agentic_internal || '').trim();
+      if (internal === 'recovery') {
+        latestRecoveryIndex = index;
+        break;
+      }
+    }
+    const outboundHistory = history.filter((message, index) => {
+      const internal = String(message?.agenticInternal || message?.agentic_internal || '').trim();
+      if (['work_state', 'todo_state', 'agentic_command'].includes(internal)) return false;
+      if (internal === 'recovery') return index === latestRecoveryIndex;
+      return true;
+    });
+    const system = sanitizeMessage(systemMessage || null);
     const commandContext = this.formatActiveCommandContext(_params);
     const workState = this.formatWorkStateForInjection();
     const commandAwareHistory = commandContext
-      ? [...history, { role: 'user', content: commandContext, agenticInternal: 'agentic_command' }]
-      : history;
+      ? [...outboundHistory, { role: 'user', content: commandContext, agenticInternal: 'agentic_command' }]
+      : outboundHistory;
     const continuation = workState
       ? [...commandAwareHistory, { role: 'user', content: workState, agenticInternal: 'work_state' }]
       : commandAwareHistory;
     if (!system || !String(system.content || '').trim()) return continuation;
     return [system, ...continuation];
+  }
+
+  buildRequestMessages(_params: any = {}) {
+    const history = sanitizeHistoryMessages(this.messages);
+    this.messages = history;
+    return this.requestMessagesForHistory(history, _params, this.systemMessage);
+  }
+
+  compressionCandidateMetrics(beforeMessages, afterMessages, requestParams: any = {}, candidateSystem: any = this.systemMessage) {
+    const beforeRequestMessages = this.requestMessagesForHistory(beforeMessages, requestParams, this.systemMessage);
+    const afterRequestMessages = this.requestMessagesForHistory(afterMessages, requestParams, candidateSystem);
+    const beforeBody = agenticRequestEstimateBody(this.options, {
+      ...requestParams,
+      messages: beforeRequestMessages
+    });
+    const afterBody = agenticRequestEstimateBody(this.options, {
+      ...requestParams,
+      messages: afterRequestMessages
+    });
+    return {
+      beforeRequestTokens: estimateChatBodyTokens(beforeBody),
+      afterRequestTokens: estimateChatBodyTokens(afterBody),
+      beforeRequestBytes: estimateJsonUtf8Bytes(beforeBody),
+      afterRequestBytes: estimateJsonUtf8Bytes(afterBody)
+    };
   }
 
   beginTurn(input: any = {}) {
@@ -2598,24 +2661,52 @@ class PrivateAgentRuntime {
       }));
     }
     const compacted = compactMessagesForContinuation(this.messages, {
-      maxChars: Math.max(1000, Math.min(60000, Math.floor(threshold * 0.75))),
-      parentSessionId: this.sessionId || '',
-      workState: this.formatWorkStateForInjection(),
-      workspaceRoot: options.workspaceContext?.workspaceRoot || options.workspaceContext?.root || '',
-      policySummary: options.workspaceContext?.policy || null
+      maxChars: Math.max(1000, Math.min(60000, Math.floor(threshold * 0.75)))
     });
-    const todoSnapshot = typeof this.todoStore?.formatForInjection === 'function' ? this.todoStore.formatForInjection() : '';
-    if (todoSnapshot) {
-      compacted.messages = [
-        ...(Array.isArray(compacted.messages) ? compacted.messages : []),
-        { role: 'user', content: todoSnapshot, agenticInternal: 'todo_state' }
-      ];
-      compacted.retainedTailCount = Number(compacted.retainedTailCount || 0) + 1;
+    const previousSystem = this.systemMessage || { role: 'system', content: '' };
+    const system = {
+      ...previousSystem,
+      content: retryOptions.compactSystem === true
+        ? compactSystemPromptForContinuation(previousSystem.content, retryOptions.systemMaxChars || 12000)
+        : String(previousSystem.content || '')
+    };
+    const candidateMessages = sanitizeHistoryMessages(compacted.messages || []);
+    const requestParams = retryOptions.requestParams && typeof retryOptions.requestParams === 'object'
+      ? retryOptions.requestParams
+      : {};
+    const metrics = this.compressionCandidateMetrics(beforeMessages, candidateMessages, requestParams, system);
+    const tokenProgress = metrics.beforeRequestTokens - metrics.afterRequestTokens;
+    const byteProgress = metrics.beforeRequestBytes - metrics.afterRequestBytes;
+    if (
+      tokenProgress < MIN_ACCEPTED_COMPRESSION_PROGRESS_TOKENS ||
+      byteProgress < MIN_ACCEPTED_COMPRESSION_PROGRESS_BYTES
+    ) {
+      this.emit(buildContextCompressionEvent({
+        strategy,
+        phase: 'failed',
+        step,
+        requestAttempt: retryOptions.requestAttempt,
+        recoveryAttempt: retryOptions.recoveryAttempt,
+        beforeMessages,
+        afterMessages: candidateMessages,
+        beforeRequestTokens: metrics.beforeRequestTokens,
+        afterRequestTokens: metrics.afterRequestTokens,
+        beforeRequestBytes: metrics.beforeRequestBytes,
+        afterRequestBytes: metrics.afterRequestBytes,
+        reason: 'non_shrinking_candidate',
+        errorCode: retryOptions.errorCode || '',
+        summaryChars: compacted.summaryChars,
+        metadata: {
+          ...(compacted.metadata || {}),
+          rejected: true,
+          original_reason: retryOptions.reason || 'threshold'
+        }
+      }));
+      return false;
     }
     const canPersist = Boolean(this.sessionId && options.dataRoot && options.workspaceContext?.workspaceId);
     const parentSessionId = this.sessionId || '';
     const childSessionId = parentSessionId ? `${parentSessionId}-continuation-${Date.now()}` : '';
-    const previousSystem = this.systemMessage || { role: 'system', content: '' };
     if (canPersist) {
       createCompressedContinuationSession(options.dataRoot, {
         parentSessionId,
@@ -2627,18 +2718,12 @@ class PrivateAgentRuntime {
         policySummary: options.workspaceContext.policy || {},
         systemPrompt: previousSystem.content || '',
         promptSnapshotHash: previousSystem.promptSnapshotHash || this.systemMessage?.promptSnapshotHash || '',
-        compacted
+        compacted: { ...compacted, messages: candidateMessages }
       });
     }
-    const system = {
-      ...previousSystem,
-      content: retryOptions.compactSystem === true
-        ? compactSystemPromptForContinuation(previousSystem.content, retryOptions.systemMaxChars || 12000)
-        : String(previousSystem.content || '')
-    };
     this.systemMessage = system;
     if (canPersist) this.sessionId = childSessionId;
-    this.messages = sanitizeHistoryMessages(compacted.messages || []);
+    this.messages = candidateMessages;
     if (canPersist) this.persistedIncrementally = true;
     if (canPersist) this.updateThreadState('active', options);
     this.compressedOnce = true;
@@ -2653,6 +2738,10 @@ class PrivateAgentRuntime {
       afterMessages: this.messages,
       reason: retryOptions.reason || 'threshold',
       errorCode: retryOptions.errorCode || '',
+      beforeRequestTokens: metrics.beforeRequestTokens,
+      afterRequestTokens: metrics.afterRequestTokens,
+      beforeRequestBytes: metrics.beforeRequestBytes,
+      afterRequestBytes: metrics.afterRequestBytes,
       summaryChars: compacted.summaryChars,
       metadata: compacted.metadata
     });
@@ -2719,6 +2808,7 @@ class PrivateAgentRuntime {
         strategy: 'deterministic',
         requestAttempt: 0,
         recoveryAttempt: 0,
+        requestParams: params,
         compactSystem: false,
         contextCapacity: {
           requestedTokens: estimatedTokens,
@@ -2736,7 +2826,41 @@ class PrivateAgentRuntime {
 
   applyCapacityCompaction(compacted, step, details: any = {}) {
     const beforeMessages = sanitizeHistoryMessages(this.messages);
-    this.messages = sanitizeHistoryMessages(compacted?.messages || []);
+    const afterMessages = sanitizeHistoryMessages(compacted?.messages || []);
+    const requestParams = details.requestParams && typeof details.requestParams === 'object'
+      ? details.requestParams
+      : {};
+    const metrics = this.compressionCandidateMetrics(beforeMessages, afterMessages, requestParams, this.systemMessage);
+    const tokenProgress = metrics.beforeRequestTokens - metrics.afterRequestTokens;
+    const byteProgress = metrics.beforeRequestBytes - metrics.afterRequestBytes;
+    if (
+      tokenProgress < MIN_ACCEPTED_COMPRESSION_PROGRESS_TOKENS ||
+      byteProgress < MIN_ACCEPTED_COMPRESSION_PROGRESS_BYTES
+    ) {
+      this.emit(buildContextCompressionEvent({
+        strategy: details.strategy,
+        phase: 'failed',
+        step,
+        requestAttempt: details.requestAttempt,
+        recoveryAttempt: details.recoveryAttempt,
+        beforeMessages,
+        afterMessages,
+        beforeRequestTokens: metrics.beforeRequestTokens,
+        afterRequestTokens: metrics.afterRequestTokens,
+        beforeRequestBytes: metrics.beforeRequestBytes,
+        afterRequestBytes: metrics.afterRequestBytes,
+        reason: 'non_shrinking_candidate',
+        errorCode: details.errorCode || 'upstream_input_too_large',
+        summaryChars: compacted?.summaryChars || 0,
+        metadata: {
+          ...(compacted?.metadata || {}),
+          rejected: true,
+          original_reason: details.reason || 'upstream_input_too_large'
+        }
+      }));
+      return false;
+    }
+    this.messages = afterMessages;
     const event = buildContextCompressionEvent({
       strategy: details.strategy,
       phase: 'completed',
@@ -2745,13 +2869,17 @@ class PrivateAgentRuntime {
       recoveryAttempt: details.recoveryAttempt,
       beforeMessages,
       afterMessages: this.messages,
+      beforeRequestTokens: metrics.beforeRequestTokens,
+      afterRequestTokens: metrics.afterRequestTokens,
+      beforeRequestBytes: metrics.beforeRequestBytes,
+      afterRequestBytes: metrics.afterRequestBytes,
       reason: details.reason || 'upstream_input_too_large',
       errorCode: details.errorCode || 'upstream_input_too_large',
       summaryChars: compacted?.summaryChars || 0,
       metadata: compacted?.metadata
     });
     this.emit(event);
-    return event;
+    return true;
   }
 
   emitCapacityCompactionPhase(step, details: any = {}) {
@@ -2898,6 +3026,7 @@ class PrivateAgentRuntime {
       strategy: 'deterministic',
       requestAttempt: 2,
       recoveryAttempt: 1,
+      requestParams: params,
       compactSystem: false,
       contextCapacity: parseContextCapacityTokens(lastError)
     });
@@ -2932,19 +3061,17 @@ class PrivateAgentRuntime {
         profile: params.profile || this.options.modelProfile,
         signal: params.signal,
         fetchImpl: params.fetchImpl,
-        workspaceRoot: this.options.workspaceContext?.workspaceRoot || this.options.workspaceContext?.root || '',
-        workState: this.formatWorkStateForInjection(),
         maxTokens: compactorOutputTokens,
         chunkTokens: compactorContextWindow
           ? Math.max(512, compactorContextWindow - compactorOutputTokens - 1024)
           : 0
       });
-      this.applyCapacityCompaction(llmCompacted, step, {
+      llmApplied = this.applyCapacityCompaction(llmCompacted, step, {
         strategy: 'llm',
         requestAttempt: 3,
-        recoveryAttempt: 2
+        recoveryAttempt: 2,
+        requestParams: { ...params, runtime: recoveryRuntime }
       });
-      llmApplied = true;
     } catch (err) {
       lastError = err;
       this.emitCapacityCompactionPhase(step, {
@@ -2977,15 +3104,17 @@ class PrivateAgentRuntime {
       beforeMessages: resetBefore
     });
     const minimal = buildMinimalContinuationMessages(this.messages, {
-      workState: this.formatWorkStateForInjection(),
-      workspaceRoot: this.options.workspaceContext?.workspaceRoot || this.options.workspaceContext?.root || '',
       artifactTargets: this.artifactTargets
     });
-    this.applyCapacityCompaction(minimal, step, {
+    const resetApplied = this.applyCapacityCompaction(minimal, step, {
       strategy: 'history_reset',
       requestAttempt: 4,
-      recoveryAttempt: 3
+      recoveryAttempt: 3,
+      requestParams: { ...params, runtime: recoveryRuntime }
     });
+    if (!resetApplied) {
+      throw terminalContextCapacityError(lastError);
+    }
     supersedeFailedAttempt(lastError, 'context_recovery');
     params = { ...params, messages: this.buildRequestMessages(params) };
     try {

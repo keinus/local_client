@@ -269,7 +269,7 @@ async function main() {
   runtime.systemMessage = { role: 'system', content: 'essential system contract' };
   runtime.messages = [
     { role: 'user', content: 'old task' },
-    { role: 'assistant', content: 'old answer' },
+    { role: 'assistant', content: `old answer ${'o'.repeat(50000)}` },
     { role: 'user', content: 'CURRENT_TASK_EXACT' }
   ];
   const recovered = await runtime.requestToolChatWithFallback({
@@ -289,7 +289,7 @@ async function main() {
       if (contents.includes('Compress agentic history for a continuation request.')) {
         requestKinds.push('llm_compactor');
         return jsonResponse({
-          choices: [{ message: { role: 'assistant', content: 'compact work ledger' }, finish_reason: 'stop' }]
+          choices: [{ message: { role: 'assistant', content: 'compact work ledger '.repeat(40) }, finish_reason: 'stop' }]
         });
       }
       if (contents.includes('[Minimal agentic continuation after context-capacity recovery]')) {
@@ -317,6 +317,15 @@ async function main() {
   assert(
     completedStrategies.join('|') === 'deterministic|llm|history_reset',
     `compaction event order mismatch: ${completedStrategies.join('|')}`
+  );
+  const completedRuntimeCompactions = runtimeEvents
+    .filter((item) => item.type === 'context_compression' && item.output?.phase === 'completed');
+  assert(
+    completedRuntimeCompactions.every((item) =>
+      item.output.afterRequestTokens < item.output.beforeRequestTokens &&
+      item.output.afterRequestBytes < item.output.beforeRequestBytes
+    ),
+    'every applied compaction must reduce the full request in both tokens and bytes'
   );
 
   const largeRequestRuntime = new PrivateAgentRuntime({
@@ -372,6 +381,64 @@ async function main() {
   assert(
     preflightRuntime.messages.some((message) => message.content === 'LATEST_PREFLIGHT_USER_EXACT'),
     'token preflight must preserve latest user input exactly'
+  );
+
+  const stalledPreflightRuntime = new PrivateAgentRuntime({
+    workspaceContext: { workspaceRoot: 'D:\\study\\local_client' }
+  });
+  stalledPreflightRuntime.systemMessage = { role: 'system', content: 'system' };
+  stalledPreflightRuntime.messages = [
+    { role: 'assistant', content: 'non shrinking context '.repeat(5000) },
+    { role: 'user', content: 'LATEST_STALLED_PREFLIGHT_USER' }
+  ];
+  let stalledCompressionCalls = 0;
+  stalledPreflightRuntime.maybeCompressContext = () => {
+    stalledCompressionCalls += 1;
+    return true;
+  };
+  const stalledParams = stalledPreflightRuntime.preflightCompressContextForRequest({
+    runtime: {
+      model: 'known-context-model',
+      modelMeta: { context_length: 4096 }
+    },
+    messages: stalledPreflightRuntime.messages,
+    tools: [],
+    toolChoice: 'none'
+  }, 1);
+  assert(stalledCompressionCalls === 1, `non-shrinking preflight should stop after one compression, got ${stalledCompressionCalls}`);
+  assert(
+    stalledParams.messages.some((message) => message.content === 'LATEST_STALLED_PREFLIGHT_USER'),
+    'non-shrinking preflight must preserve latest user input'
+  );
+
+  const rejectedEvents = [];
+  const rejectedRuntime = new PrivateAgentRuntime({
+    workspaceContext: { workspaceRoot: 'D:\\study\\local_client' },
+    onEvent: (item) => rejectedEvents.push(item)
+  });
+  rejectedRuntime.systemMessage = { role: 'system', content: 'system' };
+  rejectedRuntime.messages = [{ role: 'user', content: `EXACT_ONLY_${'e'.repeat(12000)}` }];
+  const rejectedBefore = JSON.stringify(rejectedRuntime.messages);
+  const rejected = rejectedRuntime.maybeCompressContext({}, 1, {
+    force: true,
+    maxChars: 1200,
+    reason: 'non_shrinking_regression'
+  });
+  assert(rejected === false, 'non-shrinking compression candidate must be rejected');
+  assert(JSON.stringify(rejectedRuntime.messages) === rejectedBefore, 'rejected compression must not mutate runtime history');
+  const rejectedEvent = rejectedEvents.find((item) =>
+    item.type === 'context_compression' &&
+    item.output?.phase === 'failed' &&
+    item.output?.reason === 'non_shrinking_candidate'
+  );
+  assert(rejectedEvent, 'non-shrinking candidate rejection event missing');
+  assert(
+    rejectedEvent.output.afterRequestTokens >= rejectedEvent.output.beforeRequestTokens,
+    'rejected compression metrics should expose the missing token reduction'
+  );
+  assert(
+    rejectedEvent.output.afterRequestBytes >= rejectedEvent.output.beforeRequestBytes,
+    'rejected compression metrics should expose the missing byte reduction'
   );
 
   const terminalEvents = [];
@@ -431,7 +498,8 @@ async function main() {
     afterTokens: event.output.afterEstimatedTokens,
     requestKinds,
     largeRequestBytes,
-    terminalCalls
+    terminalCalls,
+    stalledCompressionCalls
   }));
 }
 

@@ -54,9 +54,7 @@ function buildMinimalContinuationMessages(messages, options: any = {}) {
   const boundary = [
     '[Minimal agentic continuation after context-capacity recovery]',
     'Prior assistant messages, tool results, recovery turns, and generated summaries were removed from the outbound context.',
-    'The stored parent session remains intact for audit. Continue from the exact user request below and re-read files with tools when exact state is required.',
-    options.workspaceRoot ? `Workspace root: ${String(options.workspaceRoot)}` : '',
-    options.workState ? `Work ledger:\n${String(options.workState).slice(0, 6000)}` : '',
+    'The stored parent session remains intact for audit. Re-read exact state with tools when needed.',
     artifactTargets.length ? `Artifact targets:\n${artifactTargets.map((item) => `- ${item}`).join('\n')}` : ''
   ].filter(Boolean).join('\n\n');
   const out: any[] = [];
@@ -99,6 +97,10 @@ function buildContextCompressionEvent(input: any = {}) {
       afterMessageCount: afterMessages.length,
       beforeEstimatedTokens: estimateChatMessagesTokens(beforeMessages),
       afterEstimatedTokens: estimateChatMessagesTokens(afterMessages),
+      beforeRequestTokens: Math.max(0, Number(input.beforeRequestTokens || input.before_request_tokens || 0)),
+      afterRequestTokens: Math.max(0, Number(input.afterRequestTokens || input.after_request_tokens || 0)),
+      beforeRequestBytes: Math.max(0, Number(input.beforeRequestBytes || input.before_request_bytes || 0)),
+      afterRequestBytes: Math.max(0, Number(input.afterRequestBytes || input.after_request_bytes || 0)),
       summaryChars: Math.max(0, Number(input.summaryChars || input.summary_chars || 0)),
       ...(input.metadata && typeof input.metadata === 'object' ? { metadata: input.metadata } : {})
     }

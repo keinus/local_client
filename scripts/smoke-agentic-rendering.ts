@@ -1831,60 +1831,84 @@ function buildContextCompressionRenderExpression() {
         }
       };
       await waitFor(() => window.__agenticSmokeRender && window.ChatMarkdownViewer?.renderMarkdown);
+      const compressionEvents = Array.from({ length: 239 }, (_, index) => ({
+        type: 'context_compression',
+        step: 1,
+        ipcSequence: index + 1,
+        output: {
+          strategy: index % 17 === 0 ? 'llm' : 'deterministic',
+          phase: 'completed',
+          requestAttempt: index + 1,
+          beforeMessageCount: 598 - Math.min(index, 500),
+          afterMessageCount: Math.max(2, 42 - Math.floor(index / 8)),
+          beforeEstimatedTokens: 91000 - (index * 100),
+          afterEstimatedTokens: Math.max(4200, 24000 - (index * 60))
+        }
+      }));
+      compressionEvents.push({
+        type: 'context_compression',
+        step: 1,
+        ipcSequence: 240,
+        output: {
+          strategy: 'history_reset',
+          phase: 'started',
+          requestAttempt: 240,
+          beforeMessageCount: 2,
+          afterMessageCount: 2,
+          beforeEstimatedTokens: 4200,
+          afterEstimatedTokens: 4200
+        }
+      });
       window.__agenticSmokeRender.renderRun({
         runId: 'agentic_context_compression_render',
         status: 'running',
         prompt: 'context compression rendering smoke',
-        agenticEvents: [
-          {
-            type: 'context_compression',
-            step: 1,
-            output: {
-              strategy: 'deterministic',
-              phase: 'completed',
-              requestAttempt: 2,
-              beforeMessageCount: 598,
-              afterMessageCount: 42,
-              beforeEstimatedTokens: 91000,
-              afterEstimatedTokens: 24000
-            }
-          },
-          {
-            type: 'context_compression',
-            step: 1,
-            output: {
-              strategy: 'llm',
-              phase: 'completed',
-              requestAttempt: 3,
-              beforeMessageCount: 42,
-              afterMessageCount: 2,
-              beforeEstimatedTokens: 24000,
-              afterEstimatedTokens: 4200
-            }
-          },
-          {
-            type: 'context_compression',
-            step: 1,
-            output: {
-              strategy: 'history_reset',
-              phase: 'started',
-              requestAttempt: 4,
-              beforeMessageCount: 2,
-              afterMessageCount: 2,
-              beforeEstimatedTokens: 4200,
-              afterEstimatedTokens: 4200
-            }
-          }
-        ]
+        finalText: 'stable markdown host for structured activity patch',
+        agenticEvents: compressionEvents
       });
-      await waitFor(() => document.querySelectorAll('[data-agentic-segment-kind="context_compression"]').length === 3);
-      const cards = [...document.querySelectorAll('[data-agentic-segment-kind="context_compression"]')];
+      await waitFor(() => document.querySelectorAll('[data-agentic-context-recovery-group]').length === 1);
+      const groupBefore = document.querySelector('[data-agentic-context-recovery-group]');
+      const detailsBefore = groupBefore?.querySelector('details');
+      if (detailsBefore) detailsBefore.open = true;
+      const markdownBefore = document.querySelector('[data-agentic-segment-markdown="assistant"]');
+      const countersBefore = window.__agenticSmokeRender.snapshot();
+      const patchStartedAt = performance.now();
+      window.__agenticSmokeRender.streamEvent({
+        agentic: {
+          type: 'context_compression',
+          step: 1,
+          output: {
+            strategy: 'history_reset',
+            phase: 'completed',
+            requestAttempt: 241,
+            beforeMessageCount: 2,
+            afterMessageCount: 2,
+            beforeEstimatedTokens: 4200,
+            afterEstimatedTokens: 2100
+          }
+        }
+      });
+      const patchDurationMs = performance.now() - patchStartedAt;
+      await waitFor(() => document.querySelector('[data-agentic-context-recovery-group]')?.getAttribute('data-agentic-context-recovery-count') === '240');
+      const group = document.querySelector('[data-agentic-context-recovery-group]');
+      const cards = [...document.querySelectorAll('[data-agentic-context-recovery-item]')];
       const activity = document.querySelector('[data-agentic-current-activity-label]');
+      const countersAfter = window.__agenticSmokeRender.snapshot();
       return {
         ok: true,
-        cardCount: cards.length,
+        groupCount: document.querySelectorAll('[data-agentic-context-recovery-group]').length,
+        retainedCount: Number(group?.getAttribute('data-agentic-context-recovery-count') || 0),
+        detailCount: cards.length,
+        omittedText: String(group?.querySelector('.agentic-group-omitted')?.textContent || '').trim(),
+        groupOpen: Boolean(group?.querySelector('details')?.open),
+        markdownNodePreserved: markdownBefore === document.querySelector('[data-agentic-segment-markdown="assistant"]'),
+        fullRenderDelta: Number(countersAfter?.fullRenderCount || 0) - Number(countersBefore?.fullRenderCount || 0),
+        partialRenderDelta: Number(countersAfter?.partialRenderCount || 0) - Number(countersBefore?.partialRenderCount || 0),
+        structuredPatchDelta: Number(countersAfter?.structuredGroupPatchCount || 0) - Number(countersBefore?.structuredGroupPatchCount || 0),
+        patchDurationMs,
+        domNodeCount: document.querySelectorAll('#agenticMessages *').length,
         text: cards.map((card) => String(card.textContent || '').trim()).join('\\n'),
-        phases: cards.map((card) => String(card.querySelector('.pill')?.textContent || '').trim()),
+        phase: String(group?.querySelector('summary .pill')?.textContent || '').trim(),
         activity: String(activity?.textContent || '').trim()
       };
     })();
@@ -2903,12 +2927,21 @@ async function main() {
       }
       if (contextCompressionOnly) {
         assert(result?.ok === true, 'expected context compression render result');
-        assert(result.cardCount === 3, `each compaction phase should render as a card, got ${result.cardCount}`);
-        assert(String(result.text || '').includes('규칙 기반 압축 완료'), 'deterministic compaction card missing');
-        assert(String(result.text || '').includes('LLM 요약 완료'), 'LLM compaction card missing');
-        assert(String(result.text || '').includes('최소 이력 재구성 시작'), 'history reset card missing');
-        assert(String(result.text || '').includes('예상 토큰 91,000 → 24,000'), 'compaction token metrics missing');
-        assert(String(result.activity || '').includes('최소 이력 재구성 진행 중'), `active compaction stage missing: ${result.activity}`);
+        assert(result.groupCount === 1, `context recovery should render as one summary group, got ${result.groupCount}`);
+        assert(result.retainedCount === 240, `context recovery should retain the canonical 240-event window, got ${result.retainedCount}`);
+        assert(result.detailCount === 24, `context recovery DOM should be capped at 24 details, got ${result.detailCount}`);
+        assert(String(result.omittedText || '').includes('216'), `omitted recovery count missing: ${result.omittedText}`);
+        assert(result.groupOpen === true, 'structured context patch should preserve expanded state');
+        assert(result.markdownNodePreserved === true, 'structured context patch should preserve the existing markdown node');
+        assert(result.fullRenderDelta === 0 && result.partialRenderDelta === 0, `structured context patch should avoid transcript rerenders: ${JSON.stringify(result)}`);
+        assert(result.structuredPatchDelta === 1, `structured context patch counter should increment once, got ${result.structuredPatchDelta}`);
+        assert(result.domNodeCount < 300, `bounded context activity should keep DOM below 300 nodes, got ${result.domNodeCount}`);
+        assert(String(result.phase || '').includes('240회') && String(result.phase || '').includes('완료'), `context recovery summary missing: ${result.phase}`);
+        assert(String(result.activity || '').includes('최소 이력 재구성 완료'), `active compaction stage missing: ${result.activity}`);
+        const screenshotDir = String(process.env.LOCAL_CLIENT_SMOKE_SCREENSHOT_DIR || '').trim();
+        if (screenshotDir) {
+          result.screenshotPaths = [await captureFocusedWorkspaceScreenshot(client, screenshotDir, 'context-activity-bounded')];
+        }
         console.log(JSON.stringify(result));
         return;
       }

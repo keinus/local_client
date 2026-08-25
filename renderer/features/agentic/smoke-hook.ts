@@ -25,6 +25,7 @@ function createAgenticSmokeHook(dependencies: any = {}) {
     renderMessages: renderAgenticMessages,
     appendLiveOutput: appendAgenticLiveOutput,
     appendLiveThinking: appendAgenticLiveThinking,
+    patchStructuredEventGroup: patchAgenticStructuredEventGroup,
     discardLiveAttempt: discardAgenticLiveAttempt,
     resetOutputScrollState: resetAgenticOutputScrollState,
     outputScrollElement: agenticOutputScrollElement,
@@ -195,7 +196,11 @@ function createAgenticSmokeHook(dependencies: any = {}) {
             }) || patched;
           }
         }
-        if (!patched || !agenticEventCanPatchLiveTranscript(type)) {
+        const structurallyPatchable = ['context_compression', 'runtime_retry'].includes(type);
+        if (!patched && structurallyPatchable) {
+          patched = patchAgenticStructuredEventGroup(runId, type, event?.step);
+        }
+        if (!patched || (!agenticEventCanPatchLiveTranscript(type) && !structurallyPatchable)) {
           if (!renderAgenticRunMessagesFromState(runId)) renderAgenticMessages();
         }
         return this.snapshot();

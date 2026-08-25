@@ -3,7 +3,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { workspaceAgenticDir } = require('./workspacePolicy');
 
-const HISTORY_VERSION = 1;
+const HISTORY_VERSION = 2;
 const MAX_TEXT_CHARS = 0;
 const MAX_EVENTS = 400;
 const MAX_MESSAGES = 200;
@@ -234,8 +234,8 @@ function mergeWorkspaceRunInput(existing: any = {}, incoming: any = {}) {
   );
   if (events.length) {
     merged.events = events;
-    merged.agenticEvents = events;
-    merged.agentic_events = events;
+    delete merged.agenticEvents;
+    delete merged.agentic_events;
   }
   const incomingMessages = arrayFromAny(incoming.messages);
   const existingMessages = arrayFromAny(existing.messages);
@@ -337,8 +337,6 @@ function normalizeRunRecord(input: any = {}) {
     errorLog,
     error_log: errorLog,
     events,
-    agenticEvents: events,
-    agentic_events: events,
     messages,
     stats: input.stats && typeof input.stats === 'object' ? cloneJson(input.stats) : {},
     startedAt,

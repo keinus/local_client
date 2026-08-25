@@ -130,6 +130,37 @@ function sanitizeToolPairsForContinuation(messages) {
   return { messages: out, metadata };
 }
 
+const COMPRESSION_SUMMARY_INTERNAL_TYPES = new Set([
+  'context_summary',
+  'llm_context_summary'
+]);
+
+function compressionSummaryText(value) {
+  const text = String(value || '').trim();
+  if (!text) return '';
+  return text
+    .replace(/^\[(?:LLM-compacted|Compressed) agentic history[^\]]*\]\s*/i, '')
+    .replace(/^This summary is reference-only\.[^\n]*\n*/i, '')
+    .trim();
+}
+
+function messagesForCompression(messages) {
+  const sanitized = sanitizeToolPairsForContinuation(messages);
+  const rows = [];
+  for (const message of sanitized.messages) {
+    const internal = String(message?.agenticInternal || message?.agentic_internal || '').trim();
+    if (!internal) {
+      rows.push(message);
+      continue;
+    }
+    if (COMPRESSION_SUMMARY_INTERNAL_TYPES.has(internal)) {
+      const content = compressionSummaryText(contentText(message?.content));
+      if (content) rows.push({ role: 'assistant', content });
+    }
+  }
+  return { messages: rows, metadata: sanitized.metadata };
+}
+
 function compactText(value, maxChars) {
   const text = String(value || '').trim();
   const limit = Math.max(200, Math.floor(Number(maxChars) || 200));
@@ -319,33 +350,18 @@ function retainTailAtomically(messages, maxChars) {
 }
 
 function buildBoundaryContent(input: any = {}) {
-  const metadata = input.metadata && typeof input.metadata === 'object' ? input.metadata : {};
+  const summary = String(input.summary || '').trim();
+  if (!summary) return '';
   return [
-    `Context compression summary${input.parentSessionId ? ` from parent session ${input.parentSessionId}` : ''}:`,
-    '',
-    `summary_metadata: ${JSON.stringify(metadata)}`,
-    '',
-    'This summary is reference-only compressed history. If it conflicts with the latest retained user message or later tool results, the latest retained messages win.',
-    'Use tools to re-read omitted project details before making claims that depend on exact file contents, command output, or current workspace state.',
-    'Write user-facing questions, progress explanations, and final answers in Korean unless the user explicitly asks for another language. Preserve tool names, file paths, commands, code, JSON, and quoted source text exactly.',
-    '',
-    'Summarized earlier context:',
-    input.summary || '(no earlier context was summarized)',
-    '',
-    input.workState ? 'Runtime working state before compression:' : '',
-    input.workState || '',
-    input.workState ? '' : '',
-    input.workspaceRoot ? `Workspace root: ${input.workspaceRoot}` : '',
-    input.policySummary ? `policy_summary: ${JSON.stringify(input.policySummary)}` : '',
-    '',
-    'The latest user turn and subsequent retained messages continue after this boundary as normal conversation messages.'
-  ].filter(Boolean).join('\n');
+    '[Compressed agentic history; the latest retained user message wins on conflict]',
+    summary
+  ].join('\n');
 }
 
 function compactMessagesForContinuation(messages, options: any = {}) {
   const maxChars = clampChars(options.maxChars || options.max_chars, 12000);
-  const sanitized = sanitizeToolPairsForContinuation(messages);
-  const rows = sanitized.messages;
+  const source = messagesForCompression(messages);
+  const rows = source.messages;
   const latestUserIndex = (() => {
     for (let index = rows.length - 1; index >= 0; index -= 1) {
       if (
@@ -361,12 +377,15 @@ function compactMessagesForContinuation(messages, options: any = {}) {
   })();
   const earlier = rows.slice(0, latestUserIndex);
   const rawTail = rows.slice(latestUserIndex);
-  const retainedTailBudget = Math.max(800, Math.floor(maxChars * 0.42));
+  const retainedTailBudget = Math.max(800, Math.floor(maxChars * 0.32));
   const retainedTail = retainTailAtomically(rawTail, retainedTailBudget);
   const retainedTailChars = retainedTail.reduce((sum, message) => sum + messageBudgetChars(message), 0);
-  const summaryBudget = Math.max(800, maxChars - retainedTailChars - 1600);
   const joined = earlier.map((message) => compactMessageForSummary(message)).join('\n\n');
-  const summary = compactText(joined, summaryBudget);
+  const boundaryPrefixChars = buildBoundaryContent({ summary: 'x' }).length - 1;
+  const summaryBudget = Math.max(0, maxChars - retainedTailChars - boundaryPrefixChars);
+  const summary = joined && summaryBudget >= 200
+    ? compactText(joined, summaryBudget)
+    : '';
   const metadata = {
     source_message_count: rows.length,
     summarized_message_count: earlier.length,
@@ -375,29 +394,23 @@ function compactMessagesForContinuation(messages, options: any = {}) {
     max_chars: maxChars,
     summary_chars: summary.length,
     retained_tail_chars: retainedTailChars,
-    tool_pair_sanitizer: sanitized.metadata
+    tool_pair_sanitizer: source.metadata
   };
-  const boundaryMessage = {
-    role: 'user',
-    content: buildBoundaryContent({
-      parentSessionId: options.parentSessionId || options.parent_session_id || '',
-      summary,
-      metadata,
-      workState: options.workState || options.work_state || '',
-      workspaceRoot: options.workspaceRoot || options.workspace_root || '',
-      policySummary: options.policySummary || options.policy_summary || null
-    })
-  };
+  const boundaryContent = buildBoundaryContent({ summary });
+  const boundaryMessage = boundaryContent
+    ? { role: 'user', content: boundaryContent, agenticInternal: 'context_summary' }
+    : null;
+  const compactedMessages = [boundaryMessage, ...retainedTail].filter(Boolean);
   return {
     summary,
     boundaryMessage,
     retainedTail,
-    messages: [boundaryMessage, ...retainedTail],
+    messages: compactedMessages,
     metadata,
     sourceMessageCount: rows.length,
     summaryChars: summary.length,
     retainedTailCount: retainedTail.length,
-    toolPairsPruned: sanitized.metadata
+    toolPairsPruned: source.metadata
   };
 }
 
@@ -440,5 +453,6 @@ function createCompressedContinuationSession(dataRoot, input: any = {}) {
 module.exports = {
   compactMessagesForContinuation,
   createCompressedContinuationSession,
+  messagesForCompression,
   sanitizeToolPairsForContinuation
 };

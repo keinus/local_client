@@ -136,7 +136,8 @@ async function main() {
     policySummary: { writeMode: workspace.policy.writeMode },
     messages: [
       { role: 'user', content: 'Important active task detail A.' },
-      { role: 'assistant', content: 'Important active task detail B.' }
+      { role: 'assistant', content: 'Important active task detail B.' },
+      { role: 'user', content: 'Latest exact task detail C.' }
     ]
   });
   assert(out.childSessionId === 'child-session', 'child session id mismatch');
@@ -153,9 +154,9 @@ async function main() {
   const childMessages = listAgenticSessionMessages(dataRoot, 'child-session', 5);
   assert(!childMessages.some((row) => row.role === 'system'), 'compressed child should not store system as a message row');
   assert(childMessages.some((row) => row.content.includes('Important active task detail A.')), 'summary should preserve active task');
-  assert(childMessages.some((row) => row.content.includes('Workspace root:')), 'summary should include workspace root hint');
-  assert(childMessages[0]?.content.includes('summary_metadata:'), 'summary boundary should include metadata');
-  assert(childMessages[0]?.content.includes('latest retained user message'), 'summary boundary should document latest-user-wins');
+  assert(!childMessages.some((row) => row.content.includes('Workspace root:')), 'summary boundary should not duplicate workspace state');
+  assert(!childMessages[0]?.content.includes('summary_metadata:'), 'diagnostic metadata should stay out of the model prompt');
+  assert(childMessages[0]?.content.includes('latest retained user message wins'), 'summary boundary should document latest-user-wins');
 
   const compacted = compactMessagesForContinuation([
     { role: 'user', content: 'old user detail' },
@@ -165,7 +166,15 @@ async function main() {
   ], { maxChars: 1400, parentSessionId: 'parent-session' });
   assert(compacted.metadata.retained_tail_count === 2, 'compression should retain latest user turn and later messages');
   assert(compacted.messages.some((message) => message.content.includes('latest user wins detail')), 'retained tail should include latest user content');
-  assert(compacted.boundaryMessage.content.includes('summary_metadata:'), 'compacted boundary should include summary metadata');
+  assert(compacted.boundaryMessage.content.startsWith('[Compressed agentic history'), 'compacted boundary should use the minimal summary wrapper');
+  assert(!compacted.boundaryMessage.content.includes('summary_metadata:'), 'compacted boundary should not inject diagnostic metadata');
+  const recompressed = compactMessagesForContinuation([
+    ...compacted.messages,
+    { role: 'user', content: 'internal work state duplicate', agenticInternal: 'work_state' }
+  ], { maxChars: 1200 });
+  const recompressedText = recompressed.messages.map((message) => String(message.content || '')).join('\n');
+  assert((recompressedText.match(/\[Compressed agentic history/g) || []).length <= 1, 'recompression must not nest summary wrappers');
+  assert(!recompressedText.includes('internal work state duplicate'), 'recompression must discard regenerated internal work state');
 
   const latestUserStart = 'LATEST_USER_MARKER_START_8f5f9a13';
   const latestUserMiddle = 'LATEST_USER_MARKER_MIDDLE_4db0b0bc';
@@ -248,7 +257,9 @@ async function main() {
   });
   todoRuntime.systemMessage = { role: 'system', content: 'system prompt' };
   todoRuntime.messages = [
-    { role: 'user', content: `긴 문서 리포트 분석 ${'t'.repeat(5000)}` },
+    { role: 'user', content: `이전 긴 문서 리포트 분석 ${'t'.repeat(5000)}` },
+    { role: 'assistant', content: 'old planning' },
+    { role: 'user', content: '현재 작업을 이어서 완료한다' },
     { role: 'assistant', content: 'planning' }
   ];
   todoRuntime.todoStore.set([
@@ -267,9 +278,27 @@ async function main() {
     contextCompressionMaxChars: 1200
   }, 1, { force: true, maxChars: 1200 });
   assert(todoCompressed === true, 'todo runtime should compress');
-  assert(todoRuntime.messages.some((message) => String(message.content || '').includes('active task list was preserved')), 'active todo list should be re-injected after compression');
-  assert(todoRuntime.messages.some((message) => String(message.content || '').includes('read. 남은 문서 chunk')), 'in-progress todo should survive compression');
-  assert(!todoRuntime.messages.some((message) => String(message.content || '').includes('done. 완료된 항목')), 'completed todo should not be re-injected after compression');
+  const todoRequestMessages = todoRuntime.buildRequestMessages();
+  assert(todoRequestMessages.filter((message) => message.agenticInternal === 'work_state').length === 1, 'work state should be injected exactly once');
+  assert(!todoRequestMessages.some((message) => message.agenticInternal === 'todo_state'), 'todo state should not be duplicated as a separate message');
+  assert(todoRequestMessages.some((message) => String(message.content || '').includes('read: 남은 문서 chunk')), 'in-progress todo should survive in the bounded work state');
+  assert(!todoRequestMessages.some((message) => String(message.content || '').includes('done: 완료된 항목')), 'completed todo should not be injected into active work state');
+
+  const boundedTodoRuntime = new PrivateAgentRuntime({
+    workspaceContext: { workspaceRoot: workspace.root }
+  });
+  boundedTodoRuntime.messages = [{ role: 'user', content: 'TODO_BOUNDARY_EXACT' }];
+  boundedTodoRuntime.todoStore.set(Array.from({ length: 256 }, (_, index) => ({
+    id: `todo_${index + 1}`,
+    content: `large todo ${index + 1} ${'d'.repeat(4000)}`,
+    status: index === 0 ? 'in_progress' : 'pending'
+  })));
+  const boundedWorkState = boundedTodoRuntime.formatWorkStateForInjection();
+  const boundedRequest = boundedTodoRuntime.buildRequestMessages();
+  assert(boundedWorkState.length <= 4000, `work state must stay within 4000 chars, got ${boundedWorkState.length}`);
+  assert(boundedWorkState.includes('additional active todo(s) omitted'), 'bounded work state should report omitted todos');
+  assert(boundedRequest.filter((message) => message.agenticInternal === 'work_state').length === 1, 'large todo state should still be injected once');
+  assert(Buffer.byteLength(JSON.stringify(boundedRequest), 'utf8') < 10000, '256 active todos must not inflate the outbound request');
 
   const sanitized = sanitizeToolPairsForContinuation([
     { role: 'tool', tool_call_id: 'orphan', content: 'orphan result' },
@@ -351,7 +380,11 @@ async function main() {
         policy: workspace.policy,
         policyHash: workspace.policyHash
       },
-      messages: [{ role: 'user', content: `compress me ${'x'.repeat(5000)}` }],
+      messages: [
+        { role: 'user', content: `old compress me context ${'x'.repeat(5000)}` },
+        { role: 'assistant', content: 'old compression response' },
+        { role: 'user', content: 'compress me and preserve this exact current task' }
+      ],
       maxSteps: 1,
       contextCompressionMaxChars: 1200,
       toolsets: ['conversation'],
@@ -368,8 +401,8 @@ async function main() {
       assert(String(child.system_prompt || '').includes('Agentic Execution Workflow'), 'runtime compression should preserve original system prompt');
       const compressedMessages = listAgenticSessionMessages(dataRoot, child.id, 5);
       assert(!compressedMessages.some((row) => row.role === 'system'), 'compressed child should not store system messages');
-      assert(compressedMessages[0]?.role === 'user' && compressedMessages[0].content.includes('Context compression summary'), 'compressed child should store summary as user boundary first');
-      assert(compressedMessages[0]?.content.includes('summary_metadata:'), 'runtime summary boundary should include metadata');
+      assert(compressedMessages[0]?.role === 'user' && compressedMessages[0].content.includes('[Compressed agentic history'), 'compressed child should store the minimal summary boundary first');
+      assert(!compressedMessages[0]?.content.includes('summary_metadata:'), 'runtime summary boundary should exclude diagnostic metadata');
     } finally {
       db.close();
     }

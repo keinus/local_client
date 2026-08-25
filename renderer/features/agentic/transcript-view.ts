@@ -58,6 +58,8 @@ function createAgenticTranscriptView(dependencies: any = {}) {
 
   let agenticRunPartialRenderCount = 0;
 
+  let agenticStructuredGroupPatchCount = 0;
+
   let agenticLiveOutputAppendCount = 0;
 
   let agenticLiveThinkingPatchCount = 0;
@@ -72,6 +74,19 @@ function createAgenticTranscriptView(dependencies: any = {}) {
   let agenticScrollMutationGuardActive = false;
 
   let agenticLazyCodeByKey = new Map();
+
+  const AGENTIC_GROUP_DETAIL_LIMIT = 24;
+
+  function recentAgenticGroupRows(rows, limit = AGENTIC_GROUP_DETAIL_LIMIT) {
+    const source = Array.isArray(rows) ? rows : [];
+    return source.slice(-Math.max(1, Number(limit || AGENTIC_GROUP_DETAIL_LIMIT)));
+  }
+
+  function renderAgenticGroupOmission(total, visible, label = 'event') {
+    const omitted = Math.max(0, Number(total || 0) - Number(visible || 0));
+    if (!omitted) return '';
+    return `<p class="empty-note agentic-group-omitted">이전 ${esc(omitted.toLocaleString())}개 ${esc(label)}은 요약했습니다.</p>`;
+  }
 
   function scheduleAgenticMessagesRender() {
     if (agenticMessagesRenderFrame) return;
@@ -247,6 +262,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
   function renderAgenticStepActivityGroup(segments, run, isActive, options: any = {}) {
     const rows = Array.isArray(segments) ? segments : [];
     if (!rows.length) return '';
+    const visibleRows = recentAgenticGroupRows(rows);
     const step = Number(rows[0]?.step || 0) || 0;
     const title = `Step ${step || ''} activity`;
     const summary = agenticStepActivitySummary(rows);
@@ -266,7 +282,8 @@ function createAgenticTranscriptView(dependencies: any = {}) {
             </span>
           </summary>
           <div class="agentic-step-activity-list">
-            ${rows.map((segment) => renderAgenticStepActivityItem(segment, run, isActive, {
+            ${renderAgenticGroupOmission(rows.length, visibleRows.length, 'activity')}
+            ${visibleRows.map((segment) => renderAgenticStepActivityItem(segment, run, isActive, {
               ...options,
               groupOpen: false
             })).join('')}
@@ -280,6 +297,8 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     const rows = (Array.isArray(segments) ? segments : [])
       .filter((segment) => agenticSegmentKind(segment) === 'error');
     if (!rows.length) return '';
+    const visibleRows = recentAgenticGroupRows(rows);
+    const visibleStartIndex = Math.max(0, rows.length - visibleRows.length);
     const runId = agenticRunIdValue(run);
     const key = agenticErrorGroupKey(rows[0]);
     const step = Number(rows[0]?.step || 0) || 0;
@@ -304,20 +323,89 @@ function createAgenticTranscriptView(dependencies: any = {}) {
             </span>
           </summary>
           <div class="agentic-error-group-list">
-            ${rows.map((segment, index) => {
+            ${renderAgenticGroupOmission(rows.length, visibleRows.length, '오류')}
+            ${visibleRows.map((segment, index) => {
               const status = agenticErrorStatus(segment);
               const statusTone = status === 'retrying' ? 'warning' : 'danger';
+              const displayIndex = visibleStartIndex + index + 1;
               const detailHtml = renderAgenticLazyCodeBlock(
                 segment?.text || '',
                 agenticLazyCodeKey(runId, segment?.id, 'error')
               );
               return `
-                <section class="agentic-error-group-item" data-agentic-error-item="${escAttr(index + 1)}">
+                <section class="agentic-error-group-item" data-agentic-error-item="${escAttr(displayIndex)}">
                   <div class="agentic-error-group-item-head">
-                    <span>오류 ${esc(index + 1)}</span>
+                    <span>오류 ${esc(displayIndex)}</span>
                     <span class="pill ${escAttr(statusTone)}">${esc(status)}</span>
                   </div>
                   ${detailHtml}
+                </section>
+              `;
+            }).join('')}
+          </div>
+        </details>
+      </article>
+    `;
+  }
+
+  function contextRecoveryGroupKey(step) {
+    const value = Number(step || 0) || 0;
+    return value > 0 ? `step:${value}` : 'run';
+  }
+
+  function renderAgenticContextRecoveryGroup(segments, run) {
+    const rows = (Array.isArray(segments) ? segments : [])
+      .filter((segment) => agenticSegmentKind(segment) === 'context_compression');
+    if (!rows.length) return '';
+    const visibleRows = recentAgenticGroupRows(rows);
+    const visibleStartIndex = Math.max(0, rows.length - visibleRows.length);
+    const step = Number(rows[0]?.step || 0) || 0;
+    const key = contextRecoveryGroupKey(step);
+    const latest = rows[rows.length - 1] || {};
+    const latestPhase = String(latest?.output?.phase || latest?.status || 'completed').trim();
+    const tone = latestPhase === 'failed' ? 'danger' : latestPhase === 'started' ? 'warning' : 'good';
+    const phaseLabel = latestPhase === 'failed' ? '실패' : latestPhase === 'started' ? '진행 중' : '완료';
+    const title = step > 0 ? `Step ${step} 컨텍스트 복구` : '컨텍스트 복구';
+    const summary = agenticInlineSummary(latest?.text || '', 180);
+    return `
+      <article
+        class="agentic-transcript-segment agentic-segment-recovery agentic-step-activity-group agentic-context-recovery-group"
+        data-agentic-segment-id="${escAttr(rows[0]?.id || `${agenticRunIdValue(run)}-${key}-context-recovery`)}"
+        data-agentic-segment-kind="context_compression"
+        data-agentic-context-recovery-group="${escAttr(key)}"
+        data-agentic-context-recovery-count="${escAttr(rows.length)}"
+      >
+        <details class="agentic-segment-details agentic-step-activity-details">
+          <summary class="agentic-segment-summary">
+            <span class="agentic-segment-summary-row">
+              <span class="agentic-segment-summary-copy">
+                <span class="agentic-segment-title">${esc(title)}</span>
+                ${summary ? `<span class="agentic-segment-subtitle">${esc(summary)}</span>` : ''}
+              </span>
+              <span class="pill ${escAttr(tone)}">${esc(`${rows.length}회 · ${phaseLabel}`)}</span>
+            </span>
+          </summary>
+          <div class="agentic-step-activity-list agentic-context-recovery-list">
+            ${renderAgenticGroupOmission(rows.length, visibleRows.length, '복구 기록')}
+            ${visibleRows.map((segment, index) => {
+              const output = segment?.output && typeof segment.output === 'object' ? segment.output : {};
+              const phase = String(output.phase || segment?.status || 'completed').trim();
+              const itemTone = phase === 'failed' ? 'danger' : phase === 'started' ? 'warning' : 'good';
+              const strategy = String(output.strategy || 'deterministic').trim();
+              const strategyLabel = strategy === 'llm'
+                ? 'LLM 요약'
+                : strategy === 'history_reset' ? '최소 이력 재구성' : '규칙 기반 압축';
+              const itemPhase = phase === 'failed' ? '실패' : phase === 'started' ? '시작' : '완료';
+              const displayIndex = visibleStartIndex + index + 1;
+              return `
+                <section class="agentic-step-activity-item agentic-context-recovery-item" data-agentic-context-recovery-item="${escAttr(displayIndex)}">
+                  <div class="agentic-step-activity-item-head">
+                    <span class="agentic-segment-summary-copy">
+                      <span class="agentic-segment-title">복구 ${esc(displayIndex)} · ${esc(strategyLabel)}</span>
+                      ${segment?.text ? `<span class="agentic-segment-subtitle">${esc(segment.text)}</span>` : ''}
+                    </span>
+                    <span class="pill ${escAttr(itemTone)}">${esc(itemPhase)}</span>
+                  </div>
                 </section>
               `;
             }).join('')}
@@ -490,14 +578,22 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     const rows = Array.isArray(segments) ? segments : [];
     const errorGroups = agenticErrorGroups(rows);
     const renderedErrorGroups = new Set();
+    const contextRecoveryRowsByStep = new Map();
     const activityRowsByStep = new Map();
     rows.forEach((segment) => {
+      if (agenticSegmentKind(segment) === 'context_compression') {
+        const step = Number(segment?.step || 0) || 0;
+        const recoveryRows = contextRecoveryRowsByStep.get(step) || [];
+        recoveryRows.push(segment);
+        contextRecoveryRowsByStep.set(step, recoveryRows);
+      }
       if (!agenticIsStepActivitySegment(segment)) return;
       const step = Number(segment?.step || 0) || 0;
       const activityRows = activityRowsByStep.get(step) || [];
       activityRows.push(segment);
       activityRowsByStep.set(step, activityRows);
     });
+    const renderedContextRecoverySteps = new Set();
     const renderedActivitySteps = new Set();
     const renderedRows = [];
     for (let index = 0; index < rows.length; index += 1) {
@@ -510,6 +606,16 @@ function createAgenticTranscriptView(dependencies: any = {}) {
           renderedRows.push({
             step,
             html: renderAgenticErrorGroup(errorGroups.get(key) || [segment], run)
+          });
+        }
+        continue;
+      }
+      if (agenticSegmentKind(segment) === 'context_compression') {
+        if (!renderedContextRecoverySteps.has(step)) {
+          renderedContextRecoverySteps.add(step);
+          renderedRows.push({
+            step,
+            html: renderAgenticContextRecoveryGroup(contextRecoveryRowsByStep.get(step) || [segment], run)
           });
         }
         continue;
@@ -686,6 +792,81 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     if (!box || !id) return [];
     return [...box.querySelectorAll('[data-agentic-run-message-id]')]
       .filter((node) => String(node.dataset.agenticRunMessageId || '') === id);
+  }
+
+  function agenticTranscriptStepHost(transcriptHost, step) {
+    const key = String(Number(step || 0) || 0);
+    return [...(transcriptHost?.querySelectorAll?.('[data-agentic-transcript-step]') || [])]
+      .find((node) => String(node.dataset.agenticTranscriptStep || '0') === key) || null;
+  }
+
+  function agenticStructuredGroupNode(transcriptHost, type, step) {
+    if (!transcriptHost) return null;
+    const key = type === 'context_compression'
+      ? contextRecoveryGroupKey(step)
+      : agenticErrorGroupKey({ step: Number(step || 0) || 0 });
+    const attribute = type === 'context_compression'
+      ? 'data-agentic-context-recovery-group'
+      : 'data-agentic-error-group';
+    return [...transcriptHost.querySelectorAll(`[${attribute}]`)]
+      .find((node) => String(node.getAttribute(attribute) || '') === key) || null;
+  }
+
+  function patchAgenticStructuredEventGroup(runId, type, step = 0) {
+    const id = String(runId || '').trim();
+    const eventType = String(type || '').trim();
+    if (!id || !['context_compression', 'runtime_retry'].includes(eventType)) return false;
+    const run = (Array.isArray(state.agenticRuns) ? state.agenticRuns : [])
+      .find((row) => agenticRunIdValue(row) === id);
+    if (!run) return false;
+    const box = document.getElementById('agenticMessages');
+    const transcriptHost = [...(box?.querySelectorAll?.('[data-agentic-transcript-run-id]') || [])]
+      .find((node) => String(node.getAttribute('data-agentic-transcript-run-id') || '') === id) || null;
+    if (!box || !transcriptHost) return false;
+    const numericStep = Number(step || 0) || 0;
+    const segments = agenticRunTranscriptSegments(run, { active: isAgenticRunLive(run) });
+    const groupRows = eventType === 'context_compression'
+      ? segments.filter((segment) => agenticSegmentKind(segment) === 'context_compression' && (Number(segment?.step || 0) || 0) === numericStep)
+      : (agenticErrorGroups(segments).get(agenticErrorGroupKey({ step: numericStep })) || []);
+    const html = eventType === 'context_compression'
+      ? renderAgenticContextRecoveryGroup(groupRows, run)
+      : renderAgenticErrorGroup(groupRows, run);
+    if (!html.trim()) return false;
+    const template = document.createElement('template');
+    template.innerHTML = html.trim();
+    const nextNode = template.content.firstElementChild;
+    if (!nextNode) return false;
+    const currentNode = agenticStructuredGroupNode(transcriptHost, eventType, numericStep);
+    const wasOpen = Boolean(currentNode?.querySelector('details')?.open);
+    const scrollEl = agenticOutputScrollElement(box);
+    const shouldStickToBottom = Boolean(state.agenticPinnedToBottom);
+    const previousScrollTop = Number(scrollEl?.scrollTop || state.agenticScrollTop || 0);
+    const scrollMutationGuardToken = beginAgenticScrollMutationGuard();
+    if (currentNode) {
+      currentNode.replaceWith(nextNode);
+    } else {
+      let stepHost = agenticTranscriptStepHost(transcriptHost, numericStep);
+      if (!stepHost) {
+        stepHost = document.createElement('div');
+        stepHost.className = 'agentic-transcript-step';
+        stepHost.setAttribute('data-agentic-transcript-step', String(numericStep));
+        transcriptHost.appendChild(stepHost);
+      }
+      stepHost.appendChild(nextNode);
+    }
+    const details = nextNode.querySelector('details');
+    if (details && wasOpen) {
+      details.open = true;
+      hydrateAgenticLazyCodeHosts(details);
+    }
+    restoreAgenticOutputAfterMutation(scrollEl, {
+      shouldStickToBottom,
+      previousScrollTop,
+      frameCount: 2,
+      scrollMutationGuardToken
+    });
+    agenticStructuredGroupPatchCount += 1;
+    return true;
   }
 
   function renderAgenticRunMessagesInPlace(box, run, activeRun = activeAgenticRun()) {
@@ -1215,7 +1396,8 @@ function createAgenticTranscriptView(dependencies: any = {}) {
       fullRenderCount: agenticMessagesFullRenderCount,
       partialRenderCount: agenticRunPartialRenderCount,
       liveOutputAppendCount: agenticLiveOutputAppendCount,
-      liveThinkingPatchCount: agenticLiveThinkingPatchCount
+      liveThinkingPatchCount: agenticLiveThinkingPatchCount,
+      structuredGroupPatchCount: agenticStructuredGroupPatchCount
     };
   }
 
@@ -1228,6 +1410,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     detachMessagesForViewRender: detachAgenticMessagesForViewRender,
     appendLiveOutput: appendAgenticLiveOutput,
     appendLiveThinking: appendAgenticLiveThinking,
+    patchStructuredEventGroup: patchAgenticStructuredEventGroup,
     discardLiveAttempt: discardAgenticLiveAttempt,
     resetOutputScrollState: resetAgenticOutputScrollState,
     outputScrollElement: agenticOutputScrollElement,

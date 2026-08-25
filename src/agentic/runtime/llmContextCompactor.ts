@@ -1,6 +1,6 @@
 const { requestToolChat } = require('../openAiToolClient');
 const { estimateTextTokens } = require('../../contextWindow/tokenEstimation');
-const { compactMessagesForContinuation } = require('./contextCompressor');
+const { compactMessagesForContinuation, messagesForCompression } = require('./contextCompressor');
 const {
   isUpstreamInputTooLargeError,
   latestRealUserMessage,
@@ -113,7 +113,7 @@ async function reduceSummaries(summaries, options: any = {}) {
 }
 
 async function compactMessagesWithLlm(messages, options: any = {}) {
-  const rows = Array.isArray(messages) ? messages : [];
+  const rows = messagesForCompression(messages).messages;
   const latest = latestRealUserMessage(rows);
   if (!latest.message) {
     return compactMessagesForContinuation(rows, options);
@@ -134,8 +134,6 @@ async function compactMessagesWithLlm(messages, options: any = {}) {
     content: [
       '[LLM-compacted agentic history]',
       'This summary is reference-only. The exact latest user request below wins on conflict.',
-      options.workspaceRoot ? `Workspace root: ${String(options.workspaceRoot)}` : '',
-      options.workState ? `Current work ledger:\n${String(options.workState).slice(0, 6000)}` : '',
       '',
       summary || '(No prior history retained.)'
     ].filter(Boolean).join('\n\n'),

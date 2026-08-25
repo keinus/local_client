@@ -9,6 +9,9 @@ const VALID_STATUSES = new Set(['pending', 'in_progress', 'completed', 'cancelle
 const MAX_TODO_ITEMS = 256;
 const MAX_TODO_CONTENT_CHARS = 4000;
 const MAX_TODO_EVIDENCE_CHARS = 2000;
+const DEFAULT_INJECTION_MAX_ITEMS = 12;
+const DEFAULT_INJECTION_ITEM_CHARS = 240;
+const DEFAULT_INJECTION_MAX_CHARS = 4000;
 
 function normalizeStatus(value) {
   const status = String(value || 'pending').trim().toLowerCase();
@@ -150,19 +153,47 @@ function createTodoStore(options: any = {}) {
     hasItems() {
       return todos.length > 0;
     },
-    formatForInjection() {
+    formatForInjection(options: any = {}) {
       const active = api.active();
       if (!active.length) return '';
+      const maxItems = Math.max(1, Math.min(
+        MAX_TODO_ITEMS,
+        Math.floor(Number(options.maxItems || options.max_items || DEFAULT_INJECTION_MAX_ITEMS))
+      ));
+      const itemChars = Math.max(80, Math.min(
+        MAX_TODO_CONTENT_CHARS,
+        Math.floor(Number(options.itemChars || options.item_chars || DEFAULT_INJECTION_ITEM_CHARS))
+      ));
+      const maxChars = Math.max(400, Math.min(
+        12000,
+        Math.floor(Number(options.maxChars || options.max_chars || DEFAULT_INJECTION_MAX_CHARS))
+      ));
       const markers = {
         pending: '[ ]',
         in_progress: '[>]',
         completed: '[x]',
         cancelled: '[~]'
       };
-      return [
+      const prioritized = [...active].sort((left, right) => {
+        const rank = (item) => item.status === 'in_progress' ? 0 : 1;
+        return rank(left) - rank(right);
+      });
+      const selected = prioritized.slice(0, maxItems);
+      const omitted = Math.max(0, active.length - selected.length);
+      const rendered = [
         '[Your active task list was preserved across context compression]',
-        ...active.map((item) => `- ${markers[item.status] || '[ ]'} ${item.id}. ${item.content} (${item.status})`)
-      ].join('\n');
+        ...selected.map((item) => {
+          const content = String(item.content || '').trim();
+          const compacted = content.length <= itemChars
+            ? content
+            : `${content.slice(0, Math.max(1, itemChars - 16)).trimEnd()}...[truncated]`;
+          return `- ${markers[item.status] || '[ ]'} ${item.id}. ${compacted} (${item.status})`;
+        }),
+        omitted ? `- ... ${omitted} additional active task(s) omitted; use the todo tool with action="list" for the full list.` : ''
+      ].filter(Boolean).join('\n');
+      if (rendered.length <= maxChars) return rendered;
+      const suffix = '\n[active task injection truncated; use the todo tool with action="list" for the full list]';
+      return `${rendered.slice(0, Math.max(1, maxChars - suffix.length)).trimEnd()}${suffix}`;
     }
   };
   if (Array.isArray(options.initialItems) && options.initialItems.length) {

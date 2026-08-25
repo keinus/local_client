@@ -73,7 +73,7 @@ const AGENTIC_FACTORY_MEMBERS = Object.freeze({
     'scheduleMessagesRender', 'flushMessagesRender',
     'renderRunMessagesFromState', 'renderMessages',
     'unmountMessages', 'detachMessagesForViewRender',
-    'appendLiveOutput', 'appendLiveThinking', 'discardLiveAttempt',
+    'appendLiveOutput', 'appendLiveThinking', 'patchStructuredEventGroup', 'discardLiveAttempt',
     'resetOutputScrollState', 'outputScrollElement',
     'revealFindMatches', 'handleLazyDetailsToggle',
     'bindOutputScroll', 'snapshotRenderCounters'
@@ -348,7 +348,8 @@ function assertTranscriptViewBehavior() {
       fullRenderCount: 0,
       partialRenderCount: 0,
       liveOutputAppendCount: 0,
-      liveThinkingPatchCount: 0
+      liveThinkingPatchCount: 0,
+      structuredGroupPatchCount: 0
     }
   );
   view.scheduleMessagesRender();
@@ -503,6 +504,7 @@ async function assertControllerBehavior(createAgenticRunController) {
     agenticCanceling: false
   };
   let scheduleCount = 0;
+  let structuredPatchCount = 0;
   let renderCount = 0;
   let api: any = {
     listAgenticApprovals: async () => ({ approvals: [] }),
@@ -516,7 +518,7 @@ async function assertControllerBehavior(createAgenticRunController) {
     agenticRunThreadId: (run) => String(run?.threadId || ''),
     agenticEventOutputText: (event) => String(event?.text || ''),
     agenticEventRequiresApproval: () => false,
-    agenticEventNeedsTranscriptRender: (type) => type === 'text_delta',
+    agenticEventNeedsTranscriptRender: (type) => ['text_delta', 'context_compression', 'runtime_retry'].includes(type),
     agenticEventCanPatchLiveTranscript: () => false,
     agenticStreamErrorEvent: (event) => ({ type: 'stream_error', message: event?.error || '' }),
     agenticRunEventList: (run) => Array.isArray(run?.agenticEvents) ? run.agenticEvents : [],
@@ -533,6 +535,10 @@ async function assertControllerBehavior(createAgenticRunController) {
       renderMessages: () => undefined,
       appendLiveOutput: () => false,
       appendLiveThinking: () => false,
+      patchStructuredEventGroup: () => {
+        structuredPatchCount += 1;
+        return true;
+      },
       resetOutputScrollState: () => undefined
     },
     workspace: {
@@ -598,12 +604,18 @@ async function assertControllerBehavior(createAgenticRunController) {
   assert.equal(state.agenticRuns[0].liveOutput, 'once', 'a sequenced text delta should append once');
   assert.equal(scheduleCount, 1, 'a sequenced text delta should schedule one coalesced render');
   controller.handleRunEvent({
+    runId: 'run-1', workspaceId: 'workspace-1', threadId: 'thread-1', sequence: 2,
+    event: { type: 'context_compression', step: 1, output: { strategy: 'deterministic', phase: 'completed' } }
+  });
+  assert.equal(structuredPatchCount, 1, 'context compression should patch its structured group once');
+  assert.equal(scheduleCount, 1, 'a successful structured group patch should not schedule a transcript render');
+  controller.handleRunEvent({
     runId: 'run-race', workspaceId: 'workspace-1', threadId: 'thread-race', sequence: 1,
     event: { type: 'run_start', message: 'race' }
   });
   assert(state.agenticRuns.some((run) => run.runId === 'run-race'), 'an event arriving before history refresh should create a placeholder run');
   controller.handleRunEvent({
-    runId: 'run-1', workspaceId: 'workspace-1', threadId: 'thread-1', sequence: 2,
+    runId: 'run-1', workspaceId: 'workspace-1', threadId: 'thread-1', sequence: 3,
     event: { type: 'run_terminal', output: { ok: true, status: 'completed', finalText: 'once', completedAt: '2026-08-11T00:00:00.000Z' } }
   });
   assert.equal(state.agenticRuns.find((run) => run.runId === 'run-1').status, 'completed');

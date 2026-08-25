@@ -36,6 +36,7 @@ function createAgenticRunController(dependencies: any = {}) {
     renderMessages: renderAgenticMessages,
     appendLiveOutput: appendAgenticLiveOutput,
     appendLiveThinking: appendAgenticLiveThinking,
+    patchStructuredEventGroup: patchAgenticStructuredEventGroup,
     discardLiveAttempt: discardAgenticLiveAttempt,
     resetOutputScrollState: resetAgenticOutputScrollState
   } = transcriptView;
@@ -664,6 +665,7 @@ function createAgenticRunController(dependencies: any = {}) {
     if (agentic) {
       const agenticError = agenticEventErrorMessage(agentic);
       let liveTranscriptPatched = false;
+      let structuredGroupPatched = false;
       appendAgenticRunEvent(runId, agentic);
       state.agenticRunEvents = [
         ...(Array.isArray(state.agenticRunEvents) ? state.agenticRunEvents : []),
@@ -732,7 +734,7 @@ function createAgenticRunController(dependencies: any = {}) {
           if (!liveTranscriptPatched) transcriptNeedsRender = true;
         }
       } else if (type === 'context_compression') {
-        transcriptNeedsRender = true;
+        // The recovery group is patched after run status is updated below.
       } else if (agenticEventRequiresApproval(agentic)) {
         const chunk = `\n\n[승인 필요] 계속하려면 대기 중인 승인 요청을 검토하세요.\n\n`;
         appendAgenticRunOutput(runId, chunk);
@@ -780,7 +782,14 @@ function createAgenticRunController(dependencies: any = {}) {
           updateAgenticRun(runId, { status: 'running' });
         }
       }
-      if (agenticEventNeedsTranscriptRender(type) && !(agenticEventCanPatchLiveTranscript(type) && liveTranscriptPatched)) {
+      if (['context_compression', 'runtime_retry'].includes(type)) {
+        structuredGroupPatched = patchAgenticStructuredEventGroup(runId, type, agentic.step);
+      }
+      if (
+        agenticEventNeedsTranscriptRender(type) &&
+        !(agenticEventCanPatchLiveTranscript(type) && liveTranscriptPatched) &&
+        !structuredGroupPatched
+      ) {
         transcriptNeedsRender = true;
       }
     }

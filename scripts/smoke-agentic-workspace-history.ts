@@ -60,13 +60,14 @@ function main() {
     startedAt: '2026-06-19T00:00:00.000Z',
     completedAt: '2026-06-19T00:00:01.000Z'
   });
-  saveWorkspaceAgenticRun(workspaceRoot, {
+  const legacyAlias = saveWorkspaceAgenticRun(workspaceRoot, {
     runId: 'agentic-run-two',
     workspaceId: 'ws_file_history',
     threadId: 'thread-b',
     prompt: 'second prompt',
     finalText: 'second answer',
     status: 'completed',
+    agenticEvents: [{ type: 'run_completed', message: 'legacy alias input' }],
     completedAt: '2026-06-19T00:00:02.000Z'
   });
   saveWorkspaceAgenticRun(workspaceRoot, {
@@ -139,6 +140,11 @@ function main() {
   assert(fs.existsSync(first.filePath), 'run file should be written');
   assert(first.filePath.includes(path.join('.agentic', 'history', 'runs')), 'run file should live under .agentic/history/runs');
   assert(!path.basename(first.filePath).includes(':') && !path.basename(first.filePath).includes('/'), 'run filename should be filesystem-safe');
+  const canonicalStored = JSON.parse(fs.readFileSync(legacyAlias.filePath, 'utf8'));
+  assert(canonicalStored.version === 2, `workspace history schema should be version 2, got ${canonicalStored.version}`);
+  assert(Array.isArray(canonicalStored.events) && canonicalStored.events.length === 1, 'legacy event aliases should normalize into events');
+  assert(!Object.prototype.hasOwnProperty.call(canonicalStored, 'agenticEvents'), 'workspace history should not duplicate events in agenticEvents');
+  assert(!Object.prototype.hasOwnProperty.call(canonicalStored, 'agentic_events'), 'workspace history should not duplicate events in agentic_events');
 
   const all = listWorkspaceAgenticRuns(workspaceRoot, { limit: 10 });
   assert(all.length === 4, 'all workspace runs should be listed');
