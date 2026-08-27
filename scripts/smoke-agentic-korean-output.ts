@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { buildAgenticSystemPrompt } = require('../src/agentic/promptBuilder');
-const { recoveryInstruction } = require('../src/agentic/runtime/responseRecovery');
+const { classifyAgenticResponseFailure, recoveryInstruction } = require('../src/agentic/runtime/responseRecovery');
 
 const rootDir = path.resolve(__dirname, '..', '..');
 
@@ -57,6 +57,15 @@ function main() {
 
   assertKoreanPolicy('recoveryInstruction(truncation)', recoveryInstruction('truncation'));
   assertKoreanPolicy('recoveryInstruction(empty_response)', recoveryInstruction('empty_response'));
+
+  const reasoningOnlyLength = classifyAgenticResponseFailure({
+    finishReason: 'length',
+    content: '',
+    toolCalls: [],
+    reasoning: 'output budget was consumed by hidden reasoning'
+  });
+  assert(reasoningOnlyLength.reason === 'empty_response', 'reasoning-only length response should not be classified as visible truncation');
+  assert(reasoningOnlyLength.reasoningOnly === true, 'reasoning-only length response should activate reasoning fallback');
 
   console.log(JSON.stringify({ ok: true, promptFiles: promptFiles.length }));
 }

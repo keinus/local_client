@@ -488,6 +488,7 @@ async function runAgenticLoop(options: any = {}) {
   let finishReason = '';
   let usedToolCount = 0;
   let activeReplayMode = '';
+  let forceQwenNoThink = false;
   const recoveryReasonCounts = new Map();
   const iterationBudget = createIterationBudget({
     maxSteps,
@@ -560,6 +561,7 @@ async function runAgenticLoop(options: any = {}) {
       profile: modelProfile,
       ragConfig: options.ragConfig,
       strategy: activeToolReplayStrategy(activeReplayMode),
+      forceDisableThinking: forceQwenNoThink,
       signal,
       fetchImpl: options.fetchImpl,
       stream: true,
@@ -603,6 +605,9 @@ async function runAgenticLoop(options: any = {}) {
       });
       if (failure.recoverable && canContinueAfterStep(step)) {
         const failureDetails = Array.isArray(failure.details) ? [...failure.details] : [];
+        if (failure.reasoningOnly && isQwenToolCallProfile(modelProfile)) {
+          forceQwenNoThink = true;
+        }
         if (failure.reasoningOnly && !isTextToolReplayMode(activeReplayMode)) {
           activeReplayMode = isQwenToolCallProfile(modelProfile) ? 'qwen_xml_fallback' : 'json_fallback';
           failureDetails.push(isQwenToolCallProfile(modelProfile)
@@ -610,6 +615,9 @@ async function runAgenticLoop(options: any = {}) {
             : 'Native tool-call mode produced reasoning only, so the next retry will use JSON fallback tool-call format.');
         }
         if (failure.reason === 'intermediate_ack' && finalText) {
+          messages.push({ role: 'assistant', content: finalText });
+        }
+        if (failure.reason === 'truncation' && finalText) {
           messages.push({ role: 'assistant', content: finalText });
         }
         recoverAgenticResponse(messages, emit, failure.reason, step, recoveryReasonCounts, options, failureDetails);
@@ -715,6 +723,7 @@ async function runAgenticLoop(options: any = {}) {
     extraBody: options.extraBody,
     profile: modelProfile,
     strategy: activeToolReplayStrategy(activeReplayMode),
+    forceDisableThinking: forceQwenNoThink,
     signal,
     fetchImpl: options.fetchImpl,
     stream: true,

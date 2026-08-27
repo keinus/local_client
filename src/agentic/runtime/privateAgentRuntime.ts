@@ -804,6 +804,7 @@ class PrivateAgentRuntime {
   fileMutationState: Map<string, any>;
   imageArtifactIds: Set<string>;
   recoveryReasonCounts: Map<string, number>;
+  forceQwenNoThink: boolean;
   currentTurnSnapshot: any;
   todoStore: any;
   workLedger: any;
@@ -836,6 +837,7 @@ class PrivateAgentRuntime {
     this.fileMutationState = new Map();
     this.imageArtifactIds = new Set();
     this.recoveryReasonCounts = new Map();
+    this.forceQwenNoThink = false;
     this.currentTurnSnapshot = null;
     this.continuationLifecycle = 'empty';
     this.continuationRevision = 0;
@@ -1869,6 +1871,7 @@ class PrivateAgentRuntime {
 
   beginTurn(input: any = {}) {
     const longLived = input.longLived === true || input.__longLivedSession === true;
+    if (input.unexpectedRetryContinuation !== true) this.forceQwenNoThink = false;
     if (!longLived) {
       this.persistedIncrementally = false;
       this.activeReplayMode = '';
@@ -3147,7 +3150,10 @@ class PrivateAgentRuntime {
 
     const longLived = options.__longLivedSession === true;
     this.sessionId = String(options.sessionId || this.sessionId || options.runId || '').trim();
-    const turnSnapshot = this.beginTurn({ longLived });
+    const turnSnapshot = this.beginTurn({
+      longLived,
+      unexpectedRetryContinuation: options.__unexpectedRetryContinuation === true
+    });
     try {
     this.emit({
       type: 'private_runtime_start',
@@ -3227,6 +3233,7 @@ class PrivateAgentRuntime {
         extraBody: options.extraBody,
         profile: modelProfile,
         strategy: activeToolReplayStrategy(this.activeReplayMode),
+        forceDisableThinking: this.forceQwenNoThink,
         signal: options.signal,
         fetchImpl: options.fetchImpl,
         stream: true,
@@ -3269,6 +3276,9 @@ class PrivateAgentRuntime {
         });
         if (failure.recoverable) {
           const failureDetails = Array.isArray(failure.details) ? [...failure.details] : [];
+          if (failure.reasoningOnly && isQwenToolCallProfile(modelProfile)) {
+            this.forceQwenNoThink = true;
+          }
           if (failure.reasoningOnly && !isTextToolReplayMode(this.activeReplayMode)) {
             this.activeReplayMode = isQwenToolCallProfile(modelProfile) ? 'qwen_xml_fallback' : 'json_fallback';
             failureDetails.push(isQwenToolCallProfile(modelProfile)
@@ -3276,6 +3286,9 @@ class PrivateAgentRuntime {
               : 'Native tool-call mode produced reasoning only, so the next retry will use JSON fallback tool-call format.');
           }
           if (failure.reason === 'intermediate_ack' && finalText) {
+            this.pushMessage({ role: 'assistant', content: finalText });
+          }
+          if (failure.reason === 'truncation' && finalText) {
             this.pushMessage({ role: 'assistant', content: finalText });
           }
           await this.recover(failure.reason, step, failureDetails);
@@ -3405,6 +3418,7 @@ class PrivateAgentRuntime {
       extraBody: options.extraBody,
       profile: modelProfile,
       strategy: activeToolReplayStrategy(this.activeReplayMode),
+      forceDisableThinking: this.forceQwenNoThink,
       signal: options.signal,
       fetchImpl: options.fetchImpl,
       stream: true,

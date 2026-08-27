@@ -38,7 +38,6 @@ function classifyAgenticResponseFailure(input: any = {}) {
   const content = String(input.content || '');
   const toolCalls = Array.isArray(input.toolCalls) ? input.toolCalls : [];
   const reasoning = String(input.reasoning || input.reasoningContent || input.reasoning_content || input.streamedReasoning || input.streamed_reasoning || '').trim();
-  if (finishReason === 'length') return { recoverable: true, reason: 'truncation' };
   if (!content.trim() && toolCalls.length === 0) {
     return {
       recoverable: true,
@@ -49,6 +48,7 @@ function classifyAgenticResponseFailure(input: any = {}) {
         : ['The model returned no assistant content and no tool calls.']
     };
   }
+  if (finishReason === 'length') return { recoverable: true, reason: 'truncation' };
   if (toolCalls.length === 0 && isIntermediateAckOnly(content)) return { recoverable: true, reason: 'intermediate_ack' };
   if (input.invalidTool) return { recoverable: true, reason: 'invalid_tool' };
   if (input.invalidJson) return { recoverable: true, reason: 'invalid_json' };

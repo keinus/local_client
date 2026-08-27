@@ -542,7 +542,7 @@ function buildToolRequest(options: any = {}) {
   if (options.extraBody && typeof options.extraBody === 'object') {
     Object.assign(body, options.extraBody);
   }
-  if (fallbackMode && shouldDisableJsonFallbackThinking(options, profile)) {
+  if (fallbackMode && (options.forceDisableThinking === true || shouldDisableJsonFallbackThinking(options, profile))) {
     body.think = false;
   }
   const transformed = transformChatBodyForModel(body, {

@@ -11,6 +11,7 @@ const { createAgenticSessionStore } = require('../src/agentic/sessionStore');
 const { getAgenticThread, openAgenticSessionDb, upsertAgenticThread } = require('../src/agentic/sessionDb');
 const { PrivateAgentRuntime } = require('../src/agentic/runtime/privateAgentRuntime');
 const { AgenticSessionManager } = require('../src/agentic/runtime/sessionManager');
+const { resolveOpenAiModelProfile } = require('../src/openAiModelProfile');
 const { postAgenticSse } = require('./agentic-smoke-http');
 
 function assert(condition, message) {
@@ -45,10 +46,10 @@ function writeStreamChunk(res, model, delta, finishReason = null) {
   })}\n\n`);
 }
 
-function writeStreamTextCompletion(res, model, content) {
+function writeStreamTextCompletion(res, model, content, finishReason = 'stop') {
   res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
   writeStreamChunk(res, model, { content }, null);
-  writeStreamChunk(res, model, {}, 'stop');
+  writeStreamChunk(res, model, {}, finishReason);
   res.end('data: [DONE]\n\n');
 }
 
@@ -58,10 +59,10 @@ function writeStreamEmptyCompletion(res, model) {
   res.end('data: [DONE]\n\n');
 }
 
-function writeStreamReasoningOnlyCompletion(res, model, reasoning) {
+function writeStreamReasoningOnlyCompletion(res, model, reasoning, finishReason = 'stop') {
   res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
   writeStreamChunk(res, model, { reasoning_content: reasoning }, null);
-  writeStreamChunk(res, model, {}, 'stop');
+  writeStreamChunk(res, model, {}, finishReason);
   res.end('data: [DONE]\n\n');
 }
 
@@ -164,6 +165,31 @@ async function startUpstream() {
       }
       assert(messageText.includes('When local evidence is needed, return {"tool":"tool_name","arguments":{...}}'), 'reasoning-only retry should switch to JSON fallback instructions');
       writeStreamTextCompletion(res, body.model || 'smoke-model', '{"final":"reasoning-only recovered final"}');
+      return;
+    }
+    const reasoningOnlyLengthFallback = messageText.includes('reasoning-only length fallback recovery');
+    if (reasoningOnlyLengthFallback) {
+      const attempt = calls.filter((call) => (call.messages || [])
+        .some((message) => String(message?.content || '').includes('reasoning-only length fallback recovery'))).length;
+      if (attempt === 1) {
+        writeStreamReasoningOnlyCompletion(res, body.model || 'qwen3.8-27b@q4_k_s', 'reasoning consumed the output budget', 'length');
+        return;
+      }
+      assert(body.think === false, 'reasoning-only length retry should disable Qwen thinking');
+      assert(!Array.isArray(body.tools), 'reasoning-only length retry should use Qwen text tool fallback');
+      writeStreamTextCompletion(res, body.model || 'qwen3.8-27b@q4_k_s', 'reasoning-only length recovered final');
+      return;
+    }
+    const visibleTruncationContinuation = messageText.includes('visible truncation continuation');
+    if (visibleTruncationContinuation) {
+      const attempt = calls.filter((call) => (call.messages || [])
+        .some((message) => String(message?.content || '').includes('visible truncation continuation'))).length;
+      if (attempt === 1) {
+        writeStreamTextCompletion(res, body.model || 'smoke-model', 'visible partial prefix', 'length');
+        return;
+      }
+      assert(messages.some((message) => message?.role === 'assistant' && message?.content === 'visible partial prefix'), 'visible truncation retry should preserve the partial assistant prefix');
+      writeStreamTextCompletion(res, body.model || 'smoke-model', 'visible continuation suffix');
       return;
     }
     const partialFinalRecovery = messageText.includes('partial final after repeated empty response with evidence');
@@ -634,6 +660,74 @@ async function main() {
     assert(reasoningOnlyOut.finalText === 'reasoning-only recovered final', 'reasoning-only fallback final mismatch');
     assert(reasoningRecovery?.output?.details?.some((row) => /reasoning only/i.test(String(row || ''))), 'reasoning-only recovery should expose detail');
     assert(reasoningOnlyCalls.some((body) => (body.messages || []).some((message) => String(message?.content || '').includes('When local evidence is needed, return {"tool":"tool_name","arguments":{...}}'))), 'reasoning-only retry should use JSON fallback request');
+
+    const reasoningOnlyLengthEvents = [];
+    const reasoningOnlyLengthCallStart = upstream.calls.length;
+    const reasoningOnlyLengthRuntime = new PrivateAgentRuntime({
+      dataRoot,
+      runtime: {
+        baseUrl: upstream.baseUrl,
+        model: 'qwen3.8-27b@q4_k_s',
+        modelMeta: { ownedBy: 'organization_owner' }
+      },
+      modelProfile: resolveOpenAiModelProfile('qwen3.8-27b@q4_k_s', { ownedBy: 'organization_owner' }),
+      sessionId: 'reasoning-only-length-fallback-session',
+      threadId: 'reasoning-only-length-fallback-thread',
+      workspaceContext: {
+        workspaceId: workspace.id,
+        workspaceRoot: workspace.root,
+        policy: workspace.policy,
+        policyHash: workspace.policyHash
+      },
+      messages: [{ role: 'user', content: 'reasoning-only length fallback recovery' }],
+      maxSteps: 4,
+      toolsets: ['file'],
+      agenticConfig: {
+        approvals: { alwaysAllow: true },
+        terminal: { backend: 'local' },
+        toolOutput: {}
+      },
+      onEvent: (event) => reasoningOnlyLengthEvents.push(event)
+    });
+    const reasoningOnlyLengthOut = await reasoningOnlyLengthRuntime.runConversation();
+    const reasoningOnlyLengthCalls = upstream.calls.slice(reasoningOnlyLengthCallStart);
+    const reasoningOnlyLengthRecovery = reasoningOnlyLengthEvents.find((event) => event.type === 'recovery');
+    assert(reasoningOnlyLengthOut.finalText === 'reasoning-only length recovered final', 'reasoning-only length fallback final mismatch');
+    assert(reasoningOnlyLengthRecovery?.output?.reason === 'empty_response', 'reasoning-only length response should recover as empty_response');
+    assert(!reasoningOnlyLengthEvents.some((event) => event.type === 'recovery' && event.output?.reason === 'truncation'), 'reasoning-only length response should not enter truncation recovery');
+    assert(reasoningOnlyLengthCalls.length === 2, `reasoning-only length recovery should finish in two model calls, got ${reasoningOnlyLengthCalls.length}`);
+
+    const visibleTruncationEvents = [];
+    const visibleTruncationCallStart = upstream.calls.length;
+    const visibleTruncationRuntime = new PrivateAgentRuntime({
+      dataRoot,
+      runtime: {
+        baseUrl: upstream.baseUrl,
+        model: 'smoke-model'
+      },
+      sessionId: 'visible-truncation-session',
+      threadId: 'visible-truncation-thread',
+      workspaceContext: {
+        workspaceId: workspace.id,
+        workspaceRoot: workspace.root,
+        policy: workspace.policy,
+        policyHash: workspace.policyHash
+      },
+      messages: [{ role: 'user', content: 'visible truncation continuation' }],
+      maxSteps: 3,
+      toolsets: ['conversation'],
+      agenticConfig: {
+        approvals: { alwaysAllow: true },
+        terminal: { backend: 'local' },
+        toolOutput: {}
+      },
+      onEvent: (event) => visibleTruncationEvents.push(event)
+    });
+    const visibleTruncationOut = await visibleTruncationRuntime.runConversation();
+    const visibleTruncationCalls = upstream.calls.slice(visibleTruncationCallStart);
+    assert(visibleTruncationOut.finalText === 'visible continuation suffix', 'visible truncation continuation final mismatch');
+    assert(visibleTruncationEvents.some((event) => event.type === 'recovery' && event.output?.reason === 'truncation'), 'visible partial response should retain truncation recovery');
+    assert(visibleTruncationCalls.length === 2, `visible truncation recovery should finish in two model calls, got ${visibleTruncationCalls.length}`);
 
     const partialEvents = [];
     const partialRuntime = new PrivateAgentRuntime({
