@@ -5,7 +5,9 @@ const os = require('node:os');
 const path = require('node:path');
 const { once } = require('node:events');
 const { startProviderServer } = require('../src/providerServer');
-const HARD_BUDGET_BYTES = 100000;
+const { contextWindowState } = require('../src/contextWindow/requestPreflight');
+const HARD_BUDGET_BYTES = 33000;
+const MODEL_PROFILE = { limit: { context: 256000, output: 4096 } };
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -87,8 +89,9 @@ async function startBudgetCheckingUpstream(model) {
       const { raw, body }: any = await readJsonWithRaw(req);
       const bytes = Buffer.byteLength(raw, 'utf8');
       state.calls.push({ body, bytes });
-      if (bytes > HARD_BUDGET_BYTES) {
-        state.failures.push(`upstream body over budget: ${bytes}`);
+      const context = contextWindowState({ body, model, modelProfile: MODEL_PROFILE });
+      if (!context.fits) {
+        state.failures.push(`upstream input over token budget: ${context.estimatedInputTokens}`);
         res.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: { message: state.failures[state.failures.length - 1] } }));
         return;
@@ -282,7 +285,7 @@ async function main() {
               '[D1] source=wiki:large-stream title=Large Stream Budget LS-01 pack=clipped',
               'Large Stream ID: LS-01',
               'Large Stream Sequence: 1',
-              'budgeted context body'
+              'budgeted context body ' + '한글검색근거'.repeat(5000)
             ].join('\n')
           },
           { role: 'user', content: 'Answer using Large Stream Budget LS-01.' }
@@ -325,7 +328,8 @@ async function main() {
     assert(!upstream.state.failures.length, `mock upstream failures: ${upstream.state.failures.join(' | ')}`);
     assert(upstream.state.calls.length === 1, `expected one upstream call, got ${upstream.state.calls.length}`);
     assert(upstream.state.calls[0].body.stream === true, 'upstream call should preserve stream true after RAG budgeting');
-    assert(upstream.state.calls[0].bytes <= HARD_BUDGET_BYTES, `upstream body exceeded budget: ${upstream.state.calls[0].bytes}`);
+    assert(upstream.state.calls[0].bytes > HARD_BUDGET_BYTES, 'RAG should exceed the legacy 33KB cap when the model window permits it');
+    assert(upstream.state.calls[0].body.messages.some((message) => String(message.content).includes('한글검색근거'.repeat(5000))), 'RAG evidence must remain intact');
     assert(text.includes('data: [DONE]'), 'provider should return SSE DONE marker');
     assert(
       extractStreamText(text) === 'large RAG stream answer from budgeted context',
@@ -335,14 +339,14 @@ async function main() {
 
     const ragTrace = decodeRagTrace(resp.headers.get('x-rag-trace'));
     assert(
-      ragTrace.upstream_prompt_budget_applied === true,
-      `trace should report upstream prompt budget application: trace=${JSON.stringify(ragTrace).slice(0, 800)} logs=${logs.slice(-12).join(' || ')}`
+      ragTrace.upstream_prompt_budget_policy === 'context_window_tokens',
+      'trace should report the model token budget policy'
     );
     assert(ragTrace.large_rag_stream_mode === 'upstream_stream', `large stream mode mismatch: ${ragTrace.large_rag_stream_mode}`);
     assert(!logs.some((line) => line.includes('nonstream_sse_replay')), 'budgeted stream should not use nonstream SSE replay');
     assert(
-      Number(ragTrace.upstream_prompt_estimated_bytes || 0) <= HARD_BUDGET_BYTES,
-      `trace estimated bytes over budget: ${ragTrace.upstream_prompt_estimated_bytes}`
+      ragTrace.context_window_fit && ragTrace.estimated_input_tokens < ragTrace.context_window_hard_tokens,
+      'trace input tokens should fit the model window'
     );
     assert(
       Object.prototype.hasOwnProperty.call(ragTrace, 'history_compaction_applied'),
@@ -405,9 +409,10 @@ async function main() {
     assert(!upstream.state.failures.length, `mock upstream failures: ${upstream.state.failures.join(' | ')}`);
     assert(upstream.state.continuationCalls.length === 2, `expected two continuation upstream calls, got ${upstream.state.continuationCalls.length}`);
     assert(
-      upstream.state.continuationCalls.every((call) => call.bytes <= HARD_BUDGET_BYTES),
-      `continuation upstream body exceeded budget: ${upstream.state.continuationCalls.map((call) => call.bytes).join(', ')}`
+      upstream.state.continuationCalls.every((call) => call.bytes > HARD_BUDGET_BYTES),
+      'continuations should use the token budget, not the legacy byte cap'
     );
+    assert(upstream.state.continuationCalls.every((call) => call.body.messages.some((message) => String(message.content).includes('q'.repeat(88000)))), 'continuations must retain all fitting RAG evidence');
     assert(
       String(upstream.state.continuationCalls[1].body.messages?.at(-1)?.content || '').includes('Continue exactly'),
       'second continuation request should keep the continuation prompt'
@@ -489,6 +494,32 @@ async function main() {
       logs.some((line) => line.includes('large_rag_stream_mode=json_sse_compat')),
       'JSON compatibility mode should be logged'
     );
+
+    const nonstreamResp = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${providerKey}` },
+      body: JSON.stringify({
+        model, stream: false,
+        messages: [{ role: 'system', content: 'Large Stream JSON Compatibility LS-03 ' + 'z'.repeat(70000) }, { role: 'user', content: 'Summarize.' }],
+        metadata: { rag: { enabled: true, applied: true } }
+      })
+    });
+    const nonstreamText = await nonstreamResp.text();
+    assert(nonstreamResp.status === 200, `nonstream RAG status ${nonstreamResp.status}: ${nonstreamText.slice(0, 200)}`);
+    assert(upstream.state.calls.at(-1).bytes > HARD_BUDGET_BYTES, 'nonstream RAG should also bypass the byte cap');
+
+    const callsBeforeTokenOverflow = upstream.state.calls.length;
+    const tokenOverflow = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${providerKey}` },
+      body: JSON.stringify({
+        model, stream: false, messages: [{ role: 'user', content: 'x'.repeat(1020000) }],
+        metadata: { rag: { enabled: true, applied: true } }
+      })
+    });
+    const tokenOverflowText = await tokenOverflow.text();
+    assert(tokenOverflow.status === 413 && tokenOverflowText.includes('context_window_input_too_large'), `token overflow should be rejected locally: ${tokenOverflow.status} ${tokenOverflowText.slice(0, 200)}`);
+    assert(upstream.state.calls.length === callsBeforeTokenOverflow, 'token overflow must not reach upstream');
 
     const upstreamCallsBeforeOversized = upstream.state.calls.length;
     const oversizedResp = await fetch(`${baseUrl}/v1/chat/completions`, {

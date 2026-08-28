@@ -414,6 +414,70 @@ function fitRenderedContentToBudget(packed, budgets, ragConfig: any = {}) {
   };
 }
 
+// Selection stays in retrieval order even when citations are rendered in reverse.
+// At the first overflow, clip that hit and stop: a small lower-ranked hit must
+// not displace stronger evidence merely because it is easier to fit.
+function fitContextByPriority(orderedHits, fitsContext, ragConfig) {
+  const packed = [];
+  const omitted = [];
+  let content = '';
+  const render = (items) => items.length ? renderContextContent(orderForRendering(items, ragConfig)) : '';
+  const fullHits = orderedHits.map((hit) => {
+    const fullText = packDocHitForBudget(hit, Number.MAX_SAFE_INTEGER);
+    return {
+      ...hit,
+      text: fullText,
+      context_pack_mode: hit.context_compacted ? 'compacted' : 'full',
+      context_original_chars: String(hit.text || '').length,
+      context_packed_chars: fullText.length
+    };
+  });
+  const fullContent = render(fullHits);
+  if (fitsContext(fullContent)) return { packed: fullHits, omitted, content: fullContent };
+  for (let index = 0; index < orderedHits.length; index += 1) {
+    const hit = orderedHits[index];
+    const full = fullHits[index];
+    const fullText = full.text;
+    const candidateContent = render([...packed, full]);
+    if (fullText && fitsContext(candidateContent)) {
+      packed.push(full);
+      content = candidateContent;
+      continue;
+    }
+
+    let best = null;
+    let low = Math.min(240, fullText.length);
+    let high = fullText.length - 1;
+    while (low <= high) {
+      const budget = Math.floor((low + high) / 2);
+      const text = packDocHitForBudget(hit, budget);
+      const partial = {
+        ...full,
+        text,
+        context_pack_mode: hit.context_compacted ? 'compacted' : 'clipped',
+        context_packed_chars: text.length
+      };
+      const partialContent = render([...packed, partial]);
+      if (text.trim().length >= Math.min(240, fullText.length) && fitsContext(partialContent)) {
+        best = { hit: partial, content: partialContent };
+        low = budget + 1;
+      } else {
+        high = budget - 1;
+      }
+    }
+    if (best) {
+      packed.push(best.hit);
+      content = best.content;
+    }
+    omitted.push(...orderedHits.slice(index + (best ? 1 : 0)).map((item) => ({
+      ...item,
+      omission_reason: 'context_token_budget_exhausted'
+    })));
+    break;
+  }
+  return { packed, omitted, content };
+}
+
 function compactTraceHit(item, index) {
   return {
     rank: index + 1,
@@ -444,7 +508,7 @@ function traceIncludedHit(item, index) {
   };
 }
 
-function buildContextPackage({ docHits, budgets, relevance, ragConfig, trace = {} }: any) {
+function buildContextPackage({ docHits, budgets, relevance, ragConfig, trace = {}, fitsContext }: any) {
   const cfg = normalizeRagSettings(ragConfig || {});
   const requestedTopK = Number(trace.requestedTopK || trace.requested_top_k || 0);
   const selected = selectContextHits({
@@ -454,7 +518,10 @@ function buildContextPackage({ docHits, budgets, relevance, ragConfig, trace = {
     allowScoreBackfill: requestedTopK > 20 && cfg.finalContextChunkCount >= requestedTopK
   });
   const normalizedBudgets = normalizeBudgets(budgets);
-  const budgeted = applyBudgets(selected.orderedHits, normalizedBudgets);
+  const tokenFitted = typeof fitsContext === 'function'
+    ? fitContextByPriority(selected.orderedHits, fitsContext, ragConfig)
+    : null;
+  const budgeted = tokenFitted || applyBudgets(selected.orderedHits, normalizedBudgets);
   const packed = budgeted.packed;
 
   if (packed.length === 0) {
@@ -477,13 +544,15 @@ function buildContextPackage({ docHits, budgets, relevance, ragConfig, trace = {
         omitted_hits: budgeted.omitted.map(compactTraceHit),
         included_hits: [],
         context_chars: 0,
-        context_docs_budget: normalizedBudgets.contextDocsMaxChars,
-        context_total_budget: normalizedBudgets.contextMaxCharsTotal
+        context_docs_budget: tokenFitted ? null : normalizedBudgets.contextDocsMaxChars,
+        context_total_budget: tokenFitted ? null : normalizedBudgets.contextMaxCharsTotal
       }
     };
   }
 
-  const fitted = fitRenderedContentToBudget(packed, budgets, ragConfig);
+  const fitted = tokenFitted
+    ? { ...tokenFitted, omitted: [] }
+    : fitRenderedContentToBudget(packed, budgets, ragConfig);
   const omittedHits = [...budgeted.omitted, ...fitted.omitted];
   const compactedCount = fitted.packed.filter((item) => item.context_pack_mode === 'compacted').length;
   const clippedCount = fitted.packed.filter((item) => item.context_pack_mode === 'clipped').length;
@@ -501,8 +570,8 @@ function buildContextPackage({ docHits, budgets, relevance, ragConfig, trace = {
     omitted_hits: omittedHits.map(compactTraceHit),
     included_hits: renderedHits.map(traceIncludedHit),
     context_chars: fitted.content.length,
-    context_docs_budget: normalizedBudgets.contextDocsMaxChars,
-    context_total_budget: normalizedBudgets.contextMaxCharsTotal
+    context_docs_budget: tokenFitted ? null : normalizedBudgets.contextDocsMaxChars,
+    context_total_budget: tokenFitted ? null : normalizedBudgets.contextMaxCharsTotal
   };
   return {
     message: fitted.packed.length ? { role: 'system', content: fitted.content } : null,

@@ -23,6 +23,10 @@ const WIKI_SEARCH_RESULT_COLUMNS = [
   'title', 'path', 'summary', 'tags', 'tags_text', 'layer',
   'doc_type', 'status', 'freshness_status', 'source_kind', 'content_hash'
 ];
+const WIKI_SEARCH_CHUNK_BODY_COLUMNS = [
+  'chunk_id', 'doc_id', 'revision', 'chunk_index', 'heading', 'chunk_text',
+  'char_start', 'char_end', 'start_line', 'end_line'
+];
 
 let cachedLanceModule: any = null;
 const connectionCache = new Map();
@@ -726,7 +730,7 @@ async function searchWikiAnnChunks(dataRoot, vector, options: any = {}) {
   let query = table.search(vector);
   if (typeof query.distanceType === 'function') query = query.distanceType('cosine');
   if (typeof query.nprobes === 'function') query = query.nprobes(Math.max(1, Number(options.nprobes || 16)));
-  if (typeof query.refineFactor === 'function') query = query.refineFactor(Math.max(1, Number(options.refineFactor || 2)));
+  if (typeof query.refineFactor === 'function') query = query.refineFactor(normalizeAnnRefineFactor(options.refineFactor));
   query = applyWhere(query, options.filter);
   query = selectIfSupported(query, [...WIKI_SEARCH_RESULT_COLUMNS, '_distance']);
   const rows = await query.limit(Math.max(1, Math.min(1000, Number(options.limit || 60)))).toArray();
@@ -763,6 +767,76 @@ async function fetchWikiSearchChunks(dataRoot, chunkIds, docIds, options: any = 
   if (docs.length) predicates.push(inPredicate('doc_id', docs));
   const limit = Math.max(1, Math.min(50000, Number(options.limit || Math.max(chunks.length, docs.length * 6, 20))));
   return table.query().where(predicates.map((value) => `(${value})`).join(' OR ')).limit(limit).toArray();
+}
+
+async function fetchWikiSearchHitChunks(dataRoot, candidates, headById, options: any = {}) {
+  const maxChunks = Math.max(1, Math.min(10, Math.floor(Number(options.maxChunksPerDoc || 3))));
+  const requests = (Array.isArray(candidates) ? candidates : []).map((candidate) => {
+    const head = headById.get(String(candidate.doc_id || ''));
+    if (!head) return null;
+    const revision = Number(head.current_revision || 0);
+    const chunkIds = [...new Set<string>((candidate.matched_chunks || [])
+      .filter((chunk) => Number(chunk.revision || revision) === revision)
+      .map((chunk) => String(chunk.chunk_id || '').trim()).filter(Boolean))].slice(0, maxChunks);
+    return { candidate, head, chunkIds };
+  }).filter(Boolean);
+  if (!requests.length) return { rows: [], warnings: [] };
+  const table = await openWikiSearchTable(dataRoot, options.tableName);
+  if (!table) throw new Error('wiki_search_chunks_table_missing');
+  const readBodies = async (chunkIds) => {
+    const ids = [...new Set(chunkIds)];
+    const rows = [];
+    for (let offset = 0; offset < ids.length; offset += 256) {
+      const batch = ids.slice(offset, offset + 256);
+      rows.push(...await table.query().where(inPredicate('chunk_id', batch))
+        .select(WIKI_SEARCH_CHUNK_BODY_COLUMNS).limit(batch.length).toArray());
+    }
+    return rows.filter((row) => String(row.chunk_text || '').trim());
+  };
+
+  // Fetch evidence by ID first; document-wide rows must not consume its limit.
+  const primaryRows = await readBodies(requests.flatMap((request) => request.chunkIds));
+  const warnings = [];
+  const pending = [];
+  for (const request of requests) {
+    const matched = matchedChunkRows(request.candidate, primaryRows, request.head, maxChunks);
+    const foundIds = new Set(matched.map((chunk) => chunk.chunk_id));
+    const missingIds = request.chunkIds.filter((id) => !foundIds.has(id));
+    if (missingIds.length) warnings.push({
+      channel: 'fetch', code: 'matched_chunks_missing',
+      doc_id: request.head.doc_id, revision: Number(request.head.current_revision || 0), chunk_ids: missingIds
+    });
+    if (matched.length < maxChunks) pending.push({ ...request, foundIds, remaining: maxChunks - matched.length });
+  }
+
+  const fallbackIds = [];
+  // This client has no query orderBy. Read lightweight metadata without a shared
+  // row limit, then apply each document's quota before fetching fallback bodies.
+  for (let offset = 0; offset < pending.length; offset += 32) {
+    const batch = pending.slice(offset, offset + 32);
+    const predicate = docRevisionPredicate(batch.map((request) => ({
+      doc_id: request.head.doc_id, revision: request.head.current_revision
+    })));
+    const metadata = await table.query()
+      .where(`(${predicate}) AND chunk_text IS NOT NULL AND btrim(chunk_text, ' \t\r\n') != ''`)
+      .select(['doc_id', 'revision', 'chunk_id', 'chunk_index']).toArray();
+    for (const request of batch) {
+      const available = metadata.filter((row) => String(row.doc_id || '') === String(request.head.doc_id || '') &&
+        Number(row.revision || 0) === Number(request.head.current_revision || 0));
+      available.sort((a, b) => Number(a.chunk_index || 0) - Number(b.chunk_index || 0) ||
+        (String(a.chunk_id) < String(b.chunk_id) ? -1 : String(a.chunk_id) > String(b.chunk_id) ? 1 : 0));
+      fallbackIds.push(...[...new Set(available.map((row) => String(row.chunk_id || '')))]
+        .filter((id) => id && !request.foundIds.has(id)).slice(0, request.remaining));
+    }
+  }
+  const rows = [...primaryRows, ...await readBodies(fallbackIds)];
+  for (const request of requests) {
+    if (!matchedChunkRows(request.candidate, rows, request.head, maxChunks).length) warnings.push({
+      channel: 'fetch', code: 'document_body_missing',
+      doc_id: request.head.doc_id, revision: Number(request.head.current_revision || 0)
+    });
+  }
+  return { rows, warnings };
 }
 
 async function readWikiSearchDocument(dataRoot, idOrPath, options: any = {}) {
@@ -961,12 +1035,17 @@ async function timedCall(fn) {
   }
 }
 
+function normalizeAnnRefineFactor(value) {
+  return Number.isInteger(value) && value >= 1 && value <= 100 ? value : 10;
+}
+
 function normalizeSearchConfig(config: any = {}) {
   const cfg = wikiConfig(config);
   return {
     ...cfg,
     annEnabled: cfg.annEnabled !== false && cfg.semanticSearchEnabled !== false,
     annLimit: Math.max(1, Math.min(1000, Number(cfg.annLimit || cfg.semanticLimit || 60))),
+    annRefineFactor: normalizeAnnRefineFactor(cfg.annRefineFactor),
     bm25Limit: Math.max(1, Math.min(1000, Number(cfg.bm25Limit || 40))),
     ngramLimit: Math.max(1, Math.min(1000, Number(cfg.ngramLimit || 40))),
     exactLimit: Math.max(1, Math.min(1000, Number(cfg.exactLimit || 20))),
@@ -1108,6 +1187,7 @@ async function searchWikiLanceHybrid(dataRoot, input: any = {}, config: any = {}
           tableName: manifest.vectors_table,
           filter: filterState.predicate,
           limit: annLimit,
+          refineFactor: cfg.annRefineFactor,
           scoreThreshold: Number(input.semanticScoreThreshold ?? cfg.semanticScoreThreshold ?? 0.7)
         });
         timings.ann_ms = performance.now() - annStartedAt;
@@ -1167,15 +1247,13 @@ async function searchWikiLanceHybrid(dataRoot, input: any = {}, config: any = {}
   timings.head_validate_ms = performance.now() - headStartedAt;
 
   const fetchStartedAt = performance.now();
-  const fetched = await fetchWikiSearchChunks(
-    dataRoot,
-    validated.flatMap((row) => (row.matched_chunks || []).map((chunk) => chunk.chunk_id)),
-    validated.map((row) => row.doc_id),
-    { tableName: manifest.chunks_table, limit: Math.max(100, validated.length * 12) }
-  );
+  const fetched = await fetchWikiSearchHitChunks(dataRoot, validated, headById, {
+    tableName: manifest.chunks_table, maxChunksPerDoc: cfg.maxChunksPerDoc
+  });
+  warnings.push(...fetched.warnings);
   const hits = validated.map((candidate) => {
     const head = headById.get(String(candidate.doc_id || ''));
-    const matchedChunks = matchedChunkRows(candidate, fetched, head, cfg.maxChunksPerDoc);
+    const matchedChunks = matchedChunkRows(candidate, fetched.rows, head, cfg.maxChunksPerDoc);
     const retrievalText = matchedChunks.map((chunk) => {
       const heading = String(chunk.heading || '').trim();
       return heading ? `## ${heading}\n\n${chunk.text}` : chunk.text;
@@ -1472,6 +1550,7 @@ module.exports = {
   searchWikiGraphCandidates,
   readWikiSearchHeads,
   fetchWikiSearchChunks,
+  fetchWikiSearchHitChunks,
   readWikiSearchDocument,
   searchWikiLanceHybrid,
   optimizeWikiSearchIndex,

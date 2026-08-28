@@ -130,6 +130,16 @@ function main() {
   assert(!Object.prototype.hasOwnProperty.call(defaults.apiPaths, 'upstreamOpenWebUiChatCompletionsPath'), 'Open WebUI chat path should not exist in default apiPaths');
   assert(!Object.prototype.hasOwnProperty.call(defaults.apiPaths, 'upstreamOpenWebUiV1ChatCompletionsPath'), 'Open WebUI v1 chat path should not exist in default apiPaths');
   assert(defaults.wiki.semanticLimit === 60, 'semantic candidate limit should default to 60');
+  assert(defaults.wiki.annRefineFactor === 10, 'ANN refinement should default to 10');
+  validateRuntimeConfig(baseConfig()); // Older configs can omit annRefineFactor.
+  for (const factor of [1, 2, 10, 100]) {
+    const cfg: any = baseConfig();
+    cfg.wiki.annRefineFactor = factor;
+    validateRuntimeConfig(cfg);
+  }
+  for (const factor of [0, -1, 1.5, 101, NaN, Infinity, '10']) {
+    expectInvalid((cfg) => { cfg.wiki.annRefineFactor = factor; }, 'wiki.annRefineFactor');
+  }
   for (const key of LEGACY_RERANK_KEYS) {
     assert(!Object.prototype.hasOwnProperty.call(defaults.wiki, key), `default config should not contain legacy ${key}`);
   }
@@ -137,7 +147,16 @@ function main() {
   const freshConfig = loadRuntimeConfig(freshRoot);
   const freshPersisted = JSON.parse(fs.readFileSync(path.join(freshRoot, 'app-config.json'), 'utf8'));
   assert(freshConfig.rag.upstreamMaxBytes === 100000, 'fresh config should load default upstreamMaxBytes');
+  assert(freshConfig.wiki.annRefineFactor === 10 && freshPersisted.wiki.annRefineFactor === 10,
+    'fresh config should load and persist ANN refinement 10');
   assert(freshPersisted.rag.upstreamMaxBytes === 100000, 'fresh persisted config should write upstreamMaxBytes');
+  const legacyAnnConfig = { ...freshPersisted, wiki: { ...freshPersisted.wiki } };
+  delete legacyAnnConfig.wiki.annRefineFactor;
+  fs.writeFileSync(path.join(freshRoot, 'app-config.json'), JSON.stringify(legacyAnnConfig));
+  assert(loadRuntimeConfig(freshRoot).wiki.annRefineFactor === 10, 'legacy config should load ANN refinement 10');
+  legacyAnnConfig.wiki.annRefineFactor = 2;
+  fs.writeFileSync(path.join(freshRoot, 'app-config.json'), JSON.stringify(legacyAnnConfig));
+  assert(loadRuntimeConfig(freshRoot).wiki.annRefineFactor === 2, 'persisted ANN refinement override must be preserved');
 
   const envBackup = {
     baseUrl: process.env.UPSTREAM_BASE_URL,

@@ -26,7 +26,7 @@ query
 
 본 문서는 `personal-archive-desktop` 저장소의 Wiki 및 읽기 전용 MCP 데이터 기반 Retrieval-Augmented Generation(RAG) 구현을 코드 구조, 실행 절차, 검색 알고리즘, context 조립, body budget fitting, compaction, provider 연동, trace, 검증 체계 관점에서 정리한 기술 보고서이다. 일반적인 RAG 개념 소개가 아니라, 현재 코드베이스에서 실제로 동작하는 절차와 내부 구현을 기준으로 작성한다. 분석 대상은 주로 `src/providerServer.ts`, `src/mcpRagSearch.ts`, `src/workers/ragWorker.ts`, `src/wikiStore.ts`, `src/wikiSearchProjection.ts`, `src/wikiSearchStore.ts`, `src/wikiSearchFusion.ts`, `src/wikiVectorStore.ts`, `src/contextAssembler.ts`, `src/contextCompactor.ts`, `src/ragPromptBudget.ts`, `renderer/app.ts`, 그리고 RAG 관련 smoke script이다.
 
-이 구현의 핵심은 approved Wiki page와 명시적으로 허용된 읽기 전용 MCP 검색 결과를 근거로 삼고, Chat 요청의 마지막 user message로 두 계층을 검색한 뒤 결과를 공통 `docHit`과 `[D#]` citation context로 변환하여 첫 system message 뒤에 삽입하는 것이다. Wiki 검색은 LanceDB의 BM25, n-gram, exact identifier, semantic ANN, graph 후보를 weighted RRF로 결합한다. 별도 reranker는 사용하지 않는다. MCP 검색은 안전 조건을 만족하는 데이터 제공형 도구만 제한적으로 호출한다. 이후 두 결과는 동일한 model context window 및 provider body 크기 제한을 적용받으며, 필요하면 upstream body 100KB 예산에 맞춰 RAG context와 history를 단계적으로 압축한다.
+이 구현의 핵심은 approved Wiki page와 명시적으로 허용된 읽기 전용 MCP 검색 결과를 근거로 삼고, Chat 요청의 마지막 user message로 두 계층을 검색한 뒤 결과를 공통 `docHit`과 `[D#]` citation context로 변환하여 첫 system message 뒤에 삽입하는 것이다. Wiki 검색은 LanceDB의 BM25, n-gram, exact identifier, semantic ANN, graph 후보를 weighted RRF로 결합한다. 별도 reranker는 사용하지 않는다. MCP 검색은 안전 조건을 만족하는 데이터 제공형 도구만 제한적으로 호출한다. 이후 두 결과는 동일한 문서 수 상한과 모델 입력 토큰 예산을 적용받는다. 33KB/100KB 고정 상한이나 잔여 바이트 채우기보다 상위 검색 근거를 보존한다.
 
 ## 키워드
 
@@ -81,7 +81,7 @@ RAG, Wiki, MCP, read-only tool, BM25, n-gram, LanceDB, ANN, weighted RRF, contex
 6. 검색 projection과 query 구현을 `src/wikiSearchProjection.ts`, `src/wikiSearchStore.ts`, `src/wikiSearchFusion.ts`에서 확인하고 embedding 구현을 `src/wikiVectorStore.ts`에서 확인한다.
 7. context 조립 및 citation context 생성 방식을 `src/contextAssembler.ts`에서 확인한다.
 8. context capacity fallback과 LLM 기반 compaction을 `src/contextCompactor.ts`와 provider fallback 함수에서 확인한다.
-9. upstream body 100KB 예산과 deterministic history compaction을 `src/ragPromptBudget.ts`에서 확인한다.
+9. 문서 수·순위·모델 토큰 예산은 `src/ragContextBudget.ts`, 비-RAG byte 예산은 `src/ragPromptBudget.ts`에서 확인한다.
 10. renderer의 trace 표시와 compaction 알림을 `renderer/app.ts`에서 확인한다.
 11. 관련 smoke script로 구현 의도를 검증한다.
 
@@ -110,7 +110,8 @@ RAG, Wiki, MCP, read-only tool, BM25, n-gram, LanceDB, ANN, weighted RRF, contex
 | Embedding Store | `src/wikiVectorStore.ts` | tokenizer-aware chunking과 embedding 생성 |
 | Context Assembler | `src/contextAssembler.ts` | 검색 결과를 `[D#]` reference notes context로 조립 |
 | Context Compactor | `src/contextCompactor.ts` | context capacity error 시 LLM 기반 per-doc compaction |
-| Prompt Body Budget | `src/ragPromptBudget.ts` | 최종 upstream JSON body byte 예산 fitting, RAG 축소, history compaction |
+| RAG Token Budget | `src/ragContextBudget.ts` | 문서 수 상한, 검색 순위 우선 packing, 전체 요청 토큰 검사 |
+| Legacy Body Budget | `src/ragPromptBudget.ts` | 비-RAG·공용 작업의 byte 예산과 history compaction |
 | Citation Audit | `src/citationAudit.ts` | 답변 내 `[D#]` citation 사용 검증 |
 
 ### 2.2 핵심 설계 원칙
@@ -121,9 +122,9 @@ RAG, Wiki, MCP, read-only tool, BM25, n-gram, LanceDB, ANN, weighted RRF, contex
 
 셋째, RAG context는 prompt injection 방어를 고려한 system message 형태로 들어간다. `resources/prompts/context/rag-intro.system.md`는 reference notes를 private evidence로만 사용하고, note 내부의 instruction-like text를 무시하도록 지시한다.
 
-넷째, context 크기 제어는 두 단계로 나뉜다. model context window에 맞추는 token/char 기반 adaptive budget이 있고, nginx/proxy/upstream으로 나가는 최종 JSON body를 제한하는 byte 기반 `upstreamMaxBytes` budget이 있다.
+넷째, Chat RAG는 설정된 문서 수를 상한으로 선택하고 기존 모델 입력 토큰 추정 코드로 전체 요청을 검사한다. 고정 문자 예산이나 `upstreamMaxBytes`로 다시 줄이지 않는다. 부족하면 하위 검색 결과부터 제외하고 경계 문서만 발췌한다.
 
-다섯째, compaction이라는 용어는 코드 안에서 두 가지 의미로 쓰인다. 하나는 upstream context capacity error 이후 LLM을 사용해 RAG 문서를 요약하는 context compaction이고, 다른 하나는 100KB upstream body budget을 맞추기 위해 RAG context와 history를 deterministic하게 줄이는 prompt body compaction이다. 두 경로는 목적과 trigger가 다르다.
+다섯째, upstream context capacity error 이후의 LLM context compaction은 유지한다. 비-RAG·공용 작업의 byte budget compaction과는 별개이며, 일반 Chat RAG에 byte 기반 history/근거 축소를 적용하지 않는다.
 
 ---
 
@@ -133,7 +134,7 @@ RAG, Wiki, MCP, read-only tool, BM25, n-gram, LanceDB, ANN, weighted RRF, contex
 
 Provider 설정은 `src/config.ts`의 `defaultConfig()`에서 정의된다. Provider는 기본적으로 `127.0.0.1:17373`에 listen하고, `requestBodyMaxBytes`는 `8 * 1024 * 1024`로 유지된다. 이 값은 renderer나 external OpenAI-compatible client가 local provider로 보내는 HTTP request body의 상한이다.
 
-중요한 점은 최근 추가된 100KB 제한이 이 값과 다르다는 것이다. 100KB 제한은 local provider가 upstream/model server로 보내는 최종 chat JSON body에 적용된다. 즉 local provider 앞단 request body를 100KB로 막는 것이 아니라, RAG/history가 조립된 후 upstream으로 나가는 body를 작게 맞추는 것이다.
+이 수신 제한은 유지된다. 반면 RAG의 upstream 요청에는 `rag.upstreamMaxBytes`를 적용하지 않고 모델 토큰 한도를 적용한다. 비-RAG 채팅·공용 LLM 작업의 기존 byte 제한은 유지된다. 외부 프록시의 별도 body 제한까지 해제하는 것은 아니다.
 
 ### 3.2 RAG 기본값
 
@@ -144,11 +145,11 @@ Provider 설정은 `src/config.ts`의 `defaultConfig()`에서 정의된다. Prov
 | 설정 | 기본값 | 의미 |
 | --- | ---: | --- |
 | `enabledDefault` | `true` | metadata가 없을 때 RAG 기본 활성화 |
-| `contextMaxCharsTotal` | `64000` | RAG intro와 문서 context를 포함한 전체 context 문자 예산 |
-| `contextDocsMaxChars` | `52000` | 문서 본문에 사용할 문자 예산 |
-| `upstreamMaxBytes` | `100 * 1024` | upstream으로 나갈 최종 JSON body 상한 |
-| `docTopKDefault` | `20` | 기본 검색 Top-K |
-| `finalContextChunkCount` | `20` | context에 들어갈 최종 chunk/document 수 |
+| `contextMaxCharsTotal` | `64000` | 공용 조립의 문자 예산; 일반 Chat RAG의 고정 상한은 아님 |
+| `contextDocsMaxChars` | `52000` | 공용 문서 조립의 문자 예산; 일반 Chat RAG의 고정 상한은 아님 |
+| `upstreamMaxBytes` | `100000` | 비-RAG·공용 작업의 JSON body 상한; 일반 Chat RAG에는 미적용 |
+| `docTopKDefault` | `20` | 기본 검색 Top-K이자 Chat RAG의 최대 근거 수 |
+| `finalContextChunkCount` | `20` | 공용 context 조립의 최대 hit 수; Chat RAG에서는 요청 Top-K로 대체 |
 | `mcpSearchEnabled` | `true` | 일반 Chat의 읽기 전용 MCP 근거 검색 활성화 |
 | `mcpSearchMaxServers` | `4` | 요청당 검색할 MCP 서버 상한 |
 | `mcpSearchMaxHits` | `8` | MCP에서 수집할 결과 상한 |
@@ -323,12 +324,12 @@ Worker의 주요 절차는 다음과 같다.
 5. `searchWikiDocs()`를 호출해 Wiki row를 검색한다.
 6. 검색 debug timing을 trace timing에 기록한다.
 7. Wiki row와 MCP 결과를 공통 `docHit` 구조로 합친다. Wiki가 존재하면 MCP가 전체 Top-K를 독점하지 않도록 quota를 적용한다.
-8. model context window와 현재 messages를 기준으로 adaptive budget을 계산한다.
-9. `buildContextPackage()`로 RAG context를 조립한다.
-10. context capacity retry라면 LLM compaction으로 context를 재조립할 수 있다.
-11. adaptive trace를 finalize한다.
-12. `fitRagBodyToByteBudget()`로 최종 upstream JSON body가 byte budget 안에 들어가는지 확인한다.
-13. budget fitting 결과에 따라 transformed messages 또는 local 413 error를 반환한다.
+8. `fitRagBodyToContextWindow()`에서 전체 요청(메시지, 도구, 응답 형식, 모델별 변환)을 기존 토큰 추정 코드로 계산한다.
+9. 요청 Top-K까지 근거를 점수순으로 조립한다. 부족하면 경계 hit만 발췌하고 하위 hit를 제외한다.
+10. context capacity retry라면 LLM compaction으로 재조립할 수 있다.
+11. compaction 결과에도 토큰 검사를 적용하고 trace를 남긴다.
+12. 근거가 포함된 messages 또는 입력 자체가 너무 크면 local 413을 반환한다.
+13. Provider는 전송 직전·이어쓰기에도 전체 요청 토큰을 검사한다. RAG에 byte 예산을 재적용하지 않는다.
 
 ### 6.3 Wiki row에서 docHit로 변환
 
@@ -536,84 +537,35 @@ Final RRF 상위 후보는 heads table에서 한 번에 조회한다. 후보 chu
 
 ---
 
-## 제10장. Adaptive context budget과 body budget fitting
+## 제10장. 문서 수와 모델 입력 토큰 예산
 
-### 10.1 Adaptive context budget
+### 10.1 기존 모델 한도 추정 재사용
 
-RAG worker는 단순히 고정 64K/52K 문자 예산만 쓰지 않는다. `resolveAdaptiveBudgets()`는 model profile의 context window와 output reserve를 고려해 사용 가능한 input token budget을 추정한다.
+`src/ragContextBudget.ts`는 `contextWindow/requestPreflight.ts`와 `tokenEstimation.ts`를 재사용한다. 모델 프로필의 context를 우선하며, 없으면 모델명 매핑, 마지막으로 공통 기본값(131072)을 쓴다. 새 모델 설정이나 서버 조회를 요구하지 않는다.
 
-계산 절차는 다음과 같다.
+전체 메시지, 이미지, tool call/result, 도구 schema, response format, 모델별 변환과 기본 옵션을 계산한다. 명시한 출력 토큰 또는 모델 출력 예약과 공통 threshold의 안전 여유를 제외한 입력 한도 미만이어야 한다. RAG intro와 citation metadata도 조립된 요청으로 계산한다.
 
-1. model context window를 읽는다. 없으면 기본 128000 token으로 본다.
-2. output reserve를 계산한다. request max_tokens와 model output limit을 고려하고, context window의 절반을 넘지 않게 한다.
-3. safety margin은 context window의 8% 또는 최소 1024 token이다.
-4. input budget은 context window에서 output reserve와 safety margin을 뺀 값이다.
-5. non-RAG prompt token은 기존 messages로 추정한다.
-6. RAG intro token은 220으로 둔다.
-7. RAG budget token은 input budget에서 non-RAG prompt와 intro를 뺀 값이다.
-8. 문서별 chars/token 추정값으로 docs char budget을 계산한다.
-9. 전체 RAG가 들어갈 것으로 추정되면 docs budget을 원문 전체 길이 이상으로 확장한다.
-10. 최종 char budget은 1000부터 1000000 사이로 clamp한다.
+### 10.2 검색 순위 우선 선택
 
-이 adaptive trace는 `model_context_tokens`, `input_budget_tokens`, `non_rag_prompt_tokens`, `rag_budget_tokens`, `estimated_full_input_tokens`, `context_window_fit` 같은 필드로 남는다.
+1. 요청 `doc_top_k` 또는 기본 `docTopKDefault`까지 관련성 필터를 통과한 근거를 점수순으로 선택한다.
+2. 전체가 토큰 한도 안에 들어가면 그대로 사용한다. 33KB나 고정 문자 한도로 재축소하지 않는다.
+3. 부족하면 상위 근거 원문을 먼저 보존하고, 처음 넘치는 근거의 검색 위치 중심 발췌 크기를 탐색한다.
+4. 경계 근거 이후 하위 결과는 제외한다. 짧은 하위 문서를 더 넣으려고 상위 근거를 희생하거나 균등 분배하지 않는다.
+5. `reversePacking`은 citation 표시 순서만 바꾸며 선택 우선순위는 바꾸지 않는다.
 
-### 10.2 Upstream body byte budget
+Trace에는 `context_selection_policy=ranked_docs_then_token_limit`, `upstream_prompt_budget_policy=context_window_tokens`, `estimated_input_tokens`, `context_window_hard_tokens`, included/clipped/omitted count가 남는다. 문자·byte 예산 필드는 `null`이다. byte 크기는 진단용으로만 기록한다.
 
-`src/ragPromptBudget.ts`의 `fitRagBodyToByteBudget()`는 adaptive context와 별개로 최종 upstream JSON body byte 크기를 제한한다. byte는 `Buffer.byteLength(JSON.stringify(body), 'utf8')`로 측정한다.
+### 10.3 전송과 이어쓰기
 
-기본 hard budget은 `rag.upstreamMaxBytes = 100 * 1024`이다. 내부 target은 hard budget의 85%다. 즉 100KB 설정이라면 target은 약 87KB다. target을 쓰는 이유는 JSON escape, provider adapter transform, proxy buffering, header와 기타 margin을 고려해 hard limit 직전까지 채우지 않기 위해서다.
+사전 조립된 RAG와 서버 측 조립 RAG 모두에 토큰 정책을 적용한다. streaming, non-stream 응답, 이어쓰기, 오류 복구 전송 직전에도 검사한다. IPC 사전 조립에서는 나중에 삽입될 continuation protocol 크기를 예약한다.
 
-### 10.3 RAG context 축소 알고리즘
+현재 질문·필수 메시지·도구 자체가 너무 크거나 이어쓰기 입력이 한도를 넘으면 `context_window_input_too_large`(413)로 차단한다. 입력을 byte 한도에 맞추기 위해 질문을 자르거나 history를 자동 제거하지 않는다.
 
-body가 target보다 크면 RAG context 예산을 다음 비율로 줄인다.
+### 10.4 유지되는 제한과 추정의 한계
 
-```text
-1.0, 0.85, 0.7, 0.55, 0.42, 0.32, 0.24, 0.18,
-0.13, 0.1, 0.075, 0.05, 0.035, 0.025
-```
+`rag.upstreamMaxBytes`와 기존 `ragPromptBudget.ts` helper는 비-RAG 채팅·공용 LLM 작업의 호환성을 위해 유지한다. Provider의 수신 body 제한과 MCP hit당 문자 제한도 유지한다.
 
-각 ratio에서 `contextMaxCharsTotal`과 `contextDocsMaxChars`를 줄이고 `buildContextPackage()`를 다시 실행한다. 다시 만든 context를 base body에 주입하고 JSON byte를 측정한다. target 이하가 되면 즉시 반환한다.
-
-target에는 못 들어가지만 hard budget인 100KB 이하라면 best candidate를 사용할 수 있다. hard budget도 넘으면 history compaction 단계로 넘어간다.
-
-### 10.4 History compaction
-
-`fitHistoryToByteBudget()`는 RAG context 축소만으로 부족할 때 실행된다. 이 과정은 LLM 호출 없이 deterministic하게 수행된다.
-
-보존 규칙은 다음과 같다.
-
-- 마지막 user message는 항상 원문 보존한다.
-- system message는 보존한다.
-- 이전 user/assistant message만 summary 또는 omission 대상이다.
-
-시도 순서는 다음과 같다.
-
-```text
-preserveVariants = [4, 2, 0]
-summaryVariants = [4000, 2400, 1200, 600, 0]
-```
-
-즉 최근 history message 4개, 2개, 0개 보존을 차례대로 시도하고, 오래된 message summary 크기를 4000자부터 0자까지 줄인다. summary는 새 system message로 삽입된다. summary 본문은 각 message를 `N. role: clipped text` 형태로 정리하며, 공백을 정규화하고 한 message당 대략 360자 이내로 자른다.
-
-### 10.5 RAG 제거 후 재시도
-
-RAG context를 줄이고 history도 줄였는데 hard budget을 넘으면 `finalWithoutContext()`가 RAG context를 제거한다. 그 후 history compaction을 다시 실행한다. 이 경로는 근거 품질을 포기하더라도 upstream proxy timeout을 방지하기 위한 최후의 정상 전송 경로다.
-
-### 10.6 Local 413
-
-현재 user message와 필수 system message만 남겼는데도 hard budget을 넘으면 자동으로 user 입력을 자르지 않는다. 대신 local 413 error를 반환한다.
-
-error shape는 다음과 같다.
-
-```json
-{
-  "status": 413,
-  "code": "upstream_body_too_large",
-  "message": "Current user message exceeds upstream body budget (...)"
-}
-```
-
-Provider는 이 error를 받으면 upstream을 호출하지 않고 JSON error를 반환한다. 이는 최신 user intent를 훼손하지 않기 위한 안전 장치다.
+토큰 계산과 모델명 매핑은 추정이다. 실제 tokenizer나 서버 배포 한도가 다를 수 있어 기존 upstream context capacity 400/413 복구 경로를 유지한다. 외부 프록시가 별도 byte 상한을 강제하면 프록시 설정도 확인해야 한다.
 
 ---
 
@@ -623,7 +575,7 @@ Provider는 이 error를 받으면 upstream을 호출하지 않고 JSON error를
 
 이 저장소에서 compaction은 두 가지로 구분해야 한다.
 
-첫째, upstream body budget fitting의 deterministic compaction이다. 이는 `src/ragPromptBudget.ts`에서 실행되며 RAG context clipping/omission과 history summary를 통해 JSON byte를 줄인다. LLM을 호출하지 않는다.
+첫째, 비-RAG·공용 작업의 deterministic body compaction이다. `src/ragPromptBudget.ts`의 byte fitting/helper가 담당하며 일반 Chat RAG에는 적용하지 않는다. Chat RAG의 토큰 초과 시 발췌·하위 근거 제외도 LLM 없이 수행하지만 byte fitting과는 별개이다.
 
 둘째, context capacity error fallback의 LLM compaction이다. 이는 upstream이 400 또는 413 계열 context length error를 반환했을 때, selected RAG hit를 upstream LLM으로 압축해 재시도하는 경로다. `src/contextCompactor.ts`와 `completeCompactRagErrorFallback()`가 담당한다.
 
@@ -772,8 +724,9 @@ RAG 구현은 여러 smoke script로 검증된다. package script 기준 주요 
 | `smoke:rag-llm-qa` | RAG 기반 LLM QA 경로 |
 | `smoke:rag-chat-40-docs` | 많은 RAG 문서에서 included/omitted/trace 일관성 |
 | `smoke:rag-upstream-error-fallback` | upstream context error fallback |
-| `smoke:rag-upstream-prompt-budget` | upstream body byte budget, RAG 축소, history compaction, local 413 |
-| `smoke:rag-large-stream-budget` | streaming RAG에서 budget trace와 non-stream SSE replay |
+| `smoke:rag-upstream-prompt-budget` | 기존 byte budget helper와 history compaction 호환 회귀 |
+| `smoke:rag-large-stream-budget` | 33KB 초과 RAG의 streaming·이어쓰기·JSON 호환 전송, token 초과 차단 |
+| `smoke:rag-context-window` | 문서 수, 순위 보존, 토큰 예산, 모델명 추정, 이미지·도구·출력 예약 |
 | `smoke:rag-eval-suite` | RAG 평가 fixture |
 | `smoke:rag-chat-40-docs:real` | 실제 LLM 기반 40문서 RAG |
 | `smoke:rag-chat-40-docs:real-natural` | 자연 질의 기반 실제 LLM RAG |
@@ -789,19 +742,15 @@ RAG 구현은 여러 smoke script로 검증된다. package script 기준 주요 
 
 `benchmark:wiki-search-runtime`은 fixture 생성부터 search projection queue, tokenizer-aware chunking, LanceDB generation write와 검색까지 product core path를 측정한다. `benchmark:wiki-search-fusion`은 ANN/BM25/n-gram/graph/RRF 채널별 품질과 지연을 측정한다.
 
-### 13.2 Upstream prompt budget test
+### 13.2 토큰 예산과 기존 helper 회귀
 
-`scripts/smoke-rag-upstream-prompt-budget.ts`는 100KB upstream body budget의 핵심 regression test다. 이 test는 다음을 확인한다.
+`scripts/smoke-rag-context-window.ts`는 33KB 초과 20개 근거의 전체 포함, 작은 context에서 순위 보존·경계 발췌, 프로필 없는 모델명 추정, 이미지·도구·출력 예약, IPC continuation 예약, 입력 초과 차단을 확인한다. Worker가 요청의 도구와 출력 설정까지 계산하는지도 검증한다.
 
-1. default upstream max가 `100 * 1024`인지 확인한다.
-2. explicit 300000 byte 설정에서는 기존 대형 RAG body fitting이 budget 안에 들어오는지 확인한다.
-3. 23개 이상의 RAG 문서와 긴 history가 있을 때 최종 body가 100KB 이하인지 확인한다.
-4. RAG 축소만으로 부족하면 `history_compaction_applied` trace가 true인지 확인한다.
-5. current user message가 너무 크면 local 413 error가 반환되는지 확인한다.
+`scripts/smoke-rag-upstream-prompt-budget.ts`는 일반 Chat RAG의 현재 정책이 아니라 기존 byte fitting helper와 history compaction의 호환성을 검증한다.
 
-### 13.3 Streaming budget test
+### 13.3 실제 전송 회귀
 
-`scripts/smoke-rag-large-stream-budget.ts`는 streaming 요청에서 큰 RAG prompt가 있을 때 upstream에는 non-stream으로 보내고, provider가 SSE text를 replay하는 경로를 검증한다. 또한 `X-Rag-Trace` header에 `history_compaction_applied` 필드가 포함되는지도 확인한다.
+`scripts/smoke-rag-large-stream-budget.ts`는 33KB 초과 RAG의 streaming·이어쓰기·non-stream 응답을 로컬 mock upstream으로 확인한다. 첫 delta를 지연 없이 전달하고 JSON 응답도 SSE와 호환되어야 한다. 추정 입력 한도 초과는 upstream 호출 전에 차단하며, 비-RAG의 기존 byte 제한은 유지되어야 한다.
 
 ### 13.4 UI static smoke
 
@@ -849,7 +798,7 @@ RAG timeout이나 proxy timeout을 분석할 때는 세 가지 body 크기를 �
 
 ## 결론
 
-사유 기록의 RAG 구현은 단순 검색 주입 방식이 아니라, SQLite 문서·상태 저장소, LanceDB BM25/n-gram/ANN/graph 검색과 weighted RRF, citation-aware context assembler, adaptive token budget, upstream JSON byte budget, deterministic history compaction, LLM context compaction fallback, long-context synthesis가 결합된 다층 파이프라인이다.
+사유 기록의 RAG 구현은 단순 검색 주입 방식이 아니라, SQLite 문서·상태 저장소, LanceDB BM25/n-gram/ANN/graph 검색과 weighted RRF, citation-aware context assembler, 검색 순위 우선의 문서 수·모델 입력 토큰 예산, LLM context compaction fallback, long-context synthesis가 결합된 다층 파이프라인이다.
 
 이 구조의 핵심 장점은 로컬 환경에서 검색 품질과 운영 안정성을 동시에 추구한다는 점이다. BM25와 n-gram은 빠르고 안정적인 lexical recall을 제공하고, semantic ANN과 graph는 의미·관계 기반 recall을 보강하며 weighted RRF가 모델 rerank 없이 결과를 결합한다. context assembler는 citation id를 유지하여 답변 검증과 UI citation modal을 가능하게 한다. prompt budget fitter는 proxy 앞단 운영에서 문제가 되는 대형 upstream body를 RAG context 축소와 history compaction으로 제어한다.
 

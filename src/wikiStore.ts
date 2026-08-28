@@ -48,6 +48,7 @@ const DEFAULT_WIKI_CONFIG = Object.freeze({
   searchSchemaVersion: 2,
   annEnabled: true,
   annLimit: 60,
+  annRefineFactor: 10,
   ngramLimit: 40,
   exactLimit: 20,
   graphEnabled: true,

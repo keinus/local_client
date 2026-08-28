@@ -2719,7 +2719,8 @@ function registerIpc({
             upstreamConfig.modelMeta,
             upstreamConfig.modelOverrides
           ),
-          maxOutputTokens: body.max_tokens,
+          requestBody: body,
+          reserveContinuationProtocol: true,
           model: body.model || upstreamConfig.model,
           stream: body.stream,
           messages,
@@ -2731,6 +2732,9 @@ function registerIpc({
         controller.signal,
         { createMcpClient }
       );
+      if (result?.error) {
+        throw Object.assign(new Error(result.error.message), result.error);
+      }
       return {
         ok: true,
         skipped: false,

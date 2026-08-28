@@ -245,7 +245,8 @@ async function main() {
     `adaptive budget should include all docs, got ${adaptiveResult.ragTrace?.included_count}: ${JSON.stringify(adaptiveResult.ragTrace || {})}`
   );
   assert(adaptiveResult.ragTrace?.compaction_attempted === false, 'adaptive budget should avoid compaction when the model window can hold the context');
-  assert(Number(adaptiveResult.ragTrace?.context_docs_budget || 0) > 3000, 'adaptive docs budget should exceed the legacy configured char budget');
+  assert(adaptiveResult.ragTrace?.context_docs_budget === null, 'RAG should not have a fixed character quota');
+  assert(adaptiveResult.ragTrace?.context_selection_policy === 'ranked_docs_then_token_limit', 'RAG should use ranked docs and the model token limit');
 
   const topKContextResult = await runWorker({
     dataRoot,

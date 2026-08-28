@@ -3,7 +3,9 @@ const crypto = require('node:crypto');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 const { buildContextPackage, injectAfterFirstSystem } = require('./contextAssembler');
-const { fitChatBodyToByteBudget, fitRagBodyToByteBudget, normalizeUpstreamMaxBudget, prepareUpstreamJsonBody } = require('./ragPromptBudget');
+const { fitChatBodyToByteBudget, normalizeUpstreamMaxBudget, prepareUpstreamJsonBody } = require('./ragPromptBudget');
+const { fitRagBodyToContextWindow, forwardChatBody } = require('./ragContextBudget');
+const { createContinuationSentinel, shouldUseContinuationProtocol, withContinuationProtocolMessages } = require('./chatContinuation');
 const { compactHitsForContext, normalizeCompactionSettings } = require('./contextCompactor');
 const { normalizeError } = require('./errors');
 const { installEmbeddingHost } = require('./embeddingHost');
@@ -15,7 +17,7 @@ const { resolveOpenAiModelProfile } = require('./openAiModelProfile');
 const { transformChatBodyForModel } = require('./openAiModelTransform');
 const { getUpstreamLlmClient } = require('./upstreamLlmClient');
 const { shiftSseFrames, extractSseDataLines } = require('./sse');
-const { contextWindowState, contextWindowTooLargeError } = require('./contextWindow/requestPreflight');
+const { contextWindowState, contextWindowTooLargeError, traceForContextWindow } = require('./contextWindow/requestPreflight');
 const { sanitizeChatAttachmentMetadata } = require('./attachmentStore');
 const { assistantPartsFromMessage, messageReasoningText, textFromTextPartsOnly } = require('./thinkingContent');
 const {
@@ -394,10 +396,10 @@ function compactRagTraceForHeader(trace: any = {}) {
     clipped_count: Number(trace.clipped_count || 0),
     omitted_count: Number(trace.omitted_count || 0),
     context_chars: Number(trace.context_chars || 0),
-    context_docs_budget: Number(trace.context_docs_budget || 0),
-    context_total_budget: Number(trace.context_total_budget || 0),
-    upstream_prompt_budget_bytes: Number(trace.upstream_prompt_budget_bytes || 0),
-    upstream_prompt_budget_target_bytes: Number(trace.upstream_prompt_budget_target_bytes || 0),
+    context_docs_budget: trace.upstream_prompt_budget_policy === 'context_window_tokens' ? null : Number(trace.context_docs_budget || 0),
+    context_total_budget: trace.upstream_prompt_budget_policy === 'context_window_tokens' ? null : Number(trace.context_total_budget || 0),
+    upstream_prompt_budget_bytes: trace.upstream_prompt_budget_policy === 'context_window_tokens' ? null : Number(trace.upstream_prompt_budget_bytes || 0),
+    upstream_prompt_budget_target_bytes: trace.upstream_prompt_budget_policy === 'context_window_tokens' ? null : Number(trace.upstream_prompt_budget_target_bytes || 0),
     upstream_prompt_original_estimated_bytes: Number(trace.upstream_prompt_original_estimated_bytes || 0),
     upstream_prompt_estimated_bytes: Number(trace.upstream_prompt_estimated_bytes || 0),
     upstream_prompt_budget_applied: trace.upstream_prompt_budget_applied === true,
@@ -415,6 +417,12 @@ function compactRagTraceForHeader(trace: any = {}) {
     mcp_search: compactMcpSearchTrace(trace.mcp_search),
     timings: trace.timings && typeof trace.timings === 'object' ? trace.timings : {},
     adaptive_context_window: Boolean(trace.adaptive_context_window),
+    context_selection_policy: String(trace.context_selection_policy || ''),
+    context_window_policy: String(trace.context_window_policy || ''),
+    upstream_prompt_budget_policy: String(trace.upstream_prompt_budget_policy || ''),
+    context_window_hard_tokens: Number(trace.context_window_hard_tokens || 0),
+    context_window_output_reserve_tokens: Number(trace.context_window_output_reserve_tokens || 0),
+    estimated_input_tokens: Number(trace.estimated_input_tokens || 0),
     context_window_fit: Boolean(trace.context_window_fit),
     model_context_tokens: Number(trace.model_context_tokens || 0),
     input_budget_tokens: Number(trace.input_budget_tokens || 0),
@@ -921,41 +929,6 @@ function createAbortError(reason = 'aborted') {
   return err;
 }
 
-function createContinuationSentinel(reqId) {
-  const safeReqId = String(reqId || '')
-    .replace(/[^A-Za-z0-9_-]/g, '')
-    .slice(0, 48);
-  const nonce = crypto.randomBytes(8).toString('hex');
-  return `<<<LOCAL_RAG_CONTINUE:${safeReqId || 'req'}:${nonce}>>>`;
-}
-
-function continuationProtocolMessage(sentinel) {
-  return {
-    role: 'system',
-    content: formatPrompt('provider/continuation-protocol.system.md', { sentinel })
-  };
-}
-
-function shouldUseContinuationProtocol(body, agenticEnabled) {
-  if (agenticEnabled) return false;
-  const metadata = body?.metadata?.continuation_protocol || body?.metadata?.continuationProtocol || {};
-  if (metadata?.enabled === false) return false;
-  if (body?.tool_choice != null || body?.toolChoice != null) return false;
-  if (Array.isArray(body?.tools) && body.tools.length > 0) return false;
-  const formatType = String(body?.response_format?.type || body?.responseFormat?.type || '').trim();
-  if (formatType && formatType !== 'text') return false;
-  return true;
-}
-
-function withContinuationProtocolMessages(messages, continuationSpec: any = null) {
-  const baseMessages = Array.isArray(messages) ? messages : [];
-  const sentinel = String(continuationSpec?.sentinel || '').trim();
-  if (!sentinel) return [...baseMessages];
-  if (baseMessages.some((msg) => msg?.role === 'system' && String(msg?.content || '').includes(sentinel))) {
-    return [...baseMessages];
-  }
-  return injectAfterFirstSystem(baseMessages, continuationProtocolMessage(sentinel));
-}
 
 const SENTINEL_BOUNDARY_NEWLINES_RE = /(?:(?:\r\n|\r|\n)[ \t]*){1,2}$/;
 
@@ -1438,7 +1411,8 @@ async function fetchCompletionPayload({
   signal,
   onAttempt,
   apiPaths = null,
-  ragConfig = null
+  ragConfig = null,
+  ragContextOnly = false
 }) {
   const upstreamResult = await fetchUpstreamChatCompletion({
     baseUrl,
@@ -1448,7 +1422,8 @@ async function fetchCompletionPayload({
     signal,
     onAttempt,
     apiPaths,
-    ragConfig
+    ragConfig,
+    ragContextOnly
   });
   const completion = upstreamResult.completion;
   return {
@@ -1468,12 +1443,12 @@ function localUpstreamInputTooLarge(error) {
   return err;
 }
 
-function prepareBudgetedAttemptBody(requestBody, { modelProfile, ragConfig }: any = {}) {
-  const transformed = transformChatBodyForModel(requestBody, {
+function prepareBudgetedAttemptBody(requestBody, { modelProfile, ragConfig, ragContextOnly = false }: any = {}) {
+  const transformed = transformChatBodyForModel({ ...requestBody, stream: true }, {
     profile: modelProfile,
     includeDefaultExtraBody: true
   }).body;
-  const budgeted = fitChatBodyToByteBudget({
+  const budgeted = ragContextOnly ? { body: transformed, error: null } : fitChatBodyToByteBudget({
     body: transformed,
     ragConfig: ragConfig || {},
     trace: {}
@@ -1499,6 +1474,7 @@ async function completeNonStreamWithContinuation({
   onContinue,
   continuationSpec = null,
   ragConfig = null,
+  ragContextOnly = false,
   apiPaths = null
 }) {
   const sentinel = String(continuationSpec?.sentinel || '').trim();
@@ -1514,12 +1490,13 @@ async function completeNonStreamWithContinuation({
     const out = await fetchCompletionPayload({
       baseUrl,
       token,
-      upstreamBody: prepareBudgetedAttemptBody(requestBody, { modelProfile, ragConfig }),
+      upstreamBody: prepareBudgetedAttemptBody(requestBody, { modelProfile, ragConfig, ragContextOnly }),
       modelProfile,
       signal,
       onAttempt,
       apiPaths,
-      ragConfig
+      ragConfig,
+      ragContextOnly
     });
     if (!out.completion.ok) {
       return {
@@ -1746,6 +1723,7 @@ async function relayStreamWithContinuation({
   continuationSpec = null,
   deferEnd = false,
   ragConfig = null,
+  ragContextOnly = false,
   apiPaths = null
 }) {
   const sentinel = String(continuationSpec?.sentinel || '').trim();
@@ -1774,14 +1752,15 @@ async function relayStreamWithContinuation({
       const upstreamResult = await fetchUpstreamChatCompletion({
         baseUrl,
         token,
-        upstreamBody: prepareBudgetedAttemptBody(requestBody, { modelProfile, ragConfig }),
+        upstreamBody: prepareBudgetedAttemptBody(requestBody, { modelProfile, ragConfig, ragContextOnly }),
         modelProfile,
         signal,
         onAttempt,
         onEvent: relay.onEvent,
         onActivity: onStreamActivity,
         apiPaths,
-        ragConfig
+        ragConfig,
+        ragContextOnly
       });
       completion = upstreamResult.completion;
     } catch (err) {
@@ -1864,7 +1843,8 @@ async function fetchUpstreamChatCompletion({
   onEvent = null,
   onActivity = null,
   apiPaths = null,
-  ragConfig = null
+  ragConfig = null,
+  ragContextOnly = false
 }) {
   const urls = buildChatCompletionUrls(baseUrl, apiPaths);
   if (!urls.length) {
@@ -1874,10 +1854,20 @@ async function fetchUpstreamChatCompletion({
   const url = urls[0];
   onAttempt?.(url);
   const budget = normalizeUpstreamMaxBudget(ragConfig || {});
-  const prepared = prepareUpstreamJsonBody({
+  const outboundBody = {
     ...(upstreamBody && typeof upstreamBody === 'object' ? upstreamBody : {}),
     stream: true
-  }, { maxBytes: budget.maxBytes });
+  };
+  const contextState = contextWindowState({
+    body: outboundBody,
+    model: outboundBody.model,
+    modelProfile,
+    autoCompactThreshold: ragConfig?.autoCompactThreshold
+  });
+  if (contextState.hard) throw contextWindowTooLargeError(contextState);
+  const prepared = ragContextOnly
+    ? { json: JSON.stringify(outboundBody) }
+    : prepareUpstreamJsonBody(outboundBody, { maxBytes: budget.maxBytes });
   const completion = await getUpstreamLlmClient().request({
     url,
     headers: {
@@ -1898,54 +1888,23 @@ async function fetchUpstreamChatCompletion({
 }
 
 function buildUpstreamBody(body, ragEnabled, opts: any = {}) {
-  const forwarded = {
-    model: body.model,
-    messages: body.messages,
-    stream: Boolean(body.stream)
-  };
-
-  const forwardKeys = [
-    'temperature',
-    'top_p',
-    'max_tokens',
-    'max_completion_tokens',
-    'stop',
-    'n',
-    'presence_penalty',
-    'frequency_penalty',
-    'logit_bias',
-    'user',
-    'seed',
-    'response_format',
-    'tools',
-    'tool_choice',
-    'parallel_tool_calls',
-    'logprobs',
-    'top_logprobs',
-    'service_tier',
-    'stream_options'
-  ];
-  for (const key of forwardKeys) {
-    if (body[key] != null) forwarded[key] = body[key];
-  }
+  const forwarded = forwardChatBody(body);
 
   if (!ragEnabled) {
     return forwarded;
   }
 
-  const budgeted = fitRagBodyToByteBudget({
+  const budgeted = fitRagBodyToContextWindow({
     baseBody: forwarded,
     docHits: opts.docHits || [],
-    budgets: {
-      contextMaxCharsTotal: Number(opts.contextMaxCharsTotal || 64000),
-      contextDocsMaxChars: Number(opts.contextDocsMaxChars || 52000)
-    },
+    modelProfile: opts.modelProfile || {},
     ragConfig: opts.ragConfig || {},
     trace: opts.trace || {}
   });
   if (opts.trace && typeof opts.trace === 'object') {
     Object.assign(opts.trace, budgeted.trace || {});
   }
+  if (budgeted.error) throw Object.assign(new Error(budgeted.error.message), budgeted.error);
   return budgeted.body;
 }
 
@@ -2246,6 +2205,7 @@ async function completeCompactRagErrorFallback({
     onContinue,
     continuationSpec,
     ragConfig,
+    ragContextOnly: true,
     apiPaths
   });
   return {
@@ -2416,6 +2376,7 @@ async function completeLongContextRagSynthesis({
         onAttempt,
         onContinue: (count, reason) => onContinue?.(`group-${index + 1}:${count}`, reason),
         ragConfig,
+        ragContextOnly: true,
         apiPaths
       });
       if (!groupResult.ok) return groupResult;
@@ -2451,6 +2412,7 @@ async function completeLongContextRagSynthesis({
     onContinue: (count, reason) => onContinue?.(`final:${count}`, reason),
     continuationSpec,
     ragConfig,
+    ragContextOnly: true,
     apiPaths
   });
   if (!finalResult.ok) return finalResult;
@@ -2986,6 +2948,7 @@ function startProviderServer(options) {
       body.stream = true;
     }
     const preRagEnabled = Boolean(ragEnabled && !agenticEnabled && !ragAlreadyApplied);
+    const ragContextOnly = Boolean(ragEnabled && !agenticEnabled);
     const continuationSpec = shouldUseContinuationProtocol(body, agenticEnabled)
       ? { sentinel: createContinuationSentinel(reqId) }
       : null;
@@ -3157,10 +3120,10 @@ function startProviderServer(options) {
                 wikiConfig: live.wikiConfig,
                 upstreamConfig: live.upstreamConfig,
                 modelProfile,
-                maxOutputTokens: body.max_tokens,
+                requestBody: forwardChatBody(body),
                 model: body.model,
                 stream: body.stream,
-                messages: body.messages,
+                messages: withContinuationProtocolMessages(body.messages, continuationSpec),
                 budgets: live.ragBudgets
               },
               requestSignal,
@@ -3185,7 +3148,7 @@ function startProviderServer(options) {
         ...buildUpstreamBody(body, false),
         messages: Array.isArray(ragResult?.messages) ? ragResult.messages : body.messages
       };
-      const budgetedUpstreamBody = agenticEnabled
+      const budgetedUpstreamBody = agenticEnabled || ragContextOnly
         ? { body: upstreamBody, trace: ragTrace, error: null }
         : fitChatBodyToByteBudget({
             body: upstreamBody,
@@ -3196,6 +3159,24 @@ function startProviderServer(options) {
       ragTrace = budgetedUpstreamBody.trace && typeof budgetedUpstreamBody.trace === 'object'
         ? budgetedUpstreamBody.trace
         : ragTrace;
+      if (ragContextOnly) {
+        upstreamBody = {
+          ...upstreamBody,
+          messages: withContinuationProtocolMessages(upstreamBody.messages, continuationSpec)
+        };
+        const checkedBody = prepareBudgetedAttemptBody(upstreamBody, { modelProfile, ragConfig: live.ragConfig, ragContextOnly });
+        const contextState = contextWindowState({ body: checkedBody, model: checkedBody.model, modelProfile, autoCompactThreshold: live.ragConfig?.autoCompactThreshold });
+        ragTrace = {
+          ...ragTrace,
+          ...traceForContextWindow(contextState),
+          context_window_hard_tokens: Math.ceil(contextState.thresholds.hard),
+          estimated_total_input_tokens: contextState.estimatedInputTokens,
+          upstream_prompt_budget_policy: 'context_window_tokens',
+          upstream_prompt_budget_bytes: null,
+          upstream_prompt_budget_target_bytes: null,
+          upstream_prompt_estimated_bytes: Buffer.byteLength(JSON.stringify(checkedBody), 'utf8')
+        };
+      }
       if (ragEnabled) {
         const updatedTraceHeader = ragTraceHeaderValue(ragTrace);
         if (updatedTraceHeader) res.setHeader('X-Rag-Trace', updatedTraceHeader);
@@ -3524,7 +3505,7 @@ function startProviderServer(options) {
             return;
           }
           if (isStream) {
-            const budgetedRagStream = ragEnabled && ragTrace?.upstream_prompt_budget_applied === true;
+            const budgetedRagStream = ragContextOnly;
             if (budgetedRagStream) {
               ragTrace = {
                 ...ragTrace,
@@ -3553,6 +3534,7 @@ function startProviderServer(options) {
               continuationSpec,
               deferEnd: true,
               ragConfig: live.ragConfig,
+              ragContextOnly,
               apiPaths: live.apiPaths
             });
             const completedStreamMode = streamed.transportMode === 'json_sse_compat'
@@ -3589,6 +3571,7 @@ function startProviderServer(options) {
             onContinue,
             continuationSpec,
             ragConfig: live.ragConfig,
+            ragContextOnly,
             apiPaths: live.apiPaths
           });
           if (!completed.ok) {
@@ -3871,6 +3854,7 @@ module.exports = {
     validateRequestBody,
     readBody,
     buildUpstreamBody,
+    prepareBudgetedAttemptBody,
     extractTextContent,
     sanitizeChatAttachmentList,
     resolveKbSelection,

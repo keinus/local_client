@@ -79,6 +79,7 @@ function defaultConfig() {
       searchSchemaVersion: 2,
       annEnabled: true,
       annLimit: 60,
+      annRefineFactor: 10,
       ngramLimit: 40,
       exactLimit: 20,
       graphEnabled: true,
@@ -440,6 +441,7 @@ function validateRuntimeConfig(config) {
     assertNumberRange(config.wiki[key] ?? fallback, `wiki.${key}`, 1, 1000);
   }
   assertNumberRange(config.wiki.rrfK ?? 60, 'wiki.rrfK', 1, 1000);
+  assertIntegerInRange(config.wiki.annRefineFactor ?? 10, 'wiki.annRefineFactor', 1, 100);
   for (const [key, fallback] of Object.entries({
     annWeight: 1, bm25Weight: 0.85, ngramWeight: 0.7, exactWeight: 1.2, graphWeight: 0.2
   })) assertNumberRange(config.wiki[key] ?? fallback, `wiki.${key}`, 0, 10);

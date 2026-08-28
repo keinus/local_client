@@ -390,8 +390,8 @@ Timeout, 사용자 취소, 잘못된 SSE, 연결 오류가 발생하면 현재 �
 | 설정 | 기본값 | 설명 |
 | --- | ---: | --- |
 | `enabledDefault` | `true` | Provider request metadata가 없을 때 RAG 기본 on/off |
-| `contextMaxCharsTotal` | `64000` | 전체 context 문자 budget |
-| `contextDocsMaxChars` | `52000` | 문서 context 문자 budget |
+| `contextMaxCharsTotal` | `64000` | 공용 context 조립의 문자 budget. 일반 Chat RAG의 고정 상한으로는 사용하지 않음 |
+| `contextDocsMaxChars` | `52000` | 공용 문서 조립의 문자 budget. 일반 Chat RAG의 고정 상한으로는 사용하지 않음 |
 | `docTopKDefault` | `20` | 기본 통합 근거 Top-K이자 최종 context chunk 수 |
 | `mcpSearchEnabled` | `true` | 승인된 읽기 전용 MCP 데이터 검색을 Chat RAG에 포함 |
 | `mcpSearchMaxServers` | `4` | 한 요청에서 검색할 MCP server 상한 |
@@ -400,6 +400,10 @@ Timeout, 사용자 취소, 잘못된 SSE, 연결 오류가 발생하면 현재 �
 | `mcpSearchMaxCharsPerHit` | `6000` | MCP 근거 한 건의 최대 문자 수 |
 | `reversePacking` | `true` | 최종 rendering 순서 |
 | `wiki.includeNeedsRefreshInRag` | `false` | `갱신 필요`/충돌 Wiki를 RAG에 포함하는 고급 호환 옵션. 일반 사용에는 권장하지 않음 |
+
+일반 Chat RAG는 요청의 `doc_top_k` 또는 `docTopKDefault`를 최대 근거 수로 사용합니다. 관련성 필터를 통과한 상위 결과가 모델 입력 한도에 들어가면 모두 포함하며, `rag.upstreamMaxBytes`(예: 33KB)나 고정 문자 예산으로 다시 줄이지 않습니다. 이 바이트 설정은 비-RAG 채팅과 공용 LLM 작업의 기존 제한으로 유지됩니다. Provider의 수신 요청 크기 제한도 그대로 유지됩니다.
+
+모델 한도는 기존 `contextWindow` 추정 코드의 프로필 → 모델명 매핑 → 기본값 순서를 사용합니다. 메시지·이미지·도구 정의·응답 형식·모델별 변환을 계산하고, 출력 예약과 기존 안전 여유를 제외한 입력 한도 안에서 검색 점수가 높은 근거를 우선 보존합니다. 부족하면 마지막으로 들어갈 근거만 발췌하고 그 아래 순위는 제외합니다. 현재 질문이나 필수 입력 자체가 너무 크면 자르지 않고 `context_window_input_too_large`(413)를 반환합니다. 전송 직전과 이어쓰기에서도 검사하며, 서버가 실제 context 부족을 반환하는 경우의 기존 복구 경로는 유지됩니다. 추정치는 서버의 정확한 tokenizer/실제 배포 한도를 보장하지 않습니다.
 
 ### Context compaction
 
@@ -457,6 +461,7 @@ Wiki 검색은 기본적으로 LanceDB hybrid backend를 사용합니다. SQLite
 | lexical-first projection | `true` |
 | projection pipeline depth | `2` |
 | ANN candidate limit | `60` |
+| ANN refine factor (`wiki.annRefineFactor`) | `10` (정수 `1~100`) |
 | BM25 candidate limit | `40` |
 | n-gram candidate limit | `40` |
 | graph candidate limit | `60` |
@@ -476,6 +481,8 @@ Admin의 `Embedding 준비`는 사용자가 눌렀을 때만 모델을 미리 �
 Wiki가 생성·수정·삭제되면 `search_index_sync_queue`에 revision/hash가 기록됩니다. 기본 `after_commit` 모드에서는 전용 utility process가 chunk/vector/edge를 기록하고 head를 마지막에 commit합니다. 증분 drain이 끝나면 FTS가 새 행을 포함하도록 active generation을 optimize합니다. 앱 재시작 때 남은 queue도 이어서 처리하며, `manual`에서는 Admin의 projection drain/rebuild 실행 전까지 보존합니다. 제거된 vector 전용 DB table, IPC와 설정 이름은 사용하지 않습니다.
 
 ### LanceDB hybrid + weighted RRF 검색
+
+`wiki.annRefineFactor`는 PQ 근사 검색 뒤 원본 벡터로 재검사할 후보 배수입니다. 기본값 `10`은 ANN 요청 후보 수의 최대 10배를 재검사하며, 기존 `app-config.json`에 키가 없어도 적용됩니다. 검색 시 사용하는 값이므로 인덱스를 다시 만들 필요는 없습니다. 더 큰 값은 지연을 늘릴 수 있으며 최종 반환 문서 수와 RAG 컨텍스트 예산은 그대로 유지됩니다. 이전 재검사량으로 되돌리려면 `2`를 설정합니다.
 
 BM25, n-gram, ANN을 병렬 실행하고 lexical seed를 먼저 RRF로 합친 뒤 graph를 확장합니다. 마지막 weighted RRF가 문서 순위를 결정하며 exact identifier 채널은 별도 가중치를 받습니다. ANN을 사용할 수 없으면 BM25, n-gram, exact, graph만으로 같은 검색 계약을 유지합니다.
 
