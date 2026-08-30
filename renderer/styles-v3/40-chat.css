@@ -1,6 +1,6 @@
 /* Chat workspace: conversation rail, runtime controls, transcript, composer. */
 #view-workspace {
-  color-scheme: dark;
+  color-scheme: light;
   color: var(--v3-text);
   background: var(--v3-bg);
 }
@@ -39,7 +39,7 @@
   border: 0;
   border-right: 1px solid var(--v3-line);
   border-radius: 0;
-  background: var(--v3-nav);
+  background: var(--v3-surface);
 }
 
 .workspace-rail-header {
@@ -50,7 +50,7 @@
   margin: 0 -12px;
   padding: 18px 16px 14px;
   border-bottom: 1px solid var(--v3-line);
-  background: var(--v3-nav);
+  background: var(--v3-surface);
 }
 
 .workspace-rail-heading {
@@ -392,7 +392,7 @@
   gap: 12px;
   padding: 9px 18px;
   border-bottom: 1px solid var(--v3-line);
-  background: rgba(12, 17, 24, 0.96);
+  background: color-mix(in srgb, var(--v3-surface) 96%, transparent);
 }
 
 .conversation-stage-head > div:first-child {
@@ -672,7 +672,7 @@
 #view-workspace .workspace-focused-shell .workspace-conversation-rail {
   gap: 0;
   padding: 0;
-  background: var(--v3-nav);
+  background: var(--v3-surface);
   transition: opacity var(--v3-motion-fast) var(--v3-ease);
 }
 

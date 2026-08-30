@@ -129,7 +129,12 @@ function createAdminView({
     admin.innerHTML = `
       <div class="admin-shell admin-control-deck">
         ${adminCommandBarHtml()}
-        <button type="button" id="adminNavigationToggle" class="admin-navigation-toggle" aria-controls="adminNavigation" aria-expanded="false">설정 메뉴</button>
+        <button type="button" id="adminNavigationToggle" class="admin-navigation-toggle" aria-controls="adminNavigation" aria-expanded="false" aria-label="설정 메뉴 열기" title="설정 메뉴">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M4 6h16M4 12h16M4 18h16"></path>
+          </svg>
+          <span class="sr-only">설정 메뉴</span>
+        </button>
         <div class="admin-deck-layout">
           <aside id="adminNavigation" class="admin-navigation" aria-label="관리 설정">${navigation.adminNavigationHtml(state.adminSection)}</aside>
           <main class="admin-page-host">${pages.map((page) => page.html()).join('')}</main>

@@ -899,6 +899,38 @@ async function main() {
     assert(identicalObservationCount === 4, 'four identical read observations should execute before the repeat guard intervenes');
     assert(identicalObservationResults[4].results[0]?.output?.reason === 'repeated_tool_call_skipped', 'fifth identical read observation should be skipped');
 
+    let identicalFailureCount = 0;
+    const identicalFailureRuntime = new PrivateAgentRuntime({});
+    identicalFailureRuntime.registry = {
+      getEntry() {
+        return { readOnly: true, mutates: false, toolset: 'mcp' };
+      },
+      async execute() {
+        identicalFailureCount += 1;
+        return { ok: false, error: 'MCP error -32601: Method not found' };
+      }
+    };
+    const identicalFailureResults = [];
+    for (let index = 0; index < 3; index += 1) {
+      identicalFailureResults.push(await identicalFailureRuntime.executeToolCalls([{
+        id: `identical-failure-${index}`,
+        name: 'mcp_get_prompt',
+        arguments: {
+          serverId: 'playwright',
+          name: 'browser_navigate',
+          arguments: { url: 'http://localhost:8765/#mapping' }
+        }
+      }], index + 1, 'native'));
+    }
+    assert(identicalFailureCount === 2, 'two identical failed calls should execute before the repeat guard intervenes');
+    assert(identicalFailureResults[0].results[0]?.output?.ok === false, 'first identical failure should reach the tool');
+    assert(identicalFailureResults[1].results[0]?.output?.ok === false, 'second identical failure should reach the tool');
+    const blockedFailure = identicalFailureResults[2].results[0]?.output;
+    assert(blockedFailure?.ok === true, 'third identical failed call should become a non-failing skip result');
+    assert(blockedFailure?.reason === 'repeated_failed_tool_call_skipped', 'third identical failed call should be skipped');
+    assert(blockedFailure?.previousFailureCount === 2, 'skipped failed repeat should expose previous failure count');
+    assert(String(blockedFailure?.previousResultPreview || '').includes('-32601'), 'skipped failed repeat should preserve the previous error preview');
+
     const completionGateRuntime = new PrivateAgentRuntime({});
     completionGateRuntime.messages = [{ role: 'user', content: '프로젝트 설정을 수정해줘.' }];
     completionGateRuntime.workLedger = completionGateRuntime.createEmptyWorkLedger();

@@ -229,6 +229,13 @@ function createMcpToolSearchController() {
         scopeId = next;
         return false;
       }
+      if (scopeId.startsWith('todo:') && next.startsWith('turn:')) {
+        // Completing a todo temporarily falls back to the enclosing turn before
+        // another pending todo becomes active. Keep the previous todo scope so
+        // its revealed tools remain available during that handoff and a later
+        // todo-to-todo transition can still clear them.
+        return false;
+      }
       if (scopeId.startsWith('turn:') && next.startsWith('todo:')) {
         scopeId = next;
         return false;

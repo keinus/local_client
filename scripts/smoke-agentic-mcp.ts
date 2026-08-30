@@ -655,6 +655,12 @@ async function main() {
       runtime.todoStore.set([{ id: 'mcp_scope_a', content: 'Use the searched MCP tool', status: 'in_progress' }]);
       runtime.refreshToolSpecs();
       assert(runtime.toolSpecs.some((row) => row.function?.name === runtimeSearch.loaded[0]), 'first explicit todo should adopt searched MCP schemas');
+      runtime.todoStore.set([
+        { id: 'mcp_scope_a', content: 'Use the searched MCP tool', status: 'completed' },
+        { id: 'mcp_scope_b', content: 'Start a different MCP task', status: 'pending' }
+      ]);
+      runtime.refreshToolSpecs();
+      assert(runtime.toolSpecs.some((row) => row.function?.name === runtimeSearch.loaded[0]), 'completing a todo should preserve searched MCP schemas during the turn fallback');
       runtime.todoStore.set([{ id: 'mcp_scope_b', content: 'Start a different MCP task', status: 'in_progress' }]);
       runtime.refreshToolSpecs();
       assert(!runtime.toolSpecs.some((row) => row.function?.name === runtimeSearch.loaded[0]), 'changing active todos should clear searched MCP schemas');

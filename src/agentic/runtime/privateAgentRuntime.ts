@@ -259,6 +259,7 @@ function parseJsonSafe(value, fallback = null) {
 const REPEATED_MUTATING_TOOL_CALL_BLOCK_AFTER = 2;
 const REPEATED_OBSERVATION_TOOL_CALL_BLOCK_AFTER = 4;
 const REPEATED_OBSERVATION_TOOL_CALL_HARD_LIMIT = 8;
+const REPEATED_FAILED_TOOL_CALL_BLOCK_AFTER = 2;
 const NON_SUBSTANTIVE_ACTION_TOOLSETS = new Set(['clarify', 'kanban', 'memory', 'skills', 'todo']);
 const NON_SUBSTANTIVE_ACTION_TOOLS = new Set([
   'clarify',
@@ -334,16 +335,22 @@ function isHonestBlockedFinal(value) {
 }
 
 function repeatedToolCallBlockedOutput(call: any = {}, previous: any = {}) {
-  const repeatCount = Number(previous.successCount || 0) + 1;
+  const previousSuccessCount = Number(previous.successCount || 0);
+  const previousFailureCount = Number(previous.failureCount || 0);
+  const failedRepeatedly = previousFailureCount >= REPEATED_FAILED_TOOL_CALL_BLOCK_AFTER;
+  const repeatCount = (failedRepeatedly ? previousFailureCount : previousSuccessCount) + 1;
   return {
     ok: true,
     skipped: true,
     repeatedToolCallSkipped: true,
-    reason: 'repeated_tool_call_skipped',
+    reason: failedRepeatedly ? 'repeated_failed_tool_call_skipped' : 'repeated_tool_call_skipped',
     tool: String(call.name || ''),
     repeatCount,
-    previousSuccessCount: Number(previous.successCount || 0),
-    message: 'This exact tool call already succeeded multiple times in this turn, so it was not executed again. Use the earlier result, choose a different tool/action, or provide the final answer from collected evidence.',
+    previousSuccessCount,
+    previousFailureCount,
+    message: failedRepeatedly
+      ? 'This exact tool call already failed multiple times in this turn, so it was not executed again. Inspect the earlier error, choose a different tool or input, or report the blocker.'
+      : 'This exact tool call already succeeded multiple times in this turn, so it was not executed again. Use the earlier result, choose a different tool/action, or provide the final answer from collected evidence.',
     previousResultPreview: compactText(stableToolCallJson(previous.output || {}), 1200)
   };
 }
@@ -1061,6 +1068,11 @@ class PrivateAgentRuntime {
     } else if (approvalRequired) {
       this.workLedger.approvals.push({ tool: name, toolset });
       this.workLedger.approvals = this.workLedger.approvals.slice(-12);
+    } else if (output?.repeatedToolCallSkipped === true) {
+      const previousFailureCount = Number(output.previousFailureCount || 0);
+      this.workLedger.notes.push(previousFailureCount > 0
+        ? `${name} skipped exact repeat after ${previousFailureCount} prior failure(s)`
+        : `${name} skipped exact repeat after ${Number(output.previousSuccessCount || 0)} prior success(es)`);
     } else if (toolOutputSucceeded(output) && substantive) {
       this.workLedger.actions.push({
         tool: name,
@@ -1110,8 +1122,6 @@ class PrivateAgentRuntime {
       }
     } else if (name === 'search_files' && output && typeof output === 'object') {
       this.workLedger.notes.push(`search_files "${String(output.query || call.arguments?.query || '').slice(0, 120)}" returned ${Array.isArray(output.results) ? output.results.length : 0} result(s)`);
-    } else if (output?.repeatedToolCallSkipped === true) {
-      this.workLedger.notes.push(`${name} skipped exact repeat after ${Number(output.previousSuccessCount || 0)} prior success(es)`);
     } else if (String(name || '').startsWith('mcp__') && output && typeof output === 'object' && toolOutputSucceeded(output)) {
       const summary = mcpObservationSummary(output);
       if (summary) {
@@ -2378,8 +2388,9 @@ class PrivateAgentRuntime {
     const mutates = entry?.mutates === true;
     const blockAfter = mutates ? REPEATED_MUTATING_TOOL_CALL_BLOCK_AFTER : REPEATED_OBSERVATION_TOOL_CALL_BLOCK_AFTER;
     const exactResultRepeated = Number(previous?.successCount || 0) >= blockAfter;
+    const exactFailureRepeated = Number(previous?.failureCount || 0) >= REPEATED_FAILED_TOOL_CALL_BLOCK_AFTER;
     const observationStagnated = !mutates && Number(previous?.callCount || 0) >= REPEATED_OBSERVATION_TOOL_CALL_HARD_LIMIT;
-    if (!previous || (!exactResultRepeated && !observationStagnated)) return null;
+    if (!previous || (!exactResultRepeated && !exactFailureRepeated && !observationStagnated)) return null;
     const output = repeatedToolCallBlockedOutput(call, previous);
     return {
       callId: String(call.id || call.callId || ''),
@@ -2392,15 +2403,18 @@ class PrivateAgentRuntime {
 
   recordToolCallForRepeatGuard(call: any = {}, output: any = {}) {
     if (output?.repeatedToolCallSkipped === true) return;
-    if (!toolOutputSucceeded(output)) return;
     const key = toolCallRepeatKey(call);
     if (!key) return;
-    const previous = this.toolCallHistory.get(key) || { successCount: 0, callCount: 0, output: null };
+    const previous = this.toolCallHistory.get(key) || { successCount: 0, failureCount: 0, callCount: 0, output: null };
     const entry = this.registry?.getEntry?.(call.name);
     const mutates = entry?.mutates === true;
-    const sameObservation = stableToolCallJson(previous.output || {}) === stableToolCallJson(output || {});
+    const succeeded = toolOutputSucceeded(output);
+    const sameObservation = succeeded && stableToolCallJson(previous.output || {}) === stableToolCallJson(output || {});
     this.toolCallHistory.set(key, {
-      successCount: mutates || sameObservation ? Number(previous.successCount || 0) + 1 : 1,
+      successCount: succeeded
+        ? (mutates || sameObservation ? Number(previous.successCount || 0) + 1 : 1)
+        : 0,
+      failureCount: succeeded ? 0 : Number(previous.failureCount || 0) + 1,
       callCount: Number(previous.callCount || 0) + 1,
       output
     });

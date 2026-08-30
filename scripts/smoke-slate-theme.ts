@@ -77,27 +77,32 @@ function checkSharedTheme() {
   const tokens = read('renderer/styles-v3/00-tokens.css');
   const shell = read('renderer/styles-v3/30-shell.css');
   const expectedTokens = {
-    '--v3-bg': '#0c1118',
-    '--v3-surface': '#131b26',
-    '--v3-surface-soft': '#1a2533',
-    '--v3-surface-strong': '#202d3d',
-    '--v3-nav': '#0f1621',
-    '--v3-line': '#304054',
-    '--v3-line-strong': '#41556d',
-    '--v3-text': '#eef2f7',
-    '--v3-text-soft': '#9ba8b8',
-    '--v3-text-faint': '#748297',
-    '--v3-accent': '#6f8fb7',
-    '--v3-accent-strong': '#94afd0',
-    '--v3-warning': '#c59a5a',
-    '--v3-danger': '#d4777b'
+    '--background': '#f8fafc',
+    '--foreground': '#161b26',
+    '--card': '#ffffff',
+    '--primary': '#315dcc',
+    '--primary-foreground': '#ffffff',
+    '--border': '#e1e6ee',
+    '--input': '#d7dde7',
+    '--sidebar': '#151b24',
+    '--sidebar-foreground': '#eef2f7',
+    '--v3-bg': 'var(--background)',
+    '--v3-surface': 'var(--card)',
+    '--v3-nav': 'var(--sidebar)',
+    '--v3-line': 'var(--border)',
+    '--v3-text': 'var(--foreground)',
+    '--v3-accent': 'var(--primary)',
+    '--v3-danger': 'var(--destructive)'
   };
   for (const [name, value] of Object.entries(expectedTokens)) {
     assertIncludes(tokens, `${name}: ${value};`, `shared token changed: ${name}`);
   }
-  assertIncludes(tokens, '--v3-accent-soft: rgba(111, 143, 183, 0.16);', 'selected tint changed');
-  assertIncludes(tokens, '--v3-success: var(--v3-accent);', 'success should reuse slate accent');
-  assertIncludes(html, '<meta name="color-scheme" content="dark" />', 'Chromium dark color scheme missing');
+  assertIncludes(tokens, '--v3-accent-soft: rgba(49, 93, 204, 0.1);', 'selected tint changed');
+  assertIncludes(tokens, '--v3-success: #26745e;', 'success semantic token changed');
+  assertIncludes(tokens, '--v3-nav-width: 224px;', 'desktop sidebar width changed');
+  assertIncludes(html, '<meta name="color-scheme" content="light" />', 'Chromium light color scheme missing');
+  assertRuleUsesToken(shell, '.nav-overview', 'display', ['none'], 'sidebar summary');
+  assertRuleUsesToken(shell, '.menu-item-detail', 'display', ['none'], 'primary navigation detail');
   assertExcludesAny(`${tokens}\n${shell}`, LEGACY_SHELL_ACCENTS, 'shared shell');
 }
 
@@ -107,6 +112,8 @@ function checkAdminTheme() {
   assertIncludes(admin, '--admin-accent: var(--v3-accent);', 'Admin accent should delegate to shared tokens');
   assertIncludes(admin, '--admin-accent-strong: var(--v3-accent-strong);', 'Admin strong accent changed');
   assertIncludes(admin, '--admin-accent-soft: var(--v3-accent-soft);', 'Admin selected tint changed');
+  assertIncludes(admin, 'color-scheme: light;', 'Admin light baseline color scheme missing');
+  assertIncludes(admin, 'background: var(--admin-surface);', 'Admin light surface missing');
   assertExcludesAny(admin, LEGACY_ADMIN_ACCENTS, 'Admin');
 }
 
@@ -114,11 +121,10 @@ function checkChatTheme() {
   const chat = read('renderer/styles-v3/40-chat.css');
   const markdown = read('renderer/styles-v3/80-markdown.css');
   assertIncludes(chat, '#view-workspace {', 'Chat theme scope missing');
-  assertIncludes(chat, 'background: var(--v3-bg);', 'Chat root should use slate background');
+  assertIncludes(chat, 'background: var(--v3-bg);', 'Chat root should use the shared background');
   assertIncludes(chat, '.conversation-stage-head', 'Chat command bar selector missing');
   assertIncludes(chat, '.workspace-message-stage', 'Chat message canvas selector missing');
-  assertIncludes(markdown, 'color: var(--v3-text);', 'Markdown text should use slate text');
-  assert(!/background:\s*#(?:fff|ffffff|fbfcfc|edf7f5)/i.test(`${chat}\n${markdown}`), 'Chat retained a light work surface');
+  assertIncludes(markdown, 'color: var(--v3-text);', 'Markdown text should use semantic text');
   assertExcludesAny(`${chat}\n${markdown}`, LEGACY_CHAT_ACCENTS, 'Chat');
 }
 
@@ -128,7 +134,6 @@ function checkAgenticTheme() {
   assertIncludes(agentic, '.agentic-run-canvas', 'Agentic run canvas selector missing');
   assertIncludes(agentic, '.agentic-work-inspector', 'Agentic inspector selector missing');
   assertIncludes(agentic, '[data-agentic-run-status=', 'Agentic semantic status selector missing');
-  assert(!/background:\s*#(?:fff|ffffff|fbfcfc|f8faf9|f3f7f5)/i.test(agentic), 'Agentic retained a light work surface');
   assertExcludesAny(agentic, LEGACY_AGENTIC_ACCENTS, 'Agentic');
 }
 
@@ -140,6 +145,8 @@ function checkKnowledgeTheme() {
   const view = read('renderer/features/knowledge/view.ts');
   const knowledge = [knowledgeStyles, markdownStyles, responsiveStyles].join('\n');
   assertIncludes(knowledge, '#view-knowledge {', 'Knowledge theme scope missing');
+  assertIncludes(knowledgeStyles, '--knowledge-canvas: var(--v3-bg);', 'Knowledge canvas must inherit the light baseline');
+  assertIncludes(knowledgeStyles, '--knowledge-reader: var(--v3-surface);', 'Knowledge reader must inherit the shared surface');
   assertIncludes(knowledge, '.knowledge-detail-host', 'Knowledge detail host selector missing');
   assertIncludes(knowledge, '.wiki-explorer', 'Knowledge explorer selector missing');
   assertIncludes(knowledge, '.knowledge-editor-panel', 'Knowledge editor selector missing');
@@ -210,8 +217,6 @@ function checkKnowledgeTheme() {
     ['var(--v3-text)'],
     'Knowledge data-add inherited text'
   );
-  assert(!/\.wiki-page-markdown-section[^}]*background:\s*(?:#fff|white)/i.test(knowledge), 'Wiki reader returned to a white surface');
-  assert(!/background:\s*#(?:fff|ffffff|fbfcfc|eef5f4|edf7f5)/i.test(knowledge), 'Knowledge retained a light work surface');
   assertExcludesAny(knowledge, LEGACY_KNOWLEDGE_ACCENTS, 'Knowledge');
 }
 
@@ -250,7 +255,7 @@ function main() {
   checkAgenticTheme();
   checkKnowledgeTheme();
   checkCrossSurfaceSmokeContract();
-  console.log(JSON.stringify({ ok: true, theme: 'slate', surfaces: ['shared', 'shell', 'admin', 'chat', 'agentic', 'knowledge'] }));
+  console.log(JSON.stringify({ ok: true, theme: 'shadcn-baseline', surfaces: ['shared', 'shell', 'admin', 'chat', 'agentic', 'knowledge'] }));
 }
 
 try {

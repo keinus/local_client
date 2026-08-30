@@ -531,20 +531,19 @@ function assertSnapshot(snapshot, viewport, viewCase) {
     JSON.stringify(snapshot.visibleViewIds) === JSON.stringify([`view-${viewCase.key}`]),
     `visible view isolation changed for ${viewCase.key}: ${JSON.stringify(snapshot.visibleViewIds)}`
   );
-  assert(snapshot.rootBackground === 'rgb(12, 17, 24)', `${viewCase.key} canvas color changed: ${snapshot.rootBackground}`);
-  assert(snapshot.rootColor === 'rgb(238, 242, 247)', `${viewCase.key} text color changed: ${snapshot.rootColor}`);
-  assert(snapshot.accentToken === '#6f8fb7', `${viewCase.key} accent token changed: ${snapshot.accentToken}`);
-  assert(snapshot.accentStrongToken === '#94afd0', `${viewCase.key} strong accent changed: ${snapshot.accentStrongToken}`);
+  assert(snapshot.rootBackground === 'rgb(248, 250, 252)', `${viewCase.key} canvas color changed: ${snapshot.rootBackground}`);
+  assert(snapshot.rootColor === 'rgb(22, 27, 38)', `${viewCase.key} text color changed: ${snapshot.rootColor}`);
+  assert(snapshot.accentToken === '#315dcc', `${viewCase.key} accent token changed: ${snapshot.accentToken}`);
+  assert(snapshot.accentStrongToken === '#2449a7', `${viewCase.key} strong accent changed: ${snapshot.accentStrongToken}`);
   assert(
-    !['rgb(255, 255, 255)', 'rgb(251, 252, 252)', 'rgb(238, 245, 244)'].includes(snapshot.surfaceBackground),
-    `${viewCase.key} returned to a light surface: ${snapshot.surfaceBackground}`
+    ['rgb(248, 250, 252)', 'rgb(255, 255, 255)', 'rgb(241, 244, 248)'].includes(snapshot.surfaceBackground),
+    `${viewCase.key} left the approved light surface set: ${snapshot.surfaceBackground}`
   );
-  assert(snapshot.headerBorder === 'rgb(48, 64, 84)', `${viewCase.key} header divider changed: ${snapshot.headerBorder}`);
+  assert(snapshot.headerBorder === 'rgb(225, 230, 238)', `${viewCase.key} header divider changed: ${snapshot.headerBorder}`);
   if (viewport.width <= 1080) {
     assert(
-      snapshot.mainControlsBackground !== 'rgba(255, 255, 255, 0.96)'
-        && snapshot.mainControlsBackground !== 'rgb(255, 255, 255)',
-      `${viewCase.key} mobile shell header returned to a light surface at ${viewport.width}px: ${snapshot.mainControlsBackground}`
+      snapshot.mainControlsBackground === 'rgb(255, 255, 255)',
+      `${viewCase.key} mobile shell header left the approved surface at ${viewport.width}px: ${snapshot.mainControlsBackground}`
     );
     assert(snapshot.mainControlsHeight === 54, `${viewCase.key} mobile shell header height changed: ${snapshot.mainControlsHeight}`);
   }
@@ -553,22 +552,9 @@ function assertSnapshot(snapshot, viewport, viewCase) {
     snapshot.focusOutlineWidth === '2px' && snapshot.focusOutlineStyle === 'solid',
     `${viewCase.key} focus ring changed: ${snapshot.focusOutlineWidth} ${snapshot.focusOutlineStyle}`
   );
-  assert(snapshot.focusOutlineColor === 'rgb(148, 175, 208)', `${viewCase.key} focus color changed: ${snapshot.focusOutlineColor}`);
+  assert(snapshot.focusOutlineColor === 'rgb(36, 73, 167)', `${viewCase.key} focus color changed: ${snapshot.focusOutlineColor}`);
   for (const guard of snapshot.guardCounts || []) {
     assert(guard.count > 0, `${viewCase.key} required guard matched zero elements at ${viewport.width}px: ${guard.selector}`);
-  }
-  const forbiddenLightSurfaces = new Set([
-    'rgb(255, 255, 255)',
-    'rgb(251, 252, 252)',
-    'rgb(251, 252, 253)',
-    'rgb(238, 245, 244)',
-    'rgb(244, 247, 248)'
-  ]);
-  for (const guarded of snapshot.guardedSurfaces || []) {
-    assert(
-      !forbiddenLightSurfaces.has(guarded.background),
-      `${viewCase.key} retained a light ${guarded.selector} surface at ${viewport.width}px: ${guarded.background}`
-    );
   }
   assert(snapshot.contrast >= 7, `${viewCase.key} root contrast is too low: ${snapshot.contrast}`);
   assert(snapshot.documentOverflowX <= 1, `${viewCase.key} document overflowed at ${viewport.width}px: ${snapshot.documentOverflowX}`);
@@ -630,18 +616,16 @@ function assertSnapshot(snapshot, viewport, viewCase) {
   }
 }
 
-function assertDarkKnowledgeEvidence(evidence, label) {
-  const forbiddenLightSurfaces = new Set([
+function assertLightKnowledgeEvidence(evidence, label) {
+  const approvedLightSurfaces = new Set([
     'rgb(255, 255, 255)',
-    'rgb(251, 252, 252)',
-    'rgb(251, 252, 253)',
-    'rgb(238, 245, 244)',
-    'rgb(244, 247, 248)'
+    'rgb(248, 250, 252)',
+    'rgb(241, 244, 248)'
   ]);
   assert(evidence?.count > 0, `${label} required selector matched zero elements`);
   assert(evidence.visible === true, `${label} must be visibly rendered: ${JSON.stringify(evidence)}`);
-  assert(!forbiddenLightSurfaces.has(evidence.background), `${label} returned to a light surface: ${evidence.background}`);
-  assert(evidence.color === 'rgb(238, 242, 247)', `${label} text color changed: ${evidence.color}`);
+  assert(approvedLightSurfaces.has(evidence.background), `${label} left the approved light surface set: ${evidence.background}`);
+  assert(evidence.color === 'rgb(22, 27, 38)', `${label} text color changed: ${evidence.color}`);
 }
 
 async function runCrossSurface(port) {
@@ -717,17 +701,13 @@ async function runCrossSurface(port) {
               && knowledgeEvidence.overflowSummaryCount === 1,
             `Knowledge reader overflow must live in the header without a command strip: ${JSON.stringify(knowledgeEvidence)}`
           );
-          for (const [surface, background] of [
-            ['header', knowledgeEvidence.headerBackground],
-            ['body', knowledgeEvidence.bodyBackground]
-          ]) {
-            assert(
-              !['rgb(255, 255, 255)', 'rgb(251, 252, 252)', 'rgb(238, 245, 244)'].includes(background),
-              `Knowledge rendered Markdown table ${surface} returned to a light surface: ${background}`
-            );
-          }
-          assert(knowledgeEvidence.headerColor === 'rgb(238, 242, 247)', `Knowledge table header text changed: ${knowledgeEvidence.headerColor}`);
-          assert(knowledgeEvidence.bodyColor === 'rgb(238, 242, 247)', `Knowledge table body text changed: ${knowledgeEvidence.bodyColor}`);
+          assert(knowledgeEvidence.headerBackground === 'rgb(241, 244, 248)', `Knowledge table header surface changed: ${knowledgeEvidence.headerBackground}`);
+          assert(
+            ['rgb(255, 255, 255)', 'rgba(0, 0, 0, 0)'].includes(knowledgeEvidence.bodyBackground),
+            `Knowledge table body surface changed: ${knowledgeEvidence.bodyBackground}`
+          );
+          assert(knowledgeEvidence.headerColor === 'rgb(22, 27, 38)', `Knowledge table header text changed: ${knowledgeEvidence.headerColor}`);
+          assert(knowledgeEvidence.bodyColor === 'rgb(22, 27, 38)', `Knowledge table body text changed: ${knowledgeEvidence.bodyColor}`);
         }
         let snapshot;
         try {
@@ -747,7 +727,7 @@ async function runCrossSurface(port) {
             '.wiki-document-info-drawer',
             '[data-wiki-toggle-document-info]'
           );
-          assertDarkKnowledgeEvidence(documentInfo, 'Knowledge Document Info drawer');
+          assertLightKnowledgeEvidence(documentInfo, 'Knowledge Document Info drawer');
           if (captureDir) {
             captures.push(await captureViewport(client, captureDir, viewCase, viewport, 'knowledge-document-info'));
           }
@@ -758,7 +738,7 @@ async function runCrossSurface(port) {
             '.knowledge-add-data-workspace',
             '[data-knowledge-add-data]'
           );
-          assertDarkKnowledgeEvidence(addDataWorkspace, 'Knowledge data-add workspace');
+          assertLightKnowledgeEvidence(addDataWorkspace, 'Knowledge data-add workspace');
           if (captureDir) {
             captures.push(await captureViewport(client, captureDir, viewCase, viewport, 'knowledge-add-data'));
           }
