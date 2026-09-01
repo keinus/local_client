@@ -5,6 +5,7 @@ const {
   getGitLog,
   listGitWorktrees
 } = require('../gitService');
+const { createBackendGitTools } = require('./backendGitTool');
 
 function toolSpec(name, description, parameters) {
   return {
@@ -59,6 +60,7 @@ function gitActionSummary(action, input: any = {}) {
 }
 
 function createGitTools(options: any = {}) {
+  if (options.workspaceBackend?.kind === 'ssh') return createBackendGitTools(options);
   const dataRoot = options.dataRoot;
   const workspaceRoot = String(options.workspaceRoot || '').trim();
   const workspaceId = String(options.workspaceId || '').trim();

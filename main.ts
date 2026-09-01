@@ -8,6 +8,8 @@ const { loadOrCreateProviderKey } = require('./src/secretStore');
 const { createLogger } = require('./src/logger');
 const { registerIpc } = require('./src/ipc');
 const { startProviderServer } = require('./src/providerServer');
+const { createSshConnectionController } = require('./src/agentic/ssh/sshConnectionController');
+const { loadProjectContextFromBackend } = require('./src/agentic/projectContext');
 const { createHistoryStore } = require('./src/historyStore');
 const { createRuntimeState } = require('./src/runtimeState');
 const { closeAllAppDbs, initializeAppDb } = require('./src/sqliteDb');
@@ -722,6 +724,7 @@ if (singleInstanceLockAcquired) app.whenReady().then(async () => {
       logger.info(`mcp configure failed: ${compactError(err)}`);
     });
     const createMcpClient = (options: any = {}) => mcpProcessHost.createClient(options);
+    const sshConnections = createSshConnectionController({ dataRoot });
 
     providerServer = startProviderServer({
       host: config.provider.listenHost,
@@ -731,7 +734,12 @@ if (singleInstanceLockAcquired) app.whenReady().then(async () => {
       dataRoot,
       onLog: logger.log,
       historyStore,
-      createMcpClient
+      createMcpClient,
+      resolveAgenticWorkspaceBackend: async (workspace, signal) => {
+        const workspaceBackend = await sshConnections.createWorkspaceBackend(workspace, signal, { requireConnected: true });
+        const projectContext = await loadProjectContextFromBackend(workspaceBackend);
+        return { workspaceBackend, projectContext };
+      }
     });
     await providerServer.ready;
 
@@ -743,6 +751,7 @@ if (singleInstanceLockAcquired) app.whenReady().then(async () => {
       historyStore,
       createMcpClient,
       configureMcpHost,
+      sshConnectionController: sshConnections,
       requestAppQuit: () => app.quit()
     });
 

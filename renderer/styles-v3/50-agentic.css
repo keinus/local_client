@@ -1453,3 +1453,197 @@
     transition: none !important;
   }
 }
+.agentic-ssh-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(8, 12, 18, 0.66);
+  backdrop-filter: blur(6px);
+}
+
+.agentic-ssh-sheet {
+  position: relative;
+  display: grid;
+  gap: 16px;
+  width: min(880px, 96vw);
+  max-height: min(780px, 92vh);
+  padding: 22px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  background: var(--panel);
+  box-shadow: 0 24px 72px rgba(0, 0, 0, 0.42);
+}
+
+.agentic-ssh-sheet > header,
+.agentic-ssh-sheet-footer,
+.agentic-ssh-folder-toolbar,
+.agentic-ssh-quick-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.agentic-ssh-sheet > header {
+  justify-content: space-between;
+}
+
+.agentic-ssh-sheet h3,
+.agentic-ssh-sheet h4,
+.agentic-ssh-sheet p {
+  margin: 0;
+}
+
+.agentic-ssh-quick-row input,
+.agentic-ssh-folder-toolbar input {
+  min-width: 0;
+  flex: 1;
+}
+
+.agentic-ssh-save-profile {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 0.84rem;
+}
+
+.agentic-ssh-target-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.agentic-ssh-target-grid section {
+  display: grid;
+  align-content: start;
+  gap: 9px;
+  min-width: 0;
+}
+
+.agentic-ssh-list,
+.agentic-ssh-folder-list {
+  display: grid;
+  gap: 6px;
+  max-height: 360px;
+  overflow: auto;
+}
+
+.agentic-ssh-list > button,
+.agentic-ssh-recent-row > button:first-child,
+.agentic-ssh-folder-list > button {
+  display: grid;
+  gap: 3px;
+  justify-items: start;
+  width: 100%;
+  padding: 11px 12px;
+  text-align: left;
+  border: 1px solid var(--border);
+  background: var(--panel-strong, var(--panel));
+}
+
+.agentic-ssh-recent-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+}
+
+.agentic-ssh-recent-row > button:last-child {
+  align-self: stretch;
+  min-width: 42px;
+}
+
+.agentic-ssh-list > button span,
+.agentic-ssh-recent-row span,
+.agentic-ssh-list > button small,
+.agentic-ssh-sheet-footer > span,
+.agentic-ssh-progress p {
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.agentic-ssh-folder-toolbar code {
+  flex: 1 1 260px;
+  min-width: 100px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agentic-ssh-sheet-footer {
+  justify-content: flex-end;
+}
+
+.agentic-ssh-sheet-footer > span {
+  margin-right: auto;
+}
+
+.agentic-ssh-prompt {
+  position: absolute;
+  inset: 72px 22px 22px;
+  z-index: 2;
+  display: grid;
+  align-content: center;
+  gap: 14px;
+  padding: 24px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--panel);
+  box-shadow: 0 12px 48px rgba(0, 0, 0, 0.34);
+}
+
+.agentic-ssh-prompt label {
+  display: grid;
+  gap: 6px;
+}
+
+.agentic-ssh-prompt > div {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.agentic-ssh-progress {
+  display: grid;
+  place-items: center;
+  gap: 10px;
+  min-height: 260px;
+  text-align: center;
+}
+
+.agentic-ssh-log {
+  max-height: 520px;
+  padding: 14px;
+  overflow: auto;
+  border-radius: 10px;
+  background: var(--code-bg, #111820);
+  white-space: pre-wrap;
+}
+
+.agentic-ssh-state[data-state='connected'] {
+  color: var(--success, #48b985);
+}
+
+.agentic-ssh-state[data-state='reconnecting'],
+.agentic-ssh-state[data-state='connecting'] {
+  color: var(--warning, #d5a949);
+}
+
+@media (max-width: 760px) {
+  .agentic-ssh-sheet-backdrop {
+    padding: 8px;
+  }
+
+  .agentic-ssh-target-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .agentic-ssh-folder-toolbar,
+  .agentic-ssh-sheet-footer {
+    align-items: stretch;
+    flex-direction: column;
+  }
+}

@@ -24,12 +24,25 @@ function createAgenticHistoryView(dependencies: any = {}) {
     const disabled = hasWorkspace ? '' : ' disabled';
     const descriptionId = `agentic-workspace-actions-description-${normalizedAnchor}`;
     const unavailableDescription = hasWorkspace ? '' : ` aria-describedby="${descriptionId}"`;
+    const remote = hasWorkspace && state.agenticWorkspaceKind === 'ssh';
+    const connectionState = String(state.agenticWorkspaceConnectionState || 'disconnected');
+    const connectionLabel = ({
+      connected: '연결됨',
+      connecting: '연결 중',
+      reconnecting: '재연결 중',
+      disconnected: '연결 끊김',
+      closing: '연결 종료 중',
+      closed: '연결 끊김'
+    })[connectionState] || connectionState;
     return `
       <div class="agentic-workspace-quick-actions" role="group" aria-label="workspace 작업" data-agentic-workspace-actions="${normalizedAnchor}">
-        <button type="button" class="secondary slim-btn" data-agentic-workspace-action="explorer"
+        ${remote ? `<span class="pill agentic-ssh-state" data-state="${escAttr(connectionState)}">SSH · Linux · ${esc(connectionLabel)}</span>
+        <button type="button" class="secondary slim-btn" data-agentic-ssh-workspace-action="reconnect">재연결</button>
+        <button type="button" class="secondary slim-btn" data-agentic-ssh-workspace-action="disconnect">연결 끊기</button>
+        <button type="button" class="secondary slim-btn" data-agentic-ssh-workspace-action="logs">로그</button>` : `<button type="button" class="secondary slim-btn" data-agentic-workspace-action="explorer"
           aria-label="탐색기에서 열기" title="탐색기에서 열기"${unavailableDescription}${disabled}>탐색기</button>
         <button type="button" class="secondary slim-btn" data-agentic-workspace-action="vscode"
-          aria-label="VS Code에서 열기" title="VS Code에서 열기"${unavailableDescription}${disabled}>VS Code</button>
+          aria-label="VS Code에서 열기" title="VS Code에서 열기"${unavailableDescription}${disabled}>VS Code</button>`}
         <button type="button" class="secondary slim-btn" data-agentic-workspace-picker
           aria-label="workspace 변경" title="workspace 변경">workspace 변경</button>
         ${hasWorkspace ? '' : `<p id="${descriptionId}" class="sr-only">먼저 workspace를 선택하세요.</p>`}

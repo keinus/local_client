@@ -23,6 +23,7 @@ const {
   attachAbortListener,
   terminateProcessTree
 } = require('./processRegistry');
+const { createBackendTerminalTools } = require('./backendTerminalTool');
 
 const FOREGROUND_EXIT_DRAIN_GRACE_MS = 250;
 
@@ -227,6 +228,7 @@ function normalizeWatchPatterns(input: any = {}) {
 }
 
 function createTerminalTools(options: any = {}) {
+  if (options.workspaceBackend?.kind === 'ssh') return createBackendTerminalTools(options);
   const dataRoot = options.dataRoot;
   const workspaceRoot = String(options.workspaceRoot || '').trim();
   const workspaceId = String(options.workspaceId || '').trim();

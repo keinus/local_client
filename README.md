@@ -157,7 +157,11 @@ Agentic은 workspace 폴더를 지정해 Private Agent 방식 작업을 실행�
 - 검색·실행 선택·새 작업을 지원하는 workspace별 작업 히스토리
 - work inspector에 유지되는 compact Todo와 Git branch/변경/staged 요약
 - `변경 검토`로 여는 전체 Git 파일·diff·stage/worktree 화면
-- workspace 이름 옆 메뉴에서 Explorer/VS Code 열기와 workspace 변경
+- 로컬 폴더 또는 SSH로 연결한 Linux 원격 폴더를 workspace로 선택
+- `~/.ssh/config`, 앱 저장 profile, `user@host[:port]` Quick Connect
+- host fingerprint와 password/passphrase/2FA prompt, SFTP 원격 폴더 탐색
+- 원격 workspace가 열린 동안 유지되는 SSH session과 재연결·연결 로그·명시적 연결 끊기
+- 로컬 workspace 이름 옆 메뉴에서 Explorer/VS Code 열기와 workspace 변경
 - 좁은 화면에서 `작업 상태` 버튼으로 여는 focus-trapped inspector drawer
 - workspace-scoped file, patch, terminal, process 도구
 - workspace를 Explorer 또는 VS Code로 열기
@@ -171,6 +175,8 @@ Agentic은 workspace 폴더를 지정해 Private Agent 방식 작업을 실행�
 - 현재 작업과 TODO evidence를 보여 주는 진행 패널
 - recovery, error, approval segment 표시
 - cancel, resume, approval replay
+
+SSH remote workspace는 Direct, `ProxyJump`, OpenSSH config에서 해석한 `ProxyCommand`를 지원합니다. Agentic file/search/foreground terminal/Git은 선택한 canonical Linux 폴더에서 실행되며, 한 run이 끝나도 같은 SSH 연결을 계속 사용합니다. 연결은 다른 workspace로 전환하거나 `연결 끊기`를 누르거나 앱을 종료할 때 닫힙니다. v1에서는 원격 background process reattach, remote artifact preview, delegation, `execute_code`, worktree/PR 생성은 지원하지 않습니다.
 
 ### Admin
 

@@ -14,7 +14,8 @@ function createAgenticWorkspace(dependencies: any = {}) {
     refreshGit,
     render,
     addWorkspaceOpenEvent,
-    agenticEventIpcSequence
+    agenticEventIpcSequence,
+    openWorkspacePicker
   } = dependencies;
   const {
     agenticRunIdValue,
@@ -123,11 +124,21 @@ function createAgenticWorkspace(dependencies: any = {}) {
     workspace = workspace && typeof workspace === 'object' ? workspace : {};
     const workspaceId = String(workspace.id || workspace.workspaceId || '').trim();
     if (!workspaceId) return false;
+    const previousWorkspaceId = String(state.agenticWorkspaceId || '').trim();
+    const previousWorkspaceKind = String(state.agenticWorkspaceKind || 'local');
+    if (previousWorkspaceId && previousWorkspaceId !== workspaceId && previousWorkspaceKind === 'ssh') {
+      void getAppApi()?.disconnectAgenticWorkspace?.({ workspaceId: previousWorkspaceId }).catch(() => {});
+    }
     state.agenticRunsRefreshGeneration = Math.max(0, Number(state.agenticRunsRefreshGeneration || 0)) + 1;
     state.agenticWorkspaceId = workspaceId;
     state.agenticWorkspaceRootLabel = String(workspace.rootLabel || workspace.root || '').trim();
     state.agenticWorkspaceDisplayName = String(workspace.displayName || workspace.name || state.agenticWorkspaceRootLabel || '').trim();
     state.agenticWorkspacePolicy = workspace.policy && typeof workspace.policy === 'object' ? workspace.policy : null;
+    state.agenticWorkspaceKind = String(workspace.kind || 'local');
+    state.agenticWorkspaceTargetLabel = String(workspace.targetLabel || '');
+    state.agenticWorkspaceConnectionState = state.agenticWorkspaceKind === 'ssh'
+      ? String(workspace.connectionState || 'disconnected')
+      : '';
     state.agenticRuns = [];
     state.agenticRunId = '';
     state.agenticSelectedRunId = '';
@@ -236,7 +247,13 @@ function createAgenticWorkspace(dependencies: any = {}) {
     void refreshAgenticRuns({ autoSelect: false });
   }
 
-  async function selectAgenticWorkspace() {
+  async function selectAgenticWorkspace(options: any = {}) {
+    if (options.local === true) return await selectLocalAgenticWorkspace();
+    if (typeof openWorkspacePicker === 'function') return await openWorkspacePicker();
+    return await selectLocalAgenticWorkspace();
+  }
+
+  async function selectLocalAgenticWorkspace() {
     const appApi = getAppApi();
     if (state.agenticRunning || Number(state.agenticAttachmentPendingCount || 0) > 0 || typeof appApi?.selectAgenticWorkspace !== 'function') return;
     try {
@@ -265,6 +282,10 @@ function createAgenticWorkspace(dependencies: any = {}) {
     const targetLabel = mode === 'vscode' ? 'VS Code' : '탐색기';
     if (!state.agenticWorkspaceId) {
       addWorkspaceOpenEvent('workspace_open_error', 'workspace를 먼저 선택하세요.');
+      return;
+    }
+    if (state.agenticWorkspaceKind === 'ssh') {
+      addWorkspaceOpenEvent('workspace_open_error', '원격 workspace는 앱 안에서 연결 상태와 파일 작업을 관리합니다.');
       return;
     }
     const apiName = mode === 'vscode' ? 'openAgenticWorkspaceInVSCode' : 'openAgenticWorkspaceInExplorer';
@@ -296,7 +317,7 @@ function createAgenticWorkspace(dependencies: any = {}) {
       if (applyAgenticWorkspaceSelection(workspace, { event: false })) {
         await refreshApprovals();
         await refreshAgenticRuns({ render: false });
-        await refreshGit({ render: false });
+        if (workspace.kind !== 'ssh') await refreshGit({ render: false });
         render();
       }
     } catch {

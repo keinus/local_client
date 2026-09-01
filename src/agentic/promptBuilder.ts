@@ -202,6 +202,8 @@ function buildAgenticSystemPrompt(input: any = {}) {
   const dataRoot = String(input.dataRoot || '').trim();
   const workspaceRoot = String(workspace.workspaceRoot || workspace.root || '').trim();
   const workspaceId = String(workspace.workspaceId || workspace.workspace_id || '').trim();
+  const workspaceKind = workspace.kind === 'ssh' || workspace.backend?.kind === 'ssh' ? 'ssh' : 'local';
+  const workspacePlatform = String(workspace.platform || workspace.backend?.platform || process.platform);
   const policy = workspace.policy && typeof workspace.policy === 'object' ? workspace.policy : {};
   const toolNames = Array.isArray(input.toolNames) ? input.toolNames.map((name) => String(name || '').trim()).filter(Boolean) : [];
   const agenticConfig = input.agenticConfig && typeof input.agenticConfig === 'object' ? input.agenticConfig : {};
@@ -209,9 +211,14 @@ function buildAgenticSystemPrompt(input: any = {}) {
   const model = String(input.model || '').trim();
   const now = String(input.now || new Date().toISOString());
   const policySummary = summarizeWorkspacePolicy(policy);
-  const projectContext = workspaceRoot
-    ? loadProjectContext(workspaceRoot, policy)
-    : { files: [], hash: '', totalChars: 0 };
+  const suppliedProjectContext = workspace.projectContext || workspace.project_context;
+  const projectContext = suppliedProjectContext && typeof suppliedProjectContext === 'object'
+    ? suppliedProjectContext
+    : workspace.kind === 'ssh' || workspace.backend?.kind === 'ssh'
+      ? { workspaceRoot, files: [], hash: '', totalChars: 0 }
+      : workspaceRoot
+        ? loadProjectContext(workspaceRoot, policy)
+        : { files: [], hash: '', totalChars: 0 };
   const home = dataRoot ? ensureAgenticHome(dataRoot) : null;
   const memory = dataRoot
     ? {
@@ -250,12 +257,18 @@ function buildAgenticSystemPrompt(input: any = {}) {
     '## Stable Runtime Instructions',
     '선택된 workspace를 project context, file tools, terminal tools, process tools, delegated agents의 기본 working directory로 사용하세요.',
     '임의의 workspace path를 가정하지 말고 여기에 제공된 workspace context를 사용하세요.',
+    ...(workspaceKind === 'ssh' ? [
+      '현재 workspace는 SSH로 연결된 Linux 원격 폴더입니다. file, terminal, Git 도구는 모두 이 원격 root에서 실행됩니다.',
+      '경로는 POSIX 형식을 사용하고 terminal 명령은 /bin/sh 호환 foreground 명령으로 작성하세요. background process reattach는 지원되지 않습니다.'
+    ] : []),
     'policy summary를 준수하세요. policy가 명시적으로 허용하지 않는 한 write와 execute action은 approval이 필요합니다.',
     '',
     '## Context Block',
     '## Workspace',
     `workspace_id: ${workspaceId || '(none)'}`,
     `workspace_root: ${workspaceRoot || '(none)'}`,
+    `workspace_kind: ${workspaceKind}`,
+    `workspace_platform: ${workspacePlatform}`,
     `policy_hash: ${context.policyHash || '(none)'}`,
     `policy_summary: ${JSON.stringify(policySummary)}`,
     '',

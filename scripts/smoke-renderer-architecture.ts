@@ -951,7 +951,7 @@ const phase6OwnerContracts = [
     'latestCurrentThreadAgenticRun', 'openSelectedAgenticWorkspace',
     'rebuildAgenticRunSequenceWatermarks', 'refreshAgenticRuns', 'resolveAgenticModelSelection',
     'restoreAgenticWorkspaceSelection', 'selectAgenticWorkspace',
-    'selectedAgenticRun', 'startNewAgenticConversation'
+    'selectLocalAgenticWorkspace', 'selectedAgenticRun', 'startNewAgenticConversation'
   ]],
   ['renderer/features/agentic/run-workspace-view.ts', 'createAgenticRunWorkspaceView', [
     'agenticApprovalPresentation', 'agenticRunPresentation', 'agenticTodoProgress',
@@ -995,7 +995,7 @@ const phase6OwnerContracts = [
     'installAgenticSmokeRenderHook'
   ]],
   ['renderer/features/agentic/index.ts', 'createAgenticFeature', [
-    'addAgenticWorkspaceOpenEvent', 'createAgenticFeature', 'selectCenterView'
+    'addAgenticWorkspaceOpenEvent', 'bindSshApiEvents', 'createAgenticFeature', 'selectCenterView'
   ]]
 ];
 
@@ -1136,8 +1136,8 @@ const phase6DependencyContracts = [
   ['renderer/features/agentic/events.ts', []],
   ['renderer/features/agentic/smoke-hook.ts', []],
   ['renderer/features/agentic/index.ts', [
-    './events', './git', './history-view', './run-controller', './smoke-hook', './transcript',
-    './transcript-view', './run-workspace-view', './view', './workspace'
+    './events', './git', './history-view', './run-controller', './smoke-hook', './ssh-connection-sheet',
+    './transcript', './transcript-view', './run-workspace-view', './view', './workspace'
   ]]
 ];
 

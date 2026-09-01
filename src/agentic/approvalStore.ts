@@ -354,6 +354,11 @@ async function executeApprovalReplay(dataRoot, row, options: any = {}) {
     executeMode: 'allow'
   };
   const input = replay.input || {};
+  const workspaceBackend = workspace.kind === 'ssh' && typeof options.resolveWorkspaceBackend === 'function'
+    ? await options.resolveWorkspaceBackend(workspace, options.signal)
+    : null;
+
+  if (workspace.kind === 'ssh' && !workspaceBackend) throw new Error('ssh_workspace_backend_unavailable');
 
   if (replay.operation === 'mcp_tool') {
     const serverId = String(input.serverId || input.server_id || '').trim();
@@ -379,6 +384,16 @@ async function executeApprovalReplay(dataRoot, row, options: any = {}) {
   }
 
   if (replay.operation === 'write_file') {
+    if (workspaceBackend) {
+      const { createBackendFileTools } = require('./tools/backendFileTools');
+      return await createBackendFileTools({
+        dataRoot,
+        workspaceId: row.workspaceId,
+        workspaceBackend,
+        sessionId: row.sessionId,
+        policy: allowPolicy
+      }).write_file.execute(input, { signal: options.signal });
+    }
     const target = assertPathAllowed(workspaceRoot, input.path, allowPolicy, 'write');
     assertReplayTargetUnchanged(target.absolutePath, replay.expectedHash, replay.expectedExists);
     const content = String(input.content || '');
@@ -393,6 +408,16 @@ async function executeApprovalReplay(dataRoot, row, options: any = {}) {
   }
 
   if (replay.operation === 'patch') {
+    if (workspaceBackend) {
+      const { createBackendFileTools } = require('./tools/backendFileTools');
+      return await createBackendFileTools({
+        dataRoot,
+        workspaceId: row.workspaceId,
+        workspaceBackend,
+        sessionId: row.sessionId,
+        policy: allowPolicy
+      }).patch.execute(input, { signal: options.signal });
+    }
     if (String(input.v4aPatch || input.v4a_patch || '').trim()) {
       return replayV4aPatch(workspaceRoot, allowPolicy, input);
     }
@@ -415,6 +440,18 @@ async function executeApprovalReplay(dataRoot, row, options: any = {}) {
     const inputArgs = Array.isArray(input.args) ? input.args.map(String) : [];
     if (/\bgit(?:\.exe)?\s+init\b/i.test([command, ...inputArgs].join(' '))) throw new Error('git_init_requires_explicit_user_command');
     const commandText = commandTextFromInput(input);
+    if (workspaceBackend) {
+      if (input.background === true) throw new Error('ssh_background_process_unsupported');
+      return {
+        operation: replay.operation,
+        ...await workspaceBackend.exec({
+          command: commandText,
+          cwd: input.workdir || input.cwd || '.',
+          timeoutMs: input.timeoutMs || 300000,
+          maxOutputBytes: 1024 * 1024
+        }, options.signal)
+      };
+    }
     const shell = structuredProcessSpecFromInput(input) || shellCommandArgs(commandText);
     const cwd = assertPathAllowed(workspaceRoot, input.workdir || input.cwd || '.', allowPolicy, 'execute').absolutePath;
     if (input.background === true) {
@@ -448,6 +485,13 @@ async function executeApprovalReplay(dataRoot, row, options: any = {}) {
   }
 
   if (replay.operation === 'git_action') {
+    if (workspaceBackend) {
+      const { runSshGitAction } = require('./ssh/sshGitService');
+      return {
+        operation: replay.operation,
+        ...await runSshGitAction({ dataRoot, workspace, backend: workspaceBackend, options: input, signal: options.signal })
+      };
+    }
     return {
       operation: replay.operation,
       ...await executeGitAction(workspaceRoot, input, {
@@ -550,6 +594,7 @@ async function decideApproval(dataRoot, approvalId, decision: any = {}) {
   const persistedDecision = { ...(decision && typeof decision === 'object' ? decision : {}) };
   delete persistedDecision.signal;
   delete persistedDecision.createMcpClient;
+  delete persistedDecision.resolveWorkspaceBackend;
   const pending: any = await withApprovalStateLock(dataRoot, () => {
     const state = readState(dataRoot);
     const row = state.approvals.find((item) => item.id === id);
@@ -579,7 +624,8 @@ async function decideApproval(dataRoot, approvalId, decision: any = {}) {
     try {
       execution = await executeApprovalReplay(dataRoot, pending, {
         signal: decisionSignal,
-        createMcpClient: decision?.createMcpClient
+        createMcpClient: decision?.createMcpClient,
+        resolveWorkspaceBackend: decision?.resolveWorkspaceBackend
       });
     } catch (err) {
       executionError = err?.message || String(err || 'approval_execution_failed');

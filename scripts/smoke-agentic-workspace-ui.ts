@@ -223,6 +223,7 @@ function main() {
   assert(/mergeAgenticRunPreservingLocal\(run,\s*localRunById\.get\(agenticRunIdValue\(run\)\)\)/.test(refreshRunsSource), 'Agentic run refresh should merge stored rows with local partial transcript data');
   assert(/agenticThreadModel\(\)/.test(refreshRunsSource), 'Agentic run refresh should restore the current thread model');
   assert(/function\s+applyAgenticWorkspaceSelection[\s\S]*?state\.agenticRuns\s*=\s*\[\]/.test(agenticWorkspaceSource), 'Agentic workspace switch should clear stale runs before refresh');
+  assert(/previousWorkspaceKind\s*===\s*'ssh'[\s\S]*?disconnectAgenticWorkspace/.test(agenticWorkspaceSource), 'Agentic workspace switch should close the previous SSH session');
   assert(!/state\.agenticRuns\s*=\s*\[\]/.test(startNewConversationSource), 'New Agentic conversation must keep global execution history in the sidebar');
   assert(/refreshAgenticRuns\(\{\s*autoSelect:\s*false\s*\}\)/.test(startNewConversationSource), 'New Agentic conversation should refresh global history without auto-selecting an old run');
   assert(/state\.agenticModel\s*=\s*defaultAgenticModelId\(\)/.test(startNewConversationSource), 'New Agentic conversation should reset to the configured Agentic-capable default');

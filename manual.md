@@ -687,16 +687,31 @@ Agentic 화면은 중앙 Focus Canvas와 오른쪽 240px work inspector를 기�
 
 오른쪽 work inspector의 `작업 계획`은 완료·진행 중·대기 상태를 한 줄 Todo로 요약합니다. 완료 항목을 펼치면 evidence를 볼 수 있습니다. 그 아래 Git은 현재 branch와 변경/staged 수만 표시하고, `보기`를 누르면 중앙 `변경` 탭에서 전체 파일·diff·stage/worktree 작업을 수행합니다. 이 구성은 대화 본문을 넓게 유지하면서 필요한 작업 상태를 계속 보여 줍니다.
 
-workspace 이름 옆 overflow menu에는 `탐색기에서 열기`, `VS Code에서 열기`, `workspace 변경`을 모았습니다. workspace를 선택하지 않은 상태에서는 열기 동작이 비활성화되고 이유가 안내됩니다. 폭이 1024px보다 좁아지면 work inspector는 run header의 `작업 상태` 버튼으로 여는 drawer가 됩니다. `Escape`로 overlay나 drawer를 닫으면 focus가 원래 버튼으로 돌아갑니다.
+workspace 이름 옆 overflow menu에는 로컬 workspace의 `탐색기에서 열기`, `VS Code에서 열기`와 공통 `workspace 변경`을 모았습니다. SSH workspace에서는 대신 `SSH · Linux · 연결 상태`, `재연결`, `연결 끊기`, `로그`가 표시됩니다. workspace를 선택하지 않은 상태에서는 열기 동작이 비활성화되고 이유가 안내됩니다. 폭이 1024px보다 좁아지면 work inspector는 run header의 `작업 상태` 버튼으로 여는 drawer가 됩니다. `Escape`로 overlay나 drawer를 닫으면 focus가 원래 버튼으로 돌아갑니다.
 
 1. `Agentic` 화면으로 이동합니다.
-2. workspace 이름 옆 메뉴의 `workspace 선택` 또는 `workspace 변경`으로 agent가 작업할 프로젝트 폴더를 선택합니다.
-3. 선택된 폴더 아래 `.agentic/workspace.json`과 `.agentic/policy.json`이 없으면 자동 생성됩니다.
-4. 필요하면 같은 메뉴에서 `탐색기에서 열기` 또는 `VS Code에서 열기`로 폴더를 엽니다.
+2. workspace 이름 옆 메뉴의 `workspace 선택` 또는 `workspace 변경`에서 로컬 폴더 또는 `원격에 연결…`을 선택합니다.
+3. 로컬 폴더를 선택하면 해당 폴더 아래 `.agentic/workspace.json`과 `.agentic/policy.json`이 없을 때 자동 생성됩니다.
+4. 로컬 workspace는 같은 메뉴에서 `탐색기에서 열기` 또는 `VS Code에서 열기`로 폴더를 열 수 있습니다.
 5. 상단 `작업`을 눌러 이전 실행을 검색·선택하거나 `새 작업`을 시작합니다.
 6. 첫 실행 전 Agentic 모델을 선택합니다.
 7. 후속 지시 입력창에 task prompt를 입력하거나 파일을 첨부하고 `실행`을 누릅니다.
 8. `대화`, `변경`, `활동`과 오른쪽 `작업 계획`에서 runtime event, tool activity, TODO evidence, approval 대기, Git 상태를 확인합니다. 전체 Git 상세는 `변경` 탭에서 확인합니다.
+
+SSH 원격 workspace를 여는 흐름은 다음과 같습니다.
+
+1. `원격에 연결…` sheet에서 `%USERPROFILE%\.ssh\config` alias, 앱 저장 profile, 최근 원격 폴더 중 하나를 선택하거나 `user@host`, `user@host:port`, `ssh://user@host:port`를 입력합니다.
+2. 처음 보는 host는 key type과 SHA-256 fingerprint를 확인해 신뢰합니다. 저장된 fingerprint가 달라졌다면 자동으로 덮어쓰지 않으며 명시적인 교체 확인이 필요합니다.
+3. SSH agent/private key를 먼저 사용하고 필요한 경우 key passphrase, password, keyboard-interactive/2FA 입력창에 응답합니다. 이 값은 renderer나 설정 파일에 저장하지 않습니다.
+4. 연결된 서버의 home에서 SFTP 폴더 목록을 탐색하거나 절대경로를 입력하고, 선택한 폴더를 workspace로 엽니다.
+5. Agentic file/search/foreground terminal/Git은 모두 SFTP `realpath`로 확인한 같은 Linux root를 사용합니다. 한 run이 끝나도 SSH 연결은 유지됩니다.
+6. 다른 workspace로 전환하거나 `연결 끊기`를 누르거나 앱을 종료하면 SSH 연결과 `ProxyCommand` helper가 정리됩니다. 저장된 최근 workspace와 실행 history는 남아 있어 다시 연결할 수 있습니다.
+
+`ProxyCommand`는 사용자가 선택한 OpenSSH config에서 해석된 값만 transport로 실행합니다. Quick Connect 입력이나 Agentic prompt가 임의의 `ProxyCommand`를 만들 수는 없습니다. 연결 로그에는 단계와 오류 code만 남고 password, passphrase, 2FA, private key 경로, raw config, `ProxyCommand` 원문은 기록하지 않습니다.
+
+SSH v1은 Linux server, foreground command, 기본 file/search/Git 작업에 집중합니다. 연결 단절 뒤 background process reattach, remote artifact preview/cache, remote delegation, remote `execute_code`, Git worktree/PR 생성은 지원하지 않습니다. 이런 도구는 원격 workspace의 모델 tool 목록에서도 제외하거나 명시적으로 unavailable로 반환합니다.
+
+원격 file 도구는 canonical workspace root와 symlink 경계를 검사하지만, 승인된 terminal 명령은 OS sandbox가 아닙니다. `executeMode` approval은 명령 실행 의사를 확인하는 장치이며 SSH 계정 자체의 서버 권한을 축소하지 않으므로, 원격 계정과 서버 권한은 최소 권한으로 구성하세요.
 
 Agentic의 모델 선택은 Chat과 독립적입니다. 새 Agentic 대화에서는 첫 실행 전에 모델을 선택할 수 있고, 첫 실행 이후에는 해당 대화에 모델이 고정됩니다. 다른 모델을 사용하려면 `새 대화`를 시작하세요. 후속 실행과 approval 승인 후 재개도 처음 선택한 모델을 계속 사용합니다. renderer와 main IPC가 저장된 thread model을 함께 검사하므로 불일치는 `agentic_thread_model_mismatch`로 거부됩니다.
 
@@ -720,6 +735,8 @@ Provider API로 직접 Agentic을 호출할 때는 `metadata.agentic.enabled: tr
 데스크톱 Agentic 실행은 Electron main process가 소유합니다. `agentic:start-run`과 승인 후 `agentic:resume-run`은 동기 검증 뒤 즉시 `accepted` 상태를 반환하며, 실행 진행은 전용 `agentic:run-event` IPC 채널로 전달됩니다. 데스크톱 RAG와 tool 실행 중에는 embedded Provider를 향한 HTTP 요청을 열어 두지 않습니다. Renderer reload나 window 재생성은 실행을 취소하지 않으며, 실행 중 snapshot의 `lastSequence`와 event sequence로 놓친 진행 상황을 복원합니다.
 
 Provider API를 직접 호출하는 외부 Agentic 요청은 body의 `stream` 값과 무관하게 항상 `text/event-stream`으로 응답합니다. Provider는 응답을 시작할 때 SSE heartbeat comment를 즉시 쓰고 이후 15초마다 반복하며, `X-Accel-Buffering: no` 헤더를 보냅니다. Agentic tool call, JSON fallback, long-form plan/section, context compaction을 포함한 모든 upstream LLM 요청은 개별 model 응답이 끝날 때까지만 `stream: true` 연결을 사용합니다. 직접 API를 호출하는 client는 JSON 한 건을 기다리지 말고 SSE delta와 `agentic_event`를 소비한 뒤 `[DONE]`에서 종료해야 합니다. Reverse proxy가 응답 buffering 또는 더 짧은 first-byte/idle timeout을 강제하면 프록시에서도 buffering을 끄고 timeout을 15초보다 길게 설정해야 합니다. 일반 Chat의 `stream: false` 요청은 계속 JSON으로 응답합니다.
+
+외부 Provider API에서 SSH workspace id를 사용할 때는 desktop에서 해당 workspace가 이미 연결되어 있어야 합니다. 연결되지 않은 상태에서는 HTTP 요청이 password/2FA/fingerprint prompt를 대신 열거나 장시간 대기하지 않고 `ssh_workspace_not_connected`로 model 호출 전에 실패합니다.
 
 기본 policy는 쓰기와 명령 실행을 즉시 수행하지 않고 approval 요청으로 남깁니다. `.env`, `.git`, `node_modules`, `dist`, `build`와 workspace 밖 symlink는 기본 차단됩니다.
 

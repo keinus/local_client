@@ -104,7 +104,64 @@ function loadProjectContext(workspaceRoot, policy, options: any = {}) {
   };
 }
 
+async function loadProjectContextFromBackend(backend, options: any = {}) {
+  if (!backend || typeof backend.readFile !== 'function' || typeof backend.lstat !== 'function') {
+    throw new Error('workspace_backend_invalid');
+  }
+  const maxFileChars = Math.max(1000, Math.min(60000, Number(options.maxFileChars || 12000)));
+  const maxTotalChars = Math.max(maxFileChars, Math.min(120000, Number(options.maxTotalChars || 60000)));
+  const candidates = [...ROOT_CONTEXT_FILES];
+  try {
+    const rules = await backend.readdir(CURSOR_RULES_DIR);
+    for (const entry of rules) {
+      if (entry.isFile && String(entry.name || '').toLowerCase().endsWith('.mdc')) {
+        candidates.push(normalizeRelativePath(path.posix.join(CURSOR_RULES_DIR.replaceAll('\\', '/'), entry.name)));
+      }
+    }
+  } catch {
+    // Optional .cursor/rules discovery is best effort.
+  }
+  let total = 0;
+  const files: any[] = [];
+  for (const relativePath of candidates) {
+    if (total >= maxTotalChars) break;
+    try {
+      const stat = await backend.lstat(relativePath);
+      if (!stat?.isFile) continue;
+      const raw = (await backend.readFile(relativePath, {
+        maxBytes: Math.max(4096, Math.min(4 * 1024 * 1024, maxFileChars * 4))
+      })).toString('utf8');
+      const findings = [];
+      if (INVISIBLE_CHARS.test(raw)) findings.push('invisible_unicode');
+      for (const pattern of THREAT_PATTERNS) {
+        if (pattern.test(raw)) findings.push('prompt_injection');
+      }
+      const available = Math.max(0, Math.min(maxFileChars, maxTotalChars - total));
+      const content = findings.length
+        ? `[BLOCKED: ${path.posix.basename(relativePath)} contained potential prompt injection (${[...new Set(findings)].join(', ')}). Content not loaded.]`
+        : raw.slice(0, available);
+      if (!content) continue;
+      total += content.length;
+      files.push({
+        relativePath: normalizeRelativePath(relativePath),
+        priority: files.length + 1,
+        content,
+        sha256: sha256(content)
+      });
+    } catch {
+      // Missing, denied, and unreadable context files must not block a run.
+    }
+  }
+  return {
+    workspaceRoot: String(backend.root || ''),
+    files,
+    hash: sha256(JSON.stringify(files.map((file) => ({ path: file.relativePath, sha256: file.sha256 })))),
+    totalChars: total
+  };
+}
+
 module.exports = {
   discoverProjectContextFiles,
-  loadProjectContext
+  loadProjectContext,
+  loadProjectContextFromBackend
 };

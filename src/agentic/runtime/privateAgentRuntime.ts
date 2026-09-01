@@ -1018,6 +1018,10 @@ class PrivateAgentRuntime {
       captured: false,
       error: ''
     };
+    if (workspaceContext.kind === 'ssh' || workspaceContext.backend?.kind === 'ssh') {
+      snapshot.error = 'remote_artifact_verification_unsupported';
+      return snapshot;
+    }
     if (!workspaceRoot || !targetPath) {
       snapshot.error = 'workspace_required';
       return snapshot;
@@ -1602,6 +1606,7 @@ class PrivateAgentRuntime {
   formatProjectDesignContext(command: any = {}) {
     if (command.includeDesignContext !== true && command.include_design_context !== true) return '';
     const workspace = this.options.workspaceContext || {};
+    if (workspace.kind === 'ssh' || workspace.backend?.kind === 'ssh') return '';
     const workspaceRoot = workspace.workspaceRoot || workspace.root || '';
     if (!String(workspaceRoot || '').trim()) return '';
     const design = readProjectDesignContext(workspaceRoot, workspace.policy || {}, {
@@ -2188,6 +2193,7 @@ class PrivateAgentRuntime {
 
   emitImageArtifactsForToolResult(call: any = {}, output: any = {}, step = 0, options: any = {}) {
     const workspace = this.options.workspaceContext || {};
+    if (workspace.kind === 'ssh' || workspace.backend?.kind === 'ssh') return [];
     const workspaceRoot = String(workspace.workspaceRoot || workspace.root || '').trim();
     const workspaceId = String(workspace.workspaceId || workspace.workspace_id || '').trim();
     if (!workspaceRoot || !workspaceId || !toolOutputSucceeded(output)) return [];

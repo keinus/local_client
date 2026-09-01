@@ -39,8 +39,19 @@ const {
   listAgenticWorkspaces,
   getAgenticWorkspace,
   touchAgenticWorkspace,
+  agenticWorkspaceStorageRoot,
   publicAgenticWorkspace
 } = require('./agentic/workspaceRegistry');
+const { saveSshWorkspacePolicy, pinSshWorkspace } = require('./agentic/ssh/sshWorkspaceRegistry');
+const { createSshConnectionController, targetPublicProjection: targetPublicSshTarget } = require('./agentic/ssh/sshConnectionController');
+const { loadProjectContextFromBackend } = require('./agentic/projectContext');
+const {
+  getSshGitStatus,
+  getSshGitDiff,
+  listSshGitWorktrees,
+  runSshGitAction,
+  initSshGitRepository
+} = require('./agentic/ssh/sshGitService');
 const {
   inspectAgenticImageArtifact,
   publicAgenticImageArtifact,
@@ -582,7 +593,7 @@ function resolveAgenticApprovalRunContext(dataRoot, workspace, approval, request
     ? getAgenticRun(dataRoot, approval.runId, { includeEvents: true })
     : null;
   const previousWorkspaceRun = approval.runId
-    ? getWorkspaceAgenticRun(workspace.root, approval.runId)
+    ? getWorkspaceAgenticRun(agenticWorkspaceStorageRoot(dataRoot, workspace), approval.runId)
     : null;
   const sessionThreadId = String(previousRun?.thread_id || previousRun?.threadId || '').trim();
   const workspaceThreadId = String(previousWorkspaceRun?.threadId || previousWorkspaceRun?.thread_id || '').trim();
@@ -883,11 +894,28 @@ function registerIpc({
   ipcMainDelegate = electronIpcMain,
   wikiApplyChangeSet = applyWikiChangeSet,
   createMcpClient = null,
-  configureMcpHost = null
+  configureMcpHost = null,
+  sshConnectionController = null
 }) {
   const ipcMain = createTrustedIpcMain(ipcMainDelegate, {
     allowMissingSenderUrl: (process as any).type !== 'browser'
   });
+  const sshConnections = sshConnectionController || createSshConnectionController({ dataRoot });
+  const publishSshEvent = (channel, payload) => {
+    const windows = typeof BrowserWindow?.getAllWindows === 'function' ? BrowserWindow.getAllWindows() : [];
+    for (const window of windows) {
+      const contents = window?.webContents;
+      if (!contents || contents.isDestroyed?.()) continue;
+      try {
+        contents.send(channel, payload);
+      } catch {
+        // Main retains session/prompt state while the renderer reloads.
+      }
+    }
+  };
+  sshConnections.on('state', (event) => publishSshEvent('agentic:ssh-connection-state', event));
+  sshConnections.on('auth-prompt', (event) => publishSshEvent('agentic:ssh-auth-prompt', event));
+  sshConnections.on('host-verification', (event) => publishSshEvent('agentic:ssh-host-verification-required', event));
   installEmbeddingHost();
 
   function getAppliedConfig() {
@@ -924,6 +952,7 @@ function registerIpc({
     if (!workspaceId) throw new Error('workspace_required');
     const workspace = getAgenticWorkspace(dataRoot, workspaceId);
     if (!workspace?.root) throw new Error('workspace_unknown');
+    if (workspace.kind === 'ssh') throw new Error('ssh_workspace_local_path_unavailable');
     const targetPath = path.resolve(workspace.root);
     let stat;
     try {
@@ -943,6 +972,7 @@ function registerIpc({
     if (!artifactPath) throw new Error('image_artifact_path_required');
     const workspace = getAgenticWorkspace(dataRoot, workspaceId);
     if (!workspace?.root) throw new Error('workspace_unknown');
+    if (workspace.kind === 'ssh') throw new Error('ssh_workspace_artifacts_unsupported');
     return inspectAgenticImageArtifact({
       workspaceRoot: workspace.root,
       workspaceId,
@@ -1036,7 +1066,7 @@ function registerIpc({
     return desktopAgenticRuns.start({
       run: {
         ...input.run,
-        workspaceRoot: input.workspace.root
+        workspaceRoot: agenticWorkspaceStorageRoot(dataRoot, input.workspace)
       },
       executeOptions: {
         runtime: { ...runtime, modelProfile },
@@ -1053,6 +1083,10 @@ function registerIpc({
           workspaceId: input.workspace.id,
           workspaceRoot: input.workspace.root,
           rootLabel: input.workspace.rootLabel,
+          kind: input.workspace.kind || 'local',
+          platform: input.workspace.kind === 'ssh' ? 'linux' : process.platform,
+          backend: input.workspaceBackend || null,
+          projectContext: input.projectContext || null,
           displayName: input.workspace.displayName,
           policy: input.workspace.policy,
           policyHash: input.workspace.policyHash
@@ -1067,7 +1101,14 @@ function registerIpc({
     });
   }
 
-  function startDesktopApprovalContinuation(payload: any = {}, approval: any = {}) {
+  async function prepareWorkspaceExecution(workspace, signal?: AbortSignal) {
+    if (workspace.kind !== 'ssh') return { workspaceBackend: null, projectContext: null };
+    const workspaceBackend = await sshConnections.createWorkspaceBackend(workspace, signal);
+    const projectContext = await loadProjectContextFromBackend(workspaceBackend);
+    return { workspaceBackend, projectContext };
+  }
+
+  async function startDesktopApprovalContinuation(payload: any = {}, approval: any = {}) {
     const p = asObject(payload);
     const workspaceId = String(approval.workspaceId || '').trim();
     const workspace = workspaceId ? getAgenticWorkspace(dataRoot, workspaceId) : null;
@@ -1083,7 +1124,7 @@ function registerIpc({
     const previousWorkspaceRun = approvalContext.previousWorkspaceRun;
     const threadId = approvalContext.threadId;
     const model = resolveAgenticThreadModel({
-      workspaceRoot: workspace.root,
+      workspaceRoot: agenticWorkspaceStorageRoot(dataRoot, workspace),
       threadId,
       requestedModel: asString(p, 'model', '', 256),
       previousModel: approvalContext.previousModel,
@@ -1126,8 +1167,10 @@ function registerIpc({
       previousRun?.agenticCommand ||
       previousRun?.agentic_command ||
       null;
+    const prepared = await prepareWorkspaceExecution(workspace);
     return startDesktopAgenticExecution({
       workspace,
+      ...prepared,
       model,
       run: {
         ok: true,
@@ -1577,7 +1620,115 @@ function registerIpc({
   ipcMain.handle('agentic:list-workspaces', async () => {
     return {
       ok: true,
-      workspaces: listAgenticWorkspaces(dataRoot).map(publicAgenticWorkspace)
+      workspaces: listAgenticWorkspaces(dataRoot).map((workspace) => ({
+        ...publicAgenticWorkspace(workspace),
+        ...(workspace.kind === 'ssh' ? { connectionState: sshConnections.status(workspace.id).state } : {})
+      }))
+    };
+  });
+
+  ipcMain.handle('agentic:list-ssh-targets', async () => ({
+    ok: true,
+    targets: sshConnections.listTargets()
+  }));
+
+  ipcMain.handle('agentic:refresh-ssh-targets', async () => ({
+    ok: true,
+    targets: sshConnections.refreshTargets()
+  }));
+
+  ipcMain.handle('agentic:parse-ssh-quick-connect', async (_event, payload) => {
+    const p = asObject(payload);
+    const target = sshConnections.resolveTarget({
+      quickConnect: asString(p, 'value', '', 1000).trim() || asString(p, 'target', '', 1000).trim()
+    });
+    return { ok: true, target: targetPublicSshTarget(target) };
+  });
+
+  ipcMain.handle('agentic:save-ssh-profile', async (_event, payload) => ({
+    ok: true,
+    profile: sshConnections.saveProfile(asObject(payload))
+  }));
+
+  ipcMain.handle('agentic:delete-ssh-profile', async (_event, payload) => {
+    const p = asObject(payload);
+    return { ok: sshConnections.deleteProfile(asString(p, 'profileId', '', 200).trim()) };
+  });
+
+  ipcMain.handle('agentic:connect-ssh-target', async (_event, payload) => {
+    return await sshConnections.connect(asObject(payload));
+  });
+
+  ipcMain.handle('agentic:cancel-ssh-connection', async (_event, payload) => {
+    const p = asObject(payload);
+    return {
+      ok: await sshConnections.cancel(
+        asString(p, 'connectionAttemptId', '', 200).trim(),
+        asString(p, 'reason', 'user', 200).trim() || 'user'
+      )
+    };
+  });
+
+  ipcMain.handle('agentic:respond-ssh-auth-prompt', async (_event, payload) => ({
+    ok: sshConnections.respondAuth(asObject(payload))
+  }));
+
+  ipcMain.handle('agentic:trust-ssh-host', async (_event, payload) => ({
+    ok: sshConnections.trustHost(asObject(payload))
+  }));
+
+  ipcMain.handle('agentic:list-ssh-remote-directory', async (_event, payload) => {
+    return await sshConnections.listDirectory(asObject(payload));
+  });
+
+  ipcMain.handle('agentic:open-ssh-workspace', async (_event, payload) => {
+    const opened = await sshConnections.openWorkspace(asObject(payload));
+    return {
+      ok: true,
+      workspace: {
+        ...publicAgenticWorkspace(opened.workspace),
+        connectionState: opened.session.state
+      },
+      connection: opened.session
+    };
+  });
+
+  ipcMain.handle('agentic:reconnect-workspace', async (_event, payload) => {
+    const p = asObject(payload);
+    const workspaceId = asString(p, 'workspaceId', '', 160).trim();
+    return { ok: true, connection: await sshConnections.reconnect(workspaceId) };
+  });
+
+  ipcMain.handle('agentic:disconnect-workspace', async (_event, payload) => {
+    const p = asObject(payload);
+    const workspaceId = asString(p, 'workspaceId', '', 160).trim();
+    return { ok: await sshConnections.disconnect(workspaceId) };
+  });
+
+  ipcMain.handle('agentic:delete-ssh-workspace', async (_event, payload) => {
+    const p = asObject(payload);
+    const workspaceId = asString(p, 'workspaceId', '', 160).trim();
+    return { ok: await sshConnections.removeWorkspace(workspaceId) };
+  });
+
+  ipcMain.handle('agentic:pin-ssh-workspace', async (_event, payload) => {
+    const p = asObject(payload);
+    const workspace = pinSshWorkspace(dataRoot, asString(p, 'workspaceId', '', 160).trim(), p.pinned === true);
+    return { ok: true, workspace: publicAgenticWorkspace(workspace) };
+  });
+
+  ipcMain.handle('agentic:get-workspace-connection-status', async (_event, payload) => {
+    const p = asObject(payload);
+    return { ok: true, connection: sshConnections.status(asString(p, 'workspaceId', '', 160).trim()) };
+  });
+
+  ipcMain.handle('agentic:get-ssh-connection-log', async (_event, payload) => {
+    const p = asObject(payload);
+    return {
+      ok: true,
+      entries: sshConnections.connectionLog(
+        asString(p, 'workspaceId', '', 200).trim() || asString(p, 'connectionAttemptId', '', 200).trim()
+      )
     };
   });
 
@@ -1587,7 +1738,9 @@ function registerIpc({
     if (!workspaceId) throw new Error('workspace_required');
     const workspace = getAgenticWorkspace(dataRoot, workspaceId);
     if (!workspace) throw new Error('workspace_unknown');
-    const policy = saveWorkspacePolicy(workspace.root, asObject(p.policy));
+    const policy = workspace.kind === 'ssh'
+      ? saveSshWorkspacePolicy(dataRoot, workspace.id, asObject(p.policy))
+      : saveWorkspacePolicy(workspace.root, asObject(p.policy));
     touchAgenticWorkspace(dataRoot, workspaceId);
     return {
       ok: true,
@@ -1599,17 +1752,34 @@ function registerIpc({
   });
 
   ipcMain.handle('agentic:git-status', async (_event, payload) => {
+    const p = asObject(payload);
+    const workspace = getAgenticWorkspace(dataRoot, asString(p, 'workspaceId', '', 160).trim());
+    if (workspace?.kind === 'ssh') {
+      const backend = await sshConnections.createWorkspaceBackend(workspace);
+      return await getSshGitStatus({ dataRoot, workspace, backend });
+    }
     const targetPath = agenticWorkspaceRootFromPayload(payload);
     return await getGitStatus(targetPath);
   });
 
   ipcMain.handle('agentic:git-diff', async (_event, payload) => {
     const p = asObject(payload);
+    const workspace = getAgenticWorkspace(dataRoot, asString(p, 'workspaceId', '', 160).trim());
+    if (workspace?.kind === 'ssh') {
+      const backend = await sshConnections.createWorkspaceBackend(workspace);
+      return await getSshGitDiff({ dataRoot, workspace, backend, options: p });
+    }
     const targetPath = agenticWorkspaceRootFromPayload(p);
     return await getGitDiff(targetPath, p);
   });
 
   ipcMain.handle('agentic:git-worktrees', async (_event, payload) => {
+    const p = asObject(payload);
+    const workspace = getAgenticWorkspace(dataRoot, asString(p, 'workspaceId', '', 160).trim());
+    if (workspace?.kind === 'ssh') {
+      const backend = await sshConnections.createWorkspaceBackend(workspace);
+      return await listSshGitWorktrees({ dataRoot, workspace, backend });
+    }
     const targetPath = agenticWorkspaceRootFromPayload(payload);
     return await listGitWorktrees(targetPath);
   });
@@ -1618,13 +1788,21 @@ function registerIpc({
     const p = asObject(payload);
     const workspaceId = asString(p, 'workspaceId', '', 160).trim();
     if (!workspaceId) throw new Error('workspace_required');
+    const workspace = getAgenticWorkspace(dataRoot, workspaceId);
+    if (workspace?.kind === 'ssh') {
+      const backend = await sshConnections.createWorkspaceBackend(workspace);
+      return await runSshGitAction({ dataRoot, workspace, backend, options: p });
+    }
     const targetPath = agenticWorkspaceRootFromPayload(p);
     return await executeGitAction(targetPath, p, { dataRoot, workspaceId });
   });
 
   ipcMain.handle('agentic:git-init', async (event, payload) => {
     const p = asObject(payload);
-    const targetPath = agenticWorkspaceRootFromPayload(p);
+    const workspaceId = asString(p, 'workspaceId', '', 160).trim();
+    const workspace = getAgenticWorkspace(dataRoot, workspaceId);
+    if (!workspace) throw new Error('workspace_unknown');
+    const targetPath = workspace.kind === 'ssh' ? workspace.rootLabel : agenticWorkspaceRootFromPayload(p);
     const win = BrowserWindow.fromWebContents(event.sender);
     const confirmation = win
       ? await dialog.showMessageBox(win, {
@@ -1648,6 +1826,10 @@ function registerIpc({
           detail: targetPath
         });
     if (confirmation.response !== 1) return { ok: false, canceled: true, initialized: false };
+    if (workspace.kind === 'ssh') {
+      const backend = await sshConnections.createWorkspaceBackend(workspace);
+      return await initSshGitRepository({ dataRoot, workspace, backend });
+    }
     return await initGitRepository(targetPath, {
       explicit: true,
       confirmation: 'git init'
@@ -1858,12 +2040,13 @@ function registerIpc({
       approved: p.approved === true,
       reason: asString(p, 'reason', '', 500).trim(),
       decidedBy: 'renderer',
-      createMcpClient
+      createMcpClient,
+      resolveWorkspaceBackend: (workspace, signal) => sshConnections.createWorkspaceBackend(workspace, signal)
     });
     let continuation = null;
     if (p.approved === true && p.continue === true && approval?.decision?.execution) {
       try {
-        continuation = startDesktopApprovalContinuation(p, approval);
+        continuation = await startDesktopApprovalContinuation(p, approval);
       } catch (err) {
         continuation = {
           ok: false,
@@ -1885,7 +2068,7 @@ function registerIpc({
     const approval = getApproval(dataRoot, approvalId);
     if (!approval) throw new Error('approval_not_found');
     if (approval.status !== 'approved') throw new Error('approval_not_approved');
-    return startDesktopApprovalContinuation(p, approval);
+    return await startDesktopApprovalContinuation(p, approval);
   });
 
   ipcMain.handle('agentic:list-runs', async (_event, payload) => {
@@ -1896,13 +2079,14 @@ function registerIpc({
     if (workspaceId) {
       const workspace = getAgenticWorkspace(dataRoot, workspaceId);
       if (!workspace) throw new Error('workspace_unknown');
+      const workspaceStorageRoot = agenticWorkspaceStorageRoot(dataRoot, workspace);
       const scopedThreadId = p.threadScoped === true || p.thread_scoped === true ? threadId : '';
       const activeSnapshots = desktopAgenticRuns.listSnapshots({
         workspaceId,
         ...(scopedThreadId ? { threadId: scopedThreadId } : {})
       });
       const activeById = new Map(activeSnapshots.map((run) => [String(run.runId || ''), run]));
-      let runs = listWorkspaceAgenticRuns(workspace.root, {
+      let runs = listWorkspaceAgenticRuns(workspaceStorageRoot, {
         threadId: scopedThreadId,
         limit
       }).map((run) => activeById.get(String(run?.runId || run?.run_id || '')) || run);
@@ -1917,7 +2101,7 @@ function registerIpc({
         const activeRun = runId ? desktopAgenticRuns.getSnapshot(runId) : null;
         if (activeRun && String(activeRun.workspaceId || '').trim() === workspace.id) return run;
         const completedAt = new Date().toISOString();
-        return saveWorkspaceAgenticRun(workspace.root, {
+        return saveWorkspaceAgenticRun(workspaceStorageRoot, {
           ...run,
           ok: false,
           status: 'failed',
@@ -1964,7 +2148,7 @@ function registerIpc({
       if (!workspace) throw new Error('workspace_unknown');
       return {
         ok: true,
-        run: getWorkspaceAgenticRun(workspace.root, runId, {
+        run: getWorkspaceAgenticRun(agenticWorkspaceStorageRoot(dataRoot, workspace), runId, {
           threadId: asString(p, 'threadId', '', 256).trim()
         })
       };
@@ -1996,9 +2180,10 @@ function registerIpc({
     if (!rawPrompt) throw new Error('prompt_required');
     touchAgenticWorkspace(dataRoot, workspaceId);
     const appliedConfig = getAppliedConfig();
+    const prepared = await prepareWorkspaceExecution(workspace);
     const threadId = asString(p, 'threadId', 'agentic', 256).trim() || 'agentic';
     const model = resolveAgenticThreadModel({
-      workspaceRoot: workspace.root,
+      workspaceRoot: agenticWorkspaceStorageRoot(dataRoot, workspace),
       threadId,
       requestedModel: asString(p, 'model', '', 256),
       fallbackModel: appliedConfig?.upstream?.model
@@ -2016,11 +2201,12 @@ function registerIpc({
       normalizeAgenticUserContent(p.userContent, rawPrompt)
     );
     const messages = buildAgenticConversationMessages(dataRoot, threadId, prompt, {
-      workspaceRoot: workspace.root,
+      workspaceRoot: agenticWorkspaceStorageRoot(dataRoot, workspace),
       currentContent
     });
     const accepted = startDesktopAgenticExecution({
       workspace,
+      ...prepared,
       model,
       run: {
         ok: true,
@@ -3893,6 +4079,7 @@ function registerIpc({
       const workers = Array.from(activeWorkerByJobId.values());
       await Promise.allSettled([
         desktopAgenticRuns.shutdown(abortReason),
+        sshConnections.shutdown(),
         stopBackgroundSearchProjectionDrains(dataRoot, getAppliedConfig()),
         ...readerCancels,
         ...workers.map((worker) => cancelWorkerGracefully(worker))

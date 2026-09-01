@@ -17,7 +17,8 @@ function createAgenticView(dependencies: any = {}) {
     resizePromptElement,
     conversationFindToolbarHtml,
     CHAT_ATTACHMENT_ACCEPT,
-    CHAT_ATTACHMENT_MAX_COUNT
+    CHAT_ATTACHMENT_MAX_COUNT,
+    renderSshSheet
   } = dependencies;
   const {
     agenticCommandToken,
@@ -595,6 +596,7 @@ function createAgenticView(dependencies: any = {}) {
         </aside>
         <button type="button" class="agentic-drawer-scrim" data-agentic-drawer-scrim aria-label="패널 닫기"></button>
       </div>
+      ${typeof renderSshSheet === 'function' ? renderSshSheet() : ''}
     `;
     if (preservedMessages) {
       const placeholder = document.getElementById('agenticMessages');

@@ -24,7 +24,7 @@ const { auditCitations } = require('./citationAudit');
 const { createAgenticRunId, summarizeAgenticEvents } = require('./agentic/agenticLoop');
 const { executeAgenticRun } = require('./agentic/agenticRunService');
 const { createAgenticSessionStore } = require('./agentic/sessionStore');
-const { getAgenticWorkspace } = require('./agentic/workspaceRegistry');
+const { getAgenticWorkspace, agenticWorkspaceStorageRoot } = require('./agentic/workspaceRegistry');
 const { saveWorkspaceAgenticRun } = require('./agentic/workspaceHistory');
 const { formatPrompt } = require('./promptResources');
 const { buildRagResult } = require('./workers/ragWorker');
@@ -2652,7 +2652,8 @@ function startProviderServer(options) {
     getRuntimeState,
     onLog,
     historyStore,
-    dataRoot
+    dataRoot,
+    resolveAgenticWorkspaceBackend
   } = options;
   const rateLimiter = createRateLimiter();
   const log = typeof onLog === 'function' ? onLog : () => {};
@@ -2795,10 +2796,28 @@ function startProviderServer(options) {
         jsonError(res, 400, 'Agentic workspace not found', 'agentic_workspace_not_found');
         return;
       }
+      let remoteExecution: any = null;
+      if (workspace.kind === 'ssh') {
+        if (typeof resolveAgenticWorkspaceBackend !== 'function') {
+          jsonError(res, 503, 'SSH workspace runtime unavailable', 'agentic_ssh_workspace_unavailable');
+          return;
+        }
+        try {
+          remoteExecution = await resolveAgenticWorkspaceBackend(workspace, req.signal);
+        } catch (err) {
+          jsonError(res, 503, err?.message || 'SSH workspace connection failed', 'agentic_ssh_connection_failed');
+          return;
+        }
+      }
       agenticWorkspaceContext = {
         workspaceId: workspace.id,
         workspaceRoot: workspace.root,
         rootLabel: workspace.rootLabel,
+        historyRoot: agenticWorkspaceStorageRoot(dataRoot, workspace),
+        kind: workspace.kind || 'local',
+        platform: workspace.kind === 'ssh' ? 'linux' : process.platform,
+        backend: remoteExecution?.workspaceBackend || null,
+        projectContext: remoteExecution?.projectContext || null,
         displayName: workspace.displayName,
         policy: workspace.policy,
         policyHash: workspace.policyHash
@@ -3135,7 +3154,7 @@ function startProviderServer(options) {
               stats
             });
             if (agenticWorkspaceContext?.workspaceRoot) {
-              saveWorkspaceAgenticRun(agenticWorkspaceContext.workspaceRoot, {
+              saveWorkspaceAgenticRun(agenticWorkspaceContext.historyRoot || agenticWorkspaceContext.workspaceRoot, {
                 runId,
                 threadId,
                 workspaceId: agenticWorkspaceContext.workspaceId || '',
@@ -3219,7 +3238,7 @@ function startProviderServer(options) {
               stats
             });
             if (agenticWorkspaceContext?.workspaceRoot) {
-              saveWorkspaceAgenticRun(agenticWorkspaceContext.workspaceRoot, {
+              saveWorkspaceAgenticRun(agenticWorkspaceContext.historyRoot || agenticWorkspaceContext.workspaceRoot, {
                 runId,
                 threadId,
                 workspaceId: agenticWorkspaceContext.workspaceId || '',

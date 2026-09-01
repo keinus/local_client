@@ -207,6 +207,22 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       void actions.runSelectedAgenticGitAction(gitActionButton);
       return;
     }
+    const sshActionButton = target?.closest?.('[data-agentic-ssh-action]');
+    if (sshActionButton) {
+      event.preventDefault();
+      event.stopPropagation();
+      void actions.handleAgenticSshAction?.(sshActionButton);
+      return;
+    }
+    const sshWorkspaceActionButton = target?.closest?.('[data-agentic-ssh-workspace-action]');
+    if (sshWorkspaceActionButton) {
+      event.preventDefault();
+      event.stopPropagation();
+      void actions.handleAgenticSshWorkspaceAction?.(
+        sshWorkspaceActionButton.getAttribute('data-agentic-ssh-workspace-action')
+      );
+      return;
+    }
     if (target?.closest?.('#agenticWorkspacePickerBtn, [data-agentic-workspace-picker]')) {
       state.agenticWorkspaceMenuOpen = '';
       actions.render({ preserveMessages: true });
@@ -292,6 +308,31 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
     actions.render();
   });
   host.addEventListener('keydown', (event) => {
+    const sshSheet = host.querySelector?.('[data-agentic-ssh-sheet] .agentic-ssh-sheet');
+    if (state.agenticSshFlow?.open && sshSheet) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation?.();
+        void actions.closeAgenticSshSheet?.();
+        return;
+      }
+      if (event.key === 'Enter' && event.target?.id === 'agenticSshQuickConnect') {
+        event.preventDefault();
+        sshSheet.querySelector?.('[data-agentic-ssh-action="quick-connect"]')?.click?.();
+        return;
+      }
+      if (event.key === 'Enter' && event.target?.id === 'agenticSshRemotePath') {
+        event.preventDefault();
+        sshSheet.querySelector?.('[data-agentic-ssh-action="go-path"]')?.click?.();
+        return;
+      }
+      if (event.key === 'Enter' && event.target?.matches?.('[data-agentic-ssh-auth-answer]')) {
+        event.preventDefault();
+        sshSheet.querySelector?.('[data-agentic-ssh-action="auth-submit"]')?.click?.();
+        return;
+      }
+      if (event.key === 'Tab') trapAgenticDrawerFocus(event, sshSheet);
+    }
     const workspaceMenu = event.target?.closest?.('[data-agentic-workspace-menu]');
     if (workspaceMenu && ['ArrowUp', 'ArrowDown', 'Home', 'End', 'Escape'].includes(String(event.key || ''))) {
       const anchor = String(state.agenticWorkspaceMenuOpen || workspaceMenu.getAttribute?.('data-agentic-workspace-menu') || 'canvas');

@@ -20,6 +20,7 @@ const { createMcpToolSearchController } = require('./mcpToolSearch');
 const { createGitTools } = require('./tools/gitTool');
 const { createWikiTools } = require('./tools/wikiTools');
 const { readPersistedToolResult } = require('./toolOutput');
+const { resolveWorkspaceBackend } = require('./workspaceBackend');
 
 function clampInt(value, fallback, min, max) {
   const n = Number(value);
@@ -54,6 +55,12 @@ function createAgenticToolRegistry(options: any = {}) {
   const agenticConfig = options.agenticConfig && typeof options.agenticConfig === 'object' ? options.agenticConfig : {};
   const workspaceContext = options.workspaceContext && typeof options.workspaceContext === 'object' ? options.workspaceContext : {};
   const workspaceId = String(workspaceContext.workspaceId || workspaceContext.workspace_id || options.workspaceId || '').trim();
+  const workspaceBackend = resolveWorkspaceBackend({
+    workspaceContext,
+    workspaceBackend: options.workspaceBackend || options.workspace_backend,
+    workspaceId
+  });
+  const isSshWorkspace = workspaceBackend?.kind === 'ssh';
   const mcpDiscoveries = Array.isArray(options.mcpDiscoveries || options.mcpDiscovery)
     ? (options.mcpDiscoveries || options.mcpDiscovery)
     : [];
@@ -102,6 +109,7 @@ function createAgenticToolRegistry(options: any = {}) {
     dataRoot,
     workspaceId,
     workspaceRoot: workspaceContext.workspaceRoot || workspaceContext.root || '',
+    workspaceBackend,
     policy: workspaceContext.policy || {},
     sessionId: options.sessionId || threadId,
     maxOutputChars,
@@ -130,6 +138,7 @@ function createAgenticToolRegistry(options: any = {}) {
     dataRoot,
     workspaceId,
     workspaceRoot: workspaceContext.workspaceRoot || workspaceContext.root || '',
+    workspaceBackend,
     policy: workspaceContext.policy || {},
     sessionId: options.sessionId || threadId,
     agenticConfig,
@@ -139,45 +148,52 @@ function createAgenticToolRegistry(options: any = {}) {
     dataRoot,
     workspaceId,
     workspaceRoot: workspaceContext.workspaceRoot || workspaceContext.root || '',
+    workspaceBackend,
     sessionId: options.sessionId || threadId
   }));
-  Object.assign(tools, createDelegateTools({
-    dataRoot,
-    wikiConfig,
-    historyStore,
-    ragConfig,
-    threadId,
-    sessionId: options.sessionId || threadId,
-    workspaceContext,
-    runtime: options.runtime,
-    modelProfile: options.modelProfile,
-    fetchImpl: options.fetchImpl,
-    signal: options.signal,
-    toolTimeoutMs: options.toolTimeoutMs,
-    toolOutputMaxChars: options.maxOutputChars,
-    delegationDepth: Number(options.delegationDepth || 0),
-    onEvent: options.onEvent
-  }));
+  if (!isSshWorkspace) {
+    Object.assign(tools, createDelegateTools({
+      dataRoot,
+      wikiConfig,
+      historyStore,
+      ragConfig,
+      threadId,
+      sessionId: options.sessionId || threadId,
+      workspaceContext,
+      runtime: options.runtime,
+      modelProfile: options.modelProfile,
+      fetchImpl: options.fetchImpl,
+      signal: options.signal,
+      toolTimeoutMs: options.toolTimeoutMs,
+      toolOutputMaxChars: options.maxOutputChars,
+      delegationDepth: Number(options.delegationDepth || 0),
+      onEvent: options.onEvent
+    }));
+  }
   Object.assign(tools, createTodoTools({
     sessionId: options.sessionId || threadId,
     store: options.todoStore,
     protectActiveTodos: options.protectActiveTodos === true
   }));
-  Object.assign(tools, createSkillsTools({
-    dataRoot,
-    workspaceRoot: workspaceContext.workspaceRoot || workspaceContext.root || '',
-    agenticConfig
-  }));
+  if (!isSshWorkspace) {
+    Object.assign(tools, createSkillsTools({
+      dataRoot,
+      workspaceRoot: workspaceContext.workspaceRoot || workspaceContext.root || '',
+      agenticConfig
+    }));
+  }
   Object.assign(tools, createClarifyTools());
-  Object.assign(tools, createCodeExecutionTools({
-    dataRoot,
-    workspaceId,
-    workspaceRoot: workspaceContext.workspaceRoot || workspaceContext.root || '',
-    policy: workspaceContext.policy || {},
-    sessionId: options.sessionId || threadId,
-    agenticConfig,
-    onEvent: options.onEvent
-  }));
+  if (!isSshWorkspace) {
+    Object.assign(tools, createCodeExecutionTools({
+      dataRoot,
+      workspaceId,
+      workspaceRoot: workspaceContext.workspaceRoot || workspaceContext.root || '',
+      policy: workspaceContext.policy || {},
+      sessionId: options.sessionId || threadId,
+      agenticConfig,
+      onEvent: options.onEvent
+    }));
+  }
   Object.assign(tools, createExtensionStubTools());
   Object.assign(tools, createCronjobTools({ dataRoot, workspaceId, sessionId: options.sessionId || threadId }));
   Object.assign(tools, createKanbanTools({ dataRoot, workspaceId, sessionId: options.sessionId || threadId }));
@@ -248,6 +264,7 @@ function createAgenticToolRegistry(options: any = {}) {
   });
 
   return {
+    workspaceBackend,
     toolSpecs(filterOptions: any = {}) {
       const allowed = new Set(selectedToolNames(filterOptions.toolsets || filterOptions.toolset || defaultToolsets));
       const exposed = new Set([...allowed].filter((name) => {

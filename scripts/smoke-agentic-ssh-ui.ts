@@ -1,0 +1,79 @@
+/* eslint-disable no-console */
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { loadRendererModule } = require('./renderer-module-runtime');
+
+const repoRoot = path.resolve(__dirname, '..', '..');
+const { createAgenticSshConnectionSheet } = loadRendererModule(
+  repoRoot,
+  'renderer/features/agentic/ssh-connection-sheet.ts'
+);
+
+async function main() {
+  const state: any = { agenticRunning: false, agenticAttachmentPendingCount: 0, agenticWorkspaceId: '', agenticSshFlow: {} };
+  let renders = 0;
+  const api = {
+    async listAgenticSshTargets() {
+      return { targets: [{ id: 'dev', label: 'devbox', hostLabel: 'dev.internal', username: 'deploy', port: 22, transport: 'proxy_command' }] };
+    },
+    async listAgenticWorkspaces() {
+      return { workspaces: [{ id: 'ws_recent', kind: 'ssh', displayName: 'project', targetLabel: 'devbox', rootLabel: '/srv/project' }] };
+    },
+    async cancelAgenticSshConnection() { return { ok: true }; }
+  };
+  const sheet = createAgenticSshConnectionSheet({
+    state,
+    getAppApi: () => api,
+    workspace: { applyAgenticWorkspaceSelection() {}, selectAgenticWorkspace() {} },
+    refreshApprovals: async () => {},
+    refreshRuns: async () => {},
+    refreshGit: async () => {},
+    render: () => { renders += 1; },
+    esc: (value) => String(value).replace(/[&<>]/g, ''),
+    escAttr: (value) => String(value).replace(/[&<>"]/g, '')
+  });
+  await sheet.open();
+  let html = sheet.renderHtml();
+  assert.match(html, /user@host 또는 SSH config alias/);
+  assert.match(html, /최근 원격 폴더/);
+  assert.match(html, /devbox/);
+  assert.match(html, /proxy_command/);
+  assert.match(html, /SSH config/);
+  sheet.handleHostPrompt({
+    challengeId: 'host-1',
+    connectionAttemptId: 'attempt-1',
+    status: 'mismatch',
+    host: 'dev.internal',
+    port: 22,
+    keyType: 'ssh-ed25519',
+    fingerprint: `SHA256:${'C'.repeat(43)}`,
+    trustedFingerprints: [`SHA256:${'D'.repeat(43)}`]
+  });
+  html = sheet.renderHtml();
+  assert.match(html, /호스트 키가 변경되었습니다/);
+  assert.match(html, /변경 확인 및 교체/);
+  sheet.handleAuthPrompt({
+    challengeId: 'auth-1',
+    connectionAttemptId: 'attempt-1',
+    kind: 'keyboard_interactive',
+    title: '2FA',
+    prompts: [{ text: 'Verification code', echo: false }]
+  });
+  state.agenticSshFlow.hostPrompt = null;
+  html = sheet.renderHtml();
+  assert.match(html, /Verification code/);
+  assert.match(html, /data-agentic-ssh-auth-answer/);
+  state.agenticSshFlow.authPrompt = null;
+  state.agenticSshFlow.step = 'folders';
+  state.agenticSshFlow.path = '/srv/project';
+  html = sheet.renderHtml();
+  assert.match(html, /agenticSshRemotePath/);
+  assert.match(html, /이 폴더를 workspace로 열기/);
+  assert.ok(renders >= 3, 'SSH flow events should request rerendering');
+  console.log(JSON.stringify({ ok: true, renders }));
+}
+
+main().catch((err) => {
+  console.error(`SMOKE FAIL: ${err?.message || err}`);
+  process.exit(1);
+});

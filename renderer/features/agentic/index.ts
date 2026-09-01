@@ -8,6 +8,7 @@ const { createAgenticView } = require('./view');
 const { createAgenticRunController } = require('./run-controller');
 const { bindAgenticToggleEvent, bindAgenticEvents } = require('./events');
 const { createAgenticSmokeHook } = require('./smoke-hook');
+const { createAgenticSshConnectionSheet } = require('./ssh-connection-sheet');
 
 function createAgenticFeature(dependencies: any = {}) {
   const {
@@ -74,6 +75,8 @@ function createAgenticFeature(dependencies: any = {}) {
   let transcriptView;
   let view;
   let controller;
+  let sshSheet;
+  let sshEventsBound = false;
 
   const transcript = createAgenticTranscript({
     state,
@@ -141,7 +144,8 @@ function createAgenticFeature(dependencies: any = {}) {
     refreshGit: (...args) => git.refreshAgenticGit(...args),
     render: (options: any = {}) => view.render({ preserveMessages: true, ...options }),
     addWorkspaceOpenEvent: addAgenticWorkspaceOpenEvent,
-    agenticEventIpcSequence
+    agenticEventIpcSequence,
+    openWorkspacePicker: () => sshSheet?.open?.()
   });
 
   git = createAgenticGit({
@@ -195,7 +199,8 @@ function createAgenticFeature(dependencies: any = {}) {
     resizePromptElement,
     conversationFindToolbarHtml,
     CHAT_ATTACHMENT_ACCEPT,
-    CHAT_ATTACHMENT_MAX_COUNT
+    CHAT_ATTACHMENT_MAX_COUNT,
+    renderSshSheet: () => sshSheet?.renderHtml?.() || ''
   });
 
   controller = createAgenticRunController({
@@ -234,6 +239,27 @@ function createAgenticFeature(dependencies: any = {}) {
     createThreadId: createAgenticThreadId
   });
 
+  sshSheet = createAgenticSshConnectionSheet({
+    state,
+    getAppApi,
+    workspace,
+    refreshApprovals: (...args) => controller.refreshApprovals(...args),
+    refreshRuns: (...args) => workspace.refreshAgenticRuns(...args),
+    refreshGit: (...args) => git.refreshAgenticGit(...args),
+    render: (...args) => view.render({ preserveMessages: true, ...args }),
+    esc,
+    escAttr
+  });
+
+  function bindSshApiEvents() {
+    if (sshEventsBound) return;
+    sshEventsBound = true;
+    const appApi = getAppApi();
+    appApi?.onAgenticSshConnectionState?.((event) => sshSheet.handleConnectionState(event));
+    appApi?.onAgenticSshAuthPrompt?.((event) => sshSheet.handleAuthPrompt(event));
+    appApi?.onAgenticSshHostVerificationRequired?.((event) => sshSheet.handleHostPrompt(event));
+  }
+
   const smokeHook = createAgenticSmokeHook({
     state,
     transcript,
@@ -265,6 +291,9 @@ function createAgenticFeature(dependencies: any = {}) {
     initSelectedAgenticGitRepository: git.initSelectedAgenticGitRepository,
     runSelectedAgenticGitAction: git.runSelectedAgenticGitAction,
     selectAgenticWorkspace: workspace.selectAgenticWorkspace,
+    handleAgenticSshAction: sshSheet.handleAction,
+    handleAgenticSshWorkspaceAction: sshSheet.workspaceAction,
+    closeAgenticSshSheet: sshSheet.close,
     startNewAgenticConversation: workspace.startNewAgenticConversation,
     applyCommandDraft: controller.applyCommandDraft,
     removeAttachment: controller.removeAttachment,
@@ -283,12 +312,15 @@ function createAgenticFeature(dependencies: any = {}) {
       host: document.getElementById('view-agentic'),
       actions
     }),
-    bindEvents: () => bindAgenticEvents({
-      host: document.getElementById('view-agentic'),
-      state,
-      actions,
-      attachmentFilesFromClipboard: chatAttachmentFilesFromClipboard
-    }),
+    bindEvents: () => {
+      bindSshApiEvents();
+      return bindAgenticEvents({
+        host: document.getElementById('view-agentic'),
+        state,
+        actions,
+        attachmentFilesFromClipboard: chatAttachmentFilesFromClipboard
+      });
+    },
     resizePrompt: view.resizePrompt,
     revealFindMatches: transcriptView.revealFindMatches,
     onModelsChanged: view.onModelsChanged,

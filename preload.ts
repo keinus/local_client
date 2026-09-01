@@ -20,6 +20,23 @@ contextBridge.exposeInMainWorld('appApi', {
   previewHtmlSnippet: (payload) => ipcRenderer.invoke('app:preview-html-snippet', payload),
   selectAgenticWorkspace: (payload) => ipcRenderer.invoke('agentic:select-workspace', payload),
   listAgenticWorkspaces: () => ipcRenderer.invoke('agentic:list-workspaces'),
+  listAgenticSshTargets: () => ipcRenderer.invoke('agentic:list-ssh-targets'),
+  refreshAgenticSshTargets: () => ipcRenderer.invoke('agentic:refresh-ssh-targets'),
+  parseAgenticSshQuickConnect: (payload) => ipcRenderer.invoke('agentic:parse-ssh-quick-connect', payload),
+  saveAgenticSshProfile: (payload) => ipcRenderer.invoke('agentic:save-ssh-profile', payload),
+  deleteAgenticSshProfile: (payload) => ipcRenderer.invoke('agentic:delete-ssh-profile', payload),
+  connectAgenticSshTarget: (payload) => ipcRenderer.invoke('agentic:connect-ssh-target', payload),
+  cancelAgenticSshConnection: (payload) => ipcRenderer.invoke('agentic:cancel-ssh-connection', payload),
+  respondAgenticSshAuthPrompt: (payload) => ipcRenderer.invoke('agentic:respond-ssh-auth-prompt', payload),
+  trustAgenticSshHost: (payload) => ipcRenderer.invoke('agentic:trust-ssh-host', payload),
+  listAgenticSshRemoteDirectory: (payload) => ipcRenderer.invoke('agentic:list-ssh-remote-directory', payload),
+  openAgenticSshWorkspace: (payload) => ipcRenderer.invoke('agentic:open-ssh-workspace', payload),
+  reconnectAgenticWorkspace: (payload) => ipcRenderer.invoke('agentic:reconnect-workspace', payload),
+  disconnectAgenticWorkspace: (payload) => ipcRenderer.invoke('agentic:disconnect-workspace', payload),
+  deleteAgenticSshWorkspace: (payload) => ipcRenderer.invoke('agentic:delete-ssh-workspace', payload),
+  pinAgenticSshWorkspace: (payload) => ipcRenderer.invoke('agentic:pin-ssh-workspace', payload),
+  getAgenticWorkspaceConnectionStatus: (payload) => ipcRenderer.invoke('agentic:get-workspace-connection-status', payload),
+  getAgenticSshConnectionLog: (payload) => ipcRenderer.invoke('agentic:get-ssh-connection-log', payload),
   saveAgenticWorkspacePolicy: (payload) => ipcRenderer.invoke('agentic:save-workspace-policy', payload),
   getAgenticGitStatus: (payload) => ipcRenderer.invoke('agentic:git-status', payload),
   getAgenticGitDiff: (payload) => ipcRenderer.invoke('agentic:git-diff', payload),
@@ -125,6 +142,21 @@ contextBridge.exposeInMainWorld('appApi', {
     const wrapped = (_event, payload) => listener(payload);
     ipcRenderer.on('agentic:run-event', wrapped);
     return () => ipcRenderer.removeListener('agentic:run-event', wrapped);
+  },
+  onAgenticSshConnectionState: (listener) => {
+    const wrapped = (_event, payload) => listener(payload);
+    ipcRenderer.on('agentic:ssh-connection-state', wrapped);
+    return () => ipcRenderer.removeListener('agentic:ssh-connection-state', wrapped);
+  },
+  onAgenticSshAuthPrompt: (listener) => {
+    const wrapped = (_event, payload) => listener(payload);
+    ipcRenderer.on('agentic:ssh-auth-prompt', wrapped);
+    return () => ipcRenderer.removeListener('agentic:ssh-auth-prompt', wrapped);
+  },
+  onAgenticSshHostVerificationRequired: (listener) => {
+    const wrapped = (_event, payload) => listener(payload);
+    ipcRenderer.on('agentic:ssh-host-verification-required', wrapped);
+    return () => ipcRenderer.removeListener('agentic:ssh-host-verification-required', wrapped);
   },
   onChatStream: (listener) => {
     const wrapped = (_event, payload) => listener(payload);

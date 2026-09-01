@@ -8,6 +8,7 @@ const { byteLength, limitText, normalizeLimits } = require('../toolOutput');
 const { normalizePatchList, applyPatches, parseV4aPatch } = require('../patchApply');
 const { extractDocumentText, isExtractableDocument } = require('../documentExtract');
 const { resolveRipgrepExecutable, withBundledRipgrepOnPath } = require('../ripgrepRuntime');
+const { createBackendFileTools } = require('./backendFileTools');
 
 const BINARY_EXTENSIONS = new Set([
   '.7z', '.avi', '.bin', '.bmp', '.class', '.dll', '.doc', '.docx', '.dylib', '.exe',
@@ -219,6 +220,7 @@ function runRgContent(root, query, glob, limit, offset, context) {
 }
 
 function createFileTools(options: any = {}) {
+  if (options.workspaceBackend?.kind === 'ssh') return createBackendFileTools(options);
   const dataRoot = options.dataRoot;
   const workspaceRoot = String(options.workspaceRoot || '').trim();
   const workspaceId = String(options.workspaceId || '').trim();

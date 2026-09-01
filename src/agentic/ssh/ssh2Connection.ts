@@ -1,0 +1,370 @@
+const { EventEmitter } = require('node:events');
+const fs = require('node:fs');
+const crypto = require('node:crypto');
+const { Client, utils } = require('ssh2');
+
+const INTERACTIVE_HANDSHAKE_TIMEOUT_MS = 5 * 60 * 1000;
+
+function sshHostFingerprint(rawKey) {
+  return `SHA256:${crypto.createHash('sha256').update(rawKey).digest('base64').replace(/=+$/g, '')}`;
+}
+
+function sshHostKeyType(rawKey) {
+  try {
+    const parsed = utils.parseKey(rawKey);
+    const key = Array.isArray(parsed) ? parsed[0] : parsed;
+    return String(key?.type || 'unknown');
+  } catch {
+    return 'unknown';
+  }
+}
+
+function normalizeAuthOrder(value) {
+  const source = Array.isArray(value) ? value : [];
+  const mapped = source.map((item) => {
+    const method = String(item || '').trim().toLowerCase();
+    if (method === 'private_key' || method === 'privatekey') return 'publickey';
+    if (method === 'keyboard_interactive' || method === 'keyboardinteractive') return 'keyboard-interactive';
+    return method;
+  }).filter((method) => ['none', 'agent', 'publickey', 'password', 'keyboard-interactive'].includes(method));
+  return [...new Set(mapped)];
+}
+
+function appendBounded(buffer, chunk, maxBytes) {
+  const combined = Buffer.concat([buffer, Buffer.from(chunk)]);
+  return combined.length > maxBytes ? combined.subarray(combined.length - maxBytes) : combined;
+}
+
+function callbackPromise(register) {
+  return new Promise((resolve, reject) => {
+    register((err, value) => err ? reject(err) : resolve(value));
+  });
+}
+
+class Ssh2ConnectionHandle extends EventEmitter {
+  client: any;
+  sftp: any;
+  metadata: any;
+  alive: boolean;
+  closing: boolean;
+  clientListeners: any;
+  resources: any[];
+
+  constructor(client, sftp, metadata: any = {}) {
+    super();
+    this.client = client;
+    this.sftp = sftp;
+    this.metadata = metadata;
+    this.alive = true;
+    this.closing = false;
+    this.resources = Array.isArray(metadata.resources) ? metadata.resources : [];
+    // A transport error can arrive in the small window before the workspace
+    // session installs its listener. Keep EventEmitter from treating that as an
+    // uncaught process error; the session still receives the same event.
+    this.on('error', () => {});
+    const onClose = () => {
+      this.alive = false;
+      this.emit('close');
+    };
+    const onEnd = () => this.emit('end');
+    const onError = (err) => this.emit('error', err);
+    client.on('close', onClose);
+    client.on('end', onEnd);
+    client.on('error', onError);
+    this.clientListeners = { onClose, onEnd, onError };
+  }
+
+  async forwardOut(host, port) {
+    if (!this.alive) throw new Error('ssh_connection_lost');
+    return await callbackPromise((callback) => {
+      this.client.forwardOut('127.0.0.1', 0, String(host || ''), Number(port || 22), callback);
+    });
+  }
+
+  async exec(input: any = {}, signal?: AbortSignal) {
+    if (!this.alive) throw new Error('ssh_connection_lost');
+    const command = String(input.command || '').trim();
+    if (!command) throw new Error('command_required');
+    const timeoutMs = Math.max(100, Math.min(1800000, Number(input.timeoutMs || input.timeout_ms || 300000)));
+    const maxOutputBytes = Math.max(1024, Math.min(16 * 1024 * 1024, Number(input.maxOutputBytes || input.max_output_bytes || 1024 * 1024)));
+    return await new Promise((resolve, reject) => {
+      let stream: any = null;
+      let stdout = Buffer.alloc(0);
+      let stderr = Buffer.alloc(0);
+      let exitCode: any = null;
+      let exitSignal = '';
+      let settled = false;
+      const cleanup = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener?.('abort', onAbort);
+      };
+      const fail = (err) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      };
+      const onAbort = () => {
+        try {
+          stream?.close?.();
+          stream?.end?.();
+        } catch {
+          // The operation still rejects even if the remote channel is already closed.
+        }
+        const err: any = new Error(String(signal?.reason || 'ssh_operation_aborted'));
+        err.name = 'AbortError';
+        err.code = 'ssh_operation_aborted';
+        fail(err);
+      };
+      const timer = setTimeout(() => {
+        try {
+          stream?.close?.();
+          stream?.end?.();
+        } catch {
+          // Timeout remains the authoritative error.
+        }
+        const err: any = new Error('terminal_timeout');
+        err.code = 'terminal_timeout';
+        fail(err);
+      }, timeoutMs);
+      signal?.addEventListener?.('abort', onAbort, { once: true });
+      if (signal?.aborted) return onAbort();
+      const execOptions: any = {};
+      if (input.env && typeof input.env === 'object') execOptions.env = input.env;
+      this.client.exec(command, execOptions, (err, channel) => {
+        if (err) return fail(err);
+        stream = channel;
+        channel.on('data', (chunk) => {
+          stdout = appendBounded(stdout, chunk, maxOutputBytes);
+          input.onStdout?.(Buffer.from(chunk));
+        });
+        channel.stderr?.on('data', (chunk) => {
+          stderr = appendBounded(stderr, chunk, maxOutputBytes);
+          input.onStderr?.(Buffer.from(chunk));
+        });
+        channel.on('exit', (code, signalName) => {
+          exitCode = code;
+          exitSignal = String(signalName || '');
+        });
+        channel.on('error', fail);
+        channel.on('close', () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve({
+            ok: exitCode === 0,
+            exitCode,
+            signal: exitSignal,
+            stdout: stdout.toString(input.encoding || 'utf8'),
+            stderr: stderr.toString(input.encoding || 'utf8')
+          });
+        });
+      });
+    });
+  }
+
+  async close() {
+    if (this.closing || !this.client) return;
+    this.closing = true;
+    this.alive = false;
+    try {
+      this.sftp?.end?.();
+    } catch {
+      // Continue closing the SSH client.
+    }
+    await new Promise((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(undefined);
+      };
+      const timer = setTimeout(() => {
+        try {
+          this.client.destroy?.();
+        } catch {
+          // The close deadline is bounded even when destroy fails.
+        }
+        finish();
+      }, 2000);
+      this.client.once('close', finish);
+      try {
+        this.client.end();
+      } catch {
+        finish();
+      }
+    });
+    for (const resource of this.resources.splice(0).reverse()) {
+      try {
+        if (typeof resource === 'function') await resource();
+        else await resource?.close?.();
+      } catch {
+        // Parent transports are best-effort cleanup after the final SSH client.
+      }
+    }
+  }
+}
+
+async function resolvePrivateKey(target, credentials: any = {}) {
+  if (credentials.privateKey || credentials.private_key) return credentials.privateKey || credentials.private_key;
+  if (target.privateKey || target.private_key) return target.privateKey || target.private_key;
+  const keyPath = String(credentials.privateKeyPath || credentials.private_key_path || target.privateKeyPath || target.private_key_path || '').trim();
+  if (!keyPath) return undefined;
+  return await fs.promises.readFile(keyPath);
+}
+
+async function connectSsh2(options: any = {}) {
+  const target = options.target && typeof options.target === 'object' ? options.target : {};
+  const verifyHost = options.verifyHost;
+  if (typeof verifyHost !== 'function') throw new Error('ssh_host_verifier_required');
+  const credentials = options.credentials && typeof options.credentials === 'object' ? options.credentials : {};
+  const client = new Client();
+  const privateKey = await resolvePrivateKey(target, credentials);
+  const authOrder = normalizeAuthOrder(target.authOrder || target.auth_order || credentials.authOrder || credentials.auth_order);
+  const host = String(target.host || '').trim();
+  const port = Number(target.port || 22);
+  const username = String(target.username || target.user || '').trim();
+  if (!host || !username || !Number.isInteger(port) || port < 1 || port > 65535) throw new Error('ssh_target_invalid');
+  let handle: any = null;
+  return await new Promise((resolve, reject) => {
+    let settled = false;
+    const finishError = (err) => {
+      if (settled) return;
+      settled = true;
+      options.signal?.removeEventListener?.('abort', onAbort);
+      try {
+        client.destroy();
+      } catch {
+        // Preserve the original connection error.
+      }
+      reject(err);
+    };
+    const onAbort = () => {
+      const err: any = new Error(String(options.signal?.reason || 'ssh_connection_cancelled'));
+      err.name = 'AbortError';
+      err.code = 'ssh_connection_cancelled';
+      finishError(err);
+    };
+    options.signal?.addEventListener?.('abort', onAbort, { once: true });
+    if (options.signal?.aborted) return onAbort();
+    client.on('keyboard-interactive', (name, instructions, language, prompts, finish) => {
+      if (typeof options.keyboardInteractive !== 'function') return finish([]);
+      Promise.resolve(options.keyboardInteractive({
+        name,
+        instructions,
+        language,
+        prompts,
+        target,
+        signal: options.signal
+      })).then((answers) => finish(Array.isArray(answers) ? answers.map(String) : []), () => finish([]));
+    });
+    client.once('error', finishError);
+    client.once('ready', () => {
+      client.sftp((err, sftp) => {
+        if (err) return finishError(err);
+        if (settled) return;
+        settled = true;
+        options.signal?.removeEventListener?.('abort', onAbort);
+        client.removeListener('error', finishError);
+        handle = new Ssh2ConnectionHandle(client, sftp, {
+          host,
+          port,
+          username,
+          targetId: String(target.id || target.targetId || ''),
+          resources: Array.isArray(options.resources) ? options.resources : []
+        });
+        resolve(handle);
+      });
+    });
+    const config: any = {
+      host,
+      port,
+      username,
+      // ssh2 keeps `readyTimeout` running while an async host-key or auth prompt
+      // is waiting for the user. Keep the configured network timeout as a floor,
+      // but give interactive confirmation enough time to complete.
+      readyTimeout: Math.max(
+        INTERACTIVE_HANDSHAKE_TIMEOUT_MS,
+        Number(target.connectTimeoutMs || target.connect_timeout_ms || 20000)
+      ),
+      keepaliveInterval: Math.max(0, Number(target.keepaliveIntervalMs || target.keepalive_interval_ms || 15000)),
+      keepaliveCountMax: Math.max(1, Number(target.keepaliveCountMax || target.keepalive_count_max || 3)),
+      tryKeyboard: typeof options.keyboardInteractive === 'function',
+      hostVerifier(rawKey, callback) {
+        const challenge = {
+          host,
+          port,
+          username,
+          keyType: sshHostKeyType(rawKey),
+          fingerprint: sshHostFingerprint(rawKey),
+          rawKey
+        };
+        Promise.resolve(verifyHost(challenge, options.signal)).then(
+          (result) => callback(result === true || result?.trusted === true || result?.status === 'match'),
+          () => callback(false)
+        );
+      }
+    };
+    if (authOrder.length) config.authHandler = authOrder;
+    if (credentials.agent || target.agent) config.agent = credentials.agent || target.agent;
+    if (privateKey) config.privateKey = privateKey;
+    if (credentials.passphrase || target.passphrase) config.passphrase = credentials.passphrase || target.passphrase;
+    if (credentials.password || target.password) config.password = credentials.password || target.password;
+    if (target.sock) {
+      config.sock = target.sock;
+      delete config.host;
+      delete config.port;
+    }
+    client.connect(config);
+  });
+}
+
+function createSsh2Connector(options: any = {}) {
+  if (typeof options.resolveTarget !== 'function') throw new Error('ssh_target_resolver_required');
+  if (typeof options.verifyHost !== 'function') throw new Error('ssh_host_verifier_required');
+  return async (input: any = {}) => {
+    const target = await options.resolveTarget(input.targetId, input);
+    const credentials = typeof options.resolveCredentials === 'function'
+      ? await options.resolveCredentials(target, input)
+      : target.credentials || {};
+    return await connectSsh2({
+      target,
+      credentials,
+      signal: input.signal,
+      verifyHost: options.verifyHost,
+      keyboardInteractive: options.keyboardInteractive
+        ? (challenge) => options.keyboardInteractive({ ...challenge, connectionAttemptId: input.connectionAttemptId || '' })
+        : null
+    });
+  };
+}
+
+function createKnownHostVerificationHandler(store, onUnknown) {
+  if (!store || typeof store.verify !== 'function') throw new Error('ssh_known_host_store_required');
+  return async (challenge, signal?: AbortSignal) => {
+    const verification = store.verify(challenge);
+    if (verification.status === 'match') return true;
+    if (verification.status === 'mismatch') {
+      const err: any = new Error('ssh_host_key_mismatch');
+      err.code = 'ssh_host_key_mismatch';
+      err.verification = verification;
+      throw err;
+    }
+    if (typeof onUnknown !== 'function') return false;
+    const trusted = await onUnknown({ ...verification }, signal);
+    if (trusted !== true) return false;
+    store.trust(verification);
+    return true;
+  };
+}
+
+module.exports = {
+  sshHostFingerprint,
+  sshHostKeyType,
+  normalizeAuthOrder,
+  Ssh2ConnectionHandle,
+  connectSsh2,
+  createSsh2Connector,
+  createKnownHostVerificationHandler
+};

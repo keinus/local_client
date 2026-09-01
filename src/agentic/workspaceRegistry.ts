@@ -9,6 +9,11 @@ const {
   workspacePolicyHash
 } = require('./workspacePolicy');
 const { upsertAgenticWorkspaceInSessionDb } = require('./sessionDb');
+const {
+  listSshWorkspaces,
+  getSshWorkspace,
+  touchSshWorkspace
+} = require('./ssh/sshWorkspaceRegistry');
 
 const WORKSPACE_ID_PREFIX = 'ws_';
 
@@ -187,10 +192,12 @@ function ensureAgenticWorkspace(dataRoot, workspaceRoot) {
 
 function listAgenticWorkspaces(dataRoot) {
   const state = readRegistry(dataRoot);
-  return state.workspaces
+  const local = state.workspaces
     .map(attachPolicy)
-    .filter(Boolean)
-    .sort((a, b) => String(b.lastActiveAt || '').localeCompare(String(a.lastActiveAt || '')));
+    .filter(Boolean);
+  return [...local, ...listSshWorkspaces(dataRoot)]
+    .sort((a, b) => Number(b.pinned === true) - Number(a.pinned === true)
+      || String(b.lastActiveAt || '').localeCompare(String(a.lastActiveAt || '')));
 }
 
 function getAgenticWorkspace(dataRoot, workspaceId) {
@@ -200,7 +207,7 @@ function getAgenticWorkspace(dataRoot, workspaceId) {
   const record = state.workspaces
     .map(normalizeWorkspaceRecord)
     .find((row) => row.id === id);
-  return record ? attachPolicy(record) : null;
+  return record ? attachPolicy(record) : getSshWorkspace(dataRoot, id);
 }
 
 function touchAgenticWorkspace(dataRoot, workspaceId) {
@@ -219,8 +226,18 @@ function touchAgenticWorkspace(dataRoot, workspaceId) {
       lastActiveAt: now
     };
   });
-  if (!touched) throw new Error('workspace_unknown');
+  if (!touched) return touchSshWorkspace(dataRoot, id);
   writeRegistry(dataRoot, { ...state, workspaces });
+}
+
+function agenticWorkspaceStorageRoot(dataRoot, workspace) {
+  if (!workspace || typeof workspace !== 'object') throw new Error('workspace_unknown');
+  if (workspace.kind !== 'ssh') return String(workspace.root || '').trim();
+  const id = String(workspace.id || '').trim();
+  if (!isValidWorkspaceId(id)) throw new Error('invalid_workspace_id');
+  const storageRoot = path.join(resolveAgenticHome(dataRoot), 'workspaces', id, 'runtime');
+  fs.mkdirSync(storageRoot, { recursive: true });
+  return storageRoot;
 }
 
 function publicAgenticWorkspace(record) {
@@ -228,8 +245,12 @@ function publicAgenticWorkspace(record) {
   const policy = workspace.policy && typeof workspace.policy === 'object' ? workspace.policy : {};
   return {
     id: String(workspace.id || '').trim(),
+    kind: workspace.kind === 'ssh' ? 'ssh' : 'local',
     displayName: String(workspace.displayName || workspace.display_name || '').trim(),
     rootLabel: String(workspace.rootLabel || workspace.root_label || workspace.displayName || '').trim(),
+    targetLabel: workspace.kind === 'ssh' ? String(workspace.targetLabel || workspace.target_label || '').trim() : '',
+    platform: workspace.kind === 'ssh' ? 'linux' : process.platform,
+    pinned: workspace.kind === 'ssh' && workspace.pinned === true,
     policyHash: String(workspace.policyHash || workspace.policy_hash || '').trim(),
     policy: {
       readRoots: Array.isArray(policy.readRoots) ? policy.readRoots : [],
@@ -250,5 +271,6 @@ module.exports = {
   listAgenticWorkspaces,
   getAgenticWorkspace,
   touchAgenticWorkspace,
+  agenticWorkspaceStorageRoot,
   publicAgenticWorkspace
 };
