@@ -49,7 +49,7 @@ function createShellNavigation({
   function showBootstrapWarning(message, tone = 'warning') {
     const text = String(message || '').trim();
     if (!text) return;
-    console.warn(`[PersonalArchive renderer] ${text}`);
+    console.warn(`[PrivateArchive renderer] ${text}`);
     showAdminNotice(text, tone);
     showChatNotice(text, tone);
   }
@@ -245,6 +245,8 @@ function createShellNavigation({
 
   function render() {
     document.body.dataset.activeView = state.view;
+    const currentViewLabel = document.querySelector('[data-current-view-label]');
+    if (currentViewLabel) currentViewLabel.textContent = VIEW_META[state.view]?.title || VIEW_META.workspace.title;
     Object.keys(VIEW_META).forEach((key) => {
       const el = document.getElementById(`view-${key}`);
       if (!el) return;

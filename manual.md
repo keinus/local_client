@@ -1,4 +1,4 @@
-# 사유 기록 (Personal Archive) 사용 매뉴얼
+# 개인 기록 (Private Archive) 사용 매뉴얼
 
 
 - 문서 기준일: `2026-08-01`

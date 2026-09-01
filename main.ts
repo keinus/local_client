@@ -59,7 +59,7 @@ const ALLOWED_EXTERNAL_ORIGINS = new Set(
     .filter(Boolean)
 );
 
-const APP_DISPLAY_NAME = '사유 기록';
+const APP_DISPLAY_NAME = '개인 기록';
 const OPEN_SOURCE_LICENSE_NOTICE_PATH = path.join(__dirname, 'open-source-licenses.txt');
 
 function initialWindowBounds(workAreaSize: any = {}) {
@@ -625,7 +625,7 @@ function showBootstrapError(dataRoot, err) {
   let detail = `앱 초기화에 실패했습니다.\n\n오류: ${rawMessage}`;
 
   if (rawMessage.includes('EADDRINUSE')) {
-    detail += '\n\nProvider 포트가 이미 사용 중입니다. 실행 중인 다른 PersonalArchive 창을 종료하거나 Admin 설정의 provider port를 변경한 뒤 다시 실행하세요.';
+    detail += '\n\nProvider 포트가 이미 사용 중입니다. 실행 중인 다른 PrivateArchive 창을 종료하거나 Admin 설정의 provider port를 변경한 뒤 다시 실행하세요.';
   } else if (rawMessage.includes('EACCES') && rawMessage.includes('listen')) {
     detail += '\n\nProvider 포트를 열 권한이 없습니다. 다른 포트를 선택하거나 로컬 보안 정책을 확인하세요.';
   } else if (rawMessage.includes('lancedb_not_installed')) {

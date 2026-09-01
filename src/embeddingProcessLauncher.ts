@@ -8,7 +8,7 @@ function startEmbeddingProcess(options: any = {}) {
   return startUtilityProcess({
     ...options,
     modulePath,
-    serviceName: 'PersonalArchive Embedding'
+    serviceName: 'PrivateArchive Embedding'
   });
 }
 

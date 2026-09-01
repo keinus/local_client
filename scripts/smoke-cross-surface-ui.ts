@@ -37,12 +37,12 @@ const VIEW_CASES = Object.freeze([
     root: '#view-knowledge',
     surface: '.knowledge-shell-panel',
     header: '.knowledge-shell-header',
-    focus: '[data-knowledge-tab="wiki"]',
+    focus: '[data-knowledge-back-catalog]',
     requiredGuardSelectors: [
-      '.wiki-explorer',
-      '.wiki-explorer-head',
-      '.wiki-explorer .wiki-navigator-tree-section',
-      '.wiki-explorer-filter-details',
+      '.knowledge-stage-body',
+      '.knowledge-sidebar',
+      '.wiki-reader-content',
+      '.knowledge-utility-rail',
       '.knowledge-global-search input',
       '.wiki-page-markdown-section .markdown-viewer table',
       '.wiki-page-markdown-section .markdown-viewer th',
@@ -62,8 +62,36 @@ const VIEW_CASES = Object.freeze([
 const VIEWPORTS = Object.freeze([
   { width: 1440, height: 900 },
   { width: 1024, height: 800 },
-  { width: 760, height: 900 }
+  { width: 760, height: 900 },
+  { width: 390, height: 844 }
 ]);
+
+const THEMES = Object.freeze({
+  dark: {
+    rootBackground: 'rgb(17, 20, 22)',
+    rootColor: 'rgb(237, 240, 242)',
+    accent: '#5d83d6',
+    accentStrong: '#82a3ea',
+    surfaces: ['rgb(17, 20, 22)', 'rgb(23, 27, 30)', 'rgb(28, 33, 37)'],
+    border: 'rgb(43, 50, 56)',
+    focus: 'rgb(130, 163, 234)',
+    knowledgeFocus: 'rgb(93, 131, 214)',
+    tableHeader: 'rgb(28, 33, 37)',
+    tableBody: ['rgb(23, 27, 30)', 'rgba(0, 0, 0, 0)']
+  },
+  light: {
+    rootBackground: 'rgb(247, 248, 249)',
+    rootColor: 'rgb(23, 26, 29)',
+    accent: '#315dcc',
+    accentStrong: '#2449a7',
+    surfaces: ['rgb(247, 248, 249)', 'rgb(255, 255, 255)', 'rgb(241, 243, 245)'],
+    border: 'rgb(222, 227, 231)',
+    focus: 'rgb(36, 73, 167)',
+    knowledgeFocus: 'rgb(49, 93, 204)',
+    tableHeader: 'rgb(241, 243, 245)',
+    tableBody: ['rgb(255, 255, 255)', 'rgba(0, 0, 0, 0)']
+  }
+});
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 const allowedCaptureRoot = path.join(repoRoot, 'output');
@@ -254,10 +282,8 @@ async function prepareKnowledgeEvidence(client, fixture, viewport) {
       const search = await waitFor('search', () => document.getElementById('wikiDocSearch'));
       search.value = fixture.title;
       search.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: fixture.title }));
-      const activeSearch = await waitFor('search_after_input', () => document.getElementById('wikiDocSearch'));
-      activeSearch.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter' }));
-      const row = await waitFor('fixture_row', () => [...document.querySelectorAll('[data-wiki-search-result], [data-wiki-select-doc]')]
-        .find((element) => String(element.dataset.wikiSearchResult || element.dataset.wikiSelectDoc || '') === fixture.path));
+      const row = await waitFor('fixture_row', () => [...document.querySelectorAll('[data-wiki-catalog-open], [data-wiki-search-result], [data-wiki-select-doc]')]
+        .find((element) => String(element.dataset.wikiCatalogOpen || element.dataset.wikiSearchResult || element.dataset.wikiSelectDoc || '') === fixture.path));
       row.click();
       await waitForStableElement('rendered_fixture', () => {
         const candidate = document.querySelector('[data-wiki-markdown-doc="' + CSS.escape(fixture.path) + '"]');
@@ -298,19 +324,6 @@ async function prepareKnowledgeEvidence(client, fixture, viewport) {
       const stored = await window.appApi.wikiGetDoc({ path: fixture.path });
       tableEvidence.storedMatchingHeadingPreserved = String(stored?.body_markdown || '').startsWith('# ' + fixture.title + '\\n');
       tableEvidence.storedNonmatchingHeadingPreserved = String(stored?.body_markdown || '').includes('\\n# ' + fixture.nonmatchingHeading + '\\n');
-      if (viewport.width === 1024) {
-        const listButton = await waitFor('document_list_control', () => document.querySelector('[data-knowledge-open-document-list]'));
-        listButton.click();
-        await waitFor('explorer_overlay', () => {
-          const backdrop = document.querySelector('.wiki-explorer-drawer-backdrop');
-          const sidebar = document.querySelector('.knowledge-sidebar');
-          const rect = sidebar?.getBoundingClientRect();
-          return document.querySelector(".knowledge-stage-body[data-explorer-drawer='open']")
-            && listButton.getAttribute('aria-expanded') === 'true'
-            && backdrop && !backdrop.hidden && getComputedStyle(backdrop).display !== 'none'
-            && rect && rect.width > 0 && rect.right > 0;
-        });
-      }
       await wait(120);
       return tableEvidence;
     })()
@@ -454,6 +467,7 @@ function snapshotExpression(viewCase) {
 
       return {
         view,
+        theme: document.documentElement.dataset.theme || '',
         viewport: { width: innerWidth, height: innerHeight },
         activeView: document.body.dataset.activeView || '',
         visibleViewIds: [...document.querySelectorAll('.main-panel > .view:not(.hidden)')].map((element) => element.id),
@@ -475,6 +489,10 @@ function snapshotExpression(viewCase) {
         contrast: contrast(rootStyle.color, rootStyle.backgroundColor),
         documentOverflowX: Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth),
         rootOverflowX: Math.max(0, root.scrollWidth - root.clientWidth),
+        sideNavScrollTop: Math.round(document.querySelector('.side-nav')?.scrollTop || 0),
+        brandRect: rectSnapshot('.brand-row'),
+        menuRect: rectSnapshot('#menu'),
+        navFooterRect: rectSnapshot('.nav-footer'),
         rootRect: {
           left: Math.round(rootRect.left),
           right: Math.round(rootRect.right),
@@ -499,7 +517,7 @@ function snapshotExpression(viewCase) {
         sidebarRect: rectSnapshot('.knowledge-sidebar'),
         detailRect: rectSnapshot('.knowledge-detail'),
         readerRect: rectSnapshot('.wiki-reader-content'),
-        documentInfoRect: rectSnapshot('.wiki-document-info-drawer'),
+        documentInfoRect: rectSnapshot('.knowledge-utility-rail'),
         managementOverflowCount: document.querySelectorAll('.knowledge-mobile-utility-actions > summary').length,
         managementOverflowRect: rectSnapshot('.knowledge-mobile-utility-actions > summary'),
         explorerDrawer: document.querySelector('.knowledge-stage-body')?.dataset.explorerDrawer || '',
@@ -520,7 +538,9 @@ function snapshotExpression(viewCase) {
   `;
 }
 
-function assertSnapshot(snapshot, viewport, viewCase) {
+function assertSnapshot(snapshot, viewport, viewCase, themeName) {
+  const theme = THEMES[themeName];
+  assert(theme, `unknown theme: ${themeName}`);
   assert(snapshot?.view === viewCase.key, `cross-surface result changed for ${viewCase.key}`);
   assert(
     snapshot.viewport.width === viewport.width && snapshot.viewport.height === viewport.height,
@@ -531,18 +551,19 @@ function assertSnapshot(snapshot, viewport, viewCase) {
     JSON.stringify(snapshot.visibleViewIds) === JSON.stringify([`view-${viewCase.key}`]),
     `visible view isolation changed for ${viewCase.key}: ${JSON.stringify(snapshot.visibleViewIds)}`
   );
-  assert(snapshot.rootBackground === 'rgb(248, 250, 252)', `${viewCase.key} canvas color changed: ${snapshot.rootBackground}`);
-  assert(snapshot.rootColor === 'rgb(22, 27, 38)', `${viewCase.key} text color changed: ${snapshot.rootColor}`);
-  assert(snapshot.accentToken === '#315dcc', `${viewCase.key} accent token changed: ${snapshot.accentToken}`);
-  assert(snapshot.accentStrongToken === '#2449a7', `${viewCase.key} strong accent changed: ${snapshot.accentStrongToken}`);
+  assert(snapshot.theme === themeName, `${viewCase.key} theme changed: ${snapshot.theme}`);
+  assert(snapshot.rootBackground === theme.rootBackground, `${viewCase.key} canvas color changed: ${snapshot.rootBackground}`);
+  assert(snapshot.rootColor === theme.rootColor, `${viewCase.key} text color changed: ${snapshot.rootColor}`);
+  assert(snapshot.accentToken === theme.accent, `${viewCase.key} accent token changed: ${snapshot.accentToken}`);
+  assert(snapshot.accentStrongToken === theme.accentStrong, `${viewCase.key} strong accent changed: ${snapshot.accentStrongToken}`);
   assert(
-    ['rgb(248, 250, 252)', 'rgb(255, 255, 255)', 'rgb(241, 244, 248)'].includes(snapshot.surfaceBackground),
-    `${viewCase.key} left the approved light surface set: ${snapshot.surfaceBackground}`
+    theme.surfaces.includes(snapshot.surfaceBackground),
+    `${viewCase.key} left the approved ${themeName} surface set: ${snapshot.surfaceBackground}`
   );
-  assert(snapshot.headerBorder === 'rgb(225, 230, 238)', `${viewCase.key} header divider changed: ${snapshot.headerBorder}`);
+  assert(snapshot.headerBorder === theme.border, `${viewCase.key} header divider changed: ${snapshot.headerBorder}`);
   if (viewport.width <= 1080) {
     assert(
-      snapshot.mainControlsBackground === 'rgb(255, 255, 255)',
+      theme.surfaces.includes(snapshot.mainControlsBackground),
       `${viewCase.key} mobile shell header left the approved surface at ${viewport.width}px: ${snapshot.mainControlsBackground}`
     );
     assert(snapshot.mainControlsHeight === 54, `${viewCase.key} mobile shell header height changed: ${snapshot.mainControlsHeight}`);
@@ -552,7 +573,8 @@ function assertSnapshot(snapshot, viewport, viewCase) {
     snapshot.focusOutlineWidth === '2px' && snapshot.focusOutlineStyle === 'solid',
     `${viewCase.key} focus ring changed: ${snapshot.focusOutlineWidth} ${snapshot.focusOutlineStyle}`
   );
-  assert(snapshot.focusOutlineColor === 'rgb(36, 73, 167)', `${viewCase.key} focus color changed: ${snapshot.focusOutlineColor}`);
+  const expectedFocus = viewCase.key === 'knowledge' ? theme.knowledgeFocus : theme.focus;
+  assert(snapshot.focusOutlineColor === expectedFocus, `${viewCase.key} focus color changed: ${snapshot.focusOutlineColor}`);
   for (const guard of snapshot.guardCounts || []) {
     assert(guard.count > 0, `${viewCase.key} required guard matched zero elements at ${viewport.width}px: ${guard.selector}`);
   }
@@ -563,24 +585,29 @@ function assertSnapshot(snapshot, viewport, viewCase) {
   assert(snapshot.surfaceRect.width > 0 && snapshot.surfaceRect.height > 0, `${viewCase.key} surface collapsed at ${viewport.width}px`);
   assert(snapshot.rootRect.left >= 0, `${viewCase.key} root escaped left at ${viewport.width}px`);
   assert(snapshot.rootRect.right <= viewport.width + 1, `${viewCase.key} root escaped right at ${viewport.width}px`);
+  if (viewport.width > 1080) {
+    assert(snapshot.sideNavScrollTop === 0, `${viewCase.key} desktop navigation scrolled: ${snapshot.sideNavScrollTop}`);
+    assert(
+      snapshot.brandRect.height > 0 && snapshot.brandRect.top >= 0 && snapshot.brandRect.bottom <= viewport.height,
+      `${viewCase.key} desktop brand escaped the navigation: ${JSON.stringify(snapshot.brandRect)}`
+    );
+    assert(
+      snapshot.navFooterRect.height > 0 && snapshot.navFooterRect.top >= 0 && snapshot.navFooterRect.bottom <= viewport.height,
+      `${viewCase.key} desktop navigation footer escaped: ${JSON.stringify(snapshot.navFooterRect)}`
+    );
+  }
   if (viewCase.key === 'knowledge' && viewport.width === 1440) {
     assert(snapshot.sidebarRect.width >= 180 && snapshot.sidebarRect.width <= 280, 'desktop Wiki explorer width drifted');
-    assert(snapshot.detailRect.width >= snapshot.surfaceRect.width * 0.75, 'desktop reader lost dominant width');
-    assert(snapshot.documentInfoRect.width === 0, 'desktop reader gained a permanent document-info rail');
+    assert(snapshot.detailRect.width >= snapshot.surfaceRect.width * 0.45, 'desktop reader lost dominant width');
+    assert(snapshot.documentInfoRect.width >= 260 && snapshot.documentInfoRect.width <= 340, 'desktop reader context rail width drifted');
   }
   if (viewCase.key === 'knowledge' && viewport.width === 1024) {
-    assert(snapshot.detailRect.width >= snapshot.surfaceRect.width * 0.9, '1024px reader should own the stage');
-    assert(snapshot.explorerDrawer === 'open', '1024px Knowledge explorer overlay must be open');
-    assert(snapshot.documentListExpanded === 'true', '1024px document-list control must report expanded');
+    assert(snapshot.sidebarRect.width >= 180 && snapshot.sidebarRect.width <= 260, '1024px Knowledge library rail width drifted');
+    assert(snapshot.detailRect.width >= snapshot.surfaceRect.width * 0.65, '1024px reader should own the remaining stage');
     assert(
-      snapshot.explorerBackdrop?.count > 0
-        && snapshot.explorerBackdrop.hidden === false
-        && snapshot.explorerBackdrop.display !== 'none'
-        && snapshot.explorerBackdrop.width > 0
-        && snapshot.explorerBackdrop.height > 0,
-      `1024px Knowledge explorer backdrop must be rendered: ${JSON.stringify(snapshot.explorerBackdrop)}`
+      snapshot.documentInfoRect.width === 0 || snapshot.documentInfoRect.left >= viewport.width,
+      '1024px context rail should remain off-canvas until requested'
     );
-    assert(snapshot.sidebarRect.width > 0 && snapshot.sidebarRect.right > 0, '1024px Knowledge explorer sidebar must be visible');
   }
   if (viewCase.key === 'knowledge' && viewport.width === 760) {
     const listVisible = snapshot.sidebarRect.width > 0;
@@ -591,41 +618,19 @@ function assertSnapshot(snapshot, viewport, viewCase) {
       snapshot.rootRect.height - snapshot.headerRect.height >= 500,
       `Knowledge mobile content stage is too short: ${snapshot.rootRect.height - snapshot.headerRect.height}`
     );
-    assert(snapshot.managementOverflowCount > 0, 'Knowledge mobile management overflow control is missing');
     assert(
-      snapshot.managementOverflowRect.top >= snapshot.headerRect.top
-        && snapshot.managementOverflowRect.bottom <= snapshot.headerRect.bottom,
-      `Knowledge mobile management overflow escaped the command header: ${JSON.stringify({
-        header: snapshot.headerRect,
-        management: snapshot.managementOverflowRect
-      })}`
-    );
-    const intersects = (first, second) => first.left < second.right
-      && first.right > second.left
-      && first.top < second.bottom
-      && first.bottom > second.top;
-    assert(
-      !intersects(snapshot.managementOverflowRect, snapshot.detailRect)
-        && !intersects(snapshot.managementOverflowRect, snapshot.readerRect),
-      `Knowledge mobile management overflow intersects reader content: ${JSON.stringify({
-        management: snapshot.managementOverflowRect,
-        detail: snapshot.detailRect,
-        reader: snapshot.readerRect
-      })}`
+      snapshot.documentInfoRect.width === 0 || snapshot.documentInfoRect.left >= viewport.width,
+      'Knowledge mobile context rail should be off-canvas until requested'
     );
   }
 }
 
-function assertLightKnowledgeEvidence(evidence, label) {
-  const approvedLightSurfaces = new Set([
-    'rgb(255, 255, 255)',
-    'rgb(248, 250, 252)',
-    'rgb(241, 244, 248)'
-  ]);
+function assertKnowledgeEvidence(evidence, label, themeName) {
+  const theme = THEMES[themeName];
   assert(evidence?.count > 0, `${label} required selector matched zero elements`);
   assert(evidence.visible === true, `${label} must be visibly rendered: ${JSON.stringify(evidence)}`);
-  assert(approvedLightSurfaces.has(evidence.background), `${label} left the approved light surface set: ${evidence.background}`);
-  assert(evidence.color === 'rgb(22, 27, 38)', `${label} text color changed: ${evidence.color}`);
+  assert(theme.surfaces.includes(evidence.background), `${label} left the approved ${themeName} surface set: ${evidence.background}`);
+  assert(evidence.color === theme.rootColor, `${label} text color changed: ${evidence.color}`);
 }
 
 async function runCrossSurface(port) {
@@ -643,11 +648,12 @@ async function runCrossSurface(port) {
   try {
     await client.send('Page.enable');
     await client.send('Runtime.enable');
+    await client.evaluate("document.documentElement.dataset.crossSurfaceReload = 'initial'");
     await client.send('Page.reload');
     const readyStarted = Date.now();
     while (Date.now() - readyStarted < 30000) {
       const ready = await client.evaluate(
-        "document.readyState === 'complete' && Boolean(window.appApi) && document.querySelectorAll('#menu [data-view]').length === 4"
+        "document.documentElement.dataset.crossSurfaceReload !== 'initial' && document.readyState === 'complete' && Boolean(window.appApi) && document.querySelectorAll('#menu [data-view]').length === 4"
       ).catch(() => false);
       if (ready) break;
       await sleep(150);
@@ -658,25 +664,49 @@ async function runCrossSurface(port) {
     } catch (err) {
       throw new Error(`fixture_setup:${err.message}`);
     }
+    await client.evaluate("document.documentElement.dataset.crossSurfaceReload = 'fixture'");
     await client.send('Page.reload');
     const fixtureReadyStarted = Date.now();
+    let fixtureReady = false;
     while (Date.now() - fixtureReadyStarted < 30000) {
       const ready = await client.evaluate(
-        "document.readyState === 'complete' && Boolean(window.appApi) && document.querySelectorAll('#menu [data-view]').length === 4"
+        "document.documentElement.dataset.crossSurfaceReload !== 'fixture' && document.readyState === 'complete' && Boolean(window.appApi) && document.querySelectorAll('#menu [data-view]').length === 4 && document.querySelectorAll('[data-theme-choice]').length === 2"
       ).catch(() => false);
-      if (ready) break;
+      if (ready) {
+        fixtureReady = true;
+        break;
+      }
       await sleep(150);
     }
+    assert(fixtureReady, 'renderer did not restore the shell and theme controls after fixture reload');
 
-    for (const viewport of VIEWPORTS) {
-      await client.send('Emulation.setDeviceMetricsOverride', {
-        width: viewport.width,
-        height: viewport.height,
-        deviceScaleFactor: 1,
-        mobile: false
-      });
-      await sleep(120);
-      for (const viewCase of VIEW_CASES) {
+    for (const themeName of Object.keys(THEMES)) {
+      const themeApplied = await client.evaluate(`
+        (() => {
+          const button = document.querySelector('[data-theme-choice="${themeName}"]');
+          if (!button || typeof button.click !== 'function') return { clicked: false };
+          button.click();
+          return {
+            clicked: true,
+            theme: document.documentElement.dataset.theme || '',
+            stored: localStorage.getItem('private-archive-theme') || '',
+            pressed: button.getAttribute('aria-pressed')
+          };
+        })()
+      `);
+      assert(
+        themeApplied?.clicked && themeApplied.theme === themeName && themeApplied.stored === themeName && themeApplied.pressed === 'true',
+        `theme switch failed for ${themeName}: ${JSON.stringify(themeApplied)}`
+      );
+      for (const viewport of VIEWPORTS) {
+        await client.send('Emulation.setDeviceMetricsOverride', {
+          width: viewport.width,
+          height: viewport.height,
+          deviceScaleFactor: 1,
+          mobile: false
+        });
+        await sleep(120);
+        for (const viewCase of VIEW_CASES) {
         let knowledgeEvidence = null;
         if (viewCase.key === 'knowledge') {
           try {
@@ -701,13 +731,13 @@ async function runCrossSurface(port) {
               && knowledgeEvidence.overflowSummaryCount === 1,
             `Knowledge reader overflow must live in the header without a command strip: ${JSON.stringify(knowledgeEvidence)}`
           );
-          assert(knowledgeEvidence.headerBackground === 'rgb(241, 244, 248)', `Knowledge table header surface changed: ${knowledgeEvidence.headerBackground}`);
+          assert(knowledgeEvidence.headerBackground === THEMES[themeName].tableHeader, `Knowledge table header surface changed: ${knowledgeEvidence.headerBackground}`);
           assert(
-            ['rgb(255, 255, 255)', 'rgba(0, 0, 0, 0)'].includes(knowledgeEvidence.bodyBackground),
+            THEMES[themeName].tableBody.includes(knowledgeEvidence.bodyBackground),
             `Knowledge table body surface changed: ${knowledgeEvidence.bodyBackground}`
           );
-          assert(knowledgeEvidence.headerColor === 'rgb(22, 27, 38)', `Knowledge table header text changed: ${knowledgeEvidence.headerColor}`);
-          assert(knowledgeEvidence.bodyColor === 'rgb(22, 27, 38)', `Knowledge table body text changed: ${knowledgeEvidence.bodyColor}`);
+          assert(knowledgeEvidence.headerColor === THEMES[themeName].rootColor, `Knowledge table header text changed: ${knowledgeEvidence.headerColor}`);
+          assert(knowledgeEvidence.bodyColor === THEMES[themeName].rootColor, `Knowledge table body text changed: ${knowledgeEvidence.bodyColor}`);
         }
         let snapshot;
         try {
@@ -716,37 +746,46 @@ async function runCrossSurface(port) {
           throw new Error(`snapshot_${viewCase.key}_${viewport.width}:${err.message}`);
         }
         if (knowledgeEvidence) snapshot.knowledgeEvidence = knowledgeEvidence;
-        assertSnapshot(snapshot, viewport, viewCase);
+        assertSnapshot(snapshot, viewport, viewCase, themeName);
         snapshots.push(snapshot);
         if (captureDir) {
-          captures.push(await captureViewport(client, captureDir, viewCase, viewport));
+          captures.push(await captureViewport(client, captureDir, viewCase, viewport, `${themeName}-${viewCase.key}`));
         }
         if (viewCase.key === 'knowledge' && viewport.width === 1440) {
           const documentInfo = await exerciseKnowledgeSurface(
             client,
-            '.wiki-document-info-drawer',
-            '[data-wiki-toggle-document-info]'
+            '.knowledge-utility-rail',
+            '[data-knowledge-context-tab="sources"]'
           );
-          assertLightKnowledgeEvidence(documentInfo, 'Knowledge Document Info drawer');
+          assertKnowledgeEvidence(documentInfo, 'Knowledge reader context rail', themeName);
           if (captureDir) {
-            captures.push(await captureViewport(client, captureDir, viewCase, viewport, 'knowledge-document-info'));
+            captures.push(await captureViewport(client, captureDir, viewCase, viewport, `${themeName}-knowledge-document-info`));
           }
-          await closeKnowledgeSurface(client, '.wiki-document-info-drawer', '[data-wiki-close-overlays]');
-
           const addDataWorkspace = await exerciseKnowledgeSurface(
             client,
             '.knowledge-add-data-workspace',
             '[data-knowledge-add-data]'
           );
-          assertLightKnowledgeEvidence(addDataWorkspace, 'Knowledge data-add workspace');
+          assertKnowledgeEvidence(addDataWorkspace, 'Knowledge data-add workspace', themeName);
           if (captureDir) {
-            captures.push(await captureViewport(client, captureDir, viewCase, viewport, 'knowledge-add-data'));
+            captures.push(await captureViewport(client, captureDir, viewCase, viewport, `${themeName}-knowledge-add-data`));
           }
           await closeKnowledgeSurface(client, '.knowledge-add-data-workspace', '[data-knowledge-close-add-data]');
           snapshot.knowledgeSurfaces = { documentInfo, addDataWorkspace };
         }
+        }
       }
     }
+
+    await client.send('Page.reload');
+    const persistenceStarted = Date.now();
+    let persistedTheme = '';
+    while (Date.now() - persistenceStarted < 30000) {
+      persistedTheme = await client.evaluate("document.readyState === 'complete' ? document.documentElement.dataset.theme : ''").catch(() => '');
+      if (persistedTheme === 'light') break;
+      await sleep(100);
+    }
+    assert(persistedTheme === 'light', `stored theme did not survive reload: ${persistedTheme}`);
 
   } catch (err) {
     failure = err;
@@ -765,6 +804,7 @@ async function runCrossSurface(port) {
   return {
     ok: true,
     viewports: VIEWPORTS.length,
+    themes: Object.keys(THEMES).length,
     surfaces: VIEW_CASES.length,
     fixture: { path: fixture.path, revision: fixture.revision },
     cleanup,

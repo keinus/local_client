@@ -2,8 +2,10 @@ const { createConversationFind } = require('./conversation-find');
 const { createShellNavigation } = require('./navigation');
 const { createShutdownView } = require('./shutdown');
 const { createShellEvents } = require('./events');
+const { createShellTheme } = require('./theme');
 
 function createShellFeature(dependencies: any = {}) {
+  const theme = createShellTheme();
   const conversationFind = createConversationFind({
     state: dependencies.state,
     createConversationFindState: dependencies.createConversationFindState,
@@ -55,7 +57,10 @@ function createShellFeature(dependencies: any = {}) {
   });
 
   return {
-    mount: navigation.mount,
+    mount() {
+      theme.mount();
+      navigation.mount();
+    },
     render: navigation.render,
     setView: navigation.setView,
     renderSidebarSummary: navigation.renderSidebarSummary,
@@ -69,7 +74,9 @@ function createShellFeature(dependencies: any = {}) {
     bindNavigationEvents: events.bindNavigationEvents,
     bindQuickViewEvents: events.bindQuickViewEvents,
     bindGlobalEvents: events.bindGlobalEvents,
-    renderShutdownProgress: shutdown.renderShutdownProgress
+    renderShutdownProgress: shutdown.renderShutdownProgress,
+    applyTheme: theme.applyTheme,
+    getTheme: theme.getTheme
   };
 }
 

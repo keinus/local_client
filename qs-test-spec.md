@@ -1,4 +1,4 @@
-# QS Test Spec v0.9 - 사유 기록 (Personal Archive)
+# QS Test Spec v0.9 - 개인 기록 (Private Archive)
 
 - 기준일: 2026-08-01
 - 기준 구현: `personal-archive-desktop 0.6.23`

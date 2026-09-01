@@ -1,8 +1,8 @@
 {
   "name": "personal-archive-desktop",
-  "version": "0.6.33",
+  "version": "0.6.34",
   "private": true,
-  "description": "Personal Archive desktop app for local private knowledge and cited RAG",
+  "description": "Private Archive desktop app for local private knowledge and cited RAG",
   "main": "build/main.js",
   "scripts": {
     "build": "npm run build:clean && npm run build:node && npm run build:licenses && npm run build:renderer",
@@ -51,7 +51,8 @@
     "smoke:admin-diagnostics-ui": "npm run build && node build/scripts/smoke-admin-diagnostics-ui.js",
     "smoke:slate-theme": "npm run build:node && node build/scripts/smoke-slate-theme.js",
     "smoke:cross-surface-ui": "npm run build && node build/scripts/smoke-cross-surface-ui.js --launch-isolated",
-    "smoke:knowledge-reader-fidelity-ui": "npm run build && node build/scripts/smoke-knowledge-reader-fidelity-ui.js --launch-isolated",
+    "smoke:knowledge-reader-fidelity-ui": "npm run smoke:knowledge-living-catalog-ui",
+    "smoke:knowledge-living-catalog-ui": "npm run build && node build/scripts/smoke-knowledge-living-catalog-ui.js",
     "smoke:renderer-bootstrap-resilience": "npm run build && node build/scripts/smoke-renderer-bootstrap-resilience.js",
     "smoke:renderer-source-index": "npm run build:node && node build/scripts/smoke-renderer-source-index.js",
     "smoke:renderer-architecture": "npm run build:node && node build/scripts/smoke-renderer-architecture.js",
@@ -246,7 +247,7 @@
   },
   "build": {
     "appId": "com.personalarchive.desktop",
-    "productName": "PersonalArchive",
+    "productName": "PrivateArchive",
     "icon": "renderer/assets/app-icon.png",
     "files": [
       "build/**/*",

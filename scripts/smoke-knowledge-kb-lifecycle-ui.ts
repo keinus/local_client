@@ -294,7 +294,7 @@ function assertUsableReviewLayout(layout, expectedViewport, options: any = {}) {
   const requireFooterInViewport = options.requireFooterInViewport !== false;
   assert(layout?.viewport?.width === expectedViewport.width && layout?.viewport?.height === expectedViewport.height,
     `${label} viewport mismatch: ${JSON.stringify(layout?.viewport)}`);
-  assert(layout?.review?.width >= 280 && layout?.review?.height >= 320,
+  assert(layout?.review?.width >= 260 && layout?.review?.height >= 320,
     `${label} review should have usable dimensions: ${JSON.stringify(layout?.review)}`);
   for (const paneName of ['editor', 'preview']) {
     const pane = layout?.[paneName];
@@ -505,10 +505,10 @@ function buildLifecycleExpression() {
       if (!savedAddDataSource || String(savedAddDataSource.layer || '') !== 'raw') throw new Error('add_data_source_not_saved');
       addDataResult.click();
       const openedAddDataSource = await waitFor('add_data_source_opened', () => {
-        const activeTab = document.querySelector('[data-knowledge-tab="raw"].active');
+        const activeSourceNavigation = document.querySelector('[data-knowledge-open-sources].active[aria-current="page"]');
         const detail = findByData('[data-wiki-source-body]', 'wikiSourceBody', addDataRawPath);
         const heading = document.querySelector('.wiki-source-read-header h2');
-        return activeTab && detail && document.activeElement === heading && String(heading?.textContent || '').trim() === addDataTitle
+        return activeSourceNavigation && detail && document.activeElement === heading && String(heading?.textContent || '').trim() === addDataTitle
           ? { path: addDataRawPath, title: String(heading.textContent || '').trim(), headingFocused: true }
           : null;
       });
@@ -522,8 +522,8 @@ function buildLifecycleExpression() {
         bodyMarkdown: initialBody
       });
 
-      findByData('[data-knowledge-tab]', 'knowledgeTab', 'raw')?.click();
-      await waitFor('raw_tab', () => document.querySelector('[data-knowledge-tab="raw"].active'));
+      document.querySelector('[data-knowledge-open-sources]')?.click();
+      await waitFor('raw_tab', () => document.querySelector('[data-knowledge-open-sources][aria-current="page"]'));
       const refreshButton = document.querySelector('[data-wiki-refresh="all"]');
       if (!refreshButton) throw new Error('knowledge_refresh_button_missing');
       refreshButton.click();
@@ -744,32 +744,23 @@ function buildLifecycleExpression() {
         return freshness === 'current' && String(row?.body_markdown || '').includes(savedMarker) &&
           String(row?.body_markdown || '').includes(reviewedMarker) ? row : null;
       });
-      findByData('[data-knowledge-tab]', 'knowledgeTab', 'wiki')?.click();
-      await waitFor('wiki_tab_after_apply', () => document.querySelector('[data-knowledge-tab="wiki"].active'));
+      document.querySelector('[data-knowledge-nav="all"]')?.click();
+      await waitFor('wiki_tab_after_apply', () => document.querySelector('[data-knowledge-nav="all"][aria-current="page"]'));
       let searchInput = await waitFor('wiki_search_input', () => document.getElementById('wikiDocSearch'));
       searchInput.value = '__kb_lifecycle_no_match__';
       searchInput.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
-      searchInput.dispatchEvent(new KeyboardEvent('keydown', {
-        bubbles: true,
-        cancelable: true,
-        key: 'Enter'
-      }));
       await waitFor('wiki_search_no_match_applied', () => (
         document.getElementById('wikiDocSearch') &&
-        !findByData('[data-wiki-select-doc]', 'wikiSelectDoc', targetPath)
+        !findByData('[data-wiki-catalog-open]', 'wikiCatalogOpen', targetPath)
       ));
 
       searchInput = await waitFor('wiki_search_input_after_empty_result', () => document.getElementById('wikiDocSearch'));
       searchInput.value = String(appliedDoc?.title || 'KB Lifecycle UI Smoke');
       searchInput.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
-      let searchAppliedBeforeEnter = false;
-      try {
-        await waitFor('wiki_search_must_wait_for_enter', () => findByData('[data-wiki-select-doc]', 'wikiSelectDoc', targetPath), 1500);
-        searchAppliedBeforeEnter = true;
-      } catch {
-        searchAppliedBeforeEnter = false;
-      }
-      if (searchAppliedBeforeEnter) throw new Error('wiki_search_applied_before_enter');
+      const filteredCatalogRow = await waitFor(
+        'wiki_search_live_result',
+        () => findByData('[data-wiki-catalog-open]', 'wikiCatalogOpen', targetPath)
+      );
 
       searchInput = await waitFor('wiki_search_input_before_enter', () => document.getElementById('wikiDocSearch'));
       if (searchInput.value !== String(appliedDoc?.title || 'KB Lifecycle UI Smoke')) {
@@ -783,21 +774,14 @@ function buildLifecycleExpression() {
         keyCode: 229
       }));
       await wait(250);
-      const searchAppliedDuringComposition = Boolean(findByData('[data-wiki-select-doc]', 'wikiSelectDoc', targetPath));
-      if (searchAppliedDuringComposition) throw new Error('wiki_search_applied_during_composition');
+      const searchOpenedDuringComposition = Boolean(findByData('[data-wiki-markdown-doc]', 'wikiMarkdownDoc', targetPath));
+      if (searchOpenedDuringComposition) throw new Error('wiki_search_opened_during_composition');
 
       searchInput.dispatchEvent(new KeyboardEvent('keydown', {
         bubbles: true,
         cancelable: true,
         key: 'Enter'
       }));
-      const targetTreeButton = await waitFor('applied_wiki_search_result', () => findByData('[data-wiki-search-result]', 'wikiSearchResult', targetPath));
-      const searchEvidence = {
-        appliedBeforeEnter: searchAppliedBeforeEnter,
-        appliedDuringComposition: searchAppliedDuringComposition,
-        appliedAfterEnter: Boolean(targetTreeButton)
-      };
-      targetTreeButton.click();
       markStep('open_applied_wiki');
       const currentWikiHost = await waitForStableElement(
         'wiki_current_render',
@@ -807,10 +791,15 @@ function buildLifecycleExpression() {
           return badge && host && String(host.textContent || '').includes(savedMarker) ? host : null;
         }
       );
+      const searchEvidence = {
+        filteredBeforeEnter: Boolean(filteredCatalogRow),
+        openedDuringComposition: searchOpenedDuringComposition,
+        openedAfterEnter: Boolean(currentWikiHost)
+      };
       if (!currentWikiHost) throw new Error('applied_wiki_render_missing');
 
-      const treeSection = document.querySelector('.wiki-navigator-tree-section');
-      const treeHeight = Math.round(treeSection?.getBoundingClientRect().height || 0);
+      const utilityRail = document.getElementById('knowledgeUtilityRail');
+      const utilityRailHeight = Math.round(utilityRail?.getBoundingClientRect().height || 0);
       const appliedRevision = Number(appliedDoc?.revision || 0);
       const directEditButton = await waitFor('direct_edit_button', () => findByData('[data-wiki-direct-edit]', 'wikiDirectEdit', targetPath));
       markStep('direct_wiki_edit');
@@ -839,26 +828,11 @@ function buildLifecycleExpression() {
 
       const lintButtons = [...document.querySelectorAll('[data-wiki-run-lint]')]
         .filter((button) => String(button.dataset.wikiRunLint || '') === targetPath);
-      const documentInfoBeforeLint = document.querySelector('[data-wiki-toggle-document-info]');
       lintButtons[lintButtons.length - 1]?.click();
       markStep('lint_panel');
-      const documentInfoAfterLint = await waitFor('document_info_after_lint', () => {
-        const button = document.querySelector('[data-wiki-toggle-document-info]');
-        return button && button !== documentInfoBeforeLint ? button : null;
-      });
-      documentInfoAfterLint.click();
       const lintPanel = await waitFor('lint_panel_open', () => document.querySelector('.wiki-lint-panel[open]'));
       const lintSummary = String(lintPanel.querySelector('summary')?.textContent || '').trim();
-      await waitFor('document_info_open_focus', () => {
-        const close = document.querySelector('.wiki-document-info-drawer [data-wiki-close-overlays]');
-        return document.activeElement === close ? close : null;
-      });
-      document.querySelector('[data-wiki-toggle-document-info]')?.click();
-      await waitFor('document_info_closed_after_lint', () => !document.querySelector('.wiki-document-info-drawer'));
-      await waitFor('document_info_self_toggle_focus_restored', () => {
-        const opener = document.querySelector('[data-wiki-toggle-document-info]');
-        return document.activeElement === opener ? opener : null;
-      });
+      const readerContextTabCount = document.querySelectorAll('[data-knowledge-context-tab]').length;
 
       document.querySelector('[data-wiki-new-page]')?.click();
       markStep('new_wiki_form');
@@ -895,14 +869,14 @@ function buildLifecycleExpression() {
         appliedFreshness: String(appliedDoc?.freshness_status || appliedDoc?.freshnessStatus || ''),
         appliedBodyHasSourceEdit: String(appliedDoc?.body_markdown || '').includes(savedMarker),
         appliedBodyHasReviewedMarker: String(appliedDoc?.body_markdown || '').includes(reviewedMarker),
-        treeHeight,
+        utilityRailHeight,
         humanEditNoticeVisible,
         directEditRevision: Number(directlyEditedDoc?.revision || 0),
         directEditPersisted: String(directlyEditedDoc?.body_markdown || '').includes(directEditMarker),
         scrollTailMarker,
         revisionUiAbsent,
         lintPanelOpen: Boolean(lintPanel.open),
-        documentInfoSelfToggleFocusRestored: true,
+        readerContextTabCount,
         lintSummary,
         newWikiFormRendered,
         newWikiManagementMode: String(managementSelect?.value || ''),
@@ -1104,22 +1078,22 @@ async function main() {
     assert(result.reviewEvidence?.runningMaterializeStatusVisible === true, 'LLM Wiki generation should show a concise running status');
     assert(result.reviewEvidence?.visibleMaterializeThinkingCount === 0 && result.reviewEvidence?.openMaterializeThinkingCount === 0,
       'LLM Wiki generation should not expose visible/open Thinking UI');
-    assert(result.searchEvidence?.appliedBeforeEnter === false,
-      `Wiki search input must not apply before Enter: ${JSON.stringify(result.searchEvidence)}`);
-    assert(result.searchEvidence?.appliedDuringComposition === false,
+    assert(result.searchEvidence?.filteredBeforeEnter === true,
+      `Wiki search input should filter the catalog live: ${JSON.stringify(result.searchEvidence)}`);
+    assert(result.searchEvidence?.openedDuringComposition === false,
       `Wiki search must ignore IME composition Enter: ${JSON.stringify(result.searchEvidence)}`);
-    assert(result.searchEvidence?.appliedAfterEnter === true,
-      `Wiki search should apply after Enter: ${JSON.stringify(result.searchEvidence)}`);
+    assert(result.searchEvidence?.openedAfterEnter === true,
+      `Wiki search should open the selected result after Enter: ${JSON.stringify(result.searchEvidence)}`);
     assert(result.appliedFreshness === 'current', `applied Wiki should be current: ${JSON.stringify(result)}`);
     assert(result.appliedBodyHasSourceEdit === true, 'applied Wiki should contain the saved Source edit');
     assert(result.appliedBodyHasReviewedMarker === true, 'applied Wiki should contain the edited materialize review marker');
-    assert(result.treeHeight >= 160, `Wiki tree computed height should be at least 160px, got ${result.treeHeight}`);
+    assert(result.utilityRailHeight >= 160, `Wiki context rail computed height should be at least 160px, got ${result.utilityRailHeight}`);
     assert(result.humanEditNoticeVisible === true, 'direct edit should render the human-edit protection notice');
     assert(result.directEditPersisted === true, 'direct Wiki edit should persist');
     assert(result.directEditRevision >= 2, `direct Wiki edit should increment current-state metadata: ${result.directEditRevision}`);
     assert(result.revisionUiAbsent === true, `revision history UI must be absent: ${JSON.stringify(result)}`);
     assert(result.lintPanelOpen === true && String(result.lintSummary || '').length > 0, `lint UI should open: ${JSON.stringify(result)}`);
-    assert(result.documentInfoSelfToggleFocusRestored === true, 'closing Document Info with its own toggle should restore focus to the persistent opener');
+    assert(result.readerContextTabCount === 3, 'Wiki reader should expose outline, sources, and related context tabs');
     assert(result.newWikiFormRendered === true, 'direct new Wiki form should be visibly rendered');
     assert(String(result.newWikiManagementMode || '').length > 0, 'new Wiki form should render management mode');
     await client.send('Emulation.setDeviceMetricsOverride', {
@@ -1181,29 +1155,23 @@ async function main() {
         document.querySelector('[data-wiki-refresh="all"]')?.click();
         await waitFor('refresh_started', () => document.body.getAttribute('aria-busy') === 'true', 5000);
         await waitFor('refresh_complete', () => document.body.getAttribute('aria-busy') !== 'true');
-        document.querySelector('[data-knowledge-tab="wiki"]')?.click();
+        document.querySelector('[data-knowledge-nav="all"]')?.click();
         let search = await waitFor('wiki_search', () => document.getElementById('wikiDocSearch'));
         search.value = 'KB Lifecycle UI';
         search.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
-        search = await waitFor('wiki_search_after_broad_draft', () => document.getElementById('wikiDocSearch'));
-        search.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter' }));
         await waitFor('responsive_search_fixtures', () => document.querySelectorAll('[data-wiki-search-result]').length >= searchFixtureCount + 1);
         const immediateQuery = searchFixturePrefix + ' 18';
         const immediatePath = 'wiki/fixtures/kb-lifecycle-responsive-18.md';
         search = await waitFor('wiki_search_before_immediate_keyboard', () => document.getElementById('wikiDocSearch'));
         search.value = immediateQuery;
         search.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
-        search = document.getElementById('wikiDocSearch');
-        search.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowDown' }));
-        search = document.getElementById('wikiDocSearch');
-        search.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter' }));
-        await waitFor('immediate_keyboard_selected_matching_result', () => (
-          document.querySelector('[data-wiki-markdown-doc="' + CSS.escape(immediatePath) + '"]')
-        ));
         await waitFor('immediate_query_results_rendered', () => {
           const rows = [...document.querySelectorAll('[data-wiki-search-result]')];
           return rows.length === 1 && String(rows[0]?.dataset?.wikiSearchResult || '') === immediatePath ? rows[0] : null;
         });
+        search = document.getElementById('wikiDocSearch');
+        search.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowDown' }));
+        await waitFor('immediate_keyboard_active_result', () => document.querySelector('[data-wiki-search-result].active'));
         const immediateRows = [...document.querySelectorAll('[data-wiki-search-result]')];
         const immediateActive = document.querySelector('[data-wiki-search-result].active');
         const searchKeyboardEvidence = {
@@ -1213,11 +1181,14 @@ async function main() {
           activeDescendant: String(document.getElementById('wikiDocSearch')?.getAttribute('aria-activedescendant') || ''),
           activeId: String(immediateActive?.id || '')
         };
+        search = document.getElementById('wikiDocSearch');
+        search.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter' }));
+        await waitFor('immediate_keyboard_selected_matching_result', () => (
+          document.querySelector('[data-wiki-markdown-doc="' + CSS.escape(immediatePath) + '"]')
+        ));
         search = await waitFor('wiki_search_restore_broad_query', () => document.getElementById('wikiDocSearch'));
         search.value = 'KB Lifecycle UI';
         search.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
-        search = document.getElementById('wikiDocSearch');
-        search.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter' }));
         const row = await waitFor('target_row', () => [...document.querySelectorAll('[data-wiki-search-result]')]
           .find((node) => String(node.dataset.wikiSearchResult || '') === targetPath));
         row.click();
@@ -1229,6 +1200,7 @@ async function main() {
         const stage = document.querySelector('.knowledge-stage-body');
         const sidebar = document.querySelector('.knowledge-sidebar');
         const detail = document.querySelector('.knowledge-detail');
+        const utility = document.getElementById('knowledgeUtilityRail');
         const reader = document.querySelector('.wiki-reader-content');
         const resizer = document.querySelector('[data-wiki-explorer-resizer]');
         const captureCommandBarLayout = () => {
@@ -1264,13 +1236,14 @@ async function main() {
           oneClickTitle: String(document.querySelector('.wiki-page-header h2')?.textContent || '').trim(),
           staleFreshness: String(document.querySelector('.wiki-page-header [data-wiki-freshness]')?.dataset?.wikiFreshness || ''),
           staleBanner: String(banner.textContent || '').replace(/\\s+/g, ' ').trim(),
-          documentInfoControl: Boolean(document.querySelector('[data-wiki-toggle-document-info]')),
+          contextTabCount: document.querySelectorAll('[data-knowledge-context-tab]').length,
           searchKeyboardEvidence,
           explorerWidth: Math.round(sidebar.getBoundingClientRect().width),
           keyboardResizeDelta: afterKeyboardWidth - beforeKeyboardWidth,
           commandBarLayout,
           detailWidthRatio: detailRect.width / stageRect.width,
           readerWidth: Math.round(reader.getBoundingClientRect().width),
+          utilityWidth: Math.round(utility?.getBoundingClientRect().width || 0),
           horizontalOverflow: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - innerWidth,
           revisionUiAbsent: !document.querySelector('.wiki-revision-panel, [data-wiki-show-revisions], [data-wiki-restore-revision]'),
           changedMarker,
@@ -1281,7 +1254,7 @@ async function main() {
     assert(readerEvidence?.oneClickTitle === result.appliedTitle, `single-click explorer selection should open the Wiki reader: ${JSON.stringify(readerEvidence)}`);
     assert(readerEvidence?.staleFreshness === 'needs_refresh', `changed Source should visibly stale the linked Wiki: ${JSON.stringify(readerEvidence)}`);
     assert(String(readerEvidence?.staleBanner || '').includes('자동 반영되지 않습니다'), `stale banner should explain manual review: ${JSON.stringify(readerEvidence)}`);
-    assert(readerEvidence?.documentInfoControl === true, `reader should expose the document-info control: ${JSON.stringify(readerEvidence)}`);
+    assert(readerEvidence?.contextTabCount === 3, `reader should expose outline, sources, and related context tabs: ${JSON.stringify(readerEvidence)}`);
     assert(readerEvidence?.searchKeyboardEvidence?.query === 'KB Lifecycle UI responsive fixture 18'
       && readerEvidence?.searchKeyboardEvidence?.resultPaths?.length === 1
       && readerEvidence?.searchKeyboardEvidence?.resultPaths?.[0] === 'wiki/fixtures/kb-lifecycle-responsive-18.md'
@@ -1289,57 +1262,35 @@ async function main() {
     `newly typed Wiki query must drive immediate keyboard navigation: ${JSON.stringify(readerEvidence?.searchKeyboardEvidence)}`);
     assert(readerEvidence?.searchKeyboardEvidence?.activeDescendant === readerEvidence?.searchKeyboardEvidence?.activeId,
       `immediate Wiki keyboard navigation must expose the matching active descendant: ${JSON.stringify(readerEvidence?.searchKeyboardEvidence)}`);
-    assert(Number(readerEvidence?.detailWidthRatio || 0) >= 0.7, `reader should own at least 70% of the Knowledge stage: ${JSON.stringify(readerEvidence)}`);
-    assert(Number(readerEvidence?.readerWidth || 0) >= 760 && Number(readerEvidence?.readerWidth || 0) <= 980, `reader should use the widened reference surface without overflow: ${JSON.stringify(readerEvidence)}`);
+    assert(Number(readerEvidence?.detailWidthRatio || 0) >= 0.5, `reader should retain at least half of the three-pane Knowledge stage: ${JSON.stringify(readerEvidence)}`);
+    assert(Number(readerEvidence?.readerWidth || 0) >= 560 && Number(readerEvidence?.readerWidth || 0) <= 720, `reader should use the compact three-pane reference surface without overflow: ${JSON.stringify(readerEvidence)}`);
+    assert(Number(readerEvidence?.utilityWidth || 0) >= 280, `reader should keep the context rail usable: ${JSON.stringify(readerEvidence)}`);
     assert(Number(readerEvidence?.keyboardResizeDelta || 0) === 16, `resizer keyboard step should be 16px: ${JSON.stringify(readerEvidence)}`);
     assert(readerEvidence?.commandBarLayout?.height === 70 && readerEvidence?.commandBarLayout?.minHeight === '70px',
       `Knowledge command bar must retain the 70px reference contract: ${JSON.stringify(readerEvidence?.commandBarLayout)}`);
-    assert(Number(readerEvidence?.commandBarLayout?.controlCount || 0) === 3 && Number(readerEvidence?.commandBarLayout?.topSpread || 0) <= 3,
-      `Knowledge command bar should expose exactly the tab switch, search, and action groups on one line: ${JSON.stringify(readerEvidence?.commandBarLayout)}`);
+    assert(Number(readerEvidence?.commandBarLayout?.controlCount || 0) === 4 && Number(readerEvidence?.commandBarLayout?.topSpread || 0) <= 12,
+      `Knowledge command bar should expose navigation, search, metadata, and action groups in one compact row: ${JSON.stringify(readerEvidence?.commandBarLayout)}`);
     assert(Number(readerEvidence?.commandBarLayout?.horizontalOverflow || 0) <= 1,
       `Knowledge command bar should not overflow horizontally: ${JSON.stringify(readerEvidence?.commandBarLayout)}`);
     assert(Number(readerEvidence?.horizontalOverflow || 0) <= 1 && readerEvidence?.revisionUiAbsent === true,
       `reader should avoid overflow and removed revision UI: ${JSON.stringify(readerEvidence)}`);
-    await client.evaluate(`
-      (() => {
-        const search = document.getElementById('wikiDocSearch');
-        search?.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowDown' }));
-      })()
-    `);
-    await sleep(100);
     const resizeStateBefore = await client.evaluate(`
       (async () => {
         const targetPath = ${JSON.stringify(result.targetPath)};
         const reader = document.querySelector('.wiki-page-detail-layout');
-        const searchResults = document.querySelector('#knowledgeWikiSearchResults');
         reader.scrollTop = Math.min(360, Math.max(0, reader.scrollHeight - reader.clientHeight));
         reader.dispatchEvent(new Event('scroll', { bubbles: true }));
-        searchResults.scrollTop = Math.min(48, Math.max(0, searchResults.scrollHeight - searchResults.clientHeight));
-        searchResults.dispatchEvent(new Event('scroll', { bubbles: true }));
         await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-        const activeResult = document.querySelector('[data-wiki-search-result].active');
         return {
           selectedPath: String(document.querySelector('[data-wiki-markdown-doc="' + CSS.escape(targetPath) + '"]')?.dataset?.wikiMarkdownDoc || ''),
-          activeSearchPath: String(activeResult?.dataset?.wikiSearchResult || ''),
-          activeSearchId: String(activeResult?.id || ''),
-          activeDescendant: String(document.getElementById('wikiDocSearch')?.getAttribute('aria-activedescendant') || ''),
           readerScrollTop: Number(reader.scrollTop || 0),
-          listScrollTop: Number(searchResults.scrollTop || 0),
-          listScrollHeight: Number(searchResults.scrollHeight || 0),
-          listClientHeight: Number(searchResults.clientHeight || 0),
-          searchResultCount: Number(searchResults.querySelectorAll('[data-wiki-search-result]').length || 0)
+          activeContextTab: String(document.querySelector('[data-knowledge-context-tab][aria-selected="true"]')?.dataset?.knowledgeContextTab || '')
         };
       })()
     `);
     assert(resizeStateBefore.readerScrollTop > 0, `reader must be truly scrollable before resize: ${JSON.stringify(resizeStateBefore)}`);
-    assert(resizeStateBefore.activeSearchPath && resizeStateBefore.activeDescendant && resizeStateBefore.activeSearchId,
-      `active search selection must be concrete before resize: ${JSON.stringify(resizeStateBefore)}`);
-    assert(resizeStateBefore.activeDescendant === resizeStateBefore.activeSearchId,
-      `active descendant must identify the active search result before resize: ${JSON.stringify(resizeStateBefore)}`);
-    assert(resizeStateBefore.searchResultCount > 1 && resizeStateBefore.listScrollHeight > resizeStateBefore.listClientHeight,
-      `search result fixtures must create a real scroll range before resize: ${JSON.stringify(resizeStateBefore)}`);
-    assert(resizeStateBefore.listScrollTop > 0,
-      `search result list must be truly scrollable before resize: ${JSON.stringify(resizeStateBefore)}`);
+    assert(resizeStateBefore.activeContextTab === 'sources',
+      `reader context selection must be concrete before resize: ${JSON.stringify(resizeStateBefore)}`);
     await client.send('Emulation.setDeviceMetricsOverride', {
       width: 1024,
       height: 800,
@@ -1347,23 +1298,32 @@ async function main() {
       mobile: false
     });
     await sleep(150);
-    const overlayAt1024 = await client.evaluate(`
+    const contextOverlayAt1024 = await client.evaluate(`
       (async () => {
         const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-        document.querySelector('[data-knowledge-open-document-list]')?.click();
+        document.querySelector('[data-knowledge-open-context]')?.click();
         await wait(100);
         const stage = document.querySelector('.knowledge-stage-body');
-        const listButton = document.querySelector('[data-knowledge-open-document-list]');
-        const backdrop = document.querySelector('.wiki-explorer-drawer-backdrop');
+        const contextButton = document.querySelector('[data-knowledge-open-context]');
+        const backdrop = document.querySelector('.knowledge-utility-backdrop');
+        const utility = document.getElementById('knowledgeUtilityRail');
+        const evidence = {
+          drawer: stage?.getAttribute('data-context-drawer'),
+          expanded: contextButton?.getAttribute('aria-expanded'),
+          backdropDisplay: backdrop ? getComputedStyle(backdrop).display : '',
+          utilityWidth: Math.round(utility?.getBoundingClientRect().width || 0)
+        };
+        backdrop?.click();
+        await wait(100);
         return {
-          drawer: stage?.getAttribute('data-explorer-drawer'),
-          expanded: listButton?.getAttribute('aria-expanded'),
-          backdropDisplay: backdrop ? getComputedStyle(backdrop).display : ''
+          ...evidence,
+          closed: stage?.getAttribute('data-context-drawer') === 'closed'
         };
       })()
     `);
-    assert(overlayAt1024?.drawer === 'open' && overlayAt1024?.expanded === 'true' && overlayAt1024?.backdropDisplay !== 'none',
-      `1024px document list should open the explorer overlay: ${JSON.stringify(overlayAt1024)}`);
+    assert(contextOverlayAt1024?.drawer === 'open' && contextOverlayAt1024?.expanded === 'true' &&
+      contextOverlayAt1024?.backdropDisplay !== 'none' && contextOverlayAt1024?.utilityWidth >= 280 && contextOverlayAt1024?.closed === true,
+      `1024px reader should open and close the context overlay: ${JSON.stringify(contextOverlayAt1024)}`);
     const resizeSelectionEvidence: Array<any> = [];
     for (const viewport of [
       { width: 1024, height: 800 },
@@ -1381,7 +1341,6 @@ async function main() {
           const targetPath = ${JSON.stringify(result.targetPath)};
           const reader = document.querySelector('[data-wiki-markdown-doc="' + CSS.escape(targetPath) + '"]');
           const readerLayout = document.querySelector('.wiki-page-detail-layout');
-          const searchResults = document.querySelector('#knowledgeWikiSearchResults');
           const stage = document.querySelector('.knowledge-stage-body');
           const listButton = document.querySelector('[data-knowledge-open-document-list]');
           const backdrop = document.querySelector('.wiki-explorer-drawer-backdrop');
@@ -1392,26 +1351,20 @@ async function main() {
             drawer: String(stage?.getAttribute('data-explorer-drawer') || ''),
             expanded: String(listButton?.getAttribute('aria-expanded') || ''),
             backdropDisplay: backdrop ? getComputedStyle(backdrop).display : '',
-            activeSearchPath: String(document.querySelector('[data-wiki-search-result].active')?.dataset?.wikiSearchResult || ''),
-            activeSearchId: String(document.querySelector('[data-wiki-search-result].active')?.id || ''),
-            activeDescendant: String(document.getElementById('wikiDocSearch')?.getAttribute('aria-activedescendant') || ''),
+            activeContextTab: String(document.querySelector('[data-knowledge-context-tab][aria-selected="true"]')?.dataset?.knowledgeContextTab || ''),
             readerScrollTop: Number(readerLayout?.scrollTop || 0),
-            listScrollTop: Number(searchResults?.scrollTop || 0)
+            contextDrawer: String(stage?.getAttribute('data-context-drawer') || '')
           };
         })()
       `));
     }
     assert(resizeSelectionEvidence.every((entry) => entry?.selectedPath === result.targetPath),
       `selected Wiki document must survive 1440→1024→760→1440 resize: ${JSON.stringify(resizeSelectionEvidence)}`);
-    assert(resizeSelectionEvidence.every((entry) => entry?.activeSearchPath === resizeStateBefore.activeSearchPath &&
-      entry?.activeSearchId === resizeStateBefore.activeSearchId && entry?.activeDescendant === resizeStateBefore.activeDescendant),
-      `active Wiki search selection must survive resize: ${JSON.stringify(resizeSelectionEvidence)}`);
+    assert(resizeSelectionEvidence.every((entry) => entry?.activeContextTab === resizeStateBefore.activeContextTab),
+      `active Wiki context tab must survive resize: ${JSON.stringify(resizeSelectionEvidence)}`);
     assert(resizeSelectionEvidence.filter((entry) => entry?.mobilePane !== 'list')
       .every((entry) => Math.abs(Number(entry?.readerScrollTop || 0) - resizeStateBefore.readerScrollTop) <= 1),
       `reader scroll must survive resize: ${JSON.stringify({ resizeStateBefore, resizeSelectionEvidence })}`);
-    assert(resizeSelectionEvidence.filter((entry) => entry?.mobilePane !== 'detail')
-      .every((entry) => Math.abs(Number(entry?.listScrollTop || 0) - resizeStateBefore.listScrollTop) <= 1),
-      `search result list scroll must survive resize: ${JSON.stringify({ resizeStateBefore, resizeSelectionEvidence })}`);
     readerEvidence.resizeStateBefore = resizeStateBefore;
     readerEvidence.resizeSelectionEvidence = resizeSelectionEvidence;
     const mobileResizeState = resizeSelectionEvidence.find((entry) => entry?.viewport === 760);
@@ -1425,65 +1378,31 @@ async function main() {
     readerScreenshotPath = path.join(readerOutputDir, 'wiki-reader-expanded.png');
     fs.writeFileSync(readerScreenshotPath, readerBytes);
 
-    const collapsedEvidence = await client.evaluate(`
+    const sourceContextEvidence = await client.evaluate(`
       (async () => {
         const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-        document.querySelector('[data-wiki-toggle-explorer="collapse"]')?.click();
+        document.querySelector('[data-knowledge-context-tab="sources"]')?.click();
         await wait(120);
-        const stage = document.querySelector('.knowledge-stage-body');
-        const detail = document.querySelector('.knowledge-detail');
-        const stageRect = stage.getBoundingClientRect();
-        const detailRect = detail.getBoundingClientRect();
+        const utility = document.getElementById('knowledgeUtilityRail');
+        const activeTab = document.querySelector('[data-knowledge-context-tab="sources"][aria-selected="true"]');
+        const source = [...document.querySelectorAll('[data-wiki-open-source]')]
+          .find((button) => String(button.dataset.wikiOpenSource || '') === ${JSON.stringify(result.rawPath)});
         return {
-          collapsed: stage.classList.contains('wiki-explorer-collapsed'),
-          restoreVisible: Boolean(document.querySelector('.wiki-explorer-restore:not([hidden])')),
-          detailWidthRatio: detailRect.width / stageRect.width
+          visible: Boolean(utility && getComputedStyle(utility).display !== 'none' && utility.getBoundingClientRect().width > 0),
+          sourcePathVisible: Boolean(source),
+          activeTab: String(activeTab?.dataset?.knowledgeContextTab || ''),
+          focusRestored: document.activeElement === activeTab
         };
       })()
     `);
-    assert(collapsedEvidence?.collapsed === true && collapsedEvidence?.restoreVisible === true && Number(collapsedEvidence?.detailWidthRatio || 0) >= 0.98,
-      `collapsed explorer should give the reader the full stage: ${JSON.stringify(collapsedEvidence)}`);
-    const collapsedScreenshot: any = await client.send('Page.captureScreenshot', { format: 'png', fromSurface: true });
-    const collapsedBytes = Buffer.from(String(collapsedScreenshot?.data || ''), 'base64');
-    assert(collapsedBytes.length > 1000, 'collapsed reader screenshot should contain pixels');
-    collapsedScreenshotPath = path.join(readerOutputDir, 'wiki-reader-collapsed.png');
-    fs.writeFileSync(collapsedScreenshotPath, collapsedBytes);
-
-    const drawerEvidence = await client.evaluate(`
-      (async () => {
-        const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-        document.querySelector('.wiki-explorer-restore')?.click();
-        await wait(120);
-        document.querySelector('[data-wiki-toggle-document-info]')?.click();
-        const started = Date.now();
-        let drawer = null;
-        while (!drawer && Date.now() - started < 8000) {
-          drawer = document.querySelector('.wiki-document-info-drawer');
-          if (!drawer) await wait(80);
-        }
-        return {
-          visible: Boolean(drawer && getComputedStyle(drawer).display !== 'none'),
-          text: String(drawer?.textContent || '').replace(/\\s+/g, ' ').trim(),
-          sourcePathVisible: String(drawer?.textContent || '').includes(${JSON.stringify(result.rawPath)})
-        };
-      })()
-    `);
-    assert(drawerEvidence?.visible === true && drawerEvidence?.sourcePathVisible === true,
-      `Document Info should show the changed Source path: ${JSON.stringify(drawerEvidence)}`);
+    assert(sourceContextEvidence?.visible === true && sourceContextEvidence?.sourcePathVisible === true &&
+      sourceContextEvidence?.activeTab === 'sources' && sourceContextEvidence?.focusRestored === true,
+      `reader context rail should show and focus the changed Source path: ${JSON.stringify(sourceContextEvidence)}`);
     const sourceDrawerScreenshot: any = await client.send('Page.captureScreenshot', { format: 'png', fromSurface: true });
     const sourceDrawerBytes = Buffer.from(String(sourceDrawerScreenshot?.data || ''), 'base64');
-    assert(sourceDrawerBytes.length > 1000, 'Source drawer screenshot should contain pixels');
-    sourceDrawerScreenshotPath = path.join(readerOutputDir, 'wiki-reader-document-info-drawer.png');
+    assert(sourceDrawerBytes.length > 1000, 'Source context screenshot should contain pixels');
+    sourceDrawerScreenshotPath = path.join(readerOutputDir, 'wiki-reader-source-context.png');
     fs.writeFileSync(sourceDrawerScreenshotPath, sourceDrawerBytes);
-    const drawerFocusRestored = await client.evaluate(`
-      (async () => {
-        const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-        document.querySelector('.wiki-document-info-drawer')?.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' }));
-        await wait(120);
-        return document.activeElement?.matches?.('[data-wiki-toggle-document-info]') === true;
-      })()
-    `);
-    assert(drawerFocusRestored === true, 'closing Document Info with Escape should return focus to its trigger');
     await client.send('Emulation.setDeviceMetricsOverride', {
       width: 760,
       height: 900,
@@ -1513,30 +1432,34 @@ async function main() {
       '      return candidate.isConnected && finder() === candidate ? candidate : null;',
       '    }, timeoutMs);',
       '  };',
-      '  const rowForTarget = () => [...document.querySelectorAll("[data-wiki-search-result], [data-wiki-select-doc]")].find((row) => String(row.dataset.wikiSearchResult || row.dataset.wikiSelectDoc || "") === targetPath);',
-      '  const initialRow = await waitFor("initial_row", rowForTarget);',
-      '  initialRow.click();',
       '  let host = await waitForStableElement("markdown_host", () => [...document.querySelectorAll("[data-wiki-markdown-doc]")].find((row) => String(row.dataset.wikiMarkdownDoc || "") === targetPath));',
       '  let markdownDocument = await waitForStableElement("markdown_document", () => host.querySelector(".markdown-document"));',
       '  const stage = document.querySelector(".knowledge-stage-body");',
       '  const sidebar = document.querySelector(".knowledge-sidebar");',
       '  const detail = document.querySelector(".knowledge-detail");',
       '  const listControl = document.querySelector("[data-knowledge-open-document-list]");',
-      '  document.querySelector("[data-wiki-toggle-document-info]")?.click();',
-      '  const documentInfoDrawer = await waitFor("mobile_document_info", () => document.querySelector(".wiki-document-info-drawer"));',
-      '  const documentInfoWidth = Math.round(documentInfoDrawer.getBoundingClientRect().width || 0);',
-      '  documentInfoDrawer.querySelector("[data-wiki-close-overlays]")?.click();',
-      '  await waitFor("mobile_document_info_closed", () => !document.querySelector(".wiki-document-info-drawer"));',
-      '  host = await waitForStableElement("markdown_host_after_document_info", () => [...document.querySelectorAll("[data-wiki-markdown-doc]")].find((row) => String(row.dataset.wikiMarkdownDoc || "") === targetPath));',
-      '  markdownDocument = await waitForStableElement("markdown_document_after_document_info", () => host.querySelector(".markdown-document"));',
+      '  const contextControl = document.querySelector("[data-knowledge-open-context]");',
+      '  contextControl.click();',
+      '  await waitFor("mobile_context_open", () => stage?.dataset?.contextDrawer === "open");',
+      '  const contextRail = document.getElementById("knowledgeUtilityRail");',
+      '  const contextSnapshot = {',
+      '    drawer: String(stage?.dataset?.contextDrawer || ""),',
+      '    expanded: String(document.querySelector("[data-knowledge-open-context]")?.getAttribute("aria-expanded") || ""),',
+      '    width: Math.round(contextRail?.getBoundingClientRect().width || 0)',
+      '  };',
+      '  document.querySelector("[data-knowledge-close-context]")?.click();',
+      '  await waitFor("mobile_context_closed", () => stage?.dataset?.contextDrawer === "closed");',
+      '  contextSnapshot.closed = true;',
+      '  host = await waitForStableElement("markdown_host_after_context", () => [...document.querySelectorAll("[data-wiki-markdown-doc]")].find((row) => String(row.dataset.wikiMarkdownDoc || "") === targetPath));',
+      '  markdownDocument = await waitForStableElement("markdown_document_after_context", () => host.querySelector(".markdown-document"));',
       '  const section = document.querySelector(".wiki-page-markdown-section");',
       '  const detailLayout = document.querySelector(".wiki-page-detail-layout");',
       '  const detailSnapshot = {',
       '    pane: String(stage?.dataset?.mobilePane || ""),',
       '    sidebarDisplay: sidebar ? getComputedStyle(sidebar).display : "",',
+      '    sidebarWidth: Math.round(sidebar?.getBoundingClientRect().width || 0),',
       '    detailDisplay: detail ? getComputedStyle(detail).display : "",',
       '    listControlDisplay: listControl ? getComputedStyle(listControl).display : "",',
-      '    documentInfoWidth,',
       '    detailOverflowY: detailLayout ? getComputedStyle(detailLayout).overflowY : "",',
       '    sectionOverflow: section ? getComputedStyle(section).overflow : "",',
       '    sectionHeight: section ? getComputedStyle(section).height : "",',
@@ -1559,29 +1482,29 @@ async function main() {
       '  detailSnapshot.tailVisibleAfterScroll = Boolean(tailRect && tailRect.bottom > detailRect.top && tailRect.top < detailRect.bottom);',
       '  const listControlForClick = await waitFor("list_control", () => document.querySelector("[data-knowledge-open-document-list]"));',
       '  listControlForClick.click();',
-      '  await waitFor("list_pane", () => stage?.dataset?.mobilePane === "list" && getComputedStyle(sidebar).display !== "none");',
-      '  const listRow = await waitFor("list_row", rowForTarget);',
+      '  await waitFor("navigation_list_pane", () => stage?.dataset?.mobilePane === "list");',
       '  const listSnapshot = {',
       '    pane: String(stage?.dataset?.mobilePane || ""),',
+      '    expanded: String(document.querySelector("[data-knowledge-open-document-list]")?.getAttribute("aria-expanded") || ""),',
       '    sidebarDisplay: getComputedStyle(sidebar).display,',
-      '    detailDisplay: getComputedStyle(detail).display,',
-      '    label: String(listRow.querySelector("strong, .wiki-tree-page-copy strong")?.textContent || "").trim(),',
-      '    searchResultPath: String(listRow.dataset.wikiSearchResult || ""),',
-      '    rowHeight: Math.round(listRow.getBoundingClientRect().height || 0)',
+      '    sidebarWidth: Math.round(sidebar.getBoundingClientRect().width || 0),',
+      '    detailDisplay: getComputedStyle(detail).display',
       '  };',
-      '  listRow.click();',
-      '  await waitFor("detail_pane", () => stage?.dataset?.mobilePane === "detail" && getComputedStyle(detail).display !== "none");',
-      '  return { viewport: { width: innerWidth, height: innerHeight }, detail: detailSnapshot, list: listSnapshot };',
+      '  document.querySelector("[data-knowledge-open-document-list]")?.click();',
+      '  await waitFor("navigation_detail_pane", () => stage?.dataset?.mobilePane === "detail");',
+      '  listSnapshot.returnedToDetail = true;',
+      '  return { viewport: { width: innerWidth, height: innerHeight }, detail: detailSnapshot, context: contextSnapshot, list: listSnapshot };',
       '})()'
     ].join('\n');
     portraitLayout = await client.evaluate(portraitExpression);
     assert(portraitLayout?.viewport?.width === 760 && portraitLayout?.viewport?.height === 900,
       'mobile viewport should be 760x900: ' + JSON.stringify(portraitLayout));
-    assert(portraitLayout?.detail?.pane === 'detail' && portraitLayout?.detail?.sidebarDisplay === 'none' && portraitLayout?.detail?.detailDisplay !== 'none',
+    assert(portraitLayout?.detail?.pane === 'detail' && portraitLayout?.detail?.detailDisplay !== 'none',
       'mobile Wiki reader should show one detail pane: ' + JSON.stringify(portraitLayout));
     assert(portraitLayout?.detail?.listControlDisplay !== 'none', 'mobile Wiki reader should expose the document-list control');
-    assert(Number(portraitLayout?.detail?.documentInfoWidth || 0) >= Number(portraitLayout?.viewport?.width || 0) - 1,
-      `mobile Document Info drawer must span the stage: ${JSON.stringify(portraitLayout)}`);
+    assert(portraitLayout?.context?.drawer === 'open' && portraitLayout?.context?.expanded === 'true' && portraitLayout?.context?.closed === true &&
+      Number(portraitLayout?.context?.width || 0) >= Number(portraitLayout?.viewport?.width || 0) - 1,
+      `mobile context rail must span the stage and close cleanly: ${JSON.stringify(portraitLayout)}`);
     assert(['auto', 'scroll'].includes(String(portraitLayout?.detail?.detailOverflowY || '')),
       'mobile Wiki reader should keep one page scroll surface: ' + JSON.stringify(portraitLayout));
     assert(String(portraitLayout?.detail?.sectionOverflow || '') === 'visible' && String(portraitLayout?.detail?.hostOverflow || '') === 'visible',
@@ -1595,14 +1518,9 @@ async function main() {
     assert(Number(portraitLayout?.detail?.scrollTopAfter || 0) > Number(portraitLayout?.detail?.scrollTopBefore || 0) &&
       portraitLayout?.detail?.tailVisibleAfterScroll === true,
       'long Wiki reader should scroll to the final rendered paragraph: ' + JSON.stringify(portraitLayout));
-    assert(portraitLayout?.list?.pane === 'list' && portraitLayout?.list?.sidebarDisplay !== 'none' && portraitLayout?.list?.detailDisplay === 'none',
-      'mobile document-list control should restore the list pane: ' + JSON.stringify(portraitLayout));
-    assert(String(portraitLayout?.list?.searchResultPath || '') === String(result.targetPath || ''),
-      'mobile list should preserve the applied search result: ' + JSON.stringify(portraitLayout));
-    assert(String(portraitLayout?.list?.label || '') === String(result.appliedTitle || '').trim(),
-      'mobile search result should show the stored title: ' + JSON.stringify(portraitLayout));
-    assert(Number(portraitLayout?.list?.rowHeight || 0) > 0 && Number(portraitLayout?.list?.rowHeight || 0) <= 160,
-      'mobile search result should retain visible, clickable geometry: ' + JSON.stringify(portraitLayout));
+    assert(portraitLayout?.list?.pane === 'list' && portraitLayout?.list?.expanded === 'true' && portraitLayout?.list?.returnedToDetail === true &&
+      portraitLayout?.list?.sidebarDisplay !== 'none' && portraitLayout?.list?.detailDisplay === 'none' && Number(portraitLayout?.list?.sidebarWidth || 0) >= 600,
+      'mobile document-list control should open a usable full-width navigation pane and return to detail: ' + JSON.stringify(portraitLayout));
     const portraitScreenshot: any = await client.send('Page.captureScreenshot', { format: 'png', fromSurface: true });
     const portraitBytes = Buffer.from(String(portraitScreenshot?.data || ''), 'base64');
     assert(portraitBytes.length > 1000, 'mobile screenshot should contain pixels');

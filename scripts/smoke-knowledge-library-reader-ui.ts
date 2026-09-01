@@ -51,7 +51,7 @@ function main() {
   assert(view.includes('data-mobile-pane'), 'mobile list/detail state missing');
   assert(responsive.includes('#view-knowledge .wiki-document-info-drawer'), 'mobile Document Info drawer override missing');
   assert(responsive.includes('width: 100%;'), 'mobile Document Info drawer must use full width');
-  assert(editor.includes("'(min-width: 761px) and (max-width: 1179px)'"), 'explorer drawer mode must exclude mobile stack widths');
+  assert(editor.includes("'(min-width: 761px) and (max-width: 899px)'"), 'explorer drawer mode must exclude mobile stack widths');
   assert(view.includes('data-knowledge-add-data'), 'single data-add action missing');
   assert(!view.includes('data-wiki-import-markdown-folder>'), 'Markdown import must leave the permanent header');
   assert(view.includes('renderWikiExplorer'), 'compact Wiki explorer renderer missing');
@@ -96,7 +96,7 @@ function main() {
   assert(view.includes('role="combobox"'), 'Wiki search input should expose combobox semantics');
   assert(view.includes('aria-autocomplete="list"'), 'Wiki search input should expose list autocomplete semantics');
   assert(view.includes('data-wiki-search-result'), 'Wiki search results should expose direct selection actions');
-  assert(view.includes('data-wiki-toggle-document-info'), 'document-info action missing');
+  assert(view.includes('data-knowledge-open-context'), 'reader context action missing');
   assert(view.includes('role="complementary"'), 'document info must be a complementary region');
   assert(view.includes('aria-label="문서 정보"'), 'document-info accessible name missing');
   assert(view.includes('wiki-editor-sticky-actions'), 'editor sticky actions missing');

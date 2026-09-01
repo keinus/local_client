@@ -150,7 +150,7 @@ const suites = [
   electronScript('smoke-wiki-rest-api'),
   nodeScript('smoke-knowledge-wiki-ui'),
   nodeScript('smoke-knowledge-library-reader-ui'),
-  [process.execPath, [path.join(scriptDir, 'smoke-knowledge-reader-fidelity-ui.js'), '--launch-isolated']],
+  nodeScript('smoke-knowledge-living-catalog-ui'),
   nodeScript('smoke-knowledge-add-data-flow-ui'),
   nodeScript('smoke-knowledge-kb-lifecycle-ui'),
   nodeScript('smoke-admin-diagnostics-ui'),

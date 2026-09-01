@@ -18,6 +18,10 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     chipFieldValuesFromId,
     clearEditorBaseline: clearWikiEditorBaseline,
     clearEditorMode: clearWikiEditorMode,
+    openReader: openKnowledgeReader,
+    returnToCatalog: returnToKnowledgeCatalog,
+    toggleFavorite: toggleWikiFavorite,
+    captureCatalogReturnState,
     clearMoveSelection: clearWikiMoveSelection,
     collectChangeSetDraft: collectWikiChangeSetDraft,
     confirmNavigation: confirmWikiSourceNavigation,
@@ -63,6 +67,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     renderChangeSetPreview: renderWikiChangeSetPreview,
     renderChipItemsHtml,
     renderWorkbench: renderKnowledgeWorkbench,
+    handoffToAssistant,
     reorderDocuments,
     runAction: runWikiAction,
     runLint: runWikiLint,
@@ -174,9 +179,38 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     return library.searchResultRows(filteredWikiPages(sourceRows), query);
   };
 
+  const revealKnowledgeCitationSource = (event) => {
+    if (document.body?.dataset?.activeView !== 'knowledge' || state.knowledgeSurface !== 'reader') return;
+    const citation = event?.detail?.citation && typeof event.detail.citation === 'object' ? event.detail.citation : null;
+    const sourceUri = String(citation?.source_uri || '').trim();
+    const sourcePath = String(citation?.wiki_path || (sourceUri.startsWith('wiki:') ? sourceUri.slice(5) : '')).trim();
+    if (!sourcePath.startsWith('raw/')) return;
+    const doc = wikiDocByPath(state.wikiSelectedPath);
+    const sourceLinks = [
+      ...(Array.isArray(doc?.source_links) ? doc.source_links : []),
+      ...(Array.isArray(doc?.sourceLinks) ? doc.sourceLinks : [])
+    ];
+    const linked = sourceLinks.some((row) => String(row?.raw_path || row?.rawPath || row?.source_path || row?.sourcePath || '') === sourcePath);
+    if (!linked) return;
+    if (event.detail && typeof event.detail === 'object') event.detail.knowledgeHandled = true;
+    event.preventDefault?.();
+    event.stopImmediatePropagation?.();
+    state.knowledgeReaderContextTab = 'sources';
+    layout.toggleDocumentInfo?.(true);
+    renderKnowledgeWorkbench();
+    focusKnowledgeControlAfterRender(() => [...host.querySelectorAll('[data-wiki-open-source]')]
+      .find((button) => String(button.dataset?.wikiOpenSource || '') === sourcePath));
+  };
+
   boundKnowledgeHosts.add(host);
+  resizeHost.addEventListener('chat:citation-click', revealKnowledgeCitationSource, true);
   host.addEventListener('scroll', handleKnowledgeTreeScroll, { passive: true, capture: true });
   host.addEventListener('scroll', (event) => {
+    const catalogScroll = event.target.closest?.('.knowledge-catalog-scroll');
+    if (catalogScroll) {
+      state.knowledgeCatalogScrollTop = Math.max(0, Number(catalogScroll.scrollTop || 0));
+      return;
+    }
     const reader = event.target.closest?.('.wiki-page-detail-layout');
     if (!reader) return;
     const path = reader.querySelector('[data-wiki-markdown-doc]')?.dataset.wikiMarkdownDoc || state.wikiSelectedPath;
@@ -189,7 +223,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     explorerResizeState = {
       pointerId: event.pointerId,
       startX: event.clientX,
-      startWidth: Number(state.wikiExplorerWidth || 268),
+      startWidth: Number(state.wikiExplorerWidth || 232),
       target: resizer
     };
     resizer.setPointerCapture?.(event.pointerId);
@@ -215,6 +249,10 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     });
   }, true);
   host.addEventListener('input', (event) => {
+    if (event.target.matches?.('[data-knowledge-query-draft]')) {
+      state.knowledgeQueryDraft = String(event.target.value || '');
+      return;
+    }
     if (event.target.matches?.('[data-knowledge-add-data-combined-title]')) {
       addData.setCombinedTitle(event.target.value);
       return;
@@ -266,6 +304,10 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     const wikiSearchInput = event.target.matches?.('[data-wiki-search-input]');
     if (wikiSearchInput) {
       state.wikiDocSearchDraft = event.target.value || '';
+      state.wikiDocSearch = String(state.wikiDocSearchDraft || '').trim();
+      if (state.knowledgeTab === 'wiki' && state.knowledgeSurface === 'reader') {
+        state.knowledgeSurface = 'catalog';
+      }
       library.resetSearchSelection();
       renderKnowledgeWorkbench();
       restoreKnowledgeInputFocus(event.target.id || 'wikiDocSearch');
@@ -316,6 +358,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     if (event.target.id === 'wikiImportConflictPolicy') state.wikiImportConflictPolicy = event.target.value || 'skip';
     if (['wikiSearchScope', 'wikiCategoryFilter', 'wikiSourceFilter', 'wikiSortMode'].includes(event.target.id)) {
       state.wikiSelectedPath = '';
+      if (state.knowledgeTab === 'wiki') state.knowledgeSurface = 'catalog';
     }
     renderKnowledgeWorkbench();
   });
@@ -464,7 +507,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     if (explorerResizer && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
       event.preventDefault();
       const delta = event.key === 'ArrowRight' ? 16 : -16;
-      applyExplorerWidth(Number(state.wikiExplorerWidth || 268) + delta);
+      applyExplorerWidth(Number(state.wikiExplorerWidth || 232) + delta);
       return;
     }
     const wikiSearchInput = event.target.matches?.('[data-wiki-search-input]');
@@ -497,15 +540,37 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
         : 0;
       const target = results[index]?.row;
       if (target?.path) {
-        state.wikiSelectedPath = target.path;
+        const scrollTop = host.querySelector('.knowledge-catalog-scroll')?.scrollTop || state.knowledgeCatalogScrollTop || 0;
+        openKnowledgeReader?.(target.path, { capture: true, scrollTop, focusedPath: target.path });
         state.wikiDocLoadingPath = state.wikiDocDetails?.[target.path] ? '' : target.path;
-        library.rememberSelection(target.path, 'wiki');
         layout.toggleExplorerDrawer?.(false);
         if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
         renderKnowledgeWorkbench();
         void loadWikiDocDetail(target.path).finally(() => renderKnowledgeWorkbench());
       } else {
         renderKnowledgeWorkbench();
+      }
+      return;
+    }
+    const catalogRow = event.target.closest?.('[data-wiki-catalog-open]');
+    if (catalogRow && ['Enter', ' '].includes(event.key)) {
+      event.preventDefault();
+      catalogRow.click();
+      return;
+    }
+    const contextTab = event.target.closest?.('[data-knowledge-context-tab]');
+    if (contextTab && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
+      const tabs = [...host.querySelectorAll('[data-knowledge-context-tab]')];
+      const currentIndex = tabs.indexOf(contextTab);
+      if (currentIndex >= 0 && tabs.length) {
+        event.preventDefault();
+        const nextIndex = event.key === 'Home'
+          ? 0
+          : event.key === 'End'
+            ? tabs.length - 1
+            : (currentIndex + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+        tabs[nextIndex]?.focus();
+        tabs[nextIndex]?.click();
       }
       return;
     }
@@ -606,6 +671,129 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
       host.querySelectorAll('.wiki-reader-more-actions[open]').forEach((menu) => {
         menu.open = false;
       });
+    }
+    const favoriteButton = event.target.closest('[data-wiki-toggle-favorite]');
+    if (favoriteButton) {
+      event.preventDefault();
+      event.stopPropagation();
+      const favoritePath = favoriteButton.dataset.wikiToggleFavorite || '';
+      toggleWikiFavorite?.(favoritePath);
+      renderKnowledgeWorkbench();
+      focusKnowledgeControlAfterRender(() => [...host.querySelectorAll('[data-wiki-toggle-favorite]')]
+        .find((button) => String(button.dataset?.wikiToggleFavorite || '') === favoritePath));
+      return;
+    }
+    const navButton = event.target.closest('[data-knowledge-nav]');
+    if (navButton) {
+      if (!confirmWikiSourceNavigation('', { force: true })) return;
+      state.knowledgeTab = 'wiki';
+      state.knowledgeNavKey = navButton.dataset.knowledgeNav || 'all';
+      state.knowledgeActiveCollectionPath = '';
+      state.knowledgeSurface = 'catalog';
+      state.knowledgeCatalogScrollTop = 0;
+      clearWikiEditorMode();
+      layout.toggleDocumentInfo?.(false);
+      renderKnowledgeWorkbench();
+      focusKnowledgeControlAfterRender(() => host.querySelector('#knowledgeCatalogTitle'));
+      return;
+    }
+    const collectionButton = event.target.closest('[data-knowledge-collection]');
+    if (collectionButton) {
+      if (!confirmWikiSourceNavigation('', { force: true })) return;
+      state.knowledgeTab = 'wiki';
+      state.knowledgeNavKey = 'collection';
+      state.knowledgeActiveCollectionPath = String(collectionButton.dataset.knowledgeCollection || '');
+      state.knowledgeSurface = 'catalog';
+      state.knowledgeCatalogScrollTop = 0;
+      clearWikiEditorMode();
+      layout.toggleDocumentInfo?.(false);
+      renderKnowledgeWorkbench();
+      return;
+    }
+    const sourceNavButton = event.target.closest('[data-knowledge-open-sources]');
+    if (sourceNavButton) {
+      if (!confirmWikiSourceNavigation('', { force: true })) return;
+      state.knowledgeTab = 'raw';
+      state.knowledgeNavKey = 'source';
+      state.knowledgeSurface = 'reader';
+      clearWikiEditorMode();
+      renderKnowledgeWorkbench();
+      return;
+    }
+    const backToCatalogButton = event.target.closest('[data-knowledge-back-catalog]');
+    if (backToCatalogButton) {
+      if (!confirmWikiSourceNavigation('', { force: true })) return;
+      const snapshot = returnToKnowledgeCatalog?.();
+      clearWikiEditorMode();
+      layout.toggleDocumentInfo?.(false);
+      renderKnowledgeWorkbench();
+      const restoreCatalogPosition = () => {
+        const scroll = host.querySelector('.knowledge-catalog-scroll');
+        if (scroll) scroll.scrollTop = Math.max(0, Number(snapshot?.scrollTop || 0));
+        const focusPath = String(snapshot?.focusedPath || '');
+        const row = focusPath ? [...host.querySelectorAll('[data-wiki-catalog-open]')]
+          .find((item) => String(item.dataset?.wikiCatalogOpen || '') === focusPath) : null;
+        (row || host.querySelector('#knowledgeCatalogTitle'))?.focus?.();
+      };
+      resizeHost.requestAnimationFrame?.(() => {
+        restoreCatalogPosition();
+        resizeHost.requestAnimationFrame?.(restoreCatalogPosition);
+      });
+      return;
+    }
+    const catalogRow = event.target.closest('[data-wiki-catalog-open]');
+    if (catalogRow) {
+      const nextPath = String(catalogRow.dataset.wikiCatalogOpen || '');
+      if (!nextPath || !confirmWikiSourceNavigation(nextPath)) return;
+      const scrollTop = host.querySelector('.knowledge-catalog-scroll')?.scrollTop || state.knowledgeCatalogScrollTop || 0;
+      captureCatalogReturnState?.({ scrollTop, focusedPath: nextPath });
+      openKnowledgeReader?.(nextPath, { scrollTop, focusedPath: nextPath });
+      state.wikiDocLoadingPath = state.wikiDocDetails?.[nextPath] ? '' : nextPath;
+      clearWikiEditorMode();
+      layout.toggleExplorerDrawer?.(false);
+      renderKnowledgeWorkbench();
+      void loadWikiDocDetail(nextPath)
+        .catch(() => null)
+        .then(() => renderKnowledgeWorkbench());
+      return;
+    }
+    const clearFiltersButton = event.target.closest('[data-knowledge-clear-filters]');
+    if (clearFiltersButton) {
+      state.wikiDocSearch = '';
+      state.wikiDocSearchDraft = '';
+      state.wikiSearchScope = 'all';
+      state.wikiCategoryFilter = 'all';
+      state.wikiSourceFilter = 'all';
+      state.wikiSortMode = 'sidebar';
+      state.wikiTagFilter = '';
+      state.knowledgeCatalogScrollTop = 0;
+      renderKnowledgeWorkbench();
+      return;
+    }
+    const contextOpenButton = event.target.closest('[data-knowledge-open-context]');
+    if (contextOpenButton) {
+      layout.toggleDocumentInfo?.(!state.wikiDocumentInfoDrawerOpen);
+      renderKnowledgeWorkbench();
+      return;
+    }
+    const contextCloseButton = event.target.closest('[data-knowledge-close-context]');
+    if (contextCloseButton) {
+      layout.toggleDocumentInfo?.(false);
+      renderKnowledgeWorkbench();
+      focusKnowledgeControlAfterRender(() => host.querySelector('[data-knowledge-open-context]'));
+      return;
+    }
+    const contextTabButton = event.target.closest('[data-knowledge-context-tab]');
+    if (contextTabButton) {
+      state.knowledgeReaderContextTab = contextTabButton.dataset.knowledgeContextTab || 'sources';
+      renderKnowledgeWorkbench();
+      focusKnowledgeControlAfterRender(() => host.querySelector(`[data-knowledge-context-tab="${state.knowledgeReaderContextTab}"]`));
+      return;
+    }
+    const handoffButton = event.target.closest('[data-knowledge-handoff]');
+    if (handoffButton) {
+      handoffToAssistant?.(handoffButton.dataset.knowledgeHandoff || 'chat');
+      return;
     }
     const addDataOpen = event.target.closest('[data-knowledge-add-data]');
     if (addDataOpen) {
@@ -775,10 +963,8 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
       const index = Number(wikiOutlineLink.dataset.wikiScrollHeading || 0);
       const headings = host.querySelectorAll('.wiki-page-markdown-section h1, .wiki-page-markdown-section h2, .wiki-page-markdown-section h3, .wiki-page-markdown-section h4');
       headings[index]?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      layout.toggleDocumentInfo?.(false);
-      wikiOutlineLink.closest('[data-wiki-drawer-layer="document-info"]')?.remove();
-      host.querySelector('[data-wiki-toggle-document-info]')?.setAttribute('aria-expanded', 'false');
-      focusDrawerTrigger();
+      headings[index]?.setAttribute?.('tabindex', '-1');
+      headings[index]?.focus?.({ preventScroll: true });
       return;
     }
     const wikiSelectionModeButton = event.target.closest('[data-wiki-toggle-selection-mode]');
@@ -828,6 +1014,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     if (wikiNewPageButton) {
       if (!confirmWikiSourceNavigation('', { force: true })) return;
       state.knowledgeTab = 'wiki';
+      state.knowledgeSurface = 'editor';
       state.wikiEditorMode = 'create';
       state.wikiEditingPath = '';
       clearWikiEditorBaseline();
@@ -855,6 +1042,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
         const schema = await loadWikiDocDetail('schema.md');
         if (!schema) throw new Error('schema.md를 찾을 수 없습니다.');
         state.knowledgeTab = 'wiki';
+        state.knowledgeSurface = 'editor';
         state.wikiSelectedPath = 'schema.md';
         library.rememberSelection('schema.md', 'wiki');
         state.wikiEditorMode = 'edit';
@@ -875,6 +1063,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
         const doc = await loadWikiDocDetail(systemPath);
         if (!doc) throw new Error(`${systemPath}를 찾을 수 없습니다.`);
         state.knowledgeTab = 'wiki';
+        state.knowledgeSurface = 'reader';
         state.wikiSelectedPath = systemPath;
         library.rememberSelection(systemPath, 'wiki');
         clearWikiEditorMode();
@@ -925,6 +1114,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
         const findingDoc = await loadWikiDocDetail(findingPath);
         if (!findingDoc) throw new Error(`문서를 찾을 수 없습니다: ${findingPath}`);
         state.knowledgeTab = findingDoc.layer === 'raw' ? 'raw' : 'wiki';
+        state.knowledgeSurface = 'reader';
         state.wikiSelectedPath = findingPath;
         library.rememberSelection(findingPath, findingDoc.layer === 'raw' ? 'raw' : 'wiki');
         clearWikiEditorMode();
@@ -988,6 +1178,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     const wikiImportMarkdownButton = event.target.closest('[data-wiki-import-markdown-folder]');
     if (wikiImportMarkdownButton) {
       state.knowledgeTab = 'wiki';
+      state.knowledgeSurface = 'editor';
       state.wikiEditorMode = 'import';
       state.wikiEditingPath = '';
       if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
@@ -1010,6 +1201,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     const wikiTagFilterButton = event.target.closest('[data-wiki-filter-tag]');
     if (wikiTagFilterButton) {
       state.knowledgeTab = 'wiki';
+      state.knowledgeSurface = 'catalog';
       state.wikiTagFilter = wikiTagFilterButton.dataset.wikiFilterTag || '';
       state.wikiSelectedPath = '';
       renderKnowledgeWorkbench();
@@ -1132,6 +1324,8 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
       if (!rawPath) return;
       if (!confirmWikiSourceNavigation(rawPath)) return;
       state.knowledgeTab = 'raw';
+      state.knowledgeNavKey = 'source';
+      state.knowledgeSurface = 'reader';
       state.wikiSelectedPath = rawPath;
       library.rememberSelection(rawPath, 'raw');
       clearWikiEditorMode();
@@ -1149,8 +1343,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
       if (!wikiPath) return;
       if (!confirmWikiSourceNavigation(wikiPath)) return;
       state.knowledgeTab = 'wiki';
-      state.wikiSelectedPath = wikiPath;
-      library.rememberSelection(wikiPath, 'wiki');
+      openKnowledgeReader?.(wikiPath, { capture: false });
       clearWikiEditorMode();
       if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
       renderKnowledgeWorkbench();
@@ -1172,7 +1365,12 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     if (wikiSelectDocButton) {
       const nextPath = wikiSelectDocButton.dataset.wikiSelectDoc || wikiSelectDocButton.dataset.wikiSearchResult || '';
       if (!confirmWikiSourceNavigation(nextPath)) return;
-      state.wikiSelectedPath = nextPath;
+      if (wikiPathLayer(nextPath) === 'wiki') {
+        openKnowledgeReader?.(nextPath, { capture: state.knowledgeSurface === 'catalog', focusedPath: nextPath });
+      } else {
+        state.wikiSelectedPath = nextPath;
+        state.knowledgeSurface = 'reader';
+      }
       state.wikiDocLoadingPath = state.wikiDocDetails?.[nextPath] ? '' : nextPath;
       library.rememberSelection?.(nextPath, wikiDocByPath(nextPath)?.layer || wikiPathLayer(nextPath));
       clearWikiEditorMode();
@@ -1189,6 +1387,8 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     if (wikiNewRawButton) {
       if (!confirmWikiSourceNavigation('', { force: true })) return;
       state.knowledgeTab = 'raw';
+      state.knowledgeNavKey = 'source';
+      state.knowledgeSurface = 'editor';
       state.wikiEditorMode = 'createRaw';
       state.wikiEditingPath = '';
       state.wikiCreateDraft = null;
@@ -1226,6 +1426,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
         if (!detailDoc) throw new Error('편집할 Wiki를 찾을 수 없습니다.');
         state.wikiSelectedPath = docPath;
         library.rememberSelection(docPath, detailDoc.layer || wikiPathLayer(docPath));
+        state.knowledgeSurface = 'editor';
         state.wikiEditorMode = 'edit';
         state.wikiEditingPath = docPath;
         clearWikiEditorBaseline();
@@ -1239,6 +1440,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     if (wikiCancelEditButton) {
       if (!confirmWikiSourceNavigation('', { force: true })) return;
       clearWikiEditorMode();
+      state.knowledgeSurface = state.wikiSelectedPath ? 'reader' : 'catalog';
       renderKnowledgeWorkbench();
       return;
     }
@@ -1306,6 +1508,8 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
       const nextTab = tabButton.dataset.knowledgeTab || 'raw';
       if (nextTab !== state.knowledgeTab && !confirmWikiSourceNavigation('', { force: true })) return;
       state.knowledgeTab = nextTab;
+      state.knowledgeNavKey = nextTab === 'raw' ? 'source' : 'all';
+      state.knowledgeSurface = nextTab === 'raw' ? 'reader' : 'catalog';
       clearWikiEditorMode();
       setKnowledgeMobilePane('list');
       renderKnowledgeWorkbench();

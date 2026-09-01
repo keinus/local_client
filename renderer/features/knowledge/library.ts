@@ -1,7 +1,10 @@
 const LAST_WIKI_PATH_KEY = 'knowledge.lastWikiPath';
 const LAST_SOURCE_PATH_KEY = 'knowledge.lastSourcePath';
 const READER_SCROLL_KEY = 'knowledge.wikiReaderScrollByPath';
+const FAVORITE_PATHS_KEY = 'knowledge.wikiFavoritePaths';
+const RECENT_PATHS_KEY = 'knowledge.wikiRecentPaths';
 const READER_SCROLL_LIMIT = 20;
+const RECENT_PATH_LIMIT = 20;
 
 function createKnowledgeLibrary(dependencies: any = {}) {
   const { state = {}, storage = null } = dependencies;
@@ -36,8 +39,25 @@ function createKnowledgeLibrary(dependencies: any = {}) {
     state.wikiLastPath = String(preferenceStorage()?.getItem(LAST_WIKI_PATH_KEY) || state.wikiLastPath || '');
     state.wikiLastSourcePath = String(preferenceStorage()?.getItem(LAST_SOURCE_PATH_KEY) || state.wikiLastSourcePath || '');
     state.wikiReaderScrollByPath = readJson(READER_SCROLL_KEY, state.wikiReaderScrollByPath || {});
+    state.wikiFavoritePaths = normalizePaths(readJson(FAVORITE_PATHS_KEY, state.wikiFavoritePaths || []));
+    state.wikiRecentPaths = normalizePaths(readJson(RECENT_PATHS_KEY, state.wikiRecentPaths || [])).slice(0, RECENT_PATH_LIMIT);
+    state.knowledgeSurface = ['catalog', 'reader', 'editor'].includes(String(state.knowledgeSurface || ''))
+      ? state.knowledgeSurface
+      : 'catalog';
+    state.knowledgeNavKey = ['all', 'favorites', 'recent', 'collection', 'source', 'trash'].includes(String(state.knowledgeNavKey || ''))
+      ? state.knowledgeNavKey
+      : 'all';
+    state.knowledgeReaderContextTab = ['outline', 'sources', 'related'].includes(String(state.knowledgeReaderContextTab || ''))
+      ? state.knowledgeReaderContextTab
+      : 'sources';
     state.wikiSearchActiveIndex = -1;
     return state;
+  }
+
+  function normalizePaths(value) {
+    return [...new Set((Array.isArray(value) ? value : [])
+      .map((path) => String(path || '').trim())
+      .filter(Boolean))];
   }
 
   function preferredDocument(rows, layer = 'wiki') {
@@ -76,6 +96,105 @@ function createKnowledgeLibrary(dependencies: any = {}) {
 
   function readerScrollFor(path) {
     return Math.max(0, Number(state.wikiReaderScrollByPath?.[String(path || '')] || 0));
+  }
+
+  function isFavorite(path) {
+    return normalizePaths(state.wikiFavoritePaths).includes(String(path || '').trim());
+  }
+
+  function toggleFavorite(path) {
+    const value = String(path || '').trim();
+    if (!value) return false;
+    const paths = normalizePaths(state.wikiFavoritePaths);
+    state.wikiFavoritePaths = paths.includes(value)
+      ? paths.filter((item) => item !== value)
+      : [value, ...paths];
+    write(FAVORITE_PATHS_KEY, state.wikiFavoritePaths);
+    return state.wikiFavoritePaths.includes(value);
+  }
+
+  function rememberRecent(path) {
+    const value = String(path || '').trim();
+    if (!value) return [];
+    state.wikiRecentPaths = [value, ...normalizePaths(state.wikiRecentPaths).filter((item) => item !== value)]
+      .slice(0, RECENT_PATH_LIMIT);
+    write(RECENT_PATHS_KEY, state.wikiRecentPaths);
+    return state.wikiRecentPaths;
+  }
+
+  function captureCatalogReturnState(options = {}) {
+    const snapshot = {
+      navKey: String(state.knowledgeNavKey || 'all'),
+      collectionPath: String(state.knowledgeActiveCollectionPath || ''),
+      query: String(state.wikiDocSearch || ''),
+      queryDraft: String(state.wikiDocSearchDraft || ''),
+      searchScope: String(state.wikiSearchScope || 'all'),
+      category: String(state.wikiCategoryFilter || 'all'),
+      sourceFilter: String(state.wikiSourceFilter || 'all'),
+      sortMode: String(state.wikiSortMode || 'sidebar'),
+      scrollTop: Math.max(0, Math.round(Number(options.scrollTop ?? state.knowledgeCatalogScrollTop ?? 0))),
+      focusedPath: String(options.focusedPath || '')
+    };
+    state.knowledgeCatalogReturnState = snapshot;
+    state.knowledgeCatalogScrollTop = snapshot.scrollTop;
+    return snapshot;
+  }
+
+  function openReader(path, options = {}) {
+    const value = String(path || '').trim();
+    if (!value) return '';
+    if (state.knowledgeSurface === 'catalog' || options.capture === true) {
+      captureCatalogReturnState(options);
+    }
+    state.knowledgeSurface = 'reader';
+    state.wikiSelectedPath = value;
+    rememberSelection(value, 'wiki');
+    rememberRecent(value);
+    return value;
+  }
+
+  function returnToCatalog() {
+    const snapshot = state.knowledgeCatalogReturnState && typeof state.knowledgeCatalogReturnState === 'object'
+      ? state.knowledgeCatalogReturnState
+      : null;
+    if (snapshot) {
+      state.knowledgeNavKey = String(snapshot.navKey || 'all');
+      state.knowledgeActiveCollectionPath = String(snapshot.collectionPath || '');
+      state.wikiDocSearch = String(snapshot.query || '');
+      state.wikiDocSearchDraft = String(snapshot.queryDraft ?? snapshot.query ?? '');
+      state.wikiSearchScope = String(snapshot.searchScope || 'all');
+      state.wikiCategoryFilter = String(snapshot.category || 'all');
+      state.wikiSourceFilter = String(snapshot.sourceFilter || 'all');
+      state.wikiSortMode = String(snapshot.sortMode || 'sidebar');
+      state.knowledgeCatalogScrollTop = Math.max(0, Number(snapshot.scrollTop || 0));
+    }
+    state.knowledgeSurface = 'catalog';
+    return snapshot;
+  }
+
+  function rewritePath(oldPath, nextPath) {
+    const previous = String(oldPath || '').trim();
+    const next = String(nextPath || '').trim();
+    if (!previous || !next || previous === next) return;
+    state.wikiFavoritePaths = normalizePaths(state.wikiFavoritePaths).map((path) => path === previous ? next : path);
+    state.wikiRecentPaths = normalizePaths(state.wikiRecentPaths).map((path) => path === previous ? next : path);
+    if (state.knowledgeCatalogReturnState?.focusedPath === previous) {
+      state.knowledgeCatalogReturnState = { ...state.knowledgeCatalogReturnState, focusedPath: next };
+    }
+    write(FAVORITE_PATHS_KEY, state.wikiFavoritePaths);
+    write(RECENT_PATHS_KEY, state.wikiRecentPaths);
+  }
+
+  function removePaths(paths) {
+    const removed = new Set(normalizePaths(paths));
+    if (!removed.size) return;
+    state.wikiFavoritePaths = normalizePaths(state.wikiFavoritePaths).filter((path) => !removed.has(path));
+    state.wikiRecentPaths = normalizePaths(state.wikiRecentPaths).filter((path) => !removed.has(path));
+    if (removed.has(String(state.knowledgeCatalogReturnState?.focusedPath || ''))) {
+      state.knowledgeCatalogReturnState = { ...(state.knowledgeCatalogReturnState || {}), focusedPath: '' };
+    }
+    write(FAVORITE_PATHS_KEY, state.wikiFavoritePaths);
+    write(RECENT_PATHS_KEY, state.wikiRecentPaths);
   }
 
   function moveSearchSelection(rows, direction) {
@@ -117,6 +236,14 @@ function createKnowledgeLibrary(dependencies: any = {}) {
     rememberSelection,
     rememberReaderScroll,
     readerScrollFor,
+    isFavorite,
+    toggleFavorite,
+    rememberRecent,
+    captureCatalogReturnState,
+    openReader,
+    returnToCatalog,
+    rewritePath,
+    removePaths,
     moveSearchSelection,
     resetSearchSelection,
     searchResultRows

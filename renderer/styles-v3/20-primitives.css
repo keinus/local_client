@@ -193,7 +193,7 @@
 .segmented-control button.active,
 .segmented-control button[aria-selected='true'],
 .segmented-control button[aria-pressed='true'] {
-  color: var(--v3-bg);
+  color: var(--primary-foreground);
   background: var(--v3-accent);
 }
 

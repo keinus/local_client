@@ -4,7 +4,10 @@ const os = require('node:os');
 const path = require('node:path');
 const {
   initWiki,
+  createWikiFolder,
   createWikiDoc,
+  getWikiDoc,
+  moveWikiFolder,
   updateWikiDoc,
   deleteWikiDoc,
   rebuildWikiSearchIndex,
@@ -46,6 +49,14 @@ async function main() {
       body_markdown: '# Other\n\nprojection needle',
       tags: ['other']
     }, config);
+    createWikiFolder(dataRoot, { layer: 'wiki', path: 'wiki/archive', name: 'archive' }, config);
+    const movable = createWikiDoc(dataRoot, {
+      path: 'wiki/movable/path-only.md',
+      title: 'Path-only Move',
+      summary: 'folder move projection fixture',
+      body_markdown: '# Path-only Move\n\nfolder-path-only-needle',
+      tags: ['move']
+    }, config);
     const rebuilt = await rebuildWikiSearchIndex(dataRoot, { batchSize: 8 }, config);
     assert(rebuilt.ok && rebuilt.verification?.ok, 'verified shadow rebuild failed');
     assert(rebuilt.chunks > 0 && rebuilt.generation === 1, 'generation rows were not projected');
@@ -61,6 +72,20 @@ async function main() {
     assert(initial.hits[0]?.matched_chunks?.length > 0, 'matched chunks missing');
     assert(String(initial.hits[0]?.retrieval_text || '').includes('alpha-bravo'), 'retrieval text missing');
     assert(Number(initial.debug?.timings?.hydrate_ms || 0) === 0, 'SQLite hydration must be zero');
+
+    moveWikiFolder(dataRoot, {
+      layer: 'wiki',
+      path: 'wiki/movable',
+      targetParentPath: 'wiki/archive'
+    }, config);
+    const moved = getWikiDoc(dataRoot, movable.id, config);
+    assert(moved.path === 'wiki/archive/movable/path-only.md', 'folder move did not update SQLite path');
+    assert(Number(moved.revision) === Number(movable.revision), 'folder move changed document revision');
+    const moveDrain = await retrySearchIndexQueue(dataRoot, { limit: 100 }, config);
+    assert(moveDrain.ok && moveDrain.remaining === 0, 'folder move projection drain failed');
+    const movedRows = await searchWikiDocs(dataRoot, { query: 'folder-path-only-needle', semantic: false }, config);
+    assert(movedRows.some((row) => row.id === movable.id && row.path === moved.path), 'LanceDB did not expose the moved path');
+    assert(!movedRows.some((row) => row.id === movable.id && row.path === movable.path), 'LanceDB retained the old moved path');
 
     updateWikiDoc(dataRoot, first.id, {
       body_markdown: '# Hybrid Retrieval\n\ncharlie-delta replacement needle',

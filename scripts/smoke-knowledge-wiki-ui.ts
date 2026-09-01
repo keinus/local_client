@@ -572,23 +572,21 @@ function main() {
   assert(directActionBlock.includes('wikiCreateChangeSet'), 'direct Source promotion must create a reviewable change set');
   assert(!directActionBlock.includes('wikiCreateDoc(') && !directActionBlock.includes('wikiUpdateDoc('), 'direct Source promotion must not publish Wiki immediately');
   const readDetailBlock = rendererFunctionSource(rendererSources, 'renderWikiReadDetail');
-  assert(readDetailBlock.includes('renderWikiDocumentInfoDrawer(doc)'), 'wiki detail should render one document-info drawer');
   assert(!readDetailBlock.includes('renderWikiDocContextPanel(doc)'), 'wiki reader must not keep Source context inline');
-  const documentInfoDrawerBlock = rendererFunctionSource(rendererSources, 'renderWikiDocumentInfoDrawer');
-  assert(documentInfoDrawerBlock.includes('renderWikiDocContextPanel(doc)'), 'document info should retain Wiki context details');
-  assert(documentInfoDrawerBlock.includes('renderWikiLintPanel(doc)'), 'document info should retain lint details');
-  assert(!documentInfoDrawerBlock.includes('aria-modal="true"'), 'document info must remain non-modal');
+  const readerUtilityBlock = rendererFunctionSource(rendererSources, 'renderWikiReaderUtility');
+  const knowledgeWorkbenchBlock = rendererFunctionSource(rendererSources, 'renderWikiKnowledgeWorkbench');
+  assert(knowledgeWorkbenchBlock.includes('utility.innerHTML = renderWikiReaderUtility(selected)'), 'wiki reader should render context in the utility rail');
+  assert(readerUtilityBlock.includes("tabButton('outline'") && readerUtilityBlock.includes("tabButton('sources'") && readerUtilityBlock.includes("tabButton('related'"), 'wiki reader utility should expose outline, sources, and related Wiki tabs');
+  assert(readerUtilityBlock.includes('knowledge-source-evidence-list'), 'wiki reader utility should retain source evidence');
   assert(readDetailBlock.includes('renderWikiReaderBreadcrumb(doc)') && knowledgeViewText.includes('wiki-reader-breadcrumb'), 'wiki read detail should expose the reference document breadcrumb');
   assert(!readDetailBlock.includes('knowledge-markdown-head'), 'wiki read detail should not render a redundant markdown label row');
   assert(!readDetailBlock.includes('wiki-page-command-strip'), 'wiki read detail should not render a standalone management strip');
   assert(
-    readDetailBlock.includes('wiki-page-header-badges') && readDetailBlock.includes('${statusHtml}${editActionHtml}${documentInfoActionHtml}${actionsHtml}'),
-    'wiki read detail should keep Edit left of Document Info in the right header group'
+    readDetailBlock.includes('wiki-page-header-badges') && readDetailBlock.includes('${statusHtml}${favoriteActionHtml}${editActionHtml}${actionsHtml}'),
+    'wiki read detail should keep Favorite and Edit in the right header group'
   );
   assert(/#view-knowledge \.wiki-reader-content[^}]*\{[^}]*width:\s*auto;/.test(knowledgeStylesText), 'wiki reader should use the full reference reading surface');
-  const contextBlock = rendererFunctionSource(rendererSources, 'renderWikiDocContextPanel');
-  assert(contextBlock.includes('Source Links'), 'wiki context should include source links');
-  assert(knowledgeViewText.includes('wiki-context-grid'), 'wiki context panel should expose a responsive grid');
+  assert(knowledgeViewText.includes('knowledge-context-tabs'), 'wiki context utility should expose tabbed navigation');
   assert(knowledgeViewText.includes('wikiCategoryFilter'), 'wiki category filter missing');
   assert(knowledgeViewText.includes('wikiDetailCategory'), 'wiki category editor missing');
   assert(knowledgeViewText.includes('wikiDetailSortOrder'), 'wiki sidebar order editor missing');
@@ -801,7 +799,7 @@ function main() {
   assert(/\.wiki-tree-page-shell\s*>\s*\.wiki-tree-action-menu,[\s\S]*?opacity:\s*0;/.test(knowledgeStylesText), 'wiki tree action menus should stay quiet until hover or focus');
   assert(knowledgeTreeText.includes('class="wiki-tree-more-icon"'), 'wiki tree action menus should use an icon instead of repeated management text');
   assert(knowledgeEditorText.includes("'(max-width: 760px)'"), 'Knowledge stack mode should be limited to narrow screens');
-  assert(knowledgeEditorText.includes("'(min-width: 761px) and (max-width: 1179px)'"), 'Knowledge explorer drawer mode should cover compact desktop screens');
+  assert(knowledgeEditorText.includes("'(min-width: 761px) and (max-width: 899px)'"), 'Knowledge explorer drawer mode should cover compact desktop screens');
   assert(/\.wiki-page-markdown-section\s*\{[\s\S]*?height:\s*auto;[\s\S]*?overflow:\s*visible;/.test(knowledgeStylesText), 'wiki markdown section should not create a nested scroll surface');
   assert(/\.wiki-page-markdown-section\s+\.wiki-markdown-render-host\s*\{[\s\S]*?height:\s*auto;[\s\S]*?overflow:\s*visible;/.test(knowledgeStylesText), 'wiki markdown host should retain the page scroll surface');
   assert(!/\.wiki-page-markdown-section[\s\S]*--chat-prose-(?:size|line-height):/.test(knowledgeStylesText), 'wiki markdown host should not override shared responsive typography');
@@ -836,7 +834,7 @@ function main() {
   assert(stylesText.includes('.knowledge-global-search input'), 'wiki structure search should use the wide global search slot');
   const knowledgeWorkbenchSource = rendererFunctionSource(rendererSources, 'renderWikiKnowledgeWorkbench');
   const rawWorkbenchStart = knowledgeWorkbenchSource.indexOf("if (state.knowledgeTab === 'raw')");
-  const rawWorkbenchEnd = knowledgeWorkbenchSource.indexOf("} else if (state.knowledgeTab === 'wiki')", rawWorkbenchStart);
+  const rawWorkbenchEnd = knowledgeWorkbenchSource.indexOf('\n    } else {', rawWorkbenchStart);
   assert(rawWorkbenchStart >= 0 && rawWorkbenchEnd > rawWorkbenchStart, 'raw Knowledge workbench block missing');
   const rawWorkbenchBlock = knowledgeWorkbenchSource.slice(rawWorkbenchStart, rawWorkbenchEnd);
   assert(!rawWorkbenchBlock.includes('renderKbZipPanel()'), 'raw portability actions must leave the permanent explorer');

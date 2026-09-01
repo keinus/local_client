@@ -1,4 +1,4 @@
-# 사유 기록 (Personal Archive)의 RAG 구현 상세 보고서
+# 개인 기록 (Private Archive)의 RAG 구현 상세 보고서
 
 > 현재 검색 구조(2026-08-20): SQLite는 Wiki 원본, revision, freshness, 상태와 durable projection queue를 관리하는 control plane이다. 일반 Wiki/RAG/Agentic 검색 읽기는 LanceDB active generation만 사용한다. LanceDB에서 ANN, BM25 FTS, n-gram FTS, scalar/label-list filter, graph expansion, weighted RRF, revision-head 검증과 matched-chunk fetch를 수행하며 SQLite hydrate는 없다.
 
@@ -55,7 +55,7 @@ RAG, Wiki, MCP, read-only tool, BM25, n-gram, LanceDB, ANN, weighted RRF, contex
 
 ### 1.1 목적
 
-이 보고서의 목적은 사유 기록의 RAG 구현을 재구현 가능한 수준으로 설명하는 것이다. 따라서 단순히 "RAG가 검색 후 context를 붙인다"는 수준에서 멈추지 않고, 다음 질문에 답하도록 구성한다.
+이 보고서의 목적은 개인 기록의 RAG 구현을 재구현 가능한 수준으로 설명하는 것이다. 따라서 단순히 "RAG가 검색 후 context를 붙인다"는 수준에서 멈추지 않고, 다음 질문에 답하도록 구성한다.
 
 - RAG가 어느 HTTP 경로에서 시작되는가.
 - 검색 대상은 어떤 문서 계층인가.
@@ -95,7 +95,7 @@ RAG, Wiki, MCP, read-only tool, BM25, n-gram, LanceDB, ANN, weighted RRF, contex
 
 ### 2.1 레이어 개요
 
-사유 기록의 RAG는 다음 레이어로 분리되어 있다.
+개인 기록의 RAG는 다음 레이어로 분리되어 있다.
 
 | 레이어 | 주요 파일 | 책임 |
 | --- | --- | --- |
@@ -798,7 +798,7 @@ RAG timeout이나 proxy timeout을 분석할 때는 세 가지 body 크기를 �
 
 ## 결론
 
-사유 기록의 RAG 구현은 단순 검색 주입 방식이 아니라, SQLite 문서·상태 저장소, LanceDB BM25/n-gram/ANN/graph 검색과 weighted RRF, citation-aware context assembler, 검색 순위 우선의 문서 수·모델 입력 토큰 예산, LLM context compaction fallback, long-context synthesis가 결합된 다층 파이프라인이다.
+개인 기록의 RAG 구현은 단순 검색 주입 방식이 아니라, SQLite 문서·상태 저장소, LanceDB BM25/n-gram/ANN/graph 검색과 weighted RRF, citation-aware context assembler, 검색 순위 우선의 문서 수·모델 입력 토큰 예산, LLM context compaction fallback, long-context synthesis가 결합된 다층 파이프라인이다.
 
 이 구조의 핵심 장점은 로컬 환경에서 검색 품질과 운영 안정성을 동시에 추구한다는 점이다. BM25와 n-gram은 빠르고 안정적인 lexical recall을 제공하고, semantic ANN과 graph는 의미·관계 기반 recall을 보강하며 weighted RRF가 모델 rerank 없이 결과를 결합한다. context assembler는 citation id를 유지하여 답변 검증과 UI citation modal을 가능하게 한다. prompt budget fitter는 proxy 앞단 운영에서 문제가 되는 대형 upstream body를 RAG context 축소와 history compaction으로 제어한다.
 

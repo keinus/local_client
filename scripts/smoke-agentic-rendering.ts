@@ -2712,7 +2712,7 @@ async function main() {
             mobile: false
           });
           const snapshot = await client.evaluate(buildDarkSurfaceAuditExpression());
-          assert(String(snapshot?.title || '') === '사유 기록', `unexpected dark surface audit page title at ${width}px: ${snapshot?.title}`);
+          assert(String(snapshot?.title || '') === '개인 기록', `unexpected dark surface audit page title at ${width}px: ${snapshot?.title}`);
           assert(String(snapshot?.url || '').includes('/build/renderer/index.html'), `unexpected dark surface audit page URL at ${width}px: ${snapshot?.url}`);
           const brightSurfaceFindings = Object.entries({
             chat: snapshot?.chat || [],
@@ -2722,10 +2722,10 @@ async function main() {
             admin: snapshot?.admin || []
           }).filter(([, rows]) => rows.length > 0);
           assert(brightSurfaceFindings.length === 0, `visible bright surfaces remained at ${width}px: ${JSON.stringify(brightSurfaceFindings)}`);
-          assert(snapshot?.citation?.cardBackground === 'rgb(19, 27, 38)', `citation modal card should use the dark surface at ${width}px, got ${snapshot?.citation?.cardBackground}`);
-          assert(snapshot?.citation?.bodyBackground === 'rgb(26, 37, 51)', `citation modal body should use the dark soft surface at ${width}px, got ${snapshot?.citation?.bodyBackground}`);
+          assert(snapshot?.citation?.cardBackground === 'rgb(23, 27, 30)', `citation modal card should use the dark surface at ${width}px, got ${snapshot?.citation?.cardBackground}`);
+          assert(snapshot?.citation?.bodyBackground === 'rgb(28, 33, 37)', `citation modal body should use the dark soft surface at ${width}px, got ${snapshot?.citation?.bodyBackground}`);
           assert((snapshot?.citation?.metaBackgrounds || []).length > 0, `citation metadata should render themed rows at ${width}px`);
-          assert((snapshot?.citation?.metaBackgrounds || []).every((color) => color === 'rgb(26, 37, 51)'), `citation metadata should use the dark soft surface at ${width}px, got ${JSON.stringify(snapshot?.citation?.metaBackgrounds)}`);
+          assert((snapshot?.citation?.metaBackgrounds || []).every((color) => color === 'rgb(28, 33, 37)'), `citation metadata should use the dark soft surface at ${width}px, got ${JSON.stringify(snapshot?.citation?.metaBackgrounds)}`);
           snapshots.push({ width, ...snapshot });
           if (screenshotDir) screenshotPaths.push(await captureFocusedWorkspaceScreenshot(client, screenshotDir, `citation-theme-${width}`));
         }
@@ -2745,12 +2745,12 @@ async function main() {
             mobile: false
           });
           const snapshot = await client.evaluate(buildActivityThemeRenderExpression());
-          assert(String(snapshot?.title || '') === '사유 기록', `unexpected Agentic page title: ${snapshot?.title}`);
+          assert(String(snapshot?.title || '') === '개인 기록', `unexpected Agentic page title: ${snapshot?.title}`);
           assert(String(snapshot?.url || '').includes('/build/renderer/index.html'), `unexpected Agentic page URL: ${snapshot?.url}`);
-          assert(String(snapshot?.detailsBackground || '') === 'rgb(19, 27, 38)', `step activity container should use the dark surface, got ${snapshot?.detailsBackground}`);
+          assert(String(snapshot?.detailsBackground || '') === 'rgb(23, 27, 30)', `step activity container should use the dark surface, got ${snapshot?.detailsBackground}`);
           assert((snapshot?.itemBackgrounds || []).length === 4, `expected four themed step activity items, got ${JSON.stringify(snapshot?.itemBackgrounds)}`);
-          assert((snapshot?.itemBackgrounds || []).every((color) => color === 'rgb(26, 37, 51)'), `step activity items should use the dark soft surface, got ${JSON.stringify(snapshot?.itemBackgrounds)}`);
-          assert((snapshot?.itemBorders || []).every((color) => color === 'rgb(48, 64, 84)'), `step activity item borders should use the slate divider, got ${JSON.stringify(snapshot?.itemBorders)}`);
+          assert((snapshot?.itemBackgrounds || []).every((color) => color === 'rgb(28, 33, 37)'), `step activity items should use the dark soft surface, got ${JSON.stringify(snapshot?.itemBackgrounds)}`);
+          assert((snapshot?.itemBorders || []).every((color) => color === 'rgb(43, 50, 56)'), `step activity item borders should use the slate divider, got ${JSON.stringify(snapshot?.itemBorders)}`);
           assert(Number(snapshot?.visibleItems || 0) === 4, `all step activity items should be visible after expansion, got ${snapshot?.visibleItems}`);
           snapshots.push({ width, ...snapshot });
           if (screenshotDir) {
@@ -3123,10 +3123,10 @@ async function main() {
       assert(JSON.stringify(result.activityOpenStates || []) === JSON.stringify([false]), `completed step activity should collapse by default, got ${JSON.stringify(result.activityOpenStates)}`);
       assert(String(result.activityText || '').includes('Step 1 activity'), 'step activity group title missing');
       assert(String(result.activityItemKinds || '') === 'model_status|command|tool_stream|tool_result', `step activity group should combine model, command, stream, and result rows, got ${result.activityItemKinds}`);
-      assert(String(result.activityDetailsBackground || '') === 'rgb(19, 27, 38)', `step activity container should use the dark surface, got ${result.activityDetailsBackground}`);
+      assert(String(result.activityDetailsBackground || '') === 'rgb(23, 27, 30)', `step activity container should use the dark surface, got ${result.activityDetailsBackground}`);
       assert((result.activityItemBackgrounds || []).length === 4, `expected four themed step activity items, got ${JSON.stringify(result.activityItemBackgrounds)}`);
-      assert((result.activityItemBackgrounds || []).every((color) => color === 'rgb(26, 37, 51)'), `step activity items should use the dark soft surface, got ${JSON.stringify(result.activityItemBackgrounds)}`);
-      assert((result.activityItemBorders || []).every((color) => color === 'rgb(48, 64, 84)'), `step activity item borders should use the slate divider, got ${JSON.stringify(result.activityItemBorders)}`);
+      assert((result.activityItemBackgrounds || []).every((color) => color === 'rgb(28, 33, 37)'), `step activity items should use the dark soft surface, got ${JSON.stringify(result.activityItemBackgrounds)}`);
+      assert((result.activityItemBorders || []).every((color) => color === 'rgb(43, 50, 56)'), `step activity item borders should use the slate divider, got ${JSON.stringify(result.activityItemBorders)}`);
       assert(result.debugParitySnapshot?.assistantSegments === 1, `debug stream text should render as one assistant segment, got ${result.debugParitySnapshot?.assistantSegments}`);
       assert(result.debugParitySnapshot?.assistantMarkdownHosts === 1, `debug stream text should expose one assistant markdown host, got ${result.debugParitySnapshot?.assistantMarkdownHosts}`);
       assert(result.debugParitySnapshot?.reasoningSegments === 1, `debug stream reasoning should render as one reasoning segment, got ${result.debugParitySnapshot?.reasoningSegments}`);

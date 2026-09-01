@@ -5,6 +5,7 @@ const path = require('node:path');
 const { loadRendererModule } = require('./renderer-module-runtime');
 
 const knowledgeEventOrder = [
+  ['window', 'chat:citation-click', true],
   ['view', 'scroll', { passive: true, capture: true }],
   ['view', 'scroll', true],
   ['view', 'pointerdown', null],

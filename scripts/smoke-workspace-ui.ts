@@ -735,11 +735,13 @@ async function main() {
   const page = await pickPageTarget(args.port);
   const client = new CdpClient(page.webSocketDebuggerUrl);
   await client.connect();
+  let originalTheme = null;
 
   try {
     await client.send('Page.enable');
     await client.send('Runtime.enable');
-    await client.evaluate("window.localStorage.setItem('personal-archive:chat-smoke-render-hook', '1'); true;");
+    originalTheme = await client.evaluate("window.localStorage.getItem('private-archive-theme');");
+    await client.evaluate("window.localStorage.setItem('private-archive-theme', 'dark'); window.localStorage.setItem('personal-archive:chat-smoke-render-hook', '1'); true;");
     await client.send('Page.reload');
     await evaluateWithRetry(client, "document.readyState === 'complete' && Boolean(window.__chatSmokeRender)");
     await client.send('Emulation.setDeviceMetricsOverride', {
@@ -752,10 +754,10 @@ async function main() {
     const navigation = await client.evaluate(buildPersistentNavigationExpression());
     assert(navigation && navigation.ok === true, 'expected persistent navigation result');
     for (const snapshot of navigation.snapshots || []) {
-      assert(snapshot.width === 246, `global navigation width changed in ${snapshot.view}: ${snapshot.width}`);
+      assert(snapshot.width === 224, `global navigation width changed in ${snapshot.view}: ${snapshot.width}`);
       assert(snapshot.brandCopyVisible === true, `global brand copy hidden in ${snapshot.view}`);
-      assert(snapshot.menuDetailVisible === true, `global menu detail hidden in ${snapshot.view}`);
-      assert(snapshot.overviewVisible === true, `global overview hidden in ${snapshot.view}`);
+      assert(snapshot.menuDetailVisible === false, `global menu detail should stay hidden in ${snapshot.view}`);
+      assert(snapshot.overviewVisible === false, `global overview should stay hidden in ${snapshot.view}`);
       assert(snapshot.workspaceButtonPreserved === true, `global menu DOM rebuilt in ${snapshot.view}`);
     }
     assert(JSON.stringify(navigation.visibleViews) === JSON.stringify(['view-workspace']),
@@ -769,21 +771,21 @@ async function main() {
     assert(desktop && desktop.ok === true, 'expected desktop result');
     assert(desktop.viewport.width === 1440 && desktop.viewport.height === 900, 'desktop viewport changed');
     assert(desktop.activeView === 'workspace', 'Chat should publish the active Shell view');
-    assert(desktop.globalRailWidth === 246, `global navigation width changed: ${desktop.globalRailWidth}`);
+    assert(desktop.globalRailWidth === 224, `global navigation width changed: ${desktop.globalRailWidth}`);
     assert(desktop.globalBrandCopyVisible === true, 'Chat hid global brand copy');
-    assert(desktop.globalMenuDetailVisible === true, 'Chat hid global menu detail');
-    assert(desktop.globalOverviewVisible === true, 'Chat hid global overview');
+    assert(desktop.globalMenuDetailVisible === false, 'Chat should keep global menu detail hidden');
+    assert(desktop.globalOverviewVisible === false, 'Chat should keep global overview hidden');
     assert(desktop.globalMenuButtonPreserved === true, 'top-level navigation rebuilt the global menu DOM');
-    assert(desktop.chatCanvasBackground === 'rgb(12, 17, 24)', `Chat canvas color changed: ${desktop.chatCanvasBackground}`);
-    assert(desktop.chatRailBackground === 'rgb(15, 22, 33)', `Chat rail color changed: ${desktop.chatRailBackground}`);
-    assert(desktop.chatHeaderBorder === 'rgb(48, 64, 84)', `Chat command bar border changed: ${desktop.chatHeaderBorder}`);
+    assert(desktop.chatCanvasBackground === 'rgb(17, 20, 22)', `Chat canvas color changed: ${desktop.chatCanvasBackground}`);
+    assert(desktop.chatRailBackground === 'rgb(23, 27, 30)', `Chat rail color changed: ${desktop.chatRailBackground}`);
+    assert(desktop.chatHeaderBorder === 'rgb(43, 50, 56)', `Chat command bar border changed: ${desktop.chatHeaderBorder}`);
     assert(desktop.composerBackground !== 'rgb(255, 255, 255)', 'Chat composer returned to a light surface');
     assert(desktop.promptFocusOutlineWidth === '2px', `Chat prompt focus outline changed: ${desktop.promptFocusOutlineWidth}`);
     assert(desktop.conversationRailWidth >= 300 && desktop.conversationRailWidth <= 320,
       `Chat conversation navigation width changed: ${desktop.conversationRailWidth}`);
     assert(desktop.transcriptHeight >= 580, `Desktop transcript too short: ${desktop.transcriptHeight}`);
     assert(desktop.composerHeight <= 120, `Short composer too tall: ${desktop.composerHeight}`);
-    assert(desktop.proseWidth > 0 && desktop.proseWidth <= 800, `Assistant prose too wide: ${desktop.proseWidth}`);
+    assert(desktop.proseWidth > 0 && desktop.proseWidth <= 960, `Assistant prose too wide: ${desktop.proseWidth}`);
     assert(
       desktop.userWidth > 0 && desktop.userWidth <= desktop.assistantWidth * 0.8 + 2,
       `User bubble escaped the responsive answer measure: ${desktop.userWidth}/${desktop.assistantWidth}`
@@ -827,10 +829,10 @@ async function main() {
     assert(desktop.citationMessageKey === 'answer-two', `workspace citation lost answer ownership: ${desktop.citationMessageKey}`);
     assert(desktop.citationScopedToSecondAnswer === true, 'duplicate D1 citation selected the wrong answer source strip');
     assert(String(desktop.citationSuccessText || '').includes('Second answer source'), 'MCP citation success path did not open the selected answer source');
-    assert(desktop.citationModalCardBackground === 'rgb(19, 27, 38)', `citation modal card should use the dark surface, got ${desktop.citationModalCardBackground}`);
-    assert(desktop.citationModalBodyBackground === 'rgb(26, 37, 51)', `citation document body should use the dark soft surface, got ${desktop.citationModalBodyBackground}`);
+    assert(desktop.citationModalCardBackground === 'rgb(23, 27, 30)', `citation modal card should use the dark surface, got ${desktop.citationModalCardBackground}`);
+    assert(desktop.citationModalBodyBackground === 'rgb(28, 33, 37)', `citation document body should use the dark soft surface, got ${desktop.citationModalBodyBackground}`);
     assert((desktop.citationMetaBackgrounds || []).length > 0, 'citation metadata should render at least one themed row');
-    assert((desktop.citationMetaBackgrounds || []).every((color) => color === 'rgb(26, 37, 51)'), `citation metadata rows should use the dark soft surface, got ${JSON.stringify(desktop.citationMetaBackgrounds)}`);
+    assert((desktop.citationMetaBackgrounds || []).every((color) => color === 'rgb(28, 33, 37)'), `citation metadata rows should use the dark soft surface, got ${JSON.stringify(desktop.citationMetaBackgrounds)}`);
     assert(/D2.*(찾을 수 없|열기 실패)/.test(String(desktop.missingFeedback || '')), `missing Wiki citation feedback changed: ${desktop.missingFeedback}`);
     assert(desktop.desktopRailOpenerVisibleWhenCollapsed === true, 'collapsed desktop conversation rail has no restore control');
     assert(desktop.desktopRailCollapsedAria === 'false', 'collapsed desktop rail trigger should report collapsed state');
@@ -912,7 +914,10 @@ async function main() {
 
     console.log(JSON.stringify({ desktop, compact }));
   } finally {
-    await client.evaluate("window.localStorage.removeItem('personal-archive:chat-smoke-render-hook'); delete window.__chatSmokeRender; true;").catch(() => undefined);
+    const restoreTheme = originalTheme === null
+      ? "window.localStorage.removeItem('private-archive-theme');"
+      : `window.localStorage.setItem('private-archive-theme', ${JSON.stringify(originalTheme)});`;
+    await client.evaluate(`${restoreTheme} window.localStorage.removeItem('personal-archive:chat-smoke-render-hook'); delete window.__chatSmokeRender; true;`).catch(() => undefined);
     client.close();
   }
 }

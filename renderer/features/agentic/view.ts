@@ -413,7 +413,7 @@ function createAgenticView(dependencies: any = {}) {
     if (!run) {
       return `
         <section class="agentic-answer-viewer">
-          <div class="chat-scroll-wrap workspace-message-stage agentic-message-stage">
+          <div class="chat-scroll-wrap workspace-message-stage agentic-message-stage${context.hasWorkspace ? '' : ' is-empty'}">
             ${context.hasWorkspace ? '' : `
               <div class="agentic-empty-state">
                 <p class="eyebrow">WORKSPACE REQUIRED</p>

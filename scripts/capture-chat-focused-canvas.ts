@@ -15,14 +15,14 @@ const {
 } = require('./cdp-smoke-utils');
 
 const rootDir = path.resolve(__dirname, '..', '..');
-const outputDir = path.join(rootDir, 'output', 'chat-focused-canvas-qa-2026-08-07');
+const outputDir = path.join(rootDir, 'output', 'private-archive-quiet-ledger-chat-qa');
 const sourceVisualPath = path.join(
   rootDir,
   'docs',
   'superpowers',
   'specs',
   'assets',
-  '2026-08-07-chat-ui-redesign-option-1.png'
+  '2026-08-30-private-archive-quiet-ledger-chat.png'
 );
 
 function killElectron(child) {
@@ -215,16 +215,17 @@ async function renderComparisonBoard(client, fileName, html) {
   return capture(client, fileName);
 }
 
-async function createComparisonBoards(client, implementationPath) {
+async function createComparisonBoards(client, darkImplementationPath, lightImplementationPath) {
   const source = imageDataUrl(sourceVisualPath);
-  const implementation = imageDataUrl(implementationPath);
+  const darkImplementation = imageDataUrl(darkImplementationPath);
+  const lightImplementation = imageDataUrl(lightImplementationPath);
   const baseStyles = `
     * { box-sizing: border-box; }
     html, body { margin: 0; width: 100%; min-height: 100%; color: #17242b; background: #eef2f3; font-family: "Segoe UI", "Malgun Gothic", sans-serif; }
     body { padding: 26px; }
     h1 { margin: 0 0 6px; font-size: 23px; }
     .meta { margin: 0 0 20px; color: #607078; font-size: 13px; }
-    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+    .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
     .card { overflow: hidden; border: 1px solid #cbd5d9; border-radius: 12px; background: #fff; box-shadow: 0 10px 24px rgba(28, 43, 51, .08); }
     .label { display: flex; justify-content: space-between; align-items: center; min-height: 42px; padding: 9px 14px; border-bottom: 1px solid #d8e0e3; font-size: 14px; font-weight: 700; }
     .label span { color: #728088; font-size: 12px; font-weight: 500; }
@@ -233,38 +234,16 @@ async function createComparisonBoards(client, implementationPath) {
   const fullHtml = `<!doctype html><html><head><meta charset="utf-8"><style>${baseStyles}
     .full { width: 100%; height: 520px; object-fit: contain; object-position: top center; background: #fff; }
   </style></head><body>
-    <h1>Focused Canvas · full-view comparison</h1>
-    <p class="meta">Desktop state normalized to equal column width · deviceScaleFactor 1</p>
+    <h1>Private Archive · Quiet Ledger Chat comparison</h1>
+    <p class="meta">Approved dark/light source and rendered Electron states · deviceScaleFactor 1</p>
     <main class="grid">
-      <section class="card"><div class="label">Source visual <span>1487 × 1058</span></div><img class="full" src="${source}" /></section>
-      <section class="card"><div class="label">Rendered Electron implementation <span>1440 × 900</span></div><img class="full" src="${implementation}" /></section>
+      <section class="card"><div class="label">Approved source <span>dark + light</span></div><img class="full" src="${source}" /></section>
+      <section class="card"><div class="label">Electron implementation <span>dark · 1440 × 900</span></div><img class="full" src="${darkImplementation}" /></section>
+      <section class="card"><div class="label">Electron implementation <span>light · 1440 × 900</span></div><img class="full" src="${lightImplementation}" /></section>
     </main>
   </body></html>`;
   const fullPath = await renderComparisonBoard(client, '08-comparison-full.png', fullHtml);
-
-  const focusHtml = `<!doctype html><html><head><meta charset="utf-8"><style>${baseStyles}
-    .section-title { grid-column: 1 / -1; margin: 4px 0 -8px; color: #405159; font-size: 14px; font-weight: 700; }
-    .crop { position: relative; overflow: hidden; width: 100%; background: #fff; }
-    .conversation { height: 500px; }
-    .composer { height: 120px; }
-    .source-conversation img { position: absolute; width: 1022px; max-width: none; left: -292px; top: -52px; }
-    .implementation-conversation img { position: absolute; width: 1021px; max-width: none; left: -291px; top: -45px; }
-    .source-composer img { position: absolute; width: 1022px; max-width: none; left: -292px; top: -608px; }
-    .implementation-composer img { position: absolute; width: 1021px; max-width: none; left: -291px; top: -532px; }
-  </style></head><body>
-    <h1>Focused Canvas · focused-region comparison</h1>
-    <p class="meta">Main conversation canvas and composer crops normalized to approximately 730 CSS px width</p>
-    <main class="grid">
-      <div class="section-title">Conversation hierarchy, typography, table, source placement</div>
-      <section class="card"><div class="label">Source region</div><div class="crop conversation source-conversation"><img src="${source}" /></div></section>
-      <section class="card"><div class="label">Implementation region</div><div class="crop conversation implementation-conversation"><img src="${implementation}" /></div></section>
-      <div class="section-title">Composer height, grouping, copy, action placement</div>
-      <section class="card"><div class="label">Source composer</div><div class="crop composer source-composer"><img src="${source}" /></div></section>
-      <section class="card"><div class="label">Implementation composer</div><div class="crop composer implementation-composer"><img src="${implementation}" /></div></section>
-    </main>
-  </body></html>`;
-  const focusPath = await renderComparisonBoard(client, '09-comparison-focus.png', focusHtml);
-  return [fullPath, focusPath];
+  return [fullPath];
 }
 
 async function setViewport(client, width, height = 900) {
@@ -334,7 +313,7 @@ async function main() {
       fixture = await client.evaluate(installFixtureExpression('conversation'));
       assert(fixture?.ok === true && fixture.messageCount === 2, 'conversation fixture failed');
       await client.evaluate(`
-        (() => {
+        (async () => {
           const style = document.createElement('style');
           style.id = 'focusedCanvasQaBeforeStyle';
           style.textContent = '#view-workspace #chatMessages > .message.user { width: min(72%, 700px); max-width: 700px; }';
@@ -345,16 +324,22 @@ async function main() {
       captures.push(await capture(client, '00-before-conversation-1440x900.png'));
       await client.evaluate("document.getElementById('focusedCanvasQaBeforeStyle')?.remove(); true;");
       captures.push(await capture(client, '03-conversation-1440x900.png'));
+      await client.evaluate("document.querySelector('[data-theme-choice=\"light\"]')?.click(); true;");
+      await sleep(120);
+      captures.push(await capture(client, '03b-conversation-light-1440x900.png'));
+      await client.evaluate("document.querySelector('[data-theme-choice=\"dark\"]')?.click(); true;");
+      await sleep(120);
       await client.evaluate("document.getElementById('chatPrompt')?.focus(); true;");
       await sleep(100);
       captures.push(await capture(client, '10-composer-focus-1440x900.png'));
       await client.evaluate("document.getElementById('chatPrompt')?.blur(); true;");
 
       const longDraft = await client.evaluate(`
-        (() => {
+        (async () => {
           const prompt = document.getElementById('chatPrompt');
           prompt.value = Array.from({ length: 12 }, (_, index) => '고객 인터뷰 후속 분석 항목 ' + (index + 1)).join('\\n');
           prompt.dispatchEvent(new Event('input', { bubbles: true }));
+          await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
           return {
             height: Math.round(prompt.getBoundingClientRect().height),
             maxHeight: window.getComputedStyle(prompt).maxHeight,
@@ -427,7 +412,8 @@ async function main() {
       const finalErrors: any = await client.evaluate("[...(window.__focusedCanvasQaErrors || [])]");
       const comparisonBoards = await createComparisonBoards(
         client,
-        path.join(outputDir, '03-conversation-1440x900.png')
+        path.join(outputDir, '03-conversation-1440x900.png'),
+        path.join(outputDir, '03b-conversation-light-1440x900.png')
       );
       console.log(JSON.stringify({
         ok: true,

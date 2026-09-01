@@ -39,7 +39,7 @@
   width: min(100%, var(--user-message-max-width));
   max-width: var(--user-message-max-width);
   margin-inline: auto;
-  border: 1px solid rgba(148, 175, 208, 0.34);
+  border: 1px solid var(--v3-line);
   border-radius: var(--v3-radius-md);
   padding: 16px 18px;
   color: var(--v3-text);
@@ -66,7 +66,7 @@
 }
 
 #view-agentic .agentic-messages > .message.user {
-  border-color: rgba(148, 175, 208, 0.34);
+  border-color: var(--v3-line);
   background: var(--v3-accent-soft);
 }
 
@@ -99,7 +99,7 @@
 }
 
 .message.user .message-role {
-  color: var(--v3-bg);
+  color: var(--primary-foreground);
   background: var(--v3-accent);
 }
 
@@ -145,7 +145,7 @@
 .message-action:hover:not(:disabled),
 .markdown-copy-btn:hover:not(:disabled),
 .mermaid-export-btn:hover:not(:disabled) {
-  border-color: rgba(148, 175, 208, 0.42);
+  border-color: var(--v3-line-strong);
   color: var(--v3-accent-strong);
   background: var(--v3-accent-soft);
 }
@@ -317,7 +317,7 @@
   align-items: center;
   justify-content: center;
   margin: 0 1px;
-  border: 1px solid rgba(148, 175, 208, 0.42);
+  border: 1px solid var(--v3-line-strong);
   border-radius: var(--v3-radius-xs);
   padding: 2px 6px;
   color: var(--v3-accent-strong);
@@ -330,7 +330,7 @@
 
 .markdown-citation-btn:hover:not(:disabled) {
   border-color: var(--v3-accent);
-  color: var(--v3-bg);
+  color: var(--primary-foreground);
   background: var(--v3-accent);
 }
 
@@ -469,7 +469,7 @@
 
 .message.user .markdown-viewer a {
   color: var(--v3-accent-strong);
-  border-bottom-color: rgba(148, 175, 208, 0.42);
+  border-bottom-color: var(--v3-line-strong);
 }
 
 .message.user .markdown-inline-code,
@@ -974,7 +974,7 @@
 }
 
 .chat-empty-action:hover:not(:disabled) {
-  border-color: rgba(148, 175, 208, 0.42);
+  border-color: var(--v3-line-strong);
   color: var(--v3-text);
   background: var(--v3-accent-soft);
 }
@@ -1009,7 +1009,7 @@
 
 .message-source-chip {
   min-height: 30px;
-  border-color: rgba(148, 175, 208, 0.42);
+  border-color: var(--v3-line-strong);
   color: var(--v3-accent-strong);
   background: var(--v3-accent-soft);
 }
@@ -1042,7 +1042,7 @@
   max-width: var(--user-message-max-width);
   margin-left: auto;
   margin-right: max(0px, calc((100% - var(--assistant-message-max-width)) / 2));
-  border-color: rgba(148, 175, 208, 0.42);
+  border-color: var(--v3-line-strong);
   border-radius: var(--v3-radius-md);
   padding: 14px 16px;
   background: var(--v3-accent-soft);
@@ -1196,6 +1196,6 @@
 
 ::highlight(localrag-workspace-find-active),
 ::highlight(localrag-agentic-find-active) {
-  color: var(--v3-bg);
+  color: var(--primary-foreground);
   background-color: var(--v3-warning);
 }

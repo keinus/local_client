@@ -1,19 +1,19 @@
-# 사유 기록 (Personal Archive)
+# 개인 기록 (Private Archive)
 
 내 자료를 내 컴퓨터에 두고, 내가 검토한 근거만 답변에 쓰는 개인 지식 아카이브입니다.
 
-![사유 기록 Personal Archive hero](./docs/assets/personal-archive-hero.png)
+![개인 기록 Private Archive hero](./docs/assets/personal-archive-hero.png)
 
-사유 기록은 원본 자료, 정리된 지식, 질문과 답변, 작업 실행 기록을 한 곳에서 다룹니다. 자료는 먼저 내 로컬 저장소에 남고, 답변은 검토된 Wiki 문서와 citation을 중심으로 조립됩니다. 목표는 단순한 RAG 데모가 아니라, 사용자가 자기 자료의 소유권과 사용 맥락을 끝까지 유지하는 데스크톱 작업 공간입니다.
+개인 기록은 원본 자료, 정리된 지식, 질문과 답변, 작업 실행 기록을 한 곳에서 다룹니다. 자료는 먼저 내 로컬 저장소에 남고, 답변은 검토된 Wiki 문서와 citation을 중심으로 조립됩니다. 목표는 단순한 RAG 데모가 아니라, 사용자가 자기 자료의 소유권과 사용 맥락을 끝까지 유지하는 데스크톱 작업 공간입니다.
 
 ```text
 raw source -> reviewed Wiki -> cited answer -> reusable archive
 ```
 
-- 제품명: `사유 기록`
-- 영문 보조명: `Personal Archive`
+- 제품명: `개인 기록`
+- 영문 보조명: `Private Archive`
 - 코드 패키지: `personal-archive-desktop`
-- 패키징 이름: `PersonalArchive`
+- 패키징 이름: `PrivateArchive`
 - 현재 버전: `0.6.23`
 - 문서 기준일: `2026-08-01`
 - 주요 기술: Electron, TypeScript, SQLite, LanceDB, Transformers.js, React, OpenAI-compatible API
@@ -21,7 +21,7 @@ raw source -> reviewed Wiki -> cited answer -> reusable archive
 
 ## 브랜드 원칙
 
-사유 기록은 다음 원칙을 우선합니다.
+개인 기록은 다음 원칙을 우선합니다.
 
 - **내 자료는 내 쪽에 둔다.** 런타임 데이터는 저장소가 아니라 실행 파일 기준 `data/` 아래에 저장됩니다.
 - **원본과 근거를 섞지 않는다.** raw source는 현재 원본을 보관하는 층이고, 답변 근거는 검토된 Wiki page가 맡습니다.
@@ -191,7 +191,7 @@ Admin은 런타임 연결과 기본 정책을 관리합니다.
 
 ## 지식 모델
 
-사유 기록은 원본과 답변 근거를 분리합니다.
+개인 기록은 원본과 답변 근거를 분리합니다.
 
 | 층 | 의미 | 기본 역할 |
 | --- | --- | --- |

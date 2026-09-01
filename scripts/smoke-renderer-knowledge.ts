@@ -16,6 +16,7 @@ const moduleContracts = [
   ['renderer/features/knowledge/review.ts', ['createKnowledgeReview']],
   ['renderer/features/knowledge/layout.ts', ['createKnowledgeLayout']],
   ['renderer/features/knowledge/library.ts', ['createKnowledgeLibrary']],
+  ['renderer/features/knowledge/catalog.ts', ['createKnowledgeCatalog']],
   ['renderer/features/knowledge/tree.ts', ['createKnowledgeTree']],
   ['renderer/features/knowledge/editor.ts', ['createKnowledgeEditor']],
   ['renderer/features/knowledge/import.ts', ['createKnowledgeImport']],
@@ -433,7 +434,9 @@ function checkKnowledgeLibraryPreferences() {
   const library = createKnowledgeLibrary({ state, storage });
   assertExactKeys(library, [
     'hydrate', 'preferredDocument', 'rememberSelection', 'rememberReaderScroll',
-    'readerScrollFor', 'moveSearchSelection', 'resetSearchSelection', 'searchResultRows'
+    'readerScrollFor', 'isFavorite', 'toggleFavorite', 'rememberRecent',
+    'captureCatalogReturnState', 'openReader', 'returnToCatalog', 'rewritePath',
+    'removePaths', 'moveSearchSelection', 'resetSearchSelection', 'searchResultRows'
   ], 'Knowledge library API changed');
   library.hydrate();
   const rows = [
@@ -448,6 +451,12 @@ function checkKnowledgeLibraryPreferences() {
   assert(writes.get('knowledge.lastWikiPath') === 'wiki/new.md', 'selected wiki path must persist');
   assert(library.rememberReaderScroll('wiki/new.md', 24.6) === 25, 'reader scroll must round before persistence');
   assert(library.readerScrollFor('wiki/new.md') === 25, 'reader scroll must round-trip');
+  assert(library.toggleFavorite('wiki/new.md') === true && library.isFavorite('wiki/new.md'), 'favorite state must round-trip');
+  library.captureCatalogReturnState({ scrollTop: 42, focusedPath: 'wiki/new.md' });
+  library.openReader('wiki/new.md');
+  assert(state.knowledgeSurface === 'reader' && state.wikiRecentPaths[0] === 'wiki/new.md', 'reader state must remember the recent path');
+  const catalogSnapshot = library.returnToCatalog();
+  assert(state.knowledgeSurface === 'catalog' && catalogSnapshot.scrollTop === 42, 'catalog return state must restore');
   assert(library.moveSearchSelection(rows, 1) === 0, 'search selection must start at the first result');
   assert(library.moveSearchSelection(rows, -1) === 2, 'search selection must wrap backwards');
   assert(library.resetSearchSelection() === -1, 'search selection reset must clear the active result');
@@ -767,7 +776,10 @@ function checkWikiOutlineNavigationPreservesReader() {
   let renderCount = 0;
   const heading = {
     isConnected: true,
-    scrollIntoView(options) { headingScrolls.push(options); }
+    focused: false,
+    scrollIntoView(options) { headingScrolls.push(options); },
+    setAttribute() {},
+    focus() { this.focused = true; }
   };
   const trigger = {
     focus() {},
@@ -824,9 +836,9 @@ function checkWikiOutlineNavigationPreservesReader() {
     `outline navigation must scroll the live heading:${JSON.stringify(headingScrolls)}`
   );
   assert(renderCount === 0 && heading.isConnected, 'outline navigation must not rebuild or detach the reader');
-  assert(drawerRemoved, 'outline navigation must remove only the document-info drawer');
-  assert(state.wikiDocumentInfoDrawerOpen === false, 'outline navigation must close document-info state');
-  assert(trigger['aria-expanded'] === 'false', 'outline navigation must collapse the document-info trigger');
+  assert(!drawerRemoved, 'outline navigation must keep the persistent context rail mounted');
+  assert(state.wikiDocumentInfoDrawerOpen === true, 'outline navigation must preserve context state');
+  assert(heading.focused === true, 'outline navigation must move focus to the target heading');
 }
 
 function checkWikiReaderHeaderCommands() {
@@ -843,10 +855,12 @@ function checkWikiReaderHeaderCommands() {
     }
   };
   const sidebar = { innerHTML: '' };
+  const utility = { innerHTML: '' };
   const document = {
     getElementById(id) {
       if (id === 'knowledgeDetail') return detail;
       if (id === 'knowledgeSidebar') return sidebar;
+      if (id === 'knowledgeUtilityRail') return utility;
       return null;
     },
     querySelector() { return null; },
@@ -884,6 +898,7 @@ function checkWikiReaderHeaderCommands() {
     canEditDoc() { return true; },
     captureListScroll() { return null; },
     docByPath(pathValue) { return pathValue === doc.path ? doc : null; },
+    docs() { return [doc]; },
     filterModeActive() { return false; },
     filteredPages() { return [doc]; },
     isGeneratedPath() { return false; },
@@ -915,6 +930,9 @@ function checkWikiReaderHeaderCommands() {
   const view = createKnowledgeView({
     state: {
       knowledgeTab: 'wiki',
+      knowledgeSurface: 'reader',
+      knowledgeNavKey: 'all',
+      knowledgeReaderContextTab: 'sources',
       wikiSelectedPath: doc.path,
       wikiEditorMode: 'view',
       wikiEditingPath: '',
@@ -939,20 +957,21 @@ function checkWikiReaderHeaderCommands() {
     editor,
     review: { renderChangeSetReview() { return ''; } },
     imports: {},
-    library: { preferredDocument() { return doc; } },
-    callbacks: { ensureFilterDocs() {}, lintFindings() { return []; } }
+    catalog: { askBlock() { return ''; }, collectionLabel() { return ''; } },
+    library: { preferredDocument() { return doc; }, isFavorite() { return false; }, rememberReaderScroll() {}, readerScrollFor() { return 0; } },
+    callbacks: { ensureFilterDocs() {}, lintFindings() { return []; }, pathLeaf(value) { return String(value || '').split('/').pop() || ''; } }
   });
   view.renderWorkbench();
   const html = detail.innerHTML;
   const header = html.slice(html.indexOf('<header class="wiki-page-header">'), html.indexOf('</header>') + 9);
   assert(html.includes('wiki-reader-breadcrumb'), 'reader breadcrumb missing');
   assert(header.includes('data-reader-freshness') && header.includes('data-reader-management'), 'reader header badges missing');
-  assert(header.includes('data-wiki-direct-edit') && header.includes('data-wiki-toggle-document-info'), 'reader primary commands must remain in the reader header');
+  assert(header.includes('data-wiki-direct-edit') && header.includes('data-wiki-toggle-favorite'), 'reader primary commands must remain in the reader header');
   const readerActionGroupIndex = header.indexOf('wiki-page-header-badges');
   const readerEditIndex = header.indexOf('data-wiki-direct-edit');
-  const readerInfoIndex = header.indexOf('data-wiki-toggle-document-info');
+  const readerFavoriteIndex = header.indexOf('data-wiki-toggle-favorite');
   assert(readerEditIndex > readerActionGroupIndex, 'reader edit action must stay in the right header action group');
-  assert(readerInfoIndex > readerEditIndex, 'reader edit action must stay left of Document Info');
+  assert(readerFavoriteIndex > readerActionGroupIndex, 'reader favorite action must stay in the right header action group');
   assert(header.includes('wiki-reader-more-actions') && header.includes('data-wiki-run-lint'), 'reader overflow commands must remain keyboard-accessible inside the header action group');
   assert(!html.includes('wiki-page-command-strip'), 'reader must not render a standalone management strip');
   assert(html.indexOf('wiki-source-change-banner') > html.indexOf('</header>'), 'stale warning must follow the unified header');
@@ -1146,16 +1165,20 @@ async function main() {
   assert(layoutMembers.includes('closeOverlays'), 'overlay close API missing');
   assert(viewText.includes('renderWikiDocumentInfoDrawer'), 'document-info drawer renderer missing');
   const mountKnowledgeViewSource = rendererFunctionSource(sources, 'mountKnowledgeView');
-  const commandTabsIndex = mountKnowledgeViewSource.indexOf('knowledge-tab-switch');
+  const commandTitleIndex = mountKnowledgeViewSource.indexOf('knowledge-shell-title');
   const commandSearchIndex = mountKnowledgeViewSource.indexOf('knowledge-global-search');
+  const commandMetaIndex = mountKnowledgeViewSource.indexOf('knowledge-header-meta');
   const commandListIndex = mountKnowledgeViewSource.indexOf('data-knowledge-open-document-list');
+  const commandContextIndex = mountKnowledgeViewSource.indexOf('data-knowledge-open-context');
   const commandAddIndex = mountKnowledgeViewSource.indexOf('data-knowledge-add-data');
   assert(
-    commandTabsIndex >= 0
-      && commandSearchIndex > commandTabsIndex
-      && commandListIndex > commandSearchIndex
-      && commandAddIndex > commandListIndex,
-    'Knowledge command bar must render tabs, search, document list, and data add in reference order'
+    commandTitleIndex >= 0
+      && commandSearchIndex > commandTitleIndex
+      && commandMetaIndex > commandSearchIndex
+      && commandListIndex > commandMetaIndex
+      && commandContextIndex > commandListIndex
+      && commandAddIndex > commandContextIndex,
+    'Knowledge command bar must render title, search, status, navigation, context, and data add in reference order'
   );
   assert(!mountKnowledgeViewSource.includes('knowledge-more-actions'), 'Knowledge command bar must not expose a fifth management group');
   const renderWikiExplorerSource = rendererFunctionSource(sources, 'renderWikiExplorer');
@@ -1233,6 +1256,19 @@ async function main() {
     'setOrganization', 'setGrouping', 'setCombinedTitle', 'rememberChangeSetResult',
     'active', 'renderWorkspace'
   ]);
+  assertFactoryMembers('renderer/features/knowledge/catalog.ts', 'createKnowledgeCatalog', [
+    'rows', 'navigation', 'catalog', 'catalogUtility', 'askBlock',
+    'collectionLabel', 'collectionPathForDoc'
+  ], () => ({
+    state: {},
+    esc: String,
+    escAttr: String,
+    formatNumber: String,
+    safeDateLabel: String,
+    tree: { docs() { return []; }, folders() { return []; } },
+    editor: {},
+    library: {}
+  }));
   assertFactoryMembers('renderer/features/knowledge/view.ts', 'createKnowledgeView', [
     'mount', 'render', 'showNotice', 'renderSummary', 'renderWorkbench',
     'setDetailHtml', 'renderMarkdownHosts', 'refreshInputFocus', 'restoreInputFocus', 'syncLayout',
@@ -1254,7 +1290,7 @@ async function main() {
     'openAddDataResult', 'onMarkdownImportCompleted', 'onKbImportCompleted',
     'renameFolder', 'moveFolder', 'deleteFolder', 'reorderDocuments',
     'createRawSource', 'createChangeSetFromSource', 'saveDocument',
-    'deleteDocument', 'saveMaterializedDocument', 'cancelJob'
+    'deleteDocument', 'saveMaterializedDocument', 'cancelJob', 'handoffToAssistant'
   ], guardedKnowledgeControllerDependencies);
   for (const [relativePath, expectedExports] of moduleContracts) {
     assertModuleContract(sources, relativePath, expectedExports);

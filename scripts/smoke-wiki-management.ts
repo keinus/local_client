@@ -60,9 +60,17 @@ function main() {
   assert(moved.path === 'wiki/guides/beta-renamed.md', 'move should update path');
   assert(moved.title === 'Beta Renamed', 'move should update title');
   assert(Number(moved.sort_order) === 30, 'move should update sort order');
-  assert(getWikiDoc(dataRoot, 'wiki/guides/alpha.md').body_markdown.includes('[[wiki/guides/beta-renamed.md]]'), 'move should rewrite wiki links');
+  assert(Number(moved.revision) === Number(beta.revision), 'single document move should preserve revision');
+  const rewrittenAlpha = getWikiDoc(dataRoot, 'wiki/guides/alpha.md');
+  assert(rewrittenAlpha.body_markdown.includes('[[wiki/guides/beta-renamed.md]]'), 'move should rewrite wiki links');
+  assert(Number(rewrittenAlpha.revision) === Number(alpha.revision), 'automatic move link rewrite should preserve revision');
 
   const db = getAppDb(dataRoot);
+  const movedQueueRow = db.prepare(
+    'SELECT target_path, target_revision FROM search_index_sync_queue WHERE doc_id = ?'
+  ).get(beta.id);
+  assert(movedQueueRow?.target_path === moved.path, 'single document move should queue the new path for search projection');
+  assert(Number(movedQueueRow?.target_revision || 0) === Number(moved.revision), 'single document move queue should use the moved revision');
   db.prepare('DELETE FROM search_index_sync_queue WHERE doc_id IN (?, ?)').run(alpha.id, beta.id);
 
   const reordered = reorderWikiDocs(dataRoot, {
@@ -120,7 +128,7 @@ function main() {
   assert(graphTarget?.id === recreatedTarget.id, 'recreated path should resolve through the graph fallback');
 
   createWikiFolder(dataRoot, { layer: 'wiki', path: 'wiki/bulk-target', name: 'bulk-target' });
-  createWikiDoc(dataRoot, {
+  const bulkA = createWikiDoc(dataRoot, {
     layer: 'wiki',
     type: 'guide',
     category: 'guides',
@@ -128,7 +136,7 @@ function main() {
     title: 'Bulk A',
     bodyMarkdown: '# Bulk A\n'
   });
-  createWikiDoc(dataRoot, {
+  const bulkB = createWikiDoc(dataRoot, {
     layer: 'wiki',
     type: 'guide',
     category: 'guides',
@@ -142,8 +150,23 @@ function main() {
     targetFolder: 'wiki/bulk-target'
   });
   assert(bulkMoved.movedCount === 2, 'bulk move should move two docs');
-  assert(docByPath(listWikiDocs(dataRoot, { layer: 'wiki', limit: 100 }), 'wiki/bulk-target/a.md'), 'bulk move should move first doc');
-  assert(docByPath(listWikiDocs(dataRoot, { layer: 'wiki', limit: 100 }), 'wiki/bulk-target/b.md'), 'bulk move should move second doc');
+  const bulkRows = listWikiDocs(dataRoot, { layer: 'wiki', limit: 100 });
+  const movedBulkA = docByPath(bulkRows, 'wiki/bulk-target/a.md');
+  const movedBulkB = docByPath(bulkRows, 'wiki/bulk-target/b.md');
+  assert(movedBulkA, 'bulk move should move first doc');
+  assert(movedBulkB, 'bulk move should move second doc');
+  assert(Number(movedBulkA.revision) === Number(bulkA.revision), 'bulk move should preserve first document revision');
+  assert(Number(movedBulkB.revision) === Number(bulkB.revision), 'bulk move should preserve second document revision');
+  const bulkMoveQueueRows = db.prepare(
+    `SELECT doc_id, target_path, target_revision FROM search_index_sync_queue
+     WHERE doc_id IN (?, ?) ORDER BY target_path`
+  ).all(bulkA.id, bulkB.id);
+  assert(bulkMoveQueueRows.length === 2, 'bulk move should queue both documents for search projection');
+  assert(bulkMoveQueueRows.every((row) => row.target_path.startsWith('wiki/bulk-target/')), 'bulk move queue should use new paths');
+  const bulkRevisionById = new Map([[bulkA.id, bulkA.revision], [bulkB.id, bulkB.revision]]);
+  assert(bulkMoveQueueRows.every((row) => (
+    Number(row.target_revision) === Number(bulkRevisionById.get(row.doc_id))
+  )), 'bulk move queue should preserve revisions');
   const bulkDeleted = deleteWikiDocs(dataRoot, {
     paths: ['wiki/bulk-target/a.md', 'wiki/bulk-target/b.md']
   });
@@ -154,7 +177,7 @@ function main() {
 
   createWikiFolder(dataRoot, { layer: 'wiki', path: 'wiki/folder-parent', name: 'folder-parent' });
   createWikiFolder(dataRoot, { layer: 'wiki', path: 'wiki/folder-move/nested', name: 'nested' });
-  createWikiDoc(dataRoot, {
+  const folderMoveChild = createWikiDoc(dataRoot, {
     layer: 'wiki',
     type: 'guide',
     category: 'guides',
@@ -168,7 +191,17 @@ function main() {
     targetParentPath: 'wiki/folder-parent'
   });
   assert(movedFolder.path === 'wiki/folder-parent/folder-move', 'folder move should update folder path');
-  assert(docByPath(listWikiDocs(dataRoot, { layer: 'wiki', limit: 200 }), 'wiki/folder-parent/folder-move/nested/child.md'), 'folder move should rewrite child doc path');
+  const movedFolderChild = docByPath(
+    listWikiDocs(dataRoot, { layer: 'wiki', limit: 200 }),
+    'wiki/folder-parent/folder-move/nested/child.md'
+  );
+  assert(movedFolderChild, 'folder move should rewrite child doc path');
+  assert(Number(movedFolderChild.revision) === Number(folderMoveChild.revision), 'folder move should preserve child document revision');
+  const folderMoveQueueRow = db.prepare(
+    'SELECT target_path, target_revision FROM search_index_sync_queue WHERE doc_id = ?'
+  ).get(folderMoveChild.id);
+  assert(folderMoveQueueRow?.target_path === movedFolderChild.path, 'folder move should queue the child new path for search projection');
+  assert(Number(folderMoveQueueRow?.target_revision || 0) === Number(folderMoveChild.revision), 'folder move queue should preserve the child revision');
 
   createWikiFolder(dataRoot, { layer: 'wiki', path: 'wiki/folder-parent/root-child', name: 'root-child' });
   createWikiDoc(dataRoot, {

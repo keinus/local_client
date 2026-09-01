@@ -13,10 +13,17 @@ function read(relativePath) {
   return fs.readFileSync(path.join(repoRoot, relativePath), 'utf8');
 }
 
-function tokenHex(source, name) {
-  const match = source.match(new RegExp(`${name}\\s*:\\s*(#[0-9a-f]{6})`, 'i'));
+function tokenHex(source, name, seen = new Set()) {
+  assert(!seen.has(name), `Circular color token: ${name}`);
+  seen.add(name);
+  const match = source.match(new RegExp(`${name}\\s*:\\s*([^;]+);`, 'i'));
   assert(match, `Missing color token: ${name}`);
-  return match[1];
+  const value = match[1].trim();
+  const hexMatch = value.match(/^#[0-9a-f]{6}$/i);
+  if (hexMatch) return hexMatch[0];
+  const aliasMatch = value.match(/^var\((--[a-z0-9-]+)\)$/i);
+  assert(aliasMatch, `Unsupported color token value: ${name}=${value}`);
+  return tokenHex(source, aliasMatch[1], seen);
 }
 
 function relativeLuminance(hex) {

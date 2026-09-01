@@ -54,7 +54,7 @@ button {
   min-height: var(--v3-control-height);
   border: 1px solid var(--v3-accent);
   padding: 8px 12px;
-  color: var(--v3-bg);
+  color: var(--primary-foreground);
   background: var(--v3-accent);
   box-shadow: none;
   font-size: 13px;
@@ -110,7 +110,7 @@ button.secondary.danger {
 button.danger:hover:not(:disabled),
 button.secondary.danger:hover:not(:disabled) {
   border-color: var(--v3-danger);
-  color: var(--v3-bg);
+  color: var(--primary-foreground);
   background: var(--v3-danger);
 }
 
@@ -143,7 +143,7 @@ textarea::placeholder {
 }
 
 select {
-  color-scheme: light;
+  color-scheme: inherit;
 }
 
 pre,

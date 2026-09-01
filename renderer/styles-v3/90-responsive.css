@@ -108,9 +108,9 @@
     min-height: 44px;
     align-items: center;
     justify-content: center;
-    border-color: rgba(255, 255, 255, 0.14);
+    border-color: var(--sidebar-border);
     color: var(--v3-nav-text);
-    background: rgba(255, 255, 255, 0.07);
+    background: var(--v3-nav-soft);
   }
 
   body.nav-open .nav-scrim {
@@ -452,9 +452,9 @@
     min-height: 44px;
     align-items: center;
     justify-content: center;
-    border-color: rgba(255, 255, 255, 0.14);
+    border-color: var(--sidebar-border);
     color: var(--v3-nav-text);
-    background: rgba(255, 255, 255, 0.07);
+    background: var(--v3-nav-soft);
   }
 
   body.nav-open .nav-scrim {
@@ -868,6 +868,282 @@
   }
 }
 
+/* Living Catalog responsive ownership. These rules intentionally follow the
+   legacy Knowledge breakpoints so the approved rail hierarchy wins. */
+@media (max-width: 1350px) {
+  #view-knowledge .knowledge-shell-toolbar {
+    grid-template-columns: 174px minmax(260px, 1fr) auto;
+  }
+
+  #view-knowledge .knowledge-header-meta {
+    display: none;
+  }
+}
+
+@media (max-width: 1179px) {
+  #view-knowledge .knowledge-stage-body,
+  #view-knowledge .knowledge-stage-body.wiki-explorer-collapsed {
+    grid-template-columns: var(--wiki-explorer-width) minmax(0, 1fr);
+  }
+
+  #view-knowledge .knowledge-stage-body.wiki-explorer-collapsed {
+    grid-template-columns: 0 minmax(0, 1fr);
+  }
+
+  #view-knowledge .knowledge-sidebar {
+    position: relative;
+    inset: auto;
+    z-index: auto;
+    width: auto;
+    transform: none;
+    transition: none;
+    box-shadow: none;
+  }
+
+  #view-knowledge .knowledge-context-toggle {
+    display: inline-flex;
+  }
+
+  #view-knowledge .knowledge-utility-rail {
+    position: absolute;
+    inset: 0 0 0 auto;
+    z-index: 24;
+    width: min(320px, 86vw);
+    border-left-color: var(--knowledge-line-strong);
+    box-shadow: -18px 0 36px rgba(0, 0, 0, 0.28);
+    transform: translateX(104%);
+    transition: transform 170ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  #view-knowledge .knowledge-stage-body[data-context-drawer='open'] .knowledge-utility-rail {
+    transform: translateX(0);
+  }
+
+  #view-knowledge .knowledge-utility-backdrop {
+    position: absolute;
+    inset: 0;
+    z-index: 23;
+    display: block;
+    width: 100%;
+    height: 100%;
+    border: 0;
+    border-radius: 0;
+    padding: 0;
+    opacity: 0;
+    pointer-events: none;
+    background: rgba(2, 6, 11, 0.46);
+    transition: opacity 150ms ease;
+  }
+
+  #view-knowledge .knowledge-stage-body[data-context-drawer='open'] .knowledge-utility-backdrop {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+@media (max-width: 899px) {
+  #view-knowledge .knowledge-shell-toolbar {
+    grid-template-columns: 160px minmax(220px, 1fr) auto;
+  }
+
+  #view-knowledge .knowledge-stage-body,
+  #view-knowledge .knowledge-stage-body.wiki-explorer-collapsed {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #view-knowledge .knowledge-sidebar {
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 20;
+    width: min(280px, 86vw);
+    border-right-color: var(--knowledge-line-strong);
+    box-shadow: 18px 0 36px rgba(0, 0, 0, 0.28);
+    transform: translateX(-104%);
+    transition: transform 170ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  #view-knowledge .knowledge-stage-body[data-explorer-drawer='open'] .knowledge-sidebar {
+    transform: translateX(0);
+  }
+
+  #view-knowledge .wiki-explorer-drawer-backdrop {
+    position: absolute;
+    inset: 0;
+    z-index: 19;
+    display: none;
+    width: 100%;
+    height: 100%;
+    border: 0;
+    border-radius: 0;
+    background: rgba(2, 6, 11, 0.42);
+  }
+
+  #view-knowledge .knowledge-stage-body[data-explorer-drawer='open'] .wiki-explorer-drawer-backdrop {
+    display: block;
+  }
+
+  #view-knowledge .wiki-explorer-resizer {
+    display: none;
+  }
+
+  #view-knowledge .knowledge-catalog-table th:first-child { width: 54%; }
+  #view-knowledge .knowledge-catalog-table th:nth-child(2) { width: 28%; }
+  #view-knowledge .knowledge-catalog-table th:nth-child(3) { width: 18%; }
+  #view-knowledge .knowledge-catalog-table th:last-child,
+  #view-knowledge .knowledge-catalog-updated-cell { display: none; }
+}
+
+@media (max-width: 760px) {
+  #view-knowledge .knowledge-shell-header {
+    min-height: 108px;
+    padding: 8px 10px;
+  }
+
+  #view-knowledge .knowledge-shell-toolbar {
+    grid-template-areas:
+      'title actions'
+      'search search';
+    grid-template-columns: minmax(130px, 1fr) auto;
+    gap: 8px;
+  }
+
+  #view-knowledge .knowledge-shell-title {
+    grid-area: title;
+  }
+
+  #view-knowledge .knowledge-shell-title h1 {
+    font-size: 17px;
+  }
+
+  #view-knowledge .knowledge-global-search {
+    grid-area: search;
+  }
+
+  #view-knowledge .knowledge-shell-action-buttons {
+    display: flex;
+    width: auto;
+    grid-area: actions;
+  }
+
+  #view-knowledge .knowledge-shell-action-buttons > button {
+    width: 38px;
+    min-width: 38px;
+    padding: 0;
+  }
+
+  #view-knowledge .knowledge-shell-action-buttons > button > span:not(.wiki-ui-icon) {
+    display: none;
+  }
+
+  #view-knowledge .knowledge-mobile-utility-actions {
+    display: none;
+  }
+
+  #view-knowledge .knowledge-stage-body[data-mobile-pane='list'] .knowledge-sidebar {
+    position: relative;
+    inset: auto;
+    z-index: auto;
+    display: block;
+    width: 100%;
+    transform: none;
+    box-shadow: none;
+  }
+
+  #view-knowledge .knowledge-stage-body[data-mobile-pane='list'] .knowledge-detail,
+  #view-knowledge .knowledge-stage-body[data-mobile-pane='detail'] .knowledge-sidebar {
+    display: none;
+  }
+
+  #view-knowledge .knowledge-catalog-head {
+    min-height: 64px;
+    align-items: flex-start;
+    flex-direction: column;
+    padding: 12px;
+  }
+
+  #view-knowledge .knowledge-catalog-filters {
+    width: 100%;
+    justify-content: flex-start;
+    overflow-x: auto;
+    padding-bottom: 2px;
+  }
+
+  #view-knowledge .knowledge-catalog-filters label,
+  #view-knowledge .knowledge-catalog-filters select {
+    flex: 0 0 auto;
+  }
+
+  #view-knowledge .knowledge-catalog-scroll {
+    padding-inline: 12px;
+  }
+
+  #view-knowledge .knowledge-catalog-table {
+    min-width: 0;
+  }
+
+  #view-knowledge .knowledge-catalog-table th:first-child { width: 68%; }
+  #view-knowledge .knowledge-catalog-table th:nth-child(2) { width: 32%; }
+  #view-knowledge .knowledge-catalog-table th:nth-child(3),
+  #view-knowledge .knowledge-catalog-source-cell { display: none; }
+
+  #view-knowledge .knowledge-catalog-row {
+    height: 70px;
+  }
+
+  #view-knowledge .knowledge-catalog-title-cell {
+    grid-template-columns: 22px 18px minmax(0, 1fr);
+    gap: 6px;
+  }
+
+  #view-knowledge .knowledge-utility-rail {
+    width: 100%;
+  }
+
+  #view-knowledge .knowledge-source-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #view-knowledge .knowledge-source-workspace > aside {
+    display: none;
+  }
+
+  #view-knowledge .wiki-reader-content {
+    width: min(100%, calc(100% - 28px));
+    padding-top: 16px;
+  }
+
+  #view-knowledge .wiki-page-title-block h2 {
+    font-size: 29px;
+  }
+
+  #view-knowledge .wiki-reader-info-action {
+    display: inline-flex;
+  }
+}
+
+@media (max-width: 440px) {
+  #view-knowledge .knowledge-catalog-table th:nth-child(2),
+  #view-knowledge .knowledge-catalog-collection-cell {
+    display: none;
+  }
+
+  #view-knowledge .knowledge-catalog-table th:first-child {
+    width: 100%;
+  }
+
+  #view-knowledge .knowledge-catalog-title-copy span {
+    max-width: 68vw;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #view-knowledge .knowledge-sidebar,
+  #view-knowledge .knowledge-utility-rail,
+  #view-knowledge .knowledge-utility-backdrop {
+    transition: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   #view-knowledge .knowledge-sidebar,
   #view-knowledge .wiki-drawer-layer {
@@ -974,7 +1250,7 @@
   }
 
   #view-workspace .conversation-rail-open-btn:hover:not(:disabled) {
-    border-color: rgba(148, 175, 208, 0.42);
+  border-color: var(--v3-line-strong);
     color: var(--v3-accent-strong);
     background: var(--v3-accent-soft);
   }
@@ -1149,6 +1425,18 @@
     margin: 8px auto;
   }
 
+  #view-agentic .agentic-empty-state {
+    width: min(430px, calc(100% - 24px));
+    gap: 8px;
+    margin: 22px auto;
+    padding: 18px;
+  }
+
+  #view-agentic .agentic-empty-state p:not(.eyebrow) {
+    font-size: 13px;
+    line-height: 1.5;
+  }
+
   #view-agentic .agentic-git-view-layout {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(140px, 32%) minmax(0, 1fr);
@@ -1157,6 +1445,52 @@
   #view-agentic .agentic-approval-interrupt dl,
   #view-agentic .agentic-outcome-summary {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 560px) {
+  #view-knowledge :is(
+    .knowledge-detail,
+    .knowledge-detail-host,
+    .knowledge-detail-scroll,
+    .wiki-page-detail-layout,
+    .wiki-page-main,
+    .wiki-reader-content,
+    .wiki-page-markdown-section,
+    .markdown-document
+  ) {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  #view-knowledge .knowledge-detail-scroll {
+    overflow-x: clip;
+    padding: 16px 14px 44px;
+  }
+
+  #view-knowledge .wiki-page-detail-layout {
+    overflow-x: clip;
+    scrollbar-gutter: auto;
+  }
+
+  #view-knowledge .wiki-reader-content {
+    width: 100%;
+    margin: 0;
+    padding: 16px 0 40px;
+  }
+
+  #view-knowledge .wiki-page-title-block h2 {
+    font-size: 24px;
+    overflow-wrap: anywhere;
+  }
+
+  #view-knowledge .wiki-page-markdown-section :is(h1, h2, h3, h4, p, li) {
+    overflow-wrap: anywhere;
+  }
+
+  #view-knowledge .markdown-table-wrap {
+    width: 100%;
+    max-width: 100%;
   }
 }
 

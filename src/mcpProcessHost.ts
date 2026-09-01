@@ -22,7 +22,7 @@ function errorFromRpc(error, fallback = 'mcp_process_failed') {
 function createMcpProcessHost(dependencies: any = {}) {
   const startProcess = dependencies.startProcess || (() => startUtilityProcess({
     modulePath: path.join(__dirname, 'workers', 'mcpProcess.js'),
-    serviceName: 'PersonalArchive MCP Manager'
+    serviceName: 'PrivateArchive MCP Manager'
   }));
   const readyTimeoutMs = positiveTimeout(dependencies.readyTimeoutMs, DEFAULT_READY_TIMEOUT_MS);
   const requestTimeoutMs = positiveTimeout(dependencies.requestTimeoutMs, DEFAULT_REQUEST_TIMEOUT_MS);

@@ -37,7 +37,7 @@ React 코드에서는 팀이 사용하는 경우 useEffectEvent, startTransition
 Exception: If working within an existing website or design system, preserve the established patterns, structure, and visual language.
 예외: 기존 웹사이트나 디자인 시스템 내에서 작업하는 경우, 확립된 패턴, 구조, 비주얼 언어를 유지할 것
 
-## 사유 기록 Agentic Transcript
+## 개인 기록 Agentic Transcript
 
 Agentic 화면은 작업 로그를 카드 묶음으로 과하게 장식하지 않는다. 하나의 assistant message 안에서 step header, reasoning, output, command, result, approval, recovery, error segment가 위에서 아래로 자연스럽게 이어져야 한다.
 

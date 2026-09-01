@@ -158,6 +158,16 @@ function createRendererState(options: any = {}) {
     chatAttachmentPendingCount: 0,
     agenticAttachmentPendingCount: 0,
     knowledgeTab: 'wiki',
+    knowledgeSurface: 'catalog',
+    knowledgeNavKey: 'all',
+    knowledgeActiveCollectionPath: '',
+    knowledgeCatalogReturnState: null,
+    knowledgeCatalogScrollTop: 0,
+    knowledgeReaderContextTab: 'sources',
+    knowledgeQueryDraft: '',
+    knowledgeHandoffContext: null,
+    wikiFavoritePaths: [],
+    wikiRecentPaths: [],
     wikiDocs: [],
     wikiFolders: [],
     wikiTreeChildrenByPath: {},
@@ -176,7 +186,7 @@ function createRendererState(options: any = {}) {
     wikiSortMode: 'sidebar',
     wikiTagFilter: '',
     wikiTreeCollapsedPaths: {},
-    wikiExplorerWidth: 268,
+    wikiExplorerWidth: 232,
     wikiExplorerCollapsed: false,
     wikiExplorerDrawerOpen: false,
     wikiDocumentInfoDrawerOpen: false,
@@ -236,7 +246,7 @@ function createRendererState(options: any = {}) {
     lastNotifiedWikiImportJobId: '',
     lastAppliedWikiKbImportJobId: '',
     lastNotifiedWikiKbImportJobId: '',
-    knowledgeMobilePane: 'list'
+    knowledgeMobilePane: 'detail'
   };
 }
 

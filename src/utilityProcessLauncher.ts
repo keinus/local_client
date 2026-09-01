@@ -19,7 +19,7 @@ function startUtilityProcess(options: any = {}) {
     return utilityProcess.fork(modulePath, [], {
       cwd,
       env,
-      serviceName: String(options.serviceName || 'PersonalArchive Utility'),
+      serviceName: String(options.serviceName || 'PrivateArchive Utility'),
       stdio: ['ignore', 'ignore', 'ignore']
     });
   }

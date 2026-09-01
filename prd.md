@@ -1,18 +1,18 @@
-# 사유 기록 (Personal Archive) PRD
+# 개인 기록 (Private Archive) PRD
 
-이 문서는 사유 기록의 제품 요구사항 문서다. 기술 구현 상세는 [기술 사양](./spec.md), RAG 세부 구현은 [RAG 설계 문서](./rag.md), 사용법은 [사용자 매뉴얼](./manual.md)을 기준으로 한다.
+이 문서는 개인 기록의 제품 요구사항 문서다. 기술 구현 상세는 [기술 사양](./spec.md), RAG 세부 구현은 [RAG 설계 문서](./rag.md), 사용법은 [사용자 매뉴얼](./manual.md)을 기준으로 한다.
 
-- 제품명: `사유 기록`
-- 영문 보조명: `Personal Archive`
+- 제품명: `개인 기록`
+- 영문 보조명: `Private Archive`
 - 코드 패키지: `personal-archive-desktop`
-- 패키징 이름: `PersonalArchive`
+- 패키징 이름: `PrivateArchive`
 - 현재 버전: `0.6.23`
 - 문서 기준일: `2026-08-01`
 - 제품 문장: 내 자료를 내 컴퓨터에 두고, 내가 검토한 근거만 답변에 쓰는 개인 지식 아카이브
 
 ## 1. 제품 비전
 
-사유 기록은 사용자가 자기 자료를 온전히 소유하고, 정리하고, 근거를 남기며 질문할 수 있는 로컬 지식 작업 공간이다. 사용자는 자료를 외부 서비스에 맡기지 않고도 개인 archive를 만들고, 검토된 문서만 답변 근거로 사용하며, 필요한 경우 Agentic 작업을 통해 파일과 프로젝트를 다룰 수 있어야 한다.
+개인 기록은 사용자가 자기 자료를 온전히 소유하고, 정리하고, 근거를 남기며 질문할 수 있는 로컬 지식 작업 공간이다. 사용자는 자료를 외부 서비스에 맡기지 않고도 개인 archive를 만들고, 검토된 문서만 답변 근거로 사용하며, 필요한 경우 Agentic 작업을 통해 파일과 프로젝트를 다룰 수 있어야 한다.
 
 이 제품은 “AI가 모든 자료를 대신 기억한다”는 약속보다 “사용자가 어떤 자료를 근거로 삼는지 끝까지 볼 수 있다”는 신뢰를 우선한다.
 
@@ -30,7 +30,7 @@
 
 ### 2.2 시장/제품 기회
 
-RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검색 API, 챗봇 embed에 초점이 있다. 사유 기록은 개인 데스크톱, 로컬 데이터 소유, 검토된 Wiki 근거, citation trace, workspace Agentic 실행을 한 제품 경험으로 묶는다.
+RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검색 API, 챗봇 embed에 초점이 있다. 개인 기록은 개인 데스크톱, 로컬 데이터 소유, 검토된 Wiki 근거, citation trace, workspace Agentic 실행을 한 제품 경험으로 묶는다.
 
 ## 3. 목표와 비목표
 
@@ -67,7 +67,7 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 
 ## 5. 포지셔닝
 
-사유 기록은 다음 문장으로 설명한다.
+개인 기록은 다음 문장으로 설명한다.
 
 > 내 컴퓨터 안에 두는 개인 지식 아카이브. 원본은 보관하고, 검토한 Wiki만 근거로 답한다.
 
@@ -147,7 +147,7 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 
 | ID | 요구사항 | 우선순위 |
 | --- | --- | --- |
-| PRD-BRAND-001 | 제품 표기는 `사유 기록`, 영문 보조명은 `Personal Archive`를 사용한다. | P0 |
+| PRD-BRAND-001 | 제품 표기는 `개인 기록`, 영문 보조명은 `Private Archive`를 사용한다. | P0 |
 | PRD-BRAND-002 | README 첫 화면은 제품 가치, 소유감, 근거 기반 답변을 즉시 설명해야 한다. | P0 |
 | PRD-BRAND-003 | README에는 제품 정체성을 보여주는 hero image를 포함한다. | P0 |
 | PRD-BRAND-004 | README, PRD, spec은 서로 링크되어야 한다. | P0 |
@@ -254,7 +254,7 @@ Agentic session, memory, approval, process 상태는 앱의 `data/agentic` home�
 | PRD-REL-001 | Windows full zip release를 생성할 수 있어야 한다. | P0 |
 | PRD-REL-002 | app.asar-only release asset을 생성할 수 있어야 한다. | P0 |
 | PRD-REL-003 | release asset은 단일 `app.asar` entry 여부를 검증해야 한다. | P0 |
-| PRD-REL-004 | 실제 앱 이름과 artifact name은 사유 기록/PersonalArchive 브랜딩을 따라야 한다. | P0 |
+| PRD-REL-004 | 실제 앱 이름과 artifact name은 개인 기록/PrivateArchive 브랜딩을 따라야 한다. | P0 |
 
 ## 8. 비기능 요구사항
 
@@ -324,8 +324,8 @@ README는 다음 순서로 읽혀야 한다.
 
 ### 9.3 언어와 용어
 
-- 제품명은 `사유 기록`을 우선 사용한다.
-- 영어 보조명은 `Personal Archive`로 사용한다.
+- 제품명은 `개인 기록`을 우선 사용한다.
+- 영어 보조명은 `Private Archive`로 사용한다.
 - 기능명은 기존 UI와 호환되도록 `Chat`, `Knowledge`, `Agentic`, `Admin`, `Wiki`, `raw source`를 유지한다.
 - `RAG`는 내부 기술명으로 쓰되, 제품 가치 설명에서는 `근거 기반 답변`으로 풀어 쓴다.
 
@@ -344,7 +344,7 @@ README는 다음 순서로 읽혀야 한다.
 
 ### 11.1 현재 구현 범위
 
-- `사유 기록` 표시명과 `PersonalArchive` artifact naming
+- `개인 기록` 표시명과 `PrivateArchive` artifact naming
 - SQLite 기반 raw/Wiki/history와 revision·freshness·change set·durable projection queue 관리
 - LanceDB ANN/BM25/n-gram/graph weighted-RRF 검색과 citation-aware matched-chunk RAG
 - Chat/Agentic image·text attachment와 conversation find
@@ -368,7 +368,7 @@ README는 다음 순서로 읽혀야 한다.
 
 - local data root, secret store, SQLite Wiki/history
 - raw/Wiki trust boundary와 citation RAG
-- Personal Archive branding과 packaging
+- Private Archive branding과 packaging
 
 ### Phase 2. Retrieval and Agentic foundation — 완료
 
@@ -393,7 +393,7 @@ README는 다음 순서로 읽혀야 한다.
 
 ### 13.1 README
 
-- README 제목이 `사유 기록 (Personal Archive)`로 시작한다.
+- README 제목이 `개인 기록 (Private Archive)`로 시작한다.
 - README에 `docs/assets/personal-archive-hero.png` 이미지가 포함된다.
 - README에서 `prd.md`, `spec.md`, `rag.md`, `manual.md`로 이동할 수 있다.
 - README에 과거 버전 기준 표기가 없어야 한다.
@@ -423,7 +423,7 @@ README는 다음 순서로 읽혀야 한다.
 
 | 리스크 | 영향 | 대응 |
 | --- | --- | --- |
-| 문서 브랜딩과 앱 메타데이터 불일치 | 사용자가 release artifact 이름에서 혼란을 느낄 수 있음 | 표시명은 `사유 기록`, artifact-safe name은 `PersonalArchive`로 분리 |
+| 문서 브랜딩과 앱 메타데이터 불일치 | 사용자가 release artifact 이름에서 혼란을 느낄 수 있음 | 표시명은 `개인 기록`, artifact-safe name은 `PrivateArchive`로 분리 |
 | 한글 제품명과 영문 artifact 이름 병행 | 사용자가 두 이름의 관계를 혼동할 수 있음 | README/spec/PRD에 표시명과 패키징 이름을 함께 명시 |
 | 기존 PRD 교체로 과거 상세 spec 정보 손실 | 오래된 기술 설명 일부가 빠질 수 있음 | 기술 상세는 `spec.md`와 `rag.md`로 역할 분리 |
 | Agentic 기능 설명이 과도하게 무거움 | 신규 사용자가 부담을 느낄 수 있음 | README는 경험 중심, spec은 상세 중심으로 분리 |

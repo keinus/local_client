@@ -347,7 +347,7 @@ async function bootstrap() {
   const appApi = getAppApi();
   if (!appApi) {
     shellFeature.showBootstrapWarning(
-      'Electron preload bridge is unavailable. 앱을 PersonalArchive.exe로 실행했는지, 또는 보안 프로그램이 preload script를 차단했는지 확인하세요.',
+      'Electron preload bridge is unavailable. 앱을 PrivateArchive.exe로 실행했는지, 또는 보안 프로그램이 preload script를 차단했는지 확인하세요.',
       'danger'
     );
     return;

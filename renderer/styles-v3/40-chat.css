@@ -1,6 +1,6 @@
 /* Chat workspace: conversation rail, runtime controls, transcript, composer. */
 #view-workspace {
-  color-scheme: light;
+  color-scheme: inherit;
   color: var(--v3-text);
   background: var(--v3-bg);
 }
@@ -82,7 +82,7 @@
 .workspace-conversation-rail .ghost-btn {
   width: 100%;
   border-color: var(--v3-accent);
-  color: var(--v3-bg);
+  color: var(--primary-foreground);
   background: var(--v3-accent);
 }
 
@@ -161,7 +161,7 @@
 
 .workspace-rail-list .thread-item.active,
 .workspace-rail-list .thread-item[aria-current='true'] {
-  border-color: rgba(148, 175, 208, 0.42);
+  border-color: var(--v3-line-strong);
   color: var(--v3-text);
   background: var(--v3-accent-soft);
 }
@@ -286,7 +286,7 @@
 
 .workspace-primary-presets .session-preset.active,
 .workspace-primary-presets .session-preset[aria-pressed='true'] {
-  color: var(--v3-bg);
+  color: var(--primary-foreground);
   background: var(--v3-accent);
 }
 
@@ -714,7 +714,7 @@
   min-height: 44px;
   border-color: var(--v3-accent);
   border-radius: var(--v3-radius-sm);
-  color: var(--v3-bg);
+  color: var(--primary-foreground);
   background: var(--v3-accent);
   font-weight: 800;
 }
@@ -746,7 +746,7 @@
 
 #view-workspace .workspace-focused-shell .workspace-rail-list .thread-item.active,
 #view-workspace .workspace-focused-shell .workspace-rail-list .thread-item[aria-current='true'] {
-  border-bottom-color: rgba(148, 175, 208, 0.42);
+  border-bottom-color: var(--v3-line-strong);
   border-radius: var(--v3-radius-sm);
   background: var(--v3-accent-soft);
 }
@@ -968,7 +968,7 @@
 
 #view-workspace .composer-action-btn:hover:not(:disabled),
 #view-workspace .composer-action-btn[aria-expanded='true'] {
-  border-color: rgba(148, 175, 208, 0.42);
+  border-color: var(--v3-line-strong);
   color: var(--v3-accent-strong);
   background: var(--v3-accent-soft);
 }

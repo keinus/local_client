@@ -514,9 +514,17 @@ const phase5OwnerContracts = [
     'toggleExplorerDrawer', 'toggleDocumentInfo', 'closeOverlays'
   ]],
   ['renderer/features/knowledge/library.ts', 'createKnowledgeLibrary', [
-    'createKnowledgeLibrary', 'preferenceStorage', 'readJson', 'write', 'hydrate',
+    'createKnowledgeLibrary', 'preferenceStorage', 'readJson', 'write', 'hydrate', 'normalizePaths',
     'preferredDocument', 'rememberSelection', 'rememberReaderScroll', 'readerScrollFor',
+    'isFavorite', 'toggleFavorite', 'rememberRecent', 'captureCatalogReturnState',
+    'openReader', 'returnToCatalog', 'rewritePath', 'removePaths',
     'moveSearchSelection', 'resetSearchSelection', 'searchResultRows'
+  ]],
+  ['renderer/features/knowledge/catalog.ts', 'createKnowledgeCatalog', [
+    'createKnowledgeCatalog', 'wikiRows', 'wikiPathParts', 'collectionPathForDoc',
+    'collectionLabel', 'collectionEntries', 'catalogRows', 'navTitle', 'navButton',
+    'renderNavigation', 'formatUpdated', 'freshnessMeta', 'renderCatalogRow',
+    'renderCatalog', 'renderAskBlock', 'renderCatalogUtility'
   ]],
   ['renderer/features/knowledge/tree.ts', 'createKnowledgeTree', [
     'createKnowledgeTree', 'wikiSearchMatches', 'wikiPageCategory',
@@ -621,7 +629,7 @@ const phase5OwnerContracts = [
   ['renderer/features/knowledge/view.ts', 'createKnowledgeView', [
     'createKnowledgeView', 'ensureSelectedDocumentDetail', 'mountKnowledgeView',
     'syncWikiLayout', 'firstWikiDocForTab',
-    'selectedWikiDocForTab', 'showKnowledgeNotice', 'renderKnowledgeSummary',
+    'selectedWikiDocForTab', 'showKnowledgeNotice', 'wikiDateOnlyLabel', 'renderKnowledgeSummary',
     'wikiTabCount', 'renderWikiTabSwitch', 'wikiSourceTitleComparable',
     'wikiRawTitleLooksLikeFileName', 'wikiTitleLooksLikeFileName',
     'wikiPageDisplayTitle', 'wikiSourceDisplayTitle', 'wikiMarkdownPreview',
@@ -634,7 +642,8 @@ const phase5OwnerContracts = [
     'renderMaterializedDocEditor', 'renderWikiSourceReadHeader',
     'renderWikiDocContextSection', 'renderWikiDocContextPanel',
     'wikiLintSummaryText', 'renderWikiLintPanel', 'wikiSourceLinkIsStale',
-    'wikiDocumentHeadings', 'renderWikiReaderBreadcrumb', 'renderWikiDocumentInfoDrawer', 'renderWikiReadDetail',
+    'wikiDocumentHeadings', 'wikiReadingMinutes', 'renderWikiReaderBreadcrumb',
+    'renderWikiDocumentInfoDrawer', 'renderWikiReaderUtility', 'renderWikiReadDetail',
     'renderWikiDocDetail', 'renderWikiDocRelations',
     'renderKnowledgeLibrarySkeleton', 'renderWikiSearchResults',
     'renderWikiExplorer', 'renderSourceExplorer',
@@ -671,13 +680,14 @@ const phase5OwnerContracts = [
     'moveWikiFolder', 'deleteWikiFolder', 'reorderWikiDocuments',
     'createWikiRawSource', 'createWikiChangeSetFromSource',
     'saveWikiDocument', 'deleteWikiDocument', 'saveWikiMaterializedDocument',
-    'cancelKnowledgeJob'
+    'cancelKnowledgeJob', 'handoffToAssistant'
   ]],
   ['renderer/features/knowledge/events.ts', 'bindKnowledgeEvents', [
     'boundKnowledgeHosts', 'bindKnowledgeEvents', 'trapAddDataFocus',
     'synchronizeAddDataChangeSetResult', 'applyExplorerWidth',
     'focusKnowledgeControlAfterRender', 'focusDrawerTrigger', 'focusAddDataControl',
-    'synchronizeWikiDocumentSearch', 'currentWikiSearchResults', 'finishExplorerResize'
+    'synchronizeWikiDocumentSearch', 'currentWikiSearchResults',
+    'revealKnowledgeCitationSource', 'finishExplorerResize'
   ]],
   ['renderer/features/knowledge/index.ts', 'createKnowledgeFeature', [
     'KNOWLEDGE_TAB_DEFS', 'KNOWLEDGE_TABS', 'KNOWLEDGE_FRESHNESS_META',
@@ -691,6 +701,7 @@ const phase5ExportContracts = [
   ['renderer/features/knowledge/review.ts', ['createKnowledgeReview']],
   ['renderer/features/knowledge/layout.ts', ['createKnowledgeLayout']],
   ['renderer/features/knowledge/library.ts', ['createKnowledgeLibrary']],
+  ['renderer/features/knowledge/catalog.ts', ['createKnowledgeCatalog']],
   ['renderer/features/knowledge/tree.ts', ['createKnowledgeTree']],
   ['renderer/features/knowledge/editor.ts', ['createKnowledgeEditor']],
   ['renderer/features/knowledge/import.ts', ['createKnowledgeImport']],
@@ -729,7 +740,17 @@ const phase5FactoryContracts = [
     factoryName: 'createKnowledgeLibrary',
     members: [
       'hydrate', 'preferredDocument', 'rememberSelection', 'rememberReaderScroll',
-      'readerScrollFor', 'moveSearchSelection', 'resetSearchSelection', 'searchResultRows'
+      'readerScrollFor', 'isFavorite', 'toggleFavorite', 'rememberRecent',
+      'captureCatalogReturnState', 'openReader', 'returnToCatalog', 'rewritePath',
+      'removePaths', 'moveSearchSelection', 'resetSearchSelection', 'searchResultRows'
+    ]
+  },
+  {
+    relativePath: 'renderer/features/knowledge/catalog.ts',
+    factoryName: 'createKnowledgeCatalog',
+    members: [
+      'rows', 'navigation', 'catalog', 'catalogUtility', 'askBlock',
+      'collectionLabel', 'collectionPathForDoc'
     ]
   },
   {
@@ -825,7 +846,7 @@ const phase5FactoryContracts = [
       'openAddDataResult', 'onMarkdownImportCompleted', 'onKbImportCompleted',
       'renameFolder', 'moveFolder', 'deleteFolder', 'reorderDocuments',
       'createRawSource', 'createChangeSetFromSource', 'saveDocument',
-      'deleteDocument', 'saveMaterializedDocument', 'cancelJob'
+      'deleteDocument', 'saveMaterializedDocument', 'cancelJob', 'handoffToAssistant'
     ]
   },
   {
@@ -846,6 +867,7 @@ const phase5DependencyContracts = [
   ['renderer/features/knowledge/review.ts', ['../../../src/wikiChangeSetReviewState']],
   ['renderer/features/knowledge/layout.ts', []],
   ['renderer/features/knowledge/library.ts', []],
+  ['renderer/features/knowledge/catalog.ts', []],
   ['renderer/features/knowledge/tree.ts', []],
   ['renderer/features/knowledge/editor.ts', []],
   ['renderer/features/knowledge/import.ts', []],
@@ -854,7 +876,7 @@ const phase5DependencyContracts = [
   ['renderer/features/knowledge/controller.ts', []],
   ['renderer/features/knowledge/events.ts', []],
   ['renderer/features/knowledge/index.ts', [
-    './review', './layout', './library', './tree', './editor', './import', './add-data', './view', './controller', './events'
+    './review', './layout', './library', './catalog', './tree', './editor', './import', './add-data', './view', './controller', './events'
   ]]
 ];
 
@@ -1143,6 +1165,10 @@ const phase7OwnerContracts = [
     'createShellEvents', 'bindNavigationEvents', 'bindQuickViewEvents',
     'bindGlobalEvents'
   ]],
+  ['renderer/features/shell/theme.ts', 'createShellTheme', [
+    'normalizeTheme', 'createShellTheme', 'readStoredTheme', 'storeTheme',
+    'syncControls', 'applyTheme', 'bindEvents', 'mount'
+  ]],
   ['renderer/features/shell/index.ts', 'createShellFeature', [
     'createShellFeature'
   ]]
@@ -1153,6 +1179,9 @@ const phase7ExportContracts = [
   ['renderer/features/shell/navigation.ts', ['createShellNavigation']],
   ['renderer/features/shell/shutdown.ts', ['createShutdownView']],
   ['renderer/features/shell/events.ts', ['createShellEvents']],
+  ['renderer/features/shell/theme.ts', [
+    'DEFAULT_THEME', 'THEME_STORAGE_KEY', 'createShellTheme', 'normalizeTheme'
+  ]],
   ['renderer/features/shell/index.ts', ['createShellFeature']]
 ];
 
@@ -1188,6 +1217,11 @@ const phase7FactoryContracts = [
     members: ['bindNavigationEvents', 'bindQuickViewEvents', 'bindGlobalEvents']
   },
   {
+    relativePath: 'renderer/features/shell/theme.ts',
+    factoryName: 'createShellTheme',
+    members: ['mount', 'applyTheme', 'getTheme']
+  },
+  {
     relativePath: 'renderer/features/shell/index.ts',
     factoryName: 'createShellFeature',
     members: [
@@ -1196,7 +1230,7 @@ const phase7FactoryContracts = [
       'resizePromptElement', 'conversationFindState',
       'conversationFindToolbarHtml', 'syncConversationFindHighlights',
       'bindNavigationEvents', 'bindQuickViewEvents', 'bindGlobalEvents',
-      'renderShutdownProgress'
+      'renderShutdownProgress', 'applyTheme', 'getTheme'
     ]
   }
 ];
@@ -1206,8 +1240,9 @@ const phase7DependencyContracts = [
   ['renderer/features/shell/navigation.ts', []],
   ['renderer/features/shell/shutdown.ts', []],
   ['renderer/features/shell/events.ts', []],
+  ['renderer/features/shell/theme.ts', []],
   ['renderer/features/shell/index.ts', [
-    './conversation-find', './events', './navigation', './shutdown'
+    './conversation-find', './events', './navigation', './shutdown', './theme'
   ]]
 ];
 
@@ -1217,7 +1252,7 @@ const phase7FacadeMembers = [
   'resizePromptElement', 'conversationFindState',
   'conversationFindToolbarHtml', 'syncConversationFindHighlights',
   'bindNavigationEvents', 'bindQuickViewEvents', 'bindGlobalEvents',
-  'renderShutdownProgress'
+  'renderShutdownProgress', 'applyTheme', 'getTheme'
 ];
 
 const phase4FactoryContracts = [

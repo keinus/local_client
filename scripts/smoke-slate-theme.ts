@@ -76,16 +76,17 @@ function checkSharedTheme() {
   const html = read('renderer/index.html');
   const tokens = read('renderer/styles-v3/00-tokens.css');
   const shell = read('renderer/styles-v3/30-shell.css');
+  const theme = read('renderer/features/shell/theme.ts');
   const expectedTokens = {
-    '--background': '#f8fafc',
-    '--foreground': '#161b26',
-    '--card': '#ffffff',
-    '--primary': '#315dcc',
-    '--primary-foreground': '#ffffff',
-    '--border': '#e1e6ee',
-    '--input': '#d7dde7',
-    '--sidebar': '#151b24',
-    '--sidebar-foreground': '#eef2f7',
+    '--background': '#111416',
+    '--foreground': '#edf0f2',
+    '--card': '#171b1e',
+    '--primary': '#5d83d6',
+    '--primary-foreground': '#f8faff',
+    '--border': '#2b3238',
+    '--input': '#3a434b',
+    '--sidebar': '#0c0f11',
+    '--sidebar-foreground': '#edf0f2',
     '--v3-bg': 'var(--background)',
     '--v3-surface': 'var(--card)',
     '--v3-nav': 'var(--sidebar)',
@@ -97,10 +98,19 @@ function checkSharedTheme() {
   for (const [name, value] of Object.entries(expectedTokens)) {
     assertIncludes(tokens, `${name}: ${value};`, `shared token changed: ${name}`);
   }
-  assertIncludes(tokens, '--v3-accent-soft: rgba(49, 93, 204, 0.1);', 'selected tint changed');
-  assertIncludes(tokens, '--v3-success: #26745e;', 'success semantic token changed');
+  assertIncludes(tokens, " :root[data-theme='light']".trim(), 'light theme override missing');
+  assertIncludes(tokens, '--v3-accent-soft: rgba(var(--accent-soft-rgb), 0.16);', 'selected tint changed');
+  assertIncludes(tokens, '--v3-success: var(--success);', 'success semantic token changed');
   assertIncludes(tokens, '--v3-nav-width: 224px;', 'desktop sidebar width changed');
-  assertIncludes(html, '<meta name="color-scheme" content="light" />', 'Chromium light color scheme missing');
+  assertIncludes(html, '<html lang="ko" data-theme="dark">', 'dark theme must be the initial document theme');
+  assertIncludes(html, '<meta name="color-scheme" content="dark light" />', 'Chromium dual color scheme missing');
+  assertIncludes(html, '<p class="brand-title">개인 기록</p>', 'Korean product name missing');
+  assertIncludes(html, '<p class="brand-sub">Private Archive</p>', 'English product name missing');
+  assertIncludes(html, 'data-theme-choice="dark"', 'dark theme choice missing');
+  assertIncludes(html, 'data-theme-choice="light"', 'light theme choice missing');
+  assertIncludes(theme, "const THEME_STORAGE_KEY = 'private-archive-theme';", 'theme storage key missing');
+  assertIncludes(theme, "const DEFAULT_THEME = 'dark';", 'dark default theme missing');
+  assertIncludes(theme, 'window.localStorage?.setItem(THEME_STORAGE_KEY, theme);', 'theme persistence missing');
   assertRuleUsesToken(shell, '.nav-overview', 'display', ['none'], 'sidebar summary');
   assertRuleUsesToken(shell, '.menu-item-detail', 'display', ['none'], 'primary navigation detail');
   assertExcludesAny(`${tokens}\n${shell}`, LEGACY_SHELL_ACCENTS, 'shared shell');
@@ -112,8 +122,8 @@ function checkAdminTheme() {
   assertIncludes(admin, '--admin-accent: var(--v3-accent);', 'Admin accent should delegate to shared tokens');
   assertIncludes(admin, '--admin-accent-strong: var(--v3-accent-strong);', 'Admin strong accent changed');
   assertIncludes(admin, '--admin-accent-soft: var(--v3-accent-soft);', 'Admin selected tint changed');
-  assertIncludes(admin, 'color-scheme: light;', 'Admin light baseline color scheme missing');
-  assertIncludes(admin, 'background: var(--admin-surface);', 'Admin light surface missing');
+  assertIncludes(admin, 'color-scheme: inherit;', 'Admin shared color scheme missing');
+  assertIncludes(admin, 'background: var(--admin-surface);', 'Admin shared surface missing');
   assertExcludesAny(admin, LEGACY_ADMIN_ACCENTS, 'Admin');
 }
 
@@ -145,13 +155,13 @@ function checkKnowledgeTheme() {
   const view = read('renderer/features/knowledge/view.ts');
   const knowledge = [knowledgeStyles, markdownStyles, responsiveStyles].join('\n');
   assertIncludes(knowledge, '#view-knowledge {', 'Knowledge theme scope missing');
-  assertIncludes(knowledgeStyles, '--knowledge-canvas: var(--v3-bg);', 'Knowledge canvas must inherit the light baseline');
+  assertIncludes(knowledgeStyles, '--knowledge-canvas: var(--v3-bg);', 'Knowledge canvas must inherit the shared baseline');
   assertIncludes(knowledgeStyles, '--knowledge-reader: var(--v3-surface);', 'Knowledge reader must inherit the shared surface');
   assertIncludes(knowledge, '.knowledge-detail-host', 'Knowledge detail host selector missing');
   assertIncludes(knowledge, '.wiki-explorer', 'Knowledge explorer selector missing');
   assertIncludes(knowledge, '.knowledge-editor-panel', 'Knowledge editor selector missing');
   assertIncludes(knowledge, '.wiki-change-set-review', 'Knowledge review selector missing');
-  assert(knowledge.includes('.wiki-document-info-drawer'), 'Knowledge document-info surface missing');
+  assert(knowledge.includes('.knowledge-utility-rail'), 'Knowledge utility rail surface missing');
   assert(knowledge.includes('.knowledge-add-data-workspace'), 'Knowledge data-add surface missing');
   for (const [alias, sharedToken] of [
     ['--surface', '--v3-surface'],
@@ -186,22 +196,22 @@ function checkKnowledgeTheme() {
   );
   assertIncludes(
     view,
-    'class="wiki-context-drawer wiki-document-info-drawer"',
-    'Document Info must retain its dark context-drawer style owner'
+    'id="knowledgeUtilityRail" class="knowledge-utility-rail"',
+    'Knowledge context must retain its utility-rail style owner'
   );
   assertRuleUsesToken(
     knowledgeStyles,
-    '#view-knowledge .wiki-context-drawer',
+    '#view-knowledge .knowledge-utility-rail',
     'background',
-    ['var(--v3-surface)'],
-    'Knowledge Document Info drawer'
+    ['var(--knowledge-explorer)'],
+    'Knowledge utility rail'
   );
   assertRuleUsesToken(
     knowledgeStyles,
-    '#view-knowledge .wiki-context-drawer',
+    '#view-knowledge',
     'color',
     ['var(--v3-text)'],
-    'Knowledge Document Info drawer'
+    'Knowledge utility rail inherited text'
   );
   assertRuleUsesToken(
     knowledgeStyles,
@@ -242,9 +252,9 @@ function checkCrossSurfaceSmokeContract() {
   assertIncludes(smoke, 'wikiCreateDoc', 'cross-surface Knowledge fixture creation is missing');
   assertIncludes(smoke, 'wikiDeleteDoc', 'cross-surface Knowledge fixture cleanup is missing');
   assertIncludes(smoke, '.markdown-viewer table', 'cross-surface rendered Markdown table gate is missing');
-  assertIncludes(smoke, 'data-wiki-toggle-document-info', 'cross-surface Document Info exercise is missing');
+  assertIncludes(smoke, 'data-knowledge-context-tab', 'cross-surface Knowledge context exercise is missing');
   assertIncludes(smoke, 'data-knowledge-add-data', 'cross-surface data-add exercise is missing');
-  assertIncludes(smoke, "data-explorer-drawer='open'", 'cross-surface 1024px explorer overlay gate is missing');
+  assertIncludes(smoke, 'snapshot.documentInfoRect.width === 0 || snapshot.documentInfoRect.left >= viewport.width', 'cross-surface 1024px context drawer gate is missing');
   assertIncludes(smoke, 'requiredGuardSelectors', 'cross-surface required guard non-vacuity is missing');
 }
 
@@ -255,7 +265,7 @@ function main() {
   checkAgenticTheme();
   checkKnowledgeTheme();
   checkCrossSurfaceSmokeContract();
-  console.log(JSON.stringify({ ok: true, theme: 'shadcn-baseline', surfaces: ['shared', 'shell', 'admin', 'chat', 'agentic', 'knowledge'] }));
+  console.log(JSON.stringify({ ok: true, theme: 'private-archive-quiet-ledger', surfaces: ['shared', 'shell', 'admin', 'chat', 'agentic', 'knowledge'] }));
 }
 
 try {

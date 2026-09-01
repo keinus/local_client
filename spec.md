@@ -1,11 +1,11 @@
-# 사유 기록 (Personal Archive) 기술 사양
+# 개인 기록 (Private Archive) 기술 사양
 
 이 문서는 `personal-archive-desktop` `0.6.23` 코드베이스의 기술 사양서이다. 목적은 현재 구현의 아키텍처, 구현 사상, 로직, 설계 결정, 상세 실행 프로세스를 한 문서에서 추적할 수 있게 만드는 것이다.
 
-- 제품명: `사유 기록`
-- 영문 보조명: `Personal Archive`
+- 제품명: `개인 기록`
+- 영문 보조명: `Private Archive`
 - 코드 패키지: `personal-archive-desktop`
-- 패키징 이름: `PersonalArchive`
+- 패키징 이름: `PrivateArchive`
 - 문서 기준일: `2026-08-01`
 - 코드 기준: `main.ts`, `preload.ts`, `renderer/`, `src/`, `resources/prompts/`, `scripts/`
 - 관련 문서: [README](./README.md), [제품 요구사항](./prd.md), [RAG 설계 문서](./rag.md), [사용자 매뉴얼](./manual.md)
@@ -13,7 +13,7 @@
 
 ## 1. 제품 정의
 
-사유 기록은 개인 자료를 로컬 데스크톱에 보관하고, 검토된 Wiki 지식을 근거로 LLM 답변을 생성하며, 필요할 때 workspace 단위 Agentic 작업을 실행하는 Electron 애플리케이션이다.
+개인 기록은 개인 자료를 로컬 데스크톱에 보관하고, 검토된 Wiki 지식을 근거로 LLM 답변을 생성하며, 필요할 때 workspace 단위 Agentic 작업을 실행하는 Electron 애플리케이션이다.
 
 제품의 핵심은 세 가지 분리다.
 
@@ -406,7 +406,7 @@ RAG worker는 keep-alive 방식으로 재사용된다. Import와 명시적 searc
 
 Windows packaging은 `electron-builder-with-native-restore.js` 경로를 사용한다. full zip은 `npm run dist:win:zip`로 만들고, app-only hotfix/release는 `dist/win-unpacked/resources/app.asar`를 단일 파일 zip으로 묶어 배포한다.
 
-현재 코드 패키지와 Electron product metadata는 `personal-archive-desktop`, `PersonalArchive`, `com.personalarchive.desktop` 계열을 사용한다. 화면 표시명은 `사유 기록`을 사용하고, 파일명과 release artifact는 ASCII 호환을 위해 `PersonalArchive`를 사용한다.
+현재 코드 패키지와 Electron product metadata는 `personal-archive-desktop`, `PrivateArchive`, `com.personalarchive.desktop` 계열을 사용한다. 화면 표시명은 `개인 기록`을 사용하고, 파일명과 release artifact는 ASCII 호환을 위해 `PrivateArchive`를 사용한다. 기존 사용자 데이터와 업그레이드 경로를 보존하기 위해 코드 패키지와 appId는 유지한다.
 
 ## 21. 검증 전략
 

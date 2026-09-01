@@ -605,7 +605,7 @@ async function checkNavigationBehavior() {
   navigation.showBootstrapWarning(' bridge ', 'danger');
   assert(
     JSON.stringify(calls) === JSON.stringify([
-      'warn:[PersonalArchive renderer] bridge',
+      'warn:[PrivateArchive renderer] bridge',
       'admin-notice:bridge:danger',
       'chat-notice:bridge:danger'
     ]),
@@ -966,7 +966,7 @@ async function checkEventsBehavior() {
   const eventsModule = loadRendererModule(
     repoRoot,
     'renderer/features/shell/events.ts',
-    { document, window }
+    { document, window, queueMicrotask: (operation) => operation() }
   );
   const events = eventsModule.createShellEvents(eventDependencies({
     setPrimaryNavigationOpen(open) { calls.push(`set-nav:${open}`); },
@@ -1145,7 +1145,9 @@ function checkShellFacadeConstruction() {
       'bindNavigationEvents',
       'bindQuickViewEvents',
       'bindGlobalEvents',
-      'renderShutdownProgress'
+      'renderShutdownProgress',
+      'applyTheme',
+      'getTheme'
     ]),
     `Shell facade member order changed:${JSON.stringify(Object.keys(shell))}`
   );
@@ -1156,7 +1158,7 @@ function checkShellFacadeConstruction() {
 function checkShellFacadeDelegation() {
   const calls = [];
   const document = {
-    documentElement: { classList: { toggle() {}, add() {} } },
+    documentElement: { classList: { toggle() {}, add() {} }, dataset: {}, style: {} },
     body: {
       classList: { toggle() {}, contains() { return false; } },
       setAttribute() {},
@@ -1192,6 +1194,9 @@ function checkShellFacadeDelegation() {
     `Shell facade mount delegation changed:${JSON.stringify(calls)}`
   );
   assert(shell.conversationFindState('invalid').open === false, 'Shell find facade delegation changed');
+  assert(shell.getTheme() === 'dark', 'Shell default theme changed');
+  assert(shell.applyTheme('light', { persist: false }) === 'light', 'Shell theme delegation changed');
+  assert(shell.getTheme() === 'light', 'Shell active theme did not update');
   shell.bindQuickViewEvents();
   shell.renderShutdownProgress({ phase: 'starting' });
 }

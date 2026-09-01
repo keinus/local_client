@@ -253,7 +253,7 @@ function createKnowledgeEditor(dependencies: any = {}) {
   }
 
   function isExplorerDrawerMode() {
-    return Boolean(globalThis.matchMedia?.('(min-width: 761px) and (max-width: 1179px)').matches);
+    return Boolean(globalThis.matchMedia?.('(min-width: 761px) and (max-width: 899px)').matches);
   }
 
   function setKnowledgeMobilePane(pane) {

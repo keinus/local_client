@@ -5,6 +5,7 @@ const { createKnowledgeTree } = require('./tree');
 const { createKnowledgeEditor } = require('./editor');
 const { createKnowledgeImport } = require('./import');
 const { createKnowledgeAddData } = require('./add-data');
+const { createKnowledgeCatalog } = require('./catalog');
 const { createKnowledgeView } = require('./view');
 const { createKnowledgeController } = require('./controller');
 const { bindKnowledgeEvents } = require('./events');
@@ -158,6 +159,17 @@ function createKnowledgeFeature(dependencies: any = {}) {
     slugifyClient: dependencies.slugifyClient
   });
 
+  const catalog = createKnowledgeCatalog({
+    state,
+    esc: dependencies.esc,
+    escAttr: dependencies.escAttr,
+    formatNumber: dependencies.formatNumber,
+    safeDateLabel: dependencies.safeDateLabel,
+    tree,
+    editor,
+    library
+  });
+
   view = createKnowledgeView({
     state,
     esc: dependencies.esc,
@@ -175,6 +187,7 @@ function createKnowledgeFeature(dependencies: any = {}) {
     review,
     imports,
     addData,
+    catalog,
     layout,
     library,
     callbacks: {
@@ -233,6 +246,11 @@ function createKnowledgeFeature(dependencies: any = {}) {
         chipFieldValuesFromId: editor.chipFieldValuesFromId,
         clearEditorBaseline: editor.clearEditorBaseline,
         clearEditorMode: editor.clearEditorMode,
+        openReader: library.openReader,
+        returnToCatalog: library.returnToCatalog,
+        toggleFavorite: library.toggleFavorite,
+        rememberRecent: library.rememberRecent,
+        captureCatalogReturnState: library.captureCatalogReturnState,
         clearMoveSelection: tree.clearMoveSelection,
         collectChangeSetDraft: review.collectChangeSetDraft,
         confirmNavigation: editor.confirmNavigation,
@@ -278,6 +296,7 @@ function createKnowledgeFeature(dependencies: any = {}) {
         renderChangeSetPreview: review.renderChangeSetPreview,
         renderChipItemsHtml: editor.renderChipItemsHtml,
         renderWorkbench: view.renderWorkbench,
+        handoffToAssistant: controller.handoffToAssistant,
         reorderDocuments: controller.reorderDocuments,
         runAction: controller.runAction,
         runLint: controller.runLint,

@@ -204,6 +204,7 @@ function createKnowledgeController({
     if (targetPath && (!state.wikiSelectedPath || String(state.wikiSelectedPath || '') === String(oldPath || ''))) {
       state.wikiSelectedPath = targetPath;
     }
+    if (targetPath) library.rewritePath?.(oldPath, targetPath);
     if (!wikiDocByPath(state.wikiSelectedPath)) {
       state.wikiSelectedPath = targetPath || state.wikiDocs[0]?.path || '';
     }
@@ -231,6 +232,10 @@ function createKnowledgeController({
       state.wikiCategoryFilter = 'all';
     }
     if (moved[0]?.path) state.wikiSelectedPath = moved[0].path;
+    previousPaths.forEach((pathValue, index) => {
+      const nextPath = String(moved[index]?.path || '').trim();
+      if (nextPath) library.rewritePath?.(pathValue, nextPath);
+    });
     if (!wikiDocByPath(state.wikiSelectedPath)) {
       state.wikiSelectedPath = moved[0]?.path || state.wikiDocs[0]?.path || '';
     }
@@ -242,6 +247,7 @@ function createKnowledgeController({
     const layerValue = wikiTreeLayer(options.layer || state.knowledgeTab);
     const previousPaths = Array.isArray(deletedPaths) ? deletedPaths.map((pathValue) => String(pathValue || '').trim()).filter(Boolean) : [];
     previousPaths.forEach((pathValue) => removeWikiDocPathFromState(pathValue));
+    library.removePaths?.(previousPaths);
     const refreshPaths = new Set();
     previousPaths.forEach((pathValue) => {
       wikiTreeAncestorPaths(wikiParentFolderPathForDoc(pathValue, layerValue), layerValue)
@@ -496,11 +502,15 @@ function createKnowledgeController({
       state.wikiFilterDocsByKey = {};
       state.wikiFilterLoadingByKey = {};
       state.wikiFilterErrorByKey = {};
-      await Promise.all([
+      const [catalogDocs] = await Promise.all([
+        typeof knowledgeAppApi()?.wikiListDocs === 'function'
+          ? knowledgeAppApi().wikiListDocs({ layer: 'wiki', status: 'active', limit: 2000, includeBody: false })
+          : [],
         loadWikiTreeChildren('wiki', 'wiki', { force: true, skipRender: true }),
         loadWikiTreeChildren('raw', 'raw', { force: true, skipRender: true }),
         refreshWikiChangeSets()
       ]);
+      mergeWikiDocs(Array.isArray(catalogDocs) ? catalogDocs : []);
       await rehydrateExpandedWikiTreePaths();
       if (state.wikiCategoryFilter !== 'all' && !wikiAvailableCategories().includes(state.wikiCategoryFilter)) {
         state.wikiCategoryFilter = 'all';
@@ -518,7 +528,9 @@ function createKnowledgeController({
         state.wikiSelectedPath = fallback?.path || '';
         if (fallback) library.rememberSelection?.(fallback.path, 'wiki');
       }
-      await refreshSelectedWikiDocDetail();
+      if (state.knowledgeSurface !== 'catalog' || state.knowledgeTab === 'raw') {
+        await refreshSelectedWikiDocDetail();
+      }
       callbacks.renderVectorStatus();
     } finally {
       state.wikiLibraryLoading = false;
@@ -1007,6 +1019,8 @@ function createKnowledgeController({
       if (out?.status === 'split_required') throw new Error('Wiki 본문이 너무 큽니다. 내용을 나누거나 Source로 추가한 뒤 LLM 정리를 사용하세요.');
       state.knowledgeTab = 'wiki';
       state.wikiSelectedPath = out?.path || draft.path;
+      state.knowledgeSurface = 'reader';
+      library.rememberRecent?.(state.wikiSelectedPath);
       clearWikiEditorMode();
       return out;
     }, '새 Wiki를 저장했습니다.');
@@ -1016,6 +1030,8 @@ function createKnowledgeController({
     await refreshWikiState();
     state.knowledgeTab = 'wiki';
     state.wikiSelectedPath = path;
+    state.knowledgeSurface = 'reader';
+    library.rememberRecent?.(path);
     clearWikiEditorMode();
     setView('knowledge');
     if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
@@ -1024,7 +1040,8 @@ function createKnowledgeController({
   }
 
   function openWikiDocument(path) {
-    state.wikiSelectedPath = path;
+    state.knowledgeTab = 'wiki';
+    library.openReader?.(path, { capture: false });
     clearWikiEditorMode();
     if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
     setView('knowledge');
@@ -1198,6 +1215,7 @@ function createKnowledgeController({
   function startBlankWikiFromAddData() {
     addData.close();
     state.knowledgeTab = 'wiki';
+    state.knowledgeSurface = 'editor';
     state.wikiEditorMode = 'create';
     state.wikiEditingPath = '';
     state.wikiCreateDraft = null;
@@ -1212,7 +1230,10 @@ function createKnowledgeController({
     addData.close();
     state.knowledgeTab = value.startsWith('raw/') ? 'raw' : 'wiki';
     state.wikiSelectedPath = value;
+    state.knowledgeNavKey = state.knowledgeTab === 'raw' ? 'source' : state.knowledgeNavKey || 'all';
+    state.knowledgeSurface = 'reader';
     library.rememberSelection(value, state.knowledgeTab);
+    if (state.knowledgeTab === 'wiki') library.rememberRecent?.(value);
     clearWikiEditorMode();
     setKnowledgeMobilePane('detail');
     await loadWikiDocDetail(value).catch(() => null);
@@ -1565,6 +1586,8 @@ function createKnowledgeController({
       }
       if (out?.path) {
         state.wikiSelectedPath = out.path;
+        state.knowledgeSurface = 'reader';
+        if (doc?.layer !== 'raw') library.rememberRecent?.(out.path);
         clearWikiEditorMode();
       }
       return out;
@@ -1581,6 +1604,8 @@ function createKnowledgeController({
     return runWikiAction(async () => {
       const out = await knowledgeAppApi().wikiDeleteDoc({ path: docPath });
       if (String(state.wikiSelectedPath || '') === docPath) state.wikiSelectedPath = '';
+      library.removePaths?.([docPath]);
+      state.knowledgeSurface = 'catalog';
       clearWikiEditorMode();
       return out;
     }, 'Wiki 항목을 삭제했습니다.');
@@ -1633,6 +1658,44 @@ function createKnowledgeController({
     return cancelSelectedJob(jobId);
   }
 
+  function handoffToAssistant(kind = 'chat') {
+    const target = kind === 'agentic' ? 'agentic' : 'chat';
+    const question = String(state.knowledgeQueryDraft || '').trim();
+    const selected = wikiDocByPath(state.wikiSelectedPath);
+    const collectionPath = String(state.knowledgeActiveCollectionPath || '').trim();
+    let contextLine = '개인 지식 도서관 전체를 참고해 주세요.';
+    if (state.knowledgeSurface === 'reader' && selected?.path) {
+      contextLine = `참고 Wiki: ${selected.path}${selected.title ? ` (${selected.title})` : ''}`;
+    } else if (state.knowledgeNavKey === 'collection' && collectionPath) {
+      contextLine = `우선 참고할 Wiki 컬렉션: ${collectionPath}`;
+    }
+    const defaultQuestion = target === 'agentic'
+      ? '이 지식 범위를 조사하고 핵심 사실, 근거, 빠진 연결을 정리해 주세요.'
+      : '이 지식에서 핵심 내용을 설명해 주세요.';
+    const draft = `${contextLine}\n\n${question || defaultQuestion}`;
+    state.knowledgeQueryDraft = '';
+    state.knowledgeHandoffContext = {
+      type: state.knowledgeSurface === 'reader' && selected?.path
+        ? 'document'
+        : state.knowledgeNavKey === 'collection' && collectionPath
+          ? 'collection'
+          : 'library',
+      wikiPath: selected?.path || '',
+      collectionPath
+    };
+    if (target === 'agentic') {
+      state.agenticTaskDraft = draft;
+      setView('agentic');
+    } else {
+      state.chatDraft = draft;
+      setView('workspace');
+    }
+    requestAnimationFrame(() => {
+      document.getElementById(target === 'agentic' ? 'agenticTaskPrompt' : 'chatPrompt')?.focus();
+    });
+    return true;
+  }
+
   return {
     getDocument: getWikiDocument,
     createDocument: createWikiDocument,
@@ -1682,6 +1745,7 @@ function createKnowledgeController({
     saveDocument: saveWikiDocument,
     deleteDocument: deleteWikiDocument,
     saveMaterializedDocument: saveWikiMaterializedDocument,
+    handoffToAssistant,
     cancelJob: cancelKnowledgeJob
   };
 }

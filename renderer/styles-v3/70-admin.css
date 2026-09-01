@@ -33,7 +33,7 @@
   --danger: var(--admin-danger);
   --danger-soft: var(--v3-danger-soft);
 
-  color-scheme: light;
+  color-scheme: inherit;
   overflow: hidden;
   color: var(--admin-text);
   background: var(--admin-bg);
@@ -999,7 +999,7 @@
 .admin-mcp-row.active,
 .history-thread-card:hover,
 .history-thread-card.active {
-  border-color: rgba(148, 175, 208, 0.42);
+  border-color: var(--v3-line-strong);
   background: var(--admin-accent-soft);
 }
 

@@ -211,7 +211,7 @@ async function main() {
       await client.send('Page.enable');
       await client.send('Runtime.enable');
       const result: any = await client.evaluate(buildCompletionExpression());
-      assert(result?.title === '사유 기록', `unexpected page title: ${JSON.stringify(result)}`);
+      assert(result?.title === '개인 기록', `unexpected page title: ${JSON.stringify(result)}`);
       assert(String(result?.href || '').includes('/build/renderer/index.html'), `unexpected page URL: ${JSON.stringify(result)}`);
       assert(Number(result?.bodyTextLength || 0) > 100, `renderer should not be blank: ${JSON.stringify(result)}`);
       assert(result?.viewVisible === true, `Agentic view should remain visible after completion: ${JSON.stringify(result)}`);

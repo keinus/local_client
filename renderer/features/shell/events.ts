@@ -107,7 +107,10 @@ function createShellEvents({
       event.returnValue = '';
     });
     window.addEventListener('chat:citation-click', (event) => {
-      void handleChatCitationClick(event);
+      queueMicrotask(() => {
+        if (event.defaultPrevented || event.detail?.knowledgeHandled) return;
+        void handleChatCitationClick(event);
+      });
     });
   }
 

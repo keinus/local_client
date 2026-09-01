@@ -1315,7 +1315,9 @@ function updateDocRow(db, idOrPath, patch, options: any = {}) {
       ? patch.sourceRevision
       : existing.source_revision;
   const now = isoNow();
-  const nextRevision = Number(existing.revision || 1) + 1;
+  const nextRevision = options.preserveRevision === true
+    ? Number(existing.revision || 1)
+    : Number(existing.revision || 1) + 1;
   const row = {
     ...existing,
     type,
@@ -1461,9 +1463,7 @@ function moveDocRow(db, idOrPath, input: any = {}, options: any = {}) {
 
   const now = isoNow();
   const recordMutation = options.recordMutation !== false;
-  const nextRevision = recordMutation
-    ? Number(existing.revision || 1) + 1
-    : Number(existing.revision || 1);
+  const nextRevision = Number(existing.revision || 1);
   const row = {
     ...existing,
     path: nextPath,
@@ -1494,7 +1494,8 @@ function moveDocRow(db, idOrPath, input: any = {}, options: any = {}) {
       if (rewritten !== ref.body_markdown) {
         updateDocRow(db, ref.id, { body_markdown: rewritten }, {
           changeSummary: `rewrite link ${existing.path} -> ${nextPath}`,
-          searchProjectionEnabled: options.searchProjectionEnabled
+          searchProjectionEnabled: options.searchProjectionEnabled,
+          preserveRevision: true
         });
       }
     }
@@ -1502,6 +1503,9 @@ function moveDocRow(db, idOrPath, input: any = {}, options: any = {}) {
 
   const moved = getDocById(db, existing.id);
   rebuildLinks(db, moved);
+  queueSearchIndex(db, moved, 'upsert');
+  queueSearchGraphDependents(db, existing);
+  if (nextPath !== existing.path) queueSearchGraphDependents(db, moved);
   if (recordMutation) {
     appendEvent(db, 'doc_move', existing.id, `Moved ${existing.path} to ${nextPath}`, {
       old_path: existing.path,
@@ -1725,7 +1729,10 @@ function renameWikiFolder(dataRoot, input: any = {}, config = {}) {
       const docs = db.prepare("SELECT id, path FROM wiki_docs WHERE path LIKE ? ESCAPE '!'")
         .all(`${escapeSqlLike(oldPath)}/%`);
       for (const doc of docs) {
-        moveDocRow(db, doc.id, { newPath: rewritePathPrefix(doc.path, oldPath, newPath) }, { searchProjectionEnabled });
+        moveDocRow(db, doc.id, { newPath: rewritePathPrefix(doc.path, oldPath, newPath) }, {
+          searchProjectionEnabled,
+          recordMutation: false
+        });
       }
       appendEvent(db, 'folder_rename', existing?.id || '', `Renamed folder ${oldPath} to ${newPath}`, { old_path: oldPath, path: newPath });
       if (folderLayerFromPath(oldPath) === 'wiki' && docs.length) {

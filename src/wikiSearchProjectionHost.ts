@@ -26,7 +26,7 @@ function errorMessage(error, fallback) {
 function createWikiSearchProjectionHost(dependencies: any = {}) {
   const startProcess = dependencies.startProcess || (() => startUtilityProcess({
     modulePath: path.join(__dirname, 'workers', 'wikiSearchProjectionProcess.js'),
-    serviceName: 'PersonalArchive Search Projection'
+    serviceName: 'PrivateArchive Search Projection'
   }));
   const embedTexts = dependencies.embedTexts || embedTextsWithHost;
   const getRuntimeStatus = dependencies.getRuntimeStatus || getEmbeddingHostRuntimeStatus;
