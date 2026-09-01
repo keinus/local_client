@@ -3,7 +3,6 @@ const crypto = require('node:crypto');
 const { EventEmitter } = require('node:events');
 const { BrowserWindow, dialog, ipcMain: electronIpcMain, shell } = require('electron');
 const path = require('node:path');
-const { fileURLToPath, pathToFileURL } = require('node:url');
 const { Worker } = require('node:worker_threads');
 const { createJobManager } = require('./jobManager');
 const { saveOpenWebUiToken, hasOpenWebUiToken, loadOpenWebUiToken, tokenFilename } = require('./secretStore');
@@ -16,9 +15,8 @@ const { longLivedFetch } = require('./longLivedFetch');
 const { resolveOpenAiModelProfile } = require('./openAiModelProfile');
 const { shiftSseFrames, extractSseDataLines } = require('./sse');
 const { applyHotReloadConfig, refreshRuntimeTokenState } = require('./runtimeState');
-const { buildRagResult } = require('./workers/ragWorker');
 const { runRagWorkerOnce } = require('./ragWorkerRunner');
-const { prepareMcpRagPayload } = require('./mcpRagSearch');
+const { prepareRag } = require('./ragPreparationService');
 const { messageReasoningText, textFromTextPartsOnly } = require('./thinkingContent');
 const { getWikiVectorSupportStatus } = require('./wikiVectorStore');
 const { getWikiSearchDiagnostics, optimizeWikiSearchIndex } = require('./wikiSearchStore');
@@ -35,9 +33,7 @@ const {
   getWikiSearchProjectionHostStatus,
   runWikiSearchProjectionProcess
 } = require('./wikiSearchProjectionHost');
-const { loadPrompt, normalizePromptId } = require('./promptResources');
 const { readChatAttachmentDataUrl, sanitizeChatAttachmentMetadata, saveChatAttachment } = require('./attachmentStore');
-const { estimateAppDbMemory, runAppDbMaintenance } = require('./sqliteDb');
 const {
   ensureAgenticWorkspace,
   listAgenticWorkspaces,
@@ -153,60 +149,28 @@ const {
   resumeBackgroundSearchProjectionDrains,
   stopBackgroundSearchProjectionDrains
 } = require('./wikiStore');
+const {
+  createTrustedIpcMain,
+  isTrustedRendererUrl,
+  trustedRendererUrl
+} = require('./ipc/trustedIpc');
+const {
+  asBoolean,
+  asNonNegativeInt,
+  asObject,
+  asObjectArray,
+  asPositiveInt,
+  asString,
+  asStringArray,
+  hasPayloadKey
+} = require('./ipc/payload');
+const { registerSystemIpc } = require('./ipc/registerSystemIpc');
 
 const STREAM_RETURN_PREVIEW_CHARS = 32768;
 const WIKI_SEARCH_PROJECTION_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
 const WIKI_SEARCH_PROJECTION_OVERALL_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 const MAX_RAG_DOC_TOP_K = 100;
-const HTML_PREVIEW_MAX_BYTES = 2 * 1024 * 1024;
 const WIKI_LIST_DOCS_LIMIT_MAX = 100000;
-
-function trustedRendererPath() {
-  return path.resolve(__dirname, '..', 'renderer', 'index.html');
-}
-
-function comparableFilePath(value) {
-  const resolved = path.resolve(String(value || ''));
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-}
-
-function trustedRendererUrl() {
-  return pathToFileURL(trustedRendererPath()).href;
-}
-
-function isTrustedRendererUrl(rawUrl) {
-  try {
-    const parsed = new URL(String(rawUrl || ''));
-    if (parsed.protocol !== 'file:') return false;
-    return comparableFilePath(fileURLToPath(parsed)) === comparableFilePath(trustedRendererPath());
-  } catch {
-    return false;
-  }
-}
-
-function ipcSenderUrl(event) {
-  if (event?.senderFrame) return String(event.senderFrame.url || '').trim();
-  return String(event?.sender?.getURL?.() || '').trim();
-}
-
-function assertTrustedIpcSender(event, options: any = {}) {
-  const senderUrl = ipcSenderUrl(event);
-  const allowMissingSenderUrl = options.allowMissingSenderUrl === true;
-  if (!senderUrl && allowMissingSenderUrl) return;
-  if (!isTrustedRendererUrl(senderUrl)) throw new Error('ipc_sender_not_trusted');
-}
-
-function createTrustedIpcMain(delegate, options: any = {}) {
-  const allowMissingSenderUrl = options.allowMissingSenderUrl === true;
-  return {
-    handle(channel, listener) {
-      return delegate.handle.call(delegate, channel, (event, ...args) => {
-        assertTrustedIpcSender(event, { allowMissingSenderUrl });
-        return listener(event, ...args);
-      });
-    }
-  };
-}
 
 function createSearchProjectionWorkerCoordinator({ getAppliedConfig, pause, resume }) {
   let active = false;
@@ -251,102 +215,6 @@ function createSearchProjectionWorkerCoordinator({ getAppliedConfig, pause, resu
   return { begin, run };
 }
 
-function isAllowedHtmlPreviewUrl(rawUrl) {
-  let parsed;
-  try {
-    parsed = new URL(String(rawUrl || ''));
-  } catch {
-    return false;
-  }
-  return parsed.protocol === 'data:' || parsed.protocol === 'blob:' || parsed.protocol === 'about:';
-}
-
-function normalizeHtmlPreviewDocument(html, title = 'HTML Preview') {
-  const body = String(html || '');
-  if (/^\s*<!doctype\s+html\b/i.test(body) || /<html(?:\s|>)/i.test(body)) {
-    return body;
-  }
-  const safeTitle = String(title || 'HTML Preview')
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;');
-  return [
-    '<!doctype html>',
-    '<html>',
-    '<head>',
-    '<meta charset="UTF-8">',
-    '<meta name="viewport" content="width=device-width, initial-scale=1.0">',
-    `<title>${safeTitle}</title>`,
-    '</head>',
-    '<body>',
-    body,
-    '</body>',
-    '</html>'
-  ].join('\n');
-}
-
-function createHtmlPreviewWindow(ownerWindow, html, title = 'HTML Preview') {
-  const previewTitle = String(title || 'HTML Preview').trim().slice(0, 120) || 'HTML Preview';
-  const partition = `html-preview-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  const win = new BrowserWindow({
-    width: 1180,
-    height: 820,
-    minWidth: 640,
-    minHeight: 420,
-    title: previewTitle,
-    parent: ownerWindow && !ownerWindow.isDestroyed() ? ownerWindow : undefined,
-    modal: false,
-    show: true,
-    webPreferences: {
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-      webSecurity: true,
-      partition
-    }
-  });
-  const ses = win.webContents.session;
-  ses.webRequest.onBeforeRequest((details, callback) => {
-    callback({ cancel: !isAllowedHtmlPreviewUrl(details.url) });
-  });
-  ses.setPermissionRequestHandler((_webContents, _permission, callback) => {
-    callback(false);
-  });
-  if (typeof ses.setPermissionCheckHandler === 'function') {
-    ses.setPermissionCheckHandler(() => false);
-  }
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  win.webContents.on('will-navigate', (event, url) => {
-    if (!isAllowedHtmlPreviewUrl(url)) event.preventDefault();
-  });
-  win.webContents.on('will-redirect', (event, url) => {
-    if (!isAllowedHtmlPreviewUrl(url)) event.preventDefault();
-  });
-  const document = normalizeHtmlPreviewDocument(html, previewTitle);
-  const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(document)}`;
-  win.loadURL(dataUrl);
-  return win;
-}
-
-function asObject(input): any {
-  return input && typeof input === 'object' && !Array.isArray(input) ? input : {};
-}
-
-function asBoolean(input, key, defaultValue = false) {
-  const obj = asObject(input);
-  const raw = obj[key];
-  if (raw == null || raw === '') return defaultValue;
-  if (typeof raw === 'boolean') return raw;
-  const value = String(raw).trim().toLowerCase();
-  if (['1', 'true', 'yes', 'on'].includes(value)) return true;
-  if (['0', 'false', 'no', 'off'].includes(value)) return false;
-  return defaultValue;
-}
-
-function hasPayloadKey(input, key) {
-  return Object.prototype.hasOwnProperty.call(asObject(input), key);
-}
-
 function fileModeConfig(config) {
   const cfg = asObject(config);
   return {
@@ -360,15 +228,6 @@ function fileModeConfig(config) {
 
 function isMemoryWikiConfig(wikiConfig: any = {}) {
   return false;
-}
-
-function asString(input, key, defaultValue = '', maxLen = 4096) {
-  const obj = asObject(input);
-  const raw = obj[key];
-  if (raw == null) return defaultValue;
-  const value = String(raw);
-  if (value.length > maxLen) throw new Error(`invalid_payload:${key}_too_long`);
-  return value;
 }
 
 function fileModeManualSearchConfig(config) {
@@ -502,46 +361,6 @@ function localProviderRequestTimeoutMs(config) {
   const raw = Number(config?.provider?.upstreamTimeoutMs || 900000);
   const upstreamTimeoutMs = Number.isFinite(raw) && raw > 0 ? raw : 900000;
   return Math.max(31 * 60 * 1000, upstreamTimeoutMs + 60000);
-}
-
-function asPositiveInt(input, key, defaultValue, maxValue = 10000) {
-  const obj = asObject(input);
-  const raw = obj[key];
-  if (raw == null || raw === '') return defaultValue;
-  const n = Number(raw);
-  if (!Number.isFinite(n) || n <= 0) throw new Error(`invalid_payload:${key}`);
-  return Math.min(Math.floor(n), maxValue);
-}
-
-function asNonNegativeInt(input, key, defaultValue = 0, maxValue = 10000) {
-  const obj = asObject(input);
-  const raw = obj[key];
-  if (raw == null || raw === '') return defaultValue;
-  const n = Number(raw);
-  if (!Number.isFinite(n) || n < 0) throw new Error(`invalid_payload:${key}`);
-  return Math.min(Math.floor(n), maxValue);
-}
-
-function asStringArray(input, key, maxItems = 64, maxLen = 256) {
-  const obj = asObject(input);
-  const raw = obj[key];
-  if (raw == null) return undefined;
-  if (!Array.isArray(raw)) throw new Error(`invalid_payload:${key}`);
-  return raw
-    .slice(0, maxItems)
-    .map((v) => String(v || ''))
-    .map((v) => v.slice(0, maxLen));
-}
-
-function asObjectArray(input, key, maxItems = 1000, maxJsonChars = 2 * 1024 * 1024) {
-  const obj = asObject(input);
-  const raw = obj[key];
-  if (raw == null) return undefined;
-  if (!Array.isArray(raw)) throw new Error(`invalid_payload:${key}`);
-  const rows = raw.slice(0, maxItems).map((row) => asObject(row));
-  const json = JSON.stringify(rows);
-  if (json.length > maxJsonChars) throw new Error(`invalid_payload:${key}_too_large`);
-  return JSON.parse(json);
 }
 
 function compactAgenticConversationText(value, maxChars = 12000) {
@@ -920,40 +739,14 @@ function startWikiSearchProjectionProcess(jobData, onMessage, onError, onExit) {
   return emitter;
 }
 
-function addPrepareRagTimings(result, startedAt, mode = 'worker') {
-  if (result?.ragTrace && typeof result.ragTrace === 'object') {
-    const totalMs = Date.now() - startedAt;
-    const timings = result.ragTrace.timings && typeof result.ragTrace.timings === 'object'
-      ? result.ragTrace.timings
-      : {};
-    result.ragTrace = {
-      ...result.ragTrace,
-      timings: {
-        ...timings,
-        provider_worker_mode: mode,
-        provider_worker_total_ms: totalMs,
-        provider_worker_overhead_ms: Math.max(0, totalMs - Number(timings.total_ms || 0))
-      }
-    };
-  }
-  return result;
-}
-
 function runRagWorkerForPrepare(workerData, signal, options: any = {}) {
-  return (async () => {
-    if (signal?.aborted) throw createAbortError(signal.reason || 'rag_prepare_aborted');
-    const startedAt = Date.now();
-    const externalPayloadPromise = prepareMcpRagPayload(workerData, {
-      signal,
-      createMcpClient: options.createMcpClient
-    });
-    const result = await buildRagResult(workerData, {
-      externalPayloadPromise,
-      ...(typeof options.searchWikiDocs === 'function' ? { searchWikiDocs: options.searchWikiDocs } : {})
-    });
-    if (signal?.aborted) throw createAbortError(signal.reason || 'rag_prepare_aborted');
-    return addPrepareRagTimings(result, startedAt, 'inline_rerank');
-  })();
+  return prepareRag(workerData, {
+    signal,
+    abortReason: 'rag_prepare_aborted',
+    mode: 'inline_rerank',
+    createMcpClient: options.createMcpClient,
+    ...(typeof options.searchWikiDocs === 'function' ? { searchWikiDocs: options.searchWikiDocs } : {})
+  });
 }
 
 function isJobCanceledError(err) {
@@ -1724,138 +1517,7 @@ function registerIpc({
     };
   });
 
-  ipcMain.handle('prompt:get', async (_event, payload) => {
-    const p = asObject(payload);
-    const id = asString(p, 'id', '', 256).trim();
-    return {
-      id: normalizePromptId(id),
-      content: loadPrompt(id)
-    };
-  });
-
-  ipcMain.handle('database:meta', async () => {
-    return estimateAppDbMemory(dataRoot, getAppliedConfig());
-  });
-
-  ipcMain.handle('database:flush', async (_event, payload) => {
-    const p = asObject(payload);
-    return {
-      ok: true,
-      skipped: 'app_lifecycle_only',
-      forceRequested: Boolean(p.force),
-      estimate: estimateAppDbMemory(dataRoot, getAppliedConfig())
-    };
-  });
-
-  ipcMain.handle('database:maintenance', async (_event, payload) => {
-    const p = asObject(payload);
-    const out = runAppDbMaintenance(dataRoot, getAppliedConfig(), {
-      revisionKeepLatestPerDoc: Number(p.revisionKeepLatestPerDoc || 0) || undefined,
-      eventRetentionDays: Number(p.eventRetentionDays || 0) || undefined,
-      eventKeepMin: Number.isFinite(Number(p.eventKeepMin)) ? Number(p.eventKeepMin) : undefined,
-      historyRetentionDays: Number(p.historyRetentionDays || 0) || undefined,
-      historyKeepThreads: Number.isFinite(Number(p.historyKeepThreads)) ? Number(p.historyKeepThreads) : undefined,
-      historyMessagesPerThread: Number(p.historyMessagesPerThread || 0) || undefined,
-      vacuum: p.vacuum !== false
-    });
-    const flushed = { ok: true, skipped: 'app_lifecycle_only', bytes: 0 };
-    return { ...out, flushed };
-  });
-
-  ipcMain.handle('app:preview-html-snippet', async (event, payload) => {
-    const p = asObject(payload);
-    const html = typeof p.html === 'string' ? p.html : '';
-    if (!html.trim()) throw new Error('html_preview_required');
-    const bytes = Buffer.byteLength(html, 'utf8');
-    if (bytes > HTML_PREVIEW_MAX_BYTES) throw new Error('html_preview_too_large');
-    const title = asString(p, 'title', 'HTML Preview', 120).trim() || 'HTML Preview';
-    const ownerWindow = BrowserWindow.fromWebContents(event.sender);
-    const previewWindow = createHtmlPreviewWindow(ownerWindow, html, title);
-    return {
-      ok: true,
-      windowId: previewWindow.id,
-      bytes
-    };
-  });
-
-  ipcMain.handle('app:select-directory', async (event, payload) => {
-    const p = asObject(payload);
-    const win = BrowserWindow.fromWebContents(event.sender);
-    const options = {
-      title: asString(p, 'title', '폴더 선택', 128).trim() || '폴더 선택',
-      buttonLabel: asString(p, 'buttonLabel', '선택', 64).trim() || '선택',
-      properties: ['openDirectory']
-    };
-    const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
-    if (result.canceled || !result.filePaths?.[0]) {
-      return { canceled: true, path: '' };
-    }
-    return { canceled: false, path: result.filePaths[0] };
-  });
-
-  ipcMain.handle('app:select-file', async (event, payload) => {
-    const p = asObject(payload);
-    const win = BrowserWindow.fromWebContents(event.sender);
-    const options = {
-      title: asString(p, 'title', 'Select file', 128).trim() || 'Select file',
-      buttonLabel: asString(p, 'buttonLabel', 'Select', 64).trim() || 'Select',
-      filters: Array.isArray(p.filters) ? p.filters : [{ name: 'ZIP files', extensions: ['zip'] }],
-      properties: ['openFile']
-    };
-    const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
-    if (result.canceled || !result.filePaths?.[0]) {
-      return { canceled: true, path: '' };
-    }
-    return { canceled: false, path: result.filePaths[0] };
-  });
-
-  ipcMain.handle('app:select-save-file', async (event, payload) => {
-    const p = asObject(payload);
-    const win = BrowserWindow.fromWebContents(event.sender);
-    const options = {
-      title: asString(p, 'title', 'Save file', 128).trim() || 'Save file',
-      buttonLabel: asString(p, 'buttonLabel', 'Save', 64).trim() || 'Save',
-      defaultPath: asString(p, 'defaultPath', '', 4096).trim(),
-      filters: Array.isArray(p.filters) ? p.filters : [{ name: 'ZIP files', extensions: ['zip'] }]
-    };
-    const result = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options);
-    if (result.canceled || !result.filePath) {
-      return { canceled: true, path: '' };
-    }
-    return { canceled: false, path: result.filePath };
-  });
-
-  ipcMain.handle('app:open-path-in-explorer', async (_event, payload) => {
-    const p = asObject(payload);
-    const rawPath = asString(p, 'path', '', 4096).trim();
-    if (!rawPath) throw new Error('path_required');
-    const targetPath = path.resolve(rawPath);
-    let stat;
-    try {
-      stat = fs.statSync(targetPath);
-    } catch {
-      throw new Error(`path_not_found:${targetPath}`);
-    }
-    if (stat.isDirectory()) {
-      const error = await shell.openPath(targetPath);
-      if (error) throw new Error(`open_path_failed:${targetPath}:${error}`);
-      return { ok: true, path: targetPath };
-    }
-    shell.showItemInFolder(targetPath);
-    return { ok: true, path: targetPath };
-  });
-
-  ipcMain.handle('app:open-help', async () => {
-    const manualPath = path.resolve(__dirname, '..', 'manual.md');
-    const target = fs.existsSync(manualPath)
-      ? manualPath
-      : 'https://github.com/keinus/local_client#readme';
-    const error = target.startsWith('https://')
-      ? await shell.openExternal(target).then(() => '')
-      : await shell.openPath(target);
-    if (error) throw new Error(`open_help_failed:${error}`);
-    return { ok: true };
-  });
+  registerSystemIpc({ ipcMain, dataRoot, getAppliedConfig });
 
   ipcMain.handle('agentic:open-workspace-in-explorer', async (_event, payload) => {
     const targetPath = agenticWorkspaceRootFromPayload(payload);

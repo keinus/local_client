@@ -18,8 +18,15 @@ function collect(pattern, text) {
 async function main() {
   const repoRoot = path.join(__dirname, '..', '..');
   const ipcPath = path.join(repoRoot, 'src', 'ipc.ts');
+  const ipcModuleDir = path.join(repoRoot, 'src', 'ipc');
   const preloadPath = path.join(repoRoot, 'preload.ts');
-  const ipcText = fs.readFileSync(ipcPath, 'utf8');
+  const ipcText = [
+    fs.readFileSync(ipcPath, 'utf8'),
+    ...fs.readdirSync(ipcModuleDir)
+      .filter((name) => name.endsWith('.ts'))
+      .sort()
+      .map((name) => fs.readFileSync(path.join(ipcModuleDir, name), 'utf8'))
+  ].join('\n');
   const preloadText = fs.readFileSync(preloadPath, 'utf8');
 
   const handles = collect(/ipcMain\.handle\('([^']+)'/g, ipcText);

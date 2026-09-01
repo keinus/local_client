@@ -10,7 +10,7 @@ const { compactHitsForContext, normalizeCompactionSettings } = require('./contex
 const { normalizeError } = require('./errors');
 const { installEmbeddingHost } = require('./embeddingHost');
 const { installWikiSearchProjectionHost } = require('./wikiSearchProjectionHost');
-const { buildChatCompletionUrls, fetchModelCatalog, fallbackModelCatalog, modelCatalogPayload } = require('./modelCatalog');
+const { buildChatCompletionUrls } = require('./modelCatalog');
 const { normalizeApiPaths, sameApiPath } = require('./apiPaths');
 const { completionFinishReason, isLengthFinishReason, textContinuationMessages } = require('./llmClient');
 const { resolveOpenAiModelProfile } = require('./openAiModelProfile');
@@ -20,11 +20,6 @@ const { shiftSseFrames, extractSseDataLines } = require('./sse');
 const { contextWindowState, contextWindowTooLargeError, traceForContextWindow } = require('./contextWindow/requestPreflight');
 const { sanitizeChatAttachmentMetadata } = require('./attachmentStore');
 const { assistantPartsFromMessage, messageReasoningText, textFromTextPartsOnly } = require('./thinkingContent');
-const {
-  createWikiDoc,
-  updateWikiDoc,
-  getWikiDoc
-} = require('./wikiStore');
 const { auditCitations } = require('./citationAudit');
 const { createAgenticRunId, summarizeAgenticEvents } = require('./agentic/agenticLoop');
 const { executeAgenticRun } = require('./agentic/agenticRunService');
@@ -34,8 +29,9 @@ const { saveWorkspaceAgenticRun } = require('./agentic/workspaceHistory');
 const { formatPrompt } = require('./promptResources');
 const { buildRagResult } = require('./workers/ragWorker');
 const { runRagWorkerOnce: runRagWorkerOnceBase } = require('./ragWorkerRunner');
-const { prepareMcpRagPayload } = require('./mcpRagSearch');
+const { addRagPreparationTimings, prepareRag } = require('./ragPreparationService');
 const { parseJsonSafe, extractJsonObjectFromText } = require('./jsonParsing');
+const { tryHandleProviderRestRoute } = require('./provider/routes/restRoutes');
 
 const MAX_CHAT_CONTINUATIONS = 3;
 const MAX_RAG_DOC_TOP_K = 100;
@@ -2430,22 +2426,7 @@ async function completeLongContextRagSynthesis({
 }
 
 function addProviderWorkerTimings(result, startedAt, mode = 'worker') {
-  if (result?.ragTrace && typeof result.ragTrace === 'object') {
-    const workerTotalMs = Date.now() - startedAt;
-    const timings = result.ragTrace.timings && typeof result.ragTrace.timings === 'object'
-      ? result.ragTrace.timings
-      : {};
-    result.ragTrace = {
-      ...result.ragTrace,
-      timings: {
-        ...timings,
-        provider_worker_mode: mode,
-        provider_worker_total_ms: workerTotalMs,
-        provider_worker_overhead_ms: Math.max(0, workerTotalMs - Number(timings.total_ms || 0))
-      }
-    };
-  }
-  return result;
+  return addRagPreparationTimings(result, startedAt, mode);
 }
 
 function runRagWorkerOnce(workerData, signal) {
@@ -2621,11 +2602,12 @@ function runReusableRagWorker(workerData, signal) {
 }
 
 async function runRagWorker(workerData, signal, options: any = {}) {
-  const externalPayloadPromise = prepareMcpRagPayload(workerData, {
+  return await prepareRag(workerData, {
     signal,
+    abortReason: 'rag_worker_aborted',
+    mode: 'inline_memory',
     createMcpClient: options.createMcpClient
   });
-  return runRagInProviderProcess(workerData, signal, { externalPayloadPromise });
 }
 
 function normalizeRateLimit(value) {
@@ -2729,154 +2711,30 @@ function startProviderServer(options) {
     const pathname = requestPathname(req.url);
     res.setHeader('X-Request-Id', reqId);
 
-    if (req.method === 'GET' && sameApiPath(pathname, live.apiPaths.providerModelsPath)) {
-      const auth = req.headers.authorization || '';
-      if (auth !== `Bearer ${providerKey}`) {
-        onLog(`req_id=${reqId} auth_failed`);
-        jsonError(res, 401, 'Invalid API key', 'invalid_api_key');
-        return;
+    const handledRestRoute = await tryHandleProviderRestRoute({
+      req,
+      res,
+      reqId,
+      live,
+      pathname,
+      server,
+      host,
+      providerKey,
+      dataRoot,
+      onLog,
+      runInternalWikiQuery,
+      http: {
+        assertLocalRestRequest,
+        jsonError,
+        readBody,
+        writeJson
+      },
+      validation: {
+        validateWikiRestDocBody,
+        validateWikiRestQueryBody
       }
-
-      if (!live.upstreamBaseUrl) {
-        writeJson(res, 200, modelCatalogPayload(fallbackModelCatalog(live.defaultModelId), live.defaultModelId));
-        return;
-      }
-
-      try {
-        const result = await fetchModelCatalog({
-          baseUrl: live.upstreamBaseUrl,
-          token: live.upstreamToken,
-          timeoutMs: live.upstreamTimeoutMs,
-          apiPaths: live.apiPaths
-        });
-        writeJson(res, 200, modelCatalogPayload(result.models, live.defaultModelId));
-      } catch (err) {
-        onLog(`req_id=${reqId} models_error=${err.message}`);
-        if (String(err?.message || '') === 'upstream_timeout') {
-          jsonError(res, 504, 'Upstream timeout', 'upstream_timeout', 'api_error');
-          return;
-        }
-        jsonError(res, 502, 'Upstream error', 'upstream_bad_response', 'api_error');
-      }
-      return;
-    }
-
-    if (req.method === 'POST' && sameApiPath(pathname, live.apiPaths.providerWikiDocsPath)) {
-      const local = assertLocalRestRequest(req);
-      if (!local.ok) {
-        onLog(`req_id=${reqId} wiki_rest_rejected code=${local.code}`);
-        jsonError(res, local.status, local.message, local.code);
-        return;
-      }
-      let body;
-      try {
-        body = await readBody(req, live.maxBodyBytes);
-      } catch (err) {
-        onLog(`req_id=${reqId} wiki_docs_parse_error code=${err.code || 'internal_error'}`);
-        jsonError(res, err.status || 500, err.message || 'Internal error', err.code || 'internal_error');
-        return;
-      }
-      const validation = validateWikiRestDocBody(body);
-      if (!validation.ok) {
-        onLog(`req_id=${reqId} wiki_docs_validation_error code=${validation.code}`);
-        jsonError(res, validation.status, validation.message, validation.code);
-        return;
-      }
-      try {
-        const existing = getWikiDoc(dataRoot, validation.docPath, { wiki: live.wikiConfig });
-        if (existing && existing.layer !== 'wiki') {
-          jsonError(res, 409, 'Existing path is not a wiki document', 'wiki_path_conflict');
-          return;
-        }
-        if (validation.mode === 'create' && existing) {
-          jsonError(res, 409, 'Wiki document already exists', 'wiki_doc_exists');
-          return;
-        }
-        if (validation.mode === 'update' && !existing) {
-          jsonError(res, 404, 'Wiki document not found', 'wiki_doc_not_found');
-          return;
-        }
-        if (validation.mode === 'skip' && existing) {
-          writeJson(res, 200, { ok: true, action: 'skipped', doc: existing });
-          return;
-        }
-        const doc = existing
-          ? updateWikiDoc(dataRoot, validation.docPath, validation.docInput, { wiki: live.wikiConfig })
-          : createWikiDoc(dataRoot, validation.docInput, { wiki: live.wikiConfig });
-        if (doc?.status === 'split_required') {
-          writeJson(res, 413, { ok: false, status: 'split_required', candidates: doc.candidates || [] });
-          return;
-        }
-        writeJson(res, existing ? 200 : 201, {
-          ok: true,
-          action: existing ? 'updated' : 'created',
-          doc
-        });
-      } catch (err) {
-        onLog(`req_id=${reqId} wiki_docs_error=${err.message}`);
-        jsonError(res, 400, err.message || 'Wiki document write failed', 'wiki_doc_write_failed');
-      }
-      return;
-    }
-
-    if (req.method === 'POST' && sameApiPath(pathname, live.apiPaths.providerWikiQueryPath)) {
-      const local = assertLocalRestRequest(req);
-      if (!local.ok) {
-        onLog(`req_id=${reqId} wiki_rest_rejected code=${local.code}`);
-        jsonError(res, local.status, local.message, local.code);
-        return;
-      }
-      let body;
-      try {
-        body = await readBody(req, live.maxBodyBytes);
-      } catch (err) {
-        onLog(`req_id=${reqId} wiki_query_parse_error code=${err.code || 'internal_error'}`);
-        jsonError(res, err.status || 500, err.message || 'Internal error', err.code || 'internal_error');
-        return;
-      }
-      const validation = validateWikiRestQueryBody(body, live);
-      if (!validation.ok) {
-        onLog(`req_id=${reqId} wiki_query_validation_error code=${validation.code}`);
-        jsonError(res, validation.status, validation.message, validation.code);
-        return;
-      }
-      const controller = new AbortController();
-      const abortByClient = () => {
-        if (!controller.signal.aborted) controller.abort('client_disconnected');
-      };
-      req.on('aborted', abortByClient);
-      res.on('close', () => {
-        if (!res.writableEnded) abortByClient();
-      });
-      try {
-        const result = await runInternalWikiQuery({
-          server,
-          host,
-          providerKey,
-          live,
-          query: validation.query,
-          topK: validation.topK,
-          signal: controller.signal
-        });
-        writeJson(res, 200, {
-          ok: true,
-          answer: result.answer,
-          citations: result.citations,
-          citationAudit: result.citationAudit,
-          ragTrace: result.ragTrace,
-          completionId: String(result.payload?.id || ''),
-          model: String(result.payload?.model || live.defaultModelId || ''),
-          usage: result.payload?.usage || null
-        });
-      } catch (err) {
-        onLog(`req_id=${reqId} wiki_query_error=${err.message}`);
-        if (err?.name === 'AbortError' || String(err?.message || '').includes('client_disconnected')) {
-          return;
-        }
-        jsonError(res, err.status || 502, err.message || 'Wiki query failed', err.code || 'wiki_query_failed', 'api_error');
-      }
-      return;
-    }
+    });
+    if (handledRestRoute) return;
 
     if (req.method !== 'POST' || !sameApiPath(pathname, live.apiPaths.providerChatCompletionsPath)) {
       jsonError(res, 404, 'Not found', 'not_found');

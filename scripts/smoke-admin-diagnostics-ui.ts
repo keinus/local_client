@@ -26,7 +26,13 @@ function main() {
   const operationsPageText = rendererSourceText(rendererSources, 'renderer/features/admin/pages/operations.ts');
   const recordsPageText = rendererSourceText(rendererSources, 'renderer/features/admin/pages/records.ts');
   const htmlText = readRepoFile('renderer', 'index.html');
-  const ipcText = readRepoFile('src', 'ipc.ts');
+  const ipcText = [
+    readRepoFile('src', 'ipc.ts'),
+    ...fs.readdirSync(path.join(repoRoot, 'src', 'ipc'))
+      .filter((name) => name.endsWith('.ts'))
+      .sort()
+      .map((name) => readRepoFile('src', 'ipc', name))
+  ].join('\n');
   const preloadText = readRepoFile('preload.ts');
   const adminCss = readRepoFile('renderer', 'styles-v3', '70-admin.css');
   const responsiveStylesText = readRepoFile('renderer', 'styles-v3', '90-responsive.css');

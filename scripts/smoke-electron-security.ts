@@ -13,8 +13,15 @@ function has(text, snippet) {
 function main() {
   const mainPath = path.join(__dirname, '..', '..', 'main.ts');
   const ipcPath = path.join(__dirname, '..', '..', 'src', 'ipc.ts');
+  const ipcModuleDir = path.join(__dirname, '..', '..', 'src', 'ipc');
   const text = fs.readFileSync(mainPath, 'utf8');
-  const ipcText = fs.readFileSync(ipcPath, 'utf8');
+  const ipcText = [
+    fs.readFileSync(ipcPath, 'utf8'),
+    ...fs.readdirSync(ipcModuleDir)
+      .filter((name) => name.endsWith('.ts'))
+      .sort()
+      .map((name) => fs.readFileSync(path.join(ipcModuleDir, name), 'utf8'))
+  ].join('\n');
 
   assert(has(text, 'contextIsolation: true'), 'contextIsolation must be true');
   assert(has(text, 'nodeIntegration: false'), 'nodeIntegration must be false');
