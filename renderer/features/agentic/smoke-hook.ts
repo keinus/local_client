@@ -139,8 +139,12 @@ function createAgenticSmokeHook(dependencies: any = {}) {
           agenticRunIdValue(run),
           Math.max(0, Number(run?.lastSequence || run?.last_sequence || 0) || 0)
         ]));
-        renderViews();
-        updateView();
+        if (input.preserveMessages === true) {
+          renderAgenticView({ preserveMessages: true, refreshRunId: selectedRunId });
+        } else {
+          renderViews();
+          updateView();
+        }
         return this.snapshot();
       },
       completeRun(run) {

@@ -700,6 +700,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     const runs = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
     const segmentCacheByRunId = new Map();
     root.querySelectorAll('[data-agentic-live-thinking], [data-agentic-segment-markdown]').forEach((host) => {
+      if (host.closest('[data-agentic-preserved-render="true"]')) return;
       const runId = String(host.dataset.agenticSegmentRunId || host.dataset.agenticLiveThinkingRunId || '').trim();
       const run = runs.find((row) => agenticRunIdValue(row) === runId) || activeAgenticRun();
       const resolvedRunId = agenticRunIdValue(run, runId || 'active');
@@ -800,6 +801,120 @@ function createAgenticTranscriptView(dependencies: any = {}) {
       .find((node) => String(node.dataset.agenticTranscriptStep || '0') === key) || null;
   }
 
+  function guardAgenticReplacementHeight(currentNode, nextNode, frameCount = 3, options: any = {}) {
+    if (!currentNode || !nextNode) return;
+    const currentHeight = Math.ceil(Number(currentNode.getBoundingClientRect?.().height || 0));
+    if (currentHeight <= 0) return;
+    nextNode.style.minHeight = `${currentHeight}px`;
+    nextNode.dataset.agenticHeightGuard = 'true';
+    if (options.persistent === true) return;
+    let remaining = Math.max(1, Math.min(8, Number(frameCount || 3)));
+    const release = () => {
+      if (!nextNode.isConnected) return;
+      remaining -= 1;
+      if (remaining > 0) {
+        window.requestAnimationFrame(release);
+        return;
+      }
+      nextNode.style.removeProperty('min-height');
+      delete nextNode.dataset.agenticHeightGuard;
+      scheduleAgenticLivePostMutation();
+    };
+    window.requestAnimationFrame(release);
+  }
+
+  function preserveAgenticLiveTranscriptSegments(currentAssistant, nextAssistant) {
+    if (!currentAssistant || !nextAssistant) return [];
+    const currentSegments = [...currentAssistant.querySelectorAll('.agentic-transcript-step > .agentic-transcript-segment[data-agentic-segment-id]')];
+    const nextSegments = [...nextAssistant.querySelectorAll('.agentic-transcript-step > .agentic-transcript-segment[data-agentic-segment-id]')];
+    const preservedSegments = [];
+    nextSegments.forEach((nextSegment) => {
+      const segmentId = String(nextSegment.dataset.agenticSegmentId || '').trim();
+      const segmentKind = String(nextSegment.dataset.agenticSegmentKind || '').trim();
+      if (!segmentId || !['assistant_text', 'reasoning'].includes(segmentKind)) return;
+      const currentSegment = currentSegments.find((candidate) => (
+        String(candidate.dataset.agenticSegmentId || '').trim() === segmentId &&
+        String(candidate.dataset.agenticSegmentKind || '').trim() === segmentKind
+      ));
+      if (!currentSegment) return;
+      const hostSelector = segmentKind === 'reasoning'
+        ? '[data-agentic-segment-markdown="reasoning"]'
+        : '[data-agentic-segment-markdown="assistant"]';
+      const currentHost = currentSegment.querySelector(hostSelector);
+      const nextHost = nextSegment.querySelector(hostSelector);
+      if (!currentHost || !nextHost || currentHost.dataset.agenticLivePlain !== 'true') return;
+      if (String(currentHost.textContent || '') !== String(nextHost.textContent || '')) return;
+      if (segmentKind === 'reasoning' && nextHost.dataset.agenticLiveThinking !== 'true') return;
+
+      if (segmentKind === 'reasoning') {
+        const liveThinking = nextHost.dataset.agenticLiveThinking === 'true';
+        currentHost.dataset.agenticLiveThinking = liveThinking ? 'true' : 'false';
+        const currentState = currentSegment.querySelector('.message-think-state');
+        const nextState = nextSegment.querySelector('.message-think-state');
+        if (liveThinking && !currentState && nextState) {
+          currentSegment.querySelector('.message-think-summary')?.appendChild(nextState);
+        } else if (!liveThinking) {
+          currentState?.remove();
+        }
+      } else if (nextHost.dataset.agenticLiveOutput === 'true') {
+        currentHost.dataset.agenticLiveOutput = 'true';
+      } else {
+        currentHost.dataset.agenticLiveOutput = 'settled';
+      }
+
+      if (nextSegment.dataset.agenticSegmentLive === 'true') {
+        currentSegment.dataset.agenticSegmentLive = 'true';
+      } else {
+        delete currentSegment.dataset.agenticSegmentLive;
+      }
+      currentSegment.dataset.agenticPreservedRender = 'true';
+      nextSegment.replaceWith(currentSegment);
+      preservedSegments.push(currentSegment);
+    });
+    return preservedSegments;
+  }
+
+  function mountAgenticLatestLiveSegment(box, run, kind) {
+    if (!box || !run) return null;
+    const runId = agenticRunIdValue(run);
+    const isActive = isAgenticRunLive(run);
+    if (!runId || !isActive) return null;
+    const segments = agenticRunTranscriptSegments(run, { active: true });
+    const segment = [...segments].reverse().find((row) => agenticSegmentKind(row) === kind);
+    if (!segment) return null;
+    const transcriptHost = [...box.querySelectorAll('[data-agentic-transcript-run-id]')]
+      .find((node) => String(node.getAttribute('data-agentic-transcript-run-id') || '') === runId) || null;
+    if (!transcriptHost) return null;
+    const step = Number(segment?.step || 0) || 0;
+    let stepHost = agenticTranscriptStepHost(transcriptHost, step);
+    if (!stepHost) {
+      stepHost = document.createElement('div');
+      stepHost.className = 'agentic-transcript-step';
+      stepHost.setAttribute('data-agentic-transcript-step', String(step));
+      transcriptHost.appendChild(stepHost);
+    }
+    const template = document.createElement('template');
+    template.innerHTML = renderAgenticTranscriptSegment(segment, run, true, {
+      liveOutput: kind === 'assistant_text',
+      liveThinking: kind === 'reasoning'
+    }).trim();
+    const nextNode = template.content.firstElementChild;
+    if (!nextNode) return null;
+    const currentNode = [...stepHost.querySelectorAll(':scope > [data-agentic-segment-id]')]
+      .find((node) => String(node.getAttribute('data-agentic-segment-id') || '') === String(segment.id || '')) || null;
+    if (currentNode) {
+      guardAgenticReplacementHeight(currentNode, nextNode, 3, { persistent: true });
+      unmountAgenticLiveThinkingMarkdownHosts(currentNode);
+      currentNode.replaceWith(nextNode);
+    } else {
+      stepHost.appendChild(nextNode);
+    }
+    renderAgenticLiveThinkingMarkdownHosts(nextNode);
+    return kind === 'reasoning'
+      ? nextNode.querySelector('[data-agentic-live-thinking="true"]')
+      : nextNode.querySelector('[data-agentic-live-output="true"]');
+  }
+
   function agenticStructuredGroupNode(transcriptHost, type, step) {
     if (!transcriptHost) return null;
     const key = type === 'context_compression'
@@ -884,6 +999,13 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     template.innerHTML = renderAgenticConversationRun(run, agenticRunIdValue(activeRun, 'pending')).trim();
     const nextNodes = [...template.content.children];
     if (!nextNodes.length) return false;
+    const currentAssistant = currentNodes.find((node) => String(node.dataset.agenticRunMessageRole || '') === 'assistant');
+    const nextAssistant = nextNodes.find((node) => String(node.dataset.agenticRunMessageRole || '') === 'assistant');
+    const runIsLive = isAgenticRunLive(run);
+    guardAgenticReplacementHeight(currentAssistant, nextAssistant, 3, { persistent: runIsLive });
+    const preservedSegments = runIsLive
+      ? preserveAgenticLiveTranscriptSegments(currentAssistant, nextAssistant)
+      : [];
     currentNodes.forEach((node) => unmountAgenticLiveThinkingMarkdownHosts(node));
     const fragment = template.content;
     if (currentNodes.length) {
@@ -894,6 +1016,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
       box.appendChild(fragment);
     }
     nextNodes.forEach((node) => renderAgenticLiveThinkingMarkdownHosts(node));
+    preservedSegments.forEach((node) => delete node.dataset.agenticPreservedRender);
     renderTodoPanelMount();
     restoreAgenticOutputAfterMutation(scrollEl, {
       shouldStickToBottom,
@@ -1056,7 +1179,6 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     const maxTop = scrollMaxTop(el);
     markAgenticProgrammaticScroll(el, maxTop);
     scrollScrollableToBottom(el);
-    restoreScrollablePosition(el, maxTop);
     syncAgenticOutputScrollAfterRender(el, true);
   }
 
@@ -1175,7 +1297,6 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     if (typeof MutationObserver !== 'undefined') {
       agenticOutputMutationObserver = new MutationObserver(() => {
         if (!state.agenticPinnedToBottom) return;
-        pinAgenticOutputToBottom(scrollEl);
         scheduleAgenticLivePostMutation();
       });
       agenticOutputMutationObserver.observe(scrollEl, {
@@ -1269,7 +1390,11 @@ function createAgenticTranscriptView(dependencies: any = {}) {
       }
       patched = true;
     }
-    if (patched) scheduleAgenticLivePostMutation();
+    if (patched) {
+      const target = agenticOutputScrollElement(document.getElementById('agenticMessages'));
+      if (target && state.agenticPinnedToBottom) pinAgenticOutputToBottom(target);
+      scheduleAgenticLivePostMutation();
+    }
   }
 
   function queueAgenticLiveDeltaPatch(kind, runId, attemptId, host, text) {
@@ -1332,11 +1457,17 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     const scrollEl = agenticOutputScrollElement(box);
     const shouldStickToBottom = Boolean(state.agenticPinnedToBottom);
     const previousScrollTop = Number(scrollEl?.scrollTop || state.agenticScrollTop || 0);
-    let output = box.querySelector('[data-agentic-live-output]');
+    let output = box.querySelector('[data-agentic-live-output="true"]');
     let renderedFromState = false;
+    let mountedLiveSegment = false;
+    if (!output) {
+      output = mountAgenticLatestLiveSegment(box, run, 'assistant_text');
+      renderedFromState = Boolean(output);
+      mountedLiveSegment = renderedFromState;
+    }
     if (!output) {
       if (!renderAgenticRunMessagesFromState(id)) renderAgenticMessages();
-      output = box.querySelector('[data-agentic-live-output]');
+      output = box.querySelector('[data-agentic-live-output="true"]');
       renderedFromState = true;
     }
     if (!output) {
@@ -1348,6 +1479,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     if (!renderedFromState) {
       queueAgenticLiveDeltaPatch('output', id, options.attemptId, output, chunk);
     }
+    if (mountedLiveSegment && shouldStickToBottom) pinAgenticOutputToBottom(scrollEl);
     scheduleAgenticLivePostMutation();
     return true;
   }
@@ -1365,6 +1497,12 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     const previousScrollTop = Number(scrollEl?.scrollTop || state.agenticScrollTop || 0);
     let output = findAgenticLiveThinkingHost(box, run);
     let renderedFromState = false;
+    let mountedLiveSegment = false;
+    if (!output) {
+      output = mountAgenticLatestLiveSegment(box, run, 'reasoning');
+      renderedFromState = Boolean(output);
+      mountedLiveSegment = renderedFromState;
+    }
     if (!output) {
       if (!renderAgenticRunMessagesFromState(id)) renderAgenticMessages();
       output = findAgenticLiveThinkingHost(box, run);
@@ -1379,6 +1517,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     if (!renderedFromState) {
       queueAgenticLiveDeltaPatch('reasoning', id, options.attemptId, output, chunk);
     }
+    if (mountedLiveSegment && shouldStickToBottom) pinAgenticOutputToBottom(scrollEl);
     scheduleAgenticLivePostMutation();
     return true;
   }
@@ -1387,8 +1526,28 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     agenticOutputMutationObserver?.disconnect();
     agenticOutputMutationObserver = null;
     const box = document.getElementById('agenticMessages');
-    if (box) box.remove();
+    if (box) {
+      box.dataset.agenticDetachedScrollTop = String(Number(box.scrollTop || 0));
+      box.dataset.agenticDetachedPinned = state.agenticPinnedToBottom ? 'true' : 'false';
+      box.remove();
+    }
     return box;
+  }
+
+  function restoreAgenticMessagesAfterViewRender(box) {
+    if (!box) return;
+    const previousScrollTop = Math.max(0, Number(box.dataset.agenticDetachedScrollTop || state.agenticScrollTop || 0));
+    const shouldStickToBottom = box.dataset.agenticDetachedPinned === 'true';
+    delete box.dataset.agenticDetachedScrollTop;
+    delete box.dataset.agenticDetachedPinned;
+    if (shouldStickToBottom) {
+      pinAgenticOutputToBottom(box);
+      return;
+    }
+    const targetTop = Math.max(0, Math.min(previousScrollTop, scrollMaxTop(box)));
+    markAgenticProgrammaticScroll(box, targetTop);
+    restoreScrollablePosition(box, targetTop);
+    syncAgenticOutputScrollAfterRender(box, false);
   }
 
   function snapshotRenderCounters() {
@@ -1408,6 +1567,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     renderMessages: renderAgenticMessages,
     unmountMessages: unmountAgenticMessages,
     detachMessagesForViewRender: detachAgenticMessagesForViewRender,
+    restoreMessagesAfterViewRender: restoreAgenticMessagesAfterViewRender,
     appendLiveOutput: appendAgenticLiveOutput,
     appendLiveThinking: appendAgenticLiveThinking,
     patchStructuredEventGroup: patchAgenticStructuredEventGroup,

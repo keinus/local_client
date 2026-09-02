@@ -39,6 +39,7 @@ function createAgenticView(dependencies: any = {}) {
   } = transcript;
   const {
     detachMessagesForViewRender: detachAgenticMessagesForViewRender,
+    restoreMessagesAfterViewRender: restoreAgenticMessagesAfterViewRender,
     unmountMessages: unmountAgenticMessages,
     renderRunMessagesFromState: renderAgenticRunMessagesFromState,
     renderMessages: renderAgenticMessages,
@@ -539,9 +540,11 @@ function createAgenticView(dependencies: any = {}) {
     const rows = agenticApprovalRowsForRun(run, state.agenticApprovals);
     const nextId = String(rows[0]?.id || '');
     if (nextId && nextId !== focusedApprovalId) {
-      queueMicrotask(() => document.querySelector(`[data-agentic-approval-id="${CSS.escape(nextId)}"]`)?.focus());
+      queueMicrotask(() => focusElementWithoutScroll(
+        document.querySelector(`[data-agentic-approval-id="${CSS.escape(nextId)}"]`)
+      ));
     } else if (!nextId && focusedApprovalId) {
-      queueMicrotask(() => document.querySelector('[data-agentic-run-header]')?.focus({ preventScroll: true }));
+      queueMicrotask(() => focusElementWithoutScroll(document.querySelector('[data-agentic-run-header]')));
     }
     focusedApprovalId = nextId;
   }
@@ -600,7 +603,10 @@ function createAgenticView(dependencies: any = {}) {
     `;
     if (preservedMessages) {
       const placeholder = document.getElementById('agenticMessages');
-      if (placeholder) placeholder.replaceWith(preservedMessages);
+      if (placeholder) {
+        placeholder.replaceWith(preservedMessages);
+        restoreAgenticMessagesAfterViewRender(preservedMessages);
+      }
     }
     resizePrompt();
     renderAgenticAttachmentPreview();

@@ -2526,6 +2526,213 @@ function buildMobileNavExpression() {
   `;
 }
 
+function buildScrollStabilityExpression() {
+  return `
+    (async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const waitFor = async (predicate, timeoutMs = 10000) => {
+        const started = performance.now();
+        while (performance.now() - started < timeoutMs) {
+          const value = predicate();
+          if (value) return value;
+          await wait(25);
+        }
+        throw new Error('scroll_stability_timeout');
+      };
+      await waitFor(() => window.__agenticSmokeRender && window.ChatMarkdownViewer?.renderMarkdown);
+
+      let frameLabel = 'idle';
+      const readFrame = () => {
+        const box = document.getElementById('agenticMessages');
+        const assistant = box?.querySelector(':scope > .message.assistant');
+        const transcript = assistant?.querySelector('[data-agentic-transcript-run-id]');
+        return {
+          label: frameLabel,
+          scrollTop: Math.round(Number(box?.scrollTop || 0)),
+          maxTop: Math.round(Math.max(0, Number(box?.scrollHeight || 0) - Number(box?.clientHeight || 0))),
+          distanceFromBottom: Math.round(Math.max(0, Number(box?.scrollHeight || 0) - Number(box?.scrollTop || 0) - Number(box?.clientHeight || 0))),
+          assistantHeight: Math.round(Number(assistant?.getBoundingClientRect?.().height || 0)),
+          transcriptHeight: Math.round(Number(transcript?.getBoundingClientRect?.().height || 0)),
+          assistantMinHeight: String(assistant?.style?.minHeight || ''),
+          livePlainCount: Number(assistant?.querySelectorAll?.('[data-agentic-live-plain="true"]')?.length || 0)
+        };
+      };
+      const captureFrames = async (mutate, settleMs = 800) => {
+        const frames = [];
+        let active = true;
+        const tick = () => {
+          frames.push(readFrame());
+          if (active) requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+        await mutate();
+        await wait(settleMs);
+        active = false;
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+        return frames;
+      };
+      const summarizeFrames = (frames, baseline = null) => {
+        const scrollDeltas = frames.slice(1).map((row, index) => row.scrollTop - frames[index].scrollTop).filter((delta) => Math.abs(delta) > 1);
+        const maxTopDeltas = frames.slice(1).map((row, index) => row.maxTop - frames[index].maxTop).filter((delta) => Math.abs(delta) > 1);
+        let directionReversals = 0;
+        for (let index = 1; index < scrollDeltas.length; index += 1) {
+          if (Math.sign(scrollDeltas[index]) !== Math.sign(scrollDeltas[index - 1])) directionReversals += 1;
+        }
+        const baselineTop = Number(baseline?.scrollTop || frames[0]?.scrollTop || 0);
+        return {
+          frameCount: frames.length,
+          directionReversals,
+          negativeScrollDeltas: scrollDeltas.filter((delta) => delta < -1),
+          negativeMaxTopDeltas: maxTopDeltas.filter((delta) => delta < -1),
+          negativeTransitions: frames.slice(1).map((row, index) => ({
+            label: row.label,
+            scrollDelta: row.scrollTop - frames[index].scrollTop,
+            maxTopDelta: row.maxTop - frames[index].maxTop,
+            from: frames[index],
+            to: row
+          })).filter((row) => row.scrollDelta < -1 || row.maxTopDelta < -1),
+          maxDeviationFromBaseline: Math.max(0, ...frames.map((row) => Math.abs(row.scrollTop - baselineTop))),
+          maxDistanceFromBottom: Math.max(0, ...frames.map((row) => row.distanceFromBottom)),
+          start: frames[0] || null,
+          end: frames[frames.length - 1] || null
+        };
+      };
+
+      const longText = Array.from({ length: 260 }, (_, index) =>
+        'scroll stability baseline ' + String(index).padStart(3, '0')
+      ).join('\\n');
+      const baseEvents = [
+        { type: 'step_start', step: 1 },
+        { type: 'step_text_delta', step: 1, text: longText }
+      ];
+      const structuralEvents = [
+        { type: 'step_start', step: 2 },
+        { type: 'reasoning_delta', step: 2, reasoning: '## 판단\\n\\n- 첫 번째 확인\\n- 두 번째 확인' },
+        { type: 'step_text_delta', step: 2, text: '\\n\\n두 번째 단계의 LLM 응답을 추가합니다.' },
+        { type: 'model_step', step: 2, output: { finish_reason: 'tool_calls', tool_calls: 1 } },
+        { type: 'tool_start', step: 2, tool: 'terminal', callId: 'scroll-stability-call', input: { command: 'npm test' } },
+        { type: 'tool_delta', step: 2, tool: 'terminal', callId: 'scroll-stability-call', output: { stream: 'stdout', text: 'running\\n' } },
+        { type: 'tool_result', step: 2, tool: 'terminal', callId: 'scroll-stability-call', output: { ok: true, stdout: 'done' } },
+        { type: 'step_finish', step: 2, finishReason: 'tool-calls' },
+        { type: 'step_start', step: 3 },
+        { type: 'step_text_delta', step: 3, text: '\\n\\n세 번째 단계의 LLM 응답을 append 합니다.' }
+      ];
+      const run = {
+        runId: 'agentic_scroll_stability',
+        threadId: 'agentic-scroll-stability-thread',
+        status: 'running',
+        prompt: 'agentic scroll stability smoke',
+        agenticEvents: baseEvents
+      };
+      window.__agenticSmokeRender.renderRuns({
+        threadId: run.threadId,
+        selectedRunId: run.runId,
+        activeRunId: run.runId,
+        running: true,
+        runs: [run]
+      });
+      let box = await waitFor(() => document.getElementById('agenticMessages'));
+      box.style.height = '360px';
+      box.style.minHeight = '0';
+      box.style.maxHeight = '360px';
+      await wait(300);
+      window.__agenticSmokeRender.resetScroll();
+      box.scrollTop = box.scrollHeight;
+      box.dispatchEvent(new Event('scroll'));
+      await wait(100);
+      const beforeCounters = window.__agenticSmokeRender.snapshot();
+      const structuralFrames = await captureFrames(async () => {
+        for (const [index, event] of structuralEvents.entries()) {
+          frameLabel = String(index) + ':' + event.type;
+          window.__agenticSmokeRender.appendEvent(event);
+          await wait(45);
+        }
+        frameLabel = 'structural-settle';
+      }, 900);
+      const afterCounters = window.__agenticSmokeRender.snapshot();
+
+      box = document.getElementById('agenticMessages');
+      box.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -240 }));
+      box.scrollTop = Math.round((box.scrollHeight - box.clientHeight) * 0.45);
+      box.dispatchEvent(new Event('scroll'));
+      await wait(150);
+      const approvalBefore = readFrame();
+      const approvalEvent = {
+        type: 'tool_result',
+        step: 3,
+        tool: 'terminal',
+        input: { command: 'npm test' },
+        output: {
+          ok: false,
+          approval_required: true,
+          approvalId: 'agentic_scroll_stability_approval',
+          operation: 'terminal'
+        }
+      };
+      const approvalFrames = await captureFrames(async () => {
+        frameLabel = 'approval-render';
+        window.__agenticSmokeRender.renderRuns({
+          threadId: run.threadId,
+          selectedRunId: run.runId,
+          activeRunId: run.runId,
+          running: false,
+          preserveMessages: true,
+          approvals: [{
+            id: 'agentic_scroll_stability_approval',
+            runId: run.runId,
+            status: 'pending',
+            operation: 'terminal',
+            summary: 'terminal: npm test'
+          }],
+          approvalsLoaded: true,
+          runs: [{
+            ...run,
+            status: 'waiting_approval',
+            agenticEvents: [...baseEvents, ...structuralEvents, approvalEvent]
+          }]
+        });
+        frameLabel = 'approval-settle';
+      }, 900);
+      const approvalAfter = readFrame();
+      return {
+        title: document.title,
+        url: location.href,
+        bodyTextLength: String(document.body?.innerText || '').length,
+        frameworkOverlayPresent: Boolean(document.querySelector('vite-error-overlay, nextjs-portal, #webpack-dev-server-client-overlay')),
+        structural: summarizeFrames(structuralFrames),
+        approval: summarizeFrames(approvalFrames, approvalBefore),
+        approvalBefore,
+        approvalAfter,
+        approvalFocused: document.activeElement?.getAttribute?.('data-agentic-approval-id') === 'agentic_scroll_stability_approval',
+        partialRenderDelta: Number(afterCounters?.partialRenderCount || 0) - Number(beforeCounters?.partialRenderCount || 0),
+        fullRenderDelta: Number(afterCounters?.fullRenderCount || 0) - Number(beforeCounters?.fullRenderCount || 0)
+      };
+    })();
+  `;
+}
+
+function assertScrollStability(snapshot) {
+  assert(snapshot?.title === '개인 기록', `unexpected scroll stability page title: ${snapshot?.title}`);
+  assert(String(snapshot?.url || '').includes('/build/renderer/index.html'), `unexpected scroll stability page URL: ${snapshot?.url}`);
+  assert(Number(snapshot?.bodyTextLength || 0) > 100, `scroll stability page should not be blank, got ${snapshot?.bodyTextLength}`);
+  assert(snapshot?.frameworkOverlayPresent === false, 'framework error overlay should not be visible');
+  assert((snapshot?.structural?.negativeScrollDeltas || []).length === 0,
+    `append-only structural events should not move the pinned transcript upward: ${JSON.stringify(snapshot?.structural)}`);
+  assert((snapshot?.structural?.negativeMaxTopDeltas || []).length === 0,
+    `append-only structural events should not collapse transcript height between frames: ${JSON.stringify(snapshot?.structural)}`);
+  assert(Number(snapshot?.structural?.directionReversals || 0) === 0,
+    `append-only structural events should not reverse scroll direction: ${JSON.stringify(snapshot?.structural)}`);
+  assert(Number(snapshot?.structural?.maxDistanceFromBottom || 0) <= 2,
+    `pinned transcript should remain at the bottom while streaming: ${JSON.stringify(snapshot?.structural)}`);
+  assert(Number(snapshot?.approval?.maxDeviationFromBaseline || 0) <= 2,
+    `approval focus should not move an explicitly positioned reader: ${JSON.stringify(snapshot?.approval)}`);
+  assert(Math.abs(Number(snapshot?.approvalAfter?.scrollTop || 0) - Number(snapshot?.approvalBefore?.scrollTop || 0)) <= 2,
+    `approval render should preserve the reader position, got before=${snapshot?.approvalBefore?.scrollTop} after=${snapshot?.approvalAfter?.scrollTop}`);
+  assert(snapshot?.approvalFocused === true, 'approval card should retain accessible focus without scrolling');
+  assert(Number(snapshot?.fullRenderDelta || 0) === 0,
+    `stream events should not trigger a full transcript render, got ${snapshot?.fullRenderDelta}`);
+}
+
 function buildArtifactPreviewExpression() {
   return `
     (async () => {
@@ -2663,6 +2870,7 @@ async function main() {
       const completionOnly = process.argv.includes('--completion-only');
       const approvalOnly = process.argv.includes('--approval-only');
       const eventScrollOnly = process.argv.includes('--event-scroll-only');
+      const scrollStabilityOnly = process.argv.includes('--scroll-stability-only');
       const errorGroupOnly = process.argv.includes('--error-group-only');
       const finalReplayOnly = process.argv.includes('--final-replay-only');
       const contextCompressionOnly = process.argv.includes('--context-compression-only');
@@ -2860,11 +3068,22 @@ async function main() {
         console.log(JSON.stringify({ ok: true, focusedWorkspace: snapshots, terminalStates, screenshotPaths }));
         return;
       }
+      if (scrollStabilityOnly) {
+        const scrollStabilitySnapshot = await client.evaluate(buildScrollStabilityExpression());
+        assertScrollStability(scrollStabilitySnapshot);
+        const screenshotDir = String(process.env.LOCAL_CLIENT_SMOKE_SCREENSHOT_DIR || '').trim();
+        const screenshotPaths = screenshotDir
+          ? [await captureFocusedWorkspaceScreenshot(client, screenshotDir, 'scroll-stability-1440')]
+          : [];
+        console.log(JSON.stringify({ ok: true, scrollStabilitySnapshot, screenshotPaths }));
+        return;
+      }
       const focusedMode = process.argv.some((arg) => [
         '--approval-only',
         '--completion-only',
         '--error-group-only',
         '--event-scroll-only',
+        '--scroll-stability-only',
         '--final-replay-only',
         '--context-compression-only',
         '--recovery-only',
@@ -2970,7 +3189,7 @@ async function main() {
         assert(result.sameMessageBox === true, 'completing a run should preserve the Agentic message container');
         assert(result.priorNodePreservedAfterFirstDelta === true, 'the first current-run delta should not remount an earlier failed run');
         assert(result.firstDeltaFullRenderDelta === 0, `the first current-run delta should not trigger a full thread render, got ${result.firstDeltaFullRenderDelta}`);
-        assert(result.firstDeltaPartialRenderDelta >= 1, `the first current-run delta should create its host in place, got ${result.firstDeltaPartialRenderDelta}`);
+        assert(result.firstDeltaPartialRenderDelta === 0, `the first current-run delta should mount only its live segment, got ${result.firstDeltaPartialRenderDelta} partial renders`);
         assert(result.priorNodePreserved === true, 'completing a run should not remount an earlier failed run');
         assert(result.priorMarker === 'same-node', 'earlier run DOM state should survive current-run completion');
         assert(result.fullRenderDelta === 0, `completion should not trigger a full thread render, got ${result.fullRenderDelta}`);

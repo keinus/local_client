@@ -879,11 +879,6 @@
   min-width: 0;
   align-self: start;
   margin: 0;
-  content-visibility: auto;
-  contain-intrinsic-size: auto 40px;
-}
-
-#view-agentic .agentic-transcript-segment.agentic-segment-text {
   content-visibility: visible;
   contain-intrinsic-size: none;
 }
@@ -1024,7 +1019,7 @@
   line-height: var(--chat-prose-line-height, 1.68);
 }
 
-#view-agentic .agentic-live-output[data-agentic-live-output='true'] {
+#view-agentic .agentic-live-output[data-agentic-live-plain='true'] {
   white-space: pre-wrap;
 }
 
