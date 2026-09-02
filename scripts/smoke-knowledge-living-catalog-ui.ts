@@ -532,7 +532,7 @@ async function run(port) {
     captures.push(await capture(client, 'knowledge-catalog-light-390x844.png'));
 
     const chatHandoff = await exerciseChatHandoff(client);
-    assert(chatHandoff.activeView === 'workspace' && chatHandoff.prompt.includes('개인 지식 도서관 전체'), `Chat handoff lost its library context:${JSON.stringify(chatHandoff)}`);
+    assert(chatHandoff.activeView === 'workspace' && chatHandoff.prompt.includes('개인 Knowledge Base 전체'), `Chat handoff lost its Knowledge Base context:${JSON.stringify(chatHandoff)}`);
     assert(chatHandoff.prompt.includes('검색 설계의 핵심 원칙은 무엇인가요?'), `Chat handoff lost the question draft:${JSON.stringify(chatHandoff)}`);
     assert(chatHandoff.focused, `Chat handoff did not focus the composer:${JSON.stringify(chatHandoff)}`);
 

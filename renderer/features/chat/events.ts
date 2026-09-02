@@ -22,6 +22,7 @@ function bindChatEvents({
     renderModelSelect,
     syncWorkspaceStatusPanel,
     setWorkspaceConversationRailOpen,
+    setWorkspaceChatTab,
     setWorkspaceContextOpen,
     setWorkspaceComposerMenuOpen,
     isWorkspaceConversationDrawer,
@@ -56,18 +57,26 @@ function bindChatEvents({
 
   const workspaceViewHost = document.getElementById('view-workspace');
   workspaceViewHost.addEventListener('click', async (event) => {
+    const tab = event.target.closest('[data-workspace-chat-tab]');
+    if (tab) {
+      setWorkspaceChatTab(tab.dataset.workspaceChatTab);
+      return;
+    }
+    if (event.target.closest('[data-conversation-find-open="workspace"]')) {
+      setWorkspaceChatTab('conversation');
+    }
     const contextTarget = event.target.closest('[data-workspace-context-target]');
     if (contextTarget) {
       setWorkspaceComposerMenuOpen(false);
       setWorkspaceContextOpen(true, String(contextTarget.dataset.workspaceContextTarget || ''));
       return;
     }
-    const threadNavigationTarget = event.target.closest('#newThreadBtn, #threadList [data-thread-id]');
+    const threadNavigationTarget = event.target.closest('#newThreadBtn, #newConversationBtn, #threadList [data-thread-id]');
     if (threadNavigationTarget && (state.sending || Number(state.chatAttachmentPendingCount || 0) > 0)) {
       showChatNotice(state.sending ? '응답이 끝난 뒤 스레드를 변경할 수 있습니다.' : '첨부 처리가 끝난 뒤 스레드를 변경할 수 있습니다.', 'warning');
       return;
     }
-    if (event.target.closest('#newThreadBtn')) {
+    if (event.target.closest('#newThreadBtn, #newConversationBtn')) {
       state.historyRefreshGeneration = Math.max(0, Number(state.historyRefreshGeneration || 0)) + 1;
       state.threadId = createNewThreadId();
       state.messages = [];
@@ -81,7 +90,7 @@ function bindChatEvents({
       renderWorkspaceSidebar();
       renderWorkspaceConversation({ forceScrollToBottom: true, forceScrollFromAnyPosition: true });
       renderStatusSummary();
-      showChatNotice(`새 스레드 생성: ${state.threadId}`, 'neutral');
+      showChatNotice('', 'neutral');
       focusElementWithoutScroll(workspacePromptElement());
       await persistActiveThreadId(state.threadId);
       return;
@@ -93,8 +102,8 @@ function bindChatEvents({
     if (!nextThreadId) return;
     if (nextThreadId === state.threadId) {
       if (isWorkspaceConversationDrawer()) {
-        focusElementWithoutScroll(workspacePromptElement());
         setWorkspaceConversationRailOpen(false);
+        focusElementWithoutScroll(workspacePromptElement());
       }
       return;
     }
@@ -105,8 +114,8 @@ function bindChatEvents({
     state.chatAttachments = [];
     clearPendingStream();
     if (isWorkspaceConversationDrawer()) {
-      focusElementWithoutScroll(workspacePromptElement());
       setWorkspaceConversationRailOpen(false);
+      focusElementWithoutScroll(workspacePromptElement());
     }
     renderWorkspaceSidebar();
     renderWorkspaceConversation({ forceScrollToBottom: true, forceScrollFromAnyPosition: true });
@@ -119,6 +128,30 @@ function bindChatEvents({
     renderWorkspaceSidebar();
   });
   workspaceViewHost.addEventListener('keydown', (event) => {
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && String(event.key).toLowerCase() === 'f') {
+      setWorkspaceChatTab('conversation');
+    }
+    const tab = event.target.closest('[data-workspace-chat-tab]');
+    if (tab && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
+      event.preventDefault();
+      const next = event.key === 'Home' ? 'conversation' : event.key === 'End' ? 'sources'
+        : tab.dataset.workspaceChatTab === 'conversation' ? 'sources' : 'conversation';
+      setWorkspaceChatTab(next);
+      document.querySelector(`[data-workspace-chat-tab="${next}"]`)?.focus();
+      return;
+    }
+    if (event.key === 'Tab' && state.workspaceConversationDrawerOpen) {
+      const rail = document.getElementById('workspaceConversationRail');
+      const controls = Array.from(rail.querySelectorAll('button:not(:disabled), input:not(:disabled), [tabindex="0"]'))
+        .filter((node) => node.getClientRects().length);
+      const first = controls[0];
+      const last = controls[controls.length - 1];
+      if ((event.shiftKey && document.activeElement === first) || (!event.shiftKey && document.activeElement === last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first)?.focus();
+      }
+      return;
+    }
     if (event.key !== 'Escape') return;
     if (state.workspaceComposerMenuOpen) {
       event.preventDefault();
@@ -142,6 +175,9 @@ function bindChatEvents({
   document.getElementById('workspaceModelSelect').addEventListener('change', (event) => {
     state.model = String(event.target.value || '').trim() || fallbackModelId();
     syncChatControls();
+  });
+  document.getElementById('workspacePresetSelect')?.addEventListener('change', (event) => {
+    applySessionPreset(event.target.value);
   });
   document.getElementById('sessionRagEnabled').addEventListener('change', (event) => {
     state.ragEnabled = Boolean(event.target.checked);

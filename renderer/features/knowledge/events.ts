@@ -165,6 +165,40 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     });
   };
 
+  function returnFromKnowledgeReader() {
+    if (state.view !== 'knowledge' && document.body?.dataset?.activeView !== 'knowledge') return false;
+    if (state.knowledgeSurface !== 'reader' || state.knowledgeAddData?.open) return false;
+    if (!confirmWikiSourceNavigation('', { force: true })) return true;
+    const snapshot = returnToKnowledgeCatalog?.();
+    clearWikiEditorMode();
+    layout.toggleDocumentInfo?.(false);
+    renderKnowledgeWorkbench();
+    const restoreCatalogPosition = () => {
+      const scroll = host.querySelector('.knowledge-catalog-scroll');
+      if (scroll) scroll.scrollTop = Math.max(0, Number(snapshot?.scrollTop || 0));
+      const focusPath = String(snapshot?.focusedPath || '');
+      const row = focusPath ? [...host.querySelectorAll('[data-wiki-catalog-open]')]
+        .find((item) => String(item.dataset?.wikiCatalogOpen || '') === focusPath) : null;
+      (row || host.querySelector('#knowledgeCatalogTitle'))?.focus?.();
+    };
+    resizeHost.requestAnimationFrame?.(() => {
+      restoreCatalogPosition();
+      resizeHost.requestAnimationFrame?.(restoreCatalogPosition);
+    });
+    return true;
+  }
+
+  const handleReaderBackInput = (event) => {
+    const keyboardBack = event.type === 'keydown'
+      && (event.key === 'BrowserBack' || event.key === 'GoBack' || event.code === 'BrowserBack'
+        || (event.altKey && (event.key === 'ArrowLeft' || event.code === 'ArrowLeft')));
+    const mouseBack = (event.type === 'auxclick' || event.type === 'mousedown') && Number(event.button) === 3;
+    if (!keyboardBack && !mouseBack) return;
+    if (!returnFromKnowledgeReader()) return;
+    event.preventDefault?.();
+    event.stopPropagation?.();
+  };
+
   const synchronizeWikiDocumentSearch = (input) => {
     const draft = String(input?.value || '');
     const query = draft.trim();
@@ -204,6 +238,11 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
 
   boundKnowledgeHosts.add(host);
   resizeHost.addEventListener('chat:citation-click', revealKnowledgeCitationSource, true);
+  resizeHost.addEventListener('app:navigate-back', returnFromKnowledgeReader);
+  resizeHost.addEventListener('popstate', returnFromKnowledgeReader);
+  resizeHost.addEventListener('keydown', handleReaderBackInput, true);
+  resizeHost.addEventListener('auxclick', handleReaderBackInput, true);
+  resizeHost.addEventListener('mousedown', handleReaderBackInput, true);
   host.addEventListener('scroll', handleKnowledgeTreeScroll, { passive: true, capture: true });
   host.addEventListener('scroll', (event) => {
     const catalogScroll = event.target.closest?.('.knowledge-catalog-scroll');
@@ -704,7 +743,6 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
       state.knowledgeNavKey = 'collection';
       state.knowledgeActiveCollectionPath = String(collectionButton.dataset.knowledgeCollection || '');
       state.knowledgeSurface = 'catalog';
-      state.knowledgeCatalogScrollTop = 0;
       clearWikiEditorMode();
       layout.toggleDocumentInfo?.(false);
       renderKnowledgeWorkbench();
@@ -722,23 +760,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     }
     const backToCatalogButton = event.target.closest('[data-knowledge-back-catalog]');
     if (backToCatalogButton) {
-      if (!confirmWikiSourceNavigation('', { force: true })) return;
-      const snapshot = returnToKnowledgeCatalog?.();
-      clearWikiEditorMode();
-      layout.toggleDocumentInfo?.(false);
-      renderKnowledgeWorkbench();
-      const restoreCatalogPosition = () => {
-        const scroll = host.querySelector('.knowledge-catalog-scroll');
-        if (scroll) scroll.scrollTop = Math.max(0, Number(snapshot?.scrollTop || 0));
-        const focusPath = String(snapshot?.focusedPath || '');
-        const row = focusPath ? [...host.querySelectorAll('[data-wiki-catalog-open]')]
-          .find((item) => String(item.dataset?.wikiCatalogOpen || '') === focusPath) : null;
-        (row || host.querySelector('#knowledgeCatalogTitle'))?.focus?.();
-      };
-      resizeHost.requestAnimationFrame?.(() => {
-        restoreCatalogPosition();
-        resizeHost.requestAnimationFrame?.(restoreCatalogPosition);
-      });
+      returnFromKnowledgeReader();
       return;
     }
     const catalogRow = event.target.closest('[data-wiki-catalog-open]');

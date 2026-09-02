@@ -1663,7 +1663,7 @@ function createKnowledgeController({
     const question = String(state.knowledgeQueryDraft || '').trim();
     const selected = wikiDocByPath(state.wikiSelectedPath);
     const collectionPath = String(state.knowledgeActiveCollectionPath || '').trim();
-    let contextLine = '개인 지식 도서관 전체를 참고해 주세요.';
+    let contextLine = '개인 Knowledge Base 전체를 참고해 주세요.';
     if (state.knowledgeSurface === 'reader' && selected?.path) {
       contextLine = `참고 Wiki: ${selected.path}${selected.title ? ` (${selected.title})` : ''}`;
     } else if (state.knowledgeNavKey === 'collection' && collectionPath) {

@@ -712,7 +712,8 @@ async function main() {
       const upstreamSummary = summarizeUpstreamRequest(upstreamRequest);
       assert(upstreamSummary.url.includes('/v1/chat/completions'), `expected upstream chat completion request: ${JSON.stringify(upstreamSummary)}`);
       assert(upstreamSummary.model === 'gpt-4o-mini', `expected smoke model in upstream payload: ${JSON.stringify(upstreamSummary)}`);
-      assert(upstreamSummary.stream === false, `expected non-stream upstream payload: ${JSON.stringify(upstreamSummary)}`);
+      // The provider collects upstream SSE even when the renderer requests a non-stream reply.
+      assert(upstreamSummary.stream === true, `expected streaming upstream transport: ${JSON.stringify(upstreamSummary)}`);
       assert(upstreamSummary.userContentIsArray === true, `mixed text/image attachments should send multi-part user content: ${JSON.stringify(upstreamSummary)}`);
       assert(upstreamSummary.textPartCount === 1, `expected one text content part: ${JSON.stringify(upstreamSummary)}`);
       assert(upstreamSummary.imagePartCount === 1, `expected one image_url content part: ${JSON.stringify(upstreamSummary)}`);

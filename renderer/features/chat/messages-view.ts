@@ -11,6 +11,7 @@ const {
   buildRagCitationMap
 } = require('../../shared/citations');
 const { shouldKeepScrollAtBottom } = require('../../shared/dom');
+const { conversationSourceGroups, createChatSourcesView } = require('./sources-view');
 
 function createChatMessagesView({
   state,
@@ -23,6 +24,7 @@ function createChatMessagesView({
   knowledgePorts,
   showNotice: showChatNotice
 }) {
+  const sourcesView = createChatSourcesView();
   const { pendingMessagesForThread } = history;
   const {
     messageRagTrace,
@@ -161,7 +163,7 @@ function createChatMessagesView({
           toggle.type = 'button';
           toggle.className = 'chat-source-strip-toggle';
           toggle.dataset.chatSourceToggle = '';
-          toggle.textContent = `출처 ${citations.length}개`;
+          toggle.textContent = `출처 ${citations.length}개 보기`;
           toggle.setAttribute('aria-expanded', 'false');
           const body = document.createElement('div');
           body.id = `chatSourceStripBody-${index}`;
@@ -252,6 +254,14 @@ function createChatMessagesView({
   }
 
   function setChatCitationFeedback(citationId, text, tone = 'neutral', messageKey = '') {
+    const group = Array.from(document.querySelectorAll('[data-chat-source-message-key]'))
+      .find((node) => node.dataset.chatSourceMessageKey === messageKey);
+    const panelFeedback = group?.querySelector('.chat-source-feedback');
+    if (panelFeedback) {
+      panelFeedback.textContent = String(text || '');
+      panelFeedback.hidden = !text;
+      panelFeedback.className = `chat-source-feedback ${['warning', 'danger'].includes(tone) ? tone : 'neutral'}`;
+    }
     const source = revealChatCitationSource(citationId, messageKey);
     const strip = source?.closest('[data-chat-source-strip]')
       || (!String(messageKey || '').trim() ? document.querySelector('#chatMessages [data-chat-source-strip]') : null);
@@ -452,6 +462,7 @@ function createChatMessagesView({
     const forceScrollToBottom = Boolean(options.forceScrollToBottom) &&
       (Boolean(options.forceScrollFromAnyPosition) || shouldKeepScrollAtBottom(scrollEl, 24));
     const combined = [...state.messages, ...pendingMessagesForThread(state.threadId)];
+    sourcesView.render(conversationSourceGroups(combined, messageRagTrace, chatMessageKey));
     const hasStreamingMessage = combined.some((msg) => Boolean(msg?.streaming));
     const shouldStickToBottom = hasStreamingMessage &&
       (state.workspaceChatPinnedToBottom || shouldKeepScrollAtBottom(scrollEl, 24));

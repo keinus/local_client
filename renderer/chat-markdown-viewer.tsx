@@ -360,7 +360,18 @@ function pickResponsiveLayout(width) {
 
 function applyResponsiveLayout(container, width) {
   if (!container) return pickResponsiveLayout(width);
-  const layout = pickResponsiveLayout(width || container.clientWidth || container.getBoundingClientRect().width || 0);
+  const availableWidth = width || container.clientWidth || container.getBoundingClientRect().width || 0;
+  const layout = pickResponsiveLayout(availableWidth);
+  if (container.closest('.workspace-focus-canvas')) {
+    // Chat's full-width reading canvas owns its gutters. Keep the responsive
+    // metrics consistent with that layout without changing other viewers.
+    layout.assistantMaxWidth = `${availableWidth}px`;
+    layout.userMaxWidth = `${availableWidth}px`;
+    const proseInset = window.innerWidth <= 760 ? 14 : 56;
+    layout.proseMaxWidth = `${Math.max(0, availableWidth - proseInset)}px`;
+    layout.proseSize = window.innerWidth > 1440 ? '18px' : '16px';
+    layout.proseLineHeight = '1.75';
+  }
   container.dataset.layout = layout.name;
   container.style.setProperty('--assistant-message-max-width', layout.assistantMaxWidth);
   container.style.setProperty('--user-message-max-width', layout.userMaxWidth);

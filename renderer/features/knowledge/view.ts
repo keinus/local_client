@@ -51,7 +51,7 @@ function createKnowledgeView(dependencies: any = {}) {
       <section class="panel knowledge-shell-panel">
         <div class="knowledge-shell-header">
           <div class="knowledge-shell-toolbar">
-            <div class="knowledge-shell-title"><h1>지식 도서관</h1></div>
+            <div class="knowledge-shell-title"><h1>Knowledge Base</h1></div>
             <div id="knowledgeGlobalSearch" class="knowledge-global-search"></div>
             <div id="knowledgeHeaderMeta" class="knowledge-header-meta" aria-live="polite"></div>
             <div class="knowledge-shell-action-buttons">
@@ -1288,7 +1288,7 @@ function createKnowledgeView(dependencies: any = {}) {
     const globalSearch = document.getElementById('knowledgeGlobalSearch');
     if (globalSearch) {
       if (state.knowledgeTab === 'wiki') {
-        globalSearch.innerHTML = `<label class="field"><span class="wiki-ui-icon knowledge-global-search-icon" aria-hidden="true">&#xE721;</span><span class="sr-only">지식 도서관 검색</span><input id="wikiDocSearch" data-wiki-search-input value="${escAttr(state.wikiDocSearchDraft)}" placeholder="지식 도서관 전체에서 검색 (제목, 내용, 태그, 출처)" role="combobox" aria-autocomplete="list" aria-controls="knowledgeCatalogTable" aria-activedescendant="${state.wikiSearchActiveIndex >= 0 ? `wikiSearchResult-${state.wikiSearchActiveIndex}` : ''}" aria-expanded="${String(Boolean(String(state.wikiDocSearch || '').trim()))}" /></label>`;
+        globalSearch.innerHTML = `<label class="field"><span class="wiki-ui-icon knowledge-global-search-icon" aria-hidden="true">&#xE721;</span><span class="sr-only">Knowledge Base 검색</span><input id="wikiDocSearch" data-wiki-search-input value="${escAttr(state.wikiDocSearchDraft)}" placeholder="Knowledge Base 전체에서 검색 (제목, 내용, 태그, 출처)" role="combobox" aria-autocomplete="list" aria-controls="knowledgeCatalogTable" aria-activedescendant="${state.wikiSearchActiveIndex >= 0 ? `wikiSearchResult-${state.wikiSearchActiveIndex}` : ''}" aria-expanded="${String(Boolean(String(state.wikiDocSearch || '').trim()))}" /></label>`;
       } else {
         globalSearch.innerHTML = `<label class="field"><span class="wiki-ui-icon knowledge-global-search-icon" aria-hidden="true">&#xE721;</span><span class="sr-only">Source 검색</span><input id="wikiRawSearch" value="${escAttr(state.wikiRawSearchDraft)}" placeholder="Source 검색" /></label>`;
       }

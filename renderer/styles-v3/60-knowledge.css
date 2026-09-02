@@ -50,7 +50,6 @@
   border-bottom-color: var(--v3-line);
   padding: 0 31px 0 25px;
   background: var(--knowledge-chrome);
-  box-shadow: inset 0 -1px var(--knowledge-line);
 }
 
 .knowledge-shell-toolbar,

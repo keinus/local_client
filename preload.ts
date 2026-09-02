@@ -172,5 +172,10 @@ contextBridge.exposeInMainWorld('appApi', {
     const wrapped = (_event, payload) => listener(payload);
     ipcRenderer.on('app:shutdown-progress', wrapped);
     return () => ipcRenderer.removeListener('app:shutdown-progress', wrapped);
+  },
+  onNavigateBack: (listener) => {
+    const wrapped = () => listener();
+    ipcRenderer.on('app:navigate-back', wrapped);
+    return () => ipcRenderer.removeListener('app:navigate-back', wrapped);
   }
 });

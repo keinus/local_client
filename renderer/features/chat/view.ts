@@ -61,6 +61,9 @@ function createChatView({
   let workspaceConversationRenderFrame = 0;
 
   let workspaceConversationRenderOptions: any = null;
+  let workspaceChatTab = 'conversation';
+  let workspaceChatTabThreadId = '';
+  let workspaceConversationScrollTop = 0;
 
   function mergeWorkspaceConversationRenderOptions(previous: any = {}, next: any = {}) {
     return {
@@ -127,10 +130,24 @@ function createChatView({
   }
 
   function isWorkspaceConversationDrawer() {
-    try {
-      return Boolean(window.matchMedia && window.matchMedia('(max-width: 1024px)').matches);
-    } catch {
-      return false;
+    // History is an overlay at every size; opening it must not shrink the answer.
+    return true;
+  }
+
+  function setWorkspaceChatTab(tab) {
+    const nextTab = tab === 'sources' ? 'sources' : 'conversation';
+    if (nextTab === workspaceChatTab) return;
+    const messages = document.getElementById('chatMessages');
+    if (workspaceChatTab === 'conversation' && nextTab !== workspaceChatTab) {
+      workspaceConversationScrollTop = Number(messages?.scrollTop || 0);
+      state.workspaceChatScrollRestoreToken += 1;
+    }
+    workspaceChatTab = nextTab;
+    syncWorkspaceChromeState();
+    if (nextTab === 'conversation') {
+      window.requestAnimationFrame(() => {
+        if (messages) messages.scrollTop = workspaceConversationScrollTop;
+      });
     }
   }
 
@@ -148,6 +165,20 @@ function createChatView({
     const contextSummary = document.getElementById('workspaceContextSummary');
     const composerMenu = document.getElementById('workspaceComposerMenu');
     const composerMenuButton = document.getElementById('toggleComposerMenuBtn');
+    if (workspaceChatTabThreadId !== state.threadId) {
+      workspaceChatTabThreadId = state.threadId;
+      workspaceChatTab = 'conversation';
+      workspaceConversationScrollTop = 0;
+    }
+    document.querySelectorAll('[data-workspace-chat-tab]').forEach((button) => {
+      const selected = button.dataset.workspaceChatTab === workspaceChatTab;
+      button.setAttribute('aria-selected', String(selected));
+      button.tabIndex = selected ? 0 : -1;
+    });
+    const conversation = document.getElementById('workspaceConversationPanel');
+    const sources = document.getElementById('workspaceSourcesPanel');
+    if (conversation) conversation.hidden = workspaceChatTab !== 'conversation';
+    if (sources) sources.hidden = workspaceChatTab !== 'sources';
 
     if (shell) {
       shell.dataset.railOpen = String(drawerOpen);
@@ -160,6 +191,8 @@ function createChatView({
       rail.setAttribute('aria-hidden', String(railHidden));
       rail.inert = railHidden;
     }
+    const canvas = document.querySelector('.workspace-main-canvas');
+    if (canvas) canvas.inert = drawerOpen;
     if (openRailButton) openRailButton.setAttribute('aria-expanded', String(drawerMode ? drawerOpen : !railCollapsed));
     if (toggleRailButton) toggleRailButton.setAttribute('aria-expanded', String(!railCollapsed));
     if (railScrim) railScrim.hidden = !drawerOpen;
@@ -177,6 +210,13 @@ function createChatView({
       state.workspaceConversationRailCollapsed = !open;
     }
     syncWorkspaceChromeState();
+    if (open) {
+      setWorkspaceContextOpen(false);
+      setWorkspaceComposerMenuOpen(false);
+      window.requestAnimationFrame(() => document.getElementById('threadSearch')?.focus());
+    } else {
+      document.getElementById('openConversationRailBtn')?.focus({ preventScroll: true });
+    }
   }
 
   function setWorkspaceContextOpen(open, focusTarget = '') {
@@ -265,6 +305,7 @@ function createChatView({
   }
 
   function workspaceChatScrollTopBeforeRender(el) {
+    if (workspaceChatTab !== 'conversation') return workspaceConversationScrollTop;
     if (!el) return 0;
     if (state.workspaceChatPinnedToBottom) return Number(el.scrollTop || 0);
     const saved = Number(state.workspaceChatScrollTop);
@@ -278,6 +319,7 @@ function createChatView({
   }
 
   function restoreWorkspaceChatScrollAfterRender(el, options = {}) {
+    if (workspaceChatTab !== 'conversation') return;
     if (!el) return;
     const forceScrollToBottom = Boolean(options.forceScrollToBottom);
     const shouldStickToBottom = Boolean(options.shouldStickToBottom);
@@ -543,7 +585,7 @@ function createChatView({
       promptEl.setAttribute('aria-busy', String(Boolean(state.sending)));
       promptEl.placeholder = state.sending
         ? '응답 생성 중입니다. 다음 메시지를 미리 입력할 수 있습니다. 전송은 응답 완료 후 가능합니다.'
-        : '메시지를 입력하세요. Enter 전송, Shift+Enter 줄바꿈';
+        : '이어서 질문하세요';
     }
 
     const attachmentPending = Number(state.chatAttachmentPendingCount || 0) > 0;
@@ -725,6 +767,8 @@ function createChatView({
     document.querySelectorAll('[data-session-preset]').forEach((button) => {
       button.classList.toggle('active', button.dataset.sessionPreset === activePreset);
     });
+    const select = document.getElementById('workspacePresetSelect');
+    if (select) select.value = activePreset;
   }
 
   function renderModelSelect() {
@@ -894,14 +938,14 @@ function createChatView({
     const workspace = document.getElementById('view-workspace');
     if (!workspace) return;
     workspace.innerHTML = `
-      <div class="workspace-shell workspace-focused-shell" data-rail-open="false" data-rail-collapsed="false" data-context-open="false" data-composer-menu-open="false">
+      <div class="workspace-shell workspace-focused-shell workspace-focus-canvas" data-rail-open="false" data-rail-collapsed="false" data-context-open="false" data-composer-menu-open="false">
         <aside id="workspaceConversationRail" class="workspace-conversation-rail nav-thread-panel" aria-labelledby="workspaceSidebarSectionLabel">
           <div class="workspace-rail-header">
             <div class="workspace-rail-title-row nav-thread-head">
               <h2 id="workspaceSidebarSectionLabel">대화</h2>
               <span class="pill subtle" id="threadCountPill">0개</span>
             </div>
-            <button id="toggleConversationRailBtn" class="ghost-btn workspace-rail-collapse-btn" type="button" aria-expanded="true" aria-controls="workspaceConversationRail">접기</button>
+            <button id="toggleConversationRailBtn" class="ghost-btn workspace-rail-collapse-btn" type="button" aria-expanded="true" aria-controls="workspaceConversationRail">닫기</button>
           </div>
           <div class="nav-actions workspace-rail-actions">
             <button id="newThreadBtn" class="workspace-new-thread-btn" type="button">새 대화</button>
@@ -921,20 +965,28 @@ function createChatView({
 
         <div class="workspace-main-canvas">
           <header class="conversation-stage-head">
-            <button id="openConversationRailBtn" class="ghost-btn conversation-rail-open-btn" type="button" aria-expanded="false" aria-controls="workspaceConversationRail">대화</button>
+            <button id="openConversationRailBtn" class="ghost-btn conversation-rail-open-btn" type="button" aria-expanded="false" aria-controls="workspaceConversationRail"><span class="chat-ui-icon chat-icon-list" aria-hidden="true"></span>대화 목록</button>
             <div class="conversation-title-block">
               <p id="workspaceConversationEyebrow" class="eyebrow">대화</p>
               <h2 id="workspaceConversationTitle">대화</h2>
               <p id="conversationThreadLabel" class="conversation-thread-label">기본 대화 · 0개 메시지</p>
             </div>
             <div class="conversation-head-actions">
-              <button type="button" class="workspace-context-trigger" id="toggleWorkspaceChatControlsBtn" aria-expanded="false" aria-controls="workspaceChatControlsPanel">
-                <span class="workspace-context-label">Context</span>
-                <span id="workspaceContextSummary">Balanced · local-mvp-model · Wiki 20</span>
+              <button type="button" id="newConversationBtn" class="secondary workspace-header-new">+ 새 대화</button>
+              <button type="button" class="workspace-context-trigger" id="toggleWorkspaceChatControlsBtn" aria-label="대화 설정" title="대화 설정" aria-expanded="false" aria-controls="workspaceChatControlsPanel">
+                <span class="chat-ui-icon chat-icon-more" aria-hidden="true"></span>
+                <span id="workspaceContextSummary" class="sr-only"></span>
               </button>
-              ${conversationFindToolbarHtml('workspace')}
             </div>
           </header>
+
+          <div class="workspace-chat-tabs-row">
+            <div class="workspace-chat-tabs" role="tablist" aria-label="대화 보기">
+              <button type="button" id="workspaceConversationTab" role="tab" data-workspace-chat-tab="conversation" aria-selected="true" aria-controls="workspaceConversationPanel">대화</button>
+              <button type="button" id="workspaceSourcesTab" role="tab" data-workspace-chat-tab="sources" aria-selected="false" aria-controls="workspaceSourcesPanel" tabindex="-1">출처 <span id="workspaceSourcesCount">0</span></button>
+            </div>
+            ${conversationFindToolbarHtml('workspace')}
+          </div>
 
           <section id="workspaceChatControlsPanel" class="workspace-context-panel" aria-label="현재 대화 Context" hidden>
             <p id="workspaceContextOwnership" class="workspace-context-ownership">여기서 바꾼 값은 현재 대화에만 적용됩니다.</p>
@@ -951,10 +1003,8 @@ function createChatView({
                 </div>
               </section>
               <section class="workspace-context-section" data-workspace-context-section="model">
-                <label class="field compact-field workspace-session-model-field model-select-field">
-                  <span>모델</span>
-                  <select id="workspaceModelSelect" aria-label="대화 모델"></select>
-                </label>
+                <span class="workspace-runtime-label">모델</span>
+                <p class="workspace-runtime-help">입력창 아래에서 대화 모델을 선택할 수 있습니다.</p>
               </section>
               <section class="workspace-context-section" data-workspace-context-section="sources">
                 <span class="workspace-runtime-label">출처</span>
@@ -990,24 +1040,29 @@ function createChatView({
           </section>
 
           <section class="conversation-panel chat-stage-panel workspace-chat-layout" aria-labelledby="workspaceConversationTitle">
-            <div class="chat-scroll-wrap workspace-message-stage">
+            <div id="workspaceConversationPanel" class="chat-scroll-wrap workspace-message-stage" role="tabpanel" aria-labelledby="workspaceConversationTab">
               <div id="chatMessages" class="messages chat-messages" role="log" aria-label="대화 메시지" aria-live="polite"></div>
             </div>
+            <section id="workspaceSourcesPanel" class="workspace-sources-panel" role="tabpanel" aria-labelledby="workspaceSourcesTab" tabindex="0" hidden></section>
 
             <div class="composer-shell" data-workspace-mode="chat">
               <label class="composer-field">
                 <span id="workspaceComposerLabel" class="composer-label">질문</span>
                 <div id="chatAttachmentPreview" class="chat-attachment-preview hidden"></div>
-                <textarea id="chatPrompt" rows="1" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="질문을 입력하세요"></textarea>
+                <textarea id="chatPrompt" rows="1" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="이어서 질문하세요" aria-description="Enter로 전송, Shift+Enter로 줄바꿈"></textarea>
               </label>
               <span id="chatSystemMessage" class="notice neutral"></span>
               <div class="composer-footer">
                 <div class="workspace-composer-actions">
-                  <button type="button" id="attachChatImageBtn" class="composer-action-btn" aria-label="파일 첨부">첨부</button>
+                  <button type="button" id="attachChatImageBtn" class="composer-action-btn" aria-label="파일 첨부" title="파일 첨부"><span class="chat-ui-icon chat-icon-attach" aria-hidden="true"></span></button>
                   <input id="chatFileInput" type="file" accept="${CHAT_ATTACHMENT_ACCEPT}" multiple hidden />
                   <button type="button" class="composer-action-btn" data-workspace-context-target="sources" aria-controls="workspaceChatControlsPanel">출처</button>
-                  <button type="button" class="composer-action-btn" data-workspace-context-target="mode" aria-controls="workspaceChatControlsPanel">모드</button>
-                  <button type="button" id="toggleComposerMenuBtn" class="composer-action-btn" aria-expanded="false" aria-controls="workspaceComposerMenu">더보기</button>
+                  <select id="workspacePresetSelect" class="workspace-composer-select" aria-label="대화 모드">
+                    <option value="" disabled>사용자 설정</option>
+                    ${Object.keys(sessionPresets).map((key) => `<option value="${escAttr(key)}">${esc(sessionPresetLabels[key] || key)}</option>`).join('')}
+                  </select>
+                  <select id="workspaceModelSelect" class="workspace-composer-select workspace-composer-model" aria-label="대화 모델"></select>
+                  <button type="button" id="toggleComposerMenuBtn" class="composer-action-btn workspace-composer-more" aria-label="입력 메뉴" title="입력 메뉴" aria-expanded="false" aria-controls="workspaceComposerMenu"><span class="chat-ui-icon chat-icon-more" aria-hidden="true"></span></button>
                 </div>
                 <div class="composer-meta">
                   <span id="workspaceComposerMeta" class="composer-tip"></span>
@@ -1040,6 +1095,7 @@ function createChatView({
     isWorkspaceConversationDrawer,
     syncWorkspaceChromeState,
     setWorkspaceConversationRailOpen,
+    setWorkspaceChatTab,
     setWorkspaceContextOpen,
     setWorkspaceComposerMenuOpen,
     workspacePromptMaxHeight,

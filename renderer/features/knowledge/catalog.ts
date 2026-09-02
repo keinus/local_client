@@ -108,7 +108,7 @@ function createKnowledgeCatalog(dependencies: any = {}) {
         <header class="knowledge-library-navigation-head">
           <strong>지식 탐색</strong>
         </header>
-        <nav class="knowledge-library-primary-nav" aria-label="지식 도서관 탐색">
+        <nav class="knowledge-library-primary-nav" aria-label="Knowledge Base 탐색">
           ${navButton('all', '전체 지식', rows.length, '&#xE8A5;')}
           ${navButton('favorites', '즐겨찾기', rows.filter((row) => favoriteSet.has(String(row.path || ''))).length, '&#xE734;')}
           ${navButton('recent', '최근 열람', rows.filter((row) => recentSet.has(String(row.path || ''))).length, '&#xE823;')}
@@ -223,7 +223,7 @@ function createKnowledgeCatalog(dependencies: any = {}) {
     `;
   }
 
-  function renderAskBlock(scopeLabel = '지식 도서관 전체') {
+  function renderAskBlock(scopeLabel = 'Knowledge Base 전체') {
     return `
       <section class="knowledge-utility-section knowledge-ask-section">
         <header><strong>이 지식에 질문하기</strong><span>${esc(scopeLabel)}</span></header>

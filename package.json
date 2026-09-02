@@ -1,6 +1,6 @@
 {
   "name": "personal-archive-desktop",
-  "version": "0.6.35",
+  "version": "0.6.36",
   "private": true,
   "description": "Private Archive desktop app for local private knowledge and cited RAG",
   "main": "build/main.js",
@@ -67,6 +67,7 @@
     "smoke:agentic-history-view": "npm run build:node && node build/scripts/smoke-agentic-history-view.js",
     "smoke:renderer-shell": "npm run build:node && node build/scripts/smoke-renderer-shell.js",
     "smoke:chat-model-sync": "npm run build:node && node build/scripts/smoke-chat-model-sync.js",
+    "smoke:chat-focus-canvas": "npm run build && node build/scripts/smoke-chat-focus-canvas.js",
     "smoke:long-prompt-rendering": "npm run build && node build/scripts/smoke-long-prompt-rendering.js",
     "smoke:knowledge-ui": "npm run build && node build/scripts/smoke-knowledge-wiki-ui.js",
     "smoke:workspace-ui": "npm run build && node build/scripts/smoke-workspace-ui.js --port 9222",

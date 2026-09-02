@@ -376,6 +376,43 @@ async function closeKnowledgeSurface(client, selector, closeSelector) {
   `);
 }
 
+function prepareSnapshotExpression(viewCase) {
+  return `
+    (async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const waitFor = async (label, predicate, timeoutMs = 30000) => {
+        const started = Date.now();
+        while (Date.now() - started < timeoutMs) {
+          const value = predicate();
+          if (value) return value;
+          await wait(100);
+        }
+        throw new Error('wait_timeout:' + label);
+      };
+      const view = ${JSON.stringify(viewCase.key)};
+      const rootSelector = ${JSON.stringify(viewCase.root)};
+      const surfaceSelector = ${JSON.stringify(viewCase.surface)};
+      const headerSelector = ${JSON.stringify(viewCase.header)};
+      const focusSelector = ${JSON.stringify(viewCase.focus)};
+
+      await waitFor('menu-' + view, () => document.querySelector('[data-view="' + view + '"]'));
+      document.querySelector('[data-view="' + view + '"]').click();
+      await waitFor('active-' + view, () => document.body.dataset.activeView === view);
+      await waitFor('root-' + view, () => {
+        const element = document.querySelector(rootSelector);
+        return element && !element.classList.contains('hidden') ? element : null;
+      });
+      await waitFor('surface-' + view, () => document.querySelector(surfaceSelector));
+      await waitFor('header-' + view, () => document.querySelector(headerSelector));
+      await waitFor('focus-' + view, () => {
+        const element = document.querySelector(focusSelector);
+        return element && !element.disabled ? element : null;
+      });
+      return true;
+    })();
+  `;
+}
+
 function snapshotExpression(viewCase) {
   return `
     (async () => {
@@ -396,9 +433,6 @@ function snapshotExpression(viewCase) {
       const focusSelector = ${JSON.stringify(viewCase.focus)};
       const requiredGuardSelectors = ${JSON.stringify(viewCase.requiredGuardSelectors)};
 
-      await waitFor('menu-' + view, () => document.querySelector('[data-view="' + view + '"]'));
-      document.querySelector('[data-view="' + view + '"]').click();
-      await waitFor('active-' + view, () => document.body.dataset.activeView === view);
       const root = await waitFor('root-' + view, () => {
         const element = document.querySelector(rootSelector);
         return element && !element.classList.contains('hidden') ? element : null;
@@ -409,7 +443,6 @@ function snapshotExpression(viewCase) {
         const element = document.querySelector(focusSelector);
         return element && !element.disabled ? element : null;
       });
-      focusControl.focus({ preventScroll: true });
       await wait(80);
 
       const rootStyle = getComputedStyle(root);
@@ -741,6 +774,29 @@ async function runCrossSurface(port) {
         }
         let snapshot;
         try {
+          await client.evaluate(prepareSnapshotExpression(viewCase));
+          await client.send('Input.dispatchKeyEvent', {
+            type: 'keyDown',
+            key: 'Tab',
+            code: 'Tab',
+            windowsVirtualKeyCode: 9,
+            nativeVirtualKeyCode: 9
+          });
+          await client.send('Input.dispatchKeyEvent', {
+            type: 'keyUp',
+            key: 'Tab',
+            code: 'Tab',
+            windowsVirtualKeyCode: 9,
+            nativeVirtualKeyCode: 9
+          });
+          await client.evaluate(`
+            (() => {
+              const focusControl = document.querySelector(${JSON.stringify(viewCase.focus)});
+              if (!focusControl || focusControl.disabled) throw new Error('focus_target_unavailable');
+              focusControl.focus({ preventScroll: true });
+              return document.activeElement === focusControl;
+            })()
+          `);
           snapshot = await client.evaluate(snapshotExpression(viewCase));
         } catch (err) {
           throw new Error(`snapshot_${viewCase.key}_${viewport.width}:${err.message}`);

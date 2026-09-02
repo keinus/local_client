@@ -271,7 +271,7 @@ function checkView() {
     'showChatNotice', 'workspacePromptElement', 'setActiveWorkspacePromptValue',
     'isCompactWorkspaceViewport', 'workspaceChatControlsExpanded',
     'workspaceContextSummary', 'isWorkspaceConversationDrawer',
-    'syncWorkspaceChromeState', 'setWorkspaceConversationRailOpen',
+    'syncWorkspaceChromeState', 'setWorkspaceConversationRailOpen', 'setWorkspaceChatTab',
     'setWorkspaceContextOpen', 'setWorkspaceComposerMenuOpen',
     'workspacePromptMaxHeight', 'resizeWorkspacePrompt',
     'workspaceChatScrollElement', 'markWorkspaceChatProgrammaticScroll',
@@ -528,7 +528,8 @@ function checkFocusedCanvasMarkup() {
       },
       document: {
         getElementById: (id) => id === 'view-workspace' ? workspace : null,
-        querySelector: () => null
+        querySelector: () => null,
+        querySelectorAll: () => []
       }
     }
   );
@@ -567,7 +568,7 @@ function checkFocusedCanvasMarkup() {
   assert(html.includes('id="workspaceContextOwnership"'), 'Chat Context ownership guidance missing');
   assert(html.includes('id="openChatAdminSettingsBtn"'), 'Chat model recovery action missing');
   assert(html.includes('data-workspace-context-target="sources"'), 'Composer Sources trigger missing');
-  assert(html.includes('data-workspace-context-target="mode"'), 'Composer Mode trigger missing');
+  assert(html.includes('id="workspacePresetSelect"'), 'Composer Mode select missing');
   assert(html.includes('id="toggleComposerMenuBtn"'), 'Composer overflow trigger missing');
   assert(!html.includes('id="conversationStatusStrip"'), 'Duplicate Chat status strip should be removed');
   assert(!html.includes('workspace-session-panel'), 'Persistent session settings bar should be removed');
@@ -829,6 +830,20 @@ function checkEvents() {
 }
 
 async function main() {
+  const { conversationSourceGroups } = loadRendererModule(repoRoot, 'renderer/features/chat/sources-view.ts', {});
+  const sourceGroups = conversationSourceGroups([
+    { role: 'assistant', content: 'First [D1]', rag_trace: { included_hits: [
+      { citation_id: 'D1', title: 'First', source_uri: 'wiki:first.md' },
+      { citation_id: 'D2', title: 'Unused', source_uri: 'wiki:unused.md' }
+    ] } },
+    { role: 'assistant', content: 'Second [D1]', rag_trace: { included_hits: [
+      { citation_id: 'D1', title: 'Second', source_uri: 'wiki:second.md' }
+    ] } },
+    { role: 'user', content: '[D1]', rag_trace: { included_hits: [{ citation_id: 'D1' }] } }
+  ], (message) => message.rag_trace, (_message, index) => `message-${index}`);
+  assert(sourceGroups.length === 2, 'Sources must be grouped by assistant answer');
+  assert(sourceGroups[0].citations.length === 1, 'Unused retrieval hits must not appear as citations');
+  assert(sourceGroups[0].messageKey !== sourceGroups[1].messageKey && sourceGroups[1].citations[0].source_uri === 'wiki:second.md', 'Repeated D1 must resolve within its own answer');
   checkHistory();
   checkRag();
   checkMessagesView();

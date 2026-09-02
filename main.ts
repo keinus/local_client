@@ -682,6 +682,18 @@ function createWindow(dataRoot, logger) {
     event.preventDefault();
   });
 
+  win.webContents.on('before-input-event', (event, input) => {
+    const modifiers = Array.isArray(input?.modifiers) ? input.modifiers : [];
+    const isBackInput = input?.type === 'keyDown'
+      && (input.key === 'BrowserBack'
+        || input.key === 'GoBack'
+        || input.code === 'BrowserBack'
+        || ((input.key === 'ArrowLeft' || input.code === 'ArrowLeft') && modifiers.includes('alt')));
+    if (!isBackInput) return;
+    event.preventDefault();
+    win.webContents.send('app:navigate-back');
+  });
+
   const ses = win.webContents.session;
   ses.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
   if (typeof ses.setPermissionCheckHandler === 'function') {

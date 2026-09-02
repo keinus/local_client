@@ -365,6 +365,9 @@ async function bootstrap() {
   if (typeof appApi.onShutdownProgress === 'function') {
     appApi.onShutdownProgress(shellFeature.renderShutdownProgress);
   }
+  if (typeof appApi.onNavigateBack === 'function') {
+    appApi.onNavigateBack(() => window.dispatchEvent(new Event('app:navigate-back')));
+  }
 
   await chatFeature.loadPromptResources();
 
