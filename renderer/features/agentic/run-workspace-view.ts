@@ -101,13 +101,15 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
   }
 
   function renderAgenticCenterTabs(context: any = {}) {
-    const selected = ['conversation', 'changes', 'activity'].includes(String(state.agenticCenterView || ''))
+    const selected = ['document', 'changes', 'conversation', 'verification', 'logs'].includes(String(state.agenticCenterView || ''))
       ? String(state.agenticCenterView)
       : 'conversation';
     const centerViews = [
-      ['conversation', '대화', 'agenticConversationPanel'],
+      ['document', '작업 문서', 'agenticDocumentPanel'],
       ['changes', `변경 ${formatNumber(Number(context.changedFiles || 0))}`, 'agenticChangesPanel'],
-      ['activity', `활동 ${formatNumber(Number(context.activityCount || 0))}`, 'agenticActivityPanel']
+      ['conversation', '실시간 활동', 'agenticConversationPanel'],
+      ['verification', `검증 ${formatNumber(Number(context.verificationCount || 0))}`, 'agenticVerificationPanel'],
+      ['logs', `명령 및 로그 ${formatNumber(Number(context.logCount || 0))}`, 'agenticLogsPanel']
     ];
     return `
       <div class="agentic-center-bar">
@@ -138,31 +140,127 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
     `;
   }
 
-  function renderAgenticTodoInspector(run) {
+  function agenticHypothesis(run) {
+    const direct = String(run?.hypothesis || run?.workingHypothesis || '').trim();
+    if (direct) return direct;
+    const event = [...agenticRunEventList(run)].reverse().find((row) => {
+      const type = String(row?.type || row?.event || '').trim().toLowerCase();
+      return type === 'hypothesis' || type === 'working_hypothesis';
+    });
+    return String(event?.text || event?.message || event?.output?.hypothesis || '').trim();
+  }
+
+  function agenticVerificationRows(run) {
+    return agenticRunEventList(run).flatMap((event) => {
+      const type = String(event?.type || event?.event || '').trim().toLowerCase();
+      const input = event?.input && typeof event.input === 'object' ? event.input : {};
+      const output = event?.output && typeof event.output === 'object' ? event.output : {};
+      const command = String(input.command || output.command || event?.command || '').trim();
+      const explicit = type === 'artifact_verification' || type === 'verification';
+      const commandVerification = type === 'tool_result' && /(?:smoke|test|build|lint|typecheck|check)/i.test(command);
+      if (!explicit && !commandVerification) return [];
+      const failed = output.ok === false || ['failed', 'error'].includes(String(event?.status || output.status || '').toLowerCase());
+      return [{
+        title: String(event?.title || output.title || command || '검증 기록').trim(),
+        summary: String(event?.message || output.summary || output.stderr || output.stdout || '').trim(),
+        status: failed ? 'failed' : 'passed'
+      }];
+    });
+  }
+
+  function renderAgenticWorkDocument(run) {
+    const progress = agenticTodoProgress(run);
+    const hypothesis = agenticHypothesis(run);
+    const files = Array.isArray(state.agenticGitStatus?.files) ? state.agenticGitStatus.files : [];
+    const prompt = String(run?.prompt || run?.task || '').trim();
+    return `
+      <div class="agentic-work-document" data-agentic-work-document>
+        <section class="agentic-document-lead">
+          <p class="eyebrow">TASK BRIEF</p>
+          <h3>${esc(prompt || '아직 실행 중인 작업이 없습니다.')}</h3>
+          <p>이 문서는 Agent가 실제로 받은 요청, 구조화된 작업 계획, Git 상태만으로 구성됩니다.</p>
+        </section>
+        <div class="agentic-document-grid">
+          <section class="agentic-document-section">
+            <div class="agentic-document-section-head"><span class="agentic-document-index">01</span><div><p class="eyebrow">WORKING HYPOTHESIS</p><h4>가설</h4></div></div>
+            ${hypothesis
+              ? `<p>${esc(hypothesis)}</p>`
+              : '<p class="empty-note">Agent가 명시적으로 기록한 가설이 아직 없습니다. 추론 텍스트를 임의로 가설로 변환하지 않습니다.</p>'}
+          </section>
+          <section class="agentic-document-section">
+            <div class="agentic-document-section-head"><span class="agentic-document-index">02</span><div><p class="eyebrow">CHANGE PLAN</p><h4>변경 계획</h4></div></div>
+            ${progress.todos.length ? `<ol class="agentic-document-plan">${progress.todos.map((todo) => `
+              <li data-agentic-todo-status="${escAttr(String(todo?.status || 'pending'))}"><span aria-hidden="true"></span><div><strong>${esc(todo?.content || todo?.title || '')}</strong><small>${esc(agenticTodoStatusLabel(todo))}</small></div></li>
+            `).join('')}</ol>` : '<p class="empty-note">구조화된 변경 계획이 아직 없습니다.</p>'}
+          </section>
+          <section class="agentic-document-section agentic-document-files">
+            <div class="agentic-document-section-head"><span class="agentic-document-index">03</span><div><p class="eyebrow">SCOPE</p><h4>예상 변경 범위</h4></div></div>
+            ${files.length ? `<ul>${files.slice(0, 12).map((file) => `<li><code>${esc(file?.path || '')}</code><span>${esc(file?.xy || '')}</span></li>`).join('')}</ul>` : '<p class="empty-note">현재 Git 변경 파일이 없습니다.</p>'}
+          </section>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderAgenticVerificationView(run) {
+    const rows = agenticVerificationRows(run);
+    const passed = rows.filter((row) => row.status === 'passed').length;
+    return `
+      <div class="agentic-verification-view" data-agentic-verification-view>
+        <header><div><p class="eyebrow">EVIDENCE</p><h3>검증 근거</h3></div><span class="pill ${rows.length && passed === rows.length ? 'good' : ''}">${esc(`${passed}/${rows.length} 통과`)}</span></header>
+        ${rows.length ? `<div class="agentic-verification-list">${rows.map((row) => `
+          <article data-agentic-verification-status="${escAttr(row.status)}"><span class="agentic-verification-mark" aria-hidden="true"></span><div><strong>${esc(row.title)}</strong>${row.summary ? `<p>${esc(row.summary)}</p>` : ''}</div><span class="pill ${row.status === 'passed' ? 'good' : 'danger'}">${row.status === 'passed' ? '통과' : '실패'}</span></article>
+        `).join('')}</div>` : '<div class="agentic-verification-empty"><h4>아직 검증 기록이 없습니다</h4><p>테스트·빌드·스모크 명령의 결과가 도착하면 여기에 근거로 표시됩니다.</p></div>'}
+      </div>
+    `;
+  }
+
+  function renderAgenticCommandLog(run) {
+    const rows = agenticCommandLogRows(run);
+    return `
+      <div class="agentic-command-log" data-agentic-command-log>
+        <header><div><p class="eyebrow">RUNTIME</p><h3>명령 및 로그</h3></div><span class="pill">${esc(rows.length ? `${rows.length}개 이벤트` : '이벤트 대기 중')}</span></header>
+        <div class="agentic-command-log-list" role="log" aria-label="최근 명령 및 런타임 로그">
+          ${rows.length ? rows.map((segment) => `
+            <div data-agentic-log-kind="${escAttr(segment.kind || '')}"><span class="agentic-command-log-step">${esc(segment.step ? `S${segment.step}` : '·')}</span><strong>${esc(agenticSegmentTitle(segment))}</strong><p>${esc(agenticSegmentSummary(segment))}</p></div>
+          `).join('') : '<p class="empty-note">Agent가 도구를 실행하면 명령과 결과가 여기에 표시됩니다.</p>'}
+        </div>
+      </div>
+    `;
+  }
+
+  function agenticCommandLogRows(run) {
+    return agenticRunTranscriptSegments(run)
+      .filter((segment) => agenticIsStepActivitySegment(segment));
+  }
+
+  function renderAgenticActivityTree(run) {
     const progress = agenticTodoProgress(run);
     const presentation = agenticRunPresentation(run);
+    const activityRows = agenticRunTranscriptSegments(run)
+      .filter((segment) => agenticIsStepActivitySegment(segment))
+      .filter((segment) => !Array.isArray(segment?.output?.todos) && !/todo/i.test(String(segment?.tool || '')))
+      .slice(-4);
     return `
-      <section class="agentic-todo-inspector" data-agentic-todo-inspector data-agentic-run-status="${escAttr(presentation.status)}">
-        <header class="agentic-section-head">
-          <div><p class="eyebrow">WORK PLAN</p><h3>작업 계획</h3></div>
+      <section class="agentic-activity-tree" data-agentic-todo-inspector data-agentic-run-status="${escAttr(presentation.status)}">
+        <header class="agentic-activity-tree-head">
+          <div><p class="eyebrow">ACTIVITY TREE</p><h3>작업 흐름</h3></div>
           <span class="pill agentic-todo-progress" data-agentic-todo-summary>${esc(progress.label)}</span>
         </header>
-        <div class="agentic-todo-list" data-agentic-todo-visible-count="${progress.total}" data-agentic-todo-total-count="${progress.total}">
-          ${progress.todos.length ? progress.todos.map((todo) => {
+        <div class="agentic-activity-tree-current"><span class="agentic-tree-pulse" aria-hidden="true"></span><div><small>현재 활동</small><strong>${esc(presentation.activityLabel)}</strong></div></div>
+        <div class="agentic-todo-list agentic-tree-todos" data-agentic-todo-visible-count="${progress.total}" data-agentic-todo-total-count="${progress.total}">
+          ${progress.todos.length ? progress.todos.map((todo, index) => {
             const status = String(todo?.status || 'pending');
-            const title = esc(todo?.content || todo?.title || '');
-            const stateLabel = esc(agenticTodoStatusLabel(todo));
-            const tone = escAttr(agenticTodoStatusTone(todo));
-            const statusAttr = escAttr(status);
-            return `
-              <article class="agentic-todo-row ${tone}" data-agentic-todo-status="${statusAttr}">
-                <span class="agentic-todo-state">${stateLabel}</span><strong class="agentic-todo-content">${title}</strong>
-              </article>
-            `;
+            return `<article class="agentic-todo-row ${escAttr(agenticTodoStatusTone(todo))}" data-agentic-todo-status="${escAttr(status)}"><span class="agentic-tree-node" aria-hidden="true">${status === 'completed' ? '' : index + 1}</span><div><strong class="agentic-todo-content">${esc(todo?.content || todo?.title || '')}</strong><small class="agentic-todo-state">${esc(agenticTodoStatusLabel(todo))}</small></div></article>`;
           }).join('') : '<p class="empty-note">아직 작업 계획이 없습니다.</p>'}
         </div>
+        ${activityRows.length ? `<div class="agentic-tree-runtime"><p class="eyebrow">RUNTIME</p>${activityRows.map((segment) => `<div><span aria-hidden="true"></span><p><strong>${esc(agenticSegmentTitle(segment))}</strong><small>${esc(agenticSegmentSummary(segment))}</small></p></div>`).join('')}</div>` : ''}
       </section>
     `;
+  }
+
+  function renderAgenticTodoInspector(run) {
+    return renderAgenticActivityTree(run);
   }
 
   return {
@@ -172,6 +270,12 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
     renderAgenticRunHeader,
     renderAgenticCenterTabs,
     renderAgenticActivityView,
+    renderAgenticWorkDocument,
+    renderAgenticVerificationView,
+    agenticCommandLogRows,
+    renderAgenticCommandLog,
+    renderAgenticActivityTree,
+    agenticVerificationRows,
     renderAgenticTodoInspector
   };
 }

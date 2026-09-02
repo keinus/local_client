@@ -121,8 +121,11 @@ function createAgenticFeature(dependencies: any = {}) {
   }
 
   function selectCenterView(viewName, focus = false) {
-    const normalized = ['conversation', 'changes', 'activity'].includes(String(viewName || ''))
-      ? String(viewName)
+    const requested = String(viewName || '');
+    const normalized = ['document', 'changes', 'conversation', 'verification', 'logs'].includes(requested)
+      ? requested
+      : requested === 'activity'
+        ? 'conversation'
       : 'conversation';
     state.agenticCenterView = normalized;
     view.render({ preserveMessages: true });
@@ -177,6 +180,7 @@ function createAgenticFeature(dependencies: any = {}) {
     syncConversationFindHighlights,
     getMarkdownViewer,
     renderOutputApprovalPanel: (...args) => view.renderOutputApprovalPanel(...args),
+    renderOutcome: (...args) => view.renderOutcome(...args),
     renderTodoPanelMount: (...args) => view.renderTodoPanelMount(...args),
     renderTodoRows: (...args) => view.renderTodoPanelMount(...args)
   });

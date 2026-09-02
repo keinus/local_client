@@ -2301,6 +2301,16 @@ function buildFocusedWorkspaceExpression(width) {
         await waitFor(() => document.activeElement?.id === 'agenticInspectorToggle', 'inspector_focus_restored');
         inspectorFocusRestored = true;
       }
+      document.getElementById('agenticCenterTab-document').click();
+      await waitFor(() => window.__agenticSmokeRender.snapshot().workspace?.centerView === 'document');
+      const documentPanelVisible = Boolean(document.getElementById('agenticDocumentPanel')?.getClientRects().length);
+      document.getElementById('agenticCenterTab-verification').click();
+      await waitFor(() => window.__agenticSmokeRender.snapshot().workspace?.centerView === 'verification');
+      const verificationPanelVisible = Boolean(document.getElementById('agenticVerificationPanel')?.getClientRects().length);
+      document.getElementById('agenticCenterTab-logs').click();
+      await waitFor(() => window.__agenticSmokeRender.snapshot().workspace?.centerView === 'logs');
+      const logsPanelVisible = Boolean(document.getElementById('agenticLogsPanel')?.getClientRects().length);
+      const logRowCount = document.querySelectorAll('#agenticLogsPanel [data-agentic-log-kind]').length;
       document.getElementById('agenticCenterTab-changes').click();
       await waitFor(() => window.__agenticSmokeRender.snapshot().workspace?.centerView === 'changes');
       await waitFor(() => document.querySelector('#agenticChangesPanel [data-agentic-git-file]'));
@@ -2322,6 +2332,10 @@ function buildFocusedWorkspaceExpression(width) {
           refreshPresent: Boolean(document.querySelector('[data-agentic-git-summary] [data-agentic-git-refresh]')),
           stageAllPresent: Boolean(document.querySelector('[data-agentic-git-summary] [data-agentic-git-all="true"]'))
         },
+        documentPanelVisible,
+        verificationPanelVisible,
+        logsPanelVisible,
+        logRowCount,
         changesPanelVisible: Boolean(document.getElementById('agenticChangesPanel')?.getClientRects().length)
       };
     })();
@@ -2335,10 +2349,6 @@ function assertFocusedWorkspaceSnapshot(snapshot, width) {
   const transcriptWidth = Number(geometry.transcript?.width || 0);
   const composerWidth = Number(geometry.composer?.width || 0);
   const expectedTranscriptWidth = Math.min(messagesContentWidth, conversationMaxWidth);
-  const expectedComposerWidth = Math.min(
-    Number(geometry.messages?.width || 0) - Number(geometry.messagesPaddingInline || 0),
-    conversationMaxWidth
-  );
   assert(snapshot?.initial?.documentOverflowX === false, `document overflow at ${width}px`);
   assert(geometry.canvasContainerType === 'inline-size', `Agentic canvas is not an inline-size container at ${width}px: ${geometry.canvasContainerType}`);
   assert(conversationMaxWidth > 0 && messagesContentWidth > 0, `Agentic responsive width contract is missing at ${width}px: ${JSON.stringify(geometry)}`);
@@ -2346,9 +2356,9 @@ function assertFocusedWorkspaceSnapshot(snapshot, width) {
   assert(Number(geometry.transcriptStepGap || 0) >= 18, `Agentic step spacing is too tight at ${width}px: ${JSON.stringify(geometry)}`);
   assert((geometry.transcriptStepGaps || []).every((gap) => Math.abs(Number(gap || 0) - Number(geometry.transcriptStepGap || 0)) <= 1), `Agentic step spacing is inconsistent at ${width}px: ${JSON.stringify(geometry)}`);
   assert(Math.abs(transcriptWidth - expectedTranscriptWidth) <= 2, `Agentic transcript did not fill its responsive content width at ${width}px: ${JSON.stringify(geometry)}`);
-  assert(Math.abs(Number(geometry.markdownRenderer?.width || 0) - transcriptWidth) <= 2, `Agentic Markdown renderer did not fill the transcript at ${width}px: ${JSON.stringify(geometry)}`);
-  assert(Math.abs(composerWidth - expectedComposerWidth) <= 2, `Agentic composer did not fill its responsive content width at ${width}px: ${JSON.stringify(geometry)}`);
-  assert(Math.abs(transcriptWidth - composerWidth) <= 12, `Agentic transcript/composer widths diverged at ${width}px: ${JSON.stringify(geometry)}`);
+  assert(Math.abs(Number(geometry.markdownRenderer?.width || 0) - (transcriptWidth - 104)) <= 2, `Agent narrative copy did not fill the timeline content column at ${width}px: ${JSON.stringify(geometry)}`);
+  assert(composerWidth >= Number(geometry.runCanvas?.width || 0) * 0.85, `Agentic composer did not fill the workbench width at ${width}px: ${JSON.stringify(geometry)}`);
+  assert(composerWidth >= transcriptWidth, `Agentic command composer should span at least the live transcript width at ${width}px: ${JSON.stringify(geometry)}`);
   if (width >= 1400 && width < 1600) {
     assert(transcriptWidth > 820 && composerWidth > 820, `Agentic content stayed at the legacy 820px cap at ${width}px: ${JSON.stringify(geometry)}`);
   }
@@ -2362,6 +2372,8 @@ function assertFocusedWorkspaceSnapshot(snapshot, width) {
   assert(snapshot?.initial?.composerVisible === true, `composer is not visible at ${width}px: ${JSON.stringify(snapshot?.initial?.composerRect || null)}`);
   assert(snapshot?.initial?.conversationFindVisible === true, `conversation find is not visible at ${width}px`);
   assert(snapshot?.initial?.commandBadgeVisible === true, `slash command badge is not visible at ${width}px`);
+  assert(snapshot?.initial?.commandLogVisible === false, `command log should not consume live activity height at ${width}px`);
+  assert(Number(snapshot?.initial?.conversationBodyHeight || 0) >= 440, `live activity body is too short at ${width}px: ${snapshot?.initial?.conversationBodyHeight}`);
   assert(snapshot?.initial?.todoPresent === true, `work plan missing from DOM at ${width}px`);
   assert(snapshot?.initial?.todoCollapseTogglePresent === false, `work plan collapse control should be removed at ${width}px`);
   assert(snapshot?.initial?.todoDetailsCount === 0, `work plan items should not render disclosure rows at ${width}px`);
@@ -2381,10 +2393,13 @@ function assertFocusedWorkspaceSnapshot(snapshot, width) {
   assert(snapshot?.compactGitSummary?.refreshPresent === false, `Git refresh leaked into inspector at ${width}px`);
   assert(snapshot?.compactGitSummary?.stageAllPresent === false, `Git stage-all leaked into inspector at ${width}px`);
   assert(snapshot?.changes?.centerView === 'changes' && snapshot?.changesPanelVisible === true, `changes view failed at ${width}px`);
+  assert(snapshot?.documentPanelVisible === true, `work document view failed at ${width}px`);
+  assert(snapshot?.verificationPanelVisible === true, `verification view failed at ${width}px`);
+  assert(snapshot?.logsPanelVisible === true && Number(snapshot?.logRowCount || 0) > 0, `command log view failed at ${width}px`);
   assert(snapshot?.changes?.todoPresent === true, `work plan disappeared in changes view at ${width}px`);
   if (width >= 1320) {
     assert(snapshot.initial.runCanvasWidth >= 900, `run canvas too narrow at ${width}px`);
-    assert(snapshot.initial.workInspectorWidth <= 248, `inspector too wide at ${width}px`);
+    assert(snapshot.initial.workInspectorWidth <= 260, `activity tree too wide at ${width}px`);
   } else if (width >= 1024) {
     assert(snapshot.initial.runCanvasWidth >= 720, `run canvas below the intermediate-width floor at ${width}px`);
   }
@@ -3041,6 +3056,16 @@ async function main() {
           await client.evaluate("document.getElementById('agenticCenterTab-conversation')?.click(); true;");
           await sleep(80);
           screenshotPaths.push(await captureFocusedWorkspaceScreenshot(client, screenshotDir, 'running-reference-1487x1058'));
+          await client.evaluate("document.getElementById('agenticCenterTab-document')?.click(); true;");
+          await sleep(80);
+          screenshotPaths.push(await captureFocusedWorkspaceScreenshot(client, screenshotDir, 'document-reference-1487x1058'));
+          await client.evaluate("document.getElementById('agenticCenterTab-verification')?.click(); true;");
+          await sleep(80);
+          screenshotPaths.push(await captureFocusedWorkspaceScreenshot(client, screenshotDir, 'verification-reference-1487x1058'));
+          await client.evaluate("document.getElementById('agenticCenterTab-logs')?.click(); true;");
+          await sleep(80);
+          screenshotPaths.push(await captureFocusedWorkspaceScreenshot(client, screenshotDir, 'logs-reference-1487x1058'));
+          await client.evaluate("document.getElementById('agenticCenterTab-conversation')?.click(); true;");
         }
         await client.send('Emulation.setDeviceMetricsOverride', {
           width: 1440,
@@ -3057,6 +3082,17 @@ async function main() {
         assert(terminalStates?.completed?.outcomeVisible === true, 'completed outcome is clipped from the focused workspace');
         assert(terminalStates?.failed?.outcomeVisible === true, 'failed outcome is clipped from the focused workspace');
         assert(terminalStates?.cancelled?.outcomeVisible === true, 'cancelled outcome is clipped from the focused workspace');
+        await client.evaluate(buildFocusedWorkspaceStatusExpression('failed'));
+        const failureLogNavigation = await client.evaluate(`
+          (() => {
+            document.querySelector('[data-agentic-outcome-status="failed"] [data-agentic-center-view="logs"]')?.click();
+            return {
+              centerView: window.__agenticSmokeRender.snapshot().workspace?.centerView || '',
+              logsVisible: Boolean(document.getElementById('agenticLogsPanel')?.getClientRects().length)
+            };
+          })()
+        `);
+        assert(failureLogNavigation?.centerView === 'logs' && failureLogNavigation?.logsVisible === true, 'failed outcome did not open the command log tab');
         if (screenshotDir) {
           for (const status of ['waiting_approval', 'completed', 'failed']) {
             await client.evaluate(buildFocusedWorkspaceStatusExpression(status));
@@ -3065,7 +3101,7 @@ async function main() {
           }
         }
         await client.send('Emulation.clearDeviceMetricsOverride');
-        console.log(JSON.stringify({ ok: true, focusedWorkspace: snapshots, terminalStates, screenshotPaths }));
+        console.log(JSON.stringify({ ok: true, focusedWorkspace: snapshots, terminalStates, failureLogNavigation, screenshotPaths }));
         return;
       }
       if (scrollStabilityOnly) {
@@ -3198,7 +3234,7 @@ async function main() {
         assert(String(result.text || '').includes('current final output'), 'completed output should replace the current partial output');
         assert(result.streamingBadges === 0, `completed output should not keep a streaming badge, got ${result.streamingBadges}`);
         assert(result.outcome?.present === true && result.outcome?.status === 'completed', `completed outcome strip missing: ${JSON.stringify(result.outcome)}`);
-        assert(result.outcome?.outsideTranscript === true, 'terminal outcome must remain outside the transcript');
+        assert(result.outcome?.outsideTranscript === false, 'terminal outcome must append inside the transcript');
         assert(String(result.outcome?.text || '').includes('작업 완료'), `completed outcome title missing: ${JSON.stringify(result.outcome)}`);
         console.log(JSON.stringify({
           ok: true,
@@ -3308,7 +3344,7 @@ async function main() {
       assert(String(result.commandUiSnapshot?.draft || '').startsWith('/design '), `design menu item should write /design draft, got ${result.commandUiSnapshot?.draft}`);
       assert(String(result.commandUiSnapshot?.misraDraft || '').startsWith('/misra '), `MISRA menu item should write /misra draft, got ${result.commandUiSnapshot?.misraDraft}`);
       assert(result.commandUiSnapshot?.menuClosed === true, 'command menu should close after selecting a command');
-      assert(Number(result.agenticPromptAutoGrowSnapshot?.shortHeight || 0) >= 88, `Agentic short prompt should keep the shared minimum height, got ${result.agenticPromptAutoGrowSnapshot?.shortHeight}`);
+      assert(Number(result.agenticPromptAutoGrowSnapshot?.shortHeight || 0) >= 60, `Agentic short prompt should keep the compact workbench minimum height, got ${result.agenticPromptAutoGrowSnapshot?.shortHeight}`);
       assert(Number(result.agenticPromptAutoGrowSnapshot?.mediumHeight || 0) > Number(result.agenticPromptAutoGrowSnapshot?.shortHeight || 0), `Agentic prompt should grow with multiline input, got short=${result.agenticPromptAutoGrowSnapshot?.shortHeight} medium=${result.agenticPromptAutoGrowSnapshot?.mediumHeight}`);
       assert(Number(result.agenticPromptAutoGrowSnapshot?.maxHeight || 0) > 0 && Number(result.agenticPromptAutoGrowSnapshot?.maxHeight || 0) <= 400, `Agentic prompt should use the shared responsive 400px cap, got ${result.agenticPromptAutoGrowSnapshot?.maxHeight}`);
       assert(Number(result.agenticPromptAutoGrowSnapshot?.cappedHeight || 0) <= Number(result.agenticPromptAutoGrowSnapshot?.maxHeight || 0) + 1, `Agentic prompt should stop growing at its cap, got height=${result.agenticPromptAutoGrowSnapshot?.cappedHeight} max=${result.agenticPromptAutoGrowSnapshot?.maxHeight}`);
@@ -3326,8 +3362,8 @@ async function main() {
       assert(JSON.stringify(result.reasoningDetailOpenStates || []) === JSON.stringify([false, false, false]), `all reasoning details should be folded by default, got ${JSON.stringify(result.reasoningDetailOpenStates)}`);
       assert(String(result.step2Text || '').includes('Step 2 Reasoning'), 'step 2 reasoning text missing');
       assert(String(result.step3Text || '').includes('Step 3 Reasoning'), 'step 3 reasoning text missing');
-      assert(String(result.messageGap || '') === '8px', `Agentic message gap should be compact at 8px, got ${result.messageGap}`);
-      assert(String(result.messagePaddingTop || '') === '12px', `Agentic message padding should be compact, got ${result.messagePaddingTop}`);
+      assert(String(result.messageGap || '') === '18px', `Agentic timeline message gap should be 18px, got ${result.messageGap}`);
+      assert(String(result.messagePaddingTop || '') === '22px', `Agentic timeline top padding should be 22px, got ${result.messagePaddingTop}`);
       assert(String(result.messageMetaMarginBottom || '') === '3px', `Agentic message meta margin should be compact, got ${result.messageMetaMarginBottom}`);
       assert(result.commandSegments === 1, `expected command segment, got ${result.commandSegments}`);
       assert(result.modelSegments === 1, `expected model status segment, got ${result.modelSegments}`);

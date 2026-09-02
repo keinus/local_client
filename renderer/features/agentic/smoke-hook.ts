@@ -322,6 +322,8 @@ function createAgenticSmokeHook(dependencies: any = {}) {
             composerVisible: elementVisible(document.querySelector('[data-agentic-composer]')),
             conversationFindVisible: elementVisible(document.querySelector('[data-conversation-find-shell="agentic"]')),
             commandBadgeVisible: elementVisible(document.querySelector('.agentic-center-tools .agentic-command-badge')),
+            commandLogVisible: elementVisible(document.querySelector('[data-agentic-command-log]')),
+            conversationBodyHeight: Math.round(document.querySelector('.agentic-answer-viewer')?.getBoundingClientRect().height || 0),
             composerRect: (() => {
               const rect = document.querySelector('[data-agentic-composer]')?.getBoundingClientRect();
               return rect ? {

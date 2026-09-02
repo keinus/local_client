@@ -105,7 +105,8 @@ function createShellNavigation({
 
     promptEl.style.height = 'auto';
     const scrollHeight = Number(promptEl.scrollHeight || 0);
-    const nextHeight = Math.max(88, Math.min(scrollHeight, maxHeight));
+    const minimumHeight = promptEl.dataset?.promptDensity === 'compact' ? 48 : 88;
+    const nextHeight = Math.max(minimumHeight, Math.min(scrollHeight, maxHeight));
     promptEl.style.height = `${nextHeight}px`;
     promptEl.style.overflowY = scrollHeight > maxHeight ? 'auto' : 'hidden';
   }

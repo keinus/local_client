@@ -18,6 +18,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     syncConversationFindHighlights,
     getMarkdownViewer,
     renderOutputApprovalPanel,
+    renderOutcome,
     renderTodoPanelMount,
     renderTodoRows
   } = dependencies;
@@ -567,7 +568,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
         </article>
       `;
     }
-    return `<article class="agentic-transcript-segment agentic-segment-text" ${attrs}><div class="agentic-live-output markdown-viewer" data-agentic-segment-markdown="assistant" data-agentic-segment-run-id="${escAttr(runId)}" data-agentic-segment-id="${escAttr(segment.id)}" ${options.liveOutput ? 'data-agentic-live-output="true"' : ''}>${esc(normalizeAgenticAssistantDisplayText(segment.text || '', { preserveTrailingInlineSpace: options.liveOutput === true }))}</div></article>`;
+    return `<article class="agentic-transcript-segment agentic-segment-text" ${attrs}><span class="agentic-narrative-label">Agent</span><div class="agentic-live-output markdown-viewer" data-agentic-segment-markdown="assistant" data-agentic-segment-run-id="${escAttr(runId)}" data-agentic-segment-id="${escAttr(segment.id)}" ${options.liveOutput ? 'data-agentic-live-output="true"' : ''}>${esc(normalizeAgenticAssistantDisplayText(segment.text || '', { preserveTrailingInlineSpace: options.liveOutput === true }))}</div></article>`;
   }
 
   function renderAgenticTranscriptSegmentsFromRows(segments, run, isActive) {
@@ -763,6 +764,10 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     const segments = agenticRunTranscriptSegments(run, { active: isActive });
     const artifacts = agenticRunImageArtifacts(run);
     const approvalHtml = runId === activeRunId ? renderOutputApprovalPanel(run, state.agenticApprovals) : '';
+    const outcomeHtml = runId === activeRunId && typeof renderOutcome === 'function'
+      ? renderOutcome(run)
+      : '';
+    const renderAssistant = isActive || segments.length > 0 || artifacts.length > 0 || Boolean(approvalHtml) || Boolean(outcomeHtml);
     return `
       ${prompt ? `
         <article class="message user" data-agentic-run-message-id="${escAttr(runId)}" data-agentic-run-message-role="user">
@@ -770,9 +775,9 @@ function createAgenticTranscriptView(dependencies: any = {}) {
           <div class="message-body">${esc(prompt)}</div>
         </article>
       ` : ''}
-      <article class="message assistant" data-agentic-run-message-id="${escAttr(runId)}" data-agentic-run-message-role="assistant" ${isActive ? `data-agentic-live-run-id="${escAttr(runId)}"` : ''}>
+      ${renderAssistant ? `<article class="message assistant" data-agentic-run-message-id="${escAttr(runId)}" data-agentic-run-message-role="assistant" ${isActive ? `data-agentic-live-run-id="${escAttr(runId)}"` : ''}>
         <span class="message-meta">
-          <span class="message-role">모델</span>
+          <span class="message-role">Agent</span>
           <span>${esc(formatTime(run?.updatedAt || run?.completedAt || time))}</span>
           ${isActive ? '<span class="message-streaming">스트리밍</span>' : ''}
         </span>
@@ -784,7 +789,8 @@ function createAgenticTranscriptView(dependencies: any = {}) {
           ${artifacts.length ? `<div class="agentic-artifact-host markdown-viewer" data-agentic-artifacts-run-id="${escAttr(runId)}"></div>` : ''}
           ${approvalHtml}
         </div>
-      </article>
+      </article>` : ''}
+      ${outcomeHtml ? `<div class="agentic-outcome-message" data-agentic-run-message-id="${escAttr(runId)}" data-agentic-run-message-role="outcome">${outcomeHtml}</div>` : ''}
     `;
   }
 
@@ -1094,7 +1100,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
       box.innerHTML = messages.length
         ? messages.map((message) => {
             const role = message.role === 'user' ? 'user' : 'assistant';
-            const roleName = role === 'user' ? '사용자' : '모델';
+            const roleName = role === 'user' ? '사용자' : 'Agent';
             const streaming = message.streaming ? '<span class="message-streaming">스트리밍</span>' : '';
             return `
               <article class="message ${role}">

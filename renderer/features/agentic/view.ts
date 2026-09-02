@@ -346,7 +346,7 @@ function createAgenticView(dependencies: any = {}) {
         </dl>
         <div class="agentic-outcome-actions">
           ${dirty ? '<button type="button" class="secondary slim-btn" data-agentic-git-details>변경 검토</button>' : ''}
-          ${normalized === 'failed' ? '<button type="button" class="secondary slim-btn" data-agentic-center-view="activity">실패 로그 보기</button>' : ''}
+          ${normalized === 'failed' ? '<button type="button" class="secondary slim-btn" data-agentic-center-view="logs">실패 로그 보기</button>' : ''}
           <button type="button" class="secondary slim-btn" data-agentic-workspace-action="vscode">VS Code에서 열기</button>
           <button type="button" class="secondary slim-btn" data-agentic-focus-composer>${normalized === 'failed' ? '수정 후 다시 실행' : '후속 지시'}</button>
         </div>
@@ -394,6 +394,8 @@ function createAgenticView(dependencies: any = {}) {
     const presentation = runWorkspaceView.agenticRunPresentation(run);
     const mount = document.getElementById('agenticTodoInspectorMount');
     if (mount) mount.innerHTML = runWorkspaceView.renderAgenticTodoInspector(run);
+    const commandLog = document.querySelector('[data-agentic-command-log]');
+    if (commandLog) commandLog.outerHTML = runWorkspaceView.renderAgenticCommandLog(run);
     const status = document.querySelector('[data-agentic-run-status-label]');
     if (status) {
       status.className = `pill ${presentation.tone}`;
@@ -512,7 +514,7 @@ function createAgenticView(dependencies: any = {}) {
           <span class="composer-label">후속 지시</span>
           <div id="agenticAttachmentPreview" class="chat-attachment-preview hidden"></div>
           <div class="composer-input-shell">
-            <textarea id="agenticTaskPrompt" ${context.hasWorkspace ? '' : 'disabled'} spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="작업 내용을 입력하세요. Enter 전송, Shift+Enter 줄바꿈">${esc(state.agenticTaskDraft || '')}</textarea>
+            <textarea id="agenticTaskPrompt" data-prompt-density="compact" ${context.hasWorkspace ? '' : 'disabled'} spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="작업 내용을 입력하세요. Enter 전송, Shift+Enter 줄바꿈">${esc(state.agenticTaskDraft || '')}</textarea>
             ${renderAgenticCommandMenu(!context.hasWorkspace || context.inputBlocked)}
             <input id="agenticFileInput" type="file" accept="${CHAT_ATTACHMENT_ACCEPT}" multiple hidden />
             <button type="button" id="startAgenticRunBtn" class="composer-send-btn" ${!context.hasWorkspace || context.inputBlocked || attachmentBusy ? 'disabled' : ''}>${esc(attachmentBusy ? '첨부 처리 중...' : context.runButtonLabel)}</button>
@@ -559,7 +561,7 @@ function createAgenticView(dependencies: any = {}) {
     const hasWorkspace = Boolean(state.agenticWorkspaceId);
     const workspaceTitle = state.agenticWorkspaceDisplayName || '선택된 workspace 없음';
     const run = activeAgenticRun();
-    const centerView = ['conversation', 'changes', 'activity'].includes(String(state.agenticCenterView || ''))
+    const centerView = ['document', 'changes', 'conversation', 'verification', 'logs'].includes(String(state.agenticCenterView || ''))
       ? String(state.agenticCenterView)
       : 'conversation';
     const runStatus = String(run?.status || '').trim().toLowerCase();
@@ -571,8 +573,15 @@ function createAgenticView(dependencies: any = {}) {
       <div class="agentic-focused-workspace" data-agentic-workspace-shell>
         ${historyView.renderAgenticHistoryOverlay({ hasWorkspace, workspaceTitle, newTaskDisabled: inputBlocked })}
 
-        <main class="panel agentic-run-canvas">
+        <div class="agentic-workbench-header">
           ${runWorkspaceView.renderAgenticRunHeader({ run, runTitle: run ? agenticRunTitle(run) : '', workspaceTitle, cancelable: state.agenticRunning && !state.agenticCanceling })}
+        </div>
+
+        <aside id="agenticWorkInspector" class="panel agentic-work-inspector ${state.agenticWorkInspectorOpen ? 'is-open' : ''}" data-agentic-work-inspector aria-label="활동 트리">
+          <div id="agenticTodoInspectorMount">${runWorkspaceView.renderAgenticActivityTree(agenticTodoPanelRun())}</div>
+        </aside>
+
+        <main class="panel agentic-run-canvas">
           <div class="agentic-workspace-breadcrumb" data-agentic-workspace-breadcrumb>
             <div class="agentic-workspace-breadcrumb-main">
               ${hasWorkspace
@@ -584,19 +593,19 @@ function createAgenticView(dependencies: any = {}) {
           ${runWorkspaceView.renderAgenticCenterTabs({
             changedFiles: Number(state.agenticGitStatus?.counts?.dirty || 0),
             activityCount: agenticRunEventList(run).length,
+            verificationCount: runWorkspaceView.agenticVerificationRows(run).length,
+            logCount: runWorkspaceView.agenticCommandLogRows(run).length,
             toolsHtml: `${renderAgenticCommandBadge(run)}<button type="button" class="secondary slim-btn agentic-jump-latest hidden" id="agenticJumpToLatestBtn" hidden>최신으로 이동</button>${conversationFindToolbarHtml('agentic')}`
           })}
           <div class="agentic-center-stage">
-            <section id="agenticConversationPanel" role="tabpanel" aria-labelledby="agenticCenterTab-conversation" data-agentic-center-panel="conversation" ${centerView === 'conversation' ? '' : 'hidden'}>${renderAgenticAnswerViewer({ hasWorkspace })}${renderAgenticOutcome(selectedAgenticRun())}</section>
+            <section id="agenticDocumentPanel" role="tabpanel" aria-labelledby="agenticCenterTab-document" data-agentic-center-panel="document" ${centerView === 'document' ? '' : 'hidden'}>${runWorkspaceView.renderAgenticWorkDocument(run)}</section>
             <section id="agenticChangesPanel" role="tabpanel" aria-labelledby="agenticCenterTab-changes" data-agentic-center-panel="changes" ${centerView === 'changes' ? '' : 'hidden'}>${renderAgenticGitView(hasWorkspace)}</section>
-            <section id="agenticActivityPanel" role="tabpanel" aria-labelledby="agenticCenterTab-activity" data-agentic-center-panel="activity" ${centerView === 'activity' ? '' : 'hidden'}>${runWorkspaceView.renderAgenticActivityView(run)}</section>
+            <section id="agenticConversationPanel" role="tabpanel" aria-labelledby="agenticCenterTab-conversation" data-agentic-center-panel="conversation" ${centerView === 'conversation' ? '' : 'hidden'}>${renderAgenticAnswerViewer({ hasWorkspace })}</section>
+            <section id="agenticVerificationPanel" role="tabpanel" aria-labelledby="agenticCenterTab-verification" data-agentic-center-panel="verification" ${centerView === 'verification' ? '' : 'hidden'}>${runWorkspaceView.renderAgenticVerificationView(run)}</section>
+            <section id="agenticLogsPanel" role="tabpanel" aria-labelledby="agenticCenterTab-logs" data-agentic-center-panel="logs" ${centerView === 'logs' ? '' : 'hidden'}>${runWorkspaceView.renderAgenticCommandLog(run)}</section>
           </div>
           ${renderAgenticComposer({ hasWorkspace, run, inputBlocked, runButtonLabel })}
         </main>
-
-        <aside id="agenticWorkInspector" class="panel agentic-work-inspector ${state.agenticWorkInspectorOpen ? 'is-open' : ''}" data-agentic-work-inspector aria-label="작업 인스펙터">
-          <div id="agenticTodoInspectorMount">${runWorkspaceView.renderAgenticTodoInspector(agenticTodoPanelRun())}</div>
-        </aside>
         <button type="button" class="agentic-drawer-scrim" data-agentic-drawer-scrim aria-label="패널 닫기"></button>
       </div>
       ${typeof renderSshSheet === 'function' ? renderSshSheet() : ''}
@@ -637,6 +646,7 @@ function createAgenticView(dependencies: any = {}) {
     onModelsChanged,
     renderAttachmentPreview: renderAgenticAttachmentPreview,
     renderOutputApprovalPanel: renderAgenticOutputApprovalPanel,
+    renderOutcome: renderAgenticOutcome,
     renderTodoPanelMount: renderAgenticTodoPanelMount,
     renderHistoryListMount: renderAgenticHistoryListMount
   };
