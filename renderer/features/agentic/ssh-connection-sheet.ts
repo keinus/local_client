@@ -1,6 +1,20 @@
 function createAgenticSshConnectionSheet(dependencies: any = {}) {
   const { state, getAppApi, workspace, refreshApprovals, refreshRuns, refreshGit, render, esc, escAttr } = dependencies;
 
+  function icon(name, className = '') {
+    const paths = {
+      folder: '<path d="M3.5 6.5h6l2 2h9v10.5a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2V8.5a2 2 0 0 1 2-2Z"/><path d="M1.5 10h19"/>',
+      remote: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/>',
+      refresh: '<path d="M20 6v5h-5M4 18v-5h5"/><path d="M6.1 9a7 7 0 0 1 11.7-2.6L20 11M4 13l2.2 4.6A7 7 0 0 0 17.9 15"/>',
+      pin: '<path d="m14 4 6 6-3 1-4 4 .5 4.5-1 1-4-5-5-4 1-1 4.5.5 4-4Z"/><path d="m8.5 15.5-5 5"/>',
+      close: '<path d="m6 6 12 12M18 6 6 18"/>',
+      up: '<path d="m6 15 6-6 6 6"/>',
+      chevron: '<path d="m9 6 6 6-6 6"/>',
+      directory: '<path d="M3 7h6l2 2h10v9.5a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/>'
+    };
+    return `<svg class="agentic-workspace-icon${className ? ` ${className}` : ''}" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${paths[name] || ''}</svg>`;
+  }
+
   function flow() {
     if (!state.agenticSshFlow || typeof state.agenticSshFlow !== 'object') state.agenticSshFlow = {};
     return state.agenticSshFlow;
@@ -345,27 +359,34 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
 
   function renderTargets(current) {
     return `
-      <div class="agentic-ssh-quick-row">
-        <input id="agenticSshQuickConnect" type="text" placeholder="user@host 또는 SSH config alias" autocomplete="off">
-        <button type="button" data-agentic-ssh-action="quick-connect">연결</button>
+      <div class="agentic-workspace-entry-list">
+        <button type="button" class="agentic-workspace-local-entry" data-agentic-ssh-action="local">
+          <span class="agentic-workspace-entry-icon">${icon('folder')}</span>
+          <span class="agentic-workspace-entry-copy"><strong>로컬 폴더 열기</strong><small>이 컴퓨터의 프로젝트 폴더를 선택합니다.</small></span>
+          ${icon('chevron', 'agentic-workspace-entry-chevron')}
+        </button>
+        <div class="agentic-workspace-remote-entry">
+          <span class="agentic-workspace-entry-icon">${icon('remote')}</span>
+          <label class="agentic-workspace-remote-copy" for="agenticSshQuickConnect"><strong>원격으로 연결</strong><span class="agentic-ssh-quick-row"><input id="agenticSshQuickConnect" type="text" placeholder="user@host 또는 SSH config 별칭" autocomplete="off"><button type="button" data-agentic-ssh-action="quick-connect">연결</button></span></label>
+          <label class="agentic-ssh-save-profile"><input id="agenticSshSaveProfile" type="checkbox"><span>직접 입력한 대상을 SSH 프로필에 저장</span></label>
+        </div>
       </div>
-      <label class="agentic-ssh-save-profile"><input id="agenticSshSaveProfile" type="checkbox"><span>직접 입력한 대상을 앱 SSH 프로필에 저장</span></label>
       <div class="agentic-ssh-target-grid">
-        <section><h4>최근 원격 폴더</h4><div class="agentic-ssh-list">
-          ${current.recent.length ? current.recent.map((row) => `<div class="agentic-ssh-recent-row"><button type="button" data-agentic-ssh-action="recent" data-workspace-id="${escAttr(row.id)}"><strong>${esc(row.displayName)}</strong><span>${esc(row.targetLabel || '')} · ${esc(row.rootLabel || '')}</span></button><button type="button" class="secondary" data-agentic-ssh-action="pin-recent" data-workspace-id="${escAttr(row.id)}" aria-label="${row.pinned ? '고정 해제' : '최근 폴더 고정'}">${row.pinned ? '★' : '☆'}</button></div>`).join('') : '<p>최근에 연 원격 폴더가 없습니다.</p>'}
+        <section><h4>최근 워크스페이스</h4><div class="agentic-ssh-list">
+          ${current.recent.length ? current.recent.map((row) => `<div class="agentic-ssh-recent-row"><button type="button" data-agentic-ssh-action="recent" data-workspace-id="${escAttr(row.id)}"><span class="agentic-ssh-row-icon">${icon('remote')}</span><span class="agentic-ssh-row-copy"><strong>${esc(row.displayName)}</strong><small>${esc(row.targetLabel || '')} · ${esc(row.rootLabel || '')}</small></span></button><button type="button" class="secondary agentic-ssh-pin-btn${row.pinned ? ' is-pinned' : ''}" data-agentic-ssh-action="pin-recent" data-workspace-id="${escAttr(row.id)}" aria-label="${row.pinned ? '고정 해제' : '최근 폴더 고정'}">${icon('pin')}</button></div>`).join('') : '<div class="agentic-ssh-empty">최근에 연 원격 워크스페이스가 없습니다.</div>'}
         </div></section>
         <section><h4>SSH 대상</h4><div class="agentic-ssh-list">
-          ${current.targets.length ? current.targets.map((row) => `<button type="button" data-agentic-ssh-action="connect-target" data-target-id="${escAttr(row.id)}"${row.error ? ' disabled' : ''}><strong>${esc(row.label || row.alias || row.hostLabel)}</strong><span>${esc(row.username || '')}@${esc(row.hostLabel || '')}:${esc(String(row.port || 22))} · ${esc(row.transport || 'direct')} · ${esc(row.source === 'app_profile' ? '앱 저장' : 'SSH config')}</span>${row.unsupportedDirectives?.length ? `<small>미지원 설정: ${esc(row.unsupportedDirectives.join(', '))}</small>` : ''}${row.error ? `<small>${esc(row.error)}</small>` : ''}</button>`).join('') : '<p>~/.ssh/config에 저장된 대상이 없습니다.</p>'}
+          ${current.targets.length ? current.targets.map((row) => `<button type="button" data-agentic-ssh-action="connect-target" data-target-id="${escAttr(row.id)}"${row.error ? ' disabled' : ''}><span class="agentic-ssh-row-icon">${icon('remote')}</span><span class="agentic-ssh-row-copy"><strong>${esc(row.label || row.alias || row.hostLabel)}</strong><small>${esc(row.username || '')}@${esc(row.hostLabel || '')}:${esc(String(row.port || 22))} · ${esc(row.transport || 'direct')} · ${esc(row.source === 'app_profile' ? '앱 저장' : 'SSH config')}</small>${row.unsupportedDirectives?.length ? `<small>미지원 설정: ${esc(row.unsupportedDirectives.join(', '))}</small>` : ''}${row.error ? `<small>${esc(row.error)}</small>` : ''}</span></button>`).join('') : '<div class="agentic-ssh-empty">SSH config에 저장된 대상이 없습니다.</div>'}
         </div></section>
       </div>
-      <div class="agentic-ssh-sheet-footer"><button type="button" class="secondary" data-agentic-ssh-action="local">로컬 폴더 선택</button><button type="button" class="secondary" data-agentic-ssh-action="refresh">SSH config 새로고침</button></div>
+      <div class="agentic-ssh-sheet-footer"><button type="button" class="agentic-ssh-refresh-btn" data-agentic-ssh-action="refresh">${icon('refresh')}<span>SSH 설정 새로고침</span></button></div>
     `;
   }
 
   function renderFolders(current) {
     return `
       <div class="agentic-ssh-folder-toolbar">
-        <button type="button" class="secondary" data-agentic-ssh-action="parent"${current.parent ? '' : ' disabled'} aria-label="상위 폴더">↑</button>
+        <button type="button" class="secondary agentic-ssh-icon-btn" data-agentic-ssh-action="parent"${current.parent ? '' : ' disabled'} aria-label="상위 폴더">${icon('up')}</button>
         <input id="agenticSshRemotePath" type="text" value="${escAttr(current.path)}" aria-label="원격 폴더 절대경로" spellcheck="false">
         <button type="button" class="secondary" data-agentic-ssh-action="go-path">이동</button>
         <input id="agenticSshFolderFilter" type="search" value="${escAttr(current.filter)}" placeholder="폴더 필터">
@@ -373,7 +394,7 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
         <button type="button" class="secondary" data-agentic-ssh-action="toggle-hidden">숨김 ${current.showHidden ? '끄기' : '보기'}</button>
       </div>
       <div class="agentic-ssh-folder-list" role="listbox" aria-label="원격 폴더">
-        ${current.entries.length ? current.entries.map((entry) => `<button type="button" role="option" data-agentic-ssh-action="directory" data-path="${escAttr(entry.path)}"><span>📁</span><strong>${esc(entry.name)}</strong></button>`).join('') : '<p>표시할 하위 폴더가 없습니다.</p>'}
+        ${current.entries.length ? current.entries.map((entry) => `<button type="button" role="option" data-agentic-ssh-action="directory" data-path="${escAttr(entry.path)}"><span>${icon('directory')}</span><strong>${esc(entry.name)}</strong>${icon('chevron')}</button>`).join('') : '<div class="agentic-ssh-empty">표시할 하위 폴더가 없습니다.</div>'}
       </div>
       ${current.truncated ? '<p class="notice">항목이 많아 일부만 표시했습니다. 폴더 필터를 사용하세요.</p>' : ''}
       <div class="agentic-ssh-sheet-footer"><span>이 연결은 workspace를 닫거나 연결 끊기를 누를 때까지 유지됩니다.</span><button type="button" data-agentic-ssh-action="select-folder">이 폴더를 workspace로 열기</button></div>
@@ -406,7 +427,7 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
     return `
       <div class="agentic-ssh-sheet-backdrop" data-agentic-ssh-sheet>
         <section class="agentic-ssh-sheet" role="dialog" aria-modal="true" aria-labelledby="agenticSshSheetTitle">
-          <header><div><span class="eyebrow">REMOTE WORKSPACE</span><h3 id="agenticSshSheetTitle">SSH로 workspace 열기</h3></div><button type="button" class="icon-btn" data-agentic-ssh-action="close" aria-label="닫기">×</button></header>
+          <header><div><h3 id="agenticSshSheetTitle">${current.step === 'targets' ? '워크스페이스 선택' : current.step === 'folders' ? '원격 폴더 선택' : current.step === 'logs' ? '연결 로그' : '원격 워크스페이스 연결'}</h3><p>${current.step === 'targets' ? 'Agentic이 작업할 프로젝트를 선택하세요.' : current.step === 'folders' ? 'Agentic이 작업할 원격 프로젝트 폴더를 선택하세요.' : ''}</p></div><button type="button" class="icon-btn agentic-ssh-close-btn" data-agentic-ssh-action="close" aria-label="닫기">${icon('close')}</button></header>
           ${current.error ? `<p class="notice danger">${esc(current.error)}</p>` : ''}
           ${body}
           ${current.busy && current.step !== 'connecting' ? '<div class="agentic-ssh-busy" aria-live="polite">처리 중…</div>' : ''}

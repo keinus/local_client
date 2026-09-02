@@ -34,8 +34,13 @@ async function main() {
   });
   await sheet.open();
   let html = sheet.renderHtml();
-  assert.match(html, /user@host 또는 SSH config alias/);
-  assert.match(html, /최근 원격 폴더/);
+  assert.match(html, /워크스페이스 선택/);
+  assert.match(html, /로컬 폴더 열기/);
+  assert.match(html, /원격으로 연결/);
+  assert.match(html, /user@host 또는 SSH config 별칭/);
+  assert.match(html, /최근 워크스페이스/);
+  assert.match(html, /agentic-workspace-entry-list/);
+  assert.match(html, /agentic-ssh-refresh-btn/);
   assert.match(html, /devbox/);
   assert.match(html, /proxy_command/);
   assert.match(html, /SSH config/);
