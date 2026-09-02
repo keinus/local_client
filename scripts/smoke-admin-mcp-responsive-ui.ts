@@ -75,12 +75,19 @@ function buildSnapshotExpression() {
       const sectionHeading = section?.querySelector('.admin-section-heading');
       const heading = section?.querySelector('h2');
       const headingToolbar = sectionHeading?.querySelector('.toolbar');
+      const enabledField = section?.querySelector('.admin-mcp-enabled-field');
+      const addMenu = section?.querySelector('.admin-mcp-add-menu');
+      const addMenuSummary = addMenu?.querySelector('summary');
       const row = document.querySelector('.admin-mcp-row');
       const rowMain = row?.querySelector('.admin-mcp-row-main');
       const rowTitle = row?.querySelector('.admin-mcp-row-title strong');
       const rowToolbar = row?.querySelector('.toolbar');
+      const rowMenu = row?.querySelector('.admin-mcp-action-menu');
+      const rowMenuSummary = rowMenu?.querySelector('summary');
+      const removeButton = row?.querySelector('[data-admin-mcp-action="remove"]');
+      const runtimeStatus = pageLayout?.querySelector('.admin-mcp-runtime-status');
       const detailsTitle = document.querySelector('.admin-mcp-details-panel h2');
-      if (!view || !deck || !pageHost || !pageLayout || !pageMain || !statusRail || !section || !sectionHeading || !heading || !headingToolbar || !row || !rowMain || !rowTitle || !rowToolbar) {
+      if (!view || !deck || !pageHost || !pageLayout || !pageMain || !statusRail || !section || !sectionHeading || !heading || !headingToolbar || !enabledField || !addMenu || !addMenuSummary || !row || !rowMain || !rowTitle || !rowToolbar || !rowMenu || !rowMenuSummary || !removeButton || !runtimeStatus) {
         throw new Error('mcp_layout_target_missing');
       }
 
@@ -100,6 +107,18 @@ function buildSnapshotExpression() {
         return lineHeight > 0 ? Math.round(element.getBoundingClientRect().height / lineHeight) : 0;
       };
 
+      addMenuSummary.click();
+      await wait(20);
+      const addMenuOpened = addMenu.open === true
+        && addMenu.querySelector('[data-admin-mcp-action="toggle-manifest"]')?.getBoundingClientRect().height > 0;
+      addMenuSummary.click();
+      await wait(20);
+      rowMenuSummary.click();
+      await wait(20);
+      const rowMenuOpened = rowMenu.open === true && removeButton.getBoundingClientRect().height > 0;
+      rowMenuSummary.click();
+      await wait(20);
+
       return {
         width: innerWidth,
         height: innerHeight,
@@ -110,17 +129,23 @@ function buildSnapshotExpression() {
         pageLayout: rect(pageLayout),
         pageMain: rect(pageMain),
         statusRail: rect(statusRail),
+        statusBelow: statusRail.getBoundingClientRect().top >= pageMain.getBoundingClientRect().bottom,
         pageColumns: getComputedStyle(pageLayout).gridTemplateColumns,
         headingDirection: getComputedStyle(sectionHeading).flexDirection,
         heading: rect(heading),
         headingLines: lineCount(heading),
         headingToolbar: rect(headingToolbar),
+        enabledField: rect(enabledField),
+        addMenuSummary: rect(addMenuSummary),
+        addMenuOpened,
         row: rect(row),
         rowMain: rect(rowMain),
         rowTitle: rect(rowTitle),
         rowTitleLines: lineCount(rowTitle),
         rowToolbar: rect(rowToolbar),
         rowColumns: getComputedStyle(row).gridTemplateColumns,
+        rowMenuOpened,
+        removeButtonClosed: removeButton.getBoundingClientRect().height === 0,
         detailsSelected: detailsTitle?.textContent?.trim() || ''
       };
     })();
@@ -131,6 +156,18 @@ function assertSnapshot(snapshot, viewport) {
   assert(snapshot.width === viewport.width && snapshot.height === viewport.height, `viewport changed at ${viewport.width}px`);
   assert(snapshot.documentFits && snapshot.viewFits, `MCP page overflowed horizontally at ${viewport.width}px`);
   assert(snapshot.detailsSelected === 'Context7 Documentation MCP Server', `MCP details interaction failed at ${viewport.width}px`);
+  assert(snapshot.pageColumns.split(' ').length === 1, `MCP page should use one content column at ${viewport.width}px`);
+  assert(snapshot.statusBelow, `MCP runtime status should stay below the main content at ${viewport.width}px`);
+  assert(snapshot.enabledField.height === 36, `MCP enabled control should match button height at ${viewport.width}px`);
+  assert(snapshot.addMenuSummary.height === 36, `MCP add-server control should match button height at ${viewport.width}px`);
+  assert(snapshot.addMenuOpened, `MCP add-server menu should open at ${viewport.width}px`);
+  assert(
+    snapshot.rowMenuOpened && snapshot.removeButtonClosed,
+    `MCP destructive menu behavior changed at ${viewport.width}px: ${JSON.stringify({
+      rowMenuOpened: snapshot.rowMenuOpened,
+      removeButtonClosed: snapshot.removeButtonClosed
+    })}`
+  );
 
   const shouldStack = snapshot.pageMain.width <= 880;
   if (shouldStack) {
@@ -149,6 +186,7 @@ function assertSnapshot(snapshot, viewport) {
     );
   } else {
     assert(snapshot.headingDirection === 'row', `MCP control heading should remain inline at ${viewport.width}px`);
+    assert(snapshot.headingToolbar.height === 36, `MCP control toolbar should stay on one line at ${viewport.width}px`);
     assert(snapshot.pageMain.width >= 520, `MCP page main column collapsed at ${viewport.width}px`);
     assert(
       snapshot.rowMain.width >= 300,
@@ -162,6 +200,7 @@ function assertSnapshot(snapshot, viewport) {
         rowColumns: snapshot.rowColumns
       })}`
     );
+    assert(snapshot.rowToolbar.width <= 320, `MCP row actions became too wide at ${viewport.width}px`);
     assert(snapshot.rowTitleLines <= 2, `MCP server title wrapped vertically at ${viewport.width}px`);
     assert(snapshot.rowToolbar.left >= snapshot.rowMain.right, `MCP server actions should remain inline at ${viewport.width}px`);
   }

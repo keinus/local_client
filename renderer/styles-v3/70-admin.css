@@ -462,6 +462,11 @@
   align-items: start;
 }
 
+#view-admin .admin-mcp-page-layout {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+
 .admin-page-main {
   display: grid;
   min-width: 0;
@@ -993,6 +998,45 @@
   padding: 10px;
 }
 
+#view-admin .admin-mcp-row-select {
+  display: grid;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  justify-items: stretch;
+  border: 0;
+  border-radius: 4px;
+  padding: 0;
+  color: var(--admin-text);
+  background: transparent;
+  box-shadow: none;
+  text-align: left;
+}
+
+#view-admin .admin-mcp-row-select:hover:not(:disabled) {
+  color: var(--admin-text);
+  background: transparent;
+}
+
+#view-admin .admin-mcp-row-select:focus-visible {
+  outline-offset: 4px;
+}
+
+.admin-mcp-row-actions {
+  flex-wrap: nowrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+#view-admin .admin-mcp-row-actions > button,
+#view-admin .admin-mcp-action-menu > summary {
+  min-height: var(--admin-control-height);
+  padding: 7px 10px;
+  font-size: 12px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
 .admin-skill-row:hover,
 .admin-mcp-row:hover,
 .admin-skill-row.active,
@@ -1019,6 +1063,13 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 5px;
+}
+
+#view-admin .admin-mcp-row-title strong {
+  color: var(--admin-text);
+  font-size: 13px;
+  font-weight: 750;
+  line-height: 1.35;
 }
 
 .admin-skill-editor,
@@ -1055,18 +1106,191 @@
   margin-inline: 14px;
 }
 
-.admin-mcp-enabled-field {
+#view-admin .admin-mcp-enabled-field {
   display: inline-flex;
+  width: auto;
+  min-width: 0;
   min-height: var(--admin-control-height);
+  flex: 0 0 auto;
+  flex-direction: row;
   align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  border: 1px solid var(--admin-border);
+  border-radius: var(--admin-radius-control);
+  padding: 0 10px;
+  color: var(--admin-text);
+  background: var(--admin-surface-raised);
+}
+
+#view-admin .admin-mcp-enabled-field span {
+  color: var(--admin-text);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+#view-admin .admin-mcp-enabled-field input {
+  appearance: none;
+  position: relative;
+  width: 32px;
+  min-width: 32px;
+  height: 18px;
+  min-height: 18px;
+  margin: 0;
+  border: 1px solid var(--admin-border-strong);
+  border-radius: 999px;
+  padding: 0;
+  background: var(--admin-border-strong);
+  transform: none;
+  cursor: pointer;
+}
+
+#view-admin .admin-mcp-enabled-field input::before {
+  content: '';
+  position: absolute;
+  top: 1px;
+  left: 1px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--admin-surface);
+  box-shadow: var(--v3-shadow-xs);
+  transform: none;
+}
+
+#view-admin .admin-mcp-enabled-field input:checked {
+  border-color: var(--admin-accent);
+  background: var(--admin-accent);
+}
+
+#view-admin .admin-mcp-enabled-field input:checked::before {
+  transform: translateX(14px);
+}
+
+.admin-mcp-primary-actions {
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: flex-end;
   gap: 7px;
 }
 
-.admin-mcp-enabled-field input {
-  width: 17px;
-  min-width: 17px;
-  height: 17px;
-  min-height: 17px;
+.admin-mcp-action-menu {
+  position: relative;
+  min-width: 0;
+}
+
+#view-admin .admin-mcp-action-menu > summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--admin-border);
+  border-radius: var(--admin-radius-control);
+  color: var(--admin-text);
+  background: var(--admin-surface-raised);
+  cursor: pointer;
+  list-style: none;
+}
+
+#view-admin .admin-mcp-action-menu > summary::-webkit-details-marker {
+  display: none;
+}
+
+#view-admin .admin-mcp-action-menu[open] > summary,
+#view-admin .admin-mcp-action-menu > summary:hover {
+  border-color: var(--admin-accent);
+  color: var(--admin-accent-strong);
+  background: var(--admin-accent-soft);
+}
+
+#view-admin .admin-mcp-add-menu > summary {
+  border-color: var(--admin-accent);
+  color: var(--primary-foreground);
+  background: var(--admin-accent);
+}
+
+#view-admin .admin-mcp-add-menu[open] > summary,
+#view-admin .admin-mcp-add-menu > summary:hover {
+  border-color: var(--admin-accent-strong);
+  color: var(--primary-foreground);
+  background: var(--admin-accent-strong);
+}
+
+.admin-mcp-menu-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 30;
+  display: grid;
+  width: 196px;
+  gap: 6px;
+  border: 1px solid var(--admin-border-strong);
+  border-radius: var(--admin-radius-control);
+  padding: 7px;
+  background: var(--admin-surface);
+  box-shadow: var(--v3-shadow-raised);
+}
+
+.admin-mcp-action-menu:not([open]) > .admin-mcp-menu-popover {
+  display: none;
+}
+
+#view-admin .admin-mcp-menu-popover button {
+  width: 100%;
+  justify-content: flex-start;
+  min-height: 36px;
+  padding: 7px 10px;
+  font-size: 12px;
+  text-align: left;
+}
+
+.admin-mcp-row-menu-popover {
+  width: 142px;
+}
+
+#view-admin .admin-mcp-runtime-rail {
+  position: static;
+}
+
+.admin-mcp-runtime-status {
+  min-width: 0;
+  border-top: 1px solid var(--admin-border);
+}
+
+.admin-mcp-runtime-status > summary {
+  display: flex;
+  min-height: 56px;
+  align-items: center;
+  padding: 13px 4px;
+  color: var(--admin-text);
+  cursor: pointer;
+}
+
+.admin-mcp-runtime-status > summary > span {
+  display: grid;
+  gap: 2px;
+}
+
+.admin-mcp-runtime-status > summary strong {
+  font-size: 13px;
+}
+
+.admin-mcp-runtime-status > summary small {
+  color: var(--admin-muted);
+  font-size: 11px;
+}
+
+.admin-mcp-runtime-status .admin-status-section {
+  padding: 4px 4px 18px;
+}
+
+.admin-mcp-runtime-status .admin-mcp-status .admin-skill-list {
+  max-height: none;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+}
+
+.admin-mcp-runtime-status .admin-skill-row {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .admin-raw-output {

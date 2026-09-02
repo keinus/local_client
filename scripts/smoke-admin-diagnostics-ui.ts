@@ -69,14 +69,14 @@ function main() {
   assert(rendererDeclarationSource(rendererSources, 'adminSkillsHtml').includes('function adminSkillsHtml()'), 'Admin should render Skills section');
   assert(rendererContains(rendererSources, "key: 'mcp'"), 'Admin should expose dedicated MCP section');
   assert(rendererDeclarationSource(rendererSources, 'adminMcpManagementHtml').includes('function adminMcpManagementHtml()'), 'Admin should render dedicated MCP management UI');
-  assert(agenticAdminText.includes('Installed MCP'), 'Admin MCP tab should render installed MCP list');
+  assert(agenticAdminText.includes('설치된 서버'), 'Admin MCP tab should render installed MCP list');
   assert(!agenticAdminText.includes('<h2>Installable</h2>'), 'Admin MCP tab should not render a static installable MCP catalog');
   assert(!agenticAdminText.includes('admin-mcp-catalog-panel'), 'Admin MCP tab should not include the old installable panel');
-  assert(agenticAdminText.includes('Add stdio server'), 'Admin MCP tab should keep manual stdio server registration');
+  assert(agenticAdminText.includes('stdio 직접 추가'), 'Admin MCP tab should keep manual stdio server registration');
   assert(agenticAdminText.includes('adminAgenticMcpJson'), 'Admin MCP tab should keep advanced MCP JSON editor');
   assert(agenticAdminText.includes('adminAgenticMcpSecretWarning'), 'Admin Agentic Tools should warn for secret-like MCP env keys');
   assert(agenticAdminText.includes('Prefer envFromHost'), 'Admin MCP secret warning should recommend envFromHost');
-  assert(agenticAdminText.includes("server.warm ? 'warm' : 'cold'"), 'Admin MCP status should distinguish warm and cold servers');
+  assert(agenticAdminText.includes("server.warm ? '준비됨' : '대기 중'"), 'Admin MCP status should distinguish warm and cold servers');
   assert(agenticAdminText.includes('server.lastDiscoveryMs'), 'Admin MCP status should render the latest discovery duration');
   assert(agenticAdminText.includes('server.lastCallMs'), 'Admin MCP status should render the latest call duration');
   assert(agenticAdminText.includes('server.restartCount'), 'Admin MCP status should render restart count');

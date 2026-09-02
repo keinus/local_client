@@ -163,6 +163,15 @@ function bindAdminEvents({
       clearAdminSearch();
       return;
     }
+    if (event.key === 'Escape') {
+      const openMcpMenu = document.querySelector('.admin-mcp-action-menu[open]');
+      if (openMcpMenu) {
+        event.preventDefault();
+        openMcpMenu.open = false;
+        openMcpMenu.querySelector('summary')?.focus();
+        return;
+      }
+    }
     const pageButton = event.target.closest('[data-admin-page]');
     if (!pageButton || !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
     const buttons = Array.from(document.querySelectorAll('[data-admin-page]'));
@@ -179,6 +188,10 @@ function bindAdminEvents({
     nextButton.focus();
   });
   document.getElementById('view-admin').addEventListener('click', (event) => {
+    const activeMcpMenu = event.target.closest('.admin-mcp-action-menu');
+    document.querySelectorAll('.admin-mcp-action-menu[open]').forEach((menu) => {
+      if (menu !== activeMcpMenu) menu.open = false;
+    });
     const searchResult = event.target.closest('[data-admin-search-result]');
     if (searchResult) {
       selectAdminSearchResult(searchResult);
