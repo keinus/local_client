@@ -97,7 +97,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     const layer = host.querySelector('[data-knowledge-add-data-layer]');
     if (!layer || event.key !== 'Tab') return false;
     const focusable = Array.from(layer.querySelectorAll('button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [href], [tabindex]:not([tabindex="-1"])'))
-      .filter((element: any) => !element.hidden && (element.getClientRects?.().length || 0) > 0);
+      .filter((element: any) => !element.hidden && element.getAttribute?.('tabindex') !== '-1' && (element.getClientRects?.().length || 0) > 0);
     if (!focusable.length) return false;
     const first: any = focusable[0];
     const last: any = focusable[focusable.length - 1];
@@ -164,6 +164,38 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
         || layer.querySelector?.('button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled])');
     });
   };
+
+  function syncAddDataInputs() {
+    if (!state.knowledgeAddData?.open) return;
+    const context = { existingSources: (state.wikiDocs || []).filter((row) => row.layer === 'raw') };
+    const action = host.querySelector('[data-knowledge-add-data-next], [data-knowledge-submit-add-data]');
+    if (action) action.disabled = !addData.canContinue?.(context);
+    const hint = host.querySelector('[data-knowledge-add-data-action-hint]');
+    if (hint) hint.textContent = addData.actionHint?.(addData.active(), context) || '';
+    const count = host.querySelector('[data-knowledge-add-data-character-count]');
+    if (count) count.textContent = `${addData.active().paste.bodyMarkdown.length.toLocaleString('ko-KR')}자`;
+  }
+
+  function readAddDataFiles(files) {
+    const flow = addData.active();
+    if (!files?.length || flow.readingFiles) return;
+    const pending = addData.readFiles(files);
+    renderKnowledgeWorkbench();
+    void pending.then(() => {
+      if (state.knowledgeAddData !== flow || !flow.open || flow.mode !== 'files') return;
+      renderKnowledgeWorkbench();
+      focusAddDataControl((layer) => layer.querySelector?.('[data-knowledge-add-data-files]'));
+    });
+  }
+
+  function advanceAddDataWithFocus(action) {
+    const pending = action?.();
+    const focusStep = () => {
+      if (state.knowledgeAddData?.open) focusAddDataControl((layer) => layer.querySelector?.('[data-knowledge-add-data-step-title]'));
+    };
+    focusStep();
+    void Promise.resolve(pending).then(focusStep);
+  }
 
   function returnFromKnowledgeReader() {
     if (state.view !== 'knowledge' && document.body?.dataset?.activeView !== 'knowledge') return false;
@@ -294,6 +326,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     }
     if (event.target.matches?.('[data-knowledge-add-data-combined-title]')) {
       addData.setCombinedTitle(event.target.value);
+      syncAddDataInputs();
       return;
     }
     if (event.target.matches?.(
@@ -303,6 +336,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
       const tags = host.querySelector('[data-knowledge-add-data-paste-tags]')?.value || '';
       const bodyMarkdown = host.querySelector('[data-knowledge-add-data-paste-body]')?.value || '';
       addData.setPasteDraft({ title, tags: parseTags(tags), bodyMarkdown });
+      syncAddDataInputs();
       return;
     }
     if (event.target.id === 'wikiFolderDraftName') {
@@ -368,6 +402,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     const wikiStateKey = wikiFieldMap[event.target.id];
     if (wikiStateKey) {
       state[wikiStateKey] = event.target.value || '';
+      if (event.target.id === 'wikiImportTargetPath') syncAddDataInputs();
       if (['wikiRawSearch', 'wikiSearchScope', 'wikiCategoryFilter', 'wikiSourceFilter', 'wikiSortMode'].includes(wikiStateKey)) {
         renderKnowledgeWorkbench();
       }
@@ -377,7 +412,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
 
   host.addEventListener('change', (event) => {
     if (event.target.matches?.('[data-knowledge-add-data-files]')) {
-      void addData.readFiles(event.target.files).then(() => renderKnowledgeWorkbench());
+      readAddDataFiles(event.target.files);
       return;
     }
     if (event.target.matches?.('[id^="wikiDetail"]')) rememberWikiEditorDraftFromForm();
@@ -400,6 +435,30 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
       if (state.knowledgeTab === 'wiki') state.knowledgeSurface = 'catalog';
     }
     renderKnowledgeWorkbench();
+    if (state.knowledgeAddData?.open && ['wikiImportTargetMode', 'wikiImportConflictPolicy'].includes(event.target.id)) {
+      focusAddDataControl((layer) => layer.querySelector?.(`#${event.target.id}`));
+    }
+  });
+
+  host.addEventListener('dragover', (event) => {
+    if (!state.knowledgeAddData?.open || !Array.from(event.dataTransfer?.types || []).includes('Files')) return;
+    event.preventDefault();
+    const zone = event.target.closest?.('[data-knowledge-add-data-dropzone]');
+    event.dataTransfer.dropEffect = zone && !state.knowledgeAddData.readingFiles ? 'copy' : 'none';
+    zone?.classList.toggle('is-dragover', !state.knowledgeAddData.readingFiles);
+  });
+
+  host.addEventListener('dragleave', (event) => {
+    const zone = event.target.closest?.('[data-knowledge-add-data-dropzone]');
+    if (zone && !zone.contains(event.relatedTarget)) zone.classList.remove('is-dragover');
+  });
+
+  host.addEventListener('drop', (event) => {
+    if (!state.knowledgeAddData?.open || !event.dataTransfer?.files?.length) return;
+    event.preventDefault();
+    const zone = event.target.closest?.('[data-knowledge-add-data-dropzone]');
+    zone?.classList.remove('is-dragover');
+    if (zone && state.knowledgeAddData.step === 'select' && state.knowledgeAddData.mode === 'files') readAddDataFiles(event.dataTransfer.files);
   });
 
   host.addEventListener('change', (event) => {
@@ -504,6 +563,15 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
   host.addEventListener('keydown', (event) => {
     if (state.knowledgeAddData?.open) {
       if (trapAddDataFocus(event)) return;
+      const modeButton = event.target.closest?.('[data-knowledge-add-data-mode]');
+      if (modeButton && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) {
+        event.preventDefault();
+        const modes = [...host.querySelectorAll('[data-knowledge-add-data-mode]')];
+        const index = modes.indexOf(modeButton);
+        const next = event.key === 'Home' ? 0 : event.key === 'End' ? modes.length - 1 : (index + (['ArrowLeft', 'ArrowUp'].includes(event.key) ? -1 : 1) + modes.length) % modes.length;
+        modes[next]?.click();
+        return;
+      }
       if (event.key === 'Escape') {
         event.preventDefault();
         const returnSelector = addData.active().returnFocusSelector;
@@ -841,6 +909,13 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
         .find((control) => control.dataset?.knowledgeAddDataMode === mode));
       return;
     }
+    const removeFile = event.target.closest('[data-knowledge-remove-add-data-file]');
+    if (removeFile) {
+      addData.removeCandidate(removeFile.dataset.knowledgeRemoveAddDataFile || '');
+      renderKnowledgeWorkbench();
+      focusAddDataControl((layer) => layer.querySelector?.('[data-knowledge-remove-add-data-file]') || layer.querySelector?.('[data-knowledge-add-data-files]'));
+      return;
+    }
     const includeCandidate = event.target.closest('[data-knowledge-add-data-candidate]');
     if (includeCandidate) {
       const candidateId = includeCandidate.dataset.knowledgeAddDataCandidate || '';
@@ -887,12 +962,12 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     }
     const addDataNext = event.target.closest('[data-knowledge-add-data-next]');
     if (addDataNext) {
-      void (advanceKnowledgeAddData || legacyAdvanceKnowledgeAddData)?.();
+      advanceAddDataWithFocus(advanceKnowledgeAddData || legacyAdvanceKnowledgeAddData);
       return;
     }
     const addDataSubmit = event.target.closest('[data-knowledge-submit-add-data]');
     if (addDataSubmit) {
-      void (submitKnowledgeAddData || legacySubmitKnowledgeAddData)?.();
+      advanceAddDataWithFocus(submitKnowledgeAddData || legacySubmitKnowledgeAddData);
       return;
     }
     const addDataResult = event.target.closest('[data-knowledge-open-add-data-result]');
@@ -909,10 +984,12 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     }
     const addDataRestart = event.target.closest('[data-knowledge-restart-add-data]');
     if (addDataRestart) {
-      if (!resizeHost.confirm?.('현재 데이터 추가 초안을 지울까요?')) return;
+      if (addData.active().busy || addData.active().readingFiles) return;
+      if (addData.active().step !== 'result' && !resizeHost.confirm?.('현재 데이터 추가 초안을 지울까요?')) return;
       state.knowledgeAddData = null;
       addData.open();
       renderKnowledgeWorkbench();
+      focusAddDataControl((layer) => layer.querySelector?.('[data-knowledge-add-data-files]'));
       return;
     }
     const openListButton = event.target.closest('[data-knowledge-open-document-list]');

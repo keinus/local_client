@@ -194,6 +194,72 @@ async function checkClosedTerminalAndPartialRecovery(repoRoot) {
   assert(closedApply.addData.active().changeSetResults[rejectChangeSet.id]?.status === 'rejected', 'closed reject must record the preserved flow terminal result');
 }
 
+async function checkIntakeInteractionStates(repoRoot) {
+  const { createKnowledgeAddData } = loadRendererModule(repoRoot, 'renderer/features/knowledge/add-data.ts');
+  const state: any = { knowledgeAddData: null };
+  const flow = createKnowledgeAddData({ state, esc: String, escAttr: String, slugifyClient: (value) => String(value).toLowerCase() });
+  flow.open('paste');
+  assert(!flow.canContinue(), 'empty paste must not advance');
+  flow.setPasteDraft({ title: 'Note', bodyMarkdown: '   ' });
+  assert(!flow.canContinue(), 'whitespace-only paste must not advance');
+  flow.setPasteDraft({ title: 'Note', bodyMarkdown: '# Note\nContent' });
+  assert(flow.canContinue(), 'complete paste must be ready without a render');
+  flow.goTo('review');
+  flow.setCandidateIncluded('paste', false);
+  assert(!flow.canContinue() && !flow.reviewRows([])[0].included, 'paste exclusion must persist and prevent an empty save');
+  flow.setCandidateIncluded('paste', true);
+  assert(!flow.canContinue({ existingSources: [{ title: 'Note', path: 'raw/note.md' }] }), 'duplicate-only selection must not advance');
+  flow.goTo('organize');
+  flow.setGrouping('combined');
+  assert(!flow.canContinue(), 'combined save requires a title before submission');
+  flow.setCombinedTitle('Collection');
+  assert(flow.canContinue(), 'combined save must enable after a title is entered');
+  flow.markProgress();
+  assert(!flow.canContinue() && !flow.renderWorkspace().includes('data-knowledge-restart-add-data'), 'running work must not offer a destructive restart');
+  flow.goTo('wiki_review');
+  assert(!flow.renderWorkspace().includes('data-knowledge-add-data-next'), 'review must use its own apply controls instead of an inert Next button');
+
+  state.knowledgeAddData = null;
+  flow.open('files');
+  const first = { name: 'first.md', text: async () => '# First' };
+  await flow.readFiles([first]);
+  const rows = await flow.readFiles([first, { name: 'locked.txt', text: async () => { throw new Error('read failed'); } }]);
+  assert(rows[1].status === 'unreadable', 'a read failure must be represented per file');
+  assert(flow.active().candidates.length === 2 && flow.active().candidates[0].title === 'first', 'adding files must preserve the earlier selection and avoid readding the same file');
+  flow.removeCandidate(flow.active().candidates[0].id);
+  assert(!flow.canContinue(), 'only unreadable files remaining must disable continuation');
+
+  let finishRead;
+  const pending = flow.readFiles([{ name: 'slow.md', text: () => new Promise((resolve) => { finishRead = resolve; }) }]);
+  assert(flow.active().readingFiles && !flow.canContinue(), 'file reads must expose a pending state');
+  flow.close();
+  flow.open();
+  finishRead('# Read after reopening');
+  await pending;
+  assert(!flow.active().readingFiles && flow.active().candidates.some((row) => row.name === 'slow.md'), 'reopening during a file read must not strand the pending operation');
+
+  const staleRead = flow.readFiles([{ name: 'stale.md', text: () => new Promise((resolve) => { finishRead = resolve; }) }]);
+  flow.setMode('paste');
+  finishRead('# Stale result');
+  await staleRead;
+  assert(flow.active().mode === 'paste' && !flow.active().readingFiles, 'late reads must not switch the newly selected mode');
+  assert(!flow.active().candidates.some((row) => row.name === 'stale.md'), 'late reads must not change a canceled file selection');
+
+  flow.setMode('markdown_folder');
+  state.wikiImportFolderPath = 'C:\\Notes\\한글 폴더';
+  state.wikiImportTargetMode = 'custom';
+  assert(!flow.canContinue(), 'custom folder import requires a destination');
+  state.wikiImportTargetPath = 'wiki/notes';
+  assert(flow.canContinue(), 'valid folder selection must advance');
+  state.wikiImportTargetMode = 'folder_name';
+  flow.goTo('organize');
+  const folderSummary = flow.renderWorkspace();
+  assert(folderSummary.includes('wiki/한글 폴더'), 'folder summary must preserve the actual destination name');
+  assert(!folderSummary.includes('data-knowledge-add-data-organization'), 'folder import must not present ignored Source organization options');
+  flow.back();
+  assert(flow.active().step === 'select', 'folder Back must return to its selection rather than an empty Source review');
+}
+
 async function main() {
   const repoRoot = path.resolve(__dirname, '..', '..');
   const controllerText = fs.readFileSync(path.join(repoRoot, 'renderer/features/knowledge/controller.ts'), 'utf8');
@@ -224,6 +290,7 @@ async function main() {
     'renderer/features/knowledge/import.ts'
   );
   await checkClosedTerminalAndPartialRecovery(repoRoot);
+  await checkIntakeInteractionStates(repoRoot);
   const state = { knowledgeAddData: null };
   const flow = createKnowledgeAddData({
     state,

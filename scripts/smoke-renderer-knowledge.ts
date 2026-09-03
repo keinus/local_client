@@ -576,12 +576,17 @@ async function checkKnowledgeAddDataDelegation() {
     focus() { document.activeElement = this; }
   };
   const addDataLayer = {
-    querySelectorAll() { return [firstDialogControl, lastDialogControl]; }
+    querySelectorAll() {
+      return [{ hidden: false, getAttribute: () => '-1', getClientRects: () => [{}] }, firstDialogControl, lastDialogControl];
+    }
   };
   const fields = {
     '[data-knowledge-add-data-paste-title]': { value: 'Delegated paste' },
     '[data-knowledge-add-data-paste-tags]': { value: 'one, two' },
-    '[data-knowledge-add-data-paste-body]': { value: '# Body' }
+    '[data-knowledge-add-data-paste-body]': { value: '# Body' },
+    '[data-knowledge-add-data-next], [data-knowledge-submit-add-data]': { disabled: true },
+    '[data-knowledge-add-data-action-hint]': { textContent: '' },
+    '[data-knowledge-add-data-character-count]': { textContent: '' }
   };
   const resizeHost = {
     addEventListener() {},
@@ -648,9 +653,18 @@ async function checkKnowledgeAddDataDelegation() {
   );
   fire('click', targetFor('[data-knowledge-add-data-mode]', { knowledgeAddDataMode: 'paste' }));
   assert(addData.active().mode === 'paste', 'data-add mode action missing');
+  const rendersBeforePasteInput = renderCount;
   fire('input', targetFor('[data-knowledge-add-data-paste-title]'));
   assert(addData.active().paste.title === 'Delegated paste', 'paste input delegation missing');
   assert(addData.active().paste.tags.join('|') === 'one|two', 'paste tag parsing missing');
+  assert(!fields['[data-knowledge-add-data-next], [data-knowledge-submit-add-data]'].disabled, 'paste input must immediately enable Next');
+  assert(renderCount === rendersBeforePasteInput, 'typing must not rebuild the form or lose the caret');
+  assert(fields['[data-knowledge-add-data-character-count]'].textContent === '6자', 'paste character count must update in place');
+  fields['[data-knowledge-add-data-paste-body]'].value = '';
+  fire('input', targetFor('[data-knowledge-add-data-paste-body]'));
+  assert(fields['[data-knowledge-add-data-next], [data-knowledge-submit-add-data]'].disabled, 'clearing the body must disable Next immediately');
+  fields['[data-knowledge-add-data-paste-body]'].value = '# Body';
+  fire('input', targetFor('[data-knowledge-add-data-paste-body]'));
   let focusTrapPrevented = 0;
   document.activeElement = firstDialogControl;
   fireEvent('keydown', {
@@ -705,6 +719,8 @@ async function checkKnowledgeAddDataDelegation() {
   state.knowledgeAddData = null;
   addData.open('kb_zip');
   addData.markProgress();
+  fire('click', targetFor('[data-knowledge-restart-add-data]'));
+  assert(addData.active().step === 'progress' && addData.active().busy, 'a running operation must ignore restart requests');
   const cancelTarget = {
     dataset: { jobCancel: 'kb-job-1' },
     closest(selector) {
@@ -1251,10 +1267,10 @@ async function main() {
     'renderImportStatusHtml', 'renderKbZipStatusHtml', 'currentImportJob', 'currentKbImportJob'
   ]);
   assertFactoryMembers('renderer/features/knowledge/add-data.ts', 'createKnowledgeAddData', [
-    'open', 'close', 'setMode', 'readFiles', 'setPasteDraft', 'reviewRows',
+    'open', 'close', 'setMode', 'readFiles', 'removeCandidate', 'setPasteDraft', 'reviewRows',
     'setCandidateIncluded', 'goTo', 'back', 'markProgress', 'markResult',
     'setOrganization', 'setGrouping', 'setCombinedTitle', 'rememberChangeSetResult',
-    'active', 'renderWorkspace'
+    'active', 'canContinue', 'actionHint', 'renderWorkspace'
   ]);
   assertFactoryMembers('renderer/features/knowledge/catalog.ts', 'createKnowledgeCatalog', [
     'rows', 'navigation', 'catalog', 'catalogUtility', 'askBlock',
