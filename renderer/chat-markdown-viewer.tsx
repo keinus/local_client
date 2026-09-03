@@ -369,8 +369,8 @@ function applyResponsiveLayout(container, width) {
     layout.userMaxWidth = `${availableWidth}px`;
     const proseInset = window.innerWidth <= 760 ? 14 : 56;
     layout.proseMaxWidth = `${Math.max(0, availableWidth - proseInset)}px`;
-    layout.proseSize = window.innerWidth > 1440 ? '18px' : '16px';
-    layout.proseLineHeight = '1.75';
+    layout.proseSize = 'var(--v3-text-md)';
+    layout.proseLineHeight = 'var(--v3-leading-prose)';
   }
   container.dataset.layout = layout.name;
   container.style.setProperty('--assistant-message-max-width', layout.assistantMaxWidth);

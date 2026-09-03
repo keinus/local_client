@@ -1166,8 +1166,8 @@
   --user-message-max-width: 100%;
   --markdown-content-max-width: 100%;
   --markdown-prose-max-width: 100%;
-  --chat-prose-size: 16px;
-  --chat-prose-line-height: 1.75;
+  --chat-prose-size: var(--v3-text-md);
+  --chat-prose-line-height: var(--v3-leading-prose);
   padding: 12px max(24px, calc((100% - 1320px) / 2)) 20px;
 }
 
@@ -1243,14 +1243,14 @@
   font-weight: 650;
 }
 
-#view-workspace .workspace-focus-canvas .message-body { font-size: 16px; }
+#view-workspace .workspace-focus-canvas .message-body { font-size: var(--chat-prose-size); }
 #view-workspace .workspace-focus-canvas .message-body :is(h1, h2) {
   margin-block: 24px 14px;
-  font-size: 22px;
+  font-size: var(--v3-text-xl);
   line-height: 1.4;
 }
 #view-workspace .workspace-focus-canvas .message-body > :first-child { margin-top: 0; }
-#view-workspace .workspace-focus-canvas .message-body h3 { font-size: 17px; margin-block: 22px 10px; }
+#view-workspace .workspace-focus-canvas .message-body h3 { font-size: var(--v3-text-lg); margin-block: 22px 10px; }
 #view-workspace .workspace-focus-canvas .message-body li + li { margin-top: 16px; }
 #view-workspace .workspace-focus-canvas .message-body ol > li::marker { color: var(--v3-accent-strong); }
 #view-workspace .workspace-focus-canvas .message-body ol { list-style-type: decimal-leading-zero; padding-left: 2.8em; }
@@ -1299,7 +1299,7 @@
   min-height: 42px;
   padding: 6px 4px;
   background: transparent;
-  font-size: 16px;
+  font-size: var(--v3-text-md);
 }
 
 #view-workspace .workspace-focus-canvas .composer-footer {
@@ -1419,10 +1419,4 @@
 @media (min-width: 1441px) {
   #view-workspace .workspace-focused-shell.workspace-focus-canvas .workspace-main-canvas { grid-template-rows: 84px auto minmax(0, 1fr); }
   #view-workspace .workspace-focus-canvas .workspace-chat-tabs-row { min-height: 54px; }
-  #view-workspace .workspace-focus-canvas .conversation-title-block h2 { font-size: 20px; }
-  #view-workspace .workspace-focus-canvas .message-meta { font-size: 14px; }
-  #view-workspace .workspace-focus-canvas .message-role { font-size: 16px; }
-  #view-workspace .workspace-focus-canvas .message-body { font-size: 18px; }
-  #view-workspace .workspace-focus-canvas .message-body :is(h1,h2) { font-size: 24px; }
-  #view-workspace .workspace-focus-canvas :is(.workspace-composer-select,.composer-action-btn,.message-action,.chat-source-strip-toggle) { font-size: 16px; }
 }
