@@ -183,7 +183,10 @@ function installSuperpowersSkillPack(dataRoot, options: any = {}) {
   }
 
   if (exists) {
-    runGit(['fetch', '--depth', '1', 'origin', branch], target);
+    const shallow = runGit(['rev-parse', '--is-shallow-repository'], target).stdout.trim() === 'true';
+    // Restore ancestry before merging, including tips disconnected by an earlier depth-1 fetch.
+    const fetchArgs = shallow ? ['fetch', '--unshallow'] : ['fetch'];
+    runGit([...fetchArgs, 'origin', branch], target);
     runGit(['checkout', branch], target);
     runGit(['merge', '--ff-only', `origin/${branch}`], target);
   } else {

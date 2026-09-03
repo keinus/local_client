@@ -2,6 +2,8 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const assertStrict = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
 const { defaultConfig, saveRuntimeConfig } = require('../src/config');
 const {
   installMcpManifestPackage,
@@ -12,7 +14,8 @@ const {
   __test
 } = require('../src/agentic/mcpInstallStore');
 const { createMcpManager, testMcpServer } = require('../src/agentic/mcpManager');
-const { __test: ipcTest } = require('../src/ipc');
+const { registerIpc, __test: ipcTest } = require('../src/ipc');
+const { createMcpProcessHost } = require('../src/mcpProcessHost');
 
 function assert(condition, message) {
   if (!condition) {
@@ -128,6 +131,93 @@ function packageEntries(version = '1.0.0') {
     },
     { name: 'mock-mcp/server.js', data: mockServerSource() }
   ];
+}
+
+async function smokeMcpRemoval(root, zipPath) {
+  const dataRoot = path.join(root, 'removal-data');
+  const installed = installMcpZipPackage(dataRoot, defaultConfig(), zipPath);
+  const packageDir = installed.installation.dir;
+  const serverPath = path.join(packageDir, 'server.js');
+  const pidPath = path.join(dataRoot, 'server.pid');
+  fs.writeFileSync(serverPath, [
+    `require('node:fs').writeFileSync(${JSON.stringify(pidPath)}, String(process.pid));`,
+    mockServerSource(),
+    "process.stdin.on('end', () => setTimeout(() => process.exit(0), 150));",
+    'setInterval(() => {}, 1000);'
+  ].join('\n'));
+  if (process.platform === 'win32') {
+    const nodePath = spawnSync(nodeCommand(), ['-p', 'process.execPath'], { encoding: 'utf8', windowsHide: true });
+    assertStrict.equal(nodePath.status, 0, 'must locate Node for the Windows executable-lock fixture');
+    const executable = path.join(packageDir, 'node.exe');
+    fs.copyFileSync(nodePath.stdout.trim(), executable);
+    installed.config.agentic.mcp.servers[0].command = executable;
+  }
+
+  const runtimeState = { appliedConfig: installed.config };
+  const host = createMcpProcessHost();
+  const handlers = new Map();
+  let releaseShutdown;
+  const shutdownGate = new Promise<void>((resolve) => { releaseShutdown = resolve; });
+  let stopError = '';
+  let configurationCalls = 0;
+  let removal = null;
+  let lifecycle = null;
+  try {
+    await host.configure(installed.config.agentic);
+    await host.warm();
+    const serverPid = Number(fs.readFileSync(pidPath, 'utf8'));
+    process.kill(serverPid, 0);
+    lifecycle = registerIpc({
+      runtimeState, providerKey: '', dataRoot, logFile: '', historyStore: {},
+      ipcMainDelegate: { handle: (channel, handler) => handlers.set(channel, handler) },
+      configureMcpHost: async (agenticConfig) => {
+        configurationCalls += 1;
+        assertStrict.equal(agenticConfig.mcp.servers.length, 0, 'shutdown config must exclude the removed MCP');
+        if (stopError) throw new Error(stopError);
+        await shutdownGate;
+        return host.configure(agenticConfig);
+      }
+    });
+    const event = { senderFrame: { url: ipcTest.trustedRendererUrl() } };
+    const remove = () => handlers.get('agentic:remove-mcp-server')(event, { serverId: 'mock_mcp' });
+    let settled = false;
+    removal = remove().then((out) => { settled = true; return out; });
+    await new Promise((resolve) => setImmediate(resolve));
+    assertStrict.equal(settled, false, 'MCP removal must wait for shutdown before responding');
+    assertStrict.equal(fs.existsSync(serverPath), true, 'package files must remain intact while shutdown is pending');
+    process.kill(serverPid, 0);
+    releaseShutdown();
+    const removed = await removal;
+    assertStrict.equal(removed.ok, true, removed.error);
+    assertStrict.equal(configurationCalls, 1, 'removal should await a single host configuration');
+    assertStrict.equal(fs.existsSync(packageDir), false, 'package should be deleted after shutdown');
+    assertStrict.throws(() => process.kill(serverPid, 0), 'MCP process must have exited when deletion succeeds');
+
+    const failed = installMcpZipPackage(dataRoot, defaultConfig(), zipPath);
+    runtimeState.appliedConfig = failed.config;
+    stopError = 'mcp_shutdown_test_failed';
+    const failedRemoval = await remove();
+    assertStrict.equal(failedRemoval.ok, false, 'shutdown failure must not be reported as successful removal');
+    assertStrict.match(failedRemoval.error, /mcp_shutdown_test_failed/);
+    assertStrict.equal(fs.existsSync(path.join(failed.installation.dir, 'server.js')), true, 'shutdown failure must leave package files intact');
+    assertStrict.equal(failedRemoval.configSnapshot.applied.agentic.mcp.servers.length, 0, 'partial removal should return the saved config to the UI');
+
+    runtimeState.appliedConfig = upsertMcpServerConfig(defaultConfig(), {
+      id: 'mock_mcp', enabled: true, type: 'stdio', command: nodeCommand(), args: [], cwd: root
+    });
+    const externalRemoval = await remove();
+    assertStrict.equal(externalRemoval.ok, false, 'unmanaged MCP removal must also report shutdown failure');
+    assertStrict.equal(externalRemoval.packageDir, '', 'unmanaged folders must not become cleanup targets');
+  } finally {
+    releaseShutdown();
+    await removal?.catch(() => {});
+    await host.close();
+    await lifecycle?.beginShutdown();
+    const resolvedRoot = path.resolve(root);
+    const resolvedData = path.resolve(dataRoot);
+    assertStrict.ok(resolvedData.startsWith(resolvedRoot + path.sep), 'cleanup must stay inside the test root');
+    await fs.promises.rm(resolvedData, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
 }
 
 async function main() {
@@ -392,6 +482,8 @@ async function main() {
   const savedConfigs = [];
   await ipcTest.configureMcpAfterSave(saved, async (agenticConfig) => savedConfigs.push(agenticConfig));
   assert(savedConfigs.length === 1 && savedConfigs[0] === saved.agentic, 'config forwarding should send the applied agentic snapshot');
+
+  await smokeMcpRemoval(root, zipPath);
 
   console.log(JSON.stringify({ ok: true }));
 }

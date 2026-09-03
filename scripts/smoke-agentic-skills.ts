@@ -2,6 +2,8 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const { pathToFileURL } = require('node:url');
 const {
   listSkills,
   resourceSkillRootCandidates,
@@ -16,7 +18,8 @@ const {
 const {
   skillPackDir,
   listSkillPacks,
-  listSkillPackSkillRoots
+  listSkillPackSkillRoots,
+  installSuperpowersSkillPack
 } = require('../src/agentic/skillPackStore');
 
 function assert(condition, message) {
@@ -38,7 +41,80 @@ function writeSkill(dir, content) {
   fs.writeFileSync(path.join(dir, 'SKILL.md'), content, 'utf8');
 }
 
+function testGit(args, cwd, allowFailure = false) {
+  const result = spawnSync('git', [
+    '-c', 'user.name=Skills Smoke',
+    '-c', 'user.email=skills-smoke@example.test',
+    '-c', 'commit.gpgSign=false',
+    ...args
+  ], { cwd, encoding: 'utf8', windowsHide: true, timeout: 30000 });
+  if (!allowFailure) {
+    assert(result.status === 0 && !result.error, `git ${args.join(' ')} failed: ${result.error?.message || result.stderr}`);
+  }
+  return result;
+}
+
+function testSkillPackUpdates() {
+  const tempBase = path.resolve(os.tmpdir());
+  const tempRoot = fs.mkdtempSync(path.join(tempBase, 'agentic-skill-pack-git-'));
+  try {
+    const source = path.join(tempRoot, 'source');
+    const dataRoot = path.join(tempRoot, 'data');
+    const freshDataRoot = path.join(tempRoot, 'fresh-data');
+    fs.mkdirSync(source);
+    testGit(['init', '--initial-branch=main'], source);
+    const commitSkill = (body) => {
+      writeSkill(path.join(source, 'skills', 'using-superpowers'), body);
+      testGit(['add', '.'], source);
+      testGit(['commit', '-m', 'Update smoke skill'], source);
+      return testGit(['rev-parse', 'HEAD'], source).stdout.trim();
+    };
+    commitSkill('# Using Superpowers\n\nInitial version.\n');
+    // A file URL is required: plain local paths make Git ignore clone --depth.
+    const options = { repository: pathToFileURL(source).href };
+    const initial = installSuperpowersSkillPack(dataRoot, options);
+    installSuperpowersSkillPack(freshDataRoot, options);
+    const target = initial.pack.path;
+    assert(initial.ok && !initial.updated && initial.pack.installed, 'initial Git skill pack install should succeed');
+    assert(testGit(['rev-parse', '--is-shallow-repository'], target).stdout.trim() === 'true', 'fixture must start with a shallow install');
+
+    commitSkill('# Using Superpowers\n\nIntermediate version.\n');
+    const updatedBody = '# Using Superpowers\n\nUpdated version.\n';
+    const updatedHead = commitSkill(updatedBody);
+    // Recreate the disconnected shallow tips left behind by the old updater.
+    testGit(['fetch', '--depth', '1', 'origin', 'main'], target);
+    assert(testGit(['merge-base', 'HEAD', 'origin/main'], target, true).status === 1, 'legacy fetch should leave no visible common ancestor');
+    const updated = installSuperpowersSkillPack(dataRoot, options);
+    assert(updated.ok && updated.updated, 'previously failed shallow update should recover');
+    assert(testGit(['rev-parse', 'HEAD'], target).stdout.trim() === updatedHead, 'recovered install should reach the remote tip');
+    const targetSkill = path.join(target, 'skills', 'using-superpowers', 'SKILL.md');
+    assert(fs.readFileSync(targetSkill, 'utf8').replace(/\r\n/g, '\n') === updatedBody, 'recovered install should expose updated skill content');
+    assert(testGit(['rev-parse', '--is-shallow-repository'], target).stdout.trim() === 'false', 'recovery should restore the missing history');
+
+    const fresh = installSuperpowersSkillPack(freshDataRoot, options);
+    assert(fresh.ok && fresh.updated, 'first update of a fresh shallow install should succeed');
+    assert(testGit(['rev-parse', 'HEAD'], fresh.pack.path).stdout.trim() === updatedHead, 'fresh install update should reach the remote tip');
+
+    const nextHead = commitSkill('# Using Superpowers\n\nNext version.\n');
+    assert(installSuperpowersSkillPack(dataRoot, options).ok, 'subsequent update of a full repository should succeed');
+    assert(testGit(['rev-parse', 'HEAD'], target).stdout.trim() === nextHead, 'subsequent update should reach the new remote tip');
+    assert(testGit(['rev-parse', '--is-shallow-repository'], target).stdout.trim() === 'false', 'subsequent update must not truncate history again');
+    assert(installSuperpowersSkillPack(dataRoot, options).ok, 'updating an already current install should succeed');
+
+    const localBody = '# Using Superpowers\n\nLocal edits to preserve.\n';
+    fs.writeFileSync(targetSkill, localBody, 'utf8');
+    commitSkill('# Using Superpowers\n\nConflicting remote version.\n');
+    expectThrows(() => installSuperpowersSkillPack(dataRoot, options), 'skill_pack_git_failed:');
+    assert(fs.readFileSync(targetSkill, 'utf8') === localBody, 'failed update must preserve local skill edits');
+    assert(testGit(['rev-parse', 'HEAD'], target).stdout.trim() === nextHead, 'failed update must preserve the installed commit');
+  } finally {
+    assert(path.dirname(path.resolve(tempRoot)) === tempBase && path.basename(tempRoot).startsWith('agentic-skill-pack-git-'), 'cleanup must stay inside the smoke temp directory');
+    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
 function main() {
+  testSkillPackUpdates();
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-skills-'));
   const repoRoot = path.join(__dirname, '..', '..');
   const builtinRoots = new Set([

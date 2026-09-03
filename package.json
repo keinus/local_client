@@ -95,6 +95,7 @@
     "smoke:agentic-ssh-proxy-jump": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-ssh-proxy-jump.js",
     "smoke:agentic-ssh-approval-replay": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-ssh-approval-replay.js",
     "smoke:agentic-ssh-ui": "npm run build:node && node build/scripts/smoke-agentic-ssh-ui.js",
+    "smoke:agentic-workspace-vscode": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-workspace-vscode.js",
     "smoke:agentic-workspace-history": "npm run build && node build/scripts/smoke-agentic-workspace-history.js",
     "smoke:agentic-session-db": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-session-db.js",
     "smoke:agentic-python-resolution": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-python-resolution.js",

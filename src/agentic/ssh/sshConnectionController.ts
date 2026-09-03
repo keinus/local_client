@@ -403,21 +403,26 @@ class SshConnectionController extends EventEmitter {
     return { workspace, session: session.snapshot() };
   }
 
+  resolveWorkspaceTarget(workspace) {
+    try {
+      return this.resolveCachedTarget(workspace.targetId);
+    } catch (err) {
+      const ref = workspace.targetRef && typeof workspace.targetRef === 'object' ? workspace.targetRef : {};
+      let target;
+      if (ref.kind === 'quick_connect') target = this.resolveTarget({ quickConnect: ref.value });
+      else if (ref.kind === 'ssh_config') target = this.targetResolver.resolve(ref.alias);
+      else throw err;
+      this.targetCache.set(workspace.targetId, target);
+      return target;
+    }
+  }
+
   getOrCreateWorkspaceSession(workspaceId) {
     const workspace = getSshWorkspace(this.dataRoot, workspaceId);
     if (!workspace) throw new Error('workspace_unknown');
     let session = this.sessionManager.get(workspace.id);
     if (!session) {
-      let target;
-      try {
-        target = this.resolveCachedTarget(workspace.targetId);
-      } catch (err) {
-        const ref = workspace.targetRef && typeof workspace.targetRef === 'object' ? workspace.targetRef : {};
-        if (ref.kind === 'quick_connect') target = this.resolveTarget({ quickConnect: ref.value });
-        else if (ref.kind === 'ssh_config') target = this.targetResolver.resolve(ref.alias);
-        else throw err;
-        this.targetCache.set(workspace.targetId, target);
-      }
+      const target = this.resolveWorkspaceTarget(workspace);
       session = this.sessionManager.open({
         workspaceId: workspace.id,
         targetId: target.id,

@@ -710,6 +710,8 @@ SSH 원격 workspace를 여는 흐름은 다음과 같습니다.
 5. Agentic file/search/foreground terminal/Git은 모두 SFTP `realpath`로 확인한 같은 Linux root를 사용합니다. 한 run이 끝나도 SSH 연결은 유지됩니다.
 6. 다른 workspace로 전환하거나 `연결 끊기`를 누르거나 앱을 종료하면 SSH 연결과 `ProxyCommand` helper가 정리됩니다. 저장된 최근 workspace와 실행 history는 남아 있어 다시 연결할 수 있습니다.
 
+원격 작업 완료 화면의 `VS Code에서 열기`는 저장된 SSH 접속 대상과 canonical 원격 폴더를 VS Code의 Remote - SSH로 전달합니다. 앱의 SSH 연결이 끊어진 상태에서도 사용할 수 있습니다. 로컬 PC에 VS Code와 Remote - SSH 확장이 필요하며, VS Code가 별도 SSH 연결을 생성하므로 인증을 다시 요청할 수 있습니다. SSH config 별칭은 그대로 사용하므로 해당 별칭의 포트, `IdentityFile`, `ProxyJump`, `ProxyCommand`를 VS Code에서도 사용할 수 있습니다. 앱 프로필의 사용자명·호스트·포트는 전달하지만 앱의 인증 정보나 전용 private key 설정은 공유하지 않으므로, 필요한 키는 VS Code가 사용하는 SSH config/agent에도 설정해야 합니다.
+
 `ProxyCommand`는 사용자가 선택한 OpenSSH config에서 해석된 값만 transport로 실행합니다. Quick Connect 입력이나 Agentic prompt가 임의의 `ProxyCommand`를 만들 수는 없습니다. 연결 로그에는 단계와 오류 code만 남고 password, passphrase, 2FA, private key 경로, raw config, `ProxyCommand` 원문은 기록하지 않습니다.
 
 SSH v1은 Linux server, foreground command, 기본 file/search/Git 작업에 집중합니다. 연결 단절 뒤 background process reattach, remote artifact preview/cache, remote delegation, remote `execute_code`, Git worktree/PR 생성은 지원하지 않습니다. 이런 도구는 원격 workspace의 모델 tool 목록에서도 제외하거나 명시적으로 unavailable로 반환합니다.

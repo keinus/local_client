@@ -44,6 +44,7 @@ const {
 } = require('./agentic/workspaceRegistry');
 const { saveSshWorkspacePolicy, pinSshWorkspace } = require('./agentic/ssh/sshWorkspaceRegistry');
 const { createSshConnectionController, targetPublicProjection: targetPublicSshTarget } = require('./agentic/ssh/sshConnectionController');
+const { vscodeRemoteUri } = require('./agentic/ssh/vscodeRemoteUri');
 const { loadProjectContextFromBackend } = require('./agentic/projectContext');
 const {
   getSshGitStatus,
@@ -1292,10 +1293,10 @@ function registerIpc({
     return embeddingRuntimeConfigFingerprint(previousConfig) !== embeddingRuntimeConfigFingerprint(nextConfig);
   }
 
-  function saveMcpRuntimeConfig(nextConfig) {
+  function saveMcpRuntimeConfig(nextConfig, options: any = {}) {
     const savedConfig = saveRuntimeConfig(dataRoot, normalizeRuntimeConfig(nextConfig));
     applyHotReloadConfig(runtimeState, dataRoot, savedConfig);
-    void configureMcpAfterSave(savedConfig, configureMcpHost);
+    if (options.configureHost !== false) void configureMcpAfterSave(savedConfig, configureMcpHost);
     return buildConfigSnapshot(dataRoot, getAppliedConfig());
   }
 
@@ -1571,6 +1572,16 @@ function registerIpc({
   });
 
   ipcMain.handle('agentic:open-workspace-in-vscode', async (_event, payload) => {
+    const p = asObject(payload);
+    const workspaceId = asString(p, 'workspaceId', '', 160).trim();
+    if (!workspaceId) throw new Error('workspace_required');
+    const workspace = getAgenticWorkspace(dataRoot, workspaceId);
+    if (!workspace) throw new Error('workspace_unknown');
+    if (workspace.kind === 'ssh') {
+      const target = sshConnections.resolveWorkspaceTarget(workspace);
+      await shell.openExternal(vscodeRemoteUri(workspace, target));
+      return { ok: true, path: workspace.canonicalRoot };
+    }
     const targetPath = agenticWorkspaceRootFromPayload(payload);
     const uri = vscodeFileUriForPath(targetPath);
     await shell.openExternal(uri);
@@ -1950,12 +1961,23 @@ function registerIpc({
     const p = asObject(payload);
     const serverId = asString(p, 'serverId', '', 200).trim() || asString(p, 'id', '', 200).trim();
     const removed = removeMcpServerConfig(dataRoot, getAppliedConfig(), serverId);
-    const snapshot = saveMcpRuntimeConfig(removed.config);
+    const snapshot = saveMcpRuntimeConfig(removed.config, { configureHost: false });
     let cleanupError = '';
+    let shutdownFailed = false;
     let packageDirRemains = false;
+    try {
+      if (typeof configureMcpHost !== 'function') throw new Error('mcp_process_configure_unavailable');
+      // The host acknowledges configuration only after the removed server has closed.
+      await configureMcpHost(snapshot.applied.agentic);
+    } catch (err) {
+      shutdownFailed = true;
+      cleanupError = String(err?.message || err || 'mcp_server_shutdown_failed');
+    }
     if (removed.packageDir) {
       try {
-        fs.rmSync(removed.packageDir, { recursive: true, force: true });
+        if (!shutdownFailed) {
+          await fs.promises.rm(removed.packageDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        }
       } catch (err) {
         cleanupError = String(err?.message || err || 'mcp_package_cleanup_failed');
       }
@@ -1967,16 +1989,19 @@ function registerIpc({
       }
     }
     const installations = listMcpInstallations(dataRoot, snapshot.applied);
-    if (removed.packageDir && packageDirRemains) {
+    if (shutdownFailed || packageDirRemains) {
       const message = [
-        'MCP server config was removed, but the managed package folder remains.',
-        `Path: ${removed.packageDir}`,
+        shutdownFailed
+          ? 'MCP server config was removed, but MCP process shutdown could not be confirmed.'
+          : 'MCP server config was removed, but the managed package folder remains.',
+        removed.packageDir ? `Path: ${removed.packageDir}` : '',
         cleanupError ? `Error: ${cleanupError}` : ''
       ].filter(Boolean).join(' ');
       return {
         ok: false,
         removed: serverId,
-        cleanupFailed: true,
+        cleanupFailed: packageDirRemains,
+        shutdownFailed,
         packageDir: removed.packageDir,
         error: message,
         configSnapshot: snapshot,

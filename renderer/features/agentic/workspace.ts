@@ -284,8 +284,8 @@ function createAgenticWorkspace(dependencies: any = {}) {
       addWorkspaceOpenEvent('workspace_open_error', 'workspace를 먼저 선택하세요.');
       return;
     }
-    if (state.agenticWorkspaceKind === 'ssh') {
-      addWorkspaceOpenEvent('workspace_open_error', '원격 workspace는 앱 안에서 연결 상태와 파일 작업을 관리합니다.');
+    if (state.agenticWorkspaceKind === 'ssh' && mode === 'explorer') {
+      addWorkspaceOpenEvent('workspace_open_error', '원격 workspace는 로컬 탐색기에서 열 수 없습니다. VS Code에서 열기를 사용하세요.');
       return;
     }
     const apiName = mode === 'vscode' ? 'openAgenticWorkspaceInVSCode' : 'openAgenticWorkspaceInExplorer';
