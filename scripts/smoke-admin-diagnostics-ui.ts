@@ -59,8 +59,8 @@ function main() {
   assert(!adminCss.includes('#39b88f'), 'legacy Admin emerald accent remained');
   assert(!adminCss.includes('#52cfa5'), 'legacy Admin bright emerald accent remained');
   assert(adminCss.includes('grid-template-columns: 216px minmax(0, 1fr)'), 'desktop navigation column changed');
-  assert(adminCss.includes('grid-template-columns: minmax(520px, 1fr) 288px'), 'desktop page columns changed');
-  assert(responsiveStylesText.includes('@media (max-width: 1180px)'), 'status rail breakpoint missing');
+  assert(!adminCss.includes('grid-template-columns: minmax(520px, 1fr) 288px'), 'Admin should not reserve space for duplicate status rails');
+  assert(responsiveStylesText.includes('@container admin-page-main (max-width: 600px)'), 'settings should respond to the available content width');
   assert(responsiveStylesText.includes('@media (max-width: 900px)'), 'navigation drawer breakpoint missing');
   assert(!adminCss.includes('.admin-subnav'), 'old subnav CSS remained');
   assert(adminUiSmokeText.includes('ADMIN_UI_CAPTURE_DIR'), 'Admin UI capture opt-in missing');

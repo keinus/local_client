@@ -1,13 +1,11 @@
 const {
   esc,
-  formatBytesCompact,
   formatNumber,
   formatTime
 } = require('../../../shared/format');
 
 function createAdminAiConnectionPage({
   state,
-  getCurrentConfig,
   modelService,
   adminMiniStatHtml,
   setNotice
@@ -15,8 +13,7 @@ function createAdminAiConnectionPage({
   const {
     fallbackModelId,
     availableAdminModelRecords,
-    findAdminModelRecord,
-    findModelRecord
+    findAdminModelRecord
   } = modelService;
 
   function aiConnectionModelMetaValue(value, suffix = '') {
@@ -24,10 +21,6 @@ function createAdminAiConnectionPage({
     if (typeof value === 'number') return `${formatNumber(value)}${suffix}`;
     if (Array.isArray(value)) return value.filter(Boolean).join(', ') || '-';
     return `${String(value)}${suffix}`;
-  }
-
-  function aiConnectionCurrentConfig() {
-    return getCurrentConfig();
   }
 
   function aiConnectionSettingsHtml() {
@@ -61,7 +54,11 @@ function createAdminAiConnectionPage({
           </label>
         </div>
         <span id="adminModelCatalogNotice" class="notice neutral" role="status">모델 카탈로그를 준비 중입니다.</span>
-        <div id="adminModelMetaGrid" class="model-meta-grid"></div>
+        <span id="adminConnectionNotice" class="notice neutral" role="status" hidden></span>
+        <details class="admin-advanced-disclosure admin-model-disclosure">
+          <summary>선택 모델 상세 정보</summary>
+          <div id="adminModelMetaGrid" class="model-meta-grid"></div>
+        </details>
       </section>
     `;
   }
@@ -120,18 +117,22 @@ function createAdminAiConnectionPage({
           </div>
         </div>
         <p class="admin-section-copy">토큰은 일반 설정과 분리된 보안 저장소에 즉시 저장됩니다.</p>
-        <label class="admin-setting-row admin-token-row">
-          <span class="admin-setting-label">
+        <div class="admin-setting-row admin-token-row">
+          <label class="admin-setting-label" for="upstreamToken">
             <strong>Bearer token</strong>
             <small>변경사항 저장 버튼과 별도로 관리됩니다.</small>
-          </span>
+          </label>
           <span class="admin-setting-control admin-secret-row">
             <input id="upstreamToken" type="password" autocomplete="off" placeholder="Bearer token 입력" />
             <button type="button" class="secondary slim-btn" id="toggleUpstreamTokenVisibility" aria-pressed="false">보기</button>
             <button type="button" id="checkUpstreamToken" class="secondary">테스트</button>
             <button type="button" id="saveUpstreamToken">토큰 저장</button>
           </span>
-        </label>
+        </div>
+        <div id="adminTokenMeta" class="admin-inline-meta">
+          <span id="tokenStoredNotice" class="notice neutral" role="status">토큰 저장 상태를 확인 중입니다.</span>
+          <dl id="tokenMetaGrid" class="admin-inline-facts"></dl>
+        </div>
       </section>
     `;
   }
@@ -150,16 +151,6 @@ function createAdminAiConnectionPage({
             ${aiConnectionTokenHtml()}
             ${aiConnectionEndpointsHtml()}
           </div>
-          <aside id="adminConnectionStatusRail" class="admin-status-rail" data-admin-status-rail="ai-connection" aria-label="AI 연결 상태">
-            <div id="adminConnectionStatusSummary"></div>
-            <section class="admin-status-section" aria-labelledby="admin-token-status-heading">
-              <h2 id="admin-token-status-heading">토큰 정보</h2>
-              <div id="adminTokenMeta">
-                <span id="tokenStoredNotice" class="notice neutral" role="status">토큰 저장 상태를 확인 중입니다.</span>
-                <div id="tokenMetaGrid" class="token-meta-grid"></div>
-              </div>
-            </section>
-          </aside>
         </div>
       </section>
     `;
@@ -228,11 +219,10 @@ function createAdminAiConnectionPage({
             : '<span class="admin-meta-chip">metadata unavailable</span>'}
         </div>
       </section>
-      ${adminMiniStatHtml('ID', selected?.id || '-', 'model id', '')}
-      ${adminMiniStatHtml('Context', aiConnectionModelMetaValue(selected?.contextWindow, ' tokens'), 'input', '')}
-      ${adminMiniStatHtml('Output', aiConnectionModelMetaValue(selected?.maxOutputTokens, ' tokens'), 'output', '')}
-      ${adminMiniStatHtml('Family', family || '-', selected?.format || '-', '')}
-      ${adminMiniStatHtml('Agentic', selected?.recommendedForAgentic === false ? 'Limited' : (selected?.toolCallStrategy || '-'), selected?.reasoningMode || '-', selected?.profileWarnings?.length ? 'warning' : '')}
+      ${adminMiniStatHtml('컨텍스트', aiConnectionModelMetaValue(selected?.contextWindow, ' tokens'), '최대 입력', '')}
+      ${adminMiniStatHtml('출력', aiConnectionModelMetaValue(selected?.maxOutputTokens, ' tokens'), '최대 응답', '')}
+      ${adminMiniStatHtml('모델 계열', family || '-', selected?.format || '-', '')}
+      ${adminMiniStatHtml('에이전트 지원', selected?.recommendedForAgentic === false ? '제한됨' : (selected?.toolCallStrategy || '확인 필요'), selected?.reasoningMode || '-', selected?.profileWarnings?.length ? 'warning' : '')}
     `;
 
     if (state.adminModelOptionsLoading) {
@@ -267,59 +257,24 @@ function createAdminAiConnectionPage({
       exists ? 'good' : 'warning'
     );
     grid.innerHTML = `
-      ${adminMiniStatHtml('상태', exists ? '저장됨' : '미설정', exists ? 'ready' : 'required', exists ? 'good' : 'warning')}
-      ${adminMiniStatHtml('최근 저장', state.tokenMeta.modifiedAt ? formatTime(state.tokenMeta.modifiedAt) : '-', 'updated', '')}
-      ${adminMiniStatHtml('프로필', state.tokenMeta.profileId || 'default', state.tokenMeta.sizeBytes ? formatBytesCompact(state.tokenMeta.sizeBytes) : 'size unknown', '')}
+      <div><dt>최근 저장</dt><dd>${esc(state.tokenMeta.modifiedAt ? formatTime(state.tokenMeta.modifiedAt) : '-')}</dd></div>
+      <div><dt>프로필</dt><dd>${esc(state.tokenMeta.profileId || 'default')}</dd></div>
     `;
   }
 
   function renderAiConnectionStatus() {
-    const host = document.getElementById('adminConnectionStatusSummary');
-    if (!host) return;
-    const config = aiConnectionCurrentConfig();
+    const notice = document.getElementById('adminConnectionNotice');
     const upstream = state.status?.upstream || {};
-    const baseUrlField = document.getElementById('adminBaseUrl');
-    const modelField = document.getElementById('adminModelSelect');
-    const baseUrl = String(
-      baseUrlField?.value || config.upstream?.baseUrl || upstream.appliedBaseUrl || ''
-    ).trim();
-    const modelId = String(modelField?.value || config.upstream?.model || state.model || '').trim();
-    const model = findAdminModelRecord(modelId) || findModelRecord(modelId);
-    let server = baseUrl || '-';
-    let protocol = '-';
-    try {
-      const parsed = new URL(baseUrl);
-      server = parsed.host || baseUrl;
-      protocol = parsed.protocol === 'https:' ? 'HTTPS' : 'HTTP';
-    } catch {}
-    const latencyMs = Number(upstream.latencyMs || upstream.lastLatencyMs || 0);
-    const ready = Boolean(baseUrl) && upstream.ok !== false;
-
-    host.innerHTML = `
-      <section class="admin-status-section">
-        <p class="eyebrow">CONNECTION</p>
-        <h2>연결 상태</h2>
-        <div class="admin-status-callout ${ready ? 'good' : 'warning'}">
-          <strong>${esc(ready ? 'Upstream 정상' : '연결 설정 필요')}</strong>
-          <span>${esc(ready ? '요청을 처리할 준비가 됐습니다.' : 'Base URL과 토큰 상태를 확인하세요.')}</span>
-        </div>
-        <dl class="admin-status-list">
-          <div><dt>지연 시간</dt><dd>${esc(latencyMs > 0 ? `${formatNumber(latencyMs)} ms` : '-')}</dd></div>
-          <div><dt>서버</dt><dd>${esc(server)}</dd></div>
-          <div><dt>프로토콜</dt><dd>${esc(protocol)}</dd></div>
-        </dl>
-      </section>
-      <section class="admin-status-section">
-        <p class="eyebrow">MODEL</p>
-        <h2>모델 정보</h2>
-        <dl class="admin-status-list">
-          <div><dt>기본 모델</dt><dd>${esc(model?.label || modelId || '-')}</dd></div>
-          <div><dt>컨텍스트 길이</dt><dd>${esc(aiConnectionModelMetaValue(model?.contextWindow))}</dd></div>
-          <div><dt>스트리밍</dt><dd>${esc(model?.supportsStreaming === false ? '미지원' : '지원됨')}</dd></div>
-          <div><dt>함수 호출</dt><dd>${esc(model?.supportsNativeToolCalls || model?.toolCallStrategy ? '지원됨' : '확인 필요')}</dd></div>
-        </dl>
-      </section>
-    `;
+    if (notice) {
+      // Report observed connectivity, never infer success from an unsaved URL.
+      notice.hidden = typeof upstream.ok !== 'boolean';
+      if (!notice.hidden) {
+        const latencyMs = Number(upstream.latencyMs || upstream.lastLatencyMs || 0);
+        setNotice('adminConnectionNotice', upstream.ok
+          ? `현재 적용된 서버에 연결되었습니다.${latencyMs > 0 ? ` 응답 시간 ${formatNumber(latencyMs)} ms` : ''}`
+          : '현재 적용된 서버에 연결할 수 없습니다. 서버 주소와 인증 정보를 확인하세요.', upstream.ok ? 'good' : 'warning');
+      }
+    }
     renderAiConnectionTokenMeta();
   }
 

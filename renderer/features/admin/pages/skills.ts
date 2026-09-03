@@ -90,7 +90,7 @@ function createAdminSkillsPage({ state }) {
       <div class="admin-skill-editor-head">
         <div><p class="eyebrow">SKILL DOCUMENT</p><h3>${esc(title)}</h3></div>
         <div class="toolbar wrap">
-          ${editor.origin === 'user' && editor.mode !== 'edit' ? '<button type="button" class="secondary" data-admin-skill-action="edit-selected">Edit</button>' : ''}
+          ${editor.origin === 'user' && editor.mode === 'view' ? '<button type="button" class="secondary" data-admin-skill-action="edit-selected">Edit</button>' : ''}
           ${editable ? '<button type="button" class="secondary" data-admin-skill-action="cancel-edit">Cancel</button><button type="button" data-admin-skill-action="save">Save</button>' : ''}
         </div>
       </div>
@@ -101,7 +101,7 @@ function createAdminSkillsPage({ state }) {
       ${editor.mode === 'create' ? `
         <label class="field checkbox-field">
           <span>Overwrite existing user skill</span>
-          <input id="adminSkillOverwriteInput" type="checkbox" />
+          <input id="adminSkillOverwriteInput" class="toggle-switch" type="checkbox" />
         </label>
       ` : ''}
       <label class="field admin-skill-content-field">
@@ -173,9 +173,6 @@ function createAdminSkillsPage({ state }) {
               </div>
             </section>
           </div>
-          <aside class="admin-status-rail" data-admin-status-rail="skills" aria-label="Skill 상태">
-            <section class="admin-status-section"><p class="eyebrow">LIBRARY</p><h2>리소스 상태</h2><p class="admin-section-copy">활성화, 출처, 선택 상태는 목록에서 즉시 확인할 수 있습니다.</p></section>
-          </aside>
         </div>
       </section>
     `;

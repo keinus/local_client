@@ -1299,7 +1299,7 @@ function checkAdminRecordsPage() {
   });
   guard.assertSilent('Admin records page');
   assertExactKeys(recordsPage, [
-    'html', 'renderHistoryReview', 'renderStatus', 'selectHistoryReviewThread'
+    'html', 'renderHistoryReview', 'selectHistoryReviewThread'
   ], 'Admin records page API changed');
   const recordsHtml = recordsPage.html();
   for (const id of [

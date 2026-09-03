@@ -252,7 +252,6 @@ function createAdminRecordsPage({ state, threadDisplayTitle }) {
         </section>
       </div>
     `;
-    renderRecordsStatus();
   }
 
   function selectRecordsHistoryReviewThread({
@@ -298,23 +297,7 @@ function createAdminRecordsPage({ state, threadDisplayTitle }) {
             </section>
             ${recordsLoggingHtml()}
           </div>
-          <aside class="admin-status-rail" data-admin-status-rail="records" aria-label="기록 상태"><div id="adminRecordsStatus"></div></aside>
         </div>
-      </section>
-    `;
-  }
-
-  function renderRecordsStatus() {
-    const host = document.getElementById('adminRecordsStatus');
-    if (!host) return;
-    host.innerHTML = `
-      <section class="admin-status-section">
-        <p class="eyebrow">STORAGE</p>
-        <h2>기록 상태</h2>
-        <dl class="admin-status-list">
-          <div><dt>저장소</dt><dd>${esc(state.historyMeta?.mode || state.status?.historyStoreMode || '-')}</dd></div>
-          <div><dt>현재 Thread</dt><dd>${esc(state.historyReviewThreadId || state.threadId || '-')}</dd></div>
-        </dl>
       </section>
     `;
   }
@@ -322,7 +305,6 @@ function createAdminRecordsPage({ state, threadDisplayTitle }) {
   return {
     html: recordsPageHtml,
     renderHistoryReview: renderRecordsHistoryReview,
-    renderStatus: renderRecordsStatus,
     selectHistoryReviewThread: selectRecordsHistoryReviewThread
   };
 }

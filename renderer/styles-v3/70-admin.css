@@ -11,7 +11,7 @@
   --admin-accent-soft: var(--v3-accent-soft);
   --admin-text: var(--v3-text);
   --admin-muted: var(--v3-text-soft);
-  --admin-faint: var(--v3-text-faint);
+  --admin-faint: var(--v3-text-soft);
   --admin-warning: var(--v3-warning);
   --admin-danger: var(--v3-danger);
   --admin-control-height: 36px;
@@ -25,10 +25,8 @@
   --text: var(--admin-text);
   --text-main: var(--admin-text);
   --text-soft: var(--admin-muted);
-  --text-faint: var(--admin-faint);
   --accent: var(--admin-accent);
   --accent-soft: var(--admin-accent-soft);
-  --warning: var(--admin-warning);
   --warning-soft: var(--v3-warning-soft);
   --danger: var(--admin-danger);
   --danger-soft: var(--v3-danger-soft);
@@ -46,6 +44,41 @@
 #view-admin :where(button, input, textarea, select) {
   min-height: var(--admin-control-height);
   border-radius: var(--admin-radius-control);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+#view-admin :where(input:not([type='checkbox']):not([type='range']), select) {
+  height: var(--admin-control-height);
+  min-width: 0;
+  padding: 7px 11px;
+}
+
+#view-admin button {
+  padding: 7px 12px;
+  font-weight: 600;
+}
+
+#view-admin :where(input[type='number'], .admin-mini-stat-value) {
+  font-variant-numeric: tabular-nums;
+}
+
+#view-admin .empty-note {
+  min-width: 0;
+  margin: 0;
+  border: 1px dashed var(--admin-border-strong);
+  border-radius: var(--admin-radius-control);
+  padding: 24px 16px;
+  color: var(--admin-muted);
+  background: var(--admin-surface-raised);
+  font-size: 12px;
+  line-height: 1.6;
+  text-align: center;
+}
+
+.admin-section-heading > :where(div, .toolbar) {
+  min-width: 0;
 }
 
 #view-admin :where(input, textarea, select, pre) {
@@ -457,14 +490,9 @@
   display: grid;
   width: 100%;
   min-width: 0;
-  grid-template-columns: minmax(520px, 1fr) 288px;
-  gap: 28px;
-  align-items: start;
-}
-
-#view-admin .admin-mcp-page-layout {
   grid-template-columns: minmax(0, 1fr);
   gap: 16px;
+  align-items: start;
 }
 
 .admin-page-main {
@@ -554,7 +582,7 @@
 .admin-settings-list {
   display: grid;
   min-width: 0;
-  margin: 0 -4px -20px;
+  margin: 0 -4px;
   border-top: 1px solid var(--admin-border);
 }
 
@@ -563,11 +591,11 @@
   display: grid;
   min-width: 0;
   min-height: 64px;
-  grid-template-columns: minmax(190px, 0.86fr) minmax(260px, 1.14fr);
+  grid-template-columns: minmax(0, 1fr) minmax(240px, 1fr);
   align-items: center;
   gap: 24px;
   border-bottom: 1px solid var(--admin-border);
-  padding: 11px 18px;
+  padding: 14px 4px;
   transition: border-color 140ms ease, background-color 140ms ease;
 }
 
@@ -588,20 +616,36 @@
 .admin-setting-label > strong {
   color: var(--admin-text);
   font-size: 13px;
-  font-weight: 750;
+  font-weight: 600;
   line-height: 1.35;
 }
 
 .admin-setting-label > small,
 .admin-field-hint {
   color: var(--admin-muted);
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 1.45;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 .admin-setting-control {
+  width: 100%;
+  max-width: 460px;
+  justify-self: end;
   gap: 6px;
+}
+
+.admin-setting-control:has(> input[type='number']) {
+  max-width: 168px;
+}
+
+.admin-setting-control.admin-unit-input {
+  max-width: 224px;
+}
+
+.admin-setting-control > input[type='number'] {
+  text-align: right;
 }
 
 .admin-switch-setting-row .admin-setting-control {
@@ -657,14 +701,14 @@
 .admin-aligned-range-control {
   display: grid;
   min-width: 0;
-  grid-template-columns: minmax(150px, 1fr) 104px;
+  grid-template-columns: minmax(0, 1fr) 112px;
   align-items: center;
   gap: 12px;
 }
 
 .admin-aligned-range-control input[type='number'],
 .admin-setting-value-control > input {
-  width: 104px;
+  width: 112px;
   justify-self: end;
   text-align: right;
 }
@@ -682,9 +726,47 @@
 .admin-token-row {
   display: grid;
   min-width: 0;
-  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  grid-template-columns: minmax(0, 1fr);
   align-items: center;
-  gap: 7px;
+  gap: 10px;
+}
+
+.admin-token-row .admin-secret-row {
+  max-width: none;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+}
+
+.admin-inline-meta,
+.admin-inline-facts,
+.admin-inline-facts > div {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+
+.admin-inline-facts {
+  margin: 0;
+  font-size: 12px;
+}
+
+.admin-inline-facts > div {
+  gap: 8px;
+}
+
+.admin-inline-facts dt {
+  color: var(--admin-muted);
+}
+
+.admin-inline-facts dd {
+  margin: 0;
+  color: var(--admin-text);
+  overflow-wrap: anywhere;
+}
+
+.admin-model-disclosure > .model-meta-grid {
+  padding: 16px 0 0;
 }
 
 .admin-setting-value-control {
@@ -695,9 +777,17 @@
 
 .admin-control-unit,
 .admin-unit-pill {
-  color: var(--admin-faint);
-  font-size: 11px;
-  font-weight: 750;
+  min-width: 40px;
+  min-height: var(--admin-control-height);
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  color: var(--admin-muted);
+  background: transparent;
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: normal;
+  text-transform: none;
 }
 
 #view-admin input[type='range'] {
@@ -708,12 +798,30 @@
 }
 
 #view-admin input[type='checkbox'].toggle-switch {
-  width: 42px;
-  min-width: 42px;
-  height: 23px;
-  min-height: 23px;
+  width: 36px;
+  min-width: 36px;
+  height: 20px;
+  min-height: 20px;
+  padding: 0;
+  border-radius: 999px;
   border-color: var(--admin-border-strong);
   background: var(--admin-surface-hover);
+}
+
+#view-admin input[type='checkbox'].toggle-switch::before {
+  content: none;
+}
+
+#view-admin input[type='checkbox'].toggle-switch::after {
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  box-shadow: none;
+}
+
+#view-admin input[type='checkbox'].toggle-switch:checked::after {
+  transform: translateX(16px);
 }
 
 #view-admin input[type='checkbox'].toggle-switch:checked {
@@ -728,10 +836,10 @@
 .admin-advanced-disclosure > summary,
 .admin-mcp-advanced > summary {
   min-height: 50px;
-  padding: 14px 18px;
+  padding: 14px 4px;
   color: var(--admin-muted);
   font-size: 12px;
-  font-weight: 750;
+  font-weight: 600;
   list-style-position: inside;
 }
 
@@ -759,47 +867,6 @@
   padding: 18px 0;
 }
 
-.admin-status-list {
-  display: grid;
-  gap: 0;
-  margin: 12px 0 0;
-}
-
-.admin-status-list > div {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 12px;
-  border-top: 1px solid var(--admin-border);
-  padding: 10px 0;
-}
-
-.admin-status-list dt,
-.admin-status-list dd {
-  margin: 0;
-  font-size: 11px;
-}
-
-.admin-status-list dt {
-  color: var(--admin-muted);
-}
-
-.admin-status-list dd {
-  overflow: hidden;
-  color: var(--admin-text);
-  font-weight: 700;
-  text-align: right;
-  text-overflow: ellipsis;
-}
-
-.admin-status-callout {
-  margin-top: 12px;
-  border-left: 2px solid var(--admin-accent);
-  padding: 8px 10px;
-  color: var(--admin-muted);
-  background: var(--admin-accent-soft);
-  font-size: 11px;
-}
-
 .admin-operation-actions,
 .admin-skill-controls,
 .admin-skill-pack-strip,
@@ -813,7 +880,12 @@
 }
 
 .admin-operation-actions {
-  justify-content: flex-end;
+  justify-content: flex-start;
+}
+
+.admin-operation-actions > select {
+  width: auto;
+  max-width: 100%;
 }
 
 .admin-operation-inline-form {
@@ -853,7 +925,8 @@
 .admin-mini-stat-label,
 .admin-mini-stat-note {
   color: var(--admin-muted);
-  font-size: 10px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
 
 .admin-mini-stat-value {
@@ -927,8 +1000,8 @@
 .admin-history-layout {
   display: grid;
   min-width: 0;
-  grid-template-columns: minmax(250px, 0.78fr) minmax(0, 1.22fr);
-  gap: 12px;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  gap: 16px;
   align-items: start;
 }
 
@@ -955,8 +1028,56 @@
 }
 
 .admin-skill-controls > .field {
-  min-width: min(220px, 100%);
-  flex: 1;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.admin-skill-controls > .field:last-child {
+  flex: 0 1 200px;
+}
+
+#view-admin .admin-skills-panel .admin-skill-row {
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+  padding: 14px;
+}
+
+.admin-skills-panel .admin-skill-actions {
+  justify-content: flex-start;
+}
+
+.admin-skill-main > strong {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.admin-skill-main > span {
+  color: var(--admin-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+#view-admin .admin-skill-controls .field > span,
+#view-admin .admin-skill-editor .field > span {
+  color: var(--admin-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.admin-skill-editor-head {
+  flex-wrap: wrap;
+}
+
+.admin-skill-editor-head h3 {
+  overflow-wrap: anywhere;
+}
+
+.admin-skill-editor-empty {
+  padding: 0;
 }
 
 .admin-skill-list,
@@ -1093,12 +1214,27 @@
   gap: 10px;
 }
 
-.admin-skill-content-field textarea,
-.admin-mcp-advanced textarea {
+#view-admin .admin-skill-content-field textarea,
+#view-admin .admin-mcp-advanced textarea {
   min-height: 320px;
   font-family: var(--v3-font-mono);
   font-size: 12px;
+  font-weight: 400;
   line-height: 1.55;
+}
+
+#view-admin .admin-page-main .checkbox-field:not(.admin-mcp-enabled-field) {
+  display: flex;
+  min-width: 0;
+  min-height: var(--admin-control-height);
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 0;
+  border-radius: 0;
+  padding: 8px 0;
+  color: var(--admin-muted);
+  background: transparent;
 }
 
 .admin-mcp-advanced {

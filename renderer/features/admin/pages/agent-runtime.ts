@@ -16,61 +16,73 @@ function createAdminAgentRuntimePage({ state }) {
             </header>
             <section class="admin-settings-section admin-agentic-tools-panel">
               <div class="admin-section-heading">
-                <div><p class="eyebrow">AGENTIC TOOLS</p><h2>Tool policy</h2></div>
-                <button type="button" class="secondary" data-admin-agentic-tool-action="refresh">Refresh</button>
+                <div><p class="eyebrow">TOOL OUTPUT</p><h2>도구 출력</h2></div>
+                <button type="button" class="secondary" data-admin-agentic-tool-action="refresh">상태 새로고침</button>
               </div>
-              <span id="adminAgenticToolsNotice" class="notice ${state.adminAgenticToolError ? 'danger' : state.adminAgenticToolLoading ? 'warning' : 'neutral'}">${esc(state.adminAgenticToolError || (state.adminAgenticToolLoading ? 'Loading agentic tools...' : 'Agentic tool settings ready'))}</span>
+              <span id="adminAgenticToolsNotice" class="notice ${state.adminAgenticToolError ? 'danger' : 'neutral'}" role="status">${esc(state.adminAgenticToolError || (state.adminAgenticToolLoading ? '실행 환경을 확인하고 있습니다.' : '도구 설정을 불러왔습니다.'))}</span>
               <div class="admin-settings-list">
                 <label class="admin-setting-row" data-admin-setting-id="adminAgenticToolOutputMaxBytes">
-                  <span class="admin-setting-label"><strong>Tool output max bytes</strong><small>한 번의 도구 호출에서 보관할 최대 출력 크기입니다.</small></span>
-                  <span class="admin-setting-control"><input id="adminAgenticToolOutputMaxBytes" type="number" min="1000" value="${escAttr(cfg.toolOutput?.maxBytes || 100000)}" /></span>
+                  <span class="admin-setting-label"><strong>최대 출력 크기</strong><small>한 번의 도구 호출에서 보관할 최대 출력 크기입니다.</small></span>
+                  <span class="admin-setting-control admin-unit-input"><input id="adminAgenticToolOutputMaxBytes" type="number" min="1000" value="${escAttr(cfg.toolOutput?.maxBytes || 100000)}" /><span class="admin-unit-pill">bytes</span></span>
                 </label>
                 <label class="admin-setting-row" data-admin-setting-id="adminAgenticToolPersistOverBytes">
-                  <span class="admin-setting-label"><strong>Persist result over bytes</strong><small>큰 도구 결과를 파일로 보관하기 시작하는 기준입니다.</small></span>
-                  <span class="admin-setting-control"><input id="adminAgenticToolPersistOverBytes" type="number" min="1000" value="${escAttr(cfg.toolOutput?.persistOverBytes || 60000)}" /></span>
+                  <span class="admin-setting-label"><strong>파일로 보관할 기준 크기</strong><small>이 크기를 넘는 도구 결과는 파일로 보관합니다.</small></span>
+                  <span class="admin-setting-control admin-unit-input"><input id="adminAgenticToolPersistOverBytes" type="number" min="1000" value="${escAttr(cfg.toolOutput?.persistOverBytes || 60000)}" /><span class="admin-unit-pill">bytes</span></span>
                 </label>
+              </div>
+            </section>
+            <section class="admin-settings-section">
+              <div class="admin-section-heading"><div><p class="eyebrow">APPROVALS</p><h2>실행 승인</h2></div></div>
+              <div class="admin-settings-list">
                 <label class="admin-setting-row" data-admin-setting-id="adminAgenticApprovalMode">
-                  <span class="admin-setting-label"><strong>Approval mode</strong><small>도구 실행 전 사용자 승인 정책입니다.</small></span>
+                  <span class="admin-setting-label"><strong>승인 방식</strong><small>도구 실행 전 사용자 승인 정책입니다.</small></span>
                   <span class="admin-setting-control"><select id="adminAgenticApprovalMode">${['manual', 'smart', 'off'].map((mode) => `<option value="${mode}" ${String(cfg.approvals?.mode || 'manual') === mode ? 'selected' : ''}>${mode}</option>`).join('')}</select></span>
                 </label>
                 <label class="admin-setting-row" data-admin-setting-id="adminAgenticApprovalTimeoutMs">
-                  <span class="admin-setting-label"><strong>Approval timeout</strong><small>승인 응답을 기다리는 최대 시간입니다.</small></span>
+                  <span class="admin-setting-label"><strong>승인 대기시간</strong><small>승인 응답을 기다리는 최대 시간입니다.</small></span>
                   <span class="admin-setting-control admin-unit-input"><input id="adminAgenticApprovalTimeoutMs" type="number" min="1000" value="${escAttr(cfg.approvals?.timeoutMs || 300000)}" /><span class="admin-unit-pill">ms</span></span>
                 </label>
                 <label class="admin-setting-row admin-switch-setting-row" data-admin-setting-id="adminAgenticAlwaysAllow">
-                  <span class="admin-setting-label"><strong>Always allow approvals</strong><small>허용한 승인을 이후 실행에서도 유지합니다.</small></span>
+                  <span class="admin-setting-label"><strong>승인 유지</strong><small>허용한 승인을 이후 실행에서도 유지합니다.</small></span>
                   <span class="admin-setting-control"><input id="adminAgenticAlwaysAllow" class="toggle-switch" type="checkbox" ${cfg.approvals?.alwaysAllow === true ? 'checked' : ''} /></span>
                 </label>
+              </div>
+            </section>
+            <section class="admin-settings-section">
+              <div class="admin-section-heading"><div><p class="eyebrow">RUNTIME</p><h2>터미널과 Python</h2></div></div>
+              <div class="admin-settings-list">
                 <label class="admin-setting-row" data-admin-setting-id="adminAgenticTerminalBackend">
-                  <span class="admin-setting-label"><strong>Terminal backend</strong><small>명령 실행에 사용할 격리 환경입니다.</small></span>
+                  <span class="admin-setting-label"><strong>터미널 실행 환경</strong><small>명령 실행에 사용할 격리 환경입니다.</small></span>
                   <span class="admin-setting-control"><select id="adminAgenticTerminalBackend">${['local', 'docker', 'singularity'].map((mode) => `<option value="${mode}" ${String(cfg.terminal?.backend || 'local') === mode ? 'selected' : ''}>${mode}</option>`).join('')}</select></span>
                 </label>
                 <label class="admin-setting-row" data-admin-setting-id="adminAgenticTerminalTimeoutMs">
-                  <span class="admin-setting-label"><strong>Terminal timeout</strong><small>터미널 명령의 기본 제한시간입니다.</small></span>
+                  <span class="admin-setting-label"><strong>명령 제한시간</strong><small>터미널 명령의 기본 제한시간입니다.</small></span>
                   <span class="admin-setting-control admin-unit-input"><input id="adminAgenticTerminalTimeoutMs" type="number" min="1000" value="${escAttr(cfg.terminal?.defaultTimeoutMs || 300000)}" /><span class="admin-unit-pill">ms</span></span>
                 </label>
                 <label class="admin-setting-row" data-admin-setting-id="adminAgenticPythonPath">
-                  <span class="admin-setting-label"><strong>Python executable</strong><small>${esc(python.available ? `Detected: ${python.executable}` : 'Python 3 not detected')}</small></span>
-                  <span class="admin-setting-control"><input id="adminAgenticPythonPath" value="${escAttr(cfg.codeExecution?.pythonPath || '')}" placeholder="auto" /></span>
+                  <span class="admin-setting-label"><strong>Python 실행 파일</strong><small id="adminAgenticPythonHint">${esc(python.available ? `감지된 경로: ${python.executable}` : '비워 두면 Python 3을 자동으로 찾습니다.')}</small></span>
+                  <span class="admin-setting-control"><input id="adminAgenticPythonPath" value="${escAttr(cfg.codeExecution?.pythonPath || '')}" placeholder="자동 감지" aria-describedby="adminAgenticPythonHint" /></span>
                 </label>
                 <label class="admin-setting-row" data-admin-setting-id="adminAgenticCodeMode">
-                  <span class="admin-setting-label"><strong>Code execution mode</strong><small>프로젝트 접근 범위를 결정합니다.</small></span>
+                  <span class="admin-setting-label"><strong>코드 실행 범위</strong><small>프로젝트 접근 범위를 결정합니다.</small></span>
                   <span class="admin-setting-control"><select id="adminAgenticCodeMode">${['project', 'strict'].map((mode) => `<option value="${mode}" ${String(cfg.codeExecution?.mode || 'project') === mode ? 'selected' : ''}>${mode}</option>`).join('')}</select></span>
                 </label>
+              </div>
+            </section>
+            <section class="admin-settings-section">
+              <div class="admin-section-heading"><div><p class="eyebrow">SKILLS</p><h2>Skill 실행 정책</h2></div></div>
+              <div class="admin-settings-list">
                 <label class="admin-setting-row admin-switch-setting-row" data-admin-setting-id="adminAgenticSkillManageEnabled">
-                  <span class="admin-setting-label"><strong>skill_manage enabled</strong><small>에이전트가 사용자 Skill을 관리할 수 있습니다.</small></span>
+                  <span class="admin-setting-label"><strong>Skill 관리 허용</strong><small>에이전트가 사용자 Skill을 관리할 수 있습니다.</small></span>
                   <span class="admin-setting-control"><input id="adminAgenticSkillManageEnabled" class="toggle-switch" type="checkbox" ${cfg.skills?.skillManageEnabled !== false ? 'checked' : ''} /></span>
                 </label>
                 <label class="admin-setting-row" data-admin-setting-id="adminAgenticSkillGuardMode">
-                  <span class="admin-setting-label"><strong>Skill guard</strong><small>Skill 실행 시 적용할 신뢰 수준입니다.</small></span>
+                  <span class="admin-setting-label"><strong>Skill 신뢰 정책</strong><small>Skill 실행 시 적용할 신뢰 수준입니다.</small></span>
                   <span class="admin-setting-control"><select id="adminAgenticSkillGuardMode">${['strict', 'trusted', 'off'].map((mode) => `<option value="${mode}" ${String(cfg.skills?.guardMode || 'strict') === mode ? 'selected' : ''}>${mode}</option>`).join('')}</select></span>
                 </label>
               </div>
             </section>
           </div>
-          <aside class="admin-status-rail" data-admin-status-rail="agent-runtime" aria-label="에이전트 실행 상태">
-            <div id="adminAgenticRuntimeStatus"></div>
-          </aside>
         </div>
       </section>
     `;
@@ -81,9 +93,10 @@ function createAdminAgentRuntimePage({ state }) {
     return `
       <section class="admin-settings-section admin-agentic-process-panel">
         <div class="admin-section-heading">
-          <div><p class="eyebrow">BACKGROUND</p><h2>Processes</h2></div>
-          <button type="button" class="secondary" data-admin-agentic-tool-action="processes">Reload</button>
+          <div><p class="eyebrow">BACKGROUND</p><h2>백그라운드 프로세스</h2></div>
+          <button type="button" class="secondary" data-admin-agentic-tool-action="processes">새로고침</button>
         </div>
+        <p class="admin-section-copy">프로세스를 종료하면 해당 프로세스에서 진행 중인 작업도 중단됩니다.</p>
         <div class="admin-skill-list">
           ${processes.length ? processes.map((proc) => `
             <article class="admin-skill-row">
@@ -93,33 +106,27 @@ function createAdminAgentRuntimePage({ state }) {
                 <small>${esc(proc.command || '')}</small>
               </div>
               <div class="admin-skill-actions">
-                <button type="button" class="secondary danger" data-admin-process-kill="${escAttr(proc.id || '')}" ${proc.status === 'running' ? '' : 'disabled'}>Kill</button>
+                <button type="button" class="secondary danger" data-admin-process-kill="${escAttr(proc.id || '')}" ${proc.status === 'running' ? '' : 'disabled'}>종료</button>
               </div>
             </article>
-          `).join('') : '<p class="empty-note">No background processes.</p>'}
+          `).join('') : '<p class="empty-note">실행 중인 백그라운드 프로세스가 없습니다.</p>'}
         </div>
       </section>
     `;
   }
 
   function renderAdminAgenticRuntimeStatus() {
-    const host = document.getElementById('adminAgenticRuntimeStatus');
-    if (!host) return;
+    const hint = document.getElementById('adminAgenticPythonHint');
     const diagnostics = state.adminAgenticToolDiagnostics || {};
     const python = diagnostics.python || {};
-    const processes = Array.isArray(state.adminAgenticProcesses) ? state.adminAgenticProcesses : [];
-    const running = processes.filter((process) => process.status === 'running').length;
-    host.innerHTML = `
-      <section class="admin-status-section">
-        <p class="eyebrow">RUNTIME</p>
-        <h2>실행 상태</h2>
-        <dl class="admin-status-list">
-          <div><dt>도구 설정</dt><dd>${esc(state.adminAgenticToolError ? '오류' : state.adminAgenticToolLoading ? '불러오는 중' : '준비됨')}</dd></div>
-          <div><dt>Python</dt><dd>${esc(python.available ? python.executable || '사용 가능' : '감지되지 않음')}</dd></div>
-          <div><dt>실행 프로세스</dt><dd>${esc(running)}</dd></div>
-        </dl>
-      </section>
-    `;
+    if (hint) hint.textContent = state.adminAgenticToolLoading
+      ? 'Python 실행 환경을 확인하고 있습니다.'
+      : python.available ? `감지된 경로: ${python.executable || 'Python 3'}` : 'Python 3을 찾을 수 없습니다. 실행 파일 경로를 지정하세요.';
+    const notice = document.getElementById('adminAgenticToolsNotice');
+    if (notice) {
+      notice.className = `notice ${state.adminAgenticToolError ? 'danger' : 'neutral'}`;
+      notice.textContent = state.adminAgenticToolError || (state.adminAgenticToolLoading ? '실행 환경을 확인하고 있습니다.' : '도구 설정을 불러왔습니다.');
+    }
   }
 
   function adminAgenticToolsHtml() {

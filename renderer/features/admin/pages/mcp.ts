@@ -224,8 +224,8 @@ function createAdminMcpPage({ state, getCurrentConfig, renderAdminUi }) {
           <label class="field"><span>CWD</span><input id="adminMcpManualCwd" placeholder="optional working directory" /></label>
           <label class="field"><span>Args (one per line)</span><textarea id="adminMcpManualArgs" rows="4" spellcheck="false" placeholder="tools/mcp-server.js"></textarea></label>
           <label class="field"><span>envFromHost (one per line)</span><textarea id="adminMcpManualEnvFromHost" rows="4" spellcheck="false" placeholder="PATH"></textarea></label>
-          <label class="field checkbox-field"><span>Auto approve read-only tools</span><input id="adminMcpManualAutoApprove" type="checkbox" /></label>
-          <label class="field checkbox-field"><span>Include in Chat RAG</span><input id="adminMcpManualRagSearch" type="checkbox" checked /></label>
+          <label class="field checkbox-field"><span>Auto approve read-only tools</span><input id="adminMcpManualAutoApprove" class="toggle-switch" type="checkbox" /></label>
+          <label class="field checkbox-field"><span>Include in Chat RAG</span><input id="adminMcpManualRagSearch" class="toggle-switch" type="checkbox" checked /></label>
         </div>
         <div class="toolbar wrap"><button type="button" data-admin-mcp-action="save-manual">MCP 서버 추가</button></div>
       </section>

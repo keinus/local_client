@@ -5,7 +5,7 @@ function createAdminOperationsPage({ agenticAdminView, jobsView }) {
         <div class="admin-section-heading">
           <div><p class="eyebrow">LANCEDB SEARCH</p><h2 id="admin-vector-maintenance-heading">검색 인덱스 유지보수</h2></div>
         </div>
-        <p class="admin-section-copy">대기열 처리, 부분 복구, 전체 재색인은 별도 저우선순위 프로세스에서 실행됩니다.</p>
+        <p class="admin-section-copy">대기열 처리, 부분 복구, 전체 재색인은 별도 저우선순위 프로세스에서 실행됩니다. 전체 재색인은 현재 검색 작업에 영향을 줄 수 있습니다.</p>
         <div class="admin-operation-actions">
           <select id="adminWikiSearchRebuildExecutionMode" aria-label="검색 재색인 실행 모드">
             <option value="balanced" selected>균형 모드 (UI 우선)</option>
@@ -70,13 +70,6 @@ function createAdminOperationsPage({ agenticAdminView, jobsView }) {
             ${operationsJobsHtml()}
             ${agenticAdminView.adminAgenticProcessesHtml()}
           </div>
-          <aside class="admin-status-rail" data-admin-status-rail="operations" aria-label="운영 요약">
-            <section class="admin-status-section">
-              <p class="eyebrow">IMPACT</p>
-              <h2>실행 전 확인</h2>
-              <p class="admin-section-copy">전체 재색인과 프로세스 종료는 현재 작업에 영향을 줄 수 있습니다.</p>
-            </section>
-          </aside>
         </div>
       </section>
     `;

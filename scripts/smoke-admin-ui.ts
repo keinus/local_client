@@ -182,22 +182,22 @@ function buildExpression() {
   `;
 }
 
-function buildLayoutExpression() {
+function buildLayoutExpression(pageKey = 'ai-connection') {
   return `
     (async () => {
       const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-      document.querySelector('[data-admin-page="ai-connection"]')?.click();
+      document.querySelector('[data-admin-page="${pageKey}"]')?.click();
       await wait(40);
       const view = document.getElementById('view-admin');
       const deck = document.querySelector('.admin-deck-layout');
-      const pageLayout = document.querySelector('[data-admin-page-panel="ai-connection"] .admin-page-layout');
+      const pageLayout = document.querySelector('[data-admin-page-panel="${pageKey}"] .admin-page-layout');
       const pageMain = pageLayout?.querySelector('.admin-page-main');
       const rail = pageLayout?.querySelector('.admin-status-rail');
       const navigation = document.getElementById('adminNavigation');
       const navigationToggle = document.getElementById('adminNavigationToggle');
       const search = document.getElementById('adminSettingsSearch');
       const save = document.getElementById('saveConfigBtn');
-      if (!view || !deck || !pageLayout || !pageMain || !rail || !navigation || !search || !save) {
+      if (!view || !deck || !pageLayout || !pageMain || !navigation || !search || !save) {
         throw new Error('layout_target_missing');
       }
 
@@ -208,7 +208,7 @@ function buildLayoutExpression() {
       const navigationStyle = getComputedStyle(navigation);
       const toggleStyle = getComputedStyle(navigationToggle);
       const mainRect = pageMain.getBoundingClientRect();
-      const railRect = rail.getBoundingClientRect();
+      const layoutRect = pageLayout.getBoundingClientRect();
       const navigationClosedRect = navigation.getBoundingClientRect();
       const drawerExpected = window.innerWidth <= 900;
       let drawerOpened = false;
@@ -222,6 +222,7 @@ function buildLayoutExpression() {
       }
 
       return {
+        page: '${pageKey}',
         width: window.innerWidth,
         height: window.innerHeight,
         documentFits: document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1,
@@ -229,8 +230,11 @@ function buildLayoutExpression() {
         deckFits: deck.scrollWidth <= deck.clientWidth + 1,
         deckColumns: deckStyle.gridTemplateColumns,
         pageColumns: pageStyle.gridTemplateColumns,
-        railBeside: railRect.left > mainRect.left + 200 && Math.abs(railRect.top - mainRect.top) <= 2,
-        railBelow: Math.abs(railRect.left - mainRect.left) <= 2 && railRect.top >= mainRect.bottom - 2,
+        fullWidth: Math.abs(mainRect.width - layoutRect.width) <= 1,
+        duplicateRailAbsent: '${pageKey}' === 'mcp' || !rail,
+        settingControlHeights: Array.from(pageMain.querySelectorAll('.admin-setting-control input:not([type="checkbox"]):not([type="range"]), .admin-setting-control select'))
+          .filter((control) => control.getClientRects().length > 0)
+          .map((control) => Math.round(control.getBoundingClientRect().height)),
         saveHeight: Math.round(save.getBoundingClientRect().height),
         searchHeight: Math.round(search.getBoundingClientRect().height),
         focusOutlineWidth: searchStyle.outlineWidth,
@@ -297,6 +301,7 @@ async function main() {
   try {
     await client.send('Page.enable');
     await client.send('Runtime.enable');
+    await client.send('Emulation.setFocusEmulationEnabled', { enabled: true });
     const result = await client.evaluate(buildExpression());
 
     assert(result?.ok === true, 'expected ok result');
@@ -329,7 +334,9 @@ async function main() {
       { width: 1440, height: 900 },
       { width: 1180, height: 800 },
       { width: 1024, height: 768 },
-      { width: 900, height: 768 }
+      { width: 900, height: 768 },
+      { width: 760, height: 900 },
+      { width: 390, height: 844 }
     ];
     const layouts = [];
     for (const viewport of viewportCases) {
@@ -339,25 +346,26 @@ async function main() {
         deviceScaleFactor: 1,
         mobile: false
       });
-      const layout = await client.evaluate(buildLayoutExpression());
-      layouts.push(layout);
-      assert(layout.width === viewport.width && layout.height === viewport.height, `viewport override changed: ${viewport.width}`);
-      assert(layout.documentFits && layout.viewFits && layout.deckFits, `Admin clipped horizontally at ${viewport.width}x${viewport.height}`);
-      assert(layout.saveHeight >= 34 && layout.saveHeight <= 36, `Admin save control height changed at ${viewport.width}`);
-      assert(layout.searchHeight >= 34 && layout.searchHeight <= 36, `Admin search control height changed at ${viewport.width}`);
-      assert(layout.focusOutlineWidth === '2px' && layout.focusOutlineStyle === 'solid', `Admin focus ring missing at ${viewport.width}`);
-      if (viewport.width > 1180) {
-        assert(layout.railBeside === true, `Admin status rail should stay beside the form at ${viewport.width}`);
-        assert(layout.deckColumns.split(' ').length >= 2, `Admin desktop navigation column missing at ${viewport.width}`);
-      } else {
-        assert(layout.railBelow === true, `Admin status rail should move below the form at ${viewport.width}`);
-      }
-      if (viewport.width > 900) {
-        assert(layout.navigationPosition !== 'absolute', `Admin navigation should stay inline at ${viewport.width}`);
-        assert(layout.toggleDisplay === 'none', `Admin drawer toggle should stay hidden at ${viewport.width}`);
-      } else {
-        assert(layout.navigationPosition === 'absolute', 'Admin navigation should become a drawer at 900px');
-        assert(layout.toggleDisplay !== 'none' && layout.navigationClosed && layout.drawerOpened, 'Admin navigation drawer behavior changed');
+      for (const pageKey of ['ai-connection', 'retrieval', 'agent-runtime', 'skills', 'mcp', 'operations', 'records']) {
+        const layout = await client.evaluate(buildLayoutExpression(pageKey));
+        layouts.push(layout);
+        assert(layout.width === viewport.width && layout.height === viewport.height, `viewport override changed: ${viewport.width}`);
+        assert(layout.documentFits && layout.viewFits && layout.deckFits, `Admin clipped horizontally at ${viewport.width}x${viewport.height}`);
+        assert(layout.saveHeight >= 34 && layout.saveHeight <= 36, `Admin save control height changed at ${viewport.width}`);
+        assert(layout.searchHeight >= 34 && layout.searchHeight <= 36, `Admin search control height changed at ${viewport.width}`);
+        assert(layout.focusOutlineWidth === '2px' && layout.focusOutlineStyle === 'solid', `Admin focus ring missing at ${viewport.width}`);
+        assert(layout.fullWidth && layout.duplicateRailAbsent, `${pageKey} should use the full content width without a duplicate status rail`);
+        assert(layout.settingControlHeights.every((height) => height === 36), `${pageKey} setting controls should match the MCP control height`);
+        if (viewport.width > 1180) {
+          assert(layout.deckColumns.split(' ').length >= 2, `Admin desktop navigation column missing at ${viewport.width}`);
+        }
+        if (viewport.width > 900) {
+          assert(layout.navigationPosition !== 'absolute', `Admin navigation should stay inline at ${viewport.width}`);
+          assert(layout.toggleDisplay === 'none', `Admin drawer toggle should stay hidden at ${viewport.width}`);
+        } else {
+          assert(layout.navigationPosition === 'absolute', 'Admin navigation should become a drawer at 900px');
+          assert(layout.toggleDisplay !== 'none' && layout.navigationClosed && layout.drawerOpened, 'Admin navigation drawer behavior changed');
+        }
       }
     }
 
@@ -367,6 +375,7 @@ async function main() {
 
     console.log(JSON.stringify({ ...result, layouts, ...(captures.length ? { captures } : {}) }));
   } finally {
+    await client.send('Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => undefined);
     await client.send('Emulation.clearDeviceMetricsOverride').catch(() => undefined);
     client.close();
   }

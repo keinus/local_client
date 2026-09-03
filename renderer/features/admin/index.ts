@@ -56,12 +56,10 @@ function createAdminFeature({
 
   const aiConnectionPage = createAdminAiConnectionPage({
     state,
-    getCurrentConfig,
     modelService: {
       fallbackModelId: modelService.fallbackModelId,
       availableAdminModelRecords: modelService.availableAdminModelRecords,
-      findAdminModelRecord: modelService.findAdminModelRecord,
-      findModelRecord: modelService.findModelRecord
+      findAdminModelRecord: modelService.findAdminModelRecord
     },
     adminMiniStatHtml: jobsView.adminMiniStatHtml,
     setNotice: setDomNotice
@@ -112,7 +110,6 @@ function createAdminFeature({
     {
       key: 'records',
       html: recordsPage.html,
-      render: recordsPage.renderStatus,
       renderHistoryReview: recordsPage.renderHistoryReview,
       selectHistoryReviewThread: recordsPage.selectHistoryReviewThread
     }

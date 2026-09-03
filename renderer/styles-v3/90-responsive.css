@@ -4,6 +4,58 @@
   container-type: inline-size;
 }
 
+@container admin-page-main (min-width: 800px) {
+  #view-admin :is(.admin-vector-status-grid, .admin-history-summary) {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@container admin-page-main (max-width: 800px) {
+  #view-admin :is(.admin-skills-layout, .admin-history-layout) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container admin-page-main (max-width: 600px) {
+  #view-admin .admin-section-heading {
+    flex-wrap: wrap;
+  }
+
+  #view-admin .admin-setting-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+
+  #view-admin .admin-switch-setting-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  #view-admin .admin-setting-control {
+    max-width: none;
+  }
+
+  #view-admin .admin-setting-control:has(> input[type='number']) {
+    max-width: 168px;
+    justify-self: start;
+  }
+
+  #view-admin .admin-setting-control.admin-unit-input {
+    max-width: 224px;
+  }
+
+  #view-admin .admin-token-row .admin-secret-row {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  #view-admin .admin-secret-row > input {
+    grid-column: 1 / -1;
+  }
+
+  #view-admin .admin-meta-hero {
+    flex-direction: column;
+  }
+}
+
 @container admin-page-main (max-width: 880px) {
   #view-admin .admin-mcp-control-panel .admin-section-heading {
     align-items: stretch;
@@ -824,7 +876,6 @@
     grid-template-columns: minmax(0, 1fr) auto;
   }
 
-  #view-admin .admin-aligned-range-control,
   #view-admin .admin-token-row,
   #view-admin .admin-skills-layout,
   #view-admin .admin-history-layout,
@@ -837,8 +888,8 @@
   }
 
   #view-admin .admin-aligned-range-control input[type='number'] {
-    width: 100%;
-    justify-self: stretch;
+    width: 112px;
+    justify-self: end;
   }
 
   #view-admin .admin-skill-row,

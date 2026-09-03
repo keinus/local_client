@@ -32,6 +32,11 @@ function createAdminRetrievalPage({ state, configHelpers, jobsView }) {
             <span class="admin-setting-label"><strong>MCP 데이터 근거 포함</strong><small id="adminRagMcpSearchEnabledHint">허용된 MCP 검색 결과를 Wiki와 함께 사용합니다.</small></span>
             <span class="admin-setting-control"><input id="adminRagMcpSearchEnabled" class="toggle-switch" type="checkbox" aria-describedby="adminRagMcpSearchEnabledHint" /></span>
           </label>
+        </div>
+      </section>
+      <section class="admin-settings-section" aria-labelledby="admin-context-budget-heading">
+        <div class="admin-section-heading"><div><p class="eyebrow">CONTEXT</p><h2 id="admin-context-budget-heading">근거 수와 문맥 예산</h2></div></div>
+        <div class="admin-settings-list">
           <label class="admin-setting-row" data-admin-setting-id="adminDocTopKDefault">
             <span class="admin-setting-label"><strong>통합 근거 Top-K</strong><small>최종 context에 넣을 Wiki와 MCP 근거 수입니다.</small></span>
             <span class="admin-setting-control">
@@ -156,13 +161,6 @@ function createAdminRetrievalPage({ state, configHelpers, jobsView }) {
             ${retrievalSettingsHtml()}
             ${retrievalAdvancedHtml()}
           </div>
-          <aside class="admin-status-rail" data-admin-status-rail="retrieval" aria-label="검색 상태">
-            <section class="admin-status-section">
-              <p class="eyebrow">RETRIEVAL</p>
-              <h2>검색 상태</h2>
-              <p class="admin-section-copy">LanceDB 검색 generation과 projection 대기열은 상태·작업에서 확인할 수 있습니다.</p>
-            </section>
-          </aside>
         </div>
       </section>
     `;

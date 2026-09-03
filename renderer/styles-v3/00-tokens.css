@@ -116,7 +116,6 @@
   --text: var(--v3-text);
   --text-main: var(--v3-text);
   --text-soft: var(--v3-text-soft);
-  --text-faint: var(--v3-text-faint);
   --muted: var(--v3-text-soft);
   --nav-text: var(--v3-nav-text);
   --nav-soft: var(--v3-nav-muted);
@@ -124,7 +123,6 @@
   --accent-soft: var(--v3-accent-soft);
   --danger: var(--v3-danger);
   --danger-soft: var(--v3-danger-soft);
-  --warning: var(--v3-warning);
   --warning-soft: var(--v3-warning-soft);
   --shadow-sm: none;
   --shadow-md: var(--v3-shadow-dialog);
