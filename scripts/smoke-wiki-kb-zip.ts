@@ -113,14 +113,22 @@ function main() {
   const zipPath = path.join(exportDir, 'kb.zip');
   initWiki(sourceRoot);
 
+  const largeDocConfig = { maxRawSourceChars: 1024 * 1024, maxWikiPageChars: 1024 * 1024 };
+  const largeText = '큰 문서 본문을 줄이지 않고 복원합니다.\n'.repeat(12000);
+  const rawBody = `${sampleRawMarkdown('Export Source')}\n${largeText}`;
+  const wikiBody = `# Export Source Wiki\n\nExport source summary.\n\n${largeText}`;
+  const schema = getWikiDoc(sourceRoot, 'schema.md');
+  const schemaBody = `${schema.body_markdown}\n${largeText}`;
+  updateWikiDoc(sourceRoot, schema.id, { bodyMarkdown: schemaBody }, largeDocConfig);
+
   const raw = addRawSource(sourceRoot, {
     title: 'Export Source',
     path: 'raw/export-source.md',
     sourceUri: 'file:///source/export-source.md',
     summary: 'Raw export source',
     tags: ['raw-export'],
-    bodyMarkdown: sampleRawMarkdown('Export Source')
-  });
+    bodyMarkdown: rawBody
+  }, largeDocConfig);
   createWikiDoc(sourceRoot, {
     layer: 'wiki',
     type: 'source_summary',
@@ -131,7 +139,7 @@ function main() {
     sourcePath: raw.path,
     sourceRevision: raw.source_revision,
     sourceHash: raw.content_hash,
-    bodyMarkdown: '# Export Source Wiki\n\nExport source summary.',
+    bodyMarkdown: wikiBody,
     claims: [{ claimId: 'c1', claimText: 'Raw sources are immutable.', claimType: 'assertion' }],
     evidence: [{
       claimId: 'c1',
@@ -141,7 +149,17 @@ function main() {
       sourceHash: raw.content_hash,
       quote: 'LLM wiki systems should keep raw sources immutable.'
     }]
-  });
+  }, largeDocConfig);
+
+  const expectedBodies = new Map([
+    ['schema.md', schemaBody],
+    ['raw/export-source.md', rawBody],
+    ['wiki/sources/export-source.md', wikiBody]
+  ]);
+  for (const [docPath, body] of expectedBodies) {
+    assert(body.length > 40000, `${docPath} should exceed the default authoring limit`);
+    assert(getWikiDoc(sourceRoot, docPath)?.body_markdown === body, `${docPath} fixture should be stored in full`);
+  }
 
   const exported = exportKbZip(sourceRoot, { zipPath });
   assert(exported.ok, 'KB ZIP export should succeed');
@@ -158,6 +176,9 @@ function main() {
   assert(imported.ok, 'KB ZIP import should succeed');
   assert(imported.stats.rawImported === 1, 'KB ZIP import should restore one raw source');
   assert(imported.stats.wikiImported === 1, 'KB ZIP import should restore one wiki doc');
+  for (const [docPath, body] of expectedBodies) {
+    assert(getWikiDoc(restoreRoot, docPath)?.body_markdown === body, `KB ZIP should restore large ${docPath} without truncation`);
+  }
   const restoredRaw = getWikiDoc(restoreRoot, 'raw/export-source.md');
   const restoredWiki = getWikiDoc(restoreRoot, 'wiki/sources/export-source.md');
   assert(restoredRaw?.layer === 'raw', 'restored raw source should stay raw');
@@ -197,8 +218,8 @@ function main() {
   replaceRawSource(sourceRoot, {
     path: raw.path,
     title: 'Export Source',
-    bodyMarkdown: `${sampleRawMarkdown('Export Source')}\n\nUpdated for overwrite import.`
-  });
+    bodyMarkdown: `${rawBody}\n\nUpdated for overwrite import.`
+  }, largeDocConfig);
   const overwriteZipPath = path.join(exportDir, 'kb-overwrite.zip');
   exportKbZip(sourceRoot, { zipPath: overwriteZipPath });
   const overwritten = importKbZip(restoreRoot, { zipPath: overwriteZipPath });
@@ -206,6 +227,8 @@ function main() {
   assert(overwritten.stats.wikiUpdated === 1, `overwrite import should update existing wiki doc: ${JSON.stringify(overwritten.stats)}`);
   const updatedRaw = getWikiDoc(restoreRoot, 'raw/export-source.md');
   const updatedWiki = getWikiDoc(restoreRoot, 'wiki/sources/export-source.md');
+  assert(updatedRaw.body_markdown === `${rawBody}\n\nUpdated for overwrite import.`, 'overwrite should preserve the entire large raw body');
+  assert(updatedWiki.body_markdown === wikiBody, 'overwrite should preserve the entire large wiki body');
   assert(Number(updatedRaw.source_revision || 0) > previousRevision, 'raw overwrite should create a new revision');
   assert(
     updatedWiki.source_links?.[0]?.raw_hash === raw.content_hash,
@@ -292,26 +315,40 @@ function main() {
   ]));
   expectImportError(traversalZip, 'kb_zip_entry_unsafe');
 
-  const oversizedDocZip = path.join(exportDir, 'oversized-doc.zip');
-  fs.writeFileSync(oversizedDocZip, createTestZip([
+  const cappedRestoreRoot = tempDataRoot('local-rag-kb-zip-capped-restore');
+  const cappedImport = importKbZip(cappedRestoreRoot, { zipPath }, {
+    maxRawSourceChars: 32,
+    maxWikiPageChars: 32
+  });
+  assert(cappedImport.ok, 'KB ZIP restore should be independent of the current authoring limits');
+  for (const [docPath, body] of expectedBodies) {
+    assert(getWikiDoc(cappedRestoreRoot, docPath)?.body_markdown === body, `lower authoring limits must not truncate restored ${docPath}`);
+  }
+
+  const largeEntryZip = path.join(exportDir, 'large-entry.zip');
+  const largeEntryBody = `# Large Entry\n\n${'x'.repeat(16 * 1024 * 1024)}`;
+  fs.writeFileSync(largeEntryZip, createTestZip([
     {
       name: 'kb-export.json',
       data: JSON.stringify({
         schemaVersion: 2,
-        docs: [{ path: 'wiki/too-large.md', layer: 'wiki', title: 'Too Large' }]
+        docs: [{ path: 'raw/large-entry.md', layer: 'raw', title: 'Large Entry' }]
       })
     },
-    { name: 'wiki/too-large.md', data: `# Too Large\n\n${'x'.repeat(256)}` }
+    { name: 'raw/large-entry.md', data: largeEntryBody }
   ]));
-  expectImportError(oversizedDocZip, 'kb_zip_doc_too_large', {}, { maxWikiPageChars: 32 });
+  const largeEntryRoot = tempDataRoot('local-rag-kb-zip-large-entry');
+  const largeEntryImport = importKbZip(largeEntryRoot, { zipPath: largeEntryZip });
+  assert(largeEntryImport.stats.rawImported === 1, 'KB ZIP should import entries larger than 16 MiB');
+  assert(getWikiDoc(largeEntryRoot, 'raw/large-entry.md')?.body_markdown === largeEntryBody, 'large ZIP entries must retain their entire body');
 
-  const oversizedEntryZip = path.join(exportDir, 'oversized-entry.zip');
-  fs.writeFileSync(oversizedEntryZip, createTestZip([{
+  const invalidSizeZip = path.join(exportDir, 'invalid-size.zip');
+  fs.writeFileSync(invalidSizeZip, createTestZip([{
     name: 'kb-export.json',
     data: JSON.stringify({ schemaVersion: 2, docs: [] }),
     declaredSize: (16 * 1024 * 1024) + 1
   }]));
-  expectImportError(oversizedEntryZip, 'kb_zip_entry_too_large');
+  expectImportError(invalidSizeZip, 'kb_zip_invalid');
 
   expectImportError(zipPath, 'job_canceled', { shouldCancel: () => true });
 

@@ -349,6 +349,8 @@ KB 패널의 `KB ZIP 내보내기`는 raw source와 Wiki Markdown 지식을 하�
 
 `KB ZIP 가져오기`는 manifest가 있는 ZIP만 복원합니다. 기본 충돌 정책은 overwrite이며, Wiki와 raw source의 현재 문서를 갱신하고 revision/hash 메타데이터를 증가시킵니다. Wiki source link와 evidence는 manifest에 기록된 revision/hash provenance를 그대로 복원하므로, export 당시 `갱신 필요`였던 관계가 import만으로 `최신`으로 위조되지 않습니다. `skip`은 기존 본문뿐 아니라 claim, evidence, source link와 revision 메타데이터도 변경하지 않습니다.
 
+KB ZIP 복원에는 `wiki.maxRawSourceChars`와 `wiki.maxWikiPageChars`의 문서 작성 제한(기본 40,000자)을 적용하지 않으며, 본문 전체를 그대로 복원합니다. ZIP 파일 크기와 항목별·전체 압축 해제 용량에도 고정 상한을 두지 않습니다. 경로, manifest, 본문 크기 일치 여부와 CRC 검증은 유지합니다.
+
 Markdown folder import는 일반 `.md`를 Wiki page로 가져오는 기능이고, KB ZIP import는 raw/wiki 계층과 주요 metadata를 복원하는 기능입니다.
 
 ## 3.3 Admin

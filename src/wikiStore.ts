@@ -6926,6 +6926,7 @@ function importKbZip(dataRoot, input: any = {}, config = {}) {
   const conflictPolicy = normalizeKbImportConflictPolicy(input);
   const shouldCancel = typeof input.shouldCancel === 'function' ? input.shouldCancel : null;
   const onStatus = typeof input.onStatus === 'function' ? input.onStatus : null;
+  // Restore stored bodies in full, independent of the current authoring limits.
   const entries = readZipArchive(zipPath, { shouldCancel });
   const manifest = parseKbZipManifest(entries);
   validateKbZipEntries(entries, manifest);
@@ -6949,7 +6950,6 @@ function importKbZip(dataRoot, input: any = {}, config = {}) {
         current += 1;
         const docPath = kbManifestDocPath(doc);
         const bodyMarkdown = entries.get(docPath).toString('utf8');
-        assertImportBodySize(bodyMarkdown, 'schema', cfg, 'kb_zip_doc_too_large', docPath);
         const inputDoc = importKbDocInput(doc, bodyMarkdown);
         const existing = getDocByPath(db, docPath);
         let row;
@@ -6987,7 +6987,6 @@ function importKbZip(dataRoot, input: any = {}, config = {}) {
         current += 1;
         const docPath = kbManifestDocPath(doc);
         const bodyMarkdown = entries.get(docPath).toString('utf8');
-        assertImportBodySize(bodyMarkdown, 'raw', cfg, 'kb_zip_doc_too_large', docPath);
         const inputDoc = importKbDocInput(doc, bodyMarkdown);
         const existing = getDocByPath(db, docPath);
         let row;
@@ -7041,7 +7040,6 @@ function importKbZip(dataRoot, input: any = {}, config = {}) {
         current += 1;
         const docPath = kbManifestDocPath(doc);
         const bodyMarkdown = entries.get(docPath).toString('utf8');
-        assertImportBodySize(bodyMarkdown, 'wiki', cfg, 'kb_zip_doc_too_large', docPath);
         const inputDoc = importKbDocInput(doc, bodyMarkdown);
         const claims = normalizeKbClaims(claimsByPath.get(docPath));
         const evidence = normalizeKbEvidence(db, evidenceByPath.get(docPath), rawByPath);
