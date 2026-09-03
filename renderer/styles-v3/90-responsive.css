@@ -1170,6 +1170,16 @@
   }
 
   #view-knowledge .knowledge-mobile-utility-actions {
+    display: block;
+    width: 38px;
+    min-width: 38px;
+  }
+
+  #view-knowledge .knowledge-mobile-utility-actions > summary {
+    padding: 0;
+  }
+
+  #view-knowledge .knowledge-mobile-utility-actions > summary > span:not(.wiki-ui-icon) {
     display: none;
   }
 

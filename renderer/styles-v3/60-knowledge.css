@@ -214,7 +214,26 @@
 }
 
 .knowledge-mobile-utility-actions {
-  display: none;
+  display: block;
+}
+
+.knowledge-shell-header:has(.knowledge-mobile-utility-actions[open]) {
+  z-index: 11;
+}
+
+.knowledge-mobile-utility-actions > summary {
+  display: inline-flex;
+  min-height: 38px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px solid var(--v3-line);
+  border-radius: var(--v3-radius-sm);
+  padding: 0 12px;
+  color: var(--v3-text);
+  background: var(--v3-surface-raised);
+  font-size: 12px;
+  white-space: nowrap;
 }
 
 .knowledge-more-popover {
@@ -223,7 +242,7 @@
   right: 0;
   z-index: var(--v3-z-popover);
   display: grid;
-  min-width: 108px;
+  min-width: 180px;
   border: 1px solid var(--v3-line);
   border-radius: var(--v3-radius-sm);
   padding: 6px;

@@ -1264,7 +1264,9 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
 
     const kbExportZipButton = event.target.closest('[data-kb-export-zip]');
     if (kbExportZipButton) {
-      void exportKbZip();
+      const menu = kbExportZipButton.closest('details');
+      menu?.removeAttribute('open');
+      void Promise.resolve(exportKbZip()).finally(() => menu?.querySelector('summary')?.focus());
       return;
     }
 

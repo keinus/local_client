@@ -346,7 +346,7 @@ Import job은 worker thread에서 실행되고 가져오기 상태 패널에 표
 
 ### KB ZIP export/import
 
-KB 패널의 `KB ZIP 내보내기`는 raw source와 Wiki Markdown 지식을 하나의 `.zip` 파일로 저장합니다. ZIP에는 `kb-export.json` manifest와 현재 `raw/**/*.md`, `wiki/**/*.md` 문서가 들어가며 과거 revision 본문은 포함하지 않습니다.
+KB 상단의 `관리 → KB ZIP 내보내기`에서 저장 위치를 선택하면 raw source와 Wiki Markdown 지식을 하나의 `.zip` 파일로 저장합니다. 좁은 화면에서는 상단 더보기(···) 아이콘으로 관리 메뉴를 엽니다. ZIP에는 `kb-export.json` manifest와 현재 `raw/**/*.md`, `wiki/**/*.md` 문서가 들어가며 과거 revision 본문은 포함하지 않습니다.
 
 `KB ZIP 가져오기`는 manifest가 있는 ZIP만 복원합니다. 기본 충돌 정책은 overwrite이며, Wiki와 raw source의 현재 문서를 갱신하고 revision/hash 메타데이터를 증가시킵니다. Wiki source link와 evidence는 manifest에 기록된 revision/hash provenance를 그대로 복원하므로, export 당시 `갱신 필요`였던 관계가 import만으로 `최신`으로 위조되지 않습니다. `skip`은 기존 본문뿐 아니라 claim, evidence, source link와 revision 메타데이터도 변경하지 않습니다.
 

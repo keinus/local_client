@@ -59,8 +59,9 @@ function createKnowledgeView(dependencies: any = {}) {
               <button type="button" class="secondary knowledge-context-toggle" data-knowledge-open-context aria-expanded="false"><span class="wiki-ui-icon" aria-hidden="true">&#xE713;</span><span>문맥</span></button>
               <button type="button" data-knowledge-add-data><span class="wiki-ui-icon" aria-hidden="true">&#xE710;</span><span>지식 추가</span></button>
               <details class="knowledge-mobile-utility-actions">
-                <summary aria-label="Knowledge 관리"><span class="wiki-ui-icon" aria-hidden="true">&#xE713;</span><span>관리</span></summary>
+                <summary aria-label="Knowledge 관리" title="KB 관리"><span class="wiki-ui-icon" aria-hidden="true">&#xE712;</span><span>관리</span></summary>
                 <div class="knowledge-more-popover">
+                  <button type="button" class="secondary" data-kb-export-zip>KB ZIP 내보내기</button>
                   <button type="button" class="secondary" data-wiki-refresh="all">새로고침</button>
                 </div>
               </details>
