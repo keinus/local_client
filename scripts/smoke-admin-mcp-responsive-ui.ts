@@ -1,5 +1,6 @@
 /* eslint-disable no-console */
 
+const fs = require('node:fs');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const {
@@ -24,20 +25,34 @@ const VIEWPORTS = Object.freeze([
 ]);
 
 function configureMcpFixture(dataRoot) {
+  const packageRoot = path.join(dataRoot, 'mcp', 'packages', 'version-smoke');
+  fs.mkdirSync(packageRoot, { recursive: true });
+  fs.writeFileSync(path.join(packageRoot, 'mcp-installation.json'), JSON.stringify({
+    packageId: 'version-smoke', version: '2.0.0', serverId: 'documentation-smoke'
+  }));
+  const serverPath = path.join(packageRoot, 'server.js');
+  fs.writeFileSync(serverPath, `
+const { McpServer } = require(${JSON.stringify(require.resolve('@modelcontextprotocol/sdk/server/mcp.js'))});
+const { StdioServerTransport } = require(${JSON.stringify(require.resolve('@modelcontextprotocol/sdk/server/stdio.js'))});
+const server = new McpServer({ name: 'documentation-smoke', version: '1.2.3' });
+server.registerTool('ping', { inputSchema: {} }, async () => ({ content: [{ type: 'text', text: 'pong' }] }));
+server.connect(new StdioServerTransport()).catch(() => process.exit(1));
+`);
   const config = loadRuntimeConfig(dataRoot);
   config.agentic.mcp = {
-    enabled: false,
+    enabled: true,
     discoveryTimeoutMs: 5000,
     callTimeoutMs: 300000,
     cacheTtlMs: 30000,
     servers: [
       {
-        id: 'context7-documentation',
-        title: 'Context7 Documentation MCP Server',
+        id: 'documentation-smoke',
+        title: 'Local Documentation MCP Test Server',
         type: 'stdio',
-        enabled: false,
-        command: 'npx',
-        args: ['-y', '@upstash/context7-mcp@latest'],
+        enabled: true,
+        command: process.execPath,
+        args: [serverPath],
+        cwd: packageRoot,
         ragSearchEnabled: true,
         envFromHost: ['PATH']
       }
@@ -62,6 +77,13 @@ function buildSnapshotExpression() {
       await wait(80);
       document.querySelector('[data-admin-page="mcp"]')?.click();
       await wait(140);
+      document.querySelector('[data-admin-mcp-action="test"]')?.click();
+      const testStarted = Date.now();
+      while (Date.now() - testStarted < 10000) {
+        const row = document.querySelector('.admin-mcp-row');
+        if (row?.textContent?.includes('서버 버전 1.2.3') && !row.textContent.includes('테스트 중')) break;
+        await wait(100);
+      }
       document.querySelector('[data-admin-mcp-action="details"]')?.click();
       await wait(80);
 
@@ -120,6 +142,8 @@ function buildSnapshotExpression() {
       await wait(20);
 
       return {
+        url: location.href,
+        title: document.title,
         width: innerWidth,
         height: innerHeight,
         documentFits: document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1,
@@ -142,6 +166,8 @@ function buildSnapshotExpression() {
         rowMain: rect(rowMain),
         rowTitle: rect(rowTitle),
         rowTitleLines: lineCount(rowTitle),
+        versionText: row.querySelector('.admin-mcp-version')?.textContent?.trim() || '',
+        detailsVersions: [...document.querySelectorAll('.admin-mcp-detail-grid .admin-mcp-version')].map((el) => el.textContent?.trim()),
         rowToolbar: rect(rowToolbar),
         rowColumns: getComputedStyle(row).gridTemplateColumns,
         rowMenuOpened,
@@ -153,9 +179,12 @@ function buildSnapshotExpression() {
 }
 
 function assertSnapshot(snapshot, viewport) {
+  assert(snapshot.url.includes('/renderer/index.html') && snapshot.title === '개인 기록', 'MCP smoke should target the app renderer');
   assert(snapshot.width === viewport.width && snapshot.height === viewport.height, `viewport changed at ${viewport.width}px`);
   assert(snapshot.documentFits && snapshot.viewFits, `MCP page overflowed horizontally at ${viewport.width}px`);
-  assert(snapshot.detailsSelected === 'Context7 Documentation MCP Server', `MCP details interaction failed at ${viewport.width}px`);
+  assert(snapshot.detailsSelected === 'Local Documentation MCP Test Server', `MCP details interaction failed at ${viewport.width}px`);
+  assert(snapshot.versionText === '서버 버전 1.2.3 · 패키지 버전 2.0.0', `MCP version missing after test at ${viewport.width}px`);
+  assert(snapshot.detailsVersions.join('|') === '서버 버전1.2.3|패키지 버전2.0.0', `MCP version details missing at ${viewport.width}px`);
   assert(snapshot.pageColumns.split(' ').length === 1, `MCP page should use one content column at ${viewport.width}px`);
   assert(snapshot.statusBelow, `MCP runtime status should stay below the main content at ${viewport.width}px`);
   assert(snapshot.enabledField.height === 36, `MCP enabled control should match button height at ${viewport.width}px`);
@@ -219,12 +248,18 @@ async function main() {
   });
   let client = null;
   const snapshots = [];
+  const runtimeErrors = [];
+  const screenshotDir = process.env.MCP_SMOKE_SCREENSHOT_DIR;
 
   try {
     await waitForDebugger(port, 30000);
     const page = await pickPageTarget(port, 30000);
     client = new CdpClient(page.webSocketDebuggerUrl);
     await client.connect();
+    client.ws.addEventListener('message', (event) => {
+      const message = JSON.parse(String(event.data || '{}'));
+      if (message.method === 'Runtime.exceptionThrown') runtimeErrors.push(message.params);
+    });
     await client.send('Page.enable');
     await client.send('Runtime.enable');
 
@@ -247,9 +282,15 @@ async function main() {
       const snapshot = await client.evaluate(buildSnapshotExpression());
       assertSnapshot(snapshot, viewport);
       snapshots.push(snapshot);
+      if (screenshotDir && [1440, 760].includes(viewport.width)) {
+        fs.mkdirSync(screenshotDir, { recursive: true });
+        const screenshot = await client.send('Page.captureScreenshot', { format: 'png' });
+        fs.writeFileSync(path.join(screenshotDir, `mcp-versions-${viewport.width}.png`), Buffer.from(screenshot.data, 'base64'));
+      }
     }
 
-    console.log(JSON.stringify({ ok: true, snapshots }));
+    assert(runtimeErrors.length === 0, `MCP renderer errors: ${JSON.stringify(runtimeErrors)}`);
+    console.log(JSON.stringify({ ok: true, snapshots, runtimeErrors }));
   } finally {
     if (client) {
       await client.send('Emulation.clearDeviceMetricsOverride').catch(() => undefined);

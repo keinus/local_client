@@ -75,6 +75,7 @@ function createAdminMcpPage({ state, getCurrentConfig, renderAdminUi }) {
             <article class="admin-skill-row">
               <div class="admin-skill-row-main">
                 <strong>${esc(server.title || server.id || '')}</strong>
+                <small class="admin-mcp-version">${esc(adminMcpVersionLine({ status: server }))}</small>
                 <small>${esc(server.warm ? '준비됨' : '대기 중')} · 검색 ${esc(Number(server.lastDiscoveryMs || 0))}ms · 호출 ${esc(Number(server.lastCallMs || 0))}ms · 재시작 ${esc(Number(server.restartCount || 0))}회</small>
                 <span>${esc(server.available ? '사용 가능' : '사용 불가')} · 도구 ${esc(server.tools || 0)} · 리소스 ${esc(server.resources || 0)} · 템플릿 ${esc(server.resourceTemplates || 0)} · 프롬프트 ${esc(server.prompts || 0)}</span>
                 ${server.lastError || server.error ? `<small>${esc(server.lastError || server.error)}</small>` : ''}
@@ -161,6 +162,23 @@ function createAdminMcpPage({ state, getCurrentConfig, renderAdminUi }) {
     return status.error || (row.enabled === true ? '등록됨 · 아직 테스트하지 않음' : '서버가 꺼져 있습니다.');
   }
 
+  function adminMcpServerVersion(row) {
+    return String(row.status?.serverVersion?.version || '').trim();
+  }
+
+  function adminMcpPackageVersion(row) {
+    return String(row.packageVersion || '').trim();
+  }
+
+  function adminMcpVersionLine(row) {
+    const serverVersion = adminMcpServerVersion(row);
+    const packageVersion = adminMcpPackageVersion(row);
+    const parts = [];
+    if (serverVersion) parts.push(`서버 버전 ${serverVersion}`);
+    if (packageVersion && packageVersion !== serverVersion) parts.push(`패키지 버전 ${packageVersion}`);
+    return parts.join(' · ') || '버전 미확인';
+  }
+
   function adminMcpInstalledRowHtml(row) {
     const status = adminMcpStatusLabel(row);
     const selected = state.adminAgenticMcpSelectedServerId === row.id;
@@ -174,6 +192,7 @@ function createAdminMcpPage({ state, getCurrentConfig, renderAdminUi }) {
             <span class="admin-overview-badge ${escAttr(status.tone)}">${esc(status.text)}</span>
             ${row.managed ? '<span class="admin-mcp-managed">managed</span>' : ''}
           </span>
+          <small class="admin-mcp-version">${esc(adminMcpVersionLine(row))}</small>
           <span>${esc(adminMcpMetricLine(row))}</span>
           ${row.status?.stderr ? `<small>${esc(row.status.stderr)}</small>` : ''}
           </span>
@@ -255,6 +274,8 @@ function createAdminMcpPage({ state, getCurrentConfig, renderAdminUi }) {
         ${row ? `
           <div class="admin-mcp-detail-grid">
             <span><strong>서버 ID</strong>${esc(row.id || '')}</span>
+            <span class="admin-mcp-version"><strong>서버 버전</strong>${esc(adminMcpServerVersion(row) || '미확인 · 테스트 후 확인')}</span>
+            ${adminMcpPackageVersion(row) ? `<span class="admin-mcp-version"><strong>패키지 버전</strong>${esc(adminMcpPackageVersion(row))}</span>` : ''}
             <span><strong>실행 명령</strong>${esc(row.command || '')}</span>
             <span><strong>인자</strong>${esc((row.args || []).join(' '))}</span>
             <span><strong>작업 폴더</strong>${esc(row.cwd || '-')}</span>

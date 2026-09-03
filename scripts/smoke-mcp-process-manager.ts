@@ -436,7 +436,9 @@ async function main() {
   const docsB = server('docs_b');
 
   await registry.configure(agenticConfig(docsA, docsB));
+  assert(registry.status().servers.every((row) => row.serverVersion === null), 'cold servers should have no reported version');
   await Promise.all([registry.warm(), registry.warm()]);
+  assert(registry.status().servers.every((row) => row.serverVersion?.version === '1.0.0'), 'warm status should retain discovered server versions');
   await registry.callTool('docs_a', 'search_docs', { query: 'one' });
   await registry.callTool('docs_a', 'search_docs', { query: 'two' });
   assert(fake.starts.get('docs_a') === 1, 'two calls should reuse one docs_a manager');
@@ -523,6 +525,7 @@ async function main() {
   assert(status.servers.every((row) => /^[a-f0-9]{64}$/.test(row.fingerprint)), 'status should expose only opaque fingerprints');
 
   await registry.configure(agenticConfig({ ...docsA, enabled: false }, docsB));
+  assert(registry.status().servers.find((row) => row.id === 'docs_a')?.serverVersion === null, 'disabled servers should not retain stale runtime versions');
   assert(fake.closes.get('docs_a') === 5, 'disabling a server should close the active replacement');
   await registry.close();
   assert(fake.closes.get('docs_b') === 1, 'registry close should close retained servers');
@@ -661,6 +664,7 @@ async function main() {
     assert(sharedSecond.structuredContent.pid === sharedPids[0], 'remaining facade should complete on the original shared connection PID');
     const sharedStatus = await sharedSecondClient.status();
     const sharedStatusRow = sharedStatus.servers.find((row) => row.id === 'shared_cold');
+    assert(sharedStatusRow?.serverVersion?.version === '1.0.0', 'server version should survive utility-process status serialization');
     assert(sharedStatusRow?.state === 'ready' && sharedStatusRow.restartCount === 0, 'caller abort must not fail or replace the shared registry entry');
     assert(host.getStatus().activeRequests === 0, 'settled shared cold callers must not leak host request promises');
     await sharedSecondClient.close();

@@ -838,6 +838,7 @@ async function testManagedMcpServer(createMcpClient, serverId) {
     return {
       ok: discovery?.available === true,
       server: discovery?.server || { id, title: id },
+      serverVersion: discovery?.serverVersion || null,
       tools: Array.isArray(discovery?.tools) ? discovery.tools.length : 0,
       resources: Array.isArray(discovery?.resources) ? discovery.resources.length : 0,
       resourceTemplates: Array.isArray(discovery?.resourceTemplates) ? discovery.resourceTemplates.length : 0,

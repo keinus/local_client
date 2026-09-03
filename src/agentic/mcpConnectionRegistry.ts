@@ -389,6 +389,7 @@ function createMcpConnectionRegistry(dependencies: any = {}) {
           warm: entry?.state === 'ready' && entry?.discovery?.available === true,
           fingerprint: entry?.fingerprint || serverFingerprint(mcpConfig, server),
           available: entry?.discovery?.available === true,
+          serverVersion: entry?.discovery?.serverVersion || null,
           tools: asArray(entry?.discovery?.tools).length,
           resources: asArray(entry?.discovery?.resources).length,
           resourceTemplates: asArray(entry?.discovery?.resourceTemplates).length,

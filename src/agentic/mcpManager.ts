@@ -538,6 +538,7 @@ class AgenticMcpManager {
       servers: discoveries.map((discovery) => ({
         ...discovery.server,
         available: discovery.available === true,
+        serverVersion: discovery.serverVersion || null,
         tools: discovery.tools.length,
         resources: discovery.resources.length,
         resourceTemplates: discovery.resourceTemplates.length,
@@ -709,6 +710,7 @@ async function testMcpServer(options: any = {}) {
     return {
       ok: false,
       server: { id, title: id, enabled: false, type: 'stdio' },
+      serverVersion: null,
       tools: 0,
       resources: 0,
       resourceTemplates: 0,
@@ -733,6 +735,7 @@ async function testMcpServer(options: any = {}) {
     return {
       ok: discovery.available === true,
       server: discovery.server,
+      serverVersion: discovery.serverVersion || null,
       tools: discovery.tools.length,
       resources: discovery.resources.length,
       resourceTemplates: discovery.resourceTemplates.length,

@@ -11,7 +11,7 @@ const {
   upsertMcpServerConfig,
   __test
 } = require('../src/agentic/mcpInstallStore');
-const { createMcpManager } = require('../src/agentic/mcpManager');
+const { createMcpManager, testMcpServer } = require('../src/agentic/mcpManager');
 const { __test: ipcTest } = require('../src/ipc');
 
 function assert(condition, message) {
@@ -255,9 +255,15 @@ async function main() {
     const discovery = await manifestManager.discoverServer('manifest_only', { force: true, probeAll: true });
     assert(discovery.available === true, `manifest-only MCP should discover: ${discovery.error || ''}`);
     assert(discovery.tools.some((tool) => tool.name === 'ping'), 'manifest-only MCP should expose ping tool');
+    const status = await manifestManager.status();
+    assert(status.servers[0].serverVersion?.version === '1.0.0', 'MCP status should retain the initialized server version');
   } finally {
     await manifestManager.close();
   }
+  const manifestTest = await testMcpServer({ agenticConfig: manifestOnly.config.agentic, serverId: 'manifest_only' });
+  assert(manifestTest.serverVersion?.version === '1.0.0', 'standalone MCP test should return the initialized server version');
+  const missingTest = await testMcpServer({ agenticConfig: manifestOnly.config.agentic, serverId: 'missing' });
+  assert(missingTest.ok === false && missingTest.serverVersion === null, 'missing servers should have no reported version');
 
   const pythonTemplate = installMcpManifestPackage(dataRoot, defaultConfig(), {
     id: 'python_template',
@@ -352,6 +358,7 @@ async function main() {
         return {
           available: true,
           server: { id: serverId, title: 'Mock MCP' },
+          serverVersion: { name: 'mcp-management-smoke', version: '1.2.3' },
           tools: [{ name: 'ping' }],
           resources: [],
           resourceTemplates: [],
@@ -372,6 +379,7 @@ async function main() {
   assert(adminStatus.servers[0].warm === true, 'Admin status should return process-backed warm state');
   const adminTest = await ipcTest.testManagedMcpServer(createMcpClient, 'mock_mcp');
   assert(adminTest.ok === true && adminTest.tools === 1, 'Admin test should normalize one server discovery');
+  assert(adminTest.serverVersion?.version === '1.2.3', 'Admin test IPC should preserve the discovered server version');
   const reloaded = await ipcTest.reloadManagedMcp({
     createMcpClient,
     configureMcpHost: async (agenticConfig, options) => configured.push({ agenticConfig, options }),

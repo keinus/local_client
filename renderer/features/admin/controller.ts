@@ -191,19 +191,26 @@ function createAdminController({
         serverId,
         ...(draftServer ? { server: draftServer } : {})
       });
+      const previousServers = Array.isArray(state.adminAgenticMcpStatus?.servers)
+        ? state.adminAgenticMcpStatus.servers
+        : [];
+      const testedServer = {
+        ...(out?.server || { id: serverId, title: serverId }),
+        available: out?.ok === true,
+        serverVersion: out?.serverVersion || null,
+        tools: out?.tools || 0,
+        resources: out?.resources || 0,
+        resourceTemplates: out?.resourceTemplates || 0,
+        prompts: out?.prompts || 0,
+        error: out?.error || '',
+        stderr: out?.stderr || ''
+      };
       state.adminAgenticMcpStatus = {
         ok: out?.ok === true,
         enabled: true,
-        servers: [{
-          ...(out?.server || { id: serverId, title: serverId }),
-          available: out?.ok === true,
-          tools: out?.tools || 0,
-          resources: out?.resources || 0,
-          resourceTemplates: out?.resourceTemplates || 0,
-          prompts: out?.prompts || 0,
-          error: out?.error || '',
-          stderr: out?.stderr || ''
-        }]
+        servers: previousServers.some((server) => server.id === serverId)
+          ? previousServers.map((server) => server.id === serverId ? testedServer : server)
+          : [...previousServers, testedServer]
       };
     } catch (err) {
       state.adminAgenticMcpError = err?.message || String(err || 'agentic_mcp_test_failed');

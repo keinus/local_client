@@ -366,11 +366,14 @@ function checkAgenticAdminConstruction() {
     }),
     adminAgenticMcpInstallations: {
       enabled: true,
-      installed: [{ id: 'server-b', title: 'Server B', command: 'node', enabled: true }]
+      installed: [
+        { id: 'server-a', packageVersion: '1.0.0' },
+        { id: 'server-b', title: 'Server B', command: 'node', enabled: true, packageVersion: '2.0.0' }
+      ]
     },
     adminAgenticMcpStatus: {
       enabled: true,
-      servers: [{ id: 'server-a', available: true, tools: 1 }]
+      servers: [{ id: 'server-a', available: true, tools: 1, serverVersion: { name: 'server-a', version: '1.2.3' } }]
     },
     adminAgenticMcpBusy: false,
     adminAgenticMcpError: '',
@@ -438,6 +441,20 @@ function checkAgenticAdminConstruction() {
   ], 'Admin MCP page API changed');
   const mcpHtml = mcpPage.adminMcpManagementHtml();
   assert(mcpHtml.includes('data-admin-mcp-action="toggle-rag-search"'), 'Admin MCP rows should expose a Chat RAG inclusion toggle');
+  assert(mcpHtml.includes('서버 버전 1.2.3 · 패키지 버전 1.0.0'), 'MCP rows should distinguish runtime and package versions');
+  assert(mcpHtml.includes('패키지 버전 2.0.0'), 'MCP rows should show package versions before server discovery');
+  assert(mcpHtml.includes('<strong>서버 버전</strong>1.2.3'), 'MCP details should show the runtime version');
+  assert(mcpHtml.includes('<strong>패키지 버전</strong>1.0.0'), 'MCP details should show the installed package version');
+  state.adminAgenticMcpStatus.servers[0].serverVersion.version = ' ';
+  state.adminAgenticMcpInstallations.installed[0].packageVersion = '';
+  assert(mcpPage.adminMcpManagementHtml().includes('버전 미확인'), 'MCP rows should explicitly show unknown versions');
+  state.adminAgenticMcpStatus.servers[0].serverVersion.version = '<img src=x onerror=alert(1)>';
+  state.adminAgenticMcpInstallations.installed[0].packageVersion = '<script>test</script>';
+  const escapedVersionHtml = mcpPage.adminMcpManagementHtml();
+  assert(!escapedVersionHtml.includes('<img src=x') && escapedVersionHtml.includes('&lt;img'), 'runtime versions should be escaped');
+  assert(!escapedVersionHtml.includes('<script>test') && escapedVersionHtml.includes('&lt;script&gt;test'), 'package versions should be escaped');
+  state.adminAgenticMcpStatus.servers[0].serverVersion.version = '1.2.3';
+  state.adminAgenticMcpInstallations.installed[0].packageVersion = '1.0.0';
   state.adminAgenticMcpManualOpen = true;
   assert(mcpPage.adminMcpManagementHtml().includes('id="adminMcpManualRagSearch"'), 'manual MCP form should configure Chat RAG inclusion');
   state.adminAgenticMcpManualOpen = false;
@@ -1515,6 +1532,21 @@ async function checkAdminControllerConstruction() {
 
   api.listAgenticMcpInstallations = async () => ({ installations: [] });
   api.getAgenticMcpStatus = async () => ({ ok: true, servers: [] });
+  state.adminAgenticMcpStatus = {
+    enabled: true,
+    servers: [{ id: 'other-server', serverVersion: { name: 'other', version: '2.0.0' } }]
+  };
+  api.testAgenticMcpServer = async () => ({
+    ok: true,
+    server: { id: 'manual-one' },
+    serverVersion: { name: 'manual', version: '1.2.3' }
+  });
+  await controller.testAdminAgenticMcpServer('manual-one');
+  assert(state.adminAgenticMcpStatus.servers.find((row) => row.id === 'manual-one')?.serverVersion?.version === '1.2.3', 'MCP test should retain the returned runtime version');
+  assert(state.adminAgenticMcpStatus.servers[0].serverVersion.version === '2.0.0', 'testing a server should preserve other server versions');
+  api.testAgenticMcpServer = async () => ({ ok: false, server: { id: 'manual-one' }, error: 'unavailable' });
+  await controller.testAdminAgenticMcpServer('manual-one');
+  assert(state.adminAgenticMcpStatus.servers.length === 2 && state.adminAgenticMcpStatus.servers[1].serverVersion === null, 'a failed test should clear only that server version without duplicating rows');
   let savedMcpPayload = null;
   api.saveAgenticMcpServer = async (payload) => {
     savedMcpPayload = payload;

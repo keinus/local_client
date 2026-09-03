@@ -998,6 +998,10 @@
   padding: 10px;
 }
 
+.admin-mcp-version {
+  overflow-wrap: anywhere;
+}
+
 #view-admin .admin-mcp-row-select {
   display: grid;
   width: 100%;
