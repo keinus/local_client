@@ -751,7 +751,7 @@ data/agentic/memories/workspaces/<workspace-id>/MEMORY.md
 
 Provider API로 직접 Agentic을 호출할 때는 `metadata.agentic.enabled: true`와 함께 `metadata.agentic.workspace_id`를 전달해야 합니다. workspace id가 없으면 `agentic_workspace_required`, registry에 없는 id면 `agentic_workspace_not_found`가 반환됩니다.
 
-데스크톱 Agentic 실행은 Electron main process가 소유합니다. `agentic:start-run`과 승인 후 `agentic:resume-run`은 동기 검증 뒤 즉시 `accepted` 상태를 반환하며, 실행 진행은 전용 `agentic:run-event` IPC 채널로 전달됩니다. 데스크톱 RAG와 tool 실행 중에는 embedded Provider를 향한 HTTP 요청을 열어 두지 않습니다. Renderer reload나 window 재생성은 실행을 취소하지 않으며, 실행 중 snapshot의 `lastSequence`와 event sequence로 놓친 진행 상황을 복원합니다.
+데스크톱 Agentic 실행은 Electron main process가 소유합니다. `agentic:start-run`은 검증 뒤 `accepted` 상태를 반환하며, 실행 진행은 전용 `agentic:run-event` IPC 채널로 전달됩니다. 실시간 승인 후 `agentic:resume-run`은 기존 실행의 종료와 이력 저장을 기다린 뒤 재개를 접수합니다. 이 대기 중에도 실행을 중지할 수 있습니다. 데스크톱 RAG와 tool 실행 중에는 embedded Provider를 향한 HTTP 요청을 열어 두지 않습니다. Renderer reload나 window 재생성은 실행을 취소하지 않으며, 실행 중 snapshot의 `lastSequence`와 event sequence로 놓친 진행 상황을 복원합니다.
 
 Provider API를 직접 호출하는 외부 Agentic 요청은 body의 `stream` 값과 무관하게 항상 `text/event-stream`으로 응답합니다. Provider는 응답을 시작할 때 SSE heartbeat comment를 즉시 쓰고 이후 15초마다 반복하며, `X-Accel-Buffering: no` 헤더를 보냅니다. Agentic tool call, JSON fallback, long-form plan/section, context compaction을 포함한 모든 upstream LLM 요청은 개별 model 응답이 끝날 때까지만 `stream: true` 연결을 사용합니다. 직접 API를 호출하는 client는 JSON 한 건을 기다리지 말고 SSE delta와 `agentic_event`를 소비한 뒤 `[DONE]`에서 종료해야 합니다. Reverse proxy가 응답 buffering 또는 더 짧은 first-byte/idle timeout을 강제하면 프록시에서도 buffering을 끄고 timeout을 15초보다 길게 설정해야 합니다. 일반 Chat의 `stream: false` 요청은 계속 JSON으로 응답합니다.
 
@@ -759,7 +759,7 @@ Provider API를 직접 호출하는 외부 Agentic 요청은 body의 `stream` �
 
 기본 policy는 쓰기와 명령 실행을 즉시 수행하지 않고 approval 요청으로 남깁니다. `.env`, `.git`, `node_modules`, `dist`, `build`와 workspace 밖 symlink는 기본 차단됩니다.
 
-Approval을 승인하면 `agentic:decide-approval`이 승인 결정과 replay 결과를 저장하고, UI는 `agentic:resume-run`으로 같은 run과 session message 흐름에 tool result를 붙입니다. Resume IPC는 재개를 기다리지 않고 `accepted`를 반환하며, 이후 진행과 terminal 결과는 같은 sequenced Agentic IPC event 채널로 전달됩니다. Background process는 `process` 도구의 `list`, `get`, `logs`, `notifications`, `stdin`, `wait`, `kill`, `close` operation으로 관리합니다.
+Approval을 승인하면 `agentic:decide-approval`이 승인 결정과 replay 결과를 저장하고, UI는 `agentic:resume-run`으로 같은 run과 session message 흐름에 tool result를 붙입니다. Resume IPC는 기존 실행이 종료된 뒤 `accepted`를 반환하며, 재개한 실행의 완료를 기다리지 않습니다. 이후 진행과 terminal 결과는 같은 sequenced Agentic IPC event 채널로 전달됩니다. 동일 승인에 대한 중복 재개는 한 번만 시작합니다. 승인 처리 후 재개 접수에 실패하면 **계속하기**로 저장된 처리 결과를 이어서 전달할 수 있으며, 승인한 도구를 다시 실행하지 않습니다. 이 복구 요청은 이력을 다시 불러와도 표시됩니다. 대기 승인이 없는 이전 실행은 새 작업 버튼을 잠그지 않습니다. Background process는 `process` 도구의 `list`, `get`, `logs`, `notifications`, `stdin`, `wait`, `kill`, `close` operation으로 관리합니다.
 
 Admin > Skills의 `Install Superpowers`는 `obra/Superpowers`를 앱 data의 `agentic/skill-packs/superpowers`에 설치하거나 업데이트합니다. 이 기능은 Superpowers를 MCP 서버나 임의 command hook으로 실행하지 않고, `.codex-plugin/plugin.json`의 `skills` 경로만 읽어 Agentic Skills로 노출합니다. 설치된 `using-superpowers` skill은 Agentic session의 bootstrap guidance에 짧게 포함됩니다.
 

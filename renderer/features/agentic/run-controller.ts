@@ -283,7 +283,10 @@ function createAgenticRunController(dependencies: any = {}) {
     try {
       const out = await appApi.listAgenticApprovals({ workspaceId });
       if (refreshGeneration !== state.agenticApprovalsRefreshGeneration || workspaceId !== String(state.agenticWorkspaceId || '').trim()) return;
-      state.agenticApprovals = Array.isArray(out?.approvals) ? out.approvals : [];
+      state.agenticApprovals = [
+        ...(Array.isArray(out?.approvals) ? out.approvals : []),
+        ...(Array.isArray(out?.resumableApprovals) ? out.resumableApprovals : [])
+      ];
       state.agenticApprovalsLoaded = true;
     } catch {
       if (refreshGeneration !== state.agenticApprovalsRefreshGeneration || workspaceId !== String(state.agenticWorkspaceId || '').trim()) return;
@@ -303,6 +306,9 @@ function createAgenticRunController(dependencies: any = {}) {
     if ((Array.isArray(state.agenticApprovalBusyIds) ? state.agenticApprovalBusyIds : []).includes(id)) return;
     const listedApproval = (Array.isArray(state.agenticApprovals) ? state.agenticApprovals : [])
       .find((row) => String(row?.id || '').trim() === id);
+    let approvedDecision = approved === true && listedApproval?.status === 'approved' && listedApproval?.resumeRequired === true
+      ? listedApproval
+      : null;
     const targetRunId = String(approvalRunId || listedApproval?.runId || listedApproval?.run_id || currentAgenticRunIdForApproval()).trim();
     const targetRun = (Array.isArray(state.agenticRuns) ? state.agenticRuns : [])
       .find((run) => agenticRunIdValue(run) === targetRunId);
@@ -324,6 +330,7 @@ function createAgenticRunController(dependencies: any = {}) {
       state.agenticRunning = true;
       state.agenticRunId = targetRunId;
       state.agenticSelectedRunId = targetRunId;
+      updateAgenticRun(targetRunId, { approvalResumePendingId: id });
       const marker = '\n\n[승인됨] Agentic 작업을 이어서 진행합니다...\n\n';
       appendAgenticRunOutput(targetRunId, marker);
     }
@@ -334,11 +341,20 @@ function createAgenticRunController(dependencies: any = {}) {
     ].slice(-120);
     renderAgenticView();
     try {
-      const out = await appApi.decideAgenticApproval({
-        approvalId: id,
-        approved: approved === true,
-        continue: false
-      });
+      if (!approvedDecision) {
+        const out = await appApi.decideAgenticApproval({
+          approvalId: id,
+          approved: approved === true,
+          continue: false
+        });
+        if (out?.ok === false) throw new Error(String(out.error || 'approval_failed'));
+        if (approved === true) {
+          approvedDecision = {
+            ...(listedApproval || {}), ...(out?.approval || {}),
+            id, runId: targetRunId, status: 'approved', resumeRequired: true
+          };
+        }
+      }
       state.agenticFinalizedApprovalIds = [...new Set([
         ...(Array.isArray(state.agenticFinalizedApprovalIds) ? state.agenticFinalizedApprovalIds : []),
         id
@@ -354,6 +370,15 @@ function createAgenticRunController(dependencies: any = {}) {
         : null;
       if (approved === true && continuation?.accepted !== true) {
         throw new Error(String(continuation?.error || 'approval_continuation_not_accepted'));
+      }
+      if (approved === true && targetRunId) {
+        const responseSequence = Number(continuation?.lastSequence || 0);
+        const currentSequence = Number(state.agenticRunLastSequenceById?.[targetRunId] || 0);
+        if (responseSequence >= currentSequence) {
+          const status = String(continuation?.status || 'running');
+          updateAgenticRun(targetRunId, { status, error: '', completedAt: continuation?.completedAt || '' });
+          if (String(state.agenticRunId || '') === targetRunId) state.agenticRunning = status === 'running';
+        }
       }
       if (targetRunId) {
         if (approved !== true) {
@@ -395,7 +420,7 @@ function createAgenticRunController(dependencies: any = {}) {
         const currentRun = (Array.isArray(state.agenticRuns) ? state.agenticRuns : [])
           .find((run) => agenticRunIdValue(run) === targetRunId);
         const currentStatus = String(currentRun?.status || '').trim().toLowerCase();
-        if (currentStatus === 'running') {
+        if (['running', 'waiting_approval'].includes(currentStatus)) {
           updateAgenticRun(targetRunId, {
             status: 'failed',
             error: errorMessage,
@@ -404,8 +429,20 @@ function createAgenticRunController(dependencies: any = {}) {
         }
         if (String(state.agenticRunId || '') === targetRunId) state.agenticRunning = false;
       }
+      if (approvedDecision && !errorMessage.includes('approval_not_found') && !errorMessage.includes('approval_not_approved')) {
+        state.agenticApprovals = [
+          ...(Array.isArray(state.agenticApprovals) ? state.agenticApprovals : []).filter((row) => row.id !== id),
+          approvedDecision
+        ];
+        appendAgenticRunEvent(targetRunId, {
+          type: 'approval_error', message: errorMessage,
+          output: { ok: false, error: errorMessage, approvalId: id }
+        });
+      }
     } finally {
+      if (targetRunId) updateAgenticRun(targetRunId, { approvalResumePendingId: '' });
       state.agenticApprovalBusyIds = (Array.isArray(state.agenticApprovalBusyIds) ? state.agenticApprovalBusyIds : []).filter((row) => row !== id);
+      renderAgenticView();
       await refreshAgenticGit({ render: false });
     }
     renderAgenticView();
@@ -415,7 +452,7 @@ function createAgenticRunController(dependencies: any = {}) {
     if (!button) return false;
     const approvalId = button.getAttribute('data-agentic-approval');
     const approvalRunId = button.getAttribute('data-agentic-approval-run-id');
-    const approved = button.getAttribute('data-agentic-decision') === 'approve';
+    const approved = ['approve', 'resume'].includes(button.getAttribute('data-agentic-decision'));
     void decideAgenticApproval(approvalId, approved, approvalRunId);
     return true;
   }
@@ -709,14 +746,14 @@ function createAgenticRunController(dependencies: any = {}) {
         });
         clearAgenticFinalReplay(runId);
         if (String(state.agenticRunId || '') === runId) {
-          state.agenticRunning = false;
+          state.agenticRunning = status === 'waiting_approval' && Boolean(currentRun?.approvalResumePendingId);
           state.agenticCanceling = false;
         }
         if (!flushAgenticMessagesRender() && !renderAgenticRunMessagesFromState(runId)) {
           renderAgenticMessages();
         }
         renderAgenticView({ preserveMessages: true, refreshRunId: runId });
-        void refreshAgenticApprovals();
+        void refreshAgenticApprovals().then(() => renderAgenticView({ preserveMessages: true, refreshRunId: runId }));
         void refreshAgenticGit({ render: false });
         return;
       }

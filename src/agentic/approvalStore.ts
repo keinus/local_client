@@ -684,6 +684,13 @@ function listPendingApprovals(dataRoot, workspaceId = '') {
   });
 }
 
+function listApprovedApprovals(dataRoot, workspaceId = '') {
+  const id = String(workspaceId || '').trim();
+  return readState(dataRoot).approvals.filter((row) => (
+    row.status === 'approved' && (!id || row.workspaceId === id)
+  ));
+}
+
 function getApproval(dataRoot, approvalId) {
   const id = String(approvalId || '').trim();
   return readState(dataRoot).approvals.find((row) => row.id === id) || null;
@@ -694,5 +701,6 @@ module.exports = {
   requestApproval,
   decideApproval,
   listPendingApprovals,
+  listApprovedApprovals,
   getApproval
 };

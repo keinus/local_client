@@ -1806,6 +1806,51 @@ function buildApprovalRenderExpression() {
         runs: [runA]
       });
       const finalizedSnapshot = window.__agenticSmokeRender.snapshot();
+      const recoveryState = {
+        threadId: 'approval-render-thread-a',
+        selectedRunId: 'approval_render_run_a',
+        activeRunId: 'approval_render_run_a',
+        running: false,
+        approvalsLoaded: true,
+        runs: [runA]
+      };
+      window.__agenticSmokeRender.renderRuns({ ...recoveryState, approvals: [] });
+      const orphanSnapshot = {
+        sendEnabled: !document.getElementById('startAgenticRunBtn')?.disabled,
+        newTaskEnabled: !document.getElementById('newAgenticConversationBtn')?.disabled,
+        banner: document.querySelector('[data-agentic-output-approval-panel]')?.textContent || ''
+      };
+      window.__agenticSmokeRender.renderRuns({
+        ...recoveryState,
+        approvals: [{ ...approvals[0], status: 'approved', resumeRequired: true }]
+      });
+      const resumeButton = document.querySelector('[data-agentic-decision="resume"]');
+      const resumableSnapshot = {
+        text: resumeButton?.textContent?.trim(),
+        enabled: Boolean(resumeButton && !resumeButton.disabled),
+        approveCount: document.querySelectorAll('[data-agentic-decision="approve"]').length,
+        sendEnabled: !document.getElementById('startAgenticRunBtn')?.disabled
+      };
+      // The isolated application has no such approval. Exercise a rejected IPC
+      // request to ensure that its error leaves the recovery controls usable.
+      resumeButton?.click();
+      await waitFor(() => document.querySelector('[data-agentic-run-status="failed"]') &&
+        !document.querySelector('[data-agentic-decision="resume"]'));
+      const retryFailureSnapshot = {
+        staleResumeRemoved: !document.querySelector('[data-agentic-decision="resume"]'),
+        sendEnabled: !document.getElementById('startAgenticRunBtn')?.disabled,
+        newTaskEnabled: !document.getElementById('newAgenticConversationBtn')?.disabled,
+        status: document.querySelector('[data-agentic-run-status-label]')?.getAttribute('data-agentic-run-status'),
+        url: location.href,
+        title: document.title,
+        bodyLength: document.body.innerText.length,
+        errorOverlay: Boolean(document.querySelector('vite-error-overlay, nextjs-portal [data-nextjs-dialog-overlay]'))
+      };
+      window.__agenticSmokeRender.renderRuns({
+        ...recoveryState,
+        runs: [{ ...runA, status: 'failed', error: 'approval_continuation_not_accepted' }],
+        approvals: [{ ...approvals[0], status: 'approved', resumeRequired: true }]
+      });
       return {
         ok: true,
         refreshRaceSnapshot,
@@ -1813,7 +1858,10 @@ function buildApprovalRenderExpression() {
         unrelatedRunSnapshot,
         owningRunSnapshot,
         owningApprovalSnapshot,
-        finalizedSnapshot
+        finalizedSnapshot,
+        orphanSnapshot,
+        resumableSnapshot,
+        retryFailureSnapshot
       };
     })();
   `;
@@ -3217,6 +3265,15 @@ async function main() {
         assert(result.owningApprovalSnapshot?.role === 'alert', `approval interrupt should be an alert, got ${result.owningApprovalSnapshot?.role}`);
         assert(result.owningApprovalSnapshot?.focused === true, 'new approval interrupt should receive focus once');
         assert(result.finalizedSnapshot?.approvalControlCount === 0, 'locally finalized approval should not be synthesized after a refresh failure');
+        assert(result.orphanSnapshot?.sendEnabled && result.orphanSnapshot?.newTaskEnabled, 'an orphaned approval must not lock task controls');
+        assert(result.orphanSnapshot?.banner.includes('대기 중인 승인이 없습니다'), 'loaded empty approvals must not show indefinite loading');
+        assert(result.resumableSnapshot?.text === '계속하기' && result.resumableSnapshot?.enabled, 'approved requests must expose a usable continue button');
+        assert(result.resumableSnapshot?.approveCount === 0, 'recovery must not ask to approve or replay the same action again');
+        assert(result.retryFailureSnapshot?.staleResumeRemoved && result.retryFailureSnapshot?.sendEnabled && result.retryFailureSnapshot?.newTaskEnabled, 'missing approval must remove stale recovery controls and unlock new tasks');
+        assert(result.retryFailureSnapshot?.status === 'failed', 'resume failure must leave approval waiting state');
+        assert(result.retryFailureSnapshot?.bodyLength > 100 && !result.retryFailureSnapshot?.errorOverlay, 'approval recovery page should remain healthy');
+        const screenshotDir = String(process.env.LOCAL_CLIENT_SMOKE_SCREENSHOT_DIR || '').trim();
+        if (screenshotDir) result.screenshotPaths = [await captureFocusedWorkspaceScreenshot(client, screenshotDir, 'approval-resume-recovery')];
         console.log(JSON.stringify(result));
         return;
       }

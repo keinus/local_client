@@ -60,9 +60,11 @@ const {
 } = require('./agentic/imageArtifacts');
 const {
   listPendingApprovals,
+  listApprovedApprovals,
   decideApproval,
   getApproval
 } = require('./agentic/approvalStore');
+const { approvalWasResumed, approvalNeedsContinuation } = require('./agentic/approvalContinuation');
 const { createAgenticSessionStore } = require('./agentic/sessionStore');
 const { createAgenticRunService } = require('./agentic/agenticRunService');
 const { createDesktopRunCoordinator } = require('./agentic/desktopRunCoordinator');
@@ -1111,8 +1113,44 @@ function registerIpc({
     return { workspaceBackend, projectContext };
   }
 
+  const approvalContinuations = new Map();
+
   async function startDesktopApprovalContinuation(payload: any = {}, approval: any = {}) {
+    const key = String(approval.runId || approval.id || '');
+    const previous = approvalContinuations.get(key);
+    if (previous?.approvalId === approval.id) return await previous.promise;
+    const entry = {
+      approvalId: approval.id,
+      promise: Promise.resolve(previous?.promise).catch(() => {}).then(() => (
+        continueDesktopApprovedRun(payload, approval)
+      ))
+    };
+    approvalContinuations.set(key, entry);
+    try {
+      return await entry.promise;
+    } finally {
+      if (approvalContinuations.get(key) === entry) approvalContinuations.delete(key);
+    }
+  }
+
+  async function continueDesktopApprovedRun(payload: any = {}, approval: any = {}) {
     const p = asObject(payload);
+    const requestedRunId = asString(p, 'runId', '', 160).trim() || String(approval.runId || '').trim();
+    if (approval.runId && requestedRunId !== approval.runId) throw new Error('agentic_approval_run_mismatch');
+    const active = desktopAgenticRuns.getSnapshot(requestedRunId);
+    if (active) {
+      if (approvalWasResumed(active, approval)) return { ...active, accepted: true, alreadyResumed: true };
+      const ownsApproval = active.events.some((event) => (
+        event.type === 'tool_result' &&
+        String(event.output?.approvalId || event.output?.approval_id || '') === approval.id
+      ));
+      if (!ownsApproval) throw new Error('agentic_run_already_active');
+      // A live approval can be decided while the previous turn is still producing
+      // its approval summary. Read history only after its terminal event is saved.
+      const settled = await desktopAgenticRuns.waitForRun(requestedRunId);
+      if (settled?.status === 'cancelled') throw new Error('agentic_run_cancelled');
+    }
+    if (ipcShuttingDown) throw new Error('agentic_shutdown_in_progress');
     const workspaceId = String(approval.workspaceId || '').trim();
     const workspace = workspaceId ? getAgenticWorkspace(dataRoot, workspaceId) : null;
     if (!workspace) throw new Error('workspace_unknown');
@@ -1125,6 +1163,9 @@ function registerIpc({
     );
     const previousRun = approvalContext.previousRun;
     const previousWorkspaceRun = approvalContext.previousWorkspaceRun;
+    if (approvalWasResumed(previousWorkspaceRun, approval)) {
+      return { ...previousWorkspaceRun, accepted: true, alreadyResumed: true };
+    }
     const threadId = approvalContext.threadId;
     const model = resolveAgenticThreadModel({
       workspaceRoot: agenticWorkspaceStorageRoot(dataRoot, workspace),
@@ -1133,7 +1174,6 @@ function registerIpc({
       previousModel: approvalContext.previousModel,
       fallbackModel: appliedConfig?.upstream?.model
     });
-    const requestedRunId = asString(p, 'runId', '', 160).trim() || String(approval.runId || '').trim();
     const runId = /^[A-Za-z0-9_.:-]{1,160}$/.test(requestedRunId)
       ? requestedRunId
       : `agentic_resume_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
@@ -1171,6 +1211,7 @@ function registerIpc({
       previousRun?.agentic_command ||
       null;
     const prepared = await prepareWorkspaceExecution(workspace);
+    if (ipcShuttingDown) throw new Error('agentic_shutdown_in_progress');
     return startDesktopAgenticExecution({
       workspace,
       ...prepared,
@@ -1188,6 +1229,10 @@ function registerIpc({
         raw_prompt: previousRawPrompt,
         events: previousEvents,
         lastSequence: previousLastSequence,
+        resumedApprovalIds: [...new Set([
+          ...(Array.isArray(previousWorkspaceRun?.resumedApprovalIds) ? previousWorkspaceRun.resumedApprovalIds : []),
+          approval.id
+        ])],
         ...(agenticCommand ? {
           agenticCommand,
           agentic_command: agenticCommand
@@ -2039,8 +2084,27 @@ function registerIpc({
   ipcMain.handle('agentic:list-approvals', async (_event, payload) => {
     const p = asObject(payload);
     const workspaceId = asString(p, 'workspaceId', '', 160).trim();
+    const workspace = workspaceId ? getAgenticWorkspace(dataRoot, workspaceId) : null;
+    const recoveryRuns = new Map();
+    const resumable = workspace ? listApprovedApprovals(dataRoot, workspaceId).filter((approval) => {
+      if (!approval.runId || desktopAgenticRuns.getSnapshot(approval.runId)) return false;
+      if (!recoveryRuns.has(approval.runId)) {
+        recoveryRuns.set(approval.runId, getWorkspaceAgenticRun(agenticWorkspaceStorageRoot(dataRoot, workspace), approval.runId));
+      }
+      return approvalNeedsContinuation(recoveryRuns.get(approval.runId), approval);
+    }) : [];
     return {
       ok: true,
+      resumableApprovals: resumable.map((approval) => ({
+        id: approval.id,
+        runId: approval.runId,
+        workspaceId: approval.workspaceId,
+        status: 'approved',
+        resumeRequired: true,
+        operation: approval.operation,
+        arguments: approval.arguments,
+        cwd: approval.cwd
+      })),
       approvals: listPendingApprovals(dataRoot, workspaceId).map((approval) => ({
         id: approval.id,
         workspaceId: approval.workspaceId,

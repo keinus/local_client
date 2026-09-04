@@ -1254,12 +1254,23 @@ function createAgenticTranscript(dependencies: any = {}) {
 
   function agenticInputBlocked(run = activeAgenticRun()) {
     const status = String(run?.status || '').trim().toLowerCase();
+    const waitingForApproval = status === 'waiting_approval' && (
+      state.agenticApprovalsLoaded !== true || state.agenticApprovalsRefreshing === true ||
+      (Array.isArray(state.agenticApprovals) ? state.agenticApprovals : []).some((approval) => {
+        if (String(approval?.status || 'pending') !== 'pending') return false;
+        const owner = String(approval?.runId || approval?.run_id || '');
+        return owner ? owner === agenticRunIdValue(run) : agenticRunEventList(run).some((event) => (
+          agenticEventRequiresApproval(event) &&
+          String(event.output?.approvalId || event.output?.approval_id || '') === approval?.id
+        ));
+      })
+    );
     return state.agenticRunning === true ||
       state.agenticCanceling === true ||
       status === 'running' ||
       status === 'queued' ||
       status === 'pending' ||
-      status === 'waiting_approval';
+      waitingForApproval;
   }
 
   function shouldRenderAgenticManualMessages(run) {

@@ -119,6 +119,7 @@ const suites = [
   electronScript('smoke-agentic-openai-native-then-fallback'),
   electronScript('smoke-agentic-hermes-parity'),
   electronScript('smoke-agentic-approval-resume'),
+  electronScript('smoke-agentic-approval-continuation'),
   electronScript('smoke-agentic-approval-safety'),
   electronScript('smoke-agentic-tool-executor-preflight'),
   electronScript('smoke-agentic-file-staleness'),

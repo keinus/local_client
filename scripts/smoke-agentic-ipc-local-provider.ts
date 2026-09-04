@@ -73,7 +73,7 @@ function writeToolCall(res, model, id, name, args) {
   res.end('data: [DONE]\n\n');
 }
 
-async function startControlledUpstream() {
+async function startControlledUpstream(options: any = {}) {
   const calls = [];
   const pending = [];
   let ragFirstResponseEnded = false;
@@ -96,6 +96,14 @@ async function startControlledUpstream() {
         return;
       }
       const toolText = toolMessages.map((message) => String(message?.content || '')).join('\n');
+      if (options.holdApprovalFinal === true && toolText.includes('approval_required')) {
+        const gate = deferred();
+        record.gate = gate;
+        pending.push(record);
+        res.on('close', () => { record.closed = true; gate.resolve(false); });
+        const released = await gate.promise;
+        if (!released || res.destroyed || res.writableEnded) return;
+      }
       writeTextCompletion(
         res,
         body.model,
@@ -484,7 +492,11 @@ async function main() {
   }
 }
 
-void main().catch((error) => {
-  console.error(`SMOKE FAIL: ${error instanceof Error ? error.stack || error.message : String(error)}`);
-  process.exitCode = 1;
-});
+if (require.main === module) {
+  void main().catch((error) => {
+    console.error(`SMOKE FAIL: ${error instanceof Error ? error.stack || error.message : String(error)}`);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { installElectronMock, startControlledUpstream, waitFor };

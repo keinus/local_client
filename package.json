@@ -175,6 +175,7 @@
     "smoke:agentic-openai-native-then-fallback": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-openai-native-then-fallback.js",
     "smoke:agentic-hermes-parity": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-hermes-parity.js",
     "smoke:agentic-approval-resume": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-approval-resume.js",
+    "smoke:agentic-approval-continuation": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-approval-continuation.js",
     "smoke:agentic-approval-safety": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-approval-safety.js",
     "smoke:agentic-tool-executor-preflight": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-tool-executor-preflight.js",
     "smoke:agentic-file-staleness": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-file-staleness.js",

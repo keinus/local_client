@@ -320,6 +320,8 @@ function normalizeRunRecord(input: any = {}) {
     requestId: String(input.requestId || input.request_id || '').trim(),
     request_id: String(input.requestId || input.request_id || '').trim(),
     model: String(input.model || '').trim(),
+    resumedApprovalIds: [...new Set((Array.isArray(input.resumedApprovalIds) ? input.resumedApprovalIds : [])
+      .map((id) => String(id || '').trim()).filter(Boolean))],
     status,
     statusDetail,
     status_detail: statusDetail,

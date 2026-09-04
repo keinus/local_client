@@ -227,6 +227,9 @@ function createAgenticView(dependencies: any = {}) {
   function renderAgenticApprovalDecisionButtons(row, busy) {
     const id = String(row?.id || '');
     const runId = String(row?.runId || row?.run_id || '').trim();
+    if (row?.status === 'approved' && row?.resumeRequired === true) {
+      return `<button type="button" data-agentic-approval="${escAttr(id)}" data-agentic-approval-run-id="${escAttr(runId)}" data-agentic-decision="resume" ${busy ? 'disabled' : ''}>계속하기</button>`;
+    }
     return `
       <button type="button" data-agentic-approval="${escAttr(id)}" data-agentic-approval-run-id="${escAttr(runId)}" data-agentic-decision="approve" ${busy ? 'disabled' : ''}>승인</button>
       <button type="button" class="secondary danger" data-agentic-approval="${escAttr(id)}" data-agentic-approval-run-id="${escAttr(runId)}" data-agentic-decision="reject" ${busy ? 'disabled' : ''}>거절</button>
@@ -241,14 +244,15 @@ function createAgenticView(dependencies: any = {}) {
       const id = String(approval?.id || '');
       const busy = (Array.isArray(state.agenticApprovalBusyIds) ? state.agenticApprovalBusyIds : []).includes(id);
       const presentation = runWorkspaceView.agenticApprovalPresentation(approval);
+      const resumeRequired = approval?.status === 'approved' && approval?.resumeRequired === true;
       return `
         <article class="agentic-approval-interrupt" data-agentic-interrupt="approval" data-agentic-approval-id="${escAttr(id)}" role="alert" tabindex="-1">
-          <header><span class="pill warning">확인 필요</span><h3 data-agentic-approval-purpose>${esc(presentation.purpose)}</h3></header>
+          <header><span class="pill warning">${resumeRequired ? '승인 완료' : '확인 필요'}</span><h3 data-agentic-approval-purpose>${esc(presentation.purpose)}</h3></header>
           <dl>
             <div><dt>명령 / 입력</dt><dd data-agentic-approval-command>${esc(presentation.command)}</dd></div>
             <div><dt>영향 범위</dt><dd data-agentic-approval-scope>${esc(presentation.scope)}</dd></div>
             <div><dt>위험 수준</dt><dd data-agentic-approval-risk class="${escAttr(presentation.riskTone)}">${esc(presentation.riskLabel)}</dd></div>
-            <div><dt>승인이 필요한 이유</dt><dd data-agentic-approval-reason>${esc(presentation.reason)}</dd></div>
+            <div><dt>${resumeRequired ? '다음 단계' : '승인이 필요한 이유'}</dt><dd data-agentic-approval-reason>${resumeRequired ? '승인 처리 결과가 저장되었습니다. 계속하기를 누르면 작업을 재개합니다.' : esc(presentation.reason)}</dd></div>
           </dl>
           ${busy ? '<p class="agentic-approval-busy">처리 중입니다.</p>' : ''}
           <div class="agentic-approval-actions">${renderAgenticApprovalDecisionButtons(approval, busy)}</div>
@@ -269,7 +273,7 @@ function createAgenticView(dependencies: any = {}) {
       const id = String(row?.id || '').trim();
       const rowRunId = String(row?.runId || row?.run_id || '').trim();
       const rowStatus = String(row?.status || 'pending').trim().toLowerCase();
-      if (!id || rowStatus !== 'pending') return false;
+      if (!id || (rowStatus !== 'pending' && !(rowStatus === 'approved' && row?.resumeRequired === true))) return false;
       return rowRunId ? rowRunId === runId : eventApprovalIds.has(id);
     });
     const seen = new Set(out.map((row) => String(row?.id || '').trim()).filter(Boolean));
@@ -304,14 +308,16 @@ function createAgenticView(dependencies: any = {}) {
     const status = String(run?.status || '').trim().toLowerCase();
     const rows = agenticApprovalRowsForRun(run, approvals);
     if (status !== 'waiting_approval' && !rows.length) return '';
+    const onlyResumable = rows.length > 0 && rows.every((row) => row.status === 'approved' && row.resumeRequired === true);
+    const loadedEmpty = !rows.length && state.agenticApprovalsLoaded === true && state.agenticApprovalsRefreshing !== true;
     return `
       <div class="agentic-output-approval-panel agentic-approval-banner" data-agentic-output-approval-panel>
         <span class="agentic-approval-status-dot" aria-hidden="true"></span>
         <div class="agentic-approval-banner-copy">
-          <strong>승인이 필요합니다</strong>
-          <span>${rows.length ? '계속하려면 아래 승인 요청을 검토하세요.' : '승인 세부 정보를 불러오는 중입니다.'}</span>
+          <strong>${onlyResumable ? '작업을 재개할 수 있습니다' : loadedEmpty ? '대기 중인 승인이 없습니다' : '승인이 필요합니다'}</strong>
+          <span>${onlyResumable ? '저장된 승인 처리 결과로 이어서 진행하세요.' : rows.length ? '계속하려면 아래 승인 요청을 검토하세요.' : loadedEmpty ? '새 작업을 시작할 수 있습니다.' : '승인 세부 정보를 불러오는 중입니다.'}</span>
         </div>
-        <span class="pill warning">${rows.length ? esc(rows.length) : '대기 중'}</span>
+        <span class="pill warning">${rows.length ? esc(rows.length) : loadedEmpty ? '0' : '대기 중'}</span>
         ${rows.length ? `<div class="agentic-output-approval-list agentic-approval-list">${renderAgenticApprovalList(rows)}</div>` : ''}
       </div>
     `;
@@ -566,7 +572,7 @@ function createAgenticView(dependencies: any = {}) {
       : 'conversation';
     const runStatus = String(run?.status || '').trim().toLowerCase();
     const inputBlocked = agenticInputBlocked(run);
-    const runButtonLabel = runStatus === 'waiting_approval' ? '승인 대기' : inputBlocked ? '실행 중' : '실행';
+    const runButtonLabel = runStatus === 'waiting_approval' && inputBlocked ? '승인 대기' : inputBlocked ? '실행 중' : '실행';
 
     if (!preservedMessages) unmountAgenticMessages();
     host.innerHTML = `
