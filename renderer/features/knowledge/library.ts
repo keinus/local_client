@@ -3,6 +3,15 @@ const LAST_SOURCE_PATH_KEY = 'knowledge.lastSourcePath';
 const READER_SCROLL_KEY = 'knowledge.wikiReaderScrollByPath';
 const FAVORITE_PATHS_KEY = 'knowledge.wikiFavoritePaths';
 const RECENT_PATHS_KEY = 'knowledge.wikiRecentPaths';
+const COLLECTION_COLLAPSED_KEY = 'knowledge.collectionCollapsedPaths';
+const CATALOG_COLUMN_WIDTHS_KEY = 'knowledge.catalogColumnWidths';
+const CATALOG_SORT_KEY = 'knowledge.catalogSort';
+const KNOWLEDGE_CATALOG_COLUMNS = [
+  { id: 'title', label: '제목 및 요약', sortLabel: '제목', width: 340, min: 200, max: 2400, direction: 'asc' },
+  { id: 'collection', label: '컬렉션', sortLabel: '컬렉션', width: 180, min: 110, max: 1600, direction: 'asc' },
+  { id: 'source', label: '출처 / 최신성', sortLabel: 'Source 수', width: 160, min: 130, max: 1200, direction: 'desc' },
+  { id: 'updated', label: '업데이트', sortLabel: '업데이트', width: 160, min: 140, max: 1200, direction: 'desc' }
+];
 const READER_SCROLL_LIMIT = 20;
 const RECENT_PATH_LIMIT = 20;
 
@@ -41,6 +50,13 @@ function createKnowledgeLibrary(dependencies: any = {}) {
     state.wikiReaderScrollByPath = readJson(READER_SCROLL_KEY, state.wikiReaderScrollByPath || {});
     state.wikiFavoritePaths = normalizePaths(readJson(FAVORITE_PATHS_KEY, state.wikiFavoritePaths || []));
     state.wikiRecentPaths = normalizePaths(readJson(RECENT_PATHS_KEY, state.wikiRecentPaths || [])).slice(0, RECENT_PATH_LIMIT);
+    state.knowledgeCollapsedCollections = normalizePaths(readJson(COLLECTION_COLLAPSED_KEY, []));
+    state.knowledgeCatalogColumnWidths = readJson(CATALOG_COLUMN_WIDTHS_KEY, {});
+    state.knowledgeCatalogColumnWidths = Object.fromEntries(catalogColumns().map((column) => [column.id, column.width]));
+    const savedSort = readJson(CATALOG_SORT_KEY, null);
+    if (savedSort && ['sidebar', ...KNOWLEDGE_CATALOG_COLUMNS.map((column) => column.id)].includes(savedSort.column)) {
+      setCatalogSort(savedSort.column, savedSort.direction, { persist: false });
+    }
     state.knowledgeSurface = ['catalog', 'reader', 'editor'].includes(String(state.knowledgeSurface || ''))
       ? state.knowledgeSurface
       : 'catalog';
@@ -58,6 +74,46 @@ function createKnowledgeLibrary(dependencies: any = {}) {
     return [...new Set((Array.isArray(value) ? value : [])
       .map((path) => String(path || '').trim())
       .filter(Boolean))];
+  }
+
+  function catalogColumns() {
+    return KNOWLEDGE_CATALOG_COLUMNS.map((column) => {
+      const value = state.knowledgeCatalogColumnWidths?.[column.id];
+      const width = typeof value === 'number' && Number.isFinite(value) ? value : column.width;
+      return { ...column, width: Math.round(Math.min(column.max, Math.max(column.min, width))) };
+    });
+  }
+
+  function setCatalogColumnWidth(id, value, options = {}) {
+    const column = KNOWLEDGE_CATALOG_COLUMNS.find((item) => item.id === id);
+    if (!column) return null;
+    const width = Math.round(Math.min(column.max, Math.max(column.min, Number.isFinite(value) ? value : column.width)));
+    state.knowledgeCatalogColumnWidths = { ...state.knowledgeCatalogColumnWidths, [id]: width };
+    if (options.persist !== false) write(CATALOG_COLUMN_WIDTHS_KEY, state.knowledgeCatalogColumnWidths);
+    return width;
+  }
+
+  function resetCatalogColumnWidth(id) {
+    return setCatalogColumnWidth(id, KNOWLEDGE_CATALOG_COLUMNS.find((column) => column.id === id)?.width);
+  }
+
+  function catalogSort() {
+    const column = KNOWLEDGE_CATALOG_COLUMNS.find((item) => item.id === state.wikiSortMode);
+    return {
+      column: column?.id || 'sidebar',
+      direction: ['asc', 'desc'].includes(state.knowledgeCatalogSortDirection)
+        ? state.knowledgeCatalogSortDirection : column?.direction || 'asc'
+    };
+  }
+
+  function setCatalogSort(id, direction = '', options = {}) {
+    const column = KNOWLEDGE_CATALOG_COLUMNS.find((item) => item.id === id);
+    state.wikiSortMode = column?.id || 'sidebar';
+    state.knowledgeCatalogSortDirection = ['asc', 'desc'].includes(direction) ? direction : column?.direction || 'asc';
+    state.wikiSearchActiveIndex = -1;
+    const sort = catalogSort();
+    if (options.persist !== false) write(CATALOG_SORT_KEY, sort);
+    return sort;
   }
 
   function preferredDocument(rows, layer = 'wiki') {
@@ -132,11 +188,14 @@ function createKnowledgeLibrary(dependencies: any = {}) {
       category: String(state.wikiCategoryFilter || 'all'),
       sourceFilter: String(state.wikiSourceFilter || 'all'),
       sortMode: String(state.wikiSortMode || 'sidebar'),
+      sortDirection: catalogSort().direction,
       scrollTop: Math.max(0, Math.round(Number(options.scrollTop ?? state.knowledgeCatalogScrollTop ?? 0))),
+      scrollLeft: Math.max(0, Math.round(Number(options.scrollLeft ?? state.knowledgeCatalogScrollLeft ?? 0))),
       focusedPath: String(options.focusedPath || '')
     };
     state.knowledgeCatalogReturnState = snapshot;
     state.knowledgeCatalogScrollTop = snapshot.scrollTop;
+    state.knowledgeCatalogScrollLeft = snapshot.scrollLeft;
     return snapshot;
   }
 
@@ -166,7 +225,9 @@ function createKnowledgeLibrary(dependencies: any = {}) {
       state.wikiCategoryFilter = String(snapshot.category || 'all');
       state.wikiSourceFilter = String(snapshot.sourceFilter || 'all');
       state.wikiSortMode = String(snapshot.sortMode || 'sidebar');
+      state.knowledgeCatalogSortDirection = snapshot.sortDirection;
       state.knowledgeCatalogScrollTop = Math.max(0, Number(snapshot.scrollTop || 0));
+      state.knowledgeCatalogScrollLeft = Math.max(0, Number(snapshot.scrollLeft || 0));
     }
     state.knowledgeSurface = 'catalog';
     return snapshot;
@@ -176,13 +237,33 @@ function createKnowledgeLibrary(dependencies: any = {}) {
     const previous = String(oldPath || '').trim();
     const next = String(nextPath || '').trim();
     if (!previous || !next || previous === next) return;
-    state.wikiFavoritePaths = normalizePaths(state.wikiFavoritePaths).map((path) => path === previous ? next : path);
-    state.wikiRecentPaths = normalizePaths(state.wikiRecentPaths).map((path) => path === previous ? next : path);
-    if (state.knowledgeCatalogReturnState?.focusedPath === previous) {
-      state.knowledgeCatalogReturnState = { ...state.knowledgeCatalogReturnState, focusedPath: next };
+    const rewrite = (path) => path === previous ? next : String(path || '').startsWith(`${previous}/`) ? `${next}${path.slice(previous.length)}` : path;
+    state.wikiFavoritePaths = normalizePaths(state.wikiFavoritePaths).map(rewrite);
+    state.wikiRecentPaths = normalizePaths(state.wikiRecentPaths).map(rewrite);
+    state.knowledgeCollapsedCollections = normalizePaths(state.knowledgeCollapsedCollections).map(rewrite);
+    state.knowledgeActiveCollectionPath = rewrite(state.knowledgeActiveCollectionPath);
+    state.wikiLastPath = rewrite(state.wikiLastPath);
+    state.wikiReaderScrollByPath = Object.fromEntries(Object.entries(state.wikiReaderScrollByPath || {}).map(([path, value]) => [rewrite(path), value]));
+    if (state.knowledgeCatalogReturnState) {
+      state.knowledgeCatalogReturnState = {
+        ...state.knowledgeCatalogReturnState,
+        focusedPath: rewrite(state.knowledgeCatalogReturnState.focusedPath),
+        collectionPath: rewrite(state.knowledgeCatalogReturnState.collectionPath)
+      };
     }
+    write(COLLECTION_COLLAPSED_KEY, state.knowledgeCollapsedCollections);
+    write(LAST_WIKI_PATH_KEY, state.wikiLastPath || '');
+    write(READER_SCROLL_KEY, state.wikiReaderScrollByPath);
     write(FAVORITE_PATHS_KEY, state.wikiFavoritePaths);
     write(RECENT_PATHS_KEY, state.wikiRecentPaths);
+  }
+
+  function toggleCollection(path) {
+    const collapsed = new Set(normalizePaths(state.knowledgeCollapsedCollections));
+    if (collapsed.has(path)) collapsed.delete(path);
+    else collapsed.add(path);
+    state.knowledgeCollapsedCollections = [...collapsed];
+    write(COLLECTION_COLLAPSED_KEY, state.knowledgeCollapsedCollections);
   }
 
   function removePaths(paths) {
@@ -232,6 +313,11 @@ function createKnowledgeLibrary(dependencies: any = {}) {
 
   return {
     hydrate,
+    catalogColumns,
+    setCatalogColumnWidth,
+    resetCatalogColumnWidth,
+    catalogSort,
+    setCatalogSort,
     preferredDocument,
     rememberSelection,
     rememberReaderScroll,
@@ -243,6 +329,7 @@ function createKnowledgeLibrary(dependencies: any = {}) {
     openReader,
     returnToCatalog,
     rewritePath,
+    toggleCollection,
     removePaths,
     moveSearchSelection,
     resetSearchSelection,
@@ -250,4 +337,4 @@ function createKnowledgeLibrary(dependencies: any = {}) {
   };
 }
 
-module.exports = { createKnowledgeLibrary };
+module.exports = { createKnowledgeLibrary, KNOWLEDGE_CATALOG_COLUMNS };

@@ -15,10 +15,11 @@ const repoRoot = path.resolve(__dirname, '..', '..');
 const moduleContracts = [
   ['renderer/features/knowledge/review.ts', ['createKnowledgeReview']],
   ['renderer/features/knowledge/layout.ts', ['createKnowledgeLayout']],
-  ['renderer/features/knowledge/library.ts', ['createKnowledgeLibrary']],
+  ['renderer/features/knowledge/library.ts', ['createKnowledgeLibrary', 'KNOWLEDGE_CATALOG_COLUMNS']],
   ['renderer/features/knowledge/catalog.ts', ['createKnowledgeCatalog']],
   ['renderer/features/knowledge/tree.ts', ['createKnowledgeTree']],
   ['renderer/features/knowledge/editor.ts', ['createKnowledgeEditor']],
+  ['renderer/features/knowledge/editor-find.ts', ['createKnowledgeEditorFind', 'findWikiEditorMatches']],
   ['renderer/features/knowledge/import.ts', ['createKnowledgeImport']],
   ['renderer/features/knowledge/add-data.ts', ['createKnowledgeAddData']],
   ['renderer/features/knowledge/view.ts', ['createKnowledgeView']],
@@ -380,6 +381,7 @@ function checkKnowledgeLayoutPreferences() {
   const writes = new Map();
   const storage = {
     getItem(key) {
+      if (writes.has(key)) return writes.get(key);
       if (key === 'knowledge.wikiExplorerWidth') return '999';
       if (key === 'knowledge.wikiExplorerCollapsed') return 'false';
       return null;
@@ -396,13 +398,35 @@ function checkKnowledgeLayoutPreferences() {
   const layout = createKnowledgeLayout({ state, storage });
   assertExactKeys(layout, [
     'hydrate', 'setExplorerWidth', 'toggleExplorer',
-    'toggleExplorerDrawer', 'toggleDocumentInfo', 'closeOverlays'
+    'toggleExplorerDrawer', 'toggleDocumentInfo', 'closeOverlays', 'setPanelWidth', 'resetPanelWidth', 'panelWidths'
   ], 'Knowledge layout API changed');
   layout.hydrate();
-  assert(state.wikiExplorerWidth === 320, 'stored explorer width must clamp to 320');
+  assert(state.wikiExplorerWidth === 480, 'stored explorer width must clamp to 480');
   layout.setExplorerWidth(100);
-  assert(state.wikiExplorerWidth === 220, 'explorer width must clamp to 220');
-  assert(writes.get('knowledge.wikiExplorerWidth') === '220', 'explorer width preference must persist');
+  assert(state.wikiExplorerWidth === 200, 'explorer width must clamp to 200');
+  assert(writes.get('knowledge.wikiExplorerWidth') === '200', 'explorer width preference must persist');
+  layout.setPanelWidth('source', 420);
+  layout.setPanelWidth('context', 560);
+  layout.setPanelWidth('navigation', 480);
+  const narrow = layout.panelWidths({ stageWidth: 956, viewportWidth: 1180, hasContext: true });
+  assert(narrow.navigation.width + narrow.context.width <= 956 - 360, 'resized side panels must leave room for the Wiki body');
+  assert(state.wikiExplorerWidth === 480 && state.knowledgeContextWidth === 560, 'automatic fitting must preserve preferred widths');
+  state.knowledgeTab = 'wiki';
+  state.wikiEditorMode = 'edit';
+  const writing = layout.panelWidths({ stageWidth: 956, viewportWidth: 1180, hasContext: false });
+  assert(writing.navigation.width <= 316, 'Wiki editing must reserve at least 640px for the writing surface');
+  assert(state.wikiExplorerWidth === 480, 'entering the editor must not overwrite the navigation preference');
+  state.wikiEditorMode = 'view';
+  state.knowledgeTab = 'raw';
+  const sourceLayout = layout.panelWidths({ stageWidth: 800, viewportWidth: 1024, hasContext: false });
+  assert(sourceLayout.navigation.width + sourceLayout.source.width <= 800 - 320, 'Source explorer must leave a readable Source body');
+  const restored: any = {};
+  createKnowledgeLayout({ state: restored, storage }).hydrate();
+  assert(restored.knowledgeSourceExplorerWidth === 420 && restored.knowledgeContextWidth === 560 && restored.wikiExplorerWidth === 480, 'all three panel preferences must survive restart');
+  layout.setPanelWidth('source', 300, { persist: false });
+  assert(writes.get('knowledge.sourceExplorerWidth') === '420', 'pointer movement must defer persistence until drag ends');
+  layout.resetPanelWidth('source');
+  assert(state.knowledgeSourceExplorerWidth === 260 && writes.get('knowledge.sourceExplorerWidth') === '260', 'reset must restore and persist the default width');
   layout.toggleExplorer(true);
   assert(state.wikiExplorerCollapsed === true, 'explorer must collapse');
   layout.toggleExplorerDrawer(true);
@@ -419,6 +443,7 @@ function checkKnowledgeLibraryPreferences() {
   const writes = new Map();
   const storage = {
     getItem(key) {
+      if (writes.has(key)) return writes.get(key);
       if (key === 'knowledge.lastWikiPath') return 'wiki/remembered.md';
       return null;
     },
@@ -434,9 +459,10 @@ function checkKnowledgeLibraryPreferences() {
   const library = createKnowledgeLibrary({ state, storage });
   assertExactKeys(library, [
     'hydrate', 'preferredDocument', 'rememberSelection', 'rememberReaderScroll',
+    'catalogColumns', 'setCatalogColumnWidth', 'resetCatalogColumnWidth', 'catalogSort', 'setCatalogSort',
     'readerScrollFor', 'isFavorite', 'toggleFavorite', 'rememberRecent',
     'captureCatalogReturnState', 'openReader', 'returnToCatalog', 'rewritePath',
-    'removePaths', 'moveSearchSelection', 'resetSearchSelection', 'searchResultRows'
+    'removePaths', 'moveSearchSelection', 'resetSearchSelection', 'searchResultRows', 'toggleCollection'
   ], 'Knowledge library API changed');
   library.hydrate();
   const rows = [
@@ -470,6 +496,18 @@ function checkKnowledgeLibraryPreferences() {
   assert(results.length === 1, 'search rows should retain the matching Wiki');
   assert(results[0].snippet.includes('Rotate credentials'), 'search result snippet missing');
   assert(results[0].tags[0] === 'security', 'search result tags missing');
+  library.toggleCollection('wiki/security');
+  assert(JSON.parse(writes.get('knowledge.collectionCollapsedPaths')).includes('wiki/security'), 'collection collapse must persist');
+  state.knowledgeActiveCollectionPath = 'wiki/security';
+  library.toggleFavorite('wiki/security/token.md');
+  library.rememberReaderScroll('wiki/security/token.md', 80);
+  library.rewritePath('wiki/security', 'wiki/archive/security');
+  assert(state.knowledgeActiveCollectionPath === 'wiki/archive/security', 'moving a collection must rewrite the active collection');
+  assert(library.isFavorite('wiki/archive/security/token.md') && library.readerScrollFor('wiki/archive/security/token.md') === 80, 'moving a collection must preserve favorite and reading state');
+  assert(state.knowledgeCollapsedCollections.includes('wiki/archive/security'), 'moving a collection must rewrite collapsed paths');
+  const restored: any = {};
+  createKnowledgeLibrary({ state: restored, storage }).hydrate();
+  assert(restored.knowledgeCollapsedCollections.includes('wiki/archive/security'), 'collection collapse must survive a new library instance');
 }
 
 function checkWikiSearchKeyboardSelection() {
@@ -499,10 +537,11 @@ function checkWikiSearchKeyboardSelection() {
     querySelector() { return null; },
     querySelectorAll() { return []; }
   };
-  const state: any = { wikiSearchActiveIndex: 5, wikiDocSearch: 'broad' };
+  const state: any = { wikiSearchActiveIndex: 5, wikiDocSearch: 'broad', knowledgeSurface: 'reader' };
   const library = createKnowledgeLibrary({ state });
   const rows = [{ layer: 'wiki', path: 'wiki/narrow.md', title: 'Narrow result', summary: 'narrow' }];
   const loadedPaths = [];
+  let renderCount = 0;
   bindKnowledgeEvents({
     host,
     state,
@@ -510,9 +549,10 @@ function checkWikiSearchKeyboardSelection() {
     actions: {
       filteredPages: () => rows,
       handleTreeScroll() {},
-      renderWorkbench() {},
+      renderWorkbench() { renderCount += 1; },
       restoreInputFocus() {},
       isStackMode: () => false,
+      openReader: (path, options) => library.openReader(path, options),
       loadDocument(pathValue) {
         loadedPaths.push(pathValue);
         return Promise.resolve();
@@ -527,15 +567,28 @@ function checkWikiSearchKeyboardSelection() {
   };
   listeners.get('input')({ target: searchInput });
   assert(state.wikiSearchActiveIndex === -1, 'changing a Wiki search query must reset its active result');
+  assert(state.wikiDocSearchDraft === 'narrow' && state.wikiDocSearch === 'broad', 'typing must only update the draft, not execute a search');
+  assert(renderCount === 0 && state.knowledgeSurface === 'reader', 'typing must not replace the input or leave the current reader');
+  const key = (value, options = {}) => listeners.get('keydown')({ target: searchInput, key: value, isComposing: false, keyCode: 13, preventDefault() {}, ...options });
+  key('ArrowDown');
+  key('Enter', { isComposing: true });
+  key('Enter', { keyCode: 229 });
+  assert(renderCount === 0 && state.wikiDocSearch === 'broad' && loadedPaths.length === 0, 'pending-query arrows and IME confirmation must not search or open a document');
   state.wikiSearchActiveIndex = 5;
-  listeners.get('keydown')({
-    target: searchInput,
-    key: 'Enter',
-    isComposing: false,
-    keyCode: 13,
-    preventDefault() {}
-  });
-  assert(loadedPaths[0] === 'wiki/narrow.md', 'Enter must fall back to the first current result when the active index is stale');
+  key('Enter');
+  assert(state.wikiDocSearch === 'narrow' && state.knowledgeSurface === 'catalog' && renderCount === 1, 'Enter must apply the query and show the results list');
+  assert(loadedPaths.length === 0 && state.wikiSearchActiveIndex === -1, 'submitting a search must not immediately open the first result');
+  key('Enter');
+  assert(loadedPaths.length === 0, 'Enter without an explicit result selection must remain a search');
+  key('ArrowDown');
+  assert(state.wikiSearchActiveIndex === 0, 'arrows must select results after the query has been submitted');
+  key('Enter');
+  assert(loadedPaths[0] === 'wiki/narrow.md', 'Enter must open an explicitly selected search result');
+  searchInput.value = '';
+  listeners.get('input')({ target: searchInput });
+  assert(state.wikiDocSearch === 'narrow', 'clearing the draft must wait for Enter');
+  key('Enter');
+  assert(state.wikiDocSearch === '' && state.knowledgeSurface === 'catalog', 'submitting an empty query must restore the catalog');
   const reader = {
     scrollTop: 38.7,
     closest(selector) { return selector === '.wiki-page-detail-layout' ? this : null; },
@@ -857,6 +910,87 @@ function checkWikiOutlineNavigationPreservesReader() {
   assert(heading.focused === true, 'outline navigation must move focus to the target heading');
 }
 
+async function checkWikiEditorCreation() {
+  const elements = { wikiDetailTitle: { value: '새 Wiki' }, wikiDetailPath: { value: '' }, wikiDetailBody: { value: '작성 본문' } };
+  const state: any = { wikiEditorMode: 'create', knowledgeNavKey: 'collection', knowledgeActiveCollectionPath: 'wiki/team', wikiDocs: [], wikiDocDetails: {} };
+  const { createKnowledgeEditor } = loadRendererModule(repoRoot, 'renderer/features/knowledge/editor.ts', {
+    document: { getElementById: (id) => elements[id] }
+  });
+  const editor = createKnowledgeEditor({ state, parseTags: () => [], slugifyClient: () => 'new-wiki' });
+  assert(editor.detailFormPayload().path === 'wiki/team/new-wiki.md', 'new Wiki must save into the active collection without opening document information');
+  state.knowledgeNavKey = 'all';
+  assert(editor.detailFormPayload().path === 'wiki/new-wiki.md', 'new Wiki outside a collection must use the Wiki root');
+  elements.wikiDetailPath.value = 'wiki/custom/name.md';
+  assert(editor.detailFormPayload().path === 'wiki/custom/name.md', 'an explicit document path must override title generation');
+  const saved = { ...editor.detailFormPayload(), path: 'wiki/custom/name.md', layer: 'wiki', body_markdown: '작성 본문' };
+  const { createKnowledgeController } = loadRendererModule(repoRoot, 'renderer/features/knowledge/controller.ts');
+  let renderedSelection = '';
+  let rememberedSelection = '';
+  const controller = createKnowledgeController({
+    state,
+    docDetailCache: () => state.wikiDocDetails,
+    tree: { docs: () => state.wikiDocs },
+    editor,
+    view: {
+      showNotice() {}, renderSummary() {},
+      renderWorkbench() { renderedSelection = state.wikiDocs.find((doc) => doc.path === state.wikiSelectedPath)?.path || ''; }
+    },
+    library: { rememberSelection(path) { rememberedSelection = path; } },
+    review: {}, imports: {}, addData: {}, jobService: {},
+    getAppApi: () => ({ wikiCreateDoc: async () => saved }),
+    withUiBusy: (callback) => callback(),
+    callbacks: { setInfo() {}, renderWorkspaceSidebar() {} }
+  });
+  const result = await controller.createDocument();
+  assert(result?.path === saved.path && renderedSelection === saved.path && rememberedSelection === saved.path, 'saving a new Wiki must open that document without falling back to the previous reader');
+  assert(state.wikiDocDetails[saved.path] === saved, 'new Wiki must enter the detail cache before refresh renders');
+  state.wikiEditorMode = 'edit';
+  elements.wikiDetailPath.value = '';
+  assert(editor.detailFormPayload().path === '', 'title generation must not move existing documents');
+}
+
+function checkWikiEditorResizeKeepsInputs() {
+  const { bindKnowledgeEvents } = loadRendererModule(repoRoot, 'renderer/features/knowledge/events.ts');
+  const windowListeners = new Map();
+  const stage = { dataset: { mobilePane: 'split' } };
+  let stackMode = true;
+  let renderCount = 0;
+  let layoutCount = 0;
+  const state: any = {
+    view: 'knowledge', wikiEditorMode: 'edit', knowledgeMobilePane: 'list',
+    wikiEditorPropertiesOpen: true, wikiEditorDraftPayload: { bodyMarkdown: '저장 전 한글 본문' }
+  };
+  const draft = state.wikiEditorDraftPayload;
+  const document = {
+    defaultView: { addEventListener(type, listener) { windowListeners.set(type, listener); } },
+    documentElement: { classList: { remove() {} } }
+  };
+  bindKnowledgeEvents({
+    host: {
+      ownerDocument: document,
+      addEventListener() {},
+      querySelector(selector) {
+        return selector === '.wiki-focused-editor' ? {} : selector === '.knowledge-stage-body' ? stage : null;
+      }
+    },
+    state,
+    actions: {
+      handleTreeScroll() {},
+      isStackMode() { return stackMode; },
+      setMobilePane(pane) { state.knowledgeMobilePane = pane; },
+      syncLayout() { layoutCount += 1; },
+      renderWorkbench() { renderCount += 1; }
+    }
+  });
+  windowListeners.get('resize')();
+  assert(stage.dataset.mobilePane === 'detail', 'shrinking the editor must keep the document visible, not switch to the list');
+  stackMode = false;
+  windowListeners.get('resize')();
+  assert(stage.dataset.mobilePane === 'split', 'growing the editor must restore desktop navigation layout');
+  assert(renderCount === 0 && layoutCount === 2, 'window resizing must reflow the existing inputs without destroying selection or undo history');
+  assert(state.wikiEditorDraftPayload === draft && state.wikiEditorPropertiesOpen, 'resizing must preserve the live draft and document information state');
+}
+
 function checkWikiReaderHeaderCommands() {
   const renderedMarkdown = [];
   const markdownHost = {
@@ -1153,7 +1287,130 @@ function checkKnowledgeFeature() {
   assertExactKeys(feature, facadeMembers, 'Knowledge feature API changed');
 }
 
+function checkKnowledgeCatalogOrganization() {
+  const { createKnowledgeCatalog } = loadRendererModule(repoRoot, 'renderer/features/knowledge/catalog.ts');
+  const docs = [
+    { layer: 'wiki', path: 'wiki/alpha/late.md', category: 'architecture', sort_order: 20 },
+    { layer: 'wiki', path: 'wiki/alpha/early.md', category: 'operations', sort_order: 10 },
+    { layer: 'wiki', path: 'wiki/alpha/child/nested.md', category: 'concept', sort_order: 0 },
+    { layer: 'wiki', path: 'wiki/zeta/other.md', category: 'concept', sort_order: 0 }
+  ];
+  const folders = [
+    { layer: 'wiki', path: 'wiki/alpha', sort_order: 20 },
+    { layer: 'wiki', path: 'wiki/zeta', sort_order: 10 },
+    { layer: 'wiki', path: 'wiki/alpha/empty', sort_order: 0 }
+  ];
+  const state: any = { knowledgeNavKey: 'all', wikiSortMode: 'sidebar', knowledgeCollapsedCollections: ['wiki/alpha'] };
+  const catalog = createKnowledgeCatalog({ state, esc: String, escAttr: String, formatNumber: String,
+    tree: { docs: () => docs, folders: () => folders, docByPath: (path) => docs.find((row) => row.path === path) }
+  });
+  const entries = catalog.collections();
+  assert(entries[0].path === 'wiki/zeta', 'stored collection order must drive navigation');
+  assert(entries.some((row) => row.path === 'wiki/alpha/empty' && row.count === 0), 'empty collections must remain available');
+  assert(catalog.rows(docs).map((row) => row.path).join('|') === 'wiki/zeta/other.md|wiki/alpha/early.md|wiki/alpha/late.md|wiki/alpha/child/nested.md', 'catalog must sort by collection and stored position across categories');
+  assert(catalog.documentSiblings('wiki/alpha/late.md').length === 2, 'document reorder must exclude descendants and other collections');
+  assert(!catalog.navigation().includes('data-knowledge-collection-row="wiki/alpha/child"'), 'collapsed collections must hide their descendants');
+  state.knowledgeOrganizer = { kind: 'collection', path: 'wiki/alpha', targetParentPath: 'wiki' };
+  assert(!catalog.organizer().includes('<option value="wiki/alpha/child"'), 'collection movement must exclude descendants');
+  state.knowledgeOrganizer = { kind: 'document', path: 'wiki/alpha/late.md', targetParentPath: 'wiki/alpha' };
+  assert(catalog.organizer().includes('<option value="wiki/alpha/empty"'), 'document movement must offer empty collections');
+}
+
+function checkKnowledgeCatalogColumns() {
+  const { createKnowledgeLibrary } = loadRendererModule(repoRoot, 'renderer/features/knowledge/library.ts');
+  const { createKnowledgeCatalog } = loadRendererModule(repoRoot, 'renderer/features/knowledge/catalog.ts');
+  const saved = new Map();
+  const storage = { getItem: (key) => saved.get(key), setItem: (key, value) => saved.set(key, value) };
+  const state: any = { knowledgeNavKey: 'all', wikiSortMode: 'sidebar' };
+  const library = createKnowledgeLibrary({ state, storage });
+  library.hydrate();
+  const docs = [
+    { path: 'wiki/b/10.md', title: '문서 10', source_link_count: 12, updated_at: '2026-09-04T01:00:00Z' },
+    { path: 'wiki/a/2.md', title: '문서 2', source_link_count: 2, updated_at: '2026-09-04T09:30:00+09:00' },
+    { path: 'wiki/a/1.md', title: '문서 1', linked_raw_paths: ['raw/a.md'], updated_at: null }
+  ].map((row) => ({ ...row, layer: 'wiki' }));
+  const catalog = createKnowledgeCatalog({ state, library, esc: String, escAttr: String, formatNumber: String,
+    tree: { docs: () => docs, folders: () => [] }
+  });
+  const titles = () => catalog.rows(docs).map((row) => row.title).join('|');
+  library.setCatalogSort('title');
+  assert(titles() === '문서 1|문서 2|문서 10', 'catalog titles must use natural numeric order');
+  library.setCatalogSort('title', 'desc');
+  assert(titles() === '문서 10|문서 2|문서 1', 'catalog descending title order missing');
+  library.setCatalogSort('source');
+  assert(titles() === '문서 10|문서 2|문서 1', 'Source count must sort numerically, including linked-path fallback');
+  library.setCatalogSort('source', 'asc');
+  assert(titles() === '문서 1|문서 2|문서 10', 'Source count ascending order missing');
+  library.setCatalogSort('updated');
+  assert(titles() === '문서 10|문서 2|문서 1', 'updates must compare actual dates across offsets and place missing dates last');
+  library.setCatalogSort('updated', 'asc');
+  assert(titles() === '문서 2|문서 10|문서 1', 'oldest update order must keep missing dates last');
+  library.setCatalogSort('collection');
+  assert(titles() === '문서 1|문서 2|문서 10', 'collection names must sort independently of stored folder position');
+  state.wikiFavoritePaths = [docs[0].path, docs[2].path];
+  state.knowledgeNavKey = 'favorites';
+  assert(titles() === '문서 1|문서 10', 'column sorting must retain favorites filtering');
+  state.wikiRecentPaths = [docs[2].path, docs[0].path, docs[1].path];
+  state.knowledgeNavKey = 'recent';
+  library.setCatalogSort('title', 'desc');
+  assert(titles() === '문서 10|문서 2|문서 1', 'explicit sorting must work in recent documents');
+  library.setCatalogSort('sidebar');
+  assert(titles() === '문서 1|문서 10|문서 2', 'default recent view must retain visit order');
+  state.knowledgeNavKey = 'collection';
+  state.knowledgeActiveCollectionPath = 'wiki/a';
+  library.setCatalogSort('title', 'desc');
+  assert(titles() === '문서 2|문서 1', 'sorting must retain the selected collection');
+  library.setCatalogColumnWidth('title', 720, { persist: false });
+  assert(!saved.has('knowledge.catalogColumnWidths'), 'pointer movement must not write column preferences');
+  library.setCatalogColumnWidth('title', 720);
+  library.setCatalogColumnWidth('collection', 330);
+  library.captureCatalogReturnState({ scrollTop: 148, scrollLeft: 260 });
+  library.openReader(docs[0].path);
+  state.knowledgeCatalogScrollLeft = 0;
+  library.returnToCatalog();
+  assert(state.knowledgeCatalogScrollLeft === 260 && library.catalogSort().direction === 'desc', 'catalog return must preserve horizontal scroll and sorting');
+  const restoredState: any = {};
+  const restored = createKnowledgeLibrary({ state: restoredState, storage });
+  restored.hydrate();
+  assert(restored.catalogColumns()[0].width === 720 && restored.catalogColumns()[1].width === 330, 'column widths must survive a new library instance');
+  assert(restored.catalogSort().column === 'title' && restored.catalogSort().direction === 'desc', 'column sorting must survive a new library instance');
+  const beforeResize = titles();
+  library.resetCatalogColumnWidth('title');
+  assert(library.catalogColumns()[0].width === 340 && titles() === beforeResize, 'resetting a column must not change row order');
+  const html = catalog.catalog(docs);
+  assert(html.includes('aria-sort="descending"') && html.includes('data-knowledge-catalog-resize="updated"'), 'all table headers must expose accessible sorting and resizing');
+  saved.set('knowledge.catalogColumnWidths', '{"title":-10,"collection":99999,"source":"invalid"}');
+  restored.hydrate();
+  assert(restored.catalogColumns()[0].width === 200 && restored.catalogColumns()[1].width === 1600 && restored.catalogColumns()[2].width === 160, 'invalid column preferences must be clamped or defaulted');
+}
+
+function checkKnowledgeEditorFind() {
+  const { findWikiEditorMatches, createKnowledgeEditorFind } = loadRendererModule(repoRoot, 'renderer/features/knowledge/editor-find.ts');
+  const body = '앞 😀 Wiki wiki WIKI\n[x]+(a).?\n한글 검색 한글';
+  const matches = findWikiEditorMatches(body, 'wiki');
+  assert(matches.length === 3, 'Wiki editor find must ignore case by default');
+  assert(matches.map((match) => body.slice(match.start, match.end)).join('|') === 'Wiki|wiki|WIKI', 'find offsets must refer to the original UTF-16 editor text');
+  assert(findWikiEditorMatches(body, 'Wiki', true).length === 1, 'case-sensitive editor search must distinguish case');
+  const literal = findWikiEditorMatches(body, '[x]+(a).?');
+  assert(literal.length === 1 && body.slice(literal[0].start, literal[0].end) === '[x]+(a).?', 'search punctuation must be literal, not a regular expression');
+  assert(findWikiEditorMatches(body, '한글').length === 2, 'Korean editor search must find every occurrence');
+  assert(findWikiEditorMatches(body, '').length === 0 && findWikiEditorMatches(body, '없는 검색어').length === 0, 'empty and absent queries must not create matches');
+  assert(findWikiEditorMatches('İ😀ab ab', 'ab').map((match) => match.start).join(',') === '3,6', 'case folding must not shift offsets after Unicode characters');
+  const guard = constructionGuard();
+  const { createKnowledgeEditorFind: guardedFactory } = loadRendererModule(repoRoot, 'renderer/features/knowledge/editor-find.ts', guard.globals);
+  assertExactKeys(guardedFactory({ state: {} }), ['renderBody', 'bind', 'capture', 'sync', 'reset'], 'editor find API changed');
+  guard.assertSilent('editor find');
+  const finder = createKnowledgeEditorFind({ state: {}, esc: (text) => String(text).replace(/</g, '&lt;'), escAttr: String });
+  const html = finder.renderBody('<script>literal draft</script>', 'edit:wiki/a.md', 'Markdown 본문');
+  assert(html.includes('&lt;script>literal draft&lt;/script>') && html.includes('data-wiki-editor-find-input'), 'searchable editor must escape the original draft and expose its search input');
+}
+
 async function main() {
+  await checkWikiEditorCreation();
+  checkWikiEditorResizeKeepsInputs();
+  checkKnowledgeEditorFind();
+  checkKnowledgeCatalogColumns();
+  checkKnowledgeCatalogOrganization();
   checkExactKeyGuard();
   checkNavigationModes();
   checkKnowledgeLayoutPreferences();
@@ -1274,7 +1531,7 @@ async function main() {
   ]);
   assertFactoryMembers('renderer/features/knowledge/catalog.ts', 'createKnowledgeCatalog', [
     'rows', 'navigation', 'catalog', 'catalogUtility', 'askBlock',
-    'collectionLabel', 'collectionPathForDoc'
+    'collectionLabel', 'collectionPathForDoc', 'collections', 'documentSiblings', 'organizerRows', 'organizer'
   ], () => ({
     state: {},
     esc: String,
@@ -1304,7 +1561,7 @@ async function main() {
     'selectImportFolder', 'startMarkdownImport', 'createFolder',
     'advanceAddData', 'submitAddData', 'startBlankWikiFromAddData',
     'openAddDataResult', 'onMarkdownImportCompleted', 'onKbImportCompleted',
-    'renameFolder', 'moveFolder', 'deleteFolder', 'reorderDocuments',
+    'renameFolder', 'moveFolder', 'deleteFolder', 'reorderDocuments', 'reorderOrganizer', 'moveOrganizer',
     'createRawSource', 'createChangeSetFromSource', 'saveDocument',
     'deleteDocument', 'saveMaterializedDocument', 'cancelJob', 'handoffToAssistant'
   ], guardedKnowledgeControllerDependencies);

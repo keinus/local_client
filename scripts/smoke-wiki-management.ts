@@ -11,6 +11,7 @@ const {
   moveWikiDocs,
   moveWikiFolder,
   reorderWikiDocs,
+  reorderWikiFolders,
   deleteWikiDocs
 } = require('../src/wikiStore');
 const { getAppDb } = require('../src/sqliteDb');
@@ -24,6 +25,21 @@ function main() {
   const dataRoot = tempDataRoot('local-rag-wiki-management');
   const init = initWiki(dataRoot);
   assert(init.ok, 'wiki init should succeed');
+  createWikiFolder(dataRoot, { path: 'wiki/order-one', name: 'Order one' });
+  createWikiFolder(dataRoot, { path: 'wiki/order-two', name: 'Order two' });
+  reorderWikiFolders(dataRoot, { paths: ['wiki/order-two', 'wiki/order-one'] });
+  const folderOrder = listWikiFolders(dataRoot, { layer: 'wiki' }).filter((row) => row.path.startsWith('wiki/order-'));
+  assert(folderOrder[0].path === 'wiki/order-two' && folderOrder[1].sort_order === 20, 'folder order must persist');
+  const rejectOrder = (paths) => {
+    let rejected = false;
+    try { reorderWikiFolders(dataRoot, { paths }); } catch { rejected = true; }
+    assert(rejected, `invalid folder order must be rejected: ${paths}`);
+    assert(listWikiFolders(dataRoot, { layer: 'wiki' }).find((row) => row.path === 'wiki/order-one').sort_order === 20, 'invalid reorder must leave stored order unchanged');
+  };
+  rejectOrder(['wiki/order-one', 'wiki/order-one']);
+  rejectOrder(['wiki/order-one', 'wiki/order-two/nested']);
+  rejectOrder(['wiki/order-one', 'wiki/missing-folder']);
+  rejectOrder(['raw/not-a-collection']);
 
   const alpha = createWikiDoc(dataRoot, {
     layer: 'wiki',

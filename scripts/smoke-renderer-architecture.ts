@@ -644,7 +644,7 @@ const phase5OwnerContracts = [
     'wikiLintSummaryText', 'renderWikiLintPanel', 'wikiSourceLinkIsStale',
     'wikiDocumentHeadings', 'wikiReadingMinutes', 'renderWikiReaderBreadcrumb',
     'renderWikiDocumentInfoDrawer', 'renderWikiReaderUtility', 'renderWikiReadDetail',
-    'renderWikiDocDetail', 'renderWikiDocRelations',
+    'renderWikiEditorDetail', 'renderWikiDocDetail', 'renderWikiDocRelations',
     'renderKnowledgeLibrarySkeleton', 'renderWikiSearchResults',
     'renderWikiExplorer', 'renderSourceExplorer',
     'renderWikiKnowledgeWorkbench', 'renderAddDataChangeSetReviews',
@@ -684,10 +684,10 @@ const phase5OwnerContracts = [
   ]],
   ['renderer/features/knowledge/events.ts', 'bindKnowledgeEvents', [
     'boundKnowledgeHosts', 'bindKnowledgeEvents', 'trapAddDataFocus',
-    'synchronizeAddDataChangeSetResult', 'applyExplorerWidth',
+    'synchronizeAddDataChangeSetResult', 'applyPanelWidth', 'setEditorPropertiesOpen',
     'focusKnowledgeControlAfterRender', 'focusDrawerTrigger', 'focusAddDataControl',
     'synchronizeWikiDocumentSearch', 'currentWikiSearchResults',
-    'revealKnowledgeCitationSource', 'finishExplorerResize'
+    'revealKnowledgeCitationSource', 'finishPanelResize'
   ]],
   ['renderer/features/knowledge/index.ts', 'createKnowledgeFeature', [
     'KNOWLEDGE_TAB_DEFS', 'KNOWLEDGE_TABS', 'KNOWLEDGE_FRESHNESS_META',

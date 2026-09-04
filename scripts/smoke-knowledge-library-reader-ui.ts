@@ -94,7 +94,7 @@ function main() {
   assert(view.includes('role="option"'), 'Wiki search results should expose options');
   assert(view.includes('aria-activedescendant'), 'Wiki search input should expose active result');
   assert(view.includes('role="combobox"'), 'Wiki search input should expose combobox semantics');
-  assert(view.includes('aria-autocomplete="list"'), 'Wiki search input should expose list autocomplete semantics');
+  assert(view.includes('aria-autocomplete="none"'), 'Wiki search must expose manual submission rather than automatic suggestions');
   assert(view.includes('data-wiki-search-result'), 'Wiki search results should expose direct selection actions');
   assert(view.includes('data-knowledge-open-context'), 'reader context action missing');
   assert(view.includes('role="complementary"'), 'document info must be a complementary region');

@@ -17,6 +17,7 @@ function createKnowledgeEditor(dependencies: any = {}) {
     renderMoveControl: editorRenderMoveControl
   } = dependencies;
   const callbacks = dependencies.callbacks || {};
+  const editorFind = dependencies.editorFind;
   const editorSourceDisplayTitle = (...args) => callbacks.sourceDisplayTitle(...args);
 
   const DEFAULT_WIKI_MAX_RAW_SOURCE_CHARS = 40000;
@@ -172,6 +173,7 @@ function createKnowledgeEditor(dependencies: any = {}) {
     state.wikiEditorDraftKey = '';
     state.wikiEditorDraftPayload = null;
     state.wikiEditorDraftFolder = '';
+    state.wikiEditorPropertiesOpen = false;
   }
 
   function rememberWikiSourceDraft(rawPath, value) {
@@ -253,7 +255,11 @@ function createKnowledgeEditor(dependencies: any = {}) {
   }
 
   function isExplorerDrawerMode() {
-    return Boolean(globalThis.matchMedia?.('(min-width: 761px) and (max-width: 899px)').matches);
+    const wikiEditing = state.knowledgeTab !== 'raw' && ['edit', 'create'].includes(state.wikiEditorMode);
+    const query = wikiEditing
+      ? '(min-width: 761px) and (max-width: 1179px)'
+      : '(min-width: 761px) and (max-width: 899px)';
+    return Boolean(globalThis.matchMedia?.(query).matches);
   }
 
   function setKnowledgeMobilePane(pane) {
@@ -310,6 +316,7 @@ function createKnowledgeEditor(dependencies: any = {}) {
   }
 
   function clearWikiEditorMode() {
+    editorFind?.reset();
     state.wikiEditorMode = 'view';
     state.wikiEditingPath = '';
     state.wikiCreateDraft = null;
@@ -455,6 +462,9 @@ function createKnowledgeEditor(dependencies: any = {}) {
     const label = raw ? '원본 본문' : 'Markdown 본문';
     const bodyMarkdown = raw ? wikiSourceDraftValue(doc) : String(doc?.body_markdown || '');
     const rawBodySizeMeter = raw ? renderWikiRawBodySizeMeter(bodyMarkdown) : '';
+    if (editable && !raw && editorFind) {
+      return `<section class="field knowledge-body-field knowledge-flex-field" aria-label="${escAttr(label)}">${editorFind.renderBody(bodyMarkdown, wikiEditorSessionKey(), label)}</section>`;
+    }
     if (editable) {
       return `
         <label class="field knowledge-body-field knowledge-flex-field">
@@ -495,8 +505,12 @@ function createKnowledgeEditor(dependencies: any = {}) {
     const generatedRawPath = rawFolder
       ? `${rawFolder.replace(/\/+$/g, '')}/${slugifyClient(title || 'source')}.md`
       : '';
+    const wikiFolder = state.knowledgeNavKey === 'collection' ? state.knowledgeActiveCollectionPath || 'wiki' : 'wiki';
+    const generatedWikiPath = state.wikiEditorMode === 'create' && title
+      ? `${String(wikiFolder).replace(/\/+$/g, '')}/${slugifyClient(title)}.md`
+      : '';
     return {
-      path: document.getElementById('wikiDetailPath')?.value?.trim() || generatedRawPath,
+      path: document.getElementById('wikiDetailPath')?.value?.trim() || generatedRawPath || generatedWikiPath,
       title,
       type: document.getElementById('wikiDetailType')?.value?.trim() || '',
       category: document.getElementById('wikiDetailCategory')?.value?.trim() || '',

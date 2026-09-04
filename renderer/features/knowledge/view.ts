@@ -10,6 +10,7 @@ function createKnowledgeView(dependencies: any = {}) {
   } = dependencies;
   const tree = dependencies.tree || {};
   const editor = dependencies.editor || {};
+  const editorFind = dependencies.editorFind || {};
   const review = dependencies.review || {};
   const imports = dependencies.imports || {};
   const addData = dependencies.addData || {};
@@ -47,6 +48,7 @@ function createKnowledgeView(dependencies: any = {}) {
     const knowledge = document.getElementById('view-knowledge');
     if (!knowledge) return;
     layout.hydrate?.();
+    library.hydrate?.();
     knowledge.innerHTML = `
       <section class="panel knowledge-shell-panel">
         <div class="knowledge-shell-header">
@@ -77,13 +79,16 @@ function createKnowledgeView(dependencies: any = {}) {
           <button type="button" class="wiki-explorer-drawer-backdrop" data-wiki-close-explorer-drawer aria-label="문서 목록 닫기" hidden></button>
           <button
             type="button"
-            class="wiki-explorer-resizer"
+            class="wiki-explorer-resizer knowledge-panel-resizer"
             data-wiki-explorer-resizer
+            data-knowledge-resizer="navigation"
             role="separator"
-            aria-label="Wiki 탐색기 너비 조절"
+            aria-label="지식 탐색 너비 조절"
+            aria-controls="knowledgeSidebar"
+            title="드래그 또는 방향키로 너비 조절 · 더블클릭으로 초기화"
             aria-orientation="vertical"
-            aria-valuemin="220"
-            aria-valuemax="320"
+            aria-valuemin="200"
+            aria-valuemax="480"
             aria-valuenow="232"
           ></button>
           <section class="knowledge-detail">
@@ -95,8 +100,10 @@ function createKnowledgeView(dependencies: any = {}) {
           </section>
           <button type="button" class="knowledge-utility-backdrop" data-knowledge-close-context aria-label="문맥 패널 닫기" hidden></button>
           <aside id="knowledgeUtilityRail" class="knowledge-utility-rail" role="complementary" aria-label="지식 문맥"></aside>
+          <button type="button" class="knowledge-panel-resizer" data-knowledge-resizer="context" role="separator" aria-label="우측 문맥 패널 너비 조절" aria-controls="knowledgeUtilityRail" aria-orientation="vertical" aria-valuemin="240" aria-valuemax="560" aria-valuenow="304" title="드래그 또는 방향키로 너비 조절 · 더블클릭으로 초기화" hidden></button>
         </div>
         <div id="knowledgeAddDataLayer"></div>
+        <div id="knowledgeOrganizerLayer"></div>
       </section>
     `;
   }
@@ -104,9 +111,7 @@ function createKnowledgeView(dependencies: any = {}) {
   function syncWikiLayout() {
     const stageBody = document.querySelector('.knowledge-stage-body');
     if (!stageBody) return;
-    const width = Math.min(320, Math.max(220, Number(state.wikiExplorerWidth || 232)));
     const collapsed = Boolean(state.wikiExplorerCollapsed);
-    stageBody.style.setProperty('--wiki-explorer-width', `${width}px`);
     stageBody.classList.toggle('wiki-explorer-collapsed', collapsed);
     stageBody.setAttribute('data-knowledge-surface', String(state.knowledgeSurface || 'catalog'));
     const overlayMode = editor.isExplorerDrawerMode?.() || false;
@@ -133,13 +138,9 @@ function createKnowledgeView(dependencies: any = {}) {
       listButton.setAttribute('aria-expanded', expanded ? 'true' : 'false');
       listButton.setAttribute('aria-label', expanded ? '문서 목록 닫기' : '문서 목록 열기');
     }
-    const resizer = stageBody.querySelector('[data-wiki-explorer-resizer]');
-    if (resizer) {
-      resizer.setAttribute('aria-valuenow', String(width));
-      resizer.hidden = state.knowledgeTab !== 'wiki';
-    }
     const restoreButton = stageBody.querySelector('.wiki-explorer-restore');
-    if (restoreButton) restoreButton.hidden = !collapsed;
+    if (restoreButton) restoreButton.hidden = !collapsed || overlayMode || stackMode;
+    stageBody.setAttribute('data-focused-wiki-editor', String(Boolean(stageBody.querySelector('.wiki-focused-editor'))));
     const utility = document.getElementById('knowledgeUtilityRail');
     const hasContext = Boolean(String(utility?.innerHTML || '').trim());
     stageBody.setAttribute('data-has-context', String(hasContext));
@@ -153,6 +154,29 @@ function createKnowledgeView(dependencies: any = {}) {
     if (contextButton) {
       contextButton.hidden = !hasContext;
       contextButton.setAttribute('aria-expanded', contextOpen ? 'true' : 'false');
+    }
+    const viewportWidth = Number(document.defaultView?.innerWidth || globalThis.innerWidth || 1440);
+    const widths = layout.panelWidths?.({
+      stageWidth: stageBody.getBoundingClientRect?.().width,
+      viewportWidth,
+      hasContext
+    }) || {
+      navigation: { width: state.wikiExplorerWidth || 232, min: 200, max: 480 },
+      source: { width: state.knowledgeSourceExplorerWidth || 260, min: 220, max: 600 },
+      context: { width: state.knowledgeContextWidth || 304, min: 240, max: 560 }
+    };
+    const variables = { navigation: '--wiki-explorer-width', source: '--knowledge-source-width', context: '--knowledge-context-width' };
+    for (const [panel, sizes] of Object.entries(widths)) {
+      stageBody.style.setProperty(variables[panel], `${sizes.width}px`);
+      const resizer = stageBody.querySelector(`[data-knowledge-resizer="${panel}"]`);
+      if (!resizer) continue;
+      resizer.setAttribute('aria-valuenow', String(sizes.width));
+      resizer.setAttribute('aria-valuemin', String(sizes.min));
+      resizer.setAttribute('aria-valuemax', String(sizes.max));
+      resizer.setAttribute('aria-valuetext', `${sizes.width}픽셀`);
+      resizer.hidden = stackMode || (panel === 'navigation'
+        ? overlayMode ? !explorerDrawerOpen : collapsed
+        : panel === 'context' ? !hasContext || (viewportWidth < 1180 && !contextOpen) : state.knowledgeTab !== 'raw');
     }
   }
 
@@ -905,6 +929,82 @@ function createKnowledgeView(dependencies: any = {}) {
     `;
   }
 
+  function renderWikiEditorDetail(doc, options = {}) {
+    const createMode = Boolean(options.createMode);
+    const path = String(doc.path || '');
+    const propertiesOpen = Boolean(state.wikiEditorPropertiesOpen);
+    const canEditPath = createMode || (!tree.isGeneratedPath(path) && !tree.isAdminSystemPath(path));
+    const category = tree.pageCategory(doc);
+    const managementMode = editor.docManagementMode(doc);
+    return `
+      <article class="knowledge-editor-panel wiki-focused-editor" aria-label="${createMode ? '새 Wiki 작성' : 'Wiki 편집'}" data-properties-open="${propertiesOpen}">
+        <header class="wiki-editor-heading">
+          <label class="field wiki-editor-title-field">
+            <span>${createMode ? '새 Wiki 제목' : 'Wiki 제목'}</span>
+            <input id="wikiDetailTitle" value="${escAttr(doc.title || '')}" placeholder="제목을 입력하세요" />
+          </label>
+          <button type="button" class="secondary" data-wiki-editor-properties-toggle aria-expanded="${propertiesOpen}" aria-controls="wikiEditorProperties">문서 정보</button>
+        </header>
+        <div class="wiki-editor-workspace">
+          ${editor.renderDocBody(doc, { editable: true })}
+          <aside id="wikiEditorProperties" class="wiki-editor-properties" aria-label="Wiki 문서 정보" ${propertiesOpen ? '' : 'hidden'}>
+            <div class="wiki-editor-properties-heading">
+              <h3>문서 정보</h3>
+              <button type="button" class="secondary slim-btn" data-wiki-editor-properties-close aria-label="문서 정보 닫기">×</button>
+            </div>
+            <div class="wiki-editor-properties-fields">
+              <label class="field">
+                <span>요약</span>
+                <input id="wikiDetailSummary" value="${escAttr(doc.summary || '')}" />
+              </label>
+              <label class="field">
+                <span>태그</span>
+                <input id="wikiDetailTags" value="${escAttr(Array.isArray(doc.tags) ? doc.tags.join(', ') : '')}" />
+              </label>
+              <label class="field">
+                <span>관리 방식</span>
+                <select id="wikiDetailManagementMode">
+                  <option value="llm_managed" ${managementMode === 'llm_managed' ? 'selected' : ''}>LLM 관리</option>
+                  <option value="human_curated" ${managementMode === 'human_curated' ? 'selected' : ''}>사람 관리</option>
+                  <option value="hybrid" ${managementMode === 'hybrid' ? 'selected' : ''}>혼합 관리</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>문서 경로</span>
+                <input id="wikiDetailPath" value="${escAttr(path)}" ${canEditPath ? '' : 'readonly'} placeholder="${createMode ? '제목으로 자동 생성됩니다' : 'wiki/topic.md'}" />
+              </label>
+              <label class="field">
+                <span>유형</span>
+                <input id="wikiDetailType" value="${escAttr(doc.type || editor.typeFromPath(path) || 'source_summary')}" />
+              </label>
+              <label class="field">
+                <span>카테고리</span>
+                <input id="wikiDetailCategory" value="${escAttr(category)}" list="wikiCategoryOptionsList" />
+                <datalist id="wikiCategoryOptionsList">${tree.renderCategoryOptions(category)}</datalist>
+              </label>
+              <label class="field">
+                <span>목록 순서</span>
+                <input id="wikiDetailSortOrder" type="number" min="0" step="1" value="${escAttr(String(tree.sortOrder(doc)))}" />
+              </label>
+            </div>
+            <aside class="wiki-human-edit-notice" data-wiki-human-edit-notice>
+              <strong>직접 편집</strong>
+              <span>연결된 Source와 근거는 유지됩니다. 사실을 수정했다면 Source도 갱신하고 관리 방식을 확인하세요.</span>
+            </aside>
+            ${createMode ? '' : renderWikiDocRelations(doc)}
+            ${!createMode && tree.canDeleteDoc(doc) ? `<button type="button" class="danger" data-wiki-delete-doc="${escAttr(path)}">Wiki 삭제</button>` : ''}
+          </aside>
+        </div>
+        <footer class="wiki-editor-actions">
+          <span class="wiki-editor-location" title="${escAttr(path)}">${esc(path || '새 Wiki 작성')}</span>
+          <button type="button" class="secondary" data-wiki-cancel-edit="${escAttr(path || '1')}">취소</button>
+          ${createMode
+            ? '<button type="button" data-wiki-create-doc="1">Wiki 저장</button>'
+            : `<button type="button" data-wiki-save-doc="${escAttr(path)}">저장</button>`}
+        </footer>
+      </article>`;
+  }
+
   function renderWikiDocDetail(doc, options = {}) {
     const createMode = Boolean(options.createMode);
     const rawCreateMode = Boolean(options.rawCreateMode);
@@ -984,6 +1084,7 @@ function createKnowledgeView(dependencies: any = {}) {
     if (!raw && !editable && !createMode) {
       return renderWikiReadDetail(currentDoc);
     }
+    if (!raw && editable) return renderWikiEditorDetail(currentDoc, { createMode });
     const canMovePath = editable && currentDoc.layer === 'wiki' && !tree.isGeneratedPath(currentDoc.path) && !tree.isAdminSystemPath(currentDoc.path);
     const canEditPath = createMode || canMovePath;
     const categoryValue = tree.pageCategory(currentDoc);
@@ -1231,9 +1332,10 @@ function createKnowledgeView(dependencies: any = {}) {
                 id="wikiExplorerSearch"
                 data-wiki-search-input
                 value="${escAttr(state.wikiDocSearchDraft)}"
-                placeholder="문서 검색"
+                placeholder="문서 검색 · Enter로 실행"
+                enterkeyhint="search"
                 role="combobox"
-                aria-autocomplete="list"
+                aria-autocomplete="none"
                 aria-controls="knowledgeWikiSearchResults"
                 aria-activedescendant="${activeDescendant}"
                 aria-expanded="${String(searchActive)}"
@@ -1278,7 +1380,7 @@ function createKnowledgeView(dependencies: any = {}) {
         </div>
         <label class="field knowledge-search-field">
           <span>Source 검색</span>
-          <input id="wikiRawSearch" value="${escAttr(state.wikiRawSearchDraft)}" placeholder="제목, 내용, 태그 검색" />
+          <input id="wikiRawSearch" value="${escAttr(state.wikiRawSearchDraft)}" placeholder="제목, 내용, 태그 검색 · Enter" enterkeyhint="search" />
         </label>
         <div class="wiki-explorer-compact-actions">${tree.renderSelectionModeToggle('raw')}</div>
         ${tree.renderFolderDraftPanel('raw')}
@@ -1296,10 +1398,20 @@ function createKnowledgeView(dependencies: any = {}) {
     let activeSelectedDoc = null;
     const globalSearch = document.getElementById('knowledgeGlobalSearch');
     if (globalSearch) {
-      if (state.knowledgeTab === 'wiki') {
-        globalSearch.innerHTML = `<label class="field"><span class="wiki-ui-icon knowledge-global-search-icon" aria-hidden="true">&#xE721;</span><span class="sr-only">Knowledge Base 검색</span><input id="wikiDocSearch" data-wiki-search-input value="${escAttr(state.wikiDocSearchDraft)}" placeholder="Knowledge Base 전체에서 검색 (제목, 내용, 태그, 출처)" role="combobox" aria-autocomplete="list" aria-controls="knowledgeCatalogTable" aria-activedescendant="${state.wikiSearchActiveIndex >= 0 ? `wikiSearchResult-${state.wikiSearchActiveIndex}` : ''}" aria-expanded="${String(Boolean(String(state.wikiDocSearch || '').trim()))}" /></label>`;
-      } else {
-        globalSearch.innerHTML = `<label class="field"><span class="wiki-ui-icon knowledge-global-search-icon" aria-hidden="true">&#xE721;</span><span class="sr-only">Source 검색</span><input id="wikiRawSearch" value="${escAttr(state.wikiRawSearchDraft)}" placeholder="Source 검색" /></label>`;
+      const wiki = state.knowledgeTab === 'wiki';
+      const inputId = wiki ? 'wikiDocSearch' : 'wikiRawSearch';
+      // Keep the live input mounted through result loading and other workbench renders.
+      if (!globalSearch.querySelector(`#${inputId}`)) {
+        globalSearch.innerHTML = wiki
+          ? `<label class="field"><span class="wiki-ui-icon knowledge-global-search-icon" aria-hidden="true">&#xE721;</span><span class="sr-only">Knowledge Base 검색</span><input id="wikiDocSearch" data-wiki-search-input placeholder="Knowledge Base 검색 (제목, 내용, 태그, 출처) · Enter" enterkeyhint="search" role="combobox" aria-autocomplete="none" aria-controls="knowledgeCatalogTable" /></label>`
+          : `<label class="field"><span class="wiki-ui-icon knowledge-global-search-icon" aria-hidden="true">&#xE721;</span><span class="sr-only">Source 검색</span><input id="wikiRawSearch" placeholder="Source 검색 · Enter로 실행" enterkeyhint="search" /></label>`;
+      }
+      const input = globalSearch.querySelector(`#${inputId}`);
+      const draft = String((wiki ? state.wikiDocSearchDraft : state.wikiRawSearchDraft) || '');
+      if (input.value !== draft) input.value = draft;
+      if (wiki) {
+        input.setAttribute('aria-activedescendant', state.wikiSearchActiveIndex >= 0 ? `wikiSearchResult-${state.wikiSearchActiveIndex}` : '');
+        input.setAttribute('aria-expanded', String(Boolean(String(state.wikiDocSearch || '').trim()) && state.knowledgeSurface === 'catalog'));
       }
       globalSearch.classList.remove('hidden');
     }
@@ -1319,7 +1431,7 @@ function createKnowledgeView(dependencies: any = {}) {
         : renderWikiDocDetail(selected, {
           editable: state.wikiEditorMode === 'edit' && String(state.wikiEditingPath || '') === String(selected?.path || '')
         });
-      setKnowledgeDetailHtml(detail, `<div class="knowledge-source-workspace"><aside>${renderSourceExplorer(rows, filterActive)}</aside><section>${sourceDetail}</section></div>`);
+      setKnowledgeDetailHtml(detail, `<div class="knowledge-source-workspace"><aside id="knowledgeSourceExplorer">${renderSourceExplorer(rows, filterActive)}</aside><button type="button" class="knowledge-panel-resizer" data-knowledge-resizer="source" role="separator" aria-label="원본 탐색기 너비 조절" aria-controls="knowledgeSourceExplorer" aria-orientation="vertical" aria-valuemin="220" aria-valuemax="600" aria-valuenow="260" title="드래그 또는 방향키로 너비 조절 · 더블클릭으로 초기화"></button><section>${sourceDetail}</section></div>`);
     } else {
       const filterActive = tree.filterModeActive('wiki');
       if (filterActive) callbacks.ensureFilterDocs('wiki');
@@ -1340,7 +1452,6 @@ function createKnowledgeView(dependencies: any = {}) {
         const selected = specialEditingDoc || selectedWikiDocForTab('wiki', rows);
         activeSelectedDoc = selected;
         setKnowledgeDetailHtml(detail, renderWikiDocDetail(selected, { editable: true }));
-        if (selected) utility.innerHTML = renderWikiReaderUtility(selected);
       } else if (state.knowledgeSurface === 'reader' && state.wikiSelectedPath) {
         const selected = specialEditingDoc || tree.docByPath(state.wikiSelectedPath) || selectedWikiDocForTab('wiki', rows);
         activeSelectedDoc = selected;
@@ -1387,10 +1498,12 @@ function createKnowledgeView(dependencies: any = {}) {
     const detail = document.getElementById('knowledgeDetail');
     const utility = document.getElementById('knowledgeUtilityRail');
     if (!sidebar || !detail || !utility) return;
+    editorFind.capture?.();
     const listScrollSnapshot = tree.captureListScroll();
     const catalogScroll = detail.querySelector('.knowledge-catalog-scroll');
     if (catalogScroll && state.knowledgeSurface === 'catalog') {
       state.knowledgeCatalogScrollTop = Math.max(0, Number(catalogScroll.scrollTop || 0));
+      state.knowledgeCatalogScrollLeft = Math.max(0, Number(catalogScroll.scrollLeft || 0));
     }
     const reader = detail.querySelector('.wiki-page-detail-layout');
     const readerPath = String(reader?.querySelector('[data-wiki-markdown-doc]')?.dataset.wikiMarkdownDoc || state.wikiSelectedPath || '');
@@ -1407,12 +1520,33 @@ function createKnowledgeView(dependencies: any = {}) {
     const nextCatalogScroll = detail.querySelector('.knowledge-catalog-scroll');
     if (nextCatalogScroll && state.knowledgeSurface === 'catalog') {
       const scrollTop = Math.max(0, Number(state.knowledgeCatalogScrollTop || 0));
+      const scrollLeft = Math.max(0, Number(state.knowledgeCatalogScrollLeft || 0));
       requestAnimationFrame(() => {
         nextCatalogScroll.scrollTop = scrollTop;
+        nextCatalogScroll.scrollLeft = scrollLeft;
       });
     }
     editor.captureEditorBaseline();
+    editorFind.sync?.();
     renderAddDataWorkspace();
+    const organizerHost = document.getElementById('knowledgeOrganizerLayer');
+    if (organizerHost) {
+      const html = catalog.organizer?.() || '';
+      if (organizerHost.dataset.markup !== html) {
+        const focused = document.activeElement;
+        const focusKey = focused?.closest?.('[data-knowledge-organizer-dialog]')
+          ? [...focused.attributes].find((attribute) => attribute.name.startsWith('data-knowledge-organizer-')) : null;
+        organizerHost.querySelector('dialog')?.close();
+        organizerHost.innerHTML = html;
+        organizerHost.dataset.markup = html;
+        const dialog = organizerHost.querySelector('dialog');
+        if (dialog) {
+          dialog.showModal();
+          const nextFocus = focusKey ? [...dialog.querySelectorAll(`[${focusKey.name}]`)].find((element) => element.getAttribute(focusKey.name) === focusKey.value && !element.disabled) : null;
+          (nextFocus || dialog.querySelector('[data-knowledge-organizer-target]'))?.focus();
+        }
+      }
+    }
   }
 
   function renderKnowledgeView() {

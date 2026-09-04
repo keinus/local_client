@@ -127,6 +127,7 @@ const {
   moveAndUpdateWikiDoc,
   moveWikiDocs,
   reorderWikiDocs,
+  reorderWikiFolders,
   deleteWikiDoc,
   deleteWikiDocs,
   listWikiFolders,
@@ -3062,6 +3063,14 @@ function registerIpc({
     }, getAppliedConfig());
   });
 
+  ipcMain.handle('wiki:reorder-folders', async (_event, payload) => {
+    const p = asObject(payload);
+    if (!Array.isArray(p.paths) || p.paths.length > 2000) throw new Error('wiki_folder_order_invalid');
+    const paths = p.paths.map((value) => asString({ path: value }, 'path', '', 1024).trim());
+    ensureWikiInitialized();
+    return reorderWikiFolders(dataRoot, { paths }, getAppliedConfig());
+  });
+
   ipcMain.handle('wiki:delete-folder', async (_event, payload) => {
     const p = asObject(payload);
     ensureWikiInitialized();
@@ -3265,7 +3274,8 @@ function registerIpc({
 
   ipcMain.handle('wiki:reorder-docs', async (_event, payload) => {
     const p = asObject(payload);
-    const rawItems = Array.isArray(p.items) ? p.items.slice(0, 500) : [];
+    if (!Array.isArray(p.items) || p.items.length > 2000) throw new Error('wiki_doc_order_invalid');
+    const rawItems = p.items;
     ensureWikiInitialized();
     const items = rawItems
       .map((item) => {

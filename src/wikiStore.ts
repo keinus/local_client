@@ -1675,6 +1675,36 @@ function createWikiFolder(dataRoot, input: any = {}, config = {}) {
   });
 }
 
+function reorderWikiFolders(dataRoot, input: any = {}, config = {}) {
+  const paths = (Array.isArray(input.paths) ? input.paths : [])
+    .map((value) => normalizeFolderPath(value, 'wiki'));
+  if (!paths.length || paths.length > 2000 || new Set(paths).size !== paths.length) {
+    throw new Error('wiki_folder_order_invalid');
+  }
+  const parent = paths[0].split('/').slice(0, -1).join('/');
+  if (!parent || paths.some((value) => !value.startsWith('wiki/') || value.split('/').slice(0, -1).join('/') !== parent)) {
+    throw new Error('wiki_folder_order_parent_mismatch');
+  }
+  return withDb(dataRoot, config, (db) => db.transaction(() => {
+    const available = new Set(listWikiFolders(dataRoot, { layer: 'wiki' }, config).map((row) => row.path));
+    [...available].forEach((folderPath) => {
+      const parts = String(folderPath).split('/');
+      for (let index = 2; index < parts.length; index += 1) available.add(parts.slice(0, index).join('/'));
+    });
+    if (paths.some((value) => !available.has(value))) throw new Error('wiki_folder_not_found');
+    const now = isoNow();
+    const save = db.prepare(`INSERT INTO wiki_folders(id, layer, path, name, sort_order, created_at, updated_at)
+      VALUES (@id, 'wiki', @path, @name, @sort_order, @created_at, @updated_at)
+      ON CONFLICT(path) DO UPDATE SET sort_order = excluded.sort_order, updated_at = excluded.updated_at`);
+    paths.forEach((folderPath, index) => save.run({
+      id: randomId('folder'), path: folderPath, name: folderNameFromPath(folderPath),
+      sort_order: (index + 1) * 10, created_at: now, updated_at: now
+    }));
+    appendEvent(db, 'folder_reorder', '', `Reordered collections in ${parent}`, { paths });
+    return paths.map((folderPath) => db.prepare('SELECT * FROM wiki_folders WHERE path = ?').get(folderPath));
+  })());
+}
+
 function renameWikiFolder(dataRoot, input: any = {}, config = {}) {
   const cfg = normalizeConfig(config);
   const searchProjectionEnabled = shouldScheduleSearchProjectionForConfig(cfg);
@@ -8164,6 +8194,7 @@ module.exports = {
   moveAndUpdateWikiDoc,
   moveWikiDocs,
   reorderWikiDocs,
+  reorderWikiFolders,
   deleteWikiDoc,
   deleteWikiDocs,
   listWikiFolders,

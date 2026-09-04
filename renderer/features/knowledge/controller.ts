@@ -4,6 +4,7 @@ function createKnowledgeController({
   slugifyClient,
   lintFindings,
   tree,
+  catalog = {},
   editor,
   review,
   imports,
@@ -308,7 +309,7 @@ function createKnowledgeController({
         searchScope: layerValue === 'wiki' ? state.wikiSearchScope : 'all',
         category: layerValue === 'wiki' ? state.wikiCategoryFilter : '',
         sourceFilter: layerValue === 'wiki' ? state.wikiSourceFilter : '',
-        sortMode: layerValue === 'wiki' ? state.wikiSortMode : 'updated',
+        sortMode: layerValue === 'wiki' ? (state.wikiSortMode === 'collection' ? 'sidebar' : state.wikiSortMode) : 'updated',
         tag: layerValue === 'wiki' ? state.wikiTagFilter : '',
         limit: pageLimit + 1,
         offset: pageOffset,
@@ -502,16 +503,22 @@ function createKnowledgeController({
       state.wikiFilterDocsByKey = {};
       state.wikiFilterLoadingByKey = {};
       state.wikiFilterErrorByKey = {};
-      const [catalogDocs] = await Promise.all([
+      const [catalogDocs, catalogFolders] = await Promise.all([
         typeof knowledgeAppApi()?.wikiListDocs === 'function'
           ? knowledgeAppApi().wikiListDocs({ layer: 'wiki', status: 'active', limit: 2000, includeBody: false })
           : [],
+        typeof knowledgeAppApi()?.wikiListFolders === 'function'
+          ? knowledgeAppApi().wikiListFolders({ layer: 'wiki' })
+          : null,
         loadWikiTreeChildren('wiki', 'wiki', { force: true, skipRender: true }),
         loadWikiTreeChildren('raw', 'raw', { force: true, skipRender: true }),
         refreshWikiChangeSets()
       ]);
       mergeWikiDocs(Array.isArray(catalogDocs) ? catalogDocs : []);
       await rehydrateExpandedWikiTreePaths();
+      if (Array.isArray(catalogFolders)) {
+        state.wikiFolders = [...state.wikiFolders.filter((row) => row.layer !== 'wiki'), ...catalogFolders];
+      }
       if (state.wikiCategoryFilter !== 'all' && !wikiAvailableCategories().includes(state.wikiCategoryFilter)) {
         state.wikiCategoryFilter = 'all';
       }
@@ -615,6 +622,8 @@ function createKnowledgeController({
 
   function friendlyWikiErrorMessage(err) {
     const message = String(err?.message || err || '');
+    if (message.includes('UNIQUE constraint failed: wiki_docs.path')) return '같은 경로의 Wiki가 이미 있습니다. 문서 정보에서 경로를 바꾼 뒤 저장하세요.';
+    if (message.includes('wiki_path_exists') || message.includes('wiki_folder_exists')) return '대상 컬렉션에 같은 이름의 항목이 있습니다. 다른 컬렉션을 선택하세요.';
     if (message.includes('invalid_materialize_llm_json')) {
       const preview = message.split('invalid_materialize_llm_json:')[1];
       return preview
@@ -1017,9 +1026,12 @@ function createKnowledgeController({
         evidence: []
       });
       if (out?.status === 'split_required') throw new Error('Wiki 본문이 너무 큽니다. 내용을 나누거나 Source로 추가한 뒤 LLM 정리를 사용하세요.');
+      // Refresh renders immediately, so the new selection must already exist in the catalog.
+      mergeWikiDocIntoState(out);
       state.knowledgeTab = 'wiki';
       state.wikiSelectedPath = out?.path || draft.path;
       state.knowledgeSurface = 'reader';
+      library.rememberSelection?.(state.wikiSelectedPath, 'wiki');
       library.rememberRecent?.(state.wikiSelectedPath);
       clearWikiEditorMode();
       return out;
@@ -1219,6 +1231,7 @@ function createKnowledgeController({
     state.wikiEditorMode = 'create';
     state.wikiEditingPath = '';
     state.wikiCreateDraft = null;
+    clearWikiEditorBaseline();
     setKnowledgeMobilePane('detail');
     renderKnowledgeWorkbench();
     return true;
@@ -1385,7 +1398,10 @@ function createKnowledgeController({
         ? await knowledgeAppApi().wikiRenameFolder({ layer: draft.layer, path: draft.path, newPath: nextPath, name })
         : await knowledgeAppApi().wikiCreateFolder({ layer: draft.layer, path: nextPath, name });
       state.wikiFolderDraft = null;
-      if (mode === 'rename') rewriteWikiClientPathState(draft.path, nextPath);
+      if (mode === 'rename') {
+        rewriteWikiClientPathState(draft.path, nextPath);
+        library.rewritePath?.(draft.path, nextPath);
+      }
       state.wikiTreeCollapsedPaths = { ...(state.wikiTreeCollapsedPaths || {}), [nextPath]: false };
       return out;
     }, mode === 'rename' ? '폴더 이름을 변경했습니다.' : '폴더를 추가했습니다.');
@@ -1415,6 +1431,7 @@ function createKnowledgeController({
       const out = await knowledgeAppApi().wikiMoveFolder({ layer: draft.layer, path: oldPath, targetParentPath: draft.targetParentPath });
       state.wikiFolderMoveDraft = null;
       rewriteWikiClientPathState(oldPath, nextPath);
+      library.rewritePath?.(oldPath, nextPath);
       state.wikiTreeCollapsedPaths = { ...(state.wikiTreeCollapsedPaths || {}), [nextPath]: false };
       return out;
     }, '폴더를 이동했습니다.');
@@ -1658,6 +1675,39 @@ function createKnowledgeController({
     return cancelSelectedJob(jobId);
   }
 
+  async function reorderKnowledgeOrganizer(direction) {
+    const draft = state.knowledgeOrganizer;
+    if (!draft) return null;
+    const rows = catalog.organizerRows(draft);
+    const index = rows.findIndex((row) => row.path === draft.path);
+    const target = index + (Number(direction) < 0 ? -1 : 1);
+    if (index < 0 || target < 0 || target >= rows.length) return null;
+    const [moving] = rows.splice(index, 1);
+    rows.splice(target, 0, moving);
+    return runWikiAction(() => draft.kind === 'collection'
+      ? knowledgeAppApi().wikiReorderFolders({ paths: rows.map((row) => row.path) })
+      : knowledgeAppApi().wikiReorderDocs({ items: rows.map((row, order) => ({ path: row.path, sortOrder: (order + 1) * 10 })) }), '순서를 저장했습니다.');
+  }
+
+  async function moveKnowledgeOrganizer() {
+    const draft = state.knowledgeOrganizer;
+    if (!draft || draft.targetParentPath === catalog.collectionPathForDoc(draft)) return null;
+    const target = draft.targetParentPath;
+    if (draft.kind === 'collection') {
+      state.wikiFolderMoveDraft = { layer: 'wiki', path: draft.path, targetParentPath: target };
+      const out = await moveWikiFolder();
+      state.wikiFolderMoveDraft = null;
+      return out;
+    }
+    const out = await moveWikiDocument(draft.path, target);
+    if (out?.path && state.knowledgeSurface === 'catalog') {
+      state.knowledgeActiveCollectionPath = target === 'wiki' ? '' : target;
+      state.knowledgeNavKey = target === 'wiki' ? 'all' : 'collection';
+      state.knowledgeCatalogScrollTop = 0;
+    }
+    return out;
+  }
+
   function handoffToAssistant(kind = 'chat') {
     const target = kind === 'agentic' ? 'agentic' : 'chat';
     const question = String(state.knowledgeQueryDraft || '').trim();
@@ -1740,6 +1790,8 @@ function createKnowledgeController({
     moveFolder: moveWikiFolder,
     deleteFolder: deleteWikiFolder,
     reorderDocuments: reorderWikiDocuments,
+    reorderOrganizer: reorderKnowledgeOrganizer,
+    moveOrganizer: moveKnowledgeOrganizer,
     createRawSource: createWikiRawSource,
     createChangeSetFromSource: createWikiChangeSetFromSource,
     saveDocument: saveWikiDocument,

@@ -106,6 +106,7 @@ contextBridge.exposeInMainWorld('appApi', {
   wikiCreateFolder: (payload) => ipcRenderer.invoke('wiki:create-folder', payload),
   wikiRenameFolder: (payload) => ipcRenderer.invoke('wiki:rename-folder', payload),
   wikiMoveFolder: (payload) => ipcRenderer.invoke('wiki:move-folder', payload),
+  wikiReorderFolders: (payload) => ipcRenderer.invoke('wiki:reorder-folders', payload),
   wikiDeleteFolder: (payload) => ipcRenderer.invoke('wiki:delete-folder', payload),
   wikiAddRawSource: (payload) => ipcRenderer.invoke('wiki:add-raw-source', payload),
   wikiReplaceRawSource: (payload) => ipcRenderer.invoke('wiki:replace-raw-source', payload),

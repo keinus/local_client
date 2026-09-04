@@ -3,6 +3,7 @@ const { createKnowledgeLayout } = require('./layout');
 const { createKnowledgeLibrary } = require('./library');
 const { createKnowledgeTree } = require('./tree');
 const { createKnowledgeEditor } = require('./editor');
+const { createKnowledgeEditorFind } = require('./editor-find');
 const { createKnowledgeImport } = require('./import');
 const { createKnowledgeAddData } = require('./add-data');
 const { createKnowledgeCatalog } = require('./catalog');
@@ -73,6 +74,8 @@ function createKnowledgeFeature(dependencies: any = {}) {
     storage: dependencies.storage
   });
 
+  const editorFind = createKnowledgeEditorFind({ state, esc: dependencies.esc, escAttr: dependencies.escAttr });
+
   const review = createKnowledgeReview({
     state,
     esc: dependencies.esc,
@@ -113,6 +116,7 @@ function createKnowledgeFeature(dependencies: any = {}) {
   });
 
   editor = createKnowledgeEditor({
+    editorFind,
     state,
     esc: dependencies.esc,
     escAttr: dependencies.escAttr,
@@ -171,6 +175,7 @@ function createKnowledgeFeature(dependencies: any = {}) {
   });
 
   view = createKnowledgeView({
+    editorFind,
     state,
     esc: dependencies.esc,
     escAttr: dependencies.escAttr,
@@ -206,6 +211,7 @@ function createKnowledgeFeature(dependencies: any = {}) {
     slugifyClient: dependencies.slugifyClient,
     lintFindings,
     tree,
+    catalog,
     editor,
     review,
     imports,
@@ -228,13 +234,17 @@ function createKnowledgeFeature(dependencies: any = {}) {
   });
 
   function bindKnowledgeFeatureEvents() {
+    editorFind.bind(document.getElementById('view-knowledge'));
     return bindKnowledgeEvents({
       host: document.getElementById('view-knowledge'),
       state,
       addData,
       layout,
       library,
+      catalog,
       actions: {
+        reorderOrganizer: controller.reorderOrganizer,
+        moveOrganizer: controller.moveOrganizer,
         applyChangeSet: controller.applyChangeSet,
         advanceAddData: controller.advanceAddData,
         bulkDeleteDocuments: controller.bulkDeleteDocuments,
