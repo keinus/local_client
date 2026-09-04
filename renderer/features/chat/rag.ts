@@ -92,7 +92,7 @@ function createChatRag({
       }
       return { found: false, value: 0 };
     };
-    const timingLabel = (label, timing) => timing.found ? `${label} ${formatNumber(timing.value)}ms` : '';
+    const timingLabel = (label, timing) => timing.found ? `${label} ${formatNumber(Math.trunc(timing.value))}ms` : '';
     const totalMs = firstTiming('provider_worker_total_ms', 'total_ms');
     const preSearchMs = firstTiming('pre_search_ms');
     const searchMs = firstTiming('search_ms', 'search_total_ms');
@@ -377,7 +377,7 @@ function createChatRag({
       }
       return { found: false, value: 0 };
     };
-    const timingPart = (label, timing) => timing.found ? `${label} ${formatNumber(timing.value)}ms` : '';
+    const timingPart = (label, timing) => timing.found ? `${label} ${formatNumber(Math.trunc(timing.value))}ms` : '';
     const mcpState = mcpSearchStateLabel(trace);
     return [
       timingPart('전체', firstTiming('provider_worker_total_ms', 'total_ms')),
@@ -442,7 +442,7 @@ function createChatRag({
     const timingPart = (key, label) => {
       if (!Object.prototype.hasOwnProperty.call(timings, key)) return;
       const value = Number(timings[key]);
-      if (Number.isFinite(value) && value >= 0) parts.push(`${label} ${formatNumber(value)}ms`);
+      if (Number.isFinite(value) && value >= 0) parts.push(`${label} ${formatNumber(Math.trunc(value))}ms`);
     };
     timingPart('bm25Ms', 'BM25');
     timingPart('annMs', 'ANN');
