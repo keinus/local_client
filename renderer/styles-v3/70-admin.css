@@ -1460,6 +1460,11 @@
   background: var(--admin-accent-soft);
 }
 
+#view-admin .history-chip-row span {
+  color: var(--admin-text);
+  background: var(--admin-surface-hover);
+}
+
 .admin-navigation-toggle,
 .admin-navigation-scrim {
   display: none;

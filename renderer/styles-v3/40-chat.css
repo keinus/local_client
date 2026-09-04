@@ -362,6 +362,23 @@
   background: var(--v3-surface);
 }
 
+#view-workspace .workspace-runtime-toggle-field,
+#view-workspace .workspace-range-field {
+  border-color: var(--v3-line);
+  color: var(--v3-text);
+  background: var(--v3-surface);
+}
+
+.rag-debug-query,
+.rag-debug-terms span,
+.rag-debug-trace,
+.rag-debug-fts-query,
+.chat-wiki-source-row {
+  border-color: var(--v3-line);
+  color: var(--v3-text);
+  background: var(--v3-surface-soft);
+}
+
 .workspace-range-control {
   display: grid;
   grid-template-columns: 68px minmax(0, 1fr);

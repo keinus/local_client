@@ -1397,6 +1397,10 @@
   white-space: nowrap;
 }
 
+#view-agentic .agentic-git-file-row.active .agentic-git-file-path {
+  background: transparent;
+}
+
 #view-agentic .agentic-git-file-actions {
   display: flex;
   flex-wrap: wrap;

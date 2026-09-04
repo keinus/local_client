@@ -2410,6 +2410,77 @@
   margin-top: 18px;
 }
 
+#view-knowledge .wiki-import-status {
+  color: var(--knowledge-text);
+  background: var(--knowledge-reader-soft);
+}
+
+#view-knowledge .wiki-import-status .job-meta {
+  color: var(--knowledge-text-soft);
+}
+
+#view-knowledge .wiki-import-status .notice.warning {
+  color: var(--knowledge-text);
+}
+
+#view-knowledge .wiki-import-progress-line {
+  border-color: var(--knowledge-line);
+  color: var(--knowledge-text);
+  background: var(--knowledge-reader);
+}
+
+#view-knowledge .knowledge-advanced-details-panel,
+#view-knowledge .knowledge-chip-shell,
+#view-knowledge .knowledge-action-strip.muted,
+#view-knowledge .wiki-maintenance-panel,
+#view-knowledge .wiki-move-preview {
+  border-color: var(--knowledge-line);
+  color: var(--knowledge-text);
+  background: var(--knowledge-reader-soft);
+}
+
+#view-knowledge .knowledge-advanced-fact {
+  border-color: var(--knowledge-line);
+  color: var(--knowledge-text);
+  background: var(--knowledge-reader);
+}
+
+#view-knowledge .knowledge-chip-shell {
+  box-shadow: none;
+}
+
+#view-knowledge .wiki-linked-page-select,
+#view-knowledge .wiki-folder-move-select,
+#view-knowledge .wiki-bulk-move-controls select,
+#view-knowledge .wiki-folder-move-panel select,
+#view-knowledge .wiki-folder-move-panel input,
+#view-knowledge .wiki-materialize-body-editor {
+  border-color: var(--knowledge-line);
+  color: var(--knowledge-text);
+  background: var(--knowledge-reader-soft);
+}
+
+#view-knowledge .wiki-human-edit-notice {
+  border-color: var(--v3-warning);
+  color: var(--knowledge-text);
+  background: var(--v3-warning-soft);
+}
+
+#view-knowledge .wiki-human-edit-notice strong {
+  color: var(--v3-warning);
+}
+
+.wiki-inspector-link {
+  border-color: var(--v3-line);
+  color: var(--v3-text);
+  background: var(--v3-surface);
+}
+
+.wiki-inspector-link:hover {
+  border-color: var(--v3-line-strong);
+  background: var(--v3-surface-soft);
+}
+
 .wiki-context-section,
 .wiki-revision-row,
 .wiki-lint-finding,
@@ -2419,6 +2490,13 @@
   border-radius: var(--v3-radius-sm);
   padding: 10px;
   background: var(--v3-surface);
+}
+
+.wiki-lint-finding.error,
+.wiki-lint-finding.danger {
+  border-left-color: var(--v3-danger);
+  color: var(--v3-text);
+  background: var(--v3-danger-soft);
 }
 
 .wiki-tag-cloud,
@@ -2609,7 +2687,8 @@
   border-radius: var(--v3-radius-sm);
 }
 
-#view-knowledge .wiki-editor-sticky-actions {
+#view-knowledge .wiki-editor-sticky-actions,
+#view-knowledge .knowledge-detail-actions {
   background: var(--knowledge-reader);
 }
 
@@ -2627,6 +2706,36 @@
 .wiki-change-set-review {
   grid-template-rows: auto auto auto auto;
   align-content: start;
+}
+
+.wiki-change-set-item.included {
+  border-color: var(--v3-success);
+  background: color-mix(in srgb, var(--v3-success-soft) 24%, var(--v3-surface));
+}
+
+.wiki-change-set-item.excluded {
+  background: var(--v3-surface-soft);
+}
+
+.wiki-change-version {
+  border-color: var(--v3-line);
+  color: var(--v3-text);
+  background: var(--v3-surface-soft);
+}
+
+.wiki-change-version.proposed {
+  border-color: var(--v3-success);
+  background: var(--v3-success-soft);
+}
+
+.wiki-change-version.latest {
+  border-color: var(--v3-warning);
+  background: var(--v3-warning-soft);
+}
+
+.wiki-change-version-head,
+.wiki-change-set-footer {
+  border-color: var(--v3-line);
 }
 
 .wiki-change-set-editor {
