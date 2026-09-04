@@ -3146,12 +3146,22 @@
 #view-knowledge .knowledge-stage-body {
   --wiki-explorer-width: 232px;
   position: relative;
-  grid-template-columns: var(--wiki-explorer-width) minmax(0, 1fr) 304px;
+  grid-template-columns: var(--wiki-explorer-width) minmax(0, 1fr);
   background: var(--knowledge-canvas);
 }
 
 #view-knowledge .knowledge-stage-body.wiki-explorer-collapsed {
-  grid-template-columns: 0 minmax(0, 1fr) 304px;
+  grid-template-columns: 0 minmax(0, 1fr);
+}
+
+@media (min-width: 1180px) {
+  #view-knowledge .knowledge-stage-body[data-has-context='true'] {
+    grid-template-columns: var(--wiki-explorer-width) minmax(0, 1fr) 304px;
+  }
+
+  #view-knowledge .knowledge-stage-body[data-has-context='true'].wiki-explorer-collapsed {
+    grid-template-columns: 0 minmax(0, 1fr) 304px;
+  }
 }
 
 #view-knowledge .knowledge-sidebar,
@@ -3830,7 +3840,7 @@
   height: 100%;
   min-width: 0;
   min-height: 0;
-  grid-template-columns: minmax(240px, 32%) minmax(0, 1fr);
+  grid-template-columns: clamp(240px, 24%, 280px) minmax(0, 1fr);
 }
 
 #view-knowledge .knowledge-source-workspace > aside,

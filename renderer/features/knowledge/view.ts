@@ -140,12 +140,20 @@ function createKnowledgeView(dependencies: any = {}) {
     }
     const restoreButton = stageBody.querySelector('.wiki-explorer-restore');
     if (restoreButton) restoreButton.hidden = !collapsed;
+    const utility = document.getElementById('knowledgeUtilityRail');
+    const hasContext = Boolean(String(utility?.innerHTML || '').trim());
+    stageBody.setAttribute('data-has-context', String(hasContext));
+    if (utility) utility.hidden = !hasContext;
+    if (!hasContext) state.wikiDocumentInfoDrawerOpen = false;
     const contextOpen = Boolean(state.wikiDocumentInfoDrawerOpen);
     stageBody.setAttribute('data-context-drawer', contextOpen ? 'open' : 'closed');
     const contextBackdrop = stageBody.querySelector('.knowledge-utility-backdrop');
     if (contextBackdrop) contextBackdrop.hidden = !contextOpen;
     const contextButton = document.querySelector('[data-knowledge-open-context]');
-    if (contextButton) contextButton.setAttribute('aria-expanded', contextOpen ? 'true' : 'false');
+    if (contextButton) {
+      contextButton.hidden = !hasContext;
+      contextButton.setAttribute('aria-expanded', contextOpen ? 'true' : 'false');
+    }
   }
 
   function firstWikiDocForTab(tab, rows = null) {
@@ -1347,7 +1355,8 @@ function createKnowledgeView(dependencies: any = {}) {
 
     const stageBody = document.querySelector('.knowledge-stage-body');
     if (stageBody) {
-      stageBody.setAttribute('data-mobile-pane', editor.currentMobilePane(Boolean(activeSelectedDoc) || state.knowledgeSurface === 'catalog'));
+      const hasDetail = Boolean(activeSelectedDoc) || state.knowledgeSurface === 'catalog' || state.knowledgeSurface === 'editor';
+      stageBody.setAttribute('data-mobile-pane', editor.currentMobilePane(hasDetail));
       stageBody.setAttribute('data-knowledge-surface', String(state.knowledgeSurface || 'catalog'));
     }
   }
