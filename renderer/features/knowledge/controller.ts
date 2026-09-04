@@ -725,6 +725,12 @@ function createKnowledgeController({
         docPath = String(saved?.path || originalPath);
       }
       resetToRawSourceDetail(docPath);
+      if (callbacks.generateImageSourceWiki && knowledgeAppApi().wikiGetDoc) {
+        const source = await knowledgeAppApi().wikiGetDoc({id:docPath});
+        if (/!\[[^\]\r\n]*\]\(kb-asset:[a-f0-9]{64}\)/.test(source?.body_markdown || source?.bodyMarkdown || '')) {
+          return await callbacks.generateImageSourceWiki(source);
+        }
+      }
       const streamRequestId = `wiki-materialize-${Date.now()}-${Math.random().toString(16).slice(2)}`;
       state.wikiMaterializingPath = docPath;
       state.wikiMaterializeStreamRequestId = streamRequestId;

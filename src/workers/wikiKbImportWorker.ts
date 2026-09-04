@@ -17,7 +17,7 @@ async function main() {
     ...(payload.wikiConfig && typeof payload.wikiConfig === 'object' ? payload.wikiConfig : {}),
     databaseMode: 'file'
   };
-  const result = importKbZip(String(payload.dataRoot || ''), {
+  const result = await importKbZip(String(payload.dataRoot || ''), {
     zipPath: String(payload.zipPath || ''),
     conflictPolicy: String(payload.conflictPolicy || 'overwrite'),
     onStatus: (row) => parentPort?.postMessage({ type: 'status', ...row }),

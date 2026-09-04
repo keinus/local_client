@@ -265,7 +265,7 @@ function createKnowledgeAddData(dependencies: any = {}) {
     } else {
       inputHtml = `${renderSectionHeading('새 Wiki 직접 작성', '빈 문서에서 나만의 지식을 작성하세요.')}<div class="knowledge-add-data-entry-summary">${addDataIcon('edit')}<h4>생각을 바로 기록하세요</h4><p>제목과 본문을 자유롭게 작성하는 Wiki 편집기를 엽니다.</p><span>작성한 문서는 저장할 때 KB에 추가됩니다.</span></div>`;
     }
-    return `<div class="knowledge-add-data-selection"><nav class="knowledge-add-data-methods" aria-label="자료 추가 방식"><p>추가 방식</p><div class="knowledge-add-data-mode-grid">${ADD_DATA_MODES.map(renderModeButton).join('')}</div></nav><div class="knowledge-add-data-input" id="knowledgeAddDataInput">${inputHtml}</div></div>`;
+    return `<div class="knowledge-add-data-selection"><nav class="knowledge-add-data-methods" aria-label="자료 추가 방식"><p>추가 방식</p><div class="knowledge-add-data-mode-grid">${ADD_DATA_MODES.map(renderModeButton).join('')}</div><button type="button" class="secondary" data-knowledge-rich-import>PDF·Word·URL 가져오기 / 여러 KB로 분할</button></nav><div class="knowledge-add-data-input" id="knowledgeAddDataInput">${inputHtml}</div></div>`;
   }
 
   function renderCandidateRows(context) {

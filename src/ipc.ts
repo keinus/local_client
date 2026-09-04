@@ -180,6 +180,7 @@ const {
   hasPayloadKey
 } = require('./ipc/payload');
 const { registerSystemIpc } = require('./ipc/registerSystemIpc');
+const { registerKnowledgeImportIpc } = require('./ipc/registerKnowledgeImportIpc');
 
 const STREAM_RETURN_PREVIEW_CHARS = 32768;
 const WIKI_SEARCH_PROJECTION_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
@@ -1609,6 +1610,10 @@ function registerIpc({
   });
 
   registerSystemIpc({ ipcMain, dataRoot, getAppliedConfig });
+  const knowledgeImports = registerKnowledgeImportIpc({
+    ipcMain, dataRoot, getConfig: getAppliedConfig, getRuntime: buildRagWorkerUpstreamConfig,
+    dialog, getWindow: (event) => BrowserWindow.fromWebContents(event.sender)
+  });
 
   ipcMain.handle('agentic:open-workspace-in-explorer', async (_event, payload) => {
     const targetPath = agenticWorkspaceRootFromPayload(payload);
@@ -3740,7 +3745,7 @@ function registerIpc({
     const zipPath = asString(p, 'zipPath', '', 4096).trim() || asString(p, 'zip_path', '', 4096).trim();
     if (!zipPath) throw new Error('zip_path_required');
     ensureWikiInitialized();
-    return exportKbZip(dataRoot, { zipPath }, getAppliedConfig());
+    return knowledgeImports.exportKbZip({zipPath});
   });
 
   ipcMain.handle('wiki:prewarm-embedding', async (_event, payload) => {
@@ -4078,9 +4083,9 @@ function registerIpc({
       const payload = { zipPath, conflictPolicy };
       const jobId = jobs.startJob('wiki_kb_import', payload);
       jobs.setStatus(jobId, 'running', '', initialExtras);
-      setImmediate(() => {
+      setImmediate(async () => {
         try {
-          const result = importKbZip(dataRoot, {
+          const result = await importKbZip(dataRoot, {
             zipPath,
             conflictPolicy,
             onStatus: (row) => applyDetailedWorkerStatus(jobId, { type: 'status', ...row }),
@@ -4180,6 +4185,7 @@ function registerIpc({
       await Promise.allSettled([
         desktopAgenticRuns.shutdown(abortReason),
         sshConnections.shutdown(),
+        knowledgeImports.shutdown(),
         stopBackgroundSearchProjectionDrains(dataRoot, getAppliedConfig()),
         ...readerCancels,
         ...workers.map((worker) => cancelWorkerGracefully(worker))

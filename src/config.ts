@@ -71,6 +71,8 @@ function defaultConfig() {
       databaseHistoryKeepThreads: 500,
       databaseHistoryMessagesPerThread: 500,
       maxRawSourceChars: 40000,
+      richImportEnabled: true,
+      imageAnalysisMaxRequestBytes: 4 * 1024 * 1024,
       maxWikiPageChars: 40000,
       queryMaxPages: 8,
       bm25Limit: 40,
@@ -421,6 +423,10 @@ function validateRuntimeConfig(config) {
   assertPositiveInteger(config.wiki.databaseHistoryMessagesPerThread, 'wiki.databaseHistoryMessagesPerThread');
   assertPositiveNumber(config.wiki.maxRawSourceChars, 'wiki.maxRawSourceChars');
   assertPositiveNumber(config.wiki.maxWikiPageChars, 'wiki.maxWikiPageChars');
+  if (config.wiki.imageAnalysisMaxRequestBytes != null &&
+      (!Number.isSafeInteger(config.wiki.imageAnalysisMaxRequestBytes) || config.wiki.imageAnalysisMaxRequestBytes < 32768 || config.wiki.imageAnalysisMaxRequestBytes > 8 * 1024 * 1024)) {
+    throw new Error('invalid_config: wiki.imageAnalysisMaxRequestBytes must be an integer between 32768 and 8388608');
+  }
   assertPositiveNumber(config.wiki.queryMaxPages, 'wiki.queryMaxPages');
   assertPositiveNumber(config.wiki.bm25Limit, 'wiki.bm25Limit');
   assertPositiveNumber(config.wiki.semanticLimit, 'wiki.semanticLimit');
@@ -428,7 +434,7 @@ function validateRuntimeConfig(config) {
   if (Number(config.wiki.searchSchemaVersion ?? 2) !== 2) {
     throw new Error('invalid_config: wiki.searchSchemaVersion must be 2');
   }
-  for (const key of ['annEnabled', 'graphEnabled']) {
+  for (const key of ['annEnabled', 'graphEnabled', 'richImportEnabled']) {
     if (config.wiki[key] != null && typeof config.wiki[key] !== 'boolean') {
       throw new Error(`invalid_config: wiki.${key} must be boolean`);
     }

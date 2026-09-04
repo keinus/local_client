@@ -452,6 +452,12 @@ function main() {
   expectInvalid((c) => { c.wiki.searchLexicalFirst = 'yes'; }, 'wiki.searchLexicalFirst');
   expectInvalid((c) => { c.wiki.searchProjectionPipelineDepth = 5; }, 'wiki.searchProjectionPipelineDepth');
   const localEmbeddingConfig = baseConfig();
+  expectInvalid((c) => { c.wiki.richImportEnabled = 'yes'; }, 'wiki.richImportEnabled');
+  expectInvalid((c) => { c.wiki.imageAnalysisMaxRequestBytes = 1024; }, 'wiki.imageAnalysisMaxRequestBytes');
+  expectInvalid((c) => { c.wiki.imageAnalysisMaxRequestBytes = 9*1024*1024; }, 'wiki.imageAnalysisMaxRequestBytes');
+  const richImportOff: any = baseConfig();
+  richImportOff.wiki.richImportEnabled = false;
+  validateRuntimeConfig(richImportOff);
   localEmbeddingConfig.wiki.embeddingProvider = 'local_transformers';
   localEmbeddingConfig.wiki.embeddingModel = 'intfloat/multilingual-e5-small';
   localEmbeddingConfig.wiki.embeddingDimensions = 384;

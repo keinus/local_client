@@ -1,0 +1,256 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const http = require('node:http');
+const {spawn, spawnSync} = require('node:child_process');
+const {assert, sleep, findFreePort, createIsolatedElectronEnv, configureIsolatedProviderPort, waitForDebugger, pickPageTarget, CdpClient} = require('./cdp-smoke-utils');
+const {createPdfFixture} = require('./knowledge-pdf-fixture');
+const repoRoot = path.resolve(__dirname, '..', '..');
+const outputDir = path.join(repoRoot, 'output', 'knowledge-rich-import');
+const prefix = 'knowledge-rich-ui-';
+
+async function main() {
+  let calls = 0, visionCalls = 0;
+  const visionContexts = [];
+  const llm = http.createServer(async (request, response) => {
+    let text = '';
+    for await (const chunk of request) text += chunk;
+    if (!request.url.includes('chat/completions')) {
+      response.setHeader('Content-Type', 'application/json');
+      response.end(JSON.stringify({data: [{id: 'knowledge-test-model', object: 'model'}]})); return;
+    }
+    calls++;
+    const body = JSON.parse(text);
+    if (Array.isArray(body.messages.at(-1).content)) {
+      visionCalls++;
+      const content = body.messages.at(-1).content;
+      const context = JSON.parse(content.find((part) => part.type === 'text').text);
+      visionContexts.push(context);
+      assert(content.some((part) => part.type === 'image_url' && part.image_url.url.startsWith('data:image/jpeg;base64,')),'actual VLM image payload');
+      response.setHeader('Content-Type','application/json');
+      response.end(JSON.stringify({choices:[{message:{role:'assistant',content:JSON.stringify({schemaVersion:1,occurrenceId:context.occurrenceId,
+        description:'검증 이미지의 파란색 영역입니다.',visibleText:'테스트 이미지 판독 결과',uncertainties:['실제 모델의 판독 품질은 별도 확인이 필요합니다.']})},finish_reason:'stop'}]}));
+      return;
+    }
+    const prompt = JSON.parse(body.messages[body.messages.length - 1].content.split('\nYour previous')[0]);
+    const half = Math.max(1, Math.floor(prompt.core.length / 2));
+    const groups = [prompt.core.slice(0, half), prompt.core.slice(half)].filter((group) => group.length);
+    const plan = {schemaVersion: 1, windowId: prompt.windowId, sections: groups.map((group, index) => ({
+      title: index ? '복구와 운영' : '시스템 구성', summary: '검증용 분할 요약', tags: ['운영'],
+      startBlockId: group[0].id, endBlockId: group[group.length - 1].id
+    }))};
+    response.setHeader('Content-Type', 'application/json');
+    response.end(JSON.stringify({choices: [{message: {role: 'assistant', content: JSON.stringify(plan)}, finish_reason: 'stop'}], usage: {prompt_tokens: 100, completion_tokens: 80}}));
+  });
+  await new Promise<void>((resolve) => llm.listen(0, '127.0.0.1', resolve));
+  const port = await findFreePort();
+  const isolated = await createIsolatedElectronEnv(prefix);
+  await configureIsolatedProviderPort(isolated.dataRoot, {upstreamBaseUrl: 'http://127.0.0.1:' + llm.address().port + '/v1', upstreamModel: 'knowledge-test-model'});
+  const png = await require('sharp')({create: {width: 240, height: 120, channels: 3, background: '#468ac4'}}).png().toBuffer();
+  const html = '<h1>시스템 운영 가이드</h1><p>배포 전에 저장 상태를 확인합니다.</p><p><img alt="시스템 구성도" src="data:image/png;base64,' + png.toString('base64') + '"></p><p>Figure 1 시스템 구성도</p><h2>복구 절차</h2><p>백업을 복원한 뒤 무결성을 확인합니다.</p><h2>점검</h2><p>오류 로그와 검색 반영 상태를 확인합니다.</p>';
+  const child = spawn(require('electron'), ['--remote-debugging-port=' + port, '--disable-gpu', '--disable-renderer-backgrounding', '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows', '.'], {
+    cwd: repoRoot, env: {...isolated.env, ELECTRON_DISABLE_SECURITY_WARNINGS: '1'}, windowsHide: true, stdio: ['ignore','pipe','pipe']
+  });
+  let stderr = '', client;
+  child.stderr.on('data', (chunk) => {stderr = (stderr + chunk).slice(-15000);});
+  fs.mkdirSync(outputDir, {recursive: true});
+  const exceptions = [], consoleErrors = [];
+  async function waitFor(expression, label, timeoutMs = 30000) {
+    const end = Date.now() + timeoutMs;
+    while (Date.now() < end) {
+      if (await client.evaluate(expression).catch(() => false)) return;
+      await sleep(150);
+    }
+    const details = await client.evaluate("document.querySelector('dialog[open]')?.innerText || document.body.innerText.slice(-1000)").catch(() => '');
+    throw new Error(label + ':' + details);
+  }
+  async function capture(name) {
+    const shot = await client.send('Page.captureScreenshot', {format: 'png', captureBeyondViewport: false});
+    fs.writeFileSync(path.join(outputDir, name), Buffer.from(shot.data, 'base64'));
+  }
+  async function checkLazyImages(selector, expected) {
+    assert(await client.evaluate('document.querySelectorAll(' + JSON.stringify(selector) + ').length') === expected,'image occurrence count');
+    for (let i = 0; i < expected; i++) {
+      const host = 'document.querySelectorAll(' + JSON.stringify(selector) + ')[' + i + ']';
+      await client.evaluate(host + '.scrollIntoView({block:"center"})');
+      await waitFor('Boolean(' + host + '.querySelector("img")?.naturalWidth)','lazy image ' + i);
+    }
+    await client.evaluate('document.querySelector(' + JSON.stringify(selector) + ').scrollIntoView({block:"center"})');
+    await waitFor('Boolean(document.querySelector(' + JSON.stringify(selector) + ').querySelector("img")?.naturalWidth)','first image revisit');
+  }
+  try {
+    await waitForDebugger(port);
+    const page = await pickPageTarget(port); client = new CdpClient(page.webSocketDebuggerUrl); await client.connect();
+    client.ws.addEventListener('message', (event) => {
+      const value = JSON.parse(String(event.data));
+      if (value.method === 'Runtime.exceptionThrown') exceptions.push(value.params.exceptionDetails?.text || 'exception');
+      if (value.method === 'Runtime.consoleAPICalled' && value.params.type === 'error') consoleErrors.push(value.params.args.map((arg) => arg.value || arg.description).join(' '));
+    });
+    await client.send('Runtime.enable'); await client.send('Page.enable');
+    await client.send('Page.bringToFront');
+    await waitFor("Boolean(window.appApi && document.querySelector('#menu [data-view=\"knowledge\"]'))", 'startup');
+    await client.send('Emulation.setDeviceMetricsOverride', {width: 1360, height: 940, deviceScaleFactor: 1, mobile: false});
+    await client.evaluate("document.querySelector('#menu [data-view=\"knowledge\"]').click()");
+    await waitFor("Boolean(document.querySelector('[data-knowledge-rich-import]'))", 'knowledge');
+    await client.evaluate("document.querySelector('[data-knowledge-rich-import]').click()");
+    await waitFor("Boolean(document.querySelector('dialog[open] [data-rich-paste]'))", 'import dialog');
+    await client.evaluate(`(() => {
+      const transfer = new DataTransfer(); transfer.setData('text/html', ${JSON.stringify(html)}); transfer.setData('text/plain', '시스템 운영 가이드');
+      const field = document.querySelector('[data-rich-paste]'); field.focus();
+      field.dispatchEvent(new ClipboardEvent('paste', {clipboardData: transfer, bubbles: true, cancelable: true}));
+      document.querySelector('[data-rich-action="paste"]').click();
+    })()`);
+    await waitFor("Boolean(document.querySelector('[data-rich-action=\"save-source\"]'))", 'input extraction', 60000);
+    await capture('input-review-initial.png');
+    await waitFor("Boolean(document.querySelector('[data-rich-preview] img')?.naturalWidth)", 'stored image preview');
+    await capture('input-review-desktop.png');
+    await client.evaluate("document.querySelector('[data-rich-action=\"save-source\"]').click()");
+    await waitFor("document.querySelectorAll('[data-rich-item]').length >= 2", 'LLM split review', 60000);
+    assert(calls > 0, 'configured LLM must be called');
+    await capture('split-review-desktop.png');
+    await client.evaluate(`(() => {
+      const field = document.querySelector('[data-rich-field="body"]');
+      field.value += '\\n\\n검토 후 보충한 설명입니다.';
+      field.dispatchEvent(new Event('input', {bubbles: true}));
+      document.querySelector('[data-rich-action="apply"]').click();
+    })()`);
+    await waitFor("Boolean(document.querySelector('[data-rich-action=\"confirm-edit\"]'))", 'edit confirmation');
+    await client.evaluate("document.querySelector('[data-rich-action=\"confirm-edit\"]').click()");
+    await waitFor("!document.querySelector('[data-rich-action=\"confirm-edit\"]')", 'confirmation saved');
+    await client.send('Emulation.setDeviceMetricsOverride', {width: 390, height: 844, deviceScaleFactor: 1, mobile: false});
+    await capture('split-review-mobile.png');
+    const overflow = await client.evaluate("document.querySelector('dialog[open]').scrollWidth - document.querySelector('dialog[open]').clientWidth");
+    assert(overflow <= 2, 'mobile horizontal overflow');
+    await client.send('Emulation.setDeviceMetricsOverride', {width: 1360, height: 940, deviceScaleFactor: 1, mobile: false});
+    await client.evaluate("document.querySelector('[data-rich-action=\"apply\"]').click()");
+    await waitFor("Boolean(document.querySelector('[data-rich-open]'))", 'atomic save');
+    const results = await client.evaluate("window.appApi.knowledgeListImports()");
+    assert(results[0].state === 'committed' && results[0].receipt.wikiIds.length >= 2, 'committed receipt');
+    await client.evaluate("document.querySelector('[data-rich-action=\"close\"]').click(); document.querySelector('[data-knowledge-asset-library]').click()");
+    await waitFor("Boolean(document.querySelector('[data-asset-preview]'))", 'asset cards');
+    await capture('image-library-initial.png');
+    await waitFor("Boolean(document.querySelector('[data-asset-preview] img')?.naturalWidth)", 'asset library');
+    await capture('image-library-desktop.png');
+    await client.evaluate("document.querySelector('[data-theme-toggle]').click()");
+    await sleep(250);
+    await capture('image-library-light.png');
+    await client.evaluate("document.querySelector('[data-theme-toggle]').click()");
+    await client.evaluate("document.querySelector('[data-asset-action=\"close\"]').click()");
+    await waitFor("document.querySelector('#knowledgeHeaderMeta')?.textContent.includes('2 Wiki')", 'saved document count refresh');
+    await client.evaluate('window.__knowledgeSmokeBeforeReload = true');
+    await client.send('Page.reload');
+    await waitFor("window.__knowledgeSmokeBeforeReload !== true && Boolean(window.appApi && document.querySelector('#menu [data-view=\"knowledge\"]'))", 'restart renderer');
+    const persisted = await client.evaluate("window.appApi.knowledgeListImports()");
+    assert(persisted[0].receipt.wikiIds.length === results[0].receipt.wikiIds.length, 'durable session receipt');
+    await client.evaluate("document.querySelector('#menu [data-view=\"knowledge\"]').click()");
+    await waitFor("Boolean(document.querySelector('[data-knowledge-rich-import]'))", 'reload knowledge');
+    await client.evaluate("document.querySelector('[data-knowledge-rich-import]').click()");
+    await waitFor("Boolean(document.querySelector('[data-rich-paste]'))", 'separate clipboard input');
+    await client.evaluate(`(() => {
+      const transfer = new DataTransfer();
+      transfer.setData('text/plain', '이미지와 함께 보존할 텍스트');
+      transfer.items.add(new File([Uint8Array.from(atob(${JSON.stringify(png.toString('base64'))}), c => c.charCodeAt(0))], 'clipboard.png', {type: 'image/png'}));
+      document.querySelector('[data-rich-paste]').dispatchEvent(new ClipboardEvent('paste', {clipboardData: transfer, bubbles: true, cancelable: true}));
+      document.querySelector('[data-rich-action="paste"]').click();
+    })()`);
+    await waitFor("Boolean(document.querySelector('[data-rich-action=\"save-source\"]'))", 'clipboard text and image extraction');
+    await capture('clipboard-separate-payloads.png');
+    await waitFor("Boolean(document.querySelector('[data-rich-preview] img')?.naturalWidth)", 'separate clipboard image');
+    const separate = await client.evaluate("document.querySelector('dialog[open]').innerText");
+    assert(separate.includes('이미지와 함께 보존할 텍스트') && separate.includes('이미지 위치 정보가 없어'), 'separate payload text retained with position warning');
+    await client.evaluate("document.querySelector('[data-rich-action=\"new\"]').click()");
+    await waitFor("Boolean(document.querySelector('[data-rich-url]'))",'URL input');
+    await capture('pdf-url-input.png');
+    await client.evaluate(`(() => {
+      const field = document.querySelector('[data-rich-url]');
+      field.value = 'http://127.0.0.1/private.pdf'; field.dispatchEvent(new Event('input',{bubbles:true}));
+      document.querySelector('[data-rich-action="url"]').click();
+    })()`);
+    await waitFor("document.querySelector('dialog[open] [role=alert]')?.textContent.includes('사설 네트워크')",'URL failure recovery');
+    await capture('url-error-recovery.png');
+    await client.evaluate(`(() => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([Uint8Array.from(atob(${JSON.stringify(createPdfFixture().toString('base64'))}), c => c.charCodeAt(0))], 'pdf-fixture.pdf', {type:'application/pdf'}));
+      const field = document.querySelector('[data-rich-file]'); field.files = transfer.files; field.dispatchEvent(new Event('change',{bubbles:true}));
+    })()`);
+    await waitFor("Boolean(document.querySelector('[data-rich-action=\"save-source\"]'))",'PDF UI extraction',60000);
+    await checkLazyImages('[data-rich-preview] .knowledge-managed-image',4);
+    const pdfReview = await client.evaluate("document.querySelector('dialog[open]').innerText");
+    assert(pdfReview.includes('PDF 2페이지') && pdfReview.includes('OCR') && pdfReview.includes('PDF import fixture'),'PDF page/text/OCR notice');
+    await capture('pdf-input-review-desktop.png');
+    await client.send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});
+    await capture('pdf-input-review-mobile.png');
+    assert(await client.evaluate("document.querySelector('dialog[open]').scrollWidth - document.querySelector('dialog[open]').clientWidth") <= 2,'PDF mobile overflow');
+    await client.send('Emulation.setDeviceMetricsOverride',{width:1360,height:940,deviceScaleFactor:1,mobile:false});
+    await client.evaluate(`(() => {
+      document.querySelector('[data-rich-extraction-accept]').click();
+      const mode = document.querySelector('[data-rich-mode]'); mode.value = 'structure'; mode.dispatchEvent(new Event('change',{bubbles:true}));
+      document.querySelector('[data-rich-action="save-source"]').click();
+    })()`);
+    await waitFor("Boolean(document.querySelector('[data-rich-action=\"apply\"]'))",'PDF split review',60000);
+    await client.evaluate("document.querySelector('[data-rich-action=\"apply\"]').click()");
+    await waitFor("Boolean(document.querySelector('[data-rich-open]'))",'PDF save',60000);
+    await client.evaluate("document.querySelector('[data-rich-action=\"close\"]').click(); document.querySelector('[data-knowledge-asset-library]').click()");
+    await waitFor("Array.from(document.querySelectorAll('.knowledge-asset-card')).filter(card => card.innerText.includes('영역 추출')).length === 4",'PDF asset provenance');
+    await checkLazyImages('[data-asset-preview] .knowledge-managed-image',5);
+    await capture('pdf-image-library.png');
+    await client.evaluate("document.querySelector('[data-asset-action=\"close\"]').click(); document.querySelector('[data-knowledge-rich-import]').click()");
+    await waitFor("Boolean(document.querySelector('[data-rich-action=\"new\"]'))",'open after PDF');
+    await client.evaluate("document.querySelector('[data-rich-action=\"new\"]').click()");
+    await waitFor("Boolean(document.querySelector('[data-rich-file]'))",'image Source input');
+    await client.evaluate(`(() => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([Uint8Array.from(atob(${JSON.stringify(png.toString('base64'))}),c => c.charCodeAt(0))],'source-image.png',{type:'image/png'}));
+      const field = document.querySelector('[data-rich-file]'); field.files = transfer.files; field.dispatchEvent(new Event('change',{bubbles:true}));
+    })()`);
+    await waitFor("Boolean(document.querySelector('[data-rich-source-tags]'))",'image Source review',60000);
+    const callsBeforeSource = visionCalls;
+    await client.evaluate(`(() => {
+      const tags = document.querySelector('[data-rich-source-tags]'); tags.value = 'UI 검증, 시스템'; tags.dispatchEvent(new Event('input',{bubbles:true}));
+      const choice = document.querySelector('[data-rich-organization]'); choice.value = 'source_only'; choice.dispatchEvent(new Event('change',{bubbles:true}));
+      document.querySelector('[data-rich-action="save-source"]').click();
+    })()`);
+    await waitFor("Boolean(document.querySelector('[data-rich-action=\"from-source\"]'))",'image Source saved');
+    assert(visionCalls === callsBeforeSource,'Source-only storage must not call VLM');
+    await client.evaluate("document.querySelector('[data-rich-open]').click()");
+    await waitFor("Boolean(document.querySelector('[data-wiki-materialize], [data-wiki-save-and-materialize]'))",'Source Wiki action');
+    await capture('image-source-before-wiki.png');
+    await client.evaluate("document.querySelector('[data-wiki-materialize], [data-wiki-save-and-materialize]').click()");
+    await waitFor("Boolean(document.querySelector('dialog[open] [data-rich-action=\"resume\"]'))",'existing image Source generation');
+    await client.evaluate("document.querySelector('[data-rich-action=\"resume\"]').click()");
+    await waitFor("Boolean(document.querySelector('[data-rich-action=\"apply\"]'))",'VLM Wiki draft',60000);
+    assert(visionCalls === callsBeforeSource+1,'image read only during Wiki generation');
+    assert(visionContexts.at(-1).tags.includes('UI 검증'),'Source tags sent to VLM');
+    assert(await client.evaluate("document.querySelector('[data-rich-field=\"body\"]').value.includes('검증 이미지의 파란색')"),'generated image description in Wiki body');
+    await client.evaluate("document.querySelector('[data-rich-action=\"preview\"]').click()");
+    await waitFor("Boolean(document.querySelector('[data-rich-preview] .knowledge-managed-image'))",'VLM Wiki image retained');
+    await capture('image-wiki-review.png');
+    await client.evaluate("document.querySelector('[data-rich-action=\"apply\"]').click()");
+    await waitFor("Boolean(document.querySelector('[data-rich-action=\"confirm-edit\"]'))",'AI content review required');
+    await client.evaluate("document.querySelector('[data-rich-action=\"confirm-edit\"]').click()");
+    await waitFor("!document.querySelector('[data-rich-action=\"confirm-edit\"]')",'AI review accepted');
+    await client.evaluate("document.querySelector('[data-rich-action=\"apply\"]').click()");
+    await waitFor("Boolean(document.querySelector('[data-rich-open]'))",'image Wiki saved');
+    assert(exceptions.length === 0, 'renderer exceptions:' + exceptions.join(','));
+    assert(consoleErrors.length === 0, 'renderer console errors:' + consoleErrors.join(','));
+    fs.writeFileSync(path.join(outputDir, 'evidence.json'), JSON.stringify({ok: true, browserPlugin: 'Browser plugin not available; existing Electron CDP harness used', llm: 'local contract fixture', calls,visionCalls,imageSourceToWiki:true, exceptions, consoleErrors, images: 1, pdfPages:2, pdfFigures:4, urlErrorRecovery:true, wikiPages: results[0].receipt.wikiIds.length, mobileOverflow: overflow}, null, 2));
+    console.log(JSON.stringify({ok: true, suite: 'knowledge-rich-import-ui', calls, pages: results[0].receipt.wikiIds.length, exceptions, consoleErrors, outputDir}));
+  } catch (error) {
+    if (client) await capture('failure.png').catch(() => {});
+    console.error(stderr);
+    throw error;
+  } finally {
+    client?.close();
+    if (child.exitCode === null) {
+      if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {windowsHide: true, stdio: 'ignore'});
+      else child.kill('SIGTERM');
+    }
+    await new Promise<void>((resolve) => llm.close(() => resolve()));
+    const resolved = path.resolve(isolated.portableDir);
+    assert(resolved.startsWith(path.resolve(os.tmpdir()) + path.sep) && path.basename(resolved).startsWith(prefix), 'cleanup containment');
+    for (let attempt = 0; attempt < 10; attempt++) {
+      try {fs.rmSync(resolved, {recursive: true, force: true}); break;} catch {await sleep(300);}
+    }
+  }
+}
+main().catch((error) => {console.error('SMOKE FAIL:', error.stack || error); process.exitCode = 1;});

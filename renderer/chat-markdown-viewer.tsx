@@ -11,6 +11,7 @@ import rehypeAutolinkHeadings from 'rehype-autolink-headings';
 import rehypeHighlight from 'rehype-highlight';
 import mermaid from 'mermaid';
 import DOMPurify from 'dompurify';
+import { KnowledgeAssetImage, KnowledgeAssetOwner } from './knowledge-asset-image';
 
 const { parseThinkTaggedContent } = require('../src/thinkingContent');
 const viewers = new WeakMap();
@@ -25,7 +26,8 @@ const MARKDOWN_HTML_SANITIZE_SCHEMA = {
   tagNames: [...(defaultSchema.tagNames || []), 'mark'],
   protocols: {
     ...(defaultSchema.protocols || {}),
-    href: [...(defaultSchema.protocols?.href || []), 'rag-citation']
+    href: [...(defaultSchema.protocols?.href || []), 'rag-citation'],
+    src: [...(defaultSchema.protocols?.src || []), 'kb-asset']
   }
 };
 const REHYPE_PLUGINS = [
@@ -615,8 +617,9 @@ function createRemarkPlugins(citationMap) {
     : REMARK_PLUGINS;
 }
 
-function markdownUrlTransform(url) {
+function markdownUrlTransform(url, key?, node?) {
   const value = String(url || '');
+  if (key === 'src' && node?.tagName === 'img' && /^kb-asset:[a-f0-9]{64}$/.test(value)) return value;
   if (value.startsWith(CITATION_LINK_PREFIX)) return value;
   return defaultUrlTransform(value);
 }
@@ -1562,6 +1565,7 @@ function MarkdownTable({ children, ...rest }) {
 
 function MarkdownImage({ src, alt, ...rest }) {
   const imageUrl = String(src || '').trim();
+  if (/^kb-asset:[a-f0-9]{64}$/.test(imageUrl)) return <KnowledgeAssetImage blobId={imageUrl.slice(9)} alt={alt} />;
   const embedded = /^(data:image\/|blob:)/i.test(imageUrl);
   if (!embedded) {
     return (
@@ -2014,6 +2018,7 @@ function renderConversationElement(payload, layoutTier) {
 
 function renderMarkdownElement(payload, layoutTier) {
   return (
+    <KnowledgeAssetOwner.Provider value={payload.assetOwner || null}>
     <MarkdownDocumentView
       content={payload.content}
       emptyText={payload.emptyText}
@@ -2021,6 +2026,7 @@ function renderMarkdownElement(payload, layoutTier) {
       messageKey={payload.messageKey}
       layoutTier={layoutTier}
     />
+    </KnowledgeAssetOwner.Provider>
   );
 }
 
@@ -2107,7 +2113,8 @@ function renderMarkdown(container, payload = {}) {
     content: String(payload.content || ''),
     emptyText: payload.emptyText,
     citations: payload.citations,
-    messageKey: payload.messageKey
+    messageKey: payload.messageKey,
+    assetOwner: payload.assetOwner
   };
   applyResponsiveLayout(container);
   viewer.render({ preserveScroll: true });

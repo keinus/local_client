@@ -36,6 +36,10 @@ raw source -> reviewed Wiki -> cited answer -> reusable archive
 
 Knowledge에서 raw source를 추가하고, Markdown folder를 가져오고, KB ZIP으로 내보내거나 복원합니다. Source의 고정 identity와 현재 본문을 유지하고, 필요한 자료만 Wiki page로 승격합니다.
 
+`문서 가져오기 · 분할`에서는 긴 텍스트, Word DOCX, PDF와 공개 HTTP/HTTPS 문서 주소를 가져옵니다. PDF 본문과 그림 영역을 분리하고, Word 클립보드가 제공한 이미지도 함께 보관합니다. 여러 Wiki 초안을 LLM 의미 분할 또는 구조 기준으로 만든 뒤 편집·검토하여 한 번에 저장합니다. `관리 → 이미지 관리`에서 사용 위치, PDF 페이지, 설명, 교체, 이미지 내려받기를 관리합니다. 이미지·원본 파일·원문 스냅샷은 v3 KB ZIP에 포함됩니다. 스캔 PDF는 OCR 없이 페이지 이미지로 보관합니다. [입력 한도와 호환 범위](./manual.md#word이미지-가져오기와-여러-kb로-분할)를 확인하세요.
+
+이미지 파일도 태그와 함께 Source로 저장할 수 있습니다. Source 저장 시 모델을 호출하지 않고, **Wiki 생성 시** 기존 upstream 이미지 입력 모델에 실제 이미지·태그·캡션·주변 본문을 전달해 설명과 판독 텍스트를 생성합니다. 결과를 검토·승인하면 원본 이미지 연결과 함께 Wiki에 저장합니다. Source 화면의 Wiki 생성 버튼과 가져오기 완료 화면의 `이 Source로 Wiki 생성`에서 사용할 수 있습니다. 이미지 요청 한도는 `wiki.imageAnalysisMaxRequestBytes`(기본 4 MiB, 32 KiB–8 MiB)입니다.
+
 ### 2. 정리한다
 
 raw source는 직접 Wiki 변경안으로 만들거나 LLM materialize로 정리합니다. LLM materialize는 Raw Source 하나에서 RAG용 Markdown 초안 하나를 만들고, 주요 내용은 보존하면서 문맥과 구조를 다시 구성합니다. 사용자는 제목·요약·태그·본문을 편집한 뒤 `반영`하며, 기존 Wiki가 있으면 초안 내용으로 전체 교체됩니다. Raw Source의 현재 본문은 이 과정에서 바뀌지 않습니다.
@@ -87,9 +91,10 @@ Base URL에는 endpoint를 제외한 upstream 서버 기준 URL을 입력합니�
 
 ### 4. 자료 추가
 
-Knowledge에서 자료를 넣는 방법은 네 가지입니다.
+Knowledge에서 자료를 넣는 방법은 다음과 같습니다.
 
 - `Sources`에서 raw source를 직접 추가합니다.
+- `문서 가져오기 · 분할`에서 PDF·Word·텍스트·이미지와 인터넷 문서 주소를 가져와 여러 Wiki 초안을 만듭니다.
 - raw source를 선택해 직접 Wiki page 변경안을 만들고 검토 후 적용합니다.
 - Markdown folder import로 `.md` 파일들을 Wiki page로 가져옵니다.
 - KB ZIP export/import로 raw source, Wiki Markdown, metadata, source link를 백업하고 복원합니다.

@@ -60,10 +60,12 @@ function createKnowledgeView(dependencies: any = {}) {
               <button type="button" class="secondary knowledge-list-toggle" data-knowledge-open-document-list aria-expanded="false"><span class="wiki-ui-icon" aria-hidden="true">&#xE8FD;</span><span>지식 탐색</span></button>
               <button type="button" class="secondary knowledge-context-toggle" data-knowledge-open-context aria-expanded="false"><span class="wiki-ui-icon" aria-hidden="true">&#xE713;</span><span>문맥</span></button>
               <button type="button" data-knowledge-add-data><span class="wiki-ui-icon" aria-hidden="true">&#xE710;</span><span>지식 추가</span></button>
+              <button type="button" class="secondary" data-knowledge-rich-import aria-label="문서 가져오기 · 분할" title="문서 가져오기 · 분할"><span class="wiki-ui-icon" aria-hidden="true">&#xE8B5;</span><span>문서 가져오기 · 분할</span></button>
               <details class="knowledge-mobile-utility-actions">
                 <summary aria-label="Knowledge 관리" title="KB 관리"><span class="wiki-ui-icon" aria-hidden="true">&#xE712;</span><span>관리</span></summary>
                 <div class="knowledge-more-popover">
                   <button type="button" class="secondary" data-kb-export-zip>KB ZIP 내보내기</button>
+                  <button type="button" class="secondary" data-knowledge-asset-library>이미지 관리</button>
                   <button type="button" class="secondary" data-wiki-refresh="all">새로고침</button>
                 </div>
               </details>
@@ -457,6 +459,7 @@ function createKnowledgeView(dependencies: any = {}) {
       if (window.ChatMarkdownViewer?.renderMarkdown) {
         window.ChatMarkdownViewer.renderMarkdown(host, {
           content: markdown,
+          assetOwner: doc?.id ? {docId: doc.id} : null,
           emptyText: '본문이 없습니다.',
           citations: buildMarkdownCitationMap(markdown),
           messageKey: String(doc?.path || host.dataset.wikiMarkdownDoc || 'wiki-doc')

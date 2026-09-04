@@ -40,6 +40,7 @@ const { kbZipError, readZipArchive, writeZipArchive } = require('./wiki/kbZipCod
 const DEFAULT_WIKI_CONFIG = Object.freeze({
   databaseFile: 'llm_wiki.sqlite',
   maxRawSourceChars: 40000,
+  richImportEnabled: true,
   maxWikiPageChars: 40000,
   queryMaxPages: 8,
   bm25Limit: 40,
@@ -1037,6 +1038,7 @@ function rebuildClaimsAndEvidence(db, doc, claimsInput, evidenceInput) {
 }
 
 function upsertAssets(db, doc) {
+  require('./knowledge/assetStore').reconcileDocumentAssets(db, doc);
   const now = isoNow();
   db.prepare('DELETE FROM wiki_assets WHERE owner_doc_id = ?').run(doc.id);
   const insert = db.prepare(
@@ -5929,6 +5931,7 @@ function applyWikiChangeSet(dataRoot, input: any = {}, config = {}) {
     const tx = db.transaction(() => {
       const changeSet = hydrateWikiChangeSet(db, id);
       if (!changeSet) throw new Error(`wiki_change_set_not_found:${id}`);
+      if (Number(changeSet.format_version || 1) !== 1) throw new Error('knowledge_split_review_required');
       if (changeSet.status === 'applied') {
         return { ok: true, changeSetId: id, status: 'applied', appliedDocs: [], conflicts: [], alreadyApplied: true };
       }
@@ -6640,6 +6643,9 @@ function kbDocManifest(row) {
 function exportKbZip(dataRoot, input: any = {}, config = {}) {
   const zipPath = String(input.zipPath || input.zip_path || '').trim();
   if (!zipPath) throw new Error('zip_path_required');
+  if (!input.legacyOnly && require('./knowledge/kbArchiveV3').hasRichContent(openWikiDb(dataRoot, config))) {
+    return require('./knowledge/kbArchiveV3').exportArchive(dataRoot, input, config);
+  }
   return withDb(dataRoot, config, (db) => {
     const docs = db.prepare("SELECT * FROM wiki_docs WHERE status != 'archived' AND (path = 'schema.md' OR path LIKE 'raw/%' OR path LIKE 'wiki/%') ORDER BY path").all();
     const docIds = docs.map((doc) => doc.id);
@@ -6953,6 +6959,9 @@ function docsForKbLayer(manifest, layer) {
 function importKbZip(dataRoot, input: any = {}, config = {}) {
   const zipPath = String(input.zipPath || input.zip_path || '').trim();
   if (!zipPath) throw new Error('zip_path_required');
+  if (require('./knowledge/kbArchiveV3').isV3Archive(zipPath)) {
+    return require('./knowledge/kbArchiveV3').importArchive(dataRoot, input, config);
+  }
   const conflictPolicy = normalizeKbImportConflictPolicy(input);
   const shouldCancel = typeof input.shouldCancel === 'function' ? input.shouldCancel : null;
   const onStatus = typeof input.onStatus === 'function' ? input.onStatus : null;
@@ -8185,6 +8194,10 @@ function wikiStats(dataRoot, config: any = {}) {
 }
 
 module.exports = {
+  knowledgeStoreInternals: {
+    openWikiDb, insertDocRow, updateDocRow, getDocById, createWikiChangeSetInDb,
+    rebuildWikiIndex, appendEvent, appendLog, importKbFolderRows
+  },
   DEFAULT_WIKI_CONFIG,
   wikiDbPath,
   initWiki,

@@ -6,6 +6,8 @@ const { createKnowledgeEditor } = require('./editor');
 const { createKnowledgeEditorFind } = require('./editor-find');
 const { createKnowledgeImport } = require('./import');
 const { createKnowledgeAddData } = require('./add-data');
+const { createKnowledgeRichImport } = require('./rich-import');
+const { createKnowledgeAssetLibrary } = require('./asset-library');
 const { createKnowledgeCatalog } = require('./catalog');
 const { createKnowledgeView } = require('./view');
 const { createKnowledgeController } = require('./controller');
@@ -222,6 +224,7 @@ function createKnowledgeFeature(dependencies: any = {}) {
     withUiBusy: dependencies.withUiBusy,
     jobService: dependencies.jobService,
     callbacks: {
+      generateImageSourceWiki: (doc) => richImport.openFromSource(doc),
       formatNumber: dependencies.formatNumber,
       setInfo: dependencies.setInfo,
       setView: dependencies.setView,
@@ -234,6 +237,8 @@ function createKnowledgeFeature(dependencies: any = {}) {
   });
 
   function bindKnowledgeFeatureEvents() {
+    richImport.bind(document.getElementById('view-knowledge'));
+    assetLibrary.bind(document.getElementById('view-knowledge'));
     editorFind.bind(document.getElementById('view-knowledge'));
     return bindKnowledgeEvents({
       host: document.getElementById('view-knowledge'),
@@ -332,6 +337,14 @@ function createKnowledgeFeature(dependencies: any = {}) {
     });
   }
 
+  const richImport = createKnowledgeRichImport({
+    getAppApi: dependencies.getAppApi, refresh: () => controller.refreshStats(),
+    openDocument: (docPath) => controller.openDocument(docPath)
+  });
+  const assetLibrary = createKnowledgeAssetLibrary({
+    getAppApi: dependencies.getAppApi, refresh: () => controller.refreshStats(),
+    openDocument: (docPath) => controller.openDocument(docPath)
+  });
   return {
     mount: view.mount,
     render: view.render,

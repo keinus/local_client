@@ -22,6 +22,8 @@ function main() {
     'workspace/history-compaction-summary-recent.system.md',
     'context/rag-intro.system.md',
     'wiki/materialize-source.system.md',
+    'wiki/split-plan.system.md',
+    'wiki/image-analysis.system.md',
     'wiki/materialize-source.user.md',
     'wiki/materialize-chunk.system.md',
     'wiki/edit-page.system.md',

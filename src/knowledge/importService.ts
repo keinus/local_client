@@ -1,0 +1,580 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const { LIMITS, fail, hash, id, now, json, revision, boundedText, checkAbort, managedImages } = require('./contracts');
+const { ensureKnowledgeSchema } = require('./schema');
+const { putBlob, readBlob, objectPath, addRef, readyBlob, previewAsset, listAssets, authorizeAsset } = require('./assetStore');
+const { documentIr, sliceBlocks } = require('./documentIr');
+const { semanticSplitPlan } = require('./semanticSplitPlanner');
+const { analyzeImages, withImageDescriptions, planningDescriptions, fitGeneratedSections } = require('./imageAnalysis');
+const { validateDraft } = require('./coverageValidator');
+const { createProcessRpc } = require('./processRpc');
+const wiki = require('../wikiStore');
+const store = wiki.knowledgeStoreInternals;
+
+async function createImportService(root, config: any = {}, dependencies: any = {}) {
+  const db = store.openWikiDb(root, config);
+  db.pragma('synchronous = FULL');
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='knowledge_schema_migrations'").get()) {
+    const backup = path.join(root, 'backups');
+    fs.mkdirSync(backup, {recursive: true});
+    await db.backup(path.join(backup, 'before-knowledge-v1-' + Date.now() + '.sqlite'));
+  }
+  ensureKnowledgeSchema(db);
+  const owner = id('worker');
+  const lease = db.transaction(() => {
+    const old = db.prepare("SELECT * FROM wiki_import_lease WHERE name='writer'").get();
+    if (old && old.until_ms > Date.now()) fail('knowledge_writer_busy');
+    const epoch = (old?.epoch || 0) + 1;
+    db.prepare("INSERT OR REPLACE INTO wiki_import_lease VALUES('writer',?,?,?)").run(owner, epoch, Date.now() + LIMITS.leaseMs);
+    db.prepare("UPDATE wiki_import_sessions SET state='paused',error_code='knowledge_interrupted',updated_at=? WHERE state IN ('extracting','planning','applying')").run(now());
+    return epoch;
+  }).immediate();
+  const controllers = new Map<string, AbortController>();
+  const progress = new Map();
+  const maxChars = Math.max(1000, Math.min(200000, Number(config.wiki?.maxWikiPageChars || config.maxWikiPageChars || 40000)));
+  const imageRequestBytes = Number((config.wiki || config).imageAnalysisMaxRequestBytes || 4 * 1024 * 1024);
+  function sourceContext(doc) {
+    return {title:doc.title,tags:json(doc.tags_json,[])};
+  }
+  function checkSource(session, contextHash = '') {
+    const snapshot = db.prepare('SELECT * FROM wiki_source_snapshots WHERE id=?').get(session.snapshot_id);
+    if (!snapshot) fail('knowledge_snapshot_missing');
+    const doc = store.getDocById(db,snapshot.source_doc_id || '');
+    if (!doc || doc.layer !== 'raw' || doc.source_revision !== snapshot.source_revision || doc.content_hash !== snapshot.source_content_hash ||
+        (contextHash && hash(JSON.stringify(sourceContext(doc))) !== contextHash)) fail('knowledge_source_changed');
+    return doc;
+  }
+  let stopped = false;
+  let parserBusy = false;
+  const heartbeat = setInterval(() => {
+    try {
+      const result = db.prepare("UPDATE wiki_import_lease SET until_ms=? WHERE name='writer' AND owner=? AND epoch=?")
+        .run(Date.now() + LIMITS.leaseMs, owner, lease);
+      if (!result.changes) { stopped = true; for (const controller of controllers.values()) controller.abort(); }
+    } catch { for (const controller of controllers.values()) controller.abort(); }
+  }, 5000);
+  heartbeat.unref();
+  function fence() {
+    if (stopped) fail('knowledge_service_stopped');
+    const row = db.prepare("SELECT * FROM wiki_import_lease WHERE name='writer'").get();
+    if (!row || row.owner !== owner || row.epoch !== lease || row.until_ms <= Date.now()) fail('knowledge_writer_lease_lost');
+  }
+  function transaction(fn) { return db.transaction(() => { fence(); return fn(); }).immediate(); }
+  function row(sessionId) {
+    const value = db.prepare('SELECT * FROM wiki_import_sessions WHERE id=?').get(String(sessionId || ''));
+    if (!value) fail('knowledge_session_not_found');
+    return value;
+  }
+  function update(sessionId, patch) {
+    const allowed = ['state','phase','revision','cancel_requested','draft_json','error_code','receipt_json','source_doc_id','snapshot_id','change_set_id'];
+    const keys = Object.keys(patch);
+    if (keys.some((key) => !allowed.includes(key))) fail('knowledge_invalid_session_patch');
+    db.prepare('UPDATE wiki_import_sessions SET ' + keys.map((key) => key + '=?').join(',') + ',updated_at=? WHERE id=?').run(...keys.map((key) => patch[key]), now(), sessionId);
+  }
+  function publicSession(sessionId) {
+    const session = row(sessionId);
+    const draft = json(session.draft_json, {});
+    return {
+      id: session.id, title: json(session.input_json, {}).title, state: session.state, phase: session.phase,
+      original: json(session.input_json, {}).root,
+      revision: session.revision, sourceDocId: session.source_doc_id, snapshotId: session.snapshot_id, changeSetId: session.change_set_id,
+      draft, error: session.error_code, receipt: json(session.receipt_json, {}), progress: progress.get(session.id) || null,
+      updatedAt: session.updated_at
+    };
+  }
+  function sourceData(session) {
+    const snapshot = db.prepare('SELECT * FROM wiki_source_snapshots WHERE id=?').get(session.snapshot_id);
+    if (!snapshot) fail('knowledge_snapshot_missing');
+    const body = readBlob(root, db, snapshot.canonical_blob_id, LIMITS.textBytes).toString('utf8');
+    const ir = json(readBlob(root, db, snapshot.ir_blob_id, 32 * 1024 * 1024).toString('utf8'));
+    if (!ir || hash(body) !== ir.canonicalHash) fail('knowledge_snapshot_corrupt');
+    return {snapshot, body, ir};
+  }
+  function create(input) {
+    fence();
+    if (!input.capture || !Array.isArray(input.attachments || [])) fail('knowledge_capture_required');
+    const members = [input.capture, ...(input.attachments || []).map((a) => a.capture)];
+    if (members.length > LIMITS.images + 1) fail('knowledge_image_count_limit');
+    const metadata = members.map((capture) => {
+      const bytes = fs.readFileSync(capture.file);
+      if (bytes.length !== capture.size || bytes.length > LIMITS.documentBytes) fail('knowledge_capture_size_limit');
+      return {name: capture.name, kind: capture.kind, blobId: putBlob(root, db, bytes), size: bytes.length,
+        ...(capture.source ? {source: capture.source} : {})};
+    });
+    const title = boundedText(String(input.title || metadata[0].name.replace(/\.[^.]+$/, '') || '가져온 문서'), 600, 'title');
+    const attachments = (input.attachments || []).map((a, index) => ({key: boundedText(String(a.key || ''), 2048, 'image_key'), ...metadata[index + 1]}));
+    const captureWarnings: any[] = Array.isArray(input.captureWarnings) ? [...new Set(input.captureWarnings)] : [];
+    if (captureWarnings.some((code) => !['clipboard_image_positions_unknown','clipboard_rtf_not_supported'].includes(code))) fail('knowledge_invalid_capture_warning');
+    const data = {title, root: metadata[0], attachments, captureWarnings};
+    if (attachments.some((attachment) => attachment.kind !== 'image') || (attachments.length && data.root.kind !== 'html')) fail('knowledge_invalid_attachments');
+    if (data.root.kind === 'html' && metadata.reduce((total, member) => total + member.size, 0) > LIMITS.clipboardBytes) fail('knowledge_clipboard_size_limit');
+    const digest = hash(JSON.stringify(data));
+    const requestId = boundedText(String(input.requestId || ''), 100, 'request_id');
+    if (!requestId) fail('knowledge_request_id_required');
+    return transaction(() => {
+      const old = db.prepare('SELECT * FROM wiki_import_sessions WHERE request_id=?').get(requestId);
+      if (old) { if (old.input_digest !== digest) fail('knowledge_request_conflict'); return publicSession(old.id); }
+      const sessionId = id('import');
+      db.prepare("INSERT INTO wiki_import_sessions(id,request_id,input_digest,state,input_json,created_at,updated_at) VALUES(?,?,?,'capturing',?,?,?)")
+        .run(sessionId, requestId, digest, JSON.stringify(data), now(), now());
+      metadata.forEach((member, index) => addRef(db, {session_id: sessionId}, member.blobId, 'original', String(index), {name: member.name, kind: member.kind}));
+      return publicSession(sessionId);
+    });
+  }
+  function createFromSource(input) {
+    fence();
+    const source = store.getDocById(db,String(input.docId || ''));
+    if (!source || source.layer !== 'raw') fail('knowledge_source_required');
+    revision(source.revision,input.expectedRevision);
+    const requestId = boundedText(String(input.requestId || ''),100,'request_id');
+    if (!requestId) fail('knowledge_request_id_required');
+    const inputDigest = hash(JSON.stringify({id:source.id,revision:source.revision,context:sourceContext(source),hash:source.content_hash}));
+    const previous = db.prepare('SELECT * FROM wiki_import_sessions WHERE request_id=?').get(requestId);
+    if (previous) {
+      if (previous.input_digest !== inputDigest) fail('knowledge_request_conflict');
+      return publicSession(previous.id);
+    }
+    const body = source.body_markdown, ir = documentIr(body);
+    for (const image of ir.images) authorizeAsset(db,{docId:source.id},image.blobId);
+    const oldSnapshot = db.prepare('SELECT * FROM wiki_source_snapshots WHERE source_doc_id=? ORDER BY created_at DESC LIMIT 1').get(source.id);
+    const extraction = {...json(oldSnapshot?.extraction_json,{warnings:[],unresolved:[]}),imageCount:ir.images.length,accepted:true};
+    const bodyId = putBlob(root,db,Buffer.from(body),'text/markdown');
+    const irId = putBlob(root,db,Buffer.from(JSON.stringify(ir)),'application/json');
+    const snapshotId = id('snapshot'), sessionId = id('import');
+    const digest = hash(JSON.stringify({bodyId,irId,extraction,inputDigest}));
+    let original = null;
+    const oldRefs = oldSnapshot ? db.prepare("SELECT * FROM wiki_blob_refs WHERE snapshot_id=? AND purpose IN ('original','image')").all(oldSnapshot.id) : [];
+    const originalRef = oldRefs.find((ref) => ref.purpose === 'original' && ref.occurrence_id === '0');
+    if (originalRef) original = {...json(originalRef.metadata_json,{}),blobId:originalRef.blob_id};
+    return transaction(() => {
+      revision(store.getDocById(db,source.id)?.revision,input.expectedRevision);
+      db.prepare('INSERT INTO wiki_source_snapshots VALUES(?,?,?,?,?,?,?,?,?,?)').run(snapshotId,source.id,source.path,source.source_revision,
+        source.content_hash,digest,bodyId,irId,JSON.stringify(extraction),now());
+      addRef(db,{snapshot_id:snapshotId},bodyId,'canonical_markdown','body');
+      addRef(db,{snapshot_id:snapshotId},irId,'canonical_ir','ir');
+      const added = new Set();
+      for (const ref of oldRefs) {
+        addRef(db,{snapshot_id:snapshotId},ref.blob_id,ref.purpose,ref.occurrence_id,json(ref.metadata_json,{}));
+        if (ref.purpose === 'image') added.add(ref.blob_id);
+      }
+      for (const image of ir.images) if (!added.has(image.blobId)) {
+        addRef(db,{snapshot_id:snapshotId},image.blobId,'image',image.blobId); added.add(image.blobId);
+      }
+      db.prepare(`INSERT INTO wiki_import_sessions(id,request_id,input_digest,source_doc_id,snapshot_id,state,phase,input_json,draft_json,created_at,updated_at)
+        VALUES(?,?,?,?,?,'paused','source_saved',?,?,?,?)`).run(sessionId,requestId,inputDigest,source.id,snapshotId,
+          JSON.stringify({title:source.title,root:original,fromSource:true}),JSON.stringify({extraction,snapshotDigest:digest}),now(),now());
+      return publicSession(sessionId);
+    });
+  }
+  async function parse(input, signal) {
+    if (dependencies.parseDocument) return dependencies.parseDocument(input);
+    if (parserBusy) fail('knowledge_parser_busy');
+    parserBusy = true;
+    const parser = createProcessRpc(path.join(__dirname, '..', 'workers', 'knowledgeDocumentProcess.js'), {timeoutMs: LIMITS.parserTimeoutMs, serviceName: 'PrivateArchive Document Parser'});
+    const abort = () => parser.kill();
+    signal?.addEventListener('abort', abort, {once: true});
+    try { checkAbort(signal); return await parser.call('parse', input); }
+    finally { signal?.removeEventListener('abort', abort); parser.kill(); parserBusy = false; }
+  }
+  function removeParsed(outputDir) {
+    const resolved = path.resolve(outputDir);
+    if (resolved.startsWith(path.resolve(root, 'wiki_assets', 'staging') + path.sep)) fs.rmSync(resolved, {recursive: true, force: true});
+  }
+  function saveImages(sessionId, images) {
+    for (const image of images || []) {
+      const blobId = putBlob(root, db, fs.readFileSync(image.file), image.mime, {width: image.width, height: image.height, pages: image.pages, unsupported: image.unsupported,
+        ...(image.provenance ? {provenance:image.provenance} : {})});
+      if (blobId !== image.blobId) fail('knowledge_asset_corrupt');
+      if (image.displayFile) {
+        const display = putBlob(root, db, fs.readFileSync(image.displayFile), 'image/webp');
+        db.prepare('INSERT OR REPLACE INTO wiki_blob_variants VALUES(?,?,?)').run(blobId, 'display-v1', display);
+      }
+      transaction(() => {
+        if (!sessionId) return;
+        if (!db.prepare("SELECT 1 FROM wiki_blob_refs WHERE session_id=? AND purpose='image' AND occurrence_id=?").get(sessionId, blobId)) {
+          addRef(db, {session_id: sessionId}, blobId, 'image', blobId);
+        }
+      });
+    }
+  }
+  async function run(sessionId, state, fn) {
+    if (controllers.has(sessionId)) fail('knowledge_session_busy');
+    const controller = new AbortController();
+    controllers.set(sessionId, controller);
+    transaction(() => update(sessionId, {state, phase: state, cancel_requested: 0, error_code: ''}));
+    try { return await fn(controller.signal); }
+    catch (error) {
+      const current = row(sessionId);
+      if (current.state === 'committed') return publicSession(sessionId);
+      const code = controller.signal.aborted ? 'knowledge_canceled' : String(error.code || error.message || '').split(':')[0];
+      if (!stopped) transaction(() => update(sessionId, {state: controller.signal.aborted ? 'canceled' : 'paused', error_code: /^knowledge_[a-z0-9_]+$/.test(code) ? code : 'knowledge_operation_failed'}));
+      throw error;
+    } finally { controllers.delete(sessionId); progress.delete(sessionId); }
+  }
+  async function extract(input) {
+    const session = row(input.sessionId);
+    if (session.snapshot_id || ['input_review', 'reviewing', 'committed'].includes(session.state)) return publicSession(session.id);
+    if (!['capturing', 'paused'].includes(session.state)) fail('knowledge_resume_state');
+    const data = json(session.input_json);
+    return run(session.id, 'extracting', async (signal) => {
+      const outputDir = path.join(root, 'wiki_assets', 'staging', id('parsed'));
+      try {
+        const result = await parse({
+          file: objectPath(root, data.root.blobId), kind: data.root.kind, outputDir,
+          attachments: data.attachments.map((a) => ({key: a.key, file: objectPath(root, a.blobId)}))
+        }, signal);
+        if (data.root.source) result.extraction.source = data.root.source;
+        for (const code of data.captureWarnings || []) result.extraction.warnings.push(({
+          clipboard_image_positions_unknown: '클립보드에 이미지 위치 정보가 없어 본문 뒤에 첨부했습니다. 원본과 위치를 비교하세요.',
+          clipboard_rtf_not_supported: '클립보드의 RTF 서식·이미지는 변환하지 않았습니다. 이미지를 포함하려면 DOCX 원본을 가져오세요.'
+        })[code]);
+        checkAbort(signal);
+        saveImages(session.id, result.images);
+        const body = boundedText(result.body, LIMITS.textBytes, 'canonical_text');
+        documentIr(body);
+        transaction(() => update(session.id, {state: 'input_review', phase: 'input_review', revision: session.revision + 1,
+          draft_json: JSON.stringify({body, extraction: result.extraction})}));
+        return publicSession(session.id);
+      } finally {removeParsed(outputDir);}
+    });
+  }
+  async function resolveImage(input) {
+    const session = row(input.sessionId);
+    revision(session.revision, input.expectedRevision);
+    if (session.state !== 'input_review' || session.snapshot_id || !input.capture || input.capture.kind !== 'image') fail('knowledge_input_review_required');
+    const draft = json(session.draft_json);
+    const occurrence = draft.extraction.unresolved.find((item) => item.occurrenceId === input.occurrenceId);
+    if (!occurrence) fail('knowledge_image_occurrence_missing');
+    const outputDir = path.join(root, 'wiki_assets', 'staging', id('image'));
+    try {
+      const result = await parse({file: input.capture.file, kind: 'image', outputDir}, null);
+      saveImages(session.id, result.images);
+      const blobId = result.images[0].blobId;
+      draft.body = draft.body.replace('[이미지 연결 필요: ' + occurrence.occurrenceId + ']', '![' + occurrence.alt.replace(/[\[\]\r\n]/g, ' ') + '](kb-asset:' + blobId + ')');
+      draft.extraction.unresolved = draft.extraction.unresolved.filter((item) => item !== occurrence);
+      draft.extraction.accepted = false;
+      transaction(() => {
+        revision(row(session.id).revision, input.expectedRevision);
+        update(session.id, {revision: session.revision + 1, draft_json: JSON.stringify(draft)});
+      });
+      return publicSession(session.id);
+    } finally {removeParsed(outputDir);}
+  }
+  function saveSource(input) {
+    const session = row(input.sessionId);
+    if (session.snapshot_id) return publicSession(session.id);
+    revision(session.revision, input.expectedRevision);
+    if (session.state !== 'input_review') fail('knowledge_input_review_required');
+    const draft = json(session.draft_json);
+    if ((draft.extraction.unresolved.length || draft.extraction.warnings.length) && input.acceptExtraction !== true) fail('knowledge_extraction_confirmation_required');
+    const body = draft.body;
+    if (!Array.isArray(input.tags || []) || (input.tags || []).length > 20) fail('knowledge_tags_limit');
+    const tags = (input.tags || []).map((tag) => boundedText(tag,160,'tag').trim()).filter(Boolean);
+    const ir = documentIr(body);
+    draft.extraction.accepted = true;
+    const bodyId = putBlob(root, db, Buffer.from(body), 'text/markdown');
+    const irId = putBlob(root, db, Buffer.from(JSON.stringify(ir)), 'application/json');
+    const digest = hash(JSON.stringify({bodyId, irId, extraction: draft.extraction, inputDigest: session.input_digest}));
+    return transaction(() => {
+      revision(row(session.id).revision, input.expectedRevision);
+      const title = json(session.input_json).title;
+      const suffix = session.id.slice(-12);
+      const source = store.insertDocRow(db, {layer: 'raw', type: 'source', title, path: 'raw/' + wiki.slugify(title).slice(0, 80) + '-' + suffix + '.md', bodyMarkdown: body, immutable: 1,
+        sourceUri: json(session.input_json).root.source?.requestedUrl || '',tags});
+      const snapshotId = id('snapshot');
+      db.prepare('INSERT INTO wiki_source_snapshots VALUES(?,?,?,?,?,?,?,?,?,?)')
+        .run(snapshotId, source.id, source.path, source.source_revision, source.content_hash, digest, bodyId, irId, JSON.stringify(draft.extraction), now());
+      addRef(db, {snapshot_id: snapshotId}, bodyId, 'canonical_markdown', 'body');
+      addRef(db, {snapshot_id: snapshotId}, irId, 'canonical_ir', 'ir');
+      for (const ref of db.prepare('SELECT * FROM wiki_blob_refs WHERE session_id=?').all(session.id)) {
+        addRef(db, {snapshot_id: snapshotId}, ref.blob_id, ref.purpose, ref.occurrence_id, json(ref.metadata_json, {}));
+      }
+      const sourceOnly = input.organization === 'source_only';
+      update(session.id, {source_doc_id: source.id, snapshot_id: snapshotId, state: sourceOnly ? 'committed' : 'paused', phase: 'source_saved',
+        draft_json: JSON.stringify({extraction: draft.extraction, snapshotDigest: digest}), revision: session.revision + 1,
+        receipt_json: JSON.stringify(sourceOnly ? {kind: 'source_only', sourceId: source.id, sourcePath: source.path, wikiIds: [], paths: [source.path]} : {})});
+      return publicSession(session.id);
+    });
+  }
+  async function plan(input, runtime) {
+    if (db.prepare("SELECT COUNT(*) AS count FROM wiki_import_sessions WHERE state='planning'").get().count >= 2) fail('knowledge_llm_concurrency_limit');
+    const session = row(input.sessionId);
+    revision(session.revision, input.expectedRevision);
+    if (!session.snapshot_id || session.change_set_id || session.state !== 'paused' || session.cancel_requested) fail('knowledge_plan_state');
+    const {snapshot, body, ir} = sourceData(session);
+    const source = checkSource(session);
+    const context = sourceContext(source), contextHash = hash(JSON.stringify(context));
+    const imageMode = input.imageMode || 'auto';
+    if (!['auto','off'].includes(imageMode)) fail('knowledge_invalid_image_mode');
+    if (!['llm','structure'].includes(input.mode || 'llm') || !['coarse','standard','fine'].includes(input.granularity || 'standard')) fail('knowledge_invalid_generation_options');
+    if (!Number.isSafeInteger(imageRequestBytes) || imageRequestBytes < 32768 || imageRequestBytes > 8*1024*1024) fail('knowledge_image_request_limit');
+    return run(session.id, 'planning', async (signal) => {
+      const generationOptions = {mode:input.mode || 'llm',granularity:input.granularity || 'standard',imageMode};
+      transaction(() => update(session.id,{draft_json:JSON.stringify({...json(row(session.id).draft_json,{}),generationOptions})}));
+      const budget = {used:0};
+      const checkpoint = {
+          get: (key, digest) => json(db.prepare('SELECT result_json FROM wiki_import_steps WHERE session_id=? AND step_key=? AND input_hash=?').get(session.id, key, digest)?.result_json),
+          put: (key, digest, value) => transaction(() => db.prepare('INSERT OR REPLACE INTO wiki_import_steps VALUES(?,?,?,?,?)').run(session.id, key, digest, JSON.stringify(value), now()))
+      };
+      const imageAnalysis = imageMode === 'auto' && (input.mode || 'llm') === 'llm' ? await analyzeImages({
+        body,runtime,sourceContext:context,checkpoint,signal,budget,maxRequestBytes:imageRequestBytes,
+        onProgress:(value) => progress.set(session.id,value),
+        getImage:async (image) => {
+          authorizeAsset(db,{sessionId:session.id},image.blobId);
+          readBlob(root,db,image.blobId,LIMITS.imageBytes);
+          const outputDir = path.join(root,'wiki_assets','staging',id('image'));
+          try {
+            const converted = await parse({kind:'vision',file:objectPath(root,image.blobId),outputDir},signal);
+            return {...converted,bytes:fs.readFileSync(converted.file)};
+          } finally {removeParsed(outputDir);}
+        }
+      }) : [];
+      const generated = withImageDescriptions(body,ir,imageAnalysis);
+      const planning = withImageDescriptions(body,ir,planningDescriptions(imageAnalysis));
+      const result = await semanticSplitPlan({
+        body:planning.body, ir:planning.ir, runtime, maxChars, mode: input.mode, granularity: input.granularity || 'standard', signal,budget,checkpoint,
+        onProgress: (value) => progress.set(session.id, value)
+      });
+      checkAbort(signal);
+      checkSource(session,contextHash);
+      const draft = {
+        snapshotDigest: snapshot.digest, planRevision: 1, draftRevision: 1, mode: result.mode, model: result.model,
+        calls: budget.used, usage: result.usage || [], extraction: json(snapshot.extraction_json),imageAnalysis,imageMode,generationOptions,generationContextHash:contextHash,
+        items: fitGeneratedSections(result.sections,generated,maxChars).map((section, index) => ({
+          id: id('item'), ...section, included: true, body: sliceBlocks(generated.body, generated.ir, section.first, section.last),
+          path: 'wiki/imported/' + session.id.slice(-12) + '/' + String(index + 1).padStart(3, '0') + '-' + wiki.slugify(section.title).slice(0, 80) + '.md'
+        }))
+      };
+      const coverage = validateDraft(draft, body, ir, maxChars);
+      if (!coverage.valid && coverage.issues.some((issue) => issue.code !== 'image_analysis_confirmation_required')) fail('knowledge_draft_coverage');
+      return transaction(() => {
+        const current = row(session.id);
+        if (current.cancel_requested) fail('knowledge_canceled');
+        const changeSet = store.createWikiChangeSetInDb(db, {
+          title: json(session.input_json).title, sourceRawDocId: snapshot.source_doc_id, sourcePath: snapshot.source_path,
+          sourceRevision: snapshot.source_revision, sourceHash: snapshot.source_content_hash, model: result.model,
+          provider: result.mode, coverage,
+          documents: draft.items.map((item) => ({itemId: item.id, title: item.title, summary: item.summary, tags: item.tags, path: item.path, bodyMarkdown: item.body}))
+        });
+        db.prepare('UPDATE wiki_change_sets SET format_version=2,draft_revision=1 WHERE id=?').run(changeSet.id);
+        for (const item of draft.items) {
+          db.prepare('INSERT INTO wiki_source_spans VALUES(?,NULL,?,?,?,?,?,?)')
+            .run(id('span'), item.id, snapshot.id, item.first, item.last, item.body === sliceBlocks(body,ir,item.first,item.last) ? 'preserve' : 'edited', hash(item.body));
+          for (const image of managedImages(item.body)) addRef(db, {change_item_id: item.id}, image.blobId, 'image', image.occurrenceId);
+        }
+        update(session.id, {state: 'reviewing', phase: 'reviewing', change_set_id: changeSet.id, revision: current.revision + 1, draft_json: JSON.stringify(draft)});
+        return publicSession(session.id);
+      });
+    });
+  }
+  function review(input) {
+    const session = row(input.sessionId);
+    const {body, ir} = sourceData(session);
+    const draft = json(session.draft_json);
+    return {...publicSession(session.id), coverage: validateDraft(draft, body, ir, maxChars), blocks: ir.blocks.map((block) => ({id: block.id, ordinal: block.ordinal, heading: block.heading, preview: body.slice(block.startUtf16, Math.min(block.endUtf16, block.startUtf16 + 100))}))};
+  }
+  function patchDraft(input) {
+    return transaction(() => {
+      const session = row(input.sessionId);
+      if (session.state !== 'reviewing') fail('knowledge_review_required');
+      const draft = json(session.draft_json);
+      revision(draft.draftRevision, input.expectedDraftRevision);
+      if (!Array.isArray(input.operations) || input.operations.length > 200) fail('knowledge_invalid_draft_operations');
+      const {body, ir} = sourceData(session);
+      const generated = withImageDescriptions(body,ir,draft.imageAnalysis || []);
+      for (const op of input.operations) {
+        const index = draft.items.findIndex((item) => item.id === op.itemId);
+        const item = draft.items[index];
+        if (!item) fail('knowledge_item_not_found');
+        if (op.type === 'metadata') {
+          if (op.title != null) item.title = boundedText(op.title, 600, 'title');
+          if (op.summary != null) item.summary = boundedText(op.summary, 2400, 'summary');
+          if (op.path != null) item.path = boundedText(op.path, 600, 'path');
+          if (op.tags != null) {
+            if (!Array.isArray(op.tags) || op.tags.length > 20) fail('knowledge_tags_limit');
+            item.tags = op.tags.map((tag) => boundedText(tag, 160, 'tag'));
+          }
+        } else if (op.type === 'body') {
+          if (hash(item.body) !== op.expectedBodyHash) fail('knowledge_body_conflict');
+          item.body = boundedText(op.body, LIMITS.textBytes, 'draft_body');
+        } else if (op.type === 'included') item.included = op.included === true;
+        else if (op.type === 'confirm') item.acceptedHash = hash(JSON.stringify({id: item.id, body: item.body, included: item.included !== false}));
+        else if (op.type === 'merge') {
+          const next = draft.items[index + 1];
+          if (!next || item.included === false || next.included === false) fail('knowledge_adjacent_items_required');
+          item.body += next.body; item.last = next.last; delete item.acceptedHash;
+          draft.items.splice(index + 1, 1);
+        } else if (op.type === 'split') {
+          if (item.body !== sliceBlocks(generated.body, generated.ir, item.first, item.last)) fail('knowledge_split_edited_body');
+          const boundary = op.beforeBlock;
+          if (!Number.isInteger(boundary) || boundary <= item.first || boundary > item.last) fail('knowledge_invalid_boundary');
+          const next = {...item, id: id('item'), first: boundary, body: sliceBlocks(generated.body, generated.ir, boundary, item.last),
+            title: item.title + ' (2)', path: item.path.replace(/\.md$/, '-' + id('part').slice(-8) + '.md')};
+          item.last = boundary - 1; item.body = sliceBlocks(generated.body, generated.ir, item.first, item.last);
+          draft.items.splice(index + 1, 0, next);
+        } else fail('knowledge_invalid_draft_operation');
+      }
+      draft.draftRevision++;
+      const coverage = validateDraft(draft, body, ir, maxChars);
+      // Persist the edited review and the legacy change-set projection together.
+      db.prepare('DELETE FROM wiki_change_set_items WHERE change_set_id=?').run(session.change_set_id);
+      const temp = store.createWikiChangeSetInDb(db, {
+        changeSetId: id('projection'), title: 'Review projection', documents: draft.items.map((item) => ({
+          itemId: item.id, path: item.path, title: item.title, summary: item.summary, tags: item.tags, bodyMarkdown: item.body
+        }))
+      });
+      db.prepare('UPDATE wiki_change_set_items SET change_set_id=? WHERE change_set_id=?').run(session.change_set_id, temp.id);
+      db.prepare('DELETE FROM wiki_change_sets WHERE id=?').run(temp.id);
+      for (const item of draft.items) {
+        db.prepare('INSERT INTO wiki_source_spans VALUES(?,NULL,?,?,?,?,?,?)').run(id('span'), item.id, session.snapshot_id, item.first, item.last, item.body === sliceBlocks(body, ir, item.first, item.last) ? 'preserve' : 'edited', hash(item.body));
+        for (const image of managedImages(item.body)) addRef(db, {change_item_id: item.id}, image.blobId, 'image', image.occurrenceId);
+      }
+      db.prepare('UPDATE wiki_change_sets SET draft_revision=?,coverage_json=?,updated_at=? WHERE id=?').run(draft.draftRevision, JSON.stringify(coverage), now(), session.change_set_id);
+      update(session.id, {draft_json: JSON.stringify(draft), revision: session.revision + 1});
+      return review({sessionId: session.id});
+    });
+  }
+  function apply(input) {
+    const session = row(input.sessionId);
+    const requestId = boundedText(String(input.requestId || ''), 100, 'request_id');
+    if (!requestId || !Array.isArray(input.includedItemIds) || !input.includedItemIds.length) fail('knowledge_apply_items_required');
+    const inputDigest = hash(JSON.stringify(input));
+    const old = db.prepare('SELECT * FROM wiki_change_set_apply_requests WHERE request_id=?').get(requestId);
+    if (old) { if (old.input_digest !== inputDigest) fail('knowledge_request_conflict'); return json(old.receipt_json); }
+    const {snapshot, body, ir} = sourceData(session);
+    const draft = json(session.draft_json);
+    revision(draft.draftRevision, input.expectedDraftRevision);
+    revision(draft.planRevision, input.expectedPlanRevision);
+    if (snapshot.digest !== input.expectedSnapshotDigest) fail('knowledge_snapshot_conflict');
+    const coverage = validateDraft(draft, body, ir, maxChars);
+    if (!coverage.valid || coverage.digest !== input.reviewDigest) fail('knowledge_review_changed');
+    const included = draft.items.filter((item) => item.included !== false);
+    if (new Set(input.includedItemIds).size !== included.length || included.some((item) => !input.includedItemIds.includes(item.id))) fail('knowledge_apply_selection_changed');
+    // No file I/O, provider calls, or parsing inside the apply transaction.
+    for (const image of included.flatMap((item) => managedImages(item.body))) readBlob(root, db, image.blobId, LIMITS.imageBytes);
+    return transaction(() => {
+      const current = row(session.id);
+      if (current.state !== 'reviewing' || current.cancel_requested) fail('knowledge_review_required');
+      revision(json(current.draft_json).draftRevision, input.expectedDraftRevision);
+      const raw = store.getDocById(db, snapshot.source_doc_id || '');
+      if (!raw || raw.source_revision !== snapshot.source_revision || raw.content_hash !== snapshot.source_content_hash) fail('knowledge_source_changed');
+      checkSource(session,draft.generationContextHash || '');
+      if (db.prepare('SELECT 1 FROM wiki_change_set_apply_requests WHERE change_set_id=?').get(session.change_set_id)) fail('knowledge_already_applied');
+      for (const item of included) if (store.getDocById(db, item.path)) fail('knowledge_destination_exists');
+      const docs = included.map((item) => {
+        const doc = store.insertDocRow(db, {
+          path: item.path, layer: 'wiki', type: 'concept', title: item.title, summary: item.summary, tags: item.tags, bodyMarkdown: item.body,
+          sourcePath: raw.path, sourceRevision: snapshot.source_revision, sourceHash: snapshot.source_content_hash
+        });
+        db.prepare('INSERT INTO wiki_source_spans VALUES(?,?,NULL,?,?,?,?,?)').run(id('span'), doc.id, snapshot.id, item.first, item.last,
+          item.body === sliceBlocks(body, ir, item.first, item.last) ? 'preserve' : 'edited', hash(item.body));
+        for (const ref of db.prepare("SELECT * FROM wiki_blob_refs WHERE doc_id=? AND purpose='image'").all(doc.id)) {
+          const analyses = (draft.imageAnalysis || []).filter((record) => record.blobId === ref.blob_id &&
+            ir.images.some((image) => image.occurrenceId === record.occurrenceId && image.startUtf16 >= ir.blocks[item.first].startUtf16 && image.endUtf16 <= ir.blocks[item.last].endUtf16));
+          if (analyses.length) db.prepare('UPDATE wiki_blob_refs SET metadata_json=? WHERE id=?').run(JSON.stringify({...json(ref.metadata_json,{}),imageAnalysis:analyses}),ref.id);
+        }
+        return doc;
+      });
+      const receipt = {kind: 'wiki_batch', requestId, changeSetId: session.change_set_id, sourceId: raw.id,
+        sourcePath: raw.path, wikiIds: docs.map((doc) => doc.id), paths: docs.map((doc) => doc.path), appliedAt: now(), coverage};
+      db.prepare('INSERT INTO wiki_change_set_apply_requests VALUES(?,?,?,?,?)').run(requestId, session.change_set_id, inputDigest, JSON.stringify(receipt), now());
+      db.prepare("UPDATE wiki_change_sets SET status='applied',coverage_json=?,applied_at=?,updated_at=? WHERE id=?")
+        .run(JSON.stringify(coverage), now(), now(), session.change_set_id);
+      for (const item of draft.items) db.prepare('UPDATE wiki_change_set_items SET status=? WHERE id=?').run(item.included === false ? 'skipped' : 'applied', item.id);
+      update(session.id, {state: 'committed', phase: 'committed', receipt_json: JSON.stringify(receipt), revision: current.revision + 1});
+      store.rebuildWikiIndex(db);
+      store.appendEvent(db, 'knowledge_batch_apply', raw.id, 'Applied reviewed knowledge import', {sessionId: session.id, count: docs.length});
+      return receipt;
+    });
+  }
+  function cancel(input) {
+    const session = row(input.sessionId);
+    if (session.state === 'committed') return publicSession(session.id);
+    controllers.get(session.id)?.abort();
+    transaction(() => update(session.id, {cancel_requested: 1, revision: session.revision + 1, ...(controllers.has(session.id) ? {} : {state: 'canceled'})}));
+    return publicSession(session.id);
+  }
+  function resume(input) {
+    return transaction(() => {
+      const session = row(input.sessionId);
+      if (controllers.has(session.id) || ['committed','discarded'].includes(session.state)) fail('knowledge_resume_state');
+      const nextState = session.change_set_id ? 'reviewing' : session.snapshot_id ? 'paused' : json(session.draft_json).body ? 'input_review' : 'capturing';
+      update(session.id, {state: nextState, cancel_requested: 0, error_code: '', revision: session.revision + 1});
+      return publicSession(session.id);
+    });
+  }
+  async function updateAsset(input) {
+    const existing = store.getDocById(db, input.docId);
+    if (!existing || existing.layer !== 'wiki') fail('knowledge_wiki_asset_edit_required');
+    revision(existing.revision, input.expectedRevision);
+    const occurrence = managedImages(existing.body_markdown).find((image) => image.occurrenceId === input.occurrenceId);
+    if (!occurrence || occurrence.blobId !== input.blobId) fail('knowledge_asset_occurrence_changed');
+    let blobId = occurrence.blobId;
+    if (input.capture) {
+      if (input.capture.kind !== 'image') fail('knowledge_capture_kind');
+      const outputDir = path.join(root, 'wiki_assets', 'staging', id('replacement'));
+      try {
+        const result = await parse({file: input.capture.file, kind: 'image', outputDir}, null);
+        saveImages(null, result.images); blobId = result.images[0].blobId;
+      } finally {removeParsed(outputDir);}
+    }
+    const alt = boundedText(String(input.alt ?? occurrence.alt), 1000, 'image_description').replace(/[\[\]\r\n]/g, ' ');
+    const replacement = input.unlink === true ? alt : '![' + alt + '](kb-asset:' + blobId + ')';
+    const body = existing.body_markdown.slice(0, occurrence.startUtf16) + replacement + existing.body_markdown.slice(occurrence.endUtf16);
+    if (body.length > maxChars) fail('knowledge_page_too_large');
+    return transaction(() => {
+      revision(store.getDocById(db, input.docId)?.revision, input.expectedRevision);
+      const updated = store.updateDocRow(db, input.docId, {bodyMarkdown: body});
+      return {ok: true, docId: updated.id, revision: updated.revision, path: updated.path};
+    });
+  }
+  function discard(input) {
+    const session = row(input.sessionId);
+    if (controllers.has(session.id) || session.state === 'committed') fail('knowledge_discard_state');
+    return transaction(() => {
+      if (session.change_set_id) {
+        db.prepare('DELETE FROM wiki_change_set_items WHERE change_set_id=?').run(session.change_set_id);
+        db.prepare("UPDATE wiki_change_sets SET status='rejected',updated_at=? WHERE id=?").run(now(), session.change_set_id);
+      }
+      db.prepare('DELETE FROM wiki_blob_refs WHERE session_id=?').run(session.id);
+      update(session.id, {state: 'discarded', snapshot_id: null, draft_json: '{}', revision: session.revision + 1});
+      return publicSession(session.id);
+    });
+  }
+  function sourcePreview(input) {
+    const session = row(input.sessionId);
+    const body = session.snapshot_id ? sourceData(session).body : json(session.draft_json).body || '';
+    const start = Math.max(0, Math.min(body.length, Math.floor(Number(input.offset) || 0)));
+    return {body: body.slice(start, start + 20000), offset: start, total: body.length};
+  }
+  async function shutdown() {
+    for (const controller of controllers.values()) controller.abort();
+    db.transaction(() => {
+      for (const sessionId of controllers.keys()) {
+        if (row(sessionId).state !== 'committed') update(sessionId, {state: 'paused', cancel_requested: 1, error_code: 'knowledge_interrupted'});
+      }
+    }).immediate();
+    stopped = true; clearInterval(heartbeat);
+    db.prepare("DELETE FROM wiki_import_lease WHERE name='writer' AND owner=? AND epoch=?").run(owner, lease);
+    return {ok: true};
+  }
+  return {
+    create, createFromSource, extract, resolveImage, saveSource, plan, review, patchDraft, apply, cancel, resume, discard, sourcePreview, updateAsset,
+    get: (input) => publicSession(input.sessionId),
+    list: () => db.prepare("SELECT id FROM wiki_import_sessions WHERE state!='discarded' ORDER BY updated_at DESC LIMIT 100").all().map((value) => {
+      const session = publicSession(value.id); delete session.draft; return session;
+    }),
+    previewAsset: (input) => previewAsset(root, db, input.owner, input.blobId),
+    exportArchive: (input) => require('./kbArchiveV3').exportArchive(root, input, config),
+    collectAssets: () => { fence(); return require('./assetGc').collectUnusedAssets(root, db); },
+    listAssets: (input) => listAssets(db, String(input.docId || ''), Number(input.offset || 0)),
+    assetPath: (input) => {
+      authorizeAsset(db, input.owner, input.blobId);
+      const original = input.owner.sessionId ? json(row(input.owner.sessionId).input_json).root : null;
+      return {path: objectPath(root, input.blobId), mime: readyBlob(db, input.blobId).detected_mime,
+        name: original?.blobId === input.blobId ? path.basename(original.name.replace(/\\/g, '/')) : ''};
+    },
+    shutdown, db
+  };
+}
+module.exports = { createImportService };
