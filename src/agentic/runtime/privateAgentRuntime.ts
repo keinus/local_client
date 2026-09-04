@@ -510,11 +510,6 @@ function isBroadAnalysisTask(text) {
   return /(report|analysis|analy[sz]e|review|audit|compare|comparison|document|long|detailed|comprehensive|전체|긴|길게|장문|상세|자세|분석|비교|보고서|리포트|리뷰|문서|정리|요약|검토)/i.test(value);
 }
 
-function requiresLongCoverage(text) {
-  const value = String(text || '').toLowerCase();
-  return /(report|document|long|detailed|comprehensive|compare|comparison|전체|긴|길게|장문|상세|자세|보고서|리포트|문서|비교)/i.test(value);
-}
-
 function isWorkspaceCodeReviewTask(text) {
   const value = String(text || '').toLowerCase();
   if (!value.trim()) return false;
@@ -524,16 +519,10 @@ function isWorkspaceCodeReviewTask(text) {
 }
 
 function hasWorkspaceCodeEvidence(workLedger: any = {}) {
-  const calls = workLedger?.toolCalls && typeof workLedger.toolCalls === 'object' ? workLedger.toolCalls : {};
-  return ['read_file', 'git_diff', 'git_log'].some((name) => Number(calls[name] || 0) > 0);
-}
-
-function isSuspiciouslyShortFinal(text, taskText) {
-  const finalText = String(text || '').trim();
-  if (!requiresLongCoverage(taskText)) return false;
-  const lineCount = finalText.split(/\r?\n/).filter((line) => line.trim()).length;
-  const wordishCount = (finalText.match(/[A-Za-z0-9가-힣_./:-]+/g) || []).length;
-  return finalText.length < 600 || lineCount <= 4 || wordishCount < 90;
+  const reads = Array.isArray(workLedger.reads) ? workLedger.reads : [];
+  const actions = Array.isArray(workLedger.actions) ? workLedger.actions : [];
+  return reads.some((row) => row.tool === 'read_file')
+    || actions.some((row) => ['read_file', 'git_diff', 'git_log'].includes(row.tool));
 }
 
 function compactLedgerText(value, maxChars = 900) {
@@ -560,6 +549,30 @@ function firstStringValue(...values) {
     if (text) return text;
   }
   return '';
+}
+
+const WIKI_EVIDENCE_TOOLS = new Set([
+  'rag_retrieve', 'wiki_search', 'wiki_search_docs', 'wiki_search_chunks',
+  'wiki_get_doc', 'wiki_read_chunk', 'wiki_read_neighbors'
+]);
+
+function wikiObservationEvidence(toolName, output: any = {}) {
+  const rows = Array.isArray(output.results)
+    ? output.results
+    : output.chunk ? [output.chunk]
+      : output.target ? [output.target, ...(Array.isArray(output.neighbors) ? output.neighbors : [])]
+        : [output];
+  const evidence = [];
+  const sources = new Set();
+  for (const row of rows) {
+    if (!row || row.not_approved_for_answer === true || row.layer === 'raw') continue;
+    const summary = compactLedgerText(firstStringValue(row.body, row.bodyMarkdown, row.body_markdown, row.text, row.summary), 900);
+    const source = firstStringValue(row.chunk_id, row.path, row.title) || toolName;
+    if (!summary || sources.has(source)) continue;
+    sources.add(source);
+    evidence.push({ source, summary });
+  }
+  return evidence;
 }
 
 function sourceKeyForToolOutput(toolName, output: any = {}, call: any = {}) {
@@ -952,7 +965,9 @@ class PrivateAgentRuntime {
       if (options.persist !== false) this.persistContinuationState();
       return;
     }
-    if (name === 'read_file' && output && typeof output === 'object') {
+    const successfulObservation = toolOutputSucceeded(rawOutput) && toolOutputSucceeded(output)
+      && !approvalRequired && !clarificationRequired && output?.repeatedToolCallSkipped !== true;
+    if (name === 'read_file' && output && typeof output === 'object' && successfulObservation) {
       const key = sourceKeyForToolOutput(name, output, call);
       if (key) {
         this.workLedger.reads.push({
@@ -971,7 +986,9 @@ class PrivateAgentRuntime {
       }
     } else if (name === 'search_files' && output && typeof output === 'object') {
       this.workLedger.notes.push(`search_files "${String(output.query || call.arguments?.query || '').slice(0, 120)}" returned ${Array.isArray(output.results) ? output.results.length : 0} result(s)`);
-    } else if (String(name || '').startsWith('mcp__') && output && typeof output === 'object' && toolOutputSucceeded(output)) {
+    } else if (WIKI_EVIDENCE_TOOLS.has(name) && output && typeof output === 'object' && successfulObservation) {
+      this.workLedger.evidence.push(...wikiObservationEvidence(name, output));
+    } else if (String(name || '').startsWith('mcp__') && output && typeof output === 'object' && successfulObservation) {
       const summary = mcpObservationSummary(output);
       if (summary) {
         this.workLedger.evidence.push({
@@ -1197,33 +1214,26 @@ class PrivateAgentRuntime {
     const todos = typeof this.todoStore?.list === 'function' ? this.todoStore.list() : [];
     const plannedTodos = todos.filter((item) => !String(item.id || '').startsWith(RUNTIME_TASK_TODO_ID));
     const activeTodos = plannedTodos.filter((item) => item.status === 'pending' || item.status === 'in_progress');
-    const hasTodos = plannedTodos.length > 0;
-    const evidenceCount = Array.isArray(this.workLedger?.evidence) ? this.workLedger.evidence.length : 0;
-    const readCount = Array.isArray(this.workLedger?.reads) ? this.workLedger.reads.length : 0;
     const reasons = [];
-    if (isWorkspaceCodeReviewTask(taskText) && !hasWorkspaceCodeEvidence(this.workLedger)) {
+    const missingCodeEvidence = isWorkspaceCodeReviewTask(taskText) && !hasWorkspaceCodeEvidence(this.workLedger);
+    if (missingCodeEvidence) {
       reasons.push('the code review has no workspace source or Git evidence; Wiki/RAG retrieval alone does not ground a code review');
     }
-    if (!hasTodos && step <= 2) reasons.push('no todo/job plan has been created for this broad task');
     if (activeTodos.length) reasons.push(`active todo items remain: ${activeTodos.map((item) => item.id).slice(0, 6).join(', ')}`);
-    if (usedToolCount === 0) reasons.push('no grounding tools have been used');
-    if (usedToolCount > 0 && readCount === 0 && evidenceCount === 0) reasons.push('no source/document evidence has been recorded');
-    if (isSuspiciouslyShortFinal(finalText, taskText) && (evidenceCount < 2 || activeTodos.length || !hasTodos)) {
-      reasons.push('the proposed final answer is too short for the requested long analysis/report');
-    }
+    // Report/summary wording describes the answer format, not a requirement to use
+    // tools, create a plan, or meet an arbitrary length/source-count threshold.
     if (!reasons.length) return '';
     return [
-      'Do not finalize yet. The current task is broad enough to require an explicit todo/job plan, grounded source coverage, and a complete deliverable.',
+      'Do not finalize yet. Complete the remaining work required by the current task.',
       '',
       'Recovery requirements:',
       ...reasons.map((reason) => `- ${reason}`),
       '',
       'Next actions:',
-      '- Call todo with action="set" or action="update" so the remaining work is explicit.',
-      '- Read targeted source/document chunks with offset/limit or read_tool_result if a prior result was persisted.',
-      '- Update the todo list after each meaningful result.',
-      '- Only final-answer after the active todos are completed and the report/analysis reflects the collected evidence.'
-    ].join('\n');
+      missingCodeEvidence ? '- Read the relevant workspace source or Git diff/log before presenting a code review.' : '',
+      activeTodos.length ? '- Complete the remaining todo work and update its status; if the work is already done, record that completion now.' : '',
+      '- Return the requested answer in chat unless the user explicitly requested a file artifact.'
+    ].filter((line) => line !== '').join('\n');
   }
 
   actionFinalizationRecoveryInstruction(finalText) {

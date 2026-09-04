@@ -67,6 +67,23 @@ function streamToolCall(res, model, id, name, args) {
   res.end('data: [DONE]\n\n');
 }
 
+const inlineReportCases = [
+  {
+    task: '스택과 큐의 차이를 짧은 리포트로 답변해줘.',
+    answer: '# 스택과 큐 비교\n\n스택은 마지막에 넣은 항목을 먼저 꺼내고, 큐는 먼저 넣은 항목을 먼저 꺼냅니다. 스택은 실행 취소에, 큐는 순서대로 처리할 작업 대기에 적합합니다.'
+  },
+  {
+    task: '파일 생성 없이 캐시의 장단점을 분석해서 리포트를 답변으로 내줘.',
+    answer: [
+      '# 캐시 분석 리포트',
+      '',
+      ...Array.from({ length: 5 }, (_, index) => `${index + 1}. 캐시는 반복 계산이나 반복 조회의 결과를 보관하여 같은 요청에 필요한 작업을 줄입니다. 자주 사용하는 데이터에는 응답 시간과 처리량 개선을 기대할 수 있습니다. 다만 저장 공간을 사용하고 원본이 바뀔 때 기존 값을 갱신하거나 무효화해야 합니다. 유효 기간, 일관성 요구, 조회 빈도를 함께 고려하여 적용 범위를 정하는 것이 좋습니다.`),
+      '',
+      '결론: 반복 조회가 많고 갱신 정책을 명확히 정할 수 있는 데이터부터 적용하는 것이 적절합니다.'
+    ].join('\n')
+  }
+];
+
 async function startUpstream() {
   const calls = [];
   const server = http.createServer(async (req, res) => {
@@ -76,6 +93,11 @@ async function startUpstream() {
     const text = messages.map((message) => String(message?.content || '')).join('\n');
     const toolMessages = messages.filter((message) => message?.role === 'tool');
     const lastTool = toolMessages[toolMessages.length - 1] || null;
+    const inlineReport = inlineReportCases.find((item) => messages.some((message) => message.role === 'user' && message.content === item.task));
+    if (inlineReport) {
+      streamText(res, body.model || 'smoke-model', inlineReport.answer);
+      return;
+    }
     if (!text.includes('Do not finalize yet') && toolMessages.length === 0) {
       streamText(res, body.model || 'smoke-model', '요약:\n문서를 봤습니다.\n문제는 큽니다.\n끝입니다.');
       return;
@@ -147,6 +169,68 @@ async function main() {
   const upstream = await startUpstream();
   const events = [];
   try {
+    for (const [index, item] of inlineReportCases.entries()) {
+      const answerEvents = [];
+      const answerRuntime = new PrivateAgentRuntime({
+        dataRoot,
+        runtime: { baseUrl: upstream.baseUrl, model: 'smoke-model' },
+        sessionId: `inline-report-session-${index}`,
+        threadId: `inline-report-thread-${index}`,
+        workspaceContext: {
+          workspaceId: workspace.id,
+          workspaceRoot: workspace.root,
+          policy: workspace.policy,
+          policyHash: workspace.policyHash
+        },
+        messages: [{ role: 'user', content: item.task }],
+        maxSteps: 1,
+        toolsets: ['private_agent'],
+        onEvent: (event) => answerEvents.push(event)
+      });
+      const answerOut = await answerRuntime.runConversation();
+      assert(answerOut.finishReason === 'stop', `inline report should complete without coverage recovery: ${answerOut.finishReason}`);
+      assert(answerOut.finalText === item.answer, 'inline report should preserve the model answer');
+      assert(answerOut.toolCalls === 0 && answerOut.steps === 1, 'inline report should not require tools or extra model turns');
+      assert(!answerEvents.some((event) => event.type === 'recovery' || event.type === 'continuation_required'), 'inline report should not emit recovery or continuation events');
+      assert(answerRuntime.todoStore.summary().completed === 1, 'inline report should complete the runtime task automatically');
+      assert(answerRuntime.artifactTargets.length === 0, 'inline report should not require a file artifact');
+    }
+
+    const gateRuntime = new PrivateAgentRuntime({});
+    gateRuntime.messages = [{ role: 'user', content: inlineReportCases[0].task }];
+    gateRuntime.seedRuntimeTaskTodo();
+    gateRuntime.recordToolResultForLedger({ name: 'skill_view', arguments: {} }, { content: 'Report writing guidance' }, { persist: false });
+    assert(gateRuntime.finalizationRecoveryInstruction(2, inlineReportCases[0].answer, 1) === '', 'an incidental skill lookup should not require source evidence for an inline answer');
+    gateRuntime.todoStore.add({ id: 'compare', content: '스택과 큐를 비교한다', status: 'in_progress' });
+    assert(gateRuntime.finalizationRecoveryInstruction(2, inlineReportCases[0].answer, 1).includes('active todo items remain'), 'explicit unfinished work should still prevent completion');
+    gateRuntime.todoStore.update({ id: 'compare', status: 'completed' });
+    assert(gateRuntime.finalizationRecoveryInstruction(3, inlineReportCases[0].answer, 1) === '', 'completed inline work should not require arbitrary source counts or length');
+
+    const evidenceRuntime = new PrivateAgentRuntime({});
+    evidenceRuntime.messages = [{ role: 'user', content: 'Wiki 지식을 요약해서 리포트로 답해줘.' }];
+    evidenceRuntime.recordToolResultForLedger({ name: 'rag_retrieve', arguments: { query: 'cache' } }, {
+      results: [{ path: 'wiki/cache.md', body: 'Cache evidence from RAG', trust_level: 'approved_wiki' }]
+    }, { persist: false });
+    evidenceRuntime.recordToolResultForLedger({ name: 'wiki_get_doc', arguments: { path: 'wiki/cache.md' } }, {
+      path: 'wiki/cache.md', bodyMarkdown: 'Full cache document evidence'
+    }, { persist: false });
+    evidenceRuntime.recordToolResultForLedger({ name: 'wiki_read_chunk', arguments: {} }, {
+      chunk: { chunk_id: 'wiki/cache.md#chunk-2', path: 'wiki/cache.md', body: 'Chunk evidence' }
+    }, { persist: false });
+    assert(evidenceRuntime.workLedger.evidence.length === 3, 'RAG, Wiki documents, and Wiki chunks should count as source evidence');
+    assert(evidenceRuntime.formatWorkStateForInjection().includes('Full cache document evidence'), 'retrieved knowledge evidence should survive working-state injection');
+    evidenceRuntime.recordToolResultForLedger({ name: 'rag_retrieve', arguments: {} }, { ok: false, error: 'lookup_failed', results: [{ body: 'not evidence' }] }, { persist: false });
+    assert(evidenceRuntime.workLedger.evidence.length === 3, 'failed retrieval must not create evidence');
+    assert(evidenceRuntime.finalizationRecoveryInstruction(2, '캐시는 반복 조회 결과를 재사용합니다.', 3) === '', 'grounded Wiki answers should not need a plan or minimum length');
+
+    evidenceRuntime.workLedger.task = '이 sw의 코드 리뷰를 작성해줘.';
+    assert(evidenceRuntime.finalizationRecoveryInstruction(3, '코드 검토 결과입니다.', 3).includes('no workspace source or Git evidence'), 'Wiki evidence must not substitute for workspace code inspection');
+    evidenceRuntime.recordToolResultForLedger({ name: 'read_file', arguments: { path: 'missing.ts' } }, { ok: false, path: 'missing.ts', error: 'file_not_found' }, { persist: false });
+    assert(evidenceRuntime.workLedger.reads.length === 0, 'failed file reads must not count as source coverage');
+    assert(evidenceRuntime.finalizationRecoveryInstruction(4, '코드 검토 결과입니다.', 4).includes('no workspace source or Git evidence'), 'failed file reads must not satisfy code-review grounding');
+    evidenceRuntime.recordToolResultForLedger({ name: 'git_diff', arguments: {} }, { ok: true, diff: '+ const cacheEnabled = true;' }, { persist: false });
+    assert(evidenceRuntime.finalizationRecoveryInstruction(5, '변경은 캐시 활성화 플래그 추가입니다.', 5) === '', 'a successful Git inspection should allow a concise review without a separate todo plan');
+
     const runtime = new PrivateAgentRuntime({
       dataRoot,
       runtime: {
