@@ -22,6 +22,7 @@ async function main() {
     calls++;
     const body = JSON.parse(text);
     if (Array.isArray(body.messages.at(-1).content)) {
+      await sleep(750);
       visionCalls++;
       const content = body.messages.at(-1).content;
       const context = JSON.parse(content.find((part) => part.type === 'text').text);
@@ -89,11 +90,13 @@ async function main() {
     await client.send('Runtime.enable'); await client.send('Page.enable');
     await client.send('Page.bringToFront');
     await waitFor("Boolean(window.appApi && document.querySelector('#menu [data-view=\"knowledge\"]'))", 'startup');
-    await client.send('Emulation.setDeviceMetricsOverride', {width: 1360, height: 940, deviceScaleFactor: 1, mobile: false});
+    await client.send('Emulation.setDeviceMetricsOverride', {width: 1488, height: 1058, deviceScaleFactor: 1, mobile: false});
     await client.evaluate("document.querySelector('#menu [data-view=\"knowledge\"]').click()");
     await waitFor("Boolean(document.querySelector('[data-knowledge-rich-import]'))", 'knowledge');
     await client.evaluate("document.querySelector('[data-knowledge-rich-import]').click()");
     await waitFor("Boolean(document.querySelector('dialog[open] [data-rich-paste]'))", 'import dialog');
+    await capture('redesign-import-entry.png');
+    await client.evaluate("document.querySelector('[data-rich-method=paste]').click()");
     await client.evaluate(`(() => {
       const transfer = new DataTransfer(); transfer.setData('text/html', ${JSON.stringify(html)}); transfer.setData('text/plain', '시스템 운영 가이드');
       const field = document.querySelector('[data-rich-paste]'); field.focus();
@@ -103,25 +106,49 @@ async function main() {
     await waitFor("Boolean(document.querySelector('[data-rich-action=\"save-source\"]'))", 'input extraction', 60000);
     await capture('input-review-initial.png');
     await waitFor("Boolean(document.querySelector('[data-rich-preview] img')?.naturalWidth)", 'stored image preview');
+    assert(calls === 0,'initial settings appear before any model call');
+    assert(await client.evaluate("Boolean(document.querySelector('.knowledge-rich-settings-pane') && document.querySelector('[data-rich-source-preview] img')?.naturalWidth)"),'source beside generation settings');
+    await capture('redesign-generation-settings.png');
     await capture('input-review-desktop.png');
     await client.evaluate("document.querySelector('[data-rich-action=\"save-source\"]').click()");
+    await waitFor("Boolean(document.querySelector('.knowledge-rich-progress') && document.querySelector('[data-rich-source-preview]'))",'source remains during generation');
+    assert(await client.evaluate("/[가-힣]/.test(document.querySelector('[data-rich-progress]').textContent)"),'readable generation phase');
+    await waitFor("Boolean(document.querySelector('[data-rich-source-preview] img')?.naturalWidth)",'source image remains visible during generation');
+    await capture('redesign-generation-progress.png');
     await waitFor("document.querySelectorAll('[data-rich-item]').length >= 2", 'LLM split review', 60000);
     assert(calls > 0, 'configured LLM must be called');
+    await waitFor("Boolean(document.querySelector('[data-rich-source-preview] img')?.naturalWidth && document.querySelector('[data-rich-preview] img')?.naturalWidth)",'source and generated Wiki both rendered');
+    assert(await client.evaluate("!document.querySelector('.knowledge-rich-settings-pane') && document.querySelector('[data-rich-preview]').innerText.includes('AI 생성') && !document.querySelector('[data-rich-source-preview]').innerText.includes('AI 생성')"),'settings become side-by-side review; source unchanged');
+    await capture('redesign-review-desktop.png');
+    await client.evaluate("document.querySelectorAll('[data-rich-item]')[1].click()");
+    await waitFor("document.querySelector('[data-rich-source-preview]')?.innerText.includes('복구 절차') && !document.querySelector('[data-rich-source-preview]')?.innerText.includes('배포 전에')",'second Wiki shows its own original span');
+    await client.evaluate("(() => { const scope = document.querySelector('[data-rich-source-scope]'); scope.value = 'all'; scope.dispatchEvent(new Event('change',{bubbles:true})); })()");
+    await waitFor("document.querySelector('[data-rich-source-preview]')?.innerText.includes('배포 전에')",'full source remains accessible');
+    await client.evaluate("(() => { const scope = document.querySelector('[data-rich-source-scope]'); scope.value = 'item'; scope.dispatchEvent(new Event('change',{bubbles:true})); document.querySelectorAll('[data-rich-item]')[0].click(); })()");
+    await waitFor("Boolean(document.querySelector('[data-rich-source-preview] img')?.naturalWidth)",'first source image revisited');
+    await client.evaluate("document.querySelector('[data-rich-divider]').focus(); document.querySelector('[data-rich-divider]').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true}))");
+    assert(await client.evaluate("document.querySelector('[data-rich-divider]').getAttribute('aria-valuenow') === '45'"),'keyboard divider resizes source');
+    await client.evaluate("document.querySelector('[data-rich-divider]').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}))");
     await capture('split-review-desktop.png');
+    await client.evaluate("document.querySelector('[data-rich-action=edit]').click()");
     await client.evaluate(`(() => {
       const field = document.querySelector('[data-rich-field="body"]');
       field.value += '\\n\\n검토 후 보충한 설명입니다.';
       field.dispatchEvent(new Event('input', {bubbles: true}));
-      document.querySelector('[data-rich-action="apply"]').click();
+      document.querySelector('[data-rich-action="preview"]').click();
     })()`);
-    await waitFor("Boolean(document.querySelector('[data-rich-action=\"confirm-edit\"]'))", 'edit confirmation');
+    await waitFor("Boolean(document.querySelector('[data-rich-action=\"confirm-edit\"]:not(:disabled)'))", 'edit confirmation ready');
     await client.evaluate("document.querySelector('[data-rich-action=\"confirm-edit\"]').click()");
     await waitFor("!document.querySelector('[data-rich-action=\"confirm-edit\"]')", 'confirmation saved');
+    await waitFor("document.querySelector('.knowledge-rich-footer').textContent.includes('저장 준비 2 / 2') && !document.querySelector('[data-rich-action=apply]').disabled",'footer readiness reflects saved confirmation');
     await client.send('Emulation.setDeviceMetricsOverride', {width: 390, height: 844, deviceScaleFactor: 1, mobile: false});
     await capture('split-review-mobile.png');
     const overflow = await client.evaluate("document.querySelector('dialog[open]').scrollWidth - document.querySelector('dialog[open]').clientWidth");
     assert(overflow <= 2, 'mobile horizontal overflow');
-    await client.send('Emulation.setDeviceMetricsOverride', {width: 1360, height: 940, deviceScaleFactor: 1, mobile: false});
+    await client.evaluate("document.querySelector('[data-rich-action=mobile-source]').click()");
+    assert(await client.evaluate("document.querySelector('.knowledge-rich-source-pane').getBoundingClientRect().width > 0 && document.querySelector('.knowledge-rich-wiki-pane').getBoundingClientRect().width === 0"),'mobile source tab');
+    await client.evaluate("document.querySelector('[data-rich-action=mobile-wiki]').click()");
+    await client.send('Emulation.setDeviceMetricsOverride', {width: 1488, height: 1058, deviceScaleFactor: 1, mobile: false});
     await client.evaluate("document.querySelector('[data-rich-action=\"apply\"]').click()");
     await waitFor("Boolean(document.querySelector('[data-rich-open]'))", 'atomic save');
     const results = await client.evaluate("window.appApi.knowledgeListImports()");
@@ -146,6 +173,7 @@ async function main() {
     await waitFor("Boolean(document.querySelector('[data-knowledge-rich-import]'))", 'reload knowledge');
     await client.evaluate("document.querySelector('[data-knowledge-rich-import]').click()");
     await waitFor("Boolean(document.querySelector('[data-rich-paste]'))", 'separate clipboard input');
+    await client.evaluate("document.querySelector('[data-rich-method=paste]').click()");
     await client.evaluate(`(() => {
       const transfer = new DataTransfer();
       transfer.setData('text/plain', '이미지와 함께 보존할 텍스트');
@@ -156,10 +184,12 @@ async function main() {
     await waitFor("Boolean(document.querySelector('[data-rich-action=\"save-source\"]'))", 'clipboard text and image extraction');
     await capture('clipboard-separate-payloads.png');
     await waitFor("Boolean(document.querySelector('[data-rich-preview] img')?.naturalWidth)", 'separate clipboard image');
+    await client.evaluate("document.querySelector('.knowledge-rich-warning-details').open = true");
     const separate = await client.evaluate("document.querySelector('dialog[open]').innerText");
     assert(separate.includes('이미지와 함께 보존할 텍스트') && separate.includes('이미지 위치 정보가 없어'), 'separate payload text retained with position warning');
     await client.evaluate("document.querySelector('[data-rich-action=\"new\"]').click()");
     await waitFor("Boolean(document.querySelector('[data-rich-url]'))",'URL input');
+    await client.evaluate("document.querySelector('[data-rich-method=url]').click()");
     await capture('pdf-url-input.png');
     await client.evaluate(`(() => {
       const field = document.querySelector('[data-rich-url]');
@@ -168,6 +198,7 @@ async function main() {
     })()`);
     await waitFor("document.querySelector('dialog[open] [role=alert]')?.textContent.includes('사설 네트워크')",'URL failure recovery');
     await capture('url-error-recovery.png');
+    await client.evaluate("document.querySelector('[data-rich-method=file]').click()");
     await client.evaluate(`(() => {
       const transfer = new DataTransfer();
       transfer.items.add(new File([Uint8Array.from(atob(${JSON.stringify(createPdfFixture().toString('base64'))}), c => c.charCodeAt(0))], 'pdf-fixture.pdf', {type:'application/pdf'}));
@@ -175,16 +206,17 @@ async function main() {
     })()`);
     await waitFor("Boolean(document.querySelector('[data-rich-action=\"save-source\"]'))",'PDF UI extraction',60000);
     await checkLazyImages('[data-rich-preview] .knowledge-managed-image',4);
+    await client.evaluate("document.querySelector('.knowledge-rich-warning-details').open = true");
     const pdfReview = await client.evaluate("document.querySelector('dialog[open]').innerText");
     assert(pdfReview.includes('PDF 2페이지') && pdfReview.includes('OCR') && pdfReview.includes('PDF import fixture'),'PDF page/text/OCR notice');
     await capture('pdf-input-review-desktop.png');
     await client.send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});
     await capture('pdf-input-review-mobile.png');
     assert(await client.evaluate("document.querySelector('dialog[open]').scrollWidth - document.querySelector('dialog[open]').clientWidth") <= 2,'PDF mobile overflow');
-    await client.send('Emulation.setDeviceMetricsOverride',{width:1360,height:940,deviceScaleFactor:1,mobile:false});
+    await client.send('Emulation.setDeviceMetricsOverride',{width:1488,height:1058,deviceScaleFactor:1,mobile:false});
     await client.evaluate(`(() => {
       document.querySelector('[data-rich-extraction-accept]').click();
-      const mode = document.querySelector('[data-rich-mode]'); mode.value = 'structure'; mode.dispatchEvent(new Event('change',{bubbles:true}));
+      document.querySelector('[data-rich-mode][value=structure]').click();
       document.querySelector('[data-rich-action="save-source"]').click();
     })()`);
     await waitFor("Boolean(document.querySelector('[data-rich-action=\"apply\"]'))",'PDF split review',60000);
@@ -207,7 +239,7 @@ async function main() {
     const callsBeforeSource = visionCalls;
     await client.evaluate(`(() => {
       const tags = document.querySelector('[data-rich-source-tags]'); tags.value = 'UI 검증, 시스템'; tags.dispatchEvent(new Event('input',{bubbles:true}));
-      const choice = document.querySelector('[data-rich-organization]'); choice.value = 'source_only'; choice.dispatchEvent(new Event('change',{bubbles:true}));
+      document.querySelector('[data-rich-organization][value=source_only]').click();
       document.querySelector('[data-rich-action="save-source"]').click();
     })()`);
     await waitFor("Boolean(document.querySelector('[data-rich-action=\"from-source\"]'))",'image Source saved');
@@ -226,7 +258,7 @@ async function main() {
     await waitFor("Boolean(document.querySelector('[data-rich-preview] .knowledge-managed-image'))",'VLM Wiki image retained');
     await capture('image-wiki-review.png');
     await client.evaluate("document.querySelector('[data-rich-action=\"apply\"]').click()");
-    await waitFor("Boolean(document.querySelector('[data-rich-action=\"confirm-edit\"]'))",'AI content review required');
+    await waitFor("Boolean(document.querySelector('[data-rich-action=\"confirm-edit\"]:not(:disabled)'))",'AI content review ready');
     await client.evaluate("document.querySelector('[data-rich-action=\"confirm-edit\"]').click()");
     await waitFor("!document.querySelector('[data-rich-action=\"confirm-edit\"]')",'AI review accepted');
     await client.evaluate("document.querySelector('[data-rich-action=\"apply\"]').click()");

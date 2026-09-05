@@ -543,7 +543,13 @@ async function createImportService(root, config: any = {}, dependencies: any = {
   }
   function sourcePreview(input) {
     const session = row(input.sessionId);
-    const body = session.snapshot_id ? sourceData(session).body : json(session.draft_json).body || '';
+    const snapshot = session.snapshot_id ? sourceData(session) : null;
+    let body = snapshot ? snapshot.body : json(session.draft_json).body || '';
+    if (input.itemId) {
+      const item = json(session.draft_json,{}).items?.find((item) => item.id === input.itemId);
+      if (!snapshot || !item) fail('knowledge_item_not_found');
+      body = sliceBlocks(snapshot.body,snapshot.ir,item.first,item.last);
+    }
     const start = Math.max(0, Math.min(body.length, Math.floor(Number(input.offset) || 0)));
     return {body: body.slice(start, start + 20000), offset: start, total: body.length};
   }

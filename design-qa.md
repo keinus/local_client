@@ -1,94 +1,56 @@
-# Agentic Live Workbench — Design QA
+# 문서 가져오기 · 분할 화면 QA
 
-## Comparison setup
+2026-09-05. 선택한 대조형 검토 화면에 초기 생성 설정을 결합한 기존 Electron 기능 변경.
 
-- Visual source: `C:\Users\keinu\.codex\generated_images\01a06214-7af0-7461-80df-6e81d9a64cfb\exec-0240d282-0f9e-47b9-861c-162bc4caa7c6.png`
-- Implementation capture: `D:\study\local_client\output\agentic-live-workbench\running-reference-1487x1058.png`
-- Combined comparison: `D:\study\local_client\output\agentic-live-workbench\comparison-final.png`
-- Viewport: 1487 × 1058, DPR 1
-- Theme and density: dark theme, desktop density
-- State: running Agentic task, live activity tab selected, Activity Tree visible, command/log tab available, compact follow-up composer visible
+## 시각 기준과 실행 환경
 
-## Focused state review
+- 생성 설정 기준: C:/Users/keinu/.codex/generated_images/01a06979-d09b-7f61-8555-0cfc2ce81479/exec-770a7a00-e610-4115-b919-7ecc7c4c5d67.png
+- 검토 기준: C:/Users/keinu/.codex/generated_images/01a06979-d09b-7f61-8555-0cfc2ce81479/exec-62c32b0c-c06a-4ecf-8c18-3c7371770288.png
+- 구현 캡처: output/knowledge-rich-import/redesign-generation-settings.png, redesign-review-desktop.png, redesign-generation-progress.png, split-review-mobile.png
+- 기준 이미지 약 1488 × 1058px, 실제 캡처 1488 × 1058px, CSS viewport 1488 × 1058, deviceScaleFactor 1. 좁은 창은 390 × 844, 배율 1. 밀도 보정을 위한 확대·왜곡 없이 비교했다.
+- 실제 로컬 Electron의 renderer/index.html, preload, IPC, 별도 파서, SQLite 및 로컬 HTTP 모델 fixture를 저장소 CDP 하네스로 실행했다. 사용자 데이터와 외부 유료 모델은 사용하지 않았다.
+- 설정과 검토 상태 각각 기준 이미지와 실행 캡처를 같은 비교 입력에 함께 열었다. 상단 제목·단계, 설정 열과 하단 실행 버튼, Wiki 제목·본문·확인 영역도 읽고 비교했다. 텍스트와 조작부를 읽을 수 있어 별도 확대 크롭은 만들지 않았다.
 
-- Live activity: compared the selected source and implementation at the same viewport. The implementation preserves the Activity Tree, chronological work stream, dedicated command/log view, and full-width follow-up composer.
-- Work document: verified the task brief, explicit-only working hypothesis, structured change plan, and Git-derived scope in `document-reference-1487x1058.png`.
-- Verification: verified the evidence summary, empty evidence state, and tab count in `verification-reference-1487x1058.png`.
-- Responsive: verified 1920, 1440, 1180, 1024, and 760 pixel states; the Activity Tree becomes an off-canvas inspector below the desktop breakpoint.
+## 비교 결과와 수정 이력
 
-## Issue and fix history
+첫 비교에서 다음 문제를 수정했다.
 
-- P1 — Empty historical assistant rows introduced large gaps in the live timeline. Fixed by omitting assistant entries that have no text, events, artifacts, or approvals.
-- P2 — The original composer consumed too much vertical space. Fixed with an Agentic-only compact prompt density while retaining the model control and follow-up action.
-- P2 — The work-document hypothesis absence message inherited a large generic empty-state surface. Fixed with a plain, transparent note appropriate to the document layout.
-- P2 — The narrow layout could create an implicit second grid column. Fixed by explicitly placing the run canvas in column one and moving the Activity Tree to the existing inspector drawer behavior.
-- P2 — Raw TODO tool results could leak into the runtime branch of the Activity Tree. Fixed by keeping structured TODO state in the plan branch and filtering duplicate TODO runtime payloads.
-- P1 — The fixed completion summary and command/log drawer compressed the main reading area. Fixed by appending the terminal outcome to the scrollable conversation timeline and moving the complete runtime log into its own tab.
+1. [P2, 해결] 기본 폼 CSS가 Wiki 제목 크기를 덮어써 본문과 제목 구분이 약했다. 제목 선택자의 우선순위를 조정해 26px 제목을 적용했다. 이후 검토 화면 캡처에서 확인했다.
+2. [P2, 해결] 설정 영역의 세로 간격이 커 이미지 분석 설정이 첫 화면 아래로 밀렸다. fieldset과 설명 간격을 줄여 선택 항목과 이미지 설정이 같은 화면에 들어오게 했다. 이후 설정 캡처에서 확인했다.
+3. [P2, 해결] 편집 저장 후 하단 준비 개수가 이전 값을 유지할 수 있었다. 저장 결과에 맞춰 하단 상태와 버튼을 갱신하되, 포커스된 버튼을 교체하지 않게 했다. 검증에서 확인 후 2/2 표시와 저장 버튼 활성화를 확인했다.
+4. [P2, 해결] 생성 초기의 내부 상태명이 노출됐다. 한국어 진행 문구로 바꾸고 테스트와 진행 화면 캡처에서 확인했다.
 
-## Final assessment
+최종 비교에서 남은 P0/P1/P2 문제는 없다.
 
-No remaining P0, P1, or P2 visual, interaction, overflow, or accessibility blockers were found in the reviewed states. Runtime rows intentionally reflect only events actually present in the run data; the UI does not fabricate missing Agent narrative, hypotheses, commands, or verification evidence.
+## 필수 비교 항목
 
-final result: passed
+| 항목 | 결과 |
+| --- | --- |
+| 글꼴·위계 | 기존 Pretendard/Noto Sans KR 계열을 사용. 제목, 읽기 본문, 보조 문구를 구분한다. 큰 제목의 CSS 충돌 수정 완료. |
+| 간격·배치 | 설정 때 왼쪽 원문/오른쪽 설정, 생성 후 왼쪽 원문/오른쪽 초안. 상단 Wiki 탭과 하단 버튼 고정. 각 본문은 독립 스크롤. |
+| 색상 | 기존 어두운 테마와 파란 강조색 유지. 원문은 흰 읽기 면, 확인 필요는 노란 문구로 구분. |
+| 이미지 | 실제 업로드 fixture의 원본 참조를 양쪽에서 표시. 생성 그림을 UI 장식으로 대체하지 않는다. 선택 Wiki 변경과 재방문에서도 이미지 로딩 확인. |
+| 문구·내용 | 내부 경로·해시·블록 통계를 기본 화면에서 제거. AI 생성 본문은 명시된 설명·판독 텍스트·확인 필요 항목으로 유지한다. |
+| 접근성·반응형 | 입력 방식 방향키 이동, 구분선 방향키 조절, 라벨과 포커스 표시. 390px에서 원문/초안 탭 전환, 가로 넘침 0px. |
 
-# Chat Focus Canvas — Design QA
+기준 목업의 문서 내용은 예시다. 실제 캡처는 검증용 문서·PNG를 업로드한 결과이므로 그림과 본문 내용이 다르다. UI에 목업의 가짜 문서를 넣지 않았다. 기존 앱 안의 전체 화면 작업 창으로 구현했으며 목업의 별도 전역 아이콘 레일을 중복하지 않는다. 원문 패널은 추출한 텍스트·이미지이며 PDF 인쇄 레이아웃의 픽셀 단위 재현은 범위에 포함하지 않는다. 이미지 분석은 접근 가능한 기본 체크 컨트롤을 사용한다.
 
-## Comparison setup
+## 동작 검증
 
-- Selected target: option 2, Focus Canvas, from the most recently displayed Chat alternatives.
-- Source visual truth: `C:\Users\keinu\.codex\generated_images\01a06214-7af0-7461-80df-6e81d9a64cfb\exec-c9054d5d-41ea-498f-b1fc-4075885e7bf0.png`.
-- Implementation: the existing Electron Chat renderer, not a separate browser prototype. No production conversations or provider configuration were modified by the isolated UI tests.
-- Implementation screenshot: `C:\Users\keinu\AppData\Local\Temp\chat-focus-canvas-final\conversation-1586.png`.
-- Source pixels and implementation pixels: both 1586 × 992. Implementation CSS viewport: 1586 × 992, device scale factor 1. Captures exclude operating-system window chrome.
-- State: dark theme; Chat selected; conversation tab; two-message conversation; three cited sources; history closed; empty composer. The test fixture mirrors the reference's question and answer without hardcoding that content in the product.
-- Full comparison: `C:\Users\keinu\AppData\Local\Temp\chat-focus-canvas-final\comparison-full.png` (source left, implementation right; both uniformly scaled to 1200 pixels wide).
-- Focused comparison: `C:\Users\keinu\AppData\Local\Temp\chat-focus-canvas-final\comparison-detail.png` (same ordering; 1:1 crops of the role, text, divider, and heading region at x=224, y=120). Both combined images were opened and visually reviewed after the final capture.
+- 파일·인터넷 주소·붙여넣기 입력과 오류 후 복구.
+- 설정 화면 표시까지 모델 호출 0회. 생성 중 원문 영역 유지.
+- 생성 후 두 영역 표시, 원문에는 AI 설명이 추가되지 않음.
+- Wiki 탭별 원문 구간 변경, 전체 원문 전환, 첫 이미지 재방문.
+- 구분선 키보드 크기 조절, 보기/편집, 변경 확인, 준비 개수 갱신, 일괄 저장.
+- PDF 그림·변환 경고·이미지 관리, 이미지 Source만 저장 시 모델 호출 없음, 기존 Source로 Wiki 생성.
+- renderer 재시작 후 결과 조회, 390px 탭 전환, renderer exception 0개·console error 0개.
+- 빌드 및 rich import UI, rich import 저장, IPC, Knowledge renderer, 기존 데이터 추가 흐름, Markdown security, 이미지 Wiki 스모크 통과.
 
-## Findings and comparison history
+미검증: 실제 외부 모델의 판독 정확도, 모든 OS 클립보드 조합, 배포 패키지 설치. 밝은 테마의 이 화면 전용 시각 QA는 별도로 수행하지 않았다.
 
-No actionable P0/P1/P2 findings remain in the reviewed states. Earlier findings and fixes:
+## 후속 조정
 
-- P1 — The inherited history-button width pushed the title offscreen. Evidence: `chat-focus-canvas-qa-5dGesq\conversation-1440.png` under the system temporary directory. Fixed the scoped history trigger to `width: auto` and kept the title's truncation within its grid track. Rechecked in `chat-focus-canvas-qa-UBXQQA` and the final full comparison.
-- P2 — The user-message copy footer and inherited message constraints consumed excess vertical space. Fixed the user copy action to appear on hover/keyboard focus without occupying a separate row; aligned transcript gutters with the wide reading canvas. Rechecked in `chat-focus-canvas-qa-C8Ucmx` and `chat-focus-canvas-qa-0oaDh2`, then the final focused comparison.
-- P2 — Desktop body typography was too small against the selected reference. After reviewing `chat-focus-canvas-qa-0oaDh2\conversation-1586.png`, set the Chat-only large-desktop body to 18px and headings to 24px, retaining 16px body text at smaller widths. Rechecked against the source in the final full and focused comparisons.
-- P2 — The old responsive markdown calculations did not reflect the new canvas gutters. Updated only the `.workspace-focus-canvas` layout metrics in the source TSX. Verified table/code alignment, internal horizontal scrolling, and lack of page overflow with the markdown-width smoke test and fresh captures.
-- P2 — Old responsive selectors could override the single-column canvas and leave space for a closed search row. Added appropriately scoped rules for the history overlay and visible find toolbar. The final 1180, 1024, 760, and 390 pixel captures show usable controls with no page overflow.
-- P2 — The composer redesign initially suppressed the existing keyboard-focus ring. Restored the shared focus token and accent border on `:focus-within`. The attachment/focus test passed afterward; all final captures were refreshed after this change.
-- P2 — The light-theme send action inherited a pale background while retaining white text. Explicitly applied the shared primary background/foreground to the Chat send action without overriding its stop/error state. Added a 4.5:1 text contrast assertion and refreshed the light capture plus the final comparisons.
-
-## Required fidelity surfaces
-
-- Fonts and typography: retained the application's Korean font stack rather than imitating raster artifacts in the generated reference. The 18px desktop body, 24px headings, 1.75 body line height, blue role labels, and quiet metadata reproduce the reading hierarchy. Native Windows fallback weight/antialiasing is an expected difference. Long titles truncate; content wraps normally.
-- Spacing and layout rhythm: the global navigation remains the existing shared 224px component, rather than adopting the mock's approximately 239px variation. History opens over the canvas without resizing it. Header, tabs, linear transcript, inline citations/actions, and bounded bottom composer retain the reference's order and proportions. No permanent status/log panel competes with the reading area.
-- Colors and tokens: reused the existing dark surfaces, dividers, foregrounds, blue accents, and focus token; no new global theme. Light mode was also captured and reviewed. Generated-image lighting/texture is intentionally not copied into the application.
-- Image quality and assets: this reference has no photographic or illustrative content. Standard list, attachment, overflow, user, and assistant icons use official Lucide SVG files with their license in `renderer/assets/icons/lucide/`; role icons are semantic icons rather than fabricated avatars. Existing global navigation assets are unchanged. Existing copy/Wiki actions remain text-labelled controls.
-- Copy and content: use the real thread title, timestamps, active model, presets, and per-answer citation records. The source's abbreviated timestamp, summarized title, example model, and `[1]` citation display are not fabricated. The existing supported `[D1]` IDs remain clickable. The source tab excludes uncited retrieval hits and resolves repeated citation IDs within each answer. No LLM-generated activity, confidence, plan, or hypothesis is required.
-
-## Interaction and responsive review
-
-- History: button opens the overlay, search receives focus, canvas width stays fixed, Escape closes it and returns focus, and closed content is inert. Tab focus is contained within the open history panel.
-- Tabs and sources: keyboard-operable conversation/source tabs, source counts, answer-specific source groups, inline expansion, and visible feedback when an original document is unavailable. New conversations reset the sources and selected tab. The empty-source state is an implementation state not supplied by the mock.
-- Composer: attachment picker and image/text paste, preset/model selection, advanced source settings, input menu, send behavior, bounded long drafts, and keyboard focus retained. Streaming response, pretyped drafts, and IME behavior passed the existing attachment UI regression test using a local simulated upstream, not a real external model.
-- Search and markdown: find/next/Escape/IME behavior passed for Chat and Agentic; wide code and tables scroll internally without widening the page.
-- Reviewed evidence in `C:\Users\keinu\AppData\Local\Temp\chat-focus-canvas-final`: `conversation-1440.png`, `conversation-1586.png`, `conversation-1180.png`, `conversation-1024.png`, `conversation-760.png`, `conversation-390.png`, `conversation-light.png`, `history-open.png`, `sources-tab.png`, `long-draft.png`, and `empty.png`.
-- Automated renderer checks found no uncaught errors, unhandled rejections, or error overlays. Narrow-layout tests require the send control to remain visible and the reading area to stay usable.
-
-## Verification and implementation checklist
-
-- [x] Build source TypeScript and renderer bundles: `npm.cmd run build:node`, `npm.cmd run build:renderer`.
-- [x] `node build/scripts/smoke-renderer-chat.js` (including per-answer citation IDs and uncited-result exclusion).
-- [x] `node build/scripts/smoke-chat-model-sync.js`.
-- [x] `node build/scripts/smoke-chat-markdown-width.js`.
-- [x] `node build/scripts/smoke-conversation-find.js`.
-- [x] `node build/scripts/smoke-chat-focus-canvas.js` (14 interaction/responsive/contrast checks; repeatable through `npm run smoke:chat-focus-canvas`).
-- [x] `node build/scripts/smoke-chat-attachment-paste-ui.js`. Updated its stale upstream-stream assertion to match the existing SSE transport; production provider behavior was not changed.
-- [x] Final source/render comparison and focused typography review completed after the last CSS fix.
-- [x] Preserve unrelated working-tree changes and the shared global navigation. No commit or deployment performed.
-
-## Open questions and follow-up polish
-
-No blocking design questions remain. Reference-only decoration and differences caused by real application data are intentional, as classified above. Residual coverage gaps: manual screen-reader review, non-Windows font rendering, and real external-provider end-to-end testing were not performed. The UI was exercised in the Electron renderer through the repository's CDP smoke harness; this is not a browser-hosted preview.
-
-Broader renderer contract tests were also attempted: `smoke-renderer-architecture.js` and `smoke-renderer-module-runtime.js` fail in the pre-existing, unrelated Knowledge changes (`returnFromKnowledgeReader`, `handleReaderBackInput`, and additional back-navigation listeners in `renderer/features/knowledge/events.ts`). Those files and their contract expectations were not altered by this Chat task. These failures do not invalidate the scoped Chat checks but prevent claiming a repository-wide test pass.
+- [P3] 이미지 분석 체크 컨트롤을 기존 디자인 시스템에 맞는 스위치로 다듬을 수 있다.
+- [P3] 실제 문서의 제목 길이와 분량에 따른 읽기 간격을 추가로 조정할 수 있다.
 
 final result: passed

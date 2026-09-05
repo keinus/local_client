@@ -1,3 +1,4 @@
+const { normalizeDesktopChatRequest } = require('./chatRequestPolicy');
 const http = require('node:http');
 const crypto = require('node:crypto');
 const path = require('node:path');
@@ -2758,6 +2759,7 @@ function startProviderServer(options) {
       return;
     }
 
+    body = normalizeDesktopChatRequest(body, { ragEnabled: live.ragEnabledDefault, docTopK: live.ragDefaults?.docTopKDefault });
     const validation = validateRequestBody(body);
     if (!validation.ok) {
       onLog(`req_id=${reqId} validation_error code=${validation.code}`);
@@ -2849,6 +2851,7 @@ function startProviderServer(options) {
     const modelProfile = resolveOpenAiModelProfile(body.model, live.modelMeta, live.modelOverrides);
     const buildHistoryMetadata = (extra = {}) => ({
       req_id: reqId,
+      ...(body.metadata?.chat_context?.version === 1 ? { chat_context: body.metadata.chat_context } : {}),
       ...(clientRequestId ? { client_request_id: clientRequestId } : {}),
       ...extra
     });

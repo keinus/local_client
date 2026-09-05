@@ -57,28 +57,16 @@ function createChatMessagesView({
 
   function emptyConversationHtml() {
     const suggestions = [
-      chatSuggestionCardHtml(
-        'Wiki 요약',
-        '승인된 Wiki 페이지를 기준으로 핵심만 빠르게 정리합니다.',
-        '현재 Wiki를 기준으로 핵심 주제, 중요한 근거, 아직 비어 있는 부분을 5줄로 요약해줘.'
-      ),
-      chatSuggestionCardHtml(
-        '근거 찾기',
-        '답변에 필요한 Wiki 페이지와 raw source를 먼저 좁힙니다.',
-        '이 질문과 관련된 Wiki 페이지와 원본 근거를 찾아서 어떤 근거를 읽어야 하는지 정리해줘.'
-      ),
-      chatSuggestionCardHtml(
-        '수정 후보',
-        '답변 후 Wiki에 반영할 만한 빈틈을 찾습니다.',
-        '현재 Wiki 기준으로 보강하면 좋을 페이지, 빠진 개념, 추가 원본 후보를 제안해줘.'
-      )
+      chatSuggestionCardHtml('자료 요약하기', '중요한 내용을 간결하게', '다음 자료의 핵심을 요약하고 중요한 내용을 정리해줘.\n\n'),
+      chatSuggestionCardHtml('근거 찾아보기', '질문에 맞는 출처 확인', '다음 질문에 답할 수 있는 근거를 찾아 출처와 함께 설명해줘.\n\n'),
+      chatSuggestionCardHtml('내용 비교하기', '공통점과 차이점 정리', '다음 두 내용을 비교하고 공통점과 차이점을 정리해줘.\n\n')
     ].join('');
 
     return `
       <section class="chat-empty-state">
         <div class="chat-empty-copy-block">
-          <h3 class="chat-empty-title">무엇을 함께 정리할까요?</h3>
-          <p class="chat-empty-copy">Wiki 근거를 찾아 요약하거나, 보강할 내용을 바로 시작할 수 있습니다.</p>
+          <h3 class="chat-empty-title">무엇이 궁금하세요?</h3>
+          <p class="chat-empty-copy">내 지식에서 근거를 찾거나, 자유롭게 대화해 보세요.</p>
         </div>
         <div class="chat-empty-actions">
           ${suggestions}
@@ -479,7 +467,7 @@ function createChatMessagesView({
           const ragTrace = messageRagTrace(msg);
           const thinking = role === 'assistant' ? messageThinkingContent(msg) : '';
           const content = role === 'assistant'
-            ? stripDuplicateThinkingContent(`${agenticPrelude(msg)}${ragTracePrelude(msg)}${citationAuditPrelude(msg)}${String(msg.content || '')}`, thinking)
+            ? stripDuplicateThinkingContent(`${agenticPrelude(msg)}${citationAuditPrelude(msg)}${String(msg.content || '')}`, thinking)
             : String(msg.content || '');
           return {
             id: chatMessageKey(msg, index),
@@ -502,7 +490,7 @@ function createChatMessagesView({
           const streaming = msg.streaming ? '<span class="message-streaming">streaming</span>' : '';
           const thinking = role === 'assistant' ? messageThinkingContent(msg) : '';
           const content = role === 'assistant'
-            ? stripDuplicateThinkingContent(`${agenticPrelude(msg)}${ragTracePrelude(msg)}${citationAuditPrelude(msg)}${String(msg.content || '')}`, thinking)
+            ? stripDuplicateThinkingContent(`${agenticPrelude(msg)}${citationAuditPrelude(msg)}${String(msg.content || '')}`, thinking)
             : String(msg.content || '');
           const attachments = role === 'user' ? messageAttachments(msg) : [];
           const attachmentHtml = attachments.length

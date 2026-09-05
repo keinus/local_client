@@ -1,0 +1,124 @@
+function renderImportWorkspace(s) {
+  const {esc, session, item, source, busy, error} = s;
+  const button = (action, text, extra = '') => `<button type="button" data-rich-action="${action}" ${extra}>${text}</button>`;
+  const reviewing = session?.state === 'reviewing' && !busy;
+  const hasSource = Boolean(session?.snapshotId || session?.draft?.body);
+  const extraction = session?.draft?.extraction || {};
+  const issues = session?.coverage?.issues || [];
+  const itemIssues = issues.filter((issue) => issue.itemId === item?.id);
+  const pages = session?.draft?.items || [];
+  const ready = pages.filter((page) => !issues.some((issue) => issue.itemId === page.id)).length;
+  const step = reviewing || session?.state === 'committed' ? 2 : hasSource ? 1 : 0;
+  const stepper = `<ol class="knowledge-rich-steps" aria-label="가져오기 단계">${['가져오기','생성 설정','검토 · 저장'].map((text,i) =>
+    `<li class="${i === step ? 'is-current' : i < step ? 'is-complete' : ''}" ${i === step ? 'aria-current="step"' : ''}><span>${i+1}</span>${text}</li>`).join('')}</ol>`;
+  const sourceInfo = session ? [session.title, extraction.pageCount ? 'PDF ' + extraction.pageCount + '페이지' : '', extraction.imageCount ? '이미지 ' + extraction.imageCount + '개' : ''].filter(Boolean).map(esc).join(' · ') : '파일, 인터넷 주소 또는 붙여넣기로 시작하세요.';
+  const header = `<header class="knowledge-rich-header"><div><p class="knowledge-rich-eyebrow">Knowledge</p><h2>문서 가져오기 · 분할</h2><p class="knowledge-rich-file-name">${sourceInfo}</p></div><div class="knowledge-rich-header-actions">${stepper}<div class="knowledge-rich-actions">${session?.original ? button('original','원본 다운로드','class="secondary"') : ''}${button('new','가져오기 목록',`class="secondary" ${busy ? 'disabled' : ''}`)}${button('close','닫기','class="secondary" aria-label="가져오기 닫기"')}</div></div></header>`;
+  function history() {
+    const names = {reviewing:'검토 중',input_review:'설정 대기',paused:'이어서 진행',committed:'저장 완료',failed:'다시 시도',discarded:'폐기됨'};
+    return `<aside class="knowledge-rich-history"><h3>이어서 작업</h3><p>진행 중인 가져오기는 자동으로 보관됩니다.</p>${s.sessions.length ? s.sessions.map((row) => `<button type="button" class="secondary" data-rich-session="${esc(row.id)}"><span>${esc(row.title)}</span><small>${names[row.state] || '처리 중'}</small></button>`).join('') : '<p class="knowledge-rich-empty">아직 가져온 문서가 없습니다.</p>'}</aside>`;
+  }
+  function input() {
+    return `<div class="knowledge-rich-entry"><section><h3>어떤 문서를 가져올까요?</h3><p>원문과 이미지를 보관하고, 필요한 내용을 Wiki로 정리합니다.</p>
+      <div class="knowledge-rich-methods" role="tablist" aria-label="가져오기 방식">${[['file','파일'],['url','인터넷 주소'],['paste','붙여넣기']].map(([key,label]) =>
+        `<button type="button" role="tab" id="rich-method-${key}" aria-selected="${s.inputMethod === key}" aria-controls="rich-input-${key}" tabindex="${s.inputMethod === key ? 0 : -1}" data-rich-method="${key}">${label}</button>`).join('')}</div>
+      <div role="tabpanel" id="rich-input-file" aria-labelledby="rich-method-file" ${s.inputMethod !== 'file' ? 'hidden' : ''}>
+        <div class="knowledge-rich-drop" data-rich-drop><span class="knowledge-rich-file-icon" aria-hidden="true"></span><h4>파일을 여기에 놓으세요</h4><p>PDF · Word · 텍스트 · 이미지</p>${button('pick','파일 선택')}<input type="file" data-rich-file hidden accept=".pdf,.docx,.md,.markdown,.txt,.png,.jpg,.jpeg,.webp,.gif"><small>원본 파일과 포함된 이미지를 함께 가져옵니다.</small></div>
+      </div>
+      <div role="tabpanel" id="rich-input-url" aria-labelledby="rich-method-url" ${s.inputMethod !== 'url' ? 'hidden' : ''}>
+        <label>인터넷 문서 주소<input type="url" data-rich-url value="${esc(s.downloadUrl)}" maxlength="8192" placeholder="https://example.com/document.pdf"></label><p>공개된 PDF, Word 또는 웹 문서 주소를 입력하세요.</p>${button('url','주소에서 가져오기')}
+      </div>
+      <div role="tabpanel" id="rich-input-paste" aria-labelledby="rich-method-paste" ${s.inputMethod !== 'paste' ? 'hidden' : ''}>
+        <label>Word 또는 텍스트 붙여넣기<textarea data-rich-paste rows="8" placeholder="내용을 붙여넣으세요. Word 이미지도 함께 가져옵니다.">${esc(s.paste.text)}</textarea></label>
+        ${s.paste.html ? '<p class="knowledge-rich-note">서식과 이미지 정보를 가져왔습니다.</p>' : ''}${button('paste','내용 확인')}
+      </div>
+      <details class="knowledge-rich-details"><summary>문서 제목 지정</summary><label>제목<input data-rich-title maxlength="200" value="${esc(s.title)}" placeholder="파일명 또는 첫 문장으로 자동 지정"></label></details>
+      </section>${history()}</div>`;
+  }
+  function sourcePane() {
+    const total = source?.total || 0, offset = source?.offset || 0;
+    return `<section class="knowledge-rich-pane knowledge-rich-source-pane" aria-label="원문 Source" ${s.mobilePane !== 'source' ? 'data-mobile-hidden' : ''}>
+      <div class="knowledge-rich-pane-header"><h3>원문 <span>Source</span></h3><div class="knowledge-rich-actions">
+      ${reviewing ? `<select data-rich-source-scope aria-label="원문 표시 범위"><option value="item" ${s.sourceScope === 'item' ? 'selected' : ''}>연결된 원문</option><option value="all" ${s.sourceScope === 'all' ? 'selected' : ''}>전체 원문</option></select>` : '<span class="knowledge-rich-muted">변환된 원문</span>'}
+      ${total > 20000 ? `<span class="knowledge-rich-pagination">${button('source-prev','이전',`class="secondary" aria-label="이전 원문 구간" ${offset === 0 ? 'disabled' : ''}`)}<small>${Math.floor(offset/20000)+1} / ${Math.ceil(total/20000)}</small>${button('source-next','다음',`class="secondary" aria-label="다음 원문 구간" ${offset+20000 >= total ? 'disabled' : ''}`)}</span>` : ''}</div></div>
+      <div class="knowledge-rich-pane-scroll"><div class="knowledge-source-paper" data-rich-source-preview ${!reviewing ? 'data-rich-preview' : ''} aria-busy="${s.sourceBusy}"></div>
+      ${s.sourceBusy ? '<p role="status">원문을 불러오고 있습니다…</p>' : !source ? button('retry-source','원문 다시 불러오기','class="secondary"') : ''}</div>
+    </section>`;
+  }
+  function choices(attribute, values, selected, disabled = false) {
+    return values.map(([value,label,description]) => `<label class="knowledge-rich-choice"><input type="radio" name="${attribute}" data-rich-${attribute} value="${value}" ${value === selected ? 'checked' : ''} ${disabled ? 'disabled' : ''}><span><strong>${label}</strong>${description ? `<small>${description}</small>` : ''}</span></label>`).join('');
+  }
+  function settings() {
+    const sourceOnly = !session.snapshotId && s.organization === 'source_only';
+    const noVision = sourceOnly || s.mode !== 'llm';
+    return `<section class="knowledge-rich-pane knowledge-rich-settings-pane" ${s.mobilePane === 'source' ? 'data-mobile-hidden' : ''}>
+      <div class="knowledge-rich-pane-header"><h3>Wiki 생성 설정</h3><span class="knowledge-rich-muted">원본 보관 후 생성</span></div>
+      <div class="knowledge-rich-pane-scroll knowledge-rich-settings">
+      <label class="knowledge-rich-tag-input">Source 태그<input data-rich-source-tags value="${esc(s.sourceTags)}" maxlength="1200" placeholder="시스템 운영, 인프라" ${session.snapshotId ? 'readonly' : ''}><small>쉼표로 구분하세요. 이미지 설명을 생성할 때 문맥으로 사용합니다.</small></label>
+      ${session.snapshotId ? '' : `<fieldset><legend>저장 방식</legend>${choices('organization',[['wiki_draft','Wiki 초안 만들기','원문을 나누고 이미지 설명을 더해 검토합니다.'],['source_only','Source만 보관','모델을 호출하지 않고 원본과 태그를 저장합니다.']],s.organization)}</fieldset>`}
+      <fieldset ${sourceOnly ? 'disabled' : ''}><legend>분할 기준</legend>${choices('mode',[['llm','의미 단위','LLM이 문맥을 읽고 주제별로 나눕니다.'],['structure','원문 경계','모델 호출 없이 제목과 문단을 기준으로 나눕니다.']],s.mode,sourceOnly)}</fieldset>
+      <fieldset ${sourceOnly ? 'disabled' : ''}><legend>분할 크기</legend><div class="knowledge-rich-segmented">${choices('granularity',[['coarse','크게'],['standard','보통'],['fine','잘게']],s.granularity,sourceOnly)}</div></fieldset>
+      <label class="knowledge-rich-switch"><span><strong>이미지 설명 생성</strong><small>${sourceOnly ? 'Source만 보관할 때는 모델을 호출하지 않습니다.' : s.mode !== 'llm' ? '의미 단위 분할에서 사용할 수 있습니다.' : '이미지 입력 모델로 이미지와 태그를 함께 읽습니다.'}</small></span><input type="checkbox" role="switch" data-rich-image-mode ${s.imageMode === 'auto' ? 'checked' : ''} ${noVision ? 'disabled' : ''}></label>
+      ${extraction.source ? `<p class="knowledge-rich-source-url">출처: ${esc(extraction.source.requestedUrl)}</p>` : ''}
+      ${warnings()}
+      ${session.error ? `<p class="knowledge-rich-warning">${esc(s.readableError(session.error))}</p>` : ''}
+      </div></section>`;
+  }
+  function warnings() {
+    const warnings = extraction.warnings || [], unresolved = extraction.unresolved || [];
+    if (!warnings.length && !unresolved.length) return '';
+    return `<details class="knowledge-rich-details knowledge-rich-warning-details" ${unresolved.length ? 'open' : ''}><summary>변환 내용 확인 · ${warnings.length + unresolved.length}건</summary>
+      ${warnings.map((text) => `<p>${esc(text)}</p>`).join('')}
+      ${unresolved.map((image) => `<div class="knowledge-rich-warning"><strong>${esc(image.alt)}</strong><p>${esc(image.reason)}</p><label>이미지 연결<input type="file" accept="image/png,image/jpeg,image/webp,image/gif" data-rich-resolve="${esc(image.occurrenceId)}"></label>
+      ${s.clipboardImages.length ? `<select data-rich-clipboard-resolve="${esc(image.occurrenceId)}" aria-label="클립보드 이미지 연결"><option value="">이미지 선택</option>${s.clipboardImages.map((image) => `<option value="${esc(image.captureId)}">${esc(image.name)}</option>`).join('')}</select>` : ''}</div>`).join('')}</details>
+      ${!session.snapshotId ? `<label class="knowledge-rich-accept"><input type="checkbox" data-rich-extraction-accept ${s.accepted ? 'checked' : ''}><span>변환 경고와 이미지 연결 상태를 확인했습니다.</span></label>` : ''}`;
+  }
+  function wikiPane() {
+    const boundaries = (session.blocks || []).filter((block) => block.ordinal > item.first && block.ordinal <= item.last);
+    const labels = {image_analysis_confirmation_required:'AI 이미지 설명과 판독 결과를 확인하세요.',edit_confirmation_required:'편집한 본문을 확인하세요.',exclusion_confirmation_required:'원문 제외를 확인하세요.',page_too_large:'본문이 너무 큽니다. 나누기를 사용하세요.',empty_page:'본문을 입력하세요.',empty_title:'제목을 입력하세요.'};
+    return `<section class="knowledge-rich-pane knowledge-rich-wiki-pane" aria-label="Wiki 초안" ${s.mobilePane === 'source' ? 'data-mobile-hidden' : ''}>
+      <div class="knowledge-rich-pane-header"><h3>Wiki 초안 <span class="${itemIssues.length ? 'knowledge-rich-review-needed' : ''}">${itemIssues.length ? '확인 필요' : '저장 준비'}</span></h3>
+        <div class="knowledge-rich-methods" aria-label="Wiki 표시 방식">${button('preview','보기',`class="secondary" aria-pressed="${s.wikiView === 'preview'}"`)}${button('edit','편집',`class="secondary" aria-pressed="${s.wikiView === 'edit'}"`)}</div></div>
+      <div class="knowledge-rich-pane-scroll">
+      <div class="knowledge-rich-document-meta"><label>제목<input class="knowledge-rich-wiki-title" data-rich-field="title" value="${esc(item.title)}" aria-label="Wiki 제목"></label><div class="knowledge-rich-tags">${item.tags.map((tag) => `<span>${esc(tag)}</span>`).join('')}</div>
+      <details class="knowledge-rich-details" ${s.metadataOpen ? 'open' : ''} data-rich-metadata><summary>문서 정보 · 분할 편집</summary>
+        <label>태그<input data-rich-field="tags" value="${esc(item.tags.join(', '))}"></label><label>요약<input data-rich-field="summary" value="${esc(item.summary)}"></label>
+        <label>저장 경로<input data-rich-field="path" value="${esc(item.path)}"></label><label class="knowledge-rich-accept"><input type="checkbox" data-rich-included ${item.included !== false ? 'checked' : ''}>이 Wiki를 저장에 포함</label>
+        <div class="knowledge-rich-actions">${button('merge','다음 Wiki와 합치기',`class="secondary" ${item.id === pages.at(-1)?.id ? 'disabled' : ''}`)}
+        ${boundaries.length ? `<select data-rich-split-boundary aria-label="나눌 원문 블록">${boundaries.map((block) => `<option value="${block.ordinal}">${esc(block.heading || block.preview || '원문 구간 ' + (block.ordinal+1))}</option>`).join('')}</select>${button('split','선택 구간 앞에서 나누기','class="secondary"')}` : ''}</div></details></div>
+      <div data-rich-preview class="knowledge-rich-wiki-preview" ${s.wikiView !== 'preview' ? 'hidden' : ''}></div>
+      <label class="knowledge-rich-body-editor" ${s.wikiView !== 'edit' ? 'hidden' : ''}>본문 편집<textarea rows="18" data-rich-field="body" spellcheck="false">${esc(item.body)}</textarea></label>
+      ${itemIssues.length ? `<div class="knowledge-rich-review-note" role="note">${itemIssues.map((issue) => `<p>${esc(labels[issue.code] || issue.code)}</p>`).join('')}</div>` : ''}
+      </div></section>`;
+  }
+  function progress() {
+    return `<section class="knowledge-rich-pane" ${s.mobilePane === 'source' ? 'data-mobile-hidden' : ''}><div class="knowledge-rich-pane-header"><h3>${hasSource ? 'Wiki 생성 중' : '문서 가져오는 중'}</h3></div><div class="knowledge-rich-progress" role="status"><span class="knowledge-rich-pulse" aria-hidden="true"></span><h3>${hasSource ? '원문을 읽고 Wiki를 정리하고 있습니다' : '문서와 이미지를 가져오고 있습니다'}</h3><p data-rich-progress>${esc(s.downloadId ? '다운로드 준비' : s.progressLabel(session?.phase))}</p><p>${hasSource ? '완료하면 원문과 초안을 나란히 확인할 수 있습니다.' : '완료하면 원문을 확인하고 생성 방식을 선택하세요.'}</p></div></section>`;
+  }
+  function waiting() {
+    return `<section class="knowledge-rich-pane"><div class="knowledge-rich-pane-header"><h3>문서 가져오기</h3></div><div class="knowledge-rich-progress"><h3>문서 가져오기를 이어서 진행하세요</h3><p>${session.error ? esc(s.readableError(session.error)) : '가져온 원문을 준비한 뒤 생성 방식을 설정할 수 있습니다.'}</p></div></section>`;
+  }
+  function footer() {
+    let actions = '', note = '원본과 이미지는 그대로 보관됩니다.';
+    if (busy) actions = button('cancel','작업 중지','class="secondary"');
+    else if (reviewing) {
+      note = '저장 준비 ' + ready + ' / ' + pages.length + ' · Source 원본 유지';
+      if (itemIssues.length) actions += button('confirm-edit','확인하고 다음',s.saving ? 'disabled' : '');
+      else if (!session.coverage.valid) actions += button('next-review','확인이 필요한 Wiki 보기');
+      actions += button('apply',pages.filter((page) => page.included !== false).length + '개 Wiki 저장',`${!session.coverage.valid || s.saving ? 'class="secondary" disabled title="생성 내용과 변경 사항을 먼저 확인하세요."' : ''}`);
+    } else if (session?.state === 'input_review') actions = button('save-source',s.organization === 'source_only' ? 'Source 저장' : 'Wiki 초안 만들기');
+    else if (session && session.state !== 'committed' && session.state !== 'discarded') actions = button('discard','미적용 초안 폐기','class="secondary"') + button('resume',session.snapshotId ? 'Wiki 초안 만들기' : '이어서 진행');
+    else if (!session) note = '가져온 문서는 설정 후 Source로 저장됩니다.';
+    return `<footer class="knowledge-rich-footer"><div><span>${note}</span><small data-rich-status role="status">${esc(s.statusLabel)}</small></div><div class="knowledge-rich-actions">${reviewing ? button('close','나중에 이어서','class="secondary"') : ''}${actions}</div></footer>`;
+  }
+  if (s.footerOnly) return footer();
+  let content;
+  if (!session && !busy) content = input();
+  else if (session?.state === 'committed' && !busy) content = `<div class="knowledge-rich-complete"><p class="knowledge-rich-eyebrow">저장 완료</p><h3>${session.receipt.kind === 'source_only' ? 'Source를 보관했습니다' : session.receipt.wikiIds?.length + '개 Wiki를 저장했습니다'}</h3><p>${session.receipt.kind === 'source_only' ? '원하는 때에 이 Source로 Wiki를 만들 수 있습니다.' : '검색 인덱스는 백그라운드에서 반영됩니다.'}</p><div class="knowledge-rich-saved-list">${(session.receipt.paths || []).map((value) => `<button class="secondary" data-rich-open="${esc(value)}">${esc(value.split('/').at(-1).replace(/\.md$/,''))}</button>`).join('')}</div><div class="knowledge-rich-actions">${session.sourceDocId ? button('from-source','이 Source로 Wiki 생성') : ''}${button('new','다른 문서 가져오기','class="secondary"')}</div></div>`;
+  else if (session?.state === 'discarded') content = `<div class="knowledge-rich-complete"><h3>초안을 폐기했습니다</h3>${button('new','다른 문서 가져오기')}</div>`;
+  else {
+    const tabs = reviewing ? `<nav class="knowledge-rich-wiki-tabs" aria-label="분할된 Wiki">${pages.map((page) => `<button type="button" class="secondary" data-rich-item="${esc(page.id)}" aria-current="${page.id === item.id ? 'page' : 'false'}"><span>${esc(page.title)}</span>${issues.some((issue) => issue.itemId === page.id) ? '<small>확인 필요</small>' : page.included === false ? '<small>제외</small>' : ''}</button>`).join('')}</nav>` : '';
+    const mobile = hasSource ? `<div class="knowledge-rich-mobile-tabs" aria-label="작업 영역">${button('mobile-source','원문',`class="secondary" aria-pressed="${s.mobilePane === 'source'}"`)}${button('mobile-wiki',reviewing ? 'Wiki 초안' : '생성 설정',`class="secondary" aria-pressed="${s.mobilePane !== 'source'}"`)}</div>` : '';
+    content = tabs + mobile + `<div class="knowledge-rich-workbench" style="--rich-source-width:${s.paneRatio}%">${hasSource ? sourcePane() + '<div class="knowledge-rich-divider" data-rich-divider role="separator" tabindex="0" aria-label="원문과 Wiki 영역 너비" aria-orientation="vertical" aria-valuemin="30" aria-valuemax="70" aria-valuenow="' + s.paneRatio + '"></div>' : ''}${busy ? progress() : reviewing ? wikiPane() : hasSource ? settings() : waiting()}</div>`;
+  }
+  return header + `<div class="knowledge-rich-content">${error ? `<p role="alert" class="knowledge-rich-warning knowledge-rich-error">${esc(error)}</p>` : ''}${content}</div>` + footer();
+}
+module.exports = {renderImportWorkspace};

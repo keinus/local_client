@@ -1,3 +1,4 @@
+const { resolveChatSourcePolicy } = require('../../../src/chatRequestPolicy');
 const {
   BYTES_PER_MB,
   CHAT_IMAGE_DEFAULT_PROMPT,
@@ -71,9 +72,9 @@ function createChatController({
   };
 
   const SESSION_PRESET_LABELS = Object.freeze({
-    balanced: 'Balanced',
-    deep: 'Deep Wiki',
-    fast: 'Fast'
+    balanced: '표준 · 20개',
+    deep: '넓게 · 30개',
+    fast: '좁게 · 8개'
   });
 
   const WORKSPACE_CHAT_MAX_TOKENS = 8192;
@@ -136,14 +137,19 @@ function createChatController({
     const attachmentMetadata = chatAttachmentMetadataList(attachments);
     const context = requestContext && typeof requestContext === 'object' ? requestContext : {};
     const threadId = String(context.threadId || state.threadId || '').trim();
+    const sourcePolicy = resolveChatSourcePolicy({
+      ragEnabled: Object.prototype.hasOwnProperty.call(context, 'ragEnabled') ? context.ragEnabled : state.ragEnabled,
+      attachmentCount: attachmentMetadata.length
+    });
     return {
       model: String(context.model || state.model || '').trim() || fallbackModelId(),
       messages: [...policyMessages, ...payloadMessages],
       stream: Object.prototype.hasOwnProperty.call(context, 'stream') ? Boolean(context.stream) : Boolean(state.stream),
       max_tokens: WORKSPACE_CHAT_MAX_TOKENS,
       metadata: {
+        chat_context: { version: 1, source_mode: sourcePolicy.mode },
         rag: {
-          enabled: Boolean((Object.prototype.hasOwnProperty.call(context, 'ragEnabled') ? context.ragEnabled : state.ragEnabled) && !attachmentMetadata.length),
+          enabled: sourcePolicy.ragEnabled,
           doc_top_k: Number(Object.prototype.hasOwnProperty.call(context, 'docTopK') ? context.docTopK : state.docTopK)
         },
         thread_id: threadId,
@@ -525,8 +531,8 @@ function createChatController({
       attachmentsForSend.length
         ? '첨부를 포함한 요청을 전송합니다.'
         : requestContext.ragEnabled
-          ? 'Wiki RAG 검색 중입니다...'
-          : 'RAG 없이 요청을 전송합니다.',
+          ? '답변에 필요한 근거를 찾고 있습니다…'
+          : '지식 검색 없이 답변을 작성합니다…',
       attachmentsForSend.length ? 'neutral' : requestContext.ragEnabled ? 'warning' : 'neutral'
     );
     syncChatComposerState();
@@ -552,7 +558,7 @@ function createChatController({
           const assistantText = parseAssistantFromCompletion(output) || parseAssistantFromSse(output?.sse);
           showChatNotice(assistantText ? '응답을 받았습니다.' : '응답을 받았지만 텍스트가 비어 있습니다.', assistantText ? 'good' : 'warning');
         } else {
-          showChatNotice('스트리밍 응답이 완료되었습니다.', 'good');
+          showChatNotice('답변이 완료되었습니다.', 'good');
         }
         await refreshHistoryPreservingPending({ forceScrollToBottom: true, preferredThreadId: requestThreadId });
       } else {

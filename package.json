@@ -72,6 +72,7 @@
     "smoke:renderer-agentic": "npm run build:node && node build/scripts/smoke-renderer-agentic.js",
     "smoke:agentic-history-view": "npm run build:node && node build/scripts/smoke-agentic-history-view.js",
     "smoke:renderer-shell": "npm run build:node && node build/scripts/smoke-renderer-shell.js",
+    "smoke:chat-request-policy": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-chat-request-policy.js",
     "smoke:chat-model-sync": "npm run build:node && node build/scripts/smoke-chat-model-sync.js",
     "smoke:chat-focus-canvas": "npm run build && node build/scripts/smoke-chat-focus-canvas.js",
     "smoke:long-prompt-rendering": "npm run build && node build/scripts/smoke-long-prompt-rendering.js",

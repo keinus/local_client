@@ -61,7 +61,13 @@ async function screenshot(client, name) {
 async function seed(client, input = fixture) {
   await client.evaluate(`window.__chatSmokeRender.renderConversation(${JSON.stringify(input)}); true;`);
   await waitFor(client, `document.querySelectorAll('#chatMessages article.message').length === ${input.messages.length}`);
-  if (input.messages.length) await waitFor(client, "document.querySelector('[data-chat-source-strip]')");
+  if (input.messages.length) {
+    try { await waitFor(client, "document.querySelector('[data-chat-source-strip]')"); }
+    catch (error) {
+      const debug = await client.evaluate("({errors:window.__canvasErrors,snapshot:window.__chatSmokeRender.snapshot(),html:document.getElementById('chatMessages').innerHTML.slice(-1500)})");
+      throw new Error(`${error.message}: ${JSON.stringify(debug)}`);
+    }
+  }
   await sleep(250);
   await client.evaluate("document.getElementById('chatMessages').scrollTop=0; true;");
 }
@@ -153,7 +159,15 @@ async function main() {
     await click(client, '#toggleWorkspaceChatControlsBtn');
     assert(await client.evaluate("!document.getElementById('workspaceChatControlsPanel').hidden"), 'context settings lost');
     await click(client, '#toggleWorkspaceChatControlsBtn');
-    checks.push('Composer preset, model control and advanced settings available');
+    await click(client, '#toggleWorkspaceChatControlsBtn');
+    assert(await client.evaluate("!document.querySelector('.chat-advanced-settings').open"), 'technical settings must start collapsed');
+    await click(client, '.chat-advanced-settings > summary');
+    await click(client, '#closeChatSettingsBtn');
+    await click(client, '#sessionRagEnabled');
+    assert(await client.evaluate("!document.getElementById('sessionRagEnabled').checked && document.getElementById('chatSourceModeHint').textContent.includes('지식 검색 없이') && document.getElementById('chatRetrievalSettings').disabled"), 'conversation mode must disable irrelevant retrieval controls');
+    await click(client, '#sessionRagEnabled');
+    assert(await client.evaluate("document.getElementById('sessionRagEnabled').checked && !document.getElementById('chatRetrievalSettings').disabled"), 'knowledge mode must restore retrieval controls');
+    checks.push('Knowledge toggle, advanced disclosure, range disable/restore and settings close');
     await client.evaluate("const p=document.getElementById('chatPrompt');p.value='긴 입력 테스트\\n'.repeat(100);p.dispatchEvent(new Event('input',{bubbles:true}));true;");
     await sleep(150);
     assert(await client.evaluate("document.getElementById('chatPrompt').clientHeight<=240 && document.getElementById('sendChatBtn').getBoundingClientRect().bottom<=innerHeight"), 'long draft hides send');
@@ -174,7 +188,7 @@ async function main() {
       checks.push(`Responsive ${width}x${height}: controls visible, no page overflow`);
     }
     await client.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-    await client.evaluate("document.documentElement.dataset.theme='light';true;");
+    await click(client, '[data-theme-choice="light"]');
     await seed(client);
     const sendContrast = await client.evaluate(`(() => {
       const style = getComputedStyle(document.getElementById('sendChatBtn'));
@@ -187,9 +201,10 @@ async function main() {
     assert(sendContrast >= 4.5, `light composer send contrast too low: ${sendContrast}`);
     checks.push('Light composer send text contrast meets 4.5:1');
     await screenshot(client, 'conversation-light');
-    await client.evaluate("document.documentElement.dataset.theme='dark';true;");
+    await click(client, '[data-theme-choice="dark"]');
     await click(client, '#newConversationBtn');
     await waitFor(client, "document.querySelector('.chat-empty-state') && document.getElementById('workspaceSourcesCount').textContent==='0'");
+    assert(await client.evaluate("document.querySelector('.workspace-chat-tabs-row').hidden && !document.getElementById('workspaceChatControlsPanel').getClientRects().length"), 'empty screen should hide source tabs and settings');
     await screenshot(client, 'empty');
     checks.push('New conversation clears sources and renders empty state');
     await seed(client);

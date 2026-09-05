@@ -230,6 +230,15 @@ function bindChatEvents({
     state.adminSection = 'ai-connection';
     shellPorts?.setView?.('admin');
   });
+  document.getElementById('closeChatSettingsBtn')?.addEventListener('click', () => {
+    setWorkspaceContextOpen(false);
+    focusElementWithoutScroll(document.getElementById('toggleWorkspaceChatControlsBtn'));
+  });
+  workspaceViewHost.addEventListener('pointerdown', (event) => {
+    if (state.workspaceChatControlsExpanded && !event.target.closest('#workspaceChatControlsPanel, #toggleWorkspaceChatControlsBtn')) {
+      setWorkspaceContextOpen(false);
+    }
+  });
   document.getElementById('toggleWorkspaceChatControlsBtn').addEventListener('click', () => {
     setWorkspaceComposerMenuOpen(false);
     setWorkspaceContextOpen(!state.workspaceChatControlsExpanded);

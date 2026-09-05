@@ -1,3 +1,4 @@
+const { resolveChatSourcePolicy } = require('../../../src/chatRequestPolicy');
 const {
   esc,
   escAttr,
@@ -123,10 +124,9 @@ function createChatView({
   function workspaceContextSummary() {
     const modelMeta = findModelRecord(state.model);
     const modelLabel = String(modelMeta?.label || modelMeta?.id || state.model || 'Model').trim() || 'Model';
-    const presetKey = currentSessionPresetKey();
-    const presetLabel = sessionPresetLabels[presetKey] || '사용자 설정';
-    const sourcesLabel = state.ragEnabled ? `Wiki ${state.docTopK}` : 'Sources off';
-    return `${presetLabel} · ${modelLabel} · ${sourcesLabel}`;
+    const policy = resolveChatSourcePolicy({ ragEnabled: state.ragEnabled, attachmentCount: state.chatAttachments?.length || 0 });
+    const sourceLabel = policy.mode === 'attachments' ? '첨부 자료' : policy.ragEnabled ? '내 지식 사용' : '일반 대화';
+    return `${modelLabel} · ${sourceLabel}`;
   }
 
   function isWorkspaceConversationDrawer() {
@@ -181,6 +181,10 @@ function createChatView({
     if (sources) sources.hidden = workspaceChatTab !== 'sources';
 
     if (shell) {
+      const hasMessages = Boolean(state.messages?.length || state.pendingMessages?.length);
+      shell.dataset.empty = String(!hasMessages);
+      const tabsRow = document.querySelector('.workspace-chat-tabs-row');
+      if (tabsRow) tabsRow.hidden = !hasMessages;
       shell.dataset.railOpen = String(drawerOpen);
       shell.dataset.railCollapsed = String(railCollapsed);
       shell.dataset.contextOpen = String(workspaceChatControlsExpanded());
@@ -222,7 +226,11 @@ function createChatView({
   function setWorkspaceContextOpen(open, focusTarget = '') {
     state.workspaceChatControlsExpanded = Boolean(open);
     syncWorkspaceChromeState();
-    if (!open || !focusTarget) return;
+    if (!open) return;
+    if (!focusTarget) {
+      window.requestAnimationFrame(() => document.getElementById('closeChatSettingsBtn')?.focus());
+      return;
+    }
     const target = document.querySelector(`[data-workspace-context-section="${focusTarget}"]`);
     const focusable = target?.querySelector('select, input, button, [tabindex]:not([tabindex="-1"])');
     window.requestAnimationFrame(() => focusable?.focus());
@@ -384,7 +392,7 @@ function createChatView({
   }
 
   function workspaceRagModeLabel() {
-    return state.ragEnabled ? 'Wiki RAG' : 'RAG Off';
+    return state.ragEnabled ? '내 지식 사용' : '일반 대화';
   }
 
   function workspaceRagTone() {
@@ -392,13 +400,13 @@ function createChatView({
   }
 
   function workspaceRetrievalLabel() {
-    return state.ragEnabled ? `통합 RAG · Top-K ${formatNumber(state.docTopK)}` : 'RAG Off';
+    return state.ragEnabled ? `참고 자료 최대 ${formatNumber(state.docTopK)}개` : '지식 검색 안 함';
   }
 
   function currentChatStatusLabel() {
     if (state.cancelingChat) return '채팅 중단 요청 중';
-    if (state.ragSearching) return 'RAG 검색 중';
-    if (state.sending) return state.stream ? '응답 스트리밍 중' : '응답 생성 중';
+    if (state.ragSearching) return '근거를 찾는 중';
+    if (state.sending) return '답변을 작성하는 중';
     return '대기 중';
   }
 
@@ -412,7 +420,7 @@ function createChatView({
   function chatStatusDetail() {
     if (state.cancelingChat) return '현재 요청을 정리하고 연결을 해제하는 중입니다.';
     if (state.ragSearching) return 'Wiki와 허용된 MCP 근거를 찾고 있습니다.';
-    if (state.sending) return state.stream ? '응답 토큰을 계속 수신하는 중입니다.' : '모델이 최종 응답을 작성하는 중입니다.';
+    if (state.sending) return state.stream ? '답변을 실시간으로 작성하고 있습니다.' : '모델이 최종 응답을 작성하는 중입니다.';
     return '질문을 입력하면 현재 세션 설정으로 바로 전송됩니다.';
   }
 
@@ -585,7 +593,7 @@ function createChatView({
       promptEl.setAttribute('aria-busy', String(Boolean(state.sending)));
       promptEl.placeholder = state.sending
         ? '응답 생성 중입니다. 다음 메시지를 미리 입력할 수 있습니다. 전송은 응답 완료 후 가능합니다.'
-        : '이어서 질문하세요';
+        : state.messages?.length ? '이어서 질문하세요' : '질문을 입력하세요';
     }
 
     const attachmentPending = Number(state.chatAttachmentPendingCount || 0) > 0;
@@ -613,7 +621,7 @@ function createChatView({
       cancelBtn.classList.remove('danger');
     }
     if (metaEl) {
-      metaEl.textContent = state.sending ? '응답 중에도 다음 메시지를 작성할 수 있습니다.' : '';
+      metaEl.textContent = state.sending ? '다음 질문을 미리 작성할 수 있습니다.' : 'Enter 전송 · Shift+Enter 줄바꿈';
     }
     if (composerLabel) {
       composerLabel.textContent = '질문';
@@ -709,6 +717,21 @@ function createChatView({
     const host = document.getElementById('chatAttachmentPreview');
     const attachBtn = document.getElementById('attachChatImageBtn');
     const attachments = Array.isArray(state.chatAttachments) ? state.chatAttachments : [];
+    const policy = resolveChatSourcePolicy({ ragEnabled: state.ragEnabled, attachmentCount: attachments.length });
+    const sourceToggle = document.getElementById('sessionRagEnabled');
+    const sourceLabel = document.getElementById('chatSourceModeLabel');
+    const sourceHint = document.getElementById('chatSourceModeHint');
+    if (sourceToggle) {
+      sourceToggle.checked = policy.ragEnabled;
+      sourceToggle.disabled = attachments.length > 0 || state.sending;
+    }
+    if (sourceLabel) sourceLabel.textContent = policy.mode === 'attachments' ? '첨부 자료로 답변' : '내 지식 사용';
+    if (sourceHint) sourceHint.textContent = policy.mode === 'attachments'
+      ? '이번 질문은 첨부 자료를 사용합니다. 지식 검색은 사용하지 않습니다.'
+      : policy.ragEnabled ? '저장된 지식과 연결된 검색 도구에서 근거를 찾습니다.'
+        : '지식 검색 없이 대화합니다. 이전 대화 내용은 함께 사용합니다.';
+    const retrieval = document.getElementById('chatRetrievalSettings');
+    if (retrieval) retrieval.disabled = !policy.ragEnabled;
     if (attachBtn) {
       attachBtn.disabled = state.sending || Number(state.chatAttachmentPendingCount || 0) > 0 || attachments.length >= CHAT_ATTACHMENT_MAX_COUNT;
       attachBtn.classList.toggle('hidden', false);
@@ -737,7 +760,7 @@ function createChatView({
             <span class="chat-attachment-name" title="${escAttr(label)}">${esc(label)}</span>
             <span class="chat-attachment-size">${esc(size || attachment.mime || kind)}</span>
           </figcaption>
-          <button type="button" class="chat-attachment-remove" data-chat-attachment-remove="${escAttr(removeId)}" aria-label="Remove attachment">×</button>
+          <button type="button" class="chat-attachment-remove" data-chat-attachment-remove="${escAttr(removeId)}" aria-label="${escAttr(label)} 첨부 제거">×</button>
         </figure>
       `;
     }).join('');
@@ -809,6 +832,8 @@ function createChatView({
     if (hasModelError) contextButton?.setAttribute('aria-describedby', 'workspaceModelNotice');
     else contextButton?.removeAttribute('aria-describedby');
     if (adminRecoveryBtn) adminRecoveryBtn.hidden = !hasModelError;
+    const modelRecovery = document.getElementById('chatModelRecovery');
+    if (modelRecovery) modelRecovery.hidden = !hasModelError;
   }
 
   function renderThreadList() {
@@ -974,7 +999,7 @@ function createChatView({
             <div class="conversation-head-actions">
               <button type="button" id="newConversationBtn" class="secondary workspace-header-new">+ 새 대화</button>
               <button type="button" class="workspace-context-trigger" id="toggleWorkspaceChatControlsBtn" aria-label="대화 설정" title="대화 설정" aria-expanded="false" aria-controls="workspaceChatControlsPanel">
-                <span class="chat-ui-icon chat-icon-more" aria-hidden="true"></span>
+                <span class="chat-ui-icon chat-icon-settings" aria-hidden="true"></span><span>대화 설정</span>
                 <span id="workspaceContextSummary" class="sr-only"></span>
               </button>
             </div>
@@ -988,53 +1013,45 @@ function createChatView({
             ${conversationFindToolbarHtml('workspace')}
           </div>
 
-          <section id="workspaceChatControlsPanel" class="workspace-context-panel" aria-label="현재 대화 Context" hidden>
-            <p id="workspaceContextOwnership" class="workspace-context-ownership">여기서 바꾼 값은 현재 대화에만 적용됩니다.</p>
+          <section id="workspaceChatControlsPanel" class="workspace-context-panel" aria-labelledby="chatSettingsTitle" hidden>
+            <div class="chat-settings-heading"><h3 id="chatSettingsTitle">대화 설정</h3><button type="button" id="closeChatSettingsBtn" class="ghost-btn">닫기</button></div>
+            <p id="workspaceContextOwnership" class="workspace-context-ownership">다음 질문부터 적용됩니다. 새 대화에서도 이 설정을 이어서 사용합니다.</p>
             <div id="workspaceChatControls" class="workspace-mode-panel workspace-context-grid">
-              <section class="workspace-context-section" data-workspace-context-section="mode">
-                <span class="workspace-runtime-label">모드</span>
-                <div class="workspace-primary-presets" aria-label="Wiki RAG 프리셋">
-                  ${Object.keys(sessionPresets)
-                    .map(
-                      (key) =>
-                        `<button type="button" class="session-preset" data-session-preset="${escAttr(key)}">${esc(sessionPresetLabels[key] || key)}</button>`
-                    )
-                    .join('')}
-                </div>
-              </section>
-              <section class="workspace-context-section" data-workspace-context-section="model">
-                <span class="workspace-runtime-label">모델</span>
-                <p class="workspace-runtime-help">입력창 아래에서 대화 모델을 선택할 수 있습니다.</p>
-              </section>
               <section class="workspace-context-section" data-workspace-context-section="sources">
-                <span class="workspace-runtime-label">출처</span>
-                <div class="workspace-runtime-inline-controls">
-                  <label class="field checkbox-field compact-field workspace-runtime-toggle-field">
-                    <span>Wiki RAG</span>
-                    <input id="sessionRagEnabled" type="checkbox" />
+                <h4>답변에 사용할 자료</h4>
+                <p class="workspace-runtime-help">입력창의 ‘내 지식 사용’으로 검색을 켜거나 끕니다. 파일을 첨부하면 해당 질문은 첨부 자료를 사용합니다.</p>
+              </section>
+              <details class="chat-advanced-settings" data-workspace-context-section="advanced">
+                <summary>고급 설정 <span>검색 범위 · 응답 방식</span></summary>
+                <fieldset id="chatRetrievalSettings" class="workspace-context-section" data-workspace-context-section="mode">
+                  <legend>검색 범위</legend>
+                  <label class="field compact-field"><span>참고할 자료 수</span>
+                    <select id="workspacePresetSelect" aria-label="검색 범위">
+                      <option value="" disabled>직접 지정</option>
+                      ${Object.keys(sessionPresets).map((key) => `<option value="${escAttr(key)}">${esc(sessionPresetLabels[key] || key)}</option>`).join('')}
+                    </select>
                   </label>
-                  <label class="field compact-field workspace-range-field">
-                    <span>근거 Top-K</span>
+                  <p class="workspace-runtime-help">검색에서 참고할 최대 자료 수입니다. 답변 길이나 모델의 사고 수준을 바꾸지 않습니다.</p>
+                  <label class="field compact-field workspace-range-field"><span>직접 지정</span>
                     <div class="workspace-range-control">
-                      <input id="sessionDocTopK" type="number" min="1" max="50" aria-label="근거 Top-K 값" />
-                      <input id="sessionDocTopKRange" type="range" min="1" max="50" step="1" aria-label="근거 Top-K 범위" />
+                      <input id="sessionDocTopK" type="number" min="1" max="50" aria-label="참고 자료 수" />
+                      <input id="sessionDocTopKRange" type="range" min="1" max="50" step="1" aria-label="참고 자료 수 조절" />
                     </div>
                   </label>
-                </div>
-              </section>
-              <section class="workspace-context-section" data-workspace-context-section="advanced">
-                <span class="workspace-runtime-label">고급</span>
-                <label class="field checkbox-field compact-field workspace-runtime-toggle-field">
-                  <span>실시간 응답</span>
-                  <input id="sessionStream" type="checkbox" />
-                </label>
-                <div class="workspace-model-maintenance">
-                  <div class="workspace-model-maintenance-actions">
-                    <button type="button" class="secondary slim-btn" id="refreshModelListBtn">모델 새로고침</button>
-                    <button type="button" class="secondary slim-btn" id="openChatAdminSettingsBtn" hidden>Admin 연결 설정</button>
+                </fieldset>
+                <section class="workspace-context-section" data-workspace-context-section="model">
+                  <label class="field checkbox-field compact-field workspace-runtime-toggle-field"><span>답변을 실시간으로 표시</span><input id="sessionStream" type="checkbox" /></label>
+                  <div class="workspace-model-maintenance">
+                    <div class="workspace-model-maintenance-actions">
+                      <button type="button" class="secondary slim-btn" id="refreshModelListBtn">모델 목록 새로고침</button>
+                    </div>
+                    <span id="workspaceModelNotice" class="notice neutral workspace-session-notice"></span>
                   </div>
-                  <span id="workspaceModelNotice" class="notice neutral workspace-session-notice">모델 목록을 준비 중입니다.</span>
-                </div>
+                </section>
+              </details>
+              <section class="workspace-context-section chat-settings-utilities">
+                <button type="button" class="secondary slim-btn" id="clearChatPromptBtn">입력과 첨부 비우기</button>
+                <p class="workspace-runtime-help">완료된 답변에서 복사하거나 지식으로 저장할 수 있습니다.</p>
               </section>
             </div>
           </section>
@@ -1045,33 +1062,29 @@ function createChatView({
             </div>
             <section id="workspaceSourcesPanel" class="workspace-sources-panel" role="tabpanel" aria-labelledby="workspaceSourcesTab" tabindex="0" hidden></section>
 
-            <div class="composer-shell" data-workspace-mode="chat">
-              <label class="composer-field">
-                <span id="workspaceComposerLabel" class="composer-label">질문</span>
-                <div id="chatAttachmentPreview" class="chat-attachment-preview hidden"></div>
-                <textarea id="chatPrompt" rows="1" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="이어서 질문하세요" aria-description="Enter로 전송, Shift+Enter로 줄바꿈"></textarea>
-              </label>
-              <span id="chatSystemMessage" class="notice neutral"></span>
-              <div class="composer-footer">
-                <div class="workspace-composer-actions">
-                  <button type="button" id="attachChatImageBtn" class="composer-action-btn" aria-label="파일 첨부" title="파일 첨부"><span class="chat-ui-icon chat-icon-attach" aria-hidden="true"></span></button>
-                  <input id="chatFileInput" type="file" accept="${CHAT_ATTACHMENT_ACCEPT}" multiple hidden />
-                  <button type="button" class="composer-action-btn" data-workspace-context-target="sources" aria-controls="workspaceChatControlsPanel">출처</button>
-                  <select id="workspacePresetSelect" class="workspace-composer-select" aria-label="대화 모드">
-                    <option value="" disabled>사용자 설정</option>
-                    ${Object.keys(sessionPresets).map((key) => `<option value="${escAttr(key)}">${esc(sessionPresetLabels[key] || key)}</option>`).join('')}
-                  </select>
+            <div class="chat-composer-area">
+              <div id="chatModelRecovery" class="chat-model-recovery" role="status" hidden><span>모델 목록을 불러오지 못했습니다.</span><button type="button" id="openChatAdminSettingsBtn" class="secondary slim-btn">연결 설정 확인</button></div>
+              <div class="composer-shell" data-workspace-mode="chat">
+                <label class="composer-field">
+                  <span id="workspaceComposerLabel" class="composer-label">질문</span>
+                  <div id="chatAttachmentPreview" class="chat-attachment-preview hidden"></div>
+                  <textarea id="chatPrompt" rows="1" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="질문을 입력하세요" aria-description="Enter로 전송, Shift+Enter로 줄바꿈"></textarea>
+                </label>
+                <span id="chatSystemMessage" class="notice neutral" role="status" aria-live="polite"></span>
+                <div class="composer-footer">
+                  <div class="workspace-composer-actions">
+                    <button type="button" id="attachChatImageBtn" class="composer-action-btn" aria-label="파일 첨부" title="이미지·텍스트·코드 파일 첨부"><span class="chat-ui-icon chat-icon-attach" aria-hidden="true"></span><span>첨부</span></button>
+                    <input id="chatFileInput" type="file" accept="${CHAT_ATTACHMENT_ACCEPT}" multiple hidden />
+                    <label class="chat-knowledge-toggle">
+                      <input id="sessionRagEnabled" type="checkbox" role="switch" aria-describedby="chatSourceModeHint" />
+                      <span id="chatSourceModeLabel">내 지식 사용</span>
+                    </label>
+                  </div>
                   <select id="workspaceModelSelect" class="workspace-composer-select workspace-composer-model" aria-label="대화 모델"></select>
-                  <button type="button" id="toggleComposerMenuBtn" class="composer-action-btn workspace-composer-more" aria-label="입력 메뉴" title="입력 메뉴" aria-expanded="false" aria-controls="workspaceComposerMenu"><span class="chat-ui-icon chat-icon-more" aria-hidden="true"></span></button>
+                  <button type="button" id="sendChatBtn" class="composer-send-btn">보내기</button>
                 </div>
-                <div class="composer-meta">
-                  <span id="workspaceComposerMeta" class="composer-tip"></span>
-                </div>
-                <button type="button" id="sendChatBtn" class="composer-send-btn">보내기</button>
               </div>
-              <div id="workspaceComposerMenu" class="workspace-composer-menu" hidden>
-                <button type="button" class="secondary slim-btn" id="clearChatPromptBtn">입력 비우기</button>
-              </div>
+              <div class="chat-composer-guidance"><span id="chatSourceModeHint"></span><span id="workspaceComposerMeta" class="composer-tip"></span></div>
             </div>
           </section>
         </div>

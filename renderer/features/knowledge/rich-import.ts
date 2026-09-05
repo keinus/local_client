@@ -1,3 +1,4 @@
+const {renderImportWorkspace} = require('./rich-import-view');
 const ERROR_LABELS = {
   knowledge_image_model_required: '선택된 모델이 이미지 입력을 지원하지 않습니다. Admin에서 이미지 입력 모델을 선택하거나 이미지 분석 없이 생성을 선택하세요.',
   knowledge_image_analysis_invalid: '모델의 이미지 설명이 올바른 형식이 아니거나 잘렸습니다. 모델 설정을 확인하고 다시 시도하세요.',
@@ -51,6 +52,12 @@ function readableError(error) {
   const code = raw.match(/knowledge_[a-z0-9_]+/)?.[0] || '';
   return ERROR_LABELS[code] || (code ? '처리하지 못했습니다: ' + code : '작업을 완료하지 못했습니다. 다시 시도해 주세요.');
 }
+function progressLabel(value) {
+  const labels = {capturing:'파일을 가져오고 있습니다',extracting:'본문과 이미지를 추출하고 있습니다',input_review:'Wiki 생성을 준비하고 있습니다',
+    source_saved:'원문을 보관했습니다',planning:'문서를 의미 단위로 나누고 있습니다',boundary_review:'분할 경계를 확인하고 있습니다',
+    reviewing:'검토할 초안을 준비하고 있습니다',committed:'저장을 마무리하고 있습니다'};
+  return labels[value] || (/[가-힣]/.test(String(value || '')) ? value : '문서를 처리하고 있습니다');
+}
 async function textHash(text) {
   const value = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
   return Array.from(new Uint8Array(value), (byte) => byte.toString(16).padStart(2, '0')).join('');
@@ -75,11 +82,13 @@ function createKnowledgeRichImport(dependencies: any = {}) {
   let clipboardImages = [];
   let downloadUrl = '', downloadId = '';
   let sourceTags = '', imageMode = 'auto';
+  let inputMethod = 'file', wikiView = 'preview', mobilePane = 'wiki', metadataOpen = false, paneRatio = 50;
+  let sourceScope = 'item', sourceKey = '', sourceLoadingKey = '', sourceBusy = false, sourceRequest = 0, lastRenderKey = '';
   let boundHost = null;
   const currentItem = () => session?.draft?.items?.find((item) => item.id === selected) || session?.draft?.items?.[0];
   const viewer = () => window.ChatMarkdownViewer;
   function unmount() {
-    dialog?.querySelectorAll('[data-rich-preview]').forEach((host) => viewer()?.unmountMarkdown?.(host));
+    dialog?.querySelectorAll('[data-rich-preview], [data-rich-source-preview]').forEach((host) => viewer()?.unmountMarkdown?.(host));
   }
   function showError(err) { error = readableError(err); render(); }
   async function loadSession(id) {
@@ -87,9 +96,14 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     session = await api().knowledgeGetImport({sessionId: id});
     const options = session.draft?.generationOptions;
     if (options) {mode = options.mode; granularity = options.granularity; imageMode = options.imageMode;}
+    sourceTags = '';
+    if (session.snapshotId && session.sourceDocId && session.state !== 'reviewing') {
+      const doc = await api().wikiGetDoc({id:session.sourceDocId}).catch(() => null);
+      if (Array.isArray(doc?.tags)) sourceTags = doc.tags.join(', ');
+    }
     if (session.state === 'reviewing') session = await api().knowledgeReview({sessionId: id});
     selected = session.draft?.items?.[0]?.id || '';
-    source = null; applyRequest = null; error = ''; accepted = false;
+    resetSource(); applyRequest = null; error = ''; accepted = false; wikiView = 'preview'; metadataOpen = false;
     render();
   }
   async function open() {
@@ -97,13 +111,42 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     returnFocus = document.activeElement;
     if (!dialog) {
       dialog = document.createElement('dialog');
-      dialog.className = 'knowledge-rich-dialog';
+      dialog.className = 'knowledge-rich-dialog knowledge-import-workspace';
       dialog.setAttribute('aria-label', '문서 가져오기와 KB 분할');
       document.body.appendChild(dialog);
       dialog.addEventListener('click', (event) => { void click(event).catch(showError); });
       dialog.addEventListener('input', input);
       dialog.addEventListener('change', (event) => { void change(event).catch(showError); });
       dialog.addEventListener('paste', pasted);
+      dialog.addEventListener('dragover', (event) => {
+        if (event.target.closest('[data-rich-drop]') && !busy) {event.preventDefault(); event.dataTransfer.dropEffect = 'copy';}
+      });
+      dialog.addEventListener('drop', (event) => {
+        if (event.target.closest('[data-rich-drop]') && !busy) {
+          event.preventDefault(); const file = event.dataTransfer.files[0];
+          if (file) void importFile(file).catch(showError);
+        }
+      });
+      dialog.addEventListener('keydown', (event) => {
+        const method = event.target.closest('[data-rich-method]');
+        if (method && ['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) {
+          event.preventDefault();
+          const keys = ['file','url','paste'], index = keys.indexOf(inputMethod);
+          inputMethod = keys[event.key === 'Home' ? 0 : event.key === 'End' ? 2 : (index + (event.key === 'ArrowRight' ? 1 : 2)) % 3];
+          render(); dialog.querySelector('[data-rich-method="' + inputMethod + '"]')?.focus();
+        }
+        if (event.target.matches('[data-rich-divider]') && ['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) {
+          event.preventDefault(); resizePane(event.key === 'Home' ? 30 : event.key === 'End' ? 70 : paneRatio + (event.key === 'ArrowLeft' ? -5 : 5));
+        }
+      });
+      dialog.addEventListener('pointerdown', (event) => {
+        if (!event.target.matches('[data-rich-divider]')) return;
+        const divider = event.target, bounds = divider.parentElement.getBoundingClientRect();
+        divider.setPointerCapture(event.pointerId);
+        const move = (next) => resizePane((next.clientX - bounds.left) / bounds.width * 100);
+        const done = () => {divider.removeEventListener('pointermove',move); divider.removeEventListener('pointerup',done); divider.removeEventListener('lostpointercapture',done);};
+        divider.addEventListener('pointermove',move); divider.addEventListener('pointerup',done); divider.addEventListener('lostpointercapture',done);
+      });
       dialog.addEventListener('focusout', () => { void flush().catch((err) => { error = readableError(err); updateStatus(); }); });
       dialog.addEventListener('cancel', (event) => { event.preventDefault(); void close().catch(showError); });
     }
@@ -118,18 +161,49 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     await flush();
     const doc = typeof docOrId === 'string' ? await api().wikiGetDoc({id:docOrId}) : docOrId;
     session = await api().knowledgeCreateFromSource({docId:doc.id,expectedRevision:doc.revision,requestId:crypto.randomUUID()});
-    source = null; selected = ''; applyRequest = null; error = '';
+    resetSource(); selected = ''; applyRequest = null; error = ''; wikiView = 'preview'; metadataOpen = false;
+    sourceTags = Array.isArray(doc.tags) ? doc.tags.join(', ') : '';
     mode = 'llm'; imageMode = 'auto'; organization = 'wiki_draft';
     await open(); render();
   }
   async function close() {
     await flush(); unmount(); dialog.close();
+    sourceRequest++; sourceLoadingKey = ''; sourceBusy = false;
     returnFocus?.focus?.();
   }
   function statusLabel() {
-    return busy ? '처리 중…' : saving || pending.size ? '초안 저장 중…' : error ? error : '변경 사항 저장됨';
+    return busy ? '처리 중…' : saving || pending.size ? '초안 저장 중…' : error ? error : session ? '진행 상태 저장됨' : '';
+  }
+  function resetSource() {sourceRequest++; source = null; sourceKey = ''; sourceLoadingKey = ''; sourceBusy = false; sourceScope = 'item';}
+  function resizePane(value) {
+    paneRatio = Math.max(30,Math.min(70,Math.round(value)));
+    dialog.querySelector('.knowledge-rich-workbench')?.style.setProperty('--rich-source-width',paneRatio + '%');
+    dialog.querySelector('[data-rich-divider]')?.setAttribute('aria-valuenow',String(paneRatio));
+  }
+  function desiredSourceKey() {
+    const item = session?.state === 'reviewing' && sourceScope === 'item' ? currentItem() : null;
+    return [session?.id,session?.snapshotId || session?.revision,item?.id,item?.first,item?.last,sourceScope].join(':');
+  }
+  async function loadSource(offset = 0) {
+    if (!session || (!session.snapshotId && !session.draft?.body)) return;
+    const request = ++sourceRequest, key = desiredSourceKey(), sessionId = session.id;
+    const itemId = session.state === 'reviewing' && sourceScope === 'item' ? currentItem()?.id : undefined;
+    sourceLoadingKey = key; sourceBusy = true;
+    try {
+      const next = await api().knowledgeSourcePreview({sessionId,itemId,offset});
+      if (request !== sourceRequest || key !== desiredSourceKey()) return;
+      source = next; sourceKey = key; sourceBusy = false; render();
+    } catch (err) {
+      if (request !== sourceRequest) return;
+      sourceBusy = false; error = readableError(err); render();
+    }
   }
   function updateStatus() {
+    if (session?.state === 'reviewing' && dialog?.open && !busy) {
+      const footer = dialog.querySelector('.knowledge-rich-footer');
+      if (footer && !footer.contains(document.activeElement)) footer.outerHTML = renderImportWorkspace({esc,session,item:currentItem(),busy,error,footerOnly:true,
+        saving:Boolean(saving || pending.size),statusLabel:statusLabel()});
+    }
     const status = dialog?.querySelector('[data-rich-status]');
     if (status) status.textContent = statusLabel();
   }
@@ -183,7 +257,7 @@ function createKnowledgeRichImport(dependencies: any = {}) {
             (current.total ? ' / ' + (current.total/1024/1024).toFixed(1) + ' MiB' : '');
         } else if (session?.id) {
           const current = await api().knowledgeGetImport({sessionId: session.id});
-          if (status) status.textContent = current.progress ? current.progress.phase + ' ' + current.progress.current + '/' + current.progress.total : current.phase;
+          if (status) status.textContent = current.progress ? progressLabel(current.progress.phase) + ' ' + current.progress.current + '/' + current.progress.total : progressLabel(current.phase);
         }
       } catch {}
     }, 1500);
@@ -191,12 +265,14 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     finally { clearInterval(polling); polling = null; busy = false; render(); }
   }
   async function createFromCapture(captureId, attachments = []) {
+    resetSource(); accepted = false;
     session = await api().knowledgeCreateImport({requestId: crypto.randomUUID(), title, captureId, attachments});
     await withProgress(async () => { session = await api().knowledgeExtract({sessionId: session.id}); });
   }
   async function importPaste() {
     if (!paste.text.trim() && !paste.html) throw new Error('knowledge_empty_document');
     if (!title) title = (paste.text.split(/\r?\n/).find((line) => line.trim()) || '붙여넣은 문서').trim().slice(0, 120);
+    resetSource(); accepted = false;
     await withProgress(async () => {
       const attachments = [];
       let html = paste.html;
@@ -249,17 +325,12 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     if (target.matches('[data-rich-organization]')) organization = target.value;
     if (target.matches('[data-rich-granularity]')) granularity = target.value;
     if (target.matches('[data-rich-mode]')) mode = target.value;
-    if (target.matches('[data-rich-image-mode]')) imageMode = target.value;
+    if (target.matches('[data-rich-image-mode]')) imageMode = target.checked ? 'auto' : 'off';
+    if (target.matches('[data-rich-source-scope]')) {sourceScope = target.value; source = null; sourceKey = ''; sourceLoadingKey = ''; render();}
+    if (target.matches('[data-rich-organization], [data-rich-mode], [data-rich-granularity], [data-rich-image-mode]')) render();
     if (target.matches('[data-rich-included]')) { queueEdit('included', target.checked); await flush(); render(); }
     if (target.matches('[data-rich-file]') && target.files?.[0]) {
-      const file = target.files[0];
-      await withProgress(async () => {
-        if (!title) title = file.name.replace(/\.[^.]+$/, '');
-        const captureId = await uploadKnowledgeFile(api(), file, /\.pdf$/i.test(file.name) ? 'pdf' : /\.docx$/i.test(file.name) ? 'docx' : /\.(png|jpe?g|webp|gif)$/i.test(file.name) ? 'image' : 'text');
-        session = await api().knowledgeCreateImport({requestId: crypto.randomUUID(), title, captureId, attachments: []});
-        render();
-        session = await api().knowledgeExtract({sessionId: session.id});
-      });
+      await importFile(target.files[0]);
     }
     if (target.dataset.richResolve && target.files?.[0]) {
       const file = target.files[0], occurrenceId = target.dataset.richResolve;
@@ -273,6 +344,16 @@ function createKnowledgeRichImport(dependencies: any = {}) {
       render();
     }
   }
+  async function importFile(file) {
+    if (busy) return;
+    resetSource(); accepted = false;
+    await withProgress(async () => {
+      if (!title) title = file.name.replace(/\.[^.]+$/, '');
+      const captureId = await uploadKnowledgeFile(api(), file, /\.pdf$/i.test(file.name) ? 'pdf' : /\.docx$/i.test(file.name) ? 'docx' : /\.(png|jpe?g|webp|gif)$/i.test(file.name) ? 'image' : 'text');
+      session = await api().knowledgeCreateImport({requestId: crypto.randomUUID(), title, captureId, attachments: []});
+      render(); session = await api().knowledgeExtract({sessionId: session.id});
+    });
+  }
   async function click(event) {
     const target = event.target.closest('button');
     if (!target) return;
@@ -285,17 +366,22 @@ function createKnowledgeRichImport(dependencies: any = {}) {
       return;
     }
     if (busy) return;
+    if (target.dataset.richMethod) {inputMethod = target.dataset.richMethod; render(); return;}
+    if (action === 'mobile-source' || action === 'mobile-wiki') {mobilePane = action === 'mobile-source' ? 'source' : 'wiki'; render(); return;}
+    if (action === 'retry-source') {error = ''; await loadSource(); return;}
     if (target.dataset.richSession) return loadSession(target.dataset.richSession);
-    if (target.dataset.richItem) { await flush(); selected = target.dataset.richItem; render(); return; }
+    if (target.dataset.richItem) { await flush(); selected = target.dataset.richItem; wikiView = 'preview'; metadataOpen = false; render(); return; }
     if (action === 'new') {
       await flush(); session = null; selected = ''; source = null; error = ''; applyRequest = null; paste = {text: '', html: '', files: [], warnings: []}; title = '';
       downloadUrl = '';
       sourceTags = '';
+      resetSource(); accepted = false; wikiView = 'preview'; inputMethod = 'file'; metadataOpen = false;
       sessions = await api().knowledgeListImports(); render();
     }
     if (action === 'paste') await importPaste();
     if (action === 'from-source') await openFromSource(session.sourceDocId);
     if (action === 'url') {
+      resetSource(); accepted = false;
       downloadId = crypto.randomUUID();
       try {
         await withProgress(async () => {
@@ -337,16 +423,24 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     if (action === 'discard') { session = await api().knowledgeDiscardImport({sessionId: session.id}); render(); }
     if (action === 'merge') await patch([{type: 'merge', itemId: currentItem().id}]);
     if (action === 'split') await patch([{type: 'split', itemId: currentItem().id, beforeBlock: Number(dialog.querySelector('[data-rich-split-boundary]').value)}]);
-    if (action === 'confirm-edit') await patch([{type: 'confirm', itemId: currentItem().id}]);
-    if (action === 'preview') {
-      await flush(); renderPreview(currentItem().body, session.id);
+    if (action === 'confirm-edit') {
+      await patch([{type: 'confirm', itemId: currentItem().id}]);
+      const next = session.draft.items.find((item) => session.coverage.issues.some((issue) => issue.itemId === item.id));
+      if (next) selected = next.id;
+      wikiView = 'preview'; render();
     }
-    if (action === 'source' || action === 'source-next' || action === 'source-prev') {
+    if (action === 'next-review') {
       await flush();
-      const offset = action === 'source-next' ? (source?.offset || 0) + 20000 : action === 'source-prev' ? Math.max(0, (source?.offset || 0) - 20000) : 0;
-      source = await api().knowledgeSourcePreview({sessionId: session.id, offset}); render();
+      selected = session.draft.items.find((item) => session.coverage.issues.some((issue) => issue.itemId === item.id))?.id || selected;
+      wikiView = 'preview'; render();
     }
-    if (action === 'hide-source') { source = null; render(); }
+    if (action === 'preview' || action === 'edit') {
+      await flush(); wikiView = action === 'edit' ? 'edit' : 'preview'; render();
+    }
+    if (action === 'source-next' || action === 'source-prev') {
+      await flush();
+      await loadSource(Math.max(0,(source?.offset || 0) + (action === 'source-next' ? 20000 : -20000)));
+    }
     if (action === 'apply') {
       await flush();
       session = await api().knowledgeReview({sessionId: session.id});
@@ -366,84 +460,48 @@ function createKnowledgeRichImport(dependencies: any = {}) {
       await close(); await dependencies.openDocument?.(target.dataset.richOpen);
     }
   }
-  function renderPreview(body, sessionId) {
-    const host = dialog?.querySelector('[data-rich-preview]');
-    if (host) viewer()?.renderMarkdown?.(host, {content: body, assetOwner: {sessionId}, messageKey: sessionId});
-  }
-  function settings() {
-    return `<div class="knowledge-rich-settings">
-      ${session?.snapshotId ? '' : `<label>저장 방식<select data-rich-organization><option value="wiki_draft" ${organization === 'wiki_draft' ? 'selected' : ''}>Source와 여러 Wiki 초안</option><option value="source_only" ${organization === 'source_only' ? 'selected' : ''}>Source만 보관</option></select></label>`}
-      <label>분할 방식<select data-rich-mode><option value="llm" ${mode === 'llm' ? 'selected' : ''}>LLM 의미 단위 분할</option><option value="structure" ${mode === 'structure' ? 'selected' : ''}>구조 기준 분할 (LLM 사용 안 함)</option></select></label>
-      <label>크기<select data-rich-granularity>${[['coarse','크게'],['standard','보통'],['fine','잘게']].map(([value, label]) => `<option value="${value}" ${granularity === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
-      <label>이미지 설명<select data-rich-image-mode><option value="auto" ${imageMode === 'auto' ? 'selected' : ''}>LLM 분할 시 이미지도 분석</option><option value="off" ${imageMode === 'off' ? 'selected' : ''}>이미지 분석 없이 생성</option></select><small>이미지 입력 모델이 필요합니다. Source만 저장할 때는 모델을 호출하지 않습니다.</small></label>
-    </div>`;
-  }
-  function renderInput() {
-    return `<div class="knowledge-rich-input">
-      <p>PDF·Word 문서의 본문과 그림을 가져와 검토한 뒤, 여러 Wiki로 나눠 저장합니다.</p>
-      <label>제목<input data-rich-title maxlength="200" value="${esc(title)}" placeholder="문서 제목"></label>
-      <div class="knowledge-rich-actions"><button data-rich-action="pick">PDF · DOCX · 텍스트 · 이미지 선택</button><label class="secondary">파일 직접 추가<input type="file" data-rich-file accept=".pdf,.docx,.md,.markdown,.txt,.png,.jpg,.jpeg,.webp,.gif"></label></div>
-      <label>인터넷 문서 주소<input type="url" data-rich-url value="${esc(downloadUrl)}" maxlength="8192" placeholder="https://example.com/document.pdf"></label>
-      <div class="knowledge-rich-actions"><button class="secondary" data-rich-action="url">주소에서 다운로드하여 가져오기</button><small>공개 HTTP/HTTPS 주소 · PDF/DOCX 최대 50 MiB</small></div>
-      <label>Word 또는 텍스트 붙여넣기<textarea data-rich-paste rows="10" placeholder="이곳에 붙여넣으세요.">${esc(paste.text)}</textarea></label>
-      ${paste.html ? '<p class="knowledge-rich-note">Word 서식과 이미지 정보를 캡처했습니다. 아래 내용 확인으로 진행하세요. 텍스트를 수정하면 서식 캡처가 해제됩니다.</p>' : ''}
-      <button data-rich-action="paste">붙여넣은 내용 확인</button>
-      <div class="knowledge-rich-history"><h3>최근 가져오기 · 이어서 작업</h3>${sessions.length ? sessions.map((item) => `<button class="secondary" data-rich-session="${esc(item.id)}">${esc(item.title)} <small>${esc(item.state)}</small></button>`).join('') : '<p>이전 작업이 없습니다.</p>'}</div>
-    </div>`;
-  }
-  function renderInputReview() {
-    const extraction = session.draft.extraction || {};
-    return `<div class="knowledge-rich-input"><h3>${esc(session.title)}</h3>
-      <label>Source 태그 (쉼표로 구분)<input data-rich-source-tags value="${esc(sourceTags)}" maxlength="1200" placeholder="예: 네트워크, 시스템 구성도"></label>
-      <p>원본은 함께 보관합니다. ${extraction.pageCount ? 'PDF ' + extraction.pageCount + '페이지 · ' : ''}이미지 ${extraction.imageCount || 0}개 · 연결 필요 ${extraction.unresolved?.length || 0}개</p>
-      ${extraction.source ? '<p class="knowledge-rich-note">출처: ' + esc(extraction.source.requestedUrl) + (extraction.source.queryOmitted ? ' (보안을 위해 주소의 쿼리 매개변수는 보관하지 않습니다.)' : '') + '</p>' : ''}
-      ${(extraction.warnings || []).map((warning) => '<p class="knowledge-rich-warning">' + esc(warning) + '</p>').join('')}
-      ${(extraction.unresolved || []).map((image) => `<div class="knowledge-rich-warning"><strong>${esc(image.alt)}</strong><p>${esc(image.reason)} DOCX 원본을 가져오거나 이미지를 연결하세요.</p>
-      <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" data-rich-resolve="${esc(image.occurrenceId)}" aria-label="이미지 연결">
-      ${clipboardImages.length ? `<select data-rich-clipboard-resolve="${esc(image.occurrenceId)}" aria-label="클립보드 이미지 연결"><option value="">이미지 직접 선택</option>${clipboardImages.map((image) => `<option value="${esc(image.captureId)}">${esc(image.name)}</option>`).join('')}</select>` : ''}</div>`).join('')}
-      <div data-rich-preview class="knowledge-rich-preview"></div>
-      ${session.draft.body.length > 40000 ? '<p>미리보기는 앞 40,000자입니다. 원문 비교에서 전체 내용을 확인할 수 있습니다.</p><button class="secondary" data-rich-action="source">전체 원문 확인</button>' : ''}
-      ${extraction.warnings?.length || extraction.unresolved?.length ? `<label><input type="checkbox" data-rich-extraction-accept ${accepted ? 'checked' : ''}>변환 경고와 미연결 이미지의 상태를 확인했으며, 표시된 내용으로 저장합니다.</label>` : ''}
-      ${settings()}<button data-rich-action="save-source">${organization === 'source_only' ? 'Source 저장' : 'Source 저장 후 분할 초안 만들기'}</button>
-    </div>`;
-  }
-  function renderReview() {
-    const item = currentItem();
-    if (!item) return '<p>검토할 페이지가 없습니다.</p>';
-    const coverage = session.coverage || {};
-    const issues = (coverage.issues || []).filter((issue) => issue.itemId === item.id);
-    const boundaries = (session.blocks || []).filter((block) => block.ordinal > item.first && block.ordinal <= item.last);
-    return `<div class="knowledge-rich-review"><nav aria-label="분할 페이지 목록">
-      <p>${session.draft.items.length}개 Wiki · ${session.draft.mode === 'llm' ? 'LLM 분할' : '구조 기준 분할'}</p>
-      ${session.draft.items.map((page, index) => `<button class="secondary ${page.id === item.id ? 'is-selected' : ''}" data-rich-item="${esc(page.id)}">${index + 1}. ${esc(page.title)}${page.included === false ? ' (제외)' : ''}</button>`).join('')}
-      <button class="secondary" data-rich-action="source">원문 비교</button></nav>
-      <section><div class="knowledge-rich-coverage" role="status">원문 블록 ${coverage.totalBlocks || 0}개: 보존 ${coverage.preserved || 0} · 편집 ${coverage.edited || 0} · 제외 ${coverage.excluded || 0}</div>
-      ${session.draft.imageAnalysis?.length ? '<p class="knowledge-rich-note">원본 이미지 ' + session.draft.imageAnalysis.length + '개의 설명을 생성했습니다. Source 원본은 보존됩니다. 페이지별 설명·판독 텍스트와 확인 필요 항목을 검토한 뒤 승인하세요.</p>' : ''}
-      <label>제목<input data-rich-field="title" value="${esc(item.title)}"></label>
-      <label>저장 경로<input data-rich-field="path" value="${esc(item.path)}"></label>
-      <label>요약<input data-rich-field="summary" value="${esc(item.summary)}"></label>
-      <label>태그 (쉼표로 구분)<input data-rich-field="tags" value="${esc(item.tags.join(', '))}"></label>
-      <label><input type="checkbox" data-rich-included ${item.included !== false ? 'checked' : ''}>이 Wiki를 저장에 포함</label>
-      <label>본문<textarea rows="12" data-rich-field="body" spellcheck="false">${esc(item.body)}</textarea></label>
-      <div class="knowledge-rich-actions"><button class="secondary" data-rich-action="preview">본문 미리보기</button>
-      <button class="secondary" data-rich-action="merge">다음 페이지와 합치기</button>
-      ${boundaries.length ? `<select data-rich-split-boundary aria-label="나눌 원문 블록">${boundaries.map((block) => `<option value="${block.ordinal}">${esc(block.heading || block.preview || '블록 ' + block.ordinal)}</option>`).join('')}</select><button class="secondary" data-rich-action="split">선택 블록 앞에서 나누기</button>` : ''}</div>
-      ${issues.length ? `<p class="knowledge-rich-warning">${issues.map((issue) => esc(({image_analysis_confirmation_required: 'AI 이미지 설명·판독 결과 확인 필요', edit_confirmation_required: '본문 편집 확인 필요', exclusion_confirmation_required: '원문 제외 확인 필요', page_too_large: '페이지가 너무 큽니다', empty_page: '본문이 비어 있습니다', empty_title: '제목을 입력하세요'})[issue.code] || issue.code)).join(' · ')}</p><button class="secondary" data-rich-action="confirm-edit">이 페이지의 생성 내용·변경·제외 확인</button>` : ''}
-      <div data-rich-preview class="knowledge-rich-preview"></div>
-      <button data-rich-action="apply">검토한 Wiki 일괄 저장</button></section></div>`;
+  function renderPreview(body, sessionId, selector = '[data-rich-preview]') {
+    const host = dialog?.querySelector(selector);
+    if (host) viewer()?.renderMarkdown?.(host, {content: body, assetOwner: {sessionId}, messageKey: sessionId + selector});
   }
   function render() {
     if (!dialog?.open) return;
+    const item = currentItem();
+    const renderKey = [session?.id,selected,wikiView].join(':');
+    const preserve = lastRenderKey === renderKey;
+    const scrolls = preserve ? Array.from(dialog.querySelectorAll('.knowledge-rich-pane-scroll,.knowledge-rich-wiki-tabs')).map((el: any) => ({top:el.scrollTop,left:el.scrollLeft})) : [];
+    const focused: any = dialog.contains(document.activeElement) ? document.activeElement : null;
+    const focusAttribute = focused?.getAttributeNames().find((name) => name.startsWith('data-rich-'));
+    const focusValue = focusAttribute ? focused.getAttribute(focusAttribute) : '';
+    const focusRadioValue = focused?.type === 'radio' ? focused.value : '';
+    const selection = typeof focused?.selectionStart === 'number' ? [focused.selectionStart,focused.selectionEnd] : null;
+    if (preserve && dialog.querySelector('[data-rich-metadata]')) metadataOpen = dialog.querySelector('[data-rich-metadata]').open;
+    const shownItem = item ? {...item,...pending.get(item.id)} : null;
+    const needsSource = Boolean(session?.snapshotId || session?.draft?.body) && !['committed','discarded'].includes(session?.state);
+    const key = desiredSourceKey();
+    const currentSource = sourceKey === key ? source : null;
     unmount();
-    let content = !session ? renderInput() : '';
-    if (session?.state === 'input_review') content = renderInputReview();
-    else if (session?.state === 'reviewing') content = renderReview();
-    else if (session?.state === 'committed') content = `<div class="knowledge-rich-input"><h3>저장했습니다</h3><p>${session.receipt.kind === 'source_only' ? 'Source 원본을 보관했습니다.' : session.receipt.wikiIds?.length + '개 Wiki를 저장했습니다. 검색 인덱스는 백그라운드에서 반영됩니다.'}</p>${(session.receipt.paths || []).map((value) => `<button class="secondary" data-rich-open="${esc(value)}">${esc(value)}</button>`).join('')}${session.sourceDocId ? '<button data-rich-action="from-source">이 Source로 Wiki 생성</button>' : ''}<button data-rich-action="new">다른 문서 가져오기</button></div>`;
-    else if (session && !busy) content = `<div class="knowledge-rich-input"><h3>${esc(session.title)}</h3><p>${esc(session.error ? readableError(session.error) : session.state === 'discarded' ? '초안을 폐기했습니다.' : '저장된 진행 상태에서 이어갈 수 있습니다.')}</p>${settings()}${session.state !== 'discarded' ? '<button data-rich-action="resume">이어서 진행</button><button class="secondary" data-rich-action="discard">미적용 초안 폐기</button>' : ''}</div>`;
-    if (busy) content = `<div class="knowledge-rich-input" role="status"><p>문서를 처리하고 있습니다.</p><p data-rich-progress>${esc(downloadId ? '다운로드' : session?.phase || '업로드')}</p>${downloadId || session?.id ? '<button class="secondary" data-rich-action="cancel">작업 중지</button>' : ''}</div>`;
-    if (source) content += `<section class="knowledge-rich-source"><div class="knowledge-rich-actions"><strong>원문 비교</strong><button class="secondary" data-rich-action="source-prev">이전</button><button class="secondary" data-rich-action="source-next" ${source.offset + 20000 >= source.total ? 'disabled' : ''}>다음</button><button class="secondary" data-rich-action="hide-source">접기</button></div><pre>${esc(source.body)}</pre><small>${source.offset + 1}–${Math.min(source.total, source.offset + 20000)} / ${source.total}자</small></section>`;
-    dialog.innerHTML = `<header><h2>문서 가져오기 · 여러 KB로 분할</h2><div>${session?.original ? '<button class="secondary" data-rich-action="original">원본 다운로드</button>' : ''}<button class="secondary" data-rich-action="new" ${busy ? 'disabled' : ''}>가져오기 목록</button><button class="secondary" data-rich-action="close" aria-label="닫기">닫기</button></div></header><div class="knowledge-rich-content">${error ? '<p role="alert" class="knowledge-rich-warning">' + esc(error) + '</p>' : ''}${content}</div><footer data-rich-status role="status">${esc(statusLabel())}</footer>`;
-    if (!busy && session?.state === 'input_review') renderPreview(session.draft.body.slice(0, 40000), session.id);
+    dialog.innerHTML = renderImportWorkspace({esc,session,item:shownItem,source:currentSource,busy,error,
+      inputMethod,wikiView,mobilePane,metadataOpen,paneRatio,sourceScope,sourceBusy:sourceBusy || (needsSource && !currentSource && sourceLoadingKey !== key),
+      sessions,paste,title,downloadUrl,downloadId,sourceTags,organization,granularity,mode,imageMode,accepted,clipboardImages,
+      readableError,progressLabel,saving:Boolean(saving || pending.size),statusLabel:statusLabel()});
+    lastRenderKey = renderKey;
+    if (currentSource) renderPreview(currentSource.body,session.id,'[data-rich-source-preview]');
+    if (session?.state === 'reviewing' && !busy && wikiView === 'preview' && shownItem) renderPreview(shownItem.body,session.id);
+    if (preserve) {
+      dialog.querySelectorAll('.knowledge-rich-pane-scroll,.knowledge-rich-wiki-tabs').forEach((el,index) => {
+        if (scrolls[index]) {el.scrollTop = scrolls[index].top; el.scrollLeft = scrolls[index].left;}
+      });
+      if (focusAttribute) {
+        const selector = '[' + focusAttribute + '="' + CSS.escape(focusValue) + '"]' + (focusRadioValue ? '[value="' + CSS.escape(focusRadioValue) + '"]' : '');
+        const target: any = dialog.querySelector(selector);
+        if (target && !target.closest('[hidden]')) {
+          target.focus({preventScroll:true});
+          if (selection) target.setSelectionRange?.(...selection);
+        }
+      }
+    }
+    if (needsSource && !currentSource && sourceLoadingKey !== key) void loadSource();
   }
   function bind(host) {
     if (!host || boundHost === host) return;

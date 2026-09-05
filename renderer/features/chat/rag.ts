@@ -455,18 +455,11 @@ function createChatRag({
 
   function citationAuditPrelude(message) {
     const audit = messageCitationAudit(message);
-    const timingParts = citationAuditTimingParts(audit);
-    if (!audit?.enabled || (audit.ok && !timingParts.length)) return '';
-    const parts = [];
+    if (!audit?.enabled || audit.ok) return '';
     const missing = Number(audit.missingCitationCount || audit.uncitedFactualSentences?.length || 0);
-    if (missing > 0) parts.push(`미인용 문장 ${missing}`);
     const unsupported = Array.isArray(audit.unsupportedCitationIds) ? audit.unsupportedCitationIds.filter(Boolean) : [];
-    if (unsupported.length) parts.push(`미지원 ID ${unsupported.slice(0, 4).join(', ')}`);
-    const used = Array.isArray(audit.usedCitationIds) ? audit.usedCitationIds.length : 0;
-    const available = Array.isArray(audit.availableCitationIds) ? audit.availableCitationIds.length : 0;
-    if (used || available) parts.push(`사용 ${used}/${available}`);
-    parts.push(...timingParts);
-    return parts.length ? `> Citation audit: ${parts.join(' · ')}\n\n` : '';
+    if (!missing && !unsupported.length) return '';
+    return '> 일부 내용의 출처를 확인하지 못했습니다. 중요한 내용은 원문과 대조해 주세요.\n\n';
   }
 
   function resetCompactionNotice() {

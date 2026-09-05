@@ -1,3 +1,4 @@
+const { normalizeDesktopChatRequest } = require('./chatRequestPolicy');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const { EventEmitter } = require('node:events');
@@ -2618,7 +2619,10 @@ function registerIpc({
   });
 
   ipcMain.handle('provider:prepare-rag-chat', async (_event, payload) => {
-    const body = asObject(payload);
+    const body = normalizeDesktopChatRequest(asObject(payload), {
+      ragEnabled: getAppliedConfig()?.rag?.enabledDefault ?? true,
+      docTopK: getAppliedConfig()?.rag?.docTopKDefault ?? 20
+    });
     const metadata = asObject(body.metadata);
     const ragInput = asObject(metadata.rag);
     const agenticInput = asObject(metadata.agentic);
@@ -2702,7 +2706,10 @@ function registerIpc({
   });
 
   ipcMain.handle('provider:test-chat', async (event, payload) => {
-    const body = asObject(payload);
+    const body = normalizeDesktopChatRequest(asObject(payload), {
+      ragEnabled: getAppliedConfig()?.rag?.enabledDefault ?? true,
+      docTopK: getAppliedConfig()?.rag?.docTopKDefault ?? 20
+    });
     const streamRequestId = asString(body, 'streamRequestId', '', 128);
     const metadata = asObject(body.metadata);
     const clientRequestId =

@@ -222,7 +222,7 @@ function checkMessagesView() {
   const emptyHtml = messagesView.emptyConversationHtml();
   assert(!emptyHtml.includes('START HERE'), 'Chat empty state should not expose an English eyebrow');
   assert(!emptyHtml.includes('chat-empty-meta'), 'Chat empty state should not duplicate runtime Context');
-  assert(emptyHtml.includes('무엇을 함께 정리할까요?'), 'Chat empty state prompt changed');
+  assert(emptyHtml.includes('무엇이 궁금하세요?'), 'Chat empty state prompt changed');
   assert((emptyHtml.match(/data-prompt-suggestion=/g) || []).length === 3, 'Chat starter action count changed');
 }
 
@@ -295,7 +295,7 @@ function checkView() {
   ], 'view API changed');
   assert(view.normalizeSessionTuningValue('17', 20) === 17, 'session tuning normalization changed');
   assert(
-    view.workspaceContextSummary() === 'Balanced · Local MVP · Wiki 20',
+    view.workspaceContextSummary() === 'Local MVP · 내 지식 사용',
     `Chat Context summary changed: ${view.workspaceContextSummary()}`
   );
 }
@@ -367,7 +367,7 @@ function checkController() {
     'loadPromptResources'
   ], 'controller API changed');
   assert(controller.sessionPresets.balanced.docTopK === 20, 'balanced preset changed');
-  assert(controller.sessionPresetLabels.deep === 'Deep Wiki', 'preset label changed');
+  assert(controller.sessionPresetLabels.deep === '넓게 · 30개', 'preset label changed');
   assert(/^thread-/.test(controller.createNewThreadId()), 'thread id format changed');
 }
 
@@ -567,9 +567,9 @@ function checkFocusedCanvasMarkup() {
   assert(html.includes('id="workspaceContextSummary"'), 'Chat Context summary missing');
   assert(html.includes('id="workspaceContextOwnership"'), 'Chat Context ownership guidance missing');
   assert(html.includes('id="openChatAdminSettingsBtn"'), 'Chat model recovery action missing');
-  assert(html.includes('data-workspace-context-target="sources"'), 'Composer Sources trigger missing');
+  assert(html.includes('id="sessionRagEnabled" type="checkbox" role="switch"'), 'Composer knowledge toggle missing');
   assert(html.includes('id="workspacePresetSelect"'), 'Composer Mode select missing');
-  assert(html.includes('id="toggleComposerMenuBtn"'), 'Composer overflow trigger missing');
+  assert(html.includes('class="chat-advanced-settings"'), 'Progressive disclosure for advanced settings missing');
   assert(!html.includes('id="conversationStatusStrip"'), 'Duplicate Chat status strip should be removed');
   assert(!html.includes('workspace-session-panel'), 'Persistent session settings bar should be removed');
   assert((html.match(/role="log"/g) || []).length === 1, 'Chat should own one live transcript');
@@ -844,6 +844,10 @@ async function main() {
   assert(sourceGroups.length === 2, 'Sources must be grouped by assistant answer');
   assert(sourceGroups[0].citations.length === 1, 'Unused retrieval hits must not appear as citations');
   assert(sourceGroups[0].messageKey !== sourceGroups[1].messageKey && sourceGroups[1].citations[0].source_uri === 'wiki:second.md', 'Repeated D1 must resolve within its own answer');
+  const diagnosticGroups = conversationSourceGroups([
+    { role: 'assistant', content: 'No references', rag_trace: { retrieved_count: 0, included_count: 0 } }
+  ], (message) => message.rag_trace, () => 'no-citations');
+  assert(diagnosticGroups.length === 1 && diagnosticGroups[0].citations.length === 0 && diagnosticGroups[0].diagnostics.search.retrieved_count === 0, 'retrieval diagnostics must remain available when no sources were cited');
   checkHistory();
   checkRag();
   checkMessagesView();

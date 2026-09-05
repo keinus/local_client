@@ -41,6 +41,12 @@ async function main() {
         operations: [{type: 'split', itemId: first.id, beforeBlock: first.first + 1}]});
     }
     assert.ok(session.draft.items.length > 1, 'multiple pages');
+    for (const item of session.draft.items) {
+      const preview = service.sourcePreview({sessionId:session.id,itemId:item.id});
+      assert.equal(preview.body,item.body,'side-by-side preview uses the selected Wiki source span');
+      assert.equal(preview.total,item.body.length);
+    }
+    assert.throws(() => service.sourcePreview({sessionId:session.id,itemId:'unrelated-item'}),/knowledge_item_not_found/);
     assert.equal(session.draft.items.map((item) => item.body).join(''), sourceBody, 'byte-preserving assembly');
     assert.throws(() => service.patchDraft({sessionId: session.id, expectedDraftRevision: 0, operations: []}), /knowledge_revision_conflict/);
     const apply = {
