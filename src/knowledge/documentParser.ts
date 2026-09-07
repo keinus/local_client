@@ -95,7 +95,7 @@ async function parseDocument(input) {
     });
     const parsed = await htmlToMarkdown(result.value, async (src) => /^import-image:[a-f0-9]{64}$/.test(src) && imageByHash.has(src.slice(13)) ? src.slice(13) : null);
     parsed.extraction.warnings.push(...warnings, ...result.messages.map((m) => String(m.message)));
-    parsed.extraction.parserVersion = 'mammoth-' + require('mammoth/package.json').version + '/html-v1';
+    parsed.extraction.parserVersion = 'mammoth-' + require('mammoth/package.json').version + '/html-v2';
     const referenced = new Set(Array.from(parsed.body.matchAll(/kb-asset:([a-f0-9]{64})/g)).map((m: any) => m[1]));
     for (const media of inventory) if (!referenced.has(media.hash)) parsed.extraction.warnings.push('본문에 표시되지 않은 첨부 원본: ' + media.name);
     for (const image of images) if (image.unsupported) parsed.extraction.warnings.push('미리보기를 지원하지 않는 이미지 원본이 보관됩니다: ' + image.blobId.slice(0, 12));
@@ -103,7 +103,12 @@ async function parseDocument(input) {
   }
   if (input.kind === 'html') {
     const html = new TextDecoder('utf-8', {fatal: true}).decode(bytes);
-    const mapping = new Map((input.attachments || []).map((a) => [a.key, a.file]));
+    const attachments = input.attachments || [];
+    const mapping = new Map(attachments.filter((a) => !a.kind || a.kind === 'image').map((a) => [a.key, a.file]));
+    const rtf = attachments.find((a) => a.kind === 'rtf' && a.key === 'clipboard-rtf');
+    const rtfPictures = rtf ? require('./rtfImages').extractRtfImages(fs.readFileSync(rtf.file)) : [];
+    const rtfKeys = rtfPictures.map((_picture, index) => 'rtf-image:' + index);
+    const used = new Set();
     const parsed = await htmlToMarkdown(html, async (src) => {
       const data = src.match(/^data:image\/(?:png|jpeg|webp|gif);base64,([A-Za-z0-9+/=\r\n]+)$/i);
       if (data) {
@@ -111,9 +116,50 @@ async function parseDocument(input) {
         return saveImage(Buffer.from(data[1], 'base64'));
       }
       // Only explicit event-local blob/cid mappings. Never read file:// or fetch URLs.
-      if (mapping.has(src) && /^(blob:|cid:|clipboard-image:)/.test(src)) return saveImage(fs.readFileSync(mapping.get(src)));
+      if (mapping.has(src) && /^(blob:|cid:|clipboard-image:|clipboard-native-image$)/.test(src)) return saveImage(fs.readFileSync(mapping.get(src)));
+      const index = rtfKeys.indexOf(src);
+      if (index >= 0) { used.add(index); return saveImage(rtfPictures[index].bytes); }
       return null;
-    }, {singleImageKey: mapping.size === 1 ? [...mapping.keys()][0] : ''});
+    }, {singleImageKey: mapping.size === 1 ? [...mapping.keys()][0] : '', orderedImageKeys: rtfKeys});
+    // Keep every supplied original, even when HTML does not describe its
+    // location. Do not guess multi-image correspondence from arbitrary files.
+    const referenced = new Map<string, number>();
+    for (const match of parsed.body.matchAll(/kb-asset:([a-f0-9]{64})/g)) referenced.set(match[1], (referenced.get(match[1]) || 0) + 1);
+    for (const index of used) {
+      const digest = hash(rtfPictures[Number(index)].bytes);
+      referenced.set(digest, Math.max(0, (referenced.get(digest) || 0) - 1));
+    }
+    for (let index = 0; index < rtfPictures.length; index++) {
+      const blobId = await saveImage(rtfPictures[index].bytes);
+      if (used.has(index)) continue;
+      if (referenced.get(blobId)) referenced.set(blobId, referenced.get(blobId) - 1);
+      else {
+        parsed.body += '\n![클립보드 이미지 ' + (index + 1) + '](kb-asset:' + blobId + ')\n';
+        parsed.extraction.imageCount++;
+        parsed.extraction.warnings.push('클립보드 이미지의 본문 위치를 확인할 수 없어 문서 끝에 보관했습니다. 원본과 위치를 비교하세요.');
+      }
+    }
+    const attached = new Set(Array.from(parsed.body.matchAll(/kb-asset:([a-f0-9]{64})/g)).map((match: any) => match[1]));
+    for (const file of mapping.values()) {
+      const blobId = await saveImage(fs.readFileSync(file));
+      if (attached.has(blobId)) continue;
+      attached.add(blobId);
+      parsed.body += '\n![클립보드 첨부 이미지](kb-asset:' + blobId + ')\n';
+      parsed.extraction.imageCount++;
+      parsed.extraction.warnings.push('본문 위치가 없는 클립보드 첨부 이미지를 문서 끝에 보관했습니다. 원본과 위치를 비교하세요.');
+    }
+    const edited = attachments.find((a) => a.kind === 'text' && a.key === 'clipboard-text');
+    if (edited) {
+      const text = new TextDecoder('utf-8', {fatal: true}).decode(fs.readFileSync(edited.file));
+      boundedText(text, LIMITS.textBytes, 'text');
+      if (/kb-asset:/i.test(text)) fail('knowledge_untrusted_asset_reference');
+      const figures = parsed.body.match(/!\[[^\]\r\n]*\]\(kb-asset:[a-f0-9]{64}\)|\[이미지 연결 필요: figure-\d+\]/g) || [];
+      parsed.body = text + '\n\n' + figures.join('\n\n') + '\n';
+    }
+    for (const image of images) if (image.unsupported) parsed.extraction.warnings.push('미리보기를 지원하지 않는 이미지 원본이 보관됩니다: ' + image.blobId.slice(0, 12));
+    parsed.extraction.warnings = [...new Set(parsed.extraction.warnings)];
+    if (parsed.extraction.imageCount > LIMITS.images) fail('knowledge_image_count_limit');
+    boundedText(parsed.body, LIMITS.textBytes, 'canonical_text');
     return { ...parsed, images };
   }
   const body = new TextDecoder('utf-8', {fatal: true}).decode(bytes);

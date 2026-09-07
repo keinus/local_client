@@ -5,12 +5,14 @@ const http = require('node:http');
 const {spawn, spawnSync} = require('node:child_process');
 const {assert, sleep, findFreePort, createIsolatedElectronEnv, configureIsolatedProviderPort, waitForDebugger, pickPageTarget, CdpClient} = require('./cdp-smoke-utils');
 const {createPdfFixture} = require('./knowledge-pdf-fixture');
+const {createWordClipboardFixture} = require('./knowledge-word-fixture');
 const repoRoot = path.resolve(__dirname, '..', '..');
-const outputDir = path.join(repoRoot, 'output', 'knowledge-rich-import');
+const outputDir = process.env.KNOWLEDGE_RICH_QA_DIR || path.join(repoRoot, 'output', 'knowledge-rich-import');
 const prefix = 'knowledge-rich-ui-';
 
 async function main() {
   let calls = 0, visionCalls = 0;
+  let rejectPlans = false;
   const visionContexts = [];
   const llm = http.createServer(async (request, response) => {
     let text = '';
@@ -40,6 +42,7 @@ async function main() {
       title: index ? '복구와 운영' : '시스템 구성', summary: '검증용 분할 요약', tags: ['운영'],
       startBlockId: group[0].id, endBlockId: group[group.length - 1].id
     }))};
+    if (rejectPlans) plan.sections[0].startBlockId = 'invented-block';
     response.setHeader('Content-Type', 'application/json');
     response.end(JSON.stringify({choices: [{message: {role: 'assistant', content: JSON.stringify(plan)}, finish_reason: 'stop'}], usage: {prompt_tokens: 100, completion_tokens: 80}}));
   });
@@ -90,6 +93,7 @@ async function main() {
     await client.send('Runtime.enable'); await client.send('Page.enable');
     await client.send('Page.bringToFront');
     await waitFor("Boolean(window.appApi && document.querySelector('#menu [data-view=\"knowledge\"]'))", 'startup');
+    assert(await client.evaluate("location.href.includes('/renderer/index.html') && document.title === '개인 기록'"), 'expected Electron renderer page');
     await client.send('Emulation.setDeviceMetricsOverride', {width: 1488, height: 1058, deviceScaleFactor: 1, mobile: false});
     await client.evaluate("document.querySelector('#menu [data-view=\"knowledge\"]').click()");
     await waitFor("Boolean(document.querySelector('[data-knowledge-rich-import]'))", 'knowledge');
@@ -263,9 +267,59 @@ async function main() {
     await waitFor("!document.querySelector('[data-rich-action=\"confirm-edit\"]')",'AI review accepted');
     await client.evaluate("document.querySelector('[data-rich-action=\"apply\"]').click()");
     await waitFor("Boolean(document.querySelector('[data-rich-open]'))",'image Wiki saved');
+    // Word exposes RTF pictures and file:// HTML references without File items.
+    // No OS clipboard modification is needed for this renderer/IPC regression.
+    const word = await createWordClipboardFixture();
+    await client.evaluate("document.querySelector('[data-rich-action=new]').click()");
+    await waitFor("Boolean(document.querySelector('[data-rich-method=paste]'))", 'Word paste entry');
+    await client.evaluate("document.querySelector('[data-rich-method=paste]').click()");
+    await client.evaluate(`(() => {
+      const transfer = new DataTransfer(); transfer.setData('text/html', ${JSON.stringify(word.html)});
+      transfer.setData('text/plain', ${JSON.stringify(word.text)}); transfer.setData('text/rtf', ${JSON.stringify(word.rtf)});
+      document.querySelector('[data-rich-paste]').dispatchEvent(new ClipboardEvent('paste', {clipboardData: transfer, bubbles: true, cancelable: true}));
+      document.querySelector('[data-rich-action=paste]').click();
+    })()`);
+    await waitFor("Boolean(document.querySelector('[data-rich-action=save-source]'))", 'Word RTF extraction', 60000);
+    await checkLazyImages('[data-rich-source-preview] .knowledge-managed-image', 2);
+    const wordSource = await client.evaluate("window.appApi.knowledgeListImports().then(rows => window.appApi.knowledgeGetImport({sessionId:rows[0].id}))");
+    assert(wordSource.draft.extraction.unresolved.length === 0, 'Word pictures resolve without manual file selection');
+    await capture('word-rtf-images-desktop.png');
+    rejectPlans = true;
+    await client.evaluate("document.querySelector('[data-rich-mode][value=llm]').click(); if (document.querySelector('[data-rich-image-mode]').checked) document.querySelector('[data-rich-image-mode]').click(); document.querySelector('[data-rich-action=save-source]').click()");
+    await waitFor("Boolean(document.querySelector('[data-rich-plan-recovery]'))", 'invalid model plan recovers visibly', 60000);
+    assert(await client.evaluate("!document.querySelector('[data-rich-action=apply]').disabled"), 'recovered draft is saveable');
+    await checkLazyImages('[data-rich-preview] .knowledge-managed-image', 2);
+    await capture('word-plan-recovery-desktop.png');
+    await client.send('Emulation.setDeviceMetricsOverride', {width: 390, height: 844, deviceScaleFactor: 1, mobile: false});
+    assert(await client.evaluate("document.querySelector('dialog[open]').scrollWidth <= document.querySelector('dialog[open]').clientWidth + 1"), 'Word recovery notice fits mobile');
+    await capture('word-plan-recovery-mobile.png');
+    await client.send('Emulation.setDeviceMetricsOverride', {width: 1488, height: 1058, deviceScaleFactor: 1, mobile: false});
+    await client.evaluate("document.querySelector('[data-rich-metadata]').open = true; document.querySelector('[data-rich-action=split]').click()");
+    await waitFor("document.querySelectorAll('[data-rich-item]').length === 2", 'recovered Word draft can be split manually');
+    await client.evaluate("document.querySelector('[data-rich-action=apply]').click()");
+    await waitFor("document.querySelectorAll('[data-rich-open]').length === 2", 'Word split batch saved');
+    const wordSaved = await client.evaluate("window.appApi.knowledgeGetImport({sessionId:" + JSON.stringify(wordSource.id) + "})");
+    assert(wordSaved.draft.items.map((item) => item.body).join('') === wordSource.draft.body, 'Word source and both images survive saved split');
+    await capture('word-split-saved.png');
+    await client.evaluate("document.querySelector('[data-rich-action=new]').click()");
+    await waitFor("Boolean(document.querySelector('[data-rich-method=paste]'))", 'Word paste edit entry');
+    await client.evaluate("document.querySelector('[data-rich-method=paste]').click()");
+    await client.evaluate(`(() => {
+      const transfer = new DataTransfer(); transfer.setData('text/html', ${JSON.stringify(word.html)});
+      transfer.setData('text/plain', ${JSON.stringify(word.text)}); transfer.setData('text/rtf', ${JSON.stringify(word.rtf)});
+      document.querySelector('[data-rich-paste]').dispatchEvent(new ClipboardEvent('paste', {clipboardData: transfer, bubbles: true, cancelable: true}));
+      const field = document.querySelector('[data-rich-paste]'); field.value = '붙여넣은 뒤 수정한 Word 본문'; field.dispatchEvent(new Event('input', {bubbles:true}));
+      document.querySelector('[data-rich-action=paste]').click();
+    })()`);
+    await waitFor("Boolean(document.querySelector('[data-rich-action=save-source]'))", 'edited Word paste extraction');
+    await checkLazyImages('[data-rich-source-preview] .knowledge-managed-image', 2);
+    assert(await client.evaluate("document.querySelector('[data-rich-source-preview]').innerText.includes('수정한 Word 본문')"), 'edited text and image bytes retained together');
+    await capture('word-edited-paste-images.png');
     assert(exceptions.length === 0, 'renderer exceptions:' + exceptions.join(','));
     assert(consoleErrors.length === 0, 'renderer console errors:' + consoleErrors.join(','));
-    fs.writeFileSync(path.join(outputDir, 'evidence.json'), JSON.stringify({ok: true, browserPlugin: 'Browser plugin not available; existing Electron CDP harness used', llm: 'local contract fixture', calls,visionCalls,imageSourceToWiki:true, exceptions, consoleErrors, images: 1, pdfPages:2, pdfFigures:4, urlErrorRecovery:true, wikiPages: results[0].receipt.wikiIds.length, mobileOverflow: overflow}, null, 2));
+    fs.writeFileSync(path.join(outputDir, 'evidence.json'), JSON.stringify({ok: true, browserPlugin: 'Browser plugin not available; existing Electron CDP harness used', llm: 'local contract fixture', calls,visionCalls,imageSourceToWiki:true, exceptions, consoleErrors, images: 1, pdfPages:2, pdfFigures:4, urlErrorRecovery:true, wikiPages: results[0].receipt.wikiIds.length, mobileOverflow: overflow,
+      wordRtfImages:2, wordFallbackSavedPages:wordSaved.receipt.wikiIds.length, wordEditedImages:2, wordSourcePreserved:true,
+      pageIdentity:'file:///D:/study/local_client/build/renderer/index.html', viewports:[[1488,1058],[390,844]]}, null, 2));
     console.log(JSON.stringify({ok: true, suite: 'knowledge-rich-import-ui', calls, pages: results[0].receipt.wikiIds.length, exceptions, consoleErrors, outputDir}));
   } catch (error) {
     if (client) await capture('failure.png').catch(() => {});

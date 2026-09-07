@@ -29,7 +29,7 @@ function renderImportWorkspace(s) {
       </div>
       <div role="tabpanel" id="rich-input-paste" aria-labelledby="rich-method-paste" ${s.inputMethod !== 'paste' ? 'hidden' : ''}>
         <label>Word 또는 텍스트 붙여넣기<textarea data-rich-paste rows="8" placeholder="내용을 붙여넣으세요. Word 이미지도 함께 가져옵니다.">${esc(s.paste.text)}</textarea></label>
-        ${s.paste.html ? '<p class="knowledge-rich-note">서식과 이미지 정보를 가져왔습니다.</p>' : ''}${button('paste','내용 확인')}
+        ${s.paste.html || s.paste.rtf || s.paste.files.length ? '<p class="knowledge-rich-note">붙여넣은 서식과 첨부 데이터를 수집했습니다. 내용 확인에서 실제 이미지와 변환 결과를 확인하세요.</p>' : ''}${button('paste','내용 확인')}
       </div>
       <details class="knowledge-rich-details"><summary>문서 제목 지정</summary><label>제목<input data-rich-title maxlength="200" value="${esc(s.title)}" placeholder="파일명 또는 첫 문장으로 자동 지정"></label></details>
       </section>${history()}</div>`;
@@ -119,6 +119,9 @@ function renderImportWorkspace(s) {
     const mobile = hasSource ? `<div class="knowledge-rich-mobile-tabs" aria-label="작업 영역">${button('mobile-source','원문',`class="secondary" aria-pressed="${s.mobilePane === 'source'}"`)}${button('mobile-wiki',reviewing ? 'Wiki 초안' : '생성 설정',`class="secondary" aria-pressed="${s.mobilePane !== 'source'}"`)}</div>` : '';
     content = tabs + mobile + `<div class="knowledge-rich-workbench" style="--rich-source-width:${s.paneRatio}%">${hasSource ? sourcePane() + '<div class="knowledge-rich-divider" data-rich-divider role="separator" tabindex="0" aria-label="원문과 Wiki 영역 너비" aria-orientation="vertical" aria-valuemin="30" aria-valuemax="70" aria-valuenow="' + s.paneRatio + '"></div>' : ''}${busy ? progress() : reviewing ? wikiPane() : hasSource ? settings() : waiting()}</div>`;
   }
-  return header + `<div class="knowledge-rich-content">${error ? `<p role="alert" class="knowledge-rich-warning knowledge-rich-error">${esc(error)}</p>` : ''}${content}</div>` + footer();
+  const recovered = session?.draft?.planningWarnings || [];
+  const recoveryNotice = reviewing && recovered.length ? `<p role="status" class="knowledge-rich-warning" data-rich-plan-recovery>${recovered.some((warning) => warning.code === 'structure_fallback')
+    ? '일부 모델 응답을 검증할 수 없어 해당 구간을 원문 경계로 나눴습니다.' : '경계 재검토에 실패한 구간은 앞서 검증한 분할을 유지했습니다.'} 원문과 이미지를 모두 보존했습니다. 분할 위치를 확인한 뒤 저장하세요.</p>` : '';
+  return header + `<div class="knowledge-rich-content">${error ? `<p role="alert" class="knowledge-rich-warning knowledge-rich-error">${esc(error)}</p>` : ''}${recoveryNotice}${content}</div>` + footer();
 }
 module.exports = {renderImportWorkspace};

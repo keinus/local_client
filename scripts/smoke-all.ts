@@ -154,6 +154,7 @@ const suites = [
   electronScript('smoke-knowledge-url-import'),
   electronScript('smoke-knowledge-image-wiki'),
   electronScript('smoke-knowledge-rich-import'),
+  electronScript('smoke-knowledge-word-paste'),
   nodeScript('smoke-knowledge-rich-import-ui'),
   electronScript('smoke-wiki-import-folder'),
   electronScript('smoke-wiki-rest-api'),

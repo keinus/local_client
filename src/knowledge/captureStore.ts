@@ -11,8 +11,8 @@ function createCaptureStore(root) {
     if (!Number.isSafeInteger(size) || size < 1 || size > LIMITS.documentBytes) fail('knowledge_capture_size_limit');
     const name = boundedText(String(input.name || 'document'), 800, 'filename');
     const kind = input.kind;
-    if (!['pdf', 'docx', 'html', 'text', 'image'].includes(kind)) fail('knowledge_capture_kind');
-    if (size > (kind === 'image' ? LIMITS.imageBytes : kind === 'html' ? LIMITS.clipboardBytes : kind === 'text' ? LIMITS.textBytes : LIMITS.documentBytes)) fail('knowledge_capture_size_limit');
+    if (!['pdf', 'docx', 'html', 'text', 'image', 'rtf'].includes(kind)) fail('knowledge_capture_kind');
+    if (size > (kind === 'image' ? LIMITS.imageBytes : ['html', 'rtf'].includes(kind) ? LIMITS.clipboardBytes : kind === 'text' ? LIMITS.textBytes : LIMITS.documentBytes)) fail('knowledge_capture_size_limit');
     const reserved = [...captures.values()].filter((capture) => capture.senderId === senderId).reduce((total, capture) => total + capture.size, 0);
     if (reserved + size > 128 * 1024 * 1024) fail('knowledge_capture_quota');
     const captureId = id('capture');

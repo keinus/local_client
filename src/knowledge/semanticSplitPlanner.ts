@@ -16,9 +16,10 @@ function validateSections(value, window, body, ir, maxChars) {
     const last: any = index.get(section.endBlockId);
     if (first !== cursor || !Number.isInteger(last) || last < first || last > window.last) fail('knowledge_plan_coverage');
     const title = boundedText(section.title, 600, 'title').trim();
-    const summary = boundedText(section.summary, 2400, 'summary');
-    if (!title || !Array.isArray(section.tags) || section.tags.length > 20) fail('knowledge_invalid_plan');
-    const tags = section.tags.map((tag) => boundedText(tag, 160, 'tag'));
+    const summary = boundedText(section.summary ?? '', 2400, 'summary');
+    const sourceTags = section.tags ?? [];
+    if (!title || !Array.isArray(sourceTags) || sourceTags.length > 20) fail('knowledge_invalid_plan');
+    const tags = sourceTags.map((tag) => boundedText(tag, 160, 'tag'));
     if (sliceBlocks(body, ir, first, last).length > maxChars) fail('knowledge_page_too_large');
     cursor = last + 1;
     return { first, last, title, summary, tags };
@@ -26,20 +27,20 @@ function validateSections(value, window, body, ir, maxChars) {
   if (cursor !== window.last + 1) fail('knowledge_plan_coverage');
   return sections;
 }
-function structuralSections(body, ir, target, maxChars) {
+function structuralSections(body, ir, target, maxChars, range = {first: 0, last: ir.blocks.length - 1}) {
   const sections = [];
-  let first = 0;
+  let first = range.first;
   let tokens = 0;
   function emit(last) {
     sections.push({first, last, title: ir.blocks[first].heading || '문서 ' + (sections.length + 1), summary: '', tags: []});
     first = last + 1; tokens = 0;
   }
-  for (const block of ir.blocks) {
+  for (const block of ir.blocks.slice(range.first, range.last + 1)) {
     if (sliceBlocks(body, ir, block.ordinal, block.ordinal).length > maxChars) fail('knowledge_atomic_block_too_large');
     if (block.ordinal > first && (tokens >= target || sliceBlocks(body, ir, first, block.ordinal).length > maxChars)) emit(block.ordinal - 1);
     tokens += block.estimatedTokens;
   }
-  emit(ir.blocks.length - 1);
+  emit(range.last);
   if (sections.length > LIMITS.pages) fail('knowledge_page_count_limit');
   return sections;
 }
@@ -61,7 +62,7 @@ async function semanticSplitPlan({ body, ir, runtime, granularity = 'standard', 
   let first = 0, bytes = 0;
   for (const block of ir.blocks) {
     const size = Buffer.byteLength(JSON.stringify({id: block.id, text: sliceBlocks(body, ir, block.ordinal, block.ordinal)}));
-    if (size > byteBudget || block.endUtf16 - block.startUtf16 > maxChars) fail('knowledge_atomic_block_too_large');
+    if (block.endUtf16 - block.startUtf16 > maxChars) fail('knowledge_atomic_block_too_large');
     if (block.ordinal > first && (bytes + size > coreBudget || block.ordinal - first >= 32)) {
       windows.push({id: 'w' + windows.length, first, last: block.ordinal - 1}); first = block.ordinal; bytes = 0;
     }
@@ -69,9 +70,10 @@ async function semanticSplitPlan({ body, ir, runtime, granularity = 'standard', 
   }
   windows.push({id: 'w' + windows.length, first, last: ir.blocks.length - 1});
   const sections = [];
+  const warnings = [];
   let calls = 0;
   const usage = [];
-  async function planWindow(window, position, phase = '의미 단위 분석') {
+  async function planWindow(window, position, phase = '의미 단위 분석', originalSections = null) {
     checkAbort(signal);
     const payload = {
       windowId: window.id, targetTokens: target, maxPageChars: maxChars,
@@ -86,7 +88,30 @@ async function semanticSplitPlan({ body, ir, runtime, granularity = 'standard', 
     }
     const inputHash = hash(JSON.stringify({payload, model: runtime.model, profile, promptVersion}));
     const cached = checkpoint?.get(window.id, inputHash);
-    if (cached) return validateSections(cached.plan, window, body, ir, maxChars);
+    if (cached) {
+      const result = validateSections(cached.plan, window, body, ir, maxChars);
+      warnings.push(...(cached.warnings || (cached.warning ? [cached.warning] : [])));
+      return result;
+    }
+    function savePartition(partition, warning = null) {
+      const plan = {schemaVersion: 1, windowId: window.id, sections: partition.map((section) => ({
+        title: section.title, summary: section.summary, tags: section.tags,
+        startBlockId: ir.blocks[section.first].id, endBlockId: ir.blocks[section.last].id
+      }))};
+      const validated = validateSections(plan, window, body, ir, maxChars);
+      if (warning) warnings.push(warning);
+      checkpoint?.put(window.id, inputHash, {plan, model: runtime.model, promptVersion,
+        warnings: warnings.filter((value) => value.first >= window.first && value.last <= window.last)});
+      return validated;
+    }
+    function recoverPartition(code) {
+      // Only partition validation failures reach here. Auth, transport, cancel,
+      // resource limits and corrupt source errors must retain their own errors.
+      const partition = originalSections || structuralSections(body, ir, target, maxChars, window);
+      return savePartition(partition, {code: originalSections ? 'boundary_preserved' : 'structure_fallback',
+        first: window.first, last: window.last, reason: code});
+    }
+    if (Buffer.byteLength(JSON.stringify(payload)) > byteBudget) return recoverPartition('knowledge_model_input_limit');
     let invalid = '', transient = 0;
     for (let attempt = 0; attempt < 5; attempt++) {
       checkAbort(signal);
@@ -124,22 +149,18 @@ async function semanticSplitPlan({ body, ir, runtime, granularity = 'standard', 
       } catch (error) {
         checkAbort(signal);
         if (error.contextLimit) {
-          if (window.first === window.last) fail('knowledge_atomic_block_too_large');
+          if (originalSections) return recoverPartition('knowledge_model_context');
+          if (window.first === window.last) return recoverPartition('knowledge_model_context');
           const middle = Math.floor((window.first + window.last) / 2);
           const left = await planWindow({id: window.id + 'a', first: window.first, last: middle}, position, '입력 크기를 줄여 다시 분석');
           const right = await planWindow({id: window.id + 'b', first: middle + 1, last: window.last}, position, '입력 크기를 줄여 다시 분석');
           // Cache the complete validated partition, so restart does not repeat
           // either the failed large request or its already completed children.
-          const plan = {schemaVersion: 1, windowId: window.id, sections: [...left, ...right].map((section) => ({
-            title: section.title, summary: section.summary, tags: section.tags,
-            startBlockId: ir.blocks[section.first].id, endBlockId: ir.blocks[section.last].id
-          }))};
-          checkpoint?.put(window.id, inputHash, {plan, model: runtime.model, promptVersion});
-          return validateSections(plan, window, body, ir, maxChars);
+          return savePartition([...left, ...right]);
         }
         const code = String(error.code || error.message || '');
         if (/knowledge_(invalid_plan|plan_coverage|page_too_large|input_limit)/.test(code)) {
-          if (invalid) fail('knowledge_plan_validation_failed');
+          if (invalid) return recoverPartition(code.split(':')[0]);
           invalid = code.split(':')[0]; continue;
         }
         const status = Number(error.status || 0);
@@ -164,13 +185,14 @@ async function semanticSplitPlan({ body, ir, runtime, granularity = 'standard', 
       // Reconsider a bounded adjacent boundary using the same strict partition
       // contract. Never join non-adjacent topics or exceed the request budget.
       if (combined.length <= 32 && Buffer.byteLength(JSON.stringify(combined.map(blockPayload))) < coreBudget && calls < LIMITS.calls - 3) {
-        const repaired = await planWindow({id: 'boundary-' + left.first + '-' + right.last, first: left.first, last: right.last}, wi, '문서 사이 경계 확인');
+        const repaired = await planWindow({id: 'boundary-' + left.first + '-' + right.last, first: left.first, last: right.last}, wi, '문서 사이 경계 확인', [left, right]);
         sections.pop(); planned.shift(); sections.push(...repaired);
       }
     }
     sections.push(...planned);
     if (sections.length > LIMITS.pages) fail('knowledge_page_count_limit');
   }
-  return {sections, mode: 'llm', model: runtime.model, calls, usage, promptVersion};
+  return {sections, mode: 'llm', model: runtime.model, calls, usage, promptVersion,
+    warnings: [...new Map(warnings.map((warning) => [JSON.stringify(warning), warning])).values()]};
 }
 module.exports = { semanticSplitPlan, validateSections, structuralSections };

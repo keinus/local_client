@@ -7,7 +7,7 @@ const { createCaptureStore } = require('../knowledge/captureStore');
 const { createProcessRpc } = require('../knowledge/processRpc');
 const { scheduleSearchProjectionDrain } = require('../wikiStore');
 
-function registerKnowledgeImportIpc({ipcMain, dataRoot, getConfig, getRuntime, dialog, getWindow}: any) {
+function registerKnowledgeImportIpc({ipcMain, dataRoot, getConfig, getRuntime, dialog, getWindow, clipboard}: any) {
   const captures = createCaptureStore(dataRoot);
   const rpc = createProcessRpc(path.join(__dirname, '..', 'workers', 'knowledgeImportProcess.js'), {timeoutMs: 45 * 60000, serviceName: 'PrivateArchive Knowledge Import'});
   const senders = new Set();
@@ -33,6 +33,10 @@ function registerKnowledgeImportIpc({ipcMain, dataRoot, getConfig, getRuntime, d
   ipcMain.handle('knowledge:capture-begin', (event, input) => captures.begin(sender(event), input));
   ipcMain.handle('knowledge:capture-append', (event, input) => captures.append(sender(event), input));
   ipcMain.handle('knowledge:capture-finish', (event, input) => captures.finish(sender(event), input));
+  ipcMain.handle('knowledge:capture-clipboard', (event, input) => {
+    if (getConfig()?.wiki?.richImportEnabled === false) fail('knowledge_feature_disabled');
+    return require('../knowledge/clipboardCapture').captureClipboardSupplement(clipboard || require('electron').clipboard, captures, sender(event), input);
+  });
   ipcMain.handle('knowledge:download-document', (event, input) => {
     if (getConfig()?.wiki?.richImportEnabled === false) fail('knowledge_feature_disabled');
     const owner = sender(event);

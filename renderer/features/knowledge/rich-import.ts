@@ -32,6 +32,9 @@ const ERROR_LABELS = {
   knowledge_download_http_404: '주소에서 문서를 찾을 수 없습니다.',
   knowledge_feature_disabled: '설정에서 문서 가져오기를 비활성화했습니다. 기존 문서와 초안은 계속 확인할 수 있습니다.',
   knowledge_capture_quota: '임시 업로드 한도에 도달했습니다. 10분 뒤 다시 시도하세요.',
+  knowledge_capture_not_found: '붙여넣은 임시 데이터가 만료되었습니다. 원문을 다시 복사해 붙여넣으세요.',
+  knowledge_invalid_rtf: 'Word 클립보드의 이미지 데이터를 읽지 못했습니다. 다시 복사하거나 DOCX 원본을 가져오세요.',
+  knowledge_invalid_rtf_image: 'Word 클립보드의 이미지 데이터가 손상되었습니다. 다시 복사하거나 DOCX 원본을 가져오세요.',
   knowledge_block_count_limit: '원문 블록이 50,000개를 넘습니다. 문서를 나누어 가져오세요.',
   knowledge_llm_not_configured: '설정에서 LLM 서버와 모델을 선택하세요. 또는 구조 기준 분할을 선택할 수 있습니다.',
   knowledge_atomic_block_too_large: '나눌 수 없는 문단·표·코드가 모델 또는 페이지 한도를 넘습니다. 원본에 문단 경계를 추가한 뒤 다시 가져오거나 Source만 저장하세요.',
@@ -76,7 +79,7 @@ function createKnowledgeRichImport(dependencies: any = {}) {
   const api = () => dependencies.getAppApi?.() || window.appApi;
   const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
   let dialog = null, session = null, selected = '', error = '', busy = false, timer = null, polling = null;
-  let paste = {text: '', html: '', files: [], warnings: []}, title = '', accepted = false, organization = 'wiki_draft', granularity = 'standard', mode = 'llm';
+  let paste: any = {text: '', html: '', files: [], warnings: []}, title = '', accepted = false, organization = 'wiki_draft', granularity = 'standard', mode = 'llm';
   let sessions = [], source = null, applyRequest = null, returnFocus = null;
   let pending = new Map<string, any>(), saving = null;
   let clipboardImages = [];
@@ -262,6 +265,10 @@ function createKnowledgeRichImport(dependencies: any = {}) {
       } catch {}
     }, 1500);
     try { await operation(); }
+    catch (error) {
+      if (session?.id) session = await api().knowledgeGetImport({sessionId: session.id}).catch(() => session);
+      throw error;
+    }
     finally { clearInterval(polling); polling = null; busy = false; render(); }
   }
   async function createFromCapture(captureId, attachments = []) {
@@ -270,44 +277,70 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     await withProgress(async () => { session = await api().knowledgeExtract({sessionId: session.id}); });
   }
   async function importPaste() {
-    if (!paste.text.trim() && !paste.html) throw new Error('knowledge_empty_document');
+    const captured = paste;
+    if (!captured.text.trim() && !captured.html && !captured.imageHtml && !captured.files.length && !captured.rtf) throw new Error('knowledge_empty_document');
     if (!title) title = (paste.text.split(/\r?\n/).find((line) => line.trim()) || '붙여넣은 문서').trim().slice(0, 120);
     resetSource(); accepted = false;
     await withProgress(async () => {
-      const attachments = [];
-      let html = paste.html;
+      const supplement = captured.supplement ? await captured.supplement : {attachments: []};
+      const attachments = [...supplement.attachments];
+      const warnings = [...captured.warnings, ...(supplement.warning || supplement.changed ? ['clipboard_native_unavailable'] : [])];
+      if (captured.rtf && !attachments.some((attachment) => attachment.key === 'clipboard-rtf')) {
+        const captureId = await uploadKnowledgeFile(api(), new File([captured.rtf], 'clipboard.rtf'), 'rtf');
+        attachments.push({key: 'clipboard-rtf', captureId});
+      }
+      if (captured.imageHtml) {
+        const captureId = await uploadKnowledgeFile(api(), new File([captured.text || '\n'], 'edited-clipboard.txt'), 'text');
+        attachments.push({key: 'clipboard-text', captureId});
+      }
+      let html = captured.html || captured.imageHtml;
+      if (!html && (captured.files.length || attachments.length)) {
+        html = '<p>' + esc(captured.text).replace(/\r?\n/g, '<br>') + '</p>' +
+          captured.files.map((_file, index) => '<p><img src="clipboard-image:' + (index + 1) + '"></p>').join('');
+      }
       if (html) {
-        clipboardImages = [];
-        for (let index = 0; index < paste.files.length; index++) {
-          const captureId = await uploadKnowledgeFile(api(), paste.files[index], 'image');
+        clipboardImages = attachments.filter((item) => item.kind === 'image').map((item) => ({captureId:item.captureId,name:'클립보드 이미지'}));
+        for (let index = 0; index < captured.files.length; index++) {
+          const captureId = await uploadKnowledgeFile(api(), captured.files[index], 'image');
           const key = 'clipboard-image:' + (index + 1);
           attachments.push({key, captureId});
           clipboardImages.push({captureId, name: '클립보드 이미지 ' + (index + 1)});
         }
-        // The isolated parser resolves a single unambiguous image. Imported HTML
-        // is never parsed in a browser document that could load remote resources.
+        // HTML and RTF correspondence is resolved only in the isolated parser.
       }
-      const file = new File([html || paste.text], html ? 'clipboard.html' : 'clipboard.txt', {type: 'text/plain'});
+      const file = new File([html || captured.text], html ? 'clipboard.html' : 'clipboard.txt', {type: 'text/plain'});
       const captureId = await uploadKnowledgeFile(api(), file, html ? 'html' : 'text');
-      session = await api().knowledgeCreateImport({requestId: crypto.randomUUID(), title, captureId, attachments, captureWarnings: paste.warnings});
+      session = await api().knowledgeCreateImport({requestId: crypto.randomUUID(), title, captureId, attachments, captureWarnings: warnings});
       render();
       session = await api().knowledgeExtract({sessionId: session.id});
     });
   }
   function pasted(event) {
-    if (!event.target.matches('[data-rich-paste]') || !event.clipboardData) return;
+    if (busy || !event.target.matches('[data-rich-paste]') || !event.clipboardData) return;
     const html = event.clipboardData.getData('text/html');
     const text = event.clipboardData.getData('text/plain');
     const files = Array.from(event.clipboardData.files || []).filter((file: any) => file.type.startsWith('image/'));
-    const rtfOnly = !html && Array.from(event.clipboardData.types || []).includes('text/rtf');
-    if (!html && !files.length && !rtfOnly) return;
-    event.preventDefault();
+    for (const item of Array.from(event.clipboardData.items || []) as any[]) {
+      if (item.kind !== 'file' || !item.type.startsWith('image/')) continue;
+      const file = item.getAsFile();
+      if (file && !files.some((known: any) => known === file || (known.name === file.name && known.size === file.size && known.type === file.type && known.lastModified === file.lastModified))) files.push(file);
+    }
+    const rtf = event.clipboardData.getData('text/rtf') || event.clipboardData.getData('application/rtf');
+    const native = event.isTrusted && typeof api().knowledgeCaptureClipboard === 'function';
+    // Plain-text pastes keep the textarea's normal insertion and selection.
+    if (!html && !files.length && !rtf) return;
     const warnings = [];
     if (!html && files.length) warnings.push('clipboard_image_positions_unknown');
-    if (rtfOnly) warnings.push('clipboard_rtf_not_supported');
     const fallback = files.length ? '<p>' + esc(text).replace(/\r?\n/g, '<br>') + '</p>' +
       files.map((_file, index) => '<p><img src="clipboard-image:' + (index + 1) + '"></p>').join('') : '';
-    paste = {text, html: html || fallback, files, warnings};
+    const supplement = native ? Promise.all([
+      text ? textHash(text.replace(/\r\n?/g, '\n').replace(/\0+$/, '')) : '',
+      html ? textHash((html.match(/<!--StartFragment-->([\s\S]*?)<!--EndFragment-->/i)?.[1] || html)
+        .replace(/\r\n?/g, '\n').replace(/\0+$/, '').replace(/^\s*<meta\s+charset=[^>]+>/i, '').trim()) : ''
+    ]).then(([textHash, htmlHash]) => api().knowledgeCaptureClipboard({textHash, htmlHash, includeImage: !files.length}))
+      .catch(() => ({attachments: [], warning: true})) : null;
+    event.preventDefault();
+    paste = {text, html: html || fallback, files, rtf, warnings, supplement};
     render();
   }
   function input(event) {
@@ -315,7 +348,11 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     if (target.matches('[data-rich-title]')) title = target.value;
     if (target.matches('[data-rich-url]')) downloadUrl = target.value;
     if (target.matches('[data-rich-source-tags]')) sourceTags = target.value;
-    if (target.matches('[data-rich-paste]')) paste = {text: target.value, html: '', files: [], warnings: []};
+    if (target.matches('[data-rich-paste]')) {
+      // Editing text must not discard image bytes captured by the paste event.
+      paste = {...paste, text: target.value, imageHtml: paste.imageHtml || paste.html, html: '', warnings: paste.html || paste.rtf || paste.files.length
+        ? [...new Set([...paste.warnings, 'clipboard_image_positions_unknown'])] : paste.warnings};
+    }
     const field = target.dataset.richField;
     if (field) queueEdit(field, field === 'tags' ? target.value.split(',').map((tag) => tag.trim()).filter(Boolean) : target.value);
   }

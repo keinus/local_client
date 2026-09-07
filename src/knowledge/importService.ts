@@ -104,9 +104,14 @@ async function createImportService(root, config: any = {}, dependencies: any = {
     const title = boundedText(String(input.title || metadata[0].name.replace(/\.[^.]+$/, '') || '가져온 문서'), 600, 'title');
     const attachments = (input.attachments || []).map((a, index) => ({key: boundedText(String(a.key || ''), 2048, 'image_key'), ...metadata[index + 1]}));
     const captureWarnings: any[] = Array.isArray(input.captureWarnings) ? [...new Set(input.captureWarnings)] : [];
-    if (captureWarnings.some((code) => !['clipboard_image_positions_unknown','clipboard_rtf_not_supported'].includes(code))) fail('knowledge_invalid_capture_warning');
+    if (captureWarnings.some((code) => !['clipboard_image_positions_unknown','clipboard_rtf_not_supported','clipboard_native_unavailable'].includes(code))) fail('knowledge_invalid_capture_warning');
     const data = {title, root: metadata[0], attachments, captureWarnings};
-    if (attachments.some((attachment) => attachment.kind !== 'image') || (attachments.length && data.root.kind !== 'html')) fail('knowledge_invalid_attachments');
+    if (!['pdf','docx','html','text','image'].includes(data.root.kind) ||
+        attachments.some((attachment) => attachment.kind !== 'image' && !(attachment.kind === 'rtf' && attachment.key === 'clipboard-rtf') &&
+          !(attachment.kind === 'text' && attachment.key === 'clipboard-text')) ||
+        attachments.filter((attachment) => attachment.kind === 'rtf').length > 1 ||
+        new Set(attachments.map((attachment) => attachment.key)).size !== attachments.length ||
+        (attachments.length && data.root.kind !== 'html')) fail('knowledge_invalid_attachments');
     if (data.root.kind === 'html' && metadata.reduce((total, member) => total + member.size, 0) > LIMITS.clipboardBytes) fail('knowledge_clipboard_size_limit');
     const digest = hash(JSON.stringify(data));
     const requestId = boundedText(String(input.requestId || ''), 100, 'request_id');
@@ -221,12 +226,13 @@ async function createImportService(root, config: any = {}, dependencies: any = {
       try {
         const result = await parse({
           file: objectPath(root, data.root.blobId), kind: data.root.kind, outputDir,
-          attachments: data.attachments.map((a) => ({key: a.key, file: objectPath(root, a.blobId)}))
+          attachments: data.attachments.map((a) => ({key: a.key, kind: a.kind, file: objectPath(root, a.blobId)}))
         }, signal);
         if (data.root.source) result.extraction.source = data.root.source;
         for (const code of data.captureWarnings || []) result.extraction.warnings.push(({
           clipboard_image_positions_unknown: '클립보드에 이미지 위치 정보가 없어 본문 뒤에 첨부했습니다. 원본과 위치를 비교하세요.',
-          clipboard_rtf_not_supported: '클립보드의 RTF 서식·이미지는 변환하지 않았습니다. 이미지를 포함하려면 DOCX 원본을 가져오세요.'
+          clipboard_rtf_not_supported: '클립보드의 RTF 서식·이미지는 변환하지 않았습니다. 이미지를 포함하려면 DOCX 원본을 가져오세요.',
+          clipboard_native_unavailable: 'Word 클립보드의 추가 이미지 데이터를 읽지 못했습니다. 이미지가 빠졌다면 다시 붙여넣거나 DOCX 원본을 가져오세요.'
         })[code]);
         checkAbort(signal);
         saveImages(session.id, result.images);
@@ -339,7 +345,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
       checkSource(session,contextHash);
       const draft = {
         snapshotDigest: snapshot.digest, planRevision: 1, draftRevision: 1, mode: result.mode, model: result.model,
-        calls: budget.used, usage: result.usage || [], extraction: json(snapshot.extraction_json),imageAnalysis,imageMode,generationOptions,generationContextHash:contextHash,
+        calls: budget.used, usage: result.usage || [], planningWarnings: result.warnings || [], extraction: json(snapshot.extraction_json),imageAnalysis,imageMode,generationOptions,generationContextHash:contextHash,
         items: fitGeneratedSections(result.sections,generated,maxChars).map((section, index) => ({
           id: id('item'), ...section, included: true, body: sliceBlocks(generated.body, generated.ir, section.first, section.last),
           path: 'wiki/imported/' + session.id.slice(-12) + '/' + String(index + 1).padStart(3, '0') + '-' + wiki.slugify(section.title).slice(0, 80) + '.md'

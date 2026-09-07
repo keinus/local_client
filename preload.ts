@@ -112,6 +112,7 @@ contextBridge.exposeInMainWorld('appApi', {
   knowledgeCaptureBegin: (payload) => ipcRenderer.invoke('knowledge:capture-begin', payload),
   knowledgeCaptureAppend: (payload) => ipcRenderer.invoke('knowledge:capture-append', payload),
   knowledgeCaptureFinish: (payload) => ipcRenderer.invoke('knowledge:capture-finish', payload),
+  knowledgeCaptureClipboard: (payload) => ipcRenderer.invoke('knowledge:capture-clipboard', payload),
   knowledgeChooseDocument: () => ipcRenderer.invoke('knowledge:choose-document'),
   knowledgeDownloadDocument: (payload) => ipcRenderer.invoke('knowledge:download-document', payload),
   knowledgeCreateFromSource: (payload) => ipcRenderer.invoke('knowledge:create-from-source', payload),

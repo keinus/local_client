@@ -49,6 +49,7 @@
     "smoke:knowledge-url-import": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-knowledge-url-import.js",
     "smoke:knowledge-image-wiki": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-knowledge-image-wiki.js",
     "smoke:knowledge-rich-import": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-knowledge-rich-import.js",
+    "smoke:knowledge-word-paste": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-knowledge-word-paste.js",
     "smoke:knowledge-rich-import-ui": "npm run build && node build/scripts/smoke-knowledge-rich-import-ui.js",
     "smoke:logger": "npm run build && node build/scripts/smoke-logger.js",
     "smoke:prompt-resources": "npm run build && node build/scripts/smoke-prompt-resources.js",
