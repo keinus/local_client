@@ -63,8 +63,15 @@ async function startAgenticUpstream() {
   const server = http.createServer(async (req, res) => {
     const body: any = await readJson(req);
     calls.push(body);
-    const hasToolResult = Array.isArray(body.messages) && body.messages.some((msg) => msg.role === 'tool');
+    const hasToolResult = Array.isArray(body.messages) && body.messages.some((msg) => msg.role === 'tool' && msg.tool_call_id === 'call_wiki_search');
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    if (!hasToolResult && !body.tools?.some((tool) => tool.function?.name === 'wiki_search')) {
+      assert(body.tools?.some((tool) => tool.function?.name === 'toolset_select'), 'deferred RAG must be discoverable through toolset_select');
+      res.end(JSON.stringify(completion({ role: 'assistant', content: '', tool_calls: [{
+        id: 'call_select_rag', type: 'function', function: { name: 'toolset_select', arguments: JSON.stringify({ toolsets: ['rag'] }) }
+      }] }, 'tool_calls')));
+      return;
+    }
     if (!hasToolResult) {
       assert(Array.isArray(body.tools) && body.tools.some((tool) => tool.function?.name === 'wiki_search'), 'agentic request should include wiki_search tool');
       res.end(JSON.stringify(completion({

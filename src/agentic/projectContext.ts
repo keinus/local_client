@@ -32,7 +32,10 @@ function safeReadFile(filePath, maxChars) {
   if (findings.length) {
     return `[BLOCKED: ${path.basename(filePath)} contained potential prompt injection (${[...new Set(findings)].join(', ')}). Content not loaded.]`;
   }
-  return raw.slice(0, maxChars);
+  const marker = '\n[Truncated context excerpt; use read_file for the remaining instructions.]';
+  return raw.length > maxChars
+    ? raw.slice(0, Math.max(0, maxChars - marker.length)) + marker.slice(0, maxChars)
+    : raw;
 }
 
 function discoverProjectContextFiles(workspaceRoot) {

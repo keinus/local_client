@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { resolveAgenticHome, assertInsideAgenticHome } = require('./privateHome');
+const { isLocalSkillPath } = require('./localSkillPath');
 
 const SUPERPOWERS_PACK_ID = 'superpowers';
 const SUPERPOWERS_REPO_URL = 'https://github.com/obra/Superpowers.git';
@@ -35,8 +36,12 @@ function readJsonIfExists(filePath) {
 }
 
 function readPackManifest(packDir) {
-  return readJsonIfExists(path.join(packDir, '.codex-plugin', 'plugin.json'))
-    || readJsonIfExists(path.join(packDir, 'plugin.json'))
+  const readLocal = (relative) => {
+    const target = path.join(packDir, relative);
+    return isLocalSkillPath(packDir, target) ? readJsonIfExists(target) : null;
+  };
+  return readLocal(path.join('.codex-plugin', 'plugin.json'))
+    || readLocal('plugin.json')
     || {};
 }
 
@@ -131,6 +136,7 @@ function listSkillPacks(dataRoot) {
 function listSkillPackSkillRoots(dataRoot) {
   const root = skillPacksRoot(dataRoot);
   const out = [];
+  if (!isLocalSkillPath(resolveAgenticHome(dataRoot), root)) return out;
   let entries = [];
   try {
     entries = fs.readdirSync(root, { withFileTypes: true });
@@ -142,7 +148,7 @@ function listSkillPackSkillRoots(dataRoot) {
     const packId = normalizePackId(entry.name, entry.name);
     const dir = path.join(root, entry.name);
     const skillsDir = packSkillsDir(dir, readPackManifest(dir));
-    if (isDirectory(skillsDir)) out.push({ packId, root: skillsDir });
+    if (isDirectory(skillsDir) && isLocalSkillPath(dir, skillsDir)) out.push({ packId, root: skillsDir });
   }
   return out.sort((a, b) => a.packId.localeCompare(b.packId));
 }

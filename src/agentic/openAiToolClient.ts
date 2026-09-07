@@ -676,6 +676,7 @@ async function requestToolChatOnce(options: any = {}) {
   const qwenReplay = !nativeCalls.length && (qwenCalls.length > 0 || built.strategy === 'qwen_xml_fallback');
   return normalizeAgenticTransportResponse({
     payload,
+    usage: completion.usage,
     content: fallbackFinal || visibleContent,
     rawContent: content,
     reasoning: reasoningContent,

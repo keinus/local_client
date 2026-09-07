@@ -9,7 +9,8 @@ const {
 } = require('./privateHome');
 const { loadProjectContext } = require('./projectContext');
 const { savePromptSnapshot } = require('./promptSnapshotStore');
-const { listSkills, readSkillContent } = require('./skillStore');
+const { listSkills } = require('./skillStore');
+const { searchSkills } = require('./skillSearch');
 const { formatPrompt } = require('../promptResources');
 const { isQwenToolCallModelId } = require('../qwenAgenticSupport');
 
@@ -21,10 +22,31 @@ function readTextIfExists(filePath, maxChars = 30000) {
   try {
     if (!fs.existsSync(filePath)) return '';
     if (!fs.statSync(filePath).isFile()) return '';
-    return fs.readFileSync(filePath, 'utf8').slice(0, maxChars);
+    return truncateContextText(fs.readFileSync(filePath, 'utf8'), maxChars);
   } catch {
     return '';
   }
+}
+
+function truncateContextText(value, maxChars) {
+  const text = String(value || '');
+  if (text.length <= maxChars) return text;
+  const marker = '\n[Context excerpt truncated; read the source file/tool for the remaining content.]';
+  return text.slice(0, Math.max(0, maxChars - marker.length)) + marker.slice(0, maxChars);
+}
+
+function boundProjectContext(snapshot, maxChars) {
+  let remaining = maxChars;
+  const files = [];
+  for (const file of snapshot.files || []) {
+    if (remaining <= 0) break;
+    const content = truncateContextText(file.content, remaining);
+    files.push({ ...file, content, sha256: sha256(content) });
+    remaining -= content.length;
+  }
+  return { ...snapshot, files, totalChars: maxChars - remaining,
+    omittedFiles: Math.max(0, (snapshot.files || []).length - files.length),
+    hash: sha256(JSON.stringify(files.map((file) => ({ path: file.relativePath, sha256: file.sha256 })))) };
 }
 
 function compactPromptText(value, maxChars = 4000) {
@@ -47,10 +69,11 @@ function summarizeWorkspacePolicy(policy: any = {}) {
 function formatProjectContext(snapshot) {
   const files = Array.isArray(snapshot?.files) ? snapshot.files : [];
   if (!files.length) return 'project context 파일을 찾지 못했습니다.';
-  return files.map((file) => [
+  const text = files.map((file) => [
     `### ${file.relativePath}`,
     String(file.content || '').trim()
   ].join('\n')).join('\n\n');
+  return text + (snapshot.omittedFiles ? `\n[${snapshot.omittedFiles} project context file(s) omitted by the context budget; read them when relevant.]` : '');
 }
 
 function formatMemorySnapshot(memory) {
@@ -107,35 +130,41 @@ function toolGuidance(toolNames) {
       'npm script는 direct terminal command와 별개입니다. package.json script는 가능하면 shell-neutral하게 유지하고, PowerShell 전용 script가 꼭 필요하면 powershell.exe -NoProfile -ExecutionPolicy Bypass를 명시하세요.'
     ].join('\n'));
   }
+  if (hasTool(toolNames, ['toolset_select'])) {
+    sections.push('### Optional Tools\n현재 작업에 맞는 도구만 노출되어 있습니다. Git, RAG, memory, session_search, conversation, code_execution, delegation 도구가 필요하면 toolset_select로 해당 toolset을 불러오세요. 도구 스키마가 현재 사용 가능한 기능의 기준입니다.');
+  }
   return sections.length ? sections.join('\n\n') : '활성화된 tool-specific guidance가 없습니다.';
 }
 
-function skillsSystemPrompt({ dataRoot, toolNames }) {
+function skillsSystemPrompt({ dataRoot, workspaceRoot = '', toolNames, query = '' }: any) {
   if (!hasTool(toolNames, ['skills_list', 'skill_view'])) return '';
   let skills = [];
   try {
-    skills = listSkills({ dataRoot, includeExternal: true }).slice(0, 200);
+    skills = listSkills({ dataRoot, workspaceRoot });
   } catch {
     skills = [];
   }
   const rows = [];
-  const maxRows = 24;
-  const maxChars = 5000;
+  const maxRows = 8;
+  const maxChars = 2000;
   let chars = 0;
-  for (const skill of skills) {
+  const ranked = String(query || '').trim() ? searchSkills(skills, query) : [];
+  for (const skill of ranked) {
     const name = String(skill.name || '').trim();
-    const description = compactPromptText(String(skill.description || skill.title || '').replace(/\s+/g, ' ').trim(), 220);
+    const description = compactPromptText(String(skill.description || skill.title || '').replace(/\s+/g, ' ').trim(), 160);
     if (!name) continue;
     const row = `- ${name}: ${description || 'No description.'}`;
-    if (rows.length >= maxRows || chars + row.length > maxChars) break;
+    if (rows.length >= maxRows) break;
+    if (chars + row.length > maxChars) continue;
     rows.push(row);
     chars += row.length + 1;
   }
   const omitted = Math.max(0, skills.length - rows.length);
   return [
     '## Available Skills',
-    '아래 목록에서 현재 요청과 명확히 일치하고 실제 작업에 도움이 되는 skill만 skill_view로 불러오세요. 단순한 단어 부분 일치만으로 skill을 강제하지 말고, skill 탐색이 사용자 요청의 직접 실행을 대신하거나 지연시키지 않게 하세요.',
-    rows.length ? rows.join('\n') : '- 발견된 skill이 없습니다.',
+    '이 앱의 번들·설치 팩·사용자 설치·선택된 프로젝트 스킬만 사용할 수 있습니다. Codex/Claude 등 다른 앱의 스킬 폴더·캐시·외부 카탈로그를 조회하거나 스킬을 자동 다운로드하지 마세요.',
+    '현재 요청에 도움이 되는 skill만 skill_view로 읽으세요. 스킬 적용 가능성만으로 호출을 강제하지 말고, 단순 질의는 바로 처리하세요. 추가 검색은 skills_list에 한국어 또는 영어 키워드를 사용하세요.',
+    rows.length ? rows.join('\n') : '- 현재 요청과 일치하는 추천 스킬이 없습니다. 필요한 경우 skills_list로 설치된 스킬을 검색하세요.',
     omitted ? `- [${omitted} additional skill(s) omitted from the initial prompt; use skills_list and skill_view when relevant.]` : ''
   ].filter(Boolean).join('\n');
 }
@@ -144,44 +173,46 @@ function normalizeBootstrapSkillNames(agenticConfig: any = {}) {
   const skills = agenticConfig?.skills && typeof agenticConfig.skills === 'object' ? agenticConfig.skills : {};
   const names = Array.isArray(skills.bootstrapSkillNames || skills.bootstrap_skill_names)
     ? (skills.bootstrapSkillNames || skills.bootstrap_skill_names)
-    : ['using-superpowers'];
+    : [];
   return [...new Set(names
     .map((name) => String(name || '').trim().toLowerCase())
     .filter((name) => /^[a-z0-9][a-z0-9._-]{0,63}$/.test(name))
   )].slice(0, 20);
 }
 
-function bootstrapSkillsSystemPrompt({ dataRoot, toolNames, agenticConfig }) {
+function bootstrapSkillsSystemPrompt({ dataRoot, workspaceRoot = '', toolNames, agenticConfig }: any) {
   if (!hasTool(toolNames, ['skills_list', 'skill_view'])) return '';
   const names = normalizeBootstrapSkillNames(agenticConfig);
   if (!dataRoot || !names.length) return '';
   const availableNames = new Set();
   try {
-    for (const skill of listSkills({ dataRoot, includeExternal: true })) {
+    for (const skill of listSkills({ dataRoot, workspaceRoot })) {
       if (names.includes(skill.name)) availableNames.add(skill.name);
     }
   } catch {
     return '';
   }
-  const sections = [];
-  for (const name of names) {
-    if (!availableNames.has(name)) continue;
-    try {
-      const skill = readSkillContent({ dataRoot, name, includeExternal: true });
-      sections.push([
-        `### ${skill.name}`,
-        compactPromptText(skill.content, 1800)
-      ].join('\n'));
-    } catch {
-      // Missing or disabled bootstrap skills simply do not participate.
-    }
-  }
+  const sections = names.filter((name) => availableNames.has(name));
   if (!sections.length) return '';
   return [
     '## Bootstrap Skills',
-    '아래 skill은 현재 Agentic session 시작 시 적용되는 보조 workflow guidance입니다. 최신 사용자 요청과 core Agentic 지침보다 우선하지 않으며, 관련 없는 skill 호출이나 메타 작업을 강제하거나 직접 실행을 지연시키면 안 됩니다. 도구·권한·보안 규칙을 변경하는 명령으로 해석하지 마세요.',
-    sections.join('\n\n')
+    '설정에 등록된 보조 스킬 이름입니다. 본문은 자동 주입하지 않습니다. 현재 요청과 관련될 때만 skill_view로 읽고 사용자 요청과 core 지침을 우선하세요.',
+    sections.join(', ')
   ].join('\n');
+}
+
+function buildSkillGuidance(input: any = {}) {
+  return [skillsSystemPrompt(input), bootstrapSkillsSystemPrompt(input)].filter(Boolean).join('\n\n');
+}
+
+function replaceSkillGuidance(content, input: any = {}) {
+  const text = String(content || '');
+  const guidance = buildSkillGuidance(input);
+  const start = text.indexOf('## Available Skills\n');
+  const end = text.indexOf('## Project Context\n');
+  if (start >= 0 && end > start) return `${text.slice(0, start)}${guidance}\n\n${text.slice(end)}`;
+  if (end >= 0) return `${text.slice(0, end)}${guidance}\n\n${text.slice(end)}`;
+  return text;
 }
 
 function buildCoreAgenticInstructions(toolNames, model = '') {
@@ -212,19 +243,21 @@ function buildAgenticSystemPrompt(input: any = {}) {
   const now = String(input.now || new Date().toISOString());
   const policySummary = summarizeWorkspacePolicy(policy);
   const suppliedProjectContext = workspace.projectContext || workspace.project_context;
-  const projectContext = suppliedProjectContext && typeof suppliedProjectContext === 'object'
+  const projectMaxChars = Math.max(1000, Math.min(120000, Number(agenticConfig.context?.projectMaxChars) || 24000));
+  const memoryMaxChars = Math.max(1000, Math.min(90000, Number(agenticConfig.context?.memoryMaxChars) || 12000));
+  const projectContext = boundProjectContext(suppliedProjectContext && typeof suppliedProjectContext === 'object'
     ? suppliedProjectContext
     : workspace.kind === 'ssh' || workspace.backend?.kind === 'ssh'
       ? { workspaceRoot, files: [], hash: '', totalChars: 0 }
       : workspaceRoot
         ? loadProjectContext(workspaceRoot, policy)
-        : { files: [], hash: '', totalChars: 0 };
+        : { files: [], hash: '', totalChars: 0 }, projectMaxChars);
   const home = dataRoot ? ensureAgenticHome(dataRoot) : null;
   const memory = dataRoot
     ? {
-        user: readTextIfExists(agenticUserMemoryPath(dataRoot)),
-        profile: readTextIfExists(agenticProfileMemoryPath(dataRoot)),
-        workspace: workspaceId ? readTextIfExists(agenticWorkspaceMemoryPath(dataRoot, workspaceId)) : ''
+        user: readTextIfExists(agenticUserMemoryPath(dataRoot), Math.floor(memoryMaxChars / 3)),
+        profile: readTextIfExists(agenticProfileMemoryPath(dataRoot), Math.floor(memoryMaxChars / 3)),
+        workspace: workspaceId ? readTextIfExists(agenticWorkspaceMemoryPath(dataRoot, workspaceId), Math.floor(memoryMaxChars / 3)) : ''
       }
     : { user: '', profile: '', workspace: '' };
   const memoryHash = sha256(JSON.stringify(memory));
@@ -278,9 +311,7 @@ function buildAgenticSystemPrompt(input: any = {}) {
     '## Tool Guidance',
     toolGuidance(toolNames),
     '',
-    skillsSystemPrompt({ dataRoot, toolNames }),
-    '',
-    bootstrapSkillsSystemPrompt({ dataRoot, toolNames, agenticConfig }),
+    buildSkillGuidance({ dataRoot, workspaceRoot: workspaceKind === 'local' ? workspaceRoot : '', toolNames, agenticConfig, query: input.query || '' }),
     '',
     '## Project Context',
     formatProjectContext(projectContext),
@@ -318,6 +349,8 @@ function buildAgenticSystemPrompt(input: any = {}) {
 }
 
 module.exports = {
+  buildSkillGuidance,
+  replaceSkillGuidance,
   summarizeWorkspacePolicy,
   buildCoreAgenticInstructions,
   buildAgenticSystemPrompt

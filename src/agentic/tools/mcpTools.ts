@@ -160,6 +160,11 @@ function normalizeMcpToolResult(result, serverId, toolName) {
 function createBridgeTools(manager, agenticConfig, options: any = {}) {
   const checkFn = () => isMcpEnabled(agenticConfig);
   const scope = normalizeMcpServerScope(options);
+  const discoveries = asArray(options.mcpDiscoveries || options.mcpDiscovery)
+    .filter((row) => row.available && (!scope.restricted || scope.serverIds.has(row.server?.id)));
+  const supports = (kind) => checkFn() && discoveries.some((row) => kind === 'prompts'
+    ? asArray(row.prompts).length > 0
+    : asArray(row.resources).length > 0 || asArray(row.resourceTemplates).length > 0);
   const assertServerAllowed = (serverId) => {
     const id = String(serverId || '').trim();
     if (scope.restricted && (!id || !scope.serverIds.has(id))) {
@@ -177,7 +182,7 @@ function createBridgeTools(manager, agenticConfig, options: any = {}) {
     mcp_list_resources: {
       toolset: 'mcp',
       readOnly: true,
-      checkFn,
+      checkFn: () => supports('resources'),
       spec: toolSpec('mcp_list_resources', 'List resources and resource templates exposed by configured MCP servers.', {
         type: 'object',
         properties: {
@@ -214,7 +219,7 @@ function createBridgeTools(manager, agenticConfig, options: any = {}) {
     mcp_read_resource: {
       toolset: 'mcp',
       readOnly: true,
-      checkFn,
+      checkFn: () => supports('resources'),
       spec: toolSpec('mcp_read_resource', 'Read one resource from a configured MCP server by URI.', {
         type: 'object',
         properties: {
@@ -241,7 +246,7 @@ function createBridgeTools(manager, agenticConfig, options: any = {}) {
     mcp_list_prompts: {
       toolset: 'mcp',
       readOnly: true,
-      checkFn,
+      checkFn: () => supports('prompts'),
       spec: toolSpec('mcp_list_prompts', 'List prompts exposed by configured MCP servers.', {
         type: 'object',
         properties: {
@@ -275,8 +280,8 @@ function createBridgeTools(manager, agenticConfig, options: any = {}) {
     mcp_get_prompt: {
       toolset: 'mcp',
       readOnly: true,
-      checkFn,
-      spec: toolSpec('mcp_get_prompt', 'Get one prompt from a configured MCP server.', {
+      checkFn: () => supports('prompts'),
+      spec: toolSpec('mcp_get_prompt', 'Read a named prompt template returned by mcp_list_prompts. This does not execute MCP tools; find executable tools with tool_search.', {
         type: 'object',
         properties: {
           serverId: { type: 'string' },
@@ -291,6 +296,10 @@ function createBridgeTools(manager, agenticConfig, options: any = {}) {
         const name = String(input.name || '').trim();
         if (!serverId) throw new Error('mcp_server_id_required');
         if (!name) throw new Error('mcp_prompt_name_required');
+        const discovery = discoveries.find((row) => row.server?.id === serverId);
+        if (!asArray(discovery?.prompts).some((prompt) => prompt.name === name)) {
+          throw new Error('mcp_prompt_not_found: Use mcp_list_prompts for template names. To execute a tool, load it with tool_search select and call the returned tool name.');
+        }
         return await manager.getPrompt(serverId, name, normalizeArgs(input));
       }
     }
@@ -367,7 +376,7 @@ function createMcpTools(options: any = {}) {
   const discoveries = Array.isArray(options.mcpDiscoveries || options.mcpDiscovery)
     ? (options.mcpDiscoveries || options.mcpDiscovery)
     : [];
-  const controller = options.mcpToolSearchController || options.mcp_tool_search_controller || createMcpToolSearchController();
+  const controller = options.mcpToolSearchController || options.mcp_tool_search_controller || createMcpToolSearchController(agenticConfig.mcp || {});
   const bridgeTools = createBridgeTools(manager, agenticConfig, options);
   const discoveredTools = createDiscoveredMcpTools(manager, discoveries, options);
   controller.replaceCatalog(discoveredTools, discoveries);

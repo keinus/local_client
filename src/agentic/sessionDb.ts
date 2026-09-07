@@ -549,22 +549,31 @@ function appendAgenticToolEvent(dataRoot, event: any = {}) {
   }
 }
 
+function addAgenticSessionUsage(dataRoot, sessionId, usage: any = {}) {
+  if (!dataRoot || !sessionId || usage.available !== true) return;
+  const db = openAgenticSessionDb(dataRoot);
+  try {
+    db.prepare('UPDATE sessions SET input_tokens = input_tokens + ?, output_tokens = output_tokens + ? WHERE id = ?')
+      .run(Math.max(0, Math.floor(Number(usage.inputTokens) || 0)), Math.max(0, Math.floor(Number(usage.outputTokens) || 0)), sessionId);
+  } finally { db.close(); }
+}
+
 function completeAgenticSession(dataRoot, sessionId, input: any = {}) {
   const db = openAgenticSessionDb(dataRoot);
   try {
     db.prepare(`
       UPDATE sessions
       SET status = @status, ended_at = @endedAt, end_reason = @endReason,
-          input_tokens = @inputTokens, output_tokens = @outputTokens, total_cost = @totalCost
+          input_tokens = COALESCE(@inputTokens, input_tokens), output_tokens = COALESCE(@outputTokens, output_tokens), total_cost = COALESCE(@totalCost, total_cost)
       WHERE id = @sessionId
     `).run({
       sessionId,
       status: String(input.status || 'completed'),
       endedAt: String(input.endedAt || input.ended_at || nowIso()),
       endReason: String(input.endReason || input.end_reason || 'completed'),
-      inputTokens: Number(input.inputTokens || input.input_tokens || 0),
-      outputTokens: Number(input.outputTokens || input.output_tokens || 0),
-      totalCost: Number(input.totalCost || input.total_cost || 0)
+      inputTokens: input.inputTokens == null && input.input_tokens == null ? null : Number(input.inputTokens ?? input.input_tokens),
+      outputTokens: input.outputTokens == null && input.output_tokens == null ? null : Number(input.outputTokens ?? input.output_tokens),
+      totalCost: input.totalCost == null && input.total_cost == null ? null : Number(input.totalCost ?? input.total_cost)
     });
   } finally {
     db.close();
@@ -795,6 +804,7 @@ function searchAgenticMessages(dataRoot, query, options: any = {}) {
 }
 
 module.exports = {
+  addAgenticSessionUsage,
   openAgenticSessionDb,
   initializeAgenticSessionSchema,
   upsertAgenticWorkspaceInSessionDb,

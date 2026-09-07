@@ -1,6 +1,11 @@
 const crypto = require('node:crypto');
 
 const TOOLSETS = {
+  tool_selection: {
+    name: 'tool_selection',
+    description: 'Load optional built-in toolsets for the current task.',
+    tools: ['toolset_select']
+  },
   rag: {
     name: 'rag',
     description: 'Local Wiki/RAG retrieval tools.',
@@ -83,7 +88,7 @@ const TOOLSET_ALIASES = {
   base: ['rag', 'conversation'],
   workspace: ['file', 'memory', 'session_search'],
   act: ['file', 'terminal'],
-  private_agent: ['file', 'git', 'terminal', 'todo', 'conversation', 'rag', 'memory', 'session_search', 'skills', 'code_execution', 'delegation', 'mcp'],
+  private_agent: ['file', 'git', 'terminal', 'todo', 'conversation', 'rag', 'memory', 'session_search', 'skills', 'code_execution', 'delegation', 'mcp', 'tool_selection'],
   'private-cli': ['file', 'terminal', 'git', 'todo', 'memory', 'session_search', 'skills', 'code_execution', 'delegation', 'cronjob', 'kanban', 'mcp'],
   'private-api-server': ['file', 'terminal', 'git', 'todo', 'memory', 'session_search', 'skills', 'code_execution', 'delegation', 'cronjob', 'mcp'],
   'private-acp': ['file', 'terminal', 'git', 'todo', 'memory', 'session_search', 'skills', 'code_execution', 'delegation', 'mcp'],

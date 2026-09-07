@@ -81,7 +81,7 @@ function testCanonicalToolsetsAndRegistry() {
     }]
   });
   const mcpSpecs = mcpRegistry.toolSpecs({ toolsets: ['private_agent'] });
-  assert(mcpSpecs.some((row) => row.function?.name === 'mcp_list_resources'), 'private_agent should include MCP bridge tools when configured');
+  assert(!mcpSpecs.some((row) => row.function?.name === 'mcp_list_resources'), 'MCP servers without resources should not expose resource bridge tools');
   assert(mcpSpecs.some((row) => row.function?.name === 'tool_search'), 'private_agent should include MCP tool_search when configured');
   assert(!mcpSpecs.some((row) => String(row.function?.name || '').startsWith('mcp__mock_docs__search')), 'private_agent should defer discovered MCP tools until searched');
   const specs = registry.toolSpecs({ toolsets: ['private_agent'] });
@@ -166,8 +166,8 @@ function testPromptBuilderPrivateContext() {
   assert(built.systemPrompt.includes('skill_view'), 'skills guidance should be injected');
   assert(built.systemPrompt.includes('## Available Skills'), 'bounded skills index should be injected into system prompt');
   assert(!built.systemPrompt.includes('부분적으로라도 맞으면'), 'partial skill-name matches must not override direct execution');
-  assert(built.systemPrompt.includes('## Bootstrap Skills'), 'bootstrap skill block should be injected into system prompt');
-  assert(built.systemPrompt.includes('Superpowers bootstrap workflow'), 'using-superpowers should be injected as bootstrap guidance');
+  assert(!built.systemPrompt.includes('## Bootstrap Skills'), 'bootstrap skills should be opt-in');
+  assert(!built.systemPrompt.includes('Superpowers bootstrap workflow'), 'bootstrap bodies must not be injected automatically');
   assert(
     built.systemPrompt.includes('systematic-debugging') || built.systemPrompt.includes('additional skill(s) omitted from the initial prompt'),
     'available skills should be listed or explicitly capped with skills_list fallback'

@@ -483,7 +483,8 @@ async function main() {
     const secondSystem = upstream.calls[1]?.messages?.find((msg) => msg?.role === 'system')?.content || '';
     assert(upstream.calls[1].messages?.[0]?.role === 'system', 'second request should inject system as first message');
     assert(upstream.calls[1].messages.filter((msg) => msg?.role === 'system').length === 1, 'second request should include exactly one system message');
-    assert(firstSystem && secondSystem && firstSystem === secondSystem, 'same thread should reuse the cached system prompt');
+    const withoutSkillGuidance = (text) => text.replace(/## Available Skills\n[\s\S]*?(?=## Project Context\n)/, '').replace(/\s+/g, ' ').trim();
+    assert(firstSystem && secondSystem && withoutSkillGuidance(firstSystem) === withoutSkillGuidance(secondSystem), 'same thread should reuse stable prompt blocks while updating skill recommendations');
     assert(secondSystem.includes('model: smoke-model'), 'second turn should not rebuild prompt with changed model');
     assert(upstream.calls[1].messages.some((msg) => msg?.role === 'assistant' && String(msg.content || '').includes('private runtime final')), 'second turn should include previous assistant history');
 
@@ -508,7 +509,7 @@ async function main() {
     assert(restartOut.finalText.includes('private runtime final'), 'restart manager final text missing');
     assert(upstream.calls.length === 3, `restart manager should make a third model call, got ${upstream.calls.length}`);
     const restartSystem = upstream.calls[2]?.messages?.find((msg) => msg?.role === 'system')?.content || '';
-    assert(restartSystem === firstSystem, 'restart manager should restore cached system prompt from db');
+    assert(withoutSkillGuidance(restartSystem).trim() === withoutSkillGuidance(firstSystem).trim(), 'restart manager should restore stable context and refresh skill guidance');
     assert(upstream.calls[2].messages.some((msg) => msg?.role === 'user' && String(msg.content || '').includes('Continue in the same runtime thread.')), 'restart manager should restore previous thread history');
 
     const fileOnlyLongFormCallStart = upstream.calls.length;

@@ -21,14 +21,19 @@ function normalizeToolCall(call: any = {}, index = 0) {
 }
 
 function normalizeUsage(payload: any = {}, fallback: any = {}) {
-  const usage = payload?.usage && typeof payload.usage === 'object' ? payload.usage : fallback || {};
+  const keys = ['prompt_tokens', 'input_tokens', 'inputTokens', 'completion_tokens', 'output_tokens', 'outputTokens'];
+  const hasCounts = (value) => value && keys.some((key) => value[key] != null && Number.isFinite(Number(value[key])));
+  const usage = hasCounts(payload?.usage) ? payload.usage : fallback || {};
   const inputTokens = Number(usage.prompt_tokens ?? usage.input_tokens ?? usage.inputTokens ?? 0);
   const outputTokens = Number(usage.completion_tokens ?? usage.output_tokens ?? usage.outputTokens ?? 0);
   const totalTokens = Number(usage.total_tokens ?? usage.totalTokens ?? inputTokens + outputTokens);
+  const available = usage.available !== false && Boolean(hasCounts(usage));
   return {
+    available,
     inputTokens: Number.isFinite(inputTokens) ? inputTokens : 0,
     outputTokens: Number.isFinite(outputTokens) ? outputTokens : 0,
-    totalTokens: Number.isFinite(totalTokens) ? totalTokens : 0
+    totalTokens: Number.isFinite(totalTokens) ? totalTokens : 0,
+    cachedInputTokens: Math.max(0, Number(usage.prompt_tokens_details?.cached_tokens ?? usage.input_tokens_details?.cached_tokens ?? usage.cachedInputTokens) || 0)
   };
 }
 
@@ -115,6 +120,7 @@ function createOpenAiAgenticTransport(client: any = {}) {
 }
 
 module.exports = {
+  normalizeUsage,
   normalizeAgenticTransportResponse,
   classifyAgenticTransportError,
   createOpenAiAgenticTransport

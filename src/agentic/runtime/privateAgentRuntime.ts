@@ -4,7 +4,10 @@ const crypto = require('node:crypto');
 const { buildToolRequest, requestToolChat } = require('../openAiToolClient');
 const { createAgenticToolRegistry, compactText } = require('../toolRegistry');
 const { isMcpEnabled, mcpProviderToolName } = require('../mcpManager');
-const { buildAgenticSystemPrompt, buildCoreAgenticInstructions } = require('../promptBuilder');
+const { buildAgenticSystemPrompt, buildCoreAgenticInstructions, replaceSkillGuidance } = require('../promptBuilder');
+const { savePromptSnapshot } = require('../promptSnapshotStore');
+const { requestContextUsage, boundHistoricalToolResults } = require('./contextUsage');
+const { normalizeUsage } = require('./transport');
 const { readSkillContent } = require('../skillStore');
 const {
   normalizeAgenticCommand,
@@ -17,6 +20,7 @@ const { assertPathAllowed } = require('../toolGuards');
 const {
   appendAgenticMessage,
   appendAgenticToolEvent,
+  addAgenticSessionUsage,
   completeAgenticSession,
   createAgenticSession,
   reactivateAgenticSession,
@@ -1600,7 +1604,7 @@ class PrivateAgentRuntime {
         const skill = readSkillContent({
           dataRoot: this.options.dataRoot,
           name,
-          includeExternal: true
+          workspaceRoot: this.options.workspaceContext?.kind === 'ssh' ? '' : this.options.workspaceContext?.workspaceRoot || ''
         });
         sections.push([
           `### ${skill.name}`,
@@ -1873,6 +1877,20 @@ class PrivateAgentRuntime {
   }
 
   emitSessionPrelude(input: any = {}) {
+    if (this.systemMessage?.content) {
+      const query = this.latestUserInstruction || (input.messages || []).filter((message) => message?.role === 'user').map((message) => messageContentText(message.content)).slice(-1).join('');
+      const content = replaceSkillGuidance(this.systemMessage.content, {
+        dataRoot: input.dataRoot,
+        workspaceRoot: input.workspaceContext?.kind === 'ssh' ? '' : input.workspaceContext?.workspaceRoot || '',
+        toolNames: this.toolNames,
+        agenticConfig: input.agenticConfig || {},
+        query
+      });
+      if (content !== this.systemMessage.content) {
+        const snapshot = input.dataRoot ? savePromptSnapshot(input.dataRoot, { systemPrompt: content }) : null;
+        this.systemMessage = { ...this.systemMessage, content, promptSnapshotHash: snapshot?.hash || '' };
+      }
+    }
     if (this.systemMessage?.promptSnapshotHash) {
       this.emit({ type: 'prompt_snapshot', step: 0, output: { hash: this.systemMessage.promptSnapshotHash } });
     }
@@ -1947,6 +1965,9 @@ class PrivateAgentRuntime {
       maxOutputChars: input.toolOutputMaxChars,
       delegationDepth: Number(input.delegationDepth ?? this.options.delegationDepth ?? 0),
       agenticConfig: input.agenticConfig || this.options.agenticConfig,
+      adaptiveTools: !input.toolsets && !input.toolset && (input.agenticConfig || this.options.agenticConfig)?.context?.adaptiveTools !== false,
+      initialToolsets: input.ragEnabled === true || shouldUseLongFormPlanning(input.messages || [], { longForm: input.longForm }) ? ['rag'] : [],
+      query: this.latestUserInstruction || (input.messages || []).filter((message) => message?.role === 'user').map((message) => messageContentText(message.content)).slice(-1).join(''),
       ragConfig: input.ragConfig || this.options.ragConfig || this.options.rag,
       toolsets: input.toolsets || input.toolset || 'private_agent',
       todoStore: this.todoStore,
@@ -2068,6 +2089,7 @@ class PrivateAgentRuntime {
           dataRoot: input.dataRoot,
           workspaceContext: input.workspaceContext,
           toolNames: this.toolNames,
+          query: messages.filter((message) => message.role === 'user').map((message) => messageContentText(message.content)).slice(-1).join(''),
           agenticConfig: input.agenticConfig || this.options.agenticConfig || {},
           sessionId: input.sessionId || input.threadId || '',
           model: input.runtime?.model || ''
@@ -2655,6 +2677,16 @@ class PrivateAgentRuntime {
       modelProfile: params.profile || this.options.modelProfile
     });
     const compressionBaseCount = this.compressionCount;
+    const configuredHistoryBudget = Number(this.options.agenticConfig?.context?.toolHistoryTokens) || 16000;
+    const historyBudget = contextWindowTokens > 0 ? Math.min(configuredHistoryBudget, Math.max(2000, Math.floor(contextWindowTokens * 0.2))) : configuredHistoryBudget;
+    const bounded = boundHistoricalToolResults(this.messages, this.options.dataRoot, historyBudget);
+    if (bounded.compacted) {
+      this.messages = bounded.messages;
+      this.emit({ type: 'tool_history_compacted', step, output: {
+        compacted: bounded.compacted, beforeTokens: bounded.beforeTokens, afterTokens: bounded.afterTokens,
+        budgetTokens: historyBudget, budgetExceeded: bounded.budgetExceeded
+      } });
+    }
     let previousEstimatedTokens = Number.POSITIVE_INFINITY;
     params = {
       ...params,
@@ -2836,11 +2868,24 @@ class PrivateAgentRuntime {
       : Array.isArray(primary.fallbackProviders) ? primary.fallbackProviders : [];
     const runtimes = [primary, ...fallbacks.filter((item) => item && typeof item === 'object')];
     const requestCandidate = async (candidate, requestParams = params) => {
-      return await requestToolChat({
+      const requestBody = agenticRequestEstimateBody(this.options, { ...requestParams, runtime: candidate });
+      this.emit({ type: 'context_usage', step, output: requestContextUsage(requestBody,
+        resolveAuthoritativeContextWindowTokens({ runtime: candidate, modelProfile: requestParams.profile })) });
+      const response = await requestToolChat({
         ...requestParams,
         ragConfig: undefined,
         runtime: candidate
       });
+      const usage = normalizeUsage(response.payload || {}, response.usage || {});
+      this.emit({ type: 'model_usage', step, output: {
+        available: usage.available,
+        inputTokens: usage.available ? usage.inputTokens : null,
+        outputTokens: usage.available ? usage.outputTokens : null,
+        cachedInputTokens: usage.available ? usage.cachedInputTokens : null,
+        source: usage.available ? 'provider' : 'unavailable'
+      } });
+      try { addAgenticSessionUsage(this.options.dataRoot, this.sessionId, usage); } catch { /* Usage persistence must not hide a successful model result. */ }
+      return response;
     };
     const supersedeFailedAttempt = (error, reason, details: any = {}) => {
       const attemptId = String(error?.streamAttemptId || '').trim();

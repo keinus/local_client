@@ -123,7 +123,7 @@ function main() {
   assert(defaults.apiPaths.providerChatCompletionsPath === '/v1/chat/completions', 'provider chat path should default to OpenAI-compatible path');
   assert(defaults.apiPaths.providerModelsPath === '/v1/models', 'provider model path should default to OpenAI-compatible path');
   assert(Array.isArray(defaults.agentic.skills.bootstrapSkillNames), 'agentic skills bootstrap list should exist');
-  assert(defaults.agentic.skills.bootstrapSkillNames.includes('using-superpowers'), 'using-superpowers should be the default bootstrap skill');
+  assert(defaults.agentic.skills.bootstrapSkillNames.length === 0, 'bootstrap skills should not be injected by default');
   assert(defaults.agentic.mcp.enabled === false, 'MCP should default to disabled');
   assert(Array.isArray(defaults.agentic.mcp.servers) && defaults.agentic.mcp.servers.length === 0, 'MCP servers should default to empty');
   assert(!Object.prototype.hasOwnProperty.call(defaults.apiPaths, 'upstreamOpenWebUiModelCatalogPath'), 'Open WebUI model catalog path should not exist in default apiPaths');

@@ -21,6 +21,7 @@ const { createGitTools } = require('./tools/gitTool');
 const { createWikiTools } = require('./tools/wikiTools');
 const { readPersistedToolResult } = require('./toolOutput');
 const { resolveWorkspaceBackend } = require('./workspaceBackend');
+const { CORE_TOOLSETS, initialToolsets } = require('./toolSelection');
 
 function clampInt(value, fallback, min, max) {
   const n = Number(value);
@@ -66,7 +67,7 @@ function createAgenticToolRegistry(options: any = {}) {
     : [];
   const mcpToolSearchController = options.mcpToolSearchController
     || options.mcp_tool_search_controller
-    || createMcpToolSearchController();
+    || createMcpToolSearchController(agenticConfig.mcp || {});
 
   function assertNotAborted(signal) {
     if (signal?.aborted) {
@@ -212,6 +213,25 @@ function createAgenticToolRegistry(options: any = {}) {
   }));
 
   const defaultToolsets = options.toolsets || options.toolset || 'default';
+  const adaptiveTools = options.adaptiveTools === true;
+  let activeGroups = initialToolsets(options.query);
+  for (const name of options.initialToolsets || []) activeGroups.add(String(name));
+  if (adaptiveTools) {
+    tools.toolset_select = {
+      toolset: 'tool_selection',
+      readOnly: true,
+      spec: toolSpec('toolset_select', 'Load optional built-in tools for the next step: git, rag, memory, session_search, conversation, code_execution, delegation. Replaces previously selected optional groups; core file/terminal/skills tools stay available. This only exposes installed capabilities and never installs or connects external skills.', {
+        type: 'object', properties: { toolsets: { type: 'array', items: { type: 'string' }, maxItems: 12 } }, required: ['toolsets'], additionalProperties: false
+      }),
+      async execute(input: any = {}) {
+        const allowed = new Set(resolveToolsetNames(defaultToolsets, { availableToolsets: availableToolsetNames() }));
+        const requested = Array.isArray(input.toolsets) ? input.toolsets.map(String) : [];
+        if (requested.some((name) => !allowed.has(name))) throw new Error('toolset_not_allowed');
+        activeGroups = new Set([...CORE_TOOLSETS, ...requested]);
+        return { loadedToolsets: [...activeGroups].filter((name) => allowed.has(name)), hint: 'The selected tool schemas are visible on the next model step.' };
+      }
+    };
+  }
   const registry = createToolRegistry();
   const legacyToolNames = new Set([
     'memory_read',
@@ -268,16 +288,20 @@ function createAgenticToolRegistry(options: any = {}) {
     toolSpecs(filterOptions: any = {}) {
       const allowed = new Set(selectedToolNames(filterOptions.toolsets || filterOptions.toolset || defaultToolsets));
       const exposed = new Set([...allowed].filter((name) => {
+        const group = registry.getToolsetForTool(name);
+        if (adaptiveTools && !activeGroups.has(group) && !String(group).startsWith('mcp:')) return false;
         const mcp = registry.getEntry(name)?.metadata?.mcp;
         return mcp?.deferred !== true || mcpToolSearchController.isRevealed(name);
       }));
       return registry.getDefinitions(exposed, filterOptions);
     },
     async execute(name, input, ctx: any = {}) {
+      if (adaptiveTools && !selectedToolNames().includes(name)) throw new Error(`tool_not_allowed:${name}`);
       const mcp = registry.getEntry(name)?.metadata?.mcp;
       if (mcp?.deferred === true && !mcpToolSearchController.isRevealed(name)) {
         throw new Error(`mcp_tool_not_loaded:${name}`);
       }
+      if (mcp?.deferred === true) mcpToolSearchController.touch(name);
       return await registry.execute(name, input, ctx);
     },
     names(filterOptions: any = {}) {

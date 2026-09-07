@@ -303,7 +303,11 @@ Workspace 폴더에는 portable identity와 policy만 둡니다.
 
 승인이 필요한 write/patch/terminal 작업은 approval record에 `runId`, `sessionId`, `toolCallId`, `toolName`, `arguments`, `cwd`, `workspaceId`, `replayResult`를 남깁니다. Renderer는 `agentic:decide-approval`로 승인 여부만 기록하고, 승인된 작업은 `agentic:resume-run`으로 저장된 session message와 tool result를 이어 붙여 재개합니다.
 
-Agentic Skills는 bundled/user/workspace skill 외에 `data/agentic/skill-packs/<pack-id>/skills`를 읽습니다. Admin > Skills의 `Install Superpowers`는 `obra/Superpowers`를 `data/agentic/skill-packs/superpowers`에 git clone/update하고, `using-superpowers`를 bootstrap skill로 system prompt에 짧게 주입합니다. 1차 구현은 `.codex-plugin/plugin.json`의 `skills` 경로만 해석하며, Superpowers의 session-start command hook은 자동 실행하지 않습니다.
+Agentic Skills는 앱의 `resources/skills/bundled`, 사용자 설치 폴더, 설치된 `data/agentic/skill-packs/<pack-id>/skills`, 선택한 workspace의 `.agentic/skills`만 읽습니다. 미설치 `optional` 스킬과 호스트의 Codex/Claude/다른 앱 스킬·플러그인 캐시는 탐색하지 않습니다. `skills_list`는 한국어·영어 키워드로 검색하고, 현재 질의에 맞는 최대 8개만 초기 프롬프트에 추천합니다. `skill_view`는 본문을 필요할 때 읽으며 `offset`, `nextOffset`, `contentHash`로 긴 문서를 이어 읽습니다. Bootstrap 본문 자동 주입은 제거했습니다. 기존 `bootstrapSkillNames` 설정은 관련될 때 조회할 보조 이름으로만 사용합니다.
+
+Admin > Skills의 명시적인 `Install Superpowers` 버튼은 `obra/Superpowers`를 앱 data에 git clone/update하는 기존 설치 기능입니다. 일반 스킬 검색·추천·조회는 네트워크 연결이나 자동 다운로드를 하지 않습니다. 설치 팩의 `.codex-plugin/plugin.json`은 로컬 `skills` 경로만 해석하며 session-start command hook은 실행하지 않습니다.
+
+기본 Agentic은 파일·터미널·TODO·스킬 도구부터 시작하고 질의에 맞는 추가 도구를 노출합니다. 추가 기능은 `toolset_select`로 선택하며, 명시적으로 지정한 toolset의 권한 범위를 확장하지 않습니다. `agentic.context` 기본값은 `adaptiveTools: true`, `toolHistoryTokens: 16000`, `memoryMaxChars: 12000`, `projectMaxChars: 24000`입니다. `agentic.mcp.maxRevealedTools: 12`, `maxSchemaTokens: 6000`으로 검색 후 노출되는 MCP 스키마를 제한합니다. 상세 동작과 측정 한계는 [컨텍스트 정책](docs/agentic-context-policy.md)을 참고하세요.
 
 Agentic 입력 첫 줄에는 `/plan`, `/구현`, `/debug`, `/review`, `/delegate`, `/design`, `/misra` 같은 slash command를 사용할 수 있습니다. `/design`은 작업 본문에서 명령 토큰을 제거하고, workspace 루트의 `design.md` 또는 `DESIGN.md`를 Project Design Context로 읽어 UI, frontend, renderer, CSS, visual, transcript rendering 관련 판단에만 사용합니다. 같은 디자인 키워드가 일반 요청에 들어와도 디자인 컨텍스트를 자동으로 붙입니다. `/misra`는 Private Airgap Docs MCP만 선택해 `query_docs`로 `MISRA 룰북`(`/standards/misra`)을 먼저 조회하며, 해당 서버나 library가 없으면 다른 출처로 조용히 대체하지 않고 unavailable 상태를 보고합니다.
 

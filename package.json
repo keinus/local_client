@@ -127,6 +127,7 @@
     "smoke:agentic-desktop-run-coordinator": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-desktop-run-coordinator.js",
     "smoke:agentic-artifact-completion": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-artifact-completion.js",
     "smoke:agentic-image-artifacts": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-image-artifacts.js",
+    "smoke:agentic-context-policy": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-context-policy.js",
     "smoke:agentic-context-compression": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-context-compression.js",
     "smoke:agentic-context-recovery": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-context-recovery.js",
     "smoke:agentic-delegation": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-delegation.js",

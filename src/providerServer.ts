@@ -3123,6 +3123,7 @@ function startProviderServer(options) {
             toolOutputMaxChars: agenticToolOutputMaxChars,
             agenticConfig: live.agenticConfig,
             ragConfig: live.ragConfig,
+            ragEnabled,
             temperature: body.temperature,
             maxTokens: body.max_tokens,
             extraBody: {

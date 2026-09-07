@@ -86,6 +86,8 @@ function agenticSystemMessage(toolNames, options: any = {}) {
         dataRoot: options.dataRoot,
         workspaceContext: options.workspaceContext,
         toolNames,
+        query: (Array.isArray(options.messages) ? options.messages : []).filter((message) => message?.role === 'user').map((message) => extractTextContent(message.content)).slice(-1).join(''),
+        agenticConfig: options.agenticConfig,
         sessionId: options.sessionId || options.threadId || '',
         model: options.runtime?.model || ''
       });
@@ -601,7 +603,19 @@ function summarizeAgenticEvents(events) {
     const output = event && typeof event.output === 'object' ? event.output : {};
     return event.type === 'tool_result' && output.approval_required === true;
   });
+  const usageEvents = rows.filter((event) => event.type === 'model_usage');
+  const reportedUsage = usageEvents.filter((event) => event.output?.available === true);
+  const estimates = rows.filter((event) => event.type === 'context_usage');
   return {
+    usage: {
+      status: !reportedUsage.length ? 'unavailable' : reportedUsage.length === usageEvents.length ? 'reported' : 'partial',
+      reported_requests: reportedUsage.length,
+      input_tokens: reportedUsage.length ? reportedUsage.reduce((sum, event) => sum + Number(event.output.inputTokens || 0), 0) : null,
+      output_tokens: reportedUsage.length ? reportedUsage.reduce((sum, event) => sum + Number(event.output.outputTokens || 0), 0) : null,
+      cached_input_tokens: reportedUsage.length ? reportedUsage.reduce((sum, event) => sum + Number(event.output.cachedInputTokens || 0), 0) : null,
+      estimated_input_tokens_last: estimates.length ? estimates[estimates.length - 1].output.estimatedInputTokens : null,
+      estimated_input_tokens_peak: estimates.length ? Math.max(...estimates.map((event) => event.output.estimatedInputTokens)) : null
+    },
     step_count: rows.filter((event) => event.type === 'step_start').length,
     tool_call_count: rows.filter((event) => event.type === 'tool_start').length,
     approval_required_count: approvalRequired.length,

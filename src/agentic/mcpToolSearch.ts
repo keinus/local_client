@@ -1,4 +1,5 @@
-const DEFAULT_SEARCH_LIMIT = 5;
+const { capabilityTokens, capabilityDomain } = require('./capabilitySearch');
+const DEFAULT_SEARCH_LIMIT = 3;
 const MAX_SEARCH_LIMIT = 10;
 const MAX_RESULT_DESCRIPTION_CHARS = 400;
 
@@ -75,6 +76,8 @@ function normalizeCatalog(toolMap: any = {}, discoveries: any[] = []) {
       toolName: String(mcp.toolName),
       description,
       readOnly: mcp.readOnly === true,
+      domain: capabilityDomain(`${mcp.serverId} ${server.title || ''} ${description}`),
+      schemaTokens: Math.ceil(JSON.stringify(tool.spec || {}).length / 4) + 8,
       parameterNames,
       tokens: tokenize(searchText)
     });
@@ -130,12 +133,34 @@ function publicMatch(entry, score = 0) {
   };
 }
 
-function createMcpToolSearchController() {
+function createMcpToolSearchController(options: any = {}) {
   let catalog = [];
   let catalogByName = new Map();
   let unavailableServers = [];
   let scopeId = '';
-  const revealed = new Set();
+  const revealed = new Set<string>();
+  const maxRevealedTools = Math.max(1, Math.min(50, Number(options.maxRevealedTools) || 12));
+  const maxSchemaTokens = Math.max(256, Math.min(60000, Number(options.maxSchemaTokens) || 6000));
+  const revealedTokens = () => [...revealed].reduce((sum, name) => sum + Number(catalogByName.get(name)?.schemaTokens || 0), 0);
+  const activate = (entries) => {
+    const loaded = [];
+    const skipped = [];
+    const evicted = [];
+    for (const entry of entries) {
+      if (entry.schemaTokens > maxSchemaTokens) { skipped.push(entry.name); continue; }
+      revealed.delete(entry.name);
+      while (revealed.size && (revealed.size >= maxRevealedTools || revealedTokens() + entry.schemaTokens > maxSchemaTokens)) {
+        const oldest = [...revealed].find((name) => !loaded.includes(name));
+        if (!oldest) break;
+        revealed.delete(oldest);
+        evicted.push(oldest);
+      }
+      if (revealed.size >= maxRevealedTools || revealedTokens() + entry.schemaTokens > maxSchemaTokens) { skipped.push(entry.name); continue; }
+      revealed.add(entry.name);
+      loaded.push(entry.name);
+    }
+    return { loaded, skipped, evicted };
+  };
 
   const api = {
     replaceCatalog(toolMap: any = {}, discoveries: any[] = []) {
@@ -162,7 +187,10 @@ function createMcpToolSearchController() {
       const serverId = String(input.server || input.serverId || input.server_id || '').trim();
       const limit = Math.max(1, Math.min(MAX_SEARCH_LIMIT, Math.floor(Number(input.limit || DEFAULT_SEARCH_LIMIT) || DEFAULT_SEARCH_LIMIT)));
       if (!query && !selections.length) throw new Error('tool_search_query_required');
-      const candidates = serverId ? catalog.filter((entry) => entry.serverId === serverId) : catalog.slice();
+      const domain = capabilityDomain(query);
+      const candidates = serverId ? catalog.filter((entry) => entry.serverId === serverId)
+        : selections.length || !domain ? catalog.slice()
+          : catalog.filter((entry) => !entry.domain || entry.domain === domain);
       let ranked = [];
       const notFound = [];
       if (selections.length) {
@@ -176,7 +204,7 @@ function createMcpToolSearchController() {
         ranked = [...selected.values()].slice(0, limit);
       } else {
         const normalizedQuery = query.toLowerCase();
-        const scores = bm25Scores(candidates, tokenize(query));
+        const scores = bm25Scores(candidates, capabilityTokens(query));
         ranked = candidates
           .map((entry) => {
             let score = Number(scores.get(entry.name) || 0);
@@ -186,20 +214,24 @@ function createMcpToolSearchController() {
             return { entry, score };
           })
           .filter((row) => row.score > 0)
-          .sort((a, b) => b.score - a.score || a.entry.name.localeCompare(b.entry.name))
-          .slice(0, limit);
+          .sort((a, b) => b.score - a.score || a.entry.name.localeCompare(b.entry.name));
+        const minScore = Number(ranked[0]?.score || 0) * 0.4;
+        ranked = ranked.filter((row) => row.score >= minScore).slice(0, limit);
       }
-      for (const row of ranked) revealed.add(row.entry.name);
+      const activation = activate(ranked.map((row) => row.entry));
       return {
         ok: true,
         query,
         serverId,
         matches: ranked.map((row) => publicMatch(row.entry, row.score)),
-        loaded: ranked.map((row) => row.entry.name),
+        ...activation,
+        schemaTokens: revealedTokens(),
+        schemaTokenBudget: maxSchemaTokens,
         ...(notFound.length ? { notFound } : {}),
         ...(unavailableServers.length ? { unavailableServers: unavailableServers.slice(0, 20) } : {}),
-        hint: ranked.length
-          ? 'The matched native tool schemas are loaded for the next model step.'
+        hint: activation.loaded.length
+          ? 'Loaded schemas are available next step. Previously loaded tools may be evicted to fit the budget; use select to reload an exact tool when needed.'
+          : activation.skipped.length ? 'Matching schemas exceed the configured MCP schema budget. Narrow the selection or adjust maxSchemaTokens in MCP settings.'
           : 'No matching MCP tools were found. Refine the query or select an exact tool name.'
       };
     },
@@ -208,14 +240,18 @@ function createMcpToolSearchController() {
       const original = String(toolName || '').trim();
       const entry = catalog.find((row) => row.serverId === server && row.toolName === original);
       if (!entry) return '';
-      revealed.add(entry.name);
-      return entry.name;
+      return activate([entry]).loaded[0] || '';
     },
     isDeferred(name) {
       return catalogByName.has(String(name || '').trim());
     },
     isRevealed(name) {
       return revealed.has(String(name || '').trim());
+    },
+    touch(name) {
+      if (!revealed.has(name)) return;
+      revealed.delete(name);
+      revealed.add(name);
     },
     clear() {
       const count = revealed.size;

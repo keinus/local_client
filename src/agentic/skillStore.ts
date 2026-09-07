@@ -1,9 +1,9 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const os = require('node:os');
 const { resolveAgenticHome, assertInsideAgenticHome } = require('./privateHome');
 const { applyPatches } = require('./patchApply');
 const { listSkillPackSkillRoots } = require('./skillPackStore');
+const { isLocalSkillPath } = require('./localSkillPath');
 
 const SKILL_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const EXCLUDED_DIR_NAMES = new Set(['.git', '.github', '.hub', '.archive', 'node_modules']);
@@ -208,6 +208,8 @@ function hasSupportingFiles(dir) {
 
 function scanSkillRoot(root, origin, state, out, extra: any = {}) {
   if (!root || !fs.existsSync(root)) return;
+  // A skill installation may not redirect discovery to another agent's home.
+  if (fs.lstatSync(root).isSymbolicLink()) return;
   const stack = [root];
   while (stack.length && out.length < 500) {
     const current = stack.pop();
@@ -239,22 +241,22 @@ function listAllSkillRecords(options: any = {}) {
   state.usage = options.dataRoot ? loadSkillUsage(options.dataRoot) : {};
   const out = [];
   if (options.workspaceRoot) {
-    scanSkillRoot(path.join(options.workspaceRoot, '.agentic', 'skills'), 'workspace', state, out);
+    const root = path.join(options.workspaceRoot, '.agentic', 'skills');
+    if (isLocalSkillPath(options.workspaceRoot, root)) scanSkillRoot(root, 'workspace', state, out);
   }
   if (options.dataRoot) {
-    scanSkillRoot(userSkillsRoot(options.dataRoot), 'user', state, out);
+    const root = userSkillsRoot(options.dataRoot);
+    if (isLocalSkillPath(resolveAgenticHome(options.dataRoot), root)) scanSkillRoot(root, 'user', state, out);
     for (const pack of listSkillPackSkillRoots(options.dataRoot)) {
       scanSkillRoot(pack.root, 'pack', state, out, { packId: pack.packId });
     }
   }
   for (const root of existingResourceSkillRoots()) {
-    scanSkillRoot(root, 'builtin', state, out);
+    const bundled = path.join(root, 'bundled');
+    if (isLocalSkillPath(root, bundled)) scanSkillRoot(bundled, 'builtin', state, out);
   }
-  if (options.includeExternal !== false) {
-    scanSkillRoot(path.join(os.homedir(), '.agents', 'skills'), 'external', state, out);
-    scanSkillRoot(path.join(os.homedir(), '.codex', 'skills'), 'external', state, out);
-    scanSkillRoot(path.join(os.homedir(), '.codex', 'plugins', 'cache'), 'external', state, out);
-  }
+  // includeExternal is deliberately ignored, including legacy callers passing true.
+  // Only workspace skills, explicitly installed user skills/packs and bundled skills exist here.
   return out;
 }
 
@@ -287,6 +289,10 @@ function resolveSkillFile(skill, relativePath = '') {
   const diff = path.relative(base, target);
   if (diff === '' || diff.startsWith('..') || path.isAbsolute(diff)) throw new Error('skill_path_escape');
   if (!fs.existsSync(target) || !fs.statSync(target).isFile()) throw new Error('skill_file_not_found');
+  const realBase = fs.realpathSync(base);
+  const realTarget = fs.realpathSync(target);
+  const realDiff = path.relative(realBase, realTarget);
+  if (realDiff.startsWith('..') || path.isAbsolute(realDiff)) throw new Error('skill_path_escape');
   return target;
 }
 
@@ -340,11 +346,14 @@ function validateSkillContent(content, options: any = {}) {
 }
 
 function readSkillContent(options: any = {}) {
-  const name = normalizeSkillName(options.name);
+  const skillId = String(options.skillId || '').trim();
+  const name = normalizeSkillName(options.name || skillId.split(':').pop());
   const origin = String(options.origin || '').trim();
   const relativePath = String(options.relativePath || '').trim();
   const includeDisabled = options.includeDisabled === true;
-  const skills = origin
+  const skills = skillId
+    ? listAllSkillRecords(options).filter((skill) => skill.id === skillId)
+    : origin
     ? listAllSkillRecords(options).filter((skill) => skill.name === name && skill.origin === origin)
     : listSkills({ ...options, includeDisabled });
   const skill = skills.find((row) => row.name === name);

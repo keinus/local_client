@@ -4,6 +4,8 @@ const {
   markSkillUsed,
   manageSkill
 } = require('../skillStore');
+const crypto = require('node:crypto');
+const { searchSkills } = require('../skillSearch');
 
 function toolSpec(name, description, parameters) {
   return {
@@ -14,6 +16,7 @@ function toolSpec(name, description, parameters) {
 
 function publicSkillRow(skill) {
   return {
+    id: skill.id,
     name: skill.name,
     title: skill.title,
     description: skill.description,
@@ -28,7 +31,7 @@ function createSkillsTools(options: any = {}) {
     skills_list: {
       toolset: 'skills',
       readOnly: true,
-      spec: toolSpec('skills_list', 'List available local skills by name and short description.', {
+      spec: toolSpec('skills_list', 'Search installed project/app skills by Korean or English capability keywords. Host Codex/Claude skills and remote catalogs are not accessible.', {
         type: 'object',
         properties: {
           query: { type: 'string' },
@@ -38,12 +41,13 @@ function createSkillsTools(options: any = {}) {
       }),
       async execute(input: any = {}) {
         const query = String(input.query || '').trim().toLowerCase();
-        const limit = Math.max(1, Math.min(100, Number(input.limit || 40)));
-        const skills = listSkills(options)
-          .filter((skill) => !query || `${skill.name} ${skill.title} ${skill.description}`.toLowerCase().includes(query))
+        const limit = Math.max(1, Math.min(100, Number(input.limit || 8)));
+        const ranked = searchSkills(listSkills(options), query);
+        const skills = ranked
           .slice(0, limit)
           .map(publicSkillRow);
-        return { skills };
+        return { skills, totalMatches: ranked.length, truncated: ranked.length > skills.length,
+          hint: skills.length ? 'Use skill_view only when a skill helps the current task.' : 'No matching installed skill. Try fewer keywords or proceed with available local tools; do not search another agent home or download skills.' };
       }
     },
     skill_view: {
@@ -53,7 +57,9 @@ function createSkillsTools(options: any = {}) {
         type: 'object',
         properties: {
           name: { type: 'string' },
+          skillId: { type: 'string', description: 'Optional exact id returned by skills_list.' },
           relativePath: { type: 'string', description: 'Optional skill-relative file path, such as references/guide.md.' },
+          offset: { type: 'integer', minimum: 0, description: 'Character offset for the next page.' },
           maxChars: { type: 'integer', minimum: 100, maximum: 60000 }
         },
         required: ['name'],
@@ -64,17 +70,27 @@ function createSkillsTools(options: any = {}) {
         const skill = readSkillContent({
           ...options,
           name: input.name,
+          skillId: input.skillId,
           relativePath: input.relativePath,
           includeDisabled: false
         });
         markSkillUsed(options.dataRoot, skill.name);
+        const content = String(skill.content || '');
+        const offset = Math.max(0, Math.min(content.length, Math.floor(Number(input.offset) || 0)));
+        const end = Math.min(content.length, offset + maxChars);
         return {
+          id: skill.id,
           name: skill.name,
           title: skill.title,
           origin: skill.origin,
           relativePath: skill.relativePath,
           path: skill.path,
-          content: String(skill.content || '').slice(0, maxChars)
+          content: content.slice(offset, end),
+          contentHash: crypto.createHash('sha256').update(content).digest('hex'),
+          totalChars: content.length,
+          offset,
+          truncated: end < content.length,
+          nextOffset: end < content.length ? end : null
         };
       }
     },

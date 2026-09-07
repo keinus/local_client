@@ -71,6 +71,8 @@ function normalizeMcpSettings(input: any = {}) {
     : [];
   return {
     enabled: raw.enabled === true,
+    maxRevealedTools: clampNumber(raw.maxRevealedTools ?? raw.max_revealed_tools, 12, 1, 50),
+    maxSchemaTokens: clampNumber(raw.maxSchemaTokens ?? raw.max_schema_tokens, 6000, 256, 60000),
     discoveryTimeoutMs: clampNumber(raw.discoveryTimeoutMs || raw.discovery_timeout_ms, 5000, 1000, 60000),
     callTimeoutMs: clampNumber(raw.callTimeoutMs || raw.call_timeout_ms, 300000, 1000, 1800000),
     cacheTtlMs: clampNumber(raw.cacheTtlMs || raw.cache_ttl_ms, 30000, 1000, 300000),
@@ -80,6 +82,12 @@ function normalizeMcpSettings(input: any = {}) {
 
 function defaultAgenticSettings() {
   return {
+    context: {
+      toolHistoryTokens: 16000,
+      memoryMaxChars: 12000,
+      projectMaxChars: 24000,
+      adaptiveTools: true
+    },
     toolOutput: {
       maxBytes: 100000,
       maxLines: 2000,
@@ -120,10 +128,12 @@ function defaultAgenticSettings() {
       guardMode: 'strict',
       maxSkillBytes: 200000,
       allowedSubdirs: ['references', 'templates', 'scripts', 'assets'],
-      bootstrapSkillNames: ['using-superpowers']
+      bootstrapSkillNames: []
     },
     mcp: {
       enabled: false,
+      maxRevealedTools: 12,
+      maxSchemaTokens: 6000,
       discoveryTimeoutMs: 5000,
       callTimeoutMs: 300000,
       cacheTtlMs: 30000,
@@ -141,7 +151,14 @@ function normalizeAgenticSettings(input: any = {}) {
   const codeExecution = raw.codeExecution || raw.code_execution || {};
   const skills = raw.skills || {};
   const mcp = raw.mcp || {};
+  const context = raw.context || {};
   return {
+    context: {
+      toolHistoryTokens: clampNumber(context.toolHistoryTokens, defaults.context.toolHistoryTokens, 2000, 128000),
+      memoryMaxChars: clampNumber(context.memoryMaxChars, defaults.context.memoryMaxChars, 1000, 90000),
+      projectMaxChars: clampNumber(context.projectMaxChars, defaults.context.projectMaxChars, 1000, 120000),
+      adaptiveTools: context.adaptiveTools !== false
+    },
     toolOutput: {
       maxBytes: clampNumber(toolOutput.maxBytes || toolOutput.max_bytes, defaults.toolOutput.maxBytes, 1000, 10 * 1024 * 1024),
       maxLines: clampNumber(toolOutput.maxLines || toolOutput.max_lines, defaults.toolOutput.maxLines, 10, 100000),

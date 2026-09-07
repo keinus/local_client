@@ -124,7 +124,8 @@ function main() {
   assert(builtinRoots.has(path.resolve(resourceSkillRootCandidates()[0] || '')), 'bundled skill resources must take precedence over external resourcesPath files');
   const manageable = listManageableSkills(dataRoot);
   const builtins = manageable.filter((skill) => skill.origin === 'builtin');
-  assert(builtins.length >= 80, `expected bundled skills, got ${builtins.length}`);
+  assert(builtins.length >= 40, `expected installed bundled skills, got ${builtins.length}`);
+  assert(builtins.every((skill) => !String(skill.path).replaceAll('\\', '/').includes('/skills/optional/')), 'uninstalled optional skills must be excluded');
   assert(!manageable.some((skill) => skill.name.includes('mcp')), 'MCP skills should be excluded');
   assert(builtins.some((skill) => skill.name === 'systematic-debugging'), 'systematic-debugging builtin missing');
 
