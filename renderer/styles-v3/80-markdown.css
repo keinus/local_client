@@ -1,6 +1,5 @@
 /* ChatMarkdownViewer output, rich content, code, tables, and message anatomy. */
 .chat-markdown,
-.wiki-markdown,
 .agentic-markdown,
 .markdown-viewer {
   color: var(--v3-text);
@@ -429,11 +428,6 @@
   overflow-x: auto;
   border: 1px solid var(--v3-line);
   border-radius: var(--v3-radius-sm);
-  background: var(--v3-surface);
-}
-
-.wiki-markdown-render-host .markdown-code-shell,
-.wiki-markdown-render-host .markdown-table-wrap {
   background: var(--v3-surface);
 }
 

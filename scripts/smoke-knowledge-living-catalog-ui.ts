@@ -582,7 +582,9 @@ async function main() {
   console.log(JSON.stringify({ ...result, isolatedPortableCleanup: true }));
 }
 
-main().catch((err) => {
+module.exports = { seedFixture, openKnowledgeCatalog, openSelectedReader, waitForReady, setViewport, stopElectron, cleanupPortableDir };
+
+if (require.main === module) main().catch((err) => {
   console.error(`SMOKE FAIL: ${err.message || err}`);
   process.exit(1);
 });

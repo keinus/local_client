@@ -27,20 +27,20 @@ function main() {
   const view = read('renderer/features/knowledge/view.ts');
   const styles = read('renderer/styles-v3/60-knowledge.css');
   const markdownStyles = read('renderer/styles-v3/80-markdown.css');
-  const responsive = read('renderer/styles-v3/90-responsive.css');
+  const responsive = styles;
   const controller = read('renderer/features/knowledge/controller.ts');
   const events = read('renderer/features/knowledge/events.ts');
   const editor = read('renderer/features/knowledge/editor.ts');
   const readmeKnowledge = markdownSection(read('README.md'), '### Knowledge', '### Agentic');
   const manualKnowledge = markdownSection(read('manual.md'), '## 3.2 Knowledge', '## 3.3 Admin');
   const testSpecKnowledge = markdownSection(read('qs-test-spec.md'), '### QS-KNOW-001', '### QS-ADMIN-001');
-  for (const phrase of ['데이터 추가', '문서 정보', '268px', '1180px', '760px']) {
+  for (const phrase of ['데이터 추가', '문서 정보', '232px', '1180px', '760px']) {
     assert(readmeKnowledge.includes(phrase), `README Knowledge section missing ${phrase}`);
   }
   for (const phrase of ['데이터 추가', '문서 정보', '.md', '.markdown', '.txt']) {
     assert(manualKnowledge.includes(phrase), `manual Knowledge section missing ${phrase}`);
   }
-  for (const phrase of ['데이터 추가', '문서 정보', '268px', '1180px', '760px']) {
+  for (const phrase of ['데이터 추가', '문서 정보', '232px', '1180px', '760px']) {
     assert(testSpecKnowledge.includes(phrase), `QS-KNOW-001 missing ${phrase}`);
   }
   assert(view.includes('data-knowledge-open-document-list'), 'document-list action missing');
@@ -58,7 +58,7 @@ function main() {
   assert(view.includes('renderSourceExplorer'), 'secondary Sources explorer renderer missing');
   assert(view.includes('wiki-library-skeleton'), 'library loading skeleton missing');
   assert(view.includes('data-wiki-retry-document'), 'document retry action missing');
-  assert(styles.includes('--wiki-explorer-width: 268px'), 'desktop explorer default must match the 268px reference width');
+  assert(styles.includes('--wiki-explorer-width: 232px'), 'desktop explorer default must match the 232px library width');
   assert(styles.includes('minmax(0, 1fr)'), 'reader track must remain fluid');
   const searchResultsStart = styles.indexOf('#view-knowledge .wiki-search-results {');
   const searchResultsEnd = styles.indexOf('}', searchResultsStart);
@@ -74,11 +74,11 @@ function main() {
   const compactBadge = styles.slice(compactBadgeStart, compactBadgeEnd);
   assert(compactBadge.includes('background: var(--v3-surface-soft);'), 'search result freshness badge must use a dark slate surface');
   assert(compactBadge.includes('color: var(--v3-text-soft);'), 'search result freshness badge must use slate text');
-  const headerStart = styles.indexOf('.knowledge-shell-header {');
+  const headerStart = styles.indexOf('#view-knowledge .knowledge-shell-header {');
   const headerEnd = styles.indexOf('}', headerStart);
   const header = styles.slice(headerStart, headerEnd);
   assert(header.includes('min-height: 70px;'), 'command bar must have the exact 70px reference height');
-  assert(header.includes('padding: 0 31px 0 25px;'), 'command bar must use the measured reference insets');
+  assert(header.includes('padding: 0 18px 0 20px;'), 'command bar must retain consistent library insets');
   assert(!view.includes('<summary aria-label="Knowledge 관리">관리</summary>'), 'command bar must not expose the redundant management group');
   const loadDocument = functionSource(controller, 'loadWikiDocDetail', 'refreshSelectedWikiDocDetail');
   const loadingState = loadDocument.indexOf('state.wikiDocLoadingPath = pathValue;');

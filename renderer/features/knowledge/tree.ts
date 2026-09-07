@@ -1,3 +1,5 @@
+const { renderKnowledgeIcon: icon } = require('./icons');
+
 function createKnowledgeTree(dependencies: any = {}) {
   const knowledgeState = dependencies.state || {};
   const callbacks = dependencies.callbacks || {};
@@ -977,7 +979,7 @@ function createKnowledgeTree(dependencies: any = {}) {
           <input type="checkbox" aria-label="${escapeAttribute(`${title} 여러 항목 선택`)}" data-wiki-select-move-doc="${escapeAttribute(row.path || '')}" data-wiki-select-move-layer="${escapeAttribute(row.layer || wikiPathLayer(row.path))}" ${checked ? 'checked' : ''} ${moveable ? '' : 'disabled'} />
         </label>
         <button type="button" class="wiki-tree-page ${active ? 'active' : ''}" data-wiki-select-doc="${escapeAttribute(row.path || '')}" role="treeitem" aria-selected="${active ? 'true' : 'false'}" aria-label="${escapeAttribute(`${title} 열기`)}">
-          <span class="wiki-ui-icon wiki-tree-document-icon" aria-hidden="true">&#xE8A5;</span>
+          ${icon('file-text', 'wiki-tree-document-icon')}
           <span class="wiki-tree-page-copy" title="${escapeAttribute(title)}">
             <strong>${escapeHtml(title)}</strong>
           </span>
@@ -1117,8 +1119,8 @@ function createKnowledgeTree(dependencies: any = {}) {
     return `
       <section class="wiki-tree-folder depth-${folderDepth}" role="none">
         <button type="button" class="wiki-tree-folder-head" data-wiki-toggle-tree="${escapeAttribute(folderPath)}" role="treeitem" aria-expanded="${expanded ? 'true' : 'false'}">
-          <span class="wiki-tree-caret" aria-hidden="true">${expanded ? 'v' : '>'}</span>
-          <span class="wiki-ui-icon wiki-tree-folder-icon" aria-hidden="true">&#xE8B7;</span>
+          ${icon(expanded ? 'chevron-down' : 'chevron-right', 'wiki-tree-caret')}
+          ${icon(expanded ? 'folder-open' : 'folder', 'wiki-tree-folder-icon')}
           <span class="wiki-tree-folder-name">${escapeHtml(folder.name || fallbackName)}</span>
           <span class="wiki-tree-count">${escapeHtml(`${formatCount(childDocCount)}개`)}</span>
         </button>
@@ -1188,8 +1190,8 @@ function createKnowledgeTree(dependencies: any = {}) {
     return `
       <section class="wiki-tree-folder depth-${folderDepth}" role="none">
         <button type="button" class="wiki-tree-folder-head" data-wiki-toggle-tree="${escapeAttribute(nodeKey)}" role="treeitem" aria-expanded="${expanded ? 'true' : 'false'}">
-          <span class="wiki-tree-caret" aria-hidden="true">${expanded ? '▾' : '▸'}</span>
-          <span class="wiki-ui-icon wiki-tree-folder-icon" aria-hidden="true">&#xE8B7;</span>
+          ${icon(expanded ? 'chevron-down' : 'chevron-right', 'wiki-tree-caret')}
+          ${icon(expanded ? 'folder-open' : 'folder', 'wiki-tree-folder-icon')}
           <span class="wiki-tree-folder-name">${escapeHtml(node.name)}</span>
           <span class="wiki-tree-count">${escapeHtml(`${childDocCount}개`)}</span>
         </button>

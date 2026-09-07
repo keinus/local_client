@@ -133,7 +133,9 @@ Preset 기본값:
 
 Knowledge는 원본 자료와 정리된 Wiki 지식을 관리합니다.
 
-- 기본 268px 문서 탐색기와 화면 대부분을 사용하는 Wiki reader/editor
+- 기본 232px 지식 탐색기, 창 너비에 맞는 Wiki 목록과 reader/editor
+- 목록의 보조 문맥은 필요할 때 열고, 넓은 reader에서는 목차·출처·관련 Wiki를 오른쪽에서 확인
+- Source는 읽기로 열고 `수정`에서 본문을 편집·저장
 - 1180px 미만 문서 목록 drawer, 760px 이하 목록/문서 전환
 - 연결 Source, backlink/outlink, revision, claim/evidence, lint를 묶은 `문서 정보` drawer
 - `데이터 추가`에서 텍스트 파일, 붙여넣기, Markdown folder, KB ZIP, 빈 Wiki를 시작하는 단계형 흐름
@@ -467,7 +469,7 @@ upstream token과 provider key는 config JSON에 저장하지 않고 local AES-G
 │  ├─ chat-markdown-viewer.tsx     # 채팅 Markdown viewer 원본
 │  ├─ index.html
 │  ├─ styles.css
-│  ├─ styles-v3/                    # 화면별 renderer stylesheet
+│  ├─ styles-v3/                    # 화면별 renderer stylesheet (Knowledge 전용/반응형은 60-knowledge.css)
 │  └─ assets/
 ├─ src/
 │  ├─ providerServer.ts            # OpenAI 호환 Provider와 Wiki REST API

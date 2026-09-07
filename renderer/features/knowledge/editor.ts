@@ -58,7 +58,6 @@ function createKnowledgeEditor(dependencies: any = {}) {
         <span class="wiki-body-size-label">원본 본문 크기</span>
         <strong>${esc(`${formatNumber(currentChars)} / ${formatNumber(limitChars)} chars`)}</strong>
         <span class="pill ${statusClass}">${esc(statusText)}</span>
-        <span class="wiki-body-size-config">${esc('wiki.maxRawSourceChars')}</span>
       </div>
     `;
   }
@@ -422,17 +421,16 @@ function createKnowledgeEditor(dependencies: any = {}) {
       return `
         <section class="knowledge-action-strip wiki-source-command-strip">
           <div class="toolbar knowledge-action-buttons wiki-source-primary-actions">
+            ${wikiEditButtonHtml(doc, { className: 'secondary', requirePermission: false })}
             ${wikiLinkCount > 0 ? `<span class="knowledge-record-flag good">${esc(wikiLinkCount === 1 ? 'Wiki 추가됨' : `${wikiLinkCount}개 Wiki`)}</span>` : ''}
             <span class="wiki-source-dirty-badge ${wikiSourceDraftIsDirty(doc.path) ? '' : 'hidden'}" data-wiki-source-dirty="${escAttr(doc.path)}" ${wikiSourceDraftIsDirty(doc.path) ? '' : 'hidden'}>저장 안 됨</span>
             <button type="button" data-wiki-save-and-materialize="${escAttr(doc.path)}" data-wiki-materialize="${escAttr(doc.path)}" ${materializing ? 'disabled' : ''}>${materializing ? 'LLM Wiki 생성 중' : 'LLM으로 Wiki 생성'}</button>
-            <button type="button" class="secondary" data-wiki-save-source-body="${escAttr(doc.path)}" ${!materializing && wikiSourceDraftIsDirty(doc.path) ? '' : 'disabled'}>Source만 저장</button>
             <details class="wiki-source-more-actions" ${materializing ? 'inert' : ''}>
               <summary aria-label="Source 관리 작업 더보기">더보기</summary>
               <div class="wiki-source-more-actions-menu">
                 <button type="button" class="secondary" data-wiki-direct-page-from-source="${escAttr(doc.path)}">${wikiLinkCount > 0 ? 'Wiki 갱신안 만들기' : 'Wiki 변경안 만들기'}</button>
                 ${editorRenderMoveControl(doc)}
                 ${linkedWikiActions}
-                ${wikiEditButtonHtml(doc, { className: 'secondary', requirePermission: false })}
                 ${wikiDeleteButtonHtml(doc)}
               </div>
             </details>
@@ -474,19 +472,6 @@ function createKnowledgeEditor(dependencies: any = {}) {
         </label>
       `;
     }
-    if (raw) {
-      return `
-        <section class="field knowledge-body-field knowledge-flex-field wiki-raw-editor-section wiki-raw-body-panel" aria-label="${escAttr(label)}">
-          <div class="knowledge-markdown-head">
-            <span>${esc(label)}</span>
-            <span class="pill subtle">Markdown</span>
-          </div>
-          <textarea data-wiki-source-body="${escAttr(doc?.path || '')}" spellcheck="false">${esc(bodyMarkdown)}</textarea>
-          ${rawBodySizeMeter}
-        </section>
-      `;
-    }
-
     return `
       <section class="knowledge-markdown-section knowledge-flex-field" aria-label="${escAttr(label)}">
         <div class="knowledge-markdown-head">

@@ -208,6 +208,18 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     return addData.markResult({ paths: resultPaths, error: flow.error });
   }
 
+  const prepareCatalogResize = (resizer) => {
+    const table = resizer.closest('table[data-catalog-sizing="fluid"]');
+    if (!table) return;
+    // Preserve the rendered widths when switching from a fluid table to a user resize.
+    table.querySelectorAll('[data-knowledge-catalog-resize]').forEach((handle) => {
+      const width = library.setCatalogColumnWidth(handle.dataset.knowledgeCatalogResize, handle.closest('th').getBoundingClientRect().width, { persist: false });
+      handle.setAttribute('aria-valuenow', String(width));
+      handle.setAttribute('aria-valuetext', `${width}픽셀`);
+    });
+    table.dataset.catalogSizing = 'fixed';
+  };
+
   const applyPanelWidth = (resizer, width, options = {}) => {
     const columnId = resizer.dataset.knowledgeCatalogResize;
     if (columnId) {
@@ -387,6 +399,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     const resizer = event.target.closest?.('[data-knowledge-resizer], [data-knowledge-catalog-resize]');
     if (!resizer || resizer.hidden || event.button !== 0) return;
     event.preventDefault();
+    prepareCatalogResize(resizer);
     resizer.focus();
     panelResizeState = {
       pointerId: event.pointerId,
@@ -737,6 +750,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     const panelResizer = event.target.closest?.('[data-knowledge-resizer], [data-knowledge-catalog-resize]');
     if (panelResizer && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
       event.preventDefault();
+      prepareCatalogResize(panelResizer);
       const direction = panelResizer.dataset.knowledgeResizer === 'context' ? -1 : 1;
       const delta = (event.key === 'ArrowRight' ? 16 : -16) * direction;
       const width = event.key === 'Home' ? Number(panelResizer.getAttribute('aria-valuemin'))
@@ -1053,8 +1067,12 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     }
     const contextOpenButton = event.target.closest('[data-knowledge-open-context]');
     if (contextOpenButton) {
-      layout.toggleDocumentInfo?.(!state.wikiDocumentInfoDrawerOpen);
+      const opening = !state.wikiDocumentInfoDrawerOpen;
+      layout.toggleDocumentInfo?.(opening);
       renderKnowledgeWorkbench();
+      focusKnowledgeControlAfterRender(() => host.querySelector(opening
+        ? '.knowledge-utility-drawer-head [data-knowledge-close-context]'
+        : '[data-knowledge-open-context]'));
       return;
     }
     const contextCloseButton = event.target.closest('[data-knowledge-close-context]');

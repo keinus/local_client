@@ -462,6 +462,8 @@ function buildLifecycleExpression() {
         return document.activeElement === control ? control : null;
       });
       addDataFocusEvidence.candidate = true;
+      // The focus check toggles the only candidate off; restore it before continuing.
+      document.querySelector('[data-knowledge-add-data-candidate="paste"]')?.click();
       document.querySelector('[data-knowledge-add-data-back]')?.click();
       await waitFor('add_data_review_back_focus', () => {
         const control = document.querySelector('[data-knowledge-add-data-mode="paste"]');
@@ -506,7 +508,7 @@ function buildLifecycleExpression() {
       addDataResult.click();
       const openedAddDataSource = await waitFor('add_data_source_opened', () => {
         const activeSourceNavigation = document.querySelector('[data-knowledge-open-sources].active[aria-current="page"]');
-        const detail = findByData('[data-wiki-source-body]', 'wikiSourceBody', addDataRawPath);
+        const detail = findByData('[data-wiki-markdown-doc]', 'wikiMarkdownDoc', addDataRawPath);
         const heading = document.querySelector('.wiki-source-read-header h2');
         return activeSourceNavigation && detail && document.activeElement === heading && String(heading?.textContent || '').trim() === addDataTitle
           ? { path: addDataRawPath, title: String(heading.textContent || '').trim(), headingFocused: true }
@@ -537,46 +539,29 @@ function buildLifecycleExpression() {
       const beforeRevision = sourceRevision(sourceBefore);
       const beforeHash = contentHash(sourceBefore);
       if (!beforeRevision || !beforeHash) throw new Error('source_optimistic_baseline_missing');
+      (await waitFor('source_edit_action', () => findByData('[data-wiki-edit-doc]', 'wikiEditDoc', rawPath))).click();
       const sourceEditor = await waitForStableElement(
         'stable_source_editor',
-        () => findByData('[data-wiki-source-body]', 'wikiSourceBody', rawPath)
+        () => document.getElementById('wikiDetailBody')
       );
 
       sourceEditor.value = initialBody + '\\n\\n' + savedMarker;
       sourceEditor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: savedMarker }));
       sourceEditor.dispatchEvent(new Event('change', { bubbles: true }));
       await wait(250);
-      const immediateSaveButton = findByData('[data-wiki-save-source-body]', 'wikiSaveSourceBody', rawPath);
-      if (!immediateSaveButton || immediateSaveButton.disabled) {
-        const immediateBadge = findByData('[data-wiki-source-dirty]', 'wikiSourceDirty', rawPath);
-        throw new Error('source_dirty_state:' + JSON.stringify({
-          editorConnected: sourceEditor.isConnected,
-          editorValueHasMarker: String(sourceEditor.value || '').includes(savedMarker),
-          currentEditorIsSame: findByData('[data-wiki-source-body]', 'wikiSourceBody', rawPath) === sourceEditor,
-          saveButtonCount: document.querySelectorAll('[data-wiki-save-source-body]').length,
-          saveDisabled: immediateSaveButton ? immediateSaveButton.disabled : null,
-          badgeCount: document.querySelectorAll('[data-wiki-source-dirty]').length,
-          badgeHidden: immediateBadge ? immediateBadge.hidden || immediateBadge.classList.contains('hidden') : null,
-          detailText: String(document.getElementById('knowledgeDetail')?.textContent || '').slice(0, 800)
-        }));
-      }
-      const dirtyState = await waitFor('source_dirty', () => {
-        const badge = findByData('[data-wiki-source-dirty]', 'wikiSourceDirty', rawPath);
-        const save = findByData('[data-wiki-save-source-body]', 'wikiSaveSourceBody', rawPath);
-        return save && !save.disabled ? { badgeVisible: Boolean(badge && !badge.hidden && !badge.classList.contains('hidden')) } : null;
+      const saveSource = await waitFor('source_save_enabled', () => {
+        const save = findByData('[data-wiki-save-doc]', 'wikiSaveDoc', rawPath);
+        return save && !save.disabled && String(document.getElementById('wikiDetailBody')?.value || '').includes(savedMarker) ? save : null;
       });
-      findByData('[data-wiki-save-source-body]', 'wikiSaveSourceBody', rawPath)?.click();
+      saveSource.click();
 
       markStep('wait_source_save');
       const sourceAfter = await waitFor('source_saved', async () => {
         const row = await appApi.wikiGetDoc({ path: rawPath });
         return sourceRevision(row) === beforeRevision + 1 && String(row?.body_markdown || '').includes(savedMarker) ? row : null;
       });
-      await waitFor('source_clean', () => {
-        const badge = findByData('[data-wiki-source-dirty]', 'wikiSourceDirty', rawPath);
-        const save = findByData('[data-wiki-save-source-body]', 'wikiSaveSourceBody', rawPath);
-        return (!badge || badge.hidden || badge.classList.contains('hidden')) && save && save.disabled;
-      });
+      await waitFor('source_read_after_save', () => !document.getElementById('wikiDetailBody') &&
+        String(findByData('[data-wiki-markdown-doc]', 'wikiMarkdownDoc', rawPath)?.textContent || '').includes(savedMarker));
 
       let staleSaveError = '';
       try {
@@ -749,6 +734,7 @@ function buildLifecycleExpression() {
       let searchInput = await waitFor('wiki_search_input', () => document.getElementById('wikiDocSearch'));
       searchInput.value = '__kb_lifecycle_no_match__';
       searchInput.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter' }));
       await waitFor('wiki_search_no_match_applied', () => (
         document.getElementById('wikiDocSearch') &&
         !findByData('[data-wiki-catalog-open]', 'wikiCatalogOpen', targetPath)
@@ -757,6 +743,7 @@ function buildLifecycleExpression() {
       searchInput = await waitFor('wiki_search_input_after_empty_result', () => document.getElementById('wikiDocSearch'));
       searchInput.value = String(appliedDoc?.title || 'KB Lifecycle UI Smoke');
       searchInput.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter' }));
       const filteredCatalogRow = await waitFor(
         'wiki_search_live_result',
         () => findByData('[data-wiki-catalog-open]', 'wikiCatalogOpen', targetPath)
@@ -766,6 +753,8 @@ function buildLifecycleExpression() {
       if (searchInput.value !== String(appliedDoc?.title || 'KB Lifecycle UI Smoke')) {
         throw new Error('wiki_search_draft_not_preserved');
       }
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowDown' }));
+      searchInput = document.getElementById('wikiDocSearch');
       searchInput.dispatchEvent(new KeyboardEvent('keydown', {
         bubbles: true,
         cancelable: true,
@@ -826,11 +815,13 @@ function buildLifecycleExpression() {
 
       const revisionUiAbsent = !document.querySelector('.wiki-revision-panel, [data-wiki-show-revisions], [data-wiki-restore-revision]');
 
+      document.querySelector('.knowledge-reader-maintenance > summary')?.click();
       const lintButtons = [...document.querySelectorAll('[data-wiki-run-lint]')]
         .filter((button) => String(button.dataset.wikiRunLint || '') === targetPath);
       lintButtons[lintButtons.length - 1]?.click();
       markStep('lint_panel');
       const lintPanel = await waitFor('lint_panel_open', () => document.querySelector('.wiki-lint-panel[open]'));
+      if (!document.querySelector('.knowledge-reader-maintenance[open]')) throw new Error('lint_result_hidden_in_maintenance');
       const lintSummary = String(lintPanel.querySelector('summary')?.textContent || '').trim();
       const readerContextTabCount = document.querySelectorAll('[data-knowledge-context-tab]').length;
 
@@ -844,11 +835,12 @@ function buildLifecycleExpression() {
       });
       const managementSelect = document.getElementById('wikiDetailManagementMode');
       const newWikiFormRendered = Boolean(
-        newWikiForm.pathInput.offsetParent &&
+        document.getElementById('wikiDetailTitle')?.offsetParent &&
         newWikiForm.bodyInput.offsetParent &&
-        newWikiForm.saveButton.offsetParent &&
-        managementSelect?.offsetParent
+        newWikiForm.saveButton.offsetParent
       );
+      document.querySelector('[data-wiki-editor-properties-toggle]')?.click();
+      await waitFor('new_wiki_properties_visible', () => document.getElementById('wikiDetailPath')?.offsetParent && document.getElementById('wikiDetailManagementMode')?.offsetParent);
 
       markStep('complete');
       window.confirm = originalConfirm;
@@ -861,7 +853,7 @@ function buildLifecycleExpression() {
         targetPath,
         beforeRevision,
         savedRevision: sourceRevision(sourceAfter),
-        sourceDirtyBadgeVisible: dirtyState.badgeVisible,
+        sourceEditedInExplicitForm: true,
         optimisticPayloadGuarded: staleSaveError.includes('raw_source_conflict'),
         reviewEvidence,
         searchEvidence,
@@ -1079,7 +1071,7 @@ async function main() {
     assert(result.reviewEvidence?.visibleMaterializeThinkingCount === 0 && result.reviewEvidence?.openMaterializeThinkingCount === 0,
       'LLM Wiki generation should not expose visible/open Thinking UI');
     assert(result.searchEvidence?.filteredBeforeEnter === true,
-      `Wiki search input should filter the catalog live: ${JSON.stringify(result.searchEvidence)}`);
+      `Wiki search submission should filter the catalog: ${JSON.stringify(result.searchEvidence)}`);
     assert(result.searchEvidence?.openedDuringComposition === false,
       `Wiki search must ignore IME composition Enter: ${JSON.stringify(result.searchEvidence)}`);
     assert(result.searchEvidence?.openedAfterEnter === true,
@@ -1159,12 +1151,14 @@ async function main() {
         let search = await waitFor('wiki_search', () => document.getElementById('wikiDocSearch'));
         search.value = 'KB Lifecycle UI';
         search.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+        search.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter' }));
         await waitFor('responsive_search_fixtures', () => document.querySelectorAll('[data-wiki-search-result]').length >= searchFixtureCount + 1);
         const immediateQuery = searchFixturePrefix + ' 18';
         const immediatePath = 'wiki/fixtures/kb-lifecycle-responsive-18.md';
         search = await waitFor('wiki_search_before_immediate_keyboard', () => document.getElementById('wikiDocSearch'));
         search.value = immediateQuery;
         search.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+        search.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter' }));
         await waitFor('immediate_query_results_rendered', () => {
           const rows = [...document.querySelectorAll('[data-wiki-search-result]')];
           return rows.length === 1 && String(rows[0]?.dataset?.wikiSearchResult || '') === immediatePath ? rows[0] : null;
@@ -1189,6 +1183,7 @@ async function main() {
         search = await waitFor('wiki_search_restore_broad_query', () => document.getElementById('wikiDocSearch'));
         search.value = 'KB Lifecycle UI';
         search.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+        search.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter' }));
         const row = await waitFor('target_row', () => [...document.querySelectorAll('[data-wiki-search-result]')]
           .find((node) => String(node.dataset.wikiSearchResult || '') === targetPath));
         row.click();
@@ -1268,8 +1263,8 @@ async function main() {
     assert(Number(readerEvidence?.keyboardResizeDelta || 0) === 16, `resizer keyboard step should be 16px: ${JSON.stringify(readerEvidence)}`);
     assert(readerEvidence?.commandBarLayout?.height === 70 && readerEvidence?.commandBarLayout?.minHeight === '70px',
       `Knowledge command bar must retain the 70px reference contract: ${JSON.stringify(readerEvidence?.commandBarLayout)}`);
-    assert(Number(readerEvidence?.commandBarLayout?.controlCount || 0) === 4 && Number(readerEvidence?.commandBarLayout?.topSpread || 0) <= 12,
-      `Knowledge command bar should expose navigation, search, metadata, and action groups in one compact row: ${JSON.stringify(readerEvidence?.commandBarLayout)}`);
+    assert(Number(readerEvidence?.commandBarLayout?.controlCount || 0) === 3 && Number(readerEvidence?.commandBarLayout?.topSpread || 0) <= 12,
+      `At 1440px, Knowledge keeps title, search, and actions in one row while compressing metadata: ${JSON.stringify(readerEvidence?.commandBarLayout)}`);
     assert(Number(readerEvidence?.commandBarLayout?.horizontalOverflow || 0) <= 1,
       `Knowledge command bar should not overflow horizontally: ${JSON.stringify(readerEvidence?.commandBarLayout)}`);
     assert(Number(readerEvidence?.horizontalOverflow || 0) <= 1 && readerEvidence?.revisionUiAbsent === true,

@@ -74,7 +74,7 @@ function createKnowledgeLayout(dependencies: any = {}) {
     const stage = Math.max(0, Number(options.stageWidth) || viewport);
     const wikiEditing = state.knowledgeTab !== 'raw' && ['edit', 'create'].includes(state.wikiEditorMode);
     const navigationDocked = viewport >= (wikiEditing ? 1180 : 900) && !state.wikiExplorerCollapsed;
-    const contextDocked = viewport >= 1180 && Boolean(options.hasContext);
+    const contextDocked = viewport >= 1180 && state.knowledgeSurface !== 'catalog' && Boolean(options.hasContext);
     const minimumContent = state.knowledgeTab === 'raw' ? 540 : wikiEditing ? 640 : 360;
     const widths = Object.fromEntries(Object.entries(KNOWLEDGE_PANEL_WIDTHS).map(([panel, settings]) => [panel, {
       width: clampPanelWidth(panel, state[settings.stateKey]), min: settings.min, max: settings.max
