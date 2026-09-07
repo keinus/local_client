@@ -21,7 +21,7 @@ function defaultRagSettings() {
     mcpSearchMaxServers: 4,
     mcpSearchMaxHits: 8,
     mcpSearchMaxLibrariesPerServer: 3,
-    mcpSearchTimeoutMs: 8000,
+    mcpSearchTimeoutMs: 1900,
     mcpSearchMaxCharsPerHit: 6000,
     reversePacking: true,
     contextCompactionEnabled: true,
@@ -74,7 +74,7 @@ function normalizeRagSettings(raw: any = {}) {
       1,
       8
     ),
-    mcpSearchTimeoutMs: clampInt(merged.mcpSearchTimeoutMs, defaults.mcpSearchTimeoutMs, 1000, 30000),
+    mcpSearchTimeoutMs: clampInt(merged.mcpSearchTimeoutMs, defaults.mcpSearchTimeoutMs, 100, 1900),
     mcpSearchMaxCharsPerHit: clampInt(
       merged.mcpSearchMaxCharsPerHit,
       defaults.mcpSearchMaxCharsPerHit,

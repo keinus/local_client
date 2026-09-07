@@ -480,7 +480,7 @@ Timeout, 사용자 취소, 잘못된 SSE, 연결 오류가 발생하면 현재 �
 | `mcpSearchEnabled` | `true` | 승인된 읽기 전용 MCP 데이터 검색을 Chat RAG에 포함 |
 | `mcpSearchMaxServers` | `4` | 한 요청에서 검색할 MCP server 상한 |
 | `mcpSearchMaxHits` | `8` | MCP hit 전역 상한. Wiki가 있으면 통합 Top-K의 약 1/3만 예약 |
-| `mcpSearchTimeoutMs` | `8000` | MCP discovery와 검색의 요청별 시간 상한 |
+| `mcpSearchTimeoutMs` | `1900` | MCP discovery와 검색의 요청별 시간 상한 (100~1900ms, 기존 큰 값도 1900ms로 제한) |
 | `mcpSearchMaxCharsPerHit` | `6000` | MCP 근거 한 건의 최대 문자 수 |
 | `reversePacking` | `true` | 최종 rendering 순서 |
 | `wiki.includeNeedsRefreshInRag` | `false` | `갱신 필요`/충돌 Wiki를 RAG에 포함하는 고급 호환 옵션. 일반 사용에는 권장하지 않음 |
@@ -836,9 +836,9 @@ MCP의 전체 tool/resource/prompt 기능은 Agentic에서 사용하고, 일반 
 
 앱은 MCP stdio 서버를 별도 utility process에서 장기 실행합니다. 앱 시작은 서버 warmup 완료를 기다리지 않으며, 활성 서버의 background discovery와 Private Airgap Docs package router compile을 시작합니다. 이 warmup은 검색 범위 metadata를 준비할 뿐 모든 Markdown 본문을 미리 읽지 않습니다. 진행 중 첫 요청이 오면 같은 시작 작업에 합류합니다. 준비된 연결은 Chat RAG, Agentic, 승인 replay, Admin 사이에서 공유되므로 두 번째 이후 요청은 일반적으로 프로세스 시작과 discovery 시간을 다시 내지 않습니다. Chat RAG에서는 MCP 조회와 Wiki 검색을 겹쳐 실행하므로 전체 retrieval 시간은 두 검색의 합보다 느린 branch에 가깝습니다. 요청 취소나 화면 작업 종료는 해당 scope만 닫고, 앱 종료·서버 비활성화·설정 변경·Admin reload만 실제 서버 전송을 닫습니다.
 
-일반 Chat은 새 Private Airgap Docs에서 질문당 빠른 `search_docs` 한 번을 우선 사용합니다. 패키지가 이 tool을 제공하지 않으면 기존 `list_libraries`/`query_docs` 방식으로 fallback하므로 legacy package도 계속 동작합니다. Private Docs에는 앱이 소유하는 2.5초 guard와 새 패키지가 소유하는 2초 내부 deadline이 적용됩니다. 패키지의 `partial=true`는 deadline 안에 수집된 bounded evidence가 불완전할 수 있지만 여전히 사용 가능하다는 뜻이므로, 반환된 근거는 citation budget을 통과하면 답변에 포함될 수 있습니다.
+일반 Chat은 새 Private Airgap Docs에서 질문당 빠른 `search_docs` 한 번을 우선 사용합니다. 패키지가 이 tool을 제공하지 않으면 기존 `list_libraries`/`query_docs` 방식으로 fallback하므로 legacy package도 계속 동작합니다. Private Docs에는 앱이 소유하는 공통 1900ms 검색 예산과 새 패키지가 소유하는 1700ms 내부 deadline이 적용됩니다. 패키지의 `partial=true`는 deadline 안에 수집된 bounded evidence가 불완전할 수 있지만 여전히 사용 가능하다는 뜻이므로, 반환된 근거는 citation budget을 통과하면 답변에 포함될 수 있습니다.
 
-Legacy Private Docs가 2.5초 guard에 걸리면 앱은 100ms 뒤 그 서버에만 recovery probe를 보냅니다. probe에도 응답하지 않을 때만 해당 MCP 연결 하나를 교체하고, 건강한 다른 MCP 서버와 Wiki 검색은 유지합니다. Trace의 `recovery_scheduled=true`는 이 legacy recovery probe가 예약됐다는 뜻이지 즉시 모든 MCP를 재시작했다는 뜻이 아닙니다.
+Legacy Private Docs가 1900ms guard에 걸리면 앱은 100ms 뒤 그 서버에만 recovery probe를 보냅니다. probe에도 응답하지 않을 때만 해당 MCP 연결 하나를 교체하고, 건강한 다른 MCP 서버와 Wiki 검색은 유지합니다. Trace의 `recovery_scheduled=true`는 이 legacy recovery probe가 예약됐다는 뜻이지 즉시 모든 MCP를 재시작했다는 뜻이 아닙니다.
 
 Admin > MCP 상태의 `warm/cold`, discovery ms, call ms, restart 횟수로 병목을 구분합니다. Chat RAG 상세 정보의 `MCP cold`는 프로세스 시작/discovery가 포함된 경우이고 `MCP warm`은 연결 재사용, `MCP timeout`은 요청 상한 초과입니다. Airgap trace의 `route_ms`, `ripgrep_ms`, `hydrate_ms`, `rank_ms`는 각각 범위 routing, ripgrep 후보 수집, Markdown 본문 적재, 최종 ranking 시간입니다. JSON 상세에서는 `airgap.timing_ms.route`, `ripgrep`, `hydrate`, `rank`로 표시됩니다. `selected`의 공개 library/scope ID는 실제로 검색한 범위이고, `candidate_count`는 찾은 후보 문서 수, `documents_read`는 hydrate 단계에서 실제로 읽은 문서 수입니다. MCP가 실패해도 일반 Chat은 Wiki-only 검색을 계속합니다. 설정의 env/args 및 stderr에 포함될 수 있는 비밀값은 상태와 trace에서 redaction됩니다.
 
@@ -1211,3 +1211,6 @@ current Wiki가 active generation에 모두 반영됐는지 먼저 확인하고 
 - raw source는 바로 답변에 쓰지 말고 Wiki page로 정리합니다.
 - UI 변경 후에는 관련 Playwright/CDP smoke를 우선 실행합니다.
 - 보안 기본값인 Electron sandbox와 context isolation은 약화하지 않습니다.
+
+
+로컬 Agentic의 언어 버전·검사 범위·검색 부분 결과 처리 기준: [docs/agentic-local-verification.md](docs/agentic-local-verification.md).

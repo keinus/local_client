@@ -544,7 +544,7 @@ async function main() {
   assert(privateCalls[0].toolName === 'search_docs', 'search_docs should win capability selection');
   assert(privateCalls[0].args.mode === 'fast', 'Chat should request fast mode');
   assert(privateCalls[0].args.max_results === 6, 'Chat hit budget should be sent as max_results');
-  assert(privateCalls[0].callOptions.timeoutMs === 2500 && privateCalls[0].callOptions.signal, 'production fast Private Docs should use the fixed 2,500ms guard and ignore ragConfig overrides');
+  assert(privateCalls[0].callOptions.timeoutMs === 1900 && privateCalls[0].callOptions.signal, 'production fast Private Docs should use the shared 1900ms guard');
   assert(!privateCalls.some((row) => row.toolName === 'list_libraries' || row.toolName === 'query_docs'), 'new package must skip legacy tools');
   assert(calls.some((call) => call.toolName === 'search_rules' && call.args.query.includes('strcpy')), 'SAST search_rules should receive the Chat query');
   assert(!calls.some((call) => call.toolName === 'start_security_review'), 'Chat RAG must never invoke mutating MCP tools');
@@ -711,7 +711,7 @@ async function main() {
     ],
     'legacy package should preserve exact query_docs arguments and token budgeting'
   );
-  assert(legacyCalls.every((row) => row.callOptions.timeoutMs === 2500 && row.callOptions.signal === legacyCalls[0].callOptions.signal), 'successful legacy calls should share the production 2,500ms guard');
+  assert(legacyCalls.every((row) => row.callOptions.timeoutMs === 1900 && row.callOptions.signal === legacyCalls[0].callOptions.signal), 'successful legacy calls should share the 1900ms guard');
   assert(legacyResult.hits.length === 2, 'legacy fallback should return non-empty evidence for both selected libraries');
   assert(legacyResult.hits.every((hit) => hit.source_uri.includes('/query_docs/')), 'legacy hits should preserve query_docs provenance');
   assert(legacyResult.trace.servers[0].airgap.mode === 'legacy', 'legacy trace should identify the fallback mode');

@@ -369,6 +369,26 @@ async function smokeEmbeddingHostTelemetry() {
   assert(recent.every((entry) => entry.coldStart === false && entry.modelLoadMs === 0 && entry.inferenceMs === 4), `warm inference timing mismatch: ${JSON.stringify(recent)}`);
   assert(embeddingHost.getEmbeddingHostRuntimeStatus(config)?.runtimeDevice === 'cpu', 'runtime status should remain available after telemetry recording');
 
+  const canceledActive = new AbortController();
+  const canceledQueued = new AbortController();
+  const keptIndex = embeddingHost.embedTextsWithHost(['active-index'], config, {
+    inputType: 'document', signal: canceledActive.signal
+  });
+  const expiredQuery = embeddingHost.embedTextsWithHost(['expired-query'], config, {
+    inputType: 'query', signal: canceledQueued.signal
+  });
+  const activeRejection = keptIndex.catch((err) => String(err.message));
+  const queueRejection = expiredQuery.catch((err) => String(err.message));
+  canceledQueued.abort();
+  canceledActive.abort();
+  assert(await activeRejection === 'embedding_request_aborted', 'active inference caller should detach on abort');
+  assert(await queueRejection === 'embedding_queue_canceled', 'expired queued query should be removed');
+  const afterCancellation = await embeddingHost.embedTextsWithHost(['after-cancel'], config, { inputType: 'query' });
+  assert(afterCancellation[0][0] === 'after-cancel'.length, 'host should remain usable without restarting the model');
+  assert(FakeEmbeddingProcess.instances.length === 1, 'search cancellation must not restart the resident model');
+  assert(!fakeWorker.messages.some((msg) => msg.texts?.[0] === 'expired-query'), 'expired query must never be dispatched');
+  assert(fakeWorker.messages.every((msg) => !Object.hasOwn(msg.options || {}, 'signal')), 'AbortSignal must not cross IPC');
+
   class FakeVectorDrainProcess extends EventEmitter {
     pid = 9300;
 
@@ -613,7 +633,8 @@ async function main() {
   }
 }
 
+const smokeKeepAlive = setInterval(() => {}, 1000);
 main().catch((err) => {
   console.error(`SMOKE FAIL: ${err.message}`);
-  process.exit(1);
-});
+  process.exitCode = 1;
+}).finally(() => clearInterval(smokeKeepAlive));

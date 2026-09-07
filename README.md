@@ -242,7 +242,7 @@ Admin > MCP의 서버별 `Chat RAG: On/Off`로 일반 Chat 검색에서만 서�
 
 MCP stdio 서버는 앱이 소유한 별도 utility process에서 관리됩니다. 앱 시작 뒤 활성 서버를 background warmup하고 Private Airgap Docs package router를 미리 compile하지만, Markdown 본문 전체를 미리 읽지는 않습니다. 같은 연결과 discovery cache를 Chat RAG, Agentic runtime, 승인 replay, Admin 상태/테스트가 공유합니다. Chat 또는 Agentic 요청이 끝나면 해당 요청 scope와 대기 중 호출만 취소하며 정상 MCP 서버 프로세스는 유지됩니다. 서버 설정이 바뀌거나 비활성화되면 변경된 서버만 다시 시작하고, Admin의 `Reload all`은 활성 서버를 명시적으로 다시 discovery합니다.
 
-Private Docs 검색에는 앱의 2.5초 guard와 패키지 내부의 2초 deadline이 따로 적용됩니다. 새 `search_docs`가 내부 deadline까지 모은 bounded evidence를 `partial`로 반환하면 사용할 수 있는 근거는 답변에 포함될 수 있습니다. 기존 legacy 서버가 앱 guard를 넘기면 100ms 뒤 응답 probe를 실행하고, 응답하지 않은 경우에만 그 서버 연결 하나를 교체합니다. 다른 MCP 연결과 Wiki 검색은 유지됩니다.
+Private Docs 검색에는 앱의 공통 1900ms 검색 예산과 새 패키지 내부의 1700ms deadline이 따로 적용됩니다. 새 `search_docs`가 내부 deadline까지 모은 bounded evidence를 `partial`로 반환하면 사용할 수 있는 근거는 답변에 포함될 수 있습니다. 기존 legacy 서버가 앱 guard를 넘기면 100ms 뒤 응답 probe를 실행하고, 응답하지 않은 경우에만 그 서버 연결 하나를 교체합니다. 다른 MCP 연결과 Wiki 검색은 유지됩니다.
 
 Chat RAG 상세 trace의 MCP 서버 행에는 `connection_reused`, `wait_ms`, `discovery_ms`, `tool_ms`, `restart_count`가 표시됩니다. Airgap 상세 timing의 `route_ms`, `ripgrep_ms`, `hydrate_ms`, `rank_ms`(JSON에서는 각각 `airgap.timing_ms.route`, `ripgrep`, `hydrate`, `rank`)는 범위 선택, 후보 검색, 본문 적재, 최종 정렬 시간을 뜻합니다. 선택된 scope ID와 `candidate_count`/`documents_read`는 router가 고른 공개 범위, 검색 후보 수, 실제 읽은 문서 수이며, `recovery_scheduled`는 legacy timeout 뒤 해당 연결의 100ms recovery probe가 예약됐음을 뜻합니다. `MCP warm`은 기존 연결과 discovery cache를 재사용한 요청, `MCP cold`는 시작 또는 discovery 비용을 낸 요청, `MCP timeout`은 요청 상한 초과입니다. Admin > MCP에서는 서버별 warm/cold 상태, 최근 discovery/call 시간, 재시작 횟수와 redaction된 마지막 오류를 확인할 수 있습니다.
 
@@ -672,3 +672,6 @@ Chat의 **내 지식 사용**을 켜면 저장된 지식과 허용된 검색 도
 검색 자료 수와 실시간 응답 표시는 **대화 설정 → 고급 설정**에 있습니다. ‘표준/넓게/좁게’는 검색에서 참고할 자료 수를 바꾸며 모델의 사고 수준이나 답변 길이를 변경하지 않습니다. 설정은 다음 질문부터 적용되고 새 대화에서도 이어서 사용합니다. 검색 진단 정보는 답변 본문 대신 **출처 → 검색 진단 정보**에서 확인할 수 있습니다.
 
 자세한 [채팅 기능 재검토와 화면 설계](docs/design/chat-redesign/README.md), 검증: `npm run smoke:chat-request-policy`, `npm run smoke:chat-focus-canvas`, `npm run smoke:chat-attachment-paste-ui`.
+
+
+로컬 Agentic의 언어 버전·검사 범위·검색 부분 결과 처리 기준: [docs/agentic-local-verification.md](docs/agentic-local-verification.md).

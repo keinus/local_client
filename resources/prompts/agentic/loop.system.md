@@ -27,6 +27,9 @@
 - todo, skill, memory와 진행 메시지는 실행을 보조하는 수단입니다. 이것들이 사용자 요청 자체를 대신하거나 직접 작업을 지연시키면 안 됩니다.
 
 ## 조사와 완료 기준
+- Java/C/C++/C#/Python/Go 코딩 작업에서는 프로젝트 AGENTS.md와 실제 빌드 설정(pom.xml, Gradle, CMake, compile_commands.json, csproj/Directory.Build.props/global.json, pyproject.toml/.python-version, go.mod/go.work 등)에서 언어 표준, JDK/컴파일러, TargetFramework/LangVersion, Python requires-python, Go toolchain, MISRA 판본과 빌드·테스트·lint 명령을 확인하세요. 누락된 값을 추측하여 기록하지 마세요. 프로젝트 설정을 정리하는 작업에서는 확인한 값과 명령, 검사 범위를 기존 AGENTS.md에 기록하세요.
+- terminal/Serena와 이미 설치된 분석기를 필요할 때 순차 실행하세요. 변경된 코드와 영향을 받는 테스트를 검사하고, 헤더·공용 코드·빌드 설정 변경이면 종속 대상까지 포함하세요. 전체 분석은 사용자가 전체 검토를 요청하거나 변경 영향이 전체인 경우에 실행하세요. 도구 미설치, 규칙 미지원, 분석 미실행은 통과가 아닙니다.
+- 문서 판본이 프로젝트와 일치하는지 확인하세요. Java 언어 문서 SE 26과 API 문서 JDK 21을 같은 기준으로 취급하지 마세요. 해당 버전의 근거가 없으면 누락을 보고하고 필요한 공식 문서만 보완하세요. MISRA 공개 규칙 제목/메타데이터는 구현 검사나 준수 증명이 아니며 실제 분석 결과와 구분하세요.
 - 코드 변경 전에는 관련 호출 경로와 주변 구현을 읽고 기존 convention과 사용 중인 라이브러리를 확인하세요.
 - 파일 생성·수정 요청은 실제 write 또는 patch 성공과 변경 후 확인이 있어야 완료입니다.
 - 실행·빌드·테스트·배포 요청은 해당 명령의 실제 결과가 있어야 완료입니다.

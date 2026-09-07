@@ -1,6 +1,6 @@
 /* eslint-disable no-console */
 const assert = require('node:assert/strict');
-const { summarize, evaluateEvidence, gatesFor, normalizeEvidence, shuffled } = require('./search-benchmark-metrics');
+const { summarize, aggregate, evaluateEvidence, gatesFor, normalizeEvidence, shuffled } = require('./search-benchmark-metrics');
 const { validateDataRoot, evidenceRows, measure } = require('./benchmark-wiki-search-runtime');
 
 async function main() {
@@ -29,6 +29,14 @@ async function main() {
   assert.equal(evaluateEvidence(testCase, stale).hit_at_5, false, 'stale metadata cannot restore truncated content');
   const success = await measure(testCase, 'warm', 1, async () => ({ hits: [good] }));
   assert.equal(success.complete_useful_within_1s, true);
+  const slow = { ...success, elapsed_ms: 1500, useful_within_1s: false, complete_useful_within_1s: false };
+  assert.equal(gatesFor([slow], 1, 1000).every_request_within_1000ms, false);
+  assert.equal(gatesFor([slow], 1, 2000).every_request_within_2000ms, true);
+  assert.equal(aggregate([slow], 2000).service_level.complete_useful_rate, 1);
+  assert.equal(aggregate([slow], 2000).complete_useful_within_1s, 0);
+  for (const change of [{ partial: true }, { error: true }, { timed_out: true }, { evidence_recall_at_5: .5 }, { elapsed_ms: 2001 }]) {
+    assert.equal(aggregate([{ ...slow, ...change }], 2000).service_level.complete_useful_rate, 0);
+  }
   const partial = await measure(testCase, 'warm', 1, async () => ({ hits: [good], partial: true }));
   assert.equal(partial.useful_within_1s, true);
   assert.equal(partial.complete_useful_within_1s, false);

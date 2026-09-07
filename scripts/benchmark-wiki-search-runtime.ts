@@ -126,9 +126,16 @@ async function runBenchmark(options) {
       if (!server) throw new Error('configured_enabled_mcp_server_required');
       if (server.autoApproveReadOnly !== true || server.type !== 'stdio') throw new Error('read_only_stdio_server_required');
       if (server.ragSearchEnabled === false) throw new Error('server_not_enabled_for_rag');
+      const packageRoot = options.mcpPackageRoot ? path.resolve(options.mcpPackageRoot) : '';
+      if (packageRoot && !fs.existsSync(path.join(packageRoot, 'private_mcp', 'airgap_docs', 'server.py'))) {
+        throw new Error('mcp_package_root_missing_server');
+      }
       // Launch only the selected existing documentation MCP; never start unrelated browser/code servers.
       agenticConfig = { ...config.agentic, mcp: { ...config.agentic.mcp, enabled: true, servers: [
-        { ...server, env: { ...(server.env || {}), PYTHONDONTWRITEBYTECODE: '1' } }
+        { ...server, ...(packageRoot ? { cwd: packageRoot } : {}), env: {
+          ...(server.env || {}), PYTHONDONTWRITEBYTECODE: '1',
+          ...(packageRoot ? { PYTHONPATH: packageRoot } : {})
+        } }
       ] } };
       host = createMcpProcessHost();
       const start = performance.now();
@@ -214,8 +221,8 @@ async function runBenchmark(options) {
   const first = rows.filter((row) => row.run === 0);
   const warm = rows.filter((row) => row.phase === 'warm');
   const checks: any = {
-    first_pass: gatesFor(first, fixture.cases.length),
-    warm: gatesFor(warm, fixture.cases.length * options.warmRuns),
+    first_pass: gatesFor(first, fixture.cases.length, options.latencyBudgetMs),
+    warm: gatesFor(warm, fixture.cases.length * options.warmRuns, options.latencyBudgetMs),
     lifecycle: {
       no_runner_or_shutdown_errors: shutdownErrors.length === 0,
       active_generation_unchanged: !usesWiki || Boolean(manifest && manifestAfter && manifest.generation === manifestAfter.generation)
@@ -226,13 +233,13 @@ async function runBenchmark(options) {
     slices[field] = {};
     for (const value of [...new Set(fixture.cases.map((row) => row[field]))]) {
       const subset = warm.filter((row) => row[field] === value);
-      slices[field][String(value)] = aggregate(subset);
-      checks[field + ':' + value] = gatesFor(subset, fixture.cases.filter((row) => row[field] === value).length * options.warmRuns);
+      slices[field][String(value)] = aggregate(subset, options.latencyBudgetMs);
+      checks[field + ':' + value] = gatesFor(subset, fixture.cases.filter((row) => row[field] === value).length * options.warmRuns, options.latencyBudgetMs);
     }
   }
   const failures = Object.entries(checks).flatMap(([group, gates]) => Object.entries(gates).filter(([_key, passed]) => !passed).map(([name]) => group + ':' + name));
   return {
-    schema_version: 2, success: failures.length === 0, failures, gates: checks,
+    schema_version: 3, success: failures.length === 0, failures, gates: checks,
     scope: options.mode === 'rag' ? 'client prepareRag: Wiki + selected MCP + final context packing; excludes HTTP/UI, worker dispatch, module bootstrap and LLM generation'
       : options.mode === 'mcp' ? 'client MCP host + stdio server + RAG adapter truncation; excludes Wiki/context packing/HTTP/UI'
       : 'Wiki search API with existing active generation; excludes MCP/context packing/HTTP/UI',
@@ -242,15 +249,16 @@ async function runBenchmark(options) {
       logical_cpus: os.cpus().length, total_memory_bytes: os.totalmem(), free_memory_bytes: os.freemem(), node: process.version, electron: process.versions.electron || null },
     settings: { mode: options.mode, warm_runs: options.warmRuns, seed: options.seed, top_k: options.topK, evaluation_top_k: 5,
       context_tokens: options.contextTokens, server_id: usesMcp ? options.serverId : null, mcp_max_hits: config.rag.mcpSearchMaxHits,
-      request_limit_ms: 1000, watchdog_ms: 15000, concurrency: 1, embedding_model: config.wiki.embeddingModel,
+      mcp_package_root_override: options.mcpPackageRoot || null,
+      request_limit_ms: options.latencyBudgetMs, watchdog_ms: 15000, concurrency: 1, embedding_model: config.wiki.embeddingModel,
       embedding_device: config.wiki.embeddingDevice, search_sync_mode: 'manual', rebuild: false },
     fixture: { path: path.resolve(options.cases), version: fixture.version, sha256: fixture.sha256, case_count: fixture.cases.length },
     corpus: { generation_before: manifest?.generation || null, generation_after: manifestAfter?.generation || null,
       manifest_before: manifest, manifest_after: manifestAfter,
       gold_presence: 'not pre-read: missing corpus evidence remains a scored failure; inspect sample paths' },
     mcp_host_configure_ms: configMs, first_search: rows[0] || null,
-    first_pass: aggregate(first), warm: aggregate(warm), slices,
-    per_case: Object.fromEntries(fixture.cases.map((row) => [row.id, aggregate(warm.filter((sample) => sample.id === row.id))])),
+    first_pass: aggregate(first, options.latencyBudgetMs), warm: aggregate(warm, options.latencyBudgetMs), slices,
+    per_case: Object.fromEntries(fixture.cases.map((row) => [row.id, aggregate(warm.filter((sample) => sample.id === row.id), options.latencyBudgetMs)])),
     samples: rows, runner_errors: shutdownErrors,
     resources: { ...resources, usage: process.resourceUsage(),
       scope: 'benchmark Node/Electron process only; excludes MCP, ripgrep, embedding children and GPU; resourceUsage.maxRSS is OS peak in KiB' }
@@ -269,6 +277,8 @@ async function main() {
   const options = {
     dataRoot: argValue('data-root'), cases: argValue('cases'), mode, scenario,
     serverId: argValue('server-id', 'private_airgap_docs'), warmRuns: integerArg('warm-runs', 5, 1, 20),
+    mcpPackageRoot: argValue('mcp-package-root', ''),
+    latencyBudgetMs: integerArg('latency-budget-ms', 2000, 1000, 2000),
     seed: integerArg('seed', 20260905, 0, 2147483647), topK: integerArg('top-k', 20, 5, 100),
     contextTokens: integerArg('context-tokens', 32768, 8192, 1048576)
   };

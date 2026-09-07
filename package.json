@@ -1,6 +1,6 @@
 {
   "name": "personal-archive-desktop",
-  "version": "0.6.37",
+  "version": "0.6.38",
   "private": true,
   "description": "Private Archive desktop app for local private knowledge and cited RAG",
   "main": "build/main.js",
@@ -223,6 +223,7 @@
     "benchmark:wiki-search-fusion": "npm run build && node build/scripts/run-electron-node.js build/scripts/benchmark-wiki-search-fusion.js",
     "benchmark:wiki-search-runtime": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/benchmark-wiki-search-runtime.js",
     "smoke:search-benchmark": "npm run build:node && node build/scripts/smoke-search-benchmark.js",
+    "smoke:search-deadline": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-search-deadline.js",
     "smoke:wiki-export": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-export.js",
     "smoke:wiki-kb-zip": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-kb-zip.js",
     "smoke:packaged-lancedb-deps": "npm run build:node && node build/scripts/smoke-packaged-lancedb-deps.js",

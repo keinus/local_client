@@ -69,6 +69,7 @@ function elapsedMs(startedAt, completedAt = performance.now()) {
 function sanitizeOptions(options: any = {}) {
   const out: any = {};
   for (const [key, value] of Object.entries(asObject(options))) {
+    if (key === 'signal') continue; // AbortSignal stays in the host, never IPC.
     if (typeof value === 'function') continue;
     out[key] = value;
   }
@@ -241,6 +242,7 @@ function getEmbeddingHostTelemetry(config: any = null) {
 
 function rejectRequest(request, err, outcome = 'error', workerTimings: any = {}, statusKey = '') {
   if (!request) return;
+  request.detachAbort?.();
   if (request.timer) clearTimeout(request.timer);
   recordEmbeddingHostTelemetry(request, outcome, workerTimings, err, statusKey);
   request.reject(err);
@@ -309,6 +311,7 @@ function handleProcessMessage(state, rawMessage) {
   const current = activeRequest;
   if (!current || String(msg.requestId || '') !== current.id) return;
   if (current.timer) clearTimeout(current.timer);
+  current.detachAbort?.();
   activeRequest = null;
   if (msg.type === 'embedded') {
     rememberRuntimeStatus(current.config, msg.runtimeStatus || {}, msg.statusKey || '');
@@ -397,6 +400,8 @@ function drainQueue() {
 }
 
 function embedTextsWithHost(texts, config: any = {}, options: any = {}) {
+  const signal = options.signal;
+  if (signal?.aborted) return Promise.reject(new Error('embedding_request_aborted'));
   if (hostState !== 'running') {
     return Promise.reject(new Error('embedding_host_shutting_down'));
   }
@@ -410,7 +415,7 @@ function embedTextsWithHost(texts, config: any = {}, options: any = {}) {
   delete cleanOptions.hostReturnTelemetry;
   return new Promise((resolve, reject) => {
     const enqueuedAt = performance.now();
-    const request = {
+    const request: any = {
       id: `embedding_${++requestSeq}`,
       seq: requestSeq,
       kind,
@@ -430,6 +435,20 @@ function embedTextsWithHost(texts, config: any = {}, options: any = {}) {
       resolve,
       reject
     };
+    const onAbort = () => {
+      const position = queue.indexOf(request);
+      if (position >= 0) {
+        queue.splice(position, 1);
+        rejectRequest(request, new Error('embedding_queue_canceled'), 'queue_canceled');
+      } else if (activeRequest === request) {
+        // Native inference cannot be preempted. Detach this caller while retaining
+        // the single active job and its watchdog; do not restart the model.
+        request.detachAbort();
+        reject(new Error('embedding_request_aborted'));
+      }
+    };
+    request.detachAbort = () => signal?.removeEventListener?.('abort', onAbort);
+    signal?.addEventListener?.('abort', onAbort, { once: true });
     queue.push(request);
     drainQueue();
   });

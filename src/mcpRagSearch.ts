@@ -16,7 +16,8 @@ const DATA_SEARCH_TOOL_NAMES = new Set([
 const DATA_SERVER_NAME_PATTERN = /(?:docs?|documents?|knowledge|reference|rules?|sast|catalog|library|libraries|corpus|data)/i;
 const MAX_AIRGAP_SELECTED_ROWS_INSPECTED = 16;
 const PRIVATE_AIRGAP_DOCS_SERVER_ID = 'private_airgap_docs';
-const PRIVATE_DOCS_TIMEOUT_MS = 2500;
+const { searchDeadline, SEARCH_BUDGET_MS } = require('./searchBudget');
+const PRIVATE_DOCS_TIMEOUT_MS = SEARCH_BUDGET_MS;
 const TEST_TIMING_MIN_MS = 10;
 const TEST_TIMING_MAX_MS = 500;
 const LOCAL_PRIVATE_DOCS_TIMEOUT = Symbol('local_private_docs_timeout');
@@ -316,7 +317,9 @@ function mcpResultToHits({ server, toolName, payload, maxCharsPerHit }) {
   return rows.map((row, index) => {
     const value = asObject(row);
     const rowId = stableRowId(row, index);
-    const text = rowText(row).slice(0, maxCharsPerHit).trim();
+    const version = String(value.library_version || '').replace(/[\r\n]/g, ' ').slice(0, 120);
+    const versionPrefix = version ? `[Documentation version: ${version}]\n` : '';
+    const text = (versionPrefix + rowText(row)).slice(0, maxCharsPerHit).trim();
     const sectionPath = String(value.heading_path || value.headingPath || value.section_path || value.sectionPath || '').trim();
     return {
       kind: 'doc',
@@ -546,7 +549,7 @@ function normalizedSettings(ragConfig: any = {}) {
     maxServers: clampInt(ragConfig.mcpSearchMaxServers, 4, 1, 10),
     maxHits: clampInt(ragConfig.mcpSearchMaxHits, 8, 1, 30),
     maxLibrariesPerServer: clampInt(ragConfig.mcpSearchMaxLibrariesPerServer, 3, 1, 8),
-    timeoutMs: clampInt(ragConfig.mcpSearchTimeoutMs, 8000, 1000, 30000),
+    timeoutMs: clampInt(ragConfig.mcpSearchTimeoutMs, SEARCH_BUDGET_MS, 100, SEARCH_BUDGET_MS),
     maxCharsPerHit: clampInt(ragConfig.mcpSearchMaxCharsPerHit, 6000, 500, 20000)
   };
 }
@@ -571,6 +574,7 @@ async function searchMcpRagHits(options: any = {}) {
   const query = String(options.query || '').trim();
   const ragConfig = asObject(options.ragConfig);
   const settings = normalizedSettings(ragConfig);
+  settings.timeoutMs = Math.max(1, Math.min(settings.timeoutMs, searchDeadline(options.deadlineMs) - Date.now()));
   const privateDocsTimeoutMs = directTestTiming(options, 'privateDocsTimeoutMs', PRIVATE_DOCS_TIMEOUT_MS);
   const legacyRecoveryGraceMs = directTestTiming(options, 'legacyRecoveryGraceMs', 100);
   const legacyRecoveryProbeMs = directTestTiming(options, 'legacyRecoveryProbeMs', 100);
@@ -727,6 +731,7 @@ async function prepareMcpRagPayload(payload: any = {}, options: any = {}) {
     ragConfig: payload.ragConfig,
     agenticConfig: payload.agenticConfig,
     signal: options.signal,
+    deadlineMs: options.deadlineMs,
     createMcpClient: options.createMcpClient,
     createManager: options.createManager
   });

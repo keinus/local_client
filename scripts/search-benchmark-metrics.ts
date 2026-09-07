@@ -13,6 +13,7 @@ function summarize(values) {
     p50_ms: percentile(.5), p95_ms: percentile(.95), p99_ms: percentile(.99),
     max_ms: ordered.length ? ordered[ordered.length - 1] : null,
     over_1000ms: ordered.filter((value) => value > 1000).length,
+    over_2000ms: ordered.filter((value) => value > 2000).length,
     p99_sample_warning: ordered.length < 100
   };
 }
@@ -77,26 +78,30 @@ function evaluateEvidence(testCase, hits) {
   };
 }
 
-function aggregate(rows): any {
+function aggregate(rows, latencyBudgetMs = 1000): any {
   const rate = (key) => rows.length ? rows.reduce((sum, row) => sum + Number(row[key] || 0), 0) / rows.length : null;
+  const useful = (row) => !row.error && !row.timed_out && row.evidence_recall_at_5 === 1 && row.elapsed_ms <= latencyBudgetMs;
   return {
     latency: summarize(rows.map((row) => row.elapsed_ms)),
+    service_level: { budget_ms: latencyBudgetMs, over_budget: rows.filter((row) => row.elapsed_ms > latencyBudgetMs).length,
+      useful_rate: rows.length ? rows.filter(useful).length / rows.length : null,
+      complete_useful_rate: rows.length ? rows.filter((row) => useful(row) && !row.partial).length / rows.length : null },
     ...Object.fromEntries(['hit_at_1', 'hit_at_5', 'mrr_at_5', 'evidence_recall_at_5', 'error', 'empty', 'partial', 'timed_out',
       'useful_within_1s', 'complete_useful_within_1s'].map((key) => [key, rate(key)]))
   };
 }
 
-function gatesFor(rows, expectedCount) {
-  const summary = aggregate(rows);
+function gatesFor(rows, expectedCount, latencyBudgetMs = 1000) {
+  const summary = aggregate(rows, latencyBudgetMs);
   return {
     all_samples_recorded: rows.length === expectedCount && expectedCount > 0,
-    every_request_within_1000ms: rows.length > 0 && rows.every((row) => row.elapsed_ms <= 1000),
+    ['every_request_within_' + latencyBudgetMs + 'ms']: rows.length > 0 && rows.every((row) => row.elapsed_ms <= latencyBudgetMs),
     no_errors_or_timeouts: rows.length > 0 && rows.every((row) => !row.error && !row.timed_out),
     hit_at_5_at_least_90pct: summary.hit_at_5 >= .90,
     evidence_recall_at_least_90pct: summary.evidence_recall_at_5 >= .90,
     mrr_at_5_at_least_75pct: summary.mrr_at_5 >= .75,
     partial_rate_at_most_10pct: summary.partial != null && summary.partial <= .10,
-    complete_useful_within_1s_at_least_90pct: summary.complete_useful_within_1s >= .90
+    ['complete_useful_within_' + latencyBudgetMs / 1000 + 's_at_least_90pct']: summary.service_level.complete_useful_rate >= .90
   };
 }
 

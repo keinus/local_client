@@ -1,5 +1,6 @@
 const { buildRagResult } = require('./workers/ragWorker');
 const { prepareMcpRagPayload } = require('./mcpRagSearch');
+const { searchDeadline } = require('./searchBudget');
 
 function createRagAbortError(reason = 'rag_prepare_aborted') {
   const err: any = new Error(String(reason || 'rag_prepare_aborted'));
@@ -33,11 +34,15 @@ async function prepareRag(workerData, options: any = {}) {
   if (signal?.aborted) throw createRagAbortError(signal.reason || abortReason);
 
   const startedAt = Date.now();
+  const deadlineMs = searchDeadline(options.deadlineMs);
   const externalPayloadPromise = prepareMcpRagPayload(workerData, {
     signal,
+    deadlineMs,
     createMcpClient: options.createMcpClient
   });
   const result = await buildRagResult(workerData, {
+    signal,
+    deadlineMs,
     externalPayloadPromise,
     ...(typeof options.searchWikiDocs === 'function' ? { searchWikiDocs: options.searchWikiDocs } : {})
   });

@@ -1138,6 +1138,9 @@ function matchedChunkRows(candidate, fetchedRows, head, maxChunks) {
 
 async function searchWikiLanceHybrid(dataRoot, input: any = {}, config: any = {}) {
   const totalStartedAt = performance.now();
+  const { searchDeadline, withinSearchBudget, ANN_RESERVE_MS } = require('./searchBudget');
+  const deadlineMs = searchDeadline(input.deadlineMs);
+  const bounded = (fn, reserve = 0) => withinSearchBudget(fn, deadlineMs - reserve, input.signal);
   const queryText = String(input.query || '').trim().slice(0, 4000);
   const limit = Math.max(1, Math.min(100, Number(input.limit || 20)));
   const cfg = normalizeSearchConfig(config);
@@ -1150,7 +1153,8 @@ async function searchWikiLanceHybrid(dataRoot, input: any = {}, config: any = {}
   if (!queryText) return input.debug === true ? { hits: [], debug: { backend: 'lance_hybrid', candidateCounts: {}, timings } } : [];
 
   const manifestStartedAt = performance.now();
-  const manifest = await readActiveWikiSearchManifest(dataRoot, config);
+  const manifestResult = await timedCall(() => bounded(() => readActiveWikiSearchManifest(dataRoot, config)));
+  const manifest = manifestResult.error ? null : manifestResult.value;
   timings.manifest_ms = performance.now() - manifestStartedAt;
   if (!manifest) {
     timings.total_ms = performance.now() - totalStartedAt;
@@ -1158,7 +1162,7 @@ async function searchWikiLanceHybrid(dataRoot, input: any = {}, config: any = {}
       backend: 'lance_hybrid', schemaVersion: WIKI_SEARCH_SCHEMA_VERSION, generation: 0,
       candidateCounts: { ann: 0, bm25: 0, ngram: 0, exact: 0, graph: 0, merged: 0, headValidated: 0, returned: 0 },
       timings,
-      sourceWarnings: [{ channel: 'index', code: 'wiki_search_index_not_ready' }]
+      sourceWarnings: [{ channel: 'index', code: manifestResult.error ? 'wiki_search_budget_exhausted' : 'wiki_search_index_not_ready' }]
     };
     return input.debug === true ? { hits: [], debug } : [];
   }
@@ -1171,17 +1175,22 @@ async function searchWikiLanceHybrid(dataRoot, input: any = {}, config: any = {}
   const annLimit = Math.max(limit, Math.min(candidateLimit * 3, Number(input.annLimit || input.semanticLimit || cfg.annLimit)));
   timings.query_prepare_ms = performance.now() - prepareStartedAt;
 
-  const bm25Promise = timedCall(() => searchWikiBm25Chunks(dataRoot, queryText, {
+  const bm25Promise = timedCall(() => bounded(() => searchWikiBm25Chunks(dataRoot, queryText, {
     tableName: manifest.chunks_table, filter: filterState.predicate, limit: bm25Limit
-  }));
-  const ngramPromise = timedCall(() => searchWikiNgramChunks(dataRoot, queryText, {
+  }), ANN_RESERVE_MS));
+  const ngramPromise = timedCall(() => bounded(() => searchWikiNgramChunks(dataRoot, queryText, {
     tableName: manifest.chunks_table, filter: filterState.predicate, limit: ngramLimit
-  }));
+  }), ANN_RESERVE_MS));
   const annPromise = cfg.annEnabled && input.ann !== false && input.semantic !== false && !filterState.rawOnly && manifest.vectors_table && isWikiEmbeddingEnabled(cfg)
-    ? timedCall(async () => {
+    ? timedCall(() => bounded(async (signal) => {
         const embeddingStartedAt = performance.now();
-        const [vector] = await embedTexts([queryText], cfg, { inputType: 'query' });
-        timings.embedding_ms = performance.now() - embeddingStartedAt;
+        let vector;
+        try {
+          [vector] = await embedTexts([queryText], cfg, { inputType: 'query', signal });
+        } finally {
+          timings.embedding_ms = performance.now() - embeddingStartedAt;
+        }
+        if (signal.aborted) throw signal.reason;
         const annStartedAt = performance.now();
         const rows = await searchWikiAnnChunks(dataRoot, vector, {
           tableName: manifest.vectors_table,
@@ -1192,7 +1201,7 @@ async function searchWikiLanceHybrid(dataRoot, input: any = {}, config: any = {}
         });
         timings.ann_ms = performance.now() - annStartedAt;
         return rows;
-      })
+      }, ANN_RESERVE_MS))
     : Promise.resolve({ value: [], ms: 0, error: null });
   const [bm25Result, ngramResult, annResult] = await Promise.all([bm25Promise, ngramPromise, annPromise]);
   timings.bm25_ms = bm25Result.ms;
@@ -1218,13 +1227,13 @@ async function searchWikiLanceHybrid(dataRoot, input: any = {}, config: any = {}
 
   let graphRows = [];
   if (cfg.graphEnabled && input.graph !== false && !filterState.rawOnly && ranked.length) {
-    const graphResult = await timedCall(() => searchWikiGraphCandidates(dataRoot, ranked, {
+    const graphResult = await timedCall(() => bounded(() => searchWikiGraphCandidates(dataRoot, ranked, {
       tableName: manifest.edges_table,
       headsTable: manifest.heads_table,
       seedLimit: cfg.graphSeedLimit,
       perSeedLimit: cfg.graphPerSeedLimit,
       totalLimit: cfg.graphTotalLimit
-    }));
+    }), 80));
     timings.graph_ms = graphResult.ms;
     graphRows = graphResult.value || [];
     if (graphResult.error) warnings.push({ channel: 'graph', code: 'graph_unavailable', error: graphResult.error.message });
@@ -1236,7 +1245,9 @@ async function searchWikiLanceHybrid(dataRoot, input: any = {}, config: any = {}
   timings.final_rrf_ms = performance.now() - finalRrfStartedAt;
 
   const headStartedAt = performance.now();
-  const heads = await readWikiSearchHeads(dataRoot, ranked.map((row) => row.doc_id), { tableName: manifest.heads_table });
+  const headResult = await timedCall(() => bounded(() => readWikiSearchHeads(dataRoot, ranked.map((row) => row.doc_id), { tableName: manifest.heads_table })));
+  const heads = headResult.value || [];
+  if (headResult.error) warnings.push({ channel: 'head', code: 'head_validation_unavailable', error: headResult.error.message });
   const headById = new Map<any, any>(heads.map((row) => [String(row.doc_id || ''), row]));
   const validated = ranked.filter((candidate) => {
     const head = headById.get(String(candidate.doc_id || ''));
@@ -1247,9 +1258,12 @@ async function searchWikiLanceHybrid(dataRoot, input: any = {}, config: any = {}
   timings.head_validate_ms = performance.now() - headStartedAt;
 
   const fetchStartedAt = performance.now();
-  const fetched = await fetchWikiSearchHitChunks(dataRoot, validated, headById, {
+  const fetchResult = await timedCall(() => bounded(() => fetchWikiSearchHitChunks(dataRoot, validated, headById, {
     tableName: manifest.chunks_table, maxChunksPerDoc: cfg.maxChunksPerDoc
-  });
+  })));
+  const fetched = fetchResult.error
+    ? { rows: [], warnings: [{ channel: 'fetch', code: 'chunk_fetch_unavailable' }] }
+    : fetchResult.value;
   warnings.push(...fetched.warnings);
   const hits = validated.map((candidate) => {
     const head = headById.get(String(candidate.doc_id || ''));

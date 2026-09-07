@@ -376,7 +376,7 @@ function main() {
   });
   assert(mcpRagClamped.mcpSearchMaxServers === 10, 'MCP RAG server fan-out should clamp');
   assert(mcpRagClamped.mcpSearchMaxHits === 30, 'MCP RAG evidence count should clamp');
-  assert(mcpRagClamped.mcpSearchTimeoutMs === 30000, 'MCP RAG timeout should clamp');
+  assert(mcpRagClamped.mcpSearchTimeoutMs === 1900, 'MCP RAG timeout should fit the shared retrieval budget');
   assert(mcpRagClamped.mcpSearchMaxCharsPerHit === 20000, 'MCP RAG hit size should clamp');
   const promptBudgetOverMax = normalizeRagSettings({ upstreamMaxBytes: MAX_UPSTREAM_MAX_BYTES + 1 });
   assert(

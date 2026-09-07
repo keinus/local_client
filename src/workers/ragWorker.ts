@@ -66,7 +66,7 @@ function docHitScore(hit) {
   return Number.isFinite(value) && value > 0 ? value : 0;
 }
 
-function mergeExternalDocHits(wikiDocHits, externalDocHits, safeDocTopK, ragConfig: any = {}) {
+function mergeExternalDocHits(wikiDocHits, externalDocHits, safeDocTopK, ragConfig: any = {}, query = '') {
   const wiki = Array.isArray(wikiDocHits) ? wikiDocHits : [];
   const external = (Array.isArray(externalDocHits) ? externalDocHits : [])
     .filter((hit) => String(hit?.text || hit?.retrieval_text || '').trim())
@@ -79,16 +79,28 @@ function mergeExternalDocHits(wikiDocHits, externalDocHits, safeDocTopK, ragConf
     : Math.min(external.length, limit);
   if (!externalQuota) return wiki.slice(0, limit);
   const selectedWiki = wiki.slice(0, Math.max(0, limit - externalQuota));
-  const topWikiScore = selectedWiki.reduce((max, hit) => Math.max(max, docHitScore(hit)), 0);
-  const selectedExternal = external.slice(0, externalQuota).map((hit, index) => {
-    const relative = Math.max(0.62, 0.9 - index * 0.035);
-    const score = topWikiScore > 0 ? Math.max(0.012, topWikiScore * relative) : Math.max(0.1, 1 - index * 0.035);
-    return {
-      ...hit,
-      score
-    };
-  });
-  return [...selectedWiki, ...selectedExternal];
+  const selectedExternal = external.slice(0, externalQuota);
+  // A literal code identifier in delivered evidence breaks the source-order tie.
+  // This is bounded lexical matching, symmetric between Wiki and MCP. With no
+  // identifier evidence, preserve the historical ordering and all source quotas.
+  const identifiers = Array.from(new Set((String(query).slice(0, 4000).match(
+    /[A-Za-z_]\w*(?:(?:::|\.)[A-Za-z_]\w*)+|[A-Za-z][\w]*_[\w]+|[A-Z]+[a-z][A-Za-z0-9]*|[a-z]+[A-Z][A-Za-z0-9]*/g
+  ) || []).flatMap((word) => word.split(/::|\./)).map((word) => word.toLowerCase())
+    .filter((word) => !['java', 'jdk', 'python', 'go', 'csharp', 'std'].includes(word)))).slice(0, 12);
+  const coverage = (hit) => {
+    const body = String(hit?.text || hit?.retrieval_text || '').slice(0, 8000).toLowerCase();
+    return identifiers.filter((term) => new RegExp('\\b' + term + '\\b').test(body)).length;
+  };
+  const externalFirst = coverage(selectedExternal[0]) > coverage(selectedWiki[0]);
+  // Scores from independent engines have different scales. Preserve each
+  // engine's ordering and the existing quota, then interleave by source rank.
+  const combined = [];
+  for (let rank = 0; rank < Math.max(selectedWiki.length, selectedExternal.length); rank += 1) {
+    for (const hit of externalFirst ? [selectedExternal[rank], selectedWiki[rank]] : [selectedWiki[rank], selectedExternal[rank]]) {
+      if (hit) combined.push({ ...hit, score: 1 / (60 + combined.length + 1) });
+    }
+  }
+  return combined;
 }
 
 
@@ -295,6 +307,8 @@ async function buildRagResult(inputPayload, options: any = {}) {
         limit: safeDocTopK,
         includeRaw: false,
         includeSystem: false,
+        signal: options.signal,
+        deadlineMs: options.deadlineMs,
         debug: true
       }, { wiki: wikiConfig })
     : []
@@ -342,7 +356,7 @@ async function buildRagResult(inputPayload, options: any = {}) {
   const mapStartedAt = Date.now();
   const wikiDocHits = wikiRows.map(wikiDocToDocHit).filter((hit) => hit.text);
   const externalDocHits = Array.isArray(externalPayload.externalDocHits) ? externalPayload.externalDocHits : [];
-  const docHits = mergeExternalDocHits(wikiDocHits, externalDocHits, safeDocTopK, ragConfig);
+  const docHits = mergeExternalDocHits(wikiDocHits, externalDocHits, safeDocTopK, ragConfig, queryForRetrieval);
   const mcpSearchTrace = externalPayload.mcpSearchTrace && typeof externalPayload.mcpSearchTrace === 'object'
     ? externalPayload.mcpSearchTrace
     : {};
@@ -435,6 +449,9 @@ async function buildRagResult(inputPayload, options: any = {}) {
       ...contextPackage.trace,
       search_candidate_limit: Number(searchDebug?.candidateLimit || 0),
       search_candidate_counts: traceBase.searchCandidateCounts,
+      search_source_warnings: searchDebug?.sourceWarnings || [],
+      retrieval_partial: Boolean(searchDebug?.sourceWarnings?.length || mcpSearchTrace.error_count
+        || mcpSearchTrace.servers?.some((server) => server.airgap?.partial || server.airgap?.timed_out)),
       mcp_search: mcpSearchTrace,
       timings
     }
@@ -499,7 +516,8 @@ async function postRagResult(payload, requestId = '') {
 }
 
 module.exports = {
-  buildRagResult
+  buildRagResult,
+  mergeExternalDocHits
 };
 
 if (!isMainThread) {

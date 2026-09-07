@@ -19,6 +19,12 @@
 ## 테스트 지침
 이 저장소는 별도 테스트 프레임워크보다 실행 가능한 스모크 스크립트를 중심으로 검증합니다. 새 검증은 `scripts/smoke-<area>.ts` 형식으로 추가하고, 실패 시 비정상 종료 코드와 `SMOKE FAIL:` 메시지를 남기세요. IPC, provider 동작, 설정 검증, 인덱싱, 보안 관련 시작 로직을 바꿀 때는 해당 영역의 스모크 테스트를 함께 추가하거나 갱신해야 합니다.
 
+## 로컬 코딩 검증 프로필
+- 이 앱의 구현 기준은 `tsconfig.json`의 TypeScript, ES2022, CommonJS다. Java/C/C++/C#/Python/Go 및 MISRA는 검색·Agentic이 지원할 대상이며 이 저장소 자체의 빌드 표준이 아니다.
+- Node 코드 빌드: `npm.cmd run build:node`. 검색 판정: `npm.cmd run smoke:search-benchmark`. 검색 시간 예산/부분 결과: `npm.cmd run smoke:search-deadline`.
+- MCP/RAG/임베딩 호스트를 변경하면 관련 `smoke:mcp-rag`, `smoke:wiki-rag-worker`, `smoke:agentic-rag`, `smoke:embedding-host-rpc`를 확인한다. 공용 검색·설정 변경은 모든 호출 경로의 영향 범위를 포함한다.
+- 다른 Java/C/C++/C#/Python/Go 프로젝트를 작업할 때는 해당 프로젝트 AGENTS.md에 실제 빌드 설정에서 확인한 언어 버전, MISRA 판본, 빌드/테스트/lint 명령과 검사 범위를 기록한다. 분석기는 이미 설치된 도구를 필요할 때 순차 실행한다. 세부 기준은 `docs/agentic-local-verification.md`를 따른다.
+
 ## 커밋 및 PR 지침
 최근 히스토리는 `feat:`, `feat(scope):`, `refactor:`, `docs:`, `chore:` 형식이 주류이므로 같은 규칙을 유지하고 명령형 요약을 사용하세요. PR에는 변경된 동작, 검증에 사용한 명령, 관련 이슈를 포함하고, 렌더러 UI 변경이면 스크린샷을 첨부하세요. 스모크 테스트에 필요한 환경 변수나 로컬 서비스가 있다면 본문에 명확히 적어야 합니다.
 

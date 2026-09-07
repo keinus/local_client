@@ -287,7 +287,7 @@ function createWikiTools(options: any = {}) {
   }
 
   async function search(query, limit, input: any = {}) {
-    return await searchWikiDocs(dataRoot, { query, limit, includeRaw: false, ...input }, { wiki: wikiConfig });
+    return await searchWikiDocs(dataRoot, { query, limit, includeRaw: false, debug: true, ...input }, { wiki: wikiConfig });
   }
 
   return {
@@ -306,10 +306,12 @@ function createWikiTools(options: any = {}) {
         const query = String(input.query || '').trim().slice(0, 4000);
         if (!query) throw new Error('query_required');
         const limit = clampInt(input.topK || input.limit, 8, 1, 20);
-        const rows = await search(query, limit);
+        const rows = await search(query, limit, { signal: ctx.signal });
         assertNotAborted(ctx.signal);
         return {
           query,
+          partial: Boolean(rows?.debug?.sourceWarnings?.length),
+          warnings: rows?.debug?.sourceWarnings || [],
           results: (Array.isArray(rows?.hits) ? rows.hits : rows)
             .filter(isApprovedWikiDoc)
             .slice(0, limit)
@@ -332,10 +334,12 @@ function createWikiTools(options: any = {}) {
         const query = String(input.query || '').trim().slice(0, 4000);
         if (!query) throw new Error('query_required');
         const limit = clampInt(input.limit, 8, 1, 20);
-        const rows = await search(query, limit);
+        const rows = await search(query, limit, { signal: ctx.signal });
         assertNotAborted(ctx.signal);
         return {
           query,
+          partial: Boolean(rows?.debug?.sourceWarnings?.length),
+          warnings: rows?.debug?.sourceWarnings || [],
           results: (Array.isArray(rows?.hits) ? rows.hits : rows)
             .filter(isApprovedWikiDoc)
             .slice(0, limit)
@@ -358,10 +362,12 @@ function createWikiTools(options: any = {}) {
         const query = String(input.query || '').trim().slice(0, 4000);
         if (!query) throw new Error('query_required');
         const limit = clampInt(input.limit, 8, 1, 20);
-        const rows = await search(query, limit);
+        const rows = await search(query, limit, { signal: ctx.signal });
         assertNotAborted(ctx.signal);
         return {
           query,
+          partial: Boolean(rows?.debug?.sourceWarnings?.length),
+          warnings: rows?.debug?.sourceWarnings || [],
           results: (Array.isArray(rows?.hits) ? rows.hits : rows)
             .filter(isApprovedWikiDoc)
             .slice(0, limit)
@@ -384,7 +390,7 @@ function createWikiTools(options: any = {}) {
         const query = String(input.query || '').trim().slice(0, 4000);
         if (!query) throw new Error('query_required');
         const limit = clampInt(input.limit, 8, 1, 30);
-        const rows = await search(query, Math.min(40, Math.max(limit * 3, 12)));
+        const rows = await search(query, Math.min(40, Math.max(limit * 3, 12)), { signal: ctx.signal });
         const docs = (Array.isArray(rows?.hits) ? rows.hits : rows).filter(isApprovedWikiDoc);
         const chunks = docs.flatMap((row) => {
           const matched = Array.isArray(row.matched_chunks) && row.matched_chunks.length
@@ -410,6 +416,8 @@ function createWikiTools(options: any = {}) {
         assertNotAborted(ctx.signal);
         return {
           query,
+          partial: Boolean(rows?.debug?.sourceWarnings?.length),
+          warnings: rows?.debug?.sourceWarnings || [],
           results: chunks
             .sort((a, b) =>
               Number(b.chunk_score || 0) - Number(a.chunk_score || 0) ||
@@ -498,6 +506,8 @@ function createWikiTools(options: any = {}) {
         assertNotAborted(ctx.signal);
         return {
           query,
+          partial: Boolean(rows?.debug?.sourceWarnings?.length),
+          warnings: rows?.debug?.sourceWarnings || [],
           results: (Array.isArray(rows?.hits) ? rows.hits : rows)
             .filter((row) => row?.layer === 'raw' && isSafeRawPath(row.path))
             .slice(0, limit)
