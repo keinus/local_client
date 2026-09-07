@@ -5,8 +5,10 @@ const path = require('node:path');
 const {
   initWiki,
   importMarkdownFolder,
-  getWikiDoc
+  getWikiDoc,
+  createWikiDoc
 } = require('../src/wikiStore');
+const { getAppDb, closeAppDb } = require('../src/sqliteDb');
 const { assert, tempDataRoot } = require('./wiki-smoke-utils');
 
 function writeText(filePath, text) {
@@ -24,6 +26,104 @@ function assertThrows(fn, code, message) {
     return err;
   }
   throw new Error(`${message}: expected ${code}`);
+}
+
+function verifyBulkImportQueue() {
+  const taskRoot = tempDataRoot('wiki-import-queue');
+  const dataRoot = path.join(taskRoot, 'data');
+  const sourceRoot = path.join(taskRoot, 'source');
+  const config = { searchSyncMode: 'manual', semanticSearchEnabled: false, embeddingProvider: 'disabled' };
+  const count = 128;
+  const fileName = (index) => `page-${String(index).padStart(3, '0')}.md`;
+  const input = { folderPath: sourceRoot, targetMode: 'custom', targetPath: 'wiki/bulk', conflictPolicy: 'overwrite' };
+  const db = getAppDb(dataRoot, config);
+  const originalPrepare = db.prepare;
+  const preparedSql = [];
+  db.prepare = function(sql) {
+    preparedSql.push(sql);
+    return originalPrepare.call(this, sql);
+  };
+  try {
+    initWiki(dataRoot, config);
+    // A pre-existing broken link must be refreshed when its target is imported.
+    const referrer = createWikiDoc(dataRoot, {
+      path: 'wiki/referrer.md', title: 'Referrer',
+      bodyMarkdown: `# Referrer\n\n[[wiki/bulk/${fileName(0)}]]`
+    }, config);
+    db.prepare('DELETE FROM search_index_sync_queue').run();
+    for (let index = 0; index < count; index += 1) {
+      writeText(path.join(sourceRoot, fileName(index)),
+        `# Page ${index}\n\n${'Bulk import body. '.repeat(200)}\n\n[Next](${fileName((index + 1) % count)})`);
+    }
+    const preparedBefore = preparedSql.length;
+    const result = importMarkdownFolder(dataRoot, input, config);
+    assert(result.stats.created === count, 'bulk queue fixture should import every document');
+    const prepareCount = preparedSql.length - preparedBefore;
+    assert(prepareCount < count * 3, `bulk import should reuse SQL statements, prepared ${prepareCount} for ${count} files`);
+
+    const queuedDocs = () => db.prepare(
+      `SELECT q.required_mask, q.target_revision, q.target_content_hash, d.revision, d.content_hash
+       FROM search_index_sync_queue q JOIN wiki_docs d ON d.id = q.doc_id
+       WHERE d.path LIKE 'wiki/bulk/%'`
+    ).all();
+    const verifyPending = (revision) => {
+      const rows = queuedDocs();
+      assert(rows.length === count, 'every imported document must remain queued before background indexing');
+      assert(rows.every((row) => row.required_mask === 15), 'incoming links must not drop pending lexical or embedding work');
+      assert(rows.every((row) => row.target_revision === revision && row.revision === revision &&
+        row.target_content_hash === row.content_hash), 'queued targets must match the committed document revision');
+    };
+    verifyPending(1);
+    const referrerQueue = () => db.prepare('SELECT * FROM search_index_sync_queue WHERE doc_id = ?').get(referrer.id);
+    assert(referrerQueue()?.required_mask === 12, 'new target must queue the unresolved incoming link for graph refresh');
+
+    const incomingQuery = preparedSql.find((sql) => sql.includes('FROM wiki_docs d') &&
+      sql.includes('FROM wiki_links') && sql.includes('to_doc_id = ?') && sql.includes('target_path = ?'));
+    assert(incomingQuery, 'import should resolve incoming links');
+    const plan = db.prepare(`EXPLAIN QUERY PLAN ${incomingQuery}`).all(referrer.id, referrer.path)
+      .map((row) => String(row.detail || '')).join('\n');
+    assert(!/SCAN (?:d|l|wiki_docs|wiki_links)\b/.test(plan), `incoming link lookup must not scan all documents or links: ${plan}`);
+    assert(plan.includes('idx_wiki_links_to') && plan.includes('idx_wiki_links_target'),
+      `incoming link lookup must index both resolved IDs and unresolved paths: ${plan}`);
+
+    // Also exercise a resolved ID whose stored target path no longer matches.
+    const target = getWikiDoc(dataRoot, `wiki/bulk/${fileName(0)}`, config);
+    db.prepare('UPDATE wiki_links SET to_doc_id = ?, target_path = ? WHERE from_doc_id = ?')
+      .run(target.id, 'wiki/previous-target.md', referrer.id);
+    db.prepare('UPDATE search_index_sync_queue SET required_mask = 2 WHERE doc_id = ?').run(referrer.id);
+    importMarkdownFolder(dataRoot, input, config);
+    verifyPending(2);
+    assert(referrerQueue()?.required_mask === 14, 'resolved incoming links must preserve already pending vector work');
+
+    const queueSnapshot = () => JSON.stringify(db.prepare('SELECT * FROM search_index_sync_queue ORDER BY doc_id').all());
+    const beforeCancel = queueSnapshot();
+    let cancel = false;
+    assertThrows(() => importMarkdownFolder(dataRoot, {
+      ...input,
+      shouldCancel: () => cancel,
+      onStatus: (row) => { if (row.phase === 'importing' && row.progress.current >= 1) cancel = true; }
+    }, config), 'job_canceled', 'cancel after the first write should roll back the entire import');
+    verifyPending(2);
+    assert(queueSnapshot() === beforeCancel, 'canceled import must roll back queue changes along with documents');
+
+    // Opening an existing DB adds the lookup index and creates fresh statements.
+    db.prepare('DROP INDEX idx_wiki_links_to').run();
+    db.prepare = originalPrepare;
+    closeAppDb(dataRoot, config);
+    const reopened = getAppDb(dataRoot, config);
+    assert(reopened.prepare("SELECT 1 FROM sqlite_master WHERE name = 'idx_wiki_links_to'").get(),
+      'existing databases must receive the incoming-link index on reopen');
+    const next = importMarkdownFolder(dataRoot, input, config);
+    assert(next.stats.updated === count, 'bulk writes should work after reopening the connection');
+    assert(getWikiDoc(dataRoot, target.id, config).revision === 3, 'reopened statements must update the current database');
+  } finally {
+    db.prepare = originalPrepare;
+    closeAppDb(dataRoot, config);
+    const resolved = path.resolve(taskRoot);
+    assert(path.dirname(resolved) === path.resolve(os.tmpdir()) && path.basename(resolved).startsWith('wiki-import-queue-'),
+      'temporary import fixture cleanup must stay within the OS temp directory');
+    fs.rmSync(resolved, { recursive: true, force: true });
+  }
 }
 
 function main() {
@@ -211,6 +311,7 @@ function main() {
   assert(importingStatusRows.length < 30, `markdown import should throttle per-file status updates, got ${importingStatusRows.length}`);
   assert(importingStatusRows.some((row) => Number(row.progress?.current || 0) === 120), 'throttled import status should still emit final progress');
 
+  verifyBulkImportQueue();
   console.log(JSON.stringify({ ok: true, imported: first.stats.imported, renamed: renamed.stats.renamed }));
 }
 

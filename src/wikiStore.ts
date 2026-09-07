@@ -791,6 +791,7 @@ CREATE INDEX IF NOT EXISTS idx_wiki_docs_layer_type ON wiki_docs(layer, type);
 CREATE INDEX IF NOT EXISTS idx_wiki_docs_path ON wiki_docs(path);
 CREATE INDEX IF NOT EXISTS idx_wiki_docs_tree ON wiki_docs(layer, status, path);
 CREATE INDEX IF NOT EXISTS idx_wiki_links_from ON wiki_links(from_doc_id);
+CREATE INDEX IF NOT EXISTS idx_wiki_links_to ON wiki_links(to_doc_id);
 CREATE INDEX IF NOT EXISTS idx_wiki_links_target ON wiki_links(target_path);
 CREATE INDEX IF NOT EXISTS idx_wiki_evidence_source ON wiki_evidence(source_path, source_revision);
 CREATE INDEX IF NOT EXISTS idx_wiki_source_links_raw ON wiki_source_links(raw_path);
@@ -825,12 +826,30 @@ function initWikiSchema(db, options: any = {}) {
 
 registerAppDbInitializer('wiki', initWikiSchema);
 
+// Reuse the fixed SQL in synchronous document writes. Bulk imports otherwise
+// compile the same statements tens of thousands of times per connection.
+const wikiWriteStatements = new WeakMap<object, Map<string, any>>();
+
+function prepareWikiWriteStatement(db, sql) {
+  let statements = wikiWriteStatements.get(db);
+  if (!statements) {
+    statements = new Map();
+    wikiWriteStatements.set(db, statements);
+  }
+  let statement = statements.get(sql);
+  if (!statement) {
+    statement = db.prepare(sql);
+    statements.set(sql, statement);
+  }
+  return statement;
+}
+
 function getDocByPath(db, docPath) {
-  return db.prepare('SELECT * FROM wiki_docs WHERE path = ?').get(docPath);
+  return prepareWikiWriteStatement(db, 'SELECT * FROM wiki_docs WHERE path = ?').get(docPath);
 }
 
 function getDocById(db, id) {
-  return db.prepare('SELECT * FROM wiki_docs WHERE id = ? OR path = ?').get(id, id);
+  return prepareWikiWriteStatement(db, 'SELECT * FROM wiki_docs WHERE id = ? OR path = ?').get(id, id);
 }
 
 function appendEvent(db, eventType, docId, message, meta: any = {}) {
@@ -843,7 +862,7 @@ function appendEvent(db, eventType, docId, message, meta: any = {}) {
     meta_json: JSON.stringify(meta || {}),
     created_at: now
   };
-  db.prepare(
+  prepareWikiWriteStatement(db,
     `INSERT INTO wiki_events(id, event_type, doc_id, message, meta_json, created_at)
      VALUES (@id, @event_type, @doc_id, @message, @meta_json, @created_at)`
   ).run(row);
@@ -869,7 +888,8 @@ function queueSearchIndex(db, docOrId, op = 'upsert', options: any = {}) {
   const docPath = String(options.path ?? doc?.path ?? '');
   const layer = String(options.layer ?? doc?.layer ?? '');
   const requiredMask = Math.max(0, Number(options.requiredMask ?? searchProjectionMask(doc || { layer }, cleanOp)));
-  db.prepare(
+  // Graph refreshes of the same target must retain pending lexical/vector work.
+  prepareWikiWriteStatement(db,
     `INSERT INTO search_index_sync_queue(
        id, doc_id, op, target_revision, target_content_hash, target_path, target_layer,
        required_mask, attempts, last_error, created_at, updated_at
@@ -884,7 +904,14 @@ function queueSearchIndex(db, docOrId, op = 'upsert', options: any = {}) {
        target_content_hash = excluded.target_content_hash,
        target_path = excluded.target_path,
        target_layer = excluded.target_layer,
-       required_mask = excluded.required_mask,
+       required_mask = CASE
+         WHEN search_index_sync_queue.op = 'upsert' AND excluded.op = 'upsert'
+          AND search_index_sync_queue.target_revision = excluded.target_revision
+          AND search_index_sync_queue.target_content_hash = excluded.target_content_hash
+          AND search_index_sync_queue.target_path = excluded.target_path
+         THEN search_index_sync_queue.required_mask | excluded.required_mask
+         ELSE excluded.required_mask
+       END,
        attempts = 0,
        last_error = '',
        updated_at = excluded.updated_at`
@@ -900,7 +927,7 @@ function queueSearchIndex(db, docOrId, op = 'upsert', options: any = {}) {
     created_at: now,
     updated_at: now
   });
-  db.prepare(
+  prepareWikiWriteStatement(db,
     `INSERT INTO wiki_search_doc_state(
        doc_id, target_revision, target_hash, target_generation,
        lexical_status, vector_status, graph_status, head_status,
@@ -923,21 +950,26 @@ function queueSearchGraphDependents(db, doc) {
   const docId = String(doc?.id || '').trim();
   const docPath = String(doc?.path || '').trim();
   if (!docId && !docPath) return 0;
-  const rows = db.prepare(
-    `SELECT DISTINCT d.*
+  // Index both incoming link keys before reading document metadata. Bulk imports
+  // must not scan all documents or load linked document bodies for every page.
+  const rows = prepareWikiWriteStatement(db,
+    `SELECT d.id, d.path, d.layer, d.revision, d.content_hash
      FROM wiki_docs d
-     JOIN wiki_links l ON l.from_doc_id = d.id
      WHERE d.status = 'active'
-       AND (l.to_doc_id = ? OR l.target_path = ?)`
+       AND d.id IN (
+         SELECT from_doc_id FROM wiki_links WHERE to_doc_id = ?
+         UNION
+         SELECT from_doc_id FROM wiki_links WHERE target_path = ?
+       )`
   ).all(docId, docPath);
   for (const row of rows) queueSearchIndex(db, row, 'upsert', { requiredMask: 12 });
   return rows.length;
 }
 
 function rebuildLinks(db, doc) {
-  db.prepare('DELETE FROM wiki_links WHERE from_doc_id = ?').run(doc.id);
+  prepareWikiWriteStatement(db, 'DELETE FROM wiki_links WHERE from_doc_id = ?').run(doc.id);
   const now = isoNow();
-  const insert = db.prepare(
+  const insert = prepareWikiWriteStatement(db,
     `INSERT INTO wiki_links(id, from_doc_id, to_doc_id, target_path, link_text, link_type, confidence, created_at)
      VALUES (@id, @from_doc_id, @to_doc_id, @target_path, @link_text, @link_type, @confidence, @created_at)`
   );
@@ -968,13 +1000,13 @@ function sourceInfoForEvidence(db, sourcePath) {
 }
 
 function rebuildClaimsAndEvidence(db, doc, claimsInput, evidenceInput) {
-  db.prepare('DELETE FROM wiki_claims WHERE doc_id = ?').run(doc.id);
-  db.prepare('DELETE FROM wiki_evidence WHERE doc_id = ?').run(doc.id);
+  prepareWikiWriteStatement(db, 'DELETE FROM wiki_claims WHERE doc_id = ?').run(doc.id);
+  prepareWikiWriteStatement(db, 'DELETE FROM wiki_evidence WHERE doc_id = ?').run(doc.id);
 
   const claims = Array.isArray(claimsInput) ? claimsInput : extractClaims(doc.body_markdown);
   const evidence = Array.isArray(evidenceInput) ? evidenceInput : extractEvidence(doc.body_markdown);
   const now = isoNow();
-  const insertClaim = db.prepare(
+  const insertClaim = prepareWikiWriteStatement(db,
     `INSERT INTO wiki_claims(id, doc_id, claim_id, claim_text, claim_type, confidence, status, created_at, updated_at)
      VALUES (@id, @doc_id, @claim_id, @claim_text, @claim_type, @confidence, @status, @created_at, @updated_at)`
   );
@@ -997,7 +1029,7 @@ function rebuildClaimsAndEvidence(db, doc, claimsInput, evidenceInput) {
     });
   }
 
-  const insertEvidence = db.prepare(
+  const insertEvidence = prepareWikiWriteStatement(db,
     `INSERT INTO wiki_evidence(
       id, doc_id, claim_id, evidence_id, source_doc_id, source_path, source_revision, source_hash,
       usage_type, citation_label, locator, quote_offset, quote_length, evidence_quote, confidence, created_at, updated_at
@@ -1040,8 +1072,8 @@ function rebuildClaimsAndEvidence(db, doc, claimsInput, evidenceInput) {
 function upsertAssets(db, doc) {
   require('./knowledge/assetStore').reconcileDocumentAssets(db, doc);
   const now = isoNow();
-  db.prepare('DELETE FROM wiki_assets WHERE owner_doc_id = ?').run(doc.id);
-  const insert = db.prepare(
+  prepareWikiWriteStatement(db, 'DELETE FROM wiki_assets WHERE owner_doc_id = ?').run(doc.id);
+  const insert = prepareWikiWriteStatement(db,
     `INSERT INTO wiki_assets(id, owner_doc_id, path, source_uri, mime_type, role, byte_size, content_hash, local_path, created_at, updated_at)
      VALUES (@id, @owner_doc_id, @path, @source_uri, @mime_type, @role, @byte_size, @content_hash, @local_path, @created_at, @updated_at)
      ON CONFLICT(owner_doc_id, path) DO UPDATE SET
@@ -1113,12 +1145,12 @@ function sourceLinkInputs(input: any = {}) {
 function rebuildSourceLinks(db, doc, input: any = {}) {
   if (!doc || doc.layer !== 'wiki') return;
   const now = isoNow();
-  const existing = db.prepare('SELECT * FROM wiki_source_links WHERE wiki_doc_id = ?').all(doc.id);
+  const existing = prepareWikiWriteStatement(db, 'SELECT * FROM wiki_source_links WHERE wiki_doc_id = ?').all(doc.id);
   const explicit = sourceLinkInputs(input);
   const preserved = hasSourceLinkInput(input)
     ? []
     : existing.filter((row) => row.link_type === 'source');
-  const evidenceLinks = db.prepare(
+  const evidenceLinks = prepareWikiWriteStatement(db,
     `SELECT source_path, MAX(source_revision) AS source_revision, MAX(source_hash) AS source_hash
      FROM wiki_evidence
      WHERE doc_id = ? AND source_path != ''
@@ -1141,8 +1173,8 @@ function rebuildSourceLinks(db, doc, input: any = {}) {
       link_type: previous?.link_type === 'source' || link.link_type === 'source' ? 'source' : 'evidence'
     });
   }
-  db.prepare('DELETE FROM wiki_source_links WHERE wiki_doc_id = ?').run(doc.id);
-  const insert = db.prepare(
+  prepareWikiWriteStatement(db, 'DELETE FROM wiki_source_links WHERE wiki_doc_id = ?').run(doc.id);
+  const insert = prepareWikiWriteStatement(db,
     `INSERT INTO wiki_source_links(
       id, raw_doc_id, raw_path, raw_revision, raw_hash, wiki_doc_id, wiki_path, link_type, created_at, updated_at
     ) VALUES (
@@ -1227,7 +1259,7 @@ function insertDocRow(db, input, options: any = {}) {
     created_at: options.createdAt || now,
     updated_at: options.updatedAt || now
   };
-  db.prepare(
+  prepareWikiWriteStatement(db,
     `INSERT INTO wiki_docs(
       id, layer, type, path, category, sort_order, title, source_uri, mime_type, output_format, body_markdown, body_text, summary,
       tags_json, tags_text, status, management_mode, freshness_status, immutable, content_hash, source_revision,
@@ -1318,7 +1350,7 @@ function updateDocRow(db, idOrPath, patch, options: any = {}) {
     revision: nextRevision,
     updated_at: now
   };
-  db.prepare(
+  prepareWikiWriteStatement(db,
     `UPDATE wiki_docs SET
       type = @type, category = @category, sort_order = @sort_order,
       title = @title, source_uri = @source_uri,
@@ -1334,10 +1366,10 @@ function updateDocRow(db, idOrPath, patch, options: any = {}) {
   const evidenceExplicit = hasArrayPatch(patch, ['evidence', 'wiki_evidence']);
   const preservedClaims = claimsExplicit
     ? (Object.prototype.hasOwnProperty.call(patch, 'claims') ? patch.claims : patch.wiki_claims)
-    : db.prepare('SELECT * FROM wiki_claims WHERE doc_id = ? ORDER BY claim_id').all(row.id);
+    : prepareWikiWriteStatement(db, 'SELECT * FROM wiki_claims WHERE doc_id = ? ORDER BY claim_id').all(row.id);
   const preservedEvidence = evidenceExplicit
     ? (Object.prototype.hasOwnProperty.call(patch, 'evidence') ? patch.evidence : patch.wiki_evidence)
-    : db.prepare('SELECT * FROM wiki_evidence WHERE doc_id = ? ORDER BY claim_id, evidence_id').all(row.id);
+    : prepareWikiWriteStatement(db, 'SELECT * FROM wiki_evidence WHERE doc_id = ? ORDER BY claim_id, evidence_id').all(row.id);
   rebuildClaimsAndEvidence(db, row, preservedClaims, preservedEvidence);
   rebuildSourceLinks(db, row, patch);
   upsertAssets(db, row);
