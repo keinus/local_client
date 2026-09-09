@@ -161,12 +161,17 @@ async function compactHitForContext(hit, options: any = {}) {
       runtime,
       systemPrompt: prompts.systemPrompt,
       userPrompt: prompts.userPrompt,
+      signal: options.signal,
+      onActivity: options.onActivity,
       timeoutCode: 'context_compaction_timeout'
     });
     const normalized = normalizeLlmCompact(parsed, hit, query, targetChars);
     if (normalized && String(normalized.text || '').trim()) return normalized;
     return skippedCompactHit(hit, query, targetChars, 'context_compaction_empty');
   } catch (err) {
+    // Parent cancellation/idle timeout must stop the whole fallback, including
+    // later documents and the final retry, after the model socket is closed.
+    if (options.signal?.aborted) throw err;
     return skippedCompactHit(hit, query, targetChars, err?.message || 'context_compaction_failed');
   }
 }

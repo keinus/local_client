@@ -483,6 +483,8 @@ Admin의 연결 section에서 다음 값을 설정합니다.
 
 JSON 응답을 요청한 경우와 다문서 합성 중에도 upstream의 reasoning/content/tool-call 청크 수신은 idle timeout을 갱신합니다. 단일 답변 SSE에서 `finish_reason`을 받으면 뒤따르는 usage 또는 `[DONE]`을 최대 250ms 기다린 뒤 해당 모델 요청의 연결을 정리합니다. 종료 표시와 완전한 도구 인자를 받은 후의 `Invalid EOF state` 등 전송 종료는 완료로 처리하지만, 미완성 프레임·도구 인자, 수신한 서버 오류, 사용자 취소는 성공으로 바꾸지 않습니다. 250ms보다 늦게 도착하는 usage 정보는 수집되지 않을 수 있습니다. `n > 1`인 다중 답변 요청에는 이 조기 종료를 적용하지 않습니다.
 
+RAG 입력 한도 오류 후 문서 압축과 최종 재요청에서도 실제 수신 청크(reasoning, content, SSE heartbeat comment 포함)가 Provider의 idle timeout을 갱신합니다. 압축용 JSON 요청의 형식 호환 재시도와 이어쓰기에도 같은 규칙을 적용합니다. 사용자 취소나 Provider의 idle timeout은 진행 중인 압축 요청에도 전달되며, 연결을 정리한 뒤 나머지 문서 처리와 최종 재요청을 중단합니다. Thinking 생성 설정은 이 연결 관리와 별개입니다.
+
 Heartbeat와 토큰 전송은 무응답 시간을 기준으로 한 idle timeout에만 도움이 됩니다. Open WebUI 또는 그 앞의 서버가 요청 시작부터의 총 경과 시간으로 연결을 종료한다면 스트리밍으로 그 제한을 연장할 수 없습니다. 각 모델 호출은 응답 완료 후 연결을 닫고 다음 호출에 새 연결을 사용하지만, 외부 Provider의 표준 `/chat/completions` SSE 요청은 전체 작업 동안 유지되므로 서버의 고정 시간 제한이 계속 적용됩니다.
 
 Timeout, 사용자 취소, 잘못된 SSE, 연결 오류가 발생하면 현재 요청 전용 연결을 파기한 뒤 FIFO lease를 해제합니다. Queue에서 아직 시작하지 않은 요청이 취소되면 upstream에 소켓이나 HTTP header를 만들지 않습니다.

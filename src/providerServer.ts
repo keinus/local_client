@@ -2069,6 +2069,7 @@ async function completeCompactRagErrorFallback({
   userText,
   onAttempt,
   onContinue,
+  onActivity = null,
   continuationSpec,
   contextCapacity,
   apiPaths = null
@@ -2103,6 +2104,8 @@ async function completeCompactRagErrorFallback({
     const sourceHits = rows.slice(0, docLimit);
     const compactedHits = await compactHitsForContext(sourceHits, {
       query: userText,
+      signal,
+      onActivity,
       ragConfig: {
         ...(ragConfig || {}),
         contextCompactionEnabled: compactionSettings.enabled
@@ -2203,6 +2206,7 @@ async function completeCompactRagErrorFallback({
     signal,
     onAttempt,
     onContinue,
+    onActivity,
     continuationSpec,
     ragConfig,
     ragContextOnly: true,
@@ -3550,6 +3554,7 @@ function startProviderServer(options) {
                 userText,
                 onAttempt,
                 onContinue,
+                onActivity: armUpstreamTimeout,
                 continuationSpec,
                 contextCapacity,
                 apiPaths: live.apiPaths

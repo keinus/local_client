@@ -168,6 +168,7 @@
     "smoke:rag-llm-qa": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-rag-llm-qa.js",
     "smoke:rag-chat-40-docs": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-rag-chat-40-docs.js",
     "smoke:rag-upstream-error-fallback": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-rag-upstream-error-fallback.js",
+    "smoke:rag-fallback-idle": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-rag-fallback-idle.js",
     "smoke:rag-upstream-prompt-budget": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-rag-upstream-prompt-budget.js",
     "smoke:rag-large-stream-budget": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-rag-large-stream-budget.js",
     "smoke:rag-context-window": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-rag-context-window.js",

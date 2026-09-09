@@ -226,6 +226,7 @@ async function requestJsonPayload({
   signal,
   fetchImpl,
   extraBody,
+  onActivity = null,
   useResponseFormat = true,
   stream = false
 }) {
@@ -234,6 +235,7 @@ async function requestJsonPayload({
     timeoutCode,
     signal,
     fetchImpl,
+    onActivity,
     body: buildChatBody({
       runtime,
       messages,
@@ -305,6 +307,7 @@ async function chatJson(options: any = {}) {
         signal: options.signal,
         fetchImpl: options.fetchImpl,
         extraBody: options.extraBody,
+        onActivity: options.onActivity,
         useResponseFormat,
         stream: Boolean(options.stream)
       });
@@ -327,6 +330,7 @@ async function chatJson(options: any = {}) {
           signal: options.signal,
           fetchImpl: options.fetchImpl,
           extraBody: options.extraBody,
+          onActivity: options.onActivity,
           useResponseFormat: false,
           stream: Boolean(options.stream)
         });

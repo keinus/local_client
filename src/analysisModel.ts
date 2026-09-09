@@ -3,13 +3,15 @@ const {
   chatJson
 } = require('./llmClient');
 
-async function modelJsonChat({ runtime, systemPrompt, userPrompt, timeoutCode = 'agentic_analysis_timeout' }) {
+async function modelJsonChat({ runtime, systemPrompt, userPrompt, timeoutCode = 'agentic_analysis_timeout', signal = null, onActivity = null }) {
   try {
     return await chatJson({
       runtime,
       systemPrompt,
       userPrompt,
       timeoutCode,
+      signal,
+      onActivity,
       unavailableCode: 'agentic_analysis_model_unavailable',
       maxContinuations: 1,
       temperature: 0.1
