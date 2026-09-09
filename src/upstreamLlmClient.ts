@@ -394,7 +394,7 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
       type: 'function',
       function: {
         name: String(call.name || '').trim(),
-        arguments: JSON.stringify(call.args || {})
+        arguments: call.rawArguments
       }
     })).filter((call) => call.function.name);
   }

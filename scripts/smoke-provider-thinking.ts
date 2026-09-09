@@ -114,7 +114,7 @@ async function main() {
 
   try {
     await postChat(providerBaseUrl, providerKey, 'qwen3:8b');
-    assert(upstream.calls[0]?.body?.think === true, 'local qwen3 provider request should forward think=true');
+    assert(upstream.calls[0]?.body?.think === undefined, 'Qwen should use the server thinking default unless explicitly configured');
 
     runtime.appliedConfig.upstream.modelOverrides = {
       'qwen3:8b': { defaultExtraBody: { think: false } }

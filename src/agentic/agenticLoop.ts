@@ -449,14 +449,9 @@ async function runAgenticLoop(options: any = {}) {
       });
       if (failure.recoverable && canContinueAfterStep(step)) {
         const failureDetails = Array.isArray(failure.details) ? [...failure.details] : [];
-        if (failure.reasoningOnly && isQwenToolCallProfile(modelProfile)) {
-          forceQwenNoThink = true;
-        }
-        if (failure.reasoningOnly && !isTextToolReplayMode(activeReplayMode)) {
-          activeReplayMode = isQwenToolCallProfile(modelProfile) ? 'qwen_xml_fallback' : 'json_fallback';
-          failureDetails.push(isQwenToolCallProfile(modelProfile)
-            ? 'Native Qwen tool-call mode produced reasoning only, so the next retry will use the Qwen XML tool-call protocol.'
-            : 'Native tool-call mode produced reasoning only, so the next retry will use JSON fallback tool-call format.');
+        if (failure.reasoningOnly && !isQwenToolCallProfile(modelProfile) && !isTextToolReplayMode(activeReplayMode)) {
+          activeReplayMode = 'json_fallback';
+          failureDetails.push('Native tool-call mode produced reasoning only, so the next retry will use JSON fallback tool-call format.');
         }
         if (failure.reason === 'intermediate_ack' && finalText) {
           messages.push({ role: 'assistant', content: finalText });
@@ -508,11 +503,13 @@ async function runAgenticLoop(options: any = {}) {
     if (isTextToolReplayMode(out.replayMode)) {
       messages.push({
         role: 'assistant',
+        ...(out.reasoning ? { reasoning_content: out.reasoning } : {}),
         content: String(out.rawContent || out.content || '')
       });
     } else {
       messages.push({
         role: 'assistant',
+        ...(out.reasoning ? { reasoning_content: out.reasoning } : {}),
         content: String(out.content || ''),
         tool_calls: out.toolCalls.map((call) => call.raw)
       });

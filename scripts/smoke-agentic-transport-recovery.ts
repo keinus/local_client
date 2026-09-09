@@ -25,7 +25,7 @@ function completionPayload(content) {
   };
 }
 
-async function assertGatewayTimeoutFallsBackToQwenProtocol() {
+async function assertGatewayTimeoutPreservesProtocol() {
   const calls = [];
   const fetchImpl = async (url, options: any = {}) => {
     const body = JSON.parse(String(options.body || '{}'));
@@ -76,13 +76,12 @@ async function assertGatewayTimeoutFallsBackToQwenProtocol() {
     toolChoice: 'auto',
     fetchImpl,
     stream: true
-  });
-  assert(calls.length === 2, `expected native request plus Qwen fallback, got ${calls.length}`);
-  assert(result.replayMode === 'qwen_xml_fallback', `unexpected replay mode ${result.replayMode}`);
-  assert(result.content === 'Recovered after gateway timeout.', `unexpected fallback content ${result.content}`);
+  }).then(() => null, (error) => error);
+  assert(calls.length === 1, `504 must return to same-mode transport retry, got ${calls.length} requests`);
+  assert(/504/.test(String(result?.message)), 'gateway error must remain visible to the transport layer');
 }
 
-async function assertTerminatedStreamFallsBackToQwenProtocol() {
+async function assertTerminatedStreamPreservesProtocol() {
   const calls = [];
   const visibleDeltas = [];
   const attemptEvents = [];
@@ -146,18 +145,14 @@ async function assertTerminatedStreamFallsBackToQwenProtocol() {
     stream: true,
     onDelta: (delta) => visibleDeltas.push(delta),
     onAttemptEvent: (event) => attemptEvents.push(event)
-  });
-  assert(calls.length === 2, `expected terminated native request plus Qwen fallback, got ${calls.length}`);
-  assert(result.replayMode === 'qwen_xml_fallback', `unexpected terminated replay mode ${result.replayMode}`);
-  assert(result.content === 'Recovered after terminated stream.', `unexpected terminated fallback content ${result.content}`);
+  }).then(() => null, (error) => error);
+  assert(calls.length === 1, `terminated stream must not change protocol, got ${calls.length} requests`);
+  assert(result instanceof Error, 'partial stream must not be a successful completion');
   const partial = visibleDeltas.find((delta) =>
     String(delta?.delta || delta?.content || delta?.text || '').includes('PARTIAL_NATIVE_MUST_BE_DISCARDED')
   );
   assert(partial?.attemptId, 'partial native delta should be scoped to a rollback-capable attempt');
-  assert(attemptEvents.some((event) => event.status === 'superseded' && event.attemptId === partial.attemptId),
-    'failed native attempt should be superseded before fallback output is committed');
-  assert(attemptEvents.some((event) => event.status === 'commit' && event.mode === 'qwen_xml_fallback'),
-    'fallback attempt should be committed');
+  assert(!attemptEvents.some((event) => event.status === 'commit'), 'partial native attempt must never be committed');
 }
 
 async function assertDuplicateToolCallIdsAreNormalized() {
@@ -253,18 +248,18 @@ async function main() {
 
   const gateway = classifyAgenticTransportError(new Error('agentic_llm_request_failed:504:<html>504 Gateway Time-out nginx</html>'));
   assert(gateway.code === 'provider_gateway_timeout', `unexpected gateway code ${gateway.code}`);
-  assert(gateway.recoverable === true && gateway.recovery === 'json_fallback', '504 gateway timeout should recover with JSON fallback');
+  assert(gateway.recoverable === true && gateway.recovery === 'retry', '504 gateway timeout should retry the same protocol');
 
   const terminated = classifyAgenticTransportError(new TypeError('terminated'));
   assert(terminated.code === 'provider_stream_terminated', `unexpected terminated code ${terminated.code}`);
-  assert(terminated.recoverable === true && terminated.recovery === 'json_fallback', 'terminated stream should recover with JSON fallback');
+  assert(terminated.recoverable === true && terminated.recovery === 'retry', 'terminated stream should retry the same protocol');
 
   const context = classifyAgenticTransportError(new Error('request (99,000 tokens) exceeds available context size (8,192 tokens)'));
   assert(context.code === 'context_capacity', `unexpected context code ${context.code}`);
   assert(context.recoverable === true && context.recovery === 'compress_context', 'context capacity should recover with compression');
 
-  await assertGatewayTimeoutFallsBackToQwenProtocol();
-  await assertTerminatedStreamFallsBackToQwenProtocol();
+  await assertGatewayTimeoutPreservesProtocol();
+  await assertTerminatedStreamPreservesProtocol();
   await assertDuplicateToolCallIdsAreNormalized();
 
   console.log(JSON.stringify({ ok: true, toolCalls: normalized.toolCalls.length }));

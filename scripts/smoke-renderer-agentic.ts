@@ -694,6 +694,16 @@ function assertTranscriptBehavior(createAgenticTranscript) {
   });
 
   const plainValue = (value) => JSON.parse(JSON.stringify(value));
+  for (const [evidence, label] of [
+    [{ status: 'implemented', verified: true }, '구현 및 검증 완료'],
+    [{ status: 'implemented_unverified', verified: false }, '구현됨 · 검증 미실행'],
+    [{ status: 'already_satisfied', verified: true }, '이미 충족 · 검증 완료'],
+    [{ status: 'incomplete', verified: false, checks: [{ exitCode: 1 }] }, '작업 미완료 · 검증 실패']
+  ]) {
+    const run = { runId: 'completion-evidence', status: 'completed', agenticEvents: [{ type: 'completion_evidence', output: evidence }] };
+    assert.equal(transcript.agenticCurrentActivity(run).activityLabel, label, 'completed run must show the execution evidence verdict');
+    assert.equal(transcript.agenticEventNeedsTranscriptRender(run.agenticEvents[0].type), true);
+  }
   assert.deepStrictEqual(
     plainValue(transcript.agenticCommandFromPrompt('/plan inspect renderer')),
     { command: 'plan', label: '플랜', token: '/plan', prompt: 'inspect renderer' }

@@ -175,8 +175,8 @@ async function startUpstream() {
         writeStreamReasoningOnlyCompletion(res, body.model || 'qwen3.8-27b@q4_k_s', 'reasoning consumed the output budget', 'length');
         return;
       }
-      assert(body.think === false, 'reasoning-only length retry should disable Qwen thinking');
-      assert(!Array.isArray(body.tools), 'reasoning-only length retry should use Qwen text tool fallback');
+      assert(body.think === undefined, 'reasoning-only length retry should preserve Qwen thinking settings');
+      assert(Array.isArray(body.tools), 'reasoning-only length retry should preserve native tool mode');
       writeStreamTextCompletion(res, body.model || 'qwen3.8-27b@q4_k_s', 'reasoning-only length recovered final');
       return;
     }
@@ -694,8 +694,8 @@ async function main() {
     const reasoningOnlyLengthCalls = upstream.calls.slice(reasoningOnlyLengthCallStart);
     const reasoningOnlyLengthRecovery = reasoningOnlyLengthEvents.find((event) => event.type === 'recovery');
     assert(reasoningOnlyLengthOut.finalText === 'reasoning-only length recovered final', 'reasoning-only length fallback final mismatch');
-    assert(reasoningOnlyLengthRecovery?.output?.reason === 'empty_response', 'reasoning-only length response should recover as empty_response');
-    assert(!reasoningOnlyLengthEvents.some((event) => event.type === 'recovery' && event.output?.reason === 'truncation'), 'reasoning-only length response should not enter truncation recovery');
+    assert(reasoningOnlyLengthRecovery?.output?.reason === 'truncation', 'reasoning-only length response should recover as truncation');
+    assert(!reasoningOnlyLengthEvents.some((event) => event.type === 'recovery' && event.output?.reason === 'empty_response'), 'length must not be treated as a format error');
     assert(reasoningOnlyLengthCalls.length === 2, `reasoning-only length recovery should finish in two model calls, got ${reasoningOnlyLengthCalls.length}`);
 
     const visibleTruncationEvents = [];

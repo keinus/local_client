@@ -299,15 +299,15 @@ async function startReasoningOnlyUpstream() {
     assert(!messageText.includes('return exactly one raw JSON object'), 'Qwen repair must not use generic JSON fallback');
     if (calls.length === 1) {
       assert(body.stream === true, 'reasoning-only Qwen fallback request should stream first');
-      assert(body.think === false, 'agentic Qwen fallback should disable local thinking to avoid reasoning-only stalls');
+      assert(body.think === undefined, 'Qwen fallback should preserve the server thinking default');
       assert(messageText.includes('<tool_response>'), 'native history should be converted to Qwen tool response replay');
       writeReasoningOnlyCompletion(res, body.model || 'qwen3:8b', 'internal plan should remain thinking only');
       return;
     }
     assert(body.stream === true, 'reasoning-only Qwen fallback repair should keep streaming');
-    assert(body.think === false, 'reasoning-only Qwen fallback repair should keep thinking disabled');
+    assert(body.think === undefined, 'reasoning-only repair must preserve generation settings');
     assert(messageText.includes('reasoning-only'), 'repair request should explain the reasoning-only failure');
-    assert(messageText.includes('/no_think'), 'repair request should include an explicit no-think directive');
+    assert(!messageText.includes('/no_think'), 'repair must not inject a prompt thinking toggle');
     writeStreamCompletion(res, body.model || 'qwen3:8b', 'Recovered final answer after reasoning-only stream.');
   });
   server.listen(0, '127.0.0.1');
@@ -333,9 +333,9 @@ async function startEmptyStreamUpstream() {
       return;
     }
     assert(body.stream === true, 'empty-stream Qwen fallback repair should keep streaming');
-    assert(body.think === false, 'empty-stream Qwen fallback repair should disable thinking');
+    assert(body.think === undefined, 'empty-stream repair must preserve thinking settings');
     assert(messageText.includes('empty-content'), 'repair request should explain the empty-content failure');
-    assert(messageText.includes('/no_think'), 'empty-content repair should include an explicit no-think directive');
+    assert(!messageText.includes('/no_think'), 'empty-content repair must not inject a prompt thinking toggle');
     writeStreamCompletion(res, body.model || 'qwen3:8b', [
       '<tool_call>',
       '{"name":"wiki_search","arguments":{"query":"empty stream recovered","limit":1}}',
@@ -374,7 +374,8 @@ function startProvider({ upstream, dataRoot, wikiConfig }) {
         rag: {
           enabledDefault: false
         },
-        wiki: wikiConfig
+        wiki: wikiConfig,
+        agentic: { context: { adaptiveTools: false } }
       }
     })
   });
@@ -431,7 +432,7 @@ async function main() {
     assert(resp.status === 200, `agentic fallback status ${resp.status}`);
     assert(
       resp.finalText.includes('Fallback final answer'),
-      `fallback final answer missing: ${resp.raw.slice(0, 500)}`
+      `fallback final answer missing: ${JSON.stringify(resp.events.filter((event) => /error|recovery|model_step/.test(event.type))).slice(-2400)}`
     );
     assert(upstream.calls.length === 2, `fallback should call upstream twice, got ${upstream.calls.length}`);
 

@@ -77,7 +77,7 @@ async function main() {
           inputSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
           annotations: { readOnlyHint: true }
         }],
-        resources: [],
+        resources: [{ uri: 'test://guide', name: 'guide' }],
         resourceTemplates: [],
         prompts: []
       },

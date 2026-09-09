@@ -1,4 +1,5 @@
 const OUTPUT_TOKEN_MAX = 32000;
+const { resolveQwenCapabilities } = require('./qwenModelProfile');
 const DEFAULT_CONTEXT_WINDOW_TOKENS = 128000;
 const {
   QWEN_AGENTIC_CONTEXT_TOKENS,
@@ -182,7 +183,7 @@ function buildDefaultExtraBody(id, family, meta: any = {}) {
   if (id.includes('gpt-5.') && !id.includes('codex') && !id.includes('-chat')) {
     out.textVerbosity = 'low';
   }
-  if (shouldUseThinkParam(id, meta)) {
+  if (shouldUseThinkParam(id, meta) && !resolveQwenCapabilities(id, meta)) {
     out.think = true;
   }
   if (family === 'glm' || id.includes('zhipu') || id.includes('zai') || id.includes('z.ai')) {
@@ -192,7 +193,7 @@ function buildDefaultExtraBody(id, family, meta: any = {}) {
 }
 
 function mergeOverrides(profile, overrides: any = {}, meta: any = {}) {
-  const override = asObject(overrides[profile.id]) || asObject(overrides[profile.rawId]) || {};
+  const override = asObject(overrides[profile.id] || overrides[profile.rawId]);
   if (!Object.keys(override).length) return profile;
   const next: any = {
     ...profile,
@@ -233,7 +234,8 @@ function mergeOverrides(profile, overrides: any = {}, meta: any = {}) {
 function resolveOpenAiModelProfile(modelId, meta: any = {}, overrides: any = {}) {
   const id = lowerId(modelId || meta.id || meta.model);
   const rawId = asString(modelId || meta.id || meta.model || 'local-mvp-model', 'local-mvp-model');
-  const qwenAgentic = isQwenAgenticModelId(rawId);
+  const qwen = resolveQwenCapabilities(rawId, meta, asObject(overrides[rawId]));
+  const qwenAgentic = isQwenAgenticModelId(rawId) || Boolean(overrides[rawId]?.qwen && qwen?.familyVariant !== 'qwen-other');
   const supportedParameters = supportedParametersFromMeta(meta);
   const family = inferFamily(rawId, meta);
   const hasSupportedParams = supportedParameters.length > 0;
@@ -274,7 +276,8 @@ function resolveOpenAiModelProfile(modelId, meta: any = {}, overrides: any = {})
   const profile: any = {
     id: rawId,
     rawId,
-    family,
+    family: qwen ? 'qwen' : family,
+    ...(qwen ? { qwen } : {}),
     supportedParameters,
     capabilities,
     limit: {
@@ -313,6 +316,7 @@ function compactOpenAiModelProfile(profile: any = {}) {
     supportsTemperature: Boolean(profile.capabilities?.temperature),
     reasoningMode: profile.capabilities?.reasoning ? 'generic' : 'none',
     qwenAgentic: Boolean(profile.capabilities?.qwenAgentic),
+    ...(profile.qwen ? { qwen: profile.qwen } : {}),
     maxOutputTokensParam: String(profile.maxOutputTokensParam || ''),
     maxOutputTokens: Number(profile.limit?.output || 0),
     recommendedForAgentic: String(profile.toolCallStrategy || '') !== 'disabled',

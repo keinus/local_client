@@ -566,7 +566,9 @@ function validateRuntimeConfig(config) {
       if (row.defaultExtraBody != null && (typeof row.defaultExtraBody !== 'object' || Array.isArray(row.defaultExtraBody))) {
         throw new Error('invalid_config: upstream.modelOverrides.defaultExtraBody must be an object');
       }
+      require('./qwenModelProfile').validateQwenOverride(row.qwen);
       if (row.defaultExtraBody != null) {
+        require('./generationOptions').validateGenerationExtras(row.defaultExtraBody);
         validatePlainJsonValue(row.defaultExtraBody, 'upstream.modelOverrides.defaultExtraBody');
       }
     }

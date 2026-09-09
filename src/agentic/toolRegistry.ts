@@ -22,6 +22,7 @@ const { createWikiTools } = require('./tools/wikiTools');
 const { readPersistedToolResult } = require('./toolOutput');
 const { resolveWorkspaceBackend } = require('./workspaceBackend');
 const { CORE_TOOLSETS, initialToolsets } = require('./toolSelection');
+const { compileToolSchema, validateToolArguments } = require('./toolSchemaValidation');
 
 function clampInt(value, fallback, min, max) {
   const n = Number(value);
@@ -163,6 +164,18 @@ function createAgenticToolRegistry(options: any = {}) {
       workspaceContext,
       runtime: options.runtime,
       modelProfile: options.modelProfile,
+      agenticConfig,
+      temperature: options.temperature,
+      maxTokens: options.maxTokens,
+      extraBody: options.extraBody,
+      maxParallelToolCalls: options.maxParallelToolCalls,
+      maxToolCalls: options.maxToolCalls,
+      sharedToolBudget: options.sharedToolBudget || require('./runtime/iterationBudget').createSharedToolBudget(options.maxToolCalls || agenticConfig?.runtime?.maxToolCalls),
+      maxDelegationDepth: options.maxDelegationDepth ?? agenticConfig?.runtime?.maxDelegationDepth,
+      mcpManager: options.mcpManager,
+      mcpDiscoveries,
+      mcpServerScope: options.mcpServerScope,
+      getParentToolNames: () => selectedToolNames(),
       fetchImpl: options.fetchImpl,
       signal: options.signal,
       toolTimeoutMs: options.toolTimeoutMs,
@@ -208,6 +221,7 @@ function createAgenticToolRegistry(options: any = {}) {
     mcpManager: options.mcpManager,
     mcpDiscoveries,
     mcpToolSearchController,
+    allowedToolNames: options.allowedToolNames,
     mcpServerScope: options.mcpServerScope || options.mcp_server_scope,
     usedNames: Object.keys(tools)
   }));
@@ -276,7 +290,8 @@ function createAgenticToolRegistry(options: any = {}) {
       metadata: item.metadata || item.meta || (item.mcp ? { mcp: item.mcp } : null)
     });
   }
-  const availableToolNames = () => registry.getAvailableToolNames().filter((name) => !legacyToolNames.has(name));
+  const inheritedAllowlist = Array.isArray(options.allowedToolNames) ? new Set(options.allowedToolNames) : null;
+  const availableToolNames = () => registry.getAvailableToolNames().filter((name) => !legacyToolNames.has(name) && (!inheritedAllowlist || inheritedAllowlist.has(name)));
   const availableToolsetNames = () => registry.getAvailableToolsets().map((row: any) => row.name);
   const selectedToolNames = (selection = defaultToolsets) => resolveAllowedToolNames(selection, availableToolNames(), {
     availableToolsets: availableToolsetNames(),
@@ -296,7 +311,7 @@ function createAgenticToolRegistry(options: any = {}) {
       return registry.getDefinitions(exposed, filterOptions);
     },
     async execute(name, input, ctx: any = {}) {
-      if (adaptiveTools && !selectedToolNames().includes(name)) throw new Error(`tool_not_allowed:${name}`);
+      if ((adaptiveTools || inheritedAllowlist) && !selectedToolNames().includes(name)) throw new Error(`tool_not_allowed:${name}`);
       const mcp = registry.getEntry(name)?.metadata?.mcp;
       if (mcp?.deferred === true && !mcpToolSearchController.isRevealed(name)) {
         throw new Error(`mcp_tool_not_loaded:${name}`);
@@ -343,7 +358,8 @@ function createAgenticToolRegistry(options: any = {}) {
       return registry.getEntry(name);
     },
     getDefinitions(toolNames, filterOptions: any = {}) {
-      return registry.getDefinitions(toolNames, filterOptions);
+      const names = inheritedAllowlist ? new Set([...(toolNames || selectedToolNames())].filter((name) => selectedToolNames().includes(name))) : toolNames;
+      return registry.getDefinitions(names, filterOptions);
     },
     resolveToolsetNames(selection = defaultToolsets) {
       return resolveToolsetNames(selection, { availableToolsets: availableToolsetNames() });
@@ -375,9 +391,9 @@ function normalizeSchema(name, schema: any = {}) {
   return {
     name: String(fn.name || name || '').trim(),
     description: String(fn.description || ''),
-    parameters: fn.parameters && typeof fn.parameters === 'object'
-      ? fn.parameters
-      : { type: 'object', properties: {}, additionalProperties: false }
+    parameters: fn.parameters === undefined
+      ? { type: 'object', properties: {}, additionalProperties: false }
+      : fn.parameters
   };
 }
 
@@ -386,9 +402,7 @@ function mergeSchema(base, overrides) {
   return {
     ...base,
     ...overrides,
-    parameters: overrides.parameters && typeof overrides.parameters === 'object'
-      ? overrides.parameters
-      : base.parameters
+    parameters: overrides.parameters === undefined ? base.parameters : overrides.parameters
   };
 }
 
@@ -398,6 +412,7 @@ function createToolRegistry() {
   let generation = 0;
 
   function checkAvailable(entry) {
+    if (entry.schemaError) return false;
     if (typeof entry.checkFn !== 'function') return true;
     const now = Date.now();
     const cached = checkCache.get(entry.checkFn);
@@ -424,6 +439,7 @@ function createToolRegistry() {
         name,
         toolset: String(entry.toolset || 'misc'),
         schema,
+        schemaError: compileToolSchema(schema.parameters).error,
         handler: entry.handler || entry.execute,
         checkFn: entry.checkFn || entry.check_fn || null,
         isAsync: entry.isAsync !== false,
@@ -495,6 +511,7 @@ function createToolRegistry() {
         if (!grouped[toolset]) grouped[toolset] = { name: toolset, available: true, tools: [], requirements: [] };
         const available = checkAvailable(entry);
         grouped[toolset].available = grouped[toolset].available && available;
+        if (entry.schemaError) grouped[toolset].requirements.push(`invalid_tool_schema:${entry.name}:${entry.schemaError}`);
         if (available) grouped[toolset].tools.push(entry.name);
       }
       return Object.values(grouped).sort((a: any, b: any) => a.name.localeCompare(b.name));
@@ -502,9 +519,12 @@ function createToolRegistry() {
     async execute(name, input, ctx: any = {}) {
       const entry = this.getEntry(name);
       if (!entry) throw new Error(`unknown_tool:${name}`);
+      if (entry.schemaError) throw new Error(`invalid_tool_schema:${name}:${entry.schemaError}`);
       if (!checkAvailable(entry)) throw new Error(`tool_unavailable:${name}`);
       if (typeof entry.handler !== 'function') throw new Error(`tool_handler_missing:${name}`);
-      return await entry.handler(input || {}, ctx || {});
+      const validation = validateToolArguments(name, entry.schema.parameters, input === undefined ? {} : input);
+      if (!validation.ok) throw new Error(validation.error);
+      return await entry.handler(input === undefined ? {} : input, ctx || {});
     }
   };
 }

@@ -32,6 +32,7 @@ function agenticAlwaysRetainEvent(event) {
     'approval_continuation',
     'approval_continuation_error',
     'model_step',
+    'completion_evidence',
     'model_attempt_start',
     'model_attempt_commit',
     'model_attempt_superseded',
@@ -243,6 +244,7 @@ function mergeAgenticEventListsPreservingLocal(localEvents, remoteEvents) {
 
 function agenticEventNeedsTranscriptRender(type) {
   return [
+    'completion_evidence',
     'step_start',
     'section_start',
     'reasoning_delta',

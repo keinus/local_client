@@ -60,6 +60,8 @@ function normalizeMessage(message: any = {}) {
   if (message.agenticInternal || message.agentic_internal) {
     out.agenticInternal = String(message.agenticInternal || message.agentic_internal || '');
   }
+  if (message.id) out.id = String(message.id);
+  if (role === 'assistant' && (message.reasoning_content || message.reasoning)) out.reasoning_content = String(message.reasoning_content || message.reasoning);
   if (role === 'tool') {
     out.tool_call_id = String(message.tool_call_id || message.toolCallId || '').trim();
     if (message.name) out.name = String(message.name || '').trim();
@@ -149,7 +151,7 @@ function messagesForCompression(messages) {
   const rows = [];
   for (const message of sanitized.messages) {
     const internal = String(message?.agenticInternal || message?.agentic_internal || '').trim();
-    if (!internal) {
+    if (!internal || internal === 'tool_result') {
       rows.push(message);
       continue;
     }
@@ -273,7 +275,7 @@ function compactAssistantToolCalls(message: any = {}, maxChars = 1200) {
 }
 
 function messageBudgetChars(message: any = {}) {
-  return contentText(message?.content).length + serializedChars(message?.tool_calls || []);
+  return contentText(message?.content).length + serializedChars(message?.tool_calls || []) + String(message.reasoning_content || message.reasoning || '').length;
 }
 
 function compactTailMessages(messages, maxChars) {
@@ -312,7 +314,13 @@ function tailMessageGroups(messages) {
   const groups = [];
   for (let index = 0; index < rows.length; index += 1) {
     const message = rows[index];
-    if (!message || message.agenticInternal || message.agentic_internal) continue;
+    if (!message || ((message.agenticInternal || message.agentic_internal) && message.agenticInternal !== 'tool_result')) continue;
+    if (message.role === 'assistant' && rows[index + 1]?.agenticInternal === 'tool_result') {
+      const group = [message];
+      while (rows[index + 1]?.agenticInternal === 'tool_result') group.push(rows[++index]);
+      groups.push(group);
+      continue;
+    }
     if (message.role === 'assistant' && Array.isArray(message.tool_calls) && message.tool_calls.length) {
       const group = [message];
       let cursor = index + 1;
@@ -379,12 +387,17 @@ function compactMessagesForContinuation(messages, options: any = {}) {
   const rawTail = rows.slice(latestUserIndex);
   const retainedTailBudget = Math.max(800, Math.floor(maxChars * 0.32));
   const retainedTail = retainTailAtomically(rawTail, retainedTailBudget);
+  if (rawTail[0] && messageBudgetChars(rawTail[0]) > maxChars) {
+    return { rejected: true, summary: '', summaryChars: 0, boundaryMessage: null, retainedTail: rawTail, messages: rows,
+      sourceMessageCount: rows.length, retainedTailCount: rawTail.length, toolPairsPruned: source.metadata,
+      metadata: { rejected: true, reason: 'latest_user_exceeds_compaction_budget', retained_tail_count: rawTail.length, max_chars: maxChars, latest_user_chars: messageBudgetChars(rawTail[0]) } };
+  }
   const retainedTailChars = retainedTail.reduce((sum, message) => sum + messageBudgetChars(message), 0);
   const joined = earlier.map((message) => compactMessageForSummary(message)).join('\n\n');
   const boundaryPrefixChars = buildBoundaryContent({ summary: 'x' }).length - 1;
   const summaryBudget = Math.max(0, maxChars - retainedTailChars - boundaryPrefixChars);
   const summary = joined && summaryBudget >= 200
-    ? compactText(joined, summaryBudget)
+    ? compactTextBalanced(joined, summaryBudget)
     : '';
   const metadata = {
     source_message_count: rows.length,
@@ -441,7 +454,7 @@ function createCompressedContinuationSession(dataRoot, input: any = {}) {
     promptSnapshotHash: input.promptSnapshotHash || input.prompt_snapshot_hash || ''
   });
   for (const message of compacted.messages || []) {
-    appendAgenticMessage(dataRoot, childSessionId, message);
+    appendAgenticMessage(dataRoot, childSessionId, { ...message, id: undefined });
   }
   return {
     parentSessionId,

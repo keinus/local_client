@@ -186,9 +186,12 @@ async function main() {
     'B'.repeat(18000),
     latestUserEnd
   ].join('\n');
+  const oversized = compactMessagesForContinuation([{ role: 'user', content: longLatestUser }], { maxChars: 1400 });
+  assert(oversized.rejected && oversized.metadata.reason === 'latest_user_exceeds_compaction_budget', 'oversized current user request must report a rejected candidate');
+  assert(oversized.messages[0].content === longLatestUser, 'rejected candidate must keep the user input intact');
   const markerCompacted = compactMessagesForContinuation([
     { role: 'user', content: longLatestUser }
-  ], { maxChars: 1400, parentSessionId: 'parent-session' });
+  ], { maxChars: 40000, parentSessionId: 'parent-session' });
   const markerContent = markerCompacted.retainedTail.map((message) => String(message.content || '')).join('\n');
   assert(markerCompacted.metadata.retained_tail_count === 1, 'marker compression should retain the latest user row');
   assert(markerContent.includes(latestUserStart), 'latest user compression should preserve start marker');
@@ -338,7 +341,7 @@ async function main() {
   cancelledCompressionRuntime.persistedIncrementally = false;
   const cancelledCompressionSnapshot = cancelledCompressionRuntime.beginTurn({ longLived: true });
   cancelledCompressionRuntime.appendTurnMessages({
-    messages: [{ role: 'user', content: `CANCELLED_AFTER_COMPRESSION ${'c'.repeat(3000)}` }]
+    messages: [{ role: 'user', content: 'CANCELLED_AFTER_COMPRESSION' }]
   });
   const cancelledCompressionApplied = cancelledCompressionRuntime.maybeCompressContext({
     dataRoot,
@@ -381,8 +384,8 @@ async function main() {
         policyHash: workspace.policyHash
       },
       messages: [
-        { role: 'user', content: `old compress me context ${'x'.repeat(5000)}` },
-        { role: 'assistant', content: 'old compression response' },
+        { role: 'user', content: 'old compress me context' },
+        { role: 'assistant', content: `old compression response ${'x'.repeat(5000)}` },
         { role: 'user', content: 'compress me and preserve this exact current task' }
       ],
       maxSteps: 1,
@@ -430,7 +433,7 @@ async function main() {
         policy: workspace.policy,
         policyHash: workspace.policyHash
       },
-      messages: [{ role: 'user', content: `auto compress me ${'z'.repeat(50000)}` }],
+      messages: [{ role: 'assistant', content: 'z'.repeat(50000) }, { role: 'user', content: 'auto compress me' }],
       maxSteps: 1,
       toolsets: ['conversation'],
       onEvent: (event) => autoEvents.push(event)
@@ -445,8 +448,8 @@ async function main() {
       .reduce((sum, message) => sum + String(message?.content || '').length, 0);
     assert(firstAutoRequestChars > 30000, `first request should try full context before compression, got ${firstAutoRequestChars}`);
     assert(
-      retryAutoRequestChars >= 50000,
-      `capacity recovery must preserve the exact current user request, got ${retryAutoRequestChars}`
+      retryAutoRequestChars < firstAutoRequestChars && autoCalls.at(-1).messages.some((message) => message.role === 'user' && message.content === 'auto compress me'),
+      `capacity recovery must shrink old logs and preserve the exact current user request, got ${retryAutoRequestChars}`
     );
 
     // Legacy byte-budget scenarios are intentionally disabled: agentic requests
@@ -469,7 +472,7 @@ async function main() {
         policy: workspace.policy,
         policyHash: workspace.policyHash
       },
-      messages: [{ role: 'user', content: `hard cap preflight me ${'h'.repeat(150000)}` }],
+      messages: [{ role: 'assistant', content: 'h'.repeat(150000) }, { role: 'user', content: 'hard cap preflight me' }],
       maxSteps: 1,
       toolsets: ['conversation'],
       onEvent: (event) => hardCapEvents.push(event)
@@ -704,7 +707,7 @@ async function main() {
         policy: workspace.policy,
         policyHash: workspace.policyHash
       },
-      messages: [{ role: 'user', content: `custom low cap preflight me ${'c'.repeat(70000)}` }],
+      messages: [{ role: 'assistant', content: 'c'.repeat(70000) }, { role: 'user', content: 'custom low cap preflight me' }],
       maxSteps: 1,
       toolsets: ['conversation'],
       onEvent: (event) => customCapEvents.push(event)

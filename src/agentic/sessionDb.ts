@@ -440,8 +440,10 @@ function normalizeMessage(message: any = {}) {
     content: typeof message.content === 'string' ? message.content : '',
     name: String(message.name || '').trim().slice(0, 128),
     toolCallId: String(message.tool_call_id || message.toolCallId || '').trim().slice(0, 256),
-    toolCallsJson: Array.isArray(message.tool_calls || message.toolCalls) ? asJson(message.tool_calls || message.toolCalls) : '',
-    reasoning: String(message.reasoning || message.reasoning_content || '')
+    toolCallsJson: message.agenticInternal || message.agentic_internal
+      ? asJson({ version: 2, agenticInternal: String(message.agenticInternal || message.agentic_internal), toolCalls: message.tool_calls || message.toolCalls })
+      : Array.isArray(message.tool_calls || message.toolCalls) ? asJson(message.tool_calls || message.toolCalls) : '',
+    reasoning: String(message.reasoning_content || message.reasoning || '')
   };
 }
 
@@ -687,18 +689,22 @@ function listAgenticSessionMessages(dataRoot, sessionId, limit = 200) {
       ) recent
       ORDER BY seq ASC
     `).all(String(sessionId || ''), Math.max(1, Math.min(1000, Number(limit || 200))));
-    return rows.map((row) => ({
-      id: row.id,
-      session_id: row.session_id,
-      seq: row.seq,
-      role: row.role,
-      content: row.content,
-      name: row.name,
-      tool_call_id: row.tool_call_id,
-      tool_calls: parseJson(row.tool_calls_json, undefined),
-      reasoning: row.reasoning,
-      created_at: row.created_at
-    }));
+    return rows.map((row) => {
+      const storedCalls = parseJson(row.tool_calls_json, undefined);
+      return {
+        id: row.id,
+        session_id: row.session_id,
+        seq: row.seq,
+        role: row.role,
+        content: row.content,
+        name: row.name,
+        tool_call_id: row.tool_call_id,
+        tool_calls: Array.isArray(storedCalls) ? storedCalls : storedCalls?.toolCalls,
+        reasoning: row.reasoning,
+        ...(storedCalls?.agenticInternal ? { agenticInternal: storedCalls.agenticInternal } : {}),
+        created_at: row.created_at
+      };
+    });
   } finally {
     db.close();
   }

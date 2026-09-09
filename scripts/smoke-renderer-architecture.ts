@@ -884,7 +884,7 @@ const phase6OwnerContracts = [
   ['renderer/features/agentic/transcript.ts', 'createAgenticTranscript', [
     'agenticAppendSegmentText', 'agenticCommandFromPrompt', 'agenticCommandFromRun',
     'agenticCommandToken', 'agenticConversationMessages', 'agenticConversationRuns',
-    'agenticCurrentActivity', 'agenticErrorDetailText', 'agenticErrorGroupKey',
+    'agenticCompletionEvidenceLabel', 'agenticCurrentActivity', 'agenticErrorDetailText', 'agenticErrorGroupKey',
     'agenticErrorGroups', 'agenticErrorStatus', 'agenticEventLabel',
     'agenticEventOutputText', 'agenticEventSummary', 'agenticFinalTextAlreadyRendered',
     'agenticFirstPresent', 'agenticInlineSummary', 'agenticInputBlocked',

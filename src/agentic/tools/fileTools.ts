@@ -374,6 +374,7 @@ function createFileTools(options: any = {}) {
         return {
           ok: true,
           format: 'v4a',
+          executionEvidence: { effect: planned.some((row) => row.original !== row.next) ? 'observed-change' : 'observed-no-change', changedPaths: planned.filter((row) => row.original !== row.next).map((row) => row.target.relativePath) },
           files: results,
           replacements: results.reduce((sum, row) => sum + Number(row.replacements || 0), 0),
           verified: results.every((row) => row.verified === true)
@@ -406,7 +407,8 @@ function createFileTools(options: any = {}) {
       }
       fs.writeFileSync(target.absolutePath, patched.next, 'utf8');
       const verified = fs.existsSync(target.absolutePath) && fs.readFileSync(target.absolutePath, 'utf8') === patched.next;
-      return { ok: true, path: target.relativePath, replacements: patched.replacements, strategies: patched.strategies, verified };
+      return { ok: true, path: target.relativePath, replacements: patched.replacements, strategies: patched.strategies, verified,
+        executionEvidence: { effect: verified && original !== patched.next ? 'observed-change' : verified ? 'observed-no-change' : 'unknown', changedPaths: verified && original !== patched.next ? [target.relativePath] : [] } };
     }
   };
 
@@ -625,6 +627,7 @@ function createFileTools(options: any = {}) {
             }
           }, ctx);
         }
+        const beforeDigest = hashFile(target.absolutePath);
         fs.mkdirSync(path.dirname(target.absolutePath), { recursive: true });
         fs.writeFileSync(target.absolutePath, String(input.content || ''), 'utf8');
         const verifiedContent = fs.readFileSync(target.absolutePath, 'utf8');
@@ -632,7 +635,8 @@ function createFileTools(options: any = {}) {
           ok: true,
           path: target.relativePath,
           bytes: Buffer.byteLength(String(input.content || ''), 'utf8'),
-          verified: verifiedContent === String(input.content || '')
+          verified: verifiedContent === String(input.content || ''),
+          executionEvidence: { effect: beforeDigest !== hashFile(target.absolutePath) ? 'observed-change' : 'observed-no-change', changedPaths: beforeDigest !== hashFile(target.absolutePath) ? [target.relativePath] : [], beforeDigest, afterDigest: hashFile(target.absolutePath) }
         };
       }
     },

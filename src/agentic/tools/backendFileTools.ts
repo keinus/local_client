@@ -135,7 +135,7 @@ function createBackendFileTools(options: any = {}) {
           try {
             await backend.writeFileAtomic(row.path, Buffer.from(row.next), { expectedExists: true, expectedHash: hashBuffer(row.originalBuffer), signal: ctx.signal });
             const verified = (await backend.readFile(row.path, { signal: ctx.signal })).toString('utf8') === row.next;
-            files.push({ path: row.path, ok: true, replacements: row.replacements, strategies: row.strategies, verified });
+            files.push({ path: row.path, ok: true, replacements: row.replacements, strategies: row.strategies, verified, changed: verified && row.original !== row.next });
           } catch (err) {
             files.push({ path: row.path, ok: false, error: String(err?.code || err?.message || err), replacements: 0, verified: false });
             break;
@@ -147,7 +147,11 @@ function createBackendFileTools(options: any = {}) {
           files,
           replacements: files.reduce((sum, row) => sum + Number(row.replacements || 0), 0),
           partial: files.some((row) => row.ok) && files.some((row) => !row.ok),
-          verified: files.length === planned.length && files.every((row) => row.verified === true)
+          verified: files.length === planned.length && files.every((row) => row.verified === true),
+          executionEvidence: {
+            effect: files.some((row) => row.changed) ? 'observed-change' : files.length === planned.length && files.every((row) => row.verified) ? 'observed-no-change' : 'unknown',
+            changedPaths: files.filter((row) => row.changed).map((row) => row.path)
+          }
         };
       }
 
@@ -169,7 +173,8 @@ function createBackendFileTools(options: any = {}) {
       }
       await backend.writeFileAtomic(relativePath, Buffer.from(patched.next), { expectedExists: true, expectedHash: hashBuffer(original.buffer), signal: ctx.signal });
       const verified = (await backend.readFile(relativePath, { signal: ctx.signal })).toString('utf8') === patched.next;
-      return { ok: true, path: relativePath, replacements: patched.replacements, strategies: patched.strategies, verified };
+      return { ok: true, path: relativePath, replacements: patched.replacements, strategies: patched.strategies, verified,
+        executionEvidence: { effect: verified ? original.text === patched.next ? 'observed-no-change' : 'observed-change' : 'unknown', changedPaths: verified && original.text !== patched.next ? [relativePath] : [] } };
     }
   };
 
@@ -276,7 +281,8 @@ function createBackendFileTools(options: any = {}) {
           }, ctx);
         }
         const result = await backend.writeFileAtomic(relativePath, Buffer.from(String(input.content || '')), { expectedHash, expectedExists, signal: ctx.signal });
-        return { ok: true, path: result.path, sizeBytes: result.size, sha256: result.sha256 };
+        return { ok: true, path: result.path, sizeBytes: result.size, sha256: result.sha256,
+          executionEvidence: { effect: expectedHash === result.sha256 ? 'observed-no-change' : 'observed-change', changedPaths: expectedHash === result.sha256 ? [] : [result.path] } };
       }
     },
     patch: patchTool,

@@ -64,7 +64,7 @@ function main() {
     toolCalls: [],
     reasoning: 'output budget was consumed by hidden reasoning'
   });
-  assert(reasoningOnlyLength.reason === 'empty_response', 'reasoning-only length response should not be classified as visible truncation');
+  assert(reasoningOnlyLength.reason === 'truncation', 'reasoning-only length response must retain its length classification');
   assert(reasoningOnlyLength.reasoningOnly === true, 'reasoning-only length response should activate reasoning fallback');
 
   console.log(JSON.stringify({ ok: true, promptFiles: promptFiles.length }));

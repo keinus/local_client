@@ -13,8 +13,7 @@ function isQwenAgenticModelId(modelId) {
   const id = lowerId(modelId);
   if (!id) return false;
   if (id === 'coder-model' || id.endsWith('/coder-model')) return true;
-  return ['qwen3.5', 'qwen3-5', 'qwen3_5', 'qwen3.6', 'qwen3-6', 'qwen3_6']
-    .some((needle) => id.includes(needle));
+  return /qwen3[._-][568](?=$|[^0-9])/.test(id);
 }
 
 function isQwenToolCallModelId(modelId) {
@@ -37,11 +36,12 @@ function isQwenToolCallProfile(profile: any = {}) {
 }
 
 function qwenToolCallStyle(profileOrModel: any = {}) {
+  if (['qwen-coder', 'qwen-json'].includes(profileOrModel?.qwen?.toolTextFormat)) return profileOrModel.qwen.toolTextFormat;
   const value = profileOrModel && typeof profileOrModel === 'object'
     ? profileOrModel.id || profileOrModel.rawId || profileOrModel.model
     : profileOrModel;
   const id = lowerId(value);
-  const coder = id === 'coder-model' || id.endsWith('/coder-model') || /qwen[^-]*-coder/i.test(id);
+  const coder = isQwenAgenticModelId(id) || /qwen[^-]*-coder/i.test(id);
   return coder ? 'qwen-coder' : 'qwen-json';
 }
 
@@ -85,7 +85,7 @@ function qwenParameterValue(value) {
 
 function qwenTextToolCall(name, args, index) {
   const id = `call_qwen_text_${Date.now()}_${index + 1}`;
-  const safeArgs = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
+  const safeArgs = args === undefined ? {} : args;
   return {
     id,
     name: String(name || '').trim(),
@@ -103,7 +103,7 @@ function qwenTextToolCall(name, args, index) {
   };
 }
 
-function parseQwenToolCallContent(content) {
+function parseQwenToolCallContent(content, options: any = {}) {
   const text = String(content || '');
   const calls = [];
   const errors = [];
@@ -122,7 +122,9 @@ function parseQwenToolCallContent(content) {
         errors.push('invalid_qwen_json_tool_call');
         continue;
       }
-      const args = parsed.arguments || parsed.args || parsed.input || {};
+      const args = Object.prototype.hasOwnProperty.call(parsed, 'arguments') ? parsed.arguments
+        : Object.prototype.hasOwnProperty.call(parsed, 'args') ? parsed.args
+          : Object.prototype.hasOwnProperty.call(parsed, 'input') ? parsed.input : {};
       calls.push(qwenTextToolCall(name, args, calls.length));
       continue;
     }
@@ -137,22 +139,29 @@ function parseQwenToolCallContent(content) {
       let parameterMatch;
       while ((parameterMatch = parameterPattern.exec(functionMatch[2])) != null) {
         const parameterName = decodeXmlEntities(parameterMatch[1]).trim();
-        if (parameterName) args[parameterName] = qwenParameterValue(parameterMatch[2]);
+        if (parameterName) {
+          if (Object.prototype.hasOwnProperty.call(args, parameterName)) errors.push(`duplicate_qwen_parameter:${parameterName}`);
+          const spec = options.tools?.find((tool) => tool.function?.name === name)?.function?.parameters;
+          const rawText = decodeXmlEntities(parameterMatch[2]).replace(/^\r?\n/, '').replace(/\r?\n$/, '');
+          const value = options.tools
+            ? require('./agentic/toolSchemaValidation').decodeToolTextValue(rawText, spec?.properties?.[parameterName] || {}, spec || {})
+            : qwenParameterValue(parameterMatch[2]);
+          Object.defineProperty(args, parameterName, { value, enumerable: true, writable: true, configurable: true });
+        }
       }
+      if (functionMatch[2].replace(parameterPattern, '').trim()) errors.push('invalid_qwen_parameter_content');
       if (!name) errors.push('missing_qwen_function_name');
       else calls.push(qwenTextToolCall(name, args, calls.length));
     }
     if (!foundFunction) errors.push('invalid_qwen_function_tool_call');
+    else if (body.replace(functionPattern, '').trim()) errors.push('invalid_qwen_function_content');
   }
   const remaining = text.replace(/<tool_call\b[^>]*>[\s\S]*?<\/tool_call\s*>/gi, '');
   if (/<tool_call\b/i.test(remaining)) {
     errors.push('truncated_qwen_tool_call');
   }
-  return {
-    calls,
-    errors,
-    content: calls.length ? remaining.trim() : text.trim()
-  };
+  const executable = !options.executableOnly || (!remaining.trim() && !/```/.test(text) && !errors.length);
+  return { calls: executable ? calls : [], errors, content: executable && calls.length ? remaining.trim() : text.trim() };
 }
 
 function qwenArgumentText(value) {
@@ -392,8 +401,6 @@ class QwenStreamingToolCallParser {
       const meta = this.meta.get(index) || {};
       if (!meta.name || !buffer.trim()) continue;
       if ((this.depths.get(index) || 0) !== 0 || this.inStrings.get(index)) return true;
-      const parsed = parseJsonSafe(buffer, null);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return true;
     }
     return false;
   }
@@ -408,15 +415,12 @@ class QwenStreamingToolCallParser {
         if (emittedIds.has(meta.id)) continue;
         emittedIds.add(meta.id);
       }
-      let args = parseJsonSafe(buffer, null);
-      if ((!args || typeof args !== 'object' || Array.isArray(args)) && this.inStrings.get(index)) {
-        args = parseJsonSafe(`${buffer}"`, null);
-      }
       rows.push({
         index,
         id: meta.id,
         name: meta.name,
-        args: args && typeof args === 'object' && !Array.isArray(args) ? args : {}
+        args: parseJsonSafe(buffer, undefined),
+        rawArguments: buffer
       });
     }
     return rows.sort((a, b) => Number(a.index || 0) - Number(b.index || 0));
@@ -481,9 +485,7 @@ function normalizeQwenAgenticToolCalls(calls, messages) {
     }
     const id = rawId ? nextAvailableDuplicateId(rawId, usedIds) : nextGeneratedId(usedIds);
     usedIds.add(id);
-    const args = call.arguments && typeof call.arguments === 'object' && !Array.isArray(call.arguments)
-      ? call.arguments
-      : {};
+    const args = call.arguments === undefined ? {} : call.arguments;
     const raw = {
       ...(call.raw && typeof call.raw === 'object' ? call.raw : {}),
       id,

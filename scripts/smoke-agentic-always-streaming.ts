@@ -55,7 +55,7 @@ async function main(): Promise<void> {
   });
   assert.equal(omittedStream.body.stream, true, 'Agentic tool requests must stream by default');
 
-  const overriddenStream = buildToolRequest({
+  assert.throws(() => buildToolRequest({
     runtime,
     messages,
     tools,
@@ -63,8 +63,7 @@ async function main(): Promise<void> {
     strategy: 'native',
     stream: true,
     extraBody: { stream: false },
-  });
-  assert.equal(overriddenStream.body.stream, true, 'extraBody must not disable Agentic streaming');
+  }), /reserved_generation_option:stream/, 'extraBody cannot overwrite transport fields');
 
   let capturedBody: Record<string, unknown> | null = null;
   const fetchImpl: typeof fetch = async (_input, init) => {

@@ -130,21 +130,21 @@ async function main() {
         }
       })
     });
-    assert(resp.status === 200, `repeated recovery should continue and complete, got ${resp.status}`);
+    assert(resp.status === 200, `SSE transport should report terminal failure events, got ${resp.status}`);
     const finalText = resp.finalText;
-    assert(finalText === 'persistent recovery completed', `persistent recovery final mismatch: ${finalText}`);
-    assert(upstream.calls.length === 7, `same recovery reason should retry after the former stop condition, got ${upstream.calls.length} model calls`);
+    assert(!finalText.includes('persistent recovery completed'), 'spent recovery must not claim completion');
+    assert(upstream.calls.length <= 6, `same response failure must stop within its recovery limit, got ${upstream.calls.length} calls`);
 
     const runs = createAgenticSessionStore(dataRoot).listRuns(threadId, 1, { includeEvents: true });
     assert(runs.length === 1, 'stored completed run missing');
-    assert(runs[0].status === 'completed', `stored run should complete after retry, got ${runs[0].status}`);
+    assert(runs[0].status === 'failed', `stored run should stop after repeated response failure, got ${runs[0].status}`);
     const events = runs[0].events;
     const recoveryEvents = events.filter((event) => event.type === 'recovery');
     assert(recoveryEvents.length === 3, `expected 3 recovery events, got ${recoveryEvents.length}`);
     assert(recoveryEvents.every((event) => event.output?.reason === 'empty_response'), 'recovery events should expose reason');
     assert(recoveryEvents[2].output?.count === 3, 'third recovery event should expose repeat count');
-    assert(events.some((event) => event.type === 'recovery_limit' && event.output?.reason === 'empty_response' && event.output?.retrying === true), 'retrying recovery limit event missing');
-    assert(events.some((event) => event.type === 'runtime_retry' && /empty_response/.test(String(event.message || ''))), 'runtime retry should include recovery reason');
+    assert(events.some((event) => event.type === 'recovery_limit' && event.output?.reason === 'empty_response' && event.output?.retrying === false), 'terminal recovery limit event missing');
+    assert(!events.some((event) => event.type === 'runtime_retry'), 'outer transport retries must not reset response recovery budget');
     assert(logs.some((line) => /agentic_recovery reason=empty_response/.test(line)), 'provider log should expose recovery reason');
     assert(logs.some((line) => /agentic_recovery_limit reason=empty_response/.test(line)), 'provider log should expose recovery limit');
 

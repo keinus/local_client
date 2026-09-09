@@ -138,11 +138,12 @@ async function startNativeThenFallbackUpstream() {
       assert(Array.isArray(body.tools) && body.tools.length > 0, 'first request should use native tools');
       assert(body.stream === true, 'native tool-call request should use streaming');
       assert(!messageText.includes('native tool calling이 안정적이지 않은'), 'native request should not include fallback instruction');
-      assert(messageText.includes('# Qwen Tool Calling Protocol'), 'native Qwen request should include the Qwen-specific protocol');
-      assert(messageText.includes('<function=TOOL_NAME>'), 'Qwen coder request should use function/parameter tags');
+      assert(!messageText.includes('# Qwen Tool Calling Protocol'), 'native Qwen request must not require a text protocol');
+      assert(!messageText.includes('<function=TOOL_NAME>'), 'native request should use tool schemas');
       assert(!messageText.includes('Exact format example:'), 'Qwen protocol must not bias routing with an example made from the first available tool');
       assert(!messageText.includes('<function=rag_retrieve>'), 'Qwen protocol must not seed rag_retrieve as the default first tool');
-      streamNativeInvalidToolCompletion(res);
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'tools are not supported' } }));
       return;
     }
 
@@ -207,7 +208,8 @@ function startProvider({ upstream, dataRoot, wikiConfig }) {
         rag: {
           enabledDefault: false
         },
-        wiki: wikiConfig
+        wiki: wikiConfig,
+        agentic: { context: { adaptiveTools: false } }
       }
     })
   });
@@ -271,8 +273,7 @@ async function main() {
     const discardedReasoning = resp.events.find((event) => event.type === 'reasoning_delta' && String(event.reasoning || '').includes('NATIVE_REASONING_TO_DISCARD'));
     const fallbackCommit = resp.events.find((event) => event.type === 'model_attempt_commit' && event.attemptId !== superseded?.attemptId);
     assert(Boolean(superseded?.attemptId), `native invalid tool attempt should emit superseded lifecycle: ${JSON.stringify(resp.events.slice(0, 20))}`);
-    assert(discardedText?.attemptId === superseded.attemptId, 'discarded native text delta should belong to the superseded attempt');
-    assert(discardedReasoning?.attemptId === superseded.attemptId, 'discarded native reasoning delta should belong to the superseded attempt');
+    assert(!discardedText && !discardedReasoning, 'HTTP rejection has no committed native content');
     assert(Boolean(fallbackCommit?.attemptId), 'fallback attempt should emit a distinct commit lifecycle event');
     console.log(JSON.stringify({ ok: true, calls: upstream.calls.length }));
   } finally {

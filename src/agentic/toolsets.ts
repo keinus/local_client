@@ -111,7 +111,7 @@ function optionSet(value) {
 
 function resolveToolsetNames(input, options: any = {}) {
   const requested = asArray(input).map((name) => String(name || '').trim()).filter(Boolean);
-  const queue = requested.length ? requested.slice() : ['default'];
+  const queue = requested.length || Array.isArray(input) ? requested.slice() : ['default'];
   const out = [];
   const seen = new Set();
   const availableToolsets = optionSet(options.availableToolsets || options.available_toolsets);

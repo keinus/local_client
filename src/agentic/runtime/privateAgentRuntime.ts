@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { createExecutionEvidenceTracker, resultDigest } = require('./executionEvidence');
 const { buildToolRequest, requestToolChat } = require('../openAiToolClient');
 const { createAgenticToolRegistry, compactText } = require('../toolRegistry');
 const { isMcpEnabled, mcpProviderToolName } = require('../mcpManager');
@@ -81,7 +82,8 @@ const {
 } = require('../imageArtifacts');
 const { getContextLengthExceededInfo } = require('../../contextWindow/contextLengthError');
 const { estimateChatBodyTokens } = require('../../contextWindow/tokenEstimation');
-const { createIterationBudget, normalizeStepLimit } = require('./iterationBudget');
+const { createIterationBudget, createSharedToolBudget, normalizeStepLimit } = require('./iterationBudget');
+const { captureUserConstraints, constraintsForMissingHistory } = require('./activeConstraints');
 const {
   activeToolReplayStrategy,
   emitModelStreamAttempt,
@@ -178,6 +180,7 @@ function sanitizeMessage(message) {
     role,
     content: sanitizeMessageContent({ ...message, role })
   };
+  if (message.id) out.id = String(message.id);
   if (message.agenticInternal || message.agentic_internal) {
     out.agenticInternal = String(message.agenticInternal || message.agentic_internal || '');
   }
@@ -373,6 +376,14 @@ function repeatedToolCallBlockedOutput(call: any = {}, previous: any = {}) {
   };
 }
 
+function isVerificationCommand(value) {
+  const command = String(value || '').trim();
+  // Shell chains can mask the check's exit code. Inline programs are not a
+  // project check merely because their text names a smoke file.
+  if (/[;&|`$\r\n]/.test(command) || /^node(?:\.exe)?\s+(?:-[ep]\b|--(?:eval|print)\b)/i.test(command)) return false;
+  return /^(?:npm(?:\.cmd)?|pnpm(?:\.cmd)?|yarn(?:\.cmd)?)\s+(?:run\s+)?(?:test|build|lint|typecheck|check|smoke)(?=$|[\s:])|^node\s+[^\r\n]*\bsmoke-[^\s]+|^(?:pytest|ctest)\b|^python(?:3)?\s+-m\s+(?:pytest|unittest)\b|^cmake\s+--build\b|^(?:dotnet|go|cargo)\s+(?:test|build|check|clippy)\b|^(?:mvn|gradle|gradlew)\s+(?:test|verify|check|build)\b/i.test(command);
+}
+
 function isAbortError(err) {
   return err?.name === 'AbortError' || /aborted|canceled|cancelled|client_disconnected/i.test(String(err?.message || err || ''));
 }
@@ -393,6 +404,7 @@ function normalizeToolMessage(toolCall, result, replayMode) {
   if (replayMode === 'qwen_xml_fallback') {
     return {
       role: 'user',
+      agenticInternal: 'tool_result',
       content: formatPrompt('agentic/qwen-tool-result.user.md', {
         toolResultJson: stringifyQwenToolResult({
           tool: toolCall.name,
@@ -405,6 +417,7 @@ function normalizeToolMessage(toolCall, result, replayMode) {
   if (replayMode === 'json_fallback') {
     return {
       role: 'user',
+      agenticInternal: 'tool_result',
       content: formatPrompt('agentic/fallback-tool-result.user.md', {
         toolResultJson: JSON.stringify({
           tool: toolCall.name,
@@ -691,9 +704,19 @@ class PrivateAgentRuntime {
   latestUserInstruction: string;
   currentRuntimeTaskTodoId: string;
   activeToolsets: any;
+  executionTracker: any;
+  completionEvidence: any;
+  sharedToolBudget: any;
+  activeConstraints: any[];
+  usageTotals: any;
 
   constructor(options: any = {}) {
     this.options = options;
+    this.usageTotals = { available: false, inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 };
+    this.activeConstraints = [];
+    this.sharedToolBudget = options.sharedToolBudget || createSharedToolBudget(options.maxToolCalls ?? options.max_tool_calls ?? options.agenticConfig?.runtime?.maxToolCalls);
+    this.executionTracker = createExecutionEvidenceTracker(options.workspaceContext);
+    this.completionEvidence = null;
     this.registry = null;
     this.toolSpecs = [];
     this.toolNames = [];
@@ -733,6 +756,8 @@ class PrivateAgentRuntime {
       reads: [],
       evidence: [],
       actions: [],
+      changes: [],
+      verifications: [],
       approvals: [],
       clarifications: [],
       blockers: [],
@@ -759,7 +784,10 @@ class PrivateAgentRuntime {
   continuationStateSnapshot(lifecycle = '') {
     const nextLifecycle = this.continuationLifecycleForTodos(lifecycle || this.continuationLifecycle);
     return {
-      version: 1,
+      version: 2,
+      activeConstraints: cloneSerializable(this.activeConstraints, []),
+      workspaceRevision: this.executionTracker.revision,
+      fileDigests: this.executionTracker.snapshot(),
       revision: Math.max(0, Number(this.continuationRevision || 0)),
       lifecycle: nextLifecycle,
       rootTask: String(this.workLedger?.task || ''),
@@ -798,6 +826,12 @@ class PrivateAgentRuntime {
       ...this.createEmptyWorkLedger(),
       ...(continuation.workLedger && typeof continuation.workLedger === 'object' ? continuation.workLedger : {})
     };
+    this.activeConstraints = continuation.version >= 2 ? captureUserConstraints(continuation.activeConstraints || [], []) : [];
+    this.workLedger.verifications = (this.workLedger.verifications || []).map((row) => ({ ...row, stale: true }));
+    this.executionTracker.invalidate(Number(continuation.workspaceRevision || 0));
+    const currentPaths = this.executionTracker.restore(Array.isArray(continuation.fileDigests) ? continuation.fileDigests : []);
+    this.workLedger.changes = (this.workLedger.changes || []).map((change) => ({ ...change, stale: !(change.changedPaths?.length && change.changedPaths.every((file) => currentPaths.has(file))) }));
+    this.workLedger.actions = (this.workLedger.actions || []).map((action) => ({ ...action, stale: true }));
     if (!String(this.workLedger.task || '').trim()) this.workLedger.task = String(continuation.rootTask || '');
     this.latestUserInstruction = String(continuation.latestInstruction || continuation.latest_instruction || '');
     this.continuationLifecycle = this.continuationLifecycleForTodos(String(continuation.lifecycle || ''));
@@ -806,6 +840,9 @@ class PrivateAgentRuntime {
   }
 
   resetTurnLocalWorkState() {
+    if (!this.options.sharedToolBudget) this.sharedToolBudget = createSharedToolBudget(this.options.maxToolCalls ?? this.options.max_tool_calls ?? this.options.agenticConfig?.runtime?.maxToolCalls);
+    this.usageTotals = { available: false, inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 };
+    this.completionEvidence = null;
     const hasActiveTodos = typeof this.todoStore?.active === 'function' && this.todoStore.active().length > 0;
     this.activeReplayMode = '';
     this.artifactTargets = [];
@@ -943,7 +980,10 @@ class PrivateAgentRuntime {
       this.workLedger.actions.push({
         tool: name,
         toolset: toolset || 'unknown',
-        mutates: entry?.mutates === true || toolset === 'delegation',
+        mutates: output?.executionEvidence?.effect === 'observed-change',
+        effect: output?.executionEvidence?.effect || 'unknown',
+        changedPaths: output?.executionEvidence?.changedPaths || [],
+        workspaceRevision: output?.executionEvidence?.workspaceRevision ?? this.executionTracker.revision,
         summary: compactLedgerText(stableToolCallJson(call.arguments || {}), 300)
       });
       this.workLedger.actions = this.workLedger.actions.slice(-24);
@@ -954,6 +994,13 @@ class PrivateAgentRuntime {
         error: compactLedgerText(output?.error || output?.message || 'tool execution failed', 500)
       });
       this.workLedger.blockers = this.workLedger.blockers.slice(-12);
+    }
+    const verification = output?.executionEvidence?.verification;
+    if (substantive && output?.executionEvidence?.effect === 'observed-change') this.workLedger.changes = [...(this.workLedger.changes || []), {
+      tool: name, effect: 'observed-change', changedPaths: output.executionEvidence.changedPaths || [], workspaceRevision: output.executionEvidence.workspaceRevision
+    }];
+    for (const check of [verification, ...(output?.executionEvidence?.childChecks || [])].filter(Boolean)) {
+      this.workLedger.verifications = [...(this.workLedger.verifications || []).filter((row) => row.command !== check.command || row.cwd !== check.cwd), { ...check, callId: call.id }].slice(-64);
     }
     if (name === 'todo' && output && typeof output === 'object') {
       const todos = Array.isArray(output.todos) ? output.todos : Array.isArray(output.result?.todos) ? output.result.todos : [];
@@ -1241,24 +1288,47 @@ class PrivateAgentRuntime {
   }
 
   actionFinalizationRecoveryInstruction(finalText) {
+    this.executionTracker.refresh();
     const taskText = this.ensureWorkLedgerTask();
     if (!isAgenticExecutionRequest(taskText)) return '';
     const actions = Array.isArray(this.workLedger?.actions) ? this.workLedger.actions : [];
     const approvals = Array.isArray(this.workLedger?.approvals) ? this.workLedger.approvals : [];
     const clarifications = Array.isArray(this.workLedger?.clarifications) ? this.workLedger.clarifications : [];
     const blockers = Array.isArray(this.workLedger?.blockers) ? this.workLedger.blockers : [];
-    if (approvals.length && isApprovalStatusFinal(finalText)) return '';
-    if (clarifications.length && (/[?？]/.test(String(finalText || '')) || isHonestBlockedFinal(finalText))) return '';
-    if (blockers.length && isHonestBlockedFinal(finalText)) return '';
+    const blocked = () => {
+      this.completionEvidence = { status: 'incomplete', verified: false, workspaceRevision: this.executionTracker.revision, changedPaths: [], checks: [] };
+      this.emit({ type: 'completion_evidence', output: this.completionEvidence });
+      return '';
+    };
+    if (approvals.length && isApprovalStatusFinal(finalText)) return blocked();
+    if (clarifications.length && (/[?？]/.test(String(finalText || '')) || isHonestBlockedFinal(finalText))) return blocked();
+    if (blockers.length && isHonestBlockedFinal(finalText)) return blocked();
     const mutationRequired = isAgenticMutationRequest(taskText);
+    const changes = (this.workLedger.changes?.length ? this.workLedger.changes : actions).filter((action) => action.effect === 'observed-change' && !action.stale);
+    const checks = (this.workLedger?.verifications || []).filter((check) => !check.stale && check.completed && check.workspaceRevision === this.executionTracker.revision && isVerificationCommand(check.command));
+    const failedChecks = checks.filter((check) => check.exitCode !== 0);
+    const passedChecks = checks.filter((check) => check.exitCode === 0);
+    const explicitUnverified = /(?:검증|테스트|빌드)[^\n.]{0,65}(?:미실행|실행하지|못|불가|실패)|(?:not (?:run|tested|verified)|unable to (?:test|verify)|tests? failed|build failed)/i.test(String(finalText));
+    const alreadySatisfied = /이미[^\n.]{0,60}(?:충족|구현|수정|반영)|already (?:satisfied|implemented|fixed|present)/i.test(String(finalText)) && passedChecks.length > 0 && !failedChecks.length && (this.workLedger?.reads || []).length > 0;
     const completed = mutationRequired
-      ? actions.some((action) => action?.mutates === true)
+      ? changes.length > 0 || alreadySatisfied
       : actions.length > 0;
-    if (completed) return '';
+    const codeChanged = changes.some((action) => (action.changedPaths || []).some((file) => /\.(?:[cm]?[jt]sx?|py|go|rs|[ch](?:pp|xx)?|cs|java|kt|swift|vue|svelte)$|(?:^|\/)package\.json$/i.test(file)));
+    this.completionEvidence = {
+      status: !completed || failedChecks.length ? 'incomplete' : alreadySatisfied ? 'already_satisfied' : mutationRequired && codeChanged && !passedChecks.length ? 'implemented_unverified' : mutationRequired ? 'implemented' : 'inspected',
+      workspaceRevision: this.executionTracker.revision,
+      changedPaths: [...new Set(changes.flatMap((action) => action.changedPaths || []))],
+      checks,
+      fileDigests: this.executionTracker.snapshot(),
+      verified: passedChecks.length > 0 && !failedChecks.length
+    };
+    this.emit({ type: 'completion_evidence', output: this.completionEvidence });
+    if (completed && (!codeChanged || (passedChecks.length && !failedChecks.length) || explicitUnverified)) return '';
+    if (completed) return 'The implementation changed source files, but successful verification of the current revision is missing or a check failed. Run the relevant project check discovered from AGENTS.md/build configuration, fix failures, and inspect its result. If verification is unavailable, explicitly report that limitation; do not claim tests passed.';
     return [
       'Do not finalize yet. The latest real user request asks you to execute work, but this turn has no successful substantive tool result that can support a completion claim.',
       '',
-      `Required evidence: ${mutationRequired ? 'at least one successful mutating implementation tool result' : 'at least one successful inspection, execution, or verification tool result'}.`,
+      `Required evidence: ${mutationRequired ? 'an observed implementation change, or source evidence and a successful check showing the request is already satisfied' : 'at least one successful inspection, execution, or verification tool result'}.`,
       'Call the appropriate workspace tool now, inspect its result, and continue through verification. Do not replace the requested action with a plan, skill lookup, todo update, or prose-only claim.',
       'If execution is blocked by approval or missing authority, report that exact blocker instead of claiming completion.'
     ].join('\n');
@@ -1348,6 +1418,7 @@ class PrivateAgentRuntime {
       ...normalized,
       ...(message?.agenticInternal ? { agenticInternal: message.agenticInternal } : {})
     };
+    this.activeConstraints = captureUserConstraints(this.activeConstraints, [stored]);
     this.messages.push(stored);
     this.persistMessage(stored);
     return stored;
@@ -1712,6 +1783,25 @@ class PrivateAgentRuntime {
     const system = sanitizeMessage(systemMessage || null);
     const commandContext = this.formatActiveCommandContext(_params);
     const workState = this.formatWorkStateForInjection();
+    const constraints = constraintsForMissingHistory(this.activeConstraints, outboundHistory);
+    if (isQwenAgenticProfile(_params.profile || this.options.modelProfile || this.options.runtime?.modelProfile)) {
+      const recovery = outboundHistory.filter((message) => message.agenticInternal === 'recovery').map((message) => messageContentText(message.content));
+      const rows = outboundHistory.filter((message) => message.agenticInternal !== 'recovery');
+      const context = [commandContext, workState, ...recovery].filter(Boolean).join('\n\n');
+      const last = rows[rows.length - 1];
+      let runtimeContext = context;
+      if (context && (last?.role === 'tool' || last?.agenticInternal === 'tool_result')) {
+        const content = messageContentText(last.content);
+        rows[rows.length - 1] = { ...last, content: last.role === 'tool' ? `${content}\n\n[Runtime context]\n${context}` : content.replace(/<\/tool_response>\s*$/, `\n[Runtime context]\n${context}\n</tool_response>`) };
+        runtimeContext = '';
+      }
+      const systemContent = [system?.content, constraints, runtimeContext ? `[Runtime context]\n${runtimeContext}` : ''].filter(Boolean).join('\n\n');
+      return [...(systemContent ? [{ ...(system || {}), role: 'system', content: systemContent }] : []), ...rows];
+    }
+    if (constraints) {
+      if (system) system.content = [system.content, constraints].filter(Boolean).join('\n\n');
+      else outboundHistory.unshift({ role: 'system', content: constraints });
+    }
     const commandAwareHistory = commandContext
       ? [...outboundHistory, { role: 'user', content: commandContext, agenticInternal: 'agentic_command' }]
       : outboundHistory;
@@ -1751,6 +1841,12 @@ class PrivateAgentRuntime {
     const longLived = input.longLived === true || input.__longLivedSession === true;
     if (input.unexpectedRetryContinuation !== true) this.forceQwenNoThink = false;
     if (!longLived) {
+      if (!this.options.sharedToolBudget) this.sharedToolBudget = createSharedToolBudget(this.options.maxToolCalls ?? this.options.max_tool_calls ?? this.options.agenticConfig?.runtime?.maxToolCalls);
+      this.usageTotals = { available: false, inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 };
+      this.executionTracker = createExecutionEvidenceTracker(this.options.workspaceContext);
+      this.completionEvidence = null;
+      this.activeConstraints = [];
+      this.toolCallHistory = new Map();
       this.persistedIncrementally = false;
       this.activeReplayMode = '';
       this.artifactTargets = [];
@@ -1773,6 +1869,7 @@ class PrivateAgentRuntime {
       sessionId: this.sessionId,
       messageCount: this.messages.length,
       messages: cloneSerializable(this.messages, this.messages.slice()),
+      activeConstraints: cloneSerializable(this.activeConstraints, []),
       systemMessage: cloneSerializable(this.systemMessage, this.systemMessage),
       persistedIncrementally: this.persistedIncrementally
     };
@@ -1827,6 +1924,7 @@ class PrivateAgentRuntime {
         ? cloneSerializable(start.messages, start.messages.slice())
         : this.messages.slice(0, Math.max(0, Number(start.messageCount || 0)));
       this.systemMessage = cloneSerializable(start.systemMessage, start.systemMessage || this.systemMessage);
+      this.activeConstraints = cloneSerializable(start.activeConstraints, this.activeConstraints);
       this.persistedIncrementally = Object.prototype.hasOwnProperty.call(start, 'persistedIncrementally')
         ? start.persistedIncrementally === true
         : persistedAtFailure;
@@ -1907,8 +2005,7 @@ class PrivateAgentRuntime {
     }
   }
 
-  assertNotAborted() {
-    const signal = this.options.signal;
+  assertNotAborted(signal = this.options.signal) {
     if (signal?.aborted) {
       const err: any = new Error(String(signal.reason || 'agentic_loop_aborted'));
       err.name = 'AbortError';
@@ -1959,6 +2056,14 @@ class PrivateAgentRuntime {
       workspaceContext: input.workspaceContext,
       runtime: input.runtime,
       modelProfile: input.modelProfile,
+      temperature: input.temperature,
+      maxTokens: input.maxTokens,
+      extraBody: input.extraBody,
+      maxParallelToolCalls: input.maxParallelToolCalls,
+      maxToolCalls: input.maxToolCalls,
+      maxDelegationDepth: input.maxDelegationDepth,
+      sharedToolBudget: this.sharedToolBudget,
+      allowedToolNames: input.allowedToolNames,
       fetchImpl: input.fetchImpl,
       signal: input.signal,
       toolTimeoutMs: input.toolTimeoutMs,
@@ -2000,6 +2105,12 @@ class PrivateAgentRuntime {
   }
 
   async prepareMcp(input: any = {}) {
+    if (input.inheritedMcp === true) {
+      // The parent owns this transport. Children inherit its discovery and scope.
+      this.mcpRouting = input.mcpServerScope || null;
+      this.mcpDiscoveries = input.mcpDiscoveries || [];
+      return { mcpManager: input.mcpManager || null, mcpDiscoveries: this.mcpDiscoveries };
+    }
     const agenticConfig = input.agenticConfig || this.options.agenticConfig || {};
     const mcpConfig = agenticConfig?.mcp && typeof agenticConfig.mcp === 'object' ? agenticConfig.mcp : {};
     const configuredServers = Array.isArray(mcpConfig.servers) ? mcpConfig.servers : [];
@@ -2092,16 +2203,18 @@ class PrivateAgentRuntime {
           query: messages.filter((message) => message.role === 'user').map((message) => messageContentText(message.content)).slice(-1).join(''),
           agenticConfig: input.agenticConfig || this.options.agenticConfig || {},
           sessionId: input.sessionId || input.threadId || '',
-          model: input.runtime?.model || ''
+          model: input.runtime?.model || '',
+          modelProfile: input.modelProfile || input.runtime?.modelProfile
         })
       : null;
     const systemMessage = built
       ? { role: 'system', content: built.systemPrompt, promptSnapshotHash: built.snapshotHash }
       : {
           role: 'system',
-          content: buildCoreAgenticInstructions(this.toolNames, input.runtime?.model || '')
+          content: buildCoreAgenticInstructions(this.toolNames, input.runtime?.model || '', input.modelProfile || input.runtime?.modelProfile)
         };
     this.messages = sanitizeHistoryMessages(messages);
+    this.activeConstraints = captureUserConstraints(this.activeConstraints, this.messages);
     this.systemMessage = systemMessage;
     this.artifactTargets = extractRequestedArtifactPathsFromMessages(this.messages);
     this.snapshotArtifactTargets(input);
@@ -2125,9 +2238,9 @@ class PrivateAgentRuntime {
       path: previous.path || targetPath,
       tool: call.name,
       landed: previous.landed === true || landed,
-      verified: previous.verified === true || verified,
-      approvalRequired: approvalRequired || previous.approvalRequired === true,
-      error: output?.error || previous.error || ''
+      verified: landed ? verified : previous.verified === true,
+      approvalRequired: approvalRequired || (!landed && previous.approvalRequired === true),
+      error: landed ? '' : output?.error || previous.error || ''
     });
   }
 
@@ -2271,12 +2384,14 @@ class PrivateAgentRuntime {
     const key = toolCallRepeatKey(call);
     if (!key) return null;
     const previous = this.toolCallHistory.get(key);
+    if (previous && previous.state !== this.executionTracker.stateFor(call)) return null;
+    if (call.name === 'process' && ['wait', 'get', 'poll', 'status'].includes(call.arguments?.action || call.arguments?.operation) && (previous?.output?.running === true || previous?.output?.status === 'running' || previous?.output?.process?.status === 'running')) return null;
     const entry = this.registry?.getEntry?.(call.name);
-    const mutates = entry?.mutates === true;
+    const mutates = entry?.mutates === true && !['terminal', 'process'].includes(call.name);
     const blockAfter = mutates ? REPEATED_MUTATING_TOOL_CALL_BLOCK_AFTER : REPEATED_OBSERVATION_TOOL_CALL_BLOCK_AFTER;
     const exactResultRepeated = Number(previous?.successCount || 0) >= blockAfter;
     const exactFailureRepeated = Number(previous?.failureCount || 0) >= REPEATED_FAILED_TOOL_CALL_BLOCK_AFTER;
-    const observationStagnated = !mutates && Number(previous?.callCount || 0) >= REPEATED_OBSERVATION_TOOL_CALL_HARD_LIMIT;
+    const observationStagnated = !mutates && Number(previous?.callCount || 0) >= REPEATED_OBSERVATION_TOOL_CALL_HARD_LIMIT && Number(previous?.successCount || 0) >= blockAfter;
     if (!previous || (!exactResultRepeated && !exactFailureRepeated && !observationStagnated)) return null;
     const output = repeatedToolCallBlockedOutput(call, previous);
     return {
@@ -2292,18 +2407,23 @@ class PrivateAgentRuntime {
     if (output?.repeatedToolCallSkipped === true) return;
     const key = toolCallRepeatKey(call);
     if (!key) return;
-    const previous = this.toolCallHistory.get(key) || { successCount: 0, failureCount: 0, callCount: 0, output: null };
-    const entry = this.registry?.getEntry?.(call.name);
-    const mutates = entry?.mutates === true;
+    const state = this.executionTracker.stateFor(call);
+    const prior = this.toolCallHistory.get(key);
+    const previous = prior?.state === state ? prior : { successCount: 0, failureCount: 0, callCount: 0, output: null };
     const succeeded = toolOutputSucceeded(output);
-    const sameObservation = succeeded && stableToolCallJson(previous.output || {}) === stableToolCallJson(output || {});
+    const digest = output?.executionEvidence?.resultDigest || resultDigest(call.name, output);
+    const sameObservation = previous.digest === digest;
+    const toolset = this.registry?.getEntry?.(call.name)?.toolset;
+    if (succeeded && !sameObservation && !NON_SUBSTANTIVE_ACTION_TOOLS.has(call.name) && !NON_SUBSTANTIVE_ACTION_TOOLSETS.has(toolset)) this.recoveryReasonCounts.clear();
     this.toolCallHistory.set(key, {
       successCount: succeeded
-        ? (mutates || sameObservation ? Number(previous.successCount || 0) + 1 : 1)
+        ? (sameObservation ? Number(previous.successCount || 0) + 1 : 1)
         : 0,
-      failureCount: succeeded ? 0 : Number(previous.failureCount || 0) + 1,
+      failureCount: succeeded ? 0 : sameObservation ? Number(previous.failureCount || 0) + 1 : 1,
       callCount: Number(previous.callCount || 0) + 1,
-      output
+      output,
+      state,
+      digest
     });
   }
 
@@ -2351,6 +2471,7 @@ class PrivateAgentRuntime {
     }
     const batch = executableCalls.length
       ? await executeToolCallBatch(this.registry, executableCalls, {
+          evidenceTracker: this.executionTracker,
           signal: this.options.signal,
           timeoutMs: this.options.toolTimeoutMs,
           dataRoot: this.options.dataRoot,
@@ -2391,7 +2512,9 @@ class PrivateAgentRuntime {
     }
     for (const result of effectiveBatch.results) {
       const call = calls.find((row) => row.id === result.callId) || { id: result.callId, name: result.name };
-      const toolOutput = result.ok ? result.output : (result.output || { ok: false, error: result.error });
+      const rawOutput = result.ok ? result.output : (result.output || { ok: false, error: result.error });
+      const toolOutput = result.executionEvidence && rawOutput && typeof rawOutput === 'object' ? { ...rawOutput, executionEvidence: result.executionEvidence } : rawOutput;
+      if (['delegate', 'delegate_task'].includes(call.name) && !result.repeated) this.addUsageTotals(unwrapToolResult(toolOutput)?.childUsage);
       this.recordToolResultForLedger(call, toolOutput);
       this.recordFileMutationResult(call, toolOutput);
       this.emit({
@@ -2420,7 +2543,7 @@ class PrivateAgentRuntime {
         }
       }
       this.pushMessage(normalizeToolMessage(call, result.ok
-        ? { ok: true, result: result.output }
+        ? { ok: true, result: toolOutput }
         : (result.output || { ok: false, error: result.error }), replayMode));
       this.recordToolCallForRepeatGuard(call, toolOutput);
       this.recordQwenProviderToolCallHandled(call);
@@ -2450,8 +2573,8 @@ class PrivateAgentRuntime {
     if (repeat.limited) {
       const limitOutput: any = {
         ok: false,
-        status: this.options.__longLivedSession === true ? 'retrying' : 'failed',
-        retrying: this.options.__longLivedSession === true,
+        status: 'failed',
+        retrying: false,
         reason: repeat.reason,
         count: repeat.count,
         max: repeat.max,
@@ -2494,8 +2617,8 @@ class PrivateAgentRuntime {
         step,
         output: {
           ok: false,
-          status: this.options.__longLivedSession === true ? 'retrying' : 'failed',
-          retrying: this.options.__longLivedSession === true,
+          status: 'failed',
+          retrying: false,
           reason: repeat.reason,
           count: repeat.count,
           max: repeat.max,
@@ -2516,8 +2639,8 @@ class PrivateAgentRuntime {
       step,
       output: {
         ok: false,
-        status: this.options.__longLivedSession === true ? 'retrying' : 'failed',
-        retrying: this.options.__longLivedSession === true,
+        status: 'failed',
+        retrying: false,
         reason: safeReason,
         message,
         instruction: String(instruction || '').trim()
@@ -2525,6 +2648,7 @@ class PrivateAgentRuntime {
     });
     const err: any = new Error(message);
     err.code = 'agentic_completion_incomplete';
+    err.retryable = false;
     err.recoveryReason = safeReason;
     throw err;
   }
@@ -2860,7 +2984,28 @@ class PrivateAgentRuntime {
     };
   }
 
+  addUsageTotals(usage: any = {}) {
+    if (!usage?.available) return;
+    this.usageTotals.available = true;
+    for (const key of ['inputTokens', 'outputTokens', 'cachedInputTokens']) this.usageTotals[key] += Math.max(0, Number(usage[key]) || 0);
+  }
+
+  recordModelUsage(response, step, source = 'model') {
+    const usage = normalizeUsage({}, response.usage || response.payload?.usage || {});
+    this.addUsageTotals(usage);
+    this.emit({ type: 'model_usage', step, output: {
+      available: usage.available,
+      inputTokens: usage.available ? usage.inputTokens : null,
+      outputTokens: usage.available ? usage.outputTokens : null,
+      cachedInputTokens: usage.available ? usage.cachedInputTokens : null,
+      source: usage.available ? 'provider' : 'unavailable',
+      purpose: source
+    } });
+    try { addAgenticSessionUsage(this.options.dataRoot, this.sessionId, usage); } catch { /* Usage persistence must not hide a successful model result. */ }
+  }
+
   async requestToolChatWithFallback(params: any = {}, step = 0) {
+    const originalMessages = sanitizeHistoryMessages(this.messages);
     params = this.preflightCompressContextForRequest(params, step);
     const primary = params.runtime && typeof params.runtime === 'object' ? params.runtime : {};
     const fallbacks = Array.isArray(primary.fallbacks)
@@ -2876,15 +3021,7 @@ class PrivateAgentRuntime {
         ragConfig: undefined,
         runtime: candidate
       });
-      const usage = normalizeUsage(response.payload || {}, response.usage || {});
-      this.emit({ type: 'model_usage', step, output: {
-        available: usage.available,
-        inputTokens: usage.available ? usage.inputTokens : null,
-        outputTokens: usage.available ? usage.outputTokens : null,
-        cachedInputTokens: usage.available ? usage.cachedInputTokens : null,
-        source: usage.available ? 'provider' : 'unavailable'
-      } });
-      try { addAgenticSessionUsage(this.options.dataRoot, this.sessionId, usage); } catch { /* Usage persistence must not hide a successful model result. */ }
+      this.recordModelUsage(response, step);
       return response;
     };
     const supersedeFailedAttempt = (error, reason, details: any = {}) => {
@@ -2966,6 +3103,8 @@ class PrivateAgentRuntime {
     }
 
     const llmBefore = sanitizeHistoryMessages(this.messages);
+    const llmRevision = this.continuationRevision;
+    const llmHistoryDigest = resultDigest('history', this.messages);
     this.emitCapacityCompactionPhase(step, {
       strategy: 'llm',
       phase: 'started',
@@ -2983,16 +3122,25 @@ class PrivateAgentRuntime {
       const compactorOutputTokens = compactorContextWindow
         ? Math.max(512, Math.min(3000, requestedCompactorOutputTokens, Math.floor(compactorContextWindow * 0.25)))
         : Math.min(3000, requestedCompactorOutputTokens);
-      const llmCompacted = await compactMessagesWithLlm(this.messages, {
+      const llmCompacted = await compactMessagesWithLlm(originalMessages, {
         runtime: recoveryRuntime,
         profile: params.profile || this.options.modelProfile,
         signal: params.signal,
         fetchImpl: params.fetchImpl,
         maxTokens: compactorOutputTokens,
+        temperature: params.temperature,
+        extraBody: params.extraBody,
+        onUsage: (response) => this.recordModelUsage(response, step, 'compaction'),
         chunkTokens: compactorContextWindow
           ? Math.max(512, compactorContextWindow - compactorOutputTokens - 1024)
           : 0
       });
+      this.assertNotAborted(params.signal);
+      if (llmRevision !== this.continuationRevision || llmHistoryDigest !== resultDigest('history', this.messages)) {
+        const stale: any = new Error('agentic_compaction_snapshot_changed');
+        stale.retryable = false;
+        throw stale;
+      }
       llmApplied = this.applyCapacityCompaction(llmCompacted, step, {
         strategy: 'llm',
         requestAttempt: 3,
@@ -3009,7 +3157,7 @@ class PrivateAgentRuntime {
         beforeMessages: llmBefore,
         metadata: { message: String(err?.message || err || '').slice(0, 500) }
       });
-      if (!isUpstreamInputTooLargeError(err)) throw err;
+      if (params.signal?.aborted || err?.message === 'agentic_compaction_snapshot_changed') throw err;
     }
     if (llmApplied) {
       supersedeFailedAttempt(lastError, 'context_recovery');
@@ -3107,6 +3255,7 @@ class PrivateAgentRuntime {
     const modelProfile = options.modelProfile || runtime.modelProfile || null;
     const iterationBudget = createIterationBudget({
       maxSteps,
+      sharedBudget: this.sharedToolBudget,
       maxToolCalls:
         options.maxToolCalls ??
         options.max_tool_calls ??
@@ -3200,10 +3349,7 @@ class PrivateAgentRuntime {
         });
         if (failure.recoverable) {
           const failureDetails = Array.isArray(failure.details) ? [...failure.details] : [];
-          if (failure.reasoningOnly && isQwenToolCallProfile(modelProfile)) {
-            this.forceQwenNoThink = true;
-          }
-          if (failure.reasoningOnly && !isTextToolReplayMode(this.activeReplayMode)) {
+          if (failure.reasoningOnly && !isQwenToolCallProfile(modelProfile) && !isTextToolReplayMode(this.activeReplayMode)) {
             this.activeReplayMode = isQwenToolCallProfile(modelProfile) ? 'qwen_xml_fallback' : 'json_fallback';
             failureDetails.push(isQwenToolCallProfile(modelProfile)
               ? 'Native Qwen tool-call mode produced reasoning only, so the next retry will use the Qwen XML tool-call protocol.'
@@ -3272,7 +3418,7 @@ class PrivateAgentRuntime {
         this.emit({
           type: 'private_runtime_done',
           step,
-          output: { finishReason: finishReason || 'stop', toolCalls: usedToolCount }
+          output: { finishReason: finishReason || 'stop', toolCalls: usedToolCount, usage: { ...this.usageTotals } }
         });
         this.completeSession('completed', finishReason || 'stop');
         return {
@@ -3280,6 +3426,8 @@ class PrivateAgentRuntime {
           finishReason: finishReason || 'stop',
           steps: step,
           toolCalls: usedToolCount,
+          completionEvidence: this.completionEvidence,
+          usage: { ...this.usageTotals },
           events: this.events,
           messages: this.messages,
           systemMessage: this.systemMessage,
@@ -3295,7 +3443,7 @@ class PrivateAgentRuntime {
         ? String(out.reasoning || streamed.reasoning || '').trim()
         : '';
       const budgetBeforeBatch = iterationBudget.snapshot();
-      if (budgetBeforeBatch.toolCalls + out.toolCalls.length > budgetBeforeBatch.maxToolCalls) {
+      if (out.toolCalls.length > budgetBeforeBatch.remainingToolCalls) {
         const err: any = new Error('agentic_tool_budget_exceeded');
         err.code = 'agentic_tool_budget_exceeded';
         err.maxToolCalls = budgetBeforeBatch.maxToolCalls;
@@ -3311,9 +3459,9 @@ class PrivateAgentRuntime {
         });
         throw err;
       }
-      for (const _call of out.toolCalls) iterationBudget.nextToolCall();
+      iterationBudget.nextToolCalls(out.toolCalls.length);
       this.pushMessage(isTextToolReplayMode(out.replayMode)
-        ? { role: 'assistant', content: String(out.rawContent || out.content || '') }
+        ? { role: 'assistant', content: String(out.rawContent || out.content || ''), ...(qwenReasoning ? { reasoning_content: qwenReasoning } : {}) }
         : {
             role: 'assistant',
             content: String(out.content || ''),
@@ -3413,7 +3561,7 @@ class PrivateAgentRuntime {
     this.emit({
       type: 'private_runtime_done',
       step: maxSteps + 1,
-      output: { finishReason, toolCalls: usedToolCount }
+      output: { finishReason, toolCalls: usedToolCount, usage: { ...this.usageTotals } }
     });
     this.completeSession('completed', finishReason || 'stop');
     return {
@@ -3421,6 +3569,8 @@ class PrivateAgentRuntime {
       finishReason,
       steps: maxSteps + 1,
       toolCalls: usedToolCount,
+      completionEvidence: this.completionEvidence,
+      usage: { ...this.usageTotals },
       events: this.events,
       messages: this.messages,
       systemMessage: this.systemMessage,

@@ -90,19 +90,9 @@ function mcpProviderToolName(serverId, toolName, used = new Set()) {
 }
 
 function normalizeInputSchema(schema) {
-  const raw = schema && typeof schema === 'object' && !Array.isArray(schema) ? schema : {};
-  if (raw.type === 'object') {
-    return {
-      ...raw,
-      properties: raw.properties && typeof raw.properties === 'object' ? raw.properties : {},
-      additionalProperties: raw.additionalProperties === false ? false : raw.additionalProperties
-    };
-  }
-  return {
-    type: 'object',
-    properties: {},
-    additionalProperties: true
-  };
+  // Preserve the original contract, including boolean schemas and invalid schemas
+  // which the registry must reject. Normalization must not widen tool inputs.
+  return schema === undefined ? { type: 'object', properties: {}, additionalProperties: true } : schema;
 }
 
 function mcpToolReadOnly(tool: any = {}) {

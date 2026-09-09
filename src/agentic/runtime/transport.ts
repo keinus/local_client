@@ -6,9 +6,7 @@ function normalizeToolCall(call: any = {}, index = 0) {
   const raw = call.raw && typeof call.raw === 'object' ? call.raw : call;
   const fn = raw?.function && typeof raw.function === 'object' ? raw.function : {};
   const name = String(call.name || fn.name || raw?.name || '').trim();
-  const args = call.arguments && typeof call.arguments === 'object' && !Array.isArray(call.arguments)
-    ? call.arguments
-    : {};
+  const args = call.arguments === undefined ? {} : call.arguments;
   return {
     id: String(call.id || raw?.id || `call_${index}`),
     name,
@@ -66,10 +64,7 @@ function normalizeAgenticTransportResponse(input: any = {}) {
 
 function isProviderToolFallbackError(message) {
   const text = String(message?.message || message || '');
-  if (/agentic_llm_request_failed:(400|404|422):/i.test(text)) return true;
-  if (/^(?:TypeError:\s*)?terminated$/i.test(text) || /stream[\s_-]*(?:terminated|trunc)/i.test(text)) return true;
-  return /agentic_llm_request_failed:504:/i.test(text) &&
-    /(gateway[\s_-]*time|upstream[_\s-]*timeout|nginx|timed?\s*out|timeout)/i.test(text);
+  return /agentic_llm_request_failed:(400|422):/i.test(text) && /(?:tools?|tool_choice|function.call)[^\n]{0,80}(?:not supported|unsupported|not allowed)|(?:not supported|unsupported)[^\n]{0,80}(?:tools?|tool_choice|function.call)/i.test(text);
 }
 
 function classifyAgenticTransportError(error) {
@@ -91,6 +86,9 @@ function classifyAgenticTransportError(error) {
       recovery: 'json_fallback',
       message
     };
+  }
+  if (/^(?:TypeError:\s*)?terminated$/i.test(message) || /stream[\s_-]*(?:terminated|trunc)/i.test(message) || /agentic_llm_request_failed:504:/i.test(message)) {
+    return { code: /504/.test(message) ? 'provider_gateway_timeout' : 'provider_stream_terminated', recoverable: true, recovery: 'retry', message };
   }
   if (/agentic_llm_invalid_json|Unexpected end of JSON|stream.*trunc/i.test(message)) {
     return {

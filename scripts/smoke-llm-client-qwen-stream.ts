@@ -240,7 +240,7 @@ async function testQwenVlRequestUsesJsonTagProtocol() {
   });
   const prompt = (requestBody?.messages || []).map((message) => message.content).join('\n');
   assert(Array.isArray(requestBody?.tools), 'Qwen VL native request should retain native tool schemas');
-  assert(prompt.includes('Use the Qwen JSON-tag format'), 'Qwen VL request should select the JSON-tag prompt');
+  assert(!prompt.includes('Qwen Tool Calling Protocol'), 'native Qwen requests must not force a text protocol');
   assert(!prompt.includes('<function=TOOL_NAME>'), 'Qwen VL request must not select the coder function-tag example');
   assert(result.toolCalls[0]?.name === 'read_file', 'Qwen VL JSON-tag response should become an executable tool call');
   assert(result.toolCalls[0]?.arguments?.path === 'image.txt', 'Qwen VL JSON-tag arguments should be preserved');

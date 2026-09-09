@@ -129,16 +129,25 @@ function insertMistralToolBridge(messages) {
   return out;
 }
 
-function normalizeQwenAssistantReasoningMessages(messages) {
-  return (Array.isArray(messages) ? messages : []).map((message) => {
+function normalizeQwenAssistantReasoningMessages(messages, profile: any = {}) {
+  const rows = Array.isArray(messages) ? messages : [];
+  let latestUser = -1;
+  rows.forEach((message, index) => {
+    if (message?.role === 'user' && !message.agenticInternal && !message.agentic_internal && !String(message.content || '').trimStart().startsWith('<tool_response>')) latestUser = index;
+  });
+  return rows.map((message, index) => {
     if (message?.role !== 'assistant') return message;
     const next: any = { ...message };
+    if (profile.qwen?.reasoning?.historyPolicy === 'current-user-turn' && index < latestUser) {
+      delete next.reasoning;
+      delete next.reasoning_content;
+      return next;
+    }
     const reasoning = typeof next.reasoning_content === 'string'
       ? next.reasoning_content
       : typeof next.reasoning === 'string' ? next.reasoning : '';
-    if (reasoning && typeof next.reasoning !== 'string') {
-      next.reasoning = reasoning;
-    }
+    if (reasoning) next.reasoning_content = reasoning;
+    delete next.reasoning;
     if (reasoning && (next.content === null || next.content === undefined)) {
       next.content = '';
     }
@@ -194,7 +203,7 @@ function transformMessagesForModel(messages, profile: any = {}) {
   }
 
   if (isQwenAgentic) {
-    out = normalizeQwenAssistantReasoningMessages(out);
+    out = normalizeQwenAssistantReasoningMessages(out, profile);
   }
 
   if (profile.capabilities?.interleaved && typeof profile.capabilities.interleaved === 'object') {
@@ -207,7 +216,13 @@ function transformMessagesForModel(messages, profile: any = {}) {
     });
   }
 
-  return out;
+  // History provenance stays local; reasoning boundary decisions above use it
+  // before it is removed from the provider request.
+  return out.map((message) => {
+    const next = { ...message };
+    for (const key of ['id', 'session_id', 'seq', 'created_at', 'agenticInternal', 'agentic_internal']) delete next[key];
+    return next;
+  });
 }
 
 function hasToolCallHistory(messages) {

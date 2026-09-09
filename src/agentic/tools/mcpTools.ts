@@ -379,6 +379,10 @@ function createMcpTools(options: any = {}) {
   const controller = options.mcpToolSearchController || options.mcp_tool_search_controller || createMcpToolSearchController(agenticConfig.mcp || {});
   const bridgeTools = createBridgeTools(manager, agenticConfig, options);
   const discoveredTools = createDiscoveredMcpTools(manager, discoveries, options);
+  if (Array.isArray(options.allowedToolNames)) {
+    const allowed = new Set(options.allowedToolNames);
+    for (const name of Object.keys(discoveredTools)) if (!allowed.has(name)) delete discoveredTools[name];
+  }
   controller.replaceCatalog(discoveredTools, discoveries);
   return {
     ...bridgeTools,

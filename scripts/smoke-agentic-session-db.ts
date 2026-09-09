@@ -119,6 +119,13 @@ function main() {
 
   const messages = listAgenticSessionMessages(dataRoot, sessionId, 10);
   assert(messages.length === 2, 'messages should be listed');
+  const nativeCalls = [{ id: 'native_db', type: 'function', function: { name: 'read_file', arguments: '{"path":"a.txt"}' } }];
+  appendAgenticMessage(dataRoot, sessionId, { role: 'assistant', content: '', reasoning_content: 'native reasoning', tool_calls: nativeCalls });
+  appendAgenticMessage(dataRoot, sessionId, { role: 'user', content: '<tool_response>{"ok":true}</tool_response>', agenticInternal: 'tool_result' });
+  const restored = listAgenticSessionMessages(dataRoot, sessionId, 10);
+  assert(JSON.stringify(restored[2].tool_calls) === JSON.stringify(nativeCalls), 'native tool calls must retain legacy array storage');
+  assert(restored[2].reasoning === 'native reasoning', 'canonical reasoning must survive database storage');
+  assert(restored[3].agenticInternal === 'tool_result', 'fallback results must not become real user constraints after reload');
   assert(searchAgenticMessages(dataRoot, 'searchable', { workspaceId: 'ws_session_smoke' }).length >= 1, 'FTS search should find message');
 
   const truncateSession = createAgenticSession(dataRoot, {

@@ -70,14 +70,18 @@ async function summarizeChunk(chunk, options: any = {}, depth = 0): Promise<stri
       ],
       tools: [],
       toolChoice: 'none',
-      temperature: 0,
+      temperature: options.temperature,
+      extraBody: options.extraBody,
       maxTokens: Number(options.maxTokens || 3000),
       signal: options.signal,
       fetchImpl: options.fetchImpl,
       stream: true,
       forceJsonFallback: false
     });
-    return String(result.content || '').trim();
+    options.onUsage?.(result);
+    const summary = String(result.content || '').trim();
+    if (!summary || result.finishReason === 'length') throw new Error('agentic_compaction_summary_incomplete');
+    return summary;
   } catch (err) {
     if (!isUpstreamInputTooLargeError(err)) throw err;
     if (String(chunk || '').length <= MIN_SPLIT_CHARS || depth >= 10) throw err;
@@ -118,7 +122,9 @@ async function compactMessagesWithLlm(messages, options: any = {}) {
   if (!latest.message) {
     return compactMessagesForContinuation(rows, options);
   }
-  const compactable = rows.filter((_message, index) => index !== latest.index);
+  const candidate = compactMessagesForContinuation(rows, options);
+  if (candidate.rejected) return candidate;
+  const compactable = rows.slice(0, latest.index);
   const chunks = chunkText(
     historyText(compactable),
     Number(options.chunkChars || DEFAULT_CHUNK_CHARS),
@@ -144,10 +150,10 @@ async function compactMessagesWithLlm(messages, options: any = {}) {
     summaryChars: summary.length,
     messages: [
       boundaryMessage,
-      { ...latest.message, agenticInternal: undefined, agentic_internal: undefined }
+      ...candidate.retainedTail
     ],
     sourceMessageCount: rows.length,
-    retainedTailCount: 1,
+    retainedTailCount: candidate.retainedTail.length,
     metadata: {
       strategy: 'llm',
       source_message_count: rows.length,

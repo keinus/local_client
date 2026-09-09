@@ -2,6 +2,8 @@ const { OUTPUT_TOKEN_MAX, resolveOpenAiModelProfile } = require('./openAiModelPr
 const { QWEN_AGENTIC_OUTPUT_TOKENS, isQwenAgenticProfile } = require('./qwenAgenticSupport');
 const { transformMessagesForModel, hasToolCallHistory } = require('./openAiMessageTransform');
 const { transformToolSpecsForModel } = require('./openAiToolSchemaTransform');
+const { applyQwenGenerationOptions } = require('./qwenModelProfile');
+const { mergeGenerationDefaults } = require('./generationOptions');
 
 function cloneObject(value) {
   return JSON.parse(JSON.stringify(value || {}));
@@ -19,7 +21,7 @@ function isLing(text) {
 function resolveTemperature(profile: any = {}, requested = undefined) {
   if (requested != null) return profile.capabilities?.temperature === false ? undefined : Number(requested);
   const id = lowerProfileId(profile);
-  if (id.includes('qwen')) return 0.55;
+  if (profile.qwen || id.includes('qwen')) return undefined;
   if (id.includes('claude')) return undefined;
   if (id.includes('gemini')) return 1.0;
   if (id.includes('glm-4.6') || id.includes('glm-4.7')) return 1.0;
@@ -35,7 +37,7 @@ function resolveTemperature(profile: any = {}, requested = undefined) {
 function resolveTopP(profile: any = {}, requested = undefined) {
   if (requested != null) return Number(requested);
   const id = lowerProfileId(profile);
-  if (id.includes('qwen')) return 1;
+  if (profile.qwen || id.includes('qwen')) return undefined;
   if (['minimax-m2', 'gemini', 'kimi-k2.5', 'kimi-k2p5', 'kimi-k2-5'].some((item) => id.includes(item))) return 0.95;
   if (isLing(id)) return 0.95;
   return undefined;
@@ -96,9 +98,10 @@ function noopToolSpec() {
 }
 
 function transformChatBodyForModel(body, options: any = {}) {
-  const input = cloneObject(body);
+  let input = cloneObject(body);
   const profile = options.profile || resolveOpenAiModelProfile(input.model, options.modelMeta, options.modelOverrides);
   const warnings = [];
+  if (options.includeDefaultExtraBody === true) input = mergeGenerationDefaults(input, buildDefaultExtraBody(profile, options.sessionId), warnings);
   input.model = String(input.model || profile.id || '');
   input.messages = transformMessagesForModel(input.messages || [], profile);
 
@@ -144,13 +147,7 @@ function transformChatBodyForModel(body, options: any = {}) {
     input.max_tokens = maxOutput;
   }
 
-  if (options.includeDefaultExtraBody === true) {
-    const extra = buildDefaultExtraBody(profile, options.sessionId);
-    for (const [key, value] of Object.entries(extra)) {
-      if (input[key] == null) input[key] = value;
-    }
-  }
-
+  warnings.push(...applyQwenGenerationOptions(input, profile, options));
   return { body: input, profile, warnings };
 }
 

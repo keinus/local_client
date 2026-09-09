@@ -1,10 +1,12 @@
 const { chatCompletion, extractJson: parseJsonSafe } = require('../llmClient');
 const { resolveOpenAiModelProfile, compactOpenAiModelProfile, shouldUseThinkParam } = require('../openAiModelProfile');
 const { transformChatBodyForModel } = require('../openAiModelTransform');
+const { validateGenerationExtras } = require('../generationOptions');
+const { validateToolArguments } = require('./toolSchemaValidation');
 const { formatPrompt } = require('../promptResources');
 const { textFromContentValue: extractTextContent } = require('../thinkingContent');
 const { isContextLengthExceeded } = require('../contextWindow/contextLengthError');
-const { normalizeAgenticTransportResponse } = require('./runtime/transport');
+const { normalizeAgenticTransportResponse, normalizeUsage } = require('./runtime/transport');
 const {
   formatQwenToolCalls,
   isQwenToolCallProfile,
@@ -60,9 +62,9 @@ function beginModelStreamAttempt(options, mode) {
 }
 
 function normalizeToolArguments(value) {
-  if (value && typeof value === 'object' && !Array.isArray(value)) return value;
-  const parsed = parseJsonSafe(value);
-  return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  if (value === undefined) return {};
+  if (typeof value !== 'string') return value;
+  try { return JSON.parse(value); } catch { return value; }
 }
 
 function normalizeToolCall(raw, index = 0) {
@@ -249,9 +251,8 @@ function jsonFallbackToolResultReplay(message) {
 function qwenFallbackEmptyContentRepairMessage(reason) {
   const safeReason = String(reason || 'empty-content').trim() || 'empty-content';
   return {
-    role: 'user',
+    role: 'system',
     content: [
-      '/no_think',
       `The previous Qwen response ended with ${safeReason} and no usable assistant content.`,
       'Retry now without reasoning-only output.',
       'If a tool is needed, emit the exact active Qwen <tool_call> protocol.',
@@ -308,11 +309,13 @@ function normalizeMessagesForQwenToolFallback(messages, profile: any = {}) {
       const calls = message.tool_calls.map(normalizeToolCall).filter(Boolean);
       return {
         role: 'assistant',
+        ...(message.reasoning_content || message.reasoning ? { reasoning_content: String(message.reasoning_content || message.reasoning) } : {}),
         content: [content, formatQwenToolCalls(calls, style)].filter(Boolean).join('\n')
       };
     }
     return {
       role,
+      ...(role === 'assistant' && (message.reasoning_content || message.reasoning) ? { reasoning_content: String(message.reasoning_content || message.reasoning) } : {}),
       content: extractTextContent(message.content ?? '')
     };
   }).filter((message) => message?.role);
@@ -332,13 +335,7 @@ function validateToolCallAgainstSpecs(call, tools) {
   const specs = toolSpecMap(tools);
   const spec = specs.get(String(call?.name || ''));
   if (!spec) return { ok: false, error: `unknown_tool:${call?.name || ''}` };
-  const args = call?.arguments && typeof call.arguments === 'object' && !Array.isArray(call.arguments) ? call.arguments : {};
-  const required = Array.isArray(spec.parameters?.required) ? spec.parameters.required : [];
-  for (const key of required) {
-    const value = args[key];
-    if (value == null || value === '') return { ok: false, error: `missing_argument:${call.name}.${key}` };
-  }
-  return { ok: true };
+  return validateToolArguments(call.name, spec.parameters === undefined ? {} : spec.parameters, call.arguments);
 }
 
 function filterValidToolCalls(calls, tools) {
@@ -492,10 +489,8 @@ function createQwenProtocolDeltaHandler(onDelta, options: any = {}) {
 
 function isNativeToolFallbackError(error) {
   const text = String(error?.message || error || '');
-  if (/agentic_llm_request_failed:(400|404|422):/i.test(text)) return true;
-  if (/^(?:TypeError:\s*)?terminated$/i.test(text) || /stream[\s_-]*(?:terminated|trunc)/i.test(text)) return true;
-  return /agentic_llm_request_failed:504:/i.test(text) &&
-    /(gateway[\s_-]*time|upstream[_\s-]*timeout|nginx|timed?\s*out|timeout)/i.test(text);
+  return /agentic_llm_request_failed:(400|422):/i.test(text) &&
+    /(?:tools?|tool_choice|function.?call).*(?:not supported|unsupported|not allowed|unrecognized)|(?:not supported|unsupported|not allowed|unrecognized).*(?:tools?|tool_choice|function.?call)/i.test(text);
 }
 
 function buildToolRequest(options: any = {}) {
@@ -523,9 +518,7 @@ function buildToolRequest(options: any = {}) {
     ? prependQwenToolCallInstruction(messages, options.tools, options.toolChoice, profile, { native: false })
     : jsonFallbackMode
       ? prependFallbackInstruction(messages, options.tools, options.toolChoice, profile)
-      : qwenProtocol
-        ? prependQwenToolCallInstruction(messages, options.tools, options.toolChoice, profile, { native: true })
-        : messages;
+      : messages;
   const body: any = {
     model: String(options.model || runtime.model || ''),
     stream: Boolean(options.stream === true),
@@ -539,15 +532,16 @@ function buildToolRequest(options: any = {}) {
   } else if (!fallbackMode && options.toolChoice) {
     body.tool_choice = options.toolChoice;
   }
-  if (options.extraBody && typeof options.extraBody === 'object') {
-    Object.assign(body, options.extraBody);
+  if (options.extraBody != null) {
+    Object.assign(body, validateGenerationExtras(options.extraBody, true));
   }
-  if (fallbackMode && (options.forceDisableThinking === true || shouldDisableJsonFallbackThinking(options, profile))) {
+  if (!qwenProtocol && fallbackMode && (options.forceDisableThinking === true || shouldDisableJsonFallbackThinking(options, profile))) {
     body.think = false;
   }
   const transformed = transformChatBodyForModel(body, {
     profile,
-    includeDefaultExtraBody: options.includeDefaultExtraBody === true,
+    includeDefaultExtraBody: options.includeDefaultExtraBody === true || qwenProtocol,
+    forceDisableThinking: options.forceDisableThinking === true,
     sessionId: options.sessionId
   });
   transformed.body.stream = true;
@@ -557,6 +551,18 @@ function buildToolRequest(options: any = {}) {
     strategy: qwenFallbackMode ? 'qwen_xml_fallback' : jsonFallbackMode ? 'json_fallback' : strategy,
     warnings: transformed.warnings
   };
+}
+
+function withEarlierAttemptUsage(response, completion) {
+  const earlier = normalizeUsage(completion.payload || {}, completion.usage || {});
+  const current = response.usage || {};
+  return { ...response, usage: {
+    available: earlier.available || current.available === true,
+    inputTokens: earlier.inputTokens + Number(current.inputTokens || 0),
+    outputTokens: earlier.outputTokens + Number(current.outputTokens || 0),
+    cachedInputTokens: earlier.cachedInputTokens + Number(current.cachedInputTokens || 0),
+    totalTokens: earlier.totalTokens + Number(current.totalTokens || 0)
+  } };
 }
 
 async function requestToolChatOnce(options: any = {}) {
@@ -611,22 +617,24 @@ async function requestToolChatOnce(options: any = {}) {
     built.strategy === 'qwen_xml_fallback' &&
     !content &&
     !streamedToolCalls.length &&
+    finishReason === 'stop' &&
+    !options.signal?.aborted &&
     options.__qwenFallbackEmptyContentRepair !== true
   ) {
     const repairOptions = {
       ...options,
       messages: [
         ...(Array.isArray(options.messages) ? options.messages : []),
+        ...(reasoningContent ? [{ role: 'assistant', content: '', reasoning_content: reasoningContent }] : []),
         qwenFallbackEmptyContentRepairMessage(reasoningContent ? 'reasoning-only' : 'empty-content')
       ],
       stream: true,
       extraBody: {
-        ...(options.extraBody && typeof options.extraBody === 'object' ? options.extraBody : {}),
-        think: false
+        ...(options.extraBody && typeof options.extraBody === 'object' ? options.extraBody : {})
       },
       __qwenFallbackEmptyContentRepair: true
     };
-    return await requestToolChatOnce(repairOptions);
+    return withEarlierAttemptUsage(await requestToolChatOnce(repairOptions), completion);
   }
 
   if (
@@ -647,21 +655,21 @@ async function requestToolChatOnce(options: any = {}) {
       },
       __jsonFallbackEmptyContentRepair: true
     };
-    return await requestToolChatOnce(repairOptions);
+    return withEarlierAttemptUsage(await requestToolChatOnce(repairOptions), completion);
   }
 
   const message = payload?.choices?.[0]?.message || {};
   const nativeRawCalls = streamedToolCalls.length
     ? streamedToolCalls
     : !built.body.stream && Array.isArray(message.tool_calls) ? message.tool_calls : [];
-  const nativeCalls = Array.isArray(nativeRawCalls)
+  const nativeCalls = finishReason !== 'length' && Array.isArray(nativeRawCalls)
     ? nativeRawCalls.map(normalizeToolCall).filter(Boolean)
     : [];
-  const qwenParsed = qwenProtocol
-    ? parseQwenToolCallContent(content)
+  const qwenParsed = qwenProtocol && !nativeCalls.length && ['stop', 'tool_calls'].includes(finishReason) && options.toolChoice !== 'none' && options.tools?.length
+    ? parseQwenToolCallContent(content, { tools: options.tools, executableOnly: true })
     : { calls: [], errors: [], content };
   const qwenCalls = qwenParsed.calls;
-  const fallbackCalls = qwenProtocol ? [] : fallbackToolCallFromContent(content);
+  const fallbackCalls = qwenProtocol || finishReason === 'length' || options.toolChoice === 'none' ? [] : fallbackToolCallFromContent(content);
   const candidateCalls = nativeCalls.length ? nativeCalls : qwenCalls.length ? qwenCalls : fallbackCalls;
   const idNormalized = nativeCalls.length
     ? isQwenToolCallProfile(built.profile)
@@ -697,7 +705,30 @@ async function requestToolChatOnce(options: any = {}) {
   });
 }
 
+const thinkingRouteCache = new Map();
+
 async function requestToolChat(options: any = {}) {
+  const runtime = options.runtime || {};
+  const profile = options.profile || resolveOpenAiModelProfile(String(options.model || runtime.model || ''), { ...runtime.modelMeta, ...options.modelMeta, baseUrl: runtime.baseUrl }, options.modelOverrides || runtime.modelOverrides);
+  const key = require('node:crypto').createHash('sha256').update(JSON.stringify([runtime.baseUrl, options.model || runtime.model, profile.qwen, profile.options?.defaultExtraBody])).digest('hex');
+  const learned = thinkingRouteCache.get(key);
+  const effective = learned && Date.now() - learned < 900000 && profile.qwen ? { ...profile, qwen: { ...profile.qwen, reasoning: { ...profile.qwen.reasoning, canDisable: false } } } : profile;
+  try {
+    return await requestToolChatResolved({ ...options, profile: effective });
+  } catch (error) {
+    const message = String(error?.message || '');
+    const status = Number(error?.status || error?.statusCode || message.match(/request_failed:(\d{3}):/)?.[1]);
+    const mandatory = /(?:thinking|reasoning)[^\n]{0,100}(?:must (?:be )?(?:true|enabled)|(?:cannot|can not|can't) be disabled|is (?:mandatory|required))|enable_thinking[^\n]{0,50}(?:must be true|only supports true)/i.test(message);
+    if (!profile.qwen || effective.qwen?.reasoning?.canDisable === false || ![400, 422].includes(status) || !mandatory || options.signal?.aborted) throw error;
+    const retryProfile = { ...profile, qwen: { ...profile.qwen, reasoning: { ...profile.qwen.reasoning, canDisable: false } } };
+    const result = await requestToolChatResolved({ ...options, profile: retryProfile });
+    thinkingRouteCache.set(key, Date.now());
+    while (thinkingRouteCache.size > 128) thinkingRouteCache.delete(thinkingRouteCache.keys().next().value);
+    return { ...result, requestBodyWarnings: [...(result.requestBodyWarnings || []), 'thinking_required_route_learned'] };
+  }
+}
+
+async function requestToolChatResolved(options: any = {}) {
   const runtime = options.runtime && typeof options.runtime === 'object' ? options.runtime : {};
   const profile = options.profile || resolveOpenAiModelProfile(
     String(options.model || runtime.model || ''),
@@ -764,12 +795,6 @@ async function requestToolChat(options: any = {}) {
   };
   try {
     const out = await requestToolChatOnce({ ...nativeOptions, profile, strategy });
-    if (strategy === 'native_then_json_fallback' && out.invalidToolCallErrors.length && !out.toolCalls.length && Array.isArray(options.tools) && options.tools.length) {
-      nativeAttempt.supersede('invalid_native_tool_call', {
-        errors: out.invalidToolCallErrors.slice(0, 8)
-      });
-      return requestFallback('invalid_native_tool_call');
-    }
     nativeAttempt.commit();
     return out;
   } catch (err) {

@@ -934,6 +934,12 @@ Agentic output 영역이 맨 아래에 붙어 있는 상태라면 새 segment가
 
 ### 5.6 Agentic provider metadata
 
+Qwen 3.5/3.8의 모델·서버별 reasoning 옵션은 `upstream.modelOverrides[wire model ID].qwen`으로 지정합니다. `familyVariant`, `serverKind`, `toolTextFormat`, `reasoning`을 지원하며, 모델 ID 자체는 바꾸지 않습니다. 공개 3.8-27B의 effort는 `low/medium/xhigh`, DashScope 3.8-max는 `low/medium/high/xhigh`로 구분합니다. 미확인 서버에는 임의 옵션 변환을 적용하지 않습니다.
+
+`agentic.runtime`의 기본값은 `maxToolCalls: 200`, `maxParallelToolCalls: 4`, `maxRepeatedRecoveryReason: 3`, `maxDelegationDepth: 1`, `maxConcurrentChildren: 3`입니다. 도구 호출 한도는 부모와 자식 전체가 공유합니다. 같은 응답 오류가 복구 한도를 소진하면 통신 재시도로 한도를 초기화하지 않습니다. 단계 수 무제한 설정은 유지합니다.
+
+실행 화면에는 변경 근거와 마지막 변경 이후 검증을 바탕으로 `구현 및 검증 완료`, `구현됨 · 검증 미실행`, `이미 충족 · 검증 완료`, `작업 미완료`를 구분해 표시합니다. 세션을 재개하면 과거 검증은 오래된 결과로 처리해 재검증합니다. 자세한 설정·진단·평가 명령은 [Agentic Qwen 런타임](docs/agentic-qwen-runtime.md)을 참고하세요.
+
 ```json
 {
   "metadata": {

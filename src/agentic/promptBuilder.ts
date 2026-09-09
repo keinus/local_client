@@ -12,7 +12,7 @@ const { savePromptSnapshot } = require('./promptSnapshotStore');
 const { listSkills } = require('./skillStore');
 const { searchSkills } = require('./skillSearch');
 const { formatPrompt } = require('../promptResources');
-const { isQwenToolCallModelId } = require('../qwenAgenticSupport');
+const { isQwenToolCallModelId, isQwenToolCallProfile } = require('../qwenAgenticSupport');
 
 function sha256(value) {
   return crypto.createHash('sha256').update(String(value || '')).digest('hex');
@@ -215,12 +215,12 @@ function replaceSkillGuidance(content, input: any = {}) {
   return text;
 }
 
-function buildCoreAgenticInstructions(toolNames, model = '') {
+function buildCoreAgenticInstructions(toolNames, model = '', modelProfile = null) {
   const names = Array.isArray(toolNames) ? toolNames.map((name) => String(name || '').trim()).filter(Boolean) : [];
   const toolNamesText = names.length ? names.join(', ') : '(none)';
   return [
     formatPrompt('agentic/loop.system.md', { toolNames: toolNamesText }),
-    isQwenToolCallModelId(model)
+    (modelProfile ? isQwenToolCallProfile(modelProfile) : isQwenToolCallModelId(model))
       ? formatPrompt('agentic/qwen-agentic.system.md', { toolNames: toolNamesText })
       : ''
   ].filter(Boolean).join('\n\n');
@@ -285,7 +285,7 @@ function buildAgenticSystemPrompt(input: any = {}) {
 
   const systemPrompt = [
     '## Core Agentic Instructions',
-    buildCoreAgenticInstructions(toolNames, model),
+    buildCoreAgenticInstructions(toolNames, model, input.modelProfile),
     '',
     '## Stable Runtime Instructions',
     '선택된 workspace를 project context, file tools, terminal tools, process tools, delegated agents의 기본 working directory로 사용하세요.',

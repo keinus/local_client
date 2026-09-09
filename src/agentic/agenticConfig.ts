@@ -82,6 +82,13 @@ function normalizeMcpSettings(input: any = {}) {
 
 function defaultAgenticSettings() {
   return {
+    runtime: {
+      maxToolCalls: 200,
+      maxParallelToolCalls: 4,
+      maxRepeatedRecoveryReason: 3,
+      maxDelegationDepth: 1,
+      maxConcurrentChildren: 3
+    },
     context: {
       toolHistoryTokens: 16000,
       memoryMaxChars: 12000,
@@ -152,7 +159,15 @@ function normalizeAgenticSettings(input: any = {}) {
   const skills = raw.skills || {};
   const mcp = raw.mcp || {};
   const context = raw.context || {};
+  const runtime = raw.runtime || {};
   return {
+    runtime: {
+      maxToolCalls: clampNumber(runtime.maxToolCalls ?? runtime.max_tool_calls, defaults.runtime.maxToolCalls, 1, 200),
+      maxParallelToolCalls: clampNumber(runtime.maxParallelToolCalls ?? runtime.max_parallel_tool_calls, defaults.runtime.maxParallelToolCalls, 1, 16),
+      maxRepeatedRecoveryReason: clampNumber(runtime.maxRepeatedRecoveryReason, defaults.runtime.maxRepeatedRecoveryReason, 2, 10),
+      maxDelegationDepth: clampNumber(runtime.maxDelegationDepth, defaults.runtime.maxDelegationDepth, 1, 4),
+      maxConcurrentChildren: clampNumber(runtime.maxConcurrentChildren, defaults.runtime.maxConcurrentChildren, 1, 3)
+    },
     context: {
       toolHistoryTokens: clampNumber(context.toolHistoryTokens, defaults.context.toolHistoryTokens, 2000, 128000),
       memoryMaxChars: clampNumber(context.memoryMaxChars, defaults.context.memoryMaxChars, 1000, 90000),

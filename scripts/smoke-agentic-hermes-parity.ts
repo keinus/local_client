@@ -9,7 +9,8 @@ function assert(condition, message) {
 
 function main() {
   assert(typeof normalizeAgenticTransportResponse === 'function', 'transport normalization missing');
-  assert(classifyAgenticTransportError(new Error('agentic_llm_request_failed:400:x')).recovery === 'json_fallback', 'transport recovery missing');
+  assert(classifyAgenticTransportError(new Error('agentic_llm_request_failed:400:tools not supported')).recovery === 'json_fallback', 'explicit unsupported tools should allow fallback');
+  assert(!classifyAgenticTransportError(new Error('agentic_llm_request_failed:400:x')).recoverable, 'unrelated 400 must not change protocol');
   const registry = createToolRegistry();
   registry.register({
     name: 'read_file',

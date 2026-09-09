@@ -373,6 +373,8 @@ function createTerminalTools(options: any = {}) {
             ok: true,
             background: true,
             processId: row.id,
+            command: commandText,
+            cwd,
             pid: row.pid,
             notifyOnComplete,
             watchPatterns

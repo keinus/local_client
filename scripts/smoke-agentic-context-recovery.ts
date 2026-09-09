@@ -308,7 +308,7 @@ async function main() {
   }, 1);
   assert(recovered.content === 'recovered after minimal reset', 'history-reset retry should return the final generation');
   assert(
-    requestKinds.join('|') === 'generation_too_large|generation_too_large|llm_compactor|generation_too_large|history_reset',
+    requestKinds.join('|') === 'generation_too_large|generation_too_large|llm_compactor|llm_compactor|llm_compactor|generation_too_large|history_reset',
     `recovery request order mismatch: ${requestKinds.join('|')}`
   );
   const completedStrategies = runtimeEvents

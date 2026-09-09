@@ -68,7 +68,7 @@ function main() {
   assert(qwen36.toolCallStrategy === 'native_then_json_fallback', `qwen3.6 should prefer native_then_json_fallback, got ${qwen36.toolCallStrategy}`);
   assert(qwen36.limit.context === 1000000, `qwen3.6 should default to 1M context, got ${qwen36.limit.context}`);
   assert(qwen36.limit.output === 65536, `qwen3.6 should allow 64K output, got ${qwen36.limit.output}`);
-  assert(qwen36.options.defaultExtraBody.think === true, 'local qwen3.6 should still enable local think by default');
+  assert(qwen36.options.defaultExtraBody.think == null, 'Qwen must preserve the server default unless thinking was explicitly configured');
 
   const qwen35 = resolveOpenAiModelProfile('qwen3.5-plus', {
     supportedParameters: ['tools', 'temperature'],
@@ -86,14 +86,14 @@ function main() {
 
   const localThinking = resolveOpenAiModelProfile('qwen3:8b', { ownedBy: 'ollama' });
   assert(localThinking.capabilities.reasoning === true, 'local qwen3 should be recognized as reasoning-capable');
-  assert(localThinking.options.defaultExtraBody.think === true, 'local qwen3 should enable Open WebUI/Ollama think by default');
+  assert(localThinking.options.defaultExtraBody.think == null, 'local Qwen should preserve server thinking defaults');
   assert(localThinking.toolCallStrategy === 'json_fallback', `local qwen3 should avoid native tool-call proxying, got ${localThinking.toolCallStrategy}`);
   const localThinkingBody = transformChatBodyForModel({
     model: 'qwen3:8b',
     messages: [{ role: 'user', content: 'think smoke' }],
     stream: false
   }, { profile: localThinking, includeDefaultExtraBody: true }).body;
-  assert(localThinkingBody.think === true, 'default extra body should add think=true when requested');
+  assert(localThinkingBody.think == null, 'unconfigured thinking must remain omitted');
 
   const thinkingOverride = resolveOpenAiModelProfile('qwen3:8b', { ownedBy: 'ollama' }, {
     'qwen3:8b': { defaultExtraBody: { think: false } }

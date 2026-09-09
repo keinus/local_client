@@ -85,7 +85,7 @@ function main() {
     { role: 'user', content: 'continue' }
   ], qwen);
   assert(qwenMessages[0].content === '', 'qwen reasoning-only assistant content should be empty string');
-  assert(qwenMessages[0].reasoning === 'qwen hidden reasoning', 'qwen reasoning_content should mirror to reasoning');
+  assert(qwenMessages[0].reasoning === undefined, 'Qwen reasoning should use one canonical wire field');
   assert(qwenMessages[0].reasoning_content === 'qwen hidden reasoning', 'qwen reasoning_content should be preserved');
 
   const nonQwen = resolveOpenAiModelProfile('gpt-4o');

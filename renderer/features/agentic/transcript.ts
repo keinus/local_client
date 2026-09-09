@@ -612,6 +612,11 @@ function createAgenticTranscript(dependencies: any = {}) {
         });
         continue;
       }
+      if (type === 'completion_evidence') {
+        segments.push({ id: agenticTranscriptSegmentId(runId, step, 'completion_evidence', index), kind: 'assistant_text', step,
+          text: agenticCompletionEvidenceLabel(event.output) });
+        continue;
+      }
       if (type === 'recovery' || type === 'recovery_limit') {
         const retrying = event?.output?.retrying === true || String(event?.output?.status || '').trim() === 'retrying';
         segments.push({
@@ -1027,6 +1032,13 @@ function createAgenticTranscript(dependencies: any = {}) {
     return null;
   }
 
+  function agenticCompletionEvidenceLabel(evidence: any = {}) {
+    if (evidence.status === 'already_satisfied') return '이미 충족 · 검증 완료';
+    if (evidence.status === 'inspected') return '검토 완료';
+    if (evidence.status === 'incomplete') return (evidence.checks || []).some((check) => check.exitCode !== 0) ? '작업 미완료 · 검증 실패' : '작업 미완료';
+    return evidence.verified ? '구현 및 검증 완료' : '구현됨 · 검증 미실행';
+  }
+
   function agenticToolActivityFailed(event) {
     const output = event?.output && typeof event.output === 'object' ? event.output : {};
     const status = String(event?.status || output.status || '').trim().toLowerCase();
@@ -1042,6 +1054,10 @@ function createAgenticTranscript(dependencies: any = {}) {
     const rawStatus = String(run?.status || '').trim().toLowerCase();
     const status = rawStatus || (state.agenticRunning && run ? 'running' : '');
     const terminal = agenticTerminalProgress(status);
+    if (terminal && status === 'completed') {
+      const completion = agenticRunEventList(run).filter((event) => event.type === 'completion_evidence').at(-1)?.output;
+      if (completion) return { ...terminal, status, activityLabel: agenticCompletionEvidenceLabel(completion), tone: completion.status === 'incomplete' ? 'danger' : completion.verified ? 'good' : 'warning', source: 'completion_evidence' };
+    }
     if (terminal) return { ...terminal, status, source: 'run_status' };
 
     const runLabel = ['running'].includes(status)

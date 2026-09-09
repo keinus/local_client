@@ -3126,10 +3126,7 @@ function startProviderServer(options) {
             ragEnabled,
             temperature: body.temperature,
             maxTokens: body.max_tokens,
-            extraBody: {
-              ...(body.top_p != null ? { top_p: body.top_p } : {}),
-              ...(body.stop != null ? { stop: body.stop } : {})
-            },
+            extraBody: require('./generationOptions').pickAgenticGenerationOptions(body),
             signal: requestSignal,
             onEvent: onAgenticEvent,
             createMcpClient: options.createMcpClient
