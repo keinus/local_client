@@ -27,8 +27,10 @@ function assert(condition, message) {
 }
 
 function assertDeclarationOwners(sources, relativePath, names) {
+  // Unrelated module-local declarations may share a name without sharing ownership.
+  const ownedSources = new Map([[relativePath, rendererSourceText(sources, relativePath)]]);
   for (const name of names) {
-    const declaration = rendererDeclaration(sources, name);
+    const declaration = rendererDeclaration(ownedSources, name);
     assert(
       declaration.relativePath === relativePath,
       `renderer declaration owner mismatch:${name}:${declaration.relativePath}:${relativePath}`
@@ -237,11 +239,9 @@ const phase3OwnerContracts = [
   ]],
   ['renderer/features/admin/draft-state.ts', ['createAdminDraftState']],
   ['renderer/features/admin/pages/ai-connection.ts', [
-    'createAdminAiConnectionPage', 'aiConnectionModelMetaValue',
-    'aiConnectionCurrentConfig', 'aiConnectionSettingsHtml',
+    'createAdminAiConnectionPage', 'aiConnectionModelMetaValue', 'aiConnectionSettingsHtml',
     'aiConnectionEndpointsHtml', 'aiConnectionTokenHtml', 'aiConnectionHtml',
-    'renderAiConnectionModelCatalog', 'renderAiConnectionTokenMeta',
-    'renderAiConnectionStatus'
+    'renderAiConnectionModelCatalog', 'renderAiConnectionTokenMeta', 'renderAiConnectionStatus'
   ]],
   ['renderer/features/admin/pages/retrieval.ts', [
     'createAdminRetrievalPage', 'retrievalSettingsHtml',
@@ -254,14 +254,11 @@ const phase3OwnerContracts = [
   ]],
   ['renderer/features/admin/pages/records.ts', [
     'createAdminRecordsPage', 'recordsMiniStatHtml', 'recordsStructuredSummary',
-    'recordsStructuredScalarHtml', 'recordsStructuredValueHtml',
-    'recordsRoleLabel', 'recordsContentText', 'recordsContentPreview',
-    'recordsMessageContentHtml', 'recordsMetadataHtml',
-    'recordsMessageReviewHtml', 'resolveRecordsReviewThreadId',
-    'buildRecordsReviewTurns', 'recordsTurnMessageHtml',
-    'recordsTurnReviewHtml', 'renderRecordsHistoryReview',
-    'selectRecordsHistoryReviewThread', 'recordsLoggingHtml',
-    'recordsPageHtml', 'renderRecordsStatus'
+    'recordsStructuredScalarHtml', 'recordsStructuredValueHtml', 'recordsRoleLabel', 'recordsContentText',
+    'recordsContentPreview', 'recordsMessageContentHtml', 'recordsMetadataHtml', 'recordsMessageReviewHtml',
+    'resolveRecordsReviewThreadId', 'buildRecordsReviewTurns', 'recordsTurnMessageHtml',
+    'recordsTurnReviewHtml', 'renderRecordsHistoryReview', 'selectRecordsHistoryReviewThread',
+    'recordsLoggingHtml', 'recordsPageHtml'
   ]],
   ['renderer/features/admin/config-form.ts', [
     'createAdminConfigForm', 'bytesToAdminMegabytes', 'previewMegabytesToBytes',
@@ -495,200 +492,9 @@ const phase4ExportContracts = [
   ['renderer/features/chat/index.ts', ['createChatFeature']]
 ];
 
+// Facades own only composition and lifecycle work. Leaf internals may evolve;
+// their public APIs, exports and dependency direction are checked separately.
 const phase5OwnerContracts = [
-  ['renderer/features/knowledge/review.ts', 'createKnowledgeReview', [
-    'createKnowledgeReview', 'activeMaterializedDocForRaw',
-    'typeFromPath', 'docByPath', 'isStackMode', 'setMobilePane',
-    'activeMaterializeStreamForRaw', 'normalizeWikiChangeSetItem',
-    'normalizeWikiChangeSet', 'rememberWikiChangeSet',
-    'hydrateWikiChangeSetCurrentDocs', 'resetToRawSourceDetail',
-    'renderWikiChangeSetPreview', 'wikiChangeBodyPreview',
-    'wikiChangeLineStats', 'renderWikiLegacyCoverageReview',
-    'renderWikiCoverageReview', 'renderWikiMaterializeChangeSetReview',
-    'renderWikiLegacyChangeSetReview', 'renderWikiChangeSetReview',
-    'collectMaterializedDoc', 'findWikiChangeSet', 'collectWikiChangeSetDraft'
-  ]],
-  ['renderer/features/knowledge/layout.ts', 'createKnowledgeLayout', [
-    'createKnowledgeLayout', 'preferenceStorage', 'clampExplorerWidth',
-    'persist', 'hydrate', 'setExplorerWidth', 'toggleExplorer',
-    'toggleExplorerDrawer', 'toggleDocumentInfo', 'closeOverlays'
-  ]],
-  ['renderer/features/knowledge/library.ts', 'createKnowledgeLibrary', [
-    'createKnowledgeLibrary', 'preferenceStorage', 'readJson', 'write', 'hydrate', 'normalizePaths',
-    'preferredDocument', 'rememberSelection', 'rememberReaderScroll', 'readerScrollFor',
-    'isFavorite', 'toggleFavorite', 'rememberRecent', 'captureCatalogReturnState',
-    'openReader', 'returnToCatalog', 'rewritePath', 'removePaths',
-    'moveSearchSelection', 'resetSearchSelection', 'searchResultRows'
-  ]],
-  ['renderer/features/knowledge/catalog.ts', 'createKnowledgeCatalog', [
-    'createKnowledgeCatalog', 'wikiRows', 'wikiPathParts', 'collectionPathForDoc',
-    'collectionLabel', 'collectionEntries', 'catalogRows', 'navTitle', 'navButton',
-    'renderNavigation', 'formatUpdated', 'freshnessMeta', 'renderCatalogRow',
-    'renderCatalog', 'renderAskBlock', 'renderCatalogUtility'
-  ]],
-  ['renderer/features/knowledge/tree.ts', 'createKnowledgeTree', [
-    'createKnowledgeTree', 'wikiSearchMatches', 'wikiPageCategory',
-    'requestMoreWikiTreeDocs', 'requestMoreWikiFilterDocs',
-    'wikiSortOrder', 'wikiPagePathDepth', 'compareWikiSidebarRows',
-    'wikiAvailableCategories', 'renderWikiCategoryOptions',
-    'nextWikiSortOrderForCategory', 'wikiSortablePagesForCategory',
-    'filteredWikiRawDocs', 'filteredWikiPages', 'isAdminWikiSystemPath',
-    'isGeneratedWikiPath', 'canEditWikiDoc', 'canDeleteWikiDoc',
-    'wikiDocs', 'wikiFolders', 'wikiTreeLayer', 'wikiTreeRootPath',
-    'normalizeWikiTreeParentPath', 'wikiTreeCacheKey',
-    'wikiTreeChildrenForPath', 'isWikiTreePathLoading', 'wikiTreePathError',
-    'mergeWikiDocs', 'mergeWikiFolders', 'mergeWikiRowsByPath',
-    'wikiPathLayer', 'wikiParentFolderPathForDoc', 'wikiTreeAncestorPaths',
-    'wikiTreeRefreshPathsForDocMove', 'removeWikiDocPathFromState',
-    'wikiTreeLoadedDocCount', 'wikiTreeHasMoreDocs', 'wikiTreeNextPageOffset',
-    'cacheWikiTreeChildren', 'knowledgeTreeLoadMoreSentinel',
-    'knowledgeFilterLoadMoreSentinel', 'handleKnowledgeTreeScroll',
-    'wikiFilterModeActive', 'wikiFilterSearchQuery', 'wikiFilterCacheKey',
-    'wikiFilterCache', 'wikiFilterLoading', 'wikiFilterError',
-    'wikiRowsForLayer', 'wikiDocByPath', 'wikiTreeLeafTitle',
-    'wikiTreePathParts', 'createWikiTreeNode', 'wikiTreeNodeKey',
-    'wikiTreeNodeExpanded', 'wikiFolderDescendantDocCount', 'buildWikiTree',
-    'wikiTreeCountCache', 'wikiTreePageCount', 'createWikiTreeRenderContext',
-    'compareWikiTreePages', 'wikiDocFolderPath', 'wikiDocFileName',
-    'wikiFolderParentPath', 'canMoveWikiDoc', 'wikiMoveSelectionSet',
-    'isWikiMoveDocSelected', 'setWikiMoveDocSelected',
-    'selectedWikiMoveDocs', 'selectedWikiDeleteDocs',
-    'clearWikiMoveSelection', 'openWikiFolderDraft',
-    'openWikiFolderMoveDraft', 'activeWikiFolderDraft',
-    'activeWikiFolderMoveDraft', 'wikiFolderDraftTargetPath',
-    'wikiFolderMoveTargetPath', 'rewriteWikiPathPrefix',
-    'rewriteWikiTreeCollapsedPathPrefix', 'removeWikiTreeCollapsedPathPrefix',
-    'rewriteWikiClientPathState', 'removeWikiClientPathState',
-    'knowledgeListTabFromElement', 'captureKnowledgeListScroll',
-    'restoreKnowledgeListScroll', 'renderWikiFolderDraftPanel',
-    'renderWikiFolderMoveOptions', 'renderWikiFolderMovePanel',
-    'renderWikiFolderOptions', 'renderWikiMoveControl', 'renderWikiBulkMoveBar',
-    'wikiSelectionModeEnabled', 'renderWikiSelectionModeToggle',
-    'renderWikiTreeDocActions', 'renderWikiTreeLeaf',
-    'renderWikiTreeFolderActions', 'wikiTreeRenderedPageLimit',
-    'renderWikiTreeOverflow', 'renderWikiTreeLoadMoreRow',
-    'renderWikiFilterLoadMoreRow', 'wikiLazyTreeFolderExpanded',
-    'renderWikiTreeLoadingRow', 'renderWikiTreeErrorRow',
-    'renderLazyWikiFolder', 'renderLazyWikiTree', 'renderWikiTreeNode',
-    'renderWikiStructureList', 'renderWikiNavigatorFilters'
-  ]],
-  ['renderer/features/knowledge/editor.ts', 'createKnowledgeEditor', [
-    'createKnowledgeEditor', 'wikiStatCount', 'wikiRawSourceLimitChars',
-    'editorSourceDisplayTitle',
-    'renderWikiRawBodySizeMeter', 'updateWikiRawBodySizeMeter',
-    'wikiDocFreshnessStatus', 'wikiDocManagementMode',
-    'renderWikiFreshnessBadge', 'renderWikiManagementBadge',
-    'wikiSourceDraftState', 'wikiSourceDraftValue', 'wikiSourceDraftIsDirty',
-    'hasDirtyWikiSourceDrafts', 'wikiEditorSessionKey',
-    'serializedWikiEditorPayload', 'captureWikiEditorBaseline',
-    'wikiEditorFormIsDirty', 'rememberWikiEditorDraftFromForm',
-    'clearWikiEditorBaseline', 'rememberWikiSourceDraft',
-    'clearWikiSourceDraft', 'syncWikiSourceDirtyUi', 'discardWikiSourceDraft',
-    'confirmWikiSourceNavigation', 'isKnowledgeStackMode', 'isExplorerDrawerMode',
-    'setKnowledgeMobilePane', 'currentKnowledgeMobilePane',
-    'chipFieldKindForId', 'chipFieldPrefix', 'chipFieldLimitForId',
-    'chipFieldValuesFromId', 'renderChipItemsHtml',
-    'renderKnowledgeMobileBackButton', 'clearWikiEditorMode',
-    'wikiDocSourceLinks', 'renderWikiRawToolbar', 'wikiEditButtonHtml',
-    'wikiDeleteButtonHtml', 'wikiSaveCancelButtonsHtml',
-    'renderWikiDocActionStrip', 'renderWikiDocBody', 'wikiDetailFormPayload',
-    'wikiTypeFromPath', 'wikiSourceEditorValue'
-  ]],
-  ['renderer/features/knowledge/import.ts', 'createKnowledgeImport', [
-    'createKnowledgeImport', 'wikiImportJobs', 'wikiKbImportJobs',
-    'synchronizeVectorStateForImport', 'showKnowledgeImportNotice',
-    'clearEditorModeAfterImport', 'refreshKnowledgeAfterImport',
-    'renderKnowledgeSummaryAfterImport', 'renderKnowledgeSidebarAfterImport',
-    'onMarkdownImportCompleted', 'onKbImportCompleted',
-    'latestWikiImportJob', 'activeWikiImportJob',
-    'latestCompletedWikiImportJob', 'currentWikiImportPanelJob',
-    'latestWikiKbImportJob', 'activeWikiKbImportJob',
-    'latestCompletedWikiKbImportJob', 'currentWikiKbImportPanelJob',
-    'parseWikiImportError', 'wikiImportErrorMessage', 'wikiImportStatusLabel',
-    'formatWikiImportProgress', 'summarizeWikiImportStats',
-    'wikiImportCompletionMessage', 'wikiKbImportErrorMessage',
-    'wikiKbImportStatusLabel', 'formatWikiKbImportProgress',
-    'summarizeWikiKbImportStats', 'wikiKbImportCompletionMessage',
-    'wikiImportFolderName', 'wikiImportDefaultTargetPath',
-    'renderWikiImportStatusHtml', 'renderWikiImportStatusPillHtml',
-    'renderWikiImportActionsHtml', 'syncWikiImportControlsState',
-    'renderWikiImportStatus', 'renderKbZipStatusHtml',
-    'renderKbZipStatusPillHtml', 'renderKbZipPanel', 'renderKbZipStatus',
-    'renderWikiImportPanel', 'renderImportStatusHtml', 'currentImportJob',
-    'currentKbImportJob', 'synchronizeKnowledgeJobs',
-    'syncWikiImportState', 'syncWikiKbImportState'
-  ]],
-  ['renderer/features/knowledge/add-data.ts', 'createKnowledgeAddData', [
-    'createKnowledgeAddData', 'initialState', 'active', 'open', 'close', 'setMode',
-    'readFiles', 'setPasteDraft', 'reviewRows', 'setCandidateIncluded', 'goTo',
-    'back', 'markProgress', 'markResult', 'setOrganization', 'setGrouping',
-    'setCombinedTitle', 'rememberChangeSetResult', 'renderModeButton',
-    'renderCandidateRows', 'renderStepBody', 'currentStepCanContinue',
-    'renderStepActions', 'renderWorkspace'
-  ]],
-  ['renderer/features/knowledge/view.ts', 'createKnowledgeView', [
-    'createKnowledgeView', 'ensureSelectedDocumentDetail', 'mountKnowledgeView',
-    'syncWikiLayout', 'firstWikiDocForTab',
-    'selectedWikiDocForTab', 'showKnowledgeNotice', 'wikiDateOnlyLabel', 'renderKnowledgeSummary',
-    'wikiTabCount', 'renderWikiTabSwitch', 'wikiSourceTitleComparable',
-    'wikiRawTitleLooksLikeFileName', 'wikiTitleLooksLikeFileName',
-    'wikiPageDisplayTitle', 'wikiSourceDisplayTitle', 'wikiMarkdownPreview',
-    'wikiExtractLinks', 'wikiDocOutlinks', 'wikiDocBacklinks',
-    'renderWikiInlineTags', 'focusInputById', 'restoreInputFocusAfterRender',
-    'focusWikiFolderDraftName', 'unmountWikiMarkdownHosts',
-    'normalizeWikiReaderHeading', 'wikiReaderPresentationMarkdown',
-    'renderWikiMarkdownHosts', 'setKnowledgeDetailHtml',
-    'renderWikiPendingChangeSetsPanel', 'renderWikiSystemMaintenancePanel',
-    'renderMaterializedDocEditor', 'renderWikiSourceReadHeader',
-    'renderWikiDocContextSection', 'renderWikiDocContextPanel',
-    'wikiLintSummaryText', 'renderWikiLintPanel', 'wikiSourceLinkIsStale',
-    'wikiDocumentHeadings', 'wikiReadingMinutes', 'renderWikiReaderBreadcrumb',
-    'renderWikiDocumentInfoDrawer', 'renderWikiReaderUtility', 'renderWikiReadDetail',
-    'renderWikiEditorDetail', 'renderWikiDocDetail', 'renderWikiDocRelations',
-    'renderKnowledgeLibrarySkeleton', 'renderWikiSearchResults',
-    'renderWikiExplorer', 'renderSourceExplorer',
-    'renderWikiKnowledgeWorkbench', 'renderAddDataChangeSetReviews',
-    'renderAddDataWorkspace', 'renderKnowledgeWorkbench',
-    'renderKnowledgeView', 'renderKnowledgeImportStatuses'
-  ]],
-  ['renderer/features/knowledge/controller.ts', 'createKnowledgeController', [
-    'createKnowledgeController', 'knowledgeAppApi', 'cacheWikiDocDetail',
-    'loadWikiTreeChildren', 'reloadWikiTreePaths',
-    'refreshWikiStateAfterDocMove', 'refreshWikiStateAfterDocBulkMove',
-    'refreshWikiStateAfterDocBulkDelete', 'loadMoreWikiTreeDocs',
-    'loadWikiFilterDocs', 'ensureWikiFilterDocs', 'loadMoreWikiFilterDocs',
-    'loadWikiDocDetail', 'refreshSelectedWikiDocDetail',
-    'refreshWikiChangeSets', 'wikiDirectCreateDraftFromSource',
-    'wikiDirectSourceProvenance', 'expandedWikiTreePaths',
-    'rehydrateExpandedWikiTreePaths', 'refreshWikiState', 'syncVectorState',
-    'refreshKbStats', 'handleWikiMaterializeStream', 'runWikiAction',
-    'friendlyWikiErrorMessage', 'mergeWikiDocIntoState',
-    'saveWikiRawSourceEditor', 'materializeWikiRawSource',
-    'cancelWikiMaterialize', 'openWikiChangeSet', 'applyWikiChangeSet',
-    'rejectWikiChangeSet', 'draftWikiEditWithLlm',
-    'runWikiLint', 'canCancelWikiMaterialize',
-    'synchronizeKnowledgeControllerJobs', 'getWikiDocument',
-    'createWikiDocument', 'onWikiDraftSaved', 'openWikiDocument',
-    'moveWikiDocument', 'bulkMoveWikiDocuments',
-    'bulkDeleteWikiDocuments', 'exportWikiKbZip', 'importWikiKbZip',
-    'selectWikiImportFolder', 'startWikiMarkdownImport',
-    'startBlankWikiFromAddData', 'openKnowledgeAddDataResult',
-    'saveAddDataSourceCandidates', 'submitKnowledgeAddData',
-    'advanceKnowledgeAddData', 'onMarkdownImportCompleted',
-    'onKbImportCompleted',
-    'saveWikiFolderDraft', 'createWikiFolder', 'renameWikiFolder',
-    'moveWikiFolder', 'deleteWikiFolder', 'reorderWikiDocuments',
-    'createWikiRawSource', 'createWikiChangeSetFromSource',
-    'saveWikiDocument', 'deleteWikiDocument', 'saveWikiMaterializedDocument',
-    'cancelKnowledgeJob', 'handoffToAssistant'
-  ]],
-  ['renderer/features/knowledge/events.ts', 'bindKnowledgeEvents', [
-    'boundKnowledgeHosts', 'bindKnowledgeEvents', 'trapAddDataFocus',
-    'synchronizeAddDataChangeSetResult', 'applyPanelWidth', 'setEditorPropertiesOpen',
-    'focusKnowledgeControlAfterRender', 'focusDrawerTrigger', 'focusAddDataControl',
-    'synchronizeWikiDocumentSearch', 'currentWikiSearchResults',
-    'revealKnowledgeCitationSource', 'finishPanelResize'
-  ]],
   ['renderer/features/knowledge/index.ts', 'createKnowledgeFeature', [
     'KNOWLEDGE_TAB_DEFS', 'KNOWLEDGE_TABS', 'KNOWLEDGE_FRESHNESS_META',
     'KNOWLEDGE_MANAGEMENT_META', 'knowledgeDocDetailCache',
@@ -700,7 +506,7 @@ const phase5OwnerContracts = [
 const phase5ExportContracts = [
   ['renderer/features/knowledge/review.ts', ['createKnowledgeReview']],
   ['renderer/features/knowledge/layout.ts', ['createKnowledgeLayout']],
-  ['renderer/features/knowledge/library.ts', ['createKnowledgeLibrary']],
+  ['renderer/features/knowledge/library.ts', ['createKnowledgeLibrary', 'KNOWLEDGE_CATALOG_COLUMNS']],
   ['renderer/features/knowledge/catalog.ts', ['createKnowledgeCatalog']],
   ['renderer/features/knowledge/tree.ts', ['createKnowledgeTree']],
   ['renderer/features/knowledge/editor.ts', ['createKnowledgeEditor']],
@@ -730,27 +536,25 @@ const phase5FactoryContracts = [
   {
     relativePath: 'renderer/features/knowledge/layout.ts',
     factoryName: 'createKnowledgeLayout',
-    members: [
-      'hydrate', 'setExplorerWidth', 'toggleExplorer',
-      'toggleExplorerDrawer', 'toggleDocumentInfo', 'closeOverlays'
-    ]
+    members: ['hydrate', 'setExplorerWidth', 'toggleExplorer', 'toggleExplorerDrawer', 'toggleDocumentInfo', 'closeOverlays', 'panelWidths', 'resetPanelWidth', 'setPanelWidth']
   },
   {
     relativePath: 'renderer/features/knowledge/library.ts',
     factoryName: 'createKnowledgeLibrary',
     members: [
-      'hydrate', 'preferredDocument', 'rememberSelection', 'rememberReaderScroll',
-      'readerScrollFor', 'isFavorite', 'toggleFavorite', 'rememberRecent',
-      'captureCatalogReturnState', 'openReader', 'returnToCatalog', 'rewritePath',
-      'removePaths', 'moveSearchSelection', 'resetSearchSelection', 'searchResultRows'
+      'hydrate', 'preferredDocument', 'rememberSelection', 'rememberReaderScroll', 'readerScrollFor',
+      'isFavorite', 'toggleFavorite', 'rememberRecent', 'captureCatalogReturnState', 'openReader',
+      'returnToCatalog', 'rewritePath', 'removePaths', 'moveSearchSelection', 'resetSearchSelection',
+      'searchResultRows', 'catalogColumns', 'catalogSort', 'resetCatalogColumnWidth', 'setCatalogColumnWidth',
+      'setCatalogSort', 'toggleCollection'
     ]
   },
   {
     relativePath: 'renderer/features/knowledge/catalog.ts',
     factoryName: 'createKnowledgeCatalog',
     members: [
-      'rows', 'navigation', 'catalog', 'catalogUtility', 'askBlock',
-      'collectionLabel', 'collectionPathForDoc'
+      'rows', 'navigation', 'catalog', 'catalogUtility', 'askBlock', 'collectionLabel',
+      'collectionPathForDoc', 'collections', 'documentSiblings', 'organizer', 'organizerRows'
     ]
   },
   {
@@ -811,10 +615,9 @@ const phase5FactoryContracts = [
     relativePath: 'renderer/features/knowledge/add-data.ts',
     factoryName: 'createKnowledgeAddData',
     members: [
-      'open', 'close', 'setMode', 'readFiles', 'setPasteDraft', 'reviewRows',
-      'setCandidateIncluded', 'goTo', 'back', 'markProgress', 'markResult',
-      'setOrganization', 'setGrouping', 'setCombinedTitle', 'rememberChangeSetResult',
-      'active', 'renderWorkspace'
+      'open', 'close', 'setMode', 'readFiles', 'setPasteDraft', 'reviewRows', 'setCandidateIncluded', 'goTo',
+      'back', 'markProgress', 'markResult', 'setOrganization', 'setGrouping', 'setCombinedTitle',
+      'rememberChangeSetResult', 'active', 'renderWorkspace', 'actionHint', 'canContinue', 'removeCandidate'
     ]
   },
   {
@@ -831,22 +634,17 @@ const phase5FactoryContracts = [
     relativePath: 'renderer/features/knowledge/controller.ts',
     factoryName: 'createKnowledgeController',
     members: [
-      'getDocument', 'createDocument', 'onDraftSaved', 'openDocument',
-      'loadTreeChildren', 'loadMoreTreeDocs', 'loadMoreFilterDocs',
-      'loadDocument', 'refreshSelectedDocument', 'refreshChangeSets',
-      'refresh', 'refreshStats', 'runAction', 'saveRawSource',
-      'materializeRawSource', 'cancelMaterialize', 'openChangeSet',
-      'applyChangeSet', 'rejectChangeSet', 'draftEditWithLlm',
-      'runLint', 'handleMaterializeStream',
-      'ensureFilterDocs', 'canCancelMaterialize', 'synchronizeJobs',
-      'moveDocument', 'bulkMoveDocuments',
-      'bulkDeleteDocuments', 'exportKbZip', 'importKbZip',
-      'selectImportFolder', 'startMarkdownImport', 'createFolder',
-      'advanceAddData', 'submitAddData', 'startBlankWikiFromAddData',
-      'openAddDataResult', 'onMarkdownImportCompleted', 'onKbImportCompleted',
-      'renameFolder', 'moveFolder', 'deleteFolder', 'reorderDocuments',
-      'createRawSource', 'createChangeSetFromSource', 'saveDocument',
-      'deleteDocument', 'saveMaterializedDocument', 'cancelJob', 'handoffToAssistant'
+      'getDocument', 'createDocument', 'onDraftSaved', 'openDocument', 'loadTreeChildren', 'loadMoreTreeDocs',
+      'loadMoreFilterDocs', 'loadDocument', 'refreshSelectedDocument', 'refreshChangeSets', 'refresh',
+      'refreshStats', 'runAction', 'saveRawSource', 'materializeRawSource', 'cancelMaterialize',
+      'openChangeSet', 'applyChangeSet', 'rejectChangeSet', 'draftEditWithLlm', 'runLint',
+      'handleMaterializeStream', 'ensureFilterDocs', 'canCancelMaterialize', 'synchronizeJobs',
+      'moveDocument', 'bulkMoveDocuments', 'bulkDeleteDocuments', 'exportKbZip', 'importKbZip',
+      'selectImportFolder', 'startMarkdownImport', 'createFolder', 'advanceAddData', 'submitAddData',
+      'startBlankWikiFromAddData', 'openAddDataResult', 'onMarkdownImportCompleted', 'onKbImportCompleted',
+      'renameFolder', 'moveFolder', 'deleteFolder', 'reorderDocuments', 'createRawSource',
+      'createChangeSetFromSource', 'saveDocument', 'deleteDocument', 'saveMaterializedDocument', 'cancelJob',
+      'handoffToAssistant', 'moveOrganizer', 'reorderOrganizer'
     ]
   },
   {
@@ -867,133 +665,21 @@ const phase5DependencyContracts = [
   ['renderer/features/knowledge/review.ts', ['../../../src/wikiChangeSetReviewState']],
   ['renderer/features/knowledge/layout.ts', []],
   ['renderer/features/knowledge/library.ts', []],
-  ['renderer/features/knowledge/catalog.ts', []],
-  ['renderer/features/knowledge/tree.ts', []],
+  ['renderer/features/knowledge/catalog.ts', ['./library', './icons']],
+  ['renderer/features/knowledge/tree.ts', ['./icons']],
   ['renderer/features/knowledge/editor.ts', []],
   ['renderer/features/knowledge/import.ts', []],
   ['renderer/features/knowledge/add-data.ts', []],
-  ['renderer/features/knowledge/view.ts', []],
+  ['renderer/features/knowledge/view.ts', ['./icons']],
   ['renderer/features/knowledge/controller.ts', []],
   ['renderer/features/knowledge/events.ts', []],
   ['renderer/features/knowledge/index.ts', [
-    './review', './layout', './library', './catalog', './tree', './editor', './import', './add-data', './view', './controller', './events'
+    './review', './layout', './library', './catalog', './tree', './editor', './import', './add-data',
+    './view', './controller', './events', './editor-find', './rich-import', './asset-library'
   ]]
 ];
 
 const phase6OwnerContracts = [
-  ['renderer/features/agentic/transcript.ts', 'createAgenticTranscript', [
-    'agenticAppendSegmentText', 'agenticCommandFromPrompt', 'agenticCommandFromRun',
-    'agenticCommandToken', 'agenticConversationMessages', 'agenticConversationRuns',
-    'agenticCompletionEvidenceLabel', 'agenticCurrentActivity', 'agenticErrorDetailText', 'agenticErrorGroupKey',
-    'agenticErrorGroups', 'agenticErrorStatus', 'agenticEventLabel',
-    'agenticEventOutputText', 'agenticEventSummary', 'agenticFinalTextAlreadyRendered',
-    'agenticFirstPresent', 'agenticInlineSummary', 'agenticInputBlocked',
-    'agenticIsStepActivitySegment', 'agenticLatestReasoningSegment',
-    'agenticMergeSegmentObject', 'agenticModelStepSummary', 'agenticRecoveryOutputLine',
-    'agenticRecoveryReasonMessage', 'agenticRunAnswerText', 'agenticRunDisplayPrompt',
-    'agenticRunErrorLogRows', 'agenticRunEventList', 'agenticRunIdValue', 'agenticRunImageArtifacts',
-    'agenticRunMessages', 'agenticRunThinkingText', 'agenticRunThreadId',
-    'agenticRunTimeLabel', 'agenticRunTitle', 'agenticRunTranscriptSegments',
-    'agenticRunWorkspaceId', 'agenticSegmentAppendText', 'agenticSegmentDataText',
-    'agenticSegmentKind', 'agenticSegmentSummary', 'agenticSegmentTextFromEvent',
-    'agenticSegmentTitle', 'agenticStepActivitySummary', 'agenticStepActivityTone',
-    'agenticStreamErrorEvent', 'agenticSupersededTextSteps', 'agenticTerminalProgress',
-    'agenticTextLooksTruncated', 'agenticTodoEvidenceText', 'agenticTodosFromOutput',
-    'agenticTodoStatusLabel', 'agenticTodoStatusTone', 'agenticTodoSummaryFromRows',
-    'agenticToolActivityFailed', 'agenticToolInputSummary', 'agenticToolResultSummary',
-    'agenticTranscriptSegmentId', 'agenticUpsertSegment', 'canonicalAgenticCommandName',
-    'createAgenticTranscript', 'isAgenticRunLive', 'latestAgenticTodoOutput',
-    'longerAgenticText', 'mergeAgenticRunPreservingLocal',
-    'normalizeAgenticCommandForDisplay', 'normalizeAgenticImageArtifact', 'preferredAgenticFinalText',
-    'renderAgenticCommandBadge', 'shouldRenderAgenticManualMessages'
-  ]],
-  ['renderer/features/agentic/transcript-view.ts', 'createAgenticTranscriptView', [
-    'agenticLazyCodeKey', 'agenticLazyCodeText', 'agenticLazyCodeValueHasContent',
-    'agenticLiveTextNode', 'agenticOutputScrollElement', 'agenticRunMessageNodes',
-    'agenticStructuredGroupNode', 'agenticTrailingNewlineCount', 'agenticTranscriptStepHost', 'appendAgenticLiveAssistantText',
-    'appendAgenticLiveOutput', 'appendAgenticLiveReasoningText',
-    'appendAgenticLiveThinking', 'beginAgenticScrollMutationGuard',
-    'bindAgenticOutputScroll', 'clearAgenticLazyCodeHosts', 'contextRecoveryGroupKey',
-    'createAgenticTranscriptView', 'detachAgenticMessagesForViewRender',
-    'discardAgenticLiveAttempt', 'endAgenticScrollMutationGuard',
-    'findAgenticLiveThinkingHost', 'flushAgenticLiveDeltaPatches', 'flushAgenticMessagesRender',
-    'handleAgenticLazyDetailsToggle', 'hasAgenticUserScrollIntent',
-    'hydrateAgenticLazyCodeHosts', 'isAgenticProgrammaticScroll',
-    'markAgenticProgrammaticScroll', 'markAgenticUserScrollIntent', 'markdownViewer',
-    'patchAgenticStructuredEventGroup', 'pinAgenticOutputToBottom', 'prepareAgenticLivePlainHost',
-    'queueAgenticLiveDeltaPatch', 'recentAgenticGroupRows', 'registerAgenticLazyCode', 'rememberAgenticOutputScroll',
-    'renderAgenticContextRecoveryGroup', 'renderAgenticConversationRun', 'renderAgenticErrorGroup',
-    'renderAgenticGroupOmission', 'renderAgenticLazyCodeBlock', 'renderAgenticLiveMessages',
-    'renderAgenticLiveThinkingHtml', 'renderAgenticLiveThinkingMarkdownHosts',
-    'renderAgenticMessages', 'renderAgenticRunMessagesFromState',
-    'renderAgenticRunMessagesInPlace', 'renderAgenticStepActivityGroup',
-    'renderAgenticStepActivityItem', 'renderAgenticThinkingMarkdownHost',
-    'renderAgenticTranscriptSegment', 'renderAgenticTranscriptSegments',
-    'renderAgenticTranscriptSegmentsFromRows', 'resetAgenticLazyCodeRegistry',
-    'resetAgenticOutputScrollState', 'restoreAgenticOutputAfterMutation',
-    'revealAgenticLazyFindMatches', 'scheduleAgenticLivePostMutation',
-    'scheduleAgenticMessagesRender', 'scrollAgenticOutputToBottom',
-    'snapshotRenderCounters', 'syncAgenticJumpToLatestButton',
-    'syncAgenticOutputScrollAfterRender', 'unmountAgenticLiveThinkingMarkdownHosts',
-    'unmountAgenticMessages'
-  ]],
-  ['renderer/features/agentic/git.ts', 'createAgenticGit', [
-    'agenticGitCountSummary', 'agenticGitStatusLabel', 'agenticGitStatusTone',
-    'createAgenticGit', 'initSelectedAgenticGitRepository', 'refreshAgenticGit',
-    'renderAgenticGitFileRows', 'renderAgenticGitSummary', 'renderAgenticGitView',
-    'renderAgenticGitScopeButtons', 'renderAgenticGitWorktrees',
-    'runSelectedAgenticGitAction'
-  ]],
-  ['renderer/features/agentic/workspace.ts', 'createAgenticWorkspace', [
-    'activeAgenticRun', 'agenticModelLocked', 'agenticRunLastSequence', 'agenticRunMatchesCurrentThread',
-    'agenticThreadModel', 'agenticTodoPanelRun', 'applyAgenticWorkspaceSelection',
-    'createAgenticThreadId', 'createAgenticWorkspace', 'explicitlySelectedAgenticRun',
-    'latestCurrentThreadAgenticRun', 'openSelectedAgenticWorkspace',
-    'rebuildAgenticRunSequenceWatermarks', 'refreshAgenticRuns', 'resolveAgenticModelSelection',
-    'restoreAgenticWorkspaceSelection', 'selectAgenticWorkspace',
-    'selectLocalAgenticWorkspace', 'selectedAgenticRun', 'startNewAgenticConversation'
-  ]],
-  ['renderer/features/agentic/run-workspace-view.ts', 'createAgenticRunWorkspaceView', [
-    'agenticApprovalPresentation', 'agenticRunPresentation', 'agenticTodoProgress',
-    'createAgenticRunWorkspaceView', 'elapsedLabel', 'renderAgenticActivityView',
-    'renderAgenticCenterTabs', 'renderAgenticRunHeader', 'renderAgenticTodoInspector'
-  ]],
-  ['renderer/features/agentic/history-view.ts', 'createAgenticHistoryView', [
-    'createAgenticHistoryView', 'filterAgenticHistoryRuns',
-    'renderAgenticHistoryList', 'renderAgenticHistoryOverlay',
-    'renderAgenticWorkspaceActions'
-  ]],
-  ['renderer/features/agentic/view.ts', 'createAgenticView', [
-    'agenticApprovalRowsForRun', 'agenticStatusTone', 'captureAgenticPromptFocus',
-    'createAgenticView', 'mount', 'onModelsChanged',
-    'render', 'renderAgenticAnswerViewer', 'renderAgenticApprovalDecisionButtons',
-    'renderAgenticApprovalList',
-    'renderAgenticAttachmentPreview', 'renderAgenticCommandMenu',
-    'renderAgenticComposer', 'renderAgenticHistoryListMount', 'renderAgenticModelControl',
-    'renderAgenticOutcome', 'renderAgenticOutputApprovalPanel', 'renderAgenticRunList',
-    'renderAgenticTodoPanelMount', 'renderAgenticTodoRows',
-    'renderAgenticWorkspaceActions',
-    'renderAgenticWorkspaceScopeSummary', 'resizePrompt',
-    'restoreAgenticPromptFocus', 'syncAgenticApprovalFocus', 'syncAgenticElapsedClock'
-  ]],
-  ['renderer/features/agentic/run-controller.ts', 'createAgenticRunController', [
-    'addAgenticAttachmentFiles', 'appendAgenticFinalReplayChunk',
-    'appendAgenticRunEvent', 'appendAgenticRunOutput', 'appendAgenticRunThinking',
-    'applyAgenticCommandDraft', 'cancelAgenticRun', 'clearAgenticFinalReplay',
-    'createAgenticRunController', 'currentAgenticRunIdForApproval',
-    'decideAgenticApproval', 'handleAgenticApprovalClick', 'handleAgenticRunEvent',
-    'hasDuplicateAgenticAttachment', 'refreshAgenticApprovals',
-    'removeAgenticAttachment', 'startAgenticRun', 'takeAgenticFinalReplayText',
-    'updateAgenticRun'
-  ]],
-  ['renderer/features/agentic/events.ts', 'bindAgenticEvents', [
-    'bindAgenticEvents', 'bindAgenticToggleEvent', 'closeAgenticDrawers',
-    'focusAgenticDrawer', 'schedulePromptResize', 'trapAgenticDrawerFocus'
-  ]],
-  ['renderer/features/agentic/smoke-hook.ts', 'createAgenticSmokeHook', [
-    'agenticSmokeRenderHookEnabled', 'createAgenticSmokeHook',
-    'installAgenticSmokeRenderHook'
-  ]],
   ['renderer/features/agentic/index.ts', 'createAgenticFeature', [
     'addAgenticWorkspaceOpenEvent', 'bindSshApiEvents', 'createAgenticFeature', 'selectCenterView'
   ]]
@@ -1043,11 +729,11 @@ const phase6FactoryContracts = [
     relativePath: 'renderer/features/agentic/transcript-view.ts',
     factoryName: 'createAgenticTranscriptView',
     members: [
-      'scheduleMessagesRender', 'flushMessagesRender', 'renderRunMessagesFromState',
-      'renderMessages', 'unmountMessages', 'detachMessagesForViewRender',
-      'appendLiveOutput', 'appendLiveThinking', 'discardLiveAttempt', 'patchStructuredEventGroup', 'resetOutputScrollState',
-      'outputScrollElement', 'revealFindMatches', 'handleLazyDetailsToggle',
-      'bindOutputScroll', 'snapshotRenderCounters'
+      'scheduleMessagesRender', 'flushMessagesRender', 'renderRunMessagesFromState', 'renderMessages',
+      'unmountMessages', 'detachMessagesForViewRender', 'appendLiveOutput', 'appendLiveThinking',
+      'discardLiveAttempt', 'patchStructuredEventGroup', 'resetOutputScrollState', 'outputScrollElement',
+      'revealFindMatches', 'handleLazyDetailsToggle', 'bindOutputScroll', 'snapshotRenderCounters',
+      'jumpToResult', 'restoreMessagesAfterViewRender'
     ]
   },
   {
@@ -1064,20 +750,21 @@ const phase6FactoryContracts = [
     members: [
       'agenticThreadModel', 'agenticModelLocked', 'resolveAgenticModelSelection',
       'agenticRunMatchesCurrentThread', 'selectedAgenticRun', 'activeAgenticRun',
-      'explicitlySelectedAgenticRun', 'latestCurrentThreadAgenticRun',
-      'agenticTodoPanelRun', 'applyAgenticWorkspaceSelection', 'refreshAgenticRuns',
-      'startNewAgenticConversation', 'selectAgenticWorkspace',
-      'openSelectedAgenticWorkspace', 'restoreAgenticWorkspaceSelection'
+      'explicitlySelectedAgenticRun', 'latestCurrentThreadAgenticRun', 'agenticTodoPanelRun',
+      'applyAgenticWorkspaceSelection', 'refreshAgenticRuns', 'startNewAgenticConversation',
+      'selectAgenticWorkspace', 'openSelectedAgenticWorkspace', 'restoreAgenticWorkspaceSelection',
+      'selectDraft', 'selectRun'
     ]
   },
   {
     relativePath: 'renderer/features/agentic/run-workspace-view.ts',
     factoryName: 'createAgenticRunWorkspaceView',
     members: [
-      'agenticTodoProgress', 'agenticRunPresentation',
-      'agenticApprovalPresentation', 'renderAgenticRunHeader',
-      'renderAgenticCenterTabs', 'renderAgenticActivityView',
-      'renderAgenticTodoInspector'
+      'agenticTodoProgress', 'agenticRunPresentation', 'agenticApprovalPresentation',
+      'renderAgenticRunHeader', 'renderAgenticCenterTabs', 'renderAgenticActivityView',
+      'renderAgenticTodoInspector', 'agenticCommandLogRows', 'agenticVerificationRows',
+      'renderAgenticActivityTree', 'renderAgenticCommandLog', 'renderAgenticVerificationView',
+      'renderAgenticWorkDocument'
     ]
   },
   {
@@ -1092,9 +779,9 @@ const phase6FactoryContracts = [
     relativePath: 'renderer/features/agentic/view.ts',
     factoryName: 'createAgenticView',
     members: [
-      'mount', 'render', 'resizePrompt', 'onModelsChanged',
-      'renderAttachmentPreview', 'renderOutputApprovalPanel', 'renderTodoPanelMount',
-      'renderHistoryListMount'
+      'mount', 'render', 'resizePrompt', 'onModelsChanged', 'renderAttachmentPreview',
+      'renderOutputApprovalPanel', 'renderTodoPanelMount', 'renderHistoryListMount', 'capturePrompt',
+      'finishComposition', 'renderOutcome', 'setAttachmentPanelOpen', 'setComposerExpanded'
     ]
   },
   {
@@ -1137,7 +824,7 @@ const phase6DependencyContracts = [
   ['renderer/features/agentic/smoke-hook.ts', []],
   ['renderer/features/agentic/index.ts', [
     './events', './git', './history-view', './run-controller', './smoke-hook', './ssh-connection-sheet',
-    './transcript', './transcript-view', './run-workspace-view', './view', './workspace'
+    './transcript', './transcript-view', './run-workspace-view', './view', './workspace', './composer-state'
   ]]
 ];
 
@@ -1384,10 +1071,7 @@ const phase3FactoryContracts = [
   {
     relativePath: 'renderer/features/admin/pages/records.ts',
     factoryName: 'createAdminRecordsPage',
-    members: [
-      'html', 'renderHistoryReview', 'renderStatus',
-      'selectHistoryReviewThread'
-    ]
+    members: ['html', 'renderHistoryReview', 'selectHistoryReviewThread']
   },
   {
     relativePath: 'renderer/features/admin/jobs-view.ts',
@@ -1528,6 +1212,23 @@ function checkDependencyRules() {
     'renderer/features/knowledge/review.ts': "require('../../../src/ipc');\n",
     'src/ipc.ts': 'module.exports = {};\n'
   }, 'external-renderer-require');
+  assertDependencyViolation({
+    'renderer/features/knowledge/view.ts': "require('../../../src/chatRequestPolicy');\n",
+    'src/chatRequestPolicy.ts': 'module.exports = {};\n'
+  }, 'external-renderer-require');
+  assertDependencyViolation({
+    'renderer/app.ts': "require('../src/chatRequestPolicy');\n",
+    'src/chatRequestPolicy.ts': 'module.exports = {};\n'
+  }, 'external-renderer-require');
+
+  withFixture({
+    'renderer/features/chat/controller.ts': "require('../../../src/chatRequestPolicy');\n",
+    'renderer/features/chat/view.ts': "require('../../../src/chatRequestPolicy');\n",
+    'src/chatRequestPolicy.ts': 'module.exports = {};\n'
+  }, (fixtureRoot) => {
+    const violations = rendererDependencyViolations(fixtureRoot);
+    assert(violations.length === 0, `allowed Chat policy dependency failed: ${JSON.stringify(violations)}`);
+  });
 
   withFixture({
     'renderer/features/knowledge/review.ts': "require('../../../src/wikiChangeSetReviewState');\n",
@@ -1556,6 +1257,40 @@ function checkDependencyRules() {
     const violations = rendererDependencyViolations(fixtureRoot);
     assert(violations.length === 0, `allowed dependency graph failed: ${JSON.stringify(violations)}`);
   });
+}
+
+function assertStandaloneSharedPolicy(relativePath, source) {
+  const sourceFile = ts.createSourceFile(relativePath, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  function visit(node) {
+    const importsModule = (ts.isImportDeclaration(node) && !node.importClause?.isTypeOnly)
+      || (ts.isImportEqualsDeclaration(node) && !node.isTypeOnly)
+      || (ts.isExportDeclaration(node) && node.moduleSpecifier && !node.isTypeOnly)
+      || (ts.isCallExpression(node) && (
+        node.expression.kind === ts.SyntaxKind.ImportKeyword
+        || (ts.isIdentifier(node.expression) && node.expression.text === 'require')
+      ));
+    assert(!importsModule, `shared renderer policy must remain dependency-free:${relativePath}`);
+    ts.forEachChild(node, visit);
+  }
+  visit(sourceFile);
+}
+
+function checkSharedPolicyDependencies(repoRoot) {
+  for (const relativePath of ['src/chatRequestPolicy.ts', 'src/wikiChangeSetReviewState.ts']) {
+    const source = fs.readFileSync(path.join(repoRoot, relativePath), 'utf8');
+    assertStandaloneSharedPolicy(relativePath, source);
+    for (const mutation of [
+      "require('node:fs');",
+      "import { ipcRenderer } from 'electron';",
+      "import('./runtime');",
+      "export { service } from './runtime';"
+    ]) {
+      assertThrows(
+        () => assertStandaloneSharedPolicy(relativePath, `${source}\n${mutation}`),
+        `shared renderer policy must remain dependency-free:${relativePath}`
+      );
+    }
+  }
 }
 
 function checkModuleApiContract() {
@@ -2858,6 +2593,7 @@ function main() {
   assertPhase6DependencyDirection(sources);
   assertPhase7DependencyDirection(sources);
   checkDependencyRules();
+  checkSharedPolicyDependencies(repoRoot);
   checkPhase5ContractMutations(sources);
   checkPhase6ContractMutations(sources);
   checkPhase7ContractMutations(sources);

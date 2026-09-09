@@ -4,21 +4,26 @@ const os = require('node:os');
 const path = require('node:path');
 const { loadRendererModule } = require('./renderer-module-runtime');
 
-const knowledgeEventOrder = [
+// Required behavior and capture phases are stable; unrelated listener order is not.
+const knowledgeRequiredEvents = [
+  ['view', 'cancel', true],
   ['window', 'chat:citation-click', true],
+  ['window', 'app:navigate-back', null],
+  ['window', 'popstate', null],
+  ['window', 'keydown', true],
   ['view', 'scroll', { passive: true, capture: true }],
-  ['view', 'scroll', true],
   ['view', 'pointerdown', null],
   ['window', 'pointermove', null],
   ['window', 'pointerup', null],
   ['window', 'pointercancel', null],
+  ['window', 'blur', null],
+  ['view', 'lostpointercapture', null],
   ['view', 'toggle', true],
   ['view', 'input', null],
   ['view', 'change', null],
-  ['view', 'change', null],
-  ['view', 'change', null],
-  ['view', 'change', null],
-  ['view', 'change', null],
+  ['view', 'dragover', null],
+  ['view', 'dragleave', null],
+  ['view', 'drop', null],
   ['view', 'keydown', null],
   ['view', 'focusout', null],
   ['view', 'click', null],
@@ -27,6 +32,17 @@ const knowledgeEventOrder = [
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
+}
+
+function assertRequiredEventBindings(registrations, required, label) {
+  const capture = (options) => options === true || options?.capture === true;
+  for (const [target, type, options] of required) {
+    assert(registrations.some(([actualTarget, actualType, actualOptions]) =>
+      actualTarget === target && actualType === type
+      && capture(actualOptions) === capture(options)
+      && (options?.passive !== true || actualOptions?.passive === true)
+    ), `${label} required event missing:${target}:${type}:${JSON.stringify(options)}`);
+  }
 }
 
 function checkKnowledgeEventBinding(repoRoot) {
@@ -47,13 +63,11 @@ function checkKnowledgeEventBinding(repoRoot) {
     'renderer/features/knowledge/events.ts'
   );
 
-  bindKnowledgeEvents({ host, state: {}, actions: {} });
-  bindKnowledgeEvents({ host, state: {}, actions: {} });
-
-  assert(
-    JSON.stringify(registrations) === JSON.stringify(knowledgeEventOrder),
-    `Knowledge event order or one-bind contract changed:${JSON.stringify(registrations)}`
-  );
+  assert(bindKnowledgeEvents({ host, state: {}, actions: {} }) === true, 'Knowledge first bind must initialize the host');
+  const firstBindCount = registrations.length;
+  assert(bindKnowledgeEvents({ host, state: {}, actions: {} }) === false, 'Knowledge second bind must be rejected');
+  assert(registrations.length === firstBindCount, 'Knowledge listeners were registered twice');
+  assertRequiredEventBindings(registrations, knowledgeRequiredEvents, 'Knowledge');
 }
 
 function checkAgenticEventBinding(repoRoot) {
@@ -114,6 +128,7 @@ function checkAgenticEventBinding(repoRoot) {
       if (property === 'render') return (options) => calls.push(['render', options]);
       if (property === 'renderAgenticHistoryListMount') return () => calls.push(['history-list-render']);
       if (property === 'resetOutputScrollState') return () => calls.push(['reset-output-scroll']);
+      if (property === 'selectRun') return (runId) => calls.push(['select-run', runId]);
       return () => undefined;
     }
   });
@@ -143,7 +158,14 @@ function checkAgenticEventBinding(repoRoot) {
         },
         get activeElement() { return activeElement; }
       },
-      queueMicrotask(callback) { callback(); }
+      queueMicrotask(callback) { callback(); },
+      window: {
+        innerWidth: 1440,
+        addEventListener(type, _listener, options = null) {
+          registrations.push(['window', type, options]);
+        },
+        requestAnimationFrame() { return 1; }
+      }
     }
   );
   const state: any = {
@@ -160,20 +182,23 @@ function checkAgenticEventBinding(repoRoot) {
     attachmentFilesFromClipboard: () => []
   };
   bindAgenticToggleEvent(dependencies);
+  bindAgenticEvents(dependencies);
+  const firstBindCount = registrations.length;
   bindAgenticToggleEvent(dependencies);
   bindAgenticEvents(dependencies);
-  bindAgenticEvents(dependencies);
-  assert(
-    JSON.stringify(registrations) === JSON.stringify([
-      ['view', 'toggle', true],
-      ['view', 'click', null],
-      ['view', 'input', null],
-      ['view', 'change', null],
-      ['view', 'keydown', null],
-      ['view', 'paste', null]
-    ]),
-    `Agentic event order or one-bind contract changed:${JSON.stringify(registrations)}`
-  );
+  assert(registrations.length === firstBindCount, 'Agentic listeners were registered twice');
+  assertRequiredEventBindings(registrations, [
+    ['view', 'toggle', true],
+    ['view', 'click', null],
+    ['view', 'input', null],
+    ['view', 'change', null],
+    ['view', 'keydown', null],
+    ['view', 'paste', null],
+    ['view', 'select', true],
+    ['view', 'compositionstart', null],
+    ['view', 'compositionend', null],
+    ['window', 'resize', null]
+  ], 'Agentic');
 
   const approvalButton = { id: 'approval-1' };
   listeners.get('click')({
@@ -298,11 +323,8 @@ function checkAgenticEventBinding(repoRoot) {
     preventDefault() {},
     stopPropagation() {}
   });
-  assert(state.agenticSelectedRunId === 'run-2', 'history run selection did not update');
-  assert(state.agenticTaskInboxOpen === false, 'history did not close after run selection');
-  assert(state.agenticTaskSearchQuery === '', 'history search did not clear after run selection');
-  assert(state.agenticWorkspaceMenuOpen === '', 'workspace menu did not close after run selection');
-  assert(calls.some(([name]) => name === 'reset-output-scroll'), 'run selection did not reset transcript scroll');
+  assert(JSON.stringify(calls.filter(([name]) => name === 'select-run')) === JSON.stringify([['select-run', 'run-2']]),
+    'history click must delegate the selected run exactly once to the workspace controller');
   assert(calls.some(([name]) => name === 'run-header-focus'), 'run selection did not move focus to the run header');
 
   state.agenticTaskInboxOpen = true;

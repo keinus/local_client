@@ -15,6 +15,14 @@ const ALLOWED_EXTERNAL_RENDERER_DEPENDENCIES: Array<{
   {
     sourcePath: 'renderer/features/knowledge/review.ts',
     targetPath: 'src/wikiChangeSetReviewState.ts'
+  },
+  {
+    sourcePath: 'renderer/features/chat/controller.ts',
+    targetPath: 'src/chatRequestPolicy.ts'
+  },
+  {
+    sourcePath: 'renderer/features/chat/view.ts',
+    targetPath: 'src/chatRequestPolicy.ts'
   }
 ];
 

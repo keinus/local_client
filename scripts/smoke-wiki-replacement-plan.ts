@@ -2,9 +2,16 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { readRendererSources, rendererSourceText } = require('./renderer-source-index');
+const { literalRelativeRequires } = require('./renderer-architecture');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
+}
+
+function legacyWikiDependencies(source) {
+  const allowedKnowledgeModules = new Set(['./knowledge/assetStore', './knowledge/kbArchiveV3']);
+  return literalRelativeRequires('src/wikiStore.ts', source)
+    .filter((request) => /^\.\/(?:doc|code|kb|knowledge)/.test(request) && !allowedKnowledgeModules.has(request));
 }
 
 function main() {
@@ -97,7 +104,12 @@ function main() {
   assert(storeText.includes('management_mode TEXT NOT NULL'), 'Wiki pages should retain their management policy');
   assert(storeText.includes('freshness_status TEXT NOT NULL'), 'Wiki pages should expose source freshness');
   assert(!storeText.includes('requireApprovalForWikiWrites'), 'approval config should be removed');
-  assert(!/require\(['"].\/(doc|code|kb|knowledge)/.test(storeText), 'wikiStore should not depend on legacy KB modules');
+  const legacyDependencies = legacyWikiDependencies(storeText);
+  assert(legacyDependencies.length === 0, `wikiStore legacy dependencies: ${legacyDependencies.join(', ')}`);
+  for (const request of ['./docStore', './codeStore', './kbStore', './knowledge/legacyStore']) {
+    const mutated = `${storeText}\nrequire('${request}');\n`;
+    assert(legacyWikiDependencies(mutated).includes(request), `legacy dependency guard missed ${request}`);
+  }
   ['doc_chunks', 'doc_parents', 'parents'].forEach((name) => {
     assert(!storeText.includes(`CREATE TABLE IF NOT EXISTS ${name}`), `wikiStore must not recreate chunk table ${name}`);
   });

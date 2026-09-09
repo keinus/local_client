@@ -192,7 +192,9 @@ async function main() {
     checks.push('Actual 8KiB/128KiB input with per-thread attachments retained: no text loss or layout overflow; frame timing and heap recorded');
     await click(client,'#openConversationRailBtn');
     await click(client,'[data-thread-id="thread-usability-a"]');
-    await click(client,'[data-chat-attachments-toggle]');
+    await waitFor(client,"document.body.dataset.activeView==='workspace' && window.__chatSmokeRender.snapshot().threadId==='thread-usability-a' && window.__chatSmokeRender.snapshot().draft.attachments.length===4");
+    await click(client,'#chatAttachmentPreview [data-chat-attachments-toggle]');
+    await waitFor(client,"!document.getElementById('chatAttachmentPanel').hidden && document.querySelectorAll('#chatAttachmentPanel [data-chat-attachment-remove]').length===4");
     for (let index=0;index<4;index++) await click(client,'#chatAttachmentPanel [data-chat-attachment-remove]');
     assert(await client.evaluate("window.__chatSmokeRender.snapshot().draft.attachments.length===0 && !document.getElementById('sessionRagEnabled').hidden && !document.getElementById('sessionRagEnabled').checked && document.activeElement.id==='attachChatImageBtn'"),'Removing the last attachment did not restore policy/focus');
     await click(client,'#newConversationBtn');

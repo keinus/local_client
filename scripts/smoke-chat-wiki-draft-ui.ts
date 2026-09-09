@@ -35,7 +35,9 @@ async function checkDeferredLifecycle(client) {
   await client.evaluate("window.__deferredWiki.hold=false;void window.__deferredWiki.modal.show({id:'delayed-save'});true;");
   await waitFor(client,"document.getElementById('chatWikiDraftBody')");
   await click(client,'[data-chat-wiki-draft-save]');
-  await click(client,'[data-chat-wiki-draft-save]');
+  assert(await client.evaluate("document.querySelector('[data-chat-wiki-draft-save]').disabled"), 'Pending save must disable the button');
+  // Deliberately reach the handler to verify its guard as well as the disabled UI.
+  await client.evaluate("document.querySelector('[data-chat-wiki-draft-save]').dispatchEvent(new MouseEvent('click', { bubbles: true })); true;");
   assert(await client.evaluate("window.__deferredWiki.saves.length===1"),'Duplicate save escaped the guard');
   const payload=await client.evaluate('window.__deferredWiki.saves[0].payload');
   assert(payload.sourceLinks[0].sourceRevision===7 && payload.sourceLinks[0].sourceHash==='source-hash' && payload.citationSources[0].citationId==='D1','Selected source metadata changed');
@@ -78,7 +80,9 @@ async function main() {
     await h.seed(seeded);
     await waitFor(client, "document.querySelector('[data-chat-save-wiki]')");
     for (const theme of ['dark', 'light']) {
+      await viewport(client,1440,900);
       await click(client, '[data-theme-choice="' + theme + '"]');
+      assert(await client.evaluate('document.documentElement.dataset.theme') === theme, 'Wiki draft theme did not change');
       for (const [width,height] of [[1440,900],[1280,720],[1920,1080],[390,844]]) {
         await viewport(client,width,height);
         await open();

@@ -2268,6 +2268,7 @@ function buildFocusedWorkspaceExpression(width) {
         const messagesStyle = messages ? getComputedStyle(messages) : null;
         const transcriptStyle = transcript ? getComputedStyle(transcript) : null;
         const stepGroups = [...(transcript?.querySelectorAll(':scope > .agentic-transcript-step') || [])];
+        const stepStyle = stepGroups[0] ? getComputedStyle(stepGroups[0]) : null;
         const rect = (element) => {
           const bounds = element?.getBoundingClientRect();
           return bounds ? {
@@ -2301,6 +2302,8 @@ function buildFocusedWorkspaceExpression(width) {
             return Math.round(bounds.top - previousBounds.bottom);
           }),
           markdownRenderer: rect(markdownRenderer),
+          narrativePaddingInline: Number.parseFloat(stepStyle?.paddingLeft || '0') + Number.parseFloat(stepStyle?.paddingRight || '0'),
+          narrativeDocument: rect(markdownRenderer?.querySelector('.markdown-document')),
           composer: rect(composer),
           conversationMaxWidth: Math.round(Number.parseFloat(transcriptStyle?.getPropertyValue('--agentic-conversation-max-width') || '0')),
           canvasContainerType: runCanvas ? getComputedStyle(runCanvas).containerType : ''
@@ -2405,14 +2408,17 @@ function assertFocusedWorkspaceSnapshot(snapshot, width) {
   assert(Number(geometry.transcriptStepGap || 0) >= 18, `Agentic step spacing is too tight at ${width}px: ${JSON.stringify(geometry)}`);
   assert((geometry.transcriptStepGaps || []).every((gap) => Math.abs(Number(gap || 0) - Number(geometry.transcriptStepGap || 0)) <= 1), `Agentic step spacing is inconsistent at ${width}px: ${JSON.stringify(geometry)}`);
   assert(Math.abs(transcriptWidth - expectedTranscriptWidth) <= 2, `Agentic transcript did not fill its responsive content width at ${width}px: ${JSON.stringify(geometry)}`);
-  assert(Math.abs(Number(geometry.markdownRenderer?.width || 0) - (transcriptWidth - 104)) <= 2, `Agent narrative copy did not fill the timeline content column at ${width}px: ${JSON.stringify(geometry)}`);
-  assert(composerWidth >= Number(geometry.runCanvas?.width || 0) * 0.85, `Agentic composer did not fill the workbench width at ${width}px: ${JSON.stringify(geometry)}`);
+  const narrativeWidth = transcriptWidth - Number(geometry.narrativePaddingInline || 0);
+  assert(Math.abs(Number(geometry.markdownRenderer?.width || 0) - narrativeWidth) <= 2, `Agent narrative copy did not fill its step content box at ${width}px: ${JSON.stringify(geometry)}`);
+  assert(Math.abs(Number(geometry.narrativeDocument?.width || 0) - Math.min(960, narrativeWidth)) <= 2, `Agentic prose did not respect its readable width at ${width}px: ${JSON.stringify(geometry)}`);
+  assert(composerWidth >= Math.min(1000, Number(geometry.runCanvas?.width || 0) * 0.85) - 2, `Agentic composer did not fill the available writing width at ${width}px: ${JSON.stringify(geometry)}`);
+  assert(composerWidth <= 1002, `Agentic composer exceeded its reading column at ${width}px: ${JSON.stringify(geometry)}`);
   assert(composerWidth >= transcriptWidth, `Agentic command composer should span at least the live transcript width at ${width}px: ${JSON.stringify(geometry)}`);
   if (width >= 1400 && width < 1600) {
     assert(transcriptWidth > 820 && composerWidth > 820, `Agentic content stayed at the legacy 820px cap at ${width}px: ${JSON.stringify(geometry)}`);
   }
   if (width >= 1900) {
-    assert(conversationMaxWidth >= 1260 && transcriptWidth > 1000, `Agentic content did not enter its wide canvas tier at ${width}px: ${JSON.stringify(geometry)}`);
+    assert(conversationMaxWidth === 1000 && Math.abs(transcriptWidth - composerWidth) <= 2, `Agentic wide-screen prose and composer should share the 1000px column at ${width}px: ${JSON.stringify(geometry)}`);
   }
   assert(snapshot?.initial?.runHeaderTitleFullyVisible === true, `run title clipped at ${width}px`);
   assert(!String(snapshot?.initial?.runHeaderTitle || '').startsWith('/'), `slash command leaked into run title at ${width}px`);

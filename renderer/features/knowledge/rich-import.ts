@@ -1,4 +1,5 @@
 const {renderImportWorkspace} = require('./rich-import-view');
+const { esc } = require('../../shared/format');
 const ERROR_LABELS = {
   knowledge_image_model_required: '선택된 모델이 이미지 입력을 지원하지 않습니다. Admin에서 이미지 입력 모델을 선택하거나 이미지 분석 없이 생성을 선택하세요.',
   knowledge_image_analysis_invalid: '모델의 이미지 설명이 올바른 형식이 아니거나 잘렸습니다. 모델 설정을 확인하고 다시 시도하세요.',
@@ -77,7 +78,6 @@ async function uploadKnowledgeFile(api, file, kind) {
 }
 function createKnowledgeRichImport(dependencies: any = {}) {
   const api = () => dependencies.getAppApi?.() || window.appApi;
-  const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
   let dialog = null, session = null, selected = '', error = '', busy = false, timer = null, polling = null;
   let paste: any = {text: '', html: '', files: [], warnings: []}, title = '', accepted = false, organization = 'wiki_draft', granularity = 'standard', mode = 'llm';
   let sessions = [], source = null, applyRequest = null, returnFocus = null;

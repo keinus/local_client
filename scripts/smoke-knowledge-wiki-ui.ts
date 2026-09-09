@@ -4,6 +4,8 @@ const path = require('node:path');
 const ts = require('typescript');
 const zlib = require('node:zlib');
 const { readRendererSources, rendererSourceText, rendererFilesContaining } = require('./renderer-source-index');
+const { resolveChatSourcePolicy } = require('../src/chatRequestPolicy');
+const { checkKnowledgeSurfaces } = require('./knowledge-surface-smoke');
 const {
   rendererDeclarationSource,
   rendererDeclarationSources,
@@ -219,7 +221,7 @@ function runWikiChangeSetReviewStateSmoke() {
   assert(JSON.stringify(materializePayload.document) === JSON.stringify(editedDraft), 'materialize apply must send the preserved edited draft');
 }
 
-function main() {
+async function main() {
   checkActionAttributePattern();
   const repoRoot = path.join(__dirname, '..', '..');
   const rendererSources = readRendererSources(repoRoot);
@@ -236,9 +238,12 @@ function main() {
   const chatControllerText = rendererSourceText(rendererSources, 'renderer/features/chat/controller.ts');
   const chatRagText = rendererSourceText(rendererSources, 'renderer/features/chat/rag.ts');
   const chatMessagesText = rendererSourceText(rendererSources, 'renderer/features/chat/messages-view.ts');
+  const chatWikiDraftText = rendererSourceText(rendererSources, 'renderer/features/chat/wiki-draft-modal.ts');
   const ipcText = fs.readFileSync(path.join(repoRoot, 'src', 'ipc.ts'), 'utf8');
   const preloadText = fs.readFileSync(path.join(repoRoot, 'preload.ts'), 'utf8');
-  const stylesText = fs.readFileSync(path.join(repoRoot, 'renderer', 'styles.css'), 'utf8');
+  const stylesText = [
+    'styles.css', 'styles-v3/60-knowledge.css'
+  ].map((fileName) => fs.readFileSync(path.join(repoRoot, 'renderer', fileName), 'utf8')).join('\n');
   const chatStylesText = [
     '40-chat.css',
     '80-markdown.css'
@@ -267,7 +272,8 @@ function main() {
   assert(knowledgeStylesText.includes('background: var(--v3-bg);'), 'Knowledge canvas should use the shared slate background');
   assert(knowledgeStylesText.includes('background: var(--v3-surface);'), 'Knowledge panels should use the shared slate surface');
   assert(knowledgeStylesText.includes('color: var(--v3-text);'), 'Knowledge content should use shared slate text');
-  assert(!/background:\s*#(?:fff|ffffff|fbfcfc|eef5f4|edf7f5)/i.test(knowledgeStylesText), 'Knowledge must not retain a light work surface');
+  // Theme correctness is checked on rendered work surfaces below. The source
+  // paper and status indicators intentionally use their own colors.
   const tabs = ['wiki', 'raw'];
   const tabSwitchBlock = rendererFunctionSource(rendererSources, 'renderWikiTabSwitch');
   assert(tabSwitchBlock.includes('data-knowledge-tab="${escAttr(tab.id)}"'), 'Knowledge tab switch should render configured tabs');
@@ -282,7 +288,7 @@ function main() {
     ['wikiEditButtonHtml', ['data-wiki-edit-doc']],
     ['wikiDeleteButtonHtml', ['data-wiki-delete-doc']],
     ['renderWikiDocActionStrip', [
-      'data-wiki-save-source-body', 'data-wiki-materialize',
+      'data-wiki-materialize',
       'data-wiki-direct-page-from-source', 'data-wiki-save-and-materialize'
     ]],
     ['renderWikiTreeDocActions', ['data-wiki-reorder-doc']],
@@ -315,9 +321,8 @@ function main() {
       assert(actionPattern.test(ownerSource), `missing UI action ${owner}:${action}`);
     }
   }
-  for (const action of ['data-chat-save-wiki', 'data-chat-wiki-draft-save']) {
-    assert(chatMessagesText.includes(action), `missing Chat UI action ${action}`);
-  }
+  assert(chatMessagesText.includes("querySelector('[data-chat-save-wiki]')"), 'Chat answers should wire their Wiki save action');
+  assert(actionAttributePattern('data-chat-wiki-draft-save').test(chatWikiDraftText), 'Wiki review should render an explicit save button');
   assert(knowledgeImportText.includes('function wikiImportErrorMessage'), 'markdown import should map worker errors to user-facing messages');
   assert(knowledgeImportText.includes('Markdown 파일(.md)이 없습니다'), 'markdown import should explain empty-folder failures');
   assert(knowledgeImportText.includes('function formatWikiImportProgress'), 'markdown import should expose current/total progress text');
@@ -388,10 +393,10 @@ function main() {
   assert(stylesText.includes('html.app-busy *'), 'busy state should force a progress cursor across interactive UI');
   assert(chatViewText.includes('id="sessionRagEnabled"'), 'workspace should expose a RAG on/off toggle');
   assert(chatViewText.includes('workspaceRagModeLabel'), 'workspace should render the current RAG mode from state');
-  assert(
-    rendererFunctionSource(rendererSources, 'buildPayload').includes("context.ragEnabled : state.ragEnabled) && !attachmentMetadata.length"),
-    'workspace chat payload should honor the RAG toggle'
-  );
+  assert(rendererFunctionSource(rendererSources, 'buildPayload').includes('resolveChatSourcePolicy('), 'Chat payload should use the shared source policy');
+  assert(resolveChatSourcePolicy({ ragEnabled: true, attachmentCount: 0 }).mode === 'knowledge', 'RAG enabled requests should use Knowledge');
+  assert(resolveChatSourcePolicy({ ragEnabled: false, attachmentCount: 0 }).mode === 'conversation', 'RAG disabled requests should use conversation only');
+  assert(resolveChatSourcePolicy({ ragEnabled: true, attachmentCount: 1 }).ragEnabled === false, 'attachments should suppress Knowledge retrieval');
   assert(rendererLacks(rendererSources, '일반 RAG 고정'), 'workspace RAG mode must not be fixed on in the UI');
   const workspaceSummaryBlock = rendererFunctionSource(rendererSources, 'renderStatusSummary');
   assert(workspaceSummaryBlock.includes("sessionPresetLabels[presetKey] || '사용자 설정'"), 'workspace preset fallback copy should be readable Korean');
@@ -408,8 +413,8 @@ function main() {
   assert(!workspaceModeBlock.includes("'??"), 'workspace mode copy must not include broken question-mark labels');
   assert(chatViewText.includes('workspace-shell workspace-focused-shell'), 'workspace should use the Focused Canvas shell');
   assert(chatViewText.includes('workspace-mode-panel workspace-context-grid'), 'workspace runtime controls should live in the Context grid');
-  assert(chatViewText.includes('workspace-context-label">Context'), 'workspace Context trigger should keep its approved visible label');
-  assert(chatViewText.includes('aria-label="현재 대화 Context"'), 'workspace Context panel should expose a readable accessible label');
+  assert(chatViewText.includes('id="chatSettingsTitle">대화 설정'), 'Chat settings should expose a readable heading');
+  assert(chatViewText.includes('aria-labelledby="chatSettingsTitle"'), 'Chat settings panel should reference its visible heading');
   assert(rendererLacks(rendererSources, 'workspaceChatControlsNotice'), 'workspace should not render the duplicate top runtime summary pill');
   assert(!chatViewText.includes('id="conversationStatusStrip"'), 'workspace should not render a duplicate status strip');
   assert(!chatViewText.includes('workspace-session-panel'), 'workspace should not render persistent session settings');
@@ -418,8 +423,8 @@ function main() {
   assert(/#view-workspace \.workspace-focused-shell\s*\{[^}]*grid-template-columns:\s*minmax\(300px,\s*320px\) minmax\(0,\s*1fr\);/.test(chatStylesText), 'Focused Canvas should reserve a bounded desktop conversation rail');
   assert(/#view-workspace \.workspace-context-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\);/.test(chatStylesText), 'Context controls should use a compact two-column grid');
   assert(/#view-workspace \.workspace-chat-layout\s*\{[^}]*grid-template-rows:\s*minmax\(0,\s*1fr\) auto;/.test(chatStylesText), 'Focused Canvas should prioritize the transcript over the composer');
-  assert(/#view-workspace #chatMessages > \.message\s*\{[^}]*width:\s*min\(100%,\s*var\(--assistant-message-max-width\)\);/.test(chatStylesText), 'assistant answers should use the shared responsive message width');
-  assert(/#view-workspace #chatMessages > \.message\.user\s*\{[^}]*width:\s*min\(100%,\s*var\(--user-message-max-width\)\);/.test(chatStylesText), 'user questions should use the shared responsive message width');
+  assert(chatStylesText.includes('--chat-prose-size: 16px'), 'Chat prose should retain its readable base size');
+  assert(chatStylesText.includes('--chat-prose-line-height: 1.72'), 'Chat prose should retain readable line spacing');
   assert(markdownViewerText.includes("setProperty('--markdown-prose-max-width'"), 'workspace Markdown prose should receive the shared responsive reading width');
   assert(/@media \(max-width:\s*1024px\)[\s\S]*#view-workspace \.workspace-focused-shell \.workspace-conversation-rail,[\s\S]*position:\s*fixed;/.test(responsiveStylesText), 'compact layouts should convert the conversation rail to an overlay');
   assert(bindKnowledgeEventsSource.includes("wikiRawSearch: 'wikiRawSearchDraft'")
@@ -613,7 +618,8 @@ function main() {
     assert(ragTracePreludeBlock.includes(label), `RAG trace prelude should display ${label} timing`);
   }
   const renderMessagesBlock = rendererFunctionSource(rendererSources, 'renderMessages');
-  assert(renderMessagesBlock.includes('${agenticPrelude(msg)}${ragTracePrelude(msg)}${citationAuditPrelude(msg)}'), 'message renderer should include RAG trace prelude before citation audit');
+  assert(renderMessagesBlock.includes('${agenticPrelude(msg)}${citationAuditPrelude(msg)}'), 'message renderer should retain the citation audit alongside agent activity');
+  assert(!renderMessagesBlock.includes('${ragTracePrelude(msg)}'), 'message renderer should not duplicate RAG timing outside the citation audit');
   const citationAuditPreludeBlock = rendererDeclarationSources(rendererSources, [
     'citationAuditTimingParts',
     'citationAuditPrelude'
@@ -716,8 +722,8 @@ function main() {
   assertIncludesAny(knowledgeViewText, ['Revision', '리비전', '버전 기록', '변경 이력'], 'Wiki detail should expose revision history');
   assert(!knowledgeViewText.includes('data-wiki-restore-revision'), 'revision restore action must not be exposed');
   assertIncludesAny(knowledgeViewText, ['Lint', 'lint', '지식 점검'], 'Knowledge UI should expose lint findings');
-  assert(chatMessagesText.includes('자동 저장하지 않습니다.'), 'Chat filing must be explicit rather than automatic');
-  assert(chatMessagesText.includes('검토한 내용으로 Wiki 저장'), 'Chat filing should require a reviewed draft save');
+  assert(chatWikiDraftText.includes("event.target.closest('[data-chat-wiki-draft-save]')"), 'Chat filing should require an explicit save action');
+  assert(chatWikiDraftText.includes('검토한 내용으로 Wiki 저장'), 'Chat filing should require a reviewed draft save');
   assert(chatMessagesText.includes('data.chatSourceStrip') || chatMessagesText.includes('dataset.chatSourceStrip'), 'Chat answers should mount a compact source strip for RAG citations');
   const chatCitationFilterBlock = rendererDeclarationSources(rendererSources, [
     'usedRagCitationIds',
@@ -771,19 +777,19 @@ function main() {
   assert(knowledgeViewText.includes("const materializing = raw && !createMode && Boolean(currentPath)"), 'raw source create mode should not look like materializing');
   assertIncludesAny(knowledgeViewText, ['sourceSplit', 'wiki-change-set-review'], 'raw source should show materialize/change-set review state');
   assert(knowledgeEditorText.includes('function wikiRawSourceLimitChars'), 'raw source editor should read the raw body size limit from config');
-  assert(knowledgeEditorText.includes('wiki.maxRawSourceChars'), 'raw source editor should name the applied wiki raw source limit setting');
+  assert(knowledgeEditorText.includes('state.configSnapshot?.applied?.wiki?.maxRawSourceChars'), 'raw source editor should read the applied raw source limit setting');
   assert(knowledgeEditorText.includes('function renderWikiRawBodySizeMeter'), 'raw source editor should render the body size meter');
   assert(bindKnowledgeEventsSource.includes('updateWikiRawBodySizeMeter(event.target);'), 'raw source body size meter should update while typing');
   const docBodyBlock = rendererFunctionSource(rendererSources, 'renderWikiDocBody');
-  assert(docBodyBlock.includes('wiki-raw-editor-section'), 'raw source detail should use an editable source editor');
-  assert(docBodyBlock.includes('data-wiki-source-body'), 'raw source detail should expose an editable source body textarea');
+  assert(docBodyBlock.includes('if (editable)'), 'Source body editing should be explicit');
+  assert(docBodyBlock.includes('id="wikiDetailBody"') && docBodyBlock.includes('${esc(bodyMarkdown)}'), 'Source edit form should expose an escaped body textarea');
   assert(knowledgeViewText.includes('wiki-raw-detail-card'), 'raw source detail should keep the source scroll surface');
   assert(knowledgeReviewText.includes('function resetToRawSourceDetail'), 'raw source actions should reset back to the source detail view');
   assert(knowledgeControllerText.includes('resetToRawSourceDetail(docPath);'), 'LLM materialize should clear stale source action state before starting');
   assert(knowledgeControllerText.includes('resetToRawSourceDetail(raw.path);'), 'direct wiki change-set flow should return to the refreshed raw source detail view');
   assert(knowledgeControllerText.includes('wikiCreateChangeSet'), 'direct Source promotion should create a reviewable change set');
   assert(knowledgeControllerText.includes('expectedSourceRevision'), 'Source saves should use optimistic revision protection');
-  assert(chatMessagesText.includes('sourceRevision: source.sourceRevision || 1'), 'Chat filing should preserve Source revision provenance');
+  assert(chatWikiDraftText.includes('sourceRevision: source.sourceRevision || 1'), 'Chat filing should preserve Source revision provenance');
   assert(knowledgeEditorText.includes('function wikiEditorFormIsDirty'), 'Wiki edit forms should protect unsaved metadata and body changes');
   assert(rendererFilesContaining(rendererSources, 'adminWikiIncludeNeedsRefreshInRag').length > 0, 'Admin should expose an explicit stale-Wiki RAG opt-in');
   assert(stylesText.includes('min-height: 180px'), 'Knowledge tree should retain a usable minimum height');
@@ -967,12 +973,11 @@ function main() {
   assert(rendererFilesContaining(rendererSources, /function renderKnowledgeWorkbench\(\) \{[\s\S]*data-doc-source-uri[\s\S]*function renderKnowledgeModal/).length === 0, 'legacy doc workbench fallback still reachable');
   assert(rendererFilesContaining(rendererSources, /function renderKnowledgeModal\(\) \{[\s\S]*(data-doc-create|data-code-create)[\s\S]*function renderOpsSummary/).length === 0, 'legacy add document/code modal still reachable');
   const actionCount = actionOwnerContracts.reduce((total, [, actions]) => total + actions.length, 0);
-  console.log(JSON.stringify({ ok: true, tabs: tabs.length, actions: actionCount }));
+  const surfaces = await checkKnowledgeSurfaces();
+  console.log(JSON.stringify({ ok: true, tabs: tabs.length, actions: actionCount, surfaces }));
 }
 
-try {
-  main();
-} catch (err) {
+main().catch((err) => {
   console.error(`SMOKE FAIL: ${err.message}`);
-  process.exit(1);
-}
+  process.exitCode = 1;
+});

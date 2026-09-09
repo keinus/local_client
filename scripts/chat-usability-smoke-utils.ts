@@ -16,9 +16,32 @@ async function waitFor(client, expression, timeout = 20000) {
 
 async function click(client, selector) {
   await client.evaluate(`document.querySelector(${JSON.stringify(selector)})?.scrollIntoView({block:'nearest'});true;`);
-  await sleep(40);
-  const point = await client.evaluate(`(() => { const e=document.querySelector(${JSON.stringify(selector)});if(!e) return null;const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
-  assert(point, 'Missing control: ' + selector);
+  const started = Date.now();
+  let previous = null, stableSamples = 0, result;
+  // Poll from Node: requestAnimationFrame can pause in a hidden Electron window.
+  while (Date.now() - started < 5000) {
+    result = await client.evaluate(`(() => {
+      const element = document.querySelector(${JSON.stringify(selector)});
+      if (!element) return { error: 'Missing control' };
+      const rect = element.getBoundingClientRect();
+      const left = Math.max(0, rect.left), right = Math.min(innerWidth, rect.right);
+      const top = Math.max(0, rect.top), bottom = Math.min(innerHeight, rect.bottom);
+      const point = { x: (left + right) / 2, y: (top + bottom) / 2 };
+      const hit = document.elementFromPoint(point.x, point.y);
+      const bounds = [rect.x, rect.y, rect.width, rect.height];
+      const ready = right > left && bottom > top && !element.disabled && element.contains(hit);
+      return { point, bounds, ready };
+    })()`);
+    if (result.error) break;
+    const stable = previous && result.bounds.every((value, index) => Math.abs(value - previous[index]) < 0.5);
+    stableSamples = result.ready && stable ? stableSamples + 1 : 0;
+    if (stableSamples >= 2) break;
+    previous = result.bounds;
+    await sleep(40);
+  }
+  assert(stableSamples >= 2,
+    `${result?.error || 'Control remained hidden, covered, disabled or moving'}: ${selector} ${JSON.stringify(result?.bounds)}`);
+  const point = result.point;
   await client.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', clickCount: 1 });
   await client.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount: 1 });
   await sleep(100);

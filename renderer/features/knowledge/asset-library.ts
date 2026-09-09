@@ -1,8 +1,8 @@
 const {uploadKnowledgeFile, readableError} = require('./rich-import');
+const { esc } = require('../../shared/format');
 
 function createKnowledgeAssetLibrary(dependencies: any = {}) {
   const api = () => dependencies.getAppApi?.() || window.appApi;
-  const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
   let dialog = null, rows = [], error = '', offset = 0, boundHost = null, selected = '', focus = null;
   const ownerFor = (asset) => {
     if (asset?.owner) return asset.owner;
