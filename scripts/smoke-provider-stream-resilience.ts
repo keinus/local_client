@@ -47,6 +47,37 @@ async function startUpstream() {
     closed.set(model, false);
     res.on('close', () => closed.set(model, true));
 
+    if (model === 'finish-open') {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write(`data: ${chunk(model, { content: 'FINISHED WITHOUT DONE' }, 'stop')}\n\n`);
+      const heartbeat = setInterval(() => {
+        if (!res.destroyed) res.write(': keepalive\n\n');
+      }, 30);
+      res.on('close', () => clearInterval(heartbeat));
+      return;
+    }
+    if (model === 'nonstream-active') {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write(`data: ${chunk(model, { reasoning_content: 'still thinking' })}\n\n`);
+      for (let index = 0; index < 5; index += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        if (res.destroyed) return;
+        res.write(`data: ${chunk(model, { content: String(index) })}\n\n`);
+      }
+      res.end(`data: ${chunk(model, {}, 'stop')}\n\ndata: [DONE]\n\n`);
+      return;
+    }
+    if (model === 'continuation-http-error') {
+      const count = calls.filter((call) => call.model === model).length;
+      if (count === 1) {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.end(`data: ${chunk(model, { content: 'PARTIAL BEFORE HTTP ERROR' }, 'length')}\n\ndata: [DONE]\n\n`);
+      } else {
+        res.writeHead(503, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'upstream unavailable', code: 'unavailable' } }));
+      }
+      return;
+    }
     if (model === 'timeout-stream') return;
     if (model === 'truncated-stream') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
@@ -226,6 +257,30 @@ async function main() {
     assert(truncatedText.includes('TRUNCATED PARTIAL'), 'truncated partial content missing');
     assert(!truncatedText.includes('data: [DONE]'), 'truncated stream must not be marked DONE');
 
+    const finished = await post(baseUrl, provider.providerKey, {
+      model: 'finish-open', stream: true, messages: [{ role: 'user', content: 'finish-only stream' }]
+    });
+    const finishedText = await withTimeout(finished.text(), 1200, 'finish_open_response');
+    assert(finishedText.includes('FINISHED WITHOUT DONE'), 'finish-only response content missing');
+    assert(finishedText.split('data: [DONE]').length === 2, 'provider must emit one DONE after a validated finish');
+    await waitFor(() => upstream.closed.get('finish-open') === true, 1000, 'finish_upstream_close');
+
+    const nonstreamActive = await post(baseUrl, provider.providerKey, {
+      model: 'nonstream-active', stream: false, messages: [{ role: 'user', content: 'active upstream with JSON response' }]
+    });
+    const nonstreamPayload = await nonstreamActive.json();
+    assert(nonstreamActive.status === 200, 'active upstream must reset idle timeout for non-stream clients');
+    assert(nonstreamPayload?.choices?.[0]?.message?.content === '01234', 'active upstream JSON content missing');
+    assert(upstream.calls.find((call) => call.model === 'nonstream-active')?.stream === true, 'non-stream clients still require upstream streaming');
+
+    const continuationError = await post(baseUrl, provider.providerKey, {
+      model: 'continuation-http-error', stream: true, messages: [{ role: 'user', content: 'continuation failure' }]
+    });
+    const continuationErrorText = await continuationError.text();
+    assert(continuationErrorText.includes('PARTIAL BEFORE HTTP ERROR'), 'continuation partial content missing');
+    assert(continuationErrorText.includes('"error":{"message":"upstream unavailable"'), 'continuation must propagate a structured error');
+    assert(!continuationErrorText.includes('data: [DONE]'), 'failed continuation must not be marked DONE');
+
     const timeout = await post(baseUrl, provider.providerKey, {
       model: 'timeout-stream',
       stream: true,
@@ -366,7 +421,7 @@ async function main() {
       await Promise.all([shortBodyDispatcher.close(), clientDispatcher.close()]);
     }
 
-    console.log(JSON.stringify({ ok: true, checks: 28 }));
+    console.log(JSON.stringify({ ok: true, checks: 37 }));
   } finally {
     for (const extraProvider of extraProviders.reverse()) {
       await extraProvider.server.closeAsync();

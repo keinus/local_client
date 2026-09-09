@@ -481,6 +481,10 @@ Admin의 연결 section에서 다음 값을 설정합니다.
 
 `provider.upstreamTimeoutMs`는 upstream 응답 헤더 또는 다음 스트림 청크를 기다리는 idle timeout입니다. 기본값은 `900000`ms(15분)이며 스트림 데이터가 들어올 때마다 다시 시작합니다. Agentic의 단일 모델 호출에는 `max(30분, idle timeout의 2배)`인 별도 overall timeout이 적용됩니다. 장시간 스트림은 앱이 이 두 한도를 직접 관리하므로 Undici의 기본 5분 body timeout이 먼저 연결을 끊지 않습니다.
 
+JSON 응답을 요청한 경우와 다문서 합성 중에도 upstream의 reasoning/content/tool-call 청크 수신은 idle timeout을 갱신합니다. 단일 답변 SSE에서 `finish_reason`을 받으면 뒤따르는 usage 또는 `[DONE]`을 최대 250ms 기다린 뒤 해당 모델 요청의 연결을 정리합니다. 종료 표시와 완전한 도구 인자를 받은 후의 `Invalid EOF state` 등 전송 종료는 완료로 처리하지만, 미완성 프레임·도구 인자, 수신한 서버 오류, 사용자 취소는 성공으로 바꾸지 않습니다. 250ms보다 늦게 도착하는 usage 정보는 수집되지 않을 수 있습니다. `n > 1`인 다중 답변 요청에는 이 조기 종료를 적용하지 않습니다.
+
+Heartbeat와 토큰 전송은 무응답 시간을 기준으로 한 idle timeout에만 도움이 됩니다. Open WebUI 또는 그 앞의 서버가 요청 시작부터의 총 경과 시간으로 연결을 종료한다면 스트리밍으로 그 제한을 연장할 수 없습니다. 각 모델 호출은 응답 완료 후 연결을 닫고 다음 호출에 새 연결을 사용하지만, 외부 Provider의 표준 `/chat/completions` SSE 요청은 전체 작업 동안 유지되므로 서버의 고정 시간 제한이 계속 적용됩니다.
+
 Timeout, 사용자 취소, 잘못된 SSE, 연결 오류가 발생하면 현재 요청 전용 연결을 파기한 뒤 FIFO lease를 해제합니다. Queue에서 아직 시작하지 않은 요청이 취소되면 upstream에 소켓이나 HTTP header를 만들지 않습니다.
 
 기존 기본값인 `60000`ms 또는 `600000`ms가 저장된 설정은 로드 시 15분 기본값으로 마이그레이션합니다. 사용자가 직접 지정한 다른 timeout 값은 유지합니다.
@@ -530,7 +534,7 @@ Context compaction은 일반 budget 초과만으로 바로 실행되지 않고, 
 - group max tokens: 4096
 - final max tokens: 8192
 
-이 기능은 non-stream 요청에서 긴 RAG 답변을 여러 단계로 합성하는 데 사용됩니다.
+이 기능은 긴 RAG 답변을 여러 단계로 합성합니다. Stream 요청에서는 문서 그룹을 처리하는 동안 SSE heartbeat와 진행 comment를 보내고, 최종 합성의 reasoning과 답변 토큰은 생성되는 대로 전달합니다. 중간 그룹의 구조화된 초안은 최종 답변에 섞지 않으며, 빈 답변 재시도와 잘린 답변의 이어쓰기를 마친 뒤 한 번만 `[DONE]`을 보냅니다. Non-stream 요청은 합성 결과를 JSON으로 반환합니다.
 
 ### Semantic vector
 

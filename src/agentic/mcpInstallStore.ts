@@ -151,19 +151,20 @@ function commonTopLevel(entries) {
   return hasRootManifest ? '' : top;
 }
 
-function extractZipTo(zipPath, targetDir) {
-  const entries = parseZipEntries(zipPath);
-  if (!entries.length) throw new Error('mcp_zip_empty');
+function normalizedZipEntries(entries) {
   const stripPrefix = commonTopLevel(entries);
+  return entries
+    .filter((entry) => !stripPrefix || entry.name.startsWith(stripPrefix))
+    .map((entry) => ({ ...entry, name: stripPrefix ? entry.name.slice(stripPrefix.length) : entry.name }))
+    .filter((entry) => entry.name);
+}
+
+function extractZipEntries(entries, targetDir) {
+  if (!entries.length) throw new Error('mcp_zip_empty');
   fs.mkdirSync(targetDir, { recursive: true });
   let fileCount = 0;
   for (const entry of entries) {
-    let name = entry.name;
-    if (stripPrefix) {
-      if (!name.startsWith(stripPrefix)) continue;
-      name = name.slice(stripPrefix.length);
-    }
-    if (!name) continue;
+    const name = entry.name;
     const target = ensureInside(targetDir, path.join(targetDir, ...name.split('/')));
     if (entry.directory || name.endsWith('/')) {
       fs.mkdirSync(target, { recursive: true });
@@ -177,13 +178,21 @@ function extractZipTo(zipPath, targetDir) {
   return { fileCount };
 }
 
-function readJsonFile(filePath) {
-  if (!fs.existsSync(filePath)) return null;
+function extractZipTo(zipPath, targetDir) {
+  return extractZipEntries(normalizedZipEntries(parseZipEntries(zipPath)), targetDir);
+}
+
+function parsePackageJson(text, filePath) {
   try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
+    return JSON.parse(text.replace(/^\uFEFF/, ''));
   } catch (err) {
     throw new Error(`mcp_json_invalid:${path.basename(filePath)}:${err?.message || err}`);
   }
+}
+
+function readJsonFile(filePath) {
+  if (!fs.existsSync(filePath)) return null;
+  return parsePackageJson(fs.readFileSync(filePath, 'utf8'), filePath);
 }
 
 function parseManifestInput(input) {
@@ -416,6 +425,64 @@ function detectMcpPackage(packageRoot) {
   throw new Error('mcp_package_manifest_or_playwright_required');
 }
 
+function packagePathKey(name) {
+  return process.platform === 'win32' ? name.toLowerCase() : name;
+}
+
+function identifyZipPackage(entries, packageRoot) {
+  if (!entries.length) throw new Error('mcp_zip_empty');
+  const files = new Map<string, any>(entries.filter((entry) => !entry.directory).map((entry) => [packagePathKey(entry.name), entry]));
+  const manifest = files.get(MCP_PACKAGE_MANIFEST);
+  if (manifest) {
+    const parsed = parsePackageJson(manifest.read().toString('utf8'), manifest.name);
+    if (parsed) return normalizeManifestPackage(parsed, packageRoot);
+  }
+
+  // Preserve legacy packages without a manifest, including their three-level search limit.
+  const names = [...files.keys()].sort();
+  const findFile = (suffix) => files.get(suffix) || files.get(names.find((name) => {
+    if (!name.endsWith(`/${suffix}`)) return false;
+    return name.slice(0, -(suffix.length + 1)).split('/').length <= 3;
+  }));
+  if (findFile('private_mcp/airgap_docs/server.py')) {
+    return { packageId: 'private_airgap_docs', version: '0.5.22' };
+  }
+  const playwright = findFile('node_modules/@playwright/mcp/cli.js');
+  if (playwright) {
+    const packageJson = files.get(packagePathKey(path.posix.join(path.posix.dirname(playwright.name), 'package.json')));
+    const pkg = packageJson ? parsePackageJson(packageJson.read().toString('utf8'), packageJson.name) : {};
+    return { packageId: 'playwright', version: String(pkg?.version || '0.0.0') };
+  }
+  throw new Error('mcp_package_manifest_or_playwright_required');
+}
+
+function createMcpPackageRoot(packagesRoot, detected, hash) {
+  const finalName = [
+    sanitizePathPart(detected.packageId, 'mcp'),
+    sanitizePathPart(detected.version, '0.0.0'),
+    hash
+  ].join('-');
+  const finalRoot = ensureInside(packagesRoot, path.join(packagesRoot, finalName));
+  try {
+    fs.mkdirSync(finalRoot);
+    return finalRoot;
+  } catch (err) {
+    if (err?.code !== 'EEXIST') throw err;
+    // A running MCP may hold this directory or its executable open on Windows.
+    // Reserve a new final path atomically and leave every existing installation intact.
+    return fs.mkdtempSync(`${finalRoot}-`);
+  }
+}
+
+function cleanupIncompletePackage(packagesRoot, packageRoot) {
+  if (path.dirname(path.resolve(packageRoot)) !== path.resolve(packagesRoot)) return;
+  try {
+    fs.rmSync(packageRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  } catch {
+    // A failed cleanup must not hide the installation error or affect an older package.
+  }
+}
+
 function cloneConfig(config) {
   return JSON.parse(JSON.stringify(config || {}));
 }
@@ -523,10 +590,11 @@ function listManagedPackages(dataRoot) {
   if (!fs.existsSync(root)) return [];
   return fs.readdirSync(root, { withFileTypes: true })
     .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.tmp-'))
-    .map((entry) => {
+    .flatMap((entry) => {
       const dir = path.join(root, entry.name);
-      const metadata = readInstallMetadata(dir) || {};
-      return {
+      const metadata = readInstallMetadata(dir);
+      if (!metadata) return [];
+      return [{
         id: metadata.packageId || entry.name,
         title: metadata.title || metadata.packageId || entry.name,
         version: metadata.version || '',
@@ -535,7 +603,7 @@ function listManagedPackages(dataRoot) {
         dir,
         installedAt: metadata.installedAt || '',
         sourceZip: metadata.sourceZip || ''
-      };
+      }];
     });
 }
 
@@ -579,18 +647,12 @@ function installMcpZipPackage(dataRoot, config, zipPath) {
   const packagesRoot = mcpPackagesRoot(dataRoot);
   fs.mkdirSync(packagesRoot, { recursive: true });
   const hash = crypto.createHash('sha256').update(fs.readFileSync(sourceZip)).digest('hex').slice(0, 12);
-  const tempRoot = path.join(packagesRoot, `.tmp-${Date.now()}-${hash}`);
+  const entries = normalizedZipEntries(parseZipEntries(sourceZip));
+  const preflight = identifyZipPackage(entries, packagesRoot);
+  const finalRoot = createMcpPackageRoot(packagesRoot, preflight, hash);
   try {
-    const extracted = extractZipTo(sourceZip, tempRoot);
-    const preflight = detectMcpPackage(tempRoot);
-    const finalName = [
-      sanitizePathPart(preflight.packageId, 'mcp'),
-      sanitizePathPart(preflight.version, '0.0.0'),
-      hash
-    ].join('-');
-    const finalRoot = path.join(packagesRoot, finalName);
-    if (fs.existsSync(finalRoot)) fs.rmSync(finalRoot, { recursive: true, force: true });
-    fs.renameSync(tempRoot, finalRoot);
+    // Only this installer may publish the completion marker after all files validate.
+    const extracted = extractZipEntries(entries.filter((entry) => packagePathKey(entry.name) !== INSTALL_METADATA_FILE), finalRoot);
     const detected = detectMcpPackage(finalRoot);
     const metadata = {
       packageId: detected.packageId,
@@ -614,11 +676,7 @@ function installMcpZipPackage(dataRoot, config, zipPath) {
       server: detected.server
     };
   } catch (err) {
-    try {
-      fs.rmSync(tempRoot, { recursive: true, force: true });
-    } catch {
-      // Best-effort cleanup.
-    }
+    cleanupIncompletePackage(packagesRoot, finalRoot);
     throw err;
   }
 }
@@ -630,38 +688,36 @@ function installMcpManifestPackage(dataRoot, config, manifestInput) {
   fs.mkdirSync(packagesRoot, { recursive: true });
   const hash = crypto.createHash('sha256').update(manifestText).digest('hex').slice(0, 12);
   const preflight = normalizeManifestPackage(manifest, packagesRoot);
-  const finalName = [
-    sanitizePathPart(preflight.packageId, 'mcp'),
-    sanitizePathPart(preflight.version, '0.0.0'),
-    hash
-  ].join('-');
-  const finalRoot = path.join(packagesRoot, finalName);
-  if (fs.existsSync(finalRoot)) fs.rmSync(finalRoot, { recursive: true, force: true });
-  fs.mkdirSync(finalRoot, { recursive: true });
-  fs.writeFileSync(path.join(finalRoot, MCP_PACKAGE_MANIFEST), manifestText, 'utf8');
-  const detected = normalizeManifestPackage(manifest, finalRoot);
-  const metadata = {
-    packageId: detected.packageId,
-    title: detected.title,
-    version: detected.version,
-    kind: 'manifest',
-    serverId: detected.server.id,
-    installedAt: new Date().toISOString(),
-    source: 'manifest',
-    sourceZip: '',
-    hash,
-    files: 1
-  };
-  fs.writeFileSync(path.join(finalRoot, INSTALL_METADATA_FILE), JSON.stringify(metadata, null, 2), 'utf8');
-  return {
-    ok: true,
-    config: upsertMcpServerConfig(config, detected.server),
-    installation: {
-      ...metadata,
-      dir: finalRoot
-    },
-    server: detected.server
-  };
+  const finalRoot = createMcpPackageRoot(packagesRoot, preflight, hash);
+  try {
+    fs.writeFileSync(path.join(finalRoot, MCP_PACKAGE_MANIFEST), manifestText, 'utf8');
+    const detected = normalizeManifestPackage(manifest, finalRoot);
+    const metadata = {
+      packageId: detected.packageId,
+      title: detected.title,
+      version: detected.version,
+      kind: 'manifest',
+      serverId: detected.server.id,
+      installedAt: new Date().toISOString(),
+      source: 'manifest',
+      sourceZip: '',
+      hash,
+      files: 1
+    };
+    fs.writeFileSync(path.join(finalRoot, INSTALL_METADATA_FILE), JSON.stringify(metadata, null, 2), 'utf8');
+    return {
+      ok: true,
+      config: upsertMcpServerConfig(config, detected.server),
+      installation: {
+        ...metadata,
+        dir: finalRoot
+      },
+      server: detected.server
+    };
+  } catch (err) {
+    cleanupIncompletePackage(packagesRoot, finalRoot);
+    throw err;
+  }
 }
 
 module.exports = {

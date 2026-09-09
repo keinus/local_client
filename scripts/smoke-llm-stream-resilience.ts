@@ -73,6 +73,40 @@ async function startUpstream() {
       res.on('close', () => clearInterval(timer));
       return;
     }
+    if (model === 'multiple-choices') {
+      res.write(`data: ${chunk(model, { content: 'CHOICE ZERO' }, 'stop')}\n\n`);
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      res.end('data: {"choices":[{"index":1,"delta":{"content":"CHOICE ONE"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+      return;
+    }
+    if (model.startsWith('finish-')) {
+      const toolCall = {
+        index: 0, id: 'finish-call', type: 'function',
+        function: { name: 'read_file', arguments: model === 'finish-incomplete-tool' ? '{"path":' : '{"path":"README.md"}' }
+      };
+      const isTool = model.includes('tool');
+      res.write(`data: ${chunk(model, { reasoning_content: 'thinking' })}\n\n`);
+      res.write(`data: ${chunk(model, isTool ? { tool_calls: [toolCall] } : { content: 'FINISHED' }, isTool ? 'tool_calls' : 'stop')}\n\n`);
+      const interval = setInterval(() => {
+        if (!res.destroyed) res.write(': keepalive\n\n');
+      }, 25);
+      const tail = setTimeout(() => {
+        if (res.destroyed) return;
+        if (model === 'finish-tool-disconnect') res.destroy();
+        if (model === 'finish-usage') {
+          res.write('data: {"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}}\n\n');
+          res.end('data: [DONE]\n\n');
+        }
+        if (model === 'finish-malformed') res.write('data: {invalid}\n\n');
+        if (model === 'finish-error') res.write('data: {"error":{"message":"upstream failed"}}\n\n');
+        if (model === 'finish-partial-frame') {
+          clearInterval(interval);
+          res.write('data: {"error":');
+        }
+      }, 60);
+      res.on('close', () => { clearInterval(interval); clearTimeout(tail); });
+      return;
+    }
     if (model === 'malformed') {
       res.write('data: {not-json}\n\n');
       const timer = setInterval(() => {
@@ -127,9 +161,12 @@ async function requestStream(baseUrl, model, options: any = {}) {
     overallTimeoutMs: options.overallTimeoutMs,
     overallTimeoutCode: options.overallTimeoutCode,
     signal: options.signal,
+    onEvent: options.onEvent,
+    modelProfile: options.modelProfile,
     body: {
       model,
       stream: true,
+      ...(options.n ? { n: options.n } : {}),
       messages: [{ role: 'user', content: 'stream resilience smoke' }]
     }
   });
@@ -226,6 +263,46 @@ async function main() {
     assert(Date.now() - doneStartedAt < 500, 'DONE-open should finish without waiting for EOF');
     await waitFor(() => upstream.closed.get('done-open') === true, 1000, 'done_open_close');
 
+    const finishedStartedAt = Date.now();
+    const finished = await requestStream(upstream.baseUrl, 'finish-open');
+    assert(finished.content === 'FINISHED' && finished.reasoningContent === 'thinking', 'finish-only content/reasoning lost');
+    assert(finished.doneSeen === false && finished.finishReason === 'stop', 'finish-only must preserve the actual completion signal');
+    assert(Date.now() - finishedStartedAt < 1200, 'finish-only response must not wait for idle timeout or repeated heartbeats');
+    await waitFor(() => upstream.closed.get('finish-open') === true, 1000, 'finish_open_close');
+
+    const usage = await requestStream(upstream.baseUrl, 'finish-usage');
+    assert(usage.doneSeen && usage.usage?.total_tokens === 10, 'trailing usage and DONE must be retained');
+    let secondChoiceSeen = false;
+    const multipleChoices = await requestStream(upstream.baseUrl, 'multiple-choices', {
+      n: 2,
+      onEvent: (event) => {
+        if (event.payload?.choices?.some((choice) => choice.index === 1)) secondChoiceSeen = true;
+      }
+    });
+    assert(multipleChoices.doneSeen && secondChoiceSeen, 'one finished choice must not close other choices in the same request');
+    for (const model of ['finish-tool-open', 'finish-tool-disconnect']) {
+      const tool = await requestStream(upstream.baseUrl, model);
+      assert(tool.toolCalls.length === 1 && tool.finishReason === 'tool_calls', `${model}: completed tool call lost`);
+      assert(JSON.parse(tool.toolCalls[0].function.arguments).path === 'README.md', `${model}: tool arguments changed`);
+      await waitFor(() => upstream.closed.get(model) === true, 1000, `${model}_close`);
+    }
+    const { resolveOpenAiModelProfile } = require('../src/openAiModelProfile');
+    const qwenTool = await requestStream(upstream.baseUrl, 'finish-tool-open', {
+      modelProfile: resolveOpenAiModelProfile('qwen3.5-397b', { provider: 'vllm' })
+    });
+    assert(qwenTool.toolCalls.length === 1 && qwenTool.finishReason === 'tool_calls', 'Qwen finish-only tool call lost');
+    await expectError(requestStream(upstream.baseUrl, 'finish-incomplete-tool'), 'provider_stream_terminated');
+    await expectError(requestStream(upstream.baseUrl, 'finish-malformed'), 'invalid_upstream_sse_json');
+    await expectError(requestStream(upstream.baseUrl, 'finish-error'), 'provider_stream_error');
+    await expectError(requestStream(upstream.baseUrl, 'finish-partial-frame'), 'provider_stream_terminated');
+    const finishCancel = new AbortController();
+    await expectError(requestStream(upstream.baseUrl, 'finish-cancel', {
+      signal: finishCancel.signal,
+      onEvent: (event) => {
+        if (event.finishReason) finishCancel.abort('finish_user_cancel');
+      }
+    }), 'finish_user_cancel');
+
     await expectError(requestStream(upstream.baseUrl, 'malformed'), 'invalid_upstream_sse_json');
     await waitFor(() => upstream.closed.get('malformed') === true, 1000, 'malformed_close');
 
@@ -236,7 +313,7 @@ async function main() {
     assert(multi.content === 'MULTI', `multi-data content mismatch: ${multi.content}`);
     assert(multi.finishReason === 'stop', `multi-data finish mismatch: ${multi.finishReason}`);
 
-    console.log(JSON.stringify({ ok: true, checks: 18 }));
+    console.log(JSON.stringify({ ok: true, checks: 30 }));
   } finally {
     upstream.server.closeAllConnections?.();
     upstream.server.close();

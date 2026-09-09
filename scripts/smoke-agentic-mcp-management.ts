@@ -8,6 +8,7 @@ const { defaultConfig, saveRuntimeConfig } = require('../src/config');
 const {
   installMcpManifestPackage,
   installMcpZipPackage,
+  listMcpInstallations,
   removeMcpServerConfig,
   setMcpServerRagSearchEnabledConfig,
   upsertMcpServerConfig,
@@ -256,8 +257,16 @@ async function main() {
   const zipPath = path.join(root, 'mock-mcp.zip');
   writeZip(zipPath, packageEntries('1.0.0'));
 
-  const installed = installMcpZipPackage(dataRoot, defaultConfig(), zipPath);
-  assert(installed.ok === true, 'MCP ZIP install should return ok');
+  const originalRename = fs.renameSync;
+  let installed;
+  try {
+    fs.renameSync = () => { throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' }); };
+    installed = installMcpZipPackage(dataRoot, defaultConfig(), zipPath);
+  } finally {
+    fs.renameSync = originalRename;
+  }
+  assert(installed.ok === true, 'MCP ZIP install should succeed even when directory rename is denied');
+  assert(!path.basename(installed.installation.dir).startsWith('.tmp-'), 'MCP should extract directly into its final package directory');
   assert(installed.server.id === 'mock_mcp', 'manifest server id should be used');
   assert(installed.config.agentic.mcp.enabled === true, 'install should enable MCP');
   assert(installed.config.agentic.mcp.servers.length === 1, 'install should add one server');
@@ -277,6 +286,7 @@ async function main() {
   configWithExtension.agentic.mcp.customRuntimeOption = { preserve: true };
   const installedWithExtension = installMcpZipPackage(dataRoot, configWithExtension, zipPath);
   assert(installedWithExtension.config.agentic.mcp.customRuntimeOption?.preserve === true, 'MCP config updates should preserve unknown runtime options');
+  assert(installedWithExtension.installation.dir !== installed.installation.dir, 'same-ZIP reinstall must reserve a new final directory');
 
   const sharedConfig = upsertMcpServerConfig(installed.config, {
     id: 'mock_mcp_shared',
@@ -297,11 +307,27 @@ async function main() {
   const rawConfig = fs.readFileSync(path.join(dataRoot, 'app-config.json'));
   assert(rawConfig[0] !== 0xEF, 'saved app-config.json should not start with UTF-8 BOM');
 
+  if (process.platform === 'win32') {
+    const nodePath = spawnSync(nodeCommand(), ['-p', 'process.execPath'], { encoding: 'utf8', windowsHide: true });
+    assertStrict.equal(nodePath.status, 0, 'must locate Node for the live reinstall fixture');
+    const executable = path.join(installed.installation.dir, 'node.exe');
+    fs.copyFileSync(nodePath.stdout.trim(), executable);
+    saved.agentic.mcp.servers[0].command = executable;
+  }
+  const preservedState = path.join(installed.installation.dir, 'server-state.txt');
+  fs.writeFileSync(preservedState, 'keep-running-server-state');
   const manager = createMcpManager({ agenticConfig: saved.agentic });
   try {
     const discovery = await manager.discoverServer('mock_mcp', { force: true, probeAll: true });
     assert(discovery.available === true, `installed mock MCP should discover: ${discovery.error || ''}`);
     assert(discovery.tools.some((tool) => tool.name === 'ping'), 'installed mock MCP should expose ping tool');
+    const reinstalled = installMcpZipPackage(dataRoot, saved, zipPath);
+    assertStrict.notEqual(reinstalled.installation.dir, installed.installation.dir, 'live MCP reinstall must avoid the active executable and cwd');
+    assertStrict.equal(fs.readFileSync(preservedState, 'utf8'), 'keep-running-server-state', 'reinstall must preserve the active package and its state');
+    assertStrict.equal(saved.agentic.mcp.servers[0].cwd, installed.installation.dir, 'install must not mutate the applied config in place');
+    const ping = await manager.callTool('mock_mcp', 'ping', { text: 'still-running' });
+    assertStrict.equal(ping.ok, true, 'old MCP must remain available until config is switched');
+    assertStrict.equal(ping.content[0].text, 'pong:still-running', 'old MCP must still serve requests after reinstall');
   } finally {
     await manager.close();
   }
@@ -312,6 +338,48 @@ async function main() {
   assert(updated.config.agentic.mcp.servers.length === 1, 'duplicate server id should update instead of duplicating');
   assert(updated.installation.version === '2.0.0', 'updated package version should be recorded');
   assert(updated.server.cwd !== installed.server.cwd, 'updated package should get a new managed package dir');
+
+  const packagesRoot = path.join(dataRoot, 'mcp', 'packages');
+  const packageNamesBeforeFailure = fs.readdirSync(packagesRoot).sort();
+  const brokenZipPath = path.join(root, 'broken-extraction.zip');
+  writeZip(brokenZipPath, [
+    ...packageEntries('3.0.0'),
+    { name: 'mock-mcp/broken.txt', data: 'bad', uncompressedSize: 4 }
+  ]);
+  assertStrict.throws(() => installMcpZipPackage(dataRoot, updated.config, brokenZipPath), /mcp_zip_size_mismatch/);
+  assertStrict.deepEqual(fs.readdirSync(packagesRoot).sort(), packageNamesBeforeFailure, 'failed extraction must remove only the new incomplete final directory');
+  assertStrict.equal(fs.readFileSync(preservedState, 'utf8'), 'keep-running-server-state', 'failed install must preserve older package state');
+  const incompleteDir = path.join(packagesRoot, 'interrupted-install');
+  fs.mkdirSync(incompleteDir);
+  assertStrict.ok(!listMcpInstallations(dataRoot, updated.config).packages.some((entry) => entry.dir === incompleteDir), 'an interrupted install without completion metadata must not be listed as installed');
+  fs.rmdirSync(incompleteDir);
+
+  const metadataZipPath = path.join(root, 'metadata-in-archive.zip');
+  writeZip(metadataZipPath, [
+    ...packageEntries('3.1.0'),
+    { name: 'mock-mcp/mcp-installation.json', data: JSON.stringify({ packageId: 'unverified_archive_metadata' }) },
+    { name: 'mock-mcp/broken.txt', data: 'bad', uncompressedSize: 4 }
+  ]);
+  const originalRm = fs.rmSync;
+  try {
+    fs.rmSync = () => { throw Object.assign(new Error('cleanup locked'), { code: 'EPERM' }); };
+    assertStrict.throws(() => installMcpZipPackage(dataRoot, updated.config, metadataZipPath), /mcp_zip_size_mismatch/);
+  } finally {
+    fs.rmSync = originalRm;
+  }
+  const incompletePackages = fs.readdirSync(packagesRoot).filter((name) => !packageNamesBeforeFailure.includes(name));
+  assertStrict.equal(incompletePackages.length, 1, 'denied cleanup fixture should leave one incomplete directory');
+  const unfinishedRoot = path.resolve(packagesRoot, incompletePackages[0]);
+  assertStrict.equal(path.dirname(unfinishedRoot), path.resolve(packagesRoot), 'fixture cleanup must stay within its package root');
+  assertStrict.equal(fs.existsSync(path.join(unfinishedRoot, 'mcp-installation.json')), false, 'archive metadata must not publish a completion marker');
+  assertStrict.ok(!listMcpInstallations(dataRoot, updated.config).packages.some((entry) => entry.dir === unfinishedRoot), 'failed cleanup must not make a partial install visible as completed');
+  fs.rmSync(unfinishedRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+
+  if (process.platform === 'win32') {
+    const uppercaseZip = path.join(root, 'uppercase-manifest.zip');
+    writeZip(uppercaseZip, packageEntries('4.0.0').map((entry) => ({ ...entry, name: entry.name.replace('mcp-package.json', 'MCP-PACKAGE.JSON') })));
+    assertStrict.equal(installMcpZipPackage(dataRoot, defaultConfig(), uppercaseZip).server.id, 'mock_mcp', 'ZIP preflight must preserve case-insensitive Windows manifest lookup');
+  }
 
   const shortManifestZipPath = path.join(root, 'short-manifest.zip');
   writeZip(shortManifestZipPath, [{
@@ -340,6 +408,11 @@ async function main() {
   });
   assert(manifestOnly.server.id === 'manifest_only', 'manifest-only install should use object key as server id');
   assert(fs.existsSync(path.join(manifestOnly.installation.dir, 'mcp-package.json')), 'manifest-only install should persist mcp-package.json');
+  const manifestState = path.join(manifestOnly.installation.dir, 'state.txt');
+  fs.writeFileSync(manifestState, 'preserve-manifest-state');
+  const manifestAgain = installMcpManifestPackage(dataRoot, manifestOnly.config, fs.readFileSync(path.join(manifestOnly.installation.dir, 'mcp-package.json'), 'utf8'));
+  assertStrict.notEqual(manifestAgain.installation.dir, manifestOnly.installation.dir, 'manifest reinstall must also reserve a separate final directory');
+  assertStrict.equal(fs.readFileSync(manifestState, 'utf8'), 'preserve-manifest-state', 'manifest reinstall must preserve the previous package');
   const manifestManager = createMcpManager({ agenticConfig: manifestOnly.config.agentic });
   try {
     const discovery = await manifestManager.discoverServer('manifest_only', { force: true, probeAll: true });
@@ -382,6 +455,14 @@ async function main() {
   assert(privateAirgap.packageId === 'private_airgap_docs', 'private airgap docs package should be detected without manifest');
   assert(privateAirgap.server.args.join(' ') === '-m private_mcp.airgap_docs.server', 'private airgap docs package should launch module entrypoint');
   assert(privateAirgap.server.env.PRIVATE_AIRGAP_DOCS_DB.endsWith(path.join('private_mcp', 'airgap_docs', 'seed', 'docs.sqlite')), 'private airgap docs package should point at docs.sqlite');
+  const privateAirgapZip = path.join(root, 'private-airgap-legacy.zip');
+  writeZip(privateAirgapZip, [
+    { name: 'legacy/private_mcp/airgap_docs/server.py', data: 'def main(): pass\n' },
+    { name: 'legacy/private_mcp/airgap_docs/seed/docs.sqlite', data: 'fake' }
+  ]);
+  const legacyInstalled = installMcpZipPackage(dataRoot, defaultConfig(), privateAirgapZip);
+  assertStrict.equal(legacyInstalled.server.id, 'private_airgap_docs', 'manifestless private airgap ZIP must still install');
+  assertStrict.ok(path.basename(legacyInstalled.installation.dir).startsWith('private_airgap_docs-0.5.22-'), 'legacy ZIP identity must be determined before extraction');
 
   const badZipPath = path.join(root, 'bad.zip');
   writeZip(badZipPath, [{ name: '../evil.txt', data: 'nope' }]);

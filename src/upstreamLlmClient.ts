@@ -9,6 +9,19 @@ const {
 const { assistantPartsFromMessage, textFromContentValue: textFromContent } = require('./thinkingContent');
 const { TextDecoder } = require('node:util');
 
+const FINISH_GRACE_MS = 250;
+const FINISH_GRACE_EXPIRED = Symbol('finish_grace_expired');
+
+function isPrematureStreamEnd(error) {
+  for (let cause = error, depth = 0; cause && depth < 5; cause = cause.cause, depth += 1) {
+    if (['HPE_INVALID_EOF_STATE', 'UND_ERR_SOCKET', 'ECONNRESET', 'ERR_STREAM_PREMATURE_CLOSE'].includes(cause.code)) return true;
+    if (cause.name === 'SocketError' || /^other side closed$/i.test(String(cause.message || ''))) return true;
+    // Some Undici versions omit the llhttp code but retain its exact reason.
+    if (/(?:^|\()Invalid EOF state\)?$/i.test(String(cause.message || ''))) return true;
+  }
+  return false;
+}
+
 function createAbortError(reason: any = 'aborted', timeoutMs = 0) {
   const code = String(reason || 'aborted');
   const error: any = new Error(code);
@@ -220,6 +233,9 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
   let reasoningContent = '';
   let finishReason = '';
   let doneSeen = false;
+  let finishedWithoutDone = false;
+  let finishTimer: any = null;
+  let finishWait: Promise<any> | null = null;
   let usage = null;
   let lastPayload = null;
   const toolCallsByKey = new Map();
@@ -227,6 +243,27 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
   const qwenTextState = qwenAgentic ? createStreamingTextDeltaState() : null;
   const qwenReasoningState = qwenAgentic ? createStreamingTextDeltaState() : null;
   const qwenToolParser = qwenAgentic ? new QwenStreamingToolCallParser() : null;
+
+  const canFinishWithoutDone = () => {
+    if (!finishReason || options.signal?.aborted || Number(options.choiceCount || 1) !== 1) return false;
+    // A partial SSE frame may still contain an error or more tool arguments.
+    if (buffer.split(/\r?\n/).some((line) => line.trim() && !line.startsWith(':'))) return false;
+    const calls = qwenToolParser
+      ? qwenToolParser.getCompletedToolCalls().map((call) => ({ name: call.name, arguments: call.rawArguments }))
+      : [...toolCallsByKey.values()].map((call) => call.function);
+    const expectedCalls = qwenToolParser ? qwenToolParser.buffers.size : toolCallsByKey.size;
+    if (calls.length !== expectedCalls) return false;
+    if (['tool_calls', 'function_call'].includes(finishReason) && !calls.length) return false;
+    return calls.every((call) => {
+      if (!String(call?.name || '').trim()) return false;
+      try {
+        const args = JSON.parse(call.arguments);
+        return args !== null && typeof args === 'object' && !Array.isArray(args);
+      } catch {
+        return false;
+      }
+    });
+  };
 
   const consumeEvent = (raw) => {
     const dataLines = extractSseDataLines(raw);
@@ -253,6 +290,13 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
     } catch {
       const error: any = new Error('invalid_upstream_sse_json');
       error.code = 'invalid_upstream_sse_json';
+      throw error;
+    }
+    if (payload?.error) {
+      const detail = payload.error;
+      const error: any = new Error(String(detail?.message || detail || 'provider_stream_error'));
+      error.code = 'provider_stream_error';
+      error.upstreamError = detail;
       throw error;
     }
     lastPayload = payload;
@@ -298,6 +342,13 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
       }
     }
     finishReason = String(choice.finish_reason || choice.finishReason || finishReason || '').trim();
+    if (finishReason && !finishWait && Number(options.choiceCount || 1) === 1) {
+      // Keep a short, fixed window for trailing usage/[DONE]. Heartbeats do not
+      // extend a response whose model turn has already finished.
+      finishWait = new Promise((resolve) => {
+        finishTimer = setTimeout(() => resolve(FINISH_GRACE_EXPIRED), FINISH_GRACE_MS);
+      });
+    }
     options.onEvent?.({
       raw,
       data,
@@ -313,7 +364,20 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
 
   try {
     readLoop: while (true) {
-      const { value, done } = await reader.read();
+      let next;
+      try {
+        next = finishWait ? await Promise.race([reader.read(), finishWait]) : await reader.read();
+      } catch (error) {
+        if (!isPrematureStreamEnd(error) || !canFinishWithoutDone()) throw error;
+        finishedWithoutDone = true;
+        break;
+      }
+      if (next === FINISH_GRACE_EXPIRED) {
+        if (!canFinishWithoutDone()) throw streamTerminationError(content, reasoningContent, finishReason);
+        finishedWithoutDone = true;
+        break;
+      }
+      const { value, done } = next;
       if (done) break;
       options.onActivity?.();
       const decoded = decoder.decode(value, { stream: true });
@@ -341,8 +405,12 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
       }
     }
 
-    if (doneSeen) {
-      await reader.cancel?.('sse_done');
+    if (doneSeen || finishedWithoutDone) {
+      try {
+        await reader.cancel?.(doneSeen ? 'sse_done' : 'sse_finish');
+      } catch (error) {
+        if (options.signal?.aborted || !isPrematureStreamEnd(error)) throw error;
+      }
     }
     const decodedTail = decoder.decode();
     if (mode === 'json') {
@@ -379,6 +447,7 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
     }
     throw error;
   } finally {
+    clearTimeout(finishTimer);
     try {
       reader.releaseLock?.();
     } catch {
@@ -492,7 +561,9 @@ async function execute(options: any, dependencies: any) {
       profile: options.profile,
       reasoningAsContent: options.reasoningAsContent,
       onEvent: options.onEvent,
-      onActivity
+      onActivity,
+      signal: controller.signal,
+      choiceCount: options.body?.n
     });
     await cleanup();
     return result;

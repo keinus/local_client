@@ -55,6 +55,16 @@ async function main() {
         res.end('data: {invalid-json}\n\n');
         return;
       }
+      if (req.url === '/finish-tool') {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: {
+          tool_calls: [{ index: 0, id: 'call_finish', type: 'function', function: { name: 'lookup', arguments: '{}' } }]
+        }, finish_reason: 'tool_calls' }] })}\n\n`);
+        // Keep HTTP open after the completed model turn; the client must close
+        // this socket and release its queue before another turn can start.
+        await once(req.socket, 'close');
+        return;
+      }
 
       const gate = gates.filter(Boolean)[calls.filter((row) => row.path === '/v1/chat/completions').length - 1];
       if (gate) await gate.promise;
@@ -126,6 +136,17 @@ async function main() {
   const recoveryResult = await recovery;
   assert.match(recoveryResult.content, /^answer-/);
   assert.equal(maxActive, 1);
+  assert.equal(new Set(calls.map((call) => call.socketId)).size, calls.length);
+  assert.equal(client.snapshot().active, false);
+  assert.equal(client.snapshot().queued, 0);
+
+  const finishOnly = client.request({ url: `${origin}/finish-tool`, body: { model: 'smoke', messages: [] } });
+  const afterTool = client.request({ url, body: { model: 'smoke', messages: [] } });
+  const finishedTool = await finishOnly;
+  assert.equal(finishedTool.toolCalls[0]?.function?.name, 'lookup');
+  await afterTool;
+  await waitFor(() => closedSockets.includes(calls.find((call) => call.path === '/finish-tool').socketId));
+  assert.equal(maxActive, 1, 'completed tool turn must release its socket before the queued model turn');
   assert.equal(new Set(calls.map((call) => call.socketId)).size, calls.length);
   assert.equal(client.snapshot().active, false);
   assert.equal(client.snapshot().queued, 0);

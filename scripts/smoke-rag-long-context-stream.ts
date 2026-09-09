@@ -4,8 +4,8 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { once } = require('node:events');
-const { startProviderServer } = require('../src/providerServer');
-const { initWiki, createWikiDoc } = require('../src/wikiStore');
+const ragPreparation = require('../src/ragPreparationService');
+let startProviderServer;
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -27,31 +27,6 @@ function readJson(req) {
     });
     req.on('error', reject);
   });
-}
-
-function completion(model, content, reasoning = '') {
-  return {
-    id: `chatcmpl-rag-long-context-stream-${Date.now()}`,
-    object: 'chat.completion',
-    created: Math.floor(Date.now() / 1000),
-    model,
-    choices: [
-      {
-        index: 0,
-        message: {
-          role: 'assistant',
-          content,
-          ...(reasoning ? { reasoning_content: reasoning } : {})
-        },
-        finish_reason: 'stop'
-      }
-    ],
-    usage: {
-      prompt_tokens: 0,
-      completion_tokens: 0,
-      total_tokens: 0
-    }
-  };
 }
 
 function expectedRows(prefix, count) {
@@ -130,8 +105,14 @@ async function startLongContextUpstream({ prefix, count, model }) {
     finalCalls: 0,
     directCalls: 0,
     groupRows: [],
-    finalRows: []
+    finalRows: [],
+    finalDone: false,
+    releaseFinal: null
   };
+  const writeChunk = (res, delta, finishReason = null) => res.write(`data: ${JSON.stringify({
+    model,
+    choices: [{ index: 0, delta, finish_reason: finishReason }]
+  })}\n\n`);
   const server = http.createServer(async (req, res) => {
     try {
       const body: any = await readJson(req);
@@ -147,15 +128,33 @@ async function startLongContextUpstream({ prefix, count, model }) {
       const promptText = messages.map((msg) => String(msg?.content || '')).join('\n');
       if (promptText.includes('[PARTIAL ANSWERS]')) {
         state.finalCalls += 1;
+        if (state.finalCalls === 1) {
+          // Live streaming must retain synthesis's existing empty-answer retry.
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          writeChunk(res, {}, 'stop');
+          res.end('data: [DONE]\n\n');
+          return;
+        }
         const rows = parseAnswerRows(promptText, prefix);
         assertExpectedRows(rows, state.groupRows, 'final synthesis');
         state.finalRows = rows;
-        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify(completion(
-          model,
-          ['long context stream final answer', answerForRows(rows)].join('\n'),
-          'long context stream reasoning replay'
-        )));
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        const receivedFirstToken = new Promise<void>((resolve) => { state.releaseFinal = resolve; });
+        writeChunk(res, { reasoning_content: 'long context stream reasoning' });
+        writeChunk(res, { content: 'long context stream final answer\n' });
+        let deadline;
+        try {
+          await Promise.race([
+            receivedFirstToken,
+            new Promise((_, reject) => { deadline = setTimeout(() => reject(new Error('final tokens were buffered')), 2000); })
+          ]);
+        } finally {
+          clearTimeout(deadline);
+        }
+        writeChunk(res, { content: answerForRows(rows) });
+        writeChunk(res, {}, 'stop');
+        state.finalDone = true;
+        res.end('data: [DONE]\n\n');
         return;
       }
 
@@ -165,22 +164,32 @@ async function startLongContextUpstream({ prefix, count, model }) {
         assert(rows.length > 0 && rows.length <= 2, `group row count out of range: ${rows.length}`);
         assertKnownRows(rows, expected, 'group synthesis');
         state.groupRows.push(...rows);
-        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify(completion(model, JSON.stringify({
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        const groupText = JSON.stringify({
           answerMarkdown: answerForRows(rows),
           coveredSources: rows.map((_, index) => `D${index + 1}`),
           done: true
-        }))));
+        });
+        writeChunk(res, { reasoning_content: 'group analysis' });
+        // The full synthesis exceeds the provider idle timeout, while each
+        // individual network gap stays below it.
+        for (let index = 0; index < 3; index += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 120));
+          const width = Math.ceil(groupText.length / 3);
+          writeChunk(res, { content: groupText.slice(index * width, (index + 1) * width) });
+        }
+        writeChunk(res, {}, 'stop');
+        res.end('data: [DONE]\n\n');
         return;
       }
 
       state.directCalls += 1;
       state.failures.push('direct upstream call should not be used for stream long-context RAG');
-      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+      if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ error: { message: state.failures[state.failures.length - 1] } }));
     } catch (err) {
       state.failures.push(err?.message || 'mock_upstream_failed');
-      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+      if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ error: { message: state.failures[state.failures.length - 1] } }));
     }
   });
@@ -193,23 +202,20 @@ async function startLongContextUpstream({ prefix, count, model }) {
   };
 }
 
-function createDocs(dataRoot, prefix, count) {
-  for (const row of expectedRows(prefix, count)) {
-    createWikiDoc(dataRoot, {
-      layer: 'wiki',
-      type: 'concept',
-      path: `wiki/rag-long-context-stream/${row.siteId}.md`,
-      title: `RAG Long Context Stream ${row.siteId}`,
-      summary: `${row.siteId} LCSTREAM.`,
-      bodyMarkdown: [
-        'long context stream marker LCSTREAM',
-        `Stream Site ID: ${row.siteId}`,
-        `Stream Sequence: ${row.sequence}`,
-        `Stream Value: ${row.value}`
-      ].join('\n'),
-      tags: ['LCSTREAM', row.siteId]
-    });
-  }
+function preparedDocs(prefix, count) {
+  return expectedRows(prefix, count).map((row) => ({
+    id: row.siteId,
+    score: 0.9,
+    source_uri: `wiki/rag-long-context-stream/${row.siteId}.md`,
+    path: `wiki/rag-long-context-stream/${row.siteId}.md`,
+    title: `RAG Long Context Stream ${row.siteId}`,
+    text: [
+      'long context stream marker LCSTREAM',
+      `Stream Site ID: ${row.siteId}`,
+      `Stream Sequence: ${row.sequence}`,
+      `Stream Value: ${row.value}`
+    ].join('\n')
+  }));
 }
 
 function startProvider({ upstream, dataRoot, count, model }) {
@@ -226,7 +232,7 @@ function startProvider({ upstream, dataRoot, count, model }) {
       appliedConfig: {
         provider: {
           requestBodyMaxBytes: 1024 * 1024,
-          upstreamTimeoutMs: 5000,
+          upstreamTimeoutMs: 500,
           rateLimitRpm: 0
         },
         upstream: {
@@ -234,7 +240,7 @@ function startProvider({ upstream, dataRoot, count, model }) {
           model,
           modelMeta: {
             id: model,
-            contextWindow: 1900,
+            contextWindow: 16384,
             maxOutputTokens: 512
           }
         },
@@ -282,8 +288,19 @@ async function main() {
   const docCount = 4;
   const model = 'rag-long-context-stream-model';
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-long-context-stream-'));
-  initWiki(dataRoot);
-  createDocs(dataRoot, prefix, docCount);
+  // Supply prepared evidence to exercise synthesis independently of search and
+  // adaptive context packing, which otherwise selects the direct-chat path.
+  const originalPrepareRag = ragPreparation.prepareRag;
+  ragPreparation.prepareRag = async ({ messages }) => ({
+    messages,
+    docHits: preparedDocs(prefix, docCount),
+    ragTrace: { included_count: docCount, adaptive_context_window: false }
+  });
+  try {
+    ({ startProviderServer } = require('../src/providerServer'));
+  } finally {
+    ragPreparation.prepareRag = originalPrepareRag;
+  }
 
   const upstream = await startLongContextUpstream({ prefix, count: docCount, model });
   const { provider, providerKey, logs } = startProvider({ upstream, dataRoot, count: docCount, model });
@@ -318,7 +335,26 @@ async function main() {
         }
       })
     });
-    const text = await resp.text();
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let text = '';
+    let progressBeforeFinal = false;
+    let finalTokenBeforeDone = false;
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        text += decoder.decode(value, { stream: true });
+        if (text.includes(': rag-heartbeat') && upstream.state.finalCalls === 0) progressBeforeFinal = true;
+        if (text.includes('long context stream final answer')) {
+          finalTokenBeforeDone = finalTokenBeforeDone || !upstream.state.finalDone;
+          upstream.state.releaseFinal?.();
+        }
+      }
+      text += decoder.decode();
+    } finally {
+      reader.releaseLock();
+    }
     assert(
       resp.status === 200,
       `provider status ${resp.status}: ${text.slice(0, 300)} failures=${upstream.state.failures.join(' | ')} logs=${logs.slice(-16).join(' || ')}`
@@ -329,24 +365,28 @@ async function main() {
       `stream request should receive SSE content-type, got ${resp.headers.get('content-type')}`
     );
     assert(text.includes('data: [DONE]'), 'provider should return SSE DONE marker');
-    assert(text.trim().startsWith('data:'), `stream response should start with SSE data, got ${text.slice(0, 40)}`);
+    assert(progressBeforeFinal, 'client must receive progress while evidence groups are still being processed');
+    assert(finalTokenBeforeDone, 'final tokens must reach the client before final generation completes');
+    assert(text.split('data: [DONE]').length === 2, 'only the final response may emit DONE');
+    assert(text.split('"finish_reason":"stop"').length === 2, 'empty retries must not emit a premature finish');
     assert(!text.trim().startsWith('{'), 'stream response should not be a JSON completion payload');
 
     const streamParts = extractStreamParts(text);
-    assert(streamParts.content.includes('long context stream final answer'), 'provider should replay final synthesized answer as SSE content');
-    assert(streamParts.reasoning.includes('long context stream reasoning replay'), 'provider should replay synthesized reasoning as SSE reasoning');
+    assert(streamParts.content.includes('long context stream final answer'), 'provider should relay final synthesized answer as SSE content');
+    assert(streamParts.reasoning.includes('long context stream reasoning'), 'provider should relay synthesized reasoning as SSE reasoning');
+    assert(!streamParts.content.includes('coveredSources'), 'intermediate structured evidence must not leak into the final answer');
     assert(upstream.state.finalRows.length >= 2, `expected at least two synthesized rows, got ${upstream.state.finalRows.length}`);
     assertExpectedRows(parseAnswerRows(streamParts.content, prefix), upstream.state.finalRows, 'SSE final answer');
     assert(upstream.state.directCalls === 0, `direct upstream calls should not occur, got ${upstream.state.directCalls}`);
     assert(upstream.state.groupCalls === 2, `expected two group synthesis calls, got ${upstream.state.groupCalls}`);
-    assert(upstream.state.finalCalls === 1, `expected one final synthesis call, got ${upstream.state.finalCalls}`);
+    assert(upstream.state.finalCalls === 2, `expected an empty-answer retry then final synthesis, got ${upstream.state.finalCalls}`);
     assert(
       upstream.state.calls.every((call) => call.stream === true),
       'all internal long-context upstream calls should stream'
     );
 
     const ragTrace = decodeRagTrace(resp.headers.get('x-rag-trace'));
-    assert(ragTrace.context_window_fit === false, `trace should show context overflow: ${JSON.stringify(ragTrace).slice(0, 800)}`);
+    assert(ragTrace.included_count === docCount, 'all prepared evidence should reach synthesis');
     assert(
       logs.some((line) => line.includes('long_context_synthesis_start')),
       `provider logs should show long-context synthesis start: ${logs.slice(-16).join(' || ')}`
