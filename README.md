@@ -326,6 +326,17 @@ npm run build:mcp:duckduckgo
 npm run smoke:mcp:duckduckgo
 ```
 
+Serena는 현재 릴리즈의 `PersonalArchive-<version>-serena-mcp-win-x64.zip`을 **Admin > MCP > Import MCP ZIP**으로 가져옵니다. 기존 `serena` 항목의 실행 경로가 새 패키지로 갱신됩니다. Python 런타임과 전체 Python 의존성, Node.js, TypeScript 언어 서버, Pyright를 포함하므로 JavaScript·TypeScript·Python 심볼 분석에 시스템 Python/Node/npm/uv나 실행 시 다운로드가 필요하지 않습니다. 다른 언어는 해당 언어 서버와 도구 체인이 필요합니다. 새로 설치한 Serena에서 `activate_project`로 작업 폴더를 선택하세요.
+
+기존 ZIP은 MCP 연결 자체가 성공해도 프로젝트 초기화에서 Node/npm 또는 uv가 없어 분석에 실패할 수 있었습니다. 새 패키지는 번들된 언어 서버를 직접 실행하며, 설치 경로에 한글·공백이 있거나 설치 폴더를 옮긴 경우도 검증합니다. 빌드와 실제 MCP 심볼·참조 검색 검증 명령은 다음과 같습니다.
+
+```powershell
+npm.cmd run build:mcp:serena
+npm.cmd run smoke:mcp:serena
+```
+
+패키지 구성, 설정 보존, 지원 범위는 [Serena 패키지 안내](resources/mcp/serena/README.md)를 참고하세요.
+
 짧은 manifest는 server id를 key로 둔 아래 형태를 지원합니다.
 
 ```json

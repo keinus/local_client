@@ -17,6 +17,8 @@
     "build:renderer": "node build/scripts/build-renderer.js",
     "build:chat-viewer": "npm run build:node && node build/scripts/build-renderer.js",
     "build:mcp:duckduckgo": "npm run build:node && node build/scripts/build-duckduckgo-mcp.js",
+    "build:mcp:serena": "npm run build:node && node build/scripts/build-serena-mcp.js",
+    "smoke:mcp:serena": "npm run build:node && node build/scripts/smoke-serena-mcp-package.js",
     "prestart": "npm run build",
     "start": "electron .",
     "postinstall": "npm run build:node && npm run rebuild:native",

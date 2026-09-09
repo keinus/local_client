@@ -1,0 +1,35 @@
+{
+  "id": "serena",
+  "title": "Serena Code Intelligence MCP",
+  "version": "1.6.1.dev0+063f872.portable.2",
+  "server": {
+    "id": "serena",
+    "title": "Serena Code Intelligence MCP",
+    "enabled": true,
+    "command": "{packageRoot}/runtime/python.exe",
+    "args": [
+      "-I",
+      "-B",
+      "-X",
+      "utf8",
+      "{packageRoot}/run_serena.py",
+      "start-mcp-server",
+      "--context=codex",
+      "--enable-web-dashboard=false",
+      "--open-web-dashboard=false",
+      "--enable-gui-log-window=false"
+    ],
+    "cwd": "{packageRoot}",
+    "discoveryTimeoutMs": 60000,
+    "envFromHost": [
+      "PATH", "PATHEXT", "SYSTEMROOT", "COMSPEC", "USERPROFILE",
+      "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"
+    ],
+    "env": {
+      "PYTHONUTF8": "1",
+      "PYTHONIOENCODING": "utf-8",
+      "SERENA_HOME": "{packageRoot}/state"
+    },
+    "autoApproveReadOnly": true
+  }
+}
