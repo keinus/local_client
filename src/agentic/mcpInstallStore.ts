@@ -1,12 +1,10 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const zlib = require('node:zlib');
+const yauzl = require('yauzl');
+const { pipeline } = require('node:stream/promises');
 const { resolvePython } = require('./tools/codeExecutionTool');
 
-const MAX_MCP_ZIP_BYTES = 1024 * 1024 * 1024;
-const MAX_MCP_ZIP_ENTRY_BYTES = 1024 * 1024 * 1024;
-const MAX_MCP_ZIP_TOTAL_BYTES = 1024 * 1024 * 1024;
 const MAX_MCP_ZIP_ENTRIES = 60000;
 const MAX_MCP_ZIP_COMPRESSION_RATIO = 200;
 const MCP_PACKAGE_MANIFEST = 'mcp-package.json';
@@ -62,82 +60,70 @@ function safeZipEntryName(name) {
   return normalized.replace(/^\/+/, '');
 }
 
-function validateMcpZipSize(size) {
-  if (size > MAX_MCP_ZIP_BYTES) throw new Error('mcp_zip_too_large');
+const CRC_TABLE = Array.from({ length: 256 }, (_, value) => {
+  for (let n = 0; n < 8; n += 1) value = (value & 1) ? (0xedb88320 ^ (value >>> 1)) : value >>> 1;
+  return value >>> 0;
+});
+
+async function* checkedZipStream(zip, entry) {
+  const stream = await zip.openReadStreamPromise(entry);
+  let size = 0;
+  let crc = 0xffffffff;
+  for await (const bytes of stream) {
+    size += bytes.length;
+    if (size > entry.uncompressedSize) throw new Error(`mcp_zip_size_mismatch:${entry.fileName}`);
+    for (const byte of bytes) crc = CRC_TABLE[(crc ^ byte) & 255] ^ (crc >>> 8);
+    yield bytes;
+  }
+  if (size !== entry.uncompressedSize) throw new Error(`mcp_zip_size_mismatch:${entry.fileName}`);
+  if (((crc ^ 0xffffffff) >>> 0) !== entry.crc32) throw new Error(`mcp_zip_crc_mismatch:${entry.fileName}`);
 }
 
-function validateMcpZipEntrySize(size, entryName) {
-  if (size > MAX_MCP_ZIP_ENTRY_BYTES) throw new Error(`mcp_zip_entry_too_large:${entryName}`);
-}
-
-function parseZipEntries(zipPath) {
-  const stat = fs.statSync(zipPath);
+async function parseZipEntries(zipPath) {
+  const stat = await fs.promises.stat(zipPath);
   if (!stat.isFile()) throw new Error('mcp_zip_file_required');
   if (stat.size <= 0) throw new Error('mcp_zip_empty');
-  validateMcpZipSize(stat.size);
-  const buf = fs.readFileSync(zipPath);
-  let eocd = -1;
-  for (let index = buf.length - 22; index >= Math.max(0, buf.length - 65558); index -= 1) {
-    if (buf.readUInt32LE(index) === 0x06054b50) {
-      eocd = index;
-      break;
-    }
-  }
-  if (eocd < 0) throw new Error('mcp_zip_invalid:missing_eocd');
-  const totalEntries = buf.readUInt16LE(eocd + 10);
-  if (totalEntries > MAX_MCP_ZIP_ENTRIES) throw new Error('mcp_zip_too_many_entries');
-  let cursor = buf.readUInt32LE(eocd + 16);
+  // Keep only directory metadata in memory. The same descriptor stays open until extraction ends.
+  const zip = await yauzl.openPromise(zipPath, {
+    lazyEntries: true, autoClose: false, validateEntrySizes: false
+  });
   const entries = [];
   const seenNames = new Set();
-  let totalUncompressedBytes = 0;
-  for (let i = 0; i < totalEntries; i += 1) {
-    if (cursor + 46 > buf.length || buf.readUInt32LE(cursor) !== 0x02014b50) {
-      throw new Error('mcp_zip_invalid:central_header');
-    }
-    const method = buf.readUInt16LE(cursor + 10);
-    const compressedSize = buf.readUInt32LE(cursor + 20);
-    const uncompressedSize = buf.readUInt32LE(cursor + 24);
-    const fileNameLength = buf.readUInt16LE(cursor + 28);
-    const extraLength = buf.readUInt16LE(cursor + 30);
-    const commentLength = buf.readUInt16LE(cursor + 32);
-    const localOffset = buf.readUInt32LE(cursor + 42);
-    const rawName = buf.subarray(cursor + 46, cursor + 46 + fileNameLength).toString('utf8');
-    const entryName = safeZipEntryName(rawName);
-    if (seenNames.has(entryName)) throw new Error(`mcp_zip_entry_duplicate:${entryName}`);
-    seenNames.add(entryName);
-    validateMcpZipEntrySize(uncompressedSize, entryName);
-    totalUncompressedBytes += uncompressedSize;
-    if (totalUncompressedBytes > MAX_MCP_ZIP_TOTAL_BYTES) throw new Error('mcp_zip_total_too_large');
-    if (compressedSize > 0 && uncompressedSize / compressedSize > MAX_MCP_ZIP_COMPRESSION_RATIO) {
-      throw new Error(`mcp_zip_compression_ratio_too_high:${entryName}`);
-    }
-    if (localOffset + 30 > buf.length || buf.readUInt32LE(localOffset) !== 0x04034b50) {
-      throw new Error(`mcp_zip_invalid:local_header:${entryName}`);
-    }
-    const localNameLength = buf.readUInt16LE(localOffset + 26);
-    const localExtraLength = buf.readUInt16LE(localOffset + 28);
-    const dataStart = localOffset + 30 + localNameLength + localExtraLength;
-    const dataEnd = dataStart + compressedSize;
-    if (dataEnd > buf.length) throw new Error(`mcp_zip_invalid:entry_out_of_range:${entryName}`);
-    entries.push({
-      name: entryName,
-      directory: rawName.endsWith('/'),
-      method,
-      uncompressedSize,
-      read: () => {
-        const data = buf.subarray(dataStart, dataEnd);
-        let output = null;
-        if (method === 0) output = data;
-        else if (method === 8) output = zlib.inflateRawSync(data, { maxOutputLength: MAX_MCP_ZIP_ENTRY_BYTES + 1 });
-        else throw new Error(`mcp_zip_method_unsupported:${method}`);
-        if (output.length !== uncompressedSize) throw new Error(`mcp_zip_size_mismatch:${entryName}`);
-        validateMcpZipEntrySize(output.length, entryName);
-        return output;
+  try {
+    if (zip.entryCount > MAX_MCP_ZIP_ENTRIES) throw new Error('mcp_zip_too_many_entries');
+    for await (const entry of zip.eachEntry()) {
+      const entryName = safeZipEntryName(entry.fileName);
+      const key = packagePathKey(entryName);
+      if (seenNames.has(key)) throw new Error(`mcp_zip_entry_duplicate:${entryName}`);
+      seenNames.add(key);
+      if ((entry.generalPurposeBitFlag & 1) || ((entry.externalFileAttributes >>> 16) & 0xf000) === 0xa000) {
+        throw new Error(`mcp_zip_entry_unsafe:${entryName}`);
       }
-    });
-    cursor += 46 + fileNameLength + extraLength + commentLength;
+      if (![0, 8].includes(entry.compressionMethod)) throw new Error(`mcp_zip_method_unsupported:${entry.compressionMethod}`);
+      if (entry.compressedSize > 0 && entry.uncompressedSize / entry.compressedSize > MAX_MCP_ZIP_COMPRESSION_RATIO) {
+        throw new Error(`mcp_zip_compression_ratio_too_high:${entryName}`);
+      }
+      entries.push({
+        name: entryName,
+        directory: entry.fileName.endsWith('/'),
+        uncompressedSize: entry.uncompressedSize,
+        stream: () => checkedZipStream(zip, entry),
+        // Only JSON metadata needed to identify the package is buffered.
+        read: async () => {
+          const chunks = [];
+          for await (const bytes of checkedZipStream(zip, entry)) chunks.push(bytes);
+          return Buffer.concat(chunks);
+        }
+      });
+    }
+    return { entries, close: () => zip.close() };
+  } catch (err) {
+    zip.close();
+    if (/invalid relative path|absolute path|invalid characters in fileName/.test(String(err?.message))) {
+      throw new Error(`mcp_zip_entry_unsafe:${err.message}`);
+    }
+    throw err;
   }
-  return entries;
 }
 
 function commonTopLevel(entries) {
@@ -159,7 +145,7 @@ function normalizedZipEntries(entries) {
     .filter((entry) => entry.name);
 }
 
-function extractZipEntries(entries, targetDir) {
+async function extractZipEntries(entries, targetDir) {
   if (!entries.length) throw new Error('mcp_zip_empty');
   fs.mkdirSync(targetDir, { recursive: true });
   let fileCount = 0;
@@ -171,15 +157,28 @@ function extractZipEntries(entries, targetDir) {
       continue;
     }
     fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(target, entry.read());
+    const output = fs.createWriteStream(target, { flags: 'wx' });
+    const closed = new Promise<void>((resolve) => output.once('close', resolve));
+    try {
+      await pipeline(entry.stream(), output);
+    } finally {
+      // Windows cannot remove a failed installation while its output handle is still open.
+      output.destroy();
+      await closed;
+    }
     fileCount += 1;
   }
   if (!fileCount) throw new Error('mcp_zip_no_files');
   return { fileCount };
 }
 
-function extractZipTo(zipPath, targetDir) {
-  return extractZipEntries(normalizedZipEntries(parseZipEntries(zipPath)), targetDir);
+async function extractZipTo(zipPath, targetDir) {
+  const archive = await parseZipEntries(zipPath);
+  try {
+    return await extractZipEntries(normalizedZipEntries(archive.entries), targetDir);
+  } finally {
+    archive.close();
+  }
 }
 
 function parsePackageJson(text, filePath) {
@@ -429,12 +428,12 @@ function packagePathKey(name) {
   return process.platform === 'win32' ? name.toLowerCase() : name;
 }
 
-function identifyZipPackage(entries, packageRoot) {
+async function identifyZipPackage(entries, packageRoot) {
   if (!entries.length) throw new Error('mcp_zip_empty');
   const files = new Map<string, any>(entries.filter((entry) => !entry.directory).map((entry) => [packagePathKey(entry.name), entry]));
   const manifest = files.get(MCP_PACKAGE_MANIFEST);
   if (manifest) {
-    const parsed = parsePackageJson(manifest.read().toString('utf8'), manifest.name);
+    const parsed = parsePackageJson((await manifest.read()).toString('utf8'), manifest.name);
     if (parsed) return normalizeManifestPackage(parsed, packageRoot);
   }
 
@@ -450,7 +449,7 @@ function identifyZipPackage(entries, packageRoot) {
   const playwright = findFile('node_modules/@playwright/mcp/cli.js');
   if (playwright) {
     const packageJson = files.get(packagePathKey(path.posix.join(path.posix.dirname(playwright.name), 'package.json')));
-    const pkg = packageJson ? parsePackageJson(packageJson.read().toString('utf8'), packageJson.name) : {};
+    const pkg = packageJson ? parsePackageJson((await packageJson.read()).toString('utf8'), packageJson.name) : {};
     return { packageId: 'playwright', version: String(pkg?.version || '0.0.0') };
   }
   throw new Error('mcp_package_manifest_or_playwright_required');
@@ -640,19 +639,23 @@ function listMcpInstallations(dataRoot, config) {
   };
 }
 
-function installMcpZipPackage(dataRoot, config, zipPath) {
+async function installMcpZipPackage(dataRoot, config, zipPath) {
   const sourceZip = String(zipPath || '').trim();
   if (!sourceZip) throw new Error('mcp_zip_path_required');
   if (!fs.existsSync(sourceZip)) throw new Error('mcp_zip_not_found');
   const packagesRoot = mcpPackagesRoot(dataRoot);
   fs.mkdirSync(packagesRoot, { recursive: true });
-  const hash = crypto.createHash('sha256').update(fs.readFileSync(sourceZip)).digest('hex').slice(0, 12);
-  const entries = normalizedZipEntries(parseZipEntries(sourceZip));
-  const preflight = identifyZipPackage(entries, packagesRoot);
-  const finalRoot = createMcpPackageRoot(packagesRoot, preflight, hash);
+  const archive = await parseZipEntries(sourceZip);
+  let finalRoot = '';
   try {
+    const hasher = crypto.createHash('sha256');
+    await pipeline(fs.createReadStream(sourceZip), hasher);
+    const hash = hasher.digest('hex').slice(0, 12);
+    const entries = normalizedZipEntries(archive.entries);
+    const preflight = await identifyZipPackage(entries, packagesRoot);
+    finalRoot = createMcpPackageRoot(packagesRoot, preflight, hash);
     // Only this installer may publish the completion marker after all files validate.
-    const extracted = extractZipEntries(entries.filter((entry) => packagePathKey(entry.name) !== INSTALL_METADATA_FILE), finalRoot);
+    const extracted = await extractZipEntries(entries.filter((entry) => packagePathKey(entry.name) !== INSTALL_METADATA_FILE), finalRoot);
     const detected = detectMcpPackage(finalRoot);
     const metadata = {
       packageId: detected.packageId,
@@ -676,8 +679,10 @@ function installMcpZipPackage(dataRoot, config, zipPath) {
       server: detected.server
     };
   } catch (err) {
-    cleanupIncompletePackage(packagesRoot, finalRoot);
+    if (finalRoot) cleanupIncompletePackage(packagesRoot, finalRoot);
     throw err;
+  } finally {
+    archive.close();
   }
 }
 
@@ -735,8 +740,6 @@ module.exports = {
     normalizeManifestPackage,
     extractZipTo,
     parseZipEntries,
-    safeZipEntryName,
-    validateMcpZipEntrySize,
-    validateMcpZipSize
+    safeZipEntryName
   }
 };

@@ -185,7 +185,7 @@ async function runFullChecks() {
   const result = await runBuildChecks();
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ddg-mcp-e2e-'));
   const dataRoot = path.join(root, 'data');
-  const installed = installMcpZipPackage(
+  const installed = await installMcpZipPackage(
     dataRoot,
     defaultConfig(),
     result.artifactPath

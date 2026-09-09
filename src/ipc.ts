@@ -1931,8 +1931,9 @@ function registerIpc({
   ipcMain.handle('agentic:install-mcp-zip', async (_event, payload) => {
     const p = asObject(payload);
     const zipPath = asString(p, 'zipPath', '', 4096).trim() || asString(p, 'zip_path', '', 4096).trim();
-    const installed = installMcpZipPackage(dataRoot, getAppliedConfig(), zipPath);
-    const snapshot = saveMcpRuntimeConfig(installed.config);
+    const installed = await installMcpZipPackage(dataRoot, getAppliedConfig(), zipPath);
+    // Extraction yields to other IPC requests; preserve settings saved while it was running.
+    const snapshot = saveMcpRuntimeConfig(upsertMcpServerConfig(getAppliedConfig(), installed.server));
     const test = await testInstalledMcpServer(snapshot, installed.server);
     return {
       ok: true,

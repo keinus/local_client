@@ -91,7 +91,7 @@ async function main() {
 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'serena-package-smoke-'));
   const dataRoot = path.join(root, 'clean install 한글', 'data');
-  const installed = installMcpZipPackage(dataRoot, defaultConfig(), artifactPath);
+  const installed = await installMcpZipPackage(dataRoot, defaultConfig(), artifactPath);
   assert(installed.ok && installed.server.id === 'serena', 'App ZIP installation must succeed');
   const server = isolatedServer(installed.server, path.join(root, 'isolated-home'));
   const fixtures = ['typescript', 'python'].map((language) => writeProject(root, language));

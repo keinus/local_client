@@ -49,7 +49,7 @@ function writeZip(zipPath, entries) {
     const name = Buffer.from(entry.name, 'utf8');
     const data = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(String(entry.data || ''), 'utf8');
     const uncompressedSize = Number.isInteger(entry.uncompressedSize) ? entry.uncompressedSize : data.length;
-    const crc = crc32(data);
+    const crc = entry.corruptCrc ? (crc32(data) ^ 1) >>> 0 : crc32(data);
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);
     local.writeUInt16LE(20, 4);
@@ -136,7 +136,7 @@ function packageEntries(version = '1.0.0') {
 
 async function smokeMcpRemoval(root, zipPath) {
   const dataRoot = path.join(root, 'removal-data');
-  const installed = installMcpZipPackage(dataRoot, defaultConfig(), zipPath);
+  const installed = await installMcpZipPackage(dataRoot, defaultConfig(), zipPath);
   const packageDir = installed.installation.dir;
   const serverPath = path.join(packageDir, 'server.js');
   const pidPath = path.join(dataRoot, 'server.pid');
@@ -194,7 +194,7 @@ async function smokeMcpRemoval(root, zipPath) {
     assertStrict.equal(fs.existsSync(packageDir), false, 'package should be deleted after shutdown');
     assertStrict.throws(() => process.kill(serverPid, 0), 'MCP process must have exited when deletion succeeds');
 
-    const failed = installMcpZipPackage(dataRoot, defaultConfig(), zipPath);
+    const failed = await installMcpZipPackage(dataRoot, defaultConfig(), zipPath);
     runtimeState.appliedConfig = failed.config;
     stopError = 'mcp_shutdown_test_failed';
     const failedRemoval = await remove();
@@ -225,35 +225,6 @@ async function main() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-mcp-management-'));
   const dataRoot = path.join(root, 'data');
   fs.mkdirSync(dataRoot, { recursive: true });
-  let defaultZipLimitIsOneGiB = false;
-  try {
-    if (typeof __test.validateMcpZipSize === 'function') {
-      __test.validateMcpZipSize(1024 * 1024 * 1024);
-      try {
-        __test.validateMcpZipSize((1024 * 1024 * 1024) + 1);
-      } catch (err) {
-        defaultZipLimitIsOneGiB = String(err?.message || err) === 'mcp_zip_too_large';
-      }
-    }
-  } catch {
-    defaultZipLimitIsOneGiB = false;
-  }
-  assert(defaultZipLimitIsOneGiB, 'default MCP ZIP size limit should accept 1 GiB and reject larger archives');
-  const playwrightChromeDllEntry = 'playwright-mcp/node_modules/playwright-core/.local-browsers/chromium/chrome-win64/chrome.dll';
-  let defaultZipEntryLimitIsOneGiB = false;
-  try {
-    if (typeof __test.validateMcpZipEntrySize === 'function') {
-      __test.validateMcpZipEntrySize(1024 * 1024 * 1024, playwrightChromeDllEntry);
-      try {
-        __test.validateMcpZipEntrySize((1024 * 1024 * 1024) + 1, playwrightChromeDllEntry);
-      } catch (err) {
-        defaultZipEntryLimitIsOneGiB = String(err?.message || err) === `mcp_zip_entry_too_large:${playwrightChromeDllEntry}`;
-      }
-    }
-  } catch {
-    defaultZipEntryLimitIsOneGiB = false;
-  }
-  assert(defaultZipEntryLimitIsOneGiB, 'default MCP ZIP entry size limit should accept 1 GiB Playwright files and reject larger entries');
   const zipPath = path.join(root, 'mock-mcp.zip');
   writeZip(zipPath, packageEntries('1.0.0'));
 
@@ -261,7 +232,7 @@ async function main() {
   let installed;
   try {
     fs.renameSync = () => { throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' }); };
-    installed = installMcpZipPackage(dataRoot, defaultConfig(), zipPath);
+    installed = await installMcpZipPackage(dataRoot, defaultConfig(), zipPath);
   } finally {
     fs.renameSync = originalRename;
   }
@@ -284,7 +255,7 @@ async function main() {
   assert(fs.existsSync(path.join(installed.installation.dir, 'mcp-installation.json')), 'install metadata should be written');
   const configWithExtension = defaultConfig();
   configWithExtension.agentic.mcp.customRuntimeOption = { preserve: true };
-  const installedWithExtension = installMcpZipPackage(dataRoot, configWithExtension, zipPath);
+  const installedWithExtension = await installMcpZipPackage(dataRoot, configWithExtension, zipPath);
   assert(installedWithExtension.config.agentic.mcp.customRuntimeOption?.preserve === true, 'MCP config updates should preserve unknown runtime options');
   assert(installedWithExtension.installation.dir !== installed.installation.dir, 'same-ZIP reinstall must reserve a new final directory');
 
@@ -321,7 +292,7 @@ async function main() {
     const discovery = await manager.discoverServer('mock_mcp', { force: true, probeAll: true });
     assert(discovery.available === true, `installed mock MCP should discover: ${discovery.error || ''}`);
     assert(discovery.tools.some((tool) => tool.name === 'ping'), 'installed mock MCP should expose ping tool');
-    const reinstalled = installMcpZipPackage(dataRoot, saved, zipPath);
+    const reinstalled = await installMcpZipPackage(dataRoot, saved, zipPath);
     assertStrict.notEqual(reinstalled.installation.dir, installed.installation.dir, 'live MCP reinstall must avoid the active executable and cwd');
     assertStrict.equal(fs.readFileSync(preservedState, 'utf8'), 'keep-running-server-state', 'reinstall must preserve the active package and its state');
     assertStrict.equal(saved.agentic.mcp.servers[0].cwd, installed.installation.dir, 'install must not mutate the applied config in place');
@@ -334,7 +305,7 @@ async function main() {
 
   const updateZipPath = path.join(root, 'mock-mcp-update.zip');
   writeZip(updateZipPath, packageEntries('2.0.0'));
-  const updated = installMcpZipPackage(dataRoot, installed.config, updateZipPath);
+  const updated = await installMcpZipPackage(dataRoot, installed.config, updateZipPath);
   assert(updated.config.agentic.mcp.servers.length === 1, 'duplicate server id should update instead of duplicating');
   assert(updated.installation.version === '2.0.0', 'updated package version should be recorded');
   assert(updated.server.cwd !== installed.server.cwd, 'updated package should get a new managed package dir');
@@ -346,13 +317,21 @@ async function main() {
     ...packageEntries('3.0.0'),
     { name: 'mock-mcp/broken.txt', data: 'bad', uncompressedSize: 4 }
   ]);
-  assertStrict.throws(() => installMcpZipPackage(dataRoot, updated.config, brokenZipPath), /mcp_zip_size_mismatch/);
+  await assertStrict.rejects(() => installMcpZipPackage(dataRoot, updated.config, brokenZipPath), /mcp_zip_size_mismatch/);
   assertStrict.deepEqual(fs.readdirSync(packagesRoot).sort(), packageNamesBeforeFailure, 'failed extraction must remove only the new incomplete final directory');
   assertStrict.equal(fs.readFileSync(preservedState, 'utf8'), 'keep-running-server-state', 'failed install must preserve older package state');
   const incompleteDir = path.join(packagesRoot, 'interrupted-install');
   fs.mkdirSync(incompleteDir);
   assertStrict.ok(!listMcpInstallations(dataRoot, updated.config).packages.some((entry) => entry.dir === incompleteDir), 'an interrupted install without completion metadata must not be listed as installed');
   fs.rmdirSync(incompleteDir);
+
+  const corruptZipPath = path.join(root, 'corrupt-crc.zip');
+  writeZip(corruptZipPath, [
+    ...packageEntries('3.0.1'),
+    { name: 'mock-mcp/corrupt.txt', data: 'bad checksum', corruptCrc: true }
+  ]);
+  await assertStrict.rejects(() => installMcpZipPackage(dataRoot, updated.config, corruptZipPath), /mcp_zip_crc_mismatch/);
+  assertStrict.deepEqual(fs.readdirSync(packagesRoot).sort(), packageNamesBeforeFailure, 'CRC failure must clean up the incomplete installation');
 
   const metadataZipPath = path.join(root, 'metadata-in-archive.zip');
   writeZip(metadataZipPath, [
@@ -363,7 +342,7 @@ async function main() {
   const originalRm = fs.rmSync;
   try {
     fs.rmSync = () => { throw Object.assign(new Error('cleanup locked'), { code: 'EPERM' }); };
-    assertStrict.throws(() => installMcpZipPackage(dataRoot, updated.config, metadataZipPath), /mcp_zip_size_mismatch/);
+    await assertStrict.rejects(() => installMcpZipPackage(dataRoot, updated.config, metadataZipPath), /mcp_zip_size_mismatch/);
   } finally {
     fs.rmSync = originalRm;
   }
@@ -378,7 +357,7 @@ async function main() {
   if (process.platform === 'win32') {
     const uppercaseZip = path.join(root, 'uppercase-manifest.zip');
     writeZip(uppercaseZip, packageEntries('4.0.0').map((entry) => ({ ...entry, name: entry.name.replace('mcp-package.json', 'MCP-PACKAGE.JSON') })));
-    assertStrict.equal(installMcpZipPackage(dataRoot, defaultConfig(), uppercaseZip).server.id, 'mock_mcp', 'ZIP preflight must preserve case-insensitive Windows manifest lookup');
+    assertStrict.equal((await installMcpZipPackage(dataRoot, defaultConfig(), uppercaseZip)).server.id, 'mock_mcp', 'ZIP preflight must preserve case-insensitive Windows manifest lookup');
   }
 
   const shortManifestZipPath = path.join(root, 'short-manifest.zip');
@@ -391,7 +370,7 @@ async function main() {
       }
     }, null, 2)
   }]);
-  const shortManifest = installMcpZipPackage(dataRoot, defaultConfig(), shortManifestZipPath);
+  const shortManifest = await installMcpZipPackage(dataRoot, defaultConfig(), shortManifestZipPath);
   assert(shortManifest.server.id === 'chrome-devtools', 'short manifest key should become server id');
   assert(shortManifest.server.command === 'npx', 'short manifest should preserve command');
   assert(shortManifest.server.args.join(' ') === '-y chrome-devtools-mcp@latest', 'short manifest should preserve args');
@@ -460,7 +439,7 @@ async function main() {
     { name: 'legacy/private_mcp/airgap_docs/server.py', data: 'def main(): pass\n' },
     { name: 'legacy/private_mcp/airgap_docs/seed/docs.sqlite', data: 'fake' }
   ]);
-  const legacyInstalled = installMcpZipPackage(dataRoot, defaultConfig(), privateAirgapZip);
+  const legacyInstalled = await installMcpZipPackage(dataRoot, defaultConfig(), privateAirgapZip);
   assertStrict.equal(legacyInstalled.server.id, 'private_airgap_docs', 'manifestless private airgap ZIP must still install');
   assertStrict.ok(path.basename(legacyInstalled.installation.dir).startsWith('private_airgap_docs-0.5.22-'), 'legacy ZIP identity must be determined before extraction');
 
@@ -468,7 +447,7 @@ async function main() {
   writeZip(badZipPath, [{ name: '../evil.txt', data: 'nope' }]);
   let unsafeRejected = false;
   try {
-    installMcpZipPackage(dataRoot, defaultConfig(), badZipPath);
+    await installMcpZipPackage(dataRoot, defaultConfig(), badZipPath);
   } catch (err) {
     unsafeRejected = String(err?.message || err).includes('mcp_zip_entry_unsafe');
   }
@@ -482,7 +461,7 @@ async function main() {
   }]);
   let bombRejected = false;
   try {
-    installMcpZipPackage(dataRoot, defaultConfig(), bombZipPath);
+    await installMcpZipPackage(dataRoot, defaultConfig(), bombZipPath);
   } catch (err) {
     bombRejected = /mcp_zip_(entry_too_large|compression_ratio_too_high)/.test(String(err?.message || err));
   }
@@ -494,8 +473,10 @@ async function main() {
     name: `large-entry-count/file-${index}.txt`,
     data: ''
   })));
+  const largeArchive = await __test.parseZipEntries(largeEntryZipPath);
+  largeArchive.close();
   assert(
-    __test.parseZipEntries(largeEntryZipPath).length === expectedLargeEntryCount,
+    largeArchive.entries.length === expectedLargeEntryCount,
     'MCP ZIP parser should accept the validated private airgap package entry count'
   );
 
@@ -505,7 +486,7 @@ async function main() {
     { name: 'playwright-pack/node_modules/@playwright/mcp/package.json', data: JSON.stringify({ version: '0.0.76' }) },
     { name: 'playwright-pack/node_modules/playwright-core/.local-browsers/chromium-1226/READY', data: 'ok' }
   ]);
-  const playwright = installMcpZipPackage(dataRoot, defaultConfig(), playwrightZipPath);
+  const playwright = await installMcpZipPackage(dataRoot, defaultConfig(), playwrightZipPath);
   assert(playwright.server.id === 'playwright', 'Playwright fallback should use playwright server id');
   assert(/node(?:\.exe)?$/i.test(path.basename(playwright.server.command)), 'Playwright fallback should use node executable');
   assert(playwright.server.args.some((arg) => String(arg).endsWith('cli.js')), 'Playwright fallback should point at cli.js');
@@ -563,6 +544,47 @@ async function main() {
   const savedConfigs = [];
   await ipcTest.configureMcpAfterSave(saved, async (agenticConfig) => savedConfigs.push(agenticConfig));
   assert(savedConfigs.length === 1 && savedConfigs[0] === saved.agentic, 'config forwarding should send the applied agentic snapshot');
+
+  const installState = { appliedConfig: defaultConfig() };
+  const installHandlers = new Map();
+  const installLifecycle = registerIpc({
+    runtimeState: installState, providerKey: '', dataRoot: path.join(root, 'ipc-install'), logFile: '', historyStore: {},
+    ipcMainDelegate: { handle: (channel, handler) => installHandlers.set(channel, handler) },
+    createMcpClient,
+    configureMcpHost: async () => {}
+  });
+  const originalStat = fs.promises.stat;
+  let releaseStat;
+  let markStarted;
+  const statGate = new Promise<void>((resolve) => { releaseStat = resolve; });
+  const statStarted = new Promise<void>((resolve) => { markStarted = resolve; });
+  let pendingInstall;
+  try {
+    fs.promises.stat = async (file, ...args) => {
+      if (String(file) === zipPath) {
+        markStarted();
+        await statGate;
+      }
+      return originalStat(file, ...args);
+    };
+    const event = { senderFrame: { url: ipcTest.trustedRendererUrl() } };
+    pendingInstall = installHandlers.get('agentic:install-mcp-zip')(event, { zipPath });
+    await statStarted;
+    installState.appliedConfig = upsertMcpServerConfig(defaultConfig(), {
+      id: 'concurrent_server', enabled: false, type: 'stdio', command: nodeCommand(), args: []
+    });
+    releaseStat();
+    const result = await pendingInstall;
+    assertStrict.equal(result.ok, true, result.error);
+    assertStrict.equal(result.test.ok, true, 'IPC must run discovery after extraction');
+    assertStrict.deepEqual(result.configSnapshot.applied.agentic.mcp.servers.map((server) => server.id).sort(),
+      ['concurrent_server', 'mock_mcp'], 'async installation must preserve concurrent settings changes');
+  } finally {
+    releaseStat();
+    fs.promises.stat = originalStat;
+    await pendingInstall?.catch(() => {});
+    await installLifecycle.beginShutdown();
+  }
 
   await smokeMcpRemoval(root, zipPath);
 
