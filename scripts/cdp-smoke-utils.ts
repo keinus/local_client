@@ -191,7 +191,7 @@ class CdpClient {
       returnByValue: true
     });
     if (result.exceptionDetails) {
-      throw new Error(`runtime_exception:${result.exceptionDetails.text || 'unknown'}`);
+      throw new Error(`runtime_exception:${result.exceptionDetails.exception?.description || result.exceptionDetails.text || 'unknown'}`);
     }
     return result.result ? result.result.value : null;
   }

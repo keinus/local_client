@@ -227,6 +227,7 @@ knowledgeFeature = createKnowledgeFeature({
   jobService,
   setInfo,
   setView: (...args) => shellFeature.setView(...args),
+  openChatDraft: (...args) => chatFeature.openDraft(...args),
   renderSidebarSummary: (...args) => shellFeature.renderSidebarSummary(...args),
   renderWorkspaceSidebar: (...args) => chatFeature.renderSidebar(...args),
   renderWorkspaceConversation: (...args) => chatFeature.renderConversation(...args),

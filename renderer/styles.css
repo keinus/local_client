@@ -3070,27 +3070,27 @@ select:focus {
   color: #1f2328;
 }
 
-.hljs-comment
+.hljs-comment,
 .hljs-quote {
   color: #6e7781;
   font-style: italic;
 }
 
-.hljs-keyword
+.hljs-keyword,
 .hljs-selector-tag,
 .hljs-subst,
 .hljs-meta .hljs-keyword {
   color: #cf222e;
 }
 
-.hljs-string
+.hljs-string,
 .hljs-doctag,
 .hljs-template-tag,
 .hljs-template-variable {
   color: #0a7f5a;
 }
 
-.hljs-title
+.hljs-title,
 .hljs-section,
 .hljs-attribute,
 .hljs-name,
@@ -3098,14 +3098,14 @@ select:focus {
   color: #0550ae;
 }
 
-.hljs-number
+.hljs-number,
 .hljs-literal,
 .hljs-symbol,
 .hljs-bullet {
   color: #953800;
 }
 
-.hljs-variable
+.hljs-variable,
 .hljs-regexp,
 .hljs-link,
 .hljs-selector-id,
@@ -3113,7 +3113,7 @@ select:focus {
   color: #8250df;
 }
 
-.hljs-built_in
+.hljs-built_in,
 .hljs-type,
 .hljs-class .hljs-title {
   color: #9a6700;

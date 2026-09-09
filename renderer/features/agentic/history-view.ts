@@ -1,6 +1,7 @@
 function createAgenticHistoryView(dependencies: any = {}) {
   const {
     state,
+    composerState,
     esc,
     escAttr,
     runIdValue,
@@ -51,16 +52,24 @@ function createAgenticHistoryView(dependencies: any = {}) {
   }
 
   function renderAgenticHistoryList() {
+    const drafts = composerState?.listDrafts() || [];
+    const allRuns = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
+    const draftOnly = drafts.filter((draft) => !allRuns.some((run) => String(run.threadId || run.thread_id || '') === draft.threadId))
+      .filter((draft) => !state.agenticTaskSearchQuery || draft.text.toLocaleLowerCase('ko-KR').includes(String(state.agenticTaskSearchQuery).toLocaleLowerCase('ko-KR')));
     const runs = filterAgenticHistoryRuns(
       Array.isArray(state.agenticRuns) ? state.agenticRuns : [],
       state.agenticTaskSearchQuery
     );
-    if (!runs.length) {
+    if (!runs.length && !draftOnly.length) {
       return state.agenticTaskSearchQuery
         ? '<p class="empty-note agentic-history-empty">일치하는 작업이 없습니다.</p>'
         : '<p class="empty-note agentic-history-empty">아직 작업 히스토리가 없습니다.</p>';
     }
-    return `<div class="agentic-run-list">${runs.map((run) => {
+    return `<div class="agentic-run-list">${draftOnly.map((draft) => `
+      <button type="button" class="agentic-run-item" data-agentic-draft-thread-id="${escAttr(draft.threadId)}" ${state.agenticRunning ? 'disabled' : ''}>
+        <span class="agentic-run-item-main"><strong>${esc(draft.text.trim().split('\n')[0].slice(0, 100) || '첨부한 새 작업')}</strong></span>
+        <span class="agentic-run-item-meta"><span class="pill">작성 중</span>${draft.attachments.length ? `<span>첨부 ${draft.attachments.length}개</span>` : ''}</span>
+      </button>`).join('')}${runs.map((run) => {
       const runId = runIdValue(run);
       const selected = String(state.agenticSelectedRunId || '') === runId;
       const presentation = runPresentation(run);
@@ -71,6 +80,7 @@ function createAgenticHistoryView(dependencies: any = {}) {
           <span class="agentic-run-item-main"><strong>${esc(runTitle(run))}</strong></span>
           <span class="agentic-run-item-meta">
             <span class="pill ${escAttr(presentation.tone)}">${esc(presentation.statusLabel)}</span>
+            ${drafts.some((draft) => draft.threadId === String(run.threadId || run.thread_id || '')) ? '<span class="pill">초안 있음</span>' : ''}
             <time${timestamp ? ` datetime="${escAttr(timestamp)}"` : ''}>${esc(runTimeLabel(timestamp))}</time>
           </span>
         </button>

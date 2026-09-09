@@ -30,9 +30,11 @@ const {
 } = require('../../shared/attachments');
 
 const CHAT_PROMPT_AUTOSIZE_CHAR_LIMIT = 8 * 1024;
+const { createChatComposerState } = require('./composer-state');
 
 function createChatView({
   state,
+  composerState = createChatComposerState({ state }),
   modelService,
   history,
   rag,
@@ -65,6 +67,10 @@ function createChatView({
   let workspaceChatTab = 'conversation';
   let workspaceChatTabThreadId = '';
   let workspaceConversationScrollTop = 0;
+  let workspaceThreadScrollRestoreId = '';
+  let composerObserver = null;
+  let composerResizeFrame = 0;
+  let composerLayoutSignature = '';
 
   function mergeWorkspaceConversationRenderOptions(previous: any = {}, next: any = {}) {
     return {
@@ -97,16 +103,82 @@ function createChatView({
     renderWorkspaceConversation(nextOptions);
   }
 
-  function showChatNotice(text, tone = 'neutral') {
-    setNotice('chatSystemMessage', text, tone);
+  function showChatNotice(text, tone = 'neutral', owner: any = {}) {
+    const threadId = owner.threadId || state.threadId;
+    if (owner.requestId && owner.requestId !== state.activeChatRequestId) return;
+    const notices = state.chatNoticesByThreadId || (state.chatNoticesByThreadId = {});
+    Object.defineProperty(notices, threadId, {
+      value: text ? { text: String(text), tone, ...owner, threadId } : null,
+      enumerable: true, configurable: true, writable: true
+    });
+    if (threadId === state.threadId) renderChatNotice();
+  }
+
+  function renderChatNotice() {
+    const host = document.getElementById('chatSystemMessage');
+    if (!host) return;
+    const notice = state.chatNoticesByThreadId?.[state.threadId];
+    const signature = JSON.stringify(notice || null);
+    if (host.dataset.notice === signature) return;
+    host.dataset.notice = signature;
+    host.className = `notice ${notice?.tone || 'neutral'}`;
+    host.hidden = !notice;
+    host.innerHTML = notice ? `<span class="chat-notice-summary">${esc(notice.text)}</span><button type="button" data-chat-notice-details aria-label="안내 전체 보기" aria-controls="chatNoticeDetail" aria-expanded="false">자세히</button><button type="button" data-chat-notice-dismiss aria-label="안내 닫기">×</button><div id="chatNoticeDetail" class="chat-notice-detail" hidden>${esc(notice.text)}</div>` : '';
+    resizeWorkspacePrompt();
   }
 
   function workspacePromptElement() {
     return document.getElementById('chatPrompt');
   }
 
-  function setActiveWorkspacePromptValue(value) {
-    state.chatDraft = String(value || '');
+  function setActiveWorkspacePromptValue(value, selection = {}) {
+    composerState.updateText(state.threadId, value, selection);
+  }
+
+  function captureWorkspaceDraft() {
+    const prompt = workspacePromptElement();
+    if (!prompt || !prompt.clientHeight || prompt.dataset.threadId !== state.threadId) return;
+    composerState.updateText(state.threadId, prompt.value, prompt);
+    composerState.updateSelection(state.threadId, prompt, prompt.scrollTop);
+  }
+
+  function restoreWorkspaceDraft({ focus = false } = {}) {
+    const prompt = workspacePromptElement();
+    if (!prompt) return;
+    const draft = composerState.getDraft();
+    const threadView = composerState.getThreadView();
+    if (prompt.dataset.threadId !== state.threadId) workspaceThreadScrollRestoreId = state.threadId;
+    state.workspaceChatScrollTop = threadView.conversationScrollTop;
+    state.workspaceChatPinnedToBottom = threadView.pinnedToBottom;
+    prompt.dataset.threadId = state.threadId;
+    if (prompt.value !== draft.text) prompt.value = draft.text;
+    resizeWorkspacePrompt();
+    prompt.setSelectionRange?.(draft.selectionStart, draft.selectionEnd, draft.selectionDirection);
+    prompt.scrollTop = draft.inputScrollTop;
+    if (focus) prompt.focus({ preventScroll: true });
+    renderChatNotice();
+  }
+
+  function setComposerExpanded(expanded, { focus = true } = {}) {
+    captureWorkspaceDraft();
+    state.chatComposerExpanded = Boolean(expanded);
+    state.chatAttachmentPanelOpen = false;
+    syncWorkspaceChromeState();
+    resizeWorkspacePrompt();
+    const prompt = workspacePromptElement();
+    if (prompt) {
+      prompt.scrollTop = composerState.getDraft().inputScrollTop;
+      if (focus) prompt.focus({ preventScroll: true });
+    }
+  }
+
+  function setAttachmentPanelOpen(open, focus = false) {
+    state.chatAttachmentPanelOpen = Boolean(open);
+    renderChatAttachmentPreview();
+    if (focus) {
+      const target = open ? document.querySelector('#chatAttachmentPanel button') : document.querySelector('[data-chat-attachments-toggle]') || document.getElementById('attachChatImageBtn');
+      target?.focus({ preventScroll: true });
+    }
   }
 
   function isCompactWorkspaceViewport() {
@@ -124,7 +196,7 @@ function createChatView({
   function workspaceContextSummary() {
     const modelMeta = findModelRecord(state.model);
     const modelLabel = String(modelMeta?.label || modelMeta?.id || state.model || 'Model').trim() || 'Model';
-    const policy = resolveChatSourcePolicy({ ragEnabled: state.ragEnabled, attachmentCount: state.chatAttachments?.length || 0 });
+    const policy = resolveChatSourcePolicy({ ragEnabled: state.ragEnabled, attachmentCount: composerState.getDraft().attachments.length });
     const sourceLabel = policy.mode === 'attachments' ? '첨부 자료' : policy.ragEnabled ? '내 지식 사용' : '일반 대화';
     return `${modelLabel} · ${sourceLabel}`;
   }
@@ -143,6 +215,7 @@ function createChatView({
       state.workspaceChatScrollRestoreToken += 1;
     }
     workspaceChatTab = nextTab;
+    composerState.getThreadView().sourceTab = nextTab;
     syncWorkspaceChromeState();
     if (nextTab === 'conversation') {
       window.requestAnimationFrame(() => {
@@ -167,8 +240,9 @@ function createChatView({
     const composerMenuButton = document.getElementById('toggleComposerMenuBtn');
     if (workspaceChatTabThreadId !== state.threadId) {
       workspaceChatTabThreadId = state.threadId;
-      workspaceChatTab = 'conversation';
-      workspaceConversationScrollTop = 0;
+      const saved = composerState.getThreadView();
+      workspaceChatTab = saved.sourceTab;
+      workspaceConversationScrollTop = saved.conversationScrollTop;
     }
     document.querySelectorAll('[data-workspace-chat-tab]').forEach((button) => {
       const selected = button.dataset.workspaceChatTab === workspaceChatTab;
@@ -179,6 +253,13 @@ function createChatView({
     const sources = document.getElementById('workspaceSourcesPanel');
     if (conversation) conversation.hidden = workspaceChatTab !== 'conversation';
     if (sources) sources.hidden = workspaceChatTab !== 'sources';
+    if (conversation) conversation.inert = Boolean(state.chatComposerExpanded);
+    if (sources) sources.inert = Boolean(state.chatComposerExpanded);
+    const expandButton = document.getElementById('expandChatComposerBtn');
+    if (expandButton) {
+      expandButton.textContent = state.chatComposerExpanded ? '접기' : '확대 작성';
+      expandButton.setAttribute('aria-expanded', String(Boolean(state.chatComposerExpanded)));
+    }
 
     if (shell) {
       const hasMessages = Boolean(state.messages?.length || state.pendingMessages?.length);
@@ -189,6 +270,7 @@ function createChatView({
       shell.dataset.railCollapsed = String(railCollapsed);
       shell.dataset.contextOpen = String(workspaceChatControlsExpanded());
       shell.dataset.composerMenuOpen = String(Boolean(state.workspaceComposerMenuOpen));
+      shell.dataset.composerExpanded = String(Boolean(state.chatComposerExpanded));
     }
     const railHidden = drawerMode ? !drawerOpen : railCollapsed;
     if (rail) {
@@ -242,14 +324,39 @@ function createChatView({
   }
 
   function workspacePromptMaxHeight() {
-    const viewportLimit = Math.round((Number(window.innerHeight || 0) || 0) * 0.3);
-    return Math.max(160, Math.min(240, viewportLimit || 240));
+    const panel = document.querySelector('.workspace-chat-layout');
+    const composer = document.querySelector('.chat-composer-area');
+    const prompt = workspacePromptElement();
+    const height = panel?.clientHeight || Math.max(400, Number(window.innerHeight || 900) - 140);
+    const chrome = composer && prompt ? Math.max(0, composer.offsetHeight - prompt.offsetHeight) : 140;
+    const composerStyle = composer ? getComputedStyle(composer) : null;
+    const outerSpacing = (parseFloat(composerStyle?.marginTop) || 0) + (parseFloat(composerStyle?.marginBottom) || 0)
+      + (panel ? parseFloat(getComputedStyle(panel).rowGap) || 0 : 0);
+    if (state.chatComposerExpanded) {
+      const visibleHeight = (id) => {
+        const node = document.getElementById(id);
+        return node && !node.hidden && !node.classList.contains('hidden') ? node.offsetHeight : 0;
+      };
+      const expandedChrome = visibleHeight('chatAttachmentPreview') + visibleHeight('chatSystemMessage')
+        + (document.querySelector('.composer-footer')?.offsetHeight || 40) + 80;
+      return Math.max(64, height - expandedChrome);
+    }
+    const minimumReading = window.innerHeight >= 700 ? (window.innerWidth < 760 ? 240 : 280) : Math.round(height * .4);
+    return Math.max(64, Math.min(240, height - chrome - outerSpacing - minimumReading - 4));
+  }
+
+  function workspaceComposerLayoutSignature() {
+    const panel = document.querySelector('.workspace-chat-layout');
+    const composer = document.querySelector('.chat-composer-area');
+    const prompt = workspacePromptElement();
+    return [panel?.clientWidth, panel?.clientHeight, (composer?.offsetHeight || 0) - (prompt?.offsetHeight || 0), state.chatComposerExpanded, window.innerHeight].join(':');
   }
 
   function resizeWorkspacePrompt() {
     const prompt = workspacePromptElement();
     const maxHeight = workspacePromptMaxHeight();
     if (!prompt) return;
+    const savedScroll = prompt.scrollTop;
     prompt.style.setProperty('--workspace-prompt-max-height', `${maxHeight}px`);
     const promptLength = typeof prompt.textLength === 'number'
       ? prompt.textLength
@@ -257,13 +364,17 @@ function createChatView({
     if (promptLength >= CHAT_PROMPT_AUTOSIZE_CHAR_LIMIT) {
       prompt.style.height = `${maxHeight}px`;
       prompt.style.overflowY = 'auto';
+      prompt.scrollTop = savedScroll;
+      composerLayoutSignature = workspaceComposerLayoutSignature();
       return;
     }
     prompt.style.height = 'auto';
     const scrollHeight = Number(prompt.scrollHeight || 0);
-    const nextHeight = Math.max(42, Math.min(scrollHeight, maxHeight));
+    const nextHeight = state.chatComposerExpanded ? maxHeight : Math.max(64, Math.min(scrollHeight, maxHeight));
     prompt.style.height = `${nextHeight}px`;
     prompt.style.overflowY = scrollHeight > maxHeight ? 'auto' : 'hidden';
+    prompt.scrollTop = savedScroll;
+    composerLayoutSignature = workspaceComposerLayoutSignature();
   }
 
   function workspaceChatScrollElement(el = null) {
@@ -303,16 +414,18 @@ function createChatView({
   }
 
   function rememberWorkspaceChatScroll(el) {
-    if (!el) return;
+    if (!el || !el.clientHeight || state.view !== 'workspace' || workspaceChatTab !== 'conversation' || state.chatComposerExpanded || workspaceThreadScrollRestoreId === state.threadId) return;
     if (!isWorkspaceChatProgrammaticScroll(el)) {
       state.workspaceChatScrollRestoreToken += 1;
       state.workspaceChatUserScrollToken += 1;
     }
     state.workspaceChatScrollTop = Number(el.scrollTop || 0);
     state.workspaceChatPinnedToBottom = shouldKeepScrollAtBottom(el, 24);
+    Object.assign(composerState.getThreadView(), { conversationScrollTop: state.workspaceChatScrollTop, pinnedToBottom: state.workspaceChatPinnedToBottom });
   }
 
   function workspaceChatScrollTopBeforeRender(el) {
+    if (workspaceThreadScrollRestoreId === state.threadId) return composerState.getThreadView().conversationScrollTop;
     if (workspaceChatTab !== 'conversation') return workspaceConversationScrollTop;
     if (!el) return 0;
     if (state.workspaceChatPinnedToBottom) return Number(el.scrollTop || 0);
@@ -324,29 +437,34 @@ function createChatView({
     if (!el) return;
     state.workspaceChatPinnedToBottom = Boolean(pinned) || shouldKeepScrollAtBottom(el, 24);
     state.workspaceChatScrollTop = Number(el.scrollTop || 0);
+    Object.assign(composerState.getThreadView(), { conversationScrollTop: state.workspaceChatScrollTop, pinnedToBottom: state.workspaceChatPinnedToBottom });
   }
 
   function restoreWorkspaceChatScrollAfterRender(el, options = {}) {
     if (workspaceChatTab !== 'conversation') return;
     if (!el) return;
     const forceScrollToBottom = Boolean(options.forceScrollToBottom);
-    const shouldStickToBottom = Boolean(options.shouldStickToBottom);
+    const restoringThread = workspaceThreadScrollRestoreId === state.threadId;
+    const shouldStickToBottom = Boolean(options.shouldStickToBottom) || (restoringThread && composerState.getThreadView().pinnedToBottom);
     const previousScrollTop = Number(options.previousScrollTop || 0);
     const scheduledScrollTop = Number(el.scrollTop || 0);
     const scheduledUserScrollToken = state.workspaceChatUserScrollToken;
-    const frameCount = Math.max(1, Math.min(12, Number(options.scrollFrameCount || 2)));
+    const frameCount = Math.max(restoringThread ? 4 : 1, Math.min(12, Number(options.scrollFrameCount || 2)));
+    let remainingFrames = frameCount;
     const restoreToken = state.workspaceChatScrollRestoreToken + 1;
+    const threadId = state.threadId;
     state.workspaceChatScrollRestoreToken = restoreToken;
     afterConversationRender(() => {
-      if (state.workspaceChatScrollRestoreToken !== restoreToken) return;
+      remainingFrames -= 1;
+      if (state.threadId !== threadId || state.workspaceChatScrollRestoreToken !== restoreToken) return;
       const targetEl = workspaceChatScrollElement(document.getElementById('chatMessages')) || el;
       if (forceScrollToBottom || shouldStickToBottom) {
-        const userMovedAfterSchedule =
+        const userMovedAfterSchedule = !restoringThread && (
           state.workspaceChatUserScrollToken !== scheduledUserScrollToken ||
           (
             Math.abs(Number(targetEl.scrollTop || 0) - scheduledScrollTop) > 6 &&
             !shouldKeepScrollAtBottom(targetEl, 24)
-          );
+          ));
         if (userMovedAfterSchedule) {
           state.workspaceChatScrollRestoreToken += 1;
           syncWorkspaceChatScrollAfterRender(targetEl, false);
@@ -360,6 +478,7 @@ function createChatView({
         restoreScrollablePosition(targetEl, previousScrollTop);
         syncWorkspaceChatScrollAfterRender(targetEl, false);
       }
+      if (!remainingFrames && workspaceThreadScrollRestoreId === threadId) workspaceThreadScrollRestoreId = '';
     }, frameCount);
   }
 
@@ -587,7 +706,7 @@ function createChatView({
     renderChatAttachmentPreview();
 
     if (promptEl) {
-      if (promptEl.value !== state.chatDraft) promptEl.value = state.chatDraft;
+      if (promptEl.dataset.composing !== 'true' && (promptEl.value !== composerState.getDraft().text || promptEl.dataset.threadId !== state.threadId)) restoreWorkspaceDraft();
       promptEl.disabled = false;
       promptEl.readOnly = false;
       promptEl.setAttribute('aria-busy', String(Boolean(state.sending)));
@@ -628,6 +747,7 @@ function createChatView({
     }
 
     resizeWorkspacePrompt();
+    renderChatNotice();
     renderStatusSummary();
   }
 
@@ -639,84 +759,98 @@ function createChatView({
 
   function hasDuplicateChatAttachment(attachment) {
     const key = chatAttachmentDuplicateKey(attachment);
-    if (!key) return false;
-    return (Array.isArray(state.chatAttachments) ? state.chatAttachments : [])
-      .some((row) => chatAttachmentDuplicateKey(row) === key);
+    return Boolean(key && composerState.getDraft().attachments.some((row) => chatAttachmentDuplicateKey(row) === key));
   }
 
   async function addChatAttachmentFiles(fileList) {
-    if (state.sending) return;
+    if (state.sending || Number(state.chatAttachmentPendingCount || 0) > 0) return;
     const files = Array.from(fileList || []).filter(Boolean);
     if (!files.length) return;
-    const current = Array.isArray(state.chatAttachments) ? state.chatAttachments : [];
-    const room = Math.max(0, CHAT_ATTACHMENT_MAX_COUNT - current.length);
+    const operation = composerState.beginAttachmentOperation();
+    const room = CHAT_ATTACHMENT_MAX_COUNT - composerState.getDraft().attachments.length;
     if (!room) {
-      showChatNotice(`첨부는 최대 ${CHAT_ATTACHMENT_MAX_COUNT}개까지 가능합니다.`, 'warning');
+      composerState.finishAttachmentOperation(operation);
+      showChatNotice('첨부는 최대 4개까지 가능합니다.', 'warning');
       return;
     }
+    const errors = [];
     let added = 0;
-    state.chatAttachmentPendingCount = Math.max(0, Number(state.chatAttachmentPendingCount || 0)) + 1;
+    state.chatAttachmentPendingCount = 1;
     syncChatComposerState();
     try {
       for (const file of files.slice(0, room)) {
         try {
-          if ((Array.isArray(state.chatAttachments) ? state.chatAttachments : []).length >= CHAT_ATTACHMENT_MAX_COUNT) break;
+          let attachment;
           if (isChatImageFile(file)) {
-            if (typeof window.appApi?.saveChatAttachment !== 'function') {
-              throw new Error('이미지 첨부 저장 기능을 사용할 수 없습니다.');
-            }
+            if (typeof window.appApi?.saveChatAttachment !== 'function') throw new Error('이미지 첨부 저장 기능을 사용할 수 없습니다.');
             const prepared = await prepareChatImageAttachment(file);
+            if (!composerState.isAttachmentOperationCurrent(operation)) break;
             const saved = await window.appApi.saveChatAttachment(prepared);
-            const nextAttachment = {
-              ...chatAttachmentMetadata(saved),
-              kind: 'image',
-              dataUrl: prepared.dataUrl,
-              thumbnailDataUrl: saved?.thumbnailDataUrl || prepared.thumbnailDataUrl,
-              clientId: `${Date.now()}-${Math.random().toString(16).slice(2)}`
-            };
-            if (hasDuplicateChatAttachment(nextAttachment)) continue;
-            if (state.chatAttachments.length >= CHAT_ATTACHMENT_MAX_COUNT) break;
-            state.chatAttachments.push(nextAttachment);
+            attachment = { ...chatAttachmentMetadata(saved), kind: 'image', dataUrl: prepared.dataUrl, thumbnailDataUrl: saved?.thumbnailDataUrl || prepared.thumbnailDataUrl };
           } else {
             const prepared = await prepareChatTextAttachment(file);
-            if (state.chatAttachments.length >= CHAT_ATTACHMENT_MAX_COUNT) break;
-            state.chatAttachments.push({
-              ...chatAttachmentMetadata(prepared),
-              text: prepared.text,
-              clientId: `${Date.now()}-${Math.random().toString(16).slice(2)}`
-            });
+            attachment = { ...chatAttachmentMetadata(prepared), text: prepared.text };
           }
-          added += 1;
-          renderChatAttachmentPreview();
+          attachment.clientId = operation.id + '-' + added + '-' + Math.random().toString(36).slice(2);
+          if (composerState.addPreparedAttachment(operation.threadId, attachment, operation)) added += 1;
           syncChatComposerState();
           await nextPaintFrame();
         } catch (err) {
-          showChatNotice(err.message || '첨부에 실패했습니다.', 'danger');
+          errors.push(String(file.name || '파일') + ': ' + (err.message || '첨부에 실패했습니다.'));
         }
       }
+      if (composerState.isAttachmentOperationCurrent(operation)) {
+        const owner = { threadId: operation.threadId, operationId: operation.id };
+        if (errors.length) showChatNotice(errors.join('\n'), 'danger', owner);
+        else if (files.length > room) showChatNotice('최대 4개까지만 첨부했습니다.', 'warning', owner);
+        else if (state.chatNoticesByThreadId?.[operation.threadId]?.operationId) showChatNotice('', 'neutral', owner);
+        const live = document.getElementById('chatAttachmentAnnounce');
+        if (live && added) live.textContent = '첨부 ' + added + '개를 추가했습니다.';
+      }
     } finally {
-      state.chatAttachmentPendingCount = Math.max(0, Number(state.chatAttachmentPendingCount || 0) - 1);
+      composerState.finishAttachmentOperation(operation);
+      state.chatAttachmentPendingCount = 0;
       syncChatComposerState();
-    }
-    if (files.length > room) {
-      showChatNotice(`최대 ${CHAT_ATTACHMENT_MAX_COUNT}개까지만 첨부했습니다.`, 'warning');
-    } else if (added) {
-      showChatNotice(`첨부 ${added}개를 추가했습니다.`, 'neutral');
+      renderWorkspaceSidebar();
     }
   }
 
   function removeChatAttachment(clientId) {
-    const id = String(clientId || '').trim();
-    state.chatAttachments = (Array.isArray(state.chatAttachments) ? state.chatAttachments : [])
-      .filter((row) => String(row?.clientId || row?.id || '') !== id);
-    renderChatAttachmentPreview();
+    const active = document.activeElement;
+    const inAttachments = active?.closest?.('#chatAttachmentPreview, #chatAttachmentPanel');
+    composerState.removeAttachment(state.threadId, clientId);
+    if (!composerState.getDraft().attachments.length) state.chatAttachmentPanelOpen = false;
     syncChatComposerState();
+    if (inAttachments && !active.isConnected) {
+      const target = state.chatAttachmentPanelOpen ? document.querySelector('#chatAttachmentPanel [data-chat-attachment-remove]') : document.querySelector('#chatAttachmentPreview [data-chat-attachment-remove]');
+      (target || document.getElementById('attachChatImageBtn'))?.focus({ preventScroll: true });
+    }
+    renderWorkspaceSidebar();
+  }
+
+  function syncAttachmentItems(host, attachments) {
+    if (!host) return;
+    const ids = new Set(attachments.map((row) => String(row.clientId || row.id)));
+    host.querySelectorAll('.chat-attachment-chip').forEach((node) => {
+      if (!ids.has(node.dataset.attachmentId)) node.remove();
+    });
+    for (const attachment of attachments) {
+      const id = String(attachment.clientId || attachment.id);
+      let node = Array.from(host.querySelectorAll('.chat-attachment-chip')).find((item) => item.dataset.attachmentId === id);
+      if (node) continue;
+      node = document.createElement('figure');
+      node.className = 'chat-attachment-chip ' + (attachment.kind === 'text' ? 'text-attachment' : 'image-attachment');
+      node.dataset.attachmentId = id;
+      const label = attachment.name || '첨부 파일';
+      const media = attachment.kind === 'text' ? '<span class="chat-attachment-icon" aria-hidden="true">TXT</span>' : '<img src="' + escAttr(attachment.thumbnailDataUrl || attachment.dataUrl || '') + '" alt="" />';
+      node.innerHTML = media + '<figcaption><span class="chat-attachment-name" title="' + escAttr(label) + '">' + esc(label) + '</span><span class="chat-attachment-size">' + esc(formatBytesCompact(attachment.size)) + '</span></figcaption><button type="button" class="chat-attachment-remove" data-chat-attachment-remove="' + escAttr(id) + '" aria-label="' + escAttr(label + ' 첨부 제거') + '">×</button>';
+      host.appendChild(node);
+    }
   }
 
   function renderChatAttachmentPreview() {
     const host = document.getElementById('chatAttachmentPreview');
-    const attachBtn = document.getElementById('attachChatImageBtn');
-    const attachments = Array.isArray(state.chatAttachments) ? state.chatAttachments : [];
+    const attachments = composerState.getDraft().attachments;
     const policy = resolveChatSourcePolicy({ ragEnabled: state.ragEnabled, attachmentCount: attachments.length });
     const sourceToggle = document.getElementById('sessionRagEnabled');
     const sourceLabel = document.getElementById('chatSourceModeLabel');
@@ -724,46 +858,37 @@ function createChatView({
     if (sourceToggle) {
       sourceToggle.checked = policy.ragEnabled;
       sourceToggle.disabled = attachments.length > 0 || state.sending;
+      sourceToggle.hidden = attachments.length > 0;
     }
-    if (sourceLabel) sourceLabel.textContent = policy.mode === 'attachments' ? '첨부 자료로 답변' : '내 지식 사용';
-    if (sourceHint) sourceHint.textContent = policy.mode === 'attachments'
-      ? '이번 질문은 첨부 자료를 사용합니다. 지식 검색은 사용하지 않습니다.'
-      : policy.ragEnabled ? '저장된 지식과 연결된 검색 도구에서 근거를 찾습니다.'
-        : '지식 검색 없이 대화합니다. 이전 대화 내용은 함께 사용합니다.';
+    if (sourceLabel) sourceLabel.textContent = policy.mode === 'attachments' ? '사용 자료: 첨부 ' + attachments.length + '개' : '내 지식 사용';
+    const hint = policy.mode === 'attachments' ? '이번 질문은 첨부 자료를 사용합니다. 지식 검색은 사용하지 않습니다.' : policy.ragEnabled ? '저장된 지식과 연결된 검색 도구에서 근거를 찾습니다.' : '지식 검색 없이 대화합니다. 이전 대화 내용은 함께 사용합니다.';
+    if (sourceHint) sourceHint.textContent = hint;
+    if (sourceLabel) sourceLabel.title = hint;
     const retrieval = document.getElementById('chatRetrievalSettings');
     if (retrieval) retrieval.disabled = !policy.ragEnabled;
-    if (attachBtn) {
-      attachBtn.disabled = state.sending || Number(state.chatAttachmentPendingCount || 0) > 0 || attachments.length >= CHAT_ATTACHMENT_MAX_COUNT;
-      attachBtn.classList.toggle('hidden', false);
-    }
+    const attachBtn = document.getElementById('attachChatImageBtn');
+    if (attachBtn) attachBtn.disabled = state.sending || Number(state.chatAttachmentPendingCount || 0) > 0 || attachments.length >= CHAT_ATTACHMENT_MAX_COUNT;
     if (!host) return;
     host.classList.toggle('hidden', !attachments.length);
-    if (!attachments.length) {
-      host.innerHTML = '';
-      return;
+    syncAttachmentItems(host, attachments);
+    let toggle = host.querySelector('[data-chat-attachments-toggle]');
+    if (attachments.length && !toggle) {
+      toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.dataset.chatAttachmentsToggle = '';
+      toggle.className = 'chat-attachments-toggle';
+      toggle.setAttribute('aria-controls', 'chatAttachmentPanel');
+      host.appendChild(toggle);
     }
-    host.innerHTML = attachments.map((attachment, index) => {
-      const kind = String(attachment?.kind || '') === 'text' ? 'text' : 'image';
-      const label = attachment.name || (kind === 'text' ? `Text ${index + 1}` : `Image ${index + 1}`);
-      const src = attachment.thumbnailDataUrl || attachment.dataUrl || '';
-      const removeId = attachment.clientId || attachment.id || '';
-      const size = kind === 'text'
-        ? `${formatBytesCompact(attachment.size)} · ${formatCharsCompact(attachment.textLength)}`
-        : attachment.width && attachment.height ? `${attachment.width}x${attachment.height}` : '';
-      const media = kind === 'text'
-        ? '<span class="chat-attachment-icon" aria-hidden="true">TXT</span>'
-        : `<img src="${escAttr(src)}" alt="${escAttr(label)}" />`;
-      return `
-        <figure class="chat-attachment-chip ${kind === 'text' ? 'text-attachment' : ''}">
-          ${media}
-          <figcaption>
-            <span class="chat-attachment-name" title="${escAttr(label)}">${esc(label)}</span>
-            <span class="chat-attachment-size">${esc(size || attachment.mime || kind)}</span>
-          </figcaption>
-          <button type="button" class="chat-attachment-remove" data-chat-attachment-remove="${escAttr(removeId)}" aria-label="${escAttr(label)} 첨부 제거">×</button>
-        </figure>
-      `;
-    }).join('');
+    if (toggle) {
+      toggle.textContent = '첨부 ' + attachments.length + '개 보기';
+      toggle.setAttribute('aria-expanded', String(Boolean(state.chatAttachmentPanelOpen)));
+    }
+    const panel = document.getElementById('chatAttachmentPanel');
+    if (panel) {
+      panel.hidden = !state.chatAttachmentPanelOpen || !attachments.length;
+      syncAttachmentItems(panel, attachments);
+    }
   }
 
   function currentSessionPresetKey() {
@@ -773,7 +898,7 @@ function createChatView({
   }
 
   function filteredThreads() {
-    const rows = [...state.threads];
+    const rows = composerState.threadRows(state.threads, state.threadId, state.messages);
     if (!rows.some((row) => row.threadId === state.threadId)) {
       rows.unshift({ threadId: state.threadId, messages: state.messages || [], updatedAt: Date.now() });
     }
@@ -781,7 +906,7 @@ function createChatView({
     const query = state.threadQuery.trim().toLowerCase();
     if (!query) return rows;
     return rows.filter((row) => {
-      return threadSearchText(row).includes(query);
+      return (threadSearchText(row) + ' ' + (row.draftTitle || '')).toLowerCase().includes(query);
     });
   }
 
@@ -846,7 +971,7 @@ function createChatView({
       searchInput.value = state.threadQuery;
     }
 
-    const allRows = [...state.threads];
+    const allRows = composerState.threadRows(state.threads, state.threadId, state.messages);
     if (!allRows.some((row) => row.threadId === state.threadId)) {
       allRows.unshift({ threadId: state.threadId, messages: [], updatedAt: Date.now() });
     }
@@ -864,8 +989,8 @@ function createChatView({
     list.innerHTML = rows
       .map((row) => {
         const active = row.threadId === state.threadId ? 'active' : '';
-        const title = threadDisplayTitle(row);
-        const preview = latestThreadPreview(row.messages);
+        const title = row.messages?.length ? threadDisplayTitle(row) : row.draftTitle || threadDisplayTitle(row);
+        const preview = row.draftTitle ? '작성 중 · ' + row.draftTitle : latestThreadPreview(row.messages);
         const time = formatTime(row.updatedAt);
         return `
           <button type="button" class="thread-item ${active}" data-thread-id="${escAttr(row.threadId)}" title="${escAttr(`${title} · ${preview} · ${row.threadId}`)}" ${active ? 'aria-current="true"' : ''}>
@@ -1065,12 +1190,12 @@ function createChatView({
             <div class="chat-composer-area">
               <div id="chatModelRecovery" class="chat-model-recovery" role="status" hidden><span>모델 목록을 불러오지 못했습니다.</span><button type="button" id="openChatAdminSettingsBtn" class="secondary slim-btn">연결 설정 확인</button></div>
               <div class="composer-shell" data-workspace-mode="chat">
-                <label class="composer-field">
-                  <span id="workspaceComposerLabel" class="composer-label">질문</span>
-                  <div id="chatAttachmentPreview" class="chat-attachment-preview hidden"></div>
+                <div class="composer-field">
+                  <label for="chatPrompt" id="workspaceComposerLabel" class="composer-label">질문</label>
+                  <div id="chatAttachmentPreview" class="chat-attachment-preview hidden"></div><div id="chatAttachmentPanel" class="chat-attachment-panel" aria-label="첨부 파일 전체" hidden><button type="button" data-chat-attachments-toggle>닫기</button></div><span id="chatAttachmentAnnounce" class="chat-sr-only" aria-live="polite"></span>
                   <textarea id="chatPrompt" rows="1" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="질문을 입력하세요" aria-description="Enter로 전송, Shift+Enter로 줄바꿈"></textarea>
-                </label>
-                <span id="chatSystemMessage" class="notice neutral" role="status" aria-live="polite"></span>
+                </div>
+                <div id="chatSystemMessage" class="notice neutral" role="status" aria-live="polite" hidden></div>
                 <div class="composer-footer">
                   <div class="workspace-composer-actions">
                     <button type="button" id="attachChatImageBtn" class="composer-action-btn" aria-label="파일 첨부" title="이미지·텍스트·코드 파일 첨부"><span class="chat-ui-icon chat-icon-attach" aria-hidden="true"></span><span>첨부</span></button>
@@ -1081,7 +1206,7 @@ function createChatView({
                     </label>
                   </div>
                   <select id="workspaceModelSelect" class="workspace-composer-select workspace-composer-model" aria-label="대화 모델"></select>
-                  <button type="button" id="sendChatBtn" class="composer-send-btn">보내기</button>
+                  <button type="button" id="expandChatComposerBtn" class="composer-action-btn" aria-expanded="false" aria-controls="chatPrompt">확대 작성</button><button type="button" id="sendChatBtn" class="composer-send-btn">보내기</button>
                 </div>
               </div>
               <div class="chat-composer-guidance"><span id="chatSourceModeHint"></span><span id="workspaceComposerMeta" class="composer-tip"></span></div>
@@ -1092,6 +1217,20 @@ function createChatView({
     `;
     syncWorkspaceStatusPanel();
     syncWorkspaceChromeState();
+    if (typeof ResizeObserver === 'function') {
+      composerObserver?.disconnect();
+      composerObserver = new ResizeObserver(() => {
+        if (composerResizeFrame || workspaceComposerLayoutSignature() === composerLayoutSignature) return;
+        composerResizeFrame = window.requestAnimationFrame(() => {
+          composerResizeFrame = 0;
+          if (workspaceComposerLayoutSignature() !== composerLayoutSignature) resizeWorkspacePrompt();
+        });
+      });
+      for (const selector of ['.workspace-chat-layout', '.chat-composer-area']) {
+        const node = document.querySelector(selector);
+        if (node) composerObserver.observe(node);
+      }
+    }
   }
 
   return {
@@ -1102,6 +1241,10 @@ function createChatView({
     showChatNotice,
     workspacePromptElement,
     setActiveWorkspacePromptValue,
+    captureWorkspaceDraft,
+    restoreWorkspaceDraft,
+    setComposerExpanded,
+    setAttachmentPanelOpen,
     isCompactWorkspaceViewport,
     workspaceChatControlsExpanded,
     workspaceContextSummary,

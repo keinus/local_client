@@ -93,7 +93,7 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
         </div>
         <div class="agentic-run-toolbar">
           <button id="agenticTaskInboxToggle" type="button" class="secondary slim-btn agentic-history-trigger" data-agentic-task-inbox-toggle aria-controls="agenticTaskInbox" aria-expanded="${state.agenticTaskInboxOpen}">작업</button>
-          <button id="agenticInspectorToggle" type="button" class="secondary slim-btn agentic-drawer-trigger" data-agentic-inspector-toggle aria-controls="agenticWorkInspector" aria-expanded="${state.agenticWorkInspectorOpen}">작업 상태</button>
+          <button id="agenticInspectorToggle" type="button" class="secondary slim-btn agentic-drawer-trigger" data-agentic-inspector-toggle aria-controls="agenticWorkInspector" aria-expanded="${context.inspectorExpanded === true}">작업 상태</button>
           ${context.cancelable ? '<button type="button" class="secondary slim-btn danger" id="cancelAgenticRunBtn">중지</button>' : ''}
         </div>
       </header>
@@ -105,11 +105,11 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
       ? String(state.agenticCenterView)
       : 'conversation';
     const centerViews = [
-      ['document', '작업 문서', 'agenticDocumentPanel'],
+      ['document', '요청·계획', 'agenticDocumentPanel'],
       ['changes', `변경 ${formatNumber(Number(context.changedFiles || 0))}`, 'agenticChangesPanel'],
-      ['conversation', '실시간 활동', 'agenticConversationPanel'],
+      ['conversation', '결과·대화', 'agenticConversationPanel'],
       ['verification', `검증 ${formatNumber(Number(context.verificationCount || 0))}`, 'agenticVerificationPanel'],
-      ['logs', `명령 및 로그 ${formatNumber(Number(context.logCount || 0))}`, 'agenticLogsPanel']
+      ['logs', `실행 기록 ${formatNumber(Number(context.logCount || 0))}`, 'agenticLogsPanel']
     ];
     return `
       <div class="agentic-center-bar">
@@ -178,14 +178,13 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
         <section class="agentic-document-lead">
           <p class="eyebrow">TASK BRIEF</p>
           <h3>${esc(prompt || '아직 실행 중인 작업이 없습니다.')}</h3>
-          <p>이 문서는 Agent가 실제로 받은 요청, 구조화된 작업 계획, Git 상태만으로 구성됩니다.</p>
         </section>
         <div class="agentic-document-grid">
           <section class="agentic-document-section">
             <div class="agentic-document-section-head"><span class="agentic-document-index">01</span><div><p class="eyebrow">WORKING HYPOTHESIS</p><h4>가설</h4></div></div>
             ${hypothesis
               ? `<p>${esc(hypothesis)}</p>`
-              : '<p class="empty-note">Agent가 명시적으로 기록한 가설이 아직 없습니다. 추론 텍스트를 임의로 가설로 변환하지 않습니다.</p>'}
+              : '<p class="empty-note">아직 기록된 가설이 없습니다.</p>'}
           </section>
           <section class="agentic-document-section">
             <div class="agentic-document-section-head"><span class="agentic-document-index">02</span><div><p class="eyebrow">CHANGE PLAN</p><h4>변경 계획</h4></div></div>
@@ -194,7 +193,7 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
             `).join('')}</ol>` : '<p class="empty-note">구조화된 변경 계획이 아직 없습니다.</p>'}
           </section>
           <section class="agentic-document-section agentic-document-files">
-            <div class="agentic-document-section-head"><span class="agentic-document-index">03</span><div><p class="eyebrow">SCOPE</p><h4>예상 변경 범위</h4></div></div>
+            <div class="agentic-document-section-head"><span class="agentic-document-index">03</span><div><p class="eyebrow">WORKSPACE</p><h4>현재 workspace 변경</h4></div></div>
             ${files.length ? `<ul>${files.slice(0, 12).map((file) => `<li><code>${esc(file?.path || '')}</code><span>${esc(file?.xy || '')}</span></li>`).join('')}</ul>` : '<p class="empty-note">현재 Git 변경 파일이 없습니다.</p>'}
           </section>
         </div>

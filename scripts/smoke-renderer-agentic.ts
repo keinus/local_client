@@ -73,8 +73,9 @@ const AGENTIC_FACTORY_MEMBERS = Object.freeze({
     'scheduleMessagesRender', 'flushMessagesRender',
     'renderRunMessagesFromState', 'renderMessages',
     'unmountMessages', 'detachMessagesForViewRender',
+    'restoreMessagesAfterViewRender',
     'appendLiveOutput', 'appendLiveThinking', 'patchStructuredEventGroup', 'discardLiveAttempt',
-    'resetOutputScrollState', 'outputScrollElement',
+    'resetOutputScrollState', 'jumpToResult', 'outputScrollElement',
     'revealFindMatches', 'handleLazyDetailsToggle',
     'bindOutputScroll', 'snapshotRenderCounters'
   ],
@@ -90,6 +91,7 @@ const AGENTIC_FACTORY_MEMBERS = Object.freeze({
     'explicitlySelectedAgenticRun', 'latestCurrentThreadAgenticRun',
     'agenticTodoPanelRun', 'applyAgenticWorkspaceSelection',
     'refreshAgenticRuns', 'startNewAgenticConversation',
+    'selectRun', 'selectDraft',
     'selectAgenticWorkspace', 'openSelectedAgenticWorkspace',
     'restoreAgenticWorkspaceSelection'
   ],
@@ -97,6 +99,8 @@ const AGENTIC_FACTORY_MEMBERS = Object.freeze({
     'agenticTodoProgress', 'agenticRunPresentation',
     'agenticApprovalPresentation', 'renderAgenticRunHeader',
     'renderAgenticCenterTabs', 'renderAgenticActivityView',
+    'renderAgenticWorkDocument', 'renderAgenticVerificationView',
+    'agenticCommandLogRows', 'renderAgenticCommandLog', 'renderAgenticActivityTree', 'agenticVerificationRows',
     'renderAgenticTodoInspector'
   ],
   historyView: [
@@ -104,8 +108,9 @@ const AGENTIC_FACTORY_MEMBERS = Object.freeze({
     'renderAgenticHistoryList', 'renderAgenticHistoryOverlay'
   ],
   view: [
-    'mount', 'render', 'resizePrompt', 'onModelsChanged',
+    'mount', 'render', 'resizePrompt', 'capturePrompt', 'finishComposition', 'setComposerExpanded', 'setAttachmentPanelOpen', 'onModelsChanged',
     'renderAttachmentPreview', 'renderOutputApprovalPanel',
+    'renderOutcome',
     'renderTodoPanelMount', 'renderHistoryListMount'
   ],
   controller: [
@@ -376,9 +381,10 @@ function assertWorkspaceModuleBehavior() {
       AGENTIC_MODULE_FACTORIES.workspace[0],
       { Date }
     );
-    assert.equal(workspaceModule.createAgenticThreadId(), 'agentic-1700000000123');
+    const first = workspaceModule.createAgenticThreadId();
+    assert.match(first, /^agentic-1700000000123-[a-z0-9]+$/);
     assert.equal(nowReads, 1, 'Agentic thread ID should read Date.now once per call');
-    assert.equal(workspaceModule.createAgenticThreadId(), 'agentic-1700000000123');
+    assert.notEqual(workspaceModule.createAgenticThreadId(), first, 'new tasks in the same millisecond need distinct draft keys');
     assert.equal(nowReads, 2, 'Agentic thread ID should read Date.now once on the second call');
   } finally {
     Date.now = originalNow;
@@ -808,7 +814,7 @@ function assertAuxiliaryContracts(sources) {
   const eventsModule = loadRendererModule(
     repoRoot,
     AGENTIC_AUXILIARY_EXPORTS.events[0],
-    { document: { getElementById() { return null; } } }
+    { document: { getElementById() { return null; } }, window: { addEventListener() {} } }
   );
   const eventsSource = String(sources.get(AGENTIC_AUXILIARY_EXPORTS.events[0]) || '');
   assert.match(eventsSource, /data-agentic-center-view/, 'Agentic center view click routing missing');
@@ -837,7 +843,9 @@ function assertAuxiliaryContracts(sources) {
       ['input', undefined],
       ['change', undefined],
       ['keydown', undefined],
-      ['paste', undefined]
+      ['paste', undefined],
+      ['select', true], ['keyup', true], ['pointerup', true], ['blur', true], ['scroll', true],
+      ['compositionstart', undefined], ['compositionend', undefined]
     ],
     'Agentic event registration order or one-bind guard changed'
   );

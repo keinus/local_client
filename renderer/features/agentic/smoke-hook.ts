@@ -282,6 +282,15 @@ function createAgenticSmokeHook(dependencies: any = {}) {
           approvalRunIds: box ? [...box.querySelectorAll('[data-agentic-approval]')].map((button) => String(button.getAttribute('data-agentic-approval-run-id') || '')) : [],
           eventTypes: agenticRunEventList(run).map((event) => String(event?.type || event?.event || '')),
           finalText: String(run?.finalText || run?.final_text || ''),
+          draft: {
+            workspaceId: state.agenticWorkspaceId,
+            threadId: state.agenticThreadId,
+            activeRunId: state.agenticRunId,
+            selectedRunId: state.agenticSelectedRunId,
+            text: String(state.agenticTaskDraft || ''),
+            attachments: (state.agenticAttachments || []).map((row) => ({ id: row.clientId || row.id, name: row.name })),
+            expanded: state.agenticComposerExpanded === true
+          },
           text: box?.innerText || '',
           workspace: {
             centerView: String(state.agenticCenterView || 'conversation'),

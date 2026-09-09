@@ -1312,13 +1312,13 @@
 }
 
 #view-agentic .agentic-git-view {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   min-width: 0;
   min-height: 0;
   height: 100%;
-  grid-template-rows: auto auto auto minmax(0, 1fr) auto;
   gap: 10px;
-  overflow: hidden;
+  overflow: auto;
   padding: 16px 18px;
 }
 
@@ -1340,9 +1340,10 @@
 
 #view-agentic .agentic-git-view-layout {
   display: grid;
+  flex: 1 0 240px;
   min-width: 0;
   min-height: 0;
-  grid-template-columns: minmax(190px, 240px) minmax(0, 1fr);
+  grid-template-columns: minmax(210px, 30%) minmax(0, 1fr);
   gap: 10px;
   overflow: hidden;
 }
@@ -2178,8 +2179,8 @@
 
 #view-agentic .agentic-segment-text {
   display: grid;
-  grid-template-columns: 64px minmax(0, 1fr);
-  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
   align-items: start;
   padding: 2px 0 4px;
 }
@@ -2285,9 +2286,9 @@
 
 #view-agentic .agentic-composer-panel {
   box-sizing: border-box;
-  width: calc(100% - 36px);
-  max-width: none;
-  margin: 10px 18px 12px;
+  width: min(calc(100% - 36px), 1000px);
+  max-width: 1000px;
+  margin: 10px auto 12px;
   border-radius: 9px;
   padding: 9px 10px;
   background: var(--v3-surface);
@@ -2306,7 +2307,7 @@
 
 #view-agentic .agentic-composer-panel textarea {
   min-height: 44px;
-  max-height: 116px;
+  max-height: var(--workspace-prompt-max-height, 160px);
 }
 
 #view-agentic .agentic-composer-panel .agentic-model-control > small,
@@ -2699,4 +2700,71 @@
   margin: 0;
   font-size: 11px;
   line-height: 1.55;
+}
+
+/* Agentic reading, drafting and change review. */
+#view-agentic [data-agentic-inspector-toggle] { display: inline-flex; }
+#view-agentic .agentic-center-tabs { overflow-y: hidden; }
+#view-agentic .agentic-composer-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+#view-agentic .agentic-composer-heading .composer-label { font-size: 12px; color: var(--v3-text-soft); }
+#view-agentic .agentic-composer-heading button { min-height: 28px; padding: 3px 8px; }
+#view-agentic .agentic-composer-panel .composer-input-shell { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+#view-agentic .composer-input-shell .agentic-model-control { grid-template-columns: auto minmax(0, 260px); justify-content: start; }
+#view-agentic .composer-input-shell .agentic-model-control select { height: 34px; padding-block: 4px; }
+#view-agentic .agentic-composer-panel textarea { grid-column: 1 / -1; width: 100%; padding: 10px 12px; color: var(--v3-text); }
+#view-agentic .agentic-composer-panel textarea::placeholder { color: var(--v3-text-soft); opacity: 1; }
+#view-agentic .agentic-composer-panel .composer-attach-btn,
+#view-agentic .agentic-composer-panel .composer-send-btn { position: static; transform: none; width: auto; height: 34px; min-height: 34px; padding: 5px 12px; }
+#view-agentic .agentic-composer-panel .composer-attach-btn { justify-self: start; font-size: 12px; }
+#view-agentic .agentic-composer-panel .composer-send-btn:not(:disabled) { background: color-mix(in srgb, var(--v3-accent) 78%, #152347); color: #fff; }
+#view-agentic .agentic-composer-panel .composer-send-btn:disabled { color: var(--v3-text-soft); background: var(--v3-surface-soft); }
+#view-agentic .agentic-composer-panel .composer-footer { min-height: 26px; }
+#view-agentic .agentic-composer-context { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px; margin-bottom: 8px; border-radius: 6px; background: var(--v3-warning-soft); color: var(--v3-text); font-size: 12px; }
+#view-agentic .agentic-composer-notice { margin: 4px 0; color: var(--v3-warning); font-size: 12px; }
+#view-agentic #agenticAttachmentPreview { display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; overflow: auto; padding: 3px 0; }
+#view-agentic #agenticAttachmentPreview.hidden { display: none; }
+#view-agentic #agenticAttachmentPreview .agentic-attachment-summary { flex: 0 0 auto; }
+#view-agentic #agenticAttachmentPreview .chat-attachment-chip { display: flex; box-sizing: border-box; flex: 0 0 auto; align-items: center; width: auto; min-width: 0; min-height: 0; max-width: 220px; height: 34px; margin: 0; padding: 4px 6px; gap: 6px; }
+#view-agentic #agenticAttachmentPreview .chat-attachment-chip > img,
+#view-agentic #agenticAttachmentPreview .chat-attachment-icon { width: 24px; height: 24px; min-height: 0; flex: 0 0 24px; font-size: 8px; }
+#view-agentic #agenticAttachmentPreview figcaption { min-width: 0; padding: 0; }
+#view-agentic #agenticAttachmentPreview :is(.chat-attachment-name, .chat-attachment-icon, .chat-attachment-remove) { color: var(--v3-text); }
+#view-agentic #agenticAttachmentPreview .chat-attachment-icon { background: var(--v3-surface-strong); }
+#view-agentic #agenticAttachmentPreview .chat-attachment-remove { background: transparent; }
+#view-agentic #agenticAttachmentPreview .chat-attachment-size { color: var(--v3-text-soft); }
+#view-agentic #agenticAttachmentPreview .chat-attachment-size { display: none; }
+#view-agentic #agenticAttachmentPreview .chat-attachment-remove { position: static; flex: 0 0 28px; width: 28px; height: 28px; }
+#view-agentic #agenticAttachmentPreview.is-expanded { flex-wrap: wrap; max-height: 126px; }
+#view-agentic #agenticAttachmentPreview.is-expanded .chat-attachment-chip { height: 48px; }
+#view-agentic #agenticAttachmentPreview.is-expanded .chat-attachment-size { display: block; }
+#view-agentic .agentic-git-view > :not(.agentic-git-view-layout) { flex-shrink: 0; }
+#view-agentic .agentic-git-files { overflow: auto; }
+#view-agentic .agentic-git-file-path { display: flex; align-items: baseline; gap: 6px; font-size: 12px; }
+#view-agentic .agentic-git-file-path strong { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+#view-agentic .agentic-git-file-path small { display: block; margin-top: 3px; color: var(--v3-text-soft); font-weight: 400; font-size: 11px; }
+#view-agentic .agentic-git-file-actions button { min-width: 32px; min-height: 32px; }
+#view-agentic .agentic-git-diff { font-size: 13px; line-height: 1.6; tab-size: 2; background: var(--v3-surface); color: var(--v3-text); }
+#view-agentic .agentic-diff-line { display: inline-block; min-width: 100%; }
+#view-agentic .agentic-diff-line.added { background: var(--v3-success-soft); color: var(--v3-text); }
+#view-agentic .agentic-diff-line.removed { background: var(--v3-danger-soft); color: var(--v3-text); }
+#view-agentic .agentic-diff-line.hunk { color: var(--v3-accent-strong); background: var(--v3-accent-soft); }
+#view-agentic .agentic-git-management { border-top: 1px solid var(--v3-line); padding-top: 8px; }
+#view-agentic .agentic-git-management > summary { cursor: pointer; padding: 4px 0; color: var(--v3-text-soft); font-size: 12px; }
+#view-agentic .agentic-git-management[open] .agentic-git-actions { margin: 8px 0; }
+#view-agentic .agentic-approval-actions button { min-height: 40px; min-width: 76px; }
+#view-agentic .agentic-empty-state { max-width: 560px; padding: 24px; margin: auto; border: 0; background: transparent; box-shadow: none; }
+#view-agentic .agentic-empty-state h3 { font-size: 22px; }
+#view-agentic .agentic-empty-state button { width: auto; min-height: 38px; padding: 8px 16px; }
+@media (min-width: 1024px) {
+  #view-agentic .agentic-focused-workspace.inspector-collapsed { grid-template-columns: minmax(0, 1fr); }
+  #view-agentic .inspector-collapsed .agentic-run-canvas { grid-column: 1; }
+  #view-agentic .inspector-collapsed .agentic-work-inspector { display: none; }
+}
+#view-agentic .agentic-focused-workspace.composer-expanded .agentic-run-canvas { grid-template-rows: auto auto minmax(64px, 1fr) auto; }
+#view-agentic .agentic-transcript-step { padding-left: 8px; }
+#view-agentic .agentic-transcript-step::before,
+#view-agentic .agentic-transcript-step::after { display: none; }
+@media (max-width: 759px) {
+  #view-agentic .agentic-git-view-layout { flex-basis: 380px; }
+  #view-agentic .agentic-composer-panel .composer-send-btn { min-height: 40px; }
 }

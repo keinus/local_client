@@ -1,6 +1,7 @@
 function createAgenticRunController(dependencies: any = {}) {
   const {
     state,
+    composerState,
     transcript,
     transcriptView,
     workspace,
@@ -87,9 +88,11 @@ function createAgenticRunController(dependencies: any = {}) {
     if (state.agenticRunning) return;
     const files = Array.from(fileList || []).filter(Boolean);
     if (!files.length) return;
+    const operation = composerState?.beginAttachment();
     const current = Array.isArray(state.agenticAttachments) ? state.agenticAttachments : [];
     const room = Math.max(0, CHAT_ATTACHMENT_MAX_COUNT - current.length);
     if (!room) {
+      state.agenticComposerNotice = `첨부는 최대 ${CHAT_ATTACHMENT_MAX_COUNT}개까지 가능합니다.`;
       state.agenticRunEvents = [
         ...state.agenticRunEvents,
         { type: 'attachment_error', message: `첨부는 최대 ${CHAT_ATTACHMENT_MAX_COUNT}개까지 가능합니다.` }
@@ -104,7 +107,7 @@ function createAgenticRunController(dependencies: any = {}) {
     try {
       for (const file of files.slice(0, room)) {
         try {
-          if ((Array.isArray(state.agenticAttachments) ? state.agenticAttachments : []).length >= CHAT_ATTACHMENT_MAX_COUNT) break;
+          if (!composerState && (Array.isArray(state.agenticAttachments) ? state.agenticAttachments : []).length >= CHAT_ATTACHMENT_MAX_COUNT) break;
           if (isChatImageFile(file)) {
             if (typeof appApi?.saveChatAttachment !== 'function') {
               throw new Error('이미지 첨부 저장 기능을 사용할 수 없습니다.');
@@ -118,9 +121,12 @@ function createAgenticRunController(dependencies: any = {}) {
               thumbnailDataUrl: saved?.thumbnailDataUrl || prepared.thumbnailDataUrl,
               clientId: `${Date.now()}-${Math.random().toString(16).slice(2)}`
             };
-            if (hasDuplicateAgenticAttachment(nextAttachment)) continue;
-            if (state.agenticAttachments.length >= CHAT_ATTACHMENT_MAX_COUNT) break;
-            state.agenticAttachments.push(nextAttachment);
+            if (composerState) {
+              if (!composerState.addAttachment(operation, nextAttachment)) continue;
+            } else {
+              if (hasDuplicateAgenticAttachment(nextAttachment)) continue;
+              state.agenticAttachments.push(nextAttachment);
+            }
           } else {
             const prepared = await prepareChatTextAttachment(file);
             const nextAttachment = {
@@ -128,9 +134,12 @@ function createAgenticRunController(dependencies: any = {}) {
               text: prepared.text,
               clientId: `${Date.now()}-${Math.random().toString(16).slice(2)}`
             };
-            if (hasDuplicateAgenticAttachment(nextAttachment)) continue;
-            if (state.agenticAttachments.length >= CHAT_ATTACHMENT_MAX_COUNT) break;
-            state.agenticAttachments.push(nextAttachment);
+            if (composerState) {
+              if (!composerState.addAttachment(operation, nextAttachment)) continue;
+            } else {
+              if (hasDuplicateAgenticAttachment(nextAttachment)) continue;
+              state.agenticAttachments.push(nextAttachment);
+            }
           }
           added += 1;
           renderAgenticAttachmentPreview();
@@ -147,6 +156,8 @@ function createAgenticRunController(dependencies: any = {}) {
       errors.push(`최대 ${CHAT_ATTACHMENT_MAX_COUNT}개까지만 첨부했습니다.`);
     }
     if (added || errors.length) {
+      if (operation && operation.key !== composerState.keyFor()) return;
+      state.agenticComposerNotice = errors.join(' ');
       state.agenticRunEvents = [
         ...state.agenticRunEvents,
         ...(added ? [{ type: 'attachment_added', message: `첨부 ${added}개를 추가했습니다.` }] : []),
@@ -158,7 +169,8 @@ function createAgenticRunController(dependencies: any = {}) {
 
   function removeAgenticAttachment(clientId) {
     const id = String(clientId || '').trim();
-    state.agenticAttachments = (Array.isArray(state.agenticAttachments) ? state.agenticAttachments : [])
+    if (composerState) composerState.removeAttachment(id);
+    else state.agenticAttachments = (Array.isArray(state.agenticAttachments) ? state.agenticAttachments : [])
       .filter((row) => String(row?.clientId || row?.id || '') !== id);
     renderAgenticAttachmentPreview();
   }
@@ -460,6 +472,9 @@ function createAgenticRunController(dependencies: any = {}) {
   async function startAgenticRun() {
     const appApi = getAppApi();
     if (state.agenticRunning || state.agenticCanceling || typeof appApi?.startAgenticRun !== 'function') return;
+    if (transcript.agenticInputBlocked?.(activeAgenticRun())) return;
+    const selected = selectedAgenticRun();
+    if (selected && agenticRunThreadId(selected) && agenticRunThreadId(selected) !== String(state.agenticThreadId || '')) return;
     if (Number(state.agenticAttachmentPendingCount || 0) > 0) {
       state.agenticRunEvents = [
         ...(Array.isArray(state.agenticRunEvents) ? state.agenticRunEvents : []),
@@ -469,8 +484,10 @@ function createAgenticRunController(dependencies: any = {}) {
       return;
     }
     const promptEl = document.getElementById('agenticTaskPrompt');
-    const agenticAttachmentsForSend = [...(Array.isArray(state.agenticAttachments) ? state.agenticAttachments : [])];
-    const rawPrompt = String(state.agenticTaskDraft || promptEl?.value || '').trim();
+    view.capturePrompt?.();
+    const submission = composerState?.snapshot();
+    const agenticAttachmentsForSend = [...(submission?.attachments || (Array.isArray(state.agenticAttachments) ? state.agenticAttachments : []))];
+    const rawPrompt = String(submission?.text ?? (state.agenticTaskDraft || promptEl?.value || '')).trim();
     const hasTextAttachments = agenticAttachmentsForSend.some((attachment) => String(attachment?.kind || '') === 'text');
     const prompt = rawPrompt || (agenticAttachmentsForSend.length ? (hasTextAttachments ? CHAT_TEXT_DEFAULT_PROMPT : CHAT_IMAGE_DEFAULT_PROMPT) : '');
     const promptCommand = agenticCommandFromPrompt(prompt);
@@ -527,9 +544,15 @@ function createAgenticRunController(dependencies: any = {}) {
     resetAgenticOutputScrollState();
     state.agenticRuns = [pendingRun, ...existingRuns].slice(0, 100);
     state.agenticRunEvents = [{ type: 'run_start', message: 'Agentic 실행을 요청했습니다' }];
-    state.agenticTaskDraft = '';
+    if (composerState) composerState.clearSubmitted(submission);
+    else {
+      state.agenticTaskDraft = '';
+      state.agenticAttachments = [];
+    }
+    state.agenticComposerNotice = '';
+    state.agenticComposerExpanded = false;
+    state.agenticAttachmentPanelOpen = false;
     state.agenticCommandMenuOpen = false;
-    state.agenticAttachments = [];
     if (promptEl) promptEl.value = '';
     renderAgenticView({ preserveMessages: true, refreshRunId: pendingRunId });
     let rejectedModelMismatch = false;
@@ -604,7 +627,12 @@ function createAgenticRunController(dependencies: any = {}) {
           ...(Array.isArray(state.agenticRuns) ? state.agenticRuns : []).filter((run) => agenticRunIdValue(run) !== pendingRunId)
         ].slice(0, 100);
       }
-      if (!alreadyTerminal) state.agenticRunning = false;
+      if (!alreadyTerminal) {
+        state.agenticRunning = false;
+        if (submission && composerState.restoreSubmitted(submission) && submission.key === composerState.keyFor()) {
+          state.agenticComposerNotice = '실행을 시작하지 못해 지시와 첨부를 복원했습니다.';
+        }
+      }
     } finally {
       clearAgenticFinalReplay(pendingRunId);
       clearAgenticFinalReplay(state.agenticRunId);

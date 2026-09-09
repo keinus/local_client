@@ -3,6 +3,7 @@ const { chatAttachmentFilesFromClipboard } = require('../../shared/attachments')
 
 function bindChatEvents({
   state,
+  composerState,
   view,
   controller,
   history,
@@ -77,22 +78,7 @@ function bindChatEvents({
       return;
     }
     if (event.target.closest('#newThreadBtn, #newConversationBtn')) {
-      state.historyRefreshGeneration = Math.max(0, Number(state.historyRefreshGeneration || 0)) + 1;
-      state.threadId = createNewThreadId();
-      state.messages = [];
-      state.chatDraft = '';
-      state.chatAttachments = [];
-      clearPendingStream();
-      if (isWorkspaceConversationDrawer()) {
-        focusElementWithoutScroll(workspacePromptElement());
-        setWorkspaceConversationRailOpen(false);
-      }
-      renderWorkspaceSidebar();
-      renderWorkspaceConversation({ forceScrollToBottom: true, forceScrollFromAnyPosition: true });
-      renderStatusSummary();
-      showChatNotice('', 'neutral');
-      focusElementWithoutScroll(workspacePromptElement());
-      await persistActiveThreadId(state.threadId);
+      controller.activateThread({ fresh: true });
       return;
     }
 
@@ -107,20 +93,7 @@ function bindChatEvents({
       }
       return;
     }
-    state.historyRefreshGeneration = Math.max(0, Number(state.historyRefreshGeneration || 0)) + 1;
-    state.threadId = nextThreadId;
-    const current = state.threads.find((row) => row.threadId === state.threadId);
-    state.messages = current ? current.messages : [];
-    state.chatAttachments = [];
-    clearPendingStream();
-    if (isWorkspaceConversationDrawer()) {
-      setWorkspaceConversationRailOpen(false);
-      focusElementWithoutScroll(workspacePromptElement());
-    }
-    renderWorkspaceSidebar();
-    renderWorkspaceConversation({ forceScrollToBottom: true, forceScrollFromAnyPosition: true });
-    renderStatusSummary();
-    await persistActiveThreadId(state.threadId);
+    controller.activateThread({ threadId: nextThreadId });
   });
   workspaceViewHost.addEventListener('input', (event) => {
     if (event.target?.id !== 'threadSearch') return;
@@ -152,7 +125,21 @@ function bindChatEvents({
       }
       return;
     }
-    if (event.key !== 'Escape') return;
+    if (event.key !== 'Escape' || event.isComposing || Number(event.keyCode) === 229) return;
+    const noticeDetail = document.getElementById('chatNoticeDetail');
+    if (noticeDetail && !noticeDetail.hidden) {
+      event.preventDefault();
+      noticeDetail.hidden = true;
+      const detailsButton = document.querySelector('[data-chat-notice-details]');
+      detailsButton?.setAttribute('aria-expanded', 'false');
+      detailsButton?.focus({ preventScroll: true });
+      return;
+    }
+    if (state.chatAttachmentPanelOpen) {
+      event.preventDefault();
+      view.setAttachmentPanelOpen(false, true);
+      return;
+    }
     if (state.workspaceComposerMenuOpen) {
       event.preventDefault();
       setWorkspaceComposerMenuOpen(false);
@@ -163,6 +150,11 @@ function bindChatEvents({
       event.preventDefault();
       setWorkspaceContextOpen(false);
       focusElementWithoutScroll(document.getElementById('toggleWorkspaceChatControlsBtn'));
+      return;
+    }
+    if (state.chatComposerExpanded) {
+      event.preventDefault();
+      view.setComposerExpanded(false);
       return;
     }
     if (isWorkspaceConversationDrawer() && state.workspaceConversationDrawerOpen) {
@@ -235,6 +227,9 @@ function bindChatEvents({
     focusElementWithoutScroll(document.getElementById('toggleWorkspaceChatControlsBtn'));
   });
   workspaceViewHost.addEventListener('pointerdown', (event) => {
+    if (state.chatAttachmentPanelOpen && !event.target.closest('#chatAttachmentPreview, #chatAttachmentPanel')) {
+      view.setAttachmentPanelOpen(false);
+    }
     if (state.workspaceChatControlsExpanded && !event.target.closest('#workspaceChatControlsPanel, #toggleWorkspaceChatControlsBtn')) {
       setWorkspaceContextOpen(false);
     }
@@ -262,7 +257,27 @@ function bindChatEvents({
     void addChatAttachmentFiles(files);
     if (event.target) event.target.value = '';
   });
-  document.getElementById('chatAttachmentPreview')?.addEventListener('click', (event) => {
+  workspaceViewHost.addEventListener('click', (event) => {
+    if (event.target.closest('[data-chat-attachments-toggle]')) {
+      view.setAttachmentPanelOpen(!state.chatAttachmentPanelOpen, true);
+      return;
+    }
+    if (event.target.closest('#expandChatComposerBtn')) {
+      view.setComposerExpanded(!state.chatComposerExpanded);
+      return;
+    }
+    if (event.target.closest('[data-chat-notice-dismiss]')) {
+      showChatNotice('');
+      return;
+    }
+    if (event.target.closest('[data-chat-notice-details]')) {
+      const detail = document.getElementById('chatNoticeDetail');
+      if (detail) {
+        detail.hidden = !detail.hidden;
+        event.target.closest('[data-chat-notice-details]').setAttribute('aria-expanded', String(!detail.hidden));
+      }
+      return;
+    }
     const removeButton = event.target.closest('[data-chat-attachment-remove]');
     if (!removeButton) return;
     removeChatAttachment(removeButton.dataset.chatAttachmentRemove);
@@ -272,7 +287,7 @@ function bindChatEvents({
     const promptEl = workspacePromptElement();
     if (!promptEl) return;
     setActiveWorkspacePromptValue('');
-    state.chatAttachments = [];
+    composerState.discardDraft();
     renderChatAttachmentPreview();
     promptEl.value = '';
     resizeWorkspacePrompt();
@@ -280,8 +295,16 @@ function bindChatEvents({
     promptEl.focus();
   });
   document.getElementById('chatPrompt').addEventListener('input', (event) => {
-    setActiveWorkspacePromptValue(event.target.value || '');
+    setActiveWorkspacePromptValue(event.target.value || '', event.target);
     scheduleChatPromptResize();
+  });
+  for (const eventName of ['select', 'keyup', 'pointerup', 'blur', 'scroll']) {
+    document.getElementById('chatPrompt').addEventListener(eventName, () => view.captureWorkspaceDraft(), { passive: true });
+  }
+  document.getElementById('chatPrompt').addEventListener('compositionstart', () => { workspacePromptElement().dataset.composing = 'true'; });
+  document.getElementById('chatPrompt').addEventListener('compositionend', () => {
+    workspacePromptElement().dataset.composing = 'false';
+    view.captureWorkspaceDraft();
   });
   document.getElementById('chatPrompt').addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && !event.shiftKey) {
@@ -311,7 +334,7 @@ function bindChatEvents({
       showChatNotice('Wiki에 저장할 완료된 Assistant 답변을 찾을 수 없습니다.', 'warning');
       return;
     }
-    void showChatWikiDraftModal(message);
+    void showChatWikiDraftModal(message, saveWikiButton);
   });
   document.getElementById('view-workspace').addEventListener('scroll', () => {
     rememberWorkspaceChatScroll(workspaceChatScrollElement());

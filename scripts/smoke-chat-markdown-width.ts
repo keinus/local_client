@@ -218,7 +218,7 @@ async function main() {
           snapshot.prose.width <= snapshot.message.width + 1,
           `prose escaped its responsive message width at ${width}px: ${JSON.stringify({ message: snapshot.message, prose: snapshot.prose })}`
         );
-        for (const blockKey of ['tableWrap', 'codeShell']) {
+        for (const blockKey of ['codeShell']) {
           const block = snapshot[blockKey];
           assert(
             Math.abs(block.left - snapshot.prose.left) <= 1
@@ -226,6 +226,11 @@ async function main() {
             `${blockKey} must share the prose width and axis at ${width}px: ${JSON.stringify({ prose: snapshot.prose, block })}`
           );
         }
+        assert(
+          snapshot.tableWrap.width >= snapshot.prose.width - 1
+            && Math.abs((snapshot.tableWrap.left + snapshot.tableWrap.right) - (snapshot.prose.left + snapshot.prose.right)) <= 2,
+          `wide table must stay centered within the message at ${width}px: ${JSON.stringify({ prose: snapshot.prose, table: snapshot.tableWrap })}`
+        );
         assert(
           snapshot.codePre.scrollWidth > snapshot.codePre.clientWidth,
           `long code should scroll inside its pre element at ${width}px: ${JSON.stringify(snapshot.codePre)}`

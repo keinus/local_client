@@ -268,6 +268,7 @@ function buildRenderExpression() {
         liveAssistantTrailingNewlines: trailingNewlineMatch ? trailingNewlineMatch[0].length : 0,
         liveAssistantHeight: Math.round(liveSpacingRect?.height || 0),
         liveAssistantRowHeight: spacingTextRows[1]?.height || 0,
+        liveAssistantLabelHeight: liveSpacingHost?.parentElement?.querySelector('.agentic-narrative-label')?.getBoundingClientRect().height || 0,
         liveAssistantLineHeight: liveSpacingLineHeight,
         gapAfterFirstText: spacingTextRows[0] && spacingActivityRow ? spacingActivityRow.top - spacingTextRows[0].bottom : null,
         gapBeforeLiveText: spacingReasoningRow && spacingTextRows[1] ? spacingTextRows[1].top - spacingReasoningRow.bottom : null,
@@ -1364,7 +1365,7 @@ function buildRenderExpression() {
         sidebarOverflowY: getComputedStyle(sidebar).overflowY,
         sidebarScrollHeight: Math.round(sidebar?.scrollHeight || 0),
         sidebarClientHeight: Math.round(sidebar?.clientHeight || 0),
-        runItemCount: document.querySelectorAll('#view-agentic .agentic-run-item').length,
+        runItemCount: document.querySelectorAll('#view-agentic .agentic-run-item[data-agentic-run-id]').length,
         gridTemplateRows: getComputedStyle(sidebar).gridTemplateRows
       };
       return {
@@ -3465,7 +3466,7 @@ async function main() {
       assert(result.spacingSnapshot?.liveAssistantLeadingBlank === false, 'live assistant text should not start with a blank line');
       assert(Number(result.spacingSnapshot?.liveAssistantTrailingNewlines || 0) <= 2, `live assistant text should keep at most one blank line at the bottom, got ${result.spacingSnapshot?.liveAssistantTrailingNewlines} trailing newlines`);
       assert(Number(result.spacingSnapshot?.liveAssistantHeight || 0) <= Number(result.spacingSnapshot?.liveAssistantLineHeight || 20) * 3.25, `live assistant text should not reserve excessive vertical whitespace, got height=${result.spacingSnapshot?.liveAssistantHeight} lineHeight=${result.spacingSnapshot?.liveAssistantLineHeight}`);
-      assert(Number(result.spacingSnapshot?.liveAssistantRowHeight || 0) <= Number(result.spacingSnapshot?.liveAssistantHeight || 0) + 8, `assistant transcript row should fit its text content, got row=${result.spacingSnapshot?.liveAssistantRowHeight} text=${result.spacingSnapshot?.liveAssistantHeight}`);
+      assert(Number(result.spacingSnapshot?.liveAssistantRowHeight || 0) <= Number(result.spacingSnapshot?.liveAssistantHeight || 0) + Number(result.spacingSnapshot?.liveAssistantLabelHeight || 0) + 16, `assistant transcript row should fit its label and text content, got row=${result.spacingSnapshot?.liveAssistantRowHeight} text=${result.spacingSnapshot?.liveAssistantHeight}`);
       assert(Number(result.spacingSnapshot?.gapAfterFirstText || 0) <= 24, `assistant text should sit close to the following activity block, got gap ${result.spacingSnapshot?.gapAfterFirstText}`);
       assert(Number(result.spacingSnapshot?.gapBeforeLiveText || 0) <= 24, `assistant text should sit close to the previous component block, got gap ${result.spacingSnapshot?.gapBeforeLiveText}`);
       assert(JSON.stringify((result.spacingSnapshot?.stepGroups || []).map((group) => group.step)) === JSON.stringify(['1', '2', '3']), `Agentic transcript should render one auto-layout group per step, got ${JSON.stringify(result.spacingSnapshot?.stepGroups)}`);
@@ -3481,8 +3482,8 @@ async function main() {
         'Agentic assistant width changed after Markdown rendering: ' + JSON.stringify(result.markdownWidthTransitionSnapshot)
       );
       assert(
-        Math.abs(Number(result.markdownWidthTransitionSnapshot?.completedHostWidth || 0) - Number(result.markdownWidthTransitionSnapshot?.documentWidth || 0)) <= 2,
-        'Agentic Markdown document did not fill its host: ' + JSON.stringify(result.markdownWidthTransitionSnapshot)
+        Math.abs(Math.min(960, Number(result.markdownWidthTransitionSnapshot?.completedHostWidth || 0)) - Number(result.markdownWidthTransitionSnapshot?.documentWidth || 0)) <= 2,
+        'Agentic Markdown document did not respect its reading width: ' + JSON.stringify(result.markdownWidthTransitionSnapshot)
       );
       assert(
         (result.markdownWidthTransitionSnapshot?.blockWidths || []).length >= 3 &&

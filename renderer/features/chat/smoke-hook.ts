@@ -1,4 +1,4 @@
-function createChatSmokeHook({ state, view, messagesView }) {
+function createChatSmokeHook({ state, composerState, view, messagesView }) {
   function chatSmokeRenderHookEnabled() {
     try {
       return String(window.localStorage?.getItem('personal-archive:chat-smoke-render-hook') || '').trim() === '1';
@@ -50,6 +50,12 @@ function createChatSmokeHook({ state, view, messagesView }) {
         const box = document.getElementById('chatMessages');
         return {
           threadId: String(state.threadId || ''),
+          threadView: composerState ? { ...composerState.getThreadView() } : null,
+          draft: composerState ? {
+            text: composerState.getDraft().text,
+            attachments: composerState.getDraft().attachments.map((row) => ({ id: row.clientId, name: row.name, kind: row.kind })),
+            revision: composerState.getDraft().revision
+          } : null,
           messageCount: Array.isArray(state.messages) ? state.messages.length : 0,
           articleCount: box?.querySelectorAll('article.message').length || 0,
           sourceStripCount: box?.querySelectorAll('[data-chat-source-strip]').length || 0,

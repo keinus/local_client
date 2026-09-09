@@ -37,7 +37,7 @@ function buildPromptResizeExpression() {
       }
 
       async function measurePrompt(view, promptId) {
-        const expectedMaxHeight = promptId === 'chatPrompt' ? '240px' : '400px';
+        const expectedMaxHeight = promptId === 'chatPrompt' ? '240px' : Math.max(64, Math.min(160, innerHeight * 0.17)) + 'px';
         document.querySelector('[data-view="' + view + '"]')?.click();
         await waitFor('view_' + view, () => {
           const panel = document.getElementById('view-' + view);
@@ -82,7 +82,7 @@ function buildPromptResizeExpression() {
           configurable: true,
           get() {
             shortScrollHeightReads += 1;
-            return 160;
+            return 100;
           }
         });
         prompt.value = 'line 1\\nline 2\\nline 3';
@@ -91,7 +91,7 @@ function buildPromptResizeExpression() {
           inputType: 'insertText'
         }));
         await waitFor(promptId + '_short_resize', () => (
-          prompt.style.height === '160px' && prompt.style.overflowY === 'hidden'
+          prompt.style.height === '100px' && prompt.style.overflowY === 'hidden'
         ));
         const shortPrompt = {
           scrollHeightReads: shortScrollHeightReads,
@@ -155,7 +155,7 @@ async function main() {
 
       for (const [surface, snapshot] of Object.entries(result || {})) {
         const row: any = snapshot;
-        const expectedMaxHeight = surface === 'chat' ? '240px' : '400px';
+        const expectedMaxHeight = surface === 'chat' ? '240px' : '160px';
         assert(
           Number(row?.longPrompt?.scrollHeightReads || 0) === 0,
           `${surface} long prompt should skip scrollHeight reads, got ${row?.longPrompt?.scrollHeightReads}`
@@ -177,7 +177,7 @@ async function main() {
           `${surface} short prompt should read scrollHeight once, got ${row?.shortPrompt?.scrollHeightReads}`
         );
         assert(
-          row?.shortPrompt?.height === '160px',
+          row?.shortPrompt?.height === '100px',
           `${surface} short prompt should keep auto-growth, got ${row?.shortPrompt?.height}`
         );
         assert(

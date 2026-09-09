@@ -321,7 +321,7 @@ function buildPasteExpression() {
         image: Boolean(row.querySelector('img')),
         textAttachment: row.classList.contains('text-attachment')
       }));
-      const sourcePolicyUi = { label: document.getElementById('chatSourceModeLabel')?.textContent, checked: document.getElementById('sessionRagEnabled')?.checked, disabled: document.getElementById('sessionRagEnabled')?.disabled };
+      const sourcePolicyUi = { label: document.getElementById('chatSourceModeLabel')?.textContent, checked: document.getElementById('sessionRagEnabled')?.checked, disabled: document.getElementById('sessionRagEnabled')?.disabled, hidden: document.getElementById('sessionRagEnabled')?.hidden };
       const streamToggleAfterPaste = document.getElementById('sessionStream');
       if (streamToggleAfterPaste && streamToggleAfterPaste.checked) {
         streamToggleAfterPaste.click();
@@ -705,7 +705,7 @@ async function main() {
       await client.send('Runtime.enable');
       const result: any = await client.evaluate(buildPasteExpression());
       assert(result?.ok === true, 'expected paste result');
-      assert(result.sourcePolicyUi?.label === '첨부 자료로 답변' && result.sourcePolicyUi?.checked === false && result.sourcePolicyUi?.disabled === true, 'attachment source label and disabled knowledge toggle must match backend policy');
+      assert(result.sourcePolicyUi?.label === '사용 자료: 첨부 2개' && result.sourcePolicyUi?.checked === false && result.sourcePolicyUi?.disabled === true && result.sourcePolicyUi?.hidden === true, 'attachment source label and hidden knowledge toggle must match backend policy: ' + JSON.stringify(result));
       assert(result.prevented === true, 'paste handler should prevent default when files are attached');
       assert(result.chipCount === 2, `expected 2 attachment chips, got ${result.chipCount}: ${result.chipText}; notice=${result.notice}`);
       assert(result.imageChips === 1, `expected 1 pasted image chip, got ${result.imageChips}: ${result.chipText}; notice=${result.notice}`);

@@ -1,4 +1,5 @@
 const { createAgenticTranscript } = require('./transcript');
+const { createAgenticComposerState } = require('./composer-state');
 const { createAgenticWorkspace, createAgenticThreadId } = require('./workspace');
 const { createAgenticGit } = require('./git');
 const { createAgenticTranscriptView } = require('./transcript-view');
@@ -77,6 +78,7 @@ function createAgenticFeature(dependencies: any = {}) {
   let controller;
   let sshSheet;
   let sshEventsBound = false;
+  const composerState = createAgenticComposerState({ state });
 
   const transcript = createAgenticTranscript({
     state,
@@ -104,6 +106,7 @@ function createAgenticFeature(dependencies: any = {}) {
 
   const historyView = createAgenticHistoryView({
     state,
+    composerState,
     esc,
     escAttr,
     runIdValue: transcript.agenticRunIdValue,
@@ -134,6 +137,8 @@ function createAgenticFeature(dependencies: any = {}) {
 
   workspace = createAgenticWorkspace({
     state,
+    composerState,
+    capturePrompt: () => view?.capturePrompt?.(),
     transcript,
     modelService,
     storage: {
@@ -187,6 +192,7 @@ function createAgenticFeature(dependencies: any = {}) {
 
   view = createAgenticView({
     state,
+    composerState,
     transcript,
     transcriptView,
     git,
@@ -209,6 +215,7 @@ function createAgenticFeature(dependencies: any = {}) {
 
   controller = createAgenticRunController({
     state,
+    composerState,
     transcript,
     transcriptView,
     workspace,
@@ -284,10 +291,17 @@ function createAgenticFeature(dependencies: any = {}) {
   });
 
   const actions = {
+    capturePrompt: view.capturePrompt,
+    finishComposition: view.finishComposition,
+    selectRun: workspace.selectRun,
+    selectDraft: workspace.selectDraft,
+    setComposerExpanded: view.setComposerExpanded,
+    setAttachmentPanelOpen: view.setAttachmentPanelOpen,
     handleLazyDetailsToggle: transcriptView.handleLazyDetailsToggle,
     handleApprovalClick: controller.handleApprovalClick,
     selectCenterView,
     resetOutputScrollState: transcriptView.resetOutputScrollState,
+    jumpToResult: transcriptView.jumpToResult,
     render: view.render,
     renderAgenticHistoryListMount: view.renderHistoryListMount,
     openSelectedAgenticWorkspace: workspace.openSelectedAgenticWorkspace,

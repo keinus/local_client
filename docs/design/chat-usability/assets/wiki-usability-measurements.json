@@ -1,0 +1,507 @@
+{
+  "checks": [
+    "Two themes × four viewports: visible footer, preview, focus entry, Tab cycle and Escape restoration",
+    "Real Electron zoom at 125% and 150%: visible footer and scrollable fields at 1440×900 and 1280×720",
+    "Real isolated Wiki source, Markdown/preview sync, field validation, failed-save retention, retry and persisted document",
+    "Ten further open/close cycles leave no dialog, inert background or renderer errors",
+    "Deferred dialog ports: stale lookup/save, duplicate save, selected source metadata, split-required retention and navigation cleanup"
+  ],
+  "measurements": [
+    {
+      "theme": "dark",
+      "width": 1440,
+      "height": 900,
+      "card": {
+        "x": 260,
+        "y": 16,
+        "width": 920,
+        "height": 868,
+        "bottom": 884,
+        "right": 1180
+      },
+      "body": {
+        "x": 279,
+        "y": 137.09375,
+        "width": 882,
+        "height": 662.90625,
+        "bottom": 800,
+        "right": 1161
+      },
+      "footer": {
+        "x": 279,
+        "y": 812,
+        "width": 882,
+        "height": 53,
+        "bottom": 865,
+        "right": 1161
+      },
+      "save": {
+        "x": 988.78125,
+        "y": 825,
+        "width": 172.21875,
+        "height": 40,
+        "bottom": 865,
+        "right": 1161
+      },
+      "focus": "chatWikiDraftHeading",
+      "overflow": false
+    },
+    {
+      "theme": "dark",
+      "width": 1280,
+      "height": 720,
+      "card": {
+        "x": 180,
+        "y": 16,
+        "width": 920,
+        "height": 688,
+        "bottom": 704,
+        "right": 1100
+      },
+      "body": {
+        "x": 199,
+        "y": 137.09375,
+        "width": 882,
+        "height": 482.90625,
+        "bottom": 620,
+        "right": 1081
+      },
+      "footer": {
+        "x": 199,
+        "y": 632,
+        "width": 882,
+        "height": 53,
+        "bottom": 685,
+        "right": 1081
+      },
+      "save": {
+        "x": 908.78125,
+        "y": 645,
+        "width": 172.21875,
+        "height": 40,
+        "bottom": 685,
+        "right": 1081
+      },
+      "focus": "chatWikiDraftHeading",
+      "overflow": false
+    },
+    {
+      "theme": "dark",
+      "width": 1920,
+      "height": 1080,
+      "card": {
+        "x": 500,
+        "y": 16,
+        "width": 920,
+        "height": 1048,
+        "bottom": 1064,
+        "right": 1420
+      },
+      "body": {
+        "x": 519,
+        "y": 137.09375,
+        "width": 882,
+        "height": 842.90625,
+        "bottom": 980,
+        "right": 1401
+      },
+      "footer": {
+        "x": 519,
+        "y": 992,
+        "width": 882,
+        "height": 53,
+        "bottom": 1045,
+        "right": 1401
+      },
+      "save": {
+        "x": 1228.78125,
+        "y": 1005,
+        "width": 172.21875,
+        "height": 40,
+        "bottom": 1045,
+        "right": 1401
+      },
+      "focus": "chatWikiDraftHeading",
+      "overflow": false
+    },
+    {
+      "theme": "dark",
+      "width": 390,
+      "height": 844,
+      "card": {
+        "x": 16,
+        "y": 16,
+        "width": 358,
+        "height": 812,
+        "bottom": 828,
+        "right": 374
+      },
+      "body": {
+        "x": 29,
+        "y": 183.09375,
+        "width": 332,
+        "height": 510.90625,
+        "bottom": 694,
+        "right": 361
+      },
+      "footer": {
+        "x": 29,
+        "y": 706,
+        "width": 332,
+        "height": 109,
+        "bottom": 815,
+        "right": 361
+      },
+      "save": {
+        "x": 29,
+        "y": 775,
+        "width": 332,
+        "height": 40,
+        "bottom": 815,
+        "right": 361
+      },
+      "focus": "chatWikiDraftHeading",
+      "overflow": false
+    },
+    {
+      "theme": "light",
+      "width": 1440,
+      "height": 900,
+      "card": {
+        "x": 260,
+        "y": 16,
+        "width": 920,
+        "height": 868,
+        "bottom": 884,
+        "right": 1180
+      },
+      "body": {
+        "x": 279,
+        "y": 137.09375,
+        "width": 882,
+        "height": 662.90625,
+        "bottom": 800,
+        "right": 1161
+      },
+      "footer": {
+        "x": 279,
+        "y": 812,
+        "width": 882,
+        "height": 53,
+        "bottom": 865,
+        "right": 1161
+      },
+      "save": {
+        "x": 988.78125,
+        "y": 825,
+        "width": 172.21875,
+        "height": 40,
+        "bottom": 865,
+        "right": 1161
+      },
+      "focus": "chatWikiDraftHeading",
+      "overflow": false
+    },
+    {
+      "theme": "light",
+      "width": 1280,
+      "height": 720,
+      "card": {
+        "x": 180,
+        "y": 16,
+        "width": 920,
+        "height": 688,
+        "bottom": 704,
+        "right": 1100
+      },
+      "body": {
+        "x": 199,
+        "y": 137.09375,
+        "width": 882,
+        "height": 482.90625,
+        "bottom": 620,
+        "right": 1081
+      },
+      "footer": {
+        "x": 199,
+        "y": 632,
+        "width": 882,
+        "height": 53,
+        "bottom": 685,
+        "right": 1081
+      },
+      "save": {
+        "x": 908.78125,
+        "y": 645,
+        "width": 172.21875,
+        "height": 40,
+        "bottom": 685,
+        "right": 1081
+      },
+      "focus": "chatWikiDraftHeading",
+      "overflow": false
+    },
+    {
+      "theme": "light",
+      "width": 1920,
+      "height": 1080,
+      "card": {
+        "x": 500,
+        "y": 16,
+        "width": 920,
+        "height": 1048,
+        "bottom": 1064,
+        "right": 1420
+      },
+      "body": {
+        "x": 519,
+        "y": 137.09375,
+        "width": 882,
+        "height": 842.90625,
+        "bottom": 980,
+        "right": 1401
+      },
+      "footer": {
+        "x": 519,
+        "y": 992,
+        "width": 882,
+        "height": 53,
+        "bottom": 1045,
+        "right": 1401
+      },
+      "save": {
+        "x": 1228.78125,
+        "y": 1005,
+        "width": 172.21875,
+        "height": 40,
+        "bottom": 1045,
+        "right": 1401
+      },
+      "focus": "chatWikiDraftHeading",
+      "overflow": false
+    },
+    {
+      "theme": "light",
+      "width": 390,
+      "height": 844,
+      "card": {
+        "x": 16,
+        "y": 16,
+        "width": 358,
+        "height": 812,
+        "bottom": 828,
+        "right": 374
+      },
+      "body": {
+        "x": 29,
+        "y": 183.09375,
+        "width": 332,
+        "height": 510.90625,
+        "bottom": 694,
+        "right": 361
+      },
+      "footer": {
+        "x": 29,
+        "y": 706,
+        "width": 332,
+        "height": 109,
+        "bottom": 815,
+        "right": 361
+      },
+      "save": {
+        "x": 29,
+        "y": 775,
+        "width": 332,
+        "height": 40,
+        "bottom": 815,
+        "right": 361
+      },
+      "focus": "chatWikiDraftHeading",
+      "overflow": false
+    },
+    {
+      "zoom": 1.25,
+      "width": 1440,
+      "height": 900,
+      "viewportSize": {
+        "width": 1152,
+        "height": 720,
+        "ratio": 1.25
+      },
+      "card": {
+        "x": 116,
+        "y": 16,
+        "width": 920,
+        "height": 688,
+        "bottom": 704,
+        "right": 1036
+      },
+      "body": {
+        "x": 134.8000030517578,
+        "y": 136.6999969482422,
+        "width": 882.4000244140625,
+        "height": 483.70001220703125,
+        "bottom": 620.4000091552734,
+        "right": 1017.2000274658203
+      },
+      "footer": {
+        "x": 134.8000030517578,
+        "y": 632.4000244140625,
+        "width": 882.4000244140625,
+        "height": 52.79999923706055,
+        "bottom": 685.200023651123,
+        "right": 1017.2000274658203
+      },
+      "save": {
+        "x": 845.3875122070312,
+        "y": 645.2000122070312,
+        "width": 171.8125,
+        "height": 40,
+        "bottom": 685.2000122070312,
+        "right": 1017.2000122070312
+      },
+      "focus": "chatWikiDraftHeading",
+      "overflow": false
+    },
+    {
+      "zoom": 1.5,
+      "width": 1440,
+      "height": 900,
+      "viewportSize": {
+        "width": 960,
+        "height": 600,
+        "ratio": 1.5
+      },
+      "card": {
+        "x": 20,
+        "y": 16,
+        "width": 920,
+        "height": 568,
+        "bottom": 584,
+        "right": 940
+      },
+      "body": {
+        "x": 38.66666793823242,
+        "y": 188.42709350585938,
+        "width": 882.6666870117188,
+        "height": 312.2395935058594,
+        "bottom": 500.66668701171875,
+        "right": 921.3333549499512
+      },
+      "footer": {
+        "x": 38.66666793823242,
+        "y": 512.6666870117188,
+        "width": 882.6666870117188,
+        "height": 52.66666793823242,
+        "bottom": 565.3333549499512,
+        "right": 921.3333549499512
+      },
+      "save": {
+        "x": 749.78125,
+        "y": 525.3333740234375,
+        "width": 171.55209350585938,
+        "height": 40,
+        "bottom": 565.3333740234375,
+        "right": 921.3333435058594
+      },
+      "focus": "chatWikiDraftHeading",
+      "overflow": false
+    },
+    {
+      "zoom": 1.25,
+      "width": 1280,
+      "height": 720,
+      "viewportSize": {
+        "width": 1024,
+        "height": 576,
+        "ratio": 1.25
+      },
+      "card": {
+        "x": 52,
+        "y": 16,
+        "width": 920,
+        "height": 544,
+        "bottom": 560,
+        "right": 972
+      },
+      "body": {
+        "x": 70.80000305175781,
+        "y": 188.6999969482422,
+        "width": 882.4000244140625,
+        "height": 287.70001220703125,
+        "bottom": 476.40000915527344,
+        "right": 953.2000274658203
+      },
+      "footer": {
+        "x": 70.80000305175781,
+        "y": 488.3999938964844,
+        "width": 882.4000244140625,
+        "height": 52.79999923706055,
+        "bottom": 541.1999931335449,
+        "right": 953.2000274658203
+      },
+      "save": {
+        "x": 781.3875122070312,
+        "y": 501.20001220703125,
+        "width": 171.8125,
+        "height": 40,
+        "bottom": 541.2000122070312,
+        "right": 953.2000122070312
+      },
+      "focus": "chatWikiDraftHeading",
+      "overflow": false
+    },
+    {
+      "zoom": 1.5,
+      "width": 1280,
+      "height": 720,
+      "viewportSize": {
+        "width": 853,
+        "height": 480,
+        "ratio": 1.5
+      },
+      "card": {
+        "x": 16,
+        "y": 16,
+        "width": 821.3333740234375,
+        "height": 448,
+        "bottom": 464,
+        "right": 837.3333740234375
+      },
+      "body": {
+        "x": 34.66666793823242,
+        "y": 188.42709350585938,
+        "width": 784,
+        "height": 192.23959350585938,
+        "bottom": 380.66668701171875,
+        "right": 818.6666679382324
+      },
+      "footer": {
+        "x": 34.66666793823242,
+        "y": 392.66668701171875,
+        "width": 784,
+        "height": 52.66666793823242,
+        "bottom": 445.3333549499512,
+        "right": 818.6666679382324
+      },
+      "save": {
+        "x": 647.1146240234375,
+        "y": 405.3333435058594,
+        "width": 171.55209350585938,
+        "height": 40,
+        "bottom": 445.3333435058594,
+        "right": 818.6667175292969
+      },
+      "focus": "chatWikiDraftHeading",
+      "overflow": false
+    },
+    {
+      "saved": {
+        "path": "wiki/chat/usability-reviewed.md",
+        "title": "직접 검토한 답변",
+        "managementMode": "human_curated",
+        "sourceLinks": []
+      }
+    }
+  ]
+}

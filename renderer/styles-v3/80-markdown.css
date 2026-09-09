@@ -422,6 +422,21 @@
   background: transparent;
 }
 
+/* Syntax tokens retain their meaning on both code surfaces. */
+.markdown-pre { --code-keyword: #ffb4bc; --code-string: #9be0ba; --code-title: #a8cfff; --code-number: #ffcc99; --code-type: #e4cc83; --code-comment: #a6b4c6; }
+:root[data-theme='light'] .markdown-pre { color: #24292f; background: #f6f8fa; --code-keyword: #a91e2c; --code-string: #116b43; --code-title: #0756a5; --code-number: #853800; --code-type: #775500; --code-comment: #59636e; }
+.markdown-pre :is(.hljs-comment, .hljs-quote) { color: var(--code-comment); }
+.markdown-pre :is(.hljs-keyword, .hljs-selector-tag, .hljs-subst) { color: var(--code-keyword); }
+.markdown-pre :is(.hljs-string, .hljs-doctag, .hljs-template-tag, .hljs-template-variable) { color: var(--code-string); }
+.markdown-pre :is(.hljs-title, .hljs-section, .hljs-attribute, .hljs-name, .hljs-tag) { color: var(--code-title); }
+.markdown-pre :is(.hljs-number, .hljs-literal, .hljs-symbol, .hljs-bullet) { color: var(--code-number); }
+.markdown-pre :is(.hljs-built_in, .hljs-type, .hljs-variable, .hljs-regexp) { color: var(--code-type); }
+.markdown-code-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; }
+.markdown-code-actions button { min-height: 30px; padding: 4px 8px; border: 1px solid var(--v3-line); background: transparent; color: var(--v3-text-soft); font-size: 12px; }
+.markdown-code-actions button[aria-pressed='true'] { color: var(--v3-accent-strong); background: var(--v3-accent-soft); border-color: var(--v3-accent-strong); }
+.markdown-code-shell.is-wrapped .markdown-pre, .markdown-code-shell.is-wrapped .markdown-pre code { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+#view-workspace .markdown-pre { font-size: 13px; line-height: 1.6; }
+
 .markdown-table-wrap {
   max-width: 100%;
   margin: 4px auto var(--chat-block-gap) 0;
@@ -1008,40 +1023,7 @@
   background: var(--v3-accent-soft);
 }
 
-/* Focused Canvas message alignment and local source anatomy. */
-#view-workspace #chatMessages > .message {
-  width: min(100%, var(--assistant-message-max-width));
-  max-width: var(--assistant-message-max-width);
-  margin-inline: auto;
-  border-bottom: 0;
-  padding: 18px 0 30px;
-}
-
-#view-workspace #chatMessages > .message.assistant .message-body > * {
-  width: min(100%, var(--markdown-prose-max-width));
-  max-width: var(--markdown-prose-max-width);
-  margin-inline: auto;
-}
-
-#view-workspace #chatMessages > .message.assistant .message-meta,
-#view-workspace #chatMessages > .message.assistant .message-footer,
-#view-workspace #chatMessages > .message.assistant .chat-source-strip {
-  width: min(100%, var(--markdown-prose-max-width));
-  max-width: var(--markdown-prose-max-width);
-  margin-inline: auto;
-}
-
-#view-workspace #chatMessages > .message.user {
-  width: min(100%, var(--user-message-max-width));
-  max-width: var(--user-message-max-width);
-  margin-left: auto;
-  margin-right: max(0px, calc((100% - var(--assistant-message-max-width)) / 2));
-  border-color: var(--v3-line-strong);
-  border-radius: var(--v3-radius-md);
-  padding: 14px 16px;
-  background: var(--v3-accent-soft);
-}
-
+/* Local source anatomy; Chat reading geometry is owned by 40-chat.css. */
 #view-workspace .message-footer {
   justify-content: flex-start;
   gap: 6px;
@@ -1193,3 +1175,9 @@
   color: var(--primary-foreground);
   background-color: var(--v3-warning);
 }
+
+/* Keep Agentic prose aligned with the composer at every desktop width. */
+#view-agentic .agentic-answer-viewer { --agentic-conversation-max-width: 1000px; }
+#view-agentic .agentic-messages > .message { padding-inline: 12px; }
+#view-agentic .agentic-segment-text .markdown-document { max-width: 960px; margin-inline: 0; }
+#view-agentic .agentic-live-output .markdown-body { font-size: var(--chat-prose-size, 16px); line-height: 1.72; }

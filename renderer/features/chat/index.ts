@@ -5,6 +5,7 @@ const { createChatView } = require('./view');
 const { createChatController } = require('./controller');
 const { bindChatEvents } = require('./events');
 const { createChatSmokeHook } = require('./smoke-hook');
+const { createChatComposerState } = require('./composer-state');
 
 function createChatFeature({
   state,
@@ -21,6 +22,7 @@ function createChatFeature({
   let view = null;
   let controller = null;
   let eventsBound = false;
+  const composerState = createChatComposerState({ state });
 
   const history = createChatHistory({
     state,
@@ -39,6 +41,7 @@ function createChatFeature({
 
   const messagesView = createChatMessagesView({
     state,
+    composerState,
     history,
     rag,
     modelService,
@@ -61,6 +64,7 @@ function createChatFeature({
 
   controller = createChatController({
     state,
+    composerState,
     getAppApi,
     modelService,
     history,
@@ -78,15 +82,20 @@ function createChatFeature({
       renderModelSelect: (...args) => view.renderModelSelect(...args),
       resizeWorkspacePrompt: (...args) => view.resizeWorkspacePrompt(...args),
       renderChatAttachmentPreview: (...args) => view.renderChatAttachmentPreview(...args),
-      scheduleWorkspaceConversationRender: (...args) => view.scheduleWorkspaceConversationRender(...args)
+      scheduleWorkspaceConversationRender: (...args) => view.scheduleWorkspaceConversationRender(...args),
+      captureWorkspaceDraft: (...args) => view.captureWorkspaceDraft(...args),
+      restoreWorkspaceDraft: (...args) => view.restoreWorkspaceDraft(...args),
+      setComposerExpanded: (...args) => view.setComposerExpanded(...args),
+      setWorkspaceConversationRailOpen: (...args) => view.setWorkspaceConversationRailOpen(...args)
     },
     adminPorts,
     agenticPorts,
-    shellPorts: { nextPaintFrame: shellPorts.nextPaintFrame }
+    shellPorts: { nextPaintFrame: shellPorts.nextPaintFrame, setView: shellPorts.setView }
   });
 
   view = createChatView({
     state,
+    composerState,
     modelService,
     history,
     rag,
@@ -97,10 +106,11 @@ function createChatFeature({
     knowledgePorts: { wikiStatCount: knowledgePorts.wikiStatCount },
     jobService
   });
-  const smokeHook = createChatSmokeHook({ state, view, messagesView });
+  const smokeHook = createChatSmokeHook({ state, composerState, view, messagesView });
 
   function renderChatFeature() {
     view.renderWorkspaceModeUi();
+    view.restoreWorkspaceDraft();
   }
 
   return {
@@ -108,7 +118,7 @@ function createChatFeature({
     render: renderChatFeature,
     bindEvents: () => {
       if (eventsBound) return;
-      bindChatEvents({ state, view, controller, history, messagesView, modelService, shellPorts });
+      bindChatEvents({ state, composerState, view, controller, history, messagesView, modelService, shellPorts });
       smokeHook.installSmokeHook();
       eventsBound = true;
     },
@@ -130,6 +140,7 @@ function createChatFeature({
     clearPendingStream: history.clearPendingStream,
     cancel: controller.cancelActiveChat,
     send: controller.sendChat,
+    openDraft: controller.openDraft,
     handleStream: controller.handleChatStream,
     handleCitationClick: messagesView.handleChatCitationClick,
     loadPromptResources: controller.loadPromptResources

@@ -1729,6 +1729,10 @@ function createKnowledgeController({
       ? '이 지식 범위를 조사하고 핵심 사실, 근거, 빠진 연결을 정리해 주세요.'
       : '이 지식에서 핵심 내용을 설명해 주세요.';
     const draft = `${contextLine}\n\n${question || defaultQuestion}`;
+    if (target === 'chat' && !callbacks.openChatDraft?.({ text: draft, origin: 'knowledge' })) {
+      showIngestNotice('Chat으로 이동하지 못했습니다. 진행 중인 응답이나 첨부 처리를 확인하세요. 작성한 질문은 유지됩니다.', 'warning');
+      return false;
+    }
     state.knowledgeQueryDraft = '';
     state.knowledgeHandoffContext = {
       type: state.knowledgeSurface === 'reader' && selected?.path
@@ -1742,9 +1746,6 @@ function createKnowledgeController({
     if (target === 'agentic') {
       state.agenticTaskDraft = draft;
       setView('agentic');
-    } else {
-      state.chatDraft = draft;
-      setView('workspace');
     }
     requestAnimationFrame(() => {
       document.getElementById(target === 'agentic' ? 'agenticTaskPrompt' : 'chatPrompt')?.focus();

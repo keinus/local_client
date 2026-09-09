@@ -352,7 +352,7 @@ function main() {
   assert(/aria-labelledby="agenticCenterTab-changes"/.test(agenticViewSource), 'changes panel label binding missing');
   assert(/aria-labelledby="agenticCenterTab-verification"/.test(agenticViewSource), 'verification panel label binding missing');
   assert(/aria-labelledby="agenticCenterTab-logs"/.test(agenticViewSource), 'command log panel label binding missing');
-  assert(/실시간 활동/.test(runWorkspaceViewSource), 'live activity tab label missing');
+  assert(/결과·대화/.test(runWorkspaceViewSource), 'result and conversation tab label missing');
   assert(/명령 및 로그/.test(runWorkspaceViewSource), 'command and log tab label missing');
   assert(/data-agentic-command-log/.test(runWorkspaceViewSource), 'command and log tab view missing');
   assert(/data-agentic-run-message-role="outcome"/.test(conversationRunSource), 'terminal outcome should append to the conversation transcript');
@@ -408,7 +408,7 @@ function main() {
   assert(/agenticApprovalsLoaded/.test(approvalRowsSource) && /agenticApprovalsRefreshing/.test(approvalRowsSource), 'persisted pending approvals should retire stale event-carried approval rows after refresh');
   assert(/agenticFinalizedApprovalIds/.test(approvalRowsSource), 'locally finalized approvals should not be synthesized again after a decision');
   assert(/function\s+agenticInputBlocked/.test(transcriptSource), 'Agentic run button should use explicit busy/waiting-approval state');
-  assert(/agenticInputBlocked\(run\)/.test(viewSource), 'Agentic run button should stay disabled while the active run is live or waiting for approval');
+  assert(/agenticInputBlocked\(activeRun\)/.test(viewSource), 'Agentic run button should stay disabled while the active run is live or waiting for approval');
   assert(/updateAgenticRun\(runId,\s*\{\s*status:\s*'running'/.test(runEventHandlerSource), 'Agentic progress events should keep active run status running until terminal result arrives');
   assert(/messages chat-messages agentic-messages/.test(answerViewerSource), 'Agentic output should reuse workspace message classes');
   assert(/markdownViewer\(\)\.renderConversation/.test(renderMessagesSource), 'Agentic output should use the injected shared markdown renderer');

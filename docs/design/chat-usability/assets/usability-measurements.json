@@ -1,0 +1,715 @@
+{
+  "checks": [
+    "Two themes × three desktop sizes: 16px body, aligned text, compact question, syntax contrast",
+    "Code copy, wrapping and wide view retain raw content and independent block state",
+    "327-character draft, four attachments and notice fit compact view; expanded editor, native Undo, Chromium IME and thread/screen restoration",
+    "Real local mock provider: success, error and cancel preserve the next draft",
+    "Actual 8KiB/128KiB input with per-thread attachments retained: no text loss or layout overflow; frame timing and heap recorded",
+    "Full attachment panel removal restores policy and focus; suggested questions insert at the draft selection"
+  ],
+  "measurements": [
+    {
+      "theme": "dark",
+      "width": 1280,
+      "height": 720,
+      "thread": {
+        "threadId": "thread-usability-a",
+        "threadView": {
+          "conversationScrollTop": 0,
+          "pinnedToBottom": true,
+          "sourceTab": "conversation"
+        },
+        "draft": {
+          "text": "",
+          "attachments": [],
+          "revision": 0
+        },
+        "messageCount": 2,
+        "articleCount": 2,
+        "sourceStripCount": 0,
+        "modelOptionsError": ""
+      },
+      "text": "",
+      "selection": [
+        0,
+        0,
+        "forward"
+      ],
+      "inputScroll": 0,
+      "conversationScroll": 0,
+      "prompt": {
+        "x": 273,
+        "y": 561.40625,
+        "width": 958,
+        "height": 64,
+        "bottom": 625.40625
+      },
+      "composer": {
+        "x": 252,
+        "y": 548.40625,
+        "width": 1000,
+        "height": 159.59375,
+        "bottom": 708
+      },
+      "answer": {
+        "x": 224,
+        "y": 120,
+        "width": 1056,
+        "height": 428.40625,
+        "bottom": 548.40625
+      },
+      "send": {
+        "x": 1155,
+        "y": 635.40625,
+        "width": 76,
+        "height": 40,
+        "bottom": 675.40625
+      },
+      "prose": {
+        "x": 273,
+        "y": 300.515625,
+        "width": 958,
+        "height": 55.03125,
+        "bottom": 355.546875
+      },
+      "attachments": {
+        "x": 0,
+        "y": 0,
+        "width": 0,
+        "height": 0,
+        "bottom": 0
+      },
+      "bodyOverflow": false
+    },
+    {
+      "theme": "dark",
+      "width": 1440,
+      "height": 900,
+      "thread": {
+        "threadId": "thread-usability-a",
+        "threadView": {
+          "conversationScrollTop": 0,
+          "pinnedToBottom": true,
+          "sourceTab": "conversation"
+        },
+        "draft": {
+          "text": "",
+          "attachments": [],
+          "revision": 0
+        },
+        "messageCount": 2,
+        "articleCount": 2,
+        "sourceStripCount": 0,
+        "modelOptionsError": ""
+      },
+      "text": "",
+      "selection": [
+        0,
+        0,
+        "forward"
+      ],
+      "inputScroll": 0,
+      "conversationScroll": 0,
+      "prompt": {
+        "x": 353,
+        "y": 731,
+        "width": 958,
+        "height": 64,
+        "bottom": 795
+      },
+      "composer": {
+        "x": 332,
+        "y": 718,
+        "width": 1000,
+        "height": 162,
+        "bottom": 880
+      },
+      "answer": {
+        "x": 224,
+        "y": 120,
+        "width": 1216,
+        "height": 598,
+        "bottom": 718
+      },
+      "send": {
+        "x": 1235,
+        "y": 805,
+        "width": 76,
+        "height": 40,
+        "bottom": 845
+      },
+      "prose": {
+        "x": 353,
+        "y": 300.515625,
+        "width": 958,
+        "height": 55.03125,
+        "bottom": 355.546875
+      },
+      "attachments": {
+        "x": 0,
+        "y": 0,
+        "width": 0,
+        "height": 0,
+        "bottom": 0
+      },
+      "bodyOverflow": false
+    },
+    {
+      "theme": "dark",
+      "width": 1920,
+      "height": 1080,
+      "thread": {
+        "threadId": "thread-usability-a",
+        "threadView": {
+          "conversationScrollTop": 0,
+          "pinnedToBottom": true,
+          "sourceTab": "conversation"
+        },
+        "draft": {
+          "text": "",
+          "attachments": [],
+          "revision": 0
+        },
+        "messageCount": 2,
+        "articleCount": 2,
+        "sourceStripCount": 0,
+        "modelOptionsError": ""
+      },
+      "text": "",
+      "selection": [
+        0,
+        0,
+        "forward"
+      ],
+      "inputScroll": 0,
+      "conversationScroll": 0,
+      "prompt": {
+        "x": 593,
+        "y": 911,
+        "width": 958,
+        "height": 64,
+        "bottom": 975
+      },
+      "composer": {
+        "x": 572,
+        "y": 898,
+        "width": 1000,
+        "height": 162,
+        "bottom": 1060
+      },
+      "answer": {
+        "x": 224,
+        "y": 138,
+        "width": 1696,
+        "height": 760,
+        "bottom": 898
+      },
+      "send": {
+        "x": 1475,
+        "y": 985,
+        "width": 76,
+        "height": 40,
+        "bottom": 1025
+      },
+      "prose": {
+        "x": 593,
+        "y": 318.515625,
+        "width": 958,
+        "height": 55.03125,
+        "bottom": 373.546875
+      },
+      "attachments": {
+        "x": 0,
+        "y": 0,
+        "width": 0,
+        "height": 0,
+        "bottom": 0
+      },
+      "bodyOverflow": false
+    },
+    {
+      "theme": "dark",
+      "palette": [
+        {
+          "name": "keyword",
+          "color": "rgb(255, 180, 188)",
+          "contrast": 10.726420939005255
+        },
+        {
+          "name": "string",
+          "color": "rgb(155, 224, 186)",
+          "contrast": 11.80564120276972
+        },
+        {
+          "name": "comment",
+          "color": "rgb(166, 180, 198)",
+          "contrast": 8.546837232204732
+        },
+        {
+          "name": "number",
+          "color": "rgb(255, 204, 153)",
+          "contrast": 12.306614683331118
+        }
+      ]
+    },
+    {
+      "theme": "light",
+      "width": 1280,
+      "height": 720,
+      "thread": {
+        "threadId": "thread-usability-a",
+        "threadView": {
+          "conversationScrollTop": 0,
+          "pinnedToBottom": true,
+          "sourceTab": "conversation"
+        },
+        "draft": {
+          "text": "",
+          "attachments": [],
+          "revision": 0
+        },
+        "messageCount": 2,
+        "articleCount": 2,
+        "sourceStripCount": 0,
+        "modelOptionsError": ""
+      },
+      "text": "",
+      "selection": [
+        0,
+        0,
+        "forward"
+      ],
+      "inputScroll": 0,
+      "conversationScroll": 0,
+      "prompt": {
+        "x": 273,
+        "y": 561.40625,
+        "width": 958,
+        "height": 64,
+        "bottom": 625.40625
+      },
+      "composer": {
+        "x": 252,
+        "y": 548.40625,
+        "width": 1000,
+        "height": 159.59375,
+        "bottom": 708
+      },
+      "answer": {
+        "x": 224,
+        "y": 120,
+        "width": 1056,
+        "height": 428.40625,
+        "bottom": 548.40625
+      },
+      "send": {
+        "x": 1155,
+        "y": 635.40625,
+        "width": 76,
+        "height": 40,
+        "bottom": 675.40625
+      },
+      "prose": {
+        "x": 273,
+        "y": 300.515625,
+        "width": 958,
+        "height": 55.03125,
+        "bottom": 355.546875
+      },
+      "attachments": {
+        "x": 0,
+        "y": 0,
+        "width": 0,
+        "height": 0,
+        "bottom": 0
+      },
+      "bodyOverflow": false
+    },
+    {
+      "theme": "light",
+      "width": 1440,
+      "height": 900,
+      "thread": {
+        "threadId": "thread-usability-a",
+        "threadView": {
+          "conversationScrollTop": 0,
+          "pinnedToBottom": true,
+          "sourceTab": "conversation"
+        },
+        "draft": {
+          "text": "",
+          "attachments": [],
+          "revision": 0
+        },
+        "messageCount": 2,
+        "articleCount": 2,
+        "sourceStripCount": 0,
+        "modelOptionsError": ""
+      },
+      "text": "",
+      "selection": [
+        0,
+        0,
+        "forward"
+      ],
+      "inputScroll": 0,
+      "conversationScroll": 0,
+      "prompt": {
+        "x": 353,
+        "y": 731,
+        "width": 958,
+        "height": 64,
+        "bottom": 795
+      },
+      "composer": {
+        "x": 332,
+        "y": 718,
+        "width": 1000,
+        "height": 162,
+        "bottom": 880
+      },
+      "answer": {
+        "x": 224,
+        "y": 120,
+        "width": 1216,
+        "height": 598,
+        "bottom": 718
+      },
+      "send": {
+        "x": 1235,
+        "y": 805,
+        "width": 76,
+        "height": 40,
+        "bottom": 845
+      },
+      "prose": {
+        "x": 353,
+        "y": 300.515625,
+        "width": 958,
+        "height": 55.03125,
+        "bottom": 355.546875
+      },
+      "attachments": {
+        "x": 0,
+        "y": 0,
+        "width": 0,
+        "height": 0,
+        "bottom": 0
+      },
+      "bodyOverflow": false
+    },
+    {
+      "theme": "light",
+      "width": 1920,
+      "height": 1080,
+      "thread": {
+        "threadId": "thread-usability-a",
+        "threadView": {
+          "conversationScrollTop": 0,
+          "pinnedToBottom": true,
+          "sourceTab": "conversation"
+        },
+        "draft": {
+          "text": "",
+          "attachments": [],
+          "revision": 0
+        },
+        "messageCount": 2,
+        "articleCount": 2,
+        "sourceStripCount": 0,
+        "modelOptionsError": ""
+      },
+      "text": "",
+      "selection": [
+        0,
+        0,
+        "forward"
+      ],
+      "inputScroll": 0,
+      "conversationScroll": 0,
+      "prompt": {
+        "x": 593,
+        "y": 911,
+        "width": 958,
+        "height": 64,
+        "bottom": 975
+      },
+      "composer": {
+        "x": 572,
+        "y": 898,
+        "width": 1000,
+        "height": 162,
+        "bottom": 1060
+      },
+      "answer": {
+        "x": 224,
+        "y": 138,
+        "width": 1696,
+        "height": 760,
+        "bottom": 898
+      },
+      "send": {
+        "x": 1475,
+        "y": 985,
+        "width": 76,
+        "height": 40,
+        "bottom": 1025
+      },
+      "prose": {
+        "x": 593,
+        "y": 318.515625,
+        "width": 958,
+        "height": 55.03125,
+        "bottom": 373.546875
+      },
+      "attachments": {
+        "x": 0,
+        "y": 0,
+        "width": 0,
+        "height": 0,
+        "bottom": 0
+      },
+      "bodyOverflow": false
+    },
+    {
+      "theme": "light",
+      "palette": [
+        {
+          "name": "keyword",
+          "color": "rgb(169, 30, 44)",
+          "contrast": 6.780816005590565
+        },
+        {
+          "name": "string",
+          "color": "rgb(17, 107, 67)",
+          "contrast": 6.149061046556291
+        },
+        {
+          "name": "comment",
+          "color": "rgb(89, 99, 110)",
+          "contrast": 5.743198270382528
+        },
+        {
+          "name": "number",
+          "color": "rgb(133, 56, 0)",
+          "contrast": 7.696495625706258
+        }
+      ]
+    },
+    {
+      "combined": true,
+      "width": 1280,
+      "height": 720,
+      "thread": {
+        "threadId": "thread-usability-a",
+        "threadView": {
+          "conversationScrollTop": 590,
+          "pinnedToBottom": false,
+          "sourceTab": "conversation"
+        },
+        "draft": {
+          "text": "1. 결과와 첨부를 확인해요.   \n2. 결과와 첨부를 확인해요.   \n3. 결과와 첨부를 확인해요.   \n4. 결과와 첨부를 확인해요.   \n5. 결과와 첨부를 확인해요.   \n6. 결과와 첨부를 확인해요.   \n7. 결과와 첨부를 확인해요.   \n8. 결과와 첨부를 확인해요.   \n9. 결과와 첨부를 확인해요.   \n10. 결과와 첨부를 확인해요.  \n11. 결과와 첨부를 확인해요.  \n12. 결과와 첨부를 확인해요.  \n13. 결과와 첨부를 확인해요.  \n14. 결과와 첨부를 확인해요.  \n15. 결과와 첨부를 확인해요.  \n16. 결과와 첨부를 확인해요.          ",
+          "attachments": [
+            {
+              "id": "attachment-1-0-pvphe1whtib",
+              "name": "review-note.txt",
+              "kind": "text"
+            },
+            {
+              "id": "attachment-2-0-so1j0qjmuj",
+              "name": "sample.ts",
+              "kind": "text"
+            },
+            {
+              "id": "attachment-2-1-5lez2x2sgvm",
+              "name": "notes.md",
+              "kind": "text"
+            },
+            {
+              "id": "attachment-2-2-pwmhbk4iqdj",
+              "name": "extra.txt",
+              "kind": "text"
+            }
+          ],
+          "revision": 5
+        },
+        "messageCount": 2,
+        "articleCount": 2,
+        "sourceStripCount": 0,
+        "modelOptionsError": ""
+      },
+      "text": "1. 결과와 첨부를 확인해요.   \n2. 결과와 첨부를 확인해요.   \n3. 결과와 첨부를 확인해요.   \n4. 결과와 첨부를 확인해요.   \n5. 결과와 첨부를 확인해요.   \n6. 결과와 첨부를 확인해요.   \n7. 결과와 첨부를 확인해요.   \n8. 결과와 첨부를 확인해요.   \n9. 결과와 첨부를 확인해요.   \n10. 결과와 첨부를 확인해요.  \n11. 결과와 첨부를 확인해요.  \n12. 결과와 첨부를 확인해요.  \n13. 결과와 첨부를 확인해요.  \n14. 결과와 첨부를 확인해요.  \n15. 결과와 첨부를 확인해요.  \n16. 결과와 첨부를 확인해요.          ",
+      "selection": [
+        327,
+        327,
+        "forward"
+      ],
+      "inputScroll": 220,
+      "conversationScroll": 590,
+      "prompt": {
+        "x": 273,
+        "y": 467.40625,
+        "width": 958,
+        "height": 122,
+        "bottom": 589.40625
+      },
+      "composer": {
+        "x": 252,
+        "y": 404.40625,
+        "width": 1000,
+        "height": 303.59375,
+        "bottom": 708
+      },
+      "answer": {
+        "x": 224,
+        "y": 120,
+        "width": 1056,
+        "height": 284.40625,
+        "bottom": 404.40625
+      },
+      "send": {
+        "x": 1155,
+        "y": 635.40625,
+        "width": 76,
+        "height": 40,
+        "bottom": 675.40625
+      },
+      "prose": {
+        "x": 273,
+        "y": -289.484375,
+        "width": 958,
+        "height": 55.03125,
+        "bottom": -234.453125
+      },
+      "attachments": {
+        "x": 273,
+        "y": 417.40625,
+        "width": 958,
+        "height": 44,
+        "bottom": 461.40625
+      },
+      "bodyOverflow": false
+    },
+    {
+      "combined": true,
+      "width": 390,
+      "height": 844,
+      "thread": {
+        "threadId": "thread-usability-a",
+        "threadView": {
+          "conversationScrollTop": 590,
+          "pinnedToBottom": false,
+          "sourceTab": "conversation"
+        },
+        "draft": {
+          "text": "1. 결과와 첨부를 확인해요.   \n2. 결과와 첨부를 확인해요.   \n3. 결과와 첨부를 확인해요.   \n4. 결과와 첨부를 확인해요.   \n5. 결과와 첨부를 확인해요.   \n6. 결과와 첨부를 확인해요.   \n7. 결과와 첨부를 확인해요.   \n8. 결과와 첨부를 확인해요.   \n9. 결과와 첨부를 확인해요.   \n10. 결과와 첨부를 확인해요.  \n11. 결과와 첨부를 확인해요.  \n12. 결과와 첨부를 확인해요.  \n13. 결과와 첨부를 확인해요.  \n14. 결과와 첨부를 확인해요.  \n15. 결과와 첨부를 확인해요.  \n16. 결과와 첨부를 확인해요.          ",
+          "attachments": [
+            {
+              "id": "attachment-1-0-pvphe1whtib",
+              "name": "review-note.txt",
+              "kind": "text"
+            },
+            {
+              "id": "attachment-2-0-so1j0qjmuj",
+              "name": "sample.ts",
+              "kind": "text"
+            },
+            {
+              "id": "attachment-2-1-5lez2x2sgvm",
+              "name": "notes.md",
+              "kind": "text"
+            },
+            {
+              "id": "attachment-2-2-pwmhbk4iqdj",
+              "name": "extra.txt",
+              "kind": "text"
+            }
+          ],
+          "revision": 5
+        },
+        "messageCount": 2,
+        "articleCount": 2,
+        "sourceStripCount": 0,
+        "modelOptionsError": ""
+      },
+      "text": "1. 결과와 첨부를 확인해요.   \n2. 결과와 첨부를 확인해요.   \n3. 결과와 첨부를 확인해요.   \n4. 결과와 첨부를 확인해요.   \n5. 결과와 첨부를 확인해요.   \n6. 결과와 첨부를 확인해요.   \n7. 결과와 첨부를 확인해요.   \n8. 결과와 첨부를 확인해요.   \n9. 결과와 첨부를 확인해요.   \n10. 결과와 첨부를 확인해요.  \n11. 결과와 첨부를 확인해요.  \n12. 결과와 첨부를 확인해요.  \n13. 결과와 첨부를 확인해요.  \n14. 결과와 첨부를 확인해요.  \n15. 결과와 첨부를 확인해요.  \n16. 결과와 첨부를 확인해요.          ",
+      "selection": [
+        327,
+        327,
+        "forward"
+      ],
+      "inputScroll": 220,
+      "conversationScroll": 590,
+      "prompt": {
+        "x": 25,
+        "y": 523.40625,
+        "width": 340,
+        "height": 139,
+        "bottom": 662.40625
+      },
+      "composer": {
+        "x": 12,
+        "y": 460.40625,
+        "width": 366,
+        "height": 371.59375,
+        "bottom": 832
+      },
+      "answer": {
+        "x": 0,
+        "y": 216,
+        "width": 390,
+        "height": 244.40625,
+        "bottom": 460.40625
+      },
+      "send": {
+        "x": 289,
+        "y": 757.40625,
+        "width": 76,
+        "height": 40,
+        "bottom": 797.40625
+      },
+      "prose": {
+        "x": 25,
+        "y": -201.203125,
+        "width": 340,
+        "height": 77.390625,
+        "bottom": -123.8125
+      },
+      "attachments": {
+        "x": 25,
+        "y": 473.40625,
+        "width": 340,
+        "height": 44,
+        "bottom": 517.40625
+      },
+      "bodyOverflow": false
+    },
+    {
+      "largeInput": {
+        "frameTimes": [
+          30.699999928474426,
+          10,
+          25.899999976158142
+        ],
+        "heapBefore": {
+          "usedSize": 8372692,
+          "totalSize": 9310208,
+          "embedderHeapUsedSize": 6107440,
+          "backingStorageSize": 6124193
+        },
+        "heapPeak": {
+          "usedSize": 8405148,
+          "totalSize": 9834496,
+          "embedderHeapUsedSize": 9031760,
+          "backingStorageSize": 6263540
+        },
+        "heapAfter": {
+          "usedSize": 8387492,
+          "totalSize": 9310208,
+          "embedderHeapUsedSize": 5904712,
+          "backingStorageSize": 6124190
+        }
+      }
+    }
+  ]
+}

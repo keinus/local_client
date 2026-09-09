@@ -1,10 +1,12 @@
 function createAgenticThreadId() {
-  return `agentic-${Date.now()}`;
+  return `agentic-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
 function createAgenticWorkspace(dependencies: any = {}) {
   const {
     state,
+    composerState,
+    capturePrompt,
     transcript,
     modelService,
     storage,
@@ -124,6 +126,8 @@ function createAgenticWorkspace(dependencies: any = {}) {
     workspace = workspace && typeof workspace === 'object' ? workspace : {};
     const workspaceId = String(workspace.id || workspace.workspaceId || '').trim();
     if (!workspaceId) return false;
+    capturePrompt?.();
+    composerState?.sync();
     const previousWorkspaceId = String(state.agenticWorkspaceId || '').trim();
     const previousWorkspaceKind = String(state.agenticWorkspaceKind || 'local');
     if (previousWorkspaceId && previousWorkspaceId !== workspaceId && previousWorkspaceKind === 'ssh') {
@@ -131,6 +135,7 @@ function createAgenticWorkspace(dependencies: any = {}) {
     }
     state.agenticRunsRefreshGeneration = Math.max(0, Number(state.agenticRunsRefreshGeneration || 0)) + 1;
     state.agenticWorkspaceId = workspaceId;
+    composerState?.sync();
     state.agenticWorkspaceRootLabel = String(workspace.rootLabel || workspace.root || '').trim();
     state.agenticWorkspaceDisplayName = String(workspace.displayName || workspace.name || state.agenticWorkspaceRootLabel || '').trim();
     state.agenticWorkspacePolicy = workspace.policy && typeof workspace.policy === 'object' ? workspace.policy : null;
@@ -210,30 +215,40 @@ function createAgenticWorkspace(dependencies: any = {}) {
     )) || state.agenticRuns.find((run) => String(run?.status || '').trim().toLowerCase() === 'running');
     const activeId = agenticRunIdValue(runningRun);
     state.agenticRunning = Boolean(activeId);
-    if (activeId && state.agenticRuns.some((run) => agenticRunIdValue(run) === activeId)) {
-      state.agenticSelectedRunId = activeId;
-    } else if (selectedId && state.agenticRuns.some((run) => agenticRunIdValue(run) === selectedId)) {
+    if (selectedId && state.agenticRuns.some((run) => agenticRunIdValue(run) === selectedId)) {
       state.agenticSelectedRunId = selectedId;
-    } else if (autoSelect) {
+    } else if (activeId) {
+      state.agenticSelectedRunId = activeId;
+    } else if (autoSelect && !composerState?.listDrafts().some((draft) => draft.threadId === state.agenticThreadId)) {
       state.agenticSelectedRunId = agenticRunIdValue(state.agenticRuns[0] || null);
     } else {
       state.agenticSelectedRunId = '';
     }
     if (activeId) {
       state.agenticRunId = activeId;
-    } else {
+    } else if (!previousActiveId || !state.agenticRuns.some((run) => agenticRunIdValue(run) === previousActiveId)) {
       state.agenticRunId = state.agenticSelectedRunId;
+    }
+    if (!activeId && state.agenticRunId === state.agenticSelectedRunId) {
+      const selected = selectedAgenticRun();
+      const threadId = agenticRunThreadId(selected);
+      if (threadId && threadId !== state.agenticThreadId) {
+        capturePrompt?.();
+        composerState?.activate(threadId);
+        state.agenticThreadId = threadId;
+      }
     }
     if (options.render !== false) render();
   }
 
   function startNewAgenticConversation() {
-    if (state.agenticRunning) return;
+    if (state.agenticRunning || transcript.agenticInputBlocked?.(activeAgenticRun()) || Number(state.agenticAttachmentPendingCount || 0) > 0) return;
+    capturePrompt?.();
+    composerState?.sync();
     const threadId = createAgenticThreadId();
+    composerState?.activate(threadId);
     state.agenticThreadId = threadId;
-    state.agenticTaskDraft = '';
     state.agenticCommandMenuOpen = false;
-    state.agenticAttachments = [];
     state.agenticRunEvents = [{ type: 'conversation_new', message: threadId }];
     state.agenticRunId = '';
     state.agenticSelectedRunId = '';
@@ -244,7 +259,55 @@ function createAgenticWorkspace(dependencies: any = {}) {
     resetOutputScrollState();
     saveStoredAgenticThreadId(threadId);
     render();
-    void refreshAgenticRuns({ autoSelect: false });
+    const workspaceId = state.agenticWorkspaceId;
+    void refreshAgenticRuns({ autoSelect: false }).catch(() => {
+      if (state.agenticWorkspaceId !== workspaceId) return;
+      state.agenticComposerNotice = '작업 기록을 불러오지 못했습니다. 작성 중인 초안은 유지됩니다.';
+      render();
+    });
+  }
+
+  function selectRun(runId) {
+    if (Number(state.agenticAttachmentPendingCount || 0) > 0) return false;
+    const run = (state.agenticRuns || []).find((row) => agenticRunIdValue(row) === String(runId));
+    if (!run) return false;
+    capturePrompt?.();
+    composerState?.sync();
+    const blocked = state.agenticRunning || transcript.agenticInputBlocked?.(activeAgenticRun());
+    state.agenticSelectedRunId = agenticRunIdValue(run);
+    if (!blocked) {
+      const threadId = agenticRunThreadId(run) || state.agenticThreadId;
+      composerState?.activate(threadId);
+      state.agenticThreadId = threadId;
+      state.agenticRunId = agenticRunIdValue(run);
+      state.agenticModel = agenticThreadModel(threadId) || resolveAgenticModelSelection();
+      saveStoredAgenticThreadId(threadId);
+    }
+    state.agenticTaskInboxOpen = false;
+    state.agenticTaskSearchQuery = '';
+    state.agenticWorkspaceMenuOpen = '';
+    state.agenticComposerExpanded = false;
+    resetOutputScrollState();
+    render({ preserveMessages: false });
+    return true;
+  }
+
+  function selectDraft(threadId) {
+    if (state.agenticRunning || transcript.agenticInputBlocked?.(activeAgenticRun()) || Number(state.agenticAttachmentPendingCount || 0) > 0) return false;
+    if (!composerState?.listDrafts().some((draft) => draft.threadId === threadId)) return false;
+    capturePrompt?.();
+    composerState.activate(threadId);
+    const run = (state.agenticRuns || []).find((row) => agenticRunThreadId(row) === threadId);
+    state.agenticRunId = agenticRunIdValue(run);
+    state.agenticSelectedRunId = state.agenticRunId;
+    state.agenticTaskInboxOpen = false;
+    state.agenticTaskSearchQuery = '';
+    state.agenticComposerExpanded = false;
+    state.agenticModel = agenticThreadModel(threadId) || resolveAgenticModelSelection();
+    saveStoredAgenticThreadId(threadId);
+    resetOutputScrollState();
+    render({ preserveMessages: false });
+    return true;
   }
 
   async function selectAgenticWorkspace(options: any = {}) {
@@ -338,6 +401,8 @@ function createAgenticWorkspace(dependencies: any = {}) {
     applyAgenticWorkspaceSelection,
     refreshAgenticRuns,
     startNewAgenticConversation,
+    selectRun,
+    selectDraft,
     selectAgenticWorkspace,
     openSelectedAgenticWorkspace,
     restoreAgenticWorkspaceSelection

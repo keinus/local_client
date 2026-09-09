@@ -49,12 +49,15 @@ function createAgenticGit(dependencies: any = {}) {
   }
 
   function renderAgenticGitFileRows(status) {
-    const files = Array.isArray(status?.files) ? status.files.slice(0, 12) : [];
+    const files = Array.isArray(status?.files) ? status.files : [];
     if (!files.length) return '<p class="empty-note agentic-git-empty">변경 사항 없음</p>';
     return `
       <div class="agentic-git-file-list">
         ${files.map((file) => {
           const filePath = String(file?.path || '');
+          const pathParts = filePath.split(/[\\/]/);
+          const fileName = pathParts.pop() || filePath;
+          const parentPath = pathParts.join('/');
           const selected = filePath && state.agenticGitDiffPath === filePath;
           const canStage = file.unstaged || file.untracked || !file.staged;
           const canUnstage = file.staged;
@@ -63,12 +66,12 @@ function createAgenticGit(dependencies: any = {}) {
             <div class="agentic-git-file-row ${selected ? 'active' : ''}">
               <button type="button" class="agentic-git-file-path" data-agentic-git-file="${escAttr(filePath)}" title="${escAttr(filePath)}" aria-label="${escAttr(`${file.xy || ''} ${filePath}`.trim())}" aria-current="${selected}">
                 <span>${esc(file.xy || '')}</span>
-                <strong>${esc(filePath)}</strong>
+                <strong>${esc(fileName)}${parentPath ? `<small>${esc(parentPath)}</small>` : ''}</strong>
               </button>
               <div class="agentic-git-file-actions">
-                <button type="button" class="secondary slim-btn" data-agentic-git-action="stage" data-agentic-git-path="${escAttr(filePath)}" ${canStage ? '' : 'disabled'}>+</button>
-                <button type="button" class="secondary slim-btn" data-agentic-git-action="unstage" data-agentic-git-path="${escAttr(filePath)}" ${canUnstage ? '' : 'disabled'}>-</button>
-                <button type="button" class="secondary slim-btn danger" data-agentic-git-action="revert" data-agentic-git-path="${escAttr(filePath)}" ${canRevert ? '' : 'disabled'}>x</button>
+                <button type="button" class="secondary slim-btn" data-agentic-git-action="stage" data-agentic-git-path="${escAttr(filePath)}" aria-label="${escAttr(filePath)} 스테이지" title="스테이지" ${canStage ? '' : 'disabled'}>+</button>
+                <button type="button" class="secondary slim-btn" data-agentic-git-action="unstage" data-agentic-git-path="${escAttr(filePath)}" aria-label="${escAttr(filePath)} 스테이지 해제" title="스테이지 해제" ${canUnstage ? '' : 'disabled'}>−</button>
+                <button type="button" class="secondary slim-btn danger" data-agentic-git-action="revert" data-agentic-git-path="${escAttr(filePath)}" aria-label="${escAttr(filePath)} 변경 되돌리기" title="변경 되돌리기" ${canRevert ? '' : 'disabled'}>↶</button>
               </div>
             </div>
           `;
@@ -132,13 +135,17 @@ function createAgenticGit(dependencies: any = {}) {
     const disabled = !hasWorkspace || state.agenticGitBusy;
     const repoReady = hasWorkspace && Boolean(status) && status?.isRepo !== false && status?.ok !== false;
     const diffText = repoReady && state.agenticGitDiff?.diff
-      ? String(state.agenticGitDiff.diff || '').slice(0, 12000)
+      ? String(state.agenticGitDiff.diff || '')
       : '';
     const diffNotice = repoReady
       ? state.agenticGitDiffPath
         ? `${state.agenticGitScope} · ${state.agenticGitDiffPath}`
         : `${state.agenticGitScope} diff`
       : 'Git 저장소가 확인되면 diff를 표시합니다.';
+    const diffHtml = (diffText || '이 범위에 diff가 없습니다.').split('\n').map((line) => {
+      const kind = line.startsWith('@@') ? 'hunk' : line.startsWith('+') && !line.startsWith('+++') ? 'added' : line.startsWith('-') && !line.startsWith('---') ? 'removed' : 'context';
+      return `<span class="agentic-diff-line ${kind}">${esc(line) || ' '}</span>`;
+    }).join('\n');
     return `
       <section class="agentic-git-view" data-agentic-git-view aria-label="Git 변경 검토">
         <header class="agentic-git-view-head">
@@ -152,23 +159,25 @@ function createAgenticGit(dependencies: any = {}) {
             ${status?.isRepo === false && status?.canInit !== false ? '<button type="button" class="secondary slim-btn danger" data-agentic-git-init>Git 저장소 초기화</button>' : ''}
           ` : `
             <div class="agentic-git-toolbar" aria-label="Git diff 범위">${renderAgenticGitScopeButtons(disabled)}</div>
+            <div class="agentic-git-view-layout">
+              <aside class="agentic-git-files" aria-label="변경 파일">${renderAgenticGitFileRows(status)}</aside>
+              <div class="agentic-git-diff-pane">
+                <div class="agentic-git-diff-head"><span>${esc(diffNotice)}</span>${state.agenticGitDiffPath ? '<button type="button" class="secondary slim-btn" data-agentic-git-file="">모든 파일</button>' : ''}</div>
+                <pre class="agentic-git-diff" tabindex="0" aria-label="코드 변경 내용">${diffHtml}</pre>
+                ${state.agenticGitDiff?.truncated ? '<p class="empty-note">diff가 길어 일부만 표시합니다. 파일을 선택해 범위를 좁히세요.</p>' : ''}
+              </div>
+            </div>
+            <div class="agentic-git-commit-row">
+              <input id="agenticGitCommitMessage" type="text" value="${escAttr(state.agenticGitCommitMessage || '')}" aria-label="커밋 메시지" placeholder="커밋 메시지" ${disabled ? 'disabled' : ''} />
+              <button type="button" class="secondary slim-btn" data-agentic-git-action="commit" ${disabled ? 'disabled' : ''}>Commit</button>
+            </div>
+            <details class="agentic-git-management"><summary>Git 작업 · worktree 관리</summary>
             <div class="agentic-git-actions">
               <button type="button" class="secondary slim-btn" data-agentic-git-action="stage" data-agentic-git-all="true" ${disabled ? 'disabled' : ''}>Stage all</button>
               <button type="button" class="secondary slim-btn" data-agentic-git-action="unstage" data-agentic-git-all="true" ${disabled ? 'disabled' : ''}>Unstage all</button>
               <button type="button" class="secondary slim-btn danger" data-agentic-git-action="revert" data-agentic-git-all="true" ${disabled ? 'disabled' : ''}>Revert all</button>
               <button type="button" class="secondary slim-btn" data-agentic-git-action="push" ${disabled ? 'disabled' : ''}>Push</button>
               <button type="button" class="secondary slim-btn" data-agentic-git-action="create_pr" ${disabled ? 'disabled' : ''}>PR</button>
-            </div>
-            <div class="agentic-git-commit-row">
-              <input id="agenticGitCommitMessage" type="text" value="${escAttr(state.agenticGitCommitMessage || '')}" placeholder="Commit message" ${disabled ? 'disabled' : ''} />
-              <button type="button" class="secondary slim-btn" data-agentic-git-action="commit" ${disabled ? 'disabled' : ''}>Commit</button>
-            </div>
-            <div class="agentic-git-view-layout">
-              <aside class="agentic-git-files" aria-label="변경 파일">${renderAgenticGitFileRows(status)}</aside>
-              <div class="agentic-git-diff-pane">
-                <div class="agentic-git-diff-head"><span>${esc(diffNotice)}</span>${state.agenticGitDiffPath ? '<button type="button" class="secondary slim-btn" data-agentic-git-file="">모든 파일</button>' : ''}</div>
-                <pre class="agentic-git-diff" tabindex="0">${esc(diffText || '이 범위에 diff가 없습니다.')}</pre>
-              </div>
             </div>
             <section class="agentic-git-worktrees" aria-label="Git worktree">
               <div class="agentic-git-worktree-create">
@@ -178,6 +187,7 @@ function createAgenticGit(dependencies: any = {}) {
               </div>
               ${renderAgenticGitWorktrees()}
             </section>
+            </details>
           `}
         `}
       </section>

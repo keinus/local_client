@@ -69,6 +69,12 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       return;
     }
     if (target?.closest?.('[data-agentic-inspector-toggle]')) {
+      if (window.innerWidth > 1023) {
+        state.agenticInspectorCollapsed = !state.agenticInspectorCollapsed;
+        actions.render({ preserveMessages: true });
+        queueMicrotask(() => document.getElementById('agenticInspectorToggle')?.focus());
+        return;
+      }
       const opening = !state.agenticWorkInspectorOpen;
       state.agenticWorkInspectorOpen = opening;
       state.agenticTaskInboxOpen = false;
@@ -138,12 +144,7 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
     }
     const runButton = target?.closest?.('[data-agentic-run-id]');
     if (runButton) {
-      state.agenticSelectedRunId = String(runButton.getAttribute('data-agentic-run-id') || '');
-      state.agenticTaskInboxOpen = false;
-      state.agenticTaskSearchQuery = '';
-      state.agenticWorkspaceMenuOpen = '';
-      actions.resetOutputScrollState();
-      actions.render();
+      actions.selectRun(String(runButton.getAttribute('data-agentic-run-id') || ''));
       queueMicrotask(() => document.querySelector('[data-agentic-run-header]')?.focus?.());
       return;
     }
@@ -205,6 +206,33 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       event.stopPropagation();
       if (gitActionButton.disabled) return;
       void actions.runSelectedAgenticGitAction(gitActionButton);
+      return;
+    }
+    const draftButton = target?.closest?.('[data-agentic-draft-thread-id]');
+    if (draftButton) {
+      actions.selectDraft(draftButton.getAttribute('data-agentic-draft-thread-id'));
+      queueMicrotask(() => document.getElementById('agenticTaskPrompt')?.focus());
+      return;
+    }
+    if (target?.closest?.('[data-agentic-return-active]')) {
+      actions.selectRun(state.agenticRunId);
+      return;
+    }
+    if (target?.closest?.('[data-agentic-continue-selected]')) {
+      actions.selectRun(state.agenticSelectedRunId);
+      return;
+    }
+    if (target?.closest?.('[data-agentic-expand-composer]')) {
+      actions.setComposerExpanded(!state.agenticComposerExpanded);
+      return;
+    }
+    if (target?.closest?.('[data-agentic-attachments-toggle]')) {
+      actions.setAttachmentPanelOpen(!state.agenticAttachmentPanelOpen);
+      return;
+    }
+    if (target?.closest?.('[data-agentic-jump-result]')) {
+      actions.selectCenterView('conversation', false);
+      queueMicrotask(() => actions.jumpToResult());
       return;
     }
     const sshActionButton = target?.closest?.('[data-agentic-ssh-action]');
@@ -286,6 +314,7 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       actions.renderAgenticHistoryListMount();
     } else if (event.target?.id === 'agenticTaskPrompt') {
       state.agenticTaskDraft = String(event.target.value || '');
+      actions.capturePrompt?.();
       schedulePromptResize();
     } else if (event.target?.id === 'agenticGitCommitMessage') {
       state.agenticGitCommitMessage = String(event.target.value || '');
@@ -308,6 +337,12 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
     actions.render();
   });
   host.addEventListener('keydown', (event) => {
+    if (event.isComposing || Number(event.keyCode) === 229 || event.target?.dataset?.composing === 'true') return;
+    if (event.key === 'Escape' && state.agenticComposerExpanded && event.target?.id === 'agenticTaskPrompt') {
+      event.preventDefault();
+      actions.setComposerExpanded(false);
+      return;
+    }
     const sshSheet = host.querySelector?.('[data-agentic-ssh-sheet] .agentic-ssh-sheet');
     if (state.agenticSshFlow?.open && sshSheet) {
       if (event.key === 'Escape') {
@@ -404,6 +439,21 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
     event.preventDefault();
     void actions.addAttachmentFiles(files);
   });
+  for (const name of ['select', 'keyup', 'pointerup', 'blur', 'scroll']) {
+    host.addEventListener(name, (event) => {
+      if (event.target?.id === 'agenticTaskPrompt') actions.capturePrompt?.();
+    }, true);
+  }
+  host.addEventListener('compositionstart', (event) => {
+    if (event.target?.id === 'agenticTaskPrompt') event.target.dataset.composing = 'true';
+  });
+  host.addEventListener('compositionend', (event) => {
+    if (event.target?.id !== 'agenticTaskPrompt') return;
+    delete event.target.dataset.composing;
+    state.agenticTaskDraft = String(event.target.value || '');
+    actions.finishComposition?.();
+  });
+  window.addEventListener('resize', schedulePromptResize);
 }
 
 module.exports = { bindAgenticToggleEvent, bindAgenticEvents };

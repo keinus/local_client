@@ -269,6 +269,7 @@ function checkView() {
     'mount', 'mergeWorkspaceConversationRenderOptions',
     'scheduleWorkspaceConversationRender', 'flushWorkspaceConversationRender',
     'showChatNotice', 'workspacePromptElement', 'setActiveWorkspacePromptValue',
+    'captureWorkspaceDraft', 'restoreWorkspaceDraft', 'setComposerExpanded', 'setAttachmentPanelOpen',
     'isCompactWorkspaceViewport', 'workspaceChatControlsExpanded',
     'workspaceContextSummary', 'isWorkspaceConversationDrawer',
     'syncWorkspaceChromeState', 'setWorkspaceConversationRailOpen', 'setWorkspaceChatTab',
@@ -359,6 +360,7 @@ function checkController() {
   guard.assertSilent('controller');
   assertExactKeys(controller, [
     'sessionPresets', 'sessionPresetLabels', 'createNewThreadId',
+    'activateThread', 'openDraft',
     'persistActiveThreadId', 'applyInitialChatDefaults', 'applySessionPreset',
     'buildPayload', 'estimateJsonPayloadBytes', 'prepareRagPayloadForSend',
     'submitChatWithCompactionFallback', 'refreshHistory',
@@ -626,7 +628,7 @@ function checkFeature() {
     'onModelsChanged', 'threadDisplayTitle', 'createNewThreadId',
     'persistActiveThreadId', 'applyInitialDefaults', 'applySessionPreset',
     'refreshHistory', 'pendingMessagesForThread', 'clearPendingStream',
-    'cancel', 'send', 'handleStream', 'handleCitationClick',
+    'cancel', 'send', 'openDraft', 'handleStream', 'handleCitationClick',
     'loadPromptResources'
   ], 'Chat feature API changed');
 }
@@ -643,7 +645,7 @@ function checkEvents() {
       targets.set(id, {
         id,
         dataset: {},
-        hidden: false,
+        hidden: id === 'chatNoticeDetail',
         inert: false,
         attributes: {},
         classList: {
@@ -697,7 +699,11 @@ function checkEvents() {
     threads: [{ threadId: 'thread-current', messages: [], updatedAt: Date.now() }],
     messages: [],
     pendingMessages: [],
-    chatAttachments: [],
+    chatDraftsByThreadId: {},
+    chatThreadViewsByThreadId: {},
+    chatNoticesByThreadId: {},
+    chatComposerExpanded: false,
+    chatAttachmentPanelOpen: false,
     model: 'local-mvp-model',
     modelOptionsError: '',
     modelOptionsLoading: false,
@@ -780,14 +786,15 @@ function checkEvents() {
     'openChatAdminSettingsBtn:click',
     'toggleWorkspaceChatControlsBtn:click', 'toggleComposerMenuBtn:click',
     'sendChatBtn:click', 'attachChatImageBtn:click', 'chatFileInput:change',
-    'chatAttachmentPreview:click', 'clearChatPromptBtn:click',
+    'clearChatPromptBtn:click',
     'chatPrompt:input', 'chatPrompt:keydown', 'chatPrompt:paste',
+    'chatPrompt:select', 'chatPrompt:keyup', 'chatPrompt:pointerup', 'chatPrompt:blur', 'chatPrompt:scroll', 'chatPrompt:compositionstart', 'chatPrompt:compositionend',
     'chatMessages:scroll', 'chatMessages:click', 'view-workspace:scroll',
     'session-preset-1:click', 'session-preset-2:click'
   ];
   requiredRegistrations.forEach((registration) => {
     assert(
-      registrations.filter((value) => value === registration).length === 1,
+      registrations.filter((value) => value === registration).length === (registration === 'view-workspace:click' ? 2 : 1),
       `Chat event registration missing or duplicated: ${registration}`
     );
   });

@@ -1,3 +1,5 @@
+const { createChatComposerState } = require('./composer-state');
+const { createChatWikiDraftModal } = require('./wiki-draft-modal');
 const {
   esc,
   escAttr,
@@ -15,6 +17,7 @@ const { conversationSourceGroups, createChatSourcesView } = require('./sources-v
 
 function createChatMessagesView({
   state,
+  composerState = createChatComposerState({ state }),
   history,
   rag,
   modelService,
@@ -81,11 +84,11 @@ function createChatMessagesView({
         const promptEl = workspacePromptElement();
         if (!promptEl || state.sending) return;
         const value = button.dataset.promptSuggestion || '';
-        state.chatDraft = value;
-        promptEl.value = value;
+        const draft = composerState.getDraft();
+        promptEl.setRangeText(value, draft.selectionStart, draft.selectionEnd, 'end');
+        composerState.updateText(state.threadId, promptEl.value, promptEl);
         resizeWorkspacePrompt();
         promptEl.focus();
-        promptEl.setSelectionRange(promptEl.value.length, promptEl.value.length);
       });
     });
   }
@@ -136,6 +139,7 @@ function createChatMessagesView({
         button.type = 'button';
         button.className = 'message-action chat-save-wiki-action';
         button.dataset.chatSaveWiki = String(index);
+        button.dataset.chatSaveMessageKey = messageKey;
         button.textContent = 'Wiki에 저장';
         footer.prepend(button);
       }
@@ -271,9 +275,10 @@ function createChatMessagesView({
     return firstLine.slice(0, 100);
   }
 
+  const wikiDraftModal = createChatWikiDraftModal({ state, buildDraft: buildChatWikiDraft, createWikiDoc, onWikiDraftSaved, wikiTypeFromPath, showNotice: showChatNotice });
+
   function closeChatWikiDraftModal() {
-    document.getElementById('chatWikiDraftModal')?.remove();
-    state.chatWikiDraft = null;
+    wikiDraftModal.close();
   }
 
   async function buildChatWikiDraft(message) {
@@ -332,114 +337,8 @@ function createChatMessagesView({
     };
   }
 
-  async function showChatWikiDraftModal(message) {
-    closeChatWikiDraftModal();
-    try {
-      const draft = await buildChatWikiDraft(message);
-      state.chatWikiDraft = draft;
-      const modal = document.createElement('div');
-      modal.id = 'chatWikiDraftModal';
-      modal.className = 'knowledge-modal-backdrop chat-wiki-draft-backdrop';
-      modal.innerHTML = `
-        <section class="knowledge-modal-card chat-wiki-draft-card" role="dialog" aria-modal="true" aria-label="Chat 답변을 Wiki에 저장" tabindex="-1">
-          <header class="chat-wiki-draft-head">
-            <div><p class="eyebrow">선택적 Wiki filing</p><h2>Chat 답변을 Wiki에 저장</h2><p class="panel-copy">자동 저장하지 않습니다. 제목, 경로, 본문과 연결할 citation Source를 검토하세요.</p></div>
-            <button type="button" class="secondary" data-chat-wiki-draft-close>닫기</button>
-          </header>
-          <div class="knowledge-modal-body chat-wiki-draft-body">
-            <div class="field-grid two">
-              <label class="field"><span>제목</span><input id="chatWikiDraftTitle" value="${escAttr(draft.title)}" /></label>
-              <label class="field"><span>Wiki Path</span><input id="chatWikiDraftPath" value="${escAttr(draft.path)}" /></label>
-              <label class="field"><span>요약</span><input id="chatWikiDraftSummary" value="${escAttr(draft.summary)}" /></label>
-              <label class="field"><span>관리 방식</span><select id="chatWikiDraftManagement"><option value="hybrid" selected>혼합 관리</option><option value="human_curated">사람 관리</option><option value="llm_managed">LLM 관리</option></select></label>
-            </div>
-            <section class="chat-wiki-source-review">
-              <div class="knowledge-markdown-head"><span>연결 citation Source</span><span class="pill subtle">${esc(formatNumber(draft.sources.length))}</span></div>
-              ${draft.sources.length ? `<div class="chat-wiki-source-list">${draft.sources.map((source, index) => `
-                <label class="chat-wiki-source-row">
-                  <input type="checkbox" data-chat-wiki-source="${escAttr(String(index))}" checked />
-                  <span><strong>${esc(source.title)}</strong><small>${esc([source.citationId, source.kind, source.path].filter(Boolean).join(' · '))}</small></span>
-                </label>
-              `).join('')}</div>` : '<p class="empty-note compact">이 답변에는 연결 가능한 citation Source가 없습니다. 독립 Wiki로 저장할 수 있습니다.</p>'}
-            </section>
-            <label class="field knowledge-modal-editor-field"><span>본문 Markdown</span><textarea id="chatWikiDraftBody" spellcheck="false">${esc(draft.bodyMarkdown)}</textarea></label>
-          </div>
-          <footer class="toolbar wrap chat-wiki-draft-actions">
-            <button type="button" class="secondary" data-chat-wiki-draft-close>취소</button>
-            <button type="button" data-chat-wiki-draft-save>검토한 내용으로 Wiki 저장</button>
-          </footer>
-        </section>
-      `;
-      document.body.appendChild(modal);
-      modal.querySelector('.chat-wiki-draft-card')?.focus();
-      modal.addEventListener('click', (event) => {
-        if (event.target.closest('[data-chat-wiki-draft-close]')) {
-          closeChatWikiDraftModal();
-          return;
-        }
-        if (event.target.closest('[data-chat-wiki-draft-save]')) {
-          const title = document.getElementById('chatWikiDraftTitle')?.value?.trim() || '';
-          const pathValue = document.getElementById('chatWikiDraftPath')?.value?.trim() || '';
-          const summary = document.getElementById('chatWikiDraftSummary')?.value || '';
-          const bodyMarkdown = document.getElementById('chatWikiDraftBody')?.value || '';
-          const managementMode = document.getElementById('chatWikiDraftManagement')?.value || 'hybrid';
-          const selectedSources = Array.from(modal.querySelectorAll('[data-chat-wiki-source]:checked'))
-            .map((checkbox) => draft.sources[Number(checkbox.dataset.chatWikiSource || -1)])
-            .filter(Boolean);
-          if (!title || !pathValue || !bodyMarkdown.trim()) {
-            showChatNotice('제목, Wiki Path, 본문을 확인하세요.', 'warning');
-            return;
-          }
-          const saveButton = modal.querySelector('[data-chat-wiki-draft-save]');
-          if (saveButton) saveButton.disabled = true;
-          void (async () => {
-            try {
-              const rawSources = selectedSources.filter((source) => source.kind === 'raw');
-              const out = await createWikiDoc({
-                layer: 'wiki',
-                path: pathValue,
-                title,
-                type: wikiTypeFromPath(pathValue),
-                category: wikiTypeFromPath(pathValue),
-                summary,
-                tags: draft.tags,
-                bodyMarkdown,
-                status: 'active',
-                managementMode,
-                management_mode: managementMode,
-                editOrigin: 'chat_filing',
-                changeSummary: 'file reviewed assistant answer',
-                sourcePath: rawSources[0]?.path || '',
-                sourceRevision: rawSources[0]?.sourceRevision || 1,
-                sourceHash: rawSources[0]?.sourceHash || '',
-                sourcePaths: rawSources.map((source) => source.path),
-                sourceLinks: rawSources.map((source) => ({
-                  sourcePath: source.path,
-                  sourceRevision: source.sourceRevision || 1,
-                  sourceHash: source.sourceHash || '',
-                  citationId: source.citationId,
-                  wikiPath: source.wikiPath
-                })),
-                citationSources: selectedSources
-              });
-              if (out?.status === 'split_required') {
-                throw new Error('Wiki 본문이 너무 큽니다. 답변을 나누어 저장하세요.');
-              }
-              closeChatWikiDraftModal();
-              await onWikiDraftSaved(out?.path || pathValue);
-            } catch (err) {
-              showChatNotice(`Wiki 저장 실패: ${err.message}`, 'danger');
-              if (saveButton) saveButton.disabled = false;
-            }
-          })();
-        }
-      });
-      modal.addEventListener('keydown', (event) => {
-        if (event.key === 'Escape') closeChatWikiDraftModal();
-      });
-    } catch (err) {
-      showChatNotice(`Wiki draft 생성 실패: ${err.message}`, 'danger');
-    }
+  function showChatWikiDraftModal(message, invoker) {
+    return wikiDraftModal.show(message, invoker);
   }
 
   function renderMessages(options = {}) {
@@ -462,6 +361,7 @@ function createChatMessagesView({
       bindEmptyConversationActions(box);
     } else if (window.ChatMarkdownViewer?.renderConversation) {
       window.ChatMarkdownViewer.renderConversation(box, {
+        displayContext: 'chat',
         messages: combined.map((msg, index) => {
           const role = msg.role === 'user' ? 'user' : 'assistant';
           const ragTrace = messageRagTrace(msg);

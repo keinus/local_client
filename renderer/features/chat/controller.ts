@@ -7,10 +7,12 @@ const {
 } = require('../../shared/attachments');
 const { saveStoredActiveThreadId } = require('../../shared/storage');
 const { appendReadableTextChunk } = require('../../shared/conversation-text');
+const { createChatComposerState } = require('./composer-state');
 const { setInfo, focusElementWithoutScroll } = require('../../shared/dom');
 
 function createChatController({
   state,
+  composerState = createChatComposerState({ state }),
   getAppApi,
   modelService,
   history,
@@ -84,7 +86,47 @@ function createChatController({
   const PREPARED_RAG_PAYLOAD_DOC_TOP_K_LIMIT = 20;
 
   function createNewThreadId() {
-    return `thread-${Date.now()}`;
+    return `thread-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  }
+
+  function activateThread({ threadId = '', fresh = false, focus = true } = {}) {
+    if (state.sending || Number(state.chatAttachmentPendingCount || 0) > 0) return false;
+    view.captureWorkspaceDraft?.();
+    const previousId = state.threadId;
+    const nextId = threadId || (fresh && !state.messages?.length && !composerState.hasDraft() ? previousId : createNewThreadId());
+    if (nextId !== previousId) {
+      state.historyRefreshGeneration = Number(state.historyRefreshGeneration || 0) + 1;
+      state.workspaceChatScrollRestoreToken = Number(state.workspaceChatScrollRestoreToken || 0) + 1;
+      state.threadId = nextId;
+      state.messages = state.threads.find((row) => row.threadId === nextId)?.messages || [];
+      history.clearPendingStream();
+      composerState.pruneEmptyThread(previousId, state.threads);
+    }
+    view.setComposerExpanded?.(false, { focus: false });
+    state.chatAttachmentPanelOpen = false;
+    view.setWorkspaceConversationRailOpen?.(false);
+    view.restoreWorkspaceDraft?.({ focus: false });
+    renderWorkspaceSidebar();
+    renderWorkspaceConversation();
+    view.restoreWorkspaceDraft?.({ focus });
+    renderStatusSummary();
+    void persistActiveThreadId(nextId);
+    return true;
+  }
+
+  function openDraft({ text = '' } = {}) {
+    if (state.sending || Number(state.chatAttachmentPendingCount || 0) > 0) return false;
+    view.captureWorkspaceDraft?.();
+    const threadId = state.messages?.length || composerState.hasDraft() ? createNewThreadId() : state.threadId;
+    shellPorts.setView?.('workspace');
+    if (state.view !== 'workspace') return false;
+    if (!activateThread({ threadId, focus: false })) return false;
+    const value = String(text);
+    composerState.updateText(threadId, value, { selectionStart: value.length, selectionEnd: value.length });
+    syncChatComposerState();
+    view.restoreWorkspaceDraft?.({ focus: true });
+    renderWorkspaceSidebar();
+    return true;
   }
 
   async function persistActiveThreadId(threadId) {
@@ -98,6 +140,7 @@ function createChatController({
         ragEnabled: Boolean(state.ragEnabled),
         kbId: 'wiki'
       });
+      if (state.threadId !== value) return value;
       state.historyMeta = {
         ...(state.historyMeta || {}),
         lastActiveThreadId: value
@@ -300,7 +343,8 @@ function createChatController({
     ]);
     if (refreshGeneration !== state.historyRefreshGeneration) return false;
 
-    const workspacePreferredThreadId = historyWasInitialized
+    const hasStartupDraft = () => composerState.hasDraft(threadIdAtStart) || Number(state.chatAttachmentPendingCount || 0) > 0;
+    const workspacePreferredThreadId = historyWasInitialized || hasStartupDraft()
       ? String(options.preferredThreadId || threadIdAtStart || '').trim()
       : String(options.preferredThreadId || meta?.lastActiveThreadId || createNewThreadId()).trim();
     const reviewPreferredThreadId = String(options.preferredHistoryThreadId || state.historyReviewThreadId || workspacePreferredThreadId).trim();
@@ -313,10 +357,16 @@ function createChatController({
     if (refreshGeneration !== state.historyRefreshGeneration) return false;
     const all = mergeHistoryMessages(recent || [], ...threadMessageLists);
     const groups = getThreadGroups(all || [], threads || []);
-    const preferredThreadId = workspacePreferredThreadId;
+    const preferredThreadId = !historyWasInitialized && hasStartupDraft() ? threadIdAtStart : workspacePreferredThreadId;
     state.historyMeta = meta;
     state.threads = groups;
-    state.threadId = resolveActiveThreadId(groups, preferredThreadId);
+    const keepPreferredThread = composerState.hasDraft(preferredThreadId) || (!historyWasInitialized && hasStartupDraft());
+    const nextThreadId = keepPreferredThread ? preferredThreadId : resolveActiveThreadId(groups, preferredThreadId);
+    if (nextThreadId !== state.threadId) {
+      view.captureWorkspaceDraft?.();
+      state.threadId = nextThreadId;
+      view.restoreWorkspaceDraft?.({ focus: false });
+    }
     state.historyReviewThreadId = adminFeature.selectHistoryReviewThread({
       groups,
       preferredThreadId: reviewPreferredThreadId,
@@ -324,6 +374,7 @@ function createChatController({
     });
     state.historyInitialized = true;
     await persistActiveThreadId(state.threadId);
+    if (refreshGeneration !== state.historyRefreshGeneration) return false;
     const current = groups.find((row) => row.threadId === state.threadId);
     state.messages = current ? current.messages : [];
     const forceScrollToBottom = shouldHonorAsyncWorkspaceForceScroll(requestedForceScrollToBottom, forceScrollUserToken);
@@ -395,17 +446,20 @@ function createChatController({
 
   async function cancelActiveChat() {
     if (!state.sending || !state.activeChatRequestId || state.cancelingChat) return;
+    const requestId = state.activeChatRequestId;
+    const threadId = state.activeChatThreadId || state.threadId;
     state.cancelingChat = true;
-    showChatNotice('중단 요청을 보내는 중입니다...', 'warning');
+    showChatNotice('중단 요청을 보내는 중입니다...', 'warning', { threadId, requestId });
     syncChatComposerState();
     try {
       await getAppApi().abortChat({
-        clientRequestId: state.activeChatRequestId,
+        clientRequestId: requestId,
         reason: 'renderer_canceled'
       });
     } catch (err) {
+      if (state.activeChatRequestId !== requestId) return;
       state.cancelingChat = false;
-      showChatNotice(`중단 요청 실패: ${err.message}`, 'danger');
+      showChatNotice(`중단 요청 실패: ${err.message}`, 'danger', { threadId, requestId });
       syncChatComposerState();
     }
   }
@@ -490,8 +544,10 @@ function createChatController({
     const promptEl = workspacePromptElement();
     if (!promptEl) return;
     const requestThreadId = String(state.threadId || '').trim();
-    const attachmentsForSend = [...(Array.isArray(state.chatAttachments) ? state.chatAttachments : [])];
-    const rawText = String(state.chatDraft || promptEl.value || '').trim();
+    composerState.updateText(requestThreadId, promptEl.value, promptEl);
+    const submission = composerState.captureSubmission(requestThreadId);
+    const attachmentsForSend = [...submission.attachments];
+    const rawText = submission.text.trim();
     const hasTextAttachments = attachmentsForSend.some((attachment) => String(attachment?.kind || '') === 'text');
     const text = rawText || (attachmentsForSend.length ? (hasTextAttachments ? CHAT_TEXT_DEFAULT_PROMPT : CHAT_IMAGE_DEFAULT_PROMPT) : '');
     if (!text && !attachmentsForSend.length) return;
@@ -522,8 +578,8 @@ function createChatController({
       state.ragSearchDebugRequestId = '';
     }
     promptEl.value = '';
-    state.chatDraft = '';
-    state.chatAttachments = [];
+    composerState.clearSubmittedDraft(requestThreadId, submission.draftRevision);
+    view.setComposerExpanded?.(false, { focus: false });
     resizeWorkspacePrompt();
     renderChatAttachmentPreview();
     beginPendingStream(text, Boolean(streamRequestId), clientRequestId, attachmentsForSend, requestThreadId);
@@ -603,6 +659,8 @@ function createChatController({
     sessionPresets: SESSION_PRESETS,
     sessionPresetLabels: SESSION_PRESET_LABELS,
     createNewThreadId,
+    activateThread,
+    openDraft,
     persistActiveThreadId,
     applyInitialChatDefaults,
     applySessionPreset,

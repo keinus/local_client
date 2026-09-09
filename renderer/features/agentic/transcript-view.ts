@@ -1195,6 +1195,25 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     pinAgenticOutputToBottom(scrollEl);
   }
 
+  function jumpToResult() {
+    const box = agenticOutputScrollElement();
+    const segments = box?.querySelectorAll('[data-agentic-segment-kind="assistant_text"]');
+    const result = segments?.[segments.length - 1];
+    if (!result) return false;
+    state.agenticScrollRestoreToken += 1;
+    state.agenticUserScrollToken += 1;
+    markAgenticUserScrollIntent();
+    state.agenticPinnedToBottom = false;
+    const top = Math.max(0, Math.min(scrollMaxTop(box), box.scrollTop + result.getBoundingClientRect().top - box.getBoundingClientRect().top));
+    markAgenticProgrammaticScroll(box, top);
+    box.scrollTop = top;
+    state.agenticScrollTop = top;
+    result.setAttribute('tabindex', '-1');
+    result.focus({ preventScroll: true });
+    syncAgenticJumpToLatestButton();
+    return true;
+  }
+
   function syncAgenticJumpToLatestButton() {
     const button = document.getElementById('agenticJumpToLatestBtn');
     if (!button) return;
@@ -1579,6 +1598,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     patchStructuredEventGroup: patchAgenticStructuredEventGroup,
     discardLiveAttempt: discardAgenticLiveAttempt,
     resetOutputScrollState: resetAgenticOutputScrollState,
+    jumpToResult,
     outputScrollElement: agenticOutputScrollElement,
     revealFindMatches: revealAgenticLazyFindMatches,
     handleLazyDetailsToggle: handleAgenticLazyDetailsToggle,

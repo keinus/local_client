@@ -2362,6 +2362,35 @@ Shared tokens, primitives and Markdown remain in their shared modules. */
   gap: 16px;
 }
 
+/* Chat review keeps actions outside the scrolling form. */
+.knowledge-modal-card.chat-wiki-draft-card {
+  width: min(920px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  min-height: 0;
+  border-radius: 16px;
+}
+.chat-wiki-draft-backdrop { padding: 16px; }
+.chat-wiki-draft-card .chat-wiki-draft-body { display: block; min-height: 0; overflow-y: auto; margin: 12px 0; }
+.chat-wiki-draft-card .chat-wiki-draft-body > * + * { margin-top: 16px; }
+.chat-wiki-draft-card .chat-wiki-draft-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; min-height: 40px; padding-top: 12px; border-top: 1px solid var(--v3-line); }
+.chat-wiki-draft-card .chat-wiki-draft-actions button { min-height: 40px; margin: 0; }
+.chat-wiki-draft-card #chatWikiDraftStatus { margin-right: auto; color: var(--v3-text-soft); font-size: 12px; }
+.chat-wiki-draft-card #chatWikiDraftError { padding: 10px; border: 1px solid currentColor; border-radius: 6px; }
+.chat-wiki-draft-card .chat-wiki-editor-tabs { display: flex; gap: 8px; }
+.chat-wiki-draft-card .chat-wiki-editor-tabs button { min-height: 36px; background: transparent; color: var(--v3-text-soft); }
+.chat-wiki-draft-card .chat-wiki-editor-tabs button[aria-selected='true'] { color: var(--v3-accent-strong); background: var(--v3-accent-soft); }
+.chat-wiki-draft-card #chatWikiDraftBody { min-height: 300px; resize: vertical; font-family: var(--v3-font-mono); font-size: 14px; line-height: 1.7; }
+.chat-wiki-draft-card .chat-wiki-preview .markdown-document { font-size: 16px; line-height: 1.72; }
+.chat-wiki-draft-card .chat-wiki-source-list { max-height: none; }
+.chat-wiki-draft-card .chat-wiki-source-review { gap: 8px; }
+.chat-wiki-draft-card .chat-wiki-source-review :is(h3, p) { margin: 0; }
+.chat-wiki-draft-card [hidden] { display: none; }
+@media (max-width: 759px) {
+  .chat-wiki-draft-card .field-grid.two { grid-template-columns: minmax(0, 1fr); }
+  .knowledge-modal-card.chat-wiki-draft-card { padding: 12px; }
+}
+
 .knowledge-modal-card .segmented-control {
   margin-top: 8px;
 }

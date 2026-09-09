@@ -15,6 +15,8 @@ import { KnowledgeAssetImage, KnowledgeAssetOwner } from './knowledge-asset-imag
 
 const { parseThinkTaggedContent } = require('../src/thinkingContent');
 const viewers = new WeakMap();
+const CodeDisplayContext = React.createContext(null);
+const CodeSectionContext = React.createContext(0);
 const REMARK_PLUGINS = [remarkGfm, remarkBreaks];
 const CITATION_LINK_PREFIX = 'rag-citation:';
 const STARUML_LANGUAGES = new Set(['staruml', 'star-uml', 'star_uml']);
@@ -248,6 +250,8 @@ function captureScrollableAncestors(container) {
   const targets = [];
   const addTarget = (el, force = false) => {
     if (!el || seen.has(el)) return;
+    // Agentic's transcript controller owns anchoring and explicit result jumps.
+    if (el.dataset?.scrollOwner === 'agentic') return;
     const scrollable = force
       ? Number(el.scrollHeight || 0) > Number(el.clientHeight || 0) + 1 || Number(el.scrollWidth || 0) > Number(el.clientWidth || 0) + 1
       : canScrollElement(el);
@@ -365,16 +369,28 @@ function applyResponsiveLayout(container, width) {
   const availableWidth = width || container.clientWidth || container.getBoundingClientRect().width || 0;
   const layout = pickResponsiveLayout(availableWidth);
   if (container.closest('.workspace-focus-canvas')) {
-    // Chat's full-width reading canvas owns its gutters. Keep the responsive
-    // metrics consistent with that layout without changing other viewers.
-    layout.assistantMaxWidth = `${availableWidth}px`;
-    layout.userMaxWidth = `${availableWidth}px`;
-    const proseInset = window.innerWidth <= 760 ? 14 : 56;
-    layout.proseMaxWidth = `${Math.max(0, availableWidth - proseInset)}px`;
-    layout.proseSize = 'var(--v3-text-md)';
-    layout.proseLineHeight = 'var(--v3-leading-prose)';
+    const panel = container.closest('.workspace-chat-layout');
+    const canvasWidth = panel?.clientWidth || availableWidth;
+    const compact = window.innerWidth < 760;
+    const gutter = compact ? 12 : 24;
+    const inset = compact ? 12 : 20;
+    const readingWidth = Math.max(0, Math.min(canvasWidth - gutter * 2, 1000) - inset * 2 - 2);
+    layout.assistantMaxWidth = Math.min(1400, canvasWidth - gutter * 2) + 'px';
+    layout.userMaxWidth = layout.assistantMaxWidth;
+    layout.proseMaxWidth = readingWidth + 'px';
+    layout.proseSize = compact ? '15px' : '16px';
+    layout.proseLineHeight = '1.72';
+    layout.blockGap = '15px';
   }
   container.dataset.layout = layout.name;
+  if (container.closest('.agentic-run-canvas')) {
+    layout.assistantMaxWidth = '100%';
+    layout.userMaxWidth = '100%';
+    layout.proseMaxWidth = '960px';
+    layout.proseSize = window.innerWidth < 760 ? '15px' : '16px';
+    layout.proseLineHeight = '1.72';
+    layout.blockGap = '15px';
+  }
   container.style.setProperty('--assistant-message-max-width', layout.assistantMaxWidth);
   container.style.setProperty('--user-message-max-width', layout.userMaxWidth);
   container.style.setProperty('--markdown-content-max-width', layout.assistantMaxWidth);
@@ -1464,30 +1480,40 @@ class MarkdownRenderBoundary extends React.Component {
   }
 }
 
-function MarkdownPre({ children, layoutTier }) {
+function MarkdownPre({ children, layoutTier, node, messageKey = '' }) {
+  const display = React.useContext(CodeDisplayContext);
+  const sectionIndex = React.useContext(CodeSectionContext);
+  const blockKey = JSON.stringify([messageKey, sectionIndex, node?.position?.start?.offset || 0]);
+  const [mode, setMode] = useState(() => display?.states.get(blockKey) || { wrap: false, wide: false });
+  const toggle = (key) => setMode((previous) => {
+    const next = { ...previous, [key]: !previous[key] };
+    display?.states.set(blockKey, next);
+    return next;
+  });
   const codeElement = React.Children.toArray(children)[0];
-  if (!React.isValidElement(codeElement)) {
-    return <pre>{children}</pre>;
-  }
-
+  if (!React.isValidElement(codeElement)) return <pre>{children}</pre>;
   const language = parseLanguage(codeElement.props?.className);
   const codeText = flattenText(codeElement.props?.children).replace(/\n$/, '');
   const canPreviewHtml = isPreviewableHtmlBlock(language, codeText);
-
   if (language === 'mermaid' || UML_LANGUAGES.has(language)) {
     return <MermaidBlock source={codeText} layoutTier={layoutTier} language={language} />;
   }
-
   return (
-    <div className="markdown-code-shell">
+    <div className={joinClassNames('markdown-code-shell', display && mode.wide && 'is-wide', display && mode.wrap && 'is-wrapped')}>
       <div className="markdown-code-toolbar">
         <span className="markdown-code-language">{language || 'text'}</span>
+        {display ? <div className="markdown-code-actions">
+          {canPreviewHtml ? <HtmlPreviewButton html={codeText} title="HTML Preview" /> : null}
+          <button type="button" aria-pressed={mode.wrap} onClick={() => toggle('wrap')}>줄바꿈</button>
+          <button type="button" aria-pressed={mode.wide} onClick={() => toggle('wide')}>{mode.wide ? '폭 줄이기' : '넓게 보기'}</button>
+          <CopyButton text={codeText} label="복사" />
+        </div> : null}
       </div>
       <pre className="markdown-pre">{children}</pre>
-      <div className="markdown-code-footer">
+      {!display ? <div className="markdown-code-footer">
         {canPreviewHtml ? <HtmlPreviewButton html={codeText} title="HTML Preview" /> : null}
         <CopyButton text={codeText} />
-      </div>
+      </div> : null}
     </div>
   );
 }
@@ -1602,7 +1628,7 @@ function createMarkdownComponents(layoutTier, citationMap = {}, messageKey = '')
     code: MarkdownCode,
     img: MarkdownImage,
     input: MarkdownInput,
-    pre: (props) => <MarkdownPre {...props} layoutTier={layoutTier} />,
+    pre: (props) => <MarkdownPre {...props} layoutTier={layoutTier} messageKey={messageKey} />,
     table: MarkdownTable
   };
 }
@@ -1747,8 +1773,9 @@ function MessageCardBase({ message, index, layoutTier, inheritedCitations = {} }
       </div>
       <div className="message-body markdown-viewer">
         <MessageAttachments attachments={attachments} />
-        {sections.map((section, sectionIndex) =>
-          section.type === 'think' ? (
+        {sections.map((section, sectionIndex) => (
+          <CodeSectionContext.Provider key={`${messageKey}-${sectionIndex}`} value={sectionIndex}>
+          {section.type === 'think' ? (
             <ThinkBlock
               key={`think-${message?.created_at || 'msg'}-${index}-${sectionIndex}`}
               content={section.content}
@@ -1770,8 +1797,9 @@ function MessageCardBase({ message, index, layoutTier, inheritedCitations = {} }
                 remarkPlugins={remarkPlugins}
               />
             )
-          )
-        )}
+          )}
+          </CodeSectionContext.Provider>
+        ))}
       </div>
       <div className="message-footer">
         <CopyButton text={copyContent} label="본문 복사" className="message-action message-copy-footer" />
@@ -1809,7 +1837,7 @@ function ConversationView({ messages, emptyText, layoutTier }) {
     <>
       {messagesWithCitationCarry.map(({ message, inheritedCitations, inheritedCitationKey, messageCitationKey }, index) => (
         <MessageCard
-          key={`${message?.created_at || 'msg'}-${index}`}
+          key={String(message?.id || message?.message_id || `${message?.created_at || 'msg'}-${index}`)}
           message={message}
           index={index}
           layoutTier={layoutTier}
@@ -2008,11 +2036,13 @@ function ArtifactGallery({ artifacts, resourceContext = {} }) {
 
 function renderConversationElement(payload, layoutTier) {
   return (
+    <CodeDisplayContext.Provider value={payload.codeDisplay || null}>
     <ConversationView
       messages={Array.isArray(payload.messages) ? payload.messages : []}
       emptyText={payload.emptyText}
       layoutTier={layoutTier}
     />
+    </CodeDisplayContext.Provider>
   );
 }
 
@@ -2058,6 +2088,7 @@ function getResponsiveViewer(container, kind, renderElement) {
       kind,
       root,
       payload: {},
+      codeDisplay: { states: new Map() },
       layoutTier: initialLayout.name,
       observer: null,
       frameId: 0,
@@ -2099,8 +2130,13 @@ function renderConversation(container, payload = {}) {
   const viewer = getResponsiveViewer(container, 'conversation', renderConversationElement);
   viewer.payload = {
     messages: Array.isArray(payload.messages) ? payload.messages : [],
+    codeDisplay: payload.displayContext === 'chat' ? viewer.codeDisplay : null,
     emptyText: payload.emptyText
   };
+  const messageKeys = new Set(viewer.payload.messages.map((message, index) => String(message.id || message.message_id || (message.created_at || 'msg') + '-' + index)));
+  for (const key of viewer.codeDisplay.states.keys()) {
+    if (!messageKeys.has(JSON.parse(key)[0])) viewer.codeDisplay.states.delete(key);
+  }
   applyResponsiveLayout(container);
   viewer.render();
 }

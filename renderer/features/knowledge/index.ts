@@ -228,6 +228,7 @@ function createKnowledgeFeature(dependencies: any = {}) {
       formatNumber: dependencies.formatNumber,
       setInfo: dependencies.setInfo,
       setView: dependencies.setView,
+      openChatDraft: dependencies.openChatDraft,
       renderWorkspaceSidebar: dependencies.renderWorkspaceSidebar,
       renderWorkspaceConversation: dependencies.renderWorkspaceConversation,
       parseTags: dependencies.parseTags,
