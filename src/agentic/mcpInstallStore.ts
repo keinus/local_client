@@ -6,7 +6,6 @@ const { pipeline } = require('node:stream/promises');
 const { resolvePython } = require('./tools/codeExecutionTool');
 
 const MAX_MCP_ZIP_ENTRIES = 60000;
-const MAX_MCP_ZIP_COMPRESSION_RATIO = 200;
 const MCP_PACKAGE_MANIFEST = 'mcp-package.json';
 const INSTALL_METADATA_FILE = 'mcp-installation.json';
 
@@ -100,9 +99,6 @@ async function parseZipEntries(zipPath) {
         throw new Error(`mcp_zip_entry_unsafe:${entryName}`);
       }
       if (![0, 8].includes(entry.compressionMethod)) throw new Error(`mcp_zip_method_unsupported:${entry.compressionMethod}`);
-      if (entry.compressedSize > 0 && entry.uncompressedSize / entry.compressedSize > MAX_MCP_ZIP_COMPRESSION_RATIO) {
-        throw new Error(`mcp_zip_compression_ratio_too_high:${entryName}`);
-      }
       entries.push({
         name: entryName,
         directory: entry.fileName.endsWith('/'),

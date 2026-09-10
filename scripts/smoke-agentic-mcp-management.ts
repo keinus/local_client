@@ -17,6 +17,7 @@ const {
 const { createMcpManager, testMcpServer } = require('../src/agentic/mcpManager');
 const { registerIpc, __test: ipcTest } = require('../src/ipc');
 const { createMcpProcessHost } = require('../src/mcpProcessHost');
+const { writeZipFromDirectory, readZipEntries } = require('./zip-archive');
 
 function assert(condition, message) {
   if (!condition) {
@@ -453,6 +454,25 @@ async function main() {
   }
   assert(unsafeRejected, 'unsafe ZIP paths should be rejected');
 
+  const compressibleRoot = path.join(root, 'compressible');
+  fs.mkdirSync(compressibleRoot);
+  fs.writeFileSync(path.join(compressibleRoot, 'mcp-package.json'), JSON.stringify({
+    id: 'compressible', server: { command: '{node}', args: [] }
+  }));
+  const compressibleData = Buffer.alloc(65535);
+  fs.writeFileSync(path.join(compressibleRoot, 'huffman-null-max.in'), compressibleData);
+  const compressibleZip = path.join(root, 'compressible.zip');
+  writeZipFromDirectory(compressibleRoot, compressibleZip, 'compressible');
+  const compressibleEntry = readZipEntries(fs.readFileSync(compressibleZip))
+    .find((entry) => entry.name.endsWith('/huffman-null-max.in'));
+  assert(compressibleEntry.uncompressedSize / compressibleEntry.compressedSize > 200, 'fixture must exceed the former compression ratio limit');
+  const compressibleInstalled = await installMcpZipPackage(dataRoot, defaultConfig(), compressibleZip);
+  assertStrict.deepEqual(
+    fs.readFileSync(path.join(compressibleInstalled.installation.dir, 'huffman-null-max.in')),
+    compressibleData,
+    'highly compressible files must install without changing their contents'
+  );
+
   const bombZipPath = path.join(root, 'bomb.zip');
   writeZip(bombZipPath, [{
     name: 'bomb/mcp-package.json',
@@ -463,9 +483,9 @@ async function main() {
   try {
     await installMcpZipPackage(dataRoot, defaultConfig(), bombZipPath);
   } catch (err) {
-    bombRejected = /mcp_zip_(entry_too_large|compression_ratio_too_high)/.test(String(err?.message || err));
+    bombRejected = /size mismatch|mcp_zip_size_mismatch/.test(String(err?.message || err));
   }
-  assert(bombRejected, 'ZIP entries with bomb-sized expansion claims should be rejected before extraction');
+  assert(bombRejected, 'ZIP entries with false uncompressed sizes should still be rejected');
 
   const largeEntryZipPath = path.join(root, 'large-entry-count.zip');
   const expectedLargeEntryCount = 37068;

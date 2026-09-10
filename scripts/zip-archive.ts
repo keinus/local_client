@@ -6,7 +6,6 @@ const MAX_ARCHIVE_BYTES = 256 * 1024 * 1024;
 const MAX_ENTRY_BYTES = 256 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 1024 * 1024 * 1024;
 const MAX_ENTRIES = 60000;
-const MAX_COMPRESSION_RATIO = 200;
 const UTF8_FLAG = 0x0800;
 const DOS_TIME = 0;
 const DOS_DATE = (1 << 5) | 1;
@@ -141,12 +140,6 @@ function readZipEntries(input): ZipEntry[] {
     }
     totalUncompressed += uncompressedSize;
     if (totalUncompressed > MAX_TOTAL_BYTES) throw new Error('zip_total_too_large');
-    if (
-      compressedSize > 0
-      && uncompressedSize / compressedSize > MAX_COMPRESSION_RATIO
-    ) {
-      throw new Error(`zip_compression_ratio_too_high:${name}`);
-    }
 
     if (
       localOffset + 30 > buffer.length
