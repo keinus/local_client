@@ -1,5 +1,7 @@
 const { Agent, fetch: undiciFetch } = require('undici');
 const { shiftSseFrames, extractSseDataLines } = require('./sse');
+const { isPrematureStreamEnd } = require('./llmStreamErrors');
+const { isRetryableLlmTransportError, llmTransportErrorMessage } = require('./llmTransportErrors');
 const {
   QwenStreamingToolCallParser,
   createStreamingTextDeltaState,
@@ -11,16 +13,6 @@ const { TextDecoder } = require('node:util');
 
 const FINISH_GRACE_MS = 250;
 const FINISH_GRACE_EXPIRED = Symbol('finish_grace_expired');
-
-function isPrematureStreamEnd(error) {
-  for (let cause = error, depth = 0; cause && depth < 5; cause = cause.cause, depth += 1) {
-    if (['HPE_INVALID_EOF_STATE', 'UND_ERR_SOCKET', 'ECONNRESET', 'ERR_STREAM_PREMATURE_CLOSE'].includes(cause.code)) return true;
-    if (cause.name === 'SocketError' || /^other side closed$/i.test(String(cause.message || ''))) return true;
-    // Some Undici versions omit the llhttp code but retain its exact reason.
-    if (/(?:^|\()Invalid EOF state\)?$/i.test(String(cause.message || ''))) return true;
-  }
-  return false;
-}
 
 function createAbortError(reason: any = 'aborted', timeoutMs = 0) {
   const code = String(reason || 'aborted');
@@ -500,11 +492,9 @@ async function execute(options: any, dependencies: any) {
       ? timeoutCode.replace(/_timeout$/, '_overall_timeout')
       : `${timeoutCode}_overall_timeout`
   ));
-  const dispatcher = new dependencies.AgentCtor({
-    bodyTimeout: 0,
-    headersTimeout: 0,
-    pipelining: 0
-  });
+  const requestedRetries = Number(options.transportRetries ?? 2);
+  const maxTransportRetries = Number.isFinite(requestedRetries) ? Math.max(0, Math.min(2, Math.floor(requestedRetries))) : 2;
+  let dispatcher: any = null;
   const controller = new AbortController();
   let idleTimer: any = null;
   let overallTimer: any = null;
@@ -525,15 +515,34 @@ async function execute(options: any, dependencies: any) {
     options.onActivity?.();
   };
   const abortByExternal = () => abortWith(externalSignal?.reason || 'aborted');
+  const releaseDispatcher = async (error: any = null) => {
+    if (!dispatcher) return;
+    try {
+      if (error) await dispatcher.destroy?.(error);
+      else await dispatcher.close?.();
+    } finally {
+      dispatcher = null;
+    }
+  };
   const cleanup = async (error: any = null) => {
     if (cleaned) return;
     cleaned = true;
     clearTimeout(idleTimer);
     clearTimeout(overallTimer);
     externalSignal?.removeEventListener?.('abort', abortByExternal);
-    if (error) await dispatcher.destroy?.(error);
-    else await dispatcher.close?.();
+    await releaseDispatcher(error);
   };
+  const waitForRetry = (delayMs) => new Promise<void>((resolve, reject) => {
+    const finish = () => { controller.signal.removeEventListener('abort', cancel); resolve(); };
+    const timer = setTimeout(finish, delayMs);
+    const cancel = () => {
+      clearTimeout(timer);
+      controller.signal.removeEventListener('abort', cancel);
+      reject(controller.signal.reason);
+    };
+    controller.signal.addEventListener('abort', cancel, { once: true });
+    if (controller.signal.aborted) cancel();
+  });
 
   if (externalSignal?.aborted) abortByExternal();
   else externalSignal?.addEventListener?.('abort', abortByExternal, { once: true });
@@ -545,28 +554,55 @@ async function execute(options: any, dependencies: any) {
       ...(options.body && typeof options.body === 'object' ? options.body : {}),
       stream: true
     };
-    const response = await dependencies.fetchImpl(String(options.url || ''), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(options.headers && typeof options.headers === 'object' ? options.headers : {}),
-        Connection: 'close'
-      },
-      body: JSON.stringify(body),
-      signal: controller.signal,
-      dispatcher
-    });
-    onActivity();
-    const result = await consumeUpstreamLlmResponse(response, {
-      profile: options.profile,
-      reasoningAsContent: options.reasoningAsContent,
-      onEvent: options.onEvent,
-      onActivity,
-      signal: controller.signal,
-      choiceCount: options.body?.n
-    });
-    await cleanup();
-    return result;
+    for (let attempt = 0; ; attempt += 1) {
+      if (controller.signal.aborted) throw controller.signal.reason;
+      dispatcher = new dependencies.AgentCtor({
+        bodyTimeout: 0,
+        headersTimeout: 0,
+        pipelining: 0
+      });
+      let emittedEvent = false;
+      let receivedCompletion = false;
+      let responseStatus = 0;
+      try {
+        const response = await dependencies.fetchImpl(String(options.url || ''), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(options.headers && typeof options.headers === 'object' ? options.headers : {}),
+            Connection: 'close'
+          },
+          body: JSON.stringify(body),
+          signal: controller.signal,
+          dispatcher
+        });
+        responseStatus = Number(response.status || 0);
+        onActivity();
+        const result = await consumeUpstreamLlmResponse(response, {
+          profile: options.profile,
+          reasoningAsContent: options.reasoningAsContent,
+          onEvent: (event) => {
+            emittedEvent = true;
+            options.onEvent?.(event);
+          },
+          onActivity,
+          signal: controller.signal,
+          choiceCount: options.body?.n
+        });
+        receivedCompletion = true;
+        await cleanup();
+        return result;
+      } catch (error) {
+        if (controller.signal.aborted || emittedEvent || receivedCompletion || responseStatus >= 400 ||
+            attempt >= maxTransportRetries || !isRetryableLlmTransportError(error)) throw error;
+        // Dispose the failed connection before retrying inside the same queue
+        // slot. Keep the original idle/overall deadlines and request body.
+        await releaseDispatcher(error);
+        const delayMs = 250 * (attempt + 1);
+        options.onTransportRetry?.({ attempt: attempt + 1, delayMs, error });
+        await waitForRetry(delayMs);
+      }
+    }
   } catch (error) {
     const out = controller.signal.aborted
       ? createAbortError(
@@ -578,6 +614,9 @@ async function execute(options: any, dependencies: any) {
       await cleanup(out);
     } catch {
       // Keep the request failure as the public error.
+    }
+    if (out instanceof Error && !controller.signal.aborted && /^(fetch failed|terminated)$/i.test(out.message)) {
+      out.message = llmTransportErrorMessage(out);
     }
     throw out;
   } finally {

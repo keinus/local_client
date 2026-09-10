@@ -17,6 +17,7 @@ const { completionFinishReason, isLengthFinishReason, textContinuationMessages }
 const { resolveOpenAiModelProfile } = require('./openAiModelProfile');
 const { transformChatBodyForModel } = require('./openAiModelTransform');
 const { getUpstreamLlmClient } = require('./upstreamLlmClient');
+const { llmTransportErrorMessage } = require('./llmTransportErrors');
 const { shiftSseFrames, extractSseDataLines } = require('./sse');
 const { contextWindowState, contextWindowTooLargeError, traceForContextWindow } = require('./contextWindow/requestPreflight');
 const { sanitizeChatAttachmentMetadata } = require('./attachmentStore');
@@ -1879,6 +1880,7 @@ async function fetchUpstreamChatCompletion({
     idleTimeoutMs: 2147483647,
     overallTimeoutMs: 2147483647,
     timeoutCode: 'upstream_timeout',
+    onTransportRetry: (retry) => onAttempt?.(url, retry),
     profile: modelProfile,
     reasoningAsContent: false,
     onEvent,
@@ -3368,7 +3370,10 @@ function startProviderServer(options) {
         }
 
         try {
-          const onAttempt = (url) => onLog(`req_id=${reqId} upstream_chat_attempt=${url}`);
+          const onAttempt = (url, retry = null) => onLog(
+            `req_id=${reqId} upstream_chat_attempt=${url}` +
+            (retry ? ` retry=${retry.attempt} delay_ms=${retry.delayMs} reason=${llmTransportErrorMessage(retry.error)}` : '')
+          );
           const onContinue = (count, reason) => onLog(`req_id=${reqId} continuation=${count} reason=${reason || '-'}`);
           if (
             preRagEnabled &&
@@ -3641,8 +3646,19 @@ function startProviderServer(options) {
       );
       appendCompletedHistoryTurn(answer, { streamed: false, source: 'mock', rag_trace: ragTrace });
     } catch (err) {
-      const errorMessage = String(err?.message || err || 'unknown_error');
+      const errorMessage = llmTransportErrorMessage(err, 'unknown_error');
       onLog(`req_id=${reqId} provider_error=${errorMessage}`);
+      const failResponse = (status, message, code, type = 'api_error') => {
+        if (res.destroyed || res.writableEnded) return;
+        if (!res.headersSent) {
+          jsonError(res, status, message, code, type);
+        } else {
+          // HTTP status is already 200 after the first chunk. Carry the error
+          // inside SSE so the desktop client cannot report a truncated answer
+          // as a successful completion.
+          res.end(`data: ${JSON.stringify({ error: { message, type, param: null, code } })}\n\n`);
+        }
+      };
       const partialAssistantText = String(err?.assistantText || err?.partialAssistantText || streamHistoryPartial.assistantText || '').trim();
       const partialReasoningText = String(err?.reasoningText || err?.partialReasoningText || streamHistoryPartial.reasoningText || '').trim();
       const persistPartialStreamHistory = (extra = {}) => {
@@ -3673,37 +3689,21 @@ function startProviderServer(options) {
           onLog(`req_id=${reqId} client_disconnected`);
           return;
         }
-        if (!res.headersSent) {
-          jsonError(res, 504, 'Upstream timeout', 'upstream_timeout', 'api_error');
-        } else if (!res.writableEnded) {
-          res.end();
-        }
+        failResponse(504, 'Upstream timeout', 'upstream_timeout');
         return;
       }
       if (err?.code === 'upstream_input_too_large' || String(err?.message || '').includes('upstream_input_too_large')) {
-        if (!res.headersSent) {
-          jsonError(res, 413, err?.message || 'Request body exceeds upstream input hard cap', 'upstream_input_too_large', 'invalid_request_error');
-        } else if (!res.writableEnded) {
-          res.end();
-        }
+        failResponse(413, err?.message || 'Request body exceeds upstream input hard cap', 'upstream_input_too_large', 'invalid_request_error');
         return;
       }
       if (err?.code === 'context_window_input_too_large' || String(err?.message || '').includes('context_window_input_too_large')) {
-        if (!res.headersSent) {
-          jsonError(res, 413, err?.message || 'Request exceeds model context window', 'context_window_input_too_large', 'invalid_request_error');
-        } else if (!res.writableEnded) {
-          res.end();
-        }
+        failResponse(413, err?.message || 'Request exceeds model context window', 'context_window_input_too_large', 'invalid_request_error');
         return;
       }
       if (res.headersSent && (partialAssistantText || partialReasoningText)) {
         persistPartialStreamHistory();
       }
-      if (!res.headersSent) {
-        jsonError(res, 502, 'Upstream error', 'upstream_bad_response', 'api_error');
-      } else if (!res.writableEnded) {
-        res.end();
-      }
+      failResponse(502, `Upstream error: ${errorMessage}`, 'upstream_bad_response');
     }
   });
 

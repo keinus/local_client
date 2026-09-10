@@ -144,6 +144,8 @@ async function chatCompletion(options: any = {}): Promise<any> {
     overallTimeoutMs: runtime.overallTimeoutMs,
     timeoutCode,
     overallTimeoutCode,
+    transportRetries: options.transportRetries,
+    onTransportRetry: options.onTransportRetry,
     profile: modelProfile,
     reasoningAsContent: options.reasoningAsContent,
     onEvent: options.onEvent,

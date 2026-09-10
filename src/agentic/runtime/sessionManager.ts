@@ -1,6 +1,7 @@
 const crypto = require('node:crypto');
 const { PrivateAgentRuntime } = require('./privateAgentRuntime');
 const { isUpstreamInputTooLargeError } = require('./contextRecovery');
+const { isPrematureStreamEnd } = require('../../llmStreamErrors');
 const {
   getAgenticThread,
   listAgenticSessionMessages,
@@ -165,6 +166,7 @@ function isUnexpectedRetryableError(err: any = {}) {
       status === 429 ||
       (status >= 500 && status <= 599);
   }
+  if (isPrematureStreamEnd(err)) return true;
   if (TRANSIENT_AGENTIC_ERROR_CODES.has(code)) return true;
   if (/(?:^|_)(?:request_)?(?:overall_)?timeout$/i.test(code)) return true;
   const message = String(err?.message || err || '').trim();

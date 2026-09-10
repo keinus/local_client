@@ -254,6 +254,26 @@ async function main() {
   assert(terminated.code === 'provider_stream_terminated', `unexpected terminated code ${terminated.code}`);
   assert(terminated.recoverable === true && terminated.recovery === 'retry', 'terminated stream should retry the same protocol');
 
+  const { __test: sessionTest } = require('../src/agentic/runtime/sessionManager');
+  const codedEof = Object.assign(new Error('HTTP parser failed'), { code: 'HPE_INVALID_EOF_STATE' });
+  for (const error of [
+    new Error('Invalid EOF state'),
+    new Error('HTTPParserError (Invalid EOF state)'),
+    codedEof,
+    new Error('Response body failed', { cause: codedEof })
+  ]) {
+    const eof = classifyAgenticTransportError(error);
+    assert(eof.code === 'provider_stream_terminated' && eof.recovery === 'retry', 'EOF must retry the same protocol');
+    assert(sessionTest.isUnexpectedRetryableError(error), 'session must recognize the EOF transport failure');
+  }
+  assert(!sessionTest.isUnexpectedRetryableError(Object.assign(new Error('Invalid EOF state'), { retryable: false })), 'explicit non-retryable errors must remain terminal');
+  const { createRepeatedRecoveryError } = require('../src/agentic/runtime/responseRecovery');
+  assert(!sessionTest.isUnexpectedRetryableError(createRepeatedRecoveryError('empty_response', 2, 2)), 'spent response recovery must not restart as a transport retry');
+  assert(!sessionTest.isUnexpectedRetryableError(Object.assign(new Error('Invalid EOF state'), { status: 403 })), 'HTTP rejection must retain precedence over EOF text');
+  const shellEof = new Error('unexpected EOF while looking for matching quote');
+  assert(!sessionTest.isUnexpectedRetryableError(shellEof), 'shell syntax EOF must not trigger transport retries');
+  assert(!classifyAgenticTransportError(shellEof).recoverable, 'shell syntax EOF is not an HTTP stream error');
+
   const context = classifyAgenticTransportError(new Error('request (99,000 tokens) exceeds available context size (8,192 tokens)'));
   assert(context.code === 'context_capacity', `unexpected context code ${context.code}`);
   assert(context.recoverable === true && context.recovery === 'compress_context', 'context capacity should recover with compression');

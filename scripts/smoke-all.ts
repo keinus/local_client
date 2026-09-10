@@ -56,6 +56,8 @@ const suites = [
   nodeScript('smoke-openai-message-transform'),
   nodeScript('smoke-llm-continuation'),
   nodeScript('smoke-llm-stream-resilience'),
+  nodeScript('smoke-chat-transport'),
+  electronScript('smoke-chat-stream-errors'),
   electronScript('smoke-provider-stream-resilience'),
   nodeScript('smoke-agentic-entry-contract'),
   nodeScript('smoke-agentic-completion-ui'),

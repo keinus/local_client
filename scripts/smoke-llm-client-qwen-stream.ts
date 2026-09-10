@@ -34,6 +34,15 @@ function streamResponse(events) {
   });
 }
 
+function streamResponseEndingInEof(events) {
+  return new Response(new ReadableStream({
+    start(controller) {
+      for (const event of events) controller.enqueue(new TextEncoder().encode(event));
+      setTimeout(() => controller.error(new Error('Invalid EOF state')), 5);
+    }
+  }), { headers: { 'Content-Type': 'text/event-stream' } });
+}
+
 function chunk(delta, finishReason = null) {
   return {
     id: `chunk-${Math.random().toString(36).slice(2)}`,
@@ -90,6 +99,46 @@ async function testQwenTruncatedToolCall() {
 
   const out = await completionStreamText(resp, { profile, reasoningAsContent: false });
   assert(out.finishReason === 'length', `truncated qwen tool call should force length finish, got ${out.finishReason}`);
+}
+
+async function testQwenCompletedFileCallWithTrailingDelta() {
+  const profile = resolveOpenAiModelProfile('qwen3.5-397b-a17b', { provider: 'vllm' });
+  const content = 'function hello() {\n    return "안녕하세요\\n";\n}\n' + '// "인용" \\ 경로\n'.repeat(1000);
+  const args = JSON.stringify({ path: 'hello.ts', content });
+  const splitAt = args.indexOf('    ');
+  assert(splitAt > 0, 'fixture must split a whitespace fragment inside the file content');
+  const trailingCalls = [
+    { index: 0, function: { arguments: '' } },
+    { index: 0, function: { arguments: ' \r\n' } },
+    { index: 0, function: { name: 'write_file', arguments: '' } },
+    { index: 0, type: 'function' }
+  ];
+  for (const { reuseIndex, trailingCall } of [false, true].flatMap((reuseIndex) => trailingCalls.map((trailingCall) => ({ reuseIndex, trailingCall })))) {
+    const frames = [
+      ...(reuseIndex ? [sse(chunk({ tool_calls: [{ index: 0, id: 'call_read', type: 'function', function: { name: 'read_file', arguments: '{"path":"README.md"}' } }] }))] : []),
+      sse(chunk({ tool_calls: [{ index: 0, id: 'call_file', type: 'function', function: { name: 'write_file', arguments: args.slice(0, splitAt) } }] })),
+      sse(chunk({ tool_calls: [{ index: 0, function: { arguments: '    ' } }] })),
+      sse(chunk({ tool_calls: [{ index: 0, function: { arguments: args.slice(splitAt + 4) } }] })),
+      sse(chunk({ tool_calls: [trailingCall] }, 'tool_calls'))
+    ];
+    const resp = streamResponseEndingInEof(frames);
+    const out = await completionStreamText(resp, { profile, reasoningAsContent: false });
+    assert(out.finishReason === 'tool_calls' && !out.doneSeen, 'complete Qwen file call must survive EOF without DONE');
+    assert(out.toolCalls.length === (reuseIndex ? 2 : 1), 'trailing metadata must not create a phantom tool call');
+    const fileCall = out.toolCalls.find((call) => call.id === 'call_file');
+    assert(fileCall?.function.name === 'write_file', 'trailing metadata must preserve the tool name');
+    assert(JSON.parse(fileCall.function.arguments).content === content, 'file content whitespace and escapes must remain exact');
+  }
+  let incompleteError = null;
+  try {
+    await completionStreamText(streamResponseEndingInEof([
+      sse(chunk({ tool_calls: [{ index: 0, id: 'call_file', type: 'function', function: { name: 'write_file', arguments: args } }] })),
+      sse(chunk({ tool_calls: [{ index: 1, type: 'function' }] }, 'tool_calls'))
+    ]), { profile, reasoningAsContent: false });
+  } catch (error) {
+    incompleteError = error;
+  }
+  assert(incompleteError?.message === 'Invalid EOF state', 'a new unfinished call must still block recovery of the batch');
 }
 
 async function testNonQwenKeepsAppendBehavior() {
@@ -269,6 +318,7 @@ async function testQwenDuplicateProviderCallIsNotExecuted() {
 async function main() {
   await testQwenCumulativeAndToolParsing();
   await testQwenTruncatedToolCall();
+  await testQwenCompletedFileCallWithTrailingDelta();
   await testNonQwenKeepsAppendBehavior();
   testQwenToolCallIdNormalization();
   testQwenTextToolCallProtocol();

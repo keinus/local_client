@@ -1,6 +1,7 @@
 const {
   isContextLengthExceeded
 } = require('../../contextWindow/contextLengthError');
+const { isPrematureStreamEnd } = require('../../llmStreamErrors');
 
 function normalizeToolCall(call: any = {}, index = 0) {
   const raw = call.raw && typeof call.raw === 'object' ? call.raw : call;
@@ -87,7 +88,7 @@ function classifyAgenticTransportError(error) {
       message
     };
   }
-  if (/^(?:TypeError:\s*)?terminated$/i.test(message) || /stream[\s_-]*(?:terminated|trunc)/i.test(message) || /agentic_llm_request_failed:504:/i.test(message)) {
+  if (isPrematureStreamEnd(error) || /^(?:TypeError:\s*)?terminated$/i.test(message) || /stream[\s_-]*(?:terminated|trunc)/i.test(message) || /agentic_llm_request_failed:504:/i.test(message)) {
     return { code: /504/.test(message) ? 'provider_gateway_timeout' : 'provider_stream_terminated', recoverable: true, recovery: 'retry', message };
   }
   if (/agentic_llm_invalid_json|Unexpected end of JSON|stream.*trunc/i.test(message)) {

@@ -13,6 +13,7 @@ const { fetchModelCatalog, fallbackModelCatalog } = require('./modelCatalog');
 const { normalizeApiPaths } = require('./apiPaths');
 const { postJson } = require('./localHttpJsonClient');
 const { longLivedFetch } = require('./longLivedFetch');
+const { llmTransportErrorMessage } = require('./llmTransportErrors');
 const { resolveOpenAiModelProfile } = require('./openAiModelProfile');
 const { shiftSseFrames, extractSseDataLines } = require('./sse');
 const { applyHotReloadConfig, refreshRuntimeTokenState } = require('./runtimeState');
@@ -2807,6 +2808,7 @@ function registerIpc({
       let streamBytes = 0;
       let carry = '';
       let doneSent = false;
+      let streamError: any = null;
       const appendStreamPreview = (chunkText) => {
         if (!chunkText) return;
         streamBytes += Buffer.byteLength(chunkText, 'utf8');
@@ -2818,7 +2820,38 @@ function registerIpc({
           sseTruncated = true;
         }
       };
-      while (true) {
+      const consumeFrame = (frame) => {
+        if (doneSent || streamError) return;
+        const data = extractSseDataLines(frame).join('\n').trim();
+        if (!data) return;
+        if (data === '[DONE]') {
+          doneSent = true;
+          if (streamRequestId) event.sender.send('provider:chat-stream', { streamRequestId, done: true });
+          return;
+        }
+        let parsed;
+        try {
+          parsed = JSON.parse(data);
+        } catch {
+          streamError = { message: 'invalid_sse_frame', type: 'api_error', code: 'invalid_sse_frame' };
+          return;
+        }
+        if (parsed?.error) {
+          streamError = {
+            message: String(parsed.error.message || (typeof parsed.error === 'string' ? parsed.error : 'Provider stream failed')),
+            type: parsed.error.type || 'api_error',
+            code: parsed.error.code || 'provider_stream_error'
+          };
+          return;
+        }
+        if (!streamRequestId) return;
+        const agentic = parsed?.agentic_event || parsed?.choices?.[0]?.delta?.agentic_event;
+        if (agentic) event.sender.send('provider:chat-stream', { streamRequestId, agentic });
+        const deltaParts = streamDeltaParts(parsed);
+        if (deltaParts.reasoning) event.sender.send('provider:chat-stream', { streamRequestId, reasoning: deltaParts.reasoning });
+        if (deltaParts.content) event.sender.send('provider:chat-stream', { streamRequestId, delta: deltaParts.content });
+      };
+      while (!doneSent && !streamError) {
         const { done, value } = await reader.read();
         if (done) break;
         const chunkText = decoder.decode(value, { stream: true });
@@ -2827,79 +2860,31 @@ function registerIpc({
 
         const shifted = shiftSseFrames(carry);
         carry = shifted.remaining;
-        for (const frame of shifted.frames) {
-          const lines = extractSseDataLines(frame).map((line) => line.trim());
-
-          for (const line of lines) {
-            if (!streamRequestId) continue;
-            if (!line) continue;
-            if (line === '[DONE]') {
-              doneSent = true;
-              event.sender.send('provider:chat-stream', { streamRequestId, done: true });
-              continue;
-            }
-            try {
-              const parsed = JSON.parse(line);
-              const agentic = parsed?.agentic_event || parsed?.choices?.[0]?.delta?.agentic_event;
-              if (agentic && streamRequestId) {
-                event.sender.send('provider:chat-stream', { streamRequestId, agentic });
-              }
-              const deltaParts = streamDeltaParts(parsed);
-              if (deltaParts.reasoning) {
-                event.sender.send('provider:chat-stream', { streamRequestId, reasoning: deltaParts.reasoning });
-              }
-              if (deltaParts.content) {
-                event.sender.send('provider:chat-stream', { streamRequestId, delta: deltaParts.content });
-              }
-            } catch {
-              event.sender.send('provider:chat-stream', {
-                streamRequestId,
-                error: 'invalid_sse_frame'
-              });
-            }
-          }
-        }
+        for (const frame of shifted.frames) consumeFrame(frame);
       }
       const flushedText = decoder.decode();
       appendStreamPreview(flushedText);
       carry += flushedText;
       const flushed = shiftSseFrames(carry);
       carry = flushed.remaining;
-      for (const frame of flushed.frames) {
-        const lines = extractSseDataLines(frame).map((line) => line.trim());
-        for (const line of lines) {
-          if (!streamRequestId) continue;
-          if (!line) continue;
-          if (line === '[DONE]') {
-            doneSent = true;
-            event.sender.send('provider:chat-stream', { streamRequestId, done: true });
-            continue;
-          }
-          try {
-            const parsed = JSON.parse(line);
-            const agentic = parsed?.agentic_event || parsed?.choices?.[0]?.delta?.agentic_event;
-            if (agentic && streamRequestId) {
-              event.sender.send('provider:chat-stream', { streamRequestId, agentic });
-            }
-            const deltaParts = streamDeltaParts(parsed);
-            if (deltaParts.reasoning) {
-              event.sender.send('provider:chat-stream', { streamRequestId, reasoning: deltaParts.reasoning });
-            }
-            if (deltaParts.content) {
-              event.sender.send('provider:chat-stream', { streamRequestId, delta: deltaParts.content });
-            }
-          } catch {
-            event.sender.send('provider:chat-stream', {
-              streamRequestId,
-              error: 'invalid_sse_frame'
-            });
-          }
-        }
+      for (const frame of flushed.frames) consumeFrame(frame);
+      if (carry.trim()) consumeFrame(carry);
+      if (!doneSent && !streamError) {
+        streamError = { message: 'Provider stream ended before completion', type: 'api_error', code: 'provider_stream_terminated' };
       }
-      if (streamRequestId && !doneSent) {
-        event.sender.send('provider:chat-stream', { streamRequestId, done: true });
+      try {
+        await reader.cancel(streamError ? 'provider_stream_error' : 'sse_done');
+      } catch {
+        // The socket may already be closed after the terminal frame.
       }
-      return { status: resp.status, sse: ssePreview, sseTruncated, streamBytes, ragTrace };
+      if (streamError && streamRequestId) {
+        event.sender.send('provider:chat-stream', { streamRequestId, error: streamError.message, done: true });
+      }
+      return {
+        status: streamError ? (streamError.code === 'upstream_timeout' ? 504 : 502) : resp.status,
+        ...(streamError ? { body: { error: streamError } } : {}),
+        sse: ssePreview, sseTruncated, streamBytes, ragTrace
+      };
     } catch (err) {
       if (controller.signal.aborted || err?.name === 'AbortError') {
         if (streamRequestId) {
@@ -2914,7 +2899,7 @@ function registerIpc({
         abortErr.name = 'AbortError';
         throw abortErr;
       }
-      const message = String(err?.message || err || 'provider_fetch_failed').trim() || 'provider_fetch_failed';
+      const message = llmTransportErrorMessage(err, 'provider_fetch_failed');
       if (streamRequestId) {
         event.sender.send('provider:chat-stream', {
           streamRequestId,

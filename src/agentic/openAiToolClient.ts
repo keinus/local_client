@@ -574,6 +574,8 @@ async function requestToolChatOnce(options: any = {}) {
       ? createJsonFallbackDeltaHandler(options.onDelta)
       : options.onDelta;
   const result = await chatCompletion({
+    // Agentic owns its retry budget and same-session recovery at runtime level.
+    transportRetries: 0,
     runtime: options.runtime,
     timeoutCode: options.timeoutCode || 'agentic_llm_timeout',
     signal: options.signal,

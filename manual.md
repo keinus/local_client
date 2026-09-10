@@ -481,6 +481,8 @@ Admin의 연결 section에서 다음 값을 설정합니다.
 
 `provider.upstreamTimeoutMs`는 upstream 응답 헤더 또는 다음 스트림 청크를 기다리는 idle timeout입니다. 기본값은 `900000`ms(15분)이며 스트림 데이터가 들어올 때마다 다시 시작합니다. Agentic의 단일 모델 호출에는 `max(30분, idle timeout의 2배)`인 별도 overall timeout이 적용됩니다. 장시간 스트림은 앱이 이 두 한도를 직접 관리하므로 Undici의 기본 5분 body timeout이 먼저 연결을 끊지 않습니다.
 
+일반 Chat과 내부 LLM 요청은 첫 응답 이벤트를 받기 전에 연결이 끊기면 새 연결로 최대 두 번 재시도합니다. 원래 요청 내용과 시간 제한을 유지하며 사용자 취소는 재시도 대기 중에도 즉시 적용됩니다. 이미 응답 이벤트를 전달한 요청, 인증·인증서·잘못된 주소 오류는 자동 재전송하지 않습니다. Agentic은 자체 런타임의 재시도 정책을 사용합니다. 복구에 실패하면 `fetch failed (ECONNRESET)`처럼 확인 가능한 연결 오류 코드를 표시하며, 답변 도중 끊긴 스트림은 완료로 표시하지 않습니다.
+
 JSON 응답을 요청한 경우와 다문서 합성 중에도 upstream의 reasoning/content/tool-call 청크 수신은 idle timeout을 갱신합니다. 단일 답변 SSE에서 `finish_reason`을 받으면 뒤따르는 usage 또는 `[DONE]`을 최대 250ms 기다린 뒤 해당 모델 요청의 연결을 정리합니다. 종료 표시와 완전한 도구 인자를 받은 후의 `Invalid EOF state` 등 전송 종료는 완료로 처리하지만, 미완성 프레임·도구 인자, 수신한 서버 오류, 사용자 취소는 성공으로 바꾸지 않습니다. 250ms보다 늦게 도착하는 usage 정보는 수집되지 않을 수 있습니다. `n > 1`인 다중 답변 요청에는 이 조기 종료를 적용하지 않습니다.
 
 RAG 입력 한도 오류 후 문서 압축과 최종 재요청에서도 실제 수신 청크(reasoning, content, SSE heartbeat comment 포함)가 Provider의 idle timeout을 갱신합니다. 압축용 JSON 요청의 형식 호환 재시도와 이어쓰기에도 같은 규칙을 적용합니다. 사용자 취소나 Provider의 idle timeout은 진행 중인 압축 요청에도 전달되며, 연결을 정리한 뒤 나머지 문서 처리와 최종 재요청을 중단합니다. Thinking 생성 설정은 이 연결 관리와 별개입니다.

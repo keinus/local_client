@@ -99,6 +99,8 @@
     "smoke:chat-attachment-paste-ui": "npm run build && node build/scripts/smoke-chat-attachment-paste-ui.js",
     "smoke:llm-continuation": "npm run build && node build/scripts/smoke-llm-continuation.js",
     "smoke:llm-stream-resilience": "npm run build:node && node build/scripts/smoke-llm-stream-resilience.js",
+    "smoke:chat-transport": "npm run build:node && node build/scripts/smoke-chat-transport.js",
+    "smoke:chat-stream-errors": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-chat-stream-errors.js",
     "smoke:provider-stream-resilience": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-provider-stream-resilience.js",
     "smoke:agentic-entry-contract": "npm run build && node build/scripts/smoke-agentic-entry-contract.js",
     "smoke:agentic-completion-ui": "npm run build && node build/scripts/smoke-agentic-completion-ui.js",

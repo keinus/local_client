@@ -34,6 +34,95 @@ function streamResponse(content = '') {
   });
 }
 
+async function assertEofWriteRecovery(dataRoot, workspace, scenario, eofError) {
+  const manager = new AgenticSessionManager();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort('eof_write_smoke_timeout'), 5000);
+  const events = [];
+  const fileName = `eof-${scenario}.txt`;
+  const target = path.join(workspace.root, fileName);
+  const content = '완성된 파일 내용\n';
+  let calls = 0;
+  const expectedRetries = scenario === 'completed' ? 0 : scenario === 'bounded' ? 2 : 1;
+  const toolFrame = (complete) => `data: ${JSON.stringify({ choices: [{
+    index: 0,
+    delta: { tool_calls: [{ index: 0, id: 'eof_write', type: 'function', function: {
+      name: 'write_file',
+      arguments: complete ? JSON.stringify({ path: fileName, content }) : `{"path":"${fileName}","content":"unfinished`
+    } }] },
+    finish_reason: complete ? 'tool_calls' : null
+  }] })}\n\n`;
+  let failure = null;
+  try {
+    await manager.runTurn({
+      dataRoot,
+      runtime: {
+        baseUrl: 'http://eof-write.invalid/v1/chat/completions',
+        model: 'qwen3.5-397b-a17b',
+        modelMeta: { provider: 'vllm' }
+      },
+      fetchImpl: async (_url, init: any = {}) => {
+        calls += 1;
+        const body = JSON.parse(String(init.body || '{}'));
+        assert(body.stream === true && body.tools?.some((tool) => tool.function?.name === 'write_file'), 'EOF retry must retain streaming native file tools');
+        if (calls === 1 || scenario === 'bounded') {
+          assert(!fs.existsSync(target), 'incomplete tool arguments must never write a file');
+          if (scenario === 'forwarded') {
+            return new Response(`${toolFrame(false)}data: {"error":{"message":"Invalid EOF state"}}\n\n`, {
+              headers: { 'Content-Type': 'text/event-stream' }
+            });
+          }
+          return new Response(new ReadableStream({
+            start(streamController) {
+              streamController.enqueue(new TextEncoder().encode(toolFrame(scenario === 'completed')));
+              if (scenario === 'completed') {
+                streamController.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":""}}]},"finish_reason":"tool_calls"}]}\n\n'));
+              }
+              setTimeout(() => streamController.error(eofError), 5);
+            }
+          }), { headers: { 'Content-Type': 'text/event-stream' } });
+        }
+        if (calls === 2 && scenario !== 'completed') {
+          assert(!fs.existsSync(target), 'failed file generation must leave no partial file before retry');
+          return new Response(`${toolFrame(true)}data: [DONE]\n\n`, {
+            headers: { 'Content-Type': 'text/event-stream' }
+          });
+        }
+        assert(fs.readFileSync(target, 'utf8') === content, 'successful retry must write the complete file');
+        return streamResponse('파일을 생성했습니다.');
+      },
+      threadId: `eof-write-${scenario}`,
+      workspaceContext: {
+        workspaceId: workspace.id,
+        workspaceRoot: workspace.root,
+        policy: { ...workspace.policy, writeMode: 'allow' },
+        policyHash: workspace.policyHash
+      },
+      messages: [{ role: 'user', content: `${fileName} 파일에 "완성된 파일 내용" 한 줄을 저장하세요.` }],
+      signal: controller.signal,
+      maxSteps: 4,
+      unexpectedRetryDelayMs: 10,
+      unexpectedRetryMaxAttempts: 2,
+      toolsets: ['file', 'conversation'],
+      onEvent: (event) => events.push(event)
+    });
+  } catch (err) {
+    failure = err;
+  } finally {
+    clearTimeout(timer);
+    manager.clear();
+  }
+  if (scenario === 'bounded') {
+    assert(failure === eofError && !fs.existsSync(target), 'repeated EOF must stop with its cause and no partial file');
+  } else {
+    assert(!failure, `${scenario}: EOF file generation should recover, got ${failure?.message}`);
+    assert(fs.readFileSync(target, 'utf8') === content, `${scenario}: final file content mismatch`);
+  }
+  assert(calls === (scenario === 'completed' ? 2 : 3), `${scenario}: unexpected model request count ${calls}`);
+  assert(events.filter((event) => event.type === 'runtime_retry').length === expectedRetries, `${scenario}: incorrect EOF retry count`);
+  assert(events.filter((event) => event.type === 'tool_start' && event.tool === 'write_file').length === (scenario === 'bounded' ? 0 : 1), `${scenario}: write_file must execute once after completion`);
+}
+
 async function main() {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-persistent-retry-'));
   const workspaceRoot = path.join(dataRoot, 'workspace');
@@ -41,6 +130,17 @@ async function main() {
   fs.writeFileSync(path.join(workspaceRoot, 'AGENTS.md'), 'Persistent retry smoke.\n', 'utf8');
   initWiki(dataRoot);
   const workspace = ensureAgenticWorkspace(dataRoot, workspaceRoot);
+  const codedEof = Object.assign(new Error('HTTP parser failed'), { code: 'HPE_INVALID_EOF_STATE' });
+  for (const [scenario, eofError] of [
+    ['bare', new Error('Invalid EOF state')],
+    ['coded', codedEof],
+    ['nested', new Error('Response body failed', { cause: codedEof })],
+    ['forwarded', new Error('Invalid EOF state')],
+    ['completed', new Error('Invalid EOF state')],
+    ['bounded', new Error('Invalid EOF state')]
+  ]) {
+    await assertEofWriteRecovery(dataRoot, workspace, scenario, eofError);
+  }
   const manager = new AgenticSessionManager();
   const events = [];
   const requestBodies = [];
@@ -63,7 +163,10 @@ async function main() {
         requestBodies.push(body);
         const retryContinuation = (Array.isArray(body.messages) ? body.messages : [])
           .some((message) => String(message?.content || '').includes('[Agentic runtime recovery]'));
-        return streamResponse(retryContinuation ? 'persistent retry completed' : '');
+        if (!retryContinuation) {
+          throw Object.assign(new Error('fetch failed'), { code: 'ECONNRESET' });
+        }
+        return streamResponse('persistent retry completed');
       },
       threadId: 'persistent-retry-thread',
       workspaceContext: {
@@ -82,7 +185,7 @@ async function main() {
     });
 
     assert(result.finalText === 'persistent retry completed', `persistent retry final mismatch: ${result.finalText}`);
-    assert(events.some((event) => event.type === 'recovery_limit' && event.output?.retrying === true), 'former recovery stop should be surfaced as a retrying error');
+    assert(requestBodies.length === 2, 'transient failure should resume the same session once');
     assert(events.some((event) => event.type === 'runtime_retry' && event.output?.status === 'retrying'), 'runtime retry event missing');
     const lastBody = requestBodies[requestBodies.length - 1] || {};
     const originalUserCopies = (Array.isArray(lastBody.messages) ? lastBody.messages : [])
@@ -181,6 +284,7 @@ async function main() {
       ok: true,
       calls: requestBodies.length,
       retryEvents: events.filter((event) => event.type === 'runtime_retry').length,
+      eofScenarios: 6,
       cancelCalls,
       boundedCalls
     }));

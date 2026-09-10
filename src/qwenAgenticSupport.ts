@@ -271,6 +271,7 @@ class QwenStreamingToolCallParser {
   escapes: Map<number, boolean>;
   meta: Map<number, any>;
   idToIndexMap: Map<string, number>;
+  streamIndexMap: Map<number, number>;
   nextAvailableIndex: number;
 
   constructor() {
@@ -280,6 +281,7 @@ class QwenStreamingToolCallParser {
     this.escapes = new Map();
     this.meta = new Map();
     this.idToIndexMap = new Map();
+    this.streamIndexMap = new Map();
     this.nextAvailableIndex = 0;
   }
 
@@ -325,11 +327,15 @@ class QwenStreamingToolCallParser {
   }
 
   addChunk(index, chunk, id = '', name = '') {
-    let actualIndex = Number.isInteger(Number(index)) && Number(index) >= 0 ? Number(index) : 0;
+    const streamIndex = Number.isInteger(Number(index)) && Number(index) >= 0 ? Number(index) : 0;
+    let actualIndex = this.streamIndexMap.get(streamIndex) ?? streamIndex;
     const safeId = String(id || '').trim();
     const safeName = String(name || '').trim();
     const text = String(chunk || '');
     const isKnownId = Boolean(safeId && this.idToIndexMap.has(safeId));
+    // Providers may finish a call with an empty arguments/type-only delta.
+    // It must not allocate a second, incomplete call after valid JSON.
+    if (!safeId && !safeName && !text && this.buffers.has(actualIndex)) return { complete: false };
 
     if (safeId) {
       if (this.idToIndexMap.has(safeId)) {
@@ -349,11 +355,16 @@ class QwenStreamingToolCallParser {
       const buffer = this.buffers.get(actualIndex) || '';
       const depth = this.depths.get(actualIndex) || 0;
       if (!(depth > 0 || !buffer.trim()) && parseJsonSafe(buffer, null) != null) {
+        const meta = this.meta.get(actualIndex) || {};
+        if (!text.trim() && (!safeName || safeName === meta.name)) return { complete: false };
         actualIndex = this.findMostRecentIncompleteIndex();
       }
     }
 
     this.ensureIndex(actualIndex);
+    // Some Qwen routes reuse wire index 0 for later IDs. Route their following
+    // ID-less deltas to that call, including whitespace inside file contents.
+    this.streamIndexMap.set(streamIndex, actualIndex);
     const currentBuffer = this.buffers.get(actualIndex) || '';
     const currentDepth = this.depths.get(actualIndex) || 0;
     if (isKnownId && currentBuffer.trim() && currentDepth === 0 && parseJsonSafe(currentBuffer, null) != null) {
