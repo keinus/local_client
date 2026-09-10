@@ -1,5 +1,6 @@
 const { createAgenticTranscript } = require('./transcript');
 const { createAgenticComposerState } = require('./composer-state');
+const { createAgenticSlashPicker } = require('./slash-picker');
 const { createAgenticWorkspace, createAgenticThreadId } = require('./workspace');
 const { createAgenticGit } = require('./git');
 const { createAgenticTranscriptView } = require('./transcript-view');
@@ -102,6 +103,11 @@ function createAgenticFeature(dependencies: any = {}) {
     esc,
     escAttr,
     formatNumber
+  });
+
+  const slashPicker = createAgenticSlashPicker({
+    state, getAppApi, commandOptions: transcript.agenticCommandOptions,
+    capturePrompt: () => view.capturePrompt(), resizePrompt: () => view.resizePrompt(), esc, escAttr
   });
 
   const historyView = createAgenticHistoryView({
@@ -210,7 +216,8 @@ function createAgenticFeature(dependencies: any = {}) {
     conversationFindToolbarHtml,
     CHAT_ATTACHMENT_ACCEPT,
     CHAT_ATTACHMENT_MAX_COUNT,
-    renderSshSheet: () => sshSheet?.renderHtml?.() || ''
+    renderSshSheet: () => sshSheet?.renderHtml?.() || '',
+    syncSlashPicker: () => slashPicker.sync()
   });
 
   controller = createAgenticRunController({
@@ -291,6 +298,7 @@ function createAgenticFeature(dependencies: any = {}) {
   });
 
   const actions = {
+    handleSlashKeydown: slashPicker.handleKeydown,
     capturePrompt: view.capturePrompt,
     finishComposition: view.finishComposition,
     selectRun: workspace.selectRun,
@@ -332,12 +340,13 @@ function createAgenticFeature(dependencies: any = {}) {
     }),
     bindEvents: () => {
       bindSshApiEvents();
-      return bindAgenticEvents({
+      bindAgenticEvents({
         host: document.getElementById('view-agentic'),
         state,
         actions,
         attachmentFilesFromClipboard: chatAttachmentFilesFromClipboard
       });
+      slashPicker.bind(document.getElementById('view-agentic'));
     },
     resizePrompt: view.resizePrompt,
     revealFindMatches: transcriptView.revealFindMatches,

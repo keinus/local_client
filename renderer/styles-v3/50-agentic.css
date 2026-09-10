@@ -2768,3 +2768,41 @@
   #view-agentic .agentic-git-view-layout { flex-basis: 380px; }
   #view-agentic .agentic-composer-panel .composer-send-btn { min-height: 40px; }
 }
+
+/* Body-mounted completion list stays above the canvas's scrolling boundaries. */
+.agentic-slash-popup {
+  position: fixed;
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--v3-line);
+  border-radius: 12px;
+  background: var(--v3-surface);
+  color: var(--v3-text);
+  box-shadow: 0 12px 36px rgb(0 0 0 / 22%);
+  font-size: 13px;
+}
+.agentic-slash-heading,
+.agentic-slash-footer,
+.agentic-slash-status { flex: 0 0 auto; padding: 9px 12px; }
+.agentic-slash-heading { display: flex; justify-content: space-between; gap: 12px; font-weight: 600; border-bottom: 1px solid var(--v3-line); }
+.agentic-slash-heading > span,
+.agentic-slash-group,
+.agentic-slash-footer { color: var(--v3-text-soft); font-size: 11px; font-weight: 400; }
+.agentic-slash-options { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 4px; }
+.agentic-slash-group { padding: 7px 8px 4px; }
+.agentic-slash-options [role='option'] {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 54px; padding: 8px;
+  border: 0; border-radius: 7px; background: transparent; color: inherit; text-align: left;
+  box-shadow: none; cursor: pointer;
+}
+.agentic-slash-options [role='option'][aria-selected='true'] { background: var(--v3-surface-soft); outline: 1px solid var(--v3-line); outline-offset: -1px; }
+.agentic-slash-icon { display: grid; place-items: center; flex: 0 0 28px; height: 28px; border: 1px solid var(--v3-line); border-radius: 6px; color: var(--v3-text-soft); font-family: monospace; }
+.agentic-slash-copy { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.agentic-slash-name { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; font-weight: 600; overflow-wrap: anywhere; }
+.agentic-slash-name code { padding: 0; background: none; color: var(--v3-text-soft); font-size: 11px; font-weight: 400; }
+.agentic-slash-description { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--v3-text-soft); font-size: 12px; font-weight: 400; }
+.agentic-slash-empty { padding: 12px; color: var(--v3-text-soft); }
+.agentic-slash-status { font-size: 12px; }
+.agentic-slash-footer { border-top: 1px solid var(--v3-line); }

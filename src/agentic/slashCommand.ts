@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { isPathAllowedByPolicy } = require('./workspacePolicy');
+const { parseSkillCommand, normalizeSkillCommand } = require('./skillCommand');
 
 const COMMAND_DEFINITIONS = {
   plan: {
@@ -182,6 +183,8 @@ function selectAgenticCommandMcpServer(command: any = {}, servers: any[] = []) {
 }
 
 function parseAgenticSlashCommandText(value) {
+  const skillCommand = parseSkillCommand(value);
+  if (skillCommand) return skillCommand;
   const raw = String(value || '');
   const trimmed = raw.trimStart();
   if (!trimmed.startsWith('/')) return null;
@@ -205,6 +208,8 @@ function inferAgenticCommand(value) {
 }
 
 function normalizeAgenticCommand(value) {
+  const skillCommand = normalizeSkillCommand(value);
+  if (skillCommand) return skillCommand;
   if (!value) return null;
   if (typeof value === 'string') {
     const definition = commandDefinition(value);

@@ -78,6 +78,7 @@ const {
 } = require('./agentic/workspaceHistory');
 const {
   listManageableSkills,
+  listSkills,
   readSkillContent,
   validateSkillContent,
   saveUserSkill,
@@ -2382,6 +2383,22 @@ function registerIpc({
     const processId = asString(p, 'processId', '', 200).trim();
     if (!processId) throw new Error('process_id_required');
     return killProcess(dataRoot, processId);
+  });
+
+  ipcMain.handle('agentic:list-composer-skills', async (_event, payload) => {
+    const p = asObject(payload);
+    const workspaceId = asString(p, 'workspaceId', '', 160).trim();
+    if (!workspaceId) throw new Error('workspace_required');
+    const workspace = getAgenticWorkspace(dataRoot, workspaceId);
+    if (!workspace) throw new Error('workspace_unknown');
+    return {
+      skills: listSkills({ dataRoot, workspaceRoot: workspace.kind === 'ssh' ? '' : workspace.root }).map((skill) => ({
+        name: skill.name,
+        title: skill.title,
+        description: skill.description,
+        origin: skill.origin
+      }))
+    };
   });
 
   ipcMain.handle('agentic:list-skills', async () => {

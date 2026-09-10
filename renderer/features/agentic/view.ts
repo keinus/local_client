@@ -19,7 +19,8 @@ function createAgenticView(dependencies: any = {}) {
     conversationFindToolbarHtml,
     CHAT_ATTACHMENT_ACCEPT,
     CHAT_ATTACHMENT_MAX_COUNT,
-    renderSshSheet
+    renderSshSheet,
+    syncSlashPicker
   } = dependencies;
   const {
     agenticCommandToken,
@@ -593,7 +594,7 @@ function createAgenticView(dependencies: any = {}) {
           <div class="agentic-composer-heading"><label class="composer-label" for="agenticTaskPrompt">${context.run ? '후속 지시' : '작업 지시'}</label><button type="button" class="secondary slim-btn" data-agentic-expand-composer aria-expanded="${state.agenticComposerExpanded === true}">${state.agenticComposerExpanded ? '입력창 줄이기' : '넓게 쓰기'}</button></div>
           <div id="agenticAttachmentPreview" class="chat-attachment-preview hidden"></div>
           <div class="composer-input-shell">
-            <textarea id="agenticTaskPrompt" data-prompt-density="compact" ${context.hasWorkspace ? '' : 'disabled'} spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="작업 내용을 입력하세요. Enter 전송, Shift+Enter 줄바꿈">${esc(state.agenticTaskDraft || '')}</textarea>
+            <textarea id="agenticTaskPrompt" data-prompt-density="compact" ${context.hasWorkspace ? '' : 'disabled'} role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false" aria-multiline="true" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="작업 내용을 입력하세요. / 명령·스킬, Enter 전송, Shift+Enter 줄바꿈">${esc(state.agenticTaskDraft || '')}</textarea>
             ${renderAgenticCommandMenu(!context.hasWorkspace || context.inputBlocked)}
             ${renderAgenticModelControl()}
             <input id="agenticFileInput" type="file" accept="${CHAT_ATTACHMENT_ACCEPT}" multiple hidden />
@@ -749,6 +750,7 @@ function createAgenticView(dependencies: any = {}) {
     }
     bindAgenticOutputScroll();
     restoreAgenticPromptFocus(host, promptFocus);
+    syncSlashPicker?.();
     syncAgenticElapsedClock(run);
     syncAgenticApprovalFocus(selectedAgenticRun());
   }

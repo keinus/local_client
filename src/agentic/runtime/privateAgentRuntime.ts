@@ -1682,6 +1682,9 @@ class PrivateAgentRuntime {
           compactMultilineText(skill.content, 5000)
         ].join('\n'));
       } catch {
+        if (command.command === 'skill') {
+          sections.push(`Selected skill ${name} is unavailable. Tell the user that it could not be loaded; do not claim to have applied it.`);
+        }
         // Missing optional command skills should not block the run.
       }
     }

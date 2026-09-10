@@ -338,6 +338,7 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
   });
   host.addEventListener('keydown', (event) => {
     if (event.isComposing || Number(event.keyCode) === 229 || event.target?.dataset?.composing === 'true') return;
+    if (actions.handleSlashKeydown?.(event)) return;
     if (event.key === 'Escape' && state.agenticComposerExpanded && event.target?.id === 'agenticTaskPrompt') {
       event.preventDefault();
       actions.setComposerExpanded(false);

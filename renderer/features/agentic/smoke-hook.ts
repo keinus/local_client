@@ -83,7 +83,7 @@ function createAgenticSmokeHook(dependencies: any = {}) {
           ? String(input.selectedRunId || '').trim()
           : activeRunId;
         state.view = 'agentic';
-        state.agenticWorkspaceId = 'agentic-smoke-workspace';
+        state.agenticWorkspaceId = String(input.workspaceId || 'agentic-smoke-workspace');
         state.agenticWorkspaceDisplayName = 'Agentic Smoke Workspace';
         state.agenticWorkspaceRootLabel = 'D:\\Study\\local_client';
         state.agenticThreadId = threadId;

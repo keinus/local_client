@@ -138,6 +138,23 @@ function main() {
   const inferredText = messagesText(inferredRuntime.buildRequestMessages());
   assert(inferredText.includes('## Project Design Context'), 'design keywords should auto-inject design context');
 
+  const skillDir = path.join(workspaceRoot, '.agentic', 'skills', 'smoke-selected');
+  fs.mkdirSync(skillDir, { recursive: true });
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '# Selected Skill\n\nSelected skill unique verification instruction.');
+  const skillCommand = resolveAgenticCommand('/skill:smoke-selected inspect the change', { infer: false });
+  assert(skillCommand?.command === 'skill' && skillCommand.skillNames[0] === 'smoke-selected', 'typed skill should select the exact named skill');
+  assert(stripAgenticSlashCommandText('/skill:smoke-selected inspect the change') === 'inspect the change', 'selected skill prefix should strip from the task');
+  assert(normalizeAgenticCommand(JSON.parse(JSON.stringify(skillCommand)))?.skillNames[0] === 'smoke-selected', 'skill metadata must survive storage and replay');
+  for (const text of ['/skill:../secret inspect', '/skill: inspect', 'text /skill:smoke-selected', '/unknown task', '/tmp/file.txt']) {
+    assert(resolveAgenticCommand(text, { infer: false }) === null, `ordinary or invalid text must remain literal: ${text}`);
+  }
+  const skillRuntime = new PrivateAgentRuntime({ dataRoot, workspaceContext, agenticCommand: skillCommand });
+  skillRuntime.messages = [{ role: 'user', content: 'inspect the change' }];
+  const skillText = messagesText(skillRuntime.buildRequestMessages());
+  assert(skillText.includes('Selected skill unique verification instruction.'), 'selected project skill body must reach the model request');
+  const missingSkillRuntime = new PrivateAgentRuntime({ dataRoot, workspaceContext, agenticCommand: resolveAgenticCommand('/skill:missing-selected inspect') });
+  assert(missingSkillRuntime.formatActiveCommandContext().includes('Selected skill missing-selected is unavailable'), 'missing explicitly selected skills must be reported');
+
   console.log(JSON.stringify({ ok: true, command: designCommand.command, designPath: designContext.relativePath }));
 }
 

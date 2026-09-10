@@ -360,7 +360,7 @@ function main() {
   assert(answerPosition >= 0, 'Agentic output renderer should be placed in main column');
   assert(composerPosition >= 0, 'Agentic composer should be placed in main column');
   assert(answerPosition < composerPosition, 'Agentic output should render above the bottom chat composer');
-  assert(/placeholder="작업 내용을 입력하세요\. Enter 전송, Shift\+Enter 줄바꿈"/.test(viewSource), 'Agentic composer should explain Enter versus Shift+Enter behavior');
+  assert(/placeholder="작업 내용을 입력하세요\. \/ 명령·스킬, Enter 전송, Shift\+Enter 줄바꿈"/.test(viewSource), 'Agentic composer should explain slash completion and Enter versus Shift+Enter behavior');
   assert(/composer-shell agentic-composer-panel/.test(viewSource), 'Agentic composer should reuse workspace composer shell structure');
   assert(/resizePrompt\(\)/.test(viewSource), 'Agentic composer should auto-size after each view render');
   assert(/#chatPrompt,\s*#agenticTaskPrompt\s*\{[\s\S]*max-height:\s*var\(--workspace-prompt-max-height,\s*400px\)/.test(css), 'Chat and Agentic composers should share the same auto-grow cap');

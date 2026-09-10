@@ -1,3 +1,5 @@
+const { parseSkillCommand, normalizeSkillCommand } = require('../../../src/agentic/skillCommand');
+
 function createAgenticTranscript(dependencies: any = {}) {
   const {
     state,
@@ -64,7 +66,29 @@ function createAgenticTranscript(dependencies: any = {}) {
     return AGENTIC_COMMAND_ALIASES[key] || '';
   }
 
+  function agenticCommandOptions() {
+    const descriptions = {
+      plan: '파일과 검증 단계를 포함한 구현 계획',
+      implement: '기능 구현과 테스트·검증',
+      debug: '오류 재현, 원인 분석과 수정',
+      review: '변경 사항의 버그와 회귀 검토',
+      delegate: '독립적인 작업을 나누어 위임',
+      design: '프로젝트 디자인 지침으로 UI 작업',
+      misra: 'Airgap Docs MCP의 MISRA 룰북 조회'
+    };
+    return Object.keys(AGENTIC_COMMAND_TOKENS).map((command) => ({
+      id: `command:${command}`,
+      kind: 'command',
+      token: AGENTIC_COMMAND_TOKENS[command],
+      label: AGENTIC_COMMAND_LABELS[command],
+      description: descriptions[command],
+      keywords: Object.keys(AGENTIC_COMMAND_ALIASES).filter((alias) => AGENTIC_COMMAND_ALIASES[alias] === command).join(' ')
+    }));
+  }
+
   function agenticCommandFromPrompt(value) {
+    const skillCommand = parseSkillCommand(value);
+    if (skillCommand) return skillCommand;
     const raw = String(value || '');
     const trimmed = raw.trimStart();
     if (!trimmed.startsWith('/')) return null;
@@ -81,6 +105,8 @@ function createAgenticTranscript(dependencies: any = {}) {
   }
 
   function normalizeAgenticCommandForDisplay(value) {
+    const skillCommand = normalizeSkillCommand(value);
+    if (skillCommand) return skillCommand;
     if (!value) return null;
     if (typeof value === 'string') {
       const command = canonicalAgenticCommandName(value) || String(value || '').trim().toLowerCase();
@@ -1441,6 +1467,7 @@ function createAgenticTranscript(dependencies: any = {}) {
 
   return {
     canonicalAgenticCommandName,
+    agenticCommandOptions,
     agenticCommandToken,
     agenticCommandFromPrompt,
     normalizeAgenticCommandForDisplay,

@@ -66,6 +66,7 @@ contextBridge.exposeInMainWorld('appApi', {
   getAgenticProcess: (payload) => ipcRenderer.invoke('agentic:get-process', payload),
   killAgenticProcess: (payload) => ipcRenderer.invoke('agentic:kill-process', payload),
   listAgenticSkills: () => ipcRenderer.invoke('agentic:list-skills'),
+  listAgenticComposerSkills: (payload) => ipcRenderer.invoke('agentic:list-composer-skills', payload),
   listAgenticSkillPacks: () => ipcRenderer.invoke('agentic:list-skill-packs'),
   installSuperpowersSkillPack: () => ipcRenderer.invoke('agentic:install-superpowers-skill-pack'),
   getAgenticSkill: (payload) => ipcRenderer.invoke('agentic:get-skill', payload),

@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="RAG의 발전부터 신뢰할 수 있는 시스템 구축까지, 7단계 기술 리포트를 설명하는 24장 발표 자료">
+  <title>RAG — 근거를 찾고, 검증하고, 답하다</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2310263a'/%3E%3Ctext x='8' y='24' fill='%23c4ed70' font-family='sans-serif' font-size='23'%3ER%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="slides.css">
+  <script src="slides.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#slides">발표 내용으로 건너뛰기</a>
+  <header class="toolbar">
+    <a class="brand" href="#slide-01">RAG <span>/ ENGINEERING GUIDE</span></a>
+    <nav class="tools" aria-label="발표 도구">
+      <label class="sr-only" for="chapter">단계 선택</label>
+      <select class="js-only" id="chapter">
+        <option value="intro">시작하기</option><option value="1">01 개념과 발전</option>
+        <option value="2">02 아키텍처</option><option value="3">03 데이터와 색인</option>
+        <option value="4">04 검색과 재정렬</option><option value="5">05 생성과 고급 RAG</option>
+        <option value="6">06 평가와 진단</option><option value="7">07 구축과 운영</option>
+        <option value="sources">참고자료</option>
+      </select>
+      <button class="js-only" id="overview" aria-pressed="false">전체 보기</button>
+      <button class="js-only" id="print">인쇄 / PDF</button>
+      <a href="reports.html">리포트 읽기</a>
+    </nav>
+  </header>
+  <noscript><p style="text-align:center;padding:16px">모든 슬라이드를 아래로 스크롤해 읽을 수 있습니다. 브라우저의 인쇄 기능으로 PDF를 저장할 수 있습니다.</p></noscript>
+  <main id="slides" class="stage" aria-label="RAG 발표 자료">
+    <section class="slide cover" id="slide-01" data-chapter="intro" tabindex="-1">
+      <div class="slide-head"><span>RAG / ENGINEERING GUIDE</span><span>2026.09.10</span></div>
+      <div class="cover-main">
+        <div><h1>근거를 찾고,<br>검증하고,<br><em>답하다.</em></h1></div>
+        <div class="cover-diagram" role="img" aria-label="사내 문서·기술 문서·매뉴얼·웹 자료에서 검색을 거쳐 근거 있는 답변으로 연결되는 흐름">
+          <div class="diagram-col"><div class="diagram-label">DOCUMENTS</div><div class="doc-list"><span>사내 문서</span><span>기술 문서</span><span>매뉴얼</span><span>웹 자료</span></div></div>
+          <svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h18m-6-6 6 6-6 6"/></svg>
+          <div class="diagram-col"><div class="diagram-label">RETRIEVAL</div><div class="retrieval-box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/></svg>RETRIEVAL</div></div>
+          <svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h18m-6-6 6 6-6 6"/></svg>
+          <div class="diagram-col"><div class="diagram-label">ANSWER</div><div class="answer-doc"><i></i><i></i><i></i><i></i><i></i><i></i></div><p class="diagram-caption">근거 있는 답변</p></div>
+        </div>
+      </div>
+      <div><p class="cover-caption">RAG의 발전부터 신뢰할 수 있는 시스템 구축까지</p><nav class="chapter-line" aria-label="7단계"><a href="#slide-03">01 개념</a><a href="#slide-06">02 설계</a><a href="#slide-09">03 데이터</a><a href="#slide-12">04 검색</a><a href="#slide-15">05 생성</a><a href="#slide-18">06 평가</a><a href="#slide-21">07 운영</a></nav></div>
+      <footer class="slide-foot"><div class="rail"><span style="width:4.17%"></span></div><p>7부 기술 리포트 · 24장 해설</p><span class="page">01 / 24</span></footer>
+    </section>
+
+    <section class="slide" id="slide-02" data-chapter="intro" tabindex="-1">
+      <div class="slide-head"><span>읽는 순서</span><a href="reports.html">전체 리포트</a></div>
+      <h2>일곱 가지 질문으로<br>RAG를 이해한다</h2>
+      <div class="body chapter-map">
+        <a href="#slide-03"><b>01</b><div><strong>왜 등장했고, 어떻게 발전했나?</strong><span>개념 · 발전 흐름 · 도입 판단</span></div></a>
+        <a href="#slide-06"><b>02</b><div><strong>무엇을, 어디까지 답할 것인가?</strong><span>요구사항 · 아키텍처 · 실패 정책</span></div></a>
+        <a href="#slide-09"><b>03</b><div><strong>자료를 어떻게 찾을 수 있게 만드나?</strong><span>파싱 · 청킹 · 임베딩 · 색인</span></div></a>
+        <a href="#slide-12"><b>04</b><div><strong>필요한 근거를 어떻게 고르나?</strong><span>어휘·벡터 검색 · 결합 · 재정렬</span></div></a>
+        <a href="#slide-15"><b>05</b><div><strong>근거를 어떻게 답변으로 바꾸나?</strong><span>문맥 · 인용 · 보류 · 고급 RAG</span></div></a>
+        <a href="#slide-18"><b>06</b><div><strong>정말 잘하고 있는지 어떻게 아나?</strong><span>평가 세트 · 지표 · 실패 진단</span></div></a>
+        <a href="#slide-21"><b>07</b><div><strong>어떻게 만들고 계속 운영하나?</strong><span>구축 순서 · 권한 · 복구 · 개선</span></div></a>
+      </div>
+      <footer class="slide-foot"><p>관심 있는 질문을 선택하면 해당 단계로 이동합니다.</p><span class="page">02 / 24</span></footer>
+    </section>
+
+    <section class="slide" id="slide-03" data-chapter="1" tabindex="-1">
+      <div class="slide-head"><span>01 / 개념과 발전</span><a href="reports.html#report-01">상세 리포트 1</a></div>
+      <h2>답하기 전에,<br>참고할 자료를 찾는다</h2>
+      <div class="body">
+        <p class="lead">RAG = Retrieval-Augmented Generation · 검색 증강 생성</p>
+        <div class="two-col"><div class="panel"><h3>질문</h3><p>“올해 국내 출장 숙박비는<br>얼마까지 정산할 수 있나요?”</p><p class="muted">현행 규정과 적용 조건이 필요하다.</p></div><div class="panel green"><h3>근거를 읽은 답변</h3><p>“1박 12만 원 이내입니다. [E1]<br>초과 시 부서장 사전 승인이 필요합니다. [E2]”</p><p class="muted">금액 + 예외 + 출처를 함께 전달한다.</p></div></div>
+        <div class="statement">질문 → 필요한 근거 → 근거에 기반한 답변</div>
+      </div>
+      <footer class="slide-foot"><p>가상 A사 규정 예시 · 개념: <a href="https://arxiv.org/abs/2005.11401">Lewis et al., 2020</a></p><span class="page">03 / 24</span></footer>
+    </section>
+
+    <section class="slide" id="slide-04" data-chapter="1" tabindex="-1">
+      <div class="slide-head"><span>01 / 발전 흐름</span><a href="reports.html#report-01">상세 리포트 1</a></div>
+      <h2>검색과 생성의 연결에서<br>검증과 제어의 확장으로</h2>
+      <div class="body">
+        <div class="timeline"><div><strong>기반</strong><h3>정보 검색·QA</h3><p>단어와 문서에서<br>관련 구간을 찾는다.</p></div><div><strong>2020</strong><h3>REALM · DPR · RAG</h3><p>학습된 검색과<br>언어 생성을 연결한다.</p></div><div><strong>2022–2023</strong><h3>질의·행동·반성</h3><p>HyDE · ReAct · Self-RAG<br>찾는 방법과 시점을 바꾼다.</p></div><div><strong>2024 이후 확장 축</strong><h3>보정·그래프·시각</h3><p>CRAG · GraphRAG · ColPali<br>다른 실패 유형을 다룬다.</p></div></div>
+        <div class="statement light">각 기법은 함께 사용할 수 있다. 새 이름이 곧 상위 버전은 아니다.</div>
+      </div>
+      <footer class="slide-foot"><p>대표 연구의 최초 공개 연도 · 전체 문헌 목록은 <a href="reports.html#references">참고문헌</a></p><span class="page">04 / 24</span></footer>
+    </section>
+
+    <section class="slide" id="slide-05" data-chapter="1" tabindex="-1">
+      <div class="slide-head"><span>01 / 도입 판단</span><a href="reports.html#report-01">상세 리포트 1</a></div>
+      <h2>문제에 맞춰<br>지식을 공급하는 방법을 고른다</h2>
+      <div class="body"><table class="matrix"><thead><tr><th>필요한 것</th><th>검토할 접근</th><th>주의할 점</th></tr></thead><tbody><tr><td>몇 개 문서를 한 번에 읽기</td><td>긴 컨텍스트</td><td>비용·위치별 누락</td></tr><tr><td>반복되는 작업 방식·형식</td><td>프롬프트·파인튜닝</td><td>지식 갱신과 행동 학습 구분</td></tr><tr><td>바뀌는 문서와 검증할 출처</td><td><strong>RAG</strong></td><td>검색·최신성·권한 관리</td></tr><tr><td>합계·재고·계정의 현재 상태</td><td>SQL·업무 API</td><td>전체 범위·계산·조회 권한</td></tr></tbody></table><p class="lead">RAG와 파인튜닝, 긴 컨텍스트, 도구 호출은 조합할 수 있다.</p></div>
+      <footer class="slide-foot"><p>설계 판단을 위한 비교 · 특정 제품의 성능 순위가 아닙니다.</p><span class="page">05 / 24</span></footer>
+    </section>
+
+    <section class="slide" id="slide-06" data-chapter="2" tabindex="-1">
+      <div class="slide-head"><span>02 / 아키텍처</span><a href="reports.html#report-02">상세 리포트 2</a></div>
+      <h2>준비하는 경로와<br>답하는 경로를 나눈다</h2>
+      <div class="body"><div class="lane"><div class="lane-label"><strong>OFFLINE</strong><span>지식을 준비하는 경로</span></div><div class="lane-step"><strong>수집</strong><p>원본·개정·권한</p></div><div class="lane-step"><strong>파싱</strong><p>구조와 위치 보존</p></div><div class="lane-step"><strong>청킹</strong><p>검색 단위 구성</p></div><div class="lane-step highlight"><strong>색인</strong><p>검색 가능한 상태</p></div></div><div class="lane"><div class="lane-label"><strong>ONLINE</strong><span>질문에 답하는 경로</span></div><div class="lane-step"><strong>질문</strong><p>사용자·범위 확인</p></div><div class="lane-step"><strong>검색</strong><p>허용된 근거 회수</p></div><div class="lane-step"><strong>근거</strong><p>선택·검증·배치</p></div><div class="lane-step"><strong>답변</strong><p>생성·인용 검사</p></div></div><p class="lead">공통으로 관리할 것: 버전 · 권한 · 시간 예산 · 평가 · 추적</p></div>
+      <footer class="slide-foot"><p>본문의 참조 아키텍처를 단순화한 도식</p><span class="page">06 / 24</span></footer>
+    </section>
+
+    <section class="slide" id="slide-07" data-chapter="2" tabindex="-1">
+      <div class="slide-head"><span>02 / 요구사항</span><a href="reports.html#report-02">상세 리포트 2</a></div>
+      <h2>“잘 답한다”를<br>측정할 수 있는 조건으로 바꾼다</h2>
+      <div class="body three-col"><div><span class="big-number accent">01</span><h3>무엇을 답하나</h3><p>현행 규정, 예외, 과거 비교.<br>답변에 필요한 사실과<br>보류할 질문을 정한다.</p></div><div><span class="big-number accent">02</span><h3>어느 수준인가</h3><p>근거 회수율, 답변 정확성,<br>인용, p95 지연, 비용.<br>분모와 측정 조건을 정한다.</p></div><div><span class="big-number accent">03</span><h3>어떻게 실패하나</h3><p>근거 없음, 일부 검색 실패,<br>권한 확인 실패를 구분해<br>반환 행동을 정한다.</p></div></div>
+      <footer class="slide-foot"><p>완료 기준: 질문·근거·지표·실패 정책에 합의</p><span class="page">07 / 24</span></footer>
+    </section>
+
+    <section class="slide" id="slide-08" data-chapter="2" tabindex="-1">
+      <div class="slide-head"><span>02 / 시스템 계약</span><a href="reports.html#report-02">상세 리포트 2</a></div>
+      <h2>근거에는 본문뿐 아니라<br>신분증이 필요하다</h2>
+      <div class="body"><div class="two-col"><div class="panel"><h3>문서의 신분증</h3><ul class="plain-list"><li>문서 ID · 개정 · 색인 세대</li><li>시행일 · 원문 위치 · 출처</li><li>접근 정책 · 권한 버전</li></ul></div><div class="panel green"><h3>요청의 실행 계약</h3><ul class="plain-list"><li>최초 요청의 종료 시각 공유</li><li>하위 작업으로 취소 전달</li><li>완료 · 부분 결과 · 사용 불가 구분</li></ul></div></div><div class="statement">본문이 맞아도, 시점이나 권한이 틀리면 잘못된 근거다.</div></div>
+      <footer class="slide-foot"><p>수집한 날짜와 규정이 시행되는 날짜는 다릅니다.</p><span class="page">08 / 24</span></footer>
+    </section>
+
+    <section class="slide" id="slide-09" data-chapter="3" tabindex="-1">
+      <div class="slide-head"><span>03 / 데이터 준비</span><a href="reports.html#report-03">상세 리포트 3</a></div>
+      <h2>자료를 잘 읽어야<br>근거를 잘 찾는다</h2>
+      <div class="body"><div class="two-col"><div class="panel"><h3>잃기 쉬운 정보</h3><ul class="plain-list"><li>표의 “1박 기준” 단위</li><li>PDF의 두 단 읽기 순서</li><li>금액의 0과 OCR의 O</li><li>본문 다음 페이지의 예외 조항</li></ul></div><div class="panel green"><h3>남겨야 할 정보</h3><ul class="plain-list"><li>행·열 제목 · 단위 · 주석</li><li>페이지 · 제목 계층 · 원문 위치</li><li>원문 이미지와 텍스트 연결</li><li>실패 상태와 재처리 경로</li></ul></div></div><p class="lead">파싱에서 사라진 정보는 검색 모델만 바꿔도 되살아나지 않는다.</p></div>
+      <footer class="slide-foot"><p>문서별로 원본 → 파싱 결과 → 청크를 대조합니다.</p><span class="page">09 / 24</span></footer>
+    </section>
+
+    <section class="slide" id="slide-10" data-chapter="3" tabindex="-1">
+      <div class="slide-head"><span>03 / 청킹</span><a href="reports.html#report-03">상세 리포트 3</a></div>
+      <h2>잘게 나누되,<br>조건과 예외는 다시 연결한다</h2>
+      <div class="body"><div class="quote">4.1 숙박비는 1박 120,000원 이내 실비 정산한다.<br>4.2 초과 지출은 부서장 사전 승인을 받아야 한다.<small>가상 규정 · 같은 부모 절 “4. 숙박비”에 속한 두 조항</small></div><div class="three-col"><div><h3>작게 검색</h3><p>정확한 문장·항목으로<br>근거 후보를 찾는다.</p></div><div><h3>문맥 확장</h3><p>부모 절·인접 조항으로<br>조건을 복원한다.</p></div><div><h3>예산 안에 배치</h3><p>중복은 줄이고<br>필수 예외는 남긴다.</p></div></div><div class="statement light">청크 크기는 토큰 기준으로 실험한다. 글자 수와 같지 않다.</div></div>
+      <footer class="slide-foot"><p>확장한 부모·주변 조각에도 권한 검사가 필요합니다.</p><span class="page">10 / 24</span></footer>
+    </section>
+
+    <section class="slide" id="slide-11" data-chapter="3" tabindex="-1">
+      <div class="slide-head"><span>03 / 임베딩과 색인</span><a href="reports.html#report-03">상세 리포트 3</a></div>
+      <h2>임베딩은 의미의 좌표,<br>색인은 그 좌표를 찾는 장치</h2>
+      <div class="body"><div class="two-col"><div class="panel"><h3>모델 계약</h3><p>질문·문서 인코더, 접두사,<br>토큰 한도, 차원, 정규화를 맞춘다.</p><p class="muted">같은 차원이라도 다른 모델의<br>벡터를 섞으면 안 된다.</p></div><div class="panel green"><h3>검색 계약</h3><p>정확 검색을 기준으로 ANN의<br>속도·회수율·메모리를 비교한다.</p><p class="muted">권한 필터를 적용한 조건에서도<br>필요한 결과 수가 나오는지 본다.</p></div></div><div class="formula">벡터 본체 메모리 ≈ 청크 수 × 차원 × 4 bytes <small>(float32)</small></div><p class="muted">예: 100만 × 768 = 3.072GB. 그래프·텍스트·메타데이터 메모리는 별도.</p></div>
+      <footer class="slide-foot"><p>구현 참고: <a href="https://github.com/pgvector/pgvector">pgvector</a> · 메모리 값은 계산 예시</p><span class="page">11 / 24</span></footer>
+    </section>
+
+    <section class="slide" id="slide-12" data-chapter="4" tabindex="-1">
+      <div class="slide-head"><span>04 / 검색</span><a href="reports.html#report-04">상세 리포트 4</a></div>
+      <h2>뜻과 단어를 함께 찾는다</h2>
+      <div class="body"><div class="two-col"><div class="panel"><h3>키워드 검색</h3><p class="muted">단어와 빈도·길이를 활용</p><ul class="plain-list"><li>BM25 · 역색인</li><li>오류 코드·규정 번호에 유용</li><li>동의어·표현 변형을 놓칠 수 있음</li></ul></div><div class="panel green"><h3>벡터 검색</h3><p class="muted">임베딩의 유사도를 활용</p><ul class="plain-list"><li>Dense retrieval · ANN</li><li>표현이 다른 관련 문서 탐색</li><li>숫자·식별자를 혼동할 수 있음</li></ul></div></div><div class="statement">후보 결합 → 재정렬 → 근거 선택</div></div>
+      <footer class="slide-foot"><p>두 검색기의 실패 유형이 다를 때 결합 효과를 평가합니다.</p><span class="page">12 / 24</span></footer>
+    </section>
+
+    <section class="slide" id="slide-13" data-chapter="4" tabindex="-1">
+      <div class="slide-head"><span>04 / 순위 결합과 재정렬</span><a href="reports.html#report-04">상세 리포트 4</a></div>
+      <h2>넓게 찾은 뒤,<br>질문과 함께 다시 읽는다</h2>
+      <div class="body"><div class="lane"><div class="lane-label"><strong>RETRIEVAL</strong><span>설명용 후보 수</span></div><div class="lane-step"><strong>30 + 30</strong><p>BM25·벡터 후보</p></div><div class="lane-step"><strong>RRF</strong><p>순위로 결합</p></div><div class="lane-step highlight"><strong>재정렬</strong><p>질문·후보 함께 평가</p></div><div class="lane-step"><strong>근거</strong><p>필수 항목·예산</p></div></div><div class="formula">RRF(d) = Σ 1 / (K + rank(d))</div><p class="lead">원점수의 단위가 달라도 순위로 결합할 수 있다.<br>재정렬은 후보 목록에 없는 정답을 복구하지 못한다.</p></div>
+      <footer class="slide-foot"><p><a href="https://www.elastic.co/docs/reference/elasticsearch/rest-apis/reciprocal-rank-fusion">RRF 공식 설명</a> · <a href="https://sbert.net/examples/sentence_transformer/applications/retrieve_rerank/README.html">Retrieve & Re-Rank</a></p><span class="page">13 / 24</span></footer>
+    </section>
+
+    <section class="slide" id="slide-14" data-chapter="4" tabindex="-1">
+      <div class="slide-head"><span>04 / 질의 처리</span><a href="reports.html#report-04">상세 리포트 4</a></div>
+      <h2>질문을 바꿔도,<br>사용자의 조건은 남겨야 한다</h2>
+      <div class="body"><div class="quote">“2026년 국내 출장 숙박비 한도와 초과 승인 조건은?”</div><div class="two-col"><div><div class="check-row"><b>1</b><div><strong>핵심 조건 보존</strong><p>2026년 · 국내 · 숙박 · 한도 · 승인</p></div></div><div class="check-row"><b>2</b><div><strong>필요한 하위 질문으로 분해</strong><p>한도 검색과 초과 승인 조항 검색</p></div></div></div><div class="panel"><h3>재작성의 실패</h3><p>“출장 비용”으로만 바꾸면<br>시점·지역·예외가 사라진다.</p><p class="muted">원문과 재작성 질의를 함께 추적한다.</p></div></div><p class="lead">가상 답변으로 검색하는 HyDE도 실제 문서를 찾은 뒤 검증해야 한다.</p></div>
+      <footer class="slide-foot"><p><a href="https://arxiv.org/abs/2212.10496">HyDE</a>의 가상 문서는 사실 근거로 인용하지 않습니다.</p><span class="page">14 / 24</span></footer>
+    </section>
+
+    <section class="slide" id="slide-15" data-chapter="5" tabindex="-1">
+      <div class="slide-head"><span>05 / 컨텍스트 구성</span><a href="reports.html#report-05">상세 리포트 5</a></div>
+      <h2>많이 넣기보다,<br>답에 필요한 근거를 완성한다</h2>
+      <div class="body"><div class="three-col"><div class="panel"><h3>선택</h3><p>시점·권한 확인<br>중복 제거<br>항목별 근거 확보</p></div><div class="panel green"><h3>배치</h3><p>조건과 예외 연결<br>출처 ID 유지<br>토큰 예산 준수</p></div><div class="panel"><h3>확인</h3><p>금액·단위 보존<br>상충 문서 구분<br>부족한 항목 표시</p></div></div><div class="formula">근거 예산 = 전체 문맥 − 지시·질문·이력 − 출력·여유</div><p class="lead">압축 과정에서도 “12만 원”과 “사전 승인”은 함께 남아야 한다.</p></div>
+      <footer class="slide-foot"><p>긴 문맥의 활용은 선택한 모델에서 직접 평가합니다.</p><span class="page">15 / 24</span></footer>
+    </section>
+
+    <section class="slide" id="slide-16" data-chapter="5" tabindex="-1">
+      <div class="slide-head"><span>05 / 답변과 인용</span><a href="reports.html#report-05">상세 리포트 5</a></div>
+      <h2>출처가 있는 답변과<br>출처가 지지하는 답변을 구분한다</h2>
+      <div class="body"><div class="two-col"><div class="panel"><h3>1차 검사 · 존재</h3><p>인용 ID가 실제로 있는가?<br>원문·개정·위치로 이동하는가?</p></div><div class="panel green"><h3>2차 검사 · 지지</h3><p>그 문서가 답변의 금액과 조건을<br>실제로 뒷받침하는가?</p></div></div><table class="matrix"><tbody><tr><td><strong>충분한 근거</strong></td><td>조건·예외·인용을 포함해 답한다.</td></tr><tr><td><strong>일부 근거</strong></td><td>확인된 부분과 미확인 부분을 나눈다.</td></tr><tr><td><strong>없거나 상충</strong></td><td>추정 대신 보류하거나 충돌을 설명한다.</td></tr></tbody></table></div>
+      <footer class="slide-foot"><p>검증 모델도 오류가 있으므로 사람 검토 표본으로 판정 품질을 확인합니다.</p><span class="page">16 / 24</span></footer>
+    </section>
+
+    <section class="slide" id="slide-17" data-chapter="5" tabindex="-1">
+      <div class="slide-head"><span>05 / 고급 RAG</span><a href="reports.html#report-05">상세 리포트 5</a></div>
+      <h2>다른 종류의 실패에는<br>다른 확장 방법이 필요하다</h2>
+      <div class="body"><table class="matrix"><thead><tr><th>어려운 질문</th><th>검토할 확장</th><th>추가로 책임질 것</th></tr></thead><tbody><tr><td>전체 문서군의 주제·관계</td><td>GraphRAG</td><td>관계 추출·요약 갱신·권한</td></tr><tr><td>여러 번 검색해야 해결</td><td>Agentic RAG</td><td>종료 조건·도구 권한·예산</td></tr><tr><td>부실한 검색 결과의 보정</td><td>Self-RAG · CRAG</td><td>학습 방식·평가·보정 경로</td></tr><tr><td>표·도면·페이지 레이아웃</td><td>멀티모달 RAG</td><td>시각 검색·판독·원문 좌표</td></tr></tbody></table><p class="lead">고급 기법의 이름보다, 줄이려는 실패와 추가 비용을 먼저 정의한다.</p></div>
+      <footer class="slide-foot"><p>각 연구의 구현 차이와 적용 조건은 리포트 5부 및 <a href="reports.html#references">참고문헌</a> 참조</p><span class="page">17 / 24</span></footer>
+    </section>
+
+    <section class="slide" id="slide-18" data-chapter="6" tabindex="-1">
+      <div class="slide-head"><span>06 / 평가</span><a href="reports.html#report-06">상세 리포트 6</a></div>
+      <h2>찾았나? 전달했나?<br>그대로 사용했나?</h2>
+      <div class="body"><div class="three-col"><div><span class="big-number accent">01</span><h3>검색 평가</h3><p>정답 근거가 후보에 있는가?<br>Recall@k · MRR · nDCG<br>필수 근거 전체 회수율</p></div><div><span class="big-number accent">02</span><h3>문맥 평가</h3><p>선택·압축 후에도 남았는가?<br>예외·단위·출처 보존<br>불필요한 중복·상충</p></div><div><span class="big-number accent">03</span><h3>답변 평가</h3><p>정확하고 근거에 충실한가?<br>정확성 · 완전성 · 인용<br>보류 · 응답 커버리지</p></div></div><div class="statement">세 단계의 실패를 나눠야 바꿀 곳이 보인다.</div></div>
+      <footer class="slide-foot"><p>자동 평가 참고: <a href="https://arxiv.org/abs/2309.15217">Ragas</a> · 사람 검토와 함께 사용</p><span class="page">18 / 24</span></footer>
+    </section>
+
+    <section class="slide" id="slide-19" data-chapter="6" tabindex="-1">
+      <div class="slide-head"><span>06 / 지표 읽기</span><a href="reports.html#report-06">상세 리포트 6</a></div>
+      <h2>첫 결과가 맞아도,<br>답변은 불완전할 수 있다</h2>
+      <div class="body"><div class="two-col"><div class="panel"><h3>가상 검색 결과</h3><p>필수 근거: 한도 + 예외 조항<br>1위: 한도 조항<br>2~5위: 관련 없는 조항<br>예외 조항: 검색되지 않음</p></div><div class="panel green"><h3>서로 다른 지표</h3><p><strong>RR = 1</strong> · 첫 관련 근거가 1위<br><strong>Recall@5 = 1/2</strong> · 필수 근거는 절반<br><strong>전체 근거 충족 = 실패</strong></p><p class="muted">검색 결과를 잘게 나누어 평가한다.</p></div></div><div class="statement light">정확도와 함께 답한 비율, 비용, 지연을 보고한다.</div></div>
+      <footer class="slide-foot"><p>지표 계산 예시 · 특정 시스템의 측정 결과가 아닙니다.</p><span class="page">19 / 24</span></footer>
+    </section>
+
+    <section class="slide" id="slide-20" data-chapter="6" tabindex="-1">
+      <div class="slide-head"><span>06 / 실패 진단</span><a href="reports.html#report-06">상세 리포트 6</a></div>
+      <h2>틀린 답에서 출발해<br>근거의 경로를 거슬러 간다</h2>
+      <div class="body"><table class="matrix"><thead><tr><th>확인할 위치</th><th>질문</th><th>고칠 후보</th></tr></thead><tbody><tr><td>원본·색인</td><td>내용이 존재하고 보존됐나?</td><td>수집·파싱·청킹·갱신</td></tr><tr><td>검색 후보</td><td>정답 근거를 찾았나?</td><td>질의·필터·임베딩·ANN</td></tr><tr><td>최종 문맥</td><td>재정렬·압축 후에도 남았나?</td><td>선택·절단·토큰 예산</td></tr><tr><td>생성 답변</td><td>정답 근거를 직접 줘도 틀리나?</td><td>프롬프트·모델·검증</td></tr></tbody></table><p class="lead">같은 질문·문서·설정으로 비교하고, 한 번에 바꾼 요인을 기록한다.</p></div>
+      <footer class="slide-foot"><p>정답 근거를 직접 주는 oracle-context 실험은 실제 검색 성능과 구분합니다.</p><span class="page">20 / 24</span></footer>
+    </section>
+
+    <section class="slide dark" id="slide-21" data-chapter="7" tabindex="-1">
+      <div class="slide-head"><span>07 / 구축과 운영</span><a href="reports.html#report-07">상세 리포트 7</a></div>
+      <h2>작게 만들고,<br>측정하며 확장한다</h2>
+      <div class="body"><div class="roadmap"><div><b>01</b><h3>기준선</h3><p>작은 업무로<br>시작하기</p></div><div><b>02</b><h3>데이터</h3><p>신뢰할 수 있는<br>근거 준비</p></div><div><b>03</b><h3>검색</h3><p>필수 근거를<br>찾는 구조</p></div><div><b>04</b><h3 class="accent">생성</h3><p>근거와 인용을<br>지키는 답변</p></div><div><b>05</b><h3>운영</h3><p>측정·복구·개선<br>지속하기</p></div></div><div class="statement">복잡성은 실패 증거가 있을 때 추가한다.</div></div>
+      <footer class="slide-foot"><div class="rail"><span style="width:87.5%"></span></div><p>완료 기준을 통과한 뒤 다음 범위로 확장</p><span class="page">21 / 24</span></footer>
+    </section>
+
+    <section class="slide" id="slide-22" data-chapter="7" tabindex="-1">
+      <div class="slide-head"><span>07 / 운영의 필수 조건</span><a href="reports.html#report-07">상세 리포트 7</a></div>
+      <h2>좋은 답을 유지하려면<br>운영 경로도 검증해야 한다</h2>
+      <div class="body two-col"><div><div class="check-row"><b>1</b><div><strong>갱신과 삭제</strong><p>원문·청크·색인·캐시를 일관되게 바꾼다.</p></div></div><div class="check-row"><b>2</b><div><strong>권한과 데이터 전송</strong><p>부모 문맥·인용·외부 API에도 정책을 적용한다.</p></div></div><div class="check-row"><b>3</b><div><strong>프롬프트 인젝션</strong><p>문서는 자료로 읽고 도구 권한은 코드가 강제한다.</p></div></div></div><div><div class="check-row"><b>4</b><div><strong>기한과 장애</strong><p>취소·부분 결과·보류를 실제로 시험한다.</p></div></div><div class="check-row"><b>5</b><div><strong>버전과 롤백</strong><p>모델·프롬프트·색인을 함께 복구한다.</p></div></div><div class="check-row"><b>6</b><div><strong>로그와 비용</strong><p>민감정보를 줄이고 요청별 경로와 비용을 잇는다.</p></div></div></div></div>
+      <footer class="slide-foot"><p>보안 참고: <a href="https://cheatsheetseries.owasp.org/cheatsheets/LLM_Prompt_Injection_Prevention_Cheat_Sheet.html">OWASP</a> · <a href="https://learn.microsoft.com/en-us/azure/search/search-document-level-access-overview">문서 접근 제어</a></p><span class="page">22 / 24</span></footer>
+    </section>
+
+    <section class="slide dark" id="slide-23" data-chapter="7" tabindex="-1">
+      <div class="slide-head"><span>07 / 구축의 완료 기준</span><a href="reports.html#report-07">상세 리포트 7</a></div>
+      <h2>찾을 수 있고,<br>검증할 수 있고,<br><span class="accent">다시 고칠 수 있어야 한다.</span></h2>
+      <div class="body"><p class="lead">현실적인 질문과 근거로 평가한다.<br>틀리거나 모를 때의 행동을 정한다.<br>실패의 위치를 추적해 다음 개선으로 연결한다.</p><div class="statement">사용자 질문 → 평가 → 실패 진단 → 변경 → 회귀 검증 → 운영</div></div>
+      <footer class="slide-foot"><p>이 자료의 핵심 설계 원칙</p><span class="page">23 / 24</span></footer>
+    </section>
+
+    <section class="slide" id="slide-24" data-chapter="sources" tabindex="-1">
+      <div class="slide-head"><span>참고자료 / 더 깊이 읽기</span><a href="reports.html#references">전체 참고문헌</a></div>
+      <h2>원리에서 구현으로,<br>본문과 원문을 함께 읽는다</h2>
+      <div class="body"><div class="two-col sources"><div><h3>핵심 연구</h3><a href="https://arxiv.org/abs/2005.11401">RAG · Lewis et al., 2020</a><a href="https://arxiv.org/abs/2312.10997">RAG Survey · Gao et al., 2023</a><a href="https://arxiv.org/abs/2404.16130">GraphRAG · Edge et al., 2024</a><a href="https://arxiv.org/abs/2309.15217">Ragas · Es et al., 2023</a></div><div><h3>구현 참고</h3><a href="https://www.elastic.co/docs/reference/elasticsearch/rest-apis/reciprocal-rank-fusion">순위 결합 · Elasticsearch RRF</a><a href="https://sbert.net/examples/sentence_transformer/applications/retrieve_rerank/README.html">재정렬 · Sentence Transformers</a><a href="https://github.com/pgvector/pgvector">벡터 색인과 필터 · pgvector</a><a href="reports.html">7부 전문 + 24개 참고자료 읽기</a></div></div><div class="statement light">리포트에는 수식, 데이터 계약, 의사코드, 실패 사례와 완료 기준이 있습니다.</div><p class="muted">확인일 2026-09-10 · 대표 흐름을 다룬 자료입니다.<br>규정·설정·목표 수치는 설명용이며, 이 저장소의 성능 측정값이 아닙니다.</p></div>
+      <footer class="slide-foot"><p><a href="README.md">자료 안내와 Markdown 원본</a></p><span class="page">24 / 24</span></footer>
+    </section>
+  </main>
+  <footer class="nav-bar js-only">
+    <p>방향키 / Space 이동 · Home / End 처음과 끝</p>
+    <div class="nav-controls"><button id="previous" aria-label="이전 슬라이드"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg></button><span id="counter">01 / 24</span><button id="next" aria-label="다음 슬라이드"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button></div>
+  </footer>
+  <div id="announcer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+</body>
+</html>
