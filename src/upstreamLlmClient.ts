@@ -225,6 +225,7 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
   let content = '';
   let reasoningContent = '';
   let finishReason = '';
+  let finishReasonInferred = false;
   let doneSeen = false;
   let finishedWithoutDone = false;
   let finishTimer: any = null;
@@ -246,12 +247,13 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
   const qwenReasoningState = qwenAgentic ? createStreamingTextDeltaState() : null;
   const qwenToolParser = qwenAgentic ? new QwenStreamingToolCallParser() : null;
 
-  const sseCompletionBlockReason = () => {
+  const canConsumeSseTail = (raw) => raw.split(/\r?\n/).every((line) => !line.trim() || line.startsWith(':') || /^(data|event|id|retry):/.test(line)) && extractSseDataLines(raw).length > 0;
+
+  const sseCompletionBlockReason = (allowToolEof = false) => {
     if (options.signal?.aborted) return 'signal_aborted';
     if (Number(options.choiceCount || 1) !== 1) return 'multiple_choices';
     // A partial SSE frame may still contain an error or more tool arguments.
     if (buffer.split(/\r?\n/).some((line) => line.trim() && !line.startsWith(':'))) return 'unconsumed_sse_tail';
-    if (!finishReason && !doneSeen) return 'missing_completion_signal';
     const calls = qwenToolParser
       ? qwenToolParser.getCompletedToolCalls().map((call) => ({ name: call.name, arguments: call.rawArguments }))
       : [...toolCallsByKey.values()].map((call) => call.function);
@@ -267,7 +269,12 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
         return false;
       }
     });
-    return complete ? '' : 'incomplete_tool_arguments';
+    if (!complete) return 'incomplete_tool_arguments';
+    // A closed connection can finish a fully assembled tool-call batch even
+    // when this server omits both finish_reason and [DONE]. Text alone has no
+    // equivalent completeness check, and an empty body is not a completion.
+    if (!finishReason && !doneSeen && !(allowToolEof && calls.length)) return 'missing_completion_signal';
+    return '';
   };
 
   const consumeEvent = (raw, emitEvent = options.onEvent) => {
@@ -377,17 +384,16 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
         next = finishWait ? await Promise.race([reader.read(), finishWait]) : await reader.read();
       } catch (error) {
         if (!isPrematureStreamEnd(error) || options.signal?.aborted || mode !== 'sse' || Number(options.choiceCount || 1) !== 1) throw error;
-        eofRecovery = { bufferedCharactersBefore: buffer.length, tailConsumed: false, outcome: 'checking' };
+        eofRecovery = { trigger: 'read_error', bufferedCharactersBefore: buffer.length, tailConsumed: false, outcome: 'checking' };
         buffer += decoder.decode();
         decoderFlushed = true;
         // Each successful read already removed all blank-line-delimited frames.
         // At EOF, accept a complete final event without its blank line, just as
         // on normal EOF. Never invent missing JSON or treat an unknown field
         // fragment (e.g. "da") as an empty tail.
-        const knownFields = buffer.split(/\r?\n/).every((line) => !line.trim() || line.startsWith(':') || /^(data|event|id|retry):/.test(line));
         let tailEvent = null;
         try {
-          if (knownFields && extractSseDataLines(buffer).length) {
+          if (canConsumeSseTail(buffer)) {
             // Hold the terminal event until all buffered tool calls validate.
             consumeEvent(buffer, (event) => { tailEvent = event; });
             buffer = '';
@@ -405,8 +411,9 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
           throw tailError;
         }
         consumerPhase = 'sse_eof_validation';
-        eofRecovery.outcome = sseCompletionBlockReason() || 'recovered';
+        eofRecovery.outcome = sseCompletionBlockReason(true) || 'recovered';
         if (eofRecovery.outcome !== 'recovered') throw error;
+        finishReasonInferred = !finishReason && !doneSeen;
         try {
           if (tailEvent) options.onEvent?.(tailEvent);
         } catch (callbackError) {
@@ -466,6 +473,7 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
       }
     }
     const decodedTail = decoderFlushed ? '' : decoder.decode();
+    const bufferedCharactersBefore = buffer.length + decodedTail.length;
     if (mode === 'json') {
       rawJson += decodedTail;
       const payload = parseJsonBody(rawJson);
@@ -484,12 +492,22 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
     if (!doneSeen) {
       buffer += decodedTail;
       const shifted = shiftSseFrames(buffer);
+      buffer = shifted.remaining;
       for (const frame of shifted.frames) consumeEvent(frame);
-      const tail = shifted.remaining.trim();
-      if (tail) consumeEvent(tail);
+      if (canConsumeSseTail(buffer)) {
+        consumeEvent(buffer);
+        buffer = '';
+      }
     }
-    if (!doneSeen && !finishReason) {
-      throw streamTerminationError(content, reasoningContent, finishReason);
+    if (!doneSeen && !finishReason && !finishReasonInferred) {
+      consumerPhase = 'sse_eof_validation';
+      eofRecovery = {
+        trigger: 'body_end', bufferedCharactersBefore,
+        tailConsumed: bufferedCharactersBefore > 0 && !buffer,
+        outcome: sseCompletionBlockReason(true) || 'recovered'
+      };
+      if (eofRecovery.outcome !== 'recovered') throw streamTerminationError(content, reasoningContent, finishReason);
+      finishReasonInferred = true;
     }
   } catch (error) {
     if (error && typeof error === 'object') {
@@ -514,7 +532,7 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
         lastChunkAt: lastChunkAt ? new Date(lastChunkAt).toISOString() : null,
         streamElapsedMs: Date.now() - streamStartedAt,
         lastChunkAgoMs: lastChunkAt ? Date.now() - lastChunkAt : null,
-        finishReason, doneSeen, signalAborted: Boolean(options.signal?.aborted),
+        finishReason, finishReasonInferred, doneSeen, signalAborted: Boolean(options.signal?.aborted),
         toolCalls: calls.slice(0, 32).map(({ argumentsText, ...call }) => {
           let argumentsComplete = false;
           try { const args = JSON.parse(argumentsText); argumentsComplete = Boolean(args && typeof args === 'object' && !Array.isArray(args)); } catch { /* Incomplete JSON is diagnostic evidence. */ }
@@ -554,7 +572,8 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
     content: parts.content || (options.reasoningAsContent === false ? '' : parts.reasoning),
     reasoningContent: parts.reasoning,
     toolCalls,
-    finishReason,
+    finishReason: finishReason || (finishReasonInferred ? 'tool_calls' : ''),
+    finishReasonInferred,
     usage,
     payload: lastPayload,
     errorText: '',

@@ -43,7 +43,8 @@ async function assertEofWriteRecovery(dataRoot, workspace, scenario, eofError) {
   const target = path.join(workspace.root, fileName);
   const content = '완성된 파일 내용\n';
   let calls = 0;
-  const recoverWithoutRetry = ['completed', 'buffered-finish', 'buffered-done'].includes(scenario);
+  const unmarked = ['unmarked', 'buffered-unmarked', 'clean-unmarked', 'clean-buffered-unmarked'].includes(scenario);
+  const recoverWithoutRetry = unmarked || ['completed', 'buffered-finish', 'buffered-done'].includes(scenario);
   const expectedRetries = recoverWithoutRetry ? 0 : scenario === 'bounded' ? 2 : 1;
   const toolFrame = (complete, finishReason = complete ? 'tool_calls' : null) => `data: ${JSON.stringify({ choices: [{
     index: 0,
@@ -75,7 +76,8 @@ async function assertEofWriteRecovery(dataRoot, workspace, scenario, eofError) {
           }
           return new Response(new ReadableStream({
             start(streamController) {
-              const initialFrame = scenario === 'buffered-finish' ? toolFrame(true).slice(0, -2)
+              const initialFrame = unmarked ? (scenario.includes('buffered') ? toolFrame(true, null).slice(0, -2) : toolFrame(true, null))
+                : scenario === 'buffered-finish' ? toolFrame(true).slice(0, -2)
                 : scenario === 'buffered-done' ? `${toolFrame(true, null)}data: [DONE]`
                 : scenario === 'buffered-incomplete' ? toolFrame(false).slice(0, -2)
                 : toolFrame(scenario === 'completed');
@@ -83,7 +85,7 @@ async function assertEofWriteRecovery(dataRoot, workspace, scenario, eofError) {
               if (scenario === 'completed') {
                 streamController.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":""}}]},"finish_reason":"tool_calls"}]}\n\n'));
               }
-              setTimeout(() => streamController.error(eofError), 5);
+              setTimeout(() => scenario.startsWith('clean-') ? streamController.close() : streamController.error(eofError), 5);
             }
           }), { headers: { 'Content-Type': 'text/event-stream' } });
         }
@@ -152,6 +154,10 @@ async function main() {
     ['buffered-finish', new Error('Invalid EOF state')],
     ['buffered-done', new Error('Invalid EOF state')],
     ['buffered-incomplete', new Error('Invalid EOF state')],
+    ['unmarked', new Error('Invalid EOF state')],
+    ['buffered-unmarked', new Error('Invalid EOF state')],
+    ['clean-unmarked', new Error('Invalid EOF state')],
+    ['clean-buffered-unmarked', new Error('Invalid EOF state')],
     ['bounded', new Error('Invalid EOF state')]
   ]) {
     await assertEofWriteRecovery(dataRoot, workspace, scenario, eofError);
@@ -299,7 +305,7 @@ async function main() {
       ok: true,
       calls: requestBodies.length,
       retryEvents: events.filter((event) => event.type === 'runtime_retry').length,
-      eofScenarios: 9,
+      eofScenarios: 13,
       cancelCalls,
       boundedCalls
     }));

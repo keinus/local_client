@@ -20,8 +20,15 @@ const cases: any[] = [
   { name: 'buffered-crlf', body: (first + finishTail + '\n').replace(/\n/g, '\r\n'), finish: 'tool_calls', done: false },
   { name: 'buffered-usage', body: `${finished}data: {"choices":[],"usage":{"total_tokens":42}}`, finish: 'tool_calls', done: false, usage: 42 },
   { name: 'comment-tail', body: `${finished}: keepalive`, finish: 'tool_calls', done: false },
-  { name: 'missing-completion', body: full, blocked: 'missing_completion_signal' },
-  { name: 'buffered-tool-without-completion', body: first + event(tool(fileArguments.slice(splitAt))), blocked: 'missing_completion_signal' },
+  { name: 'missing-completion', body: full, finish: 'tool_calls', done: false, inferred: true },
+  { name: 'buffered-tool-without-completion', body: first + event(tool(fileArguments.slice(splitAt))), finish: 'tool_calls', done: false, inferred: true },
+  { name: 'unmarked-comment-tail', body: `${full}: keepalive`, finish: 'tool_calls', done: false, inferred: true },
+  { name: 'unmarked-multiple-tools', body: full + event(tool(fileArguments, 1)), finish: 'tool_calls', done: false, inferred: true, toolCount: 2 },
+  { name: 'unmarked-partial-tool', body: first, blocked: 'incomplete_tool_arguments', cleanEof: true },
+  { name: 'unmarked-unfinished-call', body: full + event(tool('{"path":', 1)), blocked: 'incomplete_tool_arguments', cleanEof: true },
+  { name: 'unmarked-invalid-arguments', body: event(tool('[]')), blocked: 'incomplete_tool_arguments', cleanEof: true },
+  { name: 'unmarked-text-only', body: `${event({ content: 'partial text' })}\n\n`, blocked: 'missing_completion_signal', cleanEof: true },
+  { name: 'unmarked-partial-field', body: full + 'da', blocked: 'unconsumed_sse_tail', cleanEof: true },
   { name: 'partial-sse-json', body: first + finishTail.slice(0, -3), blocked: 'invalid_sse_tail' },
   { name: 'partial-done', body: `${finished}data: [DO`, blocked: 'invalid_sse_tail' },
   { name: 'partial-tool-arguments', body: first + event({}, 'tool_calls'), blocked: 'incomplete_tool_arguments' },
@@ -45,7 +52,7 @@ function errorResponse(parts, eofError, contentType = 'text/event-stream') {
   }, { highWaterMark: 0 }), { headers: { 'Content-Type': contentType } });
 }
 
-async function checkFixture(fixture, request, realHttp = false) {
+async function checkFixture(fixture, request, realHttp = false, cleanEof = false) {
   const events = [];
   let result;
   let failure;
@@ -54,10 +61,12 @@ async function checkFixture(fixture, request, realHttp = false) {
     assert.ifError(failure);
     assert.equal(result.finishReason, fixture.finish, fixture.name);
     assert.equal(result.doneSeen, fixture.done, fixture.name);
-    assert.equal(result.toolCalls.length, 1, `${fixture.name}: tool duplicated or lost`);
-    assert.deepEqual(JSON.parse(result.toolCalls[0].function.arguments), { path: 'eof.txt', content: fileContent });
+    assert.equal(Boolean(result.finishReasonInferred), Boolean(fixture.inferred), 'inferred finish must be distinguishable from a received marker');
+    const toolCount = fixture.toolCount || 1;
+    assert.equal(result.toolCalls.length, toolCount, `${fixture.name}: tool duplicated or lost`);
+    for (const call of result.toolCalls) assert.deepEqual(JSON.parse(call.function.arguments), { path: 'eof.txt', content: fileContent });
     assert.equal(events.filter((row) => row.done).length, fixture.done ? 1 : 0, 'DONE must be emitted once');
-    assert.equal(events.flatMap((row) => row.toolCallDeltas).map((row) => row.argumentsDelta).join(''), fileArguments, 'tail arguments must be emitted once');
+    assert.equal(events.flatMap((row) => row.toolCallDeltas).map((row) => row.argumentsDelta).join(''), fileArguments.repeat(toolCount), 'tail arguments must be emitted once');
     if (fixture.usage) assert.equal(result.usage.total_tokens, fixture.usage);
   } else {
     assert(failure, `${fixture.name}: incomplete response was accepted`);
@@ -66,6 +75,7 @@ async function checkFixture(fixture, request, realHttp = false) {
     assert.equal(details.transport.eofRecovery.outcome, fixture.blocked, fixture.name);
     assert.equal(details.transport.httpStatus, 200);
     if (fixture.providerError) assert.equal(failure.code, 'provider_stream_error');
+    else if (cleanEof) assert.equal(failure.code, 'provider_stream_terminated');
     else {
       assert(details.rootCause.message.includes('Invalid EOF state'), `${fixture.name}: original parser cause must survive tail validation`);
       if (!realHttp) assert.equal(details.rootCause.code, 'HPE_INVALID_EOF_STATE');
@@ -87,6 +97,12 @@ async function main() {
       const bytes = new TextEncoder().encode(fixture.body);
       const parts = Array.from(bytes, (_value, index) => bytes.subarray(index, index + 1));
       await checkFixture(fixture, (onEvent) => consumeUpstreamLlmResponseForTest(errorResponse(parts, eofError), { profile, onEvent }));
+      checks += 1;
+    }
+    for (const fixture of cases.filter((row) => row.inferred || row.cleanEof)) {
+      await checkFixture(fixture, (onEvent) => consumeUpstreamLlmResponseForTest(new Response(fixture.body, {
+        headers: { 'Content-Type': 'text/event-stream' }
+      }), { profile, onEvent }), false, true);
       checks += 1;
     }
   }
@@ -156,6 +172,29 @@ async function main() {
   const jsonError = new Error('Invalid EOF state');
   await assert.rejects(consumeUpstreamLlmResponseForTest(errorResponse([new TextEncoder().encode('{"choices":[]}')], jsonError, 'application/json')), (error) => error === jsonError);
   checks += 1;
+
+  // A complete first tool must not end an open response before a later tool.
+  let openStream;
+  let settled = false;
+  const pending = consumeUpstreamLlmResponseForTest(new Response(new ReadableStream({
+    start(controller) {
+      openStream = controller;
+      controller.enqueue(new TextEncoder().encode(full));
+    }
+  }), { headers: { 'Content-Type': 'text/event-stream' } }));
+  pending.then(() => { settled = true; }, () => { settled = true; });
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    assert.equal(settled, false, 'complete tool arguments must still wait while the connection is open');
+    openStream.enqueue(new TextEncoder().encode(event(tool(fileArguments, 1))));
+    openStream.close();
+    const result = await pending;
+    assert.equal(result.toolCalls.length, 2, 'later complete tool must be preserved');
+    assert.equal(result.finishReasonInferred, true);
+    checks += 1;
+  } finally {
+    if (!settled) openStream.error(new Error('smoke_cleanup'));
+  }
   console.log(JSON.stringify({ ok: true, checks, scenarios: cases.length, realHttpScenarios: cases.length }));
 }
 
