@@ -1096,6 +1096,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     }
     const addDataOpen = event.target.closest('[data-knowledge-add-data]');
     if (addDataOpen) {
+      if (actions.openAddData) { void actions.openAddData(); return; }
       addData.open();
       renderKnowledgeWorkbench();
       resizeHost.requestAnimationFrame?.(() => host.querySelector('.knowledge-add-data-workspace button, .knowledge-add-data-workspace input, .knowledge-add-data-workspace textarea, .knowledge-add-data-workspace select')?.focus());
@@ -1132,6 +1133,10 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
       renderKnowledgeWorkbench();
       focusAddDataControl((layer) => [...layer.querySelectorAll('[data-knowledge-add-data-candidate]')]
         .find((control) => control.dataset?.knowledgeAddDataCandidate === candidateId));
+      return;
+    }
+    if (event.target.matches?.('[data-knowledge-add-data-generation]')) {
+      addData.active().generation = event.target.value === 'split' ? 'split' : 'rewrite';
       return;
     }
     if (event.target.matches?.('[data-knowledge-add-data-organization]')) {
@@ -1195,6 +1200,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     if (addDataRestart) {
       if (addData.active().busy || addData.active().readingFiles) return;
       if (addData.active().step !== 'result' && !resizeHost.confirm?.('현재 데이터 추가 초안을 지울까요?')) return;
+      actions.resetDocumentEntry?.();
       state.knowledgeAddData = null;
       addData.open();
       renderKnowledgeWorkbench();

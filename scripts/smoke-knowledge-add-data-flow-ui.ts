@@ -196,6 +196,14 @@ async function checkClosedTerminalAndPartialRecovery(repoRoot) {
 
 async function checkIntakeInteractionStates(repoRoot) {
   const { createKnowledgeAddData } = loadRendererModule(repoRoot, 'renderer/features/knowledge/add-data.ts');
+  const binaryFlow = createKnowledgeAddData({state:{}, esc:String, escAttr:String});
+  let binaryTextReads = 0;
+  const binaryFile = () => ({name:'Same-name.pdf',size:200,lastModified:123,text:async () => {binaryTextReads++; return 'not text';}});
+  const firstBinary = binaryFile(), secondBinary = binaryFile();
+  await binaryFlow.readFiles([firstBinary, secondBinary, {name:'empty.docx',size:0}]);
+  assert(binaryTextReads === 0, 'binary documents must not be decoded as text during selection');
+  assert(binaryFlow.active().candidates.filter((row) => row.status === 'ready').length === 2, 'distinct binary documents with identical name and size must not be silently dropped');
+  assert(binaryFlow.active().candidates[2].status === 'empty', 'empty binary document must not advance');
   const state: any = { knowledgeAddData: null };
   const flow = createKnowledgeAddData({ state, esc: String, escAttr: String, slugifyClient: (value) => String(value).toLowerCase() });
   flow.open('paste');
@@ -305,8 +313,9 @@ async function main() {
   assert(flow.active().mode === 'files', 'supported file input should be first');
   const selectionHtml = flow.renderWorkspace();
   const renderedModes = selectionHtml.match(/data-knowledge-add-data-mode=/g) || [];
-  assert(renderedModes.length === 5, 'data-add should render exactly five entry modes');
-  for (const mode of ['files', 'paste', 'markdown_folder', 'kb_zip', 'blank_wiki']) {
+  assert(renderedModes.length === 6, 'data-add should render six unified entry modes');
+  assert(!selectionHtml.includes('data-knowledge-rich-import'), 'unified entry must not link to a second import entry');
+  for (const mode of ['files', 'paste', 'url', 'markdown_folder', 'kb_zip', 'blank_wiki']) {
     assert(selectionHtml.includes(`data-knowledge-add-data-mode="${mode}"`), `data-add mode missing:${mode}`);
   }
   assert(selectionHtml.includes('role="dialog"') && selectionHtml.includes('aria-modal="true"'), 'data-add dialog semantics missing');

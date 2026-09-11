@@ -162,7 +162,10 @@ function createKnowledgeFeature(dependencies: any = {}) {
     state,
     esc: dependencies.esc,
     escAttr: dependencies.escAttr,
-    slugifyClient: dependencies.slugifyClient
+    slugifyClient: dependencies.slugifyClient,
+    renderDocumentEntry: (mode) => richImport.renderEntry(mode),
+    canStartDocument: (mode) => richImport.canStart(mode),
+    renderImportHistory: () => richImport.renderHistory()
   });
 
   const catalog = createKnowledgeCatalog({
@@ -225,6 +228,7 @@ function createKnowledgeFeature(dependencies: any = {}) {
     jobService: dependencies.jobService,
     callbacks: {
       generateImageSourceWiki: (doc) => richImport.openFromSource(doc),
+      importDocuments: (rows) => richImport.openFiles(rows),
       formatNumber: dependencies.formatNumber,
       setInfo: dependencies.setInfo,
       setView: dependencies.setView,
@@ -253,6 +257,8 @@ function createKnowledgeFeature(dependencies: any = {}) {
         moveOrganizer: controller.moveOrganizer,
         applyChangeSet: controller.applyChangeSet,
         advanceAddData: controller.advanceAddData,
+        openAddData: () => richImport.openAddData(),
+        resetDocumentEntry: () => richImport.resetEntry(),
         bulkDeleteDocuments: controller.bulkDeleteDocuments,
         bulkMoveDocuments: controller.bulkMoveDocuments,
         cancelJob: controller.cancelJob,
@@ -340,7 +346,17 @@ function createKnowledgeFeature(dependencies: any = {}) {
 
   const richImport = createKnowledgeRichImport({
     getAppApi: dependencies.getAppApi, refresh: () => controller.refreshStats(),
-    openDocument: (docPath) => controller.openDocument(docPath)
+    openDocument: (docPath) => controller.openDocument(docPath),
+    beforeOpen: () => { addData.close(); view.renderWorkbench(); },
+    showEntry: (select, reset) => {
+      if (reset) state.knowledgeAddData = null;
+      addData.open(); if (select) addData.goTo('select'); view.renderWorkbench();
+    },
+    renderEntry: () => { if (state.knowledgeAddData?.open) view.renderWorkbench(); },
+    reviewTextPaste: (draft) => {
+      addData.setPasteDraft(draft); addData.goTo('review'); view.renderWorkbench();
+      document.querySelector('[data-knowledge-add-data-step-title]')?.focus();
+    }
   });
   const assetLibrary = createKnowledgeAssetLibrary({
     getAppApi: dependencies.getAppApi, refresh: () => controller.refreshStats(),

@@ -4459,9 +4459,9 @@ Shared tokens, primitives and Markdown remain in their shared modules. */
 }
 
 #view-knowledge .knowledge-add-data-layer {
-  position: absolute;
+  position: fixed;
   inset: 0;
-  z-index: 30;
+  z-index: var(--v3-z-dialog);
   display: grid;
   place-items: center;
 }
@@ -4656,12 +4656,12 @@ Shared tokens, primitives and Markdown remain in their shared modules. */
 #view-knowledge .knowledge-add-data-mode {
   display: flex;
   width: 100%;
-  min-height: 78px;
+  min-height: 64px;
   align-items: center;
   gap: 12px;
   border: 1px solid transparent;
   border-radius: 8px;
-  padding: 12px;
+  padding: 10px 12px;
   color: var(--knowledge-text);
   background: transparent;
   font-size: 13px;
@@ -4942,6 +4942,44 @@ Shared tokens, primitives and Markdown remain in their shared modules. */
   min-height: 180px;
   resize: vertical;
   line-height: 1.7;
+}
+
+#view-knowledge .knowledge-add-data-document-entry {
+  display: grid;
+  gap: 16px;
+}
+
+#view-knowledge .knowledge-add-data-document-entry textarea {
+  min-height: 160px;
+  resize: vertical;
+}
+
+#view-knowledge .knowledge-add-data-document-entry > p {
+  margin: 0;
+  color: var(--v3-text-muted);
+  font-size: 13px;
+}
+
+#view-knowledge .knowledge-add-data-history {
+  margin-top: 24px;
+  padding-top: 16px;
+  border-top: 1px solid var(--knowledge-line);
+}
+
+#view-knowledge .knowledge-add-data-history summary {
+  cursor: pointer;
+  color: var(--v3-text-muted);
+  font-size: 13px;
+}
+
+#view-knowledge .knowledge-add-data-history .knowledge-rich-history {
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+#view-knowledge .knowledge-add-data-history button {
+  flex-shrink: 0;
+  min-height: 44px;
 }
 
 #view-knowledge .knowledge-add-data-field-label {
@@ -8285,18 +8323,6 @@ application's existing surface/color tokens. */
   }
 
   #view-knowledge .knowledge-header-meta {
-    display: none;
-  }
-}
-
-@media (max-width: 1180px) {
-  #view-knowledge .knowledge-shell-action-buttons > [data-knowledge-rich-import] {
-    width: 38px;
-    min-width: 38px;
-    padding: 0;
-  }
-
-  #view-knowledge [data-knowledge-rich-import] > span:not(.knowledge-icon) {
     display: none;
   }
 }

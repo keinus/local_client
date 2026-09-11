@@ -62,7 +62,6 @@ function createKnowledgeView(dependencies: any = {}) {
               <button type="button" class="secondary knowledge-list-toggle" data-knowledge-open-document-list aria-expanded="false">${icon('list')}<span>지식 탐색</span></button>
               <button type="button" class="secondary knowledge-context-toggle" data-knowledge-open-context aria-expanded="false" aria-controls="knowledgeUtilityRail" aria-label="문맥 열기">${icon('columns-2')}<span>문맥</span></button>
               <button type="button" data-knowledge-add-data aria-label="지식 추가">${icon('plus')}<span>지식 추가</span></button>
-              <button type="button" class="secondary" data-knowledge-rich-import aria-label="문서 가져오기 · 분할" title="문서 가져오기 · 분할">${icon('file-text')}<span>문서 가져오기 · 분할</span></button>
               <details class="knowledge-mobile-utility-actions">
                 <summary aria-label="Knowledge 관리" title="KB 관리">${icon('ellipsis')}<span>관리</span></summary>
                 <div class="knowledge-more-popover">

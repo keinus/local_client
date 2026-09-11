@@ -72,6 +72,12 @@ async function main() {
     const shot = await client.send('Page.captureScreenshot', {format: 'png', captureBeyondViewport: false});
     fs.writeFileSync(path.join(outputDir, name), Buffer.from(shot.data, 'base64'));
   }
+  async function advanceSelectedFiles() {
+    await waitFor("Boolean(document.querySelector('[data-knowledge-add-data-next]:not(:disabled)'))", 'files ready');
+    await client.evaluate("document.querySelector('[data-knowledge-add-data-next]').click()");
+    await waitFor("Boolean(document.querySelector('[data-knowledge-add-data-candidate]'))", 'file selection review');
+    await client.evaluate("document.querySelector('[data-knowledge-add-data-next]').click()");
+  }
   async function checkLazyImages(selector, expected) {
     assert(await client.evaluate('document.querySelectorAll(' + JSON.stringify(selector) + ').length') === expected,'image occurrence count');
     for (let i = 0; i < expected; i++) {
@@ -96,11 +102,22 @@ async function main() {
     assert(await client.evaluate("location.href.includes('/renderer/index.html') && document.title === '개인 기록'"), 'expected Electron renderer page');
     await client.send('Emulation.setDeviceMetricsOverride', {width: 1488, height: 1058, deviceScaleFactor: 1, mobile: false});
     await client.evaluate("document.querySelector('#menu [data-view=\"knowledge\"]').click()");
-    await waitFor("Boolean(document.querySelector('[data-knowledge-rich-import]'))", 'knowledge');
-    await client.evaluate("document.querySelector('[data-knowledge-rich-import]').click()");
-    await waitFor("Boolean(document.querySelector('dialog[open] [data-rich-paste]'))", 'import dialog');
+    await waitFor("Boolean(document.querySelector('[data-knowledge-add-data]'))", 'knowledge');
+    await client.evaluate("document.querySelector('[data-knowledge-add-data]').click()");
+    await waitFor("Boolean(document.querySelector('[data-knowledge-add-data-mode=paste]'))", 'import dialog');
+    assert(await client.evaluate("document.querySelectorAll('[data-knowledge-add-data]').length === 1 && !document.querySelector('[data-knowledge-rich-import]') && document.querySelectorAll('[data-knowledge-add-data-mode]').length === 6"), 'one entry with all six input methods');
+    assert(await client.evaluate("(() => {const last = document.querySelector('[data-knowledge-add-data-mode=blank_wiki]').getBoundingClientRect(); const panel = document.querySelector('.knowledge-add-data-methods').getBoundingClientRect(); return last.bottom <= panel.bottom;})()"), 'six input methods fit desktop without scrolling');
     await capture('redesign-import-entry.png');
-    await client.evaluate("document.querySelector('[data-rich-method=paste]').click()");
+    await client.evaluate("document.querySelector('[data-theme-toggle]').click()");
+    await capture('unified-entry-light.png');
+    await client.evaluate("document.querySelector('[data-theme-toggle]').click()");
+    await client.send('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:false});
+    await client.evaluate("document.querySelector('[data-knowledge-add-data-mode=url]').click()");
+    assert(await client.evaluate("document.querySelector('.knowledge-add-data-workspace').scrollWidth <= document.querySelector('.knowledge-add-data-workspace').clientWidth + 1 && document.querySelector('[data-rich-action=url]').getBoundingClientRect().bottom <= innerHeight"), 'mobile entry and primary action fit');
+    assert(await client.evaluate("Boolean(document.elementFromPoint(5,5)?.closest('.knowledge-add-data-workspace'))"), 'mobile entry covers shell navigation');
+    await capture('unified-entry-mobile.png');
+    await client.send('Emulation.setDeviceMetricsOverride', {width:1488,height:1058,deviceScaleFactor:1,mobile:false});
+    await client.evaluate("document.querySelector('[data-knowledge-add-data-mode=paste]').click()");
     await client.evaluate(`(() => {
       const transfer = new DataTransfer(); transfer.setData('text/html', ${JSON.stringify(html)}); transfer.setData('text/plain', '시스템 운영 가이드');
       const field = document.querySelector('[data-rich-paste]'); field.focus();
@@ -174,10 +191,10 @@ async function main() {
     const persisted = await client.evaluate("window.appApi.knowledgeListImports()");
     assert(persisted[0].receipt.wikiIds.length === results[0].receipt.wikiIds.length, 'durable session receipt');
     await client.evaluate("document.querySelector('#menu [data-view=\"knowledge\"]').click()");
-    await waitFor("Boolean(document.querySelector('[data-knowledge-rich-import]'))", 'reload knowledge');
-    await client.evaluate("document.querySelector('[data-knowledge-rich-import]').click()");
-    await waitFor("Boolean(document.querySelector('[data-rich-paste]'))", 'separate clipboard input');
-    await client.evaluate("document.querySelector('[data-rich-method=paste]').click()");
+    await waitFor("Boolean(document.querySelector('[data-knowledge-add-data]'))", 'reload knowledge');
+    await client.evaluate("document.querySelector('[data-knowledge-add-data]').click()");
+    await waitFor("Boolean(document.querySelector('[data-knowledge-add-data-mode=paste]'))", 'separate clipboard input');
+    await client.evaluate("document.querySelector('[data-knowledge-add-data-mode=paste]').click()");
     await client.evaluate(`(() => {
       const transfer = new DataTransfer();
       transfer.setData('text/plain', '이미지와 함께 보존할 텍스트');
@@ -191,9 +208,9 @@ async function main() {
     await client.evaluate("document.querySelector('.knowledge-rich-warning-details').open = true");
     const separate = await client.evaluate("document.querySelector('dialog[open]').innerText");
     assert(separate.includes('이미지와 함께 보존할 텍스트') && separate.includes('이미지 위치 정보가 없어'), 'separate payload text retained with position warning');
-    await client.evaluate("document.querySelector('[data-rich-action=\"new\"]').click()");
-    await waitFor("Boolean(document.querySelector('[data-rich-url]'))",'URL input');
-    await client.evaluate("document.querySelector('[data-rich-method=url]').click()");
+    await client.evaluate("document.querySelector('[data-rich-action=\"entry\"]').click()");
+    await waitFor("Boolean(document.querySelector('[data-knowledge-add-data-mode=url]'))",'URL entry');
+    await client.evaluate("document.querySelector('[data-knowledge-add-data-mode=url]').click()");
     await capture('pdf-url-input.png');
     await client.evaluate(`(() => {
       const field = document.querySelector('[data-rich-url]');
@@ -202,12 +219,15 @@ async function main() {
     })()`);
     await waitFor("document.querySelector('dialog[open] [role=alert]')?.textContent.includes('사설 네트워크')",'URL failure recovery');
     await capture('url-error-recovery.png');
-    await client.evaluate("document.querySelector('[data-rich-method=file]').click()");
+    await client.evaluate("document.querySelector('[data-rich-action=\"entry\"]').click()");
+    await waitFor("Boolean(document.querySelector('[data-knowledge-add-data-mode=files]'))", 'file entry');
+    await client.evaluate("document.querySelector('[data-knowledge-add-data-mode=files]').click()");
     await client.evaluate(`(() => {
       const transfer = new DataTransfer();
       transfer.items.add(new File([Uint8Array.from(atob(${JSON.stringify(createPdfFixture().toString('base64'))}), c => c.charCodeAt(0))], 'pdf-fixture.pdf', {type:'application/pdf'}));
-      const field = document.querySelector('[data-rich-file]'); field.files = transfer.files; field.dispatchEvent(new Event('change',{bubbles:true}));
+      const field = document.querySelector('[data-knowledge-add-data-files]'); field.files = transfer.files; field.dispatchEvent(new Event('change',{bubbles:true}));
     })()`);
+    await advanceSelectedFiles();
     await waitFor("Boolean(document.querySelector('[data-rich-action=\"save-source\"]'))",'PDF UI extraction',60000);
     await checkLazyImages('[data-rich-preview] .knowledge-managed-image',4);
     await client.evaluate("document.querySelector('.knowledge-rich-warning-details').open = true");
@@ -230,15 +250,18 @@ async function main() {
     await waitFor("Array.from(document.querySelectorAll('.knowledge-asset-card')).filter(card => card.innerText.includes('영역 추출')).length === 4",'PDF asset provenance');
     await checkLazyImages('[data-asset-preview] .knowledge-managed-image',5);
     await capture('pdf-image-library.png');
-    await client.evaluate("document.querySelector('[data-asset-action=\"close\"]').click(); document.querySelector('[data-knowledge-rich-import]').click()");
-    await waitFor("Boolean(document.querySelector('[data-rich-action=\"new\"]'))",'open after PDF');
-    await client.evaluate("document.querySelector('[data-rich-action=\"new\"]').click()");
-    await waitFor("Boolean(document.querySelector('[data-rich-file]'))",'image Source input');
+    await client.evaluate("document.querySelector('[data-asset-action=\"close\"]').click(); document.querySelector('[data-knowledge-add-data]').click()");
+    await waitFor("Boolean(document.querySelector('[data-rich-action=\"entry\"]'))",'open after PDF');
+    await client.evaluate("document.querySelector('[data-rich-action=\"entry\"]').click()");
+    await waitFor("Boolean(document.querySelector('[data-knowledge-add-data-mode=files]'))", 'image file entry');
+    await client.evaluate("document.querySelector('[data-knowledge-add-data-mode=files]').click(); document.querySelectorAll('[data-knowledge-remove-add-data-file]').forEach(button => button.click())");
+    await waitFor("Boolean(document.querySelector('[data-knowledge-add-data-files]'))",'image Source input');
     await client.evaluate(`(() => {
       const transfer = new DataTransfer();
       transfer.items.add(new File([Uint8Array.from(atob(${JSON.stringify(png.toString('base64'))}),c => c.charCodeAt(0))],'source-image.png',{type:'image/png'}));
-      const field = document.querySelector('[data-rich-file]'); field.files = transfer.files; field.dispatchEvent(new Event('change',{bubbles:true}));
+      const field = document.querySelector('[data-knowledge-add-data-files]'); field.files = transfer.files; field.dispatchEvent(new Event('change',{bubbles:true}));
     })()`);
+    await advanceSelectedFiles();
     await waitFor("Boolean(document.querySelector('[data-rich-source-tags]'))",'image Source review',60000);
     const callsBeforeSource = visionCalls;
     await client.evaluate(`(() => {
@@ -271,8 +294,8 @@ async function main() {
     // No OS clipboard modification is needed for this renderer/IPC regression.
     const word = await createWordClipboardFixture();
     await client.evaluate("document.querySelector('[data-rich-action=new]').click()");
-    await waitFor("Boolean(document.querySelector('[data-rich-method=paste]'))", 'Word paste entry');
-    await client.evaluate("document.querySelector('[data-rich-method=paste]').click()");
+    await waitFor("Boolean(document.querySelector('[data-knowledge-add-data-mode=paste]'))", 'Word paste entry');
+    await client.evaluate("document.querySelector('[data-knowledge-add-data-mode=paste]').click()");
     await client.evaluate(`(() => {
       const transfer = new DataTransfer(); transfer.setData('text/html', ${JSON.stringify(word.html)});
       transfer.setData('text/plain', ${JSON.stringify(word.text)}); transfer.setData('text/rtf', ${JSON.stringify(word.rtf)});
@@ -302,8 +325,8 @@ async function main() {
     assert(wordSaved.draft.items.map((item) => item.body).join('') === wordSource.draft.body, 'Word source and both images survive saved split');
     await capture('word-split-saved.png');
     await client.evaluate("document.querySelector('[data-rich-action=new]').click()");
-    await waitFor("Boolean(document.querySelector('[data-rich-method=paste]'))", 'Word paste edit entry');
-    await client.evaluate("document.querySelector('[data-rich-method=paste]').click()");
+    await waitFor("Boolean(document.querySelector('[data-knowledge-add-data-mode=paste]'))", 'Word paste edit entry');
+    await client.evaluate("document.querySelector('[data-knowledge-add-data-mode=paste]').click()");
     await client.evaluate(`(() => {
       const transfer = new DataTransfer(); transfer.setData('text/html', ${JSON.stringify(word.html)});
       transfer.setData('text/plain', ${JSON.stringify(word.text)}); transfer.setData('text/rtf', ${JSON.stringify(word.rtf)});
@@ -315,10 +338,83 @@ async function main() {
     await checkLazyImages('[data-rich-source-preview] .knowledge-managed-image', 2);
     assert(await client.evaluate("document.querySelector('[data-rich-source-preview]').innerText.includes('수정한 Word 본문')"), 'edited text and image bytes retained together');
     await capture('word-edited-paste-images.png');
+    // Mixed inputs are captured as separate durable sessions before the first review.
+    await client.evaluate("document.querySelector('[data-rich-action=entry]').click()");
+    await waitFor("Boolean(document.querySelector('[data-knowledge-add-data-mode=files]'))", 'batch entry');
+    await client.evaluate("document.querySelector('[data-knowledge-add-data-mode=files]').click()");
+    await client.evaluate(`(() => {
+      document.querySelector('[data-knowledge-remove-add-data-file]')?.click();
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([Uint8Array.from(atob(${JSON.stringify(png.toString('base64'))}), c => c.charCodeAt(0))], 'batch-image.png', {type:'image/png'}));
+      transfer.items.add(new File(['# Batch text\\nMixed input text stays intact.'], 'batch-text.md', {type:'text/markdown'}));
+      const field = document.querySelector('[data-knowledge-add-data-files]'); field.files = transfer.files; field.dispatchEvent(new Event('change',{bubbles:true}));
+    })()`);
+    await advanceSelectedFiles();
+    await waitFor("Boolean(document.querySelector('[data-rich-action=save-source]'))", 'batch first document');
+    const batch = await client.evaluate("window.appApi.knowledgeListImports().then(rows => rows.filter(row => row.title.startsWith('batch-')))");
+    assert(batch.length === 2, 'both mixed files have durable import sessions');
+    assert(await client.evaluate("document.querySelectorAll('[aria-modal=true], dialog[open]').length === 1"), 'entry is replaced by one review dialog');
+    const beforeBatchCalls = calls;
+    await client.evaluate("document.querySelector('[data-rich-organization][value=source_only]').click(); document.querySelector('[data-rich-action=save-source]').click()");
+    await waitFor("Boolean(document.querySelector('[data-rich-action=next-document]'))", 'next document after Source save');
+    await client.evaluate("document.querySelector('[data-rich-action=close]').click()");
+    await waitFor("!document.querySelector('dialog[open]')", 'batch close');
+    await client.evaluate("document.querySelector('[data-knowledge-add-data]').click()");
+    await waitFor("Boolean(document.querySelector('[data-rich-action=next-document]'))", 'batch resume');
+    await client.evaluate("document.querySelector('[data-rich-action=next-document]').click()");
+    await waitFor("document.querySelector('[data-rich-source-preview]')?.innerText.includes('Mixed input text stays intact.')", 'batch second original');
+    await client.evaluate("document.querySelector('[data-rich-organization][value=source_only]').click(); document.querySelector('[data-rich-action=save-source]').click()");
+    await waitFor("Boolean(document.querySelector('[data-rich-open]')) && !document.querySelector('[data-rich-action=next-document]')", 'batch complete');
+    assert(calls === beforeBatchCalls, 'Source-only batch must not invoke a model');
+    assert((await client.evaluate("window.appApi.knowledgeListImports().then(rows => rows.filter(row => row.title.startsWith('batch-') && row.state === 'committed'))")).length === 2, 'both mixed documents are saved');
+    // Text grouping still precedes optional splitting in the common flow.
+    await client.evaluate("document.querySelector('[data-rich-action=new]').click()");
+    await waitFor("Boolean(document.querySelector('[data-knowledge-add-data-mode=files]'))", 'text grouping entry');
+    await client.evaluate("document.querySelector('[data-knowledge-add-data-mode=files]').click()");
+    await client.evaluate(`(() => {
+      while (document.querySelector('[data-knowledge-remove-add-data-file]')) document.querySelector('[data-knowledge-remove-add-data-file]').click();
+      const transfer = new DataTransfer();
+      transfer.items.add(new File(['# Alpha\\nFirst source retained.'], 'combined-alpha.md', {type:'text/markdown'}));
+      transfer.items.add(new File(['# Beta\\nSecond source retained.'], 'combined-beta.md', {type:'text/markdown'}));
+      const field = document.querySelector('[data-knowledge-add-data-files]'); field.files = transfer.files; field.dispatchEvent(new Event('change',{bubbles:true}));
+    })()`);
+    await advanceSelectedFiles();
+    await waitFor("Boolean(document.querySelector('[data-knowledge-add-data-generation]'))", 'generation options within add knowledge');
+    await client.evaluate(`(() => {
+      document.querySelector('[data-knowledge-add-data-generation][value=split]').click();
+      document.querySelector('[data-knowledge-add-data-grouping][value=combined]').click();
+      const title = document.querySelector('[data-knowledge-add-data-combined-title]'); title.value = 'Combined text split'; title.dispatchEvent(new Event('input',{bubbles:true}));
+    })()`);
+    await capture('unified-text-split-settings.png');
+    await client.evaluate("document.querySelector('[data-knowledge-submit-add-data]').click()");
+    await waitFor("document.querySelector('[data-rich-source-preview]')?.innerText.includes('Second source retained.')", 'combined split original');
+    assert(await client.evaluate("document.querySelector('[data-rich-source-preview]').innerText.includes('First source retained.')"), 'grouping preserves both bodies');
+    await client.evaluate("document.querySelector('[data-rich-mode][value=structure]').click(); document.querySelector('[data-rich-action=save-source]').click()");
+    await waitFor("Boolean(document.querySelector('[data-rich-action=apply]'))", 'combined structural draft');
+    await client.evaluate("document.querySelector('[data-rich-action=apply]').click()");
+    await waitFor("Boolean(document.querySelector('[data-rich-open]'))", 'combined structural save');
+    assert(calls === beforeBatchCalls, 'structural split does not invoke a model');
+    // Plain paste keeps the simple text flow; changing methods and reopening keeps the draft.
+    await client.evaluate("document.querySelector('[data-rich-action=new]').click()");
+    await waitFor("Boolean(document.querySelector('[data-knowledge-add-data-mode=paste]'))", 'plain paste entry');
+    await client.evaluate(`(() => {
+      document.querySelector('[data-knowledge-add-data-mode=paste]').click();
+      const field = document.querySelector('[data-rich-paste]'); field.value = '# Plain note\\nPlain paste body'; field.dispatchEvent(new Event('input',{bubbles:true}));
+      const title = document.querySelector('[data-rich-title]'); title.value = 'Plain note'; title.dispatchEvent(new Event('input',{bubbles:true}));
+      document.querySelector('[data-knowledge-add-data-mode=url]').click();
+    })()`);
+    assert(await client.evaluate("document.querySelector('[data-rich-title]').value === ''"), 'paste title does not leak into URL draft');
+    await client.evaluate("document.querySelector('[data-knowledge-add-data-mode=paste]').click(); document.querySelector('[data-knowledge-close-add-data]').click(); document.querySelector('[data-knowledge-add-data]').click()");
+    await waitFor("document.querySelector('[data-rich-paste]')?.value.includes('Plain paste body')", 'closed paste draft restored');
+    await client.evaluate("document.querySelector('[data-rich-action=paste]').click()");
+    await waitFor("Boolean(document.querySelector('[data-knowledge-add-data-candidate]'))", 'plain paste review');
+    await client.evaluate("document.querySelector('[data-knowledge-add-data-next]').click(); document.querySelector('[data-knowledge-add-data-organization][value=source_only]').click(); document.querySelector('[data-knowledge-submit-add-data]').click()");
+    await waitFor("Boolean(document.querySelector('[data-knowledge-open-add-data-result]'))", 'plain paste Source saved');
     assert(exceptions.length === 0, 'renderer exceptions:' + exceptions.join(','));
     assert(consoleErrors.length === 0, 'renderer console errors:' + consoleErrors.join(','));
     fs.writeFileSync(path.join(outputDir, 'evidence.json'), JSON.stringify({ok: true, browserPlugin: 'Browser plugin not available; existing Electron CDP harness used', llm: 'local contract fixture', calls,visionCalls,imageSourceToWiki:true, exceptions, consoleErrors, images: 1, pdfPages:2, pdfFigures:4, urlErrorRecovery:true, wikiPages: results[0].receipt.wikiIds.length, mobileOverflow: overflow,
       wordRtfImages:2, wordFallbackSavedPages:wordSaved.receipt.wikiIds.length, wordEditedImages:2, wordSourcePreserved:true,
+      unifiedEntry:true,mixedBatch:true,textGroupingAndSplit:true,plainPaste:true,
       pageIdentity:'file:///D:/study/local_client/build/renderer/index.html', viewports:[[1488,1058],[390,844]]}, null, 2));
     console.log(JSON.stringify({ok: true, suite: 'knowledge-rich-import-ui', calls, pages: results[0].receipt.wikiIds.length, exceptions, consoleErrors, outputDir}));
   } catch (error) {

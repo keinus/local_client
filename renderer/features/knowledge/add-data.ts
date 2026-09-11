@@ -1,16 +1,19 @@
-const ADD_DATA_MODES = Object.freeze(['files', 'paste', 'markdown_folder', 'kb_zip', 'blank_wiki']);
+const ADD_DATA_MODES = Object.freeze(['files', 'paste', 'url', 'markdown_folder', 'kb_zip', 'blank_wiki']);
 const ADD_DATA_STEPS = Object.freeze(['select', 'review', 'organize', 'wiki_review', 'progress', 'result']);
 const SUPPORTED_TEXT_FILE_RE = /\.(?:md|markdown|txt)$/i;
+const SUPPORTED_DOCUMENT_FILE_RE = /\.(?:pdf|docx|png|jpe?g|webp|gif)$/i;
 const ADD_DATA_MODE_DETAILS = {
-  files: { label: '텍스트 파일', description: 'Markdown · TXT', icon: 'file' },
-  paste: { label: '붙여넣기', description: '텍스트 직접 입력', icon: 'paste' },
+  files: { label: '파일', description: '문서 · 텍스트 · 이미지', icon: 'file' },
+  paste: { label: '붙여넣기', description: 'Word 이미지 · 텍스트', icon: 'paste' },
+  url: { label: '인터넷 주소', description: '공개 웹 문서 · 파일 URL', icon: 'link' },
   markdown_folder: { label: 'Markdown 폴더', description: '폴더 구조와 링크 유지', icon: 'folder' },
   kb_zip: { label: 'KB ZIP', description: '백업에서 복원', icon: 'archive' },
-  blank_wiki: { label: '빈 Wiki', description: '새 문서 직접 작성', icon: 'edit' }
+  blank_wiki: { label: '직접 작성', description: '빈 Wiki에서 시작', icon: 'edit' }
 };
 
 function addDataIcon(name) {
   const paths = {
+    link: '<path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2"/>',
     file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>',
     paste: '<rect x="8" y="2" width="8" height="4" rx="1"/><path d="M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2"/>',
     folder: '<path d="M20 20H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2Z"/>',
@@ -41,6 +44,7 @@ function createKnowledgeAddData(dependencies: any = {}) {
       paste: { title: '', bodyMarkdown: '', tags: [], included: true },
       readingFiles: false,
       organization: 'wiki_draft',
+      generation: 'rewrite',
       grouping: 'per_source',
       combinedTitle: '',
       changeSetIds: [],
@@ -86,7 +90,10 @@ function createKnowledgeAddData(dependencies: any = {}) {
     flow.readingFiles = true;
     const rows = await Promise.all(Array.from(files || []).map(async (file: any, index) => {
       const name = String(file?.name || `file-${index + 1}`);
-      const base = { id: `file-${++nextCandidateId}`, name, title: name.replace(SUPPORTED_TEXT_FILE_RE, ''), bodyMarkdown: '', tags: [], included: false };
+      const base = { id: `file-${++nextCandidateId}`, name, title: name.replace(/\.[^.]+$/, ''), bodyMarkdown: '', tags: [], included: false, file };
+      if (SUPPORTED_DOCUMENT_FILE_RE.test(name)) {
+        return { ...base, rich: true, included: file.size > 0, status: file.size > 0 ? 'ready' : 'empty' };
+      }
       if (!SUPPORTED_TEXT_FILE_RE.test(name)) {
         return { ...base, status: 'unsupported' };
       }
@@ -98,7 +105,7 @@ function createKnowledgeAddData(dependencies: any = {}) {
       }
     }));
     if (state.knowledgeAddData !== flow || sequence !== fileReadSequence) return rows;
-    flow.candidates = [...flow.candidates, ...rows.filter((row) => !flow.candidates.some((existing) => existing.name === row.name && existing.bodyMarkdown === row.bodyMarkdown && existing.status === row.status))];
+    flow.candidates = [...flow.candidates, ...rows.filter((row) => !flow.candidates.some((existing) => existing.name === row.name && existing.bodyMarkdown === row.bodyMarkdown && existing.status === row.status && (!row.rich || existing.file === row.file)))];
     flow.mode = 'files';
     flow.readingFiles = false;
     return rows;
@@ -222,7 +229,7 @@ function createKnowledgeAddData(dependencies: any = {}) {
     return `<div class="knowledge-add-data-file-list" aria-label="선택한 파일"><div class="knowledge-add-data-list-head"><strong>선택한 파일</strong><span>${flow.candidates.length}개</span></div>${flow.candidates.map((row) => `
       <div class="knowledge-add-data-file-row ${row.status === 'ready' ? '' : 'is-warning'}">
         ${addDataIcon(row.status === 'ready' ? 'file' : 'warning')}
-        <div><strong title="${escAttr(row.name)}">${esc(row.name)}</strong><span>${esc(row.status === 'ready' ? `${row.bodyMarkdown.length.toLocaleString('ko-KR')}자` : candidateStatus(row))}</span></div>
+        <div><strong title="${escAttr(row.name)}">${esc(row.name)}</strong><span>${esc(row.status === 'ready' ? row.rich ? `${Math.ceil(row.file.size / 1024).toLocaleString('ko-KR')} KB · 원문과 이미지 확인` : `${row.bodyMarkdown.length.toLocaleString('ko-KR')}자` : candidateStatus(row))}</span></div>
         <button type="button" class="secondary knowledge-add-data-icon-button" data-knowledge-remove-add-data-file="${escAttr(row.id)}" aria-label="${escAttr(row.name)} 제거" title="파일 제거">${addDataIcon('close')}</button>
       </div>`).join('')}</div>`;
   }
@@ -242,13 +249,15 @@ function createKnowledgeAddData(dependencies: any = {}) {
   function renderSelection(flow) {
     let inputHtml = '';
     if (flow.mode === 'files') {
-      inputHtml = `${renderSectionHeading('텍스트 파일 가져오기', '여러 파일을 한 번에 추가하고 내용을 확인하세요.')}
+      inputHtml = `${renderSectionHeading('파일 가져오기', '여러 파일을 선택한 뒤 보관 방식과 Wiki 생성 방식을 정하세요.')}
         <label class="knowledge-add-data-dropzone ${flow.candidates.length ? 'has-files' : ''}" data-knowledge-add-data-dropzone>
-          <input class="knowledge-add-data-file-input" type="file" data-knowledge-add-data-files accept=".md,.markdown,.txt" multiple aria-label="텍스트 파일 선택" aria-describedby="knowledgeAddDataFormats" ${flow.readingFiles ? 'disabled' : ''} />
-          ${addDataIcon('upload')}<strong>${flow.readingFiles ? '파일을 읽고 있습니다.' : flow.candidates.length ? '파일을 더 추가하세요' : '파일을 여기에 놓으세요'}</strong><span>또는 클릭하여 파일 선택</span><small id="knowledgeAddDataFormats">.md · .markdown · .txt</small>
+          <input class="knowledge-add-data-file-input" type="file" data-knowledge-add-data-files accept=".pdf,.docx,.md,.markdown,.txt,.png,.jpg,.jpeg,.webp,.gif" multiple aria-label="파일 선택" aria-describedby="knowledgeAddDataFormats" ${flow.readingFiles ? 'disabled' : ''} />
+          ${addDataIcon('upload')}<strong>${flow.readingFiles ? '파일을 읽고 있습니다.' : flow.candidates.length ? '파일을 더 추가하세요' : '파일을 여기에 놓으세요'}</strong><span>또는 클릭하여 파일 선택</span><small id="knowledgeAddDataFormats">PDF · DOCX · Markdown · TXT · PNG · JPEG · WebP · GIF</small>
         </label>
         ${renderSelectedFiles(flow)}
         ${renderHint('원본을 보관하거나 Wiki 초안으로 정리할 수 있습니다.')}`;
+    } else if (['paste', 'url'].includes(flow.mode) && dependencies.renderDocumentEntry) {
+      inputHtml = dependencies.renderDocumentEntry(flow.mode);
     } else if (flow.mode === 'paste') {
       inputHtml = `${renderSectionHeading('텍스트 붙여넣기', '메모나 복사한 내용을 새로운 자료로 추가하세요.')}
         <div class="knowledge-add-data-paste">
@@ -265,7 +274,7 @@ function createKnowledgeAddData(dependencies: any = {}) {
     } else {
       inputHtml = `${renderSectionHeading('새 Wiki 직접 작성', '빈 문서에서 나만의 지식을 작성하세요.')}<div class="knowledge-add-data-entry-summary">${addDataIcon('edit')}<h4>생각을 바로 기록하세요</h4><p>제목과 본문을 자유롭게 작성하는 Wiki 편집기를 엽니다.</p><span>작성한 문서는 저장할 때 KB에 추가됩니다.</span></div>`;
     }
-    return `<div class="knowledge-add-data-selection"><nav class="knowledge-add-data-methods" aria-label="자료 추가 방식"><p>추가 방식</p><div class="knowledge-add-data-mode-grid">${ADD_DATA_MODES.map(renderModeButton).join('')}</div><button type="button" class="secondary" data-knowledge-rich-import>PDF·Word·URL 가져오기 / 여러 KB로 분할</button></nav><div class="knowledge-add-data-input" id="knowledgeAddDataInput">${inputHtml}</div></div>`;
+    return `<div class="knowledge-add-data-selection"><nav class="knowledge-add-data-methods" aria-label="자료 추가 방식"><p>추가 방식</p><div class="knowledge-add-data-mode-grid">${ADD_DATA_MODES.map(renderModeButton).join('')}</div></nav><div class="knowledge-add-data-input" id="knowledgeAddDataInput">${inputHtml}${dependencies.renderImportHistory?.() || ''}</div></div>`;
   }
 
   function renderCandidateRows(context) {
@@ -296,11 +305,15 @@ function createKnowledgeAddData(dependencies: any = {}) {
           <label class="knowledge-add-data-choice"><input type="radio" name="knowledgeAddDataOrganization" value="source_only" data-knowledge-add-data-organization ${flow.organization === 'source_only' ? 'checked' : ''} /><span><strong>Source만 보관</strong><span>원문을 저장하고 필요할 때 Wiki로 정리합니다.</span></span></label>
           <label class="knowledge-add-data-choice"><input type="radio" name="knowledgeAddDataOrganization" value="wiki_draft" data-knowledge-add-data-organization ${flow.organization === 'wiki_draft' ? 'checked' : ''} /><span><strong>Wiki 초안 만들기</strong><span>원문을 보관하고 AI가 정리한 초안을 검토합니다.</span></span></label>
         </fieldset>
+        ${flow.organization === 'wiki_draft' ? `<fieldset class="knowledge-add-data-organization"><legend>Wiki 생성 방식</legend>
+          <label class="knowledge-add-data-choice"><input type="radio" name="knowledgeAddDataGeneration" value="rewrite" data-knowledge-add-data-generation ${flow.generation !== 'split' ? 'checked' : ''} /><span><strong>AI로 정리</strong><span>내용을 정리한 Wiki 초안을 검토합니다.</span></span></label>
+          <label class="knowledge-add-data-choice"><input type="radio" name="knowledgeAddDataGeneration" value="split" data-knowledge-add-data-generation ${flow.generation === 'split' ? 'checked' : ''} /><span><strong>원문을 나누어 Wiki 만들기</strong><span>원문을 보존하고 다음 단계에서 분할 기준과 크기를 선택합니다.</span></span></label>
+        </fieldset>` : ''}
         <fieldset class="knowledge-add-data-grouping"><legend>저장 단위</legend><div class="knowledge-add-data-field-grid">
           <label class="knowledge-add-data-choice"><input type="radio" name="knowledgeAddDataGrouping" value="per_source" data-knowledge-add-data-grouping ${flow.grouping === 'per_source' ? 'checked' : ''} /><span><strong>자료별로 저장</strong><span>각 자료를 개별 Source로 보관</span></span></label>
           <label class="knowledge-add-data-choice"><input type="radio" name="knowledgeAddDataGrouping" value="combined" data-knowledge-add-data-grouping ${flow.grouping === 'combined' ? 'checked' : ''} /><span><strong>하나로 묶기</strong><span>모든 내용을 하나의 Source로 보관</span></span></label>
         </div>${flow.grouping === 'combined' ? `<label class="field knowledge-add-data-combined-field"><span>묶음 제목 <small>필수</small></span><input data-knowledge-add-data-combined-title value="${escAttr(flow.combinedTitle || '')}" placeholder="함께 보관할 자료의 제목" required /></label>` : ''}</fieldset>
-        ${renderHint(flow.organization === 'wiki_draft' ? '만들어진 Wiki 초안은 다음 단계에서 검토하고 반영합니다.' : '저장한 자료는 KB의 Source 목록에서 확인할 수 있습니다.')}`;
+        ${renderHint(flow.organization === 'wiki_draft' ? flow.generation === 'split' ? '다음 단계에서 원문을 확인하고 분할 기준과 크기를 선택합니다.' : '만들어진 Wiki 초안은 다음 단계에서 검토하고 반영합니다.' : '저장한 자료는 KB의 Source 목록에서 확인할 수 있습니다.')}`;
     }
     if (flow.step === 'wiki_review') {
       const recoveryHtml = flow.error
@@ -316,7 +329,7 @@ function createKnowledgeAddData(dependencies: any = {}) {
           : '';
       return `<div class="knowledge-add-data-progress" role="status" aria-live="polite"><div class="knowledge-add-data-state-icon is-processing">${addDataIcon('progress')}</div><h3 tabindex="-1" data-knowledge-add-data-step-title>자료를 처리하고 있습니다.</h3><p>잠시만 기다려 주세요. 창을 닫아도 작업은 계속됩니다.</p>${progressStatusHtml || ''}${flow.error ? `<p class="notice danger">${esc(flow.error)}</p>` : ''}</div>`;
     }
-    return `<div class="knowledge-add-data-result" role="status"><div class="knowledge-add-data-state-icon ${flow.error ? 'is-error' : 'is-success'}">${addDataIcon(flow.error ? 'warning' : 'check')}</div><h3 tabindex="-1" data-knowledge-add-data-step-title>${flow.error ? '처리를 완료하지 못했습니다.' : flow.resultPaths.length ? '데이터 추가 완료' : '작업 완료'}</h3>${flow.error ? `<p class="notice danger">${esc(flow.error)}</p>` : `<p>${flow.resultPaths.length ? '자료를 열어 저장된 내용을 확인해 보세요.' : '새로 저장된 문서는 없습니다.'}</p>`}${flow.resultPaths.length ? `<p>${flow.error ? '저장된 자료는 그대로 보관됩니다.' : `${flow.resultPaths.length}개 문서가 준비되었습니다.`}</p>${renderResultPaths(flow.resultPaths)}` : ''}</div>`;
+    return `<div class="knowledge-add-data-result" role="status"><div class="knowledge-add-data-state-icon ${flow.error ? 'is-error' : 'is-success'}">${addDataIcon(flow.error ? 'warning' : 'check')}</div><h3 tabindex="-1" data-knowledge-add-data-step-title>${flow.error ? '처리를 완료하지 못했습니다.' : flow.resultPaths.length ? '지식 추가 완료' : '작업 완료'}</h3>${flow.error ? `<p class="notice danger">${esc(flow.error)}</p>` : `<p>${flow.resultPaths.length ? '자료를 열어 저장된 내용을 확인해 보세요.' : '새로 저장된 문서는 없습니다.'}</p>`}${flow.resultPaths.length ? `<p>${flow.error ? '저장된 자료는 그대로 보관됩니다.' : `${flow.resultPaths.length}개 문서가 준비되었습니다.`}</p>${renderResultPaths(flow.resultPaths)}` : ''}</div>`;
   }
 
   function renderResultPaths(paths) {
@@ -326,6 +339,7 @@ function createKnowledgeAddData(dependencies: any = {}) {
   function currentStepCanContinue(flow, context: any = {}) {
     if (flow.readingFiles || flow.busy || ['progress', 'result', 'wiki_review'].includes(flow.step)) return false;
     if (['blank_wiki', 'kb_zip'].includes(flow.mode)) return true;
+    if (flow.step === 'select' && ['paste', 'url'].includes(flow.mode) && dependencies.canStartDocument) return dependencies.canStartDocument(flow.mode);
     if (flow.mode === 'markdown_folder') return Boolean(String(state.wikiImportFolderPath || '').trim()) && (state.wikiImportTargetMode !== 'custom' || Boolean(String(state.wikiImportTargetPath || '').trim()));
     if (flow.step !== 'select') {
       const included = reviewRows(context.existingSources || []).some((row) => row.status === 'ready' && row.included);
@@ -344,10 +358,12 @@ function createKnowledgeAddData(dependencies: any = {}) {
     if (flow.mode === 'kb_zip') return 'ZIP 파일을 선택하면 복원을 시작합니다.';
     if (flow.mode === 'markdown_folder') return currentStepCanContinue(flow) ? '저장 위치와 문서 처리 방식을 확인하세요.' : state.wikiImportFolderPath ? 'Wiki 저장 경로를 입력하세요.' : '먼저 가져올 폴더를 선택하세요.';
     if (flow.step === 'select') {
+      if (['paste', 'url'].includes(flow.mode) && dependencies.canStartDocument) return flow.mode === 'url' ? '공개 문서 주소를 입력한 뒤 내용을 확인하세요.' : 'Word 이미지와 텍스트를 함께 가져옵니다. 제목은 자동으로 지정할 수 있습니다.';
       if (flow.mode === 'paste') return currentStepCanContinue(flow) ? '입력한 내용을 다음 단계에서 확인하세요.' : '제목과 본문을 입력하세요.';
       return currentStepCanContinue(flow) ? `${flow.candidates.length}개 파일의 내용을 확인하세요.` : flow.candidates.length ? '추가 가능한 텍스트 파일을 1개 이상 선택하세요.' : '파일을 선택하면 다음 단계로 이동할 수 있습니다.';
     }
     if (flow.step === 'organize' && flow.grouping === 'combined' && !flow.combinedTitle.trim()) return '자료를 함께 보관할 묶음 제목을 입력하세요.';
+    if (flow.step === 'organize' && flow.organization === 'wiki_draft' && flow.generation === 'split') return '원문을 확인한 뒤 분할 방식과 저장할 Wiki를 정합니다.';
     return currentStepCanContinue(flow, context) ? (flow.step === 'review' ? '선택한 자료만 추가됩니다.' : flow.organization === 'source_only' ? '선택한 자료를 Source로 저장합니다.' : '원문 저장 후 Wiki 초안을 만듭니다.') : '추가할 수 있는 자료를 1개 이상 선택하세요.';
   }
 
@@ -356,20 +372,25 @@ function createKnowledgeAddData(dependencies: any = {}) {
     if (flow.step === 'progress') return `<footer class="knowledge-add-data-actions">${hint}<div class="knowledge-add-data-action-buttons"><button type="button" class="secondary" data-knowledge-close-add-data>백그라운드에서 계속</button></div></footer>`;
     if (flow.step === 'wiki_review') return `<footer class="knowledge-add-data-actions">${hint}<div class="knowledge-add-data-action-buttons"><button type="button" class="secondary" data-knowledge-close-add-data>나중에 검토</button></div></footer>`;
     if (flow.step === 'result') return `<footer class="knowledge-add-data-actions">${hint}<div class="knowledge-add-data-action-buttons"><button type="button" class="secondary" data-knowledge-restart-add-data>다른 자료 추가</button><button type="button" data-knowledge-close-add-data>완료</button></div></footer>`;
+    if (flow.step === 'select' && ['paste', 'url'].includes(flow.mode) && dependencies.renderDocumentEntry) {
+      return `<footer class="knowledge-add-data-actions">${hint}<div class="knowledge-add-data-action-buttons"><button type="button" class="secondary" data-knowledge-close-add-data>취소</button><button type="button" data-rich-action="${flow.mode}" ${currentStepCanContinue(flow, context) ? '' : 'disabled'}>내용 확인${addDataIcon('arrow')}</button></div></footer>`;
+    }
     const submit = flow.step === 'organize';
     const nextLabel = submit
-      ? (flow.mode === 'markdown_folder' ? '가져오기 시작' : flow.organization === 'source_only' ? 'Source 저장' : 'Wiki 초안 만들기')
+      ? (flow.mode === 'markdown_folder' ? '가져오기 시작' : flow.organization === 'source_only' ? 'Source 저장' : flow.generation === 'split' ? '분할 설정' : 'Wiki 초안 만들기')
       : flow.step === 'review' ? '정리 방식 선택' : { files: '내용 확인', paste: '내용 확인', markdown_folder: '설정 확인', kb_zip: 'ZIP 선택 및 복원', blank_wiki: '편집기 열기' }[flow.mode];
     return `<footer class="knowledge-add-data-actions">${hint}<div class="knowledge-add-data-action-buttons">${flow.step === 'select' ? '<button type="button" class="secondary" data-knowledge-close-add-data>취소</button>' : '<button type="button" class="secondary" data-knowledge-add-data-back>이전</button>'}<button type="button" ${submit ? 'data-knowledge-submit-add-data' : 'data-knowledge-add-data-next'} ${currentStepCanContinue(flow, context) ? '' : 'disabled'}><span>${esc(nextLabel)}</span>${addDataIcon('arrow')}</button></div></footer>`;
   }
 
   function renderSteps(flow) {
-    const steps = flow.mode === 'markdown_folder' ? [['select', '폴더 선택'], ['organize', '설정 확인'], ['result', '가져오기 완료']]
+    const steps = (flow.mode === 'url' || flow.mode === 'paste' && flow.step === 'select') && dependencies.renderDocumentEntry
+      ? [['select', '자료 선택'], ['organize', '생성 설정'], ['result', '검토 · 저장']]
+      : flow.mode === 'markdown_folder' ? [['select', '폴더 선택'], ['organize', '설정 확인'], ['result', '가져오기 완료']]
       : flow.mode === 'kb_zip' ? [['select', '백업 선택'], ['result', '복원 완료']]
         : flow.mode === 'blank_wiki' ? [['select', '작성 방식'], ['result', '편집기 열기']]
           : [['select', '자료 선택'], ['review', '내용 확인'], ['organize', '정리 방식'], [flow.organization === 'source_only' ? 'result' : 'wiki_review', flow.organization === 'source_only' ? '완료' : 'Wiki 검토']];
     const current = flow.step === 'progress' ? steps.length - 1 : flow.step === 'result' ? steps.length - (flow.error ? 1 : 0) : Math.max(0, steps.findIndex(([step]) => step === flow.step));
-    return `<ol class="knowledge-add-data-steps" style="--knowledge-add-step-count: ${steps.length}" aria-label="데이터 추가 진행 단계">${steps.map(([_step, label], index) => `<li class="${index < current ? 'is-complete' : index === current ? 'active' : ''}" ${index === current ? 'aria-current="step"' : ''}><span class="knowledge-add-data-step-number">${index < current ? addDataIcon('check') : index + 1}</span><span>${esc(flow.step === 'progress' && index === current ? '처리 중' : label)}</span></li>`).join('')}</ol>`;
+    return `<ol class="knowledge-add-data-steps" style="--knowledge-add-step-count: ${steps.length}" aria-label="지식 추가 진행 단계">${steps.map(([_step, label], index) => `<li class="${index < current ? 'is-complete' : index === current ? 'active' : ''}" ${index === current ? 'aria-current="step"' : ''}><span class="knowledge-add-data-step-number">${index < current ? addDataIcon('check') : index + 1}</span><span>${esc(flow.step === 'progress' && index === current ? '처리 중' : label)}</span></li>`).join('')}</ol>`;
   }
 
   function renderWorkspace(context: any = {}) {
@@ -377,11 +398,11 @@ function createKnowledgeAddData(dependencies: any = {}) {
     if (!flow?.open) return '';
     return `
       <div class="knowledge-add-data-layer" data-knowledge-add-data-layer>
-        <button type="button" class="knowledge-add-data-backdrop" data-knowledge-close-add-data tabindex="-1" aria-label="데이터 추가 닫기"></button>
+        <button type="button" class="knowledge-add-data-backdrop" data-knowledge-close-add-data tabindex="-1" aria-label="지식 추가 닫기"></button>
         <section class="knowledge-add-data-workspace" role="dialog" aria-modal="true" aria-labelledby="knowledgeAddDataTitle" aria-describedby="knowledgeAddDataDescription">
           <header class="knowledge-add-data-head">
-            <div><h2 id="knowledgeAddDataTitle">데이터 추가</h2><p id="knowledgeAddDataDescription">자료를 가져와 나만의 지식으로 정리하세요.</p></div>
-            <button type="button" class="secondary knowledge-add-data-icon-button" data-knowledge-close-add-data aria-label="데이터 추가 닫기" title="닫기 (Esc)">${addDataIcon('close')}</button>
+            <div><h2 id="knowledgeAddDataTitle">지식 추가</h2><p id="knowledgeAddDataDescription">자료를 가져와 나만의 지식으로 정리하세요.</p></div>
+            <button type="button" class="secondary knowledge-add-data-icon-button" data-knowledge-close-add-data aria-label="지식 추가 닫기" title="닫기 (Esc)">${addDataIcon('close')}</button>
           </header>
           ${renderSteps(flow)}
           <div class="knowledge-add-data-body" data-add-data-step="${escAttr(flow.step)}">${renderStepBody(flow, context)}</div>

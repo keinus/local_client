@@ -1,3 +1,18 @@
+function renderDocumentEntry(s) {
+  const {esc} = s;
+  const heading = s.inputMethod === 'url' ? '인터넷 문서 가져오기' : 'Word·텍스트 붙여넣기';
+  const fields = s.inputMethod === 'url'
+    ? `<label class="field"><span>공개 문서 주소</span><input type="url" data-rich-url value="${esc(s.downloadUrl)}" maxlength="8192" placeholder="https://example.com/document.pdf"></label><p>PDF, Word, 텍스트 또는 공개 웹 문서 주소를 입력하세요.</p>`
+    : `<label class="field"><span>본문</span><textarea data-rich-paste rows="8" placeholder="내용을 붙여넣으세요. Word 이미지도 함께 가져옵니다.">${esc(s.paste.text)}</textarea></label>${s.paste.html || s.paste.imageHtml || s.paste.rtf || s.paste.files.length ? '<p role="status">서식과 첨부 데이터를 보관했습니다. 다음 단계에서 변환된 원문과 이미지를 확인하세요.</p>' : ''}`;
+  return `<div class="knowledge-add-data-section-head"><h3 tabindex="-1" data-knowledge-add-data-step-title>${heading}</h3><p>원문을 확인한 뒤 Source로 보관하거나 Wiki를 만듭니다.</p></div><div class="knowledge-add-data-document-entry" data-rich-entry-method="${s.inputMethod}">${fields}<div class="knowledge-add-data-field-grid"><label class="field"><span>제목 <small>선택</small></span><input data-rich-title maxlength="200" value="${esc(s.title)}" placeholder="파일명 또는 첫 문장으로 자동 지정"></label>${s.inputMethod === 'paste' ? `<label class="field"><span>태그 <small>선택</small></span><input data-rich-entry-tags value="${esc(s.pasteTags || '')}" maxlength="1200" placeholder="쉼표로 구분하세요"></label>` : ''}</div>${s.error ? `<p role="alert" class="notice danger">${esc(s.error)}</p>` : ''}</div>`;
+}
+
+function renderImportHistory(s) {
+  const names = {reviewing:'검토 중',input_review:'설정 대기',paused:'이어서 진행',committed:'저장 완료',failed:'다시 시도',discarded:'폐기됨'};
+  if (!s.sessions.length) return '';
+  return `<details class="knowledge-add-data-history" ${s.sessions.some((row) => !['committed','discarded'].includes(row.state)) ? 'open' : ''}><summary>이어서 작업 · 가져온 문서 ${s.sessions.length}개</summary><div class="knowledge-rich-history">${s.sessions.map((row) => `<button type="button" class="secondary" data-rich-session="${s.esc(row.id)}"><span>${s.esc(row.title)}</span><small>${names[row.state] || '처리 중'}</small></button>`).join('')}</div></details>`;
+}
+
 function renderImportWorkspace(s) {
   const {esc, session, item, source, busy, error} = s;
   const button = (action, text, extra = '') => `<button type="button" data-rich-action="${action}" ${extra}>${text}</button>`;
@@ -12,7 +27,7 @@ function renderImportWorkspace(s) {
   const stepper = `<ol class="knowledge-rich-steps" aria-label="가져오기 단계">${['가져오기','생성 설정','검토 · 저장'].map((text,i) =>
     `<li class="${i === step ? 'is-current' : i < step ? 'is-complete' : ''}" ${i === step ? 'aria-current="step"' : ''}><span>${i+1}</span>${text}</li>`).join('')}</ol>`;
   const sourceInfo = session ? [session.title, extraction.pageCount ? 'PDF ' + extraction.pageCount + '페이지' : '', extraction.imageCount ? '이미지 ' + extraction.imageCount + '개' : ''].filter(Boolean).map(esc).join(' · ') : '파일, 인터넷 주소 또는 붙여넣기로 시작하세요.';
-  const header = `<header class="knowledge-rich-header"><div><p class="knowledge-rich-eyebrow">Knowledge</p><h2>문서 가져오기 · 분할</h2><p class="knowledge-rich-file-name">${sourceInfo}</p></div><div class="knowledge-rich-header-actions">${stepper}<div class="knowledge-rich-actions">${session?.original ? button('original','원본 다운로드','class="secondary"') : ''}${button('new','가져오기 목록',`class="secondary" ${busy ? 'disabled' : ''}`)}${button('close','닫기','class="secondary" aria-label="가져오기 닫기"')}</div></div></header>`;
+  const header = `<header class="knowledge-rich-header"><div><p class="knowledge-rich-eyebrow">Knowledge</p><h2>지식 추가</h2><p class="knowledge-rich-file-name">${sourceInfo}</p></div><div class="knowledge-rich-header-actions">${stepper}<div class="knowledge-rich-actions">${session?.original ? button('original','원본 다운로드','class="secondary"') : ''}${s.unified ? button('entry','추가 방식 · 작업 목록',`class="secondary" ${busy ? 'disabled' : ''}`) : button('new','가져오기 목록',`class="secondary" ${busy ? 'disabled' : ''}`)}${button('close','닫기','class="secondary" aria-label="지식 추가 닫기"')}</div></div></header>`;
   function history() {
     const names = {reviewing:'검토 중',input_review:'설정 대기',paused:'이어서 진행',committed:'저장 완료',failed:'다시 시도',discarded:'폐기됨'};
     return `<aside class="knowledge-rich-history"><h3>이어서 작업</h3><p>진행 중인 가져오기는 자동으로 보관됩니다.</p>${s.sessions.length ? s.sessions.map((row) => `<button type="button" class="secondary" data-rich-session="${esc(row.id)}"><span>${esc(row.title)}</span><small>${names[row.state] || '처리 중'}</small></button>`).join('') : '<p class="knowledge-rich-empty">아직 가져온 문서가 없습니다.</p>'}</aside>`;
@@ -107,11 +122,14 @@ function renderImportWorkspace(s) {
     } else if (session?.state === 'input_review') actions = button('save-source',s.organization === 'source_only' ? 'Source 저장' : 'Wiki 초안 만들기');
     else if (session && session.state !== 'committed' && session.state !== 'discarded') actions = button('discard','미적용 초안 폐기','class="secondary"') + button('resume',session.snapshotId ? 'Wiki 초안 만들기' : '이어서 진행');
     else if (!session) note = '가져온 문서는 설정 후 Source로 저장됩니다.';
+    if (!busy && ['committed','discarded'].includes(session?.state) && s.remainingDocuments) actions += button('next-document', '다음 문서 확인 (' + s.remainingDocuments + '개)');
     return `<footer class="knowledge-rich-footer"><div><span>${note}</span><small data-rich-status role="status">${esc(s.statusLabel)}</small></div><div class="knowledge-rich-actions">${reviewing ? button('close','나중에 이어서','class="secondary"') : ''}${actions}</div></footer>`;
   }
   if (s.footerOnly) return footer();
   let content;
-  if (!session && !busy) content = input();
+  if (!session && !busy) content = s.unified
+    ? `<div class="knowledge-rich-entry"><section>${renderDocumentEntry(s)}${button(s.inputMethod === 'url' ? 'url' : 'paste', '내용 확인')}</section></div>`
+    : input();
   else if (session?.state === 'committed' && !busy) content = `<div class="knowledge-rich-complete"><p class="knowledge-rich-eyebrow">저장 완료</p><h3>${session.receipt.kind === 'source_only' ? 'Source를 보관했습니다' : session.receipt.wikiIds?.length + '개 Wiki를 저장했습니다'}</h3><p>${session.receipt.kind === 'source_only' ? '원하는 때에 이 Source로 Wiki를 만들 수 있습니다.' : '검색 인덱스는 백그라운드에서 반영됩니다.'}</p><div class="knowledge-rich-saved-list">${(session.receipt.paths || []).map((value) => `<button class="secondary" data-rich-open="${esc(value)}">${esc(value.split('/').at(-1).replace(/\.md$/,''))}</button>`).join('')}</div><div class="knowledge-rich-actions">${session.sourceDocId ? button('from-source','이 Source로 Wiki 생성') : ''}${button('new','다른 문서 가져오기','class="secondary"')}</div></div>`;
   else if (session?.state === 'discarded') content = `<div class="knowledge-rich-complete"><h3>초안을 폐기했습니다</h3>${button('new','다른 문서 가져오기')}</div>`;
   else {
@@ -124,4 +142,4 @@ function renderImportWorkspace(s) {
     ? '일부 모델 응답을 검증할 수 없어 해당 구간을 원문 경계로 나눴습니다.' : '경계 재검토에 실패한 구간은 앞서 검증한 분할을 유지했습니다.'} 원문과 이미지를 모두 보존했습니다. 분할 위치를 확인한 뒤 저장하세요.</p>` : '';
   return header + `<div class="knowledge-rich-content">${error ? `<p role="alert" class="knowledge-rich-warning knowledge-rich-error">${esc(error)}</p>` : ''}${recoveryNotice}${content}</div>` + footer();
 }
-module.exports = {renderImportWorkspace};
+module.exports = {renderImportWorkspace, renderDocumentEntry, renderImportHistory};

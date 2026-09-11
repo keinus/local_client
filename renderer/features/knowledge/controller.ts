@@ -1294,6 +1294,15 @@ function createKnowledgeController({
 
   async function submitKnowledgeAddData() {
     const flow = addData.active();
+    if (['files', 'paste'].includes(flow.mode) && flow.organization === 'wiki_draft' && flow.generation === 'split' && callbacks.importDocuments) {
+      const rows = addData.reviewRows(wikiDocs().filter((row) => row.layer === 'raw')).filter((row) => row.included && row.status === 'ready');
+      if (!rows.length || flow.grouping === 'combined' && !flow.combinedTitle.trim()) return flow;
+      const documents = flow.grouping === 'combined'
+        ? [{ title: flow.combinedTitle, bodyMarkdown: rows.map((row) => row.bodyMarkdown).join('\n\n---\n\n'), tags: [...new Set(rows.flatMap((row) => row.tags || []))] }]
+        : rows;
+      await callbacks.importDocuments(documents);
+      return flow;
+    }
     addData.markProgress();
     renderKnowledgeWorkbench();
     try {
@@ -1362,6 +1371,11 @@ function createKnowledgeController({
       }
       addData.goTo(flow.mode === 'markdown_folder' ? 'organize' : 'review');
     } else if (flow.step === 'review') {
+      const rows = addData.reviewRows(wikiDocs().filter((row) => row.layer === 'raw')).filter((row) => row.included && row.status === 'ready');
+      if (rows.some((row) => row.rich) && callbacks.importDocuments) {
+        await callbacks.importDocuments(rows);
+        return flow;
+      }
       addData.goTo('organize');
     } else if (flow.step === 'organize') {
       return submitKnowledgeAddData();

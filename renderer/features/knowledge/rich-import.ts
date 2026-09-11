@@ -1,4 +1,4 @@
-const {renderImportWorkspace} = require('./rich-import-view');
+const {renderImportWorkspace, renderDocumentEntry, renderImportHistory} = require('./rich-import-view');
 const { esc } = require('../../shared/format');
 const ERROR_LABELS = {
   knowledge_image_model_required: '선택된 모델이 이미지 입력을 지원하지 않습니다. Admin에서 이미지 입력 모델을 선택하거나 이미지 분석 없이 생성을 선택하세요.',
@@ -88,12 +88,44 @@ function createKnowledgeRichImport(dependencies: any = {}) {
   let inputMethod = 'file', wikiView = 'preview', mobilePane = 'wiki', metadataOpen = false, paneRatio = 50;
   let sourceScope = 'item', sourceKey = '', sourceLoadingKey = '', sourceBusy = false, sourceRequest = 0, lastRenderKey = '';
   let boundHost = null;
+  let entryVisible = false, pendingDocuments = [];
+  let entryTitles = {paste:'', url:''}, starting = false, staging = false, cancelStaging = false;
+  let pasteTags = '';
   const currentItem = () => session?.draft?.items?.find((item) => item.id === selected) || session?.draft?.items?.[0];
   const viewer = () => window.ChatMarkdownViewer;
   function unmount() {
     dialog?.querySelectorAll('[data-rich-preview], [data-rich-source-preview]').forEach((host) => viewer()?.unmountMarkdown?.(host));
   }
   function showError(err) { error = readableError(err); render(); }
+  function canStart(method) {
+    if (busy || starting) return false;
+    return method === 'url' ? Boolean(downloadUrl.trim()) : Boolean(paste.text.trim() || paste.html || paste.imageHtml || paste.rtf || paste.files.length);
+  }
+  function renderEntry(method) {
+    return renderDocumentEntry({esc, inputMethod: method, paste, title:entryTitles[method] || '', downloadUrl, error, pasteTags});
+  }
+  function resetEntry() {
+    paste = {text:'',html:'',files:[],warnings:[]}; title = ''; downloadUrl = ''; sourceTags = '';
+    entryTitles = {paste:'',url:''}; pasteTags = ''; error = '';
+  }
+  async function showEntry(select = false, reset = false) {
+    await flush();
+    if (dialog?.open) {unmount(); dialog.close();}
+    sourceRequest++; sourceLoadingKey = ''; sourceBusy = false;
+    entryVisible = true;
+    dependencies.showEntry?.(select, reset);
+    try {sessions = await api().knowledgeListImports();} catch (err) {error = readableError(err);}
+    // Do not re-open the entry after a user has already closed it or started a document.
+    if (!entryVisible || dialog?.open) return;
+    dependencies.renderEntry?.();
+    boundHost?.querySelector('[data-knowledge-add-data-mode][aria-pressed="true"]')?.focus();
+  }
+  async function openAddData() {
+    try {
+      if (!entryVisible && (session || busy || starting)) await open();
+      else await showEntry();
+    } catch (err) {showError(err);}
+  }
   async function loadSession(id) {
     await flush();
     session = await api().knowledgeGetImport({sessionId: id});
@@ -111,11 +143,13 @@ function createKnowledgeRichImport(dependencies: any = {}) {
   }
   async function open() {
     if (dialog?.open) return;
-    returnFocus = document.activeElement;
+    entryVisible = false;
+    returnFocus = document.querySelector('[data-knowledge-add-data]') || document.activeElement;
+    dependencies.beforeOpen?.();
     if (!dialog) {
       dialog = document.createElement('dialog');
       dialog.className = 'knowledge-rich-dialog knowledge-import-workspace';
-      dialog.setAttribute('aria-label', '문서 가져오기와 KB 분할');
+      dialog.setAttribute('aria-label', '지식 추가');
       document.body.appendChild(dialog);
       dialog.addEventListener('click', (event) => { void click(event).catch(showError); });
       dialog.addEventListener('input', input);
@@ -172,7 +206,7 @@ function createKnowledgeRichImport(dependencies: any = {}) {
   async function close() {
     await flush(); unmount(); dialog.close();
     sourceRequest++; sourceLoadingKey = ''; sourceBusy = false;
-    returnFocus?.focus?.();
+    (document.querySelector('[data-knowledge-add-data]') || returnFocus)?.focus?.();
   }
   function statusLabel() {
     return busy ? '처리 중…' : saving || pending.size ? '초안 저장 중…' : error ? error : session ? '진행 상태 저장됨' : '';
@@ -345,13 +379,21 @@ function createKnowledgeRichImport(dependencies: any = {}) {
   }
   function input(event) {
     const target = event.target;
-    if (target.matches('[data-rich-title]')) title = target.value;
+    if (target.matches('[data-rich-title]')) {
+      title = target.value;
+      const method = target.closest('[data-rich-entry-method]')?.dataset.richEntryMethod;
+      if (method === 'paste' || method === 'url') entryTitles[method] = target.value;
+    }
     if (target.matches('[data-rich-url]')) downloadUrl = target.value;
+    if (target.matches('[data-rich-entry-tags]')) pasteTags = target.value;
     if (target.matches('[data-rich-source-tags]')) sourceTags = target.value;
     if (target.matches('[data-rich-paste]')) {
       // Editing text must not discard image bytes captured by the paste event.
       paste = {...paste, text: target.value, imageHtml: paste.imageHtml || paste.html, html: '', warnings: paste.html || paste.rtf || paste.files.length
         ? [...new Set([...paste.warnings, 'clipboard_image_positions_unknown'])] : paste.warnings};
+    }
+    if (entryVisible && boundHost) {
+      boundHost.querySelectorAll('[data-rich-action="paste"], [data-rich-action="url"]').forEach((button) => {button.disabled = !canStart(button.dataset.richAction);});
     }
     const field = target.dataset.richField;
     if (field) queueEdit(field, field === 'tags' ? target.value.split(',').map((tag) => tag.trim()).filter(Boolean) : target.value);
@@ -391,36 +433,116 @@ function createKnowledgeRichImport(dependencies: any = {}) {
       render(); session = await api().knowledgeExtract({sessionId: session.id});
     });
   }
+  async function openFiles(rows) {
+    if (busy || starting || !rows?.length) return;
+    starting = true;
+    try {
+      await flush();
+      pendingDocuments = [];
+      session = null; error = ''; resetSource();
+      await open();
+      staging = true; cancelStaging = false;
+      await withProgress(async () => {
+        for (const row of rows) {
+          if (cancelStaging) break;
+          title = row.title || '';
+          const file = row.file || new File([row.bodyMarkdown], (row.title || '문서') + '.md', {type:'text/markdown'});
+          const captureId = await uploadKnowledgeFile(api(), file, /\.pdf$/i.test(file.name) ? 'pdf' : /\.docx$/i.test(file.name) ? 'docx' : /\.(png|jpe?g|webp|gif)$/i.test(file.name) ? 'image' : 'text');
+          if (cancelStaging) break;
+          const created = await api().knowledgeCreateImport({requestId:crypto.randomUUID(), title, captureId, attachments:[]});
+          pendingDocuments.push({id:created.id, tags:row.tags || []});
+          session = created;
+        }
+      });
+      staging = false;
+      if (!cancelStaging) await nextDocument();
+      else {error = '파일 가져오기를 중지했습니다. 이미 가져온 문서는 작업 목록에서 이어갈 수 있습니다.'; render();}
+    } catch (err) {showError(err);}
+    finally {starting = false; staging = false;}
+  }
+  async function nextDocument() {
+    const next = pendingDocuments[0];
+    if (!next) return;
+    await loadSession(next.id);
+    pendingDocuments.shift();
+    sourceTags = next.tags.join(', ');
+    organization = 'wiki_draft';
+    if (!session.draft?.body && !session.snapshotId) {
+      await withProgress(async () => {session = await api().knowledgeExtract({sessionId:session.id});});
+    }
+    render();
+  }
   async function click(event) {
     const target = event.target.closest('button');
     if (!target) return;
     const action = target.dataset.richAction;
     if (action === 'close') return close();
+    if (action === 'entry' && !busy && !starting) return showEntry(true);
     if (action === 'original' && session?.original) return api().knowledgeDownloadAsset({owner: {sessionId: session.id}, blobId: session.original.blobId});
     if (action === 'cancel') {
+      if (staging) {cancelStaging = true; return;}
       if (downloadId) await api().knowledgeCancelDownload({requestId:downloadId});
       else if (session?.id) await api().knowledgeCancelImport({sessionId: session.id});
       return;
     }
-    if (busy) return;
+    if (busy || starting) return;
     if (target.dataset.richMethod) {inputMethod = target.dataset.richMethod; render(); return;}
     if (action === 'mobile-source' || action === 'mobile-wiki') {mobilePane = action === 'mobile-source' ? 'source' : 'wiki'; render(); return;}
     if (action === 'retry-source') {error = ''; await loadSource(); return;}
-    if (target.dataset.richSession) return loadSession(target.dataset.richSession);
+    if (target.dataset.richSession) {
+      starting = true;
+      try {
+        await open();
+        await loadSession(target.dataset.richSession);
+        pendingDocuments = pendingDocuments.filter((row) => row.id !== session.id);
+      } finally {starting = false;}
+      return;
+    }
+    if (action === 'next-document') {
+      starting = true;
+      try {await nextDocument();} finally {starting = false;}
+      return;
+    }
     if (target.dataset.richItem) { await flush(); selected = target.dataset.richItem; wikiView = 'preview'; metadataOpen = false; render(); return; }
     if (action === 'new') {
       await flush(); session = null; selected = ''; source = null; error = ''; applyRequest = null; paste = {text: '', html: '', files: [], warnings: []}; title = '';
       downloadUrl = '';
+      entryTitles = {paste:'', url:''};
+      pasteTags = '';
       sourceTags = '';
       resetSource(); accepted = false; wikiView = 'preview'; inputMethod = 'file'; metadataOpen = false;
       sessions = await api().knowledgeListImports(); render();
+      if (dependencies.showEntry) {
+        pendingDocuments = [];
+        return showEntry(true, true);
+      }
     }
-    if (action === 'paste') await importPaste();
+    if (action === 'paste') {
+      if (!canStart('paste')) return;
+      starting = true;
+      try {
+        if (entryVisible && dependencies.reviewTextPaste && !paste.html && !paste.imageHtml && !paste.rtf && !paste.files.length) {
+          const supplement = paste.supplement ? await paste.supplement : null;
+          if (!supplement?.attachments?.length) {
+            dependencies.reviewTextPaste({title:entryTitles.paste.trim() || paste.text.trim().split(/\r?\n/)[0].slice(0,120), bodyMarkdown:paste.text,
+              tags:pasteTags.split(',').map((tag) => tag.trim()).filter(Boolean)});
+            return;
+          }
+        }
+        inputMethod = 'paste'; title = entryTitles.paste; sourceTags = pasteTags; session = null;
+        await open(); await importPaste();
+      } finally {starting = false;}
+    }
     if (action === 'from-source') await openFromSource(session.sourceDocId);
     if (action === 'url') {
-      resetSource(); accepted = false;
-      downloadId = crypto.randomUUID();
+      if (!canStart('url')) return;
+      starting = true;
+      inputMethod = 'url';
+      title = entryTitles.url; sourceTags = ''; session = null;
       try {
+        await open();
+        resetSource(); accepted = false;
+        downloadId = crypto.randomUUID();
         await withProgress(async () => {
           const capture = await api().knowledgeDownloadDocument({requestId:downloadId,url:downloadUrl.trim()});
           downloadId = '';
@@ -428,7 +550,7 @@ function createKnowledgeRichImport(dependencies: any = {}) {
           session = await api().knowledgeCreateImport({requestId:crypto.randomUUID(),title,captureId:capture.captureId,attachments:[]});
           session = await api().knowledgeExtract({sessionId:session.id});
         });
-      } finally {downloadId = '';}
+      } finally {downloadId = ''; starting = false;}
     }
     if (action === 'pick') {
       const capture = await api().knowledgeChooseDocument();
@@ -502,7 +624,10 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     if (host) viewer()?.renderMarkdown?.(host, {content: body, assetOwner: {sessionId}, messageKey: sessionId + selector});
   }
   function render() {
-    if (!dialog?.open) return;
+    if (!dialog?.open) {
+      if (entryVisible) dependencies.renderEntry?.();
+      return;
+    }
     const item = currentItem();
     const renderKey = [session?.id,selected,wikiView].join(':');
     const preserve = lastRenderKey === renderKey;
@@ -520,8 +645,8 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     unmount();
     dialog.innerHTML = renderImportWorkspace({esc,session,item:shownItem,source:currentSource,busy,error,
       inputMethod,wikiView,mobilePane,metadataOpen,paneRatio,sourceScope,sourceBusy:sourceBusy || (needsSource && !currentSource && sourceLoadingKey !== key),
-      sessions,paste,title,downloadUrl,downloadId,sourceTags,organization,granularity,mode,imageMode,accepted,clipboardImages,
-      readableError,progressLabel,saving:Boolean(saving || pending.size),statusLabel:statusLabel()});
+      sessions,paste,title,pasteTags,downloadUrl,downloadId,sourceTags,organization,granularity,mode,imageMode,accepted,clipboardImages,
+      readableError,progressLabel,saving:Boolean(saving || pending.size),statusLabel:statusLabel(),unified:Boolean(dependencies.showEntry),remainingDocuments:pendingDocuments.length});
     lastRenderKey = renderKey;
     if (currentSource) renderPreview(currentSource.body,session.id,'[data-rich-source-preview]');
     if (session?.state === 'reviewing' && !busy && wikiView === 'preview' && shownItem) renderPreview(shownItem.body,session.id);
@@ -544,9 +669,14 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     if (!host || boundHost === host) return;
     boundHost = host;
     host.addEventListener('click', (event) => {
-      if (event.target.closest('[data-knowledge-rich-import]')) { event.preventDefault(); void open().catch(showError); }
+      if (event.target.closest('[data-rich-action], [data-rich-session]')) {event.preventDefault(); void click(event).catch(showError);}
+    });
+    host.addEventListener('input', input);
+    host.addEventListener('paste', (event) => {
+      pasted(event);
+      if (event.defaultPrevented && entryVisible) boundHost.querySelector('[data-rich-paste]')?.focus();
     });
   }
-  return {bind, open, close, openFromSource};
+  return {bind, open, close, openFromSource, openAddData, openFiles, canStart, renderEntry, resetEntry, renderHistory: () => renderImportHistory({esc,sessions})};
 }
 module.exports = { createKnowledgeRichImport, uploadKnowledgeFile, readableError };
