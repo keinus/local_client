@@ -238,23 +238,27 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
   let receivedChunks = 0;
   let receivedEvents = 0;
   let consumerPhase = 'response_body_read';
+  let decoderFlushed = false;
+  let eofRecovery: any = null;
   const toolCallsByKey = new Map();
   const qwenAgentic = isQwenAgenticProfile(options.profile);
   const qwenTextState = qwenAgentic ? createStreamingTextDeltaState() : null;
   const qwenReasoningState = qwenAgentic ? createStreamingTextDeltaState() : null;
   const qwenToolParser = qwenAgentic ? new QwenStreamingToolCallParser() : null;
 
-  const canFinishWithoutDone = () => {
-    if (!finishReason || options.signal?.aborted || Number(options.choiceCount || 1) !== 1) return false;
+  const sseCompletionBlockReason = () => {
+    if (options.signal?.aborted) return 'signal_aborted';
+    if (Number(options.choiceCount || 1) !== 1) return 'multiple_choices';
     // A partial SSE frame may still contain an error or more tool arguments.
-    if (buffer.split(/\r?\n/).some((line) => line.trim() && !line.startsWith(':'))) return false;
+    if (buffer.split(/\r?\n/).some((line) => line.trim() && !line.startsWith(':'))) return 'unconsumed_sse_tail';
+    if (!finishReason && !doneSeen) return 'missing_completion_signal';
     const calls = qwenToolParser
       ? qwenToolParser.getCompletedToolCalls().map((call) => ({ name: call.name, arguments: call.rawArguments }))
       : [...toolCallsByKey.values()].map((call) => call.function);
     const expectedCalls = qwenToolParser ? qwenToolParser.buffers.size : toolCallsByKey.size;
-    if (calls.length !== expectedCalls) return false;
-    if (['tool_calls', 'function_call'].includes(finishReason) && !calls.length) return false;
-    return calls.every((call) => {
+    if (calls.length !== expectedCalls) return 'incomplete_tool_arguments';
+    if (['tool_calls', 'function_call'].includes(finishReason) && !calls.length) return 'incomplete_tool_arguments';
+    const complete = calls.every((call) => {
       if (!String(call?.name || '').trim()) return false;
       try {
         const args = JSON.parse(call.arguments);
@@ -263,9 +267,10 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
         return false;
       }
     });
+    return complete ? '' : 'incomplete_tool_arguments';
   };
 
-  const consumeEvent = (raw) => {
+  const consumeEvent = (raw, emitEvent = options.onEvent) => {
     consumerPhase = 'sse_event_parse';
     const dataLines = extractSseDataLines(raw);
     if (!dataLines.length) return false;
@@ -273,7 +278,7 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
     receivedEvents += 1;
     if (data === '[DONE]') {
       doneSeen = true;
-      options.onEvent?.({
+      emitEvent?.({
         raw,
         data,
         payload: null,
@@ -351,7 +356,7 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
         finishTimer = setTimeout(() => resolve(FINISH_GRACE_EXPIRED), FINISH_GRACE_MS);
       });
     }
-    options.onEvent?.({
+    emitEvent?.({
       raw,
       data,
       payload,
@@ -371,12 +376,53 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
         consumerPhase = 'response_body_read';
         next = finishWait ? await Promise.race([reader.read(), finishWait]) : await reader.read();
       } catch (error) {
-        if (!isPrematureStreamEnd(error) || !canFinishWithoutDone()) throw error;
-        finishedWithoutDone = true;
+        if (!isPrematureStreamEnd(error) || options.signal?.aborted || mode !== 'sse' || Number(options.choiceCount || 1) !== 1) throw error;
+        eofRecovery = { bufferedCharactersBefore: buffer.length, tailConsumed: false, outcome: 'checking' };
+        buffer += decoder.decode();
+        decoderFlushed = true;
+        // Each successful read already removed all blank-line-delimited frames.
+        // At EOF, accept a complete final event without its blank line, just as
+        // on normal EOF. Never invent missing JSON or treat an unknown field
+        // fragment (e.g. "da") as an empty tail.
+        const knownFields = buffer.split(/\r?\n/).every((line) => !line.trim() || line.startsWith(':') || /^(data|event|id|retry):/.test(line));
+        let tailEvent = null;
+        try {
+          if (knownFields && extractSseDataLines(buffer).length) {
+            // Hold the terminal event until all buffered tool calls validate.
+            consumeEvent(buffer, (event) => { tailEvent = event; });
+            buffer = '';
+            eofRecovery.tailConsumed = true;
+          }
+        } catch (tailError) {
+          consumerPhase = 'sse_eof_tail_parse';
+          eofRecovery.outcome = tailError?.code === 'invalid_upstream_sse_json' ? 'invalid_sse_tail' : 'tail_event_error';
+          // Keep the original HTTP parser cause when the buffered JSON is cut.
+          if (tailError?.code === 'invalid_upstream_sse_json') throw error;
+          // An explicit provider/callback error must still fail after parsing.
+          if (tailError instanceof Error && !tailError.cause) {
+            try { tailError.cause = error; } catch { /* Preserve immutable callback errors. */ }
+          }
+          throw tailError;
+        }
+        consumerPhase = 'sse_eof_validation';
+        eofRecovery.outcome = sseCompletionBlockReason() || 'recovered';
+        if (eofRecovery.outcome !== 'recovered') throw error;
+        try {
+          if (tailEvent) options.onEvent?.(tailEvent);
+        } catch (callbackError) {
+          consumerPhase = 'sse_eof_event_emit';
+          eofRecovery.outcome = 'tail_event_error';
+          throw callbackError;
+        }
+        if (options.signal?.aborted) {
+          eofRecovery.outcome = 'signal_aborted';
+          throw error;
+        }
+        finishedWithoutDone = !doneSeen;
         break;
       }
       if (next === FINISH_GRACE_EXPIRED) {
-        if (!canFinishWithoutDone()) throw streamTerminationError(content, reasoningContent, finishReason);
+        if (sseCompletionBlockReason()) throw streamTerminationError(content, reasoningContent, finishReason);
         finishedWithoutDone = true;
         break;
       }
@@ -419,7 +465,7 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
         if (options.signal?.aborted || !isPrematureStreamEnd(error)) throw error;
       }
     }
-    const decodedTail = decoder.decode();
+    const decodedTail = decoderFlushed ? '' : decoder.decode();
     if (mode === 'json') {
       rawJson += decodedTail;
       const payload = parseJsonBody(rawJson);
@@ -462,6 +508,7 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
       transport: {
         mode: mode || 'unknown', httpStatus: status, contentType,
         receivedBytes, receivedChunks, receivedEvents, bufferedCharacters: buffer.length,
+        ...(eofRecovery ? { eofRecovery: { ...eofRecovery, bufferedCharactersAfter: buffer.length } } : {}),
         contentCharacters: content.length, reasoningCharacters: reasoningContent.length,
         firstChunkAt: firstChunkAt ? new Date(firstChunkAt).toISOString() : null,
         lastChunkAt: lastChunkAt ? new Date(lastChunkAt).toISOString() : null,
