@@ -8,6 +8,7 @@ const { createDesktopRunCoordinator } = require('../src/agentic/desktopRunCoordi
 const { saveWorkspaceAgenticRun, getWorkspaceAgenticRun } = require('../src/agentic/workspaceHistory');
 const { recordAgenticRun, getAgenticRun, compactAgenticEventsForStorage } = require('../src/agentic/sessionDb');
 const { captureErrorDiagnostics } = require('../src/errorDiagnostics');
+const { consumeUpstreamLlmResponseForTest } = require('../src/upstreamLlmClient');
 const repoRoot = path.resolve(__dirname, '..', '..');
 async function main() {
   const events = loadRendererModule(repoRoot, 'renderer/shared/agentic-events.ts');
@@ -65,6 +66,17 @@ async function main() {
 
   const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-diagnostics-'));
   const failure = new Error('runtime failed', { cause: Object.assign(new Error('HTTP parser EOF'), { code: 'HPE_INVALID_EOF_STATE' }) });
+  const responseBody = `data: ${JSON.stringify({ choices: [{ delta: {
+    content: 'RESPONSE_BODY_MARKER\n조립된 응답',
+    tool_calls: [{ index: 0, id: 'response-file', function: { name: 'write_file', arguments: '{"path":"보고서.txt","content":"RESPONSE_TOOL_MARKER' } }]
+  } }] })}\n\ndata: {"choices": SSE_TAIL_MARKER`;
+  let responsePart = 0;
+  await assert.rejects(consumeUpstreamLlmResponseForTest(new Response(new ReadableStream({
+    pull(controller) {
+      if (responsePart++ === 0) controller.enqueue(new TextEncoder().encode(responseBody));
+      else controller.error(failure);
+    }
+  }, { highWaterMark: 0 }), { headers: { 'Content-Type': 'text/event-stream' } })), (error) => error === failure);
   const published = [];
   const coordinator = createDesktopRunCoordinator({
     runService: { execute: async (options) => {
@@ -83,12 +95,14 @@ async function main() {
   assert.equal(reread.errorDetails.cause.code, 'HPE_INVALID_EOF_STATE');
   assert.equal(reread.errorDetails.context.previousExecution.callId, 'previous-read');
   assert.equal(reread.errorDetails.context.step, 3);
+  assert.equal(reread.errorDetails.transport.responseAssembly.toolCalls[0].name, 'write_file');
   const sqlite = getAgenticRun(fixture, 'diagnostic-run');
   const storedError = sqlite.events.find((event) => event.type === 'run_error');
   assert(storedError.output.errorDetails.cause.stack.includes('HTTP parser EOF'), 'SQLite must retain nested cause stacks');
   const uiErrors = transcript.agenticRunTranscriptSegments({ ...reread, agenticEvents: reread.events }).filter((segment) => segment.kind === 'error');
   const text = uiErrors.map((segment) => segment.text).join('\n');
-  for (const expected of ['현재 실행 함수:', '이전 실행 함수/작업:', 'previous-read', '예외 발생 위치:', '원인 설명:', '중첩 원인', 'HPE_INVALID_EOF_STATE', '오류 직전 실행 이력:', 'Step 3']) {
+  for (const expected of ['현재 실행 함수:', '이전 실행 함수/작업:', 'previous-read', '예외 발생 위치:', '원인 설명:', '중첩 원인', 'HPE_INVALID_EOF_STATE', '오류 직전 실행 이력:', 'Step 3',
+    '모델 HTTP/스트리밍 진단:', 'responseAssembly', 'argumentsText', '보고서.txt', 'RESPONSE_BODY_MARKER', 'RESPONSE_TOOL_MARKER', 'SSE_TAIL_MARKER']) {
     assert(text.includes(expected), `stored diagnostics missing rendered field ${expected}`);
   }
   const synthetic = transcript.agenticRunTranscriptSegments({ runId: 'synthetic', status: 'failed', error: reread.error, errorDetails: reread.errorDetails });
@@ -100,6 +114,7 @@ async function main() {
   assert.equal(compacted[0].output.truncated, true);
   assert.equal(compacted[0].output.ok, false);
   assert(compacted[0].output.errorDetails.cause.stack.includes('HTTP parser EOF'), 'oversized outputs must not discard structured diagnostics');
+  assert(compacted[0].output.errorDetails.transport.responseAssembly.toolCalls[0].argumentsText.includes('RESPONSE_TOOL_MARKER'), 'compaction must preserve assembled response diagnostics');
   assert(JSON.stringify(compacted[0].output).length <= 120000);
   assert(published.some((row) => row.event.type === 'run_error' && row.event.step === 3));
   const timeoutCoordinator = createDesktopRunCoordinator({

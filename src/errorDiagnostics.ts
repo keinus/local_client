@@ -1,5 +1,5 @@
 // Plain JSON diagnostics survive Error -> IPC -> SQLite -> renderer round trips.
-// Never copy request objects, headers, model messages, or file contents wholesale.
+// Keep request inputs out of diagnostics. Explicit response snapshots are redacted and bounded.
 const ERROR_FIELDS = [
   'name', 'message', 'code', 'type', 'status', 'statusCode', 'errno', 'syscall',
   'address', 'port', 'path', 'command', 'cwd', 'exitCode', 'signal', 'timeoutMs',
@@ -11,8 +11,14 @@ function redactDiagnosticText(value) {
   return String(value ?? '')
     .replace(/\b(Bearer|Basic)\s+[^\s"'<>]+/gi, '$1 [REDACTED]')
     .replace(/\b(https?:\/\/)([^\s/@]+)@/gi, '$1[REDACTED]@')
-    .replace(/([?&])[^\s#"'<>]+/g, '$1[REDACTED_QUERY]')
-    .replace(/((?:["']?)(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|passwd|client[_-]?secret|secret)(?:["']?)\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}]+)/gi, '$1[REDACTED]')
+    .replace(/(\bhttps?:\/\/[^\s?#"'<>]*\?)[^\s#"'<>]+/gi, '$1[REDACTED_QUERY]')
+    // Tool arguments inside raw SSE/JSON have escaped quotes around credentials.
+    .replace(/(\\+"(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|passwd|client[_-]?secret|secret)\\+"\s*:\s*)(\\+")(?:(?!\\+")[^\r\n])*(\\+")/gi, '$1$2[REDACTED]$3')
+    .replace(/((?:["']?)(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|passwd|client[_-]?secret|secret)(?:["']?)\s*[:=]\s*)("[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}]+)/gi,
+      (_match, prefix, value) => {
+        const quote = /^["']/.test(value) ? value[0] : '';
+        return `${prefix}${quote}[REDACTED]${quote && value.length > 1 && value.endsWith(quote) ? quote : ''}`;
+      })
     .replace(/(--(?:api-key|token|password|secret)\s+)(?:"[^"\r\n]*"|'[^'\r\n]*'|\S+)/gi, '$1[REDACTED]');
 }
 

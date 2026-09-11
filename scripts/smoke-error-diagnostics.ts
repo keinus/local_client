@@ -2,8 +2,8 @@
 const assert = require('node:assert/strict');
 const net = require('node:net');
 const { once } = require('node:events');
-const { captureErrorDiagnostics, attachErrorDiagnostics, diagnosticInput, omitDiagnosticDetails } = require('../src/errorDiagnostics');
-const { createUpstreamLlmClient } = require('../src/upstreamLlmClient');
+const { captureErrorDiagnostics, attachErrorDiagnostics, diagnosticInput, omitDiagnosticDetails, redactDiagnosticText } = require('../src/errorDiagnostics');
+const { createUpstreamLlmClient, consumeUpstreamLlmResponseForTest } = require('../src/upstreamLlmClient');
 const { resultDigest } = require('../src/agentic/runtime/executionEvidence');
 
 async function main() {
@@ -54,12 +54,17 @@ async function main() {
   assert(long.stderr.includes('truncated') && JSON.stringify(long).length < 120000, 'bounded details must survive DB limits and indicate truncation');
 
   const sockets = new Set<any>();
+  const responseText = 'if (a && b) {\n  return "조립된 응답";\n}';
+  const responseReasoning = '파일 생성 준비 중';
+  const argumentsText = '{"path":"demo.ts","api_key":"response-secret","content":"unfinished';
+  const pendingFrame = 'data: {"choices":[{"delta":{"content":"잘린 마지막 이벤트';
   const server = net.createServer((socket) => {
     sockets.add(socket);
     socket.on('close', () => sockets.delete(socket));
     socket.on('error', () => {});
     socket.once('data', () => {
-      const frame = 'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"file-call","function":{"name":"write_file","arguments":"{\\"path\\":\\"demo.ts\\",\\"content\\":\\"incomplete"}}]},"finish_reason":null}]}\n\n';
+      const frame = `data: ${JSON.stringify({ choices: [{ delta: { content: responseText, reasoning_content: responseReasoning,
+        tool_calls: [{ index: 0, id: 'file-call', function: { name: 'write_file', arguments: argumentsText } }] }, finish_reason: null }] })}\n\n${pendingFrame}`;
       socket.write('HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\nX-Request-ID: upstream-42\r\n\r\n');
       socket.write(`${Buffer.byteLength(frame).toString(16)}\r\n${frame}\r\n`);
       setTimeout(() => socket.end(), 20);
@@ -89,6 +94,54 @@ async function main() {
   assert(observed.transport.receivedBytes > 0 && observed.transport.receivedEvents > 0);
   assert(observed.transport.lastChunkAgoMs >= 0 && observed.transport.elapsedMs >= 0);
   assert(!JSON.stringify(observed).includes('hidden-token') && !JSON.stringify(observed).includes('DO_NOT_RECORD_PROMPT'));
+  const assembly = observed.transport.responseAssembly;
+  assert.equal(assembly.content, responseText, 'assembled code must preserve whitespace and operators');
+  assert.equal(assembly.reasoningContent, responseReasoning);
+  assert.equal(assembly.toolCalls[0].argumentsText, argumentsText.replace('response-secret', '[REDACTED]'));
+  assert.equal(assembly.toolCallCount, 1);
+  assert.equal(assembly.unparsedBuffer, pendingFrame);
+  assert.equal(assembly.lastSseEvent, pendingFrame, 'failing tail must survive its parse error');
+  assert.equal(assembly.lastSseEventCharacters, pendingFrame.length);
+  assert(!JSON.stringify(observed).includes('response-secret'));
+
+  let escapedSecret = JSON.stringify({ api_key: 'escaped-secret-value' });
+  assert.equal(redactDiagnosticText('{"api_key":"cut-secret'), '{"api_key":"[REDACTED]', 'redaction must not repair a cut JSON string');
+  for (let depth = 0; depth < 3; depth += 1) {
+    escapedSecret = JSON.stringify({ arguments: escapedSecret });
+    assert(!redactDiagnosticText(escapedSecret).includes('escaped-secret-value'), `escaped response credentials leaked at depth ${depth}`);
+  }
+
+  const rawJson = '{"api_key":"json-secret","choices":[{"message":{"content":"partial JSON body';
+  let part = 0;
+  let jsonFailure;
+  try {
+    await consumeUpstreamLlmResponseForTest(new Response(new ReadableStream({
+      pull(controller) {
+        if (part++ === 0) controller.enqueue(new TextEncoder().encode(rawJson));
+        else controller.error(new Error('Invalid EOF state'));
+      }
+    }, { highWaterMark: 0 }), { headers: { 'Content-Type': 'application/json' } }));
+  } catch (error) { jsonFailure = error; }
+  assert(jsonFailure);
+  assert.equal(jsonFailure.errorDetails.transport.responseAssembly.rawJson, rawJson.replace('json-secret', '[REDACTED]'));
+  assert.equal(jsonFailure.errorDetails.transport.responseAssembly.rawJsonCharacters, rawJson.length);
+
+  const largeContent = `CONTENT_HEAD${'x'.repeat(150000)}CONTENT_TAIL`;
+  const largeArguments = `{"path":"large.ts","content":"FILE_HEAD${'y'.repeat(150000)}FILE_TAIL`;
+  const badEvent = 'data: {malformed-event}\n\n';
+  let largeFailure;
+  try {
+    await consumeUpstreamLlmResponseForTest(new Response(`data: ${JSON.stringify({ choices: [{ delta: {
+      content: largeContent, tool_calls: [{ index: 0, function: { name: 'write_file', arguments: largeArguments } }]
+    } }] })}\n\n${badEvent}`, { headers: { 'Content-Type': 'text/event-stream' } }));
+  } catch (error) { largeFailure = error; }
+  const largeDetails = captureErrorDiagnostics(largeFailure, { currentFunction: 'outerBoundary' });
+  const largeAssembly = largeDetails.transport.responseAssembly;
+  assert.equal(largeAssembly.contentCharacters, largeContent.length);
+  assert(largeAssembly.content.startsWith('CONTENT_HEAD') && largeAssembly.content.endsWith('CONTENT_TAIL') && largeAssembly.content.includes('truncated'));
+  assert(largeAssembly.toolCalls[0].argumentsText.includes('FILE_HEAD') && largeAssembly.toolCalls[0].argumentsText.endsWith('FILE_TAIL'));
+  assert.equal(largeAssembly.lastSseEvent, badEvent.trimEnd(), 'delimited malformed event must survive frame removal');
+  assert(JSON.stringify(largeDetails).length < 120000, 'response diagnostics must fit persisted event limits');
   console.log('SMOKE PASS: structured causes, locations, redaction, result stability, real HTTP EOF telemetry');
 }
 

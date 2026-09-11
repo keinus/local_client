@@ -10,7 +10,7 @@ const {
 } = require('./qwenAgenticSupport');
 const { assistantPartsFromMessage, textFromContentValue: textFromContent } = require('./thinkingContent');
 const { TextDecoder } = require('node:util');
-const { attachErrorDiagnostics } = require('./errorDiagnostics');
+const { attachErrorDiagnostics, safeDiagnosticValue } = require('./errorDiagnostics');
 
 const FINISH_GRACE_MS = 250;
 const FINISH_GRACE_EXPIRED = Symbol('finish_grace_expired');
@@ -238,6 +238,7 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
   let receivedBytes = 0;
   let receivedChunks = 0;
   let receivedEvents = 0;
+  let lastSseEvent = '';
   let consumerPhase = 'response_body_read';
   let decoderFlushed = false;
   let eofRecovery: any = null;
@@ -279,6 +280,7 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
 
   const consumeEvent = (raw, emitEvent = options.onEvent) => {
     consumerPhase = 'sse_event_parse';
+    lastSseEvent = raw;
     const dataLines = extractSseDataLines(raw);
     if (!dataLines.length) return false;
     const data = dataLines.join('\n');
@@ -537,7 +539,21 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
           let argumentsComplete = false;
           try { const args = JSON.parse(argumentsText); argumentsComplete = Boolean(args && typeof args === 'object' && !Array.isArray(args)); } catch { /* Incomplete JSON is diagnostic evidence. */ }
           return { ...call, argumentsCharacters: String(argumentsText || '').length, argumentsComplete };
-        })
+        }),
+        responseAssembly: safeDiagnosticValue({
+          contentCharacters: content.length,
+          reasoningCharacters: reasoningContent.length,
+          rawJsonCharacters: rawJson.length,
+          unparsedBufferCharacters: buffer.length,
+          lastSseEventCharacters: lastSseEvent.length,
+          toolCallCount: calls.length,
+          content,
+          reasoningContent,
+          toolCalls: calls.map(({ argumentsText, ...call }) => ({ ...call, argumentsText })),
+          unparsedBuffer: buffer,
+          rawJson,
+          lastSseEvent
+        }, { maxChars: 32000 })
       }
     });
   } finally {

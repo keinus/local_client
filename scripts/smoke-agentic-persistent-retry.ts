@@ -133,6 +133,7 @@ async function assertEofWriteRecovery(dataRoot, workspace, scenario, eofError) {
     assert(details.context.step === 1 && details.context.sessionId, `${scenario}: retry must preserve step/session identity`);
     assert(details.transport.receivedEvents >= 1 && details.transport.doneSeen === false, `${scenario}: stream progress missing`);
     assert(details.transport.toolCalls.some((call) => call.name === 'write_file' && call.argumentsComplete === false), `${scenario}: unfinished file arguments must be recorded`);
+    assert(details.transport.responseAssembly.toolCalls.some((call) => call.name === 'write_file' && call.argumentsText.includes('unfinished')), `${scenario}: retry error details must include assembled file arguments`);
   }
   assert(events.filter((event) => event.type === 'tool_start' && event.tool === 'write_file').length === (scenario === 'bounded' ? 0 : 1), `${scenario}: write_file must execute once after completion`);
 }
