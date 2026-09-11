@@ -445,7 +445,14 @@ function createAgenticTranscript(dependencies: any = {}) {
   }
 
   function agenticErrorDetailText(row: any = {}) {
-    const output = row?.output && typeof row.output === 'object' ? row.output : {};
+    const output = {
+      ...(row?.errorDetails || row?.error_details || {}),
+      ...(row?.output && typeof row.output === 'object' ? row.output : {})
+    };
+    const input = row?.input && typeof row.input === 'object' ? row.input : {};
+    const tool = String(row.tool || '').trim();
+    const command = output.command || input.command || input.cmd || input.code || '';
+    const location = output.cwd || output.path || input.cwd || input.workdir || input.path || input.filePath || '';
     const message = String(row.message || row.error || output.error || output.message || output.reason || '').trim();
     const status = agenticErrorStatus(row);
     const type = String(row.type || row.event || '').trim();
@@ -463,6 +470,16 @@ function createAgenticTranscript(dependencies: any = {}) {
     delete details.stack;
     const detailText = Object.keys(details).length ? agenticSegmentDataText(details) : '';
     return [
+      `시도한 작업: ${input.description || input.purpose || tool || type || '실행 처리'}`,
+      tool ? `도구: ${tool}` : '',
+      row.callId ? `호출 ID: ${row.callId}` : '',
+      row.step ? `실패 단계: Step ${row.step}` : '',
+      `실패 위치: ${location || output.phase || output.stage || '기록 없음'}`,
+      command ? `실행 명령:\n${agenticSegmentDataText(command)}` : '',
+      output.exitCode != null ? `종료 코드: ${output.exitCode}` : '',
+      output.signal ? `종료 신호: ${output.signal}` : '',
+      `원인 / 오류 근거: ${message || output.stderr || '구체적인 원인이 기록되지 않았습니다.'}`,
+      row.input != null ? `요청 입력:\n${agenticSegmentDataText(row.input)}` : '',
       status ? `status: ${status}` : '',
       type ? `type: ${type}` : '',
       code ? `code: ${code}` : '',
@@ -636,6 +653,20 @@ function createAgenticTranscript(dependencies: any = {}) {
           status: outputObject.ok === false ? 'failed' : 'completed',
           text: tool || 'tool'
         });
+        if (outputObject.ok === false && !agenticEventRequiresApproval(event)) {
+          const commandSegment = callId ? segments.find((segment) => (
+            segment.kind === 'command' && segment.callId === callId && segment.step === step
+          )) : null;
+          segments.push({
+            id: agenticTranscriptSegmentId(runId, step, 'error', `tool-${callId || index}`),
+            kind: 'error',
+            step,
+            callId,
+            tool,
+            status: 'failed',
+            text: agenticErrorDetailText({ ...event, input: event.input ?? commandSegment?.input })
+          });
+        }
         continue;
       }
       if (type === 'completion_evidence') {

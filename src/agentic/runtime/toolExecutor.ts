@@ -202,11 +202,21 @@ async function executeOne(registry, call, options: any = {}) {
       output
     };
   } catch (err) {
+    const error = err?.message || String(err || 'tool_failed');
     return {
       callId: normalized.id,
       name: normalized.name,
       ok: false,
-      error: err?.message || String(err || 'tool_failed')
+      error,
+      output: {
+        ok: false,
+        error,
+        ...Object.fromEntries(
+          ['code', 'stack', 'cause', 'command', 'cwd', 'path', 'syscall', 'exitCode', 'signal', 'timeoutMs', 'stdout', 'stderr']
+            .filter((key) => err?.[key] != null)
+            .map((key) => [key, typeof err[key] === 'object' ? String(err[key]) : err[key]])
+        )
+      }
     };
   }
 }

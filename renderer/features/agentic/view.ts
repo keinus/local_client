@@ -428,7 +428,7 @@ function createAgenticView(dependencies: any = {}) {
           ${dirty ? '<button type="button" class="secondary slim-btn" data-agentic-git-details>변경 검토</button>' : ''}
           ${normalized === 'failed' ? '<button type="button" class="secondary slim-btn" data-agentic-center-view="logs">실패 로그 보기</button>' : ''}
           <button type="button" class="secondary slim-btn" data-agentic-workspace-action="vscode">VS Code에서 열기</button>
-          <button type="button" class="secondary slim-btn" data-agentic-focus-composer>${normalized === 'failed' ? '수정 후 다시 실행' : '후속 지시'}</button>
+          ${normalized === 'failed' ? '<button type="button" class="secondary slim-btn" data-agentic-focus-composer>수정 후 다시 실행</button>' : ''}
         </div>
       </section>
     `;

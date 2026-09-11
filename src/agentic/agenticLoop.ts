@@ -541,7 +541,12 @@ async function runAgenticLoop(options: any = {}) {
         messages.push(normalizeReplayToolMessages(call, { ok: true, result }, out.replayMode));
       } catch (err) {
         const message = err?.message || String(err || 'tool_failed');
-        emit({ type: 'tool_result', step, tool: call.name, callId: call.id, input: call.arguments, output: { ok: false, error: message } });
+        const details = Object.fromEntries(
+          ['code', 'stack', 'cause', 'command', 'cwd', 'path', 'syscall', 'exitCode', 'signal', 'timeoutMs', 'stdout', 'stderr']
+            .filter((key) => err?.[key] != null)
+            .map((key) => [key, typeof err[key] === 'object' ? String(err[key]) : err[key]])
+        );
+        emit({ type: 'tool_result', step, tool: call.name, callId: call.id, input: call.arguments, output: { ok: false, error: message, ...details } });
         messages.push(normalizeReplayToolMessages(call, { ok: false, error: message }, out.replayMode));
       }
     }
