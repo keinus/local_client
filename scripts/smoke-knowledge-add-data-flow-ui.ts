@@ -7,7 +7,7 @@ function assert(condition, message) {
   if (!condition) throw new Error(message);
 }
 
-function createControllerHarness(repoRoot, api: any = {}) {
+function createControllerHarness(repoRoot, api: any = {}, callbacks: any = {}) {
   const moduleGlobals = {
     document: {
       getElementById() { return null; },
@@ -89,11 +89,14 @@ function createControllerHarness(repoRoot, api: any = {}) {
     withUiBusy: async (fn) => fn(),
     jobService: dependency(),
     callbacks: dependency({
+      importDocuments: undefined,
+      generateSourceWiki: undefined,
       formatNumber: String,
       setInfo() {},
       parseTags: (value) => String(value || '').split(',').map((tag) => tag.trim()).filter(Boolean),
       renderVectorStatus() {},
-      refreshAdminStatus: async () => {}
+      refreshAdminStatus: async () => {},
+      ...callbacks
     })
   });
   return { state, addData, controller, notices, renderCount: () => renderCount };
@@ -270,6 +273,18 @@ async function checkIntakeInteractionStates(repoRoot) {
 
 async function main() {
   const repoRoot = path.resolve(__dirname, '..', '..');
+  for (const body of ['짧은 입력', '긴 입력을 보존합니다. '.repeat(4000)]) {
+    for (const organization of ['wiki_draft','source_only']) {
+      let request;
+      const harness = createControllerHarness(repoRoot,{}, {importDocuments:async (rows, options) => {request = {rows,options};}});
+      harness.addData.open('paste'); harness.addData.setPasteDraft({title:'동일한 경로',bodyMarkdown:body,tags:['보존']});
+      harness.addData.setOrganization(organization); harness.addData.goTo('organize');
+      await harness.controller.submitAddData();
+      assert(request.rows[0].bodyMarkdown === body && request.options.organization === organization && request.options.start,
+        'short/long Wiki and Source-only inputs must use the common import service without truncation');
+      assert(!harness.addData.renderWorkspace().includes('data-knowledge-add-data-generation'), 'manual generation choice must stay removed');
+    }
+  }
   const controllerText = fs.readFileSync(path.join(repoRoot, 'renderer/features/knowledge/controller.ts'), 'utf8');
   const importText = fs.readFileSync(path.join(repoRoot, 'renderer/features/knowledge/import.ts'), 'utf8');
   const eventText = fs.readFileSync(path.join(repoRoot, 'renderer/features/knowledge/events.ts'), 'utf8');

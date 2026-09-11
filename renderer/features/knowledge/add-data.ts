@@ -44,7 +44,6 @@ function createKnowledgeAddData(dependencies: any = {}) {
       paste: { title: '', bodyMarkdown: '', tags: [], included: true },
       readingFiles: false,
       organization: 'wiki_draft',
-      generation: 'rewrite',
       grouping: 'per_source',
       combinedTitle: '',
       changeSetIds: [],
@@ -305,15 +304,12 @@ function createKnowledgeAddData(dependencies: any = {}) {
           <label class="knowledge-add-data-choice"><input type="radio" name="knowledgeAddDataOrganization" value="source_only" data-knowledge-add-data-organization ${flow.organization === 'source_only' ? 'checked' : ''} /><span><strong>Source만 보관</strong><span>원문을 저장하고 필요할 때 Wiki로 정리합니다.</span></span></label>
           <label class="knowledge-add-data-choice"><input type="radio" name="knowledgeAddDataOrganization" value="wiki_draft" data-knowledge-add-data-organization ${flow.organization === 'wiki_draft' ? 'checked' : ''} /><span><strong>Wiki 초안 만들기</strong><span>원문을 보관하고 AI가 정리한 초안을 검토합니다.</span></span></label>
         </fieldset>
-        ${flow.organization === 'wiki_draft' ? `<fieldset class="knowledge-add-data-organization"><legend>Wiki 생성 방식</legend>
-          <label class="knowledge-add-data-choice"><input type="radio" name="knowledgeAddDataGeneration" value="rewrite" data-knowledge-add-data-generation ${flow.generation !== 'split' ? 'checked' : ''} /><span><strong>AI로 정리</strong><span>내용을 정리한 Wiki 초안을 검토합니다.</span></span></label>
-          <label class="knowledge-add-data-choice"><input type="radio" name="knowledgeAddDataGeneration" value="split" data-knowledge-add-data-generation ${flow.generation === 'split' ? 'checked' : ''} /><span><strong>원문을 나누어 Wiki 만들기</strong><span>원문을 보존하고 다음 단계에서 분할 기준과 크기를 선택합니다.</span></span></label>
-        </fieldset>` : ''}
+        ${flow.organization === 'wiki_draft' ? '<div class="knowledge-rich-auto-note"><strong>문서 길이에 맞춰 자동으로 구성합니다</strong><p>짧은 문서는 하나의 Wiki로, 긴 문서는 주제와 문단에 따라 여러 Wiki로 만듭니다. 원문은 그대로 보관되며 저장 전에 각 초안을 확인할 수 있습니다.</p></div>' : ''}
         <fieldset class="knowledge-add-data-grouping"><legend>저장 단위</legend><div class="knowledge-add-data-field-grid">
           <label class="knowledge-add-data-choice"><input type="radio" name="knowledgeAddDataGrouping" value="per_source" data-knowledge-add-data-grouping ${flow.grouping === 'per_source' ? 'checked' : ''} /><span><strong>자료별로 저장</strong><span>각 자료를 개별 Source로 보관</span></span></label>
           <label class="knowledge-add-data-choice"><input type="radio" name="knowledgeAddDataGrouping" value="combined" data-knowledge-add-data-grouping ${flow.grouping === 'combined' ? 'checked' : ''} /><span><strong>하나로 묶기</strong><span>모든 내용을 하나의 Source로 보관</span></span></label>
         </div>${flow.grouping === 'combined' ? `<label class="field knowledge-add-data-combined-field"><span>묶음 제목 <small>필수</small></span><input data-knowledge-add-data-combined-title value="${escAttr(flow.combinedTitle || '')}" placeholder="함께 보관할 자료의 제목" required /></label>` : ''}</fieldset>
-        ${renderHint(flow.organization === 'wiki_draft' ? flow.generation === 'split' ? '다음 단계에서 원문을 확인하고 분할 기준과 크기를 선택합니다.' : '만들어진 Wiki 초안은 다음 단계에서 검토하고 반영합니다.' : '저장한 자료는 KB의 Source 목록에서 확인할 수 있습니다.')}`;
+        ${renderHint(flow.organization === 'wiki_draft' ? '생성된 Wiki 목록에서 원문을 비교하고 검토한 뒤 저장합니다.' : '저장한 자료는 KB의 Source 목록에서 확인할 수 있습니다.')}`;
     }
     if (flow.step === 'wiki_review') {
       const recoveryHtml = flow.error
@@ -363,7 +359,6 @@ function createKnowledgeAddData(dependencies: any = {}) {
       return currentStepCanContinue(flow) ? `${flow.candidates.length}개 파일의 내용을 확인하세요.` : flow.candidates.length ? '추가 가능한 텍스트 파일을 1개 이상 선택하세요.' : '파일을 선택하면 다음 단계로 이동할 수 있습니다.';
     }
     if (flow.step === 'organize' && flow.grouping === 'combined' && !flow.combinedTitle.trim()) return '자료를 함께 보관할 묶음 제목을 입력하세요.';
-    if (flow.step === 'organize' && flow.organization === 'wiki_draft' && flow.generation === 'split') return '원문을 확인한 뒤 분할 방식과 저장할 Wiki를 정합니다.';
     return currentStepCanContinue(flow, context) ? (flow.step === 'review' ? '선택한 자료만 추가됩니다.' : flow.organization === 'source_only' ? '선택한 자료를 Source로 저장합니다.' : '원문 저장 후 Wiki 초안을 만듭니다.') : '추가할 수 있는 자료를 1개 이상 선택하세요.';
   }
 
@@ -377,7 +372,7 @@ function createKnowledgeAddData(dependencies: any = {}) {
     }
     const submit = flow.step === 'organize';
     const nextLabel = submit
-      ? (flow.mode === 'markdown_folder' ? '가져오기 시작' : flow.organization === 'source_only' ? 'Source 저장' : flow.generation === 'split' ? '분할 설정' : 'Wiki 초안 만들기')
+      ? (flow.mode === 'markdown_folder' ? '가져오기 시작' : flow.organization === 'source_only' ? 'Source 저장' : 'Wiki 초안 만들기')
       : flow.step === 'review' ? '정리 방식 선택' : { files: '내용 확인', paste: '내용 확인', markdown_folder: '설정 확인', kb_zip: 'ZIP 선택 및 복원', blank_wiki: '편집기 열기' }[flow.mode];
     return `<footer class="knowledge-add-data-actions">${hint}<div class="knowledge-add-data-action-buttons">${flow.step === 'select' ? '<button type="button" class="secondary" data-knowledge-close-add-data>취소</button>' : '<button type="button" class="secondary" data-knowledge-add-data-back>이전</button>'}<button type="button" ${submit ? 'data-knowledge-submit-add-data' : 'data-knowledge-add-data-next'} ${currentStepCanContinue(flow, context) ? '' : 'disabled'}><span>${esc(nextLabel)}</span>${addDataIcon('arrow')}</button></div></footer>`;
   }

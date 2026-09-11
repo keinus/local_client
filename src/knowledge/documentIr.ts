@@ -1,13 +1,13 @@
 const { hash, LIMITS, fail, boundedText, managedImages } = require('./contracts');
 
-function documentIr(body) {
+function documentIr(body, options: any = {}) {
   boundedText(body, LIMITS.textBytes, 'canonical_text');
   const lines = body.match(/[^\n]*\n|[^\n]+$/g) || [];
   const blocks = [];
   let offset = 0;
   let start = 0;
   let fence = '';
-  function emit(end) {
+  function append(end) {
     if (end <= start) return;
     if (blocks.length >= 50000) fail('knowledge_block_count_limit');
     const text = body.slice(start, end);
@@ -20,6 +20,29 @@ function documentIr(body) {
       estimatedTokens: Math.max(1, Math.ceil(Buffer.byteLength(text) / 3))
     });
     start = end;
+  }
+  function emit(end) {
+    const text = body.slice(start, end);
+    // Only ordinary prose may be refined. Markdown structures and figures keep
+    // their original boundaries so a split cannot corrupt their rendering.
+    if (options.splitLongProse && !/^\s*(?:`{3,}|~{3,}|\||[-*+]\s|\d+[.)]\s|>|<| {4}\S)/m.test(text) &&
+        !/!\[|\[[^\]]+\]\(|\[[^\]]+\]:|`|\|/.test(text)) {
+      const maxBytes = options.maxBytes || 7200, maxChars = options.maxChars || 40000;
+      while (start < end) {
+        let cursor = start, bytes = 0, sentence = start, space = start;
+        while (cursor < end) {
+          const char = String.fromCodePoint(body.codePointAt(cursor));
+          const size = Buffer.byteLength(char);
+          if (bytes + size > maxBytes || cursor + char.length - start > maxChars) break;
+          bytes += size; cursor += char.length;
+          if (/\s/.test(char)) space = cursor;
+          if (/[.!?。！？\n]/.test(char) && (cursor === end || /\s/.test(body[cursor]))) sentence = cursor;
+        }
+        const boundary = cursor === end ? end : sentence > start + (cursor - start) / 2 ? sentence : space > start + (cursor - start) / 2 ? space : cursor;
+        if (boundary <= start) fail('knowledge_atomic_block_too_large');
+        append(boundary);
+      }
+    } else append(end);
   }
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];

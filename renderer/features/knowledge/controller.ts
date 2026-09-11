@@ -725,11 +725,9 @@ function createKnowledgeController({
         docPath = String(saved?.path || originalPath);
       }
       resetToRawSourceDetail(docPath);
-      if (callbacks.generateImageSourceWiki && knowledgeAppApi().wikiGetDoc) {
+      if (callbacks.generateSourceWiki && knowledgeAppApi().wikiGetDoc) {
         const source = await knowledgeAppApi().wikiGetDoc({id:docPath});
-        if (/!\[[^\]\r\n]*\]\(kb-asset:[a-f0-9]{64}\)/.test(source?.body_markdown || source?.bodyMarkdown || '')) {
-          return await callbacks.generateImageSourceWiki(source);
-        }
+        if (source?.id) return await callbacks.generateSourceWiki(source);
       }
       const streamRequestId = `wiki-materialize-${Date.now()}-${Math.random().toString(16).slice(2)}`;
       state.wikiMaterializingPath = docPath;
@@ -1294,13 +1292,13 @@ function createKnowledgeController({
 
   async function submitKnowledgeAddData() {
     const flow = addData.active();
-    if (['files', 'paste'].includes(flow.mode) && flow.organization === 'wiki_draft' && flow.generation === 'split' && callbacks.importDocuments) {
+    if (['files', 'paste'].includes(flow.mode) && callbacks.importDocuments) {
       const rows = addData.reviewRows(wikiDocs().filter((row) => row.layer === 'raw')).filter((row) => row.included && row.status === 'ready');
       if (!rows.length || flow.grouping === 'combined' && !flow.combinedTitle.trim()) return flow;
       const documents = flow.grouping === 'combined'
         ? [{ title: flow.combinedTitle, bodyMarkdown: rows.map((row) => row.bodyMarkdown).join('\n\n---\n\n'), tags: [...new Set(rows.flatMap((row) => row.tags || []))] }]
         : rows;
-      await callbacks.importDocuments(documents);
+      await callbacks.importDocuments(documents, {organization:flow.organization, start:true});
       return flow;
     }
     addData.markProgress();

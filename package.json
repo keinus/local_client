@@ -52,6 +52,7 @@
     "smoke:sqlite-lifecycle": "npm run build && node build/scripts/smoke-sqlite-lifecycle.js",
     "smoke:config": "npm run build && node build/scripts/smoke-config.js",
     "smoke:knowledge-document-parser": "npm run build:node && node build/scripts/smoke-knowledge-document-parser.js",
+    "smoke:knowledge-auto-wiki": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-knowledge-auto-wiki.js",
     "smoke:knowledge-pdf-import": "npm run build:node && node build/scripts/smoke-knowledge-pdf-import.js",
     "smoke:knowledge-url-import": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-knowledge-url-import.js",
     "smoke:knowledge-image-wiki": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-knowledge-image-wiki.js",

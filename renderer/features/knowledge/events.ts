@@ -1135,10 +1135,6 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
         .find((control) => control.dataset?.knowledgeAddDataCandidate === candidateId));
       return;
     }
-    if (event.target.matches?.('[data-knowledge-add-data-generation]')) {
-      addData.active().generation = event.target.value === 'split' ? 'split' : 'rewrite';
-      return;
-    }
     if (event.target.matches?.('[data-knowledge-add-data-organization]')) {
       const organization = event.target.value;
       addData.setOrganization(organization);

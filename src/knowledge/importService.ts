@@ -5,6 +5,7 @@ const { ensureKnowledgeSchema } = require('./schema');
 const { putBlob, readBlob, objectPath, addRef, readyBlob, previewAsset, listAssets, authorizeAsset } = require('./assetStore');
 const { documentIr, sliceBlocks } = require('./documentIr');
 const { semanticSplitPlan } = require('./semanticSplitPlanner');
+const { AUTO_WIKI_TARGET_TOKENS, automaticWikiSizing, automaticWikiSections } = require('./autoWikiPolicy');
 const { analyzeImages, withImageDescriptions, planningDescriptions, fitGeneratedSections } = require('./imageAnalysis');
 const { validateDraft } = require('./coverageValidator');
 const { createProcessRpc } = require('./processRpc');
@@ -33,6 +34,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
   const progress = new Map();
   const maxChars = Math.max(1000, Math.min(200000, Number(config.wiki?.maxWikiPageChars || config.maxWikiPageChars || 40000)));
   const imageRequestBytes = Number((config.wiki || config).imageAnalysisMaxRequestBytes || 4 * 1024 * 1024);
+  const importIr = (body) => documentIr(body, {splitLongProse:true,maxBytes:AUTO_WIKI_TARGET_TOKENS * 3,maxChars});
   function sourceContext(doc) {
     return {title:doc.title,tags:json(doc.tags_json,[])};
   }
@@ -139,7 +141,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
       if (previous.input_digest !== inputDigest) fail('knowledge_request_conflict');
       return publicSession(previous.id);
     }
-    const body = source.body_markdown, ir = documentIr(body);
+    const body = source.body_markdown, ir = importIr(body);
     for (const image of ir.images) authorizeAsset(db,{docId:source.id},image.blobId);
     const oldSnapshot = db.prepare('SELECT * FROM wiki_source_snapshots WHERE source_doc_id=? ORDER BY created_at DESC LIMIT 1').get(source.id);
     const extraction = {...json(oldSnapshot?.extraction_json,{warnings:[],unresolved:[]}),imageCount:ir.images.length,accepted:true};
@@ -167,7 +169,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
       }
       db.prepare(`INSERT INTO wiki_import_sessions(id,request_id,input_digest,source_doc_id,snapshot_id,state,phase,input_json,draft_json,created_at,updated_at)
         VALUES(?,?,?,?,?,'paused','source_saved',?,?,?,?)`).run(sessionId,requestId,inputDigest,source.id,snapshotId,
-          JSON.stringify({title:source.title,root:original,fromSource:true}),JSON.stringify({extraction,snapshotDigest:digest}),now(),now());
+          JSON.stringify({title:source.title,root:original,fromSource:true}),JSON.stringify({extraction,snapshotDigest:digest,autoSizing:automaticWikiSizing(body,maxChars)}),now(),now());
       return publicSession(sessionId);
     });
   }
@@ -239,7 +241,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
         const body = boundedText(result.body, LIMITS.textBytes, 'canonical_text');
         documentIr(body);
         transaction(() => update(session.id, {state: 'input_review', phase: 'input_review', revision: session.revision + 1,
-          draft_json: JSON.stringify({body, extraction: result.extraction})}));
+          draft_json: JSON.stringify({body, extraction: result.extraction, autoSizing:automaticWikiSizing(body,maxChars)})}));
         return publicSession(session.id);
       } finally {removeParsed(outputDir);}
     });
@@ -259,6 +261,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
       draft.body = draft.body.replace('[이미지 연결 필요: ' + occurrence.occurrenceId + ']', '![' + occurrence.alt.replace(/[\[\]\r\n]/g, ' ') + '](kb-asset:' + blobId + ')');
       draft.extraction.unresolved = draft.extraction.unresolved.filter((item) => item !== occurrence);
       draft.extraction.accepted = false;
+      draft.autoSizing = automaticWikiSizing(draft.body,maxChars);
       transaction(() => {
         revision(row(session.id).revision, input.expectedRevision);
         update(session.id, {revision: session.revision + 1, draft_json: JSON.stringify(draft)});
@@ -276,7 +279,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
     const body = draft.body;
     if (!Array.isArray(input.tags || []) || (input.tags || []).length > 20) fail('knowledge_tags_limit');
     const tags = (input.tags || []).map((tag) => boundedText(tag,160,'tag').trim()).filter(Boolean);
-    const ir = documentIr(body);
+    const ir = importIr(body);
     draft.extraction.accepted = true;
     const bodyId = putBlob(root, db, Buffer.from(body), 'text/markdown');
     const irId = putBlob(root, db, Buffer.from(JSON.stringify(ir)), 'application/json');
@@ -297,7 +300,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
       }
       const sourceOnly = input.organization === 'source_only';
       update(session.id, {source_doc_id: source.id, snapshot_id: snapshotId, state: sourceOnly ? 'committed' : 'paused', phase: 'source_saved',
-        draft_json: JSON.stringify({extraction: draft.extraction, snapshotDigest: digest}), revision: session.revision + 1,
+        draft_json: JSON.stringify({extraction: draft.extraction, snapshotDigest: digest, autoSizing:automaticWikiSizing(body,maxChars)}), revision: session.revision + 1,
         receipt_json: JSON.stringify(sourceOnly ? {kind: 'source_only', sourceId: source.id, sourcePath: source.path, wikiIds: [], paths: [source.path]} : {})});
       return publicSession(session.id);
     });
@@ -312,17 +315,18 @@ async function createImportService(root, config: any = {}, dependencies: any = {
     const context = sourceContext(source), contextHash = hash(JSON.stringify(context));
     const imageMode = input.imageMode || 'auto';
     if (!['auto','off'].includes(imageMode)) fail('knowledge_invalid_image_mode');
-    if (!['llm','structure'].includes(input.mode || 'llm') || !['coarse','standard','fine'].includes(input.granularity || 'standard')) fail('knowledge_invalid_generation_options');
+    const mode = input.mode || 'auto';
+    if (!['auto','llm','structure'].includes(mode) || !['coarse','standard','fine'].includes(input.granularity || 'standard')) fail('knowledge_invalid_generation_options');
     if (!Number.isSafeInteger(imageRequestBytes) || imageRequestBytes < 32768 || imageRequestBytes > 8*1024*1024) fail('knowledge_image_request_limit');
     return run(session.id, 'planning', async (signal) => {
-      const generationOptions = {mode:input.mode || 'llm',granularity:input.granularity || 'standard',imageMode};
+      const generationOptions = {mode,granularity:mode === 'auto' ? 'standard' : input.granularity || 'standard',imageMode};
       transaction(() => update(session.id,{draft_json:JSON.stringify({...json(row(session.id).draft_json,{}),generationOptions})}));
       const budget = {used:0};
       const checkpoint = {
           get: (key, digest) => json(db.prepare('SELECT result_json FROM wiki_import_steps WHERE session_id=? AND step_key=? AND input_hash=?').get(session.id, key, digest)?.result_json),
           put: (key, digest, value) => transaction(() => db.prepare('INSERT OR REPLACE INTO wiki_import_steps VALUES(?,?,?,?,?)').run(session.id, key, digest, JSON.stringify(value), now()))
       };
-      const imageAnalysis = imageMode === 'auto' && (input.mode || 'llm') === 'llm' ? await analyzeImages({
+      const imageAnalysis = imageMode === 'auto' && mode !== 'structure' ? await analyzeImages({
         body,runtime,sourceContext:context,checkpoint,signal,budget,maxRequestBytes:imageRequestBytes,
         onProgress:(value) => progress.set(session.id,value),
         getImage:async (image) => {
@@ -338,15 +342,17 @@ async function createImportService(root, config: any = {}, dependencies: any = {
       const generated = withImageDescriptions(body,ir,imageAnalysis);
       const planning = withImageDescriptions(body,ir,planningDescriptions(imageAnalysis));
       const result = await semanticSplitPlan({
-        body:planning.body, ir:planning.ir, runtime, maxChars, mode: input.mode, granularity: input.granularity || 'standard', signal,budget,checkpoint,
+        body:planning.body, ir:planning.ir, runtime, maxChars, mode: mode === 'auto' ? 'llm' : mode, granularity: generationOptions.granularity, signal,budget,checkpoint,
         onProgress: (value) => progress.set(session.id, value)
       });
       checkAbort(signal);
       checkSource(session,contextHash);
+      const sections = mode === 'auto' ? automaticWikiSections(generated.body,generated.ir,result.sections,maxChars,source.title) : result.sections;
       const draft = {
+        autoSizing:automaticWikiSizing(generated.body,maxChars),
         snapshotDigest: snapshot.digest, planRevision: 1, draftRevision: 1, mode: result.mode, model: result.model,
         calls: budget.used, usage: result.usage || [], planningWarnings: result.warnings || [], extraction: json(snapshot.extraction_json),imageAnalysis,imageMode,generationOptions,generationContextHash:contextHash,
-        items: fitGeneratedSections(result.sections,generated,maxChars).map((section, index) => ({
+        items: fitGeneratedSections(sections,generated,maxChars).map((section, index) => ({
           id: id('item'), ...section, included: true, body: sliceBlocks(generated.body, generated.ir, section.first, section.last),
           path: 'wiki/imported/' + session.id.slice(-12) + '/' + String(index + 1).padStart(3, '0') + '-' + wiki.slugify(section.title).slice(0, 80) + '.md'
         }))

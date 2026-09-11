@@ -227,8 +227,8 @@ function createKnowledgeFeature(dependencies: any = {}) {
     withUiBusy: dependencies.withUiBusy,
     jobService: dependencies.jobService,
     callbacks: {
-      generateImageSourceWiki: (doc) => richImport.openFromSource(doc),
-      importDocuments: (rows) => richImport.openFiles(rows),
+      generateSourceWiki: (doc) => richImport.openFromSource(doc),
+      importDocuments: (rows, options) => richImport.openFiles(rows, options),
       formatNumber: dependencies.formatNumber,
       setInfo: dependencies.setInfo,
       setView: dependencies.setView,

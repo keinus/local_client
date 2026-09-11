@@ -37,9 +37,9 @@ const ERROR_LABELS = {
   knowledge_invalid_rtf: 'Word 클립보드의 이미지 데이터를 읽지 못했습니다. 다시 복사하거나 DOCX 원본을 가져오세요.',
   knowledge_invalid_rtf_image: 'Word 클립보드의 이미지 데이터가 손상되었습니다. 다시 복사하거나 DOCX 원본을 가져오세요.',
   knowledge_block_count_limit: '원문 블록이 50,000개를 넘습니다. 문서를 나누어 가져오세요.',
-  knowledge_llm_not_configured: '설정에서 LLM 서버와 모델을 선택하세요. 또는 구조 기준 분할을 선택할 수 있습니다.',
+  knowledge_llm_not_configured: '설정에서 LLM 서버와 모델을 선택한 뒤 다시 생성하세요. 원문은 Source에 보관됩니다.',
   knowledge_atomic_block_too_large: '나눌 수 없는 문단·표·코드가 모델 또는 페이지 한도를 넘습니다. 원본에 문단 경계를 추가한 뒤 다시 가져오거나 Source만 저장하세요.',
-  knowledge_plan_validation_failed: '모델의 분할 결과가 원문 범위를 충족하지 못했습니다. 다시 시도하거나 구조 기준 분할을 선택하세요.',
+  knowledge_plan_validation_failed: '모델의 분할 결과가 원문 범위를 충족하지 못했습니다. 다시 시도하세요.',
   knowledge_call_budget_exhausted: '이번 실행의 LLM 호출 한도에 도달했습니다. 다시 시작하면 저장된 분석 결과부터 이어집니다.',
   knowledge_revision_conflict: '다른 작업에서 초안이 변경되었습니다. 다시 열어 최신 내용을 확인하세요.',
   knowledge_source_changed: '원문이 변경되거나 삭제되어 저장을 중단했습니다. 변경된 원문으로 새로 가져오세요.',
@@ -79,7 +79,7 @@ async function uploadKnowledgeFile(api, file, kind) {
 function createKnowledgeRichImport(dependencies: any = {}) {
   const api = () => dependencies.getAppApi?.() || window.appApi;
   let dialog = null, session = null, selected = '', error = '', busy = false, timer = null, polling = null;
-  let paste: any = {text: '', html: '', files: [], warnings: []}, title = '', accepted = false, organization = 'wiki_draft', granularity = 'standard', mode = 'llm';
+  let paste: any = {text: '', html: '', files: [], warnings: []}, title = '', accepted = false, organization = 'wiki_draft', granularity = 'standard', mode = 'auto';
   let sessions = [], source = null, applyRequest = null, returnFocus = null;
   let pending = new Map<string, any>(), saving = null;
   let clipboardImages = [];
@@ -91,6 +91,7 @@ function createKnowledgeRichImport(dependencies: any = {}) {
   let entryVisible = false, pendingDocuments = [];
   let entryTitles = {paste:'', url:''}, starting = false, staging = false, cancelStaging = false;
   let pasteTags = '';
+  let wikiListOpen = false;
   const currentItem = () => session?.draft?.items?.find((item) => item.id === selected) || session?.draft?.items?.[0];
   const viewer = () => window.ChatMarkdownViewer;
   function unmount() {
@@ -130,7 +131,8 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     await flush();
     session = await api().knowledgeGetImport({sessionId: id});
     const options = session.draft?.generationOptions;
-    if (options) {mode = options.mode; granularity = options.granularity; imageMode = options.imageMode;}
+    mode = options?.mode || 'auto'; granularity = options?.granularity || 'standard'; imageMode = options?.imageMode || 'auto';
+    wikiListOpen = false;
     sourceTags = '';
     if (session.snapshotId && session.sourceDocId && session.state !== 'reviewing') {
       const doc = await api().wikiGetDoc({id:session.sourceDocId}).catch(() => null);
@@ -165,6 +167,13 @@ function createKnowledgeRichImport(dependencies: any = {}) {
         }
       });
       dialog.addEventListener('keydown', (event) => {
+        const wikiItem = event.target.closest('[data-rich-item]');
+        if (wikiItem && ['ArrowUp','ArrowDown','Home','End'].includes(event.key)) {
+          event.preventDefault();
+          const items = session.draft.items, index = items.findIndex((item) => item.id === wikiItem.dataset.richItem);
+          const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length-1 : Math.max(0,Math.min(items.length-1,index + (event.key === 'ArrowDown' ? 1 : -1)));
+          void selectWiki(items[next].id,true).catch(showError);
+        }
         const method = event.target.closest('[data-rich-method]');
         if (method && ['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) {
           event.preventDefault();
@@ -200,7 +209,7 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     session = await api().knowledgeCreateFromSource({docId:doc.id,expectedRevision:doc.revision,requestId:crypto.randomUUID()});
     resetSource(); selected = ''; applyRequest = null; error = ''; wikiView = 'preview'; metadataOpen = false;
     sourceTags = Array.isArray(doc.tags) ? doc.tags.join(', ') : '';
-    mode = 'llm'; imageMode = 'auto'; organization = 'wiki_draft';
+    mode = 'auto'; imageMode = 'auto'; organization = 'wiki_draft';
     await open(); render();
   }
   async function close() {
@@ -267,7 +276,7 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     catch (err) {
       for (const [itemId, fields] of edits) pending.set(itemId, {...fields, ...pending.get(itemId)});
       throw err;
-    } finally { saving = null; updateStatus(); }
+    } finally { saving = null; updateStatus(); render(); }
     if (pending.size) return flush();
   }
   function queueEdit(field, value) {
@@ -402,11 +411,9 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     const target = event.target;
     if (target.matches('[data-rich-extraction-accept]')) accepted = target.checked;
     if (target.matches('[data-rich-organization]')) organization = target.value;
-    if (target.matches('[data-rich-granularity]')) granularity = target.value;
-    if (target.matches('[data-rich-mode]')) mode = target.value;
     if (target.matches('[data-rich-image-mode]')) imageMode = target.checked ? 'auto' : 'off';
     if (target.matches('[data-rich-source-scope]')) {sourceScope = target.value; source = null; sourceKey = ''; sourceLoadingKey = ''; render();}
-    if (target.matches('[data-rich-organization], [data-rich-mode], [data-rich-granularity], [data-rich-image-mode]')) render();
+    if (target.matches('[data-rich-organization], [data-rich-image-mode]')) render();
     if (target.matches('[data-rich-included]')) { queueEdit('included', target.checked); await flush(); render(); }
     if (target.matches('[data-rich-file]') && target.files?.[0]) {
       await importFile(target.files[0]);
@@ -433,7 +440,7 @@ function createKnowledgeRichImport(dependencies: any = {}) {
       render(); session = await api().knowledgeExtract({sessionId: session.id});
     });
   }
-  async function openFiles(rows) {
+  async function openFiles(rows, options: any = {}) {
     if (busy || starting || !rows?.length) return;
     starting = true;
     try {
@@ -450,7 +457,7 @@ function createKnowledgeRichImport(dependencies: any = {}) {
           const captureId = await uploadKnowledgeFile(api(), file, /\.pdf$/i.test(file.name) ? 'pdf' : /\.docx$/i.test(file.name) ? 'docx' : /\.(png|jpe?g|webp|gif)$/i.test(file.name) ? 'image' : 'text');
           if (cancelStaging) break;
           const created = await api().knowledgeCreateImport({requestId:crypto.randomUUID(), title, captureId, attachments:[]});
-          pendingDocuments.push({id:created.id, tags:row.tags || []});
+          pendingDocuments.push({id:created.id, tags:row.tags || [], organization:options.organization || 'wiki_draft', start:options.start === true});
           session = created;
         }
       });
@@ -458,7 +465,7 @@ function createKnowledgeRichImport(dependencies: any = {}) {
       if (!cancelStaging) await nextDocument();
       else {error = '파일 가져오기를 중지했습니다. 이미 가져온 문서는 작업 목록에서 이어갈 수 있습니다.'; render();}
     } catch (err) {showError(err);}
-    finally {starting = false; staging = false;}
+    finally {starting = false; staging = false; render();}
   }
   async function nextDocument() {
     const next = pendingDocuments[0];
@@ -466,11 +473,32 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     await loadSession(next.id);
     pendingDocuments.shift();
     sourceTags = next.tags.join(', ');
-    organization = 'wiki_draft';
+    organization = next.organization;
     if (!session.draft?.body && !session.snapshotId) {
       await withProgress(async () => {session = await api().knowledgeExtract({sessionId:session.id});});
     }
+    if (next.start && session.state === 'input_review' && !session.draft.extraction.warnings.length && !session.draft.extraction.unresolved.length) await saveAndGenerate();
     render();
+  }
+  async function saveAndGenerate() {
+    await withProgress(async () => {
+      session = await api().knowledgeSaveSource({sessionId:session.id,expectedRevision:session.revision,acceptExtraction:accepted,organization,
+        tags:sourceTags.split(',').map((tag) => tag.trim()).filter(Boolean)});
+      if (organization !== 'source_only') {
+        session = await api().knowledgePlan({sessionId:session.id,expectedRevision:session.revision,mode,granularity,imageMode});
+        session = await api().knowledgeReview({sessionId:session.id});
+        selected = session.draft.items[0]?.id;
+      }
+    });
+    await dependencies.refresh?.();
+  }
+  async function selectWiki(id, focus = false) {
+    await flush(); selected = id; wikiView = 'preview'; metadataOpen = false; wikiListOpen = false; render();
+    if (focus) {
+      const button = dialog.querySelector('[data-rich-item="' + CSS.escape(id) + '"]');
+      const target = button?.getClientRects().length ? button : dialog.querySelector('[data-rich-field=title]');
+      target?.focus({preventScroll:true});
+    }
   }
   async function click(event) {
     const target = event.target.closest('button');
@@ -495,21 +523,30 @@ function createKnowledgeRichImport(dependencies: any = {}) {
         await open();
         await loadSession(target.dataset.richSession);
         pendingDocuments = pendingDocuments.filter((row) => row.id !== session.id);
-      } finally {starting = false;}
+      } finally {starting = false; render();}
       return;
     }
     if (action === 'next-document') {
       starting = true;
-      try {await nextDocument();} finally {starting = false;}
+      try {await nextDocument();} finally {starting = false; render();}
       return;
     }
-    if (target.dataset.richItem) { await flush(); selected = target.dataset.richItem; wikiView = 'preview'; metadataOpen = false; render(); return; }
+    if (action === 'wiki-list') {wikiListOpen = !wikiListOpen; render(); return;}
+    if (target.dataset.richItem) {await selectWiki(target.dataset.richItem, true); return;}
+    if (action === 'wiki-prev' || action === 'wiki-next') {
+      const items = session.draft.items, index = items.findIndex((item) => item.id === currentItem().id);
+      const next = items[index + (action === 'wiki-next' ? 1 : -1)];
+      if (next) await selectWiki(next.id);
+      dialog.querySelector('[data-rich-action="' + action + '"]')?.focus({preventScroll:true});
+      return;
+    }
     if (action === 'new') {
       await flush(); session = null; selected = ''; source = null; error = ''; applyRequest = null; paste = {text: '', html: '', files: [], warnings: []}; title = '';
       downloadUrl = '';
       entryTitles = {paste:'', url:''};
       pasteTags = '';
       sourceTags = '';
+      mode = 'auto'; granularity = 'standard'; imageMode = 'auto'; organization = 'wiki_draft'; wikiListOpen = false;
       resetSource(); accepted = false; wikiView = 'preview'; inputMethod = 'file'; metadataOpen = false;
       sessions = await api().knowledgeListImports(); render();
       if (dependencies.showEntry) {
@@ -529,16 +566,16 @@ function createKnowledgeRichImport(dependencies: any = {}) {
             return;
           }
         }
-        inputMethod = 'paste'; title = entryTitles.paste; sourceTags = pasteTags; session = null;
+        inputMethod = 'paste'; title = entryTitles.paste; sourceTags = pasteTags; session = null; mode = 'auto'; organization = 'wiki_draft';
         await open(); await importPaste();
-      } finally {starting = false;}
+      } finally {starting = false; render();}
     }
     if (action === 'from-source') await openFromSource(session.sourceDocId);
     if (action === 'url') {
       if (!canStart('url')) return;
       starting = true;
       inputMethod = 'url';
-      title = entryTitles.url; sourceTags = ''; session = null;
+      title = entryTitles.url; sourceTags = ''; session = null; mode = 'auto'; organization = 'wiki_draft';
       try {
         await open();
         resetSource(); accepted = false;
@@ -550,23 +587,14 @@ function createKnowledgeRichImport(dependencies: any = {}) {
           session = await api().knowledgeCreateImport({requestId:crypto.randomUUID(),title,captureId:capture.captureId,attachments:[]});
           session = await api().knowledgeExtract({sessionId:session.id});
         });
-      } finally {downloadId = ''; starting = false;}
+      } finally {downloadId = ''; starting = false; render();}
     }
     if (action === 'pick') {
       const capture = await api().knowledgeChooseDocument();
       if (!capture.canceled) { if (!title) title = capture.name.replace(/\.[^.]+$/, ''); await createFromCapture(capture.captureId); }
     }
     if (action === 'save-source') {
-      await withProgress(async () => {
-        session = await api().knowledgeSaveSource({sessionId: session.id, expectedRevision: session.revision, acceptExtraction: accepted, organization,
-          tags:sourceTags.split(',').map((tag) => tag.trim()).filter(Boolean)});
-        if (organization !== 'source_only') {
-          session = await api().knowledgePlan({sessionId: session.id, expectedRevision: session.revision, granularity, mode,imageMode});
-          session = await api().knowledgeReview({sessionId: session.id});
-          selected = session.draft.items[0]?.id;
-        }
-      });
-      await dependencies.refresh?.();
+      await saveAndGenerate();
     }
     if (action === 'resume') {
       await withProgress(async () => {
@@ -615,8 +643,8 @@ function createKnowledgeRichImport(dependencies: any = {}) {
       });
       await dependencies.refresh?.();
     }
-    if (target.dataset.richOpen) {
-      await close(); await dependencies.openDocument?.(target.dataset.richOpen);
+    if (target.dataset.richOpen || target.dataset.richOpenSource) {
+      await close(); await dependencies.openDocument?.(target.dataset.richOpen || target.dataset.richOpenSource);
     }
   }
   function renderPreview(body, sessionId, selector = '[data-rich-preview]') {
@@ -631,6 +659,7 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     const item = currentItem();
     const renderKey = [session?.id,selected,wikiView].join(':');
     const preserve = lastRenderKey === renderKey;
+    const listScroll = dialog.querySelector('.knowledge-rich-wiki-list')?.scrollTop || 0;
     const scrolls = preserve ? Array.from(dialog.querySelectorAll('.knowledge-rich-pane-scroll,.knowledge-rich-wiki-tabs')).map((el: any) => ({top:el.scrollTop,left:el.scrollLeft})) : [];
     const focused: any = dialog.contains(document.activeElement) ? document.activeElement : null;
     const focusAttribute = focused?.getAttributeNames().find((name) => name.startsWith('data-rich-'));
@@ -643,11 +672,13 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     const key = desiredSourceKey();
     const currentSource = sourceKey === key ? source : null;
     unmount();
-    dialog.innerHTML = renderImportWorkspace({esc,session,item:shownItem,source:currentSource,busy,error,
-      inputMethod,wikiView,mobilePane,metadataOpen,paneRatio,sourceScope,sourceBusy:sourceBusy || (needsSource && !currentSource && sourceLoadingKey !== key),
+    dialog.innerHTML = renderImportWorkspace({esc,session,item:shownItem,source:currentSource,busy:busy || starting,error,
+      inputMethod,wikiView,mobilePane,metadataOpen,paneRatio,sourceScope,wikiListOpen,sourceBusy:sourceBusy || (needsSource && !currentSource && sourceLoadingKey !== key),
       sessions,paste,title,pasteTags,downloadUrl,downloadId,sourceTags,organization,granularity,mode,imageMode,accepted,clipboardImages,
       readableError,progressLabel,saving:Boolean(saving || pending.size),statusLabel:statusLabel(),unified:Boolean(dependencies.showEntry),remainingDocuments:pendingDocuments.length});
     lastRenderKey = renderKey;
+    const list = dialog.querySelector('.knowledge-rich-wiki-list');
+    if (list) {list.scrollTop = listScroll; if (!preserve) list.querySelector('[aria-current=page]')?.scrollIntoView({block:'nearest'});}
     if (currentSource) renderPreview(currentSource.body,session.id,'[data-rich-source-preview]');
     if (session?.state === 'reviewing' && !busy && wikiView === 'preview' && shownItem) renderPreview(shownItem.body,session.id);
     if (preserve) {

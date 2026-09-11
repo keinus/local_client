@@ -9356,6 +9356,61 @@ application's existing surface/color tokens. */
   text-align: left;
 }
 
+.knowledge-rich-auto-note {
+  padding: 18px 20px;
+  border: 1px solid var(--v3-line);
+  border-left: 3px solid var(--v3-accent);
+  border-radius: 8px;
+  background: var(--v3-accent-soft);
+  color: var(--v3-text);
+}
+
+.knowledge-rich-auto-note strong, .knowledge-rich-auto-note .knowledge-rich-eyebrow { display: block; }
+.knowledge-rich-auto-note p { margin: 8px 0 0; font-size: 13px; line-height: 1.8; color: var(--v3-text-soft); }
+.knowledge-rich-batch-summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 24px; border-bottom: 1px solid var(--v3-line); flex-shrink: 0; }
+.knowledge-rich-batch-summary > div:first-child { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
+.knowledge-rich-batch-summary > div > span { font-size: 12px; color: var(--v3-text-soft); }
+.knowledge-rich-review-shell { display: flex; flex: 1; min-height: 0; position: relative; }
+.knowledge-rich-review-main { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+.knowledge-rich-wiki-index { width: 236px; flex-shrink: 0; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--v3-line); background: var(--v3-surface); }
+.knowledge-rich-index-heading { display: flex; justify-content: space-between; padding: 22px 18px 16px; font-size: 13px; }
+.knowledge-rich-wiki-list { display: flex; flex-direction: column; gap: 6px; overflow: auto; padding: 0 10px 12px; flex: 1; }
+.knowledge-rich-wiki-list > button { display: flex; align-items: flex-start; gap: 10px; padding: 14px 10px; text-align: left; flex-shrink: 0; background: transparent; border: 1px solid transparent; }
+.knowledge-rich-page-number { color: var(--v3-text-soft); font-variant-numeric: tabular-nums; font-size: 12px; line-height: 1.8; flex-shrink: 0; }
+.knowledge-rich-wiki-list > button > span:last-child { display: grid; gap: 6px; min-width: 0; }
+.knowledge-rich-wiki-list strong { font-size: 13px; font-weight: 600; line-height: 1.6; overflow-wrap: anywhere; }
+.knowledge-rich-wiki-list > button[aria-current=page] { background: var(--v3-accent-soft); border-color: var(--v3-accent); color: var(--v3-accent-strong); }
+.knowledge-rich-wiki-list > button:hover { background: var(--v3-accent-soft); }
+.knowledge-rich-review-needed { color: var(--v3-warning); }
+.knowledge-rich-wiki-index > p { font-size: 12px; line-height: 1.7; color: var(--v3-text-soft); margin: 0; padding: 16px 18px; border-top: 1px solid var(--v3-line); }
+.knowledge-rich-list-toggle { display: none; }
+.knowledge-rich-saved-list { padding: 0; list-style: none; }
+.knowledge-rich-saved-list button { display: flex; width: 100%; align-items: flex-start; gap: 16px; padding: 18px; }
+.knowledge-rich-saved-list button > span:nth-child(2) { display: grid; gap: 6px; min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.knowledge-rich-saved-list button strong { font-size: 15px; }
+.knowledge-rich-saved-list button > span > span { font-size: 13px; line-height: 1.6; color: var(--v3-text-soft); }
+
+@media (min-width: 721px) and (max-width: 1100px) {
+  .knowledge-rich-wiki-index { width: 190px; }
+  .knowledge-rich-review-main .knowledge-rich-pane-scroll { padding: 16px; }
+  .knowledge-rich-review-main .knowledge-source-paper { padding: 18px; }
+}
+
+@media (max-width: 720px) {
+  .knowledge-rich-batch-summary { padding: 10px 16px; align-items: flex-start; }
+  .knowledge-rich-batch-summary > div:first-child { display: grid; gap: 5px; }
+  .knowledge-rich-batch-summary strong { font-size: 13px; }
+  .knowledge-rich-batch-summary > div > span { font-size: 11px; }
+  .knowledge-rich-batch-summary .knowledge-rich-actions { gap: 4px; }
+  .knowledge-rich-batch-summary button { padding: 8px; min-height: 40px; }
+  .knowledge-rich-batch-summary [data-rich-action=wiki-prev], .knowledge-rich-batch-summary [data-rich-action=wiki-next] { display: none; }
+  .knowledge-rich-list-toggle { display: inline-flex; }
+  .knowledge-rich-wiki-index { display: none; }
+  .knowledge-rich-wiki-index.is-open { display: flex; position: absolute; inset: 0; width: 100%; z-index: 3; background: var(--v3-surface); }
+  .knowledge-rich-wiki-list > button { min-height: 64px; }
+  .knowledge-rich-auto-note { padding: 16px; }
+}
+
 .knowledge-rich-mobile-tabs {
   display: none;
 }
