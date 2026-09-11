@@ -10,6 +10,7 @@ const {
 } = require('./qwenAgenticSupport');
 const { assistantPartsFromMessage, textFromContentValue: textFromContent } = require('./thinkingContent');
 const { TextDecoder } = require('node:util');
+const { attachErrorDiagnostics } = require('./errorDiagnostics');
 
 const FINISH_GRACE_MS = 250;
 const FINISH_GRACE_EXPIRED = Symbol('finish_grace_expired');
@@ -230,6 +231,13 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
   let finishWait: Promise<any> | null = null;
   let usage = null;
   let lastPayload = null;
+  const streamStartedAt = Date.now();
+  let lastChunkAt = 0;
+  let firstChunkAt = 0;
+  let receivedBytes = 0;
+  let receivedChunks = 0;
+  let receivedEvents = 0;
+  let consumerPhase = 'response_body_read';
   const toolCallsByKey = new Map();
   const qwenAgentic = isQwenAgenticProfile(options.profile);
   const qwenTextState = qwenAgentic ? createStreamingTextDeltaState() : null;
@@ -258,9 +266,11 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
   };
 
   const consumeEvent = (raw) => {
+    consumerPhase = 'sse_event_parse';
     const dataLines = extractSseDataLines(raw);
     if (!dataLines.length) return false;
     const data = dataLines.join('\n');
+    receivedEvents += 1;
     if (data === '[DONE]') {
       doneSeen = true;
       options.onEvent?.({
@@ -358,6 +368,7 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
     readLoop: while (true) {
       let next;
       try {
+        consumerPhase = 'response_body_read';
         next = finishWait ? await Promise.race([reader.read(), finishWait]) : await reader.read();
       } catch (error) {
         if (!isPrematureStreamEnd(error) || !canFinishWithoutDone()) throw error;
@@ -371,6 +382,10 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
       }
       const { value, done } = next;
       if (done) break;
+      receivedChunks += 1;
+      receivedBytes += Number(value?.byteLength || 0);
+      lastChunkAt = Date.now();
+      if (!firstChunkAt) firstChunkAt = lastChunkAt;
       options.onActivity?.();
       const decoded = decoder.decode(value, { stream: true });
       if (!mode) {
@@ -437,7 +452,29 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
       if (error.streamDoneSeen == null) error.streamDoneSeen = doneSeen;
       if (error.streamFinishReason == null) error.streamFinishReason = finishReason;
     }
-    throw error;
+    const calls = qwenToolParser
+      ? [...qwenToolParser.buffers.entries()].map(([index, argumentsText]) => ({
+          index, id: qwenToolParser.meta.get(index)?.id || '', name: qwenToolParser.meta.get(index)?.name || '', argumentsText
+        }))
+      : [...toolCallsByKey.values()].map((call) => ({ index: call.index, id: call.id, name: call.function.name, argumentsText: call.function.arguments }));
+    throw attachErrorDiagnostics(error, {
+      currentFunction: 'consumeUpstreamLlmResponse', sourceFile: 'src/upstreamLlmClient.ts', phase: consumerPhase,
+      transport: {
+        mode: mode || 'unknown', httpStatus: status, contentType,
+        receivedBytes, receivedChunks, receivedEvents, bufferedCharacters: buffer.length,
+        contentCharacters: content.length, reasoningCharacters: reasoningContent.length,
+        firstChunkAt: firstChunkAt ? new Date(firstChunkAt).toISOString() : null,
+        lastChunkAt: lastChunkAt ? new Date(lastChunkAt).toISOString() : null,
+        streamElapsedMs: Date.now() - streamStartedAt,
+        lastChunkAgoMs: lastChunkAt ? Date.now() - lastChunkAt : null,
+        finishReason, doneSeen, signalAborted: Boolean(options.signal?.aborted),
+        toolCalls: calls.slice(0, 32).map(({ argumentsText, ...call }) => {
+          let argumentsComplete = false;
+          try { const args = JSON.parse(argumentsText); argumentsComplete = Boolean(args && typeof args === 'object' && !Array.isArray(args)); } catch { /* Incomplete JSON is diagnostic evidence. */ }
+          return { ...call, argumentsCharacters: String(argumentsText || '').length, argumentsComplete };
+        })
+      }
+    });
   } finally {
     clearTimeout(finishTimer);
     try {
@@ -480,6 +517,12 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
 }
 
 async function execute(options: any, dependencies: any) {
+  const requestStartedAt = Date.now();
+  let lastActivityAt = requestStartedAt;
+  let attemptNumber = 0;
+  let requestPhase = 'request_setup';
+  let responseMetadata: any = {};
+  let requestBytes = 0;
   const externalSignal = options.signal;
   const timeoutCode = String(options.timeoutCode || 'llm_request_timeout');
   const idleTimeoutMs = Math.max(1, Number(options.idleTimeoutMs || 60000));
@@ -511,6 +554,7 @@ async function execute(options: any, dependencies: any) {
     idleTimer = setTimeout(() => abortWith(timeoutCode, idleTimeoutMs), idleTimeoutMs);
   };
   const onActivity = () => {
+    lastActivityAt = Date.now();
     armIdleTimeout();
     options.onActivity?.();
   };
@@ -554,7 +598,10 @@ async function execute(options: any, dependencies: any) {
       ...(options.body && typeof options.body === 'object' ? options.body : {}),
       stream: true
     };
+    const bodyJson = JSON.stringify(body);
+    requestBytes = Buffer.byteLength(bodyJson, 'utf8');
     for (let attempt = 0; ; attempt += 1) {
+      attemptNumber = attempt + 1;
       if (controller.signal.aborted) throw controller.signal.reason;
       dispatcher = new dependencies.AgentCtor({
         bodyTimeout: 0,
@@ -565,6 +612,8 @@ async function execute(options: any, dependencies: any) {
       let receivedCompletion = false;
       let responseStatus = 0;
       try {
+        requestPhase = 'http_request';
+        responseMetadata = {};
         const response = await dependencies.fetchImpl(String(options.url || ''), {
           method: 'POST',
           headers: {
@@ -572,11 +621,17 @@ async function execute(options: any, dependencies: any) {
             ...(options.headers && typeof options.headers === 'object' ? options.headers : {}),
             Connection: 'close'
           },
-          body: JSON.stringify(body),
+          body: bodyJson,
           signal: controller.signal,
           dispatcher
         });
         responseStatus = Number(response.status || 0);
+        responseMetadata = { httpStatus: responseStatus };
+        for (const header of ['content-type', 'content-encoding', 'content-length', 'transfer-encoding', 'connection', 'server', 'x-request-id', 'request-id']) {
+          const value = response.headers?.get?.(header);
+          if (value != null) responseMetadata[header] = value;
+        }
+        requestPhase = 'response_body';
         onActivity();
         const result = await consumeUpstreamLlmResponse(response, {
           profile: options.profile,
@@ -590,6 +645,7 @@ async function execute(options: any, dependencies: any) {
           choiceCount: options.body?.n
         });
         receivedCompletion = true;
+        requestPhase = 'connection_cleanup';
         await cleanup();
         return result;
       } catch (error) {
@@ -610,6 +666,7 @@ async function execute(options: any, dependencies: any) {
           Number((controller.signal as any).timeoutMs || 0)
         )
       : error;
+    if (out !== error && error?.errorDetails) out.errorDetails = error.errorDetails;
     try {
       await cleanup(out);
     } catch {
@@ -618,7 +675,22 @@ async function execute(options: any, dependencies: any) {
     if (out instanceof Error && !controller.signal.aborted && /^(fetch failed|terminated)$/i.test(out.message)) {
       out.message = llmTransportErrorMessage(out);
     }
-    throw out;
+    throw attachErrorDiagnostics(out, {
+      currentFunction: 'execute', sourceFile: 'src/upstreamLlmClient.ts', phase: requestPhase,
+      requestId: options.requestId || '', model: options.body?.model || '',
+      transport: {
+        url: String(options.url || ''), method: 'POST', requestedStream: true,
+        requestStartedAt: new Date(requestStartedAt).toISOString(), elapsedMs: Date.now() - requestStartedAt,
+        lastActivityAgoMs: Date.now() - lastActivityAt, idleTimeoutMs, overallTimeoutMs,
+        attemptNumber, maxTransportRetries,
+        requestBytes,
+        messageCount: Array.isArray(options.body?.messages) ? options.body.messages.length : 0,
+        toolNames: (Array.isArray(options.body?.tools) ? options.body.tools : []).map((tool) => tool?.function?.name || tool?.name || '').slice(0, 32),
+        maxOutputTokens: options.body?.max_completion_tokens ?? options.body?.max_tokens ?? null,
+        response: responseMetadata,
+        signalAborted: controller.signal.aborted
+      }
+    });
   } finally {
     if (!cleaned) await cleanup(controller.signal.aborted ? controller.signal.reason : null);
   }

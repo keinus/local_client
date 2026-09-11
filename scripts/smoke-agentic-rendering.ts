@@ -1598,6 +1598,18 @@ function buildDarkSurfaceAuditExpression() {
 }
 
 function buildErrorGroupRenderExpression() {
+  const { captureErrorDiagnostics } = require('../src/errorDiagnostics');
+  const cause = Object.assign(new Error('Invalid EOF state'), { code: 'HPE_INVALID_EOF_STATE' });
+  cause.stack = 'HTTPParserError: Invalid EOF state\n    at onHttpSocketEnd (D:/app/node_modules/undici/client-h1.js:946:18)';
+  const error = Object.assign(new Error('first loop failure', { cause }), { code: 'retry_one' });
+  const diagnostics = captureErrorDiagnostics(error, {
+    currentFunction: 'consumeUpstreamLlmResponse', callerFunction: 'execute',
+    sourceFile: 'src/upstreamLlmClient.ts', phase: 'response_body_read', step: 4,
+    runId: 'agentic_error_group_smoke', sessionId: 'diagnostic-session', model: 'smoke-model',
+    previousExecution: { functionName: 'registry.execute', tool: 'read_file', callId: 'previous-read', outcome: 'completed' },
+    executionHistory: [{ type: 'tool_result', step: 3, tool: 'read_file', callId: 'previous-read', outcome: 'completed' }],
+    transport: { response: { 'content-encoding': 'gzip', 'transfer-encoding': 'chunked', 'x-request-id': 'upstream-42' }, receivedBytes: 66041, receivedEvents: 14, finishReason: '', doneSeen: false, toolCalls: [{ name: 'write_file', argumentsCharacters: 60000, argumentsComplete: false }] }
+  });
   return `
     (async () => {
       const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -1619,7 +1631,7 @@ function buildErrorGroupRenderExpression() {
         error: 'terminal run failure',
         agenticEvents: [
           { type: 'step_start', step: 4 },
-          { type: 'runtime_retry', step: 4, message: 'first loop failure', output: { status: 'retrying', code: 'retry_one' } },
+          { type: 'runtime_retry', step: 4, message: 'first loop failure', output: { status: 'retrying', code: 'retry_one', errorDetails: ${JSON.stringify(diagnostics)} } },
           { type: 'runtime_retry', step: 4, message: 'second <span data-error-injection="true">loop</span> failure', output: { status: 'retrying', code: 'retry_two' } },
           { type: 'runtime_error', step: 4, message: 'terminal loop failure', output: { status: 'failed', code: 'retry_terminal' } },
           { type: 'model_step', step: 4, output: { finishReason: 'tool_calls' } },
@@ -1639,12 +1651,10 @@ function buildErrorGroupRenderExpression() {
       const step4Details = step4ErrorGroup?.querySelector('details');
       const runDetails = runErrorGroup?.querySelector('details');
       if (step4Details) {
-        step4Details.open = true;
-        step4Details.dispatchEvent(new Event('toggle'));
+        step4Details.querySelector('summary').click();
       }
       if (runDetails) {
-        runDetails.open = true;
-        runDetails.dispatchEvent(new Event('toggle'));
+        runDetails.querySelector('summary').click();
       }
       await waitFor(() => step4ErrorGroup?.querySelectorAll('[data-agentic-error-item] .agentic-segment-code').length === 3);
       await waitFor(() => runErrorGroup?.querySelectorAll('[data-agentic-error-item] .agentic-segment-code').length === 3);
@@ -2930,6 +2940,14 @@ async function main() {
     const page = await pickPageTarget(port, 45000);
     const client = new CdpClient(page.webSocketDebuggerUrl);
     await client.connect();
+    const rendererErrors = [];
+    client.ws.addEventListener('message', (event) => {
+      try {
+        const payload = JSON.parse(String(event.data || '{}'));
+        if (payload.method === 'Runtime.exceptionThrown') rendererErrors.push(payload.params.exceptionDetails);
+        if (payload.method === 'Runtime.consoleAPICalled' && payload.params.type === 'error') rendererErrors.push(payload.params.args);
+      } catch {}
+    });
     try {
       await client.send('Page.enable');
       await client.send('Runtime.enable');
@@ -3232,7 +3250,42 @@ async function main() {
         assert(String(snapshot.step4Text || '').includes('retry_one'), 'expanded diagnostics should preserve error codes');
         assert(String(snapshot.step4Text || '').includes('terminal loop failure'), 'expanded diagnostics should preserve error messages');
         assert(snapshot.standaloneErrorCards === 0, `grouped errors should not remain as standalone expanded cards, got ${snapshot.standaloneErrorCards}`);
-        console.log(JSON.stringify({ ok: true, errorGroupSnapshot: snapshot }));
+        for (const field of ['원인 설명:', '현재 실행 함수: consumeUpstreamLlmResponse', '이전 실행 함수/작업:', 'previous-read', '예외 발생 위치:', 'client-h1.js:946:18', '중첩 원인', '모델 HTTP/스트리밍 진단:', 'argumentsComplete', '오류 직전 실행 이력:']) {
+          assert(String(snapshot.step4EntryTexts?.[0] || '').includes(field), `expanded structured diagnostic field missing: ${field}`);
+        }
+        const viewportChecks = [];
+        const screenshotPaths = [];
+        const screenshotDir = String(process.env.LOCAL_CLIENT_SMOKE_SCREENSHOT_DIR || '').trim();
+        for (const width of [1440, 760]) {
+          await client.send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
+          const visible = await client.evaluate(`(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 150));
+            const group = document.querySelector('[data-agentic-error-group="step:4"]');
+            const scrollHost = document.getElementById('agenticMessages');
+            scrollHost.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -240 }));
+            const details = group.querySelector('details');
+            if (!details.open) details.querySelector('summary').click();
+            for (let attempt = 0; attempt < 50 && !group.querySelector('.agentic-segment-code'); attempt += 1) {
+              await new Promise((resolve) => setTimeout(resolve, 20));
+            }
+            scrollHost.scrollTop += group.getBoundingClientRect().top - scrollHost.getBoundingClientRect().top - 18;
+            scrollHost.dispatchEvent(new Event('scroll'));
+            await new Promise((resolve) => setTimeout(resolve, 120));
+            await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            const rect = group.getBoundingClientRect();
+            return { title: document.title, url: location.href, bodyLength: document.body.innerText.length, width: innerWidth,
+              groupWidth: rect.width, groupHeight: rect.height, groupTop: rect.top,
+              expanded: details.open, diagnosticCharacters: group.querySelector('.agentic-segment-code')?.textContent.length || 0,
+              horizontalOverflow: Math.max(0, document.documentElement.scrollWidth - innerWidth) };
+          })()`);
+          assert(visible.title === '개인 기록' && visible.url.endsWith('/renderer/index.html'), `unexpected app page: ${JSON.stringify(visible)}`);
+          assert(visible.bodyLength > 100 && visible.groupWidth > 150 && visible.groupHeight > 100 && visible.groupTop >= 0 && visible.expanded && visible.diagnosticCharacters > 1000, `diagnostics view must be visible and nonblank: ${JSON.stringify(visible)}`);
+          assert(visible.horizontalOverflow <= 2, `diagnostics should fit the viewport: ${JSON.stringify(visible)}`);
+          viewportChecks.push(visible);
+          if (screenshotDir) screenshotPaths.push(await captureFocusedWorkspaceScreenshot(client, screenshotDir, `error-details-${width}`));
+        }
+        assert(rendererErrors.length === 0, `renderer reported errors: ${JSON.stringify(rendererErrors)}`);
+        console.log(JSON.stringify({ ok: true, groups: snapshot.groups, entries: snapshot.step4Entries, diagnosticCharacters: snapshot.step4EntryTexts?.[0]?.length, viewportChecks, rendererErrors, screenshotPaths }));
         return;
       }
       if (contextCompressionOnly) {

@@ -142,6 +142,8 @@ const suites = [
   electronScript('smoke-agentic-delegate-lineage'),
   nodeScript('smoke-agentic-ui-encoding'),
   electronScript('smoke-agentic-error-surface'),
+  electronScript('smoke-agentic-error-details'),
+  nodeScript('smoke-error-diagnostics'),
   nodeScript('smoke-upstream-adapters'),
   electronScript('smoke-upstream-llm-singleton'),
   nodeScript('smoke-upstream-llm-architecture'),

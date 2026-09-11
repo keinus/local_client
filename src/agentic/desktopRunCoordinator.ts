@@ -1,3 +1,5 @@
+const { captureErrorDiagnostics, diagnosticExecutionContext } = require('../errorDiagnostics');
+
 function createDesktopRunCoordinator(options: any = {}) {
   const active = new Map();
   const recentResults = new Map();
@@ -164,30 +166,28 @@ function createDesktopRunCoordinator(options: any = {}) {
     return result;
   }
 
-  function normalizedErrorDetails(error) {
-    const details: any = {
-      message: String(error?.message || error || 'agentic_run_failed')
-    };
-    if (error?.name) details.name = String(error.name);
-    if (error?.code) details.code = String(error.code);
-    if (error?.errorDetails && typeof error.errorDetails === 'object') {
-      Object.assign(details, error.errorDetails);
-    }
-    return details;
+  function normalizedErrorDetails(error, entry) {
+    return captureErrorDiagnostics(error, diagnosticExecutionContext(entry.events, {
+      currentFunction: 'settleFailure', sourceFile: 'src/agentic/desktopRunCoordinator.ts', phase: 'run_failure',
+      runId: entry.run.runId, threadId: entry.run.threadId, workspaceId: entry.run.workspaceId,
+      model: entry.run.model, startedAt: entry.run.startedAt
+    }));
   }
 
   function settleFailure(entry, error) {
     if (entry.terminal) return entry.result;
-    const cancelled = entry.controller.signal.aborted || error?.name === 'AbortError';
+    const cancelled = entry.controller.signal.aborted || (error?.name === 'AbortError' && !/timeout/i.test(String(error.code || error.message || '')));
     const status = cancelled ? 'cancelled' : 'failed';
+    const errorDetails = cancelled ? null : normalizedErrorDetails(error, entry);
     const message = cancelled
       ? 'agentic_run_cancelled'
-      : String(error?.message || error || 'agentic_run_failed');
-    const errorDetails = cancelled ? null : normalizedErrorDetails(error);
+      : errorDetails.message;
     const completedAt = now();
     if (!cancelled) {
       appendEvent(entry, {
         type: 'run_error',
+        step: Number(errorDetails?.context?.step || 0),
+        errorDetails,
         message,
         output: {
           ok: false,

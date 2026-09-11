@@ -44,6 +44,18 @@ function compactJsonValueForStorage(value, maxChars) {
   const json = asJson(value);
   const safeMax = Math.max(1000, Number(maxChars || 0));
   if (json.length <= safeMax) return value;
+  if (value?.errorDetails && typeof value.errorDetails === 'object') {
+    const retained: any = {
+      truncated: true,
+      original_chars: json.length,
+      ...(typeof value.ok === 'boolean' ? { ok: value.ok } : {}),
+      errorDetails: require('../errorDiagnostics').safeDiagnosticValue(value.errorDetails, { maxChars: Math.floor(safeMax / 2) }),
+      preview_json: ''
+    };
+    // Reserve space for structured diagnostics before the potentially huge command output.
+    retained.preview_json = json.slice(0, Math.floor(Math.max(0, safeMax - asJson(retained).length - 180) / 6));
+    return retained;
+  }
   return {
     truncated: true,
     original_chars: json.length,

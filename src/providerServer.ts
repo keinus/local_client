@@ -1044,6 +1044,8 @@ function compactAgenticEvent(event: any = {}) {
   if (event.callId) out.callId = String(event.callId || '');
   if (event.attemptId || event.attempt_id) out.attemptId = String(event.attemptId || event.attempt_id || '');
   if (event.finishReason) out.finishReason = String(event.finishReason || '');
+  if (event.at || event.timestamp) out.at = String(event.at || event.timestamp);
+  if (event.errorDetails) out.errorDetails = event.errorDetails;
   if (event.message) out.message = compactLogField(event.message, 240);
   if (event.text) out.text = eventTextField(event.text, 1200);
   if (event.reasoning) out.reasoning = eventTextField(event.reasoning, 1200);
@@ -1149,23 +1151,28 @@ function agenticErrorCauseLabel(cause: any) {
 }
 
 function agenticRuntimeErrorEvent(err, step = 0) {
-  const baseMessage = String(err?.message || err || 'agentic_runtime_failed').trim() || 'agentic_runtime_failed';
-  const cause = agenticErrorCauseDetails(err?.cause);
+  const errorDetails = require('./errorDiagnostics').captureErrorDiagnostics(err, {
+    currentFunction: 'agenticRuntimeErrorEvent', sourceFile: 'src/providerServer.ts', phase: 'provider_error', step
+  });
+  const baseMessage = errorDetails.message;
+  const cause = errorDetails.cause;
   const causeLabel = agenticErrorCauseLabel(cause);
   const message = causeLabel && causeLabel !== baseMessage
     ? `${baseMessage} | cause: ${causeLabel}`
     : baseMessage;
   const code = String(err?.code || err?.name || '').trim();
   const timeoutMs = Number(err?.timeoutMs || 0);
-  const stack = String(err?.stack || '').trim();
+  const stack = String(errorDetails.stack || '').trim();
   return {
     type: 'runtime_error',
-    step,
+    step: Number(errorDetails.context?.step || step),
     message,
+    errorDetails,
     output: {
       ok: false,
       status: 'failed',
       error: message,
+      errorDetails,
       ...(code ? { code } : {}),
       ...(Number.isFinite(timeoutMs) && timeoutMs > 0 ? { timeoutMs } : {}),
       ...(stack ? { stack: compactLogField(stack, 2000) } : {}),

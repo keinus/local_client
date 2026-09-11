@@ -120,6 +120,13 @@ async function assertEofWriteRecovery(dataRoot, workspace, scenario, eofError) {
   }
   assert(calls === (scenario === 'completed' ? 2 : 3), `${scenario}: unexpected model request count ${calls}`);
   assert(events.filter((event) => event.type === 'runtime_retry').length === expectedRetries, `${scenario}: incorrect EOF retry count`);
+  for (const event of events.filter((row) => row.type === 'runtime_retry')) {
+    const details = JSON.parse(JSON.stringify(event.output.errorDetails));
+    assert(details.context.currentFunction === 'consumeUpstreamLlmResponse', `${scenario}: failure function must survive runtime retry`);
+    assert(details.context.step === 1 && details.context.sessionId, `${scenario}: retry must preserve step/session identity`);
+    assert(details.transport.receivedEvents >= 1 && details.transport.doneSeen === false, `${scenario}: stream progress missing`);
+    assert(details.transport.toolCalls.some((call) => call.name === 'write_file' && call.argumentsComplete === false), `${scenario}: unfinished file arguments must be recorded`);
+  }
   assert(events.filter((event) => event.type === 'tool_start' && event.tool === 'write_file').length === (scenario === 'bounded' ? 0 : 1), `${scenario}: write_file must execute once after completion`);
 }
 

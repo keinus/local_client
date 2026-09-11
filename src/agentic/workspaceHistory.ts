@@ -7,7 +7,7 @@ const HISTORY_VERSION = 2;
 const MAX_TEXT_CHARS = 0;
 const MAX_EVENTS = 400;
 const MAX_MESSAGES = 200;
-const ERROR_EVENT_TYPES = new Set(['runtime_error', 'runtime_retry', 'run_failed', 'stream_error', 'recovery_limit']);
+const ERROR_EVENT_TYPES = new Set(['runtime_error', 'runtime_retry', 'run_failed', 'run_error', 'stream_error', 'recovery_limit']);
 
 function nowIso() {
   return new Date().toISOString();
@@ -105,6 +105,8 @@ function collectErrorLog(input: any = {}, events = []) {
       status: output.retrying === true || String(output.status || '').trim() === 'retrying' ? 'retrying' : 'failed',
       message: clipText(message, 8000),
       error: clipText(output.error || event.error || message, 8000),
+      ...(event.input ? { input: cloneJson(event.input) } : {}),
+      ...(event.errorDetails || output.errorDetails ? { errorDetails: cloneJson(event.errorDetails || output.errorDetails) } : {}),
       output: cloneJson(output)
     });
   }
@@ -115,7 +117,8 @@ function collectErrorLog(input: any = {}, events = []) {
       step: 0,
       status: 'failed',
       message: clipText(directError, 8000),
-      error: clipText(directError, 8000)
+      error: clipText(directError, 8000),
+      ...(input.errorDetails ? { errorDetails: cloneJson(input.errorDetails) } : {})
     });
   }
   const deduped = [];
@@ -336,6 +339,7 @@ function normalizeRunRecord(input: any = {}) {
     liveThinking: clipText(input.liveThinking || input.live_thinking || input.thinking || input.reasoning || ''),
     live_thinking: clipText(input.liveThinking || input.live_thinking || input.thinking || input.reasoning || ''),
     error,
+    ...(input.errorDetails ? { errorDetails: cloneJson(input.errorDetails) } : {}),
     errorLog,
     error_log: errorLog,
     events,

@@ -710,6 +710,21 @@ async function requestToolChatOnce(options: any = {}) {
 const thinkingRouteCache = new Map();
 
 async function requestToolChat(options: any = {}) {
+  try {
+    return await requestToolChatWithThinkingRecovery(options);
+  } catch (error) {
+    throw require('../errorDiagnostics').attachErrorDiagnostics(error, {
+      currentFunction: 'requestToolChat', sourceFile: 'src/agentic/openAiToolClient.ts', phase: 'model_request',
+      model: options.model || options.runtime?.model || '',
+      strategy: options.strategy || options.profile?.toolCallStrategy || '',
+      attemptId: error?.streamAttemptId || '', attemptMode: error?.streamAttemptMode || '',
+      messageCount: Array.isArray(options.messages) ? options.messages.length : 0,
+      toolNames: (Array.isArray(options.tools) ? options.tools : []).map((tool) => tool.function?.name || tool.name || '').slice(0, 32)
+    });
+  }
+}
+
+async function requestToolChatWithThinkingRecovery(options: any = {}) {
   const runtime = options.runtime || {};
   const profile = options.profile || resolveOpenAiModelProfile(String(options.model || runtime.model || ''), { ...runtime.modelMeta, ...options.modelMeta, baseUrl: runtime.baseUrl }, options.modelOverrides || runtime.modelOverrides);
   const key = require('node:crypto').createHash('sha256').update(JSON.stringify([runtime.baseUrl, options.model || runtime.model, profile.qwen, profile.options?.defaultExtraBody])).digest('hex');

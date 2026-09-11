@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { attachErrorDiagnostics, captureErrorDiagnostics, diagnosticExecutionContext, omitDiagnosticDetails } = require('../../errorDiagnostics');
 const { createExecutionEvidenceTracker, resultDigest } = require('./executionEvidence');
 const { buildToolRequest, requestToolChat } = require('../openAiToolClient');
 const { createAgenticToolRegistry, compactText } = require('../toolRegistry');
@@ -401,6 +402,7 @@ function isInternalRecoveryMessage(message: any = {}) {
 }
 
 function normalizeToolMessage(toolCall, result, replayMode) {
+  result = omitDiagnosticDetails(result);
   if (replayMode === 'qwen_xml_fallback') {
     return {
       role: 'user',
@@ -1336,6 +1338,7 @@ class PrivateAgentRuntime {
 
   emit(event) {
     const compact = {
+      at: new Date().toISOString(),
       ...event,
       output: event?.output && typeof event.output === 'object'
         ? {
@@ -2474,6 +2477,7 @@ class PrivateAgentRuntime {
     }
     const batch = executableCalls.length
       ? await executeToolCallBatch(this.registry, executableCalls, {
+          diagnosticContext: diagnosticExecutionContext(this.events, { step, callerFunction: 'PrivateAgentRuntime.executeToolCalls' }),
           evidenceTracker: this.executionTracker,
           signal: this.options.signal,
           timeoutMs: this.options.toolTimeoutMs,
@@ -2526,7 +2530,8 @@ class PrivateAgentRuntime {
         tool: result.name,
         callId: result.callId,
         input: this.toolEventInput(call),
-        output: toolOutput
+        output: toolOutput,
+        ...(result.errorDetails ? { errorDetails: result.errorDetails } : {})
       });
       if (result.ok) {
         this.emitImageArtifactsForToolResult(call, toolOutput, step, {
@@ -3019,11 +3024,18 @@ class PrivateAgentRuntime {
       const requestBody = agenticRequestEstimateBody(this.options, { ...requestParams, runtime: candidate });
       this.emit({ type: 'context_usage', step, output: requestContextUsage(requestBody,
         resolveAuthoritativeContextWindowTokens({ runtime: candidate, modelProfile: requestParams.profile })) });
-      const response = await requestToolChat({
-        ...requestParams,
-        ragConfig: undefined,
-        runtime: candidate
-      });
+      let response;
+      try {
+        response = await requestToolChat({ ...requestParams, ragConfig: undefined, runtime: candidate });
+      } catch (error) {
+        throw attachErrorDiagnostics(error, diagnosticExecutionContext(this.events, {
+          currentFunction: 'PrivateAgentRuntime.requestToolChatWithFallback',
+          sourceFile: 'src/agentic/runtime/privateAgentRuntime.ts', phase: 'model_request',
+          step, model: candidate.model || '', sessionId: this.sessionId,
+          runId: this.options.runId || this.options.requestId || '', threadId: this.options.threadId || '',
+          workspaceId: this.options.workspaceContext?.workspaceId || ''
+        }));
+      }
       this.recordModelUsage(response, step);
       return response;
     };
@@ -3064,7 +3076,8 @@ class PrivateAgentRuntime {
           output: {
             from: runtimes[index - 1]?.model || primary.model || '',
             to: candidate.model || '',
-            reason: lastError?.message || String(lastError || 'provider_failed')
+            reason: lastError?.message || String(lastError || 'provider_failed'),
+            errorDetails: captureErrorDiagnostics(lastError)
           }
         });
         try {
@@ -3584,8 +3597,13 @@ class PrivateAgentRuntime {
       longLivedSession: longLived
     };
     } catch (err) {
-      this.cleanupTurnAfterError(err, turnSnapshot);
-      throw err;
+      const diagnosed = attachErrorDiagnostics(err, diagnosticExecutionContext(this.events, {
+        currentFunction: 'PrivateAgentRuntime.runConversation', sourceFile: 'src/agentic/runtime/privateAgentRuntime.ts',
+        phase: 'conversation', runId: options.runId || options.requestId || '', sessionId: this.sessionId,
+        threadId: options.threadId || '', workspaceId: options.workspaceContext?.workspaceId || ''
+      }));
+      this.cleanupTurnAfterError(diagnosed, turnSnapshot);
+      throw diagnosed;
     } finally {
       await this.closeMcpManager();
     }

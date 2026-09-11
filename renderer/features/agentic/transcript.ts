@@ -445,20 +445,32 @@ function createAgenticTranscript(dependencies: any = {}) {
   }
 
   function agenticErrorDetailText(row: any = {}) {
+    const rawOutput = row?.output && typeof row.output === 'object' ? row.output : {};
+    const retained = row.errorDetails || row.error_details || rawOutput.errorDetails || rawOutput.error_details || (rawOutput.schemaVersion ? rawOutput : {});
+    const diagnostics = retained.errorDetails || retained.error_details || retained;
     const output = {
-      ...(row?.errorDetails || row?.error_details || {}),
-      ...(row?.output && typeof row.output === 'object' ? row.output : {})
+      ...rawOutput,
+      ...diagnostics
     };
-    const input = row?.input && typeof row.input === 'object' ? row.input : {};
-    const tool = String(row.tool || '').trim();
+    const context = diagnostics.context || {};
+    const transport = diagnostics.transport || {};
+    const input = context.input || (row?.input && typeof row.input === 'object' ? row.input : {});
+    const tool = String(row.tool || context.tool || '').trim();
     const command = output.command || input.command || input.cmd || input.code || '';
     const location = output.cwd || output.path || input.cwd || input.workdir || input.path || input.filePath || '';
-    const message = String(row.message || row.error || output.error || output.message || output.reason || '').trim();
+    const message = String(diagnostics.message || row.message || row.error || output.error || output.message || output.reason || '').trim();
     const status = agenticErrorStatus(row);
     const type = String(row.type || row.event || '').trim();
-    const code = String(row.code || output.code || '').trim();
+    const code = String(diagnostics.code || row.code || output.code || '').trim();
     const timeoutMs = Number(row.timeoutMs || output.timeoutMs || 0);
-    const stack = String(row.stack || output.stack || '').trim();
+    const stack = String(diagnostics.stack || row.stack || output.stack || '').trim();
+    const origin = diagnostics.location || diagnostics.rootCause?.location;
+    const originText = origin ? `${origin.file}:${origin.line}:${origin.column} (${origin.functionName})` : '';
+    const previous = context.previousExecution;
+    const previousText = previous
+      ? [previous.functionName, previous.tool, previous.callId ? `호출 ${previous.callId}` : '', previous.outcome, previous.at].filter(Boolean).join(' · ')
+      : '이 실행에서 직전 완료 작업이 기록되지 않았습니다.';
+    const boundaries = Array.isArray(diagnostics.boundaries) ? diagnostics.boundaries : [];
     const details = { ...output };
     delete details.ok;
     delete details.status;
@@ -468,24 +480,45 @@ function createAgenticTranscript(dependencies: any = {}) {
     delete details.code;
     delete details.timeoutMs;
     delete details.stack;
+    for (const key of ['errorDetails', 'error_details', 'context', 'transport', 'location', 'rootCause', 'explanation', 'boundaries', 'schemaVersion', 'capturedAt', 'cause', 'errors', 'observationStack', 'observationLocation']) delete details[key];
     const detailText = Object.keys(details).length ? agenticSegmentDataText(details) : '';
     return [
       `시도한 작업: ${input.description || input.purpose || tool || type || '실행 처리'}`,
+      diagnostics.capturedAt ? `오류 기록 시각: ${diagnostics.capturedAt}` : '',
       tool ? `도구: ${tool}` : '',
-      row.callId ? `호출 ID: ${row.callId}` : '',
-      row.step ? `실패 단계: Step ${row.step}` : '',
-      `실패 위치: ${location || output.phase || output.stage || '기록 없음'}`,
+      row.callId || context.callId ? `호출 ID: ${row.callId || context.callId}` : '',
+      row.step || context.step ? `실패 단계: Step ${row.step || context.step}` : '',
+      `실패 위치: ${location || context.phase || output.phase || output.stage || '기록 없음'}`,
+      diagnostics.explanation?.summary ? `원인 설명: ${diagnostics.explanation.summary}` : '',
+      diagnostics.rootCause?.message ? `최하위 오류: ${diagnostics.rootCause.name || 'Error'} ${diagnostics.rootCause.code || ''}: ${diagnostics.rootCause.message}` : '',
+      diagnostics.schemaVersion ? `예외 발생 위치: ${originText || '예외 스택 없음 — 아래 함수에서 실패 결과를 관측했습니다.'}` : '',
+      context.currentFunction ? `현재 실행 함수: ${context.currentFunction}` : '',
+      context.callerFunction ? `호출한 함수: ${context.callerFunction}` : '',
+      context.sourceFile ? `진단 수집 코드: ${context.sourceFile}` : '',
+      context.phase ? `실패 처리 구간: ${context.phase}` : '',
+      diagnostics.schemaVersion ? `이전 실행 함수/작업: ${previousText}` : '',
+      context.batchMode ? `실행 방식: ${context.batchMode}` : '',
+      context.parallelCalls ? `동시에 요청된 도구:\n${agenticSegmentDataText(context.parallelCalls)}` : '',
+      boundaries.length ? `오류 전달 함수 (안쪽 → 바깥쪽):\n${boundaries.map((entry) => `${entry.functionName} · ${entry.file} · ${entry.phase} · ${entry.at}`).join('\n')}` : '',
+      context.elapsedMs != null ? `실행 경과: ${context.elapsedMs}ms` : '',
+      diagnostics.schemaVersion ? `실행 식별 정보:\n${agenticSegmentDataText(Object.fromEntries(['runId', 'requestId', 'threadId', 'sessionId', 'workspaceId', 'model', 'attemptId', 'attemptMode', 'retryAttempt', 'retryDelayMs'].filter((key) => context[key] != null && context[key] !== '').map((key) => [key, context[key]])))}` : '',
       command ? `실행 명령:\n${agenticSegmentDataText(command)}` : '',
       output.exitCode != null ? `종료 코드: ${output.exitCode}` : '',
       output.signal ? `종료 신호: ${output.signal}` : '',
       `원인 / 오류 근거: ${message || output.stderr || '구체적인 원인이 기록되지 않았습니다.'}`,
-      row.input != null ? `요청 입력:\n${agenticSegmentDataText(row.input)}` : '',
+      context.input || row.input != null ? `요청 입력:\n${agenticSegmentDataText(input)}` : '',
       status ? `status: ${status}` : '',
       type ? `type: ${type}` : '',
       code ? `code: ${code}` : '',
       Number.isFinite(timeoutMs) && timeoutMs > 0 ? `timeoutMs: ${timeoutMs}` : '',
       message ? `error: ${message}` : '',
       stack ? `stack:\n${stack}` : '',
+      diagnostics.observationStack ? `실패 결과를 관측한 스택 (실제 throw 위치와 구분):\n${diagnostics.observationStack}` : '',
+      output.cause ? `중첩 원인 (cause, 원문 스택 포함):\n${agenticSegmentDataText(output.cause)}` : '',
+      output.errors ? `복합 오류 (AggregateError):\n${agenticSegmentDataText(output.errors)}` : '',
+      Object.keys(transport).length ? `모델 HTTP/스트리밍 진단:\n${agenticSegmentDataText(transport)}` : '',
+      context.executionHistory?.length ? `오류 직전 실행 이력:\n${agenticSegmentDataText(context.executionHistory)}` : '',
+      diagnostics.explanation?.nextCheck ? `원인 확인에 필요한 항목: ${diagnostics.explanation.nextCheck}` : '',
       detailText ? `details:\n${detailText}` : ''
     ].filter(Boolean).join('\n').trim();
   }

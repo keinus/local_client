@@ -114,6 +114,11 @@ async function main() {
     assert(runtimeRetry.output?.ok === false, `runtime_retry output should be classified as an error: ${JSON.stringify(runtimeRetry)}`);
     assert(runtimeRetry.output?.status === 'retrying', `runtime_retry output should keep the run active: ${JSON.stringify(runtimeRetry)}`);
     assert(runtimeRetry.output?.retrying === true, `runtime_retry should be explicitly retrying: ${JSON.stringify(runtimeRetry)}`);
+    const diagnostics = runtimeRetry.errorDetails;
+    assert(diagnostics?.stack && diagnostics?.cause?.stack, 'SSE must retain top-level and nested cause stacks');
+    assert(diagnostics?.context?.currentFunction === 'execute', 'SSE must retain the upstream request failure boundary');
+    assert(diagnostics?.transport?.url?.includes('127.0.0.1:9'), 'SSE must retain the upstream request endpoint');
+    assert(diagnostics?.context?.sessionId, 'SSE must retain session identity');
     assert(
       runtimeRetry.output?.cause && (runtimeRetry.output.cause.message || runtimeRetry.output.cause.code),
       `runtime_retry output should preserve structured error.cause details: ${JSON.stringify(runtimeRetry)}`

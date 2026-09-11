@@ -1,5 +1,6 @@
 const { enforceToolResultTurnBudget, maybePersistToolResult } = require('../toolOutput');
 const { validateToolArguments } = require('../toolSchemaValidation');
+const { captureErrorDiagnostics, diagnosticInput } = require('../../errorDiagnostics');
 
 const MAX_TOOL_TIMEOUT_MS = 1800000;
 const TERMINAL_SETTLE_GRACE_MS = 10000;
@@ -179,14 +180,26 @@ async function executeWithConcurrency(rows, limit, execute) {
 
 async function executeOne(registry, call, options: any = {}) {
   const normalized = normalizeCall(call);
+  const startedAt = Date.now();
+  const context = (phase) => ({
+    ...(options.diagnosticContext || {}), phase,
+    currentFunction: 'executeOne', callerFunction: 'executeToolCalls', sourceFile: 'src/agentic/runtime/toolExecutor.ts',
+    tool: normalized.name, callId: normalized.id, input: diagnosticInput(normalized.arguments),
+    runId: options.runId || '', sessionId: options.sessionId || '', workspaceId: options.workspaceId || '',
+    startedAt: new Date(startedAt).toISOString(), elapsedMs: Date.now() - startedAt,
+    timeoutMs: resolveToolExecutionTimeoutMs(normalized, options)
+  });
   const preflight = validateToolCallPreflight(registry, normalized);
   if (!preflight.ok) {
+    const errorDetails = captureErrorDiagnostics({ message: preflight.error, code: 'tool_preflight_failed' }, context('tool_preflight'));
     return {
       callId: normalized.id,
       name: normalized.name,
       ok: false,
       error: preflight.error,
-      preflight: true
+      preflight: true,
+      errorDetails,
+      output: { ok: false, error: preflight.error, errorDetails }
     };
   }
   try {
@@ -194,28 +207,31 @@ async function executeOne(registry, call, options: any = {}) {
     const rawOutput = await executeToolWithTimeout(registry, normalized, options);
     const executionEvidence = options.evidenceTracker?.after(normalized, rawOutput, before);
     const output = maybePersistToolResult(options.dataRoot, normalized.name, rawOutput, options.toolOutput || {});
+    const errorDetails = rawOutput?.ok === false && !rawOutput.approval_required
+      ? captureErrorDiagnostics(rawOutput, context('tool_result')) : null;
     return {
       callId: normalized.id,
       name: normalized.name,
       ok: true,
       executionEvidence,
-      output
+      output: errorDetails && output && typeof output === 'object' ? { ...output, ok: false, errorDetails } : output,
+      ...(errorDetails ? { errorDetails } : {})
     };
   } catch (err) {
-    const error = err?.message || String(err || 'tool_failed');
+    const errorDetails = captureErrorDiagnostics(err, context('tool_execution'));
+    const error = errorDetails.message;
     return {
       callId: normalized.id,
       name: normalized.name,
       ok: false,
       error,
+      errorDetails,
       output: {
+        ...Object.fromEntries(['code', 'stack', 'cause', 'command', 'cwd', 'path', 'syscall', 'exitCode', 'signal', 'timeoutMs', 'stdout', 'stderr']
+          .filter((key) => errorDetails[key] != null).map((key) => [key, errorDetails[key]])),
         ok: false,
         error,
-        ...Object.fromEntries(
-          ['code', 'stack', 'cause', 'command', 'cwd', 'path', 'syscall', 'exitCode', 'signal', 'timeoutMs', 'stdout', 'stderr']
-            .filter((key) => err?.[key] != null)
-            .map((key) => [key, typeof err[key] === 'object' ? String(err[key]) : err[key]])
-        )
+        errorDetails
       }
     };
   }
@@ -229,12 +245,22 @@ async function executeToolCalls(registry, calls, options: any = {}) {
     const maxConcurrency = Number.isFinite(requestedConcurrency)
       ? Math.max(1, Math.min(16, Math.floor(requestedConcurrency)))
       : 4;
-    const results = await executeWithConcurrency(rows, maxConcurrency, (call) => executeOne(registry, call, options));
+    const diagnosticContext = {
+      ...(options.diagnosticContext || {}), batchMode: 'parallel',
+      parallelCalls: rows.map((call) => ({ callId: call.id, tool: call.name }))
+    };
+    const results = await executeWithConcurrency(rows, maxConcurrency, (call) => executeOne(registry, call, { ...options, diagnosticContext }));
     return { parallel: true, results: enforceToolResultTurnBudget(options.dataRoot, results, options.toolOutput || {}) };
   }
   const results = [];
+  let previousExecution = options.diagnosticContext?.previousExecution || null;
   for (const call of rows) {
-    results.push(await executeOne(registry, call, options));
+    const result = await executeOne(registry, call, { ...options, diagnosticContext: {
+      ...(options.diagnosticContext || {}), batchMode: 'sequential', previousExecution
+    } });
+    results.push(result);
+    previousExecution = { functionName: 'registry.execute', tool: call.name, callId: call.id,
+      outcome: result.ok && result.output?.ok !== false ? 'completed' : 'failed', at: new Date().toISOString() };
     if (options.signal?.aborted) break;
   }
   return { parallel: false, results: enforceToolResultTurnBudget(options.dataRoot, results, options.toolOutput || {}) };

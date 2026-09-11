@@ -1,4 +1,5 @@
 const crypto = require('node:crypto');
+const { attachErrorDiagnostics, captureErrorDiagnostics, diagnosticInput, diagnosticExecutionContext, omitDiagnosticDetails } = require('../errorDiagnostics');
 const { requestToolChat } = require('./openAiToolClient');
 const { createAgenticToolRegistry, compactText } = require('./toolRegistry');
 const { shouldUseLongFormPlanning, runLongFormPlanner } = require('./longFormPlanner');
@@ -199,6 +200,7 @@ function normalizeQwenToolMessages(toolCall, result) {
 }
 
 function normalizeReplayToolMessages(toolCall, result, replayMode) {
+  result = omitDiagnosticDetails(result);
   if (replayMode === 'qwen_xml_fallback') return normalizeQwenToolMessages(toolCall, result);
   if (replayMode === 'json_fallback') return normalizeFallbackToolMessages(toolCall, result);
   return normalizeToolMessages(toolCall, result);
@@ -308,6 +310,7 @@ async function runAgenticLoop(options: any = {}) {
   const events = [];
   const emit = (event) => {
     const compact = {
+      at: new Date().toISOString(),
       ...event,
       output: event?.output && typeof event.output === 'object'
         ? {
@@ -322,6 +325,7 @@ async function runAgenticLoop(options: any = {}) {
     options.onEvent?.(compact);
   };
 
+  try {
   let messages = (Array.isArray(options.messages) ? options.messages : [])
     .map(sanitizeMessage)
     .filter(Boolean);
@@ -520,6 +524,12 @@ async function runAgenticLoop(options: any = {}) {
     for (const call of out.toolCalls) {
       assertNotAborted(signal);
       usedToolCount += 1;
+      const toolStartedAt = Date.now();
+      const toolContext = () => diagnosticExecutionContext(events, {
+        currentFunction: 'executeToolWithTimeout', callerFunction: 'runAgenticLoop', sourceFile: 'src/agentic/agenticLoop.ts',
+        phase: 'tool_execution', step, tool: call.name, callId: call.id, input: diagnosticInput(call.arguments),
+        elapsedMs: Date.now() - toolStartedAt, runId: options.runId || '', sessionId: options.sessionId || ''
+      });
       emit({ type: 'tool_start', step, tool: call.name, callId: call.id, input: call.arguments });
       try {
         const result = await executeToolWithTimeout(registry, call, signal, options.toolTimeoutMs, {
@@ -531,7 +541,9 @@ async function runAgenticLoop(options: any = {}) {
             step: Number(event.step || step) || step
           })
         });
-        emit({ type: 'tool_result', step, tool: call.name, callId: call.id, input: call.arguments, output: result });
+        const errorDetails = result?.ok === false && !result.approval_required ? captureErrorDiagnostics(result, toolContext()) : null;
+        emit({ type: 'tool_result', step, tool: call.name, callId: call.id, input: call.arguments,
+          output: result, ...(errorDetails ? { errorDetails } : {}) });
         if (call.name === 'todo') {
           const todoSnapshot = todoSnapshotFromValue(result);
           if (todoSnapshot) {
@@ -540,13 +552,10 @@ async function runAgenticLoop(options: any = {}) {
         }
         messages.push(normalizeReplayToolMessages(call, { ok: true, result }, out.replayMode));
       } catch (err) {
-        const message = err?.message || String(err || 'tool_failed');
-        const details = Object.fromEntries(
-          ['code', 'stack', 'cause', 'command', 'cwd', 'path', 'syscall', 'exitCode', 'signal', 'timeoutMs', 'stdout', 'stderr']
-            .filter((key) => err?.[key] != null)
-            .map((key) => [key, typeof err[key] === 'object' ? String(err[key]) : err[key]])
-        );
-        emit({ type: 'tool_result', step, tool: call.name, callId: call.id, input: call.arguments, output: { ok: false, error: message, ...details } });
+        const errorDetails = captureErrorDiagnostics(err, toolContext());
+        const message = errorDetails.message;
+        emit({ type: 'tool_result', step, tool: call.name, callId: call.id, input: call.arguments, errorDetails,
+          output: { ok: false, error: message, errorDetails } });
         messages.push(normalizeReplayToolMessages(call, { ok: false, error: message }, out.replayMode));
       }
     }
@@ -593,6 +602,12 @@ async function runAgenticLoop(options: any = {}) {
     events,
     messages
   };
+  } catch (error) {
+    throw attachErrorDiagnostics(error, diagnosticExecutionContext(events, {
+      currentFunction: 'runAgenticLoop', sourceFile: 'src/agentic/agenticLoop.ts', phase: 'agentic_loop',
+      runId: options.runId || '', threadId: options.threadId || '', sessionId: options.sessionId || '', model: runtime.model
+    }));
+  }
 }
 
 function createAgenticRunId() {

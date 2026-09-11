@@ -13,6 +13,7 @@ function resultDigest(tool, output) {
   const value = output && typeof output === 'object' ? { ...output } : output;
   if (value && typeof value === 'object') {
     delete value.executionEvidence;
+    delete value.errorDetails;
     if (['terminal', 'process'].includes(tool)) for (const key of ['durationMs', 'elapsedMs', 'updatedAt', 'lastActivityAt']) delete value[key];
   }
   return crypto.createHash('sha256').update(JSON.stringify(stableValue(value)) ?? '').digest('hex');

@@ -335,20 +335,9 @@ function serializeStreamErrorCause(cause, depth = 0) {
 }
 
 function agenticStreamErrorDetails(error, fallback = 'agentic_run_failed') {
-  const message = compactStreamErrorField(error?.message || error || fallback, 1000) || fallback;
-  const details: any = {
-    message,
-    name: compactStreamErrorField(error?.name, 120) || 'Error'
-  };
-  const code = compactStreamErrorField(error?.code, 240);
-  if (code) details.code = code;
-  const timeoutMs = Number(error?.timeoutMs || 0);
-  if (Number.isFinite(timeoutMs) && timeoutMs > 0) details.timeoutMs = timeoutMs;
-  const cause = serializeStreamErrorCause(error?.cause);
-  if (cause) details.cause = cause;
-  const stack = compactStreamErrorField(error?.stack, 3000);
-  if (stack) details.stack = stack;
-  return details;
+  return require('./errorDiagnostics').captureErrorDiagnostics(error || fallback, {
+    currentFunction: 'agenticStreamErrorDetails', sourceFile: 'src/ipc.ts', phase: 'ipc_error'
+  });
 }
 
 function createAgenticStreamErrorEvent(error, fallback = 'agentic_run_failed') {

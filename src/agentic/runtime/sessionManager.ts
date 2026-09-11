@@ -2,6 +2,7 @@ const crypto = require('node:crypto');
 const { PrivateAgentRuntime } = require('./privateAgentRuntime');
 const { isUpstreamInputTooLargeError } = require('./contextRecovery');
 const { isPrematureStreamEnd } = require('../../llmStreamErrors');
+const { captureErrorDiagnostics, diagnosticExecutionContext } = require('../../errorDiagnostics');
 const {
   getAgenticThread,
   listAgenticSessionMessages,
@@ -180,19 +181,25 @@ function unexpectedRetryEvent(err, attempt, delayMs, runtime) {
   const events = Array.isArray(runtime?.events) ? runtime.events : [];
   const step = events.reduce((max, event) => Math.max(max, Number(event?.step || 0) || 0), 0);
   const cause = compactRetryCause(err?.cause);
+  const errorDetails = captureErrorDiagnostics(err, diagnosticExecutionContext(events, {
+    currentFunction: 'AgenticSessionManager.runTurn', sourceFile: 'src/agentic/runtime/sessionManager.ts',
+    phase: 'runtime_retry', retryAttempt: attempt, retryDelayMs: delayMs
+  }));
   return {
     type: 'runtime_retry',
     step,
-    message,
+    message: errorDetails.message,
+    errorDetails,
     output: {
       ok: false,
       status: 'retrying',
       retrying: true,
-      error: message,
+      error: errorDetails.message,
       attempt,
       delayMs,
+      errorDetails,
       ...(code ? { code } : {}),
-      ...(cause ? { cause } : {})
+      ...(errorDetails.cause || cause ? { cause: errorDetails.cause || cause } : {})
     }
   };
 }
