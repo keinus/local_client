@@ -687,6 +687,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
       const segmentId = String(host.dataset.agenticSegmentId || '').trim();
       markdownViewer().renderMarkdown(host, {
         content,
+        showCopyButton: segmentKind === 'assistant',
         emptyText: '',
         messageKey: `agentic-${segmentKind}-${runId}${segmentId ? `-${segmentId}` : ''}`
       });

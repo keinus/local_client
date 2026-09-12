@@ -73,6 +73,9 @@ async function semanticSplitPlan({ body, ir, runtime, granularity = 'standard', 
   const warnings = [];
   let calls = 0;
   const usage = [];
+  // Some OpenAI-compatible servers accept text or json_schema, but reject
+  // json_object. Keep validating the returned JSON locally after retrying.
+  let responseFormat = profile.capabilities?.structuredOutput === true ? {type: 'json_object'} : undefined;
   async function planWindow(window, position, phase = '의미 단위 분석', originalSections = null) {
     checkAbort(signal);
     const payload = {
@@ -123,7 +126,7 @@ async function semanticSplitPlan({ body, ir, runtime, granularity = 'standard', 
           (invalid ? '\nYour previous plan failed validation (' + invalid + '). Return a corrected complete partition.' : '')}];
         const requestBody = buildChatBody({
           runtime, messages, temperature: 0.1, includeDefaultExtraBody: false,
-          responseFormat: profile.capabilities?.structuredOutput === true ? {type: 'json_object'} : undefined,
+          responseFormat,
           extraBody: {[profile.maxOutputTokensParam === 'max_completion_tokens' ? 'max_completion_tokens' : 'max_tokens']: 2048}
         });
         const result = await chatCompletion({
@@ -131,6 +134,11 @@ async function semanticSplitPlan({ body, ir, runtime, granularity = 'standard', 
           fetchImpl: runtime.fetchImpl, reasoningAsContent: false, timeoutCode: 'knowledge_llm_timeout'
         });
         if (!result.completion.ok) {
+          if ([400,422].includes(result.completion.status) && responseFormat &&
+              /response_format|json.?mode|structured.output/i.test(String(result.completion.errorText || ''))) {
+            responseFormat = undefined;
+            continue;
+          }
           const error: any = new Error('knowledge_llm_request');
           error.status = result.completion.status;
           error.contextLimit = [400,413,422].includes(error.status) &&

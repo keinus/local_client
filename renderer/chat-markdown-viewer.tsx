@@ -2056,6 +2056,11 @@ function renderMarkdownElement(payload, layoutTier) {
       messageKey={payload.messageKey}
       layoutTier={layoutTier}
     />
+    {payload.showCopyButton && String(payload.content || '').trim() ? (
+      <div className="message-footer">
+        <CopyButton text={payload.content} label="본문 복사" className="message-action message-copy-footer" />
+      </div>
+    ) : null}
     </KnowledgeAssetOwner.Provider>
   );
 }
@@ -2150,7 +2155,8 @@ function renderMarkdown(container, payload = {}) {
     emptyText: payload.emptyText,
     citations: payload.citations,
     messageKey: payload.messageKey,
-    assetOwner: payload.assetOwner
+    assetOwner: payload.assetOwner,
+    showCopyButton: payload.showCopyButton === true
   };
   applyResponsiveLayout(container);
   viewer.render({ preserveScroll: true });
