@@ -15,7 +15,7 @@ const {
 const { PrivateAgentRuntime } = require('../src/agentic/runtime/privateAgentRuntime');
 const { __test: providerTest } = require('../src/providerServer');
 const { chunkText } = require('../src/agentic/runtime/llmContextCompactor');
-const { estimateTextTokens } = require('../src/contextWindow/tokenEstimation');
+const { estimateTextTokens, estimateChatBodyTokens } = require('../src/contextWindow/tokenEstimation');
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -128,6 +128,16 @@ async function main() {
     'explicit per-model override should provide the hard context window'
   );
   const tokenBoundChunks = chunkText('한글 context chunk '.repeat(2000), 48000, 500);
+  assert(resolveAuthoritativeContextWindowTokens({
+    runtime: { model: 'selected', modelMeta: { id: 'selected', raw: { context_length: 65536 } } }
+  }) === 65536, 'stored provider metadata should retain authoritative context capacity');
+  assert(resolveAuthoritativeContextWindowTokens({
+    runtime: { model: 'selected', modelMeta: { id: 'selected', contextWindow: 66560, contextWindowSource: 'provider', raw: { max_context_length: 262144 } } }
+  }) === 66560, 'raw theoretical capacity must not override normalized provider capacity');
+  assert(resolveAuthoritativeContextWindowTokens({
+    runtime: { model: 'selected', modelMeta: { id: 'other', contextWindow: 4096, contextWindowSource: 'provider' } },
+    modelProfile: { id: 'other', limit: { context: 4096 }, contextWindowSource: 'provider' }
+  }) === 0, 'another model metadata/profile must not impose its context capacity');
   assert(tokenBoundChunks.length > 1, 'known context window should split LLM compactor input by tokens');
   assert(
     tokenBoundChunks.every((chunk) => estimateTextTokens(chunk) <= 500),
@@ -382,6 +392,58 @@ async function main() {
     preflightRuntime.messages.some((message) => message.content === 'LATEST_PREFLIGHT_USER_EXACT'),
     'token preflight must preserve latest user input exactly'
   );
+  let compactedRequestCount = 0;
+  await preflightRuntime.requestToolChatWithFallback({
+    runtime: { baseUrl: 'http://budget-fit.invalid/v1/chat/completions', model: 'known-context-model', modelMeta: { context_length: 4096 } },
+    messages: preflightRuntime.messages, tools: [], toolChoice: 'none', stream: true,
+    fetchImpl: async (_url, init: any = {}) => {
+      const body = JSON.parse(init.body);
+      compactedRequestCount += 1;
+      assert(estimateChatBodyTokens(body) <= 3072, 'wire request must fit after reserving output tokens');
+      assert(body.messages.some((message) => message.content === 'LATEST_PREFLIGHT_USER_EXACT'), 'wire request must retain the latest instruction');
+      return streamResponse('budgeted request accepted');
+    }
+  }, 1);
+  assert(compactedRequestCount === 1, 'successful budget compaction should send exactly one generation request');
+
+  const schemaRuntime = new PrivateAgentRuntime({ workspaceContext: { workspaceRoot: 'D:\\study\\local_client' } });
+  schemaRuntime.systemMessage = { role: 'system', content: 'system' };
+  schemaRuntime.messages = [{ role: 'user', content: 'Keep this instruction exactly.' }];
+  let schemaRequests = 0;
+  let schemaError: any;
+  try {
+    await schemaRuntime.requestToolChatWithFallback({
+      runtime: { baseUrl: 'http://schema-budget.invalid/v1/chat/completions', model: 'known-context-model', contextWindowTokens: 4096 },
+      messages: schemaRuntime.messages,
+      tools: [{ type: 'function', function: { name: 'large_schema', description: 'x'.repeat(20000), parameters: { type: 'object', properties: {} } } }],
+      toolChoice: 'auto', stream: true,
+      fetchImpl: async () => { schemaRequests += 1; return streamResponse('must not be requested'); }
+    }, 1);
+  } catch (error) { schemaError = error; }
+  assert(schemaError?.code === 'upstream_input_too_large_after_history_reset', 'irreducible schema budget must terminate through capacity recovery');
+  assert(schemaRequests === 0, 'schema overhead must be included before any model request');
+  assert(schemaRuntime.messages.some((message) => message.content === 'Keep this instruction exactly.'), 'budget rejection must not shorten the latest user input');
+
+  const longHistoryRuntime = new PrivateAgentRuntime({ workspaceContext: { workspaceRoot: 'D:\\study\\local_client' } });
+  const exactLongUser = `LONG_LATEST_BEGIN_${'q'.repeat(160000)}_LONG_LATEST_END`;
+  longHistoryRuntime.systemMessage = { role: 'system', content: 'system' };
+  longHistoryRuntime.messages = [
+    { role: 'assistant', content: 'old result '.repeat(40000) },
+    { role: 'user', content: exactLongUser }
+  ];
+  let longHistoryRequests = 0;
+  await longHistoryRuntime.requestToolChatWithFallback({
+    runtime: { baseUrl: 'http://long-history.invalid/v1/chat/completions', model: 'known-context-model', contextWindowTokens: 65536 },
+    messages: longHistoryRuntime.messages, tools: [], toolChoice: 'none', stream: true,
+    fetchImpl: async (_url, init: any = {}) => {
+      const body = JSON.parse(init.body);
+      longHistoryRequests += 1;
+      assert(estimateChatBodyTokens(body) <= 57344, 'long input must fit together with retained history and output reserve');
+      assert(body.messages.some((message) => message.content === exactLongUser), 'capacity recovery must preserve a latest input larger than the compaction character hint');
+      return streamResponse('long input with reduced history accepted');
+    }
+  }, 1);
+  assert(longHistoryRequests === 1, 'long latest input should reach the model once after reducing old history');
 
   const stalledPreflightRuntime = new PrivateAgentRuntime({
     workspaceContext: { workspaceRoot: 'D:\\study\\local_client' }

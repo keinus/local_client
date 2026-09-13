@@ -114,6 +114,8 @@ const suites = [
   electronScript('smoke-agentic-context-compression'),
   electronScript('smoke-agentic-context-policy'),
   electronScript('smoke-agentic-context-recovery'),
+  electronScript('smoke-agentic-long-input'),
+  electronScript('smoke-agentic-context-budget'),
   electronScript('smoke-agentic-delegation'),
   electronScript('smoke-agentic-qwen-profile'),
   electronScript('smoke-agentic-qwen-contract'),

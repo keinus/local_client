@@ -398,7 +398,7 @@ function isValidAgenticImageDataUrl(value) {
 function normalizeAgenticUserContentPart(part: any = {}, counters: any = {}) {
   if (!part || typeof part !== 'object') return null;
   if (part.type === 'text') {
-    const text = String(part.text || '').slice(0, 20000);
+    const text = String(part.text || '');
     return text ? { type: 'text', text } : null;
   }
   if (part.type === 'image_url') {
@@ -2257,7 +2257,9 @@ function registerIpc({
   ipcMain.handle('agentic:start-run', async (_event, payload) => {
     const p = asObject(payload);
     const workspaceId = asString(p, 'workspaceId', '', 160).trim();
-    const rawPrompt = asString(p, 'prompt', '', 20000).trim();
+    // The runtime budgets the complete model request. Do not reject or clip
+    // user instructions here using a separate character limit.
+    const rawPrompt = String(p.prompt ?? '').trim();
     const agenticCommand = resolveAgenticCommand(rawPrompt);
     const prompt = agenticCommand ? agenticCommand.prompt : rawPrompt;
     const agenticSkillNames = agenticCommand && Array.isArray(agenticCommand.skillNames)

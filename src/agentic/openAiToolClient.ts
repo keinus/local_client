@@ -7,6 +7,7 @@ const { formatPrompt } = require('../promptResources');
 const { textFromContentValue: extractTextContent } = require('../thinkingContent');
 const { isContextLengthExceeded } = require('../contextWindow/contextLengthError');
 const { normalizeAgenticTransportResponse, normalizeUsage } = require('./runtime/transport');
+const { estimateChatBodyTokens } = require('../contextWindow/tokenEstimation');
 const {
   formatQwenToolCalls,
   isQwenToolCallProfile,
@@ -545,6 +546,9 @@ function buildToolRequest(options: any = {}) {
     sessionId: options.sessionId
   });
   transformed.body.stream = true;
+  if (runtime.contextWindowProvider === 'lmstudio') {
+    transformed.body.stream_options = { include_usage: true };
+  }
   return {
     body: transformed.body,
     profile: transformed.profile,
@@ -687,6 +691,8 @@ async function requestToolChatOnce(options: any = {}) {
   return normalizeAgenticTransportResponse({
     payload,
     usage: completion.usage,
+    requestUsage: completion.usage,
+    requestEstimatedInputTokens: estimateChatBodyTokens(built.body),
     content: fallbackFinal || visibleContent,
     rawContent: content,
     reasoning: reasoningContent,

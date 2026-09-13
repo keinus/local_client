@@ -1,6 +1,8 @@
 const path = require('node:path');
 const {LIMITS, fail, boundedText} = require('./contracts');
 const escapeText = (text) => String(text).replace(/[\\`*_[\]<>!]/g, '\\$&');
+// Inverse of escapeText for model input; never rewrite the stored Source.
+const decodePdfMarkdownText = (text) => String(text).replace(/\\([\\`*_[\]<>!])/g, '$1');
 
 function intersects(a, b, gap = 8) {
   return a[0] <= b[2] + gap && a[2] + gap >= b[0] && a[1] <= b[3] + gap && a[3] + gap >= b[1];
@@ -179,4 +181,4 @@ async function parsePdf(bytes, saveImage) {
     }
   }
 }
-module.exports = {parsePdf, figureRegions};
+module.exports = {parsePdf, figureRegions, escapeText, decodePdfMarkdownText};

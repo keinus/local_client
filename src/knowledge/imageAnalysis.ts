@@ -22,8 +22,8 @@ function contextFor(body, image) {
 function explicitInputModalities(meta: any = {}) {
   return meta.inputModalities || meta.input_modalities || meta.raw?.architecture?.input_modalities || meta.modalities?.input;
 }
-async function analyzeImages({body, runtime, sourceContext, getImage, checkpoint, signal, onProgress, budget, maxRequestBytes}: any) {
-  const images = managedImages(body);
+async function analyzeImages({body, runtime, sourceContext, getImage, checkpoint, signal, onProgress, budget, maxRequestBytes, occurrenceIds}: any) {
+  const images = managedImages(body).filter((image) => !occurrenceIds || occurrenceIds.includes(image.occurrenceId));
   if (!images.length) return [];
   if (!runtime?.baseUrl || !runtime?.model) fail('knowledge_llm_not_configured');
   const profile = resolveOpenAiModelProfile(runtime.model,runtime.modelMeta,runtime.modelOverrides);

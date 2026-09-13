@@ -109,10 +109,17 @@ function buildContextCompressionEvent(input: any = {}) {
 
 function resolveAuthoritativeContextWindowTokens(input: any = {}) {
   const runtime = input.runtime && typeof input.runtime === 'object' ? input.runtime : {};
-  const modelMeta = runtime.modelMeta && typeof runtime.modelMeta === 'object'
+  const loaded = runtime.loadedContextModel === runtime.model ? Number(runtime.loadedContextWindowTokens) : 0;
+  const loadedLimit = Number.isSafeInteger(loaded) && loaded > 0 ? loaded : 0;
+  const limitToLoaded = (value) => loadedLimit ? Math.min(value, loadedLimit) : value;
+  const storedMeta = runtime.modelMeta && typeof runtime.modelMeta === 'object'
     ? runtime.modelMeta
     : input.modelMeta && typeof input.modelMeta === 'object' ? input.modelMeta : {};
   const modelId = String(runtime.model || input.model || '').trim();
+  const metadataModelId = String(storedMeta.id || storedMeta.model || storedMeta.raw?.id || '').trim();
+  // Desktop can select a different model from the one stored in Admin.
+  // Its metadata must not impose another model's context capacity.
+  const modelMeta = modelId && metadataModelId && modelId !== metadataModelId ? {} : storedMeta;
   const overrides = runtime.modelOverrides && typeof runtime.modelOverrides === 'object'
     ? runtime.modelOverrides
     : input.modelOverrides && typeof input.modelOverrides === 'object' ? input.modelOverrides : {};
@@ -131,32 +138,33 @@ function resolveAuthoritativeContextWindowTokens(input: any = {}) {
     modelOverride.contextWindow,
     modelOverride.context_window
   ];
-  const advertised = [
-    modelMeta.context_length,
-    modelMeta.context_window,
-    modelMeta.max_context_length,
-    modelMeta.max_input_tokens,
-    modelMeta.num_ctx,
-    modelMeta.num_context
-  ];
-  for (const candidate of [...configured, ...advertised]) {
-    const value = Number(candidate);
-    if (Number.isFinite(value) && value > 0) return Math.floor(value);
-  }
+  const contextKeys = ['context_length', 'context_window', 'max_context_length', 'max_input_tokens', 'num_ctx', 'num_context'];
+  const advertised = contextKeys.map((key) => modelMeta[key]);
   const modelMetaSource = String(modelMeta.contextWindowSource || modelMeta.context_window_source || '').trim();
   if (modelMetaSource === 'provider' || modelMetaSource === 'configured') {
-    const value = Number(modelMeta.contextWindow || modelMeta.contextWindowTokens);
+    advertised.push(modelMeta.contextWindow || modelMeta.contextWindowTokens);
+  }
+  // Raw provider fields are a fallback, not an override of normalized capacity.
+  advertised.push(...contextKeys.map((key) => modelMeta.raw?.[key]));
+  for (const candidate of configured) {
+    const value = Number(candidate);
+    if (Number.isFinite(value) && value > 0) return limitToLoaded(Math.floor(value));
+  }
+  if (loadedLimit) return loadedLimit;
+  for (const candidate of advertised) {
+    const value = Number(candidate);
     if (Number.isFinite(value) && value > 0) return Math.floor(value);
   }
   const profile = input.modelProfile && typeof input.modelProfile === 'object'
     ? input.modelProfile
     : runtime.modelProfile && typeof runtime.modelProfile === 'object' ? runtime.modelProfile : {};
   const source = String(profile.contextWindowSource || profile.context_window_source || '').trim();
-  if (source === 'provider' || source === 'configured') {
+  const profileModelId = String(profile.id || profile.rawId || '').trim();
+  if ((!modelId || !profileModelId || modelId === profileModelId) && (source === 'provider' || source === 'configured')) {
     const value = Number(profile.limit?.context || profile.contextWindow || profile.context_window);
-    if (Number.isFinite(value) && value > 0) return Math.floor(value);
+    if (Number.isFinite(value) && value > 0) return limitToLoaded(Math.floor(value));
   }
-  return 0;
+  return loadedLimit;
 }
 
 function terminalContextCapacityError(cause: any = {}) {

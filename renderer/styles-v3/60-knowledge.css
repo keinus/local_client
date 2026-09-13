@@ -9106,6 +9106,20 @@ application's existing surface/color tokens. */
   font-size: 0;
 }
 
+.knowledge-rich-document-meta > [hidden] {
+  display: none;
+}
+
+.knowledge-rich-title-preview {
+  margin: 0;
+  padding: 5px 0;
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: -.02em;
+  overflow-wrap: anywhere;
+}
+
 .knowledge-import-workspace input.knowledge-rich-wiki-title:not([type=checkbox]) {
   font-family: inherit;
   font-size: 26px;

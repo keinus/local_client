@@ -28,6 +28,7 @@ function createModelService({
         ? Number(modelMeta.contextWindow)
         : null,
       contextWindowSource: String(modelMeta.contextWindowSource || '').trim() || 'unknown',
+      contextWindowProvider: String(modelMeta.contextWindowProvider || '').trim(),
       maxOutputTokens: Number.isFinite(Number(modelMeta.maxOutputTokens)) ? Number(modelMeta.maxOutputTokens) : null,
       supportedParameters: Array.isArray(modelMeta.supportedParameters) ? modelMeta.supportedParameters : [],
       inputModalities: Array.isArray(modelMeta.inputModalities) ? modelMeta.inputModalities : [],
@@ -67,6 +68,7 @@ function createModelService({
         ? Number(row.contextWindow)
         : null,
       contextWindowSource: String(row.contextWindowSource || '').trim() || 'unknown',
+      contextWindowProvider: String(row.contextWindowProvider || '').trim(),
       maxOutputTokens: Number.isFinite(Number(row.maxOutputTokens)) ? Number(row.maxOutputTokens) : null,
       supportedParameters: Array.isArray(row.supportedParameters) ? row.supportedParameters.map((item) => String(item || '').trim()).filter(Boolean) : [],
       inputModalities: Array.isArray(row.inputModalities) ? row.inputModalities.map((item) => String(item || '').trim()).filter(Boolean) : [],

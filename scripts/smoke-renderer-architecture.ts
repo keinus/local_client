@@ -704,7 +704,7 @@ const phase6FactoryContracts = [
     relativePath: 'renderer/features/agentic/transcript.ts',
     factoryName: 'createAgenticTranscript',
     members: [
-      'canonicalAgenticCommandName', 'agenticCommandToken', 'agenticCommandFromPrompt',
+      'canonicalAgenticCommandName', 'agenticCommandOptions', 'agenticCommandToken', 'agenticCommandFromPrompt',
       'normalizeAgenticCommandForDisplay', 'agenticCommandFromRun',
       'agenticRunDisplayPrompt', 'renderAgenticCommandBadge', 'agenticRunTitle',
       'agenticRunTimeLabel', 'agenticRunIdValue', 'agenticRunThreadId',
@@ -812,7 +812,7 @@ const phase6FactoryContracts = [
 ];
 
 const phase6DependencyContracts = [
-  ['renderer/features/agentic/transcript.ts', []],
+  ['renderer/features/agentic/transcript.ts', ['../../../src/agentic/skillCommand']],
   ['renderer/features/agentic/transcript-view.ts', []],
   ['renderer/features/agentic/git.ts', []],
   ['renderer/features/agentic/workspace.ts', []],
@@ -823,7 +823,7 @@ const phase6DependencyContracts = [
   ['renderer/features/agentic/events.ts', []],
   ['renderer/features/agentic/smoke-hook.ts', []],
   ['renderer/features/agentic/index.ts', [
-    './events', './git', './history-view', './run-controller', './smoke-hook', './ssh-connection-sheet',
+    './events', './git', './history-view', './run-controller', './slash-picker', './smoke-hook', './ssh-connection-sheet',
     './transcript', './transcript-view', './run-workspace-view', './view', './workspace', './composer-state'
   ]]
 ];
@@ -1925,8 +1925,13 @@ function assertPhase6DependencyDirection(sources) {
         const normalized = path.posix.normalize(
           path.posix.join(path.posix.dirname(relativePath), request)
         );
+        const isSharedSkillCommand = [
+          'renderer/features/agentic/transcript.ts',
+          'renderer/features/agentic/slash-picker.ts'
+        ].includes(relativePath) && normalized === 'src/agentic/skillCommand';
         return !normalized.startsWith('renderer/features/agentic/')
-          && !normalized.startsWith('renderer/shared/');
+          && !normalized.startsWith('renderer/shared/')
+          && !isSharedSkillCommand;
       });
       assert(
         invalidRequests.length === 0,

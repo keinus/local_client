@@ -41,6 +41,12 @@ const ERROR_LABELS = {
   knowledge_atomic_block_too_large: '나눌 수 없는 문단·표·코드가 모델 또는 페이지 한도를 넘습니다. 원본에 문단 경계를 추가한 뒤 다시 가져오거나 Source만 저장하세요.',
   knowledge_plan_validation_failed: '모델의 분할 결과가 원문 범위를 충족하지 못했습니다. 다시 시도하세요.',
   knowledge_call_budget_exhausted: '이번 실행의 LLM 호출 한도에 도달했습니다. 다시 시작하면 저장된 분석 결과부터 이어집니다.',
+  knowledge_review_quote_mismatch: '모델이 인용한 내용이 원문과 일치하지 않아 생성을 멈췄습니다. 원문은 보관되어 있으며 이어서 진행하면 해당 단계를 다시 검토합니다.',
+  knowledge_boundary_evidence: '분할 지점 양쪽의 원문 근거를 확인하지 못했습니다. 이어서 진행해 분할 검토를 다시 시도하세요.',
+  knowledge_outline_missing: '모델의 문서 구성에서 일부 원문이 빠져 생성을 멈췄습니다. 이어서 진행하면 누락 범위를 포함해 다시 구성합니다.',
+  knowledge_composition_missing: '모델의 Wiki 구성에 배정되지 않은 원문이 있습니다. 이어서 진행하면 누락 범위를 다시 검토합니다.',
+  knowledge_source_review_required: '모델의 수정안을 검증할 수 있는 형식으로 받지 못했습니다. 이어서 진행하면 해당 검토를 다시 시도합니다.',
+  knowledge_metadata_context: '제목과 요약을 작성하는 데 필요한 본문이 모델 입력 한도를 넘었습니다. 입력 한도가 더 큰 모델을 선택해 다시 생성하세요.',
   knowledge_revision_conflict: '다른 작업에서 초안이 변경되었습니다. 다시 열어 최신 내용을 확인하세요.',
   knowledge_source_changed: '원문이 변경되거나 삭제되어 저장을 중단했습니다. 변경된 원문으로 새로 가져오세요.',
   knowledge_destination_exists: '같은 경로의 Wiki가 이미 있습니다. 초안의 저장 경로를 변경하세요.',
@@ -228,7 +234,7 @@ function createKnowledgeRichImport(dependencies: any = {}) {
   }
   function desiredSourceKey() {
     const item = session?.state === 'reviewing' && sourceScope === 'item' ? currentItem() : null;
-    return [session?.id,session?.snapshotId || session?.revision,item?.id,item?.first,item?.last,sourceScope].join(':');
+    return [session?.id,session?.snapshotId || session?.revision,item?.id,item?.first,item?.last,JSON.stringify(item?.sourceRanges || []),sourceScope].join(':');
   }
   async function loadSource(offset = 0) {
     if (!session || (!session.snapshotId && !session.draft?.body)) return;

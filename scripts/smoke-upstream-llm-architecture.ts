@@ -43,6 +43,7 @@ function main() {
   const allowedTransportFiles = new Set([
     'ipc.ts',
     'localHttpJsonClient.ts',
+    'lmStudioContext.ts', // GET-only model metadata; completion requests still use the singleton.
     'longLivedFetch.ts',
     'upstreamLlmClient.ts'
   ]);

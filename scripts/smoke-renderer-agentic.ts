@@ -44,7 +44,7 @@ const AGENTIC_AUXILIARY_EXPORTS = Object.freeze({
 
 const AGENTIC_FACTORY_MEMBERS = Object.freeze({
   transcript: [
-    'canonicalAgenticCommandName', 'agenticCommandToken', 'agenticCommandFromPrompt',
+    'canonicalAgenticCommandName', 'agenticCommandOptions', 'agenticCommandToken', 'agenticCommandFromPrompt',
     'normalizeAgenticCommandForDisplay', 'agenticCommandFromRun',
     'agenticRunDisplayPrompt', 'renderAgenticCommandBadge',
     'agenticRunTitle', 'agenticRunTimeLabel', 'agenticRunIdValue',

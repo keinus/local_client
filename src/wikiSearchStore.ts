@@ -132,7 +132,9 @@ async function openWikiSearchDb(dataRoot, options: any = {}) {
   if (options.create === true) fs.mkdirSync(key, { recursive: true });
   if (!fs.existsSync(key)) return null;
   const promise = support.lanceOk
-    ? loadLance().module.connect(key).catch((err) => {
+    // Import/index workers commit through another connection/process. Cached
+    // reader handles must observe those versions without restarting the app.
+    ? loadLance().module.connect(key, {readConsistencyInterval:0}).catch((err) => {
         connectionCache.delete(key);
         throw err;
       })

@@ -59,7 +59,11 @@ function normalizeAgenticTransportResponse(input: any = {}) {
     requestBodyWarnings: Array.isArray(input.requestBodyWarnings) ? input.requestBodyWarnings : [],
     reasoning: String(input.reasoning || input.reasoningText || ''),
     partialStreamState: input.partialStreamState && typeof input.partialStreamState === 'object' ? input.partialStreamState : null,
-    usage: normalizeUsage(payload || {}, input.usage)
+    usage: normalizeUsage(payload || {}, input.usage),
+    // Internal repair attempts can accumulate billing usage. Context occupancy
+    // and estimator calibration must use only the final physical request.
+    requestUsage: normalizeUsage({}, input.requestUsage || input.usage || payload?.usage),
+    requestEstimatedInputTokens: Math.max(0, Number(input.requestEstimatedInputTokens) || 0)
   };
 }
 

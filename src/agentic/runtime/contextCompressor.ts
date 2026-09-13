@@ -286,6 +286,10 @@ function compactTailMessages(messages, maxChars) {
   const perMessage = Math.max(400, Math.floor(budget / Math.max(1, rows.length)));
   return rows.map((message) => {
     if (!message || typeof message !== 'object') return message;
+    if (message.reasoning_content || message.reasoning) {
+      message = { ...message, reasoning_content: compactTextBalanced(message.reasoning_content || message.reasoning, Math.max(200, Math.floor(perMessage * 0.25))) };
+      delete message.reasoning;
+    }
     const role = String(message.role || '');
     if (role === 'user' && Array.isArray(message.content)) {
       // The current multimodal turn cannot be semantically compressed. Preserve it
@@ -385,9 +389,10 @@ function compactMessagesForContinuation(messages, options: any = {}) {
   })();
   const earlier = rows.slice(0, latestUserIndex);
   const rawTail = rows.slice(latestUserIndex);
-  const retainedTailBudget = Math.max(800, Math.floor(maxChars * 0.32));
+  const protectedUserChars = options.preserveLatestUser === true && rawTail[0]?.role === 'user' ? messageBudgetChars(rawTail[0]) : 0;
+  const retainedTailBudget = protectedUserChars + Math.max(800, Math.floor(maxChars * 0.32));
   const retainedTail = retainTailAtomically(rawTail, retainedTailBudget);
-  if (rawTail[0] && messageBudgetChars(rawTail[0]) > maxChars) {
+  if (!protectedUserChars && rawTail[0] && messageBudgetChars(rawTail[0]) > maxChars) {
     return { rejected: true, summary: '', summaryChars: 0, boundaryMessage: null, retainedTail: rawTail, messages: rows,
       sourceMessageCount: rows.length, retainedTailCount: rawTail.length, toolPairsPruned: source.metadata,
       metadata: { rejected: true, reason: 'latest_user_exceeds_compaction_budget', retained_tail_count: rawTail.length, max_chars: maxChars, latest_user_chars: messageBudgetChars(rawTail[0]) } };
@@ -395,7 +400,7 @@ function compactMessagesForContinuation(messages, options: any = {}) {
   const retainedTailChars = retainedTail.reduce((sum, message) => sum + messageBudgetChars(message), 0);
   const joined = earlier.map((message) => compactMessageForSummary(message)).join('\n\n');
   const boundaryPrefixChars = buildBoundaryContent({ summary: 'x' }).length - 1;
-  const summaryBudget = Math.max(0, maxChars - retainedTailChars - boundaryPrefixChars);
+  const summaryBudget = Math.max(0, maxChars + protectedUserChars - retainedTailChars - boundaryPrefixChars);
   const summary = joined && summaryBudget >= 200
     ? compactTextBalanced(joined, summaryBudget)
     : '';

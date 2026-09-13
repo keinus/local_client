@@ -23,6 +23,14 @@ const ALLOWED_EXTERNAL_RENDERER_DEPENDENCIES: Array<{
   {
     sourcePath: 'renderer/features/chat/view.ts',
     targetPath: 'src/chatRequestPolicy.ts'
+  },
+  {
+    sourcePath: 'renderer/features/agentic/transcript.ts',
+    targetPath: 'src/agentic/skillCommand.ts'
+  },
+  {
+    sourcePath: 'renderer/features/agentic/slash-picker.ts',
+    targetPath: 'src/agentic/skillCommand.ts'
   }
 ];
 

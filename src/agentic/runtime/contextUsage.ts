@@ -1,7 +1,8 @@
 const { estimateChatBodyTokens, estimateMessageTokens, estimateTextTokens } = require('../../contextWindow/tokenEstimation');
 const { persistTextResult } = require('../toolOutput');
+const { inputTokenScale, estimateBudgetInputTokens } = require('./contextBudget');
 
-function requestContextUsage(body: any = {}, contextWindowTokens = 0) {
+function requestContextUsage(body: any = {}, contextWindowTokens = 0, runtime: any = null) {
   const messages = Array.isArray(body.messages) ? body.messages : [];
   const byRole = { system: 0, user: 0, assistant: 0, tool: 0 };
   for (const message of messages) if (Object.hasOwn(byRole, message.role)) byRole[message.role] += estimateMessageTokens(message);
@@ -9,18 +10,24 @@ function requestContextUsage(body: any = {}, contextWindowTokens = 0) {
   const skillStart = system.indexOf('## Available Skills\n');
   const skillEnd = system.indexOf('## Project Context\n', Math.max(0, skillStart));
   const tools = Array.isArray(body.tools) ? body.tools : [];
-  const estimatedInputTokens = estimateChatBodyTokens(body);
+  const scale = runtime ? inputTokenScale(runtime) : 1;
+  for (const role of Object.keys(byRole)) byRole[role] = Math.ceil(byRole[role] * scale);
+  const unadjustedInputTokens = estimateChatBodyTokens(body);
+  const estimatedInputTokens = runtime ? estimateBudgetInputTokens(body, runtime) : unadjustedInputTokens;
   return {
     estimatedInputTokens,
     estimatedMessageTokensByRole: byRole,
-    estimatedSkillGuidanceTokens: skillStart < 0 ? 0 : estimateTextTokens(system.slice(skillStart, skillEnd < 0 ? undefined : skillEnd)),
-    estimatedToolSchemaTokens: tools.length ? Math.ceil(JSON.stringify(tools).length / 4) + 8 : 0,
+    estimatedSkillGuidanceTokens: skillStart < 0 ? 0 : Math.ceil(estimateTextTokens(system.slice(skillStart, skillEnd < 0 ? undefined : skillEnd)) * scale),
+    estimatedToolSchemaTokens: tools.length ? Math.ceil((Math.ceil(JSON.stringify(tools).length / 4) + 8) * scale) : 0,
     visibleToolCount: tools.length,
     visibleMcpToolCount: tools.filter((tool) => String(tool.function?.name || '').startsWith('mcp__')).length,
     contextWindowTokens: contextWindowTokens || null,
     contextWindowKnown: contextWindowTokens > 0,
     estimatedInputRatio: contextWindowTokens > 0 ? estimatedInputTokens / contextWindowTokens : null,
-    estimateMethod: 'local_heuristic'
+    estimateMethod: runtime ? runtime.agenticUsageCalibrated ? 'provider_calibrated_heuristic' : 'conservative_heuristic' : 'local_heuristic',
+    unadjustedInputTokens,
+    inputTokenScale: runtime ? inputTokenScale(runtime) : 1,
+    contextWindowSource: runtime?.contextWindowProvider || (contextWindowTokens ? 'provider_or_configured' : 'unknown')
   };
 }
 

@@ -5,6 +5,7 @@ const {
 const { parseJsonSafe } = require('./jsonParsing');
 const { normalizeBaseUrl } = require('./urlUtils');
 const { joinBaseUrlAndApiPath, normalizeApiPaths, replacePathSuffix } = require('./apiPaths');
+const { fetchLmStudioModels, loadedModelContext } = require('./lmStudioContext');
 
 function buildModelCatalogUrls(baseUrl, apiPaths) {
   const normalized = normalizeBaseUrl(baseUrl);
@@ -301,6 +302,14 @@ async function fetchModelCatalog({ baseUrl, token, timeoutMs = 60000, fetchImpl 
 
       const models = normalizeModelRows(payload);
       if (models.length) {
+        const loaded = await fetchLmStudioModels({ baseUrl, token }, { fetchImpl, signal: controller.signal });
+        for (const model of models) {
+          const context = loadedModelContext(loaded, model.id);
+          if (!context) continue;
+          model.contextWindow = context.contextWindowTokens;
+          model.contextWindowSource = 'provider';
+          model.contextWindowProvider = 'lmstudio';
+        }
         return { models, sourceUrl: url, payload };
       }
       if (!emptyResult) {

@@ -35,8 +35,8 @@ function main() {
 
   const preBlock = functionBody(viewer, 'MarkdownPre');
   const codeToolbar = firstBlock(preBlock, '<div className="markdown-code-toolbar">', '<pre className="markdown-pre">');
-  assert(!codeToolbar.includes('<CopyButton'), 'code block toolbar should not contain the copy button');
-  assert(/<pre className="markdown-pre">\{children\}<\/pre>\s*<div className="markdown-code-footer">[\s\S]*<CopyButton text=\{codeText\} \/>/s.test(preBlock), 'code block copy button should render below the code content');
+  assert(/\{display \? <div className="markdown-code-actions">[\s\S]*<CopyButton text=\{codeText\} label="복사" \/>/s.test(codeToolbar), 'display code blocks should offer copying in their toolbar');
+  assert(/<pre className="markdown-pre">\{children\}<\/pre>\s*\{!display \? <div className="markdown-code-footer">[\s\S]*<CopyButton text=\{codeText\} \/>/s.test(preBlock), 'plain code blocks should offer copying below the code content');
 
   const messageBlock = functionBody(viewer, 'MessageCard');
   assert(
@@ -45,6 +45,9 @@ function main() {
   );
   assert(!messageBlock.includes('Copy body'), 'message body copy label should be Korean');
   assert(messageBlock.includes("role === 'user' ? '나' : 'Assistant'"), 'user message role should use the approved Korean label');
+
+  const markdownElement = functionBody(viewer, 'renderMarkdownElement');
+  assert(/payload\.showCopyButton && String\(payload\.content \|\| ''\)\.trim\(\)[\s\S]*<div className="message-footer">\s*<CopyButton text=\{payload.content\}/s.test(markdownElement), 'standalone assistant Markdown should offer body copying when requested and nonempty');
 
   assert(styles.includes('.markdown-code-footer'), 'styles should define the code footer');
   assert(/\.markdown-code-footer\s*\{[\s\S]*justify-content:\s*flex-end/.test(styles), 'code footer should align copy button to the bottom right');

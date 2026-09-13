@@ -9,6 +9,9 @@ const { isMcpEnabled, mcpProviderToolName } = require('../mcpManager');
 const { buildAgenticSystemPrompt, buildCoreAgenticInstructions, replaceSkillGuidance } = require('../promptBuilder');
 const { savePromptSnapshot } = require('../promptSnapshotStore');
 const { requestContextUsage, boundHistoricalToolResults } = require('./contextUsage');
+const { estimateBudgetInputTokens, inputTokenScale, calibratedInputTokenScale, truncationContextPressure } = require('./contextBudget');
+const { fetchLmStudioModels, loadedModelContext, lmStudioModelsUrl } = require('../../lmStudioContext');
+const { resolveOpenAiModelProfile } = require('../../openAiModelProfile');
 const { normalizeUsage } = require('./transport');
 const { readSkillContent } = require('../skillStore');
 const {
@@ -83,6 +86,7 @@ const {
 } = require('../imageArtifacts');
 const { getContextLengthExceededInfo } = require('../../contextWindow/contextLengthError');
 const { estimateChatBodyTokens } = require('../../contextWindow/tokenEstimation');
+const { contextWindowTooLargeError } = require('../../contextWindow/requestPreflight');
 const { createIterationBudget, createSharedToolBudget, normalizeStepLimit } = require('./iterationBudget');
 const { captureUserConstraints, constraintsForMissingHistory } = require('./activeConstraints');
 const {
@@ -495,6 +499,25 @@ function estimateJsonUtf8Bytes(value) {
   }
 }
 
+function agenticRequestContextBudget(options: any = {}, params: any = {}, body = agenticRequestEstimateBody(options, params)) {
+  const contextWindowTokens = resolveAuthoritativeContextWindowTokens({
+    runtime: params.runtime || options.runtime,
+    modelProfile: params.profile || options.modelProfile
+  });
+  if (!contextWindowTokens) return null;
+  const requestedOutputTokens = Number(body.max_completion_tokens ?? body.max_tokens ?? params.maxTokens ?? params.max_tokens);
+  const outputReserveTokens = Math.max(1024, Math.min(
+    Math.floor(contextWindowTokens * 0.25),
+    requestedOutputTokens > 0 ? requestedOutputTokens : 8192
+  ));
+  return {
+    contextWindowTokens,
+    estimatedInputTokens: estimateBudgetInputTokens(body, params.runtime || options.runtime),
+    outputReserveTokens,
+    thresholds: { hard: Math.max(1, contextWindowTokens - outputReserveTokens) }
+  };
+}
+
 function contextCompressionMaxCharsForTokenBudget(messages, estimatedTokens, targetTokens) {
   const rows = Array.isArray(messages) ? messages : [];
   const totalChars = rows.reduce((sum, message) => sum + messageContentText(message?.content).length, 0);
@@ -711,6 +734,9 @@ class PrivateAgentRuntime {
   sharedToolBudget: any;
   activeConstraints: any[];
   usageTotals: any;
+  providerContextCache = new Map();
+  providerTokenScales = new Map();
+  lastModelRequest: any = null;
 
   constructor(options: any = {}) {
     this.options = options;
@@ -2697,7 +2723,8 @@ class PrivateAgentRuntime {
       }));
     }
     const compacted = compactMessagesForContinuation(this.messages, {
-      maxChars: Math.max(1000, Math.min(60000, Math.floor(threshold * 0.75)))
+      maxChars: Math.max(1000, Math.min(60000, Math.floor(threshold * 0.75))),
+      preserveLatestUser: true
     });
     const previousSystem = this.systemMessage || { role: 'system', content: '' };
     const system = {
@@ -2826,24 +2853,17 @@ class PrivateAgentRuntime {
     };
     if (!contextWindowTokens) return params;
     for (let attempt = 0; attempt < MAX_PREFLIGHT_CONTEXT_COMPRESSIONS; attempt += 1) {
-      const estimateBody = agenticRequestEstimateBody(this.options, params);
-      const estimatedTokens = estimateChatBodyTokens(estimateBody);
-      const outputReserveTokens = Math.max(
-        1024,
-        Math.min(
-          Math.floor(contextWindowTokens * 0.25),
-          Number(params.maxTokens || params.max_tokens || 8192)
-        )
-      );
-      const targetTokens = Math.max(1, contextWindowTokens - outputReserveTokens);
+      const budget = agenticRequestContextBudget(this.options, params);
+      const estimatedTokens = budget.estimatedInputTokens;
+      const targetTokens = budget.thresholds.hard;
       if (estimatedTokens <= targetTokens) return params;
       if (previousEstimatedTokens - estimatedTokens < MIN_PREFLIGHT_COMPRESSION_PROGRESS_TOKENS) return params;
       previousEstimatedTokens = estimatedTokens;
-      const maxChars = contextCompressionMaxCharsForTokenBudget(
+      const maxChars = Math.min(12000, contextCompressionMaxCharsForTokenBudget(
         params.messages || this.messages,
         estimatedTokens,
         targetTokens
-      );
+      ));
       const compressed = this.maybeCompressContext(this.options, step, {
         force: true,
         allowRepeated: true,
@@ -3012,7 +3032,92 @@ class PrivateAgentRuntime {
     try { addAgenticSessionUsage(this.options.dataRoot, this.sessionId, usage); } catch { /* Usage persistence must not hide a successful model result. */ }
   }
 
+  providerContextKey(runtime: any = {}) {
+    return crypto.createHash('sha256').update(JSON.stringify([runtime.baseUrl, runtime.model, runtime.token || ''])).digest('hex');
+  }
+
+  async prepareProviderContext(runtime: any = {}, params: any = {}) {
+    const key = this.providerContextKey(runtime);
+    let prepared = { ...runtime };
+    if (lmStudioModelsUrl(runtime)) {
+      let cached = this.providerContextCache.get(key);
+      if (!cached || cached.expires <= Date.now()) {
+        const payload = await fetchLmStudioModels(runtime, { signal: params.signal, fetchImpl: params.fetchImpl });
+        cached = { payload, expires: Date.now() + (payload ? 5000 : 60000) };
+        this.providerContextCache.set(key, cached);
+      }
+      const context = loadedModelContext(cached.payload, runtime.model);
+      if (context) prepared = { ...prepared, contextWindowProvider: 'lmstudio', loadedContextModel: runtime.model,
+        loadedContextWindowTokens: context.contextWindowTokens, loadedInstanceIds: context.instanceIds };
+    }
+    const scale = this.providerTokenScales.get(key);
+    return { ...prepared, agenticInputTokenScale: scale || inputTokenScale(runtime), agenticUsageCalibrated: Boolean(scale) };
+  }
+
+  async recoverTruncatedContext(response, step) {
+    const request = this.lastModelRequest;
+    if (!request) return false;
+    if (lmStudioModelsUrl(request.params.runtime)) {
+      this.providerContextCache.delete(this.providerContextKey(request.params.runtime));
+    }
+    request.params.runtime = await this.prepareProviderContext(request.params.runtime, request.params);
+    request.budget = agenticRequestContextBudget(this.options, request.params);
+    const usage = normalizeUsage({}, response.requestUsage || response.usage || {});
+    const budget = request.budget;
+    if (!truncationContextPressure({ ...budget, usage,
+      repeated: Number(this.recoveryReasonCounts.get('truncation') || 0) > 0,
+      reasoningOnly: !String(response.content || '').trim() && Boolean(response.reasoning)
+    })) return false;
+    const beforeBody = request.body || agenticRequestEstimateBody(this.options, request.params);
+    const beforeTokens = estimateChatBodyTokens(beforeBody);
+    const reasoning = String(response.reasoning || '').trim();
+    const note = reasoning ? {
+      role: 'assistant', agenticInternal: 'context_summary',
+      content: '[Unfinished working notes from an interrupted response; these are not verified results.]\n'
+        + 'Continue from this point with the next concrete tool action. Do not restart the entire analysis. The latest user instructions remain authoritative.\n\n'
+        + reasoning.slice(-4000)
+    } : null;
+    const recovery = { role: 'user', content: recoveryInstruction('truncation'), agenticInternal: 'recovery' };
+    const continuation = (messages) => {
+      const rows = messages.filter(message => (message.agenticInternal || message.agentic_internal) !== 'recovery');
+      return [...rows, ...(note ? [note] : []), recovery];
+    };
+    const bodyFor = (messages) => agenticRequestEstimateBody(this.options, {
+      ...request.params, messages: this.requestMessagesForHistory(messages, request.params)
+    });
+    // The generated reasoning can fill the window while the input still has
+    // ample room. Keep its endpoint so a fresh request can finish the thought.
+    const withNote = continuation(this.messages);
+    if (note && budget && estimateBudgetInputTokens(bodyFor(withNote), request.params.runtime) <= budget.thresholds.hard) {
+      this.pushMessage(note);
+      this.emit({ type: 'reasoning_continuation', step, output: { retainedChars: note.content.length, reason: 'truncation_context_pressure' } });
+      return true;
+    }
+    const candidates = [
+      { strategy: 'deterministic', compacted: compactMessagesForContinuation(this.messages, { maxChars: 9000, preserveLatestUser: true }) },
+      { strategy: 'history_reset', compacted: buildMinimalContinuationMessages(this.messages, { artifactTargets: this.artifactTargets }) }
+    ];
+    for (const { strategy, compacted } of candidates) {
+      const messages = continuation(compacted.messages);
+      const body = bodyFor(messages);
+      // Include the instruction that recover() will add below in this check.
+      // Removing it during compaction and then adding it back is not progress.
+      if (beforeTokens - estimateChatBodyTokens(body) < MIN_ACCEPTED_COMPRESSION_PROGRESS_TOKENS) continue;
+      if (budget && estimateBudgetInputTokens(body, request.params.runtime) > budget.thresholds.hard) continue;
+      if (this.applyCapacityCompaction({ ...compacted, messages }, step, {
+        strategy, reason: 'truncation_context_pressure', requestParams: request.params
+      })) return true;
+    }
+    // No smaller continuation exists. Sending the same saturated prompt again
+    // cannot create output space; surface the capacity error immediately.
+    // Without a known capacity this may instead be an output cap. Keep the
+    // bounded generic truncation recovery; do not invent an input-limit error.
+    if (!budget) return false;
+    throw terminalContextCapacityError(new Error('truncation_context_pressure_without_compaction_progress'));
+  }
+
   async requestToolChatWithFallback(params: any = {}, step = 0) {
+    params = { ...params, runtime: await this.prepareProviderContext(params.runtime || this.options.runtime, params) };
     const originalMessages = sanitizeHistoryMessages(this.messages);
     params = this.preflightCompressContextForRequest(params, step);
     const primary = params.runtime && typeof params.runtime === 'object' ? params.runtime : {};
@@ -3021,11 +3126,19 @@ class PrivateAgentRuntime {
       : Array.isArray(primary.fallbackProviders) ? primary.fallbackProviders : [];
     const runtimes = [primary, ...fallbacks.filter((item) => item && typeof item === 'object')];
     const requestCandidate = async (candidate, requestParams = params) => {
+      candidate = await this.prepareProviderContext(candidate, requestParams);
+      requestParams = { ...requestParams, runtime: candidate };
       const requestBody = agenticRequestEstimateBody(this.options, { ...requestParams, runtime: candidate });
+      const budget = agenticRequestContextBudget(this.options, requestParams, requestBody);
       this.emit({ type: 'context_usage', step, output: requestContextUsage(requestBody,
-        resolveAuthoritativeContextWindowTokens({ runtime: candidate, modelProfile: requestParams.profile })) });
+        resolveAuthoritativeContextWindowTokens({ runtime: candidate, modelProfile: requestParams.profile }), candidate) });
       let response;
       try {
+        // Recheck every candidate, including recovery requests. A failed or
+        // insufficient compaction must not send an oversized request anyway.
+        if (budget && budget.estimatedInputTokens > budget.thresholds.hard) {
+          throw contextWindowTooLargeError(budget);
+        }
         response = await requestToolChat({ ...requestParams, ragConfig: undefined, runtime: candidate });
       } catch (error) {
         throw attachErrorDiagnostics(error, diagnosticExecutionContext(this.events, {
@@ -3035,6 +3148,13 @@ class PrivateAgentRuntime {
           runId: this.options.runId || this.options.requestId || '', threadId: this.options.threadId || '',
           workspaceId: this.options.workspaceContext?.workspaceId || ''
         }));
+      }
+      this.lastModelRequest = { params: requestParams, budget, body: requestBody };
+      const usage = normalizeUsage({}, response.requestUsage || response.usage || {});
+      if (usage.available && usage.inputTokens > 0) {
+        this.providerTokenScales.set(this.providerContextKey(candidate), calibratedInputTokenScale(
+          inputTokenScale(candidate), response.requestEstimatedInputTokens || estimateChatBodyTokens(requestBody), usage.inputTokens
+        ));
       }
       this.recordModelUsage(response, step);
       return response;
@@ -3066,6 +3186,17 @@ class PrivateAgentRuntime {
           ...runtimes[index],
           model: runtimes[index].model || primary.model
         };
+        let candidateParams = params;
+        if (candidate.baseUrl !== primary.baseUrl || candidate.model !== primary.model) {
+          // Learned capacity/capabilities belong to one route. A backup may
+          // expose only chat completions and have an entirely different limit.
+          for (const key of ['modelMeta', 'modelProfile', 'loadedContextModel', 'loadedContextWindowTokens', 'loadedInstanceIds',
+            'contextWindowProvider', 'contextWindowTokens', 'context_window_tokens', 'contextWindow', 'context_window',
+            'agenticInputTokenScale', 'agenticUsageCalibrated']) {
+            if (!Object.hasOwn(runtimes[index], key)) delete candidate[key];
+          }
+          candidateParams = { ...params, profile: resolveOpenAiModelProfile(candidate.model, candidate.modelMeta, candidate.modelOverrides) };
+        }
         supersedeFailedAttempt(lastError, 'provider_fallback', {
           from: runtimes[index - 1]?.model || primary.model || '',
           to: candidate.model || ''
@@ -3081,11 +3212,12 @@ class PrivateAgentRuntime {
           }
         });
         try {
-          return await requestCandidate(candidate);
+          return await requestCandidate(candidate, candidateParams);
         } catch (err) {
           lastError = err;
           if (isUpstreamInputTooLargeError(lastError)) {
             recoveryRuntime = candidate;
+            params = candidateParams;
             break;
           }
         }
@@ -3094,6 +3226,7 @@ class PrivateAgentRuntime {
     }
 
     supersedeFailedAttempt(lastError, 'context_recovery');
+    this.providerContextCache.delete(this.providerContextKey(recoveryRuntime));
     const deterministicBaseCount = this.compressionCount;
     this.maybeCompressContext(this.options, step, {
       force: true,
@@ -3377,6 +3510,7 @@ class PrivateAgentRuntime {
           if (failure.reason === 'truncation' && finalText) {
             this.pushMessage({ role: 'assistant', content: finalText });
           }
+          if (failure.reason === 'truncation') await this.recoverTruncatedContext(out, step);
           await this.recover(failure.reason, step, failureDetails);
           this.emit({ type: 'step_finish', step, finishReason: 'recovery' });
           if (canContinueAfterStep(step)) continue;
