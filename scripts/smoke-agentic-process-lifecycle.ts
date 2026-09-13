@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { waitForProcessFixtureSync, assertProcessFixtureStopped } = require('./process-smoke-utils');
 const { ensureAgenticHome } = require('../src/agentic/privateHome');
 const { appendBoundedText } = require('../src/agentic/toolOutput');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
@@ -18,7 +19,7 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function createAbortRegistrationRaceSignal(reason) {
+function createAbortRegistrationRaceSignal(reason, readyPath) {
   const controller = new AbortController();
   let tripped = false;
   return {
@@ -31,6 +32,7 @@ function createAbortRegistrationRaceSignal(reason) {
       },
       addEventListener(type, listener, options) {
         if (!tripped) {
+          waitForProcessFixtureSync(readyPath);
           tripped = true;
           controller.abort(reason);
         }
@@ -55,7 +57,7 @@ async function waitForFile(filePath, timeoutMs = 5000) {
   throw new Error(`timed out waiting for ${filePath}`);
 }
 
-function pythonTreeCode(markerPath, readyPath, markerDelaySeconds = 2) {
+function pythonTreeCode(markerPath, readyPath, markerDelaySeconds = 30) {
   const childCode = [
     'import time',
     'from pathlib import Path',
@@ -63,11 +65,13 @@ function pythonTreeCode(markerPath, readyPath, markerDelaySeconds = 2) {
     `Path(${JSON.stringify(markerPath)}).write_text('descendant-survived', encoding='utf-8')`
   ].join('\n');
   return [
-    'import subprocess, sys, time',
+    'import subprocess, sys, time, os, json',
     'from pathlib import Path',
-    `subprocess.Popen([sys.executable, '-c', ${JSON.stringify(childCode)}])`,
-    `Path(${JSON.stringify(readyPath)}).write_text('ready', encoding='utf-8')`,
-    'time.sleep(30)'
+    `child = subprocess.Popen([sys.executable, '-c', ${JSON.stringify(childCode)}])`,
+    `ready = Path(${JSON.stringify(readyPath)})`,
+    `ready.with_suffix('.tmp').write_text(json.dumps({"parentPid": os.getpid(), "childPid": child.pid}), encoding='utf-8')`,
+    "ready.with_suffix('.tmp').replace(ready)",
+    'time.sleep(60)'
   ].join('\n');
 }
 
@@ -218,23 +222,19 @@ async function main() {
     assert(String(noisy.stdout || '').includes('Output truncated while process was running'), 'execute_code bounded output should disclose truncation');
 
     const registrationRaceMarker = path.join(tempRoot, 'code-exec-abort-registration-race.txt');
-    const registrationRace = createAbortRegistrationRaceSignal('execute_code_abort_registration_race');
+    const registrationRaceReady = path.join(tempRoot, 'code-exec-abort-registration-ready.json');
+    const registrationRace = createAbortRegistrationRaceSignal('execute_code_abort_registration_race', registrationRaceReady);
     let registrationRaceError = '';
     try {
       await codeTools.execute_code.execute({
-        code: [
-          'import time',
-          'from pathlib import Path',
-          'time.sleep(1)',
-          `Path(${JSON.stringify(registrationRaceMarker)}).write_text('missed-abort', encoding='utf-8')`
-        ].join('\n')
+        code: pythonTreeCode(registrationRaceMarker, registrationRaceReady)
       }, { signal: registrationRace.signal });
     } catch (err) {
       registrationRaceError = String(err?.message || err);
     }
     assert(registrationRace.tripped, 'execute_code race fixture should abort immediately before listener registration');
     assert(registrationRaceError.includes('execute_code_abort_registration_race'), 'execute_code abort registration race should reject with its reason');
-    await delay(1200);
+    await assertProcessFixtureStopped(registrationRaceReady, 'execute_code abort registration race');
     assert(!fs.existsSync(registrationRaceMarker), 'execute_code abort registration race should terminate the spawned process');
 
     const failingFs = new Proxy(fs, {
@@ -269,7 +269,7 @@ async function main() {
     });
     assert(timeoutResult.status === 'timeout' && timeoutResult.processTreeExited === true, 'execute_code timeout should wait for process-tree termination');
     assert(fs.existsSync(timeoutReady), 'execute_code timeout fixture should start its descendant');
-    await delay(2400);
+    await assertProcessFixtureStopped(timeoutReady, 'execute_code timeout');
     assert(!fs.existsSync(timeoutMarker), 'execute_code timeout should prevent descendant marker writes');
 
     const abortMarker = path.join(tempRoot, 'code-exec-abort-marker.txt');
@@ -287,7 +287,7 @@ async function main() {
       abortError = String(err?.message || err);
     }
     assert(abortError.includes('execute_code_abort_smoke'), 'execute_code abort should reject with the abort reason');
-    await delay(2400);
+    await assertProcessFixtureStopped(abortReady, 'execute_code abort');
     assert(!fs.existsSync(abortMarker), 'execute_code abort should prevent descendant marker writes');
   }
 

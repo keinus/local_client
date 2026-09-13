@@ -1247,7 +1247,9 @@ function createKnowledgeController({
     addData.close();
     state.knowledgeTab = value.startsWith('raw/') ? 'raw' : 'wiki';
     state.wikiSelectedPath = value;
-    state.knowledgeNavKey = state.knowledgeTab === 'raw' ? 'source' : state.knowledgeNavKey || 'all';
+    state.knowledgeNavKey = state.knowledgeTab === 'raw'
+      ? 'source'
+      : state.knowledgeNavKey === 'source' ? 'all' : state.knowledgeNavKey || 'all';
     state.knowledgeSurface = 'reader';
     library.rememberSelection(value, state.knowledgeTab);
     if (state.knowledgeTab === 'wiki') library.rememberRecent?.(value);

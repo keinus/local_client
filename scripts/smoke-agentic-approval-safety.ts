@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { assertProcessFixtureStopped } = require('./process-smoke-utils');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 const { createAgenticToolRegistry } = require('../src/agentic/toolRegistry');
 const {
@@ -43,14 +44,15 @@ function writeNodeTreeFixture(dir) {
     "const fs = require('node:fs');",
     "const { spawn } = require('node:child_process');",
     'const [childPath, markerPath, readyPath, markerDelayMs] = process.argv.slice(2);',
-    "spawn(process.execPath, [childPath, markerPath, markerDelayMs], { stdio: 'ignore' });",
-    "fs.writeFileSync(readyPath, 'ready');",
-    'setTimeout(() => process.exit(0), 30000);'
+    "const child = spawn(process.execPath, [childPath, markerPath, markerDelayMs], { stdio: 'ignore' });",
+    "fs.writeFileSync(readyPath + '.tmp', JSON.stringify({ parentPid: process.pid, childPid: child.pid }));",
+    "fs.renameSync(readyPath + '.tmp', readyPath);",
+    'setTimeout(() => process.exit(0), 60000);'
   ].join('\n'), 'utf8');
   return { childPath, parentPath };
 }
 
-function nodeTreeArgs(fixture, markerPath, readyPath, markerDelayMs = 2500) {
+function nodeTreeArgs(fixture, markerPath, readyPath, markerDelayMs = 30000) {
   return [fixture.parentPath, fixture.childPath, markerPath, readyPath, String(markerDelayMs)];
 }
 
@@ -244,7 +246,7 @@ async function main() {
   const timeoutDecided = await decideApproval(dataRoot, timeoutApproval.id, { approved: true, decidedBy: 'smoke' });
   assert(timeoutDecided.replayResult?.error === 'terminal_timeout', 'approval replay timeout should surface terminal_timeout');
   assert(fs.existsSync(timeoutReady), 'approval timeout fixture should start its descendant');
-  await delay(2800);
+  await assertProcessFixtureStopped(timeoutReady, 'approval replay timeout');
   assert(!fs.existsSync(timeoutMarker), 'approval replay timeout should terminate descendants before marker writes');
 
   const abortMarker = path.join(tempRoot, 'approval-terminal-abort-marker.txt');
@@ -264,7 +266,7 @@ async function main() {
   abortController.abort('approval_abort_smoke');
   const abortDecided = await abortDecision;
   assert(abortDecided.replayResult?.error === 'approval_abort_smoke', 'approval replay abort should surface its reason');
-  await delay(2800);
+  await assertProcessFixtureStopped(abortReady, 'approval replay abort');
   assert(!fs.existsSync(abortMarker), 'approval replay abort should terminate descendants before marker writes');
 
   const interruptedPath = path.join(workspaceRoot, 'src', 'interrupted-lease.txt');

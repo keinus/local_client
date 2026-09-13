@@ -9,12 +9,15 @@ const {createWordClipboardFixture} = require('./knowledge-word-fixture');
 const repoRoot = path.resolve(__dirname, '..', '..');
 const outputDir = process.env.KNOWLEDGE_RICH_QA_DIR || path.join(repoRoot, 'output', 'knowledge-rich-import');
 const prefix = 'knowledge-rich-ui-';
+const {createCompositionFixture} = require('./knowledge-composition-smoke');
 
 async function main() {
   let calls = 0, visionCalls = 0;
   let rejectPlans = false;
   const visionContexts = [];
-  const llm = http.createServer(async (request, response) => {
+  const composition = createCompositionFixture();
+  const mockErrors = [];
+  const handleRequest = async (request, response) => {
     let text = '';
     for await (const chunk of request) text += chunk;
     if (!request.url.includes('chat/completions')) {
@@ -35,16 +38,17 @@ async function main() {
         description:'검증 이미지의 파란색 영역입니다.',visibleText:'테스트 이미지 판독 결과',uncertainties:['실제 모델의 판독 품질은 별도 확인이 필요합니다.']})},finish_reason:'stop'}]}));
       return;
     }
-    const prompt = JSON.parse(body.messages[body.messages.length - 1].content.split('\nYour previous')[0]);
-    const half = Math.max(1, Math.floor(prompt.core.length / 2));
-    const groups = [prompt.core.slice(0, half), prompt.core.slice(half)].filter((group) => group.length);
-    const plan = {schemaVersion: 1, windowId: prompt.windowId, sections: groups.map((group, index) => ({
-      title: index ? '복구와 운영' : '시스템 구성', summary: '검증용 분할 요약', tags: ['운영'],
-      startBlockId: group[0].id, endBlockId: group[group.length - 1].id
-    }))};
-    if (rejectPlans) plan.sections[0].startBlockId = 'invented-block';
+    const prompt = JSON.parse(body.messages.at(-1).content.split('\nCorrect the previous invalid result:')[0]);
+    const result = composition.reply(prompt, {rejectPlans});
     response.setHeader('Content-Type', 'application/json');
-    response.end(JSON.stringify({choices: [{message: {role: 'assistant', content: JSON.stringify(plan)}, finish_reason: 'stop'}], usage: {prompt_tokens: 100, completion_tokens: 80}}));
+    response.end(JSON.stringify({choices: [{message: {role: 'assistant', content: JSON.stringify(result)}, finish_reason: 'stop'}], usage: {prompt_tokens: 100, completion_tokens: 80}}));
+  };
+  const llm = http.createServer((request, response) => {
+    void handleRequest(request, response).catch((error) => {
+      mockErrors.push(error.message || String(error));
+      response.writeHead(400, {'Content-Type': 'application/json'});
+      response.end(JSON.stringify({error: 'smoke_fixture_error: ' + (error.message || error)}));
+    });
   });
   await new Promise<void>((resolve) => llm.listen(0, '127.0.0.1', resolve));
   const port = await findFreePort();
@@ -77,6 +81,22 @@ async function main() {
     await client.evaluate("document.querySelector('[data-knowledge-add-data-next]').click()");
     await waitFor("Boolean(document.querySelector('[data-knowledge-add-data-candidate]'))", 'file selection review');
     await client.evaluate("document.querySelector('[data-knowledge-add-data-next]').click()");
+  }
+  async function saveReviewedDraft(label) {
+    const count = await client.evaluate("document.querySelectorAll('[data-rich-item]').length");
+    for (let index = 0; index < count; index++) {
+      if (await client.evaluate("Boolean(document.querySelector('[data-rich-action=apply]:not(:disabled)'))")) break;
+      if (await client.evaluate("Boolean(document.querySelector('[data-rich-action=next-review]'))")) {
+        await client.evaluate("document.querySelector('[data-rich-action=next-review]').click()");
+      }
+      await waitFor("Boolean(document.querySelector('[data-rich-action=confirm-edit]:not(:disabled)'))", label + ' confirmation ready');
+      const before = await client.evaluate("document.querySelector('.knowledge-rich-footer').innerText");
+      await client.evaluate("document.querySelector('[data-rich-action=confirm-edit]').click()");
+      await waitFor("document.querySelector('.knowledge-rich-footer').innerText !== " + JSON.stringify(before), label + ' confirmation persisted');
+    }
+    assert(await client.evaluate("Boolean(document.querySelector('[data-rich-action=apply]:not(:disabled)'))"), label + ' saves only after every required review');
+    await client.evaluate("document.querySelector('[data-rich-action=apply]').click()");
+    await waitFor("Boolean(document.querySelector('[data-rich-open]'))", label + ' saved');
   }
   async function checkLazyImages(selector, expected) {
     assert(await client.evaluate('document.querySelectorAll(' + JSON.stringify(selector) + ').length') === expected,'image occurrence count');
@@ -244,8 +264,8 @@ async function main() {
       document.querySelector('[data-rich-action="save-source"]').click();
     })()`);
     await waitFor("Boolean(document.querySelector('[data-rich-action=\"apply\"]'))",'PDF split review',60000);
-    await client.evaluate("document.querySelector('[data-rich-action=\"apply\"]').click()");
-    await waitFor("Boolean(document.querySelector('[data-rich-open]'))",'PDF save',60000);
+    assert(await client.evaluate("document.querySelector('[data-rich-action=apply]').disabled"), 'authored PDF Wiki requires review');
+    await saveReviewedDraft('PDF Wiki');
     await client.evaluate("document.querySelector('[data-rich-action=\"close\"]').click(); document.querySelector('[data-knowledge-asset-library]').click()");
     await waitFor("Array.from(document.querySelectorAll('.knowledge-asset-card')).filter(card => card.innerText.includes('영역 추출')).length === 4",'PDF asset provenance');
     await checkLazyImages('[data-asset-preview] .knowledge-managed-image',5);
@@ -309,21 +329,27 @@ async function main() {
     await capture('word-rtf-images-desktop.png');
     rejectPlans = true;
     await client.evaluate("if (document.querySelector('[data-rich-image-mode]').checked) document.querySelector('[data-rich-image-mode]').click(); document.querySelector('[data-rich-action=save-source]').click()");
-    await waitFor("Boolean(document.querySelector('[data-rich-plan-recovery]'))", 'invalid model plan recovers visibly', 60000);
-    assert(await client.evaluate("!document.querySelector('[data-rich-action=apply]').disabled"), 'recovered draft is saveable');
-    await checkLazyImages('[data-rich-preview] .knowledge-managed-image', 2);
-    await capture('word-plan-recovery-desktop.png');
+    await waitFor("Boolean(document.querySelector('.knowledge-rich-error') && document.querySelector('[data-rich-action=resume]'))", 'invalid composition plan stops visibly', 60000);
+    assert(await client.evaluate("!document.querySelector('[data-rich-action=apply], [data-rich-item], [data-rich-plan-recovery]')"), 'invalid plan cannot silently become a mechanical draft');
+    const failedWord = await client.evaluate("window.appApi.knowledgeGetImport({sessionId:" + JSON.stringify(wordSource.id) + "})");
+    assert(failedWord.sourceDocId && failedWord.error, 'failed generation retains its Source and diagnostic');
+    await capture('word-plan-error-desktop.png');
     await client.send('Emulation.setDeviceMetricsOverride', {width: 390, height: 844, deviceScaleFactor: 1, mobile: false});
-    assert(await client.evaluate("document.querySelector('dialog[open]').scrollWidth <= document.querySelector('dialog[open]').clientWidth + 1"), 'Word recovery notice fits mobile');
-    await capture('word-plan-recovery-mobile.png');
+    assert(await client.evaluate("document.querySelector('dialog[open]').scrollWidth <= document.querySelector('dialog[open]').clientWidth + 1"), 'Word error notice fits mobile');
+    await capture('word-plan-error-mobile.png');
     await client.send('Emulation.setDeviceMetricsOverride', {width: 1488, height: 1058, deviceScaleFactor: 1, mobile: false});
-    await client.evaluate("document.querySelector('[data-rich-metadata]').open = true; document.querySelector('[data-rich-action=split]').click()");
-    await waitFor("document.querySelectorAll('[data-rich-item]').length === 2", 'recovered Word draft can be split manually');
-    await client.evaluate("document.querySelector('[data-rich-action=apply]').click()");
-    await waitFor("document.querySelectorAll('[data-rich-open]').length === 2", 'Word split batch saved');
+    rejectPlans = false;
+    await client.evaluate("document.querySelector('[data-rich-action=resume]').click()");
+    await waitFor("document.querySelectorAll('[data-rich-item]').length === 1", 'Word composition retries using the saved Source', 60000);
+    await checkLazyImages('[data-rich-preview] .knowledge-managed-image', 2);
+    await client.evaluate("document.querySelector('[data-rich-metadata]').open = true");
+    assert(await client.evaluate("!document.querySelector('[data-rich-action=split]')"), 'authored composition does not expose legacy raw-block splitting');
+    await saveReviewedDraft('Word retry');
     const wordSaved = await client.evaluate("window.appApi.knowledgeGetImport({sessionId:" + JSON.stringify(wordSource.id) + "})");
-    assert(wordSaved.draft.items.map((item) => item.body).join('') === wordSource.draft.body, 'Word source and both images survive saved split');
-    await capture('word-split-saved.png');
+    assert(wordSaved.draft.items[0].body === composition.expectedBody(wordSource.title, wordSaved.draft.items[0]), 'Word Wiki retains authored model output');
+    const savedWordSource = await client.evaluate("window.appApi.wikiGetDoc({id:" + JSON.stringify(wordSaved.sourceDocId) + "})");
+    assert(savedWordSource.body_markdown === wordSource.draft.body, 'Word Source and both original images survive generation and retry');
+    await capture('word-retry-saved.png');
     await client.evaluate("document.querySelector('[data-rich-action=new]').click()");
     await waitFor("Boolean(document.querySelector('[data-knowledge-add-data-mode=paste]'))", 'Word paste edit entry');
     await client.evaluate("document.querySelector('[data-knowledge-add-data-mode=paste]').click()");
@@ -388,11 +414,9 @@ async function main() {
     })()`);
     await capture('unified-text-split-settings.png');
     await client.evaluate("document.querySelector('[data-knowledge-submit-add-data]').click()");
-    await waitFor("document.querySelector('[data-rich-source-preview]')?.innerText.includes('Second source retained.')", 'combined split original');
-    assert(await client.evaluate("document.querySelector('[data-rich-source-preview]').innerText.includes('First source retained.')"), 'grouping preserves both bodies');
+    await waitFor("(() => { const text = document.querySelector('[data-rich-source-preview]')?.innerText || ''; return text.includes('First source retained.') && text.includes('Second source retained.'); })()", 'grouping preserves both originals after loading');
     await waitFor("document.querySelectorAll('[data-rich-item]').length === 1", 'combined short automatic draft');
-    await client.evaluate("document.querySelector('[data-rich-action=apply]').click()");
-    await waitFor("Boolean(document.querySelector('[data-rich-open]'))", 'combined structural save');
+    await saveReviewedDraft('combined authored Wiki');
     assert(calls > beforeBatchCalls, 'automatic Wiki generation uses the configured model');
     // Plain paste keeps the simple text flow; changing methods and reopening keeps the draft.
     await client.evaluate("document.querySelector('[data-rich-action=new]').click()");
@@ -422,10 +446,15 @@ async function main() {
     })()`);
     await waitFor("Boolean(document.querySelector('[data-knowledge-add-data-candidate]'))", 'long paste review');
     await client.evaluate("document.querySelector('[data-knowledge-add-data-next]').click(); document.querySelector('[data-knowledge-submit-add-data]').click()");
-    await waitFor("document.querySelectorAll('[data-rich-item]').length > 2", 'long paste auto split', 60000);
+    await waitFor("document.querySelectorAll('[data-rich-item]').length > 2", 'long paste model-planned bundle', 60000);
     await waitFor("Boolean(document.querySelector('[data-rich-preview]')?.innerText.trim())", 'long Wiki rendered');
     const longSession = await client.evaluate("window.appApi.knowledgeListImports().then(rows => window.appApi.knowledgeReview({sessionId:rows[0].id}))");
-    assert(longSession.draft.items.map((item) => item.body).join('').trim() === longText.trim(), 'automatic split keeps entire long paste');
+    const plannedPages = composition.plans.get('시스템 운영 매뉴얼');
+    assert(plannedPages.length === 3 && longSession.draft.items.length === plannedPages.length, 'Wiki count follows the model plan');
+    assert(JSON.stringify(longSession.draft.items.map(item => item.sourceRanges)) === JSON.stringify(plannedPages.map(page => page.sourceRanges)), 'every planned source range is retained');
+    assert(longSession.draft.items.every(item => item.body === composition.expectedBody('시스템 운영 매뉴얼', item)), 'every Wiki retains the authored model body');
+    const savedLongSource = await client.evaluate("window.appApi.wikiGetDoc({id:" + JSON.stringify(longSession.sourceDocId) + "})");
+    assert(savedLongSource.body_markdown.trim() === longText.trim(), 'original long paste remains intact');
     assert(longSession.draft.generationOptions.mode === 'auto', 'text flow requests automatic generation');
     assert(await client.evaluate("document.querySelector('.knowledge-rich-wiki-index').getBoundingClientRect().right <= document.querySelector('.knowledge-rich-source-pane').getBoundingClientRect().left"), 'Wiki list sits left of original and Wiki comparison');
     await capture('auto-wiki-review-desktop.png');
@@ -447,14 +476,16 @@ async function main() {
     await client.evaluate("document.querySelectorAll('[data-rich-item]')[0].click()");
     await waitFor("!document.querySelector('.knowledge-rich-wiki-index.is-open')", 'mobile selection returns to document');
     await client.send('Emulation.setDeviceMetricsOverride', {width:1488,height:1058,deviceScaleFactor:1,mobile:false});
-    await client.evaluate("document.querySelector('[data-rich-action=apply]').click()");
+    await saveReviewedDraft('model-planned bundle');
     await waitFor("Boolean(document.querySelector('[data-rich-open-source]'))", 'saved bundle links to Source');
     assert(await client.evaluate("document.querySelectorAll('.knowledge-rich-saved-list li').length") === longSession.draft.items.length, 'saved list includes every Wiki in order');
     await capture('auto-wiki-saved-desktop.png');
+    assert(mockErrors.length === 0, 'mock server errors:' + mockErrors.join(','));
+    for (const phase of ['plan','outline','write','review','metadata']) assert(composition.phases[phase] > 0, 'current composition phase exercised:' + phase);
     assert(exceptions.length === 0, 'renderer exceptions:' + exceptions.join(','));
     assert(consoleErrors.length === 0, 'renderer console errors:' + consoleErrors.join(','));
-    fs.writeFileSync(path.join(outputDir, 'evidence.json'), JSON.stringify({ok: true, browserPlugin: 'Browser plugin not available; existing Electron CDP harness used', llm: 'local contract fixture', calls,visionCalls,imageSourceToWiki:true, exceptions, consoleErrors, images: 1, pdfPages:2, pdfFigures:4, urlErrorRecovery:true, wikiPages: results[0].receipt.wikiIds.length, mobileOverflow: overflow,
-      wordRtfImages:2, wordFallbackSavedPages:wordSaved.receipt.wikiIds.length, wordEditedImages:2, wordSourcePreserved:true,
+    fs.writeFileSync(path.join(outputDir, 'evidence.json'), JSON.stringify({ok: true, browserPlugin: 'Browser plugin not available; existing Electron CDP harness used', llm: 'local composition contract fixture', compositionPhases:composition.phases, calls,visionCalls,imageSourceToWiki:true, exceptions, consoleErrors, images: 1, pdfPages:2, pdfFigures:4, urlErrorRecovery:true, wikiPages: results[0].receipt.wikiIds.length, mobileOverflow: overflow,
+      wordRtfImages:2, wordRetrySavedPages:wordSaved.receipt.wikiIds.length, wordEditedImages:2, wordSourcePreserved:true,
       unifiedEntry:true,mixedBatch:true,textGroupingAndSplit:true,plainPaste:true,automaticLongWikiCount:longSession.draft.items.length,automaticShortWikiCount:1,
       pageIdentity:'file:///D:/study/local_client/build/renderer/index.html', viewports:[[1488,1058],[390,844]]}, null, 2));
     console.log(JSON.stringify({ok: true, suite: 'knowledge-rich-import-ui', calls, pages: results[0].receipt.wikiIds.length, exceptions, consoleErrors, outputDir}));

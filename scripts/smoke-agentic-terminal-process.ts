@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { waitForProcessFixtureSync, assertProcessFixtureStopped } = require('./process-smoke-utils');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 const { createAgenticToolRegistry } = require('../src/agentic/toolRegistry');
 const { executeToolWithTimeout } = require('../src/agentic/runtime/toolExecutor');
@@ -20,7 +21,7 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function createAbortRegistrationRaceSignal(reason) {
+function createAbortRegistrationRaceSignal(reason, readyPath) {
   const controller = new AbortController();
   let tripped = false;
   return {
@@ -33,6 +34,7 @@ function createAbortRegistrationRaceSignal(reason) {
       },
       addEventListener(type, listener, options) {
         if (!tripped) {
+          waitForProcessFixtureSync(readyPath);
           tripped = true;
           controller.abort(reason);
         }
@@ -70,14 +72,15 @@ function writeNodeTreeFixture(dir) {
     "const fs = require('node:fs');",
     "const { spawn } = require('node:child_process');",
     'const [childPath, markerPath, readyPath, markerDelayMs, parentDelayMs] = process.argv.slice(2);',
-    "spawn(process.execPath, [childPath, markerPath, markerDelayMs], { stdio: 'ignore' });",
-    "fs.writeFileSync(readyPath, 'ready');",
-    'setTimeout(() => process.exit(0), Number(parentDelayMs || 30000));'
+    "const child = spawn(process.execPath, [childPath, markerPath, markerDelayMs], { stdio: 'ignore' });",
+    "fs.writeFileSync(readyPath + '.tmp', JSON.stringify({ parentPid: process.pid, childPid: child.pid }));",
+    "fs.renameSync(readyPath + '.tmp', readyPath);",
+    'setTimeout(() => process.exit(0), Number(parentDelayMs || 60000));'
   ].join('\n'), 'utf8');
   return { childPath, parentPath };
 }
 
-function nodeTreeArgs(fixture, markerPath, readyPath, markerDelayMs, parentDelayMs = 30000) {
+function nodeTreeArgs(fixture, markerPath, readyPath, markerDelayMs, parentDelayMs = 60000) {
   return [fixture.parentPath, fixture.childPath, markerPath, readyPath, String(markerDelayMs), String(parentDelayMs)];
 }
 
@@ -272,12 +275,13 @@ async function main() {
   assert(fs.existsSync(controlMarker), 'normal foreground process tree control should write its marker');
 
   const foregroundRaceMarker = path.join(tempRoot, 'terminal-foreground-abort-registration-race.txt');
-  const foregroundRace = createAbortRegistrationRaceSignal('terminal_abort_registration_race');
+  const foregroundRaceReady = path.join(tempRoot, 'terminal-foreground-abort-registration-ready.json');
+  const foregroundRace = createAbortRegistrationRaceSignal('terminal_abort_registration_race', foregroundRaceReady);
   let foregroundRaceError = '';
   try {
     await allowRegistry.execute('terminal', {
       command: process.execPath,
-      args: ['-e', `setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(foregroundRaceMarker)}, 'missed-abort'), 1000)`],
+      args: nodeTreeArgs(treeFixture, foregroundRaceMarker, foregroundRaceReady, 30000),
       timeoutMs: 5000
     }, { signal: foregroundRace.signal });
   } catch (err) {
@@ -285,17 +289,18 @@ async function main() {
   }
   assert(foregroundRace.tripped, 'foreground race fixture should abort immediately before listener registration');
   assert(foregroundRaceError.includes('terminal_abort_registration_race'), 'foreground abort registration race should reject with its reason');
-  await delay(1200);
+  await assertProcessFixtureStopped(foregroundRaceReady, 'foreground abort registration race');
   assert(!fs.existsSync(foregroundRaceMarker), 'foreground abort registration race should terminate the spawned process');
 
   const backgroundRaceMarker = path.join(tempRoot, 'terminal-background-abort-registration-race.txt');
-  const backgroundRace = createAbortRegistrationRaceSignal('terminal_background_abort_registration_race');
+  const backgroundRaceReady = path.join(tempRoot, 'terminal-background-abort-registration-ready.json');
+  const backgroundRace = createAbortRegistrationRaceSignal('terminal_background_abort_registration_race', backgroundRaceReady);
   let backgroundRaceError = '';
   let backgroundRaceResult: any = null;
   try {
     backgroundRaceResult = await allowRegistry.execute('terminal', {
       command: process.execPath,
-      args: ['-e', `setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(backgroundRaceMarker)}, 'missed-abort'), 1000)`],
+      args: nodeTreeArgs(treeFixture, backgroundRaceMarker, backgroundRaceReady, 30000),
       background: true
     }, { signal: backgroundRace.signal });
   } catch (err) {
@@ -306,18 +311,18 @@ async function main() {
   }
   assert(backgroundRace.tripped, 'background race fixture should abort immediately before listener registration');
   assert(backgroundRaceError.includes('terminal_background_abort_registration_race'), 'background abort registration race should reject with its reason');
-  await delay(1200);
+  await assertProcessFixtureStopped(backgroundRaceReady, 'background abort registration race');
   assert(!fs.existsSync(backgroundRaceMarker), 'background abort registration race should terminate the spawned process');
 
   const timeoutMarker = path.join(tempRoot, 'terminal-tree-timeout.txt');
   const timeoutReady = path.join(tempRoot, 'terminal-tree-timeout-ready.txt');
   await expectReject(allowRegistry.execute('terminal', {
     command: process.execPath,
-    args: nodeTreeArgs(treeFixture, timeoutMarker, timeoutReady, 2500),
+    args: nodeTreeArgs(treeFixture, timeoutMarker, timeoutReady, 30000),
     timeoutMs: 1000
   }), 'terminal_timeout');
   assert(fs.existsSync(timeoutReady), 'foreground timeout fixture should start its descendant before termination');
-  await delay(2800);
+  await assertProcessFixtureStopped(timeoutReady, 'foreground timeout');
   assert(!fs.existsSync(timeoutMarker), 'foreground timeout should terminate descendants before they write a marker');
 
   const abortMarker = path.join(tempRoot, 'terminal-tree-abort.txt');
@@ -325,26 +330,26 @@ async function main() {
   const abortController = new AbortController();
   const abortRun = allowRegistry.execute('terminal', {
     command: process.execPath,
-    args: nodeTreeArgs(treeFixture, abortMarker, abortReady, 2500),
+    args: nodeTreeArgs(treeFixture, abortMarker, abortReady, 30000),
     timeoutMs: 10000
   }, { signal: abortController.signal });
   await waitForFile(abortReady);
   abortController.abort('terminal_abort_smoke');
   await expectReject(abortRun, 'terminal_abort_smoke');
-  await delay(2800);
+  await assertProcessFixtureStopped(abortReady, 'foreground abort');
   assert(!fs.existsSync(abortMarker), 'foreground abort should terminate descendants before they write a marker');
 
   const backgroundMarker = path.join(tempRoot, 'terminal-tree-background.txt');
   const backgroundReady = path.join(tempRoot, 'terminal-tree-background-ready.txt');
   const treeBackground = await allowRegistry.execute('terminal', {
     command: process.execPath,
-    args: nodeTreeArgs(treeFixture, backgroundMarker, backgroundReady, 2500),
+    args: nodeTreeArgs(treeFixture, backgroundMarker, backgroundReady, 30000),
     background: true
   });
   await waitForFile(backgroundReady);
   const treeKilled = await allowRegistry.execute('process', { operation: 'kill', processId: treeBackground.processId });
   assert(treeKilled.ok === true, 'background process tree should be killable');
-  await delay(2800);
+  await assertProcessFixtureStopped(backgroundReady, 'background kill');
   assert(!fs.existsSync(backgroundMarker), 'background kill should terminate descendants before they write a marker');
 
   const backgroundAbortMarker = path.join(tempRoot, 'terminal-tree-background-abort.txt');
@@ -352,12 +357,12 @@ async function main() {
   const backgroundAbortController = new AbortController();
   await allowRegistry.execute('terminal', {
     command: process.execPath,
-    args: nodeTreeArgs(treeFixture, backgroundAbortMarker, backgroundAbortReady, 2500),
+    args: nodeTreeArgs(treeFixture, backgroundAbortMarker, backgroundAbortReady, 30000),
     background: true
   }, { signal: backgroundAbortController.signal });
   await waitForFile(backgroundAbortReady);
   backgroundAbortController.abort('terminal_background_abort_smoke');
-  await delay(2800);
+  await assertProcessFixtureStopped(backgroundAbortReady, 'background abort');
   assert(!fs.existsSync(backgroundAbortMarker), 'background abort should terminate descendants before they write a marker');
 
   const stdinBackground = await allowRegistry.execute('terminal', {

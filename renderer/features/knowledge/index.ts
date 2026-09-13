@@ -346,7 +346,12 @@ function createKnowledgeFeature(dependencies: any = {}) {
 
   const richImport = createKnowledgeRichImport({
     getAppApi: dependencies.getAppApi, refresh: () => controller.refreshStats(),
-    openDocument: (docPath) => controller.openDocument(docPath),
+    openDocument: async (docPath) => {
+      await controller.openAddDataResult(docPath);
+      const heading = document.querySelector('.wiki-source-read-header h2, .wiki-page-header h2');
+      heading?.setAttribute('tabindex', '-1');
+      heading?.focus();
+    },
     beforeOpen: () => { addData.close(); view.renderWorkbench(); },
     showEntry: (select, reset) => {
       if (reset) state.knowledgeAddData = null;
