@@ -58,6 +58,8 @@ function defaultConfig() {
       token: process.env.UPSTREAM_BEARER_TOKEN || '',
       profileId: process.env.UPSTREAM_PROFILE_ID || 'default',
       model: process.env.UPSTREAM_MODEL || '',
+      fileWriteChunkingEnabled: false,
+      fileWriteChunkMaxChars: 4000,
       modelOverrides: {}
     },
     wiki: {
@@ -533,12 +535,13 @@ function validateRuntimeConfig(config) {
     throw new Error('invalid_config: logging.level must be OFF|ERROR|INFO|DEBUG');
   }
 
-  if (config.rag.contextDocsMaxChars > config.rag.contextMaxCharsTotal) {
-    throw new Error('invalid_config: rag context budgets exceed total');
-  }
   if (typeof config.upstream.profileId !== 'string' || config.upstream.profileId.trim() === '') {
     throw new Error('invalid_config: upstream.profileId must be a non-empty string');
   }
+  if (config.upstream.fileWriteChunkingEnabled !== undefined && typeof config.upstream.fileWriteChunkingEnabled !== 'boolean') {
+    throw new Error('invalid_config: upstream.fileWriteChunkingEnabled must be a boolean');
+  }
+  if (config.upstream.fileWriteChunkMaxChars !== undefined) assertIntegerInRange(config.upstream.fileWriteChunkMaxChars, 'upstream.fileWriteChunkMaxChars', 256, 64000);
   if (config.upstream.modelOverrides != null) {
     if (typeof config.upstream.modelOverrides !== 'object' || Array.isArray(config.upstream.modelOverrides)) {
       throw new Error('invalid_config: upstream.modelOverrides must be an object');
@@ -552,6 +555,9 @@ function validateRuntimeConfig(config) {
         throw new Error('invalid_config: upstream.modelOverrides entries must be objects');
       }
       const row: any = override;
+      for (const key of ['contextWindow', 'contextWindowTokens', 'context_window', 'context_window_tokens']) {
+        if (row[key] != null) assertIntegerInRange(row[key], `upstream.modelOverrides.${key}`, 0, 2097152);
+      }
       for (const key of Object.keys(row)) {
         if (forbiddenOverrideKeys.has(key)) {
           throw new Error('invalid_config: upstream.modelOverrides cannot override secrets, baseUrl, or headers');

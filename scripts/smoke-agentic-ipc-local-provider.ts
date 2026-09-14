@@ -91,6 +91,8 @@ async function startControlledUpstream(options: any = {}) {
         const legacyApproval = messageText.includes('LEGACY_APPROVAL_WRITE');
         writeToolCall(res, body.model, 'call_approval_write', 'write_file', {
           path: legacyApproval ? 'legacy-approved.txt' : 'approved.txt',
+          ...(body.tools?.find(tool => tool.function?.name === 'write_file')?.function?.parameters?.properties?.write_id
+            ? { write_id: 'ipc-approved', chunk_index: 0, final: true } : {}),
           content: legacyApproval ? 'legacy approved content' : 'approved content'
         });
         return;
@@ -116,7 +118,7 @@ async function startControlledUpstream(options: any = {}) {
 
     if (messageText.includes('DESKTOP_RAG')) {
       if (!toolMessages.length) {
-        assert(Array.isArray(body.tools) && body.tools.some((tool) => tool?.function?.name === 'rag_retrieve'), 'desktop RAG tool missing');
+        assert(Array.isArray(body.tools) && body.tools.some((tool) => tool?.function?.name === 'rag_retrieve'), `desktop RAG tool missing: ${JSON.stringify({ names: body.tools?.map(tool => tool.function?.name), roles: body.messages?.map(message => message.role), toolChoice: body.tool_choice })}`);
         writeToolCall(res, body.model, 'call_desktop_rag', 'rag_retrieve', {
           query: 'desktop detached evidence',
           topK: 5
@@ -125,7 +127,7 @@ async function startControlledUpstream(options: any = {}) {
         return;
       }
       assert(ragFirstResponseEnded, 'first upstream response must end before local RAG replay');
-      assert(toolMessages.some((message) => String(message.content || '').includes('Desktop Detached Evidence')), 'desktop RAG result missing Wiki fixture');
+      assert(toolMessages.some((message) => String(message.content || '').includes('Desktop Detached Evidence')), `desktop RAG result missing Wiki fixture: ${toolMessages.map(message => String(message.content).slice(0, 1200)).join('\n')}`);
       writeTextCompletion(res, body.model, 'desktop RAG final answer');
       return;
     }
@@ -205,7 +207,7 @@ async function main() {
   try {
     const { registerIpc } = require('../src/ipc');
     const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
-    const { initWiki, createWikiDoc } = require('../src/wikiStore');
+    const { initWiki, createWikiDoc, rebuildWikiSearchIndex } = require('../src/wikiStore');
     const { getWorkspaceAgenticRun, saveWorkspaceAgenticRun } = require('../src/agentic/workspaceHistory');
     const workspace = ensureAgenticWorkspace(dataRoot, workspaceRoot);
     initWiki(dataRoot);
@@ -218,6 +220,8 @@ async function main() {
       bodyMarkdown: '# Desktop Detached Evidence\n\nNo embedded provider connection is required during local RAG.',
       tags: ['agentic', 'ipc']
     });
+    const searchRebuild = await rebuildWikiSearchIndex(dataRoot, {}, { semanticSearchEnabled: false });
+    assert(searchRebuild.ok, 'desktop RAG fixture index must be ready');
     saveWorkspaceAgenticRun(workspaceRoot, {
       runId: 'agentic_run_prior_smoke',
       workspaceId: workspace.id,
@@ -240,6 +244,8 @@ async function main() {
           },
           upstream: {
             baseUrl: `http://127.0.0.1:${upstream.port}/v1/chat/completions`,
+            fileWriteChunkingEnabled: true,
+            fileWriteChunkMaxChars: 2000,
             model: 'agentic-smoke-model'
           },
           apiPaths: {},
@@ -298,6 +304,8 @@ async function main() {
     assert(conversationText.includes('Prior analysis found the Electron IPC layer.'), 'prior assistant answer missing');
     assert(conversationText.includes('Explain the IPC direct upstream design briefly.'), 'current prompt missing');
     assert(firstBody.model === 'agentic-smoke-model', 'selected model missing');
+    assert(conversationText.includes('at most 2000 characters'), 'IPC runtime must pass connection chunk settings');
+    assert(firstBody.parallel_tool_calls === false, 'IPC chunk mode must request one tool call');
 
     const activeList = await listHandler({}, { workspaceId: workspace.id, limit: 100 });
     const activeRow = activeList.runs.find((run) => run.runId === requestedRunId);
@@ -340,7 +348,7 @@ async function main() {
     await startHandler({ sender: { send: () => {} } }, {
       workspaceId: workspace.id,
       model: 'agentic-smoke-model',
-      prompt: 'DESKTOP_RAG find desktop detached evidence.',
+      prompt: 'DESKTOP_RAG search Wiki for desktop detached evidence.',
       runId: ragRunId,
       threadId: 'agentic-desktop-rag-smoke',
       maxSteps: 5

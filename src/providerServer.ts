@@ -2741,6 +2741,8 @@ function startProviderServer(options) {
       port,
       upstreamConfig: {
         baseUrl: String(config?.upstream?.baseUrl || '').trim(),
+        fileWriteChunkingEnabled: config?.upstream?.fileWriteChunkingEnabled === true,
+        fileWriteChunkMaxChars: config?.upstream?.fileWriteChunkMaxChars ?? 4000,
         model: String(config?.upstream?.model || '').trim(),
         modelMeta: config?.upstream?.modelMeta || {},
         modelOverrides: config?.upstream?.modelOverrides || {},

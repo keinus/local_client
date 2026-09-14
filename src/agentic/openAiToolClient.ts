@@ -3,6 +3,8 @@ const { resolveOpenAiModelProfile, compactOpenAiModelProfile, shouldUseThinkPara
 const { transformChatBodyForModel } = require('../openAiModelTransform');
 const { validateGenerationExtras } = require('../generationOptions');
 const { validateToolArguments } = require('./toolSchemaValidation');
+const { fileWritePolicy, applyFileWritePolicy } = require('./fileWritePolicy');
+const { isRetryableLlmTransportError } = require('../llmTransportErrors');
 const { formatPrompt } = require('../promptResources');
 const { textFromContentValue: extractTextContent } = require('../thinkingContent');
 const { isContextLengthExceeded } = require('../contextWindow/contextLengthError');
@@ -495,6 +497,7 @@ function isNativeToolFallbackError(error) {
 }
 
 function buildToolRequest(options: any = {}) {
+  options = applyFileWritePolicy(options);
   const runtime = options.runtime && typeof options.runtime === 'object' ? options.runtime : {};
   const profile = options.profile || resolveOpenAiModelProfile(
     String(options.model || runtime.model || ''),
@@ -546,11 +549,13 @@ function buildToolRequest(options: any = {}) {
     sessionId: options.sessionId
   });
   transformed.body.stream = true;
+  if (fileWritePolicy(runtime).enabled && hasNativeTools) transformed.body.parallel_tool_calls = false;
   if (runtime.contextWindowProvider === 'lmstudio') {
     transformed.body.stream_options = { include_usage: true };
   }
   return {
     body: transformed.body,
+    tools: options.tools,
     profile: transformed.profile,
     strategy: qwenFallbackMode ? 'qwen_xml_fallback' : jsonFallbackMode ? 'json_fallback' : strategy,
     warnings: transformed.warnings
@@ -684,7 +689,15 @@ async function requestToolChatOnce(options: any = {}) {
     : qwenCalls.length
       ? { calls: normalizeQwenAgenticToolCalls(qwenCalls, options.messages), errors: [] }
       : { calls: candidateCalls, errors: [] };
-  const validated = filterValidToolCalls(idNormalized.calls, options.tools);
+  const validated = filterValidToolCalls(idNormalized.calls, built.tools);
+  const writePolicy = fileWritePolicy(options.runtime);
+  if (writePolicy.enabled) {
+    const oversizedPatch = idNormalized.calls.some(call => ['patch', 'patch_file'].includes(call.name) && [...JSON.stringify(call.arguments)].length > writePolicy.maxChars);
+    if (idNormalized.calls.length > 1 || oversizedPatch) {
+      validated.valid = [];
+      validated.errors.push(idNormalized.calls.length > 1 ? 'file_chunk_one_tool_call_per_response' : 'file_chunk_patch_too_large');
+    }
+  }
   const fallbackFinal = finalTextFromFallbackContent(content);
   const visibleContent = qwenCalls.length ? qwenParsed.content : content;
   const qwenReplay = !nativeCalls.length && (qwenCalls.length > 0 || built.strategy === 'qwen_xml_fallback');
@@ -717,7 +730,7 @@ const thinkingRouteCache = new Map();
 
 async function requestToolChat(options: any = {}) {
   try {
-    return await requestToolChatWithThinkingRecovery(options);
+    return await requestToolChatWithChunkRecovery(options);
   } catch (error) {
     throw require('../errorDiagnostics').attachErrorDiagnostics(error, {
       currentFunction: 'requestToolChat', sourceFile: 'src/agentic/openAiToolClient.ts', phase: 'model_request',
@@ -727,6 +740,58 @@ async function requestToolChat(options: any = {}) {
       messageCount: Array.isArray(options.messages) ? options.messages.length : 0,
       toolNames: (Array.isArray(options.tools) ? options.tools : []).map((tool) => tool.function?.name || tool.name || '').slice(0, 32)
     });
+  }
+}
+
+const fileWriteLimitCache = new Map();
+
+async function requestToolChatWithChunkRecovery(options: any = {}) {
+  const policy = fileWritePolicy(options.runtime);
+  const hasFileTools = (options.tools || []).some(tool => ['write_file', 'patch', 'patch_file'].includes(tool.function?.name || tool.name));
+  if (!policy.enabled || !hasFileTools || options.toolChoice === 'none') return await requestToolChatWithThinkingRecovery(options);
+  const key = options.sessionId ? require('node:crypto').createHash('sha256').update(JSON.stringify([
+    options.runtime?.baseUrl, options.runtime?.apiPaths, options.sessionId, policy.maxChars
+  ])).digest('hex') : '';
+  const cached = key ? fileWriteLimitCache.get(key) : null;
+  let maxChars = cached && cached.expires > Date.now() ? Math.min(policy.maxChars, cached.maxChars) : policy.maxChars;
+  const minimum = Math.min(1000, policy.maxChars);
+  let previousResponse = null;
+  for (let retry = 0; ; retry += 1) {
+    let attempt = beginModelStreamAttempt(options, 'file_write_chunk');
+    const effective = { ...options, runtime: { ...options.runtime, fileWriteChunkMaxChars: maxChars },
+      onDelta: delta => attempt.onDelta(delta),
+      onAttemptEvent: event => {
+        if (event.status !== 'superseded') return;
+        const { attemptId, mode, status, reason, ...details } = event;
+        attempt.supersede(reason, details);
+        attempt = beginModelStreamAttempt(options, 'file_write_chunk');
+      } };
+    let response;
+    let error;
+    try {
+      response = await requestToolChatWithThinkingRecovery(effective);
+      const sizeFailure = response.finishReason === 'length' || (response.invalidToolCallErrors || []).some(value => /maxLength|file_chunk_/.test(String(value)));
+      if (!sizeFailure || retry >= 2 || maxChars <= minimum) {
+        attempt.commit();
+        return previousResponse ? withEarlierAttemptUsage(response, previousResponse) : response;
+      }
+      previousResponse = previousResponse ? withEarlierAttemptUsage(response, previousResponse) : response;
+    } catch (caught) {
+      error = caught;
+      const transport = caught?.errorDetails?.transport || {};
+      const interrupted = isRetryableLlmTransportError(caught) && (Number(transport.receivedBytes || 0) > 0 || /terminated|ECONNRESET|UND_ERR_SOCKET|EOF|closed/i.test(String(caught?.message || '') + String(caught?.cause?.code || '')));
+      if (!interrupted || options.signal?.aborted || retry >= 2 || maxChars <= minimum) {
+        attempt.fail(caught);
+        throw caught;
+      }
+    }
+    maxChars = Math.max(minimum, Math.floor(maxChars / 2));
+    attempt.supersede('file_write_chunk_limit_reduced', { maxChunkChars: maxChars, error: error ? String(error.message || error).slice(0, 200) : undefined });
+    if (key) {
+      fileWriteLimitCache.set(key, { maxChars, expires: Date.now() + 15 * 60 * 1000 });
+      while (fileWriteLimitCache.size > 128) fileWriteLimitCache.delete(fileWriteLimitCache.keys().next().value);
+    }
+    // Retry the original history. Incomplete or rejected calls have never executed.
   }
 }
 

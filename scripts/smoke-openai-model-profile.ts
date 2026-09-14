@@ -8,6 +8,15 @@ function assert(cond, message) {
 }
 
 function main() {
+  const configured = resolveOpenAiModelProfile('custom-model', { contextWindow: 131072 }, { 'custom-model': { contextWindow: 65536 } });
+  assert(configured.limit.context === 65536 && configured.contextWindowSource === 'configured', 'manual context must reach shared model profiles');
+  const { contextWindowState } = require('../src/contextWindow/requestPreflight');
+  const budget = contextWindowState({ model: 'custom-model', modelProfile: configured, body: { messages: [], max_tokens: 8192 } });
+  assert(budget.contextWindowTokens === 65536 && budget.outputReserveTokens === 8192 && budget.thresholds.hard <= 57344, 'chat/RAG must reserve output inside the configured window');
+  const automatic = resolveOpenAiModelProfile('custom-model', { contextWindow: 131072 }, { 'custom-model': { contextWindow: 0 } });
+  assert(automatic.limit.context === 131072, 'automatic context must preserve discovered capacity');
+  const otherModel = resolveOpenAiModelProfile('other-model', { contextWindow: 32768 }, { 'custom-model': { contextWindow: 65536 } });
+  assert(otherModel.limit.context === 32768, 'manual capacity must not leak to another model');
   const gpt5 = resolveOpenAiModelProfile('gpt-5.1');
   assert(gpt5.toolCallStrategy === 'native', `gpt-5 should use native tools, got ${gpt5.toolCallStrategy}`);
   assert(gpt5.maxOutputTokensParam === 'omit', 'gpt-5 max_tokens should be omitted for compatibility');

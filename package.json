@@ -5,6 +5,7 @@
   "description": "Private Archive desktop app for local private knowledge and cited RAG",
   "main": "build/main.js",
   "scripts": {
+    "smoke:agentic:file-write-chunks": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-file-write-chunks.js",
     "build": "npm run build:clean && npm run build:node && npm run build:licenses && npm run build:renderer",
     "build:clean": "node -e \"require('node:fs').rmSync(require('node:path').resolve('build'), { recursive: true, force: true })\"",
     "build:node": "tsc -p tsconfig.json",

@@ -12,6 +12,8 @@ function field(id, page, label, keywords = []) {
 
 const ADMIN_SETTING_FIELDS = Object.freeze([
   field('adminBaseUrl', 'ai-connection', 'Base URL', ['server', 'upstream', '연결']),
+  field('adminFileWriteChunkingEnabled', 'ai-connection', '파일 쓰기 분할 사용', ['nginx', 'proxy', '프록시', '청크', '연결 끊김']),
+  field('adminFileWriteChunkMaxChars', 'ai-connection', '호출당 파일 내용 최대 길이', ['4000', '분할', '청크', '응답', '길이']),
   field('adminModelSelect', 'ai-connection', '기본 모델', ['model']),
   field('adminProviderModelsPath', 'ai-connection', 'Local Provider models', ['endpoint', 'path']),
   field('adminProviderChatCompletionsPath', 'ai-connection', 'Local Provider chat', ['endpoint', 'path']),
@@ -23,7 +25,7 @@ const ADMIN_SETTING_FIELDS = Object.freeze([
   field('adminRagEnabledDefault', 'retrieval', 'RAG 기본 사용', ['검색', '근거']),
   field('adminRagMcpSearchEnabled', 'retrieval', 'MCP 데이터 근거 사용', ['검색', '근거']),
   field('adminDocTopKDefault', 'retrieval', 'Top-K', ['문서', '개수']),
-  field('adminContextMaxCharsTotal', 'retrieval', '전체 context', ['budget', '문맥']),
+  field('adminContextWindowTokens', 'retrieval', '컨텍스트 윈도우', ['token', '토큰', '전체', '입력', '출력', '자동', '모델', 'budget', '문맥']),
   field('adminContextDocsMaxChars', 'retrieval', '근거 context', ['budget', '문맥']),
   field('adminUpstreamMaxBytes', 'retrieval', 'Upstream JSON budget', ['bytes', '응답']),
   field('adminReversePacking', 'retrieval', 'Reverse Packing', ['순서', '배치']),

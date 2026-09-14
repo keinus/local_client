@@ -78,6 +78,8 @@ function checkConfigFormConstruction() {
   const elements: Record<string, any> = {};
   for (const id of [
     'adminBaseUrl',
+    'adminFileWriteChunkingEnabled',
+    'adminFileWriteChunkMaxChars',
     'upstreamToken',
     'adminModelSelect',
     'adminProviderModelsPath',
@@ -90,7 +92,8 @@ function checkConfigFormConstruction() {
     'adminRagEnabledDefault',
     'adminRagMcpSearchEnabled',
     'adminDocTopKDefault',
-    'adminContextMaxCharsTotal',
+    'adminContextWindowTokens',
+    'adminContextWindowTokensRange',
     'adminContextDocsMaxChars',
     'adminUpstreamMaxBytes',
     'adminReversePacking',
@@ -140,6 +143,7 @@ function checkConfigFormConstruction() {
       max: '',
       step: '',
       type: [
+        'adminFileWriteChunkingEnabled',
         'adminRagEnabledDefault',
         'adminRagMcpSearchEnabled',
         'adminReversePacking',
@@ -200,10 +204,13 @@ function checkConfigFormConstruction() {
       reversePacking: false
     },
     upstream: {
+      fileWriteChunkingEnabled: false,
+      fileWriteChunkMaxChars: 4000,
       baseUrl: 'http://127.0.0.1:1234',
       profileId: 'profile-a',
       model: 'model-a',
-      modelMeta: { id: 'model-a', name: 'Model A' }
+      modelMeta: { id: 'model-a', name: 'Model A' },
+      modelOverrides: {} as Record<string, any>
     },
     apiPaths: {
       providerModelsPath: '/api/provider/models',
@@ -288,6 +295,7 @@ function checkConfigFormConstruction() {
     'readTrackedFieldValues',
     'resetConfigDraft',
     'syncConfigForm',
+    'syncModelContextWindow',
     'trackConfigField',
     'validateTrackedField'
   ], 'Admin config form API changed');
@@ -331,6 +339,48 @@ function checkConfigFormConstruction() {
   }), 'Admin model catalog request changed');
   const roundTrip = form.readConfigForm();
   assert(JSON.stringify(roundTrip) === JSON.stringify(savedConfig), `Admin config round trip changed: ${JSON.stringify(roundTrip)}`);
+  assert(elements.adminFileWriteChunkMaxChars.disabled === true, 'chunk limit should be disabled when off');
+  elements.adminFileWriteChunkingEnabled.checked = true;
+  form.trackConfigField(elements.adminFileWriteChunkingEnabled);
+  assert(elements.adminFileWriteChunkMaxChars.disabled === false, 'enabling chunk writes should enable the limit');
+  elements.adminFileWriteChunkMaxChars.value = '2000';
+  form.trackConfigField(elements.adminFileWriteChunkMaxChars);
+  const splitConfig = form.readConfigForm();
+  assert(splitConfig.upstream.fileWriteChunkingEnabled && splitConfig.upstream.fileWriteChunkMaxChars === 2000, 'chunk fields must save');
+  assert(draftState.isDirty('adminFileWriteChunkingEnabled') && draftState.isDirty('adminFileWriteChunkMaxChars'), 'chunk edits must be tracked');
+  elements.adminFileWriteChunkMaxChars.value = '64001';
+  assertThrows(() => form.readConfigForm(), '호출당 파일 내용은 최대 64,000자입니다.');
+  form.resetConfigDraft();
+  assert(elements.adminFileWriteChunkMaxChars.disabled === true && elements.adminFileWriteChunkMaxChars.value === '4000', 'reset must restore chunk defaults');
+
+  assert(elements.adminContextWindowTokens.value === '0', 'missing model context must stay automatic, not convert legacy chars');
+  elements.adminContextWindowTokens.value = '65536';
+  form.trackConfigField({ id: 'adminContextWindowTokensRange', closest: () => ({ dataset: { adminSettingId: 'adminContextWindowTokens' } }) });
+  assert(draftState.isDirty('adminContextWindowTokens'), 'range input must mark the canonical token field dirty');
+  assert(form.readConfigForm().upstream.modelOverrides['model-a'].contextWindow === 65536, 'token setting must persist by selected model');
+  elements.adminModelSelect.value = 'model-b';
+  form.syncModelContextWindow();
+  assert(elements.adminContextWindowTokens.value === '0', 'model B must not inherit model A capacity');
+  elements.adminContextWindowTokens.value = '32769';
+  form.trackConfigField(elements.adminContextWindowTokens);
+  elements.adminModelSelect.value = 'model-a';
+  form.syncModelContextWindow();
+  assert(elements.adminContextWindowTokens.value === '65536', 'model A draft must survive switching models');
+  const bothModels = form.readConfigForm().upstream.modelOverrides;
+  assert(bothModels['model-a'].contextWindow === 65536 && bothModels['model-b'].contextWindow === 32769, 'all edited model budgets must be saved without rounding');
+  form.resetConfigDraft();
+  assert(elements.adminContextWindowTokens.value === '0' && !draftState.isDirty('adminContextWindowTokens'), 'reset must clear token drafts');
+  savedConfig.upstream.modelOverrides = { 'model-a': { contextWindowTokens: 65536, supportsTemperature: false } };
+  form.syncConfigForm();
+  assert(elements.adminContextWindowTokens.value === '65536', 'saved token setting must reload');
+  elements.adminContextWindowTokens.value = '0';
+  form.trackConfigField(elements.adminContextWindowTokens);
+  const automatic = form.readConfigForm().upstream.modelOverrides['model-a'];
+  assert(automatic.contextWindowTokens == null && automatic.contextWindow == null && automatic.supportsTemperature === false, 'automatic mode must remove capacity aliases while preserving other overrides');
+  elements.adminContextWindowTokens.value = '-1';
+  form.trackConfigField(elements.adminContextWindowTokens);
+  assert(draftState.hasErrors(), 'invalid token limits must disable saving');
+  form.resetConfigDraft();
 
   elements.adminDocTopKDefault.value = '0';
   assertThrows(
@@ -1086,7 +1136,7 @@ function checkAdminSettingsSearchAndDraft() {
     'ADMIN_SETTING_FIELDS', 'adminSettingById', 'groupAdminSearchResults',
     'searchAdminSettings'
   ], 'Admin search exports changed');
-  assert(searchModule.ADMIN_SETTING_FIELDS.length === 50, 'tracked Admin field count changed');
+  assert(searchModule.ADMIN_SETTING_FIELDS.length === 52, 'tracked Admin field count changed');
   assert(
     searchModule.searchAdminSettings('timeout').map((row) => row.id).includes('adminUpstreamTimeoutMs'),
     'timeout search missing connection setting'

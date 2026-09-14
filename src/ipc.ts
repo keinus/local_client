@@ -933,6 +933,8 @@ function registerIpc({
     const upstreamMaxBytes = Number(appliedConfig?.rag?.upstreamMaxBytes || 0) || undefined;
     return {
       baseUrl: String(appliedConfig?.upstream?.baseUrl || '').trim(),
+      fileWriteChunkingEnabled: appliedConfig?.upstream?.fileWriteChunkingEnabled === true,
+      fileWriteChunkMaxChars: appliedConfig?.upstream?.fileWriteChunkMaxChars ?? 4000,
       model,
       modelMeta: appliedConfig?.upstream?.modelMeta || {},
       modelOverrides: appliedConfig?.upstream?.modelOverrides || {},

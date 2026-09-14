@@ -68,7 +68,7 @@ function syncAdminRangePair(numberId, rangeId, options = {}) {
   const rangeEl = document.getElementById(rangeId);
   if (!numberEl || !rangeEl) return null;
 
-  const min = Number.isFinite(Number(options.min)) ? Number(options.min) : Number(rangeEl.min || 1) || 1;
+  const min = Number.isFinite(Number(options.min)) ? Number(options.min) : (rangeEl.min === '' ? 1 : Number(rangeEl.min));
   const max = Number.isFinite(Number(options.max)) ? Number(options.max) : Number(rangeEl.max || min) || min;
   const fallback = Number.isFinite(Number(options.fallback)) ? Number(options.fallback) : min;
   const stepped = Number(options.step || rangeEl.step || 1) || 1;
@@ -98,6 +98,31 @@ function createAdminConfigForm({
     normalizeStoredModelMeta,
     findAdminModelRecord
   } = modelService;
+  const contextWindowDrafts = new Map();
+  const contextWindowKeys = ['contextWindowTokens', 'context_window_tokens', 'contextWindow', 'context_window'];
+
+  function contextModelId() {
+    return String(document.getElementById('adminModelSelect')?.value || getCurrentConfig()?.upstream?.model || '').trim();
+  }
+
+  function savedContextWindow(modelId) {
+    const override = getCurrentConfig()?.upstream?.modelOverrides?.[modelId] || {};
+    const value = Number(contextWindowKeys.map(key => override[key]).find(value => value != null) || 0);
+    return Number.isSafeInteger(value) && value > 0 ? value : 0;
+  }
+
+  function changedContextWindows() {
+    return [...contextWindowDrafts.entries()]
+      .filter(([modelId, value]) => Number(value || 0) !== savedContextWindow(modelId))
+      .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  }
+
+  function syncModelContextWindow() {
+    const modelId = contextModelId();
+    setValue('adminContextWindowTokens', contextWindowDrafts.get(modelId) ?? savedContextWindow(modelId));
+    setValue('adminContextWindowTokensRange', document.getElementById('adminContextWindowTokens')?.value || 0);
+    validateTrackedField(document.getElementById('adminContextWindowTokens'));
+  }
 
   function trackedFieldById(id) {
     const key = String(id || '');
@@ -105,6 +130,7 @@ function createAdminConfigForm({
   }
 
   function readTrackedFieldValue(field) {
+    if (field.id === 'adminContextWindowTokens') return JSON.stringify(changedContextWindows());
     const element = document.getElementById(field.id);
     if (!element) return '';
     return element.type === 'checkbox' ? Boolean(element.checked) : String(element.value || '');
@@ -115,6 +141,10 @@ function createAdminConfigForm({
     if (!element) return;
     if (element.type === 'checkbox') element.checked = Boolean(value);
     else element.value = String(value ?? '');
+    if (field.id === 'adminFileWriteChunkingEnabled') {
+      const limit = document.getElementById('adminFileWriteChunkMaxChars');
+      if (limit) limit.disabled = !element.checked;
+    }
   }
 
   function readTrackedFieldValues() {
@@ -155,12 +185,10 @@ function createAdminConfigForm({
     if (element.validity && element.validity.valid === false) {
       message = String(element.validationMessage || '올바른 값을 입력하세요.');
     }
-    if (!message && validationField.id === 'adminContextDocsMaxChars') {
-      const docsValue = Number(element.value || 0);
-      const totalValue = Number(document.getElementById('adminContextMaxCharsTotal')?.value || 0);
-      if (Number.isFinite(docsValue) && Number.isFinite(totalValue) && docsValue > totalValue) {
-        message = '근거 context는 전체 context보다 클 수 없습니다.';
-      }
+    if (!message && validationField.id === 'adminContextWindowTokens') {
+      if (Number(element.value) > 0 && !contextModelId()) message = 'AI 연결에서 모델을 먼저 선택하세요.';
+      const invalid = changedContextWindows().find(([, value]) => !Number.isSafeInteger(Number(value || 0)) || Number(value) < 0 || Number(value) > 2097152);
+      if (invalid) message = `${invalid[0]}의 컨텍스트 윈도우는 0~2,097,152 사이의 정수여야 합니다.`;
     }
     draftState.setError(validationField.id, message);
     setTrackedFieldError(element, message);
@@ -168,13 +196,19 @@ function createAdminConfigForm({
   }
 
   function trackConfigField(target) {
-    const trackedField = trackedFieldById(target?.id);
-    if (!trackedField) return false;
-    draftState.update(trackedField.id, readTrackedFieldValue(trackedField));
-    validateTrackedField(target);
-    if (trackedField.id === 'adminContextMaxCharsTotal') {
-      validateTrackedField(document.getElementById('adminContextDocsMaxChars'));
+    if (target?.id === 'adminFileWriteChunkingEnabled') {
+      const limit = document.getElementById('adminFileWriteChunkMaxChars');
+      if (limit) limit.disabled = !target.checked;
     }
+    // Range controls edit the number field in the same setting row. Track the
+    // canonical field, including events originating from its paired slider.
+    const trackedField = trackedFieldById(target?.id) || trackedFieldById(target?.closest?.('[data-admin-setting-id]')?.dataset?.adminSettingId);
+    if (!trackedField) return false;
+    if (trackedField.id === 'adminContextWindowTokens' && contextModelId()) {
+      contextWindowDrafts.set(contextModelId(), String(document.getElementById(trackedField.id)?.value || '0'));
+    }
+    draftState.update(trackedField.id, readTrackedFieldValue(trackedField));
+    validateTrackedField(document.getElementById(trackedField.id));
     renderDraftState();
     return true;
   }
@@ -214,9 +248,14 @@ function createAdminConfigForm({
   function syncConfigForm() {
     const cfg = currentConfig();
     if (!cfg.provider) return;
+    contextWindowDrafts.clear();
     const apiPaths = adminApiPaths(cfg);
 
     setValue('adminBaseUrl', cfg.upstream?.baseUrl || '');
+    setChecked('adminFileWriteChunkingEnabled', cfg.upstream?.fileWriteChunkingEnabled === true);
+    setValue('adminFileWriteChunkMaxChars', cfg.upstream?.fileWriteChunkMaxChars ?? 4000);
+    const fileWriteLimit = document.getElementById('adminFileWriteChunkMaxChars');
+    if (fileWriteLimit) fileWriteLimit.disabled = cfg.upstream?.fileWriteChunkingEnabled !== true;
     setValue('adminProviderModelsPath', apiPaths.providerModelsPath);
     setValue('adminProviderChatCompletionsPath', apiPaths.providerChatCompletionsPath);
     setValue('adminProviderWikiDocsPath', apiPaths.providerWikiDocsPath);
@@ -228,7 +267,6 @@ function createAdminConfigForm({
     setChecked('adminRagEnabledDefault', cfg.rag?.enabledDefault ?? true);
     setChecked('adminRagMcpSearchEnabled', cfg.rag?.mcpSearchEnabled ?? true);
     setValue('adminDocTopKDefault', cfg.rag?.docTopKDefault || 20);
-    setValue('adminContextMaxCharsTotal', cfg.rag?.contextMaxCharsTotal || 64000);
     setValue('adminContextDocsMaxChars', cfg.rag?.contextDocsMaxChars || 52000);
     setValue('adminUpstreamMaxBytes', cfg.rag?.upstreamMaxBytes || DEFAULT_UPSTREAM_MAX_BYTES);
     setChecked('adminReversePacking', cfg.rag?.reversePacking ?? true);
@@ -271,6 +309,7 @@ function createAdminConfigForm({
     renderAdminMcpPanel();
     renderAdminUi();
     renderAdminModelCatalog();
+    syncModelContextWindow();
     renderAdminOverview();
     captureTrackedBaseline();
     renderDraftState();
@@ -278,18 +317,20 @@ function createAdminConfigForm({
 
   function resetConfigDraft() {
     const baselineValues = draftState.resetToBaseline();
+    contextWindowDrafts.clear();
     for (const baselineField of settingFields) {
+      if (baselineField.id === 'adminContextWindowTokens') continue;
       writeTrackedFieldValue(baselineField, baselineValues[baselineField.id]);
       validateTrackedField(document.getElementById(baselineField.id));
     }
     [
       ['adminDocTopKDefault', 'adminDocTopKDefaultRange'],
-      ['adminContextMaxCharsTotal', 'adminContextMaxCharsTotalRange'],
       ['adminContextDocsMaxChars', 'adminContextDocsMaxCharsRange'],
       ['adminUpstreamMaxBytes', 'adminUpstreamMaxBytesRange']
     ].forEach(([numberId, rangeId]) => syncAdminRangePair(numberId, rangeId));
     renderAdminUi();
     renderAdminModelCatalog();
+    syncModelContextWindow();
     renderAdminOverview();
     renderDraftState();
   }
@@ -310,6 +351,9 @@ function createAdminConfigForm({
     cfg.agentic.skills = cfg.agentic.skills || {};
 
     cfg.upstream.baseUrl = document.getElementById('adminBaseUrl').value.trim();
+    cfg.upstream.fileWriteChunkingEnabled = Boolean(document.getElementById('adminFileWriteChunkingEnabled')?.checked);
+    cfg.upstream.fileWriteChunkMaxChars = ensurePositiveInt(document.getElementById('adminFileWriteChunkMaxChars')?.value, '호출당 파일 내용 최대 길이', 4000, 256);
+    if (cfg.upstream.fileWriteChunkMaxChars > 64000) throw new Error('호출당 파일 내용은 최대 64,000자입니다.');
     cfg.apiPaths.providerModelsPath = readAdminApiPath('adminProviderModelsPath', 'providerModelsPath');
     cfg.apiPaths.providerChatCompletionsPath = readAdminApiPath('adminProviderChatCompletionsPath', 'providerChatCompletionsPath');
     cfg.apiPaths.providerWikiDocsPath = readAdminApiPath('adminProviderWikiDocsPath', 'providerWikiDocsPath');
@@ -319,17 +363,26 @@ function createAdminConfigForm({
     cfg.upstream.profileId = String(cfg.upstream.profileId || 'default').trim() || 'default';
     cfg.upstream.model = document.getElementById('adminModelSelect').value.trim();
     cfg.upstream.modelMeta = normalizeStoredModelMeta(findAdminModelRecord(cfg.upstream.model));
+    // Keep drafts for every model edited before saving, and preserve unrelated
+    // per-model settings such as reasoning and tool compatibility overrides.
+    if (contextModelId()) contextWindowDrafts.set(contextModelId(), String(document.getElementById('adminContextWindowTokens')?.value || '0'));
+    if (changedContextWindows().length) cfg.upstream.modelOverrides = cfg.upstream.modelOverrides || {};
+    for (const [modelId, raw] of changedContextWindows()) {
+      const tokens = ensurePositiveInt(raw, '컨텍스트 윈도우 토큰', 0, 0);
+      if (tokens > 2097152) throw new Error('컨텍스트 윈도우는 최대 2,097,152토큰입니다.');
+      const override = { ...cfg.upstream.modelOverrides[modelId] };
+      for (const key of contextWindowKeys) delete override[key];
+      if (tokens > 0) override.contextWindow = tokens;
+      if (Object.keys(override).length) cfg.upstream.modelOverrides[modelId] = override;
+      else delete cfg.upstream.modelOverrides[modelId];
+    }
 
     cfg.provider.upstreamTimeoutMs = ensurePositiveInt(document.getElementById('adminUpstreamTimeoutMs').value, 'Upstream Timeout', 900000);
 
     cfg.rag.enabledDefault = Boolean(document.getElementById('adminRagEnabledDefault').checked);
     cfg.rag.mcpSearchEnabled = Boolean(document.getElementById('adminRagMcpSearchEnabled')?.checked);
     cfg.rag.docTopKDefault = ensurePositiveInt(document.getElementById('adminDocTopKDefault').value, '통합 근거 Top-K', 20);
-    cfg.rag.contextMaxCharsTotal = ensurePositiveInt(document.getElementById('adminContextMaxCharsTotal').value, '총 컨텍스트 예산', 64000);
     cfg.rag.contextDocsMaxChars = ensurePositiveInt(document.getElementById('adminContextDocsMaxChars').value, '문서 컨텍스트 예산', 52000);
-    if (cfg.rag.contextDocsMaxChars > cfg.rag.contextMaxCharsTotal) {
-      cfg.rag.contextDocsMaxChars = cfg.rag.contextMaxCharsTotal;
-    }
     cfg.rag.upstreamMaxBytes = ensurePositiveInt(
       document.getElementById('adminUpstreamMaxBytes').value,
       'Upstream max',
@@ -421,6 +474,7 @@ function createAdminConfigForm({
     readTrackedFieldValues,
     resetConfigDraft,
     syncConfigForm,
+    syncModelContextWindow,
     trackConfigField,
     validateTrackedField
   };

@@ -115,6 +115,7 @@ function createAgenticToolRegistry(options: any = {}) {
     policy: workspaceContext.policy || {},
     sessionId: options.sessionId || threadId,
     maxOutputChars,
+    runtime: options.runtime,
     agenticConfig
   }));
   (tools as any).read_tool_result = {

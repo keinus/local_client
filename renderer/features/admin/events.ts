@@ -18,6 +18,7 @@ function bindAdminEvents({
   const {
     buildModelCatalogRequestFromForm,
     resetConfigDraft,
+    syncModelContextWindow,
     trackConfigField
   } = configForm;
   const {
@@ -151,6 +152,8 @@ function bindAdminEvents({
   });
   document.getElementById('adminModelSelect').addEventListener('change', () => {
     renderAdminModelCatalog();
+    syncModelContextWindow();
+    renderAdminUi();
   });
   document.getElementById('view-admin').addEventListener('keydown', (event) => {
     if (event.key === '/' && !isEditableTarget(event.target)) {
@@ -376,7 +379,7 @@ function bindAdminEvents({
   });
   [
     ['adminDocTopKDefault', 'adminDocTopKDefaultRange'],
-    ['adminContextMaxCharsTotal', 'adminContextMaxCharsTotalRange'],
+    ['adminContextWindowTokens', 'adminContextWindowTokensRange'],
     ['adminContextDocsMaxChars', 'adminContextDocsMaxCharsRange'],
     ['adminUpstreamMaxBytes', 'adminUpstreamMaxBytesRange']
   ].forEach(([numberId, rangeId]) => {
@@ -386,6 +389,7 @@ function bindAdminEvents({
     numberEl.addEventListener('input', () => {
       renderAdminUi();
       renderAdminOverview();
+      trackConfigField(numberEl);
     });
     numberEl.addEventListener('change', renderAdminOverview);
     rangeEl.addEventListener('input', (event) => {

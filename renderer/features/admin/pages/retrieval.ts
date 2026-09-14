@@ -47,18 +47,18 @@ function createAdminRetrievalPage({ state, configHelpers, jobsView }) {
               <span id="adminDocTopKDefaultHint" class="admin-field-hint"></span>
             </span>
           </label>
-          <label class="admin-setting-row" data-admin-setting-id="adminContextMaxCharsTotal">
-            <span class="admin-setting-label"><strong>전체 컨텍스트</strong><small>대화와 검색 근거를 합친 입력 문자 예산입니다.</small></span>
+          <label class="admin-setting-row" data-admin-setting-id="adminContextWindowTokens">
+            <span class="admin-setting-label"><strong>컨텍스트 윈도우 (토큰)</strong><small>AI 연결에서 선택한 모델의 입력과 출력이 공유하는 전체 한도입니다. 0은 자동이며 채팅·검색·Agentic에 적용됩니다.</small></span>
             <span class="admin-setting-control">
               <span class="admin-aligned-range-control">
-                <input id="adminContextMaxCharsTotalRange" type="range" min="4000" max="${RETRIEVAL_MAX_CONTEXT_CHARS}" step="1000" value="64000" />
-                <input id="adminContextMaxCharsTotal" type="number" min="4000" max="${RETRIEVAL_MAX_CONTEXT_CHARS}" step="1000" value="64000" aria-describedby="adminContextMaxCharsTotalHint" />
+                <input id="adminContextWindowTokensRange" type="range" min="0" max="2097152" step="1024" value="0" aria-label="컨텍스트 윈도우 토큰 슬라이더" />
+                <input id="adminContextWindowTokens" type="number" min="0" max="2097152" step="1" value="0" aria-label="컨텍스트 윈도우 토큰" aria-describedby="adminContextWindowTokensHint" />
               </span>
-              <span id="adminContextMaxCharsTotalHint" class="admin-field-hint"></span>
+              <span id="adminContextWindowTokensHint" class="admin-field-hint"></span>
             </span>
           </label>
           <label class="admin-setting-row" data-admin-setting-id="adminContextDocsMaxChars">
-            <span class="admin-setting-label"><strong>근거 컨텍스트</strong><small>전체 예산 중 Wiki와 MCP 근거에 사용할 최대 문자 수입니다.</small></span>
+            <span class="admin-setting-label"><strong>근거 컨텍스트</strong><small>문자 기반 근거 압축에 사용하는 예산입니다. 모델에 전송하는 전체 요청은 토큰 한도로 검사합니다.</small></span>
             <span class="admin-setting-control">
               <span class="admin-aligned-range-control">
                 <input id="adminContextDocsMaxCharsRange" type="range" min="2000" max="${RETRIEVAL_MAX_CONTEXT_CHARS}" step="1000" value="52000" />
@@ -172,31 +172,26 @@ function createAdminRetrievalPage({ state, configHelpers, jobsView }) {
       max: 50,
       fallback: 20
     });
-    const totalChars = syncAdminRangePair('adminContextMaxCharsTotal', 'adminContextMaxCharsTotalRange', {
-      min: 4000,
-      max: RETRIEVAL_MAX_CONTEXT_CHARS,
-      step: 1000,
-      fallback: 64000
-    });
-    let docChars = syncAdminRangePair('adminContextDocsMaxChars', 'adminContextDocsMaxCharsRange', {
+    const contextInput = document.getElementById('adminContextWindowTokens');
+    const contextTokens = Number(contextInput?.value || 0);
+    if (Number.isSafeInteger(contextTokens) && contextTokens >= 0 && contextTokens <= 2097152) {
+      setValue('adminContextWindowTokensRange', contextTokens);
+    }
+    const docChars = syncAdminRangePair('adminContextDocsMaxChars', 'adminContextDocsMaxCharsRange', {
       min: 2000,
       max: RETRIEVAL_MAX_CONTEXT_CHARS,
       step: 1000,
       fallback: 52000
     });
-    if (Number.isFinite(totalChars) && Number.isFinite(docChars) && docChars > totalChars) {
-      docChars = totalChars;
-      setValue('adminContextDocsMaxChars', docChars);
-      setValue('adminContextDocsMaxCharsRange', docChars);
-    }
     const upstreamMaxBytes = syncAdminRangePair('adminUpstreamMaxBytes', 'adminUpstreamMaxBytesRange', {
       min: RETRIEVAL_MIN_UPSTREAM_BYTES,
       max: RETRIEVAL_MAX_UPSTREAM_BYTES,
-      step: 1000,
+      step: 1,
       fallback: RETRIEVAL_DEFAULT_UPSTREAM_BYTES
     });
     setInfo('adminDocTopKDefaultHint', `통합 근거 ${formatNumber(docTopK || 0)}개`);
-    setInfo('adminContextMaxCharsTotalHint', `총 ${formatCharsCompact(totalChars)}`);
+    const model = String(document.getElementById('adminModelSelect')?.value || '').trim();
+    setInfo('adminContextWindowTokensHint', `${model || '모델을 먼저 선택하세요'} · ${contextTokens > 0 ? `${formatNumber(contextTokens)} tokens (입력 + 출력)` : '자동'}`);
     setInfo('adminContextDocsMaxCharsHint', `근거 ${formatCharsCompact(docChars)}`);
     setInfo('adminUpstreamMaxBytesHint', `${formatBytesCompact(upstreamMaxBytes)} upstream JSON budget`);
   }

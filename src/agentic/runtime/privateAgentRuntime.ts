@@ -2277,6 +2277,8 @@ class PrivateAgentRuntime {
   }
 
   async verifyArtifactTargetsBeforeFinal(step, finalText) {
+    const pendingWrite = require('../tools/chunkedFileWrite').pendingFileWriteInstruction({ ...this.options, sessionId: this.sessionId });
+    if (pendingWrite) return pendingWrite;
     if (!this.artifactTargets.length) return null;
     const pending = [];
     const statuses = [];
@@ -3447,6 +3449,7 @@ class PrivateAgentRuntime {
       const streamed = { text: '', reasoning: '' };
       const out = await this.requestToolChatWithFallback({
         runtime,
+        sessionId: this.sessionId,
         messages: this.messages,
         tools: this.toolSpecs,
         toolChoice: 'auto',

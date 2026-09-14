@@ -157,7 +157,8 @@ function normalizeReplay(row) {
     operation: String(replay.operation || row?.operation || '').trim(),
     input: replay.input && typeof replay.input === 'object' ? replay.input : {},
     expectedHash: String(replay.expectedHash || request.expectedHash || '').trim(),
-    expectedExists: replayExpectedExists(replay, request)
+    expectedExists: replayExpectedExists(replay, request),
+    atomicWrite: replay.atomicWrite === true
   };
 }
 
@@ -384,6 +385,16 @@ async function executeApprovalReplay(dataRoot, row, options: any = {}) {
   }
 
   if (replay.operation === 'write_file') {
+    if (replay.atomicWrite === true) {
+      const backend = workspaceBackend || require('./localWorkspaceBackend').createLocalWorkspaceBackend({
+        workspaceId: row.workspaceId, workspaceRoot, policy: allowPolicy
+      });
+      await backend.ensureReady(options.signal);
+      const written = await backend.writeFileAtomic(input.path, Buffer.from(String(input.content || ''), 'utf8'), {
+        expectedHash: replay.expectedHash, expectedExists: replay.expectedExists, signal: options.signal
+      });
+      return { ok: true, operation: replay.operation, path: written.path, bytes: written.size, sha256: written.sha256, committed: true };
+    }
     if (workspaceBackend) {
       const { createBackendFileTools } = require('./tools/backendFileTools');
       return await createBackendFileTools({

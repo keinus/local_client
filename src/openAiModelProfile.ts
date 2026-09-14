@@ -208,6 +208,12 @@ function mergeOverrides(profile, overrides: any = {}, meta: any = {}) {
     warnings: [...profile.warnings]
   };
   const hasToolCallStrategyOverride = Boolean(override.toolCallStrategy);
+  const configuredContext = Number(override.contextWindowTokens ?? override.context_window_tokens ?? override.contextWindow ?? override.context_window);
+  if (Number.isSafeInteger(configuredContext) && configuredContext > 0) {
+    next.limit.context = configuredContext;
+    next.contextWindow = configuredContext;
+    next.contextWindowSource = 'configured';
+  }
   if (hasToolCallStrategyOverride) next.toolCallStrategy = String(override.toolCallStrategy);
   if (override.maxOutputTokensParam) next.maxOutputTokensParam = String(override.maxOutputTokensParam);
   if (Object.prototype.hasOwnProperty.call(override, 'supportsNativeToolCalls')) {

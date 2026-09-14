@@ -400,6 +400,7 @@ async function runAgenticLoop(options: any = {}) {
     const streamed = { text: '', reasoning: '' };
     const out = await requestToolChat({
       runtime,
+      sessionId: options.sessionId || options.threadId,
       messages,
       tools: toolSpecs,
       toolChoice: 'auto',

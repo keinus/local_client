@@ -53,6 +53,25 @@ function createAdminAiConnectionPage({
             </span>
           </label>
         </div>
+        <div class="admin-settings-list">
+          <label class="admin-setting-row" data-admin-setting-id="adminFileWriteChunkingEnabled">
+            <span class="admin-setting-label">
+              <strong>파일 쓰기 분할 사용</strong>
+              <small>큰 파일 응답에서 연결이 끊길 때 켜세요. 현재 서버의 모든 에이전트 모델에 적용됩니다.</small>
+            </span>
+            <span class="admin-setting-control"><input id="adminFileWriteChunkingEnabled" type="checkbox" /></span>
+          </label>
+          <label class="admin-setting-row" data-admin-setting-id="adminFileWriteChunkMaxChars">
+            <span class="admin-setting-label">
+              <strong>호출당 파일 내용 최대 길이</strong>
+              <small id="adminFileWriteChunkMaxCharsHint">파일 내용을 이 길이 이하로 나누도록 모델에 지시합니다. 실제 전송 바이트 제한과는 다릅니다.</small>
+            </span>
+            <span class="admin-setting-control admin-unit-input">
+              <input id="adminFileWriteChunkMaxChars" type="number" min="256" max="64000" value="4000" aria-describedby="adminFileWriteChunkMaxCharsHint" />
+              <span class="admin-unit-pill">자</span>
+            </span>
+          </label>
+        </div>
         <span id="adminModelCatalogNotice" class="notice neutral" role="status">모델 카탈로그를 준비 중입니다.</span>
         <span id="adminConnectionNotice" class="notice neutral" role="status" hidden></span>
         <details class="admin-advanced-disclosure admin-model-disclosure">

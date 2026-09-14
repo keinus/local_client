@@ -9,6 +9,7 @@ const { normalizePatchList, applyPatches, parseV4aPatch } = require('../patchApp
 const { extractDocumentText, isExtractableDocument } = require('../documentExtract');
 const { resolveRipgrepExecutable, withBundledRipgrepOnPath } = require('../ripgrepRuntime');
 const { createBackendFileTools } = require('./backendFileTools');
+const { withChunkedFileWrites } = require('./chunkedFileWrite');
 
 const BINARY_EXTENSIONS = new Set([
   '.7z', '.avi', '.bin', '.bmp', '.class', '.dll', '.doc', '.docx', '.dylib', '.exe',
@@ -220,7 +221,7 @@ function runRgContent(root, query, glob, limit, offset, context) {
 }
 
 function createFileTools(options: any = {}) {
-  if (options.workspaceBackend?.kind === 'ssh') return createBackendFileTools(options);
+  if (options.workspaceBackend?.kind === 'ssh') return withChunkedFileWrites(createBackendFileTools(options), options);
   const dataRoot = options.dataRoot;
   const workspaceRoot = String(options.workspaceRoot || '').trim();
   const workspaceId = String(options.workspaceId || '').trim();
@@ -412,7 +413,7 @@ function createFileTools(options: any = {}) {
     }
   };
 
-  return {
+  return withChunkedFileWrites({
     read_file: {
       toolset: 'file',
       readOnly: true,
@@ -645,7 +646,7 @@ function createFileTools(options: any = {}) {
       ...patchTool,
       spec: toolSpec('patch_file', 'Legacy alias for patch.', patchTool.spec.function.parameters)
     }
-  };
+  }, options);
 }
 
 module.exports = {

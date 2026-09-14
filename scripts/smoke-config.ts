@@ -132,6 +132,17 @@ function main() {
   assert(defaults.wiki.semanticLimit === 60, 'semantic candidate limit should default to 60');
   assert(defaults.wiki.annRefineFactor === 10, 'ANN refinement should default to 10');
   validateRuntimeConfig(baseConfig()); // Older configs can omit annRefineFactor.
+  assert(defaults.upstream.fileWriteChunkingEnabled === false && defaults.upstream.fileWriteChunkMaxChars === 4000, 'file chunk defaults');
+  for (const value of ['true', 1, null]) expectInvalid(cfg => { cfg.upstream.fileWriteChunkingEnabled = value; }, 'upstream.fileWriteChunkingEnabled');
+  for (const value of [0, 255, 64001, 1.5, '4000', null]) expectInvalid(cfg => { cfg.upstream.fileWriteChunkMaxChars = value; }, 'upstream.fileWriteChunkMaxChars');
+  const chunkRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-chunk-config-'));
+  const chunkConfig = defaultConfig();
+  chunkConfig.upstream.fileWriteChunkingEnabled = true;
+  chunkConfig.upstream.fileWriteChunkMaxChars = 2000;
+  const chunkSaved = saveRuntimeConfig(chunkRoot, chunkConfig);
+  assert(chunkSaved.upstream.fileWriteChunkingEnabled && chunkSaved.upstream.fileWriteChunkMaxChars === 2000, 'file chunk config round trip');
+  const chunkApplied = mergeHotReloadableConfig(defaults, chunkSaved);
+  assert(chunkApplied.upstream.fileWriteChunkingEnabled && chunkApplied.upstream.fileWriteChunkMaxChars === 2000, 'file chunk hot reload');
   for (const factor of [1, 2, 10, 100]) {
     const cfg: any = baseConfig();
     cfg.wiki.annRefineFactor = factor;
@@ -388,7 +399,7 @@ function main() {
     contextDocsMaxChars: 900000
   });
   assert(docsOverTotalContext.contextMaxCharsTotal === 128000, 'rag context total should keep entered value');
-  assert(docsOverTotalContext.contextDocsMaxChars === 128000, 'rag docs context should clamp to total context budget');
+  assert(docsOverTotalContext.contextDocsMaxChars === 900000, 'legacy total chars must not overwrite the independently configured evidence budget');
   expectInvalid((c) => { c.provider.port = 0; }, 'provider.port');
   expectInvalid((c) => { c.rag.upstreamMaxBytes = 0; }, 'rag.upstreamMaxBytes');
   expectInvalid((c) => { c.rag.upstreamMaxBytes = 1; }, 'rag.upstreamMaxBytes');
@@ -483,10 +494,12 @@ function main() {
     c.wiki.embeddingDimensions = 0;
     c.wiki.embeddingBaseUrl = 'http://127.0.0.1:1';
   }, 'wiki.embeddingDimensions');
-  expectInvalid((c) => {
-    c.rag.contextMaxCharsTotal = 1000;
-    c.rag.contextDocsMaxChars = 30000;
-  }, 'budgets exceed total');
+  for (const contextWindow of [-1, 1.5, 2097153]) {
+    expectInvalid((c) => { c.upstream.modelOverrides = { test: { contextWindow } }; }, 'modelOverrides.contextWindow');
+  }
+  const contextConfig = baseConfig();
+  contextConfig.upstream.modelOverrides = { test: { contextWindow: 65536 }, automatic: { contextWindow: 0 } };
+  validateRuntimeConfig(contextConfig);
   expectInvalid((c) => { c.upstream.profileId = ''; }, 'upstream.profileId');
   const upstreamV1Config = baseConfig();
   upstreamV1Config.upstream.baseUrl = 'http://192.168.50.23:8080/v1';

@@ -48,10 +48,9 @@ function normalizeRagSettings(raw: any = {}) {
     1000,
     MAX_CONTEXT_BUDGET_CHARS
   );
-  const contextDocsMaxChars = Math.min(
-    clampInt(merged.contextDocsMaxChars, defaults.contextDocsMaxChars, 1000, MAX_CONTEXT_BUDGET_CHARS),
-    contextMaxCharsTotal
-  );
+  // The legacy total-character cap is no longer an editable model limit.
+  // Token-based request fitting reserves output space independently.
+  const contextDocsMaxChars = clampInt(merged.contextDocsMaxChars, defaults.contextDocsMaxChars, 1000, MAX_CONTEXT_BUDGET_CHARS);
 
   return {
     enabledDefault: clampBool(merged.enabledDefault, defaults.enabledDefault),
