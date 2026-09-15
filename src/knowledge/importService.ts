@@ -40,6 +40,12 @@ async function createImportService(root, config: any = {}, dependencies: any = {
   function sourceContext(doc) {
     return {title:doc.title,tags:json(doc.tags_json,[])};
   }
+  function collectionPath(value) {
+    const target = boundedText(String(value || '').trim().replaceAll('\\', '/').replace(/\/+$/g, ''), 400, 'collection_path');
+    if (target && ((target !== 'wiki' && !target.startsWith('wiki/')) || target.includes('\0') || target.endsWith('.md')
+      || target.split('/').some((part) => !part || part === '.' || part === '..'))) fail('knowledge_invalid_collection_path');
+    return target;
+  }
   function checkSource(session, contextHash = '') {
     const snapshot = db.prepare('SELECT * FROM wiki_source_snapshots WHERE id=?').get(session.snapshot_id);
     if (!snapshot) fail('knowledge_snapshot_missing');
@@ -80,7 +86,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
     const draft = json(session.draft_json, {});
     return {
       id: session.id, title: json(session.input_json, {}).title, state: session.state, phase: session.phase,
-      original: json(session.input_json, {}).root,
+      original: json(session.input_json, {}).root, collectionPath: json(session.input_json, {}).collectionPath || '',
       revision: session.revision, sourceDocId: session.source_doc_id, snapshotId: session.snapshot_id, changeSetId: session.change_set_id,
       draft, error: session.error_code, receipt: json(session.receipt_json, {}), progress: progress.get(session.id) || null,
       updatedAt: session.updated_at
@@ -96,6 +102,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
   }
   function create(input) {
     fence();
+    const targetCollection = collectionPath(input.collectionPath);
     if (!input.capture || !Array.isArray(input.attachments || [])) fail('knowledge_capture_required');
     const members = [input.capture, ...(input.attachments || []).map((a) => a.capture)];
     if (members.length > LIMITS.images + 1) fail('knowledge_image_count_limit');
@@ -109,7 +116,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
     const attachments = (input.attachments || []).map((a, index) => ({key: boundedText(String(a.key || ''), 2048, 'image_key'), ...metadata[index + 1]}));
     const captureWarnings: any[] = Array.isArray(input.captureWarnings) ? [...new Set(input.captureWarnings)] : [];
     if (captureWarnings.some((code) => !['clipboard_image_positions_unknown','clipboard_rtf_not_supported','clipboard_native_unavailable'].includes(code))) fail('knowledge_invalid_capture_warning');
-    const data = {title, root: metadata[0], attachments, captureWarnings};
+    const data = {title, root: metadata[0], attachments, captureWarnings, ...(targetCollection ? {collectionPath:targetCollection} : {})};
     if (!['pdf','docx','html','text','image'].includes(data.root.kind) ||
         attachments.some((attachment) => attachment.kind !== 'image' && !(attachment.kind === 'rtf' && attachment.key === 'clipboard-rtf') &&
           !(attachment.kind === 'text' && attachment.key === 'clipboard-text')) ||
@@ -132,12 +139,14 @@ async function createImportService(root, config: any = {}, dependencies: any = {
   }
   function createFromSource(input) {
     fence();
+    const targetCollection = collectionPath(input.collectionPath);
     const source = store.getDocById(db,String(input.docId || ''));
     if (!source || source.layer !== 'raw') fail('knowledge_source_required');
     revision(source.revision,input.expectedRevision);
     const requestId = boundedText(String(input.requestId || ''),100,'request_id');
     if (!requestId) fail('knowledge_request_id_required');
-    const inputDigest = hash(JSON.stringify({id:source.id,revision:source.revision,context:sourceContext(source),hash:source.content_hash}));
+    const inputDigest = hash(JSON.stringify({id:source.id,revision:source.revision,context:sourceContext(source),hash:source.content_hash,
+      ...(targetCollection ? {collectionPath:targetCollection} : {})}));
     const previous = db.prepare('SELECT * FROM wiki_import_sessions WHERE request_id=?').get(requestId);
     if (previous) {
       if (previous.input_digest !== inputDigest) fail('knowledge_request_conflict');
@@ -171,7 +180,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
       }
       db.prepare(`INSERT INTO wiki_import_sessions(id,request_id,input_digest,source_doc_id,snapshot_id,state,phase,input_json,draft_json,created_at,updated_at)
         VALUES(?,?,?,?,?,'paused','source_saved',?,?,?,?)`).run(sessionId,requestId,inputDigest,source.id,snapshotId,
-          JSON.stringify({title:source.title,root:original,fromSource:true}),JSON.stringify({extraction,snapshotDigest:digest,autoSizing:automaticWikiSizing(body,maxChars)}),now(),now());
+          JSON.stringify({title:source.title,root:original,fromSource:true,...(targetCollection ? {collectionPath:targetCollection} : {})}),JSON.stringify({extraction,snapshotDigest:digest,autoSizing:automaticWikiSizing(body,maxChars)}),now(),now());
       return publicSession(sessionId);
     });
   }
@@ -355,6 +364,8 @@ async function createImportService(root, config: any = {}, dependencies: any = {
       checkSource(session,contextHash);
       const sections = composition ? composition.items : fitGeneratedSections(result.sections,generated,maxChars).map((section) =>
         ({...section,body:sliceBlocks(generated.body,generated.ir,section.first,section.last)}));
+      const targetCollection = collectionPath(json(session.input_json, {}).collectionPath);
+      const importFolder = 'wiki/imported/' + (composition ? wiki.slugify(source.title).slice(0,60)+'-' : '') + session.id.slice(-12);
       const draft = {
         autoSizing:automaticWikiSizing(generated.body,maxChars),
         snapshotDigest: snapshot.digest, planRevision: 1, draftRevision: 1, mode: result.mode, model: result.model,
@@ -362,7 +373,8 @@ async function createImportService(root, config: any = {}, dependencies: any = {
         ...(composition ? {compositionVersion:composition.compositionVersion,compositionPromptVersion:composition.promptVersion,documentContext:composition.documentContext,excludedSources:composition.excludedSources,compositionAudit:composition.audit} : {}),
         items: sections.map((section, index) => ({
           id: id('item'), ...section, included: true,
-          path: 'wiki/imported/' + (composition ? wiki.slugify(source.title).slice(0,60)+'-' : '') + session.id.slice(-12) + '/' + String(index + 1).padStart(3, '0') + '-' + wiki.slugify(section.title).slice(0, 80) + '.md'
+          path: (targetCollection || importFolder) + '/' + String(index + 1).padStart(3, '0') + '-' + wiki.slugify(section.title).slice(0, 80)
+            + (targetCollection ? '-' + session.id.slice(-12) : '') + '.md'
         }))
       };
       const coverage = validateDraft(draft, body, ir, maxChars);

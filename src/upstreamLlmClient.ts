@@ -8,7 +8,7 @@ const {
   isQwenAgenticProfile,
   normalizeStreamingTextDelta
 } = require('./qwenAgenticSupport');
-const { assistantPartsFromMessage, textFromContentValue: textFromContent } = require('./thinkingContent');
+const { REASONING_FIELDS, assistantPartsFromMessage, textFromContentValue: textFromContent } = require('./thinkingContent');
 const { TextDecoder } = require('node:util');
 const { attachErrorDiagnostics, safeDiagnosticValue } = require('./errorDiagnostics');
 
@@ -130,6 +130,25 @@ function orderedToolCalls(callsByKey) {
     }));
 }
 
+function isIncompleteToolCall(call) {
+  const text = String(call?.arguments || '');
+  if (!String(call?.name || '').trim() || !text.trim()) return true;
+  let depth = 0;
+  let inString = false;
+  let escape = false;
+  for (const char of text) {
+    if (!inString) {
+      if (char === '{' || char === '[') depth += 1;
+      else if (char === '}' || char === ']') depth -= 1;
+    }
+    if (char === '"' && !escape) inString = !inString;
+    escape = char === '\\' && !escape;
+  }
+  // Complete but invalid JSON/types belong to tool schema validation. Do not
+  // relabel those as a truncated transport or silently repair their arguments.
+  return depth > 0 || inString;
+}
+
 function streamTerminationError(content, reasoningContent, finishReason = '') {
   const error: any = new Error('provider_stream_terminated');
   error.code = 'provider_stream_terminated';
@@ -230,6 +249,8 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
   let finishedWithoutDone = false;
   let finishTimer: any = null;
   let finishWait: Promise<any> | null = null;
+  let pendingRead: Promise<any> | null = null;
+  let pendingDoneEvent: any = null;
   let usage = null;
   let lastPayload = null;
   const streamStartedAt = Date.now();
@@ -244,24 +265,26 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
   let eofRecovery: any = null;
   const toolCallsByKey = new Map();
   const qwenAgentic = isQwenAgenticProfile(options.profile);
-  const qwenTextState = qwenAgentic ? createStreamingTextDeltaState() : null;
-  const qwenReasoningState = qwenAgentic ? createStreamingTextDeltaState() : null;
+  const textState = createStreamingTextDeltaState(options.profile?.options?.streamTextMode);
+  const reasoningState = createStreamingTextDeltaState(options.profile?.options?.streamTextMode);
   const qwenToolParser = qwenAgentic ? new QwenStreamingToolCallParser() : null;
 
   const canConsumeSseTail = (raw) => raw.split(/\r?\n/).every((line) => !line.trim() || line.startsWith(':') || /^(data|event|id|retry):/.test(line)) && extractSseDataLines(raw).length > 0;
 
-  const sseCompletionBlockReason = (allowToolEof = false) => {
+  const sseCompletionBlockReason = (allowToolEof = false, requireValidArguments = true) => {
     if (options.signal?.aborted) return 'signal_aborted';
     if (Number(options.choiceCount || 1) !== 1) return 'multiple_choices';
     // A partial SSE frame may still contain an error or more tool arguments.
     if (buffer.split(/\r?\n/).some((line) => line.trim() && !line.startsWith(':'))) return 'unconsumed_sse_tail';
+    // Explicit output limits go to Agentic's truncation recovery, which never
+    // executes the partial batch. Recovery without a terminal signal is strict.
+    if (!requireValidArguments && finishReason === 'length') return '';
     const calls = qwenToolParser
-      ? qwenToolParser.getCompletedToolCalls().map((call) => ({ name: call.name, arguments: call.rawArguments }))
+      ? [...qwenToolParser.buffers.entries()].map(([index, args]) => ({ name: qwenToolParser.meta.get(index)?.name, arguments: args }))
       : [...toolCallsByKey.values()].map((call) => call.function);
-    const expectedCalls = qwenToolParser ? qwenToolParser.buffers.size : toolCallsByKey.size;
-    if (calls.length !== expectedCalls) return 'incomplete_tool_arguments';
     if (['tool_calls', 'function_call'].includes(finishReason) && !calls.length) return 'incomplete_tool_arguments';
     const complete = calls.every((call) => {
+      if (!requireValidArguments) return !isIncompleteToolCall(call);
       if (!String(call?.name || '').trim()) return false;
       try {
         const args = JSON.parse(call.arguments);
@@ -287,7 +310,8 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
     receivedEvents += 1;
     if (data === '[DONE]') {
       doneSeen = true;
-      emitEvent?.({
+      // Do not publish success before validating every received tool call.
+      pendingDoneEvent = {
         raw,
         data,
         payload: null,
@@ -296,7 +320,7 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
         reasoningDelta: '',
         toolCallDeltas: [],
         finishReason
-      });
+      };
       return true;
     }
 
@@ -321,12 +345,8 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
     const delta = choice.delta || choice.message || {};
     const rawContent = textFromContent(delta.content || '');
     const rawReasoning = completionReasoningText({ choices: [{ delta }] });
-    const contentDelta = qwenAgentic
-      ? normalizeStreamingTextDelta(rawContent, qwenTextState)
-      : rawContent;
-    const reasoningDelta = qwenAgentic
-      ? normalizeStreamingTextDelta(rawReasoning, qwenReasoningState)
-      : rawReasoning;
+    const contentDelta = normalizeStreamingTextDelta(rawContent, textState);
+    const reasoningDelta = normalizeStreamingTextDelta(rawReasoning, reasoningState);
     const rawToolCalls = Array.isArray(delta.tool_calls)
       ? delta.tool_calls
       : Array.isArray(delta.toolCalls) ? delta.toolCalls : [];
@@ -359,16 +379,30 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
     }
     finishReason = String(choice.finish_reason || choice.finishReason || finishReason || '').trim();
     if (finishReason && !finishWait && Number(options.choiceCount || 1) === 1) {
-      // Keep a short, fixed window for trailing usage/[DONE]. Heartbeats do not
-      // extend a response whose model turn has already finished.
+      // Finish-only servers may stay open sending heartbeats. Partial events
+      // and requested usage still wait on the normal request deadline.
       finishWait = new Promise((resolve) => {
         finishTimer = setTimeout(() => resolve(FINISH_GRACE_EXPIRED), FINISH_GRACE_MS);
       });
     }
+    let emittedPayload = payload;
+    if (textState.mode === 'cumulative' && payload?.choices?.length) {
+      // Relays consume payload/data, while Agentic consumes the explicit deltas.
+      // Keep both views incremental and retain the original raw frame for logs.
+      const normalizedDelta = { ...delta };
+      if (Object.hasOwn(delta, 'content')) normalizedDelta.content = contentDelta;
+      if (REASONING_FIELDS.some((field) => Object.hasOwn(delta, field))) {
+        for (const field of REASONING_FIELDS) delete normalizedDelta[field];
+        normalizedDelta.reasoning_content = reasoningDelta;
+      }
+      emittedPayload = { ...payload, choices: [
+        { ...choice, [choice.delta ? 'delta' : 'message']: normalizedDelta }, ...payload.choices.slice(1)
+      ] };
+    }
     emitEvent?.({
       raw,
-      data,
-      payload,
+      data: emittedPayload === payload ? data : JSON.stringify(emittedPayload),
+      payload: emittedPayload,
       done: false,
       contentDelta,
       reasoningDelta,
@@ -383,7 +417,8 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
       let next;
       try {
         consumerPhase = 'response_body_read';
-        next = finishWait ? await Promise.race([reader.read(), finishWait]) : await reader.read();
+        pendingRead ||= reader.read();
+        next = finishWait ? await Promise.race([pendingRead, finishWait]) : await pendingRead;
       } catch (error) {
         if (!isPrematureStreamEnd(error) || options.signal?.aborted || mode !== 'sse' || Number(options.choiceCount || 1) !== 1) throw error;
         eofRecovery = { trigger: 'read_error', bufferedCharactersBefore: buffer.length, tailConsumed: false, outcome: 'checking' };
@@ -431,10 +466,18 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
         break;
       }
       if (next === FINISH_GRACE_EXPIRED) {
-        if (sseCompletionBlockReason()) throw streamTerminationError(content, reasoningContent, finishReason);
+        const blocked = sseCompletionBlockReason();
+        if (blocked === 'unconsumed_sse_tail' || (!blocked && options.includeUsage === true && !usage)) {
+          clearTimeout(finishTimer);
+          finishWait = null;
+          // Reuse the pending read: issuing another would lose its bytes.
+          continue;
+        }
+        if (blocked) throw streamTerminationError(content, reasoningContent, finishReason);
         finishedWithoutDone = true;
         break;
       }
+      pendingRead = null;
       const { value, done } = next;
       if (done) break;
       receivedChunks += 1;
@@ -501,16 +544,19 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
         buffer = '';
       }
     }
-    if (!doneSeen && !finishReason && !finishReasonInferred) {
+    if (Number(options.choiceCount || 1) === 1 || (!doneSeen && !finishReason)) {
       consumerPhase = 'sse_eof_validation';
-      eofRecovery = {
-        trigger: 'body_end', bufferedCharactersBefore,
+      const hasCompletionSignal = doneSeen || Boolean(finishReason);
+      const blocked = sseCompletionBlockReason(true, !hasCompletionSignal);
+      eofRecovery ||= {
+        trigger: doneSeen ? 'done' : 'body_end', bufferedCharactersBefore,
         tailConsumed: bufferedCharactersBefore > 0 && !buffer,
-        outcome: sseCompletionBlockReason(true) || 'recovered'
+        outcome: blocked || 'recovered'
       };
-      if (eofRecovery.outcome !== 'recovered') throw streamTerminationError(content, reasoningContent, finishReason);
-      finishReasonInferred = true;
+      if (blocked) throw streamTerminationError(content, reasoningContent, finishReason);
+      if (!hasCompletionSignal) finishReasonInferred = true;
     }
+    if (pendingDoneEvent) options.onEvent?.(pendingDoneEvent);
   } catch (error) {
     if (error && typeof error === 'object') {
       if (error.partialAssistantText == null) error.partialAssistantText = String(content || '');
@@ -724,7 +770,8 @@ async function execute(options: any, dependencies: any) {
           },
           onActivity,
           signal: controller.signal,
-          choiceCount: options.body?.n
+          choiceCount: options.body?.n,
+          includeUsage: options.body?.stream_options?.include_usage === true
         });
         receivedCompletion = true;
         requestPhase = 'connection_cleanup';

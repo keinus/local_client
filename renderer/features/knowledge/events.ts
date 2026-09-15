@@ -126,7 +126,16 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     draft.message = '저장 중…';
     renderKnowledgeWorkbench();
     try {
-      const out = await (mode === 'reorder' ? actions.reorderOrganizer(direction) : actions.moveOrganizer());
+      const out = await (mode === 'delete' ? deleteFolder(draft.path, 'wiki')
+        : mode === 'reorder' ? actions.reorderOrganizer(direction) : actions.moveOrganizer());
+      if (mode === 'delete') {
+        draft.message = '';
+        if (out) {
+          draft.busy = false;
+          closeOrganizer();
+        }
+        return;
+      }
       if (out) {
         if (out.path) draft.path = out.path;
         draft.targetParentPath = catalog.collectionPathForDoc(draft);
@@ -970,6 +979,10 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     }
     if (event.target.closest('[data-knowledge-organizer-move]')) {
       void submitOrganizer('move');
+      return;
+    }
+    if (event.target.closest('[data-knowledge-organizer-delete]')) {
+      if (state.knowledgeOrganizer?.kind === 'collection') void submitOrganizer('delete');
       return;
     }
     if (event.target.closest('[data-knowledge-organizer-dialog]')) return;

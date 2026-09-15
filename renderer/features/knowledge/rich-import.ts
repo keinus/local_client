@@ -1,6 +1,7 @@
 const {renderImportWorkspace, renderDocumentEntry, renderImportHistory} = require('./rich-import-view');
 const { esc } = require('../../shared/format');
 const ERROR_LABELS = {
+  knowledge_invalid_collection_path: '저장할 컬렉션 경로가 올바르지 않습니다. 컬렉션을 다시 선택해 주세요.',
   knowledge_image_model_required: '선택된 모델이 이미지 입력을 지원하지 않습니다. Admin에서 이미지 입력 모델을 선택하거나 이미지 분석 없이 생성을 선택하세요.',
   knowledge_image_analysis_invalid: '모델의 이미지 설명이 올바른 형식이 아니거나 잘렸습니다. 모델 설정을 확인하고 다시 시도하세요.',
   knowledge_image_analysis_failed: '이미지를 분석하지 못했습니다. 이미지 입력 모델과 서버 연결을 확인하고 이어서 진행하세요.',
@@ -98,6 +99,7 @@ function createKnowledgeRichImport(dependencies: any = {}) {
   let entryTitles = {paste:'', url:''}, starting = false, staging = false, cancelStaging = false;
   let pasteTags = '';
   let wikiListOpen = false;
+  let importCollectionPath = '';
   const currentItem = () => session?.draft?.items?.find((item) => item.id === selected) || session?.draft?.items?.[0];
   const viewer = () => window.ChatMarkdownViewer;
   function unmount() {
@@ -136,6 +138,7 @@ function createKnowledgeRichImport(dependencies: any = {}) {
   async function loadSession(id) {
     await flush();
     session = await api().knowledgeGetImport({sessionId: id});
+    importCollectionPath = session.collectionPath || '';
     const options = session.draft?.generationOptions;
     mode = options?.mode || 'auto'; granularity = options?.granularity || 'standard'; imageMode = options?.imageMode || 'auto';
     wikiListOpen = false;
@@ -151,6 +154,7 @@ function createKnowledgeRichImport(dependencies: any = {}) {
   }
   async function open() {
     if (dialog?.open) return;
+    if (!session) importCollectionPath = dependencies.getCollectionPath?.() || '';
     entryVisible = false;
     returnFocus = document.querySelector('[data-knowledge-add-data]') || document.activeElement;
     dependencies.beforeOpen?.();
@@ -212,7 +216,9 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     if (busy) {error = '진행 중인 가져오기를 완료하거나 중지한 뒤 Source를 여세요.'; render(); return;}
     await flush();
     const doc = typeof docOrId === 'string' ? await api().wikiGetDoc({id:docOrId}) : docOrId;
-    session = await api().knowledgeCreateFromSource({docId:doc.id,expectedRevision:doc.revision,requestId:crypto.randomUUID()});
+    const collectionPath = session?.sourceDocId === doc.id ? session.collectionPath || '' : dependencies.getCollectionPath?.() || '';
+    session = await api().knowledgeCreateFromSource({docId:doc.id,expectedRevision:doc.revision,requestId:crypto.randomUUID(),collectionPath});
+    importCollectionPath = session.collectionPath || '';
     resetSource(); selected = ''; applyRequest = null; error = ''; wikiView = 'preview'; metadataOpen = false;
     sourceTags = Array.isArray(doc.tags) ? doc.tags.join(', ') : '';
     mode = 'auto'; imageMode = 'auto'; organization = 'wiki_draft';
@@ -322,7 +328,7 @@ function createKnowledgeRichImport(dependencies: any = {}) {
   }
   async function createFromCapture(captureId, attachments = []) {
     resetSource(); accepted = false;
-    session = await api().knowledgeCreateImport({requestId: crypto.randomUUID(), title, captureId, attachments});
+    session = await api().knowledgeCreateImport({requestId: crypto.randomUUID(), title, captureId, attachments, collectionPath:importCollectionPath});
     await withProgress(async () => { session = await api().knowledgeExtract({sessionId: session.id}); });
   }
   async function importPaste() {
@@ -359,7 +365,7 @@ function createKnowledgeRichImport(dependencies: any = {}) {
       }
       const file = new File([html || captured.text], html ? 'clipboard.html' : 'clipboard.txt', {type: 'text/plain'});
       const captureId = await uploadKnowledgeFile(api(), file, html ? 'html' : 'text');
-      session = await api().knowledgeCreateImport({requestId: crypto.randomUUID(), title, captureId, attachments, captureWarnings: warnings});
+      session = await api().knowledgeCreateImport({requestId: crypto.randomUUID(), title, captureId, attachments, captureWarnings: warnings, collectionPath:importCollectionPath});
       render();
       session = await api().knowledgeExtract({sessionId: session.id});
     });
@@ -442,7 +448,7 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     await withProgress(async () => {
       if (!title) title = file.name.replace(/\.[^.]+$/, '');
       const captureId = await uploadKnowledgeFile(api(), file, /\.pdf$/i.test(file.name) ? 'pdf' : /\.docx$/i.test(file.name) ? 'docx' : /\.(png|jpe?g|webp|gif)$/i.test(file.name) ? 'image' : 'text');
-      session = await api().knowledgeCreateImport({requestId: crypto.randomUUID(), title, captureId, attachments: []});
+      session = await api().knowledgeCreateImport({requestId: crypto.randomUUID(), title, captureId, attachments: [], collectionPath:importCollectionPath});
       render(); session = await api().knowledgeExtract({sessionId: session.id});
     });
   }
@@ -462,7 +468,7 @@ function createKnowledgeRichImport(dependencies: any = {}) {
           const file = row.file || new File([row.bodyMarkdown], (row.title || '문서') + '.md', {type:'text/markdown'});
           const captureId = await uploadKnowledgeFile(api(), file, /\.pdf$/i.test(file.name) ? 'pdf' : /\.docx$/i.test(file.name) ? 'docx' : /\.(png|jpe?g|webp|gif)$/i.test(file.name) ? 'image' : 'text');
           if (cancelStaging) break;
-          const created = await api().knowledgeCreateImport({requestId:crypto.randomUUID(), title, captureId, attachments:[]});
+          const created = await api().knowledgeCreateImport({requestId:crypto.randomUUID(), title, captureId, attachments:[], collectionPath:importCollectionPath});
           pendingDocuments.push({id:created.id, tags:row.tags || [], organization:options.organization || 'wiki_draft', start:options.start === true});
           session = created;
         }
@@ -496,7 +502,7 @@ function createKnowledgeRichImport(dependencies: any = {}) {
         selected = session.draft.items[0]?.id;
       }
     });
-    await dependencies.refresh?.();
+    await dependencies.refresh?.(session?.receipt);
   }
   async function selectWiki(id, focus = false) {
     await flush(); selected = id; wikiView = 'preview'; metadataOpen = false; wikiListOpen = false; render();
@@ -590,7 +596,7 @@ function createKnowledgeRichImport(dependencies: any = {}) {
           const capture = await api().knowledgeDownloadDocument({requestId:downloadId,url:downloadUrl.trim()});
           downloadId = '';
           if (!title) title = capture.name.replace(/\.[^.]+$/,'');
-          session = await api().knowledgeCreateImport({requestId:crypto.randomUUID(),title,captureId:capture.captureId,attachments:[]});
+          session = await api().knowledgeCreateImport({requestId:crypto.randomUUID(),title,captureId:capture.captureId,attachments:[],collectionPath:importCollectionPath});
           session = await api().knowledgeExtract({sessionId:session.id});
         });
       } finally {downloadId = ''; starting = false; render();}
@@ -647,7 +653,7 @@ function createKnowledgeRichImport(dependencies: any = {}) {
         await api().knowledgeApply(applyRequest);
         session = await api().knowledgeGetImport({sessionId: session.id});
       });
-      await dependencies.refresh?.();
+      await dependencies.refresh?.(session?.receipt);
     }
     if (target.dataset.richOpen || target.dataset.richOpenSource) {
       await close(); await dependencies.openDocument?.(target.dataset.richOpen || target.dataset.richOpenSource);

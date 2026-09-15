@@ -60,7 +60,9 @@ function chunk(delta, finishReason = null) {
 }
 
 async function testQwenCumulativeAndToolParsing() {
-  const profile = resolveOpenAiModelProfile('qwen3.6-plus', { supportedParameters: ['tools'] });
+  const profile = resolveOpenAiModelProfile('qwen3.6-plus', { supportedParameters: ['tools'] }, {
+    'qwen3.6-plus': { streamTextMode: 'cumulative' }
+  });
   const deltas = [];
   const resp = streamResponse([
     sse(chunk({ reasoning_content: 'Think' })),
@@ -97,8 +99,10 @@ async function testQwenTruncatedToolCall() {
     'data: [DONE]\n\n'
   ]);
 
-  const out = await completionStreamText(resp, { profile, reasoningAsContent: false });
-  assert(out.finishReason === 'length', `truncated qwen tool call should force length finish, got ${out.finishReason}`);
+  let failure;
+  try { await completionStreamText(resp, { profile, reasoningAsContent: false }); } catch (error) { failure = error; }
+  assert(failure?.code === 'provider_stream_terminated', 'a stop marker must not accept truncated Qwen arguments');
+  assert(failure?.errorDetails?.transport?.eofRecovery?.outcome === 'incomplete_tool_arguments', 'truncation diagnostics must identify the incomplete batch');
 }
 
 async function testQwenCompletedFileCallWithTrailingDelta() {

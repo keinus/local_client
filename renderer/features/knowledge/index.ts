@@ -345,7 +345,31 @@ function createKnowledgeFeature(dependencies: any = {}) {
   }
 
   const richImport = createKnowledgeRichImport({
-    getAppApi: dependencies.getAppApi, refresh: () => controller.refreshStats(),
+    getAppApi: dependencies.getAppApi,
+    getCollectionPath: () => state.knowledgeNavKey === 'collection' ? state.knowledgeActiveCollectionPath || '' : '',
+    refresh: async (receipt) => {
+      const savedPath = receipt?.paths?.[0];
+      if (savedPath) {
+        const sourceOnly = receipt.kind === 'source_only';
+        const collectionPath = sourceOnly ? '' : catalog.collectionPathForDoc({path:savedPath});
+        state.knowledgeTab = sourceOnly ? 'raw' : 'wiki';
+        state.knowledgeNavKey = sourceOnly ? 'source' : collectionPath === 'wiki' ? 'all' : 'collection';
+        state.knowledgeActiveCollectionPath = sourceOnly || collectionPath === 'wiki' ? '' : collectionPath;
+        state.knowledgeSurface = sourceOnly ? 'reader' : 'catalog';
+        state.wikiSelectedPath = savedPath;
+        state.wikiDocSearch = '';
+        state.wikiDocSearchDraft = '';
+        state.wikiCategoryFilter = 'all';
+        state.wikiSourceFilter = 'all';
+        state.wikiTagFilter = '';
+        state.knowledgeCatalogScrollTop = 0;
+        library.captureCatalogReturnState({focusedPath:savedPath});
+        (state.knowledgeCollapsedCollections || []).slice().forEach((path) => {
+          if (path === collectionPath || collectionPath.startsWith(`${path}/`)) library.toggleCollection(path);
+        });
+      }
+      await controller.refreshStats();
+    },
     openDocument: async (docPath) => {
       await controller.openAddDataResult(docPath);
       const heading = document.querySelector('.wiki-source-read-header h2, .wiki-page-header h2');

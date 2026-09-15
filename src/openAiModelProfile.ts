@@ -216,6 +216,7 @@ function mergeOverrides(profile, overrides: any = {}, meta: any = {}) {
   }
   if (hasToolCallStrategyOverride) next.toolCallStrategy = String(override.toolCallStrategy);
   if (override.maxOutputTokensParam) next.maxOutputTokensParam = String(override.maxOutputTokensParam);
+  if (['delta', 'cumulative'].includes(override.streamTextMode)) next.options.streamTextMode = override.streamTextMode;
   if (Object.prototype.hasOwnProperty.call(override, 'supportsNativeToolCalls')) {
     next.capabilities.toolcall = Boolean(override.supportsNativeToolCalls);
     if (!hasToolCallStrategyOverride) {
@@ -298,6 +299,7 @@ function resolveOpenAiModelProfile(modelId, meta: any = {}, overrides: any = {})
       output: qwenAgentic ? Math.min(maxOutputTokens, QWEN_AGENTIC_OUTPUT_TOKENS) : Math.min(maxOutputTokens, OUTPUT_TOKEN_MAX)
     },
     options: {
+      streamTextMode: 'delta',
       defaultExtraBody: buildDefaultExtraBody(id, family, meta)
     },
     variants: asObject(meta.variants),
@@ -322,6 +324,7 @@ function compactOpenAiModelProfile(profile: any = {}) {
     supportsTemperature: Boolean(profile.capabilities?.temperature),
     reasoningMode: profile.capabilities?.reasoning ? 'generic' : 'none',
     qwenAgentic: Boolean(profile.capabilities?.qwenAgentic),
+    streamTextMode: profile.options?.streamTextMode || 'delta',
     ...(profile.qwen ? { qwen: profile.qwen } : {}),
     maxOutputTokensParam: String(profile.maxOutputTokensParam || ''),
     maxOutputTokens: Number(profile.limit?.output || 0),

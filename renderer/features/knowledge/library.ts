@@ -269,11 +269,24 @@ function createKnowledgeLibrary(dependencies: any = {}) {
   function removePaths(paths) {
     const removed = new Set(normalizePaths(paths));
     if (!removed.size) return;
-    state.wikiFavoritePaths = normalizePaths(state.wikiFavoritePaths).filter((path) => !removed.has(path));
-    state.wikiRecentPaths = normalizePaths(state.wikiRecentPaths).filter((path) => !removed.has(path));
-    if (removed.has(String(state.knowledgeCatalogReturnState?.focusedPath || ''))) {
+    const isRemoved = (path) => [...removed].some((prefix) => path === prefix || String(path || '').startsWith(`${prefix}/`));
+    state.wikiFavoritePaths = normalizePaths(state.wikiFavoritePaths).filter((path) => !isRemoved(path));
+    state.wikiRecentPaths = normalizePaths(state.wikiRecentPaths).filter((path) => !isRemoved(path));
+    state.knowledgeCollapsedCollections = normalizePaths(state.knowledgeCollapsedCollections).filter((path) => !isRemoved(path));
+    state.wikiReaderScrollByPath = Object.fromEntries(Object.entries(state.wikiReaderScrollByPath || {}).filter(([path]) => !isRemoved(path)));
+    if (isRemoved(state.wikiLastPath)) state.wikiLastPath = '';
+    if (isRemoved(state.knowledgeActiveCollectionPath)) {
+      state.knowledgeActiveCollectionPath = '';
+      state.knowledgeNavKey = 'all';
+      state.knowledgeCatalogScrollTop = 0;
+    }
+    if (isRemoved(state.knowledgeCatalogReturnState?.collectionPath)) state.knowledgeCatalogReturnState = null;
+    if (isRemoved(state.knowledgeCatalogReturnState?.focusedPath)) {
       state.knowledgeCatalogReturnState = { ...(state.knowledgeCatalogReturnState || {}), focusedPath: '' };
     }
+    write(COLLECTION_COLLAPSED_KEY, state.knowledgeCollapsedCollections);
+    write(LAST_WIKI_PATH_KEY, state.wikiLastPath || '');
+    write(READER_SCROLL_KEY, state.wikiReaderScrollByPath);
     write(FAVORITE_PATHS_KEY, state.wikiFavoritePaths);
     write(RECENT_PATHS_KEY, state.wikiRecentPaths);
   }

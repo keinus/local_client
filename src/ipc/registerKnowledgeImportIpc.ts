@@ -117,7 +117,7 @@ function registerKnowledgeImportIpc({ipcMain, dataRoot, getConfig, getRuntime, d
     const owner = sender(event);
     if (!input || !Array.isArray(input.attachments || []) || (input.attachments || []).length > LIMITS.images) fail('knowledge_image_count_limit');
     return request('create', {
-      requestId: input.requestId, title: input.title, captureWarnings: input.captureWarnings, capture: captures.get(owner, input.captureId, true),
+      requestId: input.requestId, title: input.title, collectionPath: input.collectionPath, captureWarnings: input.captureWarnings, capture: captures.get(owner, input.captureId, true),
       attachments: (input.attachments || []).map((item) => ({key: item.key, capture: captures.get(owner, item.captureId, true)}))
     });
   });

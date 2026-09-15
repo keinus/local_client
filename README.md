@@ -696,3 +696,5 @@ Chat의 **내 지식 사용**을 켜면 저장된 지식과 허용된 검색 도
 로컬 Agentic의 언어 버전·검사 범위·검색 부분 결과 처리 기준: [docs/agentic-local-verification.md](docs/agentic-local-verification.md).
 
 Qwen 3.5/3.8 Agentic은 native 도구 호출을 우선하며, 서버별 thinking 옵션은 `upstream.modelOverrides[실제 모델 ID].qwen`에서 지정합니다. Qwen 공통 sampling 기본값을 강제하지 않습니다. `agentic.runtime`에는 부모·자식 공유 도구 호출 한도와 위임 깊이를 설정할 수 있습니다. 설정 예시와 실제 모델 평가 방법은 [Agentic Qwen 런타임](docs/agentic-qwen-runtime.md)을 참고하세요.
+
+SSE의 본문·reasoning 텍스트는 모델 종류와 관계없이 기본적으로 수신한 delta를 그대로 이어 붙입니다. 누적된 전체 텍스트를 매번 보내는 서버에만 `upstream.modelOverrides[실제 모델 ID].streamTextMode`를 `"cumulative"`로 지정하세요. 기본값은 `"delta"`이며 이 설정은 클라이언트 조립에만 적용되어 서버 요청 본문에는 전송되지 않습니다. `function.arguments`는 두 모드 모두 delta로 조립합니다. 완료 신호 뒤에도 수신 중인 SSE 이벤트나 요청한 usage가 남아 있으면 기존 요청의 idle/overall timeout까지 기다립니다. 정상 EOF와 `[DONE]`에서도 미완성 도구 호출·이벤트를 검증하며, 명시적인 `finish_reason: "length"`는 도구 실행 없이 기존 잘림 복구로 처리합니다.

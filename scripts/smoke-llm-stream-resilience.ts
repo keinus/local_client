@@ -294,7 +294,7 @@ async function main() {
     await expectError(requestStream(upstream.baseUrl, 'finish-incomplete-tool'), 'provider_stream_terminated');
     await expectError(requestStream(upstream.baseUrl, 'finish-malformed'), 'invalid_upstream_sse_json');
     await expectError(requestStream(upstream.baseUrl, 'finish-error'), 'provider_stream_error');
-    await expectError(requestStream(upstream.baseUrl, 'finish-partial-frame'), 'provider_stream_terminated');
+    await expectError(requestStream(upstream.baseUrl, 'finish-partial-frame', { timeoutMs: 450 }), 'smoke_stream_timeout');
     const finishCancel = new AbortController();
     await expectError(requestStream(upstream.baseUrl, 'finish-cancel', {
       signal: finishCancel.signal,

@@ -522,10 +522,16 @@ function main() {
     'qwen3-coder': {
       toolCallStrategy: 'native_then_json_fallback',
       supportsNativeToolCalls: true,
+      streamTextMode: 'cumulative',
       defaultExtraBody: { enable_thinking: false }
     }
   };
   validateRuntimeConfig(overrideConfig);
+  for (const streamTextMode of ['auto', '', true, 1, {}]) {
+    expectInvalid((c) => {
+      c.upstream.modelOverrides = { 'qwen3-coder': { streamTextMode } };
+    }, 'upstream.modelOverrides.streamTextMode');
+  }
   expectInvalid((c) => {
     c.upstream.modelOverrides = { 'qwen3-coder': { toolCallStrategy: 'bad_strategy' } };
   }, 'upstream.modelOverrides.toolCallStrategy');

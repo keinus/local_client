@@ -569,6 +569,9 @@ function validateRuntimeConfig(config) {
       if (row.maxOutputTokensParam != null && !allowedTokenParams.has(String(row.maxOutputTokensParam))) {
         throw new Error('invalid_config: upstream.modelOverrides.maxOutputTokensParam is invalid');
       }
+      if (row.streamTextMode != null && !['delta', 'cumulative'].includes(row.streamTextMode)) {
+        throw new Error('invalid_config: upstream.modelOverrides.streamTextMode is invalid');
+      }
       if (row.defaultExtraBody != null && (typeof row.defaultExtraBody !== 'object' || Array.isArray(row.defaultExtraBody))) {
         throw new Error('invalid_config: upstream.modelOverrides.defaultExtraBody must be an object');
       }

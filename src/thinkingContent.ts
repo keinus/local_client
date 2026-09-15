@@ -153,6 +153,7 @@ function assistantPartsFromMessage(message: any = {}, options: any = {}) {
 
 module.exports = {
   THINK_TAGS,
+  REASONING_FIELDS,
   parseThinkTaggedContent,
   messageReasoningText,
   assistantPartsFromMessage,

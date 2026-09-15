@@ -57,6 +57,7 @@ const suites = [
   nodeScript('smoke-llm-continuation'),
   nodeScript('smoke-llm-stream-resilience'),
   nodeScript('smoke-llm-eof-buffer'),
+  nodeScript('smoke-llm-sse-assembly'),
   nodeScript('smoke-chat-transport'),
   electronScript('smoke-chat-stream-errors'),
   electronScript('smoke-provider-stream-resilience'),

@@ -508,6 +508,22 @@ function checkKnowledgeLibraryPreferences() {
   const restored: any = {};
   createKnowledgeLibrary({ state: restored, storage }).hydrate();
   assert(restored.knowledgeCollapsedCollections.includes('wiki/archive/security'), 'collection collapse must survive a new library instance');
+  state.knowledgeNavKey = 'collection';
+  state.knowledgeActiveCollectionPath = 'wiki/archive/security/child';
+  library.rememberSelection('wiki/archive/security/token.md', 'wiki');
+  library.rememberRecent('wiki/archive/security/token.md');
+  library.toggleFavorite('wiki/archive/security-other/keep.md');
+  library.captureCatalogReturnState({focusedPath:'wiki/archive/security/token.md'});
+  library.removePaths(['wiki/archive/security']);
+  assert(state.knowledgeNavKey === 'all' && state.knowledgeActiveCollectionPath === '' && !state.knowledgeCatalogReturnState,
+    'deleted collection and descendants must not remain selected or return targets');
+  assert(!library.isFavorite('wiki/archive/security/token.md') && library.isFavorite('wiki/archive/security-other/keep.md'),
+    'folder removal must clear descendant favorites while preserving similarly named siblings');
+  assert(!state.wikiRecentPaths.includes('wiki/archive/security/token.md') && !state.knowledgeCollapsedCollections.includes('wiki/archive/security') && !state.wikiLastPath,
+    'folder removal must clear recent, collapsed, and last-selection paths');
+  createKnowledgeLibrary({state:restored,storage}).hydrate();
+  assert(!restored.wikiFavoritePaths.includes('wiki/archive/security/token.md') && !restored.knowledgeCollapsedCollections.includes('wiki/archive/security'),
+    'collection cleanup must persist after restart');
 }
 
 function checkWikiSearchKeyboardSelection() {
@@ -1311,8 +1327,10 @@ function checkKnowledgeCatalogOrganization() {
   assert(catalog.documentSiblings('wiki/alpha/late.md').length === 2, 'document reorder must exclude descendants and other collections');
   assert(!catalog.navigation().includes('data-knowledge-collection-row="wiki/alpha/child"'), 'collapsed collections must hide their descendants');
   state.knowledgeOrganizer = { kind: 'collection', path: 'wiki/alpha', targetParentPath: 'wiki' };
+  assert(catalog.organizer().includes('data-knowledge-organizer-delete'), 'collection management must expose deletion');
   assert(!catalog.organizer().includes('<option value="wiki/alpha/child"'), 'collection movement must exclude descendants');
   state.knowledgeOrganizer = { kind: 'document', path: 'wiki/alpha/late.md', targetParentPath: 'wiki/alpha' };
+  assert(!catalog.organizer().includes('data-knowledge-organizer-delete'), 'document movement must not offer collection deletion');
   assert(catalog.organizer().includes('<option value="wiki/alpha/empty"'), 'document movement must offer empty collections');
 }
 

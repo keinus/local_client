@@ -99,7 +99,7 @@ async function main() {
     await waitFor("Boolean(document.querySelector('[data-rich-open]'))", label + ' saved');
   }
   async function checkLazyImages(selector, expected) {
-    assert(await client.evaluate('document.querySelectorAll(' + JSON.stringify(selector) + ').length') === expected,'image occurrence count');
+    await waitFor('document.querySelectorAll(' + JSON.stringify(selector) + ').length === ' + expected,'image occurrence count');
     for (let i = 0; i < expected; i++) {
       const host = 'document.querySelectorAll(' + JSON.stringify(selector) + ')[' + i + ']';
       await client.evaluate(host + '.scrollIntoView({block:"center"})');
@@ -123,6 +123,10 @@ async function main() {
     await client.send('Emulation.setDeviceMetricsOverride', {width: 1488, height: 1058, deviceScaleFactor: 1, mobile: false});
     await client.evaluate("document.querySelector('#menu [data-view=\"knowledge\"]').click()");
     await waitFor("Boolean(document.querySelector('[data-knowledge-add-data]'))", 'knowledge');
+    await client.evaluate("window.appApi.wikiCreateFolder({layer:'wiki',path:'wiki/운영 가이드'})");
+    await client.evaluate("document.querySelector('[data-wiki-refresh]').click()");
+    await waitFor("Boolean(document.querySelector('[data-knowledge-collection=\"wiki/운영 가이드\"]'))", 'new empty collection visible');
+    await client.evaluate("document.querySelector('[data-knowledge-collection=\"wiki/운영 가이드\"]').click()");
     await client.evaluate("document.querySelector('[data-knowledge-add-data]').click()");
     await waitFor("Boolean(document.querySelector('[data-knowledge-add-data-mode=paste]'))", 'import dialog');
     assert(await client.evaluate("document.querySelectorAll('[data-knowledge-add-data]').length === 1 && !document.querySelector('[data-knowledge-rich-import]') && document.querySelectorAll('[data-knowledge-add-data-mode]').length === 6"), 'one entry with all six input methods');
@@ -145,6 +149,7 @@ async function main() {
       document.querySelector('[data-rich-action="paste"]').click();
     })()`);
     await waitFor("Boolean(document.querySelector('[data-rich-action=\"save-source\"]'))", 'input extraction', 60000);
+    assert(await client.evaluate("document.querySelector('[data-rich-collection]').textContent.includes('운영 가이드')"), 'selected collection shown before generation');
     await capture('input-review-initial.png');
     await waitFor("Boolean(document.querySelector('[data-rich-preview] img')?.naturalWidth)", 'stored image preview');
     assert(calls === 0,'initial settings appear before any model call');
@@ -194,7 +199,32 @@ async function main() {
     await waitFor("Boolean(document.querySelector('[data-rich-open]'))", 'atomic save');
     const results = await client.evaluate("window.appApi.knowledgeListImports()");
     assert(results[0].state === 'committed' && results[0].receipt.wikiIds.length === 1, 'short committed receipt');
-    await client.evaluate("document.querySelector('[data-rich-action=\"close\"]').click(); document.querySelector('[data-knowledge-asset-library]').click()");
+    assert(results[0].collectionPath === 'wiki/운영 가이드' && results[0].receipt.paths.every((value) => path.posix.dirname(value) === 'wiki/운영 가이드'), 'IPC and worker retain selected collection');
+    await client.evaluate("document.querySelector('[data-rich-action=\"close\"]').click()");
+    await waitFor("document.querySelector('[data-knowledge-collection=\"wiki/운영 가이드\"]')?.getAttribute('aria-current') === 'page' && document.querySelectorAll('[data-wiki-catalog-open]').length === 1", 'saved Wiki immediately visible in selected collection');
+    await capture('collection-saved-wiki.png');
+    await client.evaluate(`(async () => {
+      await window.appApi.wikiCreateFolder({layer:'wiki',path:'wiki/삭제 확인/하위'});
+      await window.appApi.wikiCreateDoc({layer:'wiki',path:'wiki/삭제 확인/하위/test.md',title:'삭제 확인 문서',bodyMarkdown:'# 삭제 확인 문서'});
+      document.querySelector('[data-wiki-refresh]').click();
+    })()`);
+    await waitFor("Boolean(document.querySelector('[data-knowledge-collection=\"wiki/삭제 확인/하위\"]'))", 'deletion fixture');
+    await client.evaluate("document.querySelector('[data-knowledge-collection=\"wiki/삭제 확인/하위\"]').click(); document.querySelector('[data-knowledge-organize=\"wiki/삭제 확인\"]').click()");
+    await waitFor("Boolean(document.querySelector('[data-knowledge-organizer-dialog][open] [data-knowledge-organizer-delete]:not(:disabled)'))", 'collection deletion exposed');
+    await capture('collection-management.png');
+    await client.send('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:false});
+    assert(await client.evaluate("(() => {const dialog=document.querySelector('[data-knowledge-organizer-dialog]');const button=dialog.querySelector('[data-knowledge-organizer-delete]').getBoundingClientRect();return dialog.scrollWidth <= dialog.clientWidth + 1 && button.left >= 0 && button.right <= innerWidth && button.bottom <= innerHeight;})()"), 'collection delete action fits narrow viewport');
+    await capture('collection-management-mobile.png');
+    await client.send('Emulation.setDeviceMetricsOverride', {width:1488,height:1058,deviceScaleFactor:1,mobile:false});
+    await client.evaluate("window.__collectionOriginalConfirm=window.confirm;window.confirm=(text)=>{window.__collectionConfirmText=text;return false;};document.querySelector('[data-knowledge-organizer-delete]').click()");
+    await waitFor("Boolean(window.__collectionConfirmText) && Boolean(document.querySelector('[data-knowledge-organizer-delete]:not(:disabled)'))", 'delete canceled');
+    assert(await client.evaluate("Boolean(document.querySelector('[data-knowledge-collection=\"wiki/삭제 확인\"]')) && window.__collectionConfirmText.includes('1개')"), 'cancel preserves collection and confirmation includes descendant count');
+    await client.evaluate("window.confirm=()=>true;document.querySelector('[data-knowledge-organizer-delete]').click()");
+    await waitFor("!document.querySelector('[data-knowledge-organizer-dialog]') && !document.querySelector('[data-knowledge-collection=\"wiki/삭제 확인\"]') && document.querySelector('[data-knowledge-nav=all]')?.getAttribute('aria-current') === 'page'", 'delete removes selected descendant and returns to catalog');
+    await client.evaluate("window.confirm=window.__collectionOriginalConfirm");
+    assert(await client.evaluate("window.appApi.wikiGetDoc({path:'wiki/삭제 확인/하위/test.md'}).then(doc=>!doc)"), 'descendant Wiki deleted in database');
+    await capture('collection-deleted.png');
+    await client.evaluate("document.querySelector('[data-knowledge-asset-library]').click()");
     await waitFor("Boolean(document.querySelector('[data-asset-preview]'))", 'asset cards');
     await capture('image-library-initial.png');
     await waitFor("Boolean(document.querySelector('[data-asset-preview] img')?.naturalWidth)", 'asset library');

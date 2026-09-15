@@ -22,10 +22,14 @@ async function main() {
     const file = path.join(root, 'input.html');
     const body = '<h1>운영 지침</h1><p>첫 번째 문단. 한국어와 emoji 🧪</p><p><img alt="구성도" src="data:image/png;base64,' + png.toString('base64') + '"></p><p>Figure 1 설명입니다.</p><h2>복구</h2><p>두 번째 문단입니다.</p>';
     fs.writeFileSync(file, body);
-    const request = {requestId: id(), title: '운영 지침', capture: {file, name: 'input.html', kind: 'html', size: Buffer.byteLength(body)}, attachments: []};
+    const request = {requestId: id(), title: '운영 지침', collectionPath: 'wiki/운영/가이드', capture: {file, name: 'input.html', kind: 'html', size: Buffer.byteLength(body)}, attachments: []};
+    for (const collectionPath of ['raw/source', 'wiki/../outside', '/wiki/outside', 'wiki//empty', 'wiki/doc.md']) {
+      assert.throws(() => service.create({...request, collectionPath}), /knowledge_invalid_collection_path/);
+    }
     let session = service.create(request);
     assert.equal(service.create(request).id, session.id, 'create replay');
     assert.throws(() => service.create({...request, title: 'changed'}), /knowledge_request_conflict/);
+    assert.throws(() => service.create({...request, collectionPath: 'wiki/다른곳'}), /knowledge_request_conflict/);
     session = await service.extract({sessionId: session.id});
     assert.equal(session.state, 'input_review');
     assert.match(session.draft.body, /kb-asset:[a-f0-9]{64}/);
@@ -34,6 +38,8 @@ async function main() {
     session = service.saveSource({sessionId: session.id, expectedRevision: session.revision, organization: 'wiki_draft', acceptExtraction: true});
     session = await service.plan({sessionId: session.id, expectedRevision: session.revision, mode: 'structure', granularity: 'fine'}, {});
     session = service.review({sessionId: session.id});
+    assert.equal(session.collectionPath, request.collectionPath, 'selected collection survives extraction and planning');
+    assert.ok(session.draft.items.every((item) => path.posix.dirname(item.path) === request.collectionPath), 'all generated Wikis belong directly to the selected collection');
     assert.equal(session.coverage.valid, true);
     const first = session.draft.items[0];
     if (first.last > first.first) {
@@ -67,6 +73,11 @@ async function main() {
     assert.deepEqual(service.apply(apply), receipt, 'apply replay returns original receipt');
     assert.throws(() => service.apply({...apply, reviewDigest: 'changed'}), /knowledge_request_conflict/);
     assert.equal(receipt.wikiIds.length, session.draft.items.length);
+    assert.ok(receipt.paths.every((value) => path.posix.dirname(value) === request.collectionPath), 'committed paths match the reviewed collection');
+    const source = wiki.getWikiDoc(root, receipt.sourcePath, config);
+    let repeated = service.createFromSource({docId:source.id, expectedRevision:source.revision, requestId:id(), collectionPath:request.collectionPath});
+    repeated = await service.plan({sessionId:repeated.id, expectedRevision:repeated.revision, mode:'structure'}, {});
+    assert.ok(repeated.draft.items.every((item) => path.posix.dirname(item.path) === request.collectionPath && !receipt.paths.includes(item.path)), 'repeated generation preserves collection without colliding with saved Wikis');
     const doc = service.db.prepare("SELECT * FROM wiki_docs WHERE layer='wiki' AND body_markdown LIKE '%kb-asset:%'").get();
     const blobId = doc.body_markdown.match(/kb-asset:([a-f0-9]{64})/)[1];
     assert.equal(hash(readBlob(root, service.db, blobId)), hash(png), 'original image bytes');
@@ -136,7 +147,7 @@ async function main() {
     await assert.rejects(capture.append(1, {...upload, sequence: 0, bytes: Uint8Array.from([98,98,99])}), /knowledge_capture_sequence/);
     assert.throws(() => capture.get(2, upload.captureId), /knowledge_capture_not_found/);
     await capture.finish(1, upload); capture.close();
-    let pending = service.create({...request, requestId: id(), title: '중단 복구'});
+    let pending = service.create({...request, requestId: id(), title: '중단 복구', collectionPath: ''});
     pending = await service.extract({sessionId: pending.id});
     pending = service.saveSource({sessionId: pending.id, expectedRevision: pending.revision, organization: 'wiki_draft', acceptExtraction: true});
     pending = service.cancel({sessionId: pending.id});
@@ -150,6 +161,7 @@ async function main() {
     assert.equal(service.get({sessionId: pending.id}).error, 'knowledge_interrupted');
     pending = service.resume({sessionId: pending.id});
     pending = await service.plan({sessionId: pending.id, expectedRevision: pending.revision, mode: 'structure'}, {});
+    assert.ok(pending.draft.items.every((item) => item.path.startsWith('wiki/imported/')), 'unassigned imports retain automatic collection routing');
     pending = service.review({sessionId: pending.id});
     service.db.prepare('UPDATE wiki_docs SET source_revision=source_revision+1 WHERE id=?').run(pending.sourceDocId);
     assert.throws(() => service.apply({requestId: id(), sessionId: pending.id, expectedDraftRevision: pending.draft.draftRevision, expectedPlanRevision: pending.draft.planRevision,

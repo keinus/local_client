@@ -1468,7 +1468,12 @@ function createKnowledgeController({
     if (!window.confirm(confirmText)) return null;
     return runWikiAction(async () => {
       const out = await knowledgeAppApi().wikiDeleteFolder({ layer, path });
+      if (state.wikiSelectedPath === path || String(state.wikiSelectedPath || '').startsWith(`${path}/`)
+        || state.knowledgeActiveCollectionPath === path || String(state.knowledgeActiveCollectionPath || '').startsWith(`${path}/`)) {
+        state.knowledgeSurface = 'catalog';
+      }
       removeWikiClientPathState(path);
+      library.removePaths?.([path]);
       clearWikiEditorMode();
       return out;
     }, (out) => `폴더를 삭제했습니다. 문서 ${formatNumber(out?.deletedDocs || 0)}개 삭제`);

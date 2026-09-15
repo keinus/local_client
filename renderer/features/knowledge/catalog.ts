@@ -99,7 +99,7 @@ function createKnowledgeCatalog(dependencies: any = {}) {
       .map((row) => ({ path: row.path, label: collectionLabel(row.path, true) }))];
     return `
       <dialog class="knowledge-organizer" aria-labelledby="knowledgeOrganizerTitle" data-knowledge-organizer-dialog>
-        <header><div><h2 id="knowledgeOrganizerTitle">${collection ? '컬렉션' : 'Wiki'} 위치 이동</h2><p>${esc(label)}</p></div><button type="button" class="knowledge-icon-button" data-knowledge-organizer-close aria-label="닫기">×</button></header>
+        <header><div><h2 id="knowledgeOrganizerTitle">${collection ? '컬렉션 관리' : 'Wiki 위치 이동'}</h2><p>${esc(label)}</p></div><button type="button" class="knowledge-icon-button" data-knowledge-organizer-close aria-label="닫기">×</button></header>
         <fieldset ${draft.busy ? 'disabled' : ''}>
           <legend>현재 컬렉션 안에서 순서 변경</legend>
           <div class="knowledge-organizer-order">
@@ -110,7 +110,7 @@ function createKnowledgeCatalog(dependencies: any = {}) {
           <label class="field"><span>${collection ? '상위 컬렉션' : '대상 컬렉션'}</span><select data-knowledge-organizer-target>${targets.map((row) => `<option value="${escAttr(row.path)}" ${draft.targetParentPath === row.path ? 'selected' : ''}>${esc(row.label)}</option>`).join('')}</select></label>
           <p class="knowledge-organizer-hint">${collection ? '하위 컬렉션과 Wiki도 함께 이동합니다.' : 'Wiki의 본문과 연결을 유지한 채 이동합니다. 순서 변경은 컬렉션 순 정렬에 반영됩니다.'}</p>
           <p class="knowledge-organizer-feedback" role="status">${esc(draft.message || '')}</p>
-          <footer><button type="button" class="secondary" data-knowledge-organizer-close>닫기</button><button type="button" data-knowledge-organizer-move ${draft.targetParentPath === collectionPathForDoc(draft) ? 'disabled' : ''}>이동</button></footer>
+          <footer>${collection ? '<button type="button" class="danger" data-knowledge-organizer-delete>컬렉션 삭제</button>' : ''}<button type="button" class="secondary" data-knowledge-organizer-close>닫기</button><button type="button" data-knowledge-organizer-move ${draft.targetParentPath === collectionPathForDoc(draft) ? 'disabled' : ''}>이동</button></footer>
         </fieldset>
       </dialog>`;
   }
@@ -216,7 +216,7 @@ function createKnowledgeCatalog(dependencies: any = {}) {
                   <span title="${escAttr(collectionLabel(collection.path, true))}">${esc(collection.label)}</span>
                   <span>${esc(formatNumber(collection.count))}</span>
                 </button>
-                <button type="button" class="knowledge-icon-button knowledge-organize-button" data-knowledge-organize="${escAttr(collection.path)}" data-knowledge-organize-kind="collection" aria-label="${escAttr(`${collection.label} 컬렉션 위치 이동`)}" title="컬렉션 위치 이동">${icon('ellipsis')}</button>
+                <button type="button" class="knowledge-icon-button knowledge-organize-button" data-knowledge-organize="${escAttr(collection.path)}" data-knowledge-organize-kind="collection" aria-label="${escAttr(`${collection.label} 컬렉션 관리`)}" title="컬렉션 관리 · 이동 및 삭제">${icon('ellipsis')}</button>
                 </div>
               `;
             }).join('') || '<p class="knowledge-library-nav-empty">아직 컬렉션이 없습니다.</p>'}

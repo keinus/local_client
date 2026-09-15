@@ -2,8 +2,6 @@ const QWEN_AGENTIC_CONTEXT_TOKENS = 1000000;
 const QWEN_AGENTIC_OUTPUT_TOKENS = 65536;
 const QWEN_DUPLICATE_ID_SUFFIX = '__qwen_dup_';
 const QWEN_GENERATED_ID_PREFIX = 'call_qwen_';
-const CUMULATIVE_DETECTION_WINDOW_BYTES = 8192;
-const CUMULATIVE_DELTA_EXACT_REPEAT_MIN_LENGTH = 64;
 
 function lowerId(value) {
   return String(value || '').trim().toLowerCase();
@@ -193,67 +191,28 @@ function formatQwenToolCalls(calls, style = 'qwen-coder') {
   }).join('\n');
 }
 
-function createStreamingTextDeltaState() {
+function createStreamingTextDeltaState(mode = 'delta') {
   return {
     emittedText: '',
-    emittedLength: 0,
-    cumulativeMode: false
+    mode
   };
 }
 
 function normalizeStreamingTextDelta(rawDelta, state) {
   const text = String(rawDelta || '');
   if (!text) return '';
-
-  if (!state.emittedText.length) {
+  // A model name or a matching prefix cannot distinguish a snapshot from a
+  // legitimate repeated delta. Only explicitly configured routes use snapshots.
+  if (state.mode !== 'cumulative') return text;
+  if (text.startsWith(state.emittedText)) {
+    const suffix = text.slice(state.emittedText.length);
     state.emittedText = text;
-    state.emittedLength = text.length;
-    return text;
+    return suffix;
   }
-
-  if (state.cumulativeMode) {
-    if (text.startsWith(state.emittedText)) {
-      const suffix = text.slice(state.emittedText.length);
-      state.emittedText = text;
-      state.emittedLength = text.length;
-      return suffix;
-    }
-    if (state.emittedText.startsWith(text)) return '';
-    state.cumulativeMode = false;
-    state.emittedText = text;
-    state.emittedLength += text.length;
-    return text;
-  }
-
-  if (text.length > state.emittedText.length && text.startsWith(state.emittedText)) {
-    const baselineLen = state.emittedText.length;
-    const baselineFrozenAtCap =
-      baselineLen >= CUMULATIVE_DETECTION_WINDOW_BYTES &&
-      state.emittedLength > baselineLen;
-    const sliceFrom = baselineFrozenAtCap ? state.emittedLength : baselineLen;
-    if (text.length > sliceFrom) {
-      const suffix = text.slice(sliceFrom);
-      state.emittedText = text;
-      state.emittedLength = text.length;
-      state.cumulativeMode = true;
-      return suffix;
-    }
-  }
-
-  if (text === state.emittedText) {
-    if (text.length >= CUMULATIVE_DELTA_EXACT_REPEAT_MIN_LENGTH) {
-      state.cumulativeMode = true;
-      return '';
-    }
-    state.emittedLength += text.length;
-    return text;
-  }
-
-  if (state.emittedText.length < CUMULATIVE_DETECTION_WINDOW_BYTES) {
-    state.emittedText += text;
-  }
-  state.emittedLength += text.length;
-  return text;
+  if (state.emittedText.startsWith(text)) return '';
+  const error: any = new Error('invalid_upstream_cumulative_text');
+  error.code = 'invalid_upstream_cumulative_text';
+  throw error;
 }
 
 function parseJsonSafe(text, fallback = null) {
@@ -355,9 +314,7 @@ class QwenStreamingToolCallParser {
       const buffer = this.buffers.get(actualIndex) || '';
       const depth = this.depths.get(actualIndex) || 0;
       if (!(depth > 0 || !buffer.trim()) && parseJsonSafe(buffer, null) != null) {
-        const meta = this.meta.get(actualIndex) || {};
-        if (!text.trim() && (!safeName || safeName === meta.name)) return { complete: false };
-        actualIndex = this.findMostRecentIncompleteIndex();
+        if (text.trim()) actualIndex = this.findMostRecentIncompleteIndex();
       }
     }
 
@@ -367,14 +324,13 @@ class QwenStreamingToolCallParser {
     this.streamIndexMap.set(streamIndex, actualIndex);
     const currentBuffer = this.buffers.get(actualIndex) || '';
     const currentDepth = this.depths.get(actualIndex) || 0;
+    const meta = this.meta.get(actualIndex) || {};
+    if (safeId) meta.id = safeId;
+    if (safeName && safeName !== meta.name) meta.name = String(meta.name || '') + safeName;
+    this.meta.set(actualIndex, meta);
     if (isKnownId && currentBuffer.trim() && currentDepth === 0 && parseJsonSafe(currentBuffer, null) != null) {
       return { complete: false };
     }
-
-    const meta = this.meta.get(actualIndex) || {};
-    if (safeId) meta.id = safeId;
-    if (safeName) meta.name = safeName;
-    this.meta.set(actualIndex, meta);
 
     const nextBuffer = currentBuffer + text;
     this.buffers.set(actualIndex, nextBuffer);
@@ -410,7 +366,7 @@ class QwenStreamingToolCallParser {
   hasIncompleteToolCalls() {
     for (const [index, buffer] of this.buffers.entries()) {
       const meta = this.meta.get(index) || {};
-      if (!meta.name || !buffer.trim()) continue;
+      if (!meta.name || !buffer.trim()) return true;
       if ((this.depths.get(index) || 0) !== 0 || this.inStrings.get(index)) return true;
     }
     return false;
