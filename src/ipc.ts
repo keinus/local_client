@@ -2225,6 +2225,23 @@ function registerIpc({
     };
   });
 
+  ipcMain.handle('agentic:get-execution-log', async (_event, payload) => {
+    const p = asObject(payload);
+    const runId = asString(p, 'runId', '', 160).trim();
+    if (!runId) throw new Error('run_id_required');
+    const workspaceId = asString(p, 'workspaceId', '', 160).trim();
+    if (workspaceId) {
+      const workspace = getAgenticWorkspace(dataRoot, workspaceId);
+      if (!workspace) throw new Error('workspace_unknown');
+    }
+    return { ok: true, ...require('./agentic/executionLog').readExecutionLog(dataRoot, runId, {
+      workspaceId,
+      recordId: asString(p, 'recordId', '', 512).trim(),
+      after: asNonNegativeInt(p, 'after', 0, Number.MAX_SAFE_INTEGER),
+      limit: asPositiveInt(p, 'limit', 100, 200)
+    }) };
+  });
+
   ipcMain.handle('agentic:get-run', async (_event, payload) => {
     const p = asObject(payload);
     const runId = asString(p, 'runId', '', 160).trim();

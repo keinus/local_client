@@ -1,5 +1,5 @@
 function createAgenticRunWorkspaceView(dependencies: any = {}) {
-  const { state, transcript, esc, escAttr, formatNumber } = dependencies;
+  const { state, transcript, esc, escAttr, formatNumber, executionLogView } = dependencies;
   const {
     latestAgenticTodoOutput, agenticTodosFromOutput,
     agenticTodoStatusTone, agenticTodoStatusLabel, agenticCurrentActivity,
@@ -218,11 +218,16 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
     const rows = agenticCommandLogRows(run);
     return `
       <div class="agentic-command-log" data-agentic-command-log>
-        <header><div><p class="eyebrow">RUNTIME</p><h3>명령 및 로그</h3></div><span class="pill">${esc(rows.length ? `${rows.length}개 이벤트` : '이벤트 대기 중')}</span></header>
-        <div class="agentic-command-log-list" role="log" aria-label="최근 명령 및 런타임 로그">
-          ${rows.length ? rows.map((segment) => `
-            <div data-agentic-log-kind="${escAttr(segment.kind || '')}"><span class="agentic-command-log-step">${esc(segment.step ? `S${segment.step}` : '·')}</span><strong>${esc(agenticSegmentTitle(segment))}</strong><p>${esc(agenticSegmentSummary(segment))}</p></div>
+        <header><div><p class="eyebrow">RUNTIME</p><h3>실행 기록</h3></div><span class="pill">${esc(rows.length ? `${rows.length}개 이벤트` : '이벤트 대기 중')}</span></header>
+        <div class="agentic-command-log-scroll">
+        ${executionLogView?.renderShell(run) || ''}
+        <details class="agentic-legacy-log"><summary>런타임 기록 · ${rows.length}개 이벤트</summary>
+        <div class="agentic-command-log-list" aria-label="명령 및 런타임 로그">
+          ${rows.length ? rows.map((segment, index) => `
+            <details data-agentic-log-kind="${escAttr(segment.kind || '')}" data-agentic-legacy-index="${index}"><summary><span class="agentic-command-log-step">${esc(segment.step ? `S${segment.step}` : '·')}</span><strong>${esc(agenticSegmentTitle(segment))}</strong><span>${esc(agenticSegmentSummary(segment))}</span></summary>
+              <div class="agentic-record-body" data-agentic-legacy-body></div></details>
           `).join('') : '<p class="empty-note">Agent가 도구를 실행하면 명령과 결과가 여기에 표시됩니다.</p>'}
+        </div></details>
         </div>
       </div>
     `;

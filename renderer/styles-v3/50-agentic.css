@@ -2261,7 +2261,7 @@
   font-family: var(--font-mono, Consolas, monospace);
 }
 
-#view-agentic .agentic-command-log-list > div {
+#view-agentic .agentic-command-log-list > details > summary {
   display: grid;
   min-width: 0;
   grid-template-columns: 44px minmax(150px, 220px) minmax(0, 1fr);
@@ -2289,6 +2289,85 @@
 
 #view-agentic .agentic-command-log-step {
   color: var(--v3-accent-strong);
+}
+
+#view-agentic .agentic-command-log-scroll {
+  min-height: 0;
+  overflow: auto;
+  padding: 20px clamp(16px, 3vw, 40px) 32px;
+  scrollbar-gutter: stable;
+}
+
+#view-agentic .agentic-full-log-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+#view-agentic .agentic-full-log-heading h4 { margin: 0 0 8px; font-size: 17px; }
+#view-agentic .agentic-full-log-heading p { margin: 0; color: var(--v3-text-soft); line-height: 1.6; }
+#view-agentic .agentic-full-log-heading button { flex-shrink: 0; }
+#view-agentic .agentic-log-status { margin: 12px 0 16px; font-size: 12px; line-height: 1.6; color: var(--v3-text-soft); }
+#view-agentic .agentic-execution-record,
+#view-agentic .agentic-legacy-log {
+  margin: 12px 0;
+  border: 1px solid var(--v3-line);
+  border-radius: 8px;
+  background: var(--v3-surface);
+  min-width: 0;
+}
+
+#view-agentic .agentic-execution-record > summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  align-items: center;
+  padding: 14px 16px;
+  cursor: pointer;
+  color: var(--v3-text);
+}
+
+#view-agentic .agentic-execution-record > summary::before { content: '▸'; color: var(--v3-accent-strong); }
+#view-agentic .agentic-execution-record[open] > summary::before { content: '▾'; }
+#view-agentic .agentic-execution-record > summary strong { flex: 1; min-width: 100px; overflow-wrap: anywhere; }
+#view-agentic .agentic-record-kind,
+#view-agentic .agentic-execution-record time { font-size: 12px; color: var(--v3-text-soft); }
+#view-agentic .agentic-record-state { font-size: 12px; color: var(--v3-accent-strong); }
+#view-agentic .agentic-record-body { padding: 0 18px 20px; min-width: 0; color: var(--v3-text); font-size: 14px; line-height: 1.7; }
+#view-agentic .agentic-record-body h4 { margin: 18px 0 12px; font-size: 16px; }
+#view-agentic .agentic-record-response { border-top: 1px solid var(--v3-line); margin-top: 24px; }
+#view-agentic .agentic-record-message { margin: 8px 0; border: 1px solid var(--v3-line); border-radius: 6px; padding: 10px 14px; }
+#view-agentic .agentic-record-message > summary { cursor: pointer; color: var(--v3-accent-strong); font-weight: 600; }
+#view-agentic .agentic-record-text {
+  margin: 10px 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: normal;
+  font: inherit;
+  line-height: 1.8;
+  user-select: text;
+  max-height: none;
+  max-width: 100%;
+}
+
+#view-agentic .agentic-record-fields { margin: 10px 0; }
+#view-agentic .agentic-record-fields > div { margin: 12px 0; padding-left: 12px; border-left: 2px solid var(--v3-line); }
+#view-agentic .agentic-record-fields dt { color: var(--v3-text-soft); font-size: 12px; }
+#view-agentic .agentic-record-fields dd { margin: 3px 0 0; min-width: 0; overflow-wrap: anywhere; }
+#view-agentic .agentic-record-values { padding-left: 24px; }
+#view-agentic .agentic-record-values > li { margin: 10px 0; }
+#view-agentic .agentic-record-empty { color: var(--v3-text-soft); }
+#view-agentic .agentic-legacy-log > summary { padding: 14px 16px; cursor: pointer; }
+#view-agentic .agentic-full-log [hidden] { display: none; }
+
+@media (max-width: 700px) {
+  #view-agentic .agentic-command-log-list > details > summary { grid-template-columns: 30px minmax(0, 1fr); }
+  #view-agentic .agentic-command-log-list > details > summary > span:last-child { grid-column: 2; }
+  #view-agentic .agentic-record-body { padding: 0 10px 14px; }
 }
 
 #view-agentic .agentic-composer-panel {

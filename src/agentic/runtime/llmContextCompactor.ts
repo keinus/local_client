@@ -52,6 +52,7 @@ function chunkText(text, maxChars = DEFAULT_CHUNK_CHARS, maxTokens = 0) {
 async function summarizeChunk(chunk, options: any = {}, depth = 0): Promise<string> {
   try {
     const result = await requestToolChat({
+      executionLog: options.executionLog,
       runtime: options.runtime,
       profile: options.profile || options.modelProfile,
       messages: [

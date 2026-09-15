@@ -1363,6 +1363,11 @@ class PrivateAgentRuntime {
   }
 
   emit(event) {
+    // Preserve the received tool result before the timeline and context shrink it.
+    // The executor records raw results before applying its model-context budget.
+    if (!event.executionRecorded) {
+      require('../executionLog').recordToolExecutionEvent(this.executionLogContext(event.step), event);
+    }
     const compact = {
       at: new Date().toISOString(),
       ...event,
@@ -1378,6 +1383,11 @@ class PrivateAgentRuntime {
     this.events.push(compact);
     this.persistEvent(compact);
     this.options.onEvent?.(compact);
+  }
+
+  executionLogContext(step = 0) {
+    return { dataRoot: this.options.dataRoot, runId: this.options.runId || this.options.requestId || '',
+      workspaceId: this.options.workspaceContext?.workspaceId || '', step, onUpdate: (event) => this.emit(event) };
   }
 
   persistEvent(event) {
@@ -2523,6 +2533,9 @@ class PrivateAgentRuntime {
           onEvent: (event: any = {}) => this.emit({
             ...event,
             step: Number(event.step || step) || step
+          }),
+          onRawResult: (call, output) => require('../executionLog').recordToolExecutionEvent(this.executionLogContext(step), {
+            type: 'tool_result', step, tool: call.name, callId: call.id, input: call.arguments, output
           })
         })
       : { parallel: false, results: [] };
@@ -2554,6 +2567,7 @@ class PrivateAgentRuntime {
       this.recordFileMutationResult(call, toolOutput);
       this.emit({
         type: 'tool_result',
+        executionRecorded: executedByCallId.has(result.callId),
         step,
         tool: result.name,
         callId: result.callId,
@@ -3141,7 +3155,8 @@ class PrivateAgentRuntime {
         if (budget && budget.estimatedInputTokens > budget.thresholds.hard) {
           throw contextWindowTooLargeError(budget);
         }
-        response = await requestToolChat({ ...requestParams, ragConfig: undefined, runtime: candidate });
+        response = await requestToolChat({ ...requestParams, ragConfig: undefined, runtime: candidate,
+          executionLog: this.executionLogContext(step) });
       } catch (error) {
         throw attachErrorDiagnostics(error, diagnosticExecutionContext(this.events, {
           currentFunction: 'PrivateAgentRuntime.requestToolChatWithFallback',
@@ -3274,6 +3289,7 @@ class PrivateAgentRuntime {
         ? Math.max(512, Math.min(3000, requestedCompactorOutputTokens, Math.floor(compactorContextWindow * 0.25)))
         : Math.min(3000, requestedCompactorOutputTokens);
       const llmCompacted = await compactMessagesWithLlm(originalMessages, {
+        executionLog: this.executionLogContext(step),
         runtime: recoveryRuntime,
         profile: params.profile || this.options.modelProfile,
         signal: params.signal,

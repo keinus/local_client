@@ -272,6 +272,7 @@ async function main() {
     const startHandler = electronMock.handlers.get('agentic:start-run');
     const listHandler = electronMock.handlers.get('agentic:list-runs');
     const getHandler = electronMock.handlers.get('agentic:get-run');
+    const logHandler = electronMock.handlers.get('agentic:get-execution-log');
     const cancelHandler = electronMock.handlers.get('agentic:cancel-run');
     const listApprovalsHandler = electronMock.handlers.get('agentic:list-approvals');
     const decideApprovalHandler = electronMock.handlers.get('agentic:decide-approval');
@@ -279,6 +280,7 @@ async function main() {
     assert(typeof startHandler === 'function', 'agentic:start-run handler missing');
     assert(typeof listHandler === 'function', 'agentic:list-runs handler missing');
     assert(typeof getHandler === 'function', 'agentic:get-run handler missing');
+    assert(typeof logHandler === 'function', 'agentic:get-execution-log handler missing');
     assert(typeof cancelHandler === 'function', 'agentic:cancel-run handler missing');
     assert(typeof listApprovalsHandler === 'function', 'agentic:list-approvals handler missing');
     assert(typeof decideApprovalHandler === 'function', 'agentic:decide-approval handler missing');
@@ -319,6 +321,12 @@ async function main() {
       return run?.status === 'completed' ? run : null;
     });
     assert(completed.finalText === 'stream final answer', 'terminal result must be persisted');
+    const fullLog = await logHandler({}, { workspaceId: workspace.id, runId: requestedRunId, after: 0 });
+    assert(fullLog.records.length === 1, 'completed model exchange must be reachable through IPC');
+    const fullDetail = await logHandler({}, { workspaceId: workspace.id, runId: requestedRunId, recordId: fullLog.records[0].recordId });
+    assert(JSON.stringify(fullDetail.record.request) === JSON.stringify(firstBody), 'IPC must return the exact sent body');
+    assert(fullDetail.record.response.content === 'stream final answer', 'IPC must return the complete response');
+    assert((await logHandler({}, { workspaceId: workspace.id, runId: 'other-run', recordId: fullLog.records[0].recordId })).record === null, 'IPC must isolate run records');
     assert(originEvents.every((row) => row.channel !== 'provider:chat-stream'), 'origin renderer must not receive provider stream events');
     const directEvents = electronMock.sentRunEvents.filter((row) => row.payload?.runId === requestedRunId);
     assert(directEvents.length > 0, 'dedicated run events missing');

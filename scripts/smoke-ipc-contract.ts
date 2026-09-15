@@ -38,6 +38,7 @@ async function main() {
 
   const missing = invokes.filter((ch) => !handleSet.has(ch));
   assert(handleSet.has('agentic:list-composer-skills') && invokes.includes('agentic:list-composer-skills'), 'workspace skill completion must be exposed through preload');
+  assert(handleSet.has('agentic:get-execution-log') && invokes.includes('agentic:get-execution-log'), 'full execution records must be available through preload');
   assert(handleSet.has('wiki:reorder-folders') && invokes.includes('wiki:reorder-folders'), 'collection order IPC must be exposed through preload');
   assert(missing.length === 0, `preload invokes missing handlers: ${missing.join(', ')}`);
   assert(ipcText.includes('STREAM_RETURN_PREVIEW_CHARS'), 'streaming chat IPC should cap returned SSE preview');

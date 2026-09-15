@@ -244,6 +244,7 @@ function recoverAgenticResponse(messages, emit, reason, step, recoveryReasonCoun
 
 async function runPlannedSynthesis(options: any = {}) {
   const planned = await runLongFormPlanner({
+    executionLog: options.executionLog,
     runtime: options.runtime,
     messages: options.messages,
     registry: options.registry,
@@ -309,6 +310,8 @@ async function runAgenticLoop(options: any = {}) {
   const modelProfile = options.modelProfile || runtime.modelProfile || null;
   const events = [];
   const emit = (event) => {
+    require('./executionLog').recordToolExecutionEvent({ dataRoot: options.dataRoot,
+      runId: options.runId || options.requestId, workspaceId: options.workspaceContext?.workspaceId, onUpdate: emit }, event);
     const compact = {
       at: new Date().toISOString(),
       ...event,
@@ -324,6 +327,8 @@ async function runAgenticLoop(options: any = {}) {
     events.push(compact);
     options.onEvent?.(compact);
   };
+  const executionLog = { dataRoot: options.dataRoot, runId: options.runId || options.requestId,
+    workspaceId: options.workspaceContext?.workspaceId, onUpdate: emit };
 
   try {
   let messages = (Array.isArray(options.messages) ? options.messages : [])
@@ -378,6 +383,7 @@ async function runAgenticLoop(options: any = {}) {
 
   if (shouldUseLongFormPlanning(messages, { longForm: options.longForm })) {
     return await runPlannedSynthesis({
+      executionLog,
       runtime,
       messages,
       registry,
@@ -399,6 +405,7 @@ async function runAgenticLoop(options: any = {}) {
     emit({ type: 'step_start', step });
     const streamed = { text: '', reasoning: '' };
     const out = await requestToolChat({
+      executionLog: { ...executionLog, step },
       runtime,
       sessionId: options.sessionId || options.threadId,
       messages,
@@ -570,6 +577,7 @@ async function runAgenticLoop(options: any = {}) {
   });
   const streamed = { text: '', reasoning: '' };
   const out = await requestToolChat({
+    executionLog: { ...executionLog, step: maxSteps + 1 },
     runtime,
     messages,
     tools: [],

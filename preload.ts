@@ -60,6 +60,7 @@ contextBridge.exposeInMainWorld('appApi', {
   resumeAgenticRun: (payload) => ipcRenderer.invoke('agentic:resume-run', payload),
   listAgenticRuns: (payload) => ipcRenderer.invoke('agentic:list-runs', payload),
   getAgenticRun: (payload) => ipcRenderer.invoke('agentic:get-run', payload),
+  getAgenticExecutionLog: (payload) => ipcRenderer.invoke('agentic:get-execution-log', payload),
   startAgenticRun: (payload) => ipcRenderer.invoke('agentic:start-run', payload),
   cancelAgenticRun: (payload) => ipcRenderer.invoke('agentic:cancel-run', payload),
   listAgenticProcesses: (payload) => ipcRenderer.invoke('agentic:list-processes', payload),

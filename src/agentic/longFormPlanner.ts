@@ -170,9 +170,10 @@ function defaultPlan(userText) {
   return normalizePlan(null, userText, fallbackSections);
 }
 
-async function buildLongFormPlan({ runtime, messages, userText: inputUserText, signal, fetchImpl, extraBody, temperature, modelProfile, ragConfig, onActivity }) {
+async function buildLongFormPlan({ runtime, messages, userText: inputUserText, signal, fetchImpl, extraBody, temperature, modelProfile, ragConfig, onActivity, executionLog = undefined }) {
   const userText = compactLongFormInput(inputUserText || latestUserText(messages));
   const out = await requestToolChat({
+    executionLog,
     runtime,
     messages: [
       { role: 'system', content: formatPrompt('agentic/long-form-plan.system.md') },
@@ -220,19 +221,21 @@ async function collectSectionEvidence({ registry, section, signal, emit, step })
   const queries = Array.isArray(section.queries) && section.queries.length ? section.queries : [section.objective || section.heading];
   const evidence = [];
   for (const query of queries.slice(0, 3)) {
-    emit({ type: 'tool_start', step, tool: 'rag_retrieve', input: { query, topK: 5 } });
+    const callId = require('node:crypto').randomUUID();
+    emit({ type: 'tool_start', step, callId, tool: 'rag_retrieve', input: { query, topK: 5 } });
     const result = await registry.execute('rag_retrieve', {
       query,
       topK: 5
     }, { signal });
     evidence.push({ query, result });
-    emit({ type: 'tool_result', step, tool: 'rag_retrieve', output: result });
+    emit({ type: 'tool_result', step, callId, tool: 'rag_retrieve', output: result });
   }
   return evidence;
 }
 
-async function draftSection({ runtime, userText, planTitle, section, sectionIndex, sectionCount, evidence, signal, fetchImpl, extraBody, temperature, modelProfile, ragConfig, onActivity, emit }) {
+async function draftSection({ runtime, userText, planTitle, section, sectionIndex, sectionCount, evidence, signal, fetchImpl, extraBody, temperature, modelProfile, ragConfig, onActivity, emit, executionLog = undefined }) {
   const requestDraft = async (evidenceJson) => await requestToolChat({
+    executionLog: { ...executionLog, step: sectionIndex + 1 },
     runtime,
     messages: [
       { role: 'system', content: formatPrompt('agentic/draft-section.system.md') },
@@ -354,7 +357,7 @@ async function runLongFormPlanner(options: any = {}) {
   emit({ type: 'plan_start', step: 0, message: 'long_form_plan' });
   let plan;
   try {
-    plan = await buildLongFormPlan({ runtime, messages, userText, signal, fetchImpl, extraBody, temperature, modelProfile, ragConfig, onActivity });
+    plan = await buildLongFormPlan({ runtime, messages, userText, signal, fetchImpl, extraBody, temperature, modelProfile, ragConfig, onActivity, executionLog: options.executionLog });
   } catch (err) {
     plan = defaultPlan(userText);
     emit({ type: 'plan_ready', step: 0, message: `fallback_plan:${err?.message || err}` });
@@ -376,6 +379,7 @@ async function runLongFormPlanner(options: any = {}) {
     emit({ type: 'section_start', step, message: section.heading });
     const evidence = await collectSectionEvidence({ registry, section, signal, emit, step });
     const text = await draftSection({
+      executionLog: options.executionLog,
       runtime,
       userText,
       planTitle: plan.title,

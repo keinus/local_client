@@ -7,6 +7,7 @@ function createAgenticView(dependencies: any = {}) {
     git,
     workspace,
     runWorkspaceView,
+    executionLogView,
     historyView,
     modelService,
     esc,
@@ -475,7 +476,9 @@ function createAgenticView(dependencies: any = {}) {
     const mount = document.getElementById('agenticTodoInspectorMount');
     if (mount) mount.innerHTML = runWorkspaceView.renderAgenticTodoInspector(run);
     const commandLog = document.querySelector('[data-agentic-command-log]');
+    const preservedLog = executionLogView?.detach(run);
     if (commandLog) commandLog.outerHTML = runWorkspaceView.renderAgenticCommandLog(run);
+    executionLogView?.sync(run, preservedLog, runWorkspaceView.agenticCommandLogRows(run));
     const status = document.querySelector('[data-agentic-run-status-label]');
     if (status) {
       status.className = `pill ${presentation.tone}`;
@@ -665,6 +668,7 @@ function createAgenticView(dependencies: any = {}) {
     const workspaceTitle = state.agenticWorkspaceDisplayName || '선택된 workspace 없음';
     const run = selectedAgenticRun();
     const activeRun = activeAgenticRun();
+    const preservedLog = executionLogView?.detach(run);
     const reference = Boolean(run && String(run.threadId || run.thread_id || '') !== String(state.agenticThreadId || ''));
     const centerView = ['document', 'changes', 'conversation', 'verification', 'logs'].includes(String(state.agenticCenterView || ''))
       ? String(state.agenticCenterView)
@@ -717,6 +721,8 @@ function createAgenticView(dependencies: any = {}) {
     `;
     if (keepEditor) updateShellKeepingEditor(host, html);
     else host.innerHTML = html;
+    // Restore log nodes before transcript rendering can refresh the inspector.
+    executionLogView?.sync(run, preservedLog, runWorkspaceView.agenticCommandLogRows(run));
     const placeholderPrompt = document.getElementById('agenticTaskPrompt');
     const retainedPrompt = promptNodes.get(draftKey);
     if (retainedPrompt && placeholderPrompt && retainedPrompt !== placeholderPrompt) {

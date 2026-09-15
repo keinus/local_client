@@ -576,33 +576,44 @@ function withEarlierAttemptUsage(response, completion) {
 
 async function requestToolChatOnce(options: any = {}) {
   const built = buildToolRequest(options);
+  const record = require('./executionLog').createModelExecutionRecord(
+    { ...options.executionLog, signal: options.signal }, built.body, built.strategy
+  );
   const qwenProtocol = isQwenToolCallProfile(built.profile);
   const deltaHandler = qwenProtocol
     ? createQwenProtocolDeltaHandler(options.onDelta, { includeContent: built.strategy !== 'qwen_xml_fallback' })
     : built.strategy === 'json_fallback'
       ? createJsonFallbackDeltaHandler(options.onDelta)
       : options.onDelta;
-  const result = await chatCompletion({
-    // Agentic owns its retry budget and same-session recovery at runtime level.
-    transportRetries: 0,
-    runtime: options.runtime,
-    timeoutCode: options.timeoutCode || 'agentic_llm_timeout',
-    signal: options.signal,
-    fetchImpl: options.fetchImpl,
-    disableBodyByteLimit: true,
-    skipContextWindowPreflight: true,
-    modelProfile: built.profile,
-    reasoningAsContent: false,
-    onEvent: (event) => {
-      if (event.contentDelta) deltaHandler?.({ delta: event.contentDelta });
-      if (event.reasoningDelta) deltaHandler?.({ reasoning: event.reasoningDelta });
-      for (const toolCallDelta of event.toolCallDeltas || []) {
-        deltaHandler?.({ toolCallDelta });
-      }
-    },
-    body: built.body
-  });
+  let result;
+  try {
+    result = await chatCompletion({
+      // Agentic owns its retry budget and same-session recovery at runtime level.
+      transportRetries: 0,
+      runtime: options.runtime,
+      timeoutCode: options.timeoutCode || 'agentic_llm_timeout',
+      signal: options.signal,
+      fetchImpl: options.fetchImpl,
+      disableBodyByteLimit: true,
+      skipContextWindowPreflight: true,
+      modelProfile: built.profile,
+      reasoningAsContent: false,
+      onEvent: (event) => {
+        record?.delta(event);
+        if (event.contentDelta) deltaHandler?.({ delta: event.contentDelta });
+        if (event.reasoningDelta) deltaHandler?.({ reasoning: event.reasoningDelta });
+        for (const toolCallDelta of event.toolCallDeltas || []) {
+          deltaHandler?.({ toolCallDelta });
+        }
+      },
+      body: built.body
+    });
+  } catch (error) {
+    record?.fail(error);
+    throw error;
+  }
   const completion = result.completion;
+  record?.finish(completion);
   if (!completion.ok) {
     const text = String(completion.errorText || '');
     const payload = completion.payload && typeof completion.payload === 'object'

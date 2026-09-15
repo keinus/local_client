@@ -192,6 +192,7 @@ async function executeOne(registry, call, options: any = {}) {
   const preflight = validateToolCallPreflight(registry, normalized);
   if (!preflight.ok) {
     const errorDetails = captureErrorDiagnostics({ message: preflight.error, code: 'tool_preflight_failed' }, context('tool_preflight'));
+    options.onRawResult?.(normalized, { ok: false, error: preflight.error, errorDetails });
     return {
       callId: normalized.id,
       name: normalized.name,
@@ -205,6 +206,7 @@ async function executeOne(registry, call, options: any = {}) {
   try {
     const before = options.evidenceTracker?.before(normalized);
     const rawOutput = await executeToolWithTimeout(registry, normalized, options);
+    options.onRawResult?.(normalized, rawOutput);
     const executionEvidence = options.evidenceTracker?.after(normalized, rawOutput, before);
     const output = maybePersistToolResult(options.dataRoot, normalized.name, rawOutput, options.toolOutput || {});
     const errorDetails = rawOutput?.ok === false && !rawOutput.approval_required
@@ -220,6 +222,7 @@ async function executeOne(registry, call, options: any = {}) {
   } catch (err) {
     const errorDetails = captureErrorDiagnostics(err, context('tool_execution'));
     const error = errorDetails.message;
+    options.onRawResult?.(normalized, { ok: false, error, errorDetails });
     return {
       callId: normalized.id,
       name: normalized.name,

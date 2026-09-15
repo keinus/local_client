@@ -5,6 +5,7 @@ const { createAgenticWorkspace, createAgenticThreadId } = require('./workspace')
 const { createAgenticGit } = require('./git');
 const { createAgenticTranscriptView } = require('./transcript-view');
 const { createAgenticRunWorkspaceView } = require('./run-workspace-view');
+const { createAgenticExecutionLogView } = require('./execution-log-view');
 const { createAgenticHistoryView } = require('./history-view');
 const { createAgenticView } = require('./view');
 const { createAgenticRunController } = require('./run-controller');
@@ -97,7 +98,9 @@ function createAgenticFeature(dependencies: any = {}) {
     mergeAgenticEventListsPreservingLocal
   });
 
+  const executionLogView = createAgenticExecutionLogView({ state, getAppApi, esc, escAttr });
   const runWorkspaceView = createAgenticRunWorkspaceView({
+    executionLogView,
     state,
     transcript,
     esc,
@@ -197,6 +200,7 @@ function createAgenticFeature(dependencies: any = {}) {
   });
 
   view = createAgenticView({
+    executionLogView,
     state,
     composerState,
     transcript,
