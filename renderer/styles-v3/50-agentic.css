@@ -1027,6 +1027,13 @@
   white-space: normal;
 }
 
+/* Let wide tables scroll without squeezing neighboring columns into letters. */
+#view-agentic .markdown-table-wrap :is(th, td) {
+  min-width: 5.5em;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
 #view-agentic .agentic-output-approval-panel,
 #view-agentic .agentic-approval-banner {
   border: 1px solid var(--v3-warning);

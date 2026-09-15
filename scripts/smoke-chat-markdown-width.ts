@@ -15,7 +15,7 @@ const {
 } = require('./cdp-smoke-utils');
 
 const rootDir = path.resolve(__dirname, '..', '..');
-const viewports = [1440, 900, 760, 720];
+const viewports = [1440, 900, 760, 720, 390];
 
 function killElectron(child) {
   if (!child || child.killed) return;
@@ -37,6 +37,10 @@ function markdownWidthExpression() {
     '| --- | --- | --- | --- | --- | --- |',
     `| Alpha | ${longToken} | Team A | Ready | Local | Width regression |`,
     '| Beta | Compact row | Team B | Reviewing | Local | Scroll remains internal |',
+    '',
+    '| Item | Status |',
+    '| --- | --- |',
+    '| Alpha | Ready |',
     '',
     '```ts',
     "const compact = 'short line';",
@@ -82,8 +86,8 @@ function markdownWidthExpression() {
       );
       await wait(180);
 
-      const measure = (selector) => {
-        const element = host.querySelector(selector);
+      const measure = (selector, index = 0) => {
+        const element = host.querySelectorAll(selector)[index];
         if (!element) return null;
         const rect = element.getBoundingClientRect();
         return {
@@ -110,6 +114,7 @@ function markdownWidthExpression() {
         message: measure('article.message.assistant'),
         prose: measure('article.message.assistant .markdown-viewer > p'),
         tableWrap: measure('.markdown-table-wrap'),
+        shortTableWrap: measure('.markdown-table-wrap', 1),
         codeShell: measure('.markdown-code-shell'),
         codePre: measure('.markdown-pre'),
         responsiveMetrics: {
@@ -202,6 +207,7 @@ async function main() {
         assertContained(snapshot, 'message');
         assertContained(snapshot, 'prose');
         assertContained(snapshot, 'tableWrap');
+        assertContained(snapshot, 'shortTableWrap');
         assertContained(snapshot, 'codeShell');
         const metrics = snapshot.responsiveMetrics || {};
         for (const key of ['AssistantMaxWidth', 'ProseMaxWidth', 'ProseSize', 'TableMinWidth']) {
@@ -218,7 +224,7 @@ async function main() {
           snapshot.prose.width <= snapshot.message.width + 1,
           `prose escaped its responsive message width at ${width}px: ${JSON.stringify({ message: snapshot.message, prose: snapshot.prose })}`
         );
-        for (const blockKey of ['codeShell']) {
+        for (const blockKey of ['codeShell', 'tableWrap', 'shortTableWrap']) {
           const block = snapshot[blockKey];
           assert(
             Math.abs(block.left - snapshot.prose.left) <= 1
@@ -226,11 +232,6 @@ async function main() {
             `${blockKey} must share the prose width and axis at ${width}px: ${JSON.stringify({ prose: snapshot.prose, block })}`
           );
         }
-        assert(
-          snapshot.tableWrap.width >= snapshot.prose.width - 1
-            && Math.abs((snapshot.tableWrap.left + snapshot.tableWrap.right) - (snapshot.prose.left + snapshot.prose.right)) <= 2,
-          `wide table must stay centered within the message at ${width}px: ${JSON.stringify({ prose: snapshot.prose, table: snapshot.tableWrap })}`
-        );
         assert(
           snapshot.codePre.scrollWidth > snapshot.codePre.clientWidth,
           `long code should scroll inside its pre element at ${width}px: ${JSON.stringify(snapshot.codePre)}`

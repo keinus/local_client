@@ -304,7 +304,15 @@ function buildRenderExpression() {
         lineHeight: singleNewlineLineHeight,
         text: singleNewlineHost.textContent || ''
       };
-      const markdownWidthTransitionText = '## Width transition\\n\\nRendered text keeps the streaming width.\\n\\n- first item\\n- second item';
+      const markdownWidthTransitionText = [
+        '## Width transition', '',
+        'Rendered text keeps the streaming width.', '',
+        '- first item', '- second item', '',
+        '| Item | Status |', '| --- | --- |', '| Alpha | Ready |', '',
+        '| Item | Description | Owner | Status | Evidence | Notes |',
+        '| --- | --- | --- | --- | --- | --- |',
+        '| Alpha | markdown_width_' + 'x'.repeat(180) + ' | Team A | Ready | Local | Width regression |'
+      ].join('\\n');
       window.__agenticSmokeRender.renderRun({
         runId: 'agentic_markdown_width_transition_smoke',
         status: 'running',
@@ -332,15 +340,25 @@ function buildRenderExpression() {
       });
       const completedWidthTransitionHost = await waitFor(() => {
         const host = document.querySelector('[data-agentic-transcript-run-id="agentic_markdown_width_transition_smoke"] [data-agentic-segment-markdown="assistant"]');
-        return host?.querySelector('.markdown-document > h2') && host?.querySelector('.markdown-document > ul') ? host : null;
+        return host?.querySelector('.markdown-document > h2') && host?.querySelectorAll('.markdown-table-wrap').length === 2 ? host : null;
       });
       const completedWidthTransitionDocument = completedWidthTransitionHost.querySelector('.markdown-document');
       const completedWidthTransitionStyle = getComputedStyle(completedWidthTransitionHost);
+      const widthTransitionTables = [...completedWidthTransitionDocument.querySelectorAll('.markdown-table-wrap')];
       const markdownWidthTransitionSnapshot = {
         liveHostWidth: liveWidthTransitionWidth,
         completedHostWidth: Math.round(completedWidthTransitionHost.getBoundingClientRect().width),
         documentWidth: Math.round(completedWidthTransitionDocument?.getBoundingClientRect().width || 0),
         blockWidths: [...(completedWidthTransitionDocument?.children || [])].map((block) => Math.round(block.getBoundingClientRect().width)),
+        tables: widthTransitionTables.map((table) => ({
+          clientWidth: table.clientWidth,
+          scrollWidth: table.scrollWidth
+        })),
+        wideTableHeaderLines: [...widthTransitionTables[1].querySelectorAll('th')].map((cell) => {
+          const range = document.createRange();
+          range.selectNodeContents(cell);
+          return range.getBoundingClientRect().height / parseFloat(getComputedStyle(cell).lineHeight);
+        }),
         contentMaxWidth: completedWidthTransitionStyle.getPropertyValue('--markdown-content-max-width').trim(),
         proseMaxWidth: completedWidthTransitionStyle.getPropertyValue('--markdown-prose-max-width').trim()
       };
@@ -3555,6 +3573,16 @@ async function main() {
         result.markdownWidthTransitionSnapshot?.contentMaxWidth === '100%' &&
           result.markdownWidthTransitionSnapshot?.proseMaxWidth === '100%',
         'Agentic Markdown width tokens were narrowed after rendering: ' + JSON.stringify(result.markdownWidthTransitionSnapshot)
+      );
+      const widthTransitionTables = result.markdownWidthTransitionSnapshot?.tables || [];
+      assert(
+        widthTransitionTables.length === 2 && widthTransitionTables[1].scrollWidth > widthTransitionTables[1].clientWidth,
+        'Wide Agentic tables should scroll internally: ' + JSON.stringify(widthTransitionTables)
+      );
+      const wideTableHeaderLines = result.markdownWidthTransitionSnapshot?.wideTableHeaderLines || [];
+      assert(
+        wideTableHeaderLines.length === 6 && wideTableHeaderLines.every((lines) => lines > 0 && lines <= 1.1),
+        'Short Agentic table headings should not wrap into letters: ' + JSON.stringify(wideTableHeaderLines)
       );
       assert(result.longFinalSnapshot?.hasTail === true, 'long final text tail should remain visible');
       assert(Number(result.longFinalSnapshot?.textLength || 0) > 120000, `long final text should not be clipped at 120000 chars, got ${result.longFinalSnapshot?.textLength}`);

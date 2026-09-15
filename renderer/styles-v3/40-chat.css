@@ -1207,7 +1207,7 @@
   max-width: 100%;
   margin-inline: auto;
 }
-#view-workspace .workspace-focus-canvas #chatMessages > .message .message-body > :is(.markdown-table-wrap, .mermaid-shell, .markdown-code-shell.is-wide) { width: 100%; }
+#view-workspace .workspace-focus-canvas #chatMessages > .message .message-body > :is(.mermaid-shell, .markdown-code-shell.is-wide) { width: 100%; }
 #view-workspace .workspace-focus-canvas .message-meta { gap: 10px; margin-bottom: 8px; font-size: 13px; }
 #view-workspace .workspace-focus-canvas .message.user .message-meta { margin-bottom: 6px; }
 #view-workspace .workspace-focus-canvas .message-meta::before {
