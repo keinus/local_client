@@ -949,6 +949,9 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     if (collectionToggle) {
       const path = collectionToggle.dataset.knowledgeToggleCollection;
       library.toggleCollection?.(path);
+      if (path !== 'wiki' && state.wikiTreeCollapsedPaths?.[path] === false) {
+        void loadWikiTreeChildren('wiki', path).catch((err) => showIngestNotice(`컬렉션 불러오기 실패: ${err.message}`, 'danger'));
+      }
       renderKnowledgeWorkbench();
       focusKnowledgeControlAfterRender(() => [...host.querySelectorAll('[data-knowledge-toggle-collection]')]
         .find((button) => button.dataset.knowledgeToggleCollection === path));
@@ -966,6 +969,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
         targetParentPath: catalog.collectionPathForDoc({ path })
       };
       renderKnowledgeWorkbench();
+      void actions.loadCollectionTargets?.().catch((err) => showIngestNotice(`컬렉션 불러오기 실패: ${err.message}`, 'danger'));
       return;
     }
     if (event.target.closest('[data-knowledge-organizer-close]')) {
@@ -1028,6 +1032,11 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
       state.knowledgeNavKey = 'collection';
       state.knowledgeActiveCollectionPath = String(collectionButton.dataset.knowledgeCollection || '');
       state.knowledgeSurface = 'catalog';
+      state.knowledgeCatalogScrollTop = 0;
+      const collectionPath = state.knowledgeActiveCollectionPath;
+      if (collectionPath !== 'wiki' && (state.wikiTreeCollapsedPaths?.[collectionPath] !== false
+        || (state.knowledgeCollapsedCollections || []).includes(collectionPath))) library.toggleCollection?.(collectionPath);
+      void loadWikiTreeChildren('wiki', collectionPath).catch((err) => showIngestNotice(`컬렉션 불러오기 실패: ${err.message}`, 'danger'));
       clearWikiEditorMode();
       layout.toggleDocumentInfo?.(false);
       renderKnowledgeWorkbench();

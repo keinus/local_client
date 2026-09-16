@@ -260,8 +260,10 @@ function createKnowledgeLibrary(dependencies: any = {}) {
 
   function toggleCollection(path) {
     const collapsed = new Set(normalizePaths(state.knowledgeCollapsedCollections));
-    if (collapsed.has(path)) collapsed.delete(path);
-    else collapsed.add(path);
+    const expanded = path === 'wiki' ? !collapsed.has(path) : state.wikiTreeCollapsedPaths?.[path] === false && !collapsed.has(path);
+    if (expanded) collapsed.add(path);
+    else collapsed.delete(path);
+    if (path !== 'wiki') state.wikiTreeCollapsedPaths = { ...(state.wikiTreeCollapsedPaths || {}), [path]: expanded };
     state.knowledgeCollapsedCollections = [...collapsed];
     write(COLLECTION_COLLAPSED_KEY, state.knowledgeCollapsedCollections);
   }

@@ -3089,6 +3089,9 @@ function registerIpc({
       tag: asString(p, 'tag', '', 128).trim(),
       sourceFilter: asString(p, 'sourceFilter', '', 64).trim(),
       sortMode: asString(p, 'sortMode', '', 64).trim(),
+      sortDirection: asString(p, 'sortDirection', '', 16).trim(),
+      parentPath: asString(p, 'parentPath', '', 1024).trim(),
+      paths: hasPayloadKey(p, 'paths') ? asStringArray(p, 'paths', 2000, 1024) : undefined,
       limit: asPositiveInt(p, 'limit', 500, WIKI_LIST_DOCS_LIMIT_MAX),
       offset: asNonNegativeInt(p, offsetKey, 0, WIKI_LIST_DOCS_LIMIT_MAX),
       includeBody: asBoolean(p, 'includeBody', false)

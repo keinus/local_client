@@ -497,6 +497,8 @@ function checkKnowledgeLibraryPreferences() {
   assert(results[0].snippet.includes('Rotate credentials'), 'search result snippet missing');
   assert(results[0].tags[0] === 'security', 'search result tags missing');
   library.toggleCollection('wiki/security');
+  assert(state.wikiTreeCollapsedPaths['wiki/security'] === false, 'first toggle must expand an initially collapsed collection');
+  library.toggleCollection('wiki/security');
   assert(JSON.parse(writes.get('knowledge.collectionCollapsedPaths')).includes('wiki/security'), 'collection collapse must persist');
   state.knowledgeActiveCollectionPath = 'wiki/security';
   library.toggleFavorite('wiki/security/token.md');
@@ -1421,6 +1423,53 @@ async function checkDefaultCollectionManagement() {
   assert(confirmations.every((text) => text.includes('501')), 'delete confirmation must use the complete document count');
 }
 
+async function checkKnowledgeLazyCollections() {
+  const { createKnowledgeTree } = loadRendererModule(repoRoot, 'renderer/features/knowledge/tree.ts');
+  const { createKnowledgeController } = loadRendererModule(repoRoot, 'renderer/features/knowledge/controller.ts');
+  const state: any = { knowledgeTab: 'wiki', knowledgeSurface: 'catalog', knowledgeNavKey: 'all',
+    wikiCategoryFilter: 'all', wikiSourceFilter: 'all', wikiSortMode: 'sidebar',
+    wikiTreeCollapsedPaths: { 'wiki/closed': true, 'wiki/closed/deeper': false } };
+  const details = {};
+  const calls = [];
+  const docs = Array.from({ length: 301 }, (_, index) => ({ layer: 'wiki', path: `wiki/closed/page-${index}.md`, title: `Page ${index}` }));
+  const api = {
+    async wikiInit() {}, async wikiStats() { return {}; },
+    async wikiListTreeChildren(input) {
+      calls.push({ kind: 'tree', ...input });
+      return { docs: [], folders: input.parentPath === 'wiki' ? [{ layer: 'wiki', path: 'wiki/closed', child_doc_count: 301 }] : [],
+        direct_doc_count: 0, descendant_doc_count: 301, has_more_docs: false };
+    },
+    async wikiListDocs(input) {
+      calls.push({ kind: 'docs', ...input });
+      return docs.slice(input.offset, input.offset + input.limit);
+    },
+    async wikiListFolders() { throw new Error('initial catalog must not enumerate all collection folders'); }
+  };
+  const tree = createKnowledgeTree({ state, docDetailCache: () => details });
+  const controller = createKnowledgeController({ state, tree, docDetailCache: () => details,
+    editor: {}, review: {}, imports: {}, addData: {}, jobService: {}, library: {},
+    view: { renderWorkbench() {}, showNotice(message) { throw new Error(message); } },
+    callbacks: { renderVectorStatus() {} }, getAppApi: () => api });
+  await controller.refresh();
+  assert(calls.filter((call) => call.kind === 'tree').every((call) => ['wiki', 'raw'].includes(call.parentPath)),
+    'initial refresh must not fetch unopened collections or descendants hidden beneath a collapsed parent');
+  assert(calls.filter((call) => call.kind === 'docs').length === 1 && tree.filterCache('wiki').docs.length === 300,
+    'initial catalog must fetch only its first metadata page');
+  const allKey = tree.filterCacheKey('wiki');
+  state.knowledgeNavKey = 'collection';
+  state.knowledgeActiveCollectionPath = 'wiki/closed';
+  controller.ensureFilterDocs('wiki');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert(tree.filterCacheKey('wiki') !== allKey && calls.at(-1).parentPath === 'wiki/closed',
+    'collection selection must query its own scope instead of filtering a global page');
+  await controller.loadTreeChildren('wiki', 'wiki/closed');
+  assert(calls.at(-1).kind === 'tree' && calls.at(-1).parentPath === 'wiki/closed',
+    'expansion must request precisely the selected collection');
+  assert(!calls.some((call) => call.parentPath === 'wiki/closed/deeper'), 'expansion must not recurse into descendants');
+  state.knowledgeActiveCollectionPath = 'wiki/another';
+  assert(!tree.filterCache('wiki'), 'a second collection must not reuse another collection cache');
+}
+
 function checkKnowledgeCatalogColumns() {
   const { createKnowledgeLibrary } = loadRendererModule(repoRoot, 'renderer/features/knowledge/library.ts');
   const { createKnowledgeCatalog } = loadRendererModule(repoRoot, 'renderer/features/knowledge/catalog.ts');
@@ -1512,6 +1561,7 @@ function checkKnowledgeEditorFind() {
 
 async function main() {
   await checkDefaultCollectionManagement();
+  await checkKnowledgeLazyCollections();
   await checkWikiEditorCreation();
   checkWikiEditorResizeKeepsInputs();
   checkKnowledgeEditorFind();
@@ -1655,7 +1705,7 @@ async function main() {
   ], guardedKnowledgeViewDependencies);
   assertFactoryMembers('renderer/features/knowledge/controller.ts', 'createKnowledgeController', [
     'getDocument', 'createDocument', 'onDraftSaved', 'openDocument',
-    'loadTreeChildren', 'loadMoreTreeDocs', 'loadMoreFilterDocs',
+    'loadTreeChildren', 'loadCollectionTargets', 'loadMoreTreeDocs', 'loadMoreFilterDocs',
     'loadDocument', 'refreshSelectedDocument', 'refreshChangeSets',
     'refresh', 'refreshStats', 'runAction', 'saveRawSource',
     'materializeRawSource', 'cancelMaterialize', 'openChangeSet',

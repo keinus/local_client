@@ -70,6 +70,7 @@
     "smoke:knowledge-reader-fidelity-ui": "npm run smoke:knowledge-living-catalog-ui",
     "smoke:knowledge-living-catalog-ui": "npm run build && node build/scripts/smoke-knowledge-living-catalog-ui.js",
     "smoke:knowledge-default-collection-ui": "npm run build:node && npm run build:renderer && node build/scripts/smoke-knowledge-default-collection-ui.js",
+    "smoke:knowledge-import-visibility-ui": "npm run build:node && npm run build:renderer && node build/scripts/smoke-knowledge-import-visibility-ui.js",
     "smoke:knowledge-layout-ui": "npm run build && node build/scripts/smoke-knowledge-layout-ui.js",
     "smoke:renderer-bootstrap-resilience": "npm run build && node build/scripts/smoke-renderer-bootstrap-resilience.js",
     "smoke:renderer-source-index": "npm run build:node && node build/scripts/smoke-renderer-source-index.js",

@@ -1636,6 +1636,18 @@ function listWikiTreeChildren(dataRoot, input: any = {}, config = {}) {
     ).all(params);
 
     const folders = new Map();
+    // An empty nested folder still makes each ancestor reachable when browsing one level at a time.
+    const folderAncestors = db.prepare(
+      `SELECT substr(rest, 1, instr(rest, '/') - 1) AS name, MAX(updated_at) AS updated_at
+       FROM (SELECT substr(path, @restStart) AS rest, updated_at FROM wiki_folders
+         WHERE layer = @layer AND path >= @prefix AND path < @prefixEnd)
+       WHERE instr(rest, '/') > 0 GROUP BY name`
+    ).all(params);
+    for (const row of folderAncestors) {
+      const folderPath = `${parentPath}/${row.name}`;
+      folders.set(folderPath, { id: `virtual:${folderPath}`, layer, path: folderPath, name: row.name,
+        sort_order: 0, child_doc_count: 0, created_at: '', updated_at: row.updated_at, persisted: false });
+    }
     for (const row of derivedFolders) {
       const name = String(row.name || '').trim();
       if (!name) continue;
@@ -2081,7 +2093,7 @@ function rewriteImportedMarkdownLinks(markdown, sourcePath, sourceToWikiPath) {
 }
 
 function markdownImportRequestedPath(baseWikiPath, relativePath) {
-  const cleanRelative = String(relativePath || '').replaceAll('\\', '/').replace(/^\/+/, '');
+  const cleanRelative = String(relativePath || '').replaceAll('\\', '/').replace(/^\/+/, '').replace(/\.md$/i, '.md');
   return assertSafeWikiPath(path.posix.join(baseWikiPath, cleanRelative));
 }
 
@@ -3366,6 +3378,17 @@ function listWikiDocs(dataRoot, filter: any = {}, config = {}) {
       where.push('status = @status');
       params.status = String(filter.status);
     }
+    if (filter.parentPath) {
+      const parentPath = normalizeTreeParentPath(filter.parentPath, filter.layer === 'raw' ? 'raw' : 'wiki');
+      params.prefix = `${parentPath}/`;
+      params.prefixEnd = pathPrefixEnd(params.prefix);
+      params.restStart = params.prefix.length + 1;
+      where.push("path >= @prefix AND path < @prefixEnd AND instr(substr(path, @restStart), '/') = 0");
+    }
+    if (Array.isArray(filter.paths)) {
+      params.paths = JSON.stringify(filter.paths);
+      where.push('path IN (SELECT value FROM json_each(@paths))');
+    }
     const category = String(filter.category || '').trim();
     if (category && category !== 'all') {
       where.push("(CASE WHEN category != '' THEN category WHEN type != '' THEN type ELSE 'uncategorized' END) = @category");
@@ -3397,13 +3420,15 @@ function listWikiDocs(dataRoot, filter: any = {}, config = {}) {
     const includeBody = filter.includeBody === true || filter.include_body === true;
     const columns = includeBody ? '*' : WIKI_LIST_DOCS_METADATA_COLUMNS;
     const sort = String(filter.sort || filter.sortMode || filter.sort_mode || '').trim();
+    const direction = String(filter.sortDirection || '').trim() === 'desc' ? 'DESC' : 'ASC';
+    const updatedDirection = String(filter.sortDirection || '').trim() === 'asc' ? 'ASC' : 'DESC';
     const orderSql = sort === 'title'
-      ? 'title ASC, path ASC'
+      ? `title ${direction}, path ASC`
       : sort === 'sidebar'
         ? "(CASE WHEN category != '' THEN category WHEN type != '' THEN type ELSE 'uncategorized' END) ASC, sort_order ASC, (length(path) - length(replace(path, '/', ''))) ASC, path ASC"
         : sort === 'source'
-          ? '(SELECT COUNT(*) FROM wiki_source_links sl WHERE sl.wiki_doc_id = wiki_docs.id) DESC, updated_at DESC, path ASC'
-          : 'updated_at DESC, path ASC';
+          ? `(SELECT COUNT(*) FROM wiki_source_links sl WHERE sl.wiki_doc_id = wiki_docs.id) ${updatedDirection}, updated_at DESC, path ASC`
+          : `updated_at ${updatedDirection}, path ASC`;
     const sql = `SELECT ${columns} FROM wiki_docs ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY ${orderSql} LIMIT @limit OFFSET @offset`;
     params.limit = Math.max(1, Math.min(WIKI_LIST_DOCS_LIMIT_MAX, Number(filter.limit || WIKI_LIST_DOCS_DEFAULT_LIMIT)));
     params.offset = Math.max(0, Math.min(WIKI_LIST_DOCS_LIMIT_MAX, Number(filter.offset ?? filter.pageOffset ?? filter.page_offset ?? 0) || 0));

@@ -298,6 +298,7 @@ function createKnowledgeFeature(dependencies: any = {}) {
         loadMoreFilterDocs: controller.loadMoreFilterDocs,
         loadMoreTreeDocs: controller.loadMoreTreeDocs,
         loadTreeChildren: controller.loadTreeChildren,
+        loadCollectionTargets: controller.loadCollectionTargets,
         materializeRawSource: controller.materializeRawSource,
         moveDocument: controller.moveDocument,
         moveFolder: controller.moveFolder,

@@ -310,6 +310,11 @@ function createKnowledgeController({
         category: layerValue === 'wiki' ? state.wikiCategoryFilter : '',
         sourceFilter: layerValue === 'wiki' ? state.wikiSourceFilter : '',
         sortMode: layerValue === 'wiki' ? (state.wikiSortMode === 'collection' ? 'sidebar' : state.wikiSortMode) : 'updated',
+        sortDirection: layerValue === 'wiki' ? state.knowledgeCatalogSortDirection : '',
+        parentPath: layerValue === 'wiki' && state.knowledgeNavKey === 'collection' ? state.knowledgeActiveCollectionPath : '',
+        ...(layerValue === 'wiki' && ['favorites', 'recent'].includes(state.knowledgeNavKey)
+          ? { paths: state.knowledgeNavKey === 'favorites' ? state.wikiFavoritePaths || [] : state.wikiRecentPaths || [] }
+          : {}),
         tag: layerValue === 'wiki' ? state.wikiTagFilter : '',
         limit: pageLimit + 1,
         offset: pageOffset,
@@ -344,6 +349,7 @@ function createKnowledgeController({
 
   function ensureWikiFilterDocs(layer = 'wiki') {
     if (!wikiFilterModeActive(layer)) return;
+    if (state.wikiLibraryLoading || state.wikiFilterErrorByKey?.[wikiFilterCacheKey(layer)]) return;
     if (wikiFilterLoading(layer) || wikiFilterCache(layer)?.loaded) return;
     void loadWikiFilterDocs(layer, { skipRender: true })
       .then(() => renderKnowledgeWorkbench())
@@ -470,6 +476,10 @@ function createKnowledgeController({
       .filter(([pathValue, collapsed]) => collapsed === false && wikiPathLayer(pathValue, layerValue) === layerValue)
       .map(([pathValue]) => normalizeWikiTreeParentPath(layerValue, pathValue))
       .filter((pathValue) => pathValue !== layerValue)
+      .filter((pathValue) => layerValue !== 'wiki' || pathValue.split('/').slice(1, -1).every((_part, index) => {
+        const ancestor = pathValue.split('/').slice(0, index + 2).join('/');
+        return state.wikiTreeCollapsedPaths?.[ancestor] === false && !(state.knowledgeCollapsedCollections || []).includes(ancestor);
+      }))
       .sort((left, right) => left.split('/').length - right.split('/').length || left.localeCompare(right, 'ko'));
   }
 
@@ -503,22 +513,13 @@ function createKnowledgeController({
       state.wikiFilterDocsByKey = {};
       state.wikiFilterLoadingByKey = {};
       state.wikiFilterErrorByKey = {};
-      const [catalogDocs, catalogFolders] = await Promise.all([
-        typeof knowledgeAppApi()?.wikiListDocs === 'function'
-          ? knowledgeAppApi().wikiListDocs({ layer: 'wiki', status: 'active', limit: 2000, includeBody: false })
-          : [],
-        typeof knowledgeAppApi()?.wikiListFolders === 'function'
-          ? knowledgeAppApi().wikiListFolders({ layer: 'wiki' })
-          : null,
+      await Promise.all([
         loadWikiTreeChildren('wiki', 'wiki', { force: true, skipRender: true }),
         loadWikiTreeChildren('raw', 'raw', { force: true, skipRender: true }),
         refreshWikiChangeSets()
       ]);
-      mergeWikiDocs(Array.isArray(catalogDocs) ? catalogDocs : []);
       await rehydrateExpandedWikiTreePaths();
-      if (Array.isArray(catalogFolders)) {
-        state.wikiFolders = [...state.wikiFolders.filter((row) => row.layer !== 'wiki'), ...catalogFolders];
-      }
+      await loadWikiFilterDocs('wiki', { force: true, skipRender: true });
       if (state.wikiCategoryFilter !== 'all' && !wikiAvailableCategories().includes(state.wikiCategoryFilter)) {
         state.wikiCategoryFilter = 'all';
       }
@@ -1701,6 +1702,16 @@ function createKnowledgeController({
     return cancelSelectedJob(jobId);
   }
 
+  async function loadCollectionTargets() {
+    const folders = await knowledgeAppApi().wikiListFolders({ layer: 'wiki' });
+    if (Array.isArray(folders)) {
+      const known = new Map(state.wikiFolders.map((row) => [row.path, row]));
+      state.wikiFolders = [...state.wikiFolders.filter((row) => row.layer !== 'wiki'),
+        ...folders.map((row) => ({ ...known.get(row.path), ...row }))];
+    }
+    renderKnowledgeWorkbench();
+  }
+
   async function manageDefaultCollection(mode, targetFolder = '') {
     return runWikiAction(async () => {
       // Read every direct child before mutating: the catalog may contain only a loaded subset.
@@ -1830,6 +1841,7 @@ function createKnowledgeController({
     onDraftSaved: onWikiDraftSaved,
     openDocument: openWikiDocument,
     loadTreeChildren: loadWikiTreeChildren,
+    loadCollectionTargets,
     loadMoreTreeDocs: loadMoreWikiTreeDocs,
     loadMoreFilterDocs: loadMoreWikiFilterDocs,
     loadDocument: loadWikiDocDetail,

@@ -383,13 +383,8 @@ function createKnowledgeTree(dependencies: any = {}) {
   function wikiFilterModeActive(layer = 'wiki') {
     const layerValue = wikiTreeLayer(layer);
     if (layerValue === 'raw') return Boolean(String(knowledgeState.wikiRawSearch || '').trim());
-    return Boolean(
-      String(knowledgeState.wikiDocSearch || '').trim() ||
-      String(knowledgeState.wikiCategoryFilter || 'all') !== 'all' ||
-      String(knowledgeState.wikiSourceFilter || 'all') !== 'all' ||
-      String(knowledgeState.wikiSortMode || 'sidebar') !== 'sidebar' ||
-      String(knowledgeState.wikiTagFilter || '').trim()
-    );
+    // The catalog always pages within its current scope, including an unfiltered collection.
+    return true;
   }
 
   function wikiFilterSearchQuery(layer = 'wiki') {
@@ -411,6 +406,11 @@ function createKnowledgeTree(dependencies: any = {}) {
       category: String(knowledgeState.wikiCategoryFilter || 'all'),
       source: String(knowledgeState.wikiSourceFilter || 'all'),
       sort: String(knowledgeState.wikiSortMode || 'sidebar'),
+      direction: String(knowledgeState.knowledgeCatalogSortDirection || ''),
+      navigation: String(knowledgeState.knowledgeNavKey || 'all'),
+      parentPath: knowledgeState.knowledgeNavKey === 'collection' ? String(knowledgeState.knowledgeActiveCollectionPath || '') : '',
+      paths: knowledgeState.knowledgeNavKey === 'favorites' ? knowledgeState.wikiFavoritePaths || []
+        : knowledgeState.knowledgeNavKey === 'recent' ? knowledgeState.wikiRecentPaths || [] : null,
       tag: String(knowledgeState.wikiTagFilter || '')
     });
   }

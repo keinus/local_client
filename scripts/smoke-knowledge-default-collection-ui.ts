@@ -112,7 +112,9 @@ async function main() {
     }))()`);
     assert(moved.roots === 0 && moved.first && moved.second, 'move all must move both root documents');
     assert(moved.reference.body_markdown.includes('[[wiki/team/archive/first.md]]'), 'moving root documents must preserve backlinks');
-    await evaluate(client, `document.querySelector('[data-knowledge-organizer-close]').click(); document.querySelector('[data-knowledge-collection="wiki/team/archive"]').click()`);
+    await evaluate(client, `document.querySelector('[data-knowledge-organizer-close]').click(); document.querySelector('[data-knowledge-toggle-collection="wiki/team"]').click()`);
+    await waitFor(client, `document.querySelector('[data-knowledge-collection="wiki/team/archive"]')`);
+    await evaluate(client, `document.querySelector('[data-knowledge-collection="wiki/team/archive"]').click()`);
     await waitFor(client, `document.querySelectorAll('.knowledge-catalog-row').length === 3`);
     await openOrganizer(client, '.knowledge-catalog-row [data-knowledge-organize="wiki/team/archive/first.md"]');
     await chooseTarget(client, 'wiki');

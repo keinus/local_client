@@ -634,7 +634,7 @@ const phase5FactoryContracts = [
     relativePath: 'renderer/features/knowledge/controller.ts',
     factoryName: 'createKnowledgeController',
     members: [
-      'getDocument', 'createDocument', 'onDraftSaved', 'openDocument', 'loadTreeChildren', 'loadMoreTreeDocs',
+      'getDocument', 'createDocument', 'onDraftSaved', 'openDocument', 'loadTreeChildren', 'loadCollectionTargets', 'loadMoreTreeDocs',
       'loadMoreFilterDocs', 'loadDocument', 'refreshSelectedDocument', 'refreshChangeSets', 'refresh',
       'refreshStats', 'runAction', 'saveRawSource', 'materializeRawSource', 'cancelMaterialize',
       'openChangeSet', 'applyChangeSet', 'rejectChangeSet', 'draftEditWithLlm', 'runLint',
@@ -817,13 +817,14 @@ const phase6DependencyContracts = [
   ['renderer/features/agentic/git.ts', []],
   ['renderer/features/agentic/workspace.ts', []],
   ['renderer/features/agentic/run-workspace-view.ts', []],
+  ['renderer/features/agentic/execution-log-view.ts', []],
   ['renderer/features/agentic/history-view.ts', []],
   ['renderer/features/agentic/view.ts', []],
   ['renderer/features/agentic/run-controller.ts', []],
   ['renderer/features/agentic/events.ts', []],
   ['renderer/features/agentic/smoke-hook.ts', []],
   ['renderer/features/agentic/index.ts', [
-    './events', './git', './history-view', './run-controller', './slash-picker', './smoke-hook', './ssh-connection-sheet',
+    './events', './execution-log-view', './git', './history-view', './run-controller', './slash-picker', './smoke-hook', './ssh-connection-sheet',
     './transcript', './transcript-view', './run-workspace-view', './view', './workspace', './composer-state'
   ]]
 ];

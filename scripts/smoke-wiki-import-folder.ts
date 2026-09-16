@@ -6,6 +6,9 @@ const {
   initWiki,
   importMarkdownFolder,
   getWikiDoc,
+  listWikiDocs,
+  listWikiTreeChildren,
+  createWikiFolder,
   createWikiDoc
 } = require('../src/wikiStore');
 const { getAppDb, closeAppDb } = require('../src/sqliteDb');
@@ -122,6 +125,50 @@ function verifyBulkImportQueue() {
     const resolved = path.resolve(taskRoot);
     assert(path.dirname(resolved) === path.resolve(os.tmpdir()) && path.basename(resolved).startsWith('wiki-import-queue-'),
       'temporary import fixture cleanup must stay within the OS temp directory');
+    fs.rmSync(resolved, { recursive: true, force: true });
+  }
+}
+
+function verifyMarkdownFileNames() {
+  const taskRoot = tempDataRoot('wiki-import-names');
+  const dataRoot = path.join(taskRoot, 'data');
+  const sourceRoot = path.join(taskRoot, 'source');
+  const config = { searchSyncMode: 'manual', semanticSearchEnabled: false, embeddingProvider: 'disabled' };
+  const names = ['한글 문서 [초안] #1 100%.md', 'UPPER.MD', 'Mixed.Md', 'nested folder/하위 문서.md'];
+  try {
+    initWiki(dataRoot, config);
+    for (const name of names) writeText(path.join(sourceRoot, name), `# ${name}\n\n[Upper](UPPER.MD)`);
+    const result = importMarkdownFolder(dataRoot, {
+      folderPath: sourceRoot, targetMode: 'custom', targetPath: 'wiki/names', conflictPolicy: 'skip'
+    }, config);
+    assert(result.stats.imported === names.length && result.stats.skipped === 0,
+      'Korean, spaces, punctuation and mixed-case Markdown extensions must all import');
+    const docs = listWikiDocs(dataRoot, { layer: 'wiki', status: 'active' }, config);
+    for (const name of names) {
+      assert(docs.some((doc) => doc.path === `wiki/names/${name.replace(/\.md$/i, '.md')}`),
+        `imported document must be visible before indexing: ${name}`);
+    }
+    const direct = listWikiDocs(dataRoot, { layer: 'wiki', parentPath: 'wiki/names', limit: 2, sortMode: 'title' }, config);
+    const next = listWikiDocs(dataRoot, { layer: 'wiki', parentPath: 'wiki/names', limit: 2, offset: 2, sortMode: 'title' }, config);
+    assert(direct.length === 2 && next.length === 1 && new Set([...direct, ...next].map((doc) => doc.id)).size === 3,
+      'collection pagination must return every direct document once and exclude descendants');
+    const nested = listWikiDocs(dataRoot, { layer: 'wiki', parentPath: 'wiki/names/nested folder' }, config);
+    assert(nested.length === 1, 'nested collection must load only when queried');
+    const selected = listWikiDocs(dataRoot, { layer: 'wiki', paths: [nested[0].path] }, config);
+    assert(selected.length === 1 && selected[0].id === nested[0].id, 'favorites must be fetched independently of previously loaded pages');
+    assert(listWikiDocs(dataRoot, { layer: 'wiki', paths: [] }, config).length === 0, 'empty favorites must not return all documents');
+    createWikiFolder(dataRoot, { layer: 'wiki', path: 'wiki/empty/nested/leaf' }, config);
+    assert(listWikiTreeChildren(dataRoot, { layer: 'wiki', parentPath: 'wiki' }, config).folders.some((folder) => folder.path === 'wiki/empty'),
+      'depth-one navigation must expose the ancestor of an empty nested collection');
+    const upper = getWikiDoc(dataRoot, 'wiki/names/UPPER.md', config);
+    assert(upper.body_markdown.includes('[[wiki/names/UPPER.md|Upper]]'), 'uppercase Markdown links must resolve to the imported path');
+    const queueCount = getAppDb(dataRoot, config).prepare('SELECT COUNT(*) AS count FROM search_index_sync_queue').get().count;
+    assert(queueCount >= names.length, 'visibility must not depend on draining the search index queue');
+  } finally {
+    closeAppDb(dataRoot, config);
+    const resolved = path.resolve(taskRoot);
+    assert(path.dirname(resolved) === path.resolve(os.tmpdir()) && path.basename(resolved).startsWith('wiki-import-names-'),
+      'temporary filename fixture cleanup must stay within the OS temp directory');
     fs.rmSync(resolved, { recursive: true, force: true });
   }
 }
@@ -312,6 +359,7 @@ function main() {
   assert(importingStatusRows.some((row) => Number(row.progress?.current || 0) === 120), 'throttled import status should still emit final progress');
 
   verifyBulkImportQueue();
+  verifyMarkdownFileNames();
   console.log(JSON.stringify({ ok: true, imported: first.stats.imported, renamed: renamed.stats.renamed }));
 }
 

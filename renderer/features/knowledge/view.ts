@@ -1444,7 +1444,7 @@ function createKnowledgeView(dependencies: any = {}) {
       setKnowledgeDetailHtml(detail, `<div class="knowledge-source-workspace"><aside id="knowledgeSourceExplorer">${renderSourceExplorer(rows, filterActive)}</aside><button type="button" class="knowledge-panel-resizer" data-knowledge-resizer="source" role="separator" aria-label="원본 탐색기 너비 조절" aria-controls="knowledgeSourceExplorer" aria-orientation="vertical" aria-valuemin="220" aria-valuemax="600" aria-valuenow="260" title="드래그 또는 방향키로 너비 조절 · 더블클릭으로 초기화"></button><section>${sourceDetail}</section></div>`);
     } else {
       const filterActive = tree.filterModeActive('wiki');
-      if (filterActive) callbacks.ensureFilterDocs('wiki');
+      if (filterActive && !state.wikiLibraryLoading) callbacks.ensureFilterDocs('wiki');
       const rows = tree.filteredPages();
       const systemPath = String(state.wikiEditingPath || state.wikiSelectedPath || '');
       const specialEditingDoc = ['schema.md', 'index.md', 'log.md'].includes(systemPath)

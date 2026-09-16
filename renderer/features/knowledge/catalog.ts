@@ -33,6 +33,11 @@ function createKnowledgeCatalog(dependencies: any = {}) {
     return full ? parts.join(' › ') : parts[parts.length - 1];
   }
 
+  function collectionExpanded(path) {
+    return !(state.knowledgeCollapsedCollections || []).includes(path)
+      && (path === 'wiki' || state.wikiTreeCollapsedPaths?.[path] === false);
+  }
+
   function collectionEntries(rows = wikiRows()) {
     const docs = Array.isArray(rows) ? rows : [];
     const paths = new Set();
@@ -50,13 +55,15 @@ function createKnowledgeCatalog(dependencies: any = {}) {
         paths.add(parts.slice(0, index).join('/'));
       }
     });
+    const folderRows = new Map((tree.folders?.() || []).map((folder) => [folder.path, folder]));
     const folderOrder = new Map((tree.folders?.() || []).map((folder) => [folder.path, Number(folder.sort_order || 0)]));
     const entries = [...paths]
       .map((path) => ({
         path,
         depth: Math.max(0, wikiPathParts(path).length - 2),
         label: collectionLabel(path),
-        count: docs.filter((doc) => String(doc?.path || '').startsWith(`${path}/`)).length
+        count: Number(tree.treeChildrenForPath?.('wiki', path)?.descendant_doc_count
+          ?? folderRows.get(path)?.child_doc_count ?? docs.filter((doc) => String(doc?.path || '').startsWith(`${path}/`)).length)
       }))
       .sort((left, right) => Number(folderOrder.get(left.path) || 0) - Number(folderOrder.get(right.path) || 0) || left.path.localeCompare(right.path, 'ko'));
     const children = new Map();
@@ -67,12 +74,14 @@ function createKnowledgeCatalog(dependencies: any = {}) {
     });
     const ordered = [];
     const visit = (parent) => (children.get(parent) || []).forEach((entry) => {
-      ordered.push({ ...entry, hasChildren: children.has(entry.path) });
+      const cached = tree.treeChildrenForPath?.('wiki', entry.path);
+      ordered.push({ ...entry, hasChildren: cached?.loaded ? Boolean(cached.folders?.length) : true });
       visit(entry.path);
     });
     visit('wiki');
     return [{ path: 'wiki', depth: 0, label: collectionLabel('wiki'),
-      count: docs.filter((doc) => collectionPathForDoc(doc) === 'wiki').length, hasChildren: false }, ...ordered];
+      count: Number(tree.treeChildrenForPath?.('wiki', 'wiki')?.direct_doc_count
+        ?? docs.filter((doc) => collectionPathForDoc(doc) === 'wiki').length), hasChildren: false }, ...ordered];
   }
 
   function documentSiblings(path) {
@@ -130,9 +139,7 @@ function createKnowledgeCatalog(dependencies: any = {}) {
       source = source.filter((row) => recent.has(row.path));
     } else if (navKey === 'collection') {
       const prefix = String(state.knowledgeActiveCollectionPath || '').replace(/\/+$/g, '');
-      if (prefix) source = source.filter((row) => prefix === 'wiki'
-        ? String(row?.layer || '') === 'wiki' && collectionPathForDoc(row) === 'wiki'
-        : String(row?.path || '').startsWith(`${prefix}/`));
+      if (prefix) source = source.filter((row) => String(row?.layer || '') === 'wiki' && collectionPathForDoc(row) === prefix);
     } else if (navKey === 'trash') return [];
 
     const column = KNOWLEDGE_CATALOG_COLUMNS.find((item) => item.id === state.wikiSortMode);
@@ -202,9 +209,9 @@ function createKnowledgeCatalog(dependencies: any = {}) {
           <strong>지식 탐색</strong>
         </header>
         <nav class="knowledge-library-primary-nav" aria-label="Knowledge Base 탐색">
-          ${navButton('all', '전체 지식', rows.length, 'library')}
-          ${navButton('favorites', '즐겨찾기', rows.filter((row) => favoriteSet.has(String(row.path || ''))).length, 'star')}
-          ${navButton('recent', '최근 열람', rows.filter((row) => recentSet.has(String(row.path || ''))).length, 'clock-3')}
+          ${navButton('all', '전체 지식', editor.statCount?.('byLayer', 'wiki') ?? rows.length, 'library')}
+          ${navButton('favorites', '즐겨찾기', favoriteSet.size, 'star')}
+          ${navButton('recent', '최근 열람', recentSet.size, 'clock-3')}
         </nav>
         <section class="knowledge-library-collections" aria-label="컬렉션">
           <div class="knowledge-library-section-head">
@@ -212,13 +219,14 @@ function createKnowledgeCatalog(dependencies: any = {}) {
             <button type="button" class="knowledge-icon-button" data-wiki-add-folder="wiki" data-wiki-folder-layer="wiki" aria-label="컬렉션 추가">${icon('plus')}</button>
           </div>
           <div id="knowledgeCollectionList" class="knowledge-library-collection-list" ${collapsed.has('wiki') ? 'hidden' : ''}>
-            ${collections.filter((collection) => !wikiPathParts(collection.path).slice(2).some((_part, index) => collapsed.has(wikiPathParts(collection.path).slice(0, index + 2).join('/')))).map((collection) => {
+            ${collections.filter((collection) => !wikiPathParts(collection.path).slice(2).some((_part, index) => !collectionExpanded(wikiPathParts(collection.path).slice(0, index + 2).join('/')))).map((collection) => {
               const active = state.knowledgeNavKey === 'collection' && state.knowledgeActiveCollectionPath === collection.path;
+              const expanded = collectionExpanded(collection.path);
               return `
                 <div class="knowledge-collection-row" style="--collection-depth:${collection.depth}" data-knowledge-collection-row="${escAttr(collection.path)}">
-                ${collection.hasChildren ? `<button type="button" class="knowledge-collection-toggle" data-knowledge-toggle-collection="${escAttr(collection.path)}" aria-expanded="${!collapsed.has(collection.path)}" aria-label="${escAttr(`${collection.label} ${collapsed.has(collection.path) ? '펼치기' : '접기'}`)}">${icon(collapsed.has(collection.path) ? 'chevron-right' : 'chevron-down')}</button>` : '<span class="knowledge-collection-toggle-spacer"></span>'}
+                ${collection.hasChildren ? `<button type="button" class="knowledge-collection-toggle" data-knowledge-toggle-collection="${escAttr(collection.path)}" aria-expanded="${expanded}" aria-label="${escAttr(`${collection.label} ${expanded ? '접기' : '펼치기'}`)}">${icon(expanded ? 'chevron-down' : 'chevron-right')}</button>` : '<span class="knowledge-collection-toggle-spacer"></span>'}
                 <button type="button" class="knowledge-collection-nav-item${active ? ' active' : ''}" data-knowledge-collection="${escAttr(collection.path)}" aria-current="${active ? 'page' : 'false'}">
-                  ${icon(collection.hasChildren && !collapsed.has(collection.path) ? 'folder-open' : 'folder')}
+                  ${icon(expanded ? 'folder-open' : 'folder')}
                   <span title="${escAttr(collectionLabel(collection.path, true))}">${esc(collection.label)}</span>
                   <span>${esc(formatNumber(collection.count))}</span>
                 </button>
@@ -284,7 +292,9 @@ function createKnowledgeCatalog(dependencies: any = {}) {
     const customWidths = columns.some((column, index) => column.width !== KNOWLEDGE_CATALOG_COLUMNS[index].width);
     const sortColumn = columns.find((column) => column.id === state.wikiSortMode);
     const sortDirection = state.knowledgeCatalogSortDirection || sortColumn?.direction || 'asc';
-    const loading = Boolean(state.wikiLibraryLoading && !rows.length);
+    const cache = tree.filterCache?.('wiki');
+    const loading = Boolean((state.wikiLibraryLoading || tree.filterLoading?.('wiki')) && !rows.length);
+    const error = String(state.wikiFilterErrorByKey?.[tree.filterCacheKey?.('wiki')] || '');
     const filterActive = Boolean(
       String(state.wikiDocSearch || '').trim()
       || String(state.wikiCategoryFilter || 'all') !== 'all'
@@ -297,7 +307,7 @@ function createKnowledgeCatalog(dependencies: any = {}) {
         <header class="knowledge-catalog-head">
           <div>
             <h2 id="knowledgeCatalogTitle" tabindex="-1">${esc(navTitle())}</h2>
-            <p>${esc(formatNumber(visibleRows.length))}개의 Wiki${filterActive ? ' · 필터 적용 중' : ''}</p>
+            <p>${esc(formatNumber(visibleRows.length))}개의 Wiki${cache?.hasMore ? ' · 더 있음' : ''}${filterActive ? ' · 필터 적용 중' : ''}</p>
           </div>
           <div class="knowledge-catalog-filters" aria-label="카탈로그 필터">
             <label><span class="sr-only">카테고리</span><select id="wikiCategoryFilter">${tree.renderCategoryOptions?.(state.wikiCategoryFilter, { includeAll: true }) || ''}</select></label>
@@ -307,6 +317,7 @@ function createKnowledgeCatalog(dependencies: any = {}) {
         </header>
         <div class="knowledge-catalog-scroll" tabindex="0" role="region" aria-label="Wiki 문서 목록">
           ${loading ? `<div class="knowledge-catalog-skeleton" aria-busy="true" aria-label="지식 목록 불러오는 중">${Array.from({ length: 8 }, () => '<span></span>').join('')}</div>` : ''}
+          ${error ? '<p role="alert">문서 목록을 불러오지 못했습니다. <button type="button" class="secondary" data-wiki-refresh="all">다시 불러오기</button></p>' : ''}
           ${!loading && visibleRows.length ? `
             <table id="knowledgeCatalogTable" class="knowledge-catalog-table" data-catalog-sizing="${customWidths ? 'fixed' : 'fluid'}" aria-label="Wiki 문서" style="width:${customWidths ? `${totalWidth}px` : '100%'}">
               <colgroup>${columns.map((column) => `<col data-knowledge-catalog-column="${column.id}" style="width:${customWidths ? `${column.width}px` : `${column.width / totalWidth * 100}%`}">`).join('')}</colgroup>
@@ -318,7 +329,8 @@ function createKnowledgeCatalog(dependencies: any = {}) {
               <tbody>${visibleRows.map(renderCatalogRow).join('')}</tbody>
             </table>
           ` : ''}
-          ${!loading && !visibleRows.length ? `
+          ${cache?.hasMore ? `<button type="button" class="secondary" data-wiki-filter-load-more="wiki" ${tree.filterLoading?.('wiki') ? 'disabled' : ''}>문서 더 보기</button>` : ''}
+          ${!loading && !error && !visibleRows.length ? `
             <div class="knowledge-catalog-empty" role="status">
               ${icon('file-text')}
               <strong>${state.knowledgeNavKey === 'trash' ? '휴지통이 비어 있습니다.' : '조건에 맞는 Wiki가 없습니다.'}</strong>
