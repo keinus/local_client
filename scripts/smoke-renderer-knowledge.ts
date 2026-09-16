@@ -1321,7 +1321,8 @@ function checkKnowledgeCatalogOrganization() {
     tree: { docs: () => docs, folders: () => folders, docByPath: (path) => docs.find((row) => row.path === path) }
   });
   const entries = catalog.collections();
-  assert(entries[0].path === 'wiki/zeta', 'stored collection order must drive navigation');
+  assert(entries[0].path === 'wiki' && entries[0].count === 0, 'the default collection must remain available when empty');
+  assert(entries[1].path === 'wiki/zeta', 'stored collection order must drive navigation after the default collection');
   assert(entries.some((row) => row.path === 'wiki/alpha/empty' && row.count === 0), 'empty collections must remain available');
   assert(catalog.rows(docs).map((row) => row.path).join('|') === 'wiki/zeta/other.md|wiki/alpha/early.md|wiki/alpha/late.md|wiki/alpha/child/nested.md', 'catalog must sort by collection and stored position across categories');
   assert(catalog.documentSiblings('wiki/alpha/late.md').length === 2, 'document reorder must exclude descendants and other collections');
@@ -1332,6 +1333,92 @@ function checkKnowledgeCatalogOrganization() {
   state.knowledgeOrganizer = { kind: 'document', path: 'wiki/alpha/late.md', targetParentPath: 'wiki/alpha' };
   assert(!catalog.organizer().includes('data-knowledge-organizer-delete'), 'document movement must not offer collection deletion');
   assert(catalog.organizer().includes('<option value="wiki/alpha/empty"'), 'document movement must offer empty collections');
+  assert((catalog.organizer().match(/<option value="wiki"/g) || []).length === 1, 'document movement must offer the default collection exactly once');
+  docs.push({ layer: 'wiki', path: 'wiki/root.md', category: 'concept', sort_order: 0 });
+  state.knowledgeNavKey = 'collection';
+  state.knowledgeActiveCollectionPath = 'wiki';
+  assert(catalog.collections()[0].count === 1, 'default collection count must exclude other collections');
+  assert(catalog.rows(docs).map((doc) => doc.path).join('|') === 'wiki/root.md', 'default collection must show only direct Wiki documents');
+  assert(catalog.collectionLabel('wiki') === '기본 컬렉션', 'root Wiki documents must have a collection label');
+  assert(catalog.navigation().includes('data-knowledge-collection-row="wiki"'), 'existing root documents must be reachable from collection navigation');
+  state.knowledgeOrganizer = { kind: 'collection', path: 'wiki', targetParentPath: 'wiki' };
+  const defaultOrganizer = catalog.organizer();
+  assert(defaultOrganizer.includes('문서 전체 삭제') && defaultOrganizer.includes('문서 전체 이동'), 'default collection must expose document management');
+  assert(!defaultOrganizer.includes('data-knowledge-organizer-reorder'), 'the built-in collection must not be reordered as a folder');
+  assert(defaultOrganizer.includes('<option value="wiki/alpha/child"'), 'default documents must be movable into any nested collection');
+  assert(catalog.organizerRows({ kind: 'collection', path: 'wiki/alpha' }).every((row) => row.path !== 'wiki'), 'folder ordering must exclude the built-in collection');
+}
+
+async function checkDefaultCollectionManagement() {
+  const { createKnowledgeCatalog } = loadRendererModule(repoRoot, 'renderer/features/knowledge/catalog.ts');
+  let confirmed = true;
+  const confirmations = [];
+  const { createKnowledgeController } = loadRendererModule(repoRoot, 'renderer/features/knowledge/controller.ts', {
+    window: { confirm(text) { confirmations.push(text); return confirmed; } }
+  });
+  async function exercise(mode, failSecondBatch = false) {
+    const roots = Array.from({ length: 501 }, (_, index) => ({ layer: 'wiki', path: `wiki/root-${index}.md` }));
+    const protectedDocs = [{ layer: 'wiki', path: 'wiki/other/keep.md' }, { layer: 'raw', path: 'raw/keep.md' }, { layer: 'system', path: 'index.md' }];
+    const stored = new Map([...roots, ...protectedDocs].map((doc) => [doc.path, doc]));
+    const state: any = { wikiDocs: roots.slice(0, 1), knowledgeOrganizer: { kind: 'collection', path: 'wiki', targetParentPath: 'wiki/target' } };
+    const requests = [];
+    const rewrites = [];
+    const removed = [];
+    const notices = [];
+    let batchCount = 0;
+    const api = {
+      async wikiListTreeChildren(input) {
+        assert(input.parentPath === 'wiki' && input.includeBody === false, 'default management must read root document metadata');
+        const rows = [...stored.values()].filter((doc) => !doc.path.startsWith('wiki/target/'));
+        return { docs: rows.slice(input.pageOffset, input.pageOffset + 500), next_page_offset: input.pageOffset + 500,
+          has_more_docs: rows.length > input.pageOffset + 500 };
+      },
+      async wikiBulkDeleteDocs({ paths }) {
+        requests.push(paths);
+        if (++batchCount === 2 && failSecondBatch) throw new Error('test_batch_failure');
+        paths.forEach((path) => stored.delete(path));
+        return { deleted: paths.map((path) => ({ path })) };
+      },
+      async wikiBulkMoveDocs({ paths, targetFolder }) {
+        requests.push(paths);
+        if (++batchCount === 2 && failSecondBatch) throw new Error('test_batch_failure');
+        return { moved: paths.map((path) => {
+          const doc = { ...stored.get(path), path: `${targetFolder}/${path.split('/').pop()}` };
+          stored.delete(path);
+          stored.set(doc.path, doc);
+          return doc;
+        }) };
+      }
+    };
+    const controller = createKnowledgeController({
+      state, tree: { canDeleteDoc: (doc) => doc.layer === 'wiki', removeDocPathFromState() {}, rewriteClientPathState() {} },
+      catalog: createKnowledgeCatalog({ state }), editor: { clearEditorMode() {} },
+      review: {}, imports: {}, addData: {}, jobService: {},
+      library: { rewritePath: (oldPath, newPath) => rewrites.push([oldPath, newPath]), removePaths: (paths) => removed.push(...paths) },
+      view: { renderWorkbench() {}, renderSummary() {}, showNotice: (text) => notices.push(text) },
+      callbacks: { formatNumber: String, setInfo() {}, renderWorkspaceSidebar() {} },
+      withUiBusy: (callback) => callback(), getAppApi: () => api
+    });
+    const result = mode === 'delete' ? await controller.deleteFolder('wiki', 'wiki') : await controller.moveOrganizer();
+    assert(protectedDocs.every((doc) => stored.has(doc.path)), 'default management must preserve other collections, Source and system pages');
+    assert(requests.every((paths) => paths.length <= 500 && paths.every((path) => /^wiki\/root-\d+\.md$/.test(path))), 'management must batch only direct Wiki documents');
+    if (!confirmed && mode === 'delete') {
+      assert(result === null && requests.length === 0 && stored.size === 504, 'canceling default deletion must preserve every document');
+    } else if (failSecondBatch) {
+      assert(result === null && notices.some((text) => text.includes('500개 문서 처리 후 중단')), 'partial failure must report completed work without claiming success');
+      assert(stored.has('wiki/root-500.md'), 'a failed batch must leave the remaining document available');
+    } else {
+      assert(result?.count === 501 && requests.length === 2, 'management must include unloaded documents beyond the 500-item API limit');
+      assert(mode === 'move' ? rewrites.length === 501 : removed.length === 501, 'management must update saved client paths for every affected document');
+    }
+  }
+  await exercise('move');
+  await exercise('delete');
+  await exercise('move', true);
+  await exercise('delete', true);
+  confirmed = false;
+  await exercise('delete');
+  assert(confirmations.every((text) => text.includes('501')), 'delete confirmation must use the complete document count');
 }
 
 function checkKnowledgeCatalogColumns() {
@@ -1424,6 +1511,7 @@ function checkKnowledgeEditorFind() {
 }
 
 async function main() {
+  await checkDefaultCollectionManagement();
   await checkWikiEditorCreation();
   checkWikiEditorResizeKeepsInputs();
   checkKnowledgeEditorFind();

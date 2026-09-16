@@ -29,7 +29,7 @@ function createKnowledgeCatalog(dependencies: any = {}) {
 
   function collectionLabel(pathValue, full = false) {
     const parts = wikiPathParts(pathValue).filter((part, index) => !(index === 0 && part === 'wiki'));
-    if (!parts.length) return '분류 없음';
+    if (!parts.length) return '기본 컬렉션';
     return full ? parts.join(' › ') : parts[parts.length - 1];
   }
 
@@ -71,7 +71,8 @@ function createKnowledgeCatalog(dependencies: any = {}) {
       visit(entry.path);
     });
     visit('wiki');
-    return ordered;
+    return [{ path: 'wiki', depth: 0, label: collectionLabel('wiki'),
+      count: docs.filter((doc) => collectionPathForDoc(doc) === 'wiki').length, hasChildren: false }, ...ordered];
   }
 
   function documentSiblings(path) {
@@ -83,7 +84,7 @@ function createKnowledgeCatalog(dependencies: any = {}) {
   function organizerRows(draft = state.knowledgeOrganizer) {
     if (!draft) return [];
     return draft.kind === 'collection'
-      ? collectionEntries().filter((row) => collectionPathForDoc(row) === collectionPathForDoc(draft))
+      ? collectionEntries().filter((row) => draft.path !== 'wiki' && row.path !== 'wiki' && collectionPathForDoc(row) === collectionPathForDoc(draft))
       : documentSiblings(draft.path);
   }
 
@@ -91,26 +92,29 @@ function createKnowledgeCatalog(dependencies: any = {}) {
     const draft = state.knowledgeOrganizer;
     if (!draft) return '';
     const collection = draft.kind === 'collection';
+    const defaultCollection = collection && draft.path === 'wiki';
+    const emptyDefaultCollection = defaultCollection && !wikiRows().some((doc) => collectionPathForDoc(doc) === 'wiki');
     const label = collection ? collectionLabel(draft.path) : String(tree.docByPath?.(draft.path)?.title || wikiPathParts(draft.path).pop());
     const siblings = organizerRows(draft);
     const index = siblings.findIndex((row) => row.path === draft.path);
-    const targets = [{ path: 'wiki', label: collection ? '최상위 컬렉션' : '분류 없음' }, ...collectionEntries()
-      .filter((row) => !collection || (row.path !== draft.path && !row.path.startsWith(`${draft.path}/`)))
+    const targets = [{ path: 'wiki', label: collection && !defaultCollection ? '최상위 컬렉션' : collectionLabel('wiki') }, ...collectionEntries()
+      .filter((row) => row.path !== 'wiki' && (!collection || defaultCollection || (row.path !== draft.path && !row.path.startsWith(`${draft.path}/`))))
       .map((row) => ({ path: row.path, label: collectionLabel(row.path, true) }))];
     return `
       <dialog class="knowledge-organizer" aria-labelledby="knowledgeOrganizerTitle" data-knowledge-organizer-dialog>
         <header><div><h2 id="knowledgeOrganizerTitle">${collection ? '컬렉션 관리' : 'Wiki 위치 이동'}</h2><p>${esc(label)}</p></div><button type="button" class="knowledge-icon-button" data-knowledge-organizer-close aria-label="닫기">×</button></header>
         <fieldset ${draft.busy ? 'disabled' : ''}>
-          <legend>현재 컬렉션 안에서 순서 변경</legend>
+          <legend>${defaultCollection ? '기본 컬렉션의 문서 관리' : '현재 컬렉션 안에서 순서 변경'}</legend>
+          ${defaultCollection ? '' : `
           <div class="knowledge-organizer-order">
             <button type="button" class="secondary" data-knowledge-organizer-reorder="-1" ${index <= 0 ? 'disabled' : ''}>↑ 위로</button>
             <button type="button" class="secondary" data-knowledge-organizer-reorder="1" ${index < 0 || index >= siblings.length - 1 ? 'disabled' : ''}>↓ 아래로</button>
             <span>${esc(formatNumber(index + 1))} / ${esc(formatNumber(siblings.length))}</span>
-          </div>
-          <label class="field"><span>${collection ? '상위 컬렉션' : '대상 컬렉션'}</span><select data-knowledge-organizer-target>${targets.map((row) => `<option value="${escAttr(row.path)}" ${draft.targetParentPath === row.path ? 'selected' : ''}>${esc(row.label)}</option>`).join('')}</select></label>
-          <p class="knowledge-organizer-hint">${collection ? '하위 컬렉션과 Wiki도 함께 이동합니다.' : 'Wiki의 본문과 연결을 유지한 채 이동합니다. 순서 변경은 컬렉션 순 정렬에 반영됩니다.'}</p>
+          </div>`}
+          <label class="field"><span>${collection && !defaultCollection ? '상위 컬렉션' : '대상 컬렉션'}</span><select data-knowledge-organizer-target>${targets.map((row) => `<option value="${escAttr(row.path)}" ${draft.targetParentPath === row.path ? 'selected' : ''}>${esc(row.label)}</option>`).join('')}</select></label>
+          <p class="knowledge-organizer-hint">${defaultCollection ? '기본 컬렉션에 있는 Wiki만 이동하거나 삭제합니다. 기본 컬렉션은 비워도 유지됩니다.' : collection ? '하위 컬렉션과 Wiki도 함께 이동합니다.' : 'Wiki의 본문과 연결을 유지한 채 이동합니다. 순서 변경은 컬렉션 순 정렬에 반영됩니다.'}</p>
           <p class="knowledge-organizer-feedback" role="status">${esc(draft.message || '')}</p>
-          <footer>${collection ? '<button type="button" class="danger" data-knowledge-organizer-delete>컬렉션 삭제</button>' : ''}<button type="button" class="secondary" data-knowledge-organizer-close>닫기</button><button type="button" data-knowledge-organizer-move ${draft.targetParentPath === collectionPathForDoc(draft) ? 'disabled' : ''}>이동</button></footer>
+          <footer>${collection ? `<button type="button" class="danger" data-knowledge-organizer-delete ${emptyDefaultCollection ? 'disabled' : ''}>${defaultCollection ? '문서 전체 삭제' : '컬렉션 삭제'}</button>` : ''}<button type="button" class="secondary" data-knowledge-organizer-close>닫기</button><button type="button" data-knowledge-organizer-move ${emptyDefaultCollection || draft.targetParentPath === collectionPathForDoc(draft) ? 'disabled' : ''}>${defaultCollection ? '문서 전체 이동' : '이동'}</button></footer>
         </fieldset>
       </dialog>`;
   }
@@ -126,7 +130,9 @@ function createKnowledgeCatalog(dependencies: any = {}) {
       source = source.filter((row) => recent.has(row.path));
     } else if (navKey === 'collection') {
       const prefix = String(state.knowledgeActiveCollectionPath || '').replace(/\/+$/g, '');
-      if (prefix) source = source.filter((row) => String(row?.path || '').startsWith(`${prefix}/`));
+      if (prefix) source = source.filter((row) => prefix === 'wiki'
+        ? String(row?.layer || '') === 'wiki' && collectionPathForDoc(row) === 'wiki'
+        : String(row?.path || '').startsWith(`${prefix}/`));
     } else if (navKey === 'trash') return [];
 
     const column = KNOWLEDGE_CATALOG_COLUMNS.find((item) => item.id === state.wikiSortMode);

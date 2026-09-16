@@ -353,8 +353,8 @@ function createKnowledgeFeature(dependencies: any = {}) {
         const sourceOnly = receipt.kind === 'source_only';
         const collectionPath = sourceOnly ? '' : catalog.collectionPathForDoc({path:savedPath});
         state.knowledgeTab = sourceOnly ? 'raw' : 'wiki';
-        state.knowledgeNavKey = sourceOnly ? 'source' : collectionPath === 'wiki' ? 'all' : 'collection';
-        state.knowledgeActiveCollectionPath = sourceOnly || collectionPath === 'wiki' ? '' : collectionPath;
+        state.knowledgeNavKey = sourceOnly ? 'source' : 'collection';
+        state.knowledgeActiveCollectionPath = collectionPath;
         state.knowledgeSurface = sourceOnly ? 'reader' : 'catalog';
         state.wikiSelectedPath = savedPath;
         state.wikiDocSearch = '';

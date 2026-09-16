@@ -1460,6 +1460,7 @@ function createKnowledgeController({
   async function deleteWikiFolder(pathValue, layerValue = '') {
     const path = String(pathValue || '').trim();
     const layer = layerValue || (path.startsWith('raw/') ? 'raw' : 'wiki');
+    if (path === 'wiki' && layer === 'wiki') return manageDefaultCollection('delete');
     if (!path || path === 'raw' || path === 'wiki') return null;
     const deleteCount = wikiFolderDescendantDocCount(path);
     const confirmText = deleteCount > 0
@@ -1700,6 +1701,56 @@ function createKnowledgeController({
     return cancelSelectedJob(jobId);
   }
 
+  async function manageDefaultCollection(mode, targetFolder = '') {
+    return runWikiAction(async () => {
+      // Read every direct child before mutating: the catalog may contain only a loaded subset.
+      const paths = [];
+      let pageOffset = 0;
+      while (true) {
+        const page = await knowledgeAppApi().wikiListTreeChildren({
+          layer: 'wiki', parentPath: 'wiki', status: 'active', pageLimit: 500, pageOffset, includeBody: false
+        });
+        const docs = Array.isArray(page?.docs) ? page.docs : [];
+        paths.push(...docs.filter((doc) => doc.layer === 'wiki' && catalog.collectionPathForDoc(doc) === 'wiki' && canDeleteWikiDoc(doc))
+          .map((doc) => doc.path));
+        if (!page?.has_more_docs) break;
+        const nextOffset = Number(page.next_page_offset);
+        if (!docs.length || !Number.isFinite(nextOffset) || nextOffset <= pageOffset) throw new Error('기본 컬렉션 문서 목록을 불러오지 못했습니다.');
+        pageOffset = nextOffset;
+      }
+      if (!paths.length) return null;
+      if (mode === 'delete' && !window.confirm(`기본 컬렉션의 Wiki ${formatNumber(paths.length)}개를 모두 삭제할까요? 다른 컬렉션의 문서는 유지됩니다.`)) return null;
+      let completed = 0;
+      try {
+        for (let offset = 0; offset < paths.length; offset += 500) {
+          const batch = paths.slice(offset, offset + 500);
+          if (mode === 'delete') {
+            const out = await knowledgeAppApi().wikiBulkDeleteDocs({ paths: batch });
+            const deleted = (out?.deleted || []).map((doc) => doc.path);
+            deleted.forEach((path) => removeWikiDocPathFromState(path));
+            library.removePaths?.(deleted);
+            completed += deleted.length;
+          } else {
+            const out = await knowledgeAppApi().wikiBulkMoveDocs({ layer: 'wiki', paths: batch, targetFolder });
+            for (const doc of out?.moved || []) {
+              const oldPath = `wiki/${String(doc.path).split('/').pop()}`;
+              rewriteWikiClientPathState(oldPath, doc.path);
+              library.rewritePath?.(oldPath, doc.path);
+            }
+            completed += out?.moved?.length || 0;
+          }
+        }
+      } catch (err) {
+        await refreshWikiState();
+        renderKnowledgeWorkbench();
+        throw new Error(`${completed}개 문서 처리 후 중단되었습니다. ${friendlyWikiErrorMessage(err)}`);
+      }
+      state.knowledgeSurface = 'catalog';
+      clearWikiEditorMode();
+      return { ok: true, count: completed };
+    }, (out) => out ? `기본 컬렉션의 Wiki ${formatNumber(out.count)}개를 ${mode === 'delete' ? '삭제' : '이동'}했습니다.` : '');
+  }
+
   async function reorderKnowledgeOrganizer(direction) {
     const draft = state.knowledgeOrganizer;
     if (!draft) return null;
@@ -1719,6 +1770,7 @@ function createKnowledgeController({
     if (!draft || draft.targetParentPath === catalog.collectionPathForDoc(draft)) return null;
     const target = draft.targetParentPath;
     if (draft.kind === 'collection') {
+      if (draft.path === 'wiki') return manageDefaultCollection('move', target);
       state.wikiFolderMoveDraft = { layer: 'wiki', path: draft.path, targetParentPath: target };
       const out = await moveWikiFolder();
       state.wikiFolderMoveDraft = null;
@@ -1726,8 +1778,8 @@ function createKnowledgeController({
     }
     const out = await moveWikiDocument(draft.path, target);
     if (out?.path && state.knowledgeSurface === 'catalog') {
-      state.knowledgeActiveCollectionPath = target === 'wiki' ? '' : target;
-      state.knowledgeNavKey = target === 'wiki' ? 'all' : 'collection';
+      state.knowledgeActiveCollectionPath = target;
+      state.knowledgeNavKey = 'collection';
       state.knowledgeCatalogScrollTop = 0;
     }
     return out;

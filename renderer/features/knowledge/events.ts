@@ -143,8 +143,8 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
           state.wikiSortMode = 'sidebar';
           library.setCatalogSort?.('sidebar');
           if (state.knowledgeNavKey === 'recent') {
-            state.knowledgeNavKey = draft.targetParentPath === 'wiki' ? 'all' : 'collection';
-            state.knowledgeActiveCollectionPath = draft.targetParentPath === 'wiki' ? '' : draft.targetParentPath;
+            state.knowledgeNavKey = 'collection';
+            state.knowledgeActiveCollectionPath = draft.targetParentPath;
           }
         }
         if (mode === 'move') {
