@@ -2387,6 +2387,10 @@ class PrivateAgentRuntime {
     const workspaceId = String(workspace.workspaceId || workspace.workspace_id || '').trim();
     if (!workspaceRoot || !workspaceId || !toolOutputSucceeded(output)) return [];
     const tool = String(call.name || '').trim();
+    const entry = this.registry?.getEntry?.(tool);
+    // Local observation tools return document contents, not generated images.
+    // MCP read-only tools can still create local screenshot/preview artifacts.
+    if (['read_file', 'search_files'].includes(tool) || (entry?.readOnly === true && !entry?.metadata?.mcp)) return [];
     const consoleTool = ['terminal', 'process', 'execute_code'].includes(tool);
     const startedAt = Math.max(0, Number(options.startedAt || 0));
     const candidates = extractImageArtifactCandidates({

@@ -61,7 +61,8 @@ function imagePathCandidatesFromText(value, options: any = {}) {
   }
 
   for (const match of text.matchAll(/!?\[[^\]\r\n]*\]\(([^)\r\n]+\.(?:png|jpe?g|webp|gif)(?:[?#][^)]*)?)\)/gi)) {
-    add(match[1], 'high');
+    // A Markdown link can refer to an existing document asset, not a new artifact.
+    add(match[1]);
   }
   for (const match of text.matchAll(/["'`]([^"'`\r\n]+\.(?:png|jpe?g|webp|gif)(?:[?#][^"'`\r\n]*)?)["'`]/gi)) {
     add(match[1]);
