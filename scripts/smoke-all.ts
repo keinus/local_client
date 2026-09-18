@@ -125,6 +125,7 @@ const suites = [
   electronScript('smoke-agentic-private-parity'),
   nodeScript('smoke-agentic-workspace-ui'),
   nodeScript('smoke-agentic-rendering'),
+  [process.execPath, [path.join(scriptDir, 'smoke-agentic-rendering.js'), '--task-reset-only']],
   [process.execPath, [path.join(scriptDir, 'smoke-agentic-rendering.js'), '--focused-workspace-only']],
   [process.execPath, [path.join(scriptDir, 'smoke-agentic-rendering.js'), '--artifact-preview-only']],
   electronScript('smoke-agentic-korean-output'),

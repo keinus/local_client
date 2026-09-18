@@ -2936,6 +2936,74 @@ function buildArtifactPreviewExpression() {
   `;
 }
 
+function buildTaskResetExpression() {
+  return `
+    (async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const started = Date.now();
+      while (!window.__agenticSmokeRender || !window.ChatMarkdownViewer) {
+        if (Date.now() - started > 30000) throw new Error('agentic_smoke_render_hook_timeout');
+        await wait(50);
+      }
+      const hook = window.__agenticSmokeRender;
+      const oldRun = { runId: 'reset-old-run', threadId: 'reset-old-thread', status: 'completed', prompt: 'Old task', finalText: 'OLD_TASK_ANSWER' };
+      hook.renderRun(oldRun);
+      await wait(100);
+      const before = hook.snapshot();
+      document.getElementById('newAgenticConversationBtn').click();
+      const immediate = hook.snapshot();
+      await wait(100);
+      // Replay the old run's approval-refresh callback after the new task is visible.
+      hook.refreshView({ preserveMessages: true, refreshRunId: oldRun.runId });
+      await wait(100);
+      const lateRefresh = hook.snapshot();
+      const receive = (run, sequence, event) => hook.receiveRunEvent({
+        runId: run.runId, threadId: run.threadId, workspaceId: 'agentic-smoke-workspace', sequence, event
+      });
+      receive(oldRun, 10, { type: 'run_terminal', output: { ok: true, status: 'completed', finalText: 'OLD_TASK_ANSWER' } });
+      await wait(150);
+      const lateTerminal = hook.snapshot();
+
+      const currentRun = { runId: 'reset-current-run', threadId: immediate.draft.threadId, status: 'running', prompt: 'Current task', liveOutput: 'CURRENT_TASK_ANSWER' };
+      const seed = (selectedRunId = currentRun.runId, preserveMessages = false) => hook.renderRuns({
+        threadId: currentRun.threadId, activeRunId: currentRun.runId, selectedRunId,
+        running: true, runs: [currentRun, oldRun], preserveMessages
+      });
+      // Starting a run reuses the message container that rendered the empty React view.
+      seed(currentRun.runId, true);
+      await wait(100);
+      receive(oldRun, 20, { type: 'text_delta', text: 'STALE_TEXT_DELTA' });
+      receive(oldRun, 21, { type: 'reasoning_delta', reasoning: 'STALE_REASONING_DELTA' });
+      await wait(100);
+      const lateStreaming = hook.snapshot();
+      receive(currentRun, 1, { type: 'text_delta', text: ' CURRENT_DELTA_OK' });
+      await wait(100);
+      const currentStreaming = hook.snapshot();
+
+      // Viewing another task while a run is active must not receive that run's output.
+      seed(oldRun.runId);
+      await wait(100);
+      const historyBefore = hook.snapshot();
+      receive(currentRun, 30, { type: 'text_delta', text: 'BACKGROUND_DELTA' });
+      receive(currentRun, 31, { type: 'run_terminal', output: { ok: true, status: 'completed', finalText: 'BACKGROUND_FINAL' } });
+      await wait(150);
+      const historyAfter = hook.snapshot();
+      const emptyThreadId = immediate.draft.threadId;
+      hook.renderRuns({ threadId: emptyThreadId, activeRunId: '', selectedRunId: '', runs: [oldRun] });
+      await wait(100);
+      return {
+        title: document.title, url: location.href, before: before.text,
+        immediate: { text: immediate.text, draft: immediate.draft },
+        lateRefresh: { text: lateRefresh.text, draft: lateRefresh.draft },
+        lateTerminal: { text: lateTerminal.text, draft: lateTerminal.draft },
+        lateStreaming: lateStreaming.text, currentStreaming: currentStreaming.text,
+        historyBefore: historyBefore.text, historyAfter: historyAfter.text,
+        finalText: hook.snapshot().text
+      };
+    })();
+  `;
+}
+
 async function main() {
   const port = await findFreePort();
   const isolated = await createIsolatedElectronEnv('local-rag-agentic-rendering-ui-');
@@ -2973,6 +3041,26 @@ async function main() {
       await client.evaluate("window.localStorage.setItem('personal-archive:chat-smoke-render-hook', '1'); true;");
       await client.send('Page.reload');
       await evaluateWithRetry(client, 'Boolean(window.__agenticSmokeRender && window.ChatMarkdownViewer?.renderMarkdown)');
+      if (process.argv.includes('--task-reset-only')) {
+        await client.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+        const result = await client.evaluate(buildTaskResetExpression());
+        assert(result.title === '개인 기록' && result.url.includes('/build/renderer/index.html'), 'task reset must test the app page');
+        assert(result.before.includes('OLD_TASK_ANSWER'), 'previous task must be rendered before reset');
+        for (const key of ['immediate', 'lateRefresh', 'lateTerminal']) {
+          assert(!result[key].text.includes('OLD_TASK_ANSWER'), `${key}: previous task output survived a new task`);
+          assert(result[key].draft.threadId !== 'reset-old-thread' && !result[key].draft.activeRunId && !result[key].draft.selectedRunId, `${key}: new task selection was overwritten`);
+        }
+        assert(result.lateStreaming.includes('CURRENT_TASK_ANSWER') && !/STALE_|OLD_TASK_ANSWER|workspace를 선택하고 작업을 입력/.test(result.lateStreaming), 'new run must replace the empty view and exclude another task stream');
+        assert(result.currentStreaming.includes('CURRENT_DELTA_OK'), 'current task must still stream');
+        assert(result.historyBefore.includes('OLD_TASK_ANSWER'), 'explicitly selected history must remain viewable');
+        assert(result.historyAfter.includes('OLD_TASK_ANSWER') && !/BACKGROUND_|CURRENT_TASK_ANSWER/.test(result.historyAfter), 'background completion must not overwrite history preview');
+        assert(result.finalText.includes('workspace를 선택하고 작업을 입력'), 'new task must show the empty transcript');
+        assert(rendererErrors.length === 0, `renderer reported errors: ${JSON.stringify(rendererErrors)}`);
+        const screenshotDir = String(process.env.LOCAL_CLIENT_SMOKE_SCREENSHOT_DIR || '').trim();
+        const screenshotPaths = screenshotDir ? [await captureFocusedWorkspaceScreenshot(client, screenshotDir, 'task-reset-1440')] : [];
+        console.log(JSON.stringify({ ok: true, result, rendererErrors, screenshotPaths }));
+        return;
+      }
       const completionOnly = process.argv.includes('--completion-only');
       const approvalOnly = process.argv.includes('--approval-only');
       const eventScrollOnly = process.argv.includes('--event-scroll-only');

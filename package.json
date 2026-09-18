@@ -160,6 +160,7 @@
     "smoke:agentic-delegation": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-delegation.js",
     "smoke:agentic-workspace-ui": "npm run build && node build/scripts/smoke-agentic-workspace-ui.js",
     "smoke:agentic-rendering": "npm run build && node build/scripts/smoke-agentic-rendering.js",
+    "smoke:agentic-task-reset": "npm run build && node build/scripts/smoke-agentic-rendering.js --task-reset-only",
     "smoke:agentic-scroll-stability": "npm run build && node build/scripts/smoke-agentic-rendering.js --scroll-stability-only",
     "smoke:agentic-artifact-preview": "npm run build && node build/scripts/smoke-agentic-rendering.js --artifact-preview-only",
     "smoke:agentic-focused-workspace": "npm run build && node build/scripts/smoke-agentic-rendering.js --focused-workspace-only",

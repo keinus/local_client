@@ -938,7 +938,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     const id = String(runId || '').trim();
     const eventType = String(type || '').trim();
     if (!id || !['context_compression', 'runtime_retry'].includes(eventType)) return false;
-    const run = (Array.isArray(state.agenticRuns) ? state.agenticRuns : [])
+    const run = agenticConversationRuns()
       .find((row) => agenticRunIdValue(row) === id);
     if (!run) return false;
     const box = document.getElementById('agenticMessages');
@@ -1000,6 +1000,8 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     const previousScrollTop = Number.isFinite(Number(scrollEl?.scrollTop))
       ? Number(scrollEl.scrollTop)
       : Number(state.agenticScrollTop || 0);
+    // The empty transcript uses a React root; release it before inserting manual run nodes.
+    if (!box.querySelector('[data-agentic-run-message-id]')) markdownViewer()?.unmountConversation?.(box);
     const scrollMutationGuardToken = beginAgenticScrollMutationGuard();
     const currentNodes = agenticRunMessageNodes(box, runId);
     const template = document.createElement('template');
@@ -1038,7 +1040,8 @@ function createAgenticTranscriptView(dependencies: any = {}) {
   function renderAgenticRunMessagesFromState(runId = '') {
     const id = String(runId || state.agenticRunId || state.agenticSelectedRunId || '').trim();
     if (!id) return false;
-    const run = (Array.isArray(state.agenticRuns) ? state.agenticRuns : [])
+    // Late run callbacks may target history outside the currently displayed conversation.
+    const run = agenticConversationRuns()
       .find((row) => agenticRunIdValue(row) === id);
     const box = document.getElementById('agenticMessages');
     return renderAgenticRunMessagesInPlace(box, run, activeAgenticRun());
@@ -1476,8 +1479,8 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     const id = String(runId || '').trim();
     const chunk = String(text || '');
     if (!id || !chunk) return false;
-    const run = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((row) => agenticRunIdValue(row) === id) || activeAgenticRun();
-    if (!run || agenticRunIdValue(run) !== id) return false;
+    const run = agenticConversationRuns().find((row) => agenticRunIdValue(row) === id);
+    if (!run) return false;
     const box = document.getElementById('agenticMessages');
     if (!box) return false;
     const scrollEl = agenticOutputScrollElement(box);
@@ -1514,8 +1517,8 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     const id = String(runId || '').trim();
     const chunk = String(text || '');
     if (!id || !chunk) return false;
-    const run = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((row) => agenticRunIdValue(row) === id) || activeAgenticRun();
-    if (!run || agenticRunIdValue(run) !== id) return false;
+    const run = agenticConversationRuns().find((row) => agenticRunIdValue(row) === id);
+    if (!run) return false;
     const box = document.getElementById('agenticMessages');
     if (!box) return false;
     const scrollEl = agenticOutputScrollElement(box);

@@ -63,6 +63,14 @@ function createAgenticSmokeHook(dependencies: any = {}) {
   function installAgenticSmokeRenderHook() {
     if (!agenticSmokeRenderHookEnabled()) return;
     window.__agenticSmokeRender = {
+      refreshView(options = {}) {
+        renderAgenticView(options);
+        return this.snapshot();
+      },
+      receiveRunEvent(envelope) {
+        handleAgenticRunEvent(envelope);
+        return this.snapshot();
+      },
       renderRun(run) {
         const input = run && typeof run === 'object' ? run : {};
         const runId = agenticRunIdValue(input, 'agentic_smoke_run');

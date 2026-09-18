@@ -555,7 +555,6 @@ function createAgenticRunController(dependencies: any = {}) {
     state.agenticCommandMenuOpen = false;
     if (promptEl) promptEl.value = '';
     renderAgenticView({ preserveMessages: true, refreshRunId: pendingRunId });
-    let rejectedModelMismatch = false;
     try {
       const out = await appApi.startAgenticRun({
         workspaceId,
@@ -588,7 +587,6 @@ function createAgenticRunController(dependencies: any = {}) {
       if (alreadyTerminal) {
         // A terminal coordinator event won the race with the invoke rejection.
       } else if (String(message).includes('agentic_thread_model_mismatch')) {
-        rejectedModelMismatch = true;
         state.agenticRunId = '';
         state.agenticSelectedRunId = '';
         state.agenticRunEvents = [
@@ -639,10 +637,8 @@ function createAgenticRunController(dependencies: any = {}) {
       state.agenticCanceling = false;
       await refreshAgenticApprovals();
       await refreshAgenticGit({ render: false });
-      renderAgenticView({
-        preserveMessages: true,
-        refreshRunId: state.agenticSelectedRunId || (rejectedModelMismatch ? '' : pendingRunId)
-      });
+      // Async cleanup can finish after the user has switched tasks.
+      renderAgenticView({ preserveMessages: true });
     }
   }
 
@@ -781,7 +777,7 @@ function createAgenticRunController(dependencies: any = {}) {
           renderAgenticMessages();
         }
         renderAgenticView({ preserveMessages: true, refreshRunId: runId });
-        void refreshAgenticApprovals().then(() => renderAgenticView({ preserveMessages: true, refreshRunId: runId }));
+        void refreshAgenticApprovals().then(() => renderAgenticView({ preserveMessages: true }));
         void refreshAgenticGit({ render: false });
         return;
       }

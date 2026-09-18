@@ -258,7 +258,7 @@ function createAgenticWorkspace(dependencies: any = {}) {
     state.agenticFinalReplayChunksByRunId = {};
     resetOutputScrollState();
     saveStoredAgenticThreadId(threadId);
-    render();
+    render({ preserveMessages: false });
     const workspaceId = state.agenticWorkspaceId;
     void refreshAgenticRuns({ autoSelect: false }).catch(() => {
       if (state.agenticWorkspaceId !== workspaceId) return;
