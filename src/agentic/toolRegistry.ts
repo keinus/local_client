@@ -190,13 +190,15 @@ function createAgenticToolRegistry(options: any = {}) {
     store: options.todoStore,
     protectActiveTodos: options.protectActiveTodos === true
   }));
-  if (!isSshWorkspace) {
-    Object.assign(tools, createSkillsTools({
-      dataRoot,
-      workspaceRoot: workspaceContext.workspaceRoot || workspaceContext.root || '',
-      agenticConfig
-    }));
-  }
+  const skillTools = createSkillsTools({
+    dataRoot,
+    workspaceRoot: isSshWorkspace ? '' : workspaceContext.workspaceRoot || workspaceContext.root || '',
+    agenticConfig
+  });
+  // Installed skills live in app storage; a remote root must never be scanned locally.
+  Object.assign(tools, isSshWorkspace
+    ? { skills_list: skillTools.skills_list, skill_view: skillTools.skill_view }
+    : skillTools);
   Object.assign(tools, createClarifyTools());
   if (!isSshWorkspace) {
     Object.assign(tools, createCodeExecutionTools({

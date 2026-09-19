@@ -11,6 +11,8 @@
 
 호스트의 `~/.agents/skills`, `~/.codex/skills`, `~/.codex/plugins/cache`는 탐색하지 않는다. 이전 호출의 `includeExternal: true`도 이 정책을 바꾸지 못한다. `resources/skills/optional`은 설치 전에는 제외한다. 출처 밖으로 연결된 스킬 루트·지원 파일도 읽지 않는다. 이 정책은 스킬 탐색/조회 경로의 제한이다. 파일·터미널 도구의 접근 권한은 workspace policy가 별도로 관리한다.
 
+SSH workspace에서도 `skills_list`와 `skill_view`로 앱 번들·사용자 설치·설치 팩의 스킬과 참조 파일을 읽을 수 있다. 초기 추천에도 같은 앱 설치 스킬을 사용한다. 원격 프로젝트의 `.agentic/skills`는 탐색하지 않으며, 원격 root를 로컬 경로로 해석하지 않는다. 로컬 스킬을 변경하는 `skill_manage`는 SSH에 노출하지 않는다.
+
 추천과 검색은 로컬의 이름·설명·키워드 별칭을 사용한다. 검색을 위해 외부 카탈로그나 임베딩 서비스를 호출하지 않는다. `skills_list`는 기본 8개, 최대 100개를 반환하며 전체 일치 수와 잘림 여부를 표시한다. 초기 추천은 현재 요청에 맞는 최대 8개/2,000자이다. 일치하는 스킬이 없으면 사용을 강제하지 않는다. 같은 이름의 출처는 `id`로 구분할 수 있다.
 
 `skill_view`는 기본 20,000자, 최대 60,000자를 반환한다. `offset`과 `nextOffset`은 **문자 위치**이며, `totalChars`, `contentHash`, `truncated`를 함께 제공한다. `bootstrapSkillNames`의 기본값은 빈 배열이다. 기존 설정도 본문을 자동 주입하지 않고 보조 스킬 이름만 표시한다. `/debug`, `/plan` 등의 명시적 명령은 설치된 해당 스킬을 사용할 수 있다. 대화 재개 시 초기 스킬 안내는 현재 출처와 질의에 맞게 갱신한다.

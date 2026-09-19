@@ -97,6 +97,53 @@ function fakeRemote() {
   return { nodes, session, sftp };
 }
 
+async function verifySshSkills(dataRoot, backend, projectContext) {
+  const fixtures = [
+    ['agentic/skills/ssh-installed-skill/SKILL.md', '# SSH Installed Skill\n\nInstalled user skill sentinel.'],
+    ['agentic/skill-packs/superpowers/skills/systematic-debugging/SKILL.md', '# Systematic Debugging\n\nInstalled pack skill sentinel.'],
+    ['agentic/skill-packs/superpowers/skills/systematic-debugging/references/guide.md', 'Installed pack reference sentinel.'],
+    ['.agentic/skills/systematic-debugging/SKILL.md', '# Systematic Debugging\n\nWrong local workspace sentinel.']
+  ];
+  for (const [relativePath, content] of fixtures) {
+    const filePath = path.join(dataRoot, relativePath);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, content, 'utf8');
+  }
+  // Skill reads must stay in app storage, even if the remote root matches a local path.
+  const skillBackend = Object.create(backend);
+  for (const name of ['ensureReady', 'readdir', 'lstat', 'readFile', 'writeFileAtomic', 'search', 'exec']) {
+    skillBackend[name] = async () => { throw new Error('skills_must_not_access_remote_backend'); };
+  }
+  for (const adaptiveTools of [false, true]) {
+    const workspaceContext = {
+      workspaceId: backend.workspaceId,
+      workspaceRoot: dataRoot,
+      ...(adaptiveTools ? {} : { kind: 'ssh' }),
+      backend: skillBackend,
+      projectContext,
+      policy: backend.policy
+    };
+    const registry = createAgenticToolRegistry({ dataRoot, workspaceContext, toolsets: 'private_agent', adaptiveTools });
+    const toolNames = registry.toolSpecs().map((tool) => tool.function.name);
+    assert(toolNames.includes('skills_list') && toolNames.includes('skill_view'), 'SSH should expose skill search and read schemas, including adaptive mode');
+    assert(!registry.names().includes('skill_manage'), 'SSH should not expose local skill mutations');
+    const found = await registry.execute('skills_list', { query: 'systematic-debugging' });
+    const pack = found.skills.find((skill) => skill.name === 'systematic-debugging');
+    assert(pack?.origin === 'pack', 'SSH search should find installed packs without local workspace overrides');
+    const viewed = await registry.execute('skill_view', { name: pack.name, skillId: pack.id });
+    assert(viewed.content.includes('Installed pack skill sentinel.'), 'SSH should read the installed Superpowers skill body');
+    const reference = await registry.execute('skill_view', { name: pack.name, skillId: pack.id, relativePath: 'references/guide.md' });
+    assert(reference.content.includes('Installed pack reference sentinel.'), 'SSH should read skill supporting files from app storage');
+    const user = await registry.execute('skill_view', { name: 'ssh-installed-skill' });
+    assert(user.origin === 'user' && user.content.includes('Installed user skill sentinel.'), 'SSH should read installed user skills');
+    const bundled = await registry.execute('skill_view', { name: 'writing-plans' });
+    assert(bundled.origin === 'builtin', 'SSH should read bundled skills');
+    const prompt = buildAgenticSystemPrompt({ dataRoot, workspaceContext, toolNames, query: 'systematic-debugging' });
+    assert(prompt.systemPrompt.includes('## Available Skills') && prompt.systemPrompt.includes('- systematic-debugging:'), 'SSH model prompt should include relevant skill guidance from exposed tools');
+    assert(prompt.systemPrompt.includes('workspace_kind: ssh'), 'backend-only SSH context should retain SSH prompt scoping');
+  }
+}
+
 async function main() {
   const remote = fakeRemote();
   const backend = createSshWorkspaceBackend({
@@ -141,6 +188,7 @@ async function main() {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-ssh-backend-registry-'));
   const projectContext = await loadProjectContextFromBackend(backend);
   assert(projectContext.files.some((file) => file.relativePath === 'AGENTS.md' && file.content.includes('remote Linux')), 'remote AGENTS.md should load through the backend');
+  await verifySshSkills(tempRoot, backend, projectContext);
   const prompt = buildAgenticSystemPrompt({
     dataRoot: tempRoot,
     workspaceContext: {
