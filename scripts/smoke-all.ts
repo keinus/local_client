@@ -92,6 +92,7 @@ const suites = [
   nodeScript('smoke-wiki-search-fusion'),
   nodeScript('smoke-wiki-lance-capabilities'),
   electronScript('smoke-wiki-search-projection'),
+  electronScript('smoke-wiki-search-drain'),
   electronScript('smoke-wiki-search-two-stage'),
   electronScript('smoke-wiki-search-rebuild-process'),
   electronScript('smoke-wiki-search-lance-only'),

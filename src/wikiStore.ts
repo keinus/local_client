@@ -7784,6 +7784,8 @@ async function retrySearchIndexQueueUnlocked(dataRoot, input: any = {}, config =
     shouldCancel: input.shouldCancel,
     onStage: (phase, meta) => emitSearchProjectionProgress(input, {
       phase,
+      current: processed + failed,
+      total: Math.max(selectedTotal, Number(input.progressTotal || 0)),
       processed,
       failed,
       remaining: pendingSearchIndexSyncCount(db),
@@ -7827,35 +7829,44 @@ async function retrySearchIndexQueueUnlocked(dataRoot, input: any = {}, config =
       const phaseMask = Number(phaseMaskValue || 0);
       const batches = [];
       for (let index = 0; index < group.length; index += batchSize) batches.push(group.slice(index, index + batchSize));
+      const acknowledgedBatches = new Set();
+      const onBatchCommitted = (result, index) => {
+        if (Array.isArray(result?.warnings)) warnings.push(...result.warnings);
+        const batch = batches[index];
+        const channelFailure = (result?.warnings || []).find((warning) =>
+          phaseMask & WIKI_SEARCH_CHANNEL_MASK.vector
+            ? warning?.code === 'projection_vector_failed'
+            : warning?.channel !== 'vector_cache'
+        );
+        if (channelFailure) {
+          for (const item of batch) errors.push({
+            id: item.queue.id,
+            error: markSearchProjectionFailure(db, item, channelFailure, phaseMask)
+          });
+          failed += batch.length;
+        } else {
+          for (const item of batch) {
+            if (markSearchProjectionSuccess(db, item, manifest.generation, result, phaseMask)) processed += 1;
+          }
+        }
+        acknowledgedBatches.add(index);
+        emitSearchProjectionProgress(input, {
+          current: processed + failed,
+          total: Math.max(selectedTotal, Number(input.progressTotal || 0)),
+          processed, failed, remaining: pendingSearchIndexSyncCount(db), phase: 'search_projection_drain'
+        });
+      };
       try {
-        const results = await projectWikiSearchDocumentBatches(
+        await projectWikiSearchDocumentBatches(
           dataRoot,
           batches.map((batch) => searchProjectionSnapshots(db, batch)),
           cfg,
-          { ...options, channelsMask: phaseMask }
+          { ...options, channelsMask: phaseMask, onBatchCommitted }
         );
-        results.forEach((result, index) => {
-          if (Array.isArray(result?.warnings)) warnings.push(...result.warnings);
-          const batch = batches[index];
-          const channelFailure = (result?.warnings || []).find((warning) =>
-            phaseMask & WIKI_SEARCH_CHANNEL_MASK.vector
-              ? warning?.code === 'projection_vector_failed'
-              : warning?.channel !== 'vector_cache'
-          );
-          if (channelFailure) {
-            for (const item of batch) errors.push({
-              id: item.queue.id,
-              error: markSearchProjectionFailure(db, item, channelFailure, phaseMask)
-            });
-            failed += batch.length;
-          } else {
-            for (const item of batch) {
-              if (markSearchProjectionSuccess(db, item, manifest.generation, result, phaseMask)) processed += 1;
-            }
-          }
-        });
       } catch (err) {
-        for (const batch of batches) {
+        if (String(err?.code || err?.message || err).includes('job_canceled')) throw err;
+        for (const [index, batch] of batches.entries()) {
+          if (acknowledgedBatches.has(index)) continue;
           for (const item of batch) errors.push({
             id: item.queue.id,
             error: markSearchProjectionFailure(db, item, err, phaseMask)

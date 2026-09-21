@@ -48,6 +48,55 @@ function createProgressEmitter(onStatus, minIntervalMs = 500) {
   };
 }
 
+async function drainWikiSearchQueue(dataRoot, payload, commonInput, wikiConfig) {
+  let processed = 0;
+  let failed = 0;
+  let skipped = 0;
+  let remaining = positiveInt(payload.limit, 1);
+  let total = Math.max(remaining, Number(payload.progressTotal || 0));
+  const errors = [];
+  const warnings = [];
+  const progress = (value) => {
+    total = Math.max(total, Number(value.remaining || 0));
+    return {
+      ...value,
+      current: Math.max(0, total - Number(value.remaining || 0)),
+      total,
+      unit: 'docs',
+      processed: processed + Number(value.processed || 0),
+      failed: failed + Number(value.failed || 0),
+      skipped: skipped + Number(value.skipped || 0)
+    };
+  };
+  let result;
+  do {
+    if (commonInput.shouldCancel()) throw new Error('job_canceled');
+    result = await retrySearchIndexQueue(dataRoot, {
+      ...commonInput,
+      limit: Math.max(1, remaining),
+      progressTotal: total,
+      onProgress: (value) => commonInput.onProgress(progress(value))
+    }, wikiConfig);
+    processed += Number(result.processed || 0);
+    failed += Number(result.failed || 0);
+    skipped += Number(result.skipped || 0);
+    remaining = Number(result.remaining || 0);
+    errors.push(...(result.errors || []));
+    warnings.push(...(result.warnings || []));
+    if (!result.ok || failed > 0 || remaining <= 0) break;
+    if (Number(result.processed || 0) + Number(result.skipped || 0) <= 0) {
+      result = { ...result, ok: false };
+      errors.push({ id: '', error: 'wiki_search_drain_no_progress' });
+      break;
+    }
+    // A primary-only pass leaves vector work on the same durable queue rows.
+  } while (remaining > 0);
+  return {
+    ...result, processed, failed, skipped, remaining, errors, warnings,
+    progress: progress({ remaining, phase: result.ok ? 'completed' : 'failed' })
+  };
+}
+
 async function runWikiSearchSyncTask(payloadValue: any = {}, options: any = {}) {
   const payload = asObject(payloadValue);
   const mode = String(payload.mode || 'retry');
@@ -108,7 +157,9 @@ async function runWikiSearchSyncTask(payloadValue: any = {}, options: any = {}) 
         forceFullRebuild: payload.forceFullRebuild === true || payload.force_full_rebuild === true,
         mode
       }, wikiConfig)
-    : await retrySearchIndexQueue(dataRoot, {
+    : mode === 'drain'
+      ? await drainWikiSearchQueue(dataRoot, payload, commonInput, wikiConfig)
+      : await retrySearchIndexQueue(dataRoot, {
         ...commonInput,
         limit: positiveInt(payload.limit, 1),
         preferDocId: String(payload.preferDocId || payload.docId || '').trim(),

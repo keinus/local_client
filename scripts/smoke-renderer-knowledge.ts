@@ -1470,6 +1470,27 @@ async function checkKnowledgeLazyCollections() {
   assert(!tree.filterCache('wiki'), 'a second collection must not reuse another collection cache');
 }
 
+async function checkVectorQueueLiveStats() {
+  const { createKnowledgeController } = loadRendererModule(repoRoot, 'renderer/features/knowledge/controller.ts');
+  const state: any = { view: 'admin', adminSection: 'operations', wikiStats: { searchPending: 5 },
+    wikiDocs: [{ path: 'wiki/unsaved.md' }], wikiEditorMode: 'edit' };
+  const draftDocs = state.wikiDocs;
+  let calls = 0;
+  const activeDrain = { job_id: 'live-drain', status: 'running' };
+  const controller = createKnowledgeController({ state, tree: {}, editor: {}, review: {}, imports: {}, addData: {},
+    view: {}, callbacks: {}, getAppApi: () => ({ async wikiStats() { calls += 1; return { searchPending: 5 - calls }; } }),
+    jobService: { activeVectorDrainJob: () => activeDrain, latestVectorDrainJob: () => activeDrain,
+      activeVectorRebuildJob: () => null, latestVectorRebuildJob: () => null } });
+  await controller.synchronizeJobs();
+  assert(state.wikiStats.searchPending === 4, 'Admin must refresh durable queue stats while a drain is running');
+  await controller.synchronizeJobs();
+  assert(state.wikiStats.searchPending === 3, 'subsequent job updates must keep queue stats current');
+  assert(state.wikiDocs === draftDocs && state.wikiEditorMode === 'edit', 'live queue refresh must preserve document editing state');
+  state.view = 'knowledge';
+  await controller.synchronizeJobs();
+  assert(calls === 2, 'background job updates must not poll Admin stats outside the operations screen');
+}
+
 function checkKnowledgeCatalogColumns() {
   const { createKnowledgeLibrary } = loadRendererModule(repoRoot, 'renderer/features/knowledge/library.ts');
   const { createKnowledgeCatalog } = loadRendererModule(repoRoot, 'renderer/features/knowledge/catalog.ts');
@@ -1562,6 +1583,7 @@ function checkKnowledgeEditorFind() {
 async function main() {
   await checkDefaultCollectionManagement();
   await checkKnowledgeLazyCollections();
+  await checkVectorQueueLiveStats();
   await checkWikiEditorCreation();
   checkWikiEditorResizeKeepsInputs();
   checkKnowledgeEditorFind();

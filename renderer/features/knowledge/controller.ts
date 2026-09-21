@@ -553,11 +553,17 @@ function createKnowledgeController({
     state.wikiVectorDrainJobId = String(activeDrain?.job_id || latestDrain?.job_id || state.wikiVectorDrainJobId || '').trim();
     state.wikiVectorRebuildJobId = String(activeRebuild?.job_id || latestRebuild?.job_id || state.wikiVectorRebuildJobId || '').trim();
 
-    const completedDrainId = String(latestDrain?.status || '') === 'completed' ? String(latestDrain?.job_id || '').trim() : '';
-    const completedRebuildId = String(latestRebuild?.status || '') === 'completed' ? String(latestRebuild?.job_id || '').trim() : '';
+    const terminalStatuses = ['completed', 'failed', 'canceled'];
+    const completedDrainId = terminalStatuses.includes(String(latestDrain?.status || '')) ? String(latestDrain?.job_id || '').trim() : '';
+    const completedRebuildId = terminalStatuses.includes(String(latestRebuild?.status || '')) ? String(latestRebuild?.job_id || '').trim() : '';
     const drainChanged = completedDrainId && completedDrainId !== String(state.lastAppliedWikiVectorDrainJobId || '').trim();
     const rebuildChanged = completedRebuildId && completedRebuildId !== String(state.lastAppliedWikiVectorRebuildJobId || '').trim();
-    if (!drainChanged && !rebuildChanged) return;
+    if (!drainChanged && !rebuildChanged) {
+      if ((activeDrain || activeRebuild) && state.view === 'admin' && state.adminSection === 'operations') {
+        state.wikiStats = await knowledgeAppApi().wikiStats() || null;
+      }
+      return;
+    }
     if (drainChanged) state.lastAppliedWikiVectorDrainJobId = completedDrainId;
     if (rebuildChanged) state.lastAppliedWikiVectorRebuildJobId = completedRebuildId;
     await Promise.all([refreshWikiState(), callbacks.refreshAdminStatus()]);

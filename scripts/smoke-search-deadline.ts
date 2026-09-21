@@ -1,9 +1,123 @@
 /* eslint-disable no-console */
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const embedding = require('../src/wikiVectorStore');
+const originalEmbedTexts = embedding.embedTexts;
+const originalEmbeddingEnabled = embedding.isWikiEmbeddingEnabled;
+let delayEmbedding = false;
+embedding.embedTexts = (...args) => delayEmbedding
+  ? new Promise((_resolve, reject) => args[2].signal.addEventListener('abort', () => reject(args[2].signal.reason), { once: true }))
+  : originalEmbedTexts(...args);
+embedding.isWikiEmbeddingEnabled = (config) => delayEmbedding || originalEmbeddingEnabled(config);
 const { withinSearchBudget, searchDeadline } = require('../src/searchBudget');
 const { mergeExternalDocHits, buildRagResult } = require('../src/workers/ragWorker');
 const { prepareRag } = require('../src/ragPreparationService');
 const { searchWikiDocs } = require('../src/wikiStore');
+const search = require('../src/wikiSearchStore');
+const { buildWikiSearchChunkRows, buildWikiSearchHeadRow } = require('../src/wikiSearchProjection');
+embedding.embedTexts = originalEmbedTexts;
+embedding.isWikiEmbeddingEnabled = originalEmbeddingEnabled;
+
+async function checkSlowSemanticSearch() {
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-deadline-'));
+  const config = { wiki: { embeddingProvider: 'disabled', annEnabled: true, semanticSearchEnabled: true } };
+  let tablePrototype;
+  let originalQuery;
+  let afterBodyRead = null;
+  const pendingReads = [];
+  try {
+    const generation = await search.createWikiSearchGeneration(dataRoot, 1, config, { deferIndexes: true });
+    const docs = Array.from({ length: 20 }, (_, index) => ({
+      id: `deadline-${index}`, revision: 1, path: `wiki/deadline-${index}.md`, title: `Deadline document ${index}`,
+      summary: '', layer: 'wiki', type: 'guide', status: 'active', freshness_status: 'current', tags: []
+    }));
+    const rows = docs.flatMap((doc) => buildWikiSearchChunkRows(doc, [{
+      chunk_id: `${doc.id}:1:0`, chunk_index: 0, chunk_text: `deadlineneedle BODY_EVIDENCE_${doc.id}`,
+      char_start: 0, char_end: 60, start_line: 1, end_line: 1
+    }], 1, config));
+    await search.upsertWikiSearchChunks(dataRoot, rows, { tableName: generation.names.chunks });
+    await search.commitWikiSearchHeads(dataRoot, docs.map((doc) => buildWikiSearchHeadRow(doc, 1)), { tableName: generation.names.heads });
+    await search.finalizeWikiSearchGeneration(dataRoot, 1, config);
+    await search.writeActiveWikiSearchManifest(dataRoot, 1, config);
+
+    const db = await search.openWikiSearchDb(dataRoot);
+    const table = await db.openTable(generation.names.chunks);
+    tablePrototype = Object.getPrototypeOf(table);
+    originalQuery = tablePrototype.query;
+    tablePrototype.query = function () {
+      const query = originalQuery.call(this);
+      const tableName = this.name;
+      const originalSelect = query.select;
+      const originalToArray = query.toArray;
+      let readsBody = false;
+      query.select = function (columns) {
+        readsBody = Array.isArray(columns) && columns.includes('chunk_text');
+        return originalSelect.call(this, columns);
+      };
+      query.toArray = function () {
+        const delay = readsBody ? 180 : tableName === generation.names.edges ? 250 : 0;
+        const operation = (async () => {
+          if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+          const rows = await originalToArray.call(this);
+          if (readsBody && afterBodyRead) {
+            const callback = afterBodyRead;
+            afterBodyRead = null;
+            await callback();
+          }
+          return rows;
+        })();
+        pendingReads.push(operation);
+        return operation;
+      };
+      return query;
+    };
+    delayEmbedding = true;
+    const startedAt = Date.now();
+    const result = await prepareRag({
+      dataRoot, queryForRetrieval: 'deadlineneedle', safeDocTopK: 20, wikiConfig: config.wiki,
+      ragConfig: { mcpSearchEnabled: false }, messages: [{ role: 'user', content: 'deadlineneedle' }]
+    });
+    assert.equal(result.ragTrace.search_candidate_counts.bm25, 20);
+    assert.equal(result.ragTrace.retrieved_count, 20, `slow ANN/graph must not discard already found document bodies: ${JSON.stringify({
+      warnings: result.ragTrace.search_source_warnings, timings: result.ragTrace.timings
+    })}`);
+    for (const doc of docs) assert(result.retrievedDocHits.some((hit) => hit.text.includes(`BODY_EVIDENCE_${doc.id}`)), 'retrieved body was lost');
+    assert(result.ragTrace.included_count > 0, 'retrieved evidence must reach the LLM after context selection');
+    assert(JSON.stringify(result.messages).includes('BODY_EVIDENCE_'));
+    assert.equal(result.ragTrace.retrieval_partial, true);
+    assert(result.ragTrace.search_source_warnings.some((row) => row.channel === 'ann'));
+    assert(Date.now() - startedAt < 2300, 'preserving evidence must not reset the search deadline');
+
+    delayEmbedding = false;
+    afterBodyRead = () => search.commitWikiSearchHeads(dataRoot, [
+      buildWikiSearchHeadRow(docs[0], 1, true),
+      buildWikiSearchHeadRow({ ...docs[1], revision: 2 }, 1)
+    ], { tableName: generation.names.heads });
+    const deleted = await search.searchWikiLanceHybrid(dataRoot, {
+      query: 'deadlineneedle', limit: 20, ann: false, graph: false, debug: true
+    }, config);
+    assert.equal(afterBodyRead, null, 'deletion must happen after bodies are read');
+    assert.equal(deleted.hits.length, 18, JSON.stringify({
+      hits: deleted.hits.map((hit) => ({ id: hit.doc_id, revision: hit.revision })),
+      warnings: deleted.debug.sourceWarnings
+    }));
+    assert(!deleted.hits.some((hit) => [docs[0].id, docs[1].id].includes(hit.doc_id)), 'prefetch must not bypass final document state/revision validation');
+  } finally {
+    delayEmbedding = false;
+    if (originalQuery) tablePrototype.query = originalQuery;
+    await Promise.allSettled(pendingReads);
+    await search.closeWikiSearchDbs(dataRoot);
+    const relative = path.relative(os.tmpdir(), dataRoot);
+    assert(relative && !relative.startsWith('..') && !path.isAbsolute(relative), 'unsafe smoke cleanup target');
+    try {
+      fs.rmSync(dataRoot, { recursive: true, force: true, maxRetries: 3 });
+    } catch {
+      // Windows can retain native table handles until process exit.
+    }
+  }
+}
 
 async function main() {
   let signalSeen;
@@ -58,6 +172,7 @@ async function main() {
   assert.equal(result.ragTrace.search_source_warnings[0].channel, 'ann');
   const ready = await buildRagResult(payload, { searchWikiDocs: async () => ({ hits: [], debug: {} }) });
   assert.equal(ready.ragTrace.retrieval_partial, false);
+  await checkSlowSemanticSearch();
   console.log('SMOKE PASS: search deadlines, cancellation, source fusion, and partial trace');
 }
 

@@ -3847,7 +3847,7 @@ function registerIpc({
         },
         startWorker: startWikiSearchProjectionProcess,
         workerData: (jobId) => ({
-          mode: 'retry',
+          mode: 'drain',
           dataRoot,
           wikiConfig: wikiSearchProjectionConfig(coordination.appliedConfig),
           jobId,

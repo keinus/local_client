@@ -648,32 +648,43 @@ async function projectWikiSearchDocumentBatches(dataRoot, snapshotBatches, confi
   const preparations = new Map();
   const schedulePreparation = (index) => {
     if (index >= batches.length || preparations.has(index)) return;
-    preparations.set(index, prepareWikiSearchDocuments(batches[index], config, {
+    const preparation = prepareWikiSearchDocuments(batches[index], config, {
       ...options,
       dataRoot,
       chunkProgress
-    }));
+    });
+    preparation.catch(() => {});
+    preparations.set(index, preparation);
   };
   for (let index = 0; index < Math.min(depth, batches.length); index += 1) schedulePreparation(index);
   const results = new Array(batches.length);
   let pendingCommit: any = null;
-  for (let index = 0; index < batches.length; index += 1) {
-    throwIfProjectionCanceled(options);
-    const prepared = await preparations.get(index);
-    preparations.delete(index);
-    schedulePreparation(index + depth);
-    const embedded = await embedPreparedWikiSearchDocuments(dataRoot, prepared, config, options);
-    if (pendingCommit) {
-      results[pendingCommit.index] = await pendingCommit.promise;
-      pendingCommit = null;
+  try {
+    for (let index = 0; index < batches.length; index += 1) {
+      throwIfProjectionCanceled(options);
+      const prepared = await preparations.get(index);
+      preparations.delete(index);
+      schedulePreparation(index + depth);
+      const embedded = await embedPreparedWikiSearchDocuments(dataRoot, prepared, config, options);
+      if (pendingCommit) {
+        await pendingCommit;
+        pendingCommit = null;
+      }
+      pendingCommit = commitPreparedWikiSearchDocuments(dataRoot, embedded, config, options).then(async (result) => {
+        results[index] = result;
+        await options.onBatchCommitted?.(result, index);
+        return result;
+      });
+      // The next embedding can finish after this write rejects.
+      pendingCommit.catch(() => {});
     }
-    pendingCommit = {
-      index,
-      promise: commitPreparedWikiSearchDocuments(dataRoot, embedded, config, options)
-    };
+    if (pendingCommit) await pendingCommit;
+    return results;
+  } finally {
+    // Settle in-flight writes before the caller records failures or releases its lock.
+    if (pendingCommit) await pendingCommit.catch(() => {});
+    await Promise.allSettled(preparations.values());
   }
-  if (pendingCommit) results[pendingCommit.index] = await pendingCommit.promise;
-  return results;
 }
 
 async function projectWikiSearchDocuments(dataRoot, snapshots, config: any = {}, options: any = {}) {

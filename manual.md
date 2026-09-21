@@ -610,6 +610,8 @@ Admin의 `Embedding 준비`는 사용자가 눌렀을 때만 모델을 미리 �
 
 기본 projection은 lexical-first 두 단계로 처리합니다. 첫 단계는 BM25/n-gram chunk, graph, revision head를 commit해 embedding 완료 전에도 문서를 검색할 수 있게 합니다. 둘째 단계는 vector mask만 남은 durable queue를 처리합니다. embedding batch는 설정한 시작값에서 CPU 8/WebGPU 32와 전체 token 상한 안에서 동작하며 메모리 압력 오류 시 절반으로 줄여 재시도합니다. 깊이 2의 bounded pipeline은 다음 batch의 chunk 준비·embedding과 직전 LanceDB write를 겹칩니다. model, dimensions, dtype, chunk policy와 정규화 text가 같은 embedding은 LanceDB cache에서 재사용합니다.
 
+Admin의 `대기열 처리`는 키워드 색인 이후 남은 vector 단계도 이어서 실행합니다. `Queue`는 모든 필요한 단계가 끝나지 않은 문서 수이며, 각 batch 저장 완료 후 반영되고 실행 중에도 작업 상태 조회에 맞춰 갱신됩니다. 키워드 색인만 끝난 문서는 임베딩이 완료될 때까지 Queue에 남습니다. 실패하거나 진행이 없는 경우에는 작업을 중단하고 미완료 항목을 큐에 보존합니다. 취소 후 다시 실행하면 완료된 batch를 제외한 남은 작업을 처리합니다.
+
 전체 재색인은 기본 `균형 모드 (UI 우선)`와 선택 가능한 `처리량 모드`를 제공합니다. 균형 모드는 batch를 작게 유지해 채팅 검색이 끼어들 수 있는 간격을 짧게 하고, 처리량 모드는 document/LanceDB write batch를 키웁니다. 새 generation은 lexical/graph/head를 append-only로 적재하고 FTS·scalar·label-list 인덱스와 head/hash를 검증한 뒤 active manifest를 전환합니다. vector는 후속 queue에서 채우고 충분한 row가 모이면 ANN 인덱스를 준비합니다. 완료된 문서 batch의 `doc_pk`와 누적 통계는 SQLite checkpoint에 저장되므로 취소·오류·앱 재시작 뒤 같은 설정과 실행 모드로 다시 시작하면 기존 shadow generation에서 이어집니다. 강제 전체 재색인은 checkpoint를 무시하고 새 generation을 만듭니다.
 
 Wiki가 생성·수정·삭제되면 `search_index_sync_queue`에 revision/hash가 기록됩니다. 기본 `after_commit` 모드에서는 전용 utility process가 chunk/vector/edge를 기록하고 head를 마지막에 commit합니다. 증분 drain이 끝나면 FTS가 새 행을 포함하도록 active generation을 optimize합니다. 앱 재시작 때 남은 queue도 이어서 처리하며, `manual`에서는 Admin의 projection drain/rebuild 실행 전까지 보존합니다. 제거된 vector 전용 DB table, IPC와 설정 이름은 사용하지 않습니다.

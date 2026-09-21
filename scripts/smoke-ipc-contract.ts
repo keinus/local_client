@@ -88,6 +88,7 @@ async function main() {
   assert(managedRebuildBlock.includes('searchProjectionWorkerCoordinator.begin()'), 'managed search rebuild should claim the shared worker coordinator');
   assert(managedDrainBlock.includes('startWorker: startWikiSearchProjectionProcess'),
     'managed search drain should run in the utility process');
+  assert(managedDrainBlock.includes("mode: 'drain'"), 'Admin drain must continue through every pending projection phase');
   assert(managedRebuildBlock.includes('startWorker: startWikiSearchProjectionProcess'),
     'managed search rebuild should run in the utility process');
   assert(ipcText.includes('runWikiSearchProjectionProcess'),

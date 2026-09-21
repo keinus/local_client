@@ -1177,6 +1177,54 @@ async function searchWikiLanceHybrid(dataRoot, input: any = {}, config: any = {}
   const annLimit = Math.max(limit, Math.min(candidateLimit * 3, Number(input.annLimit || input.semanticLimit || cfg.annLimit)));
   timings.query_prepare_ms = performance.now() - prepareStartedAt;
 
+  // Keep validated evidence for this request while optional channels are still
+  // running. A slow embedding/graph query must not consume the time needed to
+  // read bodies for documents the lexical search has already found.
+  const headById = new Map<any, any>();
+  const fetchedById = new Map<any, any>();
+  const hydratedKeys = new Set();
+  const hydrationKey = (candidate) => JSON.stringify([
+    candidate.doc_id,
+    headById.get(String(candidate.doc_id || ''))?.current_revision,
+    (candidate.matched_chunks || []).map((chunk) => chunk.chunk_id)
+  ]);
+  const hydrateCandidates = async (candidates, refreshHeads = false) => {
+    const headStartedAt = performance.now();
+    const missingIds = candidates.map((row) => String(row.doc_id || '')).filter((id) => refreshHeads || !headById.has(id));
+    if (missingIds.length) {
+      const result = await timedCall(() => bounded(() => readWikiSearchHeads(dataRoot, missingIds, { tableName: manifest.heads_table })));
+      // Recheck current revisions after optional searches; prefetched bodies
+      // must not restore a document that was deleted or superseded meanwhile.
+      if (refreshHeads) for (const id of missingIds) headById.delete(id);
+      for (const head of result.value || []) headById.set(String(head.doc_id || ''), head);
+      if (result.error) warnings.push({ channel: 'head', code: 'head_validation_unavailable', error: result.error.message });
+    }
+    const validated = candidates.filter((candidate) => {
+      const head = headById.get(String(candidate.doc_id || ''));
+      if (!headAllowed(head, filterState, input, config)) return false;
+      const revisions = (candidate.matched_chunks || []).map((chunk) => Number(chunk.revision || 0)).filter((value) => value > 0);
+      return !revisions.length || revisions.some((value) => value === Number(head.current_revision || 0));
+    }).slice(0, limit);
+    timings.head_validate_ms += performance.now() - headStartedAt;
+
+    const pending = validated.filter((candidate) => !hydratedKeys.has(hydrationKey(candidate)));
+    if (pending.length) {
+      const fetchStartedAt = performance.now();
+      const result = await timedCall(() => bounded(() => fetchWikiSearchHitChunks(dataRoot, pending, headById, {
+        tableName: manifest.chunks_table, maxChunksPerDoc: cfg.maxChunksPerDoc
+      })));
+      if (result.error) {
+        warnings.push({ channel: 'fetch', code: 'chunk_fetch_unavailable', error: result.error.message });
+      } else {
+        for (const row of result.value.rows) fetchedById.set(String(row.chunk_id || ''), row);
+        warnings.push(...result.value.warnings);
+        for (const candidate of pending) hydratedKeys.add(hydrationKey(candidate));
+      }
+      timings.fetch_ms += performance.now() - fetchStartedAt;
+    }
+    return validated;
+  };
+
   const bm25Promise = timedCall(() => bounded(() => searchWikiBm25Chunks(dataRoot, queryText, {
     tableName: manifest.chunks_table, filter: filterState.predicate, limit: bm25Limit
   }), ANN_RESERVE_MS));
@@ -1205,23 +1253,27 @@ async function searchWikiLanceHybrid(dataRoot, input: any = {}, config: any = {}
         return rows;
       }, ANN_RESERVE_MS))
     : Promise.resolve({ value: [], ms: 0, error: null });
-  const [bm25Result, ngramResult, annResult] = await Promise.all([bm25Promise, ngramPromise, annPromise]);
+  const [bm25Result, ngramResult] = await Promise.all([bm25Promise, ngramPromise]);
   timings.bm25_ms = bm25Result.ms;
   timings.ngram_ms = ngramResult.ms;
   if (bm25Result.error) warnings.push({ channel: 'bm25', code: 'bm25_unavailable', error: bm25Result.error.message });
   if (ngramResult.error) warnings.push({ channel: 'ngram', code: 'ngram_unavailable', error: ngramResult.error.message });
-  if (annResult.error) warnings.push({ channel: 'ann', code: 'ann_unavailable', error: annResult.error.message });
 
   const bm25Rows = bm25Result.value || [];
   const ngramRows = ngramResult.value || [];
-  const annRows = annResult.value || [];
   const exactRows = exactRowsFromNgram(ngramRows, queryText, cfg.exactLimit);
   const groups: any = {
     bm25: groupWikiChunkCandidatesByDoc(bm25Rows, 'bm25', candidateLimit),
     ngram: groupWikiChunkCandidatesByDoc(ngramRows, 'ngram', candidateLimit),
-    exact: groupWikiChunkCandidatesByDoc(exactRows, 'exact', candidateLimit),
-    ann: groupWikiChunkCandidatesByDoc(annRows, 'ann', candidateLimit)
+    exact: groupWikiChunkCandidatesByDoc(exactRows, 'exact', candidateLimit)
   };
+  const lexicalRanked = rankWikiCandidatesByWeightedRrf(mergeWikiDocumentCandidates(groups, candidateConfig(cfg)), candidateConfig(cfg));
+  const [annResult] = await Promise.all([
+    annPromise,
+    hydrateCandidates(lexicalRanked.slice(0, Math.max(50, limit * 3)))
+  ]);
+  if (annResult.error) warnings.push({ channel: 'ann', code: 'ann_unavailable', error: annResult.error.message });
+  groups.ann = groupWikiChunkCandidatesByDoc(annResult.value || [], 'ann', candidateLimit);
   const seedRrfStartedAt = performance.now();
   let merged = mergeWikiDocumentCandidates(groups, candidateConfig(cfg));
   let ranked = rankWikiCandidatesByWeightedRrf(merged, candidateConfig(cfg));
@@ -1235,7 +1287,7 @@ async function searchWikiLanceHybrid(dataRoot, input: any = {}, config: any = {}
       seedLimit: cfg.graphSeedLimit,
       perSeedLimit: cfg.graphPerSeedLimit,
       totalLimit: cfg.graphTotalLimit
-    }), 80));
+    }), ANN_RESERVE_MS));
     timings.graph_ms = graphResult.ms;
     graphRows = graphResult.value || [];
     if (graphResult.error) warnings.push({ channel: 'graph', code: 'graph_unavailable', error: graphResult.error.message });
@@ -1246,30 +1298,11 @@ async function searchWikiLanceHybrid(dataRoot, input: any = {}, config: any = {}
   ranked = rankWikiCandidatesByWeightedRrf(merged, candidateConfig(cfg)).slice(0, Math.max(50, limit * 3));
   timings.final_rrf_ms = performance.now() - finalRrfStartedAt;
 
-  const headStartedAt = performance.now();
-  const headResult = await timedCall(() => bounded(() => readWikiSearchHeads(dataRoot, ranked.map((row) => row.doc_id), { tableName: manifest.heads_table })));
-  const heads = headResult.value || [];
-  if (headResult.error) warnings.push({ channel: 'head', code: 'head_validation_unavailable', error: headResult.error.message });
-  const headById = new Map<any, any>(heads.map((row) => [String(row.doc_id || ''), row]));
-  const validated = ranked.filter((candidate) => {
-    const head = headById.get(String(candidate.doc_id || ''));
-    if (!headAllowed(head, filterState, input, config)) return false;
-    const revisions = (candidate.matched_chunks || []).map((chunk) => Number(chunk.revision || 0)).filter((value) => value > 0);
-    return !revisions.length || revisions.some((value) => value === Number(head.current_revision || 0));
-  }).slice(0, limit);
-  timings.head_validate_ms = performance.now() - headStartedAt;
-
-  const fetchStartedAt = performance.now();
-  const fetchResult = await timedCall(() => bounded(() => fetchWikiSearchHitChunks(dataRoot, validated, headById, {
-    tableName: manifest.chunks_table, maxChunksPerDoc: cfg.maxChunksPerDoc
-  })));
-  const fetched = fetchResult.error
-    ? { rows: [], warnings: [{ channel: 'fetch', code: 'chunk_fetch_unavailable' }] }
-    : fetchResult.value;
-  warnings.push(...fetched.warnings);
+  const validated = await hydrateCandidates(ranked, true);
+  const fetchedRows = Array.from(fetchedById.values());
   const hits = validated.map((candidate) => {
     const head = headById.get(String(candidate.doc_id || ''));
-    const matchedChunks = matchedChunkRows(candidate, fetched.rows, head, cfg.maxChunksPerDoc);
+    const matchedChunks = matchedChunkRows(candidate, fetchedRows, head, cfg.maxChunksPerDoc);
     const retrievalText = matchedChunks.map((chunk) => {
       const heading = String(chunk.heading || '').trim();
       return heading ? `## ${heading}\n\n${chunk.text}` : chunk.text;
@@ -1286,7 +1319,6 @@ async function searchWikiLanceHybrid(dataRoot, input: any = {}, config: any = {}
       retrieval_text: retrievalText || String(head.summary || '')
     };
   });
-  timings.fetch_ms = performance.now() - fetchStartedAt;
   timings.total_ms = performance.now() - totalStartedAt;
   timings.semantic_ms = timings.embedding_ms + timings.ann_ms;
   timings.trigram_ms = timings.ngram_ms;
