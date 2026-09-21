@@ -1,5 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
+const { parseSkillMetadata } = require('./skillMetadata');
 const { resolveAgenticHome, assertInsideAgenticHome } = require('./privateHome');
 const { applyPatches } = require('./patchApply');
 const { listSkillPackSkillRoots } = require('./skillPackStore');
@@ -160,19 +162,14 @@ function writeSkillState(dataRoot, state) {
   return { disabledBuiltins };
 }
 
-function parseFrontmatterValue(content, key) {
-  const text = String(content || '');
-  const match = text.match(new RegExp(`^${key}:\\s*(.+)$`, 'mi'));
-  if (!match) return '';
-  return String(match[1] || '').trim().replace(/^["']|["']$/g, '');
-}
-
 function readSkillHeader(filePath, root, origin, state, extra: any = {}) {
   const content = fs.readFileSync(filePath, 'utf8');
   const dir = path.dirname(filePath);
   const name = normalizeSkillName(path.basename(dir));
   const titleMatch = content.match(/^#\s+(.+)$/m);
-  const description = parseFrontmatterValue(content, 'description');
+  const metadata = parseSkillMetadata(content);
+  const description = typeof metadata.fields.description === 'string' ? metadata.fields.description.trim() : '';
+  const tags = metadata.fields.tags || metadata.fields.metadata?.private?.tags;
   const disabledBuiltins = new Set(state?.disabledBuiltins || []);
   const rel = path.relative(root, dir).replaceAll('\\', '/');
   const packId = String(extra.packId || '').trim();
@@ -181,6 +178,10 @@ function readSkillHeader(filePath, root, origin, state, extra: any = {}) {
     name,
     title: titleMatch ? String(titleMatch[1]).trim() : name,
     description,
+    compatibility: typeof metadata.fields.compatibility === 'string' ? metadata.fields.compatibility.trim() : '',
+    tags: Array.isArray(tags) ? tags.filter((tag) => typeof tag === 'string').slice(0, 20) : [],
+    metadataWarnings: metadata.warnings,
+    contentHash: crypto.createHash('sha256').update(content).digest('hex'),
     origin,
     packId,
     enabled: origin === 'builtin' ? !disabledBuiltins.has(name) : true,
@@ -196,14 +197,30 @@ function readSkillHeader(filePath, root, origin, state, extra: any = {}) {
 }
 
 function hasSupportingFiles(dir) {
-  for (const name of ['references', 'templates', 'assets']) {
-    try {
-      if (fs.existsSync(path.join(dir, name)) && fs.statSync(path.join(dir, name)).isDirectory()) return true;
-    } catch {
-      // Ignore unreadable supporting folders.
+  return listSkillResources({ dir }, 1).files.length > 0;
+}
+
+function listSkillResources(skill, limit = 24) {
+  const files = [];
+  const stack = [''];
+  let visited = 0;
+  while (stack.length && visited++ < 100) {
+    const rel = stack.pop();
+    let entries;
+    try { entries = fs.readdirSync(path.join(skill.dir, rel), { withFileTypes: true }); } catch { continue; }
+    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+      if (entry.name.startsWith('.') || EXCLUDED_DIR_NAMES.has(entry.name) || entry.isSymbolicLink()) continue;
+      const child = [rel, entry.name].filter(Boolean).join('/');
+      if (entry.isDirectory()) stack.push(child);
+      else if (entry.isFile() && child !== 'SKILL.md') {
+        // Use the same containment policy as skill_view, including junction protection.
+        try { resolveSkillFile(skill, child); } catch { continue; }
+        if (files.length >= limit) return { files, truncated: true };
+        files.push(child);
+      }
     }
   }
-  return false;
+  return { files: files.sort(), truncated: stack.length > 0 };
 }
 
 function scanSkillRoot(root, origin, state, out, extra: any = {}) {
@@ -322,7 +339,7 @@ function validateSkillContent(content, options: any = {}) {
   if (!text.trim()) errors.push('skill_content_required');
   if (Buffer.byteLength(text, 'utf8') > maxBytes) errors.push('skill_content_too_large');
   if (!/^#\s+.+$/m.test(text)) warnings.push('skill_title_heading_missing');
-  if (!/^description:\s*.+$/mi.test(text)) warnings.push('skill_description_frontmatter_missing');
+  warnings.push(...parseSkillMetadata(text).warnings);
   const unsafe = [
     [/^allowed-tools\s*:/mi, 'allowed_tools_field_not_allowed'],
     [/\bsudo\b/i, 'sudo_reference'],
@@ -362,6 +379,7 @@ function readSkillContent(options: any = {}) {
   const filePath = resolveSkillFile(skill, relativePath);
   return {
     ...skill,
+    path: filePath,
     relativePath: relativePath || 'SKILL.md',
     content: fs.readFileSync(filePath, 'utf8')
   };
@@ -573,6 +591,7 @@ module.exports = {
   markSkillUsed,
   setSkillPinned,
   listSkillFiles,
+  listSkillResources,
   writeSkillSupportingFile,
   removeSkillSupportingFile,
   manageSkill

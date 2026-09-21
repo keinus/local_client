@@ -3,6 +3,8 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { attachErrorDiagnostics, captureErrorDiagnostics, diagnosticExecutionContext, omitDiagnosticDetails } = require('../../errorDiagnostics');
 const { createExecutionEvidenceTracker, resultDigest } = require('./executionEvidence');
+const { recordSkillObservation, formatSkillObservations, skillRefreshContext } = require('./skillEvidence');
+const { isVerificationCommand, hasVerificationSuccessClaim, currentStatusStatements, reportsUnverifiedWork, verificationRecoveryGuidance } = require('./verificationPolicy');
 const { buildToolRequest, requestToolChat } = require('../openAiToolClient');
 const { createAgenticToolRegistry, compactText } = require('../toolRegistry');
 const { isMcpEnabled, mcpProviderToolName } = require('../mcpManager');
@@ -355,9 +357,9 @@ function toolOutputClarificationRequired(output: any = {}) {
 function isHonestBlockedFinal(value) {
   const text = String(value || '').toLowerCase().replace(/\s+/g, ' ').trim();
   if (!text) return false;
-  const blocked = /\b(?:blocked|failed|failure|error|denied|cannot|can't|unable|permission|required|unavailable)\b|권한|승인|차단|거부|실패|오류|할 수 없|하지 못|불가능|필요/.test(text);
+  const blocked = /\b(?:blocked|failed|failure|error|denied|cannot|can't|unable|permission|required|unavailable)\b|권한|승인|차단|거부|실패|오류|할 수 없|하지 못|불가능|필요/.test(currentStatusStatements(value).join(' ').toLowerCase());
   const falseCompletion = /\b(?:done|completed|finished|applied|implemented|fixed|saved|created)\b|완료했습니다|적용했습니다|구현했습니다|수정했습니다|저장했습니다|생성했습니다/.test(text);
-  return blocked && !falseCompletion;
+  return blocked && !falseCompletion && !hasVerificationSuccessClaim(text);
 }
 
 function repeatedToolCallBlockedOutput(call: any = {}, previous: any = {}) {
@@ -379,14 +381,6 @@ function repeatedToolCallBlockedOutput(call: any = {}, previous: any = {}) {
       : 'This exact tool call already succeeded multiple times in this turn, so it was not executed again. Use the earlier result, choose a different tool/action, or provide the final answer from collected evidence.',
     previousResultPreview: compactText(stableToolCallJson(previous.output || {}), 1200)
   };
-}
-
-function isVerificationCommand(value) {
-  const command = String(value || '').trim();
-  // Shell chains can mask the check's exit code. Inline programs are not a
-  // project check merely because their text names a smoke file.
-  if (/[;&|`$\r\n]/.test(command) || /^node(?:\.exe)?\s+(?:-[ep]\b|--(?:eval|print)\b)/i.test(command)) return false;
-  return /^(?:npm(?:\.cmd)?|pnpm(?:\.cmd)?|yarn(?:\.cmd)?)\s+(?:run\s+)?(?:test|build|lint|typecheck|check|smoke)(?=$|[\s:])|^node\s+[^\r\n]*\bsmoke-[^\s]+|^(?:pytest|ctest)\b|^python(?:3)?\s+-m\s+(?:pytest|unittest)\b|^cmake\s+--build\b|^(?:dotnet|go|cargo)\s+(?:test|build|check|clippy)\b|^(?:mvn|gradle|gradlew)\s+(?:test|verify|check|build)\b/i.test(command);
 }
 
 function isAbortError(err) {
@@ -790,6 +784,9 @@ class PrivateAgentRuntime {
       clarifications: [],
       blockers: [],
       storedResults: [],
+      skillReads: [],
+      skillSearches: [],
+      skillRefreshKeys: [],
       notes: []
     };
   }
@@ -877,7 +874,10 @@ class PrivateAgentRuntime {
     this.artifactBaseline = new Map();
     this.fileMutationState = new Map();
     this.imageArtifactIds = new Set();
-    if (!hasActiveTodos) this.workLedger = this.createEmptyWorkLedger();
+    if (!hasActiveTodos) {
+      this.workLedger = this.createEmptyWorkLedger();
+      this.executionTracker = createExecutionEvidenceTracker(this.options.workspaceContext);
+    }
     this.toolCallHistory = new Map();
     this.handledQwenProviderToolCallIds = new Set();
   }
@@ -1046,6 +1046,10 @@ class PrivateAgentRuntime {
     }
     const successfulObservation = toolOutputSucceeded(rawOutput) && toolOutputSucceeded(output)
       && !approvalRequired && !clarificationRequired && output?.repeatedToolCallSkipped !== true;
+    if (successfulObservation) {
+      const observation = recordSkillObservation(this.workLedger, call, output);
+      if (observation && options.persist !== false) this.emit({ type: 'skill_observation', tool: name, callId: call.id, output: observation });
+    }
     if (name === 'read_file' && output && typeof output === 'object' && successfulObservation) {
       const key = sourceKeyForToolOutput(name, output, call);
       if (key) {
@@ -1218,11 +1222,13 @@ class PrivateAgentRuntime {
     const evidence = Array.isArray(this.workLedger?.evidence) ? this.workLedger.evidence.slice(-4) : [];
     const stored = Array.isArray(this.workLedger?.storedResults) ? this.workLedger.storedResults.slice(-4) : [];
     const notes = Array.isArray(this.workLedger?.notes) ? this.workLedger.notes.slice(-4) : [];
-    if (!isBroadAnalysisTask(task) && !activeTodos.length && !reads.length && !evidence.length && !stored.length && !notes.length) return '';
+    const skills = formatSkillObservations(this.workLedger);
+    if (!isBroadAnalysisTask(task) && !activeTodos.length && !reads.length && !evidence.length && !stored.length && !notes.length && !skills) return '';
     const reminder = 'Use this as a compact checklist only. The latest real user request and fresh tool results win; use tools to re-read exact state.';
     const body = [
       '[Agentic working state - runtime maintained]',
       task ? `task: ${compactLedgerText(task, 600)}` : '',
+      skills,
       injectedTodos.length ? `active_todos: ${activeTodos.length}` : '',
       ...injectedTodos.map((item) => `- ${compactLedgerText(item.id, 80)}: ${compactLedgerText(item.content, MAX_WORK_STATE_TODO_CHARS)} (${item.status})`),
       omittedTodos ? `- ... ${omittedTodos} additional active todo(s) omitted; call todo action="list" for the full list.` : '',
@@ -1332,11 +1338,14 @@ class PrivateAgentRuntime {
     if (clarifications.length && (/[?？]/.test(String(finalText || '')) || isHonestBlockedFinal(finalText))) return blocked();
     if (blockers.length && isHonestBlockedFinal(finalText)) return blocked();
     const mutationRequired = isAgenticMutationRequest(taskText);
-    const changes = (this.workLedger.changes?.length ? this.workLedger.changes : actions).filter((action) => action.effect === 'observed-change' && !action.stale);
+    const changes = (this.workLedger.changes?.length ? this.workLedger.changes : actions)
+      .filter((action) => action.effect === 'observed-change' && !action.stale)
+      .map((action) => ({ ...action, changedPaths: this.executionTracker.netChangedPaths(action.changedPaths || []) }))
+      .filter((action) => action.changedPaths.length > 0);
     const checks = (this.workLedger?.verifications || []).filter((check) => !check.stale && check.completed && check.workspaceRevision === this.executionTracker.revision && isVerificationCommand(check.command));
     const failedChecks = checks.filter((check) => check.exitCode !== 0);
     const passedChecks = checks.filter((check) => check.exitCode === 0);
-    const explicitUnverified = /(?:검증|테스트|빌드)[^\n.]{0,65}(?:미실행|실행하지|못|불가|실패)|(?:not (?:run|tested|verified)|unable to (?:test|verify)|tests? failed|build failed)/i.test(String(finalText));
+    const explicitUnverified = reportsUnverifiedWork(finalText);
     const alreadySatisfied = /이미[^\n.]{0,60}(?:충족|구현|수정|반영)|already (?:satisfied|implemented|fixed|present)/i.test(String(finalText)) && passedChecks.length > 0 && !failedChecks.length && (this.workLedger?.reads || []).length > 0;
     const completed = mutationRequired
       ? changes.length > 0 || alreadySatisfied
@@ -1352,7 +1361,7 @@ class PrivateAgentRuntime {
     };
     this.emit({ type: 'completion_evidence', output: this.completionEvidence });
     if (completed && (!codeChanged || (passedChecks.length && !failedChecks.length) || explicitUnverified)) return '';
-    if (completed) return 'The implementation changed source files, but successful verification of the current revision is missing or a check failed. Run the relevant project check discovered from AGENTS.md/build configuration, fix failures, and inspect its result. If verification is unavailable, explicitly report that limitation; do not claim tests passed.';
+    if (completed) return 'The implementation changed source files, but successful verification of the current revision is missing or a check failed. ' + verificationRecoveryGuidance(this.workLedger?.verifications || []);
     return [
       'Do not finalize yet. The latest real user request asks you to execute work, but this turn has no successful substantive tool result that can support a completion claim.',
       '',
@@ -2016,21 +2025,33 @@ class PrivateAgentRuntime {
     });
   }
 
-  emitSessionPrelude(input: any = {}) {
+  refreshSkillGuidance(query, step = 0, reason = 'user_request', input: any = this.options) {
     if (this.systemMessage?.content) {
-      const query = this.latestUserInstruction || (input.messages || []).filter((message) => message?.role === 'user').map((message) => messageContentText(message.content)).slice(-1).join('');
+      let observation = null;
+      const workspace = input.workspaceContext || {};
       const content = replaceSkillGuidance(this.systemMessage.content, {
         dataRoot: input.dataRoot,
-        workspaceRoot: input.workspaceContext?.kind === 'ssh' ? '' : input.workspaceContext?.workspaceRoot || '',
+        workspaceRoot: workspace.kind === 'ssh' || workspace.backend?.kind === 'ssh' ? '' : workspace.workspaceRoot || workspace.root || '',
         toolNames: this.toolNames,
         agenticConfig: input.agenticConfig || {},
-        query
+        query,
+        onCandidates: (value) => { observation = value; }
       });
       if (content !== this.systemMessage.content) {
         const snapshot = input.dataRoot ? savePromptSnapshot(input.dataRoot, { systemPrompt: content }) : null;
         this.systemMessage = { ...this.systemMessage, content, promptSnapshotHash: snapshot?.hash || '' };
       }
+      if (observation) {
+        this.workLedger.skillCandidates = { ...observation, reason, query: String(query || '').slice(0, 1000), promptSnapshotHash: this.systemMessage.promptSnapshotHash || '' };
+        this.emit({ type: 'skill_candidates', step, output: this.workLedger.skillCandidates });
+        this.persistContinuationState();
+      }
     }
+  }
+
+  emitSessionPrelude(input: any = {}) {
+    const query = this.latestUserInstruction || (input.messages || []).filter((message) => message?.role === 'user').map((message) => messageContentText(message.content)).slice(-1).join('');
+    this.refreshSkillGuidance(query, 0, 'user_request', input);
     if (this.systemMessage?.promptSnapshotHash) {
       this.emit({ type: 'prompt_snapshot', step: 0, output: { hash: this.systemMessage.promptSnapshotHash } });
     }
@@ -2601,6 +2622,8 @@ class PrivateAgentRuntime {
         : (result.output || { ok: false, error: result.error }), replayMode));
       this.recordToolCallForRepeatGuard(call, toolOutput);
       this.recordQwenProviderToolCallHandled(call);
+      const skillContext = skillRefreshContext(this.workLedger, call, unwrapToolResult(toolOutput), this.latestUserInstruction || this.workLedger.task);
+      if (skillContext) this.refreshSkillGuidance(skillContext.query, step, skillContext.reason);
     }
     return effectiveBatch;
   }

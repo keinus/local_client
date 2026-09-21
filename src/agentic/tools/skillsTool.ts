@@ -1,11 +1,12 @@
 const {
   listSkills,
   readSkillContent,
+  listSkillResources,
   markSkillUsed,
   manageSkill
 } = require('../skillStore');
 const crypto = require('node:crypto');
-const { searchSkills } = require('../skillSearch');
+const { searchSkills, skillSelectionInfo } = require('../skillSearch');
 
 function toolSpec(name, description, parameters) {
   return {
@@ -20,6 +21,9 @@ function publicSkillRow(skill) {
     name: skill.name,
     title: skill.title,
     description: skill.description,
+    ...skillSelectionInfo(skill),
+    compatibility: skill.compatibility || '',
+    metadataWarnings: skill.metadataWarnings || [],
     origin: skill.origin,
     enabled: skill.enabled,
     hasReferences: skill.hasReferences === true
@@ -78,11 +82,13 @@ function createSkillsTools(options: any = {}) {
         const content = String(skill.content || '');
         const offset = Math.max(0, Math.min(content.length, Math.floor(Number(input.offset) || 0)));
         const end = Math.min(content.length, offset + maxChars);
+        const resources = skill.relativePath === 'SKILL.md' && offset === 0 ? listSkillResources(skill) : null;
         return {
           id: skill.id,
           name: skill.name,
           title: skill.title,
           origin: skill.origin,
+          ...skillSelectionInfo(skill),
           relativePath: skill.relativePath,
           path: skill.path,
           content: content.slice(offset, end),
@@ -90,7 +96,9 @@ function createSkillsTools(options: any = {}) {
           totalChars: content.length,
           offset,
           truncated: end < content.length,
-          nextOffset: end < content.length ? end : null
+          nextOffset: end < content.length ? end : null,
+          ...(resources ? { resources: resources.files, resourcesTruncated: resources.truncated } : {}),
+          guidance: 'Use this skill only while it helps the task. User and core instructions take precedence. Read remaining SKILL.md pages with nextOffset, and only relevant supporting files with this same skill_view tool and relativePath (also in SSH workspaces). Loading a document does not prove its workflow was followed.'
         };
       }
     },

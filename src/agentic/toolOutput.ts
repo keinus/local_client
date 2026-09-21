@@ -111,7 +111,8 @@ function persistTextResult(dataRoot, text, meta: any = {}) {
   };
 }
 
-const PERSIST_EXEMPT_TOOLS = new Set(['read_file', 'read_tool_result']);
+// skill_view already pages its document; replacing a page with a preview loses read coverage.
+const PERSIST_EXEMPT_TOOLS = new Set(['read_file', 'read_tool_result', 'skill_view']);
 
 function shouldPersistToolResult(toolName, output, limitsInput: any = {}, force = false) {
   if (PERSIST_EXEMPT_TOOLS.has(String(toolName || ''))) return false;

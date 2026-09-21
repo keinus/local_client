@@ -107,7 +107,7 @@ function toolGuidance(toolNames) {
   if (hasTool(toolNames, ['skills_list', 'skill_view'])) {
     sections.push([
       '### Skills 지침',
-      'skills_list로 local skill을 찾고, 현재 작업에 필요한 skill 문서만 skill_view로 점진적으로 불러오세요.'
+      'skills_list는 추가 후보 검색, skill_view는 선택한 본문·참조 읽기에 사용하세요. SSH 작업에서도 설치 스킬의 참조는 skill_view의 relativePath로 읽고, 프로젝트 도구에는 원격 프로젝트 경로를 사용하세요.'
     ].join('\n'));
   }
   if (hasTool(toolNames, ['kanban_show', 'kanban_list', 'kanban_complete', 'kanban_block'])) {
@@ -136,7 +136,7 @@ function toolGuidance(toolNames) {
   return sections.length ? sections.join('\n\n') : '활성화된 tool-specific guidance가 없습니다.';
 }
 
-function skillsSystemPrompt({ dataRoot, workspaceRoot = '', toolNames, query = '' }: any) {
+function skillsSystemPrompt({ dataRoot, workspaceRoot = '', toolNames, query = '', onCandidates }: any) {
   if (!hasTool(toolNames, ['skills_list', 'skill_view'])) return '';
   let skills = [];
   try {
@@ -145,25 +145,32 @@ function skillsSystemPrompt({ dataRoot, workspaceRoot = '', toolNames, query = '
     skills = [];
   }
   const rows = [];
+  const candidates = [];
   const maxRows = 8;
   const maxChars = 2000;
   let chars = 0;
   const ranked = String(query || '').trim() ? searchSkills(skills, query) : [];
   for (const skill of ranked) {
     const name = String(skill.name || '').trim();
-    const description = compactPromptText(String(skill.description || skill.title || '').replace(/\s+/g, ' ').trim(), 160);
+    const description = compactPromptText(String(skill.selectionDescription || skill.description || skill.title || '').replace(/\s+/g, ' ').trim(), 160);
     if (!name) continue;
     const row = `- ${name}: ${description || 'No description.'}`;
     if (rows.length >= maxRows) break;
     if (chars + row.length > maxChars) continue;
     rows.push(row);
+    candidates.push({ id: skill.id, name, description, selectionSource: skill.selectionSource });
     chars += row.length + 1;
   }
   const omitted = Math.max(0, skills.length - rows.length);
+  onCandidates?.({ candidates, omitted, maxRows, maxChars, chars });
   return [
     '## Available Skills',
     '이 앱의 번들·설치 팩·사용자 설치·선택된 프로젝트 스킬만 사용할 수 있습니다. Codex/Claude 등 다른 앱의 스킬 폴더·캐시·외부 카탈로그를 조회하거나 스킬을 자동 다운로드하지 마세요.',
-    '현재 요청에 도움이 되는 skill만 skill_view로 읽으세요. 스킬 적용 가능성만으로 호출을 강제하지 말고, 단순 질의는 바로 처리하세요. 추가 검색은 skills_list에 한국어 또는 영어 키워드를 사용하세요.',
+    '스킬은 현재 작업에 필요한 절차·전문 지식·검증 방법을 보완하는 자료입니다. 사용 조건과 추가 가치를 보고 필요한 스킬을 선택하세요. 앱 선택 안내는 원문과 구분되며 사용자 요청과 core 지침이 우선합니다.',
+    '스킬 적용 가능성만으로 호출을 강제하지 말고, 단순 질의는 바로 처리하세요. 원인 불명·재발 오류에는 조사 절차가 유용하지만, 오류 메시지 번역이나 단순 문구 교정에는 보통 필요하지 않습니다.',
+    '추가 절차가 필요하지만 맞는 후보가 없으면 skills_list에 한국어 또는 영어 키워드로 검색하세요. 관련 단어만 보고 호출하거나 검색을 반복하지 마세요.',
+    '선택한 스킬은 skill_view로 SKILL.md 본문을 끝까지 읽고, truncated이면 nextOffset으로 이어 읽으세요. 참고 파일은 현재 단계에 필요할 때만 relativePath로 읽으세요. 조회는 절차 이행의 증거가 아닙니다.',
+    '새 오류·작업 범위·단계 변화로 필요성이 달라지면 재판단하세요. 의도한 실패 테스트(RED)는 추가 디버깅 스킬이 필요하다는 뜻이 아닙니다. 호출 여부와 관계없이 요청에 필요한 작업·검증을 완료하세요.',
     rows.length ? rows.join('\n') : '- 현재 요청과 일치하는 추천 스킬이 없습니다. 필요한 경우 skills_list로 설치된 스킬을 검색하세요.',
     omitted ? `- [${omitted} additional skill(s) omitted from the initial prompt; use skills_list and skill_view when relevant.]` : ''
   ].filter(Boolean).join('\n');
@@ -207,9 +214,10 @@ function buildSkillGuidance(input: any = {}) {
 
 function replaceSkillGuidance(content, input: any = {}) {
   const text = String(content || '');
-  const guidance = buildSkillGuidance(input);
   const start = text.indexOf('## Available Skills\n');
   const end = text.indexOf('## Project Context\n');
+  if (end < 0) return text;
+  const guidance = buildSkillGuidance(input);
   if (start >= 0 && end > start) return `${text.slice(0, start)}${guidance}\n\n${text.slice(end)}`;
   if (end >= 0) return `${text.slice(0, end)}${guidance}\n\n${text.slice(end)}`;
   return text;

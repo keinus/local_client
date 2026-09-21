@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const { assertPathAllowed } = require('../toolGuards');
+const { verificationCommandInfo } = require('./verificationPolicy');
 
 function stableValue(value) {
   if (Array.isArray(value)) return value.map(stableValue);
@@ -22,6 +23,7 @@ function resultDigest(tool, output) {
 function createExecutionEvidenceTracker(workspace: any = {}) {
   const root = String(workspace.workspaceRoot || workspace.root || '');
   const tracked = new Map();
+  const baselines = new Map();
   const processes = new Map();
   let revision = 0;
   const snapshot = (file) => {
@@ -34,10 +36,18 @@ function createExecutionEvidenceTracker(workspace: any = {}) {
       return { path: target.relativePath, digest: crypto.createHash('sha256').update(fs.readFileSync(target.absolutePath)).digest('hex') };
     } catch { return null; }
   };
-  const remember = (file) => {
+  const remember = (file, establishBaseline = true) => {
     const state = snapshot(file);
-    if (state) tracked.set(state.path, state.digest);
-    while (tracked.size > 128) tracked.delete(tracked.keys().next().value);
+    if (state) {
+      // Keep the first observation across tracking eviction. When the bounded
+      // baseline cache fills, unknown baselines stay conservative.
+      if (!baselines.has(state.path) && baselines.size < 128) baselines.set(state.path, establishBaseline ? state.digest : undefined);
+      tracked.set(state.path, state.digest);
+    }
+    while (tracked.size > 128) {
+      const oldest = tracked.keys().next().value;
+      tracked.delete(oldest);
+    }
     return state;
   };
   const refresh = () => {
@@ -53,16 +63,28 @@ function createExecutionEvidenceTracker(workspace: any = {}) {
   return {
     get revision() { return revision; },
     refresh,
-    snapshot() { return [...tracked].map(([file, digest]) => ({ path: file, digest })); },
+    snapshot() { return [...tracked].map(([file, digest]) => ({ path: file, digest,
+      ...(baselines.has(file) ? { baselineDigest: baselines.get(file) } : {}) })); },
+    netChangedPaths(paths: string[] = []) {
+      return paths.filter((file) => {
+        const current = snapshot(file);
+        // Missing/remote/legacy baselines cannot prove that a change was undone.
+        return !current || !baselines.has(current.path) || current.digest !== baselines.get(current.path);
+      });
+    },
     restore(rows: any[] = []) {
       const matching = new Set();
       for (const row of rows.slice(0, 128)) {
         const current = remember(row.path);
+        if (current) {
+          if (Object.prototype.hasOwnProperty.call(row, 'baselineDigest')) baselines.set(current.path, row.baselineDigest);
+          else baselines.set(current.path, undefined);
+        }
         if (current && current.digest === row.digest) matching.add(current.path);
       }
       return matching;
     },
-    invalidate(previous = 0) { revision = Math.max(revision, previous) + 1; tracked.clear(); processes.clear(); },
+    invalidate(previous = 0) { revision = Math.max(revision, previous) + 1; tracked.clear(); baselines.clear(); processes.clear(); },
     stateFor(call) {
       refresh();
       const file = ['read_file', 'write_file', 'patch', 'patch_file'].includes(call.name) ? call.arguments?.path : null;
@@ -89,11 +111,12 @@ function createExecutionEvidenceTracker(workspace: any = {}) {
         }
       }
       for (const [file, digest] of before) {
-        const next = remember(file);
+        const next = remember(file, false);
         if (next && next.digest !== digest) changed.add(file);
       }
       if (call.name === 'read_file' && value?.path) remember(value.path);
-      for (const file of changed) remember(file);
+      // A delegated/otherwise unseen mutation is not a pre-change observation.
+      for (const file of changed) remember(file, false);
       if (changed.size) revision += 1;
       const evidence: any = {
         effect: changed.size ? 'observed-change' : ownFileEffect?.effect === 'observed-no-change' ? 'observed-no-change' : 'unknown',
@@ -124,6 +147,7 @@ function createExecutionEvidenceTracker(workspace: any = {}) {
         completed: !value.timedOut && !value.aborted && !value.cancelled,
         workspaceRevision: revision
       };
+      if (evidence.verification) Object.assign(evidence.verification, verificationCommandInfo(evidence.verification.command));
       return evidence;
     }
   };
