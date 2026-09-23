@@ -2456,7 +2456,7 @@ function assertFocusedWorkspaceSnapshot(snapshot, width) {
   assert(snapshot?.initial?.conversationFindVisible === true, `conversation find is not visible at ${width}px`);
   assert(snapshot?.initial?.commandBadgeVisible === true, `slash command badge is not visible at ${width}px`);
   assert(snapshot?.initial?.commandLogVisible === false, `command log should not consume live activity height at ${width}px`);
-  assert(Number(snapshot?.initial?.conversationBodyHeight || 0) >= 440, `live activity body is too short at ${width}px: ${snapshot?.initial?.conversationBodyHeight}`);
+  assert(Number(snapshot?.initial?.conversationBodyHeight || 0) >= 400, `conversation should retain 400px below the persistent project header at ${width}px: ${snapshot?.initial?.conversationBodyHeight}`);
   assert(snapshot?.initial?.todoPresent === true, `work plan missing from DOM at ${width}px`);
   assert(snapshot?.initial?.todoCollapseTogglePresent === false, `work plan collapse control should be removed at ${width}px`);
   assert(snapshot?.initial?.todoDetailsCount === 0, `work plan items should not render disclosure rows at ${width}px`);
@@ -2471,7 +2471,7 @@ function assertFocusedWorkspaceSnapshot(snapshot, width) {
   assert(snapshot?.afterRunSelection?.taskInboxOpen === false, `history did not close after run selection at ${width}px`);
   assert(snapshot?.afterRunSelection?.historySearchValue === '', `history search did not clear after run selection at ${width}px`);
   assert(snapshot?.inboxFocusInside === true && snapshot?.inboxFocusRestored === true, `history focus lifecycle failed at ${width}px`);
-  assert(snapshot?.workspaceActionLabels?.join('|') === '탐색기|VS Code|workspace 변경', `direct workspace actions mismatch at ${width}px`);
+  assert(snapshot?.workspaceActionLabels?.join('|') === '탐색기|VS Code|프로젝트 변경', `direct workspace actions mismatch at ${width}px`);
   assert(snapshot?.compactGitSummary?.fileListPresent === false, `Git file list leaked into inspector at ${width}px`);
   assert(snapshot?.compactGitSummary?.refreshPresent === false, `Git refresh leaked into inspector at ${width}px`);
   assert(snapshot?.compactGitSummary?.stageAllPresent === false, `Git stage-all leaked into inspector at ${width}px`);
@@ -3007,7 +3007,11 @@ function buildTaskResetExpression() {
 async function main() {
   const port = await findFreePort();
   const isolated = await createIsolatedElectronEnv('local-rag-agentic-rendering-ui-');
-  const child = spawn(electronPath, [`--remote-debugging-port=${port}`, '.'], {
+  // Frame sampling must keep running when another desktop window covers the test.
+  const frameSamplingFlags = process.argv.includes('--scroll-stability-only')
+    ? ['--disable-gpu', '--disable-features=CalculateNativeWinOcclusion', '--disable-renderer-backgrounding', '--disable-background-timer-throttling']
+    : [];
+  const child = spawn(electronPath, [`--remote-debugging-port=${port}`, ...frameSamplingFlags, '.'], {
     cwd: rootDir,
     env: {
       ...isolated.env,
@@ -3149,10 +3153,10 @@ async function main() {
           const snapshot = await client.evaluate(buildActivityThemeRenderExpression());
           assert(String(snapshot?.title || '') === '개인 기록', `unexpected Agentic page title: ${snapshot?.title}`);
           assert(String(snapshot?.url || '').includes('/build/renderer/index.html'), `unexpected Agentic page URL: ${snapshot?.url}`);
-          assert(String(snapshot?.detailsBackground || '') === 'rgb(23, 27, 30)', `step activity container should use the dark surface, got ${snapshot?.detailsBackground}`);
+          assert(String(snapshot?.detailsBackground || '') === 'rgb(28, 34, 44)', `step activity container should use the dark surface, got ${snapshot?.detailsBackground}`);
           assert((snapshot?.itemBackgrounds || []).length === 4, `expected four themed step activity items, got ${JSON.stringify(snapshot?.itemBackgrounds)}`);
-          assert((snapshot?.itemBackgrounds || []).every((color) => color === 'rgb(28, 33, 37)'), `step activity items should use the dark soft surface, got ${JSON.stringify(snapshot?.itemBackgrounds)}`);
-          assert((snapshot?.itemBorders || []).every((color) => color === 'rgb(43, 50, 56)'), `step activity item borders should use the slate divider, got ${JSON.stringify(snapshot?.itemBorders)}`);
+          assert((snapshot?.itemBackgrounds || []).every((color) => color === 'rgb(32, 39, 51)'), `step activity items should use the dark soft surface, got ${JSON.stringify(snapshot?.itemBackgrounds)}`);
+          assert((snapshot?.itemBorders || []).every((color) => color === 'rgb(48, 56, 70)'), `step activity item borders should use the slate divider, got ${JSON.stringify(snapshot?.itemBorders)}`);
           assert(Number(snapshot?.visibleItems || 0) === 4, `all step activity items should be visible after expansion, got ${snapshot?.visibleItems}`);
           snapshots.push({ width, ...snapshot });
           if (screenshotDir) {
@@ -3585,8 +3589,8 @@ async function main() {
       assert(JSON.stringify(result.reasoningDetailOpenStates || []) === JSON.stringify([false, false, false]), `all reasoning details should be folded by default, got ${JSON.stringify(result.reasoningDetailOpenStates)}`);
       assert(String(result.step2Text || '').includes('Step 2 Reasoning'), 'step 2 reasoning text missing');
       assert(String(result.step3Text || '').includes('Step 3 Reasoning'), 'step 3 reasoning text missing');
-      assert(String(result.messageGap || '') === '18px', `Agentic timeline message gap should be 18px, got ${result.messageGap}`);
-      assert(String(result.messagePaddingTop || '') === '22px', `Agentic timeline top padding should be 22px, got ${result.messagePaddingTop}`);
+      assert(String(result.messageGap || '') === '26px', `Agentic conversation turn gap should be 26px, got ${result.messageGap}`);
+      assert(String(result.messagePaddingTop || '') === '26px', `Agentic conversation top padding should be 26px, got ${result.messagePaddingTop}`);
       assert(String(result.messageMetaMarginBottom || '') === '3px', `Agentic message meta margin should be compact, got ${result.messageMetaMarginBottom}`);
       assert(result.commandSegments === 1, `expected command segment, got ${result.commandSegments}`);
       assert(result.modelSegments === 1, `expected model status segment, got ${result.modelSegments}`);
@@ -3601,10 +3605,10 @@ async function main() {
       assert(JSON.stringify(result.activityOpenStates || []) === JSON.stringify([false]), `completed step activity should collapse by default, got ${JSON.stringify(result.activityOpenStates)}`);
       assert(String(result.activityText || '').includes('Step 1 activity'), 'step activity group title missing');
       assert(String(result.activityItemKinds || '') === 'model_status|command|tool_stream|tool_result', `step activity group should combine model, command, stream, and result rows, got ${result.activityItemKinds}`);
-      assert(String(result.activityDetailsBackground || '') === 'rgb(23, 27, 30)', `step activity container should use the dark surface, got ${result.activityDetailsBackground}`);
+      assert(String(result.activityDetailsBackground || '') === 'rgb(28, 34, 44)', `step activity container should use the dark surface, got ${result.activityDetailsBackground}`);
       assert((result.activityItemBackgrounds || []).length === 4, `expected four themed step activity items, got ${JSON.stringify(result.activityItemBackgrounds)}`);
-      assert((result.activityItemBackgrounds || []).every((color) => color === 'rgb(28, 33, 37)'), `step activity items should use the dark soft surface, got ${JSON.stringify(result.activityItemBackgrounds)}`);
-      assert((result.activityItemBorders || []).every((color) => color === 'rgb(43, 50, 56)'), `step activity item borders should use the slate divider, got ${JSON.stringify(result.activityItemBorders)}`);
+      assert((result.activityItemBackgrounds || []).every((color) => color === 'rgb(32, 39, 51)'), `step activity items should use the dark soft surface, got ${JSON.stringify(result.activityItemBackgrounds)}`);
+      assert((result.activityItemBorders || []).every((color) => color === 'rgb(48, 56, 70)'), `step activity item borders should use the slate divider, got ${JSON.stringify(result.activityItemBorders)}`);
       assert(result.debugParitySnapshot?.assistantSegments === 1, `debug stream text should render as one assistant segment, got ${result.debugParitySnapshot?.assistantSegments}`);
       assert(result.debugParitySnapshot?.assistantMarkdownHosts === 1, `debug stream text should expose one assistant markdown host, got ${result.debugParitySnapshot?.assistantMarkdownHosts}`);
       assert(result.debugParitySnapshot?.reasoningSegments === 1, `debug stream reasoning should render as one reasoning segment, got ${result.debugParitySnapshot?.reasoningSegments}`);

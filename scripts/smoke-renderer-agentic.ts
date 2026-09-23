@@ -104,7 +104,7 @@ const AGENTIC_FACTORY_MEMBERS = Object.freeze({
     'renderAgenticTodoInspector'
   ],
   historyView: [
-    'filterAgenticHistoryRuns', 'renderAgenticWorkspaceActions',
+    'filterAgenticHistoryRuns', 'workspaceIdentity', 'renderAgenticProjectHeader', 'renderAgenticWorkspaceActions',
     'renderAgenticHistoryList', 'renderAgenticHistoryOverlay'
   ],
   view: [

@@ -161,6 +161,7 @@
     "smoke:agentic-context-budget": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-context-budget.js",
     "smoke:agentic-delegation": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-delegation.js",
     "smoke:agentic-workspace-ui": "npm run build && node build/scripts/smoke-agentic-workspace-ui.js",
+    "smoke:agentic-project-layout": "npm run build:node && npm run build:renderer && node build/scripts/smoke-agentic-project-layout.js",
     "smoke:agentic-rendering": "npm run build && node build/scripts/smoke-agentic-rendering.js",
     "smoke:agentic-task-reset": "npm run build && node build/scripts/smoke-agentic-rendering.js --task-reset-only",
     "smoke:agentic-scroll-stability": "npm run build && node build/scripts/smoke-agentic-rendering.js --scroll-stability-only",

@@ -995,6 +995,12 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     if (!box || !run) return false;
     const runId = agenticRunIdValue(run);
     if (!runId) return false;
+    // A shell/approval refresh can arrive between a delta and its animation frame.
+    // Flush that delta before comparing segments so the live text node is reused.
+    if (agenticLiveDeltaPatchFrame) {
+      window.cancelAnimationFrame(agenticLiveDeltaPatchFrame);
+      flushAgenticLiveDeltaPatches();
+    }
     const scrollEl = agenticOutputScrollElement(box);
     const shouldStickToBottom = Boolean(state.agenticPinnedToBottom);
     const previousScrollTop = Number.isFinite(Number(scrollEl?.scrollTop))
@@ -1277,14 +1283,15 @@ function createAgenticTranscriptView(dependencies: any = {}) {
         return;
       }
       const target = agenticOutputScrollElement(document.getElementById('agenticMessages')) || scrollEl;
+      // A queued restore must never fight a wheel/keyboard/scrollbar gesture,
+      // including when the user was already reading older output.
+      if (state.agenticUserScrollToken !== scheduledUserScrollToken) {
+        state.agenticScrollRestoreToken += 1;
+        syncAgenticOutputScrollAfterRender(target, false);
+        endAgenticScrollMutationGuard(scrollMutationGuardToken);
+        return;
+      }
       if (shouldStickToBottom) {
-        const userMovedAfterSchedule = state.agenticUserScrollToken !== scheduledUserScrollToken;
-        if (userMovedAfterSchedule) {
-          state.agenticScrollRestoreToken += 1;
-          syncAgenticOutputScrollAfterRender(target, false);
-          endAgenticScrollMutationGuard(scrollMutationGuardToken);
-          return;
-        }
         pinAgenticOutputToBottom(target);
       } else {
         markAgenticProgrammaticScroll(target, Math.max(0, Math.min(previousScrollTop, scrollMaxTop(target))));
@@ -1551,14 +1558,14 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     return true;
   }
 
-  function detachAgenticMessagesForViewRender() {
+  function detachAgenticMessagesForViewRender(options: any = {}) {
     agenticOutputMutationObserver?.disconnect();
     agenticOutputMutationObserver = null;
     const box = document.getElementById('agenticMessages');
     if (box) {
       box.dataset.agenticDetachedScrollTop = String(Number(box.scrollTop || 0));
       box.dataset.agenticDetachedPinned = state.agenticPinnedToBottom ? 'true' : 'false';
-      box.remove();
+      if (!options.keepConnected) box.remove();
     }
     return box;
   }

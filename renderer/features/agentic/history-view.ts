@@ -41,12 +41,37 @@ function createAgenticHistoryView(dependencies: any = {}) {
         <button type="button" class="secondary slim-btn" data-agentic-ssh-workspace-action="reconnect">재연결</button>
         <button type="button" class="secondary slim-btn" data-agentic-ssh-workspace-action="disconnect">연결 끊기</button>
         <button type="button" class="secondary slim-btn" data-agentic-ssh-workspace-action="logs">로그</button>` : `<button type="button" class="secondary slim-btn" data-agentic-workspace-action="explorer"
-          aria-label="탐색기에서 열기" title="탐색기에서 열기"${unavailableDescription}${disabled}>탐색기</button>
+          aria-label="탐색기에서 열기" title="탐색기에서 열기"${unavailableDescription}${disabled}>탐색기</button>`}
         <button type="button" class="secondary slim-btn" data-agentic-workspace-action="vscode"
-          aria-label="VS Code에서 열기" title="VS Code에서 열기"${unavailableDescription}${disabled}>VS Code</button>`}
+          aria-label="VS Code에서 열기" title="VS Code에서 열기"${unavailableDescription}${disabled}>VS Code</button>
         <button type="button" class="secondary slim-btn" data-agentic-workspace-picker
-          aria-label="workspace 변경" title="workspace 변경">workspace 변경</button>
+          aria-label="프로젝트 변경" title="프로젝트 폴더 변경"${state.agenticRunning || Number(state.agenticAttachmentPendingCount || 0) > 0 ? ' disabled' : ''}>프로젝트 변경</button>
         ${hasWorkspace ? '' : `<p id="${descriptionId}" class="sr-only">먼저 workspace를 선택하세요.</p>`}
+      </div>
+    `;
+  }
+
+  function workspaceIdentity() {
+    const path = String(state.agenticWorkspaceRootLabel || '').trim();
+    const displayName = String(state.agenticWorkspaceDisplayName || '').trim();
+    const folderName = path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
+    return {
+      name: displayName && displayName !== path ? displayName : folderName || '프로젝트 선택',
+      path,
+      location: state.agenticWorkspaceKind === 'ssh' ? `SSH · ${state.agenticWorkspaceTargetLabel || '원격 프로젝트'}` : '로컬 프로젝트'
+    };
+  }
+
+  function renderAgenticProjectHeader(hasWorkspace) {
+    const identity = workspaceIdentity();
+    return `
+      <div class="agentic-workspace-breadcrumb" data-agentic-workspace-breadcrumb aria-label="현재 작업 프로젝트">
+        <svg class="agentic-project-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 7V4h6l2 3h10v13H3V7Z" /></svg>
+        <div class="agentic-workspace-breadcrumb-main">
+          <div class="agentic-project-heading"><strong data-agentic-project-name title="${escAttr(identity.name)}">${esc(hasWorkspace ? identity.name : '프로젝트를 선택하세요')}</strong><span class="agentic-project-location">${esc(hasWorkspace ? identity.location : 'Agentic')}</span></div>
+          <div class="agentic-project-path" data-agentic-project-path tabindex="0" title="${escAttr(identity.path)}">${esc(hasWorkspace ? identity.path || '프로젝트 경로 정보 없음' : '작업할 폴더를 연결하면 대화를 시작할 수 있습니다.')}</div>
+        </div>
+        ${renderAgenticWorkspaceActions(hasWorkspace, 'canvas')}
       </div>
     `;
   }
@@ -107,7 +132,7 @@ function createAgenticHistoryView(dependencies: any = {}) {
           <span class="sr-only">작업 검색</span>
           <input type="search" value="${escAttr(state.agenticTaskSearchQuery || '')}" placeholder="작업 검색" data-agentic-task-search />
         </label>
-        <div class="agentic-history-workspace">${workspaceControl}${renderAgenticWorkspaceActions(context.hasWorkspace, 'history')}</div>
+        <div class="agentic-history-workspace">${workspaceControl}<div class="agentic-project-path" title="${escAttr(workspaceIdentity().path)}">${esc(workspaceIdentity().path)}</div>${renderAgenticWorkspaceActions(context.hasWorkspace, 'history')}</div>
         <div class="agentic-inbox-runs" data-agentic-history-list>${renderAgenticHistoryList()}</div>
       </aside>
     `;
@@ -115,6 +140,8 @@ function createAgenticHistoryView(dependencies: any = {}) {
 
   return {
     filterAgenticHistoryRuns,
+    workspaceIdentity,
+    renderAgenticProjectHeader,
     renderAgenticWorkspaceActions,
     renderAgenticHistoryList,
     renderAgenticHistoryOverlay

@@ -127,6 +127,7 @@ const suites = [
   electronScript('smoke-agentic-delegation-contract'),
   electronScript('smoke-agentic-private-parity'),
   nodeScript('smoke-agentic-workspace-ui'),
+  nodeScript('smoke-agentic-project-layout'),
   nodeScript('smoke-agentic-rendering'),
   [process.execPath, [path.join(scriptDir, 'smoke-agentic-rendering.js'), '--task-reset-only']],
   [process.execPath, [path.join(scriptDir, 'smoke-agentic-rendering.js'), '--focused-workspace-only']],

@@ -92,7 +92,8 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
           <time data-agentic-elapsed>${esc(presentation.elapsedLabel)}</time>
         </div>
         <div class="agentic-run-toolbar">
-          <button id="agenticTaskInboxToggle" type="button" class="secondary slim-btn agentic-history-trigger" data-agentic-task-inbox-toggle aria-controls="agenticTaskInbox" aria-expanded="${state.agenticTaskInboxOpen}">작업</button>
+          <button id="agenticTaskInboxToggle" type="button" class="secondary slim-btn agentic-history-trigger" data-agentic-task-inbox-toggle aria-controls="agenticTaskInbox" aria-expanded="${state.agenticTaskInboxOpen}">작업 기록</button>
+          <button type="button" class="secondary slim-btn" data-agentic-new-task ${context.newTaskDisabled ? 'disabled' : ''}>새 작업</button>
           <button id="agenticInspectorToggle" type="button" class="secondary slim-btn agentic-drawer-trigger" data-agentic-inspector-toggle aria-controls="agenticWorkInspector" aria-expanded="${context.inspectorExpanded === true}">작업 상태</button>
           ${context.cancelable ? '<button type="button" class="secondary slim-btn danger" id="cancelAgenticRunBtn">중지</button>' : ''}
         </div>
@@ -105,9 +106,9 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
       ? String(state.agenticCenterView)
       : 'conversation';
     const centerViews = [
+      ['conversation', '대화', 'agenticConversationPanel'],
       ['document', '요청·계획', 'agenticDocumentPanel'],
       ['changes', `변경 ${formatNumber(Number(context.changedFiles || 0))}`, 'agenticChangesPanel'],
-      ['conversation', '결과·대화', 'agenticConversationPanel'],
       ['verification', `검증 ${formatNumber(Number(context.verificationCount || 0))}`, 'agenticVerificationPanel'],
       ['logs', `실행 기록 ${formatNumber(Number(context.logCount || 0))}`, 'agenticLogsPanel']
     ];
@@ -248,7 +249,7 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
     return `
       <section class="agentic-activity-tree" data-agentic-todo-inspector data-agentic-run-status="${escAttr(presentation.status)}">
         <header class="agentic-activity-tree-head">
-          <div><p class="eyebrow">ACTIVITY TREE</p><h3>작업 흐름</h3></div>
+          <div><h3>작업 상태</h3></div>
           <span class="pill agentic-todo-progress" data-agentic-todo-summary>${esc(progress.label)}</span>
         </header>
         <div class="agentic-activity-tree-current"><span class="agentic-tree-pulse" aria-hidden="true"></span><div><small>현재 활동</small><strong>${esc(presentation.activityLabel)}</strong></div></div>
@@ -258,7 +259,7 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
             return `<article class="agentic-todo-row ${escAttr(agenticTodoStatusTone(todo))}" data-agentic-todo-status="${escAttr(status)}"><span class="agentic-tree-node" aria-hidden="true">${status === 'completed' ? '' : index + 1}</span><div><strong class="agentic-todo-content">${esc(todo?.content || todo?.title || '')}</strong><small class="agentic-todo-state">${esc(agenticTodoStatusLabel(todo))}</small></div></article>`;
           }).join('') : '<p class="empty-note">아직 작업 계획이 없습니다.</p>'}
         </div>
-        ${activityRows.length ? `<div class="agentic-tree-runtime"><p class="eyebrow">RUNTIME</p>${activityRows.map((segment) => `<div><span aria-hidden="true"></span><p><strong>${esc(agenticSegmentTitle(segment))}</strong><small>${esc(agenticSegmentSummary(segment))}</small></p></div>`).join('')}</div>` : ''}
+        ${activityRows.length ? `<div class="agentic-tree-runtime"><h4>최근 실행 내역</h4>${activityRows.map((segment) => `<div><span aria-hidden="true"></span><p><strong>${esc(agenticSegmentTitle(segment))}</strong><small>${esc(agenticSegmentSummary(segment))}</small></p></div>`).join('')}</div>` : ''}
       </section>
     `;
   }

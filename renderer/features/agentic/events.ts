@@ -257,7 +257,7 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       actions.selectAgenticWorkspace();
       return;
     }
-    if (target?.closest?.('#newAgenticConversationBtn')) {
+    if (target?.closest?.('#newAgenticConversationBtn, [data-agentic-new-task]')) {
       state.agenticTaskInboxOpen = false;
       state.agenticTaskSearchQuery = '';
       state.agenticWorkspaceMenuOpen = '';

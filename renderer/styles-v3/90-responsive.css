@@ -807,8 +807,9 @@
 /* Agentic focused-workspace drawers. */
 @media (max-width: 1319px) {
   #view-agentic .agentic-focused-workspace {
-    grid-template-columns: clamp(232px, 23%, 258px) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) 232px;
   }
+  #view-agentic .agentic-focused-workspace.inspector-collapsed { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (max-width: 1080px) {
@@ -829,12 +830,13 @@
   #view-agentic .agentic-work-inspector {
     position: fixed;
     top: 66px;
-    right: auto;
+    right: 12px;
     bottom: 12px;
-    left: 12px;
+    left: auto;
     z-index: 62;
     width: min(340px, calc(100vw - 24px));
-    transform: translateX(-106%);
+    transform: translateX(106%);
+    visibility: hidden;
     transition: transform var(--v3-motion-medium) var(--v3-ease);
     border: 1px solid var(--v3-line-strong);
     border-radius: var(--v3-radius-panel);
@@ -844,6 +846,7 @@
 
   #view-agentic .agentic-work-inspector.is-open {
     transform: translateX(0);
+    visibility: visible;
   }
 
   #view-agentic [data-agentic-inspector-toggle] {
@@ -875,6 +878,7 @@
       'state'
       'toolbar';
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 24px minmax(24px, auto) auto;
     align-items: flex-start;
     padding: 10px 12px;
   }
@@ -885,7 +889,8 @@
   }
 
   #view-agentic .agentic-run-toolbar {
-    margin-left: auto;
+    margin-left: 0;
+    margin-top: 0;
   }
 
   #view-agentic .agentic-drawer-trigger,
@@ -904,6 +909,20 @@
     gap: 14px;
     padding: 0 12px;
   }
+
+  #view-agentic .agentic-workspace-breadcrumb { flex-wrap: wrap; gap: 8px; padding: 12px; }
+  #view-agentic .agentic-project-icon { width: 24px; height: 24px; flex-basis: 24px; }
+  #view-agentic .agentic-workspace-breadcrumb-main { flex: 1 1 calc(100% - 48px); }
+  #view-agentic [data-agentic-project-name] { font-size: 18px; }
+  #view-agentic .agentic-workspace-breadcrumb .agentic-workspace-quick-actions { width: 100%; justify-content: flex-start; flex-wrap: wrap; }
+  #view-agentic .agentic-workbench-header .agentic-workspace-quick-actions button { min-height: 40px; flex: 1 1 auto; }
+  #view-agentic .agentic-workbench-header .agentic-run-header { padding: 8px 12px; }
+  #view-agentic .agentic-run-title h2 { font-size: 16px; }
+  #view-agentic .agentic-project-location { max-width: 120px; }
+  #view-agentic .agentic-composer-panel .composer-input-shell { grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px; }
+  #view-agentic .composer-input-shell .agentic-model-control { grid-template-columns: minmax(0, 1fr); }
+  #view-agentic .composer-input-shell .agentic-model-control > span { display: none; }
+  #view-agentic .agentic-composer-heading { min-height: 28px; }
 
   #view-agentic .agentic-center-tools {
     display: none;

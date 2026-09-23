@@ -65,7 +65,26 @@ function main() {
   assert.doesNotMatch(overlay, />더보기</, 'workspace actions should not be hidden behind a more menu');
   assert.match(overlay, /탐색기에서 열기/, 'Explorer workspace action missing');
   assert.match(overlay, /VS Code에서 열기/, 'VS Code workspace action missing');
-  assert.match(overlay, /workspace 변경/, 'workspace picker action missing');
+  assert.match(overlay, /프로젝트 변경/, 'workspace picker action missing');
+
+  const projectState = state as any;
+  projectState.agenticWorkspaceRootLabel = 'D:\\study\\local_client\\';
+  projectState.agenticWorkspaceDisplayName = '';
+  assert.equal(historyView.workspaceIdentity().name, 'local_client', 'Windows folder name fallback');
+  assert.equal(historyView.workspaceIdentity().path, 'D:\\study\\local_client\\', 'full selected path should be preserved');
+  projectState.agenticWorkspaceRootLabel = '/srv/apps/local_client';
+  projectState.agenticWorkspaceDisplayName = '/srv/apps/local_client';
+  projectState.agenticWorkspaceKind = 'ssh';
+  projectState.agenticWorkspaceTargetLabel = 'dev@build-host';
+  assert.equal(historyView.workspaceIdentity().name, 'local_client', 'POSIX path used as displayName should resolve to folder name');
+  assert.equal(historyView.workspaceIdentity().location, 'SSH · dev@build-host', 'remote target should be distinguished');
+  projectState.agenticWorkspaceDisplayName = '사용자가 정한 프로젝트';
+  assert.equal(historyView.workspaceIdentity().name, '사용자가 정한 프로젝트', 'custom project names should be preserved');
+  const projectHeader = historyView.renderAgenticProjectHeader(true);
+  assert.match(projectHeader, /data-agentic-project-path[^>]*tabindex="0"/, 'full path must be keyboard accessible');
+  assert.match(projectHeader, /\/srv\/apps\/local_client/, 'remote full path must be visible');
+  assert.doesNotMatch(projectHeader, /data-agentic-workspace-action="explorer"/, 'SSH should keep its remote actions instead of opening a local folder');
+  assert.match(projectHeader, /data-agentic-workspace-action="vscode"/, 'SSH projects should retain their VS Code shortcut');
 
   state.agenticTaskSearchQuery = '찾을 수 없음';
   const emptySearch = historyView.renderAgenticHistoryList();

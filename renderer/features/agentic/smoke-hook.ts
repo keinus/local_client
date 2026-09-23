@@ -92,8 +92,10 @@ function createAgenticSmokeHook(dependencies: any = {}) {
           : activeRunId;
         state.view = 'agentic';
         state.agenticWorkspaceId = String(input.workspaceId || 'agentic-smoke-workspace');
-        state.agenticWorkspaceDisplayName = 'Agentic Smoke Workspace';
-        state.agenticWorkspaceRootLabel = 'D:\\Study\\local_client';
+        state.agenticWorkspaceDisplayName = String(input.workspaceDisplayName ?? 'Agentic Smoke Workspace');
+        state.agenticWorkspaceRootLabel = String(input.workspaceRootLabel ?? 'D:\\Study\\local_client');
+        state.agenticWorkspaceKind = input.workspaceKind === 'ssh' ? 'ssh' : 'local';
+        state.agenticWorkspaceTargetLabel = String(input.workspaceTargetLabel || '');
         state.agenticThreadId = threadId;
         state.agenticApprovals = Array.isArray(input.approvals) ? input.approvals : [];
         state.agenticFinalizedApprovalIds = Array.isArray(input.finalizedApprovalIds) ? input.finalizedApprovalIds : [];
