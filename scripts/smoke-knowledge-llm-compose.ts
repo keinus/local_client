@@ -29,6 +29,7 @@ function mockResponse(value,payload) {
   return new Response(JSON.stringify({choices:[{message:{content:JSON.stringify(value)},finish_reason:'stop'}]}),{status:200});
 }
 async function runComposerSmoke() {
+  await require('./smoke-knowledge-generation-activity').runActivitySmoke();
   await require('./smoke-knowledge-composition-review').runReviewSmoke();
   const {escapeText,decodePdfMarkdownText}=require('../src/knowledge/pdfImport');
   const nativePdfText='constexpr int SOME_CONSTANT = 1; const Anim* value; [capture] "C:\\path\\file" "\\n" <T> !';
@@ -67,7 +68,8 @@ async function runComposerSmoke() {
       return mockResponse(value,payload);
     }};
   const checkpoint={get:(key,digest) => checkpoints.get(key+digest),put:(key,digest,value) => checkpoints.set(key+digest,value)};
-  const args={body,ir,runtime,checkpoint,maxChars:40000};
+  const activityEvents=[];
+  const args={body,ir,runtime,checkpoint,maxChars:40000,onActivity:event=>activityEvents.push(event)};
   const result=await composeWikis(args);
   assert(readCalls>1,'long source is read in bounded requests');
   assert(condenseCalls>0,'oversized reading maps are condensed by the model before global planning');
@@ -80,6 +82,8 @@ async function runComposerSmoke() {
   const before=calls;
   assert.equal((await composeWikis(args)).items[0].body,outputBody);
   assert.equal(calls,before,'resume reuses all validated plan, writing and review checkpoints');
+  assert(activityEvents.some(event=>event.content?.includes('호환 형식')),'compatibility fallback is visible');
+  assert(activityEvents.some(event=>event.content?.includes('재사용')),'checkpoint reuse is visible');
   const cachedReview=[...checkpoints.keys()].find((key) => key.startsWith('compose:section-review-0-0'));
   checkpoints.get(cachedReview).value.body='# Unrequested full rewrite';
   rejectFormats=2; // A new invocation negotiates the server format again.
@@ -154,6 +158,11 @@ async function runComposerSmoke() {
     }};
     await service.plan({sessionId:session.id,expectedRevision:session.revision},serviceRuntime);
     let review=service.review({sessionId:session.id});
+    assert(review.activity.entries.some(entry=>entry.prompt?.includes('system:')),'requests reach the service API');
+    assert.equal(review.activity.phase,'초안 검증 완료');
+    const progressOnly=service.get({sessionId:session.id,progressOnly:true});
+    assert.equal(progressOnly.draft,undefined,'polling does not transfer the entire long draft');
+    assert(progressOnly.activity.entries.length>0);
     assert.equal(review.draft.compositionVersion,2);
     assert(review.draft.compositionPromptVersion);
     assert.equal(review.draft.items.length,2,'model owns final count even for a short source');
@@ -176,6 +185,10 @@ async function runComposerSmoke() {
     sourceOnly=service.saveSource({sessionId:sourceOnly.id,expectedRevision:sourceOnly.revision,organization:'source_only',acceptExtraction:true});
     assert.equal(sourceOnly.state,'committed');
     assert.equal(sourceOnly.receipt.wikiIds.length,0);
+    const activityBeforeRestart=service.get({sessionId:session.id}).activity;
+    await service.shutdown(); closeAllAppDbs();
+    service=await createImportService(root,{semanticSearchEnabled:false,searchSyncMode:'manual'},{parseDocument});
+    assert.deepEqual(service.get({sessionId:session.id}).activity,activityBeforeRestart,'completed transcript survives reopening the service');
     console.log(JSON.stringify({ok:true,suite:'knowledge-llm-compose',readCalls,calls,saved:receipt.wikiIds.length}));
   } finally {
     await service?.shutdown();closeAllAppDbs();

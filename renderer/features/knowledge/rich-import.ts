@@ -1,5 +1,6 @@
 const {renderImportWorkspace, renderDocumentEntry, renderImportHistory} = require('./rich-import-view');
 const { esc } = require('../../shared/format');
+const {renderGenerationActivity} = require('./generation-activity-view');
 const ERROR_LABELS = {
   knowledge_invalid_collection_path: '저장할 컬렉션 경로가 올바르지 않습니다. 컬렉션을 다시 선택해 주세요.',
   knowledge_image_model_required: '선택된 모델이 이미지 입력을 지원하지 않습니다. Admin에서 이미지 입력 모델을 선택하거나 이미지 분석 없이 생성을 선택하세요.',
@@ -39,6 +40,11 @@ const ERROR_LABELS = {
   knowledge_invalid_rtf_image: 'Word 클립보드의 이미지 데이터가 손상되었습니다. 다시 복사하거나 DOCX 원본을 가져오세요.',
   knowledge_block_count_limit: '원문 블록이 50,000개를 넘습니다. 문서를 나누어 가져오세요.',
   knowledge_llm_not_configured: '설정에서 LLM 서버와 모델을 선택한 뒤 다시 생성하세요. 원문은 Source에 보관됩니다.',
+  knowledge_composition_context: '원문 구간이 모델 입력 한도를 넘었습니다. 더 큰 입력을 지원하는 모델을 선택하고 이어서 진행하세요. 원문과 완료한 단계는 보관됩니다.',
+  knowledge_composition_failed: '모델 응답을 검증하지 못해 생성을 멈췄습니다. 생성 과정의 요청과 응답을 확인한 뒤 이어서 진행하세요.',
+  knowledge_composition_output_limit: '모델 응답이 출력 한도에서 잘렸습니다. 모델 설정을 확인한 뒤 이어서 진행하세요.',
+  knowledge_llm_timeout: '모델 응답을 기다리다 시간이 초과되었습니다. 원문과 완료한 단계는 보관되며 이어서 진행할 수 있습니다.',
+  knowledge_llm_overall_timeout: '모델 요청의 전체 시간이 초과되었습니다. 완료한 단계부터 이어서 진행할 수 있습니다.',
   knowledge_atomic_block_too_large: '나눌 수 없는 문단·표·코드가 모델 또는 페이지 한도를 넘습니다. 원본에 문단 경계를 추가한 뒤 다시 가져오거나 Source만 저장하세요.',
   knowledge_plan_validation_failed: '모델의 분할 결과가 원문 범위를 충족하지 못했습니다. 다시 시도하세요.',
   knowledge_call_budget_exhausted: '이번 실행의 LLM 호출 한도에 도달했습니다. 다시 시작하면 저장된 분석 결과부터 이어집니다.',
@@ -100,6 +106,26 @@ function createKnowledgeRichImport(dependencies: any = {}) {
   let pasteTags = '';
   let wikiListOpen = false;
   let importCollectionPath = '';
+  const activityFolds = new Map();
+  let activityRenderKey = '';
+  function updateActivityHost() {
+    const host = dialog?.querySelector('[data-rich-activity]');
+    if (!host) return;
+    const key = JSON.stringify([session?.id,session?.activity,busy,busy ? Math.floor(Date.now()/5000) : 0]);
+    if (key === activityRenderKey && host.childElementCount) return;
+    const scroller = host.closest('.knowledge-rich-pane-scroll');
+    const following = scroller && scroller.scrollHeight-scroller.scrollTop-scroller.clientHeight < 80;
+    const scrollTop = scroller?.scrollTop || 0;
+    const innerScrolls = Array.from(host.querySelectorAll('pre')).map((el: any) => el.scrollTop);
+    host.innerHTML = renderGenerationActivity(session?.activity,busy,Boolean(session?.error));
+    host.querySelectorAll('[data-rich-activity-key]').forEach((el: any) => {
+      const foldKey = session?.id + ':' + busy + ':' + el.dataset.richActivityKey;
+      if (activityFolds.has(foldKey)) el.open = activityFolds.get(foldKey);
+    });
+    host.querySelectorAll('pre').forEach((el: any,index) => {el.scrollTop = innerScrolls[index] || 0;});
+    if (scroller) scroller.scrollTop = following ? scroller.scrollHeight : scrollTop;
+    activityRenderKey = key;
+  }
   const currentItem = () => session?.draft?.items?.find((item) => item.id === selected) || session?.draft?.items?.[0];
   const viewer = () => window.ChatMarkdownViewer;
   function unmount() {
@@ -250,7 +276,9 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     try {
       const next = await api().knowledgeSourcePreview({sessionId,itemId,offset});
       if (request !== sourceRequest || key !== desiredSourceKey()) return;
+      const changedPage = source?.offset !== next.offset;
       source = next; sourceKey = key; sourceBusy = false; render();
+      if (changedPage) dialog?.querySelector('.knowledge-rich-source-pane .knowledge-rich-pane-scroll')?.scrollTo(0,0);
     } catch (err) {
       if (request !== sourceRequest) return;
       sourceBusy = false; error = readableError(err); render();
@@ -306,25 +334,44 @@ function createKnowledgeRichImport(dependencies: any = {}) {
   }
   async function withProgress(operation) {
     busy = true; error = ''; render();
-    polling = setInterval(async () => {
+    let inFlight = false;
+    const operationId = Symbol();
+    polling = operationId;
+    const update = async () => {
+      if (inFlight || polling !== operationId) return;
+      inFlight = true;
       try {
-        const status = dialog?.querySelector('[data-rich-progress]');
+        let label = '';
         if (downloadId) {
           const current = await api().knowledgeDownloadStatus({requestId:downloadId});
-          if (status) status.textContent = '다운로드 ' + (current.received/1024/1024).toFixed(1) + ' MiB' +
+          label = '다운로드 ' + (current.received/1024/1024).toFixed(1) + ' MiB' +
             (current.total ? ' / ' + (current.total/1024/1024).toFixed(1) + ' MiB' : '');
         } else if (session?.id) {
-          const current = await api().knowledgeGetImport({sessionId: session.id});
-          if (status) status.textContent = current.progress ? progressLabel(current.progress.phase) + ' ' + current.progress.current + '/' + current.progress.total : progressLabel(current.phase);
+          const sessionId = session.id;
+          const current = await api().knowledgeGetImport({sessionId,progressOnly:true});
+          if (polling !== operationId || session?.id !== sessionId) return;
+          session.activity = current.activity;
+          label = current.activity?.phase || (current.progress ? progressLabel(current.progress.phase) : progressLabel(current.phase));
+          updateActivityHost();
         }
-      } catch {}
-    }, 1500);
+        if (polling !== operationId) return;
+        const status = dialog?.querySelector('[data-rich-progress]');
+        if (status) status.textContent = label;
+      } catch {
+        if (polling === operationId) {
+          const status = dialog?.querySelector('[data-rich-progress]');
+          if (status) status.textContent = '진행 상태를 가져오지 못했습니다. 연결을 다시 확인하고 있습니다.';
+        }
+      } finally {inFlight = false;}
+    };
+    const interval = setInterval(() => {void update();},500);
+    // Start the operation before polling, so download/import IDs exist first.
     try { await operation(); }
     catch (error) {
       if (session?.id) session = await api().knowledgeGetImport({sessionId: session.id}).catch(() => session);
       throw error;
     }
-    finally { clearInterval(polling); polling = null; busy = false; render(); }
+    finally { clearInterval(interval); polling = null; busy = false; render(); }
   }
   async function createFromCapture(captureId, attachments = []) {
     resetSource(); accepted = false;
@@ -513,6 +560,8 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     }
   }
   async function click(event) {
+    const details = event.target.closest('summary')?.parentElement;
+    if (details?.dataset.richActivityKey) activityFolds.set(session?.id + ':' + busy + ':' + details.dataset.richActivityKey,!details.open);
     const target = event.target.closest('button');
     if (!target) return;
     const action = target.dataset.richAction;
@@ -525,10 +574,21 @@ function createKnowledgeRichImport(dependencies: any = {}) {
       else if (session?.id) await api().knowledgeCancelImport({sessionId: session.id});
       return;
     }
+    // Reading is safe while the model is running; only draft mutations wait.
+    if (action === 'mobile-source' || action === 'mobile-wiki') {mobilePane = action === 'mobile-source' ? 'source' : 'wiki'; render(); return;}
+    if (action === 'retry-source') {if (!sourceBusy) {error = ''; await loadSource(source?.offset || 0);} return;}
+    if (action === 'source-next' || action === 'source-prev') {
+      if (sourceBusy || !source) return;
+      const offset = Math.max(0,Math.min(Math.floor((source.total-1)/20000)*20000,source.offset + (action === 'source-next' ? 20000 : -20000)));
+      if (offset === source.offset) return;
+      const loading = loadSource(offset);
+      render();
+      await loading;
+      dialog?.querySelector('[data-rich-action="' + action + '"]')?.focus({preventScroll:true});
+      return;
+    }
     if (busy || starting) return;
     if (target.dataset.richMethod) {inputMethod = target.dataset.richMethod; render(); return;}
-    if (action === 'mobile-source' || action === 'mobile-wiki') {mobilePane = action === 'mobile-source' ? 'source' : 'wiki'; render(); return;}
-    if (action === 'retry-source') {error = ''; await loadSource(); return;}
     if (target.dataset.richSession) {
       starting = true;
       try {
@@ -636,10 +696,6 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     if (action === 'preview' || action === 'edit') {
       await flush(); wikiView = action === 'edit' ? 'edit' : 'preview'; render();
     }
-    if (action === 'source-next' || action === 'source-prev') {
-      await flush();
-      await loadSource(Math.max(0,(source?.offset || 0) + (action === 'source-next' ? 20000 : -20000)));
-    }
     if (action === 'apply') {
       await flush();
       session = await api().knowledgeReview({sessionId: session.id});
@@ -688,6 +744,8 @@ function createKnowledgeRichImport(dependencies: any = {}) {
       inputMethod,wikiView,mobilePane,metadataOpen,paneRatio,sourceScope,wikiListOpen,sourceBusy:sourceBusy || (needsSource && !currentSource && sourceLoadingKey !== key),
       sessions,paste,title,pasteTags,downloadUrl,downloadId,sourceTags,organization,granularity,mode,imageMode,accepted,clipboardImages,
       readableError,progressLabel,saving:Boolean(saving || pending.size),statusLabel:statusLabel(),unified:Boolean(dependencies.showEntry),remainingDocuments:pendingDocuments.length});
+    activityRenderKey = '';
+    updateActivityHost();
     lastRenderKey = renderKey;
     const list = dialog.querySelector('.knowledge-rich-wiki-list');
     if (list) {list.scrollTop = listScroll; if (!preserve) list.querySelector('[aria-current=page]')?.scrollIntoView({block:'nearest'});}

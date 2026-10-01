@@ -377,6 +377,27 @@ async function buildRagResult(inputPayload, options: any = {}) {
       mcp: externalDocHits.length
     }
   };
+  // Both surfaces use the same retrieval and source quotas. Search stops before
+  // model-specific context fitting, reverse packing, or LLM compaction.
+  if (payload.retrievalOnly === true) {
+    if (options.signal?.aborted) throw Object.assign(new Error('rag_search_aborted'), { name: 'AbortError' });
+    timings.total_ms = Date.now() - startedAt;
+    return {
+      docHits,
+      retrievedDocHits: docHits,
+      ragTrace: {
+        requested_top_k: safeDocTopK,
+        retrieved_count: wikiDocHits.length + externalDocHits.length,
+        search_candidate_limit: traceBase.searchCandidateLimit,
+        search_candidate_counts: traceBase.searchCandidateCounts,
+        search_source_warnings: searchDebug?.sourceWarnings || [],
+        retrieval_partial: Boolean(searchDebug?.sourceWarnings?.length || mcpSearchTrace.error_count
+          || mcpSearchTrace.servers?.some((server) => server.airgap?.partial || server.airgap?.timed_out)),
+        mcp_search: mcpSearchTrace,
+        timings
+      }
+    };
+  }
   const packStartedAt = Date.now();
   let contextPackage = fitRagBodyToContextWindow({
     baseBody,

@@ -19,6 +19,8 @@ const { shiftSseFrames, extractSseDataLines } = require('./sse');
 const { applyHotReloadConfig, refreshRuntimeTokenState } = require('./runtimeState');
 const { runRagWorkerOnce } = require('./ragWorkerRunner');
 const { prepareRag } = require('./ragPreparationService');
+const { resolveRagDocTopK } = require('./ragOptions');
+const { registerKnowledgeRagIpc } = require('./ipc/registerKnowledgeRagIpc');
 const { messageReasoningText, textFromTextPartsOnly } = require('./thinkingContent');
 const { getWikiVectorSupportStatus } = require('./wikiVectorStore');
 const { getWikiSearchDiagnostics, optimizeWikiSearchIndex } = require('./wikiSearchStore');
@@ -188,7 +190,6 @@ const { registerKnowledgeImportIpc } = require('./ipc/registerKnowledgeImportIpc
 const STREAM_RETURN_PREVIEW_CHARS = 32768;
 const WIKI_SEARCH_PROJECTION_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
 const WIKI_SEARCH_PROJECTION_OVERALL_TIMEOUT_MS = 24 * 60 * 60 * 1000;
-const MAX_RAG_DOC_TOP_K = 100;
 const WIKI_LIST_DOCS_LIMIT_MAX = 100000;
 
 function createSearchProjectionWorkerCoordinator({ getAppliedConfig, pause, resume }) {
@@ -998,11 +999,7 @@ function registerIpc({
   }
 
   function resolveSafeDocTopK(ragInput) {
-    const appliedConfig = getAppliedConfig();
-    const raw = Number(asObject(ragInput).doc_top_k);
-    const fallback = Number(appliedConfig?.rag?.docTopKDefault || 20);
-    const value = Number.isFinite(raw) && raw > 0 ? raw : fallback;
-    return Math.max(1, Math.min(MAX_RAG_DOC_TOP_K, Math.floor(value)));
+    return resolveRagDocTopK(asObject(ragInput).doc_top_k, getAppliedConfig()?.rag);
   }
 
   function normalizeRagContextError(ragInput) {
@@ -3714,6 +3711,8 @@ function registerIpc({
       paths: asStringArray(p, 'paths', 1000, 1024)
     }, getAppliedConfig());
   });
+
+  registerKnowledgeRagIpc({ ipcMain, dataRoot, getAppliedConfig, ensureWikiInitialized, createMcpClient });
 
   ipcMain.handle('wiki:search', async (_event, payload) => {
     const p = asObject(payload);

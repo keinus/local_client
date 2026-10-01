@@ -14,6 +14,9 @@ const {createCompositionFixture} = require('./knowledge-composition-smoke');
 async function main() {
   let calls = 0, visionCalls = 0;
   let rejectPlans = false;
+  let releaseLongRequest = null;
+  let streamedLongRequest = false;
+  let narrowedLongBoundary = false;
   const visionContexts = [];
   const composition = createCompositionFixture();
   const mockErrors = [];
@@ -39,7 +42,24 @@ async function main() {
       return;
     }
     const prompt = JSON.parse(body.messages.at(-1).content.split('\nCorrect the previous invalid result:')[0]);
+    if (prompt.title === '시스템 운영 매뉴얼' && prompt.boundaryEvidence) {
+      const at = prompt.boundariesToReview[0];
+      assert(prompt.boundaryEvidence.some(([ordinal])=>ordinal===at-1) && prompt.boundaryEvidence.some(([ordinal])=>ordinal===at), 'bounded boundary evidence retains both adjacent blocks');
+      if (prompt.boundaryEvidence.length < Math.min(prompt.totalBlocks,40)) narrowedLongBoundary = true;
+    }
     const result = composition.reply(prompt, {rejectPlans});
+    if (prompt.title === '시스템 운영 매뉴얼' && !streamedLongRequest) {
+      streamedLongRequest = true;
+      response.writeHead(200, {'Content-Type':'text/event-stream'});
+      const send = (delta) => response.write('data: ' + JSON.stringify({choices:[{delta}]}) + '\n\n');
+      const content = JSON.stringify(result);
+      send({role:'assistant',reasoning_content:'검증용 reasoning: 원문의 주제와 범위를 확인합니다.'});
+      send({content:content.slice(0,30)});
+      await new Promise<void>((resolve) => {releaseLongRequest = resolve;});
+      send({content:content.slice(30)});
+      response.end('data: ' + JSON.stringify({choices:[{delta:{},finish_reason:'stop'}]}) + '\n\ndata: [DONE]\n\n');
+      return;
+    }
     response.setHeader('Content-Type', 'application/json');
     response.end(JSON.stringify({choices: [{message: {role: 'assistant', content: JSON.stringify(result)}, finish_reason: 'stop'}], usage: {prompt_tokens: 100, completion_tokens: 80}}));
   };
@@ -208,6 +228,8 @@ async function main() {
       await window.appApi.wikiCreateDoc({layer:'wiki',path:'wiki/삭제 확인/하위/test.md',title:'삭제 확인 문서',bodyMarkdown:'# 삭제 확인 문서'});
       document.querySelector('[data-wiki-refresh]').click();
     })()`);
+    await waitFor("Boolean(document.querySelector('[data-knowledge-collection=\"wiki/삭제 확인\"]'))", 'deletion fixture parent');
+    await client.evaluate("document.querySelector('[data-knowledge-toggle-collection=\"wiki/삭제 확인\"][aria-expanded=false]')?.click()");
     await waitFor("Boolean(document.querySelector('[data-knowledge-collection=\"wiki/삭제 확인/하위\"]'))", 'deletion fixture');
     await client.evaluate("document.querySelector('[data-knowledge-collection=\"wiki/삭제 확인/하위\"]').click(); document.querySelector('[data-knowledge-organize=\"wiki/삭제 확인\"]').click()");
     await waitFor("Boolean(document.querySelector('[data-knowledge-organizer-dialog][open] [data-knowledge-organizer-delete]:not(:disabled)'))", 'collection deletion exposed');
@@ -467,7 +489,7 @@ async function main() {
     // Long plain paste automatically produces a navigable, editable Wiki bundle.
     await client.evaluate("document.querySelector('[data-rich-action=new]').click()");
     await waitFor("Boolean(document.querySelector('[data-knowledge-add-data-mode=paste]'))", 'long paste entry');
-    const longText = Array.from({length:24},(_,index) => '## 운영 절차 ' + (index+1) + '\n\n' + '문서의 순서와 내용을 유지하면서 각 절차를 확인합니다. '.repeat(12)).join('\n\n');
+    const longText = Array.from({length:24},(_,index) => '## 운영 절차 ' + (index+1) + '\n\n' + '문서의 순서와 내용을 유지하면서 각 절차를 확인합니다. '.repeat(60)).join('\n\n');
     await client.evaluate(`(() => {
       document.querySelector('[data-knowledge-add-data-mode=paste]').click();
       const field = document.querySelector('[data-rich-paste]'); field.value = ${JSON.stringify(longText)}; field.dispatchEvent(new Event('input',{bubbles:true}));
@@ -476,8 +498,37 @@ async function main() {
     })()`);
     await waitFor("Boolean(document.querySelector('[data-knowledge-add-data-candidate]'))", 'long paste review');
     await client.evaluate("document.querySelector('[data-knowledge-add-data-next]').click(); document.querySelector('[data-knowledge-submit-add-data]').click()");
+    await waitFor("document.querySelector('[data-rich-activity]')?.innerText.includes('검증용 reasoning')", 'reasoning appears before completion');
+    assert(await client.evaluate("document.querySelector('.knowledge-generation-message.is-request')?.innerText.includes('system:') && document.querySelector('.knowledge-generation-message.is-response pre')?.textContent.length > 0"), 'actual request and partial response visible');
+    await waitFor("Boolean(document.querySelector('[data-rich-action=source-next]:not(:disabled)'))", 'long source pagination available while generating');
+    const firstSourcePage = await client.evaluate("document.querySelector('[data-rich-source-preview]').innerText");
+    await client.evaluate("document.querySelector('[data-rich-action=source-next]').click()");
+    await waitFor("document.querySelector('[data-rich-source-page]')?.textContent.startsWith('2 /')", 'next source works while busy');
+    assert(await client.evaluate("document.querySelector('[data-rich-source-preview]').innerText") !== firstSourcePage, 'source body changes with page');
+    await client.evaluate("document.querySelector('[data-rich-action=source-prev]').click()");
+    await waitFor("document.querySelector('[data-rich-source-page]')?.textContent.startsWith('1 /')", 'previous source works while busy');
+    assert(await client.evaluate("document.querySelector('[data-rich-source-preview]').innerText") === firstSourcePage, 'previous restores exact source page');
+    await capture('generation-stream-desktop.png');
+    await client.send('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:false});
+    await client.evaluate("document.querySelector('[data-rich-action=mobile-source]').click()");
+    assert(await client.evaluate("!document.querySelector('.knowledge-rich-source-pane').hasAttribute('data-mobile-hidden')"), 'mobile source accessible during generation');
+    await client.evaluate("document.querySelector('[data-rich-action=mobile-wiki]').click()");
+    assert(await client.evaluate("document.querySelector('dialog[open]').scrollWidth <= document.querySelector('dialog[open]').clientWidth + 1"), 'streaming transcript fits mobile');
+    await capture('generation-stream-mobile.png');
+    await client.send('Emulation.setDeviceMetricsOverride', {width:1488,height:1058,deviceScaleFactor:1,mobile:false});
+    releaseLongRequest(); releaseLongRequest = null;
     await waitFor("document.querySelectorAll('[data-rich-item]').length > 2", 'long paste model-planned bundle', 60000);
     await waitFor("Boolean(document.querySelector('[data-rich-preview]')?.innerText.trim())", 'long Wiki rendered');
+    assert(await client.evaluate("Boolean(document.querySelector('[data-rich-activity-details]:not([open])'))"), 'completed transcript folds above rendered Wiki');
+    await client.evaluate("document.querySelector('[data-rich-activity-details] summary').click()");
+    assert(await client.evaluate("Boolean(document.querySelector('[data-rich-activity-details][open] .knowledge-generation-turn'))"), 'completed requests remain inspectable');
+    await client.evaluate("(() => {document.querySelector('[data-rich-activity-details] summary').click(); const scope = document.querySelector('[data-rich-source-scope]'); scope.value = 'all'; scope.dispatchEvent(new Event('change',{bubbles:true}));})()");
+    await waitFor("Boolean(document.querySelector('[data-rich-action=source-next]:not(:disabled)'))", 'all original pagination after generation');
+    await client.evaluate("document.querySelector('[data-rich-action=source-next]').click()");
+    await waitFor("document.querySelector('[data-rich-source-page]')?.textContent.startsWith('2 /')", 'next original after completion');
+    await client.evaluate("document.querySelector('[data-rich-action=source-prev]').click()");
+    await waitFor("document.querySelector('[data-rich-source-page]')?.textContent.startsWith('1 /')", 'previous original after completion');
+    await client.evaluate("(() => {const scope = document.querySelector('[data-rich-source-scope]'); scope.value = 'item'; scope.dispatchEvent(new Event('change',{bubbles:true}));})()");
     const longSession = await client.evaluate("window.appApi.knowledgeListImports().then(rows => window.appApi.knowledgeReview({sessionId:rows[0].id}))");
     const plannedPages = composition.plans.get('시스템 운영 매뉴얼');
     assert(plannedPages.length === 3 && longSession.draft.items.length === plannedPages.length, 'Wiki count follows the model plan');
@@ -486,6 +537,7 @@ async function main() {
     const savedLongSource = await client.evaluate("window.appApi.wikiGetDoc({id:" + JSON.stringify(longSession.sourceDocId) + "})");
     assert(savedLongSource.body_markdown.trim() === longText.trim(), 'original long paste remains intact');
     assert(longSession.draft.generationOptions.mode === 'auto', 'text flow requests automatic generation');
+    assert(narrowedLongBoundary,'long source boundary context is reduced within the request budget');
     assert(await client.evaluate("document.querySelector('.knowledge-rich-wiki-index').getBoundingClientRect().right <= document.querySelector('.knowledge-rich-source-pane').getBoundingClientRect().left"), 'Wiki list sits left of original and Wiki comparison');
     await capture('auto-wiki-review-desktop.png');
     await client.evaluate("document.querySelector('[data-theme-toggle]').click()");
@@ -524,6 +576,7 @@ async function main() {
     console.error(stderr);
     throw error;
   } finally {
+    releaseLongRequest?.();
     client?.close();
     if (child.exitCode === null) {
       if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {windowsHide: true, stdio: 'ignore'});

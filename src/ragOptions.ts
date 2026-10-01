@@ -119,7 +119,13 @@ function normalizeRagSettings(raw: any = {}) {
   };
 }
 
+function resolveRagDocTopK(value, settings: any = {}) {
+  const raw = Number(value);
+  return clampInt(Number.isFinite(raw) && raw > 0 ? raw : settings.docTopKDefault || 20, 20, 1, 100);
+}
+
 module.exports = {
+  resolveRagDocTopK,
   MAX_CONTEXT_BUDGET_CHARS,
   MIN_UPSTREAM_MAX_BYTES,
   MAX_UPSTREAM_MAX_BYTES,

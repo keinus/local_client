@@ -1,7 +1,8 @@
 const {LIMITS,fail,hash,boundedText,checkAbort,managedImages} = require('./contracts');
 const {sliceBlocks} = require('./documentIr');
 const {sourceRanges,validateSourceRanges,ordinalRanges} = require('./sourceRanges');
-const {chatCompletion,buildChatBody,extractJson} = require('../llmClient');
+const {buildChatBody,extractJson} = require('../llmClient');
+const {generationCompletion} = require('./generationActivity');
 const {resolveOpenAiModelProfile} = require('../openAiModelProfile');
 const {loadPrompt} = require('../promptResources');
 const {compositionSchema} = require('./compositionSchema');
@@ -49,7 +50,7 @@ function validateCompositionPlan(value, ir, imageIds = []) {
   return {pages,excludedSources,imageIds:value.imageIds,documentContext:{text:boundedText(contextText,6000,'document_context'),evidence:context.evidence}};
 }
 
-async function composeWikis({body,ir,runtime,title='',maxChars=40000,signal,checkpoint,onProgress,budget={used:0},imageMode='auto',analyzeSelectedImages,sourceFormat='markdown'}: any) {
+async function composeWikis({body,ir,runtime,title='',maxChars=40000,signal,checkpoint,onProgress,onActivity,budget={used:0},imageMode='auto',analyzeSelectedImages,sourceFormat='markdown'}: any) {
   if (!runtime?.model || !runtime?.baseUrl) fail('knowledge_llm_not_configured');
   const profile = resolveOpenAiModelProfile(runtime.model,runtime.modelMeta,runtime.modelOverrides);
   const outputTokens = Math.min(12000,profile.limit.output || 12000,Math.max(1024,Math.floor((profile.limit.context || 8192)/3)));
@@ -79,7 +80,11 @@ async function composeWikis({body,ir,runtime,title='',maxChars=40000,signal,chec
     const cached = checkpoint?.get('compose:'+key,inputHash);
     let correction = '', previousOutput = '';
     if (cached) {
-      try {return validate(cached.value);}
+      try {
+        const value = validate(cached.value);
+        onActivity?.({type:'note',phase,content:'검증을 마친 저장 결과를 재사용합니다. (' + key + ')'});
+        return value;
+      }
       catch (error) {
         correction=String(error.message || error.code).slice(0,1000);
         const raw=JSON.stringify(cached.value);
@@ -94,16 +99,29 @@ async function composeWikis({body,ir,runtime,title='',maxChars=40000,signal,chec
       const requestBody = buildChatBody({runtime,temperature:0.1,includeDefaultExtraBody:false,responseFormat,
         messages:[{role:'system',content:prompts[kind]},{role:'user',content:JSON.stringify(payload)+(correction?'\nCorrect the previous invalid result: '+correction+(previousOutput?'\nPrevious invalid output:\n'+previousOutput:''):'')}],
         extraBody:{...reasoningOptions,...(profile.maxOutputTokensParam === 'omit' ? {} : {[profile.maxOutputTokensParam === 'max_completion_tokens'?'max_completion_tokens':'max_tokens']:outputTokens})}});
-      const result = await chatCompletion({runtime:{...runtime,overallTimeoutMs:600000},body:requestBody,signal,fetchImpl:runtime.fetchImpl,reasoningAsContent:false,timeoutCode:'knowledge_llm_timeout'});
+      const result = await generationCompletion({runtime:{...runtime,overallTimeoutMs:600000},body:requestBody,signal,fetchImpl:runtime.fetchImpl,reasoningAsContent:false,timeoutCode:'knowledge_llm_timeout'},
+        {onActivity,phase,attempt:attempt+1}).catch((error) => {
+          // Local preflight limits need the same bounded split/replan path as
+          // HTTP 413; otherwise a long source fails before reaching the server.
+          if (['context_window_input_too_large','upstream_input_too_large'].includes(error.code)) fail('knowledge_composition_context');
+          throw error;
+        });
       checkAbort(signal);
       if (!result.completion.ok) {
         const status = result.completion.status, message = String(result.completion.errorText || '');
         if ([400,422].includes(status) && responseFormat && /response_format|json.?mode|json_schema|structured.output/i.test(message)) {
+          onActivity?.({type:'note',phase,content:'서버가 응답 형식을 지원하지 않아 호환 형식으로 다시 요청합니다. 결과 검증은 그대로 유지합니다.'});
           responseFormatMode=responseFormatMode==='schema' ? 'json' : 'none';continue;
         }
-        if ([400,422].includes(status) && Object.keys(reasoningOptions).length && /reasoning|thinking|think.*support/i.test(message)) {reasoningOptions={};continue;}
+        if ([400,422].includes(status) && Object.keys(reasoningOptions).length && /reasoning|thinking|think.*support/i.test(message)) {
+          onActivity?.({type:'note',phase,content:'서버가 reasoning 설정을 지원하지 않아 해당 옵션 없이 다시 요청합니다.'});
+          reasoningOptions={};continue;
+        }
         if (status === 413 || [400,422].includes(status) && /context.{0,30}(length|window|limit)|maximum.{0,20}(context|token)|too many tokens|request.{0,15}too large/i.test(message)) fail('knowledge_composition_context');
-        if ([408,429,500,502,503,504].includes(status) && attempt<3) continue;
+        if ([408,429,500,502,503,504].includes(status) && attempt<3) {
+          onActivity?.({type:'note',phase,content:'일시적인 서버 오류로 다시 요청합니다. (HTTP ' + status + ')'});
+          continue;
+        }
         fail('knowledge_llm_http_'+status);
       }
       try {
@@ -118,6 +136,7 @@ async function composeWikis({body,ir,runtime,title='',maxChars=40000,signal,chec
         usage.push(result.completion.usage || null); audit.push({step:key,phase});
         return value;
       } catch (error) {
+        onActivity?.({type:'note',phase,content:attempt===3 ? '응답 검증에 실패해 생성을 중단합니다. 원문과 완료한 단계는 보관됩니다.' : '응답 형식·원문 근거 검증에 실패해 수정 요청을 보냅니다. (' + (attempt+2) + '/4)'});
         correction = String(error.message || error.code).slice(0,1000);
         const raw=String(result.completion.content || '');
         previousOutput=bytes(payload)+Buffer.byteLength(raw)+Buffer.byteLength(prompts[kind])+2000<inputBytes ? raw : '';
@@ -146,11 +165,32 @@ async function composeWikis({body,ir,runtime,title='',maxChars=40000,signal,chec
         },'원문 읽기'));
       } catch (error) {
         if (error.code!=='knowledge_composition_context' || part.length===1) throw error;
+        onActivity?.({type:'note',phase:'원문 읽기',content:'모델 입력 한도를 넘어 원문을 더 작은 구간으로 나눠 다시 읽습니다.'});
         inputBytes = Math.max(4000,Math.floor(inputBytes/2));
         notes.push(...await readParts(part,key));
       }
     }
     return notes;
+  }
+  async function reviewBoundary(key,kind,payload,rows,at,validate,phase) {
+    let evidence=rows;
+    const shrink=() => {
+      if (evidence.length<=2) fail('knowledge_composition_context');
+      // Preserve the blocks immediately on both sides. A fixed neighborhood
+      // of long paragraphs can exceed the request budget even after planning.
+      const distance=([ordinal]) => Math.min(Math.abs(ordinal-at),Math.abs(ordinal-at+1));
+      evidence=evidence.slice().sort((a,b)=>distance(a)-distance(b))
+        .slice(0,Math.max(2,Math.floor(evidence.length/2))).sort((a,b)=>a[0]-b[0]);
+      onActivity?.({type:'note',phase,content:'경계 양쪽 원문은 유지하고 주변 문맥을 줄여 입력 한도에 맞춥니다.'});
+    };
+    while (true) {
+      while (!fits({...payload,boundaryEvidence:evidence},kind)) shrink();
+      try {return await request(key,kind,{...payload,boundaryEvidence:evidence},value=>validate(value,evidence),phase);}
+      catch (error) {
+        if (error.code!=='knowledge_composition_context') throw error;
+        shrink();
+      }
+    }
   }
   let source: any = {blocks};
   const context = {title,totalBlocks:ir.blocks.length,maxWikiChars:maxChars,images,imageInterpretation:imageMode==='auto'};
@@ -194,6 +234,7 @@ async function composeWikis({body,ir,runtime,title='',maxChars=40000,signal,chec
   try {plan=await request('plan','plan',{...context,source},validatePlan,'Wiki 구성 계획');}
   catch (error) {
     if (error.code!=='knowledge_composition_context') throw error;
+    onActivity?.({type:'note',phase:'Wiki 구성 계획',content:'모델 입력 한도를 넘어 원문을 구간별로 읽은 뒤 구성을 다시 계획합니다.'});
     inputBytes=Math.max(4000,Math.floor(inputBytes/2));
     source={readings:await readParts(blocks,'read')};
     await fitPlanSource();
@@ -210,7 +251,7 @@ async function composeWikis({body,ir,runtime,title='',maxChars=40000,signal,chec
     if (at===undefined) break;
     const boundaryEvidence=blocks.slice(Math.max(0,at-16),Math.min(blocks.length,at+24));
     const previousPlan={pages:plan.pages,excludedSources:plan.excludedSources,imageIds:plan.imageIds,documentContext:plan.documentContext};
-    plan=await request('plan-boundary-'+at,'plan',{...context,previousPlan,boundariesToReview:[at],boundaryEvidence},(value) => {
+    plan=await reviewBoundary('plan-boundary-'+at,'plan',{...context,previousPlan,boundariesToReview:[at]},boundaryEvidence,at,(value,boundaryEvidence) => {
       const corrected=validateRevisedPlan(value,plan), review=value.boundaryReviews?.[0];
       if (value.boundaryReviews?.length!==1 || review?.at!==at || !['keep','move'].includes(review.decision) || !String(review.reason || '').trim()) fail('knowledge_boundary_review_required',
         'Return boundaryReviews with at='+at+', decision, reason and evidence [{sourceBlock,quote}] from both sides. Preserve the full corrected plan.');
@@ -262,8 +303,8 @@ async function composeWikis({body,ir,runtime,title='',maxChars=40000,signal,chec
         .find(at => originals.some(([ordinal]) => ordinal===at-1) && !reviewedSectionBoundaries.has(boundaryKey(outline.sections,at)));
       if (at===undefined) break;
       const boundaryEvidence=originals.filter(([ordinal]) => ordinal>=at-12 && ordinal<=at+16);
-      outline=await request('outline-review-'+index+'-'+at,'outline',
-        {sourceTitle:title,wiki:page,blockSizes,maxSectionSourceBytes,previousOutline:{sections:outline.sections},boundariesToReview:[at],boundaryEvidence},value => {
+      outline=await reviewBoundary('outline-review-'+index+'-'+at,'outline',
+        {sourceTitle:title,wiki:page,blockSizes,maxSectionSourceBytes,previousOutline:{sections:outline.sections},boundariesToReview:[at]},boundaryEvidence,at,(value,boundaryEvidence) => {
           const corrected=validateOutline(value),review=value.boundaryReviews?.[0];
           if (value.boundaryReviews?.length!==1 || review?.at!==at || !['keep','move'].includes(review.decision) || !String(review.reason || '').trim()) fail('knowledge_boundary_review_required');
           if (review.decision==='move' && sameBoundaryGroups(outline.sections,corrected.sections,at)) fail('knowledge_boundary_not_moved');

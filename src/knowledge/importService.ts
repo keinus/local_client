@@ -6,6 +6,7 @@ const { putBlob, readBlob, objectPath, addRef, readyBlob, previewAsset, listAsse
 const { documentIr, sliceBlocks } = require('./documentIr');
 const { semanticSplitPlan } = require('./semanticSplitPlanner');
 const { composeWikis } = require('./wikiComposer');
+const { createGenerationActivity } = require('./generationActivity');
 const { sourceRanges, sourceText } = require('./sourceRanges');
 const { AUTO_WIKI_TARGET_TOKENS, automaticWikiSizing } = require('./autoWikiPolicy');
 const { analyzeImages, withImageDescriptions, planningDescriptions, fitGeneratedSections } = require('./imageAnalysis');
@@ -34,6 +35,10 @@ async function createImportService(root, config: any = {}, dependencies: any = {
   }).immediate();
   const controllers = new Map<string, AbortController>();
   const progress = new Map();
+  const activity = new Map();
+  function savedActivity(sessionId) {
+    return json(db.prepare("SELECT result_json FROM wiki_import_steps WHERE session_id=? AND step_key='generation-activity' AND input_hash='v1'").get(sessionId)?.result_json);
+  }
   const maxChars = Math.max(1000, Math.min(200000, Number(config.wiki?.maxWikiPageChars || config.maxWikiPageChars || 40000)));
   const imageRequestBytes = Number((config.wiki || config).imageAnalysisMaxRequestBytes || 4 * 1024 * 1024);
   const importIr = (body) => documentIr(body, {splitLongProse:true,maxBytes:AUTO_WIKI_TARGET_TOKENS * 3,maxChars});
@@ -81,14 +86,15 @@ async function createImportService(root, config: any = {}, dependencies: any = {
     if (keys.some((key) => !allowed.includes(key))) fail('knowledge_invalid_session_patch');
     db.prepare('UPDATE wiki_import_sessions SET ' + keys.map((key) => key + '=?').join(',') + ',updated_at=? WHERE id=?').run(...keys.map((key) => patch[key]), now(), sessionId);
   }
-  function publicSession(sessionId) {
+  function publicSession(sessionId, includeActivity = true, summaryOnly = false) {
     const session = row(sessionId);
-    const draft = json(session.draft_json, {});
+    const draft = summaryOnly ? undefined : json(session.draft_json, {});
     return {
       id: session.id, title: json(session.input_json, {}).title, state: session.state, phase: session.phase,
       original: json(session.input_json, {}).root, collectionPath: json(session.input_json, {}).collectionPath || '',
       revision: session.revision, sourceDocId: session.source_doc_id, snapshotId: session.snapshot_id, changeSetId: session.change_set_id,
       draft, error: session.error_code, receipt: json(session.receipt_json, {}), progress: progress.get(session.id) || null,
+      ...(includeActivity ? {activity: activity.get(session.id)?.snapshot() || savedActivity(session.id)} : {}),
       updatedAt: session.updated_at
     };
   }
@@ -227,7 +233,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
       const code = controller.signal.aborted ? 'knowledge_canceled' : String(error.code || error.message || '').split(':')[0];
       if (!stopped) transaction(() => update(sessionId, {state: controller.signal.aborted ? 'canceled' : 'paused', error_code: /^knowledge_[a-z0-9_]+$/.test(code) ? code : 'knowledge_operation_failed'}));
       throw error;
-    } finally { controllers.delete(sessionId); progress.delete(sessionId); }
+    } finally { controllers.delete(sessionId); progress.delete(sessionId); activity.delete(sessionId); }
   }
   async function extract(input) {
     const session = row(input.sessionId);
@@ -333,12 +339,16 @@ async function createImportService(root, config: any = {}, dependencies: any = {
       const generationOptions = {mode,granularity:mode === 'auto' ? 'standard' : input.granularity || 'standard',imageMode};
       transaction(() => update(session.id,{draft_json:JSON.stringify({...json(row(session.id).draft_json,{}),generationOptions})}));
       const budget = {used:0};
+      const journal = createGenerationActivity(savedActivity(session.id), (value) => transaction(() =>
+        db.prepare('INSERT OR REPLACE INTO wiki_import_steps VALUES(?,?,?,?,?)').run(session.id,'generation-activity','v1',JSON.stringify(value),now())));
+      activity.set(session.id,journal);
+      const onActivity = journal.record;
       const checkpoint = {
           get: (key, digest) => json(db.prepare('SELECT result_json FROM wiki_import_steps WHERE session_id=? AND step_key=? AND input_hash=?').get(session.id, key, digest)?.result_json),
           put: (key, digest, value) => transaction(() => db.prepare('INSERT OR REPLACE INTO wiki_import_steps VALUES(?,?,?,?,?)').run(session.id, key, digest, JSON.stringify(value), now()))
       };
       const analyzeSelectedImages = (occurrenceIds = undefined) => analyzeImages({
-        body,runtime,sourceContext:context,checkpoint,signal,budget,maxRequestBytes:imageRequestBytes,occurrenceIds,
+        body,runtime,sourceContext:context,checkpoint,signal,budget,maxRequestBytes:imageRequestBytes,occurrenceIds,onActivity,
         onProgress:(value) => progress.set(session.id,value),
         getImage:async (image) => {
           authorizeAsset(db,{sessionId:session.id},image.blobId);
@@ -350,14 +360,14 @@ async function createImportService(root, config: any = {}, dependencies: any = {
           } finally {removeParsed(outputDir);}
         }
       });
-      const composition = mode === 'auto' ? await composeWikis({body,ir,runtime,title:source.title,maxChars,signal,checkpoint,budget,imageMode,
+      const composition = mode === 'auto' ? await composeWikis({body,ir,runtime,title:source.title,maxChars,signal,checkpoint,budget,imageMode,onActivity,
         sourceFormat:String(json(snapshot.extraction_json,{}).parserVersion || '').startsWith('pdfjs-') ? 'pdf-native' : 'markdown',
         analyzeSelectedImages,onProgress:(value) => progress.set(session.id,value)}) : null;
       const imageAnalysis = composition ? composition.imageAnalysis : imageMode === 'auto' && mode !== 'structure' ? await analyzeSelectedImages() : [];
       const generated = withImageDescriptions(body,ir,imageAnalysis);
       const planning = withImageDescriptions(body,ir,planningDescriptions(imageAnalysis));
       const result = composition || await semanticSplitPlan({
-        body:planning.body, ir:planning.ir, runtime, maxChars, mode, granularity: generationOptions.granularity, signal,budget,checkpoint,
+        body:planning.body, ir:planning.ir, runtime, maxChars, mode, granularity: generationOptions.granularity, signal,budget,checkpoint,onActivity,
         onProgress: (value) => progress.set(session.id, value)
       });
       checkAbort(signal);
@@ -379,6 +389,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
       };
       const coverage = validateDraft(draft, body, ir, maxChars);
       if (!coverage.valid && coverage.issues.some((issue) => !['image_analysis_confirmation_required','composition_confirmation_required'].includes(issue.code))) fail('knowledge_draft_coverage');
+      onActivity({type:'note',phase:'초안 검증 완료',content:sections.length + '개 Wiki 초안의 원문 범위와 저장 조건을 검증했습니다. 원문과 비교한 뒤 저장하세요.'});
       return transaction(() => {
         const current = row(session.id);
         if (current.cancel_requested) fail('knowledge_canceled');
@@ -600,9 +611,9 @@ async function createImportService(root, config: any = {}, dependencies: any = {
   }
   return {
     create, createFromSource, extract, resolveImage, saveSource, plan, review, patchDraft, apply, cancel, resume, discard, sourcePreview, updateAsset,
-    get: (input) => publicSession(input.sessionId),
+    get: (input) => publicSession(input.sessionId,true,input.progressOnly === true),
     list: () => db.prepare("SELECT id FROM wiki_import_sessions WHERE state!='discarded' ORDER BY updated_at DESC LIMIT 100").all().map((value) => {
-      const session = publicSession(value.id); delete session.draft; return session;
+      const session = publicSession(value.id,false,true); delete session.draft; return session;
     }),
     previewAsset: (input) => previewAsset(root, db, input.owner, input.blobId),
     exportArchive: (input) => require('./kbArchiveV3').exportArchive(root, input, config),

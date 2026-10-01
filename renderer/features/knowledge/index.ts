@@ -12,6 +12,7 @@ const { createKnowledgeCatalog } = require('./catalog');
 const { createKnowledgeView } = require('./view');
 const { createKnowledgeController } = require('./controller');
 const { bindKnowledgeEvents } = require('./events');
+const { createKnowledgeRagSearch } = require('./rag-search');
 
 const KNOWLEDGE_TAB_DEFS = Object.freeze([
   { id: 'wiki', label: 'Wiki' },
@@ -179,7 +180,27 @@ function createKnowledgeFeature(dependencies: any = {}) {
     library
   });
 
+  const ragSearch = createKnowledgeRagSearch({
+    state,
+    getAppApi: dependencies.getAppApi,
+    callbacks: {
+      render: () => view.renderWorkbench(),
+      beforeSearch: () => {
+        if (['edit', 'create'].includes(state.wikiEditorMode)) {
+          if (!editor.confirmNavigation('', { force: true })) return false;
+          editor.clearEditorMode();
+        }
+        return true;
+      },
+      openDocument: (path) => {
+        library.captureCatalogReturnState({ focusedPath: path });
+        controller.openDocument(path);
+      }
+    }
+  });
+
   view = createKnowledgeView({
+    ragSearch,
     editorFind,
     state,
     esc: dependencies.esc,
@@ -242,6 +263,7 @@ function createKnowledgeFeature(dependencies: any = {}) {
   });
 
   function bindKnowledgeFeatureEvents() {
+    ragSearch.bind(document.getElementById('view-knowledge'));
     richImport.bind(document.getElementById('view-knowledge'));
     assetLibrary.bind(document.getElementById('view-knowledge'));
     editorFind.bind(document.getElementById('view-knowledge'));

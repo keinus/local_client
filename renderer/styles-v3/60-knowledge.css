@@ -7204,9 +7204,66 @@ Shared tokens, primitives and Markdown remain in their shared modules. */
 }
 
 #view-knowledge .knowledge-global-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   width: min(100%, 760px);
   justify-self: stretch;
 }
+
+#view-knowledge .knowledge-global-search > .field {
+  flex: 1;
+  min-width: 0;
+}
+
+#view-knowledge .knowledge-search-options {
+  position: relative;
+  flex: none;
+  font-size: 12px;
+}
+
+#view-knowledge .knowledge-search-options > summary {
+  cursor: pointer;
+  white-space: nowrap;
+  padding: 8px 4px;
+}
+
+#view-knowledge .knowledge-search-options > label {
+  position: absolute;
+  right: 0;
+  top: 100%;
+  z-index: 20;
+  display: grid;
+  gap: 8px;
+  width: 190px;
+  padding: 14px;
+  border: 1px solid var(--knowledge-line-strong);
+  border-radius: 8px;
+  background: var(--knowledge-reader);
+  box-shadow: 0 6px 20px #0002;
+}
+
+#view-knowledge .knowledge-rag-results {
+  height: 100%;
+  overflow: auto;
+  padding: 20px;
+  color: var(--knowledge-text);
+  background: var(--knowledge-reader);
+  overflow-wrap: anywhere;
+}
+
+#view-knowledge .knowledge-rag-results h2 { margin: 0 0 8px; font-size: 18px; }
+#view-knowledge .knowledge-rag-results header > p { color: var(--knowledge-text-muted); font-size: 12px; }
+#view-knowledge .knowledge-rag-query { white-space: pre-wrap; }
+#view-knowledge .knowledge-rag-list { margin: 18px 0; padding-left: 28px; }
+#view-knowledge .knowledge-rag-list > li { padding: 14px 4px; border-bottom: 1px solid var(--knowledge-line); }
+#view-knowledge .knowledge-rag-result-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; }
+#view-knowledge .knowledge-rag-result-heading button { text-align: left; white-space: normal; }
+#view-knowledge .knowledge-rag-source { color: var(--knowledge-text-muted); font-size: 12px; }
+#view-knowledge .knowledge-rag-excerpt { font-size: 13px; line-height: 1.7; }
+#view-knowledge .knowledge-rag-list summary { cursor: pointer; font-size: 12px; }
+#view-knowledge .knowledge-rag-list pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+#view-knowledge .knowledge-rag-pagination { display: flex; justify-content: center; align-items: center; gap: 14px; padding: 12px 0; }
 
 #view-knowledge .knowledge-global-search input {
   width: 100%;
@@ -9327,6 +9384,80 @@ application's existing surface/color tokens. */
   background: var(--v3-accent);
   margin-bottom: 28px;
   animation: knowledge-import-pulse 1.6s ease-in-out infinite;
+}
+
+.knowledge-generation-activity {
+  margin: 0 0 20px;
+  border: 1px solid var(--v3-line);
+  border-radius: 10px;
+  padding: 12px;
+  min-width: 0;
+}
+
+.knowledge-rich-progress:has(+ [data-rich-activity] > *) {
+  padding: 12px 0 20px;
+  align-items: flex-start;
+  text-align: left;
+}
+
+.knowledge-rich-progress:has(+ [data-rich-activity] > *) h3 {
+  font-size: 14px;
+  margin: 4px 0;
+}
+
+.knowledge-rich-progress:has(+ [data-rich-activity] > *) p {
+  margin: 4px 0;
+}
+
+.knowledge-rich-progress:has(+ [data-rich-activity] > *) .knowledge-rich-pulse {
+  width: 40px;
+  margin-bottom: 8px;
+}
+
+.knowledge-generation-activity summary {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+
+.knowledge-generation-activity summary small {
+  color: var(--v3-text-soft);
+  margin-left: 8px;
+}
+
+.knowledge-generation-current, .knowledge-generation-note {
+  color: var(--v3-text-soft);
+  font-size: 12px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+.knowledge-generation-turn {
+  margin: 12px 0;
+}
+
+.knowledge-generation-message, .knowledge-generation-reasoning {
+  margin: 10px 0;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--v3-surface-soft);
+  border: 1px solid var(--v3-line);
+  min-width: 0;
+}
+
+.knowledge-generation-message.is-request {
+  margin-left: 20px;
+  border-left: 3px solid var(--v3-accent);
+}
+
+.knowledge-generation-activity pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 280px;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.6;
+  user-select: text;
 }
 
 @keyframes knowledge-import-pulse {

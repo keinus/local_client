@@ -1,6 +1,7 @@
 const { LIMITS, fail, hash, checkAbort, boundedText } = require('./contracts');
 const { sliceBlocks } = require('./documentIr');
-const { chatCompletion, buildChatBody } = require('../llmClient');
+const { buildChatBody } = require('../llmClient');
+const { generationCompletion } = require('./generationActivity');
 const { resolveOpenAiModelProfile } = require('../openAiModelProfile');
 const { loadPrompt } = require('../promptResources');
 
@@ -44,7 +45,7 @@ function structuralSections(body, ir, target, maxChars, range = {first: 0, last:
   if (sections.length > LIMITS.pages) fail('knowledge_page_count_limit');
   return sections;
 }
-async function semanticSplitPlan({ body, ir, runtime, granularity = 'standard', maxChars = 40000, mode = 'llm', signal, checkpoint, onProgress, budget }: any) {
+async function semanticSplitPlan({ body, ir, runtime, granularity = 'standard', maxChars = 40000, mode = 'llm', signal, checkpoint, onProgress, onActivity, budget }: any) {
   const target = ({coarse: 4800, standard: 2400, fine: 1200})[granularity];
   if (!target) fail('knowledge_invalid_granularity');
   if (mode === 'structure') return { sections: structuralSections(body, ir, target, maxChars), mode, model: '', calls: 0 };
@@ -93,6 +94,7 @@ async function semanticSplitPlan({ body, ir, runtime, granularity = 'standard', 
     const cached = checkpoint?.get(window.id, inputHash);
     if (cached) {
       const result = validateSections(cached.plan, window, body, ir, maxChars);
+      onActivity?.({type:'note',phase,content:'검증을 마친 분할 결과를 재사용합니다.'});
       warnings.push(...(cached.warnings || (cached.warning ? [cached.warning] : [])));
       return result;
     }
@@ -108,6 +110,7 @@ async function semanticSplitPlan({ body, ir, runtime, granularity = 'standard', 
       return validated;
     }
     function recoverPartition(code) {
+      onActivity?.({type:'note',phase,content:originalSections ? '경계 재검토에 실패해 앞서 검증한 분할을 유지합니다.' : '분할 응답을 검증할 수 없어 원문 구조로 나눕니다. 원문은 모두 보존합니다.'});
       // Only partition validation failures reach here. Auth, transport, cancel,
       // resource limits and corrupt source errors must retain their own errors.
       const partition = originalSections || structuralSections(body, ir, target, maxChars, window);
@@ -129,14 +132,15 @@ async function semanticSplitPlan({ body, ir, runtime, granularity = 'standard', 
           responseFormat,
           extraBody: {[profile.maxOutputTokensParam === 'max_completion_tokens' ? 'max_completion_tokens' : 'max_tokens']: 2048}
         });
-        const result = await chatCompletion({
+        const result = await generationCompletion({
           runtime: {...runtime, overallTimeoutMs: 600000}, body: requestBody, signal,
           fetchImpl: runtime.fetchImpl, reasoningAsContent: false, timeoutCode: 'knowledge_llm_timeout'
-        });
+        }, {onActivity,phase,attempt:attempt+1});
         if (!result.completion.ok) {
           if ([400,422].includes(result.completion.status) && responseFormat &&
               /response_format|json.?mode|structured.output/i.test(String(result.completion.errorText || ''))) {
             responseFormat = undefined;
+            onActivity?.({type:'note',phase,content:'응답 형식을 지원하지 않아 호환 형식으로 다시 요청합니다.'});
             continue;
           }
           const error: any = new Error('knowledge_llm_request');
@@ -156,7 +160,9 @@ async function semanticSplitPlan({ body, ir, runtime, granularity = 'standard', 
         usage.push(actualUsage); return validated;
       } catch (error) {
         checkAbort(signal);
+        if (['context_window_input_too_large','upstream_input_too_large'].includes(error.code)) error.contextLimit = true;
         if (error.contextLimit) {
+          onActivity?.({type:'note',phase,content:'모델 입력 한도를 넘어 구간 크기를 줄입니다.'});
           if (originalSections) return recoverPartition('knowledge_model_context');
           if (window.first === window.last) return recoverPartition('knowledge_model_context');
           const middle = Math.floor((window.first + window.last) / 2);
@@ -169,10 +175,12 @@ async function semanticSplitPlan({ body, ir, runtime, granularity = 'standard', 
         const code = String(error.code || error.message || '');
         if (/knowledge_(invalid_plan|plan_coverage|page_too_large|input_limit)/.test(code)) {
           if (invalid) return recoverPartition(code.split(':')[0]);
+          onActivity?.({type:'note',phase,content:'분할 검증에 실패해 원문 범위를 수정 요청합니다.'});
           invalid = code.split(':')[0]; continue;
         }
         const status = Number(error.status || 0);
         if (([408,429,500,502,503,504].includes(status) || /timeout|ECONNRESET|fetch failed/.test(code)) && transient++ < 2) {
+          onActivity?.({type:'note',phase,content:'일시적인 요청 오류로 잠시 후 다시 시도합니다.'});
           await new Promise<void>((resolve, reject) => {
             const abort = () => { clearTimeout(timer); reject(new Error('knowledge_canceled')); };
             const timer = setTimeout(() => { signal?.removeEventListener('abort', abort); resolve(); }, Math.min(4000, 500 * 2 ** transient));

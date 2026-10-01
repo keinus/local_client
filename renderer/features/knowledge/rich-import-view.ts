@@ -1,3 +1,5 @@
+const {renderGenerationActivity} = require('./generation-activity-view');
+
 function renderDocumentEntry(s) {
   const {esc} = s;
   const heading = s.inputMethod === 'url' ? '인터넷 문서 가져오기' : 'Word·텍스트 붙여넣기';
@@ -59,7 +61,7 @@ function renderImportWorkspace(s) {
     return `<section class="knowledge-rich-pane knowledge-rich-source-pane" aria-label="원문 Source" ${s.mobilePane !== 'source' ? 'data-mobile-hidden' : ''}>
       <div class="knowledge-rich-pane-header"><h3>원문 <span>Source</span></h3><div class="knowledge-rich-actions">
       ${reviewing ? `<select data-rich-source-scope aria-label="원문 표시 범위"><option value="item" ${s.sourceScope === 'item' ? 'selected' : ''}>연결된 원문</option><option value="all" ${s.sourceScope === 'all' ? 'selected' : ''}>전체 원문</option></select>` : '<span class="knowledge-rich-muted">변환된 원문</span>'}
-      ${total > 20000 ? `<span class="knowledge-rich-pagination">${button('source-prev','이전',`class="secondary" aria-label="이전 원문 구간" ${offset === 0 ? 'disabled' : ''}`)}<small>${Math.floor(offset/20000)+1} / ${Math.ceil(total/20000)}</small>${button('source-next','다음',`class="secondary" aria-label="다음 원문 구간" ${offset+20000 >= total ? 'disabled' : ''}`)}</span>` : ''}</div></div>
+      ${total > 20000 ? `<span class="knowledge-rich-pagination">${button('source-prev','이전',`class="secondary" aria-label="이전 원문 구간" ${offset === 0 || s.sourceBusy ? 'disabled' : ''}`)}<small data-rich-source-page>${Math.floor(offset/20000)+1} / ${Math.ceil(total/20000)}</small>${button('source-next','다음',`class="secondary" aria-label="다음 원문 구간" ${offset+20000 >= total || s.sourceBusy ? 'disabled' : ''}`)}</span>` : ''}</div></div>
       <div class="knowledge-rich-pane-scroll"><div class="knowledge-source-paper" data-rich-source-preview ${!reviewing ? 'data-rich-preview' : ''} aria-busy="${s.sourceBusy}"></div>
       ${s.sourceBusy ? '<p role="status">원문을 불러오고 있습니다…</p>' : !source ? button('retry-source','원문 다시 불러오기','class="secondary"') : ''}</div>
     </section>`;
@@ -81,6 +83,7 @@ function renderImportWorkspace(s) {
       ${extraction.source ? `<p class="knowledge-rich-source-url">출처: ${esc(extraction.source.requestedUrl)}</p>` : ''}
       ${warnings()}
       ${session.error ? `<p class="knowledge-rich-warning">${esc(s.readableError(session.error))}</p>` : ''}
+      <div data-rich-activity>${renderGenerationActivity(session.activity,false,Boolean(session.error))}</div>
       </div></section>`;
   }
   function warnings() {
@@ -99,6 +102,7 @@ function renderImportWorkspace(s) {
       <div class="knowledge-rich-pane-header"><h3>Wiki ${position + 1} / ${pages.length} <span class="${itemIssues.length ? 'knowledge-rich-review-needed' : ''}">${pageStatus(item)}</span></h3>
         <div class="knowledge-rich-methods" aria-label="Wiki 표시 방식">${button('preview','보기',`class="secondary" aria-pressed="${s.wikiView === 'preview'}"`)}${button('edit','편집',`class="secondary" aria-pressed="${s.wikiView === 'edit'}"`)}</div></div>
       <div class="knowledge-rich-pane-scroll">
+      <div data-rich-activity>${renderGenerationActivity(session.activity,false)}</div>
       <div class="knowledge-rich-document-meta"><h2 class="knowledge-rich-title-preview" ${s.wikiView !== 'preview' ? 'hidden' : ''}>${esc(item.title)}</h2><label ${s.wikiView === 'preview' ? 'hidden' : ''}>제목<input class="knowledge-rich-wiki-title" data-rich-field="title" value="${esc(item.title)}" aria-label="Wiki 제목"></label><div class="knowledge-rich-tags">${item.tags.map((tag) => `<span>${esc(tag)}</span>`).join('')}</div>
       <details class="knowledge-rich-details" ${s.metadataOpen ? 'open' : ''} data-rich-metadata><summary>문서 정보 · 분할 편집</summary>
         <label>태그<input data-rich-field="tags" value="${esc(item.tags.join(', '))}"></label><label>요약<input data-rich-field="summary" value="${esc(item.summary)}"></label>
@@ -114,7 +118,7 @@ function renderImportWorkspace(s) {
       </div></section>`;
   }
   function progress() {
-    return `<section class="knowledge-rich-pane" ${s.mobilePane === 'source' ? 'data-mobile-hidden' : ''}><div class="knowledge-rich-pane-header"><h3>${hasSource ? 'Wiki 생성 중' : '문서 가져오는 중'}</h3></div><div class="knowledge-rich-progress" role="status"><span class="knowledge-rich-pulse" aria-hidden="true"></span><h3>${hasSource ? '원문을 읽고 Wiki를 정리하고 있습니다' : '문서와 이미지를 가져오고 있습니다'}</h3><p data-rich-progress>${esc(s.downloadId ? '다운로드 준비' : s.progressLabel(session?.phase))}</p><p>${hasSource ? '완료하면 원문과 초안을 나란히 확인할 수 있습니다.' : '완료하면 원문을 확인하고 생성 방식을 선택하세요.'}</p></div></section>`;
+    return `<section class="knowledge-rich-pane" ${s.mobilePane === 'source' ? 'data-mobile-hidden' : ''}><div class="knowledge-rich-pane-header"><h3>${hasSource ? 'Wiki 생성 중' : '문서 가져오는 중'}</h3></div><div class="knowledge-rich-pane-scroll"><div class="knowledge-rich-progress"><span class="knowledge-rich-pulse" aria-hidden="true"></span><h3>${hasSource ? '원문을 읽고 Wiki를 정리하고 있습니다' : '문서와 이미지를 가져오고 있습니다'}</h3><p data-rich-progress role="status">${esc(s.downloadId ? '다운로드 준비' : session?.activity?.phase || s.progressLabel(session?.phase))}</p><p>${hasSource ? '완료하면 생성 과정을 접고 Wiki 초안을 표시합니다.' : '완료하면 원문을 확인하고 생성 방식을 선택하세요.'}</p></div><div data-rich-activity>${renderGenerationActivity(session?.activity,true)}</div></div></section>`;
   }
   function waiting() {
     return `<section class="knowledge-rich-pane"><div class="knowledge-rich-pane-header"><h3>문서 가져오기</h3></div><div class="knowledge-rich-progress"><h3>문서 가져오기를 이어서 진행하세요</h3><p>${session.error ? esc(s.readableError(session.error)) : '가져온 원문을 준비한 뒤 생성 방식을 설정할 수 있습니다.'}</p></div></section>`;
@@ -143,7 +147,7 @@ function renderImportWorkspace(s) {
   else {
     const list = reviewing ? `<aside class="knowledge-rich-wiki-index ${s.wikiListOpen ? 'is-open' : ''}" id="rich-wiki-index"><div class="knowledge-rich-index-heading"><strong>Wiki 목록</strong><small>원문 순서</small></div><nav class="knowledge-rich-wiki-list" aria-label="생성된 Wiki 목록">${pages.map((page,index) => `<button type="button" class="secondary" data-rich-item="${esc(page.id)}" aria-current="${page.id === item.id ? 'page' : 'false'}"><span class="knowledge-rich-page-number">${String(index+1).padStart(2,'0')}</span><span><strong>${esc(page.title)}</strong><small>${length(page)} · <span class="${pageStatus(page) === '확인 필요' ? 'knowledge-rich-review-needed' : ''}">${pageStatus(page)}</span></small></span></button>`).join('')}</nav><p>각 Wiki를 선택해 연결된 원문과 비교하세요.</p></aside>` : '';
     const summary = reviewing ? `<div class="knowledge-rich-batch-summary"><div><strong>${pages.length}개 Wiki 초안</strong><span>저장에 포함 ${included}개 · 확인 필요 ${pages.length - ready}개</span></div><div class="knowledge-rich-actions">${button('wiki-list','목록 ' + (position+1) + '/' + pages.length,`class="secondary knowledge-rich-list-toggle" aria-expanded="${s.wikiListOpen}" aria-controls="rich-wiki-index"`)}${button('wiki-prev','이전',`class="secondary" aria-label="이전 Wiki" ${position === 0 ? 'disabled' : ''}`)}${button('wiki-next','다음',`class="secondary" aria-label="다음 Wiki" ${position === pages.length-1 ? 'disabled' : ''}`)}</div></div>` : '';
-    const mobile = hasSource ? `<div class="knowledge-rich-mobile-tabs" aria-label="작업 영역">${button('mobile-source','원문',`class="secondary" aria-pressed="${s.mobilePane === 'source'}"`)}${button('mobile-wiki',reviewing ? 'Wiki 초안' : '생성 설정',`class="secondary" aria-pressed="${s.mobilePane !== 'source'}"`)}</div>` : '';
+    const mobile = hasSource ? `<div class="knowledge-rich-mobile-tabs" aria-label="작업 영역">${button('mobile-source','원문',`class="secondary" aria-pressed="${s.mobilePane === 'source'}"`)}${button('mobile-wiki',busy ? '생성 과정' : reviewing ? 'Wiki 초안' : '생성 설정',`class="secondary" aria-pressed="${s.mobilePane !== 'source'}"`)}</div>` : '';
     const workbench = `<div class="knowledge-rich-workbench" style="--rich-source-width:${s.paneRatio}%">${hasSource ? sourcePane() + '<div class="knowledge-rich-divider" data-rich-divider role="separator" tabindex="0" aria-label="원문과 Wiki 영역 너비" aria-orientation="vertical" aria-valuemin="30" aria-valuemax="70" aria-valuenow="' + s.paneRatio + '"></div>' : ''}${busy ? progress() : reviewing ? wikiPane() : hasSource ? settings() : waiting()}</div>`;
     content = reviewing ? summary + `<div class="knowledge-rich-review-shell">${list}<div class="knowledge-rich-review-main">${mobile}${workbench}</div></div>` : mobile + workbench;
   }

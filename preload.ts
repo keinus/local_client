@@ -151,6 +151,8 @@ contextBridge.exposeInMainWorld('appApi', {
   wikiRejectChangeSet: (payload) => ipcRenderer.invoke('wiki:reject-change-set', payload),
   wikiRunLint: (payload) => ipcRenderer.invoke('wiki:run-lint', payload),
   wikiSearch: (payload) => ipcRenderer.invoke('wiki:search', payload),
+  knowledgeRagSearch: (payload) => ipcRenderer.invoke('knowledge:rag-search', payload),
+  cancelKnowledgeRagSearch: (payload) => ipcRenderer.invoke('knowledge:cancel-rag-search', payload),
   wikiRelated: (payload) => ipcRenderer.invoke('wiki:related', payload),
   wikiQuery: (payload) => ipcRenderer.invoke('wiki:query', payload),
   wikiExportMarkdown: (payload) => ipcRenderer.invoke('wiki:export-markdown', payload),

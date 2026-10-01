@@ -675,7 +675,7 @@ const phase5DependencyContracts = [
   ['renderer/features/knowledge/events.ts', []],
   ['renderer/features/knowledge/index.ts', [
     './review', './layout', './library', './catalog', './tree', './editor', './import', './add-data',
-    './view', './controller', './events', './editor-find', './rich-import', './asset-library'
+    './view', './controller', './events', './editor-find', './rich-import', './asset-library', './rag-search'
   ]]
 ];
 

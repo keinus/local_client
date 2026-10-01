@@ -19,6 +19,7 @@ function createKnowledgeView(dependencies: any = {}) {
   const catalog = dependencies.catalog || {};
   const layout = dependencies.layout || {};
   const library = dependencies.library || {};
+  const ragSearch = dependencies.ragSearch;
   const callbacks = dependencies.callbacks || {};
   const WIKI_TAB_DEFS = dependencies.tabDefs || [];
   const WIKI_TABS = dependencies.tabs || new Set(WIKI_TAB_DEFS.map((tab) => tab.id));
@@ -911,7 +912,7 @@ function createKnowledgeView(dependencies: any = {}) {
         <div class="wiki-page-detail-layout">
           <main class="wiki-page-main">
             <div class="wiki-reader-content">
-              <button type="button" class="knowledge-reader-back" data-knowledge-back-catalog><span aria-hidden="true">←</span><span>${state.knowledgeNavKey === 'collection' ? `${esc(catalog.collectionLabel?.(state.knowledgeActiveCollectionPath, true) || '컬렉션')}으로` : '전체 지식으로'}</span></button>
+              <button type="button" class="knowledge-reader-back" data-knowledge-back-catalog><span aria-hidden="true">←</span><span>${ragSearch?.active() ? 'RAG 검색 결과로' : state.knowledgeNavKey === 'collection' ? `${esc(catalog.collectionLabel?.(state.knowledgeActiveCollectionPath, true) || '컬렉션')}으로` : '전체 지식으로'}</span></button>
               ${renderWikiReaderBreadcrumb(doc)}
               <header class="wiki-page-header">
                 <div class="wiki-page-title-block">
@@ -1409,17 +1410,22 @@ function createKnowledgeView(dependencies: any = {}) {
     const globalSearch = document.getElementById('knowledgeGlobalSearch');
     if (globalSearch) {
       const wiki = state.knowledgeTab === 'wiki';
-      const inputId = wiki ? 'wikiDocSearch' : 'wikiRawSearch';
+      const rag = wiki && ragSearch?.active();
+      const inputId = wiki ? (rag ? 'knowledgeRagQuery' : 'wikiDocSearch') : 'wikiRawSearch';
       // Keep the live input mounted through result loading and other workbench renders.
       if (!globalSearch.querySelector(`#${inputId}`)) {
         globalSearch.innerHTML = wiki
           ? `<label class="field">${icon('search', 'knowledge-global-search-icon')}<span class="sr-only">Knowledge Base 검색</span><input id="wikiDocSearch" data-wiki-search-input placeholder="지식 검색 · 제목, 내용, 태그 · Enter" enterkeyhint="search" role="combobox" aria-autocomplete="none" aria-controls="knowledgeCatalogTable" /></label>`
           : `<label class="field">${icon('search', 'knowledge-global-search-icon')}<span class="sr-only">Source 검색</span><input id="wikiRawSearch" placeholder="원본 검색 · 제목, 내용, 태그 · Enter" enterkeyhint="search" /></label>`;
+        if (wiki && ragSearch) {
+          if (rag) globalSearch.innerHTML = ragSearch.inputHtml();
+          globalSearch.insertAdjacentHTML('beforeend', ragSearch.optionsHtml());
+        }
       }
       const input = globalSearch.querySelector(`#${inputId}`);
-      const draft = String((wiki ? state.wikiDocSearchDraft : state.wikiRawSearchDraft) || '');
+      const draft = String((rag ? ragSearch.model().draft : wiki ? state.wikiDocSearchDraft : state.wikiRawSearchDraft) || '');
       if (input.value !== draft) input.value = draft;
-      if (wiki) {
+      if (wiki && !rag) {
         input.setAttribute('aria-activedescendant', state.wikiSearchActiveIndex >= 0 ? `wikiSearchResult-${state.wikiSearchActiveIndex}` : '');
         input.setAttribute('aria-expanded', String(Boolean(String(state.wikiDocSearch || '').trim()) && state.knowledgeSurface === 'catalog'));
       }
@@ -1444,7 +1450,7 @@ function createKnowledgeView(dependencies: any = {}) {
       setKnowledgeDetailHtml(detail, `<div class="knowledge-source-workspace"><aside id="knowledgeSourceExplorer">${renderSourceExplorer(rows, filterActive)}</aside><button type="button" class="knowledge-panel-resizer" data-knowledge-resizer="source" role="separator" aria-label="원본 탐색기 너비 조절" aria-controls="knowledgeSourceExplorer" aria-orientation="vertical" aria-valuemin="220" aria-valuemax="600" aria-valuenow="260" title="드래그 또는 방향키로 너비 조절 · 더블클릭으로 초기화"></button><section>${sourceDetail}</section></div>`);
     } else {
       const filterActive = tree.filterModeActive('wiki');
-      if (filterActive && !state.wikiLibraryLoading) callbacks.ensureFilterDocs('wiki');
+      if (!ragSearch?.active() && filterActive && !state.wikiLibraryLoading) callbacks.ensureFilterDocs('wiki');
       const rows = tree.filteredPages();
       const systemPath = String(state.wikiEditingPath || state.wikiSelectedPath || '');
       const specialEditingDoc = ['schema.md', 'index.md', 'log.md'].includes(systemPath)
@@ -1469,8 +1475,8 @@ function createKnowledgeView(dependencies: any = {}) {
         if (selected) utility.innerHTML = renderWikiReaderUtility(selected);
       } else {
         state.knowledgeSurface = 'catalog';
-        setKnowledgeDetailHtml(detail, catalog.catalog?.(rows) || '');
-        utility.innerHTML = catalog.catalogUtility?.() || '';
+        setKnowledgeDetailHtml(detail, ragSearch?.active() ? ragSearch.render() : catalog.catalog?.(rows) || '');
+        utility.innerHTML = ragSearch?.active() ? '' : catalog.catalogUtility?.() || '';
       }
     }
 

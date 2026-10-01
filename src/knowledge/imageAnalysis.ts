@@ -1,6 +1,7 @@
 const {LIMITS, fail, hash, boundedText, checkAbort, managedImages} = require('./contracts');
 const {sliceBlocks} = require('./documentIr');
-const {buildChatBody, chatCompletion} = require('../llmClient');
+const {buildChatBody} = require('../llmClient');
+const {generationCompletion} = require('./generationActivity');
 const {resolveOpenAiModelProfile} = require('../openAiModelProfile');
 const {loadPrompt} = require('../promptResources');
 
@@ -22,7 +23,7 @@ function contextFor(body, image) {
 function explicitInputModalities(meta: any = {}) {
   return meta.inputModalities || meta.input_modalities || meta.raw?.architecture?.input_modalities || meta.modalities?.input;
 }
-async function analyzeImages({body, runtime, sourceContext, getImage, checkpoint, signal, onProgress, budget, maxRequestBytes, occurrenceIds}: any) {
+async function analyzeImages({body, runtime, sourceContext, getImage, checkpoint, signal, onProgress, onActivity, budget, maxRequestBytes, occurrenceIds}: any) {
   const images = managedImages(body).filter((image) => !occurrenceIds || occurrenceIds.includes(image.occurrenceId));
   if (!images.length) return [];
   if (!runtime?.baseUrl || !runtime?.model) fail('knowledge_llm_not_configured');
@@ -43,6 +44,7 @@ async function analyzeImages({body, runtime, sourceContext, getImage, checkpoint
     const cached = checkpoint.get(key,inputHash);
     if (cached) {
       results.push({...cached,result:validateImageAnalysis(cached.result,image.occurrenceId)});
+      onActivity?.({type:'note',phase:'이미지 설명 생성',content:'검증을 마친 이미지 설명을 재사용합니다.'});
       continue;
     }
     if (budget.used >= LIMITS.calls) fail('knowledge_call_budget_exhausted');
@@ -66,16 +68,19 @@ async function analyzeImages({body, runtime, sourceContext, getImage, checkpoint
       extraBody:{[profile.maxOutputTokensParam === 'max_completion_tokens' ? 'max_completion_tokens' : 'max_tokens']:outputTokens}});
       if (Buffer.byteLength(JSON.stringify(requestBody)) > maxRequestBytes) fail('knowledge_image_request_limit');
       try {
-        const out = await chatCompletion({runtime:{...runtime,maxBodyBytes:maxRequestBytes,overallTimeoutMs:180000},
-          body:requestBody,signal,fetchImpl:runtime.fetchImpl,reasoningAsContent:false,timeoutCode:'knowledge_image_analysis_timeout'});
+        const out = await generationCompletion({runtime:{...runtime,maxBodyBytes:maxRequestBytes,overallTimeoutMs:180000},
+          body:requestBody,signal,fetchImpl:runtime.fetchImpl,reasoningAsContent:false,timeoutCode:'knowledge_image_analysis_timeout'},
+          {onActivity,phase:'이미지 설명 생성',attempt:attempt+1});
         checkAbort(signal);
         if (!out.completion.ok) {
           const status = out.completion.status, detail = String(out.completion.errorText || '');
           if ([400,422].includes(status) && /response_format|json.?mode|structured.output/i.test(detail) && responseFormat) {
+            onActivity?.({type:'note',phase:'이미지 설명 생성',content:'응답 형식을 지원하지 않아 호환 형식으로 다시 요청합니다.'});
             responseFormat = undefined; continue;
           }
           if ([400,415,422].includes(status) && /image|vision|multimodal|content.*(array|list)/i.test(detail)) fail('knowledge_image_model_required');
           if ([408,429,500,502,503,504].includes(status) && attempt < 2) {
+            onActivity?.({type:'note',phase:'이미지 설명 생성',content:'일시적인 서버 오류로 이미지 분석을 다시 요청합니다.'});
             await new Promise<void>((resolve,reject) => {
               const abort = () => {clearTimeout(timer); reject(new Error('knowledge_canceled'));};
               const timer = setTimeout(() => {signal?.removeEventListener('abort',abort); resolve();},500*(attempt+1));
@@ -92,7 +97,10 @@ async function analyzeImages({body, runtime, sourceContext, getImage, checkpoint
           if (text.length > 40000 || /length|max_tokens|token_limit/.test(out.completion.finishReason || out.completion.finish_reason || '')) fail('knowledge_image_analysis_invalid');
           result = validateImageAnalysis(JSON.parse(text),image.occurrenceId);
         } catch {
-          if (attempt < 2) {lastInvalid = true; continue;}
+          if (attempt < 2) {
+            onActivity?.({type:'note',phase:'이미지 설명 생성',content:'이미지 설명 응답을 검증할 수 없어 수정 요청합니다.'});
+            lastInvalid = true; continue;
+          }
           fail('knowledge_image_analysis_invalid');
         }
         const record = {blobId:image.blobId,occurrenceId:image.occurrenceId,inputHash,model:runtime.model,promptVersion,

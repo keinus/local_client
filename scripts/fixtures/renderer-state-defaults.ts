@@ -214,6 +214,8 @@ const stateDefaults = {
   wikiSelectedPath: '',
   wikiDocSearch: '',
   wikiDocSearchDraft: '',
+  knowledgeSearchMode: 'normal',
+  knowledgeRagSearch: null,
   wikiSearchScope: 'all',
   wikiCategoryFilter: 'all',
   wikiSourceFilter: 'all',
