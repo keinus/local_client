@@ -260,6 +260,8 @@ Admin의 Semantic Vector 카드에서는 embedding을 명시적으로 미리 준
 
 ## Agentic runtime
 
+RAG가 켜져 있으면 Agentic도 새 사용자 질문마다 첫 모델 요청 전에 Chat과 같은 Wiki·읽기 전용 MCP 통합 검색을 실행합니다. `rag.docTopKDefault`와 서버별 `ragSearchEnabled`를 함께 적용하며, 여러 검색 구간을 첫 구간이나 2,200자로 잘라 버리지 않습니다. 검색 근거는 Chat과 같은 조립기로 모델의 컨텍스트 한도에 맞추고, 도구 실행 단계·승인 재개·내부 재시도에서는 같은 검색 결과를 재사용합니다. 추가 `rag_retrieve`도 같은 통합 검색을 사용합니다. `/misra`처럼 명시적으로 근거 경로를 제한한 명령은 해당 경로를 유지합니다.
+
 Agentic 실행 전에는 반드시 workspace 폴더를 선택해야 합니다. 선택된 폴더는 Private Agent의 `TERMINAL_CWD`/기본 `workdir`에 대응하며, renderer와 provider 요청은 절대 경로 대신 `workspace_id`를 사용합니다. Provider는 `metadata.agentic.enabled: true` 요청에서 `metadata.agentic.workspace_id`가 없거나 registry에 없으면 `agentic_workspace_required` 또는 `agentic_workspace_not_found`로 거부합니다.
 
 데스크톱 Agentic 실행은 Electron main process가 소유합니다. 시작과 승인 후 재개 IPC는 동기 검증을 마치면 즉시 `accepted` 상태를 반환하고, 진행 상황은 전용 `agentic:run-event` IPC 채널로 전달합니다. 따라서 데스크톱 RAG나 tool 실행을 기다리는 동안 embedded Provider를 향한 HTTP 요청을 열어 두지 않습니다. Renderer가 reload되거나 window가 다시 만들어져도 실행은 취소되지 않으며, 실행 중 snapshot과 event sequence를 다시 읽어 놓친 진행 상황을 복원합니다.

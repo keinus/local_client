@@ -31,7 +31,7 @@ function ragRequestState(body, modelProfile, ragConfig) {
   });
 }
 
-function fitRagBodyToContextWindow({ baseBody, docHits, modelProfile = {}, ragConfig = {}, trace = {}, reserveMessages = [] }: any) {
+function fitRagBodyToContextWindow({ baseBody, docHits, modelProfile = {}, ragConfig = {}, trace = {}, reserveMessages = [], fitsBody = null }: any) {
   const body = forwardChatBody(baseBody);
   const messages = Array.isArray(body.messages) ? body.messages : [];
   const withContext = (content) => ({
@@ -43,7 +43,8 @@ function fitRagBodyToContextWindow({ baseBody, docHits, modelProfile = {}, ragCo
     for (const message of reserveMessages) {
       estimatedBody.messages = injectAfterFirstSystem(estimatedBody.messages, message);
     }
-    return ragRequestState(estimatedBody, modelProfile, ragConfig);
+    const state = ragRequestState(estimatedBody, modelProfile, ragConfig);
+    return typeof fitsBody === 'function' ? { ...state, fits: state.fits && fitsBody(estimatedBody) } : state;
   };
   const baseState = stateFor('');
   // No byte/character quota: the configured document count bounds selection.

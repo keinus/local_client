@@ -93,7 +93,7 @@ async function startAgenticRagUpstream() {
 
     if (toolMessages.length === 0) {
       assert(Array.isArray(body.tools) && body.tools.some((tool) => tool.function?.name === 'rag_retrieve'), 'rag_retrieve tool missing');
-      assert(!messageText.includes('Deep Evidence Target'), 'provider pre-RAG should be skipped for agentic requests');
+      assert(messageText.includes('Deep Evidence Body'), 'Agentic must receive Chat RAG evidence before its first model request');
       res.end(JSON.stringify(completion({
         role: 'assistant',
         content: '',
@@ -236,6 +236,7 @@ async function main() {
     assert(runs.length === 1, 'agentic run was not stored');
     assert(runs[0].events.some((event) => event.tool === 'rag_retrieve'), 'stored trace missing rag_retrieve');
     assert(runs[0].events.some((event) => event.tool === 'wiki_get_doc'), 'stored trace missing wiki_get_doc');
+    assert(runs[0].events.filter((event) => event.type === 'rag_search_result').length === 1, 'initial RAG must run once per user turn');
     assert(runs[0].messages.some((message) => message.role === 'tool'), 'stored messages missing tool replay part');
 
     const registry = createAgenticToolRegistry({ dataRoot, wikiConfig, maxOutputChars: 100000, toolsets: 'rag' });
@@ -243,7 +244,7 @@ async function main() {
     const tailBody = String(tailRag.results?.[0]?.body || '');
     assert(tailRag.results?.[0]?.path === 'wiki/concepts/long-tail-rag-snippet.md', 'rag_retrieve should find long tail Wiki doc');
     assert(tailBody.includes(longTailMarker), 'rag_retrieve should return query-centered snippet for long Wiki docs');
-    assert(tailBody.length <= 2200, 'rag_retrieve query-centered snippet should stay compact');
+    assert(tailRag.ragTrace.requested_top_k === 5, 'rag_retrieve must respect requested document count');
 
     const disconnectController = new AbortController();
     const disconnectResponse = await fetch(`${baseUrl}/v1/chat/completions`, {

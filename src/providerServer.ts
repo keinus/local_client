@@ -3176,6 +3176,7 @@ function startProviderServer(options) {
             ragConfig: live.ragConfig,
             ragEnabled,
             temperature: body.temperature,
+            ragDocTopK: safeDocTopK,
             maxTokens: body.max_tokens,
             extraBody: require('./generationOptions').pickAgenticGenerationOptions(body),
             signal: requestSignal,

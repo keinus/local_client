@@ -1,5 +1,6 @@
 const { searchWikiDocs, getWikiDoc } = require('../../wikiStore');
 const { fetchWikiSearchChunks, readActiveWikiSearchManifest } = require('../../wikiSearchStore');
+const { retrieveAgenticRag } = require('../rag');
 
 function clampInt(value, fallback, min, max) {
   const n = Number(value);
@@ -292,31 +293,17 @@ function createWikiTools(options: any = {}) {
 
   return {
     rag_retrieve: {
-      spec: toolSpec('rag_retrieve', 'Search approved local Wiki/RAG knowledge and return compact evidence snippets with paths and titles. Use this for knowledge-base questions, not as a substitute for reading workspace source or Git evidence during code review.', {
+      spec: toolSpec('rag_retrieve', 'Search the same approved Wiki and enabled read-only MCP sources as Chat RAG. Returns all matched evidence chunks for the selected documents. Use for additional knowledge searches when the initial reference notes are insufficient; workspace code review still requires source or Git evidence.', {
         type: 'object',
         properties: {
           query: { type: 'string', description: 'The retrieval query.' },
-          topK: { type: 'integer', minimum: 1, maximum: 20, description: 'Maximum number of snippets.' }
+          topK: { type: 'integer', minimum: 1, maximum: 100, description: 'Maximum number of documents. Defaults to the Chat RAG setting.' }
         },
         required: ['query'],
         additionalProperties: false
       }),
       async execute(input: any = {}, ctx: any = {}) {
-        assertNotAborted(ctx.signal);
-        const query = String(input.query || '').trim().slice(0, 4000);
-        if (!query) throw new Error('query_required');
-        const limit = clampInt(input.topK || input.limit, 8, 1, 20);
-        const rows = await search(query, limit, { signal: ctx.signal });
-        assertNotAborted(ctx.signal);
-        return {
-          query,
-          partial: Boolean(rows?.debug?.sourceWarnings?.length),
-          warnings: rows?.debug?.sourceWarnings || [],
-          results: (Array.isArray(rows?.hits) ? rows.hits : rows)
-            .filter(isApprovedWikiDoc)
-            .slice(0, limit)
-            .map((row) => compactDoc(row, { bodyLimit: Math.min(2200, maxOutputChars), query }))
-        };
+        return await retrieveAgenticRag(options, input, ctx);
       }
     },
     wiki_search: {

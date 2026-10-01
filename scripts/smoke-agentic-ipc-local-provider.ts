@@ -76,7 +76,6 @@ function writeToolCall(res, model, id, name, args) {
 async function startControlledUpstream(options: any = {}) {
   const calls = [];
   const pending = [];
-  let ragFirstResponseEnded = false;
   const server = http.createServer(async (req, res) => {
     const body: any = await readJson(req);
     const messages = Array.isArray(body.messages) ? body.messages : [];
@@ -116,18 +115,10 @@ async function startControlledUpstream(options: any = {}) {
       return;
     }
 
-    if (messageText.includes('DESKTOP_RAG')) {
-      if (!toolMessages.length) {
-        assert(Array.isArray(body.tools) && body.tools.some((tool) => tool?.function?.name === 'rag_retrieve'), `desktop RAG tool missing: ${JSON.stringify({ names: body.tools?.map(tool => tool.function?.name), roles: body.messages?.map(message => message.role), toolChoice: body.tool_choice })}`);
-        writeToolCall(res, body.model, 'call_desktop_rag', 'rag_retrieve', {
-          query: 'desktop detached evidence',
-          topK: 5
-        });
-        ragFirstResponseEnded = true;
-        return;
-      }
-      assert(ragFirstResponseEnded, 'first upstream response must end before local RAG replay');
-      assert(toolMessages.some((message) => String(message.content || '').includes('Desktop Detached Evidence')), `desktop RAG result missing Wiki fixture: ${toolMessages.map(message => String(message.content).slice(0, 1200)).join('\n')}`);
+    if (messageText.includes('DESKTOP_EVIDENCE')) {
+      assert(!toolMessages.length, 'initial evidence must not require a model tool call');
+      assert(messageText.includes('No embedded provider connection is required during local RAG.'), 'desktop first request must include retrieved evidence');
+      assert(body.tools.some((tool) => tool?.function?.name === 'rag_retrieve'), 'RAG tools must be visible without a query keyword');
       writeTextCompletion(res, body.model, 'desktop RAG final answer');
       return;
     }
@@ -356,7 +347,7 @@ async function main() {
     await startHandler({ sender: { send: () => {} } }, {
       workspaceId: workspace.id,
       model: 'agentic-smoke-model',
-      prompt: 'DESKTOP_RAG search Wiki for desktop detached evidence.',
+      prompt: 'DESKTOP_EVIDENCE: Explain desktop detached evidence.',
       runId: ragRunId,
       threadId: 'agentic-desktop-rag-smoke',
       maxSteps: 5
@@ -366,7 +357,8 @@ async function main() {
       return run?.status === 'completed' ? run : null;
     });
     assert(ragCompleted.finalText === 'desktop RAG final answer', 'desktop RAG final answer missing');
-    assert(upstream.calls.length - beforeRagCalls === 2, 'desktop RAG must use two short upstream requests');
+    assert(upstream.calls.length - beforeRagCalls === 1, 'desktop RAG must answer in one model request when initial evidence is sufficient');
+    assert(ragCompleted.events.some((event) => event.type === 'rag_search_result'), 'desktop initial RAG trace missing');
 
     const cancelRunId = 'agentic_run_cancel_smoke';
     await startHandler({ sender: { send: () => {} } }, {

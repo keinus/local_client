@@ -100,6 +100,7 @@ function createDelegateTools(options: any = {}) {
             mcpServerScope: snapshotConfig(options.mcpServerScope),
             inheritedMcp: true,
             ragConfig: options.ragConfig,
+            createMcpClient: options.createMcpClient,
             dataRoot: options.dataRoot,
             wikiConfig: options.wikiConfig,
             historyStore: options.historyStore,

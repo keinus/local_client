@@ -78,7 +78,8 @@ function createAgenticToolRegistry(options: any = {}) {
     }
   }
 
-  const tools = createWikiTools({ dataRoot, wikiConfig, maxOutputChars });
+  const tools = createWikiTools({ dataRoot, wikiConfig, maxOutputChars, ragConfig, agenticConfig,
+    createMcpClient: options.createMcpClient, mcpServerScope: options.mcpServerScope || options.mcp_server_scope });
   Object.assign(tools, {
     conversation_context: {
       spec: toolSpec('conversation_context', 'Read recent visible messages from the current conversation thread.', {
@@ -160,6 +161,7 @@ function createAgenticToolRegistry(options: any = {}) {
       wikiConfig,
       historyStore,
       ragConfig,
+      createMcpClient: options.createMcpClient,
       threadId,
       sessionId: options.sessionId || threadId,
       workspaceContext,

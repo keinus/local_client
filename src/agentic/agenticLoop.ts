@@ -1,6 +1,8 @@
 const crypto = require('node:crypto');
 const { attachErrorDiagnostics, captureErrorDiagnostics, diagnosticInput, diagnosticExecutionContext, omitDiagnosticDetails } = require('../errorDiagnostics');
 const { requestToolChat } = require('./openAiToolClient');
+const { prepareRag } = require('../ragPreparationService');
+const { agenticRagPayload, fitAgenticRagMessages } = require('./rag');
 const { createAgenticToolRegistry, compactText } = require('./toolRegistry');
 const { shouldUseLongFormPlanning, runLongFormPlanner } = require('./longFormPlanner');
 const { buildAgenticSystemPrompt, buildCoreAgenticInstructions } = require('./promptBuilder');
@@ -299,6 +301,7 @@ async function runAgenticLoop(options: any = {}) {
     runtime,
     modelProfile: options.modelProfile || runtime.modelProfile || null,
     ragConfig: options.ragConfig,
+    createMcpClient: options.createMcpClient,
     fetchImpl: options.fetchImpl,
     signal: options.signal,
     toolTimeoutMs: options.toolTimeoutMs,
@@ -336,6 +339,18 @@ async function runAgenticLoop(options: any = {}) {
     .filter(Boolean);
   const systemMessage = agenticSystemMessage(toolNames, options);
   messages = appendAfterFirstSystem(messages, systemMessage);
+
+  let ragContext = null;
+  if (options.ragEnabled === true && !options.approvalResume && !options.approval_resume) {
+    const query = extractTextContent([...messages].reverse().find((message) => message.role === 'user')?.content).trim();
+    if (query) {
+      emit({ type: 'rag_search_start', step: 0, input: { query } });
+      const result = await prepareRag({ ...agenticRagPayload(options, query, options.ragDocTopK), retrievalOnly: true },
+        { signal, createMcpClient: options.createMcpClient, mode: 'agentic' });
+      ragContext = { query, docHits: result.retrievedDocHits || [], trace: result.ragTrace || {} };
+      emit({ type: 'rag_search_result', step: 0, output: { query, documentCount: ragContext.docHits.length, ragTrace: ragContext.trace } });
+    }
+  }
 
   let finalText = '';
   let finishReason = '';
@@ -408,7 +423,7 @@ async function runAgenticLoop(options: any = {}) {
       executionLog: { ...executionLog, step },
       runtime,
       sessionId: options.sessionId || options.threadId,
-      messages,
+      messages: fitAgenticRagMessages(ragContext, messages, options, toolSpecs),
       tools: toolSpecs,
       toolChoice: 'auto',
       temperature: options.temperature,
@@ -579,7 +594,7 @@ async function runAgenticLoop(options: any = {}) {
   const out = await requestToolChat({
     executionLog: { ...executionLog, step: maxSteps + 1 },
     runtime,
-    messages,
+    messages: fitAgenticRagMessages(ragContext, messages, options),
     tools: [],
     toolChoice: 'none',
     temperature: options.temperature,

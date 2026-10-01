@@ -7,6 +7,8 @@ const { recordSkillObservation, formatSkillObservations, skillRefreshContext } =
 const { isVerificationCommand, hasVerificationSuccessClaim, currentStatusStatements, reportsUnverifiedWork, verificationRecoveryGuidance } = require('./verificationPolicy');
 const { buildToolRequest, requestToolChat } = require('../openAiToolClient');
 const { createAgenticToolRegistry, compactText } = require('../toolRegistry');
+const { agenticRagPayload, fitAgenticRagMessages } = require('../rag');
+const { prepareRag } = require('../../ragPreparationService');
 const { isMcpEnabled, mcpProviderToolName } = require('../mcpManager');
 const { buildAgenticSystemPrompt, buildCoreAgenticInstructions, replaceSkillGuidance } = require('../promptBuilder');
 const { savePromptSnapshot } = require('../promptSnapshotStore');
@@ -731,6 +733,7 @@ class PrivateAgentRuntime {
   providerContextCache = new Map();
   providerTokenScales = new Map();
   lastModelRequest: any = null;
+  ragContext: any = null;
 
   constructor(options: any = {}) {
     this.options = options;
@@ -817,6 +820,7 @@ class PrivateAgentRuntime {
       lifecycle: nextLifecycle,
       rootTask: String(this.workLedger?.task || ''),
       latestInstruction: String(this.latestUserInstruction || ''),
+      ragContext: this.ragContext,
       todos: typeof this.todoStore?.list === 'function' ? this.todoStore.list() : [],
       workLedger: cloneSerializable(this.workLedger || this.createEmptyWorkLedger(), this.createEmptyWorkLedger()),
       lastRunId: String(this.options.runId || this.options.requestId || ''),
@@ -859,6 +863,7 @@ class PrivateAgentRuntime {
     this.workLedger.actions = (this.workLedger.actions || []).map((action) => ({ ...action, stale: true }));
     if (!String(this.workLedger.task || '').trim()) this.workLedger.task = String(continuation.rootTask || '');
     this.latestUserInstruction = String(continuation.latestInstruction || continuation.latest_instruction || '');
+    this.ragContext = continuation.ragContext || null;
     this.continuationLifecycle = this.continuationLifecycleForTodos(String(continuation.lifecycle || ''));
     this.continuationRevision = Math.max(0, Number(continuation.revision || 0));
     return true;
@@ -1832,6 +1837,7 @@ class PrivateAgentRuntime {
       return true;
     });
     const system = sanitizeMessage(systemMessage || null);
+    const withRag = (rows) => fitAgenticRagMessages(this.ragContext, rows, this.options, this.toolSpecs, _params);
     const commandContext = this.formatActiveCommandContext(_params);
     const workState = this.formatWorkStateForInjection();
     const constraints = constraintsForMissingHistory(this.activeConstraints, outboundHistory);
@@ -1847,7 +1853,7 @@ class PrivateAgentRuntime {
         runtimeContext = '';
       }
       const systemContent = [system?.content, constraints, runtimeContext ? `[Runtime context]\n${runtimeContext}` : ''].filter(Boolean).join('\n\n');
-      return [...(systemContent ? [{ ...(system || {}), role: 'system', content: systemContent }] : []), ...rows];
+      return withRag([...(systemContent ? [{ ...(system || {}), role: 'system', content: systemContent }] : []), ...rows]);
     }
     if (constraints) {
       if (system) system.content = [system.content, constraints].filter(Boolean).join('\n\n');
@@ -1859,8 +1865,8 @@ class PrivateAgentRuntime {
     const continuation = workState
       ? [...commandAwareHistory, { role: 'user', content: workState, agenticInternal: 'work_state' }]
       : commandAwareHistory;
-    if (!system || !String(system.content || '').trim()) return continuation;
-    return [system, ...continuation];
+    if (!system || !String(system.content || '').trim()) return withRag(continuation);
+    return withRag([system, ...continuation]);
   }
 
   buildRequestMessages(_params: any = {}) {
@@ -1905,6 +1911,7 @@ class PrivateAgentRuntime {
       this.fileMutationState = new Map();
       this.messages = [];
       this.systemMessage = null;
+      this.ragContext = null;
       this.todoStore = this.createRuntimeTodoStore();
       this.workLedger = this.createEmptyWorkLedger();
       this.continuationLifecycle = 'empty';
@@ -1922,6 +1929,7 @@ class PrivateAgentRuntime {
       messages: cloneSerializable(this.messages, this.messages.slice()),
       activeConstraints: cloneSerializable(this.activeConstraints, []),
       systemMessage: cloneSerializable(this.systemMessage, this.systemMessage),
+      ragContext: cloneSerializable(this.ragContext, null),
       persistedIncrementally: this.persistedIncrementally
     };
     return this.currentTurnSnapshot;
@@ -1975,6 +1983,7 @@ class PrivateAgentRuntime {
         ? cloneSerializable(start.messages, start.messages.slice())
         : this.messages.slice(0, Math.max(0, Number(start.messageCount || 0)));
       this.systemMessage = cloneSerializable(start.systemMessage, start.systemMessage || this.systemMessage);
+      this.ragContext = cloneSerializable(start.ragContext, null);
       this.activeConstraints = cloneSerializable(start.activeConstraints, this.activeConstraints);
       this.persistedIncrementally = Object.prototype.hasOwnProperty.call(start, 'persistedIncrementally')
         ? start.persistedIncrementally === true
@@ -2137,6 +2146,7 @@ class PrivateAgentRuntime {
       initialToolsets: input.ragEnabled === true || shouldUseLongFormPlanning(input.messages || [], { longForm: input.longForm }) ? ['rag'] : [],
       query: this.latestUserInstruction || (input.messages || []).filter((message) => message?.role === 'user').map((message) => messageContentText(message.content)).slice(-1).join(''),
       ragConfig: input.ragConfig || this.options.ragConfig || this.options.rag,
+      createMcpClient: input.createMcpClient || this.options.createMcpClient,
       toolsets: input.toolsets || input.toolset || 'private_agent',
       todoStore: this.todoStore,
       protectActiveTodos: true,
@@ -2251,6 +2261,32 @@ class PrivateAgentRuntime {
       mcpManager: mcp.mcpManager,
       mcpDiscoveries: mcp.mcpDiscoveries
     });
+  }
+
+  async prepareTurnRag(input: any = {}) {
+    // Approval replay and internal retries continue the evidence from the same turn.
+    if (input.approvalResume || input.approval_resume) return;
+    if (input.__unexpectedRetryContinuation === true && this.ragContext) return;
+    this.ragContext = null;
+    if (input.ragEnabled !== true || this.mcpRouting?.restricted === true) return;
+    if (!this.registry?.names().includes('rag_retrieve')) return;
+    const lastUser = [...(input.messages || [])].reverse()
+      .find((message) => message?.role === 'user' && !message.agenticInternal && !message.agentic_internal);
+    const query = messageContentText(lastUser?.content).trim();
+    if (!query) return;
+    this.assertNotAborted(input.signal);
+    this.emit({ type: 'rag_search_start', step: 0, input: { query } });
+    const result = await prepareRag({
+      ...agenticRagPayload(input, query, input.ragDocTopK),
+      retrievalOnly: true
+    }, { signal: input.signal, createMcpClient: input.createMcpClient, mode: 'agentic' });
+    this.assertNotAborted(input.signal);
+    this.ragContext = { query, docHits: result.retrievedDocHits || [],
+      trace: result.ragTrace || {} };
+    this.persistContinuationState();
+    this.emit({ type: 'rag_search_result', step: 0, output: {
+      query, documentCount: result.docHits?.length || 0, ragTrace: this.ragContext.trace
+    } });
   }
 
   buildInitialMessages(input: any = {}) {
@@ -3171,6 +3207,9 @@ class PrivateAgentRuntime {
     const requestCandidate = async (candidate, requestParams = params) => {
       candidate = await this.prepareProviderContext(candidate, requestParams);
       requestParams = { ...requestParams, runtime: candidate };
+      if (this.ragContext?.docHits?.length) {
+        requestParams = { ...requestParams, messages: this.buildRequestMessages(requestParams) };
+      }
       const requestBody = agenticRequestEstimateBody(this.options, { ...requestParams, runtime: candidate });
       const budget = agenticRequestContextBudget(this.options, requestParams, requestBody);
       this.emit({ type: 'context_usage', step, output: requestContextUsage(requestBody,
@@ -3440,6 +3479,8 @@ class PrivateAgentRuntime {
       this.buildInitialMessages(options);
     }
     this.seedRuntimeTaskTodo(0);
+
+    await this.prepareTurnRag(options);
 
     const maxSteps = normalizeStepLimit(options.maxSteps ?? options.max_steps);
     const canContinueAfterStep = (step) => maxSteps === null || step < maxSteps;

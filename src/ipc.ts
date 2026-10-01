@@ -1093,6 +1093,7 @@ function registerIpc({
         maxSteps: input.maxSteps,
         agenticConfig: appliedConfig?.agentic || {},
         ragConfig: appliedConfig?.rag || {},
+        ragEnabled: appliedConfig?.rag?.enabledDefault !== false,
         createMcpClient
       }
     });
