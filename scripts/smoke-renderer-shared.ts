@@ -216,9 +216,13 @@ async function main() {
     getElementById(id) { return elements[id] || null; },
     get activeElement() { return activeElement; }
   };
+  let nextTimer = 0;
+  const timers = new Map();
   const dom = loadRendererModule(repoRoot, 'renderer/shared/dom.ts', {
     document,
-    window: { getComputedStyle: (el) => el.computedStyle }
+    window: { getComputedStyle: (el) => el.computedStyle },
+    setTimeout(callback, delay) { const id = ++nextTimer; timers.set(id, { callback, delay }); return id; },
+    clearTimeout(id) { timers.delete(id); }
   });
   dom.setInfo('info', { ok: true });
   dom.setValue('value', 42);
@@ -229,6 +233,16 @@ async function main() {
   assert(elements.checked.checked === true, 'checkbox assignment changed');
   assert(elements.ingestResultNotice.className === 'notice good', 'notice class changed');
   assert(noticePanel.hidden === false && noticePanel.classList.hidden === false, 'ingest notice panel visibility changed');
+  const oldNoticeTimer = timers.get(nextTimer);
+  assert(oldNoticeTimer.delay === 5000, 'ordinary KB notices should expire after five seconds');
+  dom.setNotice('ingestResultNotice', '새 오류 알림', 'danger');
+  assert(timers.size === 1 && timers.get(nextTimer).delay === 8000, 'a new error notice should replace the timer and allow eight seconds');
+  oldNoticeTimer.callback();
+  assert(elements.ingestResultNotice.textContent === '새 오류 알림' && !noticePanel.hidden, 'an old timer must not dismiss a newer notice');
+  timers.get(nextTimer).callback();
+  assert(elements.ingestResultNotice.textContent === '' && noticePanel.hidden && noticePanel.classList.hidden, 'expired notice text and floating panel must both disappear');
+  timers.clear();
+  dom.setNotice('ingestResultNotice', '다시 표시', 'good');
 
   const focusable = { disabled: false, focus() { activeElement = this; } };
   assert(dom.focusElementWithoutScroll(focusable) === true, 'focus-without-scroll result changed');
@@ -245,6 +259,7 @@ async function main() {
   assert(fallbackScrollBox.scrollTop === 90, 'scroll-to-bottom fallback changed');
   dom.setNotice('ingestResultNotice', '', 'neutral');
   assert(noticePanel.hidden === true && noticePanel.classList.hidden === true, 'empty ingest notice panel visibility changed');
+  assert(timers.size === 0, 'clearing a notice should cancel its timer');
   console.log(JSON.stringify({ ok: true }));
 }
 

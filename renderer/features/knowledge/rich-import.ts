@@ -67,6 +67,41 @@ const ERROR_LABELS = {
 function readableError(error) {
   const raw = String(error?.message || error || '');
   const code = raw.match(/knowledge_[a-z0-9_]+/)?.[0] || '';
+  if (code.startsWith('knowledge_download_')) {
+    let details: any = {};
+    const start = raw.indexOf('{', raw.indexOf(code) + code.length);
+    if (start >= 0) {
+      try { details = JSON.parse(raw.slice(start, raw.lastIndexOf('}') + 1)) || {}; } catch {}
+    }
+    const status = Number(details.httpStatus || code.match(/_http_(\d+)/)?.[1]);
+    const networkLabels = {
+      ENOTFOUND: '서버 주소를 찾을 수 없습니다. 도메인 이름과 DNS 연결을 확인하세요.',
+      EAI_AGAIN: 'DNS 조회가 일시적으로 실패했습니다. 잠시 후 다시 시도하세요.',
+      ECONNREFUSED: '서버가 연결을 거부했습니다. 서버 주소와 포트를 확인하세요.',
+      ECONNRESET: '서버가 연결을 중간에 끊었습니다. 다시 시도하세요.',
+      ETIMEDOUT: '서버 연결 시간이 초과되었습니다.',
+      CERT_HAS_EXPIRED: '서버의 HTTPS 인증서가 만료되었습니다.',
+      DEPTH_ZERO_SELF_SIGNED_CERT: '서버가 신뢰할 수 없는 자체 서명 인증서를 사용합니다.',
+      UNABLE_TO_VERIFY_LEAF_SIGNATURE: '서버의 HTTPS 인증서 발급자를 확인할 수 없습니다.',
+      ERR_TLS_CERT_ALTNAME_INVALID: 'HTTPS 인증서의 도메인이 입력한 주소와 다릅니다.'
+    };
+    const summary = networkLabels[details.networkCode] || ERROR_LABELS[code]
+      || (status === 429 ? '요청이 너무 많아 서버가 다운로드를 제한했습니다. 잠시 후 다시 시도하세요.'
+        : status >= 500 ? '문서 서버에서 오류가 발생했습니다. 잠시 후 다시 시도하세요.'
+          : status ? '서버가 문서 다운로드 요청을 처리하지 못했습니다.' : '주소에서 문서를 가져오지 못했습니다.');
+    const stages = {validation:'주소 확인',connection:'서버 연결 · DNS/HTTPS 확인',redirect:'이동 주소 확인',response:'서버 응답 확인',download:'문서 다운로드',format:'파일 형식 확인'};
+    return [summary,
+      stages[details.stage] ? '실패 단계: ' + stages[details.stage] : '',
+      details.requestedUrl ? '요청 주소: ' + details.requestedUrl : '',
+      details.resolvedUrl ? '최종 주소: ' + details.resolvedUrl : '',
+      status ? 'HTTP 상태: ' + status : '',
+      details.contentType ? '응답 형식: ' + details.contentType : '',
+      details.networkCode ? '연결 오류: ' + details.networkCode : '',
+      details.timeoutSeconds ? '제한 시간: ' + details.timeoutSeconds + '초' : '',
+      details.message ? '상세 원인: ' + details.message : '',
+      '오류 코드: ' + code
+    ].filter(Boolean).join('\n');
+  }
   return ERROR_LABELS[code] || (code ? '처리하지 못했습니다: ' + code : '작업을 완료하지 못했습니다. 다시 시도해 주세요.');
 }
 function progressLabel(value) {
@@ -256,7 +291,7 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     (document.querySelector('[data-knowledge-add-data]') || returnFocus)?.focus?.();
   }
   function statusLabel() {
-    return busy ? '처리 중…' : saving || pending.size ? '초안 저장 중…' : error ? error : session ? '진행 상태 저장됨' : '';
+    return busy ? '처리 중…' : saving || pending.size ? '초안 저장 중…' : error ? error.split('\n')[0] : session ? '진행 상태 저장됨' : '';
   }
   function resetSource() {sourceRequest++; source = null; sourceKey = ''; sourceLoadingKey = ''; sourceBusy = false; sourceScope = 'item';}
   function resizePane(value) {

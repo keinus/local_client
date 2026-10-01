@@ -31,6 +31,7 @@ function mockResponse(value,payload) {
 async function runComposerSmoke() {
   await require('./smoke-knowledge-generation-activity').runActivitySmoke();
   await require('./smoke-knowledge-composition-review').runReviewSmoke();
+  await require('./smoke-knowledge-boundary-review').runBoundaryReviewSmoke();
   const {escapeText,decodePdfMarkdownText}=require('../src/knowledge/pdfImport');
   const nativePdfText='constexpr int SOME_CONSTANT = 1; const Anim* value; [capture] "C:\\path\\file" "\\n" <T> !';
   assert.equal(decodePdfMarkdownText(escapeText(nativePdfText)),nativePdfText,'PDF display escaping is decoded without changing native identifiers or C++ string escapes');

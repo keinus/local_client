@@ -24,10 +24,11 @@ function publicAddress(address) {
     family === 6 && globalV6.check(address,'ipv6') && !blockedV6.check(address,'ipv6');
 }
 function parseUrl(value) {
-  if (typeof value !== 'string' || value.length > 8192) fail('knowledge_download_url');
+  if (typeof value !== 'string' || value.length > 8192) fail('knowledge_download_url', '주소는 8192자 이하의 문자열이어야 합니다.');
   let url;
-  try {url = new URL(value);} catch {fail('knowledge_download_url');}
-  if (!['http:','https:'].includes(url.protocol) || url.username || url.password) fail('knowledge_download_url');
+  try {url = new URL(value);} catch {fail('knowledge_download_url', '주소 형식을 확인하세요. https:// 또는 http://로 시작하는 전체 주소가 필요합니다.');}
+  if (!['http:','https:'].includes(url.protocol)) fail('knowledge_download_url', '지원하지 않는 프로토콜입니다: ' + url.protocol);
+  if (url.username || url.password) fail('knowledge_download_url', '사용자명이나 비밀번호가 포함된 주소는 지원하지 않습니다.');
   url.hash = '';
   return url;
 }
@@ -86,7 +87,8 @@ function downloadedKind(head, name, mime) {
   fail('knowledge_download_unsupported_type');
 }
 async function downloadDocument(root, input, dependencies: any = {}) {
-  const requested = parseUrl(input.url);
+  let requested, url;
+  let stage = 'validation';
   const controller = new AbortController();
   let timedOut = false;
   const abort = () => controller.abort();
@@ -98,11 +100,15 @@ async function downloadDocument(root, input, dependencies: any = {}) {
   let response;
   let succeeded = false;
   try {
-    let url = requested;
+    requested = parseUrl(input.url);
+    url = requested;
     for (let redirects = 0;;redirects++) {
       checkAbort(controller.signal);
+      stage = 'connection';
+      response = null;
       response = await openResponse(url,controller.signal,dependencies);
       if (![301,302,303,307,308].includes(response.statusCode)) break;
+      stage = 'redirect';
       response.destroy();
       if (redirects >= LIMITS.downloadRedirects) fail('knowledge_download_redirect_limit');
       const location = response.headers.location;
@@ -112,6 +118,7 @@ async function downloadDocument(root, input, dependencies: any = {}) {
       if (url.protocol === 'https:' && next.protocol !== 'https:') fail('knowledge_download_redirect');
       url = next;
     }
+    stage = 'response';
     if (response.statusCode !== 200) fail('knowledge_download_http_' + response.statusCode);
     if (response.headers['content-encoding'] && response.headers['content-encoding'] !== 'identity') fail('knowledge_download_encoding');
     const declared = Number(response.headers['content-length'] || 0);
@@ -119,6 +126,7 @@ async function downloadDocument(root, input, dependencies: any = {}) {
     await fsp.mkdir(directory,{recursive:true});
     const output = await fsp.open(file,'wx');
     let size = 0, head = Buffer.alloc(0);
+    stage = 'download';
     try {
       for await (const chunk of response) {
         checkAbort(controller.signal);
@@ -132,6 +140,7 @@ async function downloadDocument(root, input, dependencies: any = {}) {
       if (!size || (declared && declared !== size)) fail('knowledge_download_incomplete');
       await output.sync();
     } finally {await output.close();}
+    stage = 'format';
     let name = downloadName(url,response.headers);
     const kind = downloadedKind(head,name,String(response.headers['content-type'] || '').split(';')[0].toLowerCase());
     const cap = kind === 'text' ? LIMITS.textBytes : kind === 'html' ? LIMITS.clipboardBytes : LIMITS.documentBytes;
@@ -143,10 +152,27 @@ async function downloadDocument(root, input, dependencies: any = {}) {
     return {file,name,kind,size,source:{requestedUrl:sourceUrl(requested),resolvedUrl:sourceUrl(url),
       queryOmitted:Boolean(requested.search || url.search),downloadedAt:new Date().toISOString()}};
   } catch (error) {
-    if (timedOut) fail('knowledge_download_timeout');
-    if (controller.signal.aborted) fail('knowledge_canceled');
-    if (/^knowledge_/.test(error.code || error.message || '')) throw error;
-    fail('knowledge_download_network');
+    const originalCode = String(error.code || error.message || '').match(/^knowledge_[a-z0-9_]+/)?.[0];
+    const code = timedOut ? 'knowledge_download_timeout' : controller.signal.aborted ? 'knowledge_canceled'
+      : originalCode || 'knowledge_download_network';
+    const networkCode = String(error.code || error.cause?.code || '');
+    // Electron invoke preserves the Error message, but drops custom properties.
+    // Keep bounded diagnostics in it without persisting signed URL query tokens.
+    const message = String(error.message || '')
+      .replace(/https?:\/\/[^\s<>"']+/gi, (value) => {
+        try { return sourceUrl(new URL(value)); } catch { return '[주소 생략]'; }
+      }).replace(/[\x00-\x1f]/g, ' ').slice(0, 1500);
+    const details = {
+      stage,
+      requestedUrl: requested ? sourceUrl(requested) : undefined,
+      resolvedUrl: url && url.href !== requested?.href ? sourceUrl(url) : undefined,
+      httpStatus: response?.statusCode,
+      contentType: String(response?.headers?.['content-type'] || '').slice(0, 120) || undefined,
+      networkCode: !originalCode && /^[A-Z][A-Z0-9_]{1,79}$/.test(networkCode) ? networkCode : undefined,
+      message: originalCode ? message.startsWith(originalCode + ':') ? message.slice(originalCode.length + 1) : undefined : message,
+      timeoutSeconds: code === 'knowledge_download_timeout' ? (timedOut ? LIMITS.downloadTimeoutMs : LIMITS.downloadIdleMs) / 1000 : undefined
+    };
+    fail(code, JSON.stringify(details));
   } finally {
     clearTimeout(timer);
     input.signal?.removeEventListener('abort',abort);

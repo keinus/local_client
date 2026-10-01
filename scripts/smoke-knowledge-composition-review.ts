@@ -11,6 +11,17 @@ async function runReviewSmoke() {
   assert.throws(()=>validateEvidence([{sourceBlock:2,quote:evidence[0].quote}],original),/quote_mismatch/);
   assert.throws(()=>validateBoundaryEvidence({evidence},2,original),/boundary_evidence/,'boundary review must cite both sides');
   assert.equal(validateBoundaryEvidence({evidence:[...evidence,{sourceBlock:2,quote:original[2][1]}]},2,original).length,2);
+  const boundaryEvidence={before:evidence[0],after:{sourceBlock:2,quote:original[2][1]}};
+  assert.deepEqual(validateBoundaryEvidence({evidence:boundaryEvidence},2,original),[boundaryEvidence.before,boundaryEvidence.after],
+    'explicit before/after citations normalize to the persisted audit format; block at belongs to the after side');
+  assert.throws(()=>validateBoundaryEvidence({evidence:{before:boundaryEvidence.after,after:boundaryEvidence.before}},2,original),/boundary_evidence/,
+    'swapping the named sides is invalid even though the two quotes cover both sides');
+  for (const incomplete of [{before:boundaryEvidence.before},{after:boundaryEvidence.after},{before:boundaryEvidence.before,after:boundaryEvidence.before},[boundaryEvidence.after]])
+    assert.throws(()=>validateBoundaryEvidence({evidence:incomplete},2,original),error=>error.code==='knowledge_boundary_evidence' &&
+      error.message.includes('sourceBlock < 2 from [0,1]') && error.message.includes('sourceBlock >= 2 from [2]'),
+    'repair feedback identifies the exact source blocks and the off-by-one boundary rule');
+  assert.throws(()=>validateBoundaryEvidence({evidence:{...boundaryEvidence,after:{sourceBlock:2,quote:'A fabricated count.'}}},2,original),/quote_mismatch/,
+    'requiring both sides never relaxes verbatim source matching');
   assert.equal(validateEvidence([{sourceBlock:3,quote:'multi line'}],[[3,'multi\n line']]).length,1);
   assert.equal(validateEvidence([{sourceBlock:3,quote:'multi line'}],[[3,'multi\u0000line']]).length,1,'NUL layout separators are normalized as whitespace');
   assert.throws(()=>validateEvidence([{sourceBlock:3,quote:'multi line'}],[[3,'multi\\0line']]),/quote_mismatch/,'literal escape sequences remain exact');

@@ -20,9 +20,13 @@ function setChecked(id, value) {
   el.checked = Boolean(value);
 }
 
+const noticeTimers = new WeakMap();
+
 function setNotice(id, text, tone = 'neutral') {
   const el = document.getElementById(id);
   if (!el) return;
+  clearTimeout(noticeTimers.get(el));
+  noticeTimers.delete(el);
   el.textContent = text;
   el.className = `notice ${tone}`;
   if (id === 'ingestResultNotice') {
@@ -31,6 +35,18 @@ function setNotice(id, text, tone = 'neutral') {
     if (panel) {
       panel.hidden = !hasText;
       panel.classList.toggle('hidden', !hasText);
+    }
+    if (hasText) {
+      const timer = setTimeout(() => {
+        if (noticeTimers.get(el) !== timer) return;
+        noticeTimers.delete(el);
+        el.textContent = '';
+        if (panel) {
+          panel.hidden = true;
+          panel.classList.toggle('hidden', true);
+        }
+      }, ['warning', 'danger'].includes(tone) ? 8000 : 5000);
+      noticeTimers.set(el, timer);
     }
   }
 }

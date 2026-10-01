@@ -140,6 +140,24 @@ async function checkRenderer() {
   await failure;
   assert.ok(feature.render().includes('service unavailable'));
   assert.equal(feature.model().loading, false);
+  state.knowledgeNavKey = 'collection';
+  state.knowledgeActiveCollectionPath = 'wiki/saved';
+  state.knowledgeCatalogReturnState = { query: 'existing' };
+  feature.model().draft = 'cancel while running';
+  const pendingSearch = feature.search();
+  const requestId = calls[3].input.requestId;
+  feature.clear();
+  assert.ok(canceled.includes(requestId), 'exit must cancel the in-flight request');
+  assert.equal(state.knowledgeSurface, 'catalog');
+  assert.equal(feature.active(), false);
+  assert.equal(state.wikiDocSearch, '');
+  assert.equal(state.wikiDocSearchDraft, '');
+  assert.equal(state.knowledgeCatalogReturnState, null, 'exiting must discard the old search return state');
+  assert.equal(state.knowledgeActiveCollectionPath, 'wiki/saved', 'exiting must preserve the selected collection');
+  calls[3].pending.resolve({ hits: [{ title: 'late canceled result' }], limit: 25 });
+  await pendingSearch;
+  assert.equal(feature.model().hits.length, 0, 'late canceled results must not reappear after exit');
+  assert.equal(feature.model().query, '');
 }
 
 async function main() {

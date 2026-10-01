@@ -290,6 +290,10 @@ async function main() {
       document.querySelector('[data-rich-action="url"]').click();
     })()`);
     await waitFor("document.querySelector('dialog[open] [role=alert]')?.textContent.includes('사설 네트워크')",'URL failure recovery');
+    const urlError = await client.evaluate("document.querySelector('dialog[open] [role=alert]').textContent");
+    assert(urlError.includes('실패 단계: 서버 연결') && urlError.includes('요청 주소: http://127.0.0.1/private.pdf')
+      && urlError.includes('오류 코드: knowledge_download_private_address'), 'URL failure includes stage, address and diagnostic code');
+    assert(await client.evaluate("document.querySelectorAll('dialog[open] [role=alert]').length") === 1, 'URL error should appear once');
     await capture('url-error-recovery.png');
     await client.evaluate("document.querySelector('[data-rich-action=\"entry\"]').click()");
     await waitFor("Boolean(document.querySelector('[data-knowledge-add-data-mode=files]'))", 'file entry');

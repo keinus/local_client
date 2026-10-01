@@ -275,6 +275,8 @@ function createKnowledgeFeature(dependencies: any = {}) {
       library,
       catalog,
       actions: {
+        clearSearch: ragSearch.clear,
+        resetSearch: ragSearch.reset,
         reorderOrganizer: controller.reorderOrganizer,
         moveOrganizer: controller.moveOrganizer,
         applyChangeSet: controller.applyChangeSet,

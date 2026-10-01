@@ -9081,6 +9081,13 @@ application's existing surface/color tokens. */
 .knowledge-rich-error {
   margin: 12px 24px;
   flex-shrink: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.knowledge-add-data-document-entry [role='alert'] {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .knowledge-rich-source-url {

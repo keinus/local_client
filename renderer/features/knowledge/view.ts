@@ -98,7 +98,7 @@ function createKnowledgeView(dependencies: any = {}) {
           <section class="knowledge-detail">
             <button type="button" class="secondary wiki-explorer-restore" data-wiki-toggle-explorer="expand" hidden>탐색기 열기</button>
             <div class="knowledge-status-panel hidden" hidden>
-              <span id="ingestResultNotice" class="notice neutral"></span>
+              <span id="ingestResultNotice" class="notice neutral" role="status" aria-live="polite"></span>
             </div>
             <div id="knowledgeDetail" class="knowledge-detail-host"></div>
           </section>
@@ -1419,12 +1419,15 @@ function createKnowledgeView(dependencies: any = {}) {
           : `<label class="field">${icon('search', 'knowledge-global-search-icon')}<span class="sr-only">Source 검색</span><input id="wikiRawSearch" placeholder="원본 검색 · 제목, 내용, 태그 · Enter" enterkeyhint="search" /></label>`;
         if (wiki && ragSearch) {
           if (rag) globalSearch.innerHTML = ragSearch.inputHtml();
+          globalSearch.insertAdjacentHTML('beforeend', '<button type="button" class="secondary" data-knowledge-search-clear title="검색을 종료하고 컬렉션 목록으로 돌아가기 (Esc)">검색 종료</button>');
           globalSearch.insertAdjacentHTML('beforeend', ragSearch.optionsHtml());
         }
       }
       const input = globalSearch.querySelector(`#${inputId}`);
       const draft = String((rag ? ragSearch.model().draft : wiki ? state.wikiDocSearchDraft : state.wikiRawSearchDraft) || '');
       if (input.value !== draft) input.value = draft;
+      const clearButton = globalSearch.querySelector('[data-knowledge-search-clear]');
+      if (clearButton) clearButton.hidden = !rag && !String(state.wikiDocSearch || '').trim() && !draft;
       if (wiki && !rag) {
         input.setAttribute('aria-activedescendant', state.wikiSearchActiveIndex >= 0 ? `wikiSearchResult-${state.wikiSearchActiveIndex}` : '');
         input.setAttribute('aria-expanded', String(Boolean(String(state.wikiDocSearch || '').trim()) && state.knowledgeSurface === 'catalog'));
@@ -1465,7 +1468,9 @@ function createKnowledgeView(dependencies: any = {}) {
         setKnowledgeDetailHtml(detail, renderWikiDocDetail(null, { editable: true, createMode: true }));
       } else if (state.wikiEditorMode === 'edit') {
         state.knowledgeSurface = 'editor';
-        const selected = specialEditingDoc || selectedWikiDocForTab('wiki', rows);
+        // A RAG hit can be outside the ordinary query or collection. Edit the
+        // explicitly opened document, never a fallback from the filtered list.
+        const selected = tree.docByPath(state.wikiEditingPath);
         activeSelectedDoc = selected;
         setKnowledgeDetailHtml(detail, renderWikiDocDetail(selected, { editable: true }));
       } else if (state.knowledgeSurface === 'reader' && state.wikiSelectedPath) {

@@ -108,9 +108,42 @@ async function main() {
     await capture('rag-desktop.png');
     await evaluate(client, `document.querySelector('[data-knowledge-rag-page="1"]').click()`);
     assert(await evaluate(client, `document.querySelectorAll('[data-knowledge-rag-result]').length === 2`), 'second page must show remaining two hits');
-    await evaluate(client, `document.querySelector('[data-knowledge-rag-open]').click()`);
+    const editPath = await evaluate(client, `(() => {
+      const result = [...document.querySelectorAll('[data-knowledge-rag-open]')]
+        .find(button => button.dataset.knowledgeRagOpen !== 'wiki/rag-0.md');
+      result.click(); return result.dataset.knowledgeRagOpen;
+    })()`);
     await waitFor(client, `document.querySelector('[data-knowledge-back-catalog]') && document.querySelector('.wiki-page-detail-layout')?.textContent.includes('ragfixture')`);
     assert(await evaluate(client, `document.querySelector('[data-knowledge-back-catalog]').textContent.includes('RAG 검색 결과로')`), 'reader must identify its RAG return destination');
+    await evaluate(client, `document.querySelector('[data-wiki-direct-edit]').click()`);
+    await waitFor(client, `document.querySelector('.wiki-focused-editor #wikiDetailBody')`);
+    const editorEvidence = await evaluate(client, `(async () => {
+      const doc = await window.appApi.wikiGetDoc({ path: ${JSON.stringify(editPath)} });
+      return { path: document.querySelector('[data-wiki-save-doc]').dataset.wikiSaveDoc,
+        titleMatches: document.querySelector('#wikiDetailTitle').value === doc.title,
+        bodyMatches: document.querySelector('#wikiDetailBody').value === doc.body_markdown };
+    })()`);
+    assert(editorEvidence.path === editPath && editorEvidence.titleMatches && editorEvidence.bodyMatches,
+      `editor must load the selected RAG hit outside the ordinary search filter: ${JSON.stringify(editorEvidence)}`);
+    await capture('rag-wiki-editor.png');
+    await evaluate(client, `document.querySelector('[data-wiki-cancel-edit]').click()`);
+    assert(await evaluate(client, `document.querySelector('[data-wiki-direct-edit]').dataset.wikiDirectEdit === ${JSON.stringify(editPath)}`), 'cancel edit must return to the same Wiki');
+    await evaluate(client, `document.querySelector('[data-wiki-direct-edit]').click()`);
+    await waitFor(client, `document.querySelector('#wikiDetailBody')`);
+    await evaluate(client, `(() => {
+      const body = document.querySelector('#wikiDetailBody');
+      body.value += '\\n\\nRAG editor saved marker'; body.dispatchEvent(new Event('input', { bubbles: true }));
+      document.querySelector('[data-wiki-save-doc]').click();
+    })()`);
+    await waitFor(client, `document.querySelector('#ingestResultNotice')?.textContent === 'Wiki 항목을 저장했습니다.'`);
+    assert(await evaluate(client, `!document.querySelector('.knowledge-status-panel').hidden`), 'save notice must be visible initially');
+    assert(await evaluate(client, `(async () => {
+      const doc = await window.appApi.wikiGetDoc({ path: ${JSON.stringify(editPath)} });
+      const untouched = await window.appApi.wikiGetDoc({ path: 'wiki/rag-0.md' });
+      return doc.body_markdown.includes('RAG editor saved marker') && !untouched.body_markdown.includes('RAG editor saved marker');
+    })()`), 'save must update the selected Wiki, not the ordinary filtered document');
+    await waitFor(client, `document.querySelector('.knowledge-status-panel').hidden && document.querySelector('#ingestResultNotice').textContent === ''`);
+    await capture('wiki-notice-dismissed.png');
     await evaluate(client, `document.querySelector('[data-knowledge-back-catalog]').click()`);
     await waitFor(client, `document.querySelectorAll('[data-knowledge-rag-result]').length === 2`);
     await setMode('normal');
@@ -130,10 +163,38 @@ async function main() {
       document.querySelector('[data-knowledge-rag-submit]').click();
       document.querySelector('[data-knowledge-rag-cancel]').click();
     })()`);
-    assert(await evaluate(client, `document.querySelector('#knowledgeRagResults').textContent.includes('검색을 취소했습니다')`), 'cancel state');
+    await waitFor(client, `!document.querySelector('#knowledgeRagResults') && document.querySelectorAll('.knowledge-catalog-row').length === 24`);
+    assert(await evaluate(client, `document.querySelector('#wikiDocSearch').value === ''`), 'cancel must restore the collection list with an empty query');
+    await evaluate(client, `document.querySelector('[data-knowledge-collection="wiki/other"]').click()`);
+    await waitFor(client, `document.querySelectorAll('.knowledge-catalog-row').length === 12`);
+    await setMode('rag');
+    await submit('ragfixture');
+    await waitFor(client, `document.querySelectorAll('[data-knowledge-rag-result]').length > 0`);
+    await evaluate(client, `document.querySelector('[data-knowledge-search-clear]').click()`);
+    await waitFor(client, `document.querySelectorAll('.knowledge-catalog-row').length === 12 && !document.querySelector('#knowledgeRagResults')`);
+    assert(await evaluate(client, `document.querySelector('[data-knowledge-collection="wiki/other"]').getAttribute('aria-current') === 'page'`), 'search exit must preserve the selected collection');
+    const ordinarySearch = () => evaluate(client, `(() => {
+      const input = document.querySelector('#wikiDocSearch'); input.value = 'rag-1';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    })()`);
+    await ordinarySearch();
+    await waitFor(client, `document.querySelectorAll('.knowledge-catalog-row').length < 12`);
+    await evaluate(client, `document.querySelector('[data-knowledge-search-clear]').click()`);
+    await waitFor(client, `document.querySelectorAll('.knowledge-catalog-row').length === 12`);
+    await ordinarySearch();
+    await evaluate(client, `document.querySelector('#wikiDocSearch').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+    await waitFor(client, `document.querySelectorAll('.knowledge-catalog-row').length === 12 && document.querySelector('#wikiDocSearch').value === ''`);
+    await setMode('rag');
+    await evaluate(client, `document.querySelector('#knowledgeRagQuery').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+    await waitFor(client, `!document.querySelector('#knowledgeRagResults') && document.querySelectorAll('.knowledge-catalog-row').length === 12`);
+    await setMode('rag');
+    await evaluate(client, `document.querySelector('[data-knowledge-collection="wiki/other"]').click()`);
+    await waitFor(client, `!document.querySelector('#knowledgeRagResults') && document.querySelectorAll('.knowledge-catalog-row').length === 12`);
+    await capture('collection-restored.png');
     assert(errors.length === 0, `renderer errors: ${JSON.stringify(errors)}`);
-    console.log(JSON.stringify({ ok: true, identity, viewports: ['1586x992', '390x844'], errors, warnings,
-      checks: ['ordinary search', 'chat Top K', 'RAG paging', 'open Wiki', 'return to results', 'mode restoration', 'empty', 'cancel', 'no horizontal overflow'], screenshots }));
+    console.log(JSON.stringify({ ok: true, identity, editorEvidence, viewports: ['1586x992', '390x844'], errors, warnings,
+      checks: ['ordinary search', 'chat Top K', 'RAG paging', 'open Wiki', 'edit exact RAG hit', 'save exact Wiki', 'notice auto-dismiss', 'return to results', 'mode restoration', 'empty', 'cancel to catalog', 'search exit to collection', 'Escape exit', 'collection navigation exits RAG', 'no horizontal overflow'], screenshots }));
   } catch (err) {
     console.error(`UI check failed: ${err.stack || err}`);
     if (client) console.error(await evaluate(client, `({ text: document.querySelector('#view-knowledge')?.innerText.slice(0, 2000), input: document.querySelector('#wikiDocSearch')?.value })`).catch(() => ({})));

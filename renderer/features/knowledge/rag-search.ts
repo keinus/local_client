@@ -21,6 +21,22 @@ function createKnowledgeRagSearch({ state, getAppApi, callbacks = {} }: any) {
     current.loading = false;
     if (requestId) void Promise.resolve(getAppApi().cancelKnowledgeRagSearch({ requestId })).catch(() => {});
   }
+  function reset() {
+    cancel();
+    state.knowledgeRagSearch = null;
+    state.knowledgeSearchMode = 'normal';
+    state.wikiDocSearch = '';
+    state.wikiDocSearchDraft = '';
+    state.wikiSearchActiveIndex = -1;
+    state.knowledgeCatalogScrollTop = 0;
+    state.knowledgeCatalogReturnState = null;
+  }
+  function clear() {
+    if (callbacks.beforeSearch?.() === false) return;
+    reset();
+    state.knowledgeSurface = 'catalog';
+    callbacks.render?.();
+  }
   function setMode(mode) {
     if (callbacks.beforeSearch?.() === false) return false;
     cancel();
@@ -129,11 +145,18 @@ function createKnowledgeRagSearch({ state, getAppApi, callbacks = {} }: any) {
     host.addEventListener('keydown', (event) => {
       if (!event.target.matches?.('[data-knowledge-rag-query]') || event.isComposing || event.keyCode === 229) return;
       if (event.key === 'Enter') { event.preventDefault(); void search(); }
-      if (event.key === 'Escape') { event.preventDefault(); cancel(); callbacks.render?.(); }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        clear();
+        host.querySelector('#wikiDocSearch')?.focus();
+      }
     });
     host.addEventListener('click', (event) => {
       if (event.target.closest?.('[data-knowledge-rag-submit]')) void search();
-      if (event.target.closest?.('[data-knowledge-rag-cancel]')) { cancel(); callbacks.render?.(); }
+      if (event.target.closest?.('[data-knowledge-rag-cancel], [data-knowledge-search-clear]')) {
+        clear();
+        host.querySelector('#wikiDocSearch')?.focus();
+      }
       const page = event.target.closest?.('[data-knowledge-rag-page]');
       if (page) {
         setPage(page.dataset.knowledgeRagPage);
@@ -145,7 +168,7 @@ function createKnowledgeRagSearch({ state, getAppApi, callbacks = {} }: any) {
       if (event.target.closest?.('[data-knowledge-tab], [data-knowledge-nav], [data-knowledge-collection]')) cancel();
     });
   }
-  return { active, model, cancel, setMode, search, setPage, inputHtml, optionsHtml, render, bind };
+  return { active, model, cancel, reset, clear, setMode, search, setPage, inputHtml, optionsHtml, render, bind };
 }
 
 module.exports = { createKnowledgeRagSearch };

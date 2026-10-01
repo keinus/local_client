@@ -18,6 +18,8 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     chipFieldValuesFromId,
     clearEditorBaseline: clearWikiEditorBaseline,
     clearEditorMode: clearWikiEditorMode,
+    clearSearch,
+    resetSearch,
     openReader: openKnowledgeReader,
     returnToCatalog: returnToKnowledgeCatalog,
     toggleFavorite: toggleWikiFavorite,
@@ -515,6 +517,8 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     const wikiSearchInput = event.target.matches?.('[data-wiki-search-input]');
     if (wikiSearchInput) {
       state.wikiDocSearchDraft = event.target.value || '';
+      const clearButton = host.querySelector('[data-knowledge-search-clear]');
+      if (clearButton) clearButton.hidden = !state.wikiDocSearch && !state.wikiDocSearchDraft;
       library.resetSearchSelection();
       event.target.removeAttribute?.('aria-activedescendant');
       host.querySelectorAll('.knowledge-catalog-row.active, .wiki-search-result.active').forEach((row) => {
@@ -784,10 +788,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     if (wikiSearchInput && event.key === 'Escape' && (state.wikiDocSearch || state.wikiDocSearchDraft)) {
       if (event.isComposing || Number(event.keyCode) === 229) return;
       event.preventDefault();
-      state.wikiDocSearch = '';
-      state.wikiDocSearchDraft = '';
-      library.resetSearchSelection();
-      renderKnowledgeWorkbench();
+      clearSearch();
       restoreKnowledgeInputFocus(searchInputId);
       return;
     }
@@ -1014,6 +1015,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     const navButton = event.target.closest('[data-knowledge-nav]');
     if (navButton) {
       if (!confirmWikiSourceNavigation('', { force: true })) return;
+      resetSearch?.();
       state.knowledgeTab = 'wiki';
       state.knowledgeNavKey = navButton.dataset.knowledgeNav || 'all';
       state.knowledgeActiveCollectionPath = '';
@@ -1028,6 +1030,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     const collectionButton = event.target.closest('[data-knowledge-collection]');
     if (collectionButton) {
       if (!confirmWikiSourceNavigation('', { force: true })) return;
+      resetSearch?.();
       state.knowledgeTab = 'wiki';
       state.knowledgeNavKey = 'collection';
       state.knowledgeActiveCollectionPath = String(collectionButton.dataset.knowledgeCollection || '');

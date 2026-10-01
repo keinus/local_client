@@ -8,6 +8,12 @@ const downloadModule = require('../src/knowledge/documentDownload');
 const {downloadDocument,publicAddress,parseUrl} = downloadModule;
 const {createPdfFixture} = require('./knowledge-pdf-fixture');
 const {LIMITS,hash,id} = require('../src/knowledge/contracts');
+const {loadRendererModule} = require('./renderer-module-runtime');
+const {readableError} = loadRendererModule(path.resolve(__dirname, '../..'), 'renderer/features/knowledge/rich-import.ts');
+
+function downloadDetails(error) {
+  return JSON.parse(error.message.slice(error.message.indexOf(':') + 1));
+}
 
 async function main() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(),'knowledge-url-smoke-'));
@@ -26,6 +32,8 @@ async function main() {
       else if (route === '/large') {response.writeHead(200,{'content-length':LIMITS.documentBytes+1}); response.end();}
       else if (route === '/wrong.pdf') {response.writeHead(200,{'content-type':'text/html'}); response.end('<html>Login</html>');}
       else if (route === '/missing') {response.writeHead(404); response.end();}
+      else if (route === '/unavailable') {response.writeHead(503, {'content-type':'text/html'}); response.end('<html>Private server response</html>');}
+      else if (route === '/limited') {response.writeHead(429); response.end();}
       else if (route === '/compressed') {response.writeHead(200,{'content-encoding':'gzip'}); response.end('gzip');}
       else if (route === '/stall') {response.writeHead(200); response.write(pdf.subarray(0,10));}
       else if (route === '/plain.txt') {response.writeHead(200,{'content-type':'text/plain;charset=utf-8'}); response.end('URL에서 가져온 텍스트');}
@@ -66,6 +74,39 @@ async function main() {
     for (const [route,code] of [['/private','private_address'],['/downgrade','redirect'],['/loop','redirect_limit'],['/large','size_limit'],['/wrong.pdf','format_mismatch'],['/missing','http_404'],['/compressed','encoding'],['/incomplete','network']]) {
       await assert.rejects(download(route),new RegExp('knowledge_download_' + code));
     }
+    for (const [route,status] of [['/missing',404],['/unavailable',503],['/limited',429]]) {
+      await assert.rejects(download(route + '?access_token=secret'), (error) => {
+        const details = downloadDetails(error);
+        assert.equal(details.httpStatus,status);
+        assert.equal(details.stage,'response');
+        assert.equal(details.requestedUrl,url(route));
+        assert.ok(!error.message.includes('secret') && !error.message.includes('Private server response'));
+        // Match Electron's error serialization, which only transports the message.
+        const label = readableError(new Error("Error invoking remote method 'knowledge:download-document': Error: " + error.message));
+        assert.ok(label.includes('HTTP 상태: ' + status) && label.includes('실패 단계: 서버 응답 확인'));
+        assert.ok(label.includes('오류 코드: knowledge_download_http_' + status));
+        return true;
+      });
+    }
+    for (const [code,message] of [['ENOTFOUND','getaddrinfo ENOTFOUND documents.example.test'],['CERT_HAS_EXPIRED','certificate has expired']]) {
+      await assert.rejects(downloadDocument(root,{url:url('/document?token=secret')},{...dependencies,
+        lookup:async () => {throw Object.assign(new Error(message),{code});}}), (error) => {
+        const details = downloadDetails(error);
+        assert.equal(details.networkCode,code);
+        assert.equal(details.message,message);
+        assert.equal(details.stage,'connection');
+        const label = readableError(error);
+        assert.ok(label.includes('연결 오류: ' + code) && label.includes('상세 원인: ' + message));
+        assert.ok(!error.message.includes('secret'));
+        return true;
+      });
+    }
+    await assert.rejects(downloadDocument(root,{url:url('/document')},{...dependencies,
+      lookup:async () => {throw Object.assign(new Error('Request failed: https://user:password@example.test/path?token=secret#fragment'),{code:'ECONNRESET'});}}), (error) => {
+      assert.ok(!/password|secret|fragment/.test(error.message), 'diagnostics must redact credentials, query and fragment');
+      assert.ok(error.message.includes('https://example.test/path'));
+      return true;
+    });
     const controller = new AbortController();
     await assert.rejects(download('/stall',{signal:controller.signal,onProgress:() => controller.abort()}),/knowledge_canceled/);
     const stalledDns = new AbortController();
@@ -86,6 +127,10 @@ async function main() {
     ipc = register({ipcMain:{handle:(name,handler) => handlers.set(name,handler)},dataRoot:root,getConfig:() => config,getRuntime:() => ({}),dialog:{}});
     const event = {sender:Object.assign(new EventEmitter(),{id:1})}, other = {sender:Object.assign(new EventEmitter(),{id:2})};
     const call = (name,input,owner = event) => handlers.get('knowledge:' + name)(owner,input);
+    await assert.rejects(call('download-document',{requestId:id(),url:url('/missing?token=secret')}), (error) => {
+      assert.equal(downloadDetails(error).httpStatus,404, 'IPC preserves download diagnostics');
+      return true;
+    });
     const input = {requestId:id(),url:url('/document')};
     const promise = call('download-document',input);
     assert.equal(call('download-document',input),promise,'request replay shares download');

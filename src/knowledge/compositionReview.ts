@@ -23,9 +23,18 @@ function validateEvidence(evidence, rows) {
 }
 
 function validateBoundaryEvidence(review, at, original) {
-  const evidence=validateEvidence(review.evidence,original);
-  if (!evidence.some(item=>item.sourceBlock<at) || !evidence.some(item=>item.sourceBlock>=at))
-    fail('knowledge_boundary_evidence','Cite actual original text on both sides of block '+at);
+  const raw=review.evidence;
+  const boundaryError=() => fail('knowledge_boundary_evidence',
+    'Boundary at='+at+' is BEFORE block '+at+', the first block on the right. Return evidence as {before:{sourceBlock,quote},after:{sourceBlock,quote}}. '+
+    'before must cite sourceBlock < '+at+' from '+JSON.stringify(original.filter(([ordinal])=>ordinal<at).map(([ordinal])=>ordinal))+'; '+
+    'after must cite sourceBlock >= '+at+' from '+JSON.stringify(original.filter(([ordinal])=>ordinal>=at).map(([ordinal])=>ordinal))+'. '+
+    'Use exact original quotes for BOTH sides of the requested boundary, even when moving it.');
+  // Accept validated audits saved with the earlier flat evidence format.
+  const legacy=Array.isArray(raw);
+  if (!legacy && (!raw || typeof raw.before!=='object' || !raw.before || typeof raw.after!=='object' || !raw.after)) boundaryError();
+  const evidence=validateEvidence(legacy ? raw : [raw.before,raw.after],original);
+  if (!evidence.some(item=>item.sourceBlock<at) || !evidence.some(item=>item.sourceBlock>=at) ||
+      !legacy && (raw.before.sourceBlock>=at || raw.after.sourceBlock<at)) boundaryError();
   return evidence;
 }
 

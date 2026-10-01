@@ -174,6 +174,9 @@ async function composeWikis({body,ir,runtime,title='',maxChars=40000,signal,chec
   }
   async function reviewBoundary(key,kind,payload,rows,at,validate,phase) {
     let evidence=rows;
+    const reviewPayload=() => ({...payload,boundaryEvidence:evidence,boundaryEvidenceSides:{at,
+      before:evidence.filter(([ordinal])=>ordinal<at).map(([ordinal])=>ordinal),
+      after:evidence.filter(([ordinal])=>ordinal>=at).map(([ordinal])=>ordinal)}});
     const shrink=() => {
       if (evidence.length<=2) fail('knowledge_composition_context');
       // Preserve the blocks immediately on both sides. A fixed neighborhood
@@ -184,8 +187,8 @@ async function composeWikis({body,ir,runtime,title='',maxChars=40000,signal,chec
       onActivity?.({type:'note',phase,content:'경계 양쪽 원문은 유지하고 주변 문맥을 줄여 입력 한도에 맞춥니다.'});
     };
     while (true) {
-      while (!fits({...payload,boundaryEvidence:evidence},kind)) shrink();
-      try {return await request(key,kind,{...payload,boundaryEvidence:evidence},value=>validate(value,evidence),phase);}
+      while (!fits(reviewPayload(),kind)) shrink();
+      try {return await request(key,kind,reviewPayload(),value=>validate(value,evidence),phase);}
       catch (error) {
         if (error.code!=='knowledge_composition_context') throw error;
         shrink();
@@ -254,10 +257,10 @@ async function composeWikis({body,ir,runtime,title='',maxChars=40000,signal,chec
     plan=await reviewBoundary('plan-boundary-'+at,'plan',{...context,previousPlan,boundariesToReview:[at]},boundaryEvidence,at,(value,boundaryEvidence) => {
       const corrected=validateRevisedPlan(value,plan), review=value.boundaryReviews?.[0];
       if (value.boundaryReviews?.length!==1 || review?.at!==at || !['keep','move'].includes(review.decision) || !String(review.reason || '').trim()) fail('knowledge_boundary_review_required',
-        'Return boundaryReviews with at='+at+', decision, reason and evidence [{sourceBlock,quote}] from both sides. Preserve the full corrected plan.');
+        'Return boundaryReviews with at='+at+', decision, reason and evidence {before:{sourceBlock,quote},after:{sourceBlock,quote}}. Preserve the full corrected plan.');
       if (review.decision==='move' && sameBoundaryGroups(plan.pages,corrected.pages,at)) fail('knowledge_boundary_not_moved','The source groups around block '+at+' are unchanged. Return the corrected source assignments.');
-      validateBoundaryEvidence(review,at,boundaryEvidence);
-      return {...corrected,boundaryReviews:value.boundaryReviews};
+      const evidence=validateBoundaryEvidence(review,at,boundaryEvidence);
+      return {...corrected,boundaryReviews:[{...review,evidence}]};
     },'Wiki 경계 원문 대조');
     reviewedWikiBoundaries.add(boundaryKey(plan.pages,at));
   }
@@ -308,8 +311,8 @@ async function composeWikis({body,ir,runtime,title='',maxChars=40000,signal,chec
           const corrected=validateOutline(value),review=value.boundaryReviews?.[0];
           if (value.boundaryReviews?.length!==1 || review?.at!==at || !['keep','move'].includes(review.decision) || !String(review.reason || '').trim()) fail('knowledge_boundary_review_required');
           if (review.decision==='move' && sameBoundaryGroups(outline.sections,corrected.sections,at)) fail('knowledge_boundary_not_moved');
-          validateBoundaryEvidence(review,at,boundaryEvidence);
-          return {...corrected,boundaryReviews:value.boundaryReviews};
+          const evidence=validateBoundaryEvidence(review,at,boundaryEvidence);
+          return {...corrected,boundaryReviews:[{...review,evidence}]};
         },'절 경계 원문 대조 · '+(index+1)+'/'+plan.pages.length);
       reviewedSectionBoundaries.add(boundaryKey(outline.sections,at));
     }
