@@ -2,12 +2,14 @@ const {
   isContextLengthExceeded
 } = require('../../contextWindow/contextLengthError');
 const { isPrematureStreamEnd } = require('../../llmStreamErrors');
+const { firstToolArguments } = require('../toolSchemaValidation');
 
 function normalizeToolCall(call: any = {}, index = 0) {
+  call = call && typeof call === 'object' ? call : {};
   const raw = call.raw && typeof call.raw === 'object' ? call.raw : call;
   const fn = raw?.function && typeof raw.function === 'object' ? raw.function : {};
   const name = String(call.name || fn.name || raw?.name || '').trim();
-  const args = call.arguments === undefined ? {} : call.arguments;
+  const args = firstToolArguments(call.arguments, fn.arguments, raw?.arguments, raw?.input, {});
   return {
     id: String(call.id || raw?.id || `call_${index}`),
     name,
@@ -39,14 +41,16 @@ function normalizeUsage(payload: any = {}, fallback: any = {}) {
 function normalizeAgenticTransportResponse(input: any = {}) {
   const payload = input.payload && typeof input.payload === 'object' ? input.payload : null;
   const toolCalls = (Array.isArray(input.toolCalls) ? input.toolCalls : [])
-    .map(normalizeToolCall)
-    .filter((call) => call.name);
+    .map(normalizeToolCall);
+  const errors = Array.isArray(input.invalidToolCallErrors) ? input.invalidToolCallErrors.map(String) : [];
+  for (const call of toolCalls) if (!call.name) errors.push('tool_name_required');
   return {
     payload,
     content: String(input.content || ''),
     rawContent: String(input.rawContent ?? input.content ?? ''),
-    toolCalls,
-    invalidToolCallErrors: Array.isArray(input.invalidToolCallErrors) ? input.invalidToolCallErrors.map(String) : [],
+    // A rejected response must not execute a valid subset and then retry its writes.
+    toolCalls: errors.length ? [] : toolCalls,
+    invalidToolCallErrors: errors,
     finishReason: String(input.finishReason || ''),
     url: String(input.url || ''),
     strategy: String(input.strategy || ''),

@@ -3,7 +3,7 @@
 const ERROR_FIELDS = [
   'name', 'message', 'code', 'type', 'status', 'statusCode', 'errno', 'syscall',
   'address', 'port', 'path', 'command', 'cwd', 'exitCode', 'signal', 'timeoutMs',
-  'reason', 'retryable', 'terminal', 'stdout', 'stderr', 'responseBody', 'stack', 'socket', 'upstreamError'
+  'reason', 'retryable', 'terminal', 'stdout', 'stderr', 'responseBody', 'stack', 'socket', 'upstreamError', 'processStarted'
 ];
 const SECRET_KEY = /^(?:authorization|proxy.authorization|cookie|set.cookie|password|passwd|secret|api.?key|access.?token|refresh.?token|token|private.?key|client.?secret)$/i;
 
@@ -161,10 +161,13 @@ function captureErrorDiagnostics(error, context: any = {}) {
   } : null;
   const boundaries = [...(previous.boundaries || [])];
   if (boundary && boundaries.at(-1)?.functionName !== boundary.functionName) boundaries.push(boundary);
+  const toolFailure = previous.toolFailure || require('./agentic/toolDiagnostics').classifyToolFailure(clean, mergedContext);
   return safeDiagnosticValue({
     ...previous, ...clean,
     schemaVersion: 1, capturedAt: previous.capturedAt || new Date().toISOString(),
-    explanation: errorExplanation(clean, root || {}, mergedContext),
+    explanation: toolFailure ? { category: toolFailure.category, summary: toolFailure.summary, nextCheck: toolFailure.nextCheck }
+      : errorExplanation(clean, root || {}, mergedContext),
+    ...(toolFailure ? { toolFailure } : {}),
     location: previous.location || stackLocation(root?.stack) || stackLocation(clean.stack),
     ...(observationStack ? { observationStack, observationLocation: stackLocation(observationStack) } : {}),
     rootCause: { name: root?.name || '', message: root?.message || '', code: root?.code || '', location: stackLocation(root?.stack) },

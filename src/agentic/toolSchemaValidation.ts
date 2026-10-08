@@ -45,7 +45,12 @@ function validateToolArguments(name, schema, args) {
     : issue.keyword === 'additionalProperties' ? `unexpected_argument:${location}.${issue.params.additionalProperty}`
       : issue.keyword === 'type' ? `invalid_argument_type:${location}:${issue.params.type}`
         : `invalid_argument:${location}:${issue.keyword}`;
-  return { ok: false, error, issues: compiled.validate.errors.slice(0, 8).map(({ instancePath, keyword, message }) => ({ instancePath, keyword, message })) };
+  return { ok: false, error, issues: compiled.validate.errors.slice(0, 8).map(({ instancePath, keyword, message, params }) => ({ instancePath, keyword, message, params })) };
+}
+
+// Preserve explicit null/false/zero inputs so the validator can reject them.
+function firstToolArguments(...values) {
+  return values.find((value) => value !== undefined);
 }
 
 function decodeToolTextValue(text, schema: any = {}, root = schema, depth = 0) {
@@ -65,4 +70,4 @@ function decodeToolTextValue(text, schema: any = {}, root = schema, depth = 0) {
   return text;
 }
 
-module.exports = { compileToolSchema, validateToolArguments, decodeToolTextValue };
+module.exports = { compileToolSchema, validateToolArguments, decodeToolTextValue, firstToolArguments };

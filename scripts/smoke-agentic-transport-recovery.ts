@@ -157,6 +157,7 @@ async function assertTerminatedStreamPreservesProtocol() {
 
 async function assertDuplicateToolCallIdsAreNormalized() {
   let calls = 0;
+  let duplicateWithinTurn = true;
   const fetchImpl = async () => {
     calls += 1;
     return new Response(JSON.stringify({
@@ -172,7 +173,7 @@ async function assertDuplicateToolCallIdsAreNormalized() {
           tool_calls: [
             { id: 'call_repeat', type: 'function', function: { name: 'read_file', arguments: '{"path":"README.md"}' } },
             { id: 'call_repeat', type: 'function', function: { name: 'read_file', arguments: '{"path":"manual.md"}' } }
-          ]
+          ].slice(0, duplicateWithinTurn ? 2 : 1)
         },
         finish_reason: 'tool_calls'
       }]
@@ -181,7 +182,7 @@ async function assertDuplicateToolCallIdsAreNormalized() {
       headers: { 'Content-Type': 'application/json; charset=utf-8' }
     });
   };
-  const result = await requestToolChat({
+  const options = {
     runtime: {
       baseUrl: 'http://127.0.0.1:1/v1/chat/completions',
       model: 'gpt-4o',
@@ -209,12 +210,16 @@ async function assertDuplicateToolCallIdsAreNormalized() {
     toolChoice: 'auto',
     fetchImpl,
     stream: false
-  });
-  assert(calls === 1, 'one valid duplicate-id call should not trigger JSON fallback');
-  assert(result.toolCalls.length === 1, 'same-turn duplicate tool-call ids must collapse to one executable call');
-  assert(result.toolCalls[0].id === 'call_repeat__dup_2', `cross-turn duplicate id should be suffixed, got ${result.toolCalls[0].id}`);
-  assert(result.toolCalls[0].raw.id === result.toolCalls[0].id, 'normalized tool-call id must match the wire replay id');
+  };
+  const result = await requestToolChat(options);
+  assert(calls === 1, 'invalid duplicate ids should remain in the native recovery loop');
+  assert(result.toolCalls.length === 0, 'same-turn duplicate ids must reject the entire response before execution');
   assert(result.invalidToolCallErrors.includes('duplicate_tool_call_id:call_repeat'), 'same-turn duplicate id should be reported as invalid');
+  duplicateWithinTurn = false;
+  const valid = await requestToolChat(options);
+  assert(valid.toolCalls.length === 1, 'a single cross-turn duplicate id should remain usable');
+  assert(valid.toolCalls[0].id === 'call_repeat__dup_2', `cross-turn duplicate id should be suffixed, got ${valid.toolCalls[0].id}`);
+  assert(valid.toolCalls[0].raw.id === valid.toolCalls[0].id, 'normalized tool-call id must match the wire replay id');
 }
 
 async function main() {

@@ -1,6 +1,6 @@
 {
   "name": "personal-archive-desktop",
-  "version": "0.6.48",
+  "version": "0.6.49",
   "private": true,
   "description": "Private Archive desktop app for local private knowledge and cited RAG",
   "main": "build/main.js",
@@ -232,6 +232,7 @@
     "smoke:agentic-error-surface": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-error-surface.js",
     "smoke:error-diagnostics": "npm run build:node && node build/scripts/smoke-error-diagnostics.js",
     "smoke:agentic-error-details": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-error-details.js",
+    "smoke:agentic-tool-diagnostics": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-tool-diagnostics.js",
     "smoke:local-http-json-client": "npm run build && node build/scripts/smoke-local-http-json-client.js",
     "smoke:llm-client-delayed-json": "npm run build && node build/scripts/smoke-llm-client-delayed-json.js",
     "smoke:llm-client-qwen-stream": "npm run build && node build/scripts/smoke-llm-client-qwen-stream.js",

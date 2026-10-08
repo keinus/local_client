@@ -83,6 +83,13 @@ function isAgenticExecutionRequest(value) {
   return englishExecution || koreanExecution || koreanRequestedExecution;
 }
 
+function isAgenticVerificationRequest(value) {
+  const text = normalizedIntentText(value);
+  return matchesEnglishAction(text, ['test', 'verify'])
+    || /(?:검증|테스트|빌드)(?:도|까지)?\s*(?:해|하(?:고|라|세요|십시오|도록)|돌려|실행)/.test(text)
+    || matchesKoreanRequestedAction(text, ['검증', '테스트', '빌드']);
+}
+
 function isWorkspaceGroundedRequest(value) {
   const text = normalizedIntentText(value);
   if (!text) return false;
@@ -411,6 +418,7 @@ async function runLongFormPlanner(options: any = {}) {
 module.exports = {
   isAgenticExecutionRequest,
   isAgenticMutationRequest,
+  isAgenticVerificationRequest,
   isWorkspaceGroundedRequest,
   shouldUseLongFormPlanning,
   runLongFormPlanner

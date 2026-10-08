@@ -3,7 +3,10 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { PrivateAgentRuntime } = require('../src/agentic/runtime/privateAgentRuntime');
-const { createAgenticToolRegistry } = require('../src/agentic/toolRegistry');
+const { createAgenticToolRegistry, createToolRegistry } = require('../src/agentic/toolRegistry');
+const { isVerificationCommand } = require('../src/agentic/runtime/verificationPolicy');
+const { observeWorkspaceFiles, workspaceObservationChanges } = require('../src/agentic/runtime/workspaceObservation');
+const { createExecutionEvidenceTracker } = require('../src/agentic/runtime/executionEvidence');
 
 async function main() {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-completion-'));
@@ -26,6 +29,70 @@ async function main() {
     const edit = () => run('write_file', { path: 'value.cjs', content: 'module.exports = 2;\n' });
     return { root, runtime, options, run, edit };
   };
+
+  for (const command of ['python.exe -m pytest', 'py -3.13 -m unittest', '.\\gradlew.bat test', './mvnw verify',
+    '"C:\\Python 3.13\\python.exe" -m pytest', '& "C:\\Program Files\\nodejs\\npm.cmd" run build', './node_modules/.bin/pytest']) {
+    assert.equal(isVerificationCommand(command), true, `executable path/extension must not hide a project check: ${command}`);
+  }
+  for (const command of ['python.exe -m pytest --collect-only', '.\\gradlew.bat test --dry-run',
+    'python.exe -m pytest; echo PASS', '& "python.exe" -m pytest | echo PASS', 'pytest --help', 'go test --help']) {
+    assert.equal(isVerificationCommand(command), false, `non-executing or masked checks must not pass: ${command}`);
+  }
+
+  const terminalArtifact = fixture('Save report.md containing the result.');
+  const report = await terminalArtifact.run('terminal', { command: 'node -e "require(\'node:fs\').writeFileSync(\'report.md\', \'# Done\')"' });
+  assert.equal(report.ok, true);
+  assert.equal(report.executionEvidence.effect, 'observed-change', 'a terminal-created file needs no preceding read_file');
+  assert.equal(terminalArtifact.runtime.actionFinalizationRecoveryInstruction('report.md 저장 완료했습니다.'), '');
+  assert.deepEqual(terminalArtifact.runtime.completionEvidence.changedPaths, ['report.md']);
+
+  const terminalEdit = fixture();
+  await terminalEdit.run('terminal', { command: 'node -e "require(\'node:fs\').writeFileSync(\'value.cjs\', \'module.exports = 2;\\n\')"' });
+  assert(terminalEdit.runtime.actionFinalizationRecoveryInstruction('Implemented.'), 'requested verification must still run');
+  await terminalEdit.run('terminal', { command: 'node test.cjs' });
+  assert.equal(terminalEdit.runtime.actionFinalizationRecoveryInstruction('Implemented and tests pass.'), '');
+  assert.equal(terminalEdit.runtime.completionEvidence.verified, true);
+  await terminalEdit.run('terminal', { command: 'node -e "require(\'node:fs\').writeFileSync(\'value.cjs\', \'module.exports = 0;\\n\')"' });
+  assert(terminalEdit.runtime.actionFinalizationRecoveryInstruction('Implemented.'), 'terminal reverts must remove implementation evidence');
+  assert.deepEqual(terminalEdit.runtime.completionEvidence.changedPaths, []);
+
+  const mcpArtifact = fixture('Save report.md containing the result.');
+  mcpArtifact.runtime.registry = createToolRegistry();
+  mcpArtifact.runtime.registry.register({ name: 'mcp__fixture__write', toolset: 'mcp:fixture',
+    schema: { parameters: { type: 'object', additionalProperties: false } },
+    handler: async () => { fs.writeFileSync(path.join(mcpArtifact.root, 'report.md'), '# MCP result'); return { content: [{ type: 'text', text: 'saved' }] }; } });
+  await mcpArtifact.run('mcp__fixture__write', {});
+  assert.equal(mcpArtifact.runtime.actionFinalizationRecoveryInstruction('report.md 저장 완료했습니다.'), '');
+  assert.deepEqual(mcpArtifact.runtime.completionEvidence.changedPaths, ['report.md']);
+
+  const background = fixture('Save report.md containing the result.');
+  const tracker = createExecutionEvidenceTracker(background.options.workspaceContext);
+  const launchCall = { name: 'terminal', arguments: { command: 'fixture-writer', background: true } };
+  tracker.after(launchCall, { background: true, processId: 'writer' }, tracker.before(launchCall));
+  fs.writeFileSync(path.join(background.root, 'report.md'), '# Background result');
+  const waitCall = { name: 'process', arguments: { operation: 'wait', processId: 'writer' } };
+  const waited = tracker.after(waitCall, { process: { id: 'writer', status: 'exited', exitCode: 0 } }, tracker.before(waitCall));
+  assert.deepEqual(waited.changedPaths, ['report.md'], 'background mutations before the first wait must still be observed');
+  assert.deepEqual(tracker.netChangedPaths(waited.changedPaths), ['report.md']);
+
+  const optionalCheck = fixture('Fix the code bug.');
+  await optionalCheck.edit();
+  assert.equal(optionalCheck.runtime.actionFinalizationRecoveryInstruction('수정 완료했습니다.'), '', 'missing optional verification must not restart completed implementation');
+  assert.equal(optionalCheck.runtime.completionEvidence.status, 'implemented_unverified');
+  assert.equal(optionalCheck.runtime.completionEvidence.verified, false);
+  assert(optionalCheck.runtime.actionFinalizationRecoveryInstruction('Implemented; all tests passed.'), 'unobserved verification success must still be corrected');
+  await optionalCheck.run('terminal', { command: 'node test.cjs' });
+  await optionalCheck.run('write_file', { path: 'value.cjs', content: 'module.exports = 3;\n' });
+  await optionalCheck.run('terminal', { command: 'node test.cjs' });
+  assert(optionalCheck.runtime.actionFinalizationRecoveryInstruction('수정 완료했습니다.'), 'an actual failing check must not be downgraded to optional verification');
+
+  fs.writeFileSync(path.join(optionalCheck.root, '.env'), 'FAKE_SECRET=fixture');
+  const observation = observeWorkspaceFiles(optionalCheck.options.workspaceContext);
+  assert(!observation.files.has('.env'), 'workspace observation must honor secret policy');
+  const partial = observeWorkspaceFiles(optionalCheck.options.workspaceContext, { maxFiles: 1 });
+  assert.equal(partial.complete, false);
+  assert.equal(workspaceObservationChanges(partial, observation).size, 0, 'partial snapshots cannot prove creations');
+  assert.equal(workspaceObservationChanges(observation, partial).size, 0, 'partial snapshots cannot prove deletions');
 
   for (const command of ['node --test', 'node test.cjs']) {
     const { runtime, run, edit } = fixture();
@@ -85,7 +152,9 @@ async function main() {
   const oldSnapshot = plan.runtime.continuationStateSnapshot();
   for (const row of oldSnapshot.fileDigests) delete row.baselineDigest;
   legacy.restoreContinuationState(oldSnapshot);
-  assert.ok(legacy.actionFinalizationRecoveryInstruction('Plan saved to plan.md.'), 'legacy missing baselines must not erase previously observed source changes');
+  assert.equal(legacy.actionFinalizationRecoveryInstruction('Plan saved to plan.md.'), '');
+  assert.equal(legacy.completionEvidence.status, 'implemented_unverified', 'legacy missing baselines must remain unverified without forcing unrelated code work');
+  assert(legacy.completionEvidence.changedPaths.includes('.tmp-plan-check.cjs'), 'missing baselines must not silently erase previously observed source changes');
 
   const deletion = fixture();
   await deletion.edit();
@@ -108,7 +177,7 @@ async function main() {
   await nextTask.run('write_file', { path: 'value.cjs', content: 'module.exports = 0;\n' });
   assert.ok(nextTask.runtime.actionFinalizationRecoveryInstruction('Implemented; tests pass.'));
   assert.deepEqual(nextTask.runtime.completionEvidence.changedPaths, ['value.cjs'], 'a new task needs its own starting state');
-  console.log('SMOKE PASS: Node checks, actionable recovery, present limitations, scratch files and net changes');
+  console.log('SMOKE PASS: terminal/MCP mutations, Windows checks, optional verification, limits, scratch files and net changes');
 }
 
 main().catch((error) => { console.error('SMOKE FAIL:', error); process.exitCode = 1; });

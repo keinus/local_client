@@ -471,6 +471,9 @@ function createAgenticTranscript(dependencies: any = {}) {
       ? [previous.functionName, previous.tool, previous.callId ? `호출 ${previous.callId}` : '', previous.outcome, previous.at].filter(Boolean).join(' · ')
       : '이 실행에서 직전 완료 작업이 기록되지 않았습니다.';
     const boundaries = Array.isArray(diagnostics.boundaries) ? diagnostics.boundaries : [];
+    const failure = diagnostics.toolFailure;
+    const executionLabels = { not_started: '실행 전 차단', process_not_started: '프로세스 시작 실패', started: '프로세스 시작 확인', returned: '도구 반환 확인', unknown: '확인 불가' };
+    const confidenceLabels = { confirmed: '확인됨', likely: '추정', unknown: '미확정' };
     const details = { ...output };
     delete details.ok;
     delete details.status;
@@ -480,10 +483,15 @@ function createAgenticTranscript(dependencies: any = {}) {
     delete details.code;
     delete details.timeoutMs;
     delete details.stack;
-    for (const key of ['errorDetails', 'error_details', 'context', 'transport', 'location', 'rootCause', 'explanation', 'boundaries', 'schemaVersion', 'capturedAt', 'cause', 'errors', 'observationStack', 'observationLocation']) delete details[key];
+    for (const key of ['errorDetails', 'error_details', 'context', 'transport', 'location', 'rootCause', 'explanation', 'toolFailure', 'boundaries', 'schemaVersion', 'capturedAt', 'cause', 'errors', 'observationStack', 'observationLocation']) delete details[key];
     const detailText = Object.keys(details).length ? agenticSegmentDataText(details) : '';
     return [
       `시도한 작업: ${input.description || input.purpose || tool || type || '실행 처리'}`,
+      failure ? `실패 분류: ${failure.label} (${confidenceLabels[failure.confidence] || '미확정'})` : '',
+      failure ? `실행 여부: ${executionLabels[failure.execution] || '확인 불가'}` : '',
+      failure?.attribution === 'unknown' ? '원인 주체: 미확정 — 모델·OS·도구 중 하나로 단정하지 않습니다.' : '',
+      failure?.evidence?.length ? `분류 근거:\n${failure.evidence.join('\n')}` : '',
+      context.validationIssues?.length ? `호출 규격 검증:\n${agenticSegmentDataText(context.validationIssues)}` : '',
       diagnostics.capturedAt ? `오류 기록 시각: ${diagnostics.capturedAt}` : '',
       tool ? `도구: ${tool}` : '',
       row.callId || context.callId ? `호출 ID: ${row.callId || context.callId}` : '',
@@ -715,7 +723,8 @@ function createAgenticTranscript(dependencies: any = {}) {
           step,
           output: event.output,
           status: type === 'recovery_limit' && !retrying ? 'failed' : 'running',
-          text: agenticEventOutputText(event).trim() || agenticSegmentTextFromEvent(event)
+          text: event.output?.errorDetails?.toolFailure ? agenticErrorDetailText(event)
+            : agenticEventOutputText(event).trim() || agenticSegmentTextFromEvent(event)
         });
         continue;
       }
@@ -959,7 +968,7 @@ function createAgenticTranscript(dependencies: any = {}) {
   function agenticToolResultSummary(tool, output) {
     const name = String(tool || '').trim();
     const data = output && typeof output === 'object' ? output : {};
-    if (data.ok === false) return agenticInlineSummary(data.error || data.message || 'failed', 180);
+    if (data.ok === false) return agenticInlineSummary([data.errorDetails?.toolFailure?.label, data.error || data.message || 'failed'].filter(Boolean).join(' · '), 180);
     if (name === 'todo') {
       return agenticTodoSummaryFromRows(data.todos || (data.todo ? [data.todo] : []));
     }
@@ -1126,7 +1135,7 @@ function createAgenticTranscript(dependencies: any = {}) {
     if (evidence.status === 'already_satisfied') return '이미 충족 · 검증 완료';
     if (evidence.status === 'inspected') return '검토 완료';
     if (evidence.status === 'incomplete') return (evidence.checks || []).some((check) => check.exitCode !== 0) ? '작업 미완료 · 검증 실패' : '작업 미완료';
-    return evidence.verified ? '구현 및 검증 완료' : '구현됨 · 검증 미실행';
+    return evidence.verified ? '구현 및 검증 완료' : '구현됨 · 검증 미확인';
   }
 
   function agenticToolActivityFailed(event) {

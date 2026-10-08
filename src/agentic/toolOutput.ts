@@ -155,15 +155,15 @@ function maybePersistToolResult(dataRoot, toolName, output, limitsInput: any = {
 function enforceToolResultTurnBudget(dataRoot, results, limitsInput: any = {}) {
   if (!dataRoot || !Array.isArray(results) || !results.length) return results;
   const limits = normalizeLimits(limitsInput);
-  let totalBytes = results.reduce((sum, row) => sum + byteLength(serializeOutput(row?.ok ? row.output : row?.error)), 0);
+  let totalBytes = results.reduce((sum, row) => sum + byteLength(serializeOutput(row?.output ?? row?.error)), 0);
   if (totalBytes <= limits.turnBudgetBytes) return results;
   const candidates = results
     .map((row, index) => ({
       row,
       index,
-      bytes: byteLength(serializeOutput(row?.ok ? row.output : row?.error))
+      bytes: byteLength(serializeOutput(row?.output ?? row?.error))
     }))
-    .filter((item) => item.row?.ok === true && shouldPersistToolResult(item.row.name, item.row.output, limits, true))
+    .filter((item) => item.row?.output != null && shouldPersistToolResult(item.row.name, item.row.output, limits, true))
     .sort((a, b) => b.bytes - a.bytes);
   for (const item of candidates) {
     if (totalBytes <= limits.turnBudgetBytes) break;

@@ -696,7 +696,7 @@ function assertTranscriptBehavior(createAgenticTranscript) {
   const plainValue = (value) => JSON.parse(JSON.stringify(value));
   for (const [evidence, label] of [
     [{ status: 'implemented', verified: true }, '구현 및 검증 완료'],
-    [{ status: 'implemented_unverified', verified: false }, '구현됨 · 검증 미실행'],
+    [{ status: 'implemented_unverified', verified: false }, '구현됨 · 검증 미확인'],
     [{ status: 'already_satisfied', verified: true }, '이미 충족 · 검증 완료'],
     [{ status: 'incomplete', verified: false, checks: [{ exitCode: 1 }] }, '작업 미완료 · 검증 실패']
   ]) {

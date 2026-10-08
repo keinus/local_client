@@ -40,6 +40,7 @@ const {
 const {
   isAgenticExecutionRequest,
   isAgenticMutationRequest,
+  isAgenticVerificationRequest,
   shouldUseLongFormPlanning,
   runLongFormPlanner
 } = require('../longFormPlanner');
@@ -934,12 +935,23 @@ class PrivateAgentRuntime {
     const todos = typeof this.todoStore?.list === 'function' ? this.todoStore.list() : [];
     const root = todos.find((item) => item.id === this.currentRuntimeTaskTodoId)
       || todos.find((item) => item.id === RUNTIME_TASK_TODO_ID);
-    if (!root || root.status === status || typeof this.todoStore?.update !== 'function') return false;
-    this.todoStore.update({
-      id: root.id,
-      status,
-      evidence
-    });
+    if (typeof this.todoStore?.update !== 'function') return false;
+    let changed = false;
+    if (root && root.status !== status) {
+      this.todoStore.update({ id: root.id, status, evidence });
+      changed = true;
+    }
+    // Plans are bookkeeping, not an independent completion oracle. Only settle
+    // them after the artifact/action/source gates have accepted the final answer.
+    if (status === 'completed' && this.completionEvidence?.status !== 'incomplete') {
+      for (const item of todos) {
+        if (item.id === root?.id || !['pending', 'in_progress'].includes(item.status)) continue;
+        this.todoStore.update({ id: item.id, status: 'completed',
+          evidence: '최종 응답 수락에 따른 계획 상태 정리. 개별 항목의 독립 검증을 뜻하지 않으며 검증 결과는 완료 근거를 참조하세요.' });
+        changed = true;
+      }
+    }
+    if (!changed) return false;
     this.emitTodoSnapshot(step, status === 'completed' ? 'runtime_task_complete' : 'runtime_task_stop');
     return true;
   }
@@ -1152,6 +1164,7 @@ class PrivateAgentRuntime {
   }
 
   snapshotArtifactTargets(input: any = {}) {
+    this.executionTracker.watch(this.artifactTargets.map((target) => target.path));
     const next = new Map();
     for (const target of this.artifactTargets) {
       const key = target.key || pathKey(target.path);
@@ -1301,15 +1314,11 @@ class PrivateAgentRuntime {
   finalizationRecoveryInstruction(step, finalText, usedToolCount) {
     const taskText = this.ensureWorkLedgerTask();
     if (!isBroadAnalysisTask(taskText)) return '';
-    const todos = typeof this.todoStore?.list === 'function' ? this.todoStore.list() : [];
-    const plannedTodos = todos.filter((item) => !String(item.id || '').startsWith(RUNTIME_TASK_TODO_ID));
-    const activeTodos = plannedTodos.filter((item) => item.status === 'pending' || item.status === 'in_progress');
     const reasons = [];
     const missingCodeEvidence = isWorkspaceCodeReviewTask(taskText) && !hasWorkspaceCodeEvidence(this.workLedger);
     if (missingCodeEvidence) {
       reasons.push('the code review has no workspace source or Git evidence; Wiki/RAG retrieval alone does not ground a code review');
     }
-    if (activeTodos.length) reasons.push(`active todo items remain: ${activeTodos.map((item) => item.id).slice(0, 6).join(', ')}`);
     // Report/summary wording describes the answer format, not a requirement to use
     // tools, create a plan, or meet an arbitrary length/source-count threshold.
     if (!reasons.length) return '';
@@ -1321,7 +1330,6 @@ class PrivateAgentRuntime {
       '',
       'Next actions:',
       missingCodeEvidence ? '- Read the relevant workspace source or Git diff/log before presenting a code review.' : '',
-      activeTodos.length ? '- Complete the remaining todo work and update its status; if the work is already done, record that completion now.' : '',
       '- Return the requested answer in chat unless the user explicitly requested a file artifact.'
     ].filter((line) => line !== '').join('\n');
   }
@@ -1365,7 +1373,8 @@ class PrivateAgentRuntime {
       verified: passedChecks.length > 0 && !failedChecks.length
     };
     this.emit({ type: 'completion_evidence', output: this.completionEvidence });
-    if (completed && (!codeChanged || (passedChecks.length && !failedChecks.length) || explicitUnverified)) return '';
+    const verificationRequired = isAgenticVerificationRequest(taskText) || hasVerificationSuccessClaim(finalText);
+    if (completed && (explicitUnverified || (!failedChecks.length && (!codeChanged || passedChecks.length || !verificationRequired)))) return '';
     if (completed) return 'The implementation changed source files, but successful verification of the current revision is missing or a check failed. ' + verificationRecoveryGuidance(this.workLedger?.verifications || []);
     return [
       'Do not finalize yet. The latest real user request asks you to execute work, but this turn has no successful substantive tool result that can support a completion claim.',
@@ -2672,12 +2681,17 @@ class PrivateAgentRuntime {
     );
     const instruction = recoveryInstruction(repeat.reason);
     const detailRows = recoveryDetailRows(details);
+    const errorDetails = reason === 'invalid_tool' ? captureErrorDiagnostics({
+      error: detailRows.join('; ') || 'invalid_tool_call', code: 'tool_call_validation_failed'
+    }, { phase: 'tool_call_validation', step, currentFunction: 'PrivateAgentRuntime.recover',
+      sourceFile: 'src/agentic/runtime/privateAgentRuntime.ts', validationIssues: detailRows }) : null;
     this.emit({
       type: 'recovery',
       step,
       output: {
         reason: repeat.reason,
         instruction,
+        ...(errorDetails ? { errorDetails } : {}),
         details: detailRows.length ? detailRows : undefined,
         count: repeat.count,
         max: repeat.max
@@ -3569,7 +3583,7 @@ class PrivateAgentRuntime {
         }
       });
 
-      if (Array.isArray(out.invalidToolCallErrors) && out.invalidToolCallErrors.length && !out.toolCalls.length) {
+      if (Array.isArray(out.invalidToolCallErrors) && out.invalidToolCallErrors.length) {
         await this.recover('invalid_tool', step, out.invalidToolCallErrors);
         this.emit({ type: 'step_finish', step, finishReason: 'recovery' });
         continue;

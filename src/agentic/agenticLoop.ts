@@ -16,6 +16,7 @@ const {
   createRepeatedRecoveryError
 } = require('./runtime/responseRecovery');
 const { resolveToolExecutionTimeoutMs } = require('./runtime/toolExecutor');
+const { inspectToolResult } = require('./toolDiagnostics');
 const { createIterationBudget, normalizeStepLimit } = require('./runtime/iterationBudget');
 const {
   activeToolReplayStrategy,
@@ -216,12 +217,17 @@ function recoverAgenticResponse(messages, emit, reason, step, recoveryReasonCoun
   );
   const instruction = recoveryInstruction(repeat.reason);
   const detailRows = recoveryDetailRows(details);
+  const errorDetails = reason === 'invalid_tool' ? captureErrorDiagnostics({
+    error: detailRows.join('; ') || 'invalid_tool_call', code: 'tool_call_validation_failed'
+  }, { phase: 'tool_call_validation', step, currentFunction: 'recoverAgenticResponse',
+    sourceFile: 'src/agentic/agenticLoop.ts', validationIssues: detailRows }) : null;
   emit({
     type: 'recovery',
     step,
     output: {
       reason: repeat.reason,
       instruction,
+      ...(errorDetails ? { errorDetails } : {}),
       details: detailRows.length ? detailRows : undefined,
       count: repeat.count,
       max: repeat.max
@@ -460,7 +466,7 @@ async function runAgenticLoop(options: any = {}) {
       });
     }
 
-    if (Array.isArray(out.invalidToolCallErrors) && out.invalidToolCallErrors.length && !out.toolCalls.length) {
+    if (Array.isArray(out.invalidToolCallErrors) && out.invalidToolCallErrors.length) {
       recoverAgenticResponse(messages, emit, 'invalid_tool', step, recoveryReasonCounts, options, out.invalidToolCallErrors);
       emit({ type: 'step_finish', step, finishReason: 'recovery' });
       continue;
@@ -564,16 +570,20 @@ async function runAgenticLoop(options: any = {}) {
             step: Number(event.step || step) || step
           })
         });
-        const errorDetails = result?.ok === false && !result.approval_required ? captureErrorDiagnostics(result, toolContext()) : null;
+        const failure = inspectToolResult(result);
+        const errorDetails = failure ? captureErrorDiagnostics({ ...failure.value, error: failure.error }, {
+          ...toolContext(), phase: failure.phase, reportedStatus: { ok: result?.ok, isError: failure.value?.isError, exitCode: failure.value?.exitCode }
+        }) : null;
+        const output = failure ? { ...result, ok: false, error: failure.error, errorDetails } : result;
         emit({ type: 'tool_result', step, tool: call.name, callId: call.id, input: call.arguments,
-          output: result, ...(errorDetails ? { errorDetails } : {}) });
+          output, ...(errorDetails ? { errorDetails } : {}) });
         if (call.name === 'todo') {
           const todoSnapshot = todoSnapshotFromValue(result);
           if (todoSnapshot) {
             emit({ type: 'todo_snapshot', step, tool: call.name, callId: call.id, output: todoSnapshot });
           }
         }
-        messages.push(normalizeReplayToolMessages(call, { ok: true, result }, out.replayMode));
+        messages.push(normalizeReplayToolMessages(call, failure ? output : { ok: true, result: output }, out.replayMode));
       } catch (err) {
         const errorDetails = captureErrorDiagnostics(err, toolContext());
         const message = errorDetails.message;

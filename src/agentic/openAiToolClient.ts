@@ -2,7 +2,7 @@ const { chatCompletion, extractJson: parseJsonSafe } = require('../llmClient');
 const { resolveOpenAiModelProfile, compactOpenAiModelProfile, shouldUseThinkParam } = require('../openAiModelProfile');
 const { transformChatBodyForModel } = require('../openAiModelTransform');
 const { validateGenerationExtras } = require('../generationOptions');
-const { validateToolArguments } = require('./toolSchemaValidation');
+const { validateToolArguments, firstToolArguments } = require('./toolSchemaValidation');
 const { fileWritePolicy, applyFileWritePolicy } = require('./fileWritePolicy');
 const { isRetryableLlmTransportError } = require('../llmTransportErrors');
 const { formatPrompt } = require('../promptResources');
@@ -73,18 +73,17 @@ function normalizeToolArguments(value) {
 function normalizeToolCall(raw, index = 0) {
   const fn = raw?.function && typeof raw.function === 'object' ? raw.function : {};
   const name = String(fn.name || raw?.name || '').trim();
-  if (!name) return null;
   const id = String(raw?.id || `call_${Date.now()}_${index}`).trim();
   return {
     id,
     name,
-    arguments: normalizeToolArguments(fn.arguments ?? raw?.arguments ?? raw?.input),
+    arguments: normalizeToolArguments(firstToolArguments(fn.arguments, raw?.arguments, raw?.input)),
     raw: {
       id,
       type: 'function',
       function: {
         name,
-        arguments: typeof fn.arguments === 'string' ? fn.arguments : JSON.stringify(normalizeToolArguments(fn.arguments ?? raw?.arguments ?? raw?.input))
+        arguments: typeof fn.arguments === 'string' ? fn.arguments : JSON.stringify(normalizeToolArguments(firstToolArguments(fn.arguments, raw?.arguments, raw?.input)))
       }
     }
   };
@@ -94,19 +93,19 @@ function fallbackToolCallFromContent(content) {
   const parsed = parseJsonSafe(content);
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
   const name = String(parsed.tool || parsed.action || parsed.name || parsed.function || '').trim();
-  if (!name) return [];
+  if (!name && !['tool', 'action', 'name', 'function'].some((key) => Object.prototype.hasOwnProperty.call(parsed, key))) return [];
   const id = `call_${Date.now()}_fallback`;
   return [
     {
       id,
       name,
-      arguments: normalizeToolArguments(parsed.arguments || parsed.args || parsed.input || {}),
+      arguments: normalizeToolArguments(firstToolArguments(parsed.arguments, parsed.args, parsed.input)),
       raw: {
         id,
         type: 'function',
         function: {
           name,
-          arguments: JSON.stringify(normalizeToolArguments(parsed.arguments || parsed.args || parsed.input || {}))
+          arguments: JSON.stringify(normalizeToolArguments(firstToolArguments(parsed.arguments, parsed.args, parsed.input)))
         }
       },
       fallback: true
@@ -335,6 +334,7 @@ function toolSpecMap(tools) {
 }
 
 function validateToolCallAgainstSpecs(call, tools) {
+  if (!call?.name) return { ok: false, error: 'tool_name_required' };
   const specs = toolSpecMap(tools);
   const spec = specs.get(String(call?.name || ''));
   if (!spec) return { ok: false, error: `unknown_tool:${call?.name || ''}` };

@@ -2,8 +2,10 @@ function isVerificationCommand(value) {
   const command = String(value || '').trim();
   // A shell chain's exit status can hide a failed check. Printed PASS/exit text
   // is not process evidence; request a separate invocation instead.
-  if (/[;&|`$\r\n<>]/.test(command)) return false;
-  const words = command.match(/"[^"\r\n]*"|'[^'\r\n]*'|[^\s"']+/g) || [];
+  // PowerShell's leading call operator invokes a quoted executable; it is not a chain.
+  const invocation = command.replace(/^&\s+(?=["'])/, '');
+  if (/[;&|`$\r\n<>]/.test(invocation)) return false;
+  const words = invocation.match(/"[^"\r\n]*"|'[^'\r\n]*'|[^\s"']+/g) || [];
   const args = words.map((word) => word.replace(/^(["'])(.*)\1$/, '$2'));
   const executable = String(args.shift() || '').replaceAll('\\', '/').split('/').pop();
   if (/^node(?:\.exe)?$/i.test(executable)) {
@@ -12,7 +14,17 @@ function isVerificationCommand(value) {
     const file = String(args[0] || '').replaceAll('\\', '/');
     return /\.[cm]?js$/i.test(file) && /(?:^|[\/_.-])(?:tests?|spec|smoke|check|verify)(?=$|[\/_.-])/i.test(file);
   }
-  return /^(?:npm(?:\.cmd)?|pnpm(?:\.cmd)?|yarn(?:\.cmd)?)\s+(?:run\s+)?(?:test|build|lint|typecheck|check|smoke)(?=$|[\s:])|^(?:pytest|ctest)\b|^python(?:3)?\s+-m\s+(?:pytest|unittest)\b|^cmake\s+--build\b|^(?:dotnet|go|cargo)\s+(?:test|build|check|clippy)\b|^(?:mvn|gradle|gradlew)\s+(?:test|verify|check|build)\b/i.test(command);
+  if (args.some((arg) => /^(?:--help|--version|-h|--collect-only|--co|-N|--dry-run|--list-tests|--no-run)$/i.test(arg))) return false;
+  const program = executable.replace(/\.(?:exe|cmd|bat)$/i, '').toLowerCase();
+  if (['npm', 'pnpm', 'yarn'].includes(program)) return /^(?:run\s+)?(?:test|build|lint|typecheck|check|smoke)(?=$|[\s:])/.test(args.join(' '));
+  if (['pytest', 'ctest'].includes(program)) return true;
+  if (/^python(?:\d+(?:\.\d+)?)?$/.test(program) || program === 'py') {
+    const pythonArgs = program === 'py' && /^-\d+(?:\.\d+)?$/.test(args[0] || '') ? args.slice(1) : args;
+    return pythonArgs[0] === '-m' && ['pytest', 'unittest'].includes(pythonArgs[1]);
+  }
+  if (program === 'cmake') return args[0] === '--build';
+  if (['dotnet', 'go', 'cargo'].includes(program)) return /^(?:test|build|check|clippy)$/.test(args[0] || '');
+  return ['mvn', 'mvnw', 'gradle', 'gradlew'].includes(program) && /^(?:test|verify|check|build)$/.test(args[0] || '');
 }
 
 function verificationCommandInfo(value): { accepted: boolean; reason?: string; suggestedCommands?: string[]; guidance?: string } {

@@ -1,9 +1,11 @@
 const { enforceToolResultTurnBudget, maybePersistToolResult } = require('../toolOutput');
-const { validateToolArguments } = require('../toolSchemaValidation');
+const { validateToolArguments, firstToolArguments } = require('../toolSchemaValidation');
+const { inspectToolResult } = require('../toolDiagnostics');
 const { captureErrorDiagnostics, diagnosticInput } = require('../../errorDiagnostics');
 
 const MAX_TOOL_TIMEOUT_MS = 1800000;
 const TERMINAL_SETTLE_GRACE_MS = 10000;
+const NORMALIZED_CALL = Symbol('normalizedToolCall');
 
 function resolveToolExecutionTimeoutMs(call: any = {}, options: any = {}) {
   const configured = Number(options.timeoutMs || 300000);
@@ -98,7 +100,9 @@ async function executeToolWithTimeout(registry, call, options: any = {}) {
 }
 
 function normalizeCall(call: any = {}, index = 0) {
-  const rawArguments = call.arguments ?? call.function?.arguments ?? call.input;
+  call = call && typeof call === 'object' ? call : {};
+  if (call[NORMALIZED_CALL]) return call;
+  const rawArguments = firstToolArguments(call.arguments, call.function?.arguments, call.input);
   let args: any = rawArguments === undefined ? {} : rawArguments;
   if (rawArguments && typeof rawArguments === 'object' && !Array.isArray(rawArguments)) {
     args = rawArguments;
@@ -111,6 +115,7 @@ function normalizeCall(call: any = {}, index = 0) {
     }
   }
   return {
+    [NORMALIZED_CALL]: true,
     id: String(call.id || call.callId || `call_${index}`),
     name: String(call.name || call.function?.name || '').trim(),
     arguments: args
@@ -191,7 +196,9 @@ async function executeOne(registry, call, options: any = {}) {
   });
   const preflight = validateToolCallPreflight(registry, normalized);
   if (!preflight.ok) {
-    const errorDetails = captureErrorDiagnostics({ message: preflight.error, code: 'tool_preflight_failed' }, context('tool_preflight'));
+    const errorDetails = captureErrorDiagnostics({ message: preflight.error, code: 'tool_preflight_failed' }, {
+      ...context('tool_preflight'), validationIssues: preflight.issues || []
+    });
     options.onRawResult?.(normalized, { ok: false, error: preflight.error, errorDetails });
     return {
       callId: normalized.id,
@@ -204,17 +211,21 @@ async function executeOne(registry, call, options: any = {}) {
     };
   }
   try {
-    const before = options.evidenceTracker?.before(normalized);
+    const before = options.evidenceTracker?.before(normalized, registry.getEntry?.(normalized.name));
     const rawOutput = await executeToolWithTimeout(registry, normalized, options);
-    options.onRawResult?.(normalized, rawOutput);
     const executionEvidence = options.evidenceTracker?.after(normalized, rawOutput, before);
-    const output = maybePersistToolResult(options.dataRoot, normalized.name, rawOutput, options.toolOutput || {});
-    const errorDetails = rawOutput?.ok === false && !rawOutput.approval_required
-      ? captureErrorDiagnostics(rawOutput, context('tool_result')) : null;
+    const failure = inspectToolResult(rawOutput);
+    const errorDetails = failure ? captureErrorDiagnostics({ ...failure.value, error: failure.error }, {
+      ...context(failure.phase), reportedStatus: { ok: rawOutput?.ok, isError: failure.value?.isError, exitCode: failure.value?.exitCode }
+    }) : null;
+    const diagnosedOutput = failure ? { ...rawOutput, ok: false, error: failure.error, errorDetails } : rawOutput;
+    options.onRawResult?.(normalized, diagnosedOutput);
+    const output = maybePersistToolResult(options.dataRoot, normalized.name, diagnosedOutput, options.toolOutput || {});
     return {
       callId: normalized.id,
       name: normalized.name,
-      ok: true,
+      ok: !failure,
+      ...(failure ? { error: failure.error } : {}),
       executionEvidence,
       output: errorDetails && output && typeof output === 'object' ? { ...output, ok: false, errorDetails } : output,
       ...(errorDetails ? { errorDetails } : {})
@@ -241,7 +252,7 @@ async function executeOne(registry, call, options: any = {}) {
 }
 
 async function executeToolCalls(registry, calls, options: any = {}) {
-  const rows = (Array.isArray(calls) ? calls : []).map(normalizeCall).filter((call) => call.name);
+  const rows = (Array.isArray(calls) ? calls : []).map(normalizeCall);
   const parallel = shouldParallelizeToolBatch(registry, rows);
   if (parallel) {
     const requestedConcurrency = Number(options.maxConcurrency || options.max_concurrency || 4);

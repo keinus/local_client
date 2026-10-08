@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const crypto = require('node:crypto');
 const { assertPathAllowed } = require('../toolGuards');
 const { verificationCommandInfo } = require('./verificationPolicy');
+const { observeWorkspaceFiles, workspaceObservationChanges } = require('./workspaceObservation');
 
 function stableValue(value) {
   if (Array.isArray(value)) return value.map(stableValue);
@@ -25,15 +26,18 @@ function createExecutionEvidenceTracker(workspace: any = {}) {
   const tracked = new Map();
   const baselines = new Map();
   const processes = new Map();
+  const processObservations = new Map();
+  const observations = new WeakMap();
   let revision = 0;
   const snapshot = (file) => {
     if (!root || workspace.kind === 'ssh' || workspace.backend?.kind === 'ssh') return null;
     try {
       const target = assertPathAllowed(root, file, workspace.policy || {}, 'read');
-      if (!fs.existsSync(target.absolutePath)) return { path: target.relativePath, digest: null };
+      const relativePath = target.relativePath.replaceAll('\\', '/');
+      if (!fs.existsSync(target.absolutePath)) return { path: relativePath, digest: null };
       const stat = fs.statSync(target.absolutePath);
       if (!stat.isFile() || stat.size > 4 * 1024 * 1024) return null;
-      return { path: target.relativePath, digest: crypto.createHash('sha256').update(fs.readFileSync(target.absolutePath)).digest('hex') };
+      return { path: relativePath, digest: crypto.createHash('sha256').update(fs.readFileSync(target.absolutePath)).digest('hex') };
     } catch { return null; }
   };
   const remember = (file, establishBaseline = true) => {
@@ -62,6 +66,7 @@ function createExecutionEvidenceTracker(workspace: any = {}) {
   };
   return {
     get revision() { return revision; },
+    watch(paths: string[] = []) { for (const file of paths.slice(0, 128)) if (file) remember(file); },
     refresh,
     snapshot() { return [...tracked].map(([file, digest]) => ({ path: file, digest,
       ...(baselines.has(file) ? { baselineDigest: baselines.get(file) } : {}) })); },
@@ -84,24 +89,42 @@ function createExecutionEvidenceTracker(workspace: any = {}) {
       }
       return matching;
     },
-    invalidate(previous = 0) { revision = Math.max(revision, previous) + 1; tracked.clear(); baselines.clear(); processes.clear(); },
+    invalidate(previous = 0) { revision = Math.max(revision, previous) + 1; tracked.clear(); baselines.clear(); processes.clear(); processObservations.clear(); },
     stateFor(call) {
       refresh();
       const file = ['read_file', 'write_file', 'patch', 'patch_file'].includes(call.name) ? call.arguments?.path : null;
       const state = file ? snapshot(file) : null;
       return state ? `${state.path}:${state.digest}` : `workspace:${revision}`;
     },
-    before(call) {
+    before(call, entry: any = {}) {
       refresh();
       if (call.arguments?.path && ['read_file', 'write_file', 'patch', 'patch_file'].includes(call.name)) remember(call.arguments.path);
       if (['terminal', 'process', 'delegate_task', 'delegate'].includes(call.name)) for (const file of tracked.keys()) remember(file);
-      return new Map(tracked);
+      const before = new Map(tracked);
+      if (['terminal', 'process', 'execute_code'].includes(call.name) || (call.name.startsWith('mcp__') && entry.readOnly !== true)) {
+        observations.set(before, observeWorkspaceFiles(workspace));
+      }
+      return before;
     },
     after(call, output: any = {}, before = new Map()) {
       const value = output?.result && typeof output.result === 'object' ? output.result : output;
       const skipped = value?.skipped || value?.approval_required || value?.clarification_required;
+      const process = call.name === 'process' && ['wait', 'get'].includes(call.arguments?.operation) ? value?.process : null;
       const ownFileEffect = ['write_file', 'patch', 'patch_file'].includes(call.name) && !skipped ? value?.executionEvidence : null;
       const changed = new Set<string>(ownFileEffect?.effect === 'observed-change' ? ownFileEffect.changedPaths || [] : []);
+      // Background mutations can happen between launch and the first wait/get.
+      const observation = (process && processObservations.get(process.id)) || observations.get(before);
+      let coverage = null;
+      let afterObservation = null;
+      if (observation && !skipped) {
+        const after = afterObservation = observeWorkspaceFiles(workspace);
+        coverage = { beforeComplete: observation.complete, afterComplete: after.complete };
+        for (const [file, baseline] of workspaceObservationChanges(observation, after)) {
+          if (!baselines.has(file) && baselines.size < 128) baselines.set(file, baseline);
+          changed.add(file);
+        }
+        if (process && processObservations.has(process.id)) processObservations.set(process.id, after);
+      }
       const children = ['delegate', 'delegate_task'].includes(call.name) ? (value.results || []).filter((child) => child.finishReason === 'stop' && child.completionEvidence) : [];
       for (const child of children) {
         const childEvidence = child.completionEvidence;
@@ -124,6 +147,7 @@ function createExecutionEvidenceTracker(workspace: any = {}) {
         workspaceRevision: revision,
         resultDigest: resultDigest(call.name, output)
       };
+      if (coverage) evidence.workspaceObservation = coverage;
       evidence.childChecks = children.flatMap((child) => {
         const childEvidence = child.completionEvidence;
         const digests = childEvidence.fileDigests || [];
@@ -132,13 +156,18 @@ function createExecutionEvidenceTracker(workspace: any = {}) {
       });
       if (call.name === 'terminal' && !skipped && value?.background && value.processId) {
         processes.set(value.processId, { command: String(value.command || call.arguments?.command || ''), cwd: String(value.cwd || call.arguments?.workdir || root), workspaceRevision: revision });
-        if (processes.size > 128) processes.delete(processes.keys().next().value);
+        if (afterObservation) processObservations.set(value.processId, afterObservation);
+        if (processes.size > 128) {
+          const oldest = processes.keys().next().value;
+          processes.delete(oldest);
+          processObservations.delete(oldest);
+        }
       }
-      const process = call.name === 'process' && ['wait', 'get'].includes(call.arguments?.operation) ? value?.process : null;
       const launched = process && processes.get(process.id);
       if (launched && process.status === 'exited' && Number.isInteger(process.exitCode)) evidence.verification = {
         ...launched, processId: process.id, exitCode: process.exitCode, completed: !process.signal
       };
+      if (process?.status === 'exited') processObservations.delete(process.id);
       const exitCode = value?.exitCode ?? value?.exit_code;
       if (call.name === 'terminal' && !skipped && !value?.background && Number.isInteger(exitCode)) evidence.verification = {
         command: String(value.command || call.arguments?.command || ''),

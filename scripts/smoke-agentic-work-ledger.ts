@@ -121,17 +121,7 @@ async function startUpstream() {
       });
       return;
     }
-    if (lastTool?.name === 'read_file') {
-      streamToolCall(res, body.model || 'smoke-model', 'call_todo_done', 'todo', {
-        action: 'set',
-        items: [
-          { id: 'plan', content: 'SW 코드 리뷰 범위와 검증 기준을 정한다', status: 'completed' },
-          { id: 'read', content: 'src/review-target.ts 실제 소스를 읽고 분석한다', status: 'completed' },
-          { id: 'write', content: 'workspace 근거 기반 코드 리뷰를 작성한다', status: 'completed' }
-        ]
-      });
-      return;
-    }
+    // Deliberately leave read/write TODOs active when returning the grounded final.
     streamText(res, body.model || 'smoke-model', [
       '# SW 코드 리뷰',
       '',
@@ -202,8 +192,10 @@ async function main() {
     gateRuntime.recordToolResultForLedger({ name: 'skill_view', arguments: {} }, { content: 'Report writing guidance' }, { persist: false });
     assert(gateRuntime.finalizationRecoveryInstruction(2, inlineReportCases[0].answer, 1) === '', 'an incidental skill lookup should not require source evidence for an inline answer');
     gateRuntime.todoStore.add({ id: 'compare', content: '스택과 큐를 비교한다', status: 'in_progress' });
-    assert(gateRuntime.finalizationRecoveryInstruction(2, inlineReportCases[0].answer, 1).includes('active todo items remain'), 'explicit unfinished work should still prevent completion');
-    gateRuntime.todoStore.update({ id: 'compare', status: 'completed' });
+    assert(gateRuntime.finalizationRecoveryInstruction(2, inlineReportCases[0].answer, 1) === '', 'stale plan status alone must not reject an otherwise accepted final answer');
+    gateRuntime.settleRuntimeTaskTodo(2, 'completed', 'Final response completed.');
+    assert(gateRuntime.todoStore.active().length === 0, 'accepted final answer must settle plan bookkeeping without another model turn');
+    assert(gateRuntime.todoStore.list().find((item) => item.id === 'compare').evidence.includes('독립 검증을 뜻하지 않'), 'automatic settlement must distinguish model finalization from independent verification');
     assert(gateRuntime.finalizationRecoveryInstruction(3, inlineReportCases[0].answer, 1) === '', 'completed inline work should not require arbitrary source counts or length');
 
     const evidenceRuntime = new PrivateAgentRuntime({});
@@ -255,7 +247,9 @@ async function main() {
     assert(!events.some((event) => event.type === 'plan_start'), 'code review must not enter the hardcoded long-form RAG planner');
     assert(!events.some((event) => event.type === 'tool_start' && event.tool === 'rag_retrieve'), 'code review must not be forced through rag_retrieve');
     assert(upstream.calls[0]?.tools?.some((tool) => tool?.function?.name === 'read_file'), 'the first model turn should receive the normal workspace tool set');
-    assert(out.toolCalls >= 3, `runtime should continue through todo/read/todo tools, got ${out.toolCalls}`);
+    assert(out.toolCalls === 2, `runtime should accept the grounded final after todo/read without requiring todo cleanup, got ${out.toolCalls}`);
+    assert(events.filter((event) => event.type === 'recovery' && event.output?.reason === 'insufficient_work_coverage').length === 1, 'stale TODOs must not trigger another completion recovery');
+    assert(runtime.todoStore.active().length === 0, 'accepted final must settle active TODOs in the full conversation loop');
     assert(out.finalText.includes('# SW 코드 리뷰'), `final report should be the later grounded code review, finish=${out.finishReason}, calls=${upstream.calls.length}, events=${events.map((event) => event.type).join(',')}, got: ${out.finalText.slice(0, 240)}`);
     assert(out.finalText.length > 600, 'final report should not be the initial four-line response');
     assert(upstream.calls.some((body) => (body.messages || []).some((message) => String(message?.content || '').includes('[Agentic working state - runtime maintained]'))), 'requests should include runtime work ledger state');

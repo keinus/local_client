@@ -110,6 +110,8 @@ function runForeground(commandText, cwd, idleTimeoutMs, maxTimeoutMs, limits, ct
     let maxTimer: any = null;
     let exitDrainTimer: any = null;
     let exitInfo: any = null;
+    let processStarted = false;
+    child.once('spawn', () => { processStarted = true; });
     let abortCleanup: any = null;
     const cleanup = () => {
       if (idleTimer) clearTimeout(idleTimer);
@@ -133,6 +135,7 @@ function runForeground(commandText, cwd, idleTimeoutMs, maxTimeoutMs, limits, ct
       err.forced = termination.forced === true;
       err.stdout = limitText(stdout, limits);
       err.stderr = limitText(stderr, limits);
+      Object.assign(err, { processStarted, command: commandText, cwd });
       reject(err);
     };
     const resolveCompleted = (code, signal, stdioClosed = true) => {
@@ -147,6 +150,7 @@ function runForeground(commandText, cwd, idleTimeoutMs, maxTimeoutMs, limits, ct
       const exitSignal = signal || exitInfo?.signal || '';
       resolve({
         ok: exitCode === 0,
+        processStarted: true,
         exitCode,
         signal: exitSignal,
         command: commandText,
@@ -190,7 +194,7 @@ function runForeground(commandText, cwd, idleTimeoutMs, maxTimeoutMs, limits, ct
       if (settled || stopping) return;
       settled = true;
       cleanup();
-      reject(err);
+      reject(Object.assign(err, { processStarted, command: commandText, cwd }));
     });
     child.on('exit', (code, signal) => {
       if (settled || stopping) return;
