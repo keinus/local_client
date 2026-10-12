@@ -81,7 +81,7 @@ function createAdminView({
       row.classList.toggle('admin-setting-highlight', fieldId === state.adminSettingsHighlightId);
       if (dirty) row.setAttribute('data-admin-dirty', 'true');
       else row.removeAttribute('data-admin-dirty');
-      row.hidden = modifiedOnly && !dirty;
+      row.hidden = row.dataset.generationUnsupported === 'true' || modifiedOnly && !dirty;
 
       let label = row.querySelector('.admin-setting-dirty-label');
       if (!label && dirty) {

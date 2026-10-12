@@ -192,6 +192,7 @@ Admin은 런타임 연결과 기본 정책을 관리합니다.
 - upstream Base URL, token, 기본 모델 설정
 - Provider와 upstream model catalog endpoint 경로 설정
 - 모델 catalog 동기화와 모델 profile 확인
+- 모델별 추론 강도와 출력·추론 합산 예산 설정. 엔진을 선택할 필요 없이 모델이 지원하는 강도만 표시하며, 별도 숫자 추론 예산은 모델 API가 지원 정보를 제공할 때만 표시합니다. 기본값은 요청 필드를 생략합니다. Admin → AI 연결의 설정 방식은 [사용 설명서](manual.md#모델별-생성-설정)를 참고하세요.
 - Provider API idle timeout 설정(기본 15분, 스트림 청크마다 갱신, Agentic 단일 모델 호출 전체 상한 30분 이상)
 - RAG context budget, 통합 근거 Top-K와 MCP 근거 포함 여부 설정
 - `갱신 필요` Wiki를 기본 RAG에 포함할지 결정하는 명시적 고급 옵션(기본 off)

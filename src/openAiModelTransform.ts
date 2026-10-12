@@ -1,9 +1,9 @@
-const { OUTPUT_TOKEN_MAX, resolveOpenAiModelProfile } = require('./openAiModelProfile');
-const { QWEN_AGENTIC_OUTPUT_TOKENS, isQwenAgenticProfile } = require('./qwenAgenticSupport');
+const { resolveOpenAiModelProfile } = require('./openAiModelProfile');
 const { transformMessagesForModel, hasToolCallHistory } = require('./openAiMessageTransform');
 const { transformToolSpecsForModel } = require('./openAiToolSchemaTransform');
 const { applyQwenGenerationOptions } = require('./qwenModelProfile');
-const { mergeGenerationDefaults } = require('./generationOptions');
+const { validateGenerationExtras } = require('./generationOptions');
+const { applyModelGenerationSettings, validateTokenValue, BUDGET_KEYS } = require('./modelGenerationSettings');
 
 function cloneObject(value) {
   return JSON.parse(JSON.stringify(value || {}));
@@ -55,12 +55,13 @@ function resolveTopK(profile: any = {}) {
 }
 
 function resolveMaxOutputTokens(profile: any = {}, requested = undefined) {
-  const requestedNum = Number(requested || 0);
-  const modelLimit = Number(profile.limit?.output || OUTPUT_TOKEN_MAX) || OUTPUT_TOKEN_MAX;
-  const hardCap = isQwenAgenticProfile(profile) ? QWEN_AGENTIC_OUTPUT_TOKENS : OUTPUT_TOKEN_MAX;
-  const cap = Math.min(modelLimit, hardCap);
-  if (Number.isFinite(requestedNum) && requestedNum > 0) return Math.min(Math.floor(requestedNum), cap);
-  return undefined;
+  validateTokenValue(requested, 'max_completion_tokens');
+  if (profile.outputLimitSource === 'provider' && requested > profile.limit?.output) {
+    const error: any = new Error('generation_output_exceeds_model_limit');
+    error.status = 400;
+    throw error;
+  }
+  return requested == null ? undefined : requested;
 }
 
 function buildDefaultExtraBody(profile: any = {}, sessionId = '') {
@@ -70,9 +71,6 @@ function buildDefaultExtraBody(profile: any = {}, sessionId = '') {
     : {};
   if (id.includes('openrouter') || id.includes('kilo')) {
     configured.usage = { include: true };
-  }
-  if (id.includes('gemini-3') && !configured.reasoning && !configured.thinkingConfig) {
-    configured.reasoning = { effort: 'high' };
   }
   if (sessionId && (id.includes('openai') || id.includes('gpt'))) {
     configured.promptCacheKey = sessionId;
@@ -101,7 +99,13 @@ function transformChatBodyForModel(body, options: any = {}) {
   let input = cloneObject(body);
   const profile = options.profile || resolveOpenAiModelProfile(input.model, options.modelMeta, options.modelOverrides);
   const warnings = [];
-  if (options.includeDefaultExtraBody === true) input = mergeGenerationDefaults(input, buildDefaultExtraBody(profile, options.sessionId), warnings);
+  const defaultBody = buildDefaultExtraBody(profile, options.sessionId);
+  const controlKeys = ['reasoningEffort', 'reasoning_effort', 'think', 'enable_thinking', 'thinking', 'reasoning', 'chat_template_kwargs', ...BUDGET_KEYS];
+  const defaults = options.includeDefaultExtraBody === true ? defaultBody
+    : Object.fromEntries(Object.entries(defaultBody).filter(([key]) => controlKeys.includes(key)));
+  validateGenerationExtras(defaults);
+  const generation = applyModelGenerationSettings(input, defaults, profile, options);
+  input = generation.body;
   input.model = String(input.model || profile.id || '');
   input.messages = transformMessagesForModel(input.messages || [], profile);
 
@@ -139,7 +143,7 @@ function transformChatBodyForModel(body, options: any = {}) {
   delete input.max_completion_tokens;
   if (profile.maxOutputTokensParam === 'omit') {
     delete input.max_tokens;
-    warnings.push('max_tokens_omitted_for_model');
+    if (maxOutput != null) throw new Error('unsupported_generation_option:max_completion_tokens');
   } else if (profile.maxOutputTokensParam === 'max_completion_tokens') {
     delete input.max_tokens;
     if (maxOutput != null) input.max_completion_tokens = maxOutput;
@@ -148,7 +152,17 @@ function transformChatBodyForModel(body, options: any = {}) {
   }
 
   warnings.push(...applyQwenGenerationOptions(input, profile, options));
-  return { body: input, profile, warnings };
+  // Ollama's OpenAI endpoint accepts reasoning_effort; its native think flag
+  // remains available to legacy/internal callers through the Qwen adapter.
+  if (generation.capabilities.adapter === 'ollama-openai' && generation.settings.reasoningEffort != null) {
+    delete input.think;
+    input.reasoning_effort = generation.settings.reasoningEffort;
+  }
+  // The official K3 API fixes sampling and accepts no K2 thinking object.
+  if (generation.capabilities.fixedSampling) {
+    for (const key of ['temperature', 'top_p', 'n', 'presence_penalty', 'frequency_penalty', 'thinking']) delete input[key];
+  }
+  return { body: input, profile, warnings, generation: { settings: generation.settings, sources: generation.sources, taskPolicy: generation.taskPolicy } };
 }
 
 module.exports = {

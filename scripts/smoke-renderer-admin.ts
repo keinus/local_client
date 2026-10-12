@@ -82,6 +82,9 @@ function checkConfigFormConstruction() {
     'adminFileWriteChunkMaxChars',
     'upstreamToken',
     'adminModelSelect',
+    'adminReasoningEffort',
+    'adminReasoningBudgetTokens',
+    'adminMaxCompletionTokens',
     'adminProviderModelsPath',
     'adminProviderChatCompletionsPath',
     'adminProviderWikiDocsPath',
@@ -209,7 +212,7 @@ function checkConfigFormConstruction() {
       baseUrl: 'http://127.0.0.1:1234',
       profileId: 'profile-a',
       model: 'model-a',
-      modelMeta: { id: 'model-a', name: 'Model A' },
+      modelMeta: { id: 'model-a', name: 'Model A', supportedParameters: ['thinking_token_budget', 'reasoning_effort'], reasoningEfforts: ['none', 'low', 'medium', 'high'], thinkingMandatory: false },
       modelOverrides: {} as Record<string, any>
     },
     apiPaths: {
@@ -275,7 +278,9 @@ function checkConfigFormConstruction() {
     getCurrentConfig: guard.boundary('getCurrentConfig', () => JSON.parse(JSON.stringify(savedConfig))),
     modelService: {
       normalizeStoredModelMeta: guard.boundary('normalizeStoredModelMeta', (record) => record),
-      findAdminModelRecord: guard.boundary('findAdminModelRecord', (id) => ({ id, name: 'Model A' }))
+      findAdminModelRecord: guard.boundary('findAdminModelRecord', (id) => ({ id, name: 'Model A',
+        supportedParameters: [id === 'model-a' ? 'thinking_token_budget' : 'reasoning_budget_tokens', 'reasoning_effort'],
+        reasoningEfforts: ['none', 'low', 'medium', 'high'], thinkingMandatory: false }))
     },
     adminAgenticMcpJson: guard.boundary('adminAgenticMcpJson', (agentic) => JSON.stringify(agentic.mcp || {}, null, 2)),
     renderAdminMcpPanel: guard.boundary('renderAdminMcpPanel', () => calls.push('mcp')),
@@ -288,6 +293,7 @@ function checkConfigFormConstruction() {
   });
   guard.assertSilent('Admin config form');
   assertExactKeys(form, [
+    'resetModelGeneration',
     'buildModelCatalogRequestFromForm',
     'captureTrackedBaseline',
     'currentProfileId',
@@ -380,6 +386,36 @@ function checkConfigFormConstruction() {
   elements.adminContextWindowTokens.value = '-1';
   form.trackConfigField(elements.adminContextWindowTokens);
   assert(draftState.hasErrors(), 'invalid token limits must disable saving');
+  form.resetConfigDraft();
+
+  elements.adminReasoningBudgetTokens.value = '0';
+  form.trackConfigField(elements.adminReasoningBudgetTokens);
+  elements.adminMaxCompletionTokens.value = '90000';
+  form.trackConfigField(elements.adminMaxCompletionTokens);
+  assert(form.readConfigForm().upstream.modelOverrides['model-a'].generation.reasoningBudgetTokens === 0, 'zero reasoning budget must survive form serialization');
+  elements.adminModelSelect.value = 'model-b';
+  form.syncModelContextWindow();
+  assert(elements.adminReasoningBudgetTokens.value === '', 'model B must use server defaults');
+  elements.adminReasoningBudgetTokens.value = '-1';
+  form.trackConfigField(elements.adminReasoningBudgetTokens);
+  elements.adminModelSelect.value = 'model-a';
+  form.syncModelContextWindow();
+  assert(elements.adminReasoningBudgetTokens.value === '0', 'model generation drafts must survive model navigation');
+  const generationModels = form.readConfigForm().upstream.modelOverrides;
+  assert(generationModels['model-b'].generation.reasoningBudgetTokens === -1 && generationModels['model-a'].generation.maxCompletionTokens === 90000, 'save must include all edited models');
+  assert(generationModels['model-a'].supportsTemperature === false, 'generation edits must preserve unrelated overrides');
+  elements.adminReasoningBudgetTokens.value = '-2';
+  form.trackConfigField(elements.adminReasoningBudgetTokens);
+  assert(draftState.hasErrors(), 'invalid generation budget must prevent saving');
+  form.resetConfigDraft();
+  assert(!draftState.hasErrors() && draftState.dirtyCount() === 0, 'reset must clear generation drafts and errors');
+  savedConfig.upstream.modelOverrides['model-a'] = { defaultExtraBody: { reasoning_effort: 'high' }, supportsTemperature: false };
+  form.syncConfigForm();
+  assert(elements.adminReasoningEffort.value === 'high', 'legacy effort must display');
+  form.resetModelGeneration();
+  const resetGeneration = form.readConfigForm().upstream.modelOverrides['model-a'];
+  assert(resetGeneration.generation.reasoningEffort === null && resetGeneration.generation.reasoningBudgetTokens === null, 'reset to server defaults must persist explicit nulls');
+  assert(resetGeneration.defaultExtraBody.reasoning_effort === 'high', 'legacy source must remain recoverable while managed settings take precedence');
   form.resetConfigDraft();
 
   elements.adminDocTopKDefault.value = '0';
@@ -1136,7 +1172,7 @@ function checkAdminSettingsSearchAndDraft() {
     'ADMIN_SETTING_FIELDS', 'adminSettingById', 'groupAdminSearchResults',
     'searchAdminSettings'
   ], 'Admin search exports changed');
-  assert(searchModule.ADMIN_SETTING_FIELDS.length === 52, 'tracked Admin field count changed');
+  assert(searchModule.ADMIN_SETTING_FIELDS.length === 55, 'tracked Admin field count changed');
   assert(
     searchModule.searchAdminSettings('timeout').map((row) => row.id).includes('adminUpstreamTimeoutMs'),
     'timeout search missing connection setting'
@@ -1846,6 +1882,7 @@ function checkAdminEventRegistration() {
   const calls = [];
   const elements: Record<string, any> = {};
   const documentStub = {
+    querySelectorAll: () => [],
     getElementById(id) {
       if (!elements[id]) {
         elements[id] = {

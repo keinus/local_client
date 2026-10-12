@@ -204,7 +204,11 @@ function createAdminFeature({
     refreshSkills: controller.refreshAdminSkills,
     refreshAgenticTools: controller.refreshAdminAgenticTools,
     refreshAgenticMcp: controller.refreshAdminAgenticMcp,
-    onModelsChanged: adminView.renderAdminModelCatalog,
+    onModelsChanged() {
+      adminView.renderAdminModelCatalog();
+      configForm.syncModelContextWindow();
+      adminView.renderAdminUi();
+    },
     onJobsChanged,
     onJobCancelError: jobsView.renderCancelError,
     selectHistoryReviewThread: adminView.selectHistoryReviewThread,

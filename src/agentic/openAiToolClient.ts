@@ -501,7 +501,7 @@ function buildToolRequest(options: any = {}) {
   const runtime = options.runtime && typeof options.runtime === 'object' ? options.runtime : {};
   const profile = options.profile || resolveOpenAiModelProfile(
     String(options.model || runtime.model || ''),
-    options.modelMeta || runtime.modelMeta,
+    { ...(options.modelMeta || runtime.modelMeta), baseUrl: runtime.baseUrl },
     options.modelOverrides || runtime.modelOverrides
   );
   const strategy = String(options.strategy || profile.toolCallStrategy || 'native_then_json_fallback');
@@ -539,13 +539,14 @@ function buildToolRequest(options: any = {}) {
   if (options.extraBody != null) {
     Object.assign(body, validateGenerationExtras(options.extraBody, true));
   }
-  if (!qwenProtocol && fallbackMode && (options.forceDisableThinking === true || shouldDisableJsonFallbackThinking(options, profile))) {
+  if (!qwenProtocol && fallbackMode && !profile.generationCapabilities?.thinkingMandatory && (options.forceDisableThinking === true || shouldDisableJsonFallbackThinking(options, profile))) {
     body.think = false;
   }
   const transformed = transformChatBodyForModel(body, {
     profile,
     includeDefaultExtraBody: options.includeDefaultExtraBody === true || qwenProtocol,
     forceDisableThinking: options.forceDisableThinking === true,
+    generationTaskPolicy: options.generationTaskPolicy,
     sessionId: options.sessionId
   });
   transformed.body.stream = true;

@@ -105,7 +105,7 @@ async function chatCompletion(options: any = {}): Promise<any> {
   const url = urls[0];
   const modelProfile = options.modelProfile || resolveOpenAiModelProfile(
     body.model || runtime.model,
-    runtime.modelMeta,
+    { ...runtime.modelMeta, baseUrl: runtime.baseUrl },
     runtime.modelOverrides
   );
   if (options.skipContextWindowPreflight !== true) {
@@ -162,7 +162,8 @@ function buildChatBody({
   responseFormat,
   stream = false,
   extraBody = {},
-  includeDefaultExtraBody = true
+  includeDefaultExtraBody = true,
+  generationTaskPolicy
 }: any) {
   const body = {
     model: String(runtime.model || ''),
@@ -173,9 +174,10 @@ function buildChatBody({
     messages: normalizeSystemMessagesAtStart(Array.isArray(messages) ? messages : [])
   };
   const transformed = transformChatBodyForModel(body, {
-    modelMeta: runtime.modelMeta || {},
+    modelMeta: { ...runtime.modelMeta, baseUrl: runtime.baseUrl },
     modelOverrides: runtime.modelOverrides || {},
-    includeDefaultExtraBody: includeDefaultExtraBody !== false
+    includeDefaultExtraBody: includeDefaultExtraBody !== false,
+    generationTaskPolicy: generationTaskPolicy || (includeDefaultExtraBody === false ? 'internal-structured-output' : undefined)
   });
   if (transformed.body?.response_format && transformed.profile?.capabilities?.structuredOutput === false) {
     delete transformed.body.response_format;
@@ -244,7 +246,8 @@ async function requestJsonPayload({
       temperature,
       responseFormat: useResponseFormat ? { type: 'json_object' } : null,
       stream,
-      extraBody: buildJsonExtraBody(runtime, extraBody)
+      extraBody: buildJsonExtraBody(runtime, extraBody),
+      generationTaskPolicy: 'json-output'
     })
   });
   const completion = result.completion;
@@ -416,7 +419,8 @@ async function runPagedText(options: any = {}) {
         temperature: Number(options.temperature ?? 0.2),
         stream: Boolean(options.stream),
         extraBody: options.extraBody,
-        includeDefaultExtraBody: options.includeDefaultExtraBody !== false
+        includeDefaultExtraBody: options.includeDefaultExtraBody !== false,
+        generationTaskPolicy: options.generationTaskPolicy
       })
     });
     const completion = result.completion;

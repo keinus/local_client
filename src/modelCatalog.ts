@@ -134,6 +134,8 @@ function extractModelMetadata(row) {
     .map((item) => String(item || '').trim())
     .filter(Boolean);
   const raw = row && typeof row === 'object' ? row : {};
+  const effortValues = pickRawArray(sources, ['reasoningEfforts', 'reasoning_efforts']);
+  const reasoningEfforts = effortValues.length ? effortValues : raw.thinking?.values;
   const profile = resolveOpenAiModelProfile(id, {
     id,
     family,
@@ -144,6 +146,10 @@ function extractModelMetadata(row) {
     supportedParameters,
     inputModalities,
     outputModalities,
+    reasoningEfforts,
+    thinking: raw.thinking,
+    thinkingMandatory: raw.thinkingMandatory,
+    serverVersion: raw.serverVersion,
     raw
   });
   const profileSummary = compactOpenAiModelProfile(profile);
@@ -170,6 +176,11 @@ function extractModelMetadata(row) {
     supportsJsonMode: profileSummary.supportsJsonMode,
     supportsTemperature: profileSummary.supportsTemperature,
     reasoningMode: profileSummary.reasoningMode,
+    outputLimitSource: profileSummary.outputLimitSource,
+    reasoningEfforts,
+    thinkingMandatory: raw.thinkingMandatory,
+    serverVersion: raw.serverVersion,
+    generationCapabilities: profileSummary.generationCapabilities,
     recommendedForAgentic: profileSummary.recommendedForAgentic,
     profileWarnings: profileSummary.warnings,
     profile: profileSummary,
@@ -233,7 +244,7 @@ function modelCatalogPayload(models, defaultModelId) {
       owned_by: row.ownedBy || 'personalarchive',
       description: row.description || undefined,
       context_length: row.contextWindow || undefined,
-      max_output_tokens: row.maxOutputTokens || undefined,
+      max_output_tokens: row.outputLimitSource === 'estimated' ? undefined : row.maxOutputTokens || undefined,
       parameter_size: row.parameterSize || undefined,
       quantization: row.quantization || undefined,
       family: row.family || undefined,
@@ -241,6 +252,8 @@ function modelCatalogPayload(models, defaultModelId) {
       format: row.format || undefined,
       tokenizer: row.tokenizer || undefined,
       supported_parameters: Array.isArray(row.supportedParameters) && row.supportedParameters.length ? row.supportedParameters : undefined,
+      reasoning_efforts: row.reasoningEfforts,
+      thinkingMandatory: row.thinkingMandatory,
       architecture: row.inputModalities || row.outputModalities
         ? {
             input_modalities: Array.isArray(row.inputModalities) && row.inputModalities.length ? row.inputModalities : ['text'],

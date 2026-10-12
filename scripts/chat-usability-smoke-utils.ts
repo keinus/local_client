@@ -71,7 +71,7 @@ async function viewport(client, width, height) {
   await sleep(250);
 }
 
-async function createHarness(name, { inspectMain = false } = {}) {
+async function createHarness(name, { inspectMain = false, modelRows = [{ id: 'gpt-4o-mini' }] }: any = {}) {
   const outputDir = process.env.CHAT_USABILITY_QA_DIR || fs.mkdtempSync(path.join(os.tmpdir(), name + '-qa-'));
   fs.mkdirSync(outputDir, { recursive: true });
   const requests = [];
@@ -81,7 +81,7 @@ async function createHarness(name, { inspectMain = false } = {}) {
   const server = http.createServer((req, res) => {
     if (req.method === 'GET') {
       res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({ data: [{ id: 'gpt-4o-mini' }] }));
+      res.end(JSON.stringify({ data: modelRows }));
       return;
     }
     const chunks = [];

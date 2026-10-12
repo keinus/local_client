@@ -140,6 +140,13 @@ function bindAdminEvents({
     showAdminNotice('저장된 설정값으로 폼을 되돌렸습니다. 아직 저장은 하지 않았습니다.', 'neutral');
   });
   document.getElementById('saveConfigBtn').addEventListener('click', saveAdminConfig);
+  document.getElementById('resetModelGenerationBtn')?.addEventListener('click', () => configForm.resetModelGeneration());
+  document.querySelectorAll('[data-generation-preset]').forEach(button => button.addEventListener('click', () => {
+    const input = document.getElementById('adminReasoningBudgetTokens');
+    if (!input || (input.disabled && button.dataset.generationPreset !== '')) return;
+    input.value = button.dataset.generationPreset;
+    trackConfigField(input);
+  }));
   document.getElementById('refreshAdminModelCatalogBtn').addEventListener('click', () => {
     refreshAdminModelCatalog(buildModelCatalogRequestFromForm({ strict: true })).catch((err) => {
       state.adminModelOptionsError = err.message;

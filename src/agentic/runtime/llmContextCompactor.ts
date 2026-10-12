@@ -74,6 +74,7 @@ async function summarizeChunk(chunk, options: any = {}, depth = 0): Promise<stri
       temperature: options.temperature,
       extraBody: options.extraBody,
       maxTokens: Number(options.maxTokens || 3000),
+      generationTaskPolicy: 'context-compaction',
       signal: options.signal,
       fetchImpl: options.fetchImpl,
       stream: true,

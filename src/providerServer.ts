@@ -534,11 +534,10 @@ function validateRequestBody(body) {
   if (body.top_p != null && (body.top_p <= 0 || body.top_p > 1)) {
     return { ok: false, status: 400, message: 'top_p out of range', code: 'invalid_messages' };
   }
-  if (body.max_tokens != null) {
-    const maxTokens = Number(body.max_tokens);
-    if (!Number.isInteger(maxTokens) || maxTokens <= 0) {
-      return { ok: false, status: 400, message: 'max_tokens must be positive integer', code: 'invalid_messages' };
-    }
+  try {
+    require('./generationOptions').pickAgenticGenerationOptions(body);
+  } catch (error) {
+    return { ok: false, status: 400, message: error.message, code: 'invalid_messages' };
   }
   if (body.stop != null) {
     const isString = typeof body.stop === 'string';
@@ -2248,7 +2247,7 @@ function chunkRows(rows, size) {
 }
 
 function withDefaultMaxTokens(upstreamBody, maxTokens) {
-  if (upstreamBody?.max_tokens != null) return { ...upstreamBody, stream: false };
+  if (upstreamBody?.max_tokens != null || upstreamBody?.max_completion_tokens != null) return { ...upstreamBody, stream: false };
   return { ...upstreamBody, stream: false, max_tokens: maxTokens };
 }
 
@@ -2899,7 +2898,7 @@ function startProviderServer(options) {
     const lastUserMessage = [...body.messages].reverse().find((m) => m.role === 'user');
     const userText = extractTextContent(lastUserMessage?.content).trim();
     const queryForRetrieval = userText;
-    const modelProfile = resolveOpenAiModelProfile(body.model, live.modelMeta, live.modelOverrides);
+    const modelProfile = resolveOpenAiModelProfile(body.model, { ...live.modelMeta, baseUrl: live.upstreamConfig?.baseUrl }, live.modelOverrides);
     const buildHistoryMetadata = (extra = {}) => ({
       req_id: reqId,
       ...(body.metadata?.chat_context?.version === 1 ? { chat_context: body.metadata.chat_context } : {}),
@@ -3177,7 +3176,7 @@ function startProviderServer(options) {
             ragEnabled,
             temperature: body.temperature,
             ragDocTopK: safeDocTopK,
-            maxTokens: body.max_tokens,
+            maxTokens: body.max_completion_tokens ?? body.max_tokens,
             extraBody: require('./generationOptions').pickAgenticGenerationOptions(body),
             signal: requestSignal,
             onEvent: onAgenticEvent,
@@ -3708,6 +3707,10 @@ function startProviderServer(options) {
       }
       if (err?.code === 'context_window_input_too_large' || String(err?.message || '').includes('context_window_input_too_large')) {
         failResponse(413, err?.message || 'Request exceeds model context window', 'context_window_input_too_large', 'invalid_request_error');
+        return;
+      }
+      if (err?.code === 'invalid_generation_options' || /^(invalid_generation_option|unsupported_generation_option|unsupported_reasoning_effort|conflicting_generation_options|conflicting_thinking_options|generation_output_exceeds_model_limit)/.test(String(err?.message || ''))) {
+        failResponse(400, err.message, 'invalid_generation_options', 'invalid_request_error');
         return;
       }
       if (res.headersSent && (partialAssistantText || partialReasoningText)) {

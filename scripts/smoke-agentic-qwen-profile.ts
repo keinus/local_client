@@ -24,7 +24,7 @@ function main() {
   const disabled = buildToolRequest({ profile, model, tools, strategy: 'json_fallback', messages: [], forceDisableThinking: true });
   assert.equal(disabled.body.chat_template_kwargs.enable_thinking, false);
   const max = resolveOpenAiModelProfile('qwen3.8-max', { provider: 'dashscope', thinkingMandatory: true });
-  assert.ok(max.qwen.reasoning.supportedEfforts.includes('high'));
+  assert.deepEqual(max.qwen.reasoning.supportedEfforts, ['low', 'medium', 'xhigh']);
   assert.equal(max.qwen.reasoning.canDisable, false);
   const alias = resolveOpenAiModelProfile('private-model', {}, { 'private-model': { qwen: { familyVariant: 'qwen3.8-open', serverKind: 'chat-template' } } });
   assert.equal(alias.capabilities.qwenAgentic, true);

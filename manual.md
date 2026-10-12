@@ -483,6 +483,56 @@ Markdown folder import는 일반 `.md`를 Wiki page로 가져오는 기능이고
 
 ## 3.3 Admin
 
+### 모델별 생성 설정
+
+Admin → **AI 연결 → 선택 모델 생성 설정**에서 선택한 모델의 요청별 생성 옵션을 편집합니다. 서빙엔진을 알거나 선택할 필요가 없습니다. 여러 모델을 전환하며 편집한 초안도 함께 저장되고, 새 요청부터 적용됩니다.
+
+| 설정 | 값 | 의미 |
+| --- | --- | --- |
+| 리즈닝 에포트 | 기본값 또는 지원 강도 | 모델 문서나 선택 모델의 API 메타데이터에 명시된 강도만 표시합니다. 지원 정보가 없으면 숨깁니다. |
+| 리즈닝 버짓 | 빈칸, `0`, `-1`, 양의 정수 | 모델 API가 숫자 예산 필드를 지원한다고 명시한 경우만 표시합니다. `0`은 추론 중단 지원이 확인된 경우에만 허용합니다. `-1`의 의미는 API 필드에 따라 다릅니다. |
+| 출력 및 추론 예산 | 빈칸 또는 양의 정수 | 모델 호출 1회에서 추론과 답변을 합친 최대 생성 토큰 수. 기본값은 요청 필드를 생략합니다. |
+
+추론 강도는 모델이 지원하는 방식으로 추론 깊이를 조절합니다. 숫자 토큰 예산은 API의 생성 제어이며 모든 모델이 이해하는 공통 옵션은 아닙니다. 예를 들어 [Qwen3.8](https://huggingface.co/Qwen/Qwen3.8-27B)의 문서화된 강도는 `low`, `medium`, `xhigh`입니다. 모델 이름이나 `vllm` 같은 소유자 문자열만으로 숫자 예산을 지원한다고 간주하지 않습니다.
+
+`thinking_token_budget`의 `-1`은 별도 추론 제한 해제를 요청하며, `reasoning_budget_tokens` 등의 `-1`은 API 기본 예산으로 안내합니다. 어느 경우도 무제한 생성을 보장하지 않으며 합산 예산·컨텍스트 크기·시간 제한을 해제하지 않습니다. 자동 이어쓰기나 Agentic 전체 실행의 누적 예산도 아닙니다. 추론 예산이 합산 예산 이상이면 답변이 잘릴 수 있습니다. 기존 **컨텍스트 윈도우**는 입력과 생성을 함께 수용하는 용량으로, 생성 예산과 다릅니다.
+
+기본값에서는 해당 요청 필드를 생략합니다. **기본값으로 되돌리기** 후 저장하면 기존 고급 `defaultExtraBody`의 추론 설정도 가려집니다. 요청별로 직접 지정한 값이 있으면 저장한 모델 설정보다 우선합니다. 내부 JSON 생성, Wiki 문서화, 대화 압축에는 작업별 제한이 우선합니다.
+
+모델 카탈로그의 `supported_parameters`와 `reasoning_efforts`(또는 `thinking.values`)를 지원 정보로 사용합니다. 단순히 `reasoning_effort`라는 필드 이름만 있는 경우 지원 강도를 추측하지 않습니다. 카탈로그에서 지원 정보를 제공하지 않으면 공식 모델 문서에 근거가 있는 강도만 표시하며 숫자 추론 예산은 숨깁니다. OpenAI 공식 API의 일부 모델은 해당 API의 문서화된 강도를 사용합니다. 엔진 선택으로 숨겨진 옵션을 강제로 활성화하는 기능은 없습니다.
+
+카탈로그가 합산 예산 필드를 명시하거나 기존 `maxOutputTokensParam`이 설정되어 있으면 그 호환 정보를 우선합니다. 그렇지 않으면 기존 모델별 Chat Completions 호환 규칙을 사용합니다. 잘못된 정수·추론 중단과 활성화의 충돌·모델이 알린 최대 출력 한도 초과는 저장/요청 오류로 표시합니다. 앱의 추정 한도를 이유로 사용자 예산을 32K/64K로 줄이지 않습니다. 지원이 확인되지 않는 이전 저장값은 초기화할 수 있도록 표시하며, 해당 값을 사용하는 요청은 오류를 반환합니다. Open WebUI 등의 중간 서버가 기본값을 삽입하면 필드 생략 시 그 연결의 기본값이 적용될 수 있습니다.
+
+설정은 `upstream.modelOverrides[실제 모델 ID].generation`에 저장됩니다. 예를 들어 Qwen3.8의 추론 강도를 medium으로 설정하고 합산 생성을 16,384토큰으로 제한하려면 다음 값을 사용합니다. 각 키의 `null`은 요청 필드를 생략하도록 명시적으로 초기화하며, 키가 없으면 기존 호환 설정을 이어받습니다.
+
+```json
+{
+  "generation": {
+    "reasoningEffort": "medium",
+    "reasoningBudgetTokens": null,
+    "maxCompletionTokens": 16384
+  }
+}
+```
+
+### 대상 모델의 생성 옵션 (2026-10-12 확인)
+
+| 모델 | 추론 강도 | 현재 Admin 동작 |
+| --- | --- | --- |
+| [Qwen3.5](https://huggingface.co/Qwen/Qwen3.5-27B) | 단계별 강도 미문서화, enable_thinking 지원 | 강도 항목 숨김 |
+| [Qwen3.6](https://huggingface.co/Qwen/Qwen3.6-27B) | 단계별 강도 미문서화, enable_thinking 지원 | 강도 항목 숨김 |
+| [Qwen3.8 27B](https://huggingface.co/Qwen/Qwen3.8-27B) | low / medium / xhigh | 해당 강도 표시·저장·전송 |
+| [Gemma 4](https://ai.google.dev/gemma/docs/capabilities/thinking) | 단계별 강도 미문서화, enable_thinking 지원 | 강도 항목 숨김 |
+| [GLM-5.3](https://docs.z.ai/guides/llm/glm-5.3) | low / high / max, 추론 필수 | 해당 강도 표시, none 및 추론 중단 거부 |
+| [Qwen3.8 Flash Next](https://huggingface.co/Qwen/Qwen3.8-Flash-Next) | low / medium / xhigh | 해당 강도 표시·저장·전송 |
+| [Kimi K3](https://platform.kimi.ai/docs/guide/kimi-k3-quickstart) | low / high / max, 공식 API에서 추론 필수 | 해당 강도 표시, none 및 추론 중단 거부 |
+
+Qwen3.8의 [2.4T-A95B](https://huggingface.co/Qwen/Qwen3.8-2.4T-A95B)도 같은 세 강도를 지원하지만 27B와 달리 추론을 끌 수 없습니다. 모델 ID로 구분합니다. Qwen3.5·3.6·Gemma 4의 추론 켜기·끄기는 에포트와 다른 기능으로, 이번 세 항목의 Admin 폼에는 별도 스위치를 추가하지 않았습니다.
+
+숫자 추론 예산과 0/-1은 위 모델들의 공통 규격이 아닙니다. 현재 Admin은 선택 모델 카탈로그가 지원을 명시한 세 숫자 예산 필드만 사용합니다. QwenCloud의 별도 `thinking_budget` API는 이 관리 폼에서 자동 활성화하지 않습니다. [QwenCloud API](https://docs.qwencloud.com/api-reference/chat/openai-chat)는 모델별 차이가 있으며, GLM-5.3은 이 필드를 무시하고 Kimi K3는 지원하지 않는다고 명시합니다. 이 두 모델에는 지원 메타데이터가 없는 숫자 예산을 전송하지 않고 오류로 처리합니다.
+
+합산 출력 예산은 일반 Chat Completions에서 `max_tokens` 또는 카탈로그가 안내한 필드를 사용합니다. 공식 Kimi API(`api.moonshot.ai`)는 `max_completion_tokens`로 전송하고 고정 샘플링 인자는 생략합니다. QwenCloud의 확인된 상용 모델(Qwen3.5/3.6 Plus·Flash, Qwen3.8 Max·Flash)은 답변만 제한하는 `max_tokens` 대신 `max_completion_tokens`를 사용합니다. 해당 클라우드의 다른 Qwen 모델은 합산 필드 지원이 확인되지 않으면 합산 예산 입력을 비활성화합니다. 중계 API의 Kimi 모델은 공식 직결 API와 별도 계약이며, QwenCloud의 `kimi/kimi-k3`에는 문서상 `max`만 제공합니다.
+
 ### 연결 설정
 
 Admin의 연결 section에서 다음 값을 설정합니다.

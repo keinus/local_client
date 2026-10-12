@@ -4,7 +4,7 @@ const { contextWindowState, contextWindowTooLargeError, traceForContextWindow } 
 
 // Match the public chat proxy's allowlist; IPC metadata is not model input.
 function forwardChatBody(body: any = {}) {
-  const forwarded: any = { model: body.model, messages: body.messages, stream: Boolean(body.stream) };
+  const forwarded: any = { ...require('./generationOptions').pickAgenticGenerationOptions(body), model: body.model, messages: body.messages, stream: Boolean(body.stream) };
   for (const key of [
     'temperature', 'top_p', 'max_tokens', 'max_completion_tokens', 'stop', 'n',
     'presence_penalty', 'frequency_penalty', 'logit_bias', 'user', 'seed',

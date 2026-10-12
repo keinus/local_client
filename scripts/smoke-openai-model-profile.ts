@@ -68,7 +68,7 @@ function main() {
   });
   assert(qwen.capabilities.toolcall === true, 'qwen supported_parameters tools should enable native tool calls');
   assert(qwen.toolCallStrategy === 'native_then_json_fallback', 'qwen should use native_then_json_fallback');
-  assert(qwen.limit.output === 32000, 'output limit should be clamped to local cap');
+  assert(qwen.limit.output === 65536, 'advertised output limit must not be clamped to an inferred local cap');
 
   const qwen36 = resolveOpenAiModelProfile('Qwen/Qwen3.6-35B-A3B', { ownedBy: 'ollama' });
   assert(qwen36.family === 'qwen', `qwen3.6 family should be qwen, got ${qwen36.family}`);
@@ -86,7 +86,7 @@ function main() {
   });
   assert(qwen35.capabilities.qwenAgentic === true, 'qwen3.5 should enable qwenAgentic profile');
   assert(qwen35.limit.context === 128000, 'explicit qwen context metadata must override the family default');
-  assert(qwen35.limit.output === 65536, 'qwen3.5 output should be capped at 64K');
+  assert(qwen35.limit.output === 100000, 'qwen3.5 must preserve the advertised output limit');
 
   const coderAlias = resolveOpenAiModelProfile('coder-model');
   assert(coderAlias.family === 'qwen', 'coder-model should be treated as qwen');

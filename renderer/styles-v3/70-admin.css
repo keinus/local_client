@@ -1469,3 +1469,8 @@
 .admin-navigation-scrim {
   display: none;
 }
+.admin-generation-settings { margin-block: 20px; }
+.admin-generation-control { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.admin-generation-control .admin-unit-input { width: 100%; }
+.admin-generation-presets { display: flex; flex-wrap: wrap; gap: 6px; }
+.admin-generation-settings [data-admin-setting-id][hidden] { display: none; }

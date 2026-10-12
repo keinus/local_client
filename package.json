@@ -5,6 +5,8 @@
   "description": "Private Archive desktop app for local private knowledge and cited RAG",
   "main": "build/main.js",
   "scripts": {
+    "smoke:model-generation-settings": "npm run build:node && node build/scripts/smoke-model-generation-settings.js",
+    "smoke:model-generation-ui": "npm run build:node && npm run build:renderer && node build/scripts/smoke-model-generation-ui.js",
     "smoke:knowledge-rag-search": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-knowledge-rag-search.js",
     "smoke:knowledge-rag-search-ui": "npm run build:node && npm run build:renderer && node build/scripts/smoke-knowledge-rag-search-ui.js",
     "smoke:agentic:file-write-chunks": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-file-write-chunks.js",

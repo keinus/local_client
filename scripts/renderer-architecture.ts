@@ -12,6 +12,16 @@ const ALLOWED_EXTERNAL_RENDERER_DEPENDENCIES: Array<{
   sourcePath: string;
   targetPath: string;
 }> = [
+  // These model controls share pure validation with the main process. Neither
+  // dependency imports Node APIs or transport code.
+  {
+    sourcePath: 'renderer/features/admin/model-generation-form.ts',
+    targetPath: 'src/modelGenerationSettings.ts'
+  },
+  {
+    sourcePath: 'renderer/features/admin/model-generation-form.ts',
+    targetPath: 'src/qwenModelProfile.ts'
+  },
   {
     sourcePath: 'renderer/features/knowledge/review.ts',
     targetPath: 'src/wikiChangeSetReviewState.ts'

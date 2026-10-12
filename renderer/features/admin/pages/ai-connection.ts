@@ -54,6 +54,27 @@ function createAdminAiConnectionPage({
           </label>
         </div>
         <div class="admin-settings-list">
+          <div class="admin-generation-settings">
+            <div class="admin-section-heading"><div><h3>선택 모델 생성 설정</h3><p id="adminGenerationModel" class="admin-section-copy"></p></div><button id="resetModelGenerationBtn" type="button" class="secondary slim-btn">기본값으로 되돌리기</button></div>
+            <p class="admin-section-copy">채팅과 에이전트의 모델 호출 1회에 적용됩니다. 내부 요약과 문서 처리에는 작업별 제한이 적용됩니다.</p>
+            <label class="admin-setting-row" data-admin-setting-id="adminReasoningEffort">
+              <span class="admin-setting-label"><strong>리즈닝 에포트</strong><small>모델이 지원하는 추론 강도를 선택합니다.</small></span>
+              <span class="admin-setting-control"><select id="adminReasoningEffort"><option value="">기본값</option></select></span>
+            </label>
+            <div class="admin-setting-row" data-admin-setting-id="adminReasoningBudgetTokens">
+              <label class="admin-setting-label" for="adminReasoningBudgetTokens"><strong>리즈닝 버짓</strong><small id="adminReasoningBudgetMeaning">모델 API에서 지원하는 경우에만 설정할 수 있습니다.</small></label>
+              <span class="admin-setting-control admin-generation-control">
+                <span class="admin-unit-input"><input id="adminReasoningBudgetTokens" type="number" min="-1" max="2147483647" step="1" placeholder="기본값" aria-describedby="adminGenerationHint adminReasoningBudgetMeaning" /><span class="admin-unit-pill">tokens</span></span>
+                <span class="admin-generation-presets"><button type="button" class="secondary slim-btn" data-generation-preset="">기본값</button><button type="button" class="secondary slim-btn" data-generation-preset="0">중단 0</button><button type="button" class="secondary slim-btn" data-generation-preset="-1">API 기본값 -1</button></span>
+              </span>
+            </div>
+            <label class="admin-setting-row" data-admin-setting-id="adminMaxCompletionTokens">
+              <span class="admin-setting-label"><strong>출력 및 추론 예산</strong><small>답변과 추론을 합친 최대 토큰 수입니다. 비우면 서버 기본값을 사용합니다.</small></span>
+              <span class="admin-setting-control admin-unit-input"><input id="adminMaxCompletionTokens" type="number" min="1" max="2147483647" step="1" placeholder="기본값" aria-describedby="adminGenerationWarning" /><span class="admin-unit-pill">tokens</span></span>
+            </label>
+            <p id="adminGenerationHint" class="admin-field-hint" role="status"></p>
+            <p id="adminGenerationWarning" class="admin-field-hint" role="status"></p>
+          </div>
           <label class="admin-setting-row" data-admin-setting-id="adminFileWriteChunkingEnabled">
             <span class="admin-setting-label">
               <strong>파일 쓰기 분할 사용</strong>

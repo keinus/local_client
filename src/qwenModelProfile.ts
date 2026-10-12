@@ -1,5 +1,5 @@
 // Wire conventions follow Qwen Code c0698016; open-weight effort tiers are separate from DashScope max.
-const FAMILY_VARIANTS = ['qwen3.5', 'qwen3.8-open', 'qwen3.8-max', 'qwen-coder', 'qwen-other'];
+const FAMILY_VARIANTS = ['qwen3.5', 'qwen3.6', 'qwen3.8-open', 'qwen3.8-max', 'qwen-coder', 'qwen-other'];
 const SERVER_KINDS = ['dashscope', 'chat-template', 'ollama', 'unknown'];
 
 function validateQwenOverride(value) {
@@ -29,8 +29,9 @@ function resolveQwenCapabilities(modelId, meta: any = {}, override: any = {}) {
   const model38 = /qwen3[._-]8(?=$|[^0-9])/.test(id);
   const familyVariant = explicit?.familyVariant || (
     /qwen3[._-]5(?=$|[^0-9])/.test(id) ? 'qwen3.5'
+      : /qwen3[._-]6(?=$|[^0-9])/.test(id) ? 'qwen3.6'
       : model38 && /qwen3[._-]8-max(?:$|[-:@/])/.test(id) ? 'qwen3.8-max'
-        : model38 && /[-_/]27b(?:$|[-:@_.])/.test(id) ? 'qwen3.8-open'
+        : model38 && /(?:[-_/]27b|flash-next|2[._]4t-a95b)(?:$|[-:@_.])/.test(id) ? 'qwen3.8-open'
           : /coder-model|qwen[^/]*-coder/.test(id) ? 'qwen-coder' : 'qwen-other'
   );
   const route = String(meta.provider || meta.ownedBy || meta.owned_by || meta.owner || meta.raw?.owned_by || '').toLowerCase();
@@ -38,22 +39,22 @@ function resolveQwenCapabilities(modelId, meta: any = {}, override: any = {}) {
   let host = '';
   try { host = new URL(baseUrl).hostname; } catch { /* Metadata may omit the endpoint. */ }
   const serverKind = explicit?.serverKind || (
-    /dashscope|bailian|token-plan/.test(route) || /(^|\.)dashscope\.aliyuncs\.com$|(^|\.)maas\.aliyuncs\.com$/.test(host) ? 'dashscope'
+    /dashscope|bailian|token-plan/.test(route) || /(^|\.)(dashscope\.aliyuncs\.com|maas\.aliyuncs\.com|qwencloudapi\.com)$/.test(host) ? 'dashscope'
       : /vllm|sglang/.test(route) ? 'chat-template'
         : route === 'ollama' ? 'ollama' : 'unknown'
   );
   const open38 = familyVariant === 'qwen3.8-open';
   const tiered = familyVariant === 'qwen3.8-max' && serverKind === 'dashscope';
-  const hybrid = familyVariant === 'qwen3.5' || open38 || tiered;
+  const hybrid = familyVariant === 'qwen3.5' || familyVariant === 'qwen3.6' || open38 || tiered;
   return {
     familyVariant,
     serverKind,
     toolTextFormat: explicit?.toolTextFormat || (familyVariant !== 'qwen-other' || /qwen3[._-][68](?=$|[^0-9])/.test(id) ? 'qwen-coder' : 'qwen-json'),
     reasoning: {
       mode: open38 || tiered ? 'effort' : hybrid ? 'toggle' : 'unknown',
-      supportedEfforts: open38 ? ['low', 'medium', 'xhigh'] : tiered ? ['low', 'medium', 'high', 'xhigh'] : [],
-      canDisable: meta.thinkingMandatory === true ? false : hybrid && serverKind !== 'unknown' ? true : 'unknown',
-      historyPolicy: open38 || tiered ? 'all' : familyVariant === 'qwen3.5' ? 'current-user-turn' : 'unknown',
+      supportedEfforts: open38 || tiered ? ['low', 'medium', 'xhigh'] : [],
+      canDisable: meta.thinkingMandatory === true || open38 && /2[._]4t-a95b(?:$|[-:@_.])/.test(id) ? false : hybrid && serverKind !== 'unknown' ? true : 'unknown',
+      historyPolicy: open38 || tiered ? 'all' : ['qwen3.5', 'qwen3.6'].includes(familyVariant) ? 'current-user-turn' : 'unknown',
       ...explicit?.reasoning
     },
     source: override.qwen ? 'override' : meta.qwen ? 'metadata' : 'inferred'

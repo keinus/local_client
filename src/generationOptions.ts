@@ -1,12 +1,13 @@
 const GENERATION_KEYS = new Set([
   'temperature', 'top_p', 'top_k', 'min_p', 'presence_penalty', 'frequency_penalty',
   'repetition_penalty', 'stop', 'reasoning_effort', 'think', 'enable_thinking',
-  'preserve_thinking', 'thinking_budget', 'chat_template_kwargs', 'thinking', 'reasoning'
+  'preserve_thinking', 'thinking_budget', 'chat_template_kwargs', 'thinking', 'reasoning',
+  'reasoning_budget_tokens', 'thinking_budget_tokens', 'thinking_token_budget'
 ]);
-const THINKING_KEYS = ['think', 'enable_thinking', 'reasoning_effort', 'thinking_budget', 'reasoning', 'thinking'];
 const RESERVED_KEYS = new Set(['model', 'messages', 'tools', 'tool_choice', 'stream', 'url', 'baseUrl', 'base_url', 'headers', 'apiKey', 'api_key', 'authorization', 'max_tokens', 'max_completion_tokens']);
 
 function pickAgenticGenerationOptions(input: any = {}) {
+  require('./modelGenerationSettings').generationValues(input);
   const out: any = {};
   for (const key of GENERATION_KEYS) if (input[key] !== undefined) out[key] = input[key];
   const ranges = { temperature: [0, 2], top_p: [0, 1], top_k: [1, Number.MAX_SAFE_INTEGER], min_p: [0, 1], presence_penalty: [-2, 2], frequency_penalty: [-2, 2], repetition_penalty: [0.000001, 100], thinking_budget: [0, Number.MAX_SAFE_INTEGER] };
@@ -52,24 +53,4 @@ function validateGenerationExtras(input: any = {}, strict = false) {
   return input;
 }
 
-function mergeGenerationDefaults(body, defaults, warnings = []) {
-  const result = { ...validateGenerationExtras(defaults), ...body };
-  const hasThinkingOverride = THINKING_KEYS.some((key) => body[key] != null) || body.chat_template_kwargs?.enable_thinking != null;
-  if (hasThinkingOverride) {
-    for (const key of THINKING_KEYS) if (body[key] == null) {
-      if (defaults[key] != null) warnings.push(`generation_default_overridden:${key}`);
-      delete result[key];
-    }
-  }
-  if (defaults.chat_template_kwargs || body.chat_template_kwargs) {
-    result.chat_template_kwargs = { ...defaults.chat_template_kwargs, ...body.chat_template_kwargs };
-    if (hasThinkingOverride && body.chat_template_kwargs?.enable_thinking == null) {
-      if (defaults.chat_template_kwargs?.enable_thinking != null) warnings.push('generation_default_overridden:chat_template_kwargs.enable_thinking');
-      delete result.chat_template_kwargs.enable_thinking;
-    }
-    if (!Object.keys(result.chat_template_kwargs).length) delete result.chat_template_kwargs;
-  }
-  return result;
-}
-
-module.exports = { pickAgenticGenerationOptions, validateGenerationExtras, mergeGenerationDefaults };
+module.exports = { pickAgenticGenerationOptions, validateGenerationExtras };

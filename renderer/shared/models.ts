@@ -38,6 +38,11 @@ function createModelService({
       supportsJsonMode: Boolean(modelMeta.supportsJsonMode),
       supportsTemperature: Boolean(modelMeta.supportsTemperature),
       reasoningMode: String(modelMeta.reasoningMode || '').trim(),
+      outputLimitSource: modelMeta.outputLimitSource,
+      reasoningEfforts: modelMeta.reasoningEfforts,
+      thinkingMandatory: modelMeta.thinkingMandatory,
+      serverVersion: modelMeta.serverVersion,
+      generationCapabilities: modelMeta.generationCapabilities,
       recommendedForAgentic: modelMeta.recommendedForAgentic !== false,
       profileWarnings: Array.isArray(modelMeta.profileWarnings) ? modelMeta.profileWarnings : []
     };
@@ -78,6 +83,11 @@ function createModelService({
       supportsJsonMode: Boolean(row.supportsJsonMode ?? row.profile?.supportsJsonMode),
       supportsTemperature: Boolean(row.supportsTemperature ?? row.profile?.supportsTemperature),
       reasoningMode: String(row.reasoningMode || row.profile?.reasoningMode || '').trim(),
+      outputLimitSource: row.outputLimitSource || row.profile?.outputLimitSource,
+      reasoningEfforts: row.reasoningEfforts,
+      thinkingMandatory: row.thinkingMandatory,
+      serverVersion: row.serverVersion,
+      generationCapabilities: row.generationCapabilities || row.profile?.generationCapabilities,
       recommendedForAgentic: row.recommendedForAgentic !== false && row.profile?.recommendedForAgentic !== false,
       profileWarnings: Array.isArray(row.profileWarnings)
         ? row.profileWarnings.map((item) => String(item || '').trim()).filter(Boolean)

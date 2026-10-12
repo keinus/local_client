@@ -3375,6 +3375,7 @@ class PrivateAgentRuntime {
         signal: params.signal,
         fetchImpl: params.fetchImpl,
         maxTokens: compactorOutputTokens,
+        generationTaskPolicy: 'context-compaction',
         temperature: params.temperature,
         extraBody: params.extraBody,
         onUsage: (response) => this.recordModelUsage(response, step, 'compaction'),

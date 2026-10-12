@@ -1,6 +1,7 @@
 const { BYTES_PER_MB } = require('../../shared/attachments');
 const { setValue, setChecked } = require('../../shared/dom');
 const { deepClone } = require('../../shared/format');
+const { createModelGenerationForm } = require('./model-generation-form');
 
 const MIN_UPSTREAM_MAX_BYTES = 32768;
 const DEFAULT_UPSTREAM_MAX_BYTES = 100 * 1024;
@@ -100,6 +101,7 @@ function createAdminConfigForm({
   } = modelService;
   const contextWindowDrafts = new Map();
   const contextWindowKeys = ['contextWindowTokens', 'context_window_tokens', 'contextWindow', 'context_window'];
+  const generationForm = createModelGenerationForm({ getCurrentConfig, findModel: findAdminModelRecord, modelId: contextModelId });
 
   function contextModelId() {
     return String(document.getElementById('adminModelSelect')?.value || getCurrentConfig()?.upstream?.model || '').trim();
@@ -118,6 +120,8 @@ function createAdminConfigForm({
   }
 
   function syncModelContextWindow() {
+    generationForm.sync();
+    for (const id of generationForm.ids) validateTrackedField(document.getElementById(id));
     const modelId = contextModelId();
     setValue('adminContextWindowTokens', contextWindowDrafts.get(modelId) ?? savedContextWindow(modelId));
     setValue('adminContextWindowTokensRange', document.getElementById('adminContextWindowTokens')?.value || 0);
@@ -130,6 +134,7 @@ function createAdminConfigForm({
   }
 
   function readTrackedFieldValue(field) {
+    if (generationForm.ids.includes(field.id)) return generationForm.trackedValue(field.id);
     if (field.id === 'adminContextWindowTokens') return JSON.stringify(changedContextWindows());
     const element = document.getElementById(field.id);
     if (!element) return '';
@@ -190,12 +195,23 @@ function createAdminConfigForm({
       const invalid = changedContextWindows().find(([, value]) => !Number.isSafeInteger(Number(value || 0)) || Number(value) < 0 || Number(value) > 2097152);
       if (invalid) message = `${invalid[0]}의 컨텍스트 윈도우는 0~2,097,152 사이의 정수여야 합니다.`;
     }
+    if (!message && generationForm.ids.includes(validationField.id)) message = generationForm.error(validationField.id);
     draftState.setError(validationField.id, message);
     setTrackedFieldError(element, message);
     return !message;
   }
 
   function trackConfigField(target) {
+    if (generationForm.ids.includes(target?.id)) {
+      generationForm.capture(target.id);
+      for (const id of generationForm.ids) {
+        const field = trackedFieldById(id);
+        if (field) draftState.update(id, readTrackedFieldValue(field));
+        validateTrackedField(document.getElementById(id));
+      }
+      renderDraftState();
+      return true;
+    }
     if (target?.id === 'adminFileWriteChunkingEnabled') {
       const limit = document.getElementById('adminFileWriteChunkMaxChars');
       if (limit) limit.disabled = !target.checked;
@@ -208,6 +224,10 @@ function createAdminConfigForm({
       contextWindowDrafts.set(contextModelId(), String(document.getElementById(trackedField.id)?.value || '0'));
     }
     draftState.update(trackedField.id, readTrackedFieldValue(trackedField));
+    if (trackedField.id === 'adminBaseUrl') {
+      generationForm.sync();
+      for (const id of generationForm.ids) validateTrackedField(document.getElementById(id));
+    }
     validateTrackedField(document.getElementById(trackedField.id));
     renderDraftState();
     return true;
@@ -249,6 +269,7 @@ function createAdminConfigForm({
     const cfg = currentConfig();
     if (!cfg.provider) return;
     contextWindowDrafts.clear();
+    generationForm.clear();
     const apiPaths = adminApiPaths(cfg);
 
     setValue('adminBaseUrl', cfg.upstream?.baseUrl || '');
@@ -318,8 +339,9 @@ function createAdminConfigForm({
   function resetConfigDraft() {
     const baselineValues = draftState.resetToBaseline();
     contextWindowDrafts.clear();
+    generationForm.clear();
     for (const baselineField of settingFields) {
-      if (baselineField.id === 'adminContextWindowTokens') continue;
+      if (baselineField.id === 'adminContextWindowTokens' || generationForm.ids.includes(baselineField.id)) continue;
       writeTrackedFieldValue(baselineField, baselineValues[baselineField.id]);
       validateTrackedField(document.getElementById(baselineField.id));
     }
@@ -363,6 +385,7 @@ function createAdminConfigForm({
     cfg.upstream.profileId = String(cfg.upstream.profileId || 'default').trim() || 'default';
     cfg.upstream.model = document.getElementById('adminModelSelect').value.trim();
     cfg.upstream.modelMeta = normalizeStoredModelMeta(findAdminModelRecord(cfg.upstream.model));
+    generationForm.write(cfg);
     // Keep drafts for every model edited before saving, and preserve unrelated
     // per-model settings such as reasoning and tool compatibility overrides.
     if (contextModelId()) contextWindowDrafts.set(contextModelId(), String(document.getElementById('adminContextWindowTokens')?.value || '0'));
@@ -468,6 +491,15 @@ function createAdminConfigForm({
 
   return {
     buildModelCatalogRequestFromForm,
+    resetModelGeneration: () => {
+      generationForm.resetModel();
+      for (const id of generationForm.ids) {
+        const field = trackedFieldById(id);
+        if (field) draftState.update(id, readTrackedFieldValue(field));
+        validateTrackedField(document.getElementById(id));
+      }
+      renderDraftState();
+    },
     captureTrackedBaseline,
     currentProfileId,
     readConfigForm,

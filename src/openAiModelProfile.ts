@@ -1,5 +1,6 @@
 const OUTPUT_TOKEN_MAX = 32000;
 const { resolveQwenCapabilities } = require('./qwenModelProfile');
+const { resolveGenerationCapabilities, inferMaxOutputTokensParam } = require('./modelGenerationSettings');
 const DEFAULT_CONTEXT_WINDOW_TOKENS = 128000;
 const {
   QWEN_AGENTIC_CONTEXT_TOKENS,
@@ -157,14 +158,6 @@ function inferToolCallStrategy(id, capabilities, meta: any = {}) {
   return 'json_fallback';
 }
 
-function inferMaxOutputTokensParam(id, supportedParameters = []) {
-  if (supportedParameters.includes('max_completion_tokens')) return 'max_completion_tokens';
-  if (supportedParameters.includes('max_tokens')) return 'max_tokens';
-  if (/(^|[/:])o\d+(?=$|[-_.:/])/.test(id)) return 'max_completion_tokens';
-  if (id.includes('gpt-5') && !id.includes('gpt-5-chat')) return 'omit';
-  return 'max_tokens';
-}
-
 function inferInterleaved(id, meta: any = {}) {
   const explicit = meta.interleaved || meta.capabilities?.interleaved;
   if (explicit && typeof explicit === 'object' && explicit.field) {
@@ -177,17 +170,8 @@ function inferInterleaved(id, meta: any = {}) {
 
 function buildDefaultExtraBody(id, family, meta: any = {}) {
   const out: any = {};
-  if (id.includes('gpt-5') && !id.includes('gpt-5-chat') && !id.includes('gpt-5-pro')) {
-    out.reasoningEffort = 'medium';
-  }
   if (id.includes('gpt-5.') && !id.includes('codex') && !id.includes('-chat')) {
     out.textVerbosity = 'low';
-  }
-  if (shouldUseThinkParam(id, meta) && !resolveQwenCapabilities(id, meta)) {
-    out.think = true;
-  }
-  if (family === 'glm' || id.includes('zhipu') || id.includes('zai') || id.includes('z.ai')) {
-    out.thinking = { type: 'enabled', clear_thinking: false };
   }
   return out;
 }
@@ -239,6 +223,12 @@ function mergeOverrides(profile, overrides: any = {}, meta: any = {}) {
 }
 
 function resolveOpenAiModelProfile(modelId, meta: any = {}, overrides: any = {}) {
+  // The saved catalog row describes the default model. Other models on the
+  // endpoint must not inherit its output limits, effort levels or thinking mode.
+  if (modelId && (meta.id || meta.model) && String(meta.id || meta.model) !== String(modelId)) {
+    const owner = String(meta.provider || meta.ownedBy || meta.owned_by || '');
+    meta = { baseUrl: meta.baseUrl, ...(/^(vllm|ollama|llama[.-]cpp)$/i.test(owner) ? { ownedBy: owner, serverVersion: meta.serverVersion } : {}) };
+  }
   const id = lowerId(modelId || meta.id || meta.model);
   const rawId = asString(modelId || meta.id || meta.model || 'local-mvp-model', 'local-mvp-model');
   const qwen = resolveQwenCapabilities(rawId, meta, asObject(overrides[rawId]));
@@ -263,13 +253,13 @@ function resolveOpenAiModelProfile(modelId, meta: any = {}, overrides: any = {})
   const structuredOutput = hasSupportedParams
     ? supportedParameters.includes('response_format') || supportedParameters.includes('structured_outputs')
     : boolFromMeta(meta, ['supportsJsonMode', 'structured_output', 'structuredOutput'], true);
-  const maxOutputTokens =
+  const maxOutputTokens = meta.outputLimitSource === 'estimated' ? 0 : (
     asPositiveInt(meta.maxOutputTokens, 0) ||
     asPositiveInt(meta.max_output_tokens, 0) ||
     asPositiveInt(meta.max_completion_tokens, 0) ||
     asPositiveInt(meta.raw?.top_provider?.max_completion_tokens, 0) ||
     asPositiveInt(meta.raw?.max_completion_tokens, 0) ||
-    (qwenAgentic ? QWEN_AGENTIC_OUTPUT_TOKENS : OUTPUT_TOKEN_MAX);
+    0);
   const capabilities = {
     temperature,
     reasoning: qwenAgentic ? true : reasoning,
@@ -296,8 +286,9 @@ function resolveOpenAiModelProfile(modelId, meta: any = {}, overrides: any = {})
         DEFAULT_CONTEXT_WINDOW_TOKENS
       ),
       input: asPositiveInt(meta.maxInputTokens || meta.max_input_tokens, 0) || undefined,
-      output: qwenAgentic ? Math.min(maxOutputTokens, QWEN_AGENTIC_OUTPUT_TOKENS) : Math.min(maxOutputTokens, OUTPUT_TOKEN_MAX)
+      output: maxOutputTokens || (qwenAgentic ? QWEN_AGENTIC_OUTPUT_TOKENS : OUTPUT_TOKEN_MAX)
     },
+    outputLimitSource: maxOutputTokens ? 'provider' : 'estimated',
     options: {
       streamTextMode: 'delta',
       defaultExtraBody: buildDefaultExtraBody(id, family, meta)
@@ -311,7 +302,12 @@ function resolveOpenAiModelProfile(modelId, meta: any = {}, overrides: any = {})
   if (!hasSupportedParams) profile.warnings.push('model_capabilities_inferred_from_id');
   if (profile.toolCallStrategy === 'json_fallback') profile.warnings.push('native_tool_calls_not_assumed');
   if (profile.maxOutputTokensParam === 'omit') profile.warnings.push('max_tokens_omitted_for_gpt5_compatibility');
-  return mergeOverrides(profile, overrides, meta);
+  const resolved = mergeOverrides(profile, overrides, meta);
+  const override = asObject(overrides[rawId]);
+  resolved.generation = { ...asObject(override.generation) };
+  resolved.generationCapabilities = resolveGenerationCapabilities(rawId, meta, override, qwen);
+  if (resolved.generationCapabilities.outputParam) resolved.maxOutputTokensParam = resolved.generationCapabilities.outputParam;
+  return resolved;
 }
 
 function compactOpenAiModelProfile(profile: any = {}) {
@@ -328,6 +324,8 @@ function compactOpenAiModelProfile(profile: any = {}) {
     ...(profile.qwen ? { qwen: profile.qwen } : {}),
     maxOutputTokensParam: String(profile.maxOutputTokensParam || ''),
     maxOutputTokens: Number(profile.limit?.output || 0),
+    outputLimitSource: profile.outputLimitSource || 'estimated',
+    generationCapabilities: profile.generationCapabilities,
     recommendedForAgentic: String(profile.toolCallStrategy || '') !== 'disabled',
     warnings: Array.isArray(profile.warnings) ? profile.warnings : []
   };

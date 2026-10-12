@@ -576,6 +576,9 @@ function validateRuntimeConfig(config) {
         throw new Error('invalid_config: upstream.modelOverrides.defaultExtraBody must be an object');
       }
       require('./qwenModelProfile').validateQwenOverride(row.qwen);
+      require('./modelGenerationSettings').validateModelGenerationSettings(row);
+      // Catalog support can change or be unavailable offline. Validate shape on
+      // load; the Admin form and actual request validate model/API capabilities.
       if (row.defaultExtraBody != null) {
         require('./generationOptions').validateGenerationExtras(row.defaultExtraBody);
         validatePlainJsonValue(row.defaultExtraBody, 'upstream.modelOverrides.defaultExtraBody');
