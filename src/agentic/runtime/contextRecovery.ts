@@ -20,7 +20,10 @@ function nestedErrorCode(value: any = {}) {
 }
 
 function isUpstreamInputTooLargeError(err: any = {}) {
-  return nestedErrorCode(err) === UPSTREAM_INPUT_TOO_LARGE ||
+  // Reverse proxies commonly return HTML rather than a structured model error.
+  const status = Number(err?.status || err?.statusCode || err?.cause?.status || 0);
+  return status === 413 || nestedErrorCode(err) === 'http_413' ||
+    nestedErrorCode(err) === UPSTREAM_INPUT_TOO_LARGE ||
     isContextLengthExceeded(err);
 }
 
@@ -54,7 +57,7 @@ function buildMinimalContinuationMessages(messages, options: any = {}) {
   const boundary = [
     '[Minimal agentic continuation after context-capacity recovery]',
     'Prior assistant messages, tool results, recovery turns, and generated summaries were removed from the outbound context.',
-    'The stored parent session remains intact for audit. Re-read exact state with tools when needed.',
+    'Original history remains in local storage. Use session_search then session_read for exact evidence; load the session_search toolset when needed.',
     artifactTargets.length ? `Artifact targets:\n${artifactTargets.map((item) => `- ${item}`).join('\n')}` : ''
   ].filter(Boolean).join('\n\n');
   const out: any[] = [];

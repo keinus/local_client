@@ -24,7 +24,7 @@ const TOOLSETS = {
   session_search: {
     name: 'session_search',
     description: 'Agentic session search and history tools.',
-    tools: ['session_search']
+    tools: ['session_search', 'session_read']
   },
   file: {
     name: 'file',

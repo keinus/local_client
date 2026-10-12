@@ -151,7 +151,7 @@ function messagesForCompression(messages) {
   const rows = [];
   for (const message of sanitized.messages) {
     const internal = String(message?.agenticInternal || message?.agentic_internal || '').trim();
-    if (!internal || internal === 'tool_result') {
+    if (!internal || internal === 'tool_result' || internal === 'tool_receipt') {
       rows.push(message);
       continue;
     }
@@ -280,6 +280,8 @@ function messageBudgetChars(message: any = {}) {
 
 function compactTailMessages(messages, maxChars) {
   const rows = Array.isArray(messages) ? messages : [];
+  // Approval replay needs the original call and result, even under pressure.
+  if (rows.some(message => message.role === 'tool' && /"approval_required"\s*:\s*true/.test(contentText(message.content)))) return rows;
   const budget = Math.max(800, Math.floor(Number(maxChars) || 800));
   const total = rows.reduce((sum, message) => sum + messageBudgetChars(message), 0);
   if (total <= budget) return rows;
@@ -318,7 +320,7 @@ function tailMessageGroups(messages) {
   const groups = [];
   for (let index = 0; index < rows.length; index += 1) {
     const message = rows[index];
-    if (!message || ((message.agenticInternal || message.agentic_internal) && message.agenticInternal !== 'tool_result')) continue;
+    if (!message || ((message.agenticInternal || message.agentic_internal) && !['tool_result', 'tool_receipt'].includes(message.agenticInternal))) continue;
     if (message.role === 'assistant' && rows[index + 1]?.agenticInternal === 'tool_result') {
       const group = [message];
       while (rows[index + 1]?.agenticInternal === 'tool_result') group.push(rows[++index]);
@@ -366,6 +368,7 @@ function buildBoundaryContent(input: any = {}) {
   if (!summary) return '';
   return [
     '[Compressed agentic history; the latest retained user message wins on conflict]',
+    'This summary is reference-only. Recover exact commands, file contents and errors with session_search, then session_read(message_id, field, offset, limit). Load the session_search toolset when needed.',
     summary
   ].join('\n');
 }
@@ -387,18 +390,32 @@ function compactMessagesForContinuation(messages, options: any = {}) {
     }
     return rows.length ? Math.max(0, rows.length - 6) : 0;
   })();
-  const earlier = rows.slice(0, latestUserIndex);
-  const rawTail = rows.slice(latestUserIndex);
-  const protectedUserChars = options.preserveLatestUser === true && rawTail[0]?.role === 'user' ? messageBudgetChars(rawTail[0]) : 0;
+  let tailStart = latestUserIndex;
+  // Keep recent complete exchanges verbatim when the budget allows it. Older
+  // checkpoints stay in the summary prefix; never reload already archived rows.
+  if (maxChars >= 16000) {
+    let recentChars = 0;
+    for (let index = latestUserIndex - 1; index >= 0; index -= 1) {
+      recentChars += messageBudgetChars(rows[index]);
+      if (recentChars > Math.min(12000, maxChars * 0.2)) break;
+      if (rows[index].role === 'user' && !rows[index].agenticInternal) tailStart = index;
+    }
+  }
+  const earlier = rows.slice(0, tailStart);
+  const rawTail = rows.slice(tailStart);
+  const protectedUserChars = options.preserveLatestUser === true && rows[latestUserIndex]?.role === 'user' ? messageBudgetChars(rows[latestUserIndex]) : 0;
   const retainedTailBudget = protectedUserChars + Math.max(800, Math.floor(maxChars * 0.32));
-  const retainedTail = retainTailAtomically(rawTail, retainedTailBudget);
+  const retainedTail = tailStart < latestUserIndex ? rawTail : retainTailAtomically(rawTail, retainedTailBudget);
   if (!protectedUserChars && rawTail[0] && messageBudgetChars(rawTail[0]) > maxChars) {
     return { rejected: true, summary: '', summaryChars: 0, boundaryMessage: null, retainedTail: rawTail, messages: rows,
       sourceMessageCount: rows.length, retainedTailCount: rawTail.length, toolPairsPruned: source.metadata,
       metadata: { rejected: true, reason: 'latest_user_exceeds_compaction_budget', retained_tail_count: rawTail.length, max_chars: maxChars, latest_user_chars: messageBudgetChars(rawTail[0]) } };
   }
   const retainedTailChars = retainedTail.reduce((sum, message) => sum + messageBudgetChars(message), 0);
-  const joined = earlier.map((message) => compactMessageForSummary(message)).join('\n\n');
+  const joined = earlier.length ? [
+    'Work checkpoint: prior goals, constraints, decisions and tool outcomes follow. Use the latest user request and current work state for pending work.',
+    ...earlier.map((message) => compactMessageForSummary(message))
+  ].join('\n\n') : '';
   const boundaryPrefixChars = buildBoundaryContent({ summary: 'x' }).length - 1;
   const summaryBudget = Math.max(0, maxChars + protectedUserChars - retainedTailChars - boundaryPrefixChars);
   const summary = joined && summaryBudget >= 200
@@ -409,6 +426,7 @@ function compactMessagesForContinuation(messages, options: any = {}) {
     summarized_message_count: earlier.length,
     retained_tail_count: retainedTail.length,
     latest_user_index: latestUserIndex,
+    tail_start_index: tailStart,
     max_chars: maxChars,
     summary_chars: summary.length,
     retained_tail_chars: retainedTailChars,

@@ -1107,7 +1107,8 @@ async function main() {
     const abortDb = openAgenticSessionDb(dataRoot);
     try {
       const row = abortDb.prepare('SELECT COUNT(*) AS count FROM messages WHERE session_id = ?').get('abort-cleanup-session');
-      assert(Number(row.count || 0) === 0, 'abort cleanup should truncate persisted current turn');
+      assert(Number(row.count || 0) > 0, 'abort should retain original rows for audit');
+      assert(require('../src/agentic/contextStore').loadAgenticContext(dataRoot, 'abort-cleanup-session').messages.length === 0, 'abort should remove cancelled turns from active context');
     } finally {
       abortDb.close();
     }

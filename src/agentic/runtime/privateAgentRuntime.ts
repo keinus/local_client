@@ -13,7 +13,9 @@ const { isMcpEnabled, mcpProviderToolName } = require('../mcpManager');
 const { buildAgenticSystemPrompt, buildCoreAgenticInstructions, replaceSkillGuidance } = require('../promptBuilder');
 const { savePromptSnapshot } = require('../promptSnapshotStore');
 const { requestContextUsage, boundHistoricalToolResults } = require('./contextUsage');
-const { estimateBudgetInputTokens, inputTokenScale, calibratedInputTokenScale, truncationContextPressure } = require('./contextBudget');
+const { loadAgenticContext, saveAgenticContext } = require('../contextStore');
+const { projectCompletedToolHistory } = require('./toolHistoryProjection');
+const { AGENTIC_REQUEST_MAX_BYTES, AGENTIC_REQUEST_COMPACT_BYTES, AGENTIC_REQUEST_TARGET_BYTES, estimateBudgetInputTokens, inputTokenScale, calibratedInputTokenScale, truncationContextPressure } = require('./contextBudget');
 const { fetchLmStudioModels, loadedModelContext, lmStudioModelsUrl } = require('../../lmStudioContext');
 const { resolveOpenAiModelProfile } = require('../../openAiModelProfile');
 const { normalizeUsage } = require('./transport');
@@ -34,7 +36,6 @@ const {
   createAgenticSession,
   reactivateAgenticSession,
   saveAgenticThreadContinuationState,
-  truncateAgenticSessionMessages,
   upsertAgenticThread
 } = require('../sessionDb');
 const {
@@ -46,7 +47,6 @@ const {
 } = require('../longFormPlanner');
 const {
   compactMessagesForContinuation,
-  createCompressedContinuationSession,
   sanitizeToolPairsForContinuation
 } = require('./contextCompressor');
 const { compactMessagesWithLlm } = require('./llmContextCompactor');
@@ -707,6 +707,7 @@ class PrivateAgentRuntime {
   persistedIncrementally: boolean;
   compressedOnce: boolean;
   compressionCount: number;
+  durableContext: any = null;
   artifactTargets: any[];
   artifactBaseline: Map<string, any>;
   fileMutationState: Map<string, any>;
@@ -1490,19 +1491,43 @@ class PrivateAgentRuntime {
     if (!this.sessionId || !this.options.dataRoot || !this.persistedIncrementally) return;
     if (message?.role === 'system') return;
     try {
-      appendAgenticMessage(this.options.dataRoot, this.sessionId, messageForPersistence(message));
+      if (!this.durableContext) this.durableContext = loadAgenticContext(this.options.dataRoot, this.sessionId);
+      const row = appendAgenticMessage(this.options.dataRoot, this.sessionId, { ...messageForPersistence(message), id: undefined }, { withSequence: true });
+      message.id = row.id;
+      this.durableContext.sourceSeq = row.seq;
+      this.durableContext.pendingIds.push(row.id);
     } catch {
-      // Force the run store to rebuild the transcript from the in-memory copy.
+      // Let the run store repair the active projection from the in-memory copy.
       // Continuing to claim incremental persistence would permanently hide the
       // missing row on restart.
       this.persistedIncrementally = false;
     }
   }
 
-  truncatePersistedMessages(keepCount) {
+  commitContext(messages, options: any = {}) {
+    if (!this.options.dataRoot || !this.sessionId) return true;
+    if (!this.persistedIncrementally) return false;
+    try {
+      if (!this.durableContext) this.durableContext = loadAgenticContext(this.options.dataRoot, this.sessionId);
+      this.durableContext = saveAgenticContext(this.options.dataRoot, this.sessionId, messages, this.durableContext, {
+        signal: this.options.signal, ...options
+      });
+      return true;
+    } catch (err) {
+      this.emit({ type: 'context_checkpoint_failed', output: { error: String(err?.message || err), preserved: true } });
+      return false;
+    }
+  }
+
+  truncatePersistedMessages(keepCount, options: any = {}) {
     if (!this.sessionId || !this.options.dataRoot || !this.persistedIncrementally) return;
     try {
-      truncateAgenticSessionMessages(this.options.dataRoot, this.sessionId, keepCount);
+      if (!this.commitContext(this.messages.slice(0, keepCount), { signal: undefined, ...options })) {
+        // A failed rollback must not overwrite the surviving durable generation.
+        const restored = loadAgenticContext(this.options.dataRoot, this.sessionId);
+        this.messages = sanitizeHistoryMessages(restored.messages);
+        this.durableContext = restored;
+      }
     } catch {
       // Cleanup persistence must not mask the original runtime result.
     }
@@ -1550,6 +1575,7 @@ class PrivateAgentRuntime {
   restoreSession(state: any = {}) {
     const sessionId = String(state.sessionId || state.session_id || '').trim();
     if (sessionId) this.sessionId = sessionId;
+    this.durableContext = state.durableContext || null;
     const rows = dedupeToolResultsByCallId((Array.isArray(state.messages) ? state.messages : [])
       .map(sanitizeMessage)
       .filter(Boolean));
@@ -1915,6 +1941,7 @@ class PrivateAgentRuntime {
       this.toolCallHistory = new Map();
       this.persistedIncrementally = false;
       this.activeReplayMode = '';
+      this.durableContext = null;
       this.artifactTargets = [];
       this.artifactBaseline = new Map();
       this.fileMutationState = new Map();
@@ -1939,7 +1966,8 @@ class PrivateAgentRuntime {
       activeConstraints: cloneSerializable(this.activeConstraints, []),
       systemMessage: cloneSerializable(this.systemMessage, this.systemMessage),
       ragContext: cloneSerializable(this.ragContext, null),
-      persistedIncrementally: this.persistedIncrementally
+      persistedIncrementally: this.persistedIncrementally,
+      sourceSeq: this.durableContext?.sourceSeq || 0
     };
     return this.currentTurnSnapshot;
   }
@@ -1997,19 +2025,9 @@ class PrivateAgentRuntime {
       this.persistedIncrementally = Object.prototype.hasOwnProperty.call(start, 'persistedIncrementally')
         ? start.persistedIncrementally === true
         : persistedAtFailure;
-      if (
-        !this.persistedIncrementally &&
-        persistedAtFailure &&
-        abortedSessionId &&
-        abortedSessionId === this.sessionId &&
-        this.options.dataRoot
-      ) {
-        try {
-          truncateAgenticSessionMessages(this.options.dataRoot, this.sessionId, this.messages.length);
-        } catch {
-          // The in-memory rollback remains authoritative if DB cleanup fails.
-        }
-      }
+      // A first turn had no durable state at its start. Hide its newly saved
+      // rows via a cancelled projection, never by deleting original history.
+      if (persistedAtFailure && this.durableContext) this.persistedIncrementally = true;
       if (this.sessionId && this.options.dataRoot && this.persistedIncrementally) {
         try {
           reactivateAgenticSession(this.options.dataRoot, this.sessionId);
@@ -2023,7 +2041,8 @@ class PrivateAgentRuntime {
     } else {
       this.cleanupTrailingScaffolding();
     }
-    this.truncatePersistedMessages(this.messages.length);
+    this.truncatePersistedMessages(this.messages.length, isAbortError(err) && isExplicitUserAbort(err, this.options.signal)
+      ? { excludeAfterSeq: Number(start.sourceSeq || 0) } : {});
     this.artifactTargets = extractRequestedArtifactPathsFromMessages(this.messages);
     this.updateThreadState('active');
   }
@@ -2817,7 +2836,8 @@ class PrivateAgentRuntime {
     }
     const compacted = compactMessagesForContinuation(this.messages, {
       maxChars: Math.max(1000, Math.min(60000, Math.floor(threshold * 0.75))),
-      preserveLatestUser: true
+      preserveLatestUser: true,
+      sessionId: this.sessionId
     });
     const previousSystem = this.systemMessage || { role: 'system', content: '' };
     const system = {
@@ -2860,28 +2880,11 @@ class PrivateAgentRuntime {
       }));
       return false;
     }
-    const canPersist = Boolean(this.sessionId && options.dataRoot && options.workspaceContext?.workspaceId);
+    if (!this.commitContext(candidateMessages)) return false;
     const parentSessionId = this.sessionId || '';
-    const childSessionId = parentSessionId ? `${parentSessionId}-continuation-${Date.now()}` : '';
-    if (canPersist) {
-      createCompressedContinuationSession(options.dataRoot, {
-        parentSessionId,
-        childSessionId,
-        workspaceId: options.workspaceContext.workspaceId,
-        threadId: options.threadId || '',
-        model: options.runtime?.model || '',
-        workspaceRoot: options.workspaceContext.workspaceRoot || options.workspaceContext.root || '',
-        policySummary: options.workspaceContext.policy || {},
-        systemPrompt: previousSystem.content || '',
-        promptSnapshotHash: previousSystem.promptSnapshotHash || this.systemMessage?.promptSnapshotHash || '',
-        compacted: { ...compacted, messages: candidateMessages }
-      });
-    }
+    const childSessionId = ''; // In-place checkpoints preserve approvals and staged writes.
     this.systemMessage = system;
-    if (canPersist) this.sessionId = childSessionId;
     this.messages = candidateMessages;
-    if (canPersist) this.persistedIncrementally = true;
-    if (canPersist) this.updateThreadState('active', options);
     this.compressedOnce = true;
     this.compressionCount += 1;
     const completedEvent = buildContextCompressionEvent({
@@ -2924,6 +2927,11 @@ class PrivateAgentRuntime {
   }
 
   preflightCompressContextForRequest(params: any = {}, step = 0) {
+    const projected = projectCompletedToolHistory(this.messages, this.options.dataRoot);
+    if (projected.compacted && this.commitContext(projected.messages)) {
+      this.messages = projected.messages;
+      this.emit({ type: 'tool_history_compacted', step, output: { compacted: projected.compacted, strategy: 'local_receipts' } });
+    }
     const contextWindowTokens = resolveAuthoritativeContextWindowTokens({
       runtime: params.runtime || this.options.runtime,
       modelProfile: params.profile || this.options.modelProfile
@@ -2932,7 +2940,7 @@ class PrivateAgentRuntime {
     const configuredHistoryBudget = Number(this.options.agenticConfig?.context?.toolHistoryTokens) || 16000;
     const historyBudget = contextWindowTokens > 0 ? Math.min(configuredHistoryBudget, Math.max(2000, Math.floor(contextWindowTokens * 0.2))) : configuredHistoryBudget;
     const bounded = boundHistoricalToolResults(this.messages, this.options.dataRoot, historyBudget);
-    if (bounded.compacted) {
+    if (bounded.compacted && this.commitContext(bounded.messages)) {
       this.messages = bounded.messages;
       this.emit({ type: 'tool_history_compacted', step, output: {
         compacted: bounded.compacted, beforeTokens: bounded.beforeTokens, afterTokens: bounded.afterTokens,
@@ -2940,19 +2948,24 @@ class PrivateAgentRuntime {
       } });
     }
     let previousEstimatedTokens = Number.POSITIVE_INFINITY;
+    let byteCompactionStarted = false;
     params = {
       ...params,
       messages: this.buildRequestMessages(params)
     };
-    if (!contextWindowTokens) return params;
     for (let attempt = 0; attempt < MAX_PREFLIGHT_CONTEXT_COMPRESSIONS; attempt += 1) {
-      const budget = agenticRequestContextBudget(this.options, params);
-      const estimatedTokens = budget.estimatedInputTokens;
-      const targetTokens = budget.thresholds.hard;
-      if (estimatedTokens <= targetTokens) return params;
+      const body = agenticRequestEstimateBody(this.options, params);
+      const requestBytes = estimateJsonUtf8Bytes(body);
+      const byteLimitExceeded = requestBytes > AGENTIC_REQUEST_MAX_BYTES;
+      byteCompactionStarted ||= requestBytes > AGENTIC_REQUEST_COMPACT_BYTES;
+      const bytePressure = byteCompactionStarted && requestBytes > AGENTIC_REQUEST_TARGET_BYTES;
+      const budget = agenticRequestContextBudget(this.options, params, body);
+      const estimatedTokens = budget?.estimatedInputTokens || estimateBudgetInputTokens(body, params.runtime);
+      const targetTokens = budget?.thresholds.hard || estimatedTokens;
+      if (!bytePressure && estimatedTokens <= targetTokens) return params;
       if (previousEstimatedTokens - estimatedTokens < MIN_PREFLIGHT_COMPRESSION_PROGRESS_TOKENS) return params;
       previousEstimatedTokens = estimatedTokens;
-      const maxChars = Math.min(12000, contextCompressionMaxCharsForTokenBudget(
+      const maxChars = bytePressure && estimatedTokens <= targetTokens ? 60000 : Math.min(12000, contextCompressionMaxCharsForTokenBudget(
         params.messages || this.messages,
         estimatedTokens,
         targetTokens
@@ -2963,13 +2976,16 @@ class PrivateAgentRuntime {
         maxCompressions: MAX_PREFLIGHT_CONTEXT_COMPRESSIONS,
         compressionBaseCount,
         maxChars,
-        reason: 'model_context_preflight',
+        reason: byteLimitExceeded ? 'upstream_body_preflight' : bytePressure ? 'upstream_body_soft_limit' : 'model_context_preflight',
         strategy: 'deterministic',
         requestAttempt: 0,
         recoveryAttempt: 0,
         requestParams: params,
         compactSystem: false,
         contextCapacity: {
+          estimatedBytes: requestBytes,
+          budgetBytes: AGENTIC_REQUEST_MAX_BYTES,
+          targetBytes: AGENTIC_REQUEST_TARGET_BYTES,
           requestedTokens: estimatedTokens,
           availableContextTokens: contextWindowTokens
         }
@@ -3019,6 +3035,7 @@ class PrivateAgentRuntime {
       }));
       return false;
     }
+    if (!this.commitContext(afterMessages)) return false;
     this.messages = afterMessages;
     const event = buildContextCompressionEvent({
       strategy: details.strategy,

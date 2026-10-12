@@ -268,7 +268,7 @@ function createAgenticToolRegistry(options: any = {}) {
       name.startsWith('wiki_') || name === 'rag_retrieve' || name === 'raw_search_sources' ? 'rag'
         : name === 'conversation_context' ? 'conversation'
           : name === 'memory' || name.startsWith('memory_') ? 'memory'
-            : name === 'session_search' ? 'session_search'
+            : ['session_search', 'session_read'].includes(name) ? 'session_search'
               : ['read_file', 'read_tool_result', 'search_files', 'write_file', 'patch', 'patch_file'].includes(name) ? 'file'
                 : ['terminal', 'process'].includes(name) ? 'terminal'
                   : name === 'todo' ? 'todo'

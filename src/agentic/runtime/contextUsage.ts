@@ -15,6 +15,7 @@ function requestContextUsage(body: any = {}, contextWindowTokens = 0, runtime: a
   const unadjustedInputTokens = estimateChatBodyTokens(body);
   const estimatedInputTokens = runtime ? estimateBudgetInputTokens(body, runtime) : unadjustedInputTokens;
   return {
+    requestBytes: Buffer.byteLength(JSON.stringify(body), 'utf8'),
     estimatedInputTokens,
     estimatedMessageTokensByRole: byRole,
     estimatedSkillGuidanceTokens: skillStart < 0 ? 0 : Math.ceil(estimateTextTokens(system.slice(skillStart, skillEnd < 0 ? undefined : skillEnd)) * scale),

@@ -270,6 +270,8 @@ async function main() {
     { id: 'draft', content: '근거 기반 리포트를 작성한다', status: 'pending' },
     { id: 'done', content: '완료된 항목은 압축 후 재실행하지 않는다', status: 'completed' }
   ]);
+  todoRuntime.persistedIncrementally = true;
+  for (const message of todoRuntime.messages) todoRuntime.persistMessage(message);
   const todoCompressed = todoRuntime.maybeCompressContext({
     dataRoot,
     workspaceContext: {
@@ -354,8 +356,8 @@ async function main() {
       policyHash: workspace.policyHash
     }
   }, 1, { force: true, maxChars: 1200 });
-  assert(cancelledCompressionApplied === true, 'cancel regression should enter context compression');
-  assert(cancelledCompressionRuntime.persistedIncrementally === true, 'context compression should temporarily enable child-session persistence');
+  assert(cancelledCompressionApplied === false, 'unsaved originals must prevent durable context replacement');
+  assert(cancelledCompressionRuntime.persistedIncrementally === false, 'failed persistence must not be reported as saved');
   const cancelledCompressionError: any = new Error('agentic_run_cancelled');
   cancelledCompressionError.name = 'AbortError';
   cancelledCompressionRuntime.cleanupTurnAfterError(cancelledCompressionError, cancelledCompressionSnapshot);
@@ -398,11 +400,11 @@ async function main() {
     assert(events.some((event) => event.type === 'context_compression'), 'runtime should emit context_compression');
     const db = openAgenticSessionDb(dataRoot);
     try {
-      const child = db.prepare("SELECT id, parent_session_id, system_prompt FROM sessions WHERE parent_session_id = ? ORDER BY started_at DESC LIMIT 1")
+      const child = db.prepare('SELECT id, parent_session_id, system_prompt FROM sessions WHERE id = ?')
         .get('runtime-parent-session');
-      assert(child?.id, 'runtime compression should create child session');
+      assert(child?.id === runtime.sessionId, 'runtime compression should preserve the session id');
       assert(String(child.system_prompt || '').includes('Agentic Execution Workflow'), 'runtime compression should preserve original system prompt');
-      const compressedMessages = listAgenticSessionMessages(dataRoot, child.id, 5);
+      const compressedMessages = require('../src/agentic/contextStore').loadAgenticContext(dataRoot, child.id).messages;
       assert(!compressedMessages.some((row) => row.role === 'system'), 'compressed child should not store system messages');
       assert(compressedMessages[0]?.role === 'user' && compressedMessages[0].content.includes('[Compressed agentic history'), 'compressed child should store the minimal summary boundary first');
       assert(!compressedMessages[0]?.content.includes('summary_metadata:'), 'runtime summary boundary should exclude diagnostic metadata');

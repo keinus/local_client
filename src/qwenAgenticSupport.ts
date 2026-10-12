@@ -403,6 +403,13 @@ function qwenProviderToolCallIdFromId(id) {
 function collectQwenToolCallIdsFromMessages(messages) {
   const ids = new Set();
   for (const message of Array.isArray(messages) ? messages : []) {
+    if (message?.agenticInternal === 'tool_receipt') {
+      try {
+        const text = String(message.content || '');
+        const receipt = JSON.parse(text.slice(text.indexOf('\n') + 1));
+        for (const item of receipt.receipts || []) if (item.call_id) ids.add(String(item.call_id));
+      } catch { /* An incomplete receipt is reference text, never an executable call. */ }
+    }
     if (Array.isArray(message?.tool_calls)) {
       for (const call of message.tool_calls) {
         const id = String(call?.id || '').trim();

@@ -210,6 +210,18 @@ function initializeAgenticSessionSchema(db) {
 
     CREATE INDEX IF NOT EXISTS idx_messages_session_seq ON messages(session_id, seq);
 
+    CREATE TABLE IF NOT EXISTS session_contexts (
+      session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+      revision INTEGER NOT NULL,
+      source_seq INTEGER NOT NULL,
+      messages_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS context_archives (
+      message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+      reason TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS tool_events (
       id TEXT PRIMARY KEY,
       session_id TEXT NOT NULL DEFAULT '',
@@ -283,6 +295,13 @@ function initializeAgenticSessionSchema(db) {
     db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts_trigram USING fts5(id UNINDEXED, session_id UNINDEXED, content, tokenize='trigram')");
   } catch {
     db.exec('CREATE TABLE IF NOT EXISTS messages_fts_trigram (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, content TEXT NOT NULL)');
+  }
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'messages_search'").get()) {
+    db.transaction(() => {
+      if (db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'messages_search'").get()) return;
+      db.exec('CREATE VIRTUAL TABLE IF NOT EXISTS messages_search USING fts5(id UNINDEXED, text)');
+      db.exec("INSERT INTO messages_search (id, text) SELECT id, content || char(10) || tool_calls_json FROM messages");
+    }).immediate();
   }
 }
 
@@ -476,36 +495,38 @@ function saveAgenticThreadContinuationState(dataRoot, threadId, workspaceId = ''
   }
 }
 
-function appendAgenticMessage(dataRoot, sessionId, message: any = {}) {
+function appendAgenticMessageToDb(db, sessionId, message: any = {}, options: any = {}) {
+  const msg = normalizeMessage(message);
+  if (!['system', 'user', 'assistant', 'tool'].includes(msg.role)) throw new Error('invalid_message_role');
+  const id = String(message.id || '').trim() || createId('msg');
+  const row = db.prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS next_seq FROM messages WHERE session_id = ?').get(sessionId);
+  const seq = Number(row?.next_seq || 1);
+  const createdAt = String(message.createdAt || message.created_at || nowIso());
+  db.prepare(`
+    INSERT INTO messages (id, session_id, seq, role, content, name, tool_call_id, tool_calls_json, reasoning, created_at)
+    VALUES (@id, @sessionId, @seq, @role, @content, @name, @toolCallId, @toolCallsJson, @reasoning, @createdAt)
+  `).run({
+    id,
+    sessionId,
+    seq,
+    role: msg.role,
+    content: msg.content,
+    name: msg.name,
+    toolCallId: msg.toolCallId,
+    toolCallsJson: msg.toolCallsJson,
+    reasoning: msg.reasoning,
+    createdAt
+  });
+  db.prepare('INSERT INTO messages_fts (id, session_id, role, content) VALUES (?, ?, ?, ?)').run(id, sessionId, msg.role, msg.content);
+  db.prepare('INSERT INTO messages_fts_trigram (id, session_id, content) VALUES (?, ?, ?)').run(id, sessionId, msg.content);
+  db.prepare('INSERT INTO messages_search (id, text) VALUES (?, ?)').run(id, `${msg.content}\n${msg.toolCallsJson}`);
+  return options.withSequence ? { id, seq } : id;
+}
+
+function appendAgenticMessage(dataRoot, sessionId, message: any = {}, options: any = {}) {
   const db = openAgenticSessionDb(dataRoot);
-  try {
-    const msg = normalizeMessage(message);
-    if (!['system', 'user', 'assistant', 'tool'].includes(msg.role)) throw new Error('invalid_message_role');
-    const id = String(message.id || '').trim() || createId('msg');
-    const row = db.prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS next_seq FROM messages WHERE session_id = ?').get(sessionId);
-    const seq = Number(row?.next_seq || 1);
-    const createdAt = String(message.createdAt || message.created_at || nowIso());
-    db.prepare(`
-      INSERT INTO messages (id, session_id, seq, role, content, name, tool_call_id, tool_calls_json, reasoning, created_at)
-      VALUES (@id, @sessionId, @seq, @role, @content, @name, @toolCallId, @toolCallsJson, @reasoning, @createdAt)
-    `).run({
-      id,
-      sessionId,
-      seq,
-      role: msg.role,
-      content: msg.content,
-      name: msg.name,
-      toolCallId: msg.toolCallId,
-      toolCallsJson: msg.toolCallsJson,
-      reasoning: msg.reasoning,
-      createdAt
-    });
-    db.prepare('INSERT INTO messages_fts (id, session_id, role, content) VALUES (?, ?, ?, ?)').run(id, sessionId, msg.role, msg.content);
-    db.prepare('INSERT INTO messages_fts_trigram (id, session_id, content) VALUES (?, ?, ?)').run(id, sessionId, msg.content);
-    return id;
-  } finally {
-    db.close();
-  }
+  try { return db.transaction(() => appendAgenticMessageToDb(db, sessionId, message, options)).immediate(); }
+  finally { db.close(); }
 }
 
 function truncateAgenticSessionMessages(dataRoot, sessionId, keepCount = 0) {
@@ -528,6 +549,7 @@ function truncateAgenticSessionMessages(dataRoot, sessionId, keepCount = 0) {
       for (const row of items) {
         db.prepare('DELETE FROM messages_fts WHERE id = ?').run(row.id);
         db.prepare('DELETE FROM messages_fts_trigram WHERE id = ?').run(row.id);
+        db.prepare('DELETE FROM messages_search WHERE id = ?').run(row.id);
         db.prepare('DELETE FROM messages WHERE id = ?').run(row.id);
       }
     });
@@ -701,25 +723,27 @@ function listAgenticSessionMessages(dataRoot, sessionId, limit = 200) {
       ) recent
       ORDER BY seq ASC
     `).all(String(sessionId || ''), Math.max(1, Math.min(1000, Number(limit || 200))));
-    return rows.map((row) => {
-      const storedCalls = parseJson(row.tool_calls_json, undefined);
-      return {
-        id: row.id,
-        session_id: row.session_id,
-        seq: row.seq,
-        role: row.role,
-        content: row.content,
-        name: row.name,
-        tool_call_id: row.tool_call_id,
-        tool_calls: Array.isArray(storedCalls) ? storedCalls : storedCalls?.toolCalls,
-        reasoning: row.reasoning,
-        ...(storedCalls?.agenticInternal ? { agenticInternal: storedCalls.agenticInternal } : {}),
-        created_at: row.created_at
-      };
-    });
+    return rows.map(messageFromRow);
   } finally {
     db.close();
   }
+}
+
+function messageFromRow(row) {
+  const storedCalls = parseJson(row.tool_calls_json, undefined);
+  return {
+    id: row.id,
+    session_id: row.session_id,
+    seq: row.seq,
+    role: row.role,
+    content: row.content,
+    name: row.name,
+    tool_call_id: row.tool_call_id,
+    tool_calls: Array.isArray(storedCalls) ? storedCalls : storedCalls?.toolCalls,
+    reasoning: row.reasoning,
+    ...(storedCalls?.agenticInternal ? { agenticInternal: storedCalls.agenticInternal } : {}),
+    created_at: row.created_at
+  };
 }
 
 function listAgenticSessionLineage(dataRoot, sessionId) {
@@ -757,68 +781,65 @@ function listAgenticSessionLineage(dataRoot, sessionId) {
   }
 }
 
+function historyVisibility(options, bindings) {
+  const conditions = ["COALESCE(a.reason, '') != 'cancelled'"];
+  const workspaceId = String(options.workspaceId || options.workspace_id || '').trim();
+  if (workspaceId) { conditions.push('s.workspace_id = ?'); bindings.push(workspaceId); }
+  if (options.sessionId) { conditions.push('m.session_id = ?'); bindings.push(String(options.sessionId)); }
+  const role = options.roleFilter || options.role_filter;
+  if (role) { conditions.push('m.role = ?'); bindings.push(String(role)); }
+  const excluded = options.excludeSessionIds || options.exclude_session_ids || [];
+  if (excluded.length) {
+    const archived = options.allowArchivedExcluded ? " OR a.reason = 'compacted' OR s.end_reason = 'context_compression'" : '';
+    conditions.push('(m.session_id NOT IN (' + excluded.map(() => '?').join(',') + ')' + archived + ')');
+    bindings.push(...excluded);
+  }
+  return conditions.join(' AND ');
+}
+
+const HISTORY_JOINS = 'JOIN sessions s ON s.id = m.session_id LEFT JOIN context_archives a ON a.message_id = m.id';
+
 function searchAgenticMessages(dataRoot, query, options: any = {}) {
   const db = openAgenticSessionDb(dataRoot);
   try {
     const q = String(query || '').trim();
     if (!q) return [];
-    const safeLimit = Math.max(1, Math.min(100, Number(options.limit || 20)));
-    const overfetchLimit = Math.max(safeLimit, Math.min(500, safeLimit * 5));
-    const workspaceId = String(options.workspaceId || options.workspace_id || '').trim();
-    const excluded = new Set((Array.isArray(options.excludeSessionIds || options.exclude_session_ids)
-      ? options.excludeSessionIds || options.exclude_session_ids
-      : []).map((value) => String(value || '').trim()).filter(Boolean));
-    const roleFilter = String(options.roleFilter || options.role_filter || '').trim();
-    const filterRows = (rows) => rows
-      .filter((row) => !excluded.has(String(row.session_id || '')))
-      .filter((row) => !roleFilter || String(row.role || '') === roleFilter)
-      .slice(0, safeLimit);
-    const ftsQuery = `"${q.replace(/"/g, '""')}"`;
+    const bindings = [];
+    const visible = historyVisibility(options, bindings);
+    const limit = Math.max(1, Math.min(100, Number(options.limit || 20)));
+    const ftsQuery = '"' + q.replace(/"/g, '""') + '"';
     try {
-      const rows = workspaceId
-        ? db.prepare(`
-            SELECT m.*, s.workspace_id
-            FROM messages_fts f
-            JOIN messages m ON m.id = f.id
-            JOIN sessions s ON s.id = m.session_id
-            WHERE messages_fts MATCH ? AND s.workspace_id = ?
-            ORDER BY rank
-            LIMIT ?
-          `).all(ftsQuery, workspaceId, overfetchLimit)
-        : db.prepare(`
-            SELECT m.*, s.workspace_id
-            FROM messages_fts f
-            JOIN messages m ON m.id = f.id
-            JOIN sessions s ON s.id = m.session_id
-            WHERE messages_fts MATCH ?
-            ORDER BY rank
-            LIMIT ?
-          `).all(ftsQuery, overfetchLimit);
-      return filterRows(rows);
-    } catch {
-      const like = `%${q.replace(/[%_]/g, '\\$&')}%`;
-      const rows = workspaceId
-        ? db.prepare(`
-            SELECT m.*, s.workspace_id
-            FROM messages m
-            JOIN sessions s ON s.id = m.session_id
-            WHERE m.content LIKE ? ESCAPE '\\' AND s.workspace_id = ?
-            ORDER BY m.created_at DESC
-            LIMIT ?
-          `).all(like, workspaceId, overfetchLimit)
-        : db.prepare(`
-            SELECT m.*, s.workspace_id
-            FROM messages m
-            JOIN sessions s ON s.id = m.session_id
-            WHERE m.content LIKE ? ESCAPE '\\'
-            ORDER BY m.created_at DESC
-            LIMIT ?
-          `).all(like, overfetchLimit);
-      return filterRows(rows);
-    }
-  } finally {
-    db.close();
-  }
+      const rows = db.prepare('SELECT m.*, s.workspace_id, a.reason AS archive_reason FROM messages_search f JOIN messages m ON m.id = f.id '
+        + HISTORY_JOINS + ' WHERE messages_search MATCH ? AND ' + visible + ' ORDER BY rank LIMIT ?')
+        .all(ftsQuery, ...bindings, limit);
+      if (rows.length) return rows;
+    } catch { /* Substring fallback for punctuation and non-tokenized identifiers. */ }
+    return db.prepare('SELECT m.*, s.workspace_id, a.reason AS archive_reason FROM messages m ' + HISTORY_JOINS
+      + ' WHERE (instr(m.content, ?) > 0 OR instr(m.tool_calls_json, ?) > 0) AND ' + visible + ' ORDER BY m.seq DESC LIMIT ?')
+      .all(q, q, ...bindings, limit);
+  } finally { db.close(); }
+}
+
+function readAgenticHistoryMessage(dataRoot, messageId, options: any = {}) {
+  const db = openAgenticSessionDb(dataRoot);
+  try {
+    const bindings = [];
+    const visible = historyVisibility(options, bindings);
+    const row = db.prepare('SELECT m.*, s.workspace_id FROM messages m ' + HISTORY_JOINS + ' WHERE m.id = ? AND ' + visible)
+      .get(String(messageId || ''), ...bindings);
+    if (!row) throw new Error('session_message_not_available');
+    const field = ['content', 'tool_calls', 'reasoning'].includes(options.field) ? options.field : 'content';
+    const text = field === 'tool_calls' ? JSON.stringify(messageFromRow(row).tool_calls || []) : String(row[field] || '');
+    const offset = Math.max(0, Math.min(text.length, Math.floor(Number(options.offset) || 0)));
+    const limit = Math.max(1, Math.min(8000, Math.floor(Number(options.limit) || 4000)));
+    const end = Math.min(text.length, offset + limit);
+    const neighbor = direction => db.prepare('SELECT m.id FROM messages m ' + HISTORY_JOINS
+      + ' WHERE m.session_id = ? AND m.seq ' + (direction < 0 ? '<' : '>') + ' ? AND ' + visible
+      + ' ORDER BY m.seq ' + (direction < 0 ? 'DESC' : 'ASC') + ' LIMIT 1').get(row.session_id, row.seq, ...bindings)?.id || null;
+    return { message_id: row.id, session_id: row.session_id, role: row.role, field, offset,
+      content: text.slice(offset, end), total_chars: text.length, next_offset: end < text.length ? end : null,
+      previous_message_id: neighbor(-1), next_message_id: neighbor(1), created_at: row.created_at };
+  } finally { db.close(); }
 }
 
 module.exports = {
@@ -831,6 +852,7 @@ module.exports = {
   saveAgenticThreadContinuationState,
   createAgenticSession,
   appendAgenticMessage,
+  appendAgenticMessageToDb,
   truncateAgenticSessionMessages,
   appendAgenticToolEvent,
   completeAgenticSession,
@@ -840,6 +862,8 @@ module.exports = {
   getAgenticRun,
   listAgenticRuns,
   listAgenticSessionMessages,
+  messageFromRow,
   listAgenticSessionLineage,
-  searchAgenticMessages
+  searchAgenticMessages,
+  readAgenticHistoryMessage
 };

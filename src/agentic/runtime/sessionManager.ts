@@ -2,10 +2,10 @@ const crypto = require('node:crypto');
 const { PrivateAgentRuntime } = require('./privateAgentRuntime');
 const { isUpstreamInputTooLargeError } = require('./contextRecovery');
 const { isPrematureStreamEnd } = require('../../llmStreamErrors');
+const { loadAgenticContext } = require('../contextStore');
 const { captureErrorDiagnostics, diagnosticExecutionContext } = require('../../errorDiagnostics');
 const {
   getAgenticThread,
-  listAgenticSessionMessages,
   upsertAgenticThread
 } = require('../sessionDb');
 
@@ -209,7 +209,10 @@ function normalizeStoredMessage(message: any = {}) {
   if (!['system', 'user', 'assistant', 'tool'].includes(role)) return null;
   const out: any = {
     role,
-    content: typeof message.content === 'string' ? message.content : ''
+    content: message.content || '',
+    ...(message.id ? { id: message.id } : {}),
+    ...(message.agenticInternal ? { agenticInternal: message.agenticInternal } : {}),
+    ...(message.reasoning_content || message.reasoning ? { reasoning_content: message.reasoning_content || message.reasoning } : {})
   };
   if (message.name) out.name = String(message.name || '').trim();
   if (message.tool_call_id) out.tool_call_id = String(message.tool_call_id || '').trim();
@@ -274,14 +277,9 @@ class AgenticSessionManager {
     const threadId = normalizedThreadId(options);
     const workspaceId = normalizedWorkspaceId(options);
     const key = runtimeKey(threadId, workspaceId);
-    let thread = null;
-    try {
-      thread = options.dataRoot && workspaceId
-        ? getAgenticThread(options.dataRoot, threadId, workspaceId)
-        : null;
-    } catch {
-      thread = null;
-    }
+    // A failed read must not silently create a new empty conversation.
+    const thread = options.dataRoot && workspaceId
+      ? getAgenticThread(options.dataRoot, threadId, workspaceId) : null;
     const activeSessionId = String(thread?.activeSessionId || thread?.active_session_id || '').trim();
     const sessionId = activeSessionId || createStableSessionId();
     const runtime = new PrivateAgentRuntime({
@@ -291,16 +289,11 @@ class AgenticSessionManager {
       sessionId
     });
     if (thread) {
-      let rows = [];
-      try {
-        rows = activeSessionId
-          ? listAgenticSessionMessages(options.dataRoot, activeSessionId, 1000)
-          : [];
-      } catch {
-        rows = [];
-      }
+      const durableContext = activeSessionId ? loadAgenticContext(options.dataRoot, activeSessionId) : null;
+      const rows = durableContext?.messages || [];
       runtime.restoreSession({
         sessionId,
+        durableContext,
         messages: rows.map(normalizeStoredMessage).filter(Boolean),
         continuationState: thread.continuationState || {},
         systemMessage: thread.systemPrompt

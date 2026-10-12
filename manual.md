@@ -87,11 +87,19 @@ http://192.168.50.23:8080/proxy
 
 모든 upstream chat-completion은 프로세스 전체에서 하나인 FIFO client를 거칩니다. Chat, RAG, Wiki materialize, 분석·압축, Agentic을 합쳐 한 번에 요청 하나만 실행하며, 나머지는 Promise queue에서 순서대로 대기합니다. 모든 completion 요청은 upstream에 `stream: true`로 전송되고 요청마다 새 연결을 사용합니다. client는 `[DONE]` 또는 응답 끝까지 받은 뒤 그 연결을 닫아야만 다음 요청을 시작합니다. 일반 Chat에서 `Stream`을 끈 경우에도 이 내부 규칙은 같고, 사용자에게 반환하는 응답 형식만 JSON입니다.
 
+Agentic은 모델의 토큰 윈도우와 별도로 upstream 요청 JSON 전체에 **1 MiB(1,048,576바이트)** 상한을 적용합니다. 메시지, 파일 쓰기 인자, reasoning, 도구 정의와 JSON 이스케이프를 포함한 UTF-8 크기를 검사합니다. 작업공간 런타임은 상한 초과 시 전송 전에 기존 이력을 컴팩션하고, 모델 용량을 모르는 경우에도 같은 바이트 검사를 수행합니다. 최신 사용자 지시와 시스템 지시는 보존하며, 원래 대화는 로컬 세션 DB에 남습니다. 압축 후 요청, provider/protocol fallback, LLM 요약 요청도 상한을 넘겨 전송하지 않습니다. nginx의 HTML 응답을 포함한 HTTP 413도 같은 용량 복구 경로로 처리합니다. 필수 입력 자체를 줄일 수 없으면 `upstream_input_too_large_after_history_reset`으로 종료합니다.
+
+`stream: true`는 응답을 나눠 받는 설정이며 요청 JSON 크기를 줄이지 않습니다. 아래 파일 쓰기 분할 옵션도 한 번에 생성할 파일 내용만 제한하므로 누적 이력의 요청 바이트 검사와 함께 적용됩니다.
+
+요청이 **768 KiB**를 넘으면 오래된 문맥 정리를 시작하고 **512 KiB 이하**를 목표로 줄입니다. 최신 사용자 지시·시스템 지시 때문에 목표까지 줄이지 못할 수 있으며, 최종 1 MiB 상한은 항상 적용됩니다. 원문은 로컬 DB에 보존하고 LLM에는 작업 요약, 최근 대화와 필요한 근거만 보냅니다. 압축해도 세션 ID는 유지되며 재시작 시 활성 문맥 체크포인트와 이후 메시지를 복원합니다. 완료된 큰 도구 호출은 결과·파일 경로·해시·원문 참조로 대체하고, 아직 읽지 않은 최신 결과와 승인 대기 호출은 보호합니다. 성공한 파일 쓰기는 최신 결과라도 실행 확인 정보를 남기면서 큰 인자를 외부화할 수 있습니다.
+
+`session_search`는 현재 대화에서 압축된 원문과 도구 인자까지 검색합니다. `session_read`는 검색된 `message_id`의 `content`, `tool_calls`, `reasoning`을 기본 4,000자/최대 8,000자씩 읽으며 `next_offset`과 이웃 메시지 ID를 제공합니다. offset은 JavaScript 문자열의 UTF-16 위치이고, `read_tool_result`의 행 번호와 다릅니다. 기본 검색 범위는 현재 작업공간이며 `all_profile`을 명시하면 프로필 전체를 조회합니다. 취소된 턴은 원문 보관만 하고 활성 문맥과 검색 결과에서 제외합니다.
+
 긴 LLM 응답이 실행 중이면 뒤의 LLM 작업은 의도적으로 기다립니다. 이 대기는 Node.js event loop를 동기적으로 막지 않으므로 renderer IPC, 로컬 파일·도구 실행, Wiki/MCP 검색 같은 비-LLM 작업은 계속 진행할 수 있습니다. 모델 catalog, embedding, Electron IPC, main-to-embedded-provider loopback 통신은 이 FIFO에 포함되지 않습니다.
 
 ### 큰 파일 응답에서 연결이 끊기는 환경
 
-관리자 **AI 연결**에서 **파일 쓰기 분할 사용**을 켜고 **호출당 파일 내용 최대 길이**를 지정합니다. 기본값은 꺼짐 / 4,000자이며, 256~64,000자 사이에서 설정할 수 있습니다. 설정 키는 `upstream.fileWriteChunkingEnabled`, `upstream.fileWriteChunkMaxChars`입니다. 저장 후 시작하는 에이전트 실행부터 현재 upstream 연결의 모든 모델에 적용됩니다.
+관리자 **AI 연결**에서 **파일 쓰기 분할 사용**과 **호출당 파일 내용 최대 길이**를 지정합니다. 기본값은 켜짐 / 4,000자이며, 256~64,000자 사이에서 설정할 수 있습니다. 기존 설정 파일에 명시된 꺼짐 값은 유지합니다. 설정 키는 `upstream.fileWriteChunkingEnabled`, `upstream.fileWriteChunkMaxChars`입니다. 저장 후 시작하는 에이전트 실행부터 현재 upstream 연결의 모든 모델에 적용됩니다.
 
 분할 모드에서는 모델에게 응답마다 도구 호출 하나와 파일 조각 하나만 생성하도록 지시합니다. `write_file`은 `write_id`, 0부터 시작하는 `chunk_index`, 마지막 조각의 `final: true`로 파일을 완성합니다. 조각은 런타임 데이터 폴더에 임시 보관하며 마지막 조각까지 받기 전에는 대상 파일을 변경하지 않습니다. 같은 조각의 재전송은 중복 저장하지 않고, 기존 승인·경로 제한과 변경 충돌 검사를 유지합니다. 로컬 및 SSH 작업공간에 적용됩니다.
 

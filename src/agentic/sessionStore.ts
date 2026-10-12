@@ -1,16 +1,15 @@
 const {
   createAgenticSession,
-  appendAgenticMessage,
   appendAgenticToolEvent,
   completeAgenticSession,
   compactAgenticEventsForStorage,
   getAgenticRun,
   recordAgenticRun,
   listAgenticRuns,
-  listAgenticSessionMessages,
-  truncateAgenticSessionMessages
+  listAgenticSessionMessages
 } = require('./sessionDb');
 const { agenticStateDbPath } = require('./privateHome');
+const { repairAgenticContext } = require('./contextStore');
 
 function normalizeMessageForStore(message: any = {}) {
   const role = String(message.role || '').trim();
@@ -19,6 +18,9 @@ function normalizeMessageForStore(message: any = {}) {
     role,
     content: typeof message.content === 'string' ? message.content : ''
   };
+  if (message.id) out.id = message.id;
+  if (message.agenticInternal) out.agenticInternal = message.agenticInternal;
+  if (message.reasoning_content || message.reasoning) out.reasoning_content = message.reasoning_content || message.reasoning;
   if (message.name) out.name = String(message.name || '').trim().slice(0, 128);
   if (message.tool_call_id) out.tool_call_id = String(message.tool_call_id || '').trim().slice(0, 256);
   if (Array.isArray(message.tool_calls)) {
@@ -68,13 +70,9 @@ function createAgenticSessionStore(dataRoot) {
       startedAt: run.createdAt || run.created_at || Date.now()
     });
     if (run.persistedIncrementally !== true) {
-      // A mid-run SQLite failure can leave a partially persisted prefix. Rebuild
-      // the non-system transcript atomically enough for the next restore instead
-      // of appending the full in-memory transcript and duplicating that prefix.
-      truncateAgenticSessionMessages(dataRoot, sessionId, 0);
-      for (const message of messages) {
-        appendAgenticMessage(dataRoot, sessionId, message);
-      }
+      // Repair the request projection atomically while retaining archived raw
+      // history. Rebuilding from a compacted in-memory copy would erase evidence.
+      repairAgenticContext(dataRoot, sessionId, messages);
       for (const event of events) {
         appendAgenticToolEvent(dataRoot, {
           sessionId,

@@ -233,8 +233,9 @@ function main() {
       { role: 'assistant', content: 'wrapper reconciled' }
     ]
   });
-  const reconciledMessages = listAgenticSessionMessages(dataRoot, 'run_wrapper', 10);
-  assert(reconciledMessages.length === 2, `non-incremental reconciliation should replace partial rows, got ${reconciledMessages.length}`);
+  const reconciledMessages = require('../src/agentic/contextStore').loadAgenticContext(dataRoot, 'run_wrapper').messages;
+  assert(reconciledMessages.length === 2, `non-incremental reconciliation should replace the active view, got ${reconciledMessages.length}`);
+  assert(listAgenticSessionMessages(dataRoot, 'run_wrapper', 10).length === 4, 'repair must retain original rows');
   assert(reconciledMessages[0]?.content === 'wrapper user reconciled', 'non-incremental reconciliation should keep the current transcript');
 
   console.log(JSON.stringify({ ok: true, dbPath: agenticStateDbPath(dataRoot) }));

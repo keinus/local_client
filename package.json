@@ -1,6 +1,6 @@
 {
   "name": "personal-archive-desktop",
-  "version": "0.6.49",
+  "version": "0.6.50",
   "private": true,
   "description": "Private Archive desktop app for local private knowledge and cited RAG",
   "main": "build/main.js",
@@ -10,6 +10,8 @@
     "smoke:knowledge-rag-search": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-knowledge-rag-search.js",
     "smoke:knowledge-rag-search-ui": "npm run build:node && npm run build:renderer && node build/scripts/smoke-knowledge-rag-search-ui.js",
     "smoke:agentic:file-write-chunks": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-file-write-chunks.js",
+    "smoke:agentic-request-bytes": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-request-bytes.js",
+    "smoke:agentic-local-history": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-local-history.js",
     "build": "npm run build:clean && npm run build:node && npm run build:licenses && npm run build:renderer",
     "build:clean": "node -e \"require('node:fs').rmSync(require('node:path').resolve('build'), { recursive: true, force: true })\"",
     "build:node": "tsc -p tsconfig.json",

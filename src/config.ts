@@ -58,7 +58,7 @@ function defaultConfig() {
       token: process.env.UPSTREAM_BEARER_TOKEN || '',
       profileId: process.env.UPSTREAM_PROFILE_ID || 'default',
       model: process.env.UPSTREAM_MODEL || '',
-      fileWriteChunkingEnabled: false,
+      fileWriteChunkingEnabled: true,
       fileWriteChunkMaxChars: 4000,
       modelOverrides: {}
     },

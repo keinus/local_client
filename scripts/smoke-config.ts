@@ -132,7 +132,7 @@ function main() {
   assert(defaults.wiki.semanticLimit === 60, 'semantic candidate limit should default to 60');
   assert(defaults.wiki.annRefineFactor === 10, 'ANN refinement should default to 10');
   validateRuntimeConfig(baseConfig()); // Older configs can omit annRefineFactor.
-  assert(defaults.upstream.fileWriteChunkingEnabled === false && defaults.upstream.fileWriteChunkMaxChars === 4000, 'file chunk defaults');
+  assert(defaults.upstream.fileWriteChunkingEnabled === true && defaults.upstream.fileWriteChunkMaxChars === 4000, 'file chunk defaults');
   for (const value of ['true', 1, null]) expectInvalid(cfg => { cfg.upstream.fileWriteChunkingEnabled = value; }, 'upstream.fileWriteChunkingEnabled');
   for (const value of [0, 255, 64001, 1.5, '4000', null]) expectInvalid(cfg => { cfg.upstream.fileWriteChunkMaxChars = value; }, 'upstream.fileWriteChunkMaxChars');
   const chunkRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-chunk-config-'));

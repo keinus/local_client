@@ -203,6 +203,45 @@ async function main() {
   assert.equal(runtimeResult.finishReason, 'stop');
   assert.equal(runtimeCalls, 4);
   assert.equal(fs.readFileSync(path.join(workspaceRoot, 'runtime.txt'), 'utf8'), 'firstlast');
+  // More than 1 MiB of file data across ordered calls. Pressure cleanup must keep
+  // the session/staging identity and final file bytes intact through a restart.
+  const { createAgenticSession, upsertAgenticThread } = require('../src/agentic/sessionDb');
+  const { loadAgenticContext } = require('../src/agentic/contextStore');
+  const largeSessionId = 'large-chunk-session';
+  createAgenticSession(dataRoot, { id: largeSessionId, workspaceId: workspace.id, threadId: 'large-chunk-thread' });
+  upsertAgenticThread(dataRoot, { threadId: 'large-chunk-thread', workspaceId: workspace.id, activeSessionId: largeSessionId });
+  const largeOptions = { ...options, sessionId: largeSessionId };
+  let largeTools = createFileTools(largeOptions);
+  let largeAgent = new PrivateAgentRuntime({ ...largeOptions, workspaceContext: { workspaceId: workspace.id, workspaceRoot, policy: options.policy } });
+  largeAgent.restoreSession({ sessionId: largeSessionId, messages: [], persistedIncrementally: true,
+    durableContext: loadAgenticContext(dataRoot, largeSessionId), systemMessage: { role: 'system', content: 'Write exact chunks in order.' } });
+  largeAgent.pushMessage({ role: 'user', content: 'Create large.txt with the requested exact content.' });
+  const piece = '한글😀\n'.repeat(500);
+  const pieces = 200;
+  assert(Buffer.byteLength(piece.repeat(pieces)) > 1024 * 1024);
+  let largestRequest = 0;
+  for (let index = 0; index < pieces; index += 1) {
+    const args = chunk(piece, index, index === pieces - 1, 'large-write', 'large.txt');
+    const callId = `large-chunk-${index}`;
+    largeAgent.pushMessage({ role: 'assistant', content: '', tool_calls: [{ id: callId, type: 'function', function: { name: 'write_file', arguments: JSON.stringify(args) } }] });
+    const output = await largeTools.write_file.execute(args);
+    largeAgent.pushMessage({ role: 'tool', tool_call_id: callId, name: 'write_file', content: JSON.stringify({ ok: true, result: output }) });
+    const prepared = largeAgent.preflightCompressContextForRequest({ runtime, tools: [largeTools.write_file.spec], messages: largeAgent.messages }, index);
+    const size = Buffer.byteLength(JSON.stringify(buildToolRequest(prepared).body));
+    largestRequest = Math.max(largestRequest, size);
+    assert(size <= 1024 * 1024);
+    assert.equal(largeAgent.sessionId, largeSessionId);
+    if (index === 90) {
+      assert(largeAgent.durableContext.revision > 0, 'accumulated chunk arguments should already be externalized');
+      const saved = loadAgenticContext(dataRoot, largeSessionId);
+      largeAgent = new PrivateAgentRuntime({ ...largeOptions, workspaceContext: { workspaceId: workspace.id, workspaceRoot, policy: options.policy } });
+      largeAgent.restoreSession({ sessionId: largeSessionId, messages: saved.messages, durableContext: saved, persistedIncrementally: true });
+      largeTools = createFileTools(largeOptions);
+    }
+  }
+  assert.equal(fs.readFileSync(path.join(workspaceRoot, 'large.txt'), 'utf8'), piece.repeat(pieces));
+  assert.equal((await largeTools.write_file.execute(chunk(piece, pieces - 1, true, 'large-write', 'large.txt'))).duplicate, true);
+  console.log(JSON.stringify({ largeFileBytes: Buffer.byteLength(piece.repeat(pieces)), chunks: pieces, largestRequestBytes: largestRequest }));
   console.log('SMOKE PASS: file write chunks, atomic commit, approvals, retries, Unicode, local/backend, native/JSON/Qwen');
 }
 

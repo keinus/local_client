@@ -69,6 +69,8 @@ const suites = [
   nodeScript('smoke-agentic-workspace-registry'),
   electronScript('smoke-agentic-workspace-vscode'),
   electronScript('smoke-agentic-session-db'),
+  electronScript('smoke-agentic-local-history'),
+  electronScript('smoke-agentic-request-bytes'),
   electronScript('smoke-agentic-prompt-snapshot'),
   electronScript('smoke-agentic-workspace-required'),
   electronScript('smoke-agentic-project-context'),

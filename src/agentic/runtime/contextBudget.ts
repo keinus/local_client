@@ -3,6 +3,10 @@ const { estimateChatBodyTokens } = require('../../contextWindow/tokenEstimation'
 // A heuristic is not a tokenizer. Reserve uncertainty as well as output space;
 // observed provider usage can raise this per-model margin during the run.
 const DEFAULT_INPUT_TOKEN_SCALE = 1.15;
+// nginx's 1m request-body ceiling is independent of the model token window.
+const AGENTIC_REQUEST_MAX_BYTES = 1024 * 1024;
+const AGENTIC_REQUEST_COMPACT_BYTES = 768 * 1024;
+const AGENTIC_REQUEST_TARGET_BYTES = 512 * 1024;
 
 function inputTokenScale(runtime: any = {}) {
   const scale = Number(runtime.agenticInputTokenScale);
@@ -30,4 +34,4 @@ function truncationContextPressure(input: any = {}) {
     || estimated + reserve > context;
 }
 
-module.exports = { inputTokenScale, estimateBudgetInputTokens, calibratedInputTokenScale, truncationContextPressure };
+module.exports = { AGENTIC_REQUEST_MAX_BYTES, AGENTIC_REQUEST_COMPACT_BYTES, AGENTIC_REQUEST_TARGET_BYTES, inputTokenScale, estimateBudgetInputTokens, calibratedInputTokenScale, truncationContextPressure };

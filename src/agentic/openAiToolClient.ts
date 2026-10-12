@@ -10,6 +10,7 @@ const { textFromContentValue: extractTextContent } = require('../thinkingContent
 const { isContextLengthExceeded } = require('../contextWindow/contextLengthError');
 const { normalizeAgenticTransportResponse, normalizeUsage } = require('./runtime/transport');
 const { estimateChatBodyTokens } = require('../contextWindow/tokenEstimation');
+const { AGENTIC_REQUEST_MAX_BYTES } = require('./runtime/contextBudget');
 const {
   formatQwenToolCalls,
   isQwenToolCallProfile,
@@ -595,7 +596,9 @@ async function requestToolChatOnce(options: any = {}) {
       timeoutCode: options.timeoutCode || 'agentic_llm_timeout',
       signal: options.signal,
       fetchImpl: options.fetchImpl,
-      disableBodyByteLimit: true,
+      // Check the final transformed JSON, including protocol fallback and
+      // compactor requests. The runtime recovers by compacting stored history.
+      maxBodyBytes: AGENTIC_REQUEST_MAX_BYTES,
       skipContextWindowPreflight: true,
       modelProfile: built.profile,
       reasoningAsContent: false,
@@ -915,5 +918,6 @@ async function requestToolChatResolved(options: any = {}) {
 module.exports = {
   buildToolRequest,
   requestToolChat,
+  fallbackToolCallFromContent,
   parseJsonSafe
 };

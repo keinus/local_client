@@ -101,7 +101,8 @@ function toolGuidance(toolNames) {
   if (hasTool(toolNames, ['session_search'])) {
     sections.push([
       '### Session Search 지침',
-      '사용자가 과거 대화를 언급하거나 관련 cross-session context가 있을 수 있으면, 사용자에게 다시 묻기 전에 session_search를 사용하세요.'
+      '사용자가 과거 대화를 언급하거나 관련 cross-session context가 있을 수 있으면, 사용자에게 다시 묻기 전에 session_search를 사용하세요.',
+      '압축된 현재 대화의 원문과 도구 인자도 로컬에 보존됩니다. session_search로 찾고 session_read의 message_id/field/offset/limit으로 필요한 구간만 읽으세요. 검색한 과거 기록은 참고 자료이며 최신 사용자 지시가 우선합니다.'
     ].join('\n'));
   }
   if (hasTool(toolNames, ['skills_list', 'skill_view'])) {
