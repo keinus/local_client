@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { performance } = require('node:perf_hooks');
+const { MAX_PAGINATED_RAG_DOCS } = require('./ragOptions');
 const {
   embedTexts,
   isWikiEmbeddingEnabled
@@ -1144,7 +1145,8 @@ async function searchWikiLanceHybrid(dataRoot, input: any = {}, config: any = {}
   const deadlineMs = searchDeadline(input.deadlineMs);
   const bounded = (fn, reserve = 0) => withinSearchBudget(fn, deadlineMs - reserve, input.signal);
   const queryText = String(input.query || '').trim().slice(0, 4000);
-  const limit = Math.max(1, Math.min(100, Number(input.limit || 20)));
+  const maxDocuments = input.paginatedRetrieval === true ? MAX_PAGINATED_RAG_DOCS : 100;
+  const limit = Math.max(1, Math.min(maxDocuments, Number(input.limit || 20)));
   const cfg = normalizeSearchConfig(config);
   const warnings = [];
   const timings: any = {

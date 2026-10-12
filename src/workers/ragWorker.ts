@@ -10,6 +10,7 @@ const { continuationReserveMessages } = require('../chatContinuation');
 const { estimateTextTokens, estimateChatMessagesTokens: estimateMessagesTokens } = require('../contextWindow/tokenEstimation');
 const { compactHitsForContext, normalizeCompactionSettings } = require('../contextCompactor');
 const { normalizeError } = require('../errors');
+const { MAX_PAGINATED_RAG_DOCS } = require('../ragOptions');
 
 function clampInt(value, fallback, min, max) {
   const n = Number(value);
@@ -66,12 +67,12 @@ function docHitScore(hit) {
   return Number.isFinite(value) && value > 0 ? value : 0;
 }
 
-function mergeExternalDocHits(wikiDocHits, externalDocHits, safeDocTopK, ragConfig: any = {}, query = '') {
+function mergeExternalDocHits(wikiDocHits, externalDocHits, safeDocTopK, ragConfig: any = {}, query = '', paginated = false) {
   const wiki = Array.isArray(wikiDocHits) ? wikiDocHits : [];
   const external = (Array.isArray(externalDocHits) ? externalDocHits : [])
     .filter((hit) => String(hit?.text || hit?.retrieval_text || '').trim())
     .slice(0, clampInt(ragConfig.mcpSearchMaxHits, 8, 1, 30));
-  const limit = Math.max(1, Math.min(100, Math.floor(Number(safeDocTopK || 20))));
+  const limit = clampInt(safeDocTopK, 20, 1, paginated ? MAX_PAGINATED_RAG_DOCS : 100);
   if (!external.length) return wiki.slice(0, limit);
 
   const externalQuota = wiki.length
@@ -258,7 +259,9 @@ async function buildRagResult(inputPayload, options: any = {}) {
   const payload = inputPayload && typeof inputPayload === 'object' ? inputPayload : {};
   const dataRoot = String(payload.dataRoot || '');
   const queryForRetrieval = String(payload.queryForRetrieval || '');
-  const safeDocTopK = Number(payload.safeDocTopK || 20);
+  // Bulk retrieval is opt-in and never increases the automatic Chat context.
+  const paginated = payload.retrievalOnly === true && payload.paginatedRetrieval === true;
+  const safeDocTopK = clampInt(payload.safeDocTopK || 20, 20, 1, paginated ? MAX_PAGINATED_RAG_DOCS : 100);
   const messages = Array.isArray(payload.messages) ? payload.messages : [];
   const ragConfig = payload.ragConfig && typeof payload.ragConfig === 'object' ? payload.ragConfig : {};
   const contextRagConfig = {
@@ -305,6 +308,7 @@ async function buildRagResult(inputPayload, options: any = {}) {
     ? searchWikiDocsImpl(dataRoot, {
         query: queryForRetrieval,
         limit: safeDocTopK,
+        ...(paginated ? { paginatedRetrieval: true } : {}),
         includeRaw: false,
         includeSystem: false,
         signal: options.signal,
@@ -356,7 +360,7 @@ async function buildRagResult(inputPayload, options: any = {}) {
   const mapStartedAt = Date.now();
   const wikiDocHits = wikiRows.map(wikiDocToDocHit).filter((hit) => hit.text);
   const externalDocHits = Array.isArray(externalPayload.externalDocHits) ? externalPayload.externalDocHits : [];
-  const docHits = mergeExternalDocHits(wikiDocHits, externalDocHits, safeDocTopK, ragConfig, queryForRetrieval);
+  const docHits = mergeExternalDocHits(wikiDocHits, externalDocHits, safeDocTopK, ragConfig, queryForRetrieval, paginated);
   const mcpSearchTrace = externalPayload.mcpSearchTrace && typeof externalPayload.mcpSearchTrace === 'object'
     ? externalPayload.mcpSearchTrace
     : {};

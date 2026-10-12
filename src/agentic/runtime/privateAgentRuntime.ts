@@ -591,7 +591,7 @@ function firstStringValue(...values) {
 }
 
 const WIKI_EVIDENCE_TOOLS = new Set([
-  'rag_retrieve', 'wiki_search', 'wiki_search_docs', 'wiki_search_chunks',
+  'rag_retrieve', 'rag_retrieve_page', 'wiki_search', 'wiki_search_docs', 'wiki_search_chunks',
   'wiki_get_doc', 'wiki_read_chunk', 'wiki_read_neighbors'
 ]);
 

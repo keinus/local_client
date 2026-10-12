@@ -37,6 +37,7 @@ function defaultRagSettings() {
 const MAX_CONTEXT_BUDGET_CHARS = 1000000;
 const MIN_UPSTREAM_MAX_BYTES = 32768;
 const MAX_UPSTREAM_MAX_BYTES = 8 * 1024 * 1024;
+const MAX_PAGINATED_RAG_DOCS = 1000;
 
 function normalizeRagSettings(raw: any = {}) {
   const defaults = defaultRagSettings();
@@ -126,6 +127,7 @@ function resolveRagDocTopK(value, settings: any = {}) {
 
 module.exports = {
   resolveRagDocTopK,
+  MAX_PAGINATED_RAG_DOCS,
   MAX_CONTEXT_BUDGET_CHARS,
   MIN_UPSTREAM_MAX_BYTES,
   MAX_UPSTREAM_MAX_BYTES,

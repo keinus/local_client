@@ -1,5 +1,6 @@
-const { prepareRag } = require('../ragPreparationService');
-const { resolveRagDocTopK } = require('../ragOptions');
+const { randomBytes } = require('node:crypto');
+const { prepareRag, createRagAbortError } = require('../ragPreparationService');
+const { resolveRagDocTopK, MAX_PAGINATED_RAG_DOCS } = require('../ragOptions');
 const { fitRagBodyToContextWindow } = require('../ragContextBudget');
 const { resolveAuthoritativeContextWindowTokens } = require('./runtime/contextRecovery');
 const { estimateBudgetInputTokens } = require('./runtime/contextBudget');
@@ -48,11 +49,12 @@ function agenticRagPayload(options: any = {}, query = '', topK?: number) {
   };
 }
 
-async function retrieveAgenticRag(options: any = {}, input: any = {}, ctx: any = {}) {
+async function searchAgenticRag(options: any = {}, input: any = {}, ctx: any = {}, paginated = false) {
   const query = String(input.query || '').trim();
   if (!query) throw new Error('query_required');
   const result = await prepareRag({
     ...agenticRagPayload(options, query, input.topK),
+    ...(paginated ? { safeDocTopK: input.topK, paginatedRetrieval: true } : {}),
     retrievalOnly: true
   }, { signal: ctx.signal, createMcpClient: options.createMcpClient, mode: 'agentic_tool' });
   const trace = result.ragTrace || {};
@@ -73,4 +75,84 @@ async function retrieveAgenticRag(options: any = {}, input: any = {}, ctx: any =
   };
 }
 
-module.exports = { agenticRagPayload, retrieveAgenticRag, fitAgenticRagMessages };
+async function retrieveAgenticRag(options: any = {}, input: any = {}, ctx: any = {}) {
+  return searchAgenticRag(options, input, ctx);
+}
+
+const MAX_RAG_PAGE_SIZE = 50;
+const RAG_SNAPSHOT_TTL_MS = 15 * 60 * 1000;
+const MAX_RAG_SNAPSHOTS = 3;
+
+function paginationInteger(value, fallback, max, name) {
+  if (value === undefined) return fallback;
+  if (!Number.isInteger(value) || value < 1 || value > max) throw new Error(`invalid_rag_pagination:${name}`);
+  return value;
+}
+
+function createAgenticRagPager(options: any = {}) {
+  // Registry-local snapshots keep cursors isolated from other runs and scopes.
+  // A cursor never reruns ranking, even if the index changes between pages.
+  const snapshots = new Map<string, any>();
+  return async function retrievePage(input: any = {}, ctx: any = {}) {
+    if (ctx.signal?.aborted) throw createRagAbortError(ctx.signal.reason);
+    const query = String(input.query || '').trim();
+    if (!query) throw new Error('query_required');
+    const now = Date.now();
+    for (const [id, snapshot] of snapshots) {
+      if (now - snapshot.createdAt >= RAG_SNAPSHOT_TTL_MS) snapshots.delete(id);
+    }
+
+    let snapshot;
+    let snapshotId;
+    let offset = 0;
+    if (input.cursor !== undefined) {
+      const match = typeof input.cursor === 'string' && input.cursor.match(/^(rag_[a-f0-9]{24}):([1-9][0-9]{0,3})$/);
+      if (!match) throw new Error('invalid_rag_cursor');
+      snapshotId = match[1];
+      snapshot = snapshots.get(snapshotId);
+      if (!snapshot) throw new Error('rag_cursor_expired:restart_without_cursor');
+      offset = Number(match[2]);
+      if (query !== snapshot.result.query || (input.topK !== undefined && input.topK !== snapshot.topK)) {
+        throw new Error('rag_cursor_query_mismatch:reuse_original_query_and_topK');
+      }
+      if (offset >= snapshot.result.results.length) throw new Error('invalid_rag_cursor_offset');
+    }
+    const pageSize = paginationInteger(input.pageSize, snapshot?.pageSize || 20, MAX_RAG_PAGE_SIZE, 'pageSize');
+    if (!snapshot) {
+      const topK = paginationInteger(input.topK, MAX_PAGINATED_RAG_DOCS, MAX_PAGINATED_RAG_DOCS, 'topK');
+      const result = await searchAgenticRag(options, { query, topK }, ctx, true);
+      if (ctx.signal?.aborted) throw createRagAbortError(ctx.signal.reason);
+      const seen = new Set();
+      result.results = result.results.filter((hit) => {
+        const key = hit.source_uri || hit.path;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      }).slice(0, topK);
+      snapshotId = `rag_${randomBytes(12).toString('hex')}`;
+      snapshot = { result, topK, pageSize, createdAt: Date.now() };
+      while (snapshots.size >= MAX_RAG_SNAPSHOTS) snapshots.delete(snapshots.keys().next().value);
+      snapshots.set(snapshotId, snapshot);
+    }
+    const results = snapshot.result.results.slice(offset, offset + pageSize);
+    const nextOffset = offset + results.length;
+    const hasMore = nextOffset < snapshot.result.results.length;
+    return {
+      query,
+      // Put continuation metadata before evidence so it survives output previews.
+      pagination: {
+        offset, pageSize, returned: results.length,
+        totalResults: snapshot.result.results.length,
+        topK: snapshot.topK,
+        hasMore,
+        nextCursor: hasMore ? `${snapshotId}:${nextOffset}` : null
+      },
+      partial: snapshot.result.partial,
+      warnings: snapshot.result.warnings,
+      ragTrace: snapshot.result.ragTrace,
+      results
+    };
+  };
+}
+
+module.exports = { agenticRagPayload, retrieveAgenticRag, createAgenticRagPager, MAX_RAG_PAGE_SIZE, fitAgenticRagMessages };

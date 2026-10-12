@@ -185,6 +185,7 @@
     "smoke:agentic-loop": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-loop.js",
     "smoke:agentic-rag": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-rag.js",
     "smoke:agentic-rag-parity": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-rag-parity.js",
+    "smoke:agentic-rag-pagination": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-rag-pagination.js",
     "smoke:mcp-rag": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-mcp-rag.js",
     "smoke:mcp-rag-airgap-package": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-mcp-rag-airgap-package.js",
     "smoke:mcp-process-manager": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-mcp-process-manager.js",

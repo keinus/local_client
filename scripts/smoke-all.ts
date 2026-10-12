@@ -83,6 +83,7 @@ const suites = [
   electronScript('smoke-agentic-loop'),
   electronScript('smoke-agentic-rag'),
   electronScript('smoke-agentic-rag-parity'),
+  electronScript('smoke-agentic-rag-pagination'),
   electronScript('smoke-mcp-rag'),
   electronScript('smoke-rag-llm-qa'),
   electronScript('smoke-rag-chat-40-docs'),

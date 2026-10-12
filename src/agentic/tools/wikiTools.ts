@@ -1,6 +1,7 @@
 const { searchWikiDocs, getWikiDoc } = require('../../wikiStore');
 const { fetchWikiSearchChunks, readActiveWikiSearchManifest } = require('../../wikiSearchStore');
-const { retrieveAgenticRag } = require('../rag');
+const { retrieveAgenticRag, createAgenticRagPager, MAX_RAG_PAGE_SIZE } = require('../rag');
+const { MAX_PAGINATED_RAG_DOCS } = require('../../ragOptions');
 
 function clampInt(value, fallback, min, max) {
   const n = Number(value);
@@ -305,6 +306,22 @@ function createWikiTools(options: any = {}) {
       async execute(input: any = {}, ctx: any = {}) {
         return await retrieveAgenticRag(options, input, ctx);
       }
+    },
+    rag_retrieve_page: {
+      toolset: 'rag',
+      readOnly: true,
+      spec: toolSpec('rag_retrieve_page', 'Search approved Wiki and enabled read-only MCP RAG sources and browse up to 1000 documents with cursor pagination. Start with query, optional topK (default 1000) and pageSize (default 20, max 50). Continue with the same query and pagination.nextCursor as cursor until hasMore is false. Cursors reuse a ranked snapshot within this run (15 minutes, latest 3 searches); restart without cursor if expired. totalResults counts retrieved documents, not every match in the corpus; partial and ragTrace report incomplete search. MCP source limits still apply. Each page preserves matched evidence chunks. Workspace code review still requires source or Git evidence.', {
+        type: 'object',
+        properties: {
+          query: { type: 'string', minLength: 1, maxLength: 4000, description: 'Retrieval query; keep it unchanged when continuing a cursor.' },
+          topK: { type: 'integer', minimum: 1, maximum: MAX_PAGINATED_RAG_DOCS, description: 'Maximum documents across all pages, default 1000. Keep unchanged or omit on continuation.' },
+          pageSize: { type: 'integer', minimum: 1, maximum: MAX_RAG_PAGE_SIZE, description: 'Documents per page, default 20. Omit to reuse the initial page size.' },
+          cursor: { type: 'string', minLength: 1, description: 'pagination.nextCursor from the preceding page. Omit for a new search.' }
+        },
+        required: ['query'],
+        additionalProperties: false
+      }),
+      execute: createAgenticRagPager(options)
     },
     wiki_search: {
       spec: toolSpec('wiki_search', 'Search local Wiki documents and return matching document metadata.', {

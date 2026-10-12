@@ -26,6 +26,7 @@ async function main() {
 
   const names = registry.names();
   assert(names.includes('rag_retrieve'), 'default registry should include rag_retrieve');
+  assert(names.includes('rag_retrieve_page'), 'default registry should include paginated RAG retrieval');
   assert(names.includes('conversation_context'), 'default registry should include conversation_context');
   assert(registry.toolSpecs().some((tool) => tool.function?.name === 'wiki_search'), 'default specs should include wiki_search');
 
