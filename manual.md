@@ -294,7 +294,7 @@ Workspace RAG는 기본적으로 `active`이면서 freshness가 `current`인 Wik
 
 Knowledge 상단의 **검색 옵션 → 검색 방식 → RAG 검색**을 선택하고 검색어를 입력한 뒤 Enter 또는 검색 버튼을 누릅니다. 일반 검색은 기본값으로 유지되며, 모드를 바꿔도 기존 검색어·필터·정렬과 RAG 결과 페이지를 보존합니다.
 
-RAG 검색은 Chat과 같은 검색 엔진, 현재 Chat의 참고 자료 수(Top K), Wiki 최신성 정책, 허용된 MCP와 출처별 제한을 사용합니다. 기본 참고 자료 수는 설정의 `rag.docTopKDefault`(기본 20, 허용 1~100)입니다. KB의 컬렉션·태그 필터는 RAG 검색에 적용하지 않습니다. Raw·시스템 문서와 충돌 문서는 Chat과 동일하게 제외합니다.
+RAG 검색은 Chat과 같은 검색 엔진, 현재 Chat의 참고 자료 수(Top K), Wiki 최신성 정책, 허용된 MCP와 출처별 제한을 사용합니다. 기본 참고 자료 수는 설정의 `rag.docTopKDefault`(기본 25, 허용 1~100)입니다. 저장된 Top K는 유지하며 표준 preset은 25개입니다. KB의 컬렉션·태그 필터는 RAG 검색에 적용하지 않습니다. Raw·시스템 문서와 충돌 문서는 Chat과 동일하게 제외합니다.
 
 결과는 답변 생성을 위한 문맥 조립 전의 통합 검색 순서로 표시합니다. LLM 답변을 생성하지 않으며, 10개씩 페이지를 나누어 최대 Top K개까지만 열람합니다. 페이지 이동은 재검색하지 않습니다. `검색 결과 N개`는 이번 검색에서 반환된 수이며 KB 전체의 일치 문서 수가 아닙니다.
 
@@ -590,7 +590,7 @@ Timeout, 사용자 취소, 잘못된 SSE, 연결 오류가 발생하면 현재 �
 | `enabledDefault` | `true` | Provider request metadata가 없을 때 RAG 기본 on/off |
 | `contextMaxCharsTotal` | `64000` | 공용 context 조립의 문자 budget. 일반 Chat RAG의 고정 상한으로는 사용하지 않음 |
 | `contextDocsMaxChars` | `52000` | 공용 문서 조립의 문자 budget. 일반 Chat RAG의 고정 상한으로는 사용하지 않음 |
-| `docTopKDefault` | `20` | 기본 통합 근거 Top-K이자 최종 context chunk 수 |
+| `docTopKDefault` | `25` | 기본 통합 근거 Top-K이자 최종 context chunk 수 |
 | `mcpSearchEnabled` | `true` | 승인된 읽기 전용 MCP 데이터 검색을 Chat RAG에 포함 |
 | `mcpSearchMaxServers` | `4` | 한 요청에서 검색할 MCP server 상한 |
 | `mcpSearchMaxHits` | `8` | MCP hit 전역 상한. Wiki가 있으면 통합 Top-K의 약 1/3만 예약 |
@@ -666,11 +666,17 @@ Wiki 검색은 기본적으로 LanceDB hybrid backend를 사용합니다. SQLite
 | ANN refine factor (`wiki.annRefineFactor`) | `10` (정수 `1~100`) |
 | BM25 candidate limit | `40` |
 | n-gram candidate limit | `40` |
-| graph candidate limit | `60` |
-| RRF k | `60` |
+| graph candidate limit | `10` |
+| 검색 순서 (`wiki.searchRankingMode`) | `vector_first` (`weighted_rrf`는 비교용) |
+| 벡터 우선 수 (`wiki.denseTopK`) | `20` (정수 `1~1000`) |
+| BM25 추가 상한 (`wiki.bm25AppendTopN`) | `2` (정수 `0~1000`) |
+| BM25 최소 추가 (`wiki.bm25MinAppend`) | `0` (`0~bm25AppendTopN`) |
+| 그래프 추가 상한 (`wiki.graphAppendTopN`) | `3` (정수 `0~1000`) |
+| 그래프 입력 토큰 상한 (`rag.graphContextMaxTokens`) | `1200` (정수 `0~32000`, 출처 포함 추정치) |
+| 비교용 RRF k | `60` |
 | search sync mode | `after_commit` |
 
-Vector relevance는 cosine distance를 `1 / (1 + distance)`로 변환합니다. `semanticScoreThreshold` 미만의 vector hit는 제거됩니다. 값을 `0`으로 두면 cutoff를 끕니다.
+Vector relevance는 cosine distance를 `1 - distance / 2`로 변환하고 0~1로 제한합니다. `semanticScoreThreshold` 미만의 vector hit는 제거됩니다. 기본 0.7은 cosine 0.4에 해당하며 정답 확률을 뜻하지 않습니다. 값을 `0`으로 두면 cutoff를 끕니다.
 
 E5 입력은 query에는 `query:`, 문서 chunk에는 `passage:` prefix를 붙입니다. Markdown 구조와 E5 tokenizer로 만든 동일 chunk를 lexical/vector 양쪽에서 사용합니다. 기본 body target/overlap은 448/32 token이고 metadata 예산은 64 token입니다. LanceDB generation에는 검색용 chunk text, vector, graph edge, revision head를 분리 저장합니다. row count가 4096 이상이면 vector IVF_PQ를 만들고, lexical table에는 simple-tokenizer BM25와 2~3자 n-gram FTS, BTree/Bitmap/LabelList 인덱스를 생성합니다.
 
@@ -684,23 +690,25 @@ Admin의 `대기열 처리`는 키워드 색인 이후 남은 vector 단계도 �
 
 Wiki가 생성·수정·삭제되면 `search_index_sync_queue`에 revision/hash가 기록됩니다. 기본 `after_commit` 모드에서는 전용 utility process가 chunk/vector/edge를 기록하고 head를 마지막에 commit합니다. 증분 drain이 끝나면 FTS가 새 행을 포함하도록 active generation을 optimize합니다. 앱 재시작 때 남은 queue도 이어서 처리하며, `manual`에서는 Admin의 projection drain/rebuild 실행 전까지 보존합니다. 제거된 vector 전용 DB table, IPC와 설정 이름은 사용하지 않습니다.
 
-### LanceDB hybrid + weighted RRF 검색
+### LanceDB 벡터 우선 + BM25 추가 검색
 
 `wiki.annRefineFactor`는 PQ 근사 검색 뒤 원본 벡터로 재검사할 후보 배수입니다. 기본값 `10`은 ANN 요청 후보 수의 최대 10배를 재검사하며, 기존 `app-config.json`에 키가 없어도 적용됩니다. 검색 시 사용하는 값이므로 인덱스를 다시 만들 필요는 없습니다. 더 큰 값은 지연을 늘릴 수 있으며 최종 반환 문서 수와 RAG 컨텍스트 예산은 그대로 유지됩니다. 이전 재검사량으로 되돌리려면 `2`를 설정합니다.
 
-BM25, n-gram, ANN을 병렬 실행하고 lexical seed를 먼저 RRF로 합친 뒤 graph를 확장합니다. 마지막 weighted RRF가 문서 순위를 결정하며 exact identifier 채널은 별도 가중치를 받습니다. ANN을 사용할 수 없으면 BM25, n-gram, exact, graph만으로 같은 검색 계약을 유지합니다.
+BM25, n-gram, ANN을 병렬 실행하고 최신 revision·상태를 검증한 벡터 문서 20개 순서를 보존합니다. 중복되지 않는 BM25 문서를 최대 2개, 직접 링크 1단계 그래프 문서를 최대 3개 추가합니다. 중복 문서의 청크는 합치되 벡터 근거를 먼저 보존합니다. ANN이 없거나 실패하면 BM25를 총 상한까지 사용하고 exact/n-gram을 fallback으로 추가합니다.
 
 ```text
 ANN + BM25 + n-gram candidates
--> seed weighted RRF
--> LanceDB graph expansion
--> final weighted RRF
 -> revision head validation
+-> vector top 20 in original order
+-> append unique BM25 top 2
+-> append unique one-hop graph top 3 (total cap 25)
 -> matched chunk fetch
 -> citation context
 ```
 
-기본 weight는 ANN `1.0`, BM25 `0.85`, n-gram `0.7`, exact `1.2`, graph `0.2`입니다. 최종 후보는 LanceDB head의 current revision과 일치하는지 검증하고, 선택된 matched chunk만 LanceDB에서 한 번에 가져옵니다. SQLite hydrate는 없습니다. trace는 `embedding`, `ann`, `bm25`, `ngram`, `graph`, `seed_rrf`, `final_rrf`, `head_validate`, `fetch` 시간을 구분합니다.
+Top K는 총 상한입니다. 기본값은 벡터 20개 + BM25 최대 2개 + 그래프 최대 3개이며 중복은 앞서 선택된 문서 전체와 비교합니다. 그래프를 꺼도 기본 요청은 벡터 20개 + BM25 최대 2개입니다. 명시적 20에서는 벡터 20개를 유지하며, 세 채널의 설정 합보다 큰 요청만 BM25·그래프 몫을 제외한 벡터 수를 늘립니다. `bm25MinAppend=2`에서는 가능한 BM25 문서 2개를 위해 벡터 뒤쪽 자리를 양보합니다(총 20이면 보통 18+2). 후보가 없으면 강제로 채우지 않고 `bm25MinimumShortfall`로 기록합니다. MCP 출처별 몫이나 모델 토큰 예산은 이후에도 적용되므로 최소 추가 수는 최종 모델 입력 보장이 아닙니다.
+
+Admin > 검색·근거에서 검색 순서와 벡터 우선 수, BM25 추가 상한·최소 수, 그래프 추가 상한·토큰 상한을 조정합니다. 기본 순서에서 exact/n-gram/graph는 가산점이 아닙니다. 그래프는 기본 활성화이고 검색별 `graph:false` 또는 `wiki.graphEnabled=false`로 끕니다. 비교용 `weighted_rrf` 모드에서는 기존 ANN/BM25/n-gram/exact/graph weight `1.0/0.85/0.7/1.2/0.2`와 공통 출처·태그 확장을 사용합니다. SQLite hydrate는 없으며 trace의 기존 `seed_rrf_ms`/`final_rrf_ms` 키는 호환용 순위 처리 시간입니다. 최종 순위 처리 시간은 `ranking_ms`이며 검증 후 몫 배정인 `selection_ms`도 포함합니다. 실제 정책은 `debug.selection.mode` 및 `ragTrace.search_selection`을 확인합니다.
 
 기존 설치의 설정에 `rerank*` 키가 남아 있으면 불러오기·저장 과정에서 제거됩니다. 사용자에게 별도의 reranker 모델 설정은 노출하지 않습니다.
 
@@ -778,7 +786,7 @@ Index column:
 _-.:/@#%+~$
 ```
 
-제목·요약·경로·태그·heading·chunk text를 정규화해 함께 index합니다. 검색 결과는 chunk에서 문서별로 묶은 뒤 RRF에 전달합니다.
+제목·요약·경로·태그·heading·chunk text를 정규화해 함께 index합니다. 검색 결과는 chunk에서 문서별로 묶은 뒤 벡터 우선 선택과 중복 없는 BM25 추가에 사용합니다.
 
 ### 4.3 n-gram
 
@@ -808,18 +816,22 @@ npm run benchmark:wiki-search-runtime -- --data-root="<data 경로>" --batch-siz
 
 ### 4.5 Graph expansion
 
-초기 후보가 있을 때 다음 관계로 가까운 문서를 확장합니다.
+벡터 우선 모드는 유효한 벡터 검색 결과가 있으면 저장된 직접 링크를 1단계 확장합니다. 그래프는 문서를 노드, 저장된 관계를 연결로 보는 검색이며 LLM이 관계를 새로 추론하는 과정은 아닙니다.
 
 - outgoing link
 - incoming backlink
-- shared evidence source
-- shared tag
 
-raw-only 검색에서는 graph expansion을 사용하지 않습니다.
+기본 출발점은 유효한 벡터 상위 5개(`graphSeedLimit`), 출발점당 후보 최대 2개(`graphPerSeedLimit`), 전체 후보 최대 10개(`graphTotalLimit`)입니다. 벡터·BM25에 이미 포함된 문서, 오래된 revision·삭제·검색 범위 밖의 관계를 제외한 뒤 최종 최대 3개를 붙입니다. 공통 원문을 경유하는 연결, 공통 태그, 새로 찾은 문서에서 다시 확장하는 2단계 연결은 기본 모드에 포함하지 않습니다. raw-only 검색과 ANN 실패·후보 없음 복구 경로에서도 그래프를 사용하지 않습니다.
 
-### 4.6 Weighted RRF ranking
+질문 임베딩을 재사용해 연결 문서의 관련 청크를 고르고, 문서마다 1개만 전달합니다. 같은 vector cutoff를 통과하지 못하거나 청크를 읽을 수 없으면 제외하며 앞부분으로 대체하지 않습니다. 출처 표시를 포함한 그래프 전체의 입력 추정치를 `rag.graphContextMaxTokens`(기본 1200) 이내로 자릅니다. 실제 모델 토큰 수와 추정치는 다를 수 있습니다. 전체 모델 문맥 예산은 별도로 적용하며 우선순위가 뒤인 그래프부터 빠질 수 있습니다. `graph_context_max_tokens`, `graph_context_estimated_tokens`, `graph_token_budget_exhausted` 누락 사유를 trace에 기록합니다.
 
-ANN, BM25, n-gram, exact, graph 채널의 문서별 rank를 weighted reciprocal rank fusion으로 합칩니다. 한 문서가 많은 chunk를 가져도 `maxChunksPerDoc`까지만 반영합니다. 최종 후보는 LanceDB head의 current revision과 맞는지 확인하고 matched chunk를 fetch합니다. downstream context는 `retrieval_text`, `matched_chunks`, `search_score`를 사용합니다.
+`npm.cmd run benchmark:rag-graph`는 동일한 합성 문서 288개에서 기존 질의 192개와 연결 관계를 알아야 적용 정책을 구분할 수 있는 질의 48개를 `20+5+0`, `20+2+0`, `20+2+3`으로 비교합니다. 32K/4K 모델 문맥의 근거 포함, 추정 토큰, 지연, 누락을 기록하고 답 없음 6건도 관찰합니다. 결과는 `output/rag_eval/graph/summary.json`이며 실제 생성 답변 정확도는 측정하지 않습니다.
+
+### 4.6 검색 순서 보존
+
+기본 `vector_first`는 `search_order`와 `search_tier`를 반환하고, 컨텍스트 조립에서도 `retrieval_order`/`retrieval_tier`로 유지합니다. `search_score_kind=retrieval_order`의 점수는 순서 표시용이며 관련성 확률이 아닙니다. `maxChunksPerDoc`까지만 근거 청크를 보존합니다. `search_selection`은 벡터 선택·BM25 추가·중복 병합·최소 개수 부족·MCP 몫으로 빠진 결과를 기록하고, `omitted_hits`는 토큰 예산 등 후속 누락 이유를 기록합니다. 인용문 역순 렌더링은 포함할 문서의 우선순위를 바꾸지 않습니다.
+
+`npm run benchmark:rag-vector-first`는 고정 합성 문서 96개·양성 질의 192개로 RRF, 벡터 단독, BM25 추가 및 최소 2개 방식을 20/25개 상한에서 비교하고 32K/4K 문맥 포함도 측정합니다. 결과는 `output/rag_eval/vector-first/latest.json`입니다. 기존 품질 하한은 별도 비교 항목으로 보존하며 낮추지 않습니다. 답 없음 6건은 검색 관찰만 포함하며 생성 답변 정확도는 검증하지 않습니다.
 
 ### 4.7 Context 조립
 

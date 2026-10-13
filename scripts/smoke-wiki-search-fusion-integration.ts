@@ -81,10 +81,11 @@ async function main() {
       query: '결합검색-비콘',
       limit: 5,
       semantic: false,
+      graph: true,
       debug: true
     }, normal.config);
     assert(result.hits.every((row) => row.rerank_score == null), 'search still emitted rerank_score');
-    assert(result.hits.every((row) => Number.isFinite(Number(row.search_score))), 'weighted RRF search score missing');
+    assert(result.hits.every((row) => row.search_score_kind === 'retrieval_order'), 'ordered search score missing');
     assert(result.debug.backend === 'lance_hybrid', `unexpected backend ${result.debug.backend}`);
     assert(Number(result.debug.generation || 0) > 0, 'active LanceDB generation missing');
     assert(result.debug.candidateCounts.rerank == null, 'rerank candidate count remains');
@@ -99,7 +100,11 @@ async function main() {
     assert(result.debug.timings.merge_ms == null, 'misleading merge timing remains');
     assert(result.debug.semanticFirstCandidates == null, 'legacy semantic-first candidate dump remains');
     assert(result.hits.every((row) => Array.isArray(row.matched_chunks) && row.retrieval_text), 'LanceDB retrieval payload missing');
-    assert(result.hits.some((row) => row.search_sources?.includes('graph')), 'graph-linked candidate missing');
+    assert(result.debug.candidateCounts.graph === 0, 'one-hop vector expansion requires a valid vector seed');
+    const legacyGraph = await searchWikiDocs(normal.dataRoot, {
+      query: '결합검색-비콘', limit: 5, graph: true, debug: true
+    }, { ...normal.config, wiki: { ...normal.config.wiki, searchRankingMode: 'weighted_rrf', graphSeedLimit: 8, graphPerSeedLimit: 12, graphTotalLimit: 60 } });
+    assert(legacyGraph.hits.some(row => row.search_sources?.includes('graph')), `comparison RRF graph path changed: ${JSON.stringify(legacyGraph.debug)}`);
 
     const lexicalOnly = await searchWikiDocs(normal.dataRoot, {
       query: '결합검색-비콘',
@@ -108,6 +113,7 @@ async function main() {
     }, normal.config);
     assert(lexicalOnly.hits.length > 0, 'LanceDB lexical search returned no hits with ANN disabled');
     assert(lexicalOnly.debug.candidateCounts.ann === 0, 'ANN candidates should remain disabled');
+    assert(lexicalOnly.debug.candidateCounts.graph === 0, 'lexical fallback must not invent vector graph seeds');
 
     const bm25Failure = await seedFixture('bm25-failure');
     roots.push(bm25Failure.dataRoot);
@@ -131,8 +137,8 @@ async function main() {
     roots.push(graphFailure.dataRoot);
     await dropGraphTable(graphFailure);
     const graphFallback = await searchWikiDocs(graphFailure.dataRoot, {
-      query: '결합검색-비콘', limit: 5, semantic: false, debug: true
-    }, graphFailure.config);
+      query: '결합검색-비콘', limit: 5, semantic: false, graph: true, debug: true
+    }, { ...graphFailure.config, wiki: { ...graphFailure.config.wiki, searchRankingMode: 'weighted_rrf' } });
     assert(graphFallback.hits.some((row) => row.search_sources?.includes('bm25')), 'graph failure discarded lexical hits');
     assert(warningFor(graphFallback, 'graph'), 'graph failure diagnostic missing');
 

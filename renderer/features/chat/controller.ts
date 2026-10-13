@@ -68,13 +68,13 @@ function createChatController({
   const { nextPaintFrame } = shellPorts;
 
   const SESSION_PRESETS = {
-    balanced: { docTopK: 20 },
+    balanced: { docTopK: 25 },
     deep: { docTopK: 30 },
     fast: { docTopK: 8 }
   };
 
   const SESSION_PRESET_LABELS = Object.freeze({
-    balanced: '표준 · 20개',
+    balanced: '표준 · 25개',
     deep: '넓게 · 30개',
     fast: '좁게 · 8개'
   });
@@ -83,7 +83,7 @@ function createChatController({
 
   const PREPARED_RAG_PAYLOAD_BODY_SOFT_LIMIT_BYTES = 6 * BYTES_PER_MB;
 
-  const PREPARED_RAG_PAYLOAD_DOC_TOP_K_LIMIT = 20;
+  const PREPARED_RAG_PAYLOAD_DOC_TOP_K_LIMIT = 25;
 
   function createNewThreadId() {
     return `thread-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -158,7 +158,7 @@ function createChatController({
     state.agenticModel = defaultModel;
     state.ragEnabled = config?.rag?.enabledDefault ?? true;
     state.agenticEnabled = false;
-    state.docTopK = Number(config?.rag?.docTopKDefault || 20);
+    state.docTopK = Number(config?.rag?.docTopKDefault || 25);
     state.stream = true;
     state.chatInitialized = true;
   }

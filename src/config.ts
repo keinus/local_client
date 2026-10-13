@@ -78,6 +78,11 @@ function defaultConfig() {
       maxWikiPageChars: 40000,
       queryMaxPages: 8,
       bm25Limit: 40,
+      searchRankingMode: 'vector_first',
+      denseTopK: 20,
+      bm25AppendTopN: 2,
+      bm25MinAppend: 0,
+      graphAppendTopN: 3,
       semanticLimit: 60,
       semanticSearchEnabled: true,
       searchSchemaVersion: 2,
@@ -87,9 +92,9 @@ function defaultConfig() {
       ngramLimit: 40,
       exactLimit: 20,
       graphEnabled: true,
-      graphSeedLimit: 8,
-      graphPerSeedLimit: 12,
-      graphTotalLimit: 60,
+      graphSeedLimit: 5,
+      graphPerSeedLimit: 2,
+      graphTotalLimit: 10,
       rrfK: 60,
       annWeight: 1,
       bm25Weight: 0.85,
@@ -395,6 +400,7 @@ function validateRuntimeConfig(config) {
   assertPositiveNumber(config.rag.docTopKDefault, 'rag.docTopKDefault');
   assertPositiveNumber(config.rag.finalContextChunkCount, 'rag.finalContextChunkCount');
   assertPositiveNumber(config.rag.contextCompactionTimeoutMs, 'rag.contextCompactionTimeoutMs');
+  assertIntegerInRange(config.rag.graphContextMaxTokens ?? 1200, 'rag.graphContextMaxTokens', 0, 32000);
   assertPositiveNumber(config.rag.longContextSynthesisMinDocs, 'rag.longContextSynthesisMinDocs');
   assertPositiveNumber(config.rag.longContextSynthesisGroupSize, 'rag.longContextSynthesisGroupSize');
   assertPositiveNumber(config.rag.longContextSynthesisGroupMaxTokens, 'rag.longContextSynthesisGroupMaxTokens');
@@ -431,6 +437,16 @@ function validateRuntimeConfig(config) {
   }
   assertPositiveNumber(config.wiki.queryMaxPages, 'wiki.queryMaxPages');
   assertPositiveNumber(config.wiki.bm25Limit, 'wiki.bm25Limit');
+  if (!['vector_first', 'weighted_rrf'].includes(String(config.wiki.searchRankingMode ?? 'vector_first'))) {
+    throw new Error('invalid_config: wiki.searchRankingMode must be vector_first|weighted_rrf');
+  }
+  assertIntegerInRange(config.wiki.denseTopK ?? 20, 'wiki.denseTopK', 1, 1000);
+  assertIntegerInRange(config.wiki.bm25AppendTopN ?? 2, 'wiki.bm25AppendTopN', 0, 1000);
+  assertIntegerInRange(config.wiki.graphAppendTopN ?? 3, 'wiki.graphAppendTopN', 0, 1000);
+  assertIntegerInRange(config.wiki.bm25MinAppend ?? 0, 'wiki.bm25MinAppend', 0, 1000);
+  if ((config.wiki.bm25MinAppend ?? 0) > (config.wiki.bm25AppendTopN ?? 2)) {
+    throw new Error('invalid_config: wiki.bm25MinAppend must not exceed wiki.bm25AppendTopN');
+  }
   assertPositiveNumber(config.wiki.semanticLimit, 'wiki.semanticLimit');
   assertPositiveInteger(config.wiki.searchSchemaVersion ?? 2, 'wiki.searchSchemaVersion');
   if (Number(config.wiki.searchSchemaVersion ?? 2) !== 2) {
@@ -442,8 +458,8 @@ function validateRuntimeConfig(config) {
     }
   }
   const searchLimits = {
-    annLimit: 60, ngramLimit: 40, exactLimit: 20, graphSeedLimit: 8,
-    graphPerSeedLimit: 12, graphTotalLimit: 60
+    annLimit: 60, ngramLimit: 40, exactLimit: 20, graphSeedLimit: 5,
+    graphPerSeedLimit: 2, graphTotalLimit: 10
   };
   for (const [key, fallback] of Object.entries(searchLimits)) {
     assertNumberRange(config.wiki[key] ?? fallback, `wiki.${key}`, 1, 1000);
@@ -457,7 +473,7 @@ function validateRuntimeConfig(config) {
   assertPositiveNumber(config.wiki.searchManifestCacheTtlMs ?? 5000, 'wiki.searchManifestCacheTtlMs');
   assertPositiveNumber(config.wiki.searchOptimizeWriteBatchThreshold ?? 20, 'wiki.searchOptimizeWriteBatchThreshold');
   assertPositiveNumber(config.wiki.searchGenerationRetention ?? 2, 'wiki.searchGenerationRetention');
-  if ((config.wiki.graphPerSeedLimit ?? 12) > (config.wiki.graphTotalLimit ?? 60)) {
+  if ((config.wiki.graphPerSeedLimit ?? 2) > (config.wiki.graphTotalLimit ?? 10)) {
     throw new Error('invalid_config: wiki.graphPerSeedLimit must not exceed wiki.graphTotalLimit');
   }
   if (!new Set(['manual', 'after_commit']).has(String(config.wiki.searchSyncMode || 'after_commit'))) {

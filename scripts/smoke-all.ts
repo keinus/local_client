@@ -25,6 +25,7 @@ const suites = [
   electronScript('smoke-sqlite-init'),
   nodeScript('smoke-sqlite-lifecycle'),
   nodeScript('smoke-config'),
+  electronScript('smoke-rag-graph'),
   nodeScript('smoke-logger'),
   nodeScript('smoke-prompt-resources'),
   nodeScript('smoke-renderer-bootstrap-resilience'),

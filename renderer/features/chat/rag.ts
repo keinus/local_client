@@ -104,7 +104,7 @@ function createChatRag({
     const annMs = firstTiming('search_ann_ms', 'search_semantic_ms');
     const graphMs = firstTiming('search_graph_ms');
     const seedRrfMs = firstTiming('search_seed_rrf_ms');
-    const finalRrfMs = firstTiming('search_final_rrf_ms', 'search_ranking_ms');
+    const finalRrfMs = firstTiming('search_ranking_ms', 'search_final_rrf_ms');
     const headMs = firstTiming('search_head_validate_ms');
     const fetchMs = firstTiming('search_fetch_ms');
     const mapMs = firstTiming('map_docs_ms');
@@ -133,8 +133,8 @@ function createChatRag({
       timingLabel('Embed', embeddingMs),
       timingLabel('ANN', annMs),
       timingLabel('Graph', graphMs),
-      timingLabel('Seed RRF', seedRrfMs),
-      timingLabel('RRF', finalRrfMs),
+      timingLabel('후보 순서', seedRrfMs),
+      timingLabel('최종 선택', finalRrfMs),
       timingLabel('Head', headMs),
       timingLabel('Fetch', fetchMs),
       timingLabel('Map', mapMs),
@@ -390,8 +390,8 @@ function createChatRag({
       timingPart('Embed', firstTiming('search_embedding_ms')),
       timingPart('ANN', firstTiming('search_ann_ms', 'search_semantic_ms')),
       timingPart('Graph', firstTiming('search_graph_ms')),
-      timingPart('Seed RRF', firstTiming('search_seed_rrf_ms')),
-      timingPart('RRF', firstTiming('search_final_rrf_ms', 'search_ranking_ms')),
+      timingPart('후보 순서', firstTiming('search_seed_rrf_ms')),
+      timingPart('최종 선택', firstTiming('search_ranking_ms', 'search_final_rrf_ms')),
       timingPart('Head', firstTiming('search_head_validate_ms')),
       timingPart('Fetch', firstTiming('search_fetch_ms')),
       timingPart('Map', firstTiming('map_docs_ms')),

@@ -29,7 +29,7 @@ async function main() {
   assert.equal(normalizeDesktopChatRequest(legacy), legacy, 'unversioned API clients retain their behavior');
   const agentic = { ...original, metadata: { ...original.metadata, agentic: { enabled: true } } };
   assert.equal(normalizeDesktopChatRequest(agentic), agentic, 'Agentic retains its contract');
-  for (const [input, expected] of [[500, 50], [8.5, 8], [0, 20], ['invalid', 20]]) {
+  for (const [input, expected] of [[500, 50], [8.5, 8], [0, 25], ['invalid', 25]]) {
     const request = makeRequest(true);
     request.metadata.rag.doc_top_k = input;
     assert.equal(normalizeDesktopChatRequest(request).metadata.rag.doc_top_k, expected);

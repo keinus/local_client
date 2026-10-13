@@ -27,7 +27,7 @@ raw source -> reviewed Wiki -> cited answer -> reusable archive
 - **원본과 근거를 섞지 않는다.** raw source는 현재 원본을 보관하는 층이고, 답변 근거는 검토된 Wiki page가 맡습니다.
 - **정리 지식은 원본을 따라간다.** source가 바뀌면 연결된 Wiki를 `갱신 필요`로 표시하고 기본 검색/RAG에서 제외합니다. LLM 변경 세트를 검토·적용해 claim과 evidence를 함께 최신화하면 다시 답변 근거가 됩니다. 고급 호환 옵션 `wiki.includeNeedsRefreshInRag`의 기본값은 `false`입니다.
 - **답변에는 출처가 남아야 한다.** Chat 답변은 `[D1]`, `[D2]` 형식 citation과 trace를 통해 어떤 문서가 쓰였는지 드러냅니다.
-- **로컬 검색을 기본값으로 삼는다.** SQLite는 문서 원본·revision·상태·durable queue를 관리하고, 실제 검색은 LanceDB의 ANN, BM25 FTS, n-gram FTS, graph와 weighted RRF로 수행합니다.
+- **로컬 검색을 기본값으로 삼는다.** SQLite는 문서 원본·revision·상태·durable queue를 관리하고, 실제 검색은 LanceDB의 벡터 우선 검색과 중복 없는 BM25 추가로 수행합니다. n-gram은 fallback, graph는 요청한 경우의 관계 확장에 사용합니다.
 - **자동 작업은 통제 가능해야 한다.** Agentic 실행은 workspace policy와 approval gate를 거쳐 file, patch, terminal, process 작업을 수행합니다.
 
 ## 핵심 경험
@@ -227,15 +227,33 @@ Wiki 검색은 질문에서 phrase, UUID, CVE, MITRE ATT&CK ID, STIX-like ID, �
 
 ```text
 ANN + BM25 + n-gram candidates
--> seed weighted RRF
--> graph expansion
--> final weighted RRF
 -> revision head validation
+-> vector top 20 in original order
+-> append up to 2 unique BM25 documents
+-> append up to 3 unique one-hop graph documents (total cap 25)
 -> matched chunk fetch
 -> citation context
 ```
 
-ANN, BM25, n-gram, exact identifier와 graph 후보를 weighted RRF로 합칩니다. UUID·CVE·혼합 영숫자 같은 식별자형 term은 제목·요약·태그·경로의 실제 일치를 확인해 exact channel로 보강합니다. 최종 후보는 LanceDB head의 current revision과 일치하는지 검증하고 matched chunk만 가져옵니다. 검색 요청 중 SQLite FTS나 본문 hydrate는 수행하지 않습니다.
+기본 `wiki.searchRankingMode=vector_first`는 유효한 벡터 문서 순서를 유지하고, 선택된 벡터 문서와 중복되지 않는 BM25 상위 문서를 뒤에 붙입니다. ANN 전체 후보 60개와 중복을 비교하지 않으므로 ANN 40위 문서도 BM25 추가 후보가 될 수 있습니다. 중복 문서의 서로 다른 근거 청크는 합치되 벡터 청크를 우선 보존합니다. 최신 revision·상태 검증 뒤 선택하고 matched chunk만 가져오며 검색 요청 중 SQLite hydrate는 수행하지 않습니다.
+
+기본 선택은 **벡터 20개 → 중복 없는 BM25 최대 2개 → 중복 없는 그래프 최대 3개**, 총 최대 25개입니다. 설정은 `wiki.denseTopK=20`, `wiki.bm25AppendTopN=2`, `wiki.graphAppendTopN=3`, `wiki.bm25MinAppend=0`이며 Admin > 검색·근거에서 조정합니다. 후보가 없거나 그래프를 꺼도 빈 몫을 다른 채널로 채우지 않습니다. Chat·Agentic·지식 RAG 검색의 기본 Top K는 25이고 저장된 사용자 설정은 유지됩니다. 명시적 Top K는 총 상한이며, 20이면 벡터 20개를 보존합니다. 설정된 세 채널 합보다 큰 명시적 요청만 벡터 몫을 늘리며 대량 조회 최대 1,000개 계약을 유지합니다.
+
+`bm25MinAppend=2`는 총 상한 안에서 가능한 BM25 추가 문서 2개를 위해 벡터 뒤쪽 자리를 양보합니다. 25개에서는 보통 기본 방식과 같고, 20개에서는 벡터 18개+BM25 2개가 됩니다. 유효 후보 부족 시 복제하거나 무관한 문서를 만들어 채우지 않으며 부족분을 trace에 기록합니다. ANN이 실패하거나 유효 결과가 없을 때는 별도 복구 경로로 BM25를 총 상한까지 사용하고 exact/n-gram으로 보완합니다. 이때 벡터 출발점이 없으므로 그래프 확장은 하지 않습니다. 기존 weighted RRF는 `wiki.searchRankingMode=weighted_rrf`로 비교 실행할 수 있습니다.
+
+그래프는 기본 활성화(`wiki.graphEnabled=true`)이며 검색별 `graph:false`로 끌 수 있습니다. 최신·유효한 벡터 상위 5개에서 명시적인 링크·역링크를 **1단계** 탐색하고, 출발점당 후보 최대 2개·전체 후보 최대 10개 중 최종 최대 3개를 선택합니다. 공통 원문 경유와 공통 태그 확장은 기본 모드에서 제외합니다. 질문 임베딩을 재사용하여 연결 문서마다 관련 청크 1개만 가져오며, 관련 청크가 없으면 문서 앞부분으로 대신 채우지 않습니다. `rag.graphContextMaxTokens=1200`은 출처 표시까지 포함한 그래프 전체의 추정 입력 토큰 상한입니다. 모델 문맥이 부족하면 뒤쪽 근거부터 더 줄어들며 실제 모델의 토크나이저와 추정치는 다를 수 있습니다. `search_selection.graphAdded`, `graph_context_estimated_tokens`, `omitted_hits`로 선택·토큰·누락을 확인합니다.
+
+`npm.cmd run smoke:rag-graph`는 한도·중복·직접 링크·관련 청크·오래된 관계·토큰 예산·그래프 장애 복구를 검증합니다. `npm.cmd run benchmark:rag-graph`는 같은 인덱스에서 `20+5+0`, `20+2+0`, `20+2+3`을 비교하며 결과는 `output/rag_eval/graph/summary.json`에 기록합니다.
+
+한국어 질문의 lexical 검색은 `연차는 어떻게 신청하나요?`에서 `연차`, `신청` 같은 후보 단어를 함께 검색합니다. 일반적인 질문 표현은 제외하고 각 단어의 원래 표기는 유지하며, 한 번에 조사·어미 하나만 보완합니다. 따옴표·백틱이 있는 질의는 그대로 처리하고 ANN에는 원래 질문을 전달합니다. 채팅 RAG, 지식 검색, Agentic의 공통 Wiki 검색에 적용되며 추가 모델이나 전체 재색인은 필요하지 않습니다. 완전한 한국어 형태소 분석이나 번역은 아니므로 동의어·복잡한 활용형의 검색은 의미 검색 결과에도 영향을 받습니다.
+
+원형과 확장형은 같은 검색 개념의 대안으로 가중치를 나눕니다. BM25·n-gram·ANN 후보 수는 문서 단위로 채우고, 긴 문서의 청크가 중복되면 기존 필터와 시간 제한 안에서 다른 문서 후보를 보충합니다(채널별 최대 4회 조회·1,000행).
+
+RAG는 `retrieval_order` 순서를 컨텍스트 조립까지 보존합니다. 순서 점수나 비교용 RRF 점수를 관련성 확률처럼 잘라내지 않습니다. 모델 토큰 한도에서는 벡터 근거부터 포함하고 BM25 누락 이유를 기록합니다. MCP와 혼합하면 기존 출처별 몫과 총 Top K가 적용되므로 로컬 25개 또는 BM25 2개의 최종 포함을 보장하지 않습니다. `ragTrace.search_selection`과 `included_hits`/`omitted_hits`의 `retrieval_tier`, `retrieval_order`로 검색·MCP 배분·토큰 누락을 구분할 수 있습니다. 답이 없는 질문을 판정하는 별도 확률 모델은 추가하지 않았습니다.
+
+`npm run benchmark:rag-generalization`은 별도 임시 색인에 문서 96개와 질의 192개를 넣어 일반 질문·바꿔 말한 질문·대소문자 변경·교차 언어 검색을 검증합니다. 결과는 `output/rag_eval/generalization/latest.json`에 기록하며, 수정 전 기준보다 상위 5개 검색 성공 건수가 줄면 비정상 종료합니다. 초기 검토에서 독립적으로 만든 세트이며, 이후에는 회귀 검사용으로 사용합니다. 실제 사용자 문서나 LLM 답변의 정확도를 측정하는 평가와는 범위가 다릅니다.
+
+`npm run benchmark:rag-vector-first`는 같은 고정 문서·질의와 실제 로컬 임베딩으로 RRF(20/25), 벡터 단독, 벡터+BM25(20/25), 최소 2개 옵션(20/25)을 비교합니다. `output/rag_eval/vector-first/latest.json`에 언어별 Hit@1/5/20, 반환 상한 내 정답 문서, 32K/4K 컨텍스트 포함, BM25 추가·누락, 지연과 기존 품질 하한 통과 여부를 기록합니다. 비교 순서는 질의마다 순환합니다. 합성 96문서는 IVF-PQ 사용 규모보다 작으며, 답 없음 6건은 검색 결과 관찰이지 생성 답변 평가가 아닙니다. `npm run smoke:rag-vector-first`는 중복·최소 개수·fallback·1,000개 조회·컨텍스트·MCP 계약을 검사합니다.
 
 `wiki.annRefineFactor`는 ANN의 PQ 근사 후보를 원본 벡터로 재정렬하는 배수입니다. 기본값은 `10`이며 `1~100` 정수로 설정합니다. 기존 설정에 키가 없어도 `10`이 적용됩니다. 값을 높이면 후보 재검사량과 검색 지연이 늘어날 수 있지만, 최종 문서 수나 RAG 컨텍스트 상한은 늘어나지 않습니다. 인덱스 재생성은 필요하지 않습니다.
 
@@ -501,7 +519,7 @@ upstream token과 provider key는 config JSON에 저장하지 않고 local AES-G
 │  ├─ wikiStore.ts                 # SQLite Wiki, 상태, projection queue, import/export
 │  ├─ wikiSearchProjection.ts      # SQLite 변경분의 LanceDB projection/rebuild
 │  ├─ wikiSearchStore.ts           # LanceDB hybrid index와 query
-│  ├─ wikiSearchFusion.ts          # weighted RRF candidate fusion
+│  ├─ wikiSearchFusion.ts          # vector-first union and comparison RRF
 │  ├─ wikiVectorStore.ts           # tokenizer-aware chunking과 embedding 호출
 │  ├─ contextAssembler.ts          # citation context packing
 │  ├─ contextCompactor.ts          # 긴 context 압축
@@ -588,6 +606,8 @@ npm run smoke:wiki-store
 npm run smoke:wiki-lifecycle
 npm run smoke:wiki-query
 npm run smoke:wiki-search-projection
+npm run smoke:wiki-search-korean
+npm run smoke:rag-retrieval-quality
 npm run smoke:wiki-rag-worker
 npm run smoke:wiki-import-folder
 npm run smoke:wiki-kb-zip
@@ -683,7 +703,7 @@ upstream Base URL이나 기본 모델이 비어 있거나 호출에 실패했을
 
 ### 검색 순서 품질을 확인하고 싶습니다
 
-먼저 ANN 상태와 current Wiki의 색인 완료 여부를 확인하고 `npm run benchmark:wiki-search-fusion -- --mode semantic-first-locked --warm-runs 20`을 실행하세요. 상세 trace의 `search_graph_ms`, `search_final_rrf_ms`, `search_head_validate_ms`, `search_fetch_ms`로 graph 확장, RRF 결합, revision 검증, LanceDB chunk fetch 중 어느 단계가 느린지 구분할 수 있습니다.
+먼저 ANN 상태와 current Wiki의 색인 완료 여부를 확인하고 `npm run benchmark:wiki-search-fusion -- --mode semantic-first-locked --warm-runs 20`을 실행하세요. 상세 trace의 `search_graph_ms`, `search_ranking_ms`, `search_head_validate_ms`, `search_fetch_ms`로 관계 확장, 후보 선택, revision 검증, LanceDB chunk fetch 중 어느 단계가 느린지 구분할 수 있습니다. `search_selection_ms`는 최신성 검증 뒤 벡터·BM25 몫을 결정하는 시간입니다.
 
 ### raw source가 채팅 근거로 바로 쓰이지 않습니다
 

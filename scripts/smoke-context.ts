@@ -100,6 +100,11 @@ async function run() {
   assert(!out1.content.includes('source=a.txt'), 'low-score doc hit should be filtered');
   assert(out3 === null, 'context should be omitted when all hits fall below relevance threshold');
   assert(legacyRerankIgnored === null, 'legacy rerank_score must not override the final score');
+  const filteredTrace = buildContextPackage({ docHits: docHitsA, budgets });
+  assert(filteredTrace.trace.omitted_count === 1, 'relevance-filtered evidence must be counted as omitted');
+  assert(filteredTrace.trace.omitted_hits[0].reason === 'relevance_threshold', 'trace should explain the relevance omission');
+  const allFiltered = buildContextPackage({ docHits: [{ source_uri: 'low', text: 'low score', score: .001 }], budgets });
+  assert(allFiltered.trace.omitted_count === 1 && !allFiltered.message, 'empty context must retain omission diagnostics');
   assert(out4.content.includes('Matched chunk:\nMATCH'), 'matched child section should be preserved in final context');
   assert(out4.content.includes('Previous sibling:\nBEFORE'), 'previous sibling should be preserved in final context');
   assert(out4.content.includes('Next sibling:\nAFTER'), 'next sibling should be preserved in final context');

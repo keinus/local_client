@@ -12,14 +12,18 @@ function asArray(value) {
   return Array.isArray(value) ? value : [];
 }
 
+function deliveredBody(row) {
+  if (row?.retrieval_text != null) return String(row.retrieval_text);
+  const chunks = asArray(row?.matched_chunks).map((chunk) => String(chunk?.text || chunk?.chunk_text || '')).filter(Boolean);
+  return chunks.length ? chunks.join('\n\n') : String(row?.body_markdown || row?.bodyMarkdown || row?.body_text || '');
+}
+
 function docText(row) {
   return [
     row?.path,
     row?.title,
     row?.summary,
-    row?.body_markdown,
-    row?.bodyMarkdown,
-    row?.body_text
+    deliveredBody(row)
   ].map((value) => String(value || '')).join('\n').toLowerCase();
 }
 
@@ -74,6 +78,7 @@ async function evaluateRagSearchCase(dataRoot, testCase: any = {}, config = {}, 
     query,
     limit: evaluationDepth,
     debug: true,
+    ...(testCase.graph === true || options.graph === true ? { graph: true } : {}),
     includeRaw: testCase.includeRaw === true
   }, config);
   const elapsedMs = Date.now() - startedAt;
@@ -105,7 +110,7 @@ async function evaluateRagSearchCase(dataRoot, testCase: any = {}, config = {}, 
     foundRequiredIdentifiers,
     missingRequiredIdentifiers: requiredIdentifiers.filter((needle) => !foundRequiredIdentifiers.includes(needle)),
     requiredIdentifierRecall: requiredIdentifiers.length ? foundRequiredIdentifiers.length / requiredIdentifiers.length : 1,
-    contextChars: topHits.reduce((sum, row) => sum + String(row?.body_markdown || row?.bodyMarkdown || row?.body_text || '').length, 0),
+    contextChars: topHits.reduce((sum, row) => sum + deliveredBody(row).length, 0),
     candidateCounts: search?.debug?.candidateCounts || {},
     timings: search?.debug?.timings || {},
     ...ranking

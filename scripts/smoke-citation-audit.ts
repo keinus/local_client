@@ -47,7 +47,17 @@ function main() {
   assert(fallback.ragSearchTimings?.rrfMs === 9, 'citation audit should normalize legacy ranking input as RRF timing');
   assert(!Object.prototype.hasOwnProperty.call(fallback.ragSearchTimings, 'hydrateMs'), 'legacy hydration input should not appear in output');
 
+  const uncited = Array.from({ length: 40 }, (_, index) =>
+    `The operational service number ${index + 1} retains all processed records for exactly 30 calendar days.`);
+  const longAudit = auditCitations(uncited.join('\n'), { citations: [{ citationId: 'D1' }] });
+  assert(longAudit.missingCitationCount === 40, 'all uncited sentences must be counted');
+  assert(longAudit.citedFactualSentenceCount === 0 && longAudit.citationCoverage === 0, 'uncited long answer must have zero citation coverage');
+  assert(longAudit.uncitedFactualSentences.length === 20, 'displayed examples should remain bounded');
+  const mixed = auditCitations(uncited.map((text, index) => index < 10 ? text.replace(/\.$/, ' [D1].') : text).join('\n'), {
+    citations: [{ citationId: 'D1' }]
+  });
+  assert(mixed.missingCitationCount === 30 && mixed.citationCoverage === .25, 'partial citations must use full counts');
   console.log(JSON.stringify({ ok: true, ragSearchTimings: audit.ragSearchTimings }));
 }
 
-main();
+try { main(); } catch (error) { console.error(`SMOKE FAIL: ${error.message}`); process.exitCode = 1; }

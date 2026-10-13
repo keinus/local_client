@@ -4,7 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { performance } = require('node:perf_hooks');
 const { defaultConfig } = require('../src/config');
-const { initWiki, createWikiDoc, rebuildWikiSearchIndex, searchWikiDocs, wikiStats } = require('../src/wikiStore');
+const { initWiki, createWikiDoc, rebuildWikiSearchIndex, retrySearchIndexQueue, searchWikiDocs, wikiStats } = require('../src/wikiStore');
 const { closeWikiSearchDbs } = require('../src/wikiSearchStore');
 const { installEmbeddingHost, closeEmbeddingHost } = require('../src/embeddingHost');
 const { closeAllAppDbs } = require('../src/sqliteDb');
@@ -106,7 +106,7 @@ async function runSemanticFirstValidation(dataRoot, config, outputDir) {
   const acceptedFloor = ACCEPTED_SEMANTIC_FIRST_BASELINE.validation;
   const gates = evaluateRagQualityFloor(summary, acceptedFloor);
   const report = {
-    system: 'lance-hybrid-rrf-validation',
+    system: `lance-hybrid-${config.wiki.searchRankingMode}-validation`,
     generatedAt: new Date().toISOString(),
     acceptedBaselineVersion: ACCEPTED_SEMANTIC_FIRST_BASELINE.version,
     partition: 'validation',
@@ -157,7 +157,7 @@ async function collectWarmLatency(dataRoot, config, warmRuns) {
       debug: true
     }, config);
     totalMs.push(Number(result.debug.timings.total_ms || 0));
-    rankingMs.push(Number(result.debug.timings.final_rrf_ms || result.debug.timings.ranking_ms || 0));
+    rankingMs.push(Number(result.debug.timings.ranking_ms || result.debug.timings.final_rrf_ms || 0));
     for (const key of stageKeys) stageSamples[key].push(Number(result.debug.timings[key] || 0));
   }
   return {
@@ -201,14 +201,14 @@ async function runSemanticFirstLocked(dataRoot, config, outputDir, warmRuns) {
     Object.values(sliceGates).every((gate: any) => gate.passed) &&
     Object.values(latencyChecks).every(Boolean);
   const report = {
-    system: 'lance-hybrid-rrf-locked',
+    system: `lance-hybrid-${config.wiki.searchRankingMode}-locked`,
     generatedAt: new Date().toISOString(),
     acceptedBaselineVersion: ACCEPTED_SEMANTIC_FIRST_BASELINE.version,
     historicalGte: ACCEPTED_SEMANTIC_FIRST_BASELINE.historicalGte.locked,
     selectedAlgorithm: {
-      id: 'lance-hybrid-weighted-rrf',
+      id: `lance-hybrid-${config.wiki.searchRankingMode}`,
       tuning: 'none',
-      channels: ['ann', 'bm25', 'ngram', 'exact', 'graph']
+      channels: config.wiki.searchRankingMode === 'vector_first' ? ['ann', 'bm25'] : ['ann', 'bm25', 'ngram', 'exact', 'graph']
     },
     locked: {
       partition: 'test',
@@ -284,7 +284,10 @@ async function main() {
       pending,
       acceptedBaselineVersion: ACCEPTED_SEMANTIC_FIRST_BASELINE.version
     }));
-    const drain = await rebuildWikiSearchIndex(dataRoot, { progressTotal: pending }, config);
+    let drain = await rebuildWikiSearchIndex(dataRoot, { progressTotal: pending }, config);
+    if (drain.ok && Number(drain.remaining || 0) > 0) {
+      drain = await retrySearchIndexQueue(dataRoot, { limit: Number(drain.remaining) }, config);
+    }
     if (!drain.ok || Number(drain.remaining || 0) !== 0) {
       throw new Error(`benchmark_search_rebuild_failed:${JSON.stringify(drain.errors || [])}`);
     }
@@ -307,7 +310,10 @@ async function main() {
   }
 }
 
+// The embedding host shutdown uses unref'ed RPC/timers. Keep Node alive until
+// cleanup settles so a failed quality gate reaches the CLI exit status.
+const benchmarkKeepAlive = setInterval(() => {}, 1000);
 main().catch((err) => {
   console.error(`SMOKE FAIL: ${err?.stack || err?.message || String(err)}`);
-  process.exit(1);
-});
+  process.exitCode = 1;
+}).finally(() => clearInterval(benchmarkKeepAlive));

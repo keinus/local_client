@@ -2648,7 +2648,7 @@ function registerIpc({
   ipcMain.handle('provider:prepare-rag-chat', async (_event, payload) => {
     const body = normalizeDesktopChatRequest(asObject(payload), {
       ragEnabled: getAppliedConfig()?.rag?.enabledDefault ?? true,
-      docTopK: getAppliedConfig()?.rag?.docTopKDefault ?? 20
+      docTopK: getAppliedConfig()?.rag?.docTopKDefault ?? 25
     });
     const metadata = asObject(body.metadata);
     const ragInput = asObject(metadata.rag);
@@ -2735,7 +2735,7 @@ function registerIpc({
   ipcMain.handle('provider:test-chat', async (event, payload) => {
     const body = normalizeDesktopChatRequest(asObject(payload), {
       ragEnabled: getAppliedConfig()?.rag?.enabledDefault ?? true,
-      docTopK: getAppliedConfig()?.rag?.docTopKDefault ?? 20
+      docTopK: getAppliedConfig()?.rag?.docTopKDefault ?? 25
     });
     const streamRequestId = asString(body, 'streamRequestId', '', 128);
     const metadata = asObject(body.metadata);

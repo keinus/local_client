@@ -15,8 +15,9 @@ function defaultRagSettings() {
     contextMaxCharsTotal: 64000,
     contextDocsMaxChars: 52000,
     upstreamMaxBytes: 100000,
-    docTopKDefault: 20,
-    finalContextChunkCount: 20,
+    docTopKDefault: 25,
+    finalContextChunkCount: 25,
+    graphContextMaxTokens: 1200,
     mcpSearchEnabled: true,
     mcpSearchMaxServers: 4,
     mcpSearchMaxHits: 8,
@@ -65,6 +66,7 @@ function normalizeRagSettings(raw: any = {}) {
     ),
     docTopKDefault: clampInt(merged.docTopKDefault, defaults.docTopKDefault, 1, 100),
     finalContextChunkCount: clampInt(merged.finalContextChunkCount, defaults.finalContextChunkCount, 1, 100),
+    graphContextMaxTokens: clampInt(merged.graphContextMaxTokens, defaults.graphContextMaxTokens, 0, 32000),
     mcpSearchEnabled: clampBool(merged.mcpSearchEnabled, defaults.mcpSearchEnabled),
     mcpSearchMaxServers: clampInt(merged.mcpSearchMaxServers, defaults.mcpSearchMaxServers, 1, 10),
     mcpSearchMaxHits: clampInt(merged.mcpSearchMaxHits, defaults.mcpSearchMaxHits, 1, 30),
@@ -122,7 +124,7 @@ function normalizeRagSettings(raw: any = {}) {
 
 function resolveRagDocTopK(value, settings: any = {}) {
   const raw = Number(value);
-  return clampInt(Number.isFinite(raw) && raw > 0 ? raw : settings.docTopKDefault || 20, 20, 1, 100);
+  return clampInt(Number.isFinite(raw) && raw > 0 ? raw : settings.docTopKDefault || 25, 25, 1, 100);
 }
 
 module.exports = {

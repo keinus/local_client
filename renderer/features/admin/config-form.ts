@@ -287,16 +287,22 @@ function createAdminConfigForm({
 
     setChecked('adminRagEnabledDefault', cfg.rag?.enabledDefault ?? true);
     setChecked('adminRagMcpSearchEnabled', cfg.rag?.mcpSearchEnabled ?? true);
-    setValue('adminDocTopKDefault', cfg.rag?.docTopKDefault || 20);
+    setValue('adminDocTopKDefault', cfg.rag?.docTopKDefault || 25);
     setValue('adminContextDocsMaxChars', cfg.rag?.contextDocsMaxChars || 52000);
     setValue('adminUpstreamMaxBytes', cfg.rag?.upstreamMaxBytes || DEFAULT_UPSTREAM_MAX_BYTES);
     setChecked('adminReversePacking', cfg.rag?.reversePacking ?? true);
     setChecked('adminWikiSemanticSearchEnabled', cfg.wiki?.annEnabled !== false && cfg.wiki?.semanticSearchEnabled !== false);
     setValue('adminWikiAnnLimit', cfg.wiki?.annLimit || cfg.wiki?.semanticLimit || 60);
     setValue('adminWikiBm25Limit', cfg.wiki?.bm25Limit || 40);
+    setValue('adminWikiSearchRankingMode', cfg.wiki?.searchRankingMode || 'vector_first');
+    setValue('adminWikiDenseTopK', cfg.wiki?.denseTopK ?? 20);
+    setValue('adminWikiBm25AppendTopN', cfg.wiki?.bm25AppendTopN ?? 2);
+    setValue('adminWikiBm25MinAppend', cfg.wiki?.bm25MinAppend ?? 0);
+    setValue('adminWikiGraphAppendTopN', cfg.wiki?.graphAppendTopN ?? 3);
+    setValue('adminGraphContextMaxTokens', cfg.rag?.graphContextMaxTokens ?? 1200);
     setValue('adminWikiNgramLimit', cfg.wiki?.ngramLimit || 40);
     setChecked('adminWikiGraphEnabled', cfg.wiki?.graphEnabled !== false);
-    setValue('adminWikiGraphTotalLimit', cfg.wiki?.graphTotalLimit || 60);
+    setValue('adminWikiGraphTotalLimit', cfg.wiki?.graphTotalLimit || 10);
     setValue('adminWikiRrfK', cfg.wiki?.rrfK || 60);
     setValue('adminWikiAnnWeight', cfg.wiki?.annWeight ?? 1);
     setValue('adminWikiBm25Weight', cfg.wiki?.bm25Weight ?? 0.85);
@@ -404,7 +410,7 @@ function createAdminConfigForm({
 
     cfg.rag.enabledDefault = Boolean(document.getElementById('adminRagEnabledDefault').checked);
     cfg.rag.mcpSearchEnabled = Boolean(document.getElementById('adminRagMcpSearchEnabled')?.checked);
-    cfg.rag.docTopKDefault = ensurePositiveInt(document.getElementById('adminDocTopKDefault').value, '통합 근거 Top-K', 20);
+    cfg.rag.docTopKDefault = ensurePositiveInt(document.getElementById('adminDocTopKDefault').value, '통합 근거 Top-K', 25);
     cfg.rag.contextDocsMaxChars = ensurePositiveInt(document.getElementById('adminContextDocsMaxChars').value, '문서 컨텍스트 예산', 52000);
     cfg.rag.upstreamMaxBytes = ensurePositiveInt(
       document.getElementById('adminUpstreamMaxBytes').value,
@@ -417,9 +423,16 @@ function createAdminConfigForm({
     cfg.wiki.semanticSearchEnabled = cfg.wiki.annEnabled;
     cfg.wiki.annLimit = ensurePositiveInt(document.getElementById('adminWikiAnnLimit')?.value, 'ANN candidate limit', 60);
     cfg.wiki.bm25Limit = ensurePositiveInt(document.getElementById('adminWikiBm25Limit')?.value, 'BM25 candidate limit', 40);
+    cfg.wiki.searchRankingMode = document.getElementById('adminWikiSearchRankingMode')?.value || cfg.wiki.searchRankingMode || 'vector_first';
+    cfg.wiki.denseTopK = ensurePositiveInt(document.getElementById('adminWikiDenseTopK')?.value, '벡터 우선 수', cfg.wiki.denseTopK ?? 20);
+    cfg.wiki.bm25AppendTopN = ensurePositiveInt(document.getElementById('adminWikiBm25AppendTopN')?.value, 'BM25 추가 상한', cfg.wiki.bm25AppendTopN ?? 2, 0);
+    cfg.wiki.bm25MinAppend = ensurePositiveInt(document.getElementById('adminWikiBm25MinAppend')?.value, 'BM25 최소 추가', cfg.wiki.bm25MinAppend ?? 0, 0);
+    cfg.wiki.graphAppendTopN = ensurePositiveInt(document.getElementById('adminWikiGraphAppendTopN')?.value, '그래프 추가 상한', cfg.wiki.graphAppendTopN ?? 3, 0);
+    cfg.rag.graphContextMaxTokens = ensurePositiveInt(document.getElementById('adminGraphContextMaxTokens')?.value, '그래프 토큰 상한', cfg.rag.graphContextMaxTokens ?? 1200, 0);
+    if (cfg.wiki.bm25MinAppend > cfg.wiki.bm25AppendTopN) throw new Error('BM25 최소 추가는 추가 상한 이하여야 합니다.');
     cfg.wiki.ngramLimit = ensurePositiveInt(document.getElementById('adminWikiNgramLimit')?.value, 'n-gram candidate limit', 40);
     cfg.wiki.graphEnabled = Boolean(document.getElementById('adminWikiGraphEnabled')?.checked);
-    cfg.wiki.graphTotalLimit = ensurePositiveInt(document.getElementById('adminWikiGraphTotalLimit')?.value, 'Graph candidate limit', 60);
+    cfg.wiki.graphTotalLimit = ensurePositiveInt(document.getElementById('adminWikiGraphTotalLimit')?.value, 'Graph candidate limit', 10);
     cfg.wiki.rrfK = ensurePositiveInt(document.getElementById('adminWikiRrfK')?.value, 'RRF k', 60);
     cfg.wiki.annWeight = ensureRangeNumber(document.getElementById('adminWikiAnnWeight')?.value, 'ANN weight', 1, 0, 10);
     cfg.wiki.bm25Weight = ensureRangeNumber(document.getElementById('adminWikiBm25Weight')?.value, 'BM25 weight', 0.85, 0, 10);

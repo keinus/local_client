@@ -131,6 +131,16 @@ function main() {
   assert(!Object.prototype.hasOwnProperty.call(defaults.apiPaths, 'upstreamOpenWebUiV1ChatCompletionsPath'), 'Open WebUI v1 chat path should not exist in default apiPaths');
   assert(defaults.wiki.semanticLimit === 60, 'semantic candidate limit should default to 60');
   assert(defaults.wiki.annRefineFactor === 10, 'ANN refinement should default to 10');
+  assert(defaults.rag.docTopKDefault === 25 && defaults.rag.finalContextChunkCount === 25, 'RAG should have room for dense20 + BM25 2 + graph3');
+  assert(defaults.wiki.searchRankingMode === 'vector_first' && defaults.wiki.denseTopK === 20
+    && defaults.wiki.bm25AppendTopN === 2 && defaults.wiki.bm25MinAppend === 0
+    && defaults.wiki.graphAppendTopN === 3 && defaults.rag.graphContextMaxTokens === 1200, 'ordered union defaults');
+  expectInvalid(cfg => { cfg.wiki.searchRankingMode = 'unknown'; }, 'wiki.searchRankingMode');
+  for (const key of ['denseTopK', 'bm25AppendTopN', 'bm25MinAppend', 'graphAppendTopN']) {
+    for (const value of [-1, 1.5, 1001, '2']) expectInvalid(cfg => { cfg.wiki[key] = value; }, `wiki.${key}`);
+  }
+  expectInvalid(cfg => { cfg.wiki.bm25MinAppend = 6; }, 'wiki.bm25MinAppend');
+  for (const value of [-1, 1.5, 32001, '1200']) expectInvalid(cfg => { cfg.rag.graphContextMaxTokens = value; }, 'rag.graphContextMaxTokens');
   validateRuntimeConfig(baseConfig()); // Older configs can omit annRefineFactor.
   assert(defaults.upstream.fileWriteChunkingEnabled === true && defaults.upstream.fileWriteChunkMaxChars === 4000, 'file chunk defaults');
   for (const value of ['true', 1, null]) expectInvalid(cfg => { cfg.upstream.fileWriteChunkingEnabled = value; }, 'upstream.fileWriteChunkingEnabled');

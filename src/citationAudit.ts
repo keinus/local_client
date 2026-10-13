@@ -131,18 +131,19 @@ function auditCitations(answerMarkdown, options: any = {}) {
   const supportedUsedIds = usedIds.filter((id) => availableSet.has(id));
   const unsupportedIds = usedIds.filter((id) => !availableSet.has(id));
   const factualSentences = splitLikelyFactualSentences(answer);
-  const uncitedFactualSentences = factualSentences
-    .filter((sentence) => !extractBracketCitationIds(sentence).length)
-    .slice(0, 20);
+  const allUncitedFactualSentences = factualSentences
+    .filter((sentence) => !extractBracketCitationIds(sentence).length);
+  const uncitedFactualSentences = allUncitedFactualSentences.slice(0, 20);
+  const missingCitationCount = allUncitedFactualSentences.length;
   const factualSentenceCount = factualSentences.length;
-  const citedFactualSentenceCount = Math.max(0, factualSentenceCount - uncitedFactualSentences.length);
+  const citedFactualSentenceCount = Math.max(0, factualSentenceCount - missingCitationCount);
   const citationCoverage = factualSentenceCount > 0 ? citedFactualSentenceCount / factualSentenceCount : 1;
   const enabled = availableIds.length > 0 || usedIds.length > 0;
   const searchTimings = ragSearchTimingSummary(options);
 
   return {
     enabled,
-    ok: unsupportedIds.length === 0 && uncitedFactualSentences.length === 0,
+    ok: unsupportedIds.length === 0 && missingCitationCount === 0,
     availableCitationIds: availableIds,
     usedCitationIds: usedIds,
     supportedCitationIds: unique(supportedUsedIds),
@@ -150,10 +151,10 @@ function auditCitations(answerMarkdown, options: any = {}) {
     factualSentenceCount,
     citedFactualSentenceCount,
     uncitedFactualSentences,
-    missingCitationCount: uncitedFactualSentences.length,
+    missingCitationCount,
     citationCoverage,
     ragSearchTimings: searchTimings,
-    warningCount: unsupportedIds.length + uncitedFactualSentences.length
+    warningCount: unsupportedIds.length + missingCitationCount
   };
 }
 

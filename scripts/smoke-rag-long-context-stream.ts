@@ -117,6 +117,7 @@ async function startLongContextUpstream({ prefix, count, model }) {
     try {
       const body: any = await readJson(req);
       state.calls.push(body);
+      assert(Number(body.max_tokens ?? body.max_completion_tokens) <= 512, 'internal synthesis request must honor model output limit');
       if (body.stream !== true) {
         state.failures.push('long-context synthesis upstream calls must stream');
         res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });

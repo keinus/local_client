@@ -51,6 +51,9 @@ function wikiDocToDocHit(row, index) {
     preserve_line_breaks: true,
     match_offsets: matchOffsets,
     score,
+    score_kind: String(row?.search_score_kind || ''),
+    retrieval_order: Number(row?.search_order || 0),
+    retrieval_tier: String(row?.search_tier || ''),
     dense_rank: Number.isFinite(Number(rankDetails.ann ?? rankDetails.semantic)) ? Number(rankDetails.ann ?? rankDetails.semantic) : null,
     sparse_rank: Number.isFinite(Number(rankDetails.bm25 ?? rankDetails.ngram ?? rankDetails.exact ?? rankDetails.trigram))
       ? Number(rankDetails.bm25 ?? rankDetails.ngram ?? rankDetails.exact ?? rankDetails.trigram)
@@ -72,7 +75,7 @@ function mergeExternalDocHits(wikiDocHits, externalDocHits, safeDocTopK, ragConf
   const external = (Array.isArray(externalDocHits) ? externalDocHits : [])
     .filter((hit) => String(hit?.text || hit?.retrieval_text || '').trim())
     .slice(0, clampInt(ragConfig.mcpSearchMaxHits, 8, 1, 30));
-  const limit = clampInt(safeDocTopK, 20, 1, paginated ? MAX_PAGINATED_RAG_DOCS : 100);
+  const limit = clampInt(safeDocTopK, 25, 1, paginated ? MAX_PAGINATED_RAG_DOCS : 100);
   if (!external.length) return wiki.slice(0, limit);
 
   const externalQuota = wiki.length
@@ -98,7 +101,8 @@ function mergeExternalDocHits(wikiDocHits, externalDocHits, safeDocTopK, ragConf
   const combined = [];
   for (let rank = 0; rank < Math.max(selectedWiki.length, selectedExternal.length); rank += 1) {
     for (const hit of externalFirst ? [selectedExternal[rank], selectedWiki[rank]] : [selectedWiki[rank], selectedExternal[rank]]) {
-      if (hit) combined.push({ ...hit, score: 1 / (60 + combined.length + 1) });
+      if (hit) combined.push({ ...hit, score: 1 / (combined.length + 1), score_kind: 'retrieval_order',
+        retrieval_order: combined.length + 1, retrieval_tier: hit.retrieval_tier || 'mcp' });
     }
   }
   return combined;
@@ -261,12 +265,12 @@ async function buildRagResult(inputPayload, options: any = {}) {
   const queryForRetrieval = String(payload.queryForRetrieval || '');
   // Bulk retrieval is opt-in and never increases the automatic Chat context.
   const paginated = payload.retrievalOnly === true && payload.paginatedRetrieval === true;
-  const safeDocTopK = clampInt(payload.safeDocTopK || 20, 20, 1, paginated ? MAX_PAGINATED_RAG_DOCS : 100);
+  const safeDocTopK = clampInt(payload.safeDocTopK || payload.ragConfig?.docTopKDefault || 25, 25, 1, paginated ? MAX_PAGINATED_RAG_DOCS : 100);
   const messages = Array.isArray(payload.messages) ? payload.messages : [];
   const ragConfig = payload.ragConfig && typeof payload.ragConfig === 'object' ? payload.ragConfig : {};
   const contextRagConfig = {
     ...ragConfig,
-    finalContextChunkCount: Math.max(1, Math.min(100, Math.floor(safeDocTopK || 20)))
+    finalContextChunkCount: Math.max(1, Math.min(100, Math.floor(safeDocTopK || 25)))
   };
   const hasWikiConfig = payload.wikiConfig && typeof payload.wikiConfig === 'object';
   const wikiConfig = {
@@ -353,7 +357,8 @@ async function buildRagResult(inputPayload, options: any = {}) {
   timings.search_graph_ms = Number(searchTimings.graph_ms || 0);
   timings.search_seed_rrf_ms = Number(searchTimings.seed_rrf_ms || 0);
   timings.search_final_rrf_ms = Number(searchTimings.final_rrf_ms || searchTimings.ranking_ms || 0);
-  timings.search_ranking_ms = timings.search_final_rrf_ms;
+  timings.search_selection_ms = Number(searchTimings.selection_ms || 0);
+  timings.search_ranking_ms = Number(searchTimings.ranking_ms ?? timings.search_final_rrf_ms);
   timings.search_head_validate_ms = Number(searchTimings.head_validate_ms || 0);
   timings.search_fetch_ms = Number(searchTimings.fetch_ms || 0);
   timings.search_backend = String(searchDebug?.backend || '');
@@ -361,6 +366,11 @@ async function buildRagResult(inputPayload, options: any = {}) {
   const wikiDocHits = wikiRows.map(wikiDocToDocHit).filter((hit) => hit.text);
   const externalDocHits = Array.isArray(externalPayload.externalDocHits) ? externalPayload.externalDocHits : [];
   const docHits = mergeExternalDocHits(wikiDocHits, externalDocHits, safeDocTopK, ragConfig, queryForRetrieval, paginated);
+  const selectedSources = new Set(docHits.map(hit => hit.source_uri));
+  const searchSelection = { ...(searchDebug?.selection || {}),
+    omittedByMcpQuota: wikiDocHits.filter(hit => !selectedSources.has(hit.source_uri))
+      .map(hit => ({ source_uri: hit.source_uri, tier: hit.retrieval_tier, reason: 'mcp_source_quota' }))
+  };
   const mcpSearchTrace = externalPayload.mcpSearchTrace && typeof externalPayload.mcpSearchTrace === 'object'
     ? externalPayload.mcpSearchTrace
     : {};
@@ -395,6 +405,7 @@ async function buildRagResult(inputPayload, options: any = {}) {
         search_candidate_limit: traceBase.searchCandidateLimit,
         search_candidate_counts: traceBase.searchCandidateCounts,
         search_source_warnings: searchDebug?.sourceWarnings || [],
+        search_selection: searchSelection,
         retrieval_partial: Boolean(searchDebug?.sourceWarnings?.length || mcpSearchTrace.error_count
           || mcpSearchTrace.servers?.some((server) => server.airgap?.partial || server.airgap?.timed_out)),
         mcp_search: mcpSearchTrace,
@@ -475,6 +486,7 @@ async function buildRagResult(inputPayload, options: any = {}) {
       search_candidate_limit: Number(searchDebug?.candidateLimit || 0),
       search_candidate_counts: traceBase.searchCandidateCounts,
       search_source_warnings: searchDebug?.sourceWarnings || [],
+      search_selection: searchSelection,
       retrieval_partial: Boolean(searchDebug?.sourceWarnings?.length || mcpSearchTrace.error_count
         || mcpSearchTrace.servers?.some((server) => server.airgap?.partial || server.airgap?.timed_out)),
       mcp_search: mcpSearchTrace,

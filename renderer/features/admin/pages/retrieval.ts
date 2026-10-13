@@ -41,8 +41,8 @@ function createAdminRetrievalPage({ state, configHelpers, jobsView }) {
             <span class="admin-setting-label"><strong>통합 근거 Top-K</strong><small>최종 context에 넣을 Wiki와 MCP 근거 수입니다.</small></span>
             <span class="admin-setting-control">
               <span class="admin-aligned-range-control">
-                <input id="adminDocTopKDefaultRange" type="range" min="1" max="50" step="1" value="20" />
-                <input id="adminDocTopKDefault" type="number" min="1" max="50" value="20" aria-describedby="adminDocTopKDefaultHint" />
+                <input id="adminDocTopKDefaultRange" type="range" min="1" max="50" step="1" value="25" />
+                <input id="adminDocTopKDefault" type="number" min="1" max="50" value="25" aria-describedby="adminDocTopKDefaultHint" />
               </span>
               <span id="adminDocTopKDefaultHint" class="admin-field-hint"></span>
             </span>
@@ -89,8 +89,14 @@ function createAdminRetrievalPage({ state, configHelpers, jobsView }) {
           <label class="admin-setting-row" data-admin-setting-id="adminWikiAnnLimit"><span class="admin-setting-label"><strong>ANN candidates</strong><small>벡터 검색 후보 수입니다.</small></span><span class="admin-setting-control"><input id="adminWikiAnnLimit" type="number" min="1" max="1000" value="60" /></span></label>
           <label class="admin-setting-row" data-admin-setting-id="adminWikiBm25Limit"><span class="admin-setting-label"><strong>BM25 candidates</strong><small>단어 기반 FTS 후보 수입니다.</small></span><span class="admin-setting-control"><input id="adminWikiBm25Limit" type="number" min="1" max="1000" value="40" /></span></label>
           <label class="admin-setting-row" data-admin-setting-id="adminWikiNgramLimit"><span class="admin-setting-label"><strong>n-gram candidates</strong><small>부분어·식별자 검색 후보 수입니다.</small></span><span class="admin-setting-control"><input id="adminWikiNgramLimit" type="number" min="1" max="1000" value="40" /></span></label>
-          <label class="admin-setting-row admin-switch-setting-row" data-admin-setting-id="adminWikiGraphEnabled"><span class="admin-setting-label"><strong>Graph expansion</strong><small>링크·공통 근거·태그 관계로 후보를 확장합니다.</small></span><span class="admin-setting-control"><input id="adminWikiGraphEnabled" class="toggle-switch" type="checkbox" /></span></label>
-          <label class="admin-setting-row" data-admin-setting-id="adminWikiGraphTotalLimit"><span class="admin-setting-label"><strong>Graph candidates</strong><small>그래프 확장 후보의 상한입니다.</small></span><span class="admin-setting-control"><input id="adminWikiGraphTotalLimit" type="number" min="1" max="1000" value="60" /></span></label>
+          <label class="admin-setting-row" data-admin-setting-id="adminWikiSearchRankingMode"><span class="admin-setting-label"><strong>검색 순서</strong><small>벡터 20개 뒤에 중복 없는 BM25 최대 2개와 그래프 최대 3개를 추가합니다.</small></span><span class="admin-setting-control"><select id="adminWikiSearchRankingMode"><option value="vector_first">벡터 우선 + BM25 + 그래프</option><option value="weighted_rrf">기존 RRF (비교용)</option></select></span></label>
+          <label class="admin-setting-row" data-admin-setting-id="adminWikiDenseTopK"><span class="admin-setting-label"><strong>벡터 우선 수</strong><small>기본 벡터 문서 수입니다. 큰 Top K 요청은 벡터 몫을 늘립니다.</small></span><span class="admin-setting-control"><input id="adminWikiDenseTopK" type="number" min="1" max="1000" value="20" /></span></label>
+          <label class="admin-setting-row" data-admin-setting-id="adminWikiBm25AppendTopN"><span class="admin-setting-label"><strong>BM25 추가 상한</strong><small>벡터 결과 뒤에 추가할 중복 없는 문서 수입니다.</small></span><span class="admin-setting-control"><input id="adminWikiBm25AppendTopN" type="number" min="0" max="1000" value="2" /></span></label>
+          <label class="admin-setting-row" data-admin-setting-id="adminWikiBm25MinAppend"><span class="admin-setting-label"><strong>BM25 최소 추가</strong><small>자리가 부족하면 벡터 뒤쪽 자리를 양보합니다. 후보 부족·문맥 한도에서는 이보다 적을 수 있습니다.</small></span><span class="admin-setting-control"><input id="adminWikiBm25MinAppend" type="number" min="0" max="1000" value="0" /></span></label>
+          <label class="admin-setting-row admin-switch-setting-row" data-admin-setting-id="adminWikiGraphEnabled"><span class="admin-setting-label"><strong>Graph expansion</strong><small>벡터 상위 문서의 직접 링크를 1단계 따라갑니다. 문서당 관련 청크 1개를 사용하며 후보가 없으면 추가하지 않습니다.</small></span><span class="admin-setting-control"><input id="adminWikiGraphEnabled" class="toggle-switch" type="checkbox" /></span></label>
+          <label class="admin-setting-row" data-admin-setting-id="adminWikiGraphAppendTopN"><span class="admin-setting-label"><strong>그래프 추가 상한</strong><small>벡터·BM25 결과와 중복되지 않는 연결 문서 수입니다.</small></span><span class="admin-setting-control"><input id="adminWikiGraphAppendTopN" type="number" min="0" max="1000" value="3" /></span></label>
+          <label class="admin-setting-row" data-admin-setting-id="adminGraphContextMaxTokens"><span class="admin-setting-label"><strong>그래프 토큰 상한</strong><small>출처 표시를 포함한 그래프 근거 전체의 추정 토큰 상한입니다. 모델 문맥이 부족하면 더 줄어듭니다.</small></span><span class="admin-setting-control"><input id="adminGraphContextMaxTokens" type="number" min="0" max="32000" value="1200" /></span></label>
+          <label class="admin-setting-row" data-admin-setting-id="adminWikiGraphTotalLimit"><span class="admin-setting-label"><strong>Graph candidates</strong><small>최종 선택 전에 확인할 그래프 후보의 상한입니다.</small></span><span class="admin-setting-control"><input id="adminWikiGraphTotalLimit" type="number" min="1" max="1000" value="10" /></span></label>
           <label class="admin-setting-row" data-admin-setting-id="adminWikiSemanticScoreThreshold">
             <span class="admin-setting-label"><strong>Score cutoff</strong><small id="adminWikiSemanticScoreThresholdHint">낮을수록 더 많은 후보를 포함합니다.</small></span>
             <span class="admin-setting-control"><input id="adminWikiSemanticScoreThreshold" type="number" min="0" max="1" step="0.01" value="0.7" aria-describedby="adminWikiSemanticScoreThresholdHint" /></span>
@@ -137,7 +143,7 @@ function createAdminRetrievalPage({ state, configHelpers, jobsView }) {
             <span class="admin-setting-label"><strong>Embedding cache</strong><small>동일 chunk 벡터를 LanceDB에서 재사용합니다.</small></span>
             <span class="admin-setting-control"><input id="adminWikiEmbeddingCacheEnabled" class="toggle-switch" type="checkbox" /></span>
           </label>
-          <label class="admin-setting-row" data-admin-setting-id="adminWikiRrfK"><span class="admin-setting-label"><strong>RRF k</strong><small>채널 순위를 결합할 때 사용하는 완화 상수입니다.</small></span><span class="admin-setting-control"><input id="adminWikiRrfK" type="number" min="1" max="1000" value="60" /></span></label>
+          <label class="admin-setting-row" data-admin-setting-id="adminWikiRrfK"><span class="admin-setting-label"><strong>RRF k (비교용)</strong><small>이 값과 아래 weight는 기존 RRF 검색 순서에서만 적용됩니다.</small></span><span class="admin-setting-control"><input id="adminWikiRrfK" type="number" min="1" max="1000" value="60" /></span></label>
           <label class="admin-setting-row" data-admin-setting-id="adminWikiAnnWeight"><span class="admin-setting-label"><strong>ANN weight</strong></span><span class="admin-setting-control"><input id="adminWikiAnnWeight" type="number" min="0" max="10" step="0.05" value="1" /></span></label>
           <label class="admin-setting-row" data-admin-setting-id="adminWikiBm25Weight"><span class="admin-setting-label"><strong>BM25 weight</strong></span><span class="admin-setting-control"><input id="adminWikiBm25Weight" type="number" min="0" max="10" step="0.05" value="0.85" /></span></label>
           <label class="admin-setting-row" data-admin-setting-id="adminWikiNgramWeight"><span class="admin-setting-label"><strong>n-gram weight</strong></span><span class="admin-setting-control"><input id="adminWikiNgramWeight" type="number" min="0" max="10" step="0.05" value="0.7" /></span></label>
@@ -156,7 +162,7 @@ function createAdminRetrievalPage({ state, configHelpers, jobsView }) {
             <header class="admin-page-heading">
               <p class="eyebrow">CONFIGURATION</p>
               <h1 id="admin-retrieval-page-title">검색·근거</h1>
-              <p>LanceDB ANN·BM25·n-gram·graph 채널과 weighted RRF, 문맥 예산을 관리합니다.</p>
+              <p>벡터 우선 검색과 BM25 추가, 검색 채널과 문맥 예산을 관리합니다.</p>
             </header>
             ${retrievalSettingsHtml()}
             ${retrievalAdvancedHtml()}
@@ -170,7 +176,7 @@ function createAdminRetrievalPage({ state, configHelpers, jobsView }) {
     const docTopK = syncAdminRangePair('adminDocTopKDefault', 'adminDocTopKDefaultRange', {
       min: 1,
       max: 50,
-      fallback: 20
+      fallback: 25
     });
     const contextInput = document.getElementById('adminContextWindowTokens');
     const contextTokens = Number(contextInput?.value || 0);

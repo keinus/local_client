@@ -14,8 +14,8 @@ function normalizeDesktopChatRequest(body, defaults: any = {}) {
     ragEnabled: typeof rag.enabled === 'boolean' ? rag.enabled : defaults.ragEnabled !== false,
     attachmentCount: Array.isArray(metadata.attachments) ? metadata.attachments.length : 0
   });
-  const rawTopK = Number(rag.doc_top_k ?? defaults.docTopK ?? 20);
-  const docTopK = Number.isFinite(rawTopK) && rawTopK >= 1 ? Math.min(50, Math.floor(rawTopK)) : 20;
+  const rawTopK = Number(rag.doc_top_k ?? defaults.docTopK ?? 25);
+  const docTopK = Number.isFinite(rawTopK) && rawTopK >= 1 ? Math.min(50, Math.floor(rawTopK)) : 25;
   return {
     ...body,
     metadata: {

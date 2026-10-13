@@ -17,7 +17,7 @@ function fitAgenticRagMessages(context, messages, options: any = {}, tools = [],
       ...(maxTokens != null ? { max_tokens: maxTokens } : {}) },
     docHits: context.docHits,
     modelProfile: contextTokens > 0 ? { ...profile, limit: { ...profile.limit, context: contextTokens }, contextWindow: contextTokens } : profile,
-    ragConfig: { ...options.ragConfig, finalContextChunkCount: context.trace?.requested_top_k || 20 },
+    ragConfig: { ...options.ragConfig, finalContextChunkCount: context.trace?.requested_top_k || 25 },
     trace: context.trace || {},
     fitsBody: contextTokens > 0 ? (body) => {
       const request = buildToolRequest({ ...params, runtime, profile,

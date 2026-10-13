@@ -24,7 +24,7 @@ function createRendererState(options: any = {}) {
     adminModelOptionsSourceUrl: '',
     ragEnabled: true,
     agenticEnabled: false,
-    docTopK: 20,
+    docTopK: 25,
     stream: true,
     threads: [],
     messages: [],

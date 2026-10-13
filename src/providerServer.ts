@@ -134,7 +134,7 @@ function resolveKbSelection(reqHeaders, metadata, defaults) {
 function resolveTopK(ragMetadata, defaults) {
   const docTopKRaw = Number(ragMetadata?.doc_top_k);
   const docTopK =
-    Number.isFinite(docTopKRaw) && docTopKRaw > 0 ? docTopKRaw : Number((defaults && defaults.docTopKDefault) || 20);
+    Number.isFinite(docTopKRaw) && docTopKRaw > 0 ? docTopKRaw : Number((defaults && defaults.docTopKDefault) || 25);
   return {
     safeDocTopK: Math.max(1, Math.min(docTopK, MAX_RAG_DOC_TOP_K))
   };
@@ -2363,6 +2363,9 @@ async function completeLongContextRagSynthesis({
   apiPaths = null
 }) {
   const opts = longContextSynthesisOptions(ragConfig, body?.metadata);
+  const outputLimit = Number(modelProfile?.limit?.output);
+  const synthesisMaxTokens = (requested) => Number.isFinite(outputLimit) && outputLimit > 0
+    ? Math.min(requested, Math.floor(outputLimit)) : requested;
   const originalMessages = Array.isArray(body?.messages) ? body.messages : [];
   const groups = chunkRows(docHits, opts.groupSize);
   const partials = [];
@@ -2381,7 +2384,7 @@ async function completeLongContextRagSynthesis({
         ...(body.temperature != null ? { temperature: body.temperature } : {}),
         ...(body.top_p != null ? { top_p: body.top_p } : {}),
         ...(body.stop != null ? { stop: body.stop } : {})
-      }, opts.groupMaxTokens);
+      }, synthesisMaxTokens(opts.groupMaxTokens));
       const groupResult = await completeNonStreamWithContinuation({
         baseUrl,
         token,
@@ -2417,7 +2420,7 @@ async function completeLongContextRagSynthesis({
     ...(body.temperature != null ? { temperature: body.temperature } : {}),
     ...(body.top_p != null ? { top_p: body.top_p } : {}),
     ...(body.stop != null ? { stop: body.stop } : {})
-  }, opts.finalMaxTokens);
+  }, synthesisMaxTokens(opts.finalMaxTokens));
   const finalOptions = {
     baseUrl,
     token,
@@ -2731,7 +2734,7 @@ function startProviderServer(options) {
         contextDocsMaxChars: Number(config?.rag?.contextDocsMaxChars || 52000)
       },
       ragDefaults: {
-        docTopKDefault: Number(config?.rag?.docTopKDefault || 20)
+        docTopKDefault: Number(config?.rag?.docTopKDefault || 25)
       },
       ragConfig: config?.rag || {},
       agenticConfig: config?.agentic || {},

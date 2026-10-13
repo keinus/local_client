@@ -368,7 +368,7 @@ function checkController() {
     'isChatAbortError', 'cancelActiveChat', 'handleChatStream', 'sendChat',
     'loadPromptResources'
   ], 'controller API changed');
-  assert(controller.sessionPresets.balanced.docTopK === 20, 'balanced preset changed');
+  assert(controller.sessionPresets.balanced.docTopK === 25, 'balanced preset must allow dense20 plus BM25 additions');
   assert(controller.sessionPresetLabels.deep === '넓게 · 30개', 'preset label changed');
   assert(/^thread-/.test(controller.createNewThreadId()), 'thread id format changed');
 }

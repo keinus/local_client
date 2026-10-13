@@ -103,6 +103,12 @@ function checkConfigFormConstruction() {
     'adminWikiSemanticSearchEnabled',
     'adminWikiAnnLimit',
     'adminWikiBm25Limit',
+    'adminWikiSearchRankingMode',
+    'adminWikiDenseTopK',
+    'adminWikiBm25AppendTopN',
+    'adminWikiBm25MinAppend',
+    'adminWikiGraphAppendTopN',
+    'adminGraphContextMaxTokens',
     'adminWikiNgramLimit',
     'adminWikiGraphEnabled',
     'adminWikiGraphTotalLimit',
@@ -204,7 +210,8 @@ function checkConfigFormConstruction() {
       contextMaxCharsTotal: 70000,
       contextDocsMaxChars: 50000,
       upstreamMaxBytes: 131072,
-      reversePacking: false
+      reversePacking: false,
+      graphContextMaxTokens: 1200
     },
     upstream: {
       fileWriteChunkingEnabled: false,
@@ -228,6 +235,11 @@ function checkConfigFormConstruction() {
       annEnabled: true,
       annLimit: 60,
       bm25Limit: 40,
+      searchRankingMode: 'vector_first',
+      denseTopK: 20,
+      bm25AppendTopN: 5,
+      bm25MinAppend: 0,
+      graphAppendTopN: 3,
       ngramLimit: 40,
       graphEnabled: true,
       graphTotalLimit: 60,
@@ -345,6 +357,20 @@ function checkConfigFormConstruction() {
   }), 'Admin model catalog request changed');
   const roundTrip = form.readConfigForm();
   assert(JSON.stringify(roundTrip) === JSON.stringify(savedConfig), `Admin config round trip changed: ${JSON.stringify(roundTrip)}`);
+  elements.adminWikiBm25MinAppend.value = '2';
+  form.trackConfigField(elements.adminWikiBm25MinAppend);
+  assert(form.readConfigForm().wiki.bm25MinAppend === 2, 'BM25 minimum must save');
+  assert(draftState.isDirty('adminWikiBm25MinAppend'), 'BM25 minimum edit must be tracked');
+  elements.adminWikiGraphAppendTopN.value = '1';
+  elements.adminGraphContextMaxTokens.value = '600';
+  form.trackConfigField(elements.adminWikiGraphAppendTopN);
+  form.trackConfigField(elements.adminGraphContextMaxTokens);
+  assert(form.readConfigForm().wiki.graphAppendTopN === 1 && form.readConfigForm().rag.graphContextMaxTokens === 600,
+    'independent graph document/token limits must save');
+  elements.adminWikiBm25MinAppend.value = '6';
+  assertThrows(() => form.readConfigForm(), 'BM25 최소 추가는 추가 상한 이하여야 합니다.');
+  form.resetConfigDraft();
+  assert(elements.adminWikiBm25MinAppend.value === '0', 'reset must restore BM25 minimum');
   assert(elements.adminFileWriteChunkMaxChars.disabled === true, 'chunk limit should be disabled when off');
   elements.adminFileWriteChunkingEnabled.checked = true;
   form.trackConfigField(elements.adminFileWriteChunkingEnabled);
@@ -1172,7 +1198,7 @@ function checkAdminSettingsSearchAndDraft() {
     'ADMIN_SETTING_FIELDS', 'adminSettingById', 'groupAdminSearchResults',
     'searchAdminSettings'
   ], 'Admin search exports changed');
-  assert(searchModule.ADMIN_SETTING_FIELDS.length === 55, 'tracked Admin field count changed');
+  assert(searchModule.ADMIN_SETTING_FIELDS.length === 61, 'tracked Admin field count changed');
   assert(
     searchModule.searchAdminSettings('timeout').map((row) => row.id).includes('adminUpstreamTimeoutMs'),
     'timeout search missing connection setting'
@@ -1320,7 +1346,8 @@ function checkAdminRetrievalAndOperationsPages() {
   ]) {
     assert(!retrievalHtml.includes(`id="${legacyId}"`), `legacy retrieval control remains: ${legacyId}`);
   }
-  assert(/weighted RRF/i.test(retrievalHtml), 'retrieval page should describe weighted RRF ranking');
+  assert(retrievalHtml.includes('벡터 우선') && retrievalHtml.includes('BM25 최소 추가'), 'retrieval page should describe vector-first selection and BM25 minimum');
+  assert(retrievalHtml.includes('id="adminWikiGraphAppendTopN"') && retrievalHtml.includes('id="adminGraphContextMaxTokens"'), 'graph controls missing');
   assert(!/rerank/i.test(retrievalHtml), 'retrieval page should not describe reranking');
   assert(!retrievalHtml.includes('id="adminFullRebuildVectorIndexBtn"'), 'maintenance leaked into retrieval');
 

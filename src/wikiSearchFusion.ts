@@ -85,6 +85,7 @@ function fuseWikiSearchCandidates(candidates, config: any = {}) {
         search_rank_details: ranks,
         fusion_score: fusionScore,
         search_score: fusionScore,
+        search_score_kind: 'rank_fusion',
         search_fusion_details: { semantic, lexical, graph }
       };
     })
@@ -160,6 +161,7 @@ function groupWikiChunkCandidatesByDoc(rows, channel, limit = 100) {
         heading: String(row?.heading || ''),
         raw_score: Number(row?.raw_score ?? row?._score ?? row?._distance ?? 0),
         rank,
+        source_ranks: { [channelName]: rank },
         sources: [channelName]
       });
     }
@@ -175,7 +177,7 @@ function groupWikiChunkCandidatesByDoc(rows, channel, limit = 100) {
     .map((row, index) => ({ ...row, channel_rank: index + 1 }));
 }
 
-function mergeWikiMatchedChunks(current, incoming, maxChunksPerDoc) {
+function mergeWikiMatchedChunks(current, incoming, maxChunksPerDoc, preferredChannel = '') {
   const byId = new Map();
   for (const chunk of [...(Array.isArray(current) ? current : []), ...(Array.isArray(incoming) ? incoming : [])]) {
     const chunkId = String(chunk?.chunk_id || '').trim();
@@ -189,10 +191,14 @@ function mergeWikiMatchedChunks(current, incoming, maxChunksPerDoc) {
       continue;
     }
     existing.rank = Math.min(Number(existing.rank || Number.MAX_SAFE_INTEGER), Number(chunk.rank || Number.MAX_SAFE_INTEGER));
+    existing.source_ranks = { ...existing.source_ranks, ...chunk.source_ranks };
     existing.sources = [...new Set([...(existing.sources || []), ...(chunk.sources || [])].map(String))];
   }
   return Array.from(byId.values())
     .sort((left, right) =>
+      (preferredChannel ? Number(right.sources.includes(preferredChannel)) - Number(left.sources.includes(preferredChannel)) : 0) ||
+      (preferredChannel && left.sources.includes(preferredChannel) && right.sources.includes(preferredChannel)
+        ? Number(left.source_ranks?.[preferredChannel] || left.rank) - Number(right.source_ranks?.[preferredChannel] || right.rank) : 0) ||
       Number(left.rank || 0) - Number(right.rank || 0) ||
       Number(left.chunk_index || 0) - Number(right.chunk_index || 0) ||
       binaryCompare(left.chunk_id, right.chunk_id)
@@ -222,7 +228,12 @@ function mergeWikiDocumentCandidates(channelGroups, config: any = {}) {
         : rank;
       existing.search_raw_scores[channel] = Number(row?.raw_score ?? row?._score ?? row?._distance ?? 0);
       if (!existing.search_sources.includes(channel)) existing.search_sources.push(channel);
-      existing.matched_chunks = mergeWikiMatchedChunks(existing.matched_chunks, row?.matched_chunks, cfg.maxChunksPerDoc);
+      // Defer the final evidence quota until the document's selected channel
+      // is known; a BM25 supplement needs its lexical evidence, not ANN rank40.
+      existing.matched_chunks = mergeWikiMatchedChunks(existing.matched_chunks, row?.matched_chunks,
+        cfg.maxChunksPerDoc * (config.searchRankingMode === 'vector_first' ? 5 : 1),
+        config.searchRankingMode === 'vector_first' ? 'ann' : '');
+      if (channel === 'ann') existing.semantic_relevance = Number(row.semantic_relevance || 0);
       for (const key of ['path', 'title', 'summary', 'layer', 'status', 'freshness_status', 'doc_type', 'type', 'tags', 'tags_text', 'revision']) {
         if ((existing[key] == null || existing[key] === '') && row?.[key] != null) existing[key] = row[key];
       }
@@ -257,6 +268,7 @@ function rankWikiCandidatesByWeightedRrf(candidates, config: any = {}) {
         search_rank_details: ranks,
         fusion_score: score,
         search_score: score,
+        search_score_kind: 'rank_fusion',
         search_fusion_details: details
       };
     })
@@ -269,6 +281,90 @@ function rankWikiCandidatesByWeightedRrf(candidates, config: any = {}) {
         binaryCompare(left.path, right.path) ||
         binaryCompare(left.doc_id || left.id, right.doc_id || right.id);
     });
+}
+
+// An ordered union, not a sum of incomparable engine scores. Call this after
+// current-head validation so deleted/stale candidates cannot consume quotas.
+function selectWikiCandidatesVectorFirst(candidates, config: any = {}) {
+  const integer = (value, fallback, min, max) => {
+    const number = Number(value ?? fallback);
+    return Number.isFinite(number) ? Math.max(min, Math.min(max, Math.floor(number))) : fallback;
+  };
+  const limit = integer(config.limit, 25, 1, 1000);
+  const appendLimit = integer(config.bm25AppendTopN, 2, 0, 1000);
+  const graphLimit = integer(config.graphAppendTopN, 3, 0, 1000);
+  const minimum = Math.min(appendLimit, integer(config.bm25MinAppend, 0, 0, 1000));
+  const rows = Array.isArray(candidates) ? candidates : [];
+  const id = row => String(row.doc_id || row.id || '');
+  const channel = name => rows.filter(row => Number(row.search_rank_details?.[name]) > 0)
+    .sort((a, b) => Number(a.search_rank_details[name]) - Number(b.search_rank_details[name])
+      || binaryCompare(a.path, b.path) || binaryCompare(id(a), id(b)));
+  const dense = channel('ann');
+  const bm25 = channel('bm25');
+  // Keep independent supplement slots even when graph is disabled or empty.
+  // Only requests larger than the configured union grow the vector allocation.
+  const denseTarget = Math.min(dense.length, limit, Math.max(integer(config.denseTopK, 20, 1, 1000), limit - appendLimit - graphLimit));
+  let selectedDense = dense.slice(0, denseTarget);
+  const uniqueBm25 = selected => {
+    const ids = new Set(selected.map(id));
+    return bm25.filter(row => !ids.has(id(row)));
+  };
+  // Reserve only for genuinely additional candidates. Do not manufacture
+  // novelty by removing a dense document merely to relabel it as BM25.
+  // Spare capacity (e.g. dense20 at cap25) must never reduce the dense prefix.
+  const maxDrop = uniqueBm25(selectedDense).length
+    ? Math.min(denseTarget, Math.max(0, minimum - (limit - denseTarget))) : 0;
+  const achievable = selected => Math.min(minimum, uniqueBm25(selected).length, limit - selected.length);
+  for (let drop = 1; drop <= maxDrop && achievable(selectedDense) < minimum; drop += 1) {
+    const trial = dense.slice(0, denseTarget - drop);
+    if (achievable(trial) > achievable(selectedDense)) selectedDense = trial;
+  }
+  const selected = [];
+  const seen = new Set();
+  const append = (items, tier, maxCount) => {
+    let added = 0;
+    for (const row of items) {
+      if (selected.length >= limit || added >= maxCount) break;
+      if (!id(row) || seen.has(id(row))) continue;
+      seen.add(id(row));
+      selected.push({ ...row, search_tier: tier });
+      added += 1;
+    }
+    return added;
+  };
+  append(selectedDense, 'dense', selectedDense.length);
+  const bm25Added = append(bm25, dense.length ? 'bm25_append' : 'bm25_fallback', dense.length ? appendLimit : limit);
+  // Metadata matching is a fallback when semantic retrieval has no candidates.
+  // It never votes a weak lexical match above an accepted vector result.
+  if (!dense.length && config.lexicalFallback !== false) {
+    append(channel('exact'), 'exact_fallback', limit);
+    append(channel('ngram'), 'ngram_fallback', limit);
+  }
+  const graphAdded = config.includeGraph === true ? append(channel('graph'), 'graph_expand', graphLimit) : 0;
+  const hits = selected.map((row, index) => ({ ...row,
+    matched_chunks: mergeWikiMatchedChunks(row.matched_chunks, [], row.search_tier === 'graph_expand' ? 1 : normalizeFusionConfig(config).maxChunksPerDoc,
+      row.search_tier === 'dense' ? 'ann' : row.search_tier.startsWith('bm25') ? 'bm25' : 'graph'),
+    search_order: index + 1,
+    search_score: 1 / (index + 1),
+    search_score_kind: 'retrieval_order',
+    search_fusion_details: { tier: row.search_tier }
+  }));
+  const denseIds = new Set(selectedDense.map(id));
+  return { hits, trace: {
+    mode: 'vector_first', limit, denseTarget, denseSelected: selectedDense.length,
+    bm25AppendTopN: appendLimit, bm25MinAppend: minimum,
+    graphAppendTopN: graphLimit, graphAdded,
+    bm25Added, bm25UniqueAvailable: uniqueBm25(selectedDense).length,
+    bm25DuplicatesMerged: bm25.filter(row => denseIds.has(id(row))).length,
+    denseReservedForBm25: denseTarget - selectedDense.length,
+    bm25MinimumShortfall: Math.max(0, minimum - bm25Added),
+    fallback: !dense.length,
+    omitted: rows.filter(row => !seen.has(id(row))).map(row => ({
+      id: id(row), reason: row.search_rank_details?.ann ? 'dense_limit'
+        : row.search_rank_details?.bm25 ? 'bm25_append_limit'
+          : row.search_rank_details?.graph ? 'graph_append_limit_or_disabled' : 'supplement_disabled_or_limit'
+    }))
+  } };
 }
 
 function rankWikiSearchCandidatesSemanticFirst(candidates) {
@@ -315,5 +411,6 @@ module.exports = {
   groupWikiChunkCandidatesByDoc,
   mergeWikiDocumentCandidates,
   rankWikiCandidatesByWeightedRrf,
+  selectWikiCandidatesVectorFirst,
   rankWikiSearchCandidatesSemanticFirst
 };
