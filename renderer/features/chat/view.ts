@@ -145,7 +145,7 @@ function createChatView({
   function restoreWorkspaceDraft({ focus = false } = {}) {
     const prompt = workspacePromptElement();
     if (!prompt) return;
-    const draft = composerState.getDraft();
+    const draft = { ...composerState.getDraft() };
     const threadView = composerState.getThreadView();
     if (prompt.dataset.threadId !== state.threadId) workspaceThreadScrollRestoreId = state.threadId;
     state.workspaceChatScrollTop = threadView.conversationScrollTop;
@@ -356,6 +356,11 @@ function createChatView({
     const prompt = workspacePromptElement();
     const maxHeight = workspacePromptMaxHeight();
     if (!prompt) return;
+    if (typeof prompt.resizeTo === 'function') {
+      prompt.resizeTo(maxHeight, 64, state.chatComposerExpanded);
+      composerLayoutSignature = workspaceComposerLayoutSignature();
+      return;
+    }
     const savedScroll = prompt.scrollTop;
     prompt.style.setProperty('--workspace-prompt-max-height', `${maxHeight}px`);
     const promptLength = typeof prompt.textLength === 'number'
@@ -1193,7 +1198,7 @@ function createChatView({
                 <div class="composer-field">
                   <label for="chatPrompt" id="workspaceComposerLabel" class="composer-label">질문</label>
                   <div id="chatAttachmentPreview" class="chat-attachment-preview hidden"></div><div id="chatAttachmentPanel" class="chat-attachment-panel" aria-label="첨부 파일 전체" hidden><button type="button" data-chat-attachments-toggle>닫기</button></div><span id="chatAttachmentAnnounce" class="chat-sr-only" aria-live="polite"></span>
-                  <textarea id="chatPrompt" rows="1" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="질문을 입력하세요" aria-description="Enter로 전송, Shift+Enter로 줄바꿈"></textarea>
+                  <pa-prompt-editor id="chatPrompt" tabindex="0" aria-label="질문" placeholder="질문을 입력하세요" aria-description="Enter로 전송, Shift+Enter로 줄바꿈"></pa-prompt-editor>
                 </div>
                 <div id="chatSystemMessage" class="notice neutral" role="status" aria-live="polite" hidden></div>
                 <div class="composer-footer">

@@ -82,11 +82,8 @@ function createAgenticSlashPicker({ state, getAppApi, commandOptions, capturePro
     close();
     prompt.focus({ preventScroll: true });
     prompt.setSelectionRange(token.start, token.end);
-    // Chromium's editing command keeps completion in the textarea's native Undo history.
-    if (!document.execCommand('insertText', false, insert)) {
-      prompt.setRangeText(insert, token.start, token.end, 'end');
-      prompt.dispatchEvent(new Event('input', { bubbles: true }));
-    }
+    // Use the document editor's transaction so completion remains undoable.
+    prompt.setRangeText(insert, token.start, token.end, 'end');
     const cursor = token.start + insert.length + (/^\s/.test(suffix) ? 1 : 0);
     prompt.setSelectionRange(cursor, cursor);
     state.agenticTaskDraft = prompt.value;

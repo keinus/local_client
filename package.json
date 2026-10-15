@@ -306,6 +306,7 @@
     "ajv-formats": "3.0.1",
     "apache-arrow": "^18.1.0",
     "better-sqlite3": "^12.11.1",
+    "codemirror": "5.65.21",
     "dompurify": "^3.4.11",
     "js-yaml": "4.3.0",
     "mammoth": "1.12.2",

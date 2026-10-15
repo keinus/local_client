@@ -432,14 +432,14 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       if (state.agenticRunning) return;
       actions.startRun();
     }
-  });
+  }, true);
   host.addEventListener('paste', (event) => {
     if (event.target?.id !== 'agenticTaskPrompt' || state.agenticRunning) return;
     const files = attachmentFilesFromClipboard(event.clipboardData);
     if (!files.length) return;
     event.preventDefault();
     void actions.addAttachmentFiles(files);
-  });
+  }, true);
   for (const name of ['select', 'keyup', 'pointerup', 'blur', 'scroll']) {
     host.addEventListener(name, (event) => {
       if (event.target?.id === 'agenticTaskPrompt') actions.capturePrompt?.();

@@ -125,7 +125,7 @@ function bindChatEvents({
       }
       return;
     }
-    if (event.key !== 'Escape' || event.isComposing || Number(event.keyCode) === 229) return;
+    if (event.key !== 'Escape' || event.isComposing || Number(event.keyCode) === 229 || event.target?.dataset?.composing === 'true') return;
     const noticeDetail = document.getElementById('chatNoticeDetail');
     if (noticeDetail && !noticeDetail.hidden) {
       event.preventDefault();
@@ -308,19 +308,19 @@ function bindChatEvents({
   });
   document.getElementById('chatPrompt').addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && !event.shiftKey) {
-      if (event.isComposing || Number(event.keyCode) === 229) return;
+      if (event.isComposing || Number(event.keyCode) === 229 || event.target?.dataset?.composing === 'true') return;
       event.preventDefault();
       if (state.sending) return;
       sendChat();
     }
-  });
+  }, true);
   document.getElementById('chatPrompt')?.addEventListener('paste', (event) => {
     if (currentWorkspaceMode() !== 'chat' || state.sending) return;
     const files = chatAttachmentFilesFromClipboard(event.clipboardData);
     if (!files.length) return;
     event.preventDefault();
     void addChatAttachmentFiles(files);
-  });
+  }, true);
   document.getElementById('chatMessages').addEventListener('scroll', () => {
     rememberWorkspaceChatScroll(workspaceChatScrollElement());
   }, { passive: true });

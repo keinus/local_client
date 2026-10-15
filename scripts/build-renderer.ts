@@ -68,6 +68,7 @@ async function buildRendererApp(rootDir) {
     bundle: true,
     format: 'iife',
     platform: 'browser',
+    loader: { '.css': 'text' },
     target: ['chrome130'],
     legalComments: 'none',
     logLevel: shouldWrite ? 'info' : 'silent'

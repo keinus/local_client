@@ -1,4 +1,18 @@
 /* Base document and control behavior. */
+pa-prompt-editor {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  font: inherit;
+  line-height: 1.55;
+  outline: none;
+}
+
+pa-prompt-editor[disabled] {
+  color: var(--v3-text-soft);
+  cursor: not-allowed;
+}
+
 *,
 *::before,
 *::after {

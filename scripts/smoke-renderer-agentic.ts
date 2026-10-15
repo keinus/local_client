@@ -852,8 +852,9 @@ function assertAuxiliaryContracts(sources) {
       ['click', undefined],
       ['input', undefined],
       ['change', undefined],
-      ['keydown', undefined],
-      ['paste', undefined],
+      // Composer commands and attachment paste run before the editor consumes them.
+      ['keydown', true],
+      ['paste', true],
       ['select', true], ['keyup', true], ['pointerup', true], ['blur', true], ['scroll', true],
       ['compositionstart', undefined], ['compositionend', undefined]
     ],

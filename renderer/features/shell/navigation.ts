@@ -93,6 +93,10 @@ function createShellNavigation({
     const defaultMaxHeight = Math.max(180, Math.min(400, viewportLimit || 400));
     const requested = Number(requestedMaxHeight);
     const maxHeight = Number.isFinite(requested) && requested > 0 ? requested : defaultMaxHeight;
+    if (typeof promptEl.resizeTo === 'function') {
+      promptEl.resizeTo(maxHeight, promptEl.dataset?.promptDensity === 'compact' ? 48 : 88);
+      return;
+    }
     promptEl.style.setProperty('--workspace-prompt-max-height', `${maxHeight}px`);
     const promptLength = typeof promptEl.textLength === 'number'
       ? promptEl.textLength

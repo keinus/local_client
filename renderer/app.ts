@@ -1,3 +1,4 @@
+require('./shared/prompt-editor').registerPromptEditor();
 const { createKnowledgeFeature } = require('./features/knowledge');
 const { createAgenticFeature, createAgenticThreadId } = require('./features/agentic');
 const { createShellFeature } = require('./features/shell');

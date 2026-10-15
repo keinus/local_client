@@ -128,12 +128,11 @@ function createAgenticView(dependencies: any = {}) {
       composer.querySelector(selector).replaceWith(nextComposer.querySelector(selector));
     }
     const inputShell = composer.querySelector('.composer-input-shell');
-    const prompt = inputShell.querySelector('textarea');
+    const prompt = inputShell.querySelector('pa-prompt-editor');
     const nextInputShell = nextComposer.querySelector('.composer-input-shell');
-    const nextPrompt = nextInputShell.querySelector('textarea');
-    prompt.disabled = nextPrompt.disabled;
-    // Keep the textarea in the same connected parent: even moving the node to
-    // another parent resets Chromium's native editing history in this control.
+    const nextPrompt = nextInputShell.querySelector('pa-prompt-editor');
+    prompt.disabled = nextPrompt.hasAttribute('disabled');
+    // Keep the editor connected so streaming renders preserve focus and IME.
     for (const child of Array.from(inputShell.children)) if (child !== prompt) child.remove();
     for (const child of Array.from(nextInputShell.children)) if (child !== nextPrompt) inputShell.appendChild(child);
     for (const selector of ['.agentic-composer-context', '.agentic-composer-notice']) {
@@ -622,7 +621,7 @@ function createAgenticView(dependencies: any = {}) {
           <div class="agentic-composer-heading"><label class="composer-label" for="agenticTaskPrompt">${context.run ? '후속 지시' : '작업 지시'}</label><button type="button" class="secondary slim-btn" data-agentic-expand-composer aria-expanded="${state.agenticComposerExpanded === true}">${state.agenticComposerExpanded ? '입력창 줄이기' : '넓게 쓰기'}</button></div>
           <div id="agenticAttachmentPreview" class="chat-attachment-preview hidden"></div>
           <div class="composer-input-shell">
-            <textarea id="agenticTaskPrompt" data-prompt-density="compact" ${context.hasWorkspace ? '' : 'disabled'} role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false" aria-multiline="true" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="이 프로젝트에서 할 작업을 입력하세요. / 명령·스킬">${esc(state.agenticTaskDraft || '')}</textarea>
+            <pa-prompt-editor id="agenticTaskPrompt" data-prompt-density="compact" ${context.hasWorkspace ? '' : 'disabled'} data-input-role="combobox" aria-label="작업 지시" aria-expanded="false" placeholder="이 프로젝트에서 할 작업을 입력하세요. / 명령·스킬">${esc(state.agenticTaskDraft || '')}</pa-prompt-editor>
             ${renderAgenticCommandMenu(!context.hasWorkspace || context.inputBlocked)}
             ${renderAgenticModelControl()}
             <input id="agenticFileInput" type="file" accept="${CHAT_ATTACHMENT_ACCEPT}" multiple hidden />
@@ -664,7 +663,7 @@ function createAgenticView(dependencies: any = {}) {
   function render(options: any = {}) {
     const host = document.getElementById('view-agentic');
     if (!host) return;
-    const draft = composerState?.sync();
+    const draft = composerState ? { ...composerState.sync() } : null;
     const draftKey = composerState?.keyFor() || '';
     const previousPrompt = document.getElementById('agenticTaskPrompt');
     if (previousPrompt?.dataset.draftKey === draftKey && previousPrompt.dataset.composing === 'true') {
