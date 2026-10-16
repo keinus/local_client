@@ -50,7 +50,7 @@ function validateCompositionPlan(value, ir, imageIds = []) {
   return {pages,excludedSources,imageIds:value.imageIds,documentContext:{text:boundedText(contextText,6000,'document_context'),evidence:context.evidence}};
 }
 
-async function composeWikis({body,ir,runtime,title='',maxChars=40000,signal,checkpoint,onProgress,onActivity,budget={used:0},imageMode='auto',analyzeSelectedImages,sourceFormat='markdown'}: any) {
+async function composeWikis({body,ir,runtime,title='',instructions='',maxChars=40000,signal,checkpoint,onProgress,onActivity,budget={used:0},imageMode='auto',analyzeSelectedImages,sourceFormat='markdown'}: any) {
   if (!runtime?.model || !runtime?.baseUrl) fail('knowledge_llm_not_configured');
   const profile = resolveOpenAiModelProfile(runtime.model,runtime.modelMeta,runtime.modelOverrides);
   const outputTokens = Math.min(12000,profile.limit.output || 12000,Math.max(1024,Math.floor((profile.limit.context || 8192)/3)));
@@ -67,7 +67,8 @@ async function composeWikis({body,ir,runtime,title='',maxChars=40000,signal,chec
   const prompts = Object.fromEntries(['read','plan','write','outline','review','judge','metadata'].map(kind => [kind,loadPrompt('wiki/compose-'+kind+'.system.md')]));
   const promptVersion = hash(JSON.stringify(prompts));
   const bytes = (value) => Buffer.byteLength(JSON.stringify(value));
-  const fits = (payload,kind) => bytes(payload)+Buffer.byteLength(prompts[kind]) < inputBytes;
+  const withInstructions = (payload) => instructions ? {...payload,userInstructions:instructions} : payload;
+  const fits = (payload,kind) => bytes(withInstructions(payload))+Buffer.byteLength(prompts[kind]) < inputBytes;
   const imageIds = imageMode === 'auto' ? managedImages(body).map((image) => image.occurrenceId) : [];
   const images = managedImages(body).map((image) => ({id:image.occurrenceId,alt:image.alt,block:ir.blocks.find((block) => image.startUtf16 >= block.startUtf16 && image.endUtf16 <= block.endUtf16)?.ordinal}));
   const blocks = ir.blocks.map((block) => {
@@ -76,6 +77,7 @@ async function composeWikis({body,ir,runtime,title='',maxChars=40000,signal,chec
   });
   async function request(key,kind,payload,validate,phase) {
     checkAbort(signal);
+    payload = withInstructions(payload);
     const inputHash = hash(JSON.stringify({payload,promptVersion,compositionVersion:COMPOSITION_VERSION,model:runtime.model,profile,endpoint:hash(runtime.baseUrl),maxChars,temperature:0.1,reasoningOptions}));
     const cached = checkpoint?.get('compose:'+key,inputHash);
     let correction = '', previousOutput = '';
@@ -196,7 +198,7 @@ async function composeWikis({body,ir,runtime,title='',maxChars=40000,signal,chec
     }
   }
   let source: any = {blocks};
-  const context = {title,totalBlocks:ir.blocks.length,maxWikiChars:maxChars,images,imageInterpretation:imageMode==='auto'};
+  const context = {title,...(instructions ? {userInstructions:instructions} : {}),totalBlocks:ir.blocks.length,maxWikiChars:maxChars,images,imageInterpretation:imageMode==='auto'};
   if (!fits({...context,source},'plan')) source = {readings:await readParts(blocks,'read')};
   async function fitPlanSource(previousPlan = undefined) {
     if (fits({...context,source,previousPlan},'plan')) return;

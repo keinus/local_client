@@ -1133,16 +1133,16 @@ function checkWikiReaderHeaderCommands() {
   const html = detail.innerHTML;
   const header = html.slice(html.indexOf('<header class="wiki-page-header">'), html.indexOf('</header>') + 9);
   assert(html.includes('wiki-reader-breadcrumb'), 'reader breadcrumb missing');
-  assert(header.includes('data-reader-freshness') && header.includes('data-reader-management'), 'reader header badges missing');
+  assert(!header.includes('data-reader-freshness') && !header.includes('data-reader-management'), 'reader must not expose legacy Source management badges');
   assert(header.includes('data-wiki-direct-edit') && header.includes('data-wiki-toggle-favorite'), 'reader primary commands must remain in the reader header');
   const readerActionGroupIndex = header.indexOf('wiki-page-header-badges');
   const readerEditIndex = header.indexOf('data-wiki-direct-edit');
   const readerFavoriteIndex = header.indexOf('data-wiki-toggle-favorite');
   assert(readerEditIndex > readerActionGroupIndex, 'reader edit action must stay in the right header action group');
   assert(readerFavoriteIndex > readerActionGroupIndex, 'reader favorite action must stay in the right header action group');
-  assert(header.includes('wiki-reader-more-actions') && header.includes('data-wiki-run-lint'), 'reader overflow commands must remain keyboard-accessible inside the header action group');
+  assert(header.includes('wiki-reader-more-actions') && header.includes('data-wiki-ai-edit'), 'reader management commands must remain keyboard-accessible inside the header action group');
   assert(!html.includes('wiki-page-command-strip'), 'reader must not render a standalone management strip');
-  assert(html.indexOf('wiki-source-change-banner') > html.indexOf('</header>'), 'stale warning must follow the unified header');
+  assert(html.includes('기본 검색에서 제외') && !html.includes('wiki-source-change-banner'), 'legacy excluded documents must explain how to restore search eligibility without Source management');
   const matchingSource = doc.body_markdown;
   assert(renderedMarkdown.length === 1, `reader Markdown render count changed:${renderedMarkdown.length}`);
   assert(!renderedMarkdown[0].startsWith('# Reader'), `matching reader title H1 must be omitted from presentation:${renderedMarkdown[0]}`);
@@ -1185,8 +1185,8 @@ function checkKnowledgeControllerComposition(sources) {
   const tabDefinitions = rendererDeclarationSource(sources, 'KNOWLEDGE_TAB_DEFS');
   assert(
     tabDefinitions.includes("{ id: 'wiki', label: 'Wiki' }")
-      && tabDefinitions.includes("{ id: 'raw', label: 'Sources' }"),
-    'Knowledge tab policy changed during ownership transfer'
+      && !tabDefinitions.includes("id: 'raw'"),
+    'Knowledge must offer Wiki management without a Source tab'
   );
   const freshnessMeta = rendererDeclarationSource(sources, 'KNOWLEDGE_FRESHNESS_META');
   assert(
@@ -1513,9 +1513,8 @@ function checkKnowledgeCatalogColumns() {
   library.setCatalogSort('title', 'desc');
   assert(titles() === '문서 10|문서 2|문서 1', 'catalog descending title order missing');
   library.setCatalogSort('source');
-  assert(titles() === '문서 10|문서 2|문서 1', 'Source count must sort numerically, including linked-path fallback');
-  library.setCatalogSort('source', 'asc');
-  assert(titles() === '문서 1|문서 2|문서 10', 'Source count ascending order missing');
+  assert(library.catalogSort().column === 'sidebar', 'retired Source sorting must fall back to collection order');
+  assert(!library.catalogColumns().some((column) => column.id === 'source'), 'Wiki catalog must not expose Source management');
   library.setCatalogSort('updated');
   assert(titles() === '문서 10|문서 2|문서 1', 'updates must compare actual dates across offsets and place missing dates last');
   library.setCatalogSort('updated', 'asc');
@@ -1580,7 +1579,29 @@ function checkKnowledgeEditorFind() {
   assert(html.includes('&lt;script>literal draft&lt;/script>') && html.includes('data-wiki-editor-find-input'), 'searchable editor must escape the original draft and expose its search input');
 }
 
+function checkCommonWikiEditor() {
+  const {renderWikiWorkspace} = loadRendererModule(repoRoot, 'renderer/features/knowledge/wiki-workspace-view.ts');
+  const {esc} = loadRendererModule(repoRoot, 'renderer/shared/format.ts');
+  const base = {esc, busy:false, error:'', wikiView:'edit', sessions:[], savedDrafts:[], inputDraft:{}};
+  const manual = renderWikiWorkspace({...base,manualDraft:{title:'직접 작성',body:'<script>초안</script>',tags:[],collectionPath:'wiki'}});
+  assert(manual.includes('Wiki 저장') && manual.includes('AI로 정리') && manual.includes('미리보기'), 'manual writing must expose the shared edit, AI and save actions');
+  assert(manual.includes('&lt;script&gt;초안&lt;/script&gt;') && !manual.includes('<script>'), 'draft text must remain escaped in the editor');
+  assert(manual.includes('기본 컬렉션') && !manual.includes('Source'), 'authoring must use a readable collection label without Source controls');
+  const imported = renderWikiWorkspace({...base,session:{state:'input_review',title:'가져온 제목',draft:{body:'가져온 본문'}},inputDraft:{title:'수정한 제목',body:'수정한 본문'}});
+  assert(imported.includes('수정한 제목') && imported.includes('수정한 본문') && imported.includes('Wiki 저장'), 'imported edits must appear directly in the same editor before AI or save');
+  const items = [{id:'a',title:'첫째',body:'본문 A',included:true},{id:'b',title:'둘째',body:'본문 B',included:false}];
+  const generated = renderWikiWorkspace({...base,item:items[0],session:{state:'reviewing',draft:{items},coverage:{issues:[]}}});
+  assert(generated.includes('1개 Wiki 저장') && generated.includes('저장 제외') && generated.includes('Wiki 초안 목록'), 'batch save must accurately reflect the included Wiki drafts');
+  assert(!generated.includes('확인하고 다음') && !generated.includes('wiki-composer-reference'), 'AI results must not require per-page confirmation or show the reference panel by default');
+  const {createKnowledgeLibrary} = loadRendererModule(repoRoot, 'renderer/features/knowledge/library.ts');
+  const state: any = {knowledgeTab:'raw',knowledgeNavKey:'source',wikiSourceFilter:'raw/a.md',wikiSortMode:'source',knowledgeReaderContextTab:'sources'};
+  createKnowledgeLibrary({state,storage:{getItem:()=>null}}).hydrate();
+  assert(state.knowledgeTab === 'wiki' && state.knowledgeNavKey === 'all' && state.wikiSourceFilter === 'all' && state.knowledgeReaderContextTab === 'outline',
+    'old Source preferences must restore into the Wiki workspace');
+}
+
 async function main() {
+  checkCommonWikiEditor();
   await checkDefaultCollectionManagement();
   await checkKnowledgeLazyCollections();
   await checkVectorQueueLiveStats();

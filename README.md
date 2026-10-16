@@ -7,7 +7,7 @@
 개인 기록은 원본 자료, 정리된 지식, 질문과 답변, 작업 실행 기록을 한 곳에서 다룹니다. 자료는 먼저 내 로컬 저장소에 남고, 답변은 검토된 Wiki 문서와 citation을 중심으로 조립됩니다. 목표는 단순한 RAG 데모가 아니라, 사용자가 자기 자료의 소유권과 사용 맥락을 끝까지 유지하는 데스크톱 작업 공간입니다.
 
 ```text
-raw source -> reviewed Wiki -> cited answer -> reusable archive
+직접 작성 / 가져오기 -> Wiki 편집 · AI 정리 -> 저장 -> 근거가 있는 답변
 ```
 
 - 제품명: `개인 기록`
@@ -24,25 +24,21 @@ raw source -> reviewed Wiki -> cited answer -> reusable archive
 개인 기록은 다음 원칙을 우선합니다.
 
 - **내 자료는 내 쪽에 둔다.** 런타임 데이터는 저장소가 아니라 실행 파일 기준 `data/` 아래에 저장됩니다.
-- **원본과 근거를 섞지 않는다.** raw source는 현재 원본을 보관하는 층이고, 답변 근거는 검토된 Wiki page가 맡습니다.
-- **정리 지식은 원본을 따라간다.** source가 바뀌면 연결된 Wiki를 `갱신 필요`로 표시하고 기본 검색/RAG에서 제외합니다. LLM 변경 세트를 검토·적용해 claim과 evidence를 함께 최신화하면 다시 답변 근거가 됩니다. 고급 호환 옵션 `wiki.includeNeedsRefreshInRag`의 기본값은 `false`입니다.
+- **Wiki 하나만 관리한다.** 직접 작성하거나 가져온 내용을 공통 편집기에서 정리하고 저장합니다.
+- **AI 결과도 직접 편집한다.** AI는 초안을 작성하며, 사용자가 확인하고 저장한 Wiki를 검색과 답변에 사용합니다.
 - **답변에는 출처가 남아야 한다.** Chat 답변은 `[D1]`, `[D2]` 형식 citation과 trace를 통해 어떤 문서가 쓰였는지 드러냅니다.
 - **로컬 검색을 기본값으로 삼는다.** SQLite는 문서 원본·revision·상태·durable queue를 관리하고, 실제 검색은 LanceDB의 벡터 우선 검색과 중복 없는 BM25 추가로 수행합니다. n-gram은 fallback, graph는 요청한 경우의 관계 확장에 사용합니다.
 - **자동 작업은 통제 가능해야 한다.** Agentic 실행은 workspace policy와 approval gate를 거쳐 file, patch, terminal, process 작업을 수행합니다.
 
 ## 핵심 경험
 
-### 1. 보관한다
+### 1. 작성하거나 가져온다
 
-Knowledge에서 raw source를 추가하고, Markdown folder를 가져오고, KB ZIP으로 내보내거나 복원합니다. Source의 고정 identity와 현재 본문을 유지하고, 필요한 자료만 Wiki page로 승격합니다.
+Knowledge의 `새 Wiki`를 누르면 바로 편집기가 열립니다. 직접 작성하거나 상단 `가져오기`로 자료를 불러옵니다. 파일·Word 붙여넣기·인터넷 주소의 내용을 같은 Wiki 편집기로 불러오며 이미지와 첨부 자료를 유지합니다. Source 관리 단계는 없습니다.
 
-`지식 추가`에서는 긴 텍스트, Word DOCX, PDF와 공개 HTTP/HTTPS 문서 주소를 가져옵니다. PDF 본문과 그림 영역을 분리하고, Word 클립보드가 제공한 이미지도 함께 보관합니다. 여러 Wiki 초안을 LLM 의미 분할 또는 구조 기준으로 만든 뒤 편집·검토하여 한 번에 저장합니다. `관리 → 이미지 관리`에서 사용 위치, PDF 페이지, 설명, 교체, 이미지 내려받기를 관리합니다. 이미지·원본 파일·원문 스냅샷은 v3 KB ZIP에 포함됩니다. 스캔 PDF는 OCR 없이 페이지 이미지로 보관합니다. [입력 한도와 호환 범위](./manual.md#word이미지-가져오기와-여러-kb로-분할)를 확인하세요.
+### 2. 편집하고 저장한다
 
-이미지 파일도 태그와 함께 Source로 저장할 수 있습니다. Source 저장 시 모델을 호출하지 않고, **Wiki 생성 시** 기존 upstream 이미지 입력 모델에 실제 이미지·태그·캡션·주변 본문을 전달해 설명과 판독 텍스트를 생성합니다. 결과를 검토·승인하면 원본 이미지 연결과 함께 Wiki에 저장합니다. Source 화면의 Wiki 생성 버튼과 가져오기 완료 화면의 `이 Source로 Wiki 생성`에서 사용할 수 있습니다. 이미지 요청 한도는 `wiki.imageAnalysisMaxRequestBytes`(기본 4 MiB, 32 KiB–8 MiB)입니다.
-
-### 2. 정리한다
-
-raw source는 직접 Wiki 변경안으로 만들거나 LLM materialize로 정리합니다. LLM materialize는 Raw Source 하나에서 RAG용 Markdown 초안 하나를 만들고, 주요 내용은 보존하면서 문맥과 구조를 다시 구성합니다. 사용자는 제목·요약·태그·본문을 편집한 뒤 `반영`하며, 기존 Wiki가 있으면 초안 내용으로 전체 교체됩니다. Raw Source의 현재 본문은 이 과정에서 바뀌지 않습니다.
+제목과 본문을 입력하고 필요하면 `AI로 정리`를 누릅니다. AI 초안을 직접 고치고 미리본 뒤 `Wiki 저장`으로 반영합니다. 작성 중인 초안은 이어서 열 수 있고 기존 Wiki도 같은 편집기를 사용합니다. 여러 초안은 한 번에 저장할 수 있습니다.
 
 ### 3. 묻는다
 
@@ -93,15 +89,12 @@ Base URL에는 endpoint를 제외한 upstream 서버 기준 URL을 입력합니�
 
 Knowledge에서 자료를 넣는 방법은 다음과 같습니다.
 
-- `Sources`에서 raw source를 직접 추가합니다.
-- `지식 추가`에서 PDF·Word·텍스트·이미지와 인터넷 문서 주소를 가져와 여러 Wiki 초안을 만듭니다.
-- raw source를 선택해 직접 Wiki page 변경안을 만들고 검토 후 적용합니다.
-- Markdown folder import로 `.md` 파일들을 Wiki page로 가져옵니다.
-- KB ZIP export/import로 raw source, Wiki Markdown, metadata, source link를 백업하고 복원합니다.
+- `새 Wiki`를 눌러 제목·본문을 입력하고 저장합니다.
+- `새 Wiki → 가져오기`로 파일·붙여넣기·인터넷 문서를 편집기에 불러옵니다.
+- 필요하면 `AI로 정리`한 뒤 결과를 수정하고 저장합니다.
+- Markdown 폴더는 가져오기의 추가 메뉴, KB ZIP 복원은 관리 메뉴에서 실행합니다.
 
-raw source는 원본 보관층입니다. 본문을 바꾸면 같은 source identity의 현재 레코드를 교체하고 `source_revision`과 hash가 증가하며, 연결된 Wiki는 `갱신 필요`가 됩니다. 이전 본문 사본은 보관하지 않습니다. Chat의 기본 RAG 답변에 곧바로 들어가지 않으므로, 변경안을 검토해 Wiki page에 반영해야 답변 근거로 쓰입니다.
-
-### 5. 질문하기
+### 질문하기
 
 Chat에서 질문을 입력합니다. 기본 설정은 RAG가 켜져 있으며, 검색된 Wiki page와 조건을 만족한 데이터 MCP 결과가 context로 삽입되고 답변에는 `[D1]`, `[D2]` 같은 citation이 붙을 수 있습니다.
 
@@ -131,28 +124,17 @@ Preset 기본값:
 
 ### Knowledge
 
-Knowledge는 원본 자료와 정리된 Wiki 지식을 관리합니다.
+Knowledge에서는 Wiki만 관리합니다.
 
-- 기본 232px 지식 탐색기, 창 너비에 맞는 Wiki 목록과 reader/editor
-- 목록의 보조 문맥은 필요할 때 열고, 넓은 reader에서는 목차·출처·관련 Wiki를 오른쪽에서 확인
-- Source는 읽기로 열고 `수정`에서 본문을 편집·저장
-- 1180px 미만 문서 목록 drawer, 760px 이하 목록/문서 전환
-- 연결 Source, backlink/outlink, revision, claim/evidence, lint를 묶은 `문서 정보` drawer
-- `지식 추가`에서 파일·붙여넣기·URL·Markdown 폴더·KB ZIP·직접 작성을 시작하고, 내용 확인 후 보관·Wiki 생성·분할로 이어지는 통합 흐름
-- Wiki page 생성, 직접 수정, AI 수정, 이동, 삭제, 정렬
-- folder 생성, 이름 변경, 삭제
-- tag, category, source 기준 필터
-- raw source 추가, 현재 본문 교체, 삭제
-- source freshness와 연결 Wiki의 `최신`/`갱신 필요`/`충돌` 상태 확인
-- raw source에서 직접 Wiki 변경안 또는 LLM 기반 RAG Markdown 초안 생성
-- Raw Source 하나를 Wiki Markdown 초안 하나로 의미적으로 재구성하고, 제목·요약·태그·본문을 검토·편집
-- 원본 주요 내용의 `complete`/`incomplete`/`omitted` 검사 안내, 정확한 값 누락 및 자동 제외 내용 확인
-- `반영`으로 기존 Wiki 전체 교체, 충돌 감지와 전체 거절
-- schema/lint로 stale claim, orphan page, 누락된 source link 점검
-- 긴 문서 chunk materialize
-- Markdown folder import
-- KB ZIP export/import
-- Wiki link, backlink, claim, evidence 확인
+- 전체 지식·즐겨찾기·최근 열람·컬렉션에서 문서 검색과 읽기
+- 직접 작성·가져오기·AI 정리·수정을 한 편집기에서 처리
+- 제목·본문·미리보기, 선택 사항인 태그·요약·AI 요청
+- 초안 자동 보관과 이어서 작성, AI 적용 되돌리기
+- 여러 AI 초안을 편집한 뒤 한 번에 저장
+- 기존 Wiki ID·경로·이미지·첨부 보존 및 동시 편집 충돌 확인
+- 이미지 관리, Markdown 폴더 가져오기, KB ZIP 백업·복원
+
+이전 Source 데이터는 호환성을 위해 남지만 새 Wiki 생성에는 Source 레코드를 만들지 않습니다.
 
 ### Agentic
 
@@ -205,19 +187,9 @@ Admin은 런타임 연결과 기본 정책을 관리합니다.
 
 ## 지식 모델
 
-개인 기록은 원본과 답변 근거를 분리합니다.
+사용자는 Wiki 문서와 작성 중 초안을 관리합니다. 저장한 Wiki가 검색과 답변의 근거입니다. 입력 자료와 이미지 연결은 변환·초안 재개·첨부 보존·백업에 내부적으로 사용됩니다. 기존 Source와 근거 데이터는 호환성을 위해 유지되며 별도 Source 관리 화면은 제공하지 않습니다.
 
-| 층 | 의미 | 기본 역할 |
-| --- | --- | --- |
-| raw source | 아직 검토되지 않은 현재 원본 자료 | 보관, 변환 후보 |
-| Wiki change set | LLM이나 직접 승격 흐름이 제안한 하나 이상의 Wiki diff | 적용 전 검토·충돌 확인 |
-| Wiki page | 사용자가 검토·적용하거나 직접 편집한 정리 지식 | RAG 답변 근거 |
-| citation context | 질문마다 선택된 Wiki 문서 조각과 읽기 전용 MCP 결과 | 답변에 들어가는 근거 |
-| thread history | 질문, 답변, trace, citation 기록 | 재사용 가능한 작업 맥락 |
-
-이 구조는 원본을 곧바로 답변에 섞는 방식보다 느릴 수 있습니다. 대신 현재 source/Wiki의 revision·hash 메타데이터를 연결해 어떤 자료가 답변에 쓰였는지, 사용자가 검토한 지식과 미검토 원본이 어디서 갈라지는지 더 분명합니다.
-
-Source를 수정하면 같은 source identity의 현재 row를 교체하고 `source_revision`과 hash를 증가시킵니다. 연결된 Wiki는 마지막으로 반영한 source revision/hash와 현재 값을 비교해 freshness를 계산합니다. LLM materialize는 현재 Wiki와 현재 source를 읽어 Raw Source 하나당 RAG용 Markdown 초안 하나를 만들며, 주요 내용을 보존한 의미적 재구성을 제안합니다. 적용 시 사용자가 편집한 제목·요약·태그·본문으로 기존 Wiki를 전체 교체하고, source link revision은 한 트랜잭션에서 갱신합니다. Raw Source는 이 과정에서 바뀌지 않습니다. Wiki 직접 편집은 현재 provenance와 revision 메타데이터에 반영되고, 이후 AI 변경은 base revision 충돌을 확인해 조용한 덮어쓰기를 막습니다. 과거 Markdown 본문 사본은 별도로 보관하지 않습니다.
+AI 정리는 편집 가능한 초안을 만들며 명시적으로 저장해야 Wiki가 바뀝니다. 기존 문서를 수정하면 ID와 경로를 유지하고 revision으로 동시 수정 충돌을 확인합니다. 일반 편집의 이전 본문 사본은 별도로 보관하지 않습니다.
 
 Chat 답변은 자동으로 지식이 되지 않습니다. 사용자가 답변의 `Wiki에 저장`을 선택한 경우에만 제목, path, Markdown 본문과 citation Source가 들어 있는 draft를 열고, 사용자가 검토·편집한 뒤 저장합니다.
 

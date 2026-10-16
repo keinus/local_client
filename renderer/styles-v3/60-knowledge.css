@@ -10808,3 +10808,111 @@ application's existing surface/color tokens. */
 #view-knowledge .knowledge-icon-settings {
   --knowledge-icon: url('assets/icons/lucide/settings.svg');
 }
+/* The Wiki editor is isolated from the legacy import workbench layout. */
+.wiki-composer-dialog {
+  inset: 0;
+  margin: auto;
+  width: min(1120px, calc(100vw - 32px));
+  height: min(840px, calc(100dvh - 32px));
+  max-width: 100vw;
+  max-height: 100dvh;
+  padding: 0;
+  color: var(--foreground);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--v3-shadow-dialog);
+  font: 14px/1.5 var(--v3-font-ui);
+}
+.wiki-composer-dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
+.wiki-composer-dialog::backdrop { background: rgba(0, 0, 0, .55); }
+.wiki-composer-dialog [hidden] { display: none !important; }
+.wiki-composer-dialog :is(input, textarea) { width: 100%; margin: 0; font-weight: 400; }
+.wiki-composer-dialog textarea { resize: vertical; }
+.wiki-composer-dialog label { display: grid; gap: 8px; color: var(--foreground); font-size: 13px; }
+.wiki-composer-dialog :is(h2, h3, p) { margin: 0; }
+.wiki-composer-dialog button { flex-shrink: 0; }
+.wiki-composer-header, .wiki-composer-footer {
+  display: flex; align-items: center; justify-content: space-between;
+  flex: 0 0 auto; gap: 16px; padding: 14px 20px;
+}
+.wiki-composer-header { border-bottom: 1px solid var(--border); }
+.wiki-composer-heading { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
+.wiki-composer-heading h2 { font-size: 18px; white-space: nowrap; }
+.wiki-composer-heading p { color: var(--muted-foreground); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wiki-composer-actions { display: flex; align-items: center; gap: 6px; }
+.wiki-composer-footer { border-top: 1px solid var(--border); }
+.wiki-composer-footer > span { min-width: 0; color: var(--muted-foreground); font-size: 12px; overflow-wrap: anywhere; }
+.wiki-composer-save { min-width: 112px; }
+.wiki-composer-content { flex: 1; min-height: 0; min-width: 0; overflow: auto; }
+.wiki-composer-content.is-editing { display: flex; flex-direction: column; overflow: hidden; }
+.wiki-composer-toolbar { display: flex; flex: 0 0 auto; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 10px 20px; border-bottom: 1px solid var(--border); }
+.wiki-composer-toolbar button { min-height: 32px; padding: 6px 10px; font-size: 12px; }
+.wiki-composer-dialog button:is([aria-pressed=true], [aria-expanded=true], [aria-selected=true], [aria-current=page]) { color: var(--accent-foreground); border-color: var(--primary); background: var(--v3-accent-soft); }
+.wiki-composer-workspace { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.wiki-composer-workspace.has-tools { grid-template-columns: minmax(0, 1fr) 300px; }
+.wiki-composer-editor { display: flex; flex-direction: column; min-width: 0; min-height: 0; gap: 16px; padding: 20px; }
+.wiki-composer-scroll { overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.wiki-composer-title { flex: 0 0 auto; }
+.wiki-composer-title input { font-size: 20px; font-weight: 600; }
+.wiki-composer-body { flex: 1; display: flex; min-height: 160px; min-width: 0; }
+.wiki-composer-dialog .wiki-composer-body-label { display: flex; width: 100%; min-height: 0; }
+.wiki-composer-body textarea { flex: 1; min-height: 0; height: 100%; resize: none; padding: 16px; font: 14px/1.85 var(--v3-font-mono); }
+.wiki-composer-preview { width: 100%; min-height: 0; border: 1px solid var(--border); border-radius: 6px; padding: 16px; overflow-wrap: anywhere; }
+.wiki-composer-tools { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--border); background: var(--background); }
+.wiki-composer-tools-heading { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 12px; padding: 16px; border-bottom: 1px solid var(--border); }
+.wiki-composer-tools-heading h3 { font-size: 14px; }
+.wiki-composer-tools-heading button { min-height: 30px; font-size: 12px; }
+.wiki-composer-tools-body { min-height: 0; display: flex; flex-direction: column; align-items: stretch; gap: 16px; padding: 16px; overflow-wrap: anywhere; }
+.wiki-composer-tools-body > * { flex-shrink: 0; }
+.wiki-composer-tools-body > p, .wiki-composer-optional { color: var(--muted-foreground); font-size: 12px; }
+.wiki-composer-tools-body textarea { min-height: 100px; }
+.wiki-composer-dialog .wiki-composer-check { display: flex; align-items: start; gap: 8px; }
+.wiki-composer-check input[type=checkbox] { width: 16px; height: 16px; flex: 0 0 16px; margin-top: 3px; }
+.wiki-composer-danger-zone { padding-top: 16px; margin-top: 16px; border-top: 1px solid var(--border); }
+.wiki-composer-danger-zone button { color: var(--destructive); }
+.wiki-composer-pages { display: flex; flex: 0 0 auto; gap: 8px; padding: 10px 20px; overflow-x: auto; border-bottom: 1px solid var(--border); }
+.wiki-composer-pages button { display: flex; align-items: center; gap: 12px; min-width: 0; max-width: 260px; }
+.wiki-composer-pages span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wiki-composer-pages small { flex-shrink: 0; color: var(--muted-foreground); font-size: 11px; }
+.wiki-composer-state, .wiki-composer-import { width: 100%; max-width: 760px; min-width: 0; padding: 28px; margin: 0 auto; }
+.wiki-composer-state > h3, .wiki-composer-import > h3 { font-size: 22px; margin-bottom: 8px; }
+.wiki-composer-state > p, .wiki-composer-import > p { color: var(--muted-foreground); }
+.wiki-composer-resume { display: grid; gap: 8px; margin-top: 24px; }
+.wiki-composer-resume button { text-align: left; overflow-wrap: anywhere; }
+.wiki-composer-methods { display: flex; gap: 8px; margin: 24px 0 16px; }
+.wiki-composer-import-panel { display: grid; gap: 16px; }
+.wiki-composer-import-panel > button { justify-self: end; }
+.wiki-composer-import-panel textarea { min-height: 160px; max-height: 300px; }
+.wiki-composer-dialog .wiki-composer-drop { justify-items: center; gap: 12px; padding: 28px 20px; text-align: center; border: 1px dashed var(--input); border-radius: 8px; background: var(--background); }
+.wiki-composer-drop span { color: var(--muted-foreground); }
+.wiki-composer-drop input { max-width: 340px; }
+.wiki-composer-extra { margin-top: 24px; border-top: 1px solid var(--border); padding-top: 16px; }
+.wiki-composer-extra summary { cursor: pointer; color: var(--muted-foreground); }
+.wiki-composer-extra p { margin: 12px 0; }
+.wiki-composer-notice { flex: 0 0 auto; padding: 12px; border: 1px solid var(--warning); border-radius: 6px; background: var(--warning-soft); overflow-wrap: anywhere; }
+.wiki-composer-notice :is(p, label) { margin-top: 12px; }
+.wiki-composer-error { flex: 0 0 auto; max-height: 100px; overflow: auto; padding: 10px 20px; color: var(--destructive); background: var(--danger-soft); overflow-wrap: anywhere; }
+@media (max-width: 900px) {
+  .wiki-composer-workspace.has-tools { grid-template-columns: minmax(0, 1fr); }
+  .wiki-composer-workspace.has-tools .wiki-composer-editor { display: none; }
+  .wiki-composer-tools { border-left: 0; }
+  .wiki-composer-tools-body { width: 100%; max-width: 720px; margin: 0 auto; }
+}
+@media (max-width: 600px) {
+  .wiki-composer-dialog { width: 100vw; height: 100dvh; border: 0; border-radius: 0; }
+  .wiki-composer-header { padding: 12px; gap: 8px; }
+  .wiki-composer-heading { flex-direction: column; gap: 2px; }
+  .wiki-composer-heading h2 { font-size: 16px; }
+  .wiki-composer-header button { padding: 8px; font-size: 12px; }
+  .wiki-composer-toolbar, .wiki-composer-pages { padding: 8px 12px; }
+  .wiki-composer-editor { padding: 12px; gap: 12px; }
+  .wiki-composer-title input { font-size: 18px; }
+  .wiki-composer-footer { align-items: stretch; flex-direction: column; gap: 6px; padding: 10px 12px; }
+  .wiki-composer-footer > span { font-size: 11px; }
+  .wiki-composer-footer > span:empty { display: none; }
+  .wiki-composer-footer .wiki-composer-actions { justify-content: end; flex-wrap: wrap; }
+  .wiki-composer-state, .wiki-composer-import { padding: 20px 16px; }
+  .wiki-composer-methods { gap: 6px; }
+  .wiki-composer-drop { padding: 20px 12px; }
+}

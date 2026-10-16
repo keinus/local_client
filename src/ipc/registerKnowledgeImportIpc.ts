@@ -117,7 +117,7 @@ function registerKnowledgeImportIpc({ipcMain, dataRoot, getConfig, getRuntime, d
     const owner = sender(event);
     if (!input || !Array.isArray(input.attachments || []) || (input.attachments || []).length > LIMITS.images) fail('knowledge_image_count_limit');
     return request('create', {
-      requestId: input.requestId, title: input.title, collectionPath: input.collectionPath, captureWarnings: input.captureWarnings, capture: captures.get(owner, input.captureId, true),
+      requestId: input.requestId, title: input.title, collectionPath: input.collectionPath, wikiOnly: input.wikiOnly, captureWarnings: input.captureWarnings, capture: captures.get(owner, input.captureId, true),
       attachments: (input.attachments || []).map((item) => ({key: item.key, capture: captures.get(owner, item.captureId, true)}))
     });
   });
@@ -140,6 +140,8 @@ function registerKnowledgeImportIpc({ipcMain, dataRoot, getConfig, getRuntime, d
     return result;
   };
   ipcMain.handle('knowledge:extract', handler('extract'));
+  ipcMain.handle('knowledge:create-wiki-draft', handler('createWikiDraft'));
+  ipcMain.handle('knowledge:patch-input', handler('patchInput'));
   ipcMain.handle('knowledge:create-from-source', handler('createFromSource'));
   ipcMain.handle('knowledge:save-source', handler('saveSource'));
   ipcMain.handle('knowledge:get-import', handler('get'));

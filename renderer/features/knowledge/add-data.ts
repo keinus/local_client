@@ -269,10 +269,11 @@ function createKnowledgeAddData(dependencies: any = {}) {
     } else if (flow.mode === 'markdown_folder') {
       inputHtml = `${renderSectionHeading('Markdown 폴더 가져오기', '폴더에 모아 둔 문서를 한 번에 Wiki로 가져오세요.')}${renderFolderFields()}`;
     } else if (flow.mode === 'kb_zip') {
-      inputHtml = `${renderSectionHeading('KB 백업 복원', '내보낸 KB ZIP 파일에서 지식을 다시 가져오세요.')}<div class="knowledge-add-data-entry-summary">${addDataIcon('archive')}<h4>Source와 Wiki를 함께 복원</h4><p>원문, Wiki 문서와 연결 정보를 백업에서 가져옵니다.</p><span>Private Archive에서 내보낸 .zip 파일</span></div>${renderHint('같은 경로의 문서는 백업 내용으로 덮어씁니다.', true)}`;
+      inputHtml = `${renderSectionHeading('KB 백업 복원', '내보낸 KB ZIP 파일에서 지식을 다시 가져오세요.')}<div class="knowledge-add-data-entry-summary">${addDataIcon('archive')}<h4>Wiki와 첨부 자료 복원</h4><p>문서, 첨부 자료와 연결 정보를 백업에서 가져옵니다.</p><span>Private Archive에서 내보낸 .zip 파일</span></div>${renderHint('같은 경로의 문서는 백업 내용으로 덮어씁니다.', true)}`;
     } else {
       inputHtml = `${renderSectionHeading('새 Wiki 직접 작성', '빈 문서에서 나만의 지식을 작성하세요.')}<div class="knowledge-add-data-entry-summary">${addDataIcon('edit')}<h4>생각을 바로 기록하세요</h4><p>제목과 본문을 자유롭게 작성하는 Wiki 편집기를 엽니다.</p><span>작성한 문서는 저장할 때 KB에 추가됩니다.</span></div>`;
     }
+    if (['markdown_folder','kb_zip'].includes(flow.mode)) return `<div class="knowledge-add-data-input" id="knowledgeAddDataInput">${inputHtml}</div>`;
     return `<div class="knowledge-add-data-selection"><nav class="knowledge-add-data-methods" aria-label="자료 추가 방식"><p>추가 방식</p><div class="knowledge-add-data-mode-grid">${ADD_DATA_MODES.map(renderModeButton).join('')}</div></nav><div class="knowledge-add-data-input" id="knowledgeAddDataInput">${inputHtml}${dependencies.renderImportHistory?.() || ''}</div></div>`;
   }
 

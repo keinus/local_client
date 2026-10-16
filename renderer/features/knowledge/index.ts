@@ -15,8 +15,7 @@ const { bindKnowledgeEvents } = require('./events');
 const { createKnowledgeRagSearch } = require('./rag-search');
 
 const KNOWLEDGE_TAB_DEFS = Object.freeze([
-  { id: 'wiki', label: 'Wiki' },
-  { id: 'raw', label: 'Sources' }
+  { id: 'wiki', label: 'Wiki' }
 ]);
 const KNOWLEDGE_TABS = new Set(KNOWLEDGE_TAB_DEFS.map((tab) => tab.id));
 const KNOWLEDGE_FRESHNESS_META = Object.freeze({
@@ -248,6 +247,7 @@ function createKnowledgeFeature(dependencies: any = {}) {
     withUiBusy: dependencies.withUiBusy,
     jobService: dependencies.jobService,
     callbacks: {
+      openWikiEditor: (doc) => richImport.openWiki(doc),
       generateSourceWiki: (doc) => richImport.openFromSource(doc),
       importDocuments: (rows, options) => richImport.openFiles(rows, options),
       formatNumber: dependencies.formatNumber,
@@ -282,6 +282,7 @@ function createKnowledgeFeature(dependencies: any = {}) {
         applyChangeSet: controller.applyChangeSet,
         advanceAddData: controller.advanceAddData,
         openAddData: () => richImport.openAddData(),
+        openWikiEditor: async (path = '') => richImport.openWiki(path ? await controller.loadDocument(path) : null),
         resetDocumentEntry: () => richImport.resetEntry(),
         bulkDeleteDocuments: controller.bulkDeleteDocuments,
         bulkMoveDocuments: controller.bulkMoveDocuments,
@@ -370,8 +371,10 @@ function createKnowledgeFeature(dependencies: any = {}) {
   }
 
   const richImport = createKnowledgeRichImport({
+    slugify: dependencies.slugifyClient,
+    openLegacyImport: (mode) => {state.knowledgeAddData = null; addData.open(mode); view.renderWorkbench();},
     getAppApi: dependencies.getAppApi,
-    getCollectionPath: () => state.knowledgeNavKey === 'collection' ? state.knowledgeActiveCollectionPath || '' : '',
+    getCollectionPath: () => state.knowledgeNavKey === 'collection' ? state.knowledgeActiveCollectionPath || 'wiki' : 'wiki',
     refresh: async (receipt) => {
       const savedPath = receipt?.paths?.[0];
       if (savedPath) {

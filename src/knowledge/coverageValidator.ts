@@ -43,7 +43,7 @@ function validateDraft(draft, body, ir, maxChars = 40000) {
     const mode = item.included === false ? 'excluded' : unchanged ? 'preserve' : 'edited';
     const reviewHash = itemReviewHash(draft,item);
     const isImageAnalysis = mode === 'edited' && item.body === sliceBlocks(generated.body,generated.ir,item.first,item.last);
-    if ((mode !== 'preserve' || draft.compositionVersion) && item.acceptedHash !== reviewHash) issues.push({itemId: item.id, code: draft.compositionVersion ? 'composition_confirmation_required' : isImageAnalysis ? 'image_analysis_confirmation_required' : mode === 'edited' ? 'edit_confirmation_required' : 'exclusion_confirmation_required'});
+    if (!draft.wikiOnly && (mode !== 'preserve' || draft.compositionVersion) && item.acceptedHash !== reviewHash) issues.push({itemId: item.id, code: draft.compositionVersion ? 'composition_confirmation_required' : isImageAnalysis ? 'image_analysis_confirmation_required' : mode === 'edited' ? 'edit_confirmation_required' : 'exclusion_confirmation_required'});
     if (item.included !== false && item.body.length > maxChars) issues.push({itemId: item.id, code: 'page_too_large'});
     if (item.included !== false && !item.body.trim()) issues.push({itemId: item.id, code: 'empty_page'});
     for (const image of managedImages(item.body)) if (!sourceAssets.has(image.blobId)) fail('knowledge_unknown_draft_asset');

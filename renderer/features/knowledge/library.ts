@@ -9,7 +9,6 @@ const CATALOG_SORT_KEY = 'knowledge.catalogSort';
 const KNOWLEDGE_CATALOG_COLUMNS = [
   { id: 'title', label: '제목 및 요약', sortLabel: '제목', width: 340, min: 200, max: 2400, direction: 'asc' },
   { id: 'collection', label: '컬렉션', sortLabel: '컬렉션', width: 180, min: 110, max: 1600, direction: 'asc' },
-  { id: 'source', label: '출처 / 최신성', sortLabel: 'Source 수', width: 160, min: 130, max: 1200, direction: 'desc' },
   { id: 'updated', label: '업데이트', sortLabel: '업데이트', width: 160, min: 140, max: 1200, direction: 'desc' }
 ];
 const READER_SCROLL_LIMIT = 20;
@@ -45,6 +44,11 @@ function createKnowledgeLibrary(dependencies: any = {}) {
   }
 
   function hydrate() {
+    // Retire navigation/filter preferences from the old Source workspace.
+    state.knowledgeTab = 'wiki';
+    if (state.knowledgeNavKey === 'source') state.knowledgeNavKey = 'all';
+    state.wikiSourceFilter = 'all';
+    if (state.wikiSortMode === 'source') state.wikiSortMode = 'sidebar';
     state.wikiLastPath = String(preferenceStorage()?.getItem(LAST_WIKI_PATH_KEY) || state.wikiLastPath || '');
     state.wikiLastSourcePath = String(preferenceStorage()?.getItem(LAST_SOURCE_PATH_KEY) || state.wikiLastSourcePath || '');
     state.wikiReaderScrollByPath = readJson(READER_SCROLL_KEY, state.wikiReaderScrollByPath || {});
@@ -63,9 +67,9 @@ function createKnowledgeLibrary(dependencies: any = {}) {
     state.knowledgeNavKey = ['all', 'favorites', 'recent', 'collection', 'source'].includes(String(state.knowledgeNavKey || ''))
       ? state.knowledgeNavKey
       : 'all';
-    state.knowledgeReaderContextTab = ['outline', 'sources', 'related'].includes(String(state.knowledgeReaderContextTab || ''))
+    state.knowledgeReaderContextTab = ['outline', 'related'].includes(String(state.knowledgeReaderContextTab || ''))
       ? state.knowledgeReaderContextTab
-      : 'sources';
+      : 'outline';
     state.wikiSearchActiveIndex = -1;
     return state;
   }

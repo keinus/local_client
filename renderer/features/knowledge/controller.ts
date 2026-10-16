@@ -1236,6 +1236,7 @@ function createKnowledgeController({
   }
 
   function startBlankWikiFromAddData() {
+    if (callbacks.openWikiEditor) {addData.close(); renderKnowledgeWorkbench(); void callbacks.openWikiEditor(); return true;}
     addData.close();
     state.knowledgeTab = 'wiki';
     state.knowledgeSurface = 'editor';

@@ -123,6 +123,8 @@ contextBridge.exposeInMainWorld('appApi', {
   knowledgeCreateImport: (payload) => ipcRenderer.invoke('knowledge:create-import', payload),
   knowledgeExtract: (payload) => ipcRenderer.invoke('knowledge:extract', payload),
   knowledgeSaveSource: (payload) => ipcRenderer.invoke('knowledge:save-source', payload),
+  knowledgeCreateWikiDraft: (payload) => ipcRenderer.invoke('knowledge:create-wiki-draft', payload),
+  knowledgePatchInput: (payload) => ipcRenderer.invoke('knowledge:patch-input', payload),
   knowledgePlan: (payload) => ipcRenderer.invoke('knowledge:plan', payload),
   knowledgeGetImport: (payload) => ipcRenderer.invoke('knowledge:get-import', payload),
   knowledgeListImports: () => ipcRenderer.invoke('knowledge:list-imports'),

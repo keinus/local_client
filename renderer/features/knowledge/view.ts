@@ -62,11 +62,11 @@ function createKnowledgeView(dependencies: any = {}) {
             <div class="knowledge-shell-action-buttons">
               <button type="button" class="secondary knowledge-list-toggle" data-knowledge-open-document-list aria-expanded="false">${icon('list')}<span>지식 탐색</span></button>
               <button type="button" class="secondary knowledge-context-toggle" data-knowledge-open-context aria-expanded="false" aria-controls="knowledgeUtilityRail" aria-label="문맥 열기">${icon('columns-2')}<span>문맥</span></button>
-              <button type="button" data-knowledge-add-data aria-label="지식 추가">${icon('plus')}<span>지식 추가</span></button>
+              <button type="button" data-knowledge-add-data aria-label="새 Wiki">${icon('plus')}<span>새 Wiki</span></button>
               <details class="knowledge-mobile-utility-actions">
                 <summary aria-label="Knowledge 관리" title="KB 관리">${icon('ellipsis')}<span>관리</span></summary>
                 <div class="knowledge-more-popover">
-                  <button type="button" class="secondary" data-kb-export-zip>KB ZIP 내보내기</button>
+                  <button type="button" class="secondary" data-kb-export-zip>백업 내보내기</button><button type="button" class="secondary" data-kb-import-zip>백업 복원</button>
                   <button type="button" class="secondary" data-knowledge-asset-library>이미지 관리</button>
                   <button type="button" class="secondary" data-wiki-refresh="all">새로고침</button>
                 </div>
@@ -236,11 +236,10 @@ function createKnowledgeView(dependencies: any = {}) {
     if (el) el.innerHTML = '';
     if (headerMeta) {
       const wikiCount = editor.statCount?.('byLayer', 'wiki') || tree.docs?.().filter((row) => row?.layer === 'wiki').length || 0;
-      const sourceCount = editor.statCount?.('byLayer', 'raw') || tree.docs?.().filter((row) => row?.layer === 'raw').length || 0;
       const latest = (tree.docs?.() || [])
         .filter((row) => row?.layer === 'wiki' && row?.updated_at)
         .sort((left, right) => String(right.updated_at).localeCompare(String(left.updated_at)))[0]?.updated_at;
-      headerMeta.innerHTML = `<span><strong>${esc(formatNumber(wikiCount))}</strong> Wiki</span><i aria-hidden="true">·</i><span>Source ${esc(formatNumber(sourceCount))}</span>${latest ? `<i aria-hidden="true">·</i><span>색인 최신 ${esc(wikiDateOnlyLabel(latest))}</span>` : ''}<span class="knowledge-index-dot" aria-label="색인 사용 가능"></span>`;
+      headerMeta.innerHTML = `<span><strong>${esc(formatNumber(wikiCount))}</strong> Wiki</span>${latest ? `<i aria-hidden="true">·</i><span>색인 최신 ${esc(wikiDateOnlyLabel(latest))}</span>` : ''}<span class="knowledge-index-dot" aria-label="색인 사용 가능"></span>`;
     }
     callbacks.renderSidebarSummary();
   }
@@ -845,20 +844,13 @@ function createKnowledgeView(dependencies: any = {}) {
     const sourceLinks = editor.docSourceLinks(doc);
     const links = wikiDocOutlinks(doc).filter((row) => String(row?.target || '').startsWith('wiki/'));
     const backlinks = wikiDocBacklinks(doc);
-    const activeTab = ['outline', 'sources', 'related'].includes(String(state.knowledgeReaderContextTab || ''))
+    const activeTab = ['outline', 'related'].includes(String(state.knowledgeReaderContextTab || ''))
       ? state.knowledgeReaderContextTab
-      : 'sources';
+      : 'outline';
     const tabButton = (key, label, count) => `<button type="button" role="tab" id="knowledgeContextTab-${escAttr(key)}" data-knowledge-context-tab="${escAttr(key)}" aria-selected="${activeTab === key ? 'true' : 'false'}" tabindex="${activeTab === key ? '0' : '-1'}">${esc(label)} <span>${esc(formatNumber(count))}</span></button>`;
     let panel = '';
     if (activeTab === 'outline') {
       panel = `<nav class="knowledge-reader-outline" aria-label="Wiki 문서 목차">${headings.map((heading, index) => `<button type="button" class="depth-${escAttr(String(heading.depth))}" data-wiki-scroll-heading="${escAttr(String(index))}">${esc(heading.label)}</button>`).join('') || '<p class="knowledge-utility-empty">표시할 목차가 없습니다.</p>'}</nav>`;
-    } else if (activeTab === 'sources') {
-      panel = `<div class="knowledge-source-evidence-list">${sourceLinks.map((link, index) => {
-        const path = String(link?.raw_path || link?.source_path || '');
-        const title = String(link?.title || link?.raw?.title || callbacks.pathLeaf(path) || `Source ${index + 1}`);
-        const stale = wikiSourceLinkIsStale(link);
-        return `<button type="button" id="knowledgeSource-${index}" data-wiki-open-source="${escAttr(path)}"><span class="knowledge-source-index">S${index + 1}</span><span><strong>${esc(title)}</strong><small>${esc(path || '연결된 Source')}</small><em class="${stale ? 'warning' : 'good'}">${stale ? '갱신 필요' : '최신'}</em></span></button>`;
-      }).join('') || '<p class="knowledge-utility-empty">연결된 Source가 없습니다.</p>'}</div>`;
     } else {
       const related = [
         ...links.map((row) => ({ path: row.target, title: row.title || row.target, relation: 'Outlink' })),
@@ -870,14 +862,13 @@ function createKnowledgeView(dependencies: any = {}) {
       <div class="knowledge-utility-content knowledge-reader-utility">
         <div class="knowledge-context-tabs" role="tablist" aria-label="Wiki 문맥">
           ${tabButton('outline', '목차', headings.length)}
-          ${tabButton('sources', '출처', sourceLinks.length)}
           ${tabButton('related', '관련 Wiki', links.length + backlinks.length)}
         </div>
         <section class="knowledge-utility-section knowledge-context-panel" role="tabpanel" aria-labelledby="knowledgeContextTab-${escAttr(activeTab)}">
           ${panel}
         </section>
         ${catalog.askBlock?.('현재 Wiki') || ''}
-        <details class="knowledge-reader-maintenance" ${state.wikiLintByPath?.[doc.path] || state.wikiLintLoadingPaths?.[doc.path] ? 'open' : ''}><summary>문서 관리</summary>${renderWikiLintPanel(doc)}</details>
+
       </div>
     `;
   }
@@ -887,18 +878,17 @@ function createKnowledgeView(dependencies: any = {}) {
     const canEdit = tree.canEditDoc(doc);
     const canDelete = tree.canDeleteDoc(doc);
     const title = wikiPageDisplayTitle(doc);
-    const sourceStale = editor.docFreshnessStatus(doc) === 'needs_refresh' || sourceLinks.some(wikiSourceLinkIsStale);
+    const searchExcluded = ['needs_refresh', 'conflict'].includes(editor.docFreshnessStatus(doc));
     const editActionHtml = canEdit
       ? `<button type="button" class="secondary wiki-reader-edit-action" data-wiki-direct-edit="${escAttr(doc.path)}" data-wiki-edit-doc="${escAttr(doc.path)}" aria-label="${escAttr(`${title} 편집`)}">${icon('pencil')}<span>편집</span></button>`
       : '';
     const favorite = library.isFavorite?.(doc.path) || false;
     const favoriteActionHtml = `<button type="button" class="secondary wiki-reader-favorite-action${favorite ? ' active' : ''}" data-wiki-toggle-favorite="${escAttr(doc.path)}" aria-pressed="${favorite ? 'true' : 'false'}">${icon('star')}<span>${favorite ? '즐겨찾기됨' : '즐겨찾기'}</span></button>`;
-    const statusHtml = `${editor.renderFreshnessBadge(doc)}${editor.renderManagementBadge(doc)}`;
+    const statusHtml = '';
     const moreActionsHtml = [
       canEdit ? `<button type="button" class="secondary" data-wiki-ai-edit="${escAttr(doc.path)}">AI로 수정</button>` : '',
       `<button type="button" class="secondary" data-wiki-new-page="1">새 Wiki</button>`,
       tree.renderMoveControl(doc),
-      `<button type="button" class="secondary" data-wiki-run-lint="${escAttr(doc.path)}">Lint 실행</button>`,
       canDelete ? `<button type="button" class="danger" data-wiki-delete-doc="${escAttr(doc.path)}">삭제</button>` : ''
     ].filter(Boolean).join('');
     const actionsHtml = moreActionsHtml ? `
@@ -921,18 +911,13 @@ function createKnowledgeView(dependencies: any = {}) {
                     <div class="wiki-page-title-line">
                       <h2>${esc(title)}</h2>
                     </div>
-                    <p class="knowledge-reader-meta"><span>최종 업데이트 ${esc(wikiDateOnlyLabel(doc.updated_at))}</span><i aria-hidden="true">·</i><span>연결된 출처 ${esc(formatNumber(sourceLinks.length))}</span><i aria-hidden="true">·</i><span>읽는 데 ${esc(formatNumber(wikiReadingMinutes(doc)))}분</span></p>
+                    <p class="knowledge-reader-meta"><span>최종 업데이트 ${esc(wikiDateOnlyLabel(doc.updated_at))}</span><i aria-hidden="true">·</i><span>읽는 데 ${esc(formatNumber(wikiReadingMinutes(doc)))}분</span></p>
                     ${doc.summary ? `<p class="panel-copy">${esc(doc.summary)}</p>` : ''}
                   </div>
                 </div>
                 <div class="toolbar wrap wiki-page-header-badges">${statusHtml}${favoriteActionHtml}${editActionHtml}${actionsHtml}</div>
               </header>
-              ${sourceStale ? `
-                <div class="wiki-source-change-banner" role="status">
-                  <span>연결된 Source가 변경되었습니다. Wiki에는 자동 반영되지 않습니다.</span>
-                  ${sourceLinks[0]?.raw_path ? `<button type="button" class="secondary slim-btn" data-wiki-direct-page-from-source="${escAttr(sourceLinks[0].raw_path)}">변경 검토</button>` : ''}
-                </div>
-              ` : ''}
+              ${searchExcluded ? '<p class="knowledge-rich-warning">이 문서는 이전 검토 상태로 인해 기본 검색에서 제외되어 있습니다. 내용을 확인하고 편집기에서 저장하면 검색에 반영됩니다.</p>' : ''}
               <section class="knowledge-markdown-section wiki-page-markdown-section" aria-label="Wiki 본문">
                 <div class="wiki-markdown-render-host" data-wiki-markdown-doc="${escAttr(doc.path || '')}"></div>
               </section>

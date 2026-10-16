@@ -1347,6 +1347,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
 
     const wikiNewPageButton = event.target.closest('[data-wiki-new-page]');
     if (wikiNewPageButton) {
+      if (actions.openWikiEditor) {void actions.openWikiEditor().catch((err) => showIngestNotice(err.message,'danger')); return;}
       if (!confirmWikiSourceNavigation('', { force: true })) return;
       state.knowledgeTab = 'wiki';
       state.knowledgeSurface = 'editor';
@@ -1437,6 +1438,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
 
     const wikiAiEditButton = event.target.closest('[data-wiki-ai-edit]');
     if (wikiAiEditButton) {
+      if (actions.openWikiEditor) {void actions.openWikiEditor(wikiAiEditButton.dataset.wikiAiEdit || '').catch((err) => showIngestNotice(err.message,'danger')); return;}
       void draftWikiEditWithLlm(wikiAiEditButton.dataset.wikiAiEdit || '');
       return;
     }
@@ -1762,6 +1764,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     const wikiEditDocButton = event.target.closest('[data-wiki-direct-edit], [data-wiki-edit-doc]');
     if (wikiEditDocButton) {
       const docPath = wikiEditDocButton.dataset.wikiDirectEdit || wikiEditDocButton.dataset.wikiEditDoc || '';
+      if (docPath.startsWith('wiki/') && actions.openWikiEditor) {void actions.openWikiEditor(docPath).catch((err) => showIngestNotice(err.message,'danger')); return;}
       if (!confirmWikiSourceNavigation(docPath)) return;
       void withUiBusy(async () => {
         const detailDoc = await loadWikiDocDetail(docPath);

@@ -151,7 +151,6 @@ function createKnowledgeCatalog(dependencies: any = {}) {
         let result = 0;
         if (column.id === 'title') result = compareText(left.title || left.path, right.title || right.path);
         if (column.id === 'collection') result = compareText(collectionLabel(collectionPathForDoc(left), true), collectionLabel(collectionPathForDoc(right), true));
-        if (column.id === 'source') result = sourceCountFor(left) - sourceCountFor(right);
         if (column.id === 'updated') {
           const leftTime = Date.parse(String(left.updated_at || ''));
           const rightTime = Date.parse(String(right.updated_at || ''));
@@ -169,11 +168,6 @@ function createKnowledgeCatalog(dependencies: any = {}) {
         || Number(left.sort_order || 0) - Number(right.sort_order || 0) || left.path.localeCompare(right.path, 'ko'));
     }
     return source;
-  }
-
-  function sourceCountFor(row) {
-    const count = Number(row?.source_link_count ?? row?.linked_raw_paths?.length ?? 0);
-    return Number.isFinite(count) ? Math.max(0, count) : 0;
   }
 
   function navTitle() {
@@ -238,13 +232,6 @@ function createKnowledgeCatalog(dependencies: any = {}) {
           ${tree.renderFolderDraftPanel?.('wiki') || ''}
           ${tree.renderFolderMovePanel?.('wiki') || ''}
         </section>
-        <nav class="knowledge-library-secondary-nav" aria-label="보조 지식 영역">
-          <button type="button" class="knowledge-library-nav-item${sourceActive ? ' active' : ''}" data-knowledge-open-sources aria-current="${sourceActive ? 'page' : 'false'}">
-            ${icon('file-text')}
-            <span>Source</span>
-            <span class="knowledge-library-nav-count">${esc(formatNumber(editor.statCount?.('byLayer', 'raw') || 0))}</span>
-          </button>
-        </nav>
       </div>
     `;
   }
@@ -256,19 +243,10 @@ function createKnowledgeCatalog(dependencies: any = {}) {
     return label && label !== '-' ? label : '—';
   }
 
-  function freshnessMeta(row) {
-    const status = String(editor.docFreshnessStatus?.(row) || row?.freshness_status || 'current');
-    if (status === 'needs_refresh') return { label: '갱신 필요', tone: 'warning' };
-    if (status === 'conflict') return { label: '충돌', tone: 'danger' };
-    return { label: '최신', tone: 'good' };
-  }
-
   function renderCatalogRow(row, index) {
     const path = String(row?.path || '');
     const title = String(row?.title || path || '제목 없음');
     const summary = String(row?.summary || '').replace(/\s+/g, ' ').trim() || '요약이 없습니다.';
-    const sourceCount = sourceCountFor(row);
-    const freshness = freshnessMeta(row);
     const favorite = library.isFavorite?.(path) || false;
     const active = index === Number(state.wikiSearchActiveIndex);
     return `
@@ -276,10 +254,9 @@ function createKnowledgeCatalog(dependencies: any = {}) {
         <td class="knowledge-catalog-title-cell"><div class="knowledge-catalog-title-content">
           <button type="button" class="knowledge-favorite-button${favorite ? ' active' : ''}" data-wiki-toggle-favorite="${escAttr(path)}" aria-label="${escAttr(favorite ? `${title} 즐겨찾기 해제` : `${title} 즐겨찾기 추가`)}" aria-pressed="${favorite ? 'true' : 'false'}">${icon('star')}</button>
           ${icon('file-text', 'knowledge-catalog-doc-icon')}
-          <span class="knowledge-catalog-title-copy"><strong title="${escAttr(title)}">${esc(title)}</strong><span title="${escAttr(summary)}">${esc(summary)}</span><small class="knowledge-catalog-row-meta">${esc(collectionLabel(collectionPathForDoc(row)))} · ${esc(freshness.label)} · ${esc(formatUpdated(row?.updated_at))}</small></span>
+          <span class="knowledge-catalog-title-copy"><strong title="${escAttr(title)}">${esc(title)}</strong><span title="${escAttr(summary)}">${esc(summary)}</span><small class="knowledge-catalog-row-meta">${esc(collectionLabel(collectionPathForDoc(row)))} · ${esc(formatUpdated(row?.updated_at))}</small></span>
         </div></td>
         <td class="knowledge-catalog-collection-cell" title="${escAttr(collectionLabel(collectionPathForDoc(row), true))}">${icon('folder')}<span>${esc(collectionLabel(collectionPathForDoc(row)))}</span></td>
-        <td class="knowledge-catalog-source-cell"><div class="knowledge-catalog-source-content"><span>${sourceCount ? `연결 Source ${esc(formatNumber(sourceCount))}` : '내 Wiki'}</span><small class="${escAttr(freshness.tone)}"><i aria-hidden="true"></i>${esc(freshness.label)}</small></div></td>
         <td class="knowledge-catalog-updated-cell"><time>${esc(formatUpdated(row?.updated_at))}</time><button type="button" class="knowledge-icon-button knowledge-organize-button" data-knowledge-organize="${escAttr(path)}" data-knowledge-organize-kind="document" aria-label="${escAttr(`${title} Wiki 위치 이동`)}" title="Wiki 위치 이동">${icon('ellipsis')}</button></td>
       </tr>
     `;
@@ -311,7 +288,6 @@ function createKnowledgeCatalog(dependencies: any = {}) {
           </div>
           <div class="knowledge-catalog-filters" aria-label="카탈로그 필터">
             <label><span class="sr-only">카테고리</span><select id="wikiCategoryFilter">${tree.renderCategoryOptions?.(state.wikiCategoryFilter, { includeAll: true }) || ''}</select></label>
-            <label><span class="sr-only">Source 연결</span><select id="wikiSourceFilter"><option value="all" ${state.wikiSourceFilter === 'all' ? 'selected' : ''}>모든 Source 상태</option><option value="linked" ${state.wikiSourceFilter === 'linked' ? 'selected' : ''}>Source 연결됨</option><option value="unlinked" ${state.wikiSourceFilter === 'unlinked' ? 'selected' : ''}>Source 없음</option></select></label>
             <label><span class="sr-only">정렬</span><select id="wikiSortMode"><option value="sidebar" ${!sortColumn ? 'selected' : ''}>컬렉션 순</option>${columns.map((column) => `<option value="${column.id}" ${sortColumn?.id === column.id ? 'selected' : ''}>${esc(column.sortLabel)}${sortColumn?.id === column.id ? (sortDirection === 'asc' ? ' ↑' : ' ↓') : ''}</option>`).join('')}</select></label>
           </div>
         </header>
