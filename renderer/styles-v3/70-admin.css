@@ -327,12 +327,14 @@
 
 .admin-command-bar #adminNotice {
   min-height: 28px;
-  overflow: hidden;
+  overflow: visible;
   border: 0;
   padding-inline: 4px;
   background: transparent;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  grid-column: 1 / -1;
+  grid-row: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .admin-command-actions {
@@ -1474,3 +1476,22 @@
 .admin-generation-control .admin-unit-input { width: 100%; }
 .admin-generation-presets { display: flex; flex-wrap: wrap; gap: 6px; }
 .admin-generation-settings [data-admin-setting-id][hidden] { display: none; }
+/* Admin product flows: visible feedback, clear focus, and narrow-screen editors. */
+.admin-command-bar { grid-template-columns: minmax(116px, .6fr) minmax(180px, 1fr) auto auto auto; }
+.admin-confirm-dialog { width: min(480px, calc(100vw - 32px)); box-sizing: border-box; color: var(--v3-text); background: var(--v3-surface, #1b2028); border: 1px solid var(--v3-border, #455267); border-radius: 16px; padding: 28px; box-shadow: 0 24px 80px #0008; }
+.admin-confirm-dialog::backdrop { background: #0009; }
+.admin-confirm-dialog h2 { margin: 8px 0 16px; font-size: 22px; }
+.admin-confirm-dialog p { line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
+.admin-confirm-dialog .toolbar { justify-content: flex-end; margin-top: 24px; gap: 10px; }
+.admin-filter-empty { padding: 24px; border: 1px dashed var(--admin-border); border-radius: 12px; margin: 16px; }
+.admin-filter-empty[hidden] { display: none; }
+#view-admin :is(button, summary, input, select, textarea):focus-visible, .admin-confirm-dialog button:focus-visible { outline: 2px solid var(--v3-accent, #86a9ef); outline-offset: 3px; }
+#view-admin [aria-invalid="true"] { border-color: var(--v3-danger, #e78d8d); }
+#view-admin .history-turn-head, #view-admin .history-turn-message-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 20px; }
+#view-admin .history-turn-head > span, #view-admin .history-turn-message-head > span { color: var(--admin-text-muted); font-size: 12px; }
+#view-admin .admin-skill-editor .notice { white-space: normal; overflow-wrap: anywhere; }
+#view-admin .admin-job-progress { display: block; width: 100%; height: 8px; margin: 12px 0; accent-color: var(--admin-accent); }
+#view-admin .admin-vector-status-grid > .empty-note { grid-column: 1 / -1; }
+#view-admin .admin-mcp-manual-panel, #view-admin .admin-mcp-manifest-panel { border: 1px solid var(--admin-border); border-radius: 12px; padding: 20px; margin-top: 18px; }
+@media (max-width: 900px) { .admin-command-bar #adminNotice { grid-column: 1 / -1; grid-row: auto; } }
+@media (max-width: 600px) { #view-admin .admin-skills-layout, #view-admin .admin-history-layout { grid-template-columns: minmax(0, 1fr); } #view-admin .admin-skill-editor { min-width: 0; } }

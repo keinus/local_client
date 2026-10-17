@@ -1,3 +1,4 @@
+const { replaceAdminHtml } = require('../interaction');
 const { esc, escAttr } = require('../../../shared/format');
 
 function createAdminMcpPage({ state, getCurrentConfig, renderAdminUi }) {
@@ -16,7 +17,7 @@ function createAdminMcpPage({ state, getCurrentConfig, renderAdminUi }) {
   }
 
   function adminAgenticMcpJson(cfg) {
-    if (state.adminAgenticMcpJsonDraft) return state.adminAgenticMcpJsonDraft;
+    if (state.adminMcpJsonDirty || state.adminAgenticMcpJsonDraft) return state.adminAgenticMcpJsonDraft;
     try {
       return JSON.stringify(cfg?.mcp || defaultAgenticMcpSettings(), null, 2);
     } catch {
@@ -69,7 +70,7 @@ function createAdminMcpPage({ state, getCurrentConfig, renderAdminUi }) {
     const tone = errorText ? 'danger' : state.adminAgenticMcpBusy ? 'warning' : status.enabled ? 'neutral' : 'warning';
     return `
       <div class="admin-mcp-status">
-        <span class="notice ${tone}">${esc(notice)}</span>
+        <span class="notice ${tone}" role="status" aria-live="polite">${esc(notice)}</span>
         <div class="admin-skill-list">
           ${servers.length ? servers.map((server) => `
             <article class="admin-skill-row">
@@ -143,7 +144,7 @@ function createAdminMcpPage({ state, getCurrentConfig, renderAdminUi }) {
       state.adminAgenticMcpBusy &&
       (!state.adminAgenticMcpSelectedServerId || state.adminAgenticMcpSelectedServerId === row.id)
     ) {
-      return { text: '테스트 중', tone: 'warning' };
+      return { text: '처리 중', tone: 'warning' };
     }
     if (row.enabled !== true) return { text: '꺼짐', tone: 'warning' };
     if (!adminMcpConfig().enabled && state.adminAgenticMcpInstallations?.enabled !== true) {
@@ -214,18 +215,19 @@ function createAdminMcpPage({ state, getCurrentConfig, renderAdminUi }) {
 
   function adminMcpManualFormHtml() {
     if (!state.adminAgenticMcpManualOpen) return '';
+    const draft = state.adminMcpManualDraft || {};
     return `
       <section class="admin-settings-section admin-mcp-manual-panel">
         <div class="admin-section-heading"><div><p class="eyebrow">MANUAL</p><h2>stdio MCP 직접 추가</h2></div><button type="button" class="secondary" data-admin-mcp-action="toggle-manual">닫기</button></div>
-        <div class="field-grid two">
-          <label class="field"><span>Server id</span><input id="adminMcpManualId" placeholder="local_docs" /></label>
-          <label class="field"><span>Title</span><input id="adminMcpManualTitle" placeholder="Local Docs MCP" /></label>
-          <label class="field"><span>Command</span><input id="adminMcpManualCommand" placeholder="node" /></label>
-          <label class="field"><span>CWD</span><input id="adminMcpManualCwd" placeholder="optional working directory" /></label>
-          <label class="field"><span>Args (one per line)</span><textarea id="adminMcpManualArgs" rows="4" spellcheck="false" placeholder="tools/mcp-server.js"></textarea></label>
-          <label class="field"><span>envFromHost (one per line)</span><textarea id="adminMcpManualEnvFromHost" rows="4" spellcheck="false" placeholder="PATH"></textarea></label>
-          <label class="field checkbox-field"><span>Auto approve read-only tools</span><input id="adminMcpManualAutoApprove" class="toggle-switch" type="checkbox" /></label>
-          <label class="field checkbox-field"><span>Include in Chat RAG</span><input id="adminMcpManualRagSearch" class="toggle-switch" type="checkbox" checked /></label>
+        <p class="admin-section-copy">서버 ID와 실행 명령은 필수입니다. 추가 후 연결 테스트를 실행하세요.</p><p class="notice danger" role="alert" ${state.adminAgenticMcpError ? '' : 'hidden'}>${esc(state.adminAgenticMcpError || '')}</p><div class="field-grid two">
+          <label class="field"><span>서버 ID · 필수</span><input id="adminMcpManualId" value="${escAttr(draft.adminMcpManualId || '')}" placeholder="local_docs" /></label>
+          <label class="field"><span>표시 이름</span><input id="adminMcpManualTitle" value="${escAttr(draft.adminMcpManualTitle || '')}" placeholder="Local Docs MCP" /></label>
+          <label class="field"><span>실행 명령 · 필수</span><input id="adminMcpManualCommand" value="${escAttr(draft.adminMcpManualCommand || '')}" placeholder="node" /></label>
+          <label class="field"><span>작업 폴더 · 선택</span><input id="adminMcpManualCwd" value="${escAttr(draft.adminMcpManualCwd || '')}" placeholder="optional working directory" /></label>
+          <label class="field"><span>실행 인자 · 한 줄에 하나</span><textarea id="adminMcpManualArgs" rows="4" spellcheck="false" placeholder="tools/mcp-server.js">${esc(draft.adminMcpManualArgs || '')}</textarea></label>
+          <label class="field"><span>호스트 환경 변수 · 한 줄에 하나</span><textarea id="adminMcpManualEnvFromHost" rows="4" spellcheck="false" placeholder="PATH">${esc(draft.adminMcpManualEnvFromHost || '')}</textarea></label>
+          <label class="field checkbox-field"><span>읽기 전용 도구 자동 승인</span><input id="adminMcpManualAutoApprove" class="toggle-switch" type="checkbox" ${draft.adminMcpManualAutoApprove ? 'checked' : ''} /></label>
+          <label class="field checkbox-field"><span>채팅 RAG에 포함</span><input id="adminMcpManualRagSearch" class="toggle-switch" type="checkbox" ${draft.adminMcpManualRagSearch !== false ? 'checked' : ''} /></label>
         </div>
         <div class="toolbar wrap"><button type="button" data-admin-mcp-action="save-manual">MCP 서버 추가</button></div>
       </section>
@@ -243,7 +245,7 @@ function createAdminMcpPage({ state, getCurrentConfig, renderAdminUi }) {
     return `
       <section class="admin-settings-section admin-mcp-manifest-panel">
         <div class="admin-section-heading"><div><p class="eyebrow">MANIFEST</p><h2>MCP Manifest 설치</h2></div><button type="button" class="secondary" data-admin-mcp-action="toggle-manifest">닫기</button></div>
-        <label class="field"><span>Manifest JSON</span><textarea id="adminMcpManifestJson" rows="8" spellcheck="false">${esc(state.adminAgenticMcpManifestDraft || fallback)}</textarea></label>
+        <p class="admin-section-copy">입력한 서버 설정으로 설치하고 연결을 확인합니다. 실행 명령과 경로를 확인하세요.</p><p class="notice danger" role="alert" ${state.adminAgenticMcpError ? '' : 'hidden'}>${esc(state.adminAgenticMcpError || '')}</p><label class="field"><span>Manifest JSON</span><textarea id="adminMcpManifestJson" rows="8" spellcheck="false">${esc(state.adminAgenticMcpManifestDraft ?? fallback)}</textarea></label>
         <div class="toolbar wrap"><button type="button" data-admin-mcp-action="install-manifest">Manifest 설치</button></div>
       </section>
     `;
@@ -289,7 +291,7 @@ function createAdminMcpPage({ state, getCurrentConfig, renderAdminUi }) {
           <summary>고급 JSON 설정</summary>
           <span id="adminAgenticMcpSecretWarning" class="admin-field-hint ${warning ? '' : 'hidden'}" ${warning ? '' : 'hidden'}>${esc(warning)}</span>
           <label class="field"><span>MCP JSON</span><textarea id="adminAgenticMcpJson" rows="14" spellcheck="false">${esc(adminAgenticMcpJson(mcpCurrentConfig()?.agentic || {}))}</textarea></label>
-          <div class="toolbar wrap"><button type="button" class="secondary" data-admin-mcp-action="save-json">JSON 저장</button></div>
+          <div class="toolbar wrap"><button type="button" class="secondary" data-admin-mcp-action="save-json">JSON 포함 변경사항 저장</button></div>
         </details>
       </section>
     `;
@@ -300,7 +302,7 @@ function createAdminMcpPage({ state, getCurrentConfig, renderAdminUi }) {
     const rows = adminMcpInstalledRows();
     const mcpEnabled = cfg.enabled === true || state.adminAgenticMcpInstallations?.enabled === true;
     const notice = state.adminAgenticMcpError || (state.adminAgenticMcpBusy
-      ? 'MCP 작업 중...'
+      ? 'MCP 요청을 처리하고 있습니다. 완료될 때까지 기다려주세요.'
       : `설치된 MCP 서버 ${rows.length}개`);
     const tone = state.adminAgenticMcpError ? 'danger' : state.adminAgenticMcpBusy ? 'warning' : 'neutral';
     return `
@@ -323,14 +325,14 @@ function createAdminMcpPage({ state, getCurrentConfig, renderAdminUi }) {
                 </details>
               </div>
             </div>
-            <span class="notice ${tone}">${esc(notice)}</span>
-          </section>
-          <section class="admin-settings-section admin-mcp-installed-panel">
-            <div class="admin-section-heading"><div><p class="eyebrow">INSTALLED</p><h2>설치된 서버</h2></div><button type="button" class="secondary" data-admin-mcp-action="refresh">상태 새로고침</button></div>
-            <div class="admin-mcp-list">${rows.length ? rows.map(adminMcpInstalledRowHtml).join('') : '<p class="empty-note">설치된 MCP 서버가 없습니다.</p>'}</div>
+            <span class="notice ${tone}" role="status" aria-live="polite">${esc(notice)}</span>
           </section>
           ${adminMcpManifestFormHtml()}
           ${adminMcpManualFormHtml()}
+          <section class="admin-settings-section admin-mcp-installed-panel">
+            <div class="admin-section-heading"><div><p class="eyebrow">INSTALLED</p><h2>설치된 서버</h2></div><button type="button" class="secondary" data-admin-mcp-action="refresh">상태 새로고침</button></div>
+            <div class="admin-mcp-list">${rows.length ? rows.map(adminMcpInstalledRowHtml).join('') : '<p class="empty-note">설치된 MCP 서버가 없습니다. 서버 추가에서 Manifest, stdio 또는 ZIP을 선택하세요.</p>'}</div>
+          </section>
           ${adminMcpDetailsHtml()}
         </div>
         <aside class="admin-status-rail admin-mcp-runtime-rail" data-admin-status-rail="mcp" aria-label="MCP 런타임 상태">
@@ -352,7 +354,9 @@ function createAdminMcpPage({ state, getCurrentConfig, renderAdminUi }) {
     if (!panel) return;
     const advancedOpen = Boolean(panel.querySelector('.admin-mcp-advanced')?.open);
     const runtimeStatusOpen = Boolean(panel.querySelector('.admin-mcp-runtime-status')?.open);
-    panel.innerHTML = adminMcpPageBodyHtml();
+    replaceAdminHtml(panel, adminMcpPageBodyHtml());
+    panel.setAttribute('aria-busy', String(state.adminAgenticMcpBusy === true));
+    panel.querySelectorAll('[data-admin-mcp-action], [data-admin-mcp-enabled-toggle], .admin-mcp-manual-panel input, .admin-mcp-manual-panel textarea, .admin-mcp-manifest-panel textarea, #adminAgenticMcpJson').forEach(button => { button.disabled = state.adminAgenticMcpBusy === true; });
     const advanced = panel.querySelector('.admin-mcp-advanced');
     if (advanced && advancedOpen) advanced.open = true;
     const runtimeStatus = panel.querySelector('.admin-mcp-runtime-status');
@@ -360,8 +364,8 @@ function createAdminMcpPage({ state, getCurrentConfig, renderAdminUi }) {
   }
 
   function renderAdminMcpUi() {
-    renderAdminMcpPanel();
     renderAdminUi();
+    if (state.adminSection !== 'mcp') renderAdminMcpPanel();
   }
 
   return {

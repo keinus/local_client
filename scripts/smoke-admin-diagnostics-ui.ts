@@ -97,7 +97,7 @@ function main() {
   assert(ipcText.includes("agentic:install-mcp-manifest"), 'IPC should expose MCP manifest install handler');
   assert(ipcText.includes("agentic:set-mcp-server-enabled"), 'IPC should expose MCP server toggle handler');
   assert(ipcText.includes("agentic:remove-mcp-server"), 'IPC should expose MCP remove handler');
-  assert(rendererContains(rendererSources, 'Remove MCP server'), 'Admin MCP remove should confirm before deleting');
+  assert(rendererContains(rendererSources, 'confirmAdminAction({ title: \'MCP 서버 삭제\''), 'Admin MCP remove should confirm before deleting');
   assert(rendererContains(rendererSources, 'managed package folder remains'), 'Admin MCP remove should surface package cleanup failures');
   assert(rendererContains(rendererSources, 'openPathInExplorer'), 'Admin MCP cleanup failure should offer Explorer handoff');
   assert(ipcText.includes("app:open-path-in-explorer"), 'IPC should expose Explorer open handler');
@@ -147,7 +147,7 @@ function main() {
   assert(retrievalPageText.includes('class="admin-aligned-range-control"'), 'Retrieval ranges should share one slider/value layout');
   for (const settingId of [
     'adminDocTopKDefault',
-    'adminContextMaxCharsTotal',
+    'adminContextWindowTokens',
     'adminContextDocsMaxChars',
     'adminUpstreamMaxBytes',
     'adminReversePacking',
@@ -165,7 +165,7 @@ function main() {
   ]) {
     assert(!rendererContains(rendererSources, legacyId), `Admin renderer should remove ${legacyId}`);
   }
-  assert(/weighted RRF/i.test(retrievalPageText), 'Retrieval page should describe LanceDB weighted RRF fusion');
+  assert(retrievalPageText.includes('벡터 우선') && retrievalPageText.includes('BM25'), 'Retrieval page should describe vector-first retrieval and BM25 additions');
   assert(!/rerank/i.test(retrievalPageText), 'Retrieval page should not describe reranking');
   assert(!retrievalPageText.includes('adminFullRebuildVectorIndexBtn'), 'Retrieval page should not own vector maintenance actions');
   for (const operationId of [

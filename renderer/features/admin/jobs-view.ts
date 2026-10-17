@@ -200,6 +200,12 @@ function createAdminJobsView({
     const support = state.status?.wikiVectorSupport || {};
     const stats = state.wikiStats || {};
     const searchStatus = state.status?.wikiSearchStatus || stats.wikiSearchStatus || {};
+    if (!state.status?.wikiSearchStatus && !stats.wikiSearchStatus && !stats.searchSupport && typeof state.status?.lanceEnabled !== 'boolean') {
+      grid.innerHTML = '<p class="empty-note">아직 검색 진단 정보를 받지 못했습니다. 설정을 다시 읽거나 유지보수 작업 후 상태를 확인하세요.</p>';
+      setNotice('adminVectorNotice', '검색 인덱스 상태를 아직 확인하지 못했습니다.', 'neutral');
+      renderAdminVectorProgress();
+      return;
+    }
     const enabledField = document.getElementById('adminWikiSemanticSearchEnabled');
     const cutoffField = document.getElementById('adminWikiSemanticScoreThreshold');
     const semanticEnabled = enabledField ? Boolean(enabledField.checked) : wiki.semanticSearchEnabled !== false;
@@ -307,11 +313,17 @@ function createAdminJobsView({
     const prewarmButton = document.getElementById('adminPrewarmEmbeddingBtn');
     const job = currentVectorJob();
     const active = Boolean(job && !isTerminalJobStatus(job.status));
-    if (rebuildButton) rebuildButton.disabled = active;
-    if (fullRebuildButton) fullRebuildButton.disabled = active;
-    if (drainButton) drainButton.disabled = active;
-    if (prewarmButton) prewarmButton.disabled = active;
+    if (rebuildButton) rebuildButton.disabled = active || state.adminVectorStarting === true;
+    if (fullRebuildButton) fullRebuildButton.disabled = active || state.adminVectorStarting === true;
+    if (drainButton) drainButton.disabled = active || state.adminVectorStarting === true;
+    if (prewarmButton) prewarmButton.disabled = active || state.adminVectorStarting === true;
     if (!mount) return;
+    if (state.adminVectorStarting) {
+      mount.hidden = false;
+      mount.className = 'job-progress-status muted';
+      mount.textContent = '유지보수 작업을 시작하고 있습니다…';
+      return;
+    }
     if (!job) {
       mount.hidden = true;
       mount.innerHTML = '';
@@ -338,11 +350,12 @@ function createAdminJobsView({
     mount.hidden = false;
     mount.className = `job-progress-status ${escAttr(jobTone(status))}`;
     mount.innerHTML = `
-      <div class="job-progress-status-head">
+      <div class="job-progress-status-head" role="status" aria-live="polite">
         <span class="pill ${escAttr(jobTone(status))}">${esc(status)}</span>
         <span>${esc(kind)}</span>
         ${phase ? `<span>${esc(phase)}</span>` : ''}
       </div>
+      ${Number(job.progress?.total) > 0 ? `<progress class="admin-job-progress" aria-label="검색 작업 진행률" value="${Math.max(0, Math.min(Number(job.progress.current || 0), Number(job.progress.total)))}" max="${Number(job.progress.total)}"></progress>` : ''}
       ${details ? `<div class="job-meta">${esc(details)}</div>` : ''}
       ${job.error ? `<div class="job-error">${esc(job.error)}</div>` : ''}
     `;
@@ -378,7 +391,7 @@ function createAdminJobsView({
     }
 
     if (!rows.length) {
-      list.innerHTML = '<p class="empty-note">작업 내역이 없습니다.</p>';
+      list.innerHTML = state.jobFilter && state.jobFilter !== 'all' ? '<p class="empty-note">선택한 상태의 작업이 없습니다. 전체 필터에서 다른 작업을 확인하세요.</p>' : '<p class="empty-note">아직 실행한 작업이 없습니다. 위에서 검색 인덱스 유지보수를 시작하면 진행 상황이 표시됩니다.</p>';
       return;
     }
 
@@ -441,6 +454,7 @@ function createAdminJobsView({
 
   function renderCancelError(err) {
     setInfo('jobsRaw', '오류: ' + err.message);
+    setNotice('adminNotice', `작업 요청 실패: ${err.message}`, 'danger');
   }
 
   return {

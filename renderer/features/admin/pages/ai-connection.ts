@@ -80,7 +80,7 @@ function createAdminAiConnectionPage({
               <strong>파일 쓰기 분할 사용</strong>
               <small>큰 파일 응답에서 연결이 끊길 때 켜세요. 현재 서버의 모든 에이전트 모델에 적용됩니다.</small>
             </span>
-            <span class="admin-setting-control"><input id="adminFileWriteChunkingEnabled" type="checkbox" /></span>
+            <span class="admin-setting-control"><input id="adminFileWriteChunkingEnabled" class="toggle-switch" type="checkbox" /></span>
           </label>
           <label class="admin-setting-row" data-admin-setting-id="adminFileWriteChunkMaxChars">
             <span class="admin-setting-label">
@@ -160,12 +160,12 @@ function createAdminAiConnectionPage({
         <div class="admin-setting-row admin-token-row">
           <label class="admin-setting-label" for="upstreamToken">
             <strong>Bearer token</strong>
-            <small>변경사항 저장 버튼과 별도로 관리됩니다.</small>
+            <small>일반 설정과 별도로 저장합니다. 연결 검증은 모델 동기화를 사용하세요.</small>
           </label>
           <span class="admin-setting-control admin-secret-row">
             <input id="upstreamToken" type="password" autocomplete="off" placeholder="Bearer token 입력" />
             <button type="button" class="secondary slim-btn" id="toggleUpstreamTokenVisibility" aria-pressed="false">보기</button>
-            <button type="button" id="checkUpstreamToken" class="secondary">테스트</button>
+            <button type="button" id="checkUpstreamToken" class="secondary">저장 상태 확인</button>
             <button type="button" id="saveUpstreamToken">토큰 저장</button>
           </span>
         </div>

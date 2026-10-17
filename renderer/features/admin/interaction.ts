@@ -1,0 +1,49 @@
+const { esc } = require('../../shared/format');
+
+function replaceAdminHtml(host, html) {
+  if (!host || host.__adminHtml === html) return;
+  const active = document.activeElement;
+  const focused = host.contains(active) ? active : null;
+  const id = focused?.id;
+  const start = focused?.selectionStart;
+  const end = focused?.selectionEnd;
+  host.innerHTML = html;
+  host.__adminHtml = html;
+  const next = id ? document.getElementById(id) : null;
+  if (next) {
+    next.focus({ preventScroll: true });
+    if (typeof start === 'number' && typeof next.setSelectionRange === 'function') next.setSelectionRange(start, end);
+  }
+}
+
+function confirmAdminAction({ title, message, confirmLabel = '계속', danger = false }) {
+  if (document.querySelector('dialog.admin-confirm-dialog[open]')) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const previous = document.activeElement;
+    const dialog = document.createElement('dialog');
+    dialog.className = 'admin-confirm-dialog';
+    dialog.setAttribute('aria-labelledby', 'adminConfirmTitle');
+    dialog.setAttribute('aria-describedby', 'adminConfirmMessage');
+    dialog.innerHTML = `<form method="dialog"><p class="eyebrow">작업 확인</p><h2 id="adminConfirmTitle">${esc(title)}</h2><p id="adminConfirmMessage">${esc(message)}</p><div class="toolbar"><button value="cancel" class="secondary" autofocus>취소</button><button value="confirm" class="${danger ? 'danger' : ''}">${esc(confirmLabel)}</button></div></form>`;
+    dialog.addEventListener('close', () => {
+      const accepted = dialog.returnValue === 'confirm';
+      dialog.remove();
+      if (previous?.isConnected) previous.focus({ preventScroll: true });
+      resolve(accepted);
+    }, { once: true });
+    document.body.appendChild(dialog);
+    dialog.showModal();
+  });
+}
+
+function adminSkillHasDraft(state) {
+  const editor = state.adminSkillEditor;
+  return Boolean(editor && (editor.mode === 'create' || editor.mode === 'edit')
+    && (editor.name !== (editor.originalName || '') || editor.content !== (editor.originalContent || '')));
+}
+
+async function confirmAdminSkillDiscard(state) {
+  return !adminSkillHasDraft(state) || await confirmAdminAction({ title: '작성 중인 Skill을 닫을까요?', message: '저장하지 않은 이름과 본문은 사라집니다. 편집을 계속하려면 취소하세요.', confirmLabel: '초안 버리기', danger: true });
+}
+
+module.exports = { replaceAdminHtml, confirmAdminAction, adminSkillHasDraft, confirmAdminSkillDiscard };

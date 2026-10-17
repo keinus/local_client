@@ -313,6 +313,8 @@ function checkConfigFormConstruction() {
     'readTrackedFieldValues',
     'resetConfigDraft',
     'syncConfigForm',
+    'syncMcpConfig',
+    'hasUnsavedChanges',
     'syncModelContextWindow',
     'trackConfigField',
     'validateTrackedField'
@@ -764,7 +766,7 @@ function checkAdminJobsViewConstruction() {
 
   state.jobFilter = 'completed';
   jobsView.renderJobs();
-  assert(elements.jobsList.innerHTML.includes('작업 내역이 없습니다.'), 'Admin empty job filter rendering changed');
+  assert(elements.jobsList.innerHTML.includes('선택한 상태의 작업이 없습니다.'), 'Admin empty job filter rendering changed');
   state.jobFilter = 'all';
 
   jobsView.renderAdminVectorStatus();
@@ -948,6 +950,7 @@ function checkAdminViewConstruction() {
     'mount',
     'render',
     'renderAdminUi',
+    'renderDraftSummary',
     'renderAdminOverview',
     'renderAdminModelCatalog',
     'renderTokenMeta',
@@ -1118,7 +1121,7 @@ function checkAdminControlDeckViewConstruction() {
   });
   guard.assertSilent('Admin control deck view');
   assertExactKeys(adminView, [
-    'mount', 'render', 'renderAdminUi', 'renderAdminOverview',
+    'mount', 'render', 'renderAdminUi', 'renderDraftSummary', 'renderAdminOverview',
     'renderAdminModelCatalog', 'renderTokenMeta', 'selectHistoryReviewThread',
     'renderAdminHistoryReview', 'showAdminNotice', 'renderOpsSummary',
     'renderAdminVectorStatus'
@@ -1461,11 +1464,15 @@ async function checkAdminControllerConstruction() {
   let draftDirty = false;
   const catalogRequests = [];
   guard.globals.document = {
+    querySelector: () => null,
     getElementById: guard.boundary('document.getElementById', (id) => elements[id] || null)
   };
-  guard.globals.window = {
-    confirm: guard.boundary('window.confirm', () => true)
+  (guard.globals.document as any).body = { appendChild() {} };
+  (guard.globals.document as any).createElement = () => {
+    let close;
+    return { setAttribute() {}, addEventListener(_name, callback) { close = callback; }, showModal() { this.returnValue = 'confirm'; close(); }, remove() {} };
   };
+  guard.globals.window = { confirm: guard.boundary('window.confirm', () => true) };
   const api: Record<string, any> = {
     async getRuntimeConfig() {
       calls.push(['api:getRuntimeConfig']);
@@ -1491,6 +1498,7 @@ async function checkAdminControllerConstruction() {
         draftDirty = false;
         calls.push(['admin:sync-form']);
       }),
+      syncMcpConfig: guard.boundary('syncMcpConfig', () => calls.push(['admin:sync-mcp'])),
       readConfigForm: guard.boundary('readConfigForm', () => configDraft),
       buildModelCatalogRequestFromForm: guard.boundary('buildModelCatalogRequestFromForm', () => ({})),
       currentProfileId: guard.boundary('currentProfileId', () => 'profile-a')
@@ -1752,7 +1760,7 @@ async function checkAdminControllerConstruction() {
     forceFullRebuild: true
   }), 'Admin vector rebuild payload changed');
   assert(state.wikiVectorRebuildJobId === 'rebuild-one', 'Admin vector rebuild job state changed');
-  assert(calls.filter(([name]) => name === 'admin:vector-progress').length === 2, 'Admin vector rebuild finally render changed');
+  assert(calls.filter(([name]) => name === 'admin:vector-progress').length === 3, 'Admin vector rebuild must render starting, running and settled state');
 
   calls.length = 0;
   let drainPayload = null;
@@ -1763,7 +1771,7 @@ async function checkAdminControllerConstruction() {
   await controller.startAdminVectorDrain();
   assert(JSON.stringify(drainPayload) === JSON.stringify({}), 'Admin vector drain payload changed');
   assert(state.wikiVectorDrainJobId === 'drain-one', 'Admin vector drain job state changed');
-  assert(calls.filter(([name]) => name === 'admin:vector-progress').length === 2, 'Admin vector drain finally render changed');
+  assert(calls.filter(([name]) => name === 'admin:vector-progress').length === 3, 'Admin vector drain must render starting, running and settled state');
 }
 
 async function checkAdminFeatureConstruction() {

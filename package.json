@@ -80,6 +80,8 @@
     "smoke:admin-ui": "npm run build && node build/scripts/smoke-admin-ui.js --port 9222",
     "smoke:admin-mcp-responsive-ui": "npm run build && node build/scripts/smoke-admin-mcp-responsive-ui.js",
     "smoke:admin-diagnostics-ui": "npm run build && node build/scripts/smoke-admin-diagnostics-ui.js",
+    "smoke:admin-product-flow": "npm run build:node && node build/scripts/smoke-admin-product-flow.js",
+    "preview:admin-product": "npm run build:node && node build/scripts/admin-product-preview.js",
     "smoke:slate-theme": "npm run build:node && node build/scripts/smoke-slate-theme.js",
     "smoke:cross-surface-ui": "npm run build && node build/scripts/smoke-cross-surface-ui.js --launch-isolated",
     "smoke:knowledge-reader-fidelity-ui": "npm run smoke:knowledge-living-catalog-ui",

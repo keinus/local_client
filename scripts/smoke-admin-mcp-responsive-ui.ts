@@ -146,6 +146,8 @@ function buildSnapshotExpression() {
         title: document.title,
         width: innerWidth,
         height: innerHeight,
+        feedbackVisible: document.getElementById('adminNotice')?.getBoundingClientRect().height > 0,
+        recoveryActionsVisible: ['loadConfigBtn', 'resetConfigDraftBtn', 'saveConfigBtn'].every(id => document.getElementById(id)?.getBoundingClientRect().height > 0),
         documentFits: document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1,
         viewFits: view.scrollWidth <= view.clientWidth + 1,
         deck: rect(deck),
@@ -182,6 +184,7 @@ function assertSnapshot(snapshot, viewport) {
   assert(snapshot.url.includes('/renderer/index.html') && snapshot.title === '개인 기록', 'MCP smoke should target the app renderer');
   assert(snapshot.width === viewport.width && snapshot.height === viewport.height, `viewport changed at ${viewport.width}px`);
   assert(snapshot.documentFits && snapshot.viewFits, `MCP page overflowed horizontally at ${viewport.width}px`);
+  assert(snapshot.feedbackVisible && snapshot.recoveryActionsVisible, `Admin feedback and recovery actions must remain visible at ${viewport.width}px`);
   assert(snapshot.detailsSelected === 'Local Documentation MCP Test Server', `MCP details interaction failed at ${viewport.width}px`);
   assert(snapshot.versionText === '서버 버전 1.2.3 · 패키지 버전 2.0.0', `MCP version missing after test at ${viewport.width}px`);
   assert(snapshot.detailsVersions.join('|') === '서버 버전1.2.3|패키지 버전2.0.0', `MCP version details missing at ${viewport.width}px`);

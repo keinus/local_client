@@ -228,14 +228,14 @@ function createAdminRecordsPage({ state, threadDisplayTitle }) {
     const turns = buildRecordsReviewTurns(selectedMessages);
     host.innerHTML = `
       <div class="model-meta-grid admin-history-summary">
-        ${recordsMiniStatHtml('Threads', formatNumber(threadRows.length), selectedThread ? threadDisplayTitle(selectedThread) : '선택 없음', '')}
-        ${recordsMiniStatHtml('Loaded Messages', formatNumber(rows.length), '최근 + 선택 thread', '')}
-        ${recordsMiniStatHtml('Selected Turns', formatNumber(turns.length), `${formatNumber(selectedMessages.length)}개 메시지`, '')}
-        ${recordsMiniStatHtml('Store', meta?.mode || '-', meta?.path || 'path 없음', '')}
+        ${recordsMiniStatHtml('대화', formatNumber(threadRows.length), selectedThread ? threadDisplayTitle(selectedThread) : '선택 없음', '')}
+        ${recordsMiniStatHtml('불러온 메시지', formatNumber(rows.length), '최근 대화와 선택한 대화', '')}
+        ${recordsMiniStatHtml('선택한 문답', formatNumber(turns.length), `${formatNumber(selectedMessages.length)}개 메시지`, '')}
+        ${recordsMiniStatHtml('저장소', meta?.mode || '-', meta?.path || 'path 없음', '')}
       </div>
       <div class="admin-history-layout">
         <section class="admin-history-column">
-          <div class="admin-subhead"><span>Threads</span><span class="pill subtle">${esc(formatNumber(threadRows.length))}</span></div>
+          <div class="admin-subhead"><span>대화</span><span class="pill subtle">${esc(formatNumber(threadRows.length))}</span></div>
           <div class="history-thread-list">
             ${threadRows.slice(0, 24).map((row) => `
               <button type="button" class="history-thread-card ${row.threadId === selectedThreadId ? 'active' : ''}" data-history-thread-id="${escAttr(row.threadId)}">
@@ -243,7 +243,7 @@ function createAdminRecordsPage({ state, threadDisplayTitle }) {
                 <span>${esc(recordsContentPreview([...(row.messages || [])].reverse().find((message) => ['user', 'assistant'].includes(String(message?.role || ''))) || {}, 140))}</span>
                 <span>${esc(row.threadId)} · ${esc(formatNumber(row.messages?.length || 0))} messages · ${esc(formatTime(row.updatedAt))}</span>
               </button>
-            `).join('') || '<p class="empty-note">저장된 thread가 없습니다.</p>'}
+            `).join('') || '<p class="empty-note">저장된 대화가 없습니다. 채팅에서 대화를 시작하면 이곳에 표시됩니다.</p>'}
           </div>
         </section>
         <section class="admin-history-column wide">

@@ -36,7 +36,7 @@ function createAdminAgentRuntimePage({ state }) {
               <div class="admin-settings-list">
                 <label class="admin-setting-row" data-admin-setting-id="adminAgenticApprovalMode">
                   <span class="admin-setting-label"><strong>승인 방식</strong><small>도구 실행 전 사용자 승인 정책입니다.</small></span>
-                  <span class="admin-setting-control"><select id="adminAgenticApprovalMode">${['manual', 'smart', 'off'].map((mode) => `<option value="${mode}" ${String(cfg.approvals?.mode || 'manual') === mode ? 'selected' : ''}>${mode}</option>`).join('')}</select></span>
+                  <span class="admin-setting-control"><select id="adminAgenticApprovalMode">${['manual', 'smart', 'off'].map((mode) => `<option value="${mode}" ${String(cfg.approvals?.mode || 'manual') === mode ? 'selected' : ''}>${({manual:'매번 승인',smart:'위험 작업 승인',off:'사용 안 함',local:'로컬 컴퓨터',docker:'Docker',singularity:'Singularity',project:'프로젝트 범위',strict:'엄격',trusted:'신뢰한 Skill'})[mode] || mode}</option>`).join('')}</select></span>
                 </label>
                 <label class="admin-setting-row" data-admin-setting-id="adminAgenticApprovalTimeoutMs">
                   <span class="admin-setting-label"><strong>승인 대기시간</strong><small>승인 응답을 기다리는 최대 시간입니다.</small></span>
@@ -53,7 +53,7 @@ function createAdminAgentRuntimePage({ state }) {
               <div class="admin-settings-list">
                 <label class="admin-setting-row" data-admin-setting-id="adminAgenticTerminalBackend">
                   <span class="admin-setting-label"><strong>터미널 실행 환경</strong><small>명령 실행에 사용할 격리 환경입니다.</small></span>
-                  <span class="admin-setting-control"><select id="adminAgenticTerminalBackend">${['local', 'docker', 'singularity'].map((mode) => `<option value="${mode}" ${String(cfg.terminal?.backend || 'local') === mode ? 'selected' : ''}>${mode}</option>`).join('')}</select></span>
+                  <span class="admin-setting-control"><select id="adminAgenticTerminalBackend">${['local', 'docker', 'singularity'].map((mode) => `<option value="${mode}" ${String(cfg.terminal?.backend || 'local') === mode ? 'selected' : ''}>${({manual:'매번 승인',smart:'위험 작업 승인',off:'사용 안 함',local:'로컬 컴퓨터',docker:'Docker',singularity:'Singularity',project:'프로젝트 범위',strict:'엄격',trusted:'신뢰한 Skill'})[mode] || mode}</option>`).join('')}</select></span>
                 </label>
                 <label class="admin-setting-row" data-admin-setting-id="adminAgenticTerminalTimeoutMs">
                   <span class="admin-setting-label"><strong>명령 제한시간</strong><small>터미널 명령의 기본 제한시간입니다.</small></span>
@@ -65,7 +65,7 @@ function createAdminAgentRuntimePage({ state }) {
                 </label>
                 <label class="admin-setting-row" data-admin-setting-id="adminAgenticCodeMode">
                   <span class="admin-setting-label"><strong>코드 실행 범위</strong><small>프로젝트 접근 범위를 결정합니다.</small></span>
-                  <span class="admin-setting-control"><select id="adminAgenticCodeMode">${['project', 'strict'].map((mode) => `<option value="${mode}" ${String(cfg.codeExecution?.mode || 'project') === mode ? 'selected' : ''}>${mode}</option>`).join('')}</select></span>
+                  <span class="admin-setting-control"><select id="adminAgenticCodeMode">${['project', 'strict'].map((mode) => `<option value="${mode}" ${String(cfg.codeExecution?.mode || 'project') === mode ? 'selected' : ''}>${({manual:'매번 승인',smart:'위험 작업 승인',off:'사용 안 함',local:'로컬 컴퓨터',docker:'Docker',singularity:'Singularity',project:'프로젝트 범위',strict:'엄격',trusted:'신뢰한 Skill'})[mode] || mode}</option>`).join('')}</select></span>
                 </label>
               </div>
             </section>
@@ -78,7 +78,7 @@ function createAdminAgentRuntimePage({ state }) {
                 </label>
                 <label class="admin-setting-row" data-admin-setting-id="adminAgenticSkillGuardMode">
                   <span class="admin-setting-label"><strong>Skill 신뢰 정책</strong><small>Skill 실행 시 적용할 신뢰 수준입니다.</small></span>
-                  <span class="admin-setting-control"><select id="adminAgenticSkillGuardMode">${['strict', 'trusted', 'off'].map((mode) => `<option value="${mode}" ${String(cfg.skills?.guardMode || 'strict') === mode ? 'selected' : ''}>${mode}</option>`).join('')}</select></span>
+                  <span class="admin-setting-control"><select id="adminAgenticSkillGuardMode">${['strict', 'trusted', 'off'].map((mode) => `<option value="${mode}" ${String(cfg.skills?.guardMode || 'strict') === mode ? 'selected' : ''}>${({manual:'매번 승인',smart:'위험 작업 승인',off:'사용 안 함',local:'로컬 컴퓨터',docker:'Docker',singularity:'Singularity',project:'프로젝트 범위',strict:'엄격',trusted:'신뢰한 Skill'})[mode] || mode}</option>`).join('')}</select></span>
                 </label>
               </div>
             </section>
@@ -97,7 +97,7 @@ function createAdminAgentRuntimePage({ state }) {
           <button type="button" class="secondary" data-admin-agentic-tool-action="processes">새로고침</button>
         </div>
         <p class="admin-section-copy">프로세스를 종료하면 해당 프로세스에서 진행 중인 작업도 중단됩니다.</p>
-        <div class="admin-skill-list">
+        <p class="notice ${state.adminAgenticToolError ? 'danger' : 'neutral'}" role="status">${esc(state.adminAgenticToolError || (state.adminAgenticToolLoading ? '프로세스 상태를 확인하고 있습니다…' : `프로세스 ${processes.length}개 · 종료 상태 포함`))}</p><div class="admin-skill-list">
           ${processes.length ? processes.map((proc) => `
             <article class="admin-skill-row">
               <div class="admin-skill-row-main">

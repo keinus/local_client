@@ -1,3 +1,4 @@
+const { confirmAdminAction, confirmAdminSkillDiscard } = require('./interaction');
 function bindAdminEvents({
   state,
   view,
@@ -65,6 +66,9 @@ function bindAdminEvents({
     state.adminSection = page;
     state.adminNavigationOpen = false;
     renderAdminUi();
+    const host = document.querySelector('.admin-page-host');
+    if (host) host.scrollTop = 0;
+    if (state.adminSection === 'operations') { void refreshAdminAgenticTools(); void refreshJobs().catch(err => showAdminNotice(`작업 조회 실패: ${err.message}`, 'danger')); }
     if (state.adminSection === 'agent-runtime') void refreshAdminAgenticTools();
     if (state.adminSection === 'skills') void refreshAdminSkills();
     if (state.adminSection === 'mcp') void refreshAdminAgenticMcp();
@@ -106,12 +110,24 @@ function bindAdminEvents({
     });
   }
 
-  document.getElementById('refreshJobs')?.addEventListener('click', () => refreshJobs({ force: true }));
+  async function runAction(button, action, label = '처리 중…') {
+    if (button?.disabled) return;
+    const previous = button?.textContent;
+    if (button) { button.disabled = true; button.textContent = label; }
+    try { await action(); } catch (err) { showAdminNotice(`작업 실패: ${err.message}`, 'danger'); }
+    finally { if (button?.isConnected) { button.disabled = false; button.textContent = previous; } }
+  }
+
+  document.getElementById('refreshJobs')?.addEventListener('click', event => void runAction(event.currentTarget, () => refreshJobs({ force: true }), '불러오는 중…'));
   document.getElementById('jobFilter')?.addEventListener('change', (event) => {
     state.jobFilter = event.target.value || 'all';
     renderJobs();
   });
-  document.getElementById('cancelJob')?.addEventListener('click', () => cancelSelectedJob(document.getElementById('cancelJobId')?.value?.trim() || ''));
+  document.getElementById('cancelJob')?.addEventListener('click', event => {
+    const id = document.getElementById('cancelJobId')?.value?.trim();
+    if (!id) { showAdminNotice('취소할 작업 ID를 입력하세요.', 'warning'); document.getElementById('cancelJobId')?.focus(); return; }
+    void runAction(event.currentTarget, () => cancelSelectedJob(id), '취소 요청 중…');
+  });
   document.getElementById('jobsList')?.addEventListener('click', (event) => {
     const detailsButton = event.target.closest('[data-job-details]');
     if (detailsButton) {
@@ -125,17 +141,24 @@ function bindAdminEvents({
     }
     const button = event.target.closest('[data-job-cancel]');
     if (!button) return;
-    cancelSelectedJob(button.dataset.jobCancel);
+    void runAction(button, () => cancelSelectedJob(button.dataset.jobCancel), '취소 요청 중…');
   });
   document.getElementById('jobsRawDisclosure')?.addEventListener('toggle', renderRawJobs);
 
   document.getElementById('refreshStatus')?.addEventListener('click', refreshStatus);
-  document.getElementById('refreshHistory').addEventListener('click', refreshHistory);
-  document.getElementById('loadConfigBtn').addEventListener('click', async () => {
-    await Promise.all([refreshConfig(), refreshStatus(), refreshTokenMeta()]);
-    await refreshAdminModelCatalog(buildModelCatalogRequestFromForm());
+  document.getElementById('refreshHistory').addEventListener('click', event => void runAction(event.currentTarget, refreshHistory, '불러오는 중…'));
+  document.getElementById('loadConfigBtn').addEventListener('click', async event => {
+    const button = event.currentTarget;
+    if (configForm.hasUnsavedChanges() && !await confirmAdminAction({ title: '저장된 설정을 다시 읽을까요?', message: '저장하지 않은 일반 설정과 MCP JSON 초안이 사라집니다.', confirmLabel: '초안 버리고 다시 읽기', danger: true })) return;
+    await runAction(button, async () => {
+      state.adminAgenticMcpJsonDraft = '';
+      state.adminMcpJsonDirty = false;
+      await Promise.all([refreshConfig(), refreshStatus(), refreshTokenMeta()]);
+      await refreshAdminModelCatalog(buildModelCatalogRequestFromForm());
+    }, '불러오는 중…');
   });
-  document.getElementById('resetConfigDraftBtn').addEventListener('click', () => {
+  document.getElementById('resetConfigDraftBtn').addEventListener('click', async () => {
+    if (!await confirmAdminAction({ title: '설정 초안을 되돌릴까요?', message: '저장하지 않은 설정 변경이 사라집니다.', confirmLabel: '초안 되돌리기', danger: true })) return;
     resetConfigDraft();
     showAdminNotice('저장된 설정값으로 폼을 되돌렸습니다. 아직 저장은 하지 않았습니다.', 'neutral');
   });
@@ -168,9 +191,19 @@ function bindAdminEvents({
       document.getElementById('adminSettingsSearch')?.focus();
       return;
     }
+    const searchResult = event.target.closest?.('[data-admin-search-result]');
+    if ((event.target.id === 'adminSettingsSearch' || searchResult) && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
+      const results = Array.from(document.querySelectorAll('[data-admin-search-result]'));
+      if (results.length) { event.preventDefault(); const index = results.indexOf(event.target); results[(index + (event.key === 'ArrowDown' ? 1 : -1) + results.length) % results.length].focus(); }
+      return;
+    }
+    if (event.key === 'Escape' && state.adminNavigationOpen) {
+      state.adminNavigationOpen = false; renderAdminUi(); document.getElementById('adminNavigationToggle')?.focus(); return;
+    }
     if (event.key === 'Escape' && state.adminSettingsQuery) {
       event.preventDefault();
       clearAdminSearch();
+      document.getElementById('adminSettingsSearch')?.focus();
       return;
     }
     if (event.key === 'Escape') {
@@ -194,15 +227,17 @@ function bindAdminEvents({
         ? buttons.length - 1
         : (currentIndex + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
     const nextButton = buttons[nextIndex];
+    const navigationWasOpen = state.adminNavigationOpen;
     selectAdminPage(nextButton.dataset.adminPage);
+    if (navigationWasOpen) { state.adminNavigationOpen = true; renderAdminUi(); }
     nextButton.focus();
   });
-  document.getElementById('view-admin').addEventListener('click', (event) => {
+  document.getElementById('view-admin').addEventListener('click', async (event) => {
     const activeMcpMenu = event.target.closest('.admin-mcp-action-menu');
     document.querySelectorAll('.admin-mcp-action-menu[open]').forEach((menu) => {
       if (menu !== activeMcpMenu) menu.open = false;
     });
-    const searchResult = event.target.closest('[data-admin-search-result]');
+    const searchResult = event.target.closest?.('[data-admin-search-result]');
     if (searchResult) {
       selectAdminSearchResult(searchResult);
       return;
@@ -212,6 +247,7 @@ function bindAdminEvents({
       selectAdminPage(pageButton.dataset.adminPage);
       return;
     }
+    if (event.target.closest('[data-admin-clear-filter]')) { state.adminSettingsModifiedOnly = false; renderAdminUi(); return; }
     if (event.target.closest('#adminNavigationToggle')) {
       state.adminNavigationOpen = !state.adminNavigationOpen;
       renderAdminUi();
@@ -230,7 +266,9 @@ function bindAdminEvents({
     }
     const mcpButton = event.target.closest('[data-admin-mcp-action]');
     if (mcpButton) {
+      if (state.adminAgenticMcpBusy || state.adminConfigSaving) return;
       const action = mcpButton.dataset.adminMcpAction || '';
+      if (state.adminMcpJsonDirty && ['import-zip','toggle-server','toggle-rag-search','remove','save-manual','install-manifest'].includes(action)) { showAdminNotice('작성 중인 MCP JSON을 먼저 저장하거나 초안 되돌리기로 정리하세요.', 'warning'); return; }
       const serverId = mcpButton.dataset.adminMcpServerId || '';
       if (action === 'refresh') void refreshAdminAgenticMcp();
       if (action === 'reload') void reloadAdminAgenticMcp();
@@ -253,11 +291,13 @@ function bindAdminEvents({
       if (action === 'toggle-manual') {
         state.adminAgenticMcpManualOpen = !state.adminAgenticMcpManualOpen;
         renderAdminMcpUi();
+        if (state.adminAgenticMcpManualOpen) document.getElementById('adminMcpManualId')?.focus();
       }
       if (action === 'save-manual') void saveManualAdminAgenticMcpServer();
       if (action === 'toggle-manifest') {
         state.adminAgenticMcpManifestOpen = !state.adminAgenticMcpManifestOpen;
         renderAdminMcpUi();
+        if (state.adminAgenticMcpManifestOpen) document.getElementById('adminMcpManifestJson')?.focus();
       }
       if (action === 'install-manifest') void installAdminAgenticMcpManifest();
       if (action === 'save-json') void saveAdminConfig();
@@ -265,12 +305,13 @@ function bindAdminEvents({
     }
     const processKillButton = event.target.closest('[data-admin-process-kill]');
     if (processKillButton) {
-      if (!window.confirm('이 실행 프로세스를 종료하시겠습니까? 진행 중인 에이전트 작업이 중단될 수 있습니다.')) return;
+      if (!await confirmAdminAction({ title: '프로세스 종료', message: '이 프로세스에서 진행 중인 에이전트 작업이 중단될 수 있습니다.', confirmLabel: '프로세스 종료', danger: true })) return;
       void killAdminAgenticProcess(processKillButton.dataset.adminProcessKill || '');
       return;
     }
     const skillActionButton = event.target.closest('[data-admin-skill-action]');
     if (skillActionButton) {
+      if (state.adminSkillSaving || state.adminSkillPackBusy) return;
       const action = skillActionButton.dataset.adminSkillAction || '';
       const skillKey = skillActionButton.dataset.adminSkillKey || state.adminSelectedSkillKey;
       if (action === 'refresh') void refreshAdminSkills();
@@ -287,6 +328,9 @@ function bindAdminEvents({
         }
       }
       if (action === 'cancel-edit') {
+        if (!await confirmAdminSkillDiscard(state)) return;
+        state.adminSkillEditorError = '';
+        if (state.adminSkillEditor) state.adminSkillEditor = { ...state.adminSkillEditor, originalName: state.adminSkillEditor.name, originalContent: state.adminSkillEditor.content };
         const editor = state.adminSkillEditor || {};
         if (editor.mode === 'create') {
           state.adminSkillEditor = null;
@@ -322,7 +366,7 @@ function bindAdminEvents({
     }
     const fullRebuildVectorButton = event.target.closest('#adminFullRebuildVectorIndexBtn');
     if (fullRebuildVectorButton) {
-      if (!window.confirm('전체 검색 색인을 별도 프로세스에서 다시 생성하시겠습니까? 처리량 모드는 GPU와 디스크 부하가 커질 수 있습니다.')) return;
+      if (!await confirmAdminAction({ title: '전체 검색 색인 다시 만들기', message: '원문은 유지됩니다. 검색 색인을 다시 만드는 동안 검색 응답이 느려질 수 있고 GPU와 디스크 사용량이 증가합니다.', confirmLabel: '전체 재색인 시작' })) return;
       void rebuildAdminVectorIndex(true);
       return;
     }
@@ -347,6 +391,11 @@ function bindAdminEvents({
       renderAdminSkills();
       return;
     }
+    if (event.target?.id === 'adminSkillNameInput' && state.adminSkillEditor) { state.adminSkillEditor.name = String(event.target.value || ''); return; }
+    if (event.target?.id?.startsWith('adminMcpManual')) {
+      state.adminMcpManualDraft = { ...(state.adminMcpManualDraft || {}), [event.target.id]: event.target.type === 'checkbox' ? event.target.checked : event.target.value };
+      return;
+    }
     if (event.target?.id === 'adminSkillContentInput' && state.adminSkillEditor) {
       state.adminSkillEditor = {
         ...state.adminSkillEditor,
@@ -356,7 +405,9 @@ function bindAdminEvents({
     }
     if (event.target?.id === 'adminAgenticMcpJson') {
       state.adminAgenticMcpJsonDraft = String(event.target.value || '');
+      state.adminMcpJsonDirty = true;
       updateAdminMcpSecretWarning();
+      view.renderDraftSummary();
     }
     if (event.target?.id === 'adminMcpManifestJson') {
       state.adminAgenticMcpManifestDraft = String(event.target.value || '');
@@ -371,12 +422,15 @@ function bindAdminEvents({
       renderAdminUi();
       return;
     }
+    if (event.target?.id === 'adminSkillOverwriteInput' && state.adminSkillEditor) { state.adminSkillEditor.overwrite = event.target.checked; return; }
+    if (event.target?.id?.startsWith('adminMcpManual')) { state.adminMcpManualDraft = { ...(state.adminMcpManualDraft || {}), [event.target.id]: event.target.type === 'checkbox' ? event.target.checked : event.target.value }; return; }
     if (event.target?.id === 'adminSkillFilter') {
       state.adminSkillFilter = String(event.target.value || 'all');
       renderAdminSkills();
       return;
     }
     if (event.target?.matches?.('[data-admin-mcp-enabled-toggle]')) {
+      if (state.adminMcpJsonDirty) { renderAdminMcpUi(); showAdminNotice('작성 중인 MCP JSON을 먼저 저장하거나 되돌리세요.', 'warning'); return; }
       void setAdminAgenticMcpEnabled(Boolean(event.target.checked));
       return;
     }
@@ -429,7 +483,7 @@ function bindAdminEvents({
 
   document.getElementById('saveUpstreamToken').addEventListener('click', saveUpstreamToken);
 
-  document.getElementById('checkUpstreamToken').addEventListener('click', refreshTokenMeta);
+  document.getElementById('checkUpstreamToken').addEventListener('click', event => void runAction(event.currentTarget, refreshTokenMeta, '확인 중…'));
 }
 
 module.exports = { bindAdminEvents };

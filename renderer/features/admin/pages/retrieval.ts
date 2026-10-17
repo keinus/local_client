@@ -42,7 +42,7 @@ function createAdminRetrievalPage({ state, configHelpers, jobsView }) {
             <span class="admin-setting-control">
               <span class="admin-aligned-range-control">
                 <input id="adminDocTopKDefaultRange" type="range" min="1" max="50" step="1" value="25" />
-                <input id="adminDocTopKDefault" type="number" min="1" max="50" value="25" aria-describedby="adminDocTopKDefaultHint" />
+                <input id="adminDocTopKDefault" aria-label="통합 근거 Top-K" type="number" min="1" max="50" value="25" aria-describedby="adminDocTopKDefaultHint" />
               </span>
               <span id="adminDocTopKDefaultHint" class="admin-field-hint"></span>
             </span>
@@ -62,7 +62,7 @@ function createAdminRetrievalPage({ state, configHelpers, jobsView }) {
             <span class="admin-setting-control">
               <span class="admin-aligned-range-control">
                 <input id="adminContextDocsMaxCharsRange" type="range" min="2000" max="${RETRIEVAL_MAX_CONTEXT_CHARS}" step="1000" value="52000" />
-                <input id="adminContextDocsMaxChars" type="number" min="2000" max="${RETRIEVAL_MAX_CONTEXT_CHARS}" step="1000" value="52000" aria-describedby="adminContextDocsMaxCharsHint" />
+                <input id="adminContextDocsMaxChars" aria-label="근거 컨텍스트 문자 수" type="number" min="2000" max="${RETRIEVAL_MAX_CONTEXT_CHARS}" step="1000" value="52000" aria-describedby="adminContextDocsMaxCharsHint" />
               </span>
               <span id="adminContextDocsMaxCharsHint" class="admin-field-hint"></span>
             </span>
@@ -72,7 +72,7 @@ function createAdminRetrievalPage({ state, configHelpers, jobsView }) {
             <span class="admin-setting-control">
               <span class="admin-aligned-range-control">
                 <input id="adminUpstreamMaxBytesRange" type="range" min="${RETRIEVAL_MIN_UPSTREAM_BYTES}" max="${RETRIEVAL_MAX_UPSTREAM_BYTES}" step="1000" value="${RETRIEVAL_DEFAULT_UPSTREAM_BYTES}" />
-                <input id="adminUpstreamMaxBytes" type="number" min="${RETRIEVAL_MIN_UPSTREAM_BYTES}" max="${RETRIEVAL_MAX_UPSTREAM_BYTES}" step="1" value="${RETRIEVAL_DEFAULT_UPSTREAM_BYTES}" aria-describedby="adminUpstreamMaxBytesHint" />
+                <input id="adminUpstreamMaxBytes" aria-label="서버 JSON 요청 최대 바이트" type="number" min="${RETRIEVAL_MIN_UPSTREAM_BYTES}" max="${RETRIEVAL_MAX_UPSTREAM_BYTES}" step="1" value="${RETRIEVAL_DEFAULT_UPSTREAM_BYTES}" aria-describedby="adminUpstreamMaxBytesHint" />
               </span>
               <span id="adminUpstreamMaxBytesHint" class="admin-field-hint"></span>
             </span>

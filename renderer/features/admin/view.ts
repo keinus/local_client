@@ -34,7 +34,7 @@ function createAdminView({
             <input id="adminSettingsSearch" type="search" autocomplete="off" placeholder="설정 검색" aria-controls="adminSettingsSearchResults" aria-expanded="false" />
             <kbd>/</kbd>
           </label>
-          <div id="adminSettingsSearchResults" class="admin-search-results" role="listbox" hidden></div>
+          <div id="adminSettingsSearchResults" class="admin-search-results" role="region" aria-label="설정 검색 결과" hidden></div>
         </div>
         <label class="admin-modified-filter" for="adminModifiedOnly">
           <input id="adminModifiedOnly" type="checkbox" />
@@ -61,7 +61,7 @@ function createAdminView({
       <section class="admin-search-result-group" aria-label="${escAttr(adminPageTitle(page))}">
         <p>${esc(adminPageTitle(page))}</p>
         ${rows.map((row) => `
-          <button type="button" role="option" data-admin-search-result="${escAttr(row.id)}" data-admin-search-page="${escAttr(row.page)}">
+          <button type="button" data-admin-search-result="${escAttr(row.id)}" data-admin-search-page="${escAttr(row.page)}">
             <span>${esc(row.label)}</span>
             <small>${esc(row.page)}</small>
           </button>
@@ -72,7 +72,7 @@ function createAdminView({
 
   function renderAdminDraftState() {
     const dirtyKeys = draftState.dirtyKeys();
-    const dirtyCount = draftState.dirtyCount();
+    const dirtyCount = draftState.dirtyCount() + (state.adminMcpJsonDirty ? 1 : 0);
     const modifiedOnly = state.adminSettingsModifiedOnly === true;
     document.querySelectorAll('[data-admin-setting-id]').forEach((row) => {
       const fieldId = String(row.dataset.adminSettingId || '');
@@ -100,12 +100,21 @@ function createAdminView({
     if (count) count.textContent = `변경 ${dirtyCount}`;
     const save = document.getElementById('saveConfigBtn');
     if (save) {
-      save.textContent = dirtyCount > 0 ? `변경사항 ${dirtyCount}개 저장` : '변경사항 저장';
+      save.textContent = state.adminConfigSaving ? '저장 중…' : dirtyCount > 0 ? `변경사항 ${dirtyCount}개 저장` : '변경사항 저장';
       save.disabled = dirtyCount === 0 || draftState.hasErrors() || state.adminConfigSaving === true;
     }
     const reset = document.getElementById('resetConfigDraftBtn');
     if (reset) reset.disabled = dirtyCount === 0 || state.adminConfigSaving === true;
 
+    const reload = document.getElementById('loadConfigBtn');
+    if (reload) reload.disabled = state.adminConfigSaving === true;
+    const host = document.querySelector?.('.admin-page-host');
+    if (host) { host.inert = state.adminConfigSaving === true; host.setAttribute('aria-busy', String(state.adminConfigSaving === true)); }
+    const empty = document.getElementById('adminModifiedEmpty');
+    if (empty) {
+      const visibleDirty = Array.from(document.querySelectorAll('[data-admin-page-panel]')).find(panel => panel.dataset.adminPagePanel === state.adminSection)?.querySelector('[data-admin-dirty="true"]');
+      empty.hidden = !modifiedOnly || Boolean(visibleDirty) || (state.adminSection === 'mcp' && state.adminMcpJsonDirty === true);
+    }
     const searchInput = document.getElementById('adminSettingsSearch');
     const query = String(state.adminSettingsQuery || '');
     if (searchInput && searchInput.value !== query) searchInput.value = query;
@@ -137,7 +146,7 @@ function createAdminView({
         </button>
         <div class="admin-deck-layout">
           <aside id="adminNavigation" class="admin-navigation" aria-label="관리 설정">${navigation.adminNavigationHtml(state.adminSection)}</aside>
-          <main class="admin-page-host">${pages.map((page) => page.html()).join('')}</main>
+          <main class="admin-page-host"><div id="adminModifiedEmpty" class="admin-filter-empty" role="status" hidden><strong>이 화면에 변경된 설정이 없습니다.</strong><p>다른 메뉴의 변경사항도 상단 버튼으로 함께 저장됩니다.</p><button type="button" class="secondary" data-admin-clear-filter>모든 항목 보기</button></div>${pages.map((page) => page.html()).join('')}</main>
         </div>
         <button type="button" class="admin-navigation-scrim" data-admin-navigation-close aria-label="설정 메뉴 닫기"></button>
       </div>
@@ -166,6 +175,7 @@ function createAdminView({
     const navigationToggle = document.getElementById('adminNavigationToggle');
     if (navigationToggle) {
       navigationToggle.setAttribute('aria-expanded', String(state.adminNavigationOpen === true));
+      navigationToggle.setAttribute('aria-label', state.adminNavigationOpen ? '설정 메뉴 닫기' : '설정 메뉴 열기');
     }
     const tokenInput = document.getElementById('upstreamToken');
     if (tokenInput) tokenInput.type = state.adminTokenVisible ? 'text' : 'password';
@@ -203,6 +213,8 @@ function createAdminView({
 
   function showAdminNotice(text, tone = 'neutral') {
     setNotice('adminNotice', text, tone);
+    const notice = document.getElementById('adminNotice');
+    if (notice) notice.title = String(text || '');
   }
 
   function renderAdminView() {
@@ -213,6 +225,7 @@ function createAdminView({
     mount: mountAdminView,
     render: renderAdminView,
     renderAdminUi,
+    renderDraftSummary: renderAdminDraftState,
     renderAdminOverview,
     renderAdminModelCatalog,
     renderTokenMeta,

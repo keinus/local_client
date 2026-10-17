@@ -1,3 +1,4 @@
+const { confirmAdminAction, confirmAdminSkillDiscard } = require('./interaction');
 function createAdminController({
   state,
   getAppApi,
@@ -83,10 +84,10 @@ function createAdminController({
     try {
       const out = await getAppApi().installSuperpowersSkillPack();
       state.adminSkillPacks = Array.isArray(out?.packs) ? out.packs : [];
-      await refreshAdminSkills({ selectKey: 'pack:using-superpowers' });
-      showAdminNotice(out?.updated ? 'Superpowers skill pack updated.' : 'Superpowers skill pack installed.', 'good');
+      await refreshAdminSkills();
+      showAdminNotice(out?.updated ? 'Superpowers를 업데이트했습니다.' : 'Superpowers를 설치했습니다.', 'good');
     } catch (err) {
-      showAdminNotice(`Superpowers install failed: ${err.message}`, 'danger');
+      showAdminNotice(`Superpowers 설치 실패: ${err.message}`, 'danger');
     } finally {
       state.adminSkillPackBusy = false;
       renderAdminSkills();
@@ -96,6 +97,7 @@ function createAdminController({
   async function refreshAdminAgenticTools() {
     state.adminAgenticToolLoading = true;
     state.adminAgenticToolError = '';
+    renderAdminUi();
     try {
       if (typeof getAppApi().getAgenticToolConfig === 'function') {
         const out = await getAppApi().getAgenticToolConfig();
@@ -168,13 +170,15 @@ function createAdminController({
     const serverId = String(serverIdInput || document.getElementById('adminAgenticMcpTestServerId')?.value || state.adminAgenticMcpSelectedServerId || '').trim();
     const editorText = String(document.getElementById('adminAgenticMcpJson')?.value || state.adminAgenticMcpJsonDraft || '').trim();
     let draftServer = null;
-    if (editorText) {
+    if (editorText || state.adminMcpJsonDirty) {
       try {
         const parsed = JSON.parse(editorText);
         draftServer = (Array.isArray(parsed?.servers) ? parsed.servers : [])
           .find((server) => String(server?.id || server?.name || '').trim() === serverId) || null;
       } catch {
-        // The status panel will surface save-time JSON parse errors; test falls back to saved config.
+        state.adminAgenticMcpError = 'MCP JSON 형식이 올바르지 않습니다. 수정하거나 초안을 되돌린 뒤 테스트하세요.';
+        renderAdminMcpUi();
+        return;
       }
     }
     if (!serverId) {
@@ -236,8 +240,9 @@ function createAdminController({
       if (out?.configSnapshot) {
         state.configSnapshot = out.configSnapshot;
         state.adminAgenticMcpJsonDraft = '';
+        state.adminMcpJsonDirty = false;
         syncChatControls();
-        syncConfigForm();
+        configForm.syncMcpConfig();
       }
       state.adminAgenticMcpInstallations = out?.installations || state.adminAgenticMcpInstallations;
       if (out?.test) {
@@ -257,11 +262,11 @@ function createAdminController({
         };
       }
       state.adminAgenticMcpSelectedServerId = String(out?.server?.id || out?.installation?.serverId || '');
-      showAdminNotice(out?.test?.ok === true ? 'MCP ZIP installed and tested.' : 'MCP ZIP installed. Test reported an issue.', out?.test?.ok === true ? 'good' : 'warning');
+      showAdminNotice(out?.test?.ok === true ? 'MCP ZIP 설치와 연결 확인을 완료했습니다.' : 'MCP ZIP은 설치됐지만 연결 확인에 실패했습니다. 서버 테스트를 다시 실행하세요.', out?.test?.ok === true ? 'good' : 'warning');
       await refreshAdminAgenticMcp({ force: true });
     } catch (err) {
       state.adminAgenticMcpError = err?.message || String(err || 'agentic_mcp_install_failed');
-      showAdminNotice(`MCP ZIP install failed: ${state.adminAgenticMcpError}`, 'danger');
+      showAdminNotice(`MCP ZIP 설치 실패: ${state.adminAgenticMcpError}`, 'danger');
     } finally {
       state.adminAgenticMcpBusy = false;
       renderAdminMcpUi();
@@ -278,7 +283,8 @@ function createAdminController({
       if (out?.configSnapshot) {
         state.configSnapshot = out.configSnapshot;
         state.adminAgenticMcpJsonDraft = '';
-        syncConfigForm();
+        state.adminMcpJsonDirty = false;
+        configForm.syncMcpConfig();
       }
       state.adminAgenticMcpInstallations = out?.installations || state.adminAgenticMcpInstallations;
       await refreshAdminAgenticMcp({ force: true });
@@ -303,7 +309,8 @@ function createAdminController({
       if (out?.configSnapshot) {
         state.configSnapshot = out.configSnapshot;
         state.adminAgenticMcpJsonDraft = '';
-        syncConfigForm();
+        state.adminMcpJsonDirty = false;
+        configForm.syncMcpConfig();
       }
       state.adminAgenticMcpInstallations = out?.installations || state.adminAgenticMcpInstallations;
       await refreshAdminAgenticMcp({ force: true });
@@ -328,7 +335,8 @@ function createAdminController({
       if (out?.configSnapshot) {
         state.configSnapshot = out.configSnapshot;
         state.adminAgenticMcpJsonDraft = '';
-        syncConfigForm();
+        state.adminMcpJsonDirty = false;
+        configForm.syncMcpConfig();
       }
       state.adminAgenticMcpInstallations = out?.installations || state.adminAgenticMcpInstallations;
       await refreshAdminAgenticMcp({ force: true });
@@ -348,9 +356,9 @@ function createAdminController({
     const title = String(row?.title || id);
     const packageRoot = String(row?.packageRoot || '').trim();
     const confirmText = packageRoot
-      ? `Remove MCP server "${title}"?\n\nThis will remove the server config and delete the managed package folder:\n${packageRoot}`
-      : `Remove MCP server "${title}"?\n\nThis will remove the server config only.`;
-    if (!window.confirm(confirmText)) return;
+      ? `${title} 서버 설정과 다음 관리 패키지 폴더를 삭제합니다. 이 작업은 되돌릴 수 없습니다:\n${packageRoot}`
+      : `${title} 서버 설정을 삭제합니다. 직접 추가한 원본 파일은 유지됩니다.`;
+    if (!await confirmAdminAction({ title: 'MCP 서버 삭제', message: confirmText, confirmLabel: '서버 삭제', danger: true })) return;
     state.adminAgenticMcpBusy = true;
     state.adminAgenticMcpError = '';
     renderAdminMcpUi();
@@ -359,7 +367,8 @@ function createAdminController({
       if (out?.configSnapshot) {
         state.configSnapshot = out.configSnapshot;
         state.adminAgenticMcpJsonDraft = '';
-        syncConfigForm();
+        state.adminMcpJsonDirty = false;
+        configForm.syncMcpConfig();
       }
       state.adminAgenticMcpInstallations = out?.installations || state.adminAgenticMcpInstallations;
       if (state.adminAgenticMcpSelectedServerId === id) state.adminAgenticMcpSelectedServerId = '';
@@ -381,11 +390,11 @@ function createAdminController({
         }
         return;
       }
-      showAdminNotice('MCP server removed.', 'good');
+      showAdminNotice('MCP 서버를 삭제했습니다.', 'good');
       await refreshAdminAgenticMcp({ force: true });
     } catch (err) {
       state.adminAgenticMcpError = err?.message || String(err || 'agentic_mcp_remove_failed');
-      showAdminNotice(`MCP remove failed: ${state.adminAgenticMcpError}`, 'danger');
+      showAdminNotice(`MCP 서버 삭제 실패: ${state.adminAgenticMcpError}`, 'danger');
     } finally {
       state.adminAgenticMcpBusy = false;
       renderAdminMcpUi();
@@ -404,13 +413,11 @@ function createAdminController({
     const id = String(document.getElementById('adminMcpManualId')?.value || '').trim();
     const command = String(document.getElementById('adminMcpManualCommand')?.value || '').trim();
     if (!id || !command) {
-      state.adminAgenticMcpError = 'Server id와 command를 입력하세요.';
+      state.adminAgenticMcpError = '서버 ID와 실행 명령을 입력하세요. 입력한 내용은 유지됩니다.';
       renderAdminMcpUi();
+      document.getElementById(!id ? 'adminMcpManualId' : 'adminMcpManualCommand')?.focus();
       return;
     }
-    state.adminAgenticMcpBusy = true;
-    state.adminAgenticMcpError = '';
-    renderAdminMcpUi();
     try {
       const server = {
         id,
@@ -424,16 +431,21 @@ function createAdminController({
         autoApproveReadOnly: Boolean(document.getElementById('adminMcpManualAutoApprove')?.checked),
         ragSearchEnabled: Boolean(document.getElementById('adminMcpManualRagSearch')?.checked)
       };
+      state.adminAgenticMcpBusy = true;
+      state.adminAgenticMcpError = '';
+      renderAdminMcpUi();
       const out = await getAppApi().saveAgenticMcpServer({ server });
       if (out?.configSnapshot) {
         state.configSnapshot = out.configSnapshot;
         state.adminAgenticMcpJsonDraft = '';
-        syncConfigForm();
+        state.adminMcpJsonDirty = false;
+        configForm.syncMcpConfig();
       }
       state.adminAgenticMcpInstallations = out?.installations || state.adminAgenticMcpInstallations;
       state.adminAgenticMcpSelectedServerId = id;
       state.adminAgenticMcpManualOpen = false;
-      showAdminNotice('MCP server added.', 'good');
+      state.adminMcpManualDraft = {};
+      showAdminNotice('MCP 서버를 추가했습니다. 테스트로 연결을 확인하세요.', 'good');
       await refreshAdminAgenticMcp({ force: true });
     } catch (err) {
       state.adminAgenticMcpError = err?.message || String(err || 'agentic_mcp_save_failed');
@@ -451,6 +463,12 @@ function createAdminController({
       renderAdminMcpUi();
       return;
     }
+    try { JSON.parse(manifestJson); } catch {
+      state.adminAgenticMcpError = 'Manifest JSON 형식을 확인하세요. 속성 이름과 문자열에는 큰따옴표가 필요합니다.';
+      renderAdminMcpUi();
+      document.getElementById('adminMcpManifestJson')?.focus();
+      return;
+    }
     state.adminAgenticMcpBusy = true;
     state.adminAgenticMcpError = '';
     renderAdminMcpUi();
@@ -459,8 +477,9 @@ function createAdminController({
       if (out?.configSnapshot) {
         state.configSnapshot = out.configSnapshot;
         state.adminAgenticMcpJsonDraft = '';
+        state.adminMcpJsonDirty = false;
         state.adminAgenticMcpManifestDraft = '';
-        syncConfigForm();
+        configForm.syncMcpConfig();
       }
       state.adminAgenticMcpInstallations = out?.installations || state.adminAgenticMcpInstallations;
       state.adminAgenticMcpStatus = out?.test
@@ -481,11 +500,11 @@ function createAdminController({
         : state.adminAgenticMcpStatus;
       state.adminAgenticMcpSelectedServerId = String(out?.server?.id || out?.installation?.serverId || '');
       state.adminAgenticMcpManifestOpen = false;
-      showAdminNotice(out?.test?.ok === true ? 'MCP manifest installed and tested.' : 'MCP manifest installed. Test reported an issue.', out?.test?.ok === true ? 'good' : 'warning');
+      showAdminNotice(out?.test?.ok === true ? 'MCP Manifest 설치와 연결 확인을 완료했습니다.' : 'MCP Manifest는 설치됐지만 연결 확인에 실패했습니다. 서버 테스트를 다시 실행하세요.', out?.test?.ok === true ? 'good' : 'warning');
       await refreshAdminAgenticMcp({ force: true });
     } catch (err) {
       state.adminAgenticMcpError = err?.message || String(err || 'agentic_mcp_manifest_install_failed');
-      showAdminNotice(`MCP manifest install failed: ${state.adminAgenticMcpError}`, 'danger');
+      showAdminNotice(`MCP Manifest 설치 실패: ${state.adminAgenticMcpError}`, 'danger');
     } finally {
       state.adminAgenticMcpBusy = false;
       renderAdminMcpUi();
@@ -498,13 +517,16 @@ function createAdminController({
     try {
       await getAppApi().killAgenticProcess({ processId: id });
       await refreshAdminAgenticTools();
-      showAdminNotice('Process kill requested.', 'good');
+      showAdminNotice('프로세스 종료를 요청했습니다.', 'good');
     } catch (err) {
-      showAdminNotice(`Process kill failed: ${err.message}`, 'danger');
+      showAdminNotice(`프로세스 종료 실패: ${err.message}`, 'danger');
     }
   }
 
+  let skillRequest = 0;
   async function openAdminSkill(skillKey, mode = 'view') {
+    if (!await confirmAdminSkillDiscard(state)) return;
+    const request = ++skillRequest;
     const skill = adminSkillByKey(skillKey);
     if (!skill || typeof getAppApi().getAgenticSkill !== 'function') return;
     state.adminSelectedSkillKey = skillKey;
@@ -513,38 +535,59 @@ function createAdminController({
         name: skill.name,
         origin: skill.origin
       });
+      if (request !== skillRequest) return;
       const full = out?.skill || {};
+      state.adminSkillEditorError = '';
       state.adminSkillEditor = {
         key: skillKey,
         mode: mode === 'edit' && full.editable ? 'edit' : 'view',
         name: full.name || skill.name,
         origin: full.origin || skill.origin,
+        originalName: full.name || skill.name,
+        originalContent: String(full.content || ''),
         content: String(full.content || '')
       };
       renderAdminSkills();
     } catch (err) {
-      showAdminNotice(`Skill load failed: ${err.message}`, 'danger');
+      showAdminNotice(`Skill 불러오기 실패: ${err.message}`, 'danger');
     }
   }
 
-  function beginNewAdminSkill() {
+  async function beginNewAdminSkill() {
+    if (!await confirmAdminSkillDiscard(state)) return;
+    ++skillRequest;
+    state.adminSkillEditorError = '';
     state.adminSelectedSkillKey = '';
     state.adminSkillEditor = {
       key: '',
       mode: 'create',
       name: '',
       origin: 'user',
+      originalName: '',
+      originalContent: defaultSkillTemplate(),
       content: defaultSkillTemplate()
     };
     renderAdminSkills();
+    document.getElementById('adminSkillNameInput')?.focus();
   }
 
   async function saveAdminSkillEditor() {
+    if (state.adminSkillSaving) return;
     if (typeof getAppApi().saveAgenticSkill !== 'function') return;
     const editor = state.adminSkillEditor || {};
     const name = String(document.getElementById('adminSkillNameInput')?.value || editor.name || '').trim();
     const content = String(document.getElementById('adminSkillContentInput')?.value || editor.content || '');
     const overwrite = editor.mode === 'edit' || Boolean(document.getElementById('adminSkillOverwriteInput')?.checked);
+    if (editor.mode === 'create' && overwrite && !await confirmAdminAction({ title: '같은 이름의 Skill 덮어쓰기', message: `${name}의 기존 내용이 교체됩니다.`, confirmLabel: '덮어쓰기', danger: true })) return;
+    if (!name || !content.trim()) {
+      state.adminSkillEditorError = 'Skill 이름과 본문을 입력하세요.';
+      renderAdminSkills();
+      document.getElementById(!name ? 'adminSkillNameInput' : 'adminSkillContentInput')?.focus();
+      return;
+    }
+    state.adminSkillSaving = true;
+    state.adminSkillEditorError = '';
+    renderAdminSkills();
     try {
       const out = await getAppApi().saveAgenticSkill({ name, content, overwrite });
       const key = `user:${out?.skill?.name || name}`;
@@ -552,9 +595,13 @@ function createAdminController({
       state.adminSkillEditor = null;
       await refreshAdminSkills({ selectKey: key });
       await openAdminSkill(key, 'view');
-      showAdminNotice('Skill saved.', 'good');
+      showAdminNotice('Skill을 저장했습니다.', 'good');
     } catch (err) {
-      showAdminNotice(`Skill save failed: ${err.message}`, 'danger');
+      state.adminSkillEditorError = `Skill 저장 실패: ${err.message}`;
+      showAdminNotice(state.adminSkillEditorError, 'danger');
+    } finally {
+      state.adminSkillSaving = false;
+      renderAdminSkills();
     }
   }
 
@@ -569,7 +616,10 @@ function createAdminController({
         buttonLabel: 'Import skill'
       });
       if (out?.canceled || !out?.path) return;
-      const overwrite = window.confirm('Overwrite an existing user skill with the same folder name?');
+      const folderName = String(out.path).replace(/\\/g, '/').split('/').filter(Boolean).pop();
+      const exists = state.adminSkills?.some(skill => skill.origin === 'user' && skill.name === folderName);
+      const overwrite = exists ? await confirmAdminAction({ title: '기존 Skill을 덮어쓸까요?', message: `${folderName}의 기존 내용이 교체됩니다.`, confirmLabel: '덮어쓰기', danger: true }) : false;
+      if (exists && !overwrite) return;
       const imported = await getAppApi().importAgenticSkillFolder({
         sourceDir: out.path,
         overwrite
@@ -577,16 +627,16 @@ function createAdminController({
       const key = `user:${imported?.skill?.name || ''}`;
       await refreshAdminSkills({ selectKey: key });
       if (key !== 'user:') await openAdminSkill(key, 'view');
-      showAdminNotice('Skill imported.', 'good');
+      showAdminNotice('Skill을 가져왔습니다.', 'good');
     } catch (err) {
-      showAdminNotice(`Skill import failed: ${err.message}`, 'danger');
+      showAdminNotice(`Skill 가져오기 실패: ${err.message}`, 'danger');
     }
   }
 
   async function deleteAdminSkill(skillKey) {
     const skill = adminSkillByKey(skillKey);
     if (!skill || skill.origin !== 'user' || typeof getAppApi().deleteAgenticSkill !== 'function') return;
-    if (!window.confirm(`Delete user skill "${skill.name}"?`)) return;
+    if (!await confirmAdminAction({ title: '사용자 Skill 삭제', message: `${skill.name}의 파일이 삭제됩니다. 이 작업은 되돌릴 수 없습니다.`, confirmLabel: 'Skill 삭제', danger: true })) return;
     try {
       await getAppApi().deleteAgenticSkill({ name: skill.name });
       if (state.adminSelectedSkillKey === skillKey) {
@@ -594,9 +644,9 @@ function createAdminController({
         state.adminSkillEditor = null;
       }
       await refreshAdminSkills();
-      showAdminNotice('Skill deleted.', 'good');
+      showAdminNotice('Skill을 삭제했습니다.', 'good');
     } catch (err) {
-      showAdminNotice(`Skill delete failed: ${err.message}`, 'danger');
+      showAdminNotice(`Skill 삭제 실패: ${err.message}`, 'danger');
     }
   }
 
@@ -605,10 +655,10 @@ function createAdminController({
     if (!skill || skill.origin !== 'user' || typeof getAppApi().setAgenticSkillPinned !== 'function') return;
     try {
       await getAppApi().setAgenticSkillPinned({ name: skill.name, pinned: skill.pinned !== true });
-      await refreshAdminSkills({ selectKey: skillKey });
-      showAdminNotice(skill.pinned ? 'Skill unpinned.' : 'Skill pinned.', 'good');
+      await refreshAdminSkills();
+      showAdminNotice(skill.pinned ? 'Skill 고정을 해제했습니다.' : 'Skill을 고정했습니다.', 'good');
     } catch (err) {
-      showAdminNotice(`Skill pin failed: ${err.message}`, 'danger');
+      showAdminNotice(`Skill 고정 변경 실패: ${err.message}`, 'danger');
     }
   }
 
@@ -618,10 +668,10 @@ function createAdminController({
     try {
       const enabled = skill.enabled === false;
       await getAppApi().setBuiltinAgenticSkillEnabled({ name: skill.name, enabled });
-      await refreshAdminSkills({ selectKey: skillKey });
-      showAdminNotice(enabled ? 'Built-in skill enabled.' : 'Built-in skill disabled.', 'good');
+      await refreshAdminSkills();
+      showAdminNotice(enabled ? '기본 Skill을 사용하도록 설정했습니다.' : '기본 Skill 사용을 중지했습니다.', 'good');
     } catch (err) {
-      showAdminNotice(`Skill toggle failed: ${err.message}`, 'danger');
+      showAdminNotice(`Skill 사용 상태 변경 실패: ${err.message}`, 'danger');
     }
   }
 
@@ -660,7 +710,9 @@ function createAdminController({
   }
 
   async function saveAdminConfig() {
+    if (state.adminConfigSaving) return;
     state.adminConfigSaving = true;
+    showAdminNotice('설정을 저장하고 있습니다…', 'neutral');
     renderAdminUi();
     try {
       const config = readConfigForm();
@@ -680,6 +732,7 @@ function createAdminController({
         state.model = savedModel;
       }
       state.adminAgenticMcpJsonDraft = '';
+      state.adminMcpJsonDirty = false;
       syncConfigForm();
       setInfo('opsRawConfig', state.configSnapshot);
       const probe = state.configSnapshot?.embeddingDeviceProbe || {};
@@ -697,8 +750,8 @@ function createAdminController({
           state.configSnapshot.restartRequired ? 'warning' : 'good'
         );
       }
-      await Promise.all([refreshStatus(), refreshTokenMeta(), refreshRuntimeModels()]);
-      await refreshAdminModelCatalog(buildModelCatalogRequestFromForm());
+      const followups = await Promise.allSettled([refreshStatus(), refreshTokenMeta(), refreshRuntimeModels(), refreshAdminModelCatalog(buildModelCatalogRequestFromForm())]);
+      if (followups.some(result => result.status === 'rejected') || state.adminModelOptionsError) showAdminNotice('설정은 저장됐지만 연결 상태를 갱신하지 못했습니다. 모델 동기화 또는 상태 새로고침을 다시 실행하세요.', 'warning');
     } catch (err) {
       showAdminNotice(`설정 저장 실패: ${err.message}`, 'danger');
     } finally {
@@ -708,6 +761,9 @@ function createAdminController({
   }
 
   async function prewarmAdminEmbedding() {
+    if (state.adminVectorStarting) return;
+    state.adminVectorStarting = true;
+    renderAdminVectorProgress();
     const button = document.getElementById('adminPrewarmEmbeddingBtn');
     if (button) button.disabled = true;
     showAdminNotice('Embedding model을 미리 준비하고 있습니다.', 'neutral');
@@ -753,11 +809,16 @@ function createAdminController({
     } catch (err) {
       showAdminNotice(`Embedding model 준비 실패: ${err.message}`, 'danger');
     } finally {
+      state.adminVectorStarting = false;
       if (button) button.disabled = false;
+      renderAdminVectorProgress();
     }
   }
 
   async function rebuildAdminVectorIndex(forceFullRebuild = false) {
+    if (state.adminVectorStarting) return;
+    state.adminVectorStarting = true;
+    renderAdminVectorProgress();
     const button = document.getElementById(forceFullRebuild ? 'adminFullRebuildVectorIndexBtn' : 'adminRebuildVectorIndexBtn');
     if (button) button.disabled = true;
     const executionMode = document.getElementById('adminWikiSearchRebuildExecutionMode')?.value === 'throughput'
@@ -781,11 +842,15 @@ function createAdminController({
     } catch (err) {
       showAdminNotice(`검색 인덱스 재구축 실패: ${err.message}`, 'danger');
     } finally {
+      state.adminVectorStarting = false;
       renderAdminVectorProgress();
     }
   }
 
   async function startAdminVectorDrain() {
+    if (state.adminVectorStarting) return;
+    state.adminVectorStarting = true;
+    renderAdminVectorProgress();
     const button = document.getElementById('adminDrainVectorSyncBtn');
     if (button) button.disabled = true;
     showAdminNotice('검색 projection 대기열 처리를 시작합니다.', 'neutral');
@@ -804,22 +869,31 @@ function createAdminController({
     } catch (err) {
       showAdminNotice(`검색 projection 시작 실패: ${err.message}`, 'danger');
     } finally {
+      state.adminVectorStarting = false;
       renderAdminVectorProgress();
     }
   }
 
   async function saveUpstreamToken() {
+    if (state.adminTokenSaving) return;
+    const input = document.getElementById('upstreamToken');
+    if (!String(input?.value || '').trim()) { showAdminNotice('저장할 토큰을 입력하세요. 기존 토큰은 유지됩니다.', 'warning'); input?.focus(); return; }
+    state.adminTokenSaving = true;
+    const button = document.getElementById('saveUpstreamToken');
+    if (button) { button.disabled = true; button.textContent = '저장 중…'; }
     try {
       const profileId = currentProfileId();
       const tokenField = document.getElementById('upstreamToken');
       const token = tokenField.value;
       await getAppApi().saveUpstreamToken({ profileId, token });
       tokenField.value = '';
-      await Promise.all([refreshTokenMeta(), refreshStatus()]);
-      await refreshAdminModelCatalog(buildModelCatalogRequestFromForm());
-      showAdminNotice('토큰을 암호화 파일로 저장했습니다. 채팅과 지식 작업 경로에 즉시 반영됩니다.', 'good');
+      const followups = await Promise.allSettled([refreshTokenMeta(), refreshStatus(), refreshAdminModelCatalog(buildModelCatalogRequestFromForm())]);
+      showAdminNotice(followups.some(result => result.status === 'rejected') ? '토큰은 저장됐지만 상태를 확인하지 못했습니다. 저장 상태 확인을 다시 실행하세요.' : '토큰을 암호화 파일로 저장했습니다. 채팅과 지식 작업 경로에 즉시 반영됩니다.', followups.some(result => result.status === 'rejected') ? 'warning' : 'good');
     } catch (err) {
       showAdminNotice(`토큰 저장 실패: ${err.message}`, 'danger');
+    } finally {
+      state.adminTokenSaving = false;
+      if (button) { button.disabled = false; button.textContent = '토큰 저장'; }
     }
   }
 

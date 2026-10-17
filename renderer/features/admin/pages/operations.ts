@@ -68,7 +68,7 @@ function createAdminOperationsPage({ agenticAdminView, jobsView }) {
             </header>
             ${operationsMaintenanceHtml()}
             ${operationsJobsHtml()}
-            ${agenticAdminView.adminAgenticProcessesHtml()}
+            <div id="adminProcessesMount">${agenticAdminView.adminAgenticProcessesHtml()}</div>
           </div>
         </div>
       </section>
@@ -76,6 +76,8 @@ function createAdminOperationsPage({ agenticAdminView, jobsView }) {
   }
 
   function renderOperationsStatus() {
+    const processes = document.getElementById('adminProcessesMount');
+    if (processes) processes.innerHTML = agenticAdminView.adminAgenticProcessesHtml();
     jobsView.renderAdminVectorStatus();
     jobsView.renderAdminVectorProgress();
     jobsView.renderOpsSummary();

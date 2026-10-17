@@ -164,6 +164,7 @@ function createAdminConfigForm({
 
   function setTrackedFieldError(element, message) {
     const fieldId = String(element?.id || '');
+    element?.setAttribute?.('aria-invalid', message ? 'true' : 'false');
     const row = element?.closest?.('[data-admin-setting-id]') || null;
     let error = row?.querySelector?.(`[data-admin-field-error-for="${fieldId}"]`) || null;
     if (!message) {
@@ -342,7 +343,17 @@ function createAdminConfigForm({
     renderDraftState();
   }
 
+  function syncMcpConfig() {
+    state.adminAgenticMcpJsonDraft = '';
+    state.adminMcpJsonDirty = false;
+    setValue('adminAgenticMcpJson', adminAgenticMcpJson(currentConfig()?.agentic || {}));
+    renderAdminMcpPanel();
+  }
+
   function resetConfigDraft() {
+    state.adminAgenticMcpJsonDraft = '';
+    state.adminMcpJsonDirty = false;
+    setValue('adminAgenticMcpJson', adminAgenticMcpJson(currentConfig()?.agentic || {}));
     const baselineValues = draftState.resetToBaseline();
     contextWindowDrafts.clear();
     generationForm.clear();
@@ -476,7 +487,7 @@ function createAdminConfigForm({
       const mcpEditor = document.getElementById('adminAgenticMcpJson');
       if (mcpEditor) {
         try {
-          cfg.agentic.mcp = JSON.parse(String(mcpEditor.value || '{}'));
+          cfg.agentic.mcp = JSON.parse(String(mcpEditor.value || ''));
         } catch (err) {
           throw new Error(`MCP JSON 파싱 실패: ${err.message}`);
         }
@@ -519,6 +530,8 @@ function createAdminConfigForm({
     readTrackedFieldValues,
     resetConfigDraft,
     syncConfigForm,
+    syncMcpConfig,
+    hasUnsavedChanges: () => draftState.dirtyCount() > 0 || state.adminMcpJsonDirty === true,
     syncModelContextWindow,
     trackConfigField,
     validateTrackedField
