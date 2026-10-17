@@ -1168,7 +1168,11 @@ function createKnowledgeController({
         filters: [{ name: 'ZIP files', extensions: ['zip'] }]
       });
       if (picked?.canceled || !picked?.path) return null;
-      const out = await api.startWikiKbImportJob({ zipPath: picked.path, conflictPolicy: 'overwrite' });
+      showIngestNotice('복원 파일을 검사하고 있습니다. KB는 아직 변경되지 않습니다.', 'neutral');
+      const preview=await api.knowledgePreviewArchive({zipPath:picked.path});
+      const conflictPolicy=await require('./restore-preview').confirmRestore(preview,picked.path.split(/[\\/]/).pop());
+      if (!conflictPolicy) {showIngestNotice('KB 복원을 취소했습니다.', 'neutral');return null;}
+      const out = await api.startWikiKbImportJob({ zipPath: picked.path, conflictPolicy,expectedArchiveHash:preview.archiveHash });
       state.wikiKbImportJobId = String(out?.job_id || '');
       if (state.knowledgeAddData?.mode === 'kb_zip' && state.knowledgeAddData?.step === 'progress') {
         state.knowledgeAddData.jobId = state.wikiKbImportJobId;
@@ -1651,7 +1655,7 @@ function createKnowledgeController({
       showIngestNotice('이 Wiki 항목은 삭제할 수 없습니다.', 'warning');
       return null;
     }
-    if (!window.confirm(`${docPath} 항목을 삭제할까요?`)) return null;
+    if (!await require('./confirm-delete').confirmWikiDelete(doc)) return null;
     return runWikiAction(async () => {
       const out = await knowledgeAppApi().wikiDeleteDoc({ path: docPath });
       if (String(state.wikiSelectedPath || '') === docPath) state.wikiSelectedPath = '';

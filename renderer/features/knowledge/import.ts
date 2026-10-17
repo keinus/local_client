@@ -193,6 +193,7 @@ function createKnowledgeImport(dependencies: any = {}) {
   }
 
   function wikiKbImportErrorMessage(value) {
+    if (String(value?.message || value).includes('knowledge_archive_changed')) return '검사 후 백업 파일이 변경되었습니다. 파일을 다시 선택해 검사하세요.';
     const parsed = parseWikiImportError(value);
     const detail = String(parsed.detail || '').trim();
     if (parsed.code === 'zip_path_required') return 'KB ZIP 파일을 선택하세요.';

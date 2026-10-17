@@ -287,9 +287,10 @@
     "smoke:knowledge-wiki-ui": "npm run build && node build/scripts/smoke-knowledge-wiki-ui.js",
     "smoke:knowledge-library-reader-ui": "npm run build:node && node build/scripts/smoke-knowledge-library-reader-ui.js",
     "smoke:knowledge-add-data-flow-ui": "npm run build:node && node build/scripts/smoke-knowledge-add-data-flow-ui.js",
-    "smoke:knowledge-kb-lifecycle-ui": "npm run build && node build/scripts/smoke-knowledge-kb-lifecycle-ui.js",
+    "smoke:knowledge-kb-lifecycle-ui": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-knowledge-kb-lifecycle-ui.js",
     "smoke:all": "npm run build && node build/scripts/smoke-all.js",
-    "read:provider-key": "npm run build && node build/scripts/read-provider-key.js"
+    "read:provider-key": "npm run build && node build/scripts/read-provider-key.js",
+    "smoke:knowledge-product-flow": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-knowledge-product-flow.js"
   },
   "devDependencies": {
     "@types/node": "^20.19.33",

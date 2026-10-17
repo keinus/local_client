@@ -2,7 +2,10 @@ const {renderDocumentEntry, renderImportHistory} = require('./rich-import-view')
 const {renderWikiWorkspace: renderImportWorkspace} = require('./wiki-workspace-view');
 const { esc } = require('../../shared/format');
 const {renderGenerationActivity} = require('./generation-activity-view');
+const {qualityBadgeLabel,qualityIssues,qualityAnchor,renderQualitySummary,renderQualityPanel} = require('./quality-view');
 const ERROR_LABELS = {
+  knowledge_wiki_body_required: 'AI가 정리할 내용을 입력하세요.',
+  knowledge_wiki_too_large: '문서가 너무 깁니다. AI로 여러 Wiki로 정리하거나 본문을 줄여주세요.',
   knowledge_invalid_collection_path: '저장할 컬렉션 경로가 올바르지 않습니다. 컬렉션을 다시 선택해 주세요.',
   knowledge_image_model_required: '선택된 모델이 이미지 입력을 지원하지 않습니다. Admin에서 이미지 입력 모델을 선택하거나 문서 정보의 이미지 읽기를 끄세요.',
   knowledge_image_analysis_invalid: '모델의 이미지 설명이 올바른 형식이 아니거나 잘렸습니다. 모델 설정을 확인하고 다시 시도하세요.',
@@ -152,6 +155,27 @@ function createKnowledgeRichImport(dependencies: any = {}) {
   let sourceVisible = false, showImportEntry = false, draftStorageError = '', aiOpen = false;
   let importReturnDraft = null;
   let inputDirty = false;
+  let qualityOpen = false, qualitySource = null, rechecking = false, fieldErrors: any = {};
+  const dirtyQuality = new Set();
+  function itemQualities() {
+    const result={...(session?.coverage?.itemQuality || {})};
+    for (const itemId of dirtyQuality) result[String(itemId)]={status:'unreviewed',statuses:{unreviewed:session?.draft?.items?.find(item=>item.id===itemId)?.primaryElementIds?.length || 1}};
+    return result;
+  }
+  function updateQuality() {
+    if (!dialog?.open || session?.state!=='reviewing' || session?.draft?.compositionVersion!==3) return;
+    const item=currentItem(),shown={...item,...pending.get(item?.id)},qualities=itemQualities(),quality=qualities[item?.id];
+    const summary=dialog.querySelector('[data-wiki-quality-summary]');
+    if (summary) summary.innerHTML=renderQualitySummary(quality,shown);
+    const panel=dialog.querySelector('[data-wiki-quality-panel]');
+    if (panel) panel.innerHTML=renderQualityPanel({item:shown,quality,source:qualitySource});
+    dialog.querySelectorAll('[data-wiki-quality-item]').forEach(el=>{
+      const page=session.draft.items.find(p=>p.id===el.dataset.wikiQualityItem);
+      el.textContent=qualityBadgeLabel(qualities[page?.id],page);
+    });
+    const total=dialog.querySelector('[data-wiki-quality-total]'),included=session.draft.items.filter(p=>p.included!==false);
+    if (total) total.textContent=`전체 저장 대상 ${included.length}개 · 확인 필요 ${included.filter(p=>qualities[p.id]?.status!=='reviewed').length}개`;
+  }
   const draftStorageKey = 'knowledge.wikiComposerDrafts.v1';
   function savedDrafts() {
     try {
@@ -184,7 +208,12 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     await open(); render(); dialog.querySelector('[data-wiki-draft-field="title"]')?.focus();
   }
   async function saveManual() {
-    if (!manualDraft?.title.trim() || !manualDraft?.body.trim()) throw new Error('제목과 본문을 입력하세요.');
+    fieldErrors={};
+    if (!manualDraft?.title.trim()) fieldErrors.title='제목을 입력하세요.';
+    if (!manualDraft?.body.trim()) fieldErrors.body='본문을 입력하세요.';
+    if (Object.keys(fieldErrors).length) {
+      error='';render();dialog.querySelector('[data-wiki-draft-field="'+Object.keys(fieldErrors)[0]+'"]')?.focus();return;
+    }
     persistManual();
     let saved;
     await withProgress(async () => {
@@ -193,7 +222,7 @@ function createKnowledgeRichImport(dependencies: any = {}) {
         managementMode:'human_curated',freshnessStatus:'current',status:'active',editOrigin:'human_edit',changeSummary:'Wiki 편집기에서 저장'};
       saved = doc ? await api().wikiUpdateDoc({...payload,id:doc.id,path:doc.path,expectedPath:doc.path,expectedRevision:doc.revision,baseContentHash:doc.content_hash})
         : await api().wikiCreateDoc({...payload,layer:'wiki',type:'concept',path:manualDraft.collectionPath + '/' + dependencies.slugify(manualDraft.title) + '.md'});
-      if (saved?.status === 'split_required') throw new Error('문서가 너무 깁니다. AI로 여러 Wiki로 정리하거나 본문을 줄여주세요.');
+      if (saved?.status === 'split_required') throw new Error('knowledge_wiki_too_large');
       if (!saved?.path) throw new Error('Wiki 저장 결과를 확인하지 못했습니다.');
       persistManual(true); manualDraft = null; undoGeneration = null;
       session = {state:'committed',title:saved.title,receipt:{kind:'wiki_batch',paths:[saved.path]}};
@@ -205,7 +234,7 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     const previous = {manualDraft:manualDraft ? {...manualDraft} : null, session, selected, inputDraft:{...inputDraft}};
     const target = manualDraft?.doc || session?.targetWiki;
     const body = manualDraft?.body || session?.draft?.items?.filter((item) => item.included !== false).map((item) => item.body).join('\n\n');
-    if (!body?.trim()) throw new Error('AI가 정리할 내용을 입력하세요.');
+    if (!body?.trim()) throw new Error('knowledge_wiki_body_required');
     const draftTitle = manualDraft?.title || session?.title || '새 Wiki';
     const assetOwner = session?.id ? {sessionId:session.id} : target?.id ? {docId:target.id} : undefined;
     try {
@@ -359,8 +388,8 @@ function createKnowledgeRichImport(dependencies: any = {}) {
       dialog.addEventListener('focusout', () => { void flush().catch((err) => { error = readableError(err); updateStatus(); }); });
       dialog.addEventListener('cancel', (event) => {
         event.preventDefault();
-        if (!busy && !starting && (sourceVisible || aiOpen || metadataOpen)) {
-          sourceVisible = false; aiOpen = false; metadataOpen = false; render();
+        if (!busy && !starting && (sourceVisible || aiOpen || metadataOpen || qualityOpen)) {
+          sourceVisible = false; aiOpen = false; metadataOpen = false; qualityOpen=false; render();
           dialog.querySelector('.wiki-composer-body textarea, [data-rich-preview]')?.focus({preventScroll:true});
         } else void close().catch(showError);
       });
@@ -391,9 +420,9 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     (document.querySelector('[data-knowledge-add-data]') || returnFocus)?.focus?.();
   }
   function statusLabel() {
-    return busy ? '처리 중…' : saving || pending.size ? '초안 저장 중…' : error ? error.split('\n')[0] : session ? '진행 상태 저장됨' : '';
+    return busy ? '처리 중…' : error ? error.split('\n')[0] : saving || pending.size ? '초안 저장 중…' : session ? '진행 상태 저장됨' : '';
   }
-  function resetSource() {sourceRequest++; source = null; sourceKey = ''; sourceLoadingKey = ''; sourceBusy = false; sourceScope = 'item';}
+  function resetSource() {sourceRequest++; source = null; sourceKey = ''; sourceLoadingKey = ''; sourceBusy = false; sourceScope = 'item';qualityOpen=false;qualitySource=null;fieldErrors={};dirtyQuality.clear();}
   function resizePane(value) {
     paneRatio = Math.max(30,Math.min(70,Math.round(value)));
     dialog.querySelector('.knowledge-rich-workbench')?.style.setProperty('--rich-source-width',paneRatio + '%');
@@ -450,13 +479,14 @@ function createKnowledgeRichImport(dependencies: any = {}) {
       if (!operations.length) return;
       const result = await api().knowledgePatchDraft({sessionId: session.id, expectedDraftRevision: session.draft.draftRevision, operations});
       session = result; applyRequest = null; error = '';
+      for (const itemId of edits.keys()) if (!pending.has(itemId)) dirtyQuality.delete(itemId);
     })();
     try { await saving; }
     catch (err) {
       for (const [itemId, fields] of edits) pending.set(itemId, {...fields, ...pending.get(itemId)});
       throw err;
     } finally {
-      saving = null; updateStatus();
+      saving = null; updateStatus(); updateQuality();
       // Autosave must preserve the textarea's cursor, scroll and native undo stack.
       dialog?.querySelectorAll('[data-rich-item]').forEach((button) => {
         const index = session?.draft?.items?.findIndex((item) => item.id === button.dataset.richItem);
@@ -470,6 +500,8 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     const item = currentItem();
     if (!item) return;
     pending.set(item.id, {...pending.get(item.id), [field]: value});
+    if (field!=='included') dirtyQuality.add(item.id);
+    updateQuality();
     clearTimeout(timer);
     timer = setTimeout(() => { void flush().catch((err) => {error = readableError(err); updateStatus();}); }, 500);
     updateStatus();
@@ -498,6 +530,10 @@ function createKnowledgeRichImport(dependencies: any = {}) {
           const current = await api().knowledgeGetImport({sessionId,progressOnly:true});
           if (polling !== operationId || session?.id !== sessionId) return;
           session.activity = current.activity;
+          const heading=dialog?.querySelector('[data-rich-progress-title]');
+          if (heading) heading.textContent=rechecking ? '원문과 Wiki를 다시 검수하고 있습니다' : current.snapshotId ? 'AI가 Wiki를 정리하고 있습니다' : '자료를 준비하고 있습니다';
+          const completed=dialog?.querySelector('[data-rich-completed-count]');
+          if (completed) completed.textContent=`완료한 초안 ${current.completedCount || 0}개 보관 · 아직 KB에 저장되지 않았습니다.`;
           label = current.activity?.phase || (current.progress ? progressLabel(current.progress.phase) : progressLabel(current.phase));
           updateActivityHost();
         }
@@ -599,6 +635,7 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     if (target.matches('[data-wiki-instructions]')) {instructions = target.value; persistManual();}
     if (target.dataset.wikiDraftField && manualDraft) {
       const field = target.dataset.wikiDraftField;
+      delete fieldErrors[field];target.removeAttribute('aria-invalid');target.closest('label')?.querySelector('.wiki-field-error')?.remove();
       manualDraft[field] = field === 'tags' ? target.value.split(',').map((value) => value.trim()).filter(Boolean) : target.value;
       persistManual(); return;
     }
@@ -718,7 +755,7 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     await dependencies.refresh?.(session?.receipt);
   }
   async function selectWiki(id, focus = false) {
-    await flush(); selected = id; wikiView = 'edit'; metadataOpen = false; aiOpen = false; sourceVisible = false; wikiListOpen = false; render();
+    await flush(); selected = id; qualitySource=null; wikiView = 'edit'; metadataOpen = false; aiOpen = false; sourceVisible = false; wikiListOpen = false; render();
     if (focus) {
       const button = dialog.querySelector('[data-rich-item="' + CSS.escape(id) + '"]');
       const target = button?.getClientRects().length ? button : dialog.querySelector('[data-rich-field=title]');
@@ -733,14 +770,15 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     const action = target.dataset.richAction;
     if (action === 'close') return close();
     if (action === 'entry' && !busy && !starting) return openAddData(true);
-    if (['toggle-source','toggle-ai','toggle-metadata','close-tools'].includes(action) && !busy && !starting) {
+    if (['toggle-quality','toggle-source','toggle-ai','toggle-metadata','close-tools'].includes(action) && !busy && !starting) {
       await flush();
       const nextSource = action === 'toggle-source' && !sourceVisible;
       const nextAi = action === 'toggle-ai' && !aiOpen;
       const nextMetadata = action === 'toggle-metadata' && !metadataOpen;
+      qualityOpen = action === 'toggle-quality' && !qualityOpen;
       sourceVisible = nextSource; aiOpen = nextAi; metadataOpen = nextMetadata;
       render();
-      const focus = nextSource || nextAi || nextMetadata
+      const focus = qualityOpen || nextSource || nextAi || nextMetadata
         ? '.wiki-composer-tools-body input, .wiki-composer-tools-body textarea, .wiki-composer-tools-body button'
         : '.wiki-composer-body textarea, [data-rich-preview]';
       (dialog.querySelector(focus) || dialog.querySelector('[data-rich-action="close-tools"]'))?.focus({preventScroll:true});
@@ -767,6 +805,32 @@ function createKnowledgeRichImport(dependencies: any = {}) {
       return;
     }
     if (busy || starting) return;
+    if (target.dataset.richQualityJump!=null) {
+      await flush();const item=currentItem(),issue=qualityIssues(item)[Number(target.dataset.richQualityJump)];
+      const at=qualityAnchor(item,issue);if (at<0) return;
+      wikiView='edit';render();
+      const body=dialog.querySelector('[data-rich-field="body"]');
+      body?.focus();body?.setSelectionRange(at,at+issue.wikiQuote.length);return;
+    }
+    if (target.dataset.richQualitySource!=null) {
+      const item=currentItem(),index=Number(target.dataset.richQualitySource),issue=qualityIssues(item)[index];
+      const result=await api().knowledgeSourcePreview({sessionId:session.id,itemId:item.id,elementId:issue.elementId});
+      if (item.id===currentItem()?.id) {qualitySource={index,body:result.body};updateQuality();dialog.querySelector('.wiki-quality-source')?.focus();}return;
+    }
+    if (action==='recheck') {
+      await flush();rechecking=true;session={...session,activity:null};
+      try {await withProgress(async()=>{session=await api().knowledgeRecheck({sessionId:session.id,itemId:currentItem().id,expectedDraftRevision:session.draft.draftRevision});});}
+      catch(err) {session=await api().knowledgeReview({sessionId:session.id});throw err;}
+      finally {rechecking=false;qualityOpen=true;qualitySource=null;render();dialog.querySelector('[data-rich-action="recheck"]')?.focus();}return;
+    }
+    if (target.dataset.richCompleted!=null) {
+      const completed=session?.draft?.completedWikis?.[Number(target.dataset.richCompleted)];
+      if (!completed) return;
+      const parent=session;
+      await withProgress(async()=>{session=await api().knowledgeCreateWikiDraft({requestId:crypto.randomUUID(),title:completed.title,bodyMarkdown:completed.body,
+        tags:completed.tags || [],summary:completed.summary || '',collectionPath:parent.collectionPath || 'wiki',assetOwner:{sessionId:parent.id}});});
+      manualDraft=null;inputDraft={};resetSource();wikiView='edit';render();dialog.querySelector('[data-wiki-input-field="title"]')?.focus();return;
+    }
     if (action === 'new-manual' || target.dataset.wikiResumeDraft) return openWiki(null,target.dataset.wikiResumeDraft || '');
     if (action === 'discard-current') {
       if (!window.confirm('작성 중인 초안을 버릴까요? 이미 저장된 Wiki와 첨부 자료는 유지됩니다.')) return;
@@ -780,6 +844,7 @@ function createKnowledgeRichImport(dependencies: any = {}) {
       if (draftStorageError) throw new Error(draftStorageError);
       importReturnDraft = manualDraft;
       showImportEntry = true; aiOpen = false; metadataOpen = false; sourceVisible = false;
+      error='';fieldErrors={};qualityOpen=false;
       session = null; manualDraft = null; title = ''; inputDraft = {}; render(); return;
     }
     if (action === 'import-back') {
@@ -796,7 +861,7 @@ function createKnowledgeRichImport(dependencies: any = {}) {
       ({session,manualDraft,selected,inputDraft} = undoGeneration); undoGeneration = null; resetSource(); wikiView = 'edit'; render(); return;
     }
     if (action === 'save-input') {await saveAndGenerate('structure'); await applyWikiDraft(); return;}
-    if (target.dataset.richMethod) {inputMethod = target.dataset.richMethod; render(); return;}
+    if (target.dataset.richMethod) {inputMethod = target.dataset.richMethod; error=''; render(); return;}
     if (target.dataset.richSession) {
       starting = true;
       try {
@@ -942,6 +1007,7 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     const currentSource = sourceKey === key ? source : null;
     unmount();
     dialog.innerHTML = renderImportWorkspace({esc,session,item:shownItem,source:currentSource,busy:busy || starting,error,
+      qualityOpen,qualitySource,rechecking,itemQuality:itemQualities(),fieldErrors,
       manualDraft,inputDraft,instructions,undoAvailable:Boolean(undoGeneration),sourceVisible,showImportEntry,draftStorageError,savedDrafts:Object.values(savedDrafts()),
       inputMethod,wikiView,mobilePane,metadataOpen,aiOpen,paneRatio,sourceScope,wikiListOpen,sourceBusy:sourceBusy || (needsSource && !currentSource && sourceLoadingKey !== key),
       sessions,paste,title,pasteTags,downloadUrl,downloadId,sourceTags,organization,granularity,mode,imageMode,accepted,clipboardImages,

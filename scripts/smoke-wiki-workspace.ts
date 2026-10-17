@@ -33,7 +33,7 @@ async function checkEditorSaveSequence(service, root, config, runtime) {
     crypto:require('node:crypto').webcrypto,setTimeout,clearTimeout,setInterval,clearInterval
   });
   const editor = createKnowledgeRichImport({getAppApi:()=>api,getCollectionPath:()=> 'wiki',slugify:wiki.slugify,refresh:async(receipt)=>{if(receipt?.paths)receipts.push(receipt);}});
-  const edit = (field,value) => handlers['input']({target:{dataset:{wikiDraftField:field},value,matches:()=>false}});
+  const edit = (field,value) => handlers['input']({target:{dataset:{wikiDraftField:field},value,matches:()=>false,removeAttribute(){},closest:()=>null}});
   const click = (action) => {
     const button = {dataset:{richAction:action}};
     handlers['click']({target:{closest:(selector)=>selector === 'button' ? button : null}});
@@ -79,7 +79,7 @@ async function main() {
       const request = JSON.parse(options.body);
       const payload = JSON.parse(request.messages.at(-1).content.split('\nCorrect the previous')[0]);
       if (payload.userInstructions === '예제를 유지해줘') instructionSeen = true;
-      if (payload.userInstructions === '예제를 유지해줘' && payload.original && payload.review === false) writingInstructionSeen = true;
+      if (payload.userInstructions === '예제를 유지해줘' && (payload.stage === 'write' || payload.original && payload.review === false)) writingInstructionSeen = true;
       return new Response(JSON.stringify({choices:[{message:{content:JSON.stringify(fixture.reply(payload))},finish_reason:'stop'}]}),{status:200});
     }};
   const receiptInput = (session) => ({requestId:id(),sessionId:session.id,expectedDraftRevision:session.draft.draftRevision,

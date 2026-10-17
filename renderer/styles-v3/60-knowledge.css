@@ -5810,8 +5810,7 @@ Shared tokens, primitives and Markdown remain in their shared modules. */
   justify-content: flex-end;
 }
 
-#view-knowledge .wiki-page-header-badges .wiki-status-badge,
-#view-knowledge .wiki-page-header-badges .wiki-reader-more-actions {
+#view-knowledge .wiki-page-header-badges .wiki-status-badge {
   display: none;
 }
 
@@ -10915,4 +10914,32 @@ application's existing surface/color tokens. */
   .wiki-composer-state, .wiki-composer-import { padding: 20px 16px; }
   .wiki-composer-methods { gap: 6px; }
   .wiki-composer-drop { padding: 20px 12px; }
+}
+
+/* The same editor keeps its body stable while quality results update. */
+.wiki-quality-total { margin: 0; padding: 6px 22px; font-size: 12px; color: var(--muted-foreground); }
+.wiki-quality-summary { width: 100%; text-align: left; margin: 0 0 12px; }
+.wiki-quality-finding { padding: 16px 0; border-top: 1px solid var(--border); }
+.wiki-quality-finding h4 { margin: 0 0 8px; font-size: 14px; }
+.wiki-quality-finding blockquote { margin: 10px 0; padding: 10px 12px; border-left: 2px solid var(--border); white-space: pre-wrap; overflow-wrap: anywhere; }
+.wiki-quality-finding blockquote strong { display: block; font-size: 11px; margin-bottom: 6px; }
+.wiki-quality-source pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 280px; overflow: auto; }
+.wiki-quality-counts { font-size: 12px; }
+.wiki-field-error { color: var(--destructive); font-size: 12px; }
+.wiki-composer-body-label { flex-direction: column; gap: 8px; }
+.wiki-review-dialog { max-width: 780px; }
+.wiki-confirm-dialog { inset: 50% 0 auto; transform: translateY(-50%); width: min(560px, calc(100vw - 32px)); height: auto; max-height: calc(100dvh - 32px); }
+.wiki-confirm-dialog .wiki-review-content { flex: 0 1 auto; }
+.wiki-delete-path { margin: 8px 0 20px; color: var(--muted-foreground); overflow-wrap: anywhere; }
+.wiki-review-content { padding: 22px; flex: 1; min-height: 0; }
+.wiki-restore-counts { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+.wiki-restore-counts dd { margin: 0; font-weight: 700; }
+.wiki-review-content select { display: block; width: 100%; margin: 10px 0; }
+.wiki-review-content li { overflow-wrap: anywhere; }
+#view-knowledge .wiki-reader-more-actions { position: relative; }
+#view-knowledge .wiki-reader-more-popover { z-index: 30; }
+@media (max-width: 760px) {
+  .wiki-quality-total { padding-inline: 14px; }
+  .wiki-composer-toolbar .wiki-composer-actions { flex-wrap: wrap; }
+  .wiki-composer-tools[aria-label="내용 검수"] { width: 100%; }
 }

@@ -886,6 +886,7 @@ function createKnowledgeView(dependencies: any = {}) {
     const favoriteActionHtml = `<button type="button" class="secondary wiki-reader-favorite-action${favorite ? ' active' : ''}" data-wiki-toggle-favorite="${escAttr(doc.path)}" aria-pressed="${favorite ? 'true' : 'false'}">${icon('star')}<span>${favorite ? '즐겨찾기됨' : '즐겨찾기'}</span></button>`;
     const statusHtml = '';
     const moreActionsHtml = [
+      `<button type="button" class="secondary" data-wiki-review-history="${escAttr(doc.path)}">내용 검수</button>`,
       canEdit ? `<button type="button" class="secondary" data-wiki-ai-edit="${escAttr(doc.path)}">AI로 수정</button>` : '',
       `<button type="button" class="secondary" data-wiki-new-page="1">새 Wiki</button>`,
       tree.renderMoveControl(doc),
@@ -893,7 +894,7 @@ function createKnowledgeView(dependencies: any = {}) {
     ].filter(Boolean).join('');
     const actionsHtml = moreActionsHtml ? `
         <details class="wiki-reader-more-actions">
-          <summary>관리</summary>
+          <summary>문서 관리</summary>
           <div class="wiki-reader-more-popover">${moreActionsHtml}</div>
         </details>
       ` : '';

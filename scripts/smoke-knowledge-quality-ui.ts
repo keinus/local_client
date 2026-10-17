@@ -11,16 +11,22 @@ async function main() {
   const {renderWikiWorkspace}=loadRendererModule(repo,'renderer/features/knowledge/wiki-workspace-view.ts');
   const esc=(s) => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
   const item={id:'wiki-1',title:'연구 결과와 적용 범위',body:'## 연구 범위\n\n성인 120명을 4주 동안 관찰했다. 소아는 조사하지 않았다.',tags:[],qualityReport:{coverage:[{status:'partial',reason:'통계적 유의성 설명을 확인하세요.',wikiQuote:'성인 120명'}],support:[],metadataStatus:'supported',independence:{issues:[]}}};
-  const session={state:'reviewing',collectionPath:'wiki',draft:{compositionVersion:3,items:[item]},coverage:{valid:true,issues:[],qualityReport:{status:'needs_review',statuses:{covered:5,partial:1,changed:0,uncertain:0,unreviewed:0},extractionIssues:[]}}};
-  const html=renderWikiWorkspace({esc,session,item,busy:false,error:'',wikiView:'edit'});
+  const session:any={state:'reviewing',collectionPath:'wiki',draft:{compositionVersion:3,items:[item]},coverage:{valid:true,issues:[],qualityReport:{status:'needs_review',statuses:{covered:5,partial:1,changed:0,uncertain:0,unreviewed:0},extractionIssues:[]}}};
+  session.coverage.itemQuality={'wiki-1':session.coverage.qualityReport};
+  const html=renderWikiWorkspace({esc,session,item,busy:false,error:'',wikiView:'edit',qualityOpen:true});
   assert(html.includes('내용 검수'));assert(html.includes('일부 누락'));assert(html.includes('통계적 유의성'));
   assert(/data-rich-action="apply"[^>]*>Wiki 저장/.test(html),'quality warning must not disable save');
-  const stale=renderWikiWorkspace({esc,item,session:{...session,coverage:{...session.coverage,qualityReport:{statuses:{unreviewed:6}}}}});
+  const stale=renderWikiWorkspace({esc,item,session:{...session,coverage:{...session.coverage,itemQuality:{'wiki-1':{status:'unreviewed',statuses:{unreviewed:6}}}}}});
   assert(stale.includes('편집 후 재검수 필요'));
-  const hostile=renderWikiWorkspace({esc,session,item:{...item,qualityReport:{...item.qualityReport,coverage:[{status:'partial',reason:'<img src=x onerror=alert(1)>'}]}},busy:false});
+  const hostile=renderWikiWorkspace({esc,session,item:{...item,qualityReport:{...item.qualityReport,coverage:[{status:'partial',reason:'<img src=x onerror=alert(1)>'}]}},busy:false,qualityOpen:true});
   assert(!hostile.includes('<img src=x'));
-  const separated=renderWikiWorkspace({esc,session,item:{...item,qualityReport:{...item.qualityReport,sourceChecklist:[{review:{status:'incomplete',reason:'누락된 원문 내용',missing:[{statement:'<b>검사 목록 누락</b>'}],facts:[]}}],editorial:{status:'issues',issues:[{field:'title',reason:'제목 오타',quote:'<img src=x onerror=alert(1)>'}]}}},busy:false});
+  const separated=renderWikiWorkspace({esc,session,item:{...item,qualityReport:{...item.qualityReport,sourceChecklist:[{review:{status:'incomplete',reason:'누락된 원문 내용',missing:[{statement:'<b>검사 목록 누락</b>'}],facts:[]}}],editorial:{status:'issues',issues:[{field:'title',reason:'제목 오타',quote:'<img src=x onerror=alert(1)>'}]}}},busy:false,qualityOpen:true});
   assert(separated.includes('검사 목록 확인'));assert(separated.includes('편집 품질 확인'));assert(!separated.includes('<img src=x'));assert(!separated.includes('<b>검사 목록'));
+  for (const [included,nextIncluded] of [[false,true],[true,false],[true,true]]) {
+    const current={...item,included},next={...item,id:'wiki-2',included:nextIncluded};
+    const metadata=renderWikiWorkspace({esc,item:current,session:{...session,draft:{...session.draft,items:[current,next]}},metadataOpen:true});
+    assert.equal(/data-rich-action="merge"[^>]*disabled/.test(metadata),!included || !nextIncluded,'merging requires two included adjacent Wikis');
+  }
   if (process.argv.includes('--chrome')) {
     const chrome=['C:/Program Files/Google/Chrome/Application/chrome.exe','C:/Program Files (x86)/Google/Chrome/Application/chrome.exe'].find((f) => fs.existsSync(f));
     assert(chrome,'Chrome is required; do not fall back to another browser.');

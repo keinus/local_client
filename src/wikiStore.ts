@@ -7042,6 +7042,7 @@ function importKbZip(dataRoot, input: any = {}, config = {}) {
   const searchProjectionEnabled = shouldScheduleSearchProjectionForConfig(cfg);
   const importedPaths = [];
   const out = withDb(dataRoot, cfg, (db) => {
+    if (input.previewOnly) return require('./knowledge/archivePreview').previewDocuments(manifest.docs,docPath=>getDocByPath(db,docPath));
     const tx = db.transaction(() => {
       importKbFolderRows(db, manifest.folders);
       const rawByPath = new Map();

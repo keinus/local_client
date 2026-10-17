@@ -6,7 +6,7 @@ function renderGenerationActivity(activity, busy, failed = false) {
   const quiet = Math.max(0, Math.floor((Date.now() - activity.updatedAt) / 1000));
   const entries = activity.entries;
   const lastRequest = entries.filter((entry) => entry.prompt).at(-1)?.id;
-  return `<details class="knowledge-generation-activity" data-rich-activity-details data-rich-activity-key="all" ${busy || failed ? 'open' : ''}>
+  return `<details class="knowledge-generation-activity" data-rich-activity-details data-rich-activity-key="all">
     <summary>${busy ? '생성 과정' : failed ? '중단된 생성 과정' : '생성 과정 · 요청과 응답'} <small>${activity.calls}회 호출 · ${Math.floor(elapsed/60)}분 ${elapsed%60}초</small></summary>
     ${busy ? `<p class="knowledge-generation-current" role="status">${esc(activity.phase)}${quiet >= 10 ? ` · 모델 응답 대기 ${quiet}초` : ''}</p>` : ''}
     <div class="knowledge-generation-messages">${activity.omitted ? `<p class="knowledge-rich-muted">최근 ${entries.length}개 기록을 표시합니다. 앞선 ${activity.omitted}개 기록은 표시 한도로 생략했습니다.</p>` : ''}${entries.map((entry) => {

@@ -283,6 +283,7 @@ function createKnowledgeFeature(dependencies: any = {}) {
         advanceAddData: controller.advanceAddData,
         openAddData: () => richImport.openAddData(),
         openWikiEditor: async (path = '') => richImport.openWiki(path ? await controller.loadDocument(path) : null),
+        openReviewHistory: async (path) => require('./review-history').openReviewHistory(dependencies.getAppApi?.() || window.appApi,await controller.loadDocument(path)),
         resetDocumentEntry: () => richImport.resetEntry(),
         bulkDeleteDocuments: controller.bulkDeleteDocuments,
         bulkMoveDocuments: controller.bulkMoveDocuments,

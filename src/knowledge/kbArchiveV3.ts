@@ -266,6 +266,7 @@ async function importArchive(root, input, config = {}) {
         }
       } finally {parser.kill();}
     }
+    if (input.previewOnly) return require('./archivePreview').previewDocuments(manifest.docs,docPath=>store.getDocById(db,docPath));
     // Publish verified immutable objects before the atomic database restore.
     for (const blob of manifest.blobs) {
       putBlob(root, db, fs.readFileSync(entries.get('assets/objects/' + blob.id).file), blob.detected_mime, json(blob.metadata_json, {}));

@@ -1762,6 +1762,8 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     }
 
     const wikiEditDocButton = event.target.closest('[data-wiki-direct-edit], [data-wiki-edit-doc]');
+    const historyButton=event.target.closest('[data-wiki-review-history]');
+    if (historyButton) {void actions.openReviewHistory(historyButton.dataset.wikiReviewHistory).catch(err=>showIngestNotice(err.message,'danger'));return;}
     if (wikiEditDocButton) {
       const docPath = wikiEditDocButton.dataset.wikiDirectEdit || wikiEditDocButton.dataset.wikiEditDoc || '';
       if (docPath.startsWith('wiki/') && actions.openWikiEditor) {void actions.openWikiEditor(docPath).catch((err) => showIngestNotice(err.message,'danger')); return;}

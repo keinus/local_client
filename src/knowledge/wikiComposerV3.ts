@@ -107,7 +107,7 @@ function qualitySummary(items,extractionIssues=[]) {
     if (report.editorial?.status!=='clear') editorialIssues++;
   }
   return {version:3,scope:'semantic',statuses,unsupported,checklistIssues,editorialIssues,extractionIssues,
-    status:statuses.unreviewed ? 'unreviewed' : checklistIssues || editorialIssues || statuses.excluded || statuses.partial || statuses.changed || statuses.uncertain || unsupported || extractionIssues.length || items.some((i) => i.qualityReport?.independence?.issues?.length || i.qualityReport?.metadataStatus!=='supported') ? 'needs_review' : 'reviewed'};
+    status:statuses.unreviewed ? 'unreviewed' : checklistIssues || editorialIssues || statuses.partial || statuses.changed || statuses.uncertain || unsupported || extractionIssues.length || items.filter(i=>i.included!==false).some((i) => i.qualityReport?.independence?.issues?.length || i.qualityReport?.metadataStatus!=='supported') ? 'needs_review' : 'reviewed'};
 }
 
 async function reviewEditorial(client,body,metadata) {
@@ -374,7 +374,7 @@ async function composeWikisV3(options) {
         issues.push(...checked.filter((r) => r.status!=='answered').map((r) => ({quote:'',reason:r.reason,question:selected.find((q) => q.id===r.id)?.question})));
       } catch (error) {if (!incompleteReview(error)) throw error;issues.push({quote:'',reason:'질문 답변 대조 미완료'});}
     }
-    return {questions:selected.length,issues,windowed:windows.length>1};
+    return {questions:selected.length,questionSet:selected,issues,windowed:windows.length>1};
   }
   for (let pi=0;pi<plans.length;pi++) {
     const plan=plans[pi],rows=plan.primaryIds.map((id) => byId.get(id)).sort((a,b) => a.readingOrder-b.readingOrder);
@@ -465,4 +465,4 @@ async function composeWikisV3(options) {
     documentContext:{title},documentElements:index,excludedSources:[],qualityReport:qualitySummary(items,extractionIssues),warnings,
     usage:client.usage,audit:client.audit};
 }
-module.exports={composeWikisV3,validateAudit,qualitySummary,wikiUnits,reviewEditorial};
+module.exports={composeWikisV3,validateAudit,qualitySummary,wikiUnits,reviewEditorial,sourcePayload,incompleteReview,reviewReason};

@@ -88,7 +88,8 @@ function validateDraft(draft, body, ir, maxChars = 40000) {
     ...(draft.compositionVersion ? {compositionVersion:draft.compositionVersion,excludedSources:draft.excludedSources} : {})}));
   return {
     version: v3 ? 3 : 2, scope:'structural', digest, valid: issues.length === 0, issues, totalBlocks: ir.blocks.length, preserved, edited, excluded,
-    ...(v3 ? {totalElements:elementIndex.elements.length,qualityReport:require('./wikiComposerV3').qualitySummary(draft.items,draft.qualityReport?.extractionIssues || [])} : {}),
+    ...(v3 ? {totalElements:elementIndex.elements.length,qualityReport:require('./wikiComposerV3').qualitySummary(draft.items,draft.qualityReport?.extractionIssues || []),
+      itemQuality:Object.fromEntries(draft.items.map(item=>[item.id,require('./wikiComposerV3').qualitySummary([item])]))} : {}),
     imageOccurrences: ir.images.length, includedImages: draft.items.filter((item) => item.included !== false).reduce((n, item) => n + managedImages(item.body).length, 0),
     extraction: draft.extraction
   };

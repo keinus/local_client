@@ -4077,6 +4077,7 @@ function registerIpc({
 
   ipcMain.handle('job:start-wiki-kb-import', async (_event, payload) => {
     const p = asObject(payload);
+    const expectedArchiveHash=asString(p,'expectedArchiveHash','',64);
     const zipPath = asString(p, 'zipPath', '', 4096).trim() || asString(p, 'zip_path', '', 4096).trim();
     const conflictPolicy = asString(p, 'conflictPolicy', 'overwrite', 64).trim() || 'overwrite';
     if (!zipPath) throw new Error('zip_path_required');
@@ -4108,6 +4109,7 @@ function registerIpc({
       jobs.setStatus(jobId, 'running', '', initialExtras);
       setImmediate(async () => {
         try {
+          await require('./knowledge/archivePreview').verifyArchive(zipPath,expectedArchiveHash);
           const result = await importKbZip(dataRoot, {
             zipPath,
             conflictPolicy,
@@ -4142,6 +4144,7 @@ function registerIpc({
       workerData: () => ({
         dataRoot,
         zipPath,
+        expectedArchiveHash,
         conflictPolicy,
         wikiConfig: fileModeManualSearchConfig(getAppliedConfig())
       }),

@@ -37,7 +37,7 @@ async function main() {
   assert(duplicates.length === 0, `duplicate ipc handlers: ${[...new Set(duplicates)].join(', ')}`);
 
   const missing = invokes.filter((ch) => !handleSet.has(ch));
-  for (const channel of ['knowledge:create-wiki-draft', 'knowledge:patch-input']) {
+  for (const channel of ['knowledge:create-wiki-draft', 'knowledge:patch-input', 'knowledge:recheck', 'knowledge:review-history', 'knowledge:preview-archive']) {
     assert(handleSet.has(channel) && invokes.includes(channel), `Wiki editor IPC must be exposed through preload: ${channel}`);
   }
   assert(handleSet.has('agentic:list-composer-skills') && invokes.includes('agentic:list-composer-skills'), 'workspace skill completion must be exposed through preload');

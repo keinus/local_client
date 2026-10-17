@@ -147,6 +147,9 @@ function registerKnowledgeImportIpc({ipcMain, dataRoot, getConfig, getRuntime, d
   ipcMain.handle('knowledge:get-import', handler('get'));
   ipcMain.handle('knowledge:list-imports', handler('list'));
   ipcMain.handle('knowledge:review', handler('review'));
+  ipcMain.handle('knowledge:review-history', handler('reviewHistory'));
+  ipcMain.handle('knowledge:recheck', (_event,input) => request('recheck',input,getRuntime()));
+  ipcMain.handle('knowledge:preview-archive', handler('previewArchive'));
   ipcMain.handle('knowledge:patch-draft', handler('patchDraft'));
   ipcMain.handle('knowledge:cancel-import', handler('cancel'));
   ipcMain.handle('knowledge:resume-import', handler('resume'));
