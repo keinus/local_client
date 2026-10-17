@@ -393,8 +393,8 @@ const phase3DependencyContracts = [
   ['renderer/features/admin/agentic-admin.ts', [
     './pages/agent-runtime', './pages/mcp', './pages/skills'
   ]],
-  ['renderer/features/admin/pages/skills.ts', ['../../../shared/format']],
-  ['renderer/features/admin/pages/mcp.ts', ['../../../shared/format']],
+  ['renderer/features/admin/pages/skills.ts', ['../interaction', '../../../shared/format']],
+  ['renderer/features/admin/pages/mcp.ts', ['../interaction', '../../../shared/format']],
   ['renderer/features/admin/pages/agent-runtime.ts', ['../../../shared/format']],
   ['renderer/features/admin/pages/records.ts', ['../../../shared/format']],
   ['renderer/features/admin/view.ts', ['../../shared/dom', '../../shared/format']],
@@ -643,11 +643,11 @@ const phase5DependencyContracts = [
   ['renderer/features/knowledge/import.ts', []],
   ['renderer/features/knowledge/add-data.ts', []],
   ['renderer/features/knowledge/view.ts', ['./icons']],
-  ['renderer/features/knowledge/controller.ts', []],
+  ['renderer/features/knowledge/controller.ts', ['./restore-preview', './confirm-delete']],
   ['renderer/features/knowledge/events.ts', []],
   ['renderer/features/knowledge/index.ts', [
     './review', './layout', './library', './catalog', './tree', './editor', './import', './add-data',
-    './view', './controller', './events', './editor-find', './rich-import', './asset-library', './rag-search'
+    './view', './controller', './events', './editor-find', './rich-import', './asset-library', './rag-search', './review-history', './aged'
   ]]
 ];
 
@@ -743,7 +743,7 @@ const phase6FactoryContracts = [
     relativePath: 'renderer/features/agentic/history-view.ts',
     factoryName: 'createAgenticHistoryView',
     members: [
-      'filterAgenticHistoryRuns', 'renderAgenticWorkspaceActions',
+      'filterAgenticHistoryRuns', 'workspaceIdentity', 'renderAgenticProjectHeader', 'renderAgenticWorkspaceActions',
       'renderAgenticHistoryList', 'renderAgenticHistoryOverlay'
     ]
   },

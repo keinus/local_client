@@ -174,6 +174,7 @@ function createKnowledgeCatalog(dependencies: any = {}) {
     const navKey = String(state.knowledgeNavKey || 'all');
     if (navKey === 'favorites') return '즐겨찾기';
     if (navKey === 'recent') return '최근 열람';
+    if (navKey === 'aged') return '오래된 지식';
     if (navKey === 'collection') return collectionLabel(state.knowledgeActiveCollectionPath, true);
     if (navKey === 'trash') return '휴지통';
     return '전체 지식';
@@ -206,6 +207,7 @@ function createKnowledgeCatalog(dependencies: any = {}) {
           ${navButton('all', '전체 지식', editor.statCount?.('byLayer', 'wiki') ?? rows.length, 'library')}
           ${navButton('favorites', '즐겨찾기', favoriteSet.size, 'star')}
           ${navButton('recent', '최근 열람', recentSet.size, 'clock-3')}
+          ${navButton('aged', '오래된 지식', state.knowledgeAged?.totalAged || 0, 'clock-3')}
         </nav>
         <section class="knowledge-library-collections" aria-label="컬렉션">
           <div class="knowledge-library-section-head">

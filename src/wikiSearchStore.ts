@@ -1077,6 +1077,9 @@ async function searchWikiGraphCandidates(dataRoot, seeds, options: any = {}) {
           : String(relationSeed.get(String(edge.relation_key || '')) || '');
     const candidate = seed === from ? to : seed === to ? from : owner;
     if (!candidate || seedIds.includes(candidate)) continue;
+    // Apply the request's layer/freshness filters before spending a seed's
+    // quota. System index/log backlinks must not crowd out eligible Wiki links.
+    if (typeof options.allowHead === 'function' && !options.allowHead(edgeHeadById.get(candidate))) continue;
     const perSeedKey = `${seed}\n${candidate}`;
     if (!scores.has(candidate) && !perSeedCounts.has(perSeedKey)) {
       const seedCount = Number(perSeedCounts.get(seed) || 0);
@@ -1102,6 +1105,7 @@ async function searchWikiGraphCandidates(dataRoot, seeds, options: any = {}) {
       for (const head of tagged) {
         const candidate = String(head.doc_id || '');
         if (!candidate || seedIds.includes(candidate)) continue;
+        if (typeof options.allowHead === 'function' && !options.allowHead(head)) continue;
         const existing = scores.get(candidate) || { doc_id: candidate, raw_score: 0, reasons: [] };
         existing.raw_score += 0.55 / 61;
         existing.reasons.push('shared_tag');

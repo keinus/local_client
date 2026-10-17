@@ -1,6 +1,6 @@
 # 개인 기록 (Private Archive)의 RAG 구현 상세 보고서
 
-> 현재 검색 구조(2026-08-20): SQLite는 Wiki 원본, revision, freshness, 상태와 durable projection queue를 관리하는 control plane이다. 일반 Wiki/RAG/Agentic 검색 읽기는 LanceDB active generation만 사용한다. LanceDB에서 ANN, BM25 FTS, n-gram FTS, scalar/label-list filter, graph expansion, weighted RRF, revision-head 검증과 matched-chunk fetch를 수행하며 SQLite hydrate는 없다.
+> 현재 검색 구조(2026-10-17, v0.7.0): SQLite는 Wiki 원본, revision, freshness, 상태와 durable projection queue를 관리하는 control plane이다. 일반 Wiki/RAG/Agentic 검색 읽기는 LanceDB active generation만 사용한다. LanceDB에서 ANN, BM25 FTS, n-gram FTS, scalar/label-list filter, 벡터 우선 선택·BM25 추가·직접 링크 1단계 graph, revision-head 검증과 matched-chunk fetch를 수행하며 SQLite hydrate는 없다.
 
 현재 검색 흐름:
 
@@ -12,10 +12,10 @@ SQLite document transaction
 
 query
 -> ANN + BM25 + n-gram
--> seed weighted RRF
--> graph expansion
--> final weighted RRF
 -> current head validation
+-> vector top 20 in original order
+-> append unique BM25 top 2
+-> append unique one-hop graph top 3 (total cap 25)
 -> matched chunk fetch
 -> RAG citation context
 ```
@@ -26,7 +26,7 @@ query
 
 본 문서는 `personal-archive-desktop` 저장소의 Wiki 및 읽기 전용 MCP 데이터 기반 Retrieval-Augmented Generation(RAG) 구현을 코드 구조, 실행 절차, 검색 알고리즘, context 조립, body budget fitting, compaction, provider 연동, trace, 검증 체계 관점에서 정리한 기술 보고서이다. 일반적인 RAG 개념 소개가 아니라, 현재 코드베이스에서 실제로 동작하는 절차와 내부 구현을 기준으로 작성한다. 분석 대상은 주로 `src/providerServer.ts`, `src/mcpRagSearch.ts`, `src/workers/ragWorker.ts`, `src/wikiStore.ts`, `src/wikiSearchProjection.ts`, `src/wikiSearchStore.ts`, `src/wikiSearchFusion.ts`, `src/wikiVectorStore.ts`, `src/contextAssembler.ts`, `src/contextCompactor.ts`, `src/ragPromptBudget.ts`, `renderer/app.ts`, 그리고 RAG 관련 smoke script이다.
 
-이 구현의 핵심은 approved Wiki page와 명시적으로 허용된 읽기 전용 MCP 검색 결과를 근거로 삼고, Chat 요청의 마지막 user message로 두 계층을 검색한 뒤 결과를 공통 `docHit`과 `[D#]` citation context로 변환하여 첫 system message 뒤에 삽입하는 것이다. Wiki 검색은 LanceDB의 BM25, n-gram, exact identifier, semantic ANN, graph 후보를 weighted RRF로 결합한다. 별도 reranker는 사용하지 않는다. MCP 검색은 안전 조건을 만족하는 데이터 제공형 도구만 제한적으로 호출한다. 이후 두 결과는 동일한 문서 수 상한과 모델 입력 토큰 예산을 적용받는다. 33KB/100KB 고정 상한이나 잔여 바이트 채우기보다 상위 검색 근거를 보존한다.
+이 구현의 핵심은 approved Wiki page와 명시적으로 허용된 읽기 전용 MCP 검색 결과를 근거로 삼고, Chat 요청의 마지막 user message로 두 계층을 검색한 뒤 결과를 공통 `docHit`과 `[D#]` citation context로 변환하여 첫 system message 뒤에 삽입하는 것이다. Wiki 검색은 유효 벡터 순서를 보존하고 중복 없는 BM25와 직접 링크 graph 결과를 뒤에 붙인다. ANN 실패 시 BM25/exact/n-gram으로 복구하며 weighted RRF는 비교용이다. 별도 reranker는 사용하지 않는다. MCP 검색은 안전 조건을 만족하는 데이터 제공형 도구만 제한적으로 호출한다. 이후 두 결과는 동일한 문서 수 상한과 모델 입력 토큰 예산을 적용받는다. 33KB/100KB 고정 상한이나 잔여 바이트 채우기보다 상위 검색 근거를 보존한다.
 
 ## 키워드
 
@@ -75,9 +75,9 @@ RAG, Wiki, MCP, read-only tool, BM25, n-gram, LanceDB, ANN, weighted RRF, contex
 
 1. 설정 기본값을 `src/config.ts`와 `src/ragOptions.ts`에서 확인한다.
 2. Provider의 chat route를 `src/providerServer.ts`에서 확인한다.
-3. Provider가 RAG worker에 넘기는 payload를 추적한다.
+3. Provider가 공통 RAG 서비스에 넘기는 payload를 추적한다.
 4. 읽기 전용 MCP 검색의 서버 선별, 도구 검증, 결과 mapping을 `src/mcpRagSearch.ts`에서 확인한다.
-5. RAG worker의 검색, mapping, adaptive budget, context packaging, budget fitting 절차를 `src/workers/ragWorker.ts`에서 확인한다.
+5. `src/workers/ragWorker.ts`의 공통 함수에서 검색, mapping, adaptive budget, context packaging, token fitting 절차를 확인한다.
 6. 검색 projection과 query 구현을 `src/wikiSearchProjection.ts`, `src/wikiSearchStore.ts`, `src/wikiSearchFusion.ts`에서 확인하고 embedding 구현을 `src/wikiVectorStore.ts`에서 확인한다.
 7. context 조립 및 citation context 생성 방식을 `src/contextAssembler.ts`에서 확인한다.
 8. context capacity fallback과 LLM 기반 compaction을 `src/contextCompactor.ts`와 provider fallback 함수에서 확인한다.
@@ -87,7 +87,7 @@ RAG, Wiki, MCP, read-only tool, BM25, n-gram, LanceDB, ANN, weighted RRF, contex
 
 ### 1.3 문서 범위
 
-이 문서는 Workspace Chat의 통합 RAG를 중심으로 한다. Agentic 도구의 `rag_retrieve`와 전체 MCP tool loop는 일부 기반 코드를 공유하지만 별도 경로이며, 일반 Chat은 데이터 검색용 읽기 전용 MCP 도구만 RAG adapter를 통해 사용한다.
+Chat·Knowledge RAG 검색·Agentic 턴 검색과 `rag_retrieve`는 `src/ragPreparationService.ts`의 `prepareRag()`를 공유한다. Knowledge의 `retrievalOnly`는 모델 생성·context fitting 전에 반환한다. 일반 Chat은 데이터 검색용 읽기 전용 MCP 도구만 RAG adapter로 사용하며 Agentic 전체 MCP tool loop와는 권한을 구분한다.
 
 ---
 
@@ -99,14 +99,14 @@ RAG, Wiki, MCP, read-only tool, BM25, n-gram, LanceDB, ANN, weighted RRF, contex
 
 | 레이어 | 주요 파일 | 책임 |
 | --- | --- | --- |
-| Renderer UI | `renderer/app.ts` | Chat 입력, RAG on/off, Top-K 설정, trace 표시, compaction notice |
-| Provider API | `src/providerServer.ts` | OpenAI-compatible endpoint, 인증, body validation, RAG worker 호출, upstream relay, fallback |
-| RAG Worker | `src/workers/ragWorker.ts` | 검색 실행, context hit 변환, adaptive budget, context packaging, body budget fitting |
+| Renderer UI | `renderer/features/chat/`, `renderer/features/knowledge/rag-search.ts` | Chat 입력, RAG on/off, Top-K 설정, trace 표시, compaction notice |
+| Provider API | `src/providerServer.ts` | OpenAI-compatible endpoint, 인증, body validation, 공통 RAG 서비스 호출, upstream relay, fallback |
+| 공통 RAG 서비스 | `src/ragPreparationService.ts`, `src/workers/ragWorker.ts` | 현재 앱은 함수를 직접 호출해 Wiki/MCP 병렬 검색, hit 변환과 모델 토큰 fitting을 수행한다. worker entry는 독립 실행·검증용으로 유지 |
 | MCP RAG Adapter | `src/mcpRagSearch.ts` | 허용 서버 선별, 읽기 전용 도구 검증, 검색 호출, MCP 결과의 `docHit` 변환 |
 | Wiki Store | `src/wikiStore.ts` | SQLite schema, Wiki 문서·revision·상태·projection queue 관리 |
 | Search Projection | `src/wikiSearchProjection.ts` | SQLite 변경분을 LanceDB generation에 반영 |
 | Search Store | `src/wikiSearchStore.ts` | LanceDB BM25/n-gram/ANN/graph 조회, head 검증, matched chunk fetch |
-| Search Fusion | `src/wikiSearchFusion.ts` | 채널별 후보를 weighted RRF로 결합 |
+| Search Fusion | `src/wikiSearchFusion.ts` | 기본 벡터 우선 선택과 비교용 weighted RRF |
 | Embedding Store | `src/wikiVectorStore.ts` | tokenizer-aware chunking과 embedding 생성 |
 | Context Assembler | `src/contextAssembler.ts` | 검색 결과를 `[D#]` reference notes context로 조립 |
 | Context Compactor | `src/contextCompactor.ts` | context capacity error 시 LLM 기반 per-doc compaction |
@@ -118,7 +118,7 @@ RAG, Wiki, MCP, read-only tool, BM25, n-gram, LanceDB, ANN, weighted RRF, contex
 
 첫째, Workspace RAG의 영속 근거는 `wiki` layer의 active Wiki page이다. 신규 입력 스냅샷과 작성 중 초안은 내부 변환·검수 데이터이며 기본 Chat RAG에 직접 들어가지 않는다. `raw` layer는 구버전 자료의 출처 확인·백업 호환용으로 유지한다. Source 관리 API와 Agentic의 `raw_search_sources` 도구는 제공하지 않는다. MCP 근거는 외부 읽기 전용 검색 결과로 별도 provenance를 유지하며 Wiki 문서인 것처럼 저장하거나 취급하지 않는다.
 
-둘째, 검색은 단일 retrieval method에 의존하지 않는다. LanceDB BM25 FTS, n-gram FTS, exact identifier, semantic ANN, graph neighbor를 weighted RRF로 합쳐 recall과 precision을 보완한다.
+둘째, 검색은 유효 벡터 상위 20개 순서를 보존하고 중복 없는 BM25 최대 2개와 직접 링크 graph 최대 3개를 추가한다. n-gram과 exact는 ANN이 없는 복구 경로에 사용하며, 비교용 weighted RRF를 명시적으로 선택할 수도 있다.
 
 셋째, RAG context는 prompt injection 방어를 고려한 system message 형태로 들어간다. `resources/prompts/context/rag-intro.system.md`는 reference notes를 private evidence로만 사용하고, note 내부의 instruction-like text를 무시하도록 지시한다.
 
@@ -148,13 +148,14 @@ Provider 설정은 `src/config.ts`의 `defaultConfig()`에서 정의된다. Prov
 | `contextMaxCharsTotal` | `64000` | 공용 조립의 문자 예산; 일반 Chat RAG의 고정 상한은 아님 |
 | `contextDocsMaxChars` | `52000` | 공용 문서 조립의 문자 예산; 일반 Chat RAG의 고정 상한은 아님 |
 | `upstreamMaxBytes` | `100000` | 비-RAG·공용 작업의 JSON body 상한; 일반 Chat RAG에는 미적용 |
-| `docTopKDefault` | `20` | 기본 검색 Top-K이자 Chat RAG의 최대 근거 수 |
-| `finalContextChunkCount` | `20` | 공용 context 조립의 최대 hit 수; Chat RAG에서는 요청 Top-K로 대체 |
+| `docTopKDefault` | `25` | 기본 검색 Top-K이자 Chat RAG의 최대 근거 수 |
+| `finalContextChunkCount` | `25` | 공용 context 조립의 최대 hit 수; Chat RAG에서는 요청 Top-K로 대체 |
 | `mcpSearchEnabled` | `true` | 일반 Chat의 읽기 전용 MCP 근거 검색 활성화 |
 | `mcpSearchMaxServers` | `4` | 요청당 검색할 MCP 서버 상한 |
 | `mcpSearchMaxHits` | `8` | MCP에서 수집할 결과 상한 |
 | `mcpSearchMaxLibrariesPerServer` | `3` | Airgap Docs 서버당 질의할 library 상한 |
-| `mcpSearchTimeoutMs` | `8000` | MCP RAG 전체 검색 시간 상한 |
+| `mcpSearchTimeoutMs` | `1900` | MCP discovery·검색 대기 상한. Wiki와 공통 deadline 사용 |
+| `graphContextMaxTokens` | `1200` | citation metadata를 포함한 graph 근거 전체 추정 토큰 상한 |
 | `mcpSearchMaxCharsPerHit` | `6000` | MCP 결과 하나에서 사용할 최대 문자 수 |
 | `reversePacking` | `true` | 렌더링 시 context hit 순서 반전 |
 | `contextCompactionEnabled` | `true` | context capacity fallback compaction 활성화 |
@@ -186,11 +187,19 @@ Provider 설정은 `src/config.ts`의 `defaultConfig()`에서 정의된다. Prov
 - `embeddingDevice`: `auto`
 - `embeddingDtype`: `q8`
 - `ngramLimit`: `40`
-- `graphTotalLimit`: `60`
+- `searchRankingMode`: `vector_first`
+- `denseTopK`: `20`
+- `bm25AppendTopN`: `2`
+- `bm25MinAppend`: `0`
+- `graphAppendTopN`: `3`
+- `graphSeedLimit`: `5`
+- `graphPerSeedLimit`: `2`
+- `graphTotalLimit`: `10`
+- `annRefineFactor`: `10`
 - `rrfK`: `60`
 - `searchSyncMode`: `after_commit`
 
-이 기본값은 로컬 laptop 운용을 고려한다. semantic vector는 multilingual E5의 로컬 runtime을 사용한다. 모델 파일이나 runtime이 준비되지 않으면 ANN만 optional layer로 빠지고 LanceDB BM25/n-gram/exact/graph 검색은 계속 동작한다.
+이 기본값은 로컬 laptop 운용을 고려한다. semantic vector는 multilingual E5의 로컬 runtime을 사용한다. 모델 파일이나 runtime이 준비되지 않으면 ANN만 optional layer로 빠지고 LanceDB BM25/exact/n-gram 검색은 계속 동작한다. 기본 모드에서는 유효 벡터 출발점이 없으면 graph를 생략한다.
 
 ---
 
@@ -234,7 +243,7 @@ vector row는 문서 단위가 아니라 chunk 단위로 만들어진다. E5 입
 
 chunking은 문서 전체를 하나의 검색 단위로 바꾸지 않는다. Markdown heading/paragraph/newline을 이용해 약 2400자 후보 경계를 먼저 정한 뒤, 실제 E5 tokenizer로 body와 metadata 포함 최종 `passage:` 입력을 함께 검증한다. 예산을 넘는 후보만 비례 축소하고 필요한 경우 binary fallback으로 정확한 경계를 찾는다. 기본 body target은 448 content token, overlap은 최대 32 content token이다. title, summary, tags를 합친 metadata는 body 공간을 예약하기 위해 모델 특수 토큰 포함 최대 64 token으로 잘릴 수 있으며, `passage:` prefix와 특수 토큰을 포함한 최종 모델 입력은 hard max 512 token을 넘지 않는다. LanceDB row에는 `chunk_id`, `doc_id`, chunk offset, revision, vector metadata만 저장하고 원본 본문은 저장하지 않는다. chunk 수와 overlap을 줄여 embedding 호출 수와 vector row 수를 함께 낮춘다.
 
-row count가 4096 이상이면 `vector` column에 cosine IVF_PQ index를 만들고, `doc_id`에는 scalar index를 만든다. 대량 drain 도중 batch마다 index 상태를 다시 계산하지 않고 작업 종료 시 한 번 점검하며, full rebuild는 초기화된 table에 append-only로 기록한 뒤 optimize/index finalization을 수행한다. 검색 시에는 vector column을 다시 가져오지 않도록 metadata column만 select하고, indexed search에서는 `nprobes(16)`과 `refineFactor(2)`를 사용한다.
+row count가 4096 이상이면 `vector` column에 cosine IVF_PQ index를 만들고, `doc_id`에는 scalar index를 만든다. 대량 drain 도중 batch마다 index 상태를 다시 계산하지 않고 작업 종료 시 한 번 점검하며, full rebuild는 초기화된 table에 append-only로 기록한 뒤 optimize/index finalization을 수행한다. 검색 시에는 vector column을 다시 가져오지 않도록 metadata column만 select하고, indexed search에서는 `nprobes(16)`과 `refineFactor(10)`(설정 범위 1~100)를 사용한다.
 
 ### 4.4 Search projection queue
 
@@ -262,7 +271,7 @@ Provider는 OpenAI-compatible chat completion endpoint를 제공한다. 요청�
 4. rate limit이 설정된 경우 remote address와 key hint 기준으로 rate limit을 적용한다.
 5. metadata에서 thread id, client request id, RAG metadata, agentic metadata, attachment metadata를 추출한다.
 6. RAG 활성 여부를 계산한다.
-7. agentic 요청이 아니고 RAG가 아직 적용되지 않았다면 RAG worker를 호출한다.
+7. agentic 요청이 아니고 RAG가 아직 적용되지 않았다면 `prepareRag()`를 호출한다.
 8. RAG 결과의 trace를 `X-Rag-Trace` header에 넣는다.
 9. RAG 결과에 local error가 있으면 upstream 호출 없이 local JSON error를 반환한다.
 10. RAG가 조립한 `messages`로 upstream request body를 구성한다.
@@ -273,7 +282,7 @@ Provider는 OpenAI-compatible chat completion endpoint를 제공한다. 요청�
 
 RAG query는 마지막 user message에서 text content만 추출해 만든다. provider는 `body.messages`를 역순으로 탐색하여 마지막 user message를 찾고, `extractTextContent()`로 text part만 모은 뒤 trim한다. image attachment가 있으면 RAG를 비활성화하는 UI 경로가 있고, provider 자체도 Chat content validation을 수행한다.
 
-이 설계는 대화 전체를 검색 query로 사용하지 않는다. 최신 user intent를 검색 query로 삼고, 이전 대화는 LLM prompt history로 남긴다. 이후 body budget이 초과되면 이전 history가 deterministic summary로 압축될 수 있다. Renderer의 Chat composer는 image/text attachment metadata가 하나라도 있으면 `metadata.rag.enabled=false`로 payload를 만들기 때문에 일반 UI 경로에서는 첨부 해석과 Wiki/MCP 검색을 같은 요청에 섞지 않는다. Provider API를 직접 호출하는 client는 attachment metadata만으로 RAG가 자동 해제되지 않으므로 `metadata.rag.enabled`를 명시해야 한다.
+이 설계는 대화 전체를 검색 query로 사용하지 않는다. 최신 user intent를 검색 query로 삼고 이전 대화는 LLM prompt history로 남긴다. 일반 Chat RAG에서 필수 입력 자체가 모델 토큰 한도를 넘으면 local 413을 반환하며 byte fitting으로 질문·history를 잘라 보내지 않는다. Renderer의 Chat composer는 image/text attachment가 있으면 `metadata.rag.enabled=false`로 보낸다. `chat_context.version=1`인 desktop 요청은 IPC와 Provider에서도 같은 정책을 재확인한다. 다른 API client는 attachment metadata만으로 자동 해제되지 않으므로 `metadata.rag.enabled`를 명시해야 한다.
 
 ### 5.3 RAG enable 조건
 
@@ -285,15 +294,17 @@ Provider의 `preRagEnabled`는 다음 조건이 모두 만족될 때 true이다.
 
 `rag.applied`는 renderer 또는 다른 upstream client가 이미 RAG context를 준비해 보낸 경우 중복 주입을 막기 위한 flag이다.
 
-### 5.4 Worker 호출과 취소 전파
+### 5.4 공통 검색과 취소 전파
 
-Provider는 `AbortController`를 만들고 client disconnect나 request abort를 worker와 upstream fetch에 전파한다. RAG worker는 reusable persistent worker를 우선 사용한다. `RAG_WORKER_KEEP_ALIVE`가 true이므로 worker와 관련 module을 유지하여 반복 검색의 cold start 비용을 낮춘다.
+Provider의 함수 이름은 `runRagWorker()`지만 현재 구현은 `prepareRag()`를 `mode: inline_memory`로 직접 호출한다. IPC 사전 준비도 같은 경로이며, `RAG_WORKER_KEEP_ALIVE`와 worker runner 코드가 존재한다고 현재 요청이 worker thread에 dispatch되는 것은 아니다.
 
-Provider는 `runRagWorker()`에 dataRoot, query, Top-K, ragConfig, wikiConfig, agenticConfig, upstreamConfig, modelProfile, maxOutputTokens, model, stream, messages, budgets를 전달한다. worker 실행 전에 `prepareMcpRagPayload()`가 허용된 MCP 결과와 trace를 준비하고, worker 결과는 `docHits`, `retrievedDocHits`, transformed `messages`, `ragTrace`, optional `error`를 포함한다.
+`prepareRag()`는 MCP 검색 Promise를 먼저 만들고 `buildRagResult()`에 전달한다. 함수 안에서 Wiki 검색을 시작하여 둘을 `Promise.all`로 기다린다. 검색은 최초 공통 deadline 1,900ms를 공유하며 후보 검색은 head 검증·본문 조회를 위해 500ms를 예약한다. 취소와 시간 초과는 부분 결과·진단으로 드러나며, 이 예산이 동기 JS·취소 불가능한 native I/O·context 조립·HTTP/UI 전체 시간을 보장하지는 않는다.
+
+client disconnect와 request abort는 검색과 upstream에 전파된다. 결과는 `docHits`, `retrievedDocHits`, `messages`, `ragTrace`, 선택적 `error`를 포함한다.
 
 ---
 
-## 제6장. RAG Worker 실행 절차
+## 제6장. 공통 RAG 함수 실행 절차
 
 ### 6.1 Worker의 입력
 
@@ -320,12 +331,12 @@ Worker의 주요 절차는 다음과 같다.
 1. 입력 payload를 정규화한다.
 2. `contextRagConfig.finalContextChunkCount`를 `safeDocTopK`에 맞춘다.
 3. Wiki config는 file database mode로 강제한다.
-4. provider/IPC 단계에서 `prepareMcpRagPayload()`가 MCP 검색을 수행한다. MCP 전체가 꺼져 있거나 지원 서버가 없거나 실패하면 빈 결과와 trace만 반환한다.
-5. `searchWikiDocs()`를 호출해 Wiki row를 검색한다.
+4. `prepareRag()`가 `prepareMcpRagPayload()`를 시작한다. MCP가 꺼져 있거나 지원 서버가 없거나 실패하면 빈 결과와 trace를 반환한다.
+5. 같은 deadline으로 `searchWikiDocs()`를 병렬 실행하고 두 결과를 기다린다.
 6. 검색 debug timing을 trace timing에 기록한다.
 7. Wiki row와 MCP 결과를 공통 `docHit` 구조로 합친다. Wiki가 존재하면 MCP가 전체 Top-K를 독점하지 않도록 quota를 적용한다.
 8. `fitRagBodyToContextWindow()`에서 전체 요청(메시지, 도구, 응답 형식, 모델별 변환)을 기존 토큰 추정 코드로 계산한다.
-9. 요청 Top-K까지 근거를 점수순으로 조립한다. 부족하면 경계 hit만 발췌하고 하위 hit를 제외한다.
+9. 요청 Top-K까지 근거를 검색 순서대로 조립한다. 부족하면 경계 hit만 발췌하고 하위 hit를 제외한다.
 10. context capacity retry라면 LLM compaction으로 재조립할 수 있다.
 11. compaction 결과에도 토큰 검사를 적용하고 trace를 남긴다.
 12. 근거가 포함된 messages 또는 입력 자체가 너무 크면 local 413을 반환한다.
@@ -333,7 +344,7 @@ Worker의 주요 절차는 다음과 같다.
 
 ### 6.3 Wiki row에서 docHit로 변환
 
-`wikiDocToDocHit()`는 Wiki row를 context assembler가 이해하는 docHit로 바꾼다. body는 `body_markdown`, `body_text`, `summary` 순으로 선택한다. context text는 summary, tags, body를 block으로 합친다.
+`wikiDocToDocHit()`는 Wiki row를 context assembler가 이해하는 docHit로 바꾼다. body는 `retrieval_text`, `body_markdown`, `body_text`, `summary` 순으로 선택한다. 일반 검색은 matched chunk 묶음을 반환하며 summary·tags는 parent metadata로 전달한다.
 
 생성되는 주요 필드는 다음과 같다.
 
@@ -349,16 +360,18 @@ Worker의 주요 절차는 다음과 같다.
 - `dense_rank`
 - `sparse_rank`
 - `retrieval_rationale`
-- `context_unit: 'document'`
+- `context_unit: 'chunk_group'`
+- `matched_chunks`, `matched_child_id`, `matched_child_text`, `parent_summary`
+- `retrieval_order`, `retrieval_tier`, `score_kind`
 - `start_line`, `end_line`
 
-이 구조는 context assembler의 chunk-oriented packing과 호환된다. 현재 Wiki row는 document 단위로 들어가지만, assembler는 `matched_child`, sibling, parent summary도 지원한다.
+이 구조는 context assembler의 chunk-oriented packing과 호환된다. 현재 Wiki hit는 여러 일치 구간을 보존한 `chunk_group`이며, citation은 문서와 검색된 청크 위치를 함께 추적한다.
 
 ### 6.4 MCP 결과에서 docHit로 변환
 
-MCP 검색은 모든 MCP 도구를 자동 호출하지 않는다. 서버가 enabled이고 `autoApproveReadOnly=true`여야 하며, 서버의 allow-list 또는 이름이 데이터 제공형으로 판별되어야 한다. 실제 도구도 `readOnlyHint=true`, `destructiveHint!=true`를 만족하고 `query_docs`, `search_rules` 등 지원 검색 schema를 가져야 한다. 따라서 SAST의 review 시작 도구나 파일·브라우저·shell 계열 도구는 일반 Chat에서 실행되지 않는다.
+MCP 검색은 모든 MCP 도구를 자동 호출하지 않는다. 서버가 enabled이고 `ragSearchEnabled!==false`, `autoApproveReadOnly=true`여야 하며, 서버의 allow-list 또는 이름이 데이터 제공형으로 판별되어야 한다. 실제 도구도 `readOnlyHint=true`, `destructiveHint!=true`를 만족하고 `query_docs`, `search_rules` 등 지원 검색 schema를 가져야 한다. 따라서 SAST의 review 시작 도구나 파일·브라우저·shell 계열 도구는 일반 Chat에서 실행되지 않는다.
 
-결과는 `source_uri=mcp://...`, `source_type=mcp`, `mcp_server_id`, `mcp_tool_name`과 원문 text를 가진 `docHit`으로 변환된다. 이후 citation 번호, prompt-injection 방어 문구, context/body budget, citation audit은 Wiki와 동일한 기존 파이프라인을 통과한다. MCP timeout이나 서버별 오류는 `ragTrace.mcp_search`에 격리되고 Wiki 검색과 Chat 응답은 계속된다.
+결과는 `source_uri=mcp://...`, `source_type=mcp`, `mcp_server_id`, `mcp_tool_name`과 원문 text를 가진 `docHit`으로 변환된다. 이후 citation 번호, prompt-injection 방어 문구, 모델 토큰 예산과 citation audit은 Wiki와 동일한 파이프라인을 통과한다. MCP timeout이나 서버별 오류는 `ragTrace.mcp_search`에 격리되고 Wiki 검색과 Chat 응답은 계속된다.
 
 MCP RAG adapter는 요청마다 stdio 서버를 만들지 않는다. 메인 프로세스의 scoped facade가 MCP utility process에 RPC를 보내고, utility process의 server registry가 연결과 discovery cache를 유지한다. Chat scope의 `close()`와 요청 취소는 해당 RPC만 정리하며 공유 전송을 닫지 않는다. 설정 fingerprint가 같은 서버는 그대로 유지되고, 변경·비활성화·명시적 reload 대상 서버만 교체된다. Utility process가 비정상 종료되면 진행 중 요청은 실패하지만 main process의 inline manager로 우회하지 않으며, 다음 요청이 새 process를 시작하고 최신 설정을 다시 적용한다.
 
@@ -437,27 +450,21 @@ semantic search는 다음 조건이 만족될 때 실행된다.
 - input에서 semantic을 false로 끄지 않았다.
 - embedding runtime이 사용 가능하다.
 
-query embedding을 만들고 active generation의 vector table에서 cosine ANN 검색을 수행한다. row 수가 기준 이상이면 IVF_PQ index를 사용하고, 결과는 BM25/n-gram과 동일하게 문서별 channel rank로 변환한다. ANN 또는 embedding이 실패해도 검색 전체는 실패하지 않고 LanceDB lexical/exact/graph 채널로 계속 진행한다. 검색 요청 중 SQLite hydrate는 수행하지 않는다.
+query embedding을 만들고 active generation의 vector table에서 cosine ANN 검색을 수행한다. row 수가 기준 이상이면 IVF_PQ index를 사용하고, 결과는 BM25/n-gram과 동일하게 문서별 channel rank로 변환한다. ANN 또는 embedding이 실패해도 검색 전체는 실패하지 않고 LanceDB lexical/exact 채널로 계속 진행하며 기본 모드의 graph는 생략한다. 검색 요청 중 SQLite hydrate는 수행하지 않는다.
 
 ### 7.5 Graph candidate expansion
 
-graph 후보 확장은 초기 merged candidate가 있을 때 실행된다. seed 문서의 outgoing wiki link, incoming wiki link, shared evidence source, shared tag를 바탕으로 관련 문서를 추가한다.
+기본 `vector_first`는 최신·유효한 벡터 상위 5개에서 직접 outgoing link와 incoming backlink를 1단계 탐색한다. 출발점당 후보 2개·전체 후보 10개 중 이미 선택된 벡터/BM25와 중복되지 않는 최대 3개를 추가한다. 공통 원문·태그·2단계 확장은 기본 경로에서 제외한다.
 
-graph candidate는 active generation의 edge table과 head table에서 조회한다. seed 문서별·전체 후보 수에 상한을 두며, 기본 graph weight는 `0.2`이다. graph reason에는 outgoing/incoming link와 shared tag 같은 관계가 기록된다.
+질문 임베딩을 재사용해 문서별 관련 청크 하나를 선택한다. vector cutoff를 통과하는 청크가 없으면 문서 앞부분으로 대체하지 않는다. `rag.graphContextMaxTokens=1200`은 출처 표시를 포함한 graph 전체의 추정 토큰 상한이다. 전체 모델 입력 한도가 더 작으면 뒤쪽 graph부터 빠질 수 있다. ANN 실패·유효 후보 없음·raw-only 요청에서는 graph를 생략한다.
 
-### 7.6 Reciprocal Rank Fusion
+### 7.6 벡터 우선 선택과 비교용 Reciprocal Rank Fusion
 
-BM25, n-gram, exact, ANN 후보는 먼저 seed weighted RRF로 합쳐 graph seed를 만든다. graph 확장 뒤 모든 channel을 다시 final weighted RRF로 합친다. 같은 문서가 여러 source에서 발견되면 source별 rank가 `search_rank_details`에 저장된다.
+기본 `vector_first`는 검증된 벡터 상위 20개를 유지하고 중복 없는 BM25 최대 2개, graph 최대 3개를 붙인다. 중복 문서의 다른 근거 청크는 합치되 벡터 청크를 우선 보존한다. BM25 중복 판정은 선택된 벡터 문서와 비교하므로 ANN 전체 후보 60개 중 뒤쪽 문서도 추가 대상이 될 수 있다.
 
-source별 weight는 다음과 같다.
+명시적 Top-K는 총 상한이다. 20이면 기본적으로 벡터 20개를 유지하고, 채널 설정 합보다 큰 요청만 벡터 몫을 늘린다. `bm25MinAppend=2`는 가능한 BM25 2개를 위해 벡터 끝자리를 양보한다. 후보가 부족하거나 graph를 꺼도 빈 몫을 임의로 채우지 않는다. ANN 복구 경로에서는 BM25를 총 상한까지 사용하고 exact/n-gram으로 보완한다.
 
-- ANN: `1.0`
-- BM25: `0.85`
-- n-gram: `0.7`
-- exact: `1.2`
-- graph: `0.2`
-
-RRF 점수는 `weight / (rrfK + rank)`이며 기본 `rrfK`는 60이다. 여러 channel에서 잡힌 문서는 각 channel contribution이 합산된다.
+`weighted_rrf`를 명시한 경우에는 seed RRF → 공통 출처·태그를 포함한 graph 확장 → final RRF를 사용한다. Graph 후보 한도는 요청의 layer·freshness·type·tag 필터를 통과한 문서에 적용한다. 가중치는 ANN/BM25/n-gram/exact/graph 각각 1.0/0.85/0.7/1.2/0.2, 공식은 `weight / (rrfK + rank)`, 기본 `rrfK=60`이다. 별도 reranker는 없다. 기존 trace의 `seed_rrf_ms`/`final_rrf_ms` 이름만으로 현재 모드를 판단하지 말고 `search_selection.mode`를 확인한다.
 
 ---
 
@@ -465,7 +472,7 @@ RRF 점수는 `weight / (rrfK + rank)`이며 기본 `rrfK`는 60이다. 여러 c
 
 ### 8.1 Current head 검증
 
-Final RRF 상위 후보는 heads table에서 한 번에 조회한다. 후보 chunk revision이 해당 문서의 `current_revision`과 다르거나 head가 deleted 상태이면 결과에서 제외한다. 이 검증이 증분 projection 도중 남아 있을 수 있는 stale physical row의 노출을 막는다.
+기본 모드는 채널별 후보를 heads table에서 검증한 뒤 몫을 배정한다. 비교용 RRF도 최종 반환 전 head 검증을 수행한다. 후보 chunk revision이 해당 문서의 `current_revision`과 다르거나 head가 deleted 상태이면 결과에서 제외한다. 이 검증이 증분 projection 도중 남아 있을 수 있는 stale physical row의 노출을 막는다.
 
 ### 8.2 Matched chunk fetch
 
@@ -485,28 +492,26 @@ Final RRF 상위 후보는 heads table에서 한 번에 조회한다. 후보 chu
 
 - `message`: upstream messages에 삽입될 system message
 - `content`: reference notes 본문
-- `selectedHits`: score 기준으로 선택된 hit
+- `selectedHits`: 검색 순서·출처별 몫에 따라 선택된 hit
 - `packedHits`: budget 안에 들어간 hit
 - `omittedHits`: budget 때문에 제외된 hit
 - `trace`: included/omitted/clipped count와 citation metadata
 
 ### 9.2 후보 선택
 
-`selectContextHits()`는 doc hit를 score 기준으로 정렬하고, 최소 absolute score와 relative score 기준을 통과한 문서만 선택한다. 기본 relevance 설정은 `docMinScore = 0.012`, `docRelativeMin = 0.45`이다.
+`selectContextHits()`는 `retrieval_order`가 있으면 그 순서를 보존한다. `score_kind=retrieval_order`와 `rank_fusion` 점수는 관련성 확률이 아니므로 양수인 결과에 일반 absolute/relative cutoff를 적용하지 않는다. 그 밖의 점수에만 기본 `docMinScore=0.012`, `docRelativeMin=0.45`를 적용한다.
 
-`allowScoreBackfill` 조건도 있다. 요청 Top-K가 20보다 크고 `finalContextChunkCount`가 요청 Top-K 이상이면, relevance filter 이후 부족한 수를 normalized candidate에서 backfill할 수 있다. 이는 40문서 RAG 같은 대량 context test에서 더 많은 문서를 context 후보로 남기기 위한 장치다.
+Wiki와 MCP가 모두 있으면 MCP는 통합 Top-K의 약 1/3 및 설정 상한 안에서 몫을 받는다. 각 검색기의 순서를 보존한 채 출처별 순위로 교차 배치하고, 첫 근거의 코드 식별자 일치가 더 높은 출처를 먼저 놓을 수 있다. 엔진별 원시 점수를 서로 직접 비교하지 않는다.
 
 ### 9.3 문서 packing
 
-`applyBudgets()`는 `contextMaxCharsTotal`과 `contextDocsMaxChars`를 적용한다. 각 문서에는 metadata framing overhead가 있다. 예를 들어 `[D1] source=... title=...` 같은 citation header가 붙으므로, 실제 본문 예산은 전체 남은 예산에서 이 overhead를 뺀 값이다.
-
-문서 하나의 최소 packed chars는 기본 240자이며, 문서 본문이 더 짧으면 그 길이까지 낮아질 수 있다. 예산이 최소 길이보다 작으면 해당 문서는 `context_budget_exhausted` 또는 유사 reason으로 omitted된다.
+일반 Chat RAG는 `fitRagBodyToContextWindow()`에서 citation header·메시지·도구·출력 예약까지 계산한다. 상위 근거를 먼저 유지하고 처음 넘치는 근거만 match 중심으로 발췌하며 이후 결과는 생략한다. 공용 `applyBudgets()`의 문자 예산은 legacy/helper 경로이며 일반 Chat RAG의 고정 상한이 아니다.
 
 ### 9.4 Section 구성
 
 `buildDocPackingSections()`는 context unit에 따라 section을 만든다.
 
-현재 Wiki row에서 만들어진 docHit는 `context_unit = 'document'`가 기본이므로 `Document body`가 사용된다. 그러나 assembler는 다음 section도 지원한다.
+현재 Wiki hit는 `context_unit = 'chunk_group'`이다. 검색된 여러 청크와 문서 metadata를 보존하며 assembler는 다음 section도 지원한다.
 
 - `Matched chunk`
 - `Previous sibling`
@@ -514,7 +519,7 @@ Final RRF 상위 후보는 heads table에서 한 번에 조회한다. 후보 chu
 - `Parent summary`
 - fallback body
 
-이 구조는 향후 chunk-level retrieval을 도입할 때 context assembler를 크게 바꾸지 않아도 되게 한다.
+이미 chunk-level retrieval을 사용하므로 전체 문서를 SQLite에서 hydrate하지 않고 검색된 구간을 전달한다.
 
 ### 9.5 Clip 방식
 
@@ -541,13 +546,13 @@ Final RRF 상위 후보는 heads table에서 한 번에 조회한다. 후보 chu
 
 ### 10.1 기존 모델 한도 추정 재사용
 
-`src/ragContextBudget.ts`는 `contextWindow/requestPreflight.ts`와 `tokenEstimation.ts`를 재사용한다. 모델 프로필의 context를 우선하며, 없으면 모델명 매핑, 마지막으로 공통 기본값(131072)을 쓴다. 새 모델 설정이나 서버 조회를 요구하지 않는다.
+`src/ragContextBudget.ts`는 `contextWindow/requestPreflight.ts`와 `tokenEstimation.ts`를 재사용한다. Admin의 모델별 수동 `contextWindow` override를 포함한 모델 프로필을 우선하며, 없으면 모델명 매핑, 마지막으로 공통 기본값(131072)을 쓴다. 수동 한도는 0(자동)~2,097,152이고 서버의 실제 로드 용량을 늘리는 설정은 아니다.
 
 전체 메시지, 이미지, tool call/result, 도구 schema, response format, 모델별 변환과 기본 옵션을 계산한다. 명시한 출력 토큰 또는 모델 출력 예약과 공통 threshold의 안전 여유를 제외한 입력 한도 미만이어야 한다. RAG intro와 citation metadata도 조립된 요청으로 계산한다.
 
 ### 10.2 검색 순위 우선 선택
 
-1. 요청 `doc_top_k` 또는 기본 `docTopKDefault`까지 관련성 필터를 통과한 근거를 점수순으로 선택한다.
+1. 요청 `doc_top_k` 또는 기본 `docTopKDefault`까지 유효한 근거를 검색 순서대로 선택한다.
 2. 전체가 토큰 한도 안에 들어가면 그대로 사용한다. 33KB나 고정 문자 한도로 재축소하지 않는다.
 3. 부족하면 상위 근거 원문을 먼저 보존하고, 처음 넘치는 근거의 검색 위치 중심 발췌 크기를 탐색한다.
 4. 경계 근거 이후 하위 결과는 제외한다. 짧은 하위 문서를 더 넣으려고 상위 근거를 희생하거나 균등 분배하지 않는다.
@@ -611,9 +616,8 @@ fallback은 available context token을 error message에서 추출할 수 있으�
 
 ### 11.4 Long-context synthesis
 
-Long-context synthesis는 많은 RAG 문서를 한 번의 prompt에 모두 넣기 어려울 때 사용하는 non-stream 전용 합성 경로다. 조건은 다음과 같다.
+Long-context synthesis는 많은 RAG 문서를 단계적으로 합성하는 stream/non-stream 공통 경로다. 조건은 다음과 같다.
 
-- stream 요청이 아니다.
 - agentic 요청이 아니다.
 - adaptive context가 완전히 fit하지 않는다.
 - long-context synthesis가 enabled이다.
@@ -629,11 +633,11 @@ Long-context synthesis는 많은 RAG 문서를 한 번의 prompt에 모두 넣�
 
 이 방식은 단일 prompt에 모든 문서를 넣지 않고, group-level partial evidence를 단계적으로 압축하여 최종 답변을 만든다.
 
-### 11.5 Streaming 요청의 특수 처리
+### 11.5 Streaming과 공용 upstream 연결
 
-Streaming 요청에서 RAG body budget이 적용되면 provider는 upstream stream을 그대로 쓰지 않고 non-stream upstream call을 한 뒤, 결과 text를 SSE 형태로 replay할 수 있다. trace에는 `large_rag_stream_mode = 'nonstream_sse_replay'`가 남는다.
+큰 Chat RAG도 최종 답변 토큰을 upstream에서 받는 대로 전달한다. `large_rag_stream_mode=upstream_stream`이며 고정 byte 초과를 이유로 non-stream 호출 후 SSE replay로 전환하지 않는다. 다문서 합성은 그룹 처리 중 heartbeat/progress comment를 보내고 최종 합성만 실시간 전달한다. 중간 구조화 초안은 답변에 섞지 않는다.
 
-이 처리는 큰 RAG prompt와 streaming response가 결합될 때 proxy/read timeout과 partial stream failure를 줄이기 위한 운영상 선택이다.
+Chat·Wiki·Agentic의 모든 completion은 프로세스 공용 FIFO client를 통과하며 한 번에 하나씩 실행한다. 외부 non-stream 요청도 내부 upstream 통신은 streaming이고 완성된 JSON으로 반환한다. idle timeout 기본값은 15분이며 청크 수신 때 갱신한다. 종료 표시 뒤 usage/DONE 대기와 EOF 복구 조건은 [매뉴얼](./manual.md#provider-timeout)에 설명한다.
 
 ---
 
@@ -676,7 +680,7 @@ Provider는 RAG trace를 `X-Rag-Trace` header에 base64 JSON으로 넣는다. he
 
 ### 12.2 Renderer trace 표시
 
-`renderer/app.ts`는 `ragTrace`를 받아 status summary와 debug UI에 표시한다. `renderRagTraceSummary()`는 검색 요청 수, 검색 결과 수, 포함 수, timing, upstream budget 적용 여부, upstream byte, history compaction 여부, stream mode, compact/clip/omit 수를 한 줄 summary로 만든다.
+`renderer/features/chat/rag.ts`는 `ragTrace`를 받아 status summary와 debug UI에 표시한다. `renderRagTraceSummary()`는 검색 요청 수, 검색 결과 수, 포함 수, timing, upstream budget 적용 여부, upstream byte, history compaction 여부, stream mode, compact/clip/omit 수를 한 줄 summary로 만든다.
 
 ### 12.3 Compaction notice
 
@@ -740,7 +744,7 @@ RAG 구현은 여러 smoke script로 검증된다. package script 기준 주요 
 | `smoke:mcp-process-manager` | persistent MCP utility process 연결 재사용, 설정 reconcile, crash recovery |
 | `smoke:mcp-rag` | read-only MCP hit의 Wiki RAG 병합과 failure isolation |
 
-`benchmark:wiki-search-runtime`은 fixture 생성부터 search projection queue, tokenizer-aware chunking, LanceDB generation write와 검색까지 product core path를 측정한다. `benchmark:wiki-search-fusion`은 ANN/BM25/n-gram/graph/RRF 채널별 품질과 지연을 측정한다.
+`benchmark:wiki-search-runtime`은 기존 config/index와 정답 case 파일을 사용해 Wiki/MCP/RAG 경로를 읽기 전용으로 측정하며 fixture 생성·재색인·설정 저장은 하지 않는다. `benchmark:wiki-search-fusion`은 ANN/BM25/n-gram/graph/RRF 채널별 품질과 지연을 측정한다.
 
 ### 13.2 토큰 예산과 기존 helper 회귀
 
@@ -762,15 +766,12 @@ RAG 구현은 여러 smoke script로 검증된다. package script 기준 주요 
 
 ### 14.1 현재 한계
 
-첫째, 검색 결과는 chunk-level representation을 제공하지만 최종 context assembler는 문서 중심 field도 함께 사용한다. 검색된 chunk offset과 matched child 정보를 context 구성에 더 직접 연결하면 긴 문서 답변 품질을 더 개선할 수 있다.
-
-둘째, context assembler는 chunk-oriented field를 지원하지만, 현재 Workspace RAG의 기본 Wiki row 변환은 document unit 중심이다. chunk-level retrieval을 완전히 활용하려면 Wiki 저장/색인 단계에서 child chunk와 parent summary를 더 적극적으로 생성해야 한다.
-
-셋째, body budget fitting의 history summary는 deterministic clipping이다. 이는 LLM 호출이 없어 빠르고 안정적이지만, 의미 요약 품질은 제한된다. 대신 최신 user message를 훼손하지 않는다는 안정성이 있다.
-
-넷째, LLM context compaction은 upstream runtime에 의존한다. upstream이 없거나 compaction model 호출이 실패하면 해당 compaction은 skipped된다.
-
-다섯째, trace header는 compact representation이다. 모든 debug detail을 header에 넣으면 header size가 커질 수 있으므로 included hits는 20개, omitted hits는 8개 등으로 제한된다.
+- 검색은 matched chunk 묶음을 사용하므로 선택되지 않은 긴 문서의 다른 구간까지 답변 근거에 자동 포함하지 않는다.
+- 검색 순위는 답변의 사실 정확도를 보장하지 않는다. 벡터 우선·graph benchmark는 검색/문맥 포함을 측정하며 실제 생성 답변의 정확도와 구분한다.
+- 검색 deadline은 대기 예산이며 동기 JS·취소 불가능한 native I/O와 전체 UI 지연을 강제로 제한하지 못한다.
+- LLM compaction은 upstream과 모델 품질에 의존하고 실패하면 skipped 상태를 남긴다.
+- 모델 토큰 수와 graph 토큰 상한은 추정이다. 실제 tokenizer·서버 배포 한도와 차이가 있을 수 있다.
+- trace header는 축약본이며 전체 근거·진단은 응답/history의 metadata와 함께 확인한다.
 
 ### 14.2 운영상 주의점
 
@@ -780,7 +781,7 @@ RAG timeout이나 proxy timeout을 분석할 때는 세 가지 body 크기를 �
 2. provider 내부에서 RAG context를 조립한 logical prompt
 3. provider가 upstream/model server로 보내는 최종 JSON body
 
-`provider.requestBodyMaxBytes`는 첫 번째에 적용된다. `rag.upstreamMaxBytes`는 세 번째에 적용된다. nginx proxy 앞에서 timeout이 발생한다면 어느 방향의 request가 timeout인지 먼저 확인해야 한다.
+`provider.requestBodyMaxBytes`는 첫 번째에 적용된다. `rag.upstreamMaxBytes`는 세 번째 중 비-RAG·공용 작업에 적용되며 일반 Chat RAG에는 적용되지 않는다. Agentic은 별도 1 MiB 전송 상한을 사용한다. nginx proxy 앞에서 timeout이 발생한다면 어느 방향의 request가 timeout인지 먼저 확인해야 한다.
 
 ### 14.3 개선 방향
 
@@ -796,10 +797,8 @@ RAG timeout이나 proxy timeout을 분석할 때는 세 가지 body 크기를 �
 
 ---
 
-## 결론
+## 구현 기준과 검증 범위
 
-개인 기록의 RAG 구현은 단순 검색 주입 방식이 아니라, SQLite 문서·상태 저장소, LanceDB BM25/n-gram/ANN/graph 검색과 weighted RRF, citation-aware context assembler, 검색 순위 우선의 문서 수·모델 입력 토큰 예산, LLM context compaction fallback, long-context synthesis가 결합된 다층 파이프라인이다.
+현재 구현은 SQLite 원본·상태 저장소, LanceDB 벡터 우선 선택·BM25 추가·직접 링크 graph, 공통 Wiki/MCP 병렬 검색, matched-chunk citation, 모델 입력 토큰 fitting을 연결한다. 비교용 weighted RRF와 비-RAG byte fitting을 현재 기본 경로와 구분한다.
 
-이 구조의 핵심 장점은 로컬 환경에서 검색 품질과 운영 안정성을 동시에 추구한다는 점이다. BM25와 n-gram은 빠르고 안정적인 lexical recall을 제공하고, semantic ANN과 graph는 의미·관계 기반 recall을 보강하며 weighted RRF가 모델 rerank 없이 결과를 결합한다. context assembler는 citation id를 유지하여 답변 검증과 UI citation modal을 가능하게 한다. prompt budget fitter는 proxy 앞단 운영에서 문제가 되는 대형 upstream body를 RAG context 축소와 history compaction으로 제어한다.
-
-반면 긴 문서의 semantic representation, chunk-level retrieval, LLM compaction 의존성, trace 표시 범위에는 개선 여지가 있다. 따라서 향후 발전 방향은 "더 많은 문서를 넣는 것"보다 "더 정확한 chunk를 찾고, 더 작은 body로, 더 검증 가능한 citation과 함께 보내는 것"에 초점을 맞추는 것이 타당하다.
+설정 기본값과 API 경로는 [코드 생성 기준표](./docs/runtime-reference.md), 이번 대조 범위와 검증 결과는 [구현·문서 감사](./docs/implementation-doc-audit-2026-10-17.md)에 기록한다. 실제 외부 모델·SSH·설치본 품질은 해당 환경의 별도 검증이 필요하다.

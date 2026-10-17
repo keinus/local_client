@@ -6,8 +6,8 @@
 - 영문 보조명: `Private Archive`
 - 코드 패키지: `personal-archive-desktop`
 - 패키징 이름: `PrivateArchive`
-- 현재 버전: `0.6.23`
-- 문서 기준일: `2026-08-01`
+- 현재 버전: `0.7.0`
+- 문서 기준일: `2026-10-17`
 - 제품 문장: 내 자료를 내 컴퓨터에 두고, 내가 검토한 근거만 답변에 쓰는 개인 지식 아카이브
 
 ## 1. 제품 비전
@@ -185,15 +185,16 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 | PRD-RAG-003 | 답변에는 `[D#]` citation을 표시할 수 있어야 한다. | P0 |
 | PRD-RAG-004 | 사용자는 citation modal에서 근거 문서를 확인할 수 있어야 한다. | P0 |
 | PRD-RAG-005 | RAG trace는 검색, 포함, 생략, budget 정보를 제공해야 한다. | P1 |
-| PRD-RAG-006 | ANN 또는 embedding이 실패해도 LanceDB BM25/n-gram/exact/graph 검색은 계속 동작해야 한다. | P0 |
-| PRD-RAG-007 | 검색은 LanceDB의 ANN, BM25, n-gram, scalar/label-list filter, graph와 weighted RRF를 사용하고 current revision의 matched chunk만 반환해야 한다. 검색 요청 중 SQLite hydrate를 수행하지 않아야 한다. | P0 |
-| PRD-RAG-008 | upstream body budget 초과 시 context/history fitting을 수행해야 한다. | P0 |
+| PRD-RAG-006 | ANN 또는 embedding이 실패해도 LanceDB BM25/exact/n-gram으로 복구해야 한다. 기본 모드에서는 벡터 출발점이 없는 graph 확장을 하지 않는다. | P0 |
+| PRD-RAG-007 | 기본 검색은 current revision을 검증한 벡터 20개 순서를 유지하고 중복 없는 BM25 최대 2개·직접 링크 1단계 그래프 최대 3개를 추가해야 한다. `weighted_rrf`는 비교용이며 검색 중 SQLite hydrate를 수행하지 않아야 한다. | P0 |
+| PRD-RAG-008 | 일반 Chat RAG는 문서 수와 모델 입력 토큰 한도로 검색 순위를 보존하고 경계 근거 발췌·하위 근거 제외를 수행해야 한다. 고정 문자/byte 상한으로 재축소하지 않으며 필수 입력 초과는 오류로 알려야 한다. | P0 |
 | PRD-RAG-009 | 기본 검색과 RAG는 freshness가 `current`인 Wiki만 사용하고 `needs_refresh` 또는 충돌 page는 검토·적용 전까지 후보에서 제외해야 한다. | P0 |
 | PRD-RAG-010 | Chat RAG는 명시적으로 자동 승인된 read-only 데이터 MCP 검색 결과를 기존 citation/budget 경로에 포함하고 MCP 실패 시 Wiki-only로 계속해야 한다. | P0 |
 | PRD-RAG-011 | Chat과 Agentic은 최대 4개의 image/text attachment를 받아야 하며, 크기·MIME·binary 여부를 renderer와 main 경계에서 제한해야 한다. | P1 |
 | PRD-RAG-012 | Chat UI는 attachment가 있는 요청에서 통합 RAG를 비활성화해 첨부 해석과 archive 검색을 암묵적으로 혼합하지 않아야 한다. | P1 |
 | PRD-RAG-013 | Chat과 Agentic은 현재 렌더링된 대화 안에서 일치 결과를 이동하는 conversation find를 제공해야 한다. | P1 |
 | PRD-RAG-014 | 문서 projection은 lexical/graph/head를 vector보다 먼저 확정해 embedding 지연 중에도 검색 가능해야 하며, vector 작업은 durable queue에서 재개할 수 있어야 한다. | P0 |
+| PRD-RAG-015 | Chat·Agentic·Knowledge RAG 검색은 공통 `prepareRag()`에서 Wiki/MCP 병렬 검색, 1,900ms 대기 예산, 출처별 몫과 부분 결과 진단을 공유해야 한다. | P0 |
 
 ### 7.4 Provider gateway
 
@@ -229,6 +230,8 @@ Agentic session, memory, approval, process 상태는 앱의 `data/agentic` home�
 | PRD-AGENT-014 | Agentic workspace는 Explorer와 VS Code로 열 수 있어야 하며, 실행 중에는 workspace 전환을 차단해야 한다. | P1 |
 | PRD-AGENT-015 | `/misra`는 지정된 Airgap Docs MCP와 `/standards/misra` library로 route를 제한하고 unavailable 상태를 명시해야 한다. | P1 |
 | PRD-AGENT-016 | MCP 연결은 앱 소유 utility process에서 재사용하고 요청 취소는 해당 scope만 닫아야 한다. | P0 |
+| PRD-AGENT-017 | 데스크톱 실행은 분리된 start/resume IPC와 run 상태를 사용하고, HTTP 스트림 연결에 실행 수명을 묶지 않아야 한다. | P0 |
+| PRD-AGENT-018 | SSH Linux workspace에서 파일·검색·foreground terminal·Git을 지원하고 연결 신뢰 확인과 재연결을 제공해야 한다. 원격 delegation·execute_code·artifact preview·worktree/PR 생성은 v1 범위 밖이다. | P1 |
 
 ### 7.6 Admin
 
@@ -236,14 +239,15 @@ Agentic session, memory, approval, process 상태는 앱의 `data/agentic` home�
 | --- | --- | --- |
 | PRD-ADMIN-001 | upstream Base URL, token, 기본 모델을 설정할 수 있어야 한다. | P0 |
 | PRD-ADMIN-002 | model catalog sync와 model profile 확인을 제공해야 한다. | P0 |
-| PRD-ADMIN-003 | RAG context budget, 통합 근거 Top-K, MCP 근거 포함 여부를 조정할 수 있어야 한다. | P1 |
+| PRD-ADMIN-003 | 모델별 컨텍스트 윈도우, 통합 근거 Top-K, 벡터/BM25/graph 몫과 MCP 근거 포함 여부를 조정할 수 있어야 한다. | P1 |
 | PRD-ADMIN-004 | semantic vector 상태와 vector repair/rebuild 기능을 제공해야 한다. | P0 |
-| PRD-ADMIN-005 | semantic ranking과 Top-K hydration 시간을 구분해 확인할 수 있어야 한다. | P1 |
+| PRD-ADMIN-005 | 검색 순위 선택, revision head 검증과 matched-chunk 조회 시간을 구분해 확인할 수 있어야 한다. | P1 |
 | PRD-ADMIN-006 | Agentic tool policy와 process 상태를 확인할 수 있어야 한다. | P1 |
 | PRD-ADMIN-007 | runtime status와 logging level을 확인/조정할 수 있어야 한다. | P1 |
 | PRD-ADMIN-008 | Agentic MCP JSON 설정, server status, reload/test 기능을 제공해야 한다. | P1 |
 | PRD-ADMIN-009 | MCP 상태는 warm/cold, discovery/call 시간, restart 횟수와 redaction된 오류를 제공해야 한다. | P1 |
 | PRD-ADMIN-010 | Wiki write는 기본 `after_commit` vector drain을 예약하고, Admin은 queue 진행률·repair·manual drain·full rebuild를 제공해야 한다. | P0 |
+| PRD-ADMIN-011 | 모델이 지원하는 추론 강도·추론 예산·합산 출력 예산을 검증하고 모델별로 저장하며, 저장 전 설정 초안을 화면 전환과 상태 갱신 중 보존해야 한다. | P0 |
 
 ### 7.7 Packaging and release
 
@@ -274,22 +278,22 @@ Agentic session, memory, approval, process 상태는 앱의 `data/agentic` home�
 
 - semantic vector, upstream stream, Agentic tool call 실패는 구조화된 오류 또는 fallback으로 처리한다.
 - 앱 시작 실패는 bootstrap error log에 남긴다.
-- 긴 RAG/history 요청은 upstream body budget fitting을 거친다.
+- 긴 Chat RAG는 모델 입력 토큰 한도를 검사한다. 비-RAG byte fitting과 Agentic 세션 압축·1 MiB 전송 상한은 각각의 경로에서 적용한다.
 - MCP, embedding, automatic search projection drain은 앱 소유 utility process에서 격리하고 비정상 종료 후 다음 요청에서 재생성한다.
 - 앱 종료는 Provider, IPC job, MCP/search projection/embedding process, LanceDB와 SQLite를 순서대로 정리하고 진행 상태를 renderer에 표시한다.
 - smoke script로 주요 회귀를 재현할 수 있어야 한다.
 
 ### 8.4 Performance
 
-- RAG 검색은 worker에서 수행해 UI blocking을 피한다.
+- RAG 검색은 공통 비동기 함수에서 Wiki/MCP를 병렬 실행한다. 현재 호출 경로는 별도 worker dispatch가 아니며 동기 JS·native I/O를 포함한 UI 응답 시간은 별도 측정한다.
 - automatic search projection drain은 utility process에서 수행하고, 명시적 projection drain/rebuild와 import는 취소 가능한 job 흐름을 따른다.
 - embedding은 장치·token 상한 안에서 동적 batch 축소를 지원하고, projection은 bounded pipeline과 fingerprint 기반 embedding cache를 사용해야 한다.
 - MCP server connection과 discovery cache는 Chat RAG, Agentic, approval replay, Admin 사이에서 재사용한다.
-- channel별 후보 상한을 적용하고 final RRF 상위 후보만 head 검증과 matched-chunk fetch를 수행한다.
+- channel별 후보 상한을 적용하고 head 검증 후 벡터/BM25/graph 몫을 선택하여 matched chunk를 조회한다.
 - locked 검색 평가는 Hit@5 `>= 0.70`, nDCG@5 `>= 0.4876322040467079`, hard-negative pair accuracy `>= 0.50`, hard-negative outrank rate `<= 0.40`을 만족해야 한다.
 - locked latency는 warm search p95 `<= 200 ms`, semantic-first ranking p95 `<= 1 ms`를 만족해야 한다.
 - 언어 slice Hit@5/nDCG@5 하한은 `ko-ko` `0.7666666666666667/0.5392236128228967`, `en-en` `0.90/0.7112411471351603`, `ko-en` `0.30/0.13984282650573865`, `en-ko` `0.35/0.24913457201178443`, exact `1.00/0.8436111914157038`이다.
-- context budget은 모델 context window와 upstream body byte budget을 함께 고려한다.
+- context budget은 모델 context window를 따르며, 수신 body·비-RAG·Agentic 전송의 byte 제한은 구분한다.
 
 ### 8.5 Maintainability
 
@@ -316,7 +320,7 @@ README는 다음 순서로 읽혀야 한다.
 
 - Chat은 질문과 근거 확인을 빠르게 수행하는 공간이어야 한다.
 - Chat/Agentic의 첨부와 대화 내 찾기는 keyboard와 pointer 양쪽에서 접근 가능해야 한다.
-- Knowledge는 archive 정리와 source/Wiki 경계를 명확히 보여야 한다.
+- Knowledge는 저장된 Wiki와 작성 중 초안을 구분하고 공통 편집기에서 가져오기·AI 정리·검수·저장을 제공해야 한다.
 - Agentic은 thread model, 작업 실행 상태, TODO evidence와 approval 대기를 혼동 없이 보여야 한다.
 - Admin은 연결, 모델, vector, policy 문제를 진단하기 쉬워야 한다.
 
@@ -344,11 +348,14 @@ README는 다음 순서로 읽혀야 한다.
 
 - `개인 기록` 표시명과 `PrivateArchive` artifact naming
 - SQLite 기반 raw/Wiki/history와 revision·freshness·change set·durable projection queue 관리
-- LanceDB ANN/BM25/n-gram/graph weighted-RRF 검색과 citation-aware matched-chunk RAG
+- LanceDB 벡터 우선 + BM25 추가 + 직접 링크 graph 검색, 비교용 weighted RRF와 citation-aware matched-chunk RAG
 - Chat/Agentic image·text attachment와 conversation find
 - workspace-scoped Agentic runtime, thread model lock, approval replay, skills와 slash command
 - stdio MCP ZIP/manifest/manual 설치, persistent connection reuse, Agentic full capability와 read-only Chat RAG
 - embedding, automatic search projection drain, MCP utility process와 graceful shutdown
+- 공통 Wiki 편집기, 구성 v3·분리 검수, 초안 재개와 KB 복원 미리보기
+- 모델별 생성 설정·컨텍스트 한도, 저장 전 Admin 초안 보존, SSH Linux workspace
+- renderer feature/state/shared 모듈 분리와 구조·runtime 검사
 - Windows installer/portable/zip, Linux package와 app.asar-only release 흐름
 
 ### 11.2 후속 범위
@@ -356,9 +363,9 @@ README는 다음 순서로 읽혀야 한다.
 - Windows installer upgrade path 실기 검증과 과거 `LocalRag-*` asset 호환 정책
 - Streamable HTTP/SSE MCP transport, OAuth와 remote auth flow
 - cloud sync, multi-user sharing, RBAC
-- first-run sample archive와 raw-to-Wiki guided onboarding
+- first-run sample archive와 Wiki 작성·가져오기 안내
 - attachment와 Wiki RAG를 하나의 명시적 multi-source 요청으로 결합하는 UX
-- renderer 단일 state/module의 점진적 분리
+- 이미 분리된 renderer feature의 경계 유지와 남은 store/IPC 대형 모듈 정리
 
 ## 12. Roadmap
 
@@ -380,11 +387,12 @@ README는 다음 순서로 읽혀야 한다.
 - shared embedding host와 automatic vector drain utility process
 - renderer/bootstrap diagnostics와 coordinated graceful shutdown
 
-### Phase 4. Onboarding and maintainability — 다음
+### Phase 4. Authoring and maintainability — 일부 완료, 후속 개선
 
 - first-run connection/archive guide와 sample data
 - citation/trace 및 Agentic policy 설명 단순화
-- renderer state와 대형 module 책임 분리
+- 완료: renderer state/feature 분리, 공통 Wiki 편집기, 모델별 생성 설정과 SSH workspace
+- 후속: 대형 store/IPC module 책임 분리
 - release-grade vector/MCP 장기 실행 benchmark 확대
 
 ## 13. 수용 기준

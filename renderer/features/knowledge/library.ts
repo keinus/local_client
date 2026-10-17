@@ -63,7 +63,7 @@ function createKnowledgeLibrary(dependencies: any = {}) {
     state.knowledgeSurface = ['catalog', 'reader', 'editor'].includes(String(state.knowledgeSurface || ''))
       ? state.knowledgeSurface
       : 'catalog';
-    state.knowledgeNavKey = ['all', 'favorites', 'recent', 'collection'].includes(String(state.knowledgeNavKey || ''))
+    state.knowledgeNavKey = ['all', 'favorites', 'recent', 'collection', 'aged'].includes(String(state.knowledgeNavKey || ''))
       ? state.knowledgeNavKey
       : 'all';
     state.knowledgeReaderContextTab = ['outline', 'related'].includes(String(state.knowledgeReaderContextTab || ''))

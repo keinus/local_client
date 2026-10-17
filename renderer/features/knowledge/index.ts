@@ -13,6 +13,7 @@ const { createKnowledgeView } = require('./view');
 const { createKnowledgeController } = require('./controller');
 const { bindKnowledgeEvents } = require('./events');
 const { createKnowledgeRagSearch } = require('./rag-search');
+const { createAgedKnowledge } = require('./aged');
 
 const KNOWLEDGE_TAB_DEFS = Object.freeze([
   { id: 'wiki', label: 'Wiki' }
@@ -194,7 +195,26 @@ function createKnowledgeFeature(dependencies: any = {}) {
     }
   });
 
+  const aged = createAgedKnowledge({
+    state,
+    getAppApi: dependencies.getAppApi,
+    callbacks: {
+      render: () => view.renderWorkbench(),
+      onRows: (rows) => tree.mergeDocs(rows),
+      openDocument: (path) => {
+        library.captureCatalogReturnState({ focusedPath: path });
+        controller.openDocument(path);
+      },
+      onDeleted: async (paths) => {
+        paths.forEach((path) => tree.removeDocPathFromState(path));
+        library.removePaths(paths);
+        await controller.refresh();
+      }
+    }
+  });
+
   view = createKnowledgeView({
+    aged,
     ragSearch,
     editorFind,
     state,
@@ -226,6 +246,7 @@ function createKnowledgeFeature(dependencies: any = {}) {
   });
 
   controller = createKnowledgeController({
+    aged,
     state,
     docDetailCache,
     slugifyClient: dependencies.slugifyClient,
@@ -257,6 +278,7 @@ function createKnowledgeFeature(dependencies: any = {}) {
   });
 
   function bindKnowledgeFeatureEvents() {
+    aged.bind(document.getElementById('view-knowledge'));
     ragSearch.bind(document.getElementById('view-knowledge'));
     richImport.bind(document.getElementById('view-knowledge'));
     assetLibrary.bind(document.getElementById('view-knowledge'));

@@ -25,6 +25,7 @@ const suites = [
   electronScript('smoke-sqlite-init'),
   nodeScript('smoke-sqlite-lifecycle'),
   nodeScript('smoke-config'),
+  nodeScript('smoke-doc-contracts'),
   electronScript('smoke-rag-graph'),
   nodeScript('smoke-logger'),
   nodeScript('smoke-prompt-resources'),
@@ -157,6 +158,7 @@ const suites = [
   electronScript('smoke-agentic-transport-recovery'),
   electronScript('smoke-agentic-always-streaming'),
   electronScript('smoke-agentic-process-lifecycle'),
+  nodeScript('smoke-agentic-process-termination'),
   electronScript('smoke-agentic-delegate-lineage'),
   nodeScript('smoke-agentic-ui-encoding'),
   electronScript('smoke-agentic-error-surface'),
@@ -187,6 +189,7 @@ const suites = [
   electronScript('smoke-knowledge-image-wiki'),
   electronScript('smoke-knowledge-rich-import'),
   electronScript('smoke-wiki-workspace'),
+  electronScript('smoke-knowledge-aged'),
   electronScript('smoke-knowledge-auto-wiki'),
   electronScript('smoke-knowledge-word-paste'),
 

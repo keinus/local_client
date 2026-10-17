@@ -1,5 +1,7 @@
 # Agentic MCP Support PRD
 
+문서 기준일: 2026-10-17. 현재 설정 기본값은 [런타임 기준표](docs/runtime-reference.md), 일반 RAG 호출 경로는 [RAG 구현](rag.md)을 함께 따른다.
+
 ## 1. 요약
 
 Agentic runtime에 MCP(Model Context Protocol) 서버를 연결해 외부 tool, resource, prompt surface를 사용할 수 있게 한다. v1은 사용자가 선택한 범위에 맞춰 **Full MCP capability**를 지원하되, transport는 **stdio만** 지원한다. 서버는 Admin > MCP에서 ZIP, manifest 또는 manual stdio 설정으로 관리한다.
@@ -54,7 +56,7 @@ MCP server connection과 discovery cache는 앱이 소유한 별도 utility proc
 - `src/agentic/toolsets.ts`
   - `mcp`와 `mcp:<serverId>` toolset resolution을 추가한다.
 - `src/agentic/runtime/privateAgentRuntime.ts`
-  - `private_agent` 기본 toolset을 통해 MCP tool schema를 model request에 노출한다.
+  - `private_agent`에서 `tool_search`를 먼저 노출하고 선택된 MCP tool schema만 model request에 추가한다.
   - run scope를 MCP facade에 연결하고 cancel/complete 시 해당 pending request만 정리한다.
 - `src/agentic/mcpConnectionRegistry.ts`
   - server fingerprint, persistent connection, discovery cache, restart count를 관리한다.
@@ -76,6 +78,8 @@ MCP server connection과 discovery cache는 앱이 소유한 별도 utility proc
   "agentic": {
     "mcp": {
       "enabled": false,
+      "maxRevealedTools": 12,
+      "maxSchemaTokens": 6000,
       "discoveryTimeoutMs": 5000,
       "callTimeoutMs": 300000,
       "cacheTtlMs": 30000,
@@ -92,7 +96,8 @@ MCP server connection과 discovery cache는 앱이 소유한 별도 utility proc
           "envFromHost": [],
           "allowTools": [],
           "denyTools": [],
-          "autoApproveReadOnly": false
+          "autoApproveReadOnly": false,
+          "ragSearchEnabled": true
         }
       ]
     }
@@ -113,6 +118,8 @@ MCP server connection과 discovery cache는 앱이 소유한 별도 utility proc
 - `allowTools`: 비어 있으면 denyTools 제외 전체 허용
 - `denyTools`: allowTools보다 우선
 - `autoApproveReadOnly`: MCP tool annotation이 read-only일 때만 자동 승인 후보가 된다
+- `ragSearchEnabled`: 기본 true. false면 Chat·Knowledge·Agentic의 공통 RAG 검색에서 제외하며 Agentic의 명시적 MCP 도구 접근은 유지한다
+- `maxRevealedTools` / `maxSchemaTokens`: 지연 노출 도구 수·추정 schema token 상한, 기본 12개/6,000토큰
 
 secret 정책:
 
@@ -168,6 +175,8 @@ const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio
 
 MCP tool은 Agentic provider-safe name으로 변환해 등록한다.
 
+등록과 모델 노출은 구분한다. `tool_search`의 기본 반환 수는 3개이며 설치·허용된 서버 범위 안에서 검색한 도구만 누적 예산 내에 노출한다. 사용하지 않는 서버의 전체 schema를 매 요청에 넣지 않는다.
+
 형식:
 
 ```text
@@ -214,14 +223,14 @@ resources/prompts는 동적 tool 하나씩 만들지 않고 bridge tool로 제�
   - input: `{ serverId: string, name: string, arguments?: object }`
   - output: prompt messages/content, text preview, stored result id if large
 
-bridge tool은 `toolset: 'mcp'`, `readOnly: true`로 등록한다.
+bridge tool은 `toolset: 'mcp'`, `readOnly: true`로 등록하며 discovery에서 해당 resource/template 또는 prompt를 제공하는 서버가 있을 때만 노출한다.
 
 ## 9. Toolset 계약
 
 `src/agentic/toolsets.ts` 변경:
 
 - `mcp`
-  - bridge tools: `mcp_list_resources`, `mcp_read_resource`, `mcp_list_prompts`, `mcp_get_prompt`
+  - discovery: `tool_search`; bridge tools: `mcp_list_resources`, `mcp_read_resource`, `mcp_list_prompts`, `mcp_get_prompt`
   - 동적 MCP tool은 runtime에서 `mcp:<serverId>` toolset으로 등록한다.
 - `private_agent`, `private-cli`, `private-api-server`, `private-acp`
   - MCP가 configured/available이면 `mcp`를 포함한다.

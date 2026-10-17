@@ -163,19 +163,29 @@ async function main() {
     assert(Array.isArray(stixDebug.hits) && stixDebug.hits[0]?.path === 'wiki/concepts/abuse-elevation-control-mechanism.md', 'debug search should return STIX hit');
     assert(stixDebug.debug?.backend === 'lance_hybrid', 'debug search should identify the LanceDB backend');
     assert(Number(stixDebug.debug?.timings?.bm25_ms || 0) >= 0, 'debug search should expose BM25 timing');
-    const graphDebug = await searchWikiDocs(dataRoot, {
+    const lexicalDebug = await searchWikiDocs(dataRoot, {
       query: 'alpha bridge beacon',
       limit: 5,
       semantic: false,
       debug: true
     }, config);
+    assert(lexicalDebug.hits.some(row => row.path === 'wiki/concepts/graph-seed-search.md'),
+      'vector-first lexical fallback should retain its BM25 seed');
+    assert(lexicalDebug.debug?.candidateCounts?.graph === 0,
+      'vector-first fallback must not expand graphs without validated ANN seeds');
+    const graphDebug = await searchWikiDocs(dataRoot, {
+      query: 'alpha bridge beacon',
+      limit: 5,
+      semantic: false,
+      debug: true
+    }, { ...config, wiki: { ...config.wiki, searchRankingMode: 'weighted_rrf' } });
     assert(
-      Number(graphDebug.debug?.candidateCounts?.graph || 0) > 0,
-      'debug search should expose graph candidate counts'
+      Number(graphDebug.debug?.candidateCounts?.graph || 0) === 1,
+      'graph quota must retain the eligible Wiki link after excluding index/log backlinks'
     );
     assert(
       graphDebug.hits.some((row) => row.path === 'wiki/concepts/linked-reference-source.md' && row.search_sources?.includes('graph')),
-      'merged search should include graph-expanded neighbor with graph source'
+      `merged search should include graph-expanded neighbor with graph source: ${JSON.stringify(graphDebug.debug)}`
     );
 
     const answer = await queryWiki(dataRoot, {

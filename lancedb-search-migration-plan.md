@@ -1,5 +1,7 @@
 # LanceDB 검색 전환 전체 수정 계획
 
+> 과거 전환 계획입니다. 현재 기본 순위는 벡터 우선 + BM25 추가 + 직접 링크 graph이며 이 문서의 RRF 기본값과 단계별 TODO를 현행 상태로 해석하지 않습니다. [현재 RAG 구현](rag.md)을 참고하세요.
+
 > 구현 완료 상태(2026-08-20): 운영 DB를 초기화하고 fresh schema로 전환했으므로 이 문서의 shadow migration, `sqlite_legacy` rollback, vector 전용 table/IPC alias 단계는 적용하지 않는다. 현재 구현은 SQLite 문서·상태·`search_index_sync_queue`와 LanceDB active generation만 사용한다.
 
 > 함수·테이블·마이그레이션·테스트 단위의 실행 절차는 [`lancedb-search-detailed-implementation-plan.md`](./lancedb-search-detailed-implementation-plan.md)를 따른다.

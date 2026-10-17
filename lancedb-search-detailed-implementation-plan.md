@@ -1,5 +1,7 @@
 # LanceDB 검색 전환 세부 구현 계획
 
+> 과거 전환 계획입니다. 현재 기본 순위는 벡터 우선 + BM25 추가 + 직접 링크 graph입니다. 아래 구현 순서·예정 작업·RRF 기본값은 당시 기록이며 [현재 RAG 구현](rag.md)이 현행 설명입니다.
+
 > 구현 완료 상태(2026-08-20): DB reset과 함께 fresh schema cutover를 적용했다. 아래 단계 중 shadow migration, legacy SQLite 검색, vector 전용 queue/worker/IPC alias, 기존 vector 재사용은 최종 코드에 포함하지 않는다. canonical 구현은 `wikiSearchProjection.ts`, `wikiSearchStore.ts`, `wikiSearchFusion.ts`, `wikiSearchProjectionHost.ts`, `wikiSearchSyncTask.ts`이다.
 
 ## 1. 사용 방법과 범위

@@ -1,15 +1,16 @@
 # 개인 기록 (Private Archive) 기술 사양
 
-이 문서는 `personal-archive-desktop` `0.6.23` 코드베이스의 기술 사양서이다. 목적은 현재 구현의 아키텍처, 구현 사상, 로직, 설계 결정, 상세 실행 프로세스를 한 문서에서 추적할 수 있게 만드는 것이다.
+이 문서는 `personal-archive-desktop` `0.7.0` 코드베이스의 기술 사양서이다. 목적은 현재 구현의 아키텍처, 구현 사상, 로직, 설계 결정, 상세 실행 프로세스를 한 문서에서 추적할 수 있게 만드는 것이다.
 
 - 제품명: `개인 기록`
 - 영문 보조명: `Private Archive`
 - 코드 패키지: `personal-archive-desktop`
 - 패키징 이름: `PrivateArchive`
-- 문서 기준일: `2026-08-01`
+- 문서 기준일: `2026-10-17`
 - 코드 기준: `main.ts`, `preload.ts`, `renderer/`, `src/`, `resources/prompts/`, `scripts/`
 - 관련 문서: [README](./README.md), [제품 요구사항](./prd.md), [RAG 설계 문서](./rag.md), [사용자 매뉴얼](./manual.md)
 - 생성 산출물 제외: `build/`, `dist/`, `output/`, `node_modules/`
+- 설정·API 기본값: [코드 생성 기준표](./docs/runtime-reference.md). 과거 계획과 현행 설명의 구분은 [문서 목록](./docs/README.md)을 따른다.
 
 ## 1. 제품 정의
 
@@ -33,11 +34,11 @@ LLM이 답을 만드는 방식보다 어떤 근거가 답에 들어갔는지를 
 
 ### 2.3 Raw is not trusted evidence
 
-raw source는 보관과 변환 후보일 뿐, 기본 답변 근거가 아니다. 사용자가 직접 Wiki page로 승격하거나 materialize 작업을 통해 정리한 뒤에야 기본 RAG corpus에 들어간다. 이 경계는 제품 신뢰도의 중심이다.
+신규 자료는 입력 스냅샷과 작성 중 초안으로 처리하며, 공통 Wiki 편집기에서 명시적으로 저장한 뒤 기본 RAG corpus에 들어간다. 구버전 raw source와 source link는 출처 확인·기존 초안 재개·백업 호환용으로 유지한다. Source 관리·승격 UI와 `raw_search_sources` 도구는 제공하지 않는다.
 
 ### 2.4 Degrade gracefully
 
-로컬 ANN, upstream 모델, streaming, Agentic tool call 중 일부가 실패해도 전체 앱이 무너지지 않아야 한다. embedding 또는 ANN이 준비되지 않으면 LanceDB BM25/n-gram/exact/graph로 검색을 계속하고, upstream stream 오류는 구조화된 오류 또는 fallback 경로로 표면화한다.
+로컬 ANN, upstream 모델, streaming, Agentic tool call 중 일부가 실패해도 전체 앱이 무너지지 않아야 한다. embedding 또는 ANN이 준비되지 않으면 LanceDB BM25/exact/n-gram으로 검색을 계속한다. 기본 벡터 우선 모드는 유효 벡터 출발점이 없으면 그래프를 확장하지 않는다. upstream stream 오류는 구조화된 오류 또는 fallback 경로로 표면화한다.
 
 ### 2.5 Approval before mutation
 
@@ -56,12 +57,14 @@ flowchart LR
   SearchHost --> SearchProcess[Search projection utility process]
   IPC --> McpHost[MCP process host]
   McpHost --> McpProcess[MCP utility process<br/>persistent server registry]
-  Renderer --> Provider[Local Provider<br/>127.0.0.1:17373]
-  Provider --> RAG[Reusable RAG worker<br/>search, context, budget]
+  IPC --> Provider[Local Provider<br/>127.0.0.1:17373]
+  IPC --> RAG[prepareRag / buildRagResult<br/>공통 비동기 검색과 context 조립]
+  Provider --> RAG
   RAG --> Wiki[Wiki store + search<br/>SQLite control plane + LanceDB]
   Provider --> Upstream[OpenAI-compatible upstream]
   Provider --> Agentic[Agentic runtime<br/>workspace tools, approvals, sessions]
   Agentic --> Workspace[Selected workspace]
+  Agentic --> RAG
   Agentic --> McpHost
   SearchProcess --> EmbeddingHost[Shared embedding host<br/>utility process RPC]
 ```
@@ -69,11 +72,12 @@ flowchart LR
 | 계층 | 주요 파일 | 책임 |
 | --- | --- | --- |
 | Electron shell | `main.ts`, `preload.ts` | 앱 부트스트랩, 보안 설정, Provider/IPC 시작, renderer bridge |
-| Renderer UI | `renderer/app.ts`, `renderer/chat-markdown-viewer.tsx`, `renderer/styles.css` | Chat, Knowledge, Agentic, Admin 화면과 markdown/citation 렌더링 |
+| Renderer UI | `renderer/app.ts`, `renderer/state.ts`, `renderer/features/`, `renderer/shared/`, `renderer/chat-markdown-viewer.tsx` | feature 조립, 상태, 화면별 제어·렌더링과 markdown/citation |
 | IPC orchestration | `src/ipc.ts` | renderer-main 계약, 작업 취소, worker job orchestration, dialog/window control |
 | Provider gateway | `src/providerServer.ts` | OpenAI-compatible endpoint, 인증, RAG 적용, upstream relay, stream parsing |
-| Wiki/RAG engine | `src/wikiStore.ts`, `src/wikiSearchProjection.ts`, `src/wikiSearchStore.ts`, `src/wikiSearchFusion.ts`, `src/wikiVectorStore.ts`, `src/workers/ragWorker.ts` | SQLite Wiki/state, LanceDB hybrid search, weighted RRF, context packaging |
-| Context budget | `src/contextAssembler.ts`, `src/ragPromptBudget.ts`, `src/contextCompactor.ts` | citation context 조립, body byte budget fitting, fallback compaction |
+| Wiki/RAG engine | `src/wikiStore.ts`, `src/wikiSearchProjection.ts`, `src/wikiSearchStore.ts`, `src/wikiSearchFusion.ts`, `src/wikiVectorStore.ts`, `src/ragPreparationService.ts`, `src/workers/ragWorker.ts` | SQLite Wiki/state, LanceDB 벡터 우선 검색, 병렬 Wiki/MCP 검색, context 조립 |
+| Context budget | `src/contextAssembler.ts`, `src/ragContextBudget.ts`, `src/ragPromptBudget.ts`, `src/contextCompactor.ts` | Chat RAG 모델 토큰 예산, 비-RAG byte fitting, capacity 오류 후 compaction |
+| Knowledge authoring | `src/knowledge/`, `src/ipc/registerKnowledgeImportIpc.ts`, `renderer/features/knowledge/` | 입력 스냅샷, 문서 파싱, 공통 Wiki 편집, 구성 v3·분리 검수, 백업·복원 |
 | MCP RAG adapter | `src/mcpRagSearch.ts` | 읽기 전용 데이터 검색 tool 탐지, 결과 표준화, timeout/failure 격리 |
 | Agentic runtime | `src/agentic/**` | workspace registry, policy, private agent loop, tool registry, approvals, session DB |
 | Process isolation | `src/mcpProcessHost.ts`, `src/wikiSearchProjectionHost.ts`, `src/embeddingHost.ts`, `src/workers/*Process.ts` | MCP connection, automatic search projection, local embedding을 앱 소유 utility process로 격리 |
@@ -158,11 +162,13 @@ Provider route와 upstream route는 분리되어 있다. Admin의 `API Paths`는
 
 ### 7.3 Wiki 검색 설정
 
-Wiki는 file database mode를 강제한다. semantic ANN은 local Transformers 기반 `intfloat/multilingual-e5-small`, 384 dims가 기본이다. embedding batch는 `auto`, 시작 16, 최대 32, 최대 16,384 token이며 lexical-first와 embedding cache, projection pipeline depth 2를 기본으로 한다. 최종 순위는 별도 reranker 없이 LanceDB channel rank의 weighted RRF로 계산한다.
+Wiki는 file database mode를 강제한다. semantic ANN은 local Transformers 기반 `intfloat/multilingual-e5-small`, 384 dims를 사용한다. embedding batch는 `auto`, 시작 16, 최대 32, 최대 16,384 token이며 lexical-first와 embedding cache, projection pipeline depth 2를 기본으로 한다. 기본 순위는 `vector_first`: 벡터 20개, 중복 없는 BM25 최대 2개, 직접 링크 그래프 최대 3개이다. `weighted_rrf`는 비교용이며 별도 reranker는 없다.
 
 ### 7.4 RAG budget 설정
 
-RAG는 context 문자 예산과 upstream JSON body byte 예산을 모두 고려한다. context 자체는 `contextAssembler`가 관리하고, upstream 전송 크기는 `ragPromptBudget`이 관리한다. 이는 모델 context window 문제와 reverse proxy/body limit 문제를 분리해서 다루기 위한 설계다.
+일반 Chat RAG는 요청 Top-K(기본 25)와 전체 모델 입력 토큰 한도를 사용한다. `ragContextBudget`이 출력 예약·안전 여유를 제외한 한도 안에서 검색 순위를 보존하고, 경계 근거만 발췌한 뒤 하위 근거를 제외한다. `contextMaxCharsTotal`, `contextDocsMaxChars`, `upstreamMaxBytes`를 일반 Chat RAG의 고정 상한으로 재적용하지 않는다. 비-RAG·공용 LLM 작업의 기존 byte fitting, Provider 수신 8 MiB 제한, Agentic 1 MiB 전송 제한은 별개이다.
+
+Admin의 모델별 전체 토큰 한도는 `upstream.modelOverrides[modelId].contextWindow`에 저장한다. 모델별 생성 설정은 같은 override의 `generation`에 저장하고, `src/modelGenerationSettings.ts`가 지원 추론 강도·숫자 추론 예산·합산 출력 예산을 검증한다. 자세한 입력 규칙은 [매뉴얼](./manual.md#모델별-생성-설정)을 따른다.
 
 ### 7.5 저장값과 적용값
 
@@ -176,10 +182,10 @@ Provider는 외부 client와 renderer가 동일하게 접근할 수 있는 local
 
 | Endpoint | 역할 |
 | --- | --- |
-| `GET /v1/models` | upstream model catalog 조회 및 정규화 |
-| `POST /v1/chat/completions` | Chat, RAG, Agentic, streaming relay |
-| `POST /v1/wiki/docs` | loopback Wiki docs access |
-| `POST /v1/wiki/query` | loopback Wiki query access |
+| `GET /v1/models` | Provider Bearer key 인증, upstream model catalog 조회 및 정규화 |
+| `POST /v1/chat/completions` | Provider Bearer key 인증, Chat/RAG/Agentic |
+| `POST /v1/wiki/docs` | loopback 주소 검사, Authorization header 거부, Wiki 문서 저장 |
+| `POST /v1/wiki/query` | loopback 주소 검사, Authorization header 거부, 내부 인증된 Chat RAG 호출 |
 
 ### 8.1 Chat completions 기본 흐름
 
@@ -188,17 +194,19 @@ Provider는 외부 client와 renderer가 동일하게 접근할 수 있는 local
 3. model profile과 OpenAI transform 전략을 결정한다.
 4. metadata에서 `rag`, `agentic`, thread id, request id, attachment metadata를 추출한다.
 5. agentic 요청이면 workspace id를 검증하고 Agentic runtime으로 분기한다.
-6. 일반 Chat이고 RAG가 enabled이면 읽기 전용 MCP 검색 결과를 준비하고 RAG worker를 호출한다.
+6. 일반 Chat이고 RAG가 enabled이면 공통 `prepareRag()`로 Wiki와 허용된 읽기 전용 MCP를 병렬 검색한다. 이미 준비된 `metadata.rag.applied=true` 요청은 검색을 반복하지 않는다.
 7. RAG trace를 `X-Rag-Trace` header로 설정한다.
-8. upstream body를 만들고 byte budget fitting을 수행한다.
-9. stream 또는 non-stream 방식으로 upstream을 호출한다.
+8. upstream body를 만들고 RAG는 모델 토큰 예산, 비-RAG는 기존 byte fitting과 모델 한도를 검사한다.
+9. 프로세스 공용 FIFO client에서 upstream streaming 요청을 실행한다. 외부 응답은 요청에 따라 SSE 또는 JSON이다.
 10. 응답, trace, reasoning/text delta를 history에 저장한다.
 
 Renderer가 만드는 attachment-bearing Chat 요청은 `metadata.rag.enabled=false`다. Image는 OpenAI-compatible `image_url` content part로 보내고, text attachment는 `<attached_file>` block으로 user text에 포함한다. Image 저장본은 파일당 main-process 2 MiB 상한과 `attachments/chat/` 경로 검사를 다시 통과한다.
 
 ### 8.2 Agentic 분기 조건
 
-`metadata.agentic.enabled === true`일 때 Provider는 일반 RAG pre-processing을 끈다. Agentic은 provider-side pre-RAG가 아니라 tool loop 내부의 `rag_retrieve`, `wiki_get_doc` 같은 도구를 통해 필요한 시점에 검색한다. workspace id가 없거나 registry에 없으면 `agentic_workspace_required` 또는 `agentic_workspace_not_found`를 반환한다.
+`metadata.agentic.enabled === true`일 때 Provider는 일반 Chat RAG pre-processing을 끈다. Agentic runtime은 RAG가 켜지고 해당 도구가 허용된 새 사용자 턴에서 첫 모델 호출 전에 공통 검색을 수행한다. 승인 재개·내부 재시도에는 같은 근거를 재사용하며 `/misra` 등 제한된 경로는 유지한다. 이후 `rag_retrieve`, `rag_retrieve_page`, `wiki_get_doc`으로 추가 조회할 수 있다. workspace id가 없거나 registry에 없으면 `agentic_workspace_required` 또는 `agentic_workspace_not_found`를 반환한다.
+
+데스크톱 Agentic은 `agentic:start-run`/`agentic:resume-run` IPC와 `desktopRunCoordinator`를 사용한다. 외부 `/chat/completions` SSE 연결에 전체 실행 수명을 묶지 않고, request id 기반 이벤트와 저장된 run 상태로 복원한다. Provider의 Agentic endpoint는 외부 client용 경로로 유지한다.
 
 ### 8.3 Streaming 설계
 
@@ -206,16 +214,17 @@ Renderer가 만드는 attachment-bearing Chat 요청은 `metadata.rag.enabled=fa
 
 ## 9. Knowledge 모델
 
-Knowledge는 raw source와 Wiki page를 함께 관리하지만, 둘의 역할은 다르다.
+사용자는 Wiki와 작성 중 초안을 관리한다. 입력 스냅샷·구버전 raw·근거 관계는 내부 데이터이다.
 
 | 타입 | 의미 | RAG 기본 포함 여부 |
 | --- | --- | --- |
-| raw source | 사용자가 넣은 미검토 원본 | 제외 |
-| Wiki page | 검토되었거나 materialize된 정리 지식 | `active + current`일 때 포함 |
+| 입력 스냅샷·작성 초안 | 새 가져오기·AI 정리·재개 데이터 | 제외 |
+| raw source | 구버전 원문과 출처 호환 데이터 | 제외 |
+| Wiki page | 사용자가 저장한 지식 | `active + current`일 때 포함 |
 | source link | Wiki page와 raw source의 연결 | 간접 참조 |
 | Wiki asset | 문서에 연결된 local asset | 문서 렌더링과 보관 |
 
-raw source는 직접 승격 change set 또는 LLM materialize/chunk materialize를 거쳐 Wiki layer에 들어간다. 사용자가 diff를 적용하고 source revision/hash가 `current`가 된 뒤에만 Chat RAG와 Agentic RAG 도구의 기본 근거가 된다.
+파일·붙여넣기·URL 입력을 공통 Wiki 편집기에서 확인하고 `AI로 정리` 또는 직접 편집한 뒤 저장한다. 구성 v3는 원문 분석, 검사 목록 대조, 항목별 근거 검수, 독립성·편집 검수를 분리한다. 검수 경고는 사용자가 수정·저장할 수 있는 초안에 남고, 일반 편집은 문서 ID·경로와 revision 충돌 검사를 유지한다. 이전 본문 전체의 일반 편집 복원 기능은 없다. KB v3 ZIP은 문서·관계·참조 중인 첨부·입력 스냅샷을 보존하며 복원 기본 정책은 기존 문서 유지이다. 구버전 materialize/change set API는 기존 자료 호환용이다.
 
 ## 10. Wiki 검색 로직
 
@@ -225,10 +234,12 @@ Wiki 검색은 LanceDB active generation의 여러 후보 신호를 합쳐 recal
 2. LanceDB BM25와 2~3자 n-gram FTS를 병렬 실행한다.
 3. identifier 실제 일치를 exact channel로 보강한다.
 4. semantic ANN이 가능하면 E5 query embedding으로 vector candidate를 찾는다.
-5. seed weighted RRF 뒤 link, backlink, shared tag 기반 graph 후보를 확장한다.
-6. final weighted RRF로 channel별 rank detail을 합친다.
-7. LanceDB head에서 current revision을 검증하고 matched chunk를 가져온다.
-8. 후보 수와 relevance threshold에 따라 context assembler로 넘길 문서를 고른다.
+5. LanceDB head의 revision·상태·freshness를 검증한다.
+6. 유효 벡터 상위 20개 순서를 유지하고 중복 없는 BM25 문서를 최대 2개 붙인다.
+7. 유효 벡터 상위 5개에서 직접 링크·역링크를 1단계 확장한다. 출발점당 2개·전체 10개 후보 중 관련 청크가 있는 최대 3개를 추가한다.
+8. 총 상한 25개 안에서 matched chunk를 가져온다. `retrieval_order`를 context 조립까지 보존하고 graph 근거는 별도 추정 1,200토큰 상한도 적용한다.
+
+명시적 Top-K는 총 상한이다. `bm25MinAppend=2`면 가능한 BM25 문서를 위해 벡터 끝자리를 양보한다. 유효 ANN이 없으면 BM25를 총 상한까지 사용하고 exact/n-gram으로 보완하며 graph는 생략한다. `weighted_rrf`를 선택한 경우에만 기존 채널 가중치 합산과 공통 출처·태그 확장을 사용한다.
 
 검색 결과는 단순 title/body row가 아니라 score, rank detail, semantic chunk id, match offset, search source를 포함한다. 이 metadata는 trace와 citation context 품질을 높이는 데 쓰인다.
 
@@ -240,9 +251,9 @@ Wiki 문서는 chunk 단위로 vector화된다. query에는 `query:`, 문서 chu
 
 LanceDB generation은 chunk 검색 text, vector, graph edge, current revision head를 분리 저장한다. 원본 Wiki 문서는 SQLite가 가진다. 문서 생성·수정·삭제 시 `search_index_sync_queue`가 upsert/delete를 기록하고 `wiki_search_doc_state`가 channel별 projection 상태를 관리한다. 기본 lexical-first 경로는 lexical/graph/head mask를 먼저 확정하고 vector mask만 queue에 남긴다. vector embedding은 model/dimensions/dtype/chunk-policy/text hash fingerprint cache를 조회한 뒤 누락분만 생성한다.
 
-### 11.2 Weighted RRF
+### 11.2 검색 순위와 비교용 Weighted RRF
 
-ANN, BM25, n-gram, exact, graph channel은 `weight / (rrfK + rank)` contribution으로 합친다. 별도 cross-encoder reranker는 사용하지 않는다.
+기본 `vector_first`의 점수는 순서를 나타내며 관련성 확률이 아니다. 비교용 `weighted_rrf`에서는 ANN, BM25, n-gram, exact, graph channel을 `weight / (rrfK + rank)`로 합친다. 두 모드 모두 별도 cross-encoder reranker는 사용하지 않는다.
 
 ## 12. RAG context 조립
 
@@ -250,10 +261,10 @@ ANN, BM25, n-gram, exact, graph channel은 `weight / (rrfK + rank)` contribution
 
 Context assembler는 다음을 수행한다.
 
-1. 후보를 relevance와 rank 기준으로 정렬한다.
+1. `retrieval_order`가 있으면 검색 순서를 보존한다. 순서 점수와 RRF 점수에는 일반 관련성 확률 cutoff를 적용하지 않는다.
 2. requested Top-K와 final context chunk count를 적용한다.
-3. 문서별 context text를 summary, tags, body 중심으로 구성한다.
-4. `contextDocsMaxChars`, `contextMaxCharsTotal` 예산을 적용한다.
+3. `matched_chunks`와 `retrieval_text`를 `chunk_group`으로 구성하고 summary·tags를 보조 metadata로 전달한다.
+4. 일반 Chat RAG는 `ragContextBudget`의 모델 입력 토큰 예산을 적용한다. 공용 문자 예산 helper와 구분한다.
 5. match 중심 excerpt, clipped context, compacted context를 선택한다.
 6. `[D#]` citation label을 부여한다.
 7. system message 형태의 RAG context를 만든다.
@@ -263,7 +274,7 @@ Context assembler는 다음을 수행한다.
 
 ## 13. Upstream body budget 로직
 
-`src/ragPromptBudget.ts`는 upstream으로 보내는 최종 JSON body가 설정된 byte budget을 넘지 않도록 조정한다.
+`src/ragPromptBudget.ts`는 비-RAG 채팅·공용 LLM 작업의 JSON body byte fitting을 제공한다. 아래 순서는 이 helper의 호환 경로이며 일반 Chat RAG에는 적용하지 않는다. Chat RAG는 앞 절의 모델 입력 토큰 한도를 사용한다.
 
 적용 순서:
 
@@ -278,14 +289,15 @@ Context assembler는 다음을 수행한다.
 
 ## 14. Context compaction과 fallback
 
-Compaction은 두 종류가 있다.
+요청 축소와 context capacity 복구는 다음 세 경로로 나뉜다.
 
 | 종류 | 위치 | LLM 사용 | 목적 |
 | --- | --- | --- | --- |
-| body budget fitting | `ragPromptBudget.ts` | 아니오 | upstream JSON byte 제한 준수 |
+| body budget fitting | `ragPromptBudget.ts` | 아니오 | 비-RAG·공용 작업의 JSON byte 제한 준수 |
+| RAG token fitting | `ragContextBudget.ts` | 아니오 | 검색 순위 보존·경계 발췌·하위 근거 제외 |
 | context capacity fallback | `contextCompactor.ts`, `providerServer.ts` | 예 | upstream context length 오류 후 재시도 |
 
-첫 번째는 deterministic하고 항상 local이다. 두 번째는 upstream이 context capacity error를 반환했을 때 selected RAG hit를 요약해 non-stream retry를 시도한다.
+앞의 두 방식은 deterministic하고 local이다. LLM compaction은 upstream이 context capacity error를 반환했을 때 selected RAG hit를 요약해 non-stream retry를 시도한다. 다문서 합성은 stream/non-stream 양쪽을 지원하며 stream에서는 진행 heartbeat 뒤 최종 생성 토큰을 즉시 전달한다. Agentic의 세션 압축과 1 MiB 전송 상한은 [별도 정책](./docs/agentic-context-policy.md)을 따른다.
 
 ## 15. Agentic runtime 설계
 
@@ -296,6 +308,8 @@ Agentic은 일반 Chat의 확장이 아니라 별도 작업 runtime이다. 중�
 Agentic 실행에는 workspace가 필요하다. Renderer와 Provider는 절대 경로 대신 `workspace_id`를 사용하고, registry가 id와 root path를 해석한다. workspace 안에는 `.agentic/workspace.json`, `.agentic/policy.json`, `.agentic/.gitignore`가 생성된다.
 
 Agentic thread는 첫 run의 model을 `agentic_threads`, run record와 workspace history에 저장한다. 새 run, follow-up, approval resume은 renderer와 IPC 양쪽에서 이 값을 검사하고 다른 model이면 `agentic_thread_model_mismatch`로 거부한다. 모델 변경은 새 thread에서만 허용한다.
+
+로컬 workspace와 SSH Linux workspace는 `workspaceBackend` 계약을 공유한다. SSH는 Direct/ProxyJump/해석된 ProxyCommand, host fingerprint, 인증 prompt, SFTP 탐색과 연결 재사용을 지원한다. 원격 file/search/foreground terminal/Git은 canonical root에서 실행하며 v1의 원격 delegation·execute_code·artifact preview·worktree/PR 생성은 지원하지 않는다.
 
 ### 15.2 Private home
 
@@ -327,9 +341,10 @@ Tool registry는 선택된 toolset에 따라 도구를 노출한다.
 | RAG/Wiki | `rag_retrieve`, `wiki_get_doc`, `wiki_search_docs` | local Wiki 근거 검색과 읽기 |
 | File | `read_file`, `search_files`, `write_file`, `patch` | workspace 파일 읽기와 변경 |
 | Terminal/process | `terminal`, `process` | 승인 기반 명령 실행과 process 관리 |
-| Memory/session | `memory_read`, `memory_write`, `session_search` | 장기 맥락과 과거 session 검색 |
+| Memory/session | `memory`, `session_search`, `session_read` | 장기 맥락과 과거 session 검색·원문 페이지 읽기 |
 | Planning | `todo` | 장기 작업의 visible plan과 evidence 유지 |
-| Skills/delegation | `skills_list`, `skill_view`, `delegate` | 확장 지식과 하위 작업 분리 |
+| Skills/delegation | `skills_list`, `skill_view`, `skill_manage`, `delegate_task` | 확장 지식과 하위 작업 분리 |
+| Tool discovery | `toolset_select`, `tool_search` | 선택적 내장 도구와 MCP 도구의 지연 노출 |
 | MCP | `mcp__<server>__<tool>`, `mcp_list_resources`, `mcp_read_resource`, `mcp_list_prompts`, `mcp_get_prompt` | 외부 stdio tool/resource/prompt 접근 |
 
 입력 첫 줄의 `/plan`, `/구현`, `/debug`, `/review`, `/delegate`, `/design`, `/misra`는 `src/agentic/slashCommand.ts`에서 turn-scoped command metadata로 정규화한다. `/design`은 안전 검사를 통과한 workspace `design.md`/`DESIGN.md`를 사용하고, `/misra`는 Airgap Docs MCP와 `/standards/misra` library로 route를 제한한다.
@@ -344,7 +359,7 @@ Private Agent runtime은 artifact 작업이 실제로 완료되었는지 검증�
 
 ## 16. Renderer 설계
 
-Renderer는 `renderer/app.ts`가 단일 앱 state를 관리한다. 주요 view는 Chat, Knowledge, Agentic, Admin이다.
+Renderer는 `renderer/state.ts`에서 상태를 만들고 `renderer/app.ts`에서 feature를 조립한다. `renderer/features/{chat,knowledge,agentic,admin,shell}`이 각 화면의 제어·view·event를 소유하며 공용 서비스와 순수 유틸은 `renderer/shared/`에 있다. 마크다운 React viewer는 별도 TSX 번들이다. Node용 `tsconfig.json`은 renderer를 제외하므로 전체 build와 renderer 구조·module smoke를 함께 검사한다.
 
 ### 16.1 Chat rendering
 
@@ -352,7 +367,7 @@ Chat은 thread history, model selection, RAG controls, citation modal, trace dis
 
 ### 16.2 Agentic rendering
 
-Agentic renderer는 provider의 `agentic_event`를 segment로 복원한다. segment kind는 reasoning, assistant text, model status, command, tool stream/result, approval, recovery, error로 나뉜다. 선택된 run의 최신 `todo_snapshot`은 별도 진행 패널에 evidence와 함께 표시한다. 모델 selector는 thread model이 고정되면 disabled되고, composer는 Chat과 같은 attachment 규칙과 conversation find를 사용한다. 실행 상태는 단순 boolean이 아니라 active run status, stream request id, pending approval, provider `[DONE]`, start/resume 반환 status를 함께 보고 판단한다.
+Agentic renderer는 데스크톱 `agentic:run-event` IPC와 실행 snapshot을 segment로 복원하며 Provider SSE 호환 경로의 `agentic_event`도 처리한다. segment kind는 reasoning, assistant text, model status, command, tool stream/result, approval, recovery, error로 나뉜다. 선택된 run의 최신 `todo_snapshot`은 별도 진행 패널에 evidence와 함께 표시한다. 모델 selector는 thread model이 고정되면 disabled되고, composer는 Chat과 같은 attachment 규칙과 conversation find를 사용한다. 실행 상태는 active run status, event sequence, pending approval, start/resume 반환 status와 호환 SSE의 종료 상태를 함께 보고 판단한다.
 
 ### 16.3 Admin rendering
 
@@ -365,14 +380,15 @@ Worker thread와 Electron utility process는 UI와 main process의 응답성을 
 | 실행 단위 | 파일 | 책임 |
 | --- | --- | --- |
 | MCP RAG adapter | `src/mcpRagSearch.ts` | 안전한 읽기 전용 MCP 검색과 표준 doc hit 변환 |
-| Reusable worker thread | `src/workers/ragWorker.ts` | Wiki/MCP 근거 병합, context 조립, budget fitting |
+| 공통 비동기 함수 / 호환 worker entry | `src/ragPreparationService.ts`, `src/workers/ragWorker.ts` | 현재 앱은 `buildRagResult()`를 직접 호출하고 Wiki/MCP 병렬 검색·context 조립을 공유한다. worker entry는 독립 호출·검증용으로 유지 |
+| Utility process | `src/workers/knowledgeDocumentProcess.ts`, `src/workers/knowledgeImportProcess.ts` | 문서 파싱과 가져오기·구성 작업의 격리 |
 | Cancellable worker thread | `src/workers/wikiImportWorker.ts` | Markdown folder import |
 | Cancellable worker thread | `src/workers/wikiKbImportWorker.ts` | KB ZIP import |
 | Search projection utility process | `src/workers/wikiSearchProjectionProcess.ts` | `after_commit` 및 명시적 drain/rebuild, chunk/vector/edge/head projection 처리 |
 | Utility process | `src/workers/embeddingProcess.ts` | shared local embedding RPC와 device fallback |
 | Utility process | `src/workers/mcpProcess.ts` | persistent stdio MCP server registry와 request RPC |
 
-RAG worker는 keep-alive 방식으로 재사용된다. Import와 명시적 search projection job은 message 기반 취소를 지원한다. Utility process request는 scope id와 request id로 취소하며, Chat/Agentic scope 종료는 공유 MCP transport나 embedding runtime을 닫지 않는다. 앱 종료는 새 작업을 차단한 뒤 Provider, IPC jobs, MCP, search projection, embedding, LanceDB, SQLite 순으로 닫는다.
+현재 Chat/IPC RAG는 `prepareRag()`의 `inline_memory` 경로이며 독립 worker dispatch를 하지 않는다. 파일명에 worker가 있다는 이유로 런타임 격리를 가정하면 안 된다. 공통 검색 대기 예산은 1,900ms이고 동기 JS·취소 불가능한 native I/O·UI 전체 응답 시간까지 보장하지 않는다. Import와 search projection job은 취소를 지원한다. Utility process request는 scope id와 request id로 취소하며 Chat/Agentic scope 종료는 공유 MCP transport나 embedding runtime을 닫지 않는다. 앱 종료는 새 작업을 차단한 뒤 Provider, IPC jobs, MCP, search projection, embedding, LanceDB, SQLite 순으로 닫는다.
 
 ## 18. 오류와 복구
 
@@ -381,8 +397,8 @@ RAG worker는 keep-alive 방식으로 재사용된다. Import와 명시적 searc
 | Bootstrap | 앱 시작 실패 | bootstrap log 기록, 사용자 메시지 분기 |
 | Native module | SQLite/LanceDB 로드 실패 | rebuild 안내, fallback 가능 영역은 degrade |
 | Upstream timeout | 504 또는 stream terminated | 구조화된 오류, Agentic fallback/recovery |
-| Body too large | upstream body limit 초과 | RAG 축소, history fitting, current input 검사 |
-| ANN unavailable | embedding/vector search 실패 | LanceDB BM25/n-gram/exact/graph 계속 사용 |
+| 입력 용량 초과 | 모델 token 한도 또는 해당 경로 byte 제한 초과 | Chat RAG는 순위 보존 token fitting·필수 입력 검사, 비-RAG는 byte fitting, Agentic은 별도 세션 압축 |
+| ANN unavailable | embedding/vector search 실패 | LanceDB BM25/exact/n-gram 복구, 기본 모드 graph 생략 |
 | MCP utility process 종료 | 진행 중 MCP RPC 실패 | inline fallback 없이 다음 요청에서 process 재생성·최신 설정 재적용 |
 | Search projection process 종료 | automatic queue 중단 | backoff 후 재시작하고 durable queue/checkpoint 상태로 재개 |
 | Agentic approval | mutation 대기 | pending approval 상태 유지, resume으로 재개 |
@@ -406,7 +422,7 @@ RAG worker는 keep-alive 방식으로 재사용된다. Import와 명시적 searc
 
 Windows packaging은 `electron-builder-with-native-restore.js` 경로를 사용한다. full zip은 `npm run dist:win:zip`로 만들고, app-only hotfix/release는 `dist/win-unpacked/resources/app.asar`를 단일 파일 zip으로 묶어 배포한다.
 
-현재 코드 패키지와 Electron product metadata는 `personal-archive-desktop`, `PrivateArchive`, `com.personalarchive.desktop` 계열을 사용한다. 화면 표시명은 `개인 기록`을 사용하고, 파일명과 release artifact는 ASCII 호환을 위해 `PrivateArchive`를 사용한다. 기존 사용자 데이터와 업그레이드 경로를 보존하기 위해 코드 패키지와 appId는 유지한다.
+현재 코드 패키지와 Electron product metadata는 `personal-archive-desktop`, `PrivateArchive`, `com.personalarchive.desktop` 계열을 사용한다. 화면 표시명은 `개인 기록`이다. electron-builder 산출물 이름은 `PrivateArchive`를 사용하고, 저장소 릴리즈 절차의 호환 asset 이름은 `PersonalArchive-<version>-win.zip`과 `PersonalArchive-<version>-app.asar.zip`이다. 둘을 동일한 자동 생성 파일명으로 가정하지 않는다. `버전업`은 patch + full zip + asar, `릴리즈`는 현재 버전 asar만 배포하는 절차이며 [AGENTS.md](./AGENTS.md)를 따른다.
 
 ## 21. 검증 전략
 
@@ -464,12 +480,12 @@ npm run smoke:conversation-find
 
 ### 22.1 자료 수집에서 답변까지
 
-1. 사용자가 Knowledge에 raw source를 추가한다.
-2. raw source는 SQLite Wiki DB의 raw layer와 관련 metadata로 저장된다.
-3. 사용자가 직접 저장 또는 materialize로 Wiki page를 만든다.
+1. 사용자가 Knowledge의 새 Wiki 편집기에 직접 작성하거나 자료를 가져온다.
+2. 가져온 자료는 입력 스냅샷·첨부·작성 중 세션으로 보존한다. 새 raw 문서는 만들지 않는다.
+3. 선택적으로 AI 구성·검수를 수행한 뒤 사용자가 Wiki를 저장한다.
 4. Wiki page 변경은 search projection queue에 기록되고 LanceDB active generation에 반영된다.
-5. Chat에서 질문이 들어오면 Provider가 RAG worker를 호출한다.
-6. RAG worker가 Wiki page를 검색하고 context package를 만든다.
+5. Chat에서 질문이 들어오면 IPC 사전 준비 또는 Provider가 `prepareRag()`를 호출한다.
+6. Wiki/MCP 병렬 검색 후 모델 토큰 예산 안에서 context package를 만든다.
 7. Provider가 upstream body를 budget에 맞춰 조립한다.
 8. upstream 응답이 renderer에 표시된다.
 9. citation trace와 thread history가 저장된다.
@@ -477,8 +493,8 @@ npm run smoke:conversation-find
 ### 22.2 Agentic 작업 실행
 
 1. 사용자가 Agentic 화면에서 workspace를 선택한다.
-2. renderer가 workspace id와 task prompt를 Provider metadata에 담아 요청한다.
-3. Provider가 workspace registry를 검증한다.
+2. 데스크톱 renderer가 workspace id와 task prompt를 `agentic:start-run` IPC로 보낸다. 외부 client는 Provider metadata를 사용한다.
+3. 해당 진입점이 workspace registry와 thread model을 검증하고 run service를 시작한다.
 4. Private Agent runtime이 prompt snapshot, memory, session state, tool specs를 구성한다.
 5. 모델이 tool call을 선택한다.
 6. Tool executor가 workspace policy와 approval 필요 여부를 판정한다.

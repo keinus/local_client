@@ -595,6 +595,10 @@ CREATE TABLE IF NOT EXISTS wiki_docs (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS wiki_doc_reviews (
+  doc_id TEXT PRIMARY KEY REFERENCES wiki_docs(id) ON DELETE CASCADE,
+  last_reviewed_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS wiki_links (
   id TEXT PRIMARY KEY,
   from_doc_id TEXT NOT NULL,
@@ -1387,6 +1391,7 @@ function updateDocRow(db, idOrPath, patch, options: any = {}) {
 
 function createDocDeleteStatements(db) {
   return {
+    deleteReview: db.prepare('DELETE FROM wiki_doc_reviews WHERE doc_id = ?'),
     deleteLinks: db.prepare('DELETE FROM wiki_links WHERE from_doc_id = ?'),
     clearIncomingLinks: db.prepare("UPDATE wiki_links SET to_doc_id = '' WHERE to_doc_id = ?"),
     clearEvidenceSourceDoc: db.prepare("UPDATE wiki_evidence SET source_doc_id = '' WHERE source_doc_id = ?"),
@@ -1413,6 +1418,7 @@ function deleteDocRow(db, idOrPath, hardDelete = true, options: any = {}) {
   }
   queueSearchGraphDependents(db, existing);
   const deleteStatements = options.deleteStatements || createDocDeleteStatements(db);
+  deleteStatements.deleteReview.run(existing.id);
   deleteStatements.deleteLinks.run(existing.id);
   deleteStatements.clearIncomingLinks.run(existing.id);
   deleteStatements.clearEvidenceSourceDoc.run(existing.id);
@@ -6700,7 +6706,8 @@ function kbDocManifest(row) {
     immutable: Number(row.immutable || 0) ? 1 : 0,
     sourceRevision: Number(row.source_revision || 1),
     revision: Number(row.revision || 1),
-    contentHash: row.content_hash
+    contentHash: row.content_hash,
+    ...(row.last_reviewed_at ? { lastReviewedAt: row.last_reviewed_at } : {})
   };
 }
 
@@ -6711,7 +6718,9 @@ function exportKbZip(dataRoot, input: any = {}, config = {}) {
     return require('./knowledge/kbArchiveV3').exportArchive(dataRoot, input, config);
   }
   return withDb(dataRoot, config, (db) => {
-    const docs = db.prepare("SELECT * FROM wiki_docs WHERE status != 'archived' AND (path = 'schema.md' OR path LIKE 'raw/%' OR path LIKE 'wiki/%') ORDER BY path").all();
+    const docs = db.prepare(`SELECT d.*, r.last_reviewed_at FROM wiki_docs d
+      LEFT JOIN wiki_doc_reviews r ON r.doc_id = d.id
+      WHERE d.status != 'archived' AND (d.path = 'schema.md' OR d.path LIKE 'raw/%' OR d.path LIKE 'wiki/%') ORDER BY d.path`).all();
     const docIds = docs.map((doc) => doc.id);
     const manifest: any = {
       schemaVersion: KB_ZIP_SCHEMA_VERSION,
@@ -7174,6 +7183,14 @@ function importKbZip(dataRoot, input: any = {}, config = {}) {
         }
         if (!preserveExistingRelations) {
           restoreSourceLinksForDoc(db, row, sourceLinksByPath.get(docPath) || [], rawByPath);
+          db.prepare('DELETE FROM wiki_doc_reviews WHERE doc_id = ?').run(row.id);
+          if (doc.lastReviewedAt !== undefined) {
+            if (typeof doc.lastReviewedAt !== 'string' || doc.lastReviewedAt.length > 32 || !Number.isFinite(Date.parse(doc.lastReviewedAt))) {
+              throw kbZipError('kb_zip_invalid_review_date', docPath);
+            }
+            db.prepare('INSERT INTO wiki_doc_reviews(doc_id, last_reviewed_at) VALUES (?, ?)')
+              .run(row.id, new Date(doc.lastReviewedAt).toISOString());
+          }
         }
         importedPaths.push(row.path);
         emitKbImportStatus(onStatus, {

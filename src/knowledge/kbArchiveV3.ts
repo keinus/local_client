@@ -78,6 +78,7 @@ async function exportArchive(root, input, config = {}) {
       });
       manifest = {
         schemaVersion: 3, exportedAt: now(), docs,
+        reviews: reader.prepare('SELECT * FROM wiki_doc_reviews').all().filter((row) => selectedIds.has(row.doc_id)),
         folders: reader.prepare('SELECT * FROM wiki_folders').all(),
         claims: reader.prepare('SELECT * FROM wiki_claims').all().filter((row) => selectedIds.has(row.doc_id)),
         evidence: reader.prepare('SELECT * FROM wiki_evidence').all().filter((row) => selectedIds.has(row.doc_id)),
@@ -188,6 +189,16 @@ async function importArchive(root, input, config = {}) {
       if (!Array.isArray(manifest[key]) || manifest[key].length > LIMITS.archiveEntries) fail('knowledge_archive_manifest');
     }
     const expected = new Set([MARKER, 'kb-export.json']);
+    const reviews = manifest.reviews === undefined ? [] : manifest.reviews;
+    if (!Array.isArray(reviews) || reviews.length > LIMITS.archiveEntries) fail('knowledge_archive_reviews');
+    const reviewedDocs = new Set();
+    const reviewableDocs = new Set(manifest.docs.filter((doc) => doc.layer === 'wiki').map((doc) => doc.id));
+    for (const review of reviews) {
+      if (!review || typeof review.last_reviewed_at !== 'string' || review.last_reviewed_at.length > 32 ||
+          !Number.isFinite(Date.parse(review.last_reviewed_at)) || reviewedDocs.has(review.doc_id) ||
+          !reviewableDocs.has(review.doc_id)) fail('knowledge_archive_reviews');
+      reviewedDocs.add(review.doc_id);
+    }
     const docIds = new Set(), docPaths = new Set(), blobIds = new Set(), snapshotIds = new Set();
     for (const doc of manifest.docs) {
       const docPath = safeDocPath(doc);
@@ -292,6 +303,11 @@ async function importArchive(root, input, config = {}) {
         db.prepare('DELETE FROM wiki_source_spans WHERE doc_id=?').run(result.id);
       }
       // Relation restoration uses the established wiki-store normalization.
+      for (const doc of ordered) if (!skipped.has(doc.id)) db.prepare('DELETE FROM wiki_doc_reviews WHERE doc_id=?').run(mapping.get(doc.id));
+      for (const review of reviews) if (!skipped.has(review.doc_id)) {
+        db.prepare('INSERT INTO wiki_doc_reviews(doc_id,last_reviewed_at) VALUES(?,?)')
+          .run(mapping.get(review.doc_id), new Date(review.last_reviewed_at).toISOString());
+      }
       for (const doc of ordered) if (!skipped.has(doc.id)) {
         const claims = manifest.claims.filter((claim) => claim.doc_id === doc.id);
         const evidence = manifest.evidence.filter((ev) => ev.doc_id === doc.id).map((ev) => ({...ev, source_doc_id: mapping.get(ev.source_doc_id) || ''}));

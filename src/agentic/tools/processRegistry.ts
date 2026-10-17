@@ -128,7 +128,6 @@ async function terminateProcessTree(child, options: any = {}) {
   const pid = Number(child.pid || 0);
 
   if (process.platform === 'win32') {
-    const exitWait = waitForChildExit(child, forceWaitMs);
     const signaled = pid ? await runTaskkill(pid, true) : false;
     if (!signaled) {
       try {
@@ -137,7 +136,9 @@ async function terminateProcessTree(child, options: any = {}) {
         // The process may have exited between checks.
       }
     }
-    return { exited: await exitWait, forced: true };
+    // taskkill may take longer than the child-exit grace period to enumerate
+    // the tree. Start that grace period after the kill command completes.
+    return { exited: await waitForChildExit(child, forceWaitMs), forced: true };
   }
 
   signalPosixProcessTree(child, 'SIGTERM');
@@ -209,7 +210,7 @@ function updateProcess(dataRoot, processId, patch) {
   return updated;
 }
 
-function startBackgroundProcess(dataRoot, input: any = {}) {
+async function startBackgroundProcess(dataRoot, input: any = {}) {
   if (input.signal?.aborted) throw createAbortError(input.signal.reason);
   const id = String(input.id || `process_${crypto.randomUUID()}`);
   const startedAt = new Date().toISOString();
@@ -327,7 +328,12 @@ function startBackgroundProcess(dataRoot, input: any = {}) {
       void stopActiveProcess(dataRoot, id, active.stopReason);
     });
   }
-  if (abortedDuringStart) throw createAbortError(input.signal.reason);
+  if (abortedDuringStart) {
+    const termination = await active.terminationPromise;
+    const err = createAbortError(input.signal.reason);
+    err.processTreeExited = termination?.exited === true;
+    throw err;
+  }
   return row;
 }
 

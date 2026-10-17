@@ -1,4 +1,5 @@
 function createKnowledgeController({
+  aged = {},
   state,
   docDetailCache,
   slugifyClient,
@@ -459,6 +460,7 @@ function createKnowledgeController({
       ]);
       await rehydrateExpandedWikiTreePaths();
       await loadWikiFilterDocs('wiki', { force: true, skipRender: true });
+      await aged.refresh?.({ render: false });
       if (state.wikiCategoryFilter !== 'all' && !wikiAvailableCategories().includes(state.wikiCategoryFilter)) {
         state.wikiCategoryFilter = 'all';
       }

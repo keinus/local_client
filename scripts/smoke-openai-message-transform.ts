@@ -81,12 +81,16 @@ function main() {
 
   const qwen = resolveOpenAiModelProfile('Qwen/Qwen3.6-35B-A3B');
   const qwenMessages = transformMessagesForModel([
-    { role: 'assistant', content: null, reasoning_content: 'qwen hidden reasoning' },
-    { role: 'user', content: 'continue' }
+    { role: 'user', content: 'start this turn' },
+    { role: 'assistant', content: null, reasoning_content: 'qwen hidden reasoning' }
   ], qwen);
-  assert(qwenMessages[0].content === '', 'qwen reasoning-only assistant content should be empty string');
-  assert(qwenMessages[0].reasoning === undefined, 'Qwen reasoning should use one canonical wire field');
-  assert(qwenMessages[0].reasoning_content === 'qwen hidden reasoning', 'qwen reasoning_content should be preserved');
+  assert(qwenMessages[1].content === '', 'qwen reasoning-only assistant content should be empty string');
+  assert(qwenMessages[1].reasoning === undefined, 'Qwen reasoning should use one canonical wire field');
+  assert(qwenMessages[1].reasoning_content === 'qwen hidden reasoning', 'current-turn qwen reasoning_content should be preserved');
+  const nextTurn = transformMessagesForModel([
+    ...qwenMessages, { role: 'user', content: 'new user turn' }
+  ], qwen);
+  assert(nextTurn[1].reasoning_content === undefined, 'current-user-turn policy should remove prior-turn reasoning');
 
   const nonQwen = resolveOpenAiModelProfile('gpt-4o');
   const nonQwenMessages = transformMessagesForModel([

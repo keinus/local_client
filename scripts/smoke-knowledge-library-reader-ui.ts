@@ -31,17 +31,14 @@ function main() {
   const controller = read('renderer/features/knowledge/controller.ts');
   const events = read('renderer/features/knowledge/events.ts');
   const editor = read('renderer/features/knowledge/editor.ts');
+  const composer = read('renderer/features/knowledge/wiki-workspace-view.ts');
   const readmeKnowledge = markdownSection(read('README.md'), '### Knowledge', '### Agentic');
   const manualKnowledge = markdownSection(read('manual.md'), '## 3.2 Knowledge', '## 3.3 Admin');
-  const testSpecKnowledge = markdownSection(read('qs-test-spec.md'), '### QS-KNOW-001', '### QS-ADMIN-001');
-  for (const phrase of ['지식 추가', '문서 정보', '232px', '1180px', '760px']) {
+  for (const phrase of ['Wiki', '편집기', '태그', '요약', 'KB ZIP']) {
     assert(readmeKnowledge.includes(phrase), `README Knowledge section missing ${phrase}`);
   }
-  for (const phrase of ['지식 추가', '문서 정보', '.md', '.markdown', '.txt']) {
+  for (const phrase of ['새 Wiki', '문서 정보', 'Markdown', 'TXT', '가져오기']) {
     assert(manualKnowledge.includes(phrase), `manual Knowledge section missing ${phrase}`);
-  }
-  for (const phrase of ['지식 추가', '문서 정보', '232px', '1180px', '760px']) {
-    assert(testSpecKnowledge.includes(phrase), `QS-KNOW-001 missing ${phrase}`);
   }
   assert(view.includes('data-knowledge-open-document-list'), 'document-list action missing');
   assert(responsive.includes('@media (max-width: 1179px)'), '1180px explorer breakpoint missing');
@@ -55,7 +52,7 @@ function main() {
   assert(view.includes('data-knowledge-add-data'), 'single data-add action missing');
   assert(!view.includes('data-wiki-import-markdown-folder>'), 'Markdown import must leave the permanent header');
   assert(view.includes('renderWikiExplorer'), 'compact Wiki explorer renderer missing');
-  assert(view.includes('renderSourceExplorer'), 'secondary Sources explorer renderer missing');
+  assert(!view.includes('renderSourceExplorer'), 'legacy Sources explorer must not return to the Wiki-only surface');
   assert(view.includes('wiki-library-skeleton'), 'library loading skeleton missing');
   assert(view.includes('data-wiki-retry-document'), 'document retry action missing');
   assert(styles.includes('--wiki-explorer-width: 232px'), 'desktop explorer default must match the 232px library width');
@@ -99,7 +96,7 @@ function main() {
   assert(view.includes('data-knowledge-open-context'), 'reader context action missing');
   assert(view.includes('role="complementary"'), 'document info must be a complementary region');
   assert(view.includes('aria-label="문서 정보"'), 'document-info accessible name missing');
-  assert(view.includes('wiki-editor-sticky-actions'), 'editor sticky actions missing');
+  assert(composer.includes('wiki-composer-footer') && composer.includes('wiki-composer-save'), 'common editor persistent save actions missing');
   assert(styles.includes('width: auto;'), 'reader must use the full reference surface');
   assert(!styles.includes('--chat-prose-size:'), 'reader must not override the shared responsive Markdown font size');
   assert(!styles.includes('--chat-prose-line-height:'), 'reader must not override the shared responsive Markdown line height');

@@ -109,6 +109,10 @@ async function main() {
     await capture('rag-desktop.png');
     await evaluate(client, `document.querySelector('[data-knowledge-rag-page="1"]').click()`);
     assert(await evaluate(client, `document.querySelectorAll('[data-knowledge-rag-result]').length === 2`), 'second page must show remaining two hits');
+    await setMode('normal');
+    assert(await evaluate(client, `document.querySelector('#wikiDocSearch').value === 'uniqueordinary' && document.querySelectorAll('.knowledge-catalog-row').length === 1`), 'ordinary query and results must survive mode switching');
+    await setMode('rag');
+    assert(await evaluate(client, `document.querySelectorAll('[data-knowledge-rag-result]').length === 2`), 'RAG page must survive mode switching');
     const editPath = await evaluate(client, `(() => {
       const result = [...document.querySelectorAll('[data-knowledge-rag-open]')]
         .find(button => button.dataset.knowledgeRagOpen !== 'wiki/rag-0.md');
@@ -117,40 +121,37 @@ async function main() {
     await waitFor(client, `document.querySelector('[data-knowledge-back-catalog]') && document.querySelector('.wiki-page-detail-layout')?.textContent.includes('ragfixture')`);
     assert(await evaluate(client, `document.querySelector('[data-knowledge-back-catalog]').textContent.includes('RAG 검색 결과로')`), 'reader must identify its RAG return destination');
     await evaluate(client, `document.querySelector('[data-wiki-direct-edit]').click()`);
-    await waitFor(client, `document.querySelector('.wiki-focused-editor #wikiDetailBody')`);
+    await waitFor(client, `document.querySelector('[data-wiki-draft-field="body"]')`);
     const editorEvidence = await evaluate(client, `(async () => {
       const doc = await window.appApi.wikiGetDoc({ path: ${JSON.stringify(editPath)} });
-      return { path: document.querySelector('[data-wiki-save-doc]').dataset.wikiSaveDoc,
-        titleMatches: document.querySelector('#wikiDetailTitle').value === doc.title,
-        bodyMatches: document.querySelector('#wikiDetailBody').value === doc.body_markdown };
+      return { titleMatches: document.querySelector('[data-wiki-draft-field="title"]').value === doc.title,
+        bodyMatches: document.querySelector('[data-wiki-draft-field="body"]').value === doc.body_markdown };
     })()`);
-    assert(editorEvidence.path === editPath && editorEvidence.titleMatches && editorEvidence.bodyMatches,
+    assert(editorEvidence.titleMatches && editorEvidence.bodyMatches,
       `editor must load the selected RAG hit outside the ordinary search filter: ${JSON.stringify(editorEvidence)}`);
     await capture('rag-wiki-editor.png');
-    await evaluate(client, `document.querySelector('[data-wiki-cancel-edit]').click()`);
+    await evaluate(client, `document.querySelector('[data-rich-action="close"]').click()`);
+    await waitFor(client, `!document.querySelector('dialog[open] [data-wiki-draft-field="body"]')`);
     assert(await evaluate(client, `document.querySelector('[data-wiki-direct-edit]').dataset.wikiDirectEdit === ${JSON.stringify(editPath)}`), 'cancel edit must return to the same Wiki');
     await evaluate(client, `document.querySelector('[data-wiki-direct-edit]').click()`);
-    await waitFor(client, `document.querySelector('#wikiDetailBody')`);
+    await waitFor(client, `document.querySelector('[data-wiki-draft-field="body"]')`);
     await evaluate(client, `(() => {
-      const body = document.querySelector('#wikiDetailBody');
+      const body = document.querySelector('[data-wiki-draft-field="body"]');
       body.value += '\\n\\nRAG editor saved marker'; body.dispatchEvent(new Event('input', { bubbles: true }));
-      document.querySelector('[data-wiki-save-doc]').click();
+      document.querySelector('[data-rich-action="save-manual"]').click();
     })()`);
-    await waitFor(client, `document.querySelector('#ingestResultNotice')?.textContent === 'Wiki 항목을 저장했습니다.'`);
-    assert(await evaluate(client, `!document.querySelector('.knowledge-status-panel').hidden`), 'save notice must be visible initially');
+    await waitFor(client, `document.querySelector('[data-rich-open]') && document.querySelector('.wiki-composer-state')?.textContent.includes('Wiki를 저장했습니다')`);
     assert(await evaluate(client, `(async () => {
       const doc = await window.appApi.wikiGetDoc({ path: ${JSON.stringify(editPath)} });
       const untouched = await window.appApi.wikiGetDoc({ path: 'wiki/rag-0.md' });
       return doc.body_markdown.includes('RAG editor saved marker') && !untouched.body_markdown.includes('RAG editor saved marker');
     })()`), 'save must update the selected Wiki, not the ordinary filtered document');
-    await waitFor(client, `document.querySelector('.knowledge-status-panel').hidden && document.querySelector('#ingestResultNotice').textContent === ''`);
-    await capture('wiki-notice-dismissed.png');
+    await capture('wiki-saved.png');
+    await evaluate(client, `document.querySelector('[data-rich-open]').click()`);
+    await waitFor(client, `document.querySelector('[data-wiki-direct-edit]')?.dataset.wikiDirectEdit === ${JSON.stringify(editPath)}`);
     await evaluate(client, `document.querySelector('[data-knowledge-back-catalog]').click()`);
-    await waitFor(client, `document.querySelectorAll('[data-knowledge-rag-result]').length === 2`);
-    await setMode('normal');
-    assert(await evaluate(client, `document.querySelector('#wikiDocSearch').value === 'uniqueordinary' && document.querySelectorAll('.knowledge-catalog-row').length === 1`), 'ordinary query and results must survive');
     await setMode('rag');
-    assert(await evaluate(client, `document.querySelectorAll('[data-knowledge-rag-result]').length === 2`), 'RAG page must survive mode switching');
+    await waitFor(client, `document.querySelectorAll('[data-knowledge-rag-result]').length === 2`);
     await setViewport(client, 390, 844);
     await capture('rag-mobile.png');
     assert(await evaluate(client, `document.documentElement.scrollWidth <= window.innerWidth + 1`), 'mobile horizontal overflow');
@@ -158,6 +159,11 @@ async function main() {
     await submit('nothingmatchesuniqueragfixture');
     await waitFor(client, `document.querySelector('#knowledgeRagResults')?.getAttribute('aria-busy') === 'false'`);
     assert(await evaluate(client, `document.querySelector('#knowledgeRagResults').textContent.includes('검색 결과가 없습니다')`), 'empty state');
+    // Saving navigates to the document's collection. Select All explicitly
+    // before checking cancellation back to the full 24-document catalog.
+    await evaluate(client, `document.querySelector('[data-knowledge-nav="all"]').click()`);
+    await waitFor(client, `document.querySelectorAll('.knowledge-catalog-row').length === 24`);
+    await setMode('rag');
     await evaluate(client, `(() => {
       const input = document.querySelector('#knowledgeRagQuery'); input.value = 'ragfixture';
       input.dispatchEvent(new Event('input', { bubbles: true }));

@@ -1598,6 +1598,9 @@ function registerIpc({
   });
 
   registerSystemIpc({ ipcMain, dataRoot, getAppliedConfig });
+  require('./ipc/registerKnowledgeAgingIpc').registerKnowledgeAgingIpc({
+    ipcMain, dataRoot, getConfig: getAppliedConfig, ensureInitialized: ensureWikiInitialized
+  });
   const knowledgeImports = registerKnowledgeImportIpc({
     ipcMain, dataRoot, getConfig: getAppliedConfig, getRuntime: buildRagWorkerUpstreamConfig,
     dialog, getWindow: (event) => BrowserWindow.fromWebContents(event.sender)

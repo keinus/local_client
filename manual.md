@@ -1,14 +1,14 @@
 # 개인 기록 (Private Archive) 사용 매뉴얼
 
 
-- 문서 기준일: `2026-09-08`
+- 문서 기준일: `2026-10-17`
 - 관련 문서: [README](./README.md), [PRD](./prd.md)
 
 ## 1. 준비와 설치
 
 ### 1.1 필요한 도구
 
-- Node.js 20 이상
+- Node.js 22.13 이상(22.x) 또는 24.x 이상. 현재 잠금 의존성의 `pdfjs-dist`가 `>=22.13.0 || >=24`를 요구하며 이번 검증은 Node 24에서 수행했습니다.
 - npm
 - Windows에서 native module prebuild를 받지 못하는 환경이라면 Python 3, Visual Studio Build Tools C++ 도구
 
@@ -153,9 +153,9 @@ Workspace는 질문하고 답변을 받는 기본 작업 화면입니다.
 | `Stream` | 응답 streaming 여부 |
 | `RAG` | Wiki와 허용된 MCP 데이터 검색 context 삽입 여부 |
 | `통합 근거 Top-K` | 최종 context에 넣을 Wiki+MCP 근거 수 |
-| `Balanced` | 기본 Top-K 20 |
-| `Deep Wiki` | 기본 Top-K 30 |
-| `Fast` | 기본 Top-K 8 |
+| `표준` (`balanced`) | 기본 Top-K 25 |
+| `넓게` (`deep`) | 기본 Top-K 30 |
+| `좁게` (`fast`) | 기본 Top-K 8 |
 
 전송하면 앱은 다음 순서로 동작합니다.
 
@@ -345,6 +345,14 @@ Conflict policy:
 
 Import job은 worker thread에서 실행되고 가져오기 상태 패널에 표시됩니다. 완료 후 `search_index_sync_queue`가 갱신됩니다.
 
+### 오래된 지식 검토
+
+KB 왼쪽의 `오래된 지식`은 마지막 유효 확인 후 기본 90일이 지난 Wiki를 오래된 순으로 보여줍니다. 확인 이력이 없는 문서는 수정일을 기준으로 합니다. 기간은 30·90·180·365일로 바꿀 수 있고 제목·경로 검색을 지원합니다. KB 전체에서 조회하며 한 페이지에 최대 100개를 표시합니다.
+
+체크박스로 문서를 선택하거나 `현재 페이지 전체 선택`을 사용한 뒤 `선택한 문서 현재 유효함`으로 일괄 확인합니다. 확인일만 오늘로 갱신되어 목록에서 빠지며, 같은 기간이 지나면 다시 표시됩니다. 본문·수정일·revision·원문 변경/충돌 상태와 RAG 검색 포함 여부는 바뀌지 않습니다. 문서 제목으로 내용을 읽고 `오래된 지식으로` 돌아오면 선택과 검색 조건이 유지됩니다. 검색 조건이나 페이지를 바꾸면 선택은 초기화됩니다.
+
+`선택한 문서 삭제`는 제목과 개수가 표시되는 확인창을 거쳐 선택한 Wiki를 영구 삭제합니다. 선택 이후 문서가 수정되거나 삭제되면 전체 일괄 작업을 중단하고 다시 선택하도록 안내합니다. 유효 확인일은 앱 재시작 및 KB ZIP 백업·복원 후에도 유지됩니다. 이 목록은 사용자 검토용이며 오래됐다는 이유만으로 문서를 검색에서 제외하지 않습니다.
+
 ### KB ZIP export/import
 
 KB 상단의 `관리 → KB ZIP 내보내기`에서 저장 위치를 선택하면 Wiki 문서와 원문 스냅샷·첨부 자료를 하나의 `.zip` 파일로 저장합니다. 구버전 raw 문서와 출처 연결도 호환성을 위해 포함합니다. 좁은 화면에서는 상단 더보기(···) 아이콘으로 관리 메뉴를 엽니다. ZIP에는 `kb-export.json` manifest와 현재 `raw/**/*.md`, `wiki/**/*.md` 문서가 들어가며 과거 revision 본문은 포함하지 않습니다.
@@ -469,7 +477,7 @@ Timeout, 사용자 취소, 잘못된 SSE, 연결 오류가 발생하면 현재 �
 | `mcpSearchTimeoutMs` | `1900` | MCP discovery와 검색의 요청별 시간 상한 (100~1900ms, 기존 큰 값도 1900ms로 제한) |
 | `mcpSearchMaxCharsPerHit` | `6000` | MCP 근거 한 건의 최대 문자 수 |
 | `reversePacking` | `true` | 최종 rendering 순서 |
-| `wiki.includeNeedsRefreshInRag` | `false` | `갱신 필요`/충돌 Wiki를 RAG에 포함하는 고급 호환 옵션. 일반 사용에는 권장하지 않음 |
+| `wiki.includeNeedsRefreshInRag` | `false` | `current`가 아닌 Wiki도 포함하는 고급 호환 옵션. `conflict`는 이 옵션을 켜도 제외 |
 
 일반 Chat RAG는 요청의 `doc_top_k` 또는 `docTopKDefault`를 최대 근거 수로 사용합니다. 관련성 필터를 통과한 상위 결과가 모델 입력 한도에 들어가면 모두 포함하며, `rag.upstreamMaxBytes`(예: 33KB)나 고정 문자 예산으로 다시 줄이지 않습니다. 이 바이트 설정은 비-RAG 채팅과 공용 LLM 작업의 기존 제한으로 유지됩니다. Provider의 수신 요청 크기 제한도 그대로 유지됩니다.
 
@@ -620,7 +628,7 @@ Admin에서 확인할 수 있는 운영 항목:
 - history summary와 저장된 message metadata
 - API timeout, logging level, log rotate 설정
 
-별도 diagnostics page, raw config snapshot, raw job details, model override 편집 화면은 현재 Admin UI에 노출하지 않습니다.
+별도 diagnostics page, raw config snapshot과 raw job details는 현재 Admin UI에 노출하지 않습니다. 모델 override 전체 JSON 편집기 대신 모델별 생성 설정과 컨텍스트 윈도우 폼을 제공합니다.
 
 
 ## 4. 검색 동작 상세
@@ -678,12 +686,12 @@ Semantic vector는 기본 ON입니다.
 - embedding text는 title, summary, tags, body 일부를 합친 값입니다.
 - model, dimensions, text policy fingerprint로 LanceDB table을 분리합니다.
 - active manifest cache TTL은 짧게 유지하며 rebuild cutover 때 즉시 무효화합니다.
-- 설정이 없는 독립 RAG worker 호출은 임의로 local model을 로드하지 않고 ANN을 끈 채 lexical/graph 검색을 사용합니다.
+- 설정이 없는 독립 RAG 함수/worker 호출은 임의로 local model을 로드하지 않고 ANN을 끈 채 lexical 검색을 사용합니다. 기본 벡터 우선 모드에서는 유효 벡터 출발점이 없으면 그래프를 확장하지 않습니다.
 
-실제 운영 data root의 projection rebuild, chunking, embedding, LanceDB write와 query 경로를 측정하는 benchmark는 다음과 같이 실행합니다.
+기존 운영 data root의 검색 경로를 읽기 전용으로 측정합니다. 이 benchmark는 fixture를 추가하거나 재색인하지 않으며 정답 case 파일이 필요합니다. 자세한 모드와 측정 경계는 [검색 벤치마크](docs/search-benchmark.md)를 참고하세요.
 
 ```powershell
-npm run benchmark:wiki-search-runtime -- --data-root="<data 경로>" --batch-size=4 --warm-runs=10
+npm run benchmark:wiki-search-runtime -- --data-root="<data 경로>" --cases="<Wiki 정답 JSON>" --mode=wiki --warm-runs=10
 ```
 
 ### 4.5 Graph expansion
@@ -822,6 +830,8 @@ Agentic runtime의 예상하지 못한 오류 재시도는 `unexpectedRetryMaxAt
 
 Agentic workspace 폴더는 실행 기준 cwd입니다. session history, prompt snapshot, memory, approval, process registry는 기본적으로 앱 data의 `data/agentic` 아래에 저장됩니다. Workspace 폴더 안에는 portable identity와 policy만 저장합니다.
 
+로컬 명령의 취소·timeout은 자식 프로세스 트리 종료를 기다립니다. Windows에서는 `taskkill /T /F`가 끝난 뒤 종료 확인 대기를 시작하므로 시스템 부하에 따라 취소 완료까지 추가 시간이 걸릴 수 있습니다. 백그라운드 시작 중 취소된 경우에도 종료 정리를 마친 뒤 취소 오류를 반환합니다.
+
 ```text
 data/agentic/state.sqlite
 data/agentic/memories/USER.md
@@ -861,7 +871,7 @@ MCP의 전체 tool/resource/prompt 기능은 Agentic에서 사용하고, 통합 
 
 대량 근거 조회 도구 `rag_retrieve_page`는 최대 1,000개 문서를 커서 방식으로 페이지네이션합니다. 최초 호출 예시는 `{"query":"휴가 정책","topK":1000,"pageSize":20}`입니다. 이후 같은 `query`와 응답의 `pagination.nextCursor`를 `cursor`에 넣어 호출하고, `pagination.hasMore=false`이면 종료합니다. 페이지 크기는 기본 20개·최대 50개이며 `topK`는 모든 페이지를 합한 문서 상한입니다. `pagination.totalResults`는 검색으로 확보한 문서 수입니다. 페이지별 본문과 일치 청크는 유지되며, 같은 커서를 재호출하면 같은 순서의 결과를 반환합니다. 커서는 해당 실행 내 최근 3개 검색에서 15분 동안 유효하며 만료·실행 재시작 시 `cursor` 없이 다시 검색합니다. `partial=true`이면 시간 초과나 검색 소스 경고를 `warnings`/`ragTrace`에서 확인합니다. 일반 Chat의 자동 RAG 문서 수와 기존 MCP 검색 한도는 바뀌지 않습니다.
 
-Admin > MCP에서 `Install manifest`, `Import MCP ZIP`, `Add stdio server` 중 하나로 서버를 등록합니다. 서버별 `Chat RAG: On/Off`는 Chat과 Agentic의 통합 RAG 검색 포함 여부를 바꾸며, `Off`여도 Agentic의 개별 MCP 도구와 서버 프로세스는 계속 사용할 수 있습니다. 기존 서버는 `ragSearchEnabled`가 없으면 `On`으로 처리됩니다. 등록 후 앱은 `agentic.mcp.servers[]` 설정을 자동으로 갱신하고 즉시 discovery test를 실행합니다. v1은 tools/list, tools/call, resources/list, resources/templates/list, resources/read, prompts/list, prompts/get을 지원하지만 transport는 stdio만 지원합니다. `dist/private-agent-airgap-mcp-0.5.24.zip`은 `Import MCP ZIP`으로 설치하며, Python 표준 라이브러리와 bundled ripgrep으로 seed 문서를 조회하는 MCP 서버로 실행됩니다.
+Admin > MCP에서 `Install manifest`, `Import MCP ZIP`, `Add stdio server` 중 하나로 서버를 등록합니다. 서버별 `Chat RAG: On/Off`는 Chat·Agentic·Knowledge의 통합 RAG 검색 포함 여부를 바꾸며, `Off`여도 Agentic의 개별 MCP 도구와 서버 프로세스는 계속 사용할 수 있습니다. 기존 서버는 `ragSearchEnabled`가 없으면 `On`으로 처리됩니다. 등록 후 앱은 `agentic.mcp.servers[]` 설정을 자동으로 갱신하고 즉시 discovery test를 실행합니다. v1은 tools/list, tools/call, resources/list, resources/templates/list, resources/read, prompts/list, prompts/get을 지원하지만 transport는 stdio만 지원합니다. `dist/private-agent-airgap-mcp-0.5.24.zip`은 `Import MCP ZIP`으로 설치하며, Python 표준 라이브러리와 bundled ripgrep으로 seed 문서를 조회하는 MCP 서버로 실행됩니다.
 
 앱은 MCP stdio 서버를 별도 utility process에서 장기 실행합니다. 앱 시작은 서버 warmup 완료를 기다리지 않으며, 활성 서버의 background discovery와 Private Airgap Docs package router compile을 시작합니다. 이 warmup은 검색 범위 metadata를 준비할 뿐 모든 Markdown 본문을 미리 읽지 않습니다. 진행 중 첫 요청이 오면 같은 시작 작업에 합류합니다. 준비된 연결은 Chat RAG, Agentic, 승인 replay, Admin 사이에서 공유되므로 두 번째 이후 요청은 일반적으로 프로세스 시작과 discovery 시간을 다시 내지 않습니다. Chat RAG에서는 MCP 조회와 Wiki 검색을 겹쳐 실행하므로 전체 retrieval 시간은 두 검색의 합보다 느린 branch에 가깝습니다. 요청 취소나 화면 작업 종료는 해당 scope만 닫고, 앱 종료·서버 비활성화·설정 변경·Admin reload만 실제 서버 전송을 닫습니다.
 
@@ -1215,12 +1225,12 @@ npm run rebuild:native
 
 ### payload too large 오류가 납니다
 
-Workspace는 history compaction summary를 사용해 payload를 줄이려고 시도합니다. 그래도 크면 다음 값을 조정합니다.
+오류가 발생한 경로를 먼저 구분합니다.
 
-- `contextMaxCharsTotal`
-- `contextDocsMaxChars`
-- `통합 근거 Top-K`
-- `contextCompactionEnabled`
+- 일반 Chat RAG: 모델별 `컨텍스트 윈도우 (토큰)`, 출력 예산과 참고 자료 수(Top K)를 확인합니다. 고정 문자 설정과 `rag.upstreamMaxBytes`는 이 경로를 줄이지 않습니다. 현재 질문 자체가 너무 크면 직접 나누어 입력합니다.
+- 비-RAG 채팅·공용 LLM 작업: 기존 byte fitting과 `rag.upstreamMaxBytes`를 확인합니다.
+- Agentic: 1 MiB 전송 상한과 세션 압축 진단을 확인합니다. 필수 입력까지 초과하면 지시를 나눕니다.
+- Provider 수신 요청은 별도 8 MiB 기본 상한이며 외부 프록시의 HTTP 413도 별도로 확인합니다.
 
 ### 검색 결과가 적습니다
 
@@ -1247,7 +1257,7 @@ Workspace는 history compaction summary를 사용해 payload를 줄이려고 시
 
 ### 검색 순서 품질이나 지연을 확인하고 싶습니다
 
-current Wiki가 active generation에 모두 반영됐는지 먼저 확인하고 `npm run benchmark:wiki-search-fusion -- --warm-runs 20`으로 품질·지연을 검사합니다. trace의 `graph_ms`가 높으면 graph 확장, `final_rrf_ms`가 높으면 후보 결합, `head_validate_ms`가 높으면 revision 검증, `fetch_ms`가 높으면 matched-chunk 조회를 점검합니다. ANN이 실패한 상태에서는 LanceDB BM25/n-gram/exact/graph만 사용되므로 한국어·영문 의미 검색 품질이 낮아질 수 있습니다.
+current Wiki가 active generation에 모두 반영됐는지 먼저 확인하고 `npm run benchmark:wiki-search-fusion -- --warm-runs 20`으로 품질·지연을 검사합니다. trace의 `graph_ms`가 높으면 graph 확장, `final_rrf_ms`가 높으면 후보 결합, `head_validate_ms`가 높으면 revision 검증, `fetch_ms`가 높으면 matched-chunk 조회를 점검합니다. ANN이 실패한 상태에서는 LanceDB BM25/exact/n-gram으로 복구하므로 한국어·영문 의미 검색 품질이 낮아질 수 있습니다.
 
 ### 가져온 원문이나 작성 중 초안이 답변에 안 들어갑니다
 
@@ -1267,7 +1277,7 @@ Workspace RAG는 저장된 Wiki를 근거로 사용합니다. 새 Wiki 편집기
 - 완료하면 생성 기록을 접고 Wiki 초안을 렌더링합니다. 생성 기록은 다시 펼칠 수 있으며, 최근 12개 기록과 각 요청·응답 최대 16,000자(reasoning 8,000자)를 로컬 가져오기 세션에 보관합니다. 생략된 기록은 화면에 안내하고 이미지 바이너리와 인증 헤더는 기록하지 않습니다.
 - 자동 Wiki 작성의 의미 검수에서 확신할 수 없는 내용은 초안에 확인 항목으로 남깁니다. 잘못된 원문 배정·요청 크기·전송 오류로 진행할 수 없으면 원문과 완료한 단계를 보관합니다. `이어서 진행`으로 재시도하세요. 이전 분할 모드의 구조 분할 fallback은 원문을 보존하고 복구 안내를 표시합니다.
 
-- 처음에는 BM25와 n-gram 기본 검색만으로 시작합니다.
+- 기본 검색은 벡터 우선 + BM25 추가 + 직접 링크 그래프입니다. 벡터를 사용할 수 없을 때 BM25·exact·n-gram으로 복구합니다.
 - semantic vector는 기본 ON 상태로 유지합니다.
 - 검색 순서가 어색할 때 projection queue, active generation, channel별 timing을 확인하고 품질 benchmark를 실행합니다.
 - 입력 자료는 Wiki 편집기에서 확인·저장한 뒤 답변에 사용합니다.

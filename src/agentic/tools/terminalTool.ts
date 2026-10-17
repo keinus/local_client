@@ -355,7 +355,7 @@ function createTerminalTools(options: any = {}) {
         }
         if (background) {
           const invocation = processSpec || shellCommandArgs(commandText);
-          const row = startBackgroundProcess(dataRoot, {
+          const row = await startBackgroundProcess(dataRoot, {
             workspaceId,
             sessionId,
             command: invocation.command,

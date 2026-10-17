@@ -14,10 +14,11 @@
 - 영문 보조명: `Private Archive`
 - 코드 패키지: `personal-archive-desktop`
 - 패키징 이름: `PrivateArchive`
-- 현재 버전: `0.6.23`
-- 문서 기준일: `2026-08-01`
+- 현재 버전: `0.7.0`
+- 문서 기준일: `2026-10-17`
 - 주요 기술: Electron, TypeScript, SQLite, LanceDB, Transformers.js, React, OpenAI-compatible API
 - 관련 문서: [사용자 매뉴얼](./manual.md), [제품 요구사항](./prd.md), [기술 사양](./spec.md), [RAG 설계 문서](./rag.md)
+- 문서 탐색: [현행 문서와 과거 기록 구분](./docs/README.md), [코드에서 생성한 설정·API 기준표](./docs/runtime-reference.md)
 
 ## 브랜드 원칙
 
@@ -27,7 +28,7 @@
 - **Wiki 하나만 관리한다.** 직접 작성하거나 가져온 내용을 공통 편집기에서 정리하고 저장합니다.
 - **AI 결과도 직접 편집한다.** AI는 초안을 작성하며, 사용자가 확인하고 저장한 Wiki를 검색과 답변에 사용합니다.
 - **답변에는 출처가 남아야 한다.** Chat 답변은 `[D1]`, `[D2]` 형식 citation과 trace를 통해 어떤 문서가 쓰였는지 드러냅니다.
-- **로컬 검색을 기본값으로 삼는다.** SQLite는 문서 원본·revision·상태·durable queue를 관리하고, 실제 검색은 LanceDB의 벡터 우선 검색과 중복 없는 BM25 추가로 수행합니다. n-gram은 fallback, graph는 요청한 경우의 관계 확장에 사용합니다.
+- **로컬 검색을 기본값으로 삼는다.** SQLite는 문서 원본·revision·상태·durable queue를 관리하고, 실제 검색은 LanceDB의 벡터 우선 검색과 중복 없는 BM25 추가로 수행합니다. n-gram은 fallback, 기본 활성화된 graph는 유효 벡터에서 직접 링크를 1단계 확장하는 데 사용합니다.
 - **자동 작업은 통제 가능해야 한다.** Agentic 실행은 workspace policy와 approval gate를 거쳐 file, patch, terminal, process 작업을 수행합니다.
 
 ## 핵심 경험
@@ -106,7 +107,7 @@ Chat은 Wiki와 읽기 전용 MCP 근거를 합친 RAG 대화와 history를 담�
 
 - 모델 선택, 모델 새로고침, stream on/off
 - RAG on/off, 통합 근거 Top-K 조정
-- `Balanced`, `Deep Wiki`, `Fast` preset
+- `표준 · 25개`, `넓게 · 30개`, `좁게 · 8개` preset
 - PNG/JPEG/WEBP 이미지와 텍스트·코드 파일 첨부, 클립보드 붙여넣기
 - 현재 대화 안에서 일치 항목을 이동하는 conversation find
 - citation, citation modal, RAG trace 확인
@@ -118,9 +119,9 @@ Preset 기본값:
 
 | Preset | 통합 근거 Top-K | 용도 |
 | --- | ---: | --- |
-| `Balanced` | 20 | 일반 질문 |
-| `Deep Wiki` | 30 | 더 넓은 근거 탐색 |
-| `Fast` | 8 | 빠른 응답 |
+| `표준` (`balanced`) | 25 | 일반 질문 |
+| `넓게` (`deep`) | 30 | 더 넓은 근거 탐색 |
+| `좁게` (`fast`) | 8 | 빠른 응답 |
 
 ### Knowledge
 
@@ -233,7 +234,7 @@ RAG는 `retrieval_order` 순서를 컨텍스트 조립까지 보존합니다. �
 
 `rag.mcpSearchEnabled=true`이고 MCP 전체 설정이 활성화된 경우, 앱은 `autoApproveReadOnly=true`이고 `ragSearchEnabled`가 꺼지지 않은 서버에서 `readOnlyHint=true`로 선언된 데이터 검색 도구만 추가 호출합니다. 새 Private Airgap Docs 패키지는 Chat 질문당 `search_docs` 한 번을 우선 호출하고, 이 capability가 없는 기존 패키지는 `list_libraries`/`query_docs` 경로로 자동 fallback합니다. Air-gap SAST의 `search_rules`도 기본 어댑터에 포함됩니다. MCP hit은 Wiki hit과 동일한 Top-K·모델 입력 토큰 예산 및 citation audit를 통과합니다. Wiki와 MCP 검색은 겹쳐 실행되므로 검색 준비 시간은 두 경로의 합보다 느린 branch에 가까우며, MCP가 느리거나 실패해도 Wiki 검색은 계속됩니다.
 
-Admin > MCP의 서버별 `Chat RAG: On/Off`로 일반 Chat 검색에서만 서버를 제외할 수 있습니다. `Off`로 바꿔도 서버 자체와 Agentic tool/resource/prompt 접근은 계속 활성 상태로 남습니다. 기존 설정처럼 `ragSearchEnabled`가 없는 서버는 하위 호환을 위해 `true`로 처리합니다.
+Admin > MCP의 서버별 `Chat RAG: On/Off`로 Chat·Agentic·Knowledge의 공통 RAG 검색에서 서버를 제외할 수 있습니다. `Off`로 바꿔도 서버 자체와 Agentic tool/resource/prompt 접근은 계속 활성 상태로 남습니다. 기존 설정처럼 `ragSearchEnabled`가 없는 서버는 하위 호환을 위해 `true`로 처리합니다.
 
 MCP stdio 서버는 앱이 소유한 별도 utility process에서 관리됩니다. 앱 시작 뒤 활성 서버를 background warmup하고 Private Airgap Docs package router를 미리 compile하지만, Markdown 본문 전체를 미리 읽지는 않습니다. 같은 연결과 discovery cache를 Chat RAG, Agentic runtime, 승인 replay, Admin 상태/테스트가 공유합니다. Chat 또는 Agentic 요청이 끝나면 해당 요청 scope와 대기 중 호출만 취소하며 정상 MCP 서버 프로세스는 유지됩니다. 서버 설정이 바뀌거나 비활성화되면 변경된 서버만 다시 시작하고, Admin의 `Reload all`은 활성 서버를 명시적으로 다시 discovery합니다.
 
@@ -245,7 +246,7 @@ Semantic vector는 기본 ON입니다. `wiki.embeddingProvider` 기본값은 `lo
 
 Admin의 Semantic Vector 카드에서는 embedding을 명시적으로 미리 준비하고, projection drain/rebuild의 처리 속도, 경과 시간, ETA, 검색 가능 문서 수와 vector 대기 수를 확인할 수 있습니다. 앱 시작만으로 모델을 자동 적재하지는 않습니다. 로컬 embedding text batch는 기본 16개에서 시작하되 CPU 8개/WebGPU 32개와 16,384 token 상한 안에서 동작하고, 메모리 압력 오류가 나면 자동으로 절반씩 줄여 재시도합니다. projection은 기본 깊이 2의 bounded pipeline으로 다음 batch의 chunk 준비·embedding과 직전 LanceDB commit을 겹칩니다.
 
-색인은 기본적으로 두 단계입니다. 먼저 BM25/n-gram/graph/head를 commit해 문서를 즉시 검색 가능하게 만들고, vector mask만 durable queue에 남겨 같은 utility process가 이어서 채웁니다. embedding text와 model/dimensions/dtype/chunk-policy fingerprint가 같은 벡터는 LanceDB cache에서 재사용합니다. Full rebuild는 새 shadow generation에 append-only로 기록한 뒤 FTS·scalar·label-list index와 head/revision/hash를 검증해 먼저 전환하고, ANN은 후속 vector 단계가 완료된 뒤 사용할 수 있습니다. ANN을 사용할 수 없어도 LanceDB BM25/n-gram/exact/graph 검색은 계속 동작합니다.
+색인은 기본적으로 두 단계입니다. 먼저 BM25/n-gram/graph/head를 commit해 문서를 즉시 검색 가능하게 만들고, vector mask만 durable queue에 남겨 같은 utility process가 이어서 채웁니다. embedding text와 model/dimensions/dtype/chunk-policy fingerprint가 같은 벡터는 LanceDB cache에서 재사용합니다. Full rebuild는 새 shadow generation에 append-only로 기록한 뒤 FTS·scalar·label-list index와 head/revision/hash를 검증해 먼저 전환하고, ANN은 후속 vector 단계가 완료된 뒤 사용할 수 있습니다. ANN을 사용할 수 없어도 LanceDB BM25/exact/n-gram 검색은 계속 동작합니다. 기본 모드에서는 유효 벡터 출발점이 없으면 graph 확장을 생략합니다.
 
 검색 trace는 `embedding_ms`, `ann_ms`, `bm25_ms`, `ngram_ms`, `seed_rrf_ms`, `graph_ms`, `final_rrf_ms`, `head_validate_ms`, `fetch_ms`를 구분합니다. 과거 설정에 남은 `rerank*` 키는 불러오기·저장 과정에서 제거되며 별도 reranker는 사용하지 않습니다.
 
@@ -384,7 +385,7 @@ Agentic 출력은 main process의 sequenced `agentic:run-event`를 renderer에�
 http://127.0.0.1:17373
 ```
 
-인증:
+models/chat 인증:
 
 ```text
 Authorization: Bearer <providerKey>
@@ -400,8 +401,8 @@ npm run read:provider-key
 
 - `GET /v1/models`
 - `POST /v1/chat/completions`
-- `POST /v1/wiki/docs` - local loopback 전용
-- `POST /v1/wiki/query` - local loopback 전용
+- `POST /v1/wiki/docs` - local loopback 전용, Authorization header를 보내면 거부
+- `POST /v1/wiki/query` - local loopback 전용, Authorization header를 보내면 거부
 
 위 경로는 기본값이며 `data/app-config.json`의 `apiPaths` 또는 Admin `API Paths`에서 바꿀 수 있습니다. Base URL은 불변 기준 URL로 저장하고, 모델 catalog 조회는 `upstreamModelCatalogPath`, chat 호출은 `upstreamChatCompletionsPath`를 붙여 사용합니다.
 
@@ -418,7 +419,7 @@ curl http://127.0.0.1:17373/v1/chat/completions \
       { "role": "user", "content": "Wiki 내용을 근거와 함께 요약해줘" }
     ],
     "metadata": {
-      "rag": { "enabled": true, "doc_top_k": 20 }
+      "rag": { "enabled": true, "doc_top_k": 25 }
     }
   }'
 ```
@@ -428,7 +429,7 @@ Provider-level agentic mode는 요청 metadata에 아래 값이 있을 때만 �
 ```json
 {
   "metadata": {
-    "agentic": { "enabled": true }
+    "agentic": { "enabled": true, "workspace_id": "<등록된 workspace ID>" }
   }
 }
 ```
@@ -475,7 +476,10 @@ upstream token과 provider key는 config JSON에 저장하지 않고 local AES-G
 ├─ main.ts                         # Electron main process bootstrap
 ├─ preload.ts                      # 안전한 renderer bridge(window.appApi)
 ├─ renderer/
-│  ├─ app.ts                       # Chat, Knowledge, Agentic, Admin UI
+│  ├─ app.ts                       # feature 조립과 bootstrap
+│  ├─ state.ts                     # renderer 상태 생성
+│  ├─ features/                    # chat, knowledge, agentic, admin, shell
+│  ├─ shared/                      # 공용 모델·작업·첨부·편집기·표시 유틸
 │  ├─ chat-markdown-viewer.tsx     # 채팅 Markdown viewer 원본
 │  ├─ index.html
 │  ├─ styles.css
@@ -496,6 +500,9 @@ upstream token과 provider key는 config JSON에 저장하지 않고 local AES-G
 │  ├─ wikiSearchFusion.ts          # vector-first union and comparison RRF
 │  ├─ wikiVectorStore.ts           # tokenizer-aware chunking과 embedding 호출
 │  ├─ contextAssembler.ts          # citation context packing
+│  ├─ ragPreparationService.ts     # Chat·Agentic·Knowledge 공통 병렬 검색
+│  ├─ ragContextBudget.ts          # 검색 순서 보존과 모델 입력 토큰 예산
+│  ├─ knowledge/                   # 입력 스냅샷·문서 파싱·Wiki 작성·분리 검수
 │  ├─ contextCompactor.ts          # 긴 context 압축
 │  ├─ llmClient.ts                 # OpenAI 호환 LLM 호출 공통 유틸
 │  ├─ modelCatalog.ts              # upstream 모델 목록 정규화
@@ -696,4 +703,4 @@ Chat의 **내 지식 사용**을 켜면 저장된 지식과 허용된 검색 도
 
 Qwen 3.5/3.8 Agentic은 native 도구 호출을 우선하며, 서버별 thinking 옵션은 `upstream.modelOverrides[실제 모델 ID].qwen`에서 지정합니다. Qwen 공통 sampling 기본값을 강제하지 않습니다. `agentic.runtime`에는 부모·자식 공유 도구 호출 한도와 위임 깊이를 설정할 수 있습니다. 설정 예시와 실제 모델 평가 방법은 [Agentic Qwen 런타임](docs/agentic-qwen-runtime.md)을 참고하세요.
 
-SSE의 본문·reasoning 텍스트는 모델 종류와 관계없이 기본적으로 수신한 delta를 그대로 이어 붙입니다. 누적된 전체 텍스트를 매번 보내는 서버에만 `upstream.modelOverrides[실제 모델 ID].streamTextMode`를 `"cumulative"`로 지정하세요. 기본값은 `"delta"`이며 이 설정은 클라이언트 조립에만 적용되어 서버 요청 본문에는 전송되지 않습니다. `function.arguments`는 두 모드 모두 delta로 조립합니다. 완료 신호 뒤에도 수신 중인 SSE 이벤트나 요청한 usage가 남아 있으면 기존 요청의 idle/overall timeout까지 기다립니다. 정상 EOF와 `[DONE]`에서도 미완성 도구 호출·이벤트를 검증하며, 명시적인 `finish_reason: "length"`는 도구 실행 없이 기존 잘림 복구로 처리합니다.
+SSE의 본문·reasoning 텍스트는 모델 종류와 관계없이 기본적으로 수신한 delta를 그대로 이어 붙입니다. 누적된 전체 텍스트를 매번 보내는 서버에만 `upstream.modelOverrides[실제 모델 ID].streamTextMode`를 `"cumulative"`로 지정하세요. 기본값은 `"delta"`이며 이 설정은 클라이언트 조립에만 적용되어 서버 요청 본문에는 전송되지 않습니다. `function.arguments`는 두 모드 모두 delta로 조립합니다. 단일 답변은 완료 신호 뒤 usage 또는 `[DONE]`을 최대 250ms 기다립니다. 다중 답변과 미완성 이벤트·도구 인자는 별도 완료 검사를 유지합니다. 정상 EOF와 `[DONE]`에서도 미완성 도구 호출·이벤트를 검증하며, 명시적인 `finish_reason: "length"`는 도구 실행 없이 기존 잘림 복구로 처리합니다.

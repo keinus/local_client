@@ -20,6 +20,7 @@ function createKnowledgeView(dependencies: any = {}) {
   const layout = dependencies.layout || {};
   const library = dependencies.library || {};
   const ragSearch = dependencies.ragSearch;
+  const aged = dependencies.aged || {};
   const callbacks = dependencies.callbacks || {};
   const WIKI_TAB_DEFS = dependencies.tabDefs || [];
   const WIKI_TABS = dependencies.tabs || new Set(WIKI_TAB_DEFS.map((tab) => tab.id));
@@ -810,7 +811,7 @@ function createKnowledgeView(dependencies: any = {}) {
         <div class="wiki-page-detail-layout">
           <main class="wiki-page-main">
             <div class="wiki-reader-content">
-              <button type="button" class="knowledge-reader-back" data-knowledge-back-catalog><span aria-hidden="true">←</span><span>${ragSearch?.active() ? 'RAG 검색 결과로' : state.knowledgeNavKey === 'collection' ? `${esc(catalog.collectionLabel?.(state.knowledgeActiveCollectionPath, true) || '컬렉션')}으로` : '전체 지식으로'}</span></button>
+              <button type="button" class="knowledge-reader-back" data-knowledge-back-catalog><span aria-hidden="true">←</span><span>${aged.active?.() ? '오래된 지식으로' : ragSearch?.active() ? 'RAG 검색 결과로' : state.knowledgeNavKey === 'collection' ? `${esc(catalog.collectionLabel?.(state.knowledgeActiveCollectionPath, true) || '컬렉션')}으로` : '전체 지식으로'}</span></button>
               ${renderWikiReaderBreadcrumb(doc)}
               <header class="wiki-page-header">
                 <div class="wiki-page-title-block">
@@ -1125,7 +1126,8 @@ function createKnowledgeView(dependencies: any = {}) {
     if (!WIKI_TABS.has(String(state.knowledgeTab || ''))) state.knowledgeTab = 'wiki';
     let activeSelectedDoc = null;
     const globalSearch = document.getElementById('knowledgeGlobalSearch');
-    if (globalSearch) {
+    if (globalSearch && aged.active?.()) globalSearch.classList.add('hidden');
+    if (globalSearch && !aged.active?.()) {
 
       const rag = ragSearch?.active();
       const inputId = rag ? 'knowledgeRagQuery' : 'wikiDocSearch';
@@ -1154,7 +1156,7 @@ function createKnowledgeView(dependencies: any = {}) {
     utility.innerHTML = '';
 
     const filterActive = tree.filterModeActive('wiki');
-    if (!ragSearch?.active() && filterActive && !state.wikiLibraryLoading) callbacks.ensureFilterDocs('wiki');
+    if (!aged.active?.() && !ragSearch?.active() && filterActive && !state.wikiLibraryLoading) callbacks.ensureFilterDocs('wiki');
     const rows = tree.filteredPages();
     const systemPath = String(state.wikiEditingPath || state.wikiSelectedPath || '');
     const specialEditingDoc = ['schema.md', 'index.md', 'log.md'].includes(systemPath)
@@ -1181,8 +1183,9 @@ function createKnowledgeView(dependencies: any = {}) {
       if (selected) utility.innerHTML = renderWikiReaderUtility(selected);
     } else {
       state.knowledgeSurface = 'catalog';
-      setKnowledgeDetailHtml(detail, ragSearch?.active() ? ragSearch.render() : catalog.catalog?.(rows) || '');
-      utility.innerHTML = ragSearch?.active() ? '' : catalog.catalogUtility?.() || '';
+      setKnowledgeDetailHtml(detail, aged.active?.() ? aged.render() : ragSearch?.active() ? ragSearch.render() : catalog.catalog?.(rows) || '');
+      if (aged.active?.()) queueMicrotask(() => aged.ensureLoaded());
+      utility.innerHTML = aged.active?.() || ragSearch?.active() ? '' : catalog.catalogUtility?.() || '';
     }
 
     if (utility.innerHTML.trim()) {

@@ -252,7 +252,7 @@ async function exerciseCatalogAndReader(client) {
       scroll.dispatchEvent(new Event('scroll', { bubbles: true }));
       const row = await waitFor('selected_row', () => [...document.querySelectorAll('[data-wiki-catalog-open]')]
         .find((item) => String(item.dataset.wikiCatalogOpen || '') === selectedPath));
-      row.focus();
+      row.focus({ preventScroll: true });
       row.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter' }));
       await waitFor('reader_surface', () => document.querySelector('.knowledge-stage-body')?.dataset.knowledgeSurface === 'reader');
       const markdown = await waitFor('reader_markdown', () => document.querySelector('[data-wiki-markdown-doc="' + CSS.escape(selectedPath) + '"] .markdown-document'));
@@ -462,7 +462,7 @@ async function run(port) {
     const catalogDark = await collectCatalogEvidence(client);
     assert(catalogDark.theme === 'dark', `dark theme missing:${catalogDark.theme}`);
     assert(catalogDark.surface === 'catalog' && catalogDark.rowCount >= fixtureDocs.length, `catalog default missing:${JSON.stringify(catalogDark)}`);
-    assert(catalogDark.columnCount === 4, `catalog columns changed:${catalogDark.columnCount}`);
+    assert(catalogDark.columnCount === 3, `catalog title/collection/updated columns changed:${catalogDark.columnCount}`);
     assert(catalogDark.libraryRail.width >= 220 && catalogDark.libraryRail.width <= 260, `library rail width changed:${JSON.stringify(catalogDark.libraryRail)}`);
     assert(catalogDark.utilityRail.width >= 288 && catalogDark.utilityRail.width <= 320, `utility rail width changed:${JSON.stringify(catalogDark.utilityRail)}`);
     assert(catalogDark.documentOverflowX <= 1, `desktop catalog overflow:${catalogDark.documentOverflowX}`);

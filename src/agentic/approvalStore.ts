@@ -466,7 +466,7 @@ async function executeApprovalReplay(dataRoot, row, options: any = {}) {
     const shell = structuredProcessSpecFromInput(input) || shellCommandArgs(commandText);
     const cwd = assertPathAllowed(workspaceRoot, input.workdir || input.cwd || '.', allowPolicy, 'execute').absolutePath;
     if (input.background === true) {
-      const process = startBackgroundProcess(dataRoot, {
+      const process = await startBackgroundProcess(dataRoot, {
         workspaceId: row.workspaceId,
         sessionId: row.sessionId,
         command: shell.command,

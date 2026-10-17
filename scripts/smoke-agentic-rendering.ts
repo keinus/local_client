@@ -125,13 +125,15 @@ function buildRenderExpression() {
       const cappedPrompt = Array.from({ length: 60 }, (_, index) => 'capped agentic input line ' + (index + 1)).join('\\n');
       setAgenticPromptValue(cappedPrompt);
       await wait(100);
+      agenticPrompt.scrollTop = 100;
+      const promptScroll = agenticPrompt.editor?.getScrollInfo?.();
       const agenticPromptAutoGrowSnapshot = {
         shortHeight: shortPromptHeight,
         mediumHeight: mediumPromptHeight,
         cappedHeight: agenticPromptHeight(),
         maxHeight: promptMaxHeight,
-        scrollHeight: Number(agenticPrompt.scrollHeight || 0),
-        overflowY: window.getComputedStyle(agenticPrompt).overflowY
+        scrollHeight: Number(promptScroll?.height || agenticPrompt.scrollHeight || 0),
+        scrollTop: Number(agenticPrompt.scrollTop || 0)
       };
       setAgenticPromptValue('/design ');
       await wait(80);
@@ -3571,12 +3573,12 @@ async function main() {
       assert(String(result.commandUiSnapshot?.draft || '').startsWith('/design '), `design menu item should write /design draft, got ${result.commandUiSnapshot?.draft}`);
       assert(String(result.commandUiSnapshot?.misraDraft || '').startsWith('/misra '), `MISRA menu item should write /misra draft, got ${result.commandUiSnapshot?.misraDraft}`);
       assert(result.commandUiSnapshot?.menuClosed === true, 'command menu should close after selecting a command');
-      assert(Number(result.agenticPromptAutoGrowSnapshot?.shortHeight || 0) >= 60, `Agentic short prompt should keep the compact workbench minimum height, got ${result.agenticPromptAutoGrowSnapshot?.shortHeight}`);
+      assert(Number(result.agenticPromptAutoGrowSnapshot?.shortHeight || 0) >= 48, `Agentic short prompt should keep the compact editor minimum height, got ${result.agenticPromptAutoGrowSnapshot?.shortHeight}`);
       assert(Number(result.agenticPromptAutoGrowSnapshot?.mediumHeight || 0) > Number(result.agenticPromptAutoGrowSnapshot?.shortHeight || 0), `Agentic prompt should grow with multiline input, got short=${result.agenticPromptAutoGrowSnapshot?.shortHeight} medium=${result.agenticPromptAutoGrowSnapshot?.mediumHeight}`);
-      assert(Number(result.agenticPromptAutoGrowSnapshot?.maxHeight || 0) > 0 && Number(result.agenticPromptAutoGrowSnapshot?.maxHeight || 0) <= 400, `Agentic prompt should use the shared responsive 400px cap, got ${result.agenticPromptAutoGrowSnapshot?.maxHeight}`);
+      assert(Number(result.agenticPromptAutoGrowSnapshot?.maxHeight || 0) > 0 && Number(result.agenticPromptAutoGrowSnapshot?.maxHeight || 0) <= 120, `Agentic compact prompt should use the responsive 120px cap, got ${result.agenticPromptAutoGrowSnapshot?.maxHeight}`);
       assert(Number(result.agenticPromptAutoGrowSnapshot?.cappedHeight || 0) <= Number(result.agenticPromptAutoGrowSnapshot?.maxHeight || 0) + 1, `Agentic prompt should stop growing at its cap, got height=${result.agenticPromptAutoGrowSnapshot?.cappedHeight} max=${result.agenticPromptAutoGrowSnapshot?.maxHeight}`);
       assert(Number(result.agenticPromptAutoGrowSnapshot?.scrollHeight || 0) > Number(result.agenticPromptAutoGrowSnapshot?.cappedHeight || 0), `Agentic capped prompt should retain scrollable content, got scroll=${result.agenticPromptAutoGrowSnapshot?.scrollHeight} height=${result.agenticPromptAutoGrowSnapshot?.cappedHeight}`);
-      assert(String(result.agenticPromptAutoGrowSnapshot?.overflowY || '') === 'auto', `Agentic capped prompt should scroll internally, got ${result.agenticPromptAutoGrowSnapshot?.overflowY}`);
+      assert(Number(result.agenticPromptAutoGrowSnapshot?.scrollTop || 0) > 0, 'Agentic capped editor should allow scrolling its content');
       assert(result.reasoningSegments === 3, `expected 3 reasoning segments, got ${result.reasoningSegments}`);
       assert(result.beforeAppend?.reasoningSegments === 2, `expected 2 reasoning segments before append, got ${result.beforeAppend?.reasoningSegments}`);
       assert(result.beforeAppend?.liveThinkingHosts === 1, `expected one live thinking host before append, got ${result.beforeAppend?.liveThinkingHosts}`);

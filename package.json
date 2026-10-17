@@ -5,6 +5,8 @@
   "description": "Private Archive desktop app for local private knowledge and cited RAG",
   "main": "build/main.js",
   "scripts": {
+    "docs:sync": "npm run build:node && node build/scripts/sync-runtime-docs.js",
+    "smoke:docs": "npm run build:node && node build/scripts/smoke-doc-contracts.js",
     "smoke:rag-graph": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-rag-graph.js",
     "benchmark:rag-graph": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/benchmark-rag-graph.js",
     "smoke:rag-vector-first": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-rag-vector-first.js",
@@ -73,6 +75,8 @@
     "smoke:knowledge-image-wiki": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-knowledge-image-wiki.js",
     "smoke:knowledge-rich-import": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-knowledge-rich-import.js",
     "smoke:wiki-workspace": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-workspace.js",
+    "smoke:knowledge-aged": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-knowledge-aged.js",
+    "smoke:knowledge-aged-ui": "npm run build:node && npm run build:renderer && node build/scripts/run-electron-node.js build/scripts/smoke-knowledge-aged-ui.js",
     "smoke:knowledge-word-paste": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-knowledge-word-paste.js",
     "smoke:knowledge-rich-import-ui": "npm run smoke:knowledge-kb-lifecycle-ui",
     "smoke:logger": "npm run build && node build/scripts/smoke-logger.js",
