@@ -37,7 +37,7 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 ### 3.1 목표
 
 - 로컬 데스크톱에서 개인 자료 archive를 만들 수 있다.
-- raw source와 검토된 Wiki page를 명확히 분리한다.
+- 사용자가 관리하는 Wiki·초안과 내부 입력 스냅샷을 명확히 구분한다.
 - Chat 답변은 Wiki 근거와 citation trace를 남긴다.
 - upstream 모델 서버는 교체 가능해야 한다.
 - 한국어·영문 semantic vector는 bundled E5 로컬 모델을 기본으로 사용한다.
@@ -50,7 +50,7 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 - 멀티테넌트 SaaS 서비스
 - 조직 단위 권한/RBAC
 - 원격 동기화 기반 클라우드 노트 서비스
-- raw source를 무조건 답변 근거로 쓰는 자동 RAG
+- 입력 스냅샷이나 구버전 raw 문서를 직접 답변 근거로 쓰는 자동 RAG
 - 외부 공개 Embeddings API 제공
 - 승인 없는 임의 파일 수정과 shell 실행
 - 모든 LLM provider별 고유 기능을 완전 지원
@@ -93,22 +93,20 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 - 사용자는 endpoint path를 몰라도 기본 OpenAI-compatible 서버를 연결할 수 있다.
 - 연결 실패 시 token, Base URL, model catalog path 문제를 구분할 수 있다.
 
-### 6.2 자료 보관
+### 6.2 Wiki 작성과 자료 가져오기
 
-1. 사용자가 Knowledge에서 raw source를 추가한다.
-2. 앱은 raw source를 원본 보관층으로 저장한다.
-3. source 수정은 같은 identity의 현재 본문과 revision/hash 메타데이터를 갱신하고, 연결 Wiki의 freshness를 `갱신 필요`로 바꾼다.
-4. 사용자는 source를 확인하고 Wiki change set을 만든다.
-5. 필요하면 LLM materialize가 현재 Wiki, 관련 source와 schema를 읽어 여러 page의 변경안을 만든다.
-6. 사용자는 문서별 diff를 검토해 적용하거나 거부한다.
-7. KB ZIP으로 archive를 백업할 수 있다.
+1. 사용자가 Knowledge에서 새 Wiki를 열어 직접 작성하거나 파일·Word 붙여넣기·URL을 가져온다.
+2. 가져온 내용과 이미지·첨부를 같은 Wiki 편집기에서 확인하고 수정한다.
+3. 필요하면 정리하기로 Wiki 초안을 만들고 검수 결과를 확인한다.
+4. 초안을 저장하면 Wiki가 검색과 답변의 근거가 된다.
+5. 작성 중 상태는 재개할 수 있고 KB ZIP으로 문서·원문 스냅샷·첨부를 백업한다.
 
 성공 기준:
 
-- raw source가 곧바로 Chat 근거로 쓰이지 않는다는 점이 명확하다.
-- 사용자는 어떤 Wiki page가 어떤 source에서 왔는지 추적할 수 있다.
-- source 변경 후 오래된 Wiki가 `최신`으로 오인되지 않는다.
-- 사용자의 직접 Wiki 편집은 이후 LLM 갱신에서 조용히 유실되지 않는다.
+- Source 관리·보관 방식 선택·승격 단계가 없다.
+- 원문 스냅샷과 위치·해시는 내부 검수·복구·출처 확인에 사용한다.
+- 이전 버전의 raw 문서와 연결 정보는 읽기·백업·복원 호환성을 유지한다.
+- 직접 편집한 Wiki와 저장 전 초안이 재생성·재시작으로 조용히 유실되지 않는다.
 
 ### 6.3 근거 기반 질문
 
@@ -157,26 +155,26 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 
 | ID | 요구사항 | 우선순위 |
 | --- | --- | --- |
-| PRD-KB-001 | 사용자는 raw source를 추가, 교체, 삭제할 수 있어야 한다. | P0 |
-| PRD-KB-002 | raw source는 기본 Chat RAG corpus에서 제외되어야 한다. | P0 |
-| PRD-KB-003 | 사용자는 raw source를 Wiki page로 승격할 수 있어야 한다. | P0 |
-| PRD-KB-004 | LLM materialize로 source를 Wiki 문서로 변환할 수 있어야 한다. | P0 |
-| PRD-KB-005 | 긴 문서는 chunk materialize를 지원해야 한다. | P1 |
-| PRD-KB-006 | Wiki page는 folder, tag, category, source link, evidence를 관리해야 한다. | P0 |
+| PRD-KB-001 | 사용자는 하나의 Wiki 편집기에서 문서를 작성·수정하고 자료를 가져올 수 있어야 한다. | P0 |
+| PRD-KB-002 | 입력 스냅샷·작성 중 초안·구버전 raw 문서는 기본 Chat RAG corpus에서 제외되어야 한다. | P0 |
+| PRD-KB-003 | 신규 가져오기는 raw 문서 생성 없이 입력 스냅샷을 준비하고 Wiki로 저장되어야 한다. | P0 |
+| PRD-KB-004 | 같은 편집기에서 LLM 정리와 검수를 실행하고 Wiki 초안을 저장할 수 있어야 한다. | P0 |
+| PRD-KB-005 | 긴 문서는 제한된 입력 단위로 분석·작성·검수하고 중단 후 재개할 수 있어야 한다. | P1 |
+| PRD-KB-006 | Wiki는 폴더·태그·문서 정보를 관리하고 원문 스냅샷·출처·근거 연결을 내부적으로 보존해야 한다. | P0 |
 | PRD-KB-007 | Markdown folder import와 Wiki Markdown export를 지원해야 한다. | P0 |
 | PRD-KB-008 | KB ZIP export/import로 archive를 백업하고 복원할 수 있어야 한다. | P0 |
-| PRD-KB-009 | raw source 교체는 source identity와 source link를 유지하고 현재 본문과 source revision/hash 메타데이터를 갱신해야 한다. | P0 |
-| PRD-KB-010 | 연결 Wiki는 마지막 반영 source revision/hash를 기준으로 `최신`, `갱신 필요`, `충돌` freshness를 표시해야 한다. | P0 |
-| PRD-KB-011 | source 저장과 LLM 갱신을 하나의 사용자 작업으로 실행할 수 있어야 한다. | P0 |
-| PRD-KB-012 | materialize는 현재 Wiki, 현재 관련 source와 schema를 context로 사용하고 Wiki change set을 만들 수 있어야 한다. | P0 |
+| PRD-KB-009 | 구버전 raw 문서·source link·revision/hash와 작성 중 세션은 복원·재개 시 호환성을 유지해야 한다. | P0 |
+| PRD-KB-010 | 구버전 출처 연결이 있는 Wiki는 마지막 반영 revision/hash 기준의 freshness와 충돌 정보를 보존해야 한다. | P0 |
+| PRD-KB-011 | 자료 가져오기·LLM 정리·검수·저장은 같은 Wiki 편집기에서 이어서 실행할 수 있어야 한다. | P0 |
+| PRD-KB-012 | Wiki 정리는 현재 초안·입력 스냅샷·schema를 사용하며 기존 변경안은 검토·적용 호환성을 유지해야 한다. | P0 |
 | PRD-KB-013 | change set은 문서별 diff 검토, 적용, 거부를 지원하고 base revision 충돌 시 원자적으로 적용을 중단해야 한다. | P0 |
 | PRD-KB-014 | change set 적용 시 Wiki 본문, claim, evidence, source link revision/hash와 vector revision을 일관되게 갱신해야 한다. | P0 |
 | PRD-KB-015 | 사용자는 Wiki를 직접 편집하거나 AI 변경안을 만들 수 있고, 마지막 human/AI provenance가 현재 레코드에 보존되어야 한다. | P0 |
 | PRD-KB-016 | 사용자는 폴더·문서 혼합 탐색기에서 Wiki를 한 번 클릭해 열고, 탐색기를 접거나 220~420px 범위에서 조절할 수 있어야 한다. | P1 |
 | PRD-KB-017 | schema/lint는 stale claim, evidence 누락, orphan page, 끊어진 source link와 schema 위반을 finding으로 보고해야 한다. | P1 |
 | PRD-KB-018 | Wiki는 `llm_managed`, `human_curated`, `hybrid` 관리 방식을 제공하고 현재 revision metadata에 origin과 변경 요약을 남겨야 한다. | P1 |
-| PRD-KB-019 | assistant 답변은 자동 저장하지 않고, 사용자가 명시적으로 선택할 때만 편집 가능한 Wiki draft와 citation Source 검토를 거쳐 저장해야 한다. | P1 |
-| PRD-KB-020 | Wiki는 넓은 리더를 기본으로 제공하고, Source 변경은 자동 반영하지 않으며 Source 패널에서 명시적 갱신안을 만들 수 있어야 한다. | P0 |
+| PRD-KB-019 | assistant 답변은 자동 저장하지 않고, 사용자가 명시적으로 선택할 때만 편집 가능한 Wiki draft와 인용 출처 검토를 거쳐 저장해야 한다. | P1 |
+| PRD-KB-020 | Wiki는 넓은 리더를 기본으로 제공하고, 구버전 원문 링크는 별도 관리 기능 없이 읽기 전용으로 확인할 수 있어야 한다. | P0 |
 
 ### 7.3 Chat and RAG
 
@@ -263,7 +261,7 @@ Agentic session, memory, approval, process 상태는 앱의 `data/agentic` home�
 - 사용자 archive 데이터는 로컬 data root에 저장한다.
 - provider key와 upstream token은 config JSON에 저장하지 않는다.
 - Wiki REST API는 loopback 전용이어야 한다.
-- raw source는 명시적 승격 전까지 답변 근거로 사용하지 않는다.
+- 원문 스냅샷과 구버전 raw 문서는 출처 확인용으로 보존하며, 저장된 Wiki를 답변 근거로 사용한다.
 
 ### 8.2 Security
 
@@ -326,7 +324,7 @@ README는 다음 순서로 읽혀야 한다.
 
 - 제품명은 `개인 기록`을 우선 사용한다.
 - 영어 보조명은 `Private Archive`로 사용한다.
-- 기능명은 기존 UI와 호환되도록 `Chat`, `Knowledge`, `Agentic`, `Admin`, `Wiki`, `raw source`를 유지한다.
+- 기능명은 기존 UI와 호환되도록 `Chat`, `Knowledge`, `Agentic`, `Admin`, `Wiki`를 유지한다.
 - `RAG`는 내부 기술명으로 쓰되, 제품 가치 설명에서는 `근거 기반 답변`으로 풀어 쓴다.
 
 ## 10. 성공 지표
@@ -335,7 +333,7 @@ README는 다음 순서로 읽혀야 한다.
 | --- | --- |
 | 첫 실행 연결 성공률 | 사용자가 Admin에서 Base URL/token/model을 설정하고 첫 답변을 받을 수 있다. |
 | citation 확인 가능성 | RAG 답변에서 최소 하나 이상의 citation 근거를 확인할 수 있다. |
-| raw/Wiki 경계 이해 | 사용자가 raw source가 직접 근거로 쓰이지 않는다는 점을 문서와 UI에서 이해한다. |
+| 저장 전후의 검색 경계 이해 | 사용자가 입력 자료·초안은 저장 전까지 검색과 답변의 근거가 아니라는 점을 이해한다. |
 | smoke 회귀 검증 | 핵심 smoke가 기능 변경 후 통과한다. |
 | Agentic 통제감 | approval 대기, 승인, resume, 완료 상태가 구분된다. |
 | 문서 일관성 | README, PRD, spec이 같은 제품명과 개념을 사용한다. |
@@ -433,7 +431,7 @@ README는 다음 순서로 읽혀야 한다.
 
 - 기존 `LocalRag-*` release asset과 새 `PersonalArchive-*` asset의 장기 호환 전략이 필요하다.
 - `appId` 변경 후 기존 설치본에서 새 설치본으로 넘어가는 Windows upgrade path 실기 검증이 필요하다.
-- raw source에서 Wiki page로 승격하는 흐름을 first-run에서 얼마나 안내할지 결정해야 한다.
+- 첫 사용 시 새 Wiki의 가져오기·정리하기·저장 흐름을 얼마나 안내할지 결정해야 한다.
 - attachment와 Wiki/MCP RAG를 동시에 사용하는 요청을 별도 명시 옵션으로 제공할지 결정해야 한다.
 - stdio 이후 MCP remote transport와 OAuth를 어느 신뢰 경계에서 허용할지 결정해야 한다.
 - `renderer/app.ts`, `src/wikiStore.ts`, `src/ipc.ts`의 책임 분리를 어떤 순서로 진행할지 결정해야 한다.

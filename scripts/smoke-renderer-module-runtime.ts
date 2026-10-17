@@ -7,7 +7,6 @@ const { loadRendererModule } = require('./renderer-module-runtime');
 // Required behavior and capture phases are stable; unrelated listener order is not.
 const knowledgeRequiredEvents = [
   ['view', 'cancel', true],
-  ['window', 'chat:citation-click', true],
   ['window', 'app:navigate-back', null],
   ['window', 'popstate', null],
   ['window', 'keydown', true],
@@ -21,9 +20,6 @@ const knowledgeRequiredEvents = [
   ['view', 'toggle', true],
   ['view', 'input', null],
   ['view', 'change', null],
-  ['view', 'dragover', null],
-  ['view', 'dragleave', null],
-  ['view', 'drop', null],
   ['view', 'keydown', null],
   ['view', 'focusout', null],
   ['view', 'click', null],

@@ -1,7 +1,7 @@
 const VIEW_META = {
   workspace: { title: 'Chat', desc: '대화, 세션 설정, 시스템 상태를 함께 보는 기본 작업 화면입니다.' },
   agentic: { title: 'Agentic', desc: 'workspace 폴더를 지정해 Private Agent 방식 작업을 실행합니다.' },
-  knowledge: { title: 'Knowledge', desc: 'LLM Wiki 조회, 원본, 검토를 관리합니다.' },
+  knowledge: { title: 'Knowledge', desc: 'Wiki를 작성하고 검수하며 저장된 지식을 조회합니다.' },
   admin: { title: 'Admin', desc: '런타임 연결과 기본 정책을 관리합니다.' }
 };
 
@@ -152,13 +152,12 @@ function createShellNavigation({
 
     const upstreamReady = Boolean(state.status?.upstream?.appliedBaseUrl);
     const tokenReady = Boolean(state.status?.upstream?.appliedTokenConfigured || state.status?.upstream?.storedTokenExists);
-    const rawCount = getKnowledgeStatCount('byLayer', 'raw');
     const wikiCount = getKnowledgeStatCount('byLayer', 'wiki');
     const activeJobs = activeJobCount();
 
     el.innerHTML = [
       compactMetricHtml('Upstream', upstreamReady ? 'Ready' : 'Setup', tokenReady ? '토큰 상태 확인됨' : '토큰 필요', upstreamReady ? 'good' : 'warning'),
-      compactMetricHtml('Wiki', `${formatNumber(wikiCount)}`, `${formatNumber(rawCount)} raw sources`, wikiCount ? 'good' : ''),
+      compactMetricHtml('Wiki', `${formatNumber(wikiCount)}`, '저장된 문서', wikiCount ? 'good' : ''),
       compactMetricHtml('Jobs', formatNumber(activeJobs), activeJobs > 0 ? '백그라운드 작업 진행 중' : '현재 대기 중', activeJobs > 0 ? 'warning' : '')
     ].join('');
   }

@@ -162,10 +162,6 @@ function createKnowledgeFeature(dependencies: any = {}) {
     state,
     esc: dependencies.esc,
     escAttr: dependencies.escAttr,
-    slugifyClient: dependencies.slugifyClient,
-    renderDocumentEntry: (mode) => richImport.renderEntry(mode),
-    canStartDocument: (mode) => richImport.canStart(mode),
-    renderImportHistory: () => richImport.renderHistory()
   });
 
   const catalog = createKnowledgeCatalog({
@@ -226,7 +222,6 @@ function createKnowledgeFeature(dependencies: any = {}) {
       ensureFilterDocs: (...args) => controller.ensureFilterDocs(...args),
       loadDocument: (...args) => controller.loadDocument(...args),
       lintFindings: (...args) => lintFindings(...args),
-      canCancelMaterialize: (...args) => controller.canCancelMaterialize(...args)
     }
   });
 
@@ -248,7 +243,6 @@ function createKnowledgeFeature(dependencies: any = {}) {
     jobService: dependencies.jobService,
     callbacks: {
       openWikiEditor: (doc) => richImport.openWiki(doc),
-      generateSourceWiki: (doc) => richImport.openFromSource(doc),
       importDocuments: (rows, options) => richImport.openFiles(rows, options),
       formatNumber: dependencies.formatNumber,
       setInfo: dependencies.setInfo,
@@ -288,7 +282,6 @@ function createKnowledgeFeature(dependencies: any = {}) {
         bulkDeleteDocuments: controller.bulkDeleteDocuments,
         bulkMoveDocuments: controller.bulkMoveDocuments,
         cancelJob: controller.cancelJob,
-        cancelMaterialize: controller.cancelMaterialize,
         changeSetCoverageBlockReason: review.coverageBlockReason,
         chipFieldLimitForId: editor.chipFieldLimitForId,
         chipFieldValuesFromId: editor.chipFieldValuesFromId,
@@ -302,10 +295,8 @@ function createKnowledgeFeature(dependencies: any = {}) {
         clearMoveSelection: tree.clearMoveSelection,
         collectChangeSetDraft: review.collectChangeSetDraft,
         confirmNavigation: editor.confirmNavigation,
-        createChangeSetFromSource: controller.createChangeSetFromSource,
         createDocument: controller.createDocument,
         createFolder: controller.createFolder,
-        createRawSource: controller.createRawSource,
         deleteDocument: controller.deleteDocument,
         deleteFolder: controller.deleteFolder,
         docByPath: tree.docByPath,
@@ -325,7 +316,6 @@ function createKnowledgeFeature(dependencies: any = {}) {
         loadMoreTreeDocs: controller.loadMoreTreeDocs,
         loadTreeChildren: controller.loadTreeChildren,
         loadCollectionTargets: controller.loadCollectionTargets,
-        materializeRawSource: controller.materializeRawSource,
         moveDocument: controller.moveDocument,
         moveFolder: controller.moveFolder,
         openChangeSet: controller.openChangeSet,
@@ -340,7 +330,6 @@ function createKnowledgeFeature(dependencies: any = {}) {
         restoreInputFocus: view.restoreInputFocus,
         rejectChangeSet: controller.rejectChangeSet,
         rememberEditorDraftFromForm: editor.rememberEditorDraftFromForm,
-        rememberSourceDraft: editor.rememberSourceDraft,
         renameFolder: controller.renameFolder,
         renderChangeSetPreview: review.renderChangeSetPreview,
         renderChipItemsHtml: editor.renderChipItemsHtml,
@@ -350,8 +339,6 @@ function createKnowledgeFeature(dependencies: any = {}) {
         runAction: controller.runAction,
         runLint: controller.runLint,
         saveDocument: controller.saveDocument,
-        saveMaterializedDocument: controller.saveMaterializedDocument,
-        saveRawSource: controller.saveRawSource,
         selectionModeEnabled: tree.selectionModeEnabled,
         serializeDelimitedValues: dependencies.serializeDelimitedValues,
         setChangeSetItemIncluded: review.setItemIncluded,
@@ -363,9 +350,7 @@ function createKnowledgeFeature(dependencies: any = {}) {
         selectImportFolder: controller.selectImportFolder,
         submitAddData: controller.submitAddData,
         syncLayout: view.syncLayout,
-        syncSourceDirtyUi: editor.syncSourceDirtyUi,
         treeLayer: tree.treeLayer,
-        updateRawBodySizeMeter: editor.updateRawBodySizeMeter,
         withUiBusy: dependencies.withUiBusy
       }
     });
@@ -378,18 +363,17 @@ function createKnowledgeFeature(dependencies: any = {}) {
     getCollectionPath: () => state.knowledgeNavKey === 'collection' ? state.knowledgeActiveCollectionPath || 'wiki' : 'wiki',
     refresh: async (receipt) => {
       const savedPath = receipt?.paths?.[0];
-      if (savedPath) {
-        const sourceOnly = receipt.kind === 'source_only';
-        const collectionPath = sourceOnly ? '' : catalog.collectionPathForDoc({path:savedPath});
-        state.knowledgeTab = sourceOnly ? 'raw' : 'wiki';
-        state.knowledgeNavKey = sourceOnly ? 'source' : 'collection';
+      if (savedPath && !savedPath.startsWith('raw/')) {
+
+        const collectionPath = catalog.collectionPathForDoc({path:savedPath});
+        state.knowledgeTab = 'wiki';
+        state.knowledgeNavKey = 'collection';
         state.knowledgeActiveCollectionPath = collectionPath;
-        state.knowledgeSurface = sourceOnly ? 'reader' : 'catalog';
+        state.knowledgeSurface = 'catalog';
         state.wikiSelectedPath = savedPath;
         state.wikiDocSearch = '';
         state.wikiDocSearchDraft = '';
         state.wikiCategoryFilter = 'all';
-        state.wikiSourceFilter = 'all';
         state.wikiTagFilter = '';
         state.knowledgeCatalogScrollTop = 0;
         library.captureCatalogReturnState({focusedPath:savedPath});
@@ -406,15 +390,7 @@ function createKnowledgeFeature(dependencies: any = {}) {
       heading?.focus();
     },
     beforeOpen: () => { addData.close(); view.renderWorkbench(); },
-    showEntry: (select, reset) => {
-      if (reset) state.knowledgeAddData = null;
-      addData.open(); if (select) addData.goTo('select'); view.renderWorkbench();
-    },
-    renderEntry: () => { if (state.knowledgeAddData?.open) view.renderWorkbench(); },
-    reviewTextPaste: (draft) => {
-      addData.setPasteDraft(draft); addData.goTo('review'); view.renderWorkbench();
-      document.querySelector('[data-knowledge-add-data-step-title]')?.focus();
-    }
+
   });
   const assetLibrary = createKnowledgeAssetLibrary({
     getAppApi: dependencies.getAppApi, refresh: () => controller.refreshStats(),

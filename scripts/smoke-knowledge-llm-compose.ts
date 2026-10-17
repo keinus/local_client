@@ -1,3 +1,5 @@
+// Also exercises persisted pre-Wiki-workspace sessions for upgrade compatibility.
+const {markLegacyImportSession} = require('./knowledge-legacy-fixture');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -140,10 +142,11 @@ async function runComposerSmoke() {
     const original='A complete rule.\n\nAdvertisement.\n\nException to the rule.\n\nA separate useful topic.';
     fs.writeFileSync(file,original);
     let session=service.create({requestId:require('node:crypto').randomUUID(),title:'Source name',capture:{file,name:'input.txt',kind:'text',size:Buffer.byteLength(original)},attachments:[]});
+    session=markLegacyImportSession(service,session);
     session=await service.extract({sessionId:session.id});
     const canonical=session.draft.body,sourceIr=documentIr(canonical);
     assert.equal(sourceIr.blocks.length,4);
-    session=service.saveSource({sessionId:session.id,expectedRevision:session.revision,acceptExtraction:true});
+    session=service.prepareImportSnapshot({sessionId:session.id,expectedRevision:session.revision,acceptExtraction:true});
     const plan={pages:[{title:'Rule and exception',summary:'Connected explanation',reason:'Rule and exception belong together',tags:[],sourceRanges:[{first:0,last:0},{first:2,last:2}]},
       {title:'Separate topic',summary:'Independent subject',reason:'Different topic',tags:[],sourceRanges:[{first:3,last:3}]}],excludedSources:[{first:1,last:1,reason:'Advertisement'}],imageIds:[]};
     const v3Fixture=require('./knowledge-composition-v3-fixture').createV3Fixture();
@@ -200,7 +203,7 @@ async function runComposerSmoke() {
     const wikiOnlyBefore=service.db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE layer='raw'").get().n;
     let wikiOnly=service.create({requestId:require('node:crypto').randomUUID(),wikiOnly:true,title:'Wiki only',capture:{file,name:'input.txt',kind:'text',size:Buffer.byteLength(original)},attachments:[]});
     wikiOnly=await service.extract({sessionId:wikiOnly.id});
-    wikiOnly=service.saveSource({sessionId:wikiOnly.id,expectedRevision:wikiOnly.revision,acceptExtraction:true});
+    wikiOnly=service.prepareImportSnapshot({sessionId:wikiOnly.id,expectedRevision:wikiOnly.revision,acceptExtraction:true});
     await service.plan({sessionId:wikiOnly.id,expectedRevision:wikiOnly.revision},serviceRuntime);
     const wikiReview=service.review({sessionId:wikiOnly.id});
     assert(wikiReview.coverage.valid,'Wiki-only composition can be saved without a legacy confirmation');
@@ -215,8 +218,9 @@ async function runComposerSmoke() {
     const restoredDoc=restoredDb.prepare('SELECT id FROM wiki_docs WHERE path=?').get(review.draft.items[0].path);
     assert.deepEqual(restoredDb.prepare('SELECT details_json FROM wiki_source_spans WHERE doc_id=? ORDER BY start_block').all(restoredDoc.id).map((r) => JSON.parse(r.details_json)),details,'backup/restore retains exact element provenance and reports');
     let sourceOnly=service.create({requestId:require('node:crypto').randomUUID(),title:'Source only',capture:{file,name:'input.txt',kind:'text',size:Buffer.byteLength(original)},attachments:[]});
+    sourceOnly=markLegacyImportSession(service,sourceOnly);
     sourceOnly=await service.extract({sessionId:sourceOnly.id});
-    sourceOnly=service.saveSource({sessionId:sourceOnly.id,expectedRevision:sourceOnly.revision,organization:'source_only',acceptExtraction:true});
+    sourceOnly=service.prepareImportSnapshot({sessionId:sourceOnly.id,expectedRevision:sourceOnly.revision,organization:'source_only',acceptExtraction:true});
     assert.equal(sourceOnly.state,'committed');
     assert.equal(sourceOnly.receipt.wikiIds.length,0);
     const activityBeforeRestart=service.get({sessionId:session.id}).activity;

@@ -4,6 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const electronPath = require('electron');
+const { seedLegacyRawDocs } = require('./knowledge-legacy-fixture');
 const {
   assert,
   sleep,
@@ -112,13 +113,8 @@ async function seedFixture(client) {
       for (const collection of collections) {
         await api.wikiCreateFolder({ layer: 'wiki', path: root + '/' + collection, name: collection });
       }
-      const source = await api.wikiAddRawSource({
-        path: sourcePath,
-        title: 'Private Archive 검색 근거',
-        summary: 'Living Catalog reader의 Source 문맥을 검증하는 원문입니다.',
-        tags: ['living-catalog-smoke', 'source'],
-        bodyMarkdown: ${JSON.stringify('# Private Archive 검색 근거\n\nWiki 검색과 근거 연결 원칙을 기록한 원문입니다.')}
-      });
+      const source = await api.wikiGetDoc({ path: sourcePath });
+      if (!source) throw new Error('legacy_fixture_missing:' + sourcePath);
       for (let index = 0; index < docs.length; index += 1) {
         const doc = docs[index];
         await api.wikiCreateDoc({
@@ -261,24 +257,25 @@ async function exerciseCatalogAndReader(client) {
       await waitFor('reader_surface', () => document.querySelector('.knowledge-stage-body')?.dataset.knowledgeSurface === 'reader');
       const markdown = await waitFor('reader_markdown', () => document.querySelector('[data-wiki-markdown-doc="' + CSS.escape(selectedPath) + '"] .markdown-document'));
       const title = await waitFor('reader_title', () => document.querySelector('.wiki-page-title-block h2'));
-      const sources = document.querySelector('[data-knowledge-context-tab="sources"]');
-      sources.focus();
-      sources.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowLeft' }));
+      const related = document.querySelector('[data-knowledge-context-tab="related"]');
+      related.focus();
+      related.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowLeft' }));
       await waitFor('outline_tab', () => document.querySelector('[data-knowledge-context-tab="outline"][aria-selected="true"]'));
       const outlineCount = document.querySelectorAll('.knowledge-reader-outline button').length;
       const citation = await waitFor('reader_citation', () => document.querySelector('.markdown-citation-btn'));
       citation.click();
-      const revealedSource = await waitFor('citation_source', () => {
-        const source = document.querySelector('[data-wiki-open-source="' + CSS.escape(${JSON.stringify(fixtureSourcePath)}) + '"]');
-        const selected = document.querySelector('[data-knowledge-context-tab="sources"][aria-selected="true"]');
-        return source && selected && document.activeElement === source ? source : null;
-      });
+      const citationModal = await waitFor('citation_modal', () => document.getElementById('chatCitationModal'));
+      await waitFor('citation_original', () => citationModal.textContent.includes('Private Archive 검색 근거'));
+      const citationReadOnly = !citationModal.querySelector('textarea, [data-wiki-save-source-body]');
+      citationModal.querySelector('[data-chat-citation-close]').click();
+      await waitFor('citation_closed', () => !document.getElementById('chatCitationModal'));
       const result = {
         selectedPath: document.querySelector('[data-wiki-markdown-doc]')?.dataset.wikiMarkdownDoc || '',
         title: String(title.textContent || '').trim(),
         contextTab: 'outline',
         outlineCount,
-        citationRevealed: Boolean(revealedSource),
+        citationRevealed: Boolean(citationModal),
+        citationReadOnly,
         citationModalAbsent: !document.getElementById('chatCitationModal'),
         recentCount: Number(document.querySelector('[data-knowledge-nav="recent"] .knowledge-library-nav-count')?.textContent || 0),
         readerSurface: document.querySelector('.knowledge-stage-body')?.dataset.knowledgeSurface || ''
@@ -475,19 +472,19 @@ async function run(port) {
     const interaction = await exerciseCatalogAndReader(client);
     assert(interaction.selectedPath === selectedPath && interaction.readerSurface === 'reader', `reader did not open:${JSON.stringify(interaction)}`);
     assert(interaction.contextTab === 'outline' && interaction.outlineCount >= 3, `context tabs did not respond:${JSON.stringify(interaction)}`);
-    assert(interaction.citationRevealed, `reader citation did not reveal its Source:${JSON.stringify(interaction)}`);
-    assert(interaction.citationModalAbsent, `Knowledge citation also opened the Chat citation modal:${JSON.stringify(interaction)}`);
+    assert(interaction.citationRevealed, `reader citation did not reveal its legacy original:${JSON.stringify(interaction)}`);
+    assert(interaction.citationReadOnly && interaction.citationModalAbsent, `original citation must be read-only and close cleanly:${JSON.stringify(interaction)}`);
     assert(interaction.recentCount >= 1, `recent history missing:${JSON.stringify(interaction)}`);
     assert(interaction.restoredScrollTop >= 180, `catalog scroll was not restored:${JSON.stringify(interaction)}`);
     assert(interaction.focusRestored && interaction.navRestored, `catalog focus/navigation was not restored:${JSON.stringify(interaction)}`);
 
     await openSelectedReader(client);
-    await evaluate(client, `document.querySelector('[data-knowledge-context-tab="sources"]')?.click(); true;`, 'select_reader_sources');
+    await evaluate(client, `document.querySelector('[data-knowledge-context-tab="related"]')?.click(); true;`, 'select_reader_related');
     await sleep(100);
     const readerDark = await collectReaderEvidence(client);
     assert(readerDark.surface === 'reader' && readerDark.title === '검색과 근거 설계', `reader surface changed:${JSON.stringify(readerDark)}`);
-    assert(readerDark.hasTable && readerDark.contextTabs.length === 3, `reader content/context missing:${JSON.stringify(readerDark)}`);
-    assert(readerDark.contextTabs.some((label) => /^출처\s+[1-9]/.test(String(label || ''))), `reader source context missing:${JSON.stringify(readerDark)}`);
+    assert(readerDark.hasTable && readerDark.contextTabs.length === 2, `reader content/context missing:${JSON.stringify(readerDark)}`);
+    assert(!readerDark.contextTabs.some((label) => /^출처/.test(String(label || ''))), `retired Source tab remains:${JSON.stringify(readerDark)}`);
     assert(readerDark.documentOverflowX <= 1, `desktop reader overflow:${readerDark.documentOverflowX}`);
     captures.push(await capture(client, 'knowledge-reader-dark-1586x992.png'));
 
@@ -561,6 +558,13 @@ async function run(port) {
 async function main() {
   const port = await findFreePort();
   const isolated = await createIsolatedElectronEnv(portablePrefix);
+  seedLegacyRawDocs(isolated.dataRoot, [{
+    path: fixtureSourcePath,
+    title: 'Private Archive 검색 근거',
+    summary: '구버전 원문 링크의 읽기 전용 호환성을 검증합니다.',
+    tags: ['living-catalog-smoke', 'source'],
+    bodyMarkdown: '# Private Archive 검색 근거\n\nWiki 검색과 근거 연결 원칙을 기록한 원문입니다.'
+  }]);
   const child = spawn(electronPath, [`--remote-debugging-port=${port}`, '--disable-gpu', '.'], {
     cwd: repoRoot,
     env: { ...isolated.env, ELECTRON_DISABLE_SECURITY_WARNINGS: '1' },
@@ -582,7 +586,7 @@ async function main() {
   console.log(JSON.stringify({ ...result, isolatedPortableCleanup: true }));
 }
 
-module.exports = { seedFixture, openKnowledgeCatalog, openSelectedReader, waitForReady, setViewport, stopElectron, cleanupPortableDir };
+module.exports = { main, seedFixture, openKnowledgeCatalog, openSelectedReader, waitForReady, setViewport, stopElectron, cleanupPortableDir };
 
 if (require.main === module) main().catch((err) => {
   console.error(`SMOKE FAIL: ${err.message || err}`);

@@ -525,8 +525,8 @@ const phase5FactoryContracts = [
     members: [
       'activeMaterializedDocForRaw', 'activeMaterializeStreamForRaw',
       'normalizeChangeSetItem', 'normalizeChangeSet', 'rememberChangeSet',
-      'hydrateCurrentDocs', 'resetToRawSourceDetail', 'renderChangeSetPreview',
-      'renderChangeSetReview', 'collectMaterializedDoc', 'findChangeSet',
+      'hydrateCurrentDocs', 'renderChangeSetPreview',
+      'renderChangeSetReview',  'findChangeSet',
       'collectChangeSetDraft', 'hasDirtyDrafts', 'clearDirtyDrafts',
       'setItemIncluded', 'includedItemIds', 'setOmissionAccepted',
       'acceptedOmissionIds', 'coverageBlockReason', 'buildApplyPayload',
@@ -587,19 +587,7 @@ const phase5FactoryContracts = [
   {
     relativePath: 'renderer/features/knowledge/editor.ts',
     factoryName: 'createKnowledgeEditor',
-    members: [
-      'statCount', 'rawSourceLimitChars', 'renderRawBodySizeMeter',
-      'updateRawBodySizeMeter', 'docFreshnessStatus', 'docManagementMode',
-      'sourceDraftIsDirty', 'rememberEditorDraftFromForm', 'clearEditorMode',
-      'clearEditorBaseline', 'confirmNavigation', 'isStackMode', 'isExplorerDrawerMode', 'setMobilePane',
-      'chipFieldLimitForId', 'chipFieldValuesFromId', 'renderChipItemsHtml',
-      'detailFormPayload', 'typeFromPath', 'docSourceLinks', 'sourceEditorValue',
-      'renderFreshnessBadge', 'renderManagementBadge', 'sourceDraftState',
-      'hasDirtySourceDrafts', 'editorSessionKey', 'captureEditorBaseline',
-      'editorFormIsDirty', 'rememberSourceDraft', 'clearSourceDraft',
-      'syncSourceDirtyUi', 'currentMobilePane', 'renderMobileBackButton',
-      'renderRawToolbar', 'renderDocActionStrip', 'renderDocBody'
-    ]
+    members: ['statCount', 'docFreshnessStatus', 'docManagementMode', 'rememberEditorDraftFromForm', 'clearEditorMode', 'clearEditorBaseline', 'confirmNavigation', 'isStackMode', 'isExplorerDrawerMode', 'setMobilePane', 'chipFieldLimitForId', 'chipFieldValuesFromId', 'renderChipItemsHtml', 'detailFormPayload', 'typeFromPath', 'docSourceLinks', 'renderFreshnessBadge', 'renderManagementBadge', 'editorSessionKey', 'captureEditorBaseline', 'editorFormIsDirty', 'currentMobilePane', 'renderMobileBackButton', 'renderDocActionStrip', 'renderDocBody']
   },
   {
     relativePath: 'renderer/features/knowledge/import.ts',
@@ -614,11 +602,7 @@ const phase5FactoryContracts = [
   {
     relativePath: 'renderer/features/knowledge/add-data.ts',
     factoryName: 'createKnowledgeAddData',
-    members: [
-      'open', 'close', 'setMode', 'readFiles', 'setPasteDraft', 'reviewRows', 'setCandidateIncluded', 'goTo',
-      'back', 'markProgress', 'markResult', 'setOrganization', 'setGrouping', 'setCombinedTitle',
-      'rememberChangeSetResult', 'active', 'renderWorkspace', 'actionHint', 'canContinue', 'removeCandidate'
-    ]
+    members: ['open', 'close', 'goTo', 'back', 'markProgress', 'markResult', 'active', 'renderWorkspace', 'actionHint', 'canContinue']
   },
   {
     relativePath: 'renderer/features/knowledge/view.ts',
@@ -633,19 +617,7 @@ const phase5FactoryContracts = [
   {
     relativePath: 'renderer/features/knowledge/controller.ts',
     factoryName: 'createKnowledgeController',
-    members: [
-      'getDocument', 'createDocument', 'onDraftSaved', 'openDocument', 'loadTreeChildren', 'loadCollectionTargets', 'loadMoreTreeDocs',
-      'loadMoreFilterDocs', 'loadDocument', 'refreshSelectedDocument', 'refreshChangeSets', 'refresh',
-      'refreshStats', 'runAction', 'saveRawSource', 'materializeRawSource', 'cancelMaterialize',
-      'openChangeSet', 'applyChangeSet', 'rejectChangeSet', 'draftEditWithLlm', 'runLint',
-      'handleMaterializeStream', 'ensureFilterDocs', 'canCancelMaterialize', 'synchronizeJobs',
-      'moveDocument', 'bulkMoveDocuments', 'bulkDeleteDocuments', 'exportKbZip', 'importKbZip',
-      'selectImportFolder', 'startMarkdownImport', 'createFolder', 'advanceAddData', 'submitAddData',
-      'startBlankWikiFromAddData', 'openAddDataResult', 'onMarkdownImportCompleted', 'onKbImportCompleted',
-      'renameFolder', 'moveFolder', 'deleteFolder', 'reorderDocuments', 'createRawSource',
-      'createChangeSetFromSource', 'saveDocument', 'deleteDocument', 'saveMaterializedDocument', 'cancelJob',
-      'handoffToAssistant', 'moveOrganizer', 'reorderOrganizer'
-    ]
+    members: ['getDocument', 'createDocument', 'onDraftSaved', 'openDocument', 'loadTreeChildren', 'loadCollectionTargets', 'loadMoreTreeDocs', 'loadMoreFilterDocs', 'loadDocument', 'refreshSelectedDocument', 'refreshChangeSets', 'refresh', 'refreshStats', 'runAction', 'openChangeSet', 'applyChangeSet', 'rejectChangeSet', 'draftEditWithLlm', 'runLint', 'handleMaterializeStream', 'ensureFilterDocs', 'synchronizeJobs', 'moveDocument', 'bulkMoveDocuments', 'bulkDeleteDocuments', 'exportKbZip', 'importKbZip', 'selectImportFolder', 'startMarkdownImport', 'createFolder', 'advanceAddData', 'submitAddData', 'openAddDataResult', 'onMarkdownImportCompleted', 'onKbImportCompleted', 'renameFolder', 'moveFolder', 'deleteFolder', 'reorderDocuments', 'saveDocument', 'deleteDocument', 'cancelJob', 'handoffToAssistant', 'moveOrganizer', 'reorderOrganizer']
   },
   {
     relativePath: 'renderer/features/knowledge/index.ts',

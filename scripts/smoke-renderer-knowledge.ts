@@ -172,13 +172,7 @@ function guardedKnowledgeViewDependencies(guard) {
       'renderMoveControl', 'renderBulkMoveBar', 'selectionModeEnabled',
       'renderSelectionModeToggle'
     ]),
-    editor: guardedMethodPort(guard, 'editor', [
-      'statCount', 'docFreshnessStatus', 'docManagementMode',
-      'editorSessionKey', 'typeFromPath', 'docSourceLinks',
-      'renderFreshnessBadge', 'renderManagementBadge', 'currentMobilePane',
-      'renderMobileBackButton', 'renderRawToolbar', 'renderDocActionStrip',
-      'renderDocBody', 'captureEditorBaseline'
-    ]),
+    editor: guardedMethodPort(guard, 'editor', ['statCount', 'docFreshnessStatus', 'docManagementMode', 'editorSessionKey', 'typeFromPath', 'docSourceLinks', 'renderFreshnessBadge', 'renderManagementBadge', 'currentMobilePane', 'renderMobileBackButton', 'renderDocActionStrip', 'renderDocBody', 'captureEditorBaseline']),
     review: guardedMethodPort(guard, 'review', [
       'activeMaterializedDocForRaw', 'renderChangeSetPreview',
       'renderChangeSetReview'
@@ -223,7 +217,7 @@ function guardedKnowledgeControllerDependencies(guard) {
     ]),
     review: guardedMethodPort(guard, 'review', [
       'normalizeChangeSet', 'rememberChangeSet', 'hydrateCurrentDocs',
-      'resetToRawSourceDetail', 'findChangeSet', 'collectChangeSetDraft',
+      'findChangeSet', 'collectChangeSetDraft',
       'includedItemIds', 'coverageBlockReason', 'buildApplyPayload',
       'clearDraft', 'isSingleMaterializeChangeSet',
       'activeMaterializedDocForRaw', 'activeMaterializeStreamForRaw',
@@ -272,6 +266,8 @@ function createNavigationEditor(state, options: any = {}) {
   );
   const editor = createKnowledgeEditor({
     state,
+    esc: String,
+    escAttr: String,
     parseTags: () => [],
     slugifyClient: (value) => String(value || ''),
     hasDirtyMaterializeDrafts() {
@@ -291,10 +287,19 @@ function createNavigationEditor(state, options: any = {}) {
   return { editor, calls };
 }
 
+function checkLegacyOriginalReadOnly() {
+  const { editor } = createNavigationEditor({ wikiMaterializeDraftsById: {} });
+  const original = { layer: 'raw', path: 'raw/legacy.md', body_markdown: '보존할 원문' };
+  assert(editor.renderDocActionStrip(original, { editable: true }) === '', 'legacy originals must not expose editing or management actions');
+  const body = editor.renderDocBody(original, { editable: true });
+  assert(!body.includes('<textarea') && body.includes('data-wiki-markdown-doc="raw/legacy.md"'), 'legacy original links must remain readable without an editor');
+}
+
 function checkNavigationModes() {
   const cases = [
     {
-      label: 'source draft',
+      label: 'retired source draft does not block Wiki navigation',
+      expected: true,
       state: {
         wikiSelectedPath: 'raw.md',
         wikiSourceDrafts: { 'raw.md': { dirty: true } },
@@ -371,7 +376,7 @@ function checkNavigationModes() {
   editor.confirmNavigation('', { force: true });
   assert(
     JSON.stringify(order) === JSON.stringify([
-      'materialize-dirty', 'confirm', 'source-discard', 'editor-discard', 'materialize-discard'
+      'materialize-dirty', 'confirm', 'editor-discard', 'materialize-discard'
     ]),
     `interactive dirty-navigation order changed:${JSON.stringify(order)}`
   );
@@ -722,20 +727,6 @@ async function checkKnowledgeAddDataDelegation() {
     focusedSelectors[0] === '.knowledge-add-data-workspace button, .knowledge-add-data-workspace input, .knowledge-add-data-workspace textarea, .knowledge-add-data-workspace select',
     `data-add must focus a control inside the dialog:${focusedSelectors[0]}`
   );
-  fire('click', targetFor('[data-knowledge-add-data-mode]', { knowledgeAddDataMode: 'paste' }));
-  assert(addData.active().mode === 'paste', 'data-add mode action missing');
-  const rendersBeforePasteInput = renderCount;
-  fire('input', targetFor('[data-knowledge-add-data-paste-title]'));
-  assert(addData.active().paste.title === 'Delegated paste', 'paste input delegation missing');
-  assert(addData.active().paste.tags.join('|') === 'one|two', 'paste tag parsing missing');
-  assert(!fields['[data-knowledge-add-data-next], [data-knowledge-submit-add-data]'].disabled, 'paste input must immediately enable Next');
-  assert(renderCount === rendersBeforePasteInput, 'typing must not rebuild the form or lose the caret');
-  assert(fields['[data-knowledge-add-data-character-count]'].textContent === '6자', 'paste character count must update in place');
-  fields['[data-knowledge-add-data-paste-body]'].value = '';
-  fire('input', targetFor('[data-knowledge-add-data-paste-body]'));
-  assert(fields['[data-knowledge-add-data-next], [data-knowledge-submit-add-data]'].disabled, 'clearing the body must disable Next immediately');
-  fields['[data-knowledge-add-data-paste-body]'].value = '# Body';
-  fire('input', targetFor('[data-knowledge-add-data-paste-body]'));
   let focusTrapPrevented = 0;
   document.activeElement = firstDialogControl;
   fireEvent('keydown', {
@@ -763,30 +754,16 @@ async function checkKnowledgeAddDataDelegation() {
   assert(addData.active().open === false, 'Escape must close the data-add dialog');
   assert(JSON.stringify(addData.active().paste) === pasteBeforeEscape, 'Escape close must preserve the data-add draft');
   fire('click', targetFor('[data-knowledge-add-data]'));
-  fire('input', targetFor('[data-knowledge-add-data-combined-title]', {}, { value: 'Delegated collection' }));
-  assert(addData.active().combinedTitle === 'Delegated collection', 'combined title input delegation missing');
   fire('click', targetFor('[data-knowledge-add-data-next]'));
   fire('click', targetFor('[data-knowledge-submit-add-data]'));
   assert(advanceCount === 1, 'Next must delegate to Task 7 advance action');
   assert(submitCount === 1, 'Submit must delegate to Task 7 submit action');
-  addData.goTo('review');
+  addData.goTo('organize');
   fire('click', targetFor('[data-knowledge-add-data-back]'));
   assert(addData.active().step === 'select', 'Back must delegate to the flow state machine');
   fire('click', targetFor('[data-knowledge-close-add-data]'));
   assert(addData.active().open === false, 'data-add close action missing');
   assert(focusedSelectors.includes('[data-knowledge-add-data]'), 'data-add close must restore focus to its trigger');
-  addData.open('blank_wiki');
-  addData.goTo('wiki_review');
-  fire('click', targetFor('[data-knowledge-restart-add-data]'));
-  assert(addData.active().mode === 'files' && addData.active().step === 'select', 'confirmed restart must reset the flow');
-
-  const fileInput = targetFor('[data-knowledge-add-data-files]', {}, {
-    files: [{ name: 'Event.md', text: async () => 'event body' }]
-  });
-  fire('change', fileInput);
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  assert(addData.active().candidates[0]?.title === 'Event', 'file input delegation missing');
-
   state.knowledgeAddData = null;
   addData.open('kb_zip');
   addData.markProgress();
@@ -805,29 +782,6 @@ async function checkKnowledgeAddDataDelegation() {
   assert(addData.active().step === 'result' && addData.active().busy === false, 'data-add cancellation must clear progress busy state');
   assert(addData.active().error === '작업을 취소했습니다.', 'data-add cancellation must render an inline result error');
 
-  state.knowledgeAddData = null;
-  addData.open('files');
-  addData.goTo('wiki_review');
-  addData.active().changeSetIds = ['closed-change-set'];
-  addData.close();
-  const rendersBeforeClosedApply = renderCount;
-  fire('click', targetFor('[data-wiki-apply-change-set]', { wikiApplyChangeSet: 'closed-change-set' }));
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  assert(closedChangeSetApplyCount === 1, 'closed preserved change set must keep the existing apply action authoritative');
-  assert(addData.active().open === false && addData.active().step === 'result', 'closed preserved change set must synchronize to a terminal result');
-  assert(addData.active().resultPaths.join('|') === 'wiki/closed-event.md', 'closed change-set synchronization must preserve applied paths');
-  assert(renderCount === rendersBeforeClosedApply, 'closed change-set synchronization must not render the hidden overlay');
-
-  state.knowledgeAddData = null;
-  addData.open('files');
-  addData.goTo('wiki_review');
-  addData.active().changeSetIds = ['partial-change-set'];
-  addData.active().resultPaths = ['raw/partial-one.md', 'raw/partial-two.md'];
-  addData.active().error = 'one draft failed';
-  fire('click', targetFor('[data-wiki-apply-change-set]', { wikiApplyChangeSet: 'partial-change-set' }));
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  assert(addData.active().step === 'result' && addData.active().error === 'one draft failed', 'partial materialize error must survive terminal change-set synchronization');
-  assert(addData.active().resultPaths.join('|') === 'raw/partial-one.md|raw/partial-two.md|wiki/closed-event.md', 'partial error result must retain raw and applied recovery paths');
 }
 
 function checkKnowledgeAddDataStartsClosed() {
@@ -1596,7 +1550,7 @@ function checkCommonWikiEditor() {
   const {createKnowledgeLibrary} = loadRendererModule(repoRoot, 'renderer/features/knowledge/library.ts');
   const state: any = {knowledgeTab:'raw',knowledgeNavKey:'source',wikiSourceFilter:'raw/a.md',wikiSortMode:'source',knowledgeReaderContextTab:'sources'};
   createKnowledgeLibrary({state,storage:{getItem:()=>null}}).hydrate();
-  assert(state.knowledgeTab === 'wiki' && state.knowledgeNavKey === 'all' && state.wikiSourceFilter === 'all' && state.knowledgeReaderContextTab === 'outline',
+  assert(state.knowledgeTab === 'wiki' && state.knowledgeNavKey === 'all' && state.wikiSourceFilter === undefined && state.knowledgeReaderContextTab === 'outline',
     'old Source preferences must restore into the Wiki workspace');
 }
 
@@ -1611,6 +1565,7 @@ async function main() {
   checkKnowledgeCatalogColumns();
   checkKnowledgeCatalogOrganization();
   checkExactKeyGuard();
+  checkLegacyOriginalReadOnly();
   checkNavigationModes();
   checkKnowledgeLayoutPreferences();
   checkKnowledgeLibraryPreferences();
@@ -1665,6 +1620,9 @@ async function main() {
   assert(explorerHeaderSource.includes('wiki-explorer-filter-popover') && explorerHeaderSource.includes('wiki-explorer-compact-actions'), 'Wiki explorer management controls must stay collapsed inside the options popover');
   const renderWikiTabSwitchSource = rendererFunctionSource(sources, 'renderWikiTabSwitch');
   assert(!renderWikiTabSwitchSource.includes('knowledge-tab-count'), 'Knowledge desktop tabs must not render visible count pills');
+  const knowledgeEvents = rendererFunctionSource(sources, 'bindKnowledgeEvents');
+  assert(!knowledgeEvents.includes('revealKnowledgeCitationSource') && !knowledgeEvents.includes("knowledgeReaderContextTab = 'sources'"),
+    'original citations must use the shared read-only citation viewer, not a retired Source tab');
   assert(!viewText.includes('renderWikiSourceDrawer'), 'legacy Source drawer must be removed');
   assert(!viewText.includes('renderWikiOutlineDrawer'), 'legacy outline drawer must be removed');
   assert(markdownStylesText.includes('.markdown-viewer td'), 'Wiki table must inherit shared Markdown cell styling');
@@ -1673,8 +1631,8 @@ async function main() {
   assertFactoryMembers('renderer/features/knowledge/review.ts', 'createKnowledgeReview', [
     'activeMaterializedDocForRaw', 'activeMaterializeStreamForRaw',
     'normalizeChangeSetItem', 'normalizeChangeSet', 'rememberChangeSet',
-    'hydrateCurrentDocs', 'resetToRawSourceDetail', 'renderChangeSetPreview',
-    'renderChangeSetReview', 'collectMaterializedDoc', 'findChangeSet',
+    'hydrateCurrentDocs', 'renderChangeSetPreview',
+    'renderChangeSetReview',  'findChangeSet',
     'collectChangeSetDraft', 'hasDirtyDrafts', 'clearDirtyDrafts',
     'setItemIncluded', 'includedItemIds', 'setOmissionAccepted',
     'acceptedOmissionIds', 'coverageBlockReason', 'buildApplyPayload',
@@ -1703,31 +1661,14 @@ async function main() {
     'renderFolderMovePanel', 'renderFolderOptions', 'renderMoveControl',
     'renderBulkMoveBar', 'selectionModeEnabled', 'renderSelectionModeToggle'
   ]);
-  assertFactoryMembers('renderer/features/knowledge/editor.ts', 'createKnowledgeEditor', [
-    'statCount', 'rawSourceLimitChars', 'renderRawBodySizeMeter',
-    'updateRawBodySizeMeter', 'docFreshnessStatus', 'docManagementMode',
-    'sourceDraftIsDirty', 'rememberEditorDraftFromForm', 'clearEditorMode',
-    'clearEditorBaseline', 'confirmNavigation', 'isStackMode', 'isExplorerDrawerMode', 'setMobilePane',
-    'chipFieldLimitForId', 'chipFieldValuesFromId', 'renderChipItemsHtml',
-    'detailFormPayload', 'typeFromPath', 'docSourceLinks', 'sourceEditorValue',
-    'renderFreshnessBadge', 'renderManagementBadge', 'sourceDraftState',
-    'hasDirtySourceDrafts', 'editorSessionKey', 'captureEditorBaseline',
-    'editorFormIsDirty', 'rememberSourceDraft', 'clearSourceDraft',
-    'syncSourceDirtyUi', 'currentMobilePane', 'renderMobileBackButton',
-    'renderRawToolbar', 'renderDocActionStrip', 'renderDocBody'
-  ]);
+  assertFactoryMembers('renderer/features/knowledge/editor.ts', 'createKnowledgeEditor', ['statCount', 'docFreshnessStatus', 'docManagementMode', 'rememberEditorDraftFromForm', 'clearEditorMode', 'clearEditorBaseline', 'confirmNavigation', 'isStackMode', 'isExplorerDrawerMode', 'setMobilePane', 'chipFieldLimitForId', 'chipFieldValuesFromId', 'renderChipItemsHtml', 'detailFormPayload', 'typeFromPath', 'docSourceLinks', 'renderFreshnessBadge', 'renderManagementBadge', 'editorSessionKey', 'captureEditorBaseline', 'editorFormIsDirty', 'currentMobilePane', 'renderMobileBackButton', 'renderDocActionStrip', 'renderDocBody']);
   assertFactoryMembers('renderer/features/knowledge/import.ts', 'createKnowledgeImport', [
     'importErrorMessage', 'kbImportErrorMessage', 'renderImportPanel',
     'renderImportStatus', 'renderKbZipPanel', 'renderKbZipStatus',
     'synchronizeJobs', 'syncImportState', 'syncKbImportState',
     'renderImportStatusHtml', 'renderKbZipStatusHtml', 'currentImportJob', 'currentKbImportJob'
   ]);
-  assertFactoryMembers('renderer/features/knowledge/add-data.ts', 'createKnowledgeAddData', [
-    'open', 'close', 'setMode', 'readFiles', 'removeCandidate', 'setPasteDraft', 'reviewRows',
-    'setCandidateIncluded', 'goTo', 'back', 'markProgress', 'markResult',
-    'setOrganization', 'setGrouping', 'setCombinedTitle', 'rememberChangeSetResult',
-    'active', 'canContinue', 'actionHint', 'renderWorkspace'
-  ]);
+  assertFactoryMembers('renderer/features/knowledge/add-data.ts', 'createKnowledgeAddData', ['open', 'close', 'goTo', 'back', 'markProgress', 'markResult', 'active', 'canContinue', 'actionHint', 'renderWorkspace']);
   assertFactoryMembers('renderer/features/knowledge/catalog.ts', 'createKnowledgeCatalog', [
     'rows', 'navigation', 'catalog', 'catalogUtility', 'askBlock',
     'collectionLabel', 'collectionPathForDoc', 'collections', 'documentSiblings', 'organizerRows', 'organizer'
@@ -1746,24 +1687,7 @@ async function main() {
     'setDetailHtml', 'renderMarkdownHosts', 'refreshInputFocus', 'restoreInputFocus', 'syncLayout',
     'renderImportStatuses', 'renderAddDataWorkspace', 'sourceDisplayTitle'
   ], guardedKnowledgeViewDependencies);
-  assertFactoryMembers('renderer/features/knowledge/controller.ts', 'createKnowledgeController', [
-    'getDocument', 'createDocument', 'onDraftSaved', 'openDocument',
-    'loadTreeChildren', 'loadCollectionTargets', 'loadMoreTreeDocs', 'loadMoreFilterDocs',
-    'loadDocument', 'refreshSelectedDocument', 'refreshChangeSets',
-    'refresh', 'refreshStats', 'runAction', 'saveRawSource',
-    'materializeRawSource', 'cancelMaterialize', 'openChangeSet',
-    'applyChangeSet', 'rejectChangeSet', 'draftEditWithLlm',
-    'runLint', 'handleMaterializeStream',
-    'ensureFilterDocs', 'canCancelMaterialize', 'synchronizeJobs',
-    'moveDocument', 'bulkMoveDocuments',
-    'bulkDeleteDocuments', 'exportKbZip', 'importKbZip',
-    'selectImportFolder', 'startMarkdownImport', 'createFolder',
-    'advanceAddData', 'submitAddData', 'startBlankWikiFromAddData',
-    'openAddDataResult', 'onMarkdownImportCompleted', 'onKbImportCompleted',
-    'renameFolder', 'moveFolder', 'deleteFolder', 'reorderDocuments', 'reorderOrganizer', 'moveOrganizer',
-    'createRawSource', 'createChangeSetFromSource', 'saveDocument',
-    'deleteDocument', 'saveMaterializedDocument', 'cancelJob', 'handoffToAssistant'
-  ], guardedKnowledgeControllerDependencies);
+  assertFactoryMembers('renderer/features/knowledge/controller.ts', 'createKnowledgeController', ['getDocument', 'createDocument', 'onDraftSaved', 'openDocument', 'loadTreeChildren', 'loadCollectionTargets', 'loadMoreTreeDocs', 'loadMoreFilterDocs', 'loadDocument', 'refreshSelectedDocument', 'refreshChangeSets', 'refresh', 'refreshStats', 'runAction', 'openChangeSet', 'applyChangeSet', 'rejectChangeSet', 'draftEditWithLlm', 'runLint', 'handleMaterializeStream', 'ensureFilterDocs', 'synchronizeJobs', 'moveDocument', 'bulkMoveDocuments', 'bulkDeleteDocuments', 'exportKbZip', 'importKbZip', 'selectImportFolder', 'startMarkdownImport', 'createFolder', 'advanceAddData', 'submitAddData', 'openAddDataResult', 'onMarkdownImportCompleted', 'onKbImportCompleted', 'renameFolder', 'moveFolder', 'deleteFolder', 'reorderDocuments', 'reorderOrganizer', 'moveOrganizer', 'saveDocument', 'deleteDocument', 'cancelJob', 'handoffToAssistant'], guardedKnowledgeControllerDependencies);
   for (const [relativePath, expectedExports] of moduleContracts) {
     assertModuleContract(sources, relativePath, expectedExports);
   }

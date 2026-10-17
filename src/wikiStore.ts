@@ -2369,14 +2369,14 @@ function schemaSeed() {
 
 ## Role split
 
-- Human curates the current raw source, gives editing directions, reviews diffs, and approves change sets.
-- LLM maintains source-based wiki pages, links, summaries, claims, evidence, and exact provenance.
-- Editing a source replaces its current body without replacing its identity or links. Lightweight counters and hashes track freshness and conflicts.
+- Humans write or import content in the Wiki editor, review generated drafts, and explicitly save Wiki pages.
+- The LLM organizes and checks Wiki drafts against internal input snapshots, preserving text, images, links and provenance.
+- Input snapshots are internal conversion and recovery data, not separately managed Source documents. Legacy raw records and their links remain readable and restorable.
 - Wiki pages use one management mode: llm_managed, human_curated, or hybrid. Human-authored content must not be silently discarded.
 
 ## Page conventions
 
-- Raw source path: raw/<slug>.md
+- Legacy original path (compatibility only): raw/<slug>.md
 - Source summary path: wiki/sources/<slug>.md
 - Concept path: wiki/concepts/<slug>.md
 - Entity path: wiki/entities/<slug>.md
@@ -2391,12 +2391,11 @@ function schemaSeed() {
 
 ## Ingest workflow
 
-1. Read the current raw source, the current schema, linked wiki pages, and their other current sources.
-2. Produce a multi-page change set when source knowledge affects a source summary, concepts, entities, or synthesis pages.
-3. Keep the linked source-summary page as the primary target and preserve its stable path and document identity.
-4. Attach claim IDs, evidence IDs, source revision, source hash, locator, and quote details.
-5. Show the complete diff for review before apply. Apply an approved change set atomically.
-6. Re-run lint and search projection synchronization after apply. Never hide stale dependencies or conflicts.
+1. Open a Wiki draft or import a file, clipboard content or URL into the same editor.
+2. Preserve input snapshots, spans, hashes and attachments for review and recovery.
+3. Optionally organize and check the content, then save the Wiki drafts.
+4. New imports must not create standalone raw documents.
+5. Synchronize search projections after saving; preserve human edits and conflict checks.
 
 ## Direct edit workflow
 
@@ -2407,14 +2406,14 @@ function schemaSeed() {
 
 ## Maintenance and lint
 
-- Freshness is independent from publication status and is derived from source link revision/hash comparisons.
+- Freshness is independent from publication status. For legacy source-linked Wikis, retain revision/hash comparisons during backup and restore.
 - Report stale dependencies, orphan pages, broken links, duplicate titles or paths, missing evidence, and vector mismatches.
 - Resolve findings by updating source-backed pages or explicitly curating them; do not silently suppress findings.
 
 ## Query workflow
 
-1. Search wiki pages before raw sources.
-2. Cite wiki pages and raw sources.
+1. Search saved, eligible Wiki pages. Input snapshots, unsaved drafts and legacy raw records are excluded from ordinary RAG.
+2. Cite retrieved Wiki pages; use original provenance only to explain their origins.
 3. Offer to file valuable answers as reviewed wiki/queries/<slug>.md change sets.
 
 `;
@@ -3466,6 +3465,7 @@ function getWikiDoc(dataRoot, idOrPath, config: any = {}) {
   });
 }
 
+// Legacy persistence/materialization: retained for existing data and compatibility tests; no Source management IPC.
 function addRawSource(dataRoot, input: any = {}, config = {}) {
   const cfg = normalizeConfig(config);
   const title = String(input.title || titleFromMarkdown(input.bodyMarkdown || input.body_markdown, 'Raw Source')).trim();
@@ -3511,6 +3511,7 @@ function suggestSplit(input: any = {}) {
   }));
 }
 
+// Legacy persistence/materialization: retained for existing data and compatibility tests; no Source management IPC.
 function replaceRawSource(dataRoot, input: any = {}, config = {}) {
   const cfg = normalizeConfig(config);
   const nextBody = String(input.bodyMarkdown || input.body_markdown || '');
@@ -6206,6 +6207,7 @@ function assertMaterializeSourceUnchanged(raw, context) {
   throw err;
 }
 
+// Legacy persistence/materialization: retained for existing data and compatibility tests; no Source management IPC.
 async function materializeRawSourceWithLlm(dataRoot, input: any = {}, config: any = {}, upstreamConfig: any = {}) {
   const cfg = normalizeConfig(config);
   const picked = pickStructuredResponse(input, 'materialize_response', [

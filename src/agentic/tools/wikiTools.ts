@@ -71,13 +71,6 @@ function isSafeWikiPath(value) {
   return path.startsWith('wiki/') && path.endsWith('.md');
 }
 
-function isSafeRawPath(value) {
-  const path = String(value || '').trim().replaceAll('\\', '/');
-  if (!path || path.startsWith('/') || /^[A-Za-z]:/.test(path)) return false;
-  if (path.includes('/../') || path.includes('/./') || path === '..' || path.startsWith('../')) return false;
-  return path.startsWith('raw/') && path.endsWith('.md');
-}
-
 function isApprovedWikiDoc(row) {
   if (String(row?.layer || '') !== 'wiki') return false;
   if (String(row?.status || 'active') !== 'active') return false;
@@ -480,42 +473,6 @@ function createWikiTools(options: any = {}) {
           links: Array.isArray(doc.links) ? doc.links.slice(0, 20) : [],
           backlinks: Array.isArray(doc.backlinks) ? doc.backlinks.slice(0, 20) : [],
           evidence: Array.isArray(doc.evidence) ? doc.evidence.slice(0, 20) : []
-        };
-      }
-    },
-    raw_search_sources: {
-      spec: toolSpec('raw_search_sources', 'Search raw source evidence. Raw results are not approved Wiki answers until materialized.', {
-        type: 'object',
-        properties: {
-          query: { type: 'string', description: 'The raw source search query.' },
-          limit: { type: 'integer', minimum: 1, maximum: 20, description: 'Maximum number of raw source records.' }
-        },
-        required: ['query'],
-        additionalProperties: false
-      }),
-      async execute(input: any = {}, ctx: any = {}) {
-        assertNotAborted(ctx.signal);
-        const query = String(input.query || '').trim().slice(0, 4000);
-        if (!query) throw new Error('query_required');
-        const limit = clampInt(input.limit, 5, 1, 20);
-        const rows = await searchWikiDocs(dataRoot, {
-          query,
-          limit: Math.min(100, Math.max(limit * 5, 20)),
-          includeRaw: true,
-          rawOnly: true,
-          semantic: false,
-          graph: false,
-          rerank: false
-        }, { wiki: wikiConfig });
-        assertNotAborted(ctx.signal);
-        return {
-          query,
-          partial: Boolean(rows?.debug?.sourceWarnings?.length),
-          warnings: rows?.debug?.sourceWarnings || [],
-          results: (Array.isArray(rows?.hits) ? rows.hits : rows)
-            .filter((row) => row?.layer === 'raw' && isSafeRawPath(row.path))
-            .slice(0, limit)
-            .map((row) => compactDoc(row, { bodyLimit: Math.min(2200, maxOutputChars), query }))
         };
       }
     },

@@ -1,3 +1,5 @@
+// Also exercises persisted pre-Wiki-workspace sessions for upgrade compatibility.
+const {markLegacyImportSession} = require('./knowledge-legacy-fixture');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -30,12 +32,13 @@ async function main() {
     assert.equal(service.create(request).id, session.id, 'create replay');
     assert.throws(() => service.create({...request, title: 'changed'}), /knowledge_request_conflict/);
     assert.throws(() => service.create({...request, collectionPath: 'wiki/다른곳'}), /knowledge_request_conflict/);
+    session = markLegacyImportSession(service, session);
     session = await service.extract({sessionId: session.id});
     assert.equal(session.state, 'input_review');
     assert.match(session.draft.body, /kb-asset:[a-f0-9]{64}/);
     const sourceBody = session.draft.body;
     assert.equal(documentIr(sourceBody).blocks.map((block) => sourceBody.slice(block.startUtf16, block.endUtf16)).join(''), sourceBody);
-    session = service.saveSource({sessionId: session.id, expectedRevision: session.revision, organization: 'wiki_draft', acceptExtraction: true});
+    session = service.prepareImportSnapshot({sessionId: session.id, expectedRevision: session.revision, organization: 'wiki_draft', acceptExtraction: true});
     session = await service.plan({sessionId: session.id, expectedRevision: session.revision, mode: 'structure', granularity: 'fine'}, {});
     session = service.review({sessionId: session.id});
     assert.equal(session.collectionPath, request.collectionPath, 'selected collection survives extraction and planning');
@@ -75,7 +78,7 @@ async function main() {
     assert.equal(receipt.wikiIds.length, session.draft.items.length);
     assert.ok(receipt.paths.every((value) => path.posix.dirname(value) === request.collectionPath), 'committed paths match the reviewed collection');
     const source = wiki.getWikiDoc(root, receipt.sourcePath, config);
-    let repeated = service.createFromSource({docId:source.id, expectedRevision:source.revision, requestId:id(), collectionPath:request.collectionPath});
+    let repeated = service.legacy.createFromSource({docId:source.id, expectedRevision:source.revision, requestId:id(), collectionPath:request.collectionPath});
     repeated = await service.plan({sessionId:repeated.id, expectedRevision:repeated.revision, mode:'structure'}, {});
     assert.ok(repeated.draft.items.every((item) => path.posix.dirname(item.path) === request.collectionPath && !receipt.paths.includes(item.path)), 'repeated generation preserves collection without colliding with saved Wikis');
     const doc = service.db.prepare("SELECT * FROM wiki_docs WHERE layer='wiki' AND body_markdown LIKE '%kb-asset:%'").get();
@@ -148,8 +151,9 @@ async function main() {
     assert.throws(() => capture.get(2, upload.captureId), /knowledge_capture_not_found/);
     await capture.finish(1, upload); capture.close();
     let pending = service.create({...request, requestId: id(), title: '중단 복구', collectionPath: ''});
+    pending = markLegacyImportSession(service, pending, '');
     pending = await service.extract({sessionId: pending.id});
-    pending = service.saveSource({sessionId: pending.id, expectedRevision: pending.revision, organization: 'wiki_draft', acceptExtraction: true});
+    pending = service.prepareImportSnapshot({sessionId: pending.id, expectedRevision: pending.revision, organization: 'wiki_draft', acceptExtraction: true});
     pending = service.cancel({sessionId: pending.id});
     assert.equal(pending.state, 'canceled');
     pending = service.resume({sessionId: pending.id});

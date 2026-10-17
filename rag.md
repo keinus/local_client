@@ -116,7 +116,7 @@ RAG, Wiki, MCP, read-only tool, BM25, n-gram, LanceDB, ANN, weighted RRF, contex
 
 ### 2.2 핵심 설계 원칙
 
-첫째, Workspace RAG의 영속 근거는 `wiki` layer의 active Wiki page이다. raw source는 원본 보관층이며 기본 Chat RAG에 직접 들어가지 않는다. MCP 근거는 외부 읽기 전용 검색 결과로 별도 provenance를 유지하며 Wiki 문서인 것처럼 저장하거나 취급하지 않는다.
+첫째, Workspace RAG의 영속 근거는 `wiki` layer의 active Wiki page이다. 신규 입력 스냅샷과 작성 중 초안은 내부 변환·검수 데이터이며 기본 Chat RAG에 직접 들어가지 않는다. `raw` layer는 구버전 자료의 출처 확인·백업 호환용으로 유지한다. Source 관리 API와 Agentic의 `raw_search_sources` 도구는 제공하지 않는다. MCP 근거는 외부 읽기 전용 검색 결과로 별도 provenance를 유지하며 Wiki 문서인 것처럼 저장하거나 취급하지 않는다.
 
 둘째, 검색은 단일 retrieval method에 의존하지 않는다. LanceDB BM25 FTS, n-gram FTS, exact identifier, semantic ANN, graph neighbor를 weighted RRF로 합쳐 recall과 precision을 보완한다.
 

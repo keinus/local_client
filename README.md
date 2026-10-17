@@ -110,7 +110,7 @@ Chat은 Wiki와 읽기 전용 MCP 근거를 합친 RAG 대화와 history를 담�
 - PNG/JPEG/WEBP 이미지와 텍스트·코드 파일 첨부, 클립보드 붙여넣기
 - 현재 대화 안에서 일치 항목을 이동하는 conversation find
 - citation, citation modal, RAG trace 확인
-- 가치 있는 assistant 답변을 편집 가능한 Wiki draft로 열어 citation Source를 검토한 뒤 명시적으로 저장
+- 가치 있는 assistant 답변을 편집 가능한 Wiki draft로 열어 인용된 출처를 검토한 뒤 명시적으로 저장
 - 대화 thread 저장과 최근 thread 복원
 - 실행 중 채팅 또는 job 취소
 
@@ -632,7 +632,7 @@ npm run smoke:rag-chat-40-docs:real-natural
 - token은 `app-config.json`에 저장하지 않습니다.
 - Wiki REST API는 loopback 전용입니다.
 - Wiki REST API payload에서 token, api key, baseUrl, headers 같은 runtime 연결 값은 거부합니다.
-- raw source와 approved Wiki page의 trust boundary를 유지합니다.
+- 저장된 Wiki와 내부 입력 자료·구버전 원본의 검색 경계를 유지합니다.
 - Agentic 도구는 workspace policy와 approval gate를 통과한 범위에서만 write/execute를 허용합니다.
 
 ## 기여 가이드
@@ -679,9 +679,9 @@ upstream Base URL이나 기본 모델이 비어 있거나 호출에 실패했을
 
 먼저 ANN 상태와 current Wiki의 색인 완료 여부를 확인하고 `npm run benchmark:wiki-search-fusion -- --mode semantic-first-locked --warm-runs 20`을 실행하세요. 상세 trace의 `search_graph_ms`, `search_ranking_ms`, `search_head_validate_ms`, `search_fetch_ms`로 관계 확장, 후보 선택, revision 검증, LanceDB chunk fetch 중 어느 단계가 느린지 구분할 수 있습니다. `search_selection_ms`는 최신성 검증 뒤 벡터·BM25 몫을 결정하는 시간입니다.
 
-### raw source가 채팅 근거로 바로 쓰이지 않습니다
+### 가져온 자료가 채팅 근거로 바로 쓰이지 않습니다
 
-정상 동작입니다. raw source는 미검토 원본입니다. Knowledge에서 Wiki page로 정리한 뒤 질문하세요.
+가져온 자료와 작성 중 초안은 아직 검색 대상이 아닙니다. 같은 Wiki 편집기에서 내용을 확인하고 저장한 뒤 질문하세요. 이전 버전의 raw 문서는 출처 확인·백업 호환용으로 보존되며 별도 관리·승격 메뉴는 제공하지 않습니다.
 
 ### 채팅 화면과 자료 범위
 

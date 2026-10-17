@@ -4,6 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const electronPath = require('electron');
+const { seedLegacyRawDocs } = require('./knowledge-legacy-fixture');
 const { assert, findFreePort, createIsolatedElectronEnv, waitForDebugger, pickPageTarget, CdpClient } = require('./cdp-smoke-utils');
 const { waitForReady, setViewport, stopElectron, cleanupPortableDir } = require('./smoke-knowledge-living-catalog-ui');
 
@@ -43,6 +44,7 @@ async function chooseTarget(client, target) {
 async function main() {
   const port = await findFreePort();
   const isolated = await createIsolatedElectronEnv('local-rag-knowledge-living-catalog-default-');
+  seedLegacyRawDocs(isolated.dataRoot, [{"path":"raw/keep.md","title":"원본 보관","bodyMarkdown":"# 원본 보관"}]);
   const evidenceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'knowledge-default-collection-qa-'));
   const child = spawn(electronPath, [`--remote-debugging-port=${port}`, '--disable-gpu', '.'], {
     cwd: repoRoot, env: { ...isolated.env, ELECTRON_DISABLE_SECURITY_WARNINGS: '1' },
@@ -76,7 +78,6 @@ async function main() {
         ['wiki/team/keep.md', '다른 컬렉션 문서', '# 유지 문서\\n\\n[[wiki/first.md]]'],
         ['wiki/team/archive/keep.md', '하위 컬렉션 문서', '# 유지 문서']
       ]) await window.appApi.wikiCreateDoc({ layer: 'wiki', path, title, bodyMarkdown, type: 'concept', managementMode: 'human_curated' });
-      await window.appApi.wikiAddRawSource({ path: 'raw/keep.md', title: '원본 보관', bodyMarkdown: '# 원본 보관' });
     })()`);
     await client.send('Page.reload');
     await waitForReady(client);

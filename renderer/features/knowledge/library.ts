@@ -1,5 +1,4 @@
 const LAST_WIKI_PATH_KEY = 'knowledge.lastWikiPath';
-const LAST_SOURCE_PATH_KEY = 'knowledge.lastSourcePath';
 const READER_SCROLL_KEY = 'knowledge.wikiReaderScrollByPath';
 const FAVORITE_PATHS_KEY = 'knowledge.wikiFavoritePaths';
 const RECENT_PATHS_KEY = 'knowledge.wikiRecentPaths';
@@ -45,12 +44,12 @@ function createKnowledgeLibrary(dependencies: any = {}) {
 
   function hydrate() {
     // Retire navigation/filter preferences from the old Source workspace.
+    try {preferenceStorage()?.removeItem?.('knowledge.lastSourcePath');} catch {}
     state.knowledgeTab = 'wiki';
     if (state.knowledgeNavKey === 'source') state.knowledgeNavKey = 'all';
-    state.wikiSourceFilter = 'all';
+    delete state.wikiSourceFilter;
     if (state.wikiSortMode === 'source') state.wikiSortMode = 'sidebar';
     state.wikiLastPath = String(preferenceStorage()?.getItem(LAST_WIKI_PATH_KEY) || state.wikiLastPath || '');
-    state.wikiLastSourcePath = String(preferenceStorage()?.getItem(LAST_SOURCE_PATH_KEY) || state.wikiLastSourcePath || '');
     state.wikiReaderScrollByPath = readJson(READER_SCROLL_KEY, state.wikiReaderScrollByPath || {});
     state.wikiFavoritePaths = normalizePaths(readJson(FAVORITE_PATHS_KEY, state.wikiFavoritePaths || []));
     state.wikiRecentPaths = normalizePaths(readJson(RECENT_PATHS_KEY, state.wikiRecentPaths || [])).slice(0, RECENT_PATH_LIMIT);
@@ -64,7 +63,7 @@ function createKnowledgeLibrary(dependencies: any = {}) {
     state.knowledgeSurface = ['catalog', 'reader', 'editor'].includes(String(state.knowledgeSurface || ''))
       ? state.knowledgeSurface
       : 'catalog';
-    state.knowledgeNavKey = ['all', 'favorites', 'recent', 'collection', 'source'].includes(String(state.knowledgeNavKey || ''))
+    state.knowledgeNavKey = ['all', 'favorites', 'recent', 'collection'].includes(String(state.knowledgeNavKey || ''))
       ? state.knowledgeNavKey
       : 'all';
     state.knowledgeReaderContextTab = ['outline', 'related'].includes(String(state.knowledgeReaderContextTab || ''))
@@ -122,7 +121,7 @@ function createKnowledgeLibrary(dependencies: any = {}) {
 
   function preferredDocument(rows, layer = 'wiki') {
     const docs = (Array.isArray(rows) ? rows : []).filter((row) => row?.path && row.layer === layer);
-    const rememberedPath = layer === 'raw' ? state.wikiLastSourcePath : state.wikiLastPath;
+    const rememberedPath = layer === 'wiki' ? state.wikiLastPath : '';
     const remembered = docs.find((row) => row.path === rememberedPath);
     if (remembered) return remembered;
     return [...docs].sort((left, right) => {
@@ -134,10 +133,7 @@ function createKnowledgeLibrary(dependencies: any = {}) {
   function rememberSelection(path, layer = 'wiki') {
     const value = String(path || '').trim();
     if (!value) return '';
-    if (layer === 'raw') {
-      state.wikiLastSourcePath = value;
-      write(LAST_SOURCE_PATH_KEY, value);
-    } else {
+    if (layer === 'wiki') {
       state.wikiLastPath = value;
       write(LAST_WIKI_PATH_KEY, value);
     }
@@ -190,7 +186,7 @@ function createKnowledgeLibrary(dependencies: any = {}) {
       queryDraft: String(state.wikiDocSearchDraft || ''),
       searchScope: String(state.wikiSearchScope || 'all'),
       category: String(state.wikiCategoryFilter || 'all'),
-      sourceFilter: String(state.wikiSourceFilter || 'all'),
+
       sortMode: String(state.wikiSortMode || 'sidebar'),
       sortDirection: catalogSort().direction,
       scrollTop: Math.max(0, Math.round(Number(options.scrollTop ?? state.knowledgeCatalogScrollTop ?? 0))),
@@ -227,7 +223,7 @@ function createKnowledgeLibrary(dependencies: any = {}) {
       state.wikiDocSearchDraft = String(snapshot.queryDraft ?? snapshot.query ?? '');
       state.wikiSearchScope = String(snapshot.searchScope || 'all');
       state.wikiCategoryFilter = String(snapshot.category || 'all');
-      state.wikiSourceFilter = String(snapshot.sourceFilter || 'all');
+      delete state.wikiSourceFilter;
       state.wikiSortMode = String(snapshot.sortMode || 'sidebar');
       state.knowledgeCatalogSortDirection = snapshot.sortDirection;
       state.knowledgeCatalogScrollTop = Math.max(0, Number(snapshot.scrollTop || 0));

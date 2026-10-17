@@ -189,14 +189,14 @@ const suites = [
   electronScript('smoke-wiki-workspace'),
   electronScript('smoke-knowledge-auto-wiki'),
   electronScript('smoke-knowledge-word-paste'),
-  nodeScript('smoke-knowledge-rich-import-ui'),
+
   electronScript('smoke-wiki-import-folder'),
   electronScript('smoke-wiki-rest-api'),
   nodeScript('smoke-knowledge-wiki-ui'),
   nodeScript('smoke-knowledge-library-reader-ui'),
   nodeScript('smoke-knowledge-living-catalog-ui'),
   nodeScript('smoke-knowledge-add-data-flow-ui'),
-  nodeScript('smoke-knowledge-kb-lifecycle-ui'),
+  electronScript('smoke-knowledge-kb-lifecycle-ui'),
   nodeScript('smoke-admin-diagnostics-ui'),
   nodeScript('smoke-slate-theme'),
   electronScript('smoke-worker-cancel')

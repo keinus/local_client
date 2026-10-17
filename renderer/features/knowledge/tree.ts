@@ -105,7 +105,6 @@ function createKnowledgeTree(dependencies: any = {}) {
 
   function filteredWikiPages(sourceRows = null) {
     const categoryFilter = String(knowledgeState.wikiCategoryFilter || 'all').trim();
-    const sourceFilter = String(knowledgeState.wikiSourceFilter || 'all').trim();
     const tagFilter = String(knowledgeState.wikiTagFilter || '').trim();
     const sortMode = String(knowledgeState.wikiSortMode || 'sidebar').trim();
     const searchScope = String(knowledgeState.wikiSearchScope || 'all').trim();
@@ -123,8 +122,6 @@ function createKnowledgeTree(dependencies: any = {}) {
       .filter((row) => categoryFilter === 'all' || wikiPageCategory(row) === categoryFilter)
       .filter((row) => !tagFilter || (Array.isArray(row.tags) && row.tags.some((tag) => String(tag || '') === tagFilter)))
       .filter((row) => {
-        if (sourceFilter === 'linked') return Number(row.source_link_count || row.linked_raw_paths?.length || 0) > 0;
-        if (sourceFilter === 'unlinked') return Number(row.source_link_count || row.linked_raw_paths?.length || 0) === 0;
         return true;
       });
     if (sortMode === 'title') {
@@ -133,9 +130,7 @@ function createKnowledgeTree(dependencies: any = {}) {
     if (sortMode === 'updated') {
       return rows.sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')) || compareWikiSidebarRows(a, b));
     }
-    if (sortMode === 'source') {
-      return rows.sort((a, b) => Number(b.source_link_count || 0) - Number(a.source_link_count || 0) || compareWikiSidebarRows(a, b));
-    }
+
     return rows.sort(compareWikiSidebarRows);
   }
 
@@ -150,7 +145,7 @@ function createKnowledgeTree(dependencies: any = {}) {
   function canEditWikiDoc(doc) {
     if (!doc) return false;
     if (isGeneratedWikiPath(doc.path)) return false;
-    if (doc.layer === 'raw') return true;
+    if (doc.layer === 'raw') return false;
     if (doc.layer === 'wiki') return true;
     if (doc.path === 'schema.md') return true;
     return false;
@@ -404,7 +399,6 @@ function createKnowledgeTree(dependencies: any = {}) {
       query: wikiFilterSearchQuery(layerValue),
       searchScope: String(knowledgeState.wikiSearchScope || 'all'),
       category: String(knowledgeState.wikiCategoryFilter || 'all'),
-      source: String(knowledgeState.wikiSourceFilter || 'all'),
       sort: String(knowledgeState.wikiSortMode || 'sidebar'),
       direction: String(knowledgeState.knowledgeCatalogSortDirection || ''),
       navigation: String(knowledgeState.knowledgeNavKey || 'all'),
@@ -1234,7 +1228,6 @@ function createKnowledgeTree(dependencies: any = {}) {
     const filterActive =
       String(knowledgeState.wikiSearchScope || 'all') !== 'all' ||
       String(knowledgeState.wikiCategoryFilter || 'all') !== 'all' ||
-      String(knowledgeState.wikiSourceFilter || 'all') !== 'all' ||
       String(knowledgeState.wikiSortMode || 'sidebar') !== 'sidebar' ||
       String(knowledgeState.wikiTagFilter || '').trim();
     return `
@@ -1259,20 +1252,11 @@ function createKnowledgeTree(dependencies: any = {}) {
             </select>
           </label>
           <label class="field">
-            <span>Source</span>
-            <select id="wikiSourceFilter">
-              <option value="all" ${knowledgeState.wikiSourceFilter === 'all' ? 'selected' : ''}>전체</option>
-              <option value="linked" ${knowledgeState.wikiSourceFilter === 'linked' ? 'selected' : ''}>Source 연결</option>
-              <option value="unlinked" ${knowledgeState.wikiSourceFilter === 'unlinked' ? 'selected' : ''}>Source 없음</option>
-            </select>
-          </label>
-          <label class="field">
             <span>정렬</span>
             <select id="wikiSortMode">
               <option value="sidebar" ${knowledgeState.wikiSortMode === 'sidebar' ? 'selected' : ''}>Sidebar 순서</option>
               <option value="updated" ${knowledgeState.wikiSortMode === 'updated' ? 'selected' : ''}>최근 수정</option>
               <option value="title" ${knowledgeState.wikiSortMode === 'title' ? 'selected' : ''}>Title A-Z</option>
-              <option value="source" ${knowledgeState.wikiSortMode === 'source' ? 'selected' : ''}>Source 연결 우선</option>
             </select>
           </label>
         </div>
@@ -1290,7 +1274,6 @@ function createKnowledgeTree(dependencies: any = {}) {
       </details>
     `;
   }
-
 
   return {
     pageCategory: wikiPageCategory,

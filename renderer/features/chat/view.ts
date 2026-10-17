@@ -633,7 +633,7 @@ function createChatView({
     const upstreamReady = Boolean(String(upstream.appliedBaseUrl || '').trim());
     const providerHost = state.status ? state.status.providerHost + ':' + state.status.providerPort : '연결 대기 중';
     const wikiPageCount = wikiStatCount('byLayer', 'wiki');
-    const rawSourceCount = wikiStatCount('byLayer', 'raw');
+
     const activeJobs = activeJobCount();
     const chatStatus = currentChatStatusLabel();
     const chatTone = chatStatusTone();
@@ -646,7 +646,7 @@ function createChatView({
     ].join('');
     const signalCards = [
       workspaceSignalCardHtml('Upstream 연결', upstreamReady ? '연결됨' : '연결 대기', providerHost, upstreamReady ? 'good' : 'warning'),
-      workspaceSignalCardHtml('Wiki 문서', formatNumber(wikiPageCount), '원본 ' + formatNumber(rawSourceCount) + '개', ''),
+      workspaceSignalCardHtml('Wiki 문서', formatNumber(wikiPageCount), '검색과 답변에 사용하는 문서', ''),
       workspaceSignalCardHtml('현재 대화', currentThreadTitle(), formatNumber(messageCount) + '개 메시지', ''),
       workspaceSignalCardHtml('진행 중 작업', formatNumber(activeJobs), activeJobs ? '백그라운드 실행 중' : '대기 중인 작업 없음', activeJobs ? 'warning' : 'good')
     ].join('');

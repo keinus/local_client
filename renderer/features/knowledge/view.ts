@@ -244,7 +244,6 @@ function createKnowledgeView(dependencies: any = {}) {
     callbacks.renderSidebarSummary();
   }
 
-
   function wikiTabCount(tabId) {
     if (tabId === 'raw') return editor.statCount('byLayer', 'raw');
     if (tabId === 'wiki') return editor.statCount('byLayer', 'wiki');
@@ -332,7 +331,6 @@ function createKnowledgeView(dependencies: any = {}) {
     return '원본';
   }
 
-
   function wikiMarkdownPreview(row, max = 260) {
     const text = String(row?.summary || row?.body_text || row?.body_markdown || '').replace(/\s+/g, ' ').trim();
     return text.length > max ? `${text.slice(0, max - 3)}...` : text;
@@ -347,7 +345,6 @@ function createKnowledgeView(dependencies: any = {}) {
     }
     return rows.filter((row) => row.target);
   }
-
 
   function wikiDocOutlinks(doc) {
     return Array.isArray(doc?.links) && doc.links.length
@@ -403,7 +400,6 @@ function createKnowledgeView(dependencies: any = {}) {
       window.requestAnimationFrame(() => focusInputById(id, options));
     });
   }
-
 
   function focusWikiFolderDraftName() {
     const focus = () => {
@@ -461,7 +457,6 @@ function createKnowledgeView(dependencies: any = {}) {
     return `${markdown.slice(0, start)}${markdown.slice(end)}`;
   }
 
-
   function renderWikiMarkdownHosts(root) {
     if (!root) return;
     root.querySelectorAll('[data-wiki-markdown-doc]').forEach((host) => {
@@ -504,7 +499,6 @@ function createKnowledgeView(dependencies: any = {}) {
     }
   }
 
-
   function renderWikiPendingChangeSetsPanel() {
     const rows = (Array.isArray(state.wikiChangeSets) ? state.wikiChangeSets : [])
       .filter((row) => ['draft', 'draft_ready', 'conflict', 'pending'].includes(String(row?.status || 'draft').toLowerCase()))
@@ -538,93 +532,6 @@ function createKnowledgeView(dependencies: any = {}) {
           <button type="button" class="secondary slim-btn" data-wiki-run-lint="${escAttr(lintPath)}" ${lintPath ? '' : 'disabled'}>선택 Wiki lint</button>
         </div>
       </details>
-    `;
-  }
-
-  function renderMaterializedDocEditor(materialized, options = {}) {
-    const materializing = Boolean(options.materializing);
-    if (materializing) {
-      return `
-        <section class="wiki-materialize-pane is-streaming" data-wiki-materialize-status="running" aria-live="polite" aria-busy="true">
-          <div class="wiki-materialize-head">
-            <div>
-              <p class="eyebrow">LLM Wiki 생성</p>
-              <h3>Wiki 구조를 정리하는 중…</h3>
-            </div>
-            <div class="toolbar wiki-materialize-running-actions">
-              <span class="pill warning">실행 중</span>
-              ${callbacks.canCancelMaterialize() ? '<button type="button" class="secondary" data-wiki-cancel-materialize="1">취소</button>' : ''}
-            </div>
-          </div>
-          <div class="wiki-materialize-progress" aria-hidden="true"><span></span></div>
-          <p class="panel-copy wiki-materialize-copy">기본 설정으로 원본을 Wiki에 맞게 구성하고 있습니다. 완료되면 검토 가능한 초안을 표시합니다.</p>
-        </section>
-      `;
-    }
-    const changeSetReview = review.renderChangeSetReview(materialized, { sourcePath: materialized?.document?.sourcePath || '' });
-    if (changeSetReview) return changeSetReview;
-    if (!materialized?.document) {
-      return `
-        <section class="wiki-materialize-pane muted">
-          <div class="wiki-materialize-head">
-            <div>
-              <p class="eyebrow">LLM Wiki 생성</p>
-              <h3>초안 없음</h3>
-            </div>
-          </div>
-          <p class="panel-copy wiki-materialize-copy">LLM으로 Wiki 생성을 누르면 별도 설정 없이 기본값으로 생성하고, 원본 반영 검사 결과를 여기에 표시합니다.</p>
-        </section>
-      `;
-    }
-    const doc = materialized.document || {};
-    const draftTitle = String(doc.title || '').trim() || 'Wiki 초안';
-    return `
-      <section class="wiki-materialize-pane" data-wiki-materialized-doc="${escAttr(doc.sourcePath || '')}">
-        <div class="wiki-materialize-head">
-          <div>
-            <p class="eyebrow">LLM 정리본</p>
-            <h3>${esc(draftTitle)}</h3>
-          </div>
-        </div>
-        <section class="wiki-materialize-change">
-          <div class="field-grid two">
-            <label class="field">
-              <span>Wiki Path</span>
-              <input class="wiki-materialize-target" value="${escAttr(doc.targetPath || '')}" readonly placeholder="wiki/sources/topic.md" />
-            </label>
-            <label class="field">
-              <span>제목</span>
-              <input class="wiki-materialize-title" value="${escAttr(doc.title || '')}" />
-            </label>
-            <label class="field">
-              <span>Type</span>
-              <input class="wiki-materialize-type" value="${escAttr(doc.type || editor.typeFromPath(doc.targetPath || ''))}" />
-            </label>
-            <label class="field">
-              <span>Category</span>
-              <input class="wiki-materialize-category" value="${escAttr(doc.category || doc.type || editor.typeFromPath(doc.targetPath || ''))}" list="wikiCategoryOptionsList" />
-            </label>
-            <label class="field">
-              <span>태그</span>
-              <input class="wiki-materialize-tags" value="${escAttr(Array.isArray(doc.tags) ? doc.tags.join(', ') : '')}" />
-            </label>
-            <label class="field">
-              <span>요약</span>
-              <input class="wiki-materialize-summary" value="${escAttr(doc.summary || '')}" />
-            </label>
-          </div>
-          <section class="knowledge-markdown-section wiki-materialize-markdown-section" aria-label="Wiki 정리본">
-            <div class="knowledge-markdown-head">
-              <span>정리본</span>
-              <span class="pill subtle">Editor</span>
-            </div>
-            <textarea class="wiki-materialize-body-editor" data-wiki-materialized-body="${escAttr(doc.sourcePath || '')}" spellcheck="false">${esc(doc.bodyMarkdown || '')}</textarea>
-          </section>
-        </section>
-        <div class="toolbar wrap wiki-materialize-actions">
-          <button type="button" data-wiki-save-materialized-doc="${escAttr(doc.sourcePath || '')}">정리된 내용을 Wiki로 저장</button>
-        </div>
-      </section>
     `;
   }
 
@@ -736,7 +643,7 @@ function createKnowledgeView(dependencies: any = {}) {
   }
 
   function wikiLintSummaryText(result, findings) {
-    if (!result) return 'Source 연결, freshness, schema, evidence와 끊어진 링크를 점검합니다.';
+    if (!result) return '문서의 출처·최신성·스키마·근거와 끊어진 링크를 점검합니다.';
     if (typeof result.summary === 'string' && result.summary.trim()) return result.summary.trim();
     if (result.summary && typeof result.summary === 'object') {
       const parts = Object.entries(result.summary)
@@ -990,7 +897,7 @@ function createKnowledgeView(dependencies: any = {}) {
             </div>
             <aside class="wiki-human-edit-notice" data-wiki-human-edit-notice>
               <strong>직접 편집</strong>
-              <span>연결된 Source와 근거는 유지됩니다. 사실을 수정했다면 Source도 갱신하고 관리 방식을 확인하세요.</span>
+              <span>기존 출처와 근거 정보는 보존됩니다. 내용을 수정한 뒤 필요한 경우 Wiki를 다시 검수하세요.</span>
             </aside>
             ${createMode ? '' : renderWikiDocRelations(doc)}
             ${!createMode && tree.canDeleteDoc(doc) ? `<button type="button" class="danger" data-wiki-delete-doc="${escAttr(path)}">Wiki 삭제</button>` : ''}
@@ -1008,17 +915,15 @@ function createKnowledgeView(dependencies: any = {}) {
 
   function renderWikiDocDetail(doc, options = {}) {
     const createMode = Boolean(options.createMode);
-    const rawCreateMode = Boolean(options.rawCreateMode);
+
     if (!doc && !createMode) {
       return `
         <div class="knowledge-empty-state">
           <p class="eyebrow">LLM WIKI</p>
           <h2>항목을 선택하세요</h2>
-          <p class="panel-copy">${esc(state.knowledgeTab === 'raw' ? 'Source를 선택하거나 새 Source를 추가하세요.' : 'Wiki를 선택하거나 새 Wiki를 직접 작성하세요.')}</p>
+          <p class="panel-copy">Wiki를 선택하거나 새 Wiki를 직접 작성하세요.</p>
           <div class="toolbar wrap">
-            ${state.knowledgeTab === 'raw'
-              ? '<button type="button" data-wiki-new-raw="1">새 Source</button>'
-              : '<button type="button" data-wiki-new-page="1">새 Wiki</button>'}
+            <button type="button" data-wiki-new-page="1">새 Wiki</button>
           </div>
         </div>
       `;
@@ -1048,14 +953,14 @@ function createKnowledgeView(dependencies: any = {}) {
         </section>
       `;
     }
-    const createDraft = createMode && !rawCreateMode && state.wikiCreateDraft && typeof state.wikiCreateDraft === 'object'
+    const createDraft = createMode && state.wikiCreateDraft && typeof state.wikiCreateDraft === 'object'
       ? state.wikiCreateDraft
       : null;
     let currentDoc = doc || createDraft || {
-      layer: rawCreateMode ? 'raw' : 'wiki',
-      type: rawCreateMode ? 'source' : 'concept',
-      category: rawCreateMode ? '' : state.wikiCategoryFilter !== 'all' ? state.wikiCategoryFilter : 'concept',
-      sort_order: rawCreateMode ? 0 : tree.nextSortOrderForCategory(state.wikiCategoryFilter !== 'all' ? state.wikiCategoryFilter : 'concept'),
+      layer: 'wiki',
+      type: 'concept',
+      category: state.wikiCategoryFilter !== 'all' ? state.wikiCategoryFilter : 'concept',
+      sort_order: tree.nextSortOrderForCategory(state.wikiCategoryFilter !== 'all' ? state.wikiCategoryFilter : 'concept'),
       path: '',
       title: '',
       summary: '',
@@ -1080,176 +985,21 @@ function createKnowledgeView(dependencies: any = {}) {
         body_markdown: editorDraft.bodyMarkdown
       };
     }
-    const editable = Boolean(options.editable);
-    const raw = currentDoc.layer === 'raw';
-    if (!raw && !editable && !createMode) {
-      return renderWikiReadDetail(currentDoc);
-    }
-    if (!raw && editable) return renderWikiEditorDetail(currentDoc, { createMode });
-    const canMovePath = editable && currentDoc.layer === 'wiki' && !tree.isGeneratedPath(currentDoc.path) && !tree.isAdminSystemPath(currentDoc.path);
-    const canEditPath = createMode || canMovePath;
-    const categoryValue = tree.pageCategory(currentDoc);
-    const managementModeValue = editor.docManagementMode(currentDoc);
-    const currentPath = String(currentDoc.path || '').trim();
-    const materializing = raw && !createMode && Boolean(currentPath) && String(state.wikiMaterializingPath || '') === currentPath;
-    const materializedDoc = raw && !createMode ? review.activeMaterializedDocForRaw(currentDoc.path) : null;
-    const showDocMetaFields = !raw || editable || createMode;
-    const detailEyebrow = createMode ? raw ? '' : 'NEW WIKI' : raw ? '' : currentDoc.path === 'schema.md' ? 'SCHEMA' : 'WIKI';
-    const detailTitle = createMode ? raw ? '새 원본' : 'Wiki 문서' : raw ? wikiSourceDisplayTitle(currentDoc) : currentDoc.title || currentDoc.path;
-    const fieldsHtml = `
-      ${showDocMetaFields ? `
-        <div class="field-grid two">
-          ${raw && createMode ? `
-            <label class="field">
-              <span>폴더</span>
-              <select id="wikiDetailFolder">
-                ${tree.renderFolderOptions('raw', state.wikiEditorDraftFolder || tree.parentFolderPathForDoc(currentDoc.path, 'raw') || 'raw')}
-              </select>
-            </label>
-          ` : ''}
-          <label class="field">
-            <span>제목</span>
-            <input id="wikiDetailTitle" value="${escAttr(currentDoc.title || '')}" ${editable ? '' : 'readonly'} />
-          </label>
-          ${raw ? '' : `
-            <label class="field">
-              <span>관리 방식</span>
-              <select id="wikiDetailManagementMode" ${editable ? '' : 'disabled'}>
-                <option value="llm_managed" ${managementModeValue === 'llm_managed' ? 'selected' : ''}>LLM 관리</option>
-                <option value="human_curated" ${managementModeValue === 'human_curated' ? 'selected' : ''}>사람 관리</option>
-                <option value="hybrid" ${managementModeValue === 'hybrid' ? 'selected' : ''}>혼합 관리</option>
-              </select>
-            </label>
-          `}
-          <label class="field">
-            <span>태그</span>
-            <input id="wikiDetailTags" value="${escAttr(Array.isArray(currentDoc.tags) ? currentDoc.tags.join(', ') : '')}" ${editable ? '' : 'readonly'} />
-          </label>
-        </div>
-        <label class="field">
-          <span>요약</span>
-          <input id="wikiDetailSummary" value="${escAttr(currentDoc.summary || '')}" ${editable ? '' : 'readonly'} />
-        </label>
-        ${raw ? '' : `
-          <details class="knowledge-advanced-details-panel wiki-editor-management-fields">
-            <summary>문서 관리</summary>
-            <div class="field-grid two">
-              <label class="field">
-                <span>Path</span>
-                <input id="wikiDetailPath" value="${escAttr(currentDoc.path || '')}" ${canEditPath ? '' : 'readonly'} placeholder="wiki/topic.md" />
-              </label>
-              <label class="field">
-                <span>Type</span>
-                <input id="wikiDetailType" value="${escAttr(currentDoc.type || editor.typeFromPath(currentDoc.path) || 'source_summary')}" ${editable ? '' : 'readonly'} />
-              </label>
-              <label class="field">
-                <span>카테고리</span>
-                <input id="wikiDetailCategory" value="${escAttr(categoryValue)}" list="wikiCategoryOptionsList" ${editable ? '' : 'readonly'} />
-                <datalist id="wikiCategoryOptionsList">
-                  ${tree.renderCategoryOptions(categoryValue)}
-                </datalist>
-              </label>
-              <label class="field">
-                <span>Sidebar 순서</span>
-                <input id="wikiDetailSortOrder" type="number" min="0" step="1" value="${escAttr(String(tree.sortOrder(currentDoc)))}" ${editable ? '' : 'readonly'} />
-              </label>
-            </div>
-          </details>
-        `}
-      ` : ''}
-      ${!raw && editable ? `
-        <aside class="wiki-human-edit-notice" data-wiki-human-edit-notice>
-          <strong>직접 편집</strong>
-          <span>저장된 claim/evidence와 Source 연결은 유지됩니다. 사실을 바꾸는 편집이라면 Source도 함께 갱신하고 관리 방식을 혼합 관리로 두는 것을 권장합니다.</span>
-        </aside>
-      ` : ''}
-      ${editor.renderDocBody(currentDoc, { editable })}
-    `;
-    const sourceSplit = raw && !createMode && (materializing || materializedDoc);
-    const rawReadMode = raw && !editable && !createMode;
-    const rawReadLayoutHtml = rawReadMode && !sourceSplit
-      ? `
-        <div class="wiki-source-body-content">
-          ${renderWikiSourceReadHeader(currentDoc)}
-          ${editor.renderDocActionStrip(currentDoc, { editable, createMode })}
-          ${fieldsHtml}
-        </div>
-      `
-      : '';
-    const bodyContentHtml = sourceSplit
-      ? `
-        <div class="wiki-source-split-editor wiki-materialize-workflow">
-          ${renderMaterializedDocEditor(materializedDoc, { materializing })}
-          <details class="wiki-source-reference-details">
-            <summary>
-              <span>
-                <strong>원본 보기</strong>
-                <small>${esc(wikiSourceDisplayTitle(currentDoc))}</small>
-              </span>
-              <span class="pill subtle">Source</span>
-            </summary>
-            <section class="wiki-source-editor-pane">
-              ${fieldsHtml}
-            </section>
-          </details>
-        </div>
-      `
-      : rawReadLayoutHtml || `${fieldsHtml}${createMode || raw ? '' : renderWikiDocRelations(currentDoc)}`;
-    const detailBodyHtml = bodyContentHtml;
-    return `
-      <article class="knowledge-editor-panel knowledge-editor-canvas knowledge-detail-card ${raw ? '' : 'wiki-document-canvas'} ${rawReadMode ? 'wiki-raw-detail-card' : ''} ${sourceSplit ? 'wiki-materialize-detail-card' : ''}">
-        <div class="knowledge-detail-frame">
-          <div class="knowledge-detail-scroll ${!raw && (editable || createMode) ? 'knowledge-editor-form' : ''}">
-            ${rawReadMode ? '' : `<div class="knowledge-detail-topbar">
-                ${editor.renderMobileBackButton()}
-                ${raw ? '' : `<span class="pill subtle">${esc(currentDoc.type || 'wiki')}</span>`}
-                ${raw ? '' : `<span class="pill subtle">${esc(createMode ? 'new page' : currentDoc.path || '')}</span>`}
-              </div>`}
-            ${
-              rawReadMode
-                ? ''
-                : `
-                  <div class="knowledge-editor-head">
-                    <div>
-                      ${detailEyebrow ? `<p class="eyebrow">${esc(detailEyebrow)}</p>` : ''}
-                      <h2>${esc(detailTitle)}</h2>
-                    </div>
-                  </div>
-                `
-            }
-            ${raw ? '' : `
-              <div class="knowledge-detail-meta-row">
-                ${editor.renderFreshnessBadge(currentDoc)}
-                ${editor.renderManagementBadge(currentDoc)}
-                <span class="knowledge-meta-pill">${esc(currentDoc.layer || '-')}</span>
-                <span class="knowledge-meta-pill">${esc(currentDoc.type || '-')}</span>
-                <span class="knowledge-meta-pill">${esc(categoryValue)}</span>
-                <span class="knowledge-meta-pill">${esc(`order ${tree.sortOrder(currentDoc)}`)}</span>
-                <span class="knowledge-meta-pill">${esc(`revision ${currentDoc.revision || currentDoc.source_revision || 1}`)}</span>
-                <span class="knowledge-meta-pill">${esc(createMode ? 'new' : safeDateLabel(currentDoc.updated_at))}</span>
-              </div>
-            `}
-            ${rawReadMode && !sourceSplit ? '' : !raw && (editable || createMode) ? '' : editor.renderDocActionStrip(currentDoc, { editable, createMode })}
-            ${detailBodyHtml}
+    if (currentDoc.layer === 'raw') {
+      return `
+        <article class="knowledge-detail-card wiki-legacy-source-reader">
+          <div class="wiki-source-body-content">
+            ${renderWikiSourceReadHeader(currentDoc)}
+            <p class="panel-copy">이전 버전에서 보관한 원문입니다. 출처 확인과 백업을 위해 읽기 전용으로 유지됩니다.</p>
+            ${editor.renderDocBody(currentDoc, { editable: false })}
+            ${renderWikiDocContextPanel(currentDoc)}
+            ${state.wikiMaterializedDocs?.[currentDoc.path]
+              ? review.renderChangeSetReview(state.wikiMaterializedDocs[currentDoc.path], { sourcePath: currentDoc.path }) : ''}
           </div>
-          ${rawReadMode ? '' : `<div class="toolbar wrap knowledge-detail-actions knowledge-sticky-actions ${!raw && editable && !createMode ? 'wiki-editor-sticky-actions' : ''}">
-            ${
-              createMode
-                ? raw
-                  ? '<button type="button" data-wiki-create-raw="1">원본 저장</button><button type="button" class="secondary" data-wiki-cancel-edit="1">취소</button>'
-                  : '<button type="button" data-wiki-create-doc="1">Wiki 저장</button><button type="button" class="secondary" data-wiki-cancel-edit="1">취소</button>'
-                : editable
-                  ? `<button type="button" data-wiki-save-doc="${escAttr(currentPath)}">저장</button><button type="button" class="secondary" data-wiki-cancel-edit="${escAttr(currentPath)}">취소</button>`
-                  : tree.canEditDoc(currentDoc)
-                    ? `<button type="button" data-wiki-edit-doc="${escAttr(currentDoc.path)}">수정</button>`
-                    : ''
-            }
-            ${!createMode && raw && !editable ? `<button type="button" data-wiki-materialize="${escAttr(currentDoc.path)}" ${materializing ? 'disabled' : ''}>${materializing ? 'LLM Wiki 생성 중' : 'LLM으로 Wiki 생성'}</button><button type="button" class="secondary" data-wiki-direct-page-from-source="${escAttr(currentDoc.path)}">Wiki 변경안 만들기</button>` : ''}
-            ${!createMode && tree.canDeleteDoc(currentDoc) ? `<button type="button" class="danger" data-wiki-delete-doc="${escAttr(currentDoc.path)}">삭제</button>` : ''}
-          </div>`}
-        </div>
-      </article>
-    `;
+        </article>
+      `;
+    }
+    return options.editable ? renderWikiEditorDetail(currentDoc, {createMode}) : renderWikiReadDetail(currentDoc);
   }
 
   function renderWikiDocRelations(doc) {
@@ -1371,50 +1121,29 @@ function createKnowledgeView(dependencies: any = {}) {
     `;
   }
 
-  function renderSourceExplorer(rows, filterActive) {
-    return `
-      <div class="knowledge-library-stack wiki-source-stack ${tree.activeFolderDraft('raw') || tree.activeFolderMoveDraft('raw') ? 'has-folder-draft' : ''}">
-        ${state.wikiLibraryLoading && !rows.length ? renderKnowledgeLibrarySkeleton() : ''}
-        <div class="wiki-source-explorer-head">
-          ${editor.renderRawToolbar()}
-          <button type="button" class="secondary slim-btn" data-wiki-refresh="all">새로고침</button>
-        </div>
-        <div class="wiki-explorer-compact-actions">${tree.renderSelectionModeToggle('raw')}</div>
-        ${tree.renderFolderDraftPanel('raw')}
-        ${tree.renderFolderMovePanel('raw')}
-        ${tree.selectionModeEnabled('raw') ? tree.renderBulkMoveBar('raw') : ''}
-        <section class="knowledge-list-section wiki-source-tree-section" aria-label="Source 목록">
-          <div class="wiki-structure-list">${tree.renderStructureList(rows, { layer: 'raw', filterActive })}</div>
-        </section>
-      </div>
-    `;
-  }
-
   function renderWikiKnowledgeWorkbench(sidebar, detail, utility) {
     if (!WIKI_TABS.has(String(state.knowledgeTab || ''))) state.knowledgeTab = 'wiki';
     let activeSelectedDoc = null;
     const globalSearch = document.getElementById('knowledgeGlobalSearch');
     if (globalSearch) {
-      const wiki = state.knowledgeTab === 'wiki';
-      const rag = wiki && ragSearch?.active();
-      const inputId = wiki ? (rag ? 'knowledgeRagQuery' : 'wikiDocSearch') : 'wikiRawSearch';
+
+      const rag = ragSearch?.active();
+      const inputId = rag ? 'knowledgeRagQuery' : 'wikiDocSearch';
       // Keep the live input mounted through result loading and other workbench renders.
       if (!globalSearch.querySelector(`#${inputId}`)) {
-        globalSearch.innerHTML = wiki
-          ? `<label class="field">${icon('search', 'knowledge-global-search-icon')}<span class="sr-only">Knowledge Base 검색</span><input id="wikiDocSearch" data-wiki-search-input placeholder="지식 검색 · 제목, 내용, 태그 · Enter" enterkeyhint="search" role="combobox" aria-autocomplete="none" aria-controls="knowledgeCatalogTable" /></label>`
-          : `<label class="field">${icon('search', 'knowledge-global-search-icon')}<span class="sr-only">Source 검색</span><input id="wikiRawSearch" placeholder="원본 검색 · 제목, 내용, 태그 · Enter" enterkeyhint="search" /></label>`;
-        if (wiki && ragSearch) {
+        globalSearch.innerHTML = `<label class="field">${icon('search', 'knowledge-global-search-icon')}<span class="sr-only">Knowledge Base 검색</span><input id="wikiDocSearch" data-wiki-search-input placeholder="지식 검색 · 제목, 내용, 태그 · Enter" enterkeyhint="search" role="combobox" aria-autocomplete="none" aria-controls="knowledgeCatalogTable" /></label>`;
+        if (ragSearch) {
           if (rag) globalSearch.innerHTML = ragSearch.inputHtml();
           globalSearch.insertAdjacentHTML('beforeend', '<button type="button" class="secondary" data-knowledge-search-clear title="검색을 종료하고 컬렉션 목록으로 돌아가기 (Esc)">검색 종료</button>');
           globalSearch.insertAdjacentHTML('beforeend', ragSearch.optionsHtml());
         }
       }
       const input = globalSearch.querySelector(`#${inputId}`);
-      const draft = String((rag ? ragSearch.model().draft : wiki ? state.wikiDocSearchDraft : state.wikiRawSearchDraft) || '');
+      const draft = String((rag ? ragSearch.model().draft : state.wikiDocSearchDraft) || '');
       if (input.value !== draft) input.value = draft;
       const clearButton = globalSearch.querySelector('[data-knowledge-search-clear]');
       if (clearButton) clearButton.hidden = !rag && !String(state.wikiDocSearch || '').trim() && !draft;
-      if (wiki && !rag) {
+      if (!rag) {
         input.setAttribute('aria-activedescendant', state.wikiSearchActiveIndex >= 0 ? `wikiSearchResult-${state.wikiSearchActiveIndex}` : '');
         input.setAttribute('aria-expanded', String(Boolean(String(state.wikiDocSearch || '').trim()) && state.knowledgeSurface === 'catalog'));
       }
@@ -1424,51 +1153,36 @@ function createKnowledgeView(dependencies: any = {}) {
     sidebar.innerHTML = catalog.navigation?.() || '';
     utility.innerHTML = '';
 
-    if (state.knowledgeTab === 'raw') {
-      const filterActive = tree.filterModeActive('raw');
-      if (filterActive) callbacks.ensureFilterDocs('raw');
-      const rows = tree.filteredRawDocs();
-      const selected = state.wikiEditorMode === 'createRaw' ? null : selectedWikiDocForTab('raw', rows);
-      activeSelectedDoc = selected;
-      state.knowledgeSurface = state.wikiEditorMode === 'createRaw' || state.wikiEditorMode === 'edit' ? 'editor' : 'reader';
-      const sourceDetail = state.wikiEditorMode === 'createRaw'
-        ? renderWikiDocDetail(null, { editable: true, createMode: true, rawCreateMode: true })
-        : renderWikiDocDetail(selected, {
-          editable: state.wikiEditorMode === 'edit' && String(state.wikiEditingPath || '') === String(selected?.path || '')
-        });
-      setKnowledgeDetailHtml(detail, `<div class="knowledge-source-workspace"><aside id="knowledgeSourceExplorer">${renderSourceExplorer(rows, filterActive)}</aside><button type="button" class="knowledge-panel-resizer" data-knowledge-resizer="source" role="separator" aria-label="원본 탐색기 너비 조절" aria-controls="knowledgeSourceExplorer" aria-orientation="vertical" aria-valuemin="220" aria-valuemax="600" aria-valuenow="260" title="드래그 또는 방향키로 너비 조절 · 더블클릭으로 초기화"></button><section>${sourceDetail}</section></div>`);
-    } else {
-      const filterActive = tree.filterModeActive('wiki');
-      if (!ragSearch?.active() && filterActive && !state.wikiLibraryLoading) callbacks.ensureFilterDocs('wiki');
-      const rows = tree.filteredPages();
-      const systemPath = String(state.wikiEditingPath || state.wikiSelectedPath || '');
-      const specialEditingDoc = ['schema.md', 'index.md', 'log.md'].includes(systemPath)
-        ? tree.docByPath(systemPath)
-        : null;
+    const filterActive = tree.filterModeActive('wiki');
+    if (!ragSearch?.active() && filterActive && !state.wikiLibraryLoading) callbacks.ensureFilterDocs('wiki');
+    const rows = tree.filteredPages();
+    const systemPath = String(state.wikiEditingPath || state.wikiSelectedPath || '');
+    const specialEditingDoc = ['schema.md', 'index.md', 'log.md'].includes(systemPath)
+      ? tree.docByPath(systemPath)
+      : null;
 
-      if (state.wikiEditorMode === 'import') {
-        state.knowledgeSurface = 'editor';
-        setKnowledgeDetailHtml(detail, imports.renderImportPanel());
-      } else if (state.wikiEditorMode === 'create') {
-        state.knowledgeSurface = 'editor';
-        setKnowledgeDetailHtml(detail, renderWikiDocDetail(null, { editable: true, createMode: true }));
-      } else if (state.wikiEditorMode === 'edit') {
-        state.knowledgeSurface = 'editor';
-        // A RAG hit can be outside the ordinary query or collection. Edit the
-        // explicitly opened document, never a fallback from the filtered list.
-        const selected = tree.docByPath(state.wikiEditingPath);
-        activeSelectedDoc = selected;
-        setKnowledgeDetailHtml(detail, renderWikiDocDetail(selected, { editable: true }));
-      } else if (state.knowledgeSurface === 'reader' && state.wikiSelectedPath) {
-        const selected = specialEditingDoc || tree.docByPath(state.wikiSelectedPath) || selectedWikiDocForTab('wiki', rows);
-        activeSelectedDoc = selected;
-        setKnowledgeDetailHtml(detail, renderWikiDocDetail(selected, { editable: false }));
-        if (selected) utility.innerHTML = renderWikiReaderUtility(selected);
-      } else {
-        state.knowledgeSurface = 'catalog';
-        setKnowledgeDetailHtml(detail, ragSearch?.active() ? ragSearch.render() : catalog.catalog?.(rows) || '');
-        utility.innerHTML = ragSearch?.active() ? '' : catalog.catalogUtility?.() || '';
-      }
+    if (state.wikiEditorMode === 'import') {
+      state.knowledgeSurface = 'editor';
+      setKnowledgeDetailHtml(detail, imports.renderImportPanel());
+    } else if (state.wikiEditorMode === 'create') {
+      state.knowledgeSurface = 'editor';
+      setKnowledgeDetailHtml(detail, renderWikiDocDetail(null, { editable: true, createMode: true }));
+    } else if (state.wikiEditorMode === 'edit') {
+      state.knowledgeSurface = 'editor';
+      // A RAG hit can be outside the ordinary query or collection. Edit the
+      // explicitly opened document, never a fallback from the filtered list.
+      const selected = tree.docByPath(state.wikiEditingPath);
+      activeSelectedDoc = selected;
+      setKnowledgeDetailHtml(detail, renderWikiDocDetail(selected, { editable: true }));
+    } else if (state.knowledgeSurface === 'reader' && state.wikiSelectedPath) {
+      const selected = specialEditingDoc || tree.docByPath(state.wikiSelectedPath) || selectedWikiDocForTab('wiki', rows);
+      activeSelectedDoc = selected;
+      setKnowledgeDetailHtml(detail, renderWikiDocDetail(selected, { editable: false }));
+      if (selected) utility.innerHTML = renderWikiReaderUtility(selected);
+    } else {
+      state.knowledgeSurface = 'catalog';
+      setKnowledgeDetailHtml(detail, ragSearch?.active() ? ragSearch.render() : catalog.catalog?.(rows) || '');
+      utility.innerHTML = ragSearch?.active() ? '' : catalog.catalogUtility?.() || '';
     }
 
     if (utility.innerHTML.trim()) {
@@ -1482,24 +1196,12 @@ function createKnowledgeView(dependencies: any = {}) {
     }
   }
 
-  function renderAddDataChangeSetReviews() {
-    const ids = state.knowledgeAddData?.changeSetIds || [];
-    return ids.map((id) => {
-      const changeSet = review.findChangeSet?.(id);
-      return changeSet
-        ? review.renderChangeSetReview?.(changeSet, { sourcePath: changeSet.sourcePath || '' }) || ''
-        : '';
-    }).join('');
-  }
-
   function renderAddDataWorkspace() {
     const host = document.getElementById('knowledgeAddDataLayer');
     if (!host) return;
     host.innerHTML = addData.renderWorkspace?.({
-      existingSources: tree.filteredRawDocs?.() || [],
       importStatusHtml: imports.renderImportStatusHtml?.(imports.currentImportJob?.()) || '',
       kbStatusHtml: imports.renderKbZipStatusHtml?.(imports.currentKbImportJob?.()) || '',
-      reviewHtml: renderAddDataChangeSetReviews()
     }) || '';
   }
 

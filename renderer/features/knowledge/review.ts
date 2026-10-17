@@ -140,22 +140,6 @@ function createKnowledgeReview(dependencies: any = {}) {
     };
   }
 
-  function resetToRawSourceDetail(rawPath) {
-    const path = String(rawPath || '').trim();
-    state.knowledgeTab = 'raw';
-    if (path) state.wikiSelectedPath = path;
-    state.wikiEditorMode = 'view';
-    state.wikiEditingPath = '';
-    state.wikiCreateDraft = null;
-    if (path && state.wikiMaterializedDocs && typeof state.wikiMaterializedDocs === 'object') {
-      delete state.wikiMaterializedDocs[path];
-    }
-    if (path && state.wikiMaterializeStreamDrafts && typeof state.wikiMaterializeStreamDrafts === 'object') {
-      delete state.wikiMaterializeStreamDrafts[path];
-    }
-    if (isStackMode()) setMobilePane('detail');
-  }
-
   function renderWikiChangeSetPreview(host) {
     if (!host) return;
     const review = host.closest('[data-wiki-change-set-review]');
@@ -450,21 +434,7 @@ function createKnowledgeReview(dependencies: any = {}) {
       : renderWikiLegacyChangeSetReview(changeSet, options);
   }
 
-  function collectMaterializedDoc(rawPath) {
-    const host = Array.from(document.querySelectorAll('[data-wiki-materialized-doc]'))
-      .find((node) => String(node.dataset.wikiMaterializedDoc || '') === String(rawPath || ''));
-    if (!host) return null;
-    const bodyEditor = host.querySelector('[data-wiki-materialized-body]');
-    return {
-      targetPath: host.querySelector('.wiki-materialize-target')?.value?.trim() || '',
-      title: host.querySelector('.wiki-materialize-title')?.value?.trim() || '',
-      type: host.querySelector('.wiki-materialize-type')?.value?.trim() || '',
-      category: host.querySelector('.wiki-materialize-category')?.value?.trim() || '',
-      summary: host.querySelector('.wiki-materialize-summary')?.value || '',
-      tags: parseTags(host.querySelector('.wiki-materialize-tags')?.value || ''),
-      bodyMarkdown: bodyEditor?.value || ''
-    };
-  }
+
 
   function findWikiChangeSet(changeSetId) {
     const id = String(changeSetId || '').trim();
@@ -508,10 +478,8 @@ function createKnowledgeReview(dependencies: any = {}) {
     normalizeChangeSet: normalizeWikiChangeSet,
     rememberChangeSet: rememberWikiChangeSet,
     hydrateCurrentDocs: hydrateWikiChangeSetCurrentDocs,
-    resetToRawSourceDetail,
     renderChangeSetPreview: renderWikiChangeSetPreview,
     renderChangeSetReview: renderWikiChangeSetReview,
-    collectMaterializedDoc,
     findChangeSet: findWikiChangeSet,
     collectChangeSetDraft: collectWikiChangeSetDraft,
     hasDirtyDrafts: reviewState.hasDirtyMaterializeDrafts,

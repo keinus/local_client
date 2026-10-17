@@ -162,15 +162,16 @@ async function main() {
     assert.equal(session.draft.extraction.source.requestedUrl,url('/redirect'));
     assert.equal(hash(readBlob(root,service.db,session.original.blobId)),hash(pdf),'original PDF byte-preserved');
     const originalBody = session.draft.body;
-    session = service.saveSource({sessionId:session.id,expectedRevision:session.revision,acceptExtraction:true,organization:'wiki_draft'});
+    session = service.prepareImportSnapshot({sessionId:session.id,expectedRevision:session.revision,acceptExtraction:true,organization:'wiki_draft'});
     session = await service.plan({sessionId:session.id,expectedRevision:session.revision,mode:'structure',granularity:'fine'},{});
     session = service.review({sessionId:session.id}); assert.equal(session.coverage.valid,true);
     assert.equal(session.draft.items.map((item) => item.body).join(''),originalBody,'split retains every text/figure block');
     const receipt = service.apply({requestId:id(),sessionId:session.id,expectedDraftRevision:session.draft.draftRevision,expectedPlanRevision:session.draft.planRevision,
       expectedSnapshotDigest:session.draft.snapshotDigest,includedItemIds:session.draft.items.map((item) => item.id),reviewDigest:session.coverage.digest});
     assert.ok(receipt.wikiIds.length);
-    const source = service.db.prepare("SELECT * FROM wiki_docs WHERE layer='raw'").get();
-    assert.equal(source.source_uri,url('/redirect'));
+    assert.equal(session.sourceDocId,null);
+    const snapshot = service.db.prepare('SELECT extraction_json FROM wiki_source_snapshots WHERE id=?').get(session.snapshotId);
+    assert.equal(JSON.parse(snapshot.extraction_json).source.requestedUrl,url('/redirect'));
     assert.equal(service.listAssets({}).length,4);
     const zipPath = path.join(root,'pdf-backup.zip');
     await wiki.exportKbZip(root,{zipPath},config);
@@ -178,7 +179,8 @@ async function main() {
     await wiki.importKbZip(restoredRoot,{zipPath},config);
     const restoredDb = wiki.knowledgeStoreInternals.openWikiDb(restoredRoot,config);
     assert.equal(hash(readBlob(restoredRoot,restoredDb,session.original.blobId)),hash(pdf));
-    assert.equal(restoredDb.prepare("SELECT source_uri FROM wiki_docs WHERE layer='raw'").get().source_uri,url('/redirect'));
+    assert.equal(restoredDb.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE layer='raw'").get().n,0);
+    assert.equal(JSON.parse(restoredDb.prepare('SELECT extraction_json FROM wiki_source_snapshots').get().extraction_json).source.requestedUrl,url('/redirect'));
     const restoredImages = restoredDb.prepare("SELECT * FROM wiki_blob_objects WHERE detected_mime='image/png'").all();
     assert.equal(restoredImages.length,4);
     for (const image of restoredImages) {

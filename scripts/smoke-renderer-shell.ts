@@ -599,7 +599,8 @@ async function checkNavigationBehavior() {
   const wikiIndex = sidebarSummary.innerHTML.indexOf('Wiki');
   const jobsIndex = sidebarSummary.innerHTML.indexOf('Jobs');
   assert(upstreamIndex >= 0 && upstreamIndex < wikiIndex && wikiIndex < jobsIndex, 'sidebar metric order changed');
-  assert(sidebarSummary.innerHTML.includes('3 raw sources'), 'sidebar raw count changed');
+  assert(sidebarSummary.innerHTML.includes('저장된 문서'), 'sidebar Wiki metric must describe saved documents');
+  assert(!sidebarSummary.innerHTML.includes('raw sources'), 'sidebar must not advertise retired Source management');
 
   calls.length = 0;
   navigation.showBootstrapWarning(' bridge ', 'danger');

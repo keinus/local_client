@@ -70,7 +70,7 @@ async function main() {
   });
   assert(registry.toolSpecs().some((tool) => tool.function?.name === 'wiki_get_doc'), 'wiki_get_doc spec missing');
   assert(registry.toolSpecs().some((tool) => tool.function?.name === 'wiki_search_chunks'), 'wiki_search_chunks spec missing');
-  assert(registry.toolSpecs().some((tool) => tool.function?.name === 'raw_search_sources'), 'raw_search_sources spec missing');
+  assert(!registry.toolSpecs().some((tool) => tool.function?.name === 'raw_search_sources'), 'retired raw search must not be advertised');
   await expectReject(registry.execute('wiki_get_doc', { path: '../secret.md' }), 'invalid_wiki_path');
   await expectReject(registry.execute('wiki_get_doc', { path: 'raw/validation-target.md' }), 'invalid_wiki_path');
   await expectReject(registry.execute('unknown_tool', {}), 'unknown_tool');
@@ -87,9 +87,7 @@ async function main() {
   );
   const rag = await registry.execute('rag_retrieve', { query: 'validation target raw evidence', topK: 5 });
   assert(rag.results.every((row) => row.layer !== 'raw'), 'rag_retrieve should not return raw evidence by default');
-  const raw = await registry.execute('raw_search_sources', { query: 'validation target raw evidence', limit: 3 });
-  assert(raw.results.some((row) => row.path === 'raw/validation-target.md'), 'raw_search_sources should expose raw source evidence');
-  assert(raw.results.every((row) => row.not_approved_for_answer === true), 'raw_search_sources should mark raw evidence as not approved');
+  await expectReject(registry.execute('raw_search_sources', {query:'validation target'}), 'unknown_tool');
   const chunks = await registry.execute('wiki_search_chunks', { query: 'chunk retrieval target phrase', limit: 3 });
   assert(chunks.results.some((row) => /^(wch_[a-f0-9]{24}|wiki\/.+#chunk-\d+)$/i.test(String(row.chunk_id || ''))),
     'wiki_search_chunks should return readable chunk ids');
@@ -97,7 +95,7 @@ async function main() {
   assert(chunk.chunk.path === 'wiki/concepts/validation-target.md', 'wiki_read_chunk should read selected chunk');
   const neighbors = await registry.execute('wiki_read_neighbors', { chunkId: chunks.results[0].chunk_id, before: 1, after: 1 });
   assert(Array.isArray(neighbors.neighbors) && neighbors.neighbors.length >= 1, 'wiki_read_neighbors should return adjacent chunks');
-  console.log(JSON.stringify({ ok: true, results: search.results.length, chunks: chunks.results.length, raw: raw.results.length }));
+  console.log(JSON.stringify({ ok: true, results: search.results.length, chunks: chunks.results.length, retiredRawTool: true }));
 }
 
 main().catch((err) => {

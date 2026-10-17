@@ -19,7 +19,7 @@ async function checkEditorSaveSequence(service, root, config, runtime) {
   const api = {
     knowledgeListImports:async()=>service.list(),
     knowledgeCreateWikiDraft:async(input)=>service.createWikiDraft(input),
-    knowledgeSaveSource:async(input)=>service.saveSource(input),
+    knowledgePrepareImportSnapshot:async(input)=>service.prepareImportSnapshot(input),
     knowledgePlan:async(input)=>{if(providerFails)throw new Error('knowledge_llm_not_configured');return service.plan(input,runtime);},
     knowledgeReview:async(input)=>service.review(input),
     knowledgeGetImport:async(input)=>service.get(input),
@@ -93,7 +93,8 @@ async function main() {
     const png = await require('sharp')({create:{width:8,height:6,channels:3,background:'#447799'}}).png().toBuffer();
     const html = '<h1>가져온 안내</h1><p>절차와 예제를 보존합니다.</p><img alt="구성도" src="data:image/png;base64,' + png.toString('base64') + '"><p>구성도 설명입니다.</p>';
     const file = path.join(root,'input.html'); fs.writeFileSync(file,html);
-    let session = service.create({requestId:id(),title:'가져온 안내',wikiOnly:true,collectionPath:'wiki',capture:{file,name:'input.html',kind:'html',size:Buffer.byteLength(html)},attachments:[]});
+    let session = service.create({requestId:id(),title:'가져온 안내',wikiOnly:false,collectionPath:'wiki',capture:{file,name:'input.html',kind:'html',size:Buffer.byteLength(html)},attachments:[]});
+    assert.equal(session.wikiOnly,true,'new imports ignore retired raw mode even when explicitly requested');
     session = await service.extract({sessionId:session.id});
     session = service.patchInput({sessionId:session.id,expectedRevision:session.revision,title:'편집한 안내',body:session.draft.body+'\n사용자 추가 내용',tags:['안내']});
     const sessionId = session.id;
@@ -101,8 +102,9 @@ async function main() {
     service = await createImportService(root,config,{parseDocument});
     session = service.get({sessionId});
     assert.match(session.draft.body,/사용자 추가 내용/,'input edits survive a restart');
-    session = service.saveSource({sessionId,expectedRevision:session.revision,acceptExtraction:true});
+    session = service.prepareImportSnapshot({sessionId,expectedRevision:session.revision,acceptExtraction:true,organization:'source_only'});
     assert.equal(session.sourceDocId,null,'preparing an import does not create a Source');
+    assert.equal(session.state,'paused','retired source-only option must not bypass Wiki authoring');
     session = await service.plan({sessionId,expectedRevision:session.revision,mode:'auto',imageMode:'off',instructions:'예제를 유지해줘'},runtime);
     session = service.review({sessionId});
     assert(instructionSeen,'the optional editing request reaches the LLM');
@@ -126,7 +128,7 @@ async function main() {
 
     // Handwritten input uses the same source-free draft/save pipeline, without any LLM.
     let direct = service.createWikiDraft({requestId:id(),title:'직접 작성',bodyMarkdown:'# 직접 작성\n\n검색할 본문'});
-    direct = service.saveSource({sessionId:direct.id,expectedRevision:direct.revision,acceptExtraction:true});
+    direct = service.prepareImportSnapshot({sessionId:direct.id,expectedRevision:direct.revision,acceptExtraction:true});
     direct = await service.plan({sessionId:direct.id,expectedRevision:direct.revision,mode:'structure',imageMode:'off'},{});
     direct = service.review({sessionId:direct.id});
     const directReceipt = service.apply(receiptInput(direct));
@@ -136,7 +138,7 @@ async function main() {
 
     imageDoc = wiki.updateWikiDoc(root,imageDoc.id,{type:'source_summary',category:'운영',sortOrder:7},config);
     let editing = service.createWikiDraft({requestId:id(),title:imageDoc.title,bodyMarkdown:imageDoc.body_markdown+'\n추가 편집',docId:imageDoc.id,expectedRevision:imageDoc.revision,collectionPath:'wiki'});
-    editing = service.saveSource({sessionId:editing.id,expectedRevision:editing.revision,acceptExtraction:true});
+    editing = service.prepareImportSnapshot({sessionId:editing.id,expectedRevision:editing.revision,acceptExtraction:true});
     editing = await service.plan({sessionId:editing.id,expectedRevision:editing.revision,mode:'structure',imageMode:'off'},{});
     editing = service.review({sessionId:editing.id});
     const editReceipt = service.apply(receiptInput(editing));
@@ -158,7 +160,7 @@ async function main() {
       'Wiki-only attachments remain accessible after backup and restore');
 
     let conflict = service.createWikiDraft({requestId:id(),title:'수정 충돌',bodyMarkdown:'초안',docId:existing.id,expectedRevision:existing.revision,collectionPath:'wiki'});
-    conflict = service.saveSource({sessionId:conflict.id,expectedRevision:conflict.revision,acceptExtraction:true});
+    conflict = service.prepareImportSnapshot({sessionId:conflict.id,expectedRevision:conflict.revision,acceptExtraction:true});
     conflict = await service.plan({sessionId:conflict.id,expectedRevision:conflict.revision,mode:'structure',imageMode:'off'},{});
     conflict = service.review({sessionId:conflict.id});
     wiki.updateWikiDoc(root,existing.id,{bodyMarkdown:'다른 창의 수정'},config);

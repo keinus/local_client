@@ -265,7 +265,7 @@ function createAgenticToolRegistry(options: any = {}) {
   for (const [name, tool] of Object.entries(tools)) {
     const item: any = tool || {};
     const canonicalToolset = item.toolset || (
-      name.startsWith('wiki_') || name === 'rag_retrieve' || name === 'raw_search_sources' ? 'rag'
+      name.startsWith('wiki_') || name === 'rag_retrieve' ? 'rag'
         : name === 'conversation_context' ? 'conversation'
           : name === 'memory' || name.startsWith('memory_') ? 'memory'
             : ['session_search', 'session_read'].includes(name) ? 'session_search'

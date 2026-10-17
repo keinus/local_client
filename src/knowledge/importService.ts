@@ -119,7 +119,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
   }
   function create(input) {
     fence();
-    const targetCollection = collectionPath(input.collectionPath || (input.wikiOnly ? 'wiki' : ''));
+    const targetCollection = collectionPath(input.collectionPath || 'wiki');
     if (!input.capture || !Array.isArray(input.attachments || [])) fail('knowledge_capture_required');
     const members = [input.capture, ...(input.attachments || []).map((a) => a.capture)];
     if (members.length > LIMITS.images + 1) fail('knowledge_image_count_limit');
@@ -133,7 +133,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
     const attachments = (input.attachments || []).map((a, index) => ({key: boundedText(String(a.key || ''), 2048, 'image_key'), ...metadata[index + 1]}));
     const captureWarnings: any[] = Array.isArray(input.captureWarnings) ? [...new Set(input.captureWarnings)] : [];
     if (captureWarnings.some((code) => !['clipboard_image_positions_unknown','clipboard_rtf_not_supported','clipboard_native_unavailable'].includes(code))) fail('knowledge_invalid_capture_warning');
-    const data = {title, root: metadata[0], attachments, captureWarnings, ...(input.wikiOnly === true ? {wikiOnly:true} : {}), ...(targetCollection ? {collectionPath:targetCollection} : {})};
+    const data = {title, root: metadata[0], attachments, captureWarnings, wikiOnly:true, ...(targetCollection ? {collectionPath:targetCollection} : {})};
     if (!['pdf','docx','html','text','image'].includes(data.root.kind) ||
         attachments.some((attachment) => attachment.kind !== 'image' && !(attachment.kind === 'rtf' && attachment.key === 'clipboard-rtf') &&
           !(attachment.kind === 'text' && attachment.key === 'clipboard-text')) ||
@@ -183,6 +183,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
       return publicSession(sessionId);
     });
   }
+  // Internal compatibility adapter for pre-Wiki-workspace records; never exposed over IPC.
   function createFromSource(input) {
     fence();
     const targetCollection = collectionPath(input.collectionPath);
@@ -352,7 +353,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
       return publicSession(session.id);
     });
   }
-  function saveSource(input) {
+  function prepareImportSnapshot(input) {
     const session = row(input.sessionId);
     if (session.snapshot_id) return publicSession(session.id);
     revision(session.revision, input.expectedRevision);
@@ -360,6 +361,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
     const draft = json(session.draft_json);
     if ((draft.extraction.unresolved.length || draft.extraction.warnings.length) && input.acceptExtraction !== true) fail('knowledge_extraction_confirmation_required');
     const data = json(session.input_json);
+    // Only persisted legacy sessions lack wikiOnly. New sessions always prepare a snapshot without a raw document.
     const wikiOnly = data.wikiOnly === true;
     const body = wikiOnly && input.bodyMarkdown != null ? boundedText(input.bodyMarkdown,LIMITS.textBytes,'draft_body') : draft.body;
     if (body!==draft.body) {
@@ -783,7 +785,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
     return {ok: true};
   }
   return {
-    create, createWikiDraft, createFromSource, extract, resolveImage, patchInput, saveSource, plan, review, recheck, reviewHistory, patchDraft, apply, cancel, resume, discard, sourcePreview, updateAsset,
+    create, createWikiDraft, legacy: {createFromSource}, extract, resolveImage, patchInput, prepareImportSnapshot, plan, review, recheck, reviewHistory, patchDraft, apply, cancel, resume, discard, sourcePreview, updateAsset,
     get: (input) => publicSession(input.sessionId,true,input.progressOnly === true),
     list: () => db.prepare("SELECT id FROM wiki_import_sessions WHERE state!='discarded' ORDER BY updated_at DESC LIMIT 100").all().map((value) => {
       const session = publicSession(value.id,false,true); delete session.draft; return session;

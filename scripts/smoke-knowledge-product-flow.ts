@@ -33,7 +33,7 @@ async function createProductFixture(root) {
       return new Response(JSON.stringify({choices:[{message:{content:JSON.stringify(value)},finish_reason:'stop'}]}));
     }};
   let session=service.createWikiDraft({requestId:id(),title:'지식 운영 가이드',bodyMarkdown:original,collectionPath:'wiki'});
-  session=service.saveSource({sessionId:session.id,expectedRevision:session.revision,acceptExtraction:true});
+  session=service.prepareImportSnapshot({sessionId:session.id,expectedRevision:session.revision,acceptExtraction:true});
   await service.plan({sessionId:session.id,expectedRevision:session.revision,mode:'auto'},runtime);
   session=service.review({sessionId:session.id});
   return {service,session,runtime,requests,control};
@@ -112,7 +112,7 @@ async function main() {
     assert.equal(service.get({sessionId:parent.id}).state,'failed');
     assert.deepEqual(service.get({sessionId:parent.id}).draft,failedDraft,'recovery creates a separate editable draft');
     let mergeSession=service.createWikiDraft({requestId:id(),title:'합친 Wiki 검수',bodyMarkdown:original,collectionPath:'wiki'});
-    mergeSession=service.saveSource({sessionId:mergeSession.id,expectedRevision:mergeSession.revision,acceptExtraction:true});
+    mergeSession=service.prepareImportSnapshot({sessionId:mergeSession.id,expectedRevision:mergeSession.revision,acceptExtraction:true});
     await service.plan({sessionId:mergeSession.id,expectedRevision:mergeSession.revision,mode:'auto'},runtime);
     mergeSession=service.review({sessionId:mergeSession.id});
     const mergedId=mergeSession.draft.items[0].id;

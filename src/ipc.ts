@@ -145,10 +145,6 @@ const {
   deleteWikiFolder,
   listWikiDocs,
   getWikiDoc,
-  addRawSource,
-  replaceRawSource,
-  suggestSplit,
-  materializeRawSourceWithLlm,
   draftWikiEditWithLlm,
   createWikiChangeSet,
   listWikiChangeSets,
@@ -1027,7 +1023,7 @@ function registerIpc({
   const jobs = createJobManager();
   const activeWorkerByJobId = new Map();
   const activeChatRequestById = new Map();
-  const activeWikiMaterializeByStreamRequestId = new Map();
+
   function publishDesktopAgenticEvent(envelope) {
     const windows = typeof BrowserWindow?.getAllWindows === 'function'
       ? BrowserWindow.getAllWindows()
@@ -3402,175 +3398,6 @@ function registerIpc({
     return deleteWikiDocs(dataRoot, { paths }, getAppliedConfig());
   });
 
-  ipcMain.handle('wiki:add-raw-source', async (_event, payload) => {
-    const p = asObject(payload);
-    ensureWikiInitialized();
-    return addRawSource(dataRoot, {
-      title: asString(p, 'title', '', 512).trim(),
-      path: asString(p, 'path', '', 1024).trim(),
-      sourceUri: asString(p, 'sourceUri', '', 4096).trim() || asString(p, 'source_uri', '', 4096).trim(),
-      summary: asString(p, 'summary', '', 4096),
-      bodyMarkdown: asString(p, 'bodyMarkdown', '', 2 * 1024 * 1024) || asString(p, 'text', '', 2 * 1024 * 1024),
-      tags: asStringArray(p, 'tags', 32, 128) || []
-    }, getAppliedConfig());
-  });
-
-  ipcMain.handle('wiki:replace-raw-source', async (_event, payload) => {
-    const p = asObject(payload);
-    const sourcePath = asString(p, 'path', '', 1024).trim();
-    if (!sourcePath) throw new Error('source_path_required');
-    ensureWikiInitialized();
-    const input: any = {
-      path: sourcePath,
-      title: asString(p, 'title', '', 512).trim(),
-      sourceUri: asString(p, 'sourceUri', '', 4096).trim() || asString(p, 'source_uri', '', 4096).trim(),
-      summary: asString(p, 'summary', '', 4096),
-      bodyMarkdown: asString(p, 'bodyMarkdown', '', 2 * 1024 * 1024) || asString(p, 'text', '', 2 * 1024 * 1024),
-      tags: asStringArray(p, 'tags', 32, 128) || [],
-      editOrigin: asString(p, 'editOrigin', '', 64).trim() || asString(p, 'edit_origin', '', 64).trim() || 'human',
-      changeSummary: asString(p, 'changeSummary', '', 1024).trim() || asString(p, 'change_summary', '', 1024).trim() || 'source revision'
-    };
-    if (hasPayloadKey(p, 'expectedSourceRevision') || hasPayloadKey(p, 'expected_source_revision')) {
-      input.expectedSourceRevision = hasPayloadKey(p, 'expectedSourceRevision')
-        ? asPositiveInt(p, 'expectedSourceRevision', 1, 1000000)
-        : asPositiveInt(p, 'expected_source_revision', 1, 1000000);
-    }
-    if (hasPayloadKey(p, 'baseContentHash') || hasPayloadKey(p, 'base_content_hash')) {
-      input.baseContentHash = asString(p, 'baseContentHash', '', 128).trim() || asString(p, 'base_content_hash', '', 128).trim();
-    }
-    return replaceRawSource(dataRoot, input, getAppliedConfig());
-  });
-
-  ipcMain.handle('wiki:suggest-split', async (_event, payload) => {
-    const p = asObject(payload);
-    return suggestSplit({
-      bodyMarkdown: asString(p, 'bodyMarkdown', '', 2 * 1024 * 1024) || asString(p, 'text', '', 2 * 1024 * 1024)
-    });
-  });
-
-  ipcMain.handle('wiki:materialize-raw-source', async (event, payload) => {
-    const p = asObject(payload);
-    const rawDocId = asString(p, 'rawDocId', '', 1024).trim() || asString(p, 'path', '', 1024).trim();
-    const streamRequestId = asString(p, 'streamRequestId', '', 128).trim();
-    if (!rawDocId) throw new Error('raw_doc_id_required');
-    ensureWikiInitialized();
-    const controller = new AbortController();
-    const requestState = {
-      controller,
-      rawDocId,
-      senderId: event.sender.id
-    };
-    if (streamRequestId) {
-      if (activeWikiMaterializeByStreamRequestId.has(streamRequestId)) {
-        throw new Error('wiki_materialize_request_already_active');
-      }
-      activeWikiMaterializeByStreamRequestId.set(streamRequestId, requestState);
-    }
-    const upstreamConfig = {
-      ...buildRagWorkerUpstreamConfig(),
-      signal: controller.signal,
-      onDelta: streamRequestId
-        ? (delta) => {
-            if (controller.signal.aborted) return;
-            event.sender.send('wiki:materialize-stream', {
-              streamRequestId,
-              path: rawDocId,
-              ...asObject(delta)
-            });
-          }
-        : undefined
-    };
-    try {
-      const out = await materializeRawSourceWithLlm(dataRoot, { ...p, rawDocId }, getAppliedConfig(), upstreamConfig);
-      if (controller.signal.aborted) {
-        const abortErr: any = new Error(String(controller.signal.reason || 'renderer_canceled'));
-        abortErr.name = 'AbortError';
-        throw abortErr;
-      }
-      if (streamRequestId) event.sender.send('wiki:materialize-stream', { streamRequestId, path: rawDocId, done: true });
-      return out;
-    } catch (err) {
-      const canceled = controller.signal.aborted || err?.name === 'AbortError';
-      const cancelReason = canceled
-        ? String(controller.signal.reason || err?.message || 'renderer_canceled').trim() || 'renderer_canceled'
-        : '';
-      if (streamRequestId) {
-        if (canceled) {
-          event.sender.send('wiki:materialize-stream', {
-            streamRequestId,
-            path: rawDocId,
-            canceled: true,
-            reason: cancelReason,
-            done: true
-          });
-        } else {
-          event.sender.send('wiki:materialize-stream', {
-            streamRequestId,
-            path: rawDocId,
-            error: String(err?.message || err || 'materialize_failed'),
-            done: true
-          });
-        }
-      }
-      if (canceled) {
-        const abortErr: any = new Error(`wiki_materialize_canceled:${cancelReason}`);
-        abortErr.name = 'AbortError';
-        abortErr.code = 'wiki_materialize_canceled';
-        throw abortErr;
-      }
-      throw err;
-    } finally {
-      if (
-        streamRequestId &&
-        activeWikiMaterializeByStreamRequestId.get(streamRequestId) === requestState
-      ) {
-        activeWikiMaterializeByStreamRequestId.delete(streamRequestId);
-      }
-    }
-  });
-
-  ipcMain.handle('wiki:cancel-materialize', async (event, payload) => {
-    const p = asObject(payload);
-    const streamRequestId = asString(p, 'streamRequestId', '', 128).trim();
-    if (!streamRequestId) {
-      return {
-        ok: false,
-        canceled: false,
-        reason: 'stream_request_id_required'
-      };
-    }
-    const requestState = activeWikiMaterializeByStreamRequestId.get(streamRequestId);
-    if (!requestState) {
-      return {
-        ok: false,
-        canceled: false,
-        streamRequestId,
-        reason: 'not_active'
-      };
-    }
-    if (requestState.senderId !== event.sender.id) {
-      return {
-        ok: false,
-        canceled: false,
-        streamRequestId,
-        reason: 'request_owner_mismatch'
-      };
-    }
-    const alreadyCanceled = requestState.controller.signal.aborted;
-    if (!alreadyCanceled) {
-      const reason = asString(p, 'reason', 'renderer_canceled', 128).trim() || 'renderer_canceled';
-      requestState.controller.abort(reason);
-    }
-    return {
-      ok: true,
-      canceled: true,
-      alreadyCanceled,
-      streamRequestId,
-      path: requestState.rawDocId,
-      reason: String(requestState.controller.signal.reason || 'renderer_canceled')
-    };
-  });
-
   ipcMain.handle('wiki:draft-edit-with-llm', async (event, payload) => {
     const p = asObject(payload);
     const docPath = asString(p, 'path', '', 1024).trim() || asString(p, 'id', '', 1024).trim();
@@ -4199,9 +4026,6 @@ function registerIpc({
           readerCancels.push(Promise.resolve(state.reader.cancel(abortReason)).catch(() => {}));
         }
       }
-      for (const state of activeWikiMaterializeByStreamRequestId.values()) {
-        state?.controller?.abort?.(abortReason);
-      }
 
       let canceledJobs = 0;
       for (const job of jobs.listJobs(500)) {
@@ -4221,7 +4045,7 @@ function registerIpc({
         ok: true,
         canceledJobs,
         canceledWorkers: workers.length,
-        canceledRequests: activeChatRequestById.size + activeDesktopAgenticCount + activeWikiMaterializeByStreamRequestId.size
+        canceledRequests: activeChatRequestById.size + activeDesktopAgenticCount
       };
     })();
     return ipcShutdownPromise;

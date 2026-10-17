@@ -97,7 +97,7 @@ async function main() {
       attachments: [{key: 'clipboard-rtf', capture: attachment}]});
     session = await service.extract({sessionId: session.id});
     const source = session.draft.body;
-    session = service.saveSource({sessionId: session.id, expectedRevision: session.revision, organization: 'wiki_draft'});
+    session = service.prepareImportSnapshot({sessionId: session.id, expectedRevision: session.revision, organization: 'wiki_draft'});
     const badRuntime = {baseUrl: 'http://127.0.0.1:1', model: 'knowledge-test-model', fetchImpl: async () => new Response(JSON.stringify({
       choices: [{message: {role: 'assistant', content: JSON.stringify({schemaVersion: 1, windowId: 'w0', sections: [{title: '잘못된 분할', summary: '', tags: [], startBlockId: 'invented', endBlockId: 'invented'}]})}, finish_reason: 'stop'}]
     }), {headers: {'content-type': 'application/json'}})};

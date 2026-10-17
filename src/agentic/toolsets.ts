@@ -9,7 +9,7 @@ const TOOLSETS = {
   rag: {
     name: 'rag',
     description: 'Local Wiki/RAG retrieval tools.',
-    tools: ['rag_retrieve', 'rag_retrieve_page', 'wiki_search', 'wiki_search_docs', 'wiki_search_chunks', 'wiki_read_chunk', 'wiki_read_neighbors', 'wiki_get_doc', 'raw_search_sources']
+    tools: ['rag_retrieve', 'rag_retrieve_page', 'wiki_search', 'wiki_search_docs', 'wiki_search_chunks', 'wiki_read_chunk', 'wiki_read_neighbors', 'wiki_get_doc']
   },
   conversation: {
     name: 'conversation',

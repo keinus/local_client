@@ -9,7 +9,7 @@ function assert(cond, message) {
 }
 
 function legacyWikiDependencies(source) {
-  const allowedKnowledgeModules = new Set(['./knowledge/assetStore', './knowledge/kbArchiveV3']);
+  const allowedKnowledgeModules = new Set(['./knowledge/assetStore', './knowledge/kbArchiveV3', './knowledge/archivePreview']);
   return literalRelativeRequires('src/wikiStore.ts', source)
     .filter((request) => /^\.\/(?:doc|code|kb|knowledge)/.test(request) && !allowedKnowledgeModules.has(request));
 }
@@ -37,10 +37,6 @@ function main() {
     'wiki:create-doc',
     'wiki:update-doc',
     'wiki:delete-doc',
-    'wiki:add-raw-source',
-    'wiki:replace-raw-source',
-    'wiki:suggest-split',
-    'wiki:materialize-raw-source',
     'wiki:list-change-sets',
     'wiki:get-change-set',
     'wiki:apply-change-set',
@@ -64,10 +60,6 @@ function main() {
     'wikiCreateDoc',
     'wikiUpdateDoc',
     'wikiDeleteDoc',
-    'wikiAddRawSource',
-    'wikiReplaceRawSource',
-    'wikiSuggestSplit',
-    'wikiMaterializeRawSource',
     'wikiListChangeSets',
     'wikiGetChangeSet',
     'wikiApplyChangeSet',
@@ -133,9 +125,10 @@ function main() {
   const tabDefsEnd = knowledgeIndexText.indexOf('const KNOWLEDGE_TABS', tabDefsStart);
   assert(tabDefsStart >= 0 && tabDefsEnd > tabDefsStart, 'Knowledge tab ownership missing');
   const knowledgeTabDefsText = knowledgeIndexText.slice(tabDefsStart, tabDefsEnd);
-  ['wiki', 'raw'].forEach((tab) => {
+  ['wiki'].forEach((tab) => {
     assert(knowledgeTabDefsText.includes(`id: '${tab}'`), `Knowledge UI missing ${tab} tab definition`);
   });
+  assert(!knowledgeTabDefsText.includes("id: 'raw'"), 'retired Source tab must not be defined');
   assert(knowledgeViewText.includes('data-knowledge-tab="${escAttr(tab.id)}"'), 'Knowledge UI should render configured tabs');
   assert(!knowledgeTabDefsText.includes("id: 'lint'") && !knowledgeViewText.includes('data-knowledge-tab="lint"'), 'Knowledge UI should not expose lint tab');
   assert(!knowledgeTabDefsText.includes("id: 'drafts'") && !knowledgeViewText.includes('data-knowledge-tab="drafts"'), 'Knowledge UI should not expose draft tab');

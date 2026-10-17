@@ -33,6 +33,10 @@ async function main() {
   const invokes = collect(/ipcRenderer\.invoke\('([^']+)'/g, preloadText);
 
   const handleSet = new Set(handles);
+  for (const channel of ['wiki:suggest-split','wiki:add-raw-source','wiki:replace-raw-source','wiki:materialize-raw-source','wiki:cancel-materialize','knowledge:create-from-source','knowledge:save-source']) {
+    assert(!handleSet.has(channel) && !invokes.includes(channel), 'retired Source IPC is still exposed: ' + channel);
+  }
+  assert(handleSet.has('knowledge:prepare-import-snapshot') && invokes.includes('knowledge:prepare-import-snapshot'), 'snapshot preparation must be wired end to end');
   const duplicates = handles.filter((v, i) => handles.indexOf(v) !== i);
   assert(duplicates.length === 0, `duplicate ipc handlers: ${[...new Set(duplicates)].join(', ')}`);
 

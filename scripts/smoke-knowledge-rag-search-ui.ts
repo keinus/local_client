@@ -3,6 +3,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const electronPath = require('electron');
+const { seedLegacyRawDocs } = require('./knowledge-legacy-fixture');
 const { loadRuntimeConfig, saveRuntimeConfig } = require('../src/config');
 const { assert, findFreePort, createIsolatedElectronEnv, waitForDebugger, pickPageTarget, CdpClient } = require('./cdp-smoke-utils');
 const { waitForReady, setViewport, stopElectron, cleanupPortableDir } = require('./smoke-knowledge-living-catalog-ui');
@@ -24,6 +25,7 @@ async function waitFor(client, expression) {
 }
 async function main() {
   const isolated = await createIsolatedElectronEnv('local-rag-knowledge-living-catalog-rag-search-');
+  seedLegacyRawDocs(isolated.dataRoot, [{"path":"raw/rag.md","title":"제외할 원본","bodyMarkdown":"# ragfixture"}]);
   const config = loadRuntimeConfig(isolated.dataRoot);
   Object.assign(config.wiki, { annEnabled: false, semanticSearchEnabled: false, embeddingProvider: 'disabled', searchSyncMode: 'manual' });
   Object.assign(config.rag, { docTopKDefault: 20, mcpSearchEnabled: false });
@@ -60,7 +62,6 @@ async function main() {
         title: (i === 0 ? 'uniqueordinary ' : '') + 'RAG 검색 검증 문서 ' + i, type: 'concept', managementMode: 'human_curated',
         bodyMarkdown: '# 검색 근거 ' + i + '\\n\\nragfixture 검색 근거를 확인합니다. ' + (i === 0 ? 'uniqueordinary' : '')
       });
-      await window.appApi.wikiAddRawSource({ path: 'raw/rag.md', title: '제외할 원본', bodyMarkdown: '# ragfixture' });
       const result = await window.appApi.wikiRebuildSearchIndex({});
       if (!result.ok) throw new Error('fixture index rebuild failed');
     })()`);

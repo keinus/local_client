@@ -66,10 +66,6 @@ function createKnowledgeController({
     canDeleteDoc: canDeleteWikiDoc
   } = tree;
   const {
-    sourceDraftIsDirty: wikiSourceDraftIsDirty,
-    sourceEditorValue: wikiSourceEditorValue,
-    sourceDraftState: wikiSourceDraftState,
-    clearSourceDraft: clearWikiSourceDraft,
     clearEditorMode: clearWikiEditorMode,
     clearEditorBaseline: clearWikiEditorBaseline,
     isStackMode: isKnowledgeStackMode,
@@ -82,7 +78,6 @@ function createKnowledgeController({
     normalizeChangeSet: normalizeWikiChangeSet,
     rememberChangeSet: rememberWikiChangeSet,
     hydrateCurrentDocs: hydrateWikiChangeSetCurrentDocs,
-    resetToRawSourceDetail,
     findChangeSet: findWikiChangeSet,
     collectChangeSetDraft: collectWikiChangeSetDraft,
     includedItemIds: includedWikiChangeSetItemIds,
@@ -92,7 +87,6 @@ function createKnowledgeController({
     isSingleMaterializeChangeSet,
     activeMaterializedDocForRaw,
     activeMaterializeStreamForRaw,
-    collectMaterializedDoc
   } = review;
   const {
     renderWorkbench: renderKnowledgeWorkbench,
@@ -308,7 +302,6 @@ function createKnowledgeController({
         query: wikiFilterSearchQuery(layerValue),
         searchScope: layerValue === 'wiki' ? state.wikiSearchScope : 'all',
         category: layerValue === 'wiki' ? state.wikiCategoryFilter : '',
-        sourceFilter: layerValue === 'wiki' ? state.wikiSourceFilter : '',
         sortMode: layerValue === 'wiki' ? (state.wikiSortMode === 'collection' ? 'sidebar' : state.wikiSortMode) : 'updated',
         sortDirection: layerValue === 'wiki' ? state.knowledgeCatalogSortDirection : '',
         parentPath: layerValue === 'wiki' && state.knowledgeNavKey === 'collection' ? state.knowledgeActiveCollectionPath : '',
@@ -414,60 +407,6 @@ function createKnowledgeController({
     } catch {
       return [];
     }
-  }
-
-  function wikiDirectCreateDraftFromSource(raw) {
-    const linkedPath = String(Array.isArray(raw?.linked_wiki_paths) ? raw.linked_wiki_paths.find(Boolean) || '' : '').trim();
-    const linkedWiki = linkedPath ? wikiDocByPath(linkedPath) : null;
-    const explicitTitle = String(raw?.title || '').trim();
-    const title = explicitTitle || String(linkedWiki?.title || wikiSourceDisplayTitle(raw) || 'Source Wiki');
-    const slug = slugifyClient(title || raw?.path || 'source');
-    const rawPath = String(raw?.path || '').trim();
-    const body = String(raw?.body_markdown || raw?.bodyMarkdown || '').trim();
-    return {
-      layer: 'wiki',
-      type: linkedWiki?.type || 'source_summary',
-      category: linkedWiki?.category || 'source_summary',
-      sort_order: linkedWiki?.sort_order || nextWikiSortOrderForCategory('source_summary'),
-      path: linkedPath || `wiki/sources/${slug}.md`,
-      title,
-      summary: String(raw?.summary || title || '').trim(),
-      tags: Array.isArray(raw?.tags) ? raw.tags : [],
-      body_markdown: [
-        `# ${title}`,
-        '',
-        rawPath ? `Source: [[${rawPath}|${title}]]` : '',
-        '',
-        body
-      ].filter((part) => String(part || '').trim()).join('\n'),
-      revision: 1
-    };
-  }
-
-  function wikiDirectSourceProvenance(raw, draft) {
-    const rawPath = String(raw?.path || '').trim();
-    const sourceRevision = Number(raw?.source_revision || raw?.sourceRevision || 1);
-    const sourceHash = String(raw?.content_hash || raw?.contentHash || '');
-    const rawBody = String(raw?.body_markdown || raw?.bodyMarkdown || '');
-    const quote = rawBody.slice(0, 280);
-    const claimId = `claim-${slugifyClient(rawPath || draft?.title || 'source')}-summary`;
-    const claimText = String(raw?.summary || draft?.summary || draft?.title || 'Source summary').trim();
-    return {
-      claims: [{ claimId, text: claimText, type: 'summary', confidence: 1, status: 'active' }],
-      evidence: [{
-        claimId,
-        evidenceId: `evidence-${slugifyClient(rawPath || draft?.title || 'source')}-${sourceRevision}`,
-        sourcePath: rawPath,
-        sourceRevision,
-        sourceHash,
-        locator: 'body',
-        quoteOffset: 0,
-        quoteLength: quote.length,
-        quote,
-        confidence: 1
-      }],
-      sourceLinks: [{ sourcePath: rawPath, sourceRevision, sourceHash, linkType: 'source' }]
-    };
   }
 
   function expandedWikiTreePaths(layer) {
@@ -648,7 +587,6 @@ function createKnowledgeController({
     if (message.includes('materialize_selected_items_coverage_incomplete')) return '선택 해제한 Wiki에만 존재하는 원본 정보가 있어 적용할 수 없습니다. 해당 Wiki를 다시 포함하세요.';
     if (message.includes('wiki_materialize_omissions_unreviewed')) return '원본 제외 후보를 모두 확인하고 승인해야 변경을 적용할 수 있습니다.';
     if (message.includes('wiki_change_set_conflict') || message.includes('materialized_doc_conflict')) return 'Wiki가 초안 생성 후 변경되었습니다. 최신 내용을 불러와 변경 초안을 다시 검토하세요.';
-    if (message.includes('raw_source_conflict')) return 'Source가 편집을 시작한 뒤 다른 작업에서 변경되었습니다. 최신 Source를 다시 불러온 뒤 수정 내용을 합쳐주세요.';
     if (message.includes('wiki_update_conflict')) return 'Wiki가 편집을 시작한 뒤 다른 작업에서 변경되었습니다. 최신 revision을 다시 연 뒤 수정 내용을 합쳐주세요.';
     if (message.includes('wiki_revision_conflict')) return '문서가 revision 목록을 연 뒤 변경되었습니다. 최신 문서를 불러온 다음 다시 복원하세요.';
     return `오류: ${message}`;
@@ -662,145 +600,6 @@ function createKnowledgeController({
     if (oldPath !== String(doc.path)) delete docDetailCache()[oldPath];
     cacheWikiDocDetail(doc);
     return doc;
-  }
-
-  async function saveWikiRawSourceEditor(rawPath, options = {}) {
-    const key = String(rawPath || '').trim();
-    const doc = wikiDocByPath(key);
-    if (!doc || doc.layer !== 'raw') throw new Error('저장할 Source를 찾을 수 없습니다.');
-    if (!wikiSourceDraftIsDirty(key) && !options.force) return doc;
-    const bodyMarkdown = Object.prototype.hasOwnProperty.call(options, 'bodyMarkdown')
-      ? String(options.bodyMarkdown || '')
-      : wikiSourceEditorValue(key);
-    const draftUpdatedAt = Number(wikiSourceDraftState(key)?.updatedAt || 0);
-    const out = await knowledgeAppApi().wikiReplaceRawSource({
-      path: key,
-      title: Object.prototype.hasOwnProperty.call(options, 'title') ? options.title : doc.title || wikiSourceDisplayTitle(doc),
-      summary: Object.prototype.hasOwnProperty.call(options, 'summary') ? options.summary : doc.summary || '',
-      tags: Object.prototype.hasOwnProperty.call(options, 'tags') ? options.tags : Array.isArray(doc.tags) ? doc.tags : [],
-      bodyMarkdown,
-      expectedSourceRevision: Number(doc.source_revision || doc.sourceRevision || 1),
-      baseContentHash: String(doc.content_hash || doc.contentHash || ''),
-      editOrigin: options.editOrigin || 'human',
-      changeSummary: options.changeSummary || 'source editor save'
-    });
-    if (out?.status === 'split_required') throw new Error('원본이 너무 큽니다. 본문을 나눠서 저장하세요.');
-    const responseDoc = out?.document && typeof out.document === 'object'
-      ? out.document
-      : out?.doc && typeof out.doc === 'object'
-        ? out.doc
-        : { ...out, body_markdown: bodyMarkdown };
-    let savedDoc = { ...doc, ...responseDoc };
-    const savedPath = String(savedDoc?.path || out?.path || key).trim() || key;
-    savedDoc.path = savedPath;
-    if (typeof knowledgeAppApi()?.wikiGetDoc === 'function') {
-      try {
-        const refreshed = await knowledgeAppApi().wikiGetDoc({ path: savedPath });
-        if (refreshed) savedDoc = { ...savedDoc, ...refreshed };
-      } catch {
-        // Preserve the saved row plus the pre-save relationship metadata until the next refresh.
-      }
-    }
-    mergeWikiDocIntoState(savedDoc, key);
-    const latestDraft = wikiSourceDraftState(key);
-    if (latestDraft && Number(latestDraft.updatedAt || 0) !== draftUpdatedAt) {
-      state.wikiSourceDrafts = {
-        ...(state.wikiSourceDrafts || {}),
-        [savedPath]: {
-          ...latestDraft,
-          baseline: bodyMarkdown,
-          dirty: String(latestDraft.value || '') !== bodyMarkdown
-        }
-      };
-      if (savedPath !== key) clearWikiSourceDraft(key);
-    } else {
-      clearWikiSourceDraft(key);
-      if (savedPath !== key) clearWikiSourceDraft(savedPath);
-    }
-    state.wikiSelectedPath = savedPath;
-    return savedDoc;
-  }
-
-  async function materializeWikiRawSource(rawPath) {
-    const originalPath = String(rawPath || '').trim();
-    if (!originalPath || state.wikiMaterializingPath) return null;
-    let docPath = originalPath;
-    try {
-      if (wikiSourceDraftIsDirty(originalPath)) {
-        showIngestNotice('Source 편집본을 저장한 뒤 Wiki 변경 초안을 만듭니다.', 'warning');
-        const saved = await saveWikiRawSourceEditor(originalPath);
-        docPath = String(saved?.path || originalPath);
-      }
-      resetToRawSourceDetail(docPath);
-      if (callbacks.generateSourceWiki && knowledgeAppApi().wikiGetDoc) {
-        const source = await knowledgeAppApi().wikiGetDoc({id:docPath});
-        if (source?.id) return await callbacks.generateSourceWiki(source);
-      }
-      const streamRequestId = `wiki-materialize-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-      state.wikiMaterializingPath = docPath;
-      state.wikiMaterializeStreamRequestId = streamRequestId;
-      state.wikiMaterializeStreamDrafts = {
-        ...(state.wikiMaterializeStreamDrafts || {}),
-        [docPath]: { streamRequestId, startedAt: Date.now() }
-      };
-      showIngestNotice('기본 설정으로 Wiki를 생성 중입니다. 생성 후 원본 반영 검사를 자동으로 수행합니다.', 'warning');
-      renderKnowledgeWorkbench();
-      const out = await knowledgeAppApi().wikiMaterializeRawSource({ path: docPath, streamRequestId });
-      setInfo('ingestResult', out);
-      const normalizedChangeSet = rememberWikiChangeSet(out);
-      if (normalizedChangeSet) await hydrateWikiChangeSetCurrentDocs(normalizedChangeSet);
-      if (out?.document || Array.isArray(out?.documents) || normalizedChangeSet) {
-        state.wikiMaterializedDocs = { ...(state.wikiMaterializedDocs || {}), [docPath]: out };
-        delete state.wikiMaterializeStreamDrafts?.[docPath];
-        const coverage = normalizedChangeSet?.coverage || out?.coverage || {};
-        const coverageCopy = Number(coverage.missingCount || 0) > 0
-          ? ` 원본 누락 가능 항목 ${formatNumber(coverage.missingCount)}개를 확인하세요.`
-          : Number(coverage.omittedCount || 0) > 0
-            ? ` 원본 제외 후보 ${formatNumber(coverage.omittedCount)}개를 확인하세요.`
-            : ' 모든 원본 단위가 Wiki에 보존됐습니다.';
-        showIngestNotice(normalizedChangeSet ? `Wiki 변경 초안이 준비됐습니다.${coverageCopy}` : 'LLM Wiki를 생성했습니다.', 'good');
-      }
-      return out;
-    } catch (err) {
-      const message = String(err?.message || err || '');
-      if (message.includes('wiki_materialize_canceled')) {
-        showIngestNotice('Wiki 생성을 취소했습니다.', 'neutral');
-        setInfo('ingestResult', 'Wiki 생성 취소');
-      } else {
-        showIngestNotice(friendlyWikiErrorMessage(err), 'danger');
-        setInfo('ingestResult', `오류: ${message}`);
-      }
-      return null;
-    } finally {
-      state.wikiMaterializingPath = '';
-      state.wikiMaterializeStreamRequestId = '';
-      delete state.wikiMaterializeStreamDrafts?.[docPath];
-      renderKnowledgeSummary();
-      renderKnowledgeWorkbench();
-    }
-  }
-
-  async function cancelWikiMaterialize() {
-    const streamRequestId = String(state.wikiMaterializeStreamRequestId || '').trim();
-    if (!streamRequestId || typeof knowledgeAppApi()?.wikiCancelMaterialize !== 'function') return;
-    const button = document.querySelector('[data-wiki-cancel-materialize]');
-    if (button) {
-      button.disabled = true;
-      button.textContent = '취소 중…';
-    }
-    try {
-      await knowledgeAppApi().wikiCancelMaterialize({
-        streamRequestId,
-        reason: 'user_canceled'
-      });
-      showIngestNotice('Wiki 생성을 취소하는 중입니다.', 'neutral');
-    } catch (err) {
-      if (button) {
-        button.disabled = false;
-        button.textContent = '취소';
-      }
-      showIngestNotice(`취소 요청에 실패했습니다: ${String(err?.message || err || '')}`, 'danger');
-    }
   }
 
   async function openWikiChangeSet(changeSetId) {
@@ -826,7 +625,7 @@ function createKnowledgeController({
         ...(state.wikiMaterializedDocs || {}),
         [sourcePath]: { changeSet, documents: changeSet.items, document: changeSet.items[0] }
       };
-      state.knowledgeTab = 'raw';
+      state.knowledgeTab = 'wiki';
       state.wikiSelectedPath = sourcePath;
     } else {
       const targetPath = changeSet.items[0]?.targetPath || '';
@@ -837,6 +636,7 @@ function createKnowledgeController({
       state.knowledgeTab = 'wiki';
       state.wikiSelectedPath = targetPath;
     }
+    state.knowledgeSurface = 'reader';
     clearWikiEditorMode();
     if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
     renderKnowledgeWorkbench();
@@ -903,9 +703,7 @@ function createKnowledgeController({
           .map((item) => String(item.targetPath || '').trim())
           .filter(Boolean));
       }
-      if (state.knowledgeAddData?.changeSetIds?.includes(changeSet.id)) {
-        addData.rememberChangeSetResult(changeSet.id, 'applied', appliedPaths);
-      }
+
       state.wikiChangeSets = (state.wikiChangeSets || []).filter((row) => String(row?.id || '') !== String(changeSet.id));
       Object.keys(state.wikiMaterializedDocs || {}).forEach((key) => {
         if (normalizeWikiChangeSet(state.wikiMaterializedDocs[key])?.id === changeSet.id) delete state.wikiMaterializedDocs[key];
@@ -937,9 +735,7 @@ function createKnowledgeController({
     if (!window.confirm('이 Wiki 변경 초안 전체를 거절할까요?')) return;
     await runWikiAction(async () => {
       const out = await knowledgeAppApi().wikiRejectChangeSet({ changeSetId: changeSet.id });
-      if (state.knowledgeAddData?.changeSetIds?.includes(changeSet.id)) {
-        addData.rememberChangeSetResult(changeSet.id, 'rejected', []);
-      }
+
       state.wikiChangeSets = (state.wikiChangeSets || []).filter((row) => String(row?.id || '') !== String(changeSet.id));
       Object.keys(state.wikiMaterializedDocs || {}).forEach((key) => {
         if (normalizeWikiChangeSet(state.wikiMaterializedDocs[key])?.id === changeSet.id) delete state.wikiMaterializedDocs[key];
@@ -954,7 +750,7 @@ function createKnowledgeController({
 
   async function draftWikiEditWithLlm(docPath) {
     const pathValue = String(docPath || '').trim();
-    const instruction = window.prompt('이 Wiki를 어떻게 수정할까요?\n현재 Wiki와 연결 Source를 함께 읽고 변경 초안을 만듭니다.', 'Source의 최신 내용에 맞게 정확성과 구조를 개선해줘.');
+    const instruction = window.prompt('이 Wiki를 어떻게 수정할까요?\n현재 Wiki와 기존 출처 정보를 참고해 변경 초안을 만듭니다.', '현재 본문과 출처를 바탕으로 정확성과 구조를 개선해줘.');
     if (!instruction?.trim()) return;
     if (typeof knowledgeAppApi()?.wikiDraftEditWithLlm !== 'function') {
       showIngestNotice('AI Wiki 수정 API를 사용할 수 없습니다.', 'danger');
@@ -962,7 +758,7 @@ function createKnowledgeController({
     }
     await withUiBusy(async () => {
       try {
-        showIngestNotice('기존 Wiki와 Source를 바탕으로 AI 변경 초안을 만들고 있습니다.', 'warning');
+        showIngestNotice('기존 Wiki와 출처 정보를 바탕으로 AI 변경 초안을 만들고 있습니다.', 'warning');
         const out = await knowledgeAppApi().wikiDraftEditWithLlm({ path: pathValue, instruction: instruction.trim() });
         const changeSet = rememberWikiChangeSet(out);
         if (!changeSet) throw new Error('AI가 적용 가능한 변경 세트를 반환하지 않았습니다.');
@@ -999,10 +795,6 @@ function createKnowledgeController({
     }
   }
 
-  function canCancelWikiMaterialize() {
-    return typeof knowledgeAppApi()?.wikiCancelMaterialize === 'function';
-  }
-
   async function synchronizeKnowledgeControllerJobs() {
     return syncVectorState();
   }
@@ -1036,7 +828,7 @@ function createKnowledgeController({
         claims: [],
         evidence: []
       });
-      if (out?.status === 'split_required') throw new Error('Wiki 본문이 너무 큽니다. 내용을 나누거나 Source로 추가한 뒤 LLM 정리를 사용하세요.');
+      if (out?.status === 'split_required') throw new Error('Wiki 본문이 너무 큽니다. 내용을 나누거나 새 Wiki 편집기의 정리하기를 사용하세요.');
       // Refresh renders immediately, so the new selection must already exist in the catalog.
       mergeWikiDocIntoState(out);
       state.knowledgeTab = 'wiki';
@@ -1239,29 +1031,13 @@ function createKnowledgeController({
     }
   }
 
-  function startBlankWikiFromAddData() {
-    if (callbacks.openWikiEditor) {addData.close(); renderKnowledgeWorkbench(); void callbacks.openWikiEditor(); return true;}
-    addData.close();
-    state.knowledgeTab = 'wiki';
-    state.knowledgeSurface = 'editor';
-    state.wikiEditorMode = 'create';
-    state.wikiEditingPath = '';
-    state.wikiCreateDraft = null;
-    clearWikiEditorBaseline();
-    setKnowledgeMobilePane('detail');
-    renderKnowledgeWorkbench();
-    return true;
-  }
-
   async function openKnowledgeAddDataResult(path) {
     const value = String(path || '').trim();
     if (!value) return null;
     addData.close();
-    state.knowledgeTab = value.startsWith('raw/') ? 'raw' : 'wiki';
+    state.knowledgeTab = 'wiki';
     state.wikiSelectedPath = value;
-    state.knowledgeNavKey = state.knowledgeTab === 'raw'
-      ? 'source'
-      : state.knowledgeNavKey === 'source' ? 'all' : state.knowledgeNavKey || 'all';
+    state.knowledgeNavKey = state.knowledgeNavKey === 'source' ? 'all' : state.knowledgeNavKey || 'all';
     state.knowledgeSurface = 'reader';
     library.rememberSelection(value, state.knowledgeTab);
     if (state.knowledgeTab === 'wiki') library.rememberRecent?.(value);
@@ -1272,128 +1048,23 @@ function createKnowledgeController({
     return value;
   }
 
-  async function saveAddDataSourceCandidates() {
-    const flow = addData.active();
-    const rows = addData.reviewRows(wikiDocs().filter((row) => row.layer === 'raw'))
-      .filter((row) => row.included && row.status === 'ready');
-    if (!rows.length) throw new Error('저장할 Source가 없습니다.');
-    const sourceCandidates = flow.grouping === 'combined'
-      ? [{
-          title: String(flow.combinedTitle || '').trim(),
-          bodyMarkdown: rows.map((row) => row.bodyMarkdown).join('\n\n---\n\n'),
-          tags: [...new Set(rows.flatMap((row) => row.tags || []))]
-        }]
-      : rows;
-    if (flow.grouping === 'combined' && !sourceCandidates[0].title) {
-      throw new Error('묶음 제목을 입력하세요.');
-    }
-    const savedPaths = [];
-    for (const candidate of sourceCandidates) {
-      const out = await createWikiRawSource({
-        title: candidate.title,
-        summary: '',
-        tags: candidate.tags,
-        bodyMarkdown: candidate.bodyMarkdown,
-        resetQuickDraft: false
-      });
-      if (out?.status === 'split_required') throw new Error('원본이 너무 큽니다. 본문을 나눠서 추가하세요.');
-      if (!out?.path) throw new Error('Source를 저장하지 못했습니다.');
-      savedPaths.push(out.path);
-      flow.resultPaths = [...savedPaths];
-    }
-    return savedPaths;
-  }
-
   async function submitKnowledgeAddData() {
     const flow = addData.active();
-    if (['files', 'paste'].includes(flow.mode) && callbacks.importDocuments) {
-      const rows = addData.reviewRows(wikiDocs().filter((row) => row.layer === 'raw')).filter((row) => row.included && row.status === 'ready');
-      if (!rows.length || flow.grouping === 'combined' && !flow.combinedTitle.trim()) return flow;
-      const documents = flow.grouping === 'combined'
-        ? [{ title: flow.combinedTitle, bodyMarkdown: rows.map((row) => row.bodyMarkdown).join('\n\n---\n\n'), tags: [...new Set(rows.flatMap((row) => row.tags || []))] }]
-        : rows;
-      await callbacks.importDocuments(documents, {organization:flow.organization, start:true});
-      return flow;
-    }
-    addData.markProgress();
-    renderKnowledgeWorkbench();
+    addData.markProgress(); renderKnowledgeWorkbench();
     try {
-      switch (flow.mode) {
-        case 'files':
-        case 'paste': {
-          flow.resultPaths = [];
-          flow.changeSetIds = [];
-          const sourcePaths = await saveAddDataSourceCandidates();
-          if (flow.organization === 'source_only') {
-            addData.markResult({ paths: sourcePaths });
-            state.knowledgeTab = 'raw';
-            state.wikiSelectedPath = sourcePaths[0] || '';
-            break;
-          }
-          for (const rawPath of sourcePaths) {
-            const out = await materializeWikiRawSource(rawPath);
-            const id = String(out?.id || out?.changeSet?.id || out?.change_set?.id || '').trim();
-            if (!id) throw new Error('검토 가능한 Wiki 변경 초안을 만들지 못했습니다.');
-            flow.changeSetIds = [...flow.changeSetIds, id];
-          }
-          addData.goTo('wiki_review');
-          break;
-        }
-        case 'markdown_folder': {
-          const out = await startWikiMarkdownImport();
-          if (!out?.job_id) addData.goTo('organize');
-          else {
-            flow.jobId = String(out.job_id);
-            if (flow.step !== 'result') addData.markProgress();
-          }
-          break;
-        }
-        case 'kb_zip': {
-          const out = await importWikiKbZip();
-          if (!out?.job_id) addData.goTo('select');
-          else {
-            flow.jobId = String(out.job_id);
-            if (flow.step !== 'result') addData.markProgress();
-          }
-          break;
-        }
-        case 'blank_wiki':
-          return startBlankWikiFromAddData();
-      }
-    } catch (err) {
-      const error = String(err?.message || err);
-      if (flow.changeSetIds.length) {
-        addData.goTo('wiki_review');
-        flow.error = error;
-      } else {
-        addData.markResult({ paths: flow.resultPaths, error });
-      }
-    }
-    renderKnowledgeWorkbench();
-    return addData.active();
+      const out = flow.mode === 'markdown_folder' ? await startWikiMarkdownImport() : await importWikiKbZip();
+      if (!out?.job_id) addData.goTo(flow.mode === 'markdown_folder' ? 'organize' : 'select');
+      else {flow.jobId = String(out.job_id); if (flow.step !== 'result') addData.markProgress();}
+    } catch (err) {addData.markResult({paths:flow.resultPaths,error:String(err?.message || err)});}
+    renderKnowledgeWorkbench(); return flow;
   }
 
   async function advanceKnowledgeAddData() {
     const flow = addData.active();
-    if (flow.step === 'select') {
-      if (flow.mode === 'blank_wiki') return startBlankWikiFromAddData();
-      if (flow.mode === 'kb_zip') return submitKnowledgeAddData();
-      if (flow.mode === 'markdown_folder' && !String(state.wikiImportFolderPath || '').trim()) {
-        return selectWikiImportFolder();
-      }
-      addData.goTo(flow.mode === 'markdown_folder' ? 'organize' : 'review');
-    } else if (flow.step === 'review') {
-      const rows = addData.reviewRows(wikiDocs().filter((row) => row.layer === 'raw')).filter((row) => row.included && row.status === 'ready');
-      if (rows.some((row) => row.rich) && callbacks.importDocuments) {
-        await callbacks.importDocuments(rows);
-        return flow;
-      }
-      addData.goTo('organize');
-    } else if (flow.step === 'organize') {
-      return submitKnowledgeAddData();
-    }
-    renderKnowledgeWorkbench();
-    return addData.active();
+    if (flow.mode === 'kb_zip' || flow.step === 'organize') return submitKnowledgeAddData();
+    if (!String(state.wikiImportFolderPath || '').trim()) return selectWikiImportFolder();
+    if (addData.canContinue()) addData.goTo('organize');
+    renderKnowledgeWorkbench(); return flow;
   }
 
   function onMarkdownImportCompleted(paths, error = '', jobId = '') {
@@ -1512,101 +1183,13 @@ function createKnowledgeController({
     }), 'Sidebar 순서를 저장했습니다.');
   }
 
-  async function createWikiRawSource(payload = null) {
-    const input = payload || wikiDetailFormPayload();
-    return runWikiAction(async () => {
-      const out = await knowledgeAppApi().wikiAddRawSource({
-        path: input.path,
-        title: input.title || '',
-        summary: input.summary || '',
-        tags: Array.isArray(input.tags) ? input.tags : parseTags(input.tags || ''),
-        bodyMarkdown: input.bodyMarkdown || ''
-      });
-      if (out?.status === 'split_required') showIngestNotice('원본이 너무 큽니다. 본문을 나눠서 추가하세요.', 'warning');
-      else if (out?.path) {
-        state.wikiSelectedPath = out.path;
-        if (input.resetQuickDraft) {
-          state.wikiRawTitle = '';
-          state.wikiRawTags = '';
-          state.wikiRawSummary = '';
-          state.wikiRawBody = '';
-        } else {
-          clearWikiEditorMode();
-        }
-      }
-      return out;
-    }, (out) => (out?.status === 'split_required' ? '' : 'Raw Source를 추가했습니다.'));
-  }
-
-  async function createWikiChangeSetFromSource(rawPath) {
-    const rawDoc = wikiDocByPath(rawPath);
-    if (!rawDoc || rawDoc.layer !== 'raw') {
-      showIngestNotice('Wiki로 추가할 원본을 찾을 수 없습니다.', 'warning');
-      return null;
-    }
-    return runWikiAction(async () => {
-      if (typeof knowledgeAppApi()?.wikiCreateChangeSet !== 'function') throw new Error('Wiki 변경 세트 API를 사용할 수 없습니다.');
-      const savedRaw = wikiSourceDraftIsDirty(rawPath) ? await saveWikiRawSourceEditor(rawPath) : rawDoc;
-      const raw = await loadWikiDocDetail(savedRaw.path || rawPath).catch(() => null) || savedRaw;
-      if (!String(raw.body_markdown || raw.bodyMarkdown || '').trim()) throw new Error('본문이 비어 있는 Source는 Wiki 변경안으로 만들 수 없습니다.');
-      const draft = wikiDirectCreateDraftFromSource(raw);
-      let existing = wikiDocByPath(draft.path);
-      if (existing?.path && typeof knowledgeAppApi()?.wikiGetDoc === 'function') existing = await loadWikiDocDetail(existing.path).catch(() => existing) || existing;
-      const provenance = wikiDirectSourceProvenance(raw, draft);
-      const out = await knowledgeAppApi().wikiCreateChangeSet({
-        title: existing ? `Source 기반 Wiki 갱신: ${draft.title}` : `Source 기반 Wiki 생성: ${draft.title}`,
-        summary: 'LLM 호출 없이 현재 Source revision으로 만든 검토용 변경안입니다.',
-        sourceRawDocId: raw.id || '',
-        sourcePath: raw.path,
-        sourceRevision: raw.source_revision || raw.sourceRevision || 1,
-        sourceHash: raw.content_hash || raw.contentHash || '',
-        provider: 'manual',
-        instruction: 'Promote the reviewed Source revision into a Wiki change set.',
-        documents: [{
-          targetDocId: existing?.id || '',
-          targetPath: draft.path,
-          changeType: existing ? 'update' : 'create',
-          type: draft.type || wikiTypeFromPath(draft.path),
-          category: draft.category || draft.type || 'source_summary',
-          sortOrder: draft.sort_order,
-          title: draft.title,
-          summary: draft.summary,
-          tags: draft.tags,
-          bodyMarkdown: draft.body_markdown,
-          managementMode: existing ? wikiDocManagementMode(existing) : 'hybrid',
-          claims: provenance.claims,
-          evidence: provenance.evidence,
-          sourceLinks: provenance.sourceLinks
-        }]
-      });
-      const changeSet = rememberWikiChangeSet(out);
-      if (!changeSet) throw new Error('검토 가능한 Wiki 변경 세트를 만들지 못했습니다.');
-      await hydrateWikiChangeSetCurrentDocs(changeSet);
-      resetToRawSourceDetail(raw.path);
-      state.wikiMaterializedDocs = {
-        ...(state.wikiMaterializedDocs || {}),
-        [raw.path]: { changeSet, documents: changeSet.items, document: changeSet.items[0] }
-      };
-      return out;
-    }, 'Source 기반 Wiki 변경안이 준비됐습니다. 차이를 검토한 뒤 적용하세요.');
-  }
-
   async function saveWikiDocument(docPath) {
     return runWikiAction(async () => {
       const doc = wikiDocByPath(docPath);
       const payload = wikiDetailFormPayload();
       let out = null;
-      if (doc?.layer === 'raw') {
-        out = await saveWikiRawSourceEditor(docPath, {
-          force: true,
-          title: payload.title,
-          summary: payload.summary,
-          tags: payload.tags,
-          bodyMarkdown: payload.bodyMarkdown,
-          editOrigin: 'human',
-          changeSummary: 'direct source edit'
-        });
-      } else {
+      if (doc?.layer === 'raw') throw new Error('legacy_source_read_only');
+      {
         const nextPath = payload.path || docPath;
         if (nextPath !== docPath && wikiDocByPath(nextPath)) throw new Error(`이미 존재하는 Wiki path입니다: ${nextPath}`);
         const updatePayload: any = {
@@ -1666,48 +1249,7 @@ function createKnowledgeController({
     }, 'Wiki 항목을 삭제했습니다.');
   }
 
-  async function saveWikiMaterializedDocument(rawPath) {
-    const materialized = activeMaterializedDocForRaw(rawPath);
-    const doc = collectMaterializedDoc(rawPath);
-    if (!doc || !doc.targetPath || !doc.bodyMarkdown) {
-      showIngestNotice('저장할 정리본이 없습니다.', 'warning');
-      return null;
-    }
-    return runWikiAction(async () => {
-      const existing = wikiDocByPath(doc.targetPath);
-      const payload = {
-        path: doc.targetPath,
-        title: doc.title,
-        type: doc.type || wikiTypeFromPath(doc.targetPath),
-        category: doc.category || doc.type || wikiTypeFromPath(doc.targetPath),
-        summary: doc.summary,
-        tags: doc.tags,
-        bodyMarkdown: doc.bodyMarkdown,
-        status: 'active',
-        sourcePath: rawPath,
-        sourceRevision: materialized?.document?.sourceRevision || 1,
-        sourceHash: materialized?.document?.sourceHash || '',
-        managementMode: materialized?.document?.managementMode || materialized?.document?.management_mode || 'llm_managed',
-        editOrigin: 'llm_materialize',
-        changeSummary: 'apply legacy materialized draft',
-        claims: Array.isArray(materialized?.document?.claims) ? materialized.document.claims : [],
-        evidence: Array.isArray(materialized?.document?.evidence) ? materialized.document.evidence : []
-      };
-      let saved = null;
-      if (existing?.layer === 'wiki') {
-        const expectedHash = String(materialized?.document?.baseContentHash || '');
-        if (expectedHash && String(existing.content_hash || '') !== expectedHash) throw new Error(`materialized_doc_conflict:${doc.targetPath}`);
-        saved = await knowledgeAppApi().wikiUpdateDoc(payload);
-      } else {
-        saved = await knowledgeAppApi().wikiCreateDoc({ ...payload, layer: 'wiki' });
-      }
-      delete state.wikiMaterializedDocs?.[rawPath];
-      state.knowledgeTab = 'wiki';
-      state.wikiSelectedPath = saved?.path || doc.targetPath;
-      clearWikiEditorMode();
-      return saved;
-    }, '정리한 내용을 Wiki로 저장했습니다.');
-  }
+
 
   function cancelKnowledgeJob(jobId) {
     return cancelSelectedJob(jobId);
@@ -1861,9 +1403,6 @@ function createKnowledgeController({
     refresh: refreshWikiState,
     refreshStats: refreshKbStats,
     runAction: runWikiAction,
-    saveRawSource: saveWikiRawSourceEditor,
-    materializeRawSource: materializeWikiRawSource,
-    cancelMaterialize: cancelWikiMaterialize,
     openChangeSet: openWikiChangeSet,
     applyChangeSet: applyWikiChangeSet,
     rejectChangeSet: rejectWikiChangeSet,
@@ -1871,7 +1410,6 @@ function createKnowledgeController({
     runLint: runWikiLint,
     handleMaterializeStream: handleWikiMaterializeStream,
     ensureFilterDocs: ensureWikiFilterDocs,
-    canCancelMaterialize: canCancelWikiMaterialize,
     synchronizeJobs: synchronizeKnowledgeControllerJobs,
     moveDocument: moveWikiDocument,
     bulkMoveDocuments: bulkMoveWikiDocuments,
@@ -1882,7 +1420,6 @@ function createKnowledgeController({
     startMarkdownImport: startWikiMarkdownImport,
     advanceAddData: advanceKnowledgeAddData,
     submitAddData: submitKnowledgeAddData,
-    startBlankWikiFromAddData,
     openAddDataResult: openKnowledgeAddDataResult,
     onMarkdownImportCompleted,
     onKbImportCompleted,
@@ -1893,11 +1430,8 @@ function createKnowledgeController({
     reorderDocuments: reorderWikiDocuments,
     reorderOrganizer: reorderKnowledgeOrganizer,
     moveOrganizer: moveKnowledgeOrganizer,
-    createRawSource: createWikiRawSource,
-    createChangeSetFromSource: createWikiChangeSetFromSource,
     saveDocument: saveWikiDocument,
     deleteDocument: deleteWikiDocument,
-    saveMaterializedDocument: saveWikiMaterializedDocument,
     handoffToAssistant,
     cancelJob: cancelKnowledgeJob
   };

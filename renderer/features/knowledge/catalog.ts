@@ -275,7 +275,6 @@ function createKnowledgeCatalog(dependencies: any = {}) {
     const filterActive = Boolean(
       String(state.wikiDocSearch || '').trim()
       || String(state.wikiCategoryFilter || 'all') !== 'all'
-      || String(state.wikiSourceFilter || 'all') !== 'all'
       || String(state.wikiSortMode || 'sidebar') !== 'sidebar'
       || String(state.wikiTagFilter || '').trim()
     );

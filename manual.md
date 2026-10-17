@@ -216,7 +216,7 @@ Citation audit는 다음을 요약합니다.
 
 1. assistant 답변에서 `Wiki에 저장`을 선택합니다.
 2. 제목, Wiki Path, 요약과 렌더링된 `미리보기`를 검토합니다. 본문을 수정하려면 `Markdown` 탭을 선택하고, 수정 후 `미리보기`로 다시 확인합니다.
-3. 답변 citation에서 찾은 raw source 또는 Wiki 연결 후보를 확인하고 필요한 항목만 선택합니다.
+3. 답변 인용에서 찾은 출처 또는 Wiki 연결 후보를 확인하고 필요한 항목만 선택합니다.
 4. 관리 방식(`hybrid`, `human_curated`, `llm_managed`)을 선택합니다.
 5. `검토한 내용으로 Wiki 저장`을 눌러 명시적으로 저장합니다.
 
@@ -239,7 +239,7 @@ Citation audit는 다음을 요약합니다.
 
 ## 3.2 Knowledge
 
-Knowledge에서는 Wiki만 관리합니다. 기존 Wiki의 경로·링크·첨부 자료는 유지되며, 별도의 Source 목록이나 Source 저장 단계는 없습니다. 이전 버전의 보관 자료는 호환성과 백업을 위해 유지됩니다.
+Knowledge에서는 Wiki만 관리합니다. 기존 Wiki의 경로·링크·첨부 자료는 유지되며, 별도의 Source 목록이나 Source 저장 단계는 없습니다. 이전 버전의 보관 자료는 호환성과 백업을 위해 유지됩니다. 구버전 원문 인용을 누르면 공통 인용 보기에서 읽기 전용으로 확인할 수 있습니다.
 
 ### Wiki 읽기와 편집
 
@@ -294,7 +294,7 @@ PDF는 텍스트와 그림 영역을 분리하며 스캔 페이지는 이미지�
 
 `관리 → 이미지 관리`에서 이미지 미리보기, 확대, 원본 내려받기, 사용 문서와 위치를 확인합니다. Wiki의 이미지 설명을 수정하거나 해당 위치의 이미지를 교체·연결 제거할 수 있습니다. 다른 자료를 사용하려면 새 Wiki에서 가져오기를 시작하세요. 한 위치를 바꾸어도 다른 문서의 이미지와 보관된 원문은 유지됩니다.
 
-`미사용 파일 정리`는 살아 있는 문서·초안·원문 스냅샷·진행 중 백업이 참조하는 파일을 보호합니다. 참조가 사라진 파일은 7일 후 휴지통으로 옮기고, 7일 더 보관한 뒤 삭제합니다. 비정상 종료로 남은 임시 파일도 7일 유예 후 정리합니다. Source를 삭제해도 연결된 Wiki의 원문 스냅샷은 남습니다.
+`미사용 파일 정리`는 살아 있는 문서·초안·원문 스냅샷·진행 중 백업이 참조하는 파일을 보호합니다. 참조가 사라진 파일은 7일 후 휴지통으로 옮기고, 7일 더 보관한 뒤 삭제합니다. 비정상 종료로 남은 임시 파일도 7일 유예 후 정리합니다. 구버전 원본과 연결된 Wiki의 스냅샷도 참조가 살아 있는 동안 보호합니다.
 
 새 가져오기 경로의 운영 한도:
 
@@ -347,7 +347,7 @@ Import job은 worker thread에서 실행되고 가져오기 상태 패널에 표
 
 ### KB ZIP export/import
 
-KB 상단의 `관리 → KB ZIP 내보내기`에서 저장 위치를 선택하면 raw source와 Wiki Markdown 지식을 하나의 `.zip` 파일로 저장합니다. 좁은 화면에서는 상단 더보기(···) 아이콘으로 관리 메뉴를 엽니다. ZIP에는 `kb-export.json` manifest와 현재 `raw/**/*.md`, `wiki/**/*.md` 문서가 들어가며 과거 revision 본문은 포함하지 않습니다.
+KB 상단의 `관리 → KB ZIP 내보내기`에서 저장 위치를 선택하면 Wiki 문서와 원문 스냅샷·첨부 자료를 하나의 `.zip` 파일로 저장합니다. 구버전 raw 문서와 출처 연결도 호환성을 위해 포함합니다. 좁은 화면에서는 상단 더보기(···) 아이콘으로 관리 메뉴를 엽니다. ZIP에는 `kb-export.json` manifest와 현재 `raw/**/*.md`, `wiki/**/*.md` 문서가 들어가며 과거 revision 본문은 포함하지 않습니다.
 
 `관리 → 백업 복원`은 manifest가 있는 ZIP만 복원합니다. 파일을 선택하면 추가될 문서와 같은 경로의 기존 문서 수를 먼저 보여 줍니다. 기본 선택은 `기존 문서 유지`(skip)이며 기존 본문, claim, evidence, source link와 revision 메타데이터를 변경하지 않습니다. `백업 내용으로 덮어쓰기`를 선택한 경우에만 기존 문서와 revision/hash 메타데이터를 갱신합니다. 미리보기 후 파일이 바뀌면 다시 선택해야 합니다. Wiki source link와 evidence는 manifest에 기록된 revision/hash provenance를 그대로 복원하므로, export 당시 `갱신 필요`였던 관계가 import만으로 `최신`으로 위조되지 않습니다.
 
@@ -1227,7 +1227,7 @@ Workspace는 history compaction summary를 사용해 payload를 줄이려고 시
 확인할 것:
 
 - Wiki page가 active인지
-- raw source만 넣고 Wiki page로 만들지 않은 상태인지
+- 가져온 자료가 작성 중 초안에만 있고 Wiki로 저장되지 않은 상태인지
 - tag나 category 필터가 걸려 있는지
 - `npm run smoke:wiki-query`
 - semantic vector cutoff가 너무 높은지
@@ -1249,13 +1249,13 @@ Workspace는 history compaction summary를 사용해 payload를 줄이려고 시
 
 current Wiki가 active generation에 모두 반영됐는지 먼저 확인하고 `npm run benchmark:wiki-search-fusion -- --warm-runs 20`으로 품질·지연을 검사합니다. trace의 `graph_ms`가 높으면 graph 확장, `final_rrf_ms`가 높으면 후보 결합, `head_validate_ms`가 높으면 revision 검증, `fetch_ms`가 높으면 matched-chunk 조회를 점검합니다. ANN이 실패한 상태에서는 LanceDB BM25/n-gram/exact/graph만 사용되므로 한국어·영문 의미 검색 품질이 낮아질 수 있습니다.
 
-### raw source가 답변에 안 들어갑니다
+### 가져온 원문이나 작성 중 초안이 답변에 안 들어갑니다
 
-정상 동작입니다. Workspace RAG는 approved Wiki page를 기본 근거로 사용합니다. raw source를 직접 Wiki page로 만들거나 LLM materialize 후 다시 질문하세요.
+Workspace RAG는 저장된 Wiki를 근거로 사용합니다. 새 Wiki 편집기에서 가져온 내용을 확인하거나 `정리하기`로 초안을 만든 뒤 저장하세요. 원문 스냅샷은 내부 검수·복구 데이터이며, 구버전 raw 문서는 출처 확인·백업 호환용으로 보존합니다. 별도의 Source 관리나 승격 단계는 없습니다.
 
 ### `주요 내용에 누락 가능성이 있을 수 있음` 안내가 보입니다
 
-원본 반영 검사가 Raw Source의 블록 또는 정확한 값을 초안 본문에서 찾지 못했다는 검토 안내입니다. 표시된 원본 단위 또는 정확한 값을 원본과 비교한 뒤, 필요하면 초안의 제목·요약·태그·본문을 수정하고 `반영`하세요. 이 coverage 경고는 적용을 막지 않지만, 충돌·빈 본문·안전하지 않은 path·본문 크기 제한 초과는 해결해야 합니다.
+입력 원문과 Wiki 초안의 대조에서 누락·변경·불확실한 내용을 발견했다는 안내입니다. 검수 패널에서 해당 원문과 Wiki를 비교하고 필요하면 수정한 뒤 다시 검수하거나 `Wiki 저장`을 선택하세요. 의미 보존 경고와 구조적 저장 가능 여부는 별개입니다. 충돌·빈 본문·안전하지 않은 경로·본문 크기 제한 초과는 저장 전에 해결해야 합니다.
 
 ### job이 사라졌습니다
 
@@ -1270,7 +1270,7 @@ current Wiki가 active generation에 모두 반영됐는지 먼저 확인하고 
 - 처음에는 BM25와 n-gram 기본 검색만으로 시작합니다.
 - semantic vector는 기본 ON 상태로 유지합니다.
 - 검색 순서가 어색할 때 projection queue, active generation, channel별 timing을 확인하고 품질 benchmark를 실행합니다.
-- raw source는 바로 답변에 쓰지 말고 Wiki page로 정리합니다.
+- 입력 자료는 Wiki 편집기에서 확인·저장한 뒤 답변에 사용합니다.
 - UI 변경 후에는 관련 Playwright/CDP smoke를 우선 실행합니다.
 - 보안 기본값인 Electron sandbox와 context isolation은 약화하지 않습니다.
 

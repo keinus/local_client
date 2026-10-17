@@ -274,7 +274,7 @@ async function main() {
   assert(knowledgeStylesText.includes('color: var(--v3-text);'), 'Knowledge content should use shared slate text');
   // Theme correctness is checked on rendered work surfaces below. The source
   // paper and status indicators intentionally use their own colors.
-  const tabs = ['wiki', 'raw'];
+  const tabs = ['wiki'];
   const tabSwitchBlock = rendererFunctionSource(rendererSources, 'renderWikiTabSwitch');
   assert(tabSwitchBlock.includes('data-knowledge-tab="${escAttr(tab.id)}"'), 'Knowledge tab switch should render configured tabs');
   for (const tab of ['overview', 'graph', 'health', 'query', 'schema', 'index', 'log', 'lint']) {
@@ -283,14 +283,9 @@ async function main() {
   assert(rendererLacks(rendererSources, 'data-knowledge-tab="docs"'), 'legacy docs tab must not be exposed in Knowledge UI');
   assert(rendererLacks(rendererSources, 'data-knowledge-tab="code"'), 'legacy code tab must not be exposed in Knowledge UI');
   const actionOwnerContracts = [
-    ['renderWikiRawToolbar', ['data-wiki-new-raw', 'data-wiki-add-folder']],
-    ['wikiSaveCancelButtonsHtml', ['data-wiki-create-raw', 'data-wiki-save-doc']],
+    ['wikiSaveCancelButtonsHtml', ['data-wiki-create-doc', 'data-wiki-save-doc']],
     ['wikiEditButtonHtml', ['data-wiki-edit-doc']],
     ['wikiDeleteButtonHtml', ['data-wiki-delete-doc']],
-    ['renderWikiDocActionStrip', [
-      'data-wiki-materialize',
-      'data-wiki-direct-page-from-source', 'data-wiki-save-and-materialize'
-    ]],
     ['renderWikiTreeDocActions', ['data-wiki-reorder-doc']],
     ['renderWikiTreeNode', ['data-wiki-toggle-tree']],
     ['renderWikiTreeLeaf', ['data-wiki-select-move-doc']],
@@ -299,7 +294,6 @@ async function main() {
     ['renderWikiFolderMovePanel', ['data-wiki-folder-move-save', 'data-wiki-folder-move-cancel']],
     ['renderWikiFolderDraftPanel', ['data-wiki-folder-draft-save', 'data-wiki-folder-draft-cancel']],
     ['renderWikiMoveControl', ['data-wiki-move-doc-folder']],
-    ['renderMaterializedDocEditor', ['data-wiki-save-materialized-doc']],
     ['renderWikiFreshnessBadge', ['data-wiki-freshness']],
     ['renderWikiManagementBadge', ['data-wiki-management-mode']],
     ['renderWikiMaterializeChangeSetReview', [
@@ -344,7 +338,6 @@ async function main() {
     'wikiInit',
     'wikiListTreeChildren',
     'wikiGetDoc',
-    'wikiAddRawSource',
     'wikiCreateDoc',
     'wikiUpdateDoc',
     'wikiMoveDoc',
@@ -352,9 +345,6 @@ async function main() {
     'wikiBulkMoveDocs',
     'wikiReorderDocs',
     'wikiDeleteDoc',
-    'wikiReplaceRawSource',
-    'wikiMaterializeRawSource',
-    'wikiCreateChangeSet',
     'wikiListChangeSets',
     'wikiGetChangeSet',
     'wikiApplyChangeSet',
@@ -378,7 +368,7 @@ async function main() {
     assert(preloadText.includes(method), `missing preload method ${method}`);
     assert(rendererFilesContaining(rendererSources, `.${method}`).length > 0, `renderer does not use ${method}`);
   }
-  for (const retainedMethod of ['wikiListDocs', 'wikiListFolders']) {
+  for (const retainedMethod of ['wikiListDocs', 'wikiListFolders', 'wikiCreateChangeSet']) {
     assert(preloadText.includes(retainedMethod), `missing retained preload method ${retainedMethod}`);
   }
   assert(knowledgeViewText.includes('renderWikiKnowledgeWorkbench'), 'wiki workbench renderer missing');
@@ -427,12 +417,11 @@ async function main() {
   assert(chatStylesText.includes('--chat-prose-line-height: 1.72'), 'Chat prose should retain readable line spacing');
   assert(markdownViewerText.includes("setProperty('--markdown-prose-max-width'"), 'workspace Markdown prose should receive the shared responsive reading width');
   assert(/@media \(max-width:\s*1024px\)[\s\S]*#view-workspace \.workspace-focused-shell \.workspace-conversation-rail,[\s\S]*position:\s*fixed;/.test(responsiveStylesText), 'compact layouts should convert the conversation rail to an overlay');
-  assert(bindKnowledgeEventsSource.includes("wikiRawSearch: 'wikiRawSearchDraft'")
-      && bindKnowledgeEventsSource.includes("event.target.matches?.('[data-wiki-search-input]')")
+  assert(bindKnowledgeEventsSource.includes("event.target.matches?.('[data-wiki-search-input]')")
       && bindKnowledgeEventsSource.includes("state.wikiDocSearchDraft = event.target.value || '';"),
-    'raw and shared Wiki search inputs should update draft state without applying the filter');
+    'Wiki search inputs should update draft state without applying the filter');
   const wikiSearchSubmitStart = bindKnowledgeEventsSource.indexOf("if (wikiSearchInput && event.key === 'Enter')");
-  const wikiSearchSubmitEnd = bindKnowledgeEventsSource.indexOf("if (event.target.id === 'wikiRawSearch' && event.key === 'Enter')", wikiSearchSubmitStart);
+  const wikiSearchSubmitEnd = bindKnowledgeEventsSource.indexOf("const catalogRow =", wikiSearchSubmitStart);
   assert(wikiSearchSubmitStart >= 0 && wikiSearchSubmitEnd > wikiSearchSubmitStart, 'shared Wiki search Enter handler missing');
   const wikiSearchSubmitBlock = bindKnowledgeEventsSource.slice(wikiSearchSubmitStart, wikiSearchSubmitEnd);
   assert(wikiSearchSubmitBlock.includes('event.isComposing || Number(event.keyCode) === 229'),
@@ -453,7 +442,7 @@ async function main() {
   );
   assert(knowledgeControllerText.includes('loadWikiTreeChildren'), 'wiki tree should load children on demand');
   assert(knowledgeControllerText.includes("loadWikiTreeChildren('wiki', 'wiki'"), 'wiki refresh should load only the wiki root tree');
-  assert(knowledgeControllerText.includes("loadWikiTreeChildren('raw', 'raw'"), 'wiki refresh should load only the raw root tree');
+
   assert(rendererLacks(rendererSources, 'wikiListDocs({ limit: WIKI_LIST_REFRESH_LIMIT, includeBody: false })'), 'wiki refresh must not load every doc at startup');
   assert(rendererLacks(rendererSources, 'wikiListFolders({})'), 'wiki refresh must not scan all folders at startup');
   assert(ipcText.includes('WIKI_LIST_DOCS_LIMIT_MAX = 100000'), 'wiki list IPC should allow large Knowledge trees');
@@ -482,18 +471,18 @@ async function main() {
   assert(knowledgeControllerText.includes('hasMore: fetched.length > pageLimit'), 'wiki filters should track whether more rows are available');
   assert(knowledgeControllerText.includes('loadMoreWikiFilterDocs'), 'wiki filters should support incremental page loading');
   assert(knowledgeTreeText.includes('data-wiki-filter-load-more'), 'wiki filters should render a load-more sentinel row');
-  assert(knowledgeControllerText.includes('sourceFilter: layerValue ==='), 'wiki filters should pass source filters to IPC');
-  assert(knowledgeViewText.includes("if (filterActive) callbacks.ensureFilterDocs('wiki')"), 'wiki filters should trigger on-demand metadata loading');
+  assert(!knowledgeControllerText.includes('sourceFilter:'), 'catalog must not send retired Source filters');
+  assert(knowledgeViewText.includes("filterActive && !state.wikiLibraryLoading) callbacks.ensureFilterDocs('wiki')"), 'wiki filters should trigger on-demand metadata loading');
   assert(
     rendererFunctionSource(rendererSources, 'wikiFilterModeActive')
-      .includes("String(knowledgeState.wikiSortMode || 'sidebar') !== 'sidebar'"),
-    'wiki sort mode should switch to filtered metadata results'
+      .includes('return true;'),
+    'Wiki catalog should always page within its current scope'
   );
   assert(ipcText.includes('WIKI_LIST_DOCS_LIMIT_MAX = 100000'), 'wiki IPC should cap list-docs requests at 100000');
   assert(ipcText.includes("category: asString(p, 'category'"), 'wiki IPC should accept category filters');
   assert(ipcText.includes("sourceFilter: asString(p, 'sourceFilter'"), 'wiki IPC should accept source filters');
   assert(knowledgeViewText.includes("selectedWikiDocForTab('wiki', rows)"), 'wiki render should reuse filtered rows when resolving selected doc');
-  assert(knowledgeViewText.includes("selectedWikiDocForTab('raw', rows)"), 'raw render should reuse filtered rows when resolving selected doc');
+
   assert(rendererLacks(rendererSources, 'function wikiFolderChildDocCount'), 'wiki tree should not recount every folder by scanning wikiDocs');
   assert(knowledgeTreeText.includes('WIKI_TREE_NODE_PAGE_RENDER_LIMIT'), 'wiki tree should cap per-folder leaf rendering for large lists');
   assert(knowledgeTreeText.includes('WIKI_TREE_INITIAL_PAGE_RENDER_LIMIT = 40'), 'wiki tree should keep the initial page compact');
@@ -522,9 +511,9 @@ async function main() {
   assert(knowledgeTreeText.includes('data-wiki-bulk-delete'), 'wiki bulk delete should be exposed from the selection bar');
   assert(knowledgeControllerText.includes('refreshWikiStateAfterDocBulkDelete'), 'wiki bulk delete should avoid a broad refresh path');
   assert(rendererLacks(rendererSources, "return ['wiki', 'index'];"), 'wiki tree should not reserve a generated index page');
-  assert(rendererLacks(rendererSources, ".replace(/^wiki\\//, '')"), 'wiki tree should not split wiki docs into a duplicate sources root');
+  assert(!knowledgeTreeText.includes(".replace(/^wiki\\//, '')"), 'wiki tree should not split wiki docs into a duplicate sources root');
   const navigatorFiltersBlock = rendererFunctionSource(rendererSources, 'renderWikiNavigatorFilters');
-  assert(navigatorFiltersBlock.includes('wikiSourceFilter'), 'wiki source-linked filter missing');
+  assert(!navigatorFiltersBlock.includes('wikiSourceFilter'), 'retired Source filter must not be rendered');
   assert(navigatorFiltersBlock.includes('wikiSearchScope'), 'wiki title/tag search scope missing');
   assert(navigatorFiltersBlock.includes('wikiSortMode'), 'wiki sort mode missing');
   assert(navigatorFiltersBlock.includes('data-wiki-filter-tag'), 'wiki tag filter action missing');
@@ -539,12 +528,11 @@ async function main() {
   assert(!knowledgeStylesText.includes('.wiki-page-markdown-section .markdown-viewer td'), 'Wiki table body should not override the shared Markdown table design');
   assert(markdownStylesText.includes('.markdown-viewer th,') && markdownStylesText.includes('.markdown-viewer td'), 'shared Markdown table design missing');
   assert(knowledgeViewText.includes('wiki-reader-more-actions'), 'secondary Wiki management actions should be grouped');
-  assert(knowledgeViewText.includes('자동 반영되지 않습니다'), 'manual freshness copy missing');
+  assert(knowledgeViewText.includes('읽기 전용으로 유지됩니다'), 'legacy original view must explain read-only compatibility');
   const readerLayoutCss = stylesText.match(/\.wiki-page-detail-layout\s*\{([^}]*)\}/)?.[1] || '';
   assert(!/grid-template-columns:[^;]*repeat\(3/.test(readerLayoutCss), 'reader must not reserve three permanent columns');
   assert(knowledgeViewText.includes('data-wiki-open-source'), 'wiki detail should navigate back to linked source');
-  assert(knowledgeEditorText.includes('data-wiki-open-linked-wiki'), 'source detail should navigate to linked wiki page');
-  assert(knowledgeEditorText.includes('data-wiki-linked-page-select'), 'source detail should provide linked wiki dropdown when multiple wiki pages exist');
+  assert(knowledgeViewText.includes('data-wiki-open-linked-wiki'), 'reader should navigate to related Wiki pages');
   assert(rendererLacks(rendererSources, 'WIKI_PAGE_TEMPLATES'), 'direct wiki templates should be removed');
   assert(rendererLacks(rendererSources, 'renderWikiTemplatePicker'), 'direct wiki create flow should be removed');
   assert(rendererLacks(rendererSources, 'wikiDetailSourcePath'), 'wiki source link selection should not exist outside source flow');
@@ -567,22 +555,13 @@ async function main() {
   for (const clutter of ['wiki-tree-status-row', 'renderWikiFreshnessBadge', 'renderWikiManagementBadge', 'sourceCount', 'wiki-tree-page-badge']) {
     assert(!strictTreeLeafBlock.includes(clutter), `wiki tree row should omit secondary clutter: ${clutter}`);
   }
-  const directDraftBlock = rendererFunctionSource(rendererSources, 'wikiDirectCreateDraftFromSource');
-  assert(directDraftBlock.includes("const explicitTitle = String(raw?.title || '').trim();"), 'direct wiki add should preserve the raw source title entered by the user');
-  assert(directDraftBlock.includes('const title = explicitTitle ||'), 'direct wiki add should prefer the explicit raw title before display fallbacks');
-  const directActionStart = bindKnowledgeEventsSource.indexOf("const wikiDirectPageFromSourceButton = event.target.closest('[data-wiki-direct-page-from-source]')");
-  const directActionEnd = bindKnowledgeEventsSource.indexOf("const wikiEditDocButton = event.target.closest", directActionStart);
-  assert(directActionStart >= 0 && directActionEnd > directActionStart, 'direct Source promotion handler missing');
-  const directActionBlock = rendererFunctionSource(rendererSources, 'createWikiChangeSetFromSource');
-  assert(directActionBlock.includes('wikiCreateChangeSet'), 'direct Source promotion must create a reviewable change set');
-  assert(!directActionBlock.includes('wikiCreateDoc(') && !directActionBlock.includes('wikiUpdateDoc('), 'direct Source promotion must not publish Wiki immediately');
   const readDetailBlock = rendererFunctionSource(rendererSources, 'renderWikiReadDetail');
   assert(!readDetailBlock.includes('renderWikiDocContextPanel(doc)'), 'wiki reader must not keep Source context inline');
   const readerUtilityBlock = rendererFunctionSource(rendererSources, 'renderWikiReaderUtility');
   const knowledgeWorkbenchBlock = rendererFunctionSource(rendererSources, 'renderWikiKnowledgeWorkbench');
   assert(knowledgeWorkbenchBlock.includes('utility.innerHTML = renderWikiReaderUtility(selected)'), 'wiki reader should render context in the utility rail');
-  assert(readerUtilityBlock.includes("tabButton('outline'") && readerUtilityBlock.includes("tabButton('sources'") && readerUtilityBlock.includes("tabButton('related'"), 'wiki reader utility should expose outline, sources, and related Wiki tabs');
-  assert(readerUtilityBlock.includes('knowledge-source-evidence-list'), 'wiki reader utility should retain source evidence');
+  assert(readerUtilityBlock.includes("tabButton('outline'") && readerUtilityBlock.includes("tabButton('related'"), 'wiki reader utility should expose outline and related Wiki tabs');
+  assert(!readerUtilityBlock.includes("tabButton('sources'"), 'retired Source context tab must be absent');
   assert(readDetailBlock.includes('renderWikiReaderBreadcrumb(doc)') && knowledgeViewText.includes('wiki-reader-breadcrumb'), 'wiki read detail should expose the reference document breadcrumb');
   assert(!readDetailBlock.includes('knowledge-markdown-head'), 'wiki read detail should not render a redundant markdown label row');
   assert(!readDetailBlock.includes('wiki-page-command-strip'), 'wiki read detail should not render a standalone management strip');
@@ -663,8 +642,7 @@ async function main() {
   assert(chatMessagesText.includes('modalCard.focus({ preventScroll: true });'), 'citation modal focus should not move the underlying markdown scroll position');
   assert(rendererLacks(rendererSources, "modal.dataset.chatCitationClose = 'backdrop'"), 'citation modal should not close from backdrop clicks');
   assert(rendererLacks(rendererSources, "if (event.key === 'Escape') closeChatCitationModal();"), 'citation modal should not close from Escape');
-  assert(knowledgeEditorText.includes('LLM으로 Wiki 생성'), 'raw source materialize button should be explicitly named');
-  assert(knowledgeControllerText.includes('기본 설정으로 Wiki를 생성 중입니다'), 'raw source materialize should show immediate default-generation progress');
+
   const materializeReviewBlock = rendererFunctionSource(rendererSources, 'renderWikiMaterializeChangeSetReview');
   const legacyCoverageReviewBlock = rendererFunctionSource(rendererSources, 'renderWikiLegacyCoverageReview');
   const legacyChangeSetReviewBlock = rendererFunctionSource(rendererSources, 'renderWikiLegacyChangeSetReview');
@@ -674,10 +652,7 @@ async function main() {
   assert(materializeReviewBlock.includes('data-wiki-change-set-editor="${'), 'materialize review should expose one editable draft');
   assert(materializeReviewBlock.includes('data-wiki-change-set-preview="${'), 'materialize review should render a Markdown preview');
   assert(knowledgeControllerText.includes('collectWikiChangeSetDraft'), 'apply should collect reviewed draft fields');
-  assert(knowledgeControllerText.includes("addData.rememberChangeSetResult(changeSet.id, 'applied', appliedPaths)"), 'data-add apply must preserve applied result paths before cleanup');
-  assert(knowledgeControllerText.includes("addData.rememberChangeSetResult(changeSet.id, 'rejected', [])"), 'data-add reject must preserve a terminal result before cleanup');
-  assert(bindKnowledgeEventsSource.includes('function synchronizeAddDataChangeSetResult()'), 'data-add reviews must synchronize only after every change set is terminal');
-  assert(bindKnowledgeEventsSource.includes("new Set(['applied', 'rejected'])"), 'conflict must remain non-terminal in data-add review');
+
   assert(bindKnowledgeEventsSource.includes('Promise.resolve(applyWikiChangeSet(id)).then(() => {'), 'data-add apply must synchronize after the existing apply promise settles');
   assert(bindKnowledgeEventsSource.includes('Promise.resolve(rejectWikiChangeSet(id)).then(() => {'), 'data-add reject must synchronize after the existing reject promise settles');
   assert(legacyChangeSetReviewBlock.includes('function renderWikiLegacyChangeSetReview'), 'direct, AI, and multi-item sets should retain the legacy review renderer');
@@ -698,19 +673,22 @@ async function main() {
   assert(bindKnowledgeEventsSource.includes('void withUiBusy(async () => {'), 'LLM materialize should use the busy cursor while running');
   assert(rendererFilesContaining(rendererSources, 'savedModelMissing').length > 0, 'Admin model catalog should keep unavailable saved default model visible');
   assert(rendererFilesContaining(rendererSources, '현재 모델 목록에 없습니다').length > 0, 'Admin model catalog should warn when saved default model is unavailable');
-  assert(knowledgeControllerText.includes('materialize_llm_model_not_found'), 'materialize model-not-found errors should get a targeted message');
+
   assert(rendererLacks(rendererSources, 'function renderWikiDocList'), 'unused wiki document list renderer should be removed');
   assert(rendererLacks(rendererSources, 'function wikiSourceListTitle'), 'unused raw source list title helper should be removed');
   const treeLeafBlock = rendererFunctionSource(rendererSources, 'renderWikiTreeLeaf');
   assert(!treeLeafBlock.includes('data-wiki-materialize'), 'raw source materialize button should not appear in the left tree');
   assert(treeLeafBlock.includes('wikiTreeLeafTitle(row)'), 'wiki tree rows should use compact display titles');
   assert(!treeLeafBlock.includes('wikiTreeDisplayPath(row)'), 'wiki tree rows should not render visible path/file metadata');
+  for (const method of ["wikiAddRawSource","wikiReplaceRawSource","wikiSuggestSplit","wikiMaterializeRawSource"]) {
+    assert(!preloadText.includes(method + ':'), 'retired Source bridge must be absent: ' + method);
+    assert(rendererLacks(rendererSources, '.' + method), 'renderer must not call retired Source bridge: ' + method);
+  }
+  for (const action of ['data-wiki-new-raw', 'data-wiki-save-source-body', 'data-wiki-direct-page-from-source', 'data-wiki-materialize']) {
+    assert(rendererLacks(rendererSources, action), 'retired Source action must be absent: ' + action);
+  }
   const sourceActionStripBlock = rendererFunctionSource(rendererSources, 'renderWikiDocActionStrip');
-  assert(sourceActionStripBlock.includes('wiki_link_count'), 'raw source detail should expose whether the source has been added to wiki');
-  assert(sourceActionStripBlock.includes('Wiki 추가됨'), 'raw source detail should show a wiki-added badge');
-  const sourceDirtyUiBlock = rendererFunctionSource(rendererSources, 'syncWikiSourceDirtyUi');
-  assertIncludesAny(sourceDirtyUiBlock, ['저장하고 연결 Wiki 갱신', '저장하고 Wiki 갱신'], 'linked source primary action should save and refresh Wiki');
-  assertIncludesAny(sourceDirtyUiBlock, ['저장하고 Wiki 초안 만들기', '저장하고 Wiki 변경안 만들기'], 'unlinked source primary action should save and create a Wiki draft');
+
   assert(knowledgeViewText.includes('AI로 수정'), 'Wiki detail should expose AI-assisted editing');
   assertIncludesAny(knowledgeViewText, ['직접 편집', '수정'], 'Wiki detail should expose direct editing');
   assert(knowledgeViewText.includes('변경 검토'), 'change sets should be presented as a review step');
@@ -763,32 +741,20 @@ async function main() {
   const messageCardBlock = markdownViewerText.slice(messageCardStart, messageCardEnd);
   assert((messageCardBlock.match(/<CopyButton\s+text=\{copyContent\}/g) || []).length === 1, 'each chat message should expose one copy action');
   const docDetailBlock = rendererFunctionSource(rendererSources, 'renderWikiDocDetail');
-  assert(docDetailBlock.includes("createMode || raw ? '' : renderWikiDocRelations(currentDoc)"), 'raw source detail should not show links/backlinks');
-  assert(docDetailBlock.includes('const showDocMetaFields = !raw || editable || createMode;'), 'raw source read mode should hide db metadata fields');
-  assert(docDetailBlock.includes('raw ? wikiSourceDisplayTitle(currentDoc)'), 'raw source detail should not fall back to path filenames');
+  assert(docDetailBlock.includes("currentDoc.layer === 'raw'"), 'legacy original links must retain a read-only view');
+
   assert(docDetailBlock.includes('renderWikiSourceReadHeader(currentDoc)'), 'raw source title should be emphasized above the body');
-  assert(docDetailBlock.includes('const rawReadLayoutHtml = rawReadMode && !sourceSplit'), 'raw source read mode should have a dedicated layout');
-  assert(docDetailBlock.includes('rawReadMode ? \'\''), 'raw source read mode should not render the generic topbar shell');
-  assert(docDetailBlock.includes('wiki-source-body-content'), 'raw source read body should keep title and body in a stable layout');
+
+  assert(docDetailBlock.includes('wiki-legacy-source-reader'), 'legacy original view must remain available');
   assert(!docDetailBlock.includes("raw ? 'RAW SOURCE'"), 'raw source detail should not show RAW SOURCE top pill');
   assert(!docDetailBlock.includes("raw ? 'SOURCE'"), 'raw source detail should not show SOURCE eyebrow');
-  assertIncludesAny(knowledgeViewText, ['wiki-source-split-editor', 'wiki-change-set-review'], 'raw source materialize flow should expose source and change review');
-  assert(sourceActionStripBlock.includes('wiki-source-command-strip'), 'raw source command strip should not share a row with the source title');
-  assert(knowledgeViewText.includes("const materializing = raw && !createMode && Boolean(currentPath)"), 'raw source create mode should not look like materializing');
-  assertIncludesAny(knowledgeViewText, ['sourceSplit', 'wiki-change-set-review'], 'raw source should show materialize/change-set review state');
-  assert(knowledgeEditorText.includes('function wikiRawSourceLimitChars'), 'raw source editor should read the raw body size limit from config');
-  assert(knowledgeEditorText.includes('state.configSnapshot?.applied?.wiki?.maxRawSourceChars'), 'raw source editor should read the applied raw source limit setting');
-  assert(knowledgeEditorText.includes('function renderWikiRawBodySizeMeter'), 'raw source editor should render the body size meter');
-  assert(bindKnowledgeEventsSource.includes('updateWikiRawBodySizeMeter(event.target);'), 'raw source body size meter should update while typing');
+
+  assert(sourceActionStripBlock.includes("doc.layer === 'raw'"), 'legacy originals must not expose editing actions');
   const docBodyBlock = rendererFunctionSource(rendererSources, 'renderWikiDocBody');
-  assert(docBodyBlock.includes('if (editable)'), 'Source body editing should be explicit');
-  assert(docBodyBlock.includes('id="wikiDetailBody"') && docBodyBlock.includes('${esc(bodyMarkdown)}'), 'Source edit form should expose an escaped body textarea');
-  assert(knowledgeViewText.includes('wiki-raw-detail-card'), 'raw source detail should keep the source scroll surface');
-  assert(knowledgeReviewText.includes('function resetToRawSourceDetail'), 'raw source actions should reset back to the source detail view');
-  assert(knowledgeControllerText.includes('resetToRawSourceDetail(docPath);'), 'LLM materialize should clear stale source action state before starting');
-  assert(knowledgeControllerText.includes('resetToRawSourceDetail(raw.path);'), 'direct wiki change-set flow should return to the refreshed raw source detail view');
-  assert(knowledgeControllerText.includes('wikiCreateChangeSet'), 'direct Source promotion should create a reviewable change set');
-  assert(knowledgeControllerText.includes('expectedSourceRevision'), 'Source saves should use optimistic revision protection');
+  assert(docBodyBlock.includes("doc?.layer !== 'raw'"), 'legacy original body must remain read-only');
+  assert(docBodyBlock.includes('id="wikiDetailBody"') && docBodyBlock.includes('${esc(bodyMarkdown)}'), 'Wiki edit form should expose an escaped body textarea');
+  assert(knowledgeViewText.includes('wiki-legacy-source-reader'), 'raw source detail should keep the source scroll surface');
+
   assert(chatWikiDraftText.includes('sourceRevision: source.sourceRevision || 1'), 'Chat filing should preserve Source revision provenance');
   assert(knowledgeEditorText.includes('function wikiEditorFormIsDirty'), 'Wiki edit forms should protect unsaved metadata and body changes');
   assert(rendererFilesContaining(rendererSources, 'adminWikiIncludeNeedsRefreshInRag').length > 0, 'Admin should expose an explicit stale-Wiki RAG opt-in');
@@ -816,13 +782,9 @@ async function main() {
     assert(markdownStylesText.includes(selector), `shared markdown polish missing: ${selector}`);
     assert(!knowledgeStylesText.includes(`.wiki-page-markdown-section ${selector}`), `wiki markdown should not fork shared styling: ${selector}`);
   }
-  assert(stylesText.includes('.wiki-raw-body-panel'), 'raw source body should use a dedicated full-height panel');
-  assert(stylesText.includes('.wiki-body-size-meter'), 'raw source body should style the size meter under the editor');
-  assert(/\.wiki-raw-body-panel\s*\{[\s\S]*grid-template-rows:\s*auto minmax\(0,\s*1fr\) auto;/.test(stylesText), 'raw source body panel should reserve a bottom row for the size meter');
+
   assert(/\.wiki-source-body-content\s*\{[\s\S]*grid-template-rows:\s*auto auto minmax\(0,\s*1fr\);/.test(stylesText), 'raw source detail should assign the flexible row to the body editor');
-  assert(/\.wiki-navigator-stack,[\s\S]*\.wiki-source-stack[\s\S]*display:\s*flex;[\s\S]*flex-direction:\s*column;/.test(stylesText), 'Knowledge sidebars should use a flexible tree-centered column');
-  assert(stylesText.includes('.wiki-source-stack .wiki-raw-composer'), 'raw source toolbar should use compact sidebar chrome');
-  assert(knowledgeViewText.includes('renderSourceExplorer'), 'raw source search panel should use the compact source explorer');
+
   assert(knowledgeViewText.includes('wiki-explorer-head'), 'wiki navigator should use the integrated explorer header');
   assert(knowledgeViewText.includes('renderWikiExplorer'), 'wiki explorer should be rendered by the compact explorer helper');
   assert(knowledgeViewText.includes('renderWikiSearchResults'), 'Wiki search should replace the explorer tree with direct results');
@@ -832,30 +794,22 @@ async function main() {
   const wikiSearchInputEnd = bindKnowledgeEventsSource.indexOf("host.addEventListener('change'", wikiSearchInputStart);
   const wikiSearchInputBlock = bindKnowledgeEventsSource.slice(wikiSearchInputStart, wikiSearchInputEnd);
   assert(bindKnowledgeEventsSource.includes('restoreKnowledgeInputFocus(searchInputId'), 'Wiki search input should retain its own focus after rerender');
-  assert(knowledgeViewText.includes('renderSourceExplorer'), 'source explorer should be rendered by the compact explorer helper');
+
   assert(knowledgeViewText.includes('knowledge-global-search'), 'Wiki search should use the wide top toolbar');
   assert(knowledgeViewText.includes('wiki-explorer-search-row'), 'Wiki explorer should expose the reference compact search row');
   assert(/\.wiki-explorer \.wiki-navigator-tree-section\s*\{[\s\S]*flex:\s*1 1 auto;/.test(stylesText), 'wiki navigator should give its true path tree the flexible height');
   assert(/\.knowledge-utility-drawer\s*\{[\s\S]*flex:\s*0 0 auto;/.test(stylesText), 'Knowledge utilities should stay collapsed outside the tree scroll surface');
   assert(stylesText.includes('.knowledge-global-search input'), 'wiki structure search should use the wide global search slot');
   const knowledgeWorkbenchSource = rendererFunctionSource(rendererSources, 'renderWikiKnowledgeWorkbench');
-  const rawWorkbenchStart = knowledgeWorkbenchSource.indexOf("if (state.knowledgeTab === 'raw')");
-  const rawWorkbenchEnd = knowledgeWorkbenchSource.indexOf('\n    } else {', rawWorkbenchStart);
-  assert(rawWorkbenchStart >= 0 && rawWorkbenchEnd > rawWorkbenchStart, 'raw Knowledge workbench block missing');
-  const rawWorkbenchBlock = knowledgeWorkbenchSource.slice(rawWorkbenchStart, rawWorkbenchEnd);
-  assert(!rawWorkbenchBlock.includes('renderKbZipPanel()'), 'raw portability actions must leave the permanent explorer');
-  const wikiWorkbenchStart = rawWorkbenchEnd;
-  const wikiWorkbenchEnd = knowledgeWorkbenchSource.indexOf('const stageBody', wikiWorkbenchStart);
-  assert(wikiWorkbenchEnd > wikiWorkbenchStart, 'wiki Knowledge workbench block missing');
-  const wikiWorkbenchBlock = knowledgeWorkbenchSource.slice(wikiWorkbenchStart, wikiWorkbenchEnd);
-  assert(!wikiWorkbenchBlock.includes('renderKbZipPanel()'), 'wiki portability actions must leave the permanent explorer');
+  assert(!knowledgeWorkbenchSource.includes("state.knowledgeTab === 'raw'"), 'retired Source workbench must not be reachable');
+  assert(!knowledgeWorkbenchSource.includes('renderKbZipPanel()'), 'portability actions must leave the permanent explorer');
   const kbPanelBlock = rendererFunctionSource(rendererSources, 'renderKbZipPanel');
   assert(kbPanelBlock.includes('kb-portability-panel'), 'portability panel should use compact portability styling');
   assert(!kbPanelBlock.includes('<h3>KB ZIP</h3>'), 'portability panel should not show a KB ZIP heading');
   assert(!kbPanelBlock.includes('>KB ZIP '), 'portability panel buttons should not repeat KB ZIP copy');
   assert(materializeReviewBlock.includes('data-wiki-change-set-editor="${'), 'materialize output should expose one editable Wiki document');
   assert(materializeReviewBlock.includes('data-wiki-change-set-preview="${'), 'materialize review should expose the Markdown preview host');
-  assert(knowledgeControllerText.includes('wikiDirectCreateDraftFromSource'), 'raw source should support direct Wiki page creation without LLM');
+
   assert(materializeReviewBlock.includes("'반영'"), 'single materialize review should expose the 반영 action');
   assert(legacyChangeSetReviewBlock.includes("'변경 적용'"), 'legacy change-set review should expose the 변경 적용 action');
   assert(materializeReviewBlock.includes('data-wiki-reject-change-set="${'), 'single materialize review should expose reject');
@@ -960,7 +914,7 @@ async function main() {
   assert(!ipcText.includes("return startManagedInlineJob({\n      kind: 'wiki_search_rebuild'"), 'Search rebuild job must not use inline job execution');
   assert(rendererLacks(rendererSources, 'data-knowledge-' + 'analysis-run'), 'removed batch analysis controls should not be rendered');
   assert(rendererLacks(rendererSources, 'startKnowledgeAnalysisFromKnowledge'), 'removed batch analysis starter should not remain in renderer');
-  assert(knowledgeControllerText.includes("out?.status === 'split_required' ? '' : 'Raw Source를 추가했습니다.'"), 'split-required raw add must not show success copy');
+
   assert(rendererLacks(rendererSources, 'knowledgeDocSearch'), 'legacy document search state must not remain in Knowledge UI');
   assert(rendererLacks(rendererSources, 'knowledgeCodeSearch'), 'legacy code search state must not remain in Knowledge UI');
   assert(rendererLacks(rendererSources, 'selectedCodeKind'), 'legacy code selection state must not remain');
@@ -973,7 +927,9 @@ async function main() {
   assert(rendererFilesContaining(rendererSources, /function renderKnowledgeWorkbench\(\) \{[\s\S]*data-doc-source-uri[\s\S]*function renderKnowledgeModal/).length === 0, 'legacy doc workbench fallback still reachable');
   assert(rendererFilesContaining(rendererSources, /function renderKnowledgeModal\(\) \{[\s\S]*(data-doc-create|data-code-create)[\s\S]*function renderOpsSummary/).length === 0, 'legacy add document/code modal still reachable');
   const actionCount = actionOwnerContracts.reduce((total, [, actions]) => total + actions.length, 0);
-  const surfaces = await checkKnowledgeSurfaces();
+  const surfaces = process.argv.includes('--static-only')
+    ? { skipped: true, reason: 'static-only; rendered surfaces require a separate UI run' }
+    : await checkKnowledgeSurfaces();
   console.log(JSON.stringify({ ok: true, tabs: tabs.length, actions: actionCount, surfaces }));
 }
 

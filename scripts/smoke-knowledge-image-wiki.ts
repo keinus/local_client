@@ -1,3 +1,5 @@
+// Also exercises persisted pre-Wiki-workspace sessions for upgrade compatibility.
+const {markLegacyImportSession} = require('./knowledge-legacy-fixture');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
@@ -19,17 +21,18 @@ async function main() {
     const png = await require('sharp')({create:{width:100,height:70,channels:3,background:'#3c7ac3'}}).png().toBuffer();
     const file = path.join(root,'diagram.png'); fs.writeFileSync(file,png);
     let session = service.create({requestId:id(),title:'시스템 구성',capture:{file,name:'diagram.png',kind:'image',size:png.length},attachments:[]});
+    session = markLegacyImportSession(service, session);
     session = await service.extract({sessionId:session.id});
     assert.equal(session.state,'input_review'); assert.equal(managedImages(session.draft.body).length,1);
     assert.ok(!session.draft.body.includes('AI 생성'));
-    session = service.saveSource({sessionId:session.id,expectedRevision:session.revision,organization:'source_only',tags:['시스템','운영'],acceptExtraction:true});
+    session = service.prepareImportSnapshot({sessionId:session.id,expectedRevision:session.revision,organization:'source_only',tags:['시스템','운영'],acceptExtraction:true});
     assert.equal(session.state,'committed');
     const source = service.db.prepare('SELECT * FROM wiki_docs WHERE id=?').get(session.sourceDocId);
     const sourceBody = source.body_markdown, sourceRevision = source.revision;
     assert.equal(hash(readBlob(root,service.db,hash(png))),hash(png));
     const begin = {docId:source.id,expectedRevision:source.revision,requestId:id()};
-    session = service.createFromSource(begin);
-    assert.equal(service.createFromSource(begin).id,session.id,'source generation request replay');
+    session = service.legacy.createFromSource(begin);
+    assert.equal(service.legacy.createFromSource(begin).id,session.id,'source generation request replay');
     assert.equal(service.db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE layer='raw'").get().n,1,'no duplicate Source');
     let imageCalls = 0, splitCalls = 0, invalidOnce = true;
     const seen = [];
@@ -84,7 +87,7 @@ async function main() {
     assert.equal(JSON.parse(restoredDb.prepare("SELECT metadata_json FROM wiki_blob_refs WHERE doc_id=? AND purpose='image'").get(restoredDoc.id).metadata_json).imageAnalysis[0].model,'fixture-vlm');
     assert.equal(hash(readBlob(restored,restoredDb,hash(png))),hash(png));
 
-    let unsupported = service.createFromSource({...begin,requestId:id()});
+    let unsupported = service.legacy.createFromSource({...begin,requestId:id()});
     await assert.rejects(service.plan({sessionId:unsupported.id,expectedRevision:unsupported.revision,mode:'llm'}, {...runtime,modelMeta:{inputModalities:['text']}}),/knowledge_image_model_required/);
     assert.equal(imageCalls,2,'explicit text-only model rejected before network');
     unsupported = service.resume({sessionId:unsupported.id});

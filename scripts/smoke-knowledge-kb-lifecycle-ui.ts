@@ -28,7 +28,7 @@ async function main() {
     let rejectPatch=false;
     const api={knowledgeListImports:async()=>service.list(),knowledgeGetImport:async p=>service.get(p),knowledgeReview:async p=>service.review(p),
       knowledgePatchDraft:async p=>{if(rejectPatch)throw new Error('knowledge_revision_conflict');return service.patchDraft(p);},knowledgeRecheck:async p=>service.recheck(p,runtime),knowledgeSourcePreview:async p=>service.sourcePreview(p),
-      knowledgeCreateWikiDraft:async p=>service.createWikiDraft(p),knowledgeSaveSource:async p=>service.saveSource(p),knowledgePlan:async p=>service.plan(p,runtime),
+      knowledgeCreateWikiDraft:async p=>service.createWikiDraft(p),knowledgePrepareImportSnapshot:async p=>service.prepareImportSnapshot(p),knowledgePlan:async p=>service.plan(p,runtime),
       knowledgeApply:async p=>service.apply(p),knowledgeCancelImport:async p=>service.cancel(p)};
     const {createKnowledgeRichImport}=loadRendererModule(path.resolve(__dirname,'../..'),'renderer/features/knowledge/rich-import.ts',{
       window:{appApi:api},document,crypto:require('node:crypto').webcrypto,
@@ -84,3 +84,5 @@ async function main() {
   }
 }
 if(require.main===module) main().catch(error=>{console.error('SMOKE FAIL:',error.stack||error);process.exitCode=1;});
+
+module.exports = {main};
