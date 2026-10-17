@@ -270,6 +270,10 @@ async function createImportService(root, config: any = {}, dependencies: any = {
       const current = row(sessionId);
       if (current.state === 'committed') return publicSession(sessionId);
       const code = controller.signal.aborted ? 'knowledge_canceled' : String(error.code || error.message || '').split(':')[0];
+      if (!stopped && error.details) transaction(() => {
+        const draft=json(row(sessionId).draft_json,{});
+        draft.lastFailure={code,details:error.details};update(sessionId,{draft_json:JSON.stringify(draft)});
+      });
       if (!stopped) transaction(() => update(sessionId, {state: controller.signal.aborted ? 'canceled' : 'paused', error_code: /^knowledge_[a-z0-9_]+$/.test(code) ? code : 'knowledge_operation_failed'}));
       throw error;
     } finally { controllers.delete(sessionId); progress.delete(sessionId); activity.delete(sessionId); }
@@ -357,6 +361,10 @@ async function createImportService(root, config: any = {}, dependencies: any = {
     const data = json(session.input_json);
     const wikiOnly = data.wikiOnly === true;
     const body = wikiOnly && input.bodyMarkdown != null ? boundedText(input.bodyMarkdown,LIMITS.textBytes,'draft_body') : draft.body;
+    if (body!==draft.body) {
+      delete draft.extraction.layout;delete draft.extraction.furniture;
+      draft.extraction.warnings.push('입력 본문이 편집되어 원래 페이지 좌표 대신 편집한 문서 구조를 사용합니다.');
+    }
     if (!body.trim()) fail('knowledge_empty_document');
     for (const image of managedImages(body)) authorizeAsset(db,{sessionId:session.id},image.blobId);
     if (!Array.isArray(input.tags || []) || (input.tags || []).length > 20) fail('knowledge_tags_limit');
@@ -404,7 +412,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
     return run(session.id, 'planning', async (signal) => {
       const generationOptions = {mode,granularity:mode === 'auto' ? 'standard' : input.granularity || 'standard',imageMode,instructions:boundedText(input.instructions || '',2000,'instructions')};
       transaction(() => update(session.id,{draft_json:JSON.stringify({...json(row(session.id).draft_json,{}),generationOptions})}));
-      const budget = {used:0};
+      const budget: any = {used:0,...(mode==='auto' ? {maxCalls:Infinity,contextLimit:100000} : {})};
       const journal = createGenerationActivity(savedActivity(session.id), (value) => transaction(() =>
         db.prepare('INSERT OR REPLACE INTO wiki_import_steps VALUES(?,?,?,?,?)').run(session.id,'generation-activity','v1',JSON.stringify(value),now())));
       activity.set(session.id,journal);
@@ -427,11 +435,16 @@ async function createImportService(root, config: any = {}, dependencies: any = {
         }
       });
       const composition = mode === 'auto' ? await composeWikis({body,ir,runtime,title:source.title,instructions:generationOptions.instructions,maxChars,signal,checkpoint,budget,imageMode,onActivity,
+        extraction:json(snapshot.extraction_json,{}),
+        onWikiCompleted:(value) => transaction(() => {
+          const draft=json(row(session.id).draft_json,{});
+          update(session.id,{draft_json:JSON.stringify({...draft,completedWikis:value.items,generationProgress:{totalPlanned:value.totalPlanned,processedElements:value.processedElements,totalElements:value.totalElements}})});
+        }),
         sourceFormat:String(json(snapshot.extraction_json,{}).parserVersion || '').startsWith('pdfjs-') ? 'pdf-native' : 'markdown',
         analyzeSelectedImages,onProgress:(value) => progress.set(session.id,value)}) : null;
       const imageAnalysis = composition ? composition.imageAnalysis : imageMode === 'auto' && mode !== 'structure' ? await analyzeSelectedImages() : [];
-      const generated = withImageDescriptions(body,ir,imageAnalysis);
-      const planning = withImageDescriptions(body,ir,planningDescriptions(imageAnalysis));
+      const generated = composition?.compositionVersion===3 ? {body,ir} : withImageDescriptions(body,ir,imageAnalysis);
+      const planning = composition?.compositionVersion===3 ? {body,ir} : withImageDescriptions(body,ir,planningDescriptions(imageAnalysis));
       const result = composition || await semanticSplitPlan({
         body:planning.body, ir:planning.ir, runtime, maxChars, mode, granularity: generationOptions.granularity, signal,budget,checkpoint,onActivity,
         onProgress: (value) => progress.set(session.id, value)
@@ -447,7 +460,8 @@ async function createImportService(root, config: any = {}, dependencies: any = {
         autoSizing:automaticWikiSizing(generated.body,maxChars),
         snapshotDigest: snapshot.digest, planRevision: 1, draftRevision: 1, mode: result.mode, model: result.model,
         calls: budget.used, usage: result.usage || [], planningWarnings: result.warnings || [], extraction: json(snapshot.extraction_json),imageAnalysis,imageMode,generationOptions,generationContextHash:contextHash,
-        ...(composition ? {compositionVersion:composition.compositionVersion,compositionPromptVersion:composition.promptVersion,documentContext:composition.documentContext,excludedSources:composition.excludedSources,compositionAudit:composition.audit} : {}),
+        ...(composition ? {compositionVersion:composition.compositionVersion,compositionPromptVersion:composition.promptVersion,documentContext:composition.documentContext,excludedSources:composition.excludedSources,compositionAudit:composition.audit,
+          ...(composition.documentElements ? {documentElements:composition.documentElements,qualityReport:composition.qualityReport} : {})} : {}),
         items: sections.map((section, index) => ({
           id: id('item'), ...section, included: true,
           path: (targetCollection || importFolder) + '/' + String(index + 1).padStart(3, '0') + '-' + wiki.slugify(section.title).slice(0, 80)
@@ -475,8 +489,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
         });
         db.prepare('UPDATE wiki_change_sets SET format_version=2,draft_revision=1 WHERE id=?').run(changeSet.id);
         for (const item of draft.items) {
-          for (const range of sourceRanges(item)) db.prepare('INSERT INTO wiki_source_spans VALUES(?,NULL,?,?,?,?,?,?)')
-            .run(id('span'), item.id, snapshot.id, range.first, range.last, item.body === sourceText(body,ir,item) ? 'preserve' : 'edited', hash(item.body));
+          persistSpans(item,snapshot.id,body,ir,{itemId:item.id});
           for (const image of managedImages(item.body)) addRef(db, {change_item_id: item.id}, image.blobId, 'image', image.occurrenceId);
         }
         update(session.id, {state: 'reviewing', phase: 'reviewing', change_set_id: changeSet.id, revision: current.revision + 1, draft_json: JSON.stringify(draft)});
@@ -490,6 +503,17 @@ async function createImportService(root, config: any = {}, dependencies: any = {
     const draft = json(session.draft_json);
     return {...publicSession(session.id), coverage: validateDraft(draft, body, ir, maxChars), blocks: ir.blocks.map((block) => ({id: block.id, ordinal: block.ordinal, heading: block.heading, preview: body.slice(block.startUtf16, Math.min(block.endUtf16, block.startUtf16 + 100))}))};
   }
+  function persistSpans(item,snapshotId,body,ir,owner) {
+    const ranges=sourceRanges(item);
+    for (let i=0;i<ranges.length;i++) {
+      const range=ranges[i];
+      const details=item.sourceSpans ? {version:3,spans:item.sourceSpans.filter((s) => s.role==='context' ? i===0 : s.startUtf16<ir.blocks[range.last].endUtf16 && s.endUtf16>ir.blocks[range.first].startUtf16),
+        ...(i===0 ? {qualityReport:item.qualityReport} : {})} : {};
+      db.prepare('INSERT INTO wiki_source_spans(id,doc_id,change_item_id,snapshot_id,start_block,end_block,content_mode,body_hash,details_json) VALUES(?,?,?,?,?,?,?,?,?)')
+        .run(id('span'),owner.docId || null,owner.itemId || null,snapshotId,range.first,range.last,
+          item.sourceSpans ? 'edited' : item.body===sourceText(body,ir,item) ? 'preserve' : 'edited',hash(item.body),JSON.stringify(details));
+    }
+  }
   function patchDraft(input) {
     return transaction(() => {
       const session = row(input.sessionId);
@@ -498,7 +522,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
       revision(draft.draftRevision, input.expectedDraftRevision);
       if (!Array.isArray(input.operations) || input.operations.length > 200) fail('knowledge_invalid_draft_operations');
       const {body, ir} = sourceData(session);
-      const generated = withImageDescriptions(body,ir,draft.imageAnalysis || []);
+      const generated = draft.compositionVersion===3 ? {body,ir} : withImageDescriptions(body,ir,draft.imageAnalysis || []);
       for (const op of input.operations) {
         const index = draft.items.findIndex((item) => item.id === op.itemId);
         const item = draft.items[index];
@@ -519,7 +543,13 @@ async function createImportService(root, config: any = {}, dependencies: any = {
         else if (op.type === 'merge') {
           const next = draft.items[index + 1];
           if (!next || item.included === false || next.included === false) fail('knowledge_adjacent_items_required');
-          if (draft.compositionVersion) item.sourceRanges = [...sourceRanges(item),...sourceRanges(next)].sort((a,b) => a.first-b.first);
+          if (draft.compositionVersion===3) {
+            item.primaryElementIds=[...item.primaryElementIds,...next.primaryElementIds];
+            item.contextElementIds=[...new Set([...item.contextElementIds,...next.contextElementIds])].filter((id) => !item.primaryElementIds.includes(id));
+            const spans=[...item.sourceSpans,...next.sourceSpans];
+            item.sourceSpans=spans.filter((s,i) => spans.findIndex((r) => r.elementId===s.elementId && r.role===s.role)===i && (s.role==='primary' || !item.primaryElementIds.includes(s.elementId)));
+            item.sourceRanges=require('./sourceRanges').ordinalRanges([...sourceRanges(item),...sourceRanges(next)].flatMap((r) => Array.from({length:r.last-r.first+1},(_,i) => r.first+i)));
+          } else if (draft.compositionVersion) item.sourceRanges = [...sourceRanges(item),...sourceRanges(next)].sort((a,b) => a.first-b.first);
           item.body += (draft.compositionVersion ? '\n\n' : '') + next.body; item.first = Math.min(item.first,next.first); item.last = Math.max(item.last,next.last); delete item.acceptedHash;
           draft.items.splice(index + 1, 1);
         } else if (op.type === 'split') {
@@ -545,7 +575,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
       db.prepare('UPDATE wiki_change_set_items SET change_set_id=? WHERE change_set_id=?').run(session.change_set_id, temp.id);
       db.prepare('DELETE FROM wiki_change_sets WHERE id=?').run(temp.id);
       for (const item of draft.items) {
-        for (const range of sourceRanges(item)) db.prepare('INSERT INTO wiki_source_spans VALUES(?,NULL,?,?,?,?,?,?)').run(id('span'), item.id, session.snapshot_id, range.first, range.last, item.body === sourceText(body,ir,item) ? 'preserve' : 'edited', hash(item.body));
+        persistSpans(item,session.snapshot_id,body,ir,{itemId:item.id});
         for (const image of managedImages(item.body)) addRef(db, {change_item_id: item.id}, image.blobId, 'image', image.occurrenceId);
       }
       db.prepare('UPDATE wiki_change_sets SET draft_revision=?,coverage_json=?,updated_at=? WHERE id=?').run(draft.draftRevision, JSON.stringify(coverage), now(), session.change_set_id);
@@ -591,8 +621,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
         };
         const doc = targetWiki?.path === item.path ? store.updateDocRow(db,targetWiki.id,payload) : store.insertDocRow(db,payload);
         // Attachment ownership and backup reachability survive AI edits without a Source document.
-        for (const range of sourceRanges(item)) db.prepare('INSERT INTO wiki_source_spans VALUES(?,?,NULL,?,?,?,?,?)').run(id('span'), doc.id, snapshot.id, range.first, range.last,
-          item.body === sourceText(body,ir,item) ? 'preserve' : 'edited', hash(item.body));
+        persistSpans(item,snapshot.id,body,ir,{docId:doc.id});
         for (const ref of db.prepare("SELECT * FROM wiki_blob_refs WHERE doc_id=? AND purpose='image'").all(doc.id)) {
           const analyses = (draft.imageAnalysis || []).filter((record) => record.blobId === ref.blob_id &&
             ir.images.some((image) => image.occurrenceId === record.occurrenceId && sourceRanges(item).some((range) => image.startUtf16 >= ir.blocks[range.first].startUtf16 && image.endUtf16 <= ir.blocks[range.last].endUtf16)));

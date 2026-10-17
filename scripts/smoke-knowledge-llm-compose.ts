@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const {documentIr} = require('../src/knowledge/documentIr');
-const {composeWikis,validateCompositionPlan} = require('../src/knowledge/wikiComposer');
+const {composeWikisV2:composeWikis,validateCompositionPlan} = require('../src/knowledge/wikiComposer');
 const {validateDraft} = require('../src/knowledge/coverageValidator');
 const {sourceText} = require('../src/knowledge/sourceRanges');
 const {createImportService} = require('../src/knowledge/importService');
@@ -146,10 +146,20 @@ async function runComposerSmoke() {
     session=service.saveSource({sessionId:session.id,expectedRevision:session.revision,acceptExtraction:true});
     const plan={pages:[{title:'Rule and exception',summary:'Connected explanation',reason:'Rule and exception belong together',tags:[],sourceRanges:[{first:0,last:0},{first:2,last:2}]},
       {title:'Separate topic',summary:'Independent subject',reason:'Different topic',tags:[],sourceRanges:[{first:3,last:3}]}],excludedSources:[{first:1,last:1,reason:'Advertisement'}],imageIds:[]};
+    const v3Fixture=require('./knowledge-composition-v3-fixture').createV3Fixture();
     const serviceRuntime={...runtime,model:'qwen3.8-27b',fetchImpl:async (_url,options) => {
       const request=JSON.parse(options.body);
       assert.equal(request.reasoning_effort,'none','bounded Qwen JSON composition uses direct responses');
       const payload=JSON.parse(request.messages.at(-1).content.split('\nCorrect the previous')[0]);
+      if (payload.stage) {
+        let value=v3Fixture.reply(payload);
+        if (payload.stage==='plan') value={pages:[
+          {title:'Rule and exception',purpose:'Rules',headings:[],primaryIds:[payload.primary[0].id,payload.primary[2].id],contextIds:[]},
+          {title:'Separate topic',purpose:'Other',headings:[],primaryIds:[payload.primary[1].id,payload.primary[3].id],contextIds:[]}
+        ]};
+        if (payload.stage==='boundary') value={merge:false,reason:'Different topics'};
+        return new Response(JSON.stringify({choices:[{message:{content:JSON.stringify(value)},finish_reason:'stop'}]}));
+      }
       assert.equal(request.response_format?.type,'json_schema','use the server-supported structured response format first');
       assert(request.response_format.json_schema.strict);
       if (payload.previousBody!==undefined && !payload.edits) assert(request.response_format.json_schema.schema.required.includes('edits'));
@@ -164,23 +174,46 @@ async function runComposerSmoke() {
     const progressOnly=service.get({sessionId:session.id,progressOnly:true});
     assert.equal(progressOnly.draft,undefined,'polling does not transfer the entire long draft');
     assert(progressOnly.activity.entries.length>0);
-    assert.equal(review.draft.compositionVersion,2);
+    assert.equal(review.draft.compositionVersion,3);
     assert(review.draft.compositionPromptVersion);
     assert.equal(review.draft.items.length,2,'model owns final count even for a short source');
-    assert.equal(review.coverage.excluded,1);
+    assert.equal(review.coverage.excluded,0);
     assert.equal(review.coverage.valid,false,'AI rewrites and omissions require review through the normal UI');
     const first=review.draft.items[0];
     assert.equal(service.sourcePreview({sessionId:session.id,itemId:first.id}).body,sourceText(canonical,sourceIr,first));
     assert(!service.sourcePreview({sessionId:session.id,itemId:first.id}).body.includes('Advertisement'));
     review=service.patchDraft({sessionId:session.id,expectedDraftRevision:review.draft.draftRevision,operations:review.draft.items.map((item) => ({type:'confirm',itemId:item.id}))});
     assert(review.coverage.valid);
-    const tampered=structuredClone(review.draft);tampered.excludedSources[0].reason='Changed omission';
-    assert.equal(validateDraft(tampered,canonical,sourceIr).valid,false,'exclusion changes invalidate confirmations');
+    const tampered=structuredClone(review.draft);tampered.items[0].body+='\nChanged after review';
+    assert.equal(validateDraft(tampered,canonical,sourceIr).valid,false,'body changes invalidate legacy confirmations');
     const receipt=service.apply({requestId:require('node:crypto').randomUUID(),sessionId:session.id,expectedDraftRevision:review.draft.draftRevision,
       expectedPlanRevision:review.draft.planRevision,expectedSnapshotDigest:review.draft.snapshotDigest,includedItemIds:review.draft.items.map((item) => item.id),reviewDigest:review.coverage.digest});
     assert.equal(receipt.wikiIds.length,2);
     assert.equal(service.db.prepare('SELECT body_markdown FROM wiki_docs WHERE id=?').get(receipt.sourceId).body_markdown,canonical);
     assert.equal(service.db.prepare('SELECT COUNT(*) AS n FROM wiki_source_spans WHERE doc_id=?').get(receipt.wikiIds[0]).n,2,'both disjoint source ranges are persisted');
+    const details=service.db.prepare('SELECT details_json FROM wiki_source_spans WHERE doc_id=? ORDER BY start_block').all(receipt.wikiIds[0]).map((r) => JSON.parse(r.details_json));
+    assert(details.every((d) => d.version===3 && d.spans.length));
+    assert(details[0].qualityReport.coverage[0].facts.length,'atomic source evidence survives save');
+    assert.equal(details[0].qualityReport.reviewProtocol,2);
+    assert(details[0].qualityReport.sourceChecklist[0].facts.length,'source-only checklist survives save');
+    assert.equal(details[0].qualityReport.editorial.status,'clear','the independent editorial judgement survives save');
+    const wikiOnlyBefore=service.db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE layer='raw'").get().n;
+    let wikiOnly=service.create({requestId:require('node:crypto').randomUUID(),wikiOnly:true,title:'Wiki only',capture:{file,name:'input.txt',kind:'text',size:Buffer.byteLength(original)},attachments:[]});
+    wikiOnly=await service.extract({sessionId:wikiOnly.id});
+    wikiOnly=service.saveSource({sessionId:wikiOnly.id,expectedRevision:wikiOnly.revision,acceptExtraction:true});
+    await service.plan({sessionId:wikiOnly.id,expectedRevision:wikiOnly.revision},serviceRuntime);
+    const wikiReview=service.review({sessionId:wikiOnly.id});
+    assert(wikiReview.coverage.valid,'Wiki-only composition can be saved without a legacy confirmation');
+    service.apply({requestId:require('node:crypto').randomUUID(),sessionId:wikiOnly.id,expectedDraftRevision:wikiReview.draft.draftRevision,
+      expectedPlanRevision:wikiReview.draft.planRevision,expectedSnapshotDigest:wikiReview.draft.snapshotDigest,includedItemIds:wikiReview.draft.items.map((item) => item.id),reviewDigest:wikiReview.coverage.digest});
+    assert.equal(service.db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE layer='raw'").get().n,wikiOnlyBefore,'Wiki-only imports must not create a source document');
+    const archive=path.join(root,'v3.zip'),restoredRoot=path.join(root,'restored');
+    const wiki=require('../src/wikiStore');
+    await wiki.exportKbZip(root,{zipPath:archive},{semanticSearchEnabled:false,searchSyncMode:'manual'});
+    await wiki.importKbZip(restoredRoot,{zipPath:archive},{semanticSearchEnabled:false,searchSyncMode:'manual'});
+    const restoredDb=wiki.knowledgeStoreInternals.openWikiDb(restoredRoot,{semanticSearchEnabled:false,searchSyncMode:'manual'});
+    const restoredDoc=restoredDb.prepare('SELECT id FROM wiki_docs WHERE path=?').get(review.draft.items[0].path);
+    assert.deepEqual(restoredDb.prepare('SELECT details_json FROM wiki_source_spans WHERE doc_id=? ORDER BY start_block').all(restoredDoc.id).map((r) => JSON.parse(r.details_json)),details,'backup/restore retains exact element provenance and reports');
     let sourceOnly=service.create({requestId:require('node:crypto').randomUUID(),title:'Source only',capture:{file,name:'input.txt',kind:'text',size:Buffer.byteLength(original)},attachments:[]});
     sourceOnly=await service.extract({sessionId:sourceOnly.id});
     sourceOnly=service.saveSource({sessionId:sourceOnly.id,expectedRevision:sourceOnly.revision,organization:'source_only',acceptExtraction:true});

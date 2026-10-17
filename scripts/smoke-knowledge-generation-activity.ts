@@ -54,7 +54,7 @@ async function runActivitySmoke() {
   assert.equal(result.sections[0].first,0); assert.equal(result.sections.at(-1).last,ir.blocks.length-1);
   assert(fallbackEvents.some(event=>event.content?.includes('원문 구조로 나눕니다')),'fallback is disclosed');
   await assert.rejects(semanticSplitPlan({body,ir,runtime:{...invalidRuntime,fetchImpl:async()=>new Response('denied',{status:401})}}),/knowledge_llm_http_401/,'auth errors never become source partitions');
-  const {composeWikis} = require('../src/knowledge/wikiComposer');
+  const {composeWikisV2:composeWikis} = require('../src/knowledge/wikiComposer');
   const fixture = require('./knowledge-composition-smoke').createCompositionFixture();
   const contextEvents = [];
   let limited = false;

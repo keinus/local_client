@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const {composeWikis} = require('../src/knowledge/wikiComposer');
+const {composeWikisV2:composeWikis} = require('../src/knowledge/wikiComposer');
 const {documentIr} = require('../src/knowledge/documentIr');
 const {createCompositionFixture} = require('./knowledge-composition-smoke');
 

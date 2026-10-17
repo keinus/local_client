@@ -45,8 +45,10 @@ function textLines(content, viewport, pdfjs) {
     const transform = pdfjs.Util.transform(viewport.transform, item.transform);
     const x = transform[4], y = transform[5];
     const height = Math.max(1, Math.hypot(transform[2], transform[3]));
-    if (!line || Math.abs(line.baseline-y) > height*0.35 || x < line.x-5) {
-      line = {x, y: y-height, baseline: y, text: '', right: x};
+    // Separate distant columns/cells even when PDF.js reports one baseline.
+    // Combining their text here would erase the layout before LLM analysis.
+    if (!line || Math.abs(line.baseline-y) > height*0.35 || x < line.x-5 || x-line.right>Math.max(height*4,viewport.width*0.08)) {
+      line = {x, y: y-height, baseline: y, text: '', right: x, fontSize:height};
       lines.push(line);
     }
     line.text += (line.text && x-line.right > height*0.15 ? ' ' : '') + item.str;
@@ -73,15 +75,25 @@ async function parsePdf(bytes, saveImage) {
   };
   const assertComplete = () => {if (streamFailed) fail('knowledge_pdf_parse_failed');};
   const warnings = ['PDF의 읽기 순서·다단 편집·표는 원본과 다를 수 있습니다. 페이지별 본문과 그림을 확인하세요.'];
-  const figures = [], pageResults = [], sections = [];
+  const figures = [], pageResults = [], sections = [], layout = [];
+  let bodyOffset=0;
   let totalPixels = 0, totalChars = 0, totalBodyBytes = 0, scans = 0;
-  const appendPage = (section, pageResult) => {
+  const appendPage = (section, pageResult, rows = []) => {
     // Account for headings, escaped text and image references as pages arrive.
     // Page count is not a proxy for resource use; bound the actual output.
     totalBodyBytes += Buffer.byteLength(section,'utf8') + (sections.length ? 1 : 0);
     if (totalBodyBytes > LIMITS.textBytes) fail('knowledge_input_limit','pdf_text');
     sections.push(section);
     pageResults.push(pageResult);
+    let cursor=0;
+    for (const row of rows) {
+      const at=section.indexOf(row.markdown,cursor);
+      if (at<0) continue;
+      layout.push({startUtf16:bodyOffset+at,endUtf16:bodyOffset+at+row.markdown.length,page:pageResult.page,
+        printedPageLabel:pageResult.printedPageLabel || null,bbox:row.bbox,fontSize:row.fontSize || null});
+      cursor=at+row.markdown.length;
+    }
+    bodyOffset+=section.length+1;
   };
   try {
     worker = new pdfjs.PDFWorker({verbosity:0});
@@ -98,6 +110,7 @@ async function parsePdf(bytes, saveImage) {
       wasmUrl: resourceRoot + 'wasm/', verbosity: 0
     });
     const pdf = await task.promise;
+    const pageLabels=await pdf.getPageLabels?.() || [];
     for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
       const page = await pdf.getPage(pageNumber);
       let canvas = null;
@@ -111,6 +124,11 @@ async function parsePdf(bytes, saveImage) {
         assertComplete();
         if (content.items.length > LIMITS.pdfOperations) fail('knowledge_pdf_complexity');
         const lines = textLines(content, viewport, pdfjs);
+        const annotations=await page.getAnnotations?.({intent:'display'}) || [];
+        const notes=annotations.filter((a) => ['Text','FreeText'].includes(a.subtype) && (a.contentsObj?.str || a.contents)).map((a) => {
+          const author=String(a.titleObj?.str || a.title || '').trim();
+          return {markdown:'> 주석'+(author ? ' — '+escapeText(author) : '')+'\n> '+escapeText(String(a.contentsObj?.str || a.contents)).replace(/\n/g,'\n> '),bbox:null,fontSize:null};
+        });
         totalChars += lines.reduce((n,line) => n+line.text.length, 0);
         if (totalChars > LIMITS.textBytes) fail('knowledge_input_limit');
         const ops = await page.getOperatorList({annotationMode: pdfjs.AnnotationMode.DISABLE});
@@ -120,8 +138,9 @@ async function parsePdf(bytes, saveImage) {
         if (!ops.fnArray.some((op) => visualOps.has(op))) {
           // Text-only pages need no canvas and consume no figure render budget.
           lines.sort((a,b) => Math.abs(a.y-b.y) > 3 ? a.y-b.y : a.x-b.x);
-          appendPage('## PDF 페이지 ' + pageNumber + '\n\n' + (lines.map((line) => escapeText(line.text)).join('\n\n') || '[빈 페이지]') + '\n',
-            {page:pageNumber,textItems:lines.length,figures:0});
+          appendPage('## PDF 페이지 ' + pageNumber + '\n\n' + (lines.map((line) => escapeText(line.text)).join('\n\n') || '[빈 페이지]') + (notes.length ? '\n\n'+notes.map((n) => n.markdown).join('\n\n') : '')+'\n',
+            {page:pageNumber,printedPageLabel:pageLabels[pageNumber-1] || null,textItems:lines.length,figures:0},
+            [...lines.map((line) => ({markdown:escapeText(line.text),bbox:[line.x/width,line.y/height,line.right/width,(line.y+line.fontSize)/height],fontSize:line.fontSize/scale})),...notes]);
           continue;
         }
         totalPixels += width*height;
@@ -138,7 +157,7 @@ async function parsePdf(bytes, saveImage) {
           // A scan can be many tiles. Keep its full-page appearance as one figure.
           regions = [{rect: [0,0,width,height], kind: 'scanned_page'}];
         }
-        const items = lines.map((line) => ({x: line.x, y: line.y, markdown: escapeText(line.text)}));
+        const items = lines.map((line) => ({x: line.x, y: line.y, markdown: escapeText(line.text),bbox:[line.x/width,line.y/height,line.right/width,(line.y+line.fontSize)/height],fontSize:line.fontSize/scale}));
         let figureNumber = 0;
         for (const region of regions) {
           if (figures.length >= LIMITS.images) fail('knowledge_image_count_limit');
@@ -153,12 +172,13 @@ async function parsePdf(bytes, saveImage) {
             const blobId = await saveImage(await crop.encode('png'), provenance);
             const alt = 'PDF ' + pageNumber + '페이지 그림 ' + figureNumber;
             figures.push({...provenance, blobId, alt});
-            items.push({x: left, y: top, markdown: '![' + alt + '](kb-asset:' + blobId + ')\n\n그림 ' + figureNumber + ' — PDF ' + pageNumber + '페이지'});
+            items.push({x: left, y: top, markdown: '![' + alt + '](kb-asset:' + blobId + ')\n\n그림 ' + figureNumber + ' — PDF ' + pageNumber + '페이지',bbox:provenance.bbox,fontSize:null});
           } finally {crop.width = crop.height = 1;}
         }
         items.sort((a,b) => Math.abs(a.y-b.y) > 3 ? a.y-b.y : a.x-b.x);
+        items.push(...notes.map((n) => ({...n,x:0,y:height})));
         appendPage('## PDF 페이지 ' + pageNumber + '\n\n' + (items.map((item) => item.markdown).join('\n\n') || '[빈 페이지]') + '\n',
-          {page: pageNumber, textItems: lines.length, figures: figureNumber});
+          {page: pageNumber,printedPageLabel:pageLabels[pageNumber-1] || null,textItems: lines.length, figures: figureNumber},items);
       } finally {if (canvas) canvas.width = canvas.height = 1; page.cleanup();}
     }
     if (figures.some((figure) => !['raster_figure','scanned_page'].includes(figure.kind))) {
@@ -168,8 +188,23 @@ async function parsePdf(bytes, saveImage) {
     const body = sections.join('\n');
     assertComplete();
     boundedText(body,LIMITS.textBytes,'pdf_text');
+    const repeated=new Map();
+    for (const row of layout) if (row.bbox && (row.bbox[1]<0.1 || row.bbox[3]>0.9)) {
+      const text=body.slice(row.startUtf16,row.endUtf16).trim();
+      if (!text || text.length>180 || text.includes('kb-asset:')) continue;
+      const key=(row.bbox[1]<0.1 ? 'header:' : 'footer:')+text.replace(/\d+/g,'#');
+      if (!repeated.has(key)) repeated.set(key,[]);
+      repeated.get(key).push(row);
+    }
+    const furniture=[];
+    for (const [key,rows] of repeated) {
+      const occurrences=new Set(rows.map((r) => r.page)).size;
+      if (occurrences<2) continue;
+      for (const row of rows) furniture.push({startUtf16:row.startUtf16,endUtf16:row.endUtf16,
+        kind:/^(?:page\s*)?[\divxlcdm]+\s*$/i.test(body.slice(row.startUtf16,row.endUtf16).trim()) ? 'page' : key.startsWith('header:') ? 'header' : 'footer',repeated:true,occurrences});
+    }
     return {body, extraction: {parserVersion: 'pdfjs-' + pdfjs.version + '/figures-v1', pageCount: pdf.numPages,
-      imageCount: figures.length, figures, pages: pageResults, warnings, unresolved: [], accepted: false}};
+      imageCount: figures.length, figures, pages: pageResults, layout, furniture, warnings, unresolved: [], accepted: false}};
   } catch (error) {
     if (error.name === 'PasswordException') fail('knowledge_pdf_password_required');
     if (String(error.code || '').startsWith('knowledge_')) throw error;

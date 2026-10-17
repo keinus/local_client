@@ -14,6 +14,7 @@ function ordinalRanges(ordinals) {
   return ranges;
 }
 function sourceText(body, ir, item) {
+  if (item.sourceSpans?.length) return item.sourceSpans.filter((s) => s.role==='primary').sort((a,b) => a.startUtf16-b.startUtf16).map((s) => body.slice(s.startUtf16,s.endUtf16)).join('');
   return sourceRanges(item).map((range) => sliceBlocks(body,ir,range.first,range.last)).join('\n\n');
 }
 function validateSourceRanges(ranges, ir) {

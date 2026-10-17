@@ -71,6 +71,7 @@ async function parseDocument(input) {
   if (input.kind === 'docx') {
     const warnings = [];
     const inventory = [];
+    const furniture=[];
     await walkZip(input.file, {bytes: LIMITS.expandedBytes, entries: LIMITS.entries}, async (name, stream) => {
       const chunks = [];
       const relevant = /(\.xml|\.rels)$/.test(name) || /^word\/media\//.test(name);
@@ -83,11 +84,16 @@ async function parseDocument(input) {
         if (/<(?:\w+:)?(?:OLEObject|altChunk|smartTag)\b|TargetMode\s*=\s*["']External/i.test(xml)) {
           warnings.push('외부 참조 또는 복합 개체가 있습니다: ' + name);
         }
-        if (/^word\/(header|footer)/.test(name)) warnings.push('머리글·바닥글은 본문에서 제외됩니다: ' + name);
+        if (/^word\/(header|footer)/.test(name)) {
+          const text=[...xml.matchAll(/<w:t\b[^>]*>([\s\S]*?)<\/w:t>/g)].map((m) => m[1]).join(' ')
+            .replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&apos;/g,"'").replace(/&amp;/g,'&');
+          if (text.trim()) furniture.push({kind:name.startsWith('word/header') ? 'header' : 'footer',name,text:text.trim()});
+        }
       } else inventory.push({ name, hash: await saveImage(data) });
     });
     const result = await mammoth.convertToHtml({ buffer: bytes }, {
       externalFileAccess: false, includeEmbeddedStyleMap: false,
+      styleMap:['comment-reference => sup'],
       convertImage: mammoth.images.imgElement(async (image) => {
         const data = await image.read();
         return {src: 'import-image:' + await saveImage(Buffer.from(data))};
@@ -96,6 +102,12 @@ async function parseDocument(input) {
     const parsed = await htmlToMarkdown(result.value, async (src) => /^import-image:[a-f0-9]{64}$/.test(src) && imageByHash.has(src.slice(13)) ? src.slice(13) : null);
     parsed.extraction.warnings.push(...warnings, ...result.messages.map((m) => String(m.message)));
     parsed.extraction.parserVersion = 'mammoth-' + require('mammoth/package.json').version + '/html-v2';
+    parsed.extraction.furniture=[];
+    for (const item of furniture) {
+      const startUtf16=parsed.body.length;
+      parsed.body+='\n\n'+(item.kind==='header' ? '문서 머리말: ' : '문서 꼬리말: ')+item.text.replace(/[\\`*_[\]<>]/g,'\\$&')+'\n';
+      parsed.extraction.furniture.push({kind:item.kind,sourcePart:item.name,startUtf16,endUtf16:parsed.body.length});
+    }
     const referenced = new Set(Array.from(parsed.body.matchAll(/kb-asset:([a-f0-9]{64})/g)).map((m: any) => m[1]));
     for (const media of inventory) if (!referenced.has(media.hash)) parsed.extraction.warnings.push('본문에 표시되지 않은 첨부 원본: ' + media.name);
     for (const image of images) if (image.unsupported) parsed.extraction.warnings.push('미리보기를 지원하지 않는 이미지 원본이 보관됩니다: ' + image.blobId.slice(0, 12));

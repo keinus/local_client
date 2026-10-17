@@ -2,6 +2,7 @@
 // Deliberately produce authored Markdown so the UI must retain model output,
 // rather than silently replacing it with a mechanical slice of the Source.
 function createCompositionFixture() {
+  const v3=require('./knowledge-composition-v3-fixture').createV3Fixture();
   const documents = new Map();
   const plans = new Map();
   const writes = new Map();
@@ -27,6 +28,10 @@ function createCompositionFixture() {
   }));
 
   function reply(payload, { rejectPlans = false } = {}) {
+    if (payload.stage) {
+      if (rejectPlans && payload.stage==='plan') return record('rejectedPlan',{pages:[]});
+      return record(payload.stage,v3.reply(payload));
+    }
     if (payload.blocks && payload.first != null) {
       const rows = documents.get(payload.title) || new Map();
       for (const [ordinal, text] of payload.blocks) rows.set(ordinal, text);
@@ -82,6 +87,7 @@ function createCompositionFixture() {
   }
 
   function expectedBody(title, item) {
+    if (item.primaryElementIds) return v3.writes.filter((w) => w.primaryIds.every((id) => item.primaryElementIds.includes(id))).map((w) => w.body.trim()).join('\n\n');
     const rows = writes.get(title);
     return item.outline.map((section) => {
       const value = rows?.get(JSON.stringify(section.sourceRanges));

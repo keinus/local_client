@@ -42,6 +42,14 @@ async function main() {
     assert.equal(textOnly.extraction.pages.length,1000);
     assert.equal(textOnly.extraction.pages.at(-1).page,1000);
     assert.match(textOnly.body,/## PDF 페이지 1000\n/,'long PDF reaches its last page without truncation');
+    assert(textOnly.extraction.furniture.some((f) => f.kind==='header' && f.repeated),'repeated page furniture remains classified, not discarded');
+    fs.writeFileSync(file,createPdfFixture({textOnly:true,columns:true,annotations:true,pageLabels:true,pages:2}));
+    const structured=await parseDocument({file,kind:'pdf',outputDir:path.join(root,'structured')});
+    assert.match(structured.body,/주석 — Reviewer\n> Important qualification/);
+    assert.equal(structured.extraction.pages[0].printedPageLabel,'i');
+    assert.equal(structured.extraction.pages[1].printedPageLabel,'ii');
+    const columns=structured.extraction.layout.filter((row) => row.page===1 && row.bbox);
+    assert(columns.some((row) => row.bbox[0]<0.2) && columns.some((row) => row.bbox[0]>0.5),'column coordinates survive for the structure reader');
     fs.writeFileSync(file,createPdfFixture({imageWidth:40000001}));
     await assert.rejects(parseDocument({file,kind:'pdf',outputDir:path.join(root,'huge-image')}),/knowledge_pdf_parse_failed/,'oversized PDF images must fail instead of silently disappearing');
     fs.writeFileSync(file,createPdfFixture({badImage:true}));

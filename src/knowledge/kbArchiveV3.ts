@@ -5,7 +5,7 @@ const crypto = require('node:crypto');
 const { Readable } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 const yazl = require('yazl');
-const { LIMITS, fail, id, hash, now, json, ASSET_ID, managedImages } = require('./contracts');
+const { LIMITS, fail, id, hash, now, json, ASSET_ID, managedImages, boundedText } = require('./contracts');
 const { walkZip } = require('./zipStreams');
 const { ensureKnowledgeSchema } = require('./schema');
 const { objectPath, putBlob, addRef, readBlob } = require('./assetStore');
@@ -211,10 +211,23 @@ async function importArchive(root, input, config = {}) {
       snapshotIds.add(snapshot.id);
       const body = fs.readFileSync(entries.get('assets/objects/' + snapshot.canonical_blob_id).file, 'utf8');
       const ir = json(fs.readFileSync(entries.get('assets/objects/' + snapshot.ir_blob_id).file, 'utf8'));
-      const canonicalIr = require('./documentIr').documentIr(body);
-      if (!ir || hash(JSON.stringify(ir)) !== hash(JSON.stringify(canonicalIr))) fail('knowledge_archive_snapshot');
+      if (!ir || ir.canonicalHash!==hash(body) || !Array.isArray(ir.blocks) || !ir.blocks.length) fail('knowledge_archive_snapshot');
+      let end=0;
+      for (const [ordinal,block] of ir.blocks.entries()) {
+        if (block.ordinal!==ordinal || block.startUtf16!==end || !Number.isSafeInteger(block.endUtf16) || block.endUtf16<=end || block.endUtf16>body.length || block.hash!==hash(body.slice(end,block.endUtf16))) fail('knowledge_archive_snapshot');
+        end=block.endUtf16;
+      }
+      if (end!==body.length) fail('knowledge_archive_snapshot');
       for (const span of manifest.spans.filter((span) => span.snapshot_id === snapshot.id)) {
-        if (!docIds.has(span.doc_id) || !['preserve','edited'].includes(span.content_mode)) fail('knowledge_archive_span');
+        if (!docIds.has(span.doc_id) || !['preserve','edited'].includes(span.content_mode) || !Number.isSafeInteger(span.start_block) || !Number.isSafeInteger(span.end_block) || span.start_block<0 || span.end_block<span.start_block || !ir.blocks[span.end_block]) fail('knowledge_archive_span');
+        if (span.details_json) {
+          const details=json(boundedText(span.details_json,8*1024*1024,'span_details'));
+          if (!details || typeof details!=='object') fail('knowledge_archive_span');
+          if (details.version===3) {
+            if (!Array.isArray(details.spans)) fail('knowledge_archive_span');
+            for (const s of details.spans) if (!/^e_[a-f0-9]{20}$/.test(s.elementId) || !['primary','context'].includes(s.role) || !Number.isSafeInteger(s.startUtf16) || !Number.isSafeInteger(s.endUtf16) || s.startUtf16<0 || s.endUtf16<=s.startUtf16 || s.endUtf16>body.length || s.hash!==hash(body.slice(s.startUtf16,s.endUtf16))) fail('knowledge_archive_span');
+          }
+        }
         const content = stagedDb.prepare('SELECT body FROM documents WHERE id=?').get(span.doc_id).body;
         if (span.content_mode === 'preserve' && (hash(content) !== span.body_hash ||
             content !== require('./documentIr').sliceBlocks(body, ir, span.start_block, span.end_block))) fail('knowledge_archive_span');
@@ -322,8 +335,8 @@ async function importArchive(root, input, config = {}) {
           .get(mapping.get(ref.doc_id),ref.blob_id,ref.occurrence_id);
         if (live) db.prepare('UPDATE wiki_blob_refs SET metadata_json=? WHERE id=?').run(JSON.stringify({...json(live.metadata_json,{}),imageAnalysis:analyses}),live.id);
       }
-      for (const span of manifest.spans) if (!skipped.has(span.doc_id)) db.prepare('INSERT INTO wiki_source_spans VALUES(?,?,NULL,?,?,?,?,?)')
-        .run(id('span'), mapping.get(span.doc_id), snapshots.get(span.snapshot_id), span.start_block, span.end_block, span.content_mode, span.body_hash);
+      for (const span of manifest.spans) if (!skipped.has(span.doc_id)) db.prepare('INSERT INTO wiki_source_spans(id,doc_id,change_item_id,snapshot_id,start_block,end_block,content_mode,body_hash,details_json) VALUES(?,?,NULL,?,?,?,?,?,?)')
+        .run(id('span'), mapping.get(span.doc_id), snapshots.get(span.snapshot_id), span.start_block, span.end_block, span.content_mode, span.body_hash,span.details_json || '{}');
       for (const originalId of imageIds) db.prepare('DELETE FROM wiki_blob_variants WHERE original_blob_id=?').run(originalId);
       for (const variant of variants) db.prepare('INSERT OR REPLACE INTO wiki_blob_variants VALUES(?,?,?)').run(variant.originalId, 'display-v1', variant.blobId);
       // Restoring a Source can also invalidate Wikis not present in this archive.

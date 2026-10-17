@@ -16,6 +16,19 @@ function validateDraft(draft, body, ir, maxChars = 40000) {
   const issues = [];
   let preserved = 0, edited = 0, excluded = 0;
   const owned = new Uint8Array(ir.blocks.length);
+  const v3=draft.compositionVersion===3;
+  const elementIndex=v3 ? draft.documentElements : null;
+  const elementOwned=new Set();
+  const elementById=new Map<string,any>((elementIndex?.elements || []).map((e) => [e.id,e]));
+  if (v3) {
+    if (elementIndex?.canonicalHash!==hash(body) || !Array.isArray(elementIndex.elements)) fail('knowledge_element_partition');
+    let end=0;
+    for (const e of elementIndex.elements) {
+      if (e.startUtf16!==end || e.endUtf16<=end || e.endUtf16>body.length || e.hash!==hash(body.slice(e.startUtf16,e.endUtf16))) fail('knowledge_element_partition');
+      end=e.endUtf16;
+    }
+    if (end!==body.length) fail('knowledge_element_partition');
+  }
   const claim = (ranges) => {
     validateSourceRanges(ranges,ir);
     let count = 0;
@@ -30,11 +43,28 @@ function validateDraft(draft, body, ir, maxChars = 40000) {
     excluded += claim([range]);
   }
   const sourceAssets = new Set(managedImages(body).map((image) => image.blobId));
-  const generated = withImageDescriptions(body,ir,draft.imageAnalysis || []);
+  const generated = v3 ? {body,ir} : withImageDescriptions(body,ir,draft.imageAnalysis || []);
   for (const item of draft.items) {
     if (typeof item.title !== 'string' || !item.title.trim()) issues.push({itemId: item.id, code: 'empty_title'});
     if (ids.has(item.id) || (!draft.compositionVersion && item.first !== cursor) || !Number.isInteger(item.last) || item.last < item.first || !ir.blocks[item.last]) fail('knowledge_draft_coverage');
-    const blockCount = draft.compositionVersion ? claim(sourceRanges(item)) : item.last-item.first+1;
+    let blockCount;
+    if (v3) {
+      validateSourceRanges(sourceRanges(item),ir);
+      const own=new Set(item.primaryElementIds || []);
+      if (!own.size || own.size!==item.primaryElementIds.length) fail('knowledge_draft_coverage');
+      for (const elementId of own) {
+        const e=elementById.get(String(elementId));
+        if (!e || elementOwned.has(elementId)) fail('knowledge_draft_coverage');
+        const span=item.sourceSpans?.find((s) => s.elementId===elementId && s.role==='primary');
+        if (!span || span.startUtf16!==e.startUtf16 || span.endUtf16!==e.endUtf16 || span.hash!==e.hash) fail('knowledge_draft_coverage');
+        elementOwned.add(elementId);
+      }
+      for (const span of item.sourceSpans || []) {
+        const e=elementById.get(span.elementId);
+        if (!e || !['primary','context'].includes(span.role) || span.hash!==e.hash || span.startUtf16!==e.startUtf16 || span.endUtf16!==e.endUtf16) fail('knowledge_draft_coverage');
+      }
+      blockCount=own.size;
+    } else blockCount = draft.compositionVersion ? claim(sourceRanges(item)) : item.last-item.first+1;
     ids.add(item.id); cursor = item.last + 1;
     if (!/^wiki\/[^\x00-\x1f\\:*?"<>|]+\.md$/.test(item.path) || item.path.split('/').some((p) => ['.', '..', ''].includes(p)) || paths.has(item.path)) fail('knowledge_invalid_destination');
     paths.add(item.path);
@@ -51,13 +81,14 @@ function validateDraft(draft, body, ir, maxChars = 40000) {
     else if (mode === 'edited') edited += blockCount;
     else excluded += blockCount;
   }
-  if (draft.compositionVersion ? owned.some((value) => !value) : cursor !== ir.blocks.length) fail('knowledge_draft_coverage');
+  if (v3 ? elementOwned.size!==elementIndex.elements.length : draft.compositionVersion ? owned.some((value) => !value) : cursor !== ir.blocks.length) fail('knowledge_draft_coverage');
   if (!draft.items.some((item) => item.included !== false)) issues.push({code: 'no_pages_selected'});
   const digest = hash(JSON.stringify({snapshotDigest: draft.snapshotDigest, planRevision: draft.planRevision, draftRevision: draft.draftRevision, items: draft.items, extraction: draft.extraction,
     ...(draft.imageAnalysis?.length ? {imageAnalysis:draft.imageAnalysis} : {}),
     ...(draft.compositionVersion ? {compositionVersion:draft.compositionVersion,excludedSources:draft.excludedSources} : {})}));
   return {
-    version: 2, digest, valid: issues.length === 0, issues, totalBlocks: ir.blocks.length, preserved, edited, excluded,
+    version: v3 ? 3 : 2, scope:'structural', digest, valid: issues.length === 0, issues, totalBlocks: ir.blocks.length, preserved, edited, excluded,
+    ...(v3 ? {totalElements:elementIndex.elements.length,qualityReport:require('./wikiComposerV3').qualitySummary(draft.items,draft.qualityReport?.extractionIssues || [])} : {}),
     imageOccurrences: ir.images.length, includedImages: draft.items.filter((item) => item.included !== false).reduce((n, item) => n + managedImages(item.body).length, 0),
     extraction: draft.extraction
   };

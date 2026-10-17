@@ -77,7 +77,7 @@ function ensureKnowledgeSchema(db) {
   const checksum = hash(MIGRATION);
   if (exists) {
     const row = db.prepare('SELECT * FROM knowledge_schema_migrations WHERE version=1').get();
-    if (row) { if (row.checksum !== checksum) fail('knowledge_migration_checksum'); return; }
+    if (row) { if (row.checksum !== checksum) fail('knowledge_migration_checksum'); ensureElementSpans(db); return; }
   }
   db.transaction(() => {
     db.exec(MIGRATION);
@@ -85,6 +85,17 @@ function ensureKnowledgeSchema(db) {
     if (!columns.includes('format_version')) db.exec('ALTER TABLE wiki_change_sets ADD COLUMN format_version INTEGER NOT NULL DEFAULT 1');
     if (!columns.includes('draft_revision')) db.exec('ALTER TABLE wiki_change_sets ADD COLUMN draft_revision INTEGER NOT NULL DEFAULT 1');
     db.prepare('INSERT INTO knowledge_schema_migrations VALUES(1,?,?)').run(checksum, now());
+  }).immediate();
+  ensureElementSpans(db);
+}
+function ensureElementSpans(db) {
+  const sql="ALTER TABLE wiki_source_spans ADD COLUMN details_json TEXT NOT NULL DEFAULT '{}'";
+  const checksum=hash(sql);
+  const old=db.prepare('SELECT * FROM knowledge_schema_migrations WHERE version=2').get();
+  if (old) {if (old.checksum!==checksum) fail('knowledge_migration_checksum');return;}
+  db.transaction(() => {
+    db.exec(sql);
+    db.prepare('INSERT INTO knowledge_schema_migrations VALUES(2,?,?)').run(checksum,now());
   }).immediate();
 }
 module.exports = { ensureKnowledgeSchema };

@@ -66,6 +66,8 @@
     "smoke:config": "npm run build && node build/scripts/smoke-config.js",
     "smoke:knowledge-document-parser": "npm run build:node && node build/scripts/smoke-knowledge-document-parser.js",
     "smoke:knowledge-auto-wiki": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-knowledge-auto-wiki.js",
+    "smoke:knowledge-composition-v3": "npm run build:node && node build/scripts/smoke-knowledge-composition-v3.js",
+    "eval:knowledge-composition-v3": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/evaluate-knowledge-composition-v3.js",
     "smoke:knowledge-pdf-import": "npm run build:node && node build/scripts/smoke-knowledge-pdf-import.js",
     "smoke:knowledge-url-import": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-knowledge-url-import.js",
     "smoke:knowledge-image-wiki": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-knowledge-image-wiki.js",

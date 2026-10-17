@@ -1,5 +1,7 @@
 # LLM이 구성하고 작성하는 Wiki
 
+현재 자동 정리는 [문서 구조 기반 v3](knowledge-composition-v3.md)를 사용한다. 아래 내용은 v2 생성기와 기존 초안 호환 동작의 기록이다.
+
 자동 가져오기는 `wikiComposer.ts`를 사용한다. 구형 `llm`/`structure` 분할 작업은 기존 초안과 출처 검토를 계속 지원한다.
 
 ## 생성 계약

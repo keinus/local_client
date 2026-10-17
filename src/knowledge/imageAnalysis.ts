@@ -4,6 +4,7 @@ const {buildChatBody} = require('../llmClient');
 const {generationCompletion} = require('./generationActivity');
 const {resolveOpenAiModelProfile} = require('../openAiModelProfile');
 const {loadPrompt} = require('../promptResources');
+const {visionMeasurement,reviewImage} = require('./imageReview');
 
 function validateImageAnalysis(value, occurrenceId) {
   if (!value || value.schemaVersion !== 1 || value.occurrenceId !== occurrenceId ||
@@ -31,7 +32,8 @@ async function analyzeImages({body, runtime, sourceContext, getImage, checkpoint
   const declared = explicitInputModalities(runtime.modelMeta);
   if ((Array.isArray(declared) && declared.length && !declared.includes('image')) || !profile.capabilities.output.text) fail('knowledge_image_model_required');
   const outputTokens = Math.min(8192,profile.limit.output || 8192,Math.max(1024,(profile.limit.context || 8192)-4096));
-  const system = loadPrompt('wiki/image-analysis.system.md'), promptVersion = hash(system);
+  const system = loadPrompt('wiki/image-analysis.system.md')+(budget.contextLimit ? '\nTranscribe the entire readable image, including all table cells, captions, notes and qualifications. If the full text cannot fit the response limits, explicitly record the untranscribed region in uncertainties; never silently shorten it.' : '');
+  const promptVersion = hash(system+(budget.contextLimit ? loadPrompt('wiki/image-verification.system.md') : ''));
   const results = [];
   for (let index = 0; index < images.length; index++) {
     checkAbort(signal);
@@ -47,7 +49,7 @@ async function analyzeImages({body, runtime, sourceContext, getImage, checkpoint
       onActivity?.({type:'note',phase:'이미지 설명 생성',content:'검증을 마친 이미지 설명을 재사용합니다.'});
       continue;
     }
-    if (budget.used >= LIMITS.calls) fail('knowledge_call_budget_exhausted');
+    if (budget.used >= (budget.maxCalls ?? LIMITS.calls)) fail('knowledge_call_budget_exhausted');
     const picture = await getImage(image);
     checkAbort(signal);
     const bytes = Buffer.from(picture.bytes);
@@ -56,7 +58,7 @@ async function analyzeImages({body, runtime, sourceContext, getImage, checkpoint
     let responseFormat = profile.capabilities?.structuredOutput ? {type:'json_object'} : undefined;
     for (let attempt = 0; attempt < 3; attempt++) {
       checkAbort(signal);
-      if (++budget.used > LIMITS.calls) fail('knowledge_call_budget_exhausted');
+      if (++budget.used > (budget.maxCalls ?? LIMITS.calls)) fail('knowledge_call_budget_exhausted');
       onProgress?.({phase:'이미지 설명 생성',current:index+1,total:images.length,calls:budget.used});
       const requestBody = buildChatBody({runtime,messages:[
         {role:'system',content:system},
@@ -66,7 +68,7 @@ async function analyzeImages({body, runtime, sourceContext, getImage, checkpoint
         ]}
       ],temperature:0.1,includeDefaultExtraBody:false,responseFormat,
       extraBody:{[profile.maxOutputTokensParam === 'max_completion_tokens' ? 'max_completion_tokens' : 'max_tokens']:outputTokens}});
-      if (Buffer.byteLength(JSON.stringify(requestBody)) > maxRequestBytes) fail('knowledge_image_request_limit');
+      const measurement=visionMeasurement(requestBody,picture,profile,budget,maxRequestBytes);
       try {
         const out = await generationCompletion({runtime:{...runtime,maxBodyBytes:maxRequestBytes,overallTimeoutMs:180000},
           body:requestBody,signal,fetchImpl:runtime.fetchImpl,reasoningAsContent:false,timeoutCode:'knowledge_image_analysis_timeout'},
@@ -103,9 +105,10 @@ async function analyzeImages({body, runtime, sourceContext, getImage, checkpoint
           }
           fail('knowledge_image_analysis_invalid');
         }
+        const review=budget.contextLimit ? await reviewImage({runtime,picture,result,profile,budget,maxRequestBytes,signal,onActivity}) : undefined;
         const record = {blobId:image.blobId,occurrenceId:image.occurrenceId,inputHash,model:runtime.model,promptVersion,
           generatedAt:new Date().toISOString(),input:{mime:picture.mime,width:picture.width,height:picture.height,hash:hash(bytes)},
-          usage:out.completion.usage || null,result};
+          usage:out.completion.usage || null,result,measurement,...(review ? {review} : {})};
         checkpoint.put(key,inputHash,record); results.push(record); break;
       } catch (error) {
         checkAbort(signal);

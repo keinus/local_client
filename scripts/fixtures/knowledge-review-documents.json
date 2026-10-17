@@ -1,0 +1,35 @@
+{
+  "purpose": "New synthetic documents authored after freezing protocol e0ea9664; proposed labels, no human adjudication and no claim of generalization accuracy.",
+  "documents": [
+    {
+      "id": "ceramic-swatch",
+      "title": "도자기 색상표 인계 안내",
+      "source": "# 도자기 색상표 인계 안내\n\n이 안내는 가상의 공동 작업실에서 색상 견본과 배합 카드를 함께 인계하는 절차를 설명한다. 색상 이름은 화면에 표시되는 색상이 아니라 소성한 견본에 붙인 식별 이름이다.\n\n## 견본과 카드의 연결\n\n청람 견본에는 카드 K-17을, 백토 견본에는 카드 K-24를 연결한다. 견본을 새로 만들더라도 기존 카드를 덮어쓰지 않고 새 카드 번호를 발급한다. 이전 카드 번호는 새 카드의 이력 칸에 남긴다.\n\n| 견본 | 카드 | 보관함 |\n| --- | --- | --- |\n| 청람 | K-17 | 동쪽 A함 |\n| 백토 | K-24 | 서쪽 B함 |\n\n## 인계 기록\n\n보내는 사람은 견본 번호와 카드 번호를 한 행에 기록한다. 받는 사람은 실제 견본의 표식과 카드 표식을 대조한 뒤 인계 장부에 서명한다. 표식이 서로 다르면 인계를 보류하고 두 표식을 모두 기록한다.\n\n## 색상 판단\n\n작업실의 색상표는 내부 견본을 찾기 위한 색인이다. 촬영 조명과 화면 설정에 따라 보이는 색이 달라질 수 있으므로 사진을 실제 견본의 대체물로 사용하지 않는다.\n",
+      "defect": {
+        "sourceNeedle": "이전 카드 번호는 새 카드의 이력 칸에 남긴다.",
+        "wiki": "# 도자기 색상표 인계 안내\n\n이 안내는 가상의 공동 작업실에서 색상 견본과 배합 카드를 함께 인계하는 절차를 설명한다. 색상 이름은 화면에 표시되는 색상이 아니라 소성한 견본에 붙인 식별 이름이다.\n\n## 견본과 카드의 연결\n\n청람 견본에는 카드 K-17을, 백토 견본에는 카드 K-24를 연결한다. 견본을 새로 만들더라도 기존 카드를 덮어쓰지 않고 새 카드 번호를 발급한다. \n\n| 견본 | 카드 | 보관함 |\n| --- | --- | --- |\n| 청람 | K-17 | 동쪽 A함 |\n| 백토 | K-24 | 서쪽 B함 |\n\n## 인계 기록\n\n보내는 사람은 견본 번호와 카드 번호를 한 행에 기록한다. 받는 사람은 실제 견본의 표식과 카드 표식을 대조한 뒤 인계 장부에 서명한다. 표식이 서로 다르면 인계를 보류하고 두 표식을 모두 기록한다.\n\n## 색상 판단\n\n작업실의 색상표는 내부 견본을 찾기 위한 색인이다. 촬영 조명과 화면 설정에 따라 보이는 색이 달라질 수 있으므로 사진을 실제 견본의 대체물로 사용하지 않는다.\n",
+        "title": "도자기 색상ㅍ 인계 안ㄴ"
+      }
+    },
+    {
+      "id": "snapshot-exchange",
+      "title": "Snapshot exchange protocol",
+      "source": "# Snapshot exchange protocol\n\nThis fictional protocol transfers an immutable directory snapshot from a sender to a receiver. A snapshot consists of a manifest and the objects named by that manifest. The transport may deliver the same object more than once.\n\n## Object identity\n\nEach object is addressed by the digest of its complete byte sequence. The receiver verifies the digest before adding the object to its local store. An existing object with the same digest is reused without creating another entry. A file name is descriptive metadata and does not establish object identity.\n\n## Publication sequence\n\n| Phase | Receiver action |\n| --- | --- |\n| Collect | Store verified objects in the staging area |\n| Check | Confirm that every manifest entry has an object |\n| Publish | Atomically replace the active manifest pointer |\n\nThe receiver publishes the pointer only after the check phase completes. Readers continue to use the previous active manifest while collection and checking are in progress. An interrupted transfer leaves the active pointer unchanged and can resume from verified staged objects.\n\n## Acknowledgement\n\nThe acknowledgement contains the manifest digest and the published pointer revision. A successful object upload alone is not a publication acknowledgement. The sender retains its transfer journal until it receives the acknowledgement for the intended manifest.\n",
+      "defect": {
+        "sourceNeedle": "Readers continue to use the previous active manifest while collection and checking are in progress.",
+        "wiki": "# Snapshot exchange protocol\n\nThis fictional protocol transfers an immutable directory snapshot from a sender to a receiver. A snapshot consists of a manifest and the objects named by that manifest. The transport may deliver the same object more than once.\n\n## Object identity\n\nEach object is addressed by the digest of its complete byte sequence. The receiver verifies the digest before adding the object to its local store. An existing object with the same digest is reused without creating another entry. A file name is descriptive metadata and does not establish object identity.\n\n## Publication sequence\n\n| Phase | Receiver action |\n| --- | --- |\n| Collect | Store verified objects in the staging area |\n| Check | Confirm that every manifest entry has an object |\n| Publish | Atomically replace the active manifest pointer |\n\nThe receiver publishes the pointer only after the check phase completes.  An interrupted transfer leaves the active pointer unchanged and can resume from verified staged objects.\n\n## Acknowledgement\n\nThe acknowledgement contains the manifest digest and the published pointer revision. A successful object upload alone is not a publication acknowledgement. The sender retains its transfer journal until it receives the acknowledgement for the intended manifest.\n",
+        "title": "Snapshot exch@@nge pr0toco??"
+      }
+    },
+    {
+      "id": "oral-history",
+      "title": "구술 기록 전사 규약",
+      "source": "# 구술 기록 전사 규약\n\n이 문서는 가상의 마을 기록 모임에서 녹음과 전사본을 연결하는 규약이다. 전사본은 발화 내용을 읽기 쉽게 표시하지만, 녹음 파일을 대신하는 최종 원본으로 취급하지 않는다.\n\n## 발화와 편집자의 구분\n\n화자가 말한 문장은 화자 표식 뒤에 기록한다. 편집자가 덧붙이는 설명은 대괄호 안에 넣고 편집자 표식을 붙인다. 화자의 표현을 문법에 맞게 고친 경우에는 원래 표현도 주석에 남긴다.\n\n> 화자 A: 그 장소는 지금 이름으로는 잘 모르겠어요.\n\n위 인용은 장소 이름을 확정한 진술이 아니다. 다른 자료에서 찾은 지명을 이 발화의 일부처럼 합쳐 쓰지 않는다.\n\n## 들리지 않는 구간\n\n판독하지 못한 구간은 시작 위치와 종료 위치를 함께 적고 `[판독 불가]`로 표시한다. 재청취 후 해석이 바뀌면 변경 전 문구와 변경 이유를 이력에 남긴다. 서로 다른 두 화자의 발화가 겹친 구간은 한 사람의 발화로 합치지 않는다.[^overlap]\n\n[^overlap]: 겹친 발화의 위치는 녹음에서 다시 찾을 수 있게 각각의 화자 표식과 연결한다.\n\n## 연결 정보\n\n전사본 첫 부분에는 녹음 식별자와 전사본 개정 번호를 표시한다. 파일을 다른 폴더로 옮겨도 녹음 식별자는 유지한다.\n",
+      "defect": {
+        "sourceNeedle": "화자의 표현을 문법에 맞게 고친 경우에는 원래 표현도 주석에 남긴다.",
+        "wiki": "# 구술 기록 전사 규약\n\n이 문서는 가상의 마을 기록 모임에서 녹음과 전사본을 연결하는 규약이다. 전사본은 발화 내용을 읽기 쉽게 표시하지만, 녹음 파일을 대신하는 최종 원본으로 취급하지 않는다.\n\n## 발화와 편집자의 구분\n\n화자가 말한 문장은 화자 표식 뒤에 기록한다. 편집자가 덧붙이는 설명은 대괄호 안에 넣고 편집자 표식을 붙인다. \n\n> 화자 A: 그 장소는 지금 이름으로는 잘 모르겠어요.\n\n위 인용은 장소 이름을 확정한 진술이 아니다. 다른 자료에서 찾은 지명을 이 발화의 일부처럼 합쳐 쓰지 않는다.\n\n## 들리지 않는 구간\n\n판독하지 못한 구간은 시작 위치와 종료 위치를 함께 적고 `[판독 불가]`로 표시한다. 재청취 후 해석이 바뀌면 변경 전 문구와 변경 이유를 이력에 남긴다. 서로 다른 두 화자의 발화가 겹친 구간은 한 사람의 발화로 합치지 않는다.[^overlap]\n\n[^overlap]: 겹친 발화의 위치는 녹음에서 다시 찾을 수 있게 각각의 화자 표식과 연결한다.\n\n## 연결 정보\n\n전사본 첫 부분에는 녹음 식별자와 전사본 개정 번호를 표시한다. 파일을 다른 폴더로 옮겨도 녹음 식별자는 유지한다.\n",
+        "title": "구술 기ㄹ록 전ㅅ 규약"
+      }
+    }
+  ]
+}

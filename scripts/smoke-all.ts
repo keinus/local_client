@@ -43,6 +43,8 @@ const suites = [
   nodeScript('smoke-chat-usability-ui'),
   nodeScript('smoke-chat-wiki-draft-ui'),
   nodeScript('smoke-renderer-knowledge'),
+  nodeScript('smoke-knowledge-composition-v3'),
+  nodeScript('smoke-knowledge-quality-ui'),
   electronScript('smoke-knowledge-rag-search'),
   nodeScript('smoke-knowledge-rag-search-ui'),
   nodeScript('smoke-renderer-agentic'),
