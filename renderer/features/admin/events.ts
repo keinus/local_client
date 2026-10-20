@@ -1,4 +1,4 @@
-const { confirmAdminAction, confirmAdminSkillDiscard } = require('./interaction');
+const { confirmAdminAction, confirmAdminSkillDiscard, updateAdminSkillDraftUi } = require('./interaction');
 function bindAdminEvents({
   state,
   view,
@@ -188,7 +188,7 @@ function bindAdminEvents({
   document.getElementById('view-admin').addEventListener('keydown', (event) => {
     if (event.key === '/' && !isEditableTarget(event.target)) {
       event.preventDefault();
-      document.getElementById('adminSettingsSearch')?.focus();
+      document.getElementById(state.adminSection === 'skills' ? 'adminSkillQuery' : 'adminSettingsSearch')?.focus();
       return;
     }
     const searchResult = event.target.closest?.('[data-admin-search-result]');
@@ -207,7 +207,7 @@ function bindAdminEvents({
       return;
     }
     if (event.key === 'Escape') {
-      const openMcpMenu = document.querySelector('.admin-mcp-action-menu[open]');
+      const openMcpMenu = document.querySelector('.admin-mcp-action-menu[open], .admin-skill-action-menu[open]');
       if (openMcpMenu) {
         event.preventDefault();
         openMcpMenu.open = false;
@@ -233,8 +233,8 @@ function bindAdminEvents({
     nextButton.focus();
   });
   document.getElementById('view-admin').addEventListener('click', async (event) => {
-    const activeMcpMenu = event.target.closest('.admin-mcp-action-menu');
-    document.querySelectorAll('.admin-mcp-action-menu[open]').forEach((menu) => {
+    const activeMcpMenu = event.target.closest('.admin-mcp-action-menu, .admin-skill-action-menu');
+    document.querySelectorAll('.admin-mcp-action-menu[open], .admin-skill-action-menu[open]').forEach((menu) => {
       if (menu !== activeMcpMenu) menu.open = false;
     });
     const searchResult = event.target.closest?.('[data-admin-search-result]');
@@ -314,6 +314,18 @@ function bindAdminEvents({
       if (state.adminSkillSaving || state.adminSkillPackBusy) return;
       const action = skillActionButton.dataset.adminSkillAction || '';
       const skillKey = skillActionButton.dataset.adminSkillKey || state.adminSelectedSkillKey;
+      skillActionButton.closest('.admin-skill-action-menu')?.removeAttribute('open');
+      if (action === 'clear-search') {
+        state.adminSkillQuery = '';
+        state.adminSkillFilter = 'all';
+        renderAdminSkills();
+        document.getElementById('adminSkillQuery')?.focus();
+      }
+      if ((action === 'preview' || action === 'source') && state.adminSkillEditor?.mode === 'view') {
+        state.adminSkillEditor.documentView = action;
+        renderAdminSkills();
+        document.getElementById(action === 'source' ? 'adminSkillSourceBtn' : 'adminSkillPreviewBtn')?.focus();
+      }
       if (action === 'refresh') void refreshAdminSkills();
       if (action === 'new') beginNewAdminSkill();
       if (action === 'import') void importAdminSkillFolder();
@@ -322,9 +334,10 @@ function bindAdminEvents({
       if (action === 'edit') void openAdminSkill(skillKey, 'edit');
       if (action === 'edit-selected') {
         const editor = state.adminSkillEditor || {};
-        if (editor.origin === 'user') {
+        if (editor.editable === true) {
           state.adminSkillEditor = { ...editor, mode: 'edit' };
           renderAdminSkills();
+          document.getElementById('adminSkillContentInput')?.focus();
         }
       }
       if (action === 'cancel-edit') {
@@ -391,7 +404,12 @@ function bindAdminEvents({
       renderAdminSkills();
       return;
     }
-    if (event.target?.id === 'adminSkillNameInput' && state.adminSkillEditor) { state.adminSkillEditor.name = String(event.target.value || ''); return; }
+    if (event.target?.id === 'adminSkillNameInput' && state.adminSkillEditor) {
+      state.adminSkillEditor.name = String(event.target.value || '');
+      state.adminSkillEditorError = '';
+      updateAdminSkillDraftUi(state);
+      return;
+    }
     if (event.target?.id?.startsWith('adminMcpManual')) {
       state.adminMcpManualDraft = { ...(state.adminMcpManualDraft || {}), [event.target.id]: event.target.type === 'checkbox' ? event.target.checked : event.target.value };
       return;
@@ -401,6 +419,8 @@ function bindAdminEvents({
         ...state.adminSkillEditor,
         content: String(event.target.value || '')
       };
+      state.adminSkillEditorError = '';
+      updateAdminSkillDraftUi(state);
       return;
     }
     if (event.target?.id === 'adminAgenticMcpJson') {

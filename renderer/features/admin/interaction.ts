@@ -46,4 +46,26 @@ async function confirmAdminSkillDiscard(state) {
   return !adminSkillHasDraft(state) || await confirmAdminAction({ title: '작성 중인 Skill을 닫을까요?', message: '저장하지 않은 이름과 본문은 사라집니다. 편집을 계속하려면 취소하세요.', confirmLabel: '초안 버리기', danger: true });
 }
 
-module.exports = { replaceAdminHtml, confirmAdminAction, adminSkillHasDraft, confirmAdminSkillDiscard };
+// Update only the status and controls while typing; never replace the textarea.
+function updateAdminSkillDraftUi(state) {
+  const editor = state.adminSkillEditor;
+  const editable = editor?.mode === 'create' || editor?.mode === 'edit';
+  const dirty = adminSkillHasDraft(state);
+  const status = document.getElementById('adminSkillDraftStatus');
+  if (status) {
+    status.textContent = state.adminSkillSaving ? '저장 중…' : dirty ? '미저장 변경' : editable ? '변경사항 없음' : '저장됨';
+    status.classList.toggle('is-dirty', dirty);
+  }
+  const save = document.getElementById('adminSkillSaveBtn');
+  if (save) {
+    save.disabled = !editable || !dirty || !String(editor?.name || '').trim() || !String(editor?.content || '').trim() || state.adminSkillSaving === true;
+    save.textContent = state.adminSkillSaving ? '저장 중…' : 'Skill 저장';
+  }
+  const feedback = document.getElementById('adminSkillEditorFeedback');
+  if (feedback) {
+    feedback.textContent = state.adminSkillEditorError || '';
+    feedback.hidden = !state.adminSkillEditorError;
+  }
+}
+
+module.exports = { replaceAdminHtml, confirmAdminAction, adminSkillHasDraft, confirmAdminSkillDiscard, updateAdminSkillDraftUi };

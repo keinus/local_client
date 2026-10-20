@@ -95,6 +95,14 @@ function expectFailure(fn, expectedText) {
 
 function main() {
   const defaults = defaultConfig();
+  const {buildKnowledgeRuntime, compositionRequestRuntime, COMPOSITION_TIMEOUT_CONFIG_KEYS} = require('../src/knowledge/compositionRuntime');
+  const defaultKnowledge = compositionRequestRuntime(buildKnowledgeRuntime(defaults));
+  assert(defaultKnowledge.firstResponseTimeoutMs === 180000 && defaultKnowledge.timeoutMs === 60000 && defaultKnowledge.overallTimeoutMs === 600000, 'Wiki deadlines must be independent of the provider idle default');
+  for (const key of Object.values(COMPOSITION_TIMEOUT_CONFIG_KEYS)) {
+    for (const value of [0, -1, 1.5, '60000', null, Infinity, 2147483648]) {
+      expectInvalid(cfg => { cfg.wiki[String(key)] = value; }, 'wiki.' + key);
+    }
+  }
   assert(defaults.provider.upstreamTimeoutMs === 900000, 'upstream idle timeout should default to 15 minutes');
   assert(defaults.provider.upstreamTimeoutVersion === 2, 'upstream idle timeout defaults should carry migration version 2');
   assert(defaults.rag.contextCompactionEnabled === true, 'context compaction should default to enabled');
@@ -149,9 +157,16 @@ function main() {
   const chunkConfig = defaultConfig();
   chunkConfig.upstream.fileWriteChunkingEnabled = true;
   chunkConfig.upstream.fileWriteChunkMaxChars = 2000;
+  chunkConfig.wiki.compositionFirstResponseTimeoutMs = 240000;
+  chunkConfig.wiki.compositionIdleTimeoutMs = 90000;
+  chunkConfig.wiki.compositionOverallTimeoutMs = 480000;
   const chunkSaved = saveRuntimeConfig(chunkRoot, chunkConfig);
   assert(chunkSaved.upstream.fileWriteChunkingEnabled && chunkSaved.upstream.fileWriteChunkMaxChars === 2000, 'file chunk config round trip');
   const chunkApplied = mergeHotReloadableConfig(defaults, chunkSaved);
+  for (const key of Object.values(COMPOSITION_TIMEOUT_CONFIG_KEYS)) {
+    assert(chunkSaved.wiki[String(key)] === chunkConfig.wiki[String(key)], 'Wiki timeout save/load: ' + key);
+    assert(chunkApplied.wiki[String(key)] === chunkSaved.wiki[String(key)], 'Wiki timeout hot reload: ' + key);
+  }
   assert(chunkApplied.upstream.fileWriteChunkingEnabled && chunkApplied.upstream.fileWriteChunkMaxChars === 2000, 'file chunk hot reload');
   for (const factor of [1, 2, 10, 100]) {
     const cfg: any = baseConfig();

@@ -163,7 +163,7 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     return result;
   }
   function updateQuality() {
-    if (!dialog?.open || session?.state!=='reviewing' || session?.draft?.compositionVersion!==3) return;
+    if (!dialog?.open || session?.state!=='reviewing' || ![3,4].includes(session?.draft?.compositionVersion)) return;
     const item=currentItem(),shown={...item,...pending.get(item?.id)},qualities=itemQualities(),quality=qualities[item?.id];
     const summary=dialog.querySelector('[data-wiki-quality-summary]');
     if (summary) summary.innerHTML=renderQualitySummary(quality,shown);
@@ -511,7 +511,9 @@ function createKnowledgeRichImport(dependencies: any = {}) {
           const heading=dialog?.querySelector('[data-rich-progress-title]');
           if (heading) heading.textContent=rechecking ? '원문과 Wiki를 다시 검수하고 있습니다' : current.snapshotId ? 'AI가 Wiki를 정리하고 있습니다' : '자료를 준비하고 있습니다';
           const completed=dialog?.querySelector('[data-rich-completed-count]');
-          if (completed) completed.textContent=`완료한 초안 ${current.completedCount || 0}개 보관 · 아직 KB에 저장되지 않았습니다.`;
+          if (completed) completed.textContent=current.generationProgress?.stage==='writing'
+            ? `작성 범위 ${current.generationProgress.completedUnits || 0}/${current.generationProgress.totalPlanned || 0}개 완료 · 최종 Wiki 편수는 작성 후 결정됩니다.`
+            : `완료한 초안 ${current.completedCount || 0}개 보관 · 아직 KB에 저장되지 않았습니다.`;
           label = current.activity?.phase || (current.progress ? progressLabel(current.progress.phase) : progressLabel(current.phase));
           updateActivityHost();
         }

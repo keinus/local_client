@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict');
 const {documentIr}=require('../src/knowledge/documentIr');
 const {documentElements,renderElement}=require('../src/knowledge/documentElements');
-const {composeWikis}=require('../src/knowledge/wikiComposer');
+const {composeWikisV3:composeWikis}=require('../src/knowledge/wikiComposerV3');
 const {validateDraft}=require('../src/knowledge/coverageValidator');
 const {createV3Fixture}=require('./knowledge-composition-v3-fixture');
 const {htmlToMarkdown}=require('../src/knowledge/htmlImport');
@@ -10,6 +10,7 @@ const {analyzeImages}=require('../src/knowledge/imageAnalysis');
 
 async function runV3Smoke() {
   await require('./smoke-knowledge-checklist').runChecklistSmoke();
+  await require('./smoke-knowledge-writing-scope').runWritingScopeSmoke();
   const {createCompositionReferences}=require('../src/knowledge/compositionReferences');
   const fullId='e_'+'a'.repeat(20),otherId='e_'+'b'.repeat(20);
   const referenceInput={primary:[{id:fullId,text:'Keep '+otherId+' and {{source:r2}} literally.'}],context:[{id:'r1',text:'Existing reference'},{id:otherId,parentId:fullId,text:'Background'}],sourceInsertions:[{elementId:fullId,token:'{{source:'+fullId+'}}'}]};

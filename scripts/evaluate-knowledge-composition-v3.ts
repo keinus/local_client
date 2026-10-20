@@ -9,6 +9,8 @@ const {documentElements}=require('../src/knowledge/documentElements');
 const {corpus:proposedCorpus}=require('./fixtures/knowledge-coverage-corpus');
 const {hash}=require('../src/knowledge/contracts');
 const {safeDiagnosticValue}=require('../src/errorDiagnostics');
+const {buildKnowledgeRuntime}=require('../src/knowledge/compositionRuntime');
+const {loadRuntimeConfig}=require('../src/config');
 
 async function main() {
   const output=path.resolve(process.env.KNOWLEDGE_EVAL_OUTPUT || 'output/knowledge-composition-v3');fs.mkdirSync(output,{recursive:true});
@@ -18,9 +20,9 @@ async function main() {
   }
   const corpus=process.env.KNOWLEDGE_EVAL_CORPUS ? JSON.parse(fs.readFileSync(process.env.KNOWLEDGE_EVAL_CORPUS,'utf8')) : proposedCorpus;
   const root=path.resolve(process.env.KNOWLEDGE_EVAL_DATA_ROOT || 'node_modules/electron/dist/data');
-  const config=JSON.parse(fs.readFileSync(path.join(root,'app-config.json'),'utf8'));
+  const config=loadRuntimeConfig(root);
   const state=createRuntimeState(root,config);
-  const runtime={...config.upstream,token:state.upstreamToken,apiPaths:config.apiPaths,maxBodyBytes:config.rag?.upstreamMaxBytes || 33000};
+  const runtime=buildKnowledgeRuntime(config,state.upstreamToken);
   const limit=Number(process.env.KNOWLEDGE_EVAL_LIMIT || corpus.length);
   const mode=process.argv.includes('--compose') ? 'compose' : 'audit';
   const controller=new AbortController();process.once('SIGINT',() => controller.abort('evaluation_interrupted'));
@@ -43,6 +45,7 @@ async function main() {
     if (['response','error','note'].includes(event.type)) console.log(JSON.stringify({phase:event.phase,event:event.type,elapsedMs:timings.has(event.id) ? Date.now()-timings.get(event.id) : null}));
   };
   const requestMetrics=(audit) => ({
+    timeouts:runtime.compositionTimeouts,
     requests:audit.filter((r) => !r.cached).length,cached:audit.filter((r) => r.cached).length,
     maxWireBytes:Math.max(0,...audit.map((r) => r.measurement?.wireBytes || 0)),
     maxReservedContext:Math.max(0,...audit.map((r) => r.measurement ? r.measurement.inputUpperBound+r.measurement.outputTokens+2048 : 0))
@@ -75,7 +78,7 @@ async function main() {
     }
     fs.writeFileSync(path.join(output,'audit-results.json'),JSON.stringify(results,null,2));
     console.log(JSON.stringify({completed:results.length,total:Math.min(limit,corpus.length),id:row.id,detected:results.at(-1).detected,elapsedMs:Date.now()-rowStarted}));
-    consecutiveServerFailures=/^(provider_stream_error|knowledge_model_degenerate_output|knowledge_llm_timeout|knowledge_llm_http_5\d\d)$/.test(results.at(-1).error || '') ? consecutiveServerFailures+1 : 0;
+    consecutiveServerFailures=/^(provider_stream_error|knowledge_model_degenerate_output|knowledge_llm_(?:first_response_|overall_)?timeout|knowledge_llm_http_5\d\d)$/.test(results.at(-1).error || '') ? consecutiveServerFailures+1 : 0;
     if (consecutiveServerFailures>=3) {stoppedReason='consecutive_server_failures';break;}
   }
   const good=results.filter((r) => r.expected==='faithful'),bad=results.filter((r) => r.expected==='defect');

@@ -14,6 +14,8 @@
   #view-admin :is(.admin-skills-layout, .admin-history-layout) {
     grid-template-columns: minmax(0, 1fr);
   }
+
+  #view-admin .admin-skills-panel .admin-skill-list { max-height: 30vh; }
 }
 
 @container admin-page-main (max-width: 600px) {
@@ -656,7 +658,16 @@
   }
 
 
-}@media (prefers-reduced-motion: reduce) {
+}
+
+@media (max-width: 600px) {
+  #view-admin[data-admin-active-page='skills'] .admin-command-bar { grid-template-columns: minmax(0, 1fr); padding-right: 48px; }
+  #view-admin[data-admin-active-page='skills'] .admin-skill-command-actions { justify-content: flex-start; }
+  #view-admin .admin-skill-count { flex-basis: 100%; }
+  #view-admin .admin-skill-editor { padding: 14px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
 
   *,
   *::before,

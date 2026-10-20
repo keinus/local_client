@@ -234,9 +234,9 @@ async function importArchive(root, input, config = {}) {
         if (span.details_json) {
           const details=json(boundedText(span.details_json,8*1024*1024,'span_details'));
           if (!details || typeof details!=='object') fail('knowledge_archive_span');
-          if (details.version===3) {
+          if ([3,4].includes(details.version)) {
             if (!Array.isArray(details.spans)) fail('knowledge_archive_span');
-            for (const s of details.spans) if (!/^e_[a-f0-9]{20}$/.test(s.elementId) || !['primary','context'].includes(s.role) || !Number.isSafeInteger(s.startUtf16) || !Number.isSafeInteger(s.endUtf16) || s.startUtf16<0 || s.endUtf16<=s.startUtf16 || s.endUtf16>body.length || s.hash!==hash(body.slice(s.startUtf16,s.endUtf16))) fail('knowledge_archive_span');
+            for (const s of details.spans) if (!(details.version===4 ? /^s_[a-f0-9]{20}$/ : /^e_[a-f0-9]{20}$/).test(s.elementId) || !['primary','context'].includes(s.role) || !Number.isSafeInteger(s.startUtf16) || !Number.isSafeInteger(s.endUtf16) || s.startUtf16<0 || s.endUtf16<=s.startUtf16 || s.endUtf16>body.length || s.hash!==hash(body.slice(s.startUtf16,s.endUtf16))) fail('knowledge_archive_span');
           }
         }
         const content = stagedDb.prepare('SELECT body FROM documents WHERE id=?').get(span.doc_id).body;

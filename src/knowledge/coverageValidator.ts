@@ -17,6 +17,8 @@ function validateDraft(draft, body, ir, maxChars = 40000) {
   let preserved = 0, edited = 0, excluded = 0;
   const owned = new Uint8Array(ir.blocks.length);
   const v3=draft.compositionVersion===3;
+  const simple=draft.compositionVersion===4;
+  const sourceIntervals=[];
   const elementIndex=v3 ? draft.documentElements : null;
   const elementOwned=new Set();
   const elementById=new Map<string,any>((elementIndex?.elements || []).map((e) => [e.id,e]));
@@ -43,7 +45,7 @@ function validateDraft(draft, body, ir, maxChars = 40000) {
     excluded += claim([range]);
   }
   const sourceAssets = new Set(managedImages(body).map((image) => image.blobId));
-  const generated = v3 ? {body,ir} : withImageDescriptions(body,ir,draft.imageAnalysis || []);
+  const generated = v3 || simple ? {body,ir} : withImageDescriptions(body,ir,draft.imageAnalysis || []);
   for (const item of draft.items) {
     if (typeof item.title !== 'string' || !item.title.trim()) issues.push({itemId: item.id, code: 'empty_title'});
     if (ids.has(item.id) || (!draft.compositionVersion && item.first !== cursor) || !Number.isInteger(item.last) || item.last < item.first || !ir.blocks[item.last]) fail('knowledge_draft_coverage');
@@ -64,6 +66,14 @@ function validateDraft(draft, body, ir, maxChars = 40000) {
         if (!e || !['primary','context'].includes(span.role) || span.hash!==e.hash || span.startUtf16!==e.startUtf16 || span.endUtf16!==e.endUtf16) fail('knowledge_draft_coverage');
       }
       blockCount=own.size;
+    } else if (simple) {
+      validateSourceRanges(sourceRanges(item),ir);
+      if (!item.sourceSpans?.length) fail('knowledge_draft_coverage');
+      for (const span of item.sourceSpans) {
+        if (span.role!=='primary' || !Number.isSafeInteger(span.startUtf16) || !Number.isSafeInteger(span.endUtf16) || span.startUtf16<0 || span.endUtf16<=span.startUtf16 || span.endUtf16>body.length || span.hash!==hash(body.slice(span.startUtf16,span.endUtf16))) fail('knowledge_draft_coverage');
+        sourceIntervals.push(span);
+      }
+      blockCount=sourceRanges(item).reduce((n,r)=>n+r.last-r.first+1,0);
     } else blockCount = draft.compositionVersion ? claim(sourceRanges(item)) : item.last-item.first+1;
     ids.add(item.id); cursor = item.last + 1;
     if (!/^wiki\/[^\x00-\x1f\\:*?"<>|]+\.md$/.test(item.path) || item.path.split('/').some((p) => ['.', '..', ''].includes(p)) || paths.has(item.path)) fail('knowledge_invalid_destination');
@@ -74,20 +84,28 @@ function validateDraft(draft, body, ir, maxChars = 40000) {
     const reviewHash = itemReviewHash(draft,item);
     const isImageAnalysis = mode === 'edited' && item.body === sliceBlocks(generated.body,generated.ir,item.first,item.last);
     if (!draft.wikiOnly && (mode !== 'preserve' || draft.compositionVersion) && item.acceptedHash !== reviewHash) issues.push({itemId: item.id, code: draft.compositionVersion ? 'composition_confirmation_required' : isImageAnalysis ? 'image_analysis_confirmation_required' : mode === 'edited' ? 'edit_confirmation_required' : 'exclusion_confirmation_required'});
-    if (item.included !== false && item.body.length > maxChars) issues.push({itemId: item.id, code: 'page_too_large'});
+    if (item.included !== false && (simple ? !require('./wikiComposerSimple').withinWikiTokenLimit(item) : item.body.length > maxChars)) issues.push({itemId: item.id, code: simple ? 'wiki_token_limit' : 'page_too_large'});
     if (item.included !== false && !item.body.trim()) issues.push({itemId: item.id, code: 'empty_page'});
     for (const image of managedImages(item.body)) if (!sourceAssets.has(image.blobId)) fail('knowledge_unknown_draft_asset');
     if (mode === 'preserve') preserved += blockCount;
     else if (mode === 'edited') edited += blockCount;
     else excluded += blockCount;
   }
-  if (v3 ? elementOwned.size!==elementIndex.elements.length : draft.compositionVersion ? owned.some((value) => !value) : cursor !== ir.blocks.length) fail('knowledge_draft_coverage');
+  if (simple) {
+    // Multiple summaries may legitimately share the same original. Validate
+    // provenance coverage without pretending every source block has one owner.
+    let end=0;
+    for (const span of sourceIntervals.sort((a,b)=>a.startUtf16-b.startUtf16)) {if (span.startUtf16>end) fail('knowledge_draft_coverage');end=Math.max(end,span.endUtf16);}
+    if (end!==body.length) fail('knowledge_draft_coverage');
+  } else if (v3 ? elementOwned.size!==elementIndex.elements.length : draft.compositionVersion ? owned.some((value) => !value) : cursor !== ir.blocks.length) fail('knowledge_draft_coverage');
   if (!draft.items.some((item) => item.included !== false)) issues.push({code: 'no_pages_selected'});
   const digest = hash(JSON.stringify({snapshotDigest: draft.snapshotDigest, planRevision: draft.planRevision, draftRevision: draft.draftRevision, items: draft.items, extraction: draft.extraction,
     ...(draft.imageAnalysis?.length ? {imageAnalysis:draft.imageAnalysis} : {}),
     ...(draft.compositionVersion ? {compositionVersion:draft.compositionVersion,excludedSources:draft.excludedSources} : {})}));
   return {
-    version: v3 ? 3 : 2, scope:'structural', digest, valid: issues.length === 0, issues, totalBlocks: ir.blocks.length, preserved, edited, excluded,
+    version: simple ? 4 : v3 ? 3 : 2, scope:'structural', digest, valid: issues.length === 0, issues, totalBlocks: ir.blocks.length, preserved, edited, excluded,
+    ...(simple ? {qualityReport:require('./wikiComposerSimple').qualitySummary(draft.items,draft.qualityReport?.extractionIssues || []),
+      itemQuality:Object.fromEntries(draft.items.map(item=>[item.id,require('./wikiComposerSimple').qualitySummary([item])]))} : {}),
     ...(v3 ? {totalElements:elementIndex.elements.length,qualityReport:require('./wikiComposerV3').qualitySummary(draft.items,draft.qualityReport?.extractionIssues || []),
       itemQuality:Object.fromEntries(draft.items.map(item=>[item.id,require('./wikiComposerV3').qualitySummary([item])]))} : {}),
     imageOccurrences: ir.images.length, includedImages: draft.items.filter((item) => item.included !== false).reduce((n, item) => n + managedImages(item.body).length, 0),

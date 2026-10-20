@@ -3,7 +3,7 @@
 > 이 파일은 `npm run docs:sync`로 생성합니다. 설명 문서는 수정하되 이 표는 직접 편집하지 않습니다.
 
 - 패키지: `personal-archive-desktop`
-- 버전: `0.7.0`
+- 버전: `0.7.1`
 - 앱 ID: `com.personalarchive.desktop`
 - 패키징 제품명: `PrivateArchive`
 
@@ -121,6 +121,9 @@ Provider models/chat은 Bearer key 인증입니다. Wiki docs/query는 loopback 
 | `wiki.databaseHistoryMessagesPerThread` | `500` |
 | `wiki.maxRawSourceChars` | `40000` |
 | `wiki.richImportEnabled` | `true` |
+| `wiki.compositionFirstResponseTimeoutMs` | `180000` |
+| `wiki.compositionIdleTimeoutMs` | `60000` |
+| `wiki.compositionOverallTimeoutMs` | `600000` |
 | `wiki.imageAnalysisMaxRequestBytes` | `4194304` |
 | `wiki.maxWikiPageChars` | `40000` |
 | `wiki.queryMaxPages` | `8` |

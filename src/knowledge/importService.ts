@@ -105,6 +105,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
       revision: session.revision, sourceDocId: session.source_doc_id, snapshotId: session.snapshot_id, changeSetId: session.change_set_id,
       draft, error: session.error_code, receipt: json(session.receipt_json, {}), progress: progress.get(session.id) || null,
       completedCount:summaryOnly ? Number(db.prepare("SELECT json_array_length(draft_json,'$.completedWikis') AS n FROM wiki_import_sessions WHERE id=?").get(session.id)?.n || 0) : draft?.completedWikis?.length || 0,
+      generationProgress:summaryOnly ? json(db.prepare("SELECT json_extract(draft_json,'$.generationProgress') AS progress FROM wiki_import_sessions WHERE id=?").get(session.id)?.progress,{}) : draft?.generationProgress || {},
       ...(includeActivity ? {activity: activity.get(session.id)?.snapshot() || savedActivity(session.id)} : {}),
       updatedAt: session.updated_at
     };
@@ -437,17 +438,17 @@ async function createImportService(root, config: any = {}, dependencies: any = {
           } finally {removeParsed(outputDir);}
         }
       });
-      const composition = mode === 'auto' ? await composeWikis({body,ir,runtime,title:source.title,instructions:generationOptions.instructions,maxChars,signal,checkpoint,budget,imageMode,onActivity,
+      const composition = mode === 'auto' ? await (dependencies.composeWikis || composeWikis)({body,ir,runtime,title:source.title,instructions:generationOptions.instructions,maxChars,signal,checkpoint,budget,imageMode,onActivity,
         extraction:json(snapshot.extraction_json,{}),
         onWikiCompleted:(value) => transaction(() => {
           const draft=json(row(session.id).draft_json,{});
-          update(session.id,{draft_json:JSON.stringify({...draft,completedWikis:value.items,generationProgress:{totalPlanned:value.totalPlanned,processedElements:value.processedElements,totalElements:value.totalElements}})});
+          update(session.id,{draft_json:JSON.stringify({...draft,completedWikis:value.items,generationProgress:{stage:value.stage,completedUnits:value.completedUnits,finalWikiCount:value.finalWikiCount,totalPlanned:value.totalPlanned,processedElements:value.processedElements,totalElements:value.totalElements}})});
         }),
         sourceFormat:String(json(snapshot.extraction_json,{}).parserVersion || '').startsWith('pdfjs-') ? 'pdf-native' : 'markdown',
         analyzeSelectedImages,onProgress:(value) => progress.set(session.id,value)}) : null;
       const imageAnalysis = composition ? composition.imageAnalysis : imageMode === 'auto' && mode !== 'structure' ? await analyzeSelectedImages() : [];
-      const generated = composition?.compositionVersion===3 ? {body,ir} : withImageDescriptions(body,ir,imageAnalysis);
-      const planning = composition?.compositionVersion===3 ? {body,ir} : withImageDescriptions(body,ir,planningDescriptions(imageAnalysis));
+      const generated = [3,4].includes(composition?.compositionVersion) ? {body,ir} : withImageDescriptions(body,ir,imageAnalysis);
+      const planning = [3,4].includes(composition?.compositionVersion) ? {body,ir} : withImageDescriptions(body,ir,planningDescriptions(imageAnalysis));
       const result = composition || await semanticSplitPlan({
         body:planning.body, ir:planning.ir, runtime, maxChars, mode, granularity: generationOptions.granularity, signal,budget,checkpoint,onActivity,
         onProgress: (value) => progress.set(session.id, value)
@@ -461,11 +462,12 @@ async function createImportService(root, config: any = {}, dependencies: any = {
       const importFolder = 'wiki/imported/' + (composition ? wiki.slugify(source.title).slice(0,60)+'-' : '') + session.id.slice(-12);
       const draft = {
         ...(json(session.input_json).wikiOnly ? {wikiOnly:true} : {}),
-        autoSizing:automaticWikiSizing(generated.body,maxChars),
+        autoSizing:composition?.compositionVersion===4 ? {maxWikiTokens:20000} : automaticWikiSizing(generated.body,maxChars),
         snapshotDigest: snapshot.digest, planRevision: 1, draftRevision: 1, mode: result.mode, model: result.model,
         calls: budget.used, usage: result.usage || [], planningWarnings: result.warnings || [], extraction: json(snapshot.extraction_json),imageAnalysis,imageMode,generationOptions,generationContextHash:contextHash,
         ...(composition ? {compositionVersion:composition.compositionVersion,compositionPromptVersion:composition.promptVersion,documentContext:composition.documentContext,excludedSources:composition.excludedSources,compositionAudit:composition.audit,
-          ...(composition.documentElements ? {documentElements:composition.documentElements,qualityReport:composition.qualityReport} : {})} : {}),
+          ...(composition.qualityReport ? {qualityReport:composition.qualityReport} : {}),
+          ...(composition.documentElements ? {documentElements:composition.documentElements} : {})} : {}),
         items: sections.map((section, index) => ({
           id: id('item'), ...section, included: true,
           path: (targetCollection || importFolder) + '/' + String(index + 1).padStart(3, '0') + '-' + wiki.slugify(section.title).slice(0, 80)
@@ -509,7 +511,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
   }
   async function recheck(input, runtime) {
     const session=row(input.sessionId),draft=json(session.draft_json,{});
-    if (session.state!=='reviewing' || draft.compositionVersion!==3) fail('knowledge_review_required');
+    if (session.state!=='reviewing' || ![3,4].includes(draft.compositionVersion)) fail('knowledge_review_required');
     revision(draft.draftRevision,input.expectedDraftRevision);
     const item=draft.items.find(item=>item.id===input.itemId);
     if (!item || item.included===false) fail('knowledge_item_not_found');
@@ -519,7 +521,8 @@ async function createImportService(root, config: any = {}, dependencies: any = {
     activity.set(session.id,journal);
     try {
       return await run(session.id,'planning',async signal=>{
-        const qualityReport=await require('./recheckWiki').recheckWiki({body,index:draft.documentElements,item,runtime,signal,
+        const recheckFunction=draft.compositionVersion===4 ? require('./wikiComposerSimple').recheckWikiSimple : require('./recheckWiki').recheckWiki;
+        const qualityReport=await recheckFunction({body,index:draft.documentElements,item,runtime,signal,
           imageAnalysis:draft.imageAnalysis,onActivity:journal.record});
         checkAbort(signal);
         return transaction(()=>{
@@ -541,7 +544,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
     const groups=new Map<string,any>();
     for (const row of rows) {
       const details=json(row.details_json,{});
-      if (details.version!==3) continue;
+      if (![3,4].includes(details.version)) continue;
       const group=groups.get(row.snapshot_id) || {id:row.snapshot_id,spans:[],report:null};
       group.spans.push(...(details.spans || []));
       if (details.qualityReport) group.report=details.qualityReport;
@@ -556,14 +559,14 @@ async function createImportService(root, config: any = {}, dependencies: any = {
     return {docId:doc.id,title:doc.title,entries:[...groups.values()].filter(g=>g.report).map(g=>{
       const item={id:doc.id,title:doc.title,summary:doc.summary || '',tags:json(doc.tags_json,[]),body:doc.body_markdown,
         primaryElementIds:[...new Set(g.spans.filter(s=>s.role==='primary').map(s=>s.elementId))],qualityReport:g.report};
-      return {id:g.id,item,quality:require('./wikiComposerV3').qualitySummary([item]),reviewedAt:g.report.reviewedAt || null};
+      return {id:g.id,item,quality:(g.report.version===4 ? require('./wikiComposerSimple') : require('./wikiComposerV3')).qualitySummary([item]),reviewedAt:g.report.reviewedAt || null};
     })};
   }
   function persistSpans(item,snapshotId,body,ir,owner) {
     const ranges=sourceRanges(item);
     for (let i=0;i<ranges.length;i++) {
       const range=ranges[i];
-      const details=item.sourceSpans ? {version:3,spans:item.sourceSpans.filter((s) => s.role==='context' ? i===0 : s.startUtf16<ir.blocks[range.last].endUtf16 && s.endUtf16>ir.blocks[range.first].startUtf16),
+      const details=item.sourceSpans ? {version:item.qualityReport?.version===4 ? 4 : 3,spans:item.sourceSpans.filter((s) => s.role==='context' ? i===0 : s.startUtf16<ir.blocks[range.last].endUtf16 && s.endUtf16>ir.blocks[range.first].startUtf16),
         ...(i===0 ? {qualityReport:item.qualityReport} : {})} : {};
       db.prepare('INSERT INTO wiki_source_spans(id,doc_id,change_item_id,snapshot_id,start_block,end_block,content_mode,body_hash,details_json) VALUES(?,?,?,?,?,?,?,?,?)')
         .run(id('span'),owner.docId || null,owner.itemId || null,snapshotId,range.first,range.last,
@@ -578,7 +581,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
       revision(draft.draftRevision, input.expectedDraftRevision);
       if (!Array.isArray(input.operations) || input.operations.length > 200) fail('knowledge_invalid_draft_operations');
       const {body, ir} = sourceData(session);
-      const generated = draft.compositionVersion===3 ? {body,ir} : withImageDescriptions(body,ir,draft.imageAnalysis || []);
+      const generated = [3,4].includes(draft.compositionVersion) ? {body,ir} : withImageDescriptions(body,ir,draft.imageAnalysis || []);
       for (const op of input.operations) {
         const index = draft.items.findIndex((item) => item.id === op.itemId);
         const item = draft.items[index];
@@ -610,6 +613,9 @@ async function createImportService(root, config: any = {}, dependencies: any = {
             const spans=[...item.sourceSpans,...next.sourceSpans];
             item.sourceSpans=spans.filter((s,i) => spans.findIndex((r) => r.elementId===s.elementId && r.role===s.role)===i && (s.role==='primary' || !item.primaryElementIds.includes(s.elementId)));
             item.sourceRanges=require('./sourceRanges').ordinalRanges([...sourceRanges(item),...sourceRanges(next)].flatMap((r) => Array.from({length:r.last-r.first+1},(_,i) => r.first+i)));
+          } else if (draft.compositionVersion===4) {
+            item.sourceRanges=require('./sourceRanges').ordinalRanges([...sourceRanges(item),...sourceRanges(next)].flatMap(r=>Array.from({length:r.last-r.first+1},(_,i)=>r.first+i)));
+            item.sourceSpans=[...item.sourceSpans,...next.sourceSpans].filter((span,i,all)=>all.findIndex(other=>other.startUtf16===span.startUtf16 && other.endUtf16===span.endUtf16)===i);
           } else if (draft.compositionVersion) item.sourceRanges = [...sourceRanges(item),...sourceRanges(next)].sort((a,b) => a.first-b.first);
           item.body += (draft.compositionVersion ? '\n\n' : '') + next.body; item.first = Math.min(item.first,next.first); item.last = Math.max(item.last,next.last); delete item.acceptedHash;
           draft.items.splice(index + 1, 1);

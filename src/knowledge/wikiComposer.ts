@@ -358,4 +358,4 @@ async function composeWikis({body,ir,runtime,title='',instructions='',maxChars=4
   return {items,excludedSources:plan.excludedSources,imageAnalysis,model:runtime.model,mode:'llm',compositionVersion:COMPOSITION_VERSION,documentContext:plan.documentContext,
     promptVersion,usage,audit,calls:budget.used};
 }
-module.exports = {composeWikis:require('./wikiComposerV3').composeWikisV3,composeWikisV2:composeWikis,validateCompositionPlan};
+module.exports = {composeWikis:require('./wikiComposerSimple').composeWikisSimple,composeWikisV2:composeWikis,validateCompositionPlan};

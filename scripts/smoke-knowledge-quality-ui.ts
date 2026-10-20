@@ -22,6 +22,27 @@ async function main() {
   assert(!hostile.includes('<img src=x'));
   const separated=renderWikiWorkspace({esc,session,item:{...item,qualityReport:{...item.qualityReport,sourceChecklist:[{review:{status:'incomplete',reason:'누락된 원문 내용',missing:[{statement:'<b>검사 목록 누락</b>'}],facts:[]}}],editorial:{status:'issues',issues:[{field:'title',reason:'제목 오타',quote:'<img src=x onerror=alert(1)>'}]}}},busy:false,qualityOpen:true});
   assert(separated.includes('검사 목록 확인'));assert(separated.includes('편집 품질 확인'));assert(!separated.includes('<img src=x'));assert(!separated.includes('<b>검사 목록'));
+  const simple=renderWikiWorkspace({esc,session:{...session,draft:{...session.draft,compositionVersion:4}},
+    item:{...item,qualityReport:{version:4,limited:true,issues:[{kind:'distortion',reason:'A number changed <img src=x>',sourceQuote:'120',wikiQuote:'성인 120명'}]}},busy:false,qualityOpen:true});
+  assert(simple.includes('의미·수치 변경') && simple.includes('검수 범위 확인') && simple.includes('이 Wiki 다시 검수'));
+  assert(!simple.includes('<img src=x>'),'review findings are escaped');
+  const evidence=renderWikiWorkspace({esc,session,item:{...item,qualityReport:{version:4,issues:[
+    {kind:'duplication',reason:'범위 중복',sourceEvidence:{status:'normalized'},wikiEvidence:{status:'exact'},sourceQuote:'원문\r\n위치',wikiQuote:'성인 120명'},
+    {kind:'uncertain',reason:'확인 불가',sourceEvidence:{status:'not_found'},wikiEvidence:{status:'ambiguous'}}
+  ]}},busy:false,qualityOpen:true});
+  assert(evidence.includes('내용 중복') && evidence.includes('공백·줄바꿈 차이만 있음') && evidence.includes('해당 인용을 찾지 못함'));
+  assert(evidence.includes('여러 위치에 있어 특정할 수 없음') && evidence.includes('오류가 없다는 보장이 아닙니다'));
+  const {renderQualityPanel,qualityLabel}=loadRendererModule(repo,'renderer/features/knowledge/quality-view.ts');
+  const failedItem={...item,qualityReport:{version:4,complete:false,issues:[{kind:'uncertain',reason:'원문 대조 미완료: knowledge_llm_timeout'}]}};
+  const failedPanel=renderQualityPanel({item:failedItem,quality:{version:4,status:'unreviewed',statuses:{unreviewed:1}}});
+  assert(failedPanel.includes('원문 대조 미완료') && !failedPanel.includes('편집 후') && !failedPanel.includes('이전 검수 결과'));
+  assert.equal(qualityLabel(null,null),'미검수');
+  const noFindings=renderQualityPanel({item:{...item,qualityReport:{version:4,complete:true,issues:[]}},quality:{version:4,status:'reviewed',statuses:{covered:1}}});
+  assert(noFindings.includes('지적 없음 1') && !noFindings.includes('반영됨 1'),'absence of findings does not prove full preservation');
+  const writing=renderWikiWorkspace({esc,busy:true,session:{...session,generationProgress:{stage:'writing',completedUnits:3,totalPlanned:7},completedCount:3}});
+  assert(writing.includes('작성 범위 3/7개 완료') && writing.includes('최종 Wiki 편수는 작성 후 결정'));
+  const packed=renderWikiWorkspace({esc,busy:true,session:{...session,generationProgress:{stage:'packed',completedUnits:7,totalPlanned:7,finalWikiCount:1},completedCount:1}});
+  assert(packed.includes('완료한 초안 1개 보관') && !packed.includes('작성 범위 1/7'),'packed progress reports final pages rather than units');
   for (const [included,nextIncluded] of [[false,true],[true,false],[true,true]]) {
     const current={...item,included},next={...item,id:'wiki-2',included:nextIncluded};
     const metadata=renderWikiWorkspace({esc,item:current,session:{...session,draft:{...session.draft,items:[current,next]}},metadataOpen:true});
@@ -33,7 +54,7 @@ async function main() {
     const output=path.join(repo,'output','knowledge-composition-v3');fs.mkdirSync(output,{recursive:true});
     const css=fs.readdirSync(path.join(repo,'renderer/styles-v3')).filter((f) => f.endsWith('.css')).map((f) => fs.readFileSync(path.join(repo,'renderer/styles-v3',f),'utf8')).join('\n');
     const file=path.join(output,'quality-review.html');
-    fs.writeFileSync(file,'<!doctype html><html lang="ko" data-theme="dark"><meta charset="utf-8"><title>Wiki 내용 검수</title><style>'+css+'\nbody{margin:0;padding:24px;background:var(--background)}main.wiki-composer-dialog{height:800px;width:100%;max-width:1000px;margin:auto;background:var(--background);color:var(--foreground)}.wiki-composer-notice blockquote{white-space:pre-wrap}</style><main class="wiki-composer-dialog">'+separated.replace('data-wiki-quality>','data-wiki-quality open>')+'</main>');
+    fs.writeFileSync(file,'<!doctype html><html lang="ko" data-theme="dark"><meta charset="utf-8"><title>Wiki 내용 검수</title><style>'+css+'\nbody{margin:0;padding:24px;background:var(--background)}main.wiki-composer-dialog{height:800px;width:100%;max-width:1000px;margin:auto;background:var(--background);color:var(--foreground)}.wiki-composer-notice blockquote{white-space:pre-wrap}</style><main class="wiki-composer-dialog">'+evidence.replace('data-wiki-quality>','data-wiki-quality open>')+'</main>');
     const profile=fs.mkdtempSync(path.join(os.tmpdir(),'wiki-quality-chrome-'));
     try {
       await new Promise<void>((resolve,reject) => {

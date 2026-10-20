@@ -199,6 +199,7 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
   const contentType = String(response?.headers?.get?.('content-type') || '').toLowerCase();
 
   if (!ok) {
+    options.onResponseStarted?.();
     const errorText = await readResponseText(response, options.onActivity);
     let payload = null;
     try {
@@ -225,6 +226,7 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
   const reader = response?.body?.getReader?.();
   if (!reader) {
     const payload = await response.json();
+    options.onResponseStarted?.();
     return {
       status,
       ok,
@@ -492,11 +494,13 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
         if (!sniffed) continue;
         mode = looksLikeJsonStart(sniffed) && !sniffed.startsWith('data:') ? 'json' : 'sse';
         if (mode === 'json') {
+          options.onResponseStarted?.();
           rawJson = buffer;
           buffer = '';
           continue;
         }
       } else if (mode === 'json') {
+        if (decoded.trim()) options.onResponseStarted?.();
         rawJson += decoded;
         continue;
       } else {
@@ -654,10 +658,19 @@ async function execute(options: any, dependencies: any) {
   const externalSignal = options.signal;
   const timeoutCode = String(options.timeoutCode || 'llm_request_timeout');
   const idleTimeoutMs = Math.max(1, Number(options.idleTimeoutMs || 60000));
+  // Opt-in first-response deadline. Legacy callers keep their header/chunk idle
+  // behavior. HTTP headers, SSE roles and keepalives do not finish this phase.
+  const firstResponseTimeoutMs = options.firstResponseTimeoutMs == null ? 0 : Number(options.firstResponseTimeoutMs);
+  if (!Number.isFinite(firstResponseTimeoutMs) || firstResponseTimeoutMs < 0 || firstResponseTimeoutMs > 2147483647) {
+    throw new Error('invalid_first_response_timeout');
+  }
   const overallTimeoutMs = Math.max(
-    idleTimeoutMs,
+    1,
     Number(options.overallTimeoutMs || Math.max(30 * 60 * 1000, idleTimeoutMs * 2))
   );
+  const firstResponseTimeoutCode = String(options.firstResponseTimeoutCode || (
+    timeoutCode.endsWith('_timeout') ? timeoutCode.replace(/_timeout$/, '_first_response_timeout') : `${timeoutCode}_first_response_timeout`
+  ));
   const overallTimeoutCode = String(options.overallTimeoutCode || (
     timeoutCode.endsWith('_timeout')
       ? timeoutCode.replace(/_timeout$/, '_overall_timeout')
@@ -668,8 +681,18 @@ async function execute(options: any, dependencies: any) {
   let dispatcher: any = null;
   const controller = new AbortController();
   let idleTimer: any = null;
+  let firstResponseTimer: any = null;
   let overallTimer: any = null;
   let cleaned = false;
+  let responseHeadersAt = 0, firstBodyAt = 0, firstResponseAt = 0;
+  const timing = () => ({
+    elapsedMs: Date.now() - requestStartedAt,
+    responseHeadersMs: responseHeadersAt ? responseHeadersAt - requestStartedAt : null,
+    firstBodyMs: firstBodyAt ? firstBodyAt - requestStartedAt : null,
+    firstResponseMs: firstResponseAt ? firstResponseAt - requestStartedAt : null,
+    lastActivityAgoMs: Date.now() - lastActivityAt,
+    firstResponseTimeoutMs: firstResponseTimeoutMs || null, idleTimeoutMs, overallTimeoutMs
+  });
 
   const abortWith = (reason, timeoutMs = 0) => {
     if (controller.signal.aborted) return;
@@ -683,8 +706,15 @@ async function execute(options: any, dependencies: any) {
   };
   const onActivity = () => {
     lastActivityAt = Date.now();
-    armIdleTimeout();
+    if (!firstResponseTimeoutMs || firstResponseAt) armIdleTimeout();
     options.onActivity?.();
+  };
+  const onResponseStarted = () => {
+    if (firstResponseAt) return;
+    firstResponseAt = Date.now();
+    clearTimeout(firstResponseTimer);
+    // Start stream-idle timing only when model output (or a JSON body) begins.
+    if (firstResponseTimeoutMs) armIdleTimeout();
   };
   const abortByExternal = () => abortWith(externalSignal?.reason || 'aborted');
   const releaseDispatcher = async (error: any = null) => {
@@ -700,6 +730,7 @@ async function execute(options: any, dependencies: any) {
     if (cleaned) return;
     cleaned = true;
     clearTimeout(idleTimer);
+    clearTimeout(firstResponseTimer);
     clearTimeout(overallTimer);
     externalSignal?.removeEventListener?.('abort', abortByExternal);
     await releaseDispatcher(error);
@@ -718,7 +749,8 @@ async function execute(options: any, dependencies: any) {
 
   if (externalSignal?.aborted) abortByExternal();
   else externalSignal?.addEventListener?.('abort', abortByExternal, { once: true });
-  armIdleTimeout();
+  if (firstResponseTimeoutMs) firstResponseTimer = setTimeout(() => abortWith(firstResponseTimeoutCode, firstResponseTimeoutMs), firstResponseTimeoutMs);
+  else armIdleTimeout();
   overallTimer = setTimeout(() => abortWith(overallTimeoutCode, overallTimeoutMs), overallTimeoutMs);
 
   try {
@@ -754,6 +786,7 @@ async function execute(options: any, dependencies: any) {
           dispatcher
         });
         responseStatus = Number(response.status || 0);
+        responseHeadersAt = Date.now();
         responseMetadata = { httpStatus: responseStatus };
         for (const header of ['content-type', 'content-encoding', 'content-length', 'transfer-encoding', 'connection', 'server', 'x-request-id', 'request-id']) {
           const value = response.headers?.get?.(header);
@@ -766,9 +799,11 @@ async function execute(options: any, dependencies: any) {
           reasoningAsContent: options.reasoningAsContent,
           onEvent: (event) => {
             emittedEvent = true;
+            if (event.contentDelta || event.reasoningDelta || event.toolCallDeltas?.length || event.finishReason || event.done) onResponseStarted();
             options.onEvent?.(event);
           },
-          onActivity,
+          onResponseStarted,
+          onActivity: () => {if (!firstBodyAt) firstBodyAt = Date.now(); onActivity();},
           signal: controller.signal,
           choiceCount: options.body?.n,
           includeUsage: options.body?.stream_options?.include_usage === true
@@ -776,7 +811,7 @@ async function execute(options: any, dependencies: any) {
         receivedCompletion = true;
         requestPhase = 'connection_cleanup';
         await cleanup();
-        return result;
+        return {...result, timing: timing()};
       } catch (error) {
         if (controller.signal.aborted || emittedEvent || receivedCompletion || responseStatus >= 400 ||
             attempt >= maxTransportRetries || !isRetryableLlmTransportError(error)) throw error;
@@ -811,6 +846,7 @@ async function execute(options: any, dependencies: any) {
         url: String(options.url || ''), method: 'POST', requestedStream: true,
         requestStartedAt: new Date(requestStartedAt).toISOString(), elapsedMs: Date.now() - requestStartedAt,
         lastActivityAgoMs: Date.now() - lastActivityAt, idleTimeoutMs, overallTimeoutMs,
+        ...timing(), deadlinePhase: firstResponseTimeoutMs && !firstResponseAt ? 'first_response' : 'stream_idle',
         attemptNumber, maxTransportRetries,
         requestBytes,
         messageCount: Array.isArray(options.body?.messages) ? options.body.messages.length : 0,

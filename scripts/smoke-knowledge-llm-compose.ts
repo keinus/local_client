@@ -137,7 +137,9 @@ async function runComposerSmoke() {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'knowledge-compose-'));
   let service;
   try {
-    service=await createImportService(root,{semanticSearchEnabled:false,searchSyncMode:'manual'},{parseDocument});
+    // Explicitly retain the v3 persistence/upgrade regression. New automatic
+    // generation and storage are exercised by smoke-wiki-workspace.
+    service=await createImportService(root,{semanticSearchEnabled:false,searchSyncMode:'manual'},{parseDocument,composeWikis:require('../src/knowledge/wikiComposerV3').composeWikisV3});
     const file=path.join(root,'input.txt');
     const original='A complete rule.\n\nAdvertisement.\n\nException to the rule.\n\nA separate useful topic.';
     fs.writeFileSync(file,original);

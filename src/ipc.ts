@@ -182,6 +182,7 @@ const {
 } = require('./ipc/payload');
 const { registerSystemIpc } = require('./ipc/registerSystemIpc');
 const { registerKnowledgeImportIpc } = require('./ipc/registerKnowledgeImportIpc');
+const { buildKnowledgeRuntime } = require('./knowledge/compositionRuntime');
 
 const STREAM_RETURN_PREVIEW_CHARS = 32768;
 const WIKI_SEARCH_PROJECTION_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
@@ -1602,7 +1603,8 @@ function registerIpc({
     ipcMain, dataRoot, getConfig: getAppliedConfig, ensureInitialized: ensureWikiInitialized
   });
   const knowledgeImports = registerKnowledgeImportIpc({
-    ipcMain, dataRoot, getConfig: getAppliedConfig, getRuntime: buildRagWorkerUpstreamConfig,
+    ipcMain, dataRoot, getConfig: getAppliedConfig,
+    getRuntime: () => buildKnowledgeRuntime(getAppliedConfig(), getUpstreamToken()),
     dialog, getWindow: (event) => BrowserWindow.fromWebContents(event.sender)
   });
 

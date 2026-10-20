@@ -6,6 +6,7 @@ const {createImportService}=require('../src/knowledge/importService');
 const {parseDocument}=require('../src/knowledge/documentParser');
 const {id,hash}=require('../src/knowledge/contracts');
 const {createV3Fixture}=require('./knowledge-composition-v3-fixture');
+const {composeWikisV3}=require('../src/knowledge/wikiComposerV3');
 const {closeAllAppDbs}=require('../src/sqliteDb');
 const wiki=require('../src/wikiStore');
 
@@ -16,7 +17,9 @@ const receiptInput=session=>({requestId:id(),sessionId:session.id,expectedDraftR
   includedItemIds:session.draft.items.filter(item=>item.included!==false).map(item=>item.id),reviewDigest:session.coverage.digest});
 async function createProductFixture(root) {
   const fixture=createV3Fixture({questions:true}),requests=[];
-  const service=await createImportService(root,config,{parseDocument});
+  // Retain coverage for saved V3 checklists and independent-reading questions
+  // after the public generator changes; V4 generation has its own smoke suite.
+  const service=await createImportService(root,config,{parseDocument,composeWikis:composeWikisV3});
   const control={fail:false,delay:0,uncertain:false};
   const runtime={baseUrl:'http://127.0.0.1:1/v1',model:'product-flow-fixture',maxBodyBytes:200000,
     fetchImpl:async(_url,options)=>{

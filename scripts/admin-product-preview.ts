@@ -6,6 +6,7 @@ const path = require('node:path');
 const http = require('node:http');
 const os = require('node:os');
 const { defaultConfig } = require('../src/config');
+const { buildChatMarkdown } = require('./build-chat-markdown');
 
 function previewFixture(initialConfig) {
   const config = initialConfig;
@@ -94,6 +95,7 @@ function previewFixture(initialConfig) {
 async function main() {
   const root = path.resolve(__dirname, '../..');
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'admin-product-preview-'));
+  const markdownBundle = await buildChatMarkdown({ rootDir: root, write: false });
   const fixture = `(${previewFixture.toString()})(${JSON.stringify(defaultConfig())});
     (async()=>{
       shellFeature.mount(); shellFeature.render(); shellFeature.bindNavigationEvents(); shellFeature.bindGlobalEvents(); adminFeature.bindEvents();
@@ -116,7 +118,11 @@ async function main() {
       if (pathname === '/') {
         await bundle();
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
-        return res.end(fs.readFileSync(path.join(root, 'renderer/index.html'), 'utf8').replace('</head>', '<link rel="stylesheet" href="/preview.css"></head>').replace('</body>', '<script src="/app.js"></script></body>'));
+        return res.end(fs.readFileSync(path.join(root, 'renderer/index.html'), 'utf8').replace('</head>', '<link rel="stylesheet" href="/preview.css"></head>').replace('</body>', '<script src="/markdown.js"></script><script src="/app.js"></script></body>'));
+      }
+      if (pathname === '/markdown.js') {
+        res.setHeader('Content-Type', 'application/javascript');
+        return res.end(markdownBundle);
       }
       if (pathname === '/preview.css') {
         res.setHeader('Content-Type', 'text/css');

@@ -20,6 +20,7 @@ function main() {
   const rendererSources = readRendererSources(repoRoot);
   const agenticAdminText = rendererSourceText(rendererSources, 'renderer/features/admin/pages/mcp.ts');
   const skillsPageText = rendererSourceText(rendererSources, 'renderer/features/admin/pages/skills.ts');
+  const adminViewText = rendererSourceText(rendererSources, 'renderer/features/admin/view.ts');
   const aiConnectionPageText = rendererSourceText(rendererSources, 'renderer/features/admin/pages/ai-connection.ts');
   const agentRuntimePageText = rendererSourceText(rendererSources, 'renderer/features/admin/pages/agent-runtime.ts');
   const retrievalPageText = rendererSourceText(rendererSources, 'renderer/features/admin/pages/retrieval.ts');
@@ -107,7 +108,7 @@ function main() {
   assert(preloadText.includes('installAgenticMcpZip'), 'preload should expose MCP ZIP install bridge');
   assert(preloadText.includes('installAgenticMcpManifest'), 'preload should expose MCP manifest install bridge');
   assert(preloadText.includes('openPathInExplorer'), 'preload should expose Explorer open bridge');
-  assert(skillsPageText.includes('data-admin-skill-action="import"'), 'Admin should expose skill folder import action');
+  assert(adminViewText.includes('data-admin-skill-action="import"'), 'Admin command bar should expose skill folder import action');
   assert(skillsPageText.includes('data-admin-skill-action="new"'), 'Admin should expose new skill action');
   assert(skillsPageText.includes('data-admin-skill-action="install-superpowers"'), 'Admin should expose Superpowers skill pack install action');
   assert(rendererContains(rendererSources, 'listAgenticSkillPacks'), 'Admin should call skill pack list API');

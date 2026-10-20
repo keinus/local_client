@@ -543,6 +543,10 @@ function createAdminController({
         mode: mode === 'edit' && full.editable ? 'edit' : 'view',
         name: full.name || skill.name,
         origin: full.origin || skill.origin,
+        title: full.title || skill.title || full.name || skill.name,
+        description: full.description || skill.description || '',
+        editable: full.editable === true,
+        documentView: 'preview',
         originalName: full.name || skill.name,
         originalContent: String(full.content || ''),
         content: String(full.content || '')
@@ -575,8 +579,8 @@ function createAdminController({
     if (state.adminSkillSaving) return;
     if (typeof getAppApi().saveAgenticSkill !== 'function') return;
     const editor = state.adminSkillEditor || {};
-    const name = String(document.getElementById('adminSkillNameInput')?.value || editor.name || '').trim();
-    const content = String(document.getElementById('adminSkillContentInput')?.value || editor.content || '');
+    const name = String(document.getElementById('adminSkillNameInput')?.value ?? editor.name ?? '').trim();
+    const content = String(document.getElementById('adminSkillContentInput')?.value ?? editor.content ?? '');
     const overwrite = editor.mode === 'edit' || Boolean(document.getElementById('adminSkillOverwriteInput')?.checked);
     if (editor.mode === 'create' && overwrite && !await confirmAdminAction({ title: '같은 이름의 Skill 덮어쓰기', message: `${name}의 기존 내용이 교체됩니다.`, confirmLabel: '덮어쓰기', danger: true })) return;
     if (!name || !content.trim()) {

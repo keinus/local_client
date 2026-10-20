@@ -1,4 +1,5 @@
 const { hasOpenWebUiToken, loadOpenWebUiToken } = require('./secretStore');
+const { COMPOSITION_TIMEOUT_CONFIG_KEYS } = require('./knowledge/compositionRuntime');
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value || {}));
@@ -47,6 +48,10 @@ function mergeHotReloadableConfig(appliedConfig, savedConfig) {
     rag: saved.rag,
     agentic: saved.agentic || current.agentic,
     upstream: saved.upstream,
+    wiki: {...current.wiki, ...Object.fromEntries(
+      Object.values(COMPOSITION_TIMEOUT_CONFIG_KEYS)
+        .filter((key) => saved.wiki?.[String(key)] !== undefined)
+        .map((key) => [String(key), saved.wiki[String(key)]]))},
     logging: current.logging
   };
 }

@@ -79,7 +79,7 @@ async function main() {
       const request = JSON.parse(options.body);
       const payload = JSON.parse(request.messages.at(-1).content.split('\nCorrect the previous')[0]);
       if (payload.userInstructions === '예제를 유지해줘') instructionSeen = true;
-      if (payload.userInstructions === '예제를 유지해줘' && (payload.stage === 'write' || payload.original && payload.review === false)) writingInstructionSeen = true;
+      if (payload.userInstructions === '예제를 유지해줘' && (['generate','write'].includes(payload.stage) || payload.original && payload.review === false)) writingInstructionSeen = true;
       return new Response(JSON.stringify({choices:[{message:{content:JSON.stringify(fixture.reply(payload))},finish_reason:'stop'}]}),{status:200});
     }};
   const receiptInput = (session) => ({requestId:id(),sessionId:session.id,expectedDraftRevision:session.draft.draftRevision,
@@ -110,10 +110,14 @@ async function main() {
     assert(instructionSeen,'the optional editing request reaches the LLM');
     assert(writingInstructionSeen,'the editing request must reach the actual writer as well as the planner');
     assert.equal(session.coverage.valid,true,'AI drafts can be saved without confirming every page');
+    assert.equal(session.draft.compositionVersion,4);assert.equal(session.coverage.qualityReport.status,'reviewed');
     const first = session.draft.items[0];
     session = service.patchDraft({sessionId,expectedDraftRevision:session.draft.draftRevision,operations:[
       {type:'body',itemId:first.id,body:first.body+'\n사용자 최종 수정',expectedBodyHash:hash(first.body)}]});
     assert.equal(session.coverage.valid,true,'editing an AI result does not add a second confirmation step');
+    assert.equal(session.coverage.qualityReport.status,'unreviewed','editing invalidates the source comparison');
+    session=await service.recheck({sessionId,itemId:first.id,expectedDraftRevision:session.draft.draftRevision},runtime);
+    assert.equal(session.coverage.qualityReport.status,'reviewed','recheck uses the new read-only reviewer');
     const apply = receiptInput(session), receipt = service.apply(apply);
     assert.deepEqual(service.apply(apply),receipt,'save retries do not duplicate Wiki documents');
     assert.equal(service.db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE layer='raw'").get().n,rawBefore);
@@ -123,6 +127,10 @@ async function main() {
     const blobId = imageDoc.body_markdown.match(/kb-asset:([a-f0-9]{64})/)[1];
     assert.equal(hash(readBlob(root,service.db,blobId)),hash(png));
     assert.equal(service.previewAsset({owner:{docId:imageDoc.id},blobId}).mime,'image/webp');
+    const history=service.reviewHistory({docId:imageDoc.id});
+    assert.equal(history.entries[0].quality.version,4);assert.equal(history.entries[0].quality.status,'reviewed','saved review remains visible');
+    const savedSpans=service.db.prepare('SELECT details_json FROM wiki_source_spans WHERE doc_id=?').all(imageDoc.id).map(row=>JSON.parse(row.details_json));
+    assert(savedSpans.some(row=>row.version===4 && row.qualityReport.complete));
     assert.equal(wiki.getWikiDoc(root,existing.id,config).body_markdown,existing.body_markdown,'unrelated Wiki is unchanged');
     assert.equal(wiki.getWikiDoc(root,legacy.id,config).body_markdown,legacy.body_markdown,'legacy original data is preserved');
 
@@ -156,6 +164,7 @@ async function main() {
     await wiki.importKbZip(restoredRoot,{zipPath:archive},config);
     const restoredDoc = wiki.getWikiDoc(restoredRoot,imageDoc.path,config);
     const restoredDb = wiki.knowledgeStoreInternals.openWikiDb(restoredRoot,config);
+    assert(restoredDb.prepare('SELECT details_json FROM wiki_source_spans WHERE doc_id=?').all(restoredDoc.id).some(row=>JSON.parse(row.details_json).version===4),'backup preserves the summary comparison and original spans');
     assert.equal(require('../src/knowledge/assetStore').previewAsset(restoredRoot,restoredDb,{docId:restoredDoc.id},blobId).mime,'image/webp',
       'Wiki-only attachments remain accessible after backup and restore');
 

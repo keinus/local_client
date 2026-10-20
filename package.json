@@ -1,6 +1,6 @@
 {
   "name": "personal-archive-desktop",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "private": true,
   "description": "Private Archive desktop app for local private knowledge and cited RAG",
   "main": "build/main.js",
@@ -69,6 +69,10 @@
     "smoke:knowledge-document-parser": "npm run build:node && node build/scripts/smoke-knowledge-document-parser.js",
     "smoke:knowledge-auto-wiki": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-knowledge-auto-wiki.js",
     "smoke:knowledge-composition-v3": "npm run build:node && node build/scripts/smoke-knowledge-composition-v3.js",
+    "smoke:knowledge-composition-simple": "npm run build:node && node build/scripts/smoke-knowledge-composition-simple.js",
+    "smoke:knowledge-fidelity": "npm run build:node && node build/scripts/smoke-knowledge-fidelity.js",
+    "smoke:knowledge-review-verification": "npm run build:node && node build/scripts/smoke-knowledge-review-verification.js",
+    "smoke:knowledge-composition-json": "npm run build:node && node build/scripts/smoke-knowledge-composition-json.js",
     "eval:knowledge-composition-v3": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/evaluate-knowledge-composition-v3.js",
     "smoke:knowledge-pdf-import": "npm run build:node && node build/scripts/smoke-knowledge-pdf-import.js",
     "smoke:knowledge-url-import": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-knowledge-url-import.js",
@@ -296,7 +300,11 @@
     "smoke:knowledge-kb-lifecycle-ui": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-knowledge-kb-lifecycle-ui.js",
     "smoke:all": "npm run build && node build/scripts/smoke-all.js",
     "read:provider-key": "npm run build && node build/scripts/read-provider-key.js",
-    "smoke:knowledge-product-flow": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-knowledge-product-flow.js"
+    "smoke:knowledge-product-flow": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-knowledge-product-flow.js",
+    "smoke:wiki-packing": "npm run build:node && node build/scripts/smoke-wiki-packing.js",
+    "smoke:composition-tokenizer": "npm run build:node && node build/scripts/smoke-composition-tokenizer.js",
+    "smoke:knowledge-timeouts": "npm run build:node && node build/scripts/smoke-knowledge-timeouts.js",
+    "evaluate:knowledge-document": "npm run build:node && npm run build:renderer && node build/scripts/run-electron-node.js build/scripts/evaluate-knowledge-document.js"
   },
   "devDependencies": {
     "@types/node": "^20.19.33",
@@ -309,6 +317,7 @@
   "dependencies": {
     "@huggingface/transformers": "^4.2.0",
     "@lancedb/lancedb": "^0.26.2",
+    "@lmstudio/sdk": "2.1.0",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "@napi-rs/canvas": "1.0.8",
     "@vscode/ripgrep": "^1.18.0",

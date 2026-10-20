@@ -31,6 +31,8 @@ function main() {
     'wiki/compose-review.system.md',
     'wiki/compose-judge.system.md',
     'wiki/compose-metadata.system.md',
+    'wiki/compose-v3.system.md',
+    'wiki/compose-simple.system.md',
     'wiki/materialize-source.user.md',
     'wiki/materialize-chunk.system.md',
     'wiki/edit-page.system.md',

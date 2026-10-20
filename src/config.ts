@@ -9,6 +9,7 @@ const {
   normalizeRagSettings
 } = require('./ragOptions');
 const { defaultAgenticSettings, normalizeAgenticSettings, validateAgenticSettings } = require('./agentic/agenticConfig');
+const { DEFAULT_COMPOSITION_TIMEOUTS, COMPOSITION_TIMEOUT_CONFIG_KEYS } = require('./knowledge/compositionRuntime');
 
 const DEFAULT_LOCAL_EMBEDDING_PROVIDER = 'local_transformers';
 const DEFAULT_LOCAL_EMBEDDING_MODEL = 'intfloat/multilingual-e5-small';
@@ -74,6 +75,9 @@ function defaultConfig() {
       databaseHistoryMessagesPerThread: 500,
       maxRawSourceChars: 40000,
       richImportEnabled: true,
+      compositionFirstResponseTimeoutMs: DEFAULT_COMPOSITION_TIMEOUTS.firstResponseTimeoutMs,
+      compositionIdleTimeoutMs: DEFAULT_COMPOSITION_TIMEOUTS.idleTimeoutMs,
+      compositionOverallTimeoutMs: DEFAULT_COMPOSITION_TIMEOUTS.overallTimeoutMs,
       imageAnalysisMaxRequestBytes: 4 * 1024 * 1024,
       maxWikiPageChars: 40000,
       queryMaxPages: 8,
@@ -386,6 +390,9 @@ function validateRuntimeConfig(config) {
   }
   assertPositiveNumber(config.provider.requestBodyMaxBytes, 'provider.requestBodyMaxBytes');
   assertPositiveNumber(config.provider.upstreamTimeoutMs, 'provider.upstreamTimeoutMs');
+  for (const key of Object.values(COMPOSITION_TIMEOUT_CONFIG_KEYS)) {
+    if (config.wiki?.[String(key)] !== undefined) assertIntegerInRange(config.wiki[String(key)], 'wiki.' + key, 1, 2147483647);
+  }
   assertNonNegativeInteger(config.provider.rateLimitRpm, 'provider.rateLimitRpm');
   validateApiPaths(config.apiPaths);
 

@@ -378,7 +378,12 @@ async function composeWikisV3(options) {
   }
   for (let pi=0;pi<plans.length;pi++) {
     const plan=plans[pi],rows=plan.primaryIds.map((id) => byId.get(id)).sort((a,b) => a.readingOrder-b.readingOrder);
-    const payloadFor=(part) => ({title,wiki:{title:plan.title,purpose:plan.purpose,headings:plan.headings},
+    const positions=new Map(rows.map((e,index) => [e.id,index+1]));
+    // Compute the assignment from the actual batch, including adaptive retries.
+    // Positions refer to the merged topic, not source pages or final size splits.
+    const payloadFor=(part) => ({title,wiki:{title:plan.title,purpose:plan.purpose,referenceHeadings:plan.headings},
+      writingScope:{primaryIds:part.map((e) => e.id),firstElement:positions.get(part[0].id),lastElement:positions.get(part.at(-1).id),
+        totalElements:rows.length,startsTopic:part[0].id===rows[0].id,endsTopic:part.at(-1).id===rows.at(-1).id},
       primary:part.map((e) => sourcePayload(body,e)),context:contextFor(part,plan.contextIds).map((e) => sourcePayload(body,e)),
       checklist:requirements(part),
       sourceInsertions:part.filter((e) => e.protected).map((e) => ({elementId:e.id,token:'{{source:'+e.id+'}}'})),

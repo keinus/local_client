@@ -98,6 +98,14 @@ async function main() {
   assert.equal(state.adminSkillEditor.mode, 'view');
   assert.equal(state.adminSkillSaving, false);
 
+  // Clearing a field must not silently save the previous editor value.
+  state.adminSkillEditor = { mode: 'edit', name: 'test-skill', content: '# Previous' };
+  fields.adminSkillContentInput.value = '';
+  await controller.saveAdminSkillEditor();
+  assert.equal(skillWrites, 1, 'empty content must not persist the stale draft');
+  assert.match(state.adminSkillEditorError, /이름과 본문/);
+  fields.adminSkillContentInput.value = '# Skill';
+
   // Installing a pack must not select a different skill over an unfinished draft.
   const draftEditor = { mode: 'edit', name: 'test-skill', content: '# Unfinished', originalContent: '# Skill' };
   state.adminSelectedSkillKey = 'user:test-skill';
@@ -123,6 +131,51 @@ async function main() {
   const { adminSkillHasDraft } = loadRendererModule(root, 'renderer/features/admin/interaction.ts');
   assert.equal(adminSkillHasDraft({ adminSkillEditor: { mode: 'edit', name: 'a', originalName: 'a', content: 'x', originalContent: 'x' } }), false);
   assert.equal(adminSkillHasDraft({ adminSkillEditor: { mode: 'edit', name: 'a', originalName: 'a', content: 'new', originalContent: 'x' } }), true);
-  console.log(JSON.stringify({ ok: true, scenarios: ['manual-payload-before-render', 'mcp-preserves-other-drafts', 'save-followup-warning', 'save-failure-draft', 'duplicate-save', 'blank-token', 'skill-failure-retry', 'duplicate-skill-save', 'pack-preserves-draft', 'invalid-json-test', 'skill-draft-detection'] }));
+  // Local save status must agree with the draft, validation and busy states.
+  fields.adminSkillDraftStatus = { classList: { toggle: noop } };
+  fields.adminSkillSaveBtn = {};
+  fields.adminSkillEditorFeedback = {};
+  const { updateAdminSkillDraftUi } = loadRendererModule(root, 'renderer/features/admin/interaction.ts', {
+    document: { getElementById: id => fields[id] || null }
+  });
+  state.adminSkillEditor = { mode: 'edit', name: 'a', originalName: 'a', content: 'x', originalContent: 'x' };
+  state.adminSkillEditorError = '';
+  updateAdminSkillDraftUi(state);
+  assert.equal(fields.adminSkillSaveBtn.disabled, true);
+  assert.equal(fields.adminSkillDraftStatus.textContent, '변경사항 없음');
+  state.adminSkillEditor.content = 'changed';
+  updateAdminSkillDraftUi(state);
+  assert.equal(fields.adminSkillSaveBtn.disabled, false);
+  assert.equal(fields.adminSkillDraftStatus.textContent, '미저장 변경');
+  state.adminSkillSaving = true;
+  updateAdminSkillDraftUi(state);
+  assert.equal(fields.adminSkillSaveBtn.disabled, true);
+  assert.equal(fields.adminSkillDraftStatus.textContent, '저장 중…');
+  state.adminSkillSaving = false;
+  state.adminSkillEditorError = '저장 실패';
+  updateAdminSkillDraftUi(state);
+  assert.equal(fields.adminSkillSaveBtn.disabled, false, 'failed save must allow retry');
+  assert.equal(fields.adminSkillEditorFeedback.hidden, false);
+  state.adminSkillEditor.content = '  ';
+  updateAdminSkillDraftUi(state);
+  assert.equal(fields.adminSkillSaveBtn.disabled, true, 'blank content cannot be saved');
+
+  // A successful save renders the document before the busy flag is cleared.
+  // Cached markup must still unlock its controls on the following render.
+  const editButton = { disabled: false };
+  const editorHost: any = { contains: () => false, querySelector: () => null, querySelectorAll: () => [editButton] };
+  const { createAdminSkillsPage } = loadRendererModule(root, 'renderer/features/admin/pages/skills.ts', {
+    document: { getElementById: id => id === 'adminSkillEditor' ? editorHost : null, querySelectorAll: () => [] }
+  });
+  const pageState: any = { adminSkills: [], adminSkillSaving: true, adminSkillEditor: { mode: 'view', name: 'a', content: '# Saved', editable: true } };
+  const skillsPage = createAdminSkillsPage({ state: pageState });
+  skillsPage.renderAdminSkills();
+  assert.equal(editButton.disabled, true);
+  const savedMarkup = editorHost.__adminHtml;
+  pageState.adminSkillSaving = false;
+  skillsPage.renderAdminSkills();
+  assert.equal(editorHost.__adminHtml, savedMarkup);
+  assert.equal(editButton.disabled, false, 'cached document controls must unlock after saving');
+  console.log(JSON.stringify({ ok: true, scenarios: ['manual-payload-before-render', 'mcp-preserves-other-drafts', 'save-followup-warning', 'save-failure-draft', 'duplicate-save', 'blank-token', 'skill-failure-retry', 'duplicate-skill-save', 'empty-skill-validation', 'pack-preserves-draft', 'invalid-json-test', 'skill-draft-detection', 'skill-save-status', 'saved-skill-controls-unlock'] }));
 }
 main().catch(error => { console.error(`SMOKE FAIL: ${error.stack || error}`); process.exitCode = 1; });

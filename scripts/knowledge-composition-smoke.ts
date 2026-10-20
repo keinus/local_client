@@ -28,6 +28,10 @@ function createCompositionFixture() {
   }));
 
   function reply(payload, { rejectPlans = false } = {}) {
+    if (payload.stage==='generate' || payload.stage==='review' || payload.stage==='write' && typeof payload.source==='string') {
+      if (rejectPlans && payload.stage==='generate') return record('rejectedPlan',{mode:'split',pages:[]});
+      return record(payload.stage,require('./knowledge-composition-simple-fixture').simpleReply(payload));
+    }
     if (payload.stage) {
       if (rejectPlans && payload.stage==='plan') return record('rejectedPlan',{pages:[]});
       return record(payload.stage,v3.reply(payload));

@@ -53,6 +53,7 @@ function buildRuntime(input: any = {}) {
     token: String(input.token || runtimeValue(runtime, 'token', '') || '').trim(),
     model: String(input.model || runtimeValue(runtime, 'model', '') || '').trim(),
     timeoutMs,
+    firstResponseTimeoutMs: input.firstResponseTimeoutMs ?? runtimeValue(runtime, 'firstResponseTimeoutMs', undefined),
     overallTimeoutMs: Number(
       input.overallTimeoutMs ||
         runtimeValue(runtime, 'overallTimeoutMs', 0) ||
@@ -141,6 +142,8 @@ async function chatCompletion(options: any = {}): Promise<any> {
     body: JSON.parse(prepared.json),
     signal: options.signal,
     idleTimeoutMs: runtime.timeoutMs,
+    firstResponseTimeoutMs: runtime.firstResponseTimeoutMs,
+    firstResponseTimeoutCode: options.firstResponseTimeoutCode,
     overallTimeoutMs: runtime.overallTimeoutMs,
     timeoutCode,
     overallTimeoutCode,

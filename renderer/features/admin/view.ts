@@ -47,6 +47,11 @@ function createAdminView({
           <button type="button" id="resetConfigDraftBtn" class="secondary">초안 되돌리기</button>
           <button type="button" id="saveConfigBtn" disabled>변경사항 저장</button>
         </div>
+        <div class="admin-skill-command-actions" aria-label="Skill 라이브러리 작업">
+          <button type="button" class="secondary" data-admin-skill-action="refresh">새로고침</button>
+          <button type="button" class="secondary" data-admin-skill-action="import">폴더 가져오기</button>
+          <button type="button" data-admin-skill-action="new">새 Skill</button>
+        </div>
       </section>
     `;
   }
@@ -113,7 +118,7 @@ function createAdminView({
     const empty = document.getElementById('adminModifiedEmpty');
     if (empty) {
       const visibleDirty = Array.from(document.querySelectorAll('[data-admin-page-panel]')).find(panel => panel.dataset.adminPagePanel === state.adminSection)?.querySelector('[data-admin-dirty="true"]');
-      empty.hidden = !modifiedOnly || Boolean(visibleDirty) || (state.adminSection === 'mcp' && state.adminMcpJsonDirty === true);
+      empty.hidden = state.adminSection === 'skills' || !modifiedOnly || Boolean(visibleDirty) || (state.adminSection === 'mcp' && state.adminMcpJsonDirty === true);
     }
     const searchInput = document.getElementById('adminSettingsSearch');
     const query = String(state.adminSettingsQuery || '');
@@ -171,7 +176,10 @@ function createAdminView({
     const title = document.getElementById('adminPageTitle');
     if (title) title.textContent = adminPageTitle(state.adminSection);
     const root = document.getElementById('view-admin');
-    if (root) root.classList.toggle('admin-navigation-open', state.adminNavigationOpen === true);
+    if (root) {
+      root.classList.toggle('admin-navigation-open', state.adminNavigationOpen === true);
+      root.setAttribute('data-admin-active-page', state.adminSection);
+    }
     const navigationToggle = document.getElementById('adminNavigationToggle');
     if (navigationToggle) {
       navigationToggle.setAttribute('aria-expanded', String(state.adminNavigationOpen === true));
@@ -212,9 +220,13 @@ function createAdminView({
   }
 
   function showAdminNotice(text, tone = 'neutral') {
-    setNotice('adminNotice', text, tone);
-    const notice = document.getElementById('adminNotice');
-    if (notice) notice.title = String(text || '');
+    const id = state.adminSection === 'skills' ? 'adminSkillsActionNotice' : 'adminNotice';
+    setNotice(id, text, tone);
+    const notice = document.getElementById(id);
+    if (notice) {
+      notice.title = String(text || '');
+      notice.hidden = !text;
+    }
   }
 
   function renderAdminView() {
