@@ -1297,12 +1297,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
 
     const wikiImportMarkdownButton = event.target.closest('[data-wiki-import-markdown-folder]');
     if (wikiImportMarkdownButton) {
-      state.knowledgeTab = 'wiki';
-      state.knowledgeSurface = 'editor';
-      state.wikiEditorMode = 'import';
-      state.wikiEditingPath = '';
-      if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
-      renderKnowledgeWorkbench();
+      void startMarkdownImport();
       return;
     }
 

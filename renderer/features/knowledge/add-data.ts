@@ -1,5 +1,5 @@
-// Folder import and archive restore share this small progress dialog.
-// File, paste and URL authoring live exclusively in the Wiki workspace.
+// Archive restore and historical import jobs retain this progress dialog.
+// New imports all open the common Wiki workspace.
 const ADD_DATA_MODES = Object.freeze(['markdown_folder', 'kb_zip']);
 const ADD_DATA_STEPS = Object.freeze(['select', 'organize', 'progress', 'result']);
 function addDataIcon(name) {
@@ -55,50 +55,37 @@ function createKnowledgeAddData(dependencies: any = {}) {
     return `<p class="knowledge-add-data-hint ${warning ? 'is-warning' : ''}">${addDataIcon(warning ? 'warning' : 'info')}<span>${esc(text)}</span></p>`;
   }
   function renderFolderFields() {
-    return `<div class="knowledge-add-data-import-entry">
-      <div class="knowledge-add-data-folder-picker">${addDataIcon('folder')}<div><strong>${state.wikiImportFolderPath ? '선택한 폴더' : '가져올 폴더를 선택하세요'}</strong><span>${esc(state.wikiImportFolderPath || '하위 폴더의 Markdown 파일도 함께 가져옵니다.')}</span></div><button type="button" class="secondary" data-wiki-import-pick-folder>${state.wikiImportFolderPath ? '변경' : '폴더 선택'}</button></div>
-      <div class="knowledge-add-data-field-grid">
-        <label class="field"><span>저장 위치</span><select id="wikiImportTargetMode"><option value="folder_name" ${state.wikiImportTargetMode !== 'custom' ? 'selected' : ''}>폴더 이름 사용</option><option value="custom" ${state.wikiImportTargetMode === 'custom' ? 'selected' : ''}>직접 지정</option></select></label>
-        <label class="field"><span>같은 경로의 문서가 있으면</span><select id="wikiImportConflictPolicy"><option value="skip" ${!state.wikiImportConflictPolicy || state.wikiImportConflictPolicy === 'skip' ? 'selected' : ''}>기존 문서 유지</option><option value="overwrite" ${state.wikiImportConflictPolicy === 'overwrite' ? 'selected' : ''}>덮어쓰기</option><option value="rename" ${state.wikiImportConflictPolicy === 'rename' ? 'selected' : ''}>새 이름으로 가져오기</option></select></label>
-      </div>
-      ${state.wikiImportTargetMode === 'custom' ? `<label class="field"><span>Wiki 저장 경로 <small>필수</small></span><input id="wikiImportTargetPath" value="${escAttr(state.wikiImportTargetPath || '')}" placeholder="wiki/imports" required aria-describedby="knowledgeAddDataFolderHint" /><small id="knowledgeAddDataFolderHint">wiki/ 아래의 폴더 경로를 입력하세요.</small></label>` : ''}
-      ${renderHint('폴더 구조와 문서 링크를 유지하여 Wiki로 가져옵니다.')}
-    </div>`;
+    return '<p>PDF·Word·Markdown·HTML·텍스트·이미지를 순서대로 생성·검수하고 초안으로 보관합니다.</p><button type="button" class="secondary" data-wiki-import-pick-folder>자료 폴더 선택</button>';
   }
   function renderSelection(flow) {
     return flow.mode === 'markdown_folder'
-      ? renderSectionHeading('Markdown 폴더 가져오기', '폴더 구조와 문서 링크를 유지하여 Wiki로 가져옵니다.') + renderFolderFields()
-      : renderSectionHeading('KB 백업 복원', 'Wiki, 첨부 자료와 연결 정보를 백업에서 가져옵니다.') + renderHint('같은 경로의 문서는 백업 내용으로 덮어씁니다.', true);
+      ? renderSectionHeading('자료 폴더에서 Wiki 생성', '공통 Wiki 생성 편집기에서 진행합니다.') + renderFolderFields()
+      : renderSectionHeading('KB 백업 복원', 'Wiki, 첨부 자료와 연결 정보를 백업에서 가져옵니다.') + renderHint('백업 검사 후 기존 문서의 처리 방식을 선택합니다.');
   }
   function renderResultPaths(paths) {
     return `<div class="knowledge-add-data-result-paths">${paths.map((path) => `<button type="button" class="secondary" data-knowledge-open-add-data-result="${escAttr(path)}">${addDataIcon('file')}<span>${esc(path)}</span>${addDataIcon('arrow')}</button>`).join('')}</div>`;
   }
   function renderStepBody(flow, context) {
     if (flow.step === 'select') return renderSelection(flow);
-    if (flow.step === 'organize') {
-      const folderName = String(state.wikiImportFolderPath || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop();
-      const destination = state.wikiImportTargetMode === 'custom' ? state.wikiImportTargetPath : 'wiki/' + (folderName || 'imports');
-      const policy = {skip:'기존 문서 유지',overwrite:'덮어쓰기',rename:'새 이름으로 가져오기'}[state.wikiImportConflictPolicy || 'skip'];
-      return renderSectionHeading('가져오기 설정을 확인하세요', '선택한 Markdown 문서를 Wiki에 추가합니다.') + '<dl class="knowledge-add-data-import-summary"><div><dt>선택한 폴더</dt><dd>' + esc(state.wikiImportFolderPath) + '</dd></div><div><dt>저장 위치</dt><dd>' + esc(destination) + '</dd></div><div><dt>같은 경로의 문서</dt><dd>' + esc(policy) + '</dd></div></dl>';
-    }
+    if (flow.step === 'organize') return renderSelection(flow);
     if (flow.step === 'progress') return '<div role="status">' + renderSectionHeading('자료를 처리하고 있습니다.', '창을 닫아도 작업은 계속됩니다.') + (flow.mode === 'markdown_folder' ? context.importStatusHtml || '' : context.kbStatusHtml || '') + '</div>';
     return '<div role="status">' + renderSectionHeading(flow.error ? '처리를 완료하지 못했습니다.' : '작업 완료', flow.error || '저장된 문서를 열어 확인하세요.') + renderResultPaths(flow.resultPaths) + '</div>';
   }
   function currentStepCanContinue(flow) {
     if (flow.busy || ['progress','result'].includes(flow.step)) return false;
-    return flow.mode === 'kb_zip' || Boolean(String(state.wikiImportFolderPath || '').trim()) && (state.wikiImportTargetMode !== 'custom' || Boolean(String(state.wikiImportTargetPath || '').trim()));
+    return true;
   }
   function actionHint(flow = active()) {
     if (flow.step === 'progress') return '창을 닫아도 작업은 계속 진행됩니다.';
     if (flow.step === 'result') return flow.error ? '안내를 확인하고 다시 시도하세요.' : '저장된 자료를 확인하세요.';
-    return flow.mode === 'kb_zip' ? 'ZIP 파일을 선택하면 복원을 시작합니다.' : currentStepCanContinue(flow) ? '저장 위치와 문서 처리 방식을 확인하세요.' : '가져올 폴더와 저장 경로를 선택하세요.';
+    return flow.mode === 'kb_zip' ? 'ZIP 파일을 선택하면 복원을 시작합니다.' : '공통 편집기에서 자료를 선택하고 Wiki를 생성합니다.';
   }
   function renderStepActions(flow) {
     const hint = '<p class="knowledge-add-data-action-hint" data-knowledge-add-data-action-hint aria-live="polite">' + esc(actionHint(flow)) + '</p>';
     if (flow.step === 'progress' || flow.step === 'result') return '<footer class="knowledge-add-data-actions">' + hint + '<button type="button" data-knowledge-close-add-data>' + (flow.step === 'progress' ? '백그라운드에서 계속' : '완료') + '</button></footer>';
-    return '<footer class="knowledge-add-data-actions">' + hint + (flow.step === 'organize' ? '<button type="button" class="secondary" data-knowledge-add-data-back>이전</button>' : '') + '<button type="button" data-knowledge-add-data-next ' + (currentStepCanContinue(flow) ? '' : 'disabled') + '>' + (flow.mode === 'kb_zip' ? 'ZIP 선택 및 복원' : flow.step === 'organize' ? '가져오기 시작' : '설정 확인') + '</button></footer>';
+    return '<footer class="knowledge-add-data-actions">' + hint + (flow.step === 'organize' ? '<button type="button" class="secondary" data-knowledge-add-data-back>이전</button>' : '') + '<button type="button" data-knowledge-add-data-next ' + (currentStepCanContinue(flow) ? '' : 'disabled') + '>' + (flow.mode === 'kb_zip' ? 'ZIP 선택 및 복원' : '자료 폴더 선택') + '</button></footer>';
   }
-  function renderSteps(flow) {return '<p class="knowledge-add-data-steps">' + esc(flow.mode === 'kb_zip' ? '백업 선택 → 복원' : '폴더 선택 → 설정 확인 → 가져오기') + '</p>';}
+  function renderSteps(flow) {return '<p class="knowledge-add-data-steps">' + esc(flow.mode === 'kb_zip' ? '백업 선택 → 복원' : '원문 보관 → Wiki 생성·검수 → 확인 후 저장') + '</p>';}
   function renderWorkspace(context: any = {}) {
     const flow = state.knowledgeAddData;
     if (!flow?.open) return '';

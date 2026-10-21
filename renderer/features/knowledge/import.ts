@@ -140,6 +140,10 @@ function createKnowledgeImport(dependencies: any = {}) {
     const labels = {
       queued: '대기 중',
       scanning: 'Markdown 파일 확인 중',
+      capturing: '원문 보관 중',
+      generating: 'Wiki 생성 및 검수 중',
+      drafts_ready: 'Wiki 초안 준비 완료',
+      drafts_preserved: '보관된 초안에서 재개 가능',
       importing: '가져오는 중',
       completed: '완료',
       failed: '실패',
@@ -173,6 +177,8 @@ function createKnowledgeImport(dependencies: any = {}) {
     if (!stats || typeof stats !== 'object') return '';
     const order = [
       ['scanned', '스캔'],
+      ['generated', '검수된 초안'],
+      ['needsInput', '원문 확인 필요'],
       ['imported', '가져옴'],
       ['created', '생성'],
       ['updated', '갱신'],
@@ -189,6 +195,7 @@ function createKnowledgeImport(dependencies: any = {}) {
     const result = job?.result && typeof job.result === 'object' ? job.result : null;
     const stats = result?.stats || job?.stats || null;
     const statsText = summarizeWikiImportStats(stats);
+    if (Array.isArray(result?.sessionIds)) return `Wiki 초안을 준비했습니다. 초안 목록에서 확인한 뒤 저장하세요.${statsText ? ` ${statsText}` : ''}`;
     return `Markdown 가져오기를 완료했습니다.${statsText ? ` ${statsText}` : ' 정상 종료되었습니다.'}`;
   }
 
@@ -298,6 +305,7 @@ function createKnowledgeImport(dependencies: any = {}) {
         ${currentSource && !currentWikiPath ? `<div class="job-meta">${esc(`current=${currentSource}`)}</div>` : ''}
         ${skippedCount > 0 ? `<div class="notice warning">${esc(`${skippedCount}개 파일을 건너뜀`)}</div>` : ''}
         ${errorText ? `<div class="job-error">${esc(errorText)}</div>` : ''}
+        ${(result?.sessionIds || job?.meta?.session_ids || []).slice(0,200).map(id=>`<button type="button" class="secondary" data-rich-session="${escAttr(id)}">가져온 초안 열기</button>`).join('')}
       </div>
     `;
   }
@@ -403,51 +411,18 @@ function createKnowledgeImport(dependencies: any = {}) {
   function renderWikiImportPanel() {
     const activeJob = activeWikiImportJob();
     const latestJob = activeJob || latestWikiImportJob();
-    const running = Boolean(activeJob);
-    const targetMode = String(state.wikiImportTargetMode || 'folder_name');
-    const conflictPolicy = String(state.wikiImportConflictPolicy || 'skip');
-    const targetPath = targetMode === 'custom'
-      ? String(state.wikiImportTargetPath || '')
-      : wikiImportDefaultTargetPath();
     const result = latestJob?.result && typeof latestJob.result === 'object' ? latestJob.result : null;
     const importedPaths = Array.isArray(result?.importedPaths) ? result.importedPaths.slice(0, 8) : [];
     return `
       <section class="wiki-import-panel">
         <div class="wiki-import-head">
           <div>
-            <p class="eyebrow">MARKDOWN IMPORT</p>
+            <p class="eyebrow">WIKI IMPORT</p>
             <h3>폴더에서 Wiki 만들기</h3>
           </div>
           <div id="wikiImportStatusPillMount">${renderWikiImportStatusPillHtml(latestJob)}</div>
         </div>
-        <div class="wiki-import-grid">
-          <label class="field wiki-import-folder-field">
-            <span>Markdown 폴더</span>
-            <div class="inline-field-row">
-              <input id="wikiImportFolderPath" value="${escAttr(state.wikiImportFolderPath)}" placeholder="/path/to/markdown-folder" ${running ? 'disabled' : ''} />
-              <button type="button" class="secondary" data-wiki-import-pick-folder ${running ? 'disabled' : ''}>찾기</button>
-            </div>
-          </label>
-          <label class="field wiki-import-target-mode-field">
-            <span>Wiki 위치</span>
-            <select id="wikiImportTargetMode" ${running ? 'disabled' : ''}>
-              <option value="folder_name" ${targetMode === 'folder_name' ? 'selected' : ''}>선택한 폴더명 사용</option>
-              <option value="custom" ${targetMode === 'custom' ? 'selected' : ''}>직접 지정</option>
-            </select>
-          </label>
-          <label class="field wiki-import-target-path-field">
-            <span>대상 Wiki path</span>
-            <input id="wikiImportTargetPath" value="${escAttr(targetPath)}" placeholder="wiki/imports" ${targetMode !== 'custom' || running ? 'disabled' : ''} />
-          </label>
-          <label class="field wiki-import-conflict-field">
-            <span>충돌 처리</span>
-            <select id="wikiImportConflictPolicy" ${running ? 'disabled' : ''}>
-              <option value="skip" ${conflictPolicy === 'skip' ? 'selected' : ''}>기존 문서 유지</option>
-              <option value="overwrite" ${conflictPolicy === 'overwrite' ? 'selected' : ''}>기존 Wiki 덮어쓰기</option>
-              <option value="rename" ${conflictPolicy === 'rename' ? 'selected' : ''}>새 이름으로 가져오기</option>
-            </select>
-          </label>
-        </div>
+        <p>자료 폴더를 선택하면 공통 편집기에서 원문 보관 → 한국어 Wiki 생성 → 원문 대조 검수를 진행합니다. 초안을 확인한 뒤 저장하세요.</p>
         <div id="wikiImportActionsMount" class="wiki-import-actions">${renderWikiImportActionsHtml(activeJob)}</div>
         <div id="wikiImportStatusMount">${renderWikiImportStatusHtml(latestJob)}</div>
         ${

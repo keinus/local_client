@@ -177,6 +177,12 @@ async function parseDocument(input) {
   const body = new TextDecoder('utf-8', {fatal: true}).decode(bytes);
   boundedText(body, LIMITS.textBytes, 'text');
   if (/kb-asset:/i.test(body)) fail('knowledge_untrusted_asset_reference');
-  return { body, images, extraction: { imageCount: 0, unresolved: [], warnings: [], accepted: false, parserVersion: 'utf8-v1' } };
+  const warnings=[];
+  const scan=node=>{
+    if(node.type==='image' || node.type==='imageReference') warnings.push('Markdown 이미지 파일은 함께 선택되지 않았습니다. 이미지를 포함하려면 자료 폴더로 가져오거나 본문과 이미지를 함께 붙여넣으세요.');
+    for(const child of node.children || [])scan(child);
+  };
+  scan(require('mdast-util-from-markdown').fromMarkdown(body));
+  return { body, images, extraction: { imageCount: 0, unresolved: [], warnings: [...new Set(warnings)], accepted: false, parserVersion: 'utf8-v2' } };
 }
 module.exports = { parseDocument, prepareImage, imageMime };

@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const electronPath = require('electron');
 const { loadRuntimeConfig, saveRuntimeConfig } = require('../src/config');
 const { assert, findFreePort, createIsolatedElectronEnv, waitForDebugger, pickPageTarget, CdpClient } = require('./cdp-smoke-utils');
@@ -43,6 +43,10 @@ async function main() {
     const number = String(index).padStart(4, '0');
     fs.writeFileSync(path.join(sourceRoot, 'z-large', `page-${number}.md`), `# A page ${number}\n\nImported content.`, 'utf8');
   }
+  // This suite measures catalog pagination over already saved documents. Import
+  // generation and explicit save are covered by smoke-knowledge-import-generation-ui.
+  const seeded=spawnSync(process.execPath,[path.join(__dirname,'run-electron-node.js'),__filename,'--seed-catalog',isolated.dataRoot,sourceRoot],{cwd:repoRoot,windowsHide:true,encoding:'utf8'});
+  assert(seeded.status===0,'catalog fixture failed: '+seeded.stderr);
   const evidenceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'knowledge-import-visibility-qa-'));
   const port = await findFreePort();
   const child = spawn(electronPath, [`--remote-debugging-port=${port}`, '--disable-gpu', '.'], {
@@ -69,13 +73,6 @@ async function main() {
     await waitForReady(client);
     await setViewport(client, 1586, 992);
     await evaluate(client, `document.querySelector('#menu [data-view="knowledge"]').click()`);
-    const job = await evaluate(client, `window.appApi.startWikiImportJob(${JSON.stringify({
-      folderPath: sourceRoot, targetMode: 'custom', targetPath: 'wiki/import-visibility', conflictPolicy: 'skip'
-    })})`);
-    await waitFor(client, `await window.appApi.getJob({ jobId: ${JSON.stringify(job.job_id)} }).then(job => {
-      if (job.status === 'failed') throw new Error(job.error);
-      return job.status === 'completed';
-    })`);
     assert(await evaluate(client, `window.appApi.wikiStats().then(stats => stats.searchPending >= 2007)`), 'fixture must remain pending search indexing');
     await client.send('Page.reload');
     await waitForReady(client);
@@ -129,4 +126,8 @@ async function main() {
   }
 }
 
-main().catch((err) => { console.error(`SMOKE FAIL: ${err.message || err}`); process.exitCode = 1; });
+if(process.argv.includes('--seed-catalog')) {
+  const at=process.argv.indexOf('--seed-catalog'),root=process.argv[at+1],folderPath=process.argv[at+2];
+  try {require('../src/wikiStore').importMarkdownFolder(root,{folderPath,targetMode:'custom',targetPath:'wiki/import-visibility',conflictPolicy:'skip'},loadRuntimeConfig(root));}
+  finally {require('../src/sqliteDb').closeAllAppDbs();}
+} else main().catch((err) => { console.error(`SMOKE FAIL: ${err.message || err}`); process.exitCode = 1; });

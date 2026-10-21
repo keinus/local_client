@@ -1,0 +1,58 @@
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const os=require('node:os');
+const path=require('node:path');
+const http=require('node:http');
+const {EventEmitter}=require('node:events');
+const {registerKnowledgeImportIpc}=require('../src/ipc/registerKnowledgeImportIpc');
+const {buildKnowledgeRuntime}=require('../src/knowledge/compositionRuntime');
+const {simpleReply}=require('./knowledge-composition-simple-fixture');
+const {id}=require('../src/knowledge/contracts');
+
+async function main() {
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'knowledge-import-ipc-'));
+  let bridge,server,selected,config,canceled=false;
+  const handlers=new Map(),requests=[];
+  const event={sender:Object.assign(new EventEmitter(),{id:1})};
+  const call=(name,input={})=>handlers.get('knowledge:'+name)(event,input);
+  try {
+    const folder=path.join(root,'input');fs.mkdirSync(folder);fs.writeFileSync(path.join(folder,'a.txt'),'# First source\n\nKeep every condition.');selected=folder;
+    server=http.createServer(async(req,res)=>{
+      if(req.method!=='POST'){res.setHeader('Content-Type','application/json');res.end(JSON.stringify({data:[]}));return;}
+      const chunks=[];for await(const chunk of req)chunks.push(chunk);
+      const wire=JSON.parse(Buffer.concat(chunks).toString());const payload=JSON.parse(wire.messages.at(-1).content.split('\nCorrect the previous')[0]);requests.push(wire);
+      res.setHeader('Content-Type','application/json');res.end(JSON.stringify({choices:[{message:{content:JSON.stringify(simpleReply(payload))},finish_reason:'stop'}]}));
+    });
+    await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+    config={wiki:{richImportEnabled:true,semanticSearchEnabled:false,searchSyncMode:'manual',databaseMode:'file'},upstream:{baseUrl:'http://127.0.0.1:'+server.address().port+'/v1',model:'ipc-import-fixture'}};
+    bridge=registerKnowledgeImportIpc({ipcMain:{handle:(name,fn)=>handlers.set(name,fn)},dataRoot:root,getConfig:()=>config,getRuntime:()=>buildKnowledgeRuntime(config),
+      dialog:{showOpenDialog:async(_parent,options)=>{assert(options.properties.includes('openDirectory') || options.properties.includes('openFile'));return {canceled,filePaths:canceled?[]:[selected]};}}});
+    const batch=await call('choose-import-source',{requestId:id(),kind:'folder',collectionPath:'wiki/ipc'});
+    assert.equal(batch.sessions.length,1);assert.equal(requests.length,0);
+    let session=await call('get-import',{sessionId:batch.sessions[0].id});
+    session=await call('generate-import',{sessionId:session.id,expectedRevision:session.revision,imageMode:'off'});
+    assert.equal(session.state,'reviewing');assert.equal(session.draft.compositionVersion,4);assert.equal(requests.length,2);assert(requests.every(row=>row.model===config.upstream.model),'IPC uses current app model');
+    assert.equal((await call('list-imports',{batchId:batch.batchId})).length,1);
+    assert.equal((await call('generate-import',{sessionId:session.id,expectedRevision:session.revision})).state,'reviewing');assert.equal(requests.length,2);
+    const reviewed=await call('review',{sessionId:session.id});
+    const receipt=await call('apply',{requestId:id(),sessionId:session.id,expectedDraftRevision:reviewed.draft.draftRevision,expectedPlanRevision:reviewed.draft.planRevision,
+      expectedSnapshotDigest:reviewed.draft.snapshotDigest,includedItemIds:reviewed.draft.items.map(item=>item.id),reviewDigest:reviewed.coverage.digest});
+    assert.equal(receipt.wikiIds.length,1);assert.equal(requests.length,2);
+    selected=path.join(root,'backup.zip');await bridge.exportKbZip({zipPath:selected});
+    const beforeArchive=requests.length;
+    await assert.rejects(call('choose-import-source',{requestId:id(),kind:'archive',collectionPath:'wiki/archive'}),/knowledge_archive_restore_required/);
+    assert.equal(requests.length,beforeArchive,'ZIP is rejected before generation');
+    canceled=true;assert.deepEqual(await call('choose-import-source',{requestId:id(),kind:'folder'}),{canceled:true});
+    config.wiki.richImportEnabled=false;
+    await assert.rejects(call('generate-import',{sessionId:session.id,expectedRevision:session.revision}),/knowledge_feature_disabled/);
+    await assert.rejects(call('choose-import-source',{requestId:id(),kind:'folder'}),/knowledge_feature_disabled/);
+    assert.equal((await call('get-import',{sessionId:session.id})).state,'committed','feature switch does not prevent reading saved work');
+    console.log(JSON.stringify({ok:true,suite:'knowledge-import-ipc',checks:['native picker adapter','real isolated service','app runtime','V4 generation/review','idempotency','explicit apply','ZIP generation blocked','canceled picker','feature switch'],modelCalls:requests.length}));
+  } finally {
+    await require('../src/wikiStore').stopBackgroundSearchProjectionDrains(root,config || {});
+    await require('../src/wikiSearchProjectionHost').closeWikiSearchProjectionHost();
+    await bridge?.shutdown();if(server)await new Promise<void>(resolve=>server.close(()=>resolve()));require('../src/sqliteDb').closeAllAppDbs();
+    assert(path.resolve(root).startsWith(path.resolve(os.tmpdir())+path.sep+'knowledge-import-ipc-'));await fs.promises.rm(root,{recursive:true,force:true,maxRetries:10,retryDelay:200});
+  }
+}
+main().catch(error=>{console.error('SMOKE FAIL:',error.stack || error);process.exitCode=1;});

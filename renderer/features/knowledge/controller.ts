@@ -982,55 +982,12 @@ function createKnowledgeController({
   }
 
   async function selectWikiImportFolder() {
-    const api = knowledgeAppApi();
-    if (typeof api?.selectDirectory !== 'function') {
-      showIngestNotice('폴더 선택 API를 사용할 수 없습니다.', 'danger');
-      return null;
-    }
-    try {
-      const out = await api.selectDirectory({ title: 'Markdown 폴더 선택', buttonLabel: '가져올 폴더 선택' });
-      if (out?.canceled || !out?.path) return null;
-      state.wikiImportFolderPath = String(out.path || '');
-      renderKnowledgeWorkbench();
-      return out;
-    } catch (err) {
-      showIngestNotice(`오류: ${err.message}`, 'danger');
-      return null;
-    }
+    addData.close();
+    return callbacks.importSource('folder');
   }
 
   async function startWikiMarkdownImport() {
-    state.wikiImportFolderPath = document.getElementById('wikiImportFolderPath')?.value?.trim() || state.wikiImportFolderPath;
-    state.wikiImportTargetMode = document.getElementById('wikiImportTargetMode')?.value || state.wikiImportTargetMode || 'folder_name';
-    state.wikiImportTargetPath = document.getElementById('wikiImportTargetPath')?.value?.trim() || state.wikiImportTargetPath;
-    state.wikiImportConflictPolicy = document.getElementById('wikiImportConflictPolicy')?.value || state.wikiImportConflictPolicy || 'skip';
-    if (!String(state.wikiImportFolderPath || '').trim()) {
-      showIngestNotice('가져올 Markdown 폴더를 선택하세요.', 'warning');
-      return null;
-    }
-    if (state.wikiImportTargetMode === 'custom' && !String(state.wikiImportTargetPath || '').trim()) {
-      showIngestNotice('대상 Wiki path를 입력하세요.', 'warning');
-      return null;
-    }
-    try {
-      const out = await knowledgeAppApi().startWikiImportJob({
-        folderPath: state.wikiImportFolderPath,
-        targetMode: state.wikiImportTargetMode,
-        targetPath: state.wikiImportTargetMode === 'custom' ? state.wikiImportTargetPath : '',
-        conflictPolicy: state.wikiImportConflictPolicy
-      });
-      state.wikiImportJobId = String(out?.job_id || '');
-      if (state.knowledgeAddData?.mode === 'markdown_folder' && state.knowledgeAddData?.step === 'progress') {
-        state.knowledgeAddData.jobId = state.wikiImportJobId;
-      }
-      showIngestNotice('Markdown 가져오기를 시작했습니다.', 'good');
-      await refreshJobs();
-      renderKnowledgeWorkbench();
-      return out;
-    } catch (err) {
-      showIngestNotice(`오류: ${imports.importErrorMessage(err)}`, 'danger');
-      return null;
-    }
+    return selectWikiImportFolder();
   }
 
   async function openKnowledgeAddDataResult(path) {
@@ -1052,21 +1009,18 @@ function createKnowledgeController({
 
   async function submitKnowledgeAddData() {
     const flow = addData.active();
+    if (flow.mode === 'markdown_folder') return selectWikiImportFolder();
     addData.markProgress(); renderKnowledgeWorkbench();
     try {
-      const out = flow.mode === 'markdown_folder' ? await startWikiMarkdownImport() : await importWikiKbZip();
-      if (!out?.job_id) addData.goTo(flow.mode === 'markdown_folder' ? 'organize' : 'select');
+      const out = await importWikiKbZip();
+      if (!out?.job_id) addData.goTo('select');
       else {flow.jobId = String(out.job_id); if (flow.step !== 'result') addData.markProgress();}
     } catch (err) {addData.markResult({paths:flow.resultPaths,error:String(err?.message || err)});}
     renderKnowledgeWorkbench(); return flow;
   }
 
   async function advanceKnowledgeAddData() {
-    const flow = addData.active();
-    if (flow.mode === 'kb_zip' || flow.step === 'organize') return submitKnowledgeAddData();
-    if (!String(state.wikiImportFolderPath || '').trim()) return selectWikiImportFolder();
-    if (addData.canContinue()) addData.goTo('organize');
-    renderKnowledgeWorkbench(); return flow;
+    return submitKnowledgeAddData();
   }
 
   function onMarkdownImportCompleted(paths, error = '', jobId = '') {

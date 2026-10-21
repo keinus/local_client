@@ -128,17 +128,16 @@ async function checkClosedTerminalAndPartialRecovery(repoRoot) {
     let rejected = false; try {invalid.addData.open(mode);} catch {rejected = true;}
     assert(rejected, 'authoring must use the Wiki workspace: ' + mode);
   }
-  const folder = createControllerHarness(repoRoot, {startWikiImportJob:async()=>({job_id:'folder-current'})});
+  const sources=[];
+  const folder = createControllerHarness(repoRoot, {startWikiImportJob:async()=>{throw new Error('legacy direct import must not run');}}, {importSource:async kind=>sources.push(kind)});
   folder.state.wikiImportFolderPath = 'D:/fixtures/wiki';
   folder.state.wikiImportTargetMode = 'folder_name';
   folder.addData.open('markdown_folder');
   await folder.controller.advanceAddData();
-  assert(folder.addData.active().step === 'organize','folder selection must reach settings');
-  assert(folder.addData.renderWorkspace().includes('가져오기 설정'),'settings confirmation is shown');
-  assert(!folder.addData.renderWorkspace().includes('source_only'),'no Source storage choice');
+  assert(sources.join(',') === 'folder','folder entry opens the common generator');
+  assert(folder.addData.active().open === false,'legacy folder overlay closes');
+  folder.addData.open('markdown_folder');
   await folder.controller.submitAddData();
-  assert(folder.addData.active().jobId === 'folder-current','folder job is preserved');
-  folder.controller.onMarkdownImportCompleted(['wiki/imported.md'],'','folder-current');
-  assert(folder.addData.active().resultPaths[0] === 'wiki/imported.md','completion retains saved Wiki');
+  assert(sources.join(',') === 'folder,folder','legacy submit also routes through common generation');
 }
 checkClosedTerminalAndPartialRecovery(path.resolve(__dirname,'../..')).then(()=>console.log('SMOKE PASS: folder/archive imports, job identity, closed-dialog recovery and retired authoring routes')).catch(err=>{console.error('SMOKE FAIL:',err.stack||err);process.exitCode=1;});

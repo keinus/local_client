@@ -265,6 +265,7 @@ function createKnowledgeFeature(dependencies: any = {}) {
     callbacks: {
       openWikiEditor: (doc) => richImport.openWiki(doc),
       importDocuments: (rows, options) => richImport.openFiles(rows, options),
+      importSource: (kind) => richImport.openSource(kind),
       formatNumber: dependencies.formatNumber,
       setInfo: dependencies.setInfo,
       setView: dependencies.setView,
@@ -380,7 +381,6 @@ function createKnowledgeFeature(dependencies: any = {}) {
 
   const richImport = createKnowledgeRichImport({
     slugify: dependencies.slugifyClient,
-    openLegacyImport: (mode) => {state.knowledgeAddData = null; addData.open(mode); view.renderWorkbench();},
     getAppApi: dependencies.getAppApi,
     getCollectionPath: () => state.knowledgeNavKey === 'collection' ? state.knowledgeActiveCollectionPath || 'wiki' : 'wiki',
     refresh: async (receipt) => {

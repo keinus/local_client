@@ -158,7 +158,6 @@ const {
   exportMarkdown,
   exportKbZip,
   importKbZip,
-  importMarkdownFolder,
   wikiStats,
   scheduleSearchProjectionDrain,
   pauseBackgroundSearchProjectionDrains,
@@ -681,10 +680,6 @@ function startWorker(scriptFile, jobData, onMessage, onError, onExit) {
   worker.on('error', onError);
   worker.on('exit', onExit);
   return worker;
-}
-
-function startWikiImportWorker(jobData, onMessage, onError, onExit) {
-  return startWorker('wikiImportWorker.js', jobData, onMessage, onError, onExit);
 }
 
 function startWikiKbImportWorker(jobData, onMessage, onError, onExit) {
@@ -3810,101 +3805,14 @@ function registerIpc({
   });
 
   ipcMain.handle('job:start-wiki-import', async (_event, payload) => {
-    const p = asObject(payload);
-    const folderPath = asString(p, 'folderPath', '', 4096).trim() || asString(p, 'folder_path', '', 4096).trim();
-    const targetMode = asString(p, 'targetMode', 'folder_name', 64).trim() || 'folder_name';
-    const targetPath = asString(p, 'targetPath', '', 1024).trim() || asString(p, 'target_path', '', 1024).trim();
-    const conflictPolicy = asString(p, 'conflictPolicy', 'skip', 64).trim() || 'skip';
-    if (!folderPath) throw new Error('markdown_import_folder_required');
-    if (!new Set(['folder_name', 'custom']).has(targetMode)) throw new Error('invalid_payload:targetMode');
-    if (targetMode === 'custom' && !targetPath) throw new Error('target_path_required');
-    if (!new Set(['skip', 'overwrite', 'rename']).has(conflictPolicy)) {
-      throw new Error('invalid_payload:conflictPolicy');
-    }
-    ensureWikiInitialized();
-    const initialExtras = {
-      phase: 'queued',
-      progress: { current: 0, total: 0, unit: 'files' },
-      stats: { scanned: 0, imported: 0, created: 0, updated: 0, skipped: 0, renamed: 0 }
-    };
-    const completedExtras = (result) => ({
-      phase: 'completed',
-      progress: {
-        current: Number(result?.stats?.scanned || result?.stats?.imported || 0),
-        total: Number(result?.stats?.scanned || 0),
-        unit: 'files'
-      },
-      stats: result?.stats || null,
-      meta: {
-        base_wiki_path: String(result?.baseWikiPath || ''),
-        imported_paths: Array.isArray(result?.importedPaths) ? result.importedPaths.slice(0, 20) : []
-      }
-    });
-
-    if (isMemoryWikiConfig(getAppliedConfig()?.wiki)) {
-      const payload = { folderPath, targetMode, targetPath, conflictPolicy };
-      const jobId = jobs.startJob('wiki_import', payload);
-      jobs.setStatus(jobId, 'running', '', initialExtras);
-      setImmediate(() => {
-        try {
-          const result = importMarkdownFolder(dataRoot, {
-            folderPath,
-            targetMode,
-            targetPath,
-            conflictPolicy,
-            onStatus: (row) => applyDetailedWorkerStatus(jobId, { type: 'status', ...row }),
-            shouldCancel: () => jobs.isCancelRequested(jobId)
-          }, getAppliedConfig());
-          jobs.setResult(jobId, result);
-          jobs.setStatus(
-            jobId,
-            jobs.isCancelRequested(jobId) ? 'canceled' : 'completed',
-            '',
-            jobs.isCancelRequested(jobId) ? { phase: 'canceled' } : completedExtras(result)
-          );
-        } catch (err) {
-          if (isJobCanceledError(err) || jobs.isCancelRequested(jobId)) {
-            jobs.setStatus(jobId, 'canceled', '', { phase: 'canceled' });
-            return;
-          }
-          const e = normalizeError(err, 'wiki_import_worker_failed');
-          jobs.setStatus(jobId, 'failed', `${e.code}:${e.message}`, { phase: 'failed' });
-        }
-      });
-      return { job_id: jobId };
-    }
-
-    return startManagedWorkerJob({
-      kind: 'wiki_import',
-      payload: {
-        folderPath,
-        targetMode,
-        targetPath: targetMode === 'custom' ? targetPath : '',
-        conflictPolicy
-      },
-      initialStatus: 'running',
-      initialExtras,
-      startWorker: startWikiImportWorker,
-      workerData: () => ({
-        dataRoot,
-        folderPath,
-        targetMode,
-        targetPath,
-        conflictPolicy,
-        wikiConfig: fileModeManualSearchConfig(getAppliedConfig())
-      }),
-      errorCode: 'wiki_import_worker_failed',
-      workerErrorFallback: 'wiki_import_worker_error',
-      exitFallback: 'wiki_import_worker_exited_without_result',
-      onStatus: applyDetailedWorkerStatus,
-      completedExtras,
-      onResult: () => {
-        const pending = Number(wikiStats(dataRoot, getAppliedConfig())?.searchPending || 0);
-        if (pending > 0) scheduleSearchProjectionDrain(dataRoot, { limit: Math.max(100, pending), delayMs: 25 }, getAppliedConfig());
-      },
-      canceledExtras: { phase: 'canceled' },
-      failedExtras: { phase: 'failed' }
-    });
+    const p=asObject(payload);
+    const folderPath=asString(p,'folderPath','',4096).trim() || asString(p,'folder_path','',4096).trim();
+    if(!folderPath)throw new Error('markdown_import_folder_required');
+    const targetMode=asString(p,'targetMode','folder_name',64);
+    if(!['folder_name','custom'].includes(targetMode))throw new Error('invalid_payload:targetMode');
+    const collectionPath=targetMode==='custom' ? asString(p,'targetPath','',400).trim() : 'wiki';
+    if(!collectionPath)throw new Error('target_path_required');
+    return require('./knowledge/importBatchJob').startImportBatchJob({jobs,imports:knowledgeImports},{folderPath,collectionPath});
   });
 
   ipcMain.handle('job:start-wiki-kb-import', async (_event, payload) => {

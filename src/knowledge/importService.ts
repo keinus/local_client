@@ -34,6 +34,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
     return epoch;
   }).immediate();
   const controllers = new Map<string, AbortController>();
+  const stagingRequests = new Map();
   const progress = new Map();
   const activity = new Map();
   function savedActivity(sessionId) {
@@ -101,6 +102,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
       original: json(session.input_json, {}).root, collectionPath: json(session.input_json, {}).collectionPath || '',
       wikiOnly: json(session.input_json, {}).wikiOnly === true,
       targetWiki: json(session.input_json, {}).targetWiki || null,
+      importBatch: json(session.input_json, {}).importBatch || null,
       inputMetadata: {tags:json(session.input_json, {}).tags || [],summary:json(session.input_json, {}).summary || ''},
       revision: session.revision, sourceDocId: session.source_doc_id, snapshotId: session.snapshot_id, changeSetId: session.change_set_id,
       draft, error: session.error_code, receipt: json(session.receipt_json, {}), progress: progress.get(session.id) || null,
@@ -122,6 +124,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
     fence();
     const targetCollection = collectionPath(input.collectionPath || 'wiki');
     if (!input.capture || !Array.isArray(input.attachments || [])) fail('knowledge_capture_required');
+    if (/\.zip$/i.test(String(input.capture.name || ''))) fail('knowledge_archive_restore_required');
     const members = [input.capture, ...(input.attachments || []).map((a) => a.capture)];
     if (members.length > LIMITS.images + 1) fail('knowledge_image_count_limit');
     const metadata = members.map((capture) => {
@@ -134,7 +137,9 @@ async function createImportService(root, config: any = {}, dependencies: any = {
     const attachments = (input.attachments || []).map((a, index) => ({key: boundedText(String(a.key || ''), 2048, 'image_key'), ...metadata[index + 1]}));
     const captureWarnings: any[] = Array.isArray(input.captureWarnings) ? [...new Set(input.captureWarnings)] : [];
     if (captureWarnings.some((code) => !['clipboard_image_positions_unknown','clipboard_rtf_not_supported','clipboard_native_unavailable'].includes(code))) fail('knowledge_invalid_capture_warning');
-    const data = {title, root: metadata[0], attachments, captureWarnings, wikiOnly:true, ...(targetCollection ? {collectionPath:targetCollection} : {})};
+    const data = {title, root: metadata[0], attachments, captureWarnings, wikiOnly:true,
+      ...(input.importBatch ? {importBatch:require('./importSources').validateBatch(input.importBatch)} : {}),
+      ...(targetCollection ? {collectionPath:targetCollection} : {})};
     if (!['pdf','docx','html','text','image'].includes(data.root.kind) ||
         attachments.some((attachment) => attachment.kind !== 'image' && !(attachment.kind === 'rtf' && attachment.key === 'clipboard-rtf') &&
           !(attachment.kind === 'text' && attachment.key === 'clipboard-text')) ||
@@ -167,6 +172,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
     const tags = (input.tags || []).map((tag) => boundedText(tag,160,'tag'));
     const summary = boundedText(String(input.summary || ''),2400,'summary');
     const data = {title, tags, summary, root:null, attachments:[], wikiOnly:true, collectionPath:collectionPath(input.collectionPath || 'wiki'),
+      ...(input.importBatch ? {importBatch:require('./importSources').validateBatch(input.importBatch)} : {}),
       ...(target ? {targetWiki:{id:target.id,path:target.path,revision:target.revision}} : {})};
     const requestId = boundedText(input.requestId,100,'request_id');
     if (!requestId) fail('knowledge_request_id_required');
@@ -262,6 +268,19 @@ async function createImportService(root, config: any = {}, dependencies: any = {
         }
       });
     }
+  }
+  function seedCanonical(sessionId, result, tags = []) {
+    const body=boundedText(result.body,LIMITS.textBytes,'canonical_text');
+    documentIr(body);
+    saveImages(sessionId,result.images);
+    for(const image of managedImages(body))authorizeAsset(db,{sessionId},image.blobId);
+    transaction(()=>{
+      const current=row(sessionId);
+      if(current.state!=='capturing')fail('knowledge_input_review_required');
+      update(sessionId,{state:'input_review',phase:'input_review',revision:current.revision+1,
+        draft_json:JSON.stringify({body,extraction:result.extraction})});
+    });
+    if(tags.length)patchInput({sessionId,expectedRevision:row(sessionId).revision,tags:tags.slice(0,20)});
   }
   async function run(sessionId, state, fn) {
     if (controllers.has(sessionId)) fail('knowledge_session_busy');
@@ -475,6 +494,8 @@ async function createImportService(root, config: any = {}, dependencies: any = {
         }))
       };
       const targetWiki = json(session.input_json).targetWiki;
+      const importedPath = json(session.input_json).importBatch?.targetPath;
+      if (importedPath) draft.items.forEach((item,index) => {item.path = index ? importedPath.replace(/\.md$/, '') + '-part-' + (index + 1) + '.md' : importedPath;});
       if (targetWiki && draft.items.length) draft.items[0].path = targetWiki.path;
       if (mode === 'structure' && draft.wikiOnly) {
         const inputMetadata = json(session.input_json);
@@ -792,8 +813,24 @@ async function createImportService(root, config: any = {}, dependencies: any = {
   }
   return {
     create, createWikiDraft, legacy: {createFromSource}, extract, resolveImage, patchInput, prepareImportSnapshot, plan, review, recheck, reviewHistory, patchDraft, apply, cancel, resume, discard, sourcePreview, updateAsset,
+    generateImport: (input,runtime) => require('./importGeneration').generateImportedWiki({get:input=>publicSession(input.sessionId),extract,prepareImportSnapshot,plan,review,resume},input,runtime),
+    stageSources: (input) => {
+      fence();
+      const key=boundedText(input.requestId,100,'request_id'),digest=hash(JSON.stringify(input));
+      const current=stagingRequests.get(key);
+      if(current) {
+        if(current.digest!==digest)fail('knowledge_request_conflict');
+        return current.promise;
+      }
+      const promise=require('./importSources').stageImportSources({root,db,config,create,seedCanonical,transaction},input)
+        .finally(()=>stagingRequests.delete(key));
+      stagingRequests.set(key,{digest,promise});
+      return promise;
+    },
     get: (input) => publicSession(input.sessionId,true,input.progressOnly === true),
-    list: () => db.prepare("SELECT id FROM wiki_import_sessions WHERE state!='discarded' ORDER BY updated_at DESC LIMIT 100").all().map((value) => {
+    list: (input:any={}) => (input.batchId
+      ? db.prepare("SELECT id FROM wiki_import_sessions WHERE state!='discarded' AND json_extract(input_json,'$.importBatch.id')=? ORDER BY json_extract(input_json,'$.importBatch.index') LIMIT 200").all(boundedText(input.batchId,100,'batch_id'))
+      : db.prepare("SELECT id FROM wiki_import_sessions WHERE state!='discarded' ORDER BY updated_at DESC LIMIT 100").all()).map((value) => {
       const session = publicSession(value.id,false,true); delete session.draft; return session;
     }),
     previewAsset: (input) => previewAsset(root, db, input.owner, input.blobId),

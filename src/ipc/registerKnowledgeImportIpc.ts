@@ -99,12 +99,12 @@ function registerKnowledgeImportIpc({ipcMain, dataRoot, getConfig, getRuntime, d
     return {ok:true};
   });
   ipcMain.handle('knowledge:choose-document', async (event) => {
-    const result = await dialog.showOpenDialog(getWindow?.(event), {properties: ['openFile'], filters: [{name: '문서·이미지', extensions: ['pdf','docx','md','markdown','txt','png','jpg','jpeg','webp','gif']}]});
+    const result = await dialog.showOpenDialog(getWindow?.(event), {properties: ['openFile'], filters: [{name: '문서·이미지', extensions: ['pdf','docx','md','markdown','html','htm','txt','png','jpg','jpeg','webp','gif']}]});
     if (result.canceled || result.filePaths.length !== 1) return {canceled: true};
     const file = result.filePaths[0];
     const stat = await fsp.stat(file);
     if (!stat.isFile()) fail('knowledge_invalid_file');
-    const kind = /\.pdf$/i.test(file) ? 'pdf' : /\.docx$/i.test(file) ? 'docx' : /\.(png|jpe?g|webp|gif)$/i.test(file) ? 'image' : 'text';
+    const kind = require('../knowledge/importSources').documentKind(file);
     const owner = sender(event);
     const {captureId} = await captures.begin(owner, {name: path.basename(file), size: stat.size, kind});
     let sequence = 0;
@@ -113,11 +113,19 @@ function registerKnowledgeImportIpc({ipcMain, dataRoot, getConfig, getRuntime, d
     }
     return captures.finish(owner, {captureId});
   });
+  ipcMain.handle('knowledge:choose-import-source', async (event,input) => {
+    if(getConfig()?.wiki?.richImportEnabled===false)fail('knowledge_feature_disabled');
+    if(input?.kind==='archive')fail('knowledge_archive_restore_required');
+    if(input?.kind!=='folder')fail('knowledge_invalid_import_batch');
+    const picked=await dialog.showOpenDialog(getWindow?.(event),{title:'Wiki를 생성할 자료 폴더 선택',properties:['openDirectory']});
+    if(picked.canceled || picked.filePaths.length!==1)return {canceled:true};
+    return request('stageSources',{requestId:input.requestId,kind:input.kind,path:picked.filePaths[0],collectionPath:input.collectionPath});
+  });
   ipcMain.handle('knowledge:create-import', (event, input) => {
     const owner = sender(event);
     if (!input || !Array.isArray(input.attachments || []) || (input.attachments || []).length > LIMITS.images) fail('knowledge_image_count_limit');
     return request('create', {
-      requestId: input.requestId, title: input.title, collectionPath: input.collectionPath, captureWarnings: input.captureWarnings, capture: captures.get(owner, input.captureId, true),
+      requestId: input.requestId, title: input.title, collectionPath: input.collectionPath, importBatch:input.importBatch, captureWarnings: input.captureWarnings, capture: captures.get(owner, input.captureId, true),
       attachments: (input.attachments || []).map((item) => ({key: item.key, capture: captures.get(owner, item.captureId, true)}))
     });
   });
@@ -159,6 +167,7 @@ function registerKnowledgeImportIpc({ipcMain, dataRoot, getConfig, getRuntime, d
   ipcMain.handle('knowledge:preview-asset', handler('previewAsset'));
   ipcMain.handle('knowledge:list-assets', handler('listAssets'));
   ipcMain.handle('knowledge:plan', (_event, input) => request('plan', input, getRuntime()));
+  ipcMain.handle('knowledge:generate-import', (_event,input) => request('generateImport',input,getRuntime()));
   ipcMain.handle('knowledge:apply', async (_event, input) => {
     const result = await request('apply', input);
     scheduleSearchProjectionDrain(dataRoot, {delayMs: 25, limit: 250}, getConfig());
@@ -173,6 +182,10 @@ function registerKnowledgeImportIpc({ipcMain, dataRoot, getConfig, getRuntime, d
     return {ok: true};
   });
   return {
+    stageSources: input => request('stageSources',input),
+    getImport: input => request('get',input),
+    generateImport: input => request('generateImport',input,getRuntime()),
+    cancelImport: input => request('cancel',input),
     exportKbZip: (input) => request('exportArchive', input),
     shutdown: async () => {
       clearInterval(cleanup);

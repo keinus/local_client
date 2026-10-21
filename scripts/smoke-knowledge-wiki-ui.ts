@@ -304,7 +304,7 @@ async function main() {
     ['renderWikiReadDetail', ['data-wiki-ai-edit']],
     ['renderWikiLintPanel', ['data-wiki-run-lint']],
     ['mountKnowledgeView', ['data-knowledge-open-document-list', 'data-knowledge-add-data']],
-    ['renderWikiImportPanel', ['data-wiki-import-pick-folder']],
+    ['renderFolderFields', ['data-wiki-import-pick-folder']],
     ['renderWikiImportActionsHtml', ['data-wiki-import-run']],
     ['renderKbZipPanel', ['data-kb-export-zip', 'data-kb-import-zip']]
   ];
@@ -360,7 +360,8 @@ async function main() {
     'selectSaveFile',
     'wikiExportKbZip',
     'wikiPrewarmEmbedding',
-    'startWikiImportJob',
+    'knowledgeGenerateImport',
+    'knowledgeChooseImportSource',
     'startWikiKbImportJob',
     'startWikiSearchRebuildJob'
   ];
@@ -368,7 +369,7 @@ async function main() {
     assert(preloadText.includes(method), `missing preload method ${method}`);
     assert(rendererFilesContaining(rendererSources, `.${method}`).length > 0, `renderer does not use ${method}`);
   }
-  for (const retainedMethod of ['wikiListDocs', 'wikiListFolders', 'wikiCreateChangeSet']) {
+  for (const retainedMethod of ['wikiListDocs', 'wikiListFolders', 'wikiCreateChangeSet', 'startWikiImportJob']) {
     assert(preloadText.includes(retainedMethod), `missing retained preload method ${retainedMethod}`);
   }
   assert(knowledgeViewText.includes('renderWikiKnowledgeWorkbench'), 'wiki workbench renderer missing');
