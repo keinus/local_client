@@ -159,9 +159,43 @@ async function main() {
     assert.equal(out.toolCalls.length, 1, `${strategy}: ${JSON.stringify(out.invalidToolCallErrors)}`);
     assert.equal(out.toolCalls[0].arguments.content, 'small');
   }
-  const batched = await requestToolChat({ ...request, sessionId: 'batch', fetchImpl: async () => completion(chunk('x', 0, true), true) });
+  let rejectedBatchRequests = 0;
+  const batched = await requestToolChat({ ...request, sessionId: 'batch', fetchImpl: async () => {
+    rejectedBatchRequests += 1;
+    return completion(chunk('x', 0, true), true);
+  } });
   assert.equal(batched.toolCalls.length, 0);
   assert(batched.invalidToolCallErrors.includes('file_chunk_one_tool_call_per_response'));
+  assert.equal(rejectedBatchRequests, 1, 'batch shape errors must not spend size-reduction retries');
+  let oversizedRequests = 0;
+  const oversized = await requestToolChat({ ...request, sessionId: 'oversized-arguments', fetchImpl: async () => {
+    oversizedRequests += 1;
+    return completion(chunk('x'.repeat(4001), 0, true));
+  } });
+  assert.equal(oversizedRequests, 1, 'a fully received oversize argument needs feedback, not a smaller hidden limit');
+  assert.equal(oversized.toolCalls.length, 0);
+  assert(oversized.invalidToolCallErrors.some(error => error.includes('4001') && error.includes('4000') && error.includes('final=false')));
+  await requestToolChat({ ...request, sessionId: 'oversized-arguments', fetchImpl: async (_url, init) => {
+    assert.equal(JSON.parse(init.body).tools[0].function.parameters.properties.content.maxLength, 4000, 'validation failure must not poison the session chunk limit');
+    return completion(chunk('small', 0, true));
+  } });
+  for (const strategy of ['native', 'qwen_xml_fallback']) {
+    const readCalls = ['one.txt', 'two.txt'].map((file, index) => ({ id: `read-${index}`, type: 'function',
+      function: { name: 'read_file', arguments: JSON.stringify({ path: file }) } }));
+    let requests = 0;
+    const reads = await requestToolChat({ ...request, strategy, sessionId: `parallel-reads-${strategy}`,
+      runtime: { ...runtime, model: strategy === 'native' ? runtime.model : 'qwen3-coder' }, tools: [tools.read_file.spec, spec],
+      fetchImpl: async () => {
+        requests += 1;
+        const message = strategy === 'native' ? { role: 'assistant', content: null, tool_calls: readCalls }
+          : { role: 'assistant', content: readCalls.map(call => `<tool_call>\n${JSON.stringify({ name: call.function.name, arguments: JSON.parse(call.function.arguments) })}\n</tool_call>`).join('\n') };
+        return new Response(JSON.stringify({ choices: [{ message, finish_reason: strategy === 'native' ? 'tool_calls' : 'stop' }] }),
+          { headers: { 'Content-Type': 'application/json' } });
+      } });
+    assert.equal(requests, 1, 'independent reads must not trigger chunk-size retries');
+    assert.equal(reads.invalidToolCallErrors.length, 0, JSON.stringify(reads.invalidToolCallErrors));
+    assert.equal(reads.toolCalls.length, 2, `${strategy}: chunking must allow independent reads`);
+  }
   const fallbackAttempts = [];
   const recovered = await requestToolChat({ ...request, sessionId: 'protocol-recovery', strategy: 'native_then_json_fallback',
     onAttemptEvent: event => fallbackAttempts.push(event), fetchImpl: async (_url, init) => {

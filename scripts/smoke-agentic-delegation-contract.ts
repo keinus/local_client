@@ -47,6 +47,9 @@ async function main() {
     return { finalText: 'child success', finishReason: 'stop' };
   };
   try {
+    await assert.rejects(() => registry.execute('delegate_task', { task: 'read then edit', tasks: ['read', 'edit'] }), /delegate_task_ambiguous/);
+    await assert.rejects(() => registry.execute('delegate_task', { task: 'fix', toolsets: ['read_file', 'patch'] }), /use toolset categories/);
+    assert.equal(children.length, 0, 'invalid delegation contracts must fail before spending child model calls');
     shared.reserve(1); // The parent's delegate call is charged once.
     const result = await registry.execute('delegate_task', { tasks: ['inspect one', 'inspect two'], toolsets: ['all'], role: 'leaf' });
     assert.equal(result.ok, false);
@@ -75,6 +78,16 @@ async function main() {
     assert.equal(aggregate.usageTotals.inputTokens, 17, 'root totals must include child usage once');
     aggregate.beginTurn({ longLived: false });
     assert.equal(aggregate.usageTotals.available, false, 'a new independent turn must reset usage');
+    PrivateAgentRuntime.prototype.runConversation = async function () {
+      const child = createAgenticToolRegistry(this.options);
+      assert(child.names().includes('read_file'), 'default coding child can read');
+      assert(child.names().includes('terminal'), 'default coding child can verify');
+      assert(!child.names().includes('write_file'), 'default toolsets cannot expand parent permissions');
+      return { finalText: 'inspected', finishReason: 'stop' };
+    };
+    const narrowed = createAgenticToolRegistry({ ...options, sharedToolBudget: createSharedToolBudget(3),
+      toolsets: ['file', 'terminal', 'delegation'], allowedToolNames: ['read_file', 'terminal', 'delegate_task'] });
+    assert.equal((await narrowed.execute('delegate_task', { task: 'inspect and verify' })).ok, true);
   } finally { PrivateAgentRuntime.prototype.runConversation = original; }
   console.log('SMOKE PASS: delegation settings, expanded leaf policy, shared budget, partial failure and cancellation');
 }

@@ -1046,7 +1046,8 @@ class PrivateAgentRuntime {
       tool: name, effect: 'observed-change', changedPaths: output.executionEvidence.changedPaths || [], workspaceRevision: output.executionEvidence.workspaceRevision
     }];
     for (const check of [verification, ...(output?.executionEvidence?.childChecks || [])].filter(Boolean)) {
-      this.workLedger.verifications = [...(this.workLedger.verifications || []).filter((row) => row.command !== check.command || row.cwd !== check.cwd), { ...check, callId: call.id }].slice(-64);
+      this.workLedger.verifications = [...(this.workLedger.verifications || []).filter((row) => row.command !== check.command || row.cwd !== check.cwd
+        || (row.completed && row.exitCode !== 0 && !check.completed)), { ...check, callId: call.id }].slice(-64);
     }
     if (name === 'todo' && output && typeof output === 'object') {
       const todos = Array.isArray(output.todos) ? output.todos : Array.isArray(output.result?.todos) ? output.result.todos : [];
@@ -1350,20 +1351,24 @@ class PrivateAgentRuntime {
     };
     if (approvals.length && isApprovalStatusFinal(finalText)) return blocked();
     if (clarifications.length && (/[?？]/.test(String(finalText || '')) || isHonestBlockedFinal(finalText))) return blocked();
-    if (blockers.length && isHonestBlockedFinal(finalText)) return blocked();
     const mutationRequired = isAgenticMutationRequest(taskText);
     const changes = (this.workLedger.changes?.length ? this.workLedger.changes : actions)
       .filter((action) => action.effect === 'observed-change' && !action.stale)
       .map((action) => ({ ...action, changedPaths: this.executionTracker.netChangedPaths(action.changedPaths || []) }))
       .filter((action) => action.changedPaths.length > 0);
-    const checks = (this.workLedger?.verifications || []).filter((check) => !check.stale && check.completed && check.workspaceRevision === this.executionTracker.revision && isVerificationCommand(check.command));
+    // A later edit invalidates passes, but cannot erase an observed failure.
+    // recordToolResultForLedger replaces each command/cwd pair when it is rerun.
+    const checks = (this.workLedger?.verifications || []).filter((check) => !check.stale && check.completed
+      && (check.workspaceRevision === this.executionTracker.revision || check.exitCode !== 0) && isVerificationCommand(check.command));
     const failedChecks = checks.filter((check) => check.exitCode !== 0);
     const passedChecks = checks.filter((check) => check.exitCode === 0);
+    const observedVerificationFailure = !mutationRequired && failedChecks.length > 0;
+    if (blockers.length && isHonestBlockedFinal(finalText) && !observedVerificationFailure) return blocked();
     const explicitUnverified = reportsUnverifiedWork(finalText);
     const alreadySatisfied = /이미[^\n.]{0,60}(?:충족|구현|수정|반영)|already (?:satisfied|implemented|fixed|present)/i.test(String(finalText)) && passedChecks.length > 0 && !failedChecks.length && (this.workLedger?.reads || []).length > 0;
     const completed = mutationRequired
       ? changes.length > 0 || alreadySatisfied
-      : actions.length > 0;
+      : actions.length > 0 || observedVerificationFailure;
     const codeChanged = changes.some((action) => (action.changedPaths || []).some((file) => /\.(?:[cm]?[jt]sx?|py|go|rs|[ch](?:pp|xx)?|cs|java|kt|swift|vue|svelte)$|(?:^|\/)package\.json$/i.test(file)));
     this.completionEvidence = {
       status: !completed || failedChecks.length ? 'incomplete' : alreadySatisfied ? 'already_satisfied' : mutationRequired && codeChanged && !passedChecks.length ? 'implemented_unverified' : mutationRequired ? 'implemented' : 'inspected',
@@ -1374,9 +1379,18 @@ class PrivateAgentRuntime {
       verified: passedChecks.length > 0 && !failedChecks.length
     };
     this.emit({ type: 'completion_evidence', output: this.completionEvidence });
-    const verificationRequired = isAgenticVerificationRequest(taskText) || hasVerificationSuccessClaim(finalText);
-    if (completed && (explicitUnverified || (!failedChecks.length && (!codeChanged || passedChecks.length || !verificationRequired)))) return '';
-    if (completed) return 'The implementation changed source files, but successful verification of the current revision is missing or a check failed. ' + verificationRecoveryGuidance(this.workLedger?.verifications || []);
+    const verificationRequired = hasVerificationSuccessClaim(finalText)
+      || (isAgenticVerificationRequest(taskText) && (codeChanged || !mutationRequired));
+    const ambiguousVerificationChecks = !mutationRequired && !checks.length
+      ? (this.workLedger?.verifications || []).filter((check) => !check.stale && check.completed
+        && check.workspaceRevision === this.executionTracker.revision && check.suggestedCommands?.length) : [];
+    if (completed && ambiguousVerificationChecks.length) return 'The requested verification ran through a shell command that masks its exit status. Run the suggested check separately, then report its actual success or failure without modifying files. '
+      + ambiguousVerificationChecks.slice(-3).map((check) => check.guidance || `Run separately in ${check.cwd}: ${JSON.stringify(check.suggestedCommands)}`).join(' ');
+    if (completed && (explicitUnverified || (observedVerificationFailure && isHonestBlockedFinal(finalText))
+      || (!failedChecks.length && (passedChecks.length || !verificationRequired)))) return '';
+    if (completed && observedVerificationFailure) return 'The requested check completed with a nonzero exit code. Report that failure and its evidence; do not modify source/tests or claim verification passed. Failed checks: '
+      + JSON.stringify(failedChecks.map((check) => ({ command: check.command, cwd: check.cwd, exitCode: check.exitCode })));
+    if (completed) return 'Successful verification of the current revision is missing or a previous check still needs a successful rerun. ' + verificationRecoveryGuidance(this.workLedger?.verifications || []);
     return [
       'Do not finalize yet. The latest real user request asks you to execute work, but this turn has no successful substantive tool result that can support a completion claim.',
       '',

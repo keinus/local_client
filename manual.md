@@ -827,6 +827,10 @@ Agentic runtime의 예상하지 못한 오류 재시도는 `unexpectedRetryMaxAt
 
 Agentic workspace 폴더는 실행 기준 cwd입니다. session history, prompt snapshot, memory, approval, process registry는 기본적으로 앱 data의 `data/agentic` 아래에 저장됩니다. Workspace 폴더 안에는 portable identity와 policy만 저장합니다.
 
+코딩 작업에서 기존 코드의 같은 문구가 여러 곳에 있으면 patch는 주변 문맥을 보강하도록 안내합니다. 전체 치환과 Windows 줄바꿈은 원문 기준으로 처리합니다. 파일 분할 쓰기를 켠 경우에도 여러 파일을 함께 읽는 호출은 허용되며, 파일을 쓰는 호출에는 분할 크기와 한 응답당 한 호출 제한이 적용됩니다.
+
+실패한 검사는 코드 수정이나 다른 검사의 성공만으로 해결 처리하지 않습니다. 같은 명령과 작업 폴더에서 다시 성공해야 합니다. 검증만 요청한 작업도 실제 검사 결과를 확인하며, 검증을 실행할 수 없으면 미검증으로 보고합니다. 하위 작업 위임은 `task` 하나에 읽기·수정·검증 절차를 묶고, `tasks`는 서로 독립적인 작업에 사용합니다.
+
 로컬 명령의 취소·timeout은 자식 프로세스 트리 종료를 기다립니다. Windows에서는 `taskkill /T /F`가 끝난 뒤 종료 확인 대기를 시작하므로 시스템 부하에 따라 취소 완료까지 추가 시간이 걸릴 수 있습니다. 백그라운드 시작 중 취소된 경우에도 종료 정리를 마친 뒤 취소 오류를 반환합니다.
 
 ```text

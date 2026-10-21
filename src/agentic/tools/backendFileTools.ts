@@ -80,7 +80,7 @@ function createBackendFileTools(options: any = {}) {
     toolset: 'file',
     mutates: true,
     pathArg: 'path',
-    spec: toolSpec('patch', 'Patch a UTF-8 file in the active workspace backend. Requires approval unless writeMode is allow.', {
+    spec: toolSpec('patch', 'Patch a UTF-8 file in the active workspace backend. Read first and include unique surrounding context; ambiguous matches fail without writing. Use replace_all only for every occurrence. Requires approval unless writeMode is allow.', {
       type: 'object',
       properties: {
         path: { type: 'string' },

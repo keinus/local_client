@@ -86,6 +86,47 @@ async function main() {
   await optionalCheck.run('terminal', { command: 'node test.cjs' });
   assert(optionalCheck.runtime.actionFinalizationRecoveryInstruction('수정 완료했습니다.'), 'an actual failing check must not be downgraded to optional verification');
 
+  const staleFailure = fixture('Fix the code bug.');
+  await staleFailure.run('terminal', { command: 'node test.cjs' });
+  await staleFailure.edit();
+  assert(staleFailure.runtime.actionFinalizationRecoveryInstruction('수정 완료했습니다.'), 'editing must not erase a failed check before it is rerun');
+  await staleFailure.run('write_file', { path: 'other.test.cjs', content: 'console.log("PASS");\n' });
+  await staleFailure.run('terminal', { command: 'node other.test.cjs' });
+  assert(staleFailure.runtime.actionFinalizationRecoveryInstruction('Implemented; tests pass.'), 'an unrelated passing check must not erase the original failure');
+  const previousFailure = staleFailure.runtime.workLedger.verifications.find(check => check.command === 'node test.cjs');
+  staleFailure.runtime.recordToolResultForLedger({ name: 'terminal', id: 'timed-out-rerun' }, { ok: false,
+    executionEvidence: { verification: { ...previousFailure, completed: false, exitCode: 0 } } });
+  assert(staleFailure.runtime.actionFinalizationRecoveryInstruction('Implemented; tests pass.'), 'an incomplete rerun cannot clear a known failure');
+  await staleFailure.run('terminal', { command: 'node test.cjs' });
+  assert.equal(staleFailure.runtime.actionFinalizationRecoveryInstruction('Implemented; tests pass.'), '');
+  assert.equal(staleFailure.runtime.completionEvidence.verified, true);
+
+  const verificationOnly = fixture('Run the tests and verify the implementation. Do not modify files.');
+  await verificationOnly.run('read_file', { path: 'value.cjs' });
+  assert(verificationOnly.runtime.actionFinalizationRecoveryInstruction('Tests passed.'), 'reading source cannot complete a verification-only request');
+  await verificationOnly.run('terminal', { command: 'node test.cjs; echo done' });
+  const ambiguousFailure = verificationOnly.runtime.actionFinalizationRecoveryInstruction('테스트 실행에 실패했습니다. 파일은 수정하지 않았습니다.');
+  assert(ambiguousFailure.includes('node test.cjs'), 'verification-only failure reports still need the real check exit status');
+  assert(!ambiguousFailure.includes('Fix actual failures'), 'verification-only recovery must not request source changes');
+  await verificationOnly.run('terminal', { command: 'node test.cjs' });
+  assert.equal(verificationOnly.runtime.actionFinalizationRecoveryInstruction('테스트 실행에 실패했습니다. 파일은 수정하지 않았습니다.'), '');
+  assert.equal(verificationOnly.runtime.completionEvidence.verified, false);
+  assert(verificationOnly.runtime.completionEvidence.checks.some(check => check.exitCode !== 0));
+  assert.equal(fs.readFileSync(path.join(verificationOnly.root, 'value.cjs'), 'utf8'), 'module.exports = 0;\n');
+  const failureOnly = fixture('Run the tests and report the failure. Do not modify files.');
+  await failureOnly.run('terminal', { command: 'node test.cjs' });
+  assert.equal(failureOnly.runtime.actionFinalizationRecoveryInstruction('Tests failed.'), '', 'a completed failing check is enough to report a verification-only outcome');
+  assert.equal(failureOnly.runtime.completionEvidence.verified, false);
+  assert(failureOnly.runtime.completionEvidence.checks.some(check => check.exitCode !== 0), 'honest failure reporting must retain the observed exit status');
+  for (const finalText of ['검증 결과: **실패**. 종료 코드 1입니다.', '테스트가 실패했으며, 파일은 수정하지 않았습니다.', 'Verification result: failure. Exit code 1.']) {
+    assert.equal(failureOnly.runtime.actionFinalizationRecoveryInstruction(finalText), '', 'ordinary failure report wording must not trigger repeated recovery');
+  }
+  const falseFailureClaim = failureOnly.runtime.actionFinalizationRecoveryInstruction('Tests failed before the fix. All tests now pass.');
+  assert(falseFailureClaim.includes('do not modify'), 'verification-only failures must correct the report without demanding edits');
+  const documentCheck = fixture('Save report.md and verify the result.');
+  await documentCheck.run('write_file', { path: 'report.md', content: '# Result\n' });
+  assert(documentCheck.runtime.actionFinalizationRecoveryInstruction('Saved; tests pass.'), 'non-code changes cannot justify a false test success claim');
+
   fs.writeFileSync(path.join(optionalCheck.root, '.env'), 'FAKE_SECRET=fixture');
   const observation = observeWorkspaceFiles(optionalCheck.options.workspaceContext);
   assert(!observation.files.has('.env'), 'workspace observation must honor secret policy');

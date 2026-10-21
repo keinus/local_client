@@ -268,7 +268,7 @@ function createFileTools(options: any = {}) {
     toolset: 'file',
     mutates: true,
     pathArg: 'path',
-    spec: toolSpec('patch', 'Patch a UTF-8 workspace file. Supports old_string/new_string with fuzzy matching and legacy find/replace. Requires approval unless policy writeMode is allow.', {
+    spec: toolSpec('patch', 'Patch a UTF-8 workspace file using old_string/new_string. Read first; include unique surrounding context. Ambiguous matches fail without writing. Use replace_all only for every occurrence. Prefer patch over rewriting existing files. Requires approval unless policy writeMode is allow.', {
       type: 'object',
       properties: {
         path: { type: 'string' },

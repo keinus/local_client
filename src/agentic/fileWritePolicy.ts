@@ -27,7 +27,7 @@ function fileWriteInstruction(maxChars) {
   return [
     'FILE WRITE RESPONSE LIMIT: this connection can close oversized model responses.',
     `Generate at most ${maxChars} characters of file content in each write_file call.`,
-    'Return exactly one tool call per response, then end the response and wait for its result. Never batch chunks into one response.',
+    'When calling write_file, patch or patch_file, return exactly one tool call per response, then end the response and wait for its result. Never batch chunks or edits into one response. Independent read/search calls may be returned together.',
     'For write_file, supply path, content, write_id, chunk_index and final. Reuse write_id and increment chunk_index only after acknowledgement.',
     'Use final=false until the last chunk; staged chunks have NOT modified the target file. Finish every started write before claiming completion.',
     'Continue the exact remaining file content without repeating earlier chunks, adding separators, or regenerating the entire file.',

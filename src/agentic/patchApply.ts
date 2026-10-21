@@ -12,10 +12,6 @@ function normalizePatchList(input: any = {}) {
   }));
 }
 
-function normalizeWhitespace(value) {
-  return String(value || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/[ \t]+/g, ' ').trim();
-}
-
 function normalizeLineEndings(value) {
   return String(value || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
 }
@@ -95,20 +91,24 @@ function decodeHtmlEntities(value) {
     .replace(/&amp;/gi, '&');
 }
 
-function findLineWindow(lines, normalizedTarget, maxCandidateLines, normalizeCandidate, strategy) {
+function ambiguousPatchError() {
+  return new Error('patch_ambiguous_match: old_string matches multiple locations; read the relevant source and include unique surrounding context, or use replace_all only when every occurrence should change');
+}
+
+function findLineWindow(lines, normalizedTarget, normalizeCandidate, strategy) {
   let charStart = 0;
+  let match = { index: -1, length: 0, strategy: '' };
+  const lineCount = normalizedTarget.split('\n').length;
   for (let start = 0; start < lines.length; start += 1) {
-    let candidate = '';
-    const maxEnd = Math.min(lines.length, start + maxCandidateLines);
-    for (let end = start; end < maxEnd; end += 1) {
-      candidate = candidate ? `${candidate}\n${lines[end]}` : lines[end];
-      if (normalizeCandidate(candidate) === normalizedTarget) {
-        return { index: charStart, length: candidate.length, strategy };
-      }
+    const candidate = lines.slice(start, start + lineCount).join('\n');
+    if (normalizeCandidate(candidate) === normalizedTarget) {
+      if (match.index >= 0) throw ambiguousPatchError();
+      // Leave the last CR with its LF when replacing a window in a CRLF file.
+      match = { index: charStart, length: candidate.length - (candidate.endsWith('\r') ? 1 : 0), strategy };
     }
     charStart += lines[start].length + 1;
   }
-  return { index: -1, length: 0, strategy: '' };
+  return match;
 }
 
 function createPatchCandidates(oldString) {
@@ -148,26 +148,42 @@ function createPatchCandidates(oldString) {
   return candidates;
 }
 
-function fuzzyFind(original, needle) {
+function uniqueExactMatch(haystack, target) {
+  const index = haystack.indexOf(target);
+  if (index >= 0 && haystack.indexOf(target, index + 1) >= 0) throw ambiguousPatchError();
+  return index;
+}
+
+function sourceOffset(value, normalizedOffset) {
+  let source = 0;
+  for (let normalized = 0; normalized < normalizedOffset; normalized += 1) {
+    if (value[source] === '\r' && value[source + 1] === '\n') source += 1;
+    source += 1;
+  }
+  return source;
+}
+
+function fuzzyFind(original, needle, allowIndentation = true) {
   const haystack = String(original || '');
   const target = String(needle || '');
   if (!target) return { index: -1, length: 0, strategy: '' };
-  const exact = haystack.indexOf(target);
+  const exact = uniqueExactMatch(haystack, target);
   if (exact >= 0) return { index: exact, length: target.length, strategy: 'exact' };
-
-  const normalizedTarget = normalizeWhitespace(target);
-  const lines = haystack.split('\n');
-  const maxCandidateLines = Math.max(80, countLines(target) + 8);
-  const whitespaceMatch = findLineWindow(lines, normalizedTarget, maxCandidateLines, normalizeWhitespace, 'whitespace');
-  if (whitespaceMatch.index >= 0) {
-    return whitespaceMatch;
+  const normalized = normalizeLineEndings(haystack);
+  const normalizedTarget = normalizeLineEndings(target);
+  const eolIndex = uniqueExactMatch(normalized, normalizedTarget);
+  if (eolIndex >= 0) {
+    const index = sourceOffset(haystack, eolIndex);
+    return { index, length: sourceOffset(haystack, eolIndex + normalizedTarget.length) - index, strategy: 'line_endings' };
   }
-
+  // Internal spaces can be string data. Multiline literals also make indentation
+  // significant; require exact context rather than guessing their contents.
+  if (!allowIndentation || /`|"""|'''/.test(target)) return { index: -1, length: 0, strategy: '' };
+  const lines = haystack.split('\n');
   const trimmedTargetLines = target.split(/\r?\n/).map((line) => line.trim()).join('\n').trim();
   const indentationMatch = findLineWindow(
     lines,
     trimmedTargetLines,
-    maxCandidateLines,
     (candidate) => candidate.split(/\r?\n/).map((line) => line.trim()).join('\n').trim(),
     'indentation'
   );
@@ -178,8 +194,10 @@ function fuzzyFind(original, needle) {
 }
 
 function findPatchMatch(original, oldString) {
-  for (const candidate of createPatchCandidates(oldString)) {
-    const match = fuzzyFind(original, candidate.value);
+  const candidates = createPatchCandidates(oldString);
+  // Prefer exact context across all representation repairs before indentation.
+  for (const allowIndentation of [false, true]) for (const candidate of candidates) {
+    const match = fuzzyFind(original, candidate.value, allowIndentation);
     if (match.index >= 0) {
       return {
         ...match,
@@ -192,15 +210,11 @@ function findPatchMatch(original, oldString) {
 
 function findExactAllPatch(original, oldString, newString) {
   for (const candidate of createPatchCandidates(oldString)) {
-    let next = String(original || '');
-    let replacements = 0;
-    while (next.includes(candidate.value)) {
-      next = next.replace(candidate.value, newString);
-      replacements += 1;
-    }
+    const parts = String(original || '').split(candidate.value);
+    const replacements = parts.length - 1;
     if (replacements) {
       return {
-        next,
+        next: parts.join(newString),
         replacements,
         strategy: candidate.strategyPrefix ? `${candidate.strategyPrefix}:exact_all` : 'exact_all'
       };
@@ -228,15 +242,18 @@ function createPatchNotFoundError(original, oldString) {
 
 function applyOnePatch(original, patch) {
   if (!patch.oldString) throw new Error('patch_old_string_required');
+  // Keep uniform Windows line endings, including replacement strings from JSON.
+  const newString = original.includes('\r\n') && !/(?<!\r)\n/.test(original)
+    ? normalizeLineEndings(patch.newString).replace(/\n/g, '\r\n') : patch.newString;
   if (patch.replaceAll) {
-    const result = findExactAllPatch(original, patch.oldString, patch.newString);
+    const result = findExactAllPatch(original, patch.oldString, newString);
     if (!result) throw createPatchNotFoundError(original, patch.oldString);
     return result;
   }
   const match = findPatchMatch(original, patch.oldString);
   if (match.index < 0) throw createPatchNotFoundError(original, patch.oldString);
   return {
-    next: `${original.slice(0, match.index)}${patch.newString}${original.slice(match.index + match.length)}`,
+    next: `${original.slice(0, match.index)}${newString}${original.slice(match.index + match.length)}`,
     replacements: 1,
     strategy: match.strategy || 'exact'
   };

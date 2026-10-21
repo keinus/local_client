@@ -707,11 +707,19 @@ async function requestToolChatOnce(options: any = {}) {
   const validated = filterValidToolCalls(idNormalized.calls, built.tools);
   const writePolicy = fileWritePolicy(options.runtime);
   if (writePolicy.enabled) {
+    const hasWrite = idNormalized.calls.some(call => ['write_file', 'patch', 'patch_file'].includes(call.name));
     const oversizedPatch = idNormalized.calls.some(call => ['patch', 'patch_file'].includes(call.name) && [...JSON.stringify(call.arguments)].length > writePolicy.maxChars);
-    if (idNormalized.calls.length > 1 || oversizedPatch) {
+    if ((hasWrite && idNormalized.calls.length > 1) || oversizedPatch) {
       validated.valid = [];
       validated.errors.push(idNormalized.calls.length > 1 ? 'file_chunk_one_tool_call_per_response' : 'file_chunk_patch_too_large');
+      if (hasWrite && idNormalized.calls.length > 1) validated.errors.push('Send exactly one write_file or patch call, wait for its result, then continue. Read/search-only batches are allowed.');
     }
+    for (const call of idNormalized.calls) {
+      if (call.name === 'write_file' && typeof call.arguments?.content === 'string' && [...call.arguments.content].length > writePolicy.maxChars) {
+        validated.errors.push(`write_file content has ${[...call.arguments.content].length} characters; the limit is ${writePolicy.maxChars}. Nothing was written. Send only the next chunk within this limit with final=false, preserving path, write_id and chunk_index; after acknowledgement send the remaining content. Do not resend the whole file.`);
+      }
+    }
+    if (oversizedPatch) validated.errors.push(`Patch arguments exceed ${writePolicy.maxChars} characters. Nothing was edited. Split the edit into smaller unique-context patches in separate responses.`);
   }
   const fallbackFinal = finalTextFromFallbackContent(content);
   const visibleContent = qwenCalls.length ? qwenParsed.content : content;
@@ -785,7 +793,9 @@ async function requestToolChatWithChunkRecovery(options: any = {}) {
     let error;
     try {
       response = await requestToolChatWithThinkingRecovery(effective);
-      const sizeFailure = response.finishReason === 'length' || (response.invalidToolCallErrors || []).some(value => /maxLength|file_chunk_/.test(String(value)));
+      // Fully received invalid arguments need actionable validation feedback.
+      // A smaller budget cannot repair ignored length or batch instructions.
+      const sizeFailure = response.finishReason === 'length';
       if (!sizeFailure || retry >= 2 || maxChars <= minimum) {
         attempt.commit();
         return previousResponse ? withEarlierAttemptUsage(response, previousResponse) : response;

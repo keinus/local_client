@@ -85,6 +85,8 @@ const suites = [
   electronScript('smoke-agentic-prompt-snapshot'),
   electronScript('smoke-agentic-workspace-required'),
   electronScript('smoke-agentic-project-context'),
+  nodeScript('smoke-agentic-patch-quality'),
+  nodeScript('smoke-agentic-coding-eval'),
   electronScript('smoke-agentic-slash-commands'),
   electronScript('smoke-agentic-tool-registry'),
   electronScript('smoke-agentic-mcp'),
