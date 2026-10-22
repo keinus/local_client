@@ -1,13 +1,14 @@
 const path = require('node:path');
 const { requestApproval } = require('../approvalStore');
 const { shQuote } = require('../ssh/sshWorkspaceBackend');
+const { parseShortStatus } = require('../gitStatus');
 
 function toolSpec(name, description, parameters) {
   return { type: 'function', function: { name, description, parameters } };
 }
 
 function normalizeGitPath(value) {
-  const file = String(value || '').replaceAll('\\', '/').replace(/^"|"$/g, '').trim();
+  const file = String(value || '');
   if (!file) return '';
   if (path.posix.isAbsolute(file) || file === '..' || file.startsWith('../') || file.includes('/../')) throw new Error('git_path_escape');
   if (file === '.git' || file.startsWith('.git/')) throw new Error('git_internal_path_not_allowed');
@@ -17,20 +18,6 @@ function normalizeGitPath(value) {
 function normalizePathspecs(input: any = {}) {
   const source = Array.isArray(input.paths) ? input.paths : Array.isArray(input.files) ? input.files : [input.path || input.file].filter(Boolean);
   return [...new Set(source.map(normalizeGitPath).filter(Boolean))] as string[];
-}
-
-function parseShortStatus(stdout) {
-  return String(stdout || '').split(/\r?\n/).filter(Boolean).map((line) => {
-    const xy = line.slice(0, 2);
-    const rawPath = line.length > 3 ? line.slice(3) : '';
-    const arrowIndex = rawPath.indexOf(' -> ');
-    const file = normalizeGitPath(arrowIndex >= 0 ? rawPath.slice(arrowIndex + 4) : rawPath);
-    const originalPath = arrowIndex >= 0 ? normalizeGitPath(rawPath.slice(0, arrowIndex)) : '';
-    const untracked = xy === '??';
-    const staged = !untracked && xy[0] !== ' ' && xy[0] !== '?';
-    const unstaged = !untracked && xy[1] !== ' ';
-    return { path: file, originalPath, xy, staged, unstaged, untracked };
-  });
 }
 
 function approvalRequired(dataRoot, workspaceId, sessionId, action, input, ctx: any = {}) {
@@ -90,11 +77,11 @@ function createBackendGitTools(options: any = {}) {
       async execute(input: any = {}, ctx: any = {}) {
         if (!await requireRepo(ctx.signal)) return { ok: false, isRepo: false, code: 'git_repo_required', error: 'git_repo_required', canInit: true };
         const branch: any = await git(['branch', '--show-current'], input, ctx.signal);
-        const status: any = await git(['status', '--short', '--branch'], input, ctx.signal);
+        const status: any = await git(['status', '--porcelain=v1', '-z', '--branch'], input, ctx.signal);
         if (!status.ok) return { ok: false, isRepo: true, error: status.stderr || 'git_status_failed' };
-        const lines = String(status.stdout || '').split(/\r?\n/);
-        const branchLine = lines[0]?.startsWith('## ') ? lines.shift().slice(3) : '';
-        const files = parseShortStatus(lines.join('\n'));
+        const firstRecord = String(status.stdout || '').split('\0')[0];
+        const branchLine = firstRecord.startsWith('## ') ? firstRecord.slice(3) : '';
+        const files = parseShortStatus(status.stdout);
         return {
           ok: true,
           isRepo: true,

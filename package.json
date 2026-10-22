@@ -170,6 +170,7 @@
     "smoke:agentic-slash-commands": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-slash-commands.js",
     "smoke:agentic-tool-registry": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-tool-registry.js",
     "smoke:agentic-git": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-git.js",
+    "smoke:agentic-git-diff": "npm run build:node && node build/scripts/smoke-agentic-git-diff.js",
     "smoke:agentic-mcp": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-mcp.js",
     "smoke:mcp-zip-streaming": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-mcp-zip-streaming.js",
     "smoke:agentic-mcp-management": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-mcp-management.js",

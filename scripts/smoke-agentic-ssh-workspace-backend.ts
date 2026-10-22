@@ -89,7 +89,7 @@ function fakeRemote() {
         return { ok: true, exitCode: 0, stdout: 'main\n', stderr: '' };
       }
       if (input.command.includes("git '\"'\"'status'\"'\"'")) {
-        return { ok: true, exitCode: 0, stdout: '## main\n M src/note.txt\n', stderr: '' };
+        return { ok: true, exitCode: 0, stdout: '## main\0 M src/note.txt\0 M src/한글 파일.txt\0', stderr: '' };
       }
       return { ok: true, exitCode: 0, stdout: input.command, stderr: '' };
     }
@@ -226,6 +226,7 @@ async function main() {
   assert(registryTerminal.ok === true && registryTerminal.stdout.includes('/srv/project/src'), 'SSH registry terminal should use backend');
   const registryGit = await registry.execute('git_status', {});
   assert(registryGit.ok === true && registryGit.branch === 'main' && registryGit.files[0]?.path === 'src/note.txt', 'SSH registry git_status should use backend');
+  assert(registryGit.files[1]?.path === 'src/한글 파일.txt', 'SSH Git status must preserve Unicode paths');
   fs.rmSync(tempRoot, { recursive: true, force: true });
 
   console.log(JSON.stringify({ ok: true, kind: backend.kind, root: backend.root, tools: names.length }));

@@ -11,6 +11,7 @@ const electronScript = (name) => [
 ];
 
 const suites = [
+  nodeScript('smoke-agentic-git-diff'),
   electronScript('smoke-agentic-rag-evidence'),
   electronScript('smoke-agentic-rag-report'),
   nodeScript('smoke-provider-validate'),

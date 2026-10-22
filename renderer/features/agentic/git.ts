@@ -142,7 +142,7 @@ function createAgenticGit(dependencies: any = {}) {
         ? `${state.agenticGitScope} · ${state.agenticGitDiffPath}`
         : `${state.agenticGitScope} diff`
       : 'Git 저장소가 확인되면 diff를 표시합니다.';
-    const diffHtml = (diffText || '이 범위에 diff가 없습니다.').split('\n').map((line) => {
+    const diffHtml = (diffText || (state.agenticGitError ? 'diff를 불러오지 못했습니다.' : '이 범위에 diff가 없습니다.')).split('\n').map((line) => {
       const kind = line.startsWith('@@') ? 'hunk' : line.startsWith('+') && !line.startsWith('+++') ? 'added' : line.startsWith('-') && !line.startsWith('---') ? 'removed' : 'context';
       return `<span class="agentic-diff-line ${kind}">${esc(line) || ' '}</span>`;
     }).join('\n');
@@ -206,6 +206,7 @@ function createAgenticGit(dependencies: any = {}) {
     const shouldRender = options.render !== false;
     state.agenticGitBusy = true;
     state.agenticGitError = '';
+    state.agenticGitDiff = null;
     if (shouldRender) render();
     try {
       const status = await appApi.getAgenticGitStatus({ workspaceId: state.agenticWorkspaceId });
@@ -224,6 +225,9 @@ function createAgenticGit(dependencies: any = {}) {
           path: state.agenticGitDiffPath || '',
           maxChars: 40000
         });
+        if (state.agenticGitDiff?.ok === false) {
+          state.agenticGitError = String(state.agenticGitDiff.stderr || state.agenticGitDiff.error || state.agenticGitDiff.code || 'git_diff_failed');
+        }
       }
       if (typeof appApi?.listAgenticGitWorktrees === 'function') {
         const worktrees = await appApi.listAgenticGitWorktrees({ workspaceId: state.agenticWorkspaceId });

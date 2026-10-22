@@ -3,6 +3,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { ensureAgenticHome, assertInsideAgenticHome } = require('./privateHome');
+const { parseShortStatus } = require('./gitStatus');
 
 const DEFAULT_TIMEOUT_MS = 30000;
 const MAX_OUTPUT_CHARS = 120000;
@@ -31,6 +32,7 @@ function runProcess(command, args, cwd, options: any = {}) {
         cwd,
         shell: false,
         windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
         env: process.env
       });
     } catch (err) {
@@ -69,13 +71,15 @@ function runProcess(command, args, cwd, options: any = {}) {
       });
     }, timeoutMs);
 
+    child.stdout?.setEncoding('utf8');
+    child.stderr?.setEncoding('utf8');
     child.stdout?.on('data', (chunk) => {
-      stdout += String(chunk || '');
-      if (stdout.length > maxChars * 2) stdout = stdout.slice(-maxChars);
+      // Keep one extra character so compactText can detect truncation even
+      // after later chunks have been discarded. Preserve the diff headers.
+      stdout = (stdout + String(chunk || '')).slice(0, maxChars + 1);
     });
     child.stderr?.on('data', (chunk) => {
-      stderr += String(chunk || '');
-      if (stderr.length > maxChars * 2) stderr = stderr.slice(-maxChars);
+      stderr = (stderr + String(chunk || '')).slice(0, maxChars + 1);
     });
     child.on('error', (err) => {
       if (settled) return;
@@ -124,7 +128,8 @@ function oneLine(value) {
 }
 
 function normalizeGitPath(value) {
-  return String(value || '').replaceAll('\\', '/').replace(/^"|"$/g, '').trim();
+  const file = String(value || '');
+  return process.platform === 'win32' ? file.replaceAll('\\', '/') : file;
 }
 
 function normalizePathspecs(input: any = {}) {
@@ -162,7 +167,9 @@ async function probeRepoRoot(workspaceRoot) {
   const result: any = await runGit(workspace, ['rev-parse', '--show-toplevel'], { timeoutMs: 10000, maxChars: 20000 });
   if (!result.ok) return { repoRoot: null, result };
   const repoRoot = path.resolve(oneLine(result.stdout));
-  if (repoRoot !== workspace) {
+  // Resolve actual directory names on Windows without weakening the boundary
+  // check for genuinely different repositories or case-sensitive filesystems.
+  if (fs.realpathSync.native(repoRoot) !== fs.realpathSync.native(workspace)) {
     return {
       repoRoot: null,
       outsideWorkspaceRoot: repoRoot,
@@ -186,33 +193,6 @@ async function requireRepo(workspaceRoot) {
   const repoRoot = await resolveRepoRoot(workspaceRoot);
   if (!repoRoot) return null;
   return repoRoot;
-}
-
-function parseShortStatus(stdout) {
-  const files = [];
-  for (const line of String(stdout || '').split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    const xy = line.slice(0, 2);
-    const rawPath = line.length > 3 ? line.slice(3) : '';
-    const arrowIndex = rawPath.indexOf(' -> ');
-    const file = normalizeGitPath(arrowIndex >= 0 ? rawPath.slice(arrowIndex + 4) : rawPath);
-    const originalPath = arrowIndex >= 0 ? normalizeGitPath(rawPath.slice(0, arrowIndex)) : '';
-    const x = xy[0] || ' ';
-    const y = xy[1] || ' ';
-    const untracked = xy === '??';
-    const staged = untracked ? false : x !== ' ' && x !== '?';
-    const unstaged = untracked ? false : y !== ' ';
-    files.push({
-      path: file,
-      originalPath,
-      xy,
-      staged,
-      unstaged,
-      untracked,
-      status: untracked ? 'untracked' : `${staged ? 'staged' : ''}${staged && unstaged ? '+' : ''}${unstaged ? 'unstaged' : ''}` || 'clean'
-    });
-  }
-  return files;
 }
 
 function countStatusFiles(files) {
@@ -271,9 +251,12 @@ async function getGitStatus(workspaceRoot) {
   const [branch, sha, shortStatus, upstream] = await Promise.all([
     runGit(repoRoot, ['branch', '--show-current'], { timeoutMs: 10000, maxChars: 20000 }),
     runGit(repoRoot, ['rev-parse', '--short', 'HEAD'], { timeoutMs: 10000, maxChars: 20000 }),
-    runGit(repoRoot, ['status', '--short'], { timeoutMs: 10000, maxChars: 60000 }),
+    runGit(repoRoot, ['status', '--porcelain=v1', '-z'], { timeoutMs: 10000, maxChars: 60000 }),
     upstreamInfo(repoRoot)
   ]);
+  if (!(shortStatus as any).ok) {
+    return { ok: false, isRepo: true, repoRoot, error: 'git_status_failed', stderr: (shortStatus as any).stderr || '', files: [] };
+  }
   const files = parseShortStatus((shortStatus as any).stdout || '');
   const counts = countStatusFiles(files);
   return {
@@ -285,7 +268,8 @@ async function getGitStatus(workspaceRoot) {
     upstream: upstream.upstream,
     ahead: upstream.ahead,
     behind: upstream.behind,
-    clean: counts.dirty === 0,
+    clean: counts.dirty === 0 && !(shortStatus as any).truncated,
+    truncated: (shortStatus as any).truncated === true,
     counts,
     files
   };
@@ -301,6 +285,20 @@ async function defaultBranchBase(repoRoot) {
   return 'HEAD';
 }
 
+async function unbornHeadEmptyTree(repoRoot) {
+  const options = { timeoutMs: 10000, maxChars: 20000 };
+  const head: any = await runGit(repoRoot, ['rev-parse', '--verify', 'HEAD'], options);
+  if (head.ok) return '';
+  const symbolic: any = await runGit(repoRoot, ['symbolic-ref', '--quiet', 'HEAD'], options);
+  if (!symbolic.ok) return '';
+  const ref: any = await runGit(repoRoot, ['show-ref', '--verify', '--quiet', oneLine(symbolic.stdout)], options);
+  if (ref.exitCode !== 1) return '';
+  // Without -w this computes the repository's SHA-1/SHA-256 empty tree ID
+  // without writing objects or changing the index.
+  const empty: any = await runGit(repoRoot, ['hash-object', '-t', 'tree', '--stdin'], options);
+  return empty.ok ? oneLine(empty.stdout) : '';
+}
+
 async function getGitDiff(workspaceRoot, input: any = {}) {
   const repoRoot = await requireRepo(workspaceRoot);
   if (!repoRoot) return nonRepoResult();
@@ -310,14 +308,21 @@ async function getGitDiff(workspaceRoot, input: any = {}) {
   let args;
   let baseRef = String(input.baseRef || input.base || '').trim();
   let note = '';
+  const emptyTree = ['branch', 'head', 'last_run', 'all'].includes(scope) ? await unbornHeadEmptyTree(repoRoot) : '';
   if (scope === 'staged') {
     args = ['diff', '--cached', '--no-color', '--'];
   } else if (scope === 'branch') {
-    baseRef = baseRef || await defaultBranchBase(repoRoot);
-    args = ['diff', '--no-color', `${baseRef}...HEAD`, '--'];
+    if (emptyTree) {
+      args = ['diff', '--no-color', emptyTree, emptyTree, '--'];
+      note = 'unborn_branch_no_commits';
+    } else {
+      baseRef = baseRef || await defaultBranchBase(repoRoot);
+      args = ['diff', '--no-color', `${baseRef}...HEAD`, '--'];
+    }
   } else if (scope === 'head' || scope === 'last_run' || scope === 'all') {
-    args = ['diff', '--no-color', 'HEAD', '--'];
-    if (scope === 'last_run') note = 'last_run_baseline_unavailable_using_HEAD';
+    args = ['diff', '--no-color', emptyTree || 'HEAD', '--'];
+    if (emptyTree) note = 'unborn_HEAD_using_empty_tree';
+    else if (scope === 'last_run') note = 'last_run_baseline_unavailable_using_HEAD';
   } else {
     args = ['diff', '--no-color', '--'];
   }
