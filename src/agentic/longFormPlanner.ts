@@ -1,5 +1,4 @@
 const { requestToolChat, parseJsonSafe } = require('./openAiToolClient');
-const { compactText } = require('./toolRegistry');
 const { formatPrompt } = require('../promptResources');
 const { textFromContentValue } = require('../thinkingContent');
 const {
@@ -105,6 +104,9 @@ function shouldUseLongFormPlanning(messages, options: any = {}) {
   if (!text) return false;
   if (isAgenticExecutionRequest(text)) return false;
   if (isWorkspaceGroundedRequest(text)) return false;
+  // Exhaustive reading needs the iterative document/list tools, not a fixed
+  // section planner that only collects relevance-ranked excerpts.
+  if (/(?:처음부터|끝까지|빠짐없이|모든\s*(?:문서|자료|데이터)|(?:문서|자료|데이터).{0,12}(?:전체|모두)|(?:read|review|summarize).{0,30}(?:entire|every|all documents)|end.to.end reading)/i.test(text)) return false;
   return true;
 }
 
@@ -206,22 +208,28 @@ async function buildLongFormPlan({ runtime, messages, userText: inputUserText, s
 }
 
 function evidenceText(evidence, options: any = {}) {
-  const rowLimit = Math.max(1, Math.min(12, Number(options.rowLimit || 12)));
-  const summaryLimit = Math.max(80, Math.min(500, Number(options.summaryLimit || 500)));
-  const bodyLimit = Math.max(120, Math.min(1800, Number(options.bodyLimit || 1800)));
-  const rows = [];
+  const maxChars = Math.max(1000, Number(options.maxChars || 48000));
+  const bySource = new Map<string, any>();
+  const warnings = [];
   for (const item of Array.isArray(evidence) ? evidence : []) {
+    if (item?.result?.partial) warnings.push({ query: item.query, warnings: item.result.warnings || [], partial: true });
     const results = Array.isArray(item?.result?.results) ? item.result.results : [];
     for (const row of results) {
-      rows.push({
-        path: String(row.path || ''),
-        title: String(row.title || ''),
-        summary: compactText(row.summary || '', summaryLimit),
-        body: compactText(row.body || row.bodyMarkdown || '', bodyLimit)
-      });
+      const source = String(row.source_uri || row.path || '');
+      if (!source) continue;
+      if (!bySource.has(source)) bySource.set(source, { source, path: String(row.path || ''), title: String(row.title || ''), bodies: [] });
+      const body = String(row.body || row.bodyMarkdown || row.summary || '');
+      if (!bySource.get(source).bodies.includes(body)) bySource.get(source).bodies.push(body);
     }
   }
-  return JSON.stringify(rows.slice(0, rowLimit), null, 2);
+  const rows = [...bySource.values()];
+  const bodyBudget = Math.floor(maxChars / Math.max(1, rows.length));
+  return JSON.stringify({ scope: 'retrieved_excerpts_not_full_documents', warnings,
+    documents: rows.map(({ bodies, ...row }) => {
+      const body = bodies.join('\n\n');
+      return { ...row, body: body.slice(0, bodyBudget), originalChars: body.length,
+        providedChars: Math.min(body.length, bodyBudget), truncated: body.length > bodyBudget };
+    }) }, null, 2);
 }
 
 async function collectSectionEvidence({ registry, section, signal, emit, step }) {
@@ -291,11 +299,7 @@ async function draftSection({ runtime, userText, planTitle, section, sectionInde
         availableContextTokens: Number(contextCapacity.availableContextTokens || 0)
       }
     });
-    out = await requestDraft(evidenceText(evidence, {
-      rowLimit: 6,
-      summaryLimit: 180,
-      bodyLimit: 320
-    }));
+    out = await requestDraft(evidenceText(evidence, { maxChars: 6000 }));
   }
   return String(out.content || '').trim();
 }
@@ -304,7 +308,7 @@ function composeReport({ title, sections, sectionTexts, userText }) {
   const parts = [
     `# ${title}`,
     '',
-    '> 이 답변은 Agentic RAG가 내부 계획을 세운 뒤 섹션별로 로컬 Wiki/RAG 근거를 조회해 합성한 보고서입니다.',
+    '> 이 보고서는 섹션별 검색 발췌를 바탕으로 작성했습니다. 전체 문서 정독이나 모든 문서의 누락 없는 조사를 뜻하지 않습니다.',
     '',
     '## 요청 해석',
     '',
@@ -421,5 +425,6 @@ module.exports = {
   isAgenticVerificationRequest,
   isWorkspaceGroundedRequest,
   shouldUseLongFormPlanning,
+  evidenceText,
   runLongFormPlanner
 };

@@ -62,6 +62,7 @@ async function startAgenticUpstream() {
   const calls = [];
   const server = http.createServer(async (req, res) => {
     const body: any = await readJson(req);
+    if (require('./fixtures/agentic-completion').respondCompletionProtocol(res, body)) return;
     calls.push(body);
     const hasToolResult = Array.isArray(body.messages) && body.messages.some((msg) => msg.role === 'tool' && msg.tool_call_id === 'call_wiki_search');
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });

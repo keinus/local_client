@@ -115,6 +115,7 @@ async function startJsonFallbackUpstream() {
   const calls = [];
   const server = http.createServer(async (req, res) => {
     const body: any = await readJson(req);
+    if (require('./fixtures/agentic-completion').respondCompletionProtocol(res, body)) return;
     calls.push(body);
     assert(body.stream === true, 'json fallback agentic request should stream to avoid Ollama/Open WebUI non-stream idle timeout');
     assert(!Array.isArray(body.tools), 'json fallback request must not send native tools');
@@ -145,6 +146,7 @@ async function startLegacyInvalidFallbackUpstream() {
   const calls = [];
   const server = http.createServer(async (req, res) => {
     const body: any = await readJson(req);
+    if (require('./fixtures/agentic-completion').respondCompletionProtocol(res, body)) return;
     calls.push(body);
     assert(body.stream === true, 'legacy json fallback request should stream to avoid Ollama/Open WebUI non-stream idle timeout');
     assert(!Array.isArray(body.tools), 'legacy json fallback request must not send native tools');
@@ -192,6 +194,7 @@ async function startLiveFinalStreamingUpstream() {
   });
   const server = http.createServer(async (req, res) => {
     const body: any = await readJson(req);
+    if (require('./fixtures/agentic-completion').respondCompletionProtocol(res, body)) return;
     calls.push(body);
     assert(body.stream === true, 'live final agentic request should use stream=true');
     assert(!Array.isArray(body.tools), 'live final JSON fallback request must not send native tools');
@@ -234,6 +237,7 @@ async function startLiveNativeToolStreamingUpstream() {
   const calls = [];
   const server = http.createServer(async (req, res) => {
     const body: any = await readJson(req);
+    if (require('./fixtures/agentic-completion').respondCompletionProtocol(res, body)) return;
     calls.push(body);
     assert(body.stream === true, 'live native tool request should use stream=true');
     if (calls.length === 1) {
@@ -292,6 +296,7 @@ async function startReasoningOnlyUpstream() {
   const calls = [];
   const server = http.createServer(async (req, res) => {
     const body: any = await readJson(req);
+    if (require('./fixtures/agentic-completion').respondCompletionProtocol(res, body)) return;
     calls.push(body);
     assert(!Array.isArray(body.tools), 'reasoning-only Qwen fallback request must not send native tools');
     const messageText = Array.isArray(body.messages) ? body.messages.map((msg) => msg.content).join('\n') : '';
@@ -323,6 +328,7 @@ async function startEmptyStreamUpstream() {
   const calls = [];
   const server = http.createServer(async (req, res) => {
     const body: any = await readJson(req);
+    if (require('./fixtures/agentic-completion').respondCompletionProtocol(res, body)) return;
     calls.push(body);
     assert(!Array.isArray(body.tools), 'empty-stream Qwen fallback request must not send native tools');
     const messageText = Array.isArray(body.messages) ? body.messages.map((msg) => msg.content).join('\n') : '';

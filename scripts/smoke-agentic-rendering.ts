@@ -159,7 +159,7 @@ function buildRenderExpression() {
         const hosts = [...document.querySelectorAll('[data-agentic-segment-markdown="reasoning"]')];
         const step1 = hosts.find((host) => String(host.dataset.agenticSegmentId || '').includes(':1:reasoning:'));
         const step2 = hosts.find((host) => String(host.dataset.agenticSegmentId || '').includes(':2:reasoning:'));
-        return step1?.querySelector('h3') && step1?.querySelector('li') && step2?.dataset?.agenticLivePlain === 'true';
+        return step1?.textContent.includes('Step 1 Reasoning') && !step1?.querySelector('h3') && step2?.dataset?.agenticLivePlain === 'true';
       });
       const beforeAppend = window.__agenticSmokeRender.snapshot();
       window.__agenticSmokeRender.appendEvent({ type: 'recovery', step: 2, output: { reason: 'empty_response', count: 1, max: 3 } });
@@ -172,7 +172,7 @@ function buildRenderExpression() {
         const step2 = hosts.find((host) => String(host.dataset.agenticSegmentId || '').includes(':2:reasoning:'));
         const step3 = hosts.find((host) => String(host.dataset.agenticSegmentId || '').includes(':3:reasoning:'));
         return hosts.length === 3 && live.length === 1 &&
-          step2?.querySelector('h3') && step2?.querySelector('li') &&
+          step2?.textContent.includes('Step 2 Reasoning') && !step2?.querySelector('h3') &&
           step3?.dataset?.agenticLivePlain === 'true';
       });
       const hosts = [...document.querySelectorAll('[data-agentic-segment-markdown="reasoning"]')];
@@ -380,6 +380,8 @@ function buildRenderExpression() {
           { type: 'final_text', step: 1, text: debugExpectedAnswer }
         ]
       });
+      const debugReasoningDetails = await waitFor(() => document.querySelector('[data-agentic-segment-kind="reasoning"] .message-think-details'));
+      debugReasoningDetails.querySelector('summary').click();
       await waitFor(() => {
         const text = document.getElementById('agenticMessages')?.textContent || '';
         const reasoning = document.querySelector('[data-agentic-segment-kind="reasoning"]')?.textContent || '';
@@ -3585,7 +3587,7 @@ async function main() {
       assert(String(result.beforeAppend?.liveThinkingSegmentId || '').includes(':2:reasoning:'), `step 2 should be live before append, got ${result.beforeAppend?.liveThinkingSegmentId}`);
       assert(result.liveThinkingHosts === 1, `expected one live thinking host, got ${result.liveThinkingHosts}`);
       assert(String(result.liveThinkingSegmentId || '').includes(':3:reasoning:'), `latest live thinking host should be step 3, got ${result.liveThinkingSegmentId}`);
-      assert(result.step2HasHeading === true && result.step2HasList === true, 'step 2 reasoning should render as markdown');
+      assert(result.step2HasHeading === false && result.step2HasList === false, 'collapsed step 2 reasoning should defer markdown parsing');
       assert(result.step3HasHeading === false && result.step3HasList === false, 'live step 3 reasoning should defer markdown parsing until completion');
       assert(result.step3LivePlain === true && Number(result.step3ChildElementCount || 0) === 0, 'live step 3 reasoning should remain one plain text node');
       assert(JSON.stringify(result.reasoningDetailOpenStates || []) === JSON.stringify([false, false, false]), `all reasoning details should be folded by default, got ${JSON.stringify(result.reasoningDetailOpenStates)}`);

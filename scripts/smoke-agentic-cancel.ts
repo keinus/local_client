@@ -65,6 +65,7 @@ async function startSlowUpstream() {
       if (!res.writableEnded) resolveClosed(true);
     });
     const body: any = await readJson(req);
+    if (require('./fixtures/agentic-completion').respondCompletionProtocol(res, body)) return;
     calls.push(body);
   });
   server.listen(0, '127.0.0.1');

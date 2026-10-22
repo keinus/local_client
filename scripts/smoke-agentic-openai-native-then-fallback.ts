@@ -131,6 +131,7 @@ async function startNativeThenFallbackUpstream() {
   const calls = [];
   const server = http.createServer(async (req, res) => {
     const body: any = await readJson(req);
+    if (require('./fixtures/agentic-completion').respondCompletionProtocol(res, body)) return;
     calls.push(body);
     const callNumber = calls.length;
     const messageText = Array.isArray(body.messages) ? body.messages.map((msg) => msg.content).join('\n') : '';

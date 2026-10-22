@@ -7,6 +7,7 @@ const { once } = require('node:events');
 const { PrivateAgentRuntime } = require('../src/agentic/runtime/privateAgentRuntime');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 const { initWiki } = require('../src/wikiStore');
+const { completionProtocolReply } = require('./fixtures/agentic-completion');
 
 function assert(condition, message) {
   if (!condition) {
@@ -88,6 +89,12 @@ async function startUpstream() {
   const calls = [];
   const server = http.createServer(async (req, res) => {
     const body: any = await readJson(req);
+    const completionReply = completionProtocolReply(body, (input) => inlineReportCases.some((item) => item.task === input.actualUserRequest)
+      ? [{ kind: 'answer' }] : [{ kind: 'source' }, { kind: 'answer' }]);
+    if (completionReply) {
+      streamText(res, body.model, completionReply);
+      return;
+    }
     calls.push(body);
     const messages = Array.isArray(body.messages) ? body.messages : [];
     const text = messages.map((message) => String(message?.content || '')).join('\n');
@@ -182,6 +189,7 @@ async function main() {
       assert(answerOut.finalText === item.answer, 'inline report should preserve the model answer');
       assert(answerOut.toolCalls === 0 && answerOut.steps === 1, 'inline report should not require tools or extra model turns');
       assert(!answerEvents.some((event) => event.type === 'recovery' || event.type === 'continuation_required'), 'inline report should not emit recovery or continuation events');
+      assert(!answerEvents.some((event) => event.type === 'completion_evidence' && event.output?.status === 'incomplete'), 'inline questions must not be labelled incomplete for missing file changes');
       assert(answerRuntime.todoStore.summary().completed === 1, 'inline report should complete the runtime task automatically');
       assert(answerRuntime.artifactTargets.length === 0, 'inline report should not require a file artifact');
     }

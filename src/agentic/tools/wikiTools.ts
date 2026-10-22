@@ -2,6 +2,7 @@ const { searchWikiDocs, getWikiDoc } = require('../../wikiStore');
 const { fetchWikiSearchChunks, readActiveWikiSearchManifest } = require('../../wikiSearchStore');
 const { retrieveAgenticRag, createAgenticRagPager, MAX_RAG_PAGE_SIZE } = require('../rag');
 const { MAX_PAGINATED_RAG_DOCS } = require('../../ragOptions');
+const { createWikiEvidenceTools, isSafeWikiPath, isApprovedWikiDoc, assertApprovedWikiDoc } = require('./wikiEvidenceTools');
 
 function clampInt(value, fallback, min, max) {
   const n = Number(value);
@@ -63,27 +64,6 @@ function semanticMatchedChunk(row, body) {
   };
 }
 
-function isSafeWikiPath(value) {
-  const path = String(value || '').trim().replaceAll('\\', '/');
-  if (!path || path.startsWith('/') || /^[A-Za-z]:/.test(path)) return false;
-  if (path.includes('/../') || path.includes('/./') || path === '..' || path.startsWith('../')) return false;
-  if (path.startsWith('raw/')) return false;
-  return path.startsWith('wiki/') && path.endsWith('.md');
-}
-
-function isApprovedWikiDoc(row) {
-  if (String(row?.layer || '') !== 'wiki') return false;
-  if (String(row?.status || 'active') !== 'active') return false;
-  const freshness = String(row?.freshness_status || row?.freshnessStatus || 'current');
-  return freshness === 'current';
-}
-
-function assertApprovedWikiDoc(row, docPath = '') {
-  if (isApprovedWikiDoc(row)) return;
-  const freshness = String(row?.freshness_status || row?.freshnessStatus || 'unknown');
-  throw new Error(`wiki_doc_not_approved:${docPath || row?.path || ''}:${freshness}`);
-}
-
 function compactDoc(row, options: any = {}) {
   const bodyLimit = clampInt(options.bodyLimit, 1800, 200, 12000);
   const layer = String(row?.layer || '');
@@ -116,6 +96,8 @@ function compactDoc(row, options: any = {}) {
     score: Number(row?.search_score || row?.score || 0),
     sources: Array.isArray(row?.search_sources) ? row.search_sources.slice(0, 4) : [],
     body: compactBody,
+    content_scope: 'retrieved_excerpt',
+    read_hint: 'Use wiki_get_doc for exact Markdown and paginated full-document reading.',
     ...(matchedChunk ? { matched_chunk: { ...matchedChunk, body: compactBody } } : {})
   };
 }
@@ -444,7 +426,9 @@ function createWikiTools(options: any = {}) {
         assertNotAborted(ctx.signal);
         const { chunk } = await readWikiDocForChunk(input);
         assertNotAborted(ctx.signal);
-        return { chunk: { ...chunk, body: compactText(chunk.body, maxOutputChars) } };
+        return { chunk: { ...chunk, body: String(chunk.body).slice(0, maxOutputChars),
+          truncated: String(chunk.body).length > maxOutputChars,
+          read_hint: 'For full document coverage use wiki_get_doc with nextOffset/contentHash.' } };
       }
     },
     wiki_read_neighbors: {
@@ -468,42 +452,16 @@ function createWikiTools(options: any = {}) {
         const end = Math.min(chunks.length, Number(chunk.chunk_index || 1) + after);
         assertNotAborted(ctx.signal);
         return {
-          target: { ...chunk, body: compactText(chunk.body, maxOutputChars) },
-          neighbors: chunks.slice(start, end).map((row) => ({ ...row, body: compactText(row.body, maxOutputChars) })),
+          target: { ...chunk, body: String(chunk.body).slice(0, maxOutputChars), truncated: String(chunk.body).length > maxOutputChars },
+          neighbors: chunks.slice(start, end).map((row) => ({ ...row, body: String(row.body).slice(0, maxOutputChars), truncated: String(row.body).length > maxOutputChars })),
+          read_hint: 'Neighbors cover only a local window. Use wiki_get_doc for full document coverage.',
           links: Array.isArray(doc.links) ? doc.links.slice(0, 20) : [],
           backlinks: Array.isArray(doc.backlinks) ? doc.backlinks.slice(0, 20) : [],
           evidence: Array.isArray(doc.evidence) ? doc.evidence.slice(0, 20) : []
         };
       }
     },
-    wiki_get_doc: {
-      spec: toolSpec('wiki_get_doc', 'Read one local Wiki document by path.', {
-        type: 'object',
-        properties: { path: { type: 'string', description: 'Wiki path, for example wiki/concepts/example.md.' } },
-        required: ['path'],
-        additionalProperties: false
-      }),
-      async execute(input: any = {}, ctx: any = {}) {
-        assertNotAborted(ctx.signal);
-        const path = String(input.path || '').trim().replaceAll('\\', '/');
-        if (!isSafeWikiPath(path)) throw new Error('invalid_wiki_path');
-        const doc = getWikiDoc(dataRoot, path, { wiki: wikiConfig });
-        if (!doc) throw new Error(`wiki_doc_not_found:${path}`);
-        if (String(doc.layer || '') === 'raw') throw new Error('raw_doc_not_allowed');
-        assertApprovedWikiDoc(doc, path);
-        return {
-          path: doc.path,
-          title: doc.title,
-          type: doc.type,
-          layer: doc.layer,
-          summary: compactText(doc.summary || '', 1200),
-          bodyMarkdown: compactText(doc.body_markdown || doc.bodyMarkdown || '', maxOutputChars),
-          tags: Array.isArray(doc.tags) ? doc.tags.slice(0, 20) : [],
-          links: Array.isArray(doc.links) ? doc.links.slice(0, 20) : [],
-          evidence: Array.isArray(doc.evidence) ? doc.evidence.slice(0, 20) : []
-        };
-      }
-    }
+    ...createWikiEvidenceTools(options)
   };
 }
 

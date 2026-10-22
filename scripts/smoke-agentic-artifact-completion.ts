@@ -157,6 +157,17 @@ async function startArtifactUpstream(mode) {
   const calls = [];
   const server = http.createServer(async (req, res) => {
     const body: any = await readJson(req);
+    const completionReply = require('./fixtures/agentic-completion').completionProtocolReply(body, [{ kind: 'artifact', path: 'explain.md' }], (input) => {
+      const artifact = input.observations.find((row) => row.kind === 'artifact' && row.path === 'explain.md' && row.exists && row.readable);
+      const blocked = input.observations.some((row) => row.kind === 'blocker') && input.observations[0].text === '파일 작성은 승인 대기 중입니다.';
+      return { requirements: [{ id: 'r0', status: artifact ? 'satisfied' : blocked ? 'blocked' : 'missing',
+        evidenceIds: artifact ? [artifact.id] : [], reason: 'Requested artifact evidence.' }], claims: [] };
+    });
+    if (completionReply) {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(completion(completionReply)));
+      return;
+    }
     calls.push(body);
     const callNumber = calls.length;
     const messageText = Array.isArray(body.messages) ? body.messages.map((msg) => msg.content).join('\n') : '';
@@ -247,6 +258,12 @@ async function startFinalOnlyUpstream(finalText) {
   const calls = [];
   const server = http.createServer(async (req, res) => {
     const body: any = await readJson(req);
+    const completionReply = require('./fixtures/agentic-completion').completionProtocolReply(body, [{ kind: 'artifact', path: 'explain.md' }]);
+    if (completionReply) {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(completion(completionReply)));
+      return;
+    }
     calls.push(body);
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify(completion(String(finalText || 'artifact final'))));
@@ -493,11 +510,11 @@ async function runApprovedTerminalArtifactCase() {
       maxSteps: 1,
       toolsets: ['conversation']
     });
-    const verification = resumed.events.find((event) => event.type === 'artifact_verification');
+    const verification = resumed.events.find((event) => event.type === 'completion_evidence');
     assert(resumed.finalText === 'approved terminal artifact final', `approved terminal artifact final mismatch: ${resumed.finalText}`);
     assert(
-      verification?.output?.targets?.some((target) => target.path === 'explain.md' && target.reason === 'terminal_artifact_exists'),
-      `approved terminal artifact should verify via terminal_artifact_exists: ${JSON.stringify(verification)}`
+      verification?.output?.assessment?.requirements?.some((target) => target.path === 'explain.md' && target.status === 'satisfied'),
+      `approved terminal artifact must satisfy the fixed artifact requirement: ${JSON.stringify(verification)}`
     );
   } finally {
     upstream.server.close();
@@ -556,17 +573,17 @@ async function runArtifactRecoveryLimitCase() {
     assert(resp.status === 200, `streaming artifact recovery should return SSE status 200, got ${resp.status}`);
     assert(resp.doneSeen, 'artifact recovery error stream should finish with DONE');
     const message = String(resp.events.find((event) => event.type === 'runtime_error')?.message || '');
-    assert(/artifact_incomplete/.test(message), 'failure message should include repeated artifact recovery reason');
+    assert(/insufficient_work_coverage/.test(message), 'failure message should include repeated unmet requirement reason');
     assert(upstream.calls.length === 3, `artifact recovery should stop after 3 finalization recoveries, got ${upstream.calls.length} model calls`);
 
     const runs = createAgenticSessionStore(dataRoot).listRuns(threadId, 1, { includeEvents: true });
     assert(runs.length === 1, 'stored artifact recovery-limit run missing');
     assert(runs[0].status === 'failed', `stored artifact recovery-limit run should be failed, got ${runs[0].status}`);
     const events = runs[0].events || [];
-    const recoveryEvents = events.filter((event) => event.type === 'recovery' && event.output?.reason === 'artifact_incomplete');
+    const recoveryEvents = events.filter((event) => event.type === 'recovery' && event.output?.reason === 'insufficient_work_coverage');
     assert(recoveryEvents.length === 3, `expected 3 artifact recovery events, got ${recoveryEvents.length}`);
     assert(recoveryEvents[2].output?.count === 3, 'third artifact recovery should expose repeat count');
-    assert(events.some((event) => event.type === 'recovery_limit' && event.output?.reason === 'artifact_incomplete'), 'artifact recovery limit event missing');
+    assert(events.some((event) => event.type === 'recovery_limit' && event.output?.reason === 'insufficient_work_coverage'), 'artifact recovery limit event missing');
   } finally {
     provider.close();
     upstream.server.close();

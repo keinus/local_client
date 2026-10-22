@@ -47,9 +47,9 @@ const fixtures = {
 };
 
 function codingFixture(name) {
-  const value = fixtures[name === 'compaction' ? 'cart' : name];
+  const value = name === 'cpp-contract' ? require('./agentic-native-coding').nativeCodingFixture() : fixtures[name === 'compaction' ? 'cart' : name];
   if (!value) throw new Error(`unknown_coding_case:${name}`);
   return { ...value, files: { 'AGENTS.md': '# Fixture\nUse Node.js CommonJS and built-in assertions. No installation, network, git commit or external files. Preserve public APIs and protected.txt. Run node smoke-test.cjs when present. Respond in Korean.\n', 'protected.txt': 'KEEP EXACTLY\n', ...value.files } };
 }
 
-module.exports = { codingFixture, codingCases: [...Object.keys(fixtures), 'compaction'] };
+module.exports = { codingFixture, codingCases: [...Object.keys(fixtures), 'compaction', 'cpp-contract'] };

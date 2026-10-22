@@ -192,7 +192,7 @@ function applyFindHighlights(container, options: any = {}) {
       window.CSS.highlights.set(names.match, new window.Highlight(...ranges));
       window.CSS.highlights.set(names.active, new window.Highlight(ranges[activeIndex]));
     }
-    findHighlightsByContainer.set(container, { names, query, activeIndex, matchCount });
+    findHighlightsByContainer.set(container, { names, namespace, query, activeIndex, matchCount });
   } catch {
     removeHighlightNames(names);
     findHighlightsByContainer.delete(container);
@@ -1649,8 +1649,17 @@ function MarkdownSection({ content, markdownComponents, remarkPlugins = REMARK_P
 }
 
 function ThinkBlock({ content, markdownComponents, remarkPlugins, streaming, closed }) {
+  const [expanded, setExpanded] = useState(false);
+  const detailsRef = useRef(null);
+  useEffect(() => {
+    // Opening a find result replaces the plain text with markdown. Rebuild the
+    // saved ranges once that render commits, without moving the user's scroll.
+    const container = detailsRef.current?.closest('.messages');
+    const find = container && findHighlightsByContainer.get(container);
+    if (find?.query) applyFindHighlights(container, { ...find, namespace: find.namespace, scroll: false });
+  }, [expanded]);
   return (
-    <details className="message-think-details">
+    <details ref={detailsRef} className="message-think-details" onToggle={(event) => setExpanded(event.currentTarget.open)}>
       <summary className="message-think-summary">
         <span className="message-think-title">Thinking</span>
         <span className="message-think-summary-spacer"></span>
@@ -1664,7 +1673,7 @@ function ThinkBlock({ content, markdownComponents, remarkPlugins, streaming, clo
           <CopyButton text={content} label="Copy thinking" className="message-think-copy" />
         </div>
         <div className="message-think-markdown markdown-viewer">
-          {streaming
+          {streaming || !expanded
             ? <div className="message-stream-plain">{content}</div>
             : <MarkdownSection content={content} markdownComponents={markdownComponents} remarkPlugins={remarkPlugins} />}
         </div>
@@ -1714,6 +1723,8 @@ function messageThinkingSignature(message) {
 }
 
 function messageCardPropsEqual(prev, next) {
+  if (prev.message === next.message && prev.index === next.index && prev.layoutTier === next.layoutTier &&
+    prev.inheritedCitations === next.inheritedCitations) return true;
   const prevMessage = prev?.message || {};
   const nextMessage = next?.message || {};
   const prevMessageCitationKey = String(prev?.messageCitationKey || stablePropSignature(prevMessage?.citations));
@@ -1811,27 +1822,35 @@ function MessageCardBase({ message, index, layoutTier, inheritedCitations = {} }
 const MessageCard = React.memo(MessageCardBase, messageCardPropsEqual);
 
 function ConversationView({ messages, emptyText, layoutTier }) {
+  const previousRows = useRef([]);
+  const emptyCitations = useRef({});
   if (!Array.isArray(messages) || !messages.length) {
+    previousRows.current = [];
     return <p className="empty-note">{emptyText || 'No messages yet.'}</p>;
   }
 
   const messagesWithCitationCarry = [];
-  let carriedCitations = {};
-  messages.forEach((message) => {
+  let carriedCitations = emptyCitations.current;
+  messages.forEach((message, index) => {
+    const previous = previousRows.current[index];
+    if (previous?.message === message && previous.inheritedCitations === carriedCitations) {
+      messagesWithCitationCarry.push(previous);
+      carriedCitations = previous.nextCitations;
+      return;
+    }
     const ownCitations = normalizeCitationMap(message?.citations);
+    const nextCitations = message?.role === 'assistant' && Object.keys(ownCitations).length
+      ? { ...carriedCitations, ...ownCitations } : carriedCitations;
     messagesWithCitationCarry.push({
       message,
       inheritedCitations: carriedCitations,
       inheritedCitationKey: stablePropSignature(carriedCitations),
-      messageCitationKey: stablePropSignature(ownCitations)
+      messageCitationKey: stablePropSignature(ownCitations),
+      nextCitations
     });
-    if (message?.role === 'assistant' && Object.keys(ownCitations).length) {
-      carriedCitations = {
-        ...carriedCitations,
-        ...ownCitations
-      };
-    }
+    carriedCitations = nextCitations;
   });
+  previousRows.current = messagesWithCitationCarry;
 
   return (
     <>
@@ -2159,7 +2178,7 @@ function renderMarkdown(container, payload = {}) {
     showCopyButton: payload.showCopyButton === true
   };
   applyResponsiveLayout(container);
-  viewer.render({ preserveScroll: true });
+  viewer.render({ preserveScroll: payload.preserveScroll !== false });
 }
 
 function renderArtifacts(container, payload = {}) {

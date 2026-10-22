@@ -11,6 +11,8 @@ const electronScript = (name) => [
 ];
 
 const suites = [
+  electronScript('smoke-agentic-rag-evidence'),
+  electronScript('smoke-agentic-rag-report'),
   nodeScript('smoke-provider-validate'),
   nodeScript('smoke-paths'),
   nodeScript('smoke-job-manager'),
@@ -143,6 +145,8 @@ const suites = [
   electronScript('smoke-agentic-qwen-contract'),
   electronScript('smoke-agentic-execution-evidence'),
   electronScript('smoke-agentic-completion-evidence'),
+  electronScript('smoke-agentic-completion-review'),
+  electronScript('smoke-agentic-native-verification'),
   electronScript('smoke-agentic-delegation-contract'),
   electronScript('smoke-agentic-private-parity'),
   nodeScript('smoke-agentic-workspace-ui'),

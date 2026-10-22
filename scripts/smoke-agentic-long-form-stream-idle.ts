@@ -97,6 +97,7 @@ async function startSlowStreamingUpstream() {
   const calls = [];
   const server = http.createServer(async (req, res) => {
     const body: any = await readJson(req);
+    if (require('./fixtures/agentic-completion').respondCompletionProtocol(res, body)) return;
     calls.push(body);
     if (Array.isArray(body.tools) && body.tools.length) {
       const toolNames = body.tools.map((tool) => tool?.function?.name).filter(Boolean);

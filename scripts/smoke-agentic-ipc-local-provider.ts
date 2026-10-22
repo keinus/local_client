@@ -78,6 +78,7 @@ async function startControlledUpstream(options: any = {}) {
   const pending = [];
   const server = http.createServer(async (req, res) => {
     const body: any = await readJson(req);
+    if (require('./fixtures/agentic-completion').respondCompletionProtocol(res, body)) return;
     const messages = Array.isArray(body.messages) ? body.messages : [];
     const messageText = messages.map((message) => String(message?.content || '')).join('\n');
     const toolMessages = messages.filter((message) => message?.role === 'tool');
@@ -313,8 +314,10 @@ async function main() {
     });
     assert(completed.finalText === 'stream final answer', 'terminal result must be persisted');
     const fullLog = await logHandler({}, { workspaceId: workspace.id, runId: requestedRunId, after: 0 });
-    assert(fullLog.records.length === 1, 'completed model exchange must be reachable through IPC');
-    const fullDetail = await logHandler({}, { workspaceId: workspace.id, runId: requestedRunId, recordId: fullLog.records[0].recordId });
+    assert(fullLog.records.length === 3, 'contract, answer and completion review exchanges must be reachable through IPC');
+    const details = await Promise.all(fullLog.records.map((record) => logHandler({}, { workspaceId: workspace.id, runId: requestedRunId, recordId: record.recordId })));
+    const fullDetail = details.find((detail) => detail.record.response.content === 'stream final answer');
+    assert(fullDetail, 'answer exchange must remain available alongside completion evaluation');
     assert(JSON.stringify(fullDetail.record.request) === JSON.stringify(firstBody), 'IPC must return the exact sent body');
     assert(fullDetail.record.response.content === 'stream final answer', 'IPC must return the complete response');
     assert((await logHandler({}, { workspaceId: workspace.id, runId: 'other-run', recordId: fullLog.records[0].recordId })).record === null, 'IPC must isolate run records');

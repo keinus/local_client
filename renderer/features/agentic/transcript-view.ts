@@ -75,6 +75,20 @@ function createAgenticTranscriptView(dependencies: any = {}) {
   let agenticScrollMutationGuardActive = false;
 
   let agenticLazyCodeByKey = new Map();
+  const renderedMarkdownContent = new WeakMap();
+  const renderedStepMarkup = new WeakMap();
+  const stepRenderCache = new Map();
+  let reusableSteps = null;
+
+  function includingRoot(root, selector) {
+    return root.matches?.(selector) ? [root, ...root.querySelectorAll(selector)] : [...root.querySelectorAll(selector)];
+  }
+
+  function detailsKey(details) {
+    const segment = details.closest('.agentic-transcript-segment');
+    return [segment?.dataset.agenticSegmentId, segment?.dataset.agenticStepActivity,
+      segment?.dataset.agenticErrorGroup, segment?.dataset.agenticContextRecoveryGroup, details.className].join('|');
+  }
 
   const AGENTIC_GROUP_DETAIL_LIMIT = 24;
 
@@ -120,6 +134,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
 
   function resetAgenticLazyCodeRegistry() {
     agenticLazyCodeByKey = new Map();
+    stepRenderCache.clear();
   }
 
   function registerAgenticLazyCode(key, value) {
@@ -176,6 +191,14 @@ function createAgenticTranscriptView(dependencies: any = {}) {
 
   function handleAgenticLazyDetailsToggle(event) {
     const details = event?.target;
+    if (details?.matches?.('.message-think-details') && details.open) {
+      renderAgenticLiveThinkingMarkdownHosts(details);
+      const find = conversationFindState('agentic');
+      if (find.open && String(find.query || '').trim()) {
+        afterConversationRender(() => syncConversationFindHighlights('agentic', { scroll: false }), 2);
+      }
+      return;
+    }
     if (!details?.matches?.('.agentic-segment-details, .agentic-step-activity-details')) return;
     if (!details.querySelector?.('[data-agentic-lazy-code-host]')) return;
     if (details.open) hydrateAgenticLazyCodeHosts(details);
@@ -606,7 +629,8 @@ function createAgenticTranscriptView(dependencies: any = {}) {
           renderedErrorGroups.add(key);
           renderedRows.push({
             step,
-            html: renderAgenticErrorGroup(errorGroups.get(key) || [segment], run)
+            segments: errorGroups.get(key) || [segment],
+            render: () => renderAgenticErrorGroup(errorGroups.get(key) || [segment], run)
           });
         }
         continue;
@@ -616,7 +640,8 @@ function createAgenticTranscriptView(dependencies: any = {}) {
           renderedContextRecoverySteps.add(step);
           renderedRows.push({
             step,
-            html: renderAgenticContextRecoveryGroup(contextRecoveryRowsByStep.get(step) || [segment], run)
+            segments: contextRecoveryRowsByStep.get(step) || [segment],
+            render: () => renderAgenticContextRecoveryGroup(contextRecoveryRowsByStep.get(step) || [segment], run)
           });
         }
         continue;
@@ -626,7 +651,8 @@ function createAgenticTranscriptView(dependencies: any = {}) {
           renderedActivitySteps.add(step);
           renderedRows.push({
             step,
-            html: renderAgenticStepActivityGroup(activityRowsByStep.get(step) || [segment], run, isActive, {
+            segments: activityRowsByStep.get(step) || [segment],
+            render: () => renderAgenticStepActivityGroup(activityRowsByStep.get(step) || [segment], run, isActive, {
               liveActivityId: isActive ? liveActivity?.id : ''
             })
           });
@@ -635,7 +661,8 @@ function createAgenticTranscriptView(dependencies: any = {}) {
       }
       renderedRows.push({
         step,
-        html: renderAgenticTranscriptSegment(segment, run, isActive, {
+        segments: [segment],
+        render: () => renderAgenticTranscriptSegment(segment, run, isActive, {
           liveOutput: isActive && liveOutput?.id === segment.id,
           liveThinking: isActive && liveReasoning?.id === segment.id
         })
@@ -645,16 +672,40 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     renderedRows.forEach((row) => {
       const previousGroup = stepGroups[stepGroups.length - 1];
       if (previousGroup && previousGroup.step === row.step) {
-        previousGroup.rows.push(row.html);
+        previousGroup.rows.push(row);
         return;
       }
-      stepGroups.push({ step: row.step, rows: [row.html] });
+      stepGroups.push({ step: row.step, rows: [row] });
     });
-    return stepGroups.map((group) => `
+    const runId = agenticRunIdValue(run);
+    const previousGroups = stepRenderCache.get(runId) || [];
+    const nextGroups = [];
+    const html = stepGroups.map((group, index) => {
+      const segments = group.rows.flatMap((row) => row.segments);
+      const liveId = isActive ? [liveOutput?.id, liveReasoning?.id, liveActivity?.id]
+        .find((id) => id && segments.some((segment) => segment.id === id)) || '' : '';
+      const previous = previousGroups[index];
+      const unchanged = previous && previous.active === isActive && previous.liveId === liveId &&
+        previous.segments.length === segments.length && segments.every((segment, i) => {
+          const old = previous.segments[i];
+          const keys = Object.keys(segment);
+          return keys.length === Object.keys(old).length && keys.every((key) => segment[key] === old[key]);
+        });
+      const markup = unchanged ? previous.markup : `
       <div class="agentic-transcript-step" data-agentic-transcript-step="${escAttr(group.step || '0')}">
-        ${group.rows.join('')}
+        ${group.rows.map((row) => row.render()).join('')}
       </div>
-    `).join('');
+    `;
+      nextGroups.push({ segments, active: isActive, liveId, markup });
+      const existing = reusableSteps?.get(String(group.step || '0'))?.shift();
+      // Avoid parsing the HTML of settled history merely to discover it is unchanged.
+      if (existing && unchanged && renderedStepMarkup.has(existing)) {
+        return `<div data-agentic-transcript-step="${escAttr(group.step || '0')}" data-agentic-reuse-step></div>`;
+      }
+      return markup;
+    }).join('');
+    stepRenderCache.set(runId, nextGroups);
+    return html;
   }
 
   function renderAgenticTranscriptSegments(run, isActive) {
@@ -664,12 +715,12 @@ function createAgenticTranscriptView(dependencies: any = {}) {
   function unmountAgenticLiveThinkingMarkdownHosts(root) {
     if (!root) return;
     if (typeof markdownViewer()?.unmountMarkdown === 'function') {
-      root.querySelectorAll('[data-agentic-live-thinking], [data-agentic-segment-markdown]').forEach((host) => {
+      includingRoot(root, '[data-agentic-live-thinking], [data-agentic-segment-markdown]').forEach((host) => {
         markdownViewer().unmountMarkdown(host);
       });
     }
     if (typeof markdownViewer()?.unmountArtifacts === 'function') {
-      root.querySelectorAll('[data-agentic-artifacts-run-id]').forEach((host) => {
+      includingRoot(root, '[data-agentic-artifacts-run-id]').forEach((host) => {
         markdownViewer().unmountArtifacts(host);
       });
     }
@@ -682,12 +733,20 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     const content = segmentKind === 'assistant'
       ? normalizeAgenticAssistantDisplayText(rawContent)
       : rawContent;
+    renderedMarkdownContent.set(host, content);
+    const details = host.closest('.message-think-details');
+    if (details && !details.open) {
+      // Keep searchable text, but parse hidden reasoning only when it is opened.
+      host.textContent = content;
+      return false;
+    }
     if (markdownViewer()?.renderMarkdown) {
       const runId = String(host.dataset.agenticSegmentRunId || host.dataset.agenticLiveThinkingRunId || 'live').trim() || 'live';
       const segmentId = String(host.dataset.agenticSegmentId || '').trim();
       markdownViewer().renderMarkdown(host, {
         content,
         showCopyButton: segmentKind === 'assistant',
+        preserveScroll: false,
         emptyText: '',
         messageKey: `agentic-${segmentKind}-${runId}${segmentId ? `-${segmentId}` : ''}`
       });
@@ -699,19 +758,26 @@ function createAgenticTranscriptView(dependencies: any = {}) {
 
   function renderAgenticLiveThinkingMarkdownHosts(root) {
     if (!root) return;
+    // Record source markup before React replaces markdown text with rendered DOM.
+    const steps = root.matches?.('[data-agentic-transcript-step]') ? [root]
+      : root.querySelectorAll('[data-agentic-transcript-step]');
+    steps.forEach((step) => {
+      if (!renderedStepMarkup.has(step)) renderedStepMarkup.set(step, step.outerHTML);
+    });
     const runs = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
     const segmentCacheByRunId = new Map();
-    root.querySelectorAll('[data-agentic-live-thinking], [data-agentic-segment-markdown]').forEach((host) => {
+    includingRoot(root, '[data-agentic-live-thinking], [data-agentic-segment-markdown]').forEach((host) => {
       if (host.closest('[data-agentic-preserved-render="true"]')) return;
       const runId = String(host.dataset.agenticSegmentRunId || host.dataset.agenticLiveThinkingRunId || '').trim();
       const run = runs.find((row) => agenticRunIdValue(row) === runId) || activeAgenticRun();
       const resolvedRunId = agenticRunIdValue(run, runId || 'active');
       if (!segmentCacheByRunId.has(resolvedRunId)) {
-        segmentCacheByRunId.set(resolvedRunId, agenticRunTranscriptSegments(run, { active: isAgenticRunLive(run) }));
+        segmentCacheByRunId.set(resolvedRunId, new Map(agenticRunTranscriptSegments(run, { active: isAgenticRunLive(run) })
+          .map((segment) => [String(segment.id || ''), segment])));
       }
-      const segments = segmentCacheByRunId.get(resolvedRunId) || [];
+      const segments = segmentCacheByRunId.get(resolvedRunId);
       const segmentId = String(host.dataset.agenticSegmentId || '').trim();
-      const segment = segmentId ? segments.find((row) => String(row.id || '') === segmentId) : null;
+      const segment = segmentId ? segments.get(segmentId) : null;
       const fallback = host.dataset.agenticLiveThinking != null ? agenticRunThinkingText(run) : String(host.textContent || '');
       const content = segment ? String(segment.text || '') : fallback;
       const displayContent = String(host.dataset.agenticSegmentMarkdown || '') === 'assistant'
@@ -732,7 +798,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
       renderAgenticThinkingMarkdownHost(host, displayContent);
     });
     if (typeof markdownViewer()?.renderArtifacts === 'function') {
-      root.querySelectorAll('[data-agentic-artifacts-run-id]').forEach((host) => {
+      includingRoot(root, '[data-agentic-artifacts-run-id]').forEach((host) => {
         const runId = String(host.dataset.agenticArtifactsRunId || '').trim();
         const run = runs.find((row) => agenticRunIdValue(row) === runId) || activeAgenticRun();
         const workspaceId = agenticRunWorkspaceId(run) || String(state.agenticWorkspaceId || '').trim();
@@ -750,6 +816,15 @@ function createAgenticTranscriptView(dependencies: any = {}) {
 
   function findAgenticLiveThinkingHost(box, run) {
     if (!box) return null;
+    const events = transcript.agenticRunEventList(run);
+    const lastEvent = events[events.length - 1];
+    if (lastEvent?.type === 'reasoning_delta' || lastEvent?.reasoning) {
+      const step = Number(lastEvent.step || 0) || 0;
+      const id = `${agenticRunIdValue(run)}:${step}:reasoning:${step || events.length - 1}`;
+      const host = [...box.querySelectorAll('[data-agentic-live-thinking="true"]')]
+        .find((node) => node.dataset.agenticSegmentId === id);
+      if (host) return host;
+    }
     const latest = agenticLatestReasoningSegment(run);
     if (!latest) return box.querySelector('[data-agentic-live-thinking="true"]');
     return [...box.querySelectorAll('[data-agentic-segment-markdown="reasoning"]')]
@@ -830,26 +905,36 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     window.requestAnimationFrame(release);
   }
 
-  function preserveAgenticLiveTranscriptSegments(currentAssistant, nextAssistant) {
+  function preserveAgenticLiveTranscriptSegments(currentAssistant, nextAssistant, preservePlain = true) {
     if (!currentAssistant || !nextAssistant) return [];
     const currentSegments = [...currentAssistant.querySelectorAll('.agentic-transcript-step > .agentic-transcript-segment[data-agentic-segment-id]')];
     const nextSegments = [...nextAssistant.querySelectorAll('.agentic-transcript-step > .agentic-transcript-segment[data-agentic-segment-id]')];
     const preservedSegments = [];
+    const currentById = new Map(currentSegments.map((node) => [String(node.dataset.agenticSegmentId || '').trim(), node]));
     nextSegments.forEach((nextSegment) => {
       const segmentId = String(nextSegment.dataset.agenticSegmentId || '').trim();
       const segmentKind = String(nextSegment.dataset.agenticSegmentKind || '').trim();
       if (!segmentId || !['assistant_text', 'reasoning'].includes(segmentKind)) return;
-      const currentSegment = currentSegments.find((candidate) => (
-        String(candidate.dataset.agenticSegmentId || '').trim() === segmentId &&
-        String(candidate.dataset.agenticSegmentKind || '').trim() === segmentKind
-      ));
-      if (!currentSegment) return;
+      const currentSegment = currentById.get(segmentId);
+      if (!currentSegment || currentSegment.dataset.agenticSegmentKind !== segmentKind) return;
       const hostSelector = segmentKind === 'reasoning'
         ? '[data-agentic-segment-markdown="reasoning"]'
         : '[data-agentic-segment-markdown="assistant"]';
       const currentHost = currentSegment.querySelector(hostSelector);
       const nextHost = nextSegment.querySelector(hostSelector);
-      if (!currentHost || !nextHost || currentHost.dataset.agenticLivePlain !== 'true') return;
+      if (!currentHost || !nextHost) return;
+      if (currentHost.dataset.agenticLivePlain !== 'true') {
+        const nextContent = segmentKind === 'assistant_text'
+          ? normalizeAgenticAssistantDisplayText(String(nextHost.textContent || ''))
+          : String(nextHost.textContent || '');
+        if (nextHost.dataset.agenticLiveThinking === 'true' || nextHost.dataset.agenticLiveOutput === 'true' ||
+          renderedMarkdownContent.get(currentHost) !== nextContent) return;
+        currentSegment.dataset.agenticPreservedRender = 'true';
+        nextSegment.replaceWith(currentSegment);
+        preservedSegments.push(currentSegment);
+        return;
+      }
+      if (!preservePlain) return;
       if (String(currentHost.textContent || '') !== String(nextHost.textContent || '')) return;
       if (segmentKind === 'reasoning' && nextHost.dataset.agenticLiveThinking !== 'true') return;
 
@@ -916,6 +1001,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     } else {
       stepHost.appendChild(nextNode);
     }
+    renderedStepMarkup.delete(stepHost);
     renderAgenticLiveThinkingMarkdownHosts(nextNode);
     return kind === 'reasoning'
       ? nextNode.querySelector('[data-agentic-live-thinking="true"]')
@@ -977,6 +1063,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
       stepHost.appendChild(nextNode);
     }
     const details = nextNode.querySelector('details');
+    renderedStepMarkup.delete(nextNode.closest('[data-agentic-transcript-step]'));
     if (details && wasOpen) {
       details.open = true;
       hydrateAgenticLazyCodeHosts(details);
@@ -1011,16 +1098,92 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     const scrollMutationGuardToken = beginAgenticScrollMutationGuard();
     const currentNodes = agenticRunMessageNodes(box, runId);
     const template = document.createElement('template');
-    template.innerHTML = renderAgenticConversationRun(run, agenticRunIdValue(activeRun, 'pending')).trim();
+    reusableSteps = new Map();
+    currentNodes.forEach((node) => node.querySelectorAll('[data-agentic-transcript-step]').forEach((step) => {
+      const key = step.dataset.agenticTranscriptStep;
+      const rows = reusableSteps.get(key) || [];
+      rows.push(step);
+      reusableSteps.set(key, rows);
+    }));
+    try {
+      template.innerHTML = renderAgenticConversationRun(run, agenticRunIdValue(activeRun, 'pending')).trim();
+    } finally {
+      reusableSteps = null;
+    }
     const nextNodes = [...template.content.children];
     if (!nextNodes.length) return false;
     const currentAssistant = currentNodes.find((node) => String(node.dataset.agenticRunMessageRole || '') === 'assistant');
     const nextAssistant = nextNodes.find((node) => String(node.dataset.agenticRunMessageRole || '') === 'assistant');
     const runIsLive = isAgenticRunLive(run);
+    const currentTranscript = currentAssistant?.querySelector('[data-agentic-transcript-run-id]');
+    const nextTranscript = nextAssistant?.querySelector('[data-agentic-transcript-run-id]');
+    if (currentTranscript && nextTranscript) {
+      // Keep settled steps connected. Moving every historical React root through
+      // a detached template triggers layout/ResizeObserver work even if reused.
+      const existingSteps = new Map();
+      Array.from(currentTranscript.children).forEach((step: any) => {
+        const key = step.dataset.agenticTranscriptStep;
+        const rows = existingSteps.get(key) || [];
+        rows.push(step);
+        existingSteps.set(key, rows);
+      });
+      let cursor = currentTranscript.firstElementChild;
+      Array.from(nextTranscript.children).forEach((nextStep: any) => {
+        const currentStep = existingSteps.get(nextStep.dataset.agenticTranscriptStep)?.shift();
+        if (currentStep && (nextStep.hasAttribute('data-agentic-reuse-step') || renderedStepMarkup.get(currentStep) === nextStep.outerHTML)) {
+          if (currentStep !== cursor) currentTranscript.insertBefore(currentStep, cursor);
+          cursor = currentStep.nextElementSibling;
+          return;
+        }
+        renderedStepMarkup.set(nextStep, nextStep.outerHTML);
+        const openDetails = new Set(Array.from(currentStep?.querySelectorAll('details[open]') || [], detailsKey));
+        nextStep.querySelectorAll('details').forEach((details) => {
+          if (openDetails.has(detailsKey(details))) details.open = true;
+        });
+        const preserved = preserveAgenticLiveTranscriptSegments(currentStep, nextStep, runIsLive);
+        if (currentStep === cursor) cursor = currentStep.nextElementSibling;
+        currentTranscript.insertBefore(nextStep, cursor);
+        if (currentStep) {
+          unmountAgenticLiveThinkingMarkdownHosts(currentStep);
+          currentStep.remove();
+        }
+        renderAgenticLiveThinkingMarkdownHosts(nextStep);
+        nextStep.querySelectorAll('details[open]').forEach(hydrateAgenticLazyCodeHosts);
+        preserved.forEach((node) => delete node.dataset.agenticPreservedRender);
+      });
+      existingSteps.forEach((steps) => steps.forEach((step) => {
+        unmountAgenticLiveThinkingMarkdownHosts(step);
+        step.remove();
+      }));
+      const currentBody = currentAssistant.querySelector('.message-body');
+      const nextBody = nextAssistant.querySelector('.message-body');
+      Array.from(currentBody.children).forEach((node) => {
+        if (node === currentTranscript) return;
+        unmountAgenticLiveThinkingMarkdownHosts(node);
+        node.remove();
+      });
+      let beforeTranscript = true;
+      Array.from(nextBody.children).forEach((node) => {
+        if (node === nextTranscript) { beforeTranscript = false; return; }
+        currentBody.insertBefore(node, beforeTranscript ? currentTranscript : null);
+        renderAgenticLiveThinkingMarkdownHosts(node);
+      });
+      currentAssistant.querySelector('.message-meta')?.replaceWith(nextAssistant.querySelector('.message-meta'));
+      if (nextAssistant.hasAttribute('data-agentic-live-run-id')) currentAssistant.dataset.agenticLiveRunId = runId;
+      else delete currentAssistant.dataset.agenticLiveRunId;
+      // Outcomes and the prompt are small; only the transcript owns React roots.
+      currentNodes.filter((node) => node !== currentAssistant).forEach((node) => node.remove());
+      nextNodes.filter((node) => node !== nextAssistant).forEach((node) => {
+        if (node.dataset.agenticRunMessageRole === 'user') currentAssistant.before(node);
+        else currentAssistant.after(node);
+      });
+      renderTodoPanelMount();
+      restoreAgenticOutputAfterMutation(scrollEl, { shouldStickToBottom, previousScrollTop, frameCount: 2, scrollMutationGuardToken });
+      agenticRunPartialRenderCount += 1;
+      return true;
+    }
     guardAgenticReplacementHeight(currentAssistant, nextAssistant, 3, { persistent: runIsLive });
-    const preservedSegments = runIsLive
-      ? preserveAgenticLiveTranscriptSegments(currentAssistant, nextAssistant)
-      : [];
+    const preservedSegments = preserveAgenticLiveTranscriptSegments(currentAssistant, nextAssistant, runIsLive);
     currentNodes.forEach((node) => unmountAgenticLiveThinkingMarkdownHosts(node));
     const fragment = template.content;
     if (currentNodes.length) {
@@ -1065,6 +1228,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
   }
 
   function unmountAgenticMessages() {
+    resetAgenticLazyCodeRegistry();
     agenticOutputMutationObserver?.disconnect();
     agenticOutputMutationObserver = null;
     if (agenticLiveDeltaPatchFrame) {
@@ -1416,6 +1580,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     for (const patch of patches) {
       const host = patch.host;
       if (!host?.isConnected || !patch.text) continue;
+      renderedStepMarkup.delete(host.closest('[data-agentic-transcript-step]'));
       prepareAgenticLivePlainHost(host);
       if (patch.kind === 'reasoning') {
         appendAgenticLiveReasoningText(host, patch.text);

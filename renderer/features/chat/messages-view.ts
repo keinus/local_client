@@ -28,6 +28,7 @@ function createChatMessagesView({
   showNotice: showChatNotice
 }) {
   const sourcesView = createChatSourcesView();
+  const messageModels = new WeakMap();
   const { pendingMessagesForThread } = history;
   const {
     messageRagTrace,
@@ -363,14 +364,23 @@ function createChatMessagesView({
       window.ChatMarkdownViewer.renderConversation(box, {
         displayContext: 'chat',
         messages: combined.map((msg, index) => {
+          const id = chatMessageKey(msg, index);
+          // History rows are reused during streaming. Do not repeatedly scan their
+          // markdown, thinking and RAG traces for each token of the current answer.
+          const inputs = [id, msg.role, msg.content, msg.created_at, msg.streaming,
+            msg.metadata_json, msg.metadata, msg.rag_trace, msg.attachments,
+            msg.thinking, msg.reasoning, msg.reasoning_content, msg.thinking_content,
+            msg.agentic_events, msg.agentic_trace, msg.citation_audit];
+          const cached = messageModels.get(msg);
+          if (!msg.streaming && cached && inputs.every((value, i) => value === cached.inputs[i])) return cached.model;
           const role = msg.role === 'user' ? 'user' : 'assistant';
           const ragTrace = messageRagTrace(msg);
           const thinking = role === 'assistant' ? messageThinkingContent(msg) : '';
           const content = role === 'assistant'
             ? stripDuplicateThinkingContent(`${agenticPrelude(msg)}${citationAuditPrelude(msg)}${String(msg.content || '')}`, thinking)
             : String(msg.content || '');
-          return {
-            id: chatMessageKey(msg, index),
+          const model = {
+            id,
             role,
             content,
             thinking,
@@ -379,6 +389,8 @@ function createChatMessagesView({
             attachments: role === 'user' ? messageAttachments(msg) : [],
             citations: role === 'assistant' ? buildRagCitationMap(ragTrace, msg.content) : {}
           };
+          messageModels.set(msg, { inputs, model });
+          return model;
         }),
         emptyText: '첫 질문을 보내면 이곳에 대화가 쌓입니다.'
       });

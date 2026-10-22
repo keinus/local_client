@@ -111,8 +111,9 @@ function persistTextResult(dataRoot, text, meta: any = {}) {
   };
 }
 
-// skill_view already pages its document; replacing a page with a preview loses read coverage.
-const PERSIST_EXEMPT_TOOLS = new Set(['read_file', 'read_tool_result', 'session_read', 'skill_view']);
+// These tools bound/page their results. Replacing a page with a preview loses
+// read coverage, continuation metadata, or evidence-check outcomes.
+const PERSIST_EXEMPT_TOOLS = new Set(['read_file', 'read_tool_result', 'session_read', 'skill_view', 'wiki_get_doc', 'wiki_list_docs', 'rag_check_evidence']);
 
 function shouldPersistToolResult(toolName, output, limitsInput: any = {}, force = false) {
   if (PERSIST_EXEMPT_TOOLS.has(String(toolName || ''))) return false;

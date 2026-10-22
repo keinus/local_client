@@ -97,6 +97,7 @@ async function startSummaryUpstream(expected) {
   const server = http.createServer(async (req, res) => {
     try {
       const body: any = await readJson(req);
+      if (require('./fixtures/agentic-completion').respondCompletionProtocol(res, body)) return;
       calls.push(body);
       const model = String(body.model || 'smoke-model');
       const tools = Array.isArray(body.tools) ? body.tools.map((tool) => String(tool?.function?.name || '')) : [];

@@ -345,9 +345,25 @@ function createAgenticTranscript(dependencies: any = {}) {
     return segment;
   }
 
+  const segmentIndexes = new WeakMap();
+  const transcriptCache = new WeakMap();
+
+  function indexedSegment(segments, id) {
+    let index = segmentIndexes.get(segments);
+    if (!index) {
+      index = { length: 0, byId: new Map() };
+      segmentIndexes.set(segments, index);
+    }
+    while (index.length < segments.length) {
+      const segment = segments[index.length++];
+      if (!index.byId.has(segment.id)) index.byId.set(segment.id, segment);
+    }
+    return index.byId.get(id);
+  }
+
   function agenticAppendSegmentText(segments, runId, step, kind, key, chunk, extra = {}) {
     const id = agenticTranscriptSegmentId(runId, step, kind, key);
-    let segment = segments.find((row) => row.id === id);
+    let segment = indexedSegment(segments, id);
     if (!segment) {
       segment = {
         id,
@@ -380,7 +396,7 @@ function createAgenticTranscript(dependencies: any = {}) {
       segments.push(segment);
       return segment;
     }
-    const existing = segments.find((row) => String(row?.id || '') === id);
+    const existing = indexedSegment(segments, id);
     if (!existing) {
       segments.push(segment);
       return segment;
@@ -568,6 +584,22 @@ function createAgenticTranscript(dependencies: any = {}) {
   }
 
   function agenticRunTranscriptSegments(run, options: any = {}) {
+    if (!run || typeof run !== 'object') return buildAgenticRunTranscriptSegments(run, options);
+    const events = agenticRunEventList(run);
+    const inputs = [events, events.length, events[events.length - 1], options.active === true,
+      run.runId, run.run_id, run.id, run.status, run.finalText, run.final_text, run.answer, run.result,
+      run.liveOutput, run.error, run.errorDetails, run.error_details, run.errorLog, run.error_log];
+    const variant = options.active === true ? 1 : 0;
+    const variants = transcriptCache.get(run) || [];
+    const cached = variants[variant];
+    if (cached && inputs.every((value, index) => value === cached.inputs[index])) return cached.segments;
+    const segments = buildAgenticRunTranscriptSegments(run, options);
+    variants[variant] = { inputs, segments };
+    transcriptCache.set(run, variants);
+    return segments;
+  }
+
+  function buildAgenticRunTranscriptSegments(run, options: any = {}) {
     const runId = agenticRunIdValue(run, 'pending');
     const events = agenticRunEventList(run);
     const supersededAttemptIds = new Set(events
@@ -695,9 +727,7 @@ function createAgenticTranscript(dependencies: any = {}) {
           text: tool || 'tool'
         });
         if (outputObject.ok === false && !agenticEventRequiresApproval(event)) {
-          const commandSegment = callId ? segments.find((segment) => (
-            segment.kind === 'command' && segment.callId === callId && segment.step === step
-          )) : null;
+          const commandSegment = callId ? indexedSegment(segments, agenticTranscriptSegmentId(runId, step, 'command', callId)) : null;
           segments.push({
             id: agenticTranscriptSegmentId(runId, step, 'error', `tool-${callId || index}`),
             kind: 'error',
@@ -1134,6 +1164,8 @@ function createAgenticTranscript(dependencies: any = {}) {
   function agenticCompletionEvidenceLabel(evidence: any = {}) {
     if (evidence.status === 'already_satisfied') return '이미 충족 · 검증 완료';
     if (evidence.status === 'inspected') return '검토 완료';
+    if (evidence.status === 'unverified') return '완료 판정 미확인';
+    if (evidence.status === 'blocked') return '진행 불가';
     if (evidence.status === 'incomplete') return (evidence.checks || []).some((check) => check.exitCode !== 0) ? '작업 미완료 · 검증 실패' : '작업 미완료';
     return evidence.verified ? '구현 및 검증 완료' : '구현됨 · 검증 미확인';
   }

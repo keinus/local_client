@@ -49,6 +49,7 @@ async function startUpstream() {
   };
   const server = http.createServer(async (req, res) => {
     const body: any = await readJson(req);
+    if (require('./fixtures/agentic-completion').respondCompletionProtocol(res, body)) return;
     calls.push(body);
     const requestChars = (Array.isArray(body.messages) ? body.messages : [])
       .reduce((sum, message) => sum + String(message?.content || '').length, 0);

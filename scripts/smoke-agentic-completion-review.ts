@@ -1,0 +1,141 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { PrivateAgentRuntime } = require('../src/agentic/runtime/privateAgentRuntime');
+const { createAgenticToolRegistry } = require('../src/agentic/toolRegistry');
+const { parseCompletionContract, parseCompletionReview, evaluateCompletion, reviewCompletion } = require('../src/agentic/runtime/completionReview');
+const { resolveOpenAiModelProfile } = require('../src/openAiModelProfile');
+
+async function main() {
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-contract-'));
+  let sequence = 0;
+  const fixture = async (kinds, reviewer, task = 'Perform the requested fixture outcomes.') => {
+    const root = path.join(dataRoot, `repo-${++sequence}`);
+    fs.mkdirSync(root);
+    fs.writeFileSync(path.join(root, 'value.cjs'), 'module.exports = 0;\n');
+    fs.writeFileSync(path.join(root, 'test.cjs'), "require('node:assert/strict').equal(require('./value.cjs'), 2);\n");
+    const requests = [];
+    const requirements = kinds.map((kind, index) => ({ id: `r${index}`, kind, description: `Requested ${kind} outcome`, sourceField: 'actualUserRequest' }));
+    const options = { dataRoot, runtime: { baseUrl: 'http://fixture.invalid/v1/chat/completions', model: 'fixture' },
+      workspaceContext: { workspaceRoot: root, workspaceId: `contract-${sequence}`, policy: { writeMode: 'allow', executeMode: 'allow', readRoots: [root] } },
+      toolsets: ['private_agent'], agenticConfig: { approvals: { mode: 'off' } },
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(init.body);
+        requests.push(body);
+        assert(!body.tools?.length, 'contract/evaluation cannot execute tools');
+        const input = JSON.parse(body.messages[1].content);
+        const isContract = body.messages[0].content.startsWith('Define task completion requirements');
+        if (isContract) assert(!input.observations && !input.candidateAnswer, 'requirements cannot be tailored to the candidate answer');
+        const value = isContract ? { requirements } : reviewer(input);
+        return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: typeof value === 'string' ? value : JSON.stringify(value) }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 10, completion_tokens: 5 } }), { status: 200, headers: { 'content-type': 'application/json' } });
+      } };
+    const runtime = new PrivateAgentRuntime(options);
+    runtime.registry = createAgenticToolRegistry(options);
+    runtime.messages = [{ role: 'user', content: task }];
+    await runtime.prepareCompletionContract();
+    const run = (name, args) => runtime.executeToolCalls([{ id: `call-${++sequence}`, name, arguments: args }], sequence, 'native');
+    return { runtime, requests, requirements, options, run, root };
+  };
+  const satisfy = (input) => ({ requirements: input.contract.requirements.map((row) => ({ id: row.id, status: 'satisfied', reason: 'The outcome is supported.',
+    evidenceIds: input.observations.filter((item) => item.kind === (row.kind === 'check' ? 'execution' : row.kind)).map((item) => item.id) })), claims: [] });
+  const missing = (input) => ({ requirements: input.contract.requirements.map((row) => ({ id: row.id, status: 'missing', reason: 'Required evidence is absent.', evidenceIds: [] })), claims: [] });
+
+  // Task text is opaque to the runtime: the same words can lead to different
+  // obligations. This tests the contract, not a language-specific phrase list.
+  for (const task of ['General question.', 'Unfamiliar wording in any language.', 'A reference discussing edits and tests.']) {
+    const answer = await fixture(['answer'], satisfy, task);
+    const result = await answer.runtime.completionRecoveryInstructions(1, 'Requested explanation.', 0);
+    assert(!result.workRecovery && !result.actionRecovery && !result.artifactRecovery);
+    assert.equal(answer.runtime.completionEvidence.taskStatus, 'complete');
+    assert.equal(answer.runtime.completionEvidence.verificationStatus, 'not_run');
+    assert.equal(answer.runtime.completionEvidence.verified, false);
+    assert.equal(answer.requests.length, 2);
+    await answer.runtime.completionRecoveryInstructions(1, 'Requested explanation.', 0);
+    assert.equal(answer.requests.length, 2, 'identical evaluation must reuse its verdict');
+    assert.equal(answer.runtime.usageTotals.inputTokens, 20);
+  }
+  const inspection = await fixture(['source', 'answer'], satisfy);
+  assert((await inspection.runtime.completionRecoveryInstructions(1, 'Source explanation.', 0)).workRecovery.includes('Do not modify'));
+  await inspection.run('read_file', { path: 'value.cjs' });
+  assert(!(await inspection.runtime.completionRecoveryInstructions(2, 'Source explanation.', 1)).workRecovery);
+  assert.equal(inspection.runtime.completionEvidence.taskStatus, 'complete');
+  assert.equal(inspection.requests.filter((body) => body.messages[0].content.startsWith('Define task')).length, 1, 'criteria must remain fixed during recovery');
+
+  const execution = await fixture(['execution'], satisfy);
+  await execution.run('terminal', { command: 'node test.cjs' });
+  assert(!(await execution.runtime.completionRecoveryInstructions(1, 'The command failed with exit code 1.', 1)).workRecovery);
+  assert.equal(execution.runtime.completionEvidence.taskStatus, 'complete', 'failed execution can be a completed reporting task');
+  assert.equal(execution.runtime.completionEvidence.verified, false);
+
+  const change = await fixture(['change', 'check'], satisfy);
+  assert((await change.runtime.completionRecoveryInstructions(1, 'Implemented.', 0)).workRecovery);
+  await change.run('write_file', { path: 'value.cjs', content: 'module.exports = 2;\n' });
+  assert((await change.runtime.completionRecoveryInstructions(2, 'Implemented.', 1)).workRecovery);
+  await change.run('terminal', { command: 'node test.cjs' });
+  assert(!(await change.runtime.completionRecoveryInstructions(3, 'Implemented and checked.', 2)).workRecovery);
+  assert.equal(change.runtime.completionEvidence.verified, true);
+  await change.run('write_file', { path: 'value.cjs', content: 'module.exports = 3;\n' });
+  assert((await change.runtime.completionRecoveryInstructions(4, 'Implemented and checked.', 3)).workRecovery, 'stale checks cannot satisfy a current check requirement');
+
+  const artifact = await fixture(['artifact'], satisfy);
+  assert((await artifact.runtime.completionRecoveryInstructions(1, 'Artifact delivered.', 0)).workRecovery);
+  await artifact.run('write_file', { path: 'report.md', content: '# Report\n' });
+  assert(!(await artifact.runtime.completionRecoveryInstructions(2, 'Artifact delivered.', 1)).workRecovery);
+
+  const claims = await fixture(['answer'], (input) => ({ ...satisfy(input), claims: [{ kind: 'check', description: 'Tests passed.', evidenceIds: ['fabricated'] }] }));
+  assert((await claims.runtime.completionRecoveryInstructions(1, 'Tests passed.', 0)).workRecovery.includes('Correct unsupported success claims'));
+  const blocked = await fixture(['check'], (input) => ({ requirements: input.contract.requirements.map((row) => ({ id: row.id, status: 'blocked', evidenceIds: [], reason: 'The user must supply the missing environment.' })), claims: [] }));
+  assert(!(await blocked.runtime.completionRecoveryInstructions(1, 'Cannot verify without the required environment.', 0)).workRecovery);
+  assert.equal(blocked.runtime.completionEvidence.taskStatus, 'blocked');
+
+  const unavailable = await fixture(['change'], () => 'invalid response');
+  assert(!(await unavailable.runtime.completionRecoveryInstructions(1, 'Candidate.', 0)).workRecovery, 'judge errors must not cause implementation retries');
+  assert.equal(unavailable.runtime.completionEvidence.taskStatus, 'unverified');
+  assert.equal(parseCompletionContract(JSON.stringify({ requirements: [{ id: 'r', kind: 'change', description: 'New work', sourceField: 'inventedInput' }] }), { actualUserRequest: 'Explain.' }), null);
+  const originalRequest = 'Original instruction with exact spelling and punctuation.';
+  const referenced = parseCompletionContract(JSON.stringify({ requirements: [{ id: 'r', kind: 'answer', description: 'Explain.', sourceField: 'actualUserRequest', sourceQuote: 'Model paraphrase.' }] }), { actualUserRequest: originalRequest });
+  assert.equal(referenced.requirements[0].sourceQuote, originalRequest, 'the runtime must retain the original request independently of model transcription');
+  const contract = { requirements: [{ id: 'r', kind: 'answer' }] };
+  assert.equal(parseCompletionReview(JSON.stringify({ requirements: [{ id: 'new-goal', status: 'satisfied', evidenceIds: [], reason: '' }], claims: [] }), contract), null, 'review cannot add or replace requirements');
+  assert.equal(parseCompletionReview(JSON.stringify({ requirements: [], claims: [] }), contract), null, 'review cannot omit requirements');
+  const result = evaluateCompletion({ requirements: [{ id: 'r', kind: 'change' }] }, { requirements: [{ id: 'r', status: 'already_satisfied', evidenceIds: ['s', 'c'], reason: 'Already present.' }], claims: [] },
+    [{ id: 's', kind: 'source', current: true }, { id: 'c', kind: 'execution', completed: true, accepted: true, current: true, exitCode: 0 }]);
+  assert.equal(result.status, 'complete', 'already-satisfied requests must not force gratuitous edits');
+  const checkContract = { requirements: [{ id: 'check', kind: 'check', path: 'value.cjs' }] };
+  const checkReview = { requirements: [{ id: 'check', status: 'satisfied', evidenceIds: ['check'], reason: 'Passed.' }], claims: [] };
+  const checkObservation = { id: 'check', kind: 'execution', command: 'node test.cjs', completed: true, accepted: true, current: true, exitCode: 0 };
+  assert.equal(evaluateCompletion(checkContract, checkReview, [checkObservation]).status, 'complete', 'checks need not have the same path field as source artifacts');
+  assert.equal(evaluateCompletion(checkContract, checkReview, [{ ...checkObservation, exitCode: 1 }]).status, 'incomplete', 'a model verdict cannot override a failed exit code');
+  assert.equal(evaluateCompletion(checkContract, checkReview, [{ ...checkObservation, accepted: false, command: './project-quality-gate --scope affected' }]).status, 'complete', 'the model may recognize project-specific verification commands');
+  assert.equal(evaluateCompletion(checkContract, checkReview, [{ ...checkObservation, accepted: false, command: './project-quality-gate; echo PASS' }]).status, 'incomplete', 'a combined shell exit code cannot certify an individual check');
+  let unavailableCalls = 0;
+  const unknown = new PrivateAgentRuntime({ runtime: unavailable.options.runtime, toolsets: ['conversation'],
+    messages: [{ role: 'user', content: 'Explain an unfamiliar topic.' }], maxSteps: 2,
+    fetchImpl: async () => new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: ++unavailableCalls === 1 ? 'invalid contract' : 'The requested explanation.' }, finish_reason: 'stop' }] }),
+      { status: 200, headers: { 'content-type': 'application/json' } }) });
+  const unknownResult = await unknown.runConversation();
+  assert.equal(unknownResult.completionEvidence.taskStatus, 'unverified');
+  assert(!unknown.todoStore.list().some((item) => item.status === 'completed'), 'unavailable assessment cannot certify TODO completion');
+  assert.equal(unavailableCalls, 2, 'an unavailable contract must not trigger final reviews or repair retries');
+  assert(!unknownResult.events.some((event) => event.type === 'recovery'));
+  const reviewProfile = resolveOpenAiModelProfile('qwen3.8-27b', {}, { 'qwen3.8-27b': { generation: { reasoningEffort: 'xhigh' } } });
+  let reviewRequest;
+  const lowReview = await reviewCompletion({ contract, observations: [{ id: 'answer', kind: 'answer', text: 'Explanation.' }] }, {
+    runtime: { baseUrl: 'http://fixture.invalid/v1/chat/completions', model: reviewProfile.id }, profile: reviewProfile,
+    fetchImpl: async (_url, init) => {
+      reviewRequest = JSON.parse(init.body);
+      return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: JSON.stringify({ requirements: [{ id: 'r', status: 'satisfied', evidenceIds: ['answer'], reason: 'Answered.' }], claims: [] }) }, finish_reason: 'stop' }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+  });
+  assert.equal(lowReview.status, 'reviewed');
+  assert.equal(reviewRequest.reasoning_effort, 'low', 'the reviewer must use supported low effort instead of an unavailable thinking-disable route');
+  assert.equal(reviewProfile.generation.reasoningEffort, 'xhigh', 'review policy must not mutate ordinary generation settings');
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(() => reviewCompletion({ contract }, { ...unavailable.options, signal: controller.signal, fetchImpl: async () => { throw new Error('aborted'); } }));
+  console.log('SMOKE PASS: fixed contracts, mixed outcomes, read-only scope, failed execution, current evidence, unsupported claims, unavailable judge and cancellation');
+}
+main().catch((error) => { console.error('SMOKE FAIL:', error); process.exitCode = 1; });

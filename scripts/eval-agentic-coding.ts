@@ -47,10 +47,10 @@ async function evaluate(name, strategy, config, destination) {
   };
   const runtime = new PrivateAgentRuntime(options);
   const finalCandidates = [];
-  const validateFinal = runtime.actionFinalizationRecoveryInstruction.bind(runtime);
-  runtime.actionFinalizationRecoveryInstruction = finalText => {
-    const recovery = validateFinal(finalText);
-    finalCandidates.push({ finalText, recovery });
+  const validateFinal = runtime.completionRecoveryInstructions.bind(runtime);
+  runtime.completionRecoveryInstructions = async (step, finalText, usedToolCount) => {
+    const recovery = await validateFinal(step, finalText, usedToolCount);
+    finalCandidates.push({ finalText, recovery: recovery.artifactRecovery || recovery.workRecovery || '', assessment: runtime.completionEvidence });
     return recovery;
   };
   const buildInitial = runtime.buildInitialMessages.bind(runtime);
@@ -81,7 +81,7 @@ async function evaluate(name, strategy, config, destination) {
   if (fixture.grade) {
     const grader = path.join(dataRoot, 'hidden-grader.cjs');
     fs.writeFileSync(grader, `const assert = require('node:assert/strict'); const fs=require('node:fs');const root=${JSON.stringify(root)};\n(async()=>{${fixture.grade}})().catch(error=>{console.error(error);process.exitCode=1;});`);
-    const check = spawnSync(process.execPath, [grader], { encoding: 'utf8', windowsHide: true, timeout: 10000 });
+    const check = spawnSync(process.execPath, [grader], { encoding: 'utf8', windowsHide: true, timeout: name === 'cpp-contract' ? 30000 : 10000 });
     external = { passed: check.status === 0, exitCode: check.status, error: check.stderr.slice(0, 2000) };
   }
   const tools = events.filter(event => event.type === 'tool_result');
@@ -123,7 +123,7 @@ async function main() {
   const config = { runtime, profile: resolveOpenAiModelProfile(runtime.model, runtime.modelMeta, runtime.modelOverrides), maxTokens: report.maxTokens };
   report.generation = config.profile.generation;
   report.sourceHashes = Object.fromEntries(['src/agentic/runtime/privateAgentRuntime.js', 'src/agentic/patchApply.js', 'src/agentic/tools/delegateTool.js',
-    'src/agentic/openAiToolClient.js', 'src/agentic/fileWritePolicy.js']
+    'src/agentic/openAiToolClient.js', 'src/agentic/fileWritePolicy.js', 'src/agentic/runtime/verificationPolicy.js', 'src/agentic/runtime/executionEvidence.js']
     .map(file => [file, hash(fs.readFileSync(path.join(sourceRoot, file)))]));
   for (const strategy of selectedStrategies) for (const name of selected) {
     report.cases.push(await evaluate(name, strategy, config, path.join(output, `${strategy}-${name}.json`)));

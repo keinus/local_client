@@ -69,6 +69,11 @@ async function searchAgenticRag(options: any = {}, input: any = {}, ctx: any = {
       title: hit.title,
       summary: hit.excerpt || '',
       score: hit.score,
+      content_scope: 'retrieved_excerpt',
+      full_document_available: String(hit.source_uri || '').startsWith('wiki:'),
+      read_hint: String(hit.source_uri || '').startsWith('wiki:')
+        ? 'Use wiki_get_doc and follow nextOffset/contentHash to read the full approved document.'
+        : 'MCP search evidence may be partial. Use an available MCP read tool; do not claim full-source coverage from this excerpt.',
       body: String(hit.retrieval_text || hit.text || ''),
       matched_chunks: hit.matched_chunks || []
     }))

@@ -3446,6 +3446,36 @@ function listWikiDocs(dataRoot, filter: any = {}, config = {}) {
   });
 }
 
+// Keyset enumeration is independent of search ranking and its top-K limit.
+// Hydrate freshness before counting a row: linked sources can invalidate Wiki text.
+function listWikiEvidencePage(dataRoot, input: any = {}, config = {}) {
+  return withDb(dataRoot, config, (db) => {
+    const prefix = String(input.pathPrefix || 'wiki/');
+    const limit = Math.max(1, Math.min(50, Number(input.limit || 25)));
+    let after = String(input.afterPath || '');
+    const approved = [];
+    const query = db.prepare(`SELECT ${WIKI_LIST_DOCS_METADATA_COLUMNS} FROM wiki_docs
+      WHERE layer = 'wiki' AND status IN ('active', 'stale') AND path > @after
+        AND substr(path, 1, length(@prefix)) = @prefix
+      ORDER BY path ASC LIMIT 100`);
+    while (approved.length <= limit) {
+      const rows = query.all({ after, prefix });
+      if (!rows.length) break;
+      for (const doc of attachSourceLinkSummaries(db, rows.map(rowToDoc))) {
+        if (doc.status === 'active' && doc.freshness_status === 'current' && doc.path.endsWith('.md')) approved.push(doc);
+        if (approved.length > limit) break;
+      }
+      after = rows.at(-1).path;
+      if (rows.length < 100) break;
+    }
+    const hasMore = approved.length > limit;
+    const documents = approved.slice(0, limit).map(doc => ({ path: doc.path, title: doc.title,
+      revision: doc.revision, summary: String(doc.summary || '').slice(0, 500), source_uri: `wiki:${doc.path}` }));
+    return { documents, pagination: { returned: documents.length, hasMore,
+      nextAfterPath: hasMore ? documents.at(-1).path : null }, pathPrefix: prefix, consistency: 'live_keyset' };
+  });
+}
+
 function getWikiDoc(dataRoot, idOrPath, config: any = {}) {
   return withDb(dataRoot, config, (db) => {
     const doc = attachSourceLinkSummary(db, rowToDoc(getDocById(db, idOrPath)));
@@ -8311,6 +8341,7 @@ module.exports = {
   deleteWikiFolder,
   importMarkdownFolder,
   listWikiDocs,
+  listWikiEvidencePage,
   getWikiDoc,
   addRawSource,
   replaceRawSource,

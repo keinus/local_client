@@ -13,6 +13,7 @@ const { PrivateAgentRuntime } = require('../src/agentic/runtime/privateAgentRunt
 const { AgenticSessionManager } = require('../src/agentic/runtime/sessionManager');
 const { resolveOpenAiModelProfile } = require('../src/openAiModelProfile');
 const { postAgenticSse } = require('./agentic-smoke-http');
+const { completionProtocolReply } = require('./fixtures/agentic-completion');
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -88,6 +89,11 @@ async function startUpstream() {
   const ackAttempts = new Map();
   const server = http.createServer(async (req, res) => {
     const body: any = await readJson(req);
+    const completionReply = completionProtocolReply(body, (input) => [{ kind: input.actualUserRequest === '프로젝트 설정을 고쳐 적용해줘. command execution recovery' ? 'change' : 'answer' }]);
+    if (completionReply) {
+      writeStreamTextCompletion(res, body.model, completionReply);
+      return;
+    }
     calls.push(body);
     const messages = Array.isArray(body.messages) ? body.messages : [];
     const messageText = messages.map((message) => String(message?.content || '')).join('\n');
@@ -248,7 +254,7 @@ async function startUpstream() {
         writeStreamTextCompletion(res, body.model || 'smoke-model', '설정 변경을 실제 파일에 적용하고 검증했습니다.');
         return;
       }
-      if (messageText.includes('no successful substantive tool result')) {
+      if (messageText.includes('Do not finalize yet')) {
         writeStreamToolCall(res, body.model || 'smoke-model', 'call_command_execution_write', 'write_file', {
           path: 'command-execution.txt',
           content: 'applied by agentic runtime\n'
@@ -829,8 +835,8 @@ async function main() {
     const commandExecutionOut = await commandExecutionRuntime.runConversation();
     assert(commandExecutionOut.finalText.includes('실제 파일에 적용'), 'command execution recovery final mismatch');
     assert(
-      commandExecutionEvents.some((event) => event.type === 'recovery' && event.output?.reason === 'action_not_executed'),
-      'prose-only completion claim should trigger action_not_executed recovery'
+      commandExecutionEvents.some((event) => event.type === 'recovery' && event.output?.reason === 'insufficient_work_coverage'),
+      'prose-only completion claim should trigger an unmet requirement recovery'
     );
     assert(
       commandExecutionEvents.some((event) => event.type === 'tool_result' && event.tool === 'write_file' && event.output?.ok === true),
@@ -1143,9 +1149,10 @@ async function main() {
     let lastStepCalls = 0;
     const lastStepRuntime = new PrivateAgentRuntime({
       runtime: { baseUrl: 'http://last-step.invalid/v1/chat/completions', model: 'smoke-model' },
-      fetchImpl: async () => {
-        lastStepCalls += 1;
-        const content = lastStepCalls === 1 ? '' : 'last-step recovered final';
+      fetchImpl: async (_url, init) => {
+        const completionReply = completionProtocolReply(JSON.parse(init.body));
+        if (!completionReply) lastStepCalls += 1;
+        const content = completionReply || (lastStepCalls === 1 ? '' : 'last-step recovered final');
         return new Response(JSON.stringify({
           choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }]
         }), { status: 200, headers: { 'Content-Type': 'application/json' } });

@@ -58,6 +58,12 @@ async function startLongFormUpstream() {
   const calls = [];
   const server = http.createServer(async (req, res) => {
     const body: any = await readJson(req);
+    const completionReply = require('./fixtures/agentic-completion').completionProtocolReply(body);
+    if (completionReply) {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(completion(completionReply)));
+      return;
+    }
     calls.push(body);
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
     if (Array.isArray(body.tools) && body.tools.length) {

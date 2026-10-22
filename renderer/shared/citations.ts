@@ -35,6 +35,7 @@ function wikiPathFromCitation(citation) {
 
 function buildRagCitationMap(trace, markdown) {
   const rows = Array.isArray(trace?.included_hits) ? trace.included_hits : [];
+  if (!rows.length) return {};
   const usedIds = usedRagCitationIds(markdown);
   const out = {};
   for (const row of rows) {

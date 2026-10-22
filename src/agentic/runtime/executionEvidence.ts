@@ -1,7 +1,8 @@
 const fs = require('node:fs');
 const crypto = require('node:crypto');
+const path = require('node:path');
 const { assertPathAllowed } = require('../toolGuards');
-const { verificationCommandInfo } = require('./verificationPolicy');
+const { verificationCommandInfo, verificationDiagnostics, isNativeCodePath, nativeVerificationGuidance, nativeBuildOutputPath, nativeExecutionTarget } = require('./verificationPolicy');
 const { observeWorkspaceFiles, workspaceObservationChanges } = require('./workspaceObservation');
 
 function stableValue(value) {
@@ -26,6 +27,7 @@ function createExecutionEvidenceTracker(workspace: any = {}) {
   const tracked = new Map();
   const baselines = new Map();
   const processes = new Map();
+  const nativeExecutables = new Map();
   const processObservations = new Map();
   const observations = new WeakMap();
   let revision = 0;
@@ -89,7 +91,7 @@ function createExecutionEvidenceTracker(workspace: any = {}) {
       }
       return matching;
     },
-    invalidate(previous = 0) { revision = Math.max(revision, previous) + 1; tracked.clear(); baselines.clear(); processes.clear(); processObservations.clear(); },
+    invalidate(previous = 0) { revision = Math.max(revision, previous) + 1; tracked.clear(); baselines.clear(); processes.clear(); processObservations.clear(); nativeExecutables.clear(); },
     stateFor(call) {
       refresh();
       const file = ['read_file', 'write_file', 'patch', 'patch_file'].includes(call.name) ? call.arguments?.path : null;
@@ -148,6 +150,8 @@ function createExecutionEvidenceTracker(workspace: any = {}) {
         resultDigest: resultDigest(call.name, output)
       };
       if (coverage) evidence.workspaceObservation = coverage;
+      const nativeChanges = [...changed].filter(isNativeCodePath);
+      if (nativeChanges.length) evidence.verificationGuidance = nativeVerificationGuidance(nativeChanges);
       evidence.childChecks = children.flatMap((child) => {
         const childEvidence = child.completionEvidence;
         const digests = childEvidence.fileDigests || [];
@@ -173,10 +177,29 @@ function createExecutionEvidenceTracker(workspace: any = {}) {
         command: String(value.command || call.arguments?.command || ''),
         cwd: String(value.cwd || call.arguments?.workdir || root),
         exitCode,
-        completed: !value.timedOut && !value.aborted && !value.cancelled,
+        completed: !value.timedOut && !value.aborted && !value.cancelled && !value.signal,
         workspaceRevision: revision
       };
-      if (evidence.verification) Object.assign(evidence.verification, verificationCommandInfo(evidence.verification.command));
+      if (evidence.verification) {
+        Object.assign(evidence.verification, verificationCommandInfo(evidence.verification.command));
+        const check = evidence.verification;
+        const outputPath = nativeBuildOutputPath(check.command);
+        if (outputPath && check.completed && check.exitCode === 0) {
+          const built = snapshot(path.resolve(check.cwd, outputPath));
+          if (built?.digest) nativeExecutables.set(built.path, { ...built, command: check.command, workspaceRevision: check.workspaceRevision });
+          if (nativeExecutables.size > 32) nativeExecutables.delete(nativeExecutables.keys().next().value);
+        }
+        const executable = nativeExecutionTarget(check.command);
+        const current = executable ? snapshot(path.resolve(check.cwd, executable)) : null;
+        const built = current && nativeExecutables.get(current.path);
+        if (!check.accepted && built && current.digest === built.digest) {
+          Object.assign(check, { accepted: true, kind: 'native-execution', buildCommand: built.command, workspaceRevision: built.workspaceRevision });
+          delete check.reason;
+        }
+        if (evidence.verification.accepted && evidence.verification.exitCode !== 0) {
+          evidence.verification.diagnostics = verificationDiagnostics(process || value);
+        }
+      }
       return evidence;
     }
   };

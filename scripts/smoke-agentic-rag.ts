@@ -75,6 +75,7 @@ async function startAgenticRagUpstream() {
   const disconnects = [];
   const server = http.createServer(async (req, res) => {
     const body: any = await readJson(req);
+    if (require('./fixtures/agentic-completion').respondCompletionProtocol(res, body)) return;
     calls.push(body);
     assert(body.model === 'selected-agentic-model', `agentic request used unexpected model ${body.model}`);
     const messages = Array.isArray(body.messages) ? body.messages : [];

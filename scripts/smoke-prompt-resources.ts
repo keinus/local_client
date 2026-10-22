@@ -38,6 +38,8 @@ function main() {
     'wiki/edit-page.system.md',
     'wiki/edit-page.user.md',
     'agentic/loop.system.md',
+    'agentic/completion-review.system.md',
+    'agentic/completion-contract.system.md',
     'agentic/qwen-agentic.system.md',
     'agentic/qwen-tool-call.system.md',
     'agentic/qwen-tool-result.user.md',

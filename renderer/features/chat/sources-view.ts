@@ -1,5 +1,6 @@
 const { esc, escAttr } = require('../../shared/format');
 const { buildRagCitationMap } = require('../../shared/citations');
+const sourceGroupCache = new WeakMap();
 
 // Citation IDs are local to each answer, so never resolve a source by D1 alone.
 function conversationSourceGroups(messages, messageRagTrace, messageKey) {
@@ -7,16 +8,32 @@ function conversationSourceGroups(messages, messageRagTrace, messageKey) {
   return messages.flatMap((message, index) => {
     if (message?.role !== 'assistant') return [];
     answerNumber += 1;
-    const citations = Object.values(buildRagCitationMap(messageRagTrace(message), message.content));
     const trace = messageRagTrace(message);
     const audit = message.metadata_json?.citation_audit || message.metadata?.citation_audit || message.citation_audit;
+    if (!trace && !audit) return [];
+    const key = messageKey(message, index);
+    const cached = sourceGroupCache.get(message);
+    if (cached && cached.content === message.content && cached.trace === trace && cached.audit === audit &&
+      cached.group.messageKey === key && cached.group.answerNumber === answerNumber) return [cached.group];
+    const citations = Object.values(buildRagCitationMap(trace, message.content));
+    if (cached && cached.trace === trace && cached.audit === audit && cached.group.messageKey === key &&
+      cached.group.answerNumber === answerNumber && cached.group.citations.length === citations.length &&
+      citations.every((citation, i) => citation.citation_id === cached.group.citations[i].citation_id)) {
+      cached.content = message.content;
+      return [cached.group];
+    }
     const diagnostics = trace || audit ? { ...(trace ? { search: trace } : {}), ...(audit ? { citations: audit } : {}) } : null;
-    return citations.length || diagnostics ? [{ messageKey: messageKey(message, index), citations, diagnostics, answerNumber }] : [];
+    const group = { messageKey: key, citations, diagnostics, answerNumber };
+    sourceGroupCache.set(message, { content: message.content, trace, audit, group });
+    return [group];
   });
 }
 
 function createChatSourcesView() {
-  let signature = '';
+  let signatures = [];
+  const groupSignatures = new WeakMap();
+  let previousGroups = [];
+  let previousPanel = null;
 
   function render(groups) {
     const panel = document.getElementById('workspaceSourcesPanel');
@@ -24,9 +41,17 @@ function createChatSourcesView() {
     const label = document.getElementById('workspaceSourcesCount');
     if (label) label.textContent = String(count);
     if (!panel) return;
-    const nextSignature = JSON.stringify(groups);
-    if (signature === nextSignature && panel.childElementCount) return;
-    signature = nextSignature;
+    const samePanel = panel === previousPanel;
+    if (samePanel && panel.childElementCount && groups.length === previousGroups.length &&
+      groups.every((group, index) => group === previousGroups[index])) return;
+    previousGroups = groups;
+    previousPanel = panel;
+    const nextSignatures = groups.map((group) => {
+      if (!groupSignatures.has(group)) groupSignatures.set(group, JSON.stringify(group));
+      return groupSignatures.get(group);
+    });
+    if (samePanel && signatures.length === nextSignatures.length && signatures.every((value, index) => value === nextSignatures[index]) && panel.childElementCount) return;
+    signatures = nextSignatures;
     panel.innerHTML = groups.length ? `
       <div class="workspace-sources-content">
         <h3>대화에 사용된 출처</h3>

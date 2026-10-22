@@ -64,8 +64,10 @@ async function assertEofWriteRecovery(dataRoot, workspace, scenario, eofError) {
         modelMeta: { provider: 'vllm' }
       },
       fetchImpl: async (_url, init: any = {}) => {
-        calls += 1;
         const body = JSON.parse(String(init.body || '{}'));
+        const completionReply = require('./fixtures/agentic-completion').completionProtocolReply(body);
+        if (completionReply) return streamResponse(completionReply);
+        calls += 1;
         assert(body.stream === true && body.tools?.some((tool) => tool.function?.name === 'write_file'), 'EOF retry must retain streaming native file tools');
         if (calls === 1 || scenario === 'bounded') {
           assert(!fs.existsSync(target), 'incomplete tool arguments must never write a file');
@@ -182,6 +184,8 @@ async function main() {
       },
       fetchImpl: async (_url, init: any = {}) => {
         const body = JSON.parse(String(init.body || '{}'));
+        const completionReply = require('./fixtures/agentic-completion').completionProtocolReply(body);
+        if (completionReply) return streamResponse(completionReply);
         requestBodies.push(body);
         const retryContinuation = (Array.isArray(body.messages) ? body.messages : [])
           .some((message) => String(message?.content || '').includes('[Agentic runtime recovery]'));
@@ -296,7 +300,7 @@ async function main() {
       boundedManager.clear();
     }
     assert(boundedError?.code === 'ECONNRESET', `bounded retry should return the original error: ${boundedError?.code}`);
-    assert(boundedCalls === 3, `bounded retry should stop after initial call plus 2 retries, got ${boundedCalls}`);
+    assert(boundedCalls === 4, `expected one failed contract call, initial answer call and 2 retries, got ${boundedCalls}`);
     assert(
       boundedEvents.filter((event) => event.type === 'runtime_retry').length === 2,
       'bounded retry should emit exactly two runtime_retry events'
