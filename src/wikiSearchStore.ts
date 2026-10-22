@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const { performance } = require('node:perf_hooks');
 const { MAX_PAGINATED_RAG_DOCS } = require('./ragOptions');
 const { prepareWikiLexicalQuery } = require('./wikiSearchQuery');
+const { createQueryEmbeddingCache } = require('./queryEmbeddingCache');
 const {
   embedTexts,
   isWikiEmbeddingEnabled
@@ -35,6 +36,7 @@ let cachedLanceModule: any = null;
 const connectionCache = new Map();
 const tableCache = new Map();
 const manifestCache = new Map();
+const queryEmbeddingCache = createQueryEmbeddingCache();
 
 function asObject(value): any {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
@@ -1367,7 +1369,9 @@ async function searchWikiLanceHybrid(dataRoot, input: any = {}, config: any = {}
         const embeddingStartedAt = performance.now();
         let vector;
         try {
-          [vector] = await embedTexts([queryText], cfg, { inputType: 'query', signal });
+          const embedded = await queryEmbeddingCache.get(dataRoot, queryText, cfg, { signal, generation: manifest.generation });
+          vector = embedded.vector;
+          timings.embedding_cache_hit = Number(embedded.cacheHit);
           queryVector = vector;
         } finally {
           timings.embedding_ms = performance.now() - embeddingStartedAt;
@@ -1693,6 +1697,7 @@ async function optimizeWikiSearchIndex(dataRoot, config: any = {}, options: any 
 }
 
 async function closeWikiSearchDbs(dataRoot = null) {
+  queryEmbeddingCache.clear(dataRoot);
   const rootKey = dataRoot ? wikiSearchDirKey(dataRoot) : '';
   let closedTables = 0;
   let closedDbs = 0;

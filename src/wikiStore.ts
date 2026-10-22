@@ -46,6 +46,7 @@ const DEFAULT_WIKI_CONFIG = Object.freeze({
   bm25Limit: 40,
   searchRankingMode: 'vector_first',
   denseTopK: 20,
+  denseLexicalWeight: 0.01,
   bm25AppendTopN: 2,
   bm25MinAppend: 0,
   graphAppendTopN: 3,

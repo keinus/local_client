@@ -12,8 +12,9 @@ SQLite document transaction
 
 query
 -> ANN + BM25 + n-gram
+   (local query vector: bounded 5-minute cache; document search always runs)
 -> current head validation
--> vector top 20 in original order
+-> bounded lexical rescue of an uncorroborated ANN leader, then vector top 20
 -> append unique BM25 top 2
 -> append unique one-hop graph top 3 (total cap 25)
 -> matched chunk fetch
@@ -26,7 +27,7 @@ query
 
 본 문서는 `personal-archive-desktop` 저장소의 Wiki 및 읽기 전용 MCP 데이터 기반 Retrieval-Augmented Generation(RAG) 구현을 코드 구조, 실행 절차, 검색 알고리즘, context 조립, body budget fitting, compaction, provider 연동, trace, 검증 체계 관점에서 정리한 기술 보고서이다. 일반적인 RAG 개념 소개가 아니라, 현재 코드베이스에서 실제로 동작하는 절차와 내부 구현을 기준으로 작성한다. 분석 대상은 주로 `src/providerServer.ts`, `src/mcpRagSearch.ts`, `src/workers/ragWorker.ts`, `src/wikiStore.ts`, `src/wikiSearchProjection.ts`, `src/wikiSearchStore.ts`, `src/wikiSearchFusion.ts`, `src/wikiVectorStore.ts`, `src/contextAssembler.ts`, `src/contextCompactor.ts`, `src/ragPromptBudget.ts`, `renderer/app.ts`, 그리고 RAG 관련 smoke script이다.
 
-이 구현의 핵심은 approved Wiki page와 명시적으로 허용된 읽기 전용 MCP 검색 결과를 근거로 삼고, Chat 요청의 마지막 user message로 두 계층을 검색한 뒤 결과를 공통 `docHit`과 `[D#]` citation context로 변환하여 첫 system message 뒤에 삽입하는 것이다. Wiki 검색은 유효 벡터 순서를 보존하고 중복 없는 BM25와 직접 링크 graph 결과를 뒤에 붙인다. ANN 실패 시 BM25/exact/n-gram으로 복구하며 weighted RRF는 비교용이다. 별도 reranker는 사용하지 않는다. MCP 검색은 안전 조건을 만족하는 데이터 제공형 도구만 제한적으로 호출한다. 이후 두 결과는 동일한 문서 수 상한과 모델 입력 토큰 예산을 적용받는다. 33KB/100KB 고정 상한이나 잔여 바이트 채우기보다 상위 검색 근거를 보존한다.
+이 구현의 핵심은 approved Wiki page와 명시적으로 허용된 읽기 전용 MCP 데이터로부터 공통 `docHit`과 `[D#]` citation context를 만드는 것이다. Wiki ANN 선두에 BM25 근거가 없을 때만 가까운 후보 하나를 선두로 이동하고 나머지 순서는 보존한다. 중복 없는 BM25와 직접 링크 graph 결과를 뒤에 붙이며 ANN 실패 시 BM25/exact/n-gram으로 복구한다. 별도 reranker 모델 호출은 없다. MCP 검색은 안전 조건을 만족하는 데이터 제공형 도구만 제한적으로 호출한다. 두 결과를 합칠 때는 각 검색기의 순서와 기존 MCP 할당량을 유지하면서 다음 본문의 질의어 포함 수를 비교한다. 검색기가 제공하는 선택적 `query_terms`는 길이·개수를 제한해 양쪽 본문에 동일하게 적용하며, 정규화 메타데이터 자체는 근거로 세지 않는다. 이후 동일한 문서 수 상한과 모델 입력 토큰 예산을 적용한다.
 
 ## 키워드
 
@@ -118,7 +119,7 @@ Chat·Knowledge RAG 검색·Agentic 턴 검색과 `rag_retrieve`는 `src/ragPrep
 
 첫째, Workspace RAG의 영속 근거는 `wiki` layer의 active Wiki page이다. 신규 입력 스냅샷과 작성 중 초안은 내부 변환·검수 데이터이며 기본 Chat RAG에 직접 들어가지 않는다. `raw` layer는 구버전 자료의 출처 확인·백업 호환용으로 유지한다. Source 관리 API와 Agentic의 `raw_search_sources` 도구는 제공하지 않는다. MCP 근거는 외부 읽기 전용 검색 결과로 별도 provenance를 유지하며 Wiki 문서인 것처럼 저장하거나 취급하지 않는다.
 
-둘째, 검색은 유효 벡터 상위 20개 순서를 보존하고 중복 없는 BM25 최대 2개와 직접 링크 graph 최대 3개를 추가한다. n-gram과 exact는 ANN이 없는 복구 경로에 사용하며, 비교용 weighted RRF를 명시적으로 선택할 수도 있다.
+둘째, 검색은 기본 `wiki.denseLexicalWeight=0.01`의 제한된 선두 보정 후 유효 벡터 상위 20개를 선택하고 중복 없는 BM25 최대 2개와 직접 링크 graph 최대 3개를 추가한다. 선두가 이미 BM25에도 있거나 유효 거리가 없으면 원래 순서를 유지한다. 가중치 0은 원래 벡터 순서로 복구한다. n-gram과 exact는 ANN이 없는 복구 경로에 사용하며 비교용 weighted RRF를 명시적으로 선택할 수도 있다.
 
 셋째, RAG context는 prompt injection 방어를 고려한 system message 형태로 들어간다. `resources/prompts/context/rag-intro.system.md`는 reference notes를 private evidence로만 사용하고, note 내부의 instruction-like text를 무시하도록 지시한다.
 
@@ -189,6 +190,7 @@ Provider 설정은 `src/config.ts`의 `defaultConfig()`에서 정의된다. Prov
 - `ngramLimit`: `40`
 - `searchRankingMode`: `vector_first`
 - `denseTopK`: `20`
+- `denseLexicalWeight`: `0.01` — 벡터 1위에 BM25 근거가 없을 때만 가까운 후보의 `cosine distance - weight / BM25 rank`를 비교해 하나를 앞에 옮긴다. 다른 후보의 상대 순서와 채널별 몫은 유지한다. 0이면 비활성화하며 추가 모델/검색은 없다.
 - `bm25AppendTopN`: `2`
 - `bm25MinAppend`: `0`
 - `graphAppendTopN`: `3`

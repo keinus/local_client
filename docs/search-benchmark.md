@@ -2,6 +2,14 @@
 
 이 검증은 노트북에서 사용할 근거를 빠르고 정확하게 반환하는지 평가한다. 생성 코드의 정확도나 정적 분석기의 취약점 탐지율을 측정하는 시험은 아니다. 벤치 자체는 런타임 검색 알고리즘이나 timeout 설정을 저장하지 않는다. 검색 코드 변경 전후를 같은 정답과 gate로 비교한다.
 
+## 일반 Wiki RAG 순위 평가
+
+`npm.cmd run benchmark:rag-generalization -- --runs 3 --output output/rag-generalization.json`은 고정 96문서·192질의를 실제 로컬 임베딩과 최종 문맥 조립으로 평가한다. 매 회 질의 순서를 고정 seed로 섞고 **각 회마다** 기존 품질 gate, 검색 p95 200ms, 부분 결과 0, 검색+조립의 개별 최대 2초를 검사한다. `--dense-lexical-weight 0`으로 기존 벡터 순서와 비교할 수 있으며 저장 설정은 바꾸지 않는다. 반복 표본은 독립 질의 수가 아니다. 후보 순위/거리·단계별 시간·소스 해시를 보고서에 남긴다.
+
+질의 벡터 캐시가 켜진 실행은 각 행의 `queryEmbeddingCacheHit`와 첫 회/후속 회를 나누어 읽는다. `--disable-query-cache`는 동일 구현에서 캐시를 끄는 비교 옵션이다. 캐시 hit여도 ANN·BM25·graph·revision 확인·본문 읽기·문맥 조립은 실행한다. `timings.embedding_cache_hit`와 RAG trace의 `search_embedding_cache_hit`는 시간이 아닌 0/1 카운터다. 캐시 재사용 수치를 첫 질의 지연으로 표현하지 않는다.
+
+별도 400문서 평가셋의 기존 품질 floor는 `benchmark-wiki-search-fusion.js --mode semantic-first-locked`로 확인한다. 일반 평가셋 한 종류의 개선으로 다른 평가셋의 nDCG·언어별 기준 실패를 덮지 않는다. 두 실행은 합성 Wiki이며 실제 MCP 검색과 제품 HTTP/UI 지연은 아래 runtime 평가와 구분한다.
+
 ## 측정 경계
 
 | 실행 | 포함 | 제외 |
@@ -59,6 +67,14 @@ Wiki만 검사할 때는 해당 Wiki corpus의 경로와 정답 본문을 담은
 ## 표본과 판정
 
 개발 MCP 소스를 비교할 때 runtime 명령에 `--mcp-package-root D:/study/private-agent-airgap-mcp`를 추가하면 해당 실행에만 cwd/PYTHONPATH를 덮어쓴다. 설정 파일이나 설치 패키지는 변경하지 않으며 보고서에 override 경로를 남긴다. 판정 코드와 24문항은 그대로 사용한다. 추가 `coding-search-transfer-v1.json`은 별도 집계하고, 구현 후 작성한 전이 사례이므로 blind holdout이라고 해석하지 않는다. 실제 비교 결과는 [2026-09-05 보고서](search-benchmark-20260905.md)에 기록한다.
+
+2026-10-22 사용자 승인에 따라 `scripts/fixtures/coding-current-editions.json`에 원본 v1/v2를 합친 48문항의 현재 판본 평가를 추가했다. 질의·기존 본문 조건·품질/시간 gate는 유지한다. Java 기본 SE 21 두 문항과 명시적 Python 3.13 네 문항의 정답 경로만 현재 corpus로 옮기고, 이 여섯 문항에는 전달 본문의 판본 표시 조건을 **추가**했다. 파일에 원본 SHA-256 및 여섯 변경 내역을 기록한다. 원본 평가는 독립 실행하여 실패를 보존하며 이 추가 평가로 원본 결과를 덮어쓰지 않는다. 두 세트는 알려진 개발/회귀 문항이며 독립적인 blind holdout이 아니다.
+
+최종 수치, 시행착오, 적용 범위와 재현 자료는 [2026-10-22 RAG 품질·시간 보고서](rag-search-quality-2026-10-22.md)에 기록했다.
+
+```powershell
+node build/scripts/run-electron-node.js build/scripts/benchmark-wiki-search-runtime.js --data-root node_modules/electron/dist/data --cases scripts/fixtures/coding-current-editions.json --mode rag --warm-runs 5 --mcp-package-root D:/study/private-agent-airgap-mcp --output output/coding-current-editions-rag.json
+```
 
 - 고정된 coding-search-v1은 12개 주제의 한국어/영어 쌍 24개다. Java, C/C++, MISRA 판본/규칙 번호, 안전한 코딩 및 검사기 근거 문서를 포함한다.
 - 기본 warm 5회 = 120개 표본. 첫 노출 pass는 별도 기록하고 반복 질의 순서는 고정 seed로 섞는다. 120회가 120개 독립 질의라는 뜻은 아니다.

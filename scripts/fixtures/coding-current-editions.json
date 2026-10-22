@@ -1,0 +1,828 @@
+{
+  "version": "coding-current-editions-v1",
+  "description": "Original v1/v2 questions and body patterns retained. Six edition paths updated to current Java SE21/default and explicit Python 3.13 corpus; those cases additionally require the delivered version prefix. Original fixtures remain independent historical evaluations. Known development corpus, not blind holdout.",
+  "sources": [
+    {
+      "file": "coding-search-cases.json",
+      "sha256": "66ac7dff02ea1921e8c4c55bbd28072ca86ce67aef15ffda0cb7acd066efa61a"
+    },
+    {
+      "file": "coding-languages-v2.json",
+      "sha256": "0a3df62c65fea0849280bef8781f9a67a0047f4e3d7f7fa0a5f362eebe84f5be"
+    }
+  ],
+  "adjustments": [
+    {
+      "case_id": "v1-java-resources-en",
+      "previous_path": "sources/java-language-spec/jls-14.md",
+      "current_path": "sources/java-language-spec-21/jls-14.md",
+      "required_version": "Java SE 21"
+    },
+    {
+      "case_id": "v1-java-resources-ko",
+      "previous_path": "sources/java-language-spec/jls-14.md",
+      "current_path": "sources/java-language-spec-21/jls-14.md",
+      "required_version": "Java SE 21"
+    },
+    {
+      "case_id": "v2-py-tasks-en",
+      "previous_path": "sources/python-docs/stdlib/library/asyncio-task.md",
+      "current_path": "sources/python-docs-3.13/stdlib/asyncio-task.md",
+      "required_version": "3.13.15"
+    },
+    {
+      "case_id": "v2-py-tasks-ko",
+      "previous_path": "sources/python-docs/stdlib/library/asyncio-task.md",
+      "current_path": "sources/python-docs-3.13/stdlib/asyncio-task.md",
+      "required_version": "3.13.15"
+    },
+    {
+      "case_id": "v2-py-shell-en",
+      "previous_path": "sources/python-docs/stdlib/library/subprocess.md",
+      "current_path": "sources/python-docs-3.13/stdlib/subprocess.md",
+      "required_version": "3.13.15"
+    },
+    {
+      "case_id": "v2-py-shell-ko",
+      "previous_path": "sources/python-docs/stdlib/library/subprocess.md",
+      "current_path": "sources/python-docs-3.13/stdlib/subprocess.md",
+      "required_version": "3.13.15"
+    }
+  ],
+  "cases": [
+    {
+      "id": "v1-java-resources-en",
+      "pair_id": "v1-java-resources",
+      "language": "en",
+      "area": "java",
+      "query": "Java try-with-resources suppressed exception",
+      "expected": [
+        {
+          "path": "sources/java-language-spec-21/jls-14.md",
+          "content_patterns": [
+            "try.?-with-resources",
+            "suppressed",
+            "\\[Documentation version: Java SE 21\\]"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v1-java-resources-ko",
+      "pair_id": "v1-java-resources",
+      "language": "ko",
+      "area": "java",
+      "query": "Java 리소스 누수 try-with-resources 예외 처리",
+      "expected": [
+        {
+          "path": "sources/java-language-spec-21/jls-14.md",
+          "content_patterns": [
+            "try.?-with-resources",
+            "suppressed",
+            "\\[Documentation version: Java SE 21\\]"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v1-java-close-en",
+      "pair_id": "v1-java-close",
+      "language": "en",
+      "area": "java",
+      "query": "Java AutoCloseable close resources exception",
+      "expected": [
+        {
+          "path": "sources/java-javadoc/api/java.base/java/lang/AutoCloseable.md",
+          "content_patterns": [
+            "close",
+            "resources"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v1-java-close-ko",
+      "pair_id": "v1-java-close",
+      "language": "ko",
+      "area": "java",
+      "query": "Java AutoCloseable 자원 해제 close 예외",
+      "expected": [
+        {
+          "path": "sources/java-javadoc/api/java.base/java/lang/AutoCloseable.md",
+          "content_patterns": [
+            "close",
+            "resources"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v1-java-sql-en",
+      "pair_id": "v1-java-sql",
+      "language": "en",
+      "area": "java-security",
+      "query": "Java PreparedStatement bind SQL parameter setString",
+      "expected": [
+        {
+          "path": "sources/java-javadoc/api/java.sql/java/sql/PreparedStatement.md",
+          "content_patterns": [
+            "parameter",
+            "setString|setInt|setObject"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v1-java-sql-ko",
+      "pair_id": "v1-java-sql",
+      "language": "ko",
+      "area": "java-security",
+      "query": "Java SQL 삽입 방지 PreparedStatement 파라미터 바인딩",
+      "expected": [
+        {
+          "path": "sources/java-javadoc/api/java.sql/java/sql/PreparedStatement.md",
+          "content_patterns": [
+            "parameter",
+            "setString|setInt|setObject"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v1-cpp-vector-en",
+      "pair_id": "v1-cpp-vector",
+      "language": "en",
+      "area": "cpp",
+      "query": "C++ std::vector iterator invalidation reserve",
+      "expected": [
+        {
+          "path": "sources/cppreference/cpp/stdlib/container/vector.md",
+          "content_patterns": [
+            "iterator invalidation",
+            "reserve"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v1-cpp-vector-ko",
+      "pair_id": "v1-cpp-vector",
+      "language": "ko",
+      "area": "cpp",
+      "query": "C++ 벡터 재할당 반복자 무효화",
+      "expected": [
+        {
+          "path": "sources/cppreference/cpp/stdlib/container/vector.md",
+          "content_patterns": [
+            "iterator invalidation",
+            "reserve"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v1-cpp-ownership-en",
+      "pair_id": "v1-cpp-ownership",
+      "language": "en",
+      "area": "cpp-security",
+      "query": "C++ unique_ptr ownership deleter destruction",
+      "expected": [
+        {
+          "path": "sources/cppreference/cpp/stdlib/memory/unique_ptr.md",
+          "content_patterns": [
+            "disposed|destroy",
+            "deleter"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v1-cpp-ownership-ko",
+      "pair_id": "v1-cpp-ownership",
+      "language": "ko",
+      "area": "cpp-security",
+      "query": "C++ unique_ptr 소유권 소멸자 메모리 해제",
+      "expected": [
+        {
+          "path": "sources/cppreference/cpp/stdlib/memory/unique_ptr.md",
+          "content_patterns": [
+            "disposed|destroy",
+            "deleter"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v1-cpp-lifetime-en",
+      "pair_id": "v1-cpp-lifetime",
+      "language": "en",
+      "area": "cpp-security",
+      "query": "C++ access outside lifetime undefined behavior",
+      "expected": [
+        {
+          "path": "sources/cppreference/cpp/language/language/lifetime.md",
+          "content_patterns": [
+            "lifetime",
+            "undefined"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v1-cpp-lifetime-ko",
+      "pair_id": "v1-cpp-lifetime",
+      "language": "ko",
+      "area": "cpp-security",
+      "query": "C++ 객체 수명 종료 이후 접근 정의되지 않은 동작",
+      "expected": [
+        {
+          "path": "sources/cppreference/cpp/language/language/lifetime.md",
+          "content_patterns": [
+            "lifetime",
+            "undefined"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v1-c-memcpy-en",
+      "pair_id": "v1-c-memcpy",
+      "language": "en",
+      "area": "c-security",
+      "query": "C memcpy overlapping objects undefined behavior",
+      "expected": [
+        {
+          "path": "sources/cppreference/c/stdlib/string/byte/memcpy.md",
+          "content_patterns": [
+            "overlap",
+            "undefined"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v1-c-memcpy-ko",
+      "pair_id": "v1-c-memcpy",
+      "language": "ko",
+      "area": "c-security",
+      "query": "C memcpy 메모리 영역 겹침 정의되지 않은 동작",
+      "expected": [
+        {
+          "path": "sources/cppreference/c/stdlib/string/byte/memcpy.md",
+          "content_patterns": [
+            "overlap",
+            "undefined"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v1-c-memmove-en",
+      "pair_id": "v1-c-memmove",
+      "language": "en",
+      "area": "c-security",
+      "query": "C memmove overlapping memory temporary array",
+      "expected": [
+        {
+          "path": "sources/cppreference/c/stdlib/string/byte/memmove.md",
+          "content_patterns": [
+            "overlap",
+            "temporary"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v1-c-memmove-ko",
+      "pair_id": "v1-c-memmove",
+      "language": "ko",
+      "area": "c-security",
+      "query": "C memmove 메모리 영역 겹침 임시 배열",
+      "expected": [
+        {
+          "path": "sources/cppreference/c/stdlib/string/byte/memmove.md",
+          "content_patterns": [
+            "overlap",
+            "temporary"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v1-misra-10-3-en",
+      "pair_id": "v1-misra-10-3",
+      "language": "en",
+      "area": "misra-c",
+      "query": "MISRA C:2023 Rule 10.3 narrower essential type",
+      "expected": [
+        {
+          "path": "sources/misra/misra-c-2023-headlines.md",
+          "content_patterns": [
+            "\\bRULE-10-3\\b",
+            "narrower essential type"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v1-misra-10-3-ko",
+      "pair_id": "v1-misra-10-3",
+      "language": "ko",
+      "area": "misra-c",
+      "query": "MISRA C:2023 규칙 10.3 좁은 필수 타입 대입",
+      "expected": [
+        {
+          "path": "sources/misra/misra-c-2023-headlines.md",
+          "content_patterns": [
+            "\\bRULE-10-3\\b",
+            "narrower essential type"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v1-misra-11-3-en",
+      "pair_id": "v1-misra-11-3",
+      "language": "en",
+      "area": "misra-c",
+      "query": "MISRA C:2023 Rule 11.3 pointer different object type",
+      "expected": [
+        {
+          "path": "sources/misra/misra-c-2023-headlines.md",
+          "content_patterns": [
+            "\\bRULE-11-3\\b",
+            "pointer to a different object type"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v1-misra-11-3-ko",
+      "pair_id": "v1-misra-11-3",
+      "language": "ko",
+      "area": "misra-c",
+      "query": "MISRA C:2023 규칙 11.3 서로 다른 객체 포인터 변환",
+      "expected": [
+        {
+          "path": "sources/misra/misra-c-2023-headlines.md",
+          "content_patterns": [
+            "\\bRULE-11-3\\b",
+            "pointer to a different object type"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v1-misra-21-6-en",
+      "pair_id": "v1-misra-21-6",
+      "language": "en",
+      "area": "misra-c",
+      "query": "MISRA C:2023 Rule 21.6 input output functions",
+      "expected": [
+        {
+          "path": "sources/misra/misra-c-2023-headlines.md",
+          "content_patterns": [
+            "\\bRULE-21-6\\b",
+            "input/output functions shall not be used"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v1-misra-21-6-ko",
+      "pair_id": "v1-misra-21-6",
+      "language": "ko",
+      "area": "misra-c",
+      "query": "MISRA C:2023 규칙 21.6 표준 입출력 함수 금지",
+      "expected": [
+        {
+          "path": "sources/misra/misra-c-2023-headlines.md",
+          "content_patterns": [
+            "\\bRULE-21-6\\b",
+            "input/output functions shall not be used"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v1-misra-enforcement-en",
+      "pair_id": "v1-misra-enforcement",
+      "language": "en",
+      "area": "lint-static-analysis",
+      "query": "MISRA CodeQL metadata checker enforcement proof",
+      "expected": [
+        {
+          "path": "sources/misra/rulebook/03-verification-and-ci.md",
+          "content_patterns": [
+            "metadata",
+            "not proof"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v1-misra-enforcement-ko",
+      "pair_id": "v1-misra-enforcement",
+      "language": "ko",
+      "area": "lint-static-analysis",
+      "query": "MISRA CodeQL 메타데이터 정적 분석 실행 검증",
+      "expected": [
+        {
+          "path": "sources/misra/rulebook/03-verification-and-ci.md",
+          "content_patterns": [
+            "metadata",
+            "not proof"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v2-java-future-en",
+      "pair_id": "v2-java-future",
+      "language": "en",
+      "area": "java",
+      "query": "Java 21 CompletableFuture.allOf wait for all tasks exception",
+      "expected": [
+        {
+          "path": "sources/java-javadoc/api/java.base/java/util/concurrent/CompletableFuture.md",
+          "content_patterns": [
+            "allOf",
+            "CompletionException"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v2-java-future-ko",
+      "pair_id": "v2-java-future",
+      "language": "ko",
+      "area": "java",
+      "query": "Java 21 CompletableFuture.allOf 모든 작업 완료 대기 예외",
+      "expected": [
+        {
+          "path": "sources/java-javadoc/api/java.base/java/util/concurrent/CompletableFuture.md",
+          "content_patterns": [
+            "allOf",
+            "CompletionException"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v2-java-sql-en",
+      "pair_id": "v2-java-sql",
+      "language": "en",
+      "area": "java",
+      "query": "Java 21 PreparedStatement SQL parameter binding",
+      "expected": [
+        {
+          "path": "sources/java-javadoc/api/java.sql/java/sql/PreparedStatement.md",
+          "content_patterns": [
+            "parameter",
+            "setString|setInt|setObject"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v2-java-sql-ko",
+      "pair_id": "v2-java-sql",
+      "language": "ko",
+      "area": "java",
+      "query": "Java 21 PreparedStatement SQL 매개변수 바인딩",
+      "expected": [
+        {
+          "path": "sources/java-javadoc/api/java.sql/java/sql/PreparedStatement.md",
+          "content_patterns": [
+            "parameter",
+            "setString|setInt|setObject"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v2-c-copy-en",
+      "pair_id": "v2-c-copy",
+      "language": "en",
+      "area": "c",
+      "query": "C17 memmove overlapping buffers",
+      "expected": [
+        {
+          "path": "sources/cppreference/c/stdlib/string/byte/memmove.md",
+          "content_patterns": [
+            "overlap",
+            "temporary"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v2-c-copy-ko",
+      "pair_id": "v2-c-copy",
+      "language": "ko",
+      "area": "c",
+      "query": "C17 memmove 겹치는 버퍼 복사",
+      "expected": [
+        {
+          "path": "sources/cppreference/c/stdlib/string/byte/memmove.md",
+          "content_patterns": [
+            "overlap",
+            "temporary"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v2-c-parse-en",
+      "pair_id": "v2-c-parse",
+      "language": "en",
+      "area": "c",
+      "query": "C17 strtol detect integer range error",
+      "expected": [
+        {
+          "path": "sources/cppreference/c/stdlib/string/byte/strtol.md",
+          "content_patterns": [
+            "errno",
+            "ERANGE"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v2-c-parse-ko",
+      "pair_id": "v2-c-parse",
+      "language": "ko",
+      "area": "c",
+      "query": "C17 strtol 정수 변환 범위 초과 오류",
+      "expected": [
+        {
+          "path": "sources/cppreference/c/stdlib/string/byte/strtol.md",
+          "content_patterns": [
+            "errno",
+            "ERANGE"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v2-cpp-vector-en",
+      "pair_id": "v2-cpp-vector",
+      "language": "en",
+      "area": "cpp",
+      "query": "C++17 std::vector reserve iterator invalidation",
+      "expected": [
+        {
+          "path": "sources/cppreference/cpp/stdlib/container/vector.md",
+          "content_patterns": [
+            "Iterator invalidation",
+            "reserve"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v2-cpp-vector-ko",
+      "pair_id": "v2-cpp-vector",
+      "language": "ko",
+      "area": "cpp",
+      "query": "C++17 std::vector reserve 반복자 무효화",
+      "expected": [
+        {
+          "path": "sources/cppreference/cpp/stdlib/container/vector.md",
+          "content_patterns": [
+            "Iterator invalidation",
+            "reserve"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v2-cpp-owner-en",
+      "pair_id": "v2-cpp-owner",
+      "language": "en",
+      "area": "cpp",
+      "query": "C++17 std::unique_ptr ownership destruction deleter",
+      "expected": [
+        {
+          "path": "sources/cppreference/cpp/stdlib/memory/unique_ptr.md",
+          "content_patterns": [
+            "destroy|disposed",
+            "deleter"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v2-cpp-owner-ko",
+      "pair_id": "v2-cpp-owner",
+      "language": "ko",
+      "area": "cpp",
+      "query": "C++17 std::unique_ptr 소유권 객체 소멸 deleter",
+      "expected": [
+        {
+          "path": "sources/cppreference/cpp/stdlib/memory/unique_ptr.md",
+          "content_patterns": [
+            "destroy|disposed",
+            "deleter"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v2-cs-cancel-en",
+      "pair_id": "v2-cs-cancel",
+      "language": "en",
+      "area": "csharp",
+      "query": "C# CancellationToken.ThrowIfCancellationRequested cancellation exception",
+      "expected": [
+        {
+          "path": "sources/microsoft-learn-dotnet-api/dotnet/System.Threading/CancellationToken.md",
+          "content_patterns": [
+            "ThrowIfCancellationRequested",
+            "OperationCanceledException"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v2-cs-cancel-ko",
+      "pair_id": "v2-cs-cancel",
+      "language": "ko",
+      "area": "csharp",
+      "query": "C# CancellationToken.ThrowIfCancellationRequested 취소 예외",
+      "expected": [
+        {
+          "path": "sources/microsoft-learn-dotnet-api/dotnet/System.Threading/CancellationToken.md",
+          "content_patterns": [
+            "ThrowIfCancellationRequested",
+            "OperationCanceledException"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v2-cs-dispose-en",
+      "pair_id": "v2-cs-dispose",
+      "language": "en",
+      "area": "csharp",
+      "query": "C# using statement IDisposable exception cleanup",
+      "expected": [
+        {
+          "path": "sources/microsoft-learn-dotnet/docs/csharp/language-reference/statements/using.md",
+          "content_patterns": [
+            "IDisposable",
+            "exception"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v2-cs-dispose-ko",
+      "pair_id": "v2-cs-dispose",
+      "language": "ko",
+      "area": "csharp",
+      "query": "C# using 구문 IDisposable 예외 발생 자원 해제",
+      "expected": [
+        {
+          "path": "sources/microsoft-learn-dotnet/docs/csharp/language-reference/statements/using.md",
+          "content_patterns": [
+            "IDisposable",
+            "exception"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v2-py-tasks-en",
+      "pair_id": "v2-py-tasks",
+      "language": "en",
+      "area": "python",
+      "query": "Python 3.13 asyncio.TaskGroup task failure exception group",
+      "expected": [
+        {
+          "path": "sources/python-docs-3.13/stdlib/asyncio-task.md",
+          "content_patterns": [
+            "TaskGroup",
+            "ExceptionGroup",
+            "\\[Documentation version: 3\\.13\\.15\\]"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v2-py-tasks-ko",
+      "pair_id": "v2-py-tasks",
+      "language": "ko",
+      "area": "python",
+      "query": "Python 3.13 asyncio.TaskGroup 작업 실패 예외 처리",
+      "expected": [
+        {
+          "path": "sources/python-docs-3.13/stdlib/asyncio-task.md",
+          "content_patterns": [
+            "TaskGroup",
+            "ExceptionGroup",
+            "\\[Documentation version: 3\\.13\\.15\\]"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v2-py-shell-en",
+      "pair_id": "v2-py-shell",
+      "language": "en",
+      "area": "python",
+      "query": "Python 3.13 subprocess shell command injection security",
+      "expected": [
+        {
+          "path": "sources/python-docs-3.13/stdlib/subprocess.md",
+          "content_patterns": [
+            "shell injection",
+            "shlex.quote",
+            "\\[Documentation version: 3\\.13\\.15\\]"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v2-py-shell-ko",
+      "pair_id": "v2-py-shell",
+      "language": "ko",
+      "area": "python",
+      "query": "Python 3.13 subprocess shell 명령어 주입 보안",
+      "expected": [
+        {
+          "path": "sources/python-docs-3.13/stdlib/subprocess.md",
+          "content_patterns": [
+            "shell injection",
+            "shlex.quote",
+            "\\[Documentation version: 3\\.13\\.15\\]"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v2-go-context-en",
+      "pair_id": "v2-go-context",
+      "language": "en",
+      "area": "go",
+      "query": "Go context.WithTimeout cancel release resources",
+      "expected": [
+        {
+          "path": "sources/go-official/stdlib/context.md",
+          "content_patterns": [
+            "CancelFunc",
+            "timers"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v2-go-context-ko",
+      "pair_id": "v2-go-context",
+      "language": "ko",
+      "area": "go",
+      "query": "Go context.WithTimeout 취소 자원 해제",
+      "expected": [
+        {
+          "path": "sources/go-official/stdlib/context.md",
+          "content_patterns": [
+            "CancelFunc",
+            "timers"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v2-go-errors-en",
+      "pair_id": "v2-go-errors",
+      "language": "en",
+      "area": "go",
+      "query": "Go errors.Is wrapped errors comparison",
+      "expected": [
+        {
+          "path": "sources/go-official/stdlib/errors.md",
+          "content_patterns": [
+            "Is",
+            "wrap"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v2-go-errors-ko",
+      "pair_id": "v2-go-errors",
+      "language": "ko",
+      "area": "go",
+      "query": "Go errors.Is 감싼 오류 비교",
+      "expected": [
+        {
+          "path": "sources/go-official/stdlib/errors.md",
+          "content_patterns": [
+            "Is",
+            "wrap"
+          ]
+        }
+      ]
+    }
+  ]
+}

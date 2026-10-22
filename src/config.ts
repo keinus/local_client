@@ -84,6 +84,8 @@ function defaultConfig() {
       bm25Limit: 40,
       searchRankingMode: 'vector_first',
       denseTopK: 20,
+      denseLexicalWeight: 0.01,
+      queryEmbeddingCacheEnabled: true,
       bm25AppendTopN: 2,
       bm25MinAppend: 0,
       graphAppendTopN: 3,
@@ -448,6 +450,7 @@ function validateRuntimeConfig(config) {
     throw new Error('invalid_config: wiki.searchRankingMode must be vector_first|weighted_rrf');
   }
   assertIntegerInRange(config.wiki.denseTopK ?? 20, 'wiki.denseTopK', 1, 1000);
+  assertNumberRange(config.wiki.denseLexicalWeight ?? 0.01, 'wiki.denseLexicalWeight', 0, 0.05);
   assertIntegerInRange(config.wiki.bm25AppendTopN ?? 2, 'wiki.bm25AppendTopN', 0, 1000);
   assertIntegerInRange(config.wiki.graphAppendTopN ?? 3, 'wiki.graphAppendTopN', 0, 1000);
   assertIntegerInRange(config.wiki.bm25MinAppend ?? 0, 'wiki.bm25MinAppend', 0, 1000);
@@ -516,7 +519,7 @@ function validateRuntimeConfig(config) {
   assertNumberRange(config.wiki.embeddingCacheMaxEntries ?? 250000, 'wiki.embeddingCacheMaxEntries', 1000, 2000000);
   assertNumberRange(config.wiki.embeddingChunkPolicyVersion ?? 2, 'wiki.embeddingChunkPolicyVersion', 1, 1000);
   assertNumberRange(config.wiki.searchProjectionPipelineDepth ?? 2, 'wiki.searchProjectionPipelineDepth', 1, 4);
-  for (const key of ['embeddingCacheEnabled', 'searchLexicalFirst']) {
+  for (const key of ['embeddingCacheEnabled', 'queryEmbeddingCacheEnabled', 'searchLexicalFirst']) {
     if (config.wiki[key] != null && typeof config.wiki[key] !== 'boolean') {
       throw new Error(`invalid_config: wiki.${key} must be boolean`);
     }

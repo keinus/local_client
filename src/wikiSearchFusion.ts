@@ -233,7 +233,10 @@ function mergeWikiDocumentCandidates(channelGroups, config: any = {}) {
       existing.matched_chunks = mergeWikiMatchedChunks(existing.matched_chunks, row?.matched_chunks,
         cfg.maxChunksPerDoc * (config.searchRankingMode === 'vector_first' ? 5 : 1),
         config.searchRankingMode === 'vector_first' ? 'ann' : '');
-      if (channel === 'ann') existing.semantic_relevance = Number(row.semantic_relevance || 0);
+      if (channel === 'ann') {
+        existing.semantic_relevance = Number(row.semantic_relevance ?? row.relevance ?? 0);
+        existing.semantic_distance = row.distance;
+      }
       for (const key of ['path', 'title', 'summary', 'layer', 'status', 'freshness_status', 'doc_type', 'type', 'tags', 'tags_text', 'revision']) {
         if ((existing[key] == null || existing[key] === '') && row?.[key] != null) existing[key] = row[key];
       }
@@ -283,7 +286,26 @@ function rankWikiCandidatesByWeightedRrf(candidates, config: any = {}) {
     });
 }
 
-// An ordered union, not a sum of incomparable engine scores. Call this after
+// Only use a bounded reciprocal lexical rank to resolve close cosine distances.
+// Raw BM25 scores are not comparable across queries or with vector distances.
+function rankDenseCandidates(candidates, weight) {
+  if (!weight || !candidates.every(row => typeof row.semantic_distance === 'number'
+    && Number.isFinite(row.semantic_distance) && row.semantic_distance >= 0 && row.semantic_distance <= 2)) return candidates;
+  // Keep a semantic winner corroborated by BM25. Broad lexical reranking also
+  // perturbs lower evidence positions and can promote keyword-heavy negatives.
+  if (!candidates.length || Number(candidates[0].search_rank_details?.bm25) > 0) return candidates;
+  const adjusted = row => {
+    const rank = Number(row.search_rank_details?.bm25);
+    return row.semantic_distance - (Number.isInteger(rank) && rank > 0 ? weight / rank : 0);
+  };
+  let best = 0;
+  for (let index = 1; index < candidates.length; index += 1) {
+    if (adjusted(candidates[index]) < adjusted(candidates[best])) best = index;
+  }
+  return best ? [candidates[best], ...candidates.slice(0, best), ...candidates.slice(best + 1)] : candidates;
+}
+
+// An ordered union with a bounded tie-break within the vector channel. Call after
 // current-head validation so deleted/stale candidates cannot consume quotas.
 function selectWikiCandidatesVectorFirst(candidates, config: any = {}) {
   const integer = (value, fallback, min, max) => {
@@ -299,7 +321,10 @@ function selectWikiCandidatesVectorFirst(candidates, config: any = {}) {
   const channel = name => rows.filter(row => Number(row.search_rank_details?.[name]) > 0)
     .sort((a, b) => Number(a.search_rank_details[name]) - Number(b.search_rank_details[name])
       || binaryCompare(a.path, b.path) || binaryCompare(id(a), id(b)));
-  const dense = channel('ann');
+  const configuredWeight = config.denseLexicalWeight ?? 0.01;
+  const denseLexicalWeight = typeof configuredWeight === 'number' && Number.isFinite(configuredWeight)
+    ? Math.max(0, Math.min(0.05, configuredWeight)) : 0.01;
+  const dense = rankDenseCandidates(channel('ann'), denseLexicalWeight);
   const bm25 = channel('bm25');
   // Keep independent supplement slots even when graph is disabled or empty.
   // Only requests larger than the configured union grow the vector allocation.
@@ -351,7 +376,7 @@ function selectWikiCandidatesVectorFirst(candidates, config: any = {}) {
   }));
   const denseIds = new Set(selectedDense.map(id));
   return { hits, trace: {
-    mode: 'vector_first', limit, denseTarget, denseSelected: selectedDense.length,
+    mode: 'vector_first', limit, denseTarget, denseSelected: selectedDense.length, denseLexicalWeight,
     bm25AppendTopN: appendLimit, bm25MinAppend: minimum,
     graphAppendTopN: graphLimit, graphAdded,
     bm25Added, bm25UniqueAvailable: uniqueBm25(selectedDense).length,

@@ -144,6 +144,12 @@ function main() {
     && defaults.wiki.bm25AppendTopN === 2 && defaults.wiki.bm25MinAppend === 0
     && defaults.wiki.graphAppendTopN === 3 && defaults.rag.graphContextMaxTokens === 1200, 'ordered union defaults');
   expectInvalid(cfg => { cfg.wiki.searchRankingMode = 'unknown'; }, 'wiki.searchRankingMode');
+  assert(defaults.wiki.denseLexicalWeight === 0.01, 'bounded dense tie-break default');
+  assert(defaults.wiki.queryEmbeddingCacheEnabled === true, 'bounded query vector cache default');
+  expectInvalid(cfg => { cfg.wiki.queryEmbeddingCacheEnabled = 'yes'; }, 'wiki.queryEmbeddingCacheEnabled');
+  for (const value of [-1, .051, NaN, Infinity, '0.01']) {
+    expectInvalid(cfg => { cfg.wiki.denseLexicalWeight = value; }, 'wiki.denseLexicalWeight');
+  }
   for (const key of ['denseTopK', 'bm25AppendTopN', 'bm25MinAppend', 'graphAppendTopN']) {
     for (const value of [-1, 1.5, 1001, '2']) expectInvalid(cfg => { cfg.wiki[key] = value; }, `wiki.${key}`);
   }

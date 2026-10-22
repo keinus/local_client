@@ -172,6 +172,7 @@ async function main() {
               success: true,
               backend: 'live-ripgrep',
               mode: 'fast',
+              query_terms: ['GroupBy', 'grouping', 123, {}, 'x'.repeat(100), '.*'],
               results: [{
                 chunk_id: '/languages/csharp:linq#1',
                 title: 'C# LINQ GroupBy guidance',
@@ -537,6 +538,8 @@ async function main() {
   assert(managed.connectionCloses === 0, 'MCP RAG scope close must not stop shared connections');
   assert(managed.scopeCloses === 1, 'first MCP RAG search should release its request scope');
   assert(searched.hits.some((hit) => hit.source_uri.startsWith('mcp://private_airgap_docs/search_docs/')), 'Airgap Docs fast search results should become MCP RAG hits');
+  assert.deepEqual(searched.hits.find(hit => hit.mcp_server_id === 'private_airgap_docs').retrieval_query_terms,
+    ['GroupBy', 'grouping'], 'normalized query terms must be bounded strings, separate from evidence text');
   assert(searched.hits.some((hit) => hit.source_uri.startsWith('mcp://airgap_llm_sast/search_rules/')), 'SAST rule search results should become MCP RAG hits');
   assert(searched.hits.every((hit) => hit.source_type === 'mcp' && hit.mcp_server_id && hit.mcp_tool_name), 'MCP hits should retain provider provenance');
   const privateCalls = calls.filter((row) => row.serverId === 'private_airgap_docs');

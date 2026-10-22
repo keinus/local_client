@@ -210,7 +210,9 @@ ANN + BM25 + n-gram candidates
 -> citation context
 ```
 
-기본 `wiki.searchRankingMode=vector_first`는 유효한 벡터 문서 순서를 유지하고, 선택된 벡터 문서와 중복되지 않는 BM25 상위 문서를 뒤에 붙입니다. ANN 전체 후보 60개와 중복을 비교하지 않으므로 ANN 40위 문서도 BM25 추가 후보가 될 수 있습니다. 중복 문서의 서로 다른 근거 청크는 합치되 벡터 청크를 우선 보존합니다. 최신 revision·상태 검증 뒤 선택하고 matched chunk만 가져오며 검색 요청 중 SQLite hydrate는 수행하지 않습니다.
+기본 `wiki.searchRankingMode=vector_first`는 벡터 후보를 우선 선택하고, 선택된 벡터 문서와 중복되지 않는 BM25 상위 문서를 뒤에 붙입니다. 벡터 1위가 BM25에서도 발견되면 원래 순서를 유지합니다. BM25 근거가 없는 1위에 대해서만 `cosine distance - denseLexicalWeight / BM25 순위`로 가까운 후보 하나를 앞에 옮깁니다. 기본 `wiki.denseLexicalWeight=0.01`이며 0이면 기존 벡터 순서를 그대로 사용합니다(허용 범위 0~0.05). 보정은 최대 해당 거리 차이 안에서만 작동하고 나머지 후보의 상대 순서는 보존합니다. 원시 BM25 점수를 벡터 점수에 더하거나 추가 모델을 호출하지 않습니다.
+
+ANN 전체 후보 60개와 중복을 비교하지 않으므로 ANN 40위 문서도 BM25 추가 후보가 될 수 있습니다. 중복 문서의 서로 다른 근거 청크는 합치되 벡터 청크를 우선 보존합니다. 최신 revision·상태 검증 뒤 선택하고 matched chunk만 가져오며 검색 요청 중 SQLite hydrate는 수행하지 않습니다.
 
 기본 선택은 **벡터 20개 → 중복 없는 BM25 최대 2개 → 중복 없는 그래프 최대 3개**, 총 최대 25개입니다. 설정은 `wiki.denseTopK=20`, `wiki.bm25AppendTopN=2`, `wiki.graphAppendTopN=3`, `wiki.bm25MinAppend=0`이며 Admin > 검색·근거에서 조정합니다. 후보가 없거나 그래프를 꺼도 빈 몫을 다른 채널로 채우지 않습니다. Chat·Agentic·지식 RAG 검색의 기본 Top K는 25이고 저장된 사용자 설정은 유지됩니다. 명시적 Top K는 총 상한이며, 20이면 벡터 20개를 보존합니다. 설정된 세 채널 합보다 큰 명시적 요청만 벡터 몫을 늘리며 대량 조회 최대 1,000개 계약을 유지합니다.
 
@@ -228,6 +230,8 @@ RAG는 `retrieval_order` 순서를 컨텍스트 조립까지 보존합니다. �
 
 `npm run benchmark:rag-generalization`은 별도 임시 색인에 문서 96개와 질의 192개를 넣어 일반 질문·바꿔 말한 질문·대소문자 변경·교차 언어 검색을 검증합니다. 결과는 `output/rag_eval/generalization/latest.json`에 기록하며, 수정 전 기준보다 상위 5개 검색 성공 건수가 줄면 비정상 종료합니다. 초기 검토에서 독립적으로 만든 세트이며, 이후에는 회귀 검사용으로 사용합니다. 실제 사용자 문서나 LLM 답변의 정확도를 측정하는 평가와는 범위가 다릅니다.
 
+`wiki.queryEmbeddingCacheEnabled=true`는 성공한 로컬 질의 벡터만 메모리에 최대 256개, 5분간 보관합니다. 원문은 해시로 대체하고 데이터 폴더·모델·차원·dtype·설정 기기·index generation별로 격리합니다. 실패·취소·원격 임베딩은 저장하지 않으며 DB를 닫으면 해당 폴더 캐시를 비웁니다. 검색 결과, revision 검증, 본문 읽기와 문맥 조립은 매번 실행합니다. 반복 검색에서 임베딩 재계산을 줄이며 첫 질의 성능은 별도로 측정해야 합니다. `false`로 끌 수 있고 벤치마크의 `--disable-query-cache`로 비교할 수 있습니다.
+
 `npm run benchmark:rag-vector-first`는 같은 고정 문서·질의와 실제 로컬 임베딩으로 RRF(20/25), 벡터 단독, 벡터+BM25(20/25), 최소 2개 옵션(20/25)을 비교합니다. `output/rag_eval/vector-first/latest.json`에 언어별 Hit@1/5/20, 반환 상한 내 정답 문서, 32K/4K 컨텍스트 포함, BM25 추가·누락, 지연과 기존 품질 하한 통과 여부를 기록합니다. 비교 순서는 질의마다 순환합니다. 합성 96문서는 IVF-PQ 사용 규모보다 작으며, 답 없음 6건은 검색 결과 관찰이지 생성 답변 평가가 아닙니다. `npm run smoke:rag-vector-first`는 중복·최소 개수·fallback·1,000개 조회·컨텍스트·MCP 계약을 검사합니다.
 
 `wiki.annRefineFactor`는 ANN의 PQ 근사 후보를 원본 벡터로 재정렬하는 배수입니다. 기본값은 `10`이며 `1~100` 정수로 설정합니다. 기존 설정에 키가 없어도 `10`이 적용됩니다. 값을 높이면 후보 재검사량과 검색 지연이 늘어날 수 있지만, 최종 문서 수나 RAG 컨텍스트 상한은 늘어나지 않습니다. 인덱스 재생성은 필요하지 않습니다.
@@ -235,6 +239,8 @@ RAG는 `retrieval_order` 순서를 컨텍스트 조립까지 보존합니다. �
 `rag.mcpSearchEnabled=true`이고 MCP 전체 설정이 활성화된 경우, 앱은 `autoApproveReadOnly=true`이고 `ragSearchEnabled`가 꺼지지 않은 서버에서 `readOnlyHint=true`로 선언된 데이터 검색 도구만 추가 호출합니다. 새 Private Airgap Docs 패키지는 Chat 질문당 `search_docs` 한 번을 우선 호출하고, 이 capability가 없는 기존 패키지는 `list_libraries`/`query_docs` 경로로 자동 fallback합니다. Air-gap SAST의 `search_rules`도 기본 어댑터에 포함됩니다. MCP hit은 Wiki hit과 동일한 Top-K·모델 입력 토큰 예산 및 citation audit를 통과합니다. Wiki와 MCP 검색은 겹쳐 실행되므로 검색 준비 시간은 두 경로의 합보다 느린 branch에 가까우며, MCP가 느리거나 실패해도 Wiki 검색은 계속됩니다.
 
 Admin > MCP의 서버별 `Chat RAG: On/Off`로 Chat·Agentic·Knowledge의 공통 RAG 검색에서 서버를 제외할 수 있습니다. `Off`로 바꿔도 서버 자체와 Agentic tool/resource/prompt 접근은 계속 활성 상태로 남습니다. 기존 설정처럼 `ragSearchEnabled`가 없는 서버는 하위 호환을 위해 `true`로 처리합니다.
+
+Wiki/MCP 혼합 순위는 각 검색기의 내부 순서와 기존 출처별 할당량을 유지하면서, 다음 근거 본문에 실제로 포함된 질의어 수를 비교합니다. 검색기가 선택적으로 반환한 `query_terms`는 최대 16개, 각 80자로 제한하고 원문 질의어와 합쳐 양쪽 본문에 똑같이 적용합니다. 한국어 기술 용어를 영어 문서와 비교할 수 있으며 메타데이터 자체에는 근거 점수를 주지 않습니다. 이 경로는 추가 모델 호출을 하지 않습니다. 현재 판본 코딩 평가와 원본 평가의 분리 기준은 [검색 검증](docs/search-benchmark.md)을 참고하세요.
 
 MCP stdio 서버는 앱이 소유한 별도 utility process에서 관리됩니다. 앱 시작 뒤 활성 서버를 background warmup하고 Private Airgap Docs package router를 미리 compile하지만, Markdown 본문 전체를 미리 읽지는 않습니다. 같은 연결과 discovery cache를 Chat RAG, Agentic runtime, 승인 replay, Admin 상태/테스트가 공유합니다. Chat 또는 Agentic 요청이 끝나면 해당 요청 scope와 대기 중 호출만 취소하며 정상 MCP 서버 프로세스는 유지됩니다. 서버 설정이 바뀌거나 비활성화되면 변경된 서버만 다시 시작하고, Admin의 `Reload all`은 활성 서버를 명시적으로 다시 discovery합니다.
 
@@ -311,7 +317,7 @@ Admin > Skills의 명시적인 `Install Superpowers` 버튼은 `obra/Superpowers
 
 Agentic 입력 첫 줄에는 `/plan`, `/구현`, `/debug`, `/review`, `/delegate`, `/design`, `/misra` 같은 slash command를 사용할 수 있습니다. `/design`은 작업 본문에서 명령 토큰을 제거하고, workspace 루트의 `design.md` 또는 `DESIGN.md`를 Project Design Context로 읽어 UI, frontend, renderer, CSS, visual, transcript rendering 관련 판단에만 사용합니다. 같은 디자인 키워드가 일반 요청에 들어와도 디자인 컨텍스트를 자동으로 붙입니다. `/misra`는 Private Airgap Docs MCP만 선택해 `query_docs`로 `MISRA 룰북`(`/standards/misra`)을 먼저 조회하며, 해당 서버나 library가 없으면 다른 출처로 조용히 대체하지 않고 unavailable 상태를 보고합니다.
 
-Agentic MCP v1은 Admin > MCP에서 관리합니다. ZIP을 가져오거나 `Install manifest`에 JSON을 붙여넣으면 앱 data 아래 `mcp/packages/`에 관리 항목을 만들고, `agentic.mcp.servers[]` 설정을 자동으로 추가한 뒤 즉시 discovery test를 실행합니다. MCP의 전체 tool/resource/prompt capability는 Agentic registry에만 붙고, 일반 Chat에는 명시적으로 허용된 읽기 전용 데이터 검색 결과만 RAG evidence로 들어갑니다. 서버가 available이면 Agentic MCP tool은 `mcp__<serverId>__<toolName>` 형태의 provider-safe 이름으로 노출되고, resources/prompts는 `mcp_list_resources`, `mcp_read_resource`, `mcp_list_prompts`, `mcp_get_prompt` bridge tool로 접근합니다. MCP tool call은 기본 approval 대상이며, server 설정의 `autoApproveReadOnly`와 MCP tool annotation의 `readOnlyHint`가 모두 맞을 때만 자동 실행됩니다. `dist/private-agent-airgap-mcp-0.5.24.zip`은 이 ZIP 설치 경로로 등록하며, Python 표준 라이브러리와 bundled ripgrep으로 seed 문서를 조회하는 MCP 서버로 실행됩니다.
+Agentic MCP v1은 Admin > MCP에서 관리합니다. ZIP을 가져오거나 `Install manifest`에 JSON을 붙여넣으면 앱 data 아래 `mcp/packages/`에 관리 항목을 만들고, `agentic.mcp.servers[]` 설정을 자동으로 추가한 뒤 즉시 discovery test를 실행합니다. MCP의 전체 tool/resource/prompt capability는 Agentic registry에만 붙고, 일반 Chat에는 명시적으로 허용된 읽기 전용 데이터 검색 결과만 RAG evidence로 들어갑니다. 서버가 available이면 Agentic MCP tool은 `mcp__<serverId>__<toolName>` 형태의 provider-safe 이름으로 노출되고, resources/prompts는 `mcp_list_resources`, `mcp_read_resource`, `mcp_list_prompts`, `mcp_get_prompt` bridge tool로 접근합니다. MCP tool call은 기본 approval 대상이며, server 설정의 `autoApproveReadOnly`와 MCP tool annotation의 `readOnlyHint`가 모두 맞을 때만 자동 실행됩니다. `private-agent-airgap-mcp-0.5.28.zip`은 이 ZIP 설치 경로로 등록하며, Python 표준 라이브러리와 bundled ripgrep으로 seed 문서를 조회하는 MCP 서버로 실행됩니다.
 
 ZIP 설치는 패키지 이름과 버전을 먼저 확인하고 최종 폴더에 바로 압축을 풉니다. ZIP 해시 계산과 파일 압축 해제는 스트리밍으로 처리하며, ZIP 파일·개별 파일·압축 해제 합계의 고정 용량 상한은 없습니다. ZIP64를 지원하고 경로·중복 항목·실제 해제 크기·CRC를 검증합니다. 항목 수 제한은 60,000개이며, 압축률 제한은 적용하지 않습니다. Windows에서 폴더 이름 변경이 잠금 때문에 실패하는 문제를 피하기 위해 `.tmp` 폴더를 만든 뒤 이름을 바꾸는 단계는 사용하지 않습니다. 같은 ZIP이나 manifest를 다시 설치하면 기존 폴더를 보존하고 새 폴더에 설치하며, 압축 해제와 패키지 검증이 끝나면 서버 설정을 전환하고 discovery test를 실행합니다. 압축 해제나 패키지 검증이 실패하면 새 폴더만 정리하고 기존 설정과 패키지를 유지합니다. 이전 설치 폴더는 자동으로 삭제하지 않습니다.
 

@@ -314,6 +314,8 @@ function rowText(row) {
 
 function mcpResultToHits({ server, toolName, payload, maxCharsPerHit }) {
   const rows = resultRows(payload);
+  const queryTerms = asArray(asObject(payload).query_terms)
+    .filter(term => typeof term === 'string' && /^[\p{L}\p{N}_.:-]{2,80}$/u.test(term)).slice(0, 16);
   return rows.map((row, index) => {
     const value = asObject(row);
     const rowId = stableRowId(row, index);
@@ -332,6 +334,7 @@ function mcpResultToHits({ server, toolName, payload, maxCharsPerHit }) {
       matched_child_text: text,
       matched_child_excerpt: text,
       preserve_line_breaks: true,
+      retrieval_query_terms: queryTerms,
       score: Math.max(0.1, 1 - index * 0.035),
       retrieval_rationale: `mcp_read_only_search:${server.id}:${toolName}`,
       context_unit: 'document',

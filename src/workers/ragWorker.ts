@@ -84,26 +84,48 @@ function mergeExternalDocHits(wikiDocHits, externalDocHits, safeDocTopK, ragConf
   if (!externalQuota) return wiki.slice(0, limit);
   const selectedWiki = wiki.slice(0, Math.max(0, limit - externalQuota));
   const selectedExternal = external.slice(0, externalQuota);
-  // A literal code identifier in delivered evidence breaks the source-order tie.
-  // This is bounded lexical matching, symmetric between Wiki and MCP. With no
-  // identifier evidence, preserve the historical ordering and all source quotas.
-  const identifiers = Array.from(new Set((String(query).slice(0, 4000).match(
-    /[A-Za-z_]\w*(?:(?:::|\.)[A-Za-z_]\w*)+|[A-Za-z][\w]*_[\w]+|[A-Z]+[a-z][A-Za-z0-9]*|[a-z]+[A-Z][A-Za-z0-9]*/g
-  ) || []).flatMap((word) => word.split(/::|\./)).map((word) => word.toLowerCase())
-    .filter((word) => !['java', 'jdk', 'python', 'go', 'csharp', 'std'].includes(word)))).slice(0, 12);
+  // Compare literal query coverage in the delivered bodies, symmetrically.
+  // Lowercase APIs (memcpy, strtol), acronyms and dotted rule numbers matter too;
+  // case-shape heuristics miss them. Do not count paths/titles as body evidence.
+  const ignored = new Set(['a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'can', 'do', 'for', 'from',
+    'how', 'i', 'in', 'is', 'it', 'of', 'on', 'or', 'the', 'to', 'what', 'when', 'where', 'which', 'with',
+    'java', 'jdk', 'python', 'go', 'csharp', 'std']);
+  const literalTerms = (String(query).slice(0, 4000).normalize('NFKC').toLowerCase()
+    .match(/[a-z_][a-z0-9_]*|\d+(?:\.\d+)+|[가-힣]{2,}/g) || [])
+    .filter(word => word.length >= 2 && !ignored.has(word));
+  // Optional bounded query normalization from the search engine lets translated
+  // Korean terms compete fairly against both sources' delivered text. These
+  // terms never count as evidence themselves and never change source quotas.
+  const normalizedTerms = selectedExternal.flatMap(hit => Array.isArray(hit.retrieval_query_terms)
+    ? hit.retrieval_query_terms.slice(0, 16) : []).filter(term => typeof term === 'string'
+      && /^[\p{L}\p{N}_.:-]{2,80}$/u.test(term)).map(term => term.normalize('NFKC').toLowerCase());
+  const queryTerms = [...new Set([...literalTerms.slice(0, 16), ...normalizedTerms])].slice(0, 32);
+  const queryPatterns = queryTerms.map(term => {
+    const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, 'u');
+  });
   const coverage = (hit) => {
-    const body = String(hit?.text || hit?.retrieval_text || '').slice(0, 8000).toLowerCase();
-    return identifiers.filter((term) => new RegExp('\\b' + term + '\\b').test(body)).length;
+    const body = String(hit?.text || hit?.retrieval_text || '').slice(0, 8000).normalize('NFKC').toLowerCase();
+    return queryPatterns.filter(pattern => pattern.test(body)).length;
   };
-  const externalFirst = coverage(selectedExternal[0]) > coverage(selectedWiki[0]);
   // Scores from independent engines have different scales. Preserve each
-  // engine's ordering and the existing quota, then interleave by source rank.
+  // engine's ordering and quota; compare the next delivered body at each step.
+  // A relevant API and its supporting evidence can precede unrelated Wiki hits.
   const combined = [];
-  for (let rank = 0; rank < Math.max(selectedWiki.length, selectedExternal.length); rank += 1) {
-    for (const hit of externalFirst ? [selectedExternal[rank], selectedWiki[rank]] : [selectedWiki[rank], selectedExternal[rank]]) {
-      if (hit) combined.push({ ...hit, score: 1 / (combined.length + 1), score_kind: 'retrieval_order',
-        retrieval_order: combined.length + 1, retrieval_tier: hit.retrieval_tier || 'mcp' });
-    }
+  const wikiCoverage = selectedWiki.map(coverage);
+  const externalCoverage = selectedExternal.map(coverage);
+  let wi = 0;
+  let ei = 0;
+  while (wi < selectedWiki.length || ei < selectedExternal.length) {
+    // Bulk Agentic pages preserve source-rank interleaving so a large Wiki
+    // result set cannot defer every external hit beyond the first page.
+    const externalWins = paginated
+      ? ei < wi || (ei === wi && externalCoverage[ei] > wikiCoverage[wi])
+      : externalCoverage[ei] > wikiCoverage[wi] || (externalCoverage[ei] === wikiCoverage[wi] && ei < wi);
+    const useExternal = wi >= selectedWiki.length || (ei < selectedExternal.length && externalWins);
+    const hit = useExternal ? selectedExternal[ei++] : selectedWiki[wi++];
+    combined.push({ ...hit, score: 1 / (combined.length + 1), score_kind: 'retrieval_order',
+      retrieval_order: combined.length + 1, retrieval_tier: hit.retrieval_tier || 'mcp' });
   }
   return combined;
 }
@@ -348,6 +370,7 @@ async function buildRagResult(inputPayload, options: any = {}) {
   timings.search_manifest_ms = Number(searchTimings.manifest_ms || 0);
   timings.search_query_prepare_ms = Number(searchTimings.query_prepare_ms || 0);
   timings.search_embedding_ms = Number(searchTimings.embedding_ms || 0);
+  timings.search_embedding_cache_hit = Number(searchTimings.embedding_cache_hit || 0);
   timings.search_ann_ms = Number(searchTimings.ann_ms || 0);
   timings.search_bm25_ms = Number(searchTimings.bm25_ms ?? searchTimings.bm25_total_ms ?? searchTimings.fts_ms ?? 0);
   timings.search_fts_ms = Number(searchTimings.bm25_ms ?? searchTimings.fts_ms ?? 0);

@@ -156,6 +156,28 @@ async function main() {
   const localApi = [{ ...wiki[0], text: 'ArtifactHandle.reset releases the handle.' }, ...wiki.slice(1)];
   assert.equal(mergeExternalDocHits(localApi, external, 9, {}, 'ArtifactHandle.reset usage')[0].source_uri, 'wiki:0');
   assert.equal(mergeExternalDocHits(wiki, external, 9, {}, 'ordinary project question')[0].source_uri, 'wiki:0');
+  for (const [query, text] of [
+    ['C strncmp bounded comparison', 'strncmp performs a bounded comparison.'],
+    ['MISRA Rule 4.12 constraints', 'MISRA Rule 4.12 describes these constraints.'],
+    ['팀 일정 변경', '팀 일정 변경 안내']
+  ]) {
+    const matching = { ...external[0], text };
+    assert.equal(mergeExternalDocHits(wiki, [matching], 9, {}, query)[0].source_uri, 'mcp:0', 'query coverage should support lowercase APIs, rules and Korean');
+    assert.equal(mergeExternalDocHits([{ ...wiki[0], text }], external, 9, {}, query)[0].source_uri, 'wiki:0', 'coverage is symmetric between sources');
+  }
+  assert.equal(mergeExternalDocHits(wiki, [{ ...external[0], text: 'strncmp_extra is not strncmps.', title: 'strncmp', section_path: 'strncmp' }], 9, {}, 'strncmp')[0].source_uri, 'wiki:0', 'identifier substrings and metadata do not count as delivered evidence');
+  const normalized = [
+    { ...external[0], text: 'A handle ownership contract.', retrieval_query_terms: ['handle', 'ownership'] },
+    { ...external[1], text: 'Handle ownership requires cleanup.', retrieval_query_terms: ['handle', 'ownership'] }
+  ];
+  const normalizedMerged = mergeExternalDocHits(wiki, normalized, 9, {}, '핸들 소유권');
+  assert.deepEqual(normalizedMerged.slice(0, 2).map(hit => hit.source_uri), ['mcp:0', 'mcp:1'],
+    'API and supporting evidence can both precede unrelated hits without changing source order');
+  const localNormalized = [{ ...wiki[0], text: 'Handle ownership cleanup.' }, ...wiki.slice(1)];
+  assert.equal(mergeExternalDocHits(localNormalized, normalized, 9, {}, '핸들 소유권')[0].source_uri, 'wiki:0',
+    'the same normalized terms score Wiki and MCP bodies; ties favor the original interleave');
+  assert.equal(mergeExternalDocHits(wiki, [{ ...external[0], retrieval_query_terms: ['ownership', {}, 'x'.repeat(100), '.*'] }], 9, {}, '핸들 소유권')[0].source_uri, 'wiki:0',
+    'normalization metadata without matching body text is not evidence');
 
   let searchInput;
   const payload = { queryForRetrieval: 'ordinary project question', messages: [{ role: 'user', content: 'question' }],

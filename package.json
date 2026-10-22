@@ -1,6 +1,6 @@
 {
   "name": "personal-archive-desktop",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "private": true,
   "description": "Private Archive desktop app for local private knowledge and cited RAG",
   "main": "build/main.js",
@@ -301,6 +301,7 @@
     "benchmark:wiki-search-runtime": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/benchmark-wiki-search-runtime.js",
     "smoke:search-benchmark": "npm run build:node && node build/scripts/smoke-search-benchmark.js",
     "smoke:search-deadline": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-search-deadline.js",
+    "smoke:query-embedding-cache": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-query-embedding-cache.js",
     "smoke:wiki-search-korean": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-search-korean.js",
     "smoke:rag-retrieval-quality": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-rag-retrieval-quality.js",
     "smoke:wiki-export": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-export.js",

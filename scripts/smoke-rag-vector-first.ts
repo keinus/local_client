@@ -10,6 +10,25 @@ const lexical = Array.from({ length: 8 }, (_, i) => candidate(`b${i + 1}`, { bm2
 const rows = dense.map(row => row.id === 'v40' ? { ...row, search_rank_details: { ann: 40, bm25: 1 } } : row).concat(lexical);
 
 async function main() {
+  const near = [
+    { ...candidate('semantic', { ann: 1 }), semantic_distance: 0.15 },
+    { ...candidate('supported', { ann: 2, bm25: 1 }), semantic_distance: 0.154 },
+    { ...candidate('distant', { ann: 3, bm25: 2 }), semantic_distance: 0.20 }
+  ];
+  const tied = selectWikiCandidatesVectorFirst(near, { limit: 3 });
+  assert.deepEqual(tied.hits.map(row => row.id), ['supported', 'semantic', 'distant'], 'close semantic candidates should use independent lexical support');
+  assert.deepEqual(selectWikiCandidatesVectorFirst(near, { limit: 1 }).hits.map(row => row.id), ['supported'], 'ranking must be consistent across result limits');
+  assert.deepEqual(selectWikiCandidatesVectorFirst(near, { limit: 3, denseLexicalWeight: 0 }).hits.map(row => row.id), near.map(row => row.id), 'zero weight restores original vector order');
+  for (const invalid of [undefined, null, NaN, Infinity, -1, 3]) {
+    const unknownDistance = near.map((row, index) => index === 0 ? { ...row, semantic_distance: invalid } : row);
+    assert.equal(selectWikiCandidatesVectorFirst(unknownDistance, { limit: 3 }).hits[0].id, 'semantic', 'missing or invalid distances must preserve ANN ranks');
+  }
+  const largeGap = near.map(row => row.id === 'supported' ? { ...row, semantic_distance: .17 } : row);
+  assert.equal(selectWikiCandidatesVectorFirst(largeGap, { limit: 3 }).hits[0].id, 'semantic', 'lexical support cannot cross the maximum distance allowance');
+  const rawScore = near.map(row => ({ ...row, search_raw_scores: { bm25: row.id === 'distant' ? 1e9 : 0 } }));
+  assert.deepEqual(selectWikiCandidatesVectorFirst(rawScore, { limit: 3 }).hits.map(row => row.id), tied.hits.map(row => row.id), 'raw lexical scores must not dominate semantic scores');
+  const corroborated = near.map((row, index) => index === 0 ? { ...row, search_rank_details: { ann: 1, bm25: 8 } } : row);
+  assert.deepEqual(selectWikiCandidatesVectorFirst(corroborated, { limit: 3 }).hits.map(row => row.id), near.map(row => row.id), 'corroborated semantic winners retain the entire vector ordering');
   const regular = selectWikiCandidatesVectorFirst(rows, { limit: 25, bm25AppendTopN: 5, graphAppendTopN: 0 });
   assert.deepEqual(regular.hits.slice(0, 20).map(row => row.id), dense.slice(0, 20).map(row => row.id));
   assert.deepEqual(regular.hits.slice(20).map(row => row.id), ['v40', 'b1', 'b2', 'b3', 'b4'],
@@ -62,6 +81,12 @@ async function main() {
   const duplicate = selectWikiCandidatesVectorFirst(merged, { limit: 25 });
   assert.equal(duplicate.trace.bm25DuplicatesMerged, 1);
   assert.equal(duplicate.trace.bm25Added, 0);
+  const distances = mergeWikiDocumentCandidates({
+    bm25: groupWikiChunkCandidatesByDoc([chunk('lexical', 1)], 'bm25'),
+    ann: groupWikiChunkCandidatesByDoc([{ ...chunk('vector', 1), distance: .14, relevance: .93 }], 'ann')
+  });
+  assert.equal(distances[0].semantic_distance, .14, 'ANN distance survives lexical-first candidate merging');
+  assert.equal(distances[0].semantic_relevance, .93, 'ANN relevance must not be reported as zero');
   const other = mergeWikiDocumentCandidates({
     bm25: groupWikiChunkCandidatesByDoc([chunk('lexical-evidence', 1)], 'bm25'),
     ann: groupWikiChunkCandidatesByDoc([chunk('dense-a', 8), chunk('dense-b', 9), chunk('dense-c', 10)], 'ann')
