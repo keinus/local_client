@@ -95,6 +95,18 @@ function expectFailure(fn, expectedText) {
 
 function main() {
   const defaults = defaultConfig();
+  assert(defaults.agentic.rag.enabled === true, 'Agentic RAG must default to enabled for existing configs');
+  const ragRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-rag-config-'));
+  const ragConfig = defaultConfig();
+  ragConfig.agentic.rag.enabled = false;
+  saveRuntimeConfig(ragRoot, ragConfig);
+  const savedRag = loadRuntimeConfig(ragRoot);
+  assert(savedRag.agentic.rag.enabled === false, 'Agentic RAG off must survive save/load');
+  assert(savedRag.rag.enabledDefault === defaults.rag.enabledDefault, 'Agentic setting must preserve Chat RAG');
+  assert(mergeHotReloadableConfig(defaults, savedRag).agentic.rag.enabled === false, 'Agentic RAG must hot reload');
+  delete ragConfig.agentic.rag;
+  saveRuntimeConfig(ragRoot, ragConfig);
+  assert(loadRuntimeConfig(ragRoot).agentic.rag.enabled === true, 'older configs must retain enabled behavior');
   const {buildKnowledgeRuntime, compositionRequestRuntime, COMPOSITION_TIMEOUT_CONFIG_KEYS} = require('../src/knowledge/compositionRuntime');
   const defaultKnowledge = compositionRequestRuntime(buildKnowledgeRuntime(defaults));
   assert(defaultKnowledge.firstResponseTimeoutMs === 180000 && defaultKnowledge.timeoutMs === 60000 && defaultKnowledge.overallTimeoutMs === 600000, 'Wiki deadlines must be independent of the provider idle default');

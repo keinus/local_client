@@ -58,6 +58,7 @@ const ADMIN_SETTING_FIELDS = Object.freeze([
   field('adminWikiSearchProjectionPipelineDepth', 'retrieval', 'Projection pipeline', ['인덱싱', '파이프라인']),
   field('adminWikiSearchLexicalFirst', 'retrieval', 'Lexical 우선', ['BM25', '백그라운드 벡터']),
   field('adminWikiEmbeddingCacheEnabled', 'retrieval', 'Embedding cache', ['임베딩 재사용']),
+  field('adminAgenticRagEnabled', 'agent-runtime', '지식 검색(RAG) 사용', ['Agentic', 'Wiki', '검색', '근거', '도구']),
   field('adminAgenticToolOutputMaxBytes', 'agent-runtime', 'Tool output max bytes', ['도구', '출력']),
   field('adminAgenticToolPersistOverBytes', 'agent-runtime', 'Persist result over bytes', ['도구', '보관']),
   field('adminAgenticApprovalMode', 'agent-runtime', 'Approval mode', ['승인']),

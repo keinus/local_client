@@ -2,6 +2,7 @@ const crypto = require('node:crypto');
 const { attachErrorDiagnostics, captureErrorDiagnostics, diagnosticInput, diagnosticExecutionContext, omitDiagnosticDetails } = require('../errorDiagnostics');
 const { requestToolChat } = require('./openAiToolClient');
 const { prepareRag } = require('../ragPreparationService');
+const { isAgenticRagEnabled } = require('./agenticConfig');
 const { agenticRagPayload, fitAgenticRagMessages } = require('./rag');
 const { createAgenticToolRegistry, compactText } = require('./toolRegistry');
 const { shouldUseLongFormPlanning, runLongFormPlanner } = require('./longFormPlanner');
@@ -104,7 +105,7 @@ function agenticSystemMessage(toolNames, options: any = {}) {
       return {
         role: 'system',
         content: [
-          buildCoreAgenticInstructions(toolNames, options.runtime?.model || ''),
+          buildCoreAgenticInstructions(toolNames, options.runtime?.model || '', null, options.agenticConfig),
           '',
           `Workspace id: ${options.workspaceContext.workspaceId}`,
           `Workspace root: ${options.workspaceContext.workspaceRoot || ''}`
@@ -114,7 +115,7 @@ function agenticSystemMessage(toolNames, options: any = {}) {
   }
   return {
     role: 'system',
-    content: buildCoreAgenticInstructions(toolNames, options.runtime?.model || '')
+    content: buildCoreAgenticInstructions(toolNames, options.runtime?.model || '', null, options.agenticConfig)
   };
 }
 
@@ -347,7 +348,7 @@ async function runAgenticLoop(options: any = {}) {
   messages = appendAfterFirstSystem(messages, systemMessage);
 
   let ragContext = null;
-  if (options.ragEnabled === true && !options.approvalResume && !options.approval_resume) {
+  if (isAgenticRagEnabled(options.agenticConfig) && options.ragEnabled === true && !options.approvalResume && !options.approval_resume) {
     const query = extractTextContent([...messages].reverse().find((message) => message.role === 'user')?.content).trim();
     if (query) {
       emit({ type: 'rag_search_start', step: 0, input: { query } });
@@ -402,7 +403,7 @@ async function runAgenticLoop(options: any = {}) {
     });
   }
 
-  if (shouldUseLongFormPlanning(messages, { longForm: options.longForm })) {
+  if (isAgenticRagEnabled(options.agenticConfig) && shouldUseLongFormPlanning(messages, { longForm: options.longForm })) {
     return await runPlannedSynthesis({
       executionLog,
       runtime,

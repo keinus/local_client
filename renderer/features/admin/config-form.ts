@@ -322,6 +322,7 @@ function createAdminConfigForm({
     setValue('adminLogLevel', cfg.logging?.level || 'INFO');
     setValue('adminLogRotateMaxBytes', bytesToAdminMegabytes(cfg.logging?.rotateMaxBytes, 20 * BYTES_PER_MB));
     setValue('adminLogRotateMaxFiles', cfg.logging?.rotateMaxFiles || 5);
+    setChecked('adminAgenticRagEnabled', cfg.agentic?.rag?.enabled !== false);
     setValue('adminAgenticToolOutputMaxBytes', cfg.agentic?.toolOutput?.maxBytes || 100000);
     setValue('adminAgenticToolPersistOverBytes', cfg.agentic?.toolOutput?.persistOverBytes || 60000);
     setValue('adminAgenticApprovalMode', cfg.agentic?.approvals?.mode || 'manual');
@@ -383,6 +384,7 @@ function createAdminConfigForm({
     cfg.wiki = cfg.wiki || {};
     cfg.logging = cfg.logging || {};
     cfg.agentic = cfg.agentic || {};
+    cfg.agentic.rag = cfg.agentic.rag || {};
     cfg.agentic.toolOutput = cfg.agentic.toolOutput || {};
     cfg.agentic.approvals = cfg.agentic.approvals || {};
     cfg.agentic.terminal = cfg.agentic.terminal || {};
@@ -472,6 +474,7 @@ function createAdminConfigForm({
     cfg.logging.rotateMaxBytes = ensureMegabytesToBytes(document.getElementById('adminLogRotateMaxBytes').value, 'Rotate Max Size', 20 * BYTES_PER_MB);
     cfg.logging.rotateMaxFiles = ensurePositiveInt(document.getElementById('adminLogRotateMaxFiles').value, 'Rotate Max Files', 5);
     if (document.getElementById('adminAgenticToolOutputMaxBytes')) {
+      cfg.agentic.rag.enabled = Boolean(document.getElementById('adminAgenticRagEnabled').checked);
       cfg.agentic.toolOutput.maxBytes = ensurePositiveInt(document.getElementById('adminAgenticToolOutputMaxBytes').value, 'Tool output max bytes', 100000, 1000);
       cfg.agentic.toolOutput.persistOverBytes = ensurePositiveInt(document.getElementById('adminAgenticToolPersistOverBytes').value, 'Persist result over bytes', 60000, 1000);
       cfg.agentic.approvals.mode = document.getElementById('adminAgenticApprovalMode').value || 'manual';

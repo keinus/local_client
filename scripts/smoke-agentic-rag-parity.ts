@@ -126,6 +126,88 @@ async function main() {
   await assert.rejects(runtime.prepareTurnRag({ ...options, signal: controller.signal }), { name: 'AbortError' });
   await assert.rejects(registry.execute('rag_retrieve', { query: 'holiday-policy' }, { signal: controller.signal }), { name: 'AbortError' });
   assert.ok(searches.every((input) => input.includeRaw === false), 'all paths must keep approved-Wiki filtering');
+  const disabled = { ...options, agenticConfig: { ...options.agenticConfig, rag: { enabled: false } }, longForm: true };
+  const ragTools = require('../src/agentic/toolsets').TOOLSETS.rag.tools;
+  const beforeOff = { searches: searches.length, mcpCalls };
+  for (const adaptiveTools of [true, false]) {
+    const offRegistry = createAgenticToolRegistry({ ...disabled, toolsets: 'private_agent', adaptiveTools,
+      query: 'Wiki 지식 검색', initialToolsets: ['rag'] });
+    for (const selection of ['private_agent', 'rag', 'all']) {
+      assert.ok(offRegistry.names({ toolsets: selection }).every((name) => !ragTools.includes(name)), 'disabled tools must not be listed');
+      assert.ok(offRegistry.toolSpecs({ toolsets: selection }).every((tool) => !ragTools.includes(tool.function.name)), 'disabled schemas must not be exposed');
+    }
+    for (const name of ragTools) {
+      assert.equal(offRegistry.getEntry(name), null, `${name} must not be registered`);
+      await assert.rejects(offRegistry.execute(name, { query: 'holiday-policy' }), /agentic_rag_disabled/);
+    }
+    assert.ok(offRegistry.names().includes('read_file') && offRegistry.names().includes('terminal'), 'workspace tools must remain available');
+    if (adaptiveTools) await assert.rejects(offRegistry.execute('toolset_select', { toolsets: ['rag'] }), /agentic_rag_disabled/);
+  }
+  const offRuntime = new PrivateAgentRuntime(disabled);
+  offRuntime.systemMessage = runtime.systemMessage;
+  offRuntime.messages = disabled.messages;
+  offRuntime.buildRegistry(disabled);
+  const cached = restored.ragContext;
+  for (const continuation of [{}, { approvalResume: { id: 'approved' } }, { __unexpectedRetryContinuation: true }]) {
+    offRuntime.ragContext = cached;
+    await offRuntime.prepareTurnRag({ ...disabled, ...continuation });
+    assert.equal(offRuntime.ragContext, null, 'disabled RAG must clear cached evidence, including approvals/retries');
+    assert.ok(!JSON.stringify(offRuntime.buildRequestMessages()).includes('[REFERENCE NOTES]'));
+  }
+  offRuntime.restoreContinuationState(JSON.parse(JSON.stringify(restored.continuationStateSnapshot())));
+  offRuntime.buildRegistry(disabled);
+  assert.equal(offRuntime.ragContext, null, 'disabled policy must reject restored evidence');
+  assert.ok(offRuntime.systemMessage.content.includes('Agentic RAG is disabled'));
+  assert.ok(!offRuntime.systemMessage.content.includes('rag_check_evidence'), 'disabled prompt must not direct RAG tool use');
+  // Even stale in-memory evidence cannot reach the provider request.
+  offRuntime.ragContext = cached;
+  assert.ok(!JSON.stringify(offRuntime.buildRequestMessages()).includes('[REFERENCE NOTES]'));
+  let modelCalls = 0;
+  const fetchImpl = async (_url, request) => {
+    modelCalls += 1;
+    const body = JSON.parse(request.body);
+    assert.ok((body.tools || []).every((tool) => !ragTools.includes(tool.function.name)));
+    assert.ok(!JSON.stringify(body.messages).includes('[REFERENCE NOTES]'));
+    return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'Plain answer.' }, finish_reason: 'stop' }] }),
+      { headers: { 'content-type': 'application/json' } });
+  };
+  const legacy = await require('../src/agentic/agenticLoop').runAgenticLoop({ ...disabled,
+    runtime: { baseUrl: 'http://mock.invalid/v1/chat/completions', model: 'test' }, maxSteps: 1, fetchImpl });
+  assert.equal(legacy.finalText, 'Plain answer.');
+  assert.ok(!legacy.events.some((event) => event.type.startsWith('rag_search')));
+  // Exercise a real child registry with the delegated config and inherited allowlist.
+  const originalRun = PrivateAgentRuntime.prototype.runConversation;
+  let children = 0;
+  try {
+    PrivateAgentRuntime.prototype.runConversation = async function () {
+      children += 1;
+      assert.equal(this.options.agenticConfig.rag.enabled, false);
+      this.buildRegistry(this.options);
+      await this.prepareTurnRag({ ...this.options, ragEnabled: true });
+      assert.ok(this.registry.names().every((name) => !ragTools.includes(name)));
+      await assert.rejects(this.registry.execute('rag_retrieve', { query: 'holiday-policy' }), /agentic_rag_disabled/);
+      return { finalText: 'child passed', finishReason: 'stop' };
+    };
+    const parent = createAgenticToolRegistry({ ...disabled, toolsets: 'private_agent', runtime: { baseUrl: 'http://mock.invalid', model: 'test' } });
+    await parent.execute('delegate_task', { task: 'Check supplied text', toolsets: ['rag', 'conversation'] });
+    assert.equal(children, 1);
+  } finally { PrivateAgentRuntime.prototype.runConversation = originalRun; }
+  assert.deepEqual({ searches: searches.length, mcpCalls }, beforeOff, 'disabled paths must make zero Wiki or MCP RAG searches');
+  assert.equal(modelCalls, 1);
+  offRuntime.options = options;
+  offRuntime.buildRegistry(options);
+  await offRuntime.prepareTurnRag(options);
+  assert.ok(offRuntime.registry.names().includes('rag_retrieve'), 're-enabling must restore tools');
+  assert.ok(!offRuntime.systemMessage.content.includes('Agentic RAG is disabled'));
+  assert.ok(searches.length > beforeOff.searches, 're-enabling must restore initial retrieval');
+  const beforeToggle = offRuntime.beginTurn({ longLived: true });
+  offRuntime.options = disabled;
+  offRuntime.buildRegistry(disabled);
+  assert.ok(offRuntime.systemMessage.content.includes('Agentic RAG is disabled'));
+  offRuntime.cleanupTurnAfterError(Object.assign(new Error('renderer_canceled'), { name: 'AbortError' }), beforeToggle);
+  assert.equal(offRuntime.ragPolicyEnabled, true, 'cancel rollback must restore the policy corresponding to the saved prompt');
+  offRuntime.buildRegistry(disabled);
+  assert.ok(offRuntime.systemMessage.content.includes('Agentic RAG is disabled'), 'next turn must reapply disabled policy after cancellation');
   console.log(JSON.stringify({ ok: true, documents: tool.results.length, mcpCalls, searches: searches.length }));
 }
 

@@ -82,6 +82,7 @@ function normalizeMcpSettings(input: any = {}) {
 
 function defaultAgenticSettings() {
   return {
+    rag: { enabled: true },
     runtime: {
       maxToolCalls: 200,
       maxParallelToolCalls: 4,
@@ -161,6 +162,7 @@ function normalizeAgenticSettings(input: any = {}) {
   const context = raw.context || {};
   const runtime = raw.runtime || {};
   return {
+    rag: { enabled: isAgenticRagEnabled(raw) },
     runtime: {
       maxToolCalls: clampNumber(runtime.maxToolCalls ?? runtime.max_tool_calls, defaults.runtime.maxToolCalls, 1, 200),
       maxParallelToolCalls: clampNumber(runtime.maxParallelToolCalls ?? runtime.max_parallel_tool_calls, defaults.runtime.maxParallelToolCalls, 1, 16),
@@ -224,6 +226,10 @@ function normalizeAgenticSettings(input: any = {}) {
   };
 }
 
+function isAgenticRagEnabled(settings: any = {}) {
+  return settings?.rag?.enabled !== false;
+}
+
 function validateAgenticSettings(settings) {
   const normalized = normalizeAgenticSettings(settings);
   const ids = new Set();
@@ -240,5 +246,6 @@ module.exports = {
   defaultAgenticSettings,
   normalizeAgenticSettings,
   normalizeMcpSettings,
+  isAgenticRagEnabled,
   validateAgenticSettings
 };

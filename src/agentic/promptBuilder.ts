@@ -12,6 +12,7 @@ const { savePromptSnapshot } = require('./promptSnapshotStore');
 const { listSkills } = require('./skillStore');
 const { searchSkills } = require('./skillSearch');
 const { formatPrompt } = require('../promptResources');
+const { isAgenticRagEnabled } = require('./agenticConfig');
 const { isQwenToolCallModelId, isQwenToolCallProfile } = require('../qwenAgenticSupport');
 
 function sha256(value) {
@@ -89,7 +90,7 @@ function hasTool(toolNames, names) {
   return names.some((name) => set.has(name));
 }
 
-function toolGuidance(toolNames) {
+function toolGuidance(toolNames, agenticConfig: any = {}) {
   const sections = [];
   if (hasTool(toolNames, ['memory', 'memory_write', 'memory_read'])) {
     sections.push([
@@ -132,7 +133,7 @@ function toolGuidance(toolNames) {
     ].join('\n'));
   }
   if (hasTool(toolNames, ['toolset_select'])) {
-    sections.push('### Optional Tools\n현재 작업에 맞는 도구만 노출되어 있습니다. Git, RAG, memory, session_search, conversation, code_execution, delegation 도구가 필요하면 toolset_select로 해당 toolset을 불러오세요. 도구 스키마가 현재 사용 가능한 기능의 기준입니다.');
+    sections.push(`### Optional Tools\n현재 작업에 맞는 도구만 노출되어 있습니다. Git, ${isAgenticRagEnabled(agenticConfig) ? 'RAG, ' : ''}memory, session_search, conversation, code_execution, delegation 도구가 필요하면 toolset_select로 해당 toolset을 불러오세요. 도구 스키마가 현재 사용 가능한 기능의 기준입니다.`);
   }
   return sections.length ? sections.join('\n\n') : '활성화된 tool-specific guidance가 없습니다.';
 }
@@ -224,11 +225,15 @@ function replaceSkillGuidance(content, input: any = {}) {
   return text;
 }
 
-function buildCoreAgenticInstructions(toolNames, model = '', modelProfile = null) {
+function buildCoreAgenticInstructions(toolNames, model = '', modelProfile = null, agenticConfig: any = {}) {
   const names = Array.isArray(toolNames) ? toolNames.map((name) => String(name || '').trim()).filter(Boolean) : [];
   const toolNamesText = names.length ? names.join(', ') : '(none)';
   return [
-    formatPrompt('agentic/loop.system.md', { toolNames: toolNamesText }),
+    formatPrompt('agentic/loop.system.md', { toolNames: toolNamesText }).replace(
+      /<!-- agentic-rag:start -->([\s\S]*?)<!-- agentic-rag:end -->/,
+      (_match, guidance) => isAgenticRagEnabled(agenticConfig) ? guidance.trim() :
+        '- Agentic RAG is disabled. Wiki/RAG 검색·읽기·근거 검사 도구를 호출하거나 활성화하지 마세요. 제공된 대화·첨부와 사용 가능한 workspace 도구로 작업하세요.'
+    ),
     (modelProfile ? isQwenToolCallProfile(modelProfile) : isQwenToolCallModelId(model))
       ? formatPrompt('agentic/qwen-agentic.system.md', { toolNames: toolNamesText })
       : ''
@@ -294,7 +299,7 @@ function buildAgenticSystemPrompt(input: any = {}) {
 
   const systemPrompt = [
     '## Core Agentic Instructions',
-    buildCoreAgenticInstructions(toolNames, model, input.modelProfile),
+    buildCoreAgenticInstructions(toolNames, model, input.modelProfile, agenticConfig),
     '',
     '## Stable Runtime Instructions',
     '선택된 workspace를 project context, file tools, terminal tools, process tools, delegated agents의 기본 working directory로 사용하세요.',
@@ -318,7 +323,7 @@ function buildAgenticSystemPrompt(input: any = {}) {
     toolNames.length ? toolNames.join(', ') : '(none)',
     '',
     '## Tool Guidance',
-    toolGuidance(toolNames),
+    toolGuidance(toolNames, agenticConfig),
     '',
     buildSkillGuidance({ dataRoot, workspaceRoot: workspaceKind === 'local' ? workspaceRoot : '', toolNames, agenticConfig, query: input.query || '' }),
     '',

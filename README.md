@@ -260,6 +260,8 @@ Admin의 Semantic Vector 카드에서는 embedding을 명시적으로 미리 준
 
 ## Agentic runtime
 
+관리 > 에이전트 실행 > **지식 검색(RAG) 사용**은 `agentic.rag.enabled`(기본값 `true`)로 저장됩니다. `false`이면 Agentic의 초기 통합 검색과 모든 내장 Wiki/RAG 도구(검색·목록·원문 읽기·근거 검사)를 차단합니다. 장문 RAG 전용 처리는 일반 Agentic 도구 루프로 진행하며 위임 작업에도 같은 정책이 적용됩니다. 저장 후 다음 실행과 승인 재개부터 적용되고, 이전 실행의 캐시된 RAG 근거는 다시 주입하지 않습니다. 이미 진행 중인 실행과 기존 대화 기록은 변경하지 않습니다. 일반 채팅의 `rag.enabledDefault`, 파일·Git·터미널·메모리와 일반 MCP 도구의 직접 호출은 이 설정의 영향을 받지 않습니다. 초기 검색은 기존 요청의 `ragEnabled` 조건도 충족해야 실행됩니다.
+
 RAG가 켜져 있으면 Agentic도 새 사용자 질문마다 첫 모델 요청 전에 Chat과 같은 Wiki·읽기 전용 MCP 통합 검색을 실행합니다. `rag.docTopKDefault`와 서버별 `ragSearchEnabled`를 함께 적용하며, 여러 검색 구간을 첫 구간이나 2,200자로 잘라 버리지 않습니다. 검색 근거는 Chat과 같은 조립기로 모델의 컨텍스트 한도에 맞추고, 도구 실행 단계·승인 재개·내부 재시도에서는 같은 검색 결과를 재사용합니다. 추가 `rag_retrieve`도 같은 통합 검색을 사용합니다. `/misra`처럼 명시적으로 근거 경로를 제한한 명령은 해당 경로를 유지합니다.
 
 많은 근거를 조사할 때는 `rag_retrieve_page`로 검색당 최대 1,000개 문서를 페이지별로 조회할 수 있습니다. `query`와 선택 항목 `topK`(기본·최대 1,000), `pageSize`(기본 20, 최대 50)를 전달하고, 다음 호출에 같은 `query`와 반환된 `pagination.nextCursor`를 `cursor`로 전달합니다. `pagination.hasMore=false`이면 마지막 페이지입니다. 검색 결과는 실행 내에서 15분간, 최근 3개 검색까지 보관하여 페이지 간 순서를 유지합니다. 만료된 커서는 `cursor` 없이 다시 검색해야 합니다. `pagination.totalResults`는 이번 검색에서 확보한 문서 수이며 전체 일치 문서 수는 아닙니다. 검색 시간 예산·MCP 서버별 포함 설정과 기존 MCP 결과 한도는 그대로 적용되며, 불완전한 검색은 `partial`과 `ragTrace`에 표시됩니다.

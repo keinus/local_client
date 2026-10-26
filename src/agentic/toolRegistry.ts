@@ -19,6 +19,8 @@ const { createMcpTools } = require('./tools/mcpTools');
 const { createMcpToolSearchController } = require('./mcpToolSearch');
 const { createGitTools } = require('./tools/gitTool');
 const { createWikiTools } = require('./tools/wikiTools');
+const { isAgenticRagEnabled } = require('./agenticConfig');
+const RAG_TOOL_NAMES = new Set(require('./toolsets').TOOLSETS.rag.tools);
 const { readPersistedToolResult } = require('./toolOutput');
 const { resolveWorkspaceBackend } = require('./workspaceBackend');
 const { CORE_TOOLSETS, initialToolsets } = require('./toolSelection');
@@ -55,6 +57,7 @@ function createAgenticToolRegistry(options: any = {}) {
   const threadId = String(options.threadId || 'default').trim() || 'default';
   const maxOutputChars = clampInt(options.maxOutputChars, 12000, 1000, 60000);
   const agenticConfig = options.agenticConfig && typeof options.agenticConfig === 'object' ? options.agenticConfig : {};
+  const ragEnabled = isAgenticRagEnabled(agenticConfig);
   const workspaceContext = options.workspaceContext && typeof options.workspaceContext === 'object' ? options.workspaceContext : {};
   const workspaceId = String(workspaceContext.workspaceId || workspaceContext.workspace_id || options.workspaceId || '').trim();
   const workspaceBackend = resolveWorkspaceBackend({
@@ -78,8 +81,8 @@ function createAgenticToolRegistry(options: any = {}) {
     }
   }
 
-  const tools = createWikiTools({ dataRoot, wikiConfig, maxOutputChars, ragConfig, agenticConfig,
-    createMcpClient: options.createMcpClient, mcpServerScope: options.mcpServerScope || options.mcp_server_scope });
+  const tools = ragEnabled ? createWikiTools({ dataRoot, wikiConfig, maxOutputChars, ragConfig, agenticConfig,
+    createMcpClient: options.createMcpClient, mcpServerScope: options.mcpServerScope || options.mcp_server_scope }) : {};
   Object.assign(tools, {
     conversation_context: {
       spec: toolSpec('conversation_context', 'Read recent visible messages from the current conversation thread.', {
@@ -239,12 +242,13 @@ function createAgenticToolRegistry(options: any = {}) {
     tools.toolset_select = {
       toolset: 'tool_selection',
       readOnly: true,
-      spec: toolSpec('toolset_select', 'Load optional built-in tools for the next step: git, rag, memory, session_search, conversation, code_execution, delegation. Replaces previously selected optional groups; core file/terminal/skills tools stay available. This only exposes installed capabilities and never installs or connects external skills.', {
+      spec: toolSpec('toolset_select', `Load optional built-in tools for the next step: git, ${ragEnabled ? 'rag, ' : ''}memory, session_search, conversation, code_execution, delegation. Replaces previously selected optional groups; core file/terminal/skills tools stay available. This only exposes installed capabilities and never installs or connects external skills.`, {
         type: 'object', properties: { toolsets: { type: 'array', items: { type: 'string' }, maxItems: 12 } }, required: ['toolsets'], additionalProperties: false
       }),
       async execute(input: any = {}) {
         const allowed = new Set(resolveToolsetNames(defaultToolsets, { availableToolsets: availableToolsetNames() }));
         const requested = Array.isArray(input.toolsets) ? input.toolsets.map(String) : [];
+        if (!ragEnabled && requested.includes('rag')) throw new Error('agentic_rag_disabled');
         if (requested.some((name) => !allowed.has(name))) throw new Error('toolset_not_allowed');
         activeGroups = new Set([...CORE_TOOLSETS, ...requested]);
         return { loadedToolsets: [...activeGroups].filter((name) => allowed.has(name)), hint: 'The selected tool schemas are visible on the next model step.' };
@@ -316,6 +320,7 @@ function createAgenticToolRegistry(options: any = {}) {
       return registry.getDefinitions(exposed, filterOptions);
     },
     async execute(name, input, ctx: any = {}) {
+      if (!ragEnabled && RAG_TOOL_NAMES.has(name)) throw new Error('agentic_rag_disabled');
       if ((adaptiveTools || inheritedAllowlist) && !selectedToolNames().includes(name)) throw new Error(`tool_not_allowed:${name}`);
       const mcp = registry.getEntry(name)?.metadata?.mcp;
       if (mcp?.deferred === true && !mcpToolSearchController.isRevealed(name)) {

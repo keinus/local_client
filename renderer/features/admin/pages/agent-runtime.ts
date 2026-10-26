@@ -12,8 +12,17 @@ function createAdminAgentRuntimePage({ state }) {
             <header class="admin-page-heading">
               <p class="eyebrow">CONFIGURATION</p>
               <h1 id="admin-agent-runtime-page-title">에이전트 실행</h1>
-              <p>도구 출력, 승인, 터미널, Python과 Skill 실행 정책을 관리합니다.</p>
+              <p>지식 검색, 도구 출력, 승인, 터미널, Python과 Skill 실행 정책을 관리합니다.</p>
             </header>
+            <section class="admin-settings-section">
+              <div class="admin-section-heading"><div><p class="eyebrow">KNOWLEDGE</p><h2>지식 검색</h2></div></div>
+              <div class="admin-settings-list">
+                <label class="admin-setting-row admin-switch-setting-row" data-admin-setting-id="adminAgenticRagEnabled">
+                  <span class="admin-setting-label"><strong>지식 검색(RAG) 사용</strong><small>끄면 Agentic의 초기 지식 검색과 Wiki/RAG 도구 사용을 차단합니다. 저장 후 다음 실행과 승인 재개부터 적용됩니다. 일반 채팅의 RAG 설정은 유지됩니다.</small></span>
+                  <span class="admin-setting-control"><input id="adminAgenticRagEnabled" class="toggle-switch" type="checkbox" ${cfg.rag?.enabled !== false ? 'checked' : ''} /></span>
+                </label>
+              </div>
+            </section>
             <section class="admin-settings-section admin-agentic-tools-panel">
               <div class="admin-section-heading">
                 <div><p class="eyebrow">TOOL OUTPUT</p><h2>도구 출력</h2></div>

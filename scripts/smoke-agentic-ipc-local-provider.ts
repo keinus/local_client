@@ -116,6 +116,15 @@ async function startControlledUpstream(options: any = {}) {
       return;
     }
 
+    if (messageText.includes('DESKTOP_RAG_DISABLED')) {
+      const ragTools = require('../src/agentic/toolsets').TOOLSETS.rag.tools;
+      assert((body.tools || []).every((tool) => !ragTools.includes(tool.function?.name)), 'disabled desktop run must omit RAG tools');
+      assert(!messageText.includes('[REFERENCE NOTES]'), 'disabled desktop run must not inject evidence');
+      assert(messageText.includes('Agentic RAG is disabled'), 'desktop prompt must reflect disabled RAG');
+      writeTextCompletion(res, body.model, 'desktop RAG disabled answer');
+      return;
+    }
+
     if (messageText.includes('DESKTOP_EVIDENCE')) {
       assert(!toolMessages.length, 'initial evidence must not require a model tool call');
       assert(messageText.includes('No embedded provider connection is required during local RAG.'), 'desktop first request must include retrieved evidence');
@@ -226,6 +235,7 @@ async function main() {
       startedAt: new Date(Date.now() - 2000).toISOString(),
       completedAt: new Date(Date.now() - 1000).toISOString()
     });
+    const agenticConfig: any = {};
     const lifecycle = registerIpc({
       runtimeState: {
         appliedConfig: {
@@ -243,7 +253,7 @@ async function main() {
           apiPaths: {},
           rag: {},
           wiki: {},
-          agentic: {}
+          agentic: agenticConfig
         },
         upstreamProfileId: 'default',
         upstreamToken: '',
@@ -486,6 +496,17 @@ async function main() {
       threadId: 'agentic-shutdown-direct-smoke'
     });
     await waitFor(() => upstream.calls.length === legacyCallsStart + 4);
+    agenticConfig.rag = { enabled: false };
+    await startHandler({ sender: { send: () => {} } }, {
+      workspaceId: workspace.id, model: 'agentic-smoke-model', prompt: 'DESKTOP_RAG_DISABLED: Explain supplied text.',
+      runId: 'agentic_desktop_rag_disabled', threadId: 'agentic-desktop-rag-disabled', maxSteps: 3
+    });
+    const disabledRun = await waitFor(() => {
+      const run = getWorkspaceAgenticRun(workspaceRoot, 'agentic_desktop_rag_disabled');
+      return run?.status === 'completed' ? run : null;
+    });
+    assert(disabledRun.finalText === 'desktop RAG disabled answer', 'disabled desktop run must complete');
+    assert(!disabledRun.events.some((event) => event.type.startsWith('rag_search')), 'desktop initial RAG must not run when disabled');
     const shutdown = await lifecycle.beginShutdown();
     assert(shutdown.ok === true && shutdown.canceledRequests >= 1, 'shutdown must cancel active coordinator runs');
     const shutdownStored = getWorkspaceAgenticRun(workspaceRoot, shutdownRunId);

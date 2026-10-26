@@ -10,6 +10,7 @@ const { buildToolRequest, requestToolChat } = require('../openAiToolClient');
 const { createAgenticToolRegistry, compactText } = require('../toolRegistry');
 const { agenticRagPayload, fitAgenticRagMessages } = require('../rag');
 const { prepareRag } = require('../../ragPreparationService');
+const { isAgenticRagEnabled } = require('../agenticConfig');
 const { isMcpEnabled, mcpProviderToolName } = require('../mcpManager');
 const { buildAgenticSystemPrompt, buildCoreAgenticInstructions, replaceSkillGuidance } = require('../promptBuilder');
 const { savePromptSnapshot } = require('../promptSnapshotStore');
@@ -741,6 +742,7 @@ class PrivateAgentRuntime {
   providerTokenScales = new Map();
   lastModelRequest: any = null;
   ragContext: any = null;
+  ragPolicyEnabled: boolean | null = null;
 
   constructor(options: any = {}) {
     this.options = options;
@@ -830,6 +832,7 @@ class PrivateAgentRuntime {
       completionContractKey: this.completionContractKey,
       latestInstruction: String(this.latestUserInstruction || ''),
       ragContext: this.ragContext,
+      ragPolicyEnabled: this.ragPolicyEnabled !== false,
       todos: typeof this.todoStore?.list === 'function' ? this.todoStore.list() : [],
       workLedger: cloneSerializable(this.workLedger || this.createEmptyWorkLedger(), this.createEmptyWorkLedger()),
       lastRunId: String(this.options.runId || this.options.requestId || ''),
@@ -874,7 +877,8 @@ class PrivateAgentRuntime {
     this.workLedger.actions = (this.workLedger.actions || []).map((action) => ({ ...action, stale: true }));
     if (!String(this.workLedger.task || '').trim()) this.workLedger.task = String(continuation.rootTask || '');
     this.latestUserInstruction = String(continuation.latestInstruction || continuation.latest_instruction || '');
-    this.ragContext = continuation.ragContext || null;
+    this.ragContext = isAgenticRagEnabled(this.options.agenticConfig) ? continuation.ragContext || null : null;
+    this.ragPolicyEnabled = continuation.ragPolicyEnabled !== false;
     this.continuationLifecycle = this.continuationLifecycleForTodos(String(continuation.lifecycle || ''));
     this.continuationRevision = Math.max(0, Number(continuation.revision || 0));
     return true;
@@ -2129,6 +2133,7 @@ class PrivateAgentRuntime {
       activeConstraints: cloneSerializable(this.activeConstraints, []),
       systemMessage: cloneSerializable(this.systemMessage, this.systemMessage),
       ragContext: cloneSerializable(this.ragContext, null),
+      ragPolicyEnabled: this.ragPolicyEnabled,
       persistedIncrementally: this.persistedIncrementally,
       sourceSeq: this.durableContext?.sourceSeq || 0
     };
@@ -2184,6 +2189,7 @@ class PrivateAgentRuntime {
         : this.messages.slice(0, Math.max(0, Number(start.messageCount || 0)));
       this.systemMessage = cloneSerializable(start.systemMessage, start.systemMessage || this.systemMessage);
       this.ragContext = cloneSerializable(start.ragContext, null);
+      this.ragPolicyEnabled = start.ragPolicyEnabled ?? null;
       this.activeConstraints = cloneSerializable(start.activeConstraints, this.activeConstraints);
       this.persistedIncrementally = Object.prototype.hasOwnProperty.call(start, 'persistedIncrementally')
         ? start.persistedIncrementally === true
@@ -2334,7 +2340,8 @@ class PrivateAgentRuntime {
       delegationDepth: Number(input.delegationDepth ?? this.options.delegationDepth ?? 0),
       agenticConfig: input.agenticConfig || this.options.agenticConfig,
       adaptiveTools: !input.toolsets && !input.toolset && (input.agenticConfig || this.options.agenticConfig)?.context?.adaptiveTools !== false,
-      initialToolsets: input.ragEnabled === true || shouldUseLongFormPlanning(input.messages || [], { longForm: input.longForm }) ? ['rag'] : [],
+      initialToolsets: isAgenticRagEnabled(input.agenticConfig || this.options.agenticConfig) &&
+        (input.ragEnabled === true || shouldUseLongFormPlanning(input.messages || [], { longForm: input.longForm })) ? ['rag'] : [],
       query: this.latestUserInstruction || (input.messages || []).filter((message) => message?.role === 'user').map((message) => messageContentText(message.content)).slice(-1).join(''),
       ragConfig: input.ragConfig || this.options.ragConfig || this.options.rag,
       createMcpClient: input.createMcpClient || this.options.createMcpClient,
@@ -2353,6 +2360,12 @@ class PrivateAgentRuntime {
     const routedToolName = String(command?.mcpToolName || command?.mcp_tool_name || '').trim();
     if (routedServerId && routedToolName) this.registry.revealMcpTool?.(routedServerId, routedToolName);
     this.refreshToolSpecs({ toolsets: this.activeToolsets });
+    const ragEnabled = isAgenticRagEnabled(input.agenticConfig || this.options.agenticConfig);
+    const previousRagEnabled = this.ragPolicyEnabled ?? true;
+    if (this.systemMessage && previousRagEnabled !== ragEnabled) {
+      this.systemMessage = this.buildSystemMessage(input);
+    }
+    this.ragPolicyEnabled = ragEnabled;
     return this.registry;
   }
 
@@ -2455,6 +2468,12 @@ class PrivateAgentRuntime {
   }
 
   async prepareTurnRag(input: any = {}) {
+    // The current policy also applies to restored approvals and internal retries.
+    if (!isAgenticRagEnabled(input.agenticConfig || this.options.agenticConfig)) {
+      this.ragContext = null;
+      this.persistContinuationState();
+      return;
+    }
     // Approval replay and internal retries continue the evidence from the same turn.
     if (input.approvalResume || input.approval_resume) return;
     if (input.__unexpectedRetryContinuation === true && this.ragContext) return;
@@ -2485,24 +2504,7 @@ class PrivateAgentRuntime {
     const messages = (Array.isArray(input.messages) ? input.messages : [])
       .map(sanitizeMessage)
       .filter((message) => message && message.role !== 'system');
-    const built = input.workspaceContext?.workspaceId
-      ? buildAgenticSystemPrompt({
-          dataRoot: input.dataRoot,
-          workspaceContext: input.workspaceContext,
-          toolNames: this.toolNames,
-          query: messages.filter((message) => message.role === 'user').map((message) => messageContentText(message.content)).slice(-1).join(''),
-          agenticConfig: input.agenticConfig || this.options.agenticConfig || {},
-          sessionId: input.sessionId || input.threadId || '',
-          model: input.runtime?.model || '',
-          modelProfile: input.modelProfile || input.runtime?.modelProfile
-        })
-      : null;
-    const systemMessage = built
-      ? { role: 'system', content: built.systemPrompt, promptSnapshotHash: built.snapshotHash }
-      : {
-          role: 'system',
-          content: buildCoreAgenticInstructions(this.toolNames, input.runtime?.model || '', input.modelProfile || input.runtime?.modelProfile)
-        };
+    const systemMessage = this.buildSystemMessage(input);
     this.messages = sanitizeHistoryMessages(messages);
     this.activeConstraints = captureUserConstraints(this.activeConstraints, this.messages);
     this.systemMessage = systemMessage;
@@ -2512,6 +2514,28 @@ class PrivateAgentRuntime {
     for (const message of this.messages) this.persistMessage(message);
     this.emitSessionPrelude(input);
     return this.messages;
+  }
+
+  buildSystemMessage(input: any = {}) {
+    const built = input.workspaceContext?.workspaceId
+      ? buildAgenticSystemPrompt({
+          dataRoot: input.dataRoot,
+          workspaceContext: input.workspaceContext,
+          toolNames: this.toolNames,
+          query: (input.messages || []).filter((message) => message.role === 'user').map((message) => messageContentText(message.content)).slice(-1).join(''),
+          agenticConfig: input.agenticConfig || this.options.agenticConfig || {},
+          sessionId: input.sessionId || input.threadId || '',
+          model: input.runtime?.model || '',
+          modelProfile: input.modelProfile || input.runtime?.modelProfile
+        })
+      : null;
+    return built
+      ? { role: 'system', content: built.systemPrompt, promptSnapshotHash: built.snapshotHash }
+      : {
+          role: 'system',
+          content: buildCoreAgenticInstructions(this.toolNames, input.runtime?.model || '', input.modelProfile || input.runtime?.modelProfile,
+            input.agenticConfig || this.options.agenticConfig)
+        };
   }
 
   recordFileMutationResult(call, output) {

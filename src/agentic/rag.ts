@@ -5,9 +5,10 @@ const { fitRagBodyToContextWindow } = require('../ragContextBudget');
 const { resolveAuthoritativeContextWindowTokens } = require('./runtime/contextRecovery');
 const { estimateBudgetInputTokens } = require('./runtime/contextBudget');
 const { buildToolRequest } = require('./openAiToolClient');
+const { isAgenticRagEnabled } = require('./agenticConfig');
 
 function fitAgenticRagMessages(context, messages, options: any = {}, tools = [], params: any = {}) {
-  if (!context?.docHits?.length) return messages;
+  if (!isAgenticRagEnabled(options.agenticConfig) || !context?.docHits?.length) return messages;
   const runtime = params.runtime || options.runtime || {};
   const maxTokens = params.maxTokens ?? options.maxTokens;
   const profile = params.profile || options.modelProfile || runtime.modelProfile || {};
@@ -50,6 +51,7 @@ function agenticRagPayload(options: any = {}, query = '', topK?: number) {
 }
 
 async function searchAgenticRag(options: any = {}, input: any = {}, ctx: any = {}, paginated = false) {
+  if (!isAgenticRagEnabled(options.agenticConfig)) throw new Error('agentic_rag_disabled');
   const query = String(input.query || '').trim();
   if (!query) throw new Error('query_required');
   const result = await prepareRag({

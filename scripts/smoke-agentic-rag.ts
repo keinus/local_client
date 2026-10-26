@@ -92,6 +92,15 @@ async function startAgenticRagUpstream() {
 
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
 
+    if (messageText.includes('RAG_DISABLED_PROBE')) {
+      const ragTools = require('../src/agentic/toolsets').TOOLSETS.rag.tools;
+      assert((body.tools || []).every((tool) => !ragTools.includes(tool.function?.name)), 'disabled Provider run must omit RAG schemas');
+      assert(!messageText.includes('[REFERENCE NOTES]'), 'disabled Provider run must not inject initial evidence');
+      assert(messageText.includes('Agentic RAG is disabled'), 'disabled Provider prompt must reflect the setting');
+      res.end(JSON.stringify(completion({ role: 'assistant', content: 'RAG disabled answer.' })));
+      return;
+    }
+
     if (toolMessages.length === 0) {
       assert(Array.isArray(body.tools) && body.tools.some((tool) => tool.function?.name === 'rag_retrieve'), 'rag_retrieve tool missing');
       assert(messageText.includes('Deep Evidence Body'), 'Agentic must receive Chat RAG evidence before its first model request');
@@ -134,7 +143,7 @@ async function startAgenticRagUpstream() {
   };
 }
 
-function startProvider({ upstream, dataRoot, wikiConfig }) {
+function startProvider({ upstream, dataRoot, wikiConfig, agenticConfig }) {
   const providerKey = 'provider-smoke-key';
   const provider = startProviderServer({
     host: '127.0.0.1',
@@ -157,7 +166,8 @@ function startProvider({ upstream, dataRoot, wikiConfig }) {
         rag: {
           enabledDefault: false
         },
-        wiki: wikiConfig
+        wiki: wikiConfig,
+        agentic: agenticConfig
       }
     })
   });
@@ -204,7 +214,8 @@ async function main() {
   assert(searchRebuild.ok, `agentic RAG search rebuild failed: ${JSON.stringify(searchRebuild)}`);
 
   const upstream = await startAgenticRagUpstream();
-  const { provider, providerKey } = startProvider({ upstream, dataRoot, wikiConfig });
+  const agenticConfig: any = {};
+  const { provider, providerKey } = startProvider({ upstream, dataRoot, wikiConfig, agenticConfig });
   await once(provider, 'listening');
   const baseUrl = `http://127.0.0.1:${provider.address().port}`;
 
@@ -246,6 +257,18 @@ async function main() {
     assert(tailRag.results?.[0]?.path === 'wiki/concepts/long-tail-rag-snippet.md', 'rag_retrieve should find long tail Wiki doc');
     assert(tailBody.includes(longTailMarker), 'rag_retrieve should return query-centered snippet for long Wiki docs');
     assert(tailRag.ragTrace.requested_top_k === 5, 'rag_retrieve must respect requested document count');
+
+    agenticConfig.rag = { enabled: false };
+    const disabledResponse = await postAgenticSse(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${providerKey}` },
+      body: JSON.stringify({ model: 'selected-agentic-model', messages: [{ role: 'user', content: 'RAG_DISABLED_PROBE: Explain the supplied text.' }],
+        metadata: { rag: { enabled: true }, agentic: { enabled: true, workspace_id: workspace.id, max_steps: 3, long_form: true },
+          thread_id: 'agentic-rag-disabled' } })
+    });
+    assert(disabledResponse.status === 200 && disabledResponse.finalText === 'RAG disabled answer.', 'disabled Provider run must complete normally');
+    const disabledRun = createAgenticSessionStore(dataRoot).listRuns('agentic-rag-disabled', 1, { includeEvents: true })[0];
+    assert(!disabledRun.events.some((event) => event.type.startsWith('rag_search')), 'request rag.enabled=true must not override disabled Agentic policy');
+    delete agenticConfig.rag;
 
     const disconnectController = new AbortController();
     const disconnectResponse = await fetch(`${baseUrl}/v1/chat/completions`, {
