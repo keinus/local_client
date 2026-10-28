@@ -97,7 +97,10 @@ async function main() {
           kind = 'review';
           assert(!payload.feedback, 'Old semantic verdict must not bias the independent reviewer');
           for (const pair of payload.pairs) {
-            assert.equal(pair.source, source.slice(pair.sourceStart, pair.sourceEnd), 'Reviewer must see exact source');
+            if (payload.reviewScope === 'authored-language-only') {
+              assert.equal(payload.reviewDirection, 'language'); assert.equal(pair.source, undefined);
+              assert.equal(payload.sourceContext, undefined); assert.equal(typeof pair.translation, 'string');
+            } else assert.equal(pair.source, source.slice(pair.sourceStart, pair.sourceEnd), 'Content reviewer must see exact source');
           }
         }
         assert(!body.tools?.length, 'Document data must not enable tool actions');

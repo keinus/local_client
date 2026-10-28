@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 const { createPdfEvidence } = require('./lib/document-pdf-evidence');
+const { VISUAL_REVIEW_CONTRACT } = require('./lib/document-pdf-visual-review');
 const { createOrganizationStore, hash, atomic } = require('../src/agentic/documentOrganizationStore');
 const { getWikiDoc } = require('../src/wikiStore');
 
@@ -11,6 +12,34 @@ function main() {
   const audit = JSON.parse(fs.readFileSync(path.join(root, 'final-audit.json'), 'utf8'));
   assert.equal(audit.status, 'pass', 'Do not export an incomplete run as verified.');
   assert.equal(audit.version, 'independent-pdf-audit-v7-visual-relationships', 'Final audit uses an obsolete evidence/review contract.');
+  assert.equal(audit.visualReviewContract, VISUAL_REVIEW_CONTRACT, 'Final visual audit uses an obsolete comparison contract.');
+  const detailedQualification = JSON.parse(fs.readFileSync(path.join(root, 'primary-visual-detail-controls', 'evaluation.json'), 'utf8'));
+  assert.equal(detailedQualification.ok, true, 'The current primary visual reviewer has not passed its controls.');
+  assert.equal(detailedQualification.reviewContract, VISUAL_REVIEW_CONTRACT, 'Visual qualification uses an obsolete comparison contract.');
+  assert.equal(detailedQualification.sourceHash, manifest.sourceHash);
+  assert.equal(detailedQualification.sourceAndWikiUnchanged, true);
+  const currentImplementationHash = hash(fs.readFileSync(require.resolve('../src/agentic/documentOrganization')));
+  assert.equal(audit.implementationHash, currentImplementationHash, 'Final audit used a different reviewer implementation.');
+  assert.equal(audit.visualImplementationHash, hash(fs.readFileSync(require.resolve('./lib/document-pdf-visual-review'))));
+  assert.equal(audit.auditImplementationHash, hash(fs.readFileSync(require.resolve('./eval-agentic-document-pdf-audit'))));
+  assert.equal(detailedQualification.implementationHash, currentImplementationHash, 'Visual controls were run against a different reviewer implementation.');
+  assert.equal(detailedQualification.visualImplementationHash, hash(fs.readFileSync(require.resolve('./lib/document-pdf-visual-review'))));
+  assert.equal(detailedQualification.auditImplementationHash, audit.auditImplementationHash);
+  const reviewFixes = JSON.parse(fs.readFileSync(path.join(root, 'review-fixes-verification.json'), 'utf8'));
+  assert.equal(reviewFixes.reviewFixesVerified, true, 'Review regression controls have not all passed.');
+  assert.equal(reviewFixes.compiledOrganizationHash, currentImplementationHash, 'Review regression controls are stale.');
+  assert.equal(reviewFixes.originalFiles.unchanged, true);
+  assert.equal(reviewFixes.controls.pageContinuity.length, 2);
+  assert.equal(reviewFixes.controls.sourceUncertainty.length, 4);
+  assert(Object.values(reviewFixes.controls).every((rows: any[]) => rows.every(row => row.actual === row.expected)), 'A review regression control failed.');
+  const requiredControls = [['saved-visual-range', 'coverage', 'pass'], ['saved-visual-range', 'fidelity', 'pass'],
+    ['omitted-visual-range', 'coverage', 'fail'], ['invented-global-mandate', 'fidelity', 'fail'],
+    ['changed-visual-arrow-target', 'fidelity', 'fail'], ['omitted-visual-parameter-relations', 'coverage', 'fail']];
+  for (const [id, direction, expected] of requiredControls) {
+    const matching = detailedQualification.results.filter(row => row.id === id && row.direction === direction);
+    assert.equal(matching.length, 1, `Missing or duplicated visual control: ${id}/${direction}`);
+    assert.equal(matching[0].expected, expected); assert.equal(matching[0].verdict.status, expected);
+  }
   const pageAudit = JSON.parse(fs.readFileSync(path.join(root, 'whole-page-audit.json'), 'utf8'));
   assert.equal(pageAudit.sourceHash, manifest.sourceHash);
   for (const page of [5, 36]) assert.equal(pageAudit.pages[page]?.status, 'pass', `Whole-page relations on page ${page} have not passed.`);
@@ -67,6 +96,8 @@ function main() {
       assert.equal(savedFragments.get(row.id)?.title, row.title, 'Whole-page audit is stale after a title edit.');
     }
   }
+  assert.equal(savedFragments.get(`${detailedQualification.section}:${detailedQualification.start}`)?.hash, detailedQualification.savedWikiHash,
+    'Visual qualification is stale after a saved fragment edit.');
   let accounted = 0;
   for (const row of mappings) { assert.equal(row.sourceStart, accounted); accounted = row.sourceEnd; }
   assert.equal(accounted, manifest.totalChars);
@@ -99,6 +130,7 @@ function main() {
   atomic(path.join(archive, 'source-to-wiki.json'), JSON.stringify(mappings, null, 2));
   atomic(path.join(archive, 'documents.json'), JSON.stringify(documents, null, 2));
   const report = { status: 'pass', finishedAt: new Date().toISOString(), sourcePdf: manifest.source, sourcePdfHash: manifest.sourceHash,
+    finalAuditVersion: audit.version, visualReviewContract: VISUAL_REVIEW_CONTRACT, visualControlCases: detailedQualification.results.length,
     originalPdfUnchanged: true, originalTextUnchanged: true, originalTextHash, pages: manifest.pages.length,
     sections: manifest.sections.length, wikiDocuments: documents.length, sourceChars: accounted, wikiChars: documents.reduce((n, doc) => n + doc.chars, 0),
     reviewedFragments: mappings.length, reviewedPages, wholePageRelationshipReviews: [5, 36], savedBodyExact: true, sourcePartitionComplete: true,

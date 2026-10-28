@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { runDocumentOrganization, validateParts, resolveSourcePath, jsonRequest, adjudicateWikiReview, applyCandidateEdits } = require('../src/agentic/documentOrganization');
+const { runDocumentOrganization, validateParts, resolveSourcePath, jsonRequest, adjudicateWikiReview, reviewWikiContent, applyCandidateEdits } = require('../src/agentic/documentOrganization');
 const { createOrganizationStore, sourceWindow, decodeSource, hash, markdownSeparator } = require('../src/agentic/documentOrganizationStore');
 const { getWikiDoc, updateWikiDoc } = require('../src/wikiStore');
 const { PrivateAgentRuntime } = require('../src/agentic/runtime/privateAgentRuntime');
@@ -67,7 +67,8 @@ async function main() {
     assert(!body.tools?.length, 'translation model must have no mutation tools');
     if (prompt.startsWith('Select the parameters')) return reply({ action: input.existingJob ? 'resume' : 'new', sourcePath,
       title: 'NIST fixture', targetLanguage: 'Korean', splitInstruction: '최상위 통제 식별자별' });
-    assert(input.userRequest === options.request, 'the unchanged user request must reach both models');
+    if (input.reviewScope === 'authored-language-only') assert.equal(input.specification.targetLanguage, 'Korean');
+    else assert(input.userRequest === options.request, 'the unchanged user request must reach authoring and content review');
     if (prompt.startsWith('Review ONLY')) {
       if (malformedBoundaryOnce) { malformedBoundaryOnce = false; return reply({ checks: [] }); }
       const checks = input.parts.map(part => ({ first: part.first, last: part.last,
@@ -107,11 +108,15 @@ async function main() {
       assert(['coverage', 'fidelity', 'language'].includes(input.reviewDirection));
       assert(!Object.hasOwn(input, 'checks'), 'independent directions must not inherit each other\'s verdict');
       assert(!Object.hasOwn(input, 'feedback'), 'independent review must not inherit stale semantic verdicts about earlier candidates');
-      assert.equal(input.after, original.slice(input.pairs.at(-1).sourceEnd, input.pairs.at(-1).sourceEnd + 600),
+      if (input.reviewDirection !== 'language') assert.equal(input.after, original.slice(input.pairs.at(-1).sourceEnd, input.pairs.at(-1).sourceEnd + 600),
         'review must receive the unchanged next-source context separately from the assigned pair');
       for (const pair of input.pairs) {
         const start = pair.sourceStart;
-        assert.equal(pair.source, original.slice(start, start + pair.source.length), 'review must receive the exact paired source, without reconstructing IDs');
+        if (input.reviewDirection !== 'language') assert.equal(pair.source, original.slice(start, start + pair.source.length), 'review must receive the exact paired source, without reconstructing IDs');
+        else {
+          assert.equal(input.reviewScope, 'authored-language-only');
+          assert.equal(pair.source, undefined); assert.equal(input.sourceContext, undefined); assert.equal(input.after, undefined);
+        }
         assert.equal(typeof pair.translation, 'string');
       }
       if (malformedReviewOnce) { malformedReviewOnce = false; return reply({ checks: [] }); }
@@ -214,8 +219,147 @@ async function main() {
     return reply(withFutureEvidence);
   } }, futureFootnote, alleged);
   assert.equal(futureAdjudicated.checks[0].status, 'pass', 'next-source evidence can refute an outside-scope omission allegation');
+  const crossPage = { reviewDirection: 'coverage', before: 'Previous context.', after: 'Following context.',
+    sourceContext: { pages: [1, 2] }, pairs: [{ first: 'u2', last: 'u3',
+      source: '(1) ORANGE\n\fMoved to Shelf A.\n(2) APPLE\nMoved to Shelf B.',
+      translation: '### (1) 오렌지\n선반 A로 이동.\n### (2) 사과\n선반 B로 이동.' }] };
+  const crossPageAllegation = { checks: [{ first: 'u2', last: 'u3', status: 'fail', issues: ['The first item has no destination.'] }] };
+  const crossPageAssessment = { first: 'u2', last: 'u3', reason: 'Check the destination between the two headings.',
+    sourceQuotes: ['(1) ORANGE', 'Moved to Shelf A.', '(2) APPLE', 'Absent from source'],
+    wikiQuotes: ['(1) 오렌지', '선반 A로 이동.', '(2) 사과'] };
+  const crossPageImage = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB';
+  for (const phase of ['document_review', 'document_final_visual_inventory', 'document_final_visual_review']) {
+    const responseFormat = phase === 'document_final_visual_review' ? { type: 'json_schema', json_schema: { name: 'visual_fixture', strict: false,
+      schema: { type: 'object', required: ['ok'], properties: { ok: { type: 'boolean' } } } } } : undefined;
+    await jsonRequest('Compare original evidence.', { sourceContext: crossPage.sourceContext }, {
+      runtime: options.runtime, documentResponseFormat: responseFormat,
+      documentImages: async () => [{ page: 2, url: crossPageImage }], fetchImpl: async (_url, init) => {
+        const body = JSON.parse(init.body);
+        assert.deepEqual(body.response_format, responseFormat, 'the caller-provided response contract must reach the provider without changing original evidence');
+        assert.equal(body.messages[0].content.includes('Pagination is not a semantic section boundary'), phase === 'document_review',
+          'text-heading membership rules must not bias graphic-only relationship review');
+        assert(body.messages[0].content.includes('actual destination') || body.messages[0].content.includes('arrow endpoints'),
+          'graphic endpoint interpretation still requires the authoritative original image');
+        assert.equal(body.messages[1].content.at(-1).image_url.url, crossPageImage);
+        return reply({ ok: true });
+      }
+    }, phase);
+  }
+  for (const finalStatus of ['pass', 'fail']) {
+    let locationCalls = 0;
+    const located = await adjudicateWikiReview({ runtime: options.runtime,
+      documentImages: async () => [{ page: 2, url: crossPageImage }], fetchImpl: async (_url, init) => {
+        locationCalls += 1;
+        const content = JSON.parse(init.body).messages[1].content;
+        const input = JSON.parse(content[0].text);
+        assert.deepEqual(input.pairs, crossPage.pairs, 'location evidence must not replace or shorten the complete original pair');
+        assert.deepEqual(input.sourceContext, crossPage.sourceContext);
+        assert.equal(input.before, crossPage.before); assert.equal(input.after, crossPage.after);
+        assert.equal(content.at(-1).image_url.url, crossPageImage, 'the same page evidence must reach the second adjudication');
+        if (locationCalls === 1) return reply({ ...crossPageAllegation, assessments: [crossPageAssessment] });
+        const positions = input.verifiedQuoteLocations[0];
+        for (const side of ['source', 'wiki']) {
+          const rows = positions[side].slice(0, 3);
+          assert(rows.every(row => row.totalOccurrences === 1 && row.allOccurrencesListed));
+          assert(rows[0].occurrences[0].end < rows[1].occurrences[0].start);
+          assert(rows[1].occurrences[0].end < rows[2].occurrences[0].start, 'a page break must not reorder heading/body evidence');
+        }
+        assert.equal(positions.source[3].totalOccurrences, 0, 'a fabricated quote must not be presented as observed text');
+        const excerpt = positions.wiki[0].occurrences[0].excerpt;
+        assert.equal(excerpt.text, crossPage.pairs[0].translation.replace(/\s+/g, ' ').slice(excerpt.start, excerpt.end));
+        assert(excerpt.text.includes('선반 A로 이동.'), 'the navigation excerpt must include the actual body between quoted headings');
+        return reply({ checks: [{ ...crossPageAllegation.checks[0], status: finalStatus,
+          issues: finalStatus === 'fail' ? ['The destination is still wrong.'] : [] }],
+        assessments: [{ ...crossPageAssessment, sourceQuotes: crossPageAssessment.sourceQuotes.slice(0, 3) }] });
+      } }, crossPage, crossPageAllegation);
+    assert.equal(locationCalls, 2, 'only one additional location-based adjudication is allowed');
+    assert.equal(located.checks[0].status, finalStatus, 'quote positions must never force the LLM semantic verdict to pass');
+  }
+  let oversizedLocationCalls = 0;
+  const oversizedLocationReview = await adjudicateWikiReview({ runtime: { ...options.runtime, contextWindowTokens: 12000 },
+    fetchImpl: async () => { oversizedLocationCalls += 1; return reply({ ...crossPageAllegation,
+      assessments: [{ ...crossPageAssessment, sourceQuotes: ['oversized unverified quote '.repeat(5000)] }] }); }
+  }, crossPage, crossPageAllegation);
+  assert.equal(oversizedLocationCalls, 1, 'an oversized optional excerpt must not be sent or evict complete original evidence');
+  assert.equal(oversizedLocationReview.checks[0].status, 'fail', 'retain the valid failure for ordinary repair when navigation cannot fit');
+  const reservePayload = { verifiedQuoteLocations: [], source: 'Complete source evidence.\n'.repeat(800) };
+  let reserveMessages;
+  await jsonRequest('Return JSON.', reservePayload, { runtime: options.runtime, fetchImpl: async (_url, init) => {
+    reserveMessages = JSON.parse(init.body).messages; return reply({ ok: true });
+  } }, 'document_review_adjudication');
+  const inputBudget = require('../src/agentic/runtime/contextBudget').estimateBudgetInputTokens({ messages: reserveMessages });
+  await jsonRequest('Return JSON.', reservePayload, { runtime: { ...options.runtime, contextWindowTokens: inputBudget + 1400 },
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      assert.deepEqual(body.messages, reserveMessages, 'response-budget adjustment must preserve every input byte');
+      assert(body.max_tokens >= 1024 && body.max_tokens <= 1144, 'fit the bounded response without expanding the configured context');
+      return reply({ ok: true });
+    }
+  }, 'document_review_adjudication');
   await assert.rejects(adjudicateWikiReview({ runtime: options.runtime, fetchImpl: async () => reply({ ...overturn,
     assessments: [{ ...overturn.assessments[0], sourceQuotes: ['invented source evidence'] }] }) }, disputed, alleged), /document_review_invalid/);
+  const wrappedUrl = 'https://example.org/items/2026/10/28/long-\nreference';
+  const cited = { reviewDirection: 'fidelity', pairs: [{ first: 'u1', last: 'u1', source: `Entry X\n${wrappedUrl}\n`,
+    translation: `| 항목 X | 설명 전체 | ${wrappedUrl.replace('\n', '')} |` }] };
+  const shortenedCitation = { ...overturn, assessments: [{ first: 'u1', last: 'u1', reason: 'The association is supported.',
+    sourceQuotes: [wrappedUrl.replace('\n', '')], wikiQuotes: ['| 항목 X | ... |'] }] };
+  let quoteRepairCalls = 0;
+  const citedReview = await adjudicateWikiReview({ runtime: options.runtime, fetchImpl: async (_url, init) => {
+    const input = JSON.parse(JSON.parse(init.body).messages[1].content); quoteRepairCalls += 1;
+    assert.deepEqual(input.pairs, cited.pairs, 'citation guidance must preserve the entire source and Wiki');
+    if (quoteRepairCalls === 1) return reply(shortenedCitation);
+    assert(input.quoteValidation.source[0].literalExcerpts[0].includes(wrappedUrl), 'show the actual wrapped URL, not a reconstructed citation');
+    assert.equal(input.quoteValidation.source[0].literalDifference.actualCharacter, '\n');
+    assert.equal(input.quoteValidation.source[0].literalDifference.quotedCharacter, 'r');
+    assert(input.quoteValidation.wiki[0].literalExcerpts[0].includes(cited.pairs[0].translation), 'show the actual table row instead of an ellipsis');
+    return reply({ ...overturn, assessments: [{ first: 'u1', last: 'u1', reason: 'Exact source and Wiki evidence now supplied.',
+      sourceQuotes: [wrappedUrl.split('\n')[0], 'reference'], wikiQuotes: [cited.pairs[0].translation] }] });
+  } }, cited, alleged);
+  assert.equal(quoteRepairCalls, 2); assert.equal(citedReview.checks[0].status, 'pass');
+  const alteredUrlQuote = wrappedUrl.replace('/2026/10/28/', '/2026-10-28/');
+  let literalComparisonCalls = 0;
+  const literalRejected = await adjudicateWikiReview({ runtime: options.runtime, fetchImpl: async (_url, init) => {
+    literalComparisonCalls += 1;
+    const input = JSON.parse(JSON.parse(init.body).messages[1].content);
+    if (literalComparisonCalls === 1) return reply({ ...overturn, assessments: [{ ...shortenedCitation.assessments[0],
+      sourceQuotes: [alteredUrlQuote], wikiQuotes: [cited.pairs[0].translation] }] });
+    const difference = input.quoteValidation.source[0].literalDifference;
+    assert.equal(difference.actualCharacter, '/'); assert.equal(difference.quotedCharacter, '-');
+    assert.equal(wrappedUrl[difference.quoteOffset], '/');
+    assert.equal(alteredUrlQuote[difference.quoteOffset], '-');
+    assert.deepEqual(input.pairs, cited.pairs, 'literal comparison must not replace the complete evidence');
+    return reply(alleged);
+  } }, cited, alleged);
+  assert.equal(literalRejected.checks[0].status, 'fail', 'literal mismatch navigation must not force a passing semantic verdict');
+  const languageScopePair = { first: 'language_1', last: 'language_1', source: 'The original relation is uncertain.',
+    title: '관계 설명', translation: '이 관계의 의미는 원문만으로 확정할 수 없다.' };
+  const languageScopePayload = { specification: { targetLanguage: 'Korean' }, before: 'Original context before.', after: 'Original context after.',
+    sourceContext: { pages: [2] }, pairs: [languageScopePair] };
+  const languageScopeDirections = [];
+  await reviewWikiContent({ runtime: options.runtime, documentImages: async () => [{ page: 2, url: crossPageImage }],
+    fetchImpl: async (_url, init) => {
+      const content = JSON.parse(init.body).messages[1].content;
+      const input = JSON.parse(Array.isArray(content) ? content[0].text : content);
+      languageScopeDirections.push(input.reviewDirection);
+      if (input.reviewDirection === 'language') {
+        assert.equal(typeof content, 'string', 'language checking must not inherit original page images from an unscoped callback');
+        assert.deepEqual(input.pairs, [{ first: languageScopePair.first, last: languageScopePair.last,
+          translation: languageScopePair.translation, title: languageScopePair.title }], 'keep the entire authored body and title');
+        assert.equal(input.reviewScope, 'authored-language-only');
+        assert.equal(input.specification.targetLanguage, 'Korean');
+        assert.equal(input.sourceContext, undefined); assert.equal(input.before, undefined); assert.equal(input.after, undefined);
+      } else {
+        assert.deepEqual(input.pairs, languageScopePayload.pairs, 'semantic reviews must keep all original and authored text');
+        assert.deepEqual(input.sourceContext, languageScopePayload.sourceContext);
+        assert.equal(input.before, languageScopePayload.before); assert.equal(input.after, languageScopePayload.after);
+        assert.equal(content.at(-1).image_url.url, crossPageImage);
+      }
+      return reply({ checks: [{ first: languageScopePair.first, last: languageScopePair.last, status: 'pass', issues: [] }] });
+    }
+  }, languageScopePayload);
+  assert.deepEqual(languageScopeDirections, ['coverage', 'fidelity', 'language']);
+  await assert.rejects(adjudicateWikiReview({ runtime: options.runtime, fetchImpl: async () => reply(shortenedCitation) }, cited, alleged),
+    /document_review_invalid/, 'a shared literal prefix must never make an invalid quote acceptable');
   const adjudicationEfforts = [];
   const limitedAdjudicator: any = { runtime: { ...options.runtime, model: 'Qwen/Qwen3.8-27B',
     modelMeta: { reasoningEfforts: ['none', 'low'], thinkingMandatory: false } }, fetchImpl: async (_url, init) => {

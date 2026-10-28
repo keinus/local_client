@@ -138,7 +138,12 @@ async function main() {
             visualPageContext(manifest, fullSource, payload.sourceContext.globalStart, payload.sourceContext.globalEnd));
           let at = payload.sourceStart;
           for (const unit of payload.units || []) { assert.equal(unit.text, source.slice(at, at + unit.text.length)); at += unit.text.length; }
-          for (const pair of payload.pairs || []) assert.equal(pair.source, source.slice(pair.sourceStart, pair.sourceEnd));
+          for (const pair of payload.pairs || []) {
+            if (payload.reviewScope === 'authored-language-only') {
+              assert.equal(payload.reviewDirection, 'language'); assert.equal(pair.source, undefined);
+              assert.equal(payload.sourceContext, undefined); assert.equal(typeof pair.translation, 'string');
+            } else assert.equal(pair.source, source.slice(pair.sourceStart, pair.sourceEnd));
+          }
           for (const part of payload.parts || []) assert.equal(part.source, source.slice(part.sourceStart, part.sourceEnd));
           const imageHashes = (Array.isArray(content) ? content : []).filter(item => item.image_url)
             .map(item => hash(Buffer.from(item.image_url.url.split(',')[1], 'base64')));

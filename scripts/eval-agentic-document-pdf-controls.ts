@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { createPdfEvidence } = require('./lib/document-pdf-evidence');
 const { evaluationRuntime } = require('./lib/document-pdf-runtime');
 const { validatePdfVerdict } = require('./lib/document-pdf-verdict');
-const { reviewPdfVisualRelationships } = require('./lib/document-pdf-visual-review');
+const { reviewPdfVisualRelationships, VISUAL_REVIEW_CONTRACT } = require('./lib/document-pdf-visual-review');
 const { createOrganizationStore, hash, atomic } = require('../src/agentic/documentOrganizationStore');
 const { getWikiDoc } = require('../src/wikiStore');
 const { jsonRequest } = require('../src/agentic/documentOrganization');
@@ -44,7 +44,10 @@ async function main() {
     previousWiki: read(state.parts[index - 1]).slice(-700), nextWiki: read(state.parts[index + 1]).slice(0, 700),
     disposition: part.disposition, omissionReason: part.omissionReason, sourceContext: evidence.contextFor(section, part.start, part.end) };
   const results = [];
-  const qualification = { model: options.runtime.model, reviewContract: 'pdf-visual-relationships-v1',
+  const qualification = { model: options.runtime.model, reviewContract: VISUAL_REVIEW_CONTRACT,
+    implementationHash: hash(fs.readFileSync(require.resolve('../src/agentic/documentOrganization'))),
+    visualImplementationHash: hash(fs.readFileSync(require.resolve('./lib/document-pdf-visual-review'))),
+    auditImplementationHash: hash(fs.readFileSync(require.resolve('./eval-agentic-document-pdf-audit'))),
     section: section.index, start: part.start, sourceHash: evidence.manifest.sourceHash, savedWikiHash: hash(original), startedAt: new Date().toISOString() };
   atomic(path.join(output, 'evaluation.json'), JSON.stringify({ ...qualification, ok: false, results }, null, 2));
   const cases = [

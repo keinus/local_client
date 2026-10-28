@@ -55,14 +55,19 @@ async function main() {
       }
       const pairs = payload.pairs || payload.parts;
       assert(pairs?.length);
-      for (const pair of pairs) assert.equal(pair.source, fixture.source.slice(pair.sourceStart, pair.sourceEnd));
-      if (finalAudit) {
+      for (const pair of pairs) {
+        if (payload.reviewScope === 'authored-language-only') {
+          assert.equal(payload.reviewDirection, 'language'); assert.equal(pair.source, undefined);
+          assert.equal(payload.specification.targetLanguage, fixture.language);
+        } else assert.equal(pair.source, fixture.source.slice(pair.sourceStart, pair.sourceEnd));
+      }
+      if (finalAudit && payload.reviewScope !== 'authored-language-only') {
         assert.equal(payload.sourceContext?.sourcePublicationIdentity, `Publication ${f}`);
         if (f === 2 && !payload.sourceContext.reread) return reply({ needsSourceContext: true, reason: 'Re-read original evidence.' });
         if (f === 2) assert.equal(payload.sourceContext.exactSource, fixture.source);
       }
       return reply({ checks: pairs.map(pair => {
-        const fail = finalAudit && pair.translation?.includes('38일') && pair.source.includes('37일');
+        const fail = finalAudit && payload.reviewScope !== 'authored-language-only' && pair.translation?.includes('38일') && pair.source.includes('37일');
         return { first: pair.first, last: pair.last, status: fail ? 'fail' : 'pass', issues: fail ? ['37일을 38일로 바꿨다.'] : [] };
       }) });
     };

@@ -33,9 +33,27 @@ async function main() {
   assert.throws(() => validateVisualReview({ ...inconsistent, comparisons: [] }, { ...payload, sourceRelationships: [relation] }), /visual_review_unchecked_source_relationship/);
   const missing = await reviewPdfVisualRelationships(payload, {}, async (p, input, o, phase) => phase === 'document_final_visual_inventory'
     ? { status: 'complete', reason: '', relationships: [relation] }
-    : { status: 'fail', sourceChecks: [{ id: 'r1', wikiQuote: '', status: 'fail', disposition: 'missing', reason: 'Relation omitted' }], comparisons: [], omissions: [] });
+    : (() => {
+      const schema = o.documentResponseFormat.json_schema.schema;
+      assert.deepEqual(schema.required, ['sourceChecks', 'comparisons', 'omissions', 'status']);
+      assert.equal(schema.properties.sourceChecks.minItems, 1); assert.equal(schema.properties.sourceChecks.maxItems, 1);
+      assert.deepEqual(schema.properties.sourceChecks.items.oneOf[0].properties.sourceRelation.enum, [relation.relation]);
+      assert.deepEqual(schema.properties.sourceChecks.items.oneOf[1].properties.disposition.enum, ['missing', 'mismatched']);
+      assert.deepEqual(schema.properties.sourceChecks.items.oneOf[1].properties.status.enum, ['fail']);
+      return { status: 'fail', sourceChecks: [{ id: 'r1', sourceRelation: relation.relation, wikiQuote: '', wikiRelation: '', status: 'fail', disposition: 'missing', reason: 'Relation omitted' }], comparisons: [], omissions: [] };
+    })());
   assert.equal(missing.status, 'fail'); assert.equal(missing.issues[0].repair, relation.relation);
-  validateVisualReview({ status: 'pass', sourceChecks: [{ id: 'r1', wikiQuote: '', status: 'pass', disposition: 'nonsemantic', reason: 'Only decorative frame' }], comparisons: [], omissions: [] }, { ...payload, sourceRelationships: [relation] });
+  const frame = { ...relation, relation: 'A decorative frame surrounds the entire illustration.' };
+  validateVisualReview({ status: 'pass', sourceChecks: [{ id: 'r1', sourceRelation: frame.relation, wikiQuote: '', wikiRelation: '', status: 'pass', disposition: 'nonsemantic', reason: 'Only decorative frame' }], comparisons: [], omissions: [] }, { ...payload, sourceRelationships: [frame] });
+  const checked = { status: 'fail', sourceChecks: [{ id: 'r1', sourceRelation: relation.relation,
+    wikiQuote: comparison.wikiQuote, wikiRelation: comparison.wikiRelation, reason: 'The original points to C; the Wiki points to A.', disposition: 'mismatched', status: 'fail' }], comparisons: [], omissions: [] };
+  validateVisualReview(checked, { ...payload, sourceRelationships: [relation] });
+  assert.throws(() => validateVisualReview({ ...checked, sourceChecks: [{ ...checked.sourceChecks[0], disposition: 'conveyed' }] },
+    { ...payload, sourceRelationships: [relation] }), /visual_review_inconsistent_disposition/);
+  assert.throws(() => validateVisualReview({ ...checked, sourceChecks: [{ ...checked.sourceChecks[0], sourceRelation: 'The upper box points to some text.' }] },
+    { ...payload, sourceRelationships: [relation] }), /visual_review_unobserved_source_relation/, 'the exact source inventory must survive into the per-relation comparison');
+  assert.throws(() => validateVisualReview({ ...checked, sourceChecks: [{ ...checked.sourceChecks[0], wikiRelation: '' }] },
+    { ...payload, sourceRelationships: [relation] }), /visual_review_missing_wiki_relation/);
   console.log(JSON.stringify({ ok: true, checks: 'independent image inventory, complete id coverage, aggregate consistency, exact quotes, same-evidence retry, unresolved rejection, plain-page and reread contracts' }));
 }
 main().catch(error => { console.error(`SMOKE FAIL: ${error.stack}`); process.exitCode = 1; });

@@ -8,7 +8,7 @@ const { createUpstreamLlmClient } = require('../src/upstreamLlmClient');
 const { createPdfEvidence, readingRegions, formattingEvidence, visualPageContext } = require('./lib/document-pdf-evidence');
 const { pdfRuntime, isPdfRuntimeUnavailable } = require('./lib/document-pdf-runtime');
 const { validatePdfVerdict } = require('./lib/document-pdf-verdict');
-const { reviewPdfVisualRelationships } = require('./lib/document-pdf-visual-review');
+const { reviewPdfVisualRelationships, VISUAL_REVIEW_CONTRACT } = require('./lib/document-pdf-visual-review');
 
 const AUDIT_PROMPT = `Independently audit a saved Korean Wiki against its original PDF evidence. You did not author the Wiki. Do not rely on earlier reviews or byte accounting as proof of meaning.
 In direction coverage, enumerate mentally every substantive source fact, relationship, obligation, permission, qualification, condition, exception, example, value, reference, footnote, table entry and meaningful visual, and check it is conveyed. In direction fidelity, check every Wiki claim is supported with its original association, strength, scope and uncertainty. Also check the provided preceding/following context for broken continuations or wrong associations.
@@ -25,11 +25,19 @@ async function main() {
   const root = path.resolve(process.env.DOCUMENT_PDF_ROOT || 'output/nist-full-llm-20261027');
   const evidence = createPdfEvidence(root), { manifest } = evidence;
   const auditFile = path.join(root, 'final-audit.json');
+  const implementationHash = hash(fs.readFileSync(require.resolve('../src/agentic/documentOrganization')));
+  const visualImplementationHash = hash(fs.readFileSync(require.resolve('./lib/document-pdf-visual-review')));
+  const auditImplementationHash = hash(fs.readFileSync(__filename));
   let ledger = fs.existsSync(auditFile) ? JSON.parse(fs.readFileSync(auditFile, 'utf8')) : null;
-  if (ledger?.version !== 'independent-pdf-audit-v7-visual-relationships') {
-    if (ledger) atomic(path.join(root, `${ledger.version}.json`), JSON.stringify(ledger, null, 2));
-    ledger = { sourceHash: manifest.sourceHash, version: 'independent-pdf-audit-v7-visual-relationships', sections: {}, fragments: {}, startedAt: new Date().toISOString() };
+  if (ledger?.version !== 'independent-pdf-audit-v7-visual-relationships' || ledger?.visualReviewContract !== VISUAL_REVIEW_CONTRACT
+    || ledger?.implementationHash !== implementationHash || ledger?.visualImplementationHash !== visualImplementationHash
+    || ledger?.auditImplementationHash !== auditImplementationHash) {
+    if (ledger) atomic(path.join(root, `${ledger.version}-${Date.now()}.json`), JSON.stringify(ledger, null, 2));
+    ledger = { sourceHash: manifest.sourceHash, version: 'independent-pdf-audit-v7-visual-relationships', visualReviewContract: VISUAL_REVIEW_CONTRACT,
+      implementationHash, visualImplementationHash, auditImplementationHash,
+      sections: {}, fragments: {}, startedAt: new Date().toISOString() };
   }
+  assert.equal(ledger.sourceHash, manifest.sourceHash, 'Final audit source identity changed.');
   const save = () => atomic(auditFile, JSON.stringify(ledger, null, 2));
   const log = (file, row) => fs.appendFileSync(path.join(root, file), JSON.stringify({ time: new Date().toISOString(), ...row }) + '\n');
   const runtime = await pdfRuntime(root, Number(process.env.DOCUMENT_PDF_AUDIT_CONTEXT_BUDGET || 20000));
