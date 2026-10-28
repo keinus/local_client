@@ -128,7 +128,7 @@ async function compactMessagesWithLlm(messages, options: any = {}) {
   }
   const candidate = compactMessagesForContinuation(rows, options);
   if (candidate.rejected) return candidate;
-  const compactable = rows.slice(0, candidate.metadata?.tail_start_index ?? latest.index);
+  const compactable = candidate.compactedHistory || [];
   const chunks = chunkText(
     historyText(compactable),
     Number(options.chunkChars || DEFAULT_CHUNK_CHARS),

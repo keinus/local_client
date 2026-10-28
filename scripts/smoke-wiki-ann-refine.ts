@@ -53,7 +53,7 @@ async function main() {
       assert(result.debug.candidateCounts.ann === 1, 'ANN path was not exercised');
       assert(!result.debug.sourceWarnings.length, `search warning: ${JSON.stringify(result.debug.sourceWarnings)}`);
     }
-    assert(embeddingCalls === 4, 'embedding stub was not used for each hybrid search');
+    assert(embeddingCalls === 1, `the same query should reuse its embedding while each ANN query applies its own refineFactor; got ${embeddingCalls} embedding calls`);
     for (const [value, expected] of [[undefined, 10], [2, 2], [0, 10], [1.5, 10], [NaN, 10], [Infinity, 10], [101, 10]]) {
       observed.length = 0;
       const hits = await search.searchWikiAnnChunks(dataRoot, vector, {

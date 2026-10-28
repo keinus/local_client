@@ -102,7 +102,7 @@ function createRepeatedRecoveryError(reason, count, max) {
 
 function recoveryInstruction(reason) {
   const value = String(reason || '').trim();
-  if (value === 'truncation') return '마지막으로 완성된 단계 다음부터 이어서 누락된 결과를 작성하세요. 사용자-facing 질문, 설명, 최종 답변은 한국어로 작성하세요.';
+  if (value === 'truncation') return '출력이 잘렸습니다. 확인된 마지막 도구 결과 다음의 작은 작업 단위 하나만 수행하세요. 파일 쓰기는 확인되지 않은 chunk만 현재 제한 이하로 보내고, 이미 저장된 chunk를 반복하지 마세요. 긴 본문은 파일 도구로 나누어 저장하세요. 필요한 원문이 압축으로 빠졌으면 read_source로 해당 구간을 복원하고, 누락 내용을 추측하지 마세요. 사용자-facing 질문, 설명, 최종 답변은 한국어로 작성하세요.';
   if (value === 'empty_response') return '이전 응답은 assistant content와 tool call 없이 종료되었습니다. reasoning만 출력하지 말고, 유효한 tool call을 반환하거나 도구 호출이 필요 없으면 한국어 최종 답변을 assistant content에 반환하세요. 추가 정보가 필요하면 한국어 질문을 하세요.';
   if (value === 'intermediate_ack') return 'The previous assistant message is only an interim acknowledgement, not a final answer. Continue now in the same agentic run. Execute the required tool calls or provide a verified final answer only after the requested work is actually complete.';
   if (value === 'invalid_tool') return '이 응답의 도구 호출은 규격 검증에 실패하여 실행되지 않았습니다. 아래 검증 오류를 수정해 호출 전체를 다시 제출하세요. available tool schema의 정확한 이름, 필수 필드, 타입, 허용 값만 사용하고 인자는 JSON 객체로 작성하세요. 문자열·null을 객체 대신 쓰거나 규격에 없는 필드를 추가하지 마세요. 사용자-facing 질문, 설명, 최종 답변은 한국어로 작성하세요.';

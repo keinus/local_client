@@ -18,6 +18,7 @@ function createAgenticTranscript(dependencies: any = {}) {
   } = dependencies;
 
   const AGENTIC_COMMAND_LABELS = Object.freeze({
+    'document-organize': '문서정리',
     plan: '플랜',
     implement: '구현',
     debug: '디버그',
@@ -27,6 +28,7 @@ function createAgenticTranscript(dependencies: any = {}) {
     misra: 'MISRA'
   });
   const AGENTIC_COMMAND_TOKENS = Object.freeze({
+    'document-organize': '/문서정리',
     plan: '/plan',
     implement: '/구현',
     debug: '/debug',
@@ -36,6 +38,9 @@ function createAgenticTranscript(dependencies: any = {}) {
     misra: '/misra'
   });
   const AGENTIC_COMMAND_ALIASES = Object.freeze({
+    '문서정리': 'document-organize',
+    'document-organize': 'document-organize',
+    'doc-organize': 'document-organize',
     plan: 'plan',
     planning: 'plan',
     '계획': 'plan',
@@ -68,6 +73,7 @@ function createAgenticTranscript(dependencies: any = {}) {
 
   function agenticCommandOptions() {
     const descriptions = {
+      'document-organize': '원문을 보관하고 전체 내용을 여러 Wiki 문서로 작성',
       plan: '파일과 검증 단계를 포함한 구현 계획',
       implement: '기능 구현과 테스트·검증',
       debug: '오류 재현, 원인 분석과 수정',
@@ -1162,6 +1168,7 @@ function createAgenticTranscript(dependencies: any = {}) {
   }
 
   function agenticCompletionEvidenceLabel(evidence: any = {}) {
+    if (evidence.status === 'document_organized') return '문서 정리 · 원문 대응 및 저장 검증 완료';
     if (evidence.status === 'already_satisfied') return '이미 충족 · 검증 완료';
     if (evidence.status === 'inspected') return '검토 완료';
     if (evidence.status === 'unverified') return '완료 판정 미확인';

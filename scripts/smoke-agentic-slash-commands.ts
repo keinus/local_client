@@ -50,6 +50,9 @@ function main() {
   assert(stripAgenticSlashCommandText('/design refine transcript rendering') === 'refine transcript rendering', '/design token should strip from text');
 
   const implementCommand = resolveAgenticCommand('/구현 renderer fix', { infer: false });
+  const documentCommand = resolveAgenticCommand('/문서정리 C:\\Downloads\\source.txt 장절별로 한국어 번역', { infer: false });
+  assert(documentCommand?.command === 'document-organize', '/문서정리 should select the faithful translation workflow');
+  assert(normalizeAgenticCommand(documentCommand)?.command === 'document-organize', 'document command metadata must survive replay');
   assert(implementCommand?.command === 'implement', '/구현 should resolve to implement command');
   assert(implementCommand.skillNames.includes('test-driven-development'), '/구현 should select implementation skill');
 

@@ -14,7 +14,7 @@
 - 영문 보조명: `Private Archive`
 - 코드 패키지: `personal-archive-desktop`
 - 패키징 이름: `PrivateArchive`
-- 현재 버전: `0.7.1`
+- 현재 버전: `0.7.4`
 - 문서 기준일: `2026-10-17`
 - 주요 기술: Electron, TypeScript, SQLite, LanceDB, Transformers.js, React, OpenAI-compatible API
 - 관련 문서: [사용자 매뉴얼](./manual.md), [제품 요구사항](./prd.md), [기술 사양](./spec.md), [RAG 설계 문서](./rag.md)
@@ -318,6 +318,8 @@ Admin > Skills의 명시적인 `Install Superpowers` 버튼은 `obra/Superpowers
 기본 Agentic은 파일·터미널·TODO·스킬 도구부터 시작하고 질의에 맞는 추가 도구를 노출합니다. 추가 기능은 `toolset_select`로 선택하며, 명시적으로 지정한 toolset의 권한 범위를 확장하지 않습니다. `agentic.context` 기본값은 `adaptiveTools: true`, `toolHistoryTokens: 16000`, `memoryMaxChars: 12000`, `projectMaxChars: 24000`입니다. `agentic.mcp.maxRevealedTools: 12`, `maxSchemaTokens: 6000`으로 검색 후 노출되는 MCP 스키마를 제한합니다. 상세 동작과 측정 한계는 [컨텍스트 정책](docs/agentic-context-policy.md)을 참고하세요.
 
 Agentic 입력 첫 줄에는 `/plan`, `/구현`, `/debug`, `/review`, `/delegate`, `/design`, `/misra` 같은 slash command를 사용할 수 있습니다. `/design`은 작업 본문에서 명령 토큰을 제거하고, workspace 루트의 `design.md` 또는 `DESIGN.md`를 Project Design Context로 읽어 UI, frontend, renderer, CSS, visual, transcript rendering 관련 판단에만 사용합니다. 같은 디자인 키워드가 일반 요청에 들어와도 디자인 컨텍스트를 자동으로 붙입니다. `/misra`는 Private Airgap Docs MCP만 선택해 `query_docs`로 `MISRA 룰북`(`/standards/misra`)을 먼저 조회하며, 해당 서버나 library가 없으면 다른 출처로 조용히 대체하지 않고 unavailable 상태를 보고합니다.
+
+`/문서정리 "원문.txt의 절대 경로"를 전체 내용을 담은 한국어 Wiki로 작성하고 장절별로 나눠줘`는 긴 원문을 구간별로 읽어 전체 의미를 보존한 Wiki를 작성합니다. 문장·표현·배치는 바꿀 수 있으며, 별도 LLM 호출로 원문→Wiki의 누락과 Wiki→원문의 근거 없는 추가·왜곡을 대조합니다. Wiki에는 작성한 내용만 넣고 원본 바이트·원문/Wiki 대응표·Markdown 사본은 별도 보관합니다. `/문서정리 계속`으로 저장한 구간부터 재개할 수 있습니다. 상세 검토 방식과 지원 형식은 [사용 설명서](manual.md)를 참고하세요.
 
 Agentic MCP v1은 Admin > MCP에서 관리합니다. ZIP을 가져오거나 `Install manifest`에 JSON을 붙여넣으면 앱 data 아래 `mcp/packages/`에 관리 항목을 만들고, `agentic.mcp.servers[]` 설정을 자동으로 추가한 뒤 즉시 discovery test를 실행합니다. MCP의 전체 tool/resource/prompt capability는 Agentic registry에만 붙고, 일반 Chat에는 명시적으로 허용된 읽기 전용 데이터 검색 결과만 RAG evidence로 들어갑니다. 서버가 available이면 Agentic MCP tool은 `mcp__<serverId>__<toolName>` 형태의 provider-safe 이름으로 노출되고, resources/prompts는 `mcp_list_resources`, `mcp_read_resource`, `mcp_list_prompts`, `mcp_get_prompt` bridge tool로 접근합니다. MCP tool call은 기본 approval 대상이며, server 설정의 `autoApproveReadOnly`와 MCP tool annotation의 `readOnlyHint`가 모두 맞을 때만 자동 실행됩니다. `private-agent-airgap-mcp-0.5.28.zip`은 이 ZIP 설치 경로로 등록하며, Python 표준 라이브러리와 bundled ripgrep으로 seed 문서를 조회하는 MCP 서버로 실행됩니다.
 

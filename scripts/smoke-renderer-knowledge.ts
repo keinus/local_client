@@ -1542,7 +1542,8 @@ function checkCommonWikiEditor() {
   assert(manual.includes('&lt;script&gt;초안&lt;/script&gt;') && !manual.includes('<script>'), 'draft text must remain escaped in the editor');
   assert(manual.includes('기본 컬렉션') && !manual.includes('Source'), 'authoring must use a readable collection label without Source controls');
   const imported = renderWikiWorkspace({...base,session:{state:'input_review',title:'가져온 제목',draft:{body:'가져온 본문'}},inputDraft:{title:'수정한 제목',body:'수정한 본문'}});
-  assert(imported.includes('수정한 제목') && imported.includes('수정한 본문') && imported.includes('Wiki 저장'), 'imported edits must appear directly in the same editor before AI or save');
+  assert(imported.includes('수정한 제목') && imported.includes('수정한 본문') && imported.includes('data-rich-action="save-input"')
+    && imported.includes('Wiki 생성 및 검수'), 'imported edits must remain visible before the existing generation and review action');
   const items = [{id:'a',title:'첫째',body:'본문 A',included:true},{id:'b',title:'둘째',body:'본문 B',included:false}];
   const generated = renderWikiWorkspace({...base,item:items[0],session:{state:'reviewing',draft:{items},coverage:{issues:[]}}});
   assert(generated.includes('1개 Wiki 저장') && generated.includes('저장 제외') && generated.includes('Wiki 초안 목록'), 'batch save must accurately reflect the included Wiki drafts');

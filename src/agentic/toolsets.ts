@@ -29,7 +29,7 @@ const TOOLSETS = {
   file: {
     name: 'file',
     description: 'Workspace-scoped file read/search/write tools.',
-    tools: ['read_file', 'read_tool_result', 'search_files', 'write_file', 'patch']
+    tools: ['read_file', 'read_source', 'read_tool_result', 'search_files', 'write_file', 'patch']
   },
   terminal: {
     name: 'terminal',

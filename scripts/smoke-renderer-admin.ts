@@ -130,6 +130,7 @@ function checkConfigFormConstruction() {
     'adminLogRotateMaxBytes',
     'adminLogRotateMaxFiles',
     'adminAgenticToolOutputMaxBytes',
+    'adminAgenticRagEnabled',
     'adminAgenticToolPersistOverBytes',
     'adminAgenticApprovalMode',
     'adminAgenticApprovalTimeoutMs',
@@ -162,6 +163,7 @@ function checkConfigFormConstruction() {
         'adminWikiSearchLexicalFirst',
         'adminWikiEmbeddingCacheEnabled',
         'adminAgenticAlwaysAllow',
+        'adminAgenticRagEnabled',
         'adminAgenticSkillManageEnabled'
       ].includes(id) ? 'checkbox' : 'text',
       validity: { valid: true },
@@ -269,6 +271,7 @@ function checkConfigFormConstruction() {
     },
     logging: { level: 'DEBUG', rotateMaxBytes: 2097152, rotateMaxFiles: 7 },
     agentic: {
+      rag: { enabled: false },
       toolOutput: { maxBytes: 120000, persistOverBytes: 65000 },
       approvals: { mode: 'manual', timeoutMs: 310000, alwaysAllow: true },
       terminal: { backend: 'local', defaultTimeoutMs: 320000 },
@@ -359,6 +362,10 @@ function checkConfigFormConstruction() {
   }), 'Admin model catalog request changed');
   const roundTrip = form.readConfigForm();
   assert(JSON.stringify(roundTrip) === JSON.stringify(savedConfig), `Admin config round trip changed: ${JSON.stringify(roundTrip)}`);
+  assert(elements.adminAgenticRagEnabled.checked === false, 'Disabled Agentic RAG must survive form synchronization');
+  elements.adminAgenticRagEnabled.checked = true;
+  assert(form.readConfigForm().agentic.rag.enabled === true, 'Agentic RAG toggle must be included in the saved draft');
+  elements.adminAgenticRagEnabled.checked = false;
   elements.adminWikiBm25MinAppend.value = '2';
   form.trackConfigField(elements.adminWikiBm25MinAppend);
   assert(form.readConfigForm().wiki.bm25MinAppend === 2, 'BM25 minimum must save');
@@ -1201,7 +1208,7 @@ function checkAdminSettingsSearchAndDraft() {
     'ADMIN_SETTING_FIELDS', 'adminSettingById', 'groupAdminSearchResults',
     'searchAdminSettings'
   ], 'Admin search exports changed');
-  assert(searchModule.ADMIN_SETTING_FIELDS.length === 61, 'tracked Admin field count changed');
+  assert(searchModule.ADMIN_SETTING_FIELDS.length === 62, 'tracked Admin field count changed');
   assert(
     searchModule.searchAdminSettings('timeout').map((row) => row.id).includes('adminUpstreamTimeoutMs'),
     'timeout search missing connection setting'

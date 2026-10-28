@@ -66,7 +66,7 @@ async function main() {
     { role: 'assistant', content: '', reasoning_content: 'long reasoning '.repeat(7000), tool_calls: [call] },
     { role: 'tool', tool_call_id: call.id, name: 'read_file', content: 'verified code '.repeat(1000) }];
   const compressed = compactMessagesForContinuation(history, { maxChars: 12000, preserveLatestUser: true });
-  assert.equal(compressed.messages.find(row => row.role === 'user').content, prompt);
+  assert.equal(compressed.messages.find(row => row.role === 'user' && !row.agenticInternal).content, prompt);
   assert.deepEqual(sanitizeToolPairsForContinuation(compressed.messages).messages, compressed.messages);
   assert(JSON.stringify(compressed.messages).length < JSON.stringify(history).length - 80000, 'reasoning history must actually shrink');
 
@@ -74,7 +74,7 @@ async function main() {
   agent.messages = history;
   await agent.requestToolChatWithFallback({ runtime: server, tools: [], toolChoice: 'none', fetchImpl }, 1);
   const outbound = calls.filter(row => row.body).at(-1).body;
-  assert.equal(outbound.messages.find(row => row.role === 'user').content, prompt);
+  assert(outbound.messages.some(row => row.role === 'user' && row.content === prompt));
   assert.equal(outbound.stream_options.include_usage, true);
   assert(estimateBudgetInputTokens(outbound, prepared) <= 65536 - 8192);
   assert(events.some(event => event.type === 'context_compression' && event.output.phase === 'completed'));

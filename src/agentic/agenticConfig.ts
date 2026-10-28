@@ -84,7 +84,8 @@ function defaultAgenticSettings() {
   return {
     rag: { enabled: true },
     runtime: {
-      maxToolCalls: 200,
+      maxToolCalls: 0,
+      toolCheckpointInterval: 200,
       maxParallelToolCalls: 4,
       maxRepeatedRecoveryReason: 3,
       maxDelegationDepth: 1,
@@ -164,7 +165,8 @@ function normalizeAgenticSettings(input: any = {}) {
   return {
     rag: { enabled: isAgenticRagEnabled(raw) },
     runtime: {
-      maxToolCalls: clampNumber(runtime.maxToolCalls ?? runtime.max_tool_calls, defaults.runtime.maxToolCalls, 1, 200),
+      maxToolCalls: clampNumber(runtime.maxToolCalls ?? runtime.max_tool_calls, defaults.runtime.maxToolCalls, 0, Number.MAX_SAFE_INTEGER),
+      toolCheckpointInterval: clampNumber(runtime.toolCheckpointInterval, defaults.runtime.toolCheckpointInterval, 1, 10000),
       maxParallelToolCalls: clampNumber(runtime.maxParallelToolCalls ?? runtime.max_parallel_tool_calls, defaults.runtime.maxParallelToolCalls, 1, 16),
       maxRepeatedRecoveryReason: clampNumber(runtime.maxRepeatedRecoveryReason, defaults.runtime.maxRepeatedRecoveryReason, 2, 10),
       maxDelegationDepth: clampNumber(runtime.maxDelegationDepth, defaults.runtime.maxDelegationDepth, 1, 4),

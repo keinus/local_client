@@ -51,7 +51,7 @@ async function main() {
 
     await input(c, prompt, '/');
     await waitFor(c, "document.querySelector('.agentic-slash-options [aria-label=\"스킬\"]') && !document.querySelector('.agentic-slash-status')");
-    assert(await c.evaluate("document.querySelectorAll('.agentic-slash-options [aria-label=\"명령\"] [role=option]').length===7"), 'All seven commands should be visible');
+    assert(await c.evaluate("document.querySelectorAll('.agentic-slash-options [aria-label=\"명령\"] [role=option]').length===8"), 'All eight commands should be visible');
     for (const [theme, width, height] of [['dark', 1440, 900], ['light', 900, 720], ['dark', 480, 720]]) {
       await key(c, 'Escape');
       await viewport(c, 1440, 900);

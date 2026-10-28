@@ -214,17 +214,24 @@ function compactTextBalanced(value, maxChars) {
 
 function compactMessageForSummary(message, maxChars = 2400) {
   const role = String(message?.role || '').trim() || 'message';
+  const reference = message.id ? ` [original message_id=${message.id}; recover with session_read]` : '';
   if (role === 'assistant' && Array.isArray(message.tool_calls) && message.tool_calls.length) {
     const calls = message.tool_calls.map((call) => {
       const fn = call?.function || {};
       return `${call?.id || ''}:${fn.name || ''}(${String(fn.arguments || '').slice(0, 500)})`;
     }).join(', ');
-    return `assistant tool_calls: ${compactText(calls, maxChars)}`;
+    return `assistant tool_calls${reference}: ${compactText(calls, maxChars)}`;
   }
   if (role === 'tool') {
-    return `tool ${message.name || ''} ${message.tool_call_id || ''}: ${compactText(contentText(message.content), maxChars)}`;
+    let source = '';
+    try {
+      const value = JSON.parse(contentText(message.content));
+      const evidence = value.sourceEvidence || value.result?.sourceEvidence || value.output?.sourceEvidence;
+      if (evidence) source = ` [exact source: ${JSON.stringify(evidence)}; use read_source]`;
+    } catch { /* Non-JSON results still have the original message reference. */ }
+    return `tool ${message.name || ''} ${message.tool_call_id || ''}${reference}${source}: ${compactText(contentText(message.content), maxChars)}`;
   }
-  return `${role}: ${compactText(contentText(message?.content), maxChars)}`;
+  return `${role}${reference}: ${compactText(contentText(message?.content), maxChars)}`;
 }
 
 function compactToolCallArguments(value, maxChars) {
@@ -401,7 +408,6 @@ function compactMessagesForContinuation(messages, options: any = {}) {
       if (rows[index].role === 'user' && !rows[index].agenticInternal) tailStart = index;
     }
   }
-  const earlier = rows.slice(0, tailStart);
   const rawTail = rows.slice(tailStart);
   const protectedUserChars = options.preserveLatestUser === true && rows[latestUserIndex]?.role === 'user' ? messageBudgetChars(rows[latestUserIndex]) : 0;
   const retainedTailBudget = protectedUserChars + Math.max(800, Math.floor(maxChars * 0.32));
@@ -412,6 +418,10 @@ function compactMessagesForContinuation(messages, options: any = {}) {
       metadata: { rejected: true, reason: 'latest_user_exceeds_compaction_budget', retained_tail_count: rawTail.length, max_chars: maxChars, latest_user_chars: messageBudgetChars(rawTail[0]) } };
   }
   const retainedTailChars = retainedTail.reduce((sum, message) => sum + messageBudgetChars(message), 0);
+  // Include every evicted or shortened message, including tools executed after
+  // the latest user request. The old prefix-only selection lost a whole long turn.
+  const kept = new Set(retainedTail.map(message => JSON.stringify(message)));
+  const earlier = rows.filter(message => !kept.has(JSON.stringify(message)));
   const joined = earlier.length ? [
     'Work checkpoint: prior goals, constraints, decisions and tool outcomes follow. Use the latest user request and current work state for pending work.',
     ...earlier.map((message) => compactMessageForSummary(message))
@@ -441,6 +451,7 @@ function compactMessagesForContinuation(messages, options: any = {}) {
     summary,
     boundaryMessage,
     retainedTail,
+    compactedHistory: earlier,
     messages: compactedMessages,
     metadata,
     sourceMessageCount: rows.length,

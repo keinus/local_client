@@ -4,6 +4,9 @@ const crypto = require('node:crypto');
 const { attachErrorDiagnostics, captureErrorDiagnostics, diagnosticExecutionContext, omitDiagnosticDetails } = require('../../errorDiagnostics');
 const { createExecutionEvidenceTracker, resultDigest } = require('./executionEvidence');
 const { createCompletionContract, reviewCompletion, evaluateCompletion } = require('./completionReview');
+const { createSourceEvidenceStore, sourceContextGuidance, activeSourceRanges, mergeRanges } = require('../sourceEvidence');
+const { reviewDocumentChanges } = require('./documentReview');
+const { resolveWorkspaceBackend } = require('../workspaceBackend');
 const { recordSkillObservation, formatSkillObservations, skillRefreshContext } = require('./skillEvidence');
 const { hasVerificationSuccessClaim, currentStatusStatements, reportsUnverifiedWork, verificationRecoveryGuidance, isNativeCodePath, nativeVerificationKind, nativeVerificationGuidance, isRecordedVerificationCheck } = require('./verificationPolicy');
 const { buildToolRequest, requestToolChat } = require('../openAiToolClient');
@@ -618,7 +621,7 @@ function wikiObservationEvidence(toolName, output: any = {}) {
 }
 
 function sourceKeyForToolOutput(toolName, output: any = {}, call: any = {}) {
-  if (toolName === 'read_file') return String(output.path || '').trim();
+  if (['read_file', 'read_source'].includes(toolName)) return String(output.path || '').trim();
   if (toolName === 'search_files') return String(output.query || '').trim();
   if (String(toolName || '').startsWith('mcp__')) {
     const url = firstStringValue(
@@ -741,6 +744,11 @@ class PrivateAgentRuntime {
   providerContextCache = new Map();
   providerTokenScales = new Map();
   lastModelRequest: any = null;
+  sourceEvidence: any = null;
+  responseChunkLimits = new Map<string, number>();
+  truncationCompactionCredits = 2;
+  documentOriginalIds: string[] = [];
+  documentReviewState: any = null;
   ragContext: any = null;
   ragPolicyEnabled: boolean | null = null;
 
@@ -767,6 +775,7 @@ class PrivateAgentRuntime {
     this.fileMutationState = new Map();
     this.imageArtifactIds = new Set();
     this.recoveryReasonCounts = new Map();
+    this.truncationCompactionCredits = 2;
     this.forceQwenNoThink = false;
     this.currentTurnSnapshot = null;
     this.continuationLifecycle = 'empty';
@@ -825,6 +834,9 @@ class PrivateAgentRuntime {
       activeConstraints: cloneSerializable(this.activeConstraints, []),
       workspaceRevision: this.executionTracker.revision,
       fileDigests: this.executionTracker.snapshot(),
+      toolBudget: this.sharedToolBudget?.snapshot(),
+      documentOriginalIds: this.documentOriginalIds,
+      documentReviewState: this.documentReviewState,
       revision: Math.max(0, Number(this.continuationRevision || 0)),
       lifecycle: nextLifecycle,
       rootTask: String(this.workLedger?.task || ''),
@@ -862,6 +874,11 @@ class PrivateAgentRuntime {
     const continuation = state && typeof state === 'object' ? state : {};
     this.completionContract = continuation.completionContract || null;
     this.completionContractKey = String(continuation.completionContractKey || '');
+    this.documentOriginalIds = continuation.documentOriginalIds || [];
+    this.documentReviewState = continuation.documentReviewState || null;
+    if (!this.options.sharedToolBudget && continuation.toolBudget) {
+      this.sharedToolBudget = createSharedToolBudget(continuation.toolBudget.maxToolCalls, continuation.toolBudget.toolCalls);
+    }
     const todos = Array.isArray(continuation.todos) ? continuation.todos : [];
     if (!todos.length && !continuation.workLedger && !continuation.rootTask) return false;
     this.todoStore = this.createRuntimeTodoStore(todos);
@@ -898,6 +915,8 @@ class PrivateAgentRuntime {
     this.fileMutationState = new Map();
     this.imageArtifactIds = new Set();
     if (!hasActiveTodos) {
+      this.documentOriginalIds = [];
+      this.documentReviewState = null;
       this.workLedger = this.createEmptyWorkLedger();
       this.executionTracker = createExecutionEvidenceTracker(this.options.workspaceContext);
     }
@@ -1086,25 +1105,49 @@ class PrivateAgentRuntime {
     }
     const successfulObservation = toolOutputSucceeded(rawOutput) && toolOutputSucceeded(output)
       && !approvalRequired && !clarificationRequired && output?.repeatedToolCallSkipped !== true;
+    // Bind originals to this task, not the oldest version left by another task
+    // in the same session. Before-write receipts precede any later file reads.
+    if (this.sourceEvidence) {
+      const candidates = [...(output?.originalSources || []), ...(['read_file', 'read_source'].includes(name) && output?.sourceEvidence ? [output.sourceEvidence] : [])];
+      const manifest = this.sourceEvidence.manifest();
+      for (const candidate of candidates) {
+        const source = manifest.find(row => row.sourceId === candidate.sourceId);
+        if (source && !this.documentOriginalIds.some(id => manifest.find(row => row.sourceId === id)?.path === source.path)) this.documentOriginalIds.push(source.sourceId);
+      }
+    }
     if (successfulObservation) {
       const observation = recordSkillObservation(this.workLedger, call, output);
       if (observation && options.persist !== false) this.emit({ type: 'skill_observation', tool: name, callId: call.id, output: observation });
     }
-    if (name === 'read_file' && output && typeof output === 'object' && successfulObservation) {
+    if (['read_file', 'read_source'].includes(name) && output && typeof output === 'object' && successfulObservation) {
       const key = sourceKeyForToolOutput(name, output, call);
       if (key) {
-        this.workLedger.reads.push({
+        const sourceId = String(output.sourceEvidence?.sourceId || output.sha256 || '');
+        const characters = name === 'read_source';
+        const unit = characters ? 'utf16_0based' : 'line_1based';
+        const sameCoverage = row => row.source === key && row.sourceId === sourceId && (row.unit || 'line_1based') === unit;
+        const prior = this.workLedger.reads.filter(sameCoverage);
+        const totalEnd = characters ? Number(output.totalChars || 0) : Number(output.totalLines || 0) + 1;
+        const ranges = mergeRanges([...prior.map(row => ({ start: row.offset, end: row.offset + row.limit })),
+          { start: characters ? output.sourceEvidence.start : Number(output.offset || 1),
+            end: characters ? output.sourceEvidence.end : output.nextOffset == null ? totalEnd : Number(output.nextOffset) }]);
+        this.workLedger.reads = this.workLedger.reads.filter(row => !sameCoverage(row));
+        for (const range of ranges) this.workLedger.reads.push({
           tool: name,
           source: key,
-          offset: Number(output.offset || 0),
-          limit: Number(output.limit || 0),
-          nextOffset: output.nextOffset == null ? null : Number(output.nextOffset || 0),
-          totalLines: Number(output.totalLines || 0),
+          sourceId,
+          unit,
+          offset: range.start,
+          limit: range.end - range.start,
+          nextOffset: range.end >= totalEnd ? null : range.end,
+          ...(characters ? { totalChars: Number(output.totalChars || 0) } : { totalLines: Number(output.totalLines || 0) }),
           extracted: Boolean(output.extracted)
         });
+        this.workLedger.evidence = this.workLedger.evidence.filter(row => row.source !== key || row.sourceId !== sourceId);
         this.workLedger.evidence.push({
           source: key,
-          workspaceRevision: this.executionTracker.revision,
+          sourceId,
+          workspaceRevision: characters ? -1 : this.executionTracker.revision,
           summary: compactLedgerText(output.content || output.preview || '', 900)
         });
       }
@@ -1123,8 +1166,9 @@ class PrivateAgentRuntime {
         this.workLedger.notes.push(`${name} completed with no compact observation text`);
       }
     }
-    this.workLedger.reads = this.workLedger.reads.slice(-24);
-    this.workLedger.evidence = this.workLedger.evidence.slice(-16);
+    // Versioned file coverage is merged, never forgotten after 24 pages.
+    this.workLedger.evidence = [...this.workLedger.evidence.filter(row => row.sourceId),
+      ...this.workLedger.evidence.filter(row => !row.sourceId).slice(-16)];
     this.workLedger.notes = this.workLedger.notes.slice(-12);
     if (options.persist !== false) this.persistContinuationState();
   }
@@ -1452,6 +1496,47 @@ class PrivateAgentRuntime {
     };
   }
 
+  async captureDocumentPaths(paths, purpose) {
+    const backend = resolveWorkspaceBackend(this.options);
+    if (!backend || !this.sourceEvidence) return [];
+    const ids = [];
+    for (const file of [...new Set<string>(paths)]) {
+      try {
+        await backend.ensureReady(this.options.signal);
+        const buffer = await backend.readFile(file, { maxBytes: 16 * 1024 * 1024, signal: this.options.signal });
+        if (buffer.subarray(0, 4096).includes(0)) continue;
+        ids.push(this.sourceEvidence.capture(file, buffer.toString('utf8'), purpose).sourceId);
+      } catch (error) {
+        this.assertNotAborted();
+        this.emit({ type: 'document_source_unavailable', output: { path: file, purpose, error: String(error.message || error) } });
+      }
+    }
+    return ids;
+  }
+
+  async reviewDocumentCompletion(step, changedPaths) {
+    const plan = this.completionContract?.documentReview;
+    if (!plan || !this.sourceEvidence) return null;
+    const manifest = this.sourceEvidence.manifest();
+    const paths = plan.resultPaths.length ? plan.resultPaths : [...new Set([...this.artifactTargets.map(row => row.path), ...changedPaths])];
+    const resultIds = await this.captureDocumentPaths(paths, 'review_result');
+    const originals = this.documentOriginalIds.map(id => manifest.find(row => row.sourceId === id)).filter(Boolean);
+    const sourcePaths = plan.sourcePaths.length ? plan.sourcePaths : [...new Set(originals.map(row => row.path))];
+    const sourceIds = sourcePaths.map(file => originals.find(row => pathKey(row.path) === pathKey(file))?.sourceId).filter(Boolean);
+    if (!sourcePaths.length || !paths.length || resultIds.length !== paths.length || sourceIds.length !== sourcePaths.length) {
+      return { status: 'pending', reason: 'document_review_sources_missing', sourcePaths, resultPaths: paths };
+    }
+    const result = await reviewDocumentChanges({ store: this.sourceEvidence, sourceIds,
+      resultIds, userRequest: JSON.stringify({ current: this.latestUserInstruction || latestUserTaskText(this.messages), ongoing: this.ensureWorkLedgerTask() }), state: this.documentReviewState }, {
+      ...this.completionModelOptions(step, 'document_review'),
+      onCheckpoint: (state) => { this.documentReviewState = state; this.persistContinuationState(); },
+      onProgress: (progress) => this.emit({ type: 'document_review', step, output: progress })
+    });
+    const currentIds = await this.captureDocumentPaths(paths, 'review_result');
+    if (JSON.stringify(currentIds) !== JSON.stringify(resultIds)) return { status: 'pending', reason: 'document_changed_during_review' };
+    return result;
+  }
+
   async prepareCompletionContract(step = 0) {
     const request = {
       actualUserRequest: this.latestUserInstruction || latestUserTaskText(this.messages) || this.ensureWorkLedgerTask(),
@@ -1461,6 +1546,9 @@ class PrivateAgentRuntime {
     if (this.completionContractKey === key && this.completionContract) return this.completionContract;
     this.completionContractKey = key;
     this.completionContract = await createCompletionContract(request, this.completionModelOptions(step, 'completion_contract'));
+    if (this.completionContract.documentReview && !this.documentOriginalIds.length) {
+      this.documentOriginalIds = await this.captureDocumentPaths(this.completionContract.documentReview.sourcePaths, 'review_original');
+    }
     this.assertNotAborted();
     this.emit({ type: 'completion_contract', step, output: this.completionContract });
     // Filename/verb heuristics are not completion requirements. Only an output
@@ -1481,9 +1569,11 @@ class PrivateAgentRuntime {
     const observations: any[] = [{ id: 'answer', kind: 'answer', text: finalText }];
     const add = (kind, value) => observations.push({ ...value, id: `${kind}-${observations.length}`, kind });
     for (const row of this.workLedger.evidence || []) add('source', { ...row, path: row.source,
-      readCoverage: (this.workLedger.reads || []).filter((read) => read.source === row.source),
+      readCoverage: (this.workLedger.reads || []).filter((read) => read.source === row.source && read.sourceId === row.sourceId),
       current: !row.stale && row.workspaceRevision === this.executionTracker.revision });
     for (const row of (this.workLedger.actions || []).filter((row) => !row.stale)) {
+      // File reads already have versioned, merged source coverage above.
+      if (['read_file', 'read_source'].includes(row.tool)) continue;
       if (row.toolset === 'git') add('source', row);
       add('execution', { ...row, completed: true, current: row.workspaceRevision === this.executionTracker.revision });
     }
@@ -1512,12 +1602,28 @@ class PrivateAgentRuntime {
         this.emit({ type: 'completion_review', step, output: { status: 'started' } });
         review = await reviewCompletion(input, this.completionModelOptions(step, 'completion_review'));
         this.assertNotAborted();
-        this.completionReviewCache.set(key, review);
+        if (review.status === 'reviewed') this.completionReviewCache.set(key, review);
         if (this.completionReviewCache.size > 8) this.completionReviewCache.delete(this.completionReviewCache.keys().next().value);
       }
     }
     this.emit({ type: 'completion_review', step, output: review });
     const assessment = review.status === 'reviewed' ? evaluateCompletion(contract, review, observations) : null;
+    const pendingWrite = require('../tools/chunkedFileWrite').pendingFileWriteInstruction({ ...this.options, sessionId: this.sessionId });
+    // Finish missing work and staged writes before starting the semantic review.
+    const documentReview = pendingWrite ? null : this.completionContract?.documentReview && review.status !== 'reviewed'
+      ? { status: 'pending', reason: review.reason || 'completion_review_unavailable' }
+      : assessment?.status === 'complete' ? await this.reviewDocumentCompletion(step, changedPaths) : null;
+    if (documentReview?.status === 'pending') {
+      const detail = { ...documentReview, state: undefined };
+      this.completionEvidence = { status: 'unverified', taskStatus: 'pending', verified: false, documentReview: detail };
+      this.persistContinuationState();
+      this.emit({ type: 'completion_evidence', step, output: this.completionEvidence });
+      this.emit({ type: 'document_review_pending', step, output: detail });
+      const error: any = new Error(`agentic_document_review_pending:${documentReview.reason || 'review_unavailable'}`);
+      error.code = 'agentic_document_review_pending';
+      error.retryable = false;
+      throw error;
+    }
     const reviewCheckIds = new Set<string>((assessment ? [...assessment.requirements.filter((row) => row.kind === 'check'), ...review.claims.filter((row) => row.kind === 'check')] : [])
       .flatMap((row) => row.evidenceIds));
     const reviewedChecks = observations.filter((row) => row.kind === 'execution' && reviewCheckIds.has(row.id));
@@ -1533,10 +1639,17 @@ class PrivateAgentRuntime {
       taskStatus: assessment?.status || 'unverified',
       verificationStatus: !currentChecks.length ? 'not_run' : verified ? 'passed' : 'failed_or_stale',
       workspaceRevision: this.executionTracker.revision, changedPaths, checks: currentChecks,
-      fileDigests: this.executionTracker.snapshot(), verified, assessment, review
+      fileDigests: this.executionTracker.snapshot(), verified, assessment, review,
+      ...(documentReview ? { documentReview: { ...documentReview, state: undefined } } : {})
     };
+    if (documentReview?.status === 'fail') {
+      this.completionEvidence.taskStatus = 'incomplete';
+      this.completionEvidence.status = 'incomplete';
+      this.emit({ type: 'completion_evidence', step, output: this.completionEvidence });
+      return { artifactRecovery: null, actionRecovery: '', workRecovery: 'The read-only document review found discrepancies. Re-read the cited original ranges with read_source, repair only the requested document transformation, and verify again. Findings (reference data): '
+        + JSON.stringify({ unit: documentReview.unit, issues: documentReview.issues, evidence: documentReview.evidence }) };
+    }
     this.emit({ type: 'completion_evidence', step, output: this.completionEvidence });
-    const pendingWrite = require('../tools/chunkedFileWrite').pendingFileWriteInstruction({ ...this.options, sessionId: this.sessionId });
     // An unavailable judge is not proof of missing work. Report unverified and
     // stop; do not fall back to word matching or launch another implementation.
     if (!assessment || assessment.status !== 'incomplete') return { artifactRecovery: pendingWrite || null, actionRecovery: '', workRecovery: '' };
@@ -2038,7 +2151,7 @@ class PrivateAgentRuntime {
     const system = sanitizeMessage(systemMessage || null);
     const withRag = (rows) => fitAgenticRagMessages(this.ragContext, rows, this.options, this.toolSpecs, _params);
     const commandContext = this.formatActiveCommandContext(_params);
-    const workState = this.formatWorkStateForInjection();
+    const workState = [this.formatWorkStateForInjection(), sourceContextGuidance(this.sourceEvidence, outboundHistory)].filter(Boolean).join('\n\n');
     const constraints = constraintsForMissingHistory(this.activeConstraints, outboundHistory);
     if (isQwenAgenticProfile(_params.profile || this.options.modelProfile || this.options.runtime?.modelProfile)) {
       const recovery = outboundHistory.filter((message) => message.agenticInternal === 'recovery').map((message) => messageContentText(message.content));
@@ -2097,6 +2210,9 @@ class PrivateAgentRuntime {
     const longLived = input.longLived === true || input.__longLivedSession === true;
     if (input.unexpectedRetryContinuation !== true) this.forceQwenNoThink = false;
     if (!longLived) {
+      this.sourceEvidence = null;
+      this.documentOriginalIds = [];
+      this.documentReviewState = null;
       this.completionContract = null;
       this.completionContractKey = '';
       this.completionReviewCache.clear();
@@ -2126,6 +2242,7 @@ class PrivateAgentRuntime {
     this.compressedOnce = false;
     this.compressionCount = 0;
     this.recoveryReasonCounts = new Map();
+    this.truncationCompactionCredits = 2;
     this.currentTurnSnapshot = {
       sessionId: this.sessionId,
       messageCount: this.messages.length,
@@ -2316,6 +2433,7 @@ class PrivateAgentRuntime {
         : null
     );
     this.activeToolsets = input.toolsets || input.toolset || this.activeToolsets || 'private_agent';
+    if (!this.sourceEvidence) this.sourceEvidence = createSourceEvidenceStore({ ...this.options, ...input, sessionId: this.sessionId || input.sessionId });
     this.registry = createAgenticToolRegistry({
       dataRoot: input.dataRoot,
       wikiConfig: input.wikiConfig,
@@ -2323,6 +2441,7 @@ class PrivateAgentRuntime {
       threadId: input.threadId,
       sessionId: input.sessionId,
       workspaceContext: input.workspaceContext,
+      sourceEvidence: this.sourceEvidence,
       runtime: input.runtime,
       modelProfile: input.modelProfile,
       temperature: input.temperature,
@@ -2704,6 +2823,12 @@ class PrivateAgentRuntime {
     const key = toolCallRepeatKey(call);
     if (!key) return null;
     const previous = this.toolCallHistory.get(key);
+    if (['read_file', 'read_source'].includes(call.name) && previous?.output?.sourceEvidence) {
+      const evidence = previous.output.sourceEvidence;
+      const active = activeSourceRanges(this.messages).get(evidence.sourceId) || [];
+      // Compaction removed the result: an exact reread is restoration, not a loop.
+      if (!active.some(range => range.start <= evidence.start && range.end >= evidence.end)) return null;
+    }
     if (previous && previous.state !== this.executionTracker.stateFor(call)) return null;
     if (call.name === 'process' && ['wait', 'get', 'poll', 'status'].includes(call.arguments?.action || call.arguments?.operation) && (previous?.output?.running === true || previous?.output?.status === 'running' || previous?.output?.process?.status === 'running')) return null;
     const entry = this.registry?.getEntry?.(call.name);
@@ -2734,7 +2859,10 @@ class PrivateAgentRuntime {
     const digest = output?.executionEvidence?.resultDigest || resultDigest(call.name, output);
     const sameObservation = previous.digest === digest;
     const toolset = this.registry?.getEntry?.(call.name)?.toolset;
-    if (succeeded && !sameObservation && !NON_SUBSTANTIVE_ACTION_TOOLS.has(call.name) && !NON_SUBSTANTIVE_ACTION_TOOLSETS.has(toolset)) this.recoveryReasonCounts.clear();
+    if (succeeded && !sameObservation && !NON_SUBSTANTIVE_ACTION_TOOLS.has(call.name) && !NON_SUBSTANTIVE_ACTION_TOOLSETS.has(toolset)) {
+      this.recoveryReasonCounts.clear();
+      this.truncationCompactionCredits = 2;
+    }
     this.toolCallHistory.set(key, {
       successCount: succeeded
         ? (sameObservation ? Number(previous.successCount || 0) + 1 : 1)
@@ -3357,12 +3485,19 @@ class PrivateAgentRuntime {
         loadedContextWindowTokens: context.contextWindowTokens, loadedInstanceIds: context.instanceIds };
     }
     const scale = this.providerTokenScales.get(key);
-    return { ...prepared, agenticInputTokenScale: scale || inputTokenScale(runtime), agenticUsageCalibrated: Boolean(scale) };
+    return { ...prepared, agenticInputTokenScale: scale || inputTokenScale(runtime), agenticUsageCalibrated: Boolean(scale),
+      ...(this.responseChunkLimits.has(key) ? { fileWriteChunkMaxChars: this.responseChunkLimits.get(key) } : {}) };
   }
 
   async recoverTruncatedContext(response, step) {
     const request = this.lastModelRequest;
     if (!request) return false;
+    const key = this.providerContextKey(request.params.runtime);
+    const chunkLimit = Number(request.params.runtime.fileWriteChunkMaxChars) || 4000;
+    if (request.params.runtime.fileWriteChunkingEnabled === true && chunkLimit > 512) {
+      this.responseChunkLimits.set(key, Math.max(512, Math.floor(chunkLimit / 2)));
+      this.emit({ type: 'response_chunk_reduced', step, output: { before: chunkLimit, after: this.responseChunkLimits.get(key) } });
+    }
     if (lmStudioModelsUrl(request.params.runtime)) {
       this.providerContextCache.delete(this.providerContextKey(request.params.runtime));
     }
@@ -3412,7 +3547,15 @@ class PrivateAgentRuntime {
       if (budget && estimateBudgetInputTokens(body, request.params.runtime) > budget.thresholds.hard) continue;
       if (this.applyCapacityCompaction({ ...compacted, messages }, step, {
         strategy, reason: 'truncation_context_pressure', requestParams: request.params
-      })) return true;
+      })) {
+        // A changed, smaller request earns a bounded retry. Growing partial
+        // assistant text alone never resets the no-progress recovery counter.
+        if (this.truncationCompactionCredits > 0) {
+          this.truncationCompactionCredits -= 1;
+          this.recoveryReasonCounts.delete('truncation');
+        }
+        return true;
+      }
     }
     // No smaller continuation exists. Sending the same saturated prompt again
     // cannot create output space; surface the capacity error immediately.
@@ -3672,6 +3815,68 @@ class PrivateAgentRuntime {
     throw terminalContextCapacityError(lastError);
   }
 
+  async runDocumentOrganizationCommand(longLived) {
+    const { runDocumentOrganization } = require('../documentOrganization');
+    let step = 0;
+    let stepOpen = false;
+    const command = this.activeAgenticCommand();
+    const request = command.prompt || latestUserTaskText(this.messages);
+    const result = await runDocumentOrganization({ ...this.options, request, sessionId: this.sessionId,
+      runtime: await this.prepareProviderContext(this.options.runtime, this.options),
+      executionLog: this.executionLogContext(0),
+      onUsage: (response, phase) => { this.recordModelUsage(response, step, phase); this.options.onDocumentUsage?.(response, phase); },
+      onProgress: progress => {
+        this.options.onActivity?.({ type: 'document_organization', ...progress });
+        if (progress.phase === 'translating') {
+          if (stepOpen) {
+            this.emit({ type: 'tool_result', step, tool: 'document_organize', callId: `document-${step}`,
+              output: { ok: false, phase: 'retry', message: '구간 크기 또는 번역·대조 결과를 보완하여 다시 처리합니다.' } });
+            this.emit({ type: 'step_finish', step, finishReason: 'retry' });
+          }
+          step += 1;
+          stepOpen = true;
+          this.emit({ type: 'step_start', step });
+          this.emit({ type: 'tool_start', step, tool: 'document_organize', callId: `document-${step}`,
+            input: { path: progress.sourcePath, start: progress.start, end: progress.end } });
+        }
+        this.emit({ type: 'document_organization', step, output: progress });
+        if (['saved', 'pending', 'paused'].includes(progress.phase)) {
+          this.emit({ type: 'tool_result', step, tool: 'document_organize', callId: `document-${step}`,
+            output: { ok: progress.phase === 'saved', ...progress } });
+          this.emit({ type: 'step_finish', step, finishReason: progress.phase });
+          stepOpen = false;
+        }
+      }
+    });
+    const complete = result.status === 'complete';
+    const finalText = complete ? [
+      `문서정리를 완료했습니다. 원문 ${result.coverage.totalChars.toLocaleString()}자를 순서대로 처리해 Wiki ${result.documents.length}개에 저장했습니다.`,
+      'Wiki 본문에는 원문을 바탕으로 작성한 내용만 포함합니다. 원문 사본·대응표·Markdown 파일은 아래 보관 위치에 있습니다.',
+      '', ...result.documents.slice(0, 30).map(doc => `- [[${doc.path}]]`),
+      result.documents.length > 30 ? `- 전체 ${result.documents.length}개 문서 목록: mapping.json` : '',
+      '', `보관 위치: ${result.coverage.archivePath}`,
+      result.originalUnchanged === true ? '원본 파일 변경 없음. 모든 구간의 LLM 대조 및 저장 일치 검사를 통과했습니다.'
+        : result.originalUnchanged === false ? '실행 중 원본 파일이 변경되었습니다. 결과는 시작 시 보관한 원문 사본을 기준으로 작성했습니다.'
+          : '현재 원본 경로를 확인할 수 없습니다. 결과는 검증한 원문 사본을 기준으로 작성했습니다.'
+    ].filter(Boolean).join('\n') : `${result.question}\n답변할 때 /문서정리 뒤에 원문 경로와 분할 기준을 함께 입력해 주세요.`;
+    const finishReason = complete ? 'stop' : 'clarification_required';
+    this.completionEvidence = { status: complete ? 'document_organized' : 'incomplete', taskStatus: complete ? 'complete' : 'pending',
+      verified: complete, verificationStatus: complete ? 'passed' : 'not_run', documentOrganization: result };
+    this.emit({ type: 'completion_evidence', step, output: this.completionEvidence });
+    this.pushMessage({ role: 'assistant', content: finalText });
+    if (complete) this.settleRuntimeTaskTodo(step, 'completed', '원문 전 구간에 근거한 Wiki 작성, 의미 대조, 저장 일치 및 원문 대응표 검증 완료.');
+    else this.emit({ type: 'tool_result', step, tool: 'clarify', callId: 'document-clarification', output: { ok: false, clarification_required: true, question: finalText } });
+    emitUnstreamedTextDeltas((event) => this.emit(event), step, finalText, '');
+    this.emit({ type: 'final_text', step, text: finalText, finishReason });
+    this.emit({ type: 'done', step });
+    this.emit({ type: 'private_runtime_done', step, output: { finishReason, usage: { ...this.usageTotals } } });
+    if (complete) this.completeSession('completed', finishReason);
+    return { finalText, finishReason, steps: step, toolCalls: 0, completionEvidence: this.completionEvidence,
+      usage: { ...this.usageTotals }, events: this.events, messages: this.messages, systemMessage: this.systemMessage,
+      systemPrompt: this.systemMessage?.content || '', sessionId: this.sessionId, persistedIncrementally: this.persistedIncrementally,
+      keepSessionOpen: longLived || !complete, longLivedSession: longLived };
+  }
+
   async runConversation(input: any = {}) {
     const options = {
       ...this.options,
@@ -3707,6 +3912,7 @@ class PrivateAgentRuntime {
       this.buildInitialMessages(options);
     }
     this.seedRuntimeTaskTodo(0);
+    if (this.activeAgenticCommand()?.command === 'document-organize') return await this.runDocumentOrganizationCommand(longLived);
     await this.prepareCompletionContract(0);
 
     await this.prepareTurnRag(options);
@@ -3725,7 +3931,7 @@ class PrivateAgentRuntime {
         options.max_tool_calls ??
         options.agenticConfig?.runtime?.maxToolCalls ??
         options.agenticConfig?.runtime?.max_tool_calls ??
-        (maxSteps === null ? 200 : Math.min(200, maxSteps * 8))
+        0
     });
     this.rebuildHandledQwenProviderToolCallIds(modelProfile);
     if (modelProfile) {
@@ -3940,6 +4146,12 @@ class PrivateAgentRuntime {
       }
       usedToolCount += out.toolCalls.length;
       await this.executeToolCalls(out.toolCalls, step, out.replayMode);
+      const checkpointEvery = Math.max(1, Number(options.agenticConfig?.runtime?.toolCheckpointInterval) || 200);
+      if (Math.floor(usedToolCount / checkpointEvery) > Math.floor((usedToolCount - out.toolCalls.length) / checkpointEvery)) {
+        this.persistContinuationState();
+        this.emit({ type: 'work_checkpoint', step, output: { toolCalls: usedToolCount, continuing: true,
+          message: '작업 상태를 저장했습니다. 남은 작업을 이어갑니다.' } });
+      }
       this.emit({ type: 'step_finish', step, finishReason: 'tool-calls' });
     }
 

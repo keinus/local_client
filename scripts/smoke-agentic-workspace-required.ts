@@ -132,6 +132,7 @@ async function main() {
     });
     assert(missing.status === 400, `missing workspace should be 400, got ${missing.status}`);
     assert(missing.payload.error?.code === 'agentic_workspace_required', 'missing workspace error code mismatch');
+    assert(upstream.calls.length === 0, 'missing workspace must be rejected before any upstream request');
 
     const unknown = await postRequest(baseUrl, providerKey, {
       rag: { enabled: false },
@@ -140,6 +141,7 @@ async function main() {
     });
     assert(unknown.status === 400, `unknown workspace should be 400, got ${unknown.status}`);
     assert(unknown.payload.error?.code === 'agentic_workspace_not_found', 'unknown workspace error code mismatch');
+    assert(upstream.calls.length === 0, 'unknown workspace must be rejected before any upstream request');
 
     const valid = await postRequest(baseUrl, providerKey, {
       rag: { enabled: false },
@@ -149,7 +151,13 @@ async function main() {
     assert(valid.status === 200, `valid workspace should be 200, got ${valid.status}`);
     assert(valid.doneSeen, 'valid workspace SSE completion missing');
     assert(valid.finalText.includes('workspace contract ok'), 'valid workspace response missing');
-    assert(upstream.calls.length === 1, `only valid request should call upstream, got ${upstream.calls.length}`);
+    const contractCalls = upstream.calls.filter((body) => body.messages.some((message) => {
+      if (message.role !== 'user') return false;
+      try { return JSON.parse(message.content).actualUserRequest === 'Explain the agentic workspace contract smoke.'; }
+      catch { return false; }
+    }));
+    assert(contractCalls.length === 1, 'valid workspace should request one completion contract');
+    assert(upstream.calls.length - contractCalls.length === 1, 'valid workspace should request one answer');
     const runs = createAgenticSessionStore(dataRoot).listRuns('valid-workspace', 1);
     assert(runs.length === 1 && runs[0].workspace_id === workspace.id, 'stored run should include workspace id');
 

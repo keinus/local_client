@@ -13,7 +13,7 @@ const CONTEXT_LENGTH_PATTERNS = [
   /\bexceed[_\s-]?context[_\s-]?size[_\s-]?error\b/i,
   /\bmaximum context length\b/i,
   /\bavailable context size\b/i,
-  /\bcontext\s+(?:length|window|size)\s+(?:is\s+)?exceed(?:s|ed|ing)?\b/i,
+  /\bcontext\s+(?:length|window|size)\s+(?:(?:is|was|has been)\s+)?exceed(?:s|ed|ing)?\b/i,
   /\bprompt\s+(?:is\s+)?too long\b/i,
   /\binput\s+(?:token\s+)?(?:count\s+|length\s+)?(?:is\s+)?too long\b/i,
   /\brange of input length should be\b/i,

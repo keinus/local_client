@@ -5,39 +5,30 @@ function normalizeStepLimit(value) {
   return Math.min(Number.MAX_SAFE_INTEGER, Math.floor(parsed));
 }
 
-function createSharedToolBudget(maxToolCalls = 200) {
-  const limit = Math.max(1, Math.min(200, Math.floor(Number(maxToolCalls) || 200)));
-  let used = 0;
+function createSharedToolBudget(maxToolCalls = 0, initialUsed = 0) {
+  const limit = normalizeStepLimit(maxToolCalls);
+  let used = Math.max(0, Number(initialUsed) || 0);
   return {
     reserve(count = 1) {
-      if (!Number.isSafeInteger(count) || count < 0 || used + count > limit) {
+      if (!Number.isSafeInteger(count) || count < 0 || (limit !== null && used + count > limit)) {
         const error: any = new Error('agentic_tool_budget_exceeded');
         error.code = 'agentic_tool_budget_exceeded';
         throw error;
       }
       used += count;
     },
-    snapshot() { return { maxToolCalls: limit, toolCalls: used, remainingToolCalls: limit - used }; }
+    snapshot() { return { maxToolCalls: limit, toolCalls: used, remainingToolCalls: limit === null ? Number.MAX_SAFE_INTEGER : Math.max(0, limit - used) }; }
   };
 }
 
 function createIterationBudget(input: any = {}) {
-  const clamp = (value, fallback, max) => {
-    const parsed = Number(value);
-    const safe = Number.isFinite(parsed) ? parsed : fallback;
-    return Math.max(1, Math.min(max, Math.floor(safe)));
-  };
   const maxSteps = normalizeStepLimit(input.maxSteps ?? input.max_steps);
-  const maxToolCalls = clamp(
-    input.maxToolCalls ?? input.max_tool_calls,
-    maxSteps === null ? 200 : Math.min(200, maxSteps * 8),
-    200
-  );
+  const maxToolCalls = normalizeStepLimit(input.maxToolCalls ?? input.max_tool_calls);
   let steps = 0;
   let toolCalls = 0;
   const shared = input.sharedBudget || createSharedToolBudget(maxToolCalls);
   const reserve = (count = 1) => {
-    if (!Number.isSafeInteger(count) || count < 0 || toolCalls + count > maxToolCalls) {
+    if (!Number.isSafeInteger(count) || count < 0 || (maxToolCalls !== null && toolCalls + count > maxToolCalls)) {
       const error: any = new Error('agentic_tool_budget_exceeded');
       error.code = 'agentic_tool_budget_exceeded';
       throw error;
@@ -61,7 +52,7 @@ function createIterationBudget(input: any = {}) {
         maxSteps,
         maxToolCalls,
         remainingSteps: maxSteps === null ? null : Math.max(0, maxSteps - steps),
-        remainingToolCalls: Math.min(Math.max(0, maxToolCalls - toolCalls), shared.snapshot().remainingToolCalls),
+        remainingToolCalls: Math.min(maxToolCalls === null ? Number.MAX_SAFE_INTEGER : Math.max(0, maxToolCalls - toolCalls), shared.snapshot().remainingToolCalls),
         shared: shared.snapshot()
       };
     }

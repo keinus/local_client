@@ -61,6 +61,7 @@ function createAgenticView(dependencies: any = {}) {
 
   const AGENTIC_COMMAND_MENU_ITEMS = Object.freeze([
     { action: 'attach', label: '파일 첨부' },
+    { command: 'document-organize', label: '문서정리' },
     { command: 'plan', label: '플랜' },
     { command: 'design', label: '디자인' },
     { command: 'misra', label: 'MISRA' },

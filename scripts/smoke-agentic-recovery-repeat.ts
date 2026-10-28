@@ -9,6 +9,7 @@ const { initWiki } = require('../src/wikiStore');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 const { createAgenticSessionStore } = require('../src/agentic/sessionStore');
 const { postAgenticSse } = require('./agentic-smoke-http');
+const { completionProtocolReply } = require('./fixtures/agentic-completion');
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -36,6 +37,12 @@ async function startEmptyUpstream() {
   const calls = [];
   const server = http.createServer(async (req, res) => {
     const body: any = await readJson(req);
+    const completionReply = completionProtocolReply(body);
+    if (completionReply) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: completionReply }, finish_reason: 'stop' }] }));
+      return;
+    }
     calls.push(body);
     const recovered = calls.length > 6;
     res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });

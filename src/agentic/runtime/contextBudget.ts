@@ -27,7 +27,9 @@ function calibratedInputTokenScale(previous, estimated, measured) {
 function truncationContextPressure(input: any = {}) {
   const context = Number(input.contextWindowTokens || 0);
   const usage = input.usage || {};
-  if (!context) return input.repeated === true && input.reasoningOnly === true;
+  // With unknown capacity, repeated length finishes can indicate input pressure
+  // even when some visible text was emitted. Attempt bounded history recovery.
+  if (!context) return input.repeated === true;
   const estimated = Number(input.estimatedInputTokens || 0);
   const reserve = Number(input.outputReserveTokens || 8192);
   return (usage.available === true && usage.inputTokens + usage.outputTokens >= context - Math.max(128, Math.floor(context * 0.01)))

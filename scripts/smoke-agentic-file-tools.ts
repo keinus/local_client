@@ -140,7 +140,7 @@ async function main() {
   await registry.execute('read_file', { path: 'src/large.txt', offset: 1, limit: 5 });
   await registry.execute('read_file', { path: 'src/large.txt', offset: 1, limit: 5 });
   const blockedRepeat = await registry.execute('read_file', { path: 'src/large.txt', offset: 1, limit: 5 });
-  assert(blockedRepeat.ok === false && blockedRepeat.error === 'repeated_read_blocked', 'read_file should block unchanged repeated ranges after two reads');
+  assert(blockedRepeat.ok === true && blockedRepeat.sourceEvidence, 'read_file must allow exact restoration after history eviction; the runtime guards active-context repetition');
   const search = await registry.execute('search_files', { query: 'file tool', glob: 'src/*.txt', contextLines: 1, limit: 5 });
   assert(search.results.some((row) => row.path === 'src/note.txt'), 'search_files should find workspace file');
   assert(search.results[0].line >= 1, 'search_files should include line numbers');

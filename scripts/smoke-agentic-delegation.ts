@@ -39,8 +39,15 @@ async function startUpstream() {
     const body: any = await readJson(req);
     calls.push(body);
     const system = Array.isArray(body.messages) ? body.messages.find((msg) => msg.role === 'system')?.content || '' : '';
-    assert(system.includes('workspace_id:'), 'child prompt should include workspace id hint');
-    assert(!system.includes('/workspace'), 'child prompt should not assume arbitrary /workspace path');
+    const contractRequest = (body.messages || []).some((message) => {
+      if (message.role !== 'user') return false;
+      try { return typeof JSON.parse(message.content).actualUserRequest === 'string'; }
+      catch { return false; }
+    });
+    if (!contractRequest) {
+      assert(system.includes('workspace_id:'), 'child execution prompt should include workspace id hint');
+      assert(!system.includes('/workspace'), 'child prompt should not assume arbitrary /workspace path');
+    }
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify({
       id: `chatcmpl-agentic-delegate-${Date.now()}`,
@@ -102,6 +109,8 @@ async function main() {
     assert(result.finalText.includes('delegated child result'), 'delegate_task result missing child final text');
     assert(Array.isArray(result.results) && result.results.length === 2, 'delegate_task should return one result per task');
     assert(result.results.every((row) => row.events.some((event) => event.type === 'private_runtime_start')), 'children should run through private runtime');
+    assert(upstream.calls.filter((body) => (body.messages || []).some((message) => message.role === 'system' && message.content.includes('workspace_id:'))).length >= 2,
+      'both delegated tasks must execute with workspace context');
     const callsBeforeDepthCheck = upstream.calls.length;
     const depthLimitedRegistry = createAgenticToolRegistry({
       dataRoot,

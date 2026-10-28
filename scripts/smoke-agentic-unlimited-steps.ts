@@ -71,7 +71,9 @@ async function main() {
       baseUrl: 'http://unlimited-step.invalid/v1/chat/completions',
       model: 'gpt-4o-mini'
     },
-    fetchImpl: async () => {
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      if (String(body.messages[0]?.content).startsWith('Define task completion requirements')) return finalResponse();
       upstreamCalls += 1;
       return upstreamCalls <= 61 ? toolCallResponse(upstreamCalls) : finalResponse();
     },

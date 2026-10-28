@@ -120,6 +120,7 @@ function createAgenticToolRegistry(options: any = {}) {
     sessionId: options.sessionId || threadId,
     maxOutputChars,
     runtime: options.runtime,
+    sourceEvidence: options.sourceEvidence,
     agenticConfig
   }));
   (tools as any).read_tool_result = {
@@ -176,7 +177,7 @@ function createAgenticToolRegistry(options: any = {}) {
       extraBody: options.extraBody,
       maxParallelToolCalls: options.maxParallelToolCalls,
       maxToolCalls: options.maxToolCalls,
-      sharedToolBudget: options.sharedToolBudget || require('./runtime/iterationBudget').createSharedToolBudget(options.maxToolCalls || agenticConfig?.runtime?.maxToolCalls),
+      sharedToolBudget: options.sharedToolBudget || require('./runtime/iterationBudget').createSharedToolBudget(options.maxToolCalls ?? agenticConfig?.runtime?.maxToolCalls),
       maxDelegationDepth: options.maxDelegationDepth ?? agenticConfig?.runtime?.maxDelegationDepth,
       mcpManager: options.mcpManager,
       mcpDiscoveries,

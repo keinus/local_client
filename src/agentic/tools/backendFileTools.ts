@@ -1,11 +1,11 @@
 const crypto = require('node:crypto');
 const path = require('node:path');
 const { requestApproval } = require('../approvalStore');
-const { byteLength, limitText, normalizeLimits } = require('../toolOutput');
+const { byteLength, normalizeLimits } = require('../toolOutput');
 const { normalizePatchList, applyPatches, parseV4aPatch } = require('../patchApply');
+const { createSourceEvidenceStore, sourceReadMetadata } = require('../sourceEvidence');
 
 const READ_FILE_MAX_LINES = 2000;
-const REPEATED_READ_BLOCK_AFTER = 2;
 const BINARY_EXTENSIONS = new Set([
   '.7z', '.avi', '.bin', '.bmp', '.class', '.dll', '.doc', '.docx', '.dylib', '.exe',
   '.gif', '.ico', '.jar', '.jpeg', '.jpg', '.mov', '.mp3', '.mp4', '.o', '.pdf',
@@ -63,7 +63,7 @@ function createBackendFileTools(options: any = {}) {
   const policy = options.policy && typeof options.policy === 'object' ? options.policy : backend?.policy || {};
   const outputLimits = options.agenticConfig?.toolOutput || {};
   const alwaysAllow = options.agenticConfig?.approvals?.alwaysAllow === true || options.agenticConfig?.approvals?.always_allow === true;
-  const readHistory = new Map();
+  const sourceEvidence = options.sourceEvidence || createSourceEvidenceStore(options);
   if (!backend || typeof backend.readFile !== 'function') throw new Error('workspace_backend_required');
 
   function requiresWriteApproval() {
@@ -200,12 +200,6 @@ function createBackendFileTools(options: any = {}) {
         if (!stat) return { ok: false, error: 'file_not_found', path: relativePath, similarFiles: [] };
         if (!stat.isFile) throw new Error('not_a_file');
         const { offset, limit } = normalizePagination(input, outputLimits);
-        const readKey = `${relativePath}|${offset}|${limit}|${Number(stat.mtimeMs || 0)}`;
-        const previousReads = Number(readHistory.get(readKey) || 0);
-        if (previousReads >= REPEATED_READ_BLOCK_AFTER) {
-          return { ok: false, error: 'repeated_read_blocked', path: relativePath, offset, limit };
-        }
-        readHistory.set(readKey, previousReads + 1);
         const { buffer, text } = await readText(relativePath, ctx.signal);
         const lines = text.split(/\r?\n/);
         if (lines.length && lines[lines.length - 1] === '') lines.pop();
@@ -214,7 +208,10 @@ function createBackendFileTools(options: any = {}) {
         const content = page.map((line, index) => `${offset + index}|${line}`).join('\n');
         const limits = normalizeLimits(outputLimits);
         if (byteLength(content) > limits.maxBytes) {
-          return { ok: false, error: 'read_file_page_too_large', path: relativePath, offset, limit, totalLines: lines.length, sizeBytes: buffer.length };
+          const snapshot = sourceEvidence.capture(relativePath, text);
+          const start = text.split(/(?<=\n)/).slice(0, startIndex).join('').length;
+          return { ok: false, error: 'read_file_page_too_large', path: relativePath, offset, limit, totalLines: lines.length, sizeBytes: buffer.length,
+            sourceSnapshot: snapshot, hint: `No page content delivered. Use read_source sourceId="${snapshot.sourceId}" offset=${start} or read fewer lines.` };
         }
         const truncated = startIndex + limit < lines.length;
         return {
@@ -227,7 +224,8 @@ function createBackendFileTools(options: any = {}) {
           extracted: false,
           sourceType: 'text',
           sha256: hashBuffer(buffer),
-          content: limitText(content, outputLimits),
+          content,
+          sourceEvidence: sourceReadMetadata(sourceEvidence, relativePath, text, offset, page.length, content),
           truncated,
           nextOffset: truncated ? offset + page.length : null
         };

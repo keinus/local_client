@@ -17,6 +17,11 @@ function resultDigest(tool, output) {
   if (value && typeof value === 'object') {
     delete value.executionEvidence;
     delete value.errorDetails;
+    // Recovery receipts describe evidence availability, not a new tool effect.
+    delete value.originalSources;
+    delete value.writtenSources;
+    delete value.snapshotErrors;
+    delete value.sourceReviewPending;
     if (['terminal', 'process'].includes(tool)) for (const key of ['durationMs', 'elapsedMs', 'updatedAt', 'lastActivityAt']) delete value[key];
   }
   return crypto.createHash('sha256').update(JSON.stringify(stableValue(value)) ?? '').digest('hex');

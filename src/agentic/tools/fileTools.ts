@@ -4,12 +4,14 @@ const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { requestApproval } = require('../approvalStore');
 const { assertPathAllowed } = require('../toolGuards');
-const { byteLength, limitText, normalizeLimits } = require('../toolOutput');
+const { byteLength, normalizeLimits } = require('../toolOutput');
 const { normalizePatchList, applyPatches, parseV4aPatch } = require('../patchApply');
 const { extractDocumentText, isExtractableDocument } = require('../documentExtract');
 const { resolveRipgrepExecutable, withBundledRipgrepOnPath } = require('../ripgrepRuntime');
 const { createBackendFileTools } = require('./backendFileTools');
 const { withChunkedFileWrites } = require('./chunkedFileWrite');
+const { createSourceEvidenceStore, sourceReadMetadata } = require('../sourceEvidence');
+const { withSourceSnapshots } = require('./sourceSnapshotTools');
 
 const BINARY_EXTENSIONS = new Set([
   '.7z', '.avi', '.bin', '.bmp', '.class', '.dll', '.doc', '.docx', '.dylib', '.exe',
@@ -19,7 +21,6 @@ const BINARY_EXTENSIONS = new Set([
 ]);
 const IMAGE_EXTENSIONS = new Set(['.bmp', '.gif', '.ico', '.jpeg', '.jpg', '.png', '.webp']);
 const READ_FILE_MAX_LINES = 2000;
-const REPEATED_READ_BLOCK_AFTER = 2;
 
 function toolSpec(name, description, parameters) {
   return {
@@ -221,7 +222,8 @@ function runRgContent(root, query, glob, limit, offset, context) {
 }
 
 function createFileTools(options: any = {}) {
-  if (options.workspaceBackend?.kind === 'ssh') return withChunkedFileWrites(createBackendFileTools(options), options);
+  options = { ...options, sourceEvidence: options.sourceEvidence || createSourceEvidenceStore(options) };
+  if (options.workspaceBackend?.kind === 'ssh') return withSourceSnapshots(withChunkedFileWrites(createBackendFileTools(options), options), options);
   const dataRoot = options.dataRoot;
   const workspaceRoot = String(options.workspaceRoot || '').trim();
   const workspaceId = String(options.workspaceId || '').trim();
@@ -230,7 +232,6 @@ function createFileTools(options: any = {}) {
   const approvalConfig = options.agenticConfig?.approvals || {};
   const alwaysAllow = approvalConfig.alwaysAllow === true || approvalConfig.always_allow === true;
   const outputLimits = options.agenticConfig?.toolOutput || {};
-  const readHistory = new Map();
 
   function requireWorkspace() {
     if (!workspaceRoot || !workspaceId) throw new Error('workspace_required');
@@ -413,7 +414,7 @@ function createFileTools(options: any = {}) {
     }
   };
 
-  return withChunkedFileWrites({
+  return withSourceSnapshots(withChunkedFileWrites({
     read_file: {
       toolset: 'file',
       readOnly: true,
@@ -436,20 +437,6 @@ function createFileTools(options: any = {}) {
         }
         const target = resolved.target;
         const { offset, limit } = normalizeReadPagination(input, outputLimits);
-        const stat = fs.statSync(target.absolutePath);
-        const readKey = `${target.absolutePath}|${offset}|${limit}|${Number(stat.mtimeMs || 0)}`;
-        const previousReads = Number(readHistory.get(readKey) || 0);
-        if (previousReads >= REPEATED_READ_BLOCK_AFTER) {
-          return {
-            ok: false,
-            error: 'repeated_read_blocked',
-            path: target.relativePath,
-            offset,
-            limit,
-            message: 'This exact read_file range has already been returned twice and the file has not changed. Use the earlier result, read a different offset/limit, or summarize the evidence already collected.'
-          };
-        }
-        readHistory.set(readKey, previousReads + 1);
         const extracted = isExtractableDocument(target.absolutePath);
         const content = readFileAsText(target.absolutePath);
         const lines = content.split(/\r?\n/);
@@ -460,6 +447,8 @@ function createFileTools(options: any = {}) {
         const lineNumberedPage = lineNumbered(page, offset);
         const limits = normalizeLimits(outputLimits);
         if (byteLength(lineNumberedPage) > limits.maxBytes) {
+          const snapshot = options.sourceEvidence.capture(target.relativePath, content);
+          const start = content.split(/(?<=\n)/).slice(0, startIndex).join('').length;
           return {
             ok: false,
             error: 'read_file_page_too_large',
@@ -469,7 +458,8 @@ function createFileTools(options: any = {}) {
             totalLines: lines.length,
             sizeBytes: Buffer.byteLength(content, 'utf8'),
             extracted,
-            hint: `The requested page exceeds ${limits.maxBytes} bytes. Retry read_file with the same offset and a smaller limit.`
+            sourceSnapshot: snapshot,
+            hint: `The requested page exceeds ${limits.maxBytes} bytes. Read exact characters using read_source sourceId="${snapshot.sourceId}" offset=${start}, or use fewer lines. No content from this page was delivered.`
           };
         }
         return {
@@ -482,7 +472,8 @@ function createFileTools(options: any = {}) {
           extracted,
           sourceType: extracted ? path.extname(target.absolutePath).slice(1).toLowerCase() : 'text',
           sha256: hashFile(target.absolutePath),
-          content: limitText(lineNumberedPage, outputLimits),
+          content: lineNumberedPage,
+          sourceEvidence: sourceReadMetadata(options.sourceEvidence, target.relativePath, content, offset, page.length, lineNumberedPage),
           truncated,
           nextOffset: truncated ? offset + page.length : null
         };
@@ -646,7 +637,7 @@ function createFileTools(options: any = {}) {
       ...patchTool,
       spec: toolSpec('patch_file', 'Legacy alias for patch.', patchTool.spec.function.parameters)
     }
-  }, options);
+  }, options), options);
 }
 
 module.exports = {

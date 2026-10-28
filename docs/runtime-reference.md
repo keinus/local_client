@@ -3,7 +3,7 @@
 > 이 파일은 `npm run docs:sync`로 생성합니다. 설명 문서는 수정하되 이 표는 직접 편집하지 않습니다.
 
 - 패키지: `personal-archive-desktop`
-- 버전: `0.7.1`
+- 버전: `0.7.4`
 - 앱 ID: `com.personalarchive.desktop`
 - 패키징 제품명: `PrivateArchive`
 
@@ -59,7 +59,9 @@ Provider models/chat은 Bearer key 인증입니다. Wiki docs/query는 loopback 
 | `rag.longContextSynthesisGroupSize` | `10` |
 | `rag.longContextSynthesisGroupMaxTokens` | `4096` |
 | `rag.longContextSynthesisFinalMaxTokens` | `8192` |
-| `agentic.runtime.maxToolCalls` | `200` |
+| `agentic.rag.enabled` | `true` |
+| `agentic.runtime.maxToolCalls` | `0` |
+| `agentic.runtime.toolCheckpointInterval` | `200` |
 | `agentic.runtime.maxParallelToolCalls` | `4` |
 | `agentic.runtime.maxRepeatedRecoveryReason` | `3` |
 | `agentic.runtime.maxDelegationDepth` | `1` |
@@ -130,6 +132,8 @@ Provider models/chat은 Bearer key 인증입니다. Wiki docs/query는 loopback 
 | `wiki.bm25Limit` | `40` |
 | `wiki.searchRankingMode` | `"vector_first"` |
 | `wiki.denseTopK` | `20` |
+| `wiki.denseLexicalWeight` | `0.01` |
+| `wiki.queryEmbeddingCacheEnabled` | `true` |
 | `wiki.bm25AppendTopN` | `2` |
 | `wiki.bm25MinAppend` | `0` |
 | `wiki.graphAppendTopN` | `3` |

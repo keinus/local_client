@@ -54,6 +54,10 @@ async function main() {
   assert(isUpstreamInputTooLargeError(structured), 'structured upstream size error should be detected');
   const providerVariants = [
     Object.assign(
+      new Error('Engine protocol predict stream returned an error: {"code":500,"message":"Context size has been exceeded.","type":"server_error"}'),
+      { status: 500, code: 'provider_stream_error' }
+    ),
+    Object.assign(
       new Error('agentic_llm_request_failed:400:This model maximum context length is 32768 tokens'),
       { code: 'context_length_exceeded', status: 400 }
     ),

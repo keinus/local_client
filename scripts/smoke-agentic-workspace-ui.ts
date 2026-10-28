@@ -74,7 +74,7 @@ function main() {
   );
   const agenticPreludeSource = rendererFunctionSource(rendererSources, 'agenticPrelude');
   const appendRunEventSource = rendererFunctionSource(rendererSources, 'appendAgenticRunEvent');
-  const transcriptSegmentsSource = rendererFunctionSource(rendererSources, 'agenticRunTranscriptSegments');
+  const transcriptSegmentsSource = rendererFunctionSource(rendererSources, 'buildAgenticRunTranscriptSegments');
   const liveAppendSource = rendererDeclarationSources(rendererSources, [
     'prepareAgenticLivePlainHost',
     'agenticLiveTextNode',

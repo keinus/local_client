@@ -224,6 +224,8 @@ async function main() {
     maxSteps: 6, toolsets: ['file'], agenticConfig: { approvals: { alwaysAllow: true }, mcp: { enabled: false } },
     fetchImpl: async (_url, init) => {
       const body = JSON.parse(init.body);
+      // The fixture exercises write continuation, not completion classification.
+      if (String(body.messages[0]?.content).startsWith('Define task completion requirements')) return completion('invalid contract');
       runtimeCalls += 1;
       if (runtimeCalls === 1) return completion(chunk('first', 0, false, 'runtime-write', 'runtime.txt'));
       if (runtimeCalls === 3) {

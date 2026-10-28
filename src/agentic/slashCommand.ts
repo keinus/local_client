@@ -5,6 +5,12 @@ const { isPathAllowedByPolicy } = require('./workspacePolicy');
 const { parseSkillCommand, normalizeSkillCommand } = require('./skillCommand');
 
 const COMMAND_DEFINITIONS = {
+  'document-organize': {
+    command: 'document-organize',
+    mode: 'document-organization',
+    skillNames: [],
+    instruction: 'Write complete source-grounded Markdown Wiki documents in the requested language and split hierarchy. Preserve all substantive meaning without unsupported additions or lossy summaries. Paraphrasing, regrouping and formatting changes are allowed. Keep the immutable original and source-to-Wiki mapping separately; mechanical coverage is not proof of semantic completeness.'
+  },
   plan: {
     command: 'plan',
     mode: 'planning',
@@ -56,6 +62,9 @@ const COMMAND_DEFINITIONS = {
 };
 
 const COMMAND_ALIASES = {
+  '문서정리': 'document-organize',
+  'document-organize': 'document-organize',
+  'doc-organize': 'document-organize',
   plan: 'plan',
   planning: 'plan',
   '계획': 'plan',

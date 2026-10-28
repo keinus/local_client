@@ -367,7 +367,7 @@ async function runAgenticLoop(options: any = {}) {
   const recoveryReasonCounts = new Map();
   const iterationBudget = createIterationBudget({
     maxSteps,
-    maxToolCalls: options.maxToolCalls ?? options.max_tool_calls ?? 200
+    maxToolCalls: options.maxToolCalls ?? options.max_tool_calls ?? options.agenticConfig?.runtime?.maxToolCalls ?? 0
   });
   if (modelProfile) {
     emit({
@@ -516,7 +516,7 @@ async function runAgenticLoop(options: any = {}) {
     }
 
     const budgetBeforeBatch = iterationBudget.snapshot();
-    if (budgetBeforeBatch.toolCalls + out.toolCalls.length > budgetBeforeBatch.maxToolCalls) {
+    if (out.toolCalls.length > budgetBeforeBatch.remainingToolCalls) {
       const err: any = new Error('agentic_tool_budget_exceeded');
       err.code = 'agentic_tool_budget_exceeded';
       err.maxToolCalls = budgetBeforeBatch.maxToolCalls;

@@ -132,7 +132,7 @@ async function chatCompletion(options: any = {}): Promise<any> {
       ? String(timeoutCode).replace(/_timeout$/, '_overall_timeout')
       : `${timeoutCode}_overall_timeout`
   );
-  const completion = await getUpstreamLlmClient().request({
+  const completion = await (options.upstreamClient || getUpstreamLlmClient()).request({
     url,
     headers: {
       'Content-Type': 'application/json',

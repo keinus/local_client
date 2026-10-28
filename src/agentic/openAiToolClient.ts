@@ -531,6 +531,9 @@ function buildToolRequest(options: any = {}) {
   };
   if (options.temperature != null) body.temperature = Number(options.temperature);
   if (options.maxTokens != null) body.max_tokens = Number(options.maxTokens);
+  if (options.responseFormat && !fallbackMode && profile.capabilities?.structuredOutput !== false) {
+    body.response_format = options.responseFormat;
+  }
   if (hasNativeTools) {
     body.tools = options.tools;
     body.tool_choice = options.toolChoice || 'auto';
@@ -596,6 +599,7 @@ async function requestToolChatOnce(options: any = {}) {
       timeoutCode: options.timeoutCode || 'agentic_llm_timeout',
       signal: options.signal,
       fetchImpl: options.fetchImpl,
+      upstreamClient: options.upstreamClient,
       // Check the final transformed JSON, including protocol fallback and
       // compactor requests. The runtime recovers by compacting stored history.
       maxBodyBytes: AGENTIC_REQUEST_MAX_BYTES,
