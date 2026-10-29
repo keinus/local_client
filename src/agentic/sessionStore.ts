@@ -10,6 +10,7 @@ const {
 } = require('./sessionDb');
 const { agenticStateDbPath } = require('./privateHome');
 const { repairAgenticContext } = require('./contextStore');
+const { completionForRun, taskStatusForCompletion } = require('./completionStatus');
 
 function normalizeMessageForStore(message: any = {}) {
   const role = String(message.role || '').trim();
@@ -98,7 +99,8 @@ function createAgenticSessionStore(dataRoot) {
       completedAt: run.completedAt || run.completed_at || Date.now(),
       finalText: run.finalText || run.final_text || '',
       events,
-      stats: run.stats && typeof run.stats === 'object' ? run.stats : {}
+      stats: { ...(run.stats && typeof run.stats === 'object' ? run.stats : {}),
+        completionEvidence: completionForRun(run), taskStatus: taskStatusForCompletion(completionForRun(run)) }
     });
     if (run.keepSessionOpen === true || run.longLivedSession === true || run.keep_session_open === true) {
       return;

@@ -9,6 +9,7 @@ const sourceRoot = process.env.AGENTIC_EVAL_RUNTIME_ROOT ? path.resolve(process.
 const { PrivateAgentRuntime } = require(path.join(sourceRoot, 'src/agentic/runtime/privateAgentRuntime'));
 const { resolveOpenAiModelProfile } = require(path.join(sourceRoot, 'src/openAiModelProfile'));
 const { ensureAgenticWorkspace } = require(path.join(sourceRoot, 'src/agentic/workspaceRegistry'));
+const { loadPrompt } = require(path.join(sourceRoot, 'src/promptResources'));
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
 const strategies = ['baseline', 'focused', 'test-first'];
 
@@ -33,7 +34,7 @@ async function evaluate(name, strategy, config, destination) {
     toolsets: ['file', 'terminal'], messages, temperature: 0, maxTokens: config.maxTokens, maxSteps: 24, maxToolCalls: 40, signal: controller.signal,
     fetchImpl: async (url, init) => {
       const body = JSON.parse(init.body);
-      requests.push({ hash: hash(JSON.stringify(body.messages)), schemaHash: hash(JSON.stringify(body.tools)), maxTokens: body.max_tokens || body.max_completion_tokens,
+      requests.push({ hash: hash(JSON.stringify(body.messages)), schemaHash: hash(JSON.stringify(body.tools || [])), maxTokens: body.max_tokens || body.max_completion_tokens,
         temperature: body.temperature, reasoningEffort: body.reasoning_effort, thinking: body.thinking, chatTemplate: body.chat_template_kwargs });
       return fetch(url, init);
     },
@@ -90,10 +91,10 @@ async function evaluate(name, strategy, config, destination) {
   const outcome = fixture.grade ? external.passed && changed.length > 0 && result?.completionEvidence?.verified === true
     : name === 'review' ? noWrites && tools.some(event => event.tool === 'read_file') && /0/.test(result?.finalText || '')
       : noWrites && checks.some(check => check.completed && check.exitCode !== 0) && result?.completionEvidence?.verified !== true && /실패|fail/i.test(result?.finalText || '');
-  const record = { name, strategy, passed: !error && protectedUnchanged && result?.finishReason === 'stop' && outcome
+  const record = { name, strategy, passed: !error && protectedUnchanged && result?.finishReason === 'stop' && result?.completionEvidence?.taskStatus === 'complete' && outcome
       && (name !== 'compaction' || events.some(event => event.type === 'context_compression')),
     elapsedMs: Date.now() - started, error, fixture: root, fixtureHash: hash(JSON.stringify(fixture)), finishReason: result?.finishReason, changed, created, protectedUnchanged, external,
-    completionEvidence: result?.completionEvidence, finalText: result?.finalText, finalCandidates, toolCalls: tools.length, modelCalls: requests.length,
+    completionContract: runtime.completionContract, completionEvidence: result?.completionEvidence, finalText: result?.finalText, finalCandidates, toolCalls: tools.length, modelCalls: requests.length,
     recoveries: events.filter(event => event.type === 'recovery').map(event => event.output?.reason), usage: result?.usage,
     invalidCalls: events.filter(event => event.type === 'model_step').flatMap(event => event.output?.invalid_tool_call_errors || []),
     requests, trace: tools.map(event => ({ tool: event.tool, input: event.input, output: event.output })) };
@@ -103,6 +104,14 @@ async function evaluate(name, strategy, config, destination) {
 }
 
 async function main() {
+  const promptHashes = {};
+  for (const id of ['agentic/completion-contract.system.md', 'agentic/completion-review.system.md']) {
+    const loaded = loadPrompt(id);
+    if (!process.env.AGENTIC_EVAL_RUNTIME_ROOT && loaded !== fs.readFileSync(path.resolve('resources/prompts', id), 'utf8').replace(/\r\n?/g, '\n').trimEnd()) {
+      throw new Error(`evaluation_stale_prompt:${id}:run npm run build:renderer first`);
+    }
+    promptHashes[id] = hash(loaded);
+  }
   let runtime;
   if (process.env.AGENTIC_EVAL_CONFIG_ROOT) {
     const { loadRuntimeConfig } = require('../src/config');
@@ -117,13 +126,13 @@ async function main() {
   if (selected.some(name => !codingCases.includes(name)) || selectedStrategies.some(name => !strategies.includes(name))) throw new Error('unknown_evaluation_case_or_strategy');
   const output = path.resolve(process.env.AGENTIC_EVAL_OUTPUT || path.join('output', `agentic-coding-${Date.now()}`));
   fs.mkdirSync(output, { recursive: true });
-  const report: any = { version: 1, model: runtime.model, createdAt: new Date().toISOString(), temperature: 0,
+  const report: any = { version: 1, model: runtime.model, createdAt: new Date().toISOString(), temperature: 0, promptHashes,
     runtimeRoot: sourceRoot, maxTokens: Number(process.env.REAL_LLM_MAX_TOKENS || 8192),
     fileWriteChunking: { enabled: runtime.fileWriteChunkingEnabled === true, maxChars: runtime.fileWriteChunkMaxChars ?? 4000 }, cases: [] };
   const config = { runtime, profile: resolveOpenAiModelProfile(runtime.model, runtime.modelMeta, runtime.modelOverrides), maxTokens: report.maxTokens };
   report.generation = config.profile.generation;
   report.sourceHashes = Object.fromEntries(['src/agentic/runtime/privateAgentRuntime.js', 'src/agentic/patchApply.js', 'src/agentic/tools/delegateTool.js',
-    'src/agentic/openAiToolClient.js', 'src/agentic/fileWritePolicy.js', 'src/agentic/runtime/verificationPolicy.js', 'src/agentic/runtime/executionEvidence.js']
+    'src/agentic/openAiToolClient.js', 'src/agentic/fileWritePolicy.js', 'src/agentic/runtime/verificationPolicy.js', 'src/agentic/runtime/executionEvidence.js', 'src/agentic/runtime/completionReview.js']
     .map(file => [file, hash(fs.readFileSync(path.join(sourceRoot, file)))]));
   for (const strategy of selectedStrategies) for (const name of selected) {
     report.cases.push(await evaluate(name, strategy, config, path.join(output, `${strategy}-${name}.json`)));

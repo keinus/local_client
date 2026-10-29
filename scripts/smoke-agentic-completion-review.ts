@@ -118,7 +118,7 @@ async function main() {
   const unknownResult = await unknown.runConversation();
   assert.equal(unknownResult.completionEvidence.taskStatus, 'unverified');
   assert(!unknown.todoStore.list().some((item) => item.status === 'completed'), 'unavailable assessment cannot certify TODO completion');
-  assert.equal(unavailableCalls, 2, 'an unavailable contract must not trigger final reviews or repair retries');
+  assert.equal(unavailableCalls, 5, 'contract format repair is bounded; unavailable assessment must not restart implementation');
   assert(!unknownResult.events.some((event) => event.type === 'recovery'));
   const reviewProfile = resolveOpenAiModelProfile('qwen3.8-27b', {}, { 'qwen3.8-27b': { generation: { reasoningEffort: 'xhigh' } } });
   let reviewRequest;
@@ -132,6 +132,7 @@ async function main() {
   });
   assert.equal(lowReview.status, 'reviewed');
   assert.equal(reviewRequest.reasoning_effort, 'low', 'the reviewer must use supported low effort instead of an unavailable thinking-disable route');
+  assert.equal(reviewRequest.max_tokens, 8192, 'reasoning and final JSON must share sufficient output headroom');
   assert.equal(reviewProfile.generation.reasoningEffort, 'xhigh', 'review policy must not mutate ordinary generation settings');
   const controller = new AbortController();
   controller.abort();

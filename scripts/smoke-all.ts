@@ -153,6 +153,8 @@ const suites = [
   electronScript('smoke-agentic-execution-evidence'),
   electronScript('smoke-agentic-completion-evidence'),
   electronScript('smoke-agentic-completion-review'),
+  electronScript('smoke-agentic-completion-integrity'),
+  electronScript('smoke-agentic-completion-context'),
   electronScript('smoke-agentic-native-verification'),
   electronScript('smoke-agentic-delegation-contract'),
   electronScript('smoke-agentic-private-parity'),

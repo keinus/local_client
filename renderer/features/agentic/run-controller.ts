@@ -762,6 +762,8 @@ function createAgenticRunController(dependencies: any = {}) {
         updateAgenticRun(runId, {
           status,
           finalText,
+          taskStatus: output.taskStatus || currentRun?.taskStatus,
+          completionEvidence: output.completionEvidence || currentRun?.completionEvidence,
           liveOutput: String(currentRun?.liveOutput || finalText),
           error,
           errorDetails: output.errorDetails || currentRun?.errorDetails || currentRun?.error_details || null,

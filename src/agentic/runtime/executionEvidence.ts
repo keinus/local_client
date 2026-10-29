@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const crypto = require('node:crypto');
 const path = require('node:path');
 const { assertPathAllowed } = require('../toolGuards');
-const { verificationCommandInfo, verificationDiagnostics, isNativeCodePath, nativeVerificationGuidance, nativeBuildOutputPath, nativeExecutionTarget } = require('./verificationPolicy');
+const { verificationCommandInfo, verificationDiagnostics, isNativeCodePath, nativeVerificationGuidance, nativeBuildOutputPath, nativeExecutionTarget, isVerificationCommand } = require('./verificationPolicy');
 const { observeWorkspaceFiles, workspaceObservationChanges } = require('./workspaceObservation');
 
 function stableValue(value) {
@@ -35,6 +35,33 @@ function createExecutionEvidenceTracker(workspace: any = {}) {
   const nativeExecutables = new Map();
   const processObservations = new Map();
   const observations = new WeakMap();
+  let inputStateCache = null;
+  const verificationInputs = (command) => {
+    const state = inputStateCache?.state || observeWorkspaceFiles(workspace);
+    // Known code checks use code/config/assets and any documents referenced by
+    // those inputs. Unknown commands keep the full workspace fingerprint.
+    const codeCheck = isVerificationCommand(command);
+    const documents = /\.(?:md|txt|rst|adoc)$/i;
+    const documentPaths = [...state.files.keys()].filter(file => documents.test(file));
+    const referenced = new Set<string>(inputStateCache?.referenced || []);
+    if (!inputStateCache && documentPaths.length) {
+      for (const file of state.files.keys()) {
+        if (documents.test(file)) continue;
+        try {
+          const text = fs.readFileSync(assertPathAllowed(root, file, workspace.policy || {}, 'read').absolutePath, 'utf8');
+          for (const doc of documentPaths) if (text.includes(doc) || text.includes(path.basename(doc))) referenced.add(doc);
+          // Dynamic file discovery can consume any document: retain all inputs.
+          if (/readdir|glob\s*\(|globSync|walk\s*\(|rglob\s*\(|(?:readFile(?:Sync)?|read_text|read_bytes|open|fopen|ifstream)\s*\(\s*[^'"\s]/.test(text)) {
+            for (const doc of documentPaths) referenced.add(doc);
+          }
+        } catch { state.complete = false; }
+      }
+    }
+    inputStateCache = { state, referenced: [...referenced] };
+    for (const doc of documentPaths) if (String(command).includes(doc) || String(command).includes(path.basename(doc))) referenced.add(doc);
+    const files = [...state.files].filter(([file]) => !codeCheck || !documents.test(file) || referenced.has(file));
+    return { complete: state.complete, files: files.sort(([a], [b]) => a.localeCompare(b)).map(([path, digest]) => ({ path, digest })) };
+  };
   let revision = 0;
   const snapshot = (file) => {
     if (!root || workspace.kind === 'ssh' || workspace.backend?.kind === 'ssh') return null;
@@ -62,6 +89,7 @@ function createExecutionEvidenceTracker(workspace: any = {}) {
     return state;
   };
   const refresh = () => {
+    inputStateCache = null;
     let changed = false;
     for (const [file, digest] of tracked) {
       const next = snapshot(file);
@@ -75,6 +103,13 @@ function createExecutionEvidenceTracker(workspace: any = {}) {
     get revision() { return revision; },
     watch(paths: string[] = []) { for (const file of paths.slice(0, 128)) if (file) remember(file); },
     refresh,
+    fileCurrent(file, digest) { return snapshot(file)?.digest === digest; },
+    checkCurrent(check) {
+      if (check.stale) return false;
+      if (!check.inputSnapshot?.complete) return check.workspaceRevision === revision;
+      const current = verificationInputs(check.command);
+      return current.complete && JSON.stringify(current.files) === JSON.stringify(check.inputSnapshot.files);
+    },
     snapshot() { return [...tracked].map(([file, digest]) => ({ path: file, digest,
       ...(baselines.has(file) ? { baselineDigest: baselines.get(file) } : {}) })); },
     netChangedPaths(paths: string[] = []) {
@@ -114,6 +149,7 @@ function createExecutionEvidenceTracker(workspace: any = {}) {
       return before;
     },
     after(call, output: any = {}, before = new Map()) {
+      inputStateCache = null;
       const value = output?.result && typeof output.result === 'object' ? output.result : output;
       const skipped = value?.skipped || value?.approval_required || value?.clarification_required;
       const process = call.name === 'process' && ['wait', 'get'].includes(call.arguments?.operation) ? value?.process : null;
@@ -188,6 +224,7 @@ function createExecutionEvidenceTracker(workspace: any = {}) {
       if (evidence.verification) {
         Object.assign(evidence.verification, verificationCommandInfo(evidence.verification.command));
         const check = evidence.verification;
+        if (check.completed) check.inputSnapshot = verificationInputs(check.command);
         const outputPath = nativeBuildOutputPath(check.command);
         if (outputPath && check.completed && check.exitCode === 0) {
           const built = snapshot(path.resolve(check.cwd, outputPath));

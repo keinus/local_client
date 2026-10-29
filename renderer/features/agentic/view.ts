@@ -1,3 +1,5 @@
+const { completionForRun, completionPresentation } = require('../../../src/agentic/completionStatus');
+
 function createAgenticView(dependencies: any = {}) {
   const {
     state,
@@ -433,17 +435,23 @@ function createAgenticView(dependencies: any = {}) {
     const dirty = Number(state.agenticGitStatus?.counts?.dirty || 0);
     const incomplete = Math.max(0, progress.total - progress.completed);
     const verificationCount = runWorkspaceView.agenticVerificationRows(run).filter((row) => row.status === 'passed').length;
-    const title = normalized === 'completed' ? '작업 완료' : normalized === 'failed' ? '작업 실패' : '작업 취소';
+    const completion = completionForRun({ ...run, events: agenticRunEventList(run) });
+    const presentation = completionPresentation(completion);
+    const title = normalized === 'completed' ? presentation.title : normalized === 'failed' ? '작업 실패' : '작업 취소';
+    const outcomeStatus = normalized === 'completed' && presentation.taskStatus !== 'complete' ? presentation.taskStatus : normalized;
+    const missing = Math.max(incomplete, (completion?.assessment?.requirements || []).filter(row => row.status === 'missing').length
+      + (completion?.assessment?.unmetUserRequests || []).length);
+    const remainingLabel = missing ? `${formatNumber(missing)}개` : presentation.taskStatus === 'complete' ? '0개' : '확인 필요';
     const failure = normalized === 'failed'
       ? String(run?.error || run?.statusDetail || '활동 로그에서 실패 원인을 확인하세요.')
       : '';
     return `
-      <section class="agentic-outcome" data-agentic-outcome data-agentic-outcome-status="${normalized}" aria-live="polite">
+      <section class="agentic-outcome" data-agentic-outcome data-agentic-outcome-status="${outcomeStatus}" aria-live="polite">
         <header><strong>${title}</strong>${failure ? `<span>${esc(failure)}</span>` : ''}</header>
         <dl class="agentic-outcome-summary">
           <div><dt>현재 workspace 변경</dt><dd>${formatNumber(dirty)}개 파일</dd></div>
           <div><dt>검증</dt><dd>${verificationCount ? `${formatNumber(verificationCount)}개 성공 근거` : '기록된 검증 없음'}</dd></div>
-          <div><dt>남은 작업</dt><dd>${formatNumber(incomplete)}개</dd></div>
+          <div><dt>남은 작업</dt><dd>${remainingLabel}</dd></div>
         </dl>
         <div class="agentic-outcome-actions">
           ${dirty ? '<button type="button" class="secondary slim-btn" data-agentic-git-details>변경 검토</button>' : ''}

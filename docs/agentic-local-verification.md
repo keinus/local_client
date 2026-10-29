@@ -27,6 +27,12 @@ MISRA의 상세 프로젝트/편차/준수 양식은 Airgap에 이미 있는 `so
 
 스킬은 작업에 필요할 때 모델이 선택한다. 스킬 호출 여부를 완료 조건으로 강제하지 않는다.
 
+완료 판정의 운영 경로는 `completionRecoveryInstructions → projectAgenticRunResult → desktopRunCoordinator → renderer`다. `smoke:agentic:completion-integrity`는 이 경로의 요구사항 보존, 실행·산출물 증거, 실패 해소, 재개, SSH 산출물, 원문 스냅샷, DB·workspace 기록과 화면 상태 변환을 확인한다. `smoke:agentic:completion-context`는 긴 근거의 분할 읽기·중간 기록·오래되거나 잘못된 인용 거부와 형식·연결 오류 복구를 확인한다. `smoke:agentic:completion-review`, `smoke-agentic-artifact-completion`, `smoke-agentic-document-continuation`, `smoke-agentic-native-verification`의 실제 종료 경로 검사도 함께 실행한다. 이전 `actionFinalizationRecoveryInstruction`만 호출하는 검사는 운영 종료 경로의 검증을 대신하지 않는다.
+
+실행 종료와 작업 완료는 별개다. `taskStatus`는 `complete`, `incomplete`, `blocked`, `pending`, `unverified`로 보존한다. 원래 요청을 충족하고 유효한 근거가 있으며 미해결 관련 실패가 없어야 완료다. 검사 결과 보고만 요청했다면 실패 보고로도 완료할 수 있고, “수정하지 말 것” 같은 제한은 성공한 테스트를 요구하는 `check`와 분리된 `constraint`다. 계약에 빠진 명시적 사용자 요구도 최종 검토에서 미충족으로 보고할 수 있다.
+
+검사 입력 스냅샷은 관찰 한도 안에서 코드·설정·자산과 참조되는 문서를 포함한다. 정해진 코드 검사와 무관한 메모는 제외하고, 동적 파일 탐색이나 알 수 없는 명령에는 문서도 보수적으로 포함한다. 완전한 입력 스냅샷이 같으면 재개 후 성공도 유지한다. 관찰 범위 밖 의존성과 실행 중 일시적 외부 변경까지 증명하는 의존성 분석기는 아니므로, 전체 무결성 보장으로 해석하지 않는다. 실패한 검사와 이전 원문은 재개 시 제거하지 않는다.
+
 이미 실행해 실패한 검사는 코드를 수정하거나 다른 검사가 통과해도 해결된 것으로 보지 않는다. 같은 명령과 작업 폴더로 다시 실행해 성공을 확인한다. 검증만 요청한 작업도 소스 읽기만으로 완료하지 않는다. 현재 환경에서 검증할 수 없거나 실패가 남았으면 그 제한을 보고할 수 있지만 검증 성공으로 표시하지 않는다.
 
 파일 수정 없는 실행 작업에서 검사 뒤 출력문을 붙여 종료 코드가 모호해지면, 검사만 별도 실행한 뒤 결과를 보고하도록 안내한다. 실패한 검사도 실제 실행 근거에 남기며, 실패 결과를 보고하기 위해 소스나 테스트를 고치도록 요구하지 않는다.

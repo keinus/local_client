@@ -664,6 +664,7 @@ function recordAgenticRun(dataRoot, run: any = {}) {
 
 function rowToAgenticRun(row, options: any = {}) {
   const includeEvents = options.includeEvents === true || options.include_events === true;
+  const stats = parseJson(row.stats_json, {});
   return {
     run_id: row.id,
     session_id: row.session_id,
@@ -672,11 +673,13 @@ function rowToAgenticRun(row, options: any = {}) {
     request_id: row.request_id,
     model: row.model,
     status: row.status,
+    taskStatus: require('./completionStatus').taskStatusForCompletion(stats.completionEvidence),
+    completionEvidence: stats.completionEvidence || null,
     created_at: Date.parse(row.started_at) || 0,
     completed_at: Date.parse(row.completed_at) || 0,
     final_text: row.final_text,
     events: includeEvents ? parseJson(row.events_json, []) : [],
-    stats: parseJson(row.stats_json, {})
+    stats
   };
 }
 

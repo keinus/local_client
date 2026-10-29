@@ -602,6 +602,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error(`SMOKE FAIL: ${err.message}`);
+  console.error(`SMOKE FAIL: ${err.stack || err.message}`);
   process.exit(1);
 });

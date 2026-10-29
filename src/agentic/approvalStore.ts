@@ -343,6 +343,18 @@ function replayV4aPatch(workspaceRoot, allowPolicy, input: any = {}) {
 }
 
 async function executeApprovalReplay(dataRoot, row, options: any = {}) {
+  const workspace = getAgenticWorkspace(dataRoot, row.workspaceId);
+  const replay = normalizeReplay(row);
+  const tracker = require('./runtime/executionEvidence').createExecutionEvidenceTracker({
+    ...workspace, workspaceRoot: workspace?.root, policy: workspace?.policy
+  });
+  const call = { id: row.toolCallId, name: replay.operation, arguments: replay.input };
+  const before = tracker.before(call);
+  const result = await executeApprovalReplayOperation(dataRoot, row, options);
+  return { ...result, executionEvidence: { ...tracker.after(call, result, before), fileDigests: tracker.snapshot() } };
+}
+
+async function executeApprovalReplayOperation(dataRoot, row, options: any = {}) {
   const replay = normalizeReplay(row);
   if (!replay.operation) return { ok: false, reason: 'approval_replay_missing' };
   const workspace = getAgenticWorkspace(dataRoot, row.workspaceId);

@@ -7,6 +7,7 @@ const { PrivateAgentRuntime } = require('../src/agentic/runtime/privateAgentRunt
 const { createAgenticToolRegistry } = require('../src/agentic/toolRegistry');
 const { createExecutionEvidenceTracker } = require('../src/agentic/runtime/executionEvidence');
 const { isVerificationCommand, nativeVerificationKind, verificationDiagnostics, isNativeCodePath } = require('../src/agentic/runtime/verificationPolicy');
+const { completionFixture } = require('./fixtures/completion-runtime');
 
 async function main() {
   for (const command of ['g++ -std=c++17 api.cc main.cc -o app', 'clang++-21 api.cpp main.cpp -o app',
@@ -97,6 +98,18 @@ async function main() {
       return;
     }
     if (path.isAbsolute(compiler)) process.env.PATH = path.dirname(compiler) + path.delimiter + process.env.PATH;
+    const gate = await completionFixture(['change', { kind: 'check', checkKind: 'link' }], {
+      files: { 'api.cpp': 'int old_name() { return 0; }', 'main.cpp': 'int requested(); int main() { return requested(); }' }
+    });
+    await gate.run('write_file', { path: 'api.cpp', content: 'int other_name() { return 0; }' });
+    await gate.run('terminal', { command: compiler, args: ['-fsyntax-only', 'api.cpp', 'main.cpp'] });
+    assert.equal((await gate.assess('Build completed.')).taskStatus, 'incomplete', 'production gate must reject compile-only link evidence');
+    await gate.run('terminal', { command: compiler, args: ['api.cpp', 'main.cpp', '-o', 'app.exe'] });
+    await gate.run('terminal', { command: 'node unrelated.test.cjs' });
+    assert.equal((await gate.assess('Build completed.')).taskStatus, 'incomplete', 'production gate must preserve actual link failure');
+    await gate.run('write_file', { path: 'api.cpp', content: 'int requested() { return 0; }' });
+    await gate.run('terminal', { command: compiler, args: ['api.cpp', 'main.cpp', '-o', 'app.exe'] });
+    assert.equal((await gate.assess('Build completed.')).taskStatus, 'complete', 'successful real link rerun resolves the failure');
     const compile = () => run('terminal', { command: compiler, args: ['-std=c++17', '-fsyntax-only', 'api.cc', 'main.cc'] });
     const build = (background = false) => run('terminal', { command: compiler, args: ['-std=c++17', 'api.cc', 'main.cc', '-o', 'bin/app.exe'], background });
     const execute = () => run('terminal', { command: process.platform === 'win32' ? '.\\bin\\app.exe' : './bin/app.exe' });

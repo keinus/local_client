@@ -1,4 +1,5 @@
 const { parseSkillCommand, normalizeSkillCommand } = require('../../../src/agentic/skillCommand');
+const { completionForRun, completionPresentation } = require('../../../src/agentic/completionStatus');
 
 function createAgenticTranscript(dependencies: any = {}) {
   const {
@@ -1168,13 +1169,7 @@ function createAgenticTranscript(dependencies: any = {}) {
   }
 
   function agenticCompletionEvidenceLabel(evidence: any = {}) {
-    if (evidence.status === 'document_organized') return '문서 정리 · 원문 대응 및 저장 검증 완료';
-    if (evidence.status === 'already_satisfied') return '이미 충족 · 검증 완료';
-    if (evidence.status === 'inspected') return '검토 완료';
-    if (evidence.status === 'unverified') return '완료 판정 미확인';
-    if (evidence.status === 'blocked') return '진행 불가';
-    if (evidence.status === 'incomplete') return (evidence.checks || []).some((check) => check.exitCode !== 0) ? '작업 미완료 · 검증 실패' : '작업 미완료';
-    return evidence.verified ? '구현 및 검증 완료' : '구현됨 · 검증 미확인';
+    return completionPresentation(evidence).label;
   }
 
   function agenticToolActivityFailed(event) {
@@ -1193,8 +1188,8 @@ function createAgenticTranscript(dependencies: any = {}) {
     const status = rawStatus || (state.agenticRunning && run ? 'running' : '');
     const terminal = agenticTerminalProgress(status);
     if (terminal && status === 'completed') {
-      const completion = agenticRunEventList(run).filter((event) => event.type === 'completion_evidence').at(-1)?.output;
-      if (completion) return { ...terminal, status, activityLabel: agenticCompletionEvidenceLabel(completion), tone: completion.status === 'incomplete' ? 'danger' : completion.verified ? 'good' : 'warning', source: 'completion_evidence' };
+      const presentation = completionPresentation(completionForRun({ ...run, events: agenticRunEventList(run) }));
+      return { ...terminal, status, runLabel: presentation.title, activityLabel: presentation.label, tone: presentation.tone, source: 'completion_evidence' };
     }
     if (terminal) return { ...terminal, status, source: 'run_status' };
 
@@ -1245,7 +1240,9 @@ function createAgenticTranscript(dependencies: any = {}) {
         return { ...agenticTerminalProgress('waiting_approval'), status: 'waiting_approval', source: type || 'tool_result' };
       }
       if (['run_completed', 'private_runtime_done'].includes(type)) {
-        return { ...agenticTerminalProgress('completed'), status: 'completed', source: type };
+        const presentation = completionPresentation(completionForRun({ ...run, events: agenticRunEventList(run) }));
+        return { ...agenticTerminalProgress('completed'), status: 'completed', runLabel: presentation.title,
+          activityLabel: presentation.label, tone: presentation.tone, source: type };
       }
       if (['run_failed', 'run_error', 'runtime_error', 'stream_error'].includes(type)) {
         return { ...agenticTerminalProgress('failed'), status: 'failed', source: type };

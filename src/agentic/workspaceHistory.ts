@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { workspaceAgenticDir } = require('./workspacePolicy');
+const { completionForRun, taskStatusForCompletion } = require('./completionStatus');
 
 const HISTORY_VERSION = 2;
 const MAX_TEXT_CHARS = 0;
@@ -326,6 +327,8 @@ function normalizeRunRecord(input: any = {}) {
     resumedApprovalIds: [...new Set((Array.isArray(input.resumedApprovalIds) ? input.resumedApprovalIds : [])
       .map((id) => String(id || '').trim()).filter(Boolean))],
     status,
+    taskStatus: taskStatusForCompletion(completionForRun(input)),
+    completionEvidence: cloneJson(completionForRun(input)),
     statusDetail,
     status_detail: statusDetail,
     prompt: clipText(input.prompt || input.task || ''),

@@ -1,4 +1,5 @@
 const { captureErrorDiagnostics, diagnosticExecutionContext } = require('../errorDiagnostics');
+const { completionForRun, taskStatusForCompletion } = require('./completionStatus');
 
 function createDesktopRunCoordinator(options: any = {}) {
   const active = new Map();
@@ -71,6 +72,10 @@ function createDesktopRunCoordinator(options: any = {}) {
     const event = { ...(enrichedRawEvent || {}), ipcSequence: sequence };
     entry.events.push(event);
     entry.run.events = entry.events;
+    if (eventType === 'completion_evidence') {
+      entry.run.completionEvidence = event.output;
+      entry.run.taskStatus = taskStatusForCompletion(event.output);
+    }
     entry.run.lastSequence = sequence;
     if (eventType === 'model_attempt_superseded' && attemptSnapshot) {
       entry.run.liveOutput = String(entry.run.liveOutput || '').slice(0, attemptSnapshot.liveOutputChars);
@@ -125,7 +130,9 @@ function createDesktopRunCoordinator(options: any = {}) {
       'keepSessionOpen',
       'longLivedSession',
       'steps',
-      'toolCalls'
+      'toolCalls',
+      'completionEvidence',
+      'taskStatus'
     ];
     for (const key of keys) {
       if (Object.prototype.hasOwnProperty.call(result, key)) target[key] = result[key];
@@ -148,12 +155,16 @@ function createDesktopRunCoordinator(options: any = {}) {
       updatedAt: now()
     });
     copyResultMetadata(entry.run, rawResult);
+    entry.run.completionEvidence = completionForRun(entry.run);
+    entry.run.taskStatus = taskStatusForCompletion(entry.run.completionEvidence);
     const terminalEnvelope = appendEvent(entry, {
       type: 'run_terminal',
       output: {
         ok: entry.run.ok,
         status,
         finalText: entry.run.finalText,
+        taskStatus: entry.run.taskStatus,
+        completionEvidence: entry.run.completionEvidence,
         completedAt: entry.run.completedAt
       }
     }, false, true);
@@ -207,6 +218,8 @@ function createDesktopRunCoordinator(options: any = {}) {
       completedAt,
       updatedAt: completedAt
     });
+    entry.run.completionEvidence = completionForRun(entry.run);
+    entry.run.taskStatus = taskStatusForCompletion(entry.run.completionEvidence);
     const terminalEnvelope = appendEvent(entry, {
       type: 'run_terminal',
       message,
@@ -215,6 +228,8 @@ function createDesktopRunCoordinator(options: any = {}) {
         status,
         error: message,
         errorDetails,
+        taskStatus: entry.run.taskStatus,
+        completionEvidence: entry.run.completionEvidence,
         completedAt: entry.run.completedAt
       }
     }, false, true);

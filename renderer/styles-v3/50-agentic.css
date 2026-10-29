@@ -1244,6 +1244,16 @@
   content: '';
 }
 
+#view-agentic .agentic-outcome-message:has([data-agentic-outcome-status='unverified'], [data-agentic-outcome-status='pending'], [data-agentic-outcome-status='blocked'])::before {
+  background: var(--v3-warning);
+  box-shadow: 0 0 0 1px var(--v3-warning);
+}
+
+#view-agentic .agentic-outcome-message:has([data-agentic-outcome-status='incomplete'], [data-agentic-outcome-status='failed'])::before {
+  background: var(--v3-danger);
+  box-shadow: 0 0 0 1px var(--v3-danger);
+}
+
 #view-agentic .agentic-composer-panel {
   width: min(calc(100% - 36px), var(--agentic-conversation-max-width));
   min-width: 0;

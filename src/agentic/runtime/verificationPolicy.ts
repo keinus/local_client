@@ -81,7 +81,10 @@ function verificationCommandInfo(value): { accepted: boolean; kind?: string; rea
   const command = String(value || '').trim();
   if (isVerificationCommand(command)) return { accepted: true, kind: nativeVerificationKind(command) || 'check' };
   // These are suggestions only: never split and execute an arbitrary shell program.
-  const candidates = command.split(/;|&&|\|\||\r?\n/).map((part) => part.trim()).filter(isVerificationCommand);
+  const candidates = command.split(/;|&&|\|\|?|\r?\n/)
+    // Merged output streams do not make a chained command's final exit code
+    // authoritative. Strip only trailing stream merges to suggest a rerun.
+    .map((part) => part.trim().replace(/(?:\s+(?:\d+|\*)?>&\d+)+$/, '').trim()).filter(isVerificationCommand);
   const suggestedCommands = [...new Set(candidates)].slice(0, 3);
   return {
     accepted: false,
