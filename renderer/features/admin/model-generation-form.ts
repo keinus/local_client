@@ -5,6 +5,7 @@ const {
 } = require('../../../src/modelGenerationSettings');
 
 const GENERATION_CONTROLS = {
+  adminTemperature: 'temperature',
   adminReasoningEffort: 'reasoningEffort',
   adminReasoningBudgetTokens: 'reasoningBudgetTokens',
   adminMaxCompletionTokens: 'maxCompletionTokens'
@@ -35,6 +36,7 @@ function createModelGenerationForm({ getCurrentConfig, findModel, modelId }) {
   function parsed(id) {
     const values = current(id);
     const generation = {
+      temperature: values.temperature === '' ? null : Number(values.temperature),
       reasoningEffort: values.reasoningEffort || null,
       reasoningBudgetTokens: values.reasoningBudgetTokens === '' ? null : Number(values.reasoningBudgetTokens),
       maxCompletionTokens: values.maxCompletionTokens === '' ? null : Number(values.maxCompletionTokens)
@@ -50,7 +52,8 @@ function createModelGenerationForm({ getCurrentConfig, findModel, modelId }) {
     for (const id of drafts.keys()) {
       try { parsed(id); } catch (error) {
         const message = String(error.message || '');
-        const errorControl = /maxCompletionTokens|max_completion_tokens|exceeds_model_limit/.test(message) ? 'adminMaxCompletionTokens'
+        const errorControl = /temperature/.test(message) ? 'adminTemperature'
+          : /maxCompletionTokens|max_completion_tokens|exceeds_model_limit/.test(message) ? 'adminMaxCompletionTokens'
           : /reasoningEffort|reasoning_effort/.test(message) ? 'adminReasoningEffort'
             : 'adminReasoningBudgetTokens';
         if (controlId && controlId !== errorControl) continue;
@@ -58,7 +61,8 @@ function createModelGenerationForm({ getCurrentConfig, findModel, modelId }) {
           : message.includes('conflicting_thinking') ? '추론 중단(none 또는 0)과 추론 활성화 설정을 함께 사용할 수 없습니다.'
             : message.includes('unsupported_reasoning_effort') ? '이 모델에서 지원하지 않는 추론 강도입니다. 기본값 또는 지원 강도를 선택하세요.'
               : message.includes('unsupported_generation_option') ? '이 모델 API에서 지원이 확인되지 않은 설정입니다. 기본값으로 되돌리세요.'
-                : message.includes('reasoningBudgetTokens') ? '추론 예산은 -1, 0 또는 양의 정수여야 합니다(최대 2,147,483,647).'
+                : message.includes('temperature') ? 'Temperature는 0~2 사이의 숫자여야 합니다.'
+                  : message.includes('reasoningBudgetTokens') ? '추론 예산은 -1, 0 또는 양의 정수여야 합니다(최대 2,147,483,647).'
                   : message.includes('maxCompletionTokens') ? '합산 예산은 양의 정수여야 합니다(최대 2,147,483,647).'
                     : '생성 설정을 확인하세요.';
         return `${id}: ${hint}`;
@@ -80,12 +84,13 @@ function createModelGenerationForm({ getCurrentConfig, findModel, modelId }) {
       if (el) el.value = values[GENERATION_CONTROLS[controlId]];
     }
     effort.disabled = !caps.efforts.length && !values.reasoningEffort;
+    document.getElementById('adminTemperature').disabled = !caps.temperature;
     document.getElementById('adminReasoningBudgetTokens').disabled = !caps.budgetParam;
     document.getElementById('adminMaxCompletionTokens').disabled = caps.outputParam === 'omit';
-    for (const [controlId, supported] of [['adminReasoningEffort', caps.efforts.length], ['adminReasoningBudgetTokens', caps.budgetParam]]) {
+    for (const [controlId, supported] of [['adminTemperature', caps.temperature], ['adminReasoningEffort', caps.efforts.length], ['adminReasoningBudgetTokens', caps.budgetParam]]) {
       const row = document.getElementById(controlId)?.closest?.('[data-admin-setting-id]');
       if (row) {
-        row.dataset.generationUnsupported = String(!supported && !values[GENERATION_CONTROLS[controlId]]);
+        row.dataset.generationUnsupported = String(!supported && values[GENERATION_CONTROLS[controlId]] === '');
         row.hidden = row.dataset.generationUnsupported === 'true';
       }
     }
@@ -124,7 +129,7 @@ function createModelGenerationForm({ getCurrentConfig, findModel, modelId }) {
   function resetModel() {
     const id = modelId();
     if (!id) return;
-    drafts.set(id, { ...current(id), reasoningEffort: '', reasoningBudgetTokens: '', maxCompletionTokens: '' });
+    drafts.set(id, Object.fromEntries(Object.values(GENERATION_CONTROLS).map(key => [key, ''])));
     resets.add(id);
     sync();
   }
@@ -134,7 +139,7 @@ function createModelGenerationForm({ getCurrentConfig, findModel, modelId }) {
       const row = parsed(id);
       const previous = config.upstream.modelOverrides?.[id] || {};
       const generation = { ...previous.generation };
-      for (const key of ['reasoningEffort', 'reasoningBudgetTokens', 'maxCompletionTokens']) if (changed(id, key)) generation[key] = row.generation[key];
+      for (const key of Object.values(GENERATION_CONTROLS)) if (changed(id, key)) generation[key] = row.generation[key];
       config.upstream.modelOverrides = config.upstream.modelOverrides || {};
       config.upstream.modelOverrides[id] = { ...previous, ...(Object.keys(generation).length ? { generation } : {}) };
       delete config.upstream.modelOverrides[id].generationAdapter;

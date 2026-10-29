@@ -2,25 +2,34 @@ const assert = require('node:assert/strict');
 const { validateVisualInventory, validateVisualReview, reviewPdfVisualRelationships } = require('./lib/document-pdf-visual-review');
 
 async function main() {
-  const payload = { savedWiki: '위쪽 상자는 A를 가리키고, 아래쪽 상자는 B를 가리킨다.', sourceContext: { visualPageContext: [{ page: 2 }] } };
+  const payload = { source: 'Complete assigned text including the next page.', before: 'Before context.', after: 'After context.',
+    savedWiki: '위쪽 상자는 A를 가리키고, 아래쪽 상자는 B를 가리킨다.',
+    sourceContext: { pages: [2, 3], globalStart: 10, globalEnd: 200, readingRegions: [{ page: 3, text: 'Next-page text context.' }], visualPageContext: [{ page: 2 }] } };
+  const originalPayload = structuredClone(payload);
   const comparison = { wikiQuote: '위쪽 상자는 A를', observedRelation: 'The upper box points to C.', wikiRelation: 'The upper box points to A.', status: 'fail', reason: 'Wrong target' };
   const inconsistent = { status: 'pass', sourceChecks: [], comparisons: [comparison], omissions: [] };
   assert.throws(() => validateVisualReview(inconsistent, payload), /visual_review_inconsistent_response/);
   assert.throws(() => validateVisualReview({ ...inconsistent, status: 'fail', comparisons: [{ ...comparison, wikiQuote: '위쪽...A를' }] }, payload), /visual_review_unobserved_wiki_quote/);
   let calls = 0, rejected = 0;
   const result = await reviewPdfVisualRelationships(payload, { onVisualReviewRejected: () => rejected++ }, async (prompt, input, options, phase) => {
+    assert.deepEqual(input.sourceContext, { ...payload.sourceContext, pages: [2] }, 'only images with assigned visual slots belong to graphical review');
+    assert.equal(input.source, payload.source); assert.equal(input.before, payload.before); assert.equal(input.after, payload.after);
     if (phase === 'document_final_visual_inventory') {
       assert.equal(input.savedWiki, undefined, 'source inventory must not see the target Wiki');
       return { status: 'complete', reason: '', relationships: [] };
     }
     assert.equal(input.savedWiki, payload.savedWiki);
-    assert.deepEqual(input.sourceContext, payload.sourceContext);
+    assert.equal(input.reviewScope, 'assigned-visual-relationships');
     calls++;
     if (calls === 1) return inconsistent;
     assert.deepEqual(input.previousInvalidVerdict, inconsistent);
     return { ...inconsistent, status: 'fail' };
   });
   assert.equal(calls, 2); assert.equal(rejected, 1); assert.equal(result.status, 'fail');
+  assert.deepEqual(payload, originalPayload, 'visual projection must not change the full text-audit evidence');
+  await assert.rejects(reviewPdfVisualRelationships({ ...payload, sourceContext: { ...payload.sourceContext, pages: [3] } }, {}, async () => {
+    throw new Error('must not dispatch an image outside the original evidence');
+  }), /visual_review_invalid_page_scope/);
   assert.equal(result.issues[0].wikiQuote, comparison.wikiQuote);
   await assert.rejects(reviewPdfVisualRelationships(payload, {}, async (p, i, o, phase) => phase === 'document_final_visual_inventory'
     ? { status: 'complete', reason: '', relationships: [] } : inconsistent), /visual_review_inconsistent_response/);

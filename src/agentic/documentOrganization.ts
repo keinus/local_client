@@ -131,10 +131,14 @@ async function jsonRequest(system, payload, options, phase) {
       } }] } } } : undefined);
   let outputTokens = reviewOutputTokens(options.runtime, phase === 'document_plan' ? 4096 : 8192);
   if (profile.outputLimitSource === 'provider' && Number(profile.limit?.output) > 0) outputTokens = Math.min(outputTokens, Number(profile.limit.output));
-  if (phase === 'document_review_adjudication' && (payload.verifiedQuoteLocations || payload.quoteValidation)) {
-    // Preserve all original evidence when navigation excerpts consume some of
-    // the response reserve. A truncated response still cannot validate a pass.
-    while (outputTokens > 1024 && !fits({ messages }, options.runtime, outputTokens)) outputTokens = Math.max(1024, Math.floor(outputTokens / 2));
+  const reviewPhase = ['document_review', 'document_review_adjudication', 'document_final_audit',
+    'document_final_audit_control', 'document_final_visual_inventory', 'document_final_visual_review'].includes(phase);
+  if (reviewPhase) {
+    // A verdict can use a smaller response reserve without removing any source,
+    // Wiki, image or schema. Truncated responses still cannot validate a pass.
+    while (outputTokens > 1024 && !fits({ messages, ...(responseFormat ? { response_format: responseFormat } : {}) }, options.runtime, outputTokens)) {
+      outputTokens = Math.max(1024, Math.floor(outputTokens / 2));
+    }
   }
   if (!fits({ messages, ...(responseFormat ? { response_format: responseFormat } : {}) }, options.runtime, outputTokens)) throw pendingError('document_batch_exceeds_context');
   const lowEffort = profile.generationCapabilities?.efforts?.includes('low') === true;

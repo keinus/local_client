@@ -23,7 +23,7 @@ function run() {
   for (const adapter of ['llama-cpp', 'vllm', 'openai-chat', 'ollama-openai']) {
     const profile = profileFor(adapter, { reasoningEffort: null, reasoningBudgetTokens: null, maxCompletionTokens: null });
     const actual = wire(profile, {}, { includeDefaultExtraBody: true }).body;
-    assert.deepEqual(generationValues(actual), { reasoningEffort: undefined, reasoningBudgetTokens: undefined, maxCompletionTokens: undefined });
+    assert.deepEqual(generationValues(actual), { temperature: undefined, reasoningEffort: undefined, reasoningBudgetTokens: undefined, maxCompletionTokens: undefined });
     assert.equal(actual.think, undefined);
     assert.equal(actual.reasoning_effort, undefined);
   }
@@ -117,7 +117,8 @@ function run() {
     const profile = resolveOpenAiModelProfile(id);
     assert.deepEqual(profile.generationCapabilities.efforts, levels, id + ': documented efforts');
     assert.equal(profile.generationCapabilities.budgetParam, null, id + ': no invented numeric budget');
-    assert.deepEqual(generationValues(wire(profile).body), { reasoningEffort: undefined, reasoningBudgetTokens: undefined, maxCompletionTokens: undefined });
+    const { temperature: _temperature, ...reasoningDefaults } = generationValues(wire(profile).body);
+    assert.deepEqual(reasoningDefaults, { reasoningEffort: undefined, reasoningBudgetTokens: undefined, maxCompletionTokens: undefined });
     for (const effort of levels) {
       const savedProfile = resolveOpenAiModelProfile(id, {}, { [id]: { generation: { reasoningEffort: effort, maxCompletionTokens: 8192 } } });
       assert.equal(wire(savedProfile).body.reasoning_effort, effort);
@@ -163,6 +164,48 @@ function run() {
   assert.equal(internal.max_tokens, 512);
   assert.equal(internal.reasoning_budget_tokens, undefined);
   assert.equal(internal.reasoning_effort, undefined);
+  const awq = 'qwen3.5-397b-awq';
+  for (const temperature of [0, 0.123, 0.7, 2]) {
+    const profile = resolveOpenAiModelProfile(awq, {}, { [awq]: { generation: { temperature } } });
+    const transformed = wire(profile);
+    assert.equal(transformed.body.temperature, temperature, 'saved AWQ temperature reaches chat');
+    assert.equal(transformed.generation.sources.temperature, 'model');
+    assert.equal(buildToolRequest({ profile, model: awq, messages, tools: [] }).body.temperature, temperature, 'Agentic applies saved temperature');
+    assert.equal(forwardChatBody(transformed.body).temperature, temperature, 'RAG preserves temperature');
+    assert.deepEqual(wire(profile, transformed.body).body, transformed.body, 'repeated transforms preserve temperature');
+    assert.equal(wire(profile, { temperature: 0.25 }).body.temperature, 0.25, 'explicit request wins');
+    assert.equal(wire(profile, {}, { generationTaskPolicy: 'internal-structured-output' }).body.temperature, undefined, 'internal tasks do not inherit temperature');
+    const internalTemperature = buildChatBody({ runtime: { model: awq, modelOverrides: { [awq]: { generation: { temperature } } } }, messages, temperature: 0.1, includeDefaultExtraBody: false });
+    assert.equal(internalTemperature.temperature, 0.1, 'internal task temperature wins');
+  }
+  for (const value of [-0.1, 2.1, '0.7', NaN, Infinity, true]) {
+    assert.throws(() => validateModelGenerationSettings({ generation: { temperature: value } }), /temperature/);
+    assert.throws(() => generationValues({ temperature: value }), /temperature/);
+  }
+  const legacyTemperature = resolveOpenAiModelProfile(awq, {}, { [awq]: { defaultExtraBody: { temperature: 0.8 } } });
+  assert.equal(wire(legacyTemperature).body.temperature, 0.8, 'legacy temperature remains readable');
+  for (const id of [awq, 'gemini-test']) {
+    const resetTemperature = resolveOpenAiModelProfile(id, {}, { [id]: { defaultExtraBody: { temperature: 0.8, top_p: 0.9 }, generation: { temperature: null } } });
+    assert.equal(wire(resetTemperature, {}, { includeDefaultExtraBody: true }).body.temperature, undefined, 'reset masks legacy and inferred temperatures');
+    assert.equal(wire(resetTemperature, {}, { includeDefaultExtraBody: true }).body.top_p, 0.9, 'reset preserves other sampling options');
+    assert.equal(wire(resetTemperature, { temperature: 0 }).body.temperature, 0, 'explicit zero wins over reset');
+  }
+  const unsupportedTemperature = resolveOpenAiModelProfile(awq, { supportsTemperature: false }, { [awq]: { generation: { temperature: 0 } } });
+  assert.equal(unsupportedTemperature.generationCapabilities.temperature, false);
+  assert.throws(() => wire(unsupportedTemperature), /unsupported_generation_option:temperature/);
+  const fixedTemperature = resolveOpenAiModelProfile('kimi-k3', { baseUrl: 'https://api.moonshot.ai/v1' }, { 'kimi-k3': { generation: { temperature: 0.7 } } });
+  assert.equal(fixedTemperature.generationCapabilities.temperature, false);
+  assert.throws(() => wire(fixedTemperature), /unsupported_generation_option:temperature/);
+  assert.equal(resolveOpenAiModelProfile(awq, { supported_parameters: ['temperature'] }).generationCapabilities.temperature, true);
+  assert.equal(resolveOpenAiModelProfile(awq, { supported_parameters: ['tools'] }).generationCapabilities.temperature, false);
+  const otherTemperature = resolveOpenAiModelProfile('other-model', {}, { [awq]: { generation: { temperature: 0.7 } } });
+  assert.equal(wire(otherTemperature).body.temperature, undefined, 'temperature is isolated per model');
+  const temperatureConfig = defaultConfig();
+  temperatureConfig.upstream.modelOverrides = { [awq]: { generation: { temperature: 0 } } };
+  validateRuntimeConfig(temperatureConfig);
+  assert.equal(mergeHotReloadableConfig(defaultConfig(), temperatureConfig).upstream.modelOverrides[awq].generation.temperature, 0);
+  temperatureConfig.upstream.modelOverrides[awq].generation.temperature = 3;
+  assert.throws(() => validateRuntimeConfig(temperatureConfig), /temperature/);
   const state = contextWindowState({ body: wire(combined).body, modelProfile: combined });
   assert.equal(state.outputReserveTokens, 16384, 'reasoning is not reserved twice');
   const cfg = defaultConfig();

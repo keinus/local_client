@@ -296,6 +296,34 @@ async function main() {
       return reply({ ok: true });
     }
   }, 'document_review_adjudication');
+  for (const phase of ['document_final_audit', 'document_final_visual_inventory', 'document_final_visual_review']) {
+    const wholeEvidence = { ...reservePayload, savedWiki: 'Complete Wiki. '.repeat(60),
+      sourceContext: { pages: [1], readingRegions: [{ text: reservePayload.source }] } };
+    const image = { page: 1, url: 'data:image/jpeg;base64,' + Buffer.from('fixture image bytes').toString('base64') };
+    const responseFormat = { type: 'json_schema', json_schema: { name: 'review_fixture', schema: { type: 'object', properties: { status: { type: 'string' } } } } };
+    let completeBody;
+    const reviewOptions = { runtime: options.runtime, documentImages: async () => [image], documentResponseFormat: responseFormat };
+    await jsonRequest('Return one review verdict.', wholeEvidence, { ...reviewOptions, fetchImpl: async (_url, init) => {
+      completeBody = JSON.parse(init.body); return reply({ status: 'pass' });
+    } }, phase);
+    const completeInput = { messages: completeBody.messages, response_format: completeBody.response_format };
+    const tokens = require('../src/agentic/runtime/contextBudget').estimateBudgetInputTokens(completeInput);
+    let narrowedCalls = 0;
+    await jsonRequest('Return one review verdict.', wholeEvidence, { ...reviewOptions,
+      runtime: { ...options.runtime, contextWindowTokens: tokens + 1400 }, fetchImpl: async (_url, init) => {
+        narrowedCalls++;
+        const sent = JSON.parse(init.body);
+        assert.deepEqual(sent.messages, completeBody.messages, 'small verdict reserve must retain all source, Wiki and image bytes');
+        assert.deepEqual(sent.response_format, responseFormat, 'response schema counts toward the request budget and stays intact');
+        assert(sent.max_tokens >= 1024 && sent.max_tokens <= 1144);
+        return reply({ status: 'pass' });
+      } }, phase);
+    assert.equal(narrowedCalls, 1);
+    await assert.rejects(jsonRequest('Return one review verdict.', wholeEvidence, { ...reviewOptions,
+      runtime: { ...options.runtime, contextWindowTokens: tokens + 1200 }, fetchImpl: async () => {
+        throw new Error('must not send an over-budget request');
+      } }, phase), /document_batch_exceeds_context/, 'insufficient room must remain pending without deleting evidence');
+  }
   await assert.rejects(adjudicateWikiReview({ runtime: options.runtime, fetchImpl: async () => reply({ ...overturn,
     assessments: [{ ...overturn.assessments[0], sourceQuotes: ['invented source evidence'] }] }) }, disputed, alleged), /document_review_invalid/);
   const wrappedUrl = 'https://example.org/items/2026/10/28/long-\nreference';

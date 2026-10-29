@@ -20,6 +20,7 @@ function isLing(text) {
 
 function resolveTemperature(profile: any = {}, requested = undefined) {
   if (requested != null) return profile.capabilities?.temperature === false ? undefined : Number(requested);
+  if (profile.generation?.temperature === null) return undefined;
   const id = lowerProfileId(profile);
   if (profile.qwen || id.includes('qwen')) return undefined;
   if (id.includes('claude')) return undefined;
@@ -100,7 +101,7 @@ function transformChatBodyForModel(body, options: any = {}) {
   const profile = options.profile || resolveOpenAiModelProfile(input.model, options.modelMeta, options.modelOverrides);
   const warnings = [];
   const defaultBody = buildDefaultExtraBody(profile, options.sessionId);
-  const controlKeys = ['reasoningEffort', 'reasoning_effort', 'think', 'enable_thinking', 'thinking', 'reasoning', 'chat_template_kwargs', ...BUDGET_KEYS];
+  const controlKeys = ['temperature', 'reasoningEffort', 'reasoning_effort', 'think', 'enable_thinking', 'thinking', 'reasoning', 'chat_template_kwargs', ...BUDGET_KEYS];
   const defaults = options.includeDefaultExtraBody === true ? defaultBody
     : Object.fromEntries(Object.entries(defaultBody).filter(([key]) => controlKeys.includes(key)));
   validateGenerationExtras(defaults);

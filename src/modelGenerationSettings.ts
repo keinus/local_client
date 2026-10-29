@@ -2,7 +2,7 @@
 const REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const MAX_GENERATION_TOKENS = 2147483647;
 const BUDGET_KEYS = ['reasoning_budget_tokens', 'thinking_budget_tokens', 'thinking_token_budget', 'thinking_budget'];
-const GENERATION_FIELDS = ['reasoningEffort', 'reasoningBudgetTokens', 'maxCompletionTokens'];
+const GENERATION_FIELDS = ['temperature', 'reasoningEffort', 'reasoningBudgetTokens', 'maxCompletionTokens'];
 
 function own(value, key) { return Object.prototype.hasOwnProperty.call(value || {}, key); }
 function object(value) { return value && typeof value === 'object' && !Array.isArray(value) ? value : {}; }
@@ -19,6 +19,12 @@ function validateTokenValue(value, key, min = 1) {
   }
 }
 
+function validateTemperature(value, key = 'temperature') {
+  if (value != null && (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 2)) {
+    fail(`invalid_generation_option:${key}`);
+  }
+}
+
 function uniqueValue(values, key) {
   const specified = values.filter(value => value != null);
   if (new Set(specified).size > 1) fail(`conflicting_generation_options:${key}`);
@@ -26,13 +32,14 @@ function uniqueValue(values, key) {
 }
 
 function generationValues(body: any = {}) {
+  validateTemperature(body.temperature);
   const effort = uniqueValue([body.reasoning_effort, body.reasoningEffort, body.reasoning?.effort], 'reasoning_effort');
   const budget = uniqueValue([...BUDGET_KEYS.map(key => body[key]), body.thinking?.budget_tokens, body.reasoning?.max_tokens], 'reasoning_budget');
   const output = uniqueValue([body.max_tokens, body.max_completion_tokens], 'max_completion_tokens');
   if (effort != null && !REASONING_EFFORTS.includes(effort)) fail('invalid_generation_option:reasoning_effort');
   validateTokenValue(budget, 'reasoning_budget', -1);
   validateTokenValue(output, 'max_completion_tokens');
-  return { reasoningEffort: effort, reasoningBudgetTokens: budget, maxCompletionTokens: output };
+  return { temperature: body.temperature, reasoningEffort: effort, reasoningBudgetTokens: budget, maxCompletionTokens: output };
 }
 
 function readModelGenerationSettings(override: any = {}) {
@@ -45,6 +52,7 @@ function validateModelGenerationSettings(override: any = {}) {
   if (override.generation !== undefined && (!override.generation || typeof override.generation !== 'object' || Array.isArray(override.generation))) fail('invalid_config: generation');
   const generation = object(override.generation);
   for (const key of Object.keys(generation)) if (!GENERATION_FIELDS.includes(key)) fail(`invalid_config: generation.${key}`);
+  validateTemperature(generation.temperature, 'generation.temperature');
   if (generation.reasoningEffort != null && !REASONING_EFFORTS.includes(generation.reasoningEffort)) fail('invalid_config: generation.reasoningEffort');
   validateTokenValue(generation.reasoningBudgetTokens, 'generation.reasoningBudgetTokens', -1);
   validateTokenValue(generation.maxCompletionTokens, 'generation.maxCompletionTokens');
@@ -61,6 +69,15 @@ function inferMaxOutputTokensParam(id, parameters = []) {
   if (/(^|[/:])o\d+(?=$|[-_.:/])/.test(id)) return 'max_completion_tokens';
   if (id.includes('gpt-5') && !id.includes('gpt-5-chat')) return 'omit';
   return 'max_tokens';
+}
+
+function supportsTemperature(modelId, meta: any = {}, override: any = {}) {
+  if (own(override, 'supportsTemperature')) return Boolean(override.supportsTemperature);
+  for (const value of [meta.supportedParameters, meta.supported_parameters, meta.supportedParams, meta.parameters, meta.raw?.supported_parameters, meta.raw?.supportedParameters]) {
+    if (Array.isArray(value) && value.length) return value.some(key => String(key).toLowerCase() === 'temperature');
+  }
+  for (const key of ['supportsTemperature', 'temperature']) if (own(meta, key)) return Boolean(meta[key]);
+  return !String(modelId).toLowerCase().includes('gpt-5');
 }
 
 function resolveGenerationCapabilities(modelId, meta: any = {}, override: any = {}, qwen: any = undefined) {
@@ -111,6 +128,7 @@ function resolveGenerationCapabilities(modelId, meta: any = {}, override: any = 
       : inferMaxOutputTokensParam(id, parameters));
   return {
     adapter, source, budgetParam, outputParam, efforts: [...new Set(efforts)], canDisable, thinkingMandatory: mandatory,
+    temperature: !kimiApi && supportsTemperature(modelId, meta, override),
     reasoningMode: mandatory ? 'required' : efforts.length ? 'effort' : qwen?.reasoning?.mode === 'toggle' || /(^|\/)gemma[-_]?4(?=$|[-:@/])/.test(id) ? 'toggle' : 'unknown',
     fixedSampling: kimiApi,
     rejectUnadvertisedBudget: glm53 || kimiK3,
@@ -121,6 +139,7 @@ function resolveGenerationCapabilities(modelId, meta: any = {}, override: any = 
 }
 
 function validateGenerationSupport(settings, capabilities, strict = true) {
+  if (strict && settings.temperature != null && capabilities.temperature === false) fail('unsupported_generation_option:temperature');
   validateCombination(settings.reasoningEffort, settings.reasoningBudgetTokens);
   if (strict && settings.reasoningEffort != null && !capabilities.efforts.includes(settings.reasoningEffort)) fail(`unsupported_reasoning_effort:${settings.reasoningEffort}`);
   if (strict && settings.reasoningBudgetTokens != null && !capabilities.budgetParam) fail('unsupported_generation_option:reasoning_budget (모델 API 지원 정보 없음)');
@@ -133,7 +152,9 @@ function validateGenerationSupport(settings, capabilities, strict = true) {
 }
 
 function removeField(body, field) {
-  if (field === 'reasoningEffort') {
+  if (field === 'temperature') {
+    delete body.temperature;
+  } else if (field === 'reasoningEffort') {
     delete body.reasoning_effort;
     delete body.reasoningEffort;
     if (body.reasoning) delete body.reasoning.effort;
@@ -222,6 +243,11 @@ function applyModelGenerationSettings(body, defaults, profile: any = {}, options
   for (const key of ['chat_template_kwargs', 'reasoning', 'thinking']) if (legacy[key] || input[key]) result[key] = { ...legacy[key], ...input[key] };
   for (const field of GENERATION_FIELDS) {
     const value = settings[field];
+    if (field === 'temperature') {
+      removeField(result, field);
+      if (value != null) result.temperature = value;
+      continue;
+    }
     const managed = own(configured, field) || sources[field] === 'request' || Boolean(taskPolicy);
     if (field === 'maxCompletionTokens' || caps.adapter !== 'auto' || managed) {
       // Unknown legacy provider structures retain their established wire format.
@@ -243,6 +269,6 @@ function applyModelGenerationSettings(body, defaults, profile: any = {}, options
 
 module.exports = {
   GENERATION_FIELDS, REASONING_EFFORTS, MAX_GENERATION_TOKENS, BUDGET_KEYS,
-  generationValues, validateTokenValue, readModelGenerationSettings, validateModelGenerationSettings,
+  generationValues, validateTokenValue, supportsTemperature, readModelGenerationSettings, validateModelGenerationSettings,
   resolveGenerationCapabilities, validateGenerationSupport, applyModelGenerationSettings, inferMaxOutputTokensParam
 };

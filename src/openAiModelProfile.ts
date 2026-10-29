@@ -1,6 +1,6 @@
 const OUTPUT_TOKEN_MAX = 32000;
 const { resolveQwenCapabilities } = require('./qwenModelProfile');
-const { resolveGenerationCapabilities, inferMaxOutputTokensParam } = require('./modelGenerationSettings');
+const { resolveGenerationCapabilities, inferMaxOutputTokensParam, supportsTemperature } = require('./modelGenerationSettings');
 const DEFAULT_CONTEXT_WINDOW_TOKENS = 128000;
 const {
   QWEN_AGENTIC_CONTEXT_TOKENS,
@@ -243,9 +243,7 @@ function resolveOpenAiModelProfile(modelId, meta: any = {}, overrides: any = {})
   const toolcall = hasSupportedParams
     ? supportedParameters.includes('tools') || supportedParameters.includes('tool_calls')
     : boolFromMeta(meta, ['supportsNativeToolCalls', 'tool_call', 'toolCall'], !includesAny(id, ['llama', 'gemma', 'phi']));
-  const temperature = hasSupportedParams
-    ? supportedParameters.includes('temperature')
-    : boolFromMeta(meta, ['supportsTemperature', 'temperature'], !id.includes('gpt-5'));
+  const temperature = supportsTemperature(rawId, meta);
   const knownReasoningModel = qwenAgentic || isKnownThinkingModelId(id) || includesAny(id, ['gpt-5', 'deepseek', 'qwen3', 'glm', 'kimi', 'minimax', 'mimo']);
   const reasoning = hasSupportedParams
     ? supportedParameters.includes('reasoning') || supportedParameters.includes('reasoning_effort') || knownReasoningModel

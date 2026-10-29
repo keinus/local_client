@@ -57,6 +57,10 @@ function createAdminAiConnectionPage({
           <div class="admin-generation-settings">
             <div class="admin-section-heading"><div><h3>선택 모델 생성 설정</h3><p id="adminGenerationModel" class="admin-section-copy"></p></div><button id="resetModelGenerationBtn" type="button" class="secondary slim-btn">기본값으로 되돌리기</button></div>
             <p class="admin-section-copy">채팅과 에이전트의 모델 호출 1회에 적용됩니다. 내부 요약과 문서 처리에는 작업별 제한이 적용됩니다.</p>
+            <label class="admin-setting-row" data-admin-setting-id="adminTemperature">
+              <span class="admin-setting-label"><strong>Temperature (온도)</strong><small>응답의 무작위성을 조절합니다. 0~2 사이의 값이며, 비우면 서버 기본값을 사용합니다.</small></span>
+              <span class="admin-setting-control"><input id="adminTemperature" type="number" min="0" max="2" step="any" placeholder="서버 기본값" /></span>
+            </label>
             <label class="admin-setting-row" data-admin-setting-id="adminReasoningEffort">
               <span class="admin-setting-label"><strong>리즈닝 에포트</strong><small>모델이 지원하는 추론 강도를 선택합니다.</small></span>
               <span class="admin-setting-control"><select id="adminReasoningEffort"><option value="">기본값</option></select></span>

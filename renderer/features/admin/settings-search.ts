@@ -15,6 +15,7 @@ const ADMIN_SETTING_FIELDS = Object.freeze([
   field('adminFileWriteChunkingEnabled', 'ai-connection', '파일 쓰기 분할 사용', ['nginx', 'proxy', '프록시', '청크', '연결 끊김']),
   field('adminFileWriteChunkMaxChars', 'ai-connection', '호출당 파일 내용 최대 길이', ['4000', '분할', '청크', '응답', '길이']),
   field('adminModelSelect', 'ai-connection', '기본 모델', ['model']),
+  field('adminTemperature', 'ai-connection', 'Temperature (온도)', ['sampling', '샘플링', '무작위성', '창의성']),
   field('adminReasoningEffort', 'ai-connection', '리즈닝 에포트', ['reasoning', 'effort', '추론', '강도']),
   field('adminReasoningBudgetTokens', 'ai-connection', '리즈닝 버짓', ['reasoning', 'thinking', 'budget', '추론', '무제한', '예산']),
   field('adminMaxCompletionTokens', 'ai-connection', '출력 및 추론 예산', ['max_tokens', 'max_completion_tokens', '합산', 'tokens']),
