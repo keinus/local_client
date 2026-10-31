@@ -6,7 +6,7 @@ function completionProtocolReply(body, outcomes: any = [{ kind: 'answer' }], rev
   const input = JSON.parse(body.messages[1].content);
   if (prompt.startsWith('Define task')) {
     const rows = typeof outcomes === 'function' ? outcomes(input) : outcomes;
-    return JSON.stringify({ requirements: rows.map((row, index) => ({ id: `r${index}`, description: `Requested ${row.kind} outcome`,
+    return JSON.stringify({ documentReview: null, requirements: rows.map((row, index) => ({ id: `r${index}`, description: `Requested ${row.kind} outcome`,
       sourceField: 'actualUserRequest', ...row })) });
   }
   if (reviewOverride) return JSON.stringify(reviewOverride(input));

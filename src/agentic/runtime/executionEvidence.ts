@@ -131,7 +131,7 @@ function createExecutionEvidenceTracker(workspace: any = {}) {
       }
       return matching;
     },
-    invalidate(previous = 0) { revision = Math.max(revision, previous) + 1; tracked.clear(); baselines.clear(); processes.clear(); processObservations.clear(); nativeExecutables.clear(); },
+    invalidate(previous = 0, preserveRevision = false) { revision = Math.max(revision, previous) + (preserveRevision ? 0 : 1); tracked.clear(); baselines.clear(); processes.clear(); processObservations.clear(); nativeExecutables.clear(); },
     stateFor(call) {
       refresh();
       const file = ['read_file', 'write_file', 'patch', 'patch_file'].includes(call.name) ? call.arguments?.path : null;

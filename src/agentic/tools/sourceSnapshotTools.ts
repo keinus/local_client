@@ -1,5 +1,6 @@
 const { resolveWorkspaceBackend } = require('../workspaceBackend');
 const { parseV4aPatch } = require('../patchApply');
+const { sourceReadCharLimit } = require('../sourceEvidence');
 
 function withSourceSnapshots(tools, options: any = {}) {
   const store = options.sourceEvidence;
@@ -7,11 +8,14 @@ function withSourceSnapshots(tools, options: any = {}) {
   tools.read_source = {
     toolset: 'file', readOnly: true,
     spec: { type: 'function', function: { name: 'read_source',
-      description: 'Recover exact immutable source text after compaction or editing. Offsets are zero-based UTF-16 characters. Omit sourceId to list snapshots in this session. Follow nextOffset until the required range is complete.',
+      description: 'Recover exact immutable source text after compaction or editing. Offsets are zero-based UTF-16 characters. Omit sourceId to list snapshots in this session. Large requests may return smaller pages to fit the active context. Follow returned nextOffset until the required range is complete; do not calculate offsets from character counts.',
       parameters: { type: 'object', properties: { sourceId: { type: 'string' }, offset: { type: 'integer', minimum: 0 },
         limit: { type: 'integer', minimum: 1, maximum: 16000 } }, additionalProperties: false } } },
     async execute(input: any = {}) {
-      if (input.sourceId) return store.page(input);
+      if (input.sourceId) {
+        const maxChars = sourceReadCharLimit(options);
+        return store.page(maxChars ? { ...input, limit: Math.min(Number(input.limit) || 8000, maxChars) } : input);
+      }
       const offset = Math.max(0, Number(input.offset) || 0);
       const rows = store.manifest();
       const limit = Math.max(1, Math.min(100, Number(input.limit) || 20));

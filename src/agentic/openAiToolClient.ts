@@ -3,7 +3,7 @@ const { resolveOpenAiModelProfile, compactOpenAiModelProfile, shouldUseThinkPara
 const { transformChatBodyForModel } = require('../openAiModelTransform');
 const { validateGenerationExtras } = require('../generationOptions');
 const { validateToolArguments, firstToolArguments } = require('./toolSchemaValidation');
-const { fileWritePolicy, applyFileWritePolicy } = require('./fileWritePolicy');
+const { fileWritePolicy, applyFileWritePolicy, hasFileWriteAttempt } = require('./fileWritePolicy');
 const { isRetryableLlmTransportError } = require('../llmTransportErrors');
 const { formatPrompt } = require('../promptResources');
 const { textFromContentValue: extractTextContent } = require('../thinkingContent');
@@ -723,7 +723,7 @@ async function requestToolChatOnce(options: any = {}) {
         validated.errors.push(`write_file content has ${[...call.arguments.content].length} characters; the limit is ${writePolicy.maxChars}. Nothing was written. Send only the next chunk within this limit with final=false, preserving path, write_id and chunk_index; after acknowledgement send the remaining content. Do not resend the whole file.`);
       }
     }
-    if (oversizedPatch) validated.errors.push(`Patch arguments exceed ${writePolicy.maxChars} characters. Nothing was edited. Split the edit into smaller unique-context patches in separate responses.`);
+    if (oversizedPatch) validated.errors.push(`Patch arguments exceed ${writePolicy.maxChars} characters. Nothing was edited. For a whole-document rewrite or substantial expansion, use ordered write_file chunks after reading the existing file; do not shorten the document to fit. For localized edits, split into smaller unique-context patches in separate responses.`);
   }
   const fallbackFinal = finalTextFromFallbackContent(content);
   const visibleContent = qwenCalls.length ? qwenParsed.content : content;
@@ -799,7 +799,7 @@ async function requestToolChatWithChunkRecovery(options: any = {}) {
       response = await requestToolChatWithThinkingRecovery(effective);
       // Fully received invalid arguments need actionable validation feedback.
       // A smaller budget cannot repair ignored length or batch instructions.
-      const sizeFailure = response.finishReason === 'length';
+      const sizeFailure = response.finishReason === 'length' && hasFileWriteAttempt(response);
       if (!sizeFailure || retry >= 2 || maxChars <= minimum) {
         attempt.commit();
         return previousResponse ? withEarlierAttemptUsage(response, previousResponse) : response;

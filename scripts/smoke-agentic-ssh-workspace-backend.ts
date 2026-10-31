@@ -174,6 +174,8 @@ async function main() {
   remote.sftp.writeFile = originalWriteFile;
   const search = await backend.search({ query: 'sentinel', path: '.', limit: 10 });
   assert(search.results[0]?.path === 'src/note.txt', 'SSH remote rg result mismatch');
+  const singleFileSearch = await backend.search({ query: 'sentinel', path: 'src/note.txt', limit: 10 });
+  assert(singleFileSearch.results[0]?.path === 'src/note.txt', 'SSH search should accept a file path without nesting the file name');
   const executed = await backend.exec({ command: 'pwd', cwd: 'src' });
   assert(executed.stdout.includes("cd -- '/srv/project/src'") && executed.stdout.includes("/bin/sh -lc 'pwd'"), 'SSH exec root wrapper mismatch');
 

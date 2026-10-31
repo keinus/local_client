@@ -34,7 +34,7 @@ async function completionFixture(kinds, options: any = {}) {
     toolsets: ['private_agent'], agenticConfig: { approvals: { mode: 'off' } },
     fetchImpl: async (_url, init) => {
       const body = JSON.parse(init.body); requests.push(body);
-      return completionReply(body.messages[0].content.startsWith('Define task') ? { requirements }
+      return completionReply(body.messages[0].content.startsWith('Define task') ? { requirements, documentReview: null }
         : (options.reviewer || optimisticReview)(JSON.parse(body.messages[1].content)));
     }
   };

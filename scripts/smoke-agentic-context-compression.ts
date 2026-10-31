@@ -169,6 +169,35 @@ async function main() {
   assert(compacted.messages.some((message) => message.content.includes('latest user wins detail')), 'retained tail should include latest user content');
   assert(compacted.boundaryMessage.content.startsWith('[Compressed agentic history'), 'compacted boundary should use the minimal summary wrapper');
   assert(!compacted.boundaryMessage.content.includes('summary_metadata:'), 'compacted boundary should not inject diagnostic metadata');
+  const freshSource = JSON.stringify({ ok: true, content: 'Exact source condition. '.repeat(300), nextOffset: 7000 });
+  const freshRead = { role: 'tool', name: 'read_source', tool_call_id: 'fresh-read', content: freshSource };
+  const readCompacted = compactMessagesForContinuation([
+    { role: 'user', content: 'Enrich the existing paragraph from exact source.' },
+    { role: 'assistant', content: 'Earlier analysis. '.repeat(1000) },
+    { role: 'assistant', content: '', reasoning_content: 'Long planning. '.repeat(2000),
+      tool_calls: [{ id: 'fresh-read', type: 'function', function: { name: 'read_source', arguments: '{"sourceId":"source","offset":0,"limit":7000}' } }] },
+    freshRead
+  ], { maxChars: 12000, preserveLatestUser: true });
+  assert(readCompacted.retainedTail.find(message => message.tool_call_id === 'fresh-read')?.content === freshSource,
+    'the newest source page must reach the model intact before it can be summarized');
+  const afterEdit = compactMessagesForContinuation([
+    ...readCompacted.retainedTail,
+    { role: 'assistant', content: '', tool_calls: [{ id: 'read-target', type: 'function', function: { name: 'read_file', arguments: '{"path":"result.md"}' } }] },
+    { role: 'tool', name: 'read_file', tool_call_id: 'read-target', content: '{"ok":true,"content":"Existing paragraph and exception to preserve."}' },
+    { role: 'assistant', content: 'First unit saved; the next unit still uses the same source page.',
+      tool_calls: [{ id: 'write-unit', type: 'function', function: { name: 'patch', arguments: JSON.stringify({ path: 'result.md', old_string: 'old', new_string: 'new body '.repeat(500) }) } }] },
+    { role: 'tool', name: 'patch', tool_call_id: 'write-unit', content: '{"ok":true,"changedPaths":["result.md"]}' }
+  ], { maxChars: 10000, preserveLatestUser: true });
+  assert(afterEdit.retainedTail.find(message => message.tool_call_id === 'fresh-read')?.content === freshSource,
+    'an intervening edit must not discard the exact source page needed by the next unit');
+  assert(afterEdit.retainedTail.some(message => message.tool_call_id === 'read-target' && message.content.includes('Existing paragraph and exception')),
+    'the target read must remain available with the source read after an edit');
+  const fallbackRead = { role: 'user', agenticInternal: 'tool_result', content: '<tool_response>\n' + JSON.stringify({ tool: 'read_source', result: JSON.parse(freshSource) }) + '\n</tool_response>' };
+  const fallbackCompacted = compactMessagesForContinuation([
+    { role: 'user', content: 'Read the next exact page.' },
+    { role: 'assistant', content: '<tool_call>{"name":"read_source","arguments":{"sourceId":"source"}}</tool_call>' }, fallbackRead
+  ], { maxChars: 1200, preserveLatestUser: true });
+  assert(fallbackCompacted.retainedTail.some(message => message.content === fallbackRead.content), 'text tool replay also preserves the unread source page');
   const recompressed = compactMessagesForContinuation([
     ...compacted.messages,
     { role: 'user', content: 'internal work state duplicate', agenticInternal: 'work_state' }
@@ -730,6 +759,52 @@ async function main() {
     await once(upstream.server, 'close');
   }
 
+  const { summarizeChunk } = require('../src/agentic/runtime/llmContextCompactor');
+  const { historyCheckpoint } = require('./fixtures/agentic-history');
+  await require('node:assert/strict').rejects(summarizeChunk('user: enrich existing.md. No write has occurred.', {
+    runtime: { baseUrl: 'https://compaction.invalid/v1', model: 'fixture' },
+    fetchImpl: async () => new Response(JSON.stringify({ choices: [{ message: {
+      content: 'assistant: Let me patch the file.\nassistant tool_calls: [{"function":{"name":"patch_file","arguments":"{}"}}]'
+    }, finish_reason: 'stop' }] }), { headers: { 'content-type': 'application/json' } })
+  }), /agentic_compaction_summary_incomplete/, 'a fabricated execution transcript must never become a history checkpoint');
+  let formatAttempts = 0;
+  const repairedCheckpoint = await summarizeChunk('user: enrich existing.md. No write has occurred.', {
+    runtime: { baseUrl: 'https://compaction.invalid/v1', model: 'fixture' },
+    fetchImpl: async () => new Response(JSON.stringify({ choices: [{ message: {
+      content: ++formatAttempts === 1 ? 'assistant tool_calls: [{"function":{"name":"patch_file"}}]'
+        : historyCheckpoint('existing.md is unchanged; first edit remains pending.')
+    }, finish_reason: 'stop' }] }), { headers: { 'content-type': 'application/json' } })
+  });
+  assert(formatAttempts === 2 && repairedCheckpoint.includes('unchanged') && !repairedCheckpoint.includes('tool_calls'),
+    'one format repair can recover a checkpoint without adopting the fabricated action');
+  const summaryProfile = require('../src/openAiModelProfile').resolveOpenAiModelProfile('qwen3.8-27b');
+  const summary = await summarizeChunk('Verified sections 1-3; compare section 4 next.', {
+    runtime: { baseUrl: 'https://compaction.invalid/v1', model: 'qwen3.8-27b' }, profile: summaryProfile,
+    fetchImpl: async (_url, init) => {
+      const request = JSON.parse(init.body);
+      assert(request.reasoning_effort === 'low', 'checkpoint generation must select advertised low effort instead of an unbounded server default');
+      return new Response(JSON.stringify({ choices: [{ message: { content: historyCheckpoint('Completed: sections 1-3. Pending: section 4.') }, finish_reason: 'stop' }] }), { headers: { 'content-type': 'application/json' } });
+    }
+  });
+  assert(summary.includes('section 4'), 'a complete semantic checkpoint must preserve the next unit');
+  await summarizeChunk('Verified sections 1-3; compare section 4 next.', {
+    runtime: { baseUrl: 'http://localhost:1234/v1', model: 'qwen3.8-27b', contextWindowProvider: 'lmstudio',
+      loadedContextModel: 'qwen3.8-27b', loadedReasoningOptions: ['off', 'on'] }, profile: summaryProfile,
+    fetchImpl: async (_url, init) => {
+      assert(JSON.parse(init.body).reasoning_effort === 'none', 'confirmed LM Studio summaries must use the effective off switch');
+      return new Response(JSON.stringify({ choices: [{ message: { content: historyCheckpoint('Pending: section 4.') }, finish_reason: 'stop' }] }), { headers: { 'content-type': 'application/json' } });
+    }
+  });
+  const summaryBudgets = [];
+  const retriedSummary = await summarizeChunk('Verified sections 1-3; compare section 4 next.', {
+    runtime: { baseUrl: 'https://compaction.invalid/v1', model: 'qwen3.8-27b', contextWindowTokens: 32768 }, profile: summaryProfile,
+    fetchImpl: async (_url, init) => {
+      const request = JSON.parse(init.body); summaryBudgets.push(request.max_tokens);
+      return new Response(JSON.stringify({ choices: [{ message: { content: request.max_tokens >= 6000 ? historyCheckpoint('Completed: sections 1-3. Pending: section 4.') : '', reasoning_content: 'Comparing prior progress.' },
+        finish_reason: request.max_tokens >= 6000 ? 'stop' : 'length' }] }), { headers: { 'content-type': 'application/json' } });
+    }
+  });
+  assert(summaryBudgets.join(',') === '3000,6000' && retriedSummary.includes('section 4'), 'a truncated checkpoint needs a bounded larger output reservation when the exact request fits');
   console.log(JSON.stringify({ ok: true, summaryChars: out.summaryChars }));
 }
 

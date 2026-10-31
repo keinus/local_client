@@ -12,6 +12,7 @@ const { reviewDocumentChanges, reviewUnit } = require('../src/agentic/runtime/do
 const { createCompletionContract } = require('../src/agentic/runtime/completionReview');
 const { defaultAgenticSettings, normalizeAgenticSettings } = require('../src/agentic/agenticConfig');
 const { completionProtocolReply } = require('./fixtures/agentic-completion');
+const { historyCheckpoint } = require('./fixtures/agentic-history');
 
 const response = (content, finish = 'stop', calls = []) => new Response(JSON.stringify({ choices: [{ message: { role: 'assistant',
   content: typeof content === 'string' ? content : JSON.stringify(content), ...(calls.length ? { tool_calls: calls } : {}) }, finish_reason: finish }] }), { headers: { 'content-type': 'application/json' } });
@@ -41,6 +42,36 @@ async function main() {
   assert.equal(agent.workLedger.reads.length, 1);
   assert.equal(agent.workLedger.reads[0].offset, 1);
   assert.equal(agent.workLedger.reads[0].limit, 20000);
+  const boundedOptions = { ...options, sourceEvidence: store, runtime: { ...runtime, contextWindowTokens: 32768 } };
+  const boundedTools = createFileTools(boundedOptions);
+  const boundedPage = await boundedTools.read_file.execute({ path: 'source.md', limit: 400 });
+  assert(boundedPage.ok && boundedPage.content.length <= 4096 && boundedPage.nextOffset < 401,
+    'known context windows must return a smaller exact page instead of an oversized fresh tool response');
+  assert.equal(boundedPage.limit, boundedPage.nextOffset - boundedPage.offset, 'coverage records actual delivered lines, not the larger requested limit');
+  const localBackend = require('../src/agentic/localWorkspaceBackend').createLocalWorkspaceBackend(boundedOptions);
+  localBackend.kind = 'ssh';
+  const backendPage = await createFileTools({ ...boundedOptions, workspaceBackend: localBackend }).read_file.execute({ path: 'source.md', limit: 400 });
+  assert.equal(backendPage.content, boundedPage.content, 'backend and local reads use the same exact page allowance');
+  assert.equal(backendPage.limit, boundedPage.limit);
+  const pageText = '경계😀와 조건을 보존한다.\n'.repeat(900);
+  fs.writeFileSync(path.join(workspaceRoot, 'paged.md'), pageText);
+  const snapshot = store.capture('paged.md', pageText);
+  let pageOffset = 0, reconstructed = '';
+  do {
+    const page = await boundedTools.read_source.execute({ sourceId: snapshot.sourceId, offset: pageOffset, limit: 16000 });
+    assert(page.content.length <= 4097 && !/[\uD800-\uDBFF]$/.test(page.content), 'bounded pages preserve surrogate pairs');
+    reconstructed += page.content;
+    pageOffset = page.nextOffset;
+  } while (pageOffset != null);
+  assert.equal(reconstructed, pageText, 'context-aware character paging must neither omit nor duplicate source text');
+  const longLineText = '긴줄😀'.repeat(2000);
+  fs.writeFileSync(path.join(workspaceRoot, 'bounded-long-line.md'), longLineText);
+  const longLinePage = await boundedTools.read_file.execute({ path: 'bounded-long-line.md' });
+  assert.equal(longLinePage.error, 'read_file_page_too_large');
+  assert(!longLinePage.content, 'an oversized single line must not be presented as a complete or empty successful read');
+  const longLineChars = await boundedTools.read_source.execute({ sourceId: longLinePage.sourceSnapshot.sourceId, offset: 0 });
+  assert.equal(longLineChars.content, longLineText.slice(0, longLineChars.nextOffset));
+  assert(longLineChars.nextOffset > 0 && longLineChars.nextOffset < longLineText.length);
   const reviewInput = JSON.stringify(agent.completionObservations('Done.'));
   assert(reviewInput.length < 5000, `coverage must not multiply per page: ${reviewInput.length}`);
   const originalId = store.manifest()[0].sourceId;
@@ -49,9 +80,13 @@ async function main() {
   assert(compacted.summaryChars > 0 && compacted.compactedHistory.length > 0, 'same-turn reads must enter the checkpoint');
   assert(compacted.compactedHistory.some(row => row.tool_call_id === 'read-1'));
   let summarized = '';
-  await compactMessagesWithLlm(history.slice(0, 5), { maxChars: 2000, preserveLatestUser: true, runtime,
-    fetchImpl: async (_url, init) => { summarized += JSON.parse(init.body).messages[1].content; return response('Read the source; reread exact facts before editing.'); } });
+  // Two recent source/target exchanges stay exact; a third supplies evictable history.
+  const llmCompacted = await compactMessagesWithLlm(history.slice(0, 7), { maxChars: 2000, preserveLatestUser: true, runtime,
+    fetchImpl: async (_url, init) => { summarized += JSON.parse(init.body).messages[1].content;
+      return response(historyCheckpoint('Read the source; reread exact facts before editing.')); } });
   assert(summarized.includes('Fact 1:'), 'LLM compaction must see evicted tools from the current turn');
+  assert(llmCompacted.messages.some(row => row.tool_call_id === 'read-501') && llmCompacted.messages.some(row => row.tool_call_id === 'read-1001'),
+    'the two recent exact reading exchanges must survive the checkpoint');
   agent.messages = compacted.messages;
   const first = await tools.read_file.execute({ path: 'source.md', offset: 1 });
   const repeatedRead = { id: 'repeat', name: 'read_file', arguments: { path: 'source.md', offset: 1 } };
@@ -96,7 +131,7 @@ async function main() {
 
   let longContractCalls = 0;
   const contract = await createCompletionContract({ actualUserRequest: 'x'.repeat(30000), ongoingUserTask: 'x'.repeat(30000) }, { runtime,
-    fetchImpl: async () => { longContractCalls += 1; return response({ requirements: [{ id: 'r', kind: 'answer', description: 'Answer the request.', sourceField: 'actualUserRequest' }] }); } });
+    fetchImpl: async () => { longContractCalls += 1; return response({ documentReview: null, requirements: [{ id: 'r', kind: 'answer', description: 'Answer the request.', sourceField: 'actualUserRequest' }] }); } });
   assert.equal(contract.status, 'reviewed');
   assert.equal(longContractCalls, 1, '48K characters must not disable a review');
 
@@ -180,11 +215,12 @@ async function main() {
 
   // Unknown capacity can still require evidence paging due to request bytes.
   // A fabricated verdict from the descriptor must never count as a review.
+  // Runtime paging may deliver exact text, but cannot fabricate checkpoint findings.
   let previewCalls = 0;
   const incomplete = await createCompletionContract({ actualUserRequest: '큰 입력 '.repeat(100000), ongoingUserTask: '' }, { runtime,
-    fetchImpl: async () => { previewCalls += 1; return response({ requirements: [{ id: 'r', kind: 'answer', description: 'Answer.', sourceField: 'actualUserRequest' }] }); } });
-  assert.equal(incomplete.reason, 'review_evidence_not_read');
-  assert.equal(previewCalls, 3);
+    fetchImpl: async () => { previewCalls += 1; return response({ documentReview: null, requirements: [{ id: 'r', kind: 'answer', description: 'Answer.', sourceField: 'actualUserRequest' }] }); } });
+  assert.equal(incomplete.reason, 'review_checkpoint_unavailable');
+  assert(previewCalls > 3, 'the runtime should try exact paging before asking for a grounded checkpoint');
 
   let readCalls = 0;
   fs.writeFileSync(path.join(workspaceRoot, 'pages.md'), Array.from({ length: 204 }, (_, i) => `Page fact ${i + 1}`).join('\n'));

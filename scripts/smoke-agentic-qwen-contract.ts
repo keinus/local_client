@@ -88,11 +88,18 @@ async function main() {
   const wire = buildToolRequest({ ...options, messages: runtime.buildRequestMessages() }).body;
   assert.equal(wire.messages.filter((row) => row.role === 'user').length, 1, 'work state must not create a user turn');
   assert.ok(wire.messages.every((row) => row.agenticInternal === undefined && row.id === undefined), 'internal provenance must not leak into provider messages');
-  assert.ok(wire.messages.at(-1).content.includes('Runtime context'));
+  assert.ok(wire.messages[0].content.includes('Runtime context'), 'runtime guidance must retain instruction authority, outside the tool result');
+  assert.equal(wire.messages.at(-1).content, messages.at(-1).content, 'the actual tool result must remain intact and parseable');
+  JSON.parse(wire.messages.at(-1).content);
   assert.equal(wire.messages.find((row) => row.role === 'assistant').reasoning_content, 'retained reasoning');
   const fallback = buildToolRequest({ ...options, strategy: 'qwen_xml_fallback', messages: runtime.buildRequestMessages() }).body;
   assert.ok(fallback.messages.at(-1).content.startsWith('<tool_response>'));
   assert.ok(fallback.messages.at(-1).content.trimEnd().endsWith('</tool_response>'));
+  assert(!fallback.messages.at(-1).content.includes('Runtime context'), 'XML tool response must also contain only the tool outcome');
+  runtime.pushMessage({ role: 'user', content: 'RECOVERY_INSTRUCTION: correct the unsupported claim using current evidence.', agenticInternal: 'recovery' });
+  const recoveryWire = buildToolRequest({ ...options, messages: runtime.buildRequestMessages() }).body;
+  assert(recoveryWire.messages[0].content.includes('RECOVERY_INSTRUCTION'));
+  assert(!recoveryWire.messages.at(-1).content.includes('RECOVERY_INSTRUCTION'));
   assert.equal(fallback.messages.find((row) => row.role === 'assistant').reasoning_content, 'retained reasoning');
   const oldReasoning = [...messages, { role: 'user', content: '새 요청' }];
   const q35 = resolveOpenAiModelProfile('qwen3.5-27b', { provider: 'vllm' });
@@ -117,7 +124,7 @@ async function main() {
     const body = JSON.parse(init.body);
     if (body.messages.some((row) => String(row.content).includes('Compress agentic history for a continuation request.'))) {
       steered.pushMessage({ role: 'user', content: '압축 중 도착한 새 지시' });
-      return response({ content: 'Earlier reference summary' });
+      return response({ content: require('./fixtures/agentic-history').historyCheckpoint('Earlier reference summary') });
     }
     return new Response(JSON.stringify({ error: { code: 'context_length_exceeded', message: 'This model maximum context length is 32768 tokens' } }), { status: 400 });
   } }), /agentic_compaction_snapshot_changed/);

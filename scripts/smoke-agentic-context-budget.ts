@@ -23,6 +23,8 @@ async function main() {
   assert.equal(lmStudioModelsUrl({ baseUrl: 'https://api.example.com/v1' }), '');
   assert.equal(lmStudioModelsUrl({ baseUrl: 'https://example.com/proxy/v1', contextWindowProvider: 'lmstudio' }), 'https://example.com/proxy/api/v1/models');
   assert.equal(loadedModelContext(catalog(), model).contextWindowTokens, 65536);
+  const toggled = { models: [{ ...catalog().models[0], capabilities: { reasoning: { allowed_options: ['off', 'on'] } } }] };
+  assert.deepEqual(loadedModelContext(toggled, model).reasoningOptions, ['off', 'on']);
   assert.equal(loadedModelContext(catalog(), 'other'), null);
   const unloaded = catalog();
   unloaded.models[0].loaded_instances = [];
@@ -173,14 +175,41 @@ async function main() {
   const interrupted = new PrivateAgentRuntime({});
   interrupted.systemMessage = { role: 'system', content: 'Finish the requested task.' };
   interrupted.messages = [{ role: 'user', content: prompt }];
-  const interruptedParams = { runtime: { baseUrl: 'https://interrupted.invalid/v1', model: 'smoke-model', contextWindowTokens: 65536 }, tools: [], toolChoice: 'none',
+  const interruptedParams = { runtime: { baseUrl: 'https://interrupted.invalid/v1', model: 'smoke-model', contextWindowTokens: 65536, fileWriteChunkingEnabled: true }, tools: [], toolChoice: 'none',
     fetchImpl: async () => json({ choices: [{ message: { content: '', reasoning_content: 'prior analysis '.repeat(4000) + 'NEXT_ACTION_SENTINEL: run the tests' }, finish_reason: 'length' }],
       usage: { prompt_tokens: 40100, completion_tokens: 25436 } }) };
   const unfinished = await interrupted.requestToolChatWithFallback(interruptedParams, 1);
   assert(await interrupted.recoverTruncatedContext(unfinished, 1));
+  assert.equal(interrupted.responseChunkLimits.size, 0, 'reasoning truncation must not reduce later file write sizes');
   assert(interrupted.messages.some(row => row.agenticInternal === 'context_summary' && row.content.includes('NEXT_ACTION_SENTINEL')),
     'interrupted reasoning must retain its endpoint instead of starting over');
   assert(interrupted.messages.some(row => row.content === prompt));
+  const outputLimited = new PrivateAgentRuntime({});
+  outputLimited.systemMessage = { role: 'system', content: 'Finish the requested task.' };
+  outputLimited.messages = [{ role: 'user', content: 'Compare the final document with the original.' }];
+  const outputLimitedResponse = await outputLimited.requestToolChatWithFallback({
+    runtime: { baseUrl: 'https://output-limit.invalid/v1', model: 'smoke-model', contextWindowTokens: 32768 },
+    tools: [], toolChoice: 'none', maxTokens: 8192,
+    fetchImpl: async () => json({ choices: [{ message: { content: '', reasoning_content: 'Completed comparison notes. '.repeat(500) + 'NEXT_ACTION_SENTINEL: report the compared last section' }, finish_reason: 'length' }],
+      usage: { prompt_tokens: 1000, completion_tokens: 8192 } })
+  }, 1);
+  assert(await outputLimited.recoverTruncatedContext(outputLimitedResponse, 1));
+  assert(outputLimited.messages.some(row => row.agenticInternal === 'context_summary' && row.content.includes('NEXT_ACTION_SENTINEL')),
+    'reasoning-only output caps must retain working progress even when the context window is not full');
+  const qwenContinuation = outputLimited.buildRequestMessages({ profile: require('../src/openAiModelProfile').resolveOpenAiModelProfile(model) });
+  assert.notEqual(qwenContinuation.at(-1).role, 'assistant',
+    'unfinished notes must not become an assistant prefill after Qwen folds recovery instructions into system');
+  outputLimited.messages.find(row => row.agenticInternal === 'context_summary').role = 'assistant';
+  assert.notEqual(outputLimited.buildRequestMessages({ profile: require('../src/openAiModelProfile').resolveOpenAiModelProfile(model) }).at(-1).role, 'assistant',
+    'restored notes from older sessions must use the same safe message boundary');
+  outputLimited.messages = [{ role: 'user', content: 'G'.repeat(512) }];
+  assert.equal(await outputLimited.recoverTruncatedContext({ ...outputLimitedResponse, reasoning: 'G'.repeat(8192) }, 2), false);
+  assert(!outputLimited.messages.some(row => row.agenticInternal === 'context_summary'), 'single-character provider corruption is not a working checkpoint');
+  outputLimited.messages.push({ role: 'assistant', agenticInternal: 'context_summary',
+    content: '[Unfinished working notes from an interrupted response; these are not verified results.]\nContinue the task.\n\n' + 'G'.repeat(4000) });
+  const cleanedNotes = outputLimited.buildRequestMessages({});
+  assert(cleanedNotes.some(row => row.role === 'user' && row.content === 'G'.repeat(512)), 'real user text is preserved even when repetitive');
+  assert(!cleanedNotes.some(row => String(row.content).includes('G'.repeat(4000))), 'restored corrupt internal notes must not poison the next request');
   const noProgress = new PrivateAgentRuntime({});
   noProgress.systemMessage = { role: 'system', content: 'Continue.' };
   noProgress.messages = [{ role: 'user', content: prompt }, {

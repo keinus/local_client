@@ -1,5 +1,5 @@
 const { BYTES_PER_MB } = require('../../../shared/attachments');
-const { setInfo, setValue } = require('../../../shared/dom');
+const { setInfo } = require('../../../shared/dom');
 const {
   formatBytesCompact,
   formatCharsCompact,
@@ -45,16 +45,6 @@ function createAdminRetrievalPage({ state, configHelpers, jobsView }) {
                 <input id="adminDocTopKDefault" aria-label="통합 근거 Top-K" type="number" min="1" max="50" value="25" aria-describedby="adminDocTopKDefaultHint" />
               </span>
               <span id="adminDocTopKDefaultHint" class="admin-field-hint"></span>
-            </span>
-          </label>
-          <label class="admin-setting-row" data-admin-setting-id="adminContextWindowTokens">
-            <span class="admin-setting-label"><strong>컨텍스트 윈도우 (토큰)</strong><small>AI 연결에서 선택한 모델의 입력과 출력이 공유하는 전체 한도입니다. 0은 자동이며 채팅·검색·Agentic에 적용됩니다.</small></span>
-            <span class="admin-setting-control">
-              <span class="admin-aligned-range-control">
-                <input id="adminContextWindowTokensRange" type="range" min="0" max="2097152" step="1024" value="0" aria-label="컨텍스트 윈도우 토큰 슬라이더" />
-                <input id="adminContextWindowTokens" type="number" min="0" max="2097152" step="1" value="0" aria-label="컨텍스트 윈도우 토큰" aria-describedby="adminContextWindowTokensHint" />
-              </span>
-              <span id="adminContextWindowTokensHint" class="admin-field-hint"></span>
             </span>
           </label>
           <label class="admin-setting-row" data-admin-setting-id="adminContextDocsMaxChars">
@@ -178,11 +168,6 @@ function createAdminRetrievalPage({ state, configHelpers, jobsView }) {
       max: 50,
       fallback: 25
     });
-    const contextInput = document.getElementById('adminContextWindowTokens');
-    const contextTokens = Number(contextInput?.value || 0);
-    if (Number.isSafeInteger(contextTokens) && contextTokens >= 0 && contextTokens <= 2097152) {
-      setValue('adminContextWindowTokensRange', contextTokens);
-    }
     const docChars = syncAdminRangePair('adminContextDocsMaxChars', 'adminContextDocsMaxCharsRange', {
       min: 2000,
       max: RETRIEVAL_MAX_CONTEXT_CHARS,
@@ -196,8 +181,6 @@ function createAdminRetrievalPage({ state, configHelpers, jobsView }) {
       fallback: RETRIEVAL_DEFAULT_UPSTREAM_BYTES
     });
     setInfo('adminDocTopKDefaultHint', `통합 근거 ${formatNumber(docTopK || 0)}개`);
-    const model = String(document.getElementById('adminModelSelect')?.value || '').trim();
-    setInfo('adminContextWindowTokensHint', `${model || '모델을 먼저 선택하세요'} · ${contextTokens > 0 ? `${formatNumber(contextTokens)} tokens (입력 + 출력)` : '자동'}`);
     setInfo('adminContextDocsMaxCharsHint', `근거 ${formatCharsCompact(docChars)}`);
     setInfo('adminUpstreamMaxBytesHint', `${formatBytesCompact(upstreamMaxBytes)} upstream JSON budget`);
   }

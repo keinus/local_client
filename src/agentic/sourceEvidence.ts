@@ -1,6 +1,25 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { resolveAuthoritativeContextWindowTokens } = require('./runtime/contextRecovery');
+
+function sourceReadCharLimit(options: any = {}) {
+  const window = resolveAuthoritativeContextWindowTokens({ runtime: options.runtime, modelProfile: options.modelProfile });
+  // Leave room for reference, baseline, result and task instructions together.
+  // This page allowance supplements the final serialized request budget guard.
+  return window ? Math.max(512, Math.min(16000, Math.floor(window / 8))) : 0;
+}
+
+function sourceReadLines(lines, offset, limit, options) {
+  const maxChars = sourceReadCharLimit(options);
+  const page = []; let chars = 0;
+  for (let index = offset - 1; index < Math.min(lines.length, offset - 1 + limit); index++) {
+    const size = `${index + 1}|${lines[index]}`.length + (page.length ? 1 : 0);
+    if (maxChars && chars + size > maxChars) break;
+    page.push(lines[index]); chars += size;
+  }
+  return page;
+}
 
 function digest(text) { return crypto.createHash('sha256').update(text).digest('hex'); }
 function mergeRanges(ranges) {
@@ -130,4 +149,4 @@ function sourceContextGuidance(store, messages) {
   ].filter(Boolean).join('\n');
 }
 
-module.exports = { createSourceEvidenceStore, sourceReadMetadata, activeSourceRanges, sourceContextGuidance, mergeRanges, digest };
+module.exports = { createSourceEvidenceStore, sourceReadMetadata, sourceReadCharLimit, sourceReadLines, activeSourceRanges, sourceContextGuidance, mergeRanges, digest };

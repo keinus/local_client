@@ -8,6 +8,13 @@ function fileWritePolicy(runtime: any = {}) {
   };
 }
 
+function hasFileWriteAttempt(response: any = {}) {
+  const writes = new Set(['write_file', 'patch', 'patch_file']);
+  if ([...(response.toolCalls || []), ...(response.payload?.choices?.[0]?.message?.tool_calls || [])]
+    .some(call => writes.has(call.name || call.function?.name))) return true;
+  return /"(?:name|tool)"\s*:\s*"(?:write_file|patch|patch_file)"|<function=(?:write_file|patch|patch_file)>/.test(String(response.rawContent || response.content || ''));
+}
+
 function chunkedWriteSchema(maxChars) {
   return {
     type: 'object',
@@ -27,6 +34,7 @@ function fileWriteInstruction(maxChars) {
   return [
     'FILE WRITE RESPONSE LIMIT: this connection can close oversized model responses.',
     `Generate at most ${maxChars} characters of file content in each write_file call.`,
+    'This is a per-call transport limit, not a document length limit. For whole-document rewriting or substantial expansion, read the source and existing file, then use ordered write_file chunks preserving all required content. Use patch for small localized edits.',
     'When calling write_file, patch or patch_file, return exactly one tool call per response, then end the response and wait for its result. Never batch chunks or edits into one response. Independent read/search calls may be returned together.',
     'For write_file, supply path, content, write_id, chunk_index and final. Reuse write_id and increment chunk_index only after acknowledgement.',
     'Use final=false until the last chunk; staged chunks have NOT modified the target file. Finish every started write before claiming completion.',
@@ -52,4 +60,4 @@ function applyFileWritePolicy(options: any = {}) {
   }) };
 }
 
-module.exports = { DEFAULT_FILE_WRITE_CHUNK_CHARS, fileWritePolicy, chunkedWriteSchema, fileWriteInstruction, applyFileWritePolicy };
+module.exports = { DEFAULT_FILE_WRITE_CHUNK_CHARS, fileWritePolicy, hasFileWriteAttempt, chunkedWriteSchema, fileWriteInstruction, applyFileWritePolicy };

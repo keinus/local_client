@@ -1325,7 +1325,7 @@ function checkAdminAiConnectionPage() {
   );
   const html = page.html();
   for (const id of [
-    'adminBaseUrl', 'adminModelSelect', 'adminProviderModelsPath',
+    'adminBaseUrl', 'adminModelSelect', 'adminContextWindowTokens', 'adminContextWindowTokensRange', 'adminContextWindowTokensHint', 'adminProviderModelsPath',
     'adminProviderChatCompletionsPath', 'adminProviderWikiDocsPath',
     'adminProviderWikiQueryPath', 'adminUpstreamModelCatalogPath',
     'adminUpstreamChatCompletionsPath', 'adminUpstreamTimeoutMs',
@@ -1368,6 +1368,7 @@ function checkAdminRetrievalAndOperationsPages() {
     'Admin retrieval page API changed'
   );
   const retrievalHtml = retrievalPage.html();
+  assert(!retrievalHtml.includes('adminContextWindowTokens'), 'model context capacity belongs only to AI connection');
   assert(retrievalHtml.includes('id="adminReversePacking"'), 'reverse packing missing from retrieval');
   for (const legacyId of [
     'adminWikiRerankCandidateLimit',

@@ -1,4 +1,3 @@
-const crypto = require('node:crypto');
 const { persistTextResult } = require('../toolOutput');
 const { parseQwenToolCallContent } = require('../../qwenAgenticSupport');
 const { fallbackToolCallFromContent } = require('../openAiToolClient');
@@ -10,8 +9,17 @@ function textResult(message) {
   } catch { return null; }
 }
 
-// Project only completed exchanges. Do not invent shortened executable arguments:
-// replace the whole exchange with a receipt pointing at the immutable originals.
+function receiptMessages(row, reference, receipts, results = []) {
+  return [{ role: 'assistant', ...(row.id ? { id: row.id } : {}), agenticInternal: 'tool_receipt',
+    content: 'Archived completed invocation. Arguments are omitted, not executable; exact originals are available at the reference. Use the following actual tool result.',
+    tool_calls: receipts.map(receipt => ({ id: receipt.call_id, type: 'function', function: { name: receipt.tool,
+      arguments: JSON.stringify({ _archived_arguments: reference, path: receipt.path }) } })) },
+  ...receipts.map(receipt => ({ ...results.find(result => result.tool_call_id === receipt.call_id), role: 'tool',
+    tool_call_id: receipt.call_id, name: receipt.tool, agenticInternal: 'tool_result', content: receipt.result }))];
+}
+
+// Project only completed exchanges. Omitted arguments are non-executable references;
+// retain the invocation/result association so a host cannot treat it as assistant prefill.
 function projectCompletedToolHistory(messages, dataRoot) {
   if (!dataRoot) return { messages, compacted: 0 };
   const rows = messages.slice();
@@ -21,6 +29,18 @@ function projectCompletedToolHistory(messages, dataRoot) {
   const out = [];
   for (let i = 0; i < rows.length; i += 1) {
     const row = rows[i];
+    if (row.agenticInternal === 'tool_receipt') {
+      if (row.tool_calls?.length) { out.push(row); continue; }
+      const saved = textResult(row);
+      if (saved?.reference && saved.receipts?.length && saved.receipts.every(receipt => receipt.call_id && receipt.tool && typeof receipt.result === 'string')) {
+        out.push(...receiptMessages(row, saved.reference, saved.receipts));
+        compacted += 1;
+      } else {
+        out.push(row.role === 'assistant' ? { ...row, role: 'user' } : row);
+        if (row.role === 'assistant') compacted += 1;
+      }
+      continue;
+    }
     const textReplay = row.role === 'assistant' && !row.tool_calls?.length && rows[i + 1]?.agenticInternal === 'tool_result';
     let calls = row.role === 'assistant' ? row.tool_calls : null;
     if (textReplay && Buffer.byteLength(row.content || '') >= (total > 64 * 1024 ? 2048 : 16 * 1024)) {
@@ -57,13 +77,9 @@ function projectCompletedToolHistory(messages, dataRoot) {
       let args: any = {};
       try { args = JSON.parse(call.function.arguments); } catch { /* Keep the exact input in the local record. */ }
       return { call_id: call.id, tool: call.function?.name, path: String(args.path || '').slice(0, 1000),
-        write_id: args.write_id, chunk_index: args.chunk_index, final: args.final,
-        argument_bytes: Buffer.byteLength(String(call.function?.arguments || '')),
-        sha256: crypto.createHash('sha256').update(String(call.function?.arguments || '')).digest('hex'),
         result: String(results.find(result => result.tool_call_id === call.id)?.content || '').slice(0, acknowledgedWrite ? 8000 : 2000) };
     });
-    out.push({ role: 'assistant', ...(row.id ? { id: row.id } : {}), agenticInternal: 'tool_receipt', content:
-      '[Completed tool exchange; reference only. Check the recorded outcome; do not assume success or repeat successful mutations.]\n' + JSON.stringify({ reference, receipts }) });
+    out.push(...receiptMessages(row, reference, receipts, results));
     i = end - 1;
     compacted += 1;
   }

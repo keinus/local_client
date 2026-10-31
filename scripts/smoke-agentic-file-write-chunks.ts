@@ -65,6 +65,17 @@ async function main() {
   assert.equal(fs.readFileSync(file, 'utf8'), first.content + last.content);
   assert.equal((await execute(last)).duplicate, true);
   assert.equal(pendingFileWriteInstruction(options), '');
+  const { PrivateAgentRuntime } = require('../src/agentic/runtime/privateAgentRuntime');
+  const beforeRestart = new PrivateAgentRuntime({ ...options, runId: 'initial-run' });
+  beforeRestart.todoStore.set([{ id: 'resume-write', content: 'Finish the document.', status: 'in_progress' }]);
+  await tools.write_file.execute(chunk('preserved ', 0, false, 'restart-write', 'restart.txt'), { runId: 'initial-run' });
+  const afterRestart = new PrivateAgentRuntime({ ...options, runId: 'resumed-run' });
+  afterRestart.restoreContinuationState(beforeRestart.continuationStateSnapshot());
+  assert(JSON.stringify(afterRestart.buildRequestMessages({})).includes('restart-write'), 'a new run id must retain the active task staged-write checkpoint');
+  assert((await afterRestart.verifyArtifactTargetsBeforeFinal(0, 'Done')).includes('restart-write'), 'pending writes still block final completion after restart');
+  assert.equal(pendingFileWriteInstruction({ ...options, runId: 'unrelated-run' }), '', 'unrelated runs do not inherit abandoned writes');
+  await tools.write_file.execute(chunk('after restart', 1, true, 'restart-write', 'restart.txt'), { runId: 'resumed-run' });
+  assert.equal(fs.readFileSync(path.join(workspaceRoot, 'restart.txt'), 'utf8'), 'preserved after restart');
   await execute(chunk('new first', 0, false, 'stale'));
   fs.writeFileSync(file, 'external edit');
   await assert.rejects(execute(chunk('new last', 1, true, 'stale')), /stale_file/);
@@ -116,6 +127,21 @@ async function main() {
   assert.equal(built.body.parallel_tool_calls, false);
   assert(built.body.messages.some(message => String(message.content).includes('ONE') || String(message.content).includes('exactly one tool call')));
   assert.equal(JSON.stringify(messages), originalMessages);
+  let reasoningRequests = 0;
+  const reasoningOnly = await requestToolChat({ ...request, sessionId: 'reasoning-truncation', fetchImpl: async () => {
+    reasoningRequests++;
+    return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: '', reasoning_content: 'G'.repeat(8192) }, finish_reason: 'length' }] }),
+      { headers: { 'Content-Type': 'application/json' } });
+  } });
+  assert.equal(reasoningOnly.finishReason, 'length');
+  assert.equal(reasoningRequests, 1, 'reasoning-only truncation belongs to context/output recovery, not file chunk shrinking');
+  let narrativeRequests = 0;
+  await requestToolChat({ ...request, sessionId: 'narrative-truncation', fetchImpl: async () => {
+    narrativeRequests++;
+    return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'Continue comparing the next source section. '.repeat(300) }, finish_reason: 'length' }] }),
+      { headers: { 'Content-Type': 'application/json' } });
+  } });
+  assert.equal(narrativeRequests, 1, 'truncated prose without a file write must not replay the identical request as a smaller file chunk');
   const source = [...('한글😀 "quotes" \\path\r\n'.repeat(170))];
   let offset = 0;
   let index = 0;
@@ -216,7 +242,6 @@ async function main() {
     return new Response('Unauthorized', { status: 401 });
   } }), /401/);
   assert.equal(unauthorizedCalls, 1);
-  const { PrivateAgentRuntime } = require('../src/agentic/runtime/privateAgentRuntime');
   let runtimeCalls = 0;
   const fullRuntime = new PrivateAgentRuntime({ dataRoot, runtime, sessionId: 'full-runtime-session', threadId: 'full-runtime-thread', runId: 'full-runtime-run',
     workspaceContext: { workspaceId: workspace.id, workspaceRoot, policy: options.policy, policyHash: workspace.policyHash },

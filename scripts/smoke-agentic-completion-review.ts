@@ -27,7 +27,7 @@ async function main() {
         const input = JSON.parse(body.messages[1].content);
         const isContract = body.messages[0].content.startsWith('Define task completion requirements');
         if (isContract) assert(!input.observations && !input.candidateAnswer, 'requirements cannot be tailored to the candidate answer');
-        const value = isContract ? { requirements } : reviewer(input);
+        const value = isContract ? { requirements, documentReview: null } : reviewer(input);
         return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: typeof value === 'string' ? value : JSON.stringify(value) }, finish_reason: 'stop' }],
           usage: { prompt_tokens: 10, completion_tokens: 5 } }), { status: 200, headers: { 'content-type': 'application/json' } });
       } };
@@ -63,6 +63,30 @@ async function main() {
   assert.equal(inspection.runtime.completionEvidence.taskStatus, 'complete');
   assert.equal(inspection.requests.filter((body) => body.messages[0].content.startsWith('Define task')).length, 1, 'criteria must remain fixed during recovery');
 
+  const pending = await fixture(['answer'], satisfy);
+  pending.runtime.reviewDocumentCompletion = async () => ({ status: 'pending', reason: 'fixture_interruption' });
+  await assert.rejects(pending.runtime.completionRecoveryInstructions(1, 'Saved final candidate.', 0), /agentic_document_review_pending/);
+  const saved = pending.runtime.continuationStateSnapshot();
+  assert.equal(saved.pendingCompletionCandidate?.finalText, 'Saved final candidate.', 'a pending review must persist the exact candidate');
+  assert.equal(saved.lifecycle, 'active', 'pending final review remains active even when all TODOs are complete');
+  assert.equal(pending.runtime.continuationStateSnapshot('paused').lifecycle, 'paused');
+  for (const amended of [false, true]) {
+    const resumed = new PrivateAgentRuntime({ ...pending.options, __longLivedSession: true, maxSteps: 1,
+      messages: [{ role: 'user', content: amended ? 'Give an updated explanation.' : '계속해.' }] });
+    resumed.restoreContinuationState(saved);
+    resumed.messages = [...pending.runtime.messages];
+    let reviewedTaskIds;
+    resumed.reviewDocumentCompletion = async () => { reviewedTaskIds = resumed.todoStore.list().map(row => row.id); return { status: 'pass' }; };
+    let authorCalls = 0;
+    resumed.requestToolChatWithFallback = async () => { authorCalls++; return { content: 'Updated candidate.', toolCalls: [], finishReason: 'stop' }; };
+    const result = await resumed.runConversation();
+    assert.equal(authorCalls, amended ? 1 : 0, 'only an unchanged task may resume its pending review without authoring again');
+    assert.equal(result.finalText, amended ? 'Updated candidate.' : 'Saved final candidate.');
+    assert.equal(result.completionEvidence.taskStatus, 'complete');
+    if (!amended) assert.deepEqual(reviewedTaskIds, saved.todos.map(row => row.id), 'review resume must not create a new TODO and invalidate its checkpoint key');
+    assert.equal(resumed.continuationStateSnapshot().pendingCompletionCandidate, null, 'settled candidates must not survive completion');
+  }
+
   const execution = await fixture(['execution'], satisfy);
   await execution.run('terminal', { command: 'node test.cjs' });
   assert(!(await execution.runtime.completionRecoveryInstructions(1, 'The command failed with exit code 1.', 1)).workRecovery);
@@ -84,8 +108,13 @@ async function main() {
   await artifact.run('write_file', { path: 'report.md', content: '# Report\n' });
   assert(!(await artifact.runtime.completionRecoveryInstructions(2, 'Artifact delivered.', 1)).workRecovery);
 
-  const claims = await fixture(['answer'], (input) => ({ ...satisfy(input), claims: [{ kind: 'check', description: 'Tests passed.', evidenceIds: ['fabricated'] }] }));
+  const claims = await fixture(['answer'], (input) => ({ ...satisfy(input), claims: [{ kind: 'check', description: 'Tests passed.', evidenceIds: ['answer'] }] }));
   assert((await claims.runtime.completionRecoveryInstructions(1, 'Tests passed.', 0)).workRecovery.includes('Correct unsupported success claims'));
+  const invalidIds = await fixture(['answer'], (input) => ({ ...satisfy(input), claims: [{ kind: 'check', description: 'Tests passed.', evidenceIds: ['fabricated'] }] }));
+  assert(!(await invalidIds.runtime.completionRecoveryInstructions(1, 'Tests passed.', 0)).workRecovery,
+    'a malformed judge response must not trigger implementation work');
+  assert.equal(invalidIds.runtime.completionEvidence.taskStatus, 'unverified');
+  assert.equal(invalidIds.runtime.completionEvidence.review.reason, 'invalid_review_evidence_ids');
   const blocked = await fixture(['check'], (input) => ({ requirements: input.contract.requirements.map((row) => ({ id: row.id, status: 'blocked', evidenceIds: [], reason: 'The user must supply the missing environment.' })), claims: [] }));
   assert(!(await blocked.runtime.completionRecoveryInstructions(1, 'Cannot verify without the required environment.', 0)).workRecovery);
   assert.equal(blocked.runtime.completionEvidence.taskStatus, 'blocked');
@@ -95,7 +124,7 @@ async function main() {
   assert.equal(unavailable.runtime.completionEvidence.taskStatus, 'unverified');
   assert.equal(parseCompletionContract(JSON.stringify({ requirements: [{ id: 'r', kind: 'change', description: 'New work', sourceField: 'inventedInput' }] }), { actualUserRequest: 'Explain.' }), null);
   const originalRequest = 'Original instruction with exact spelling and punctuation.';
-  const referenced = parseCompletionContract(JSON.stringify({ requirements: [{ id: 'r', kind: 'answer', description: 'Explain.', sourceField: 'actualUserRequest', sourceQuote: 'Model paraphrase.' }] }), { actualUserRequest: originalRequest });
+  const referenced = parseCompletionContract(JSON.stringify({ documentReview: null, requirements: [{ id: 'r', kind: 'answer', description: 'Explain.', sourceField: 'actualUserRequest', sourceQuote: 'Model paraphrase.' }] }), { actualUserRequest: originalRequest });
   assert.equal(referenced.requirements[0].sourceQuote, originalRequest, 'the runtime must retain the original request independently of model transcription');
   const contract = { requirements: [{ id: 'r', kind: 'answer' }] };
   assert.equal(parseCompletionReview(JSON.stringify({ requirements: [{ id: 'new-goal', status: 'satisfied', evidenceIds: [], reason: '' }], claims: [] }), contract), null, 'review cannot add or replace requirements');

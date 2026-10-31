@@ -3,6 +3,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { assertPathAllowed } = require('./toolGuards');
+const { searchSingleFile } = require('./workspaceFileSearch');
 
 function abortError(signal) {
   const err: any = new Error(String(signal?.reason || 'agentic_tool_aborted'));
@@ -180,6 +181,9 @@ class LocalWorkspaceBackend {
     const query = String(input.query || input.pattern || '').toLowerCase();
     if (!query) throw new Error('query_required');
     const root = String(input.path || '.').trim() || '.';
+    const scope = await this.lstat(root);
+    if (scope?.isFile) return searchSingleFile(scope.path, input.target === 'files' ? '' :
+      (await this.readFile(root, { maxBytes: 2 * 1024 * 1024, signal })).toString('utf8'), input);
     const targetMode = String(input.target || 'content').trim() || 'content';
     const limit = Math.max(1, Math.min(200, Number(input.limit || 50)));
     const maxFiles = Math.max(limit, Math.min(5000, Number(input.maxFiles || input.max_files || 5000)));

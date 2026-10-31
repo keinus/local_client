@@ -5,6 +5,7 @@ const { completionFixture, completionReply } = require('./fixtures/completion-ru
 const { projectAgenticRunResult } = require('../src/agentic/agenticRunService');
 const { evaluateCompletion } = require('../src/agentic/runtime/completionReview');
 const { PrivateAgentRuntime } = require('../src/agentic/runtime/privateAgentRuntime');
+const { persistTextResult } = require('../src/agentic/toolOutput');
 const { completionForRun, completionPresentation } = require('../src/agentic/completionStatus');
 const { createAgenticSessionStore } = require('../src/agentic/sessionStore');
 const { saveWorkspaceAgenticRun, getWorkspaceAgenticRun } = require('../src/agentic/workspaceHistory');
@@ -16,6 +17,27 @@ async function main() {
     try { await run(); console.log(`PASS: ${name}`); }
     catch (error) { failures.push(name); console.error(`SMOKE FAIL: ${name}: ${error.message}`); }
   }
+
+  await check('stored TODO reads remain bookkeeping without rereading author claims as evidence', async () => {
+    const fixture = await completionFixture(['source']);
+    for (const tool of ['todo', 'terminal']) {
+      const stored = persistTextResult(fixture.dataRoot, 'tool: todo\nUNVERIFIED_AUTHOR_CLAIM\n'.repeat(700), { tool });
+      await fixture.run('read_tool_result', { resultId: stored.id, offset: 1, limit: 2000 });
+      const action = fixture.runtime.workLedger.actions.at(-1);
+      const observation = fixture.runtime.completionObservations('Complete.').observations.find(row => row.callId === action.callId);
+      assert.equal(observation.bookkeepingOnly === true, tool === 'todo');
+      assert(fixture.runtime.sourceEvidence.get(action.sourceSnapshotId).text.includes('UNVERIFIED_AUTHOR_CLAIM'), 'raw read evidence remains stored');
+      if (tool === 'todo') {
+        assert(!JSON.stringify(observation).includes('UNVERIFIED_AUTHOR_CLAIM'));
+        assert(!observation.sourceText.reviewEvidenceRef, 'task notes must not impose a second full-evidence reading obligation');
+        for (const kind of ['source', 'change', 'artifact', 'check']) {
+          assert.equal(evaluateCompletion({ requirements: [{ id: 'r', kind }] }, {
+            requirements: [{ id: 'r', status: 'satisfied', reason: 'Claimed.', evidenceIds: [observation.id] }], claims: []
+          }, [observation]).status, 'incomplete', 'bookkeeping reads cannot prove substantive outcomes');
+        }
+      } else assert(observation.sourceText.reviewEvidenceRef, 'real stored execution output remains exact evidence');
+    }
+  });
 
   await check('a failed requested check cannot be replaced by an unrelated pass', async () => {
     const fixture = await completionFixture(['change', 'check']);
@@ -71,7 +93,7 @@ async function main() {
     fixture.runtime.completionContract = null; fixture.runtime.completionContractKey = '';
     let calls = 0;
     fixture.runtime.options.fetchImpl = async () => completionReply(++calls === 1 ? 'invalid JSON' : {
-      requirements: [{ id: 'r', kind: 'answer', description: 'Answer the request.', sourceField: 'actualUserRequest' }] });
+      documentReview: null, requirements: [{ id: 'r', kind: 'answer', description: 'Answer the request.', sourceField: 'actualUserRequest' }] });
     await fixture.runtime.prepareCompletionContract();
     const contract = await fixture.runtime.prepareCompletionContract();
     assert.equal(contract.status, 'reviewed');
@@ -123,6 +145,54 @@ async function main() {
     fs.writeFileSync(path.join(fixture.root, 'value.cjs'), 'module.exports = 3;\n');
     await passed.completionRecoveryInstructions(2, 'Complete.', 2);
     assert.equal(passed.completionEvidence.taskStatus, 'incomplete');
+  });
+  await check('unchanged pending review retains input identity across restart', async () => {
+    const fixture = await completionFixture(['execution']);
+    await fixture.run('terminal', { command: 'node -e "console.log(2 + 2)"' });
+    fixture.runtime.pendingCompletionCandidate = { finalText: 'Command completed.', taskKey: 'fixture',
+      workspaceFingerprint: fixture.runtime.completionWorkspaceFingerprint() };
+    assert(fixture.runtime.pendingCompletionCandidate.workspaceFingerprint);
+    const before = fixture.runtime.completionObservations('Command completed.');
+    const saved = fixture.runtime.continuationStateSnapshot();
+    const restore = (state = saved) => {
+      const resumed = new PrivateAgentRuntime(fixture.runtime.options);
+      resumed.buildRegistry(fixture.runtime.options);
+      resumed.restoreContinuationState(state);
+      return resumed;
+    };
+    const resumed = restore();
+    assert.deepEqual(resumed.completionObservations('Command completed.').observations, before.observations,
+      'restoring metadata must not invalidate a checkpoint when all observed workspace input is unchanged');
+    assert.equal(resumed.executionTracker.revision, saved.workspaceRevision);
+    fs.writeFileSync(path.join(fixture.root, 'external-note.md'), 'A newly added, previously untracked file.');
+    assert(restore().executionTracker.revision > saved.workspaceRevision, 'an external addition must invalidate the workspace version');
+    fs.unlinkSync(path.join(fixture.root, 'external-note.md'));
+    assert(restore({ ...saved, pendingCompletionCandidate: { ...saved.pendingCompletionCandidate, workspaceFingerprint: '' } })
+      .executionTracker.revision > saved.workspaceRevision, 'legacy or partial observations cannot prove freshness');
+    fs.writeFileSync(path.join(fixture.root, 'unhashed.bin'), Buffer.alloc(4 * 1024 * 1024 + 1));
+    assert.equal(fixture.runtime.completionWorkspaceFingerprint(), '', 'a skipped large file cannot certify an unchanged workspace');
+  });
+  await check('enrichment review keeps originals and final text while archiving intermediate drafts', async () => {
+    const fixture = await completionFixture(['source'], { files: { 'source.md': 'Reference condition and exception.', 'report.md': 'Existing OWNER paragraph.' } });
+    fixture.runtime.completionContract.documentReview = { mode: 'enrich', sourcePaths: ['source.md'], baselinePaths: ['report.md'], resultPaths: ['report.md'] };
+    fixture.runtime.documentOriginalIds = await fixture.runtime.captureDocumentPaths(['source.md', 'report.md'], 'original');
+    await fixture.run('read_file', { path: 'source.md' });
+    await fixture.run('read_file', { path: 'report.md' });
+    await fixture.run('write_file', { path: 'report.md', content: 'Existing OWNER paragraph. Partial draft.' });
+    await fixture.run('read_file', { path: 'report.md' });
+    const intermediate = fixture.runtime.workLedger.evidence.at(-1).sourceId;
+    await fixture.run('write_file', { path: 'report.md', content: 'Existing OWNER paragraph. Reference condition and exception.' });
+    await fixture.run('read_file', { path: 'report.md' });
+    const observations = fixture.runtime.completionObservations('Complete.').observations.filter(row => row.kind === 'source');
+    assert.equal(observations.length, 3);
+    assert(fixture.runtime.documentOriginalIds.every(id => observations.some(row => row.sourceId === id)));
+    assert(observations.some(row => row.current && row.sourceText.includes('Reference condition and exception.')));
+    assert(!observations.some(row => row.sourceId === intermediate));
+    assert(fixture.runtime.workLedger.evidence.some(row => row.sourceId === intermediate), 'raw read history must remain intact');
+    assert(fixture.runtime.sourceEvidence.get(intermediate).text.includes('Partial draft.'));
+    fixture.runtime.completionContract.documentReview = null;
+    assert(fixture.runtime.completionObservations('Complete.').observations.some(row => row.sourceId === intermediate),
+      'generic investigation must retain historical source evidence');
   });
   await check('already satisfied code uses fresh source evidence without gratuitous edits', async () => {
     const fixture = await completionFixture([{ kind: 'change', path: 'value.cjs' }], {

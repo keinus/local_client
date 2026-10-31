@@ -29,7 +29,7 @@ const ADMIN_SETTING_FIELDS = Object.freeze([
   field('adminRagEnabledDefault', 'retrieval', 'RAG 기본 사용', ['검색', '근거']),
   field('adminRagMcpSearchEnabled', 'retrieval', 'MCP 데이터 근거 사용', ['검색', '근거']),
   field('adminDocTopKDefault', 'retrieval', 'Top-K', ['문서', '개수']),
-  field('adminContextWindowTokens', 'retrieval', '컨텍스트 윈도우', ['token', '토큰', '전체', '입력', '출력', '자동', '모델', 'budget', '문맥']),
+  field('adminContextWindowTokens', 'ai-connection', '컨텍스트 윈도우', ['context window', 'token', '토큰', '전체', '입력', '출력', '자동', '모델', 'budget', '문맥']),
   field('adminContextDocsMaxChars', 'retrieval', '근거 context', ['budget', '문맥']),
   field('adminUpstreamMaxBytes', 'retrieval', 'Upstream JSON budget', ['bytes', '응답']),
   field('adminReversePacking', 'retrieval', 'Reverse Packing', ['순서', '배치']),

@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 
 const { buildToolRequest } = require('../src/agentic/openAiToolClient');
 const { summarizeChunk } = require('../src/agentic/runtime/llmContextCompactor');
+const { historyCheckpoint } = require('./fixtures/agentic-history');
 const { chatJson } = require('../src/llmClient');
 const { __test: providerTest } = require('../src/providerServer');
 
@@ -13,7 +14,7 @@ function createSummaryStreamResponse(): Response {
       object: 'chat.completion.chunk',
       created: 1,
       model: 'gpt-4o',
-      choices: [{ index: 0, delta: { content: 'summary' }, finish_reason: null }],
+      choices: [{ index: 0, delta: { content: historyCheckpoint('summary') }, finish_reason: null }],
     },
     {
       id: 'chatcmpl-summary',
@@ -71,7 +72,7 @@ async function main(): Promise<void> {
     return createSummaryStreamResponse();
   };
   const summary = await summarizeChunk('dataset observations', { runtime, fetchImpl });
-  assert.equal(summary, 'summary');
+  assert.equal(JSON.parse(summary).goal, 'summary');
   assert.equal(capturedBody?.stream, true, 'Agentic context compaction must stream upstream');
 
   let jsonBody: Record<string, unknown> | null = null;

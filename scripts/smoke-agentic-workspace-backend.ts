@@ -34,6 +34,8 @@ async function main() {
 
   const search = await backend.search({ query: 'sentinel', path: 'src', limit: 10 });
   assert(search.results.some((row) => row.path === 'src/note.txt'), 'backend search should find content');
+  const singleFileSearch = await backend.search({ query: 'sentinel', path: 'src/note.txt', limit: 10 });
+  assert(singleFileSearch.results.some(row => row.path === 'src/note.txt'), 'backend search should accept a file path');
   const executable = process.execPath;
   const executed = await backend.exec({ command: executable, args: ['-e', 'process.stdout.write(process.cwd())'], cwd: 'src' });
   assert(executed.ok === true && path.resolve(executed.stdout) === path.resolve(workspaceRoot, 'src'), 'backend exec cwd mismatch');

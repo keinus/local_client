@@ -89,6 +89,7 @@ async function main() {
   const workspaceRoot = path.join(tempRoot, 'repo');
   fs.mkdirSync(path.join(workspaceRoot, 'src'), { recursive: true });
   fs.writeFileSync(path.join(workspaceRoot, 'src', 'note.txt'), 'alpha file tool target\nsecond line context\nthird line context\n', 'utf8');
+  fs.writeFileSync(path.join(workspaceRoot, 'src', '구역.md'), '## 운영 구역 01\n첫 설명\n## 운영 구역 02\n둘째 설명\n## 운영 구역 03\n', 'utf8');
   fs.writeFileSync(path.join(workspaceRoot, 'src', 'large.txt'), Array.from({ length: 40 }, (_row, index) => `line-${index + 1}`).join('\n') + '\n', 'utf8');
   fs.writeFileSync(path.join(workspaceRoot, 'src', 'notebook.ipynb'), JSON.stringify({
     cells: [
@@ -144,6 +145,15 @@ async function main() {
   const search = await registry.execute('search_files', { query: 'file tool', glob: 'src/*.txt', contextLines: 1, limit: 5 });
   assert(search.results.some((row) => row.path === 'src/note.txt'), 'search_files should find workspace file');
   assert(search.results[0].line >= 1, 'search_files should include line numbers');
+  const singleFileSearch = await registry.execute('search_files', { query: 'file tool', path: 'src/note.txt', limit: 5 });
+  assert(singleFileSearch.results.some(row => row.path === 'src/note.txt' && row.line === 1), 'search_files must search a file path, not treat it as a directory');
+  const firstMatches = await registry.execute('search_files', { query: '## 운영 구역', path: 'src/구역.md', context: 1, limit: 2 });
+  assert(firstMatches.results.length === 2 && firstMatches.results[1].line === 3 && firstMatches.results[1].snippet.includes('둘째 설명'), 'single-file search must return each matching line with context');
+  assert(firstMatches.truncated && firstMatches.nextOffset === 2, 'single-file search must expose the next match page');
+  const lastMatches = await registry.execute('search_files', { query: '## 운영 구역', path: 'src/구역.md', offset: firstMatches.nextOffset, limit: 2 });
+  assert(lastMatches.results.length === 1 && lastMatches.results[0].line === 5 && !lastMatches.truncated && lastMatches.nextOffset === null, 'match paging must not duplicate or omit lines');
+  const excludedFile = await registry.execute('search_files', { query: '운영', path: 'src/구역.md', glob: '*.txt' });
+  assert(!excludedFile.results.length, 'single-file search must respect a nonmatching glob');
   const patternOnlySearch = await executeToolCalls(registry, [
     { id: 'call_pattern_search', name: 'search_files', arguments: { pattern: 'file tool', fileGlob: 'src/*.txt', context_lines: 1, limit: 5 } }
   ], { dataRoot });

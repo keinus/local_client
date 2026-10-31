@@ -28,7 +28,9 @@ function loadedModelContext(payload: any, model: string) {
     if (lengths.some((length) => !Number.isSafeInteger(length) || length <= 0)) continue;
     // A model key can address multiple loaded instances. Use their safe common
     // capacity; max_context_length is only the model's theoretical maximum.
-    return { contextWindowTokens: Math.min(...lengths), instanceIds: selected.map((instance) => instance.id) };
+    return { contextWindowTokens: Math.min(...lengths), instanceIds: selected.map((instance) => instance.id),
+      reasoningOptions: Array.isArray(row.capabilities?.reasoning?.allowed_options)
+        ? row.capabilities.reasoning.allowed_options.filter(value => ['off', 'on', 'low', 'medium', 'high'].includes(value)) : [] };
   }
   return null;
 }

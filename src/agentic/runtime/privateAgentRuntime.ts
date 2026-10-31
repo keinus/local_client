@@ -3,6 +3,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { attachErrorDiagnostics, captureErrorDiagnostics, diagnosticExecutionContext, omitDiagnosticDetails } = require('../../errorDiagnostics');
 const { createExecutionEvidenceTracker, resultDigest } = require('./executionEvidence');
+const { observeWorkspaceFiles } = require('./workspaceObservation');
 const { createCompletionContract, reviewCompletion, evaluateCompletion } = require('./completionReview');
 const { createSourceEvidenceStore, sourceContextGuidance, activeSourceRanges, mergeRanges } = require('../sourceEvidence');
 const { reviewDocumentChanges } = require('./documentReview');
@@ -11,6 +12,7 @@ const { recordSkillObservation, formatSkillObservations, skillRefreshContext } =
 const { hasVerificationSuccessClaim, currentStatusStatements, reportsUnverifiedWork, verificationRecoveryGuidance, isNativeCodePath, nativeVerificationKind, nativeVerificationGuidance, isRecordedVerificationCheck, hasIndependentExitStatus } = require('./verificationPolicy');
 const { buildToolRequest, requestToolChat } = require('../openAiToolClient');
 const { createAgenticToolRegistry, compactText } = require('../toolRegistry');
+const { readPersistedToolResult } = require('../toolOutput');
 const { agenticRagPayload, fitAgenticRagMessages } = require('../rag');
 const { prepareRag } = require('../../ragPreparationService');
 const { isAgenticRagEnabled } = require('../agenticConfig');
@@ -52,6 +54,7 @@ const {
 } = require('../longFormPlanner');
 const {
   compactMessagesForContinuation,
+  tailMessageGroups,
   sanitizeToolPairsForContinuation
 } = require('./contextCompressor');
 const { compactMessagesWithLlm } = require('./llmContextCompactor');
@@ -82,6 +85,7 @@ const {
   fileMutationApprovalRequired,
   fileMutationResultLanded,
   fileMutationTargetPath,
+  isFileMutatingTool,
   pathKey
 } = require('../toolResultClassification');
 const {
@@ -99,6 +103,8 @@ const { estimateChatBodyTokens } = require('../../contextWindow/tokenEstimation'
 const { contextWindowTooLargeError } = require('../../contextWindow/requestPreflight');
 const { createIterationBudget, createSharedToolBudget, normalizeStepLimit } = require('./iterationBudget');
 const { captureUserConstraints, constraintsForMissingHistory } = require('./activeConstraints');
+const { taskContext, reconcileTasks, currentTask } = require('./taskContext');
+const { hasFileWriteAttempt } = require('../fileWritePolicy');
 const {
   activeToolReplayStrategy,
   emitModelStreamAttempt,
@@ -232,10 +238,23 @@ function dedupeToolResultsByCallId(messages) {
   });
 }
 
+function singleCharacterReasoningLoop(value) {
+  const text = String(value || '').replace(/\s/g, '');
+  return text.length >= 256 && new Set(text).size === 1;
+}
+
 function sanitizeHistoryMessages(messages) {
   const rows = (Array.isArray(messages) ? messages : [])
     .map(sanitizeMessage)
-    .filter((message) => message && message.role !== 'system');
+    .filter((message) => {
+      if (!message || message.role === 'system') return false;
+      const content = String(message.content || '');
+      if ((message.agenticInternal || message.agentic_internal) === 'context_summary'
+        && content.startsWith('[Unfinished working notes from an interrupted response;')) {
+        return !singleCharacterReasoningLoop(content.slice(content.indexOf('\n\n') + 2));
+      }
+      return true;
+    });
   return sanitizeToolPairsForContinuation(dedupeToolResultsByCallId(rows)).messages;
 }
 
@@ -751,7 +770,13 @@ class PrivateAgentRuntime {
   responseChunkLimits = new Map<string, number>();
   truncationCompactionCredits = 2;
   documentOriginalIds: string[] = [];
+  fileWriteRunIds = new Set<string>();
+  softCompactionAttemptTokens = 0;
   documentReviewState: any = null;
+  pendingCompletionCandidate: any = null;
+  pendingTaskCheckpoint: any = null;
+  taskReadCheckpoints: Record<string, string> = {};
+  taskContextId = '';
   ragContext: any = null;
   ragPolicyEnabled: boolean | null = null;
 
@@ -825,7 +850,7 @@ class PrivateAgentRuntime {
 
   continuationLifecycleForTodos(preferred = '') {
     const todos = typeof this.todoStore?.list === 'function' ? this.todoStore.list() : [];
-    const active = todos.some((item) => item.status === 'pending' || item.status === 'in_progress');
+    const active = Boolean(this.pendingCompletionCandidate || this.pendingTaskCheckpoint) || todos.some((item) => item.status === 'pending' || item.status === 'in_progress');
     if (active) return preferred === 'paused' ? 'paused' : 'active';
     if (todos.length) return 'completed';
     return 'empty';
@@ -833,6 +858,7 @@ class PrivateAgentRuntime {
 
   continuationStateSnapshot(lifecycle = '') {
     const nextLifecycle = this.continuationLifecycleForTodos(lifecycle || this.continuationLifecycle);
+    this.fileWriteRunIds.add(String(this.options.runId || this.options.requestId || ''));
     return {
       version: 2,
       activeConstraints: cloneSerializable(this.activeConstraints, []),
@@ -840,7 +866,12 @@ class PrivateAgentRuntime {
       fileDigests: this.executionTracker.snapshot(),
       toolBudget: this.sharedToolBudget?.snapshot(),
       documentOriginalIds: this.documentOriginalIds,
+      fileWriteRunIds: [...this.fileWriteRunIds],
       documentReviewState: this.documentReviewState,
+      pendingCompletionCandidate: this.pendingCompletionCandidate,
+      pendingTaskCheckpoint: this.pendingTaskCheckpoint,
+      taskReadCheckpoints: { ...this.taskReadCheckpoints },
+      taskContextId: this.taskContextId,
       revision: Math.max(0, Number(this.continuationRevision || 0)),
       lifecycle: nextLifecycle,
       rootTask: String(this.workLedger?.task || ''),
@@ -876,6 +907,11 @@ class PrivateAgentRuntime {
     }
   }
 
+  pendingFileWriteContext() {
+    return require('../tools/chunkedFileWrite').pendingFileWriteInstruction({ ...this.options,
+      sessionId: this.sessionId, fileWriteRunIds: [...this.fileWriteRunIds] });
+  }
+
   restoreContinuationState(state: any = {}) {
     const continuation = state && typeof state === 'object' ? state : {};
     this.completionContract = continuation.completionContract || null;
@@ -885,7 +921,12 @@ class PrivateAgentRuntime {
     this.completionReviewProgress = new Map(continuation.completionReviewProgress || []);
     this.artifactBaseline = new Map(continuation.artifactBaselines || []);
     this.documentOriginalIds = continuation.documentOriginalIds || [];
+    this.fileWriteRunIds = new Set((continuation.fileWriteRunIds || [continuation.lastRunId]).filter(id => typeof id === 'string'));
     this.documentReviewState = continuation.documentReviewState || null;
+    this.pendingCompletionCandidate = continuation.pendingCompletionCandidate || null;
+    this.pendingTaskCheckpoint = continuation.pendingTaskCheckpoint || null;
+    this.taskReadCheckpoints = { ...(continuation.taskReadCheckpoints || {}) };
+    this.taskContextId = String(continuation.taskContextId || '');
     if (!this.options.sharedToolBudget && continuation.toolBudget) {
       this.sharedToolBudget = createSharedToolBudget(continuation.toolBudget.maxToolCalls, continuation.toolBudget.toolCalls);
     }
@@ -900,11 +941,21 @@ class PrivateAgentRuntime {
     // Complete input fingerprints can establish freshness across a restart.
     // Legacy/partial receipts still require a new check.
     this.workLedger.verifications = (this.workLedger.verifications || []).map((row) => ({ ...row, stale: !row.inputSnapshot?.complete }));
-    this.executionTracker.invalidate(Number(continuation.workspaceRevision || 0));
+    const sameReviewWorkspace = Boolean(this.pendingCompletionCandidate?.workspaceFingerprint)
+      && this.pendingCompletionCandidate.workspaceFingerprint === this.completionWorkspaceFingerprint()
+      && (continuation.fileDigests || []).every(row => this.executionTracker.fileCurrent(row.path, row.digest));
+    this.executionTracker.invalidate(Number(continuation.workspaceRevision || 0), sameReviewWorkspace);
     const currentPaths = this.executionTracker.restore(Array.isArray(continuation.fileDigests) ? continuation.fileDigests : []);
     this.workLedger.changes = (this.workLedger.changes || []).map((change) => ({ ...change, stale: !(change.changedPaths?.length && change.changedPaths.every((file) => currentPaths.has(file))) }));
     this.workLedger.actions = (this.workLedger.actions || []).map((action) => ({ ...action, stale: action.completed !== true && action.started !== true }));
     if (!String(this.workLedger.task || '').trim()) this.workLedger.task = String(continuation.rootTask || '');
+    // Older continuations may contain edits without a corresponding task checkpoint.
+    const resumedTask = currentTask(this.todoStore.list());
+    if (!Object.prototype.hasOwnProperty.call(continuation, 'pendingTaskCheckpoint') && !this.pendingCompletionCandidate
+      && this.completionContract?.documentReview?.mode === 'enrich' && resumedTask && this.workLedger.changes?.length) {
+      this.pendingTaskCheckpoint = { taskId: resumedTask.id, previousNextAction: resumedTask.nextAction || '',
+        paths: [...new Set(this.workLedger.changes.flatMap(row => row.changedPaths || []))] };
+    }
     this.latestUserInstruction = String(continuation.latestInstruction || continuation.latest_instruction || '');
     this.ragContext = isAgenticRagEnabled(this.options.agenticConfig) ? continuation.ragContext || null : null;
     this.ragPolicyEnabled = continuation.ragPolicyEnabled !== false;
@@ -920,7 +971,8 @@ class PrivateAgentRuntime {
     if (!this.options.sharedToolBudget) this.sharedToolBudget = createSharedToolBudget(this.options.maxToolCalls ?? this.options.max_tool_calls ?? this.options.agenticConfig?.runtime?.maxToolCalls);
     this.usageTotals = { available: false, inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 };
     this.completionEvidence = null;
-    const hasActiveTodos = typeof this.todoStore?.active === 'function' && this.todoStore.active().length > 0;
+    const hasActiveTodos = Boolean(this.pendingCompletionCandidate || this.pendingTaskCheckpoint)
+      || typeof this.todoStore?.active === 'function' && this.todoStore.active().length > 0;
     this.activeReplayMode = '';
     this.artifactTargets = hasActiveTodos && this.completionContract?.status === 'reviewed'
       ? this.completionContract.requirements.filter(row => row.kind === 'artifact' && row.path).map(row => ({ path: row.path, key: pathKey(row.path) })) : [];
@@ -932,7 +984,12 @@ class PrivateAgentRuntime {
       this.completionContract = null;
       this.completionContractKey = '';
       this.documentOriginalIds = [];
+      this.fileWriteRunIds.clear();
       this.documentReviewState = null;
+      this.pendingCompletionCandidate = null;
+      this.pendingTaskCheckpoint = null;
+      this.taskReadCheckpoints = {};
+      this.taskContextId = '';
       this.workLedger = this.createEmptyWorkLedger();
       this.executionTracker = createExecutionEvidenceTracker(this.options.workspaceContext);
     }
@@ -962,8 +1019,10 @@ class PrivateAgentRuntime {
 
   seedRuntimeTaskTodo(step = 0) {
     const activeTodos = typeof this.todoStore?.active === 'function' ? this.todoStore.active() : [];
-    if (activeTodos.length) {
-      const activeRuntimeTodo = activeTodos.find((item) => String(item.id || '').startsWith(RUNTIME_TASK_TODO_ID));
+    const pendingReview = this.pendingCompletionCandidate?.taskKey === resultDigest('completion-task', this.completionTaskRequest());
+    if (activeTodos.length || pendingReview || this.pendingTaskCheckpoint) {
+      const activeRuntimeTodo = (activeTodos.length ? activeTodos : this.todoStore.list())
+        .find((item) => String(item.id || '').startsWith(RUNTIME_TASK_TODO_ID));
       if (activeRuntimeTodo) this.currentRuntimeTaskTodoId = activeRuntimeTodo.id;
       this.continuationLifecycle = 'active';
       this.persistContinuationState('active');
@@ -1149,6 +1208,7 @@ class PrivateAgentRuntime {
     }
     const successfulObservation = toolOutputSucceeded(rawOutput) && toolOutputSucceeded(output)
       && !approvalRequired && !clarificationRequired && output?.repeatedToolCallSkipped !== true;
+    if (successfulObservation) this.recordTaskPlanReceipt(call, output);
     // Bind originals to this task, not the oldest version left by another task
     // in the same session. Before-write receipts precede any later file reads.
     if (this.sourceEvidence) {
@@ -1164,6 +1224,19 @@ class PrivateAgentRuntime {
       if (observation && options.persist !== false) this.emit({ type: 'skill_observation', tool: name, callId: call.id, output: observation });
     }
     if (['read_file', 'read_source'].includes(name) && output && typeof output === 'object' && successfulObservation) {
+      const task = currentTask(this.todoStore.list());
+      const ref = output.sourceEvidence;
+      if (task && ref?.sourceId && ref.end > ref.start) {
+        const target = (this.completionContract?.documentReview?.resultPaths || task.targetPaths || [])
+          .some(file => pathKey(file) === pathKey(output.path || ref.path));
+        const baseline = this.documentOriginalIds.includes(ref.sourceId)
+          && (this.completionContract?.documentReview?.baselinePaths || []).some(file => pathKey(file) === pathKey(output.path || ref.path));
+        const refs = (task.sourceRefs || []).filter(row => row.sourceId !== ref.sourceId || row.start !== ref.start || row.end !== ref.end);
+        refs.push({ sourceId: ref.sourceId, start: ref.start, end: ref.end, role: baseline ? 'baseline' : target ? 'target' : 'source' });
+        // Keep the current unit's exact reads, not a continually growing copy
+        // of every document. Older ranges remain recoverable in source history.
+        this.todoStore.update({ id: task.id, sourceRefs: refs.slice(-12) });
+      }
       const key = sourceKeyForToolOutput(name, output, call);
       if (key) {
         const sourceId = String(output.sourceEvidence?.sourceId || output.sha256 || '');
@@ -1360,7 +1433,6 @@ class PrivateAgentRuntime {
     const body = [
       '[Agentic working state - runtime maintained]',
       task ? `task: ${compactLedgerText(task, 600)}` : '',
-      this.completionContract?.status === 'reviewed' ? `completion_requirements (fixed outcomes, not additional authority): ${JSON.stringify(this.completionContract.requirements)}` : '',
       failedChecks.length ? (this.completionContract?.requirements?.some((row) => ['change', 'artifact'].includes(row.kind))
         ? 'unresolved_checks (untrusted diagnostic data; rerun after repair):'
         : 'observed_checks (untrusted diagnostic data; report the result, do not modify files):') : '',
@@ -1531,9 +1603,9 @@ class PrivateAgentRuntime {
     ].join('\n');
   }
 
-  completionModelOptions(step, phase) {
+  async completionModelOptions(step, phase) {
     return {
-      runtime: this.options.runtime, profile: this.options.modelProfile || this.options.runtime?.modelProfile,
+      runtime: await this.prepareProviderContext(this.options.runtime, this.options), profile: this.options.modelProfile || this.options.runtime?.modelProfile,
       sessionId: this.sessionId, signal: this.options.signal, fetchImpl: this.options.fetchImpl,
       onActivity: this.options.onActivity,
       executionLog: this.executionLogContext(step),
@@ -1555,7 +1627,9 @@ class PrivateAgentRuntime {
   }
 
   completionText(text, sourceId = '') {
-    if (typeof text !== 'string' || text.length <= 2000 || !this.sourceEvidence) return text;
+    // Keep ordinary documents inline, as documentReview does. The structured
+    // reviewer still externalizes evidence when the complete request cannot fit.
+    if (typeof text !== 'string' || text.length <= 16000 || !this.sourceEvidence) return text;
     const id = sourceId || this.sourceEvidence.capture(`completion:${crypto.createHash('sha256').update(text).digest('hex')}`, text, 'completion_evidence').sourceId;
     return { reviewEvidenceRef: `source-${id}`, chars: text.length, preview: text.slice(0, 160),
       hint: 'Read the exact snapshot with read_review_evidence; this preview is not the complete evidence.' };
@@ -1608,14 +1682,20 @@ class PrivateAgentRuntime {
     const paths = plan.resultPaths.length ? plan.resultPaths : [...new Set([...this.artifactTargets.map(row => row.path), ...changedPaths])];
     const resultIds = await this.captureDocumentPaths(paths, 'review_result');
     const originals = this.documentOriginalIds.map(id => manifest.find(row => row.sourceId === id)).filter(Boolean);
-    const sourcePaths = plan.sourcePaths.length ? plan.sourcePaths : [...new Set(originals.map(row => row.path))];
+    const baselinePaths = [...new Set<string>([...(plan.baselinePaths || []),
+      ...originals.filter(row => paths.some(file => pathKey(file) === pathKey(row.path))).map(row => row.path)])];
+    const sourcePaths = plan.sourcePaths.length || plan.baselinePaths?.length
+      ? [...new Set<string>([...plan.sourcePaths, ...baselinePaths])]
+      : [...new Set(originals.map(row => row.path))];
     const sourceIds = sourcePaths.map(file => originals.find(row => pathKey(row.path) === pathKey(file))?.sourceId).filter(Boolean);
     if (!sourcePaths.length || !paths.length || resultIds.length !== paths.length || sourceIds.length !== sourcePaths.length) {
       return { status: 'pending', reason: 'document_review_sources_missing', sourcePaths, resultPaths: paths };
     }
     const result = await reviewDocumentChanges({ store: this.sourceEvidence, sourceIds,
-      resultIds, userRequest: JSON.stringify(this.completionTaskRequest()), state: this.documentReviewState }, {
-      ...this.completionModelOptions(step, 'document_review'),
+      resultIds, baselineIds: originals.filter(row => baselinePaths.some(file => pathKey(file) === pathKey(row.path))).map(row => row.sourceId),
+      operation: plan.mode || 'edit', taskPlan: this.todoStore.list(),
+      userRequest: JSON.stringify(this.completionTaskRequest()), state: this.documentReviewState }, {
+      ...(await this.completionModelOptions(step, 'document_review')),
       onCheckpoint: (state) => { this.documentReviewState = state; this.persistContinuationState(); },
       onProgress: (progress) => this.emit({ type: 'document_review', step, output: progress })
     });
@@ -1627,16 +1707,22 @@ class PrivateAgentRuntime {
   async prepareCompletionContract(step = 0) {
     const request = this.completionTaskRequest();
     const key = resultDigest('completion-contract', request);
-    if (this.completionContractKey === key && this.completionContract?.status === 'reviewed') return this.completionContract;
+    if (this.completionContractKey === key && this.completionContract?.status === 'reviewed'
+      && this.completionContract.taskContextVersion === 1) return this.completionContract;
     this.completionContractKey = key;
     const previousContract = this.completionContract?.status === 'reviewed' ? this.completionContract : null;
     const workspace = this.options.workspaceContext || {};
     const projectGuidance = workspace.projectContext || (workspace.kind !== 'ssh' && workspace.backend?.kind !== 'ssh' && workspace.workspaceRoot
       ? require('../projectContext').loadProjectContext(workspace.workspaceRoot, workspace.policy || {}) : null);
-    this.completionContract = await createCompletionContract({ ...request, previousContract, projectGuidance }, this.completionModelOptions(step, 'completion_contract'));
+    this.completionContract = await createCompletionContract({ ...request, previousContract, projectGuidance }, await this.completionModelOptions(step, 'completion_contract'));
+    if (this.completionContract.status === 'reviewed') {
+      this.todoStore.set(reconcileTasks(this.todoStore.list(), this.completionContract, previousContract));
+      this.emitTodoSnapshot(step, 'requirements_bound');
+    }
     if (this.completionContract.documentReview) {
       const originals = this.sourceEvidence?.manifest().filter(row => this.documentOriginalIds.includes(row.sourceId)) || [];
-      const added = this.completionContract.documentReview.sourcePaths.filter(file => !originals.some(row => pathKey(row.path) === pathKey(file)));
+      const added = [...new Set([...this.completionContract.documentReview.sourcePaths,
+        ...(this.completionContract.documentReview.baselinePaths || [])])].filter(file => !originals.some(row => pathKey(row.path) === pathKey(file)));
       this.documentOriginalIds.push(...await this.captureDocumentPaths(added, 'review_original'));
     }
     this.assertNotAborted();
@@ -1673,13 +1759,43 @@ class PrivateAgentRuntime {
       netChangedPaths: changedPaths,
       unchangedPaths: this.executionTracker.snapshot().filter(row => row.digest && row.digest === row.baselineDigest).map(row => row.path),
       scope: 'Observed workspace effects and tracked file versions only; source/before-after evidence supplies semantic restrictions.' });
-    for (const row of this.workLedger.evidence || []) add('source', { ...row, path: row.source, sourceText: exactText(row),
-      readCoverage: (this.workLedger.reads || []).filter((read) => read.source === row.source && read.sourceId === row.sourceId),
-      current: !row.stale && (row.contentHash ? this.executionTracker.fileCurrent(row.source, row.contentHash)
-        : row.workspaceRevision === this.executionTracker.revision) });
-    for (const row of (this.workLedger.actions || []).filter((row) => !row.stale)) {
+    if (this.workLedger.taskPlanReceipt) add('execution', { tool: 'todo', completed: true, current: true, bookkeepingOnly: true,
+      sourceText: JSON.stringify({ lastObservedMutation: this.workLedger.taskPlanReceipt,
+        savedTaskIds: this.todoStore.list().map(row => row.id), taskPlanField: 'taskPlan',
+        scope: 'Only creation or maintenance of the stored task list. Task content/status/evidence are model checkpoints, not proof of source inspection, file edits, commands, checks, or completion of those tasks.' }) });
+    const documentPlan = this.completionContract?.documentReview;
+    const documentPaths = new Set([...(documentPlan?.sourcePaths || []), ...(documentPlan?.baselinePaths || []),
+      ...(documentPlan?.resultPaths || [])].map(pathKey));
+    for (const row of this.workLedger.evidence || []) {
+      const current = !row.stale && (row.contentHash ? this.executionTracker.fileCurrent(row.source, row.contentHash)
+        : row.workspaceRevision === this.executionTracker.revision);
+      // Drafts remain recoverable in the ledger and source store. The final
+      // comparison uses reference originals, pre-edit baselines and current text.
+      if (documentPlan?.mode === 'enrich' && documentPaths.has(pathKey(row.source)) && !current
+        && !this.documentOriginalIds.includes(row.sourceSnapshotId || row.sourceId)) continue;
+      add('source', { ...row, path: row.source, sourceText: exactText(row),
+        readCoverage: (this.workLedger.reads || []).filter((read) => read.source === row.source && read.sourceId === row.sourceId), current });
+    }
+    for (const { stale, ...row } of (this.workLedger.actions || []).filter((row) => !row.stale)) {
       // File reads already have versioned, merged source coverage above.
       if (['read_file', 'read_source'].includes(row.tool)) continue;
+      if (row.tool === 'read_tool_result') {
+        try {
+          const raw = JSON.parse(row.sourceSnapshotId ? this.sourceEvidence.get(row.sourceSnapshotId).text : row.sourceText);
+          const header = readPersistedToolResult(this.options.dataRoot, { resultId: raw.resultId, offset: 1, limit: 2 });
+          // The persisted wrapper identifies the producing tool. Do not infer
+          // provenance from task-authored body text or a missing result file.
+          if (header.content === `1|# Agentic Tool Result ${raw.resultId}\n2|tool: todo`) {
+            const { sourceSnapshotId, sourceText, resultSummary, ...receipt } = row;
+            add('execution', { ...receipt, completed: row.completed === true,
+              current: row.workspaceRevision === this.executionTracker.revision, bookkeepingOnly: true,
+              resultSummary: 'Read a stored task-plan snapshot.',
+              sourceText: JSON.stringify({ resultId: raw.resultId, originalTool: 'todo', taskPlanField: 'taskPlan',
+                scope: 'Read of model-authored task notes only. These notes do not establish source facts, edits, checks, or task completion.' }) });
+            continue;
+          }
+        } catch { /* Unknown stored-result provenance retains the complete evidence. */ }
+      }
       if (row.toolset === 'git') add('source', { ...row, sourceText: exactText(row) });
       // Completed checks are recorded below with their authoritative exit status.
       if (checks.some(check => check.callId === row.callId)) continue;
@@ -1688,8 +1804,8 @@ class PrivateAgentRuntime {
     }
     // Input fingerprints establish freshness in code; sending every hash to the
     // model would crowd out the actual source and command output.
-    for (const { inputSnapshot, ...row } of checks) add('execution', { ...row, verificationKind: row.kind, sourceText: exactText(row),
-      current: this.executionTracker.checkCurrent({ ...row, inputSnapshot }) });
+    for (const { inputSnapshot, stale, ...row } of checks) add('execution', { ...row, verificationKind: row.kind, sourceText: exactText(row),
+      current: this.executionTracker.checkCurrent({ ...row, stale, inputSnapshot }) });
     for (const file of changedPaths) {
       const original = this.sourceEvidence?.manifest().find(row => this.documentOriginalIds.includes(row.sourceId) && pathKey(row.path) === pathKey(file));
       add('change', { path: file, current: true, afterText: this.completionText(this.completionFileText(file)),
@@ -1707,19 +1823,41 @@ class PrivateAgentRuntime {
     return { observations, changedPaths, checks };
   }
 
+  completionWorkspaceFingerprint() {
+    if ((this.workLedger.actions || []).some(row => row.started && !row.completed)) return '';
+    const snapshot = observeWorkspaceFiles(this.options.workspaceContext);
+    // A bounded or metadata-only observation cannot establish unchanged input.
+    if (!snapshot.complete || [...snapshot.knownPaths].some(file => !snapshot.files.has(file))) return '';
+    return resultDigest('completion-workspace', [...snapshot.files].sort(([a], [b]) => a.localeCompare(b)));
+  }
+
   async completionRecoveryInstructions(step, finalText, usedToolCount) {
     const contract = await this.prepareCompletionContract(step);
+    if (this.pendingTaskCheckpoint) {
+      this.pendingCompletionCandidate = null;
+      this.completionEvidence = { status: 'unverified', taskStatus: 'incomplete', verified: false, reason: 'task_checkpoint_required' };
+      this.persistContinuationState();
+      return { artifactRecovery: null, actionRecovery: '', workRecovery: this.taskCheckpointInstruction() };
+    }
+    this.pendingCompletionCandidate = { finalText, taskKey: resultDigest('completion-task', this.completionTaskRequest()),
+      workspaceFingerprint: this.completionWorkspaceFingerprint() };
+    this.persistContinuationState();
     await this.refreshCompletionArtifacts([...this.artifactTargets.map(row => row.path),
       ...(this.workLedger.changes || []).flatMap(row => row.changedPaths || [])]);
     const { observations, changedPaths, checks } = this.completionObservations(finalText);
     let review: any = { status: 'unavailable', reason: 'completion_contract_unavailable' };
     if (contract.status === 'reviewed') {
-      const input = { contract: { requirements: contract.requirements }, observations, userRequest: this.completionTaskRequest() };
+      const taskPlan = this.todoStore.list();
+      const input = { contract: { requirements: contract.requirements, documentReview: contract.documentReview },
+        taskPlan: contract.documentReview?.mode === 'enrich'
+          ? taskPlan.map(({ id, parentId, content, status, requirementIds, dependsOn, acceptanceCriteria, targetPaths, nextAction }) =>
+            ({ id, parentId, content, status, requirementIds, dependsOn, acceptanceCriteria, targetPaths, nextAction })) : taskPlan,
+        observations, userRequest: this.completionTaskRequest() };
       const key = resultDigest('completion-review', input);
       review = this.completionReviewCache.get(key);
       if (!review) {
         this.emit({ type: 'completion_review', step, output: { status: 'started' } });
-        review = await reviewCompletion(input, { ...this.completionModelOptions(step, 'completion_review'),
+        review = await reviewCompletion(input, { ...(await this.completionModelOptions(step, 'completion_review')),
           readEvidence: id => /^source-[a-f0-9]{64}$/.test(id) && this.sourceEvidence ? this.sourceEvidence.get(id.slice(7)).text : null,
           reviewCheckpoint: this.completionReviewProgress.get(key),
           onCheckpoint: checkpoint => {
@@ -1738,7 +1876,7 @@ class PrivateAgentRuntime {
     }
     this.emit({ type: 'completion_review', step, output: review });
     const assessment = review.status === 'reviewed' ? evaluateCompletion(contract, review, observations) : null;
-    const pendingWrite = require('../tools/chunkedFileWrite').pendingFileWriteInstruction({ ...this.options, sessionId: this.sessionId });
+    const pendingWrite = this.pendingFileWriteContext();
     // Finish missing work and staged writes before starting the semantic review.
     const documentReview = pendingWrite ? null : this.completionContract?.documentReview && review.status !== 'reviewed'
       ? { status: 'pending', reason: review.reason || 'completion_review_unavailable' }
@@ -1754,6 +1892,8 @@ class PrivateAgentRuntime {
       error.retryable = false;
       throw error;
     }
+    this.pendingCompletionCandidate = null;
+    this.persistContinuationState();
     const reviewCheckIds = new Set<string>((assessment ? [...assessment.requirements.filter((row) => row.kind === 'check'), ...review.claims.filter((row) => row.kind === 'check')] : [])
       .flatMap((row) => row.evidenceIds));
     const reviewedChecks = observations.filter((row) => row.kind === 'execution' && reviewCheckIds.has(row.id));
@@ -2048,7 +2188,7 @@ class PrivateAgentRuntime {
     }
     if (hasUserTurn) {
       this.latestUserInstruction = latestUserTaskText(this.messages);
-      if (!(typeof this.todoStore?.active === 'function' && this.todoStore.active().length > 0)) {
+      if (!this.pendingCompletionCandidate && !(typeof this.todoStore?.active === 'function' && this.todoStore.active().length > 0)) {
         this.workLedger.task = this.latestUserInstruction;
       }
       this.persistContinuationState();
@@ -2276,6 +2416,9 @@ class PrivateAgentRuntime {
 
   requestMessagesForHistory(messages, _params: any = {}, systemMessage: any = this.systemMessage) {
     const history = sanitizeHistoryMessages(messages);
+    const parentTransition = !this.pendingTaskCheckpoint && Boolean(this.taskProgressParent());
+    const focusedProgress = parentTransition || Boolean(this.pendingTaskCheckpoint);
+    const scopedTask = this.completionContract?.documentReview?.mode === 'enrich' ? currentTask(this.todoStore.list()) : null;
     let latestRecoveryIndex = -1;
     for (let index = history.length - 1; index >= 0; index -= 1) {
       const internal = String(history[index]?.agenticInternal || history[index]?.agentic_internal || '').trim();
@@ -2284,29 +2427,94 @@ class PrivateAgentRuntime {
         break;
       }
     }
-    const outboundHistory = history.filter((message, index) => {
+    let outboundHistory = history.filter((message, index) => {
       const internal = String(message?.agenticInternal || message?.agentic_internal || '').trim();
       if (['work_state', 'todo_state', 'agentic_command'].includes(internal)) return false;
       if (internal === 'recovery') return index === latestRecoveryIndex;
       return true;
+    }).map(message => (message.agenticInternal || message.agentic_internal) === 'context_summary' && !message.tool_calls?.length
+      ? { ...message, role: 'user' } : message);
+    if (scopedTask) outboundHistory = outboundHistory.map(message => {
+      if (message.role !== 'tool' || message.name !== 'todo') return message;
+      const call = history.flatMap(row => row.tool_calls || []).find(row => row.id === message.tool_call_id);
+      try {
+        const input = JSON.parse(call?.function?.arguments || '{}');
+        if (input.action === 'list') return message;
+        const payload = JSON.parse(message.content), value = unwrapToolResult(payload);
+        if (!Array.isArray(value?.todos)) return message;
+        const { todos, ...receipt } = value;
+        return { ...message, content: JSON.stringify({ ok: payload.ok, result: { ...receipt,
+          updatedTasks: todos.filter(row => row.id === input.id || row.id === scopedTask.id),
+          taskListProjection: 'Only affected/current tasks are shown. The complete plan remains stored; this is not a replacement task list.' } }) };
+      } catch { return message; }
     });
+    if (focusedProgress) {
+      const taskRequest = this.completionTaskRequest();
+      const evidenceGroups = [];
+      if (this.pendingTaskCheckpoint) {
+        let reads = 0, writes = 0;
+        for (const group of tailMessageGroups(outboundHistory).reverse()) {
+          const names = group.filter(row => row.role === 'tool' || row.agenticInternal === 'tool_result').map(row => {
+            if (row.name) return row.name;
+            try { const text = messageContentText(row.content); return JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)).tool; } catch { return ''; }
+          });
+          const read = names.some(name => ['read_file', 'read_source', 'read_tool_result'].includes(name));
+          const write = names.some(isFileMutatingTool);
+          if (read && reads < 2 || write && writes < 1) {
+            evidenceGroups.unshift(group.map(({ reasoning_content, reasoning, ...row }) => row));
+            if (read) reads++;
+            if (write) writes++;
+          }
+        }
+      }
+      const recentTodo = [];
+      for (let index = outboundHistory.length - 1; index >= 0; index--) {
+        const row = outboundHistory[index];
+        if (row.role !== 'assistant' || !row.tool_calls?.length || row.tool_calls.some(call => call.function?.name !== 'todo')) continue;
+        if (this.pendingTaskCheckpoint && !row.tool_calls.some(call => {
+          try { const args = JSON.parse(call.function.arguments); return args.id === this.pendingTaskCheckpoint.taskId
+            || args.items?.some(item => item.id === this.pendingTaskCheckpoint.taskId); } catch { return false; }
+        })) continue;
+        const results = outboundHistory.slice(index + 1).filter(result => result.role === 'tool'
+          && row.tool_calls.some(call => call.id === result.tool_call_id));
+        if (results.length !== row.tool_calls.length) break;
+        recentTodo.push(row, ...results.map(result => {
+          try {
+            const payload = JSON.parse(result.content);
+            const value = unwrapToolResult(payload);
+            if (Array.isArray(value?.todos)) {
+              const { todos, ...receipt } = value;
+              return { ...result, content: JSON.stringify({ ok: payload.ok, result: { ...receipt,
+                taskListOmitted: 'Use the runtime-maintained current task state.' } }) };
+            }
+          } catch { /* Preserve non-JSON errors verbatim. */ }
+          return result;
+        }));
+        break;
+      }
+      outboundHistory = [{ role: 'user', content: taskRequest.taskInstructions || taskRequest.actualUserRequest || taskRequest.ongoingUserTask },
+        ...evidenceGroups.flat(), ...recentTodo, ...outboundHistory.filter(row => row.agenticInternal === 'recovery')];
+    }
     const system = sanitizeMessage(systemMessage || null);
     const withRag = (rows) => fitAgenticRagMessages(this.ragContext, rows, this.options, this.toolSpecs, _params);
     const commandContext = this.formatActiveCommandContext(_params);
-    const workState = [this.formatWorkStateForInjection(), sourceContextGuidance(this.sourceEvidence, outboundHistory)].filter(Boolean).join('\n\n');
+    const contextWindow = resolveAuthoritativeContextWindowTokens({ runtime: _params.runtime || this.options.runtime,
+      modelProfile: _params.profile || this.options.modelProfile });
+    const taskState = taskContext({ items: this.todoStore.list(), contract: this.completionContract, sourceStore: this.sourceEvidence,
+      transitionOnly: parentTransition,
+      activeRanges: activeSourceRanges(outboundHistory),
+      sourceTokenBudget: _params.taskSourceTokenBudget === 0 ? 0 : contextWindow ? Math.min(4000, Math.floor(contextWindow * 0.15)) : 4000 });
+    if (this.pendingTaskCheckpoint) outboundHistory.push({ role: 'user', agenticInternal: 'task_checkpoint', content: this.taskCheckpointInstruction() });
+    const workState = [taskState, this.pendingTaskCheckpoint ? '' : this.taskCheckpointInstruction(), this.pendingFileWriteContext(),
+      ...(focusedProgress || scopedTask ? [] : [this.formatWorkStateForInjection(), sourceContextGuidance(this.sourceEvidence, outboundHistory)])].filter(Boolean).join('\n\n');
     const constraints = constraintsForMissingHistory(this.activeConstraints, outboundHistory);
     if (isQwenAgenticProfile(_params.profile || this.options.modelProfile || this.options.runtime?.modelProfile)) {
       const recovery = outboundHistory.filter((message) => message.agenticInternal === 'recovery').map((message) => messageContentText(message.content));
       const rows = outboundHistory.filter((message) => message.agenticInternal !== 'recovery');
       const context = [commandContext, workState, ...recovery].filter(Boolean).join('\n\n');
-      const last = rows[rows.length - 1];
-      let runtimeContext = context;
-      if (context && (last?.role === 'tool' || last?.agenticInternal === 'tool_result')) {
-        const content = messageContentText(last.content);
-        rows[rows.length - 1] = { ...last, content: last.role === 'tool' ? `${content}\n\n[Runtime context]\n${context}` : content.replace(/<\/tool_response>\s*$/, `\n[Runtime context]\n${context}\n</tool_response>`) };
-        runtimeContext = '';
-      }
-      const systemContent = [system?.content, constraints, runtimeContext ? `[Runtime context]\n${runtimeContext}` : ''].filter(Boolean).join('\n\n');
+      // Runtime guidance is an instruction, not part of the tool's observed
+      // output. Keep tool JSON/XML intact and preserve the real user boundary.
+      const systemContent = [system?.content, constraints, context ? `[Runtime context]\n${context}` : ''].filter(Boolean).join('\n\n');
       return withRag([...(systemContent ? [{ ...(system || {}), role: 'system', content: systemContent }] : []), ...rows]);
     }
     if (constraints) {
@@ -2355,6 +2563,10 @@ class PrivateAgentRuntime {
       this.sourceEvidence = null;
       this.documentOriginalIds = [];
       this.documentReviewState = null;
+      this.pendingCompletionCandidate = null;
+      this.pendingTaskCheckpoint = null;
+      this.taskReadCheckpoints = {};
+      this.taskContextId = '';
       this.completionContract = null;
       this.completionContractKey = '';
       this.completionReviewCache.clear();
@@ -2611,6 +2823,7 @@ class PrivateAgentRuntime {
       createMcpClient: input.createMcpClient || this.options.createMcpClient,
       toolsets: input.toolsets || input.toolset || 'private_agent',
       todoStore: this.todoStore,
+      getTaskContract: () => this.completionContract,
       protectActiveTodos: true,
       onEvent: input.onEvent,
       mcpManager: input.mcpManager || this.mcpManager,
@@ -2802,7 +3015,140 @@ class PrivateAgentRuntime {
         };
   }
 
-  recordFileMutationResult(call, output) {
+  taskCheckpointInstruction() {
+    if (!this.pendingTaskCheckpoint) {
+      const parent = this.taskProgressParent();
+      const children = parent ? this.todoStore.list().filter(row => row.parentId === parent.id)
+        .sort((left, right) => String(left.updatedAt).localeCompare(String(right.updatedAt))) : [];
+      return parent ? '[Container task: choose the next bounded child before working]\n'
+        + JSON.stringify({ id: parent.id, content: parent.content, requirementIds: parent.requirementIds,
+          acceptanceCriteria: parent.acceptanceCriteria, nextAction: parent.nextAction, childCount: children.length,
+          completedChildren: children.filter(row => row.status === 'completed').length,
+          recentChildren: children.slice(-8).map(row => ({ id: row.id, content: row.content.slice(0, 240), status: row.status })) }) + '\n'
+        + 'Use todo add for the next unprocessed source/target passage with parentId, requirementIds and acceptanceCriteria. '
+        + 'Keep completed children and their evidence. If ALL units in this parent scope are finished, update the parent to completed with evidence instead. '
+        + 'Successors in the current task context are already planned. Completing this parent enables those existing tasks; do not recreate them as children. '
+        + 'Updating the parent nextAction alone does not create a child. The current parent nextAction and completed child identities are supplied above; do not request the same list again. '
+        + 'Do not repeat an already completed unit; child counts alone do not prove that every required unit was covered.' : '';
+    }
+    if (this.pendingTaskCheckpoint.kind === 'read') return '[Task progress checkpoint required before context compression]\n'
+      + JSON.stringify(this.pendingTaskCheckpoint) + '\n'
+      + 'Use todo update on this task now. Preserve findings from the newly read ranges in decisions/evidence: '
+      + 'retain existing useful mappings and add exact section locations, comparison findings or unresolved discrepancies. '
+      + 'Record the remaining bounded nextAction, using observed nextOffset rather than restarting the scan. Keep the same nextAction if newly inspected evidence confirms it is still the correct next step. '
+      + 'If the task acceptance criteria are already met, mark it completed with evidence and advance. '
+      + 'Read coverage is not proof of document correctness. Do not claim an edit or comparison that was not performed.';
+    return '[Task progress checkpoint required before another edit or final completion]\n'
+      + JSON.stringify(this.pendingTaskCheckpoint) + '\n'
+      + 'Runtime-observed file versions (digest is the saved version; baselineDigest is the original version): '
+      + JSON.stringify(this.executionTracker.snapshot().filter(row => this.pendingTaskCheckpoint.paths.some(file => pathKey(file) === pathKey(row.path)))) + '\n'
+      + 'Read and compare the just-saved passage with its original if needed. Then use todo action="update" on this task id: '
+      + 'record what was saved/checked in evidence, and a new nextAction naming the exact remaining passage or discrepancy. '
+      + 'Use status="completed" with evidence only when this task\'s acceptance criteria are met. '
+      + 'If comparison is still pending, record the observed save without claiming verification and make that comparison the nextAction. '
+      + 'On restoration, read the current saved file before relying on an old baseline or summary. '
+      + 'Keep the original requirements; activate the correct next task or bounded child before editing another unit. Reads remain available.';
+  }
+
+  taskProgressToolChoice() {
+    return (this.pendingTaskCheckpoint || this.taskProgressParent()) && this.toolNames.includes('todo') ? 'required' : 'auto';
+  }
+
+  taskProgressParent() {
+    if (this.completionContract?.documentReview?.mode !== 'enrich') return null;
+    const items = this.todoStore.list();
+    const task = currentTask(items);
+    return task && items.some(row => row.parentId === task.id) ? task : null;
+  }
+
+  taskProgressTools() {
+    if (this.taskProgressToolChoice() !== 'required') return this.toolSpecs;
+    return this.toolSpecs.filter(tool => tool.function?.name === 'todo').map(tool => {
+      const fn = tool.function;
+      if (!fn.parameters?.properties?.action) return tool;
+      return { ...tool, function: { ...fn,
+        description: this.pendingTaskCheckpoint
+          ? 'Record observed progress for the pending task ID. Update its evidence and a new nextAction, or mark completed only if its criteria are met. Do not update another task instead.'
+          : 'The current parent and completed children are already supplied. Add its next unprocessed bounded child with parentId, requirementIds and acceptanceCriteria, or complete the parent with evidence only when its entire scope is done.',
+        parameters: { ...fn.parameters,
+          required: this.pendingTaskCheckpoint ? [...new Set([...(fn.parameters.required || []), 'id', 'evidence'])] : fn.parameters.required,
+          properties: { ...fn.parameters.properties,
+            ...(this.pendingTaskCheckpoint ? { id: { ...fn.parameters.properties.id, enum: [this.pendingTaskCheckpoint.taskId] } } : {}),
+            action: { ...fn.parameters.properties.action, enum: this.pendingTaskCheckpoint ? ['update'] : ['add', 'update'] } } } } };
+    });
+  }
+
+  blockUncheckedTaskEdit(call) {
+    if (!isFileMutatingTool(call.name) || !this.pendingTaskCheckpoint && !this.taskProgressParent()) return null;
+    return { callId: String(call.id || call.callId || ''), name: call.name, ok: true,
+      output: { ok: false, error: this.pendingTaskCheckpoint ? 'task_checkpoint_required' : 'task_subtask_required', hint: this.taskCheckpointInstruction() } };
+  }
+
+  taskCheckpointUpdate(call) {
+    if (!this.pendingTaskCheckpoint || call.name !== 'todo') return null;
+    const input = call.arguments || {};
+    const updates = input.action === 'set' ? input.items || [] : input.action === 'update' ? [input] : [];
+    const update = updates.find(row => row.id === this.pendingTaskCheckpoint.taskId);
+    if (!update || !String(update.evidence || '').trim()) return null;
+    if (update.status !== 'completed' && (!String(update.nextAction || '').trim()
+      || this.pendingTaskCheckpoint.kind !== 'read' && update.nextAction.trim() === String(this.pendingTaskCheckpoint.previousNextAction).trim())) return null;
+    return update;
+  }
+
+  blockInvalidTaskCheckpoint(call) {
+    if (!this.pendingTaskCheckpoint || call.name !== 'todo' || this.taskCheckpointUpdate(call)) return null;
+    const input = call.arguments || {};
+    if (input.action === 'list') return null;
+    return { callId: String(call.id || call.callId || ''), name: call.name, ok: true,
+      output: { ok: false, error: 'task_checkpoint_incomplete', hint: 'The old nextAction cannot be reused. Record the observed work in evidence and a NEW nextAction naming what remains. Do not claim an unperformed edit or comparison.\n' + this.taskCheckpointInstruction() } };
+  }
+
+  recordTaskPlanReceipt(call, output) {
+    const value = unwrapToolResult(output);
+    if (call.name !== 'todo' || value?.ok !== true || value.storedToolResult || value.repeatedToolCallSkipped
+      || !['add', 'update', 'set', 'clear'].includes(call.arguments?.action)) return;
+    this.workLedger.taskPlanReceipt = { callId: call.id, action: call.arguments.action,
+      taskId: call.arguments.id || null, taskCount: this.todoStore.list().length };
+  }
+
+  recordExplicitTaskCheckpoint(call, output) {
+    if (call.name !== 'todo' || unwrapToolResult(output)?.ok !== true) return;
+    const input = call.arguments || {};
+    const updates = input.action === 'set' ? input.items || [] : input.action === 'update' ? [input] : [];
+    for (const update of updates) {
+      const task = this.todoStore.list().find(row => row.id === update.id);
+      const parent = task?.parentId ? this.todoStore.list().find(row => row.id === task.parentId) : null;
+      if (parent && ['pending', 'in_progress'].includes(parent.status) && update.status === 'completed'
+        && String(update.nextAction || '').trim() && !updates.some(row => row.id === parent.id && row.nextAction != null)) {
+        this.todoStore.update({ id: parent.id, nextAction: update.nextAction });
+      }
+      if (task?.sourceRefs?.length && String(update.evidence || '').trim()
+        && (String(update.nextAction || '').trim() || update.status === 'completed')) {
+        this.taskReadCheckpoints[task.id] = resultDigest('task-read-progress', task.sourceRefs);
+      }
+    }
+    if (this.taskCheckpointUpdate(call)) this.pendingTaskCheckpoint = null;
+    this.persistContinuationState();
+  }
+
+  prepareTaskProgressRequest(params: any = {}, step = 0) {
+    if (this.pendingTaskCheckpoint || this.completionContract?.documentReview?.mode !== 'enrich'
+      || !this.toolNames.includes('todo') || this.messages.length < 8) return params;
+    const task = currentTask(this.todoStore.list());
+    if (!task?.sourceRefs?.length) return params;
+    const signature = resultDigest('task-read-progress', task.sourceRefs);
+    if (this.taskReadCheckpoints[task.id] === signature) return params;
+    const body = agenticRequestEstimateBody(this.options, { ...params, messages: this.buildRequestMessages(params) });
+    const budget = agenticRequestContextBudget(this.options, params, body);
+    if (!budget || budget.estimatedInputTokens < budget.thresholds.hard * 0.75) return params;
+    this.pendingTaskCheckpoint = { kind: 'read', taskId: task.id, previousNextAction: task.nextAction || '', paths: task.targetPaths || [] };
+    this.persistContinuationState();
+    this.emit({ type: 'task_progress_checkpoint_required', step, output: { taskId: task.id, reason: 'context_pressure' } });
+    const checkpointParams = { ...params, tools: this.taskProgressTools(), toolChoice: 'required' };
+    return { ...checkpointParams, messages: this.buildRequestMessages(checkpointParams) };
+  }
+
+  recordFileMutationResult(call, output, task = currentTask(this.todoStore.list())) {
     const targetPath = fileMutationTargetPath(call?.name, call?.arguments || {}, output);
     if (!targetPath) return;
     const key = pathKey(targetPath);
@@ -2811,6 +3157,10 @@ class PrivateAgentRuntime {
     const landed = fileMutationResultLanded(call.name, output);
     const approvalRequired = fileMutationApprovalRequired(call.name, output);
     const verified = landed && toolOutputVerified(output);
+    if (landed && task && this.completionContract?.status === 'reviewed' && this.completionContract.documentReview?.mode === 'enrich') {
+      this.pendingTaskCheckpoint = { taskId: task.id, previousNextAction: task.nextAction || '', paths: [targetPath] };
+      this.persistContinuationState();
+    }
     this.fileMutationState.set(key, {
       ...previous,
       path: previous.path || targetPath,
@@ -2823,7 +3173,7 @@ class PrivateAgentRuntime {
   }
 
   async verifyArtifactTargetsBeforeFinal(step, finalText) {
-    const pendingWrite = require('../tools/chunkedFileWrite').pendingFileWriteInstruction({ ...this.options, sessionId: this.sessionId });
+    const pendingWrite = this.pendingFileWriteContext();
     if (pendingWrite) return pendingWrite;
     if (!this.artifactTargets.length) return null;
     const pending = [];
@@ -3051,11 +3401,13 @@ class PrivateAgentRuntime {
 
   async executeToolCalls(toolCalls, step, replayMode) {
     const calls = Array.isArray(toolCalls) ? toolCalls : [];
+    const taskBeforeBatch = currentTask(this.todoStore.list());
     const artifactDiscoveryStartedAt = Date.now();
     const blockedByCallId = new Map();
     const executableCalls = [];
     for (const call of calls) {
-      const blocked = this.blockDuplicateQwenProviderToolCallResult(call) || this.blockRepeatedToolCallResult(call);
+      const blocked = this.blockUncheckedTaskEdit(call) || this.blockInvalidTaskCheckpoint(call)
+        || this.blockDuplicateQwenProviderToolCallResult(call) || this.blockRepeatedToolCallResult(call);
       if (blocked) {
         blockedByCallId.set(blocked.callId, blocked);
       } else {
@@ -3085,6 +3437,7 @@ class PrivateAgentRuntime {
           }),
           onRawResult: (call, output) => {
             const value = unwrapToolResult(output);
+            this.recordTaskPlanReceipt(call, output);
             if (this.sourceEvidence) {
               const text = [value?.stdout, value?.stderr].filter(Boolean).join('\n') || JSON.stringify(value);
               this.completionRawReceipts.set(call.id, {
@@ -3125,7 +3478,14 @@ class PrivateAgentRuntime {
       const toolOutput = result.executionEvidence && rawOutput && typeof rawOutput === 'object' ? { ...rawOutput, executionEvidence: result.executionEvidence } : rawOutput;
       if (['delegate', 'delegate_task'].includes(call.name) && !result.repeated) this.addUsageTotals(unwrapToolResult(toolOutput)?.childUsage);
       this.recordToolResultForLedger(call, toolOutput);
-      this.recordFileMutationResult(call, toolOutput);
+      this.recordFileMutationResult(call, toolOutput, taskBeforeBatch);
+      this.recordExplicitTaskCheckpoint(call, toolOutput);
+      const todoOutput = call.name === 'todo' ? unwrapToolResult(toolOutput) : null;
+      if (todoOutput?.ok === true && Array.isArray(todoOutput.todos)) {
+        // Emit the derived parent progress too; the event ledger replays this snapshot.
+        todoOutput.todos = this.todoStore.list();
+        todoOutput.summary = this.todoStore.summary();
+      }
       this.emit({
         type: 'tool_result',
         executionRecorded: executedByCallId.has(result.callId),
@@ -3435,6 +3795,14 @@ class PrivateAgentRuntime {
       const estimatedTokens = budget?.estimatedInputTokens || estimateBudgetInputTokens(body, params.runtime);
       const targetTokens = budget?.thresholds.hard || estimatedTokens;
       if (!bytePressure && estimatedTokens <= targetTokens) return params;
+      // Exact pages just returned by tools take priority over optional excerpts
+      // reconstructed from older references. Keep all requirements and pointers.
+      if (params.taskSourceTokenBudget !== 0 && currentTask(this.todoStore.list())?.sourceRefs?.length) {
+        params = { ...params, taskSourceTokenBudget: 0 };
+        params.messages = this.buildRequestMessages(params);
+        this.emit({ type: 'task_source_context_reduced', step, output: { reason: 'request_capacity', sourceTokenBudget: 0 } });
+        continue;
+      }
       if (previousEstimatedTokens - estimatedTokens < MIN_PREFLIGHT_COMPRESSION_PROGRESS_TOKENS) return params;
       previousEstimatedTokens = estimatedTokens;
       const maxChars = bytePressure && estimatedTokens <= targetTokens ? 60000 : Math.min(12000, contextCompressionMaxCharsForTokenBudget(
@@ -3630,6 +3998,7 @@ class PrivateAgentRuntime {
   async prepareProviderContext(runtime: any = {}, params: any = {}) {
     const key = this.providerContextKey(runtime);
     let prepared = { ...runtime };
+    delete prepared.loadedReasoningOptions;
     if (lmStudioModelsUrl(runtime)) {
       let cached = this.providerContextCache.get(key);
       if (!cached || cached.expires <= Date.now()) {
@@ -3639,7 +4008,8 @@ class PrivateAgentRuntime {
       }
       const context = loadedModelContext(cached.payload, runtime.model);
       if (context) prepared = { ...prepared, contextWindowProvider: 'lmstudio', loadedContextModel: runtime.model,
-        loadedContextWindowTokens: context.contextWindowTokens, loadedInstanceIds: context.instanceIds };
+        loadedContextWindowTokens: context.contextWindowTokens, loadedInstanceIds: context.instanceIds,
+        loadedReasoningOptions: context.reasoningOptions };
     }
     const scale = this.providerTokenScales.get(key);
     return { ...prepared, agenticInputTokenScale: scale || inputTokenScale(runtime), agenticUsageCalibrated: Boolean(scale),
@@ -3651,7 +4021,7 @@ class PrivateAgentRuntime {
     if (!request) return false;
     const key = this.providerContextKey(request.params.runtime);
     const chunkLimit = Number(request.params.runtime.fileWriteChunkMaxChars) || 4000;
-    if (request.params.runtime.fileWriteChunkingEnabled === true && chunkLimit > 512) {
+    if (hasFileWriteAttempt(response) && request.params.runtime.fileWriteChunkingEnabled === true && chunkLimit > 512) {
       this.responseChunkLimits.set(key, Math.max(512, Math.floor(chunkLimit / 2)));
       this.emit({ type: 'response_chunk_reduced', step, output: { before: chunkLimit, after: this.responseChunkLimits.get(key) } });
     }
@@ -3662,15 +4032,15 @@ class PrivateAgentRuntime {
     request.budget = agenticRequestContextBudget(this.options, request.params);
     const usage = normalizeUsage({}, response.requestUsage || response.usage || {});
     const budget = request.budget;
-    if (!truncationContextPressure({ ...budget, usage,
+    const contextPressure = truncationContextPressure({ ...budget, usage,
       repeated: Number(this.recoveryReasonCounts.get('truncation') || 0) > 0,
       reasoningOnly: !String(response.content || '').trim() && Boolean(response.reasoning)
-    })) return false;
+    });
     const beforeBody = request.body || agenticRequestEstimateBody(this.options, request.params);
     const beforeTokens = estimateChatBodyTokens(beforeBody);
-    const reasoning = String(response.reasoning || '').trim();
-    const note = reasoning ? {
-      role: 'assistant', agenticInternal: 'context_summary',
+    const reasoning = singleCharacterReasoningLoop(response.reasoning) ? '' : String(response.reasoning || '').trim();
+    let note = reasoning ? {
+      role: 'user', agenticInternal: 'context_summary',
       content: '[Unfinished working notes from an interrupted response; these are not verified results.]\n'
         + 'Continue from this point with the next concrete tool action. Do not restart the entire analysis. The latest user instructions remain authoritative.\n\n'
         + reasoning.slice(-4000)
@@ -3685,12 +4055,18 @@ class PrivateAgentRuntime {
     });
     // The generated reasoning can fill the window while the input still has
     // ample room. Keep its endpoint so a fresh request can finish the thought.
-    const withNote = continuation(this.messages);
-    if (note && budget && estimateBudgetInputTokens(bodyFor(withNote), request.params.runtime) <= budget.thresholds.hard) {
-      this.pushMessage(note);
-      this.emit({ type: 'reasoning_continuation', step, output: { retainedChars: note.content.length, reason: 'truncation_context_pressure' } });
-      return true;
+    if (note && budget) {
+      const prefix = note.content.slice(0, note.content.length - Math.min(4000, reasoning.length));
+      for (const limit of [4000, 2000, 1000, 500, 256]) {
+        note = { ...note, content: prefix + reasoning.slice(-limit) };
+        if (estimateBudgetInputTokens(bodyFor(continuation(this.messages)), request.params.runtime) > budget.thresholds.hard) continue;
+        this.pushMessage(note);
+        this.emit({ type: 'reasoning_continuation', step, output: { retainedChars: note.content.length,
+          reason: contextPressure ? 'truncation_context_pressure' : 'output_token_limit' } });
+        return true;
+      }
     }
+    if (!contextPressure) return false;
     const candidates = [
       { strategy: 'deterministic', compacted: compactMessagesForContinuation(this.messages, { maxChars: 9000, preserveLatestUser: true }) },
       { strategy: 'history_reset', compacted: buildMinimalContinuationMessages(this.messages, { artifactTargets: this.artifactTargets }) }
@@ -3722,10 +4098,80 @@ class PrivateAgentRuntime {
     throw terminalContextCapacityError(new Error('truncation_context_pressure_without_compaction_progress'));
   }
 
+  prepareTaskContextRequest(params: any = {}, step = 0) {
+    if (this.completionContract?.documentReview?.mode !== 'enrich' || this.pendingCompletionCandidate || this.taskProgressParent()) return params;
+    const task = currentTask(this.todoStore.list());
+    if (!task || task.id === this.taskContextId) return params;
+    // A restored, unacknowledged save still needs its exact execution receipt.
+    if (this.pendingTaskCheckpoint) {
+      this.taskContextId = task.id;
+      return params;
+    }
+    const request = this.completionTaskRequest();
+    const instruction = request.taskInstructions || request.actualUserRequest || request.ongoingUserTask;
+    if (!instruction) return params;
+    const messages = [{ role: 'user', content: instruction }, { role: 'user', agenticInternal: 'task_handoff',
+      content: '[Continue the existing task; the original request above is already in progress]\n'
+        + 'The task list already exists. Continue the current task below; do not recreate the plan or restart completed source mapping. '
+        + 'Previously completed work remains saved. Inspect the current source and saved target for this task before editing. '
+        + 'Use todo update on this id to record new findings or progress.\n'
+        + JSON.stringify({ id: task.id, content: task.content, parentId: task.parentId, status: task.status,
+          evidence: task.evidence, decisions: task.decisions, nextAction: task.nextAction }) }];
+    // commitContext changes the active projection only. The raw transcript,
+    // original snapshots, execution evidence and task state remain durable.
+    if (!this.commitContext(messages)) return params;
+    const previousTaskId = this.taskContextId, archivedMessages = this.messages.length;
+    this.messages = messages;
+    this.taskContextId = task.id;
+    this.softCompactionAttemptTokens = 0;
+    this.persistContinuationState();
+    this.emit({ type: 'task_context_transition', step, output: { previousTaskId, taskId: task.id, archivedMessages } });
+    return { ...params, messages: this.buildRequestMessages(params) };
+  }
+
+  async prepareTaskCheckpoint(params: any = {}, step = 0) {
+    if (this.pendingTaskCheckpoint || this.taskProgressParent()) return params;
+    const body = agenticRequestEstimateBody(this.options, params);
+    const budget = agenticRequestContextBudget(this.options, params, body);
+    if (!budget || this.messages.length < 8) return params;
+    const tokens = budget.estimatedInputTokens;
+    const hard = budget.thresholds.hard;
+    // Leave working space before saturation. Failed summaries are optional
+    // below the hard limit, and are not retried on every unchanged request.
+    if (tokens < hard * 0.75 || tokens < this.softCompactionAttemptTokens + hard * 0.1) return params;
+    this.softCompactionAttemptTokens = tokens;
+    const revision = this.continuationRevision;
+    const historyDigest = resultDigest('history', this.messages);
+    const context = resolveAuthoritativeContextWindowTokens({ runtime: params.runtime, modelProfile: params.profile });
+    const maxTokens = Math.max(512, Math.min(8192, Math.floor(context / 4)));
+    try {
+      const checkpoint = await compactMessagesWithLlm(this.messages, {
+        executionLog: this.executionLogContext(step), runtime: params.runtime,
+        profile: params.profile || this.options.modelProfile, signal: params.signal || this.options.signal,
+        fetchImpl: params.fetchImpl || this.options.fetchImpl, maxTokens,
+        chunkTokens: Math.max(512, context - maxTokens - 1024),
+        onUsage: response => this.recordModelUsage(response, step, 'compaction')
+      });
+      this.assertNotAborted(params.signal || this.options.signal);
+      if (revision !== this.continuationRevision || historyDigest !== resultDigest('history', this.messages)) return { ...params, messages: this.buildRequestMessages(params) };
+      if (this.applyCapacityCompaction(checkpoint, step, { strategy: 'llm', reason: 'task_context_soft_limit', requestParams: params })) {
+        params = { ...params, messages: this.buildRequestMessages(params) };
+        this.softCompactionAttemptTokens = estimateBudgetInputTokens(agenticRequestEstimateBody(this.options, params), params.runtime);
+      }
+    } catch (error) {
+      this.assertNotAborted(params.signal || this.options.signal);
+      this.emit({ type: 'task_checkpoint_deferred', step, output: { reason: 'summary_unavailable', message: String(error?.message || error).slice(0, 300) } });
+    }
+    return params;
+  }
+
   async requestToolChatWithFallback(params: any = {}, step = 0) {
     params = { ...params, runtime: await this.prepareProviderContext(params.runtime || this.options.runtime, params) };
+    params = this.prepareTaskContextRequest(params, step);
     const originalMessages = sanitizeHistoryMessages(this.messages);
+    params = this.prepareTaskProgressRequest(params, step);
     params = this.preflightCompressContextForRequest(params, step);
+    params = await this.prepareTaskCheckpoint(params, step);
     const primary = params.runtime && typeof params.runtime === 'object' ? params.runtime : {};
     const fallbacks = Array.isArray(primary.fallbacks)
       ? primary.fallbacks
@@ -3879,7 +4325,7 @@ class PrivateAgentRuntime {
       });
       const requestedCompactorOutputTokens = Math.max(512, Number(params.maxTokens || 3000));
       const compactorOutputTokens = compactorContextWindow
-        ? Math.max(512, Math.min(3000, requestedCompactorOutputTokens, Math.floor(compactorContextWindow * 0.25)))
+        ? Math.max(512, Math.min(8192, requestedCompactorOutputTokens, Math.floor(compactorContextWindow * 0.25)))
         : Math.min(3000, requestedCompactorOutputTokens);
       const llmCompacted = await compactMessagesWithLlm(originalMessages, {
         executionLog: this.executionLogContext(step),
@@ -4125,12 +4571,20 @@ class PrivateAgentRuntime {
       this.refreshToolSpecs();
       this.emit({ type: 'step_start', step });
       const streamed = { text: '', reasoning: '' };
-      const out = await this.requestToolChatWithFallback({
+      const candidate = this.pendingCompletionCandidate;
+      this.pendingCompletionCandidate = null;
+      const resumeReview = candidate?.taskKey === resultDigest('completion-task', this.completionTaskRequest())
+        && typeof candidate.finalText === 'string' && candidate.finalText.trim();
+      if (resumeReview) this.emit({ type: 'completion_review_resumed', step, output: { status: 'started' } });
+      // Re-run the normal completion gate against fresh artifacts; a saved
+      // candidate is not a cached verdict or permission to skip verification.
+      const out = resumeReview ? { content: candidate.finalText, toolCalls: [], finishReason: 'stop', strategy: 'completion_review_resume' }
+        : await this.requestToolChatWithFallback({
         runtime,
         sessionId: this.sessionId,
         messages: this.messages,
-        tools: this.toolSpecs,
-        toolChoice: 'auto',
+        tools: this.taskProgressTools(),
+        toolChoice: this.taskProgressToolChoice(),
         temperature: options.temperature,
         maxTokens: options.maxTokens,
         extraBody: options.extraBody,
@@ -4414,6 +4868,9 @@ class PrivateAgentRuntime {
       longLivedSession: longLived
     };
     } catch (err) {
+      if (options.signal?.aborted && err?.name !== 'AbortError') {
+        err = Object.assign(new Error(String(options.signal.reason || 'agentic_loop_aborted')), { name: 'AbortError', cause: err });
+      }
       const diagnosed = attachErrorDiagnostics(err, diagnosticExecutionContext(this.events, {
         currentFunction: 'PrivateAgentRuntime.runConversation', sourceFile: 'src/agentic/runtime/privateAgentRuntime.ts',
         phase: 'conversation', runId: options.runId || options.requestId || '', sessionId: this.sessionId,

@@ -3,7 +3,7 @@ const path = require('node:path');
 const { requestApproval } = require('../approvalStore');
 const { byteLength, normalizeLimits } = require('../toolOutput');
 const { normalizePatchList, applyPatches, parseV4aPatch } = require('../patchApply');
-const { createSourceEvidenceStore, sourceReadMetadata } = require('../sourceEvidence');
+const { createSourceEvidenceStore, sourceReadMetadata, sourceReadLines } = require('../sourceEvidence');
 
 const READ_FILE_MAX_LINES = 2000;
 const BINARY_EXTENSIONS = new Set([
@@ -183,7 +183,7 @@ function createBackendFileTools(options: any = {}) {
       toolset: 'file',
       readOnly: true,
       pathArg: 'path',
-      spec: toolSpec('read_file', 'Read a UTF-8 text file from the active workspace backend with line pagination.', {
+      spec: toolSpec('read_file', 'Read a UTF-8 text file from the active workspace backend with line pagination. Context limits may reduce the returned page; follow nextOffset to read the remaining exact lines.', {
         type: 'object',
         properties: {
           path: { type: 'string' },
@@ -204,21 +204,21 @@ function createBackendFileTools(options: any = {}) {
         const lines = text.split(/\r?\n/);
         if (lines.length && lines[lines.length - 1] === '') lines.pop();
         const startIndex = offset - 1;
-        const page = lines.slice(startIndex, startIndex + limit);
+        const page = sourceReadLines(lines, offset, limit, options);
         const content = page.map((line, index) => `${offset + index}|${line}`).join('\n');
         const limits = normalizeLimits(outputLimits);
-        if (byteLength(content) > limits.maxBytes) {
+        if ((!page.length && startIndex < lines.length) || byteLength(content) > limits.maxBytes) {
           const snapshot = sourceEvidence.capture(relativePath, text);
           const start = text.split(/(?<=\n)/).slice(0, startIndex).join('').length;
           return { ok: false, error: 'read_file_page_too_large', path: relativePath, offset, limit, totalLines: lines.length, sizeBytes: buffer.length,
             sourceSnapshot: snapshot, hint: `No page content delivered. Use read_source sourceId="${snapshot.sourceId}" offset=${start} or read fewer lines.` };
         }
-        const truncated = startIndex + limit < lines.length;
+        const truncated = startIndex + page.length < lines.length;
         return {
           ok: true,
           path: relativePath,
           offset,
-          limit,
+          limit: truncated && page.length < limit ? page.length : limit,
           totalLines: lines.length,
           sizeBytes: buffer.length,
           extracted: false,
@@ -234,7 +234,7 @@ function createBackendFileTools(options: any = {}) {
     search_files: {
       toolset: 'file',
       readOnly: true,
-      spec: toolSpec('search_files', 'Search file names or UTF-8 content in the active workspace backend.', {
+      spec: toolSpec('search_files', 'Search file names or UTF-8 content in the active workspace backend. path accepts a file or directory; a file scope finds literal text with match pagination.', {
         type: 'object',
         properties: {
           query: { type: 'string' },

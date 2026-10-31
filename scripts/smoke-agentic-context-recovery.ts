@@ -303,7 +303,7 @@ async function main() {
       if (contents.includes('Compress agentic history for a continuation request.')) {
         requestKinds.push('llm_compactor');
         return jsonResponse({
-          choices: [{ message: { role: 'assistant', content: 'compact work ledger '.repeat(40) }, finish_reason: 'stop' }]
+          choices: [{ message: { role: 'assistant', content: require('./fixtures/agentic-history').historyCheckpoint('compact work ledger '.repeat(40)) }, finish_reason: 'stop' }]
         });
       }
       if (contents.includes('[Minimal agentic continuation after context-capacity recovery]')) {

@@ -10,8 +10,9 @@ const { extractDocumentText, isExtractableDocument } = require('../documentExtra
 const { resolveRipgrepExecutable, withBundledRipgrepOnPath } = require('../ripgrepRuntime');
 const { createBackendFileTools } = require('./backendFileTools');
 const { withChunkedFileWrites } = require('./chunkedFileWrite');
-const { createSourceEvidenceStore, sourceReadMetadata } = require('../sourceEvidence');
+const { createSourceEvidenceStore, sourceReadMetadata, sourceReadLines } = require('../sourceEvidence');
 const { withSourceSnapshots } = require('./sourceSnapshotTools');
+const { searchSingleFile } = require('../workspaceFileSearch');
 
 const BINARY_EXTENSIONS = new Set([
   '.7z', '.avi', '.bin', '.bmp', '.class', '.dll', '.doc', '.docx', '.dylib', '.exe',
@@ -269,7 +270,7 @@ function createFileTools(options: any = {}) {
     toolset: 'file',
     mutates: true,
     pathArg: 'path',
-    spec: toolSpec('patch', 'Patch a UTF-8 workspace file using old_string/new_string. Read first; include unique surrounding context. Ambiguous matches fail without writing. Use replace_all only for every occurrence. Prefer patch over rewriting existing files. Requires approval unless policy writeMode is allow.', {
+    spec: toolSpec('patch', 'Patch a UTF-8 workspace file using old_string/new_string. Read first; include unique surrounding context. Ambiguous matches fail without writing. Use replace_all only for every occurrence. Prefer patch for localized edits; use write_file for a requested whole-document rewrite after reading the existing content. Requires approval unless policy writeMode is allow.', {
       type: 'object',
       properties: {
         path: { type: 'string' },
@@ -419,7 +420,7 @@ function createFileTools(options: any = {}) {
       toolset: 'file',
       readOnly: true,
       pathArg: 'path',
-      spec: toolSpec('read_file', 'Read a UTF-8 text file or extractable document (.ipynb, .docx, .xlsx) under the current workspace root with 1-indexed line pagination and line-numbered output. Use offset and limit for large files; a single read is capped at 2000 lines and oversized pages are rejected with a smaller-range hint.', {
+      spec: toolSpec('read_file', 'Read a UTF-8 text file or extractable document (.ipynb, .docx, .xlsx) under the current workspace root with 1-indexed line pagination and line-numbered output. A read is capped at 2000 lines and may return fewer complete lines to fit context; follow returned nextOffset. Oversized single lines require read_source character pages.', {
         type: 'object',
         properties: {
           path: { type: 'string' },
@@ -442,11 +443,11 @@ function createFileTools(options: any = {}) {
         const lines = content.split(/\r?\n/);
         if (lines.length && lines[lines.length - 1] === '') lines.pop();
         const startIndex = Math.max(0, offset - 1);
-        const page = lines.slice(startIndex, startIndex + limit);
-        const truncated = startIndex + limit < lines.length;
+        const page = sourceReadLines(lines, offset, limit, options);
+        const truncated = startIndex + page.length < lines.length;
         const lineNumberedPage = lineNumbered(page, offset);
         const limits = normalizeLimits(outputLimits);
-        if (byteLength(lineNumberedPage) > limits.maxBytes) {
+        if ((!page.length && startIndex < lines.length) || byteLength(lineNumberedPage) > limits.maxBytes) {
           const snapshot = options.sourceEvidence.capture(target.relativePath, content);
           const start = content.split(/(?<=\n)/).slice(0, startIndex).join('').length;
           return {
@@ -459,14 +460,14 @@ function createFileTools(options: any = {}) {
             sizeBytes: Buffer.byteLength(content, 'utf8'),
             extracted,
             sourceSnapshot: snapshot,
-            hint: `The requested page exceeds ${limits.maxBytes} bytes. Read exact characters using read_source sourceId="${snapshot.sourceId}" offset=${start}, or use fewer lines. No content from this page was delivered.`
+            hint: `The requested page exceeds the current context or ${limits.maxBytes}-byte read allowance. Read exact characters using read_source sourceId="${snapshot.sourceId}" offset=${start}, or use fewer lines. No content from this page was delivered.`
           };
         }
         return {
           ok: true,
           path: target.relativePath,
           offset,
-          limit,
+          limit: truncated && page.length < limit ? page.length : limit,
           totalLines: lines.length,
           sizeBytes: Buffer.byteLength(content, 'utf8'),
           extracted,
@@ -482,7 +483,7 @@ function createFileTools(options: any = {}) {
     search_files: {
       toolset: 'file',
       readOnly: true,
-      spec: toolSpec('search_files', 'Search workspace files by content or file name. Uses ripgrep when available and falls back to a UTF-8 scanner.', {
+      spec: toolSpec('search_files', 'Search workspace files by content or file name. path accepts a file or directory; a file scope finds literal text with match pagination. Directory search uses ripgrep when available and falls back to a UTF-8 scanner.', {
         type: 'object',
         properties: {
           query: { type: 'string' },
@@ -505,6 +506,10 @@ function createFileTools(options: any = {}) {
         const query = String(input.query || input.pattern || '').trim();
         if (!query) throw new Error('query_required');
         const searchRoot = assertPathAllowed(workspaceRoot, input.path || '.', policy, 'read');
+        if (fs.statSync(searchRoot.absolutePath).isFile()) {
+          if (input.target !== 'files') assertTextFile(searchRoot.absolutePath);
+          return searchSingleFile(searchRoot.relativePath, input.target === 'files' ? '' : fs.readFileSync(searchRoot.absolutePath, 'utf8'), input);
+        }
         const targetMode = String(input.target || 'content').trim() || 'content';
         const glob = input.file_glob || input.fileGlob || input.glob || '';
         const context = Math.max(0, Math.min(10, Number(input.context ?? input.contextLines ?? input.context_lines ?? 0)));

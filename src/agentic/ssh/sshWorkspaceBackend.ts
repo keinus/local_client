@@ -1,6 +1,7 @@
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { normalizeWorkspacePolicy } = require('../workspacePolicy');
+const { searchSingleFile } = require('../workspaceFileSearch');
 
 const posix = path.posix;
 const S_IFMT = 0o170000;
@@ -298,6 +299,9 @@ class SshWorkspaceBackend {
     const query = String(input.query || input.pattern || '').trim();
     if (!query) throw new Error('query_required');
     const searchRoot = await this.resolvePath(input.path || '.', 'read', { signal });
+    const scope = await this.lstat(searchRoot.relativePath);
+    if (scope?.isFile) return searchSingleFile(scope.path, input.target === 'files' ? '' :
+      (await this.readFile(scope.path, { maxBytes: 2 * 1024 * 1024, signal })).toString('utf8'), input);
     const targetMode = String(input.target || 'content').trim() || 'content';
     const limit = Math.max(1, Math.min(200, Number(input.limit || 50)));
     const rgArgs = targetMode === 'files'

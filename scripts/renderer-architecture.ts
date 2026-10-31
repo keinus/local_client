@@ -41,6 +41,14 @@ const ALLOWED_EXTERNAL_RENDERER_DEPENDENCIES: Array<{
   {
     sourcePath: 'renderer/features/agentic/slash-picker.ts',
     targetPath: 'src/agentic/skillCommand.ts'
+  },
+  {
+    sourcePath: 'renderer/features/agentic/transcript.ts',
+    targetPath: 'src/agentic/completionStatus.ts'
+  },
+  {
+    sourcePath: 'renderer/features/agentic/view.ts',
+    targetPath: 'src/agentic/completionStatus.ts'
   }
 ];
 

@@ -38,7 +38,8 @@ async function main() {
     assert(size <= limit, `oversized request reached the network: ${size}`);
     assert.equal(JSON.parse(init.body).stream, true);
     sizes.push(size);
-    return response();
+    return response(String(JSON.parse(init.body).messages?.[0]?.content || '').startsWith('Compress agentic history')
+      ? require('./fixtures/agentic-history').historyCheckpoint('Preserve the pending task.') : '완료');
   };
   const base = { runtime: provider, tools: [], toolChoice: 'none', strategy: 'native', fetchImpl: accept };
 

@@ -121,8 +121,8 @@ async function startUpstream() {
                   arguments: JSON.stringify({
                     action: 'set',
                     items: [
-                      { id: 'todo_1', content: 'Record completed todo evidence', status: 'completed', evidence: 'runtime smoke evidence passed' },
-                      { id: 'todo_2', content: 'Keep pending todo visible', status: 'pending' }
+                      { id: 'todo_1', content: 'Record completed todo evidence', requirementIds: ['r0'], acceptanceCriteria: ['Record completion evidence in the snapshot.'], status: 'completed', evidence: 'runtime smoke evidence passed' },
+                      { id: 'todo_2', content: 'Keep pending todo visible', requirementIds: ['r0'], acceptanceCriteria: ['Preserve the pending task in the snapshot.'], status: 'pending' }
                     ]
                   })
                 }

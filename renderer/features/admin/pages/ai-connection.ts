@@ -1,3 +1,4 @@
+const { setInfo, setValue } = require('../../../shared/dom');
 const {
   esc,
   formatNumber,
@@ -50,6 +51,16 @@ function createAdminAiConnectionPage({
             </span>
             <span class="admin-setting-control">
               <select id="adminModelSelect"></select>
+            </span>
+          </label>
+          <label class="admin-setting-row" data-admin-setting-id="adminContextWindowTokens">
+            <span class="admin-setting-label"><strong>컨텍스트 윈도우 (토큰)</strong><small>선택 모델의 입력과 출력이 공유하는 전체 한도입니다. 0은 자동이며 채팅·검색·Agentic에 적용됩니다. 서버에 실제로 로드된 모델의 용량을 늘리는 설정은 아닙니다.</small></span>
+            <span class="admin-setting-control">
+              <span class="admin-aligned-range-control">
+                <input id="adminContextWindowTokensRange" type="range" min="0" max="2097152" step="1024" value="0" aria-label="컨텍스트 윈도우 토큰 슬라이더" />
+                <input id="adminContextWindowTokens" type="number" min="0" max="2097152" step="1" value="0" aria-label="컨텍스트 윈도우 토큰" aria-describedby="adminContextWindowTokensHint" />
+              </span>
+              <span id="adminContextWindowTokensHint" class="admin-field-hint"></span>
             </span>
           </label>
         </div>
@@ -263,7 +274,7 @@ function createAdminAiConnectionPage({
             : '<span class="admin-meta-chip">metadata unavailable</span>'}
         </div>
       </section>
-      ${adminMiniStatHtml('컨텍스트', aiConnectionModelMetaValue(selected?.contextWindow, ' tokens'), '최대 입력', '')}
+      ${adminMiniStatHtml('컨텍스트', aiConnectionModelMetaValue(selected?.contextWindow, ' tokens'), '입력 + 출력', '')}
       ${adminMiniStatHtml('출력', aiConnectionModelMetaValue(selected?.maxOutputTokens, ' tokens'), '최대 응답', '')}
       ${adminMiniStatHtml('모델 계열', family || '-', selected?.format || '-', '')}
       ${adminMiniStatHtml('에이전트 지원', selected?.recommendedForAgentic === false ? '제한됨' : (selected?.toolCallStrategy || '확인 필요'), selected?.reasoningMode || '-', selected?.profileWarnings?.length ? 'warning' : '')}
@@ -307,6 +318,12 @@ function createAdminAiConnectionPage({
   }
 
   function renderAiConnectionStatus() {
+    const contextTokens = Number(document.getElementById('adminContextWindowTokens')?.value || 0);
+    if (Number.isSafeInteger(contextTokens) && contextTokens >= 0 && contextTokens <= 2097152) {
+      setValue('adminContextWindowTokensRange', contextTokens);
+    }
+    const model = String(document.getElementById('adminModelSelect')?.value || '').trim();
+    setInfo('adminContextWindowTokensHint', `${model || '모델을 먼저 선택하세요'} · ${contextTokens > 0 ? `${formatNumber(contextTokens)} tokens (입력 + 출력)` : '자동'}`);
     const notice = document.getElementById('adminConnectionNotice');
     const upstream = state.status?.upstream || {};
     if (notice) {

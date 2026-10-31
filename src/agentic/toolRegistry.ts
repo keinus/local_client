@@ -194,6 +194,8 @@ function createAgenticToolRegistry(options: any = {}) {
   Object.assign(tools, createTodoTools({
     sessionId: options.sessionId || threadId,
     store: options.todoStore,
+    getTaskContract: options.getTaskContract,
+    sourceStore: options.sourceEvidence,
     protectActiveTodos: options.protectActiveTodos === true
   }));
   const skillTools = createSkillsTools({

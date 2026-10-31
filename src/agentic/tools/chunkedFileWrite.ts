@@ -20,10 +20,11 @@ function pendingFileWriteInstruction(options: any = {}) {
   if (!options.dataRoot || !workspaceId || !sessionId) return '';
   const directory = stagingDirectory(options.dataRoot, workspaceId, sessionId);
   if (!fs.existsSync(directory)) return '';
+  const runIds = new Set([String(options.runId || options.requestId || ''), ...(options.fileWriteRunIds || [])]);
   const latest = new Map();
   for (const filename of fs.readdirSync(directory).filter(name => /^[a-f0-9]{64}\.json$/.test(name))) {
     const state = JSON.parse(fs.readFileSync(path.join(directory, filename), 'utf8'));
-    if (state.runId !== String(options.runId || options.requestId || '')) continue;
+    if (!runIds.has(state.runId)) continue;
     const previous = latest.get(state.path);
     if (!previous || state.createdAt >= previous.createdAt) latest.set(state.path, state);
   }

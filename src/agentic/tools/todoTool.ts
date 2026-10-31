@@ -1,3 +1,5 @@
+const { TASK_FIELDS, taskDetails, taskDetailSchema, validateTaskGraph } = require('../runtime/taskContext');
+
 function toolSpec(name, description, parameters) {
   return {
     type: 'function',
@@ -48,10 +50,21 @@ function normalizeTodoItem(item: any = {}, index = 0) {
     id: String(item.id || `todo_${index + 1}`).trim() || `todo_${index + 1}`,
     content: capTodoContent(item.content),
     status,
+    ...taskDetails(item),
+    ...(item.requirementsStale === true ? { requirementsStale: true } : {}),
     ...(evidence ? { evidence } : {}),
     updatedAt,
     ...(completedAt ? { completedAt } : {})
   };
+}
+
+function redefinesTask(previous, input) {
+  return previous && input.content != null && capTodoContent(input.content) !== previous.content;
+}
+
+function mergeTaskInput(previous, input) {
+  // A reused id must not attach an unrelated task's criteria or progress.
+  return { ...(redefinesTask(previous, input) ? {} : previous), ...input };
 }
 
 function createTodoStore(options: any = {}) {
@@ -63,7 +76,7 @@ function createTodoStore(options: any = {}) {
   };
   const api = {
     list() {
-      return todos.map((item) => ({ ...item }));
+      return JSON.parse(JSON.stringify(todos));
     },
     clear() {
       todos.splice(0, todos.length);
@@ -75,7 +88,7 @@ function createTodoStore(options: any = {}) {
         0,
         todos.length,
         ...(Array.isArray(items) ? items : [])
-          .map((item, index) => normalizeTodoItem(item, index))
+          .map((item, index) => normalizeTodoItem(mergeTaskInput(todos.find(row => row.id === item.id), item), index))
           .filter((item) => item.content)
           .slice(0, MAX_TODO_ITEMS)
       );
@@ -86,6 +99,7 @@ function createTodoStore(options: any = {}) {
       const content = capTodoContent(input.content);
       if (!content) throw new Error('todo_content_required');
       const item = normalizeTodoItem({
+        ...taskDetails(input),
         id: input.id || `todo_${todos.length + 1}`,
         content,
         status: input.status || 'pending',
@@ -105,13 +119,22 @@ function createTodoStore(options: any = {}) {
           return null;
         }
         return api.add({
+          ...taskDetails(input),
           id: id || `todo_${todos.length + 1}`,
           content,
           status: input.status || 'pending',
           evidence: input.evidence
         });
       }
+      if (redefinesTask(item, input)) {
+        const replacement = normalizeTodoItem(input, todos.indexOf(item));
+        todos.splice(todos.indexOf(item), 1, replacement);
+        notify('update');
+        return replacement;
+      }
       const beforeStatus = item.status;
+      Object.assign(item, taskDetails(input));
+      if (input.requirementIds != null) delete item.requirementsStale;
       if (input.content != null) item.content = capTodoContent(input.content);
       if (input.evidence != null) {
         const evidence = capTodoEvidence(input.evidence);
@@ -122,7 +145,7 @@ function createTodoStore(options: any = {}) {
       if (
         input.content != null ||
         input.evidence != null ||
-        input.status != null
+        input.status != null || TASK_FIELDS.some(key => input[key] != null)
       ) {
         item.updatedAt = new Date().toISOString();
       }
@@ -221,11 +244,47 @@ function createTodoTools(options: any = {}) {
     summary: store.summary(),
     hint: 'Update the existing active todo ids, or start a new conversation before replacing the task list.'
   });
+  const validateChange = input => {
+    if (input.action === 'list' || input.action === 'clear') return;
+    const existing = store.list();
+    const contract = options.getTaskContract?.();
+    for (const row of input.action === 'set' ? input.items || [] : [input]) {
+      const previous = existing.find(item => item.id === row.id);
+      if (input.action === 'add' && previous) throw new Error('task_duplicate_id; provide a new task id or use update');
+      if (input.action === 'add' && row.parentId && contract?.documentReview?.mode === 'enrich') {
+        const contentKey = value => String(value || '').trim().replace(/\s+/g, ' ').toLowerCase();
+        const pathsKey = value => JSON.stringify((value || []).map(item => String(item).replaceAll('\\', '/').trim()).sort());
+        const duplicate = existing.find(item => item.parentId === row.parentId && contentKey(item.content) === contentKey(row.content)
+          && pathsKey(item.targetPaths) === pathsKey(row.targetPaths));
+        if (duplicate) throw new Error(`task_child_already_exists:${duplicate.id}:${duplicate.status}; use update on that id if work remains, otherwise advance to the next unprocessed unit. Recorded nextAction: ${String(duplicate.nextAction || '').slice(0, 500)}`);
+      }
+      if (redefinesTask(previous, row) && previous.requirementIds?.length
+        && (!row.requirementIds?.length || !row.acceptanceCriteria?.length)) {
+        throw new Error('task_redefinition_requires_requirements_and_criteria; list existing tasks, then update progress without changing content or explicitly bind the replacement task');
+      }
+      if (!previous && contract?.status === 'reviewed' && row.content
+        && (!row.requirementIds?.length || !row.acceptanceCriteria?.length)) throw new Error('task_requirements_and_criteria_required');
+    }
+    let proposed;
+    if (input.action === 'set') proposed = (input.items || []).map((row, index) => normalizeTodoItem(mergeTaskInput(existing.find(item => item.id === row.id), row), index));
+    else {
+      const previous = existing.find(row => row.id === input.id);
+      const next = normalizeTodoItem({ ...mergeTaskInput(previous, input), id: input.id || `todo_${existing.length + 1}` }, existing.length);
+      if (input.action === 'add' && existing.some(row => row.id === next.id)) throw new Error('task_duplicate_id; provide a new task id or use update');
+      proposed = [...existing.filter(row => row.id !== next.id), next];
+    }
+    validateTaskGraph(proposed, contract, options.sourceStore);
+    const changed = proposed.filter(row => input.action === 'set' || row.id === (input.id || `todo_${existing.length + 1}`));
+    for (const row of changed) if (['in_progress', 'completed'].includes(row.status)
+      && (row.dependsOn || []).some(id => !proposed.some(other => other.id === id && other.status === 'completed'))) {
+      throw new Error('task_dependency_incomplete');
+    }
+  };
   return {
     todo: {
       toolset: 'todo',
       mutates: true,
-      spec: toolSpec('todo', 'Manage the current agent-local todo list with concrete action items, status updates, and verification-oriented wording. Use for complex tasks with 3+ steps or broad analysis/report work; keep only one item in_progress and update it after each meaningful tool result.', {
+      spec: toolSpec('todo', 'Manage bounded tasks linked to the fixed requirementIds. Inspect existing ids with list before changing the plan. add/update accept one task; set accepts items. New or redefined tasks require explicit requirementIds and acceptanceCriteria; redefining content resets omitted progress and task details. For complex work record sourceRefs (immutable UTF-16 ranges), targetPaths, dependencies, decisions and nextAction. Split large tasks into children with parentId. Keep one leaf in_progress; reread required source and target text for each edit. Status/evidence are checkpoints, not independent proof of completion.', {
         type: 'object',
         properties: {
           action: { type: 'string', enum: ['list', 'set', 'add', 'update', 'clear'] },
@@ -234,6 +293,7 @@ function createTodoTools(options: any = {}) {
             items: {
               type: 'object',
               properties: {
+                ...taskDetailSchema(),
                 id: { type: 'string' },
                 content: { type: 'string' },
                 evidence: { type: 'string' },
@@ -244,6 +304,7 @@ function createTodoTools(options: any = {}) {
             }
           },
           id: { type: 'string' },
+          ...taskDetailSchema(),
           content: { type: 'string' },
           evidence: { type: 'string' },
           status: { type: 'string', enum: ['pending', 'in_progress', 'completed', 'cancelled'] }
@@ -253,6 +314,7 @@ function createTodoTools(options: any = {}) {
       }),
       async execute(input: any = {}) {
         const action = String(input.action || '').trim();
+        validateChange(input);
         if (action === 'list') return { sessionId, todos: store.list(), summary: store.summary() };
         if (action === 'clear') {
           const protectedItems = protectedActiveTodos();

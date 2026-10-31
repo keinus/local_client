@@ -355,19 +355,41 @@ function retainTailAtomically(messages, maxChars) {
   const groups = tailMessageGroups(messages);
   if (!groups.length) return [];
   const latestUser = groups[0][0];
-  const retainedGroups = [[latestUser]];
+  const retainedGroups = new Map([[0, [latestUser]]]);
   let used = messageBudgetChars(latestUser);
+  const recentReads = groups.map((group, index) => group.some(message => {
+      if (message.role !== 'tool' && message.agenticInternal !== 'tool_result') return false;
+      let name = message.name;
+      if (!name) {
+        const text = contentText(message.content);
+        try { name = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)).tool; } catch { return false; }
+      }
+      return ['read_file', 'read_source', 'read_tool_result'].includes(name);
+    }) ? index : -1).filter(index => index > 0).slice(-2);
+  // Reserve the recent source/target reads even after an intervening edit.
+  // Saving a unit must not replace its next comparison with a lossy summary.
+  // Keep the call/result pair intact; the final wire budget still guards it.
+  for (const index of recentReads) {
+    const exact = groups[index].map(message => {
+      if (!message.reasoning_content && !message.reasoning) return message;
+      const row = { ...message, reasoning_content: compactTextBalanced(message.reasoning_content || message.reasoning, 1000) };
+      delete row.reasoning;
+      return row;
+    });
+    retainedGroups.set(index, exact);
+    used += exact.reduce((sum, message) => sum + messageBudgetChars(message), 0);
+  }
   for (let index = groups.length - 1; index >= 1; index -= 1) {
-    const group = groups[index];
+    if (recentReads.includes(index)) continue;
     const remaining = Math.max(400, Number(maxChars || 0) - used);
-    const compacted = compactTailMessages(group, remaining);
+    const compacted = compactTailMessages(groups[index], remaining);
     const groupChars = compacted.reduce((sum, message) => sum + messageBudgetChars(message), 0);
-    if (used + groupChars > maxChars && retainedGroups.length > 1) continue;
-    retainedGroups.splice(1, 0, compacted);
+    if (used + groupChars > maxChars && retainedGroups.size > 1) continue;
+    retainedGroups.set(index, compacted);
     used += groupChars;
     if (used >= maxChars) break;
   }
-  return retainedGroups.flat();
+  return [...retainedGroups].sort(([left], [right]) => left - right).flatMap(([, group]) => group);
 }
 
 function buildBoundaryContent(input: any = {}) {
@@ -427,7 +449,10 @@ function compactMessagesForContinuation(messages, options: any = {}) {
     ...earlier.map((message) => compactMessageForSummary(message))
   ].join('\n\n') : '';
   const boundaryPrefixChars = buildBoundaryContent({ summary: 'x' }).length - 1;
-  const summaryBudget = Math.max(0, maxChars + protectedUserChars - retainedTailChars - boundaryPrefixChars);
+  // An intact fresh source page may exceed the soft tail allocation. Keep a
+  // small checkpoint for evicted work instead of silently dropping it all.
+  const summaryBudget = Math.max(earlier.length && retainedTailChars > maxChars ? 800 : 0,
+    maxChars + protectedUserChars - retainedTailChars - boundaryPrefixChars);
   const summary = joined && summaryBudget >= 200
     ? compactTextBalanced(joined, summaryBudget)
     : '';
@@ -501,5 +526,6 @@ module.exports = {
   compactMessagesForContinuation,
   createCompressedContinuationSession,
   messagesForCompression,
+  tailMessageGroups,
   sanitizeToolPairsForContinuation
 };
