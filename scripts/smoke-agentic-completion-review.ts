@@ -6,8 +6,160 @@ const { PrivateAgentRuntime } = require('../src/agentic/runtime/privateAgentRunt
 const { createAgenticToolRegistry } = require('../src/agentic/toolRegistry');
 const { parseCompletionContract, parseCompletionReview, evaluateCompletion, reviewCompletion } = require('../src/agentic/runtime/completionReview');
 const { resolveOpenAiModelProfile } = require('../src/openAiModelProfile');
+const { completionFixture, completionReply } = require('./fixtures/completion-runtime');
+
+async function artifactCitationRegressions() {
+  for (const target of ['requirement', 'claim']) for (const wrongKind of [false, true]) for (const persistent of [false, true]) {
+    let reviews = 0;
+    const fixture = await completionFixture([{ kind: 'change', path: 'report.md' }, { kind: 'artifact', path: 'report.md' }], {
+      reviewer: input => {
+        const body = fixture.requests.at(-1);
+        reviews++;
+        if (reviews === 2) {
+          assert(body.messages.some(row => row.role === 'assistant' && row.content.includes('The report was saved.')),
+            'citation repair retains the original verdict and claims');
+          assert(body.messages.some(row => row.content.includes('EVIDENCE TYPE CORRECTION')));
+        }
+        const invalid = persistent || reviews === 1;
+        const wrongIds = wrongKind ? [input.observations.find(row => row.kind === 'execution' && row.tool === 'write_file').id] : [];
+        return {
+          requirements: input.contract.requirements.map(row => ({ id: row.id, status: 'satisfied', reason: 'The report was saved.',
+            evidenceIds: invalid && target === 'requirement' ? wrongIds
+              : input.observations.filter(item => item.kind === row.kind && item.path === row.path).map(item => item.id) })),
+          claims: [{ kind: 'artifact', description: 'The report was saved.',
+            evidenceIds: invalid && target === 'claim' ? wrongIds
+              : input.observations.filter(row => row.kind === 'artifact' && row.path === 'report.md').map(row => row.id) }],
+          unmetUserRequests: []
+        };
+      }
+    });
+    await fixture.run('write_file', { path: 'report.md', content: '# Requested report\nAll requested content.\n' });
+    const result = await fixture.assess('The report was saved.');
+    assert.equal(reviews, 2, 'existing change/artifact evidence gets exactly one citation repair');
+    assert.equal(result.recovery, false, 'a citation mistake must not request another file write');
+    assert.equal(result.taskStatus, persistent ? 'unverified' : 'complete');
+    if (persistent) assert.equal(result.review.reason, 'invalid_review_evidence_types');
+    assert.equal(fs.readFileSync(path.join(fixture.root, 'report.md'), 'utf8'), '# Requested report\nAll requested content.\n');
+    assert.equal(fixture.runtime.workLedger.actions.filter(row => row.tool === 'write_file').length, 1);
+  }
+
+  for (const defect of ['missing', 'other_path', 'stale']) {
+    let reviews = 0;
+    const fixture = await completionFixture([{ kind: 'artifact', path: 'report.md' }], { reviewer: () => {
+      reviews++;
+      return { requirements: [{ id: 'r0', status: 'satisfied', reason: 'Claimed saved.', evidenceIds: ['answer'] }], claims: [] };
+    } });
+    if (defect === 'other_path') await fixture.run('write_file', { path: 'other.md', content: 'Unrelated output.\n' });
+    if (defect === 'stale') {
+      await fixture.run('write_file', { path: 'report.md', content: 'Removed output.\n' });
+      fs.unlinkSync(path.join(fixture.root, 'report.md'));
+    }
+    const result = await fixture.assess('The report was saved.');
+    assert.equal(reviews, 1, 'absent, unrelated or deleted outputs require work, not citation repair');
+    assert.equal(result.taskStatus, 'incomplete');
+    assert(result.recovery);
+  }
+
+  let reviews = 0;
+  const omission = 'The requested exception is absent from the report.';
+  const fixture = await completionFixture([{ kind: 'artifact', path: 'report.md' }], { reviewer: input => {
+    reviews++;
+    return { requirements: [{ id: 'r0', status: reviews === 1 ? 'satisfied' : 'missing',
+      reason: reviews === 1 ? 'Claimed saved.' : omission,
+      evidenceIds: reviews === 1 ? ['answer'] : input.observations.filter(row => row.kind === 'artifact').map(row => row.id) }],
+      claims: [], unmetUserRequests: ['Include the requested exception.'] };
+  } });
+  await fixture.run('write_file', { path: 'report.md', content: 'Incomplete report.\n' });
+  const result = await fixture.assess('The report was saved.');
+  assert.equal(reviews, 2);
+  assert.equal(result.taskStatus, 'incomplete', 'compatible file evidence does not waive semantic omissions');
+  assert(result.recovery);
+  assert.equal(result.assessment.requirements[0].reason, omission);
+  assert.deepEqual(result.assessment.unmetUserRequests, ['Include the requested exception.']);
+}
+
+async function answerCompletionRegressions() {
+  const candidate = 'The requested analysis explains the concept and its cause.';
+  for (const wrongKind of [false, true]) for (const persistent of [false, true]) {
+    let reviews = 0;
+    const authorRequests = [];
+    const runtime = new PrivateAgentRuntime({
+      runtime: { baseUrl: 'http://fixture.invalid/v1/chat/completions', model: 'fixture' },
+      toolsets: ['conversation'], maxSteps: 3,
+      messages: [{ role: 'user', content: 'Explain this concept.' }],
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(init.body);
+        if (body.messages[0].content.startsWith('Define task')) return completionReply({ requirements: [
+          { id: 'answer-required', kind: 'answer', description: '분석 답변 제공', sourceField: 'actualUserRequest' }
+        ], documentReview: null, tasks: [] });
+        const input = JSON.parse(body.messages[1].content);
+        reviews++;
+        if (reviews === 2) {
+          assert(body.messages.some(row => row.role === 'assistant' && row.content.includes('Analysis provided.')),
+            'citation repair retains the review findings instead of discarding the verdict');
+          assert(body.messages.some(row => row.content.includes('ANSWER EVIDENCE CORRECTION')));
+        }
+        const invalid = persistent || reviews === 1;
+        return completionReply({ requirements: [{ id: 'answer-required', status: 'satisfied', reason: 'Analysis provided.',
+          evidenceIds: invalid ? wrongKind ? [input.observations.find(row => row.kind === 'constraint').id] : [] : ['answer']
+        }], claims: [] });
+      }
+    });
+    runtime.requestToolChatWithFallback = async request => {
+      authorRequests.push(JSON.parse(JSON.stringify(request.messages)));
+      return { content: candidate, toolCalls: [], finishReason: 'stop' };
+    };
+    const result = await runtime.runConversation();
+    assert.equal(authorRequests.length, 1, 'a malformed answer citation must not restart answer generation');
+    assert.equal(reviews, 2, 'answer citation repair must be bounded to one attempt');
+    assert.equal(result.finalText, candidate);
+    assert(!result.events.some(row => row.type === 'recovery'));
+    assert.equal(result.completionEvidence.taskStatus, persistent ? 'unverified' : 'complete');
+    assert.equal(result.completionEvidence.verified, false, 'a prose outcome is not a passing execution check');
+    if (persistent) {
+      assert.equal(result.completionEvidence.review.reason, 'invalid_review_answer_evidence');
+      assert(!runtime.todoStore.list().some(row => row.status === 'completed'));
+    }
+  }
+
+  let reviews = 0;
+  const authorRequests = [];
+  const missingReason = 'The requested exception is still missing.';
+  const runtime = new PrivateAgentRuntime({
+    runtime: { baseUrl: 'http://fixture.invalid/v1/chat/completions', model: 'fixture' },
+    toolsets: ['conversation'], maxSteps: 4,
+    messages: [{ role: 'user', content: 'Explain the concept including its exception.' }],
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      if (body.messages[0].content.startsWith('Define task')) return completionReply({ requirements: [
+        { id: 'answer-required', kind: 'answer', description: 'Explain the concept and exception.', sourceField: 'actualUserRequest' }
+      ], documentReview: null, tasks: [] });
+      return completionReply({ requirements: [{ id: 'answer-required', status: ++reviews < 3 ? 'missing' : 'satisfied',
+        reason: reviews < 3 ? missingReason : 'The explanation includes the exception.', evidenceIds: ['answer']
+      }], claims: [] });
+    }
+  });
+  runtime.requestToolChatWithFallback = async request => {
+    authorRequests.push(JSON.parse(JSON.stringify(request.messages)));
+    return { content: `${candidate} Revision ${authorRequests.length}.`, toolCalls: [], finishReason: 'stop' };
+  };
+  const result = await runtime.runConversation();
+  assert.equal(authorRequests.length, 3, 'genuinely missing prose outcomes still require continuation');
+  for (let index = 1; index < authorRequests.length; index++) {
+    const history = authorRequests[index];
+    assert.deepEqual(history.filter(row => row.role === 'assistant').map(row => row.content),
+      Array.from({ length: index }, (_, revision) => `${candidate} Revision ${revision + 1}.`),
+      'each rejected candidate is retained exactly once for targeted continuation');
+    assert(history.some(row => row.agenticInternal === 'recovery' && row.content.includes(missingReason)),
+      'continuation retains the concrete missing outcome');
+  }
+  assert.equal(result.completionEvidence.taskStatus, 'complete');
+  assert.equal(result.events.filter(row => row.type === 'final_text').length, 1, 'rejected candidates are not final answers');
+}
 
 async function main() {
+  await answerCompletionRegressions();
+  await artifactCitationRegressions();
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-contract-'));
   let sequence = 0;
   const fixture = async (kinds, reviewer, task = 'Perform the requested fixture outcomes.') => {
@@ -166,6 +318,6 @@ async function main() {
   const controller = new AbortController();
   controller.abort();
   await assert.rejects(() => reviewCompletion({ contract }, { ...unavailable.options, signal: controller.signal, fetchImpl: async () => { throw new Error('aborted'); } }));
-  console.log('SMOKE PASS: fixed contracts, mixed outcomes, read-only scope, failed execution, current evidence, unsupported claims, unavailable judge and cancellation');
+  console.log('SMOKE PASS: answer/file citation repair, semantic omissions, retained continuation drafts, fixed contracts, mixed outcomes, read-only scope, failed execution, current evidence, unsupported claims, unavailable judge and cancellation');
 }
 main().catch((error) => { console.error('SMOKE FAIL:', error); process.exitCode = 1; });

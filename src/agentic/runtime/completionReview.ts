@@ -332,6 +332,7 @@ async function structuredCompletionRequest(phase, input, options: any = {}) {
     let transportRepairs = 0;
     let invalidToolRepairs = 0;
     let invalidEvidenceRepairs = 0;
+    let evidenceTypeRepairs = 0;
     let stalledReads = 0;
     let retriedWithoutReasoning = false;
     const checkedRequest = async (params) => {
@@ -528,6 +529,30 @@ async function structuredCompletionRequest(phase, input, options: any = {}) {
             if (invalidEvidenceRepairs++ >= 1) return { status: 'unavailable', reason: 'invalid_review_evidence_ids' };
             messages.push({ role: 'user', content: 'EVIDENCE ID CORRECTION: ' + JSON.stringify(invalid.slice(0, 24))
               + ' are not observation IDs. Use the IDs and kinds in observationIndex. reviewEvidenceRef/source page IDs are read addresses, not observations. Correct the references without changing the factual verdict or suppressing unsupported claims.' });
+            continue;
+          }
+          const observations = input.observations || [];
+          const citations = [
+            ...result.requirements.filter(row => row.status === 'satisfied').map(row => ({ row,
+              requirement: input.contract.requirements.find(requirement => requirement.id === row.id), target: { requirementId: row.id } })),
+            ...result.claims.map((row, claimIndex) => ({ row, requirement: row, target: { claimIndex } }))
+          ];
+          const invalidCitations = citations.filter(({ row, requirement }) => !evidenceSupports(requirement.kind, row.evidenceIds, observations, requirement))
+            .map(({ row, requirement, target }) => ({ ...target, kind: requirement.kind, evidenceIds: row.evidenceIds,
+              compatibleObservationIds: observations.filter(observation => evidenceSupports(requirement.kind, [observation.id], [observation], requirement)).map(row => row.id) }))
+            .filter(row => row.compatibleObservationIds.length);
+          if (invalidCitations.length) {
+            const answerOnly = invalidCitations.every(row => row.kind === 'answer');
+            if (evidenceTypeRepairs++ >= 1) return { status: 'unavailable', reason: answerOnly ? 'invalid_review_answer_evidence' : 'invalid_review_evidence_types' };
+            // Repair citations only when compatible observations already exist.
+            // The judge must still establish relevance from their exact content.
+            messages.push({ role: 'assistant', content: response.content }, { role: 'user', content: (answerOnly ? 'ANSWER EVIDENCE CORRECTION: ' : 'EVIDENCE TYPE CORRECTION: ')
+              + JSON.stringify(invalidCitations)
+              + '. These satisfied outcomes or success claims cite no compatible observation, although compatible runtime evidence exists. '
+              + 'Inspect the exact observations for relevance to the requested outcome and correct evidenceIds; compatibility alone does not establish completion. '
+              + 'Use missing only for concrete unmet work and explain it in reason. Preserve unsupported claims if their content is not established. '
+              + 'Preserve the fixed contract, other findings and unmetUserRequests. Do not request another write/action merely to repair a citation. '
+              + 'Do not demand source/tools for an answer-only outcome.' });
             continue;
           }
         }

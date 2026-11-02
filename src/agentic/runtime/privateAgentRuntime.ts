@@ -4652,6 +4652,10 @@ class PrivateAgentRuntime {
           break;
         }
         const { artifactRecovery, actionRecovery, workRecovery } = await this.completionRecoveryInstructions(step, finalText, usedToolCount);
+        if ((artifactRecovery || actionRecovery || workRecovery) && canContinueAfterStep(step)) {
+          // Continue from the rejected draft and its concrete review findings.
+          this.pushMessage({ role: 'assistant', content: finalText });
+        }
         if (artifactRecovery && canContinueAfterStep(step)) {
           this.recoverFinalization('artifact_incomplete', artifactRecovery, step);
           this.emit({ type: 'step_finish', step, finishReason: 'recovery' });
