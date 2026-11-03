@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { once } = require('node:events');
 const { resolveChatSourcePolicy, normalizeDesktopChatRequest } = require('../src/chatRequestPolicy');
-const { startProviderServer } = require('../src/providerServer');
+const { startChatTestServer } = require('./chat-test-server');
 const { registerIpc, __test: ipcTest } = require('../src/ipc');
 
 async function main() {
@@ -53,7 +53,7 @@ async function main() {
     upstream: { baseUrl: `http://127.0.0.1:${upstream.address().port}/v1/chat/completions`, model: 'local-mvp-model' },
     wiki: {}
   };
-  const provider = startProviderServer({
+  const provider = startChatTestServer({
     host: '127.0.0.1', port: 0, providerKey: 'policy-smoke-key', dataRoot,
     onLog: () => {}, getRuntimeState: () => ({ appliedConfig: config, upstreamToken: '' }),
     historyStore: { appendMessage: (row) => history.push(row) }

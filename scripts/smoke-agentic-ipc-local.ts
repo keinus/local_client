@@ -239,12 +239,8 @@ async function main() {
     const lifecycle = registerIpc({
       runtimeState: {
         appliedConfig: {
-          provider: {
-            listenHost: '127.0.0.1',
-            port: 1,
-            upstreamTimeoutMs: 5000
-          },
           upstream: {
+            timeoutMs: 5000,
             baseUrl: `http://127.0.0.1:${upstream.port}/v1/chat/completions`,
             fileWriteChunkingEnabled: true,
             fileWriteChunkMaxChars: 2000,
@@ -260,7 +256,6 @@ async function main() {
         upstreamTokenConfigured: false,
         upstreamTokenFromSecret: false
       },
-      providerKey: 'unused-provider-key',
       dataRoot,
       logFile: path.join(dataRoot, 'logs', 'smoke.log'),
       historyStore: {
@@ -381,7 +376,7 @@ async function main() {
       runId: cancelRunId,
       threadId: 'agentic-cancel-direct-smoke'
     });
-    await waitFor(() => upstream.calls.length === beforeRagCalls + 3);
+    await waitFor(() => upstream.calls.some(call => call.body.messages.some(message => String(message.content || '').includes('Wait until explicitly cancelled.'))));
     const cancelled = await cancelHandler({}, { runId: cancelRunId, reason: 'renderer_canceled' });
     assert(cancelled.ok === true && cancelled.status === 'cancelled', 'coordinator cancellation result mismatch');
     const cancelStored = getWorkspaceAgenticRun(workspaceRoot, cancelRunId);
@@ -519,6 +514,7 @@ async function main() {
     }));
   } finally {
     electronMock.restore();
+    upstream.server.closeAllConnections?.();
     upstream.server.close();
     await once(upstream.server, 'close');
   }

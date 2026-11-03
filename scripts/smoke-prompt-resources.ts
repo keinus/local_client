@@ -106,7 +106,7 @@ function main() {
       'src/agentic/agenticLoop.ts',
       'src/agentic/openAiToolClient.ts',
       'src/agentic/longFormPlanner.ts',
-      'src/providerServer.ts',
+      'src/chatService.ts',
       'src/llmClient.ts'
     ].map((relativePath) => [relativePath, readRepoText(repoRoot, relativePath)])
   ];

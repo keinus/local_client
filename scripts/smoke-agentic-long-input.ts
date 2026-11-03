@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
 const { once } = require('node:events');
-const { installElectronMock, startControlledUpstream, waitFor } = require('./smoke-agentic-ipc-local-provider');
+const { installElectronMock, startControlledUpstream, waitFor } = require('./smoke-agentic-ipc-local');
 const { estimateTextTokens } = require('../src/contextWindow/tokenEstimation');
 
 function assert(condition, message) {
@@ -82,7 +82,8 @@ async function main() {
       const callIndex = upstream.calls.length;
       const accepted = await start({}, { workspaceId: workspace.id, model, runId, threadId: runId, prompt, userContent });
       assert(accepted.accepted === true, `${test.name}: IPC must accept the full input`);
-      await waitFor(() => upstream.calls.length > callIndex);
+      // Large completion contracts may page exact evidence before the answer request.
+      await waitFor(() => upstream.calls.length > callIndex, 60000);
       const body = upstream.calls[callIndex].body;
       const contents = body.messages.filter((message) => message.role === 'user').map((message) => message.content);
       const expectedParts = typeof userContent === 'string' ? [{ type: 'text', text: userContent }] : userContent;
@@ -96,7 +97,7 @@ async function main() {
       const stored = await waitFor(() => {
         const run = getWorkspaceAgenticRun(workspaceRoot, runId);
         return run?.status === 'completed' ? run : null;
-      });
+      }, 60000);
       assert(stored.rawPrompt === prompt || stored.raw_prompt === prompt, `${test.name}: stored task must retain full prompt`);
     }
 

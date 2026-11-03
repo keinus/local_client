@@ -39,9 +39,9 @@ function main() {
   assert(has(text, 'openExternalSafely(shell, url'), 'external URL launch rejection must be handled');
   assert(has(text, 'shouldShowRendererLoadFailure(errorCode, isMainFrame)'), 'aborted renderer loads should not replace the app with diagnostics');
   assert(has(text, 'initialWindowBounds(screen.getPrimaryDisplay()?.workAreaSize)'), 'window size should clamp to the current work area');
+  assert(!/startProviderServer|loadOrCreateProviderKey/.test(text), 'bootstrap must not expose an external API');
+  assert(has(text, 'createChatService({'), 'bootstrap must use in-process chat');
   assert(has(text, 'loadRendererFile(win,'), 'initial renderer load rejection must be handled');
-  assert(has(text, 'await providerServer.ready'), 'bootstrap should wait for provider listen readiness');
-  assert(has(text, "rawMessage.includes('EADDRINUSE')"), 'provider port conflicts should have a user-facing startup explanation');
   assert(has(ipcText, 'createTrustedIpcMain'), 'IPC handlers should share a trusted sender boundary');
   assert(has(ipcText, "ipcMain.handle('app:open-help'"), 'Help bridge must stay inside the trusted IPC boundary');
   assert(has(ipcText, "'https://github.com/keinus/local_client#readme'"), 'Help fallback must use the fixed project URL');

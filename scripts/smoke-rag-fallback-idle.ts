@@ -14,9 +14,9 @@ ragPreparation.prepareRag = async ({ messages }) => ({
   docHits: [{ source_uri: 'wiki/idle.md', title: 'Idle timeout evidence', score: 1, text: 'The documented value is 42.' }],
   ragTrace: { included_count: 1 }
 });
-let startProviderServer;
+let startChatTestServer;
 try {
-  ({ startProviderServer } = require('../src/providerServer'));
+  ({ startChatTestServer } = require('./chat-test-server'));
 } finally {
   ragPreparation.prepareRag = originalPrepareRag;
 }
@@ -130,7 +130,7 @@ async function runCase(mode) {
   await once(upstream, 'listening');
   const logs = [];
   const providerKey = 'fallback-idle-smoke-key';
-  const provider = startProviderServer({
+  const provider = startChatTestServer({
     host: '127.0.0.1', port: 0, providerKey,
     dataRoot: fs.mkdtempSync(path.join(os.tmpdir(), 'rag-fallback-idle-')),
     onLog: (line) => logs.push(line),

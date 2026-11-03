@@ -25,7 +25,7 @@ query
 
 ## 초록
 
-본 문서는 `personal-archive-desktop` 저장소의 Wiki 및 읽기 전용 MCP 데이터 기반 Retrieval-Augmented Generation(RAG) 구현을 코드 구조, 실행 절차, 검색 알고리즘, context 조립, body budget fitting, compaction, provider 연동, trace, 검증 체계 관점에서 정리한 기술 보고서이다. 일반적인 RAG 개념 소개가 아니라, 현재 코드베이스에서 실제로 동작하는 절차와 내부 구현을 기준으로 작성한다. 분석 대상은 주로 `src/providerServer.ts`, `src/mcpRagSearch.ts`, `src/workers/ragWorker.ts`, `src/wikiStore.ts`, `src/wikiSearchProjection.ts`, `src/wikiSearchStore.ts`, `src/wikiSearchFusion.ts`, `src/wikiVectorStore.ts`, `src/contextAssembler.ts`, `src/contextCompactor.ts`, `src/ragPromptBudget.ts`, `renderer/app.ts`, 그리고 RAG 관련 smoke script이다.
+본 문서는 `personal-archive-desktop` 저장소의 Wiki 및 읽기 전용 MCP 데이터 기반 Retrieval-Augmented Generation(RAG) 구현을 코드 구조, 실행 절차, 검색 알고리즘, context 조립, body budget fitting, compaction, provider 연동, trace, 검증 체계 관점에서 정리한 기술 보고서이다. 일반적인 RAG 개념 소개가 아니라, 현재 코드베이스에서 실제로 동작하는 절차와 내부 구현을 기준으로 작성한다. 분석 대상은 주로 `src/chatService.ts`, `src/mcpRagSearch.ts`, `src/workers/ragWorker.ts`, `src/wikiStore.ts`, `src/wikiSearchProjection.ts`, `src/wikiSearchStore.ts`, `src/wikiSearchFusion.ts`, `src/wikiVectorStore.ts`, `src/contextAssembler.ts`, `src/contextCompactor.ts`, `src/ragPromptBudget.ts`, `renderer/app.ts`, 그리고 RAG 관련 smoke script이다.
 
 이 구현의 핵심은 approved Wiki page와 명시적으로 허용된 읽기 전용 MCP 데이터로부터 공통 `docHit`과 `[D#]` citation context를 만드는 것이다. Wiki ANN 선두에 BM25 근거가 없을 때만 가까운 후보 하나를 선두로 이동하고 나머지 순서는 보존한다. 중복 없는 BM25와 직접 링크 graph 결과를 뒤에 붙이며 ANN 실패 시 BM25/exact/n-gram으로 복구한다. 별도 reranker 모델 호출은 없다. MCP 검색은 안전 조건을 만족하는 데이터 제공형 도구만 제한적으로 호출한다. 두 결과를 합칠 때는 각 검색기의 순서와 기존 MCP 할당량을 유지하면서 다음 본문의 질의어 포함 수를 비교한다. 검색기가 제공하는 선택적 `query_terms`는 길이·개수를 제한해 양쪽 본문에 동일하게 적용하며, 정규화 메타데이터 자체는 근거로 세지 않는다. 이후 동일한 문서 수 상한과 모델 입력 토큰 예산을 적용한다.
 
@@ -75,7 +75,7 @@ RAG, Wiki, MCP, read-only tool, BM25, n-gram, LanceDB, ANN, weighted RRF, contex
 본 문서는 코드 중심 분석으로 작성했다. 분석 순서는 다음과 같다.
 
 1. 설정 기본값을 `src/config.ts`와 `src/ragOptions.ts`에서 확인한다.
-2. Provider의 chat route를 `src/providerServer.ts`에서 확인한다.
+2. 내부 채팅 실행 경로를 `src/chatService.ts`에서 확인한다.
 3. Provider가 공통 RAG 서비스에 넘기는 payload를 추적한다.
 4. 읽기 전용 MCP 검색의 서버 선별, 도구 검증, 결과 mapping을 `src/mcpRagSearch.ts`에서 확인한다.
 5. `src/workers/ragWorker.ts`의 공통 함수에서 검색, mapping, adaptive budget, context packaging, token fitting 절차를 확인한다.
@@ -101,7 +101,7 @@ Chat·Knowledge RAG 검색·Agentic 턴 검색과 `rag_retrieve`는 `src/ragPrep
 | 레이어 | 주요 파일 | 책임 |
 | --- | --- | --- |
 | Renderer UI | `renderer/features/chat/`, `renderer/features/knowledge/rag-search.ts` | Chat 입력, RAG on/off, Top-K 설정, trace 표시, compaction notice |
-| Provider API | `src/providerServer.ts` | OpenAI-compatible endpoint, 인증, body validation, 공통 RAG 서비스 호출, upstream relay, fallback |
+| 내부 채팅 서비스 | `src/chatService.ts` | 내부 요청 validation, 공통 RAG 서비스 호출, upstream relay, fallback |
 | 공통 RAG 서비스 | `src/ragPreparationService.ts`, `src/workers/ragWorker.ts` | 현재 앱은 함수를 직접 호출해 Wiki/MCP 병렬 검색, hit 변환과 모델 토큰 fitting을 수행한다. worker entry는 독립 실행·검증용으로 유지 |
 | MCP RAG Adapter | `src/mcpRagSearch.ts` | 허용 서버 선별, 읽기 전용 도구 검증, 검색 호출, MCP 결과의 `docHit` 변환 |
 | Wiki Store | `src/wikiStore.ts` | SQLite schema, Wiki 문서·revision·상태·projection queue 관리 |
@@ -131,11 +131,9 @@ Chat·Knowledge RAG 검색·Agentic 턴 검색과 `rag_retrieve`는 `src/ragPrep
 
 ## 제3장. 설정 체계와 기본값
 
-### 3.1 Provider 기본값
+### 3.1 내부 채팅 기본값
 
-Provider 설정은 `src/config.ts`의 `defaultConfig()`에서 정의된다. Provider는 기본적으로 `127.0.0.1:17373`에 listen하고, `requestBodyMaxBytes`는 `8 * 1024 * 1024`로 유지된다. 이 값은 renderer나 external OpenAI-compatible client가 local provider로 보내는 HTTP request body의 상한이다.
-
-이 수신 제한은 유지된다. 반면 RAG의 upstream 요청에는 `rag.upstreamMaxBytes`를 적용하지 않고 모델 토큰 한도를 적용한다. 비-RAG 채팅·공용 LLM 작업의 기존 byte 제한은 유지된다. 외부 프록시의 별도 body 제한까지 해제하는 것은 아니다.
+채팅은 Electron IPC에서 `createChatService().request()`를 호출한다. 외부 HTTP API, 수신 포트와 Provider key는 제공하지 않는다. upstream idle timeout은 `upstream.timeoutMs`이며 기본 900000ms다. 일반 Chat RAG는 모델 토큰 한도를 사용하고, 비-RAG 채팅과 공용 LLM 작업은 기존 byte 제한을 사용한다.
 
 ### 3.2 RAG 기본값
 
@@ -263,14 +261,14 @@ SQLite의 `wiki_search_state`는 active generation과 rebuild 상태를, `wiki_s
 
 ## 제5장. Chat 요청 진입점과 Provider 제어 흐름
 
-### 5.1 Provider endpoint
+### 5.1 내부 채팅 요청
 
-Provider는 OpenAI-compatible chat completion endpoint를 제공한다. 요청은 `src/providerServer.ts`에서 처리된다. Chat completion path로 POST가 들어오면 다음 순서가 실행된다.
+앱 내부 채팅 요청은 `src/chatService.ts`에서 처리된다. 신뢰된 renderer가 IPC로 요청하면 다음 순서가 실행된다.
 
-1. Authorization header가 provider key와 일치하는지 검사한다.
-2. `readBody()`로 request body를 읽고 `provider.requestBodyMaxBytes`를 적용한다.
+1. Electron IPC의 신뢰된 sender 경계를 검사한다.
+2. main process 내부 서비스로 요청 객체를 전달한다.
 3. `validateRequestBody()`로 `model`, `messages`, `stream`, image part 등을 검증한다.
-4. rate limit이 설정된 경우 remote address와 key hint 기준으로 rate limit을 적용한다.
+4. 모델 설정과 요청별 생성 옵션을 정규화한다.
 5. metadata에서 thread id, client request id, RAG metadata, agentic metadata, attachment metadata를 추출한다.
 6. RAG 활성 여부를 계산한다.
 7. agentic 요청이 아니고 RAG가 아직 적용되지 않았다면 `prepareRag()`를 호출한다.
@@ -284,7 +282,7 @@ Provider는 OpenAI-compatible chat completion endpoint를 제공한다. 요청�
 
 RAG query는 마지막 user message에서 text content만 추출해 만든다. provider는 `body.messages`를 역순으로 탐색하여 마지막 user message를 찾고, `extractTextContent()`로 text part만 모은 뒤 trim한다. image attachment가 있으면 RAG를 비활성화하는 UI 경로가 있고, provider 자체도 Chat content validation을 수행한다.
 
-이 설계는 대화 전체를 검색 query로 사용하지 않는다. 최신 user intent를 검색 query로 삼고 이전 대화는 LLM prompt history로 남긴다. 일반 Chat RAG에서 필수 입력 자체가 모델 토큰 한도를 넘으면 local 413을 반환하며 byte fitting으로 질문·history를 잘라 보내지 않는다. Renderer의 Chat composer는 image/text attachment가 있으면 `metadata.rag.enabled=false`로 보낸다. `chat_context.version=1`인 desktop 요청은 IPC와 Provider에서도 같은 정책을 재확인한다. 다른 API client는 attachment metadata만으로 자동 해제되지 않으므로 `metadata.rag.enabled`를 명시해야 한다.
+이 설계는 대화 전체를 검색 query로 사용하지 않는다. 최신 user intent를 검색 query로 삼고 이전 대화는 LLM prompt history로 남긴다. 일반 Chat RAG에서 필수 입력 자체가 모델 토큰 한도를 넘으면 local 413을 반환하며 byte fitting으로 질문·history를 잘라 보내지 않는다. Renderer의 Chat composer는 image/text attachment가 있으면 `metadata.rag.enabled=false`로 보낸다. `chat_context.version=1`인 desktop 요청은 IPC와 Provider에서도 같은 정책을 재확인한다.
 
 ### 5.3 RAG enable 조건
 
@@ -570,7 +568,7 @@ Trace에는 `context_selection_policy=ranked_docs_then_token_limit`, `upstream_p
 
 ### 10.4 유지되는 제한과 추정의 한계
 
-`rag.upstreamMaxBytes`와 기존 `ragPromptBudget.ts` helper는 비-RAG 채팅·공용 LLM 작업의 호환성을 위해 유지한다. Provider의 수신 body 제한과 MCP hit당 문자 제한도 유지한다.
+`rag.upstreamMaxBytes`와 기존 `ragPromptBudget.ts` helper는 비-RAG 채팅·공용 LLM 작업의 호환성을 위해 유지한다. MCP hit당 문자 제한도 유지한다.
 
 토큰 계산과 모델명 매핑은 추정이다. 실제 tokenizer나 서버 배포 한도가 다를 수 있어 기존 upstream context capacity 400/413 복구 경로를 유지한다. 외부 프록시가 별도 byte 상한을 강제하면 프록시 설정도 확인해야 한다.
 

@@ -86,10 +86,6 @@ function checkConfigFormConstruction() {
     'adminReasoningEffort',
     'adminReasoningBudgetTokens',
     'adminMaxCompletionTokens',
-    'adminProviderModelsPath',
-    'adminProviderChatCompletionsPath',
-    'adminProviderWikiDocsPath',
-    'adminProviderWikiQueryPath',
     'adminUpstreamModelCatalogPath',
     'adminUpstreamChatCompletionsPath',
     'adminUpstreamTimeoutMs',
@@ -132,6 +128,8 @@ function checkConfigFormConstruction() {
     'adminLogRotateMaxFiles',
     'adminAgenticToolOutputMaxBytes',
     'adminAgenticRagEnabled',
+    'adminAgenticApiMode',
+    'adminUpstreamResponsesPath',
     'adminAgenticToolPersistOverBytes',
     'adminAgenticApprovalMode',
     'adminAgenticApprovalTimeoutMs',
@@ -205,7 +203,6 @@ function checkConfigFormConstruction() {
   ], 'Admin config module exports changed');
 
   const savedConfig = {
-    provider: { upstreamTimeoutMs: 12345 },
     rag: {
       enabledDefault: false,
       mcpSearchEnabled: true,
@@ -217,6 +214,7 @@ function checkConfigFormConstruction() {
       graphContextMaxTokens: 1200
     },
     upstream: {
+      timeoutMs: 12345,
       fileWriteChunkingEnabled: false,
       fileWriteChunkMaxChars: 4000,
       baseUrl: 'http://127.0.0.1:1234',
@@ -226,12 +224,9 @@ function checkConfigFormConstruction() {
       modelOverrides: {} as Record<string, any>
     },
     apiPaths: {
-      providerModelsPath: '/api/provider/models',
-      providerChatCompletionsPath: '/api/provider/chat/completions',
-      providerWikiDocsPath: '/api/provider/wiki/docs',
-      providerWikiQueryPath: '/api/provider/wiki/query',
       upstreamModelCatalogPath: '/v1/models',
-      upstreamChatCompletionsPath: '/v1/chat/completions'
+      upstreamChatCompletionsPath: '/v1/chat/completions',
+      upstreamResponsesPath: '/v1/responses'
     },
     wiki: {
       semanticSearchEnabled: true,
@@ -272,6 +267,7 @@ function checkConfigFormConstruction() {
     },
     logging: { level: 'DEBUG', rotateMaxBytes: 2097152, rotateMaxFiles: 7 },
     agentic: {
+      apiMode: 'responses',
       rag: { enabled: false },
       toolOutput: { maxBytes: 120000, persistOverBytes: 65000 },
       approvals: { mode: 'manual', timeoutMs: 310000, alwaysAllow: true },
@@ -352,17 +348,21 @@ function checkConfigFormConstruction() {
     token: 'draft-token',
     profileId: 'profile-a',
     apiPaths: {
-      providerModelsPath: '/api/provider/models',
-      providerChatCompletionsPath: '/api/provider/chat/completions',
-      providerWikiDocsPath: '/api/provider/wiki/docs',
-      providerWikiQueryPath: '/api/provider/wiki/query',
       upstreamModelCatalogPath: '/v1/models',
-      upstreamChatCompletionsPath: '/v1/chat/completions'
+      upstreamChatCompletionsPath: '/v1/chat/completions',
+      upstreamResponsesPath: '/v1/responses'
     },
     strict: true
   }), 'Admin model catalog request changed');
   const roundTrip = form.readConfigForm();
   assert(JSON.stringify(roundTrip) === JSON.stringify(savedConfig), `Admin config round trip changed: ${JSON.stringify(roundTrip)}`);
+  assert(elements.adminAgenticApiMode.value === 'responses', 'Agentic API selection must survive form synchronization');
+  elements.adminAgenticApiMode.value = 'chat_completions';
+  elements.adminUpstreamResponsesPath.value = '/custom/responses';
+  assert(form.readConfigForm().agentic.apiMode === 'chat_completions', 'Agentic API selection must save');
+  assert(form.readConfigForm().apiPaths.upstreamResponsesPath === '/custom/responses', 'Responses path must save');
+  elements.adminAgenticApiMode.value = 'responses';
+  elements.adminUpstreamResponsesPath.value = '/v1/responses';
   assert(elements.adminAgenticRagEnabled.checked === false, 'Disabled Agentic RAG must survive form synchronization');
   elements.adminAgenticRagEnabled.checked = true;
   assert(form.readConfigForm().agentic.rag.enabled === true, 'Agentic RAG toggle must be included in the saved draft');
@@ -1227,7 +1227,9 @@ function checkAdminSettingsSearchAndDraft() {
     'ADMIN_SETTING_FIELDS', 'adminSettingById', 'groupAdminSearchResults',
     'searchAdminSettings'
   ], 'Admin search exports changed');
-  assert(searchModule.ADMIN_SETTING_FIELDS.length === 63, 'tracked Admin field count changed');
+  assert(searchModule.ADMIN_SETTING_FIELDS.length === 61, 'tracked Admin field count changed');
+  assert(searchModule.searchAdminSettings('Responses').some(row => row.id === 'adminAgenticApiMode'), 'Responses API setting must be searchable');
+  assert(searchModule.ADMIN_SETTING_FIELDS.every(field => !field.id.startsWith('adminProvider')), 'external API settings must not be searchable');
   for (const query of ['temperature', '온도', '샘플링']) {
     assert(searchModule.searchAdminSettings(query).some(row => row.id === 'adminTemperature'), 'temperature setting must be searchable: ' + query);
   }
@@ -1325,9 +1327,7 @@ function checkAdminAiConnectionPage() {
   );
   const html = page.html();
   for (const id of [
-    'adminBaseUrl', 'adminModelSelect', 'adminContextWindowTokens', 'adminContextWindowTokensRange', 'adminContextWindowTokensHint', 'adminProviderModelsPath',
-    'adminProviderChatCompletionsPath', 'adminProviderWikiDocsPath',
-    'adminProviderWikiQueryPath', 'adminUpstreamModelCatalogPath',
+    'adminBaseUrl', 'adminModelSelect', 'adminContextWindowTokens', 'adminContextWindowTokensRange', 'adminContextWindowTokensHint', 'adminUpstreamModelCatalogPath',
     'adminUpstreamChatCompletionsPath', 'adminUpstreamTimeoutMs',
     'upstreamToken', 'toggleUpstreamTokenVisibility', 'saveUpstreamToken',
     'checkUpstreamToken', 'adminModelCatalogNotice', 'adminModelMetaGrid',

@@ -19,7 +19,7 @@ function listTypeScriptFiles(dir) {
 function main() {
   const upstreamClient = read('src/upstreamLlmClient.ts');
   const llmClient = read('src/llmClient.ts');
-  const providerServer = read('src/providerServer.ts');
+  const providerServer = read('src/chatService.ts');
   const longLivedFetch = read('src/longLivedFetch.ts');
   const ipc = read('src/ipc.ts');
 
@@ -36,13 +36,12 @@ function main() {
   assert.match(upstreamClient, /dispatcher\.destroy/);
   assert.match(upstreamClient, /const upstreamLlmClient\s*=\s*createUpstreamLlmClient\(\)/);
   assert.match(longLivedFetch, /longLivedDispatcher/, 'loopback streaming transport should remain separate');
-  assert.match(ipc, /longLivedFetch/, 'Main-to-provider loopback must retain its separate transport');
+  assert.match(ipc, /chatService\.request/, 'IPC must call chat directly');
+  assert.doesNotMatch(ipc, /longLivedFetch|localProviderChatUrl/, 'IPC must not use a loopback HTTP transport');
 
   const srcRoot = path.join(root, 'src');
   const directTransport = /\b(?:postJsonFetch|longLivedFetch|undiciFetch)\b/;
   const allowedTransportFiles = new Set([
-    'ipc.ts',
-    'localHttpJsonClient.ts',
     'lmStudioContext.ts', // GET-only model metadata; completion requests still use the singleton.
     'longLivedFetch.ts',
     'upstreamLlmClient.ts'
@@ -58,7 +57,7 @@ function main() {
       const allowedCompletionBoundary = [
         'llmClient.ts',
         'modelCatalog.ts',
-        'providerServer.ts'
+        'chatService.ts'
       ].includes(relative);
       if (!allowedCompletionBoundary) violations.push(`${relative}:chat_completion_url`);
     }

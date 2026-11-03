@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { once } = require('node:events');
-const { startProviderServer } = require('../src/providerServer');
+const { createChatService } = require('../src/chatService');
 const { registerIpc, __test: ipcTest } = require('../src/ipc');
 
 async function main() {
@@ -32,7 +32,7 @@ async function main() {
       timers.add(timer);
       return;
     }
-    if (body.model === 'idle' || body.model === 'cancel') return;
+    if (body.model === 'idle' || body.model === 'cancel' || body.model === 'shutdown') return;
     res.end('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
   });
   const trackSockets = server => server.on('connection', socket => { sockets.add(socket); socket.on('close', () => sockets.delete(socket)); });
@@ -44,19 +44,15 @@ async function main() {
     rag: { enabledDefault: false }, wiki: {},
     upstream: { baseUrl: `http://127.0.0.1:${upstream.address().port}/v1/chat/completions`, model: 'normal' }
   };
-  const providerKey = 'chat-stream-smoke-key';
-  const provider = startProviderServer({
-    host: '127.0.0.1', port: 0, providerKey, dataRoot,
-    onLog: line => logs.push(line),
+  const chatService = createChatService({
+    dataRoot, onLog: line => logs.push(line),
     getRuntimeState: () => ({ appliedConfig: config, upstreamToken: '' }),
     historyStore: { appendMessage: row => history.push(row) }
   });
-  trackSockets(provider);
-  await provider.ready;
-  config.provider.port = provider.address().port;
+  let requestChat = (body, options) => chatService.request(body, options);
   const handlers = new Map();
   registerIpc({
-    runtimeState: { appliedConfig: config }, providerKey, dataRoot, logFile: '', historyStore: {},
+    runtimeState: { appliedConfig: config }, chatService: { request: (body, options) => requestChat(body, options) }, dataRoot, logFile: '', historyStore: {},
     ipcMainDelegate: { handle: (channel, handler) => handlers.set(channel, handler) }
   });
   const events = [];
@@ -69,7 +65,6 @@ async function main() {
     messages: [{ role: 'user', content: 'Reply once.' }],
     metadata: { thread_id: model, rag: { enabled: false } }, ...options
   });
-  let bareProvider: any = null;
   try {
     for (const model of ['normal', 'retry']) {
       const result = await request(model);
@@ -93,11 +88,11 @@ async function main() {
     assert(events.some(e => e.streamRequestId === 'partial' && e.error && e.done));
     assert(!events.some(e => e.streamRequestId === 'partial' && e.done && !e.error));
 
-    config.provider.upstreamTimeoutMs = 100;
+    config.upstream.timeoutMs = 100;
     const idle = await request('idle');
     assert.equal(idle.status, 504);
     assert.equal(idle.body.error.code, 'upstream_timeout');
-    config.provider.upstreamTimeoutMs = 5000;
+    config.upstream.timeoutMs = 5000;
     const canceled = request('cancel').then(value => value, error => error);
     const cancelDeadline = Date.now() + 2000;
     while (!events.some(e => e.streamRequestId === 'cancel' && e.delta)) {
@@ -113,28 +108,27 @@ async function main() {
     assert.equal(nonstream.status, 200);
     assert.equal(nonstream.body.choices[0].message.content, 'ANSWER');
 
-    // Exercise malformed/truncated loopback streams independently of the
-    // provider, which now always writes a terminal error or [DONE].
-    bareProvider = http.createServer(async (req, res) => {
-      let raw = '';
-      for await (const chunk of req) raw += chunk;
-      const body = JSON.parse(raw);
-      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-      if (body.model === 'malformed') { res.end('data: {invalid}\n\n'); return; }
-      if (body.model === 'fragmented-error') {
-        res.write('data: {"error":');
-        const timer = setTimeout(() => res.end('{"message":"fragmented failure","code":"upstream_bad_response"}}'), 10);
-        timers.add(timer);
-        return;
-      }
-      res.write('data: {"choices":[{"delta":{"content":"LOOPBACK"},"finish_reason":"stop"}]}\n\n');
-      if (body.model === 'done-open') { res.write('data: [DONE]\n\n'); return; }
-      res.end();
-    });
-    trackSockets(bareProvider);
-    bareProvider.listen(0, '127.0.0.1');
-    await once(bareProvider, 'listening');
-    config.provider.port = bareProvider.address().port;
+    const shuttingDown = request('shutdown').then(value => value, error => error);
+    const shutdownDeadline = Date.now() + 2000;
+    while (!events.some(e => e.streamRequestId === 'shutdown' && e.delta)) {
+      assert(Date.now() < shutdownDeadline, 'shutdown fixture never received its first chunk');
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    await chatService.closeAsync();
+    assert.equal((await shuttingDown).name, 'AbortError', 'shutdown must cancel an active stream');
+    await assert.rejects(chatService.request({}), /chat_service_closed/);
+
+    // Verify IPC stream parsing without any loopback listener.
+    requestChat = async body => {
+      let text = 'data: {"choices":[{"delta":{"content":"LOCAL"},"finish_reason":"stop"}]}\n\n';
+      if (body.model === 'malformed') text = 'data: {invalid}\n\n';
+      if (body.model === 'fragmented-error') text = 'data: {"error":{"message":"fragmented failure","code":"upstream_bad_response"}}';
+      if (body.model === 'done-open') text += 'data: [DONE]\n\n';
+      return new Response(new ReadableStream({ start(controller) {
+        controller.enqueue(Buffer.from(text));
+        if (body.model !== 'done-open') controller.close();
+      } }), { headers: { 'Content-Type': 'text/event-stream' } });
+    };
     assert.equal((await request('missing-done')).body.error.code, 'provider_stream_terminated');
     assert.equal((await request('malformed')).body.error.code, 'invalid_sse_frame');
     assert.equal((await request('fragmented-error', { streamRequestId: '' })).body.error.message, 'fragmented failure');
@@ -143,13 +137,12 @@ async function main() {
       new Promise((_, reject) => { timers.add(setTimeout(() => reject(new Error('IPC ignored DONE')), 2000)); })
     ]);
     assert.equal(finished.status, 200, 'IPC should finish on DONE even if the server leaves HTTP open');
-    console.log(JSON.stringify({ ok: true, checks: 13, upstreamRequests: calls.length }));
+    console.log(JSON.stringify({ ok: true, checks: 14, upstreamRequests: calls.length }));
   } finally {
     for (const timer of timers) clearTimeout(timer as any);
     for (const socket of sockets) (socket as any).destroy();
-    await provider.closeAsync();
+    await chatService.closeAsync();
     await new Promise(resolve => upstream.close(resolve));
-    if (bareProvider) await new Promise(resolve => bareProvider.close(resolve));
     assert(path.dirname(path.resolve(dataRoot)) === path.resolve(os.tmpdir()) && path.basename(dataRoot).startsWith('chat-stream-errors-'));
     fs.rmSync(dataRoot, { recursive: true, force: true });
   }

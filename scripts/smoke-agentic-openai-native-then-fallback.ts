@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { once } = require('node:events');
-const { startProviderServer } = require('../src/providerServer');
+const { startChatTestServer } = require('./chat-test-server');
 const { initWiki, createWikiDoc, retrySearchIndexQueue } = require('../src/wikiStore');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 const { postAgenticSse } = require('./agentic-smoke-http');
@@ -188,7 +188,7 @@ async function startNativeThenFallbackUpstream() {
 
 function startProvider({ upstream, dataRoot, wikiConfig }) {
   const providerKey = 'provider-smoke-key';
-  const provider = startProviderServer({
+  const provider = startChatTestServer({
     host: '127.0.0.1',
     port: 0,
     providerKey,

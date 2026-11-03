@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { once } = require('node:events');
 const { Agent, getGlobalDispatcher, setGlobalDispatcher } = require('undici');
-const { startProviderServer } = require('../src/providerServer');
+const { startChatTestServer } = require('./chat-test-server');
 const { initWiki, stopBackgroundSearchProjectionDrains } = require('../src/wikiStore');
 const { closeAllAppDbs } = require('../src/sqliteDb');
 const { closeWikiSearchDbs } = require('../src/wikiSearchStore');
@@ -140,7 +140,7 @@ async function startUpstream() {
 
 function startProvider(upstream, dataRoot, port = 0, options: any = {}) {
   const providerKey = 'provider-stream-resilience-key';
-  const server = startProviderServer({
+  const server = startChatTestServer({
     host: '127.0.0.1',
     port,
     providerKey,
@@ -333,65 +333,6 @@ async function main() {
       ]
     });
     assert(assistantNull.status === 200, `assistant null tool history status ${assistantNull.status}`);
-
-    const blocker: any = await startBlocker();
-    try {
-      const conflict = startProvider(upstream, dataRoot, blocker.address().port);
-      let code = '';
-      try {
-        await conflict.server.ready;
-      } catch (err) {
-        code = String(err?.code || '');
-      }
-      assert(code === 'EADDRINUSE', `ready should reject EADDRINUSE, got ${code}`);
-      await conflict.server.closeAsync();
-    } finally {
-      blocker.close();
-      await once(blocker, 'close');
-    }
-
-    const gracefulProvider = startProvider(upstream, dataRoot, 0, {
-      upstreamTimeoutMs: 60000,
-      shutdownGraceMs: 200
-    });
-    extraProviders.push(gracefulProvider);
-    await gracefulProvider.server.ready;
-    const gracefulBaseUrl = `http://127.0.0.1:${gracefulProvider.server.address().port}`;
-    const gracefulResponse = await post(gracefulBaseUrl, gracefulProvider.providerKey, {
-      model: 'graceful-shutdown-stream',
-      stream: true,
-      messages: [{ role: 'user', content: 'finish during shutdown grace' }]
-    });
-    const gracefulBodyPromise = gracefulResponse.text();
-    await gracefulProvider.server.closeAsync();
-    const gracefulText = await gracefulBodyPromise;
-    assert(upstream.completed.get('graceful-shutdown-stream') === true, 'shutdown grace should preserve a completing response');
-    assert(gracefulText.includes('GRACEFUL ') && gracefulText.includes('FINISH'), 'graceful shutdown response content missing');
-    assert(gracefulText.includes('data: [DONE]'), 'graceful shutdown response DONE missing');
-
-    const forcedProvider = startProvider(upstream, dataRoot, 0, {
-      upstreamTimeoutMs: 60000,
-      shutdownGraceMs: 60
-    });
-    extraProviders.push(forcedProvider);
-    await forcedProvider.server.ready;
-    const forcedBaseUrl = `http://127.0.0.1:${forcedProvider.server.address().port}`;
-    const infiniteResponse = await post(forcedBaseUrl, forcedProvider.providerKey, {
-      model: 'infinite-shutdown-stream',
-      stream: true,
-      messages: [{ role: 'user', content: 'must not block provider shutdown' }]
-    });
-    const shutdownStartedAt = Date.now();
-    await withTimeout(forcedProvider.server.closeAsync(), 1200, 'closeAsync_active_sse');
-    const shutdownElapsedMs = Date.now() - shutdownStartedAt;
-    assert(shutdownElapsedMs >= 40, `active SSE should receive shutdown grace, got ${shutdownElapsedMs}ms`);
-    assert(shutdownElapsedMs < 1200, `active SSE shutdown exceeded deadline: ${shutdownElapsedMs}ms`);
-    try {
-      await infiniteResponse.text();
-    } catch {
-      // A forced provider-side socket close is expected to terminate the client body.
-    }
-    await waitFor(() => upstream.closed.get('infinite-shutdown-stream') === true, 1000, 'shutdown_upstream_close');
 
     const bodyTimeoutProvider = startProvider(upstream, dataRoot, 0, {
       upstreamTimeoutMs: 3000

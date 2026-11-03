@@ -20,6 +20,7 @@ function normalizeMessageForStore(message: any = {}) {
     content: typeof message.content === 'string' ? message.content : ''
   };
   if (message.id) out.id = message.id;
+  if (Array.isArray(message.responsesItems)) out.responsesItems = JSON.parse(JSON.stringify(message.responsesItems));
   if (message.agenticInternal) out.agenticInternal = message.agenticInternal;
   if (message.reasoning_content || message.reasoning) out.reasoning_content = message.reasoning_content || message.reasoning;
   if (message.name) out.name = String(message.name || '').trim().slice(0, 128);
@@ -155,6 +156,7 @@ function createAgenticSessionStore(dataRoot) {
           name: message.name,
           tool_call_id: message.tool_call_id,
           tool_calls: message.tool_calls,
+          ...(message.responsesItems ? { responsesItems: message.responsesItems } : {}),
           run_id: run.run_id,
           thread_id: run.thread_id
         });

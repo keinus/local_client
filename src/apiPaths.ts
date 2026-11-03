@@ -1,12 +1,9 @@
 const { normalizeBaseUrl } = require('./urlUtils');
 
 const DEFAULT_API_PATHS = Object.freeze({
-  providerModelsPath: '/v1/models',
-  providerChatCompletionsPath: '/v1/chat/completions',
-  providerWikiDocsPath: '/v1/wiki/docs',
-  providerWikiQueryPath: '/v1/wiki/query',
   upstreamModelCatalogPath: '/v1/models',
-  upstreamChatCompletionsPath: '/v1/chat/completions'
+  upstreamChatCompletionsPath: '/v1/chat/completions',
+  upstreamResponsesPath: '/v1/responses'
 });
 
 const API_PATH_KEYS = Object.keys(DEFAULT_API_PATHS);
@@ -44,29 +41,7 @@ function normalizeApiPaths(input: any = {}) {
 }
 
 function validateApiPaths(input) {
-  const paths = normalizeApiPaths(input);
-  const providerKeys = [
-    'providerModelsPath',
-    'providerChatCompletionsPath',
-    'providerWikiDocsPath',
-    'providerWikiQueryPath'
-  ];
-  const seen = new Set();
-  for (const key of providerKeys) {
-    const value = paths[key];
-    if (seen.has(value)) {
-      throw new Error('invalid_config: apiPaths provider route paths must be unique');
-    }
-    seen.add(value);
-  }
-}
-
-function sameApiPath(left, right) {
-  try {
-    return normalizeApiPath(left, 'requestPath') === normalizeApiPath(right, 'configuredPath');
-  } catch {
-    return false;
-  }
+  normalizeApiPaths(input);
 }
 
 function normalizedRequestPath(pathname) {
@@ -116,6 +91,5 @@ module.exports = {
   normalizeApiPath,
   normalizeApiPaths,
   replacePathSuffix,
-  sameApiPath,
   validateApiPaths
 };

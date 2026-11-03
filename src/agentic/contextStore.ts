@@ -4,6 +4,7 @@ function contextIdentity(message: any = {}) {
   return JSON.stringify({ role: message.role, content: message.content || '', name: message.name || '',
     tool_call_id: message.tool_call_id || '', tool_calls: message.tool_calls || [],
     reasoning: message.reasoning_content || message.reasoning || '',
+    responsesItems: message.responsesItems || [],
     internal: message.agenticInternal || message.agentic_internal || '' });
 }
 

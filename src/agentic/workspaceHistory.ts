@@ -148,6 +148,7 @@ function normalizeMessage(message: any = {}) {
   if (Array.isArray(message.tool_calls || message.toolCalls)) {
     out.tool_calls = cloneJson(message.tool_calls || message.toolCalls);
   }
+  if (Array.isArray(message.responsesItems)) out.responsesItems = cloneJson(message.responsesItems);
   return out;
 }
 

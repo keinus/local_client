@@ -1,6 +1,7 @@
 const crypto = require('node:crypto');
 const { attachErrorDiagnostics, captureErrorDiagnostics, diagnosticInput, diagnosticExecutionContext, omitDiagnosticDetails } = require('../errorDiagnostics');
 const { requestToolChat } = require('./openAiToolClient');
+const { responseMessageFields } = require('../responsesApi');
 const { prepareRag } = require('../ragPreparationService');
 const { isAgenticRagEnabled } = require('./agenticConfig');
 const { agenticRagPayload, fitAgenticRagMessages } = require('./rag');
@@ -81,6 +82,7 @@ function sanitizeMessage(message) {
   if (role === 'assistant' && Array.isArray(message.tool_calls)) {
     out.tool_calls = message.tool_calls;
   }
+  if (role === 'assistant' && Array.isArray(message.responsesItems)) out.responsesItems = message.responsesItems;
   return out;
 }
 
@@ -287,6 +289,8 @@ async function runPlannedSynthesis(options: any = {}) {
 }
 
 async function runAgenticLoop(options: any = {}) {
+  options = { ...options, runtime: { ...options.runtime,
+    apiMode: options.runtime?.apiMode || options.agenticConfig?.apiMode || 'chat_completions' } };
   if (options.workspaceContext?.workspaceId && !options.__privateRuntime) {
     const { getDefaultAgenticSessionManager } = require('./runtime/sessionManager');
     return await getDefaultAgenticSessionManager().runTurn(options);
@@ -499,7 +503,8 @@ async function runAgenticLoop(options: any = {}) {
       }
       messages.push({
         role: 'assistant',
-        content: finalText
+        content: finalText,
+        ...responseMessageFields(out)
       });
       emitUnstreamedTextDeltas(emit, step, finalText, streamed.text);
       emit({ type: 'final_text', step, text: finalText, finishReason });
@@ -545,6 +550,7 @@ async function runAgenticLoop(options: any = {}) {
         role: 'assistant',
         ...(out.reasoning ? { reasoning_content: out.reasoning } : {}),
         content: String(out.content || ''),
+        ...responseMessageFields(out),
         tool_calls: out.toolCalls.map((call) => call.raw)
       });
     }

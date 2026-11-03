@@ -15,6 +15,19 @@ function createAdminAgentRuntimePage({ state }) {
               <p>지식 검색, 도구 출력, 승인, 터미널, Python과 Skill 실행 정책을 관리합니다.</p>
             </header>
             <section class="admin-settings-section">
+              <div class="admin-section-heading"><div><p class="eyebrow">MODEL API</p><h2>모델 호출 방식</h2></div></div>
+              <div class="admin-settings-list">
+                <label class="admin-setting-row" data-admin-setting-id="adminAgenticApiMode">
+                  <span class="admin-setting-label"><strong>Agentic API</strong><small>에이전트 실행과 내부 검토에 사용할 API입니다. AI 연결의 서버 주소와 인증을 사용하며 저장 후 다음 실행부터 적용됩니다.</small></span>
+                  <span class="admin-setting-control"><select id="adminAgenticApiMode"><option value="chat_completions" ${cfg.apiMode !== 'responses' ? 'selected' : ''}>Chat Completions</option><option value="responses" ${cfg.apiMode === 'responses' ? 'selected' : ''}>Responses</option></select></span>
+                </label>
+                <label class="admin-setting-row" data-admin-setting-id="adminUpstreamResponsesPath">
+                  <span class="admin-setting-label"><strong>Responses 경로</strong><small>서버 주소에 연결할 Responses API 경로입니다.</small></span>
+                  <span class="admin-setting-control"><input id="adminUpstreamResponsesPath" value="${escAttr(state.configSnapshot?.saved?.apiPaths?.upstreamResponsesPath || state.configSnapshot?.applied?.apiPaths?.upstreamResponsesPath || '/v1/responses')}" placeholder="/v1/responses" /></span>
+                </label>
+              </div>
+            </section>
+            <section class="admin-settings-section">
               <div class="admin-section-heading"><div><p class="eyebrow">KNOWLEDGE</p><h2>지식 검색</h2></div></div>
               <div class="admin-settings-list">
                 <label class="admin-setting-row admin-switch-setting-row" data-admin-setting-id="adminAgenticRagEnabled">

@@ -471,8 +471,9 @@ function normalizeMessage(message: any = {}) {
     content: typeof message.content === 'string' ? message.content : '',
     name: String(message.name || '').trim().slice(0, 128),
     toolCallId: String(message.tool_call_id || message.toolCallId || '').trim().slice(0, 256),
-    toolCallsJson: message.agenticInternal || message.agentic_internal
-      ? asJson({ version: 2, agenticInternal: String(message.agenticInternal || message.agentic_internal), toolCalls: message.tool_calls || message.toolCalls })
+    toolCallsJson: message.agenticInternal || message.agentic_internal || message.responsesItems?.length
+      ? asJson({ version: 2, agenticInternal: String(message.agenticInternal || message.agentic_internal || ''), toolCalls: message.tool_calls || message.toolCalls,
+          ...(message.responsesItems?.length ? { responsesItems: message.responsesItems } : {}) })
       : Array.isArray(message.tool_calls || message.toolCalls) ? asJson(message.tool_calls || message.toolCalls) : '',
     reasoning: String(message.reasoning_content || message.reasoning || '')
   };
@@ -743,6 +744,7 @@ function messageFromRow(row) {
     name: row.name,
     tool_call_id: row.tool_call_id,
     tool_calls: Array.isArray(storedCalls) ? storedCalls : storedCalls?.toolCalls,
+    ...(Array.isArray(storedCalls?.responsesItems) ? { responsesItems: storedCalls.responsesItems } : {}),
     reasoning: row.reasoning,
     ...(storedCalls?.agenticInternal ? { agenticInternal: storedCalls.agenticInternal } : {}),
     created_at: row.created_at

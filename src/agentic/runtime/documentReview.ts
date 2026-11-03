@@ -1,4 +1,5 @@
 const { requestToolChat, parseJsonSafe } = require('../openAiToolClient');
+const { responseMessageFields } = require('../../responsesApi');
 const { resolveAuthoritativeContextWindowTokens } = require('./contextRecovery');
 const { estimateBudgetInputTokens, AGENTIC_REQUEST_MAX_BYTES } = require('./contextBudget');
 const { digest, mergeRanges } = require('../sourceEvidence');
@@ -145,7 +146,7 @@ async function reviewUnit(unit, sources, outputs, store, userRequest, options) {
       return { status: value.status, issues: value.issues.map(String).slice(0, 20), evidence: value.evidence,
         summary: typeof value.summary === 'string' ? value.summary.slice(0, 1600) : '' };
     }
-    messages.push({ role: 'assistant', content: out.content || '', tool_calls: out.toolCalls.map(call => call.raw) });
+    messages.push({ role: 'assistant', content: out.content || '', ...responseMessageFields(out), tool_calls: out.toolCalls.map(call => call.raw) });
     for (const call of out.toolCalls) {
       let result: any;
       const args = call.arguments || {};

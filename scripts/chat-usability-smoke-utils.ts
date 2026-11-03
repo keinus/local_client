@@ -3,7 +3,7 @@ const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
 const { spawn } = require('node:child_process');
-const { assert, sleep, findFreePort, createIsolatedElectronEnv, configureIsolatedProviderPort, waitForDebugger, pickPageTarget, CdpClient } = require('./cdp-smoke-utils');
+const { assert, sleep, findFreePort, createIsolatedElectronEnv, configureIsolatedApp, waitForDebugger, pickPageTarget, CdpClient } = require('./cdp-smoke-utils');
 
 async function waitFor(client, expression, timeout = 20000) {
   const start = Date.now();
@@ -100,7 +100,7 @@ async function createHarness(name, { inspectMain = false, modelRows = [{ id: 'gp
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const isolated = await createIsolatedElectronEnv(name + '-');
-  await configureIsolatedProviderPort(isolated.dataRoot, { upstreamBaseUrl: 'http://127.0.0.1:' + server.address().port, upstreamModel: 'gpt-4o-mini' });
+  await configureIsolatedApp(isolated.dataRoot, { upstreamBaseUrl: 'http://127.0.0.1:' + server.address().port, upstreamModel: 'gpt-4o-mini' });
   const port = await findFreePort();
   const mainPort = inspectMain ? await findFreePort() : 0;
   const child = spawn(require('electron'), [...(inspectMain ? [`--inspect=${mainPort}`] : []), `--remote-debugging-port=${port}`, '--disable-gpu', '.'], {

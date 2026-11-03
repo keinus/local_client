@@ -5,7 +5,7 @@ const { contextWindowState } = require('../src/contextWindow/requestPreflight');
 const { resolveContextWindowTokens } = require('../src/contextWindow/tokenEstimation');
 const { continuationReserveMessages, withContinuationProtocolMessages } = require('../src/chatContinuation');
 const { buildRagResult } = require('../src/workers/ragWorker');
-const { __test: provider } = require('../src/providerServer');
+const { __test: provider } = require('../src/chatService');
 
 async function main() {
   const docs = Array.from({ length: 20 }, (_, index) => ({

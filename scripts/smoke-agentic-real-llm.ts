@@ -4,7 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { once } = require('node:events');
-const { startProviderServer } = require('../src/providerServer');
+const { startChatTestServer } = require('./chat-test-server');
 const { initWiki } = require('../src/wikiStore');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 const { getWorkspaceAgenticRun, listWorkspaceAgenticRuns } = require('../src/agentic/workspaceHistory');
@@ -16,7 +16,7 @@ function assert(condition, message) {
 
 function startProvider({ dataRoot, baseUrl, model, apiKey }) {
   const providerKey = 'real-llm-agentic-provider-key';
-  const provider = startProviderServer({
+  const provider = startChatTestServer({
     host: '127.0.0.1',
     port: 0,
     providerKey,

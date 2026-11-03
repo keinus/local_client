@@ -253,12 +253,9 @@ function createAdminConfigForm({
 
   function buildAdminApiPathsFromForm() {
     return {
-      providerModelsPath: readAdminApiPath('adminProviderModelsPath', 'providerModelsPath'),
-      providerChatCompletionsPath: readAdminApiPath('adminProviderChatCompletionsPath', 'providerChatCompletionsPath'),
-      providerWikiDocsPath: readAdminApiPath('adminProviderWikiDocsPath', 'providerWikiDocsPath'),
-      providerWikiQueryPath: readAdminApiPath('adminProviderWikiQueryPath', 'providerWikiQueryPath'),
       upstreamModelCatalogPath: readAdminApiPath('adminUpstreamModelCatalogPath', 'upstreamModelCatalogPath'),
-      upstreamChatCompletionsPath: readAdminApiPath('adminUpstreamChatCompletionsPath', 'upstreamChatCompletionsPath')
+      upstreamChatCompletionsPath: readAdminApiPath('adminUpstreamChatCompletionsPath', 'upstreamChatCompletionsPath'),
+      upstreamResponsesPath: readAdminApiPath('adminUpstreamResponsesPath', 'upstreamResponsesPath')
     };
   }
 
@@ -268,7 +265,7 @@ function createAdminConfigForm({
 
   function syncConfigForm() {
     const cfg = currentConfig();
-    if (!cfg.provider) return;
+    if (!cfg.upstream) return;
     contextWindowDrafts.clear();
     generationForm.clear();
     const apiPaths = adminApiPaths(cfg);
@@ -278,13 +275,11 @@ function createAdminConfigForm({
     setValue('adminFileWriteChunkMaxChars', cfg.upstream?.fileWriteChunkMaxChars ?? 4000);
     const fileWriteLimit = document.getElementById('adminFileWriteChunkMaxChars');
     if (fileWriteLimit) fileWriteLimit.disabled = cfg.upstream?.fileWriteChunkingEnabled !== true;
-    setValue('adminProviderModelsPath', apiPaths.providerModelsPath);
-    setValue('adminProviderChatCompletionsPath', apiPaths.providerChatCompletionsPath);
-    setValue('adminProviderWikiDocsPath', apiPaths.providerWikiDocsPath);
-    setValue('adminProviderWikiQueryPath', apiPaths.providerWikiQueryPath);
     setValue('adminUpstreamModelCatalogPath', apiPaths.upstreamModelCatalogPath);
     setValue('adminUpstreamChatCompletionsPath', apiPaths.upstreamChatCompletionsPath);
-    setValue('adminUpstreamTimeoutMs', cfg.provider?.upstreamTimeoutMs || 900000);
+    setValue('adminUpstreamResponsesPath', apiPaths.upstreamResponsesPath);
+    setValue('adminAgenticApiMode', cfg.agentic?.apiMode || 'chat_completions');
+    setValue('adminUpstreamTimeoutMs', cfg.upstream?.timeoutMs || 900000);
 
     setChecked('adminRagEnabledDefault', cfg.rag?.enabledDefault ?? true);
     setChecked('adminRagMcpSearchEnabled', cfg.rag?.mcpSearchEnabled ?? true);
@@ -377,7 +372,6 @@ function createAdminConfigForm({
 
   function readConfigForm() {
     const cfg = currentConfig();
-    cfg.provider = cfg.provider || {};
     cfg.rag = cfg.rag || {};
     cfg.upstream = cfg.upstream || {};
     cfg.apiPaths = cfg.apiPaths || {};
@@ -395,12 +389,9 @@ function createAdminConfigForm({
     cfg.upstream.fileWriteChunkingEnabled = Boolean(document.getElementById('adminFileWriteChunkingEnabled')?.checked);
     cfg.upstream.fileWriteChunkMaxChars = ensurePositiveInt(document.getElementById('adminFileWriteChunkMaxChars')?.value, '호출당 파일 내용 최대 길이', 4000, 256);
     if (cfg.upstream.fileWriteChunkMaxChars > 64000) throw new Error('호출당 파일 내용은 최대 64,000자입니다.');
-    cfg.apiPaths.providerModelsPath = readAdminApiPath('adminProviderModelsPath', 'providerModelsPath');
-    cfg.apiPaths.providerChatCompletionsPath = readAdminApiPath('adminProviderChatCompletionsPath', 'providerChatCompletionsPath');
-    cfg.apiPaths.providerWikiDocsPath = readAdminApiPath('adminProviderWikiDocsPath', 'providerWikiDocsPath');
-    cfg.apiPaths.providerWikiQueryPath = readAdminApiPath('adminProviderWikiQueryPath', 'providerWikiQueryPath');
     cfg.apiPaths.upstreamModelCatalogPath = readAdminApiPath('adminUpstreamModelCatalogPath', 'upstreamModelCatalogPath');
     cfg.apiPaths.upstreamChatCompletionsPath = readAdminApiPath('adminUpstreamChatCompletionsPath', 'upstreamChatCompletionsPath');
+    cfg.apiPaths.upstreamResponsesPath = readAdminApiPath('adminUpstreamResponsesPath', 'upstreamResponsesPath');
     cfg.upstream.profileId = String(cfg.upstream.profileId || 'default').trim() || 'default';
     cfg.upstream.model = document.getElementById('adminModelSelect').value.trim();
     cfg.upstream.modelMeta = normalizeStoredModelMeta(findAdminModelRecord(cfg.upstream.model));
@@ -419,7 +410,7 @@ function createAdminConfigForm({
       else delete cfg.upstream.modelOverrides[modelId];
     }
 
-    cfg.provider.upstreamTimeoutMs = ensurePositiveInt(document.getElementById('adminUpstreamTimeoutMs').value, 'Upstream Timeout', 900000);
+    cfg.upstream.timeoutMs = ensurePositiveInt(document.getElementById('adminUpstreamTimeoutMs').value, 'Upstream Timeout', 900000);
 
     cfg.rag.enabledDefault = Boolean(document.getElementById('adminRagEnabledDefault').checked);
     cfg.rag.mcpSearchEnabled = Boolean(document.getElementById('adminRagMcpSearchEnabled')?.checked);
@@ -474,6 +465,7 @@ function createAdminConfigForm({
     cfg.logging.rotateMaxBytes = ensureMegabytesToBytes(document.getElementById('adminLogRotateMaxBytes').value, 'Rotate Max Size', 20 * BYTES_PER_MB);
     cfg.logging.rotateMaxFiles = ensurePositiveInt(document.getElementById('adminLogRotateMaxFiles').value, 'Rotate Max Files', 5);
     if (document.getElementById('adminAgenticToolOutputMaxBytes')) {
+      cfg.agentic.apiMode = document.getElementById('adminAgenticApiMode')?.value || cfg.agentic.apiMode || 'chat_completions';
       cfg.agentic.rag.enabled = Boolean(document.getElementById('adminAgenticRagEnabled').checked);
       cfg.agentic.toolOutput.maxBytes = ensurePositiveInt(document.getElementById('adminAgenticToolOutputMaxBytes').value, 'Tool output max bytes', 100000, 1000);
       cfg.agentic.toolOutput.persistOverBytes = ensurePositiveInt(document.getElementById('adminAgenticToolPersistOverBytes').value, 'Persist result over bytes', 60000, 1000);

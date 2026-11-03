@@ -17,7 +17,8 @@ function buildModelCatalogUrls(baseUrl, apiPaths) {
   const paths = normalizeApiPaths(apiPaths);
   const legacyMappings = [
     [paths.upstreamModelCatalogPath, paths.upstreamModelCatalogPath],
-    [paths.upstreamChatCompletionsPath, paths.upstreamModelCatalogPath]
+    [paths.upstreamChatCompletionsPath, paths.upstreamModelCatalogPath],
+    [paths.upstreamResponsesPath, paths.upstreamModelCatalogPath]
   ];
   for (const [sourcePath, targetPath] of legacyMappings) {
     const endpointPath = replacePathSuffix(basePath, sourcePath, targetPath);

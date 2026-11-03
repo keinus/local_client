@@ -75,7 +75,7 @@ Admin은 여러 section으로 나뉩니다.
 - `History`: 대화 저장소 검토
 - `고급`: API timeout, logging, reverse packing
 
-`연결` section에는 `API Paths` 카드도 있습니다. 여기에서 로컬 Provider route와 upstream 모델 catalog 매핑 경로를 한곳에서 바꿀 수 있습니다.
+`연결` section에는 `API Paths` 카드도 있습니다. 여기에서 앱이 호출하는 upstream 모델 catalog와 chat 경로를 바꿀 수 있습니다.
 
 ### 2.2 Base URL 입력
 
@@ -103,7 +103,7 @@ Agentic은 모델의 토큰 윈도우와 별도로 upstream 요청 JSON 전체�
 
 `session_search`는 현재 대화에서 압축된 원문과 도구 인자까지 검색합니다. `session_read`는 검색된 `message_id`의 `content`, `tool_calls`, `reasoning`을 기본 4,000자/최대 8,000자씩 읽으며 `next_offset`과 이웃 메시지 ID를 제공합니다. offset은 JavaScript 문자열의 UTF-16 위치이고, `read_tool_result`의 행 번호와 다릅니다. 기본 검색 범위는 현재 작업공간이며 `all_profile`을 명시하면 프로필 전체를 조회합니다. 취소된 턴은 원문 보관만 하고 활성 문맥과 검색 결과에서 제외합니다.
 
-긴 LLM 응답이 실행 중이면 뒤의 LLM 작업은 의도적으로 기다립니다. 이 대기는 Node.js event loop를 동기적으로 막지 않으므로 renderer IPC, 로컬 파일·도구 실행, Wiki/MCP 검색 같은 비-LLM 작업은 계속 진행할 수 있습니다. 모델 catalog, embedding, Electron IPC, main-to-embedded-provider loopback 통신은 이 FIFO에 포함되지 않습니다.
+긴 LLM 응답이 실행 중이면 뒤의 LLM 작업은 의도적으로 기다립니다. 이 대기는 Node.js event loop를 동기적으로 막지 않으므로 renderer IPC, 로컬 파일·도구 실행, Wiki/MCP 검색 같은 비-LLM 작업은 계속 진행할 수 있습니다. 모델 catalog, embedding, Electron IPC, 앱 내부 채팅 호출은 이 FIFO에 포함되지 않습니다.
 
 ### 큰 파일 응답에서 연결이 끊기는 환경
 
@@ -234,7 +234,7 @@ Citation audit는 다음을 요약합니다.
 
 ### 응답 중단
 
-응답 중에는 중단 버튼으로 provider request를 abort할 수 있습니다. streaming 중단 시 이미 표시된 내용은 pending message로 정리되고, 완료된 응답은 history에 저장됩니다.
+응답 중에는 중단 버튼으로 채팅 요청을 취소할 수 있습니다. streaming 중단 시 이미 표시된 내용은 pending message로 정리되고, 완료된 응답은 history에 저장됩니다.
 
 ### History와 thread
 
@@ -432,24 +432,20 @@ Admin의 연결 section에서 다음 값을 설정합니다.
 - upstream Base URL
 - upstream token
 - 기본 모델
-- Provider/API endpoint path
+- Upstream API endpoint path
 
-설정 저장 후 provider request body limit, upstream idle timeout, rate limit, API path, RAG, Agentic, upstream 연결 설정은 실행 중인 runtime에 반영됩니다. 저장한 upstream token도 현재 profile과 같으면 즉시 적용됩니다. Provider listen host/port, Wiki 저장·검색·embedding 설정, logging 설정은 시작 시 구성된 store와 service가 계속 사용하므로 `재시작 필요`가 표시됩니다.
+설정 저장 후 upstream idle timeout, API path, RAG, Agentic, upstream 연결 설정은 실행 중인 runtime에 반영됩니다. 저장한 upstream token도 현재 profile과 같으면 즉시 적용됩니다. Wiki 저장·검색·embedding 설정, logging 설정은 시작 시 구성된 store와 service가 계속 사용하므로 `재시작 필요`가 표시됩니다.
 
 기본 endpoint path:
 
 | 설정 | 기본값 | 용도 |
 | --- | --- | --- |
-| `apiPaths.providerModelsPath` | `/v1/models` | 로컬 Provider 모델 목록 |
-| `apiPaths.providerChatCompletionsPath` | `/v1/chat/completions` | 로컬 Provider chat completions |
-| `apiPaths.providerWikiDocsPath` | `/v1/wiki/docs` | loopback Wiki 문서 저장 REST |
-| `apiPaths.providerWikiQueryPath` | `/v1/wiki/query` | loopback Wiki query REST |
 | `apiPaths.upstreamModelCatalogPath` | `/v1/models` | OpenAI 호환 upstream 모델 목록 |
 | `apiPaths.upstreamChatCompletionsPath` | `/v1/chat/completions` | OpenAI 호환 upstream chat endpoint 매핑 |
 
-### Provider timeout
+### Upstream timeout
 
-`provider.upstreamTimeoutMs`는 upstream 응답 헤더 또는 다음 스트림 청크를 기다리는 idle timeout입니다. 기본값은 `900000`ms(15분)이며 스트림 데이터가 들어올 때마다 다시 시작합니다. Agentic의 단일 모델 호출에는 `max(30분, idle timeout의 2배)`인 별도 overall timeout이 적용됩니다. 장시간 스트림은 앱이 이 두 한도를 직접 관리하므로 Undici의 기본 5분 body timeout이 먼저 연결을 끊지 않습니다.
+`upstream.timeoutMs`는 upstream 응답 헤더 또는 다음 스트림 청크를 기다리는 idle timeout입니다. 기본값은 `900000`ms(15분)이며 스트림 데이터가 들어올 때마다 다시 시작합니다. Agentic의 단일 모델 호출에는 `max(30분, idle timeout의 2배)`인 별도 overall timeout이 적용됩니다. 장시간 스트림은 앱이 이 두 한도를 직접 관리하므로 Undici의 기본 5분 body timeout이 먼저 연결을 끊지 않습니다.
 
 Wiki 생성·작성·검수(v3/v4)의 모델 호출은 별도 설정을 사용합니다. `wiki.compositionFirstResponseTimeoutMs`는 첫 모델 응답 대기 제한(기본 `180000`ms), `wiki.compositionIdleTimeoutMs`는 응답 시작 후 데이터 무수신 제한(기본 `60000`ms), `wiki.compositionOverallTimeoutMs`는 호출 전체 제한(기본 `600000`ms)입니다. HTTP 헤더·빈 역할 이벤트·SSE keepalive는 첫 모델 응답으로 세지 않으며, 본문·추론·도구 호출·완료 이벤트가 오면 스트리밍 단계로 전환합니다. JSON 호환 응답은 JSON 본문 수신부터 스트리밍 제한을 적용합니다. 전체 제한은 다른 제한보다 짧아도 그대로 적용하며 재시도나 수신으로 연장하지 않습니다. 세 값은 1~2147483647의 정수(ms)이며 설정을 저장하면 다음 호출부터 반영됩니다. 앱과 실제 모델 평가 스크립트는 같은 `buildKnowledgeRuntime` 함수와 기본값을 사용합니다. 검수 시간 초과 시 완료한 본문은 보존하고 미검수로 표시합니다.
 
@@ -459,9 +455,9 @@ JSON 응답을 요청한 경우와 다문서 합성 중에도 upstream의 reason
 
 연결이 끝나면 이미 받은 SSE 버퍼를 먼저 해석합니다. 마지막 빈 줄이 빠졌더라도 완전한 JSON 이벤트 또는 `[DONE]`이면 조립에 반영합니다. 단일 답변에서 모든 도구 호출의 이름과 인자 JSON 객체가 완성됐으면, `finish_reason`과 `[DONE]`이 모두 없어도 연결 종료를 도구 호출 완료로 인정합니다. 일반 EOF와 `Invalid EOF state` 양쪽에 적용하며 결과의 `finishReasonInferred: true`로 서버의 종료 표시 없이 완료를 판정했음을 구분합니다. JSON이 잘렸거나 추가 도구 호출이 미완성인 경우, 수신한 서버 오류, 사용자 취소는 성공으로 바꾸지 않습니다. 도구 호출이 없는 일반 텍스트와 빈 응답은 종료 표시가 필요합니다. 오류 상세 정보의 `eofRecovery`에는 종료 형태, 버퍼 처리 전후 길이, 마지막 이벤트 반영 여부와 복구 불가 사유를 기록합니다.
 
-RAG 입력 한도 오류 후 문서 압축과 최종 재요청에서도 실제 수신 청크(reasoning, content, SSE heartbeat comment 포함)가 Provider의 idle timeout을 갱신합니다. 압축용 JSON 요청의 형식 호환 재시도와 이어쓰기에도 같은 규칙을 적용합니다. 사용자 취소나 Provider의 idle timeout은 진행 중인 압축 요청에도 전달되며, 연결을 정리한 뒤 나머지 문서 처리와 최종 재요청을 중단합니다. Thinking 생성 설정은 이 연결 관리와 별개입니다.
+RAG 입력 한도 오류 후 문서 압축과 최종 재요청에서도 실제 수신 청크(reasoning, content, SSE heartbeat comment 포함)가 앱의 upstream idle timeout을 갱신합니다. 압축용 JSON 요청의 형식 호환 재시도와 이어쓰기에도 같은 규칙을 적용합니다. 사용자 취소나 앱의 upstream idle timeout은 진행 중인 압축 요청에도 전달되며, 연결을 정리한 뒤 나머지 문서 처리와 최종 재요청을 중단합니다. Thinking 생성 설정은 이 연결 관리와 별개입니다.
 
-Heartbeat와 토큰 전송은 무응답 시간을 기준으로 한 idle timeout에만 도움이 됩니다. Open WebUI 또는 그 앞의 서버가 요청 시작부터의 총 경과 시간으로 연결을 종료한다면 스트리밍으로 그 제한을 연장할 수 없습니다. 각 모델 호출은 응답 완료 후 연결을 닫고 다음 호출에 새 연결을 사용하지만, 외부 Provider의 표준 `/chat/completions` SSE 요청은 전체 작업 동안 유지되므로 서버의 고정 시간 제한이 계속 적용됩니다.
+Heartbeat와 토큰 전송은 idle timeout을 갱신합니다. upstream 서버가 전체 요청 시간에 적용하는 별도 제한은 서버 설정을 따릅니다.
 
 Timeout, 사용자 취소, 잘못된 SSE, 연결 오류가 발생하면 현재 요청 전용 연결을 파기한 뒤 FIFO lease를 해제합니다. Queue에서 아직 시작하지 않은 요청이 취소되면 upstream에 소켓이나 HTTP header를 만들지 않습니다.
 
@@ -473,7 +469,7 @@ Timeout, 사용자 취소, 잘못된 SSE, 연결 오류가 발생하면 현재 �
 
 | 설정 | 기본값 | 설명 |
 | --- | ---: | --- |
-| `enabledDefault` | `true` | Provider request metadata가 없을 때 RAG 기본 on/off |
+| `enabledDefault` | `true` | 요청 metadata가 없을 때 RAG 기본 on/off |
 | `contextMaxCharsTotal` | `64000` | 공용 context 조립의 문자 budget. 일반 Chat RAG의 고정 상한으로는 사용하지 않음 |
 | `contextDocsMaxChars` | `52000` | 공용 문서 조립의 문자 budget. 일반 Chat RAG의 고정 상한으로는 사용하지 않음 |
 | `docTopKDefault` | `25` | 기본 통합 근거 Top-K이자 최종 context chunk 수 |
@@ -485,7 +481,7 @@ Timeout, 사용자 취소, 잘못된 SSE, 연결 오류가 발생하면 현재 �
 | `reversePacking` | `true` | 최종 rendering 순서 |
 | `wiki.includeNeedsRefreshInRag` | `false` | `current`가 아닌 Wiki도 포함하는 고급 호환 옵션. `conflict`는 이 옵션을 켜도 제외 |
 
-일반 Chat RAG는 요청의 `doc_top_k` 또는 `docTopKDefault`를 최대 근거 수로 사용합니다. 관련성 필터를 통과한 상위 결과가 모델 입력 한도에 들어가면 모두 포함하며, `rag.upstreamMaxBytes`(예: 33KB)나 고정 문자 예산으로 다시 줄이지 않습니다. 이 바이트 설정은 비-RAG 채팅과 공용 LLM 작업의 기존 제한으로 유지되지만 신규 Wiki 생성·원문 대조에는 적용하지 않습니다. Provider의 수신 요청 크기 제한도 그대로 유지됩니다.
+일반 Chat RAG는 요청의 `doc_top_k` 또는 `docTopKDefault`를 최대 근거 수로 사용합니다. 관련성 필터를 통과한 상위 결과가 모델 입력 한도에 들어가면 모두 포함하며, `rag.upstreamMaxBytes`(예: 33KB)나 고정 문자 예산으로 다시 줄이지 않습니다. 이 바이트 설정은 비-RAG 채팅과 공용 LLM 작업의 기존 제한으로 유지되지만 신규 Wiki 생성·원문 대조에는 적용하지 않습니다.
 
 Admin → AI 연결 → **컨텍스트 윈도우 (토큰)**에서 선택된 모델의 전체 토큰 한도를 설정합니다. 입력과 출력이 공유하는 한도이며, 출력 예약과 추정 오차 여유를 제외한 공간을 입력에 사용합니다. 범위는 0~2,097,152이고 **0은 자동**입니다. 값은 `upstream.modelOverrides[실제 모델 ID].contextWindow`에 저장되어 일반 채팅·RAG·Agentic의 예산 계산에 적용됩니다. 저장 후 새 요청부터 적용되며 앱을 재시작해도 유지됩니다. 모델을 전환하면 해당 모델의 값을 표시하고, 저장 전 여러 모델에서 편집한 값도 보존합니다. 자동으로 되돌리면 수동 용량만 제거하고 다른 모델별 설정은 유지합니다. 이 설정은 서버에 로드된 모델의 실제 용량을 늘리지 않습니다. Agentic이 더 작은 실제 로드 용량을 확인하면 작은 값을 사용합니다.
 
@@ -730,56 +726,13 @@ npm run benchmark:wiki-search-runtime -- --data-root="<data 경로>" --cases="<W
 - `[D#]` citation ID 부여
 - trace에 included, omitted, compacted, clipped 정보를 기록
 
-## 5. Provider API 사용
+## 5. Agentic 사용
 
-### 5.1 Provider key 확인
+Admin → 에이전트 실행 → 모델 호출 방식에서 `Agentic API`를 `Responses`로 선택하면 Agentic의 모델 호출, 내부 완료·문서 검토와 컨텍스트 압축에 Responses API를 사용합니다. 설정 키는 `agentic.apiMode`이며 `chat_completions`(기본값), `responses`를 지원합니다. 일반 Chat·Wiki의 호출 방식은 유지됩니다. AI 연결에 저장된 서버 주소와 Bearer token을 그대로 사용하며 `Responses 경로`(`apiPaths.upstreamResponsesPath`, 기본 `/v1/responses`)는 서버에 맞게 지정합니다. API 선택과 경로는 저장 후 다음 실행·승인 재개부터 적용됩니다.
 
-```bash
-npm run read:provider-key
-```
+Responses 요청은 `store: false`로 전송하며, 도구 호출의 `call_id`와 암호화된 reasoning 항목을 로컬 세션에 보관해 다음 호출과 재개에 전달합니다. 미완성 응답·스트림 중단에서는 도구를 실행하지 않습니다. 서버와 모델이 Responses의 function calling을 지원해야 하며 Chat Completions로 자동 전환하지 않습니다.
 
-### 5.2 모델 목록
-
-```bash
-curl http://127.0.0.1:17373/v1/models \
-  -H "Authorization: Bearer <providerKey>"
-```
-
-### 5.3 일반 채팅
-
-```bash
-curl http://127.0.0.1:17373/v1/chat/completions \
-  -H "Authorization: Bearer <providerKey>" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "local-mvp-model",
-    "stream": false,
-    "messages": [
-      { "role": "user", "content": "요약해줘" }
-    ]
-  }'
-```
-
-### 5.4 RAG 채팅
-
-```bash
-curl http://127.0.0.1:17373/v1/chat/completions \
-  -H "Authorization: Bearer <providerKey>" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "local-mvp-model",
-    "stream": false,
-    "messages": [
-      { "role": "user", "content": "Wiki 근거로 답해줘" }
-    ],
-    "metadata": {
-      "rag": { "enabled": true, "doc_top_k": 20 },
-      "thread_id": "manual-test"
-    }
-  }'
-```
-
-응답 header `X-Rag-Trace`에는 compact trace가 base64 JSON으로 들어갈 수 있습니다.
+외부 클라이언트용 HTTP API는 제공하지 않습니다. Chat·Agentic·Wiki는 데스크톱 앱에서 사용합니다.
 
 ### 5.5 Agentic workspace mode
 
@@ -851,13 +804,7 @@ data/agentic/memories/workspaces/<workspace-id>/MEMORY.md
 <workspace>/.agentic/policy.json
 ```
 
-Provider API로 직접 Agentic을 호출할 때는 `metadata.agentic.enabled: true`와 함께 `metadata.agentic.workspace_id`를 전달해야 합니다. workspace id가 없으면 `agentic_workspace_required`, registry에 없는 id면 `agentic_workspace_not_found`가 반환됩니다.
-
-데스크톱 Agentic 실행은 Electron main process가 소유합니다. `agentic:start-run`은 검증 뒤 `accepted` 상태를 반환하며, 실행 진행은 전용 `agentic:run-event` IPC 채널로 전달됩니다. 실시간 승인 후 `agentic:resume-run`은 기존 실행의 종료와 이력 저장을 기다린 뒤 재개를 접수합니다. 이 대기 중에도 실행을 중지할 수 있습니다. 데스크톱 RAG와 tool 실행 중에는 embedded Provider를 향한 HTTP 요청을 열어 두지 않습니다. Renderer reload나 window 재생성은 실행을 취소하지 않으며, 실행 중 snapshot의 `lastSequence`와 event sequence로 놓친 진행 상황을 복원합니다.
-
-Provider API를 직접 호출하는 외부 Agentic 요청은 body의 `stream` 값과 무관하게 항상 `text/event-stream`으로 응답합니다. Provider는 응답을 시작할 때 SSE heartbeat comment를 즉시 쓰고 이후 15초마다 반복하며, `X-Accel-Buffering: no` 헤더를 보냅니다. Agentic tool call, JSON fallback, long-form plan/section, context compaction을 포함한 모든 upstream LLM 요청은 개별 model 응답이 끝날 때까지만 `stream: true` 연결을 사용합니다. 직접 API를 호출하는 client는 JSON 한 건을 기다리지 말고 SSE delta와 `agentic_event`를 소비한 뒤 `[DONE]`에서 종료해야 합니다. Reverse proxy가 응답 buffering 또는 더 짧은 first-byte/idle timeout을 강제하면 프록시에서도 buffering을 끄고 timeout을 15초보다 길게 설정해야 합니다. 일반 Chat의 `stream: false` 요청은 계속 JSON으로 응답합니다.
-
-외부 Provider API에서 SSH workspace id를 사용할 때는 desktop에서 해당 workspace가 이미 연결되어 있어야 합니다. 연결되지 않은 상태에서는 HTTP 요청이 password/2FA/fingerprint prompt를 대신 열거나 장시간 대기하지 않고 `ssh_workspace_not_connected`로 model 호출 전에 실패합니다.
+데스크톱 Agentic 실행은 Electron main process가 소유합니다. `agentic:start-run`은 검증 뒤 `accepted` 상태를 반환하며, 실행 진행은 전용 `agentic:run-event` IPC 채널로 전달됩니다. 실시간 승인 후 `agentic:resume-run`은 기존 실행의 종료와 이력 저장을 기다린 뒤 재개를 접수합니다. 이 대기 중에도 실행을 중지할 수 있습니다. 데스크톱 RAG와 tool 실행 중에는 main process 내부에서 실행합니다. Renderer reload나 window 재생성은 실행을 취소하지 않으며, 실행 중 snapshot의 `lastSequence`와 event sequence로 놓친 진행 상황을 복원합니다.
 
 기본 policy는 쓰기와 명령 실행을 즉시 수행하지 않고 approval 요청으로 남깁니다. `.env`, `.git`, `node_modules`, `dist`, `build`와 workspace 밖 symlink는 기본 차단됩니다.
 
@@ -999,63 +946,6 @@ Agentic output 영역이 맨 아래에 붙어 있는 상태라면 새 segment가
 - `data/agentic/state.sqlite`의 `runs.events_json`과 `runs.final_text`
 - renderer DOM의 `data-agentic-segment-kind="reasoning"`, `"assistant_text"`, `"command"`, `"tool_result"`, `"approval"`, `"error"`
 
-### 5.6 Agentic provider metadata
-
-Qwen 3.5/3.8의 모델·서버별 reasoning 옵션은 `upstream.modelOverrides[wire model ID].qwen`으로 지정합니다. `familyVariant`, `serverKind`, `toolTextFormat`, `reasoning`을 지원하며, 모델 ID 자체는 바꾸지 않습니다. 공개 3.8-27B의 effort는 `low/medium/xhigh`, DashScope 3.8-max는 `low/medium/high/xhigh`로 구분합니다. 미확인 서버에는 임의 옵션 변환을 적용하지 않습니다.
-
-`agentic.runtime`의 기본값은 `maxToolCalls: 0`(무제한), `toolCheckpointInterval: 200`, `maxParallelToolCalls: 4`, `maxRepeatedRecoveryReason: 3`, `maxDelegationDepth: 1`, `maxConcurrentChildren: 3`입니다. 기본적으로 도구 200회마다 진행 상태를 저장하고 같은 실행을 이어갑니다. `maxToolCalls`를 양수로 설정하면 부모와 자식이 공유하는 실제 상한이며 체크포인트가 이를 초기화하지 않습니다. 기존 설정에 저장된 200 등의 양수는 유지하므로 무제한 실행이 필요하면 0으로 변경하세요. 같은 응답 오류가 복구 한도를 소진하면 통신 재시도로 한도를 초기화하지 않습니다. 단계 수 무제한 설정은 유지합니다.
-
-문서 편집은 읽은 원문과 쓰기 전 텍스트를 세션별 불변 스냅샷으로 보관합니다. `read_source`로 편집·압축 전 내용도 문자 범위별로 복원할 수 있습니다. 모델이 만든 문서 편집 완료 조건에 따라 읽기 전용 LLM이 원문과 결과를 양방향으로 분할 검토하고, 통과한 구간을 저장해 재개합니다. 파일 저장 일치 여부와 의미 검토 결과는 별도로 기록합니다. 검토 오류·근거 부족은 완료로 처리하지 않으며 `document_review_pending`으로 남깁니다. 대용량 문서는 검토 호출과 로컬 스냅샷 저장 공간이 추가로 필요합니다.
-
-실행 화면에는 변경 근거와 마지막 변경 이후 검증을 바탕으로 `구현 및 검증 완료`, `구현됨 · 검증 미확인`, `이미 충족 · 검증 완료`, `작업 미완료`를 구분해 표시합니다. 일반 코드 변경이 확인됐고 검증을 별도로 요청하지 않았다면, 검사 결과가 없다는 이유만으로 완료된 작업을 반복시키지 않습니다. C/C++ 변경은 아래의 빌드·링크 확인 기준을 적용합니다. 실제 검사 실패나 근거 없는 검증 성공 주장은 계속 확인합니다. 최종 응답이 완료 검사를 통과하면 남아 있는 TODO 상태도 정리하며, TODO 정리는 개별 항목의 독립 검증을 의미하지 않습니다.
-
-작업 시작 시 현재 선택된 LLM이 사용자 요청에서 완료 조건을 정합니다. 원래 요청과 중간 추가·변경 지시를 순서대로 보존하며, 단순한 “계속”은 이를 지우지 않습니다. 각 조건은 요청 원문과 연결되며 답변, 조사 근거, 실행 결과, 변경, 파일 산출물, 검사 성공, 제한 준수 중 필요한 증거를 지정합니다. 파일 수정 금지나 기존 함수 보존은 제한 준수 조건이며 테스트 성공을 요구하는 조건이 아닙니다. 일반 질의에는 답변 또는 조사 근거만 필요하고, 명령 실행·결과 보고 요청은 실패 결과를 정확히 보고해도 완료할 수 있습니다. 구현에 필요한 검사는 요청 범위와 위험에 맞추며 문서나 설명에 일률적으로 빌드를 요구하지 않습니다. 복구 과정에서 조건을 추가하거나 질의를 구현 요청으로 확대하지 않습니다.
-
-최종 응답마다 LLM이 고정된 조건·원래 요청과 관찰된 근거를 대조해 충족·이미 충족·미충족·진행 불가를 판정합니다. 런타임은 인용된 증거가 실제로 존재하는지, 요청한 산출물이 이번 작업에서 생성·갱신됐는지, 실행이 종료됐는지, 검사가 현재 입력 상태에서 성공했는지를 확인합니다. 기존 파일의 반환이나 백그라운드 서비스 시작을 요청했다면 각각 기존 파일·시작 증거를 인정합니다. 답변의 실행·수정·검증 성공 주장도 근거가 필요합니다. 실행 종료(`status`)와 작업 판정(`taskStatus`), 검사 성공은 별도로 기록하고 화면·저장된 기록에 같은 판정을 표시합니다. 판정이 없으면 작업 완료로 표시하지 않습니다.
-
-완료로 판단한 조건이나 성공 주장에 근거 ID가 빠지거나 다른 종류의 근거가 인용됐고, 해당 조건에 맞는 관찰 근거가 이미 있다면 판정 안에서 한 번 인용을 교정합니다. 파일 저장 실행 기록은 실제 변경·산출물 근거와 구분합니다. 인용 교정에 실패하면 `완료 판정 미확인`으로 남기며 파일 작성을 반복하지 않습니다. 실제 산출물 누락·다른 경로·오래된 버전·내용 미충족은 계속 미완료로 판정합니다.
-
-판정에는 원문·변경 전후 내용과 터미널·MCP 출력 스냅샷을 전달합니다. 긴 근거는 판정 전용 읽기 도구로 나누어 읽고, 정확한 인용과 내용 해시가 포함된 중간 판정 기록으로 문맥을 압축·재개합니다. 작업 실행 도구를 호출하거나 결과물을 다시 작성하지 않습니다. 호출 사용량에 포함하며 지원 모델에서는 낮은 추론 강도를 사용합니다. 호출별 시간 한도는 연결 설정에 따라 45~180초(기본 90초), 단계당 최대 128회입니다. 일시적인 연결 오류와 형식 오류는 각각 한 번 판정 단계에서 복구합니다. 실패한 조건 생성은 다음 시도에서 재요청할 수 있습니다. 같은 조건·답변·근거의 성공 판정은 재사용합니다. 복구할 수 없는 오류·입력 한도 초과는 `완료 판정 미확인`, 문서 의미 검토 중단은 `완료 판정 대기`로 표시하며 구현을 다시 시작하지 않습니다. 요청 의도와 근거의 의미상 관련성은 LLM 판단에 의존합니다.
-
-C/C++ 헤더·구현을 수정하면 선언·정의·호출부의 함수명과 한정자를 함께 확인하고, 현재 변경 상태에서 영향받은 대상을 빌드·링크하도록 안내합니다. `g++`, `clang++`, `cl`/`clang-cl`, CMake, Make/Ninja, MSBuild의 일반 빌드 명령을 인식합니다. `-c`, `-fsyntax-only`, `/Zs` 등의 성공은 링크 검증으로 인정하지 않으며, 관계없는 테스트의 성공으로 컴파일·링크 실패를 덮지 않습니다. 실패 진단의 일부는 작업 기록과 복구 안내에 남깁니다. 컴파일러가 없거나 사용자가 검사를 금지하면 그 사유와 빌드 미검증을 명시해 종료할 수 있습니다. 도구를 자동 설치하거나 언어 서버를 새로 실행하지 않습니다. 프로젝트의 검사 명령이 독자적인 래퍼이거나 response file에 숨겨져 있으면 자동 판정이 제한될 수 있습니다. 이 표시는 실행 근거이며 전체 코드의 무결성 보장은 아닙니다. 비교 근거와 C++ 재현 검사는 [C/C++ 검증 개선](docs/agentic-native-verification-2026-10-22.md)을 참고하세요.
-
-추론과 최종 JSON이 같은 출력 한도를 사용하는 모델에는 판정 출력 여유를 확보합니다. 응답이 잘리면 문맥·모델 한도 안에서 출력 예산을 늘려 한 번 재시도합니다. 문맥에 들어가지 않는 예산을 강제하거나 무한 재시도하지 않습니다.
-
-현재 실행에서 직접 컴파일러의 `-o` 또는 `/Fe`로 만든 실행 파일은 읽기 정책 안에서 내용 해시를 확인한 경우 `./app.exe`처럼 경로를 지정해 실행한 결과도 검사로 기록합니다. 테스트 실행이 실패하면 재빌드만으로는 실패 기록을 지우지 않으며 해당 실행도 다시 성공해야 합니다. 내용이 달라진 실행 파일, PATH로만 찾는 명령, 도움말 실행은 이전 빌드의 성공 근거를 물려받지 않습니다.
-
-터미널과 쓰기 가능한 MCP로 변경한 로컬 파일도 실행 전후 관찰 범위 안에서 완료 근거에 포함합니다. 승인 후 실행도 전후 상태를 기록해 재개 시 전달합니다. 읽기 정책과 파일·시간 한도를 적용하며 SSH·비밀 파일·의존성·빌드 산출물 폴더는 일반 관찰에서 제외합니다. 명시된 SSH 산출물은 원격 백엔드에서 별도로 읽어 버전과 내용을 확인합니다. `python.exe -m pytest`, `.\gradlew.bat test` 등 Windows 검사 명령과 실행 파일 경로도 인식합니다. 완전한 입력 스냅샷이 있는 검사는 재개 후에도 입력이 같으면 유지하고, 달라지면 다시 확인합니다. 입력 범위가 불완전하거나 과거 형식이면 보수적으로 무효화합니다. 코드 검사와 무관한 메모 수정은 검사를 무효화하지 않지만 검사에서 읽는 문서·데이터는 입력에 포함합니다. 자세한 완료 기준과 관찰 한도는 [로컬 코딩 검증](docs/agentic-local-verification.md), 설정·진단·평가 명령은 [Agentic Qwen 런타임](docs/agentic-qwen-runtime.md)을 참고하세요.
-
-```json
-{
-  "metadata": {
-    "agentic": {
-      "enabled": true,
-      "tool_timeout_ms": 15000,
-      "tool_output_max_chars": 12000
-    },
-    "rag": {
-      "enabled": true,
-      "doc_top_k": 20
-    }
-  }
-}
-```
-
-Agentic mode는 step 수로 실행을 종료하지 않습니다. Wiki/conversation 조회뿐 아니라 workspace policy와 approval gate를 통과한 file, patch, terminal/process, memory, session search 도구를 사용합니다. 데스크톱 renderer에는 sequenced `agentic:run-event` IPC가 진행 상황을 전달하고, 외부 Provider REST 요청에는 `agentic_event` SSE가 같은 runtime 진행 상황을 전달합니다. Renderer는 IPC event를 step별 transcript로 복원하므로, reasoning text를 일반 답변 text에 섞거나 run 전체 thinking 블록 하나로 합치면 안 됩니다.
-
-### 5.7 Local Wiki REST API
-
-Wiki REST API는 loopback 전용입니다. Authorization header를 거부하고, payload 안의 token, api key, baseUrl, headers 같은 runtime 연결 값도 거부합니다.
-
-지원 endpoint:
-
-- `POST /v1/wiki/docs`
-- `POST /v1/wiki/query`
-
-`/v1/wiki/docs`는 `wiki/*.md` 경로 문서를 create, update, upsert, skip 방식으로 저장하는 용도입니다.
-
-`/v1/wiki/query`는 내부적으로 Provider self-call을 사용해 Wiki RAG 답변, citation, citation audit, ragTrace를 반환합니다.
-
 ## 6. 데이터와 파일
 
 앱 데이터 root:
@@ -1082,7 +972,6 @@ Portable 실행:
 | Agentic skill packs | `data/agentic/skill-packs/` |
 | 관리형 MCP packages | `data/mcp/packages/` |
 | Chat/Agentic 이미지 첨부 | `data/attachments/chat/` |
-| Provider key | `data/secrets/provider_key.bin` |
 | upstream token | `data/secrets/openwebui_token_<profile>.bin` |
 | master key | `data/secrets/local_secret_key.bin` |
 | 로그 | `data/logs/app.log` |
@@ -1139,16 +1028,15 @@ npm run smoke:all
 ```bash
 npm run smoke:config
 npm run smoke:paths
-npm run smoke:provider:validate
+npm run smoke:chat-validation
 npm run smoke:ipc-contract
 npm run smoke:electron-security
 ```
 
-Provider와 upstream:
+Chat과 upstream:
 
 ```bash
-npm run smoke:provider
-npm run smoke:openwebui:e2e
+npm run smoke:chat-in-process
 npm run smoke:upstream-adapters
 npm run smoke:llm-continuation
 ```
@@ -1168,7 +1056,6 @@ npm run smoke:wiki-search-lance-only
 npm run smoke:wiki-rag-worker
 npm run smoke:wiki-import-folder
 npm run smoke:wiki-kb-zip
-npm run smoke:wiki-rest-api
 npm run smoke:rag-eval-suite
 ```
 
@@ -1278,7 +1165,6 @@ npm run rebuild:native
 - 일반 Chat RAG: 모델별 `컨텍스트 윈도우 (토큰)`, 출력 예산과 참고 자료 수(Top K)를 확인합니다. 고정 문자 설정과 `rag.upstreamMaxBytes`는 이 경로를 줄이지 않습니다. 현재 질문 자체가 너무 크면 직접 나누어 입력합니다.
 - 비-RAG 채팅·공용 LLM 작업: 기존 byte fitting과 `rag.upstreamMaxBytes`를 확인합니다. 신규 Wiki 생성·원문 대조는 이 바이트 제한 대신 모델 컨텍스트와 출력 예산을 확인합니다.
 - Agentic: 1 MiB 전송 상한과 세션 압축 진단을 확인합니다. 필수 입력까지 초과하면 지시를 나눕니다.
-- Provider 수신 요청은 별도 8 MiB 기본 상한이며 외부 프록시의 HTTP 413도 별도로 확인합니다.
 
 ### 검색 결과가 적습니다
 

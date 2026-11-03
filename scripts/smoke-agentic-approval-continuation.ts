@@ -4,7 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { once } = require('node:events');
 const { loadRendererModule } = require('./renderer-module-runtime');
-const { installElectronMock, startControlledUpstream, waitFor } = require('./smoke-agentic-ipc-local-provider');
+const { installElectronMock, startControlledUpstream, waitFor } = require('./smoke-agentic-ipc-local');
 
 async function main() {
   const root = path.resolve(__dirname, '..', '..');

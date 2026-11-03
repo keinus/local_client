@@ -6,7 +6,7 @@
 - 영문 보조명: `Private Archive`
 - 코드 패키지: `personal-archive-desktop`
 - 패키징 이름: `PrivateArchive`
-- 현재 버전: `0.7.9`
+- 현재 버전: `0.7.11`
 - 문서 기준일: `2026-10-17`
 - 제품 문장: 내 자료를 내 컴퓨터에 두고, 내가 검토한 근거만 답변에 쓰는 개인 지식 아카이브
 
@@ -196,17 +196,14 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 | PRD-RAG-014 | 문서 projection은 lexical/graph/head를 vector보다 먼저 확정해 embedding 지연 중에도 검색 가능해야 하며, vector 작업은 durable queue에서 재개할 수 있어야 한다. | P0 |
 | PRD-RAG-015 | Chat·Agentic·Knowledge RAG 검색은 공통 `prepareRag()`에서 Wiki/MCP 병렬 검색, 1,900ms 대기 예산, 출처별 몫과 부분 결과 진단을 공유해야 한다. | P0 |
 
-### 7.4 Provider gateway
+### 7.4 데스크톱 채팅 서비스
 
 | ID | 요구사항 | 우선순위 |
 | --- | --- | --- |
-| PRD-PROVIDER-001 | Provider는 OpenAI-compatible `/v1/models`를 제공해야 한다. | P0 |
-| PRD-PROVIDER-002 | Provider는 OpenAI-compatible `/v1/chat/completions`를 제공해야 한다. | P0 |
-| PRD-PROVIDER-003 | Provider key 기반 인증을 적용해야 한다. | P0 |
-| PRD-PROVIDER-004 | upstream Base URL과 API path는 Admin에서 조정 가능해야 한다. | P0 |
-| PRD-PROVIDER-005 | stream과 non-stream 응답을 모두 지원해야 한다. | P0 |
-| PRD-PROVIDER-006 | upstream timeout과 bad response를 구조화된 오류로 반환해야 한다. | P0 |
-| PRD-PROVIDER-007 | Wiki REST API는 loopback 전용이어야 한다. | P0 |
+| PRD-CHAT-001 | Chat은 Electron IPC에서 프로세스 내부 서비스를 호출하고 HTTP 수신 포트를 열지 않아야 한다. | P0 |
+| PRD-CHAT-002 | upstream Base URL과 API path는 Admin에서 조정 가능해야 한다. | P0 |
+| PRD-CHAT-003 | stream과 non-stream 응답, 취소, 이력 저장을 지원해야 한다. | P0 |
+| PRD-CHAT-004 | upstream timeout과 bad response를 구조화된 오류로 반환해야 한다. | P0 |
 
 ### 7.5 Agentic workspace
 
@@ -215,7 +212,7 @@ Agentic session, memory, approval, process 상태는 앱의 `data/agentic` home�
 | ID | 요구사항 | 우선순위 |
 | --- | --- | --- |
 | PRD-AGENT-001 | Agentic 실행 전 workspace 폴더를 선택해야 한다. | P0 |
-| PRD-AGENT-002 | Provider 요청은 절대 경로 대신 `metadata.agentic.workspace_id`를 사용해야 하며, 누락되거나 registry에 없는 ID는 거부해야 한다. | P0 |
+| PRD-AGENT-002 | Agentic 요청은 절대 경로 대신 `metadata.agentic.workspace_id`를 사용해야 하며, 누락되거나 registry에 없는 ID는 거부해야 한다. | P0 |
 | PRD-AGENT-003 | workspace policy는 read/write/execute 범위를 제한해야 한다. | P0 |
 | PRD-AGENT-004 | write/patch/terminal/process 실행은 approval gate를 거쳐야 한다. | P0 |
 | PRD-AGENT-005 | 승인 후 resume run으로 작업을 이어갈 수 있어야 한다. | P0 |
@@ -263,8 +260,7 @@ Agentic session, memory, approval, process 상태는 앱의 `data/agentic` home�
 ### 8.1 Privacy and data ownership
 
 - 사용자 archive 데이터는 로컬 data root에 저장한다.
-- provider key와 upstream token은 config JSON에 저장하지 않는다.
-- Wiki REST API는 loopback 전용이어야 한다.
+- upstream token은 config JSON에 저장하지 않는다.
 - 원문 스냅샷과 구버전 raw 문서는 출처 확인용으로 보존하며, 저장된 Wiki를 답변 근거로 사용한다.
 
 ### 8.2 Security
@@ -280,7 +276,7 @@ Agentic session, memory, approval, process 상태는 앱의 `data/agentic` home�
 - 앱 시작 실패는 bootstrap error log에 남긴다.
 - 긴 Chat RAG는 모델 입력 토큰 한도를 검사한다. 비-RAG byte fitting과 Agentic 세션 압축·1 MiB 전송 상한은 각각의 경로에서 적용한다.
 - MCP, embedding, automatic search projection drain은 앱 소유 utility process에서 격리하고 비정상 종료 후 다음 요청에서 재생성한다.
-- 앱 종료는 Provider, IPC job, MCP/search projection/embedding process, LanceDB와 SQLite를 순서대로 정리하고 진행 상태를 renderer에 표시한다.
+- 앱 종료는 채팅 서비스, IPC job, MCP/search projection/embedding process, LanceDB와 SQLite를 순서대로 정리하고 진행 상태를 renderer에 표시한다.
 - smoke script로 주요 회귀를 재현할 수 있어야 한다.
 
 ### 8.4 Performance
@@ -407,7 +403,7 @@ README는 다음 순서로 읽혀야 한다.
 ### 13.2 spec.md
 
 - 전체 아키텍처가 Mermaid 또는 표로 설명되어야 한다.
-- Electron, Renderer, IPC, Provider, Wiki/RAG, Agentic, Worker, Storage 책임이 분리되어야 한다.
+- Electron, Renderer, IPC, 채팅 서비스, Wiki/RAG, Agentic, Worker, Storage 책임이 분리되어야 한다.
 - 구현 사상, 실행 로직, 상세 프로세스가 포함되어야 한다.
 - 현재 코드 파일 경로를 기준으로 설명해야 한다.
 

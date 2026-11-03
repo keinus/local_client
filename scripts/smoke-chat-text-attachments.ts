@@ -1,7 +1,7 @@
 /* eslint-disable no-console */
 const path = require('node:path');
 const { sanitizeChatAttachmentMetadata } = require('../src/attachmentStore');
-const { __test } = require('../src/providerServer');
+const { __test } = require('../src/chatService');
 const { readRendererSources, rendererContains } = require('./renderer-source-index');
 const { rendererDeclaration, rendererDeclarationSources, rendererFunctionSource } = require('./renderer-ast');
 

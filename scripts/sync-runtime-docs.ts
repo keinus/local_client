@@ -36,7 +36,7 @@ function runtimeReference() {
     '일반 Chat RAG는 모델 입력 토큰 한도를 사용하며 아래 공용 문자/byte 기본값을 고정 상한으로 적용하지 않습니다. `wiki.databaseMode`는 로드 시 `file`, 임베딩 provider/model/dimensions는 내장 E5로 정규화됩니다. API path와 달리 Wiki 설정은 저장 후 재시작이 필요합니다.', '',
     '## API 경로', '', '| 설정 | 기본값 |', '| --- | --- |',
     ...Object.entries(DEFAULT_API_PATHS).map(([key, value]) => `| \`apiPaths.${key}\` | \`${value}\` |`), '',
-    'Provider models/chat은 Bearer key 인증입니다. Wiki docs/query는 loopback 주소를 검사하고 Authorization header가 있으면 거부합니다. 경로는 `src/apiPaths.ts`에서 정규화·검증합니다.', '',
+    '이 경로는 앱의 upstream 호출에만 사용합니다. 외부 클라이언트용 HTTP API는 제공하지 않습니다. 경로는 `src/apiPaths.ts`에서 정규화·검증합니다.', '',
     '## 설정 기본값', '', '| 설정 | 기본값 (JSON) |', '| --- | --- |',
     ...defaultRows(defaultConfig()), '',
     '## 문서 검증', '',

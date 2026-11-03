@@ -46,6 +46,7 @@ function normalizeAgenticTransportResponse(input: any = {}) {
   for (const call of toolCalls) if (!call.name) errors.push('tool_name_required');
   return {
     payload,
+    ...(Array.isArray(input.responseItems) ? { responseItems: input.responseItems } : {}),
     content: String(input.content || ''),
     rawContent: String(input.rawContent ?? input.content ?? ''),
     // A rejected response must not execute a valid subset and then retry its writes.

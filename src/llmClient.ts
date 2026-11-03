@@ -1,4 +1,6 @@
 const { buildChatCompletionUrls } = require('./modelCatalog');
+const { joinBaseUrlAndApiPath, normalizeApiPaths } = require('./apiPaths');
+const { buildResponsesBody } = require('./responsesApi');
 const { normalizeSystemMessagesAtStart } = require('./openAiMessageTransform');
 const { resolveOpenAiModelProfile, shouldUseThinkParam } = require('./openAiModelProfile');
 const { transformChatBodyForModel } = require('./openAiModelTransform');
@@ -49,6 +51,7 @@ function buildRuntime(input: any = {}) {
   const runtime = input.runtime && typeof input.runtime === 'object' ? input.runtime : {};
   const timeoutMs = Number(input.timeoutMs || runtimeValue(runtime, 'timeoutMs', 60000) || 60000);
   return {
+    apiMode: input.apiMode || runtimeValue(runtime, 'apiMode', 'chat_completions'),
     baseUrl: String(input.baseUrl || runtimeValue(runtime, 'baseUrl', '') || '').trim(),
     token: String(input.token || runtimeValue(runtime, 'token', '') || '').trim(),
     model: String(input.model || runtimeValue(runtime, 'model', '') || '').trim(),
@@ -96,7 +99,9 @@ function canUseModelRuntime(runtime: any = {}) {
 
 async function chatCompletion(options: any = {}): Promise<any> {
   const runtime = buildRuntime(options);
-  const urls = buildChatCompletionUrls(runtime.baseUrl, runtime.apiPaths);
+  const urls = runtime.apiMode === 'responses'
+    ? [joinBaseUrlAndApiPath(runtime.baseUrl, normalizeApiPaths(runtime.apiPaths).upstreamResponsesPath, runtime.apiPaths)].filter(Boolean)
+    : buildChatCompletionUrls(runtime.baseUrl, runtime.apiPaths);
   if (!urls.length) throw new Error('upstream_chat_url_missing');
 
   const body = {
@@ -118,13 +123,19 @@ async function chatCompletion(options: any = {}): Promise<any> {
     });
     if (contextState.hard) throw contextWindowTooLargeError(contextState);
   }
+  const wireBody = runtime.apiMode === 'responses' ? buildResponsesBody(body) : {
+    ...body, messages: (body.messages || []).map(message => {
+      const { responsesItems, ...rest } = message;
+      return rest;
+    })
+  };
   const prepared = options.disableBodyByteLimit === true
     ? {
-        json: JSON.stringify(body),
-        bytes: Buffer.byteLength(JSON.stringify(body), 'utf8'),
+        json: JSON.stringify(wireBody),
+        bytes: Buffer.byteLength(JSON.stringify(wireBody), 'utf8'),
         maxBytes: 0
       }
-    : prepareUpstreamJsonBody(body, runtime.maxBodyBytes ? { maxBytes: runtime.maxBodyBytes } : {});
+    : prepareUpstreamJsonBody(wireBody, runtime.maxBodyBytes ? { maxBytes: runtime.maxBodyBytes } : {});
   options.onAttempt?.(url);
   const timeoutCode = options.timeoutCode || 'llm_request_timeout';
   const overallTimeoutCode = options.overallTimeoutCode || (
@@ -133,6 +144,7 @@ async function chatCompletion(options: any = {}): Promise<any> {
       : `${timeoutCode}_overall_timeout`
   );
   const completion = await (options.upstreamClient || getUpstreamLlmClient()).request({
+    apiMode: runtime.apiMode,
     url,
     headers: {
       'Content-Type': 'application/json',

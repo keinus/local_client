@@ -4,7 +4,7 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { once } = require('node:events');
-const { startProviderServer } = require('../src/providerServer');
+const { startChatTestServer } = require('./chat-test-server');
 const { initWiki, createWikiDoc, rebuildWikiSearchIndex, searchWikiDocs } = require('../src/wikiStore');
 
 const WIKI_CONFIG = {
@@ -283,7 +283,7 @@ function startProvider({
 }) {
   const providerKey = `rag-error-fallback-key-${model}`;
   const logs = [];
-  const provider = startProviderServer({
+  const provider = startChatTestServer({
     host: '127.0.0.1',
     port: 0,
     providerKey,

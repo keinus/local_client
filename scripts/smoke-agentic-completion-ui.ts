@@ -8,7 +8,7 @@ const electronPath = require('electron');
 const {
   assert,
   findFreePort,
-  configureIsolatedProviderPort,
+  configureIsolatedApp,
   waitForDebugger,
   pickPageTarget,
   CdpClient
@@ -180,7 +180,7 @@ async function main() {
   const dataRoot = resolveDataRoot({ env });
   ensureDataLayout(dataRoot);
   const fakeUpstream: any = await createFakeUpstreamServer();
-  await configureIsolatedProviderPort(dataRoot, {
+  await configureIsolatedApp(dataRoot, {
     upstreamBaseUrl: fakeUpstream.baseUrl,
     upstreamModel: 'gpt-4o-mini'
   });

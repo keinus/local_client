@@ -7,7 +7,7 @@ const electronPath = require('electron');
 const {
   assert,
   findFreePort,
-  configureIsolatedProviderPort,
+  configureIsolatedApp,
   waitForDebugger,
   pickPageTarget,
   CdpClient,
@@ -60,7 +60,7 @@ async function main() {
   };
   const dataRoot = resolveDataRoot({ env });
   ensureDataLayout(dataRoot);
-  await configureIsolatedProviderPort(dataRoot);
+  await configureIsolatedApp(dataRoot);
   const config = loadRuntimeConfig(dataRoot);
   config.wiki.semanticSearchEnabled = true;
   config.wiki.embeddingProvider = 'local_transformers';

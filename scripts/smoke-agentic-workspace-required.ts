@@ -4,11 +4,12 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { once } = require('node:events');
-const { startProviderServer } = require('../src/providerServer');
+const { startChatTestServer } = require('./chat-test-server');
 const { initWiki } = require('../src/wikiStore');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 const { createAgenticSessionStore } = require('../src/agentic/sessionStore');
 const { readAgenticSseResponse } = require('./agentic-smoke-http');
+const { completionProtocolReply } = require('./fixtures/agentic-completion');
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -46,7 +47,7 @@ async function startUpstream() {
       choices: [
         {
           index: 0,
-          message: { role: 'assistant', content: 'workspace contract ok' },
+          message: { role: 'assistant', content: completionProtocolReply(body) || 'workspace contract ok' },
           finish_reason: 'stop'
         }
       ]
@@ -63,7 +64,7 @@ async function startUpstream() {
 
 function startProvider({ upstream, dataRoot }) {
   const providerKey = 'provider-smoke-key';
-  const provider = startProviderServer({
+  const provider = startChatTestServer({
     host: '127.0.0.1',
     port: 0,
     providerKey,
@@ -157,7 +158,9 @@ async function main() {
       catch { return false; }
     }));
     assert(contractCalls.length === 1, 'valid workspace should request one completion contract');
-    assert(upstream.calls.length - contractCalls.length === 1, 'valid workspace should request one answer');
+    const completionCalls = upstream.calls.filter((body) => completionProtocolReply(body));
+    assert(completionCalls.length === 2, 'valid workspace should request one completion contract and one review');
+    assert(upstream.calls.length - completionCalls.length === 1, 'valid workspace should request one answer');
     const runs = createAgenticSessionStore(dataRoot).listRuns('valid-workspace', 1);
     assert(runs.length === 1 && runs[0].workspace_id === workspace.id, 'stored run should include workspace id');
 

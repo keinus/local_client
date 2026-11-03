@@ -4,10 +4,9 @@ const zlib = require('node:zlib');
 const { app, BrowserWindow, shell, dialog, Menu, screen } = require('electron');
 const { resolveDataRoot, assertInstallDirWritable, ensureDataLayout } = require('./src/paths');
 const { loadRuntimeConfig } = require('./src/config');
-const { loadOrCreateProviderKey } = require('./src/secretStore');
 const { createLogger } = require('./src/logger');
 const { registerIpc } = require('./src/ipc');
-const { startProviderServer } = require('./src/providerServer');
+const { createChatService } = require('./src/chatService');
 const { createSshConnectionController } = require('./src/agentic/ssh/sshConnectionController');
 const { loadProjectContextFromBackend } = require('./src/agentic/projectContext');
 const { createHistoryStore } = require('./src/historyStore');
@@ -22,7 +21,7 @@ const {
 } = require('./src/wikiSearchProjectionHost');
 const { createMcpProcessHost } = require('./src/mcpProcessHost');
 
-let providerServer;
+let chatService;
 let ipcLifecycle: any = null;
 let mcpProcessHost: any = null;
 let quitRequestHandler: any = null;
@@ -109,24 +108,14 @@ function shouldShowRendererLoadFailure(errorCode, isMainFrame) {
   return isMainFrame === true && Number(errorCode) !== -3;
 }
 
-async function closeProviderServer(server) {
-  if (!server) return;
-  if (typeof server.closeAsync === 'function') {
-    await server.closeAsync();
-    return;
-  }
-  await new Promise<void>((resolve, reject) => {
-    server.close((err) => {
-      if (err) reject(err);
-      else resolve();
-    });
-  });
+async function closeChatService(service) {
+  await service?.closeAsync();
 }
 
 function createBeforeQuitHandler({
   appRef,
-  getProviderServer,
-  closeProviderServerFn,
+  getChatService,
+  closeChatServiceFn,
   getIpcLifecycle = () => null,
   closeIpcLifecycleFn = async (lifecycle) => lifecycle?.beginShutdown?.(),
   closeMcpProcessHostFn = async () => {},
@@ -164,16 +153,16 @@ function createBeforeQuitHandler({
       };
       emitProgress({ phase: 'starting', elapsedMs: 0 });
       await runStep('canceling_jobs', () => closeIpcLifecycleFn(getIpcLifecycle()));
-      emitProgress({ phase: 'stopping_provider', elapsedMs: Date.now() - startedAt });
-      let providerClosePromise;
+      emitProgress({ phase: 'stopping_chat', elapsedMs: Date.now() - startedAt });
+      let chatClosePromise;
       try {
-        providerClosePromise = Promise.resolve(closeProviderServerFn(getProviderServer()))
+        chatClosePromise = Promise.resolve(closeChatServiceFn(getChatService()))
           .catch((err) => errors.push(err));
       } catch (err) {
         errors.push(err);
-        providerClosePromise = Promise.resolve();
+        chatClosePromise = Promise.resolve();
       }
-      await providerClosePromise;
+      await chatClosePromise;
       await runStep('stopping_mcp', () => closeMcpProcessHostFn());
       await runStep('stopping_search_projection', () => closeWikiSearchProjectionHostFn());
       await runStep('stopping_gpu', () => closeEmbeddingHostFn({
@@ -626,11 +615,7 @@ function showBootstrapError(dataRoot, err) {
   const rawMessage = String(err && err.message ? err.message : err || 'unknown_error');
   let detail = `앱 초기화에 실패했습니다.\n\n오류: ${rawMessage}`;
 
-  if (rawMessage.includes('EADDRINUSE')) {
-    detail += '\n\nProvider 포트가 이미 사용 중입니다. 실행 중인 다른 PrivateArchive 창을 종료하거나 Admin 설정의 provider port를 변경한 뒤 다시 실행하세요.';
-  } else if (rawMessage.includes('EACCES') && rawMessage.includes('listen')) {
-    detail += '\n\nProvider 포트를 열 권한이 없습니다. 다른 포트를 선택하거나 로컬 보안 정책을 확인하세요.';
-  } else if (rawMessage.includes('lancedb_not_installed')) {
+  if (rawMessage.includes('lancedb_not_installed')) {
     detail += '\n\nLanceDB 네이티브 모듈 로드에 실패했습니다. 현재 플랫폼용 패키지가 포함된 빌드를 사용하세요.';
   } else if (
     rawMessage.includes('secret_decrypt_failed') ||
@@ -716,7 +701,6 @@ if (singleInstanceLockAcquired) app.whenReady().then(async () => {
     ensureDataLayout(dataRoot);
 
     const config = loadRuntimeConfig(dataRoot);
-    const providerKey = loadOrCreateProviderKey(dataRoot);
     const logger = createLogger(dataRoot, config.logging);
     initializeAppDb(dataRoot, config);
     installEmbeddingHost();
@@ -738,10 +722,7 @@ if (singleInstanceLockAcquired) app.whenReady().then(async () => {
     const createMcpClient = (options: any = {}) => mcpProcessHost.createClient(options);
     const sshConnections = createSshConnectionController({ dataRoot });
 
-    providerServer = startProviderServer({
-      host: config.provider.listenHost,
-      port: config.provider.port,
-      providerKey,
+    chatService = createChatService({
       getRuntimeState: () => runtimeState,
       dataRoot,
       onLog: logger.log,
@@ -753,11 +734,10 @@ if (singleInstanceLockAcquired) app.whenReady().then(async () => {
         return { workspaceBackend, projectContext };
       }
     });
-    await providerServer.ready;
 
     ipcLifecycle = registerIpc({
       runtimeState,
-      providerKey,
+      chatService,
       dataRoot,
       logFile: logger.getLogFile(),
       historyStore,
@@ -786,8 +766,8 @@ app.on('window-all-closed', () => {
 
 quitRequestHandler = createBeforeQuitHandler({
   appRef: app,
-  getProviderServer: () => providerServer,
-  closeProviderServerFn: closeProviderServer,
+  getChatService: () => chatService,
+  closeChatServiceFn: closeChatService,
   getIpcLifecycle: () => ipcLifecycle,
   closeMcpProcessHostFn: () => mcpProcessHost?.close?.(),
   closeWikiSearchProjectionHostFn: closeWikiSearchProjectionHost,

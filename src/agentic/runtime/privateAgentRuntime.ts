@@ -12,6 +12,7 @@ const { resolveWorkspaceBackend } = require('../workspaceBackend');
 const { recordSkillObservation, formatSkillObservations, skillRefreshContext } = require('./skillEvidence');
 const { hasVerificationSuccessClaim, currentStatusStatements, reportsUnverifiedWork, verificationRecoveryGuidance, isNativeCodePath, nativeVerificationKind, nativeVerificationGuidance, isRecordedVerificationCheck, hasIndependentExitStatus } = require('./verificationPolicy');
 const { buildToolRequest, requestToolChat } = require('../openAiToolClient');
+const { responseMessageFields } = require('../../responsesApi');
 const { createAgenticToolRegistry, compactText } = require('../toolRegistry');
 const { readPersistedToolResult } = require('../toolOutput');
 const { agenticRagPayload, fitAgenticRagMessages } = require('../rag');
@@ -203,6 +204,7 @@ function sanitizeMessage(message) {
     content: sanitizeMessageContent({ ...message, role })
   };
   if (message.id) out.id = String(message.id);
+  if (role === 'assistant' && Array.isArray(message.responsesItems)) out.responsesItems = message.responsesItems;
   if (message.agenticInternal || message.agentic_internal) {
     out.agenticInternal = String(message.agenticInternal || message.agentic_internal || '');
   }
@@ -4692,10 +4694,10 @@ class PrivateAgentRuntime {
               : 'Native tool-call mode produced reasoning only, so the next retry will use JSON fallback tool-call format.');
           }
           if (failure.reason === 'intermediate_ack' && finalText) {
-            this.pushMessage({ role: 'assistant', content: finalText });
+            this.pushMessage({ role: 'assistant', content: finalText, ...responseMessageFields(out) });
           }
           if (failure.reason === 'truncation' && finalText) {
-            this.pushMessage({ role: 'assistant', content: finalText });
+            this.pushMessage({ role: 'assistant', content: finalText, ...responseMessageFields(out) });
           }
           if (failure.reason === 'truncation') await this.recoverTruncatedContext(out, step);
           await this.recover(failure.reason, step, failureDetails);
@@ -4706,7 +4708,7 @@ class PrivateAgentRuntime {
         const { artifactRecovery, actionRecovery, workRecovery } = await this.completionRecoveryInstructions(step, finalText, usedToolCount);
         if ((artifactRecovery || actionRecovery || workRecovery) && canContinueAfterStep(step)) {
           // Continue from the rejected draft and its concrete review findings.
-          this.pushMessage({ role: 'assistant', content: finalText });
+          this.pushMessage({ role: 'assistant', content: finalText, ...responseMessageFields(out) });
         }
         if (artifactRecovery && canContinueAfterStep(step)) {
           this.recoverFinalization('artifact_incomplete', artifactRecovery, step);
@@ -4742,7 +4744,7 @@ class PrivateAgentRuntime {
           finalText = 'The requested analysis/report could not be verified as complete before the step limit. Remaining work needs a todo update and additional source coverage.';
           finishReason = 'insufficient_work_coverage';
         }
-        this.pushMessage({ role: 'assistant', content: finalText });
+        this.pushMessage({ role: 'assistant', content: finalText, ...responseMessageFields(out) });
         this.settleRuntimeTaskTodo(
           step,
           artifactRecovery || actionRecovery || workRecovery ? 'cancelled' : 'completed',
@@ -4804,6 +4806,7 @@ class PrivateAgentRuntime {
         : {
             role: 'assistant',
             content: String(out.content || ''),
+            ...responseMessageFields(out),
             ...(qwenReasoning ? { reasoning_content: qwenReasoning, reasoning: qwenReasoning } : {}),
             tool_calls: out.toolCalls.map((call) => call.raw)
           });
@@ -4890,7 +4893,7 @@ class PrivateAgentRuntime {
       finalText = 'The requested analysis/report could not be verified as complete before the step limit. Remaining work needs a todo update and additional source coverage.';
       finishReason = 'insufficient_work_coverage';
     }
-    this.pushMessage({ role: 'assistant', content: finalText });
+    this.pushMessage({ role: 'assistant', content: finalText, ...responseMessageFields(out) });
     this.settleRuntimeTaskTodo(
       maxSteps + 1,
       artifactRecovery || actionRecovery || workRecovery ? 'cancelled' : 'completed',

@@ -31,7 +31,7 @@ npm.cmd run smoke:all
 
 ## 외부 환경과 실측
 
-- Open WebUI와 실제 모델: `smoke:openwebui:e2e`, 실제 RAG/Knowledge 평가와 `eval:agentic:qwen`은 연결 가능한 서버와 해당 스크립트의 환경 변수가 필요합니다. 키·토큰을 로그나 문서에 기록하지 않습니다.
+- Open WebUI와 실제 모델: 실제 RAG/Knowledge 평가와 `eval:agentic:qwen`은 연결 가능한 서버와 해당 스크립트의 환경 변수가 필요합니다. 키·토큰을 로그나 문서에 기록하지 않습니다.
 - 검색 성능: [검색 벤치마크](search-benchmark.md)의 corpus·설치 MCP·모델·실행 환경을 기록하고 다른 부하 작업 없이 순서대로 측정합니다. fixture smoke 통과를 실측 p95나 생성 정확도 달성으로 표시하지 않습니다.
 - SSH·패키징: 실제 host 인증·연결 복구, Windows 설치/업그레이드, Linux 패키지 실행은 해당 환경에서 따로 확인합니다.
 - 웹 UI 확인은 Chrome을 사용합니다. 실제 Electron 앱을 띄우는 기존 smoke는 Electron 경로를 검증합니다.

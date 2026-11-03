@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { once } = require('node:events');
-const { startProviderServer } = require('../src/providerServer');
+const { startChatTestServer } = require('./chat-test-server');
 const { initWiki } = require('../src/wikiStore');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 
@@ -30,7 +30,7 @@ function extractSseEvents(text) {
 function startProvider({ dataRoot, workspace }) {
   const providerKey = 'agentic-error-surface-key';
   const logs = [];
-  const provider = startProviderServer({
+  const provider = startChatTestServer({
     host: '127.0.0.1',
     port: 0,
     providerKey,

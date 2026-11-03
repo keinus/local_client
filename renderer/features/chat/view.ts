@@ -631,7 +631,7 @@ function createChatView({
     const messageCount = Array.isArray(currentThread?.messages) ? currentThread.messages.length : Array.isArray(state.messages) ? state.messages.length : 0;
     const upstream = state.status?.upstream || {};
     const upstreamReady = Boolean(String(upstream.appliedBaseUrl || '').trim());
-    const providerHost = state.status ? state.status.providerHost + ':' + state.status.providerPort : '연결 대기 중';
+    const upstreamUrl = String(upstream.appliedBaseUrl || 'AI 연결 설정을 확인하세요.');
     const wikiPageCount = wikiStatCount('byLayer', 'wiki');
 
     const activeJobs = activeJobCount();
@@ -645,7 +645,7 @@ function createChatView({
       workspaceStatusPillHtml('스트리밍', state.stream ? '켜짐' : '꺼짐', state.stream ? 'good' : 'muted')
     ].join('');
     const signalCards = [
-      workspaceSignalCardHtml('Upstream 연결', upstreamReady ? '연결됨' : '연결 대기', providerHost, upstreamReady ? 'good' : 'warning'),
+      workspaceSignalCardHtml('Upstream 연결', upstreamReady ? '연결됨' : '연결 대기', upstreamUrl, upstreamReady ? 'good' : 'warning'),
       workspaceSignalCardHtml('Wiki 문서', formatNumber(wikiPageCount), '검색과 답변에 사용하는 문서', ''),
       workspaceSignalCardHtml('현재 대화', currentThreadTitle(), formatNumber(messageCount) + '개 메시지', ''),
       workspaceSignalCardHtml('진행 중 작업', formatNumber(activeJobs), activeJobs ? '백그라운드 실행 중' : '대기 중인 작업 없음', activeJobs ? 'warning' : 'good')

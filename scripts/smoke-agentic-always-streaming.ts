@@ -5,7 +5,7 @@ const { buildToolRequest } = require('../src/agentic/openAiToolClient');
 const { summarizeChunk } = require('../src/agentic/runtime/llmContextCompactor');
 const { historyCheckpoint } = require('./fixtures/agentic-history');
 const { chatJson } = require('../src/llmClient');
-const { __test: providerTest } = require('../src/providerServer');
+const { __test: providerTest } = require('../src/chatService');
 
 function createSummaryStreamResponse(): Response {
   const chunks = [

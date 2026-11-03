@@ -61,6 +61,7 @@ function normalizeMessage(message: any = {}) {
     out.agenticInternal = String(message.agenticInternal || message.agentic_internal || '');
   }
   if (message.id) out.id = String(message.id);
+  if (role === 'assistant' && Array.isArray(message.responsesItems)) out.responsesItems = cloneJson(message.responsesItems);
   if (role === 'assistant' && (message.reasoning_content || message.reasoning)) out.reasoning_content = String(message.reasoning_content || message.reasoning);
   if (role === 'tool') {
     out.tool_call_id = String(message.tool_call_id || message.toolCallId || '').trim();
@@ -282,7 +283,8 @@ function compactAssistantToolCalls(message: any = {}, maxChars = 1200) {
 }
 
 function messageBudgetChars(message: any = {}) {
-  return contentText(message?.content).length + serializedChars(message?.tool_calls || []) + String(message.reasoning_content || message.reasoning || '').length;
+  return contentText(message?.content).length + serializedChars(message?.tool_calls || []) + String(message.reasoning_content || message.reasoning || '').length
+    + (message.responsesItems?.length ? serializedChars(message.responsesItems) : 0);
 }
 
 function compactTailMessages(messages, maxChars) {
@@ -310,6 +312,7 @@ function compactTailMessages(messages, maxChars) {
       return {
         ...message,
         content: compactText(contentText(message.content), Math.max(200, Math.floor(perMessage * 0.2))),
+        responsesItems: undefined,
         tool_calls: compactAssistantToolCalls(message, Math.max(240, Math.floor(perMessage * 0.8)))
       };
     }
@@ -317,7 +320,8 @@ function compactTailMessages(messages, maxChars) {
       ...message,
       content: role === 'user'
         ? compactTextBalanced(contentText(message.content), perMessage)
-        : compactText(contentText(message.content), perMessage)
+        : compactText(contentText(message.content), perMessage),
+      responsesItems: undefined
     };
   });
 }

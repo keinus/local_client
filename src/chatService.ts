@@ -1,5 +1,5 @@
 const { normalizeDesktopChatRequest } = require('./chatRequestPolicy');
-const http = require('node:http');
+const { createChatResponse } = require('./chatResponse');
 const crypto = require('node:crypto');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
@@ -12,7 +12,7 @@ const { normalizeError } = require('./errors');
 const { installEmbeddingHost } = require('./embeddingHost');
 const { installWikiSearchProjectionHost } = require('./wikiSearchProjectionHost');
 const { buildChatCompletionUrls } = require('./modelCatalog');
-const { normalizeApiPaths, sameApiPath } = require('./apiPaths');
+const { normalizeApiPaths } = require('./apiPaths');
 const { completionFinishReason, isLengthFinishReason, textContinuationMessages } = require('./llmClient');
 const { resolveOpenAiModelProfile } = require('./openAiModelProfile');
 const { transformChatBodyForModel } = require('./openAiModelTransform');
@@ -33,15 +33,12 @@ const { buildRagResult } = require('./workers/ragWorker');
 const { runRagWorkerOnce: runRagWorkerOnceBase } = require('./ragWorkerRunner');
 const { addRagPreparationTimings, prepareRag } = require('./ragPreparationService');
 const { parseJsonSafe, extractJsonObjectFromText } = require('./jsonParsing');
-const { tryHandleProviderRestRoute } = require('./provider/routes/restRoutes');
 
 const MAX_CHAT_CONTINUATIONS = 3;
 const MAX_RAG_DOC_TOP_K = 100;
 const MAX_EMPTY_CHAT_RETRIES = 2;
 const MAX_CHAT_IMAGE_PARTS = 4;
 const MAX_CHAT_IMAGE_DATA_URL_CHARS = 3 * 1024 * 1024;
-const PROVIDER_SHUTDOWN_GRACE_MS = 250;
-const PROVIDER_SHUTDOWN_FORCE_SETTLE_MS = 100;
 const RAG_WORKER_KEEP_ALIVE = true;
 const RAG_PRELOAD_MODULES = Object.freeze([
   './contextAssembler',
@@ -62,7 +59,7 @@ function preloadRagModules() {
   const errors = [];
   for (const moduleId of RAG_PRELOAD_MODULES) {
     try {
-      // Keep RAG-related CommonJS modules resident in the provider process.
+      // Keep RAG-related CommonJS modules resident in the main process.
       require(moduleId);
       loaded.push(moduleId);
     } catch (err) {
@@ -96,14 +93,6 @@ const extractTextContent = textFromTextPartsOnly;
 function writeJson(res, status, payload) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
   res.end(JSON.stringify(payload));
-}
-
-function requestPathname(url) {
-  try {
-    return new URL(String(url || '/'), 'http://personalarchive.local').pathname;
-  } catch {
-    return String(url || '').split('?')[0] || '/';
-  }
 }
 
 function extractAssistantPartsFromCompletionPayload(payload, options: any = {}) {
@@ -556,235 +545,6 @@ function validateRequestBody(body) {
   return { ok: true };
 }
 
-function readBody(req, maxBytes) {
-  return new Promise((resolve, reject) => {
-    let size = 0;
-    let rejected = false;
-    const chunks = [];
-
-    req.on('data', (chunk) => {
-      if (rejected) return;
-      size += chunk.length;
-      if (size > maxBytes) {
-        rejected = true;
-        chunks.length = 0;
-        reject({ status: 413, message: 'Request entity too large', code: 'request_too_large' });
-        return;
-      }
-      chunks.push(chunk);
-    });
-
-    req.on('end', () => {
-      if (rejected) return;
-      try {
-        const raw = Buffer.concat(chunks).toString('utf8');
-        resolve(JSON.parse(raw));
-      } catch {
-        reject({ status: 400, message: 'Invalid JSON', code: 'invalid_json' });
-      }
-    });
-
-    req.on('error', (err) => {
-      if (rejected) return;
-      reject({ status: 500, message: err.message, code: 'internal_error' });
-    });
-  });
-}
-
-function isLoopbackAddress(address) {
-  const raw = String(address || '').trim().toLowerCase();
-  const clean = raw.startsWith('::ffff:') ? raw.slice('::ffff:'.length) : raw;
-  return clean === '::1' || clean === '0:0:0:0:0:0:0:1' || clean === 'localhost' || /^127\./.test(clean);
-}
-
-function assertLocalRestRequest(req) {
-  if (req.headers.authorization) {
-    return {
-      ok: false,
-      status: 400,
-      message: 'Authorization header is not supported for local wiki REST APIs',
-      code: 'auth_header_not_supported'
-    };
-  }
-  if (!isLoopbackAddress(req.socket?.remoteAddress)) {
-    return {
-      ok: false,
-      status: 403,
-      message: 'Wiki REST APIs are local-only',
-      code: 'local_only'
-    };
-  }
-  return { ok: true };
-}
-
-const FORBIDDEN_REST_INPUT_KEYS = new Set([
-  'token',
-  'apikey',
-  'api_key',
-  'authorization',
-  'auth',
-  'bearer',
-  'baseurl',
-  'base_url',
-  'headers',
-  'upstream',
-  'model'
-]);
-
-function findForbiddenRestInputKey(value, prefix = '') {
-  if (!value || typeof value !== 'object') return '';
-  if (Array.isArray(value)) {
-    for (let index = 0; index < value.length; index += 1) {
-      const found = findForbiddenRestInputKey(value[index], `${prefix}[${index}]`);
-      if (found) return found;
-    }
-    return '';
-  }
-  for (const [key, child] of Object.entries(value)) {
-    const normalized = String(key || '').replace(/[-_\s]/g, '').toLowerCase();
-    const childPath = prefix ? `${prefix}.${key}` : key;
-    if (FORBIDDEN_REST_INPUT_KEYS.has(normalized) || FORBIDDEN_REST_INPUT_KEYS.has(String(key || '').toLowerCase())) {
-      return childPath;
-    }
-    const found = findForbiddenRestInputKey(child, childPath);
-    if (found) return found;
-  }
-  return '';
-}
-
-function validateNoExternalRuntimeInput(body) {
-  const found = findForbiddenRestInputKey(body);
-  if (!found) return { ok: true };
-  return {
-    ok: false,
-    status: 400,
-    message: `Runtime connection values are managed by the app and cannot be supplied in this API: ${found}`,
-    code: 'external_runtime_input_not_allowed'
-  };
-}
-
-function normalizeTagsInput(value) {
-  if (Array.isArray(value)) return value.map((item) => String(item || '').trim()).filter(Boolean).slice(0, 32);
-  if (typeof value === 'string') return value.split(/[,\n]/).map((item) => item.trim()).filter(Boolean).slice(0, 32);
-  return [];
-}
-
-function validateWikiRestDocBody(body): any {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) {
-    return { ok: false, status: 400, message: 'Invalid JSON body', code: 'invalid_json' };
-  }
-  const forbidden = validateNoExternalRuntimeInput(body);
-  if (!forbidden.ok) return forbidden;
-  const mode = String(body.mode || 'upsert').trim().toLowerCase();
-  if (!new Set(['create', 'update', 'upsert', 'skip']).has(mode)) {
-    return { ok: false, status: 400, message: 'mode must be create|update|upsert|skip', code: 'invalid_mode' };
-  }
-  const docPath = String(body.path || '').trim().replaceAll('\\', '/');
-  if (!docPath || !docPath.startsWith('wiki/') || !docPath.endsWith('.md')) {
-    return { ok: false, status: 400, message: 'path must be a wiki/*.md path', code: 'invalid_wiki_path' };
-  }
-  if (docPath.includes('/../') || docPath.includes('/./') || docPath.startsWith('/') || /^[A-Za-z]:/.test(docPath)) {
-    return { ok: false, status: 400, message: 'path contains unsafe segments', code: 'invalid_wiki_path' };
-  }
-  const hasBody = Object.prototype.hasOwnProperty.call(body, 'bodyMarkdown')
-    || Object.prototype.hasOwnProperty.call(body, 'body_markdown')
-    || Object.prototype.hasOwnProperty.call(body, 'markdown');
-  if (!hasBody) {
-    return { ok: false, status: 400, message: 'bodyMarkdown is required', code: 'body_required' };
-  }
-  const docInput: any = {
-    layer: 'wiki',
-    path: docPath,
-    bodyMarkdown: String(body.bodyMarkdown ?? body.body_markdown ?? body.markdown ?? '')
-  };
-  if (body.type != null) docInput.type = String(body.type || '').trim();
-  if (body.title != null) docInput.title = String(body.title || '').trim();
-  if (body.summary != null) docInput.summary = String(body.summary || '').trim();
-  if (body.category != null) docInput.category = String(body.category || '').trim();
-  if (body.tags != null) docInput.tags = normalizeTagsInput(body.tags);
-  if (body.sourceUri != null || body.source_uri != null) {
-    docInput.sourceUri = String(body.sourceUri || body.source_uri || '').trim();
-  }
-  if (body.sourcePath != null || body.source_path != null) {
-    docInput.sourcePath = String(body.sourcePath || body.source_path || '').trim();
-  }
-  if (body.sourceRevision != null || body.source_revision != null) {
-    const sourceRevision = Number(body.sourceRevision ?? body.source_revision);
-    if (!Number.isInteger(sourceRevision) || sourceRevision <= 0) {
-      return { ok: false, status: 400, message: 'sourceRevision must be a positive integer', code: 'invalid_source_revision' };
-    }
-    docInput.sourceRevision = sourceRevision;
-  }
-  if (body.sourceHash != null || body.source_hash != null) {
-    docInput.sourceHash = String(body.sourceHash || body.source_hash || '').trim().slice(0, 128);
-  }
-  if (body.managementMode != null || body.management_mode != null) {
-    docInput.managementMode = String(body.managementMode || body.management_mode || '').trim().slice(0, 64);
-  }
-  if (body.claims != null || body.wiki_claims != null) {
-    const claims = body.claims ?? body.wiki_claims;
-    if (!Array.isArray(claims)) {
-      return { ok: false, status: 400, message: 'claims must be an array', code: 'invalid_claims' };
-    }
-    docInput.claims = claims.slice(0, 2000).map((row) => ({ ...(row && typeof row === 'object' ? row : {}) }));
-  }
-  if (body.evidence != null || body.wiki_evidence != null) {
-    const evidence = body.evidence ?? body.wiki_evidence;
-    if (!Array.isArray(evidence)) {
-      return { ok: false, status: 400, message: 'evidence must be an array', code: 'invalid_evidence' };
-    }
-    docInput.evidence = evidence.slice(0, 4000).map((row) => ({ ...(row && typeof row === 'object' ? row : {}) }));
-  }
-  if (body.sourceLinks != null || body.source_links != null) {
-    const sourceLinks = body.sourceLinks ?? body.source_links;
-    if (!Array.isArray(sourceLinks)) {
-      return { ok: false, status: 400, message: 'sourceLinks must be an array', code: 'invalid_source_links' };
-    }
-    docInput.sourceLinks = sourceLinks.slice(0, 1000).map((row) => ({ ...(row && typeof row === 'object' ? row : {}) }));
-  }
-  docInput.editOrigin = 'api';
-  docInput.changeSummary = String(body.changeSummary || body.change_summary || 'REST Wiki write').trim().slice(0, 1024);
-  return {
-    ok: true,
-    mode,
-    docPath,
-    docInput
-  };
-}
-
-function validateWikiRestQueryBody(body, live): any {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) {
-    return { ok: false, status: 400, message: 'Invalid JSON body', code: 'invalid_json' };
-  }
-  const forbidden = validateNoExternalRuntimeInput(body);
-  if (!forbidden.ok) return forbidden;
-  const query = String(body.query || body.question || '').trim();
-  if (!query) return { ok: false, status: 400, message: 'query is required', code: 'query_required' };
-  if (query.length > 16000) {
-    return { ok: false, status: 400, message: 'query is too long', code: 'query_too_long' };
-  }
-  const topKRaw = body.topK ?? body.top_k ?? body.limit;
-  if (topKRaw != null) {
-    const topK = Number(topKRaw);
-    if (!Number.isInteger(topK) || topK <= 0) {
-      return { ok: false, status: 400, message: 'topK must be a positive integer', code: 'invalid_top_k' };
-    }
-  }
-  const { safeDocTopK } = resolveTopK({ doc_top_k: topKRaw }, live.ragDefaults);
-  return { ok: true, query, topK: safeDocTopK };
-}
-
-function decodeRagTraceHeader(value) {
-  const text = String(value || '').trim();
-  if (!text) return {};
-  try {
-    const parsed = JSON.parse(Buffer.from(text, 'base64').toString('utf8'));
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
 function citationPathFromSourceUri(sourceUri, fallback = '') {
   const text = String(sourceUri || '').trim();
   if (text.startsWith('wiki:')) return text.slice('wiki:'.length);
@@ -803,58 +563,6 @@ function citationsFromRagTrace(trace: any = {}) {
     endLine: Number(row?.end_line || 0),
     score: Number(row?.score || 0)
   })).filter((row) => row.path || row.sourceUri || row.title);
-}
-
-function selfCallHostForProvider(host) {
-  const value = String(host || '').trim();
-  if (value === '::1' || value === '::') return '[::1]';
-  return '127.0.0.1';
-}
-
-async function runInternalWikiQuery({ server, host, providerKey, live, query, topK, signal }) {
-  const address = server.address();
-  const effectivePort = address && typeof address === 'object' ? address.port : live.port;
-  const url = `http://${selfCallHostForProvider(host)}:${effectivePort}${live.apiPaths.providerChatCompletionsPath}`;
-  const body = {
-    model: live.defaultModelId || 'local-mvp-model',
-    messages: [{ role: 'user', content: query }],
-    stream: false,
-    metadata: {
-      thread_id: 'wiki-rest-api',
-      rag: {
-        enabled: true,
-        doc_top_k: topK
-      }
-    }
-  };
-  const resp = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${providerKey}`
-    },
-    body: JSON.stringify(body),
-    signal
-  });
-  const text = await resp.text();
-  const payload = parseJsonSafe(text);
-  if (!resp.ok) {
-    const message = payload?.error?.message || text || `Internal query failed with status ${resp.status}`;
-    const err: any = new Error(message);
-    err.status = resp.status;
-    err.code = payload?.error?.code || 'internal_query_failed';
-    throw err;
-  }
-  const ragTrace = decodeRagTraceHeader(resp.headers.get('x-rag-trace'));
-  const answer = extractAssistantTextFromCompletionPayload(payload);
-  const citations = citationsFromRagTrace(ragTrace);
-  return {
-    payload,
-    answer,
-    ragTrace,
-    citations,
-    citationAudit: auditCitations(answer, { ragTrace, citations })
-  };
 }
 
 function writeSseHeaders(res) {
@@ -1151,7 +859,7 @@ function agenticErrorCauseLabel(cause: any) {
 
 function agenticRuntimeErrorEvent(err, step = 0) {
   const errorDetails = require('./errorDiagnostics').captureErrorDiagnostics(err, {
-    currentFunction: 'agenticRuntimeErrorEvent', sourceFile: 'src/providerServer.ts', phase: 'provider_error', step
+    currentFunction: 'agenticRuntimeErrorEvent', sourceFile: 'src/chatService.ts', phase: 'provider_error', step
   });
   const baseMessage = errorDetails.message;
   const cause = errorDetails.cause;
@@ -2662,52 +2370,16 @@ async function runRagWorker(workerData, signal, options: any = {}) {
   });
 }
 
-function normalizeRateLimit(value) {
-  const limit = Number(value || 0);
-  if (!Number.isFinite(limit) || limit <= 0) return 0;
-  return Math.floor(limit);
-}
-
-function createRateLimiter(maxPerMinute = 240) {
-  const defaultLimit = normalizeRateLimit(maxPerMinute);
-  const windows = new Map();
-  return {
-    allow(key, overrideLimit) {
-      const limit = normalizeRateLimit(overrideLimit == null ? defaultLimit : overrideLimit);
-      if (limit <= 0) {
-        return true;
-      }
-      const now = Date.now();
-      const windowStart = now - (now % 60000);
-      const k = String(key || 'default');
-      const current = windows.get(k);
-      if (!current || current.windowStart !== windowStart) {
-        windows.set(k, { windowStart, count: 1 });
-        return true;
-      }
-      if (current.count >= limit) {
-        return false;
-      }
-      current.count += 1;
-      return true;
-    }
-  };
-}
-
-function startProviderServer(options) {
+function createChatService(options) {
   installEmbeddingHost();
   installWikiSearchProjectionHost();
   const {
-    host,
-    port,
-    providerKey,
     getRuntimeState,
     onLog,
     historyStore,
     dataRoot,
     resolveAgenticWorkspaceBackend
   } = options;
-  const rateLimiter = createRateLimiter();
   const log = typeof onLog === 'function' ? onLog : () => {};
   const preload = preloadRagModules();
   log(`rag_modules_preloaded loaded=${preload.loaded.length} errors=${preload.errors.length}`);
@@ -2718,12 +2390,10 @@ function startProviderServer(options) {
   function getLiveSettings() {
     const runtimeState = getRuntimeState?.() || {};
     const config = runtimeState.appliedConfig || {};
-    const upstreamTimeoutMs = Number(config?.provider?.upstreamTimeoutMs || 900000);
+    const upstreamTimeoutMs = Number(config?.upstream?.timeoutMs || 900000);
     const apiPaths = normalizeApiPaths(config?.apiPaths);
     return {
-      maxBodyBytes: Number(config?.provider?.requestBodyMaxBytes || 8 * 1024 * 1024),
       upstreamTimeoutMs,
-      rateLimitRpm: Number(config?.provider?.rateLimitRpm || 0),
       upstreamBaseUrl: String(config?.upstream?.baseUrl || '').trim(),
       upstreamToken: String(runtimeState?.upstreamToken || '').trim(),
       ragEnabledDefault: Object.prototype.hasOwnProperty.call(config?.rag || {}, 'enabledDefault')
@@ -2740,7 +2410,6 @@ function startProviderServer(options) {
       agenticConfig: config?.agentic || {},
       wikiConfig: config?.wiki || {},
       apiPaths,
-      port,
       upstreamConfig: {
         baseUrl: String(config?.upstream?.baseUrl || '').trim(),
         fileWriteChunkingEnabled: config?.upstream?.fileWriteChunkingEnabled === true,
@@ -2760,57 +2429,11 @@ function startProviderServer(options) {
     };
   }
 
-  const server = http.createServer(async (req, res) => {
+  async function handleChat(body, signal, res) {
     const reqId = requestId();
     const live = getLiveSettings();
-    const pathname = requestPathname(req.url);
     res.setHeader('X-Request-Id', reqId);
-
-    const handledRestRoute = await tryHandleProviderRestRoute({
-      req,
-      res,
-      reqId,
-      live,
-      pathname,
-      server,
-      host,
-      providerKey,
-      dataRoot,
-      onLog,
-      runInternalWikiQuery,
-      http: {
-        assertLocalRestRequest,
-        jsonError,
-        readBody,
-        writeJson
-      },
-      validation: {
-        validateWikiRestDocBody,
-        validateWikiRestQueryBody
-      }
-    });
-    if (handledRestRoute) return;
-
-    if (req.method !== 'POST' || !sameApiPath(pathname, live.apiPaths.providerChatCompletionsPath)) {
-      jsonError(res, 404, 'Not found', 'not_found');
-      return;
-    }
-
-    const auth = req.headers.authorization || '';
-    if (auth !== `Bearer ${providerKey}`) {
-      onLog(`req_id=${reqId} auth_failed`);
-      jsonError(res, 401, 'Invalid API key', 'invalid_api_key');
-      return;
-    }
-
-    let body;
-    try {
-      body = await readBody(req, live.maxBodyBytes);
-    } catch (err) {
-      onLog(`req_id=${reqId} parse_error code=${err.code || 'internal_error'}`);
-      jsonError(res, err.status || 500, err.message || 'Internal error', err.code || 'internal_error');
-      return;
-    }
+    if (signal.aborted) throw createAbortError(signal.reason);
 
     body = normalizeDesktopChatRequest(body, { ragEnabled: live.ragEnabledDefault, docTopK: live.ragDefaults?.docTopKDefault });
     const validation = validateRequestBody(body);
@@ -2820,14 +2443,7 @@ function startProviderServer(options) {
       return;
     }
 
-    const rateLimitKey = `${req.socket?.remoteAddress || 'local'}:${providerKey.slice(0, 8)}`;
-    if (!rateLimiter.allow(rateLimitKey, live.rateLimitRpm)) {
-      onLog(`req_id=${reqId} rate_limited key=${rateLimitKey}`);
-      jsonError(res, 429, 'Rate limit exceeded', 'rate_limited');
-      return;
-    }
-
-    const { selectedKbId, explicitDocKb, ignoredLegacyKbId } = resolveKbSelection(req.headers, body?.metadata, {});
+    const { selectedKbId, explicitDocKb, ignoredLegacyKbId } = resolveKbSelection({}, body?.metadata, {});
     const threadId = String(body?.metadata?.thread_id || 'default').trim() || 'default';
     const clientRequestId = String(body?.metadata?.client_request_id || '').trim().slice(0, 128);
     const requestAttachments = sanitizeChatAttachmentList(body?.metadata?.attachments);
@@ -2858,7 +2474,7 @@ function startProviderServer(options) {
           return;
         }
         try {
-          remoteExecution = await resolveAgenticWorkspaceBackend(workspace, req.signal);
+          remoteExecution = await resolveAgenticWorkspaceBackend(workspace, signal);
         } catch (err) {
           jsonError(res, 503, err?.message || 'SSH workspace connection failed', 'agentic_ssh_connection_failed');
           return;
@@ -3033,8 +2649,8 @@ function startProviderServer(options) {
         requestAbortController.abort('client_disconnected');
       }
     };
-    req.on('aborted', abortByClient);
-    req.on('close', abortByClient);
+    signal.addEventListener('abort', abortByClient, { once: true });
+    if (signal.aborted) abortByClient();
     res.on('close', () => {
       if (!res.writableEnded) abortByClient();
     });
@@ -3155,6 +2771,7 @@ function startProviderServer(options) {
           const result = await executeAgenticRun({
             runtime: {
               ...live.upstreamConfig,
+              apiMode: live.agenticConfig?.apiMode || 'chat_completions',
               model: body.model,
               modelProfile,
               modelMeta: live.modelMeta
@@ -3720,18 +3337,10 @@ function startProviderServer(options) {
         persistPartialStreamHistory();
       }
       failResponse(502, `Upstream error: ${errorMessage}`, 'upstream_bad_response');
+    } finally {
+      signal.removeEventListener('abort', abortByClient);
     }
-  });
-
-  const activeSockets = new Set<any>();
-  server.on('connection', (socket) => {
-    activeSockets.add(socket);
-    socket.once('close', () => activeSockets.delete(socket));
-  });
-
-  server.on('close', () => {
-    terminateReusableRagWorker();
-  });
+  }
 
   if (RAG_WORKER_KEEP_ALIVE && !isMemoryWikiConfig(getLiveSettings().wikiConfig)) {
     try {
@@ -3742,78 +3351,38 @@ function startProviderServer(options) {
     }
   }
 
-  let resolveReady: any = null;
-  let rejectReady: any = null;
-  const ready = new Promise((resolve, reject) => {
-    resolveReady = resolve;
-    rejectReady = reject;
-  });
-  const handleListenError = (err) => {
-    server.removeListener('listening', handleListening);
-    rejectReady(err);
+  const active = new Map<AbortController, Promise<void>>();
+  let closed = false;
+  return {
+    request(body, { signal = new AbortController().signal }: any = {}) {
+      if (closed) return Promise.reject(new Error('chat_service_closed'));
+      const controller = new AbortController();
+      const abort = () => controller.abort(signal.reason);
+      signal.addEventListener('abort', abort, { once: true });
+      if (signal.aborted) abort();
+      const { res, response } = createChatResponse(controller.signal);
+      const task = Promise.resolve().then(() => handleChat(body, controller.signal, res))
+        .catch((err) => res.fail(err))
+        .finally(() => {
+          signal.removeEventListener('abort', abort);
+          active.delete(controller);
+        });
+      active.set(controller, task);
+      return response;
+    },
+    async closeAsync() {
+      closed = true;
+      for (const controller of active.keys()) controller.abort('app_shutdown');
+      await Promise.allSettled([...active.values()]);
+      terminateReusableRagWorker();
+    }
   };
-  const handleListening = () => {
-    server.removeListener('error', handleListenError);
-    onLog(`provider_listen ${host}:${port}`);
-    resolveReady(server);
-  };
-  server.once('error', handleListenError);
-  server.once('listening', handleListening);
-  server.ready = ready;
-  const requestedShutdownGraceMs = Number(options?.shutdownGraceMs);
-  const shutdownGraceMs = Number.isFinite(requestedShutdownGraceMs) && requestedShutdownGraceMs >= 0
-    ? Math.min(5000, Math.floor(requestedShutdownGraceMs))
-    : PROVIDER_SHUTDOWN_GRACE_MS;
-  let closePromise: Promise<void> | null = null;
-  server.closeAsync = () => {
-    if (closePromise) return closePromise;
-    closePromise = new Promise<void>((resolve, reject) => {
-      if (!server.listening) {
-        for (const socket of activeSockets) socket.destroy();
-        resolve();
-        return;
-      }
-
-      let settled = false;
-      let forceTimer: any = null;
-      let forceSettleTimer: any = null;
-      const settle = (err = null) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(forceTimer);
-        clearTimeout(forceSettleTimer);
-        if (err) reject(err);
-        else resolve();
-      };
-      const forceClose = () => {
-        forceSettleTimer = setTimeout(() => settle(), PROVIDER_SHUTDOWN_FORCE_SETTLE_MS);
-        server.closeAllConnections?.();
-        for (const socket of activeSockets) socket.destroy();
-      };
-
-      forceTimer = setTimeout(forceClose, shutdownGraceMs);
-      try {
-        server.close((err) => settle(err || null));
-        server.closeIdleConnections?.();
-      } catch (err) {
-        if (err?.code === 'ERR_SERVER_NOT_RUNNING') settle();
-        else settle(err);
-      }
-    });
-    return closePromise;
-  };
-  void ready.catch(() => {});
-
-  server.listen(port, host);
-
-  return server;
 }
 
 module.exports = {
-  startProviderServer,
+  createChatService,
   __test: {
     validateRequestBody,
-    readBody,
     buildUpstreamBody,
     prepareBudgetedAttemptBody,
     extractTextContent,
@@ -3823,7 +3392,6 @@ module.exports = {
     compactAgenticEvent,
     agenticEventLogLabel,
     logAgenticRecoveryDetail,
-    createRateLimiter,
     compactRagTraceForHeader,
     preloadRagModules,
     startSseHeartbeat,

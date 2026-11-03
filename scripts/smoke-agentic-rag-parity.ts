@@ -51,6 +51,7 @@ async function main() {
     ragConfig: { enabledDefault: true, docTopKDefault: 25 },
     wikiConfig: { semanticSearchEnabled: false },
     agenticConfig: { mcp: { enabled: true, servers: [server] } },
+    toolsets: 'rag',
     createMcpClient,
     ragEnabled: true,
     messages: [{ role: 'user', content: 'holiday-policy' }]

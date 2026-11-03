@@ -4,7 +4,7 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { once } = require('node:events');
-const { startProviderServer } = require('../src/providerServer');
+const { startChatTestServer } = require('./chat-test-server');
 const { initWiki, createWikiDoc, rebuildWikiSearchIndex } = require('../src/wikiStore');
 
 const DOC_COUNT = 40;
@@ -247,7 +247,7 @@ async function startRagContextCountingUpstream() {
 
 function startProvider({ upstream, dataRoot }) {
   const providerKey = 'rag-chat-40-provider-key';
-  const provider = startProviderServer({
+  const provider = startChatTestServer({
     host: '127.0.0.1',
     port: 0,
     providerKey,

@@ -232,7 +232,7 @@ bridge tool은 `toolset: 'mcp'`, `readOnly: true`로 등록하며 discovery에�
 - `mcp`
   - discovery: `tool_search`; bridge tools: `mcp_list_resources`, `mcp_read_resource`, `mcp_list_prompts`, `mcp_get_prompt`
   - 동적 MCP tool은 runtime에서 `mcp:<serverId>` toolset으로 등록한다.
-- `private_agent`, `private-cli`, `private-api-server`, `private-acp`
+- `private_agent`, `private-cli`, `private-acp`
   - MCP가 configured/available이면 `mcp`를 포함한다.
 
 동적 toolset resolution:

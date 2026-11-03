@@ -4,7 +4,7 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { once } = require('node:events');
-const { startProviderServer } = require('../src/providerServer');
+const { startChatTestServer } = require('./chat-test-server');
 const { contextWindowState } = require('../src/contextWindow/requestPreflight');
 const HARD_BUDGET_BYTES = 33000;
 const MODEL_PROFILE = { limit: { context: 256000, output: 4096 } };
@@ -169,7 +169,7 @@ async function startBudgetCheckingUpstream(model) {
 function startProvider({ upstream, dataRoot, model }) {
   const providerKey = 'rag-large-stream-budget-key';
   const logs = [];
-  const provider = startProviderServer({
+  const provider = startChatTestServer({
     host: '127.0.0.1',
     port: 0,
     providerKey,

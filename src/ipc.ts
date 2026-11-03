@@ -11,8 +11,6 @@ const { defaultConfig, loadRuntimeConfig, saveRuntimeConfig, normalizeRuntimeCon
 const { normalizeError } = require('./errors');
 const { fetchModelCatalog, fallbackModelCatalog } = require('./modelCatalog');
 const { normalizeApiPaths } = require('./apiPaths');
-const { postJson } = require('./localHttpJsonClient');
-const { longLivedFetch } = require('./longLivedFetch');
 const { llmTransportErrorMessage } = require('./llmTransportErrors');
 const { resolveOpenAiModelProfile } = require('./openAiModelProfile');
 const { shiftSseFrames, extractSseDataLines } = require('./sse');
@@ -351,23 +349,6 @@ function createAgenticStreamErrorEvent(error, fallback = 'agentic_run_failed') {
   };
 }
 
-function localProviderRequestHost(host) {
-  const value = String(host || '').trim();
-  if (!value || value === '0.0.0.0' || value === '::') return '127.0.0.1';
-  if (value.includes(':') && !value.startsWith('[')) return `[${value}]`;
-  return value;
-}
-
-function localProviderChatUrl(config, apiPaths) {
-  return `http://${localProviderRequestHost(config?.provider?.listenHost)}:${config?.provider?.port}${apiPaths.providerChatCompletionsPath}`;
-}
-
-function localProviderRequestTimeoutMs(config) {
-  const raw = Number(config?.provider?.upstreamTimeoutMs || 900000);
-  const upstreamTimeoutMs = Number.isFinite(raw) && raw > 0 ? raw : 900000;
-  return Math.max(31 * 60 * 1000, upstreamTimeoutMs + 60000);
-}
-
 function compactAgenticConversationText(value, maxChars = 12000) {
   const text = String(value || '').trim();
   const limit = Math.max(1000, Math.min(60000, Number(maxChars || 12000)));
@@ -487,6 +468,7 @@ function normalizeStoredAgenticMessageForResume(message: any = {}) {
   if (message.name) out.name = String(message.name || '').trim();
   if (message.tool_call_id) out.tool_call_id = String(message.tool_call_id || '').trim();
   if (Array.isArray(message.tool_calls)) out.tool_calls = message.tool_calls;
+  if (Array.isArray(message.responsesItems)) out.responsesItems = message.responsesItems;
   return out;
 }
 
@@ -877,7 +859,7 @@ function configureMcpAfterSave(savedConfig, configureMcpHost, onError = (_err: a
 
 function registerIpc({
   runtimeState,
-  providerKey,
+  chatService,
   dataRoot,
   logFile,
   historyStore,
@@ -925,6 +907,7 @@ function registerIpc({
     const appliedConfig = getAppliedConfig();
     const upstreamMaxBytes = Number(appliedConfig?.rag?.upstreamMaxBytes || 0) || undefined;
     return {
+      apiMode: appliedConfig?.agentic?.apiMode || 'chat_completions',
       baseUrl: String(appliedConfig?.upstream?.baseUrl || '').trim(),
       fileWriteChunkingEnabled: appliedConfig?.upstream?.fileWriteChunkingEnabled === true,
       fileWriteChunkMaxChars: appliedConfig?.upstream?.fileWriteChunkMaxChars ?? 4000,
@@ -933,7 +916,7 @@ function registerIpc({
       modelOverrides: appliedConfig?.upstream?.modelOverrides || {},
       apiPaths: normalizeApiPaths(appliedConfig?.apiPaths),
       token: getUpstreamToken(),
-      timeoutMs: Number(appliedConfig?.provider?.upstreamTimeoutMs || 900000),
+      timeoutMs: Number(appliedConfig?.upstream?.timeoutMs || 900000),
       upstreamMaxBytes,
       maxBodyBytes: upstreamMaxBytes
     };
@@ -984,7 +967,7 @@ function registerIpc({
       modelOverrides: appliedConfig?.upstream?.modelOverrides || {},
       apiPaths: appliedConfig?.apiPaths || {},
       token: getUpstreamToken(),
-      timeoutMs: Number(appliedConfig?.provider?.upstreamTimeoutMs || 900000),
+      timeoutMs: Number(appliedConfig?.upstream?.timeoutMs || 900000),
       upstreamMaxBytes,
       maxBodyBytes: upstreamMaxBytes
     };
@@ -1559,11 +1542,8 @@ function registerIpc({
       ? getEmbeddingHostTelemetry(appliedConfig)
       : null;
     return {
-      providerHost: appliedConfig.provider.listenHost,
-      providerPort: appliedConfig.provider.port,
       dataRoot,
       logFile,
-      providerKeyHint: `${providerKey.slice(0, 6)}...`,
       historyStoreMode: historyStore.getStoreMode(),
       historyStorePath: historyStore.getStorePath(),
       lanceEnabled: wikiSearchStatus.ok === true,
@@ -2765,34 +2745,7 @@ function registerIpc({
     activeChatRequestById.set(clientRequestId, requestState);
 
     try {
-      const appliedConfig = getAppliedConfig();
-      const apiPaths = normalizeApiPaths(config?.apiPaths);
-      const requestUrl = localProviderChatUrl(appliedConfig, apiPaths);
-      if (!requestBody.stream) {
-        const resp = await postJson(requestUrl, {
-          headers: {
-            Authorization: `Bearer ${providerKey}`
-          },
-          body: requestBody,
-          signal: controller.signal,
-          timeoutMs: localProviderRequestTimeoutMs(appliedConfig)
-        });
-        return {
-          status: resp.status,
-          body: await resp.json(),
-          ragTrace: decodeRagTraceHeader(resp.headers.get('x-rag-trace'))
-        };
-      }
-
-      const resp = await longLivedFetch(requestUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${providerKey}`
-        },
-        body: JSON.stringify(requestBody),
-        signal: controller.signal
-      });
+      const resp = await chatService.request(requestBody, { signal: controller.signal });
       const ragTrace = decodeRagTraceHeader(resp.headers.get('x-rag-trace'));
 
       if (!requestBody.stream) {
@@ -2990,7 +2943,7 @@ function registerIpc({
       const result = await fetchModelCatalog({
         baseUrl,
         token,
-        timeoutMs: config.provider.upstreamTimeoutMs,
+        timeoutMs: config.upstream.timeoutMs,
         apiPaths
       });
 

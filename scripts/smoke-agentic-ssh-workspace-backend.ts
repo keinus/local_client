@@ -22,8 +22,9 @@ function missing() {
   return err;
 }
 
-function fakeRemote() {
+function fakeRemote(options: any = {}) {
   const nodes = new Map([
+    ['/', { type: 'dir', mode: DIR }],
     ['/srv', { type: 'dir', mode: DIR }],
     ['/srv/project', { type: 'dir', mode: DIR }],
     ['/srv/project/AGENTS.md', { type: 'file', mode: FILE, content: Buffer.from('Use remote Linux tools only.\n') }],
@@ -80,6 +81,16 @@ function fakeRemote() {
     withSftp: async (operation) => await operation(sftp),
     exec: async (input) => {
       if (input.command.includes('command -v rg')) {
+        if (options.rgMissing) {
+          // A failed shell lookup exits 1 unless the command explicitly maps it
+          // to a different status from ripgrep's successful no-match exit.
+          const status = input.command.match(/exit\s+(\d+)/);
+          return { ok: false, exitCode: status ? Number(status[1]) : 1, stdout: '', stderr: '' };
+        }
+        if (options.rgResult) return options.rgResult;
+        if (input.command.includes('--files')) {
+          return { ok: true, exitCode: 0, stdout: 'AGENTS.md\nsrc/note.txt\n', stderr: '' };
+        }
         return { ok: true, exitCode: 0, stdout: 'src/note.txt:1:1:remote backend sentinel\n', stderr: '' };
       }
       if (input.command.includes("git '\"'\"'rev-parse'\"'\"' '\"'\"'--show-toplevel'\"'\"'")) {
@@ -95,6 +106,129 @@ function fakeRemote() {
     }
   };
   return { nodes, session, sftp };
+}
+
+async function verifySshFilePathsAndSearch(dataRoot) {
+  const failures = [];
+  const check = async (name, run) => {
+    try {
+      await run();
+    } catch (err) {
+      failures.push(`${name}: ${err?.message || err}`);
+    }
+  };
+  const createBackend = (remote, root = '/srv/project', policy: any = {}) => createSshWorkspaceBackend({
+    workspaceId: 'ws_ssh_path_regression', canonicalRoot: root, session: remote.session,
+    policy: { readRoots: ['.'], writeMode: 'allow', executeMode: 'allow', denyPatterns: [], ...policy }
+  });
+  const remote = fakeRemote();
+  const backend = createBackend(remote);
+  const registry = createAgenticToolRegistry({ dataRoot, workspaceBackend: backend, toolsets: ['files'] });
+
+  await check('absolute read_file', async () => {
+    const read = await registry.execute('read_file', { path: '/srv/project/src/note.txt' });
+    assert(read.ok && read.content.includes('remote backend sentinel'), 'in-workspace absolute file should be readable');
+  });
+  await check('absolute search_files', async () => {
+    const search = await registry.execute('search_files', { query: 'sentinel', path: '/srv/project/src/note.txt' });
+    assert(search.results[0]?.path === 'src/note.txt', 'absolute file scope should return workspace-relative results');
+    const directory = await registry.execute('search_files', { query: 'sentinel', path: '/srv/project' });
+    const read = await registry.execute('read_file', { path: directory.results[0]?.path });
+    assert(read.ok && read.content.includes('sentinel'), 'directory search results should round-trip to read_file');
+  });
+  await check('filesystem root workspace', async () => {
+    const rootBackend = createBackend(remote, '/');
+    await rootBackend.ensureReady();
+    assert((await rootBackend.readFile('srv/project/src/note.txt')).toString().includes('sentinel'), 'root workspace should allow descendants');
+    const search = await rootBackend.search({ query: 'sentinel', path: '/srv/project/src/note.txt' });
+    assert(search.results[0]?.path === 'srv/project/src/note.txt', 'root workspace should normalize absolute file scopes');
+  });
+  await check('path containment', async () => {
+    for (const file of ['../etc/passwd', '/etc/passwd', '/srv/project-other/file', '/srv/project/../outside', '\\etc\\passwd', 'C:\\srv\\project\\src\\note.txt']) {
+      let error = '';
+      try { await backend.resolvePath(file); } catch (err) { error = String(err?.message || err); }
+      assert(error === 'workspace_path_escape', `expected path escape rejection for ${file}, got ${error}`);
+    }
+  });
+  await check('Unicode and spaces', async () => {
+    remote.nodes.set('/srv/project/src/한글 파일.txt', { type: 'file', mode: FILE, content: Buffer.from('unicode sentinel') });
+    for (const file of ['src/한글 파일.txt', 'src\\한글 파일.txt', '/srv/project/src/../src/한글 파일.txt']) {
+      const read = await registry.execute('read_file', { path: file });
+      assert(read.ok && read.content.includes('unicode sentinel'), `Unicode read failed for ${file}`);
+    }
+  });
+  await check('missing ripgrep', async () => {
+    const fallback = createBackend(fakeRemote({ rgMissing: true }));
+    const search = await fallback.search({ query: 'sentinel', path: '.' });
+    assert(search.results.some((row) => row.path === 'src/note.txt'), 'missing rg should trigger SFTP search');
+    assert((await fallback.readFile(search.results[0].path)).toString().includes('sentinel'), 'fallback results should be readable');
+  });
+  await check('filename query before limit', async () => {
+    const search = await backend.search({ query: 'note', target: 'files', path: '.', limit: 1 });
+    assert(search.results.length === 1 && search.results[0].path === 'src/note.txt', 'filename query should filter before pagination');
+    assert(!search.truncated && search.nextOffset === null, 'exactly one match should be a complete page');
+  });
+  await check('search result pagination', async () => {
+    const paged = createBackend(fakeRemote({ rgResult: {
+      ok: true, exitCode: 0, stdout: 'src/note.txt:1:1:sentinel one\nsrc/note.txt:2:1:sentinel two\nsrc/note.txt:3:1:sentinel three\n', stderr: ''
+    } }));
+    const search = await paged.search({ query: 'sentinel', offset: 1, limit: 1 });
+    assert(search.results[0]?.line === 2 && search.truncated && search.nextOffset === 2, 'search should honor match offset');
+  });
+  await check('denied search paths', async () => {
+    const denied = createBackend(fakeRemote({ rgResult: {
+      ok: true, exitCode: 0, stdout: '.env:1:1:sentinel\nsrc/note.txt:1:1:sentinel\n', stderr: ''
+    } }));
+    const search = await denied.search({ query: 'sentinel', limit: 1 });
+    assert(search.results.length === 1 && search.results[0].path === 'src/note.txt', 'search should skip unreadable policy paths before limiting results');
+  });
+  await check('scoped directory search', async () => {
+    const scoped = createBackend(fakeRemote({ rgResult: {
+      ok: true, exitCode: 0, stdout: './note.txt:1:1:remote backend sentinel\n', stderr: ''
+    } }));
+    const search = await scoped.search({ query: 'sentinel', path: '/srv/project/src' });
+    assert(search.results[0]?.path === 'src/note.txt', 'scoped rg paths should include the directory exactly once');
+    assert((await scoped.readFile(search.results[0].path)).toString().includes('sentinel'), 'scoped results should be readable');
+  });
+  await check('fallback filename pagination', async () => {
+    const fallback = createBackend(fakeRemote({ rgMissing: true }));
+    const first = await fallback.search({ query: '.txt', target: 'files', limit: 1 });
+    assert(first.results[0]?.path === 'src/note.txt' && !first.truncated, 'fallback should return only matching filenames');
+    const next = await fallback.search({ query: '.txt', target: 'files', offset: 1, limit: 1 });
+    assert(next.results.length === 0 && next.nextOffset === null, 'fallback should honor filename offset');
+  });
+  await check('absolute paths preserve policy', async () => {
+    for (const [policy, file, operation] of [
+      [{ readRoots: ['src'] }, '/srv/project/AGENTS.md', 'read'],
+      [{ denyPatterns: ['note.txt'] }, '/srv/project/src/note.txt', 'read'],
+      [{ writeMode: 'deny' }, '/srv/project/src/note.txt', 'write'],
+      [{ executeMode: 'deny' }, '/srv/project/src', 'execute']
+    ]) {
+      let error = '';
+      try { await createBackend(fakeRemote(), '/srv/project', policy).resolvePath(file, operation); } catch (err) { error = String(err?.message || err); }
+      assert(error === `path_not_allowed:${operation}`, 'absolute paths must enforce the same workspace policy');
+    }
+  });
+  await check('ripgrep no matches', async () => {
+    const noMatchRemote = fakeRemote({ rgResult: { ok: false, exitCode: 1, stdout: '', stderr: '' } });
+    noMatchRemote.sftp.readdir = () => { throw new Error('no-match must not start fallback traversal'); };
+    const search = await createBackend(noMatchRemote).search({ query: 'sentinel' });
+    assert(search.results.length === 0, 'rg no-match should remain empty');
+  });
+  await check('canonical path containment', async () => {
+    const linkedRemote = fakeRemote();
+    const realpath = linkedRemote.sftp.realpath;
+    linkedRemote.sftp.realpath = (file, callback) => file === '/srv/project/src/link.txt'
+      ? callback(null, '/etc/passwd') : realpath(file, callback);
+    let error = '';
+    try { await createBackend(linkedRemote).readFile('src/link.txt'); } catch (err) { error = String(err?.message || err); }
+    assert(error === 'workspace_path_escape', 'remote symlinks must not escape the workspace');
+    linkedRemote.sftp.realpath = (_file, callback) => callback(null, 'srv/project/src/note.txt');
+    error = '';
+    try { await createBackend(linkedRemote, '/').readFile('srv/project/src/note.txt'); } catch (err) { error = String(err?.message || err); }
+    assert(error === 'workspace_path_escape', 'SFTP canonical paths must be absolute even for a root workspace');
+  });
+  assert(!failures.length, `SSH path/search regressions:\n${failures.join('\n')}`);
 }
 
 async function verifySshSkills(dataRoot, backend, projectContext) {
@@ -188,6 +322,7 @@ async function main() {
   assert(escaped, 'SSH backend should reject path escape');
 
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-ssh-backend-registry-'));
+  await verifySshFilePathsAndSearch(tempRoot);
   const projectContext = await loadProjectContextFromBackend(backend);
   assert(projectContext.files.some((file) => file.relativePath === 'AGENTS.md' && file.content.includes('remote Linux')), 'remote AGENTS.md should load through the backend');
   await verifySshSkills(tempRoot, backend, projectContext);

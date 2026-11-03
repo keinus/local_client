@@ -14,7 +14,7 @@
 - 영문 보조명: `Private Archive`
 - 코드 패키지: `personal-archive-desktop`
 - 패키징 이름: `PrivateArchive`
-- 현재 버전: `0.7.9`
+- 현재 버전: `0.7.11`
 - 문서 기준일: `2026-10-17`
 - 주요 기술: Electron, TypeScript, SQLite, LanceDB, Transformers.js, React, OpenAI-compatible API
 - 관련 문서: [사용자 매뉴얼](./manual.md), [제품 요구사항](./prd.md), [기술 사양](./spec.md), [RAG 설계 문서](./rag.md)
@@ -84,7 +84,7 @@ Base URL에는 endpoint를 제외한 upstream 서버 기준 URL을 입력합니�
 
 모든 upstream chat-completion 요청은 프로세스 전체에서 하나의 FIFO client를 공유합니다. 한 번에 LLM 요청 하나만 실행되며, Chat, RAG, Wiki materialize, 분석·압축, Agentic의 후속 요청은 앞선 응답이 끝날 때까지 비동기 대기합니다. 각 completion은 내부적으로 항상 streaming을 사용하고 요청마다 새 연결을 만든 뒤, `[DONE]` 또는 응답 끝까지 소비하고 연결을 닫은 후 다음 요청을 시작합니다. 따라서 긴 Chat이나 Agentic 응답은 뒤의 LLM 작업을 의도적으로 지연하지만 renderer IPC, 로컬 도구, 로컬 RAG 검색과 Node.js event loop는 차단하지 않습니다.
 
-모델 catalog 조회, embedding 요청, Electron IPC, main process와 embedded Provider 사이의 loopback HTTP는 이 LLM FIFO 대상이 아닙니다. 일반 Chat의 `stream: false` 응답은 외부에는 계속 JSON으로 보이지만 upstream LLM 통신 자체는 streaming으로 처리됩니다.
+모델 catalog 조회, embedding 요청, Electron IPC, 앱 내부 채팅 호출는 이 LLM FIFO 대상이 아닙니다. 일반 Chat의 `stream: false` 응답은 앱 내부에 JSON으로 전달되지만 upstream LLM 통신 자체는 streaming으로 처리됩니다.
 
 ### 4. 자료 추가
 
@@ -173,10 +173,10 @@ SSH remote workspace는 Direct, `ProxyJump`, OpenSSH config에서 해석한 `Pro
 Admin은 런타임 연결과 기본 정책을 관리합니다.
 
 - upstream Base URL, token, 기본 모델 설정
-- Provider와 upstream model catalog endpoint 경로 설정
+- upstream model catalog와 chat endpoint 경로 설정
 - 모델 catalog 동기화와 모델 profile 확인
 - 모델별 추론 강도와 출력·추론 합산 예산 설정. 엔진을 선택할 필요 없이 모델이 지원하는 강도만 표시하며, 별도 숫자 추론 예산은 모델 API가 지원 정보를 제공할 때만 표시합니다. 기본값은 요청 필드를 생략합니다. Admin → AI 연결의 설정 방식은 [사용 설명서](manual.md#모델별-생성-설정)를 참고하세요.
-- Provider API idle timeout 설정(기본 15분, 스트림 청크마다 갱신, Agentic 단일 모델 호출 전체 상한 30분 이상)
+- Upstream API idle timeout 설정(기본 15분, 스트림 청크마다 갱신, Agentic 단일 모델 호출 전체 상한 30분 이상)
 - RAG context budget, 통합 근거 Top-K와 MCP 근거 포함 여부 설정
 - `갱신 필요` Wiki를 기본 RAG에 포함할지 결정하는 명시적 고급 옵션(기본 off)
 - semantic vector 상태와 내장 embedding runtime 확인
@@ -266,11 +266,9 @@ RAG가 켜져 있으면 Agentic도 새 사용자 질문마다 첫 모델 요청 
 
 많은 근거를 조사할 때는 `rag_retrieve_page`로 검색당 최대 1,000개 문서를 페이지별로 조회할 수 있습니다. `query`와 선택 항목 `topK`(기본·최대 1,000), `pageSize`(기본 20, 최대 50)를 전달하고, 다음 호출에 같은 `query`와 반환된 `pagination.nextCursor`를 `cursor`로 전달합니다. `pagination.hasMore=false`이면 마지막 페이지입니다. 검색 결과는 실행 내에서 15분간, 최근 3개 검색까지 보관하여 페이지 간 순서를 유지합니다. 만료된 커서는 `cursor` 없이 다시 검색해야 합니다. `pagination.totalResults`는 이번 검색에서 확보한 문서 수이며 전체 일치 문서 수는 아닙니다. 검색 시간 예산·MCP 서버별 포함 설정과 기존 MCP 결과 한도는 그대로 적용되며, 불완전한 검색은 `partial`과 `ragTrace`에 표시됩니다.
 
-Agentic 실행 전에는 반드시 workspace 폴더를 선택해야 합니다. 선택된 폴더는 Private Agent의 `TERMINAL_CWD`/기본 `workdir`에 대응하며, renderer와 provider 요청은 절대 경로 대신 `workspace_id`를 사용합니다. Provider는 `metadata.agentic.enabled: true` 요청에서 `metadata.agentic.workspace_id`가 없거나 registry에 없으면 `agentic_workspace_required` 또는 `agentic_workspace_not_found`로 거부합니다.
+Agentic 실행 전에는 반드시 workspace 폴더를 선택해야 합니다. 선택된 폴더는 Private Agent의 `TERMINAL_CWD`/기본 `workdir`에 대응하며, renderer 요청은 절대 경로 대신 `workspace_id`를 사용합니다. 등록되지 않은 workspace id는 거부합니다.
 
-데스크톱 Agentic 실행은 Electron main process가 소유합니다. 시작과 승인 후 재개 IPC는 동기 검증을 마치면 즉시 `accepted` 상태를 반환하고, 진행 상황은 전용 `agentic:run-event` IPC 채널로 전달합니다. 따라서 데스크톱 RAG나 tool 실행을 기다리는 동안 embedded Provider를 향한 HTTP 요청을 열어 두지 않습니다. Renderer가 reload되거나 window가 다시 만들어져도 실행은 취소되지 않으며, 실행 중 snapshot과 event sequence를 다시 읽어 놓친 진행 상황을 복원합니다.
-
-외부 client가 Provider API로 직접 보내는 Agentic REST 요청은 계속 SSE 전용입니다. Provider는 즉시 heartbeat comment를 보낸 뒤 15초마다 반복하고 `X-Accel-Buffering: no`를 포함합니다. 모든 Agentic model 호출과 context compaction 요청은 개별 model 응답이 끝날 때까지만 upstream `stream: true` 연결을 사용합니다. Reverse proxy가 buffering이나 더 짧은 first-byte/idle timeout을 강제한다면 프록시에서도 buffering을 끄고 timeout을 heartbeat 간격보다 길게 잡아야 합니다. 일반 Chat의 `stream: false` JSON 응답 계약은 바뀌지 않습니다.
+데스크톱 Agentic 실행은 Electron main process가 소유합니다. 시작과 승인 후 재개 IPC는 동기 검증을 마치면 즉시 `accepted` 상태를 반환하고, 진행 상황은 전용 `agentic:run-event` IPC 채널로 전달합니다. 따라서 데스크톱 RAG나 tool 실행을 기다리는 동안 main process 내부에서 실행합니다. Renderer가 reload되거나 window가 다시 만들어져도 실행은 취소되지 않으며, 실행 중 snapshot과 event sequence를 다시 읽어 놓친 진행 상황을 복원합니다.
 
 데스크톱 화면은 넓은 run canvas와 240px work inspector를 기본으로 사용합니다. 상단 `작업` 버튼은 320px 작업 히스토리를 overlay로 열기 때문에 대화 본문 폭을 줄이지 않습니다. 히스토리에서는 workspace별 실행을 검색·선택하거나 새 작업을 시작할 수 있고, 실행을 고르면 overlay가 닫히며 run header로 focus가 돌아옵니다. workspace 이름 옆 overflow menu에는 Explorer/VS Code 열기와 workspace 변경을 모았습니다.
 
@@ -383,68 +381,13 @@ npm.cmd run smoke:mcp:serena
 
 느리게 시작하는 서버는 `servers[].discoveryTimeoutMs`로 해당 서버만 1,000~60,000ms 범위에서 discovery 제한을 늘릴 수 있습니다. ZIP의 `mcp-package.json`에도 같은 필드를 사용할 수 있으므로, 모든 MCP 서버에 적용되는 전역 제한을 불필요하게 늘리지 않아도 됩니다.
 
-MCP 서버의 `env`, `args`, stderr에는 secret이 섞일 수 있으므로 diagnostics와 event에는 redaction된 public 정보만 표시합니다. Provider key나 upstream token을 MCP 설정에 직접 저장하지 말고 필요한 경우 `envFromHost`로 로컬 환경 변수 이름만 전달하세요.
+MCP 서버의 `env`, `args`, stderr에는 secret이 섞일 수 있으므로 diagnostics와 event에는 redaction된 public 정보만 표시합니다. upstream token을 MCP 설정에 직접 저장하지 말고 필요한 경우 `envFromHost`로 로컬 환경 변수 이름만 전달하세요.
 
 Agentic 출력은 main process의 sequenced `agentic:run-event`를 renderer에서 step별 transcript segment로 재구성합니다. 외부 REST client에서는 같은 runtime event가 SSE `agentic_event`로 전달됩니다. 일반 답변과 승인 카드는 중앙 `대화`, 전체 Git diff는 `변경`, reasoning·command·tool result의 시간순 기록은 `활동`에서 확인합니다. Reasoning은 `reasoning_delta`만 모아 step별 Markdown 블록으로 렌더링하고, 일반 답변은 `assistant_text`에만 표시합니다. 모델이 선택한 tool call은 `command`, 실행 로그와 반환값은 `tool_result`로 분리하며 둘 다 기본 folded 상태입니다.
 
-## Provider API
+## 데스크톱 내부 통신
 
-기본 Provider 주소:
-
-```text
-http://127.0.0.1:17373
-```
-
-models/chat 인증:
-
-```text
-Authorization: Bearer <providerKey>
-```
-
-Provider key는 `data/secrets/provider_key.bin`에 암호화 저장됩니다. 개발 중 확인이 필요하면 아래 명령을 사용합니다.
-
-```bash
-npm run read:provider-key
-```
-
-지원 endpoint:
-
-- `GET /v1/models`
-- `POST /v1/chat/completions`
-- `POST /v1/wiki/docs` - local loopback 전용, Authorization header를 보내면 거부
-- `POST /v1/wiki/query` - local loopback 전용, Authorization header를 보내면 거부
-
-위 경로는 기본값이며 `data/app-config.json`의 `apiPaths` 또는 Admin `API Paths`에서 바꿀 수 있습니다. Base URL은 불변 기준 URL로 저장하고, 모델 catalog 조회는 `upstreamModelCatalogPath`, chat 호출은 `upstreamChatCompletionsPath`를 붙여 사용합니다.
-
-Chat completions 예시:
-
-```bash
-curl http://127.0.0.1:17373/v1/chat/completions \
-  -H "Authorization: Bearer <providerKey>" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "local-mvp-model",
-    "stream": false,
-    "messages": [
-      { "role": "user", "content": "Wiki 내용을 근거와 함께 요약해줘" }
-    ],
-    "metadata": {
-      "rag": { "enabled": true, "doc_top_k": 25 }
-    }
-  }'
-```
-
-Provider-level agentic mode는 요청 metadata에 아래 값이 있을 때만 동작합니다.
-
-```json
-{
-  "metadata": {
-    "agentic": { "enabled": true, "workspace_id": "<등록된 workspace ID>" }
-  }
-}
-```
-
-Workspace 일반 대화는 기본적으로 agentic mode를 켜지 않습니다. Agentic tool registry는 Wiki/RAG 조회 도구와 함께 approval-gated file write, patch, terminal/process, memory, session search, skills, delegation 도구를 제공합니다.
+Chat·Agentic·Wiki 기능은 Electron IPC와 main process 내부 서비스를 통해 사용합니다. 외부 클라이언트용 HTTP API와 수신 포트, Provider key는 제거되었습니다. AI 연결 설정은 앱에서 사용하는 upstream 서버 호출에만 적용됩니다.
 
 ## 데이터 저장 위치
 
@@ -459,7 +402,6 @@ portable 실행에서는 `PORTABLE_EXECUTABLE_DIR` 아래의 `data/`를 사용�
 | 항목 | 위치 |
 | --- | --- |
 | 설정 | `data/app-config.json` |
-| Provider key | `data/secrets/provider_key.bin` |
 | upstream token | `data/secrets/openwebui_token_<profile>.bin` |
 | local master key | `data/secrets/local_secret_key.bin` |
 | 채팅 history | `data/llm_wiki.sqlite` |
@@ -477,7 +419,7 @@ portable 실행에서는 `PORTABLE_EXECUTABLE_DIR` 아래의 `data/`를 사용�
 | Transformers model cache | `data/models/transformers/` |
 | RAG 평가 결과 | `output/rag_eval/` |
 
-upstream token과 provider key는 config JSON에 저장하지 않고 local AES-GCM secret file로 저장합니다.
+upstream token는 config JSON에 저장하지 않고 local AES-GCM secret file로 저장합니다.
 
 ## 프로젝트 구조
 
@@ -496,11 +438,11 @@ upstream token과 provider key는 config JSON에 저장하지 않고 local AES-G
 │  ├─ styles-v3/                    # 화면별 renderer stylesheet (Knowledge 전용/반응형은 60-knowledge.css)
 │  └─ assets/
 ├─ src/
-│  ├─ providerServer.ts            # OpenAI 호환 Provider와 Wiki REST API
+│  ├─ chatService.ts               # 프로세스 내부 Chat/RAG 실행
 │  ├─ ipc.ts                       # renderer-main IPC 계약과 worker job orchestration
 │  ├─ config.ts                    # runtime config 기본값, merge, validation
-│  ├─ apiPaths.ts                  # Provider/upstream endpoint path 기본값과 검증
-│  ├─ secretStore.ts               # provider key와 upstream token 암호화 저장
+│  ├─ apiPaths.ts                  # upstream endpoint path 기본값과 검증
+│  ├─ secretStore.ts               # upstream token 암호화 저장
 │  ├─ attachmentStore.ts           # image attachment 저장·검증
 │  ├─ sqliteDb.ts                  # 공용 SQLite 연결, WAL/maintenance
 │  ├─ historyStore.ts              # SQLite 기반 chat thread 저장
@@ -588,7 +530,7 @@ npm run smoke:all
 
 ```bash
 npm run smoke:config
-npm run smoke:provider:validate
+npm run smoke:chat-validation
 npm run smoke:ipc-contract
 npm run smoke:electron-security
 npm run smoke:history
@@ -602,7 +544,6 @@ npm run smoke:rag-retrieval-quality
 npm run smoke:wiki-rag-worker
 npm run smoke:wiki-import-folder
 npm run smoke:wiki-kb-zip
-npm run smoke:wiki-rest-api
 npm run smoke:agentic-rendering
 npm run smoke:agentic-workspace-ui
 npm run smoke:agentic-session-db
@@ -645,10 +586,8 @@ npm run smoke:rag-chat-40-docs:real-natural
 
 - Electron `contextIsolation: true`, `sandbox: true`, `nodeIntegration: false`, `webSecurity: true`를 유지합니다.
 - renderer는 `preload.ts`의 `window.appApi`만 통해 main process와 통신합니다.
-- Provider key와 upstream token은 commit하지 않습니다.
+- upstream token은 commit하지 않습니다.
 - token은 `app-config.json`에 저장하지 않습니다.
-- Wiki REST API는 loopback 전용입니다.
-- Wiki REST API payload에서 token, api key, baseUrl, headers 같은 runtime 연결 값은 거부합니다.
 - 저장된 Wiki와 내부 입력 자료·구버전 원본의 검색 경계를 유지합니다.
 - Agentic 도구는 workspace policy와 approval gate를 통과한 범위에서만 write/execute를 허용합니다.
 

@@ -366,14 +366,14 @@ function collectToolCallIds(messages) {
   return ids;
 }
 
-function normalizeNativeToolCallIds(calls, messages) {
+function normalizeNativeToolCallIds(calls, messages, preserveIds = false) {
   const usedIds = collectToolCallIds(messages);
   const rawIdsInTurn = new Set();
   const normalized = [];
   const errors = [];
   for (const call of Array.isArray(calls) ? calls : []) {
     const rawId = String(call?.id || '').trim();
-    if (rawIdsInTurn.has(rawId)) {
+    if (rawIdsInTurn.has(rawId) || (preserveIds && usedIds.has(rawId))) {
       errors.push(`duplicate_tool_call_id:${rawId}`);
       continue;
     }
@@ -500,14 +500,16 @@ function isNativeToolFallbackError(error) {
 function buildToolRequest(options: any = {}) {
   options = applyFileWritePolicy(options);
   const runtime = options.runtime && typeof options.runtime === 'object' ? options.runtime : {};
-  const profile = options.profile || resolveOpenAiModelProfile(
+  let profile = options.profile || resolveOpenAiModelProfile(
     String(options.model || runtime.model || ''),
     { ...(options.modelMeta || runtime.modelMeta), baseUrl: runtime.baseUrl },
     options.modelOverrides || runtime.modelOverrides
   );
-  const strategy = String(options.strategy || profile.toolCallStrategy || 'native_then_json_fallback');
-  const qwenProtocol = isQwenToolCallProfile(profile);
-  const requestedFallback = strategy === 'json_fallback' || strategy === 'disabled' || options.forceJsonFallback === true;
+  if (runtime.apiMode === 'responses') profile = { ...profile, maxOutputTokensParam: 'max_completion_tokens',
+    generationCapabilities: { ...profile.generationCapabilities, adapter: 'openai-responses', outputParam: 'max_completion_tokens' } };
+  const strategy = runtime.apiMode === 'responses' ? 'native' : String(options.strategy || profile.toolCallStrategy || 'native_then_json_fallback');
+  const qwenProtocol = runtime.apiMode !== 'responses' && isQwenToolCallProfile(profile);
+  const requestedFallback = runtime.apiMode !== 'responses' && (strategy === 'json_fallback' || strategy === 'disabled' || options.forceJsonFallback === true);
   const qwenFallbackMode = qwenProtocol && (
     requestedFallback || strategy === 'qwen_xml_fallback' || options.forceQwenToolFallback === true
   );
@@ -584,7 +586,7 @@ async function requestToolChatOnce(options: any = {}) {
   const record = require('./executionLog').createModelExecutionRecord(
     { ...options.executionLog, signal: options.signal }, built.body, built.strategy
   );
-  const qwenProtocol = isQwenToolCallProfile(built.profile);
+  const qwenProtocol = options.runtime?.apiMode !== 'responses' && isQwenToolCallProfile(built.profile);
   const deltaHandler = qwenProtocol
     ? createQwenProtocolDeltaHandler(options.onDelta, { includeContent: built.strategy !== 'qwen_xml_fallback' })
     : built.strategy === 'json_fallback'
@@ -699,12 +701,12 @@ async function requestToolChatOnce(options: any = {}) {
     ? parseQwenToolCallContent(content, { tools: options.tools, executableOnly: true })
     : { calls: [], errors: [], content };
   const qwenCalls = qwenParsed.calls;
-  const fallbackCalls = qwenProtocol || finishReason === 'length' || options.toolChoice === 'none' ? [] : fallbackToolCallFromContent(content);
+  const fallbackCalls = options.runtime?.apiMode === 'responses' || qwenProtocol || finishReason === 'length' || options.toolChoice === 'none' ? [] : fallbackToolCallFromContent(content);
   const candidateCalls = nativeCalls.length ? nativeCalls : qwenCalls.length ? qwenCalls : fallbackCalls;
   const idNormalized = nativeCalls.length
-    ? isQwenToolCallProfile(built.profile)
+    ? qwenProtocol
       ? { calls: normalizeQwenAgenticToolCalls(nativeCalls, options.messages), errors: [] }
-      : normalizeNativeToolCallIds(nativeCalls, options.messages)
+      : normalizeNativeToolCallIds(nativeCalls, options.messages, options.runtime?.apiMode === 'responses')
     : qwenCalls.length
       ? { calls: normalizeQwenAgenticToolCalls(qwenCalls, options.messages), errors: [] }
       : { calls: candidateCalls, errors: [] };
@@ -730,6 +732,7 @@ async function requestToolChatOnce(options: any = {}) {
   const qwenReplay = !nativeCalls.length && (qwenCalls.length > 0 || built.strategy === 'qwen_xml_fallback');
   return normalizeAgenticTransportResponse({
     payload,
+    responseItems: completion.responseItems,
     usage: completion.usage,
     requestUsage: completion.usage,
     requestEstimatedInputTokens: estimateChatBodyTokens(built.body),
@@ -852,6 +855,7 @@ async function requestToolChatResolved(options: any = {}) {
     options.modelMeta || runtime.modelMeta,
     options.modelOverrides || runtime.modelOverrides
   );
+  if (runtime.apiMode === 'responses') return await requestToolChatOnce({ ...options, profile, strategy: 'native' });
   const strategy = String(options.strategy || profile.toolCallStrategy || 'native_then_json_fallback');
   const qwenProtocol = isQwenToolCallProfile(profile);
   const fallbackStrategy = qwenProtocol ? 'qwen_xml_fallback' : 'json_fallback';

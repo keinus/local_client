@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { once } = require('node:events');
 const { chatJson, runPagedJson, runPagedText } = require('../src/llmClient');
-const { startProviderServer } = require('../src/providerServer');
+const { startChatTestServer } = require('./chat-test-server');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -495,7 +495,7 @@ async function runProviderSuite() {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rag-llm-continuation-'));
   const providerKey = 'provider-smoke-key';
   const historyStore = createMemoryHistoryStore();
-  const provider = startProviderServer({
+  const provider = startChatTestServer({
     host: '127.0.0.1',
     port: 0,
     providerKey,
@@ -782,7 +782,7 @@ async function runProviderCancellationSuite() {
   const upstream = await startCancellationUpstream();
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rag-llm-continuation-cancel-'));
   const providerKey = 'provider-smoke-key';
-  const provider = startProviderServer({
+  const provider = startChatTestServer({
     host: '127.0.0.1',
     port: 0,
     providerKey,
@@ -888,7 +888,7 @@ async function runProviderStreamCancellationHistorySuite() {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rag-llm-stream-cancel-history-'));
   const providerKey = 'provider-smoke-key';
   const historyStore = createMemoryHistoryStore();
-  const provider = startProviderServer({
+  const provider = startChatTestServer({
     host: '127.0.0.1',
     port: 0,
     providerKey,
@@ -985,7 +985,7 @@ async function runProviderPlainErrorSuite() {
   const upstream = await startPlainErrorUpstream();
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rag-llm-plain-error-'));
   const providerKey = 'provider-smoke-key';
-  const provider = startProviderServer({
+  const provider = startChatTestServer({
     host: '127.0.0.1',
     port: 0,
     providerKey,
@@ -1071,7 +1071,7 @@ async function runProviderActiveStreamTimeoutSuite() {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rag-llm-active-stream-timeout-'));
   const providerKey = 'provider-smoke-key';
   const logs = [];
-  const provider = startProviderServer({
+  const provider = startChatTestServer({
     host: '127.0.0.1',
     port: 0,
     providerKey,

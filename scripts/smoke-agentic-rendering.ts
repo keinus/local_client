@@ -800,7 +800,7 @@ function buildRenderExpression() {
       const terminalProgress = {};
       for (const [key, status, expected] of [
         ['waitingApproval', 'waiting_approval', '승인 대기'],
-        ['completed', 'completed', '완료'],
+        ['completed', 'completed', '완료 판정 미확인'],
         ['failed', 'failed', '실패']
       ]) {
         window.__agenticSmokeRender.renderRun({
@@ -2537,6 +2537,7 @@ function buildFocusedWorkspaceStatusExpression(targetStatus = 'cancelled') {
             runId,
             status,
             prompt: status + ' surface',
+            completionEvidence: status === 'completed' ? { status: 'inspected', taskStatus: 'complete' } : null,
             error: status === 'failed' ? 'focused failure' : '',
             finalText: status === 'completed' ? 'focused completion' : '',
             agenticEvents: [{ type: 'todo_snapshot', output: { todos: [
@@ -3739,7 +3740,7 @@ async function main() {
       assert(JSON.stringify(progressPanel.todoAfter?.todoStatuses || []) === JSON.stringify(progressPanel.todoBefore?.todoStatuses || []), `Agentic progress events must not auto-complete TODO state, got before=${JSON.stringify(progressPanel.todoBefore?.todoStatuses)} after=${JSON.stringify(progressPanel.todoAfter?.todoStatuses)}`);
       assert(progressPanel.todoAfter?.activity === 'Step 2 완료', `Agentic progress with TODO should still update current activity, got ${progressPanel.todoAfter?.activity}`);
       assert(progressPanel.todoAfter?.badge === '실행 중' && progressPanel.todoAfter?.todoRows === 2, `Agentic outer badge should show run status rather than TODO count, got ${JSON.stringify(progressPanel.todoAfter)}`);
-      for (const [key, expected] of Object.entries({ waitingApproval: '승인 대기', completed: '완료', failed: '실패' })) {
+      for (const [key, expected] of Object.entries({ waitingApproval: '승인 대기', completed: '완료 판정 미확인', failed: '실패' })) {
         const snapshot = progressPanel.terminal?.[key] || {};
         assert(snapshot.activity === expected && snapshot.badge === expected, `Agentic terminal state ${key} should render ${expected}, got ${JSON.stringify(snapshot)}`);
         assert(snapshot.badgeStatus === (key === 'waitingApproval' ? 'waiting_approval' : key), `Agentic terminal badge status ${key} is incorrect: ${snapshot.badgeStatus}`);

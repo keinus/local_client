@@ -24,17 +24,13 @@ function assert(cond, message) {
 
 function baseConfig() {
   return {
-    provider: { listenHost: '127.0.0.1', port: 17373, requestBodyMaxBytes: 1024, upstreamTimeoutMs: 1000, rateLimitRpm: 0 },
     apiPaths: {
-      providerModelsPath: '/v1/models',
-      providerChatCompletionsPath: '/v1/chat/completions',
-      providerWikiDocsPath: '/v1/wiki/docs',
-      providerWikiQueryPath: '/v1/wiki/query',
       upstreamModelCatalogPath: '/v1/models',
-      upstreamChatCompletionsPath: '/v1/chat/completions'
+      upstreamChatCompletionsPath: '/v1/chat/completions',
+      upstreamResponsesPath: '/v1/responses'
     },
     rag: defaultRagSettings(),
-    upstream: { baseUrl: '', profileId: 'default', modelOverrides: {} },
+    upstream: { timeoutMs: 1000, baseUrl: '', profileId: 'default', modelOverrides: {} },
     wiki: {
       databaseFile: 'llm_wiki.sqlite',
       databaseMode: 'file',
@@ -95,11 +91,15 @@ function expectFailure(fn, expectedText) {
 
 function main() {
   const defaults = defaultConfig();
+  assert(defaults.agentic.apiMode === 'chat_completions', 'Existing installations must retain Chat Completions');
+  assert(defaults.apiPaths.upstreamResponsesPath === '/v1/responses', 'Responses path must have a default');
   assert(defaults.agentic.rag.enabled === true, 'Agentic RAG must default to enabled for existing configs');
   const ragRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-rag-config-'));
   const ragConfig = defaultConfig();
   ragConfig.agentic.rag.enabled = false;
+  ragConfig.agentic.apiMode = 'responses';
   saveRuntimeConfig(ragRoot, ragConfig);
+  assert(loadRuntimeConfig(ragRoot).agentic.apiMode === 'responses', 'Agentic API mode must persist');
   const savedRag = loadRuntimeConfig(ragRoot);
   assert(savedRag.agentic.rag.enabled === false, 'Agentic RAG off must survive save/load');
   assert(savedRag.rag.enabledDefault === defaults.rag.enabledDefault, 'Agentic setting must preserve Chat RAG');
@@ -115,8 +115,7 @@ function main() {
       expectInvalid(cfg => { cfg.wiki[String(key)] = value; }, 'wiki.' + key);
     }
   }
-  assert(defaults.provider.upstreamTimeoutMs === 900000, 'upstream idle timeout should default to 15 minutes');
-  assert(defaults.provider.upstreamTimeoutVersion === 2, 'upstream idle timeout defaults should carry migration version 2');
+  assert(defaults.upstream.timeoutMs === 900000, 'upstream idle timeout should default to 15 minutes');
   assert(defaults.rag.contextCompactionEnabled === true, 'context compaction should default to enabled');
   assert(defaults.rag.upstreamMaxBytes === 100000, 'RAG upstream max bytes should default to 100000 bytes');
   assert(!Object.prototype.hasOwnProperty.call(defaults.rag, 'contextCompactionUseLlm'), 'context compaction useLlm option should not exist');
@@ -140,8 +139,6 @@ function main() {
   assert(defaults.wiki.searchSyncMode === 'after_commit', 'search projection sync should default to background after-commit mode');
   assert(defaults.wiki.searchSyncModeVersion === 1, 'search projection sync mode should carry schema version 1');
   assert(!Object.prototype.hasOwnProperty.call(defaults.wiki, 'vectorSyncMode'), 'legacy vector sync mode must not exist in defaults');
-  assert(defaults.apiPaths.providerChatCompletionsPath === '/v1/chat/completions', 'provider chat path should default to OpenAI-compatible path');
-  assert(defaults.apiPaths.providerModelsPath === '/v1/models', 'provider model path should default to OpenAI-compatible path');
   assert(Array.isArray(defaults.agentic.skills.bootstrapSkillNames), 'agentic skills bootstrap list should exist');
   assert(defaults.agentic.skills.bootstrapSkillNames.length === 0, 'bootstrap skills should not be injected by default');
   assert(defaults.agentic.mcp.enabled === false, 'MCP should default to disabled');
@@ -167,6 +164,9 @@ function main() {
   }
   expectInvalid(cfg => { cfg.wiki.bm25MinAppend = 6; }, 'wiki.bm25MinAppend');
   for (const value of [-1, 1.5, 32001, '1200']) expectInvalid(cfg => { cfg.rag.graphContextMaxTokens = value; }, 'rag.graphContextMaxTokens');
+  for (const value of [0, -1, null, Infinity]) {
+    expectInvalid(cfg => { cfg.upstream.timeoutMs = value; }, 'upstream.timeoutMs');
+  }
   validateRuntimeConfig(baseConfig()); // Older configs can omit annRefineFactor.
   assert(defaults.upstream.fileWriteChunkingEnabled === true && defaults.upstream.fileWriteChunkMaxChars === 4000, 'file chunk defaults');
   for (const value of ['true', 1, null]) expectInvalid(cfg => { cfg.upstream.fileWriteChunkingEnabled = value; }, 'upstream.fileWriteChunkingEnabled');
@@ -269,7 +269,7 @@ function main() {
   const atomicPath = path.join(atomicRoot, 'app-config.json');
   const atomicOriginal = fs.readFileSync(atomicPath, 'utf8');
   const atomicNext = defaultConfig();
-  atomicNext.provider.port = 18484;
+  atomicNext.upstream.timeoutMs = 18484;
   const originalRenameSync = fs.renameSync;
   fs.renameSync = (from, to) => {
     if (path.resolve(String(to)) === path.resolve(atomicPath)) {
@@ -289,7 +289,7 @@ function main() {
     !fs.readdirSync(atomicRoot).some((name) => name.startsWith('app-config.json.tmp-')),
     'failed atomic save should clean up its temporary file'
   );
-  assert(saveRuntimeConfig(atomicRoot, atomicNext).provider.port === 18484, 'atomic config save should replace the file after recovery');
+  assert(saveRuntimeConfig(atomicRoot, atomicNext).upstream.timeoutMs === 18484, 'atomic config save should replace the file after recovery');
 
   const migratedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-config-migrate-'));
   const persisted = defaultConfig();
@@ -348,20 +348,20 @@ function main() {
   for (const legacyTimeoutMs of [60000, 600000]) {
     const legacyTimeoutRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-config-timeout-migrate-'));
     const legacyTimeoutConfig = defaultConfig();
-    legacyTimeoutConfig.provider.upstreamTimeoutMs = legacyTimeoutMs;
-    delete legacyTimeoutConfig.provider.upstreamTimeoutVersion;
+    delete legacyTimeoutConfig.upstream.timeoutMs;
+    legacyTimeoutConfig.provider = { upstreamTimeoutMs: legacyTimeoutMs };
     fs.writeFileSync(path.join(legacyTimeoutRoot, 'app-config.json'), JSON.stringify(legacyTimeoutConfig, null, 2), 'utf8');
     const migratedTimeoutConfig = loadRuntimeConfig(legacyTimeoutRoot);
-    assert(migratedTimeoutConfig.provider.upstreamTimeoutMs === 900000, `legacy ${legacyTimeoutMs}ms upstream timeout should migrate to 15 minutes`);
-    assert(migratedTimeoutConfig.provider.upstreamTimeoutVersion === 2, 'legacy upstream timeout should migrate to version 2');
+    assert(migratedTimeoutConfig.upstream.timeoutMs === 900000, `legacy ${legacyTimeoutMs}ms upstream timeout should migrate to 15 minutes`);
+    assert(!('provider' in migratedTimeoutConfig), 'legacy API server settings must be removed');
   }
   const customTimeoutRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-config-timeout-custom-'));
   const customTimeoutConfig = defaultConfig();
-  customTimeoutConfig.provider.upstreamTimeoutMs = 120000;
-  delete customTimeoutConfig.provider.upstreamTimeoutVersion;
+  delete customTimeoutConfig.upstream.timeoutMs;
+  customTimeoutConfig.provider = { upstreamTimeoutMs: 120000 };
   fs.writeFileSync(path.join(customTimeoutRoot, 'app-config.json'), JSON.stringify(customTimeoutConfig, null, 2), 'utf8');
   const preservedCustomTimeoutConfig = loadRuntimeConfig(customTimeoutRoot);
-  assert(preservedCustomTimeoutConfig.provider.upstreamTimeoutMs === 120000, 'custom upstream timeout should survive timeout migration');
+  assert(preservedCustomTimeoutConfig.upstream.timeoutMs === 120000, 'custom upstream timeout should survive timeout migration');
   const legacyMemoryDbRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-config-memory-db-migrate-'));
   const legacyMemoryDbConfig = defaultConfig();
   legacyMemoryDbConfig.wiki.databaseMode = 'memory';
@@ -381,7 +381,7 @@ function main() {
   delete legacyApiPathsConfig.apiPaths;
   fs.writeFileSync(path.join(legacyApiPathsRoot, 'app-config.json'), JSON.stringify(legacyApiPathsConfig, null, 2), 'utf8');
   const migratedApiPaths = loadRuntimeConfig(legacyApiPathsRoot);
-  assert(migratedApiPaths.apiPaths.providerChatCompletionsPath === '/v1/chat/completions', 'missing apiPaths should migrate to defaults');
+  assert(migratedApiPaths.apiPaths.upstreamChatCompletionsPath === '/v1/chat/completions', 'missing apiPaths should migrate to defaults');
   const staleOpenWebUiApiPathsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-config-api-paths-stale-openwebui-'));
   const staleOpenWebUiApiPathsConfig = defaultConfig();
   staleOpenWebUiApiPathsConfig.apiPaths.upstreamModelCatalogPath = '/api/v1/models';
@@ -398,9 +398,9 @@ function main() {
   assert(!Object.prototype.hasOwnProperty.call(migratedStaleOpenWebUiApiPaths.apiPaths, 'upstreamOpenWebUiV1ChatCompletionsPath'), 'stale Open WebUI v1 chat path should be dropped while loading');
   const hotCurrent = defaultConfig();
   const hotSaved = defaultConfig();
-  hotSaved.apiPaths.providerChatCompletionsPath = '/local/hot/chat';
+  hotSaved.apiPaths.upstreamChatCompletionsPath = '/local/hot/chat';
   const hotMerged = mergeHotReloadableConfig(hotCurrent, hotSaved);
-  assert(hotMerged.apiPaths.providerChatCompletionsPath === '/local/hot/chat', 'apiPaths should hot reload from saved config');
+  assert(hotMerged.apiPaths.upstreamChatCompletionsPath === '/local/hot/chat', 'apiPaths should hot reload from saved config');
   validateRuntimeConfig(baseConfig());
   const maxContext = normalizeRagSettings({
     contextMaxCharsTotal: MAX_CONTEXT_BUDGET_CHARS,
@@ -443,11 +443,9 @@ function main() {
   });
   assert(docsOverTotalContext.contextMaxCharsTotal === 128000, 'rag context total should keep entered value');
   assert(docsOverTotalContext.contextDocsMaxChars === 900000, 'legacy total chars must not overwrite the independently configured evidence budget');
-  expectInvalid((c) => { c.provider.port = 0; }, 'provider.port');
   expectInvalid((c) => { c.rag.upstreamMaxBytes = 0; }, 'rag.upstreamMaxBytes');
   expectInvalid((c) => { c.rag.upstreamMaxBytes = 1; }, 'rag.upstreamMaxBytes');
   expectInvalid((c) => { c.rag.upstreamMaxBytes = MAX_UPSTREAM_MAX_BYTES + 1; }, 'rag.upstreamMaxBytes');
-  expectInvalid((c) => { c.provider.rateLimitRpm = -1; }, 'provider.rateLimitRpm');
   expectInvalid((c) => {
     c.agentic = {
       mcp: {
@@ -475,17 +473,13 @@ function main() {
       }
     };
   }, 'agentic.mcp.servers.id must be unique');
-  expectInvalid((c) => { c.apiPaths.providerChatCompletionsPath = 'v1/chat/completions'; }, 'apiPaths.providerChatCompletionsPath');
+  expectInvalid((c) => { c.apiPaths.upstreamChatCompletionsPath = 'v1/chat/completions'; }, 'apiPaths.upstreamChatCompletionsPath');
+  expectInvalid((c) => { c.apiPaths.upstreamResponsesPath = 'v1/responses'; }, 'apiPaths.upstreamResponsesPath');
+  expectInvalid((c) => { c.agentic = { apiMode: 'invalid' }; }, 'agentic.apiMode');
   expectInvalid((c) => { c.apiPaths.upstreamModelCatalogPath = 'https://example.test/v1/models'; }, 'apiPaths.upstreamModelCatalogPath');
-  expectInvalid((c) => { c.apiPaths.providerWikiDocsPath = '/v1/wiki/docs?mode=upsert'; }, 'apiPaths.providerWikiDocsPath');
-  expectInvalid((c) => { c.apiPaths.providerWikiDocsPath = c.apiPaths.providerChatCompletionsPath; }, 'apiPaths provider route paths must be unique');
   expectInvalid((c) => { c.logging.level = 'TRACE'; }, 'logging.level');
   expectInvalid((c) => { c.wiki.databaseMode = 'memory'; }, 'wiki.databaseMode');
   expectInvalid((c) => { c.wiki.databaseMode = 'disk'; }, 'wiki.databaseMode');
-  expectInvalid((c) => { c.provider.port = 1.5; }, 'provider.port');
-  expectInvalid((c) => { c.provider.port = 70000; }, 'provider.port');
-  expectInvalid((c) => { c.provider.listenHost = '0.0.0.0'; }, 'provider.listenHost');
-  expectInvalid((c) => { c.provider.requestBodyMaxBytes = Number.POSITIVE_INFINITY; }, 'provider.requestBodyMaxBytes');
   expectInvalid((c) => { c.wiki.databaseFile = '../outside.sqlite'; }, 'wiki.databaseFile');
   expectInvalid((c) => { c.wiki.databaseFile = 'nested/outside.sqlite'; }, 'wiki.databaseFile');
   expectInvalid((c) => { c.wiki.databaseFile = 'C:\\outside.sqlite'; }, 'wiki.databaseFile');

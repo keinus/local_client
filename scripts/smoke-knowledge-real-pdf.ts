@@ -36,7 +36,6 @@ async function main() {
     const sourceRoot = path.join(repoRoot,'node_modules','electron','dist','data');
     const config = loadRuntimeConfig(sourceRoot), runtime = createRuntimeState(sourceRoot,config);
     assert(config.upstream?.baseUrl && config.upstream?.model,'configured upstream required');
-    config.provider.port = await findFreePort();
     saveRuntimeConfig(dataRoot,config);
     if (runtime.upstreamToken) saveOpenWebUiToken(dataRoot,config.upstream.profileId,runtime.upstreamToken);
     run = {portableDir,dataRoot,model:config.upstream.model,startedAt:new Date().toISOString(),

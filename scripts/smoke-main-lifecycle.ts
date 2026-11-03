@@ -102,13 +102,13 @@ async function main() {
         exitCodes.push(code);
       }
     },
-    getProviderServer: () => ({ id: 'provider' }),
+    getChatService: () => ({ id: 'provider' }),
     getIpcLifecycle: () => ({ id: 'ipc' }),
     closeIpcLifecycleFn: async (lifecycle) => {
       assert(lifecycle?.id === 'ipc', 'shutdown should close the active IPC lifecycle');
       calls.push('ipc');
     },
-    closeProviderServerFn: async (server) => {
+    closeChatServiceFn: async (server) => {
       assert(server?.id === 'provider', 'shutdown should close the active provider server');
       calls.push('provider:start');
       await providerClose;

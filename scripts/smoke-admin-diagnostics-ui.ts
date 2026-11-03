@@ -124,11 +124,13 @@ function main() {
   assert(!rendererContains(rendererSources, 'adminBaseUrlStatus'), 'Admin should not render separate Base URL validation status');
   assert(!rendererContains(rendererSources, 'renderAdminBaseUrlStatus'), 'Admin should not keep separate Base URL check rendering');
   assert(!rendererContains(rendererSources, 'getUpstreamBaseUrlStatus'), 'Admin should leave URL validation to model sync');
-  assert(rendererContains(rendererSources, 'adminProviderModelsPath'), 'Admin should expose provider model route setting');
-  assert(rendererContains(rendererSources, 'adminProviderChatCompletionsPath'), 'Admin should expose provider chat route setting');
-  assert(rendererContains(rendererSources, 'adminProviderWikiDocsPath'), 'Admin should expose provider Wiki docs route setting');
-  assert(rendererContains(rendererSources, 'adminProviderWikiQueryPath'), 'Admin should expose provider Wiki query route setting');
+  assert(!rendererContains(rendererSources, 'adminProviderModelsPath'), 'Admin should retire provider model route setting');
+  assert(!rendererContains(rendererSources, 'adminProviderChatCompletionsPath'), 'Admin should retire provider chat route setting');
+  assert(!rendererContains(rendererSources, 'adminProviderWikiDocsPath'), 'Admin should retire provider Wiki docs route setting');
+  assert(!rendererContains(rendererSources, 'adminProviderWikiQueryPath'), 'Admin should retire provider Wiki query route setting');
   assert(rendererContains(rendererSources, 'adminUpstreamModelCatalogPath'), 'Admin should expose upstream model catalog path setting');
+  assert(rendererContains(rendererSources, 'adminUpstreamChatCompletionsPath'), 'Admin should expose upstream chat route setting');
+  assert(rendererContains(rendererSources, 'adminUpstreamResponsesPath'), 'Admin should expose upstream Responses route setting');
   assert(rendererContains(rendererSources, 'adminUpstreamMaxBytes'), 'Admin should expose upstream max setting');
   assert(retrievalPageText.includes('<strong>Upstream JSON budget</strong>'), 'Admin should label the upstream request budget clearly');
   assert(!rendererContains(rendererSources, 'adminUpstreamPromptMaxBytes'), 'Admin should not expose the legacy upstream prompt max setting id');
@@ -148,7 +150,6 @@ function main() {
   assert(retrievalPageText.includes('class="admin-aligned-range-control"'), 'Retrieval ranges should share one slider/value layout');
   for (const settingId of [
     'adminDocTopKDefault',
-    'adminContextWindowTokens',
     'adminContextDocsMaxChars',
     'adminUpstreamMaxBytes',
     'adminReversePacking',
@@ -157,6 +158,7 @@ function main() {
   ]) {
     assert(retrievalPageText.includes(settingId), `Retrieval page should own ${settingId}`);
   }
+  assert(aiConnectionPageText.includes('adminContextWindowTokens'), 'AI connection page should own the model context window setting');
   for (const legacyId of [
     'adminWikiRerankCandidateLimit',
     'adminWikiRerankBatchSize',

@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { once } = require('node:events');
 const ragPreparation = require('../src/ragPreparationService');
-let startProviderServer;
+let startChatTestServer;
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -222,7 +222,7 @@ function preparedDocs(prefix, count) {
 function startProvider({ upstream, dataRoot, count, model }) {
   const providerKey = 'rag-long-context-stream-key';
   const logs = [];
-  const provider = startProviderServer({
+  const provider = startChatTestServer({
     host: '127.0.0.1',
     port: 0,
     providerKey,
@@ -298,7 +298,7 @@ async function main() {
     ragTrace: { included_count: docCount, adaptive_context_window: false }
   });
   try {
-    ({ startProviderServer } = require('../src/providerServer'));
+    ({ startChatTestServer } = require('./chat-test-server'));
   } finally {
     ragPreparation.prepareRag = originalPrepareRag;
   }

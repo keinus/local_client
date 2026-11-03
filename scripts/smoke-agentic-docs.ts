@@ -25,11 +25,11 @@ function main() {
     ['prd.md', prd]
   ]) {
     assert(text.includes('Agentic'), `${name} should document Agentic`);
-    assert(text.includes('workspace_id'), `${name} should document workspace_id`);
+    assert(text.includes('workspace'), `${name} should document the workspace`);
     assert(text.includes('data/agentic'), `${name} should document agentic home`);
     assert(text.includes('policy.json'), `${name} should document workspace policy`);
   }
-  assert(readme.includes('agentic_workspace_required'), 'README should document required workspace error');
+  assert(readme.includes('Agentic 실행 전에는 반드시 workspace 폴더를 선택해야'), 'README should document required workspace selection');
   assert(manual.includes('workspace 선택'), 'manual should document workspace selection');
   for (const label of ['작업 히스토리', '대화', '변경', '활동', '작업 계획', '작업 상태']) {
     assert(manual.includes(label), `manual should document Agentic focused workspace label:${label}`);

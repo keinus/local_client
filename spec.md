@@ -1,6 +1,6 @@
 # 개인 기록 (Private Archive) 기술 사양
 
-이 문서는 `personal-archive-desktop` `0.7.9` 코드베이스의 현재 구현 사양서이다. 기능별 입력과 결과, 실행 경로, 저장 구조, 외부 연동 계약, 실패 처리와 검증 기준을 정의한다. 구현 근거는 TypeScript 원본과 빌드 설정이며, 제품 요구사항이나 과거 계획만 있는 기능은 구현 완료로 취급하지 않는다.
+이 문서는 `personal-archive-desktop` `0.7.11` 코드베이스의 현재 구현 사양서이다. 기능별 입력과 결과, 실행 경로, 저장 구조, 외부 연동 계약, 실패 처리와 검증 기준을 정의한다. 구현 근거는 TypeScript 원본과 빌드 설정이며, 제품 요구사항이나 과거 계획만 있는 기능은 구현 완료로 취급하지 않는다.
 
 - 제품명: `개인 기록`
 - 영문 보조명: `Private Archive`
@@ -27,7 +27,7 @@
 
 | 기능 | 입력과 처리 | 사용자에게 남는 결과 | 구현 근거 |
 | --- | --- | --- | --- |
-| Chat | 모델·질문·대화 이력과 선택적 RAG/첨부로 요청 | 응답, reasoning, thread history, citation·trace | `renderer/features/chat/`, `src/providerServer.ts`, `src/historyStore.ts` |
+| Chat | 모델·질문·대화 이력과 선택적 RAG/첨부로 요청 | 응답, reasoning, thread history, citation·trace | `renderer/features/chat/`, `src/chatService.ts`, `src/historyStore.ts` |
 | Knowledge 작성 | 제목·Markdown·태그·요약을 공통 편집기에서 저장 | Wiki 문서와 revision, 검색 갱신 queue | `renderer/features/knowledge/editor.ts`, `src/wikiStore.ts` |
 | 자료 가져오기 | 텍스트·Markdown·DOCX·PDF·HTML·이미지·붙여넣기·URL·자료 폴더 | 입력 스냅샷, 첨부, 수정 가능한 Wiki 초안 | `src/knowledge/importService.ts`, `src/knowledge/documentParser.ts`, `src/knowledge/importSources.ts` |
 | AI 구성·검수 | 모델 한도 내 작성, 필요 시 분할·묶기, 원문 대조와 검수 후보 재판정 | 여러 Wiki 초안과 검수 결과, 명시적 저장 | `src/knowledge/wikiComposer.ts`, `src/knowledge/wikiComposerSimple.ts`, `src/knowledge/reviewVerification.ts` |
@@ -79,12 +79,12 @@ flowchart LR
   SearchHost --> SearchProcess[Search projection utility process]
   IPC --> McpHost[MCP process host]
   McpHost --> McpProcess[MCP utility process<br/>persistent server registry]
-  IPC --> Provider[Local Provider<br/>127.0.0.1:17373]
+  IPC --> Chat[In-process Chat service]
   IPC --> RAG[prepareRag / buildRagResult<br/>공통 비동기 검색과 context 조립]
-  Provider --> RAG
+  Chat --> RAG
   RAG --> Wiki[Wiki store + search<br/>SQLite control plane + LanceDB]
-  Provider --> Upstream[OpenAI-compatible upstream]
-  Provider --> Agentic[Agentic runtime<br/>workspace tools, approvals, sessions]
+  Chat --> Upstream[OpenAI-compatible upstream]
+  Chat --> Agentic[Agentic runtime<br/>workspace tools, approvals, sessions]
   Agentic --> Workspace[Selected workspace]
   Agentic --> RAG
   Agentic --> McpHost
@@ -93,10 +93,10 @@ flowchart LR
 
 | 계층 | 주요 파일 | 책임 |
 | --- | --- | --- |
-| Electron shell | `main.ts`, `preload.ts` | 앱 부트스트랩, 보안 설정, Provider/IPC 시작, renderer bridge |
+| Electron shell | `main.ts`, `preload.ts` | 앱 부트스트랩, 보안 설정, 채팅 서비스/IPC 시작, renderer bridge |
 | Renderer UI | `renderer/app.ts`, `renderer/state.ts`, `renderer/features/`, `renderer/shared/`, `renderer/chat-markdown-viewer.tsx` | feature 조립, 상태, 화면별 제어·렌더링과 markdown/citation |
 | IPC orchestration | `src/ipc.ts` | renderer-main 계약, 작업 취소, worker job orchestration, dialog/window control |
-| Provider gateway | `src/providerServer.ts` | OpenAI-compatible endpoint, 인증, RAG 적용, upstream relay, stream parsing |
+| 내부 채팅 서비스 | `src/chatService.ts` | 내부 채팅 요청 검증, RAG 적용, upstream relay, stream parsing |
 | Wiki/RAG engine | `src/wikiStore.ts`, `src/wikiSearchProjection.ts`, `src/wikiSearchStore.ts`, `src/wikiSearchFusion.ts`, `src/wikiVectorStore.ts`, `src/ragPreparationService.ts`, `src/workers/ragWorker.ts` | SQLite Wiki/state, LanceDB 벡터 우선 검색, 병렬 Wiki/MCP 검색, context 조립 |
 | Context budget | `src/contextAssembler.ts`, `src/ragContextBudget.ts`, `src/ragPromptBudget.ts`, `src/contextCompactor.ts` | Chat RAG 모델 토큰 예산, 비-RAG byte fitting, capacity 오류 후 compaction |
 | Knowledge authoring | `src/knowledge/`, `src/ipc/registerKnowledgeImportIpc.ts`, `renderer/features/knowledge/` | 입력 스냅샷, 문서 파싱, 공통 Wiki 편집, 기본 구성 v4·검수와 v3 호환, 백업·복원 |
@@ -114,12 +114,11 @@ flowchart LR
 2. `assertInstallDirWritable()`로 설치 위치와 data root 쓰기 가능 여부를 확인한다.
 3. `ensureDataLayout()`로 `logs`, `secrets`, `attachments/chat`, `doc_kb`, `wiki_assets` 디렉터리를 만든다. LanceDB `lancedb/wiki_vectors`와 model cache는 사용하는 subsystem이 지연 생성한다.
 4. `loadRuntimeConfig()`로 `data/app-config.json`을 읽고 기본값을 병합한다.
-5. `loadOrCreateProviderKey()`로 Provider key를 secret store에서 읽거나 생성한다.
 6. 공용 SQLite를 초기화하고 embedding host와 automatic search projection host를 설치한다.
 7. Wiki store를 초기화한다.
 8. history store와 hot-reload 가능한 runtime state를 구성한다.
 9. MCP process host를 만들고 활성 server 설정을 utility process에 적용한 뒤 background warmup을 예약한다.
-10. `startProviderServer()`를 호출하고 listen readiness를 기다린다.
+10. `createChatService()`로 내부 채팅 서비스를 생성한다.
 11. `registerIpc()`로 renderer-main IPC handler와 cancellable job lifecycle을 등록한다.
 12. application menu를 설치하고 `BrowserWindow`에서 `renderer/index.html`을 로드한다.
 13. `did-finish-load` 후 build가 만든 gzip/base64 `renderer.payload`의 hash를 검증해 CSS와 JS를 주입한다.
@@ -128,7 +127,7 @@ flowchart LR
 
 기본 실행은 Electron single-instance lock을 사용한다. 두 번째 실행은 기존 창을 복원하고 포커스를 옮긴다. 초기 창은 작업 영역 안에서 최대 1680×1050, 최소 크기는 가용 영역을 고려한 1080×700으로 계산한다. Renderer는 `index.html` 로드 뒤 main이 `renderer.payload`를 주입해 초기화한다.
 
-종료 시에는 새 작업을 막고 IPC job 취소 → Provider 종료 → MCP → search projection → embedding/GPU → LanceDB → SQLite 순서로 정리한다. 단계별 실패를 모아서 기록하고 다음 정리를 계속하며 `app:shutdown-progress`로 진행 상태를 전달한다. 이 순서는 `main.ts`의 `createBeforeQuitHandler()`를 기준으로 한다.
+종료 시에는 새 작업을 막고 IPC job 취소 → 채팅 서비스 종료 → MCP → search projection → embedding/GPU → LanceDB → SQLite 순서로 정리한다. 단계별 실패를 모아서 기록하고 다음 정리를 계속하며 `app:shutdown-progress`로 진행 상태를 전달한다. 이 순서는 `main.ts`의 `createBeforeQuitHandler()`를 기준으로 한다.
 
 ## 5. Electron 보안 설계
 
@@ -150,7 +149,6 @@ Renderer는 Node API를 직접 사용하지 않고 `preload.ts`가 노출하는 
 | 항목 | 위치 |
 | --- | --- |
 | 설정 | `data/app-config.json` |
-| Provider key | `data/secrets/provider_key.bin` |
 | upstream token | `data/secrets/openwebui_token_<profile>.bin` |
 | local master key | `data/secrets/local_secret_key.bin` |
 | 채팅 history | `data/llm_wiki.sqlite` |
@@ -171,9 +169,9 @@ Renderer는 Node API를 직접 사용하지 않고 `preload.ts`가 노출하는 
 | 부트스트랩 오류 로그 | `data/logs/bootstrap-error.log` |
 | Renderer 진단 로그 | `data/logs/renderer-diagnostics.log` |
 
-`app-config.json`에는 provider key나 upstream token을 저장하지 않는다. 민감 정보는 local secret file 기반 AES-GCM 저장소로 분리한다.
+`app-config.json`에는 upstream token을 저장하지 않는다. 민감 정보는 local secret file 기반 AES-GCM 저장소로 분리한다.
 
-Provider key를 읽을 수 없으면 새 key를 생성한다. 선택적 upstream token의 복호화 실패는 빈 token으로 처리해 앱 초기화 자체를 중단하지 않는다. 따라서 재연결 시 token 재설정이 필요할 수 있다. 구현 근거는 `src/secretStore.ts`다.
+선택적 upstream token의 복호화 실패는 빈 token으로 처리해 앱 초기화 자체를 중단하지 않는다. 따라서 재연결 시 token 재설정이 필요할 수 있다. 구현 근거는 `src/secretStore.ts`다.
 
 ### 6.1 주요 데이터 계약
 
@@ -194,37 +192,15 @@ Provider key를 읽을 수 없으면 새 key를 생성한다. 선택적 upstream
 
 ## 7. 설정 모델
 
-`src/config.ts`의 `defaultConfig()`는 Provider, upstream, RAG, Agentic, Wiki 설정의 기준값을 만든다.
+`src/config.ts`의 `defaultConfig()`는 채팅, upstream, RAG, Agentic, Wiki 설정의 기준값을 만든다.
 
-### 7.1 Provider 설정
+### 7.1 Upstream 제한시간
 
-Provider는 기본적으로 `127.0.0.1:17373`에서 OpenAI-compatible API를 제공한다. request body limit, upstream timeout, rate limit, API path는 config와 Admin UI를 통해 조정된다.
-
-| 항목 | 새 설정 기본값 | 의미 |
-| --- | --- | --- |
-| `provider.requestBodyMaxBytes` | 8 MiB | Provider가 수신하는 JSON body 한도 |
-| `provider.upstreamTimeoutMs` | 900,000ms | upstream 요청 timeout 설정 |
-| `provider.rateLimitRpm` | 0 | Chat completion rate limit 비활성. 양수면 remote address와 Provider key에 기반해 제한 |
-| `upstream.baseUrl`, `upstream.model` | 빈 문자열 | 연결·모델을 사용자가 설정하거나 환경 변수로 공급 |
-| `rag.enabledDefault`, `rag.docTopKDefault` | `true`, 25 | 기본 지식 검색 사용과 통합 근거 상한 |
-| `wiki.maxWikiPageChars` | 40,000자 | 일반 Wiki CRUD의 페이지 크기 판정. v4 구성 초안은 별도 token 한도 사용 |
-| `wiki.embeddingDevice`, `wiki.embeddingDtype` | `auto`, `q8` | 로컬 E5 실행 장치 선택과 정밀도 |
-| `wiki.searchSyncMode` | `after_commit` | 저장 후 검색 projection 비동기 갱신 |
-| `agentic.runtime.maxToolCalls` | 0 | 고정 도구 호출 총량 제한 없음. checkpoint·취소·오류 복구 제한은 별도 |
-| `agentic.runtime.maxParallelToolCalls` | 4 | 병렬 실행 가능한 도구 batch의 동시성 한도 |
-
-기본값의 전체 목록은 [코드 생성 기준표](./docs/runtime-reference.md)에 둔다. 이 표는 새 설정 기준이며, 저장값과 migration·정규화·모델별 override·요청값에 따라 실제 적용값이 달라진다. upstream 환경 변수는 `UPSTREAM_BASE_URL`, `UPSTREAM_BEARER_TOKEN`, `UPSTREAM_PROFILE_ID`, `UPSTREAM_MODEL`이다.
+`upstream.timeoutMs`는 응답 헤더 또는 다음 스트림 청크를 기다리는 idle timeout이며 기본 900,000ms입니다. 기존 `provider.upstreamTimeoutMs`의 사용자 지정값은 로드 시 옮기고 서버 설정은 제거합니다.
 
 ### 7.2 API path 설정
 
-`src/apiPaths.ts`는 다음 기본 route를 가진다.
-
-- Provider models: `/v1/models`
-- Provider chat completions: `/v1/chat/completions`
-- Provider Wiki docs: `/v1/wiki/docs`
-- Provider Wiki query: `/v1/wiki/query`
-
-Provider route와 upstream route는 분리되어 있다. Admin의 `API Paths`는 local Provider route와 upstream server route를 각각 검증하고, 중복 provider route나 query/fragment/whitespace가 들어간 path를 거부한다.
+`apiPaths.upstreamModelCatalogPath`와 `apiPaths.upstreamChatCompletionsPath`는 앱이 호출하는 upstream 경로입니다. 외부 클라이언트용 수신 경로는 없습니다.
 
 ### 7.3 Wiki 검색 설정
 
@@ -232,32 +208,25 @@ Wiki는 file database mode를 강제한다. semantic ANN은 local Transformers �
 
 ### 7.4 RAG budget 설정
 
-일반 Chat RAG는 요청 Top-K(기본 25)와 전체 모델 입력 토큰 한도를 사용한다. `ragContextBudget`이 출력 예약·안전 여유를 제외한 한도 안에서 검색 순위를 보존하고, 경계 근거만 발췌한 뒤 하위 근거를 제외한다. `contextMaxCharsTotal`, `contextDocsMaxChars`, `upstreamMaxBytes`를 일반 Chat RAG의 고정 상한으로 재적용하지 않는다. 비-RAG·공용 LLM 작업의 기존 byte fitting, Provider 수신 8 MiB 제한, Agentic 1 MiB 전송 제한은 별개이다.
+일반 Chat RAG는 요청 Top-K(기본 25)와 전체 모델 입력 토큰 한도를 사용한다. `ragContextBudget`이 출력 예약·안전 여유를 제외한 한도 안에서 검색 순위를 보존하고, 경계 근거만 발췌한 뒤 하위 근거를 제외한다. `contextMaxCharsTotal`, `contextDocsMaxChars`, `upstreamMaxBytes`를 일반 Chat RAG의 고정 상한으로 재적용하지 않는다. 비-RAG·공용 LLM 작업의 기존 byte fitting, Agentic 1 MiB 전송 제한은 별개이다.
 
 Admin의 모델별 전체 토큰 한도는 `upstream.modelOverrides[modelId].contextWindow`에 저장한다. 모델별 생성 설정은 같은 override의 `generation`에 저장하고, `src/modelGenerationSettings.ts`가 지원 추론 강도·숫자 추론 예산·합산 출력 예산을 검증한다. 자세한 입력 규칙은 [매뉴얼](./manual.md#모델별-생성-설정)을 따른다.
 
 ### 7.5 저장값과 적용값
 
-`config:save`는 설정 정규화·검증과 필요한 embedding device probe를 거쳐 atomic write한 뒤 runtime에 적용할 수 있는 부분만 병합한다. provider request body limit, upstream timeout, rate limit, API paths, RAG, Agentic, upstream 연결은 hot reload된다. Wiki 구성 작업의 first-response/idle/overall timeout도 즉시 반영된다. 현재 profile의 token 저장은 runtime token state를 갱신한다. Provider listen host/port, 나머지 Wiki store·검색·embedding 설정과 logging은 saved/applied snapshot이 다르면 재시작이 필요하다.
+`config:save`는 설정 정규화·검증과 필요한 embedding device probe를 거쳐 atomic write한 뒤 runtime에 적용할 수 있는 부분만 병합한다. upstream timeout, API paths, RAG, Agentic, upstream 연결은 hot reload된다. Wiki 구성 작업의 first-response/idle/overall timeout도 즉시 반영된다. 현재 profile의 token 저장은 runtime token state를 갱신한다. 나머지 Wiki store·검색·embedding 설정과 logging은 saved/applied snapshot이 다르면 재시작이 필요하다.
 
 `src/runtimeState.ts`의 `mergeHotReloadableConfig()`가 적용 범위를 결정한다. `wiki.databaseMode`는 `file`, embedding provider/model/dimensions는 내장 E5 설정으로 강제 정규화되므로 설정 파일에 다른 값을 적어도 대체 provider로 전환되지 않는다.
 
 Wiki search projection 기본값은 `searchSyncMode=after_commit`이다. `manual`을 저장하면 Admin drain/rebuild 전까지 `search_index_sync_queue`를 유지한다.
 
-## 8. Provider API 설계
+## 8. 프로세스 내부 채팅 설계
 
-Provider는 외부 client와 renderer가 동일하게 접근할 수 있는 local OpenAI-compatible gateway다.
-
-| Endpoint | 역할 |
-| --- | --- |
-| `GET /v1/models` | Provider Bearer key 인증, upstream model catalog 조회 및 정규화 |
-| `POST /v1/chat/completions` | Provider Bearer key 인증, Chat/RAG/Agentic |
-| `POST /v1/wiki/docs` | loopback 주소 검사, Authorization header 거부, Wiki 문서 저장 |
-| `POST /v1/wiki/query` | loopback 주소 검사, Authorization header 거부, 내부 인증된 Chat RAG 호출 |
+`src/chatService.ts`는 Electron main process 안에서 Chat/RAG를 실행합니다. IPC는 내부 `request()`를 호출하고 응답을 renderer event로 전달합니다. 외부 HTTP API, 수신 포트와 인증키는 제공하지 않습니다.
 
 ### 8.1 Chat completions 기본 흐름
 
-1. Authorization header의 Provider key를 검증한다.
+1. 신뢰된 renderer의 IPC 요청을 받는다.
 2. body schema와 stream flag를 검증한다.
 3. model profile과 OpenAI transform 전략을 결정한다.
 4. metadata에서 `rag`, `agentic`, thread id, request id, attachment metadata를 추출한다.
@@ -265,16 +234,16 @@ Provider는 외부 client와 renderer가 동일하게 접근할 수 있는 local
 6. 일반 Chat이고 RAG가 enabled이면 공통 `prepareRag()`로 Wiki와 허용된 읽기 전용 MCP를 병렬 검색한다. 이미 준비된 `metadata.rag.applied=true` 요청은 검색을 반복하지 않는다.
 7. RAG trace를 `X-Rag-Trace` header로 설정한다.
 8. upstream body를 만들고 RAG는 모델 토큰 예산, 비-RAG는 기존 byte fitting과 모델 한도를 검사한다.
-9. 프로세스 공용 FIFO client에서 upstream streaming 요청을 실행한다. 외부 응답은 요청에 따라 SSE 또는 JSON이다.
+9. 프로세스 공용 FIFO client에서 upstream streaming 요청을 실행한다. 내부 응답은 요청에 따라 SSE 또는 JSON이며 네트워크 수신 포트를 열지 않는다.
 10. 응답, trace, reasoning/text delta를 history에 저장한다.
 
 Renderer가 만드는 attachment-bearing Chat 요청은 `metadata.rag.enabled=false`다. Image는 OpenAI-compatible `image_url` content part로 보내고, text attachment는 `<attached_file>` block으로 user text에 포함한다. Image 저장본은 파일당 main-process 2 MiB 상한과 `attachments/chat/` 경로 검사를 다시 통과한다.
 
 ### 8.2 Agentic 분기 조건
 
-`metadata.agentic.enabled === true`일 때 Provider는 일반 Chat RAG pre-processing을 끈다. Agentic runtime은 RAG가 켜지고 해당 도구가 허용된 새 사용자 턴에서 첫 모델 호출 전에 공통 검색을 수행한다. 승인 재개·내부 재시도에는 같은 근거를 재사용하며 `/misra` 등 제한된 경로는 유지한다. 이후 `rag_retrieve`, `rag_retrieve_page`, `wiki_get_doc`으로 추가 조회할 수 있다. workspace id가 없거나 registry에 없으면 `agentic_workspace_required` 또는 `agentic_workspace_not_found`를 반환한다.
+`metadata.agentic.enabled === true`일 때 채팅 서비스는 일반 Chat RAG pre-processing을 끈다. Agentic runtime은 RAG가 켜지고 해당 도구가 허용된 새 사용자 턴에서 첫 모델 호출 전에 공통 검색을 수행한다. 승인 재개·내부 재시도에는 같은 근거를 재사용하며 `/misra` 등 제한된 경로는 유지한다. 이후 `rag_retrieve`, `rag_retrieve_page`, `wiki_get_doc`으로 추가 조회할 수 있다. workspace id가 없거나 registry에 없으면 `agentic_workspace_required` 또는 `agentic_workspace_not_found`를 반환한다.
 
-데스크톱 Agentic은 `agentic:start-run`/`agentic:resume-run` IPC와 `desktopRunCoordinator`를 사용한다. 외부 `/chat/completions` SSE 연결에 전체 실행 수명을 묶지 않고, request id 기반 이벤트와 저장된 run 상태로 복원한다. Provider의 Agentic endpoint는 외부 client용 경로로 유지한다.
+데스크톱 Agentic은 `agentic:start-run`/`agentic:resume-run` IPC와 `desktopRunCoordinator`를 사용한다.  request id 기반 이벤트와 저장된 run 상태로 복원한다.
 
 ### 8.3 Streaming 설계
 
@@ -296,9 +265,9 @@ Renderer가 만드는 attachment-bearing Chat 요청은 `metadata.rag.enabled=fa
 | `metadata.client_request_id` | client 요청 식별자. history 중복 제어에 사용 |
 | `metadata.rag.enabled`, `metadata.rag.doc_top_k` | 요청별 검색 활성화와 양의 정수 Top-K |
 | `metadata.chat_context.version` | 데스크톱 요청 정책 버전 1. 첨부 수와 RAG 선택으로 source mode 정규화 |
-| `metadata.agentic.enabled`, `metadata.agentic.workspace_id` | 외부 client의 Agentic 실행 선택. 등록 workspace id 필수 |
+| `metadata.agentic.enabled`, `metadata.agentic.workspace_id` | 내부 Agentic 실행 선택. 등록 workspace id 필수 |
 
-최소 RAG 요청 예시는 다음과 같다. 인증에는 upstream token이 아닌 로컬 Provider key를 사용한다.
+내부 RAG 요청 예시는 다음과 같다.
 
 ```json
 {
@@ -314,18 +283,7 @@ Renderer가 만드는 attachment-bearing Chat 요청은 `metadata.rag.enabled=fa
 
 응답은 요청에 따라 Chat Completions 형태의 JSON 또는 SSE다. `X-Request-Id`로 서버 요청을 식별하고, `X-Rag-Trace`는 축약한 trace JSON의 Base64 값이다. citation 존재 여부와 근거 적합성 검사는 `src/citationAudit.ts`와 trace를 통해 확인하며, citation 표기가 답변 전체의 사실 정확성을 보증하지는 않는다.
 
-대표 오류는 400(`invalid_json`, `invalid_model`, `invalid_messages`, `invalid_stream`), 401(`invalid_api_key`), 404(`not_found`), 413(`request_too_large`), 429(`rate_limited`), upstream 502/504다. JSON 오류는 `error.message`, `error.type`, `error.code`를 제공한다. SSE 시작 후 오류는 stream 오류 경로로 전달하므로 HTTP status만으로 완료 여부를 판정하지 않는다.
-
-### 8.5 Local Wiki REST 계약
-
-Wiki REST는 loopback에서 Authorization 없이 호출한다. model·token·headers·upstream 연결값은 payload의 중첩 위치에서도 거부하고 앱 설정을 사용한다.
-
-| API | 입력 | 결과·실패 |
-| --- | --- | --- |
-| `POST /v1/wiki/docs` | `path`는 안전한 `wiki/*.md`, 본문은 `bodyMarkdown` 또는 호환 alias. `mode`는 `create`, `update`, `upsert`(기본), `skip`. 제목·요약·태그·출처·claims/evidence 등 선택 | 신규 201/수정 200, 기존 skip 200. create 중복 409, update 대상 없음 404, 비-Wiki 경로 충돌 409, 분할 필요 413와 `split_required`·후보 반환 |
-| `POST /v1/wiki/query` | 공백 아닌 `query` 또는 `question`, 최대 16,000자. 선택적 `topK`/`top_k`/`limit` | 앱이 내부 인증 Chat RAG를 호출해 `answer`, `citations`, `citationAudit`, `ragTrace`, `completionId`, `model`, `usage` 반환 |
-
-문서 쓰기 API는 Markdown 파일을 임의 경로에 기록하는 기능이 아니다. Wiki DB 문서를 생성·갱신하고 같은 검색 projection 경로에 연결한다. 구현 근거는 `src/provider/routes/restRoutes.ts`와 `src/providerServer.ts`의 `validateWikiRestDocBody()`·`validateWikiRestQueryBody()`다.
+검증 오류와 upstream 오류는 `error.message`, `error.type`, `error.code`로 전달한다. 스트림은 종료 표시 또는 오류까지 소비한다.
 
 ## 9. Knowledge 모델
 
@@ -445,7 +403,7 @@ Context assembler는 다음을 수행한다.
 5. 그래도 크면 RAG context를 제거하고 current user message 중심으로 다시 fitting한다.
 6. current user input 자체가 hard limit을 넘으면 local error를 반환한다.
 
-이 로직은 “모델이 느리다”와 “요청이 너무 크다”를 구분한다. upstream이 처리하기 전에 local Provider가 전송 가능한 body로 줄이거나, 줄일 수 없는 경우 구조화된 오류를 반환한다.
+이 로직은 “모델이 느리다”와 “요청이 너무 크다”를 구분한다. upstream이 처리하기 전에 local 채팅 서비스가 전송 가능한 body로 줄이거나, 줄일 수 없는 경우 구조화된 오류를 반환한다.
 
 ## 14. Context compaction과 fallback
 
@@ -455,7 +413,7 @@ Context assembler는 다음을 수행한다.
 | --- | --- | --- | --- |
 | body budget fitting | `ragPromptBudget.ts` | 아니오 | 비-RAG·공용 작업의 JSON byte 제한 준수 |
 | RAG token fitting | `ragContextBudget.ts` | 아니오 | 검색 순위 보존·경계 발췌·하위 근거 제외 |
-| context capacity fallback | `contextCompactor.ts`, `providerServer.ts` | 예 | upstream context length 오류 후 재시도 |
+| context capacity fallback | `contextCompactor.ts`, `chatService.ts` | 예 | upstream context length 오류 후 재시도 |
 
 앞의 두 방식은 deterministic하고 local이다. LLM compaction은 upstream이 context capacity error를 반환했을 때 selected RAG hit를 요약해 non-stream retry를 시도한다. 다문서 합성은 stream/non-stream 양쪽을 지원하며 stream에서는 진행 heartbeat 뒤 최종 생성 토큰을 즉시 전달한다. Agentic의 세션 압축과 1 MiB 전송 상한은 [별도 정책](./docs/agentic-context-policy.md)을 따른다.
 
@@ -465,7 +423,7 @@ Agentic은 일반 Chat의 확장이 아니라 별도 작업 runtime이다. 중�
 
 ### 15.1 Workspace registry
 
-Agentic 실행에는 workspace가 필요하다. Renderer와 Provider는 절대 경로 대신 `workspace_id`를 사용하고, registry가 id와 root path를 해석한다. workspace 안에는 `.agentic/workspace.json`, `.agentic/policy.json`, `.agentic/.gitignore`가 생성된다.
+Agentic 실행에는 workspace가 필요하다. Renderer와 채팅 서비스는 절대 경로 대신 `workspace_id`를 사용하고, registry가 id와 root path를 해석한다. workspace 안에는 `.agentic/workspace.json`, `.agentic/policy.json`, `.agentic/.gitignore`가 생성된다.
 
 Agentic thread는 첫 run의 model을 `agentic_threads`, run record와 workspace history에 저장한다. 새 run, follow-up, approval resume은 renderer와 IPC 양쪽에서 이 값을 검사하고 다른 model이면 `agentic_thread_model_mismatch`로 거부한다. 모델 변경은 새 thread에서만 허용한다.
 
@@ -591,13 +549,13 @@ Renderer는 `renderer/state.ts`에서 상태를 만들고 `renderer/app.ts`에�
 
 Chat은 thread history, model selection, RAG controls, citation modal, trace display, conversation find와 attachment composer를 다룬다. 최대 4개의 PNG/JPEG/WEBP 또는 text/code file을 받고 clipboard file paste의 중복을 제거한다. Markdown은 `renderer/chat-markdown-viewer.tsx` 원본에서 번들링하며 DOMPurify/rehype sanitize 뒤 Mermaid와 HTML preview action을 제공한다. 생성물인 `build/renderer/chat-markdown-viewer.bundle.js`를 직접 수정하지 않는다.
 
-데스크톱 Chat source mode는 `knowledge`(RAG), `conversation`(RAG off), `attachments`로 정규화한다. 첨부가 있으면 `attachments`가 되고 해당 요청의 RAG를 끈다. UI preset은 표준 25개·넓게 30개·좁게 8개이고 데스크톱 정책의 Top-K 범위는 1~50이다. 외부 API의 공통 RAG 설정 범위와 구분한다.
+데스크톱 Chat source mode는 `knowledge`(RAG), `conversation`(RAG off), `attachments`로 정규화한다. 첨부가 있으면 `attachments`가 되고 해당 요청의 RAG를 끈다. UI preset은 표준 25개·넓게 30개·좁게 8개이고 데스크톱 정책의 Top-K 범위는 1~50이다. 공용 RAG 설정 범위와 구분한다.
 
 이미지 원본은 renderer에서 최대 8 MiB, 긴 변 1536px·출력 700 KiB 이하로 처리하고 main 저장 시 2 MiB를 재검사한다. text/code 원본은 renderer에서 1 MiB 이하로 받는다. 텍스트 첨부는 user message 본문에 넣고 이미지는 `image_url` part로 전송한다. 입력 초안 보관·확대 편집과 assistant 답변을 Wiki draft로 여는 기능을 제공하며 Wiki 저장은 사용자의 명시적 동작이다.
 
 ### 16.2 Agentic rendering
 
-Agentic renderer는 데스크톱 `agentic:run-event` IPC와 실행 snapshot을 segment로 복원하며 Provider SSE 호환 경로의 `agentic_event`도 처리한다. segment kind는 reasoning, assistant text, model status, command, tool stream/result, approval, recovery, error로 나뉜다. 선택된 run의 최신 `todo_snapshot`은 별도 진행 패널에 evidence와 함께 표시한다. 모델 selector는 thread model이 고정되면 disabled되고, composer는 Chat과 같은 attachment 규칙과 conversation find를 사용한다. 실행 상태는 active run status, event sequence, pending approval, start/resume 반환 status와 호환 SSE의 종료 상태를 함께 보고 판단한다.
+Agentic renderer는 데스크톱 `agentic:run-event` IPC와 실행 snapshot을 segment로 복원하며 내부 스트림의 `agentic_event`도 처리한다. segment kind는 reasoning, assistant text, model status, command, tool stream/result, approval, recovery, error로 나뉜다. 선택된 run의 최신 `todo_snapshot`은 별도 진행 패널에 evidence와 함께 표시한다. 모델 selector는 thread model이 고정되면 disabled되고, composer는 Chat과 같은 attachment 규칙과 conversation find를 사용한다. 실행 상태는 active run status, event sequence, pending approval, start/resume 반환 status와 호환 SSE의 종료 상태를 함께 보고 판단한다.
 
 ### 16.3 Admin rendering
 
@@ -638,7 +596,7 @@ Worker thread와 Electron utility process는 UI와 main process의 응답성을 
 | Utility process | `src/workers/embeddingProcess.ts` | shared local embedding RPC와 device fallback |
 | Utility process | `src/workers/mcpProcess.ts` | persistent stdio MCP server registry와 request RPC |
 
-현재 Chat/IPC RAG는 `prepareRag()`의 `inline_memory` 경로이며 독립 worker dispatch를 하지 않는다. 파일명에 worker가 있다는 이유로 런타임 격리를 가정하면 안 된다. 공통 검색 대기 예산은 1,900ms이고 동기 JS·취소 불가능한 native I/O·UI 전체 응답 시간까지 보장하지 않는다. Import와 search projection job은 취소를 지원한다. Utility process request는 scope id와 request id로 취소하며 Chat/Agentic scope 종료는 공유 MCP transport나 embedding runtime을 닫지 않는다. 앱 종료는 새 작업을 차단한 뒤 Provider, IPC jobs, MCP, search projection, embedding, LanceDB, SQLite 순으로 닫는다.
+현재 Chat/IPC RAG는 `prepareRag()`의 `inline_memory` 경로이며 독립 worker dispatch를 하지 않는다. 파일명에 worker가 있다는 이유로 런타임 격리를 가정하면 안 된다. 공통 검색 대기 예산은 1,900ms이고 동기 JS·취소 불가능한 native I/O·UI 전체 응답 시간까지 보장하지 않는다. Import와 search projection job은 취소를 지원한다. Utility process request는 scope id와 request id로 취소하며 Chat/Agentic scope 종료는 공유 MCP transport나 embedding runtime을 닫지 않는다. 앱 종료는 새 작업을 차단한 뒤 채팅 서비스, IPC jobs, MCP, search projection, embedding, LanceDB, SQLite 순으로 닫는다.
 
 ## 18. 오류와 복구
 
@@ -658,7 +616,7 @@ Worker thread와 Electron utility process는 UI와 main process의 응답성을 
 
 - Electron sandbox와 context isolation을 약화하지 않는다.
 - renderer는 preload bridge를 통해서만 main 기능을 호출한다.
-- Provider key와 upstream token은 config JSON에 저장하지 않는다.
+- upstream token은 config JSON에 저장하지 않는다.
 - Wiki REST API는 loopback 전용이다.
 - Wiki REST API payload에서 token, api key, baseUrl, headers 같은 runtime 연결 값은 거부한다.
 - Chat image path는 `attachments/chat/` 내부만 허용하고 file name은 content hash로 만든다.
@@ -726,7 +684,7 @@ Windows packaging은 `electron-builder-with-native-restore.js` 경로를 사용�
 ```bash
 npm run build
 npm run smoke:config
-npm run smoke:provider:validate
+npm run smoke:chat-validation
 npm run smoke:ipc-contract
 npm run smoke:electron-security
 npm run smoke:main-lifecycle
@@ -777,7 +735,7 @@ npm run smoke:conversation-find
 | --- | --- | --- |
 | 문서·설정 기준 | 버전·기본값 표·소스 링크·npm 명령 일치 | `npm run smoke:docs` |
 | IPC·Electron | 허용 renderer만 호출, 보안 기본값·시작/종료 유지 | `npm run smoke:ipc-contract`, `npm run smoke:electron-security`, `npm run smoke:main-lifecycle` |
-| Provider | 모델·메시지·생성 옵션 validation, streaming/JSON 응답 처리 | `npm run smoke:provider:validate`, `npm run smoke:upstream-llm-singleton`, `npm run smoke:provider-stream-resilience` |
+| Provider | 모델·메시지·생성 옵션 validation, streaming/JSON 응답 처리 | `npm run smoke:chat-validation`, `npm run smoke:upstream-llm-singleton`, `npm run smoke:chat-stream-resilience` |
 | Chat source mode | 첨부 요청에서 RAG off, 요청 정책과 history metadata 일치 | `npm run smoke:chat-request-policy`, `npm run smoke:chat-attachments` |
 | Wiki·편집 | 문서·관계·revision·자산 참조를 저장하고 충돌 거부 | `npm run smoke:wiki-store`, `npm run smoke:wiki-assets`, `npm run smoke:wiki-workspace` |
 | Knowledge 구성 | 기본 v4 작성·묶기·검수·재판정과 경고 보존 | `npm run smoke:knowledge-composition-simple`, `npm run smoke:wiki-packing`, `npm run smoke:knowledge-review-verification` |
@@ -800,16 +758,16 @@ npm run smoke:conversation-find
 2. 가져온 자료는 입력 스냅샷·첨부·작성 중 세션으로 보존한다. 새 raw 문서는 만들지 않는다.
 3. 선택적으로 AI 구성·검수를 수행한 뒤 사용자가 Wiki를 저장한다.
 4. Wiki page 변경은 search projection queue에 기록되고 LanceDB active generation에 반영된다.
-5. Chat에서 질문이 들어오면 IPC 사전 준비 또는 Provider가 `prepareRag()`를 호출한다.
+5. Chat에서 질문이 들어오면 IPC 사전 준비 또는 채팅 서비스가 `prepareRag()`를 호출한다.
 6. Wiki/MCP 병렬 검색 후 모델 토큰 예산 안에서 context package를 만든다.
-7. Provider가 upstream body를 budget에 맞춰 조립한다.
+7. 채팅 서비스가 upstream body를 budget에 맞춰 조립한다.
 8. upstream 응답이 renderer에 표시된다.
 9. citation trace와 thread history가 저장된다.
 
 ### 22.2 Agentic 작업 실행
 
 1. 사용자가 Agentic 화면에서 workspace를 선택한다.
-2. 데스크톱 renderer가 workspace id와 task prompt를 `agentic:start-run` IPC로 보낸다. 외부 client는 Provider metadata를 사용한다.
+2. 데스크톱 renderer가 workspace id와 task prompt를 `agentic:start-run` IPC로 보낸다.
 3. 해당 진입점이 workspace registry와 thread model을 검증하고 run service를 시작한다.
 4. Private Agent runtime이 prompt snapshot, memory, session state, tool specs를 구성한다.
 5. 모델이 tool call을 선택한다.
@@ -842,8 +800,7 @@ npm run smoke:conversation-find
 
 | 항목 | 현재 계약·제약 | 구현 근거 |
 | --- | --- | --- |
-| Provider 호환성 | Chat Completions·models와 로컬 Wiki REST를 제공. 외부 embeddings endpoint나 모든 provider 고유 API를 제공하는 계약은 없음. `n > 1` 미지원 | `src/providerServer.ts`, `src/provider/routes/restRoutes.ts` |
-| Upstream 미설정 | 모델 목록은 fallback catalog를 반환하고 Provider completion은 upstream 미설정 안내의 로컬 mock 응답을 반환하며 history에 `source: mock`으로 남김. 연결 실패를 성공한 추론으로 대체하는 기능과 구분 | `src/modelCatalog.ts`, `src/provider/routes/restRoutes.ts`, `src/providerServer.ts` |
+| Upstream 미설정 | 모델 목록은 fallback catalog를 반환하고 Provider completion은 upstream 미설정 안내의 로컬 mock 응답을 반환하며 history에 `source: mock`으로 남김. 연결 실패를 성공한 추론으로 대체하는 기능과 구분 | `src/modelCatalog.ts`, `src/chatService.ts` |
 | 검색 갱신 | 저장과 projection은 비동기. manual 모드나 embedding 실패·queue 지연 시 저장 직후 최신 semantic 결과가 보장되지 않음 | `src/wikiSearchProjection.ts`, `src/wikiSearchProjectionHost.ts` |
 | 검색 deadline | 1,900ms는 공통 검색 대기 예산. 동기 JS·중단 불가 native I/O·앱 전체 응답 시간의 hard SLA가 아님 | `src/searchBudget.ts`, `src/ragPreparationService.ts` |
 | 검색 결과 | Top-K는 최대 수이며 관련 문서·현재 revision·장치 상태·모델 입력 예산에 따라 실제 포함 수가 작아질 수 있음 | `src/wikiSearchFusion.ts`, `src/ragContextBudget.ts` |

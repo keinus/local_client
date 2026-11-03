@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const { startProviderServer } = require('../src/providerServer');
+const { startChatTestServer } = require('./chat-test-server');
 const { createRuntimeState } = require('../src/runtimeState');
 const { createHistoryStore } = require('../src/historyStore');
 const { closeAllAppDbs, initializeAppDb } = require('../src/sqliteDb');
@@ -117,7 +117,7 @@ async function main() {
 
     const runtimeState = createRuntimeState(dataRoot, config);
     const historyStore = createHistoryStore(dataRoot, config);
-    server = startProviderServer({
+    server = startChatTestServer({
       host: '127.0.0.1',
       port: 0,
       providerKey,

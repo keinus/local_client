@@ -27,10 +27,9 @@ function findFreePort() {
   });
 }
 
-async function configureIsolatedProviderPort(dataRoot, options: any = {}) {
+async function configureIsolatedApp(dataRoot, options: any = {}) {
   ensureDataLayout(dataRoot);
   const config = loadRuntimeConfig(dataRoot);
-  config.provider.port = await findFreePort();
   if (Object.prototype.hasOwnProperty.call(options, 'upstreamBaseUrl')) {
     config.upstream.baseUrl = String(options.upstreamBaseUrl || '');
   }
@@ -38,7 +37,6 @@ async function configureIsolatedProviderPort(dataRoot, options: any = {}) {
     config.upstream.model = String(options.upstreamModel || '');
   }
   saveRuntimeConfig(dataRoot, config);
-  return config.provider.port;
 }
 
 async function createIsolatedElectronEnv(prefix = 'local-rag-ui-smoke-') {
@@ -49,8 +47,8 @@ async function createIsolatedElectronEnv(prefix = 'local-rag-ui-smoke-') {
     PERSONAL_ARCHIVE_ALLOW_MULTIPLE_INSTANCES_FOR_SMOKE: '1'
   };
   const dataRoot = resolveDataRoot({ env });
-  const providerPort = await configureIsolatedProviderPort(dataRoot);
-  return { env, portableDir, dataRoot, providerPort };
+  await configureIsolatedApp(dataRoot);
+  return { env, portableDir, dataRoot };
 }
 
 function parseArgs(argv) {
@@ -205,7 +203,7 @@ module.exports = {
   sleep,
   assert,
   findFreePort,
-  configureIsolatedProviderPort,
+  configureIsolatedApp,
   createIsolatedElectronEnv,
   parseArgs,
   waitForDebugger,

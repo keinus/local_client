@@ -1,6 +1,5 @@
 /* eslint-disable no-console */
-const { Readable } = require('node:stream');
-const { __test } = require('../src/providerServer');
+const { __test } = require('../src/chatService');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -172,14 +171,6 @@ function runSelectionSuite() {
   assert(top2.safeDocTopK === 5, 'doc topk default mismatch');
 }
 
-function runRateLimitSuite() {
-  const limiter = __test.createRateLimiter(2);
-  assert(limiter.allow('k1') === true, 'first request should pass');
-  assert(limiter.allow('k1') === true, 'second request should pass');
-  assert(limiter.allow('k1') === false, 'third request should be limited');
-  assert(limiter.allow('k2') === true, 'different key should pass');
-}
-
 function runRagKeepAliveSuite() {
   assert(__test.isRagWorkerKeepAliveEnabled() === true, 'RAG worker keep-alive should be enabled');
   const preload = __test.preloadRagModules();
@@ -187,26 +178,11 @@ function runRagKeepAliveSuite() {
   assert(Array.isArray(preload.errors) && preload.errors.length === 0, `RAG module preload errors: ${preload.errors.join(' | ')}`);
 }
 
-async function runReadBodySuite() {
-  const parsed = await __test.readBody(Readable.from([Buffer.from('{"ok":'), Buffer.from('true}')]), 1024);
-  assert(parsed.ok === true, 'readBody should parse valid JSON');
-
-  try {
-    await __test.readBody(Readable.from([Buffer.from('{"oversized":"'), Buffer.alloc(64, 65), Buffer.from('"}')]), 16);
-    throw new Error('expected request_too_large');
-  } catch (err) {
-    assert(err.status === 413, `expected 413 got ${err.status}`);
-    assert(err.code === 'request_too_large', `expected request_too_large got ${err.code}`);
-  }
-}
-
 async function main() {
   runValidationSuite();
   runForwardSuite();
   runSelectionSuite();
-  runRateLimitSuite();
   runRagKeepAliveSuite();
-  await runReadBodySuite();
   console.log(JSON.stringify({ ok: true }));
 }
 

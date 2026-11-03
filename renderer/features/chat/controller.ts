@@ -251,7 +251,7 @@ function createChatController({
       }
     };
     if (estimateJsonPayloadBytes(preparedPayload) > PREPARED_RAG_PAYLOAD_BODY_SOFT_LIMIT_BYTES) {
-      showChatNotice('Prepared integrated RAG payload is large. Sending through provider-side RAG assembly...', 'warning');
+      showChatNotice('Prepared integrated RAG payload is large. Sending through local RAG assembly...', 'warning');
       return {
         ...payload,
         metadata: {

@@ -11,7 +11,7 @@
 `main.ts`는 Electron 메인 프로세스를 시작하고, `preload.ts`는 렌더러 브리지를 제공합니다. 핵심 로직은 `src/`에 있으며, 워커 스레드 진입점은 `src/workers/` 아래에 있습니다. UI는 `renderer/`에 있고, 채팅 마크다운 뷰어를 수정할 때는 생성물인 `build/renderer/chat-markdown-viewer.bundle.js`가 아니라 `renderer/chat-markdown-viewer.tsx`를 변경해야 합니다. 보조 스크립트와 자동 점검은 `scripts/`에, 제품 문서와 스펙은 루트의 `README.md`, `manual.md`, `prd.md` 등에 있습니다. `build/`, `dist/`, `output/`은 생성 산출물로 취급합니다.
 
 ## 빌드, 테스트, 개발 명령
-의존성 설치와 네이티브 모듈 재빌드는 `npm install`을 사용합니다. 로컬 실행은 `npm run start`이며, 이 과정에서 TypeScript와 렌더러 번들이 먼저 갱신됩니다. 마크다운 뷰어 TSX를 바꿨다면 `npm run build:chat-viewer`를 실행합니다. 패키징은 `npm run dist:win`, `npm run dist:win:portable`, `npm run dist:win:zip`, `npm run dist:linux`를 사용합니다. 전체 검증은 `npm run smoke:all`, 개별 검증은 `npm run smoke:config`, `npm run smoke:electron-security`, `npm run smoke:openwebui:e2e`처럼 목적별 스크립트를 선택합니다.
+의존성 설치와 네이티브 모듈 재빌드는 `npm install`을 사용합니다. 로컬 실행은 `npm run start`이며, 이 과정에서 TypeScript와 렌더러 번들이 먼저 갱신됩니다. 마크다운 뷰어 TSX를 바꿨다면 `npm run build:chat-viewer`를 실행합니다. 패키징은 `npm run dist:win`, `npm run dist:win:portable`, `npm run dist:win:zip`, `npm run dist:linux`를 사용합니다. 전체 검증은 `npm run smoke:all`, 개별 검증은 `npm run smoke:config`, `npm run smoke:electron-security`, `npm run smoke:upstream-adapters`처럼 목적별 스크립트를 선택합니다.
 
 ## 릴리즈 단축 요청
 ### 기본 배포 절차
@@ -39,4 +39,4 @@
 최근 히스토리는 `feat:`, `feat(scope):`, `refactor:`, `docs:`, `chore:` 형식이 주류이므로 같은 규칙을 유지하고 명령형 요약을 사용하세요. PR에는 변경된 동작, 검증에 사용한 명령, 관련 이슈를 포함하고, 렌더러 UI 변경이면 스크린샷을 첨부하세요. 스모크 테스트에 필요한 환경 변수나 로컬 서비스가 있다면 본문에 명확히 적어야 합니다.
 
 ## 보안 및 설정 팁
-런타임 데이터는 저장소 내부가 아니라 `dirname(process.execPath)/data` 아래에 기록됩니다. provider 키나 Open WebUI 토큰은 커밋하지 마세요. `npm run read:provider-key`는 로컬 확인 용도로만 사용하고, 새 설정 키를 추가했다면 `README.md`나 `manual.md`에도 함께 문서화하세요.
+런타임 데이터는 저장소 내부가 아니라 `dirname(process.execPath)/data` 아래에 기록됩니다. upstream 키나 Open WebUI 토큰은 커밋하지 마세요. 새 설정 키를 추가했다면 `README.md`나 `manual.md`에도 함께 문서화하세요.

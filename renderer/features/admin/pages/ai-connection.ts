@@ -123,22 +123,6 @@ function createAdminAiConnectionPage({
       <details class="admin-advanced-disclosure" data-admin-advanced="ai-connection">
         <summary>고급 연결 옵션</summary>
         <div class="admin-settings-list">
-          <label class="admin-setting-row" data-admin-setting-id="adminProviderModelsPath">
-            <span class="admin-setting-label"><strong>Local Provider models</strong><small>로컬 모델 목록 경로</small></span>
-            <span class="admin-setting-control"><input id="adminProviderModelsPath" placeholder="/v1/models" /></span>
-          </label>
-          <label class="admin-setting-row" data-admin-setting-id="adminProviderChatCompletionsPath">
-            <span class="admin-setting-label"><strong>Local Provider chat</strong><small>로컬 채팅 완료 경로</small></span>
-            <span class="admin-setting-control"><input id="adminProviderChatCompletionsPath" placeholder="/v1/chat/completions" /></span>
-          </label>
-          <label class="admin-setting-row" data-admin-setting-id="adminProviderWikiDocsPath">
-            <span class="admin-setting-label"><strong>Provider Wiki docs</strong><small>Wiki 문서 조회 경로</small></span>
-            <span class="admin-setting-control"><input id="adminProviderWikiDocsPath" placeholder="/v1/wiki/docs" /></span>
-          </label>
-          <label class="admin-setting-row" data-admin-setting-id="adminProviderWikiQueryPath">
-            <span class="admin-setting-label"><strong>Provider Wiki query</strong><small>Wiki 검색 경로</small></span>
-            <span class="admin-setting-control"><input id="adminProviderWikiQueryPath" placeholder="/v1/wiki/query" /></span>
-          </label>
           <label class="admin-setting-row" data-admin-setting-id="adminUpstreamModelCatalogPath">
             <span class="admin-setting-label"><strong>Upstream models</strong><small>Upstream 모델 목록 경로</small></span>
             <span class="admin-setting-control"><input id="adminUpstreamModelCatalogPath" placeholder="/v1/models" /></span>

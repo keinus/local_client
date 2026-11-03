@@ -38,15 +38,17 @@ function isSymbolicLink(attrs: any = {}) {
 }
 
 function normalizeRelativePath(value) {
-  const raw = String(value == null ? '.' : value).trim() || '.';
-  if (/[\0\r\n]/.test(raw) || posix.isAbsolute(raw)) throw new Error('workspace_path_escape');
-  const normalized = posix.normalize(raw.replaceAll('\\', '/'));
+  const raw = (String(value == null ? '.' : value).trim() || '.').replaceAll('\\', '/');
+  if (/[\0\r\n]/.test(raw) || posix.isAbsolute(raw) || /^[a-z]:/i.test(raw)) throw new Error('workspace_path_escape');
+  const normalized = posix.normalize(raw);
   if (normalized === '..' || normalized.startsWith('../')) throw new Error('workspace_path_escape');
   return normalized === '' ? '.' : normalized;
 }
 
 function pathInside(root, candidate) {
-  return candidate === root || candidate.startsWith(`${root}/`);
+  if (!posix.isAbsolute(candidate)) return false;
+  const relative = posix.relative(root, candidate);
+  return relative === '' || (relative !== '..' && !relative.startsWith('../') && !posix.isAbsolute(relative));
 }
 
 function wildcardToRegExp(pattern) {
@@ -155,9 +157,17 @@ class SshWorkspaceBackend {
   }
 
   async resolvePath(relativePath, operation = 'read', options: any = {}) {
-    const relative = normalizeRelativePath(relativePath);
-    assertRemotePolicy(relative, this.policy, operation);
     const root = this.canonicalRoot || this.root;
+    const raw = String(relativePath == null ? '.' : relativePath).trim() || '.';
+    if (/[\0\r\n]/.test(raw)) throw new Error('workspace_path_escape');
+    let relative = raw;
+    if (posix.isAbsolute(raw)) {
+      const absolute = posix.normalize(raw);
+      if (!pathInside(root, absolute)) throw new Error('workspace_path_escape');
+      relative = posix.relative(root, absolute) || '.';
+    }
+    relative = normalizeRelativePath(relative);
+    assertRemotePolicy(relative, this.policy, operation);
     const absolutePath = relative === '.' ? root : posix.join(root, relative);
     return await this.session.withSftp(async (sftp) => {
       let canonicalPath;
@@ -303,32 +313,42 @@ class SshWorkspaceBackend {
     if (scope?.isFile) return searchSingleFile(scope.path, input.target === 'files' ? '' :
       (await this.readFile(scope.path, { maxBytes: 2 * 1024 * 1024, signal })).toString('utf8'), input);
     const targetMode = String(input.target || 'content').trim() || 'content';
-    const limit = Math.max(1, Math.min(200, Number(input.limit || 50)));
+    const limit = Math.max(1, Math.min(200, Math.floor(Number(input.limit) || 50)));
+    const offset = Math.max(0, Math.floor(Number(input.offset) || 0));
+    const pageResults = (rows) => {
+      const results = rows.slice(offset, offset + limit);
+      const truncated = rows.length > offset + limit;
+      return { ok: true, query, target: targetMode, results, matches: results, truncated, nextOffset: truncated ? offset + limit : null };
+    };
     const rgArgs = targetMode === 'files'
       ? `--files --hidden --glob '!.git'`
       : `--line-number --column --no-heading --color never -- ${shQuote(query)} .`;
-    const command = `cd -- ${shQuote(searchRoot.absolutePath)} && command -v rg >/dev/null 2>&1 && rg ${rgArgs}`;
+    // Reserve 1 for ripgrep's no-match result; a missing executable needs SFTP fallback.
+    const command = `cd -- ${shQuote(searchRoot.absolutePath)} && if command -v rg >/dev/null 2>&1; then rg ${rgArgs}; else exit 127; fi`;
     const result: any = await this.session.exec({ command, timeoutMs: input.timeoutMs || 30000, maxOutputBytes: 5 * 1024 * 1024, readOnly: true }, signal);
     if (result.ok || result.exitCode === 1) {
-      const rows = String(result.stdout || '').split(/\r?\n/).filter(Boolean).slice(0, limit).map((line) => {
-        if (targetMode === 'files') {
-          const relative = posix.join(searchRoot.relativePath === '.' ? '' : searchRoot.relativePath, line);
-          return { path: normalizeRelativePath(relative) };
+      const rows = String(result.stdout || '').split(/\r?\n/).filter(Boolean).map((line) => {
+        const match = targetMode === 'files' ? null : line.match(/^(.+?):(\d+):(\d+):(.*)$/);
+        if (targetMode !== 'files' && !match) return null;
+        try {
+          const file = normalizeRelativePath(targetMode === 'files' ? line : match[1]);
+          const relative = normalizeRelativePath(posix.join(searchRoot.relativePath === '.' ? '' : searchRoot.relativePath, file));
+          assertRemotePolicy(relative, this.policy, 'read');
+          if (targetMode === 'files') {
+            return relative.toLowerCase().includes(query.toLowerCase()) ? { path: relative } : null;
+          }
+          return { path: relative, line: Number(match[2]), column: Number(match[3]), snippet: match[4] };
+        } catch {
+          return null;
         }
-        const match = line.match(/^(.+?):(\d+):(\d+):(.*)$/);
-        if (!match) return null;
-        const relative = posix.join(searchRoot.relativePath === '.' ? '' : searchRoot.relativePath, match[1]);
-        return { path: normalizeRelativePath(relative), line: Number(match[2]), column: Number(match[3]), snippet: match[4] };
       }).filter(Boolean);
-      return { query, target: targetMode, results: rows, matches: rows, truncated: rows.length >= limit };
+      return pageResults(rows);
     }
-    // `command -v rg && rg ...` may fail without stderr when ripgrep is absent.
-    // Fall back to SFTP traversal for every non-match/non-success exit instead of
-    // turning an optional remote dependency into a workspace failure.
+    // Fall back to SFTP when the optional remote executable is absent or fails.
     const results: any[] = [];
     const stack = [searchRoot.relativePath];
     let visited = 0;
-    while (stack.length && visited < 5000 && results.length < limit) {
+    while (stack.length && visited < 5000 && results.length < offset + limit + 1) {
       const current = stack.pop();
       let entries = [];
       try {
@@ -337,6 +357,11 @@ class SshWorkspaceBackend {
         continue;
       }
       for (const entry of entries) {
+        try {
+          assertRemotePolicy(entry.path, this.policy, 'read');
+        } catch {
+          continue;
+        }
         if (entry.isDirectory) stack.push(entry.path);
         if (!entry.isFile) continue;
         visited += 1;
@@ -351,10 +376,10 @@ class SshWorkspaceBackend {
             // Ignore non-text, denied, and oversized files in fallback search.
           }
         }
-        if (results.length >= limit) break;
+        if (visited >= 5000 || results.length >= offset + limit + 1) break;
       }
     }
-    return { query, target: targetMode, results, matches: results, truncated: results.length >= limit };
+    return pageResults(results);
   }
 
   async exec(input: any = {}, signal?: AbortSignal) {

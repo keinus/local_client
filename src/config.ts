@@ -43,18 +43,11 @@ function stripPersistedSecrets(config) {
 
 function defaultConfig() {
   return {
-    provider: {
-      listenHost: '127.0.0.1',
-      port: 17373,
-      requestBodyMaxBytes: 8 * 1024 * 1024,
-      upstreamTimeoutMs: 900000,
-      upstreamTimeoutVersion: 2,
-      rateLimitRpm: 0
-    },
     apiPaths: { ...DEFAULT_API_PATHS },
     rag: defaultRagSettings(),
     agentic: defaultAgenticSettings(),
     upstream: {
+      timeoutMs: 900000,
       baseUrl: process.env.UPSTREAM_BASE_URL || '',
       token: process.env.UPSTREAM_BEARER_TOKEN || '',
       profileId: process.env.UPSTREAM_PROFILE_ID || 'default',
@@ -149,7 +142,6 @@ function mergeConfig(defaults, raw) {
   const merged = {
     ...defaults,
     ...(raw || {}),
-    provider: { ...defaults.provider, ...((raw && raw.provider) || {}) },
     apiPaths: normalizeApiPaths({ ...defaults.apiPaths, ...((raw && raw.apiPaths) || {}) }),
     rag: normalizeRagSettings((raw && raw.rag) || {}),
     agentic: normalizeAgenticSettings({ ...defaults.agentic, ...((raw && raw.agentic) || {}) }),
@@ -159,6 +151,7 @@ function mergeConfig(defaults, raw) {
   };
   forceWikiDatabaseFileMode(merged);
   migrateUpstreamTimeout(merged, raw);
+  delete merged.provider;
   migrateAlwaysOnLocalEmbedding(merged);
   migrateRemovedWikiReranker(merged, raw);
   delete merged.wiki.searchBackend;
@@ -168,17 +161,11 @@ function mergeConfig(defaults, raw) {
 }
 
 function migrateUpstreamTimeout(config, rawConfig: any = {}) {
-  const provider = config?.provider && typeof config.provider === 'object' ? config.provider : {};
-  const rawProvider = rawConfig?.provider && typeof rawConfig.provider === 'object' ? rawConfig.provider : {};
-  const version = Number(rawProvider.upstreamTimeoutVersion || 0);
-  if (version < 2) {
-    const timeoutMs = Number(rawProvider.upstreamTimeoutMs || 0);
-    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs === 60000 || timeoutMs === 600000) {
-      provider.upstreamTimeoutMs = 900000;
-    }
-  }
-  provider.upstreamTimeoutVersion = 2;
-  config.provider = provider;
+  if (rawConfig?.upstream?.timeoutMs != null) return;
+  const legacy = rawConfig?.provider || {};
+  const timeoutMs = Number(legacy.upstreamTimeoutMs || 0);
+  const oldDefault = Number(legacy.upstreamTimeoutVersion || 0) < 2 && (timeoutMs === 60000 || timeoutMs === 600000);
+  if (Number.isFinite(timeoutMs) && timeoutMs > 0 && !oldDefault) config.upstream.timeoutMs = timeoutMs;
 }
 
 function forceWikiDatabaseFileMode(config) {
@@ -386,16 +373,10 @@ function assertIntegerInRange(value, key, min, max) {
 }
 
 function validateRuntimeConfig(config) {
-  assertIntegerInRange(config.provider.port, 'provider.port', 1, 65535);
-  if (!new Set(['127.0.0.1', '::1', 'localhost']).has(String(config.provider.listenHost || '').trim().toLowerCase())) {
-    throw new Error('invalid_config: provider.listenHost must be a loopback host');
-  }
-  assertPositiveNumber(config.provider.requestBodyMaxBytes, 'provider.requestBodyMaxBytes');
-  assertPositiveNumber(config.provider.upstreamTimeoutMs, 'provider.upstreamTimeoutMs');
+  assertPositiveNumber(config.upstream.timeoutMs, 'upstream.timeoutMs');
   for (const key of Object.values(COMPOSITION_TIMEOUT_CONFIG_KEYS)) {
     if (config.wiki?.[String(key)] !== undefined) assertIntegerInRange(config.wiki[String(key)], 'wiki.' + key, 1, 2147483647);
   }
-  assertNonNegativeInteger(config.provider.rateLimitRpm, 'provider.rateLimitRpm');
   validateApiPaths(config.apiPaths);
 
   assertPositiveNumber(config.rag.contextMaxCharsTotal, 'rag.contextMaxCharsTotal');

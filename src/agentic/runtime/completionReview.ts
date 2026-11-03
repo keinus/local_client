@@ -1,4 +1,5 @@
 const { requestToolChat, buildToolRequest, parseJsonSafe } = require('../openAiToolClient');
+const { responseMessageFields } = require('../../responsesApi');
 const { loadPrompt } = require('../../promptResources');
 const { resolveOpenAiModelProfile } = require('../../openAiModelProfile');
 const { hasIndependentExitStatus, nativeVerificationKind, isRecordedVerificationCheck } = require('./verificationPolicy');
@@ -564,7 +565,7 @@ async function structuredCompletionRequest(phase, input, options: any = {}) {
         return { status: 'unavailable', reason: 'invalid_review_response' };
       }
       if (!references.size) return { status: 'unavailable', reason: 'invalid_review_response' };
-      const assistant = { role: 'assistant', content: response.content || '', tool_calls: response.toolCalls.map(call => call.raw) };
+      const assistant = { role: 'assistant', content: response.content || '', ...responseMessageFields(response), tool_calls: response.toolCalls.map(call => call.raw) };
       const outputs = [];
       const pages = [];
       for (const call of response.toolCalls) {

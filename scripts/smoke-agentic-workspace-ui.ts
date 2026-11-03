@@ -53,7 +53,7 @@ function main() {
   const llmClient = read('src/llmClient.ts');
   const openAiToolClient = read('src/agentic/openAiToolClient.ts');
   const toolExecutor = read('src/agentic/runtime/toolExecutor.ts');
-  const providerServer = read('src/providerServer.ts');
+  const providerServer = read('src/chatService.ts');
   const ipc = read('src/ipc.ts');
   const preload = read('preload.ts');
   const workspaceHistory = read('src/agentic/workspaceHistory.ts');
@@ -484,7 +484,7 @@ function main() {
   assert(/data-agentic-approval-reason/.test(agenticViewSource), 'approval reason is missing');
   assert(/data-agentic-outcome/.test(agenticViewSource), 'terminal Agentic outcome surface is missing');
   assert(/status\.startsWith\('cancel'\)/.test(agenticViewSource), 'cancelled outcome branch is missing');
-  assert(/data-agentic-outcome-status="\$\{normalized\}"/.test(agenticViewSource), 'normalized outcome status hook is missing');
+  assert(/data-agentic-outcome-status="\$\{outcomeStatus\}"/.test(agenticViewSource), 'presented outcome status hook is missing');
   assert(!/id="agenticMessages"[^>]*aria-live/.test(agenticViewSource), 'full Agentic transcript must not be a live region');
   assert(/function\s+handleAgenticApprovalClick/.test(agenticControllerSource), 'approval click handler helper missing');
   assert(/actions\.handleApprovalClick\(approvalButton\)/.test(agenticEventBindingsSource), 'approval click handler should be wired in Agentic view');

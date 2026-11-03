@@ -30,7 +30,7 @@ function assertNoRuntimeCall(relativePath, callName, allowed = []) {
 
 function main() {
   const mainText = read('main.ts');
-  const providerText = read('src/providerServer.ts');
+  const providerText = read('src/chatService.ts');
   const wikiStoreText = read('src/wikiStore.ts');
   assert(countMatches(mainText, /\binitializeAppDb\(/g) === 1, 'main should initialize sqlite once');
   assert(countMatches(mainText, /\binitWiki\(/g) === 1, 'main should initialize wiki once');
@@ -73,7 +73,7 @@ function main() {
 
   for (const file of [
     'src/ipc.ts',
-    'src/providerServer.ts',
+    'src/chatService.ts',
     'src/agentic/toolRegistry.ts',
     'src/workers/ragWorker.ts'
   ]) {

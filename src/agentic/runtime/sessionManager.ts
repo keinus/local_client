@@ -217,6 +217,7 @@ function normalizeStoredMessage(message: any = {}) {
   if (message.name) out.name = String(message.name || '').trim();
   if (message.tool_call_id) out.tool_call_id = String(message.tool_call_id || '').trim();
   if (Array.isArray(message.tool_calls)) out.tool_calls = message.tool_calls;
+  if (Array.isArray(message.responsesItems)) out.responsesItems = message.responsesItems;
   if (message.promptSnapshotHash) out.promptSnapshotHash = String(message.promptSnapshotHash || '');
   return out;
 }

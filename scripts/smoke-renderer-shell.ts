@@ -760,7 +760,7 @@ function checkShutdownBehavior() {
   const phases = [
     ['starting', 5],
     ['canceling_jobs', 18],
-    ['stopping_provider', 32],
+    ['stopping_chat', 32],
     ['canceling_queue', 44],
     ['waiting_for_gpu', 58],
     ['stopping_gpu', 72],

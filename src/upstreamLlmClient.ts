@@ -10,6 +10,7 @@ const {
 } = require('./qwenAgenticSupport');
 const { REASONING_FIELDS, assistantPartsFromMessage, textFromContentValue: textFromContent } = require('./thinkingContent');
 const { TextDecoder } = require('node:util');
+const { consumeResponsesResponse } = require('./responsesApi');
 const { attachErrorDiagnostics, safeDiagnosticValue } = require('./errorDiagnostics');
 
 const FINISH_GRACE_MS = 250;
@@ -222,6 +223,8 @@ async function consumeUpstreamLlmResponse(response, options: any = {}) {
       transportMode: contentType.includes('event-stream') ? 'sse' : 'json'
     };
   }
+
+  if (options.apiMode === 'responses') return await consumeResponsesResponse(response, options);
 
   const reader = response?.body?.getReader?.();
   if (!reader) {
@@ -795,6 +798,7 @@ async function execute(options: any, dependencies: any) {
         requestPhase = 'response_body';
         onActivity();
         const result = await consumeUpstreamLlmResponse(response, {
+          apiMode: options.apiMode,
           profile: options.profile,
           reasoningAsContent: options.reasoningAsContent,
           onEvent: (event) => {

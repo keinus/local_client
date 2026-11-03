@@ -3,7 +3,7 @@
 > 이 파일은 `npm run docs:sync`로 생성합니다. 설명 문서는 수정하되 이 표는 직접 편집하지 않습니다.
 
 - 패키지: `personal-archive-desktop`
-- 버전: `0.7.9`
+- 버전: `0.7.11`
 - 앱 ID: `com.personalarchive.desktop`
 - 패키징 제품명: `PrivateArchive`
 
@@ -19,25 +19,16 @@ upstream Base URL·token·profile·model은 환경 변수 또는 사용자 설�
 
 | 설정 | 기본값 |
 | --- | --- |
-| `apiPaths.providerModelsPath` | `/v1/models` |
-| `apiPaths.providerChatCompletionsPath` | `/v1/chat/completions` |
-| `apiPaths.providerWikiDocsPath` | `/v1/wiki/docs` |
-| `apiPaths.providerWikiQueryPath` | `/v1/wiki/query` |
 | `apiPaths.upstreamModelCatalogPath` | `/v1/models` |
 | `apiPaths.upstreamChatCompletionsPath` | `/v1/chat/completions` |
+| `apiPaths.upstreamResponsesPath` | `/v1/responses` |
 
-Provider models/chat은 Bearer key 인증입니다. Wiki docs/query는 loopback 주소를 검사하고 Authorization header가 있으면 거부합니다. 경로는 `src/apiPaths.ts`에서 정규화·검증합니다.
+이 경로는 앱의 upstream 호출에만 사용합니다. 외부 클라이언트용 HTTP API는 제공하지 않습니다. 경로는 `src/apiPaths.ts`에서 정규화·검증합니다.
 
 ## 설정 기본값
 
 | 설정 | 기본값 (JSON) |
 | --- | --- |
-| `provider.listenHost` | `"127.0.0.1"` |
-| `provider.port` | `17373` |
-| `provider.requestBodyMaxBytes` | `8388608` |
-| `provider.upstreamTimeoutMs` | `900000` |
-| `provider.upstreamTimeoutVersion` | `2` |
-| `provider.rateLimitRpm` | `0` |
 | `rag.enabledDefault` | `true` |
 | `rag.contextMaxCharsTotal` | `64000` |
 | `rag.contextDocsMaxChars` | `52000` |
@@ -59,6 +50,7 @@ Provider models/chat은 Bearer key 인증입니다. Wiki docs/query는 loopback 
 | `rag.longContextSynthesisGroupSize` | `10` |
 | `rag.longContextSynthesisGroupMaxTokens` | `4096` |
 | `rag.longContextSynthesisFinalMaxTokens` | `8192` |
+| `agentic.apiMode` | `"chat_completions"` |
 | `agentic.rag.enabled` | `true` |
 | `agentic.runtime.maxToolCalls` | `0` |
 | `agentic.runtime.toolCheckpointInterval` | `200` |
@@ -109,6 +101,7 @@ Provider models/chat은 Bearer key 인증입니다. Wiki docs/query는 loopback 
 | `agentic.mcp.callTimeoutMs` | `300000` |
 | `agentic.mcp.cacheTtlMs` | `30000` |
 | `agentic.mcp.servers` | `[]` |
+| `upstream.timeoutMs` | `900000` |
 | `upstream.fileWriteChunkingEnabled` | `true` |
 | `upstream.fileWriteChunkMaxChars` | `4000` |
 | `upstream.modelOverrides` | `{}` |

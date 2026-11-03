@@ -5,26 +5,6 @@ const crypto = require('node:crypto');
 const SECRET_SCHEME = 'local_aes_gcm_v1';
 const MASTER_KEY_FILENAME = 'local_secret_key.bin';
 
-function createProviderKey(dataRoot) {
-  const key = crypto.randomBytes(24).toString('hex');
-  saveSecret(dataRoot, 'provider_key.bin', key);
-  return key;
-}
-
-function loadOrCreateProviderKey(dataRoot) {
-  const secretPath = path.join(dataRoot, 'secrets', 'provider_key.bin');
-  if (!fs.existsSync(secretPath)) {
-    return createProviderKey(dataRoot);
-  }
-
-  try {
-    return loadSecret(dataRoot, 'provider_key.bin').trim();
-  } catch {
-    // Recoverable path: rotate key when legacy/corrupt blob is found.
-    return createProviderKey(dataRoot);
-  }
-}
-
 function safeProfileId(profileId) {
   const id = String(profileId || 'default').trim().toLowerCase();
   if (!id) return 'default';
@@ -179,7 +159,6 @@ function decryptSecret(dataRoot, payload) {
 }
 
 module.exports = {
-  loadOrCreateProviderKey,
   loadOpenWebUiToken,
   saveOpenWebUiToken,
   hasOpenWebUiToken,

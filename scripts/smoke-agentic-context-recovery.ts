@@ -13,7 +13,7 @@ const {
   __test: sessionManagerTest
 } = require('../src/agentic/runtime/sessionManager');
 const { PrivateAgentRuntime } = require('../src/agentic/runtime/privateAgentRuntime');
-const { __test: providerTest } = require('../src/providerServer');
+const { __test: providerTest } = require('../src/chatService');
 const { chunkText } = require('../src/agentic/runtime/llmContextCompactor');
 const { estimateTextTokens, estimateChatBodyTokens } = require('../src/contextWindow/tokenEstimation');
 

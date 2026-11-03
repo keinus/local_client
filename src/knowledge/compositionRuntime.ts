@@ -31,7 +31,7 @@ function buildKnowledgeRuntime(config: any = {}, token = '') {
     baseUrl: upstream.baseUrl || '', model: upstream.model || '',
     modelMeta: upstream.modelMeta || {}, modelOverrides: upstream.modelOverrides || {},
     apiPaths: config.apiPaths || {}, token,
-    timeoutMs: Number(config.provider?.upstreamTimeoutMs || 900000),
+    timeoutMs: Number(config.upstream?.timeoutMs || 900000),
     upstreamMaxBytes, maxBodyBytes: upstreamMaxBytes,
     compositionTimeouts: compositionTimeouts(timeouts)
   };
