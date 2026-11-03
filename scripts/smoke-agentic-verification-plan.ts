@@ -26,13 +26,27 @@ async function main() {
     assert.equal(remotePlan.attempts.length, 0, 'remote working directories remain case-sensitive on Windows');
 
     const a = await fixture();
+    const missingWork = await a.assess();
+    assert.equal(missingWork.taskStatus, 'incomplete', 'skipping verification cannot hide a missing implementation');
+    assert.equal(missingWork.verificationPlan.required, false);
+    assert.equal(a.runtime.verificationPlanContext(), '', 'missing plans must not inject a verification retry instruction');
     for (const command of ['echo PASS', 'node -e "console.log(\'PASS\')"', 'node test.cjs; echo PASS', 'npm test --dry-run', 'pytest --collect-only']) {
       assert.throws(() => a.runtime.updateVerificationPlan({ action: 'register', items: [item(command)] }), /verification_command_not_executable_check/);
     }
     assert.throws(() => a.runtime.updateVerificationPlan({ action: 'register', items: [item('node test.cjs', { passCriteria: '' })] }), /verification_executable_plan_required/);
     await a.run('write_file', { path: 'value.cjs', content: 'module.exports = 2;\n' });
+    const unregistered = await a.assess();
+    assert.equal(unregistered.taskStatus, 'complete', 'missing plans must skip verification instead of repeating completed implementation');
+    assert.equal(unregistered.verificationStatus, 'not_run');
+    assert.equal(unregistered.verified, false, 'skipped verification is not a PASS');
+    assert.equal(unregistered.recovery, false);
+    assert.deepEqual(unregistered.skippedVerificationRequirementIds, ['r1']);
+    const reviewInput = JSON.parse(a.requests.filter(body => body.messages[0].content.startsWith('Evaluate a candidate')).at(-1).messages[1].content);
+    assert.equal(reviewInput.verificationEnabled, false);
+    assert(!reviewInput.contract.requirements.some(row => row.kind === 'check'), 'unregistered checks must not reach the judge');
+    assert.equal(a.runtime.completionContract.requirements[1].kind, 'check', 'the original task contract is retained');
     await a.run('terminal', { command: 'node test.cjs' });
-    assert.equal((await a.assess()).taskStatus, 'incomplete', 'an unregistered passing check cannot complete code work');
+    assert.equal((await a.assess()).taskStatus, 'complete', 'an unregistered check must not activate verification');
     await a.run('verification_plan', { action: 'register', items: [item()] });
     assert.equal((await a.assess()).taskStatus, 'incomplete', 'registering after execution cannot retroactively PASS');
     await a.run('terminal', { command: 'node test.cjs' });
@@ -121,7 +135,48 @@ async function main() {
     const unplanned = await d.assess();
     assert.equal(unplanned.verificationStatus, 'failed', 'a registered pass cannot hide another observed failure');
     assert.equal(unplanned.verificationPlan.unplannedFailures[0].command, 'node bad.test.cjs');
-    console.log('SMOKE PASS: executable plan registration, real assertions/output, failure analysis/repair, stale checks, fixed criteria, history, resume and no-progress stop');
+
+    const noPlanFailure = await fixture();
+    await noPlanFailure.run('write_file', { path: 'value.cjs', content: 'module.exports = 3;\n' });
+    await noPlanFailure.run('terminal', { command: 'node test.cjs' });
+    const skippedFailure = await noPlanFailure.assess();
+    assert.equal(skippedFailure.taskStatus, 'complete', 'an unregistered check failure cannot launch the verification repair loop');
+    assert.equal(skippedFailure.verificationStatus, 'not_run');
+    assert.equal(skippedFailure.recovery, false);
+    assert(skippedFailure.checks.some(row => row.exitCode !== 0), 'the actual command failure is retained as execution evidence');
+
+    const checkOnly = await completionFixture(['check'], { autoPlan: false, reviewer: () => { throw new Error('unregistered check judge must not run'); } });
+    fixtures.push(checkOnly);
+    const skippedCheck = await checkOnly.assess();
+    assert.equal(skippedCheck.taskStatus, 'complete');
+    assert.equal(skippedCheck.verified, false);
+    assert.equal(skippedCheck.recovery, false);
+    assert.equal(checkOnly.requests.length, 1, 'a check-only task with no plan makes no verification judge call');
+
+    const existing = await fixture({ files: { 'value.cjs': 'module.exports = 2;\n' }, reviewer: input => ({
+      requirements: input.contract.requirements.map(row => ({ id: row.id, status: 'already_satisfied', reason: 'The inspected source already implements the requested value.',
+        evidenceIds: input.observations.filter(observation => observation.kind === 'source').map(observation => observation.id) })), claims: [] }) });
+    await existing.run('read_file', { path: 'value.cjs' });
+    const alreadyWithoutPlan = await existing.assess();
+    assert.equal(alreadyWithoutPlan.taskStatus, 'complete');
+    assert.equal(alreadyWithoutPlan.verified, false);
+    assert.notEqual(alreadyWithoutPlan.status, 'already_satisfied', 'unverified work must not select the UI label that claims verification completed');
+
+    const noPlanLoop = await fixture({ task: 'Implement value 2 without a registered verification plan.' });
+    let unverifiedAuthorCalls = 0;
+    noPlanLoop.runtime.requestToolChatWithFallback = async () => {
+      if (unverifiedAuthorCalls++ > 0) return { content: '구현했습니다. 등록된 검증 방안이 없어 검증은 실행하지 않았습니다.', toolCalls: [], finishReason: 'stop' };
+      const args = { path: 'value.cjs', content: 'module.exports = 2;\n' };
+      return { content: '', finishReason: 'tool_calls', toolCalls: [{ id: 'unverified-write', name: 'write_file', arguments: args,
+        raw: { id: 'unverified-write', type: 'function', function: { name: 'write_file', arguments: JSON.stringify(args) } } }] };
+    };
+    const completedWithoutPlan = await noPlanLoop.runtime.runConversation({
+      messages: [{ role: 'user', content: 'Implement value 2 without a registered verification plan.' }], maxSteps: 5 });
+    assert.equal(completedWithoutPlan.completionEvidence.taskStatus, 'complete');
+    assert.equal(completedWithoutPlan.completionEvidence.verificationStatus, 'not_run');
+    assert.equal(unverifiedAuthorCalls, 2, 'missing registration must not repeat the author loop after implementation');
+    assert(!completedWithoutPlan.events.some(row => row.type === 'recovery'));
+    console.log('SMOKE PASS: no-plan verification skip/no retry, real work omissions, registered failure/repair/PASS, assertions/output, stale checks, fixed criteria, history, resume and no-progress stop');
   } finally {
     for (const value of fixtures) fs.rmSync(value.dataRoot, { recursive: true, force: true });
   }

@@ -1875,10 +1875,17 @@ class PrivateAgentRuntime {
     await this.refreshCompletionArtifacts([...this.artifactTargets.map(row => row.path),
       ...(this.workLedger.changes || []).flatMap(row => row.changedPaths || [])]);
     const { observations, changedPaths, checks } = this.completionObservations(finalText);
+    const verificationEnabled = verificationPlanSnapshot(this.workLedger, contract, this.executionTracker).required;
+    // Keep the stored user contract intact. Unregistered checks do not enter
+    // the verification routine or turn completed implementation into a retry.
+    const reviewContract = { ...contract, requirements: verificationEnabled ? contract.requirements || []
+      : (contract.requirements || []).filter(row => row.kind !== 'check') };
     let review: any = { status: 'unavailable', reason: 'completion_contract_unavailable' };
-    if (contract.status === 'reviewed') {
+    if (contract.status === 'reviewed' && !reviewContract.requirements.length) {
+      review = { status: 'reviewed', requirements: [], claims: [], unmetUserRequests: [], skipped: 'no_registered_verification_plan' };
+    } else if (contract.status === 'reviewed') {
       const taskPlan = this.todoStore.list();
-      const input = { contract: { requirements: contract.requirements, documentReview: contract.documentReview },
+      const input = { contract: { requirements: reviewContract.requirements, documentReview: contract.documentReview }, verificationEnabled,
         taskPlan: contract.documentReview?.mode === 'enrich'
           ? taskPlan.map(({ id, parentId, content, status, requirementIds, dependsOn, acceptanceCriteria, targetPaths, nextAction }) =>
             ({ id, parentId, content, status, requirementIds, dependsOn, acceptanceCriteria, targetPaths, nextAction })) : taskPlan,
@@ -1905,7 +1912,7 @@ class PrivateAgentRuntime {
       if (resultDigest('completion-review', current) !== key) review = { status: 'unavailable', reason: 'evidence_changed_during_review' };
     }
     this.emit({ type: 'completion_review', step, output: review });
-    const assessment = review.status === 'reviewed' ? evaluateCompletion(contract, review, observations) : null;
+    const assessment = review.status === 'reviewed' ? evaluateCompletion(reviewContract, review, observations, { verificationEnabled }) : null;
     const verificationPlan = this.emitVerificationPlan();
     if (assessment && verificationPlan.required && verificationPlan.status !== 'passed' && assessment.status !== 'blocked') {
       assessment.status = verificationPlan.status === 'blocked' ? 'blocked' : 'incomplete';
@@ -1934,20 +1941,18 @@ class PrivateAgentRuntime {
     const currentChecks = checks.filter((row) => (!row.stale || row.exitCode !== 0) && row.completed
       && (isRecordedVerificationCheck(row) || reviewedChecks.some((item) => item.callId === row.callId && item.command === row.command))
       && (this.executionTracker.checkCurrent(row) || row.exitCode !== 0));
-    const verified = assessment?.status === 'complete' && (verificationPlan.required ? verificationPlan.status === 'passed'
-      : reviewedChecks.some((row) => row.current && row.completed && row.exitCode === 0))
+    const verified = assessment?.status === 'complete' && verificationEnabled && verificationPlan.status === 'passed'
       && !currentChecks.some((row) => row.exitCode !== 0);
     this.completionEvidence = {
       status: !assessment ? 'unverified' : assessment.status === 'blocked' ? 'blocked' : assessment.status !== 'complete' ? 'incomplete'
         : changedPaths.length ? (verified ? 'implemented' : 'implemented_unverified')
-          : assessment.requirements.some((row) => row.status === 'already_satisfied') ? 'already_satisfied' : 'inspected',
+          : verified && assessment.requirements.some((row) => row.status === 'already_satisfied') ? 'already_satisfied' : 'inspected',
       taskStatus: assessment?.status || 'unverified',
-      verificationStatus: currentChecks.some(row => row.exitCode !== 0) ? 'failed'
-        : verificationPlan.required ? verificationPlan.status === 'passed' ? 'passed'
-        : verificationPlan.status === 'pending' ? verificationPlan.items.some(row => row.latest) ? 'pending' : 'not_run' : verificationPlan.status
-        : currentChecks.length ? 'passed' : checks.some(isRecordedVerificationCheck) ? 'stale' : 'not_run',
+      verificationStatus: !verificationEnabled ? 'not_run' : currentChecks.some(row => row.exitCode !== 0) ? 'failed'
+        : verificationPlan.status === 'pending' ? verificationPlan.items.some(row => row.latest) ? 'pending' : 'not_run' : verificationPlan.status,
       workspaceRevision: this.executionTracker.revision, changedPaths, checks: currentChecks,
       fileDigests: this.executionTracker.snapshot(), verified, assessment, review, verificationPlan,
+      ...(!verificationEnabled ? { skippedVerificationRequirementIds: (contract.requirements || []).filter(row => row.kind === 'check').map(row => row.id) } : {}),
       ...(documentReview ? { documentReview: { ...documentReview, state: undefined } } : {})
     };
     if (documentReview?.status === 'fail') {

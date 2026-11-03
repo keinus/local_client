@@ -100,12 +100,12 @@ function evidenceSupports(kind, evidenceIds, observations, requirement: any = {}
   });
 }
 
-function evaluateCompletion(contract, review, observations) {
+function evaluateCompletion(contract, review, observations, options: any = {}) {
   const requirements = contract.requirements.map((requirement) => {
     const row = review.requirements.find((item) => item.id === requirement.id);
     const supported = row.status === 'already_satisfied'
       ? requirement.kind === 'change' && evidenceSupports('source', row.evidenceIds, observations.filter((item) => item.kind !== 'source' || item.current === true), requirement)
-        && evidenceSupports('check', row.evidenceIds, observations)
+        && (options.verificationEnabled === false || evidenceSupports('check', row.evidenceIds, observations))
       : row.status !== 'satisfied' || evidenceSupports(requirement.kind, row.evidenceIds, observations, requirement);
     return { ...requirement, ...row, status: supported ? row.status : 'missing',
       reason: supported ? row.reason : 'The cited runtime evidence does not establish this requirement. '
@@ -114,7 +114,7 @@ function evaluateCompletion(contract, review, observations) {
   const unsupportedClaims = review.claims.filter((claim) => !evidenceSupports(claim.kind, claim.evidenceIds, observations, claim));
   // A successful unrelated command cannot erase an observed failed verification.
   // Execution/report-only tasks are allowed to finish by reporting that failure.
-  const requiresPassingWork = contract.requirements.some(row => ['change', 'check'].includes(row.kind));
+  const requiresPassingWork = options.verificationEnabled !== false && contract.requirements.some(row => ['change', 'check'].includes(row.kind));
   const citedCheckIds = new Set([...review.requirements.filter(row => contract.requirements.some(requirement => requirement.id === row.id && requirement.kind === 'check')),
     ...review.claims.filter(row => row.kind === 'check')].flatMap(row => row.evidenceIds));
   const failedChecks = requiresPassingWork ? observations.filter(row => row.kind === 'execution'

@@ -101,6 +101,7 @@ async function main() {
     const gate = await completionFixture(['change', { kind: 'check', checkKind: 'link' }], {
       files: { 'api.cpp': 'int old_name() { return 0; }', 'main.cpp': 'int requested(); int main() { return requested(); }' }
     });
+    require('./fixtures/verification-plan').registerFixtureCheck(gate.runtime, compiler, '.', ['api.cpp', 'main.cpp', '-o', 'app.exe']);
     await gate.run('write_file', { path: 'api.cpp', content: 'int other_name() { return 0; }' });
     await gate.run('terminal', { command: compiler, args: ['-fsyntax-only', 'api.cpp', 'main.cpp'] });
     assert.equal((await gate.assess('Build completed.')).taskStatus, 'incomplete', 'production gate must reject compile-only link evidence');

@@ -102,16 +102,14 @@ function verificationPlanSnapshot(ledger, contract, tracker) {
     return { ...plan.definition, status: !latest ? 'pending' : stale ? 'stale' : latest.status,
       latest, attempts: plan.attempts, needsDiagnosis: undiagnosed.map(row => row.callId), blocked: repeats?.length >= 3 };
   });
+  if (!items.length) return { required: false, items: [], unplannedFailures: [], missingRequirementIds: [], missingRequirements: [],
+    status: 'not_run', reason: 'no_registered_verification_plan' };
   const missing = requirements.filter(row => !items.some(item => item.requirementIds.includes(row.id))).map(row => row.id);
   const unplannedFailures = checks.filter(check => check.completed && check.exitCode !== 0
     && verificationCommandInfo(check.command).accepted && !items.some(item => item.command === check.command && cwdKey(item.cwd) === cwdKey(check.cwd)))
     .map(check => ({ command: check.command, cwd: check.cwd, exitCode: check.exitCode, diagnostics: check.diagnostics || [] }));
-  const codeChanged = (ledger.changes || []).some(row => tracker.netChangedPaths(row.changedPaths || []).some(file =>
-    /\.(?:[cm]?[jt]sx?|py|go|rs|cs|java|kt|swift|vue|svelte|c|cc|cpp|cxx|h|hh|hpp|hxx)$|(?:^|\/)package\.json$/i.test(file)));
-  const required = requirements.length > 0 || items.length > 0 || codeChanged
-    && (contract?.requirements || []).some(row => ['change', 'artifact'].includes(row.kind));
-  return { required, items, unplannedFailures, missingRequirementIds: missing, missingRequirements: requirements.filter(row => missing.includes(row.id)),
-    status: items.some(row => row.blocked) ? 'blocked' : unplannedFailures.length ? 'failed' : missing.length || !items.length ? 'pending'
+  return { required: true, items, unplannedFailures, missingRequirementIds: missing, missingRequirements: requirements.filter(row => missing.includes(row.id)),
+    status: items.some(row => row.blocked) ? 'blocked' : unplannedFailures.length ? 'failed' : missing.length ? 'pending'
       : items.some(row => row.status === 'failed') ? 'failed' : items.some(row => row.status === 'stale') ? 'stale'
         : items.every(row => row.status === 'passed' && !row.needsDiagnosis.length) ? 'passed' : 'pending' };
 }

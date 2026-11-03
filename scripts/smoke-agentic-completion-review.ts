@@ -251,7 +251,9 @@ async function main() {
   const change = await fixture(['change', 'check'], satisfy);
   assert((await change.runtime.completionRecoveryInstructions(1, 'Implemented.', 0)).workRecovery);
   await change.run('write_file', { path: 'value.cjs', content: 'module.exports = 2;\n' });
-  assert((await change.runtime.completionRecoveryInstructions(2, 'Implemented.', 1)).workRecovery);
+  assert(!(await change.runtime.completionRecoveryInstructions(2, 'Implemented.', 1)).workRecovery);
+  assert.equal(change.runtime.completionEvidence.verificationStatus, 'not_run');
+  assert.equal(change.runtime.completionEvidence.verified, false);
   await change.run('terminal', { command: 'node test.cjs' });
   assert(!(await change.runtime.completionRecoveryInstructions(3, 'Implemented and checked.', 2)).workRecovery);
   assert.equal(change.runtime.completionEvidence.verified, true);
@@ -271,6 +273,7 @@ async function main() {
   assert.equal(invalidIds.runtime.completionEvidence.taskStatus, 'unverified');
   assert.equal(invalidIds.runtime.completionEvidence.review.reason, 'invalid_review_evidence_ids');
   const blocked = await fixture(['check'], (input) => ({ requirements: input.contract.requirements.map((row) => ({ id: row.id, status: 'blocked', evidenceIds: [], reason: 'The user must supply the missing environment.' })), claims: [] }));
+  require('./fixtures/verification-plan').registerFixtureCheck(blocked.runtime, 'node test.cjs');
   assert(!(await blocked.runtime.completionRecoveryInstructions(1, 'Cannot verify without the required environment.', 0)).workRecovery);
   assert.equal(blocked.runtime.completionEvidence.taskStatus, 'blocked');
 
