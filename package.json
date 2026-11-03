@@ -1,6 +1,6 @@
 {
   "name": "personal-archive-desktop",
-  "version": "0.7.9",
+  "version": "0.7.10",
   "private": true,
   "description": "Private Archive desktop app for local private knowledge and cited RAG",
   "main": "build/main.js",
@@ -43,6 +43,7 @@
     "smoke:agentic:execution-evidence": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-execution-evidence.js",
     "smoke:agentic:completion-evidence": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-completion-evidence.js",
     "smoke:agentic:completion-review": "npm run build:node && npm run build:renderer && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-completion-review.js",
+    "smoke:agentic:verification-plan": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-verification-plan.js",
     "smoke:agentic:completion-integrity": "npm run build:node && npm run build:renderer && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-completion-integrity.js",
     "smoke:agentic:completion-context": "npm run build:node && npm run build:renderer && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-completion-context.js",
     "smoke:agentic:review-paging": "npm run build:node && node build/scripts/smoke-agentic-review-paging.js",

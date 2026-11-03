@@ -187,7 +187,10 @@ async function main() {
     runtime.registry = createAgenticToolRegistry(options);
     runtime.messages = [{ role: 'user', content: task }];
     await runtime.prepareCompletionContract();
-    const run = (name, args) => runtime.executeToolCalls([{ id: `call-${++sequence}`, name, arguments: args }], sequence, 'native');
+    const run = (name, args) => {
+      if (name === 'terminal') require('./fixtures/verification-plan').registerFixtureCheck(runtime, args.command, args.workdir || '.', args.args);
+      return runtime.executeToolCalls([{ id: `call-${++sequence}`, name, arguments: args }], sequence, 'native');
+    };
     return { runtime, requests, requirements, options, run, root };
   };
   const satisfy = (input) => ({ requirements: input.contract.requirements.map((row) => ({ id: row.id, status: 'satisfied', reason: 'The outcome is supported.',

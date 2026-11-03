@@ -152,21 +152,23 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
   }
 
   function agenticVerificationRows(run) {
-    return agenticRunEventList(run).flatMap((event) => {
-      const type = String(event?.type || event?.event || '').trim().toLowerCase();
-      const input = event?.input && typeof event.input === 'object' ? event.input : {};
-      const output = event?.output && typeof event.output === 'object' ? event.output : {};
-      const command = String(input.command || output.command || event?.command || '').trim();
-      const explicit = type === 'artifact_verification' || type === 'verification';
-      const commandVerification = type === 'tool_result' && /(?:smoke|test|build|lint|typecheck|check)/i.test(command);
-      if (!explicit && !commandVerification) return [];
-      const failed = output.ok === false || ['failed', 'error'].includes(String(event?.status || output.status || '').toLowerCase());
-      return [{
-        title: String(event?.title || output.title || command || '검증 기록').trim(),
-        summary: String(event?.message || output.summary || output.stderr || output.stdout || '').trim(),
-        status: failed ? 'failed' : 'passed'
-      }];
-    });
+    const events = agenticRunEventList(run);
+    const completion = [...events].reverse().find(event => event.type === 'completion_evidence')?.output
+      || run?.completionEvidence || run?.stats?.completionEvidence;
+    const plan = [...events].reverse().find(event => event.type === 'verification_plan')?.output || completion?.verificationPlan;
+    if (Array.isArray(plan?.items)) return [
+      ...plan.items.map(item => ({ ...item, summary: item.needsDiagnosis?.length ? '실패 원인 분석과 다음 조치 기록이 필요합니다.'
+        : item.latest?.reason || '등록된 방법으로 실제 검증을 기다리고 있습니다.',
+        status: item.blocked ? 'blocked' : item.needsDiagnosis?.length && item.status === 'passed' ? 'pending' : item.status })),
+      ...(plan.missingRequirements || []).map(row => ({ id: row.id, title: row.description, status: 'pending',
+        summary: '실행 명령·절차·PASS 조건을 포함한 검증 방안 등록이 필요합니다.' })),
+      ...(plan.unplannedFailures || []).map(check => ({ title: `등록 외 검사: ${check.command}`, command: check.command,
+        cwd: check.cwd, status: 'failed', summary: `종료 코드 ${check.exitCode}\n${(check.diagnostics || []).join('\n')}` }))
+    ];
+    // Older runs retain authoritative execution evidence without guessing from command names.
+    return (completion?.checks || []).map(check => ({ title: check.command, command: check.command, cwd: check.cwd,
+      summary: `종료 코드 ${check.exitCode ?? '미확인'}`, status: !check.completed ? 'pending' : check.stale ? 'stale'
+        : check.exitCode === 0 ? 'passed' : 'failed' }));
   }
 
   function renderAgenticWorkDocument(run) {
@@ -205,12 +207,20 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
   function renderAgenticVerificationView(run) {
     const rows = agenticVerificationRows(run);
     const passed = rows.filter((row) => row.status === 'passed').length;
+    const labels = { pending: '대기', passed: 'PASS', failed: 'FAIL', stale: '재검증 필요', blocked: '진행 불가' };
     return `
       <div class="agentic-verification-view" data-agentic-verification-view>
-        <header><div><p class="eyebrow">EVIDENCE</p><h3>검증 근거</h3></div><span class="pill ${rows.length && passed === rows.length ? 'good' : ''}">${esc(`${passed}/${rows.length} 통과`)}</span></header>
+        <header><div><p class="eyebrow">VERIFICATION PLAN</p><h3>검증 방안과 실행 결과</h3></div><span class="pill ${rows.length && passed === rows.length ? 'good' : ''}">${esc(`${passed}/${rows.length} PASS`)}</span></header>
         ${rows.length ? `<div class="agentic-verification-list">${rows.map((row) => `
-          <article data-agentic-verification-status="${escAttr(row.status)}"><span class="agentic-verification-mark" aria-hidden="true"></span><div><strong>${esc(row.title)}</strong>${row.summary ? `<p>${esc(row.summary)}</p>` : ''}</div><span class="pill ${row.status === 'passed' ? 'good' : 'danger'}">${row.status === 'passed' ? '통과' : '실패'}</span></article>
-        `).join('')}</div>` : '<div class="agentic-verification-empty"><h4>아직 검증 기록이 없습니다</h4><p>테스트·빌드·스모크 명령의 결과가 도착하면 여기에 근거로 표시됩니다.</p></div>'}
+          <article data-agentic-verification-status="${escAttr(row.status)}"><span class="agentic-verification-mark" aria-hidden="true"></span><div><strong>${esc(row.title)}</strong>
+            ${row.procedure ? `<p><b>방법</b> ${esc(row.procedure)}</p>` : ''}
+            ${row.command ? `<p><code>${esc(row.command)}</code><br>작업 폴더: ${esc(row.cwd || '.')}</p>` : ''}
+            ${row.passCriteria ? `<p><b>PASS 조건</b> ${esc(row.passCriteria)} · 종료 코드 0${row.outputIncludes?.length ? ` · 필수 출력: ${esc(row.outputIncludes.join(', '))}` : ''}</p>` : ''}
+            ${row.basis ? `<p><b>선정 근거</b> ${esc(row.basis)}</p>` : ''}
+            ${row.summary ? `<p>${esc(row.summary)}</p>` : ''}
+            ${row.attempts?.length ? `<details><summary>실행·원인 분석 이력 ${formatNumber(row.attempts.length)}회</summary>${row.attempts.map((attempt, index) => `<div class="agentic-verification-attempt"><p>${index + 1}회 · ${esc(labels[attempt.status] || attempt.status)} · ${esc(attempt.reason)}</p>${attempt.output ? `<pre>${esc(attempt.output)}</pre>` : ''}${attempt.diagnosis ? `<p>원인: ${esc(attempt.diagnosis.cause)}<br>다음 조치: ${esc(attempt.diagnosis.nextAction)}</p>` : attempt.status === 'failed' ? '<p>실패 원인 분석이 필요합니다.</p>' : ''}</div>`).join('')}</details>` : ''}
+          </div><span class="pill ${row.status === 'passed' ? 'good' : ['failed', 'blocked'].includes(row.status) ? 'danger' : ''}">${esc(labels[row.status] || '미확인')}</span></article>
+        `).join('')}</div>` : '<div class="agentic-verification-empty"><h4>아직 등록된 검증 방안이 없습니다</h4><p>LLM이 실행 방법과 PASS 조건을 등록하면 여기에서 실제 결과와 원인 분석 이력을 확인할 수 있습니다.</p></div>'}
       </div>
     `;
   }

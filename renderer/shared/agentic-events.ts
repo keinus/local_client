@@ -22,6 +22,7 @@ function agenticMergeableDeltaEvent(event) {
 function agenticAlwaysRetainEvent(event) {
   const type = String(event?.type || event?.event || '').trim();
   return [
+    'verification_plan',
     'tool_result',
     'artifact_created',
     'todo_snapshot',
@@ -244,6 +245,7 @@ function mergeAgenticEventListsPreservingLocal(localEvents, remoteEvents) {
 
 function agenticEventNeedsTranscriptRender(type) {
   return [
+    'verification_plan',
     'completion_evidence',
     'step_start',
     'section_start',

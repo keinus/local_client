@@ -35,6 +35,7 @@ function createExecutionEvidenceTracker(workspace: any = {}) {
   const nativeExecutables = new Map();
   const processObservations = new Map();
   const observations = new WeakMap();
+  const executionStarts = new WeakMap();
   let inputStateCache = null;
   const verificationInputs = (command) => {
     const state = inputStateCache?.state || observeWorkspaceFiles(workspace);
@@ -143,6 +144,7 @@ function createExecutionEvidenceTracker(workspace: any = {}) {
       if (call.arguments?.path && ['read_file', 'write_file', 'patch', 'patch_file'].includes(call.name)) remember(call.arguments.path);
       if (['terminal', 'process', 'delegate_task', 'delegate'].includes(call.name)) for (const file of tracked.keys()) remember(file);
       const before = new Map(tracked);
+      executionStarts.set(before, Date.now());
       if (['terminal', 'process', 'execute_code'].includes(call.name) || (call.name.startsWith('mcp__') && entry.readOnly !== true)) {
         observations.set(before, observeWorkspaceFiles(workspace));
       }
@@ -200,7 +202,8 @@ function createExecutionEvidenceTracker(workspace: any = {}) {
         return current ? (childEvidence.checks || []).map((check) => ({ ...check, workspaceRevision: revision, childSessionId: child.sessionId })) : [];
       });
       if (call.name === 'terminal' && !skipped && value?.background && value.processId) {
-        processes.set(value.processId, { command: String(value.command || call.arguments?.command || ''), cwd: String(value.cwd || call.arguments?.workdir || root), workspaceRevision: revision });
+        processes.set(value.processId, { command: String(value.command || call.arguments?.command || ''), cwd: String(value.cwd || call.arguments?.workdir || root), workspaceRevision: revision,
+          startedAt: executionStarts.get(before) });
         if (afterObservation) processObservations.set(value.processId, afterObservation);
         if (processes.size > 128) {
           const oldest = processes.keys().next().value;
@@ -218,6 +221,7 @@ function createExecutionEvidenceTracker(workspace: any = {}) {
         command: String(value.command || call.arguments?.command || ''),
         cwd: String(value.cwd || call.arguments?.workdir || root),
         exitCode,
+        startedAt: executionStarts.get(before),
         completed: !value.timedOut && !value.aborted && !value.cancelled && !value.signal,
         workspaceRevision: revision
       };

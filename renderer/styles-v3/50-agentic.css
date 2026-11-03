@@ -2817,6 +2817,27 @@
   background: var(--v3-danger);
 }
 
+#view-agentic [data-agentic-verification-status='pending'] .agentic-verification-mark,
+#view-agentic [data-agentic-verification-status='stale'] .agentic-verification-mark,
+#view-agentic [data-agentic-verification-status='blocked'] .agentic-verification-mark {
+  background: var(--v3-text-soft);
+}
+
+#view-agentic .agentic-verification-list code,
+#view-agentic .agentic-verification-list pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+#view-agentic .agentic-verification-list details {
+  margin-top: 8px;
+  color: var(--v3-text-soft);
+  font-size: 11px;
+}
+
+#view-agentic .agentic-verification-list summary { cursor: pointer; }
+#view-agentic .agentic-verification-attempt { border-top: 1px solid var(--v3-line); padding: 8px 0; }
+
 #view-agentic .agentic-verification-list strong {
   color: var(--v3-text);
   font-size: 12px;

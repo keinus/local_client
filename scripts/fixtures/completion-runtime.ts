@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { PrivateAgentRuntime } = require('../../src/agentic/runtime/privateAgentRuntime');
+const { registerFixtureCheck } = require('./verification-plan');
 
 function completionReply(value, calls?) {
   return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant',
@@ -43,7 +44,10 @@ async function completionFixture(kinds, options: any = {}) {
   runtime.messages = [{ role: 'user', content: options.task || 'Perform the explicitly requested outcomes.' }];
   await runtime.prepareCompletionContract();
   let sequence = 0;
-  const run = (name, args) => runtime.executeToolCalls([{ id: `integrity-${++sequence}`, name, arguments: args }], sequence, 'native');
+  const run = (name, args) => {
+    if (options.autoPlan !== false && name === 'terminal') registerFixtureCheck(runtime, args.command, args.workdir || '.', args.args);
+    return runtime.executeToolCalls([{ id: `integrity-${++sequence}`, name, arguments: args }], sequence, 'native');
+  };
   const assess = async (text = 'The requested outcome is complete.') => {
     const recovery = await runtime.completionRecoveryInstructions(sequence, text, sequence);
     return { ...runtime.completionEvidence, recovery: Boolean(recovery.workRecovery || recovery.artifactRecovery) };

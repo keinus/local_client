@@ -10,6 +10,7 @@ const { createTerminalTools } = require('./tools/terminalTool');
 const { createExtensionStubTools } = require('./tools/extensionStubs');
 const { createDelegateTools } = require('./tools/delegateTool');
 const { createTodoTools } = require('./tools/todoTool');
+const { createVerificationPlanTool } = require('./runtime/verificationPlan');
 const { createSkillsTools } = require('./tools/skillsTool');
 const { createClarifyTools } = require('./tools/clarifyTool');
 const { createCodeExecutionTools } = require('./tools/codeExecutionTool');
@@ -198,6 +199,7 @@ function createAgenticToolRegistry(options: any = {}) {
     sourceStore: options.sourceEvidence,
     protectActiveTodos: options.protectActiveTodos === true
   }));
+  Object.assign(tools, createVerificationPlanTool(options.updateVerificationPlan));
   const skillTools = createSkillsTools({
     dataRoot,
     workspaceRoot: isSshWorkspace ? '' : workspaceContext.workspaceRoot || workspaceContext.root || '',

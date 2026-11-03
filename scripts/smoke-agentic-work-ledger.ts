@@ -113,9 +113,9 @@ async function startUpstream() {
       streamToolCall(res, body.model || 'smoke-model', 'call_todo_set', 'todo', {
         action: 'set',
         items: [
-          { id: 'plan', content: 'SW 코드 리뷰 범위와 검증 기준을 정한다', status: 'completed' },
-          { id: 'read', content: 'src/review-target.ts 실제 소스를 읽고 분석한다', status: 'in_progress' },
-          { id: 'write', content: 'workspace 근거 기반 코드 리뷰를 작성한다', status: 'pending' }
+          { id: 'plan', content: 'SW 코드 리뷰 범위와 검증 기준을 정한다', status: 'completed', requirementIds: ['r0', 'r1'], acceptanceCriteria: ['소스 검토와 답변 범위를 정한다'] },
+          { id: 'read', content: 'src/review-target.ts 실제 소스를 읽고 분석한다', status: 'in_progress', requirementIds: ['r0'], acceptanceCriteria: ['실제 소스를 읽어 근거를 확보한다'] },
+          { id: 'write', content: 'workspace 근거 기반 코드 리뷰를 작성한다', status: 'pending', requirementIds: ['r1'], acceptanceCriteria: ['소스에 근거한 리뷰를 답변한다'] }
         ]
       });
       return;

@@ -39,7 +39,7 @@ const TOOLSETS = {
   todo: {
     name: 'todo',
     description: 'Agent-local task planning and state tracking.',
-    tools: ['todo']
+    tools: ['todo', 'verification_plan']
   },
   skills: {
     name: 'skills',
