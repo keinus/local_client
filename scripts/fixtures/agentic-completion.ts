@@ -14,7 +14,8 @@ function completionProtocolReply(body, outcomes: any = [{ kind: 'answer' }], rev
     const evidence = input.observations.filter((item) => item.kind === (row.kind === 'check' ? 'execution' : row.kind)
       && (!row.path || row.path === item.path)
       && (row.kind !== 'artifact' || (item.exists && item.readable)));
-    return { id: row.id, status: evidence.length ? 'satisfied' : 'missing', evidenceIds: evidence.map((item) => item.id), reason: 'Fixture evidence.' };
+    return { id: row.id, status: evidence.length ? 'satisfied' : 'missing', blockingKind: row.kind,
+      evidenceIds: evidence.map((item) => item.id), reason: 'Fixture evidence.' };
   }), claims: [] });
 }
 

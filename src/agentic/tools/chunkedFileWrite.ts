@@ -30,7 +30,7 @@ function pendingFileWriteInstruction(options: any = {}) {
   }
   const pending = [...latest.values()].filter(state => !state.result);
   if (!pending.length) return '';
-  return 'File writes are still staged; do not claim completion. Continue write_file one chunk per response, then commit with final=true: '
+  return 'File writes are still staged; do not claim completion. Continue write_file one chunk per response with path, content, write_id, chunk_index and final. content is required even for final=true. If all intended text is already acknowledged as staged, commit with content="" and final=true at nextChunkIndex; otherwise send the remaining text in content. Retry an unacknowledged final chunk with its exact original content: '
     + JSON.stringify(pending.slice(0, 16).map(state => ({ path: state.path, write_id: state.writeId, nextChunkIndex: state.final ? state.hashes.length - 1 : state.hashes.length })));
 }
 
@@ -124,7 +124,7 @@ function withChunkedFileWrites(tools, options: any = {}) {
         }
         if (!state.final) return { ok: true, path: relativePath, staged: true, committed: false, writeId: input.write_id,
           nextChunkIndex: state.hashes.length, maxChunkChars: policy.maxChars,
-          hint: 'The target file is unchanged. Send the next chunk in a NEW response, keeping write_id; final=true commits the complete file.' };
+          hint: 'The target file is unchanged. Send path, content, write_id, chunk_index and final in a NEW response, keeping path and write_id and using nextChunkIndex as chunk_index. content is required even for final=true; use content="" only if all intended text is already acknowledged as staged. final=true commits the complete file.' };
         const content = state.chunks.join('');
         state.finalHash = digest(Buffer.from(content, 'utf8'));
         const approvalPolicy = options.policy || backend.policy || {};

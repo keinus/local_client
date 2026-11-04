@@ -64,10 +64,10 @@ async function artifactCitationRegressions() {
   const omission = 'The requested exception is absent from the report.';
   const fixture = await completionFixture([{ kind: 'artifact', path: 'report.md' }], { reviewer: input => {
     reviews++;
-    return { requirements: [{ id: 'r0', status: reviews === 1 ? 'satisfied' : 'missing',
+    return { requirements: [{ id: 'r0', status: reviews === 1 ? 'satisfied' : 'missing', blockingKind: 'artifact',
       reason: reviews === 1 ? 'Claimed saved.' : omission,
       evidenceIds: reviews === 1 ? ['answer'] : input.observations.filter(row => row.kind === 'artifact').map(row => row.id) }],
-      claims: [], unmetUserRequests: ['Include the requested exception.'] };
+      claims: [], unmetUserRequests: [{ kind: 'artifact', description: 'Include the requested exception.' }] };
   } });
   await fixture.run('write_file', { path: 'report.md', content: 'Incomplete report.\n' });
   const result = await fixture.assess('The report was saved.');
@@ -134,7 +134,7 @@ async function answerCompletionRegressions() {
       if (body.messages[0].content.startsWith('Define task')) return completionReply({ requirements: [
         { id: 'answer-required', kind: 'answer', description: 'Explain the concept and exception.', sourceField: 'actualUserRequest' }
       ], documentReview: null, tasks: [] });
-      return completionReply({ requirements: [{ id: 'answer-required', status: ++reviews < 3 ? 'missing' : 'satisfied',
+      return completionReply({ requirements: [{ id: 'answer-required', status: ++reviews < 3 ? 'missing' : 'satisfied', blockingKind: 'answer',
         reason: reviews < 3 ? missingReason : 'The explanation includes the exception.', evidenceIds: ['answer']
       }], claims: [] });
     }
@@ -195,7 +195,7 @@ async function main() {
   };
   const satisfy = (input) => ({ requirements: input.contract.requirements.map((row) => ({ id: row.id, status: 'satisfied', reason: 'The outcome is supported.',
     evidenceIds: input.observations.filter((item) => item.kind === (row.kind === 'check' ? 'execution' : row.kind)).map((item) => item.id) })), claims: [] });
-  const missing = (input) => ({ requirements: input.contract.requirements.map((row) => ({ id: row.id, status: 'missing', reason: 'Required evidence is absent.', evidenceIds: [] })), claims: [] });
+  const missing = (input) => ({ requirements: input.contract.requirements.map((row) => ({ id: row.id, status: 'missing', blockingKind: row.kind, reason: 'Required evidence is absent.', evidenceIds: [] })), claims: [] });
 
   // Task text is opaque to the runtime: the same words can lead to different
   // obligations. This tests the contract, not a language-specific phrase list.

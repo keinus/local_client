@@ -348,7 +348,17 @@ function filterValidToolCalls(calls, tools) {
   for (const call of Array.isArray(calls) ? calls : []) {
     const result = validateToolCallAgainstSpecs(call, tools);
     if (result.ok) valid.push(call);
-    else errors.push(result.error);
+    else {
+      errors.push(result.error);
+      if (result.error === 'missing_argument:write_file.content') {
+        const parameters = toolSpecMap(tools).get('write_file')?.parameters;
+        const chunked = parameters?.required?.includes('chunk_index');
+        errors.push('write_file was not executed because arguments.content is missing. Put the actual intended file text in the content string inside the tool arguments, not in assistant commentary or another field. Resubmit the complete call; do not substitute an empty string for missing file text.'
+          + (chunked
+            ? ' Keep path, write_id and the unacknowledged chunk_index unchanged. Include content even for final=true. Only if all intended text has already been acknowledged as staged, send content="" with final=true at the acknowledged nextChunkIndex. Never repeat earlier chunks.'
+            : ' Include both path and content. Use content="" only when the task intentionally requires an empty file.'));
+      }
+    }
   }
   return { valid, errors };
 }

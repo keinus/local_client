@@ -190,7 +190,7 @@ async function main() {
         return reviewer(_url, init);
       }
       const input = JSON.parse(body.messages[1].content);
-      return response({ requirements: [{ id: 'doc', status: verdict === 'missing' ? 'missing' : 'satisfied', reason: 'Artifact observation.', evidenceIds: input.observations.filter(row => row.kind === 'artifact').map(row => row.id) }], claims: [] });
+      return response({ requirements: [{ id: 'doc', status: verdict === 'missing' ? 'missing' : 'satisfied', blockingKind: 'artifact', reason: 'Artifact observation.', evidenceIds: input.observations.filter(row => row.kind === 'artifact').map(row => row.id) }], claims: [] });
     } });
   await gate.buildRegistryAsync(gate.options);
   gate.messages = [{ role: 'user', content: 'Preserve all facts while reorganizing review.md.' }];

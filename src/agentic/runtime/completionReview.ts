@@ -52,15 +52,18 @@ function parseCompletionReview(content, contract) {
   for (const row of value.requirements) {
     if (!ids.delete(row?.id) || !['satisfied', 'already_satisfied', 'missing', 'blocked'].includes(row.status)
       || typeof row.reason !== 'string' || !Array.isArray(row.evidenceIds)
+      || (row.blockingKind != null && !evidenceKinds.includes(row.blockingKind))
       || row.evidenceIds.some((id) => typeof id !== 'string')) return null;
   }
   if (ids.size || value.claims.some((row) => !evidenceKinds.includes(row?.kind)
     || typeof row.description !== 'string' || !Array.isArray(row.evidenceIds)
     || row.evidenceIds.some((id) => typeof id !== 'string'))) return null;
   if (value.unmetUserRequests != null && (!Array.isArray(value.unmetUserRequests)
-    || value.unmetUserRequests.some(row => typeof row !== 'string' || !row.trim()))) return null;
-  return { requirements: value.requirements.map(({ id, status, evidenceIds, reason }) => ({ id, status, evidenceIds, reason })),
-    unmetUserRequests: value.unmetUserRequests || [],
+    || value.unmetUserRequests.some(row => typeof row === 'string' ? !row.trim()
+      : !evidenceKinds.includes(row?.kind) || typeof row.description !== 'string' || !row.description.trim()))) return null;
+  return { requirements: value.requirements.map(({ id, status, evidenceIds, reason, blockingKind }) => ({ id, status, evidenceIds, reason,
+    ...(blockingKind ? { blockingKind } : {}) })),
+    unmetUserRequests: (value.unmetUserRequests || []).map(row => typeof row === 'string' ? row : { kind: row.kind, description: row.description }),
     claims: value.claims.map(({ kind, description, evidenceIds, artifactMode, executionMode, checkKind, constraintMode, path }) => ({ kind, description, evidenceIds,
       ...(artifactMode === 'existing' ? { artifactMode } : {}), ...(executionMode === 'started' ? { executionMode } : {}),
       ...(['no_changes', 'preserve_file'].includes(constraintMode) ? { constraintMode, ...(typeof path === 'string' ? { path } : {}) } : {}),
@@ -113,13 +116,16 @@ function evaluateCompletion(contract, review, observations, options: any = {}) {
         + row.evidenceIds.map(id => observations.find(item => item.id === id)?.guidance).filter(Boolean).join(' ') };
   });
   const unsupportedClaims = review.claims.filter((claim) => !evidenceSupports(claim.kind, claim.evidenceIds, observations, claim));
-  // A successful unrelated command cannot erase an observed failed verification.
-  // Execution/report-only tasks are allowed to finish by reporting that failure.
+  // Only unresolved registered attempts can require verification repairs.
+  // Other failures remain observations for honest reporting and claim review.
   const requiresPassingWork = options.verificationEnabled !== false && contract.requirements.some(row => ['change', 'check'].includes(row.kind));
+  const failedRegisteredCalls = options.verificationPlan && new Set(options.verificationPlan.items
+    .filter(row => row.status === 'failed').map(row => row.latest?.callId));
   const citedCheckIds = new Set([...review.requirements.filter(row => contract.requirements.some(requirement => requirement.id === row.id && requirement.kind === 'check')),
     ...review.claims.filter(row => row.kind === 'check')].flatMap(row => row.evidenceIds));
   const failedChecks = requiresPassingWork ? observations.filter(row => row.kind === 'execution'
     && row.completed && Number.isInteger(row.exitCode) && row.exitCode !== 0
+    && (!failedRegisteredCalls || failedRegisteredCalls.has(row.callId))
     && (citedCheckIds.has(row.id) || isRecordedVerificationCheck({ ...row, kind: row.verificationKind }))) : [];
   if (failedChecks.length) {
     for (const row of requirements.filter(row => ['change', 'check'].includes(row.kind) && ['satisfied', 'already_satisfied'].includes(row.status))) {
@@ -130,9 +136,13 @@ function evaluateCompletion(contract, review, observations, options: any = {}) {
   }
   const missing = requirements.filter((row) => row.status === 'missing');
   const blocked = requirements.some((row) => row.status === 'blocked');
-  const unmetUserRequests = review.unmetUserRequests || [];
+  const unmetUserRequests = (review.unmetUserRequests || [])
+    .filter(row => row.kind !== 'check' || options.verificationEnabled !== false && !options.verificationPlan)
+    .map(row => typeof row === 'string' ? row : row.description);
+  const verificationNotes = options.verificationPlan ? (review.unmetUserRequests || []).filter(row => row.kind === 'check').map(row => row.description) : [];
   return { status: missing.length || unsupportedClaims.length || unmetUserRequests.length ? 'incomplete' : blocked ? 'blocked' : 'complete',
-    requirements, unsupportedClaims, unmetUserRequests, failedChecks: failedChecks.map(row => row.id) };
+    requirements, unsupportedClaims, unmetUserRequests, failedChecks: failedChecks.map(row => row.id),
+    ...(verificationNotes.length ? { verificationNotes } : {}) };
 }
 
 function shareRepeatedReviewTexts(input) {
@@ -334,6 +344,7 @@ async function structuredCompletionRequest(phase, input, options: any = {}) {
     let invalidToolRepairs = 0;
     let invalidEvidenceRepairs = 0;
     let evidenceTypeRepairs = 0;
+    let verificationScopeRepairs = 0;
     let stalledReads = 0;
     let retriedWithoutReasoning = false;
     const checkedRequest = async (params) => {
@@ -524,6 +535,23 @@ async function structuredCompletionRequest(phase, input, options: any = {}) {
         }
         const result = phase === 'contract' ? parseCompletionContract(response.content, input) : parseCompletionReview(response.content, input.contract);
         if (result && phase === 'review' && 'claims' in result) {
+          // An untyped omission can smuggle a skipped check back into the work
+          // loop. Repair the judge's scope once; never infer it from prose or
+          // turn an invalid verdict into another implementation attempt.
+          const verificationSettled = input.verificationEnabled === false || input.verificationPlan?.status === 'passed';
+          if (verificationSettled && (result.requirements.some(row => ['missing', 'blocked'].includes(row.status)
+            && (!row.blockingKind || row.blockingKind === 'check'))
+            || result.unmetUserRequests.some(row => typeof row === 'string'))) {
+            if (verificationScopeRepairs++ >= 1) return { status: 'unavailable', reason: 'invalid_review_verification_scope' };
+            messages.push({ role: 'assistant', content: response.content }, { role: 'user', content: 'VERIFICATION SCOPE CORRECTION: '
+              + (input.verificationEnabled === false ? 'verificationEnabled=false. No executable verification plan is registered. Checks are skipped, not failed or passed. '
+                : 'All registered verification methods have current passing results. Do not reopen completed work for unregistered checks, new PASS criteria, or diagnosis of historical failures already superseded by success. ')
+              + 'For each missing/blocked requirement supply blockingKind (answer|source|execution|change|artifact|check|constraint) identifying the actual unmet outcome. '
+              + 'If its only limitation is a missing plan/test/build/PASS, reassess the non-check requirement using the actual observations; do not mark it missing/blocked for verification alone or relabel that limitation as other work. '
+              + 'Return unmetUserRequests as objects {"kind":"the same outcome kinds","description":"concrete omitted user-requested outcome"}; classify verification-only omissions as check. '
+              + 'Retain genuine work omissions, explicit command-execution requests, restrictions and unsupported success claims. Do not invent success or suppress missing work.' });
+            continue;
+          }
           const ids = new Set((input.observations || []).map(row => row.id));
           const invalid = [...new Set([...result.requirements, ...result.claims].flatMap(row => row.evidenceIds).filter(id => !ids.has(id)))];
           if (invalid.length) {

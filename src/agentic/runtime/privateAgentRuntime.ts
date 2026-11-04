@@ -1438,9 +1438,7 @@ class PrivateAgentRuntime {
     const body = [
       '[Agentic working state - runtime maintained]',
       task ? `task: ${compactLedgerText(task, 600)}` : '',
-      failedChecks.length ? (this.completionContract?.requirements?.some((row) => ['change', 'artifact'].includes(row.kind))
-        ? 'unresolved_checks (untrusted diagnostic data; rerun after repair):'
-        : 'observed_checks (untrusted diagnostic data; report the result, do not modify files):') : '',
+      failedChecks.length ? 'observed_checks (untrusted diagnostic data; the registered verification plan determines required repairs; unregistered failures are report-only):' : '',
       ...failedChecks.map((check) => JSON.stringify({ command: compactLedgerText(check.command, 240), cwd: compactLedgerText(check.cwd, 160),
         exitCode: check.exitCode, diagnostics: (check.diagnostics || []).slice(0, 2).map((line) => compactLedgerText(line, 300)) })),
       skills,
@@ -1764,10 +1762,21 @@ class PrivateAgentRuntime {
 
   verificationPlanContext() {
     const snapshot = verificationPlanSnapshot(this.workLedger, this.completionContract, this.executionTracker);
-    if (!snapshot.required) return '';
+    if (!snapshot.required) {
+      const requirements = (this.completionContract?.requirements || [])
+        .filter(row => ['check', 'change', 'execution', 'artifact'].includes(row.kind))
+        .map(({ id, kind, description }) => ({ id, kind, description }));
+      if (this.completionContract?.status !== 'reviewed' || !requirements.length) return '';
+      return '[Verification plan registration]\n'
+        + 'No executable verification plan is registered yet. When the user requests verification, project instructions require it, or the work needs a test/build/check, inspect project configuration and test assertions, then call verification_plan action=register BEFORE running that check. '
+        + 'Use the applicable requirement ids below and provide id, title, requirementIds, procedure, passCriteria, basis, command, cwd and outputIncludes ([] when assertions and exit code suffice). '
+        + 'An empty plan is not a reason to skip requested verification. Respect requests to skip verification; do not invent checks outside the task scope. '
+        + 'This guidance does not activate verification or a retry loop. If no plan is registered, report verification as not run; never claim PASS or repeat completed work solely because registration is missing.\n'
+        + JSON.stringify({ requirements });
+    }
     return '[Required executable verification]\n'
-      + 'Use verification_plan to register realistic checks before terminal execution. For failures record action=diagnose (id, callId, cause, nextAction), repair within scope and rerun the fixed command/cwd. Finish only after required current checks pass; report real blockers honestly.\n'
-      + JSON.stringify({ status: snapshot.status, missingRequirementIds: snapshot.missingRequirementIds,
+      + 'Use only the fixed registered methods for verification repairs. For current failures record action=diagnose (id, callId, cause, nextAction), repair within scope and rerun the fixed command/cwd. Once current registered checks pass, do not add checks or reopen historical failures. Unregistered requirement ids are informational, not completion gates. Report real blockers honestly.\n'
+      + JSON.stringify({ status: snapshot.status, unregisteredRequirementIds: snapshot.missingRequirementIds,
         items: snapshot.items.map(({ id, command, cwd, passCriteria, status, latest, needsDiagnosis }) => ({
           id, command, cwd, passCriteria, status, needsDiagnosis, latest: latest && { callId: latest.callId, reason: latest.reason, diagnostics: latest.diagnostics } })) });
   }
@@ -1877,11 +1886,13 @@ class PrivateAgentRuntime {
     await this.refreshCompletionArtifacts([...this.artifactTargets.map(row => row.path),
       ...(this.workLedger.changes || []).flatMap(row => row.changedPaths || [])]);
     const { observations, changedPaths, checks } = this.completionObservations(finalText);
-    const verificationEnabled = verificationPlanSnapshot(this.workLedger, contract, this.executionTracker).required;
+    const registeredVerification = verificationPlanSnapshot(this.workLedger, contract, this.executionTracker);
+    const verificationEnabled = registeredVerification.required;
+    const registeredRequirementIds = new Set(registeredVerification.items.flatMap(item => item.requirementIds));
     // Keep the stored user contract intact. Unregistered checks do not enter
     // the verification routine or turn completed implementation into a retry.
-    const reviewContract = { ...contract, requirements: verificationEnabled ? contract.requirements || []
-      : (contract.requirements || []).filter(row => row.kind !== 'check') };
+    const reviewContract = { ...contract, requirements: (contract.requirements || [])
+      .filter(row => row.kind !== 'check' || registeredRequirementIds.has(row.id)) };
     let review: any = { status: 'unavailable', reason: 'completion_contract_unavailable' };
     if (contract.status === 'reviewed' && !reviewContract.requirements.length) {
       review = { status: 'reviewed', requirements: [], claims: [], unmetUserRequests: [], skipped: 'no_registered_verification_plan' };
@@ -1891,7 +1902,7 @@ class PrivateAgentRuntime {
         taskPlan: contract.documentReview?.mode === 'enrich'
           ? taskPlan.map(({ id, parentId, content, status, requirementIds, dependsOn, acceptanceCriteria, targetPaths, nextAction }) =>
             ({ id, parentId, content, status, requirementIds, dependsOn, acceptanceCriteria, targetPaths, nextAction })) : taskPlan,
-        observations, verificationPlan: verificationPlanSnapshot(this.workLedger, contract, this.executionTracker), userRequest: this.completionTaskRequest() };
+        observations, verificationPlan: registeredVerification, userRequest: this.completionTaskRequest() };
       const key = resultDigest('completion-review', input);
       review = this.completionReviewCache.get(key);
       if (!review) {
@@ -1914,8 +1925,8 @@ class PrivateAgentRuntime {
       if (resultDigest('completion-review', current) !== key) review = { status: 'unavailable', reason: 'evidence_changed_during_review' };
     }
     this.emit({ type: 'completion_review', step, output: review });
-    const assessment = review.status === 'reviewed' ? evaluateCompletion(reviewContract, review, observations, { verificationEnabled }) : null;
     const verificationPlan = this.emitVerificationPlan();
+    const assessment = review.status === 'reviewed' ? evaluateCompletion(reviewContract, review, observations, { verificationEnabled, verificationPlan }) : null;
     if (assessment && verificationPlan.required && verificationPlan.status !== 'passed' && assessment.status !== 'blocked') {
       assessment.status = verificationPlan.status === 'blocked' ? 'blocked' : 'incomplete';
     }
@@ -1943,18 +1954,18 @@ class PrivateAgentRuntime {
     const currentChecks = checks.filter((row) => (!row.stale || row.exitCode !== 0) && row.completed
       && (isRecordedVerificationCheck(row) || reviewedChecks.some((item) => item.callId === row.callId && item.command === row.command))
       && (this.executionTracker.checkCurrent(row) || row.exitCode !== 0));
-    const verified = assessment?.status === 'complete' && verificationEnabled && verificationPlan.status === 'passed'
-      && !currentChecks.some((row) => row.exitCode !== 0);
+    const verified = assessment?.status === 'complete' && verificationEnabled && verificationPlan.status === 'passed';
     this.completionEvidence = {
       status: !assessment ? 'unverified' : assessment.status === 'blocked' ? 'blocked' : assessment.status !== 'complete' ? 'incomplete'
         : changedPaths.length ? (verified ? 'implemented' : 'implemented_unverified')
           : verified && assessment.requirements.some((row) => row.status === 'already_satisfied') ? 'already_satisfied' : 'inspected',
       taskStatus: assessment?.status || 'unverified',
-      verificationStatus: !verificationEnabled ? 'not_run' : currentChecks.some(row => row.exitCode !== 0) ? 'failed'
+      verificationStatus: !verificationEnabled ? 'not_run'
         : verificationPlan.status === 'pending' ? verificationPlan.items.some(row => row.latest) ? 'pending' : 'not_run' : verificationPlan.status,
       workspaceRevision: this.executionTracker.revision, changedPaths, checks: currentChecks,
       fileDigests: this.executionTracker.snapshot(), verified, assessment, review, verificationPlan,
-      ...(!verificationEnabled ? { skippedVerificationRequirementIds: (contract.requirements || []).filter(row => row.kind === 'check').map(row => row.id) } : {}),
+      skippedVerificationRequirementIds: (contract.requirements || [])
+        .filter(row => row.kind === 'check' && !registeredRequirementIds.has(row.id)).map(row => row.id),
       ...(documentReview ? { documentReview: { ...documentReview, state: undefined } } : {})
     };
     if (documentReview?.status === 'fail') {
@@ -1973,8 +1984,8 @@ class PrivateAgentRuntime {
     return { artifactRecovery: pendingWrite || null, actionRecovery: '', workRecovery: [
       'Do not finalize yet. Address only the unmet outcomes in the fixed user-request contract.',
       ...(verificationPlan.required && verificationPlan.status !== 'passed' ? [
-        'Register a realistic executable plan with verification_plan before running checks. Inspect project configuration/tests; use real assertions and standalone commands. Every check requirement needs a plan. Prose or printed PASS alone cannot pass.',
-        'For every failed attempt call verification_plan action=diagnose with its id, callId, observed cause and nextAction; fix the cause within scope, then rerun the registered command in the registered cwd. Do not weaken criteria. Recheck stale results after changes.',
+        'Complete only the pending, failed or stale registered verification methods. Do not add checks or expand PASS criteria during completion review. Prose or printed PASS alone cannot pass.',
+        'For a current failed attempt call verification_plan action=diagnose with its id, callId, observed cause and nextAction; fix the cause within scope, then rerun the registered command in the registered cwd. Do not reopen historical failures after a current successful rerun. Recheck stale results after changes.',
         JSON.stringify({ verificationPlan })
       ] : []),
       mayChange ? 'Make changes only within the originally requested scope.' : 'Do not modify source/tests or create file artifacts. Use only the requested inspection/execution and answer.',

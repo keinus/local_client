@@ -392,6 +392,7 @@ function assertWorkspaceModuleBehavior() {
 }
 
 function assertRunWorkspaceViewBehavior(factory) {
+  const format = loadRendererModule(repoRoot, 'renderer/shared/format.ts');
   const api = factory({
     state: {},
     transcript: {
@@ -409,8 +410,8 @@ function assertRunWorkspaceViewBehavior(factory) {
       agenticSegmentTitle: () => '',
       agenticSegmentSummary: () => ''
     },
-    esc: String,
-    escAttr: String,
+    esc: format.esc,
+    escAttr: format.escAttr,
     formatNumber: String
   });
   const run = {
@@ -430,6 +431,60 @@ function assertRunWorkspaceViewBehavior(factory) {
   assert.equal(presentation.activityLabel, '문서 분류 중');
   assert.equal(presentation.todoLabel, '1/3 완료');
   assert.equal(presentation.elapsedLabel, '00:03:18');
+  const contract = { status: 'reviewed', requirements: [
+    { id: 'change', kind: 'change', description: '요청한 기능 구현' },
+    { id: 'report', kind: 'artifact', description: '결과 보고서 저장' },
+    { id: 'check', kind: 'check', description: '동작 검사' }
+  ] };
+  const evidence: any = { taskStatus: 'incomplete', verificationStatus: 'not_run', verified: false,
+    verificationPlan: { required: false, items: [] }, skippedVerificationRequirementIds: ['check'],
+    assessment: { requirements: [
+      { ...contract.requirements[0], status: 'satisfied', reason: '변경 파일 확인', evidenceIds: ['change-1'] },
+      { ...contract.requirements[1], status: 'missing', reason: '<img src=x onerror=alert(1)> 보고서 파일 없음', evidenceIds: [] }
+    ], unsupportedClaims: [{ kind: 'check', description: '근거 없는 통과 주장', evidenceIds: [] }],
+    unmetUserRequests: ['요청한 사용법 누락'] } };
+  const reviewedRun: any = { events: [{ type: 'completion_contract', output: contract },
+    { type: 'completion_evidence', step: 3, output: evidence }] };
+  const evaluationHtml = api.renderAgenticVerificationView(reviewedRun);
+  assert.match(evaluationHtml, /종료 평가/, 'verification tab must include the task completion evaluation even without a plan');
+  for (const text of ['요청한 기능 구현', '결과 보고서 저장', '변경 파일 확인', '보고서 파일 없음',
+    '근거 없는 통과 주장', '요청한 사용법 누락', '동작 검사', '미실행', 'change-1']) assert(evaluationHtml.includes(text), text);
+  assert(!evaluationHtml.includes('<img'), 'review reasons must be escaped');
+  assert.match(evaluationHtml, /data-agentic-completion-status="incomplete"/);
+  assert.equal(api.agenticVerificationRows(reviewedRun).length, 0, 'task criteria must not be counted as executable PASS results');
+  assert.match(api.renderAgenticVerificationView({ events: [reviewedRun.events[0]] }), /결과 보고서 저장/,
+    'completion criteria must be visible before evaluation');
+  assert.match(api.renderAgenticVerificationView({ stats: { completionEvidence: evidence } }), /보고서 파일 없음/,
+    'persisted history without events must retain the evaluation');
+  assert.match(api.renderAgenticVerificationView({ status: 'completed', events: [reviewedRun.events[0]],
+    stats: { completionEvidence: evidence } }), /보고서 파일 없음/, 'a retained contract must not hide the final persisted evaluation');
+  const evidenceBeforeRender = JSON.stringify(evidence);
+  api.renderAgenticVerificationView({ completionEvidence: evidence });
+  assert.equal(JSON.stringify(evidence), evidenceBeforeRender, 'rendering must not mutate saved evaluation evidence');
+  reviewedRun.events.push({ type: 'completion_review', output: { status: 'started' } });
+  assert.match(api.renderAgenticVerificationView(reviewedRun), /평가 중/);
+  const complete = { ...evidence, taskStatus: 'complete', assessment: { requirements: evidence.assessment.requirements
+    .map(row => ({ ...row, status: 'satisfied', reason: '요구사항 충족' })), unsupportedClaims: [], unmetUserRequests: [] } };
+  reviewedRun.events.push({ type: 'completion_evidence', step: 5, output: complete });
+  const historyHtml = api.renderAgenticVerificationView(reviewedRun);
+  assert.match(historyHtml, /data-agentic-completion-status="complete"/);
+  assert.match(historyHtml, /이전 종료 평가 1회/);
+  assert(historyHtml.indexOf('요구사항 충족') < historyHtml.indexOf('보고서 파일 없음'), 'current evaluation precedes earlier failure details');
+  assert.match(api.renderAgenticVerificationView({ completionEvidence: { taskStatus: 'unverified', review: {
+    status: 'unavailable', reason: 'review_request_failed' } } }), /review_request_failed/);
+  assert.match(api.renderAgenticVerificationView({ completionEvidence: { taskStatus: 'incomplete', documentReview: {
+    status: 'fail', issues: ['원문 조건 누락'] } } }), /원문 조건 누락/);
+  assert.match(api.renderAgenticVerificationView({ completionEvidence: { taskStatus: 'incomplete', verificationPlan: {
+    items: [], unplannedFailures: [{ command: 'npm test', cwd: '.', exitCode: 1 }] } } }), /등록 외 검사: npm test/);
+  const scopedHtml = api.renderAgenticVerificationView({ completionEvidence: { taskStatus: 'complete', verificationStatus: 'passed',
+    assessment: { verificationNotes: ['추가 부하 검사 제안'] }, verificationPlan: {
+      items: [{ id: 'passed', title: '등록 검사', status: 'passed', needsDiagnosis: ['historical-failure'], latest: { reason: '현재 코드에서 통과' } }],
+      missingRequirements: [{ id: 'optional', description: '미등록 검사' }],
+      unplannedFailures: [{ command: 'npm test', cwd: '.', exitCode: 1 }]
+    } } });
+  assert(scopedHtml.includes('1/1 PASS') && !scopedHtml.includes('1/3 PASS'), 'informational checks must not dilute the registered PASS count');
+  assert(scopedHtml.includes('추가 부하 검사 제안') && scopedHtml.includes('종료 판정에서 제외'));
+  assert(!scopedHtml.includes('실패 원인 분석과 다음 조치 기록이 필요합니다.'), 'a current PASS must not be downgraded for an old missing diagnosis');
   assert.deepStrictEqual(
     plainObject(api.agenticApprovalPresentation({
       operation: 'terminal', arguments: { command: 'npm.cmd test' }, cwd: 'D:\\study\\local_client'
@@ -615,6 +670,12 @@ async function assertControllerBehavior(createAgenticRunController) {
   });
   assert.equal(structuredPatchCount, 1, 'context compression should patch its structured group once');
   assert.equal(scheduleCount, 1, 'a successful structured group patch should not schedule a transcript render');
+  for (const [index, type] of ['completion_contract', 'completion_review', 'completion_evidence', 'verification_plan'].entries()) {
+    const before = renderCount;
+    controller.handleRunEvent({ runId: 'run-evaluation', workspaceId: 'workspace-1', threadId: 'thread-evaluation', sequence: index + 1,
+      event: { type, output: { status: 'reviewed' } } });
+    assert.equal(renderCount, before + 1, `${type} must refresh the verification tab immediately`);
+  }
   controller.handleRunEvent({
     runId: 'run-race', workspaceId: 'workspace-1', threadId: 'thread-race', sequence: 1,
     event: { type: 'run_start', message: 'race' }

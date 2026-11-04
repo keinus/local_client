@@ -119,7 +119,7 @@ async function main() {
     assert.equal(mismatch.executionEvidence.verification.accepted, true);
     assert(mismatch.executionEvidence.verification.diagnostics.length, 'real compiler errors must survive as evidence');
     assert.match(runtime.actionFinalizationRecoveryInstruction('수정 완료했습니다.'), /Observed diagnostic data/);
-    assert.match(runtime.formatWorkStateForInjection(), /unresolved_checks/);
+    assert.match(runtime.formatWorkStateForInjection(), /observed_checks.*unregistered failures are report-only/);
     await write(broken.replace('total()', 'total() const'));
     assert.equal((await compile()).ok, true, 'free-function name mismatch can pass syntax-only checks');
     assert(runtime.actionFinalizationRecoveryInstruction('수정 완료했습니다.'), 'syntax success cannot prove declarations link');

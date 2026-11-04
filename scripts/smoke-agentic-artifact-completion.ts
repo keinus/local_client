@@ -160,7 +160,7 @@ async function startArtifactUpstream(mode) {
     const completionReply = require('./fixtures/agentic-completion').completionProtocolReply(body, [{ kind: 'artifact', path: 'explain.md' }], (input) => {
       const artifact = input.observations.find((row) => row.kind === 'artifact' && row.path === 'explain.md' && row.exists && row.readable);
       const blocked = input.observations.some((row) => row.kind === 'blocker') && input.observations[0].text === '파일 작성은 승인 대기 중입니다.';
-      return { requirements: [{ id: 'r0', status: artifact ? 'satisfied' : blocked ? 'blocked' : 'missing',
+      return { requirements: [{ id: 'r0', status: artifact ? 'satisfied' : blocked ? 'blocked' : 'missing', blockingKind: 'artifact',
         evidenceIds: artifact ? [artifact.id] : [], reason: 'Requested artifact evidence.' }], claims: [] };
     });
     if (completionReply) {

@@ -65,6 +65,18 @@ async function main() {
   assert.equal(fs.readFileSync(file, 'utf8'), first.content + last.content);
   assert.equal((await execute(last)).duplicate, true);
   assert.equal(pendingFileWriteInstruction(options), '');
+  const commitOnlyPath = path.join(workspaceRoot, 'commit-only.txt');
+  fs.writeFileSync(commitOnlyPath, 'previous content');
+  const stagedOnly = await execute(chunk('complete staged content', 0, false, 'commit-only', 'commit-only.txt'));
+  const commitOnly = chunk('', stagedOnly.nextChunkIndex, true, 'commit-only', 'commit-only.txt');
+  const missingContent = { ...commitOnly };
+  delete missingContent.content;
+  await assert.rejects(execute(missingContent), /missing_argument:write_file.content/);
+  assert.equal(fs.readFileSync(commitOnlyPath, 'utf8'), 'previous content', 'missing content must not commit or erase the target');
+  assert(pendingFileWriteInstruction(options).includes('content'), 'pending-write guidance must require content even for final=true');
+  assert(stagedOnly.hint.includes('content'), 'chunk receipt must explain the content argument for finalization');
+  assert.equal((await execute(commitOnly)).committed, true);
+  assert.equal(fs.readFileSync(commitOnlyPath, 'utf8'), 'complete staged content', 'an explicit empty final chunk must preserve all staged bytes');
   const { PrivateAgentRuntime } = require('../src/agentic/runtime/privateAgentRuntime');
   const beforeRestart = new PrivateAgentRuntime({ ...options, runId: 'initial-run' });
   beforeRestart.todoStore.set([{ id: 'resume-write', content: 'Finish the document.', status: 'in_progress' }]);
@@ -184,6 +196,24 @@ async function main() {
       } });
     assert.equal(out.toolCalls.length, 1, `${strategy}: ${JSON.stringify(out.invalidToolCallErrors)}`);
     assert.equal(out.toolCalls[0].arguments.content, 'small');
+    for (const chunking of [false, true]) {
+      const rejected = await requestToolChat({ ...request, runtime: { ...runtime, model, fileWriteChunkingEnabled: chunking },
+        tools: [chunking ? spec : plain.write_file.spec], sessionId: `missing-content-${strategy}-${chunking}`, strategy,
+        fetchImpl: async () => {
+          const args = chunking ? missingContent : { path: 'commit-only.txt' };
+          if (strategy === 'native') return completion(args);
+          const content = strategy === 'json_fallback' ? JSON.stringify({ tool: 'write_file', arguments: args })
+            : `<tool_call>\n${JSON.stringify({ name: 'write_file', arguments: args })}\n</tool_call>`;
+          return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }] }),
+            { headers: { 'Content-Type': 'application/json' } });
+        } });
+      assert.equal(rejected.toolCalls.length, 0, 'missing file content must never be filled in automatically');
+      assert(rejected.invalidToolCallErrors.includes('missing_argument:write_file.content'));
+      const guidance = rejected.invalidToolCallErrors.join('\n');
+      assert(guidance.includes('arguments.content'), `${strategy}: recovery must explain where the actual file text belongs`);
+      if (chunking) assert(guidance.includes('chunk_index') && guidance.includes('acknowledged'), 'chunk recovery must preserve write identity and acknowledged content');
+      else assert(!guidance.includes('chunk_index'), 'ordinary writes must not be told to invent chunk arguments');
+    }
   }
   let rejectedBatchRequests = 0;
   const batched = await requestToolChat({ ...request, sessionId: 'batch', fetchImpl: async () => {
@@ -255,6 +285,11 @@ async function main() {
       if (runtimeCalls === 1) return completion(chunk('first', 0, false, 'runtime-write', 'runtime.txt'));
       if (runtimeCalls === 3) {
         assert(body.messages.some(message => String(message.content).includes('still staged')), 'premature final must request the remaining chunk');
+        return completion({ path: 'runtime.txt', write_id: 'runtime-write', chunk_index: 1, final: true });
+      }
+      if (runtimeCalls === 4) {
+        assert(body.messages.some(message => String(message.content).includes('arguments.content')), 'runtime must forward missing-content repair guidance to the model');
+        assert.equal(fs.existsSync(path.join(workspaceRoot, 'runtime.txt')), false, 'rejected final chunk must not commit the staged write');
         return completion(chunk('last', 1, true, 'runtime-write', 'runtime.txt'));
       }
       return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'runtime.txt 생성 완료.' }, finish_reason: 'stop' }] }),
@@ -262,7 +297,7 @@ async function main() {
     } });
   const runtimeResult = await fullRuntime.runConversation();
   assert.equal(runtimeResult.finishReason, 'stop');
-  assert.equal(runtimeCalls, 4);
+  assert.equal(runtimeCalls, 5);
   assert.equal(fs.readFileSync(path.join(workspaceRoot, 'runtime.txt'), 'utf8'), 'firstlast');
   // More than 1 MiB of file data across ordered calls. Pressure cleanup must keep
   // the session/staging identity and final file bytes intact through a restart.

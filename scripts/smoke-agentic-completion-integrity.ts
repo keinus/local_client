@@ -225,7 +225,7 @@ async function main() {
       reviewer: input => {
         const change = input.observations.find(row => row.kind === 'change' && row.path === 'value.cjs');
         const preserved = change?.afterText?.includes('exports.legacy = 1;');
-        return { requirements: [{ id: 'r0', status: preserved ? 'satisfied' : 'missing', evidenceIds: change ? [change.id] : [], reason: 'Compared the actual source.' }],
+        return { requirements: [{ id: 'r0', status: preserved ? 'satisfied' : 'missing', blockingKind: 'constraint', evidenceIds: change ? [change.id] : [], reason: 'Compared the actual source.' }],
           claims: preserved ? [{ kind: 'constraint', description: 'The legacy export is preserved.', evidenceIds: [change.id] }] : [] };
       }
     });
@@ -300,7 +300,7 @@ async function main() {
   });
   await check('an explicit outcome omitted by the contract still blocks completion', async () => {
     const fixture = await completionFixture(['answer'], { reviewer: () => ({ requirements: [{ id: 'r0', status: 'satisfied', reason: 'Answered.', evidenceIds: ['answer'] }],
-      claims: [], unmetUserRequests: ['The user also requested an invalid-input example.'] }) });
+      claims: [], unmetUserRequests: [{ kind: 'answer', description: 'The user also requested an invalid-input example.' }] }) });
     assert.equal((await fixture.assess()).taskStatus, 'incomplete');
   });
   await check('changes while the judge runs cannot inherit its prior verdict', async () => {

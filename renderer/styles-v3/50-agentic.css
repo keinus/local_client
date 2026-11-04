@@ -2782,7 +2782,8 @@
   white-space: nowrap;
 }
 
-#view-agentic .agentic-verification-view > header {
+#view-agentic .agentic-verification-view > header,
+#view-agentic .agentic-completion-evaluation > header {
   display: flex;
   align-items: end;
   justify-content: space-between;
@@ -2790,6 +2791,18 @@
   border-bottom: 1px solid var(--v3-line-strong);
   padding-bottom: 20px;
 }
+
+#view-agentic .agentic-completion-evaluation { margin-bottom: 24px; }
+#view-agentic .agentic-completion-summary,
+#view-agentic .agentic-completion-document { color: var(--v3-text-soft); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+#view-agentic .agentic-completion-history { margin-bottom: 24px; color: var(--v3-text-soft); }
+#view-agentic .agentic-completion-history summary { cursor: pointer; padding: 8px 0; font-size: 12px; }
+#view-agentic .agentic-completion-history > details { padding-left: 12px; border-left: 2px solid var(--v3-line); }
+#view-agentic [data-agentic-evaluation-status='missing'] .agentic-verification-mark { background: var(--v3-danger); }
+#view-agentic [data-agentic-evaluation-status='blocked'] .agentic-verification-mark,
+#view-agentic [data-agentic-evaluation-status='not_run'] .agentic-verification-mark,
+#view-agentic [data-agentic-evaluation-status='pending'] .agentic-verification-mark { background: var(--v3-text-soft); }
+#view-agentic .agentic-completion-evaluation .agentic-verification-list strong { overflow-wrap: anywhere; }
 
 #view-agentic .agentic-verification-list {
   display: grid;
@@ -2818,6 +2831,7 @@
 }
 
 #view-agentic [data-agentic-verification-status='pending'] .agentic-verification-mark,
+#view-agentic [data-agentic-verification-status='not_run'] .agentic-verification-mark,
 #view-agentic [data-agentic-verification-status='stale'] .agentic-verification-mark,
 #view-agentic [data-agentic-verification-status='blocked'] .agentic-verification-mark {
   background: var(--v3-text-soft);

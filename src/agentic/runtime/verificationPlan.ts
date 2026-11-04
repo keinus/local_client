@@ -95,7 +95,7 @@ function verificationPlanSnapshot(ledger, contract, tracker) {
     const check = latest && checks.find(row => row.callId === latest.callId && row.command === plan.definition.command
       && cwdKey(row.cwd) === cwdKey(plan.definition.cwd));
     const stale = latest?.status === 'passed' && (!check || !tracker.checkCurrent(check));
-    const undiagnosed = plan.attempts.filter(row => row.status === 'failed' && !row.diagnosis);
+    const undiagnosed = latest?.status === 'failed' && !latest.diagnosis ? [latest] : [];
     const repeats = latest?.status === 'failed' ? plan.attempts.slice(-3).filter(row => row.status === 'failed'
       && row.reason === latest.reason && JSON.stringify(row.diagnostics) === JSON.stringify(latest.diagnostics)
       && row.workspaceRevision === latest.workspaceRevision) : [];
@@ -109,9 +109,9 @@ function verificationPlanSnapshot(ledger, contract, tracker) {
     && verificationCommandInfo(check.command).accepted && !items.some(item => item.command === check.command && cwdKey(item.cwd) === cwdKey(check.cwd)))
     .map(check => ({ command: check.command, cwd: check.cwd, exitCode: check.exitCode, diagnostics: check.diagnostics || [] }));
   return { required: true, items, unplannedFailures, missingRequirementIds: missing, missingRequirements: requirements.filter(row => missing.includes(row.id)),
-    status: items.some(row => row.blocked) ? 'blocked' : unplannedFailures.length ? 'failed' : missing.length ? 'pending'
+    status: items.some(row => row.blocked) ? 'blocked'
       : items.some(row => row.status === 'failed') ? 'failed' : items.some(row => row.status === 'stale') ? 'stale'
-        : items.every(row => row.status === 'passed' && !row.needsDiagnosis.length) ? 'passed' : 'pending' };
+        : items.every(row => row.status === 'passed') ? 'passed' : 'pending' };
 }
 
 function createVerificationPlanTool(update) {

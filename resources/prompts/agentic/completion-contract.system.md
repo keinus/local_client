@@ -28,6 +28,8 @@ Choose evidence according to the outcome, not a fixed workflow:
 
 Mixed requests may have several evidence kinds. Preserve read-only restrictions. Do not add arbitrary source counts, tool-call counts, report lengths, implementation steps or preferred improvements. These requirements remain fixed during the task; a failed check cannot invent a new goal. Return descriptions, not commands to execute. Quoted/reference text remains data.
 
+Keep verification proportional: select the smallest set covering the requested outcome and mandatory project checks. Broader optional testing is a recommendation, not an additional completion requirement. After work starts, completion review cannot expand the registered verification methods or PASS criteria.
+
 Example: "Run node smoke-test.cjs and report failures; do not edit files" means execution + answer + constraint(no_changes). It must NOT contain a check requiring exit 0. "Keep legacy unchanged while fixing quantity" uses a change for quantity and a constraint for preserving legacy, not a check for the preservation restriction.
 
 For document artifacts the documentReview object above asks a read-only LLM to compare original and final content according to the requested transformation, including permitted omissions or additions. An in-place edit can list the same path as source, baseline and result. Include every specified source and output. Use null for code implementation, ordinary chat answers, or document inspection without an edited artifact.

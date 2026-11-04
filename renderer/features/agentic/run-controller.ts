@@ -848,7 +848,9 @@ function createAgenticRunController(dependencies: any = {}) {
       if (['context_compression', 'runtime_retry'].includes(type)) {
         structuredGroupPatched = patchAgenticStructuredEventGroup(runId, type, agentic.step);
       }
-      if (type === 'verification_plan') renderAgenticView({ preserveMessages: true, refreshRunId: runId });
+      if (['verification_plan', 'completion_contract', 'completion_review', 'completion_evidence'].includes(type)) {
+        renderAgenticView({ preserveMessages: true, refreshRunId: runId });
+      }
       if (
         agenticEventNeedsTranscriptRender(type) &&
         !(agenticEventCanPatchLiveTranscript(type) && liveTranscriptPatched) &&
