@@ -21,13 +21,13 @@ function emitStepTextDeltas(emit, step, text) {
   }
 }
 
-function emitStreamingModelDelta(emit, step, streamed, delta) {
+function emitStreamingModelDelta(emit, step, streamed, delta, options: any = {}) {
   const attemptId = String(delta?.attemptId || delta?.attempt_id || '').trim();
   const attemptFields = attemptId ? { attemptId } : {};
   const text = String(delta?.delta || delta?.content || delta?.text || '');
   if (text) {
     streamed.text += text;
-    emit({ type: 'text_delta', step, text, ...attemptFields });
+    if (!options.deferText) emit({ type: 'text_delta', step, text, ...attemptFields });
   }
   const reasoning = String(delta?.reasoning || delta?.reasoning_content || '');
   if (reasoning) {

@@ -44,6 +44,7 @@
     "smoke:agentic:execution-evidence": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-execution-evidence.js",
     "smoke:agentic:completion-evidence": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-completion-evidence.js",
     "smoke:agentic:completion-review": "npm run build:node && npm run build:renderer && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-completion-review.js",
+    "smoke:agentic:completion-display": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-completion-display.js",
     "smoke:agentic:verification-plan": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-verification-plan.js",
     "smoke:agentic:completion-integrity": "npm run build:node && npm run build:renderer && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-completion-integrity.js",
     "smoke:agentic:completion-context": "npm run build:node && npm run build:renderer && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-completion-context.js",

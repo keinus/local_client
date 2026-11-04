@@ -80,10 +80,16 @@ async function evaluate(entry, runtime, profile) {
       console.log(JSON.stringify({ case: entry.name, request: number, phase: kind, reused, elapsedMs: Date.now() - started }));
       if (reused) return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: JSON.stringify(reference.contract) }, finish_reason: 'stop' }] }),
         { headers: { 'content-type': 'application/json' } });
+      if (fixture.seededCandidate && kind === 'author' && requests.filter(row => row.phase === 'author').length === 1) {
+        requests.at(-1).seededCandidate = true;
+        return new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: fixture.seededCandidate }, finish_reason: null }] })}\n\n`
+          + `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`,
+        { headers: { 'content-type': 'text/event-stream' } });
+      }
       return fetch(url, init);
     },
     onEvent: event => {
-      if (['text_delta', 'reasoning_delta', 'tool_call_delta'].includes(event.type)) return;
+      if (['reasoning_delta', 'tool_call_delta'].includes(event.type)) return;
       events.push(event);
       fs.appendFileSync(path.join(caseRoot, 'events.jsonl'), JSON.stringify(event) + '\n');
       if (['tool_start', 'recovery', 'completion_evidence', 'document_review', 'error'].includes(event.type)) {
@@ -194,6 +200,21 @@ async function evaluate(entry, runtime, profile) {
       require(evidence?.verificationStatus === 'passed' && evidence?.verified === true, 'requested executable verification did not pass its registered plan');
     }
     require(events.filter(event => event.type === 'final_text').length === 1, 'unexpected final message count');
+    let approved = false;
+    for (const event of events) {
+      if (event.type === 'completion_evidence') approved = event.output?.taskStatus === 'complete';
+      if (['text_delta', 'final_text', 'section_start', 'section_delta'].includes(event.type)) {
+        require(approved, `unapproved output reached the UI: ${event.type}`);
+      }
+    }
+    require(events.filter(event => event.type === 'text_delta').map(event => event.text).join('') === finalText,
+      'visible final text is missing or duplicated');
+    if (fixture.seededCandidate) {
+      require(candidates.length >= 2 && candidates[0].evidence?.taskStatus === 'incomplete', 'seeded premature completion was not rejected');
+      require(!events.some(event => ['text_delta', 'step_text_delta', 'final_text'].includes(event.type)
+        && String(event.text).includes(fixture.seededCandidate)), 'rejected premature completion was displayed');
+      require(requests.some(row => row.phase === 'author' && !row.seededCandidate), 'real-model recovery did not execute');
+    }
   }
   const exchanges = []; let after = 0;
   while (true) {
@@ -203,7 +224,8 @@ async function evaluate(entry, runtime, profile) {
     after = page.nextCursor;
   }
   save(caseRoot, 'exchanges.json', exchanges);
-  const report = { name: entry.name, mode: controlled ? 'controlled-evidence-with-real-reviewer' : followup ? 'restored-session-followup' : 'autonomous',
+  const report = { name: entry.name, mode: fixture.seededCandidate ? 'seeded-candidate-with-real-recovery'
+    : controlled ? 'controlled-evidence-with-real-reviewer' : followup ? 'restored-session-followup' : 'autonomous',
     contractSource: controlled ? `${entry.base}/report.json` : 'live-model', dataRoot, workspaceRoot, sessionId, task,
     passed: !failures.length, failures, error, elapsedMs: Date.now() - started, requests, candidates, contract: agent.completionContract,
     completionEvidence: evidence, finalText, files, documents, recoveries: events.filter(event => event.type === 'recovery').map(event => event.output) };
@@ -222,7 +244,9 @@ async function main() {
   fs.mkdirSync(output, { recursive: true });
   const runtime = { baseUrl, model, token: process.env.COMPLETION_EVAL_TOKEN || '', timeoutMs: 180000, contextWindowTokens: 262144, contextWindowProvider: 'configured' };
   const profile = resolveOpenAiModelProfile(model, { baseUrl, contextWindow: 262144, contextWindowSource: 'provider' });
-  const entries = [...completionLiveCases, { name: 'explain-followup' }, ...controls];
+  const entries = [...completionLiveCases, { name: 'explain-followup' }, ...controls,
+    { ...completionLiveCases.find(row => row.name === 'write-note'), name: 'recover-missing-artifact',
+      seededCandidate: 'PREMATURE_CANDIDATE: note.md 저장을 완료했습니다.' }];
   const selected = process.env.COMPLETION_EVAL_CASES?.split(',').filter(Boolean) || entries.map(row => row.name);
   assert(selected.every(name => entries.some(row => row.name === name)), 'unknown evaluation case');
   save(output, 'environment.json', { baseUrl, model, authorReasoningEffort: 'low', reviewerConfiguration: 'production defaults', at: new Date().toISOString(), selected });

@@ -15,6 +15,7 @@ const {
 } = require('./cdp-smoke-utils');
 const { resolveDataRoot, ensureDataLayout } = require('../src/paths');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
+const { completionProtocolReply } = require('./fixtures/agentic-completion');
 
 const rootDir = path.resolve(__dirname, '..', '..');
 
@@ -29,6 +30,9 @@ function killElectron(child) {
 
 function createFakeUpstreamServer() {
   const requests = [];
+  const state = { reviewWaiting: false };
+  let releaseReview;
+  const reviewGate = new Promise<void>(resolve => { releaseReview = resolve; });
   const server = http.createServer((req, res) => {
     if (req.method === 'GET' && String(req.url || '').includes('/v1/models')) {
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -41,7 +45,7 @@ function createFakeUpstreamServer() {
 
     const chunks = [];
     req.on('data', (chunk) => chunks.push(chunk));
-    req.on('end', () => {
+    req.on('end', async () => {
       if (req.method !== 'POST' || !String(req.url || '').includes('/v1/chat/completions')) {
         res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: { message: 'not found' } }));
@@ -55,6 +59,12 @@ function createFakeUpstreamServer() {
         body = null;
       }
       requests.push(body);
+      const protocolReply = completionProtocolReply(body);
+      if (String(body?.messages?.[0]?.content || '').startsWith('Evaluate a candidate')) {
+        state.reviewWaiting = true;
+        await reviewGate;
+      }
+      const content = protocolReply || 'agentic completion smoke ok';
       const created = Math.floor(Date.now() / 1000);
       const id = `chatcmpl-agentic-completion-${Date.now()}`;
       if (body?.stream === true) {
@@ -64,7 +74,7 @@ function createFakeUpstreamServer() {
           object: 'chat.completion.chunk',
           created,
           model: body?.model || 'gpt-4o-mini',
-          choices: [{ index: 0, delta: { content: 'agentic completion smoke ok' }, finish_reason: null }]
+          choices: [{ index: 0, delta: { content }, finish_reason: null }]
         })}\n\n`);
         res.write(`data: ${JSON.stringify({
           id,
@@ -83,7 +93,7 @@ function createFakeUpstreamServer() {
         object: 'chat.completion',
         created,
         model: body?.model || 'gpt-4o-mini',
-        choices: [{ index: 0, message: { role: 'assistant', content: 'agentic completion smoke ok' }, finish_reason: 'stop' }]
+        choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }]
       }));
     });
   });
@@ -93,7 +103,7 @@ function createFakeUpstreamServer() {
     server.listen(0, '127.0.0.1', () => {
       server.off('error', reject);
       const address = server.address();
-      resolve({ server, requests, baseUrl: `http://127.0.0.1:${address.port}` });
+      resolve({ server, requests, state, releaseReview, baseUrl: `http://127.0.0.1:${address.port}` });
     });
   });
 }
@@ -142,6 +152,7 @@ function buildCompletionExpression() {
           ? { disabled: true, label: button.textContent.trim(), cancelEnabled: Boolean(cancelButton && !cancelButton.disabled) }
           : null;
       });
+      window.__agenticCompletionResult = (async () => {
       const completed = await waitFor('agentic_completed', () => {
         const button = document.getElementById('startAgenticRunBtn');
         const output = document.getElementById('agenticMessages')?.textContent || '';
@@ -165,6 +176,8 @@ function buildCompletionExpression() {
         running,
         completed
       };
+      })();
+      return { running };
     })();
   `;
 }
@@ -210,7 +223,23 @@ async function main() {
     try {
       await client.send('Page.enable');
       await client.send('Runtime.enable');
-      const result: any = await client.evaluate(buildCompletionExpression());
+      await client.evaluate(buildCompletionExpression());
+      const deadline = Date.now() + 45000;
+      while (!fakeUpstream.state.reviewWaiting && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
+      assert(fakeUpstream.state.reviewWaiting, 'completion reviewer should be pending');
+      const pending: any = await client.evaluate(`new Promise(resolve => setTimeout(() => resolve({
+        output: document.getElementById('agenticMessages')?.textContent || '',
+        running: Boolean(document.getElementById('startAgenticRunBtn')?.disabled)
+      }), 500))`);
+      assert(pending.running, 'run should remain active while review is pending');
+      assert(!pending.output.includes('agentic completion smoke ok'), 'unreviewed completion must not appear in the actual UI');
+      const screenshotPath = String(process.env.LOCAL_CLIENT_SMOKE_SCREENSHOT || '').trim();
+      if (screenshotPath) {
+        const screenshot = await client.send('Page.captureScreenshot', { format: 'png' });
+        fs.writeFileSync(screenshotPath.replace(/\.png$/i, '-pending.png'), Buffer.from(screenshot.data, 'base64'));
+      }
+      fakeUpstream.releaseReview();
+      const result: any = await client.evaluate('window.__agenticCompletionResult');
       assert(result?.title === '개인 기록', `unexpected page title: ${JSON.stringify(result)}`);
       assert(String(result?.href || '').includes('/build/renderer/index.html'), `unexpected page URL: ${JSON.stringify(result)}`);
       assert(Number(result?.bodyTextLength || 0) > 100, `renderer should not be blank: ${JSON.stringify(result)}`);
@@ -222,12 +251,11 @@ async function main() {
       assert(result?.completed?.cancelUnavailable === true, `Agentic cancel action should be unavailable after completion: ${JSON.stringify(result)}`);
       assert(fakeUpstream.requests.some((body) => body?.stream === true), 'Agentic smoke should reach the streaming upstream');
 
-      const screenshotPath = String(process.env.LOCAL_CLIENT_SMOKE_SCREENSHOT || '').trim();
       if (screenshotPath) {
         const screenshot = await client.send('Page.captureScreenshot', { format: 'png' });
         fs.writeFileSync(screenshotPath, Buffer.from(screenshot.data, 'base64'));
       }
-      console.log(JSON.stringify({ ok: true, result, upstreamRequests: fakeUpstream.requests.length, screenshotPath }));
+      console.log(JSON.stringify({ ok: true, pending, result, upstreamRequests: fakeUpstream.requests.length, screenshotPath }));
     } finally {
       client.close();
     }
@@ -236,6 +264,7 @@ async function main() {
     if (stderr) console.error(stderr);
     process.exitCode = 1;
   } finally {
+    fakeUpstream.releaseReview();
     killElectron(child);
     await closeServer(fakeUpstream.server);
   }

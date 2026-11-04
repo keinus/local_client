@@ -244,6 +244,11 @@ async function main() {
     );
     const storedLongFormRuns = createAgenticSessionStore(dataRoot).listRuns('agentic-long-form-smoke', 1, { includeEvents: true });
     assert(storedLongFormRuns.length === 1, 'stored long-form run missing');
+    const displayEvents = storedLongFormRuns[0].events;
+    const approvedIndex = displayEvents.findIndex(event => event.type === 'completion_evidence' && event.output?.taskStatus === 'complete');
+    const textIndex = displayEvents.findIndex(event => event.type === 'text_delta');
+    assert(approvedIndex >= 0 && textIndex > approvedIndex, 'long-form body must follow completion approval');
+    assert(!displayEvents.some(event => ['section_start', 'section_delta'].includes(event.type)), 'unreviewed sections must not be displayed');
     const longFormTodoSnapshots = storedLongFormRuns[0].events.filter((event) => event.type === 'todo_snapshot');
     const plannedTodoSnapshot = longFormTodoSnapshots.find((event) => event.output?.todos?.length === 5 && event.output.todos.every((todo) => todo.id.startsWith('plan_section_')));
     const completedTodoSnapshot = [...longFormTodoSnapshots].reverse().find((event) => event.output?.todos?.length === 5 && event.output.todos.every((todo) => todo.status === 'completed'));

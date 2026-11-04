@@ -10,6 +10,7 @@ const { executeToolCalls } = require('../src/agentic/runtime/toolExecutor');
 const { decideApproval, listPendingApprovals } = require('../src/agentic/approvalStore');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 const { initWiki } = require('../src/wikiStore');
+const { completionProtocolReply } = require('./fixtures/agentic-completion');
 
 function assert(condition, message) {
   if (!condition) {
@@ -682,6 +683,12 @@ async function main() {
       agenticConfig: { ...config.agentic, mcp: mcpConfig },
       createMcpClient,
       runtime: { baseUrl: 'http://mcp-search-loop.invalid', model: 'mcp-search-loop-model' },
+      fetchImpl: async (_url, init) => {
+        const content = completionProtocolReply(JSON.parse(init.body));
+        assert(content, 'MCP loop fixture should only receive completion protocol requests');
+        return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }] }),
+          { headers: { 'content-type': 'application/json' } });
+      },
       messages: [{ role: 'user', content: 'Use the MCP echo capability once.' }],
       toolsets: ['private_agent'],
       maxSteps: 4

@@ -632,8 +632,8 @@ async function main() {
       .map((event) => String(event.text || ''))
       .join('');
     assert(nativeStreamOut.finalText === 'private streamed native final', 'native streamed tool final mismatch');
-    assert(nativeLiveStepText === 'I will inspect AGENTS.md.', `native streamed step text missing: ${JSON.stringify(nativeLiveStepText)}`);
-    assert(nativeReplayedStepText === '', `private runtime should not replay streamed step text: ${JSON.stringify(nativeReplayedStepText)}`);
+    assert(nativeLiveStepText === '', `unclassified model text must remain buffered: ${JSON.stringify(nativeLiveStepText)}`);
+    assert(nativeReplayedStepText === 'I will inspect AGENTS.md.', `confirmed tool commentary must appear once: ${JSON.stringify(nativeReplayedStepText)}`);
 
     const reasoningOnlyEvents = [];
     const reasoningOnlyCallStart = upstream.calls.length;

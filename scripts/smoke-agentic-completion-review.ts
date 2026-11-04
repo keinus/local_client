@@ -130,7 +130,8 @@ async function answerCompletionRegressions() {
     const result = await runtime.runConversation();
     assert.equal(authorRequests.length, 1, 'a malformed answer citation must not restart answer generation');
     assert.equal(reviews, 2, 'answer citation repair must be bounded to one attempt');
-    assert.equal(result.finalText, candidate);
+    if (persistent) assert(!result.finalText.includes(candidate), 'unverified completion claims must stay private');
+    else assert.equal(result.finalText, candidate);
     assert(!result.events.some(row => row.type === 'recovery'));
     assert.equal(result.completionEvidence.taskStatus, persistent ? 'unverified' : 'complete');
     assert.equal(result.completionEvidence.verified, false, 'a prose outcome is not a passing execution check');

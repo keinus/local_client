@@ -4,7 +4,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const root = path.resolve(__dirname, '../..');
 const destination = path.resolve(process.env.COMPLETION_SMOKE_OUT || path.join(root, 'output/completion-smoke'));
-const suites = ['completion-evidence', 'completion-review', 'completion-integrity', 'completion-context', 'completion-scope',
+const suites = ['completion-evidence', 'completion-review', 'completion-display', 'completion-integrity', 'completion-context', 'completion-scope',
   'verification-plan', 'execution-evidence', 'review-paging', 'document-baseline', 'document-review', 'document-continuation',
   'document-organization', 'document-generality', 'task-context', 'artifact-completion', 'runtime-loop', 'tool-validation', 'cancel'];
 fs.mkdirSync(destination, { recursive: true });

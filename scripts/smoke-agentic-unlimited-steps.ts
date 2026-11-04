@@ -6,6 +6,7 @@ const { initWiki } = require('../src/wikiStore');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 const { createIterationBudget } = require('../src/agentic/runtime/iterationBudget');
 const { PrivateAgentRuntime } = require('../src/agentic/runtime/privateAgentRuntime');
+const { completionProtocolReply } = require('./fixtures/agentic-completion');
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -36,7 +37,7 @@ function toolCallResponse(index) {
   }), { status: 200, headers: { 'Content-Type': 'application/json' } });
 }
 
-function finalResponse() {
+function finalResponse(content = 'probe.txt contains: step limit probe') {
   return new Response(JSON.stringify({
     id: 'chatcmpl-unlimited-step-final',
     object: 'chat.completion',
@@ -44,7 +45,7 @@ function finalResponse() {
     model: 'gpt-4o-mini',
     choices: [{
       index: 0,
-      message: { role: 'assistant', content: 'probe.txt contains: step limit probe' },
+      message: { role: 'assistant', content },
       finish_reason: 'stop'
     }]
   }), { status: 200, headers: { 'Content-Type': 'application/json' } });
@@ -73,7 +74,8 @@ async function main() {
     },
     fetchImpl: async (_url, init) => {
       const body = JSON.parse(init.body);
-      if (String(body.messages[0]?.content).startsWith('Define task completion requirements')) return finalResponse();
+      const protocol = completionProtocolReply(body);
+      if (protocol) return finalResponse(protocol);
       upstreamCalls += 1;
       return upstreamCalls <= 61 ? toolCallResponse(upstreamCalls) : finalResponse();
     },

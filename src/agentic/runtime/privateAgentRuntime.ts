@@ -5,6 +5,7 @@ const { attachErrorDiagnostics, captureErrorDiagnostics, diagnosticExecutionCont
 const { createExecutionEvidenceTracker, resultDigest } = require('./executionEvidence');
 const { observeWorkspaceFiles } = require('./workspaceObservation');
 const { createCompletionContract, reviewCompletion, evaluateCompletion } = require('./completionReview');
+const { taskStatusForCompletion } = require('../completionStatus');
 const { updateVerificationPlan, recordVerificationAttempt, verificationPlanSnapshot, verificationRetryAllowed, isVerificationRequirement } = require('./verificationPlan');
 const { createSourceEvidenceStore, sourceContextGuidance, activeSourceRanges, mergeRanges } = require('../sourceEvidence');
 const { reviewDocumentChanges } = require('./documentReview');
@@ -1072,8 +1073,9 @@ class PrivateAgentRuntime {
   }
 
   projectLongFormTodoEvent(event: any = {}) {
-    this.emit(event);
     const type = String(event?.type || '');
+    // Section prose is part of the final candidate, not approved output yet.
+    if (!['section_start', 'section_delta'].includes(type)) this.emit(event);
     if (type === 'tool_result') this.recordToolResultForLedger({ name: event.tool, id: event.callId }, event.output, { persist: false });
     const step = Math.max(0, Number(event?.step || 0));
     if (type === 'plan_ready') {
@@ -2014,6 +2016,20 @@ class PrivateAgentRuntime {
       JSON.stringify({ missing, unsupportedClaims: assessment.unsupportedClaims, unmetUserRequests: assessment.unmetUserRequests })
     ].join('\n') };
   }
+  completionDisplayText(finalText) {
+    const status = taskStatusForCompletion(this.completionEvidence);
+    if (status === 'complete') return finalText;
+    const messages = {
+      unverified: '종료 검증을 완료하지 못해 작업 완료를 확인할 수 없습니다.',
+      pending: '종료 검증이 아직 끝나지 않아 작업 완료를 확인할 수 없습니다.',
+      blocked: '진행에 필요한 조건이 충족되지 않아 작업을 완료하지 못했습니다.',
+      incomplete: '종료 검증에서 미완료 항목이 확인되어 작업을 완료하지 못했습니다.'
+    };
+    const reasons = [...new Set<string>((this.completionEvidence?.assessment?.requirements || [])
+      .filter(row => ['missing', 'blocked'].includes(row.status)).map(row => String(row.reason || '').trim()).filter(Boolean))];
+    return [messages[status], ...reasons.slice(0, 3)].join('\n\n');
+  }
+
   emit(event) {
     // Preserve the received tool result before the timeline and context shrink it.
     // The executor records raw results before applying its model-context budget.
@@ -4019,7 +4035,7 @@ class PrivateAgentRuntime {
       onActivity: options.onActivity,
       allowedToolNames: this.toolNames
     });
-    const finalText = String(planned.finalText || '').trim();
+    let finalText = String(planned.finalText || '').trim();
     const step = Math.max(1, planned.sections.length);
     const recovery = await this.completionRecoveryInstructions(step, finalText, this.events.filter((event) => event.type === 'tool_start').length);
     if (recovery.artifactRecovery || recovery.workRecovery) {
@@ -4027,6 +4043,7 @@ class PrivateAgentRuntime {
       this.recoverFinalization('insufficient_work_coverage', recovery.artifactRecovery || recovery.workRecovery, step);
       return null;
     }
+    finalText = this.completionDisplayText(finalText);
     this.pushMessage({ role: 'assistant', content: finalText });
     this.settleRuntimeTaskTodo(step, 'completed', 'Final response completed.');
     emitTextDeltas((event) => this.emit(event), step, finalText);
@@ -4683,7 +4700,7 @@ class PrivateAgentRuntime {
         fetchImpl: options.fetchImpl,
         stream: true,
         onActivity: options.onActivity,
-        onDelta: (delta) => emitStreamingModelDelta((event) => this.emit(event), step, streamed, delta),
+        onDelta: (delta) => emitStreamingModelDelta((event) => this.emit(event), step, streamed, delta, { deferText: true }),
         onAttemptEvent: (attempt) => emitModelStreamAttempt((event) => this.emit(event), step, streamed, attempt)
       }, step);
       finishReason = out.finishReason;
@@ -4778,6 +4795,7 @@ class PrivateAgentRuntime {
           finalText = 'The requested analysis/report could not be verified as complete before the step limit. Remaining work needs a todo update and additional source coverage.';
           finishReason = 'insufficient_work_coverage';
         }
+        finalText = this.completionDisplayText(finalText);
         this.pushMessage({ role: 'assistant', content: finalText, ...responseMessageFields(out) });
         this.settleRuntimeTaskTodo(
           step,
@@ -4786,7 +4804,7 @@ class PrivateAgentRuntime {
             ? `Stopped without verified completion: ${finishReason || 'incomplete'}.`
             : 'Final response completed.'
         );
-        emitUnstreamedTextDeltas((event) => this.emit(event), step, finalText, streamed.text);
+        emitTextDeltas((event) => this.emit(event), step, finalText);
         this.emit({ type: 'final_text', step, text: finalText, finishReason });
         this.emit({ type: 'step_finish', step, finishReason: finishReason || 'stop' });
         this.emit({ type: 'done', step });
@@ -4844,7 +4862,7 @@ class PrivateAgentRuntime {
             ...(qwenReasoning ? { reasoning_content: qwenReasoning, reasoning: qwenReasoning } : {}),
             tool_calls: out.toolCalls.map((call) => call.raw)
           });
-      emitUnstreamedStepTextDeltas((event) => this.emit(event), step, isTextToolReplayMode(out.replayMode) ? '' : out.content, streamed.text);
+      emitUnstreamedStepTextDeltas((event) => this.emit(event), step, isTextToolReplayMode(out.replayMode) ? '' : out.content, '');
       for (const call of out.toolCalls) {
         this.emit({ type: 'tool_start', step, tool: call.name, callId: call.id, input: this.toolEventInput(call) });
       }
@@ -4877,7 +4895,7 @@ class PrivateAgentRuntime {
       fetchImpl: options.fetchImpl,
       stream: true,
       onActivity: options.onActivity,
-      onDelta: (delta) => emitStreamingModelDelta((event) => this.emit(event), maxSteps + 1, streamed, delta),
+      onDelta: (delta) => emitStreamingModelDelta((event) => this.emit(event), maxSteps + 1, streamed, delta, { deferText: true }),
       onAttemptEvent: (attempt) => emitModelStreamAttempt((event) => this.emit(event), maxSteps + 1, streamed, attempt)
     }, maxSteps + 1);
     finalText = String(out.content || '').trim();
@@ -4927,6 +4945,7 @@ class PrivateAgentRuntime {
       finalText = 'The requested analysis/report could not be verified as complete before the step limit. Remaining work needs a todo update and additional source coverage.';
       finishReason = 'insufficient_work_coverage';
     }
+    finalText = this.completionDisplayText(finalText);
     this.pushMessage({ role: 'assistant', content: finalText, ...responseMessageFields(out) });
     this.settleRuntimeTaskTodo(
       maxSteps + 1,
@@ -4935,7 +4954,7 @@ class PrivateAgentRuntime {
         ? `Stopped without verified completion: ${finishReason || 'incomplete'}.`
         : 'Final response completed.'
     );
-    emitUnstreamedTextDeltas((event) => this.emit(event), maxSteps + 1, finalText, streamed.text);
+    emitTextDeltas((event) => this.emit(event), maxSteps + 1, finalText);
     this.emit({ type: 'final_text', step: maxSteps + 1, text: finalText, finishReason });
     this.emit({ type: 'done', step: maxSteps + 1 });
     this.emit({
