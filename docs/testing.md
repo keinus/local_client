@@ -26,10 +26,26 @@ npm.cmd run smoke:all
 | Knowledge | `npm run smoke:wiki-workspace`, `npm run smoke:knowledge-composition-v3`, `npm run smoke:knowledge-product-flow`, `npm run smoke:wiki-kb-zip` |
 | Agentic | `npm run smoke:agentic-runtime-loop`, `npm run smoke:agentic-approval-resume`, `npm run smoke:agentic-rag-parity`, `npm run smoke:agentic-context-policy` |
 | Agentic 긴 문서 | `npm run smoke:agentic-document-continuation`, `npm run smoke:agentic-document-organization` |
+| Agentic 종료 판정 전체 | `npm run smoke:agentic:completion-suite` |
 
 스모크는 실패 시 `SMOKE FAIL:`과 비정상 종료 코드를 남깁니다. 임시 DB·모의 upstream·모의 MCP를 사용하는 검사의 성공은 실제 사용자 DB·실제 LLM·SSH 서버나 배포 설치본의 성공을 대신하지 않습니다.
 
 ## 외부 환경과 실측
+
+`npm run smoke:agentic:completion-suite`는 종료 판정·실행 근거·검사 계획·긴 근거 복구·문서 원본 구분·세션 재개·도구 규격·취소 관련 18개 스모크를 실행합니다. 이 18개는 `smoke:all`에도 모두 포함됩니다. 각 로그와 전체 결과는 `output/completion-smoke`에 저장하며 `COMPLETION_SMOKE_OUT`으로 위치를 바꿀 수 있습니다. 하나라도 실패하면 비정상 종료합니다.
+
+`npm run eval:agentic:completion`은 실제 모델로 22개 종료 사례를 실행합니다. 독립 작업 11개(계산, 제공한 메모 저장, 코드 설명·리뷰, 실패 보고, 수정·검사, 분석 파일, 문서 정리·요약·보강, `/문서정리`), 실제 저장 세션의 후속 설명 1개, 의도적인 미완료·거짓 완료 주장 10개입니다. 음성 사례는 양성 실행에서 실제 모델이 생성한 완료 조건을 고정해 사용하고, 도구 실행과 종료 검토기는 실제 런타임을 통과합니다. 코드와 설명이 모순되는 분석 파일은 실제 오승인 산출물을 재현 자료로 사용합니다. 일반 설명과 실제 파일을 읽었다는 허위 수행 주장도 구분해 대조합니다. 음성 사례를 자율 작업 생성 시험으로 표시하지 않습니다. 산출물의 키워드·파일 보존 검사만으로 의미 정확도를 보증하지 않으므로 저장 본문과 판정 사유도 확인합니다.
+
+```powershell
+$env:COMPLETION_EVAL_URL='http://MODEL_SERVER:PORT'
+$env:COMPLETION_EVAL_MODEL='MODEL_ID'
+$env:COMPLETION_EVAL_OUT='output/completion-live-run'
+npm.cmd run eval:agentic:completion
+```
+
+인증이 필요하면 `COMPLETION_EVAL_TOKEN`을 지정합니다. `COMPLETION_EVAL_CASES`는 쉼표로 구분한 사례 이름이며 후속·음성 사례는 같은 출력 위치의 선행 양성 결과가 필요합니다. 사례당 제한은 `COMPLETION_EVAL_TIMEOUT_MS`(기본 40분)입니다. 작성 모델에는 `reasoning_effort=low`를 사용하고 종료·문서 검토는 제품의 기본 옵션을 사용합니다. 결과에는 실제 요청·응답·파일과 임시 작업공간 경로가 포함됩니다. 새 출력 폴더를 사용하며, 인증 헤더와 토큰은 저장하지 않습니다. 버전업 전에는 모든 사례의 최종 판정과 산출물 검사를 확인합니다.
+
+2026-11-05의 v0.7.13 검증에서는 `qwen3.8-flash-next-unsloth-ud-q4_k_xl`로 정상 작업 12개가 완료되고 의도적인 오류 10개가 미완료로 판정되는 것을 확인했습니다. 저장 본문과 판정 사유도 별도로 대조했습니다. 분석 보고서의 실제 코드 예시 오류는 재검토와 수정 후 완료됐고, 문서 보강·후속 설명·메모 저장은 수정된 경로에서 첫 종료 후보가 통과했습니다. 이전에 잘못 등록된 완료 조건을 재생한 대조 시험에서도 실제 모델이 허용된 파일과 다른 파일의 변경 제한을 구분하도록 교정했습니다. 최종 검토기로 기존 정상 결과 6개도 다시 판정하여 모두 완료를 유지했습니다. 최종 코드의 종료 전용 스모크 18개와 이를 포함한 전체 스모크 223개가 통과했습니다. 종료 메시지 표시 순서 변경은 이 릴리즈의 검증 범위에 포함하지 않습니다.
 
 - Open WebUI와 실제 모델: 실제 RAG/Knowledge 평가와 `eval:agentic:qwen`은 연결 가능한 서버와 해당 스크립트의 환경 변수가 필요합니다. 키·토큰을 로그나 문서에 기록하지 않습니다.
 - 검색 성능: [검색 벤치마크](search-benchmark.md)의 corpus·설치 MCP·모델·실행 환경을 기록하고 다른 부하 작업 없이 순서대로 측정합니다. fixture smoke 통과를 실측 p95나 생성 정확도 달성으로 표시하지 않습니다.

@@ -11,6 +11,7 @@ const { buildMinimalContinuationMessages } = require('../src/agentic/runtime/con
 const { buildToolRequest } = require('../src/agentic/openAiToolClient');
 const { estimateBudgetInputTokens } = require('../src/agentic/runtime/contextBudget');
 const { historyCheckpoint } = require('./fixtures/agentic-history');
+const { completionFixture } = require('./fixtures/completion-runtime');
 
 function reply(value) {
   return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: JSON.stringify(value) }, finish_reason: 'stop' }] }),
@@ -18,6 +19,32 @@ function reply(value) {
 }
 
 async function main() {
+  for (const transitionFirst of [true, false]) {
+    const fixture = await completionFixture([{ kind: 'artifact', path: 'result.md' }], {
+      files: { 'result.md': 'Existing paragraph.\n' },
+      documentReview: { mode: 'enrich', sourcePaths: ['value.cjs'], baselinePaths: ['result.md'], resultPaths: ['result.md'] }
+    });
+    fixture.runtime.todoStore.set([
+      { id: 'inspect', content: 'Inspect the target.', status: 'pending', requirementIds: ['r0'], acceptanceCriteria: ['Find insertion point.'] },
+      { id: 'integrate', content: 'Enrich the target.', status: 'pending', requirementIds: ['r0'], dependsOn: ['inspect'],
+        acceptanceCriteria: ['Save the requested detail.'], targetPaths: ['result.md'] }
+    ]);
+    let attributedTask;
+    const record = fixture.runtime.recordFileMutationResult.bind(fixture.runtime);
+    fixture.runtime.recordFileMutationResult = (call, output, task) => {
+      if (call.name === 'write_file') attributedTask = task?.id;
+      return record(call, output, task);
+    };
+    const progress = { id: 'batch-progress', name: 'todo', arguments: { action: 'update', id: 'inspect', status: 'completed', evidence: 'Inspected the target.' } };
+    const write = { id: 'batch-write', name: 'write_file', arguments: { path: 'result.md', content: 'Existing paragraph. Requested detail.\n' } };
+    await fixture.runtime.executeToolCalls(transitionFirst ? [progress, write] : [write, progress], 1, 'native');
+    assert.equal(attributedTask, transitionFirst ? 'integrate' : 'inspect', 'attribute a write to the task active when that call executes');
+    if (transitionFirst) {
+      assert.equal(fixture.runtime.pendingTaskCheckpoint.taskId, 'integrate', 'do not require progress on the completed previous task');
+      await fixture.run('todo', { action: 'update', id: 'integrate', status: 'completed', evidence: 'Saved the requested detail.' });
+    }
+    assert.equal(fixture.runtime.pendingTaskCheckpoint, null, 'the matching progress update acknowledges the actual write');
+  }
   const request = { actualUserRequest: '원문으로 기존 문단을 보강하고 예외와 수치를 보존하라.' };
   const requirements = [{ id: 'enrich', kind: 'artifact', description: 'Integrate missing details at their relevant passages.', sourceField: 'actualUserRequest' },
     { id: 'preserve', kind: 'constraint', description: 'Preserve exceptions and numbers.', sourceField: 'actualUserRequest' }];

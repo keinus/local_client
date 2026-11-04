@@ -72,6 +72,21 @@ async function main() {
     try { await run(); console.log('PASS: ' + name); }
     catch (e) { failures.push(name); console.error('SMOKE FAIL: ' + name + ': ' + e.message); }
   };
+  await check('an unchanged baseline retains separate source and result roles', async () => {
+    const f = fixture();
+    const unchanged = f.store.get(f.result.sourceId);
+    const result = await reviewUnit(f.unit, [f.store.get(f.source.sourceId), unchanged], [unchanged], f.store, 'Preserve existing text.', {
+      runtime, baselineIds: [unchanged.sourceId], fetchImpl: async (_url, init) => {
+        const input = JSON.parse(JSON.parse(init.body).messages[1].content);
+        const same = input.manifest.filter(row => row.sourceId === unchanged.sourceId);
+        assert.deepEqual(same.map(row => row.side), ['source', 'result']);
+        assert.equal(same[0].baseline, true);
+        assert.equal(same[1].baseline, undefined);
+        return response({ status: 'pass', issues: [], evidence: f.verdict.evidence });
+      }
+    });
+    assert.equal(result.status, 'pass');
+  });
   await check('accept citations to both the supplied unit and its counterpart without rereading', async () => {
     const f = fixture(); let requests = 0;
     const result = await reviewUnit(f.unit, [f.store.get(f.source.sourceId)], [f.store.get(f.result.sourceId)], f.store, 'Preserve facts.', { runtime,

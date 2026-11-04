@@ -91,7 +91,10 @@ function evidenceSupports(kind, evidenceIds, observations, requirement: any = {}
     if (kind === 'change') return row.kind === 'change' && row.current === true;
     if (kind === 'constraint') {
       if (row.current !== true) return false;
-      if (requirement.constraintMode === 'no_changes') return row.kind === 'constraint' && row.observedMutationPaths.length === 0;
+      if (requirement.constraintMode === 'no_changes') return row.kind === 'constraint' && (requirement.path
+        ? !row.observedMutationPaths.some(file => pathKey(file) === pathKey(requirement.path))
+          && row.unchangedPaths.some(file => pathKey(file) === pathKey(requirement.path))
+        : row.observedMutationPaths.length === 0);
       if (requirement.constraintMode === 'preserve_file') return row.kind === 'constraint' && requirement.path
         && row.unchangedPaths.some(file => pathKey(file) === pathKey(requirement.path));
       // Partial-file restrictions are semantic comparisons. A current source or
@@ -345,6 +348,7 @@ async function structuredCompletionRequest(phase, input, options: any = {}) {
     let invalidEvidenceRepairs = 0;
     let evidenceTypeRepairs = 0;
     let verificationScopeRepairs = 0;
+    let contractScopeRepairs = 0;
     let stalledReads = 0;
     let retriedWithoutReasoning = false;
     const checkedRequest = async (params) => {
@@ -419,17 +423,26 @@ async function structuredCompletionRequest(phase, input, options: any = {}) {
         return { notes: value.notes, citations };
       };
       let value;
+      let checkpointOutputTokens = outputTokens;
       for (let attempt = 0; attempt < 2; attempt++) {
-        const out = await checkedRequest({ ...requestOptions, messages: checkpointMessages, tools: [], toolChoice: 'none',
+        const out = await checkedRequest({ ...requestOptions, messages: checkpointMessages, tools: [], toolChoice: 'none', maxTokens: checkpointOutputTokens,
           ...(canDisableLoadedReasoning ? { extraBody: { reasoning_effort: 'none' }, forceDisableThinking: false } : {}) });
         options.onUsage?.(out);
         value = parseCheckpoint(out);
         if (value) break;
-        if (attempt || out.finishReason === 'length') return false;
-        checkpointMessages.push({ role: 'user', content: 'REVIEW CHECKPOINT. FORMAT CORRECTION: return valid JSON with notes and exact citations. '
+        if (attempt) return false;
+        if (out.finishReason === 'length') {
+          // A partial checkpoint cannot replace the exact pages. Retry once
+          // with more output headroom while retaining all evidence and findings.
+          const nextBudget = Math.min(outputLimit, checkpointOutputTokens * 2);
+          if (nextBudget <= checkpointOutputTokens) return false;
+          checkpointOutputTokens = nextBudget;
+          checkpointMessages.push({ role: 'user', content: 'REVIEW CHECKPOINT. FORMAT CORRECTION: the checkpoint was truncated. '
+            + 'Return concise, complete JSON notes preserving all pending findings and the exact runtime-verified citation from the previous instruction.' });
+        } else checkpointMessages.push({ role: 'user', content: 'REVIEW CHECKPOINT. FORMAT CORRECTION: return valid JSON with notes and exact citations. '
           + 'The previous reply had invalid JSON or an unavailable/ambiguous citation. Preserve all pending findings; this is not a verdict. '
           + 'Return citations containing exactly this one runtime-verified citation object, copied unchanged. Do not add other citations or rewrite its quote. Keep the review findings in notes: ' + JSON.stringify(citation) });
-        if (!fits({ messages: checkpointMessages }, options.runtime)) return false;
+        if (!fits({ messages: checkpointMessages }, options.runtime, checkpointOutputTokens)) return false;
       }
       checkpoint = { ...value, reviewedRanges: coverageRows(delivered) };
       const next = [...initialMessages, checkpointMessage(checkpoint)];
@@ -534,6 +547,24 @@ async function structuredCompletionRequest(phase, input, options: any = {}) {
           continue;
         }
         const result = phase === 'contract' ? parseCompletionContract(response.content, input) : parseCompletionReview(response.content, input.contract);
+        if (result && phase === 'contract' && 'documentReview' in result) {
+          const artifacts = result.requirements.filter(row => row.kind === 'artifact' && row.artifactMode !== 'existing');
+          const conflicts = result.requirements.filter(row => row.kind === 'constraint'
+            && ['no_changes', 'preserve_file'].includes(row.constraintMode)
+            && artifacts.some(artifact => row.constraintMode === 'no_changes' && !row.path
+              || row.path && artifact.path && pathKey(artifact.path) === pathKey(row.path)));
+          if (conflicts.length) {
+            if (contractScopeRepairs++ >= 1) return { status: 'unavailable', reason: 'invalid_contract_scope' };
+            messages.push({ role: 'assistant', content: response.content }, { role: 'user', content: 'CONTRACT SCOPE CORRECTION: '
+              + JSON.stringify({ restrictions: conflicts, artifacts })
+              + '. These whole-file preservation restrictions forbid the same file creation/update required by the artifacts. Re-read the user request and correct only a misencoded scope. '
+              + 'If the user permits the requested output and forbids OTHER changes, retain that restriction as a semantic constraint WITHOUT constraintMode; compare observedMutationPaths with the allowed paths. '
+              + 'If only a heading, owner sentence, function or other part must be preserved while the rest is edited, retain that partial preservation requirement WITHOUT constraintMode; compare the relevant before/after text. preserve_file requires the ENTIRE file to remain unchanged. '
+              + 'A specific protected source can use no_changes with that source path. An existing-file lookup can use artifactMode existing only when no creation/update was requested. '
+              + 'Preserve every requested outcome and actual restriction; do not silently discard a genuine conflict or change the user intent.' });
+            continue;
+          }
+        }
         if (result && phase === 'review' && 'claims' in result) {
           // An untyped omission can smuggle a skipped check back into the work
           // loop. Repair the judge's scope once; never infer it from prose or
@@ -566,7 +597,21 @@ async function structuredCompletionRequest(phase, input, options: any = {}) {
               requirement: input.contract.requirements.find(requirement => requirement.id === row.id), target: { requirementId: row.id } })),
             ...result.claims.map((row, claimIndex) => ({ row, requirement: row, target: { claimIndex } }))
           ];
-          const invalidCitations = citations.filter(({ row, requirement }) => !evidenceSupports(requirement.kind, row.evidenceIds, observations, requirement))
+          const invalidCitations = citations.filter(({ row, requirement, target }) => {
+            if (evidenceSupports(requirement.kind, row.evidenceIds, observations, requirement)) return false;
+            // A claim may cite a missing artifact, failed command or stale edit
+            // to expose the false claim. Keep that counterevidence for the
+            // assessment instead of demanding an unrelated positive citation.
+            if ('claimIndex' in target && row.evidenceIds.some(id => {
+              const observation = observations.find(value => value.id === id);
+              return observation && (observation.kind === row.kind
+                || row.kind === 'check' && observation.kind === 'execution'
+                || row.kind === 'source' && observation.kind === 'execution' && observation.sourceText
+                || row.kind === 'constraint' && !row.constraintMode && (['source', 'change'].includes(observation.kind)
+                  || observation.kind === 'execution' && observation.sourceText));
+            })) return false;
+            return true;
+          })
             .map(({ row, requirement, target }) => ({ ...target, kind: requirement.kind, evidenceIds: row.evidenceIds,
               compatibleObservationIds: observations.filter(observation => evidenceSupports(requirement.kind, [observation.id], [observation], requirement)).map(row => row.id) }))
             .filter(row => row.compatibleObservationIds.length);

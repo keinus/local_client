@@ -788,7 +788,7 @@ const phase6DependencyContracts = [
   ['renderer/features/agentic/transcript-view.ts', []],
   ['renderer/features/agentic/git.ts', []],
   ['renderer/features/agentic/workspace.ts', []],
-  ['renderer/features/agentic/run-workspace-view.ts', []],
+  ['renderer/features/agentic/run-workspace-view.ts', ['../../../src/agentic/completionStatus']],
   ['renderer/features/agentic/execution-log-view.ts', []],
   ['renderer/features/agentic/history-view.ts', []],
   ['renderer/features/agentic/view.ts', ['../../../src/agentic/completionStatus']],
@@ -1902,7 +1902,7 @@ function assertPhase6DependencyDirection(sources) {
           'renderer/features/agentic/transcript.ts',
           'renderer/features/agentic/slash-picker.ts'
         ].includes(relativePath) && normalized === 'src/agentic/skillCommand';
-        const isSharedCompletionStatus = ['renderer/features/agentic/transcript.ts', 'renderer/features/agentic/view.ts']
+        const isSharedCompletionStatus = ['renderer/features/agentic/transcript.ts', 'renderer/features/agentic/view.ts', 'renderer/features/agentic/run-workspace-view.ts']
           .includes(relativePath) && normalized === 'src/agentic/completionStatus';
         return !normalized.startsWith('renderer/features/agentic/')
           && !normalized.startsWith('renderer/shared/')

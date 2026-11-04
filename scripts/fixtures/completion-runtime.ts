@@ -35,8 +35,10 @@ async function completionFixture(kinds, options: any = {}) {
     toolsets: ['private_agent'], agenticConfig: { approvals: { mode: 'off' } },
     fetchImpl: async (_url, init) => {
       const body = JSON.parse(init.body); requests.push(body);
-      return completionReply(body.messages[0].content.startsWith('Define task') ? { requirements, documentReview: null }
-        : (options.reviewer || optimisticReview)(JSON.parse(body.messages[1].content)));
+      return completionReply(body.messages[0].content.startsWith('Define task') ? { requirements, documentReview: options.documentReview || null }
+        : body.messages[0].content.startsWith('Review document edits') && options.documentReviewer
+          ? options.documentReviewer(JSON.parse(body.messages[1].content), body)
+          : (options.reviewer || optimisticReview)(JSON.parse(body.messages[1].content)));
     }
   };
   const runtime = new PrivateAgentRuntime(runtimeOptions);

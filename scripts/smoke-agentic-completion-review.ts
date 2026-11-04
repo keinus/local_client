@@ -4,7 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { PrivateAgentRuntime } = require('../src/agentic/runtime/privateAgentRuntime');
 const { createAgenticToolRegistry } = require('../src/agentic/toolRegistry');
-const { parseCompletionContract, parseCompletionReview, evaluateCompletion, reviewCompletion } = require('../src/agentic/runtime/completionReview');
+const { parseCompletionContract, parseCompletionReview, evaluateCompletion, createCompletionContract, reviewCompletion } = require('../src/agentic/runtime/completionReview');
 const { resolveOpenAiModelProfile } = require('../src/openAiModelProfile');
 const { completionFixture, completionReply } = require('./fixtures/completion-runtime');
 
@@ -76,6 +76,24 @@ async function artifactCitationRegressions() {
   assert(result.recovery);
   assert.equal(result.assessment.requirements[0].reason, omission);
   assert.deepEqual(result.assessment.unmetUserRequests, ['Include the requested exception.']);
+
+  let counterEvidenceReviews = 0;
+  const wrongPath = await completionFixture([{ kind: 'artifact', path: 'report.md' }], {
+    documentReview: { mode: 'edit', sourcePaths: ['value.cjs'], resultPaths: ['report.md'] },
+    reviewer: input => {
+      counterEvidenceReviews++;
+      const missing = input.observations.find(row => row.kind === 'artifact' && row.path === 'report.md');
+      return { requirements: [{ id: 'r0', status: 'missing', blockingKind: 'artifact', evidenceIds: [missing.id], reason: 'The requested report.md is absent; other.md is unrelated.' }],
+        claims: [{ kind: 'artifact', description: 'Saved report.md.', evidenceIds: [missing.id] }], unmetUserRequests: [] };
+    }
+  });
+  await wrongPath.run('read_file', { path: 'value.cjs' });
+  await wrongPath.run('write_file', { path: 'other.md', content: 'Analysis at the wrong path.\n' });
+  const wrongPathResult = await wrongPath.assess('Saved report.md.');
+  assert.equal(counterEvidenceReviews, 1, 'a typed observation of a missing file is counterevidence, not a citation mistake');
+  assert.equal(wrongPathResult.taskStatus, 'incomplete');
+  assert.equal(wrongPathResult.assessment.unsupportedClaims.length, 1, 'retain the false saved-file claim for correction');
+  assert(wrongPathResult.recovery);
 }
 
 async function answerCompletionRegressions() {
@@ -158,6 +176,25 @@ async function answerCompletionRegressions() {
 }
 
 async function main() {
+  for (const constraintMode of ['no_changes', 'preserve_file']) for (const persistent of [false, true]) {
+    let calls = 0;
+    const result = await createCompletionContract({ actualUserRequest: 'Save note.md with the supplied text; no other file changes.' }, {
+      runtime: { baseUrl: 'http://fixture.invalid/v1/chat/completions', model: 'fixture' },
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(init.body);
+        if (++calls === 2) assert(body.messages.some(row => row.content.includes('CONTRACT SCOPE CORRECTION')));
+        return completionReply({ documentReview: null, requirements: [
+          { id: 'r1', kind: 'artifact', path: 'note.md', description: 'Save the requested note.', sourceField: 'actualUserRequest' },
+          { id: 'r2', kind: 'constraint', description: 'No other file changes.', sourceField: 'actualUserRequest',
+            ...(persistent || calls === 1 ? { constraintMode, ...(constraintMode === 'preserve_file' ? { path: 'note.md' } : {}) } : {}) }
+        ] });
+      }
+    });
+    assert.equal(calls, 2, 'repair contradictory artifact/no-change scope before starting work');
+    assert.equal(result.status, persistent ? 'unavailable' : 'reviewed');
+    if (persistent) assert.equal(result.reason, 'invalid_contract_scope');
+    else assert.equal(result.requirements[1].constraintMode, undefined, 'the model corrects the exception scope, never a silent relaxation');
+  }
   await answerCompletionRegressions();
   await artifactCitationRegressions();
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-contract-'));

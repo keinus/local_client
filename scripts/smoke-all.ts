@@ -16,6 +16,7 @@ const suites = [
   electronScript('smoke-agentic-rag-report'),
   nodeScript('smoke-chat-validation'),
   electronScript('smoke-chat-in-process'),
+  electronScript('smoke-chat-test-transport'),
   nodeScript('smoke-paths'),
   nodeScript('smoke-job-manager'),
   nodeScript('smoke-ipc-contract'),
@@ -137,6 +138,7 @@ const suites = [
   electronScript('smoke-agentic-document-organization'),
   electronScript('smoke-agentic-document-generality'),
   electronScript('smoke-agentic-document-continuation'),
+  electronScript('smoke-agentic-document-baseline'),
   nodeScript('smoke-agentic-document-full-eval'),
   nodeScript('smoke-agentic-document-pdf-evidence'),
   electronScript('smoke-agentic-document-visual-review'),
@@ -156,6 +158,11 @@ const suites = [
   electronScript('smoke-agentic-completion-review'),
   electronScript('smoke-agentic-completion-integrity'),
   electronScript('smoke-agentic-completion-context'),
+  electronScript('smoke-agentic-completion-scope'),
+  electronScript('smoke-agentic-verification-plan'),
+  electronScript('smoke-agentic-review-paging'),
+  electronScript('smoke-agentic-document-review'),
+  electronScript('smoke-agentic-task-context'),
   electronScript('smoke-agentic-native-verification'),
   electronScript('smoke-agentic-delegation-contract'),
   electronScript('smoke-agentic-private-parity'),
@@ -236,6 +243,7 @@ function runOne(cmd, args) {
     env: process.env,
     cwd: rootDir
   });
+  if (out.status !== 0) console.error(JSON.stringify({ command: args[0], exitCode: out.status, signal: out.signal, error: out.error?.message || '' }));
   return out.status === 0;
 }
 

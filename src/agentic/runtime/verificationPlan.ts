@@ -15,6 +15,9 @@ function cwdKey(cwd) {
 }
 function text(value, max = 2000) { return typeof value === 'string' && value.trim() && value.length <= max; }
 
+// Executing a command and reporting its outcome does not require it to pass.
+function isVerificationRequirement(row) { return ['check', 'change', 'artifact'].includes(row.kind); }
+
 function verificationRetryAllowed(ledger, workspace, call) {
   if (call.name !== 'terminal') return false;
   try {
@@ -42,17 +45,29 @@ function updateVerificationPlan(ledger, contract, workspace, input) {
   if (input.action !== 'register' || !Array.isArray(input.items) || !input.items.length || input.items.length > 24) throw new Error('verification_items_required');
   const requirements = contract?.requirements || [];
   if (contract?.status !== 'reviewed') throw new Error('verification_contract_unavailable');
+  const eligible = requirements.filter(isVerificationRequirement);
   const ids = new Set();
-  const additions = input.items.map(item => {
-    if (!text(item.id, 80) || ids.has(item.id) || !text(item.title, 200) || !text(item.procedure)
-      || !text(item.passCriteria) || !text(item.command) || !text(item.basis)
-      || !Array.isArray(item.requirementIds) || !item.requirementIds.length
-      || item.requirementIds.some(id => !requirements.some(row => row.id === id && ['check', 'change', 'execution', 'artifact'].includes(row.kind)))
-      || !Array.isArray(item.outputIncludes) || item.outputIncludes.length > 8
-      || item.outputIncludes.some(value => !text(value, 500))) throw new Error('verification_executable_plan_required');
+  const additions = input.items.map((item, index) => {
+    const field = `items[${index}]`;
+    const errors = [];
+    if (!item || typeof item !== 'object') throw new Error(`verification_executable_plan_required: ${field} must be an object`);
+    for (const [name, max] of [['id', 80], ['title', 200], ['procedure', 2000], ['passCriteria', 2000], ['command', 2000], ['basis', 2000]] as const) {
+      if (!text(item[name], max)) errors.push(`${field}.${name} must be a nonempty string of at most ${max} characters`);
+    }
+    if (ids.has(item.id)) errors.push(`${field}.id duplicates ${JSON.stringify(item.id)}`);
+    if (!Array.isArray(item.requirementIds) || !item.requirementIds.length) errors.push(`${field}.requirementIds must be a nonempty array`);
+    else {
+      const invalid = item.requirementIds.filter(id => !eligible.some(row => row.id === id));
+      if (invalid.length) errors.push(`${field}.requirementIds contains ineligible IDs: ${invalid.map(id => `${String(id)} (${requirements.find(row => row.id === id)?.kind || 'unknown'})`).join(', ')}. `
+        + `Eligible IDs: ${eligible.map(row => `${row.id} (${row.kind})`).join(', ') || 'none'}. `
+        + 'Use only check/change/artifact requirements. For execution-only requests, run the command and report its actual outcome, including failure; do not register a PASS requirement. Source/constraint requirements use inspection and file evidence.');
+    }
+    if (!Array.isArray(item.outputIncludes) || item.outputIncludes.length > 8
+      || item.outputIncludes.some(value => !text(value, 500))) errors.push(`${field}.outputIncludes must be an array of at most 8 nonempty strings, each at most 500 characters; use [] when no literal output is required`);
+    if (errors.length) throw new Error(`verification_executable_plan_required: ${errors.join('; ')}`);
     ids.add(item.id);
     const info = verificationCommandInfo(item.command);
-    if (!info.accepted) throw new Error(`verification_command_not_executable_check:${info.reason}. Use a standalone project test/build/check, not echo, inline code, help, dry-run or shell chaining.`);
+    if (!info.accepted) throw new Error(`verification_command_not_executable_check:${field}.command: ${info.reason}. Use a standalone project test/build/check, not echo, inline code, help, dry-run or shell chaining.`);
     const plan = { id: item.id, title: item.title.trim(), requirementIds: [...new Set(item.requirementIds)],
       procedure: item.procedure.trim(), passCriteria: item.passCriteria.trim(), basis: item.basis.trim(),
       command: commandKey(item.command), cwd: planCwd(workspace, item.cwd), outputIncludes: item.outputIncludes,
@@ -90,7 +105,7 @@ function verificationPlanSnapshot(ledger, contract, tracker) {
   const checks = ledger.verifications || [];
   const requirements = (contract?.requirements || []).filter(row => row.kind === 'check');
   const items = (ledger.verificationPlans || []).filter(plan => plan.definition.requirementIds.some(id =>
-    (contract?.requirements || []).some(row => row.id === id))).map(plan => {
+    (contract?.requirements || []).some(row => row.id === id && isVerificationRequirement(row)))).map(plan => {
     const latest = plan.attempts.at(-1);
     const check = latest && checks.find(row => row.callId === latest.callId && row.command === plan.definition.command
       && cwdKey(row.cwd) === cwdKey(plan.definition.cwd));
@@ -118,12 +133,12 @@ function createVerificationPlanTool(update) {
   return { verification_plan: {
     toolset: 'todo',
     spec: { type: 'function', function: { name: 'verification_plan',
-      description: 'Register realistic, executable verification methods BEFORE running checks. Inspect project commands/test code first. PASS requires a completed standalone check with exitCode 0 and every literal outputIncludes. Register assertions in a test script for behavior; prose alone is not verification. Diagnose each failed call using observed logs before fixing and rerunning. Registered definitions are fixed; status returns saved plans.',
+      description: 'Register realistic, executable verification methods BEFORE running required checks. Use check/change/artifact requirement IDs only. Execution-only result reporting, source inspection and file-preservation constraints do not require PASS registration. Do not add executable checks for prose/document-only work unless explicitly required. Inspect project commands/test code first. PASS requires a completed standalone check with exitCode 0 and every literal outputIncludes. Register assertions in a test script for behavior; prose alone is not verification. Diagnose each failed call using observed logs before fixing and rerunning. Registered definitions are fixed; status returns saved plans.',
       parameters: { type: 'object', properties: {
         action: { type: 'string', enum: ['register', 'diagnose', 'status'] },
         items: { type: 'array', minItems: 1, maxItems: 24, items: { type: 'object', properties: {
           id: { type: 'string', maxLength: 80 }, title: { type: 'string', maxLength: 200 },
-          requirementIds: { type: 'array', minItems: 1, items: { type: 'string' } },
+          requirementIds: { type: 'array', minItems: 1, items: { type: 'string' }, description: 'Existing IDs of check/change/artifact requirements only. Never source, constraint, answer or execution IDs. A requested command result can be a failure and does not need a PASS plan.' },
           procedure: { type: 'string', maxLength: 2000 }, passCriteria: { type: 'string', maxLength: 2000 },
           basis: { type: 'string', maxLength: 2000, description: 'Inspected project configuration/test code establishing this command exists, or the concrete assertion script to create.' },
           command: { type: 'string', maxLength: 2000 }, cwd: { type: 'string' },
@@ -135,4 +150,4 @@ function createVerificationPlanTool(update) {
   } };
 }
 
-module.exports = { updateVerificationPlan, recordVerificationAttempt, verificationPlanSnapshot, createVerificationPlanTool, verificationRetryAllowed };
+module.exports = { updateVerificationPlan, recordVerificationAttempt, verificationPlanSnapshot, createVerificationPlanTool, verificationRetryAllowed, isVerificationRequirement };

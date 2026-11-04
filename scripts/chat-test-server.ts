@@ -15,6 +15,7 @@ function startChatTestServer(options) {
     const controller = new AbortController();
     res.on('close', () => { if (!res.writableEnded) controller.abort('client_disconnected'); });
     try {
+      req.setEncoding('utf8');
       let text = '';
       for await (const chunk of req) text += chunk;
       const response = await service.request(JSON.parse(text), { signal: controller.signal });

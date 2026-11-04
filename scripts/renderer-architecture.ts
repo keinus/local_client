@@ -49,6 +49,10 @@ const ALLOWED_EXTERNAL_RENDERER_DEPENDENCIES: Array<{
   {
     sourcePath: 'renderer/features/agentic/view.ts',
     targetPath: 'src/agentic/completionStatus.ts'
+  },
+  {
+    sourcePath: 'renderer/features/agentic/run-workspace-view.ts',
+    targetPath: 'src/agentic/completionStatus.ts'
   }
 ];
 

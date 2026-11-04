@@ -3,6 +3,52 @@ const { reviewCompletion } = require('../src/agentic/runtime/completionReview');
 const { completionReply } = require('./fixtures/completion-runtime');
 const { digest } = require('../src/agentic/sourceEvidence');
 
+async function checkpointRecoveryRegressions() {
+  const finding = 'The requested exception is missing from the result.';
+  const source = finding + '\n' + 'Supporting evidence from the original document. '.repeat(400);
+  for (const mode of ['truncated-once', 'truncated-always', 'invalid-always', 'output-capped']) {
+    const budgets = [];
+    const result = await reviewCompletion({ contract: { requirements: [{ id: 'r', kind: 'source' }] },
+      observations: [{ id: 'source', kind: 'source', sourceText: { reviewEvidenceRef: 'original', chars: source.length } }] }, {
+      runtime: { baseUrl: 'http://fixture.invalid/v1', model: 'fixture', contextWindowTokens: 8000 },
+      readEvidence: () => source,
+      ...(mode === 'output-capped' ? { profile: { ...require('../src/openAiModelProfile').resolveOpenAiModelProfile('fixture'),
+        generationCapabilities: { maxOutputTokens: 2000 } } } : {}),
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(init.body);
+        assert(require('../src/agentic/runtime/contextBudget').estimateBudgetInputTokens(body) + body.max_tokens + 256 <= 8000,
+          'checkpoint recovery must fit the actual context window');
+        if (body.messages.at(-1).content.startsWith('REVIEW CHECKPOINT.')) {
+          budgets.push(body.max_tokens);
+          assert(body.messages.some(row => row.content?.includes(finding)), 'checkpoint retries must retain the early missing outcome');
+          if (mode === 'invalid-always') return completionReply({ notes: finding, citations: [{ id: 'original', start: 0, end: 8, quote: 'invented' }] });
+          if (mode === 'truncated-always' || budgets.length === 1) {
+            return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: '{"notes":"' }, finish_reason: 'length' }] }),
+              { headers: { 'Content-Type': 'application/json' } });
+          }
+          const instruction = body.messages.find(row => row.content.includes('Runtime-verified citation: '));
+          return completionReply({ notes: finding, citations: [JSON.parse(instruction.content.split('Runtime-verified citation: ')[1])] });
+        }
+        // The runtime must deliver every unread page before accepting this verdict.
+        return completionReply({ requirements: [{ id: 'r', status: 'missing', reason: finding, evidenceIds: ['source'] }], claims: [] });
+      }
+    });
+    if (mode === 'truncated-once') {
+      assert.equal(result.status, 'reviewed', JSON.stringify(result));
+      assert.equal(result.requirements[0].status, 'missing', 'recovery must not turn an early discrepancy into a PASS');
+      assert.equal(result.evidenceCheckpoint.notes, finding);
+      assert(budgets.length > 2, 'the recovered review must continue through later checkpoints');
+      assert(budgets[1] > budgets[0], 'a truncated checkpoint needs more output headroom');
+      assert.equal(budgets[2], budgets[0], 'extra output budget is local to the failed checkpoint');
+    } else {
+      assert.equal(result.status, 'unavailable');
+      assert.equal(result.reason, 'review_checkpoint_unavailable');
+      assert.equal(budgets.length, mode === 'output-capped' ? 1 : 2,
+        'stop at the model output limit or after one unsuccessful checkpoint retry');
+    }
+  }
+}
+
 async function main() {
   for (const changed of [false, true]) for (const resumed of [false, true]) {
     const first = 'Exact shared document text. '.repeat(100);
@@ -24,6 +70,11 @@ async function main() {
           assert(page.origins.some(origin => origin.observationId === page.id && origin.path === `${page.id}.md`
             && origin.field === 'sourceText'), 'exact pages retain adjacent provenance instead of opaque IDs alone');
         }
+        if (body.messages.at(-1).content.startsWith('REVIEW CHECKPOINT.')) {
+          const instruction = body.messages.find(row => row.content.includes('Runtime-verified citation: '));
+          return completionReply({ notes: 'The supplied original text has been inspected; compare the unread version next.',
+            citations: [JSON.parse(instruction.content.split('Runtime-verified citation: ')[1])] });
+        }
         if (body.tool_choice === 'required') {
           const id = Object.keys(texts).find(key => !seen.has(key));
           assert(id, 'each snapshot should need at most one complete read');
@@ -38,6 +89,7 @@ async function main() {
     assert.equal(reads, (changed ? 2 : 1) - (resumed ? 1 : 0),
       'identical snapshot bodies share coverage, including after resume; a changed version requires its own read');
   }
+  await checkpointRecoveryRegressions();
   let indexed = false;
   await reviewCompletion({ contract: { requirements: [{ id: 'r', kind: 'source' }] },
     observations: Array.from({ length: 40 }, (_, index) => ({ id: `observed-${index}`, kind: 'source', sourceText: 'Observed source detail. '.repeat(60) })) }, {
@@ -253,6 +305,6 @@ async function main() {
   assert(repeatedCheckpoints > 0, 'the loop must cross a context checkpoint');
   assert.equal(repeating.reason, 'review_read_no_progress', 'compacting history must not reset credit for previously reread pages');
   assert.equal(repeatedReads, 4, 'one fresh read and three repeats are bounded across checkpoints');
-  console.log('SMOKE PASS: long evidence checkpoints preserve early contradictions; bounded format and transport repair');
+  console.log('SMOKE PASS: long evidence checkpoints preserve early contradictions; bounded checkpoint truncation, format and transport repair');
 }
 main().catch(error => { console.error('SMOKE FAIL:', error); process.exitCode = 1; });

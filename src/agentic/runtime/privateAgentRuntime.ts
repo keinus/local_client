@@ -5,7 +5,7 @@ const { attachErrorDiagnostics, captureErrorDiagnostics, diagnosticExecutionCont
 const { createExecutionEvidenceTracker, resultDigest } = require('./executionEvidence');
 const { observeWorkspaceFiles } = require('./workspaceObservation');
 const { createCompletionContract, reviewCompletion, evaluateCompletion } = require('./completionReview');
-const { updateVerificationPlan, recordVerificationAttempt, verificationPlanSnapshot, verificationRetryAllowed } = require('./verificationPlan');
+const { updateVerificationPlan, recordVerificationAttempt, verificationPlanSnapshot, verificationRetryAllowed, isVerificationRequirement } = require('./verificationPlan');
 const { createSourceEvidenceStore, sourceContextGuidance, activeSourceRanges, mergeRanges } = require('../sourceEvidence');
 const { reviewDocumentChanges } = require('./documentReview');
 const { resolveWorkspaceBackend } = require('../workspaceBackend');
@@ -1131,6 +1131,7 @@ class PrivateAgentRuntime {
   recordToolResultForLedger(call: any = {}, rawOutput: any = {}, options: any = {}) {
     if (!this.workLedger) this.workLedger = this.createEmptyWorkLedger();
     this.ensureWorkLedgerTask();
+    const priorChanges = this.workLedger.changes || [];
     const name = String(call?.name || '').trim();
     if (!name) return;
     this.workLedger.toolCalls[name] = Number(this.workLedger.toolCalls[name] || 0) + 1;
@@ -1215,13 +1216,18 @@ class PrivateAgentRuntime {
       && !approvalRequired && !clarificationRequired && output?.repeatedToolCallSkipped !== true;
     if (successfulObservation) this.recordTaskPlanReceipt(call, output);
     // Bind originals to this task, not the oldest version left by another task
-    // in the same session. Before-write receipts precede any later file reads.
+    // in the same session. A later reread or rewrite of a new output is not a
+    // pre-task baseline. First-write receipts still preserve existing files.
     if (this.sourceEvidence) {
       const candidates = [...(output?.originalSources || []), ...(['read_file', 'read_source'].includes(name) && output?.sourceEvidence ? [output.sourceEvidence] : [])];
       const manifest = this.sourceEvidence.manifest();
+      const changed = new Set(priorChanges.flatMap(row => row.changedPaths || []).map(file => this.documentPathKey(file)));
       for (const candidate of candidates) {
         const source = manifest.find(row => row.sourceId === candidate.sourceId);
-        if (source && !this.documentOriginalIds.some(id => manifest.find(row => row.sourceId === id)?.path === source.path)) this.documentOriginalIds.push(source.sourceId);
+        if (source && !changed.has(this.documentPathKey(source.path))
+          && !this.documentOriginalIds.some(id => this.documentPathKey(manifest.find(row => row.sourceId === id)?.path) === this.documentPathKey(source.path))) {
+          this.documentOriginalIds.push(source.sourceId);
+        }
       }
     }
     if (successfulObservation) {
@@ -1660,6 +1666,13 @@ class PrivateAgentRuntime {
     }
   }
 
+  documentPathKey(file) {
+    const key = path.posix.normalize(pathKey(file));
+    const workspace = this.options.workspaceContext || {};
+    const root = pathKey(workspace.workspaceRoot || workspace.root).replace(/\/$/, '');
+    return root && key.startsWith(`${root}/`) ? key.slice(root.length + 1) : key;
+  }
+
   async captureDocumentPaths(paths, purpose) {
     const backend = resolveWorkspaceBackend(this.options);
     if (!backend || !this.sourceEvidence) return [];
@@ -1682,20 +1695,26 @@ class PrivateAgentRuntime {
     const plan = this.completionContract?.documentReview;
     if (!plan || !this.sourceEvidence) return null;
     const manifest = this.sourceEvidence.manifest();
-    const paths = plan.resultPaths.length ? plan.resultPaths : [...new Set([...this.artifactTargets.map(row => row.path), ...changedPaths])];
+    const paths = [...new Set<string>((plan.resultPaths.length ? plan.resultPaths
+      : [...this.artifactTargets.map(row => row.path), ...changedPaths]).map(file => this.documentPathKey(file)))];
     const resultIds = await this.captureDocumentPaths(paths, 'review_result');
-    const originals = this.documentOriginalIds.map(id => manifest.find(row => row.sourceId === id)).filter(Boolean);
+    // Older saved sessions may already contain an output registered as an
+    // original. An observed absent pre-task artifact cannot be its baseline.
+    const absentBefore = new Set([...this.artifactBaseline].filter(([, row]) => row.captured && !row.exists)
+      .map(([file]) => this.documentPathKey(file)));
+    const originals = this.documentOriginalIds.map(id => manifest.find(row => row.sourceId === id))
+      .filter(row => row && !absentBefore.has(this.documentPathKey(row.path)));
     const baselinePaths = [...new Set<string>([...(plan.baselinePaths || []),
-      ...originals.filter(row => paths.some(file => pathKey(file) === pathKey(row.path))).map(row => row.path)])];
+      ...originals.filter(row => paths.includes(this.documentPathKey(row.path))).map(row => row.path)].map(file => this.documentPathKey(file)))];
     const sourcePaths = plan.sourcePaths.length || plan.baselinePaths?.length
-      ? [...new Set<string>([...plan.sourcePaths, ...baselinePaths])]
-      : [...new Set(originals.map(row => row.path))];
-    const sourceIds = sourcePaths.map(file => originals.find(row => pathKey(row.path) === pathKey(file))?.sourceId).filter(Boolean);
+      ? [...new Set<string>([...plan.sourcePaths, ...baselinePaths].map(file => this.documentPathKey(file)))]
+      : [...new Set(originals.map(row => this.documentPathKey(row.path)))];
+    const sourceIds = sourcePaths.map(file => originals.find(row => this.documentPathKey(row.path) === file)?.sourceId).filter(Boolean);
     if (!sourcePaths.length || !paths.length || resultIds.length !== paths.length || sourceIds.length !== sourcePaths.length) {
       return { status: 'pending', reason: 'document_review_sources_missing', sourcePaths, resultPaths: paths };
     }
     const result = await reviewDocumentChanges({ store: this.sourceEvidence, sourceIds,
-      resultIds, baselineIds: originals.filter(row => baselinePaths.some(file => pathKey(file) === pathKey(row.path))).map(row => row.sourceId),
+      resultIds, baselineIds: originals.filter(row => baselinePaths.includes(this.documentPathKey(row.path))).map(row => row.sourceId),
       operation: plan.mode || 'edit', taskPlan: this.todoStore.list(),
       userRequest: JSON.stringify(this.completionTaskRequest()), state: this.documentReviewState }, {
       ...(await this.completionModelOptions(step, 'document_review')),
@@ -1741,7 +1760,7 @@ class PrivateAgentRuntime {
     await this.refreshCompletionArtifacts(this.artifactTargets.map(row => row.path));
     this.snapshotArtifactTargets();
     this.executionTracker.watch((this.completionContract.requirements || [])
-      .filter(row => row.kind === 'constraint' && row.constraintMode === 'preserve_file' && row.path).map(row => row.path));
+      .filter(row => row.kind === 'constraint' && ['no_changes', 'preserve_file'].includes(row.constraintMode) && row.path).map(row => row.path));
     this.persistContinuationState();
     return this.completionContract;
   }
@@ -1764,13 +1783,14 @@ class PrivateAgentRuntime {
     const snapshot = verificationPlanSnapshot(this.workLedger, this.completionContract, this.executionTracker);
     if (!snapshot.required) {
       const requirements = (this.completionContract?.requirements || [])
-        .filter(row => ['check', 'change', 'execution', 'artifact'].includes(row.kind))
+        .filter(isVerificationRequirement)
         .map(({ id, kind, description }) => ({ id, kind, description }));
       if (this.completionContract?.status !== 'reviewed' || !requirements.length) return '';
       return '[Verification plan registration]\n'
         + 'No executable verification plan is registered yet. When the user requests verification, project instructions require it, or the work needs a test/build/check, inspect project configuration and test assertions, then call verification_plan action=register BEFORE running that check. '
         + 'Use the applicable requirement ids below and provide id, title, requirementIds, procedure, passCriteria, basis, command, cwd and outputIncludes ([] when assertions and exit code suffice). '
         + 'An empty plan is not a reason to skip requested verification. Respect requests to skip verification; do not invent checks outside the task scope. '
+        + 'Execution-only requests need the observed command result, not PASS. For code-analysis reports or other document-only artifacts, inspect sources and the saved contents; do not invent executable checks unless requested or required by applicable project guidance. '
         + 'This guidance does not activate verification or a retry loop. If no plan is registered, report verification as not run; never claim PASS or repeat completed work solely because registration is missing.\n'
         + JSON.stringify({ requirements });
     }
@@ -3465,7 +3485,7 @@ class PrivateAgentRuntime {
 
   async executeToolCalls(toolCalls, step, replayMode) {
     const calls = Array.isArray(toolCalls) ? toolCalls : [];
-    const taskBeforeBatch = currentTask(this.todoStore.list());
+    const mutationTasks = new Map();
     const artifactDiscoveryStartedAt = Date.now();
     const blockedByCallId = new Map();
     const executableCalls = [];
@@ -3501,6 +3521,9 @@ class PrivateAgentRuntime {
           }),
           onRawResult: (call, output) => {
             const value = unwrapToolResult(output);
+            // Sequential TODO updates can advance the task within this batch.
+            // Capture the write's task before later calls advance it again.
+            if (isFileMutatingTool(call.name)) mutationTasks.set(call.id, currentTask(this.todoStore.list()) || null);
             this.recordTaskPlanReceipt(call, output);
             if (this.sourceEvidence) {
               const text = [value?.stdout, value?.stderr].filter(Boolean).join('\n') || JSON.stringify(value);
@@ -3543,7 +3566,7 @@ class PrivateAgentRuntime {
       const toolOutput = result.executionEvidence && rawOutput && typeof rawOutput === 'object' ? { ...rawOutput, executionEvidence: result.executionEvidence } : rawOutput;
       if (['delegate', 'delegate_task'].includes(call.name) && !result.repeated) this.addUsageTotals(unwrapToolResult(toolOutput)?.childUsage);
       this.recordToolResultForLedger(call, toolOutput);
-      this.recordFileMutationResult(call, toolOutput, taskBeforeBatch);
+      this.recordFileMutationResult(call, toolOutput, mutationTasks.get(call.id) || null);
       this.recordExplicitTaskCheckpoint(call, toolOutput);
       const todoOutput = call.name === 'todo' ? unwrapToolResult(toolOutput) : null;
       if (todoOutput?.ok === true && Array.isArray(todoOutput.todos)) {
