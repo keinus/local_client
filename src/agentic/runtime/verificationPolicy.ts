@@ -15,6 +15,22 @@ function isNativeCodePath(value) {
   return /\.(?:c|cc|cpp|cxx|c\+\+|h|hh|hpp|hxx|h\+\+|ipp|tpp|inl|ixx|cppm)$/i.test(String(value || ''));
 }
 
+const NATIVE_LINK_INPUT = /\.(?:c|cc|cpp|cxx|c\+\+|ixx|cppm|o|obj)$/i;
+
+function directCompilerInputs(args, msvc) {
+  const files = [];
+  const forcedIncludes = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (['-include', '-include-pch', '-imacros'].includes(arg) || (msvc && arg === '/FI')) {
+      if (args[i + 1]) forcedIncludes.push(args[++i]);
+    } else if (msvc && arg.startsWith('/FI')) forcedIncludes.push(arg.slice(3));
+    else if (['-o', '-I', '-isystem', '-MF', '-MT', '-MQ', '-L', '-x'].includes(arg)) i += 1;
+    else if (!/^[-@]/.test(arg) && !(msvc && /^\/(?:Fo|Fe|Fd|Fi|I|D)/i.test(arg))) files.push(arg);
+  }
+  return { files, forcedIncludes };
+}
+
 // Classify the command actually run, without guessing flags from file names or
 // invoking a second toolchain. A compile-only pass cannot establish linkability.
 function nativeVerificationKind(value): 'build' | 'compile' | null {
@@ -22,17 +38,14 @@ function nativeVerificationKind(value): 'build' | 'compile' | null {
   if (!parsed) return null;
   const { program, args } = parsed;
   // Opaque response files can hide compile-only, dry-run or query options.
-  if (args.some((arg) => arg.startsWith('@') || /^(?:--help(?:=.*)?|--version|--dry-run|--list-presets|--list-tests|--build-system-help|-h|[-/](?:\?|help|version))$/i.test(arg))) return null;
+  if (args.some((arg) => arg.startsWith('@') || /^(?:--help(?:=.*)?|--target-help|--version|--dry-run|--list-presets|--list-tests|--build-system-help|-h|[-/](?:\?|help|version))$/i.test(arg))) return null;
   if (/^(?:(?:[\w]+-)+)?(?:gcc|g\+\+|cc|c\+\+|clang|clang\+\+)(?:-\d+(?:\.\d+)*)?$/.test(program) || ['cl', 'clang-cl'].includes(program)) {
-    if (args.some((arg) => /^(?:-E|-S|-M|-MM|-###|-dump\S*|-print\S*|\/(?:E|EP|P))$/.test(arg))) return null;
+    if (args.some((arg) => /^(?:-E|-S|-M|-MM|-###|--?(?:dump|print)\S*|-fdriver-only|\/(?:E|EP|P))$/.test(arg)
+      || /^-Wl,(?:[^,]*,)*--(?:help|version|print-[^,]+)(?:,|$)/.test(arg)
+      || /^-Xlinker=--(?:help|version|print-\S+)$/.test(arg))) return null;
     const msvc = ['cl', 'clang-cl'].includes(program);
-    const inputs = [];
-    for (let i = 0; i < args.length; i++) {
-      if (['-o', '-I', '-isystem', '-include', '-imacros', '-MF', '-MT', '-MQ', '-L', '-x'].includes(args[i])) { i += 1; continue; }
-      if (!/^[-@]/.test(args[i]) && !(msvc && /^\/(?:Fo|Fe|Fd|Fi|I|D)/i.test(args[i]))) inputs.push(args[i]);
-    }
-    if (!inputs.some((arg) => /\.(?:c|cc|cpp|cxx|c\+\+|ixx|cppm|o|obj)$/i.test(arg))) return null;
-    return args.some((arg) => /^(?:-c|-fsyntax-only|--analyze|-r|\/(?:c|Zs))$/.test(arg)) ? 'compile' : 'build';
+    if (!directCompilerInputs(args, msvc).files.some(arg => NATIVE_LINK_INPUT.test(arg))) return null;
+    return args.some((arg) => /^(?:-c|-fsyntax-only|--analyze|--precompile|-emit-llvm|-r|\/(?:c|Zs))$/.test(arg)) ? 'compile' : 'build';
   }
   const nonBuildTarget = /^(?:clean|help|install|uninstall|test|check|list|reconfigure|distclean)$/i;
   if (program === 'cmake') {
@@ -100,17 +113,26 @@ function nativeBuildOutputPath(value) {
   if (nativeVerificationKind(value) !== 'build') return '';
   const { args, program } = standaloneCommand(value);
   if (['cmake', 'make', 'gmake', 'mingw32-make', 'nmake', 'ninja', 'msbuild'].includes(program)) return '';
+  const msvc = ['cl', 'clang-cl'].includes(program);
+  const outputs = [];
   for (let i = 0; i < args.length; i++) {
-    if (args[i] === '-o' || /^\/Fe:?$/i.test(args[i])) return args[i + 1] || '';
-    if (/^-o.+/.test(args[i])) return args[i].slice(2);
-    if (/^\/Fe:?./i.test(args[i])) return args[i].replace(/^\/Fe:?/i, '');
+    const arg = args[i];
+    if (arg === '-o' || (msvc && /^\/Fe:?$/i.test(arg))) outputs.push(args[++i] || '');
+    else if (/^-o.+/.test(arg)) outputs.push(arg.slice(2));
+    else if (msvc && /^\/Fe:?./i.test(arg)) outputs.push(arg.replace(/^\/Fe:?/i, ''));
   }
-  return '';
+  return outputs.length === 1 ? outputs[0] : '';
+}
+
+function nativeBuildInputPaths(value) {
+  const { args, program } = standaloneCommand(value);
+  const { files, forcedIncludes } = directCompilerInputs(args, ['cl', 'clang-cl'].includes(program));
+  return [...files.filter(file => NATIVE_LINK_INPUT.test(file) || isNativeCodePath(file)), ...forcedIncludes];
 }
 
 function nativeExecutionTarget(value) {
   const parsed = standaloneCommand(value);
-  if (!parsed || parsed.args.some((arg) => /^(?:--help|--version|-h|\/\?|--list-tests|--gtest_list_tests)$/i.test(arg))) return '';
+  if (!parsed || parsed.args.some((arg) => /^(?:(?:--help|--version|--dry-run|--list-tests|--gtest_list_tests)(?:=.*)?|-h|\/\?)$/i.test(arg))) return '';
   // A bare name is resolved through PATH and need not be the workspace binary.
   return /[\\/]/.test(parsed.target) ? parsed.target : '';
 }
@@ -174,4 +196,4 @@ function verificationDiagnostics(output: any = {}) {
 }
 
 module.exports = { isVerificationCommand, verificationCommandInfo, hasIndependentExitStatus, hasVerificationSuccessClaim, currentStatusStatements, reportsUnverifiedWork, verificationRecoveryGuidance,
-  isNativeCodePath, nativeVerificationKind, nativeVerificationGuidance, verificationDiagnostics, nativeBuildOutputPath, nativeExecutionTarget, isRecordedVerificationCheck };
+  isNativeCodePath, nativeVerificationKind, nativeVerificationGuidance, verificationDiagnostics, nativeBuildOutputPath, nativeBuildInputPaths, nativeExecutionTarget, isRecordedVerificationCheck };

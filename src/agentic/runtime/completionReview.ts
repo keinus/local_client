@@ -10,6 +10,23 @@ const { parseTaskPlan } = require('./taskContext');
 const { createCompletionReviewDeadline } = require('./completionReviewDeadline');
 const evidenceKinds = ['answer', 'source', 'execution', 'change', 'artifact', 'check', 'constraint'];
 
+function artifactPathIsGrounded(requirement, input) {
+  if (!requirement.path || requirement.path === '.' && requirement.pathType === 'directory') return true;
+  const normalize = text => String(text || '').normalize('NFC').replaceAll('\\', '/');
+  const target = normalize(requirement.path).replace(/^\.\//, '').replace(/\/$/, '');
+  if (!target) return false;
+  const escaped = target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // Match a whole named path, allowing ./, sentence punctuation and Korean
+  // particles. A suffix of smoke-test.cjs or quantity.test.cjs.bak is not a name.
+  // A label's colon is punctuation; a Windows drive prefix belongs to the path.
+  const pattern = new RegExp('(?:^|[^a-z0-9_./-])(?<!\\b[a-z]:)(?:\\./)?' + escaped
+    + '(?=$|[^a-z0-9_./-]|\\.(?=$|[\\s"\'`),;!?])' + (requirement.pathType === 'directory' ? '|/' : '') + ')', 'i');
+  const sources = [input.actualUserRequest, input.ongoingUserTask, input.taskInstructions,
+    ...(input.projectGuidance?.files || []).map(file => file.content)];
+  // Previous model-generated contracts are not authority for a filename.
+  return sources.some(source => typeof source === 'string' && pattern.test(normalize(source)));
+}
+
 function parseCompletionContract(content, request) {
   const value = parseJsonSafe(content, null);
   if (!Array.isArray(value?.requirements) || !value.requirements.length || value.requirements.length > 12
@@ -359,6 +376,7 @@ async function structuredCompletionRequest(phase, input, options: any = {}) {
     let evidenceTypeRepairs = 0;
     let verificationScopeRepairs = 0;
     let contractScopeRepairs = 0;
+    let contractPathRepairs = 0;
     let stalledReads = 0;
     let retriedWithoutReasoning = false;
     const checkedRequest = async (params) => {
@@ -562,6 +580,17 @@ async function structuredCompletionRequest(phase, input, options: any = {}) {
         }
         const result = phase === 'contract' ? parseCompletionContract(response.content, input) : parseCompletionReview(response.content, input.contract);
         if (result && phase === 'contract' && 'documentReview' in result) {
+          const ungrounded = result.requirements.filter(row => row.kind === 'artifact' && !artifactPathIsGrounded(row, input));
+          if (ungrounded.length) {
+            if (contractPathRepairs++ >= 1) return { status: 'unavailable', reason: 'invalid_contract_paths' };
+            messages.push({ role: 'assistant', content: response.content }, { role: 'user', content: 'CONTRACT PATH CORRECTION: '
+              + JSON.stringify(ungrounded.map(({ id, path }) => ({ id, path })))
+              + '. These artifact paths are absent from the user instructions and project guidance. Do not invent mandatory output filenames. '
+              + 'For an unnamed output, retain the artifact outcome but omit path and pathType; let the worker choose its name. '
+              + 'Remove the invented naming restriction from descriptions, tasks, targetPaths and documentReview paths too. '
+              + 'If the request names an output, use that exact requested path. Preserve every requested outcome, restriction and explicitly named path.' });
+            continue;
+          }
           const artifacts = result.requirements.filter(row => row.kind === 'artifact' && row.artifactMode !== 'existing');
           const conflicts = result.requirements.filter(row => row.kind === 'constraint'
             && ['no_changes', 'preserve_file'].includes(row.constraintMode)

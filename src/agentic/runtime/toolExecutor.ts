@@ -219,8 +219,10 @@ async function executeOne(registry, call, options: any = {}) {
     };
   }
   try {
+    await options.evidenceTracker?.refreshRemote?.(normalized, options.signal);
     const before = options.evidenceTracker?.before(normalized, registry.getEntry?.(normalized.name));
     const rawOutput = await executeToolWithTimeout(registry, normalized, options);
+    await options.evidenceTracker?.refreshRemote?.(normalized, options.signal);
     const executionEvidence = options.evidenceTracker?.after(normalized, rawOutput, before);
     const failure = inspectToolResult(rawOutput);
     const errorDetails = failure ? captureErrorDiagnostics({ ...failure.value, error: failure.error }, {
@@ -263,7 +265,7 @@ async function executeToolCalls(registry, calls, options: any = {}) {
   const rows = (Array.isArray(calls) ? calls : []).map(normalizeCall);
   const parallel = shouldParallelizeToolBatch(registry, rows);
   if (parallel) {
-    const requestedConcurrency = Number(options.maxConcurrency || options.max_concurrency || 4);
+    const requestedConcurrency = options.evidenceTracker?.serial ? 1 : Number(options.maxConcurrency || options.max_concurrency || 4);
     const maxConcurrency = Number.isFinite(requestedConcurrency)
       ? Math.max(1, Math.min(16, Math.floor(requestedConcurrency)))
       : 4;

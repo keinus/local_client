@@ -116,6 +116,42 @@ async function testTools(dataRoot, workspaceRoot) {
   ]);
   const search = createMcpToolSearchController({ maxRevealedTools: 2, maxSchemaTokens: 1000 });
   search.replaceCatalog(map);
+  assert.equal(typeof search.getCapabilitySummary, 'function', 'MCP capabilities must be discoverable before a search call');
+  const summary = search.getCapabilitySummary('화면 UI 리뷰', Object.keys(map));
+  assert.equal(summary.servers[0].serverId, 'browser');
+  assert(summary.servers[0].examples.some(row => row.name === 'mcp__browser__inspect_ui'));
+  assert(!JSON.stringify(summary).includes('parameters'), 'capability hints must not include schemas');
+  assert.deepEqual(search.getRevealedNames(), [], 'summarizing capabilities must not load tools');
+  assert.deepEqual(search.getCapabilitySummary('review', ['mcp__security__review_code']).servers.map(row => row.serverId), ['security']);
+  const many = createMcpToolSearchController();
+  const manyTools = Object.fromEntries(Array.from({ length: 30 }, (_, i) => mcpTool(`server_${i}`, 'inspect', 'Inspect code '.repeat(100))));
+  many.replaceCatalog(manyTools);
+  const bounded = many.getCapabilitySummary('inspect code', Object.keys(manyTools));
+  assert(bounded.servers.length > 0 && bounded.servers.length <= 6);
+  assert.equal(bounded.servers.length + bounded.omittedServers, 30);
+  assert(JSON.stringify(bounded).length <= 3000, 'MCP summary must fit its character budget');
+  const mcpOptions = { ...options, messages: [{ role: 'user', content: '화면 UI 리뷰' }],
+    agenticConfig: { mcp: { enabled: true, servers: [{ id: 'browser', enabled: true }] } },
+    mcpDiscoveries: [{ available: true, server: { id: 'browser', title: 'Browser', enabled: true },
+      tools: [{ name: 'inspect_ui', description: 'Review frontend UI screenshots and layout', inputSchema: { type: 'object' } }] }] };
+  const mcpRuntime = new PrivateAgentRuntime(mcpOptions);
+  mcpRuntime.buildRegistry(mcpOptions);
+  const mcpPrompt = mcpRuntime.buildSystemMessage(mcpOptions).content;
+  assert(mcpPrompt.includes('## Connected MCP Capabilities') && mcpPrompt.includes('mcp__browser__inspect_ui'));
+  assert(!mcpRuntime.toolNames.includes('mcp__browser__inspect_ui'), 'prompt hints must preserve deferred schemas');
+  const corePrompt = mcpRuntime.buildSystemMessage({ ...mcpOptions, workspaceContext: {} }).content;
+  assert(corePrompt.includes('mcp__browser__inspect_ui'), 'non-workspace prompts must also expose capability hints');
+  const fileOnly = { ...mcpOptions, toolsets: ['file'] };
+  mcpRuntime.systemMessage = mcpRuntime.buildSystemMessage(mcpOptions);
+  mcpRuntime.buildRegistry(fileOnly);
+  assert(!mcpRuntime.systemMessage.content.includes('mcp__browser__inspect_ui'), 'continuations must remove obsolete capability hints');
+  assert(!mcpRuntime.buildSystemMessage(fileOnly).content.includes('## Connected MCP Capabilities'));
+  mcpRuntime.buildRegistry(mcpOptions);
+  assert(mcpRuntime.systemMessage.content.includes('mcp__browser__inspect_ui'), 'continuations must discover newly available capabilities');
+  mcpRuntime.buildRegistry({ ...mcpOptions, allowedToolNames: ['tool_search'] });
+  assert(!mcpRuntime.buildSystemMessage(mcpOptions).content.includes('mcp__browser__inspect_ui'), 'child allowlists must restrict hints');
+  mcpRuntime.buildRegistry({ ...mcpOptions, agenticConfig: { mcp: { enabled: false } } });
+  assert(!mcpRuntime.buildSystemMessage(mcpOptions).content.includes('## Connected MCP Capabilities'), 'disabled MCP must not advertise tools');
   const ui = search.search({ query: '화면 UI 리뷰', limit: 10 });
   assert(ui.loaded.includes('mcp__browser__inspect_ui'));
   assert(!ui.matches.some((row) => row.serverId === 'security'), 'UI review must not load security review just for the word review');

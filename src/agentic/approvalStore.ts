@@ -17,6 +17,7 @@ const { executeGitAction } = require('./gitService');
 const {
   commandTextFromInput,
   shellCommandArgs,
+  shellCommandEnv,
   structuredProcessSpecFromInput
 } = require('./shellInvocation');
 
@@ -195,7 +196,7 @@ function runForeground(command, args, cwd, timeoutMs, options: any = {}) {
       cwd,
       shell: false,
       windowsHide: true,
-      env: withBundledRipgrepOnPath(),
+      env: shellCommandEnv(command, withBundledRipgrepOnPath()),
       stdio: ['ignore', 'pipe', 'pipe']
     });
     let stdout = '';
@@ -484,7 +485,7 @@ async function executeApprovalReplayOperation(dataRoot, row, options: any = {}) 
         command: shell.command,
         args: shell.args,
         cwd,
-        env: withBundledRipgrepOnPath(),
+        env: shellCommandEnv(shell.command, withBundledRipgrepOnPath()),
         signal: options.signal,
         notifyOnComplete: input.notifyOnComplete === true || input.notify_on_complete === true,
         watchPatterns: Array.isArray(input.watchPatterns || input.watch_patterns)

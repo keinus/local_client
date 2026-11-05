@@ -22,7 +22,7 @@ const { agenticRagPayload, fitAgenticRagMessages } = require('../rag');
 const { prepareRag } = require('../../ragPreparationService');
 const { isAgenticRagEnabled } = require('../agenticConfig');
 const { isMcpEnabled, mcpProviderToolName } = require('../mcpManager');
-const { buildAgenticSystemPrompt, buildCoreAgenticInstructions, replaceSkillGuidance } = require('../promptBuilder');
+const { buildAgenticSystemPrompt, buildCoreAgenticInstructions, buildMcpGuidance, replaceMcpGuidance, replaceSkillGuidance } = require('../promptBuilder');
 const { savePromptSnapshot } = require('../promptSnapshotStore');
 const { requestContextUsage, boundHistoricalToolResults } = require('./contextUsage');
 const { loadAgenticContext, saveAgenticContext } = require('../contextStore');
@@ -1201,7 +1201,7 @@ class PrivateAgentRuntime {
     }];
     for (const check of [verification, ...(output?.executionEvidence?.childChecks || [])].filter(Boolean)) {
       this.workLedger.verifications = [...(this.workLedger.verifications || []).filter((row) => row.command !== check.command || row.cwd !== check.cwd
-        || (row.completed && row.exitCode !== 0 && (!check.completed || (check.accepted === false && !hasIndependentExitStatus(check.command))
+        || (row.completed && row.exitCode !== 0 && (!check.completed || check.stale || (check.accepted === false && !hasIndependentExitStatus(check.command))
           || (check.exitCode === 0 && check.workspaceRevision !== this.executionTracker.revision)))), { ...check, tool: name, callId: call.id,
             ...(sourceSnapshot ? { sourceSnapshotId: sourceSnapshot.sourceId } : { sourceText }) }];
       recordVerificationAttempt(this.workLedger, check, call.id, rawReceipt?.verificationOutput || output.process || output);
@@ -1809,7 +1809,7 @@ class PrivateAgentRuntime {
   }
 
   updateVerificationPlan(input) {
-    const result = updateVerificationPlan(this.workLedger, this.completionContract, this.options.workspaceContext || {}, input);
+    const result = updateVerificationPlan(this.workLedger, this.completionContract, this.options.workspaceContext || {}, input, this.executionTracker);
     this.emitVerificationPlan();
     this.persistContinuationState();
     return result;
@@ -1970,6 +1970,7 @@ class PrivateAgentRuntime {
       workspaceFingerprint: this.completionWorkspaceFingerprint() };
     this.persistContinuationState();
     const filePaths = [...this.artifactTargets.map(row => row.path), ...(this.workLedger.changes || []).flatMap(row => row.changedPaths || [])];
+    await this.executionTracker.refreshRemote({}, this.options.signal);
     await this.refreshCompletionArtifacts(filePaths);
     const observe = async () => this.completionObservations(finalText,
       await observeCompletionDirectories(this.options, contract.requirements || []));
@@ -2009,6 +2010,7 @@ class PrivateAgentRuntime {
         if (this.completionReviewCache.size > 8) this.completionReviewCache.delete(this.completionReviewCache.keys().next().value);
       }
       // A slow judge must not certify files that changed while it was reading.
+      await this.executionTracker.refreshRemote({}, this.options.signal);
       await this.refreshCompletionArtifacts(filePaths);
       const current = { ...input, observations: (await observe()).observations };
       if (resultDigest('completion-review', current) !== key) review = { status: 'unavailable', reason: 'evidence_changed_during_review' };
@@ -3020,6 +3022,14 @@ class PrivateAgentRuntime {
     if (this.systemMessage && previousRagEnabled !== ragEnabled) {
       this.systemMessage = this.buildSystemMessage(input);
     }
+    if (this.systemMessage?.content) {
+      const summary = this.registry.getMcpCapabilitySummary(this.latestUserInstruction || '', { toolsets: this.activeToolsets });
+      const content = replaceMcpGuidance(this.systemMessage.content, this.toolNames, summary);
+      if (content !== this.systemMessage.content) {
+        const snapshot = input.dataRoot ? savePromptSnapshot(input.dataRoot, { systemPrompt: content }) : null;
+        this.systemMessage = { ...this.systemMessage, content, promptSnapshotHash: snapshot?.hash || '' };
+      }
+    }
     this.ragPolicyEnabled = ragEnabled;
     return this.registry;
   }
@@ -3172,12 +3182,16 @@ class PrivateAgentRuntime {
   }
 
   buildSystemMessage(input: any = {}) {
+    const query = (input.messages || []).filter((message) => message.role === 'user' && !message.agenticInternal && !message.agentic_internal)
+      .map((message) => messageContentText(message.content)).slice(-1).join('');
+    const mcpCapabilitySummary = this.registry?.getMcpCapabilitySummary?.(query, { toolsets: this.activeToolsets });
     const built = input.workspaceContext?.workspaceId
       ? buildAgenticSystemPrompt({
           dataRoot: input.dataRoot,
           workspaceContext: input.workspaceContext,
           toolNames: this.toolNames,
-          query: (input.messages || []).filter((message) => message.role === 'user').map((message) => messageContentText(message.content)).slice(-1).join(''),
+          query,
+          mcpCapabilitySummary,
           agenticConfig: input.agenticConfig || this.options.agenticConfig || {},
           sessionId: input.sessionId || input.threadId || '',
           model: input.runtime?.model || '',
@@ -3188,8 +3202,8 @@ class PrivateAgentRuntime {
       ? { role: 'system', content: built.systemPrompt, promptSnapshotHash: built.snapshotHash }
       : {
           role: 'system',
-          content: buildCoreAgenticInstructions(this.toolNames, input.runtime?.model || '', input.modelProfile || input.runtime?.modelProfile,
-            input.agenticConfig || this.options.agenticConfig)
+          content: [buildCoreAgenticInstructions(this.toolNames, input.runtime?.model || '', input.modelProfile || input.runtime?.modelProfile,
+            input.agenticConfig || this.options.agenticConfig), buildMcpGuidance(this.toolNames, mcpCapabilitySummary)].filter(Boolean).join('\n\n')
         };
   }
 
@@ -3587,8 +3601,12 @@ class PrivateAgentRuntime {
     const blockedByCallId = new Map();
     const executableCalls = [];
     for (const call of calls) {
-      const blocked = this.blockUncheckedTaskEdit(call) || this.blockInvalidTaskCheckpoint(call)
+      let blocked = this.blockUncheckedTaskEdit(call) || this.blockInvalidTaskCheckpoint(call)
         || this.blockDuplicateQwenProviderToolCallResult(call) || this.blockRepeatedToolCallResult(call);
+      if (blocked && 'repeated' in blocked && blocked.repeated && this.executionTracker.serial) {
+        await this.executionTracker.refreshRemote(call, this.options.signal);
+        blocked = this.blockRepeatedToolCallResult(call);
+      }
       if (blocked) {
         blockedByCallId.set(blocked.callId, blocked);
       } else {

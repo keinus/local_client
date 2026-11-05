@@ -1,5 +1,5 @@
 const path = require('node:path');
-const { verificationCommandInfo } = require('./verificationPolicy');
+const { verificationCommandInfo, isRecordedVerificationCheck } = require('./verificationPolicy');
 const { assertPathAllowed } = require('../toolGuards');
 
 function planCwd(workspace, value) {
@@ -32,7 +32,7 @@ function verificationRetryAllowed(ledger, workspace, call) {
   } catch { return false; }
 }
 
-function updateVerificationPlan(ledger, contract, workspace, input) {
+function updateVerificationPlan(ledger, contract, workspace, input, tracker = null) {
   const plans = ledger.verificationPlans ||= [];
   if (input.action === 'status') return { ok: true, plans };
   if (input.action === 'diagnose') {
@@ -66,11 +66,15 @@ function updateVerificationPlan(ledger, contract, workspace, input) {
       || item.outputIncludes.some(value => !text(value, 500))) errors.push(`${field}.outputIncludes must be an array of at most 8 nonempty strings, each at most 500 characters; use [] when no literal output is required`);
     if (errors.length) throw new Error(`verification_executable_plan_required: ${errors.join('; ')}`);
     ids.add(item.id);
+    const cwd = planCwd(workspace, item.cwd);
     const info = verificationCommandInfo(item.command);
-    if (!info.accepted) throw new Error(`verification_command_not_executable_check:${field}.command: ${info.reason}. Use a standalone project test/build/check, not echo, inline code, help, dry-run or shell chaining.`);
+    if (!info.accepted) {
+      tracker?.refresh();
+      if (!tracker?.nativeBuildForExecution(item.command, cwd)) throw new Error(`verification_command_not_executable_check:${field}.command: ${info.reason}. Use a standalone project test/build/check, not echo, inline code, help, dry-run or shell chaining.`);
+    }
     const plan = { id: item.id, title: item.title.trim(), requirementIds: [...new Set(item.requirementIds)],
       procedure: item.procedure.trim(), passCriteria: item.passCriteria.trim(), basis: item.basis.trim(),
-      command: commandKey(item.command), cwd: planCwd(workspace, item.cwd), outputIncludes: item.outputIncludes,
+      command: commandKey(item.command), cwd, outputIncludes: item.outputIncludes,
       expectedExitCode: 0 };
     const previous = plans.find(row => row.id === plan.id);
     if (previous && JSON.stringify(previous.definition) !== JSON.stringify(plan)) throw new Error('verification_plan_fixed: preserve the registered method and PASS criteria');
@@ -90,8 +94,10 @@ function recordVerificationAttempt(ledger, check, callId, output) {
     const body = Array.isArray(output?.logs) ? output.logs.map(row => row.text || '').join('')
       : [output?.stdout, output?.stderr].filter(value => typeof value === 'string').join('\n');
     const missingOutput = definition.outputIncludes.filter(value => !body.includes(value));
-    const passed = check.completed === true && check.exitCode === 0 && !missingOutput.length;
+    const recognized = isRecordedVerificationCheck(check);
+    const passed = check.completed === true && check.exitCode === 0 && recognized && !missingOutput.length;
     const reason = !check.completed ? '실행이 정상 종료되지 않았습니다.' : check.exitCode !== 0 ? `종료 코드 ${check.exitCode}`
+      : !recognized ? '현재 소스에서 빌드한 실행 파일인지 확인할 수 없습니다.'
       : missingOutput.length ? `필수 출력 누락: ${missingOutput.join(', ')}` : '종료 코드와 등록된 출력 조건을 충족했습니다.';
     plan.attempts.push({ callId, status: passed ? 'passed' : 'failed', exitCode: check.exitCode,
       workspaceRevision: check.workspaceRevision, reason, diagnostics: (check.diagnostics || []).slice(0, 6),
@@ -121,7 +127,7 @@ function verificationPlanSnapshot(ledger, contract, tracker) {
     status: 'not_run', reason: 'no_registered_verification_plan' };
   const missing = requirements.filter(row => !items.some(item => item.requirementIds.includes(row.id))).map(row => row.id);
   const unplannedFailures = checks.filter(check => check.completed && check.exitCode !== 0
-    && verificationCommandInfo(check.command).accepted && !items.some(item => item.command === check.command && cwdKey(item.cwd) === cwdKey(check.cwd)))
+    && isRecordedVerificationCheck(check) && !items.some(item => item.command === check.command && cwdKey(item.cwd) === cwdKey(check.cwd)))
     .map(check => ({ command: check.command, cwd: check.cwd, exitCode: check.exitCode, diagnostics: check.diagnostics || [] }));
   return { required: true, items, unplannedFailures, missingRequirementIds: missing, missingRequirements: requirements.filter(row => missing.includes(row.id)),
     status: items.some(row => row.blocked) ? 'blocked'
@@ -133,7 +139,7 @@ function createVerificationPlanTool(update) {
   return { verification_plan: {
     toolset: 'todo',
     spec: { type: 'function', function: { name: 'verification_plan',
-      description: 'Register realistic, executable verification methods BEFORE running required checks. Use check/change/artifact requirement IDs only. Execution-only result reporting, source inspection and file-preservation constraints do not require PASS registration. Do not add executable checks for prose/document-only work unless explicitly required. Inspect project commands/test code first. PASS requires a completed standalone check with exitCode 0 and every literal outputIncludes. Register assertions in a test script for behavior; prose alone is not verification. Diagnose each failed call using observed logs before fixing and rerunning. Registered definitions are fixed; status returns saved plans.',
+      description: 'Register realistic, executable verification methods BEFORE running required checks. Use check/change/artifact requirement IDs only. Execution-only result reporting, source inspection and file-preservation constraints do not require PASS registration. Do not add executable checks for prose/document-only work unless explicitly required. Inspect project commands/test code first. For a native test executable, build it in a standalone foreground compiler call with an explicit output path, then register its path before running it. PASS requires a completed standalone check with exitCode 0 and every literal outputIncludes. Register assertions in a test script for behavior; prose alone is not verification. Diagnose each failed call using observed logs before fixing and rerunning. Registered definitions are fixed; status returns saved plans.',
       parameters: { type: 'object', properties: {
         action: { type: 'string', enum: ['register', 'diagnose', 'status'] },
         items: { type: 'array', minItems: 1, maxItems: 24, items: { type: 'object', properties: {

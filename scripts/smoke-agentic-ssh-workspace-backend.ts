@@ -127,6 +127,111 @@ async function verifySshFilePathsAndSearch(dataRoot) {
   const backend = createBackend(remote);
   const registry = createAgenticToolRegistry({ dataRoot, workspaceBackend: backend, toolsets: ['files'] });
 
+  const codingFixture = async (reviewer?) => {
+    const codingRemote = fakeRemote();
+    const codingBackend = createBackend(codingRemote);
+    await codingBackend.writeFileAtomic('value.cjs', 'module.exports = 2;\n');
+    await codingBackend.writeFileAtomic('test.cjs', "require('node:assert/strict').equal(require('./value.cjs'), 2);\n");
+    const fixture = await completionFixture(['change', 'check'], {
+      workspaceContext: { kind: 'ssh', workspaceRoot: codingBackend.root, workspaceId: codingBackend.workspaceId,
+        backend: codingBackend, policy: codingBackend.policy },
+      task: 'Make value.cjs export 2 and verify with node test.cjs. Avoid unnecessary edits if already correct.',
+      reviewer: reviewer || (input => ({ requirements: input.contract.requirements.map(row => ({ id: row.id,
+        status: row.kind === 'change' ? 'already_satisfied' : 'satisfied', reason: 'The source already exports 2 and the check passed.',
+        evidenceIds: input.observations.filter(item => item.kind === 'source' || item.kind === 'execution').map(item => item.id) })), claims: [] }))
+    });
+    await fixture.run('read_file', { path: 'value.cjs' });
+    await fixture.run('terminal', { command: 'node test.cjs' });
+    return { ...fixture, remote: codingRemote, backend: codingBackend };
+  };
+  await check('already-correct remote source can complete after passing verification', async () => {
+    const fixture = await codingFixture();
+    const outcome = await fixture.assess();
+    assert(outcome.verified === true && outcome.taskStatus === 'complete',
+      `already-correct SSH source should be current: ${JSON.stringify(outcome.assessment)}`);
+  });
+  await check('external SSH mutation invalidates a previously passing check', async () => {
+    const fixture = await codingFixture();
+    await fixture.backend.writeFileAtomic('value.cjs', 'module.exports = 0;\n');
+    const outcome = await fixture.assess();
+    assert(outcome.verificationPlan.status !== 'passed', 'SSH check must not retain PASS after its input changes');
+    assert(outcome.verified === false, 'changed SSH source cannot remain verified');
+  });
+  await check('new unobserved SSH inputs invalidate a previously passing check', async () => {
+    const fixture = await codingFixture();
+    await fixture.backend.writeFileAtomic('new-input.cjs', 'throw new Error("new failing test input");\n');
+    const outcome = await fixture.assess();
+    assert(outcome.verificationPlan.status !== 'passed', 'new SSH inputs must invalidate previous PASS even without a prior read_file');
+  });
+  await check('remote terminal mutations update evidence and invalidate PASS', async () => {
+    const fixture = await codingFixture();
+    const execute = fixture.remote.session.exec;
+    fixture.remote.session.exec = async input => {
+      const result = await execute(input);
+      if (input.command.includes('change.cjs')) fixture.remote.nodes.get('/srv/project/value.cjs').content = Buffer.from('module.exports = 0;\n');
+      return result;
+    };
+    const executed = await fixture.run('terminal', { command: 'node change.cjs' });
+    assert(executed.results[0].executionEvidence.changedPaths.includes('value.cjs'), 'remote terminal changes must be observed');
+    assert((await fixture.assess()).verificationPlan.status !== 'passed', 'remote terminal changes invalidate prior checks');
+  });
+  await check('SSH mutation while the completion reviewer runs invalidates its verdict', async () => {
+    const fixture = await codingFixture();
+    const fetch = fixture.runtime.options.fetchImpl;
+    fixture.runtime.options.fetchImpl = async (url, init) => {
+      const result = await fetch(url, init);
+      fixture.remote.nodes.get('/srv/project/value.cjs').content = Buffer.from('module.exports = 0;\n');
+      return result;
+    };
+    const outcome = await fixture.assess();
+    assert(outcome.verified === false && outcome.review.reason === 'evidence_changed_during_review',
+      'a verdict based on earlier SSH inputs must not certify changed inputs');
+  });
+  await check('unavailable remote input observations cannot retain PASS', async () => {
+    const fixture = await codingFixture();
+    fixture.remote.sftp.readdir = (_directory, callback) => callback(new Error('connection lost'));
+    const outcome = await fixture.assess();
+    assert(outcome.verificationPlan.status !== 'passed', 'incomplete remote observations cannot certify old PASS');
+  });
+  await check('unobserved symlinks cannot silently preserve a remote PASS', async () => {
+    const fixture = await codingFixture();
+    fixture.remote.nodes.set('/srv/project/dependency.cjs', { type: 'symlink', mode: 0o120777, content: Buffer.from('value.cjs') });
+    assert((await fixture.assess()).verificationPlan.status !== 'passed', 'an unobserved symlink dependency must make the check unverified');
+  });
+  await check('explicitly read source inside an ignored directory remains a verification input', async () => {
+    const fixture = await codingFixture();
+    await fixture.backend.writeFileAtomic('bin/value.cjs', 'module.exports = 2;\n');
+    await fixture.run('read_file', { path: 'bin/value.cjs' });
+    await fixture.run('terminal', { command: 'node test.cjs' });
+    await fixture.backend.writeFileAtomic('bin/value.cjs', 'module.exports = 0;\n');
+    assert((await fixture.assess()).verificationPlan.status !== 'passed', 'known source inputs in ignored directories must invalidate PASS');
+  });
+  await check('SSH reruns are not blocked by a cached repeat state after external input changes', async () => {
+    const fixture = await codingFixture();
+    const call = { id: 'repeat-state', name: 'terminal', arguments: { command: 'node test.cjs' } };
+    for (let i = 0; i < 4; i++) fixture.runtime.recordToolCallForRepeatGuard(call, { ok: true, exitCode: 0 });
+    assert(fixture.runtime.blockRepeatedToolCallResult(call), 'unchanged repeated checks should be bounded');
+    await fixture.backend.writeFileAtomic('new-input.cjs', 'module.exports = 0;\n');
+    const executed = await fixture.run('terminal', call.arguments);
+    assert(!executed.results[0].repeated, 'new remote input must allow a real rerun in the same turn');
+  });
+  await check('SSH observation responds to cancellation even if SFTP stalls', async () => {
+    const fixture = await codingFixture();
+    let started;
+    const observing = new Promise(resolve => { started = resolve; });
+    fixture.remote.sftp.readdir = () => { started(); };
+    const controller = new AbortController();
+    fixture.runtime.options.signal = controller.signal;
+    const pending = fixture.assess().then(() => 'completed', () => 'cancelled');
+    await observing;
+    controller.abort(new Error('cancel observation'));
+    let timer;
+    try {
+      const result = await Promise.race([pending, new Promise(resolve => { timer = setTimeout(() => resolve('stalled'), 100); })]);
+      assert(result === 'cancelled', 'a stalled SFTP observation must not block user cancellation');
+    } finally { clearTimeout(timer); }
+  });
+
   await check('search output refreshes the outer tool timeout', async () => {
     let activity = 0;
     const activeBackend = createBackend(fakeRemote({ onSearch(input) {

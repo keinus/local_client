@@ -43,7 +43,8 @@ async function completionFixture(kinds, options: any = {}) {
   };
   const runtime = new PrivateAgentRuntime(runtimeOptions);
   runtime.buildRegistry(runtimeOptions);
-  runtime.messages = [{ role: 'user', content: options.task || 'Perform the explicitly requested outcomes.' }];
+  runtime.messages = [{ role: 'user', content: options.task || 'Perform the explicitly requested outcomes for these paths: '
+    + JSON.stringify(requirements.map(row => row.path).filter(Boolean)) }];
   await runtime.prepareCompletionContract();
   let sequence = 0;
   const run = (name, args) => {

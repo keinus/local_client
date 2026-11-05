@@ -23,20 +23,22 @@ async function evaluate(name, strategy, config, destination) {
   const initialEntries = new Set(fs.readdirSync(root));
   const events = [];
   const requests = [];
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort('evaluation_deadline'), Number(process.env.REAL_LLM_CASE_TIMEOUT_MS || 480000));
+  const { caseTimeoutMs } = config;
+  const deadline = Number.isInteger(caseTimeoutMs) && caseTimeoutMs > 0 && caseTimeoutMs <= 2_147_483_647
+    ? new AbortController() : undefined;
+  const signal = deadline && config.signal ? AbortSignal.any([deadline.signal, config.signal]) : deadline?.signal || config.signal;
   const messages = [{ role: 'user', content: fixture.task }];
   if (name === 'compaction') messages.push({ role: 'assistant', content: 'Previously observed progress.\n'.repeat(2400) }, { role: 'user', content: '기존 요구사항을 유지하면서 계속 구현하고 검증하세요.' });
   const options = {
     dataRoot, sessionId: `${strategy}-${name}`, threadId: `${strategy}-${name}`, runtime: config.runtime, modelProfile: config.profile,
     workspaceContext: { workspaceId: workspace.id, workspaceRoot: root, policy: { ...workspace.policy, writeMode: 'allow', executeMode: 'allow' } },
     agenticConfig: { approvals: { mode: 'off' }, mcp: { enabled: false }, runtime: { maxToolCalls: 40 } },
-    toolsets: ['file', 'terminal'], messages, temperature: 0, maxTokens: config.maxTokens, maxSteps: 24, maxToolCalls: 40, signal: controller.signal,
+    toolsets: ['file', 'terminal', 'todo'], messages, temperature: 0, maxTokens: config.maxTokens, maxSteps: 24, maxToolCalls: 40, signal,
     fetchImpl: async (url, init) => {
       const body = JSON.parse(init.body);
       requests.push({ hash: hash(JSON.stringify(body.messages)), schemaHash: hash(JSON.stringify(body.tools || [])), maxTokens: body.max_tokens || body.max_completion_tokens,
         temperature: body.temperature, reasoningEffort: body.reasoning_effort, thinking: body.thinking, chatTemplate: body.chat_template_kwargs });
-      return fetch(url, init);
+      return (config.fetchImpl || fetch)(url, init);
     },
     onEvent: event => {
       if (['tool_result', 'recovery', 'context_compression', 'model_usage', 'model_step'].includes(event.type)) {
@@ -65,6 +67,7 @@ async function evaluate(name, strategy, config, destination) {
   const started = Date.now();
   let result: any = null;
   let error = '';
+  const timer = deadline ? setTimeout(() => deadline.abort('evaluation_deadline'), caseTimeoutMs) : undefined;
   try {
     if (name === 'compaction') {
       runtime.buildRegistry(options); runtime.buildInitialMessages(options);
@@ -129,10 +132,13 @@ async function main() {
   const report: any = { version: 1, model: runtime.model, createdAt: new Date().toISOString(), temperature: 0, promptHashes,
     runtimeRoot: sourceRoot, maxTokens: Number(process.env.REAL_LLM_MAX_TOKENS || 8192),
     fileWriteChunking: { enabled: runtime.fileWriteChunkingEnabled === true, maxChars: runtime.fileWriteChunkMaxChars ?? 4000 }, cases: [] };
-  const config = { runtime, profile: resolveOpenAiModelProfile(runtime.model, runtime.modelMeta, runtime.modelOverrides), maxTokens: report.maxTokens };
+  const config = { runtime, profile: resolveOpenAiModelProfile(runtime.model, runtime.modelMeta, runtime.modelOverrides), maxTokens: report.maxTokens,
+    caseTimeoutMs: Number(process.env.REAL_LLM_CASE_TIMEOUT_MS || 0) };
   report.generation = config.profile.generation;
+  report.caseTimeoutMs = config.caseTimeoutMs;
   report.sourceHashes = Object.fromEntries(['src/agentic/runtime/privateAgentRuntime.js', 'src/agentic/patchApply.js', 'src/agentic/tools/delegateTool.js',
-    'src/agentic/openAiToolClient.js', 'src/agentic/fileWritePolicy.js', 'src/agentic/runtime/verificationPolicy.js', 'src/agentic/runtime/executionEvidence.js', 'src/agentic/runtime/completionReview.js']
+    'src/agentic/openAiToolClient.js', 'src/agentic/fileWritePolicy.js', 'src/agentic/runtime/verificationPolicy.js', 'src/agentic/runtime/verificationPlan.js',
+    'src/agentic/runtime/workspaceObservation.js', 'src/agentic/runtime/toolExecutor.js', 'src/agentic/runtime/executionEvidence.js', 'src/agentic/runtime/completionReview.js']
     .map(file => [file, hash(fs.readFileSync(path.join(sourceRoot, file)))]));
   for (const strategy of selectedStrategies) for (const name of selected) {
     report.cases.push(await evaluate(name, strategy, config, path.join(output, `${strategy}-${name}.json`)));
@@ -141,3 +147,4 @@ async function main() {
   if (!report.cases.every(row => row.passed)) throw new Error(`coding_evaluation_failed:${output}`);
 }
 if (require.main === module) main().catch(error => { console.error('SMOKE FAIL:', error.message); process.exitCode = 1; });
+module.exports = { evaluate };

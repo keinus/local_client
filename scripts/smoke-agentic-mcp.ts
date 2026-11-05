@@ -689,7 +689,7 @@ async function main() {
         return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }] }),
           { headers: { 'content-type': 'application/json' } });
       },
-      messages: [{ role: 'user', content: 'Use the MCP echo capability once.' }],
+      messages: [{ role: 'user', content: 'Ask the connected text echo service to echo loop.' }],
       toolsets: ['private_agent'],
       maxSteps: 4
     });
@@ -700,6 +700,9 @@ async function main() {
       if (searchLoopRequest === 1) {
         assert(visibleNames.includes('tool_search'), 'first model step should expose tool_search');
         assert(!visibleNames.includes(echoTool), 'first model step should not expose deferred MCP schemas');
+        const prompt = searchLoopRuntime.requestMessagesForHistory(request.messages, request)
+          .filter(row => row.role === 'system').map(row => row.content).join('\n');
+        assert(prompt.includes('## Connected MCP Capabilities') && prompt.includes('Echoes text'), 'ordinary requests must receive connected capability hints');
         return {
           content: '',
           reasoning: '',

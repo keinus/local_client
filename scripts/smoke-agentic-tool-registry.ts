@@ -104,6 +104,11 @@ async function main() {
   assert(!initialMcpSpecs.some((tool) => tool.function?.name === discoveredSearchTool), 'discovered MCP schemas should start deferred');
   assert(mcpNames.includes('mcp_list_resources'), 'configured MCP should expose bridge tools');
   assert(discoveredSearchTool, 'configured MCP should register discovered provider-safe tools in the internal catalog');
+  const capabilitySummary = mcpRegistry.getMcpCapabilitySummary('문서 검색');
+  assert(capabilitySummary.servers.length === 1 && capabilitySummary.servers[0].serverId === 'mock_docs', 'MCP capability hints must respect restricted server scope');
+  assert(capabilitySummary.servers[0].examples.some(row => row.name === discoveredSearchTool), 'MCP hints should describe a searchable tool');
+  assert(!JSON.stringify(capabilitySummary).includes('other_docs'), 'out-of-scope MCP metadata must not enter prompts');
+  assert(mcpRegistry.getMcpCapabilitySummary('문서 검색', { toolsets: ['file'] }).servers.length === 0, 'toolset filtering must apply to MCP hints');
   let hiddenMcpRejected = false;
   try {
     await mcpRegistry.execute(discoveredSearchTool, { query: 'before reveal' });

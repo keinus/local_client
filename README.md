@@ -14,7 +14,7 @@
 - 영문 보조명: `Private Archive`
 - 코드 패키지: `personal-archive-desktop`
 - 패키징 이름: `PrivateArchive`
-- 현재 버전: `0.7.13`
+- 현재 버전: `0.7.15`
 - 문서 기준일: `2026-10-17`
 - 주요 기술: Electron, TypeScript, SQLite, LanceDB, Transformers.js, React, OpenAI-compatible API
 - 관련 문서: [사용자 매뉴얼](./manual.md), [제품 요구사항](./prd.md), [기술 사양](./spec.md), [RAG 설계 문서](./rag.md)
@@ -320,6 +320,12 @@ Agentic 입력 첫 줄에는 `/plan`, `/구현`, `/debug`, `/review`, `/delegate
 `/문서정리 "원문.txt의 절대 경로"를 전체 내용을 담은 한국어 Wiki로 작성하고 장절별로 나눠줘`는 긴 원문을 구간별로 읽어 전체 의미를 보존한 Wiki를 작성합니다. 문장·표현·배치는 바꿀 수 있으며, 별도 LLM 호출로 원문→Wiki의 누락과 Wiki→원문의 근거 없는 추가·왜곡을 대조합니다. Wiki에는 작성한 내용만 넣고 원본 바이트·원문/Wiki 대응표·Markdown 사본은 별도 보관합니다. `/문서정리 계속`으로 저장한 구간부터 재개할 수 있습니다. 상세 검토 방식과 지원 형식은 [사용 설명서](manual.md)를 참고하세요.
 
 Agentic MCP v1은 Admin > MCP에서 관리합니다. ZIP을 가져오거나 `Install manifest`에 JSON을 붙여넣으면 앱 data 아래 `mcp/packages/`에 관리 항목을 만들고, `agentic.mcp.servers[]` 설정을 자동으로 추가한 뒤 즉시 discovery test를 실행합니다. MCP의 전체 tool/resource/prompt capability는 Agentic registry에만 붙고, 일반 Chat에는 명시적으로 허용된 읽기 전용 데이터 검색 결과만 RAG evidence로 들어갑니다. 서버가 available이면 Agentic MCP tool은 `mcp__<serverId>__<toolName>` 형태의 provider-safe 이름으로 노출되고, resources/prompts는 `mcp_list_resources`, `mcp_read_resource`, `mcp_list_prompts`, `mcp_get_prompt` bridge tool로 접근합니다. MCP tool call은 기본 approval 대상이며, server 설정의 `autoApproveReadOnly`와 MCP tool annotation의 `readOnlyHint`가 모두 맞을 때만 자동 실행됩니다. `private-agent-airgap-mcp-0.5.28.zip`은 이 ZIP 설치 경로로 등록하며, Python 표준 라이브러리와 bundled ripgrep으로 seed 문서를 조회하는 MCP 서버로 실행됩니다.
+
+Agentic은 현재 허용된 MCP 서버의 기능 요약을 초기 문맥에 제공합니다. 질의와 관련된 기능을 앞에 배치하고 최대 6개 서버·서버당 3개 도구 예시·JSON 3,000자까지 전달합니다. 실제 도구 스키마는 `tool_search` 검색 후 다음 단계에 노출됩니다. 코드 탐색·문서 조회·웹 조사 등에 관련 전문 기능이 있으면 사용자가 MCP를 명시하지 않아도 검색하도록 안내하며, 일반 파일·터미널 도구가 있어도 MCP를 함께 검토합니다. 단순 질의에는 호출을 강제하지 않습니다. 대화 재개 시 요약을 갱신하며 서버 선택 범위, 하위 에이전트 도구 허용 목록과 승인 정책을 유지합니다.
+
+`npm run eval:agentic-mcp-selection`은 실제 모델에 MCP를 언급하지 않은 코드 참조 조사·연결 문서 조회·단순 계산 요청을 전달합니다. MCP 서비스는 읽기 전용 합성 fixture이며 모델 응답은 모킹하지 않습니다. 앞의 두 사례는 `tool_search`와 해당 전문 도구의 성공 및 답변을, 단순 계산은 불필요한 MCP 호출이 없는지 검사합니다. `REAL_LLM_BASE_URL`, `REAL_LLM_MODEL`과 필요한 경우 `REAL_LLM_API_KEY`를 설정하거나 `AGENTIC_EVAL_CONFIG_ROOT`로 앱 데이터 폴더를 지정하세요. 결과는 `output/agentic-mcp-selection-<timestamp>/report.json`에 저장하며, 연결 설정이 없으면 평가를 통과 처리하지 않습니다.
+
+실패한 사례만 재실행하려면 `REAL_LLM_CASES`에 `code-references`, `connected-docs`, `simple-answer`를 쉼표로 구분해 지정합니다. 느린 모델에서는 `REAL_LLM_CASE_TIMEOUT_MS`로 사례별 전체 제한 시간(기본 240,000ms)을 조정할 수 있습니다. 보고서의 `selectionPassed`는 도구 선택·호출 결과이고, `passed`는 최종 답변까지 확인한 결과입니다.
 
 ZIP 설치는 패키지 이름과 버전을 먼저 확인하고 최종 폴더에 바로 압축을 풉니다. ZIP 해시 계산과 파일 압축 해제는 스트리밍으로 처리하며, ZIP 파일·개별 파일·압축 해제 합계의 고정 용량 상한은 없습니다. ZIP64를 지원하고 경로·중복 항목·실제 해제 크기·CRC를 검증합니다. 항목 수 제한은 60,000개이며, 압축률 제한은 적용하지 않습니다. Windows에서 폴더 이름 변경이 잠금 때문에 실패하는 문제를 피하기 위해 `.tmp` 폴더를 만든 뒤 이름을 바꾸는 단계는 사용하지 않습니다. 같은 ZIP이나 manifest를 다시 설치하면 기존 폴더를 보존하고 새 폴더에 설치하며, 압축 해제와 패키지 검증이 끝나면 서버 설정을 전환하고 discovery test를 실행합니다. 압축 해제나 패키지 검증이 실패하면 새 폴더만 정리하고 기존 설정과 패키지를 유지합니다. 이전 설치 폴더는 자동으로 삭제하지 않습니다.
 

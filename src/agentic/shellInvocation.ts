@@ -1,3 +1,5 @@
+const path = require('node:path');
+
 function powershellCommandArgs(command) {
   const text = String(command || '');
   const utf8Preamble = [
@@ -19,6 +21,12 @@ function shellCommandArgs(command) {
     command: '/bin/sh',
     args: ['-lc', text]
   };
+}
+
+function shellCommandEnv(command, env) {
+  if (process.platform !== 'win32' || path.basename(command).toLowerCase() !== 'powershell.exe') return env;
+  // Let Windows PowerShell choose its own modules instead of inheriting PowerShell 7 modules through Electron.
+  return Object.fromEntries(Object.entries(env).filter(([name]) => name.toLowerCase() !== 'psmodulepath'));
 }
 
 function quoteArg(arg) {
@@ -54,5 +62,6 @@ function structuredProcessSpecFromInput(input: any = {}) {
 module.exports = {
   commandTextFromInput,
   shellCommandArgs,
+  shellCommandEnv,
   structuredProcessSpecFromInput
 };

@@ -2,11 +2,12 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { createHash } = require('node:crypto');
 const { waitForProcessFixtureSync, assertProcessFixtureStopped } = require('./process-smoke-utils');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 const { createAgenticToolRegistry } = require('../src/agentic/toolRegistry');
 const { executeToolWithTimeout } = require('../src/agentic/runtime/toolExecutor');
-const { listPendingApprovals } = require('../src/agentic/approvalStore');
+const { decideApproval, listPendingApprovals } = require('../src/agentic/approvalStore');
 const { initWiki } = require('../src/wikiStore');
 const { decodeProcessOutputChunk } = require('../src/agentic/processOutput');
 
@@ -169,6 +170,44 @@ async function main() {
     streamEvents.some((event) => event.type === 'tool_delta' && event.output?.stream === 'stdout' && String(event.output?.text || '').includes(workspace.root)),
     'foreground command stdout should stream as tool_delta'
   );
+  if (process.platform === 'win32') {
+    const inheritedModulePath = path.join(tempRoot, 'inherited-modules');
+    const incompatibleUtility = path.join(inheritedModulePath, 'Microsoft.PowerShell.Utility');
+    fs.mkdirSync(incompatibleUtility, { recursive: true });
+    fs.writeFileSync(path.join(incompatibleUtility, 'Microsoft.PowerShell.Utility.psm1'),
+      ["function New-Object { throw 'Incompatible Utility module' }", "function Get-FileHash { throw 'Incompatible Utility module' }"].join('\n'));
+    const fixture = 'PowerShell module path regression\n';
+    fs.writeFileSync(path.join(workspaceRoot, 'hash-input.txt'), fixture);
+    const expectedHash = createHash('sha256').update(fixture).digest('hex').toUpperCase();
+    const hashInput = {
+      command: "(Get-FileHash -LiteralPath 'hash-input.txt' -Algorithm SHA256 -ErrorAction Stop).Hash",
+      timeoutMs: 10000
+    };
+    const originalModulePath = process.env.PSModulePath;
+    process.env.PSModulePath = inheritedModulePath;
+    try {
+      const replay = async (input) => {
+        const approval = await askRegistry.execute('terminal', input);
+        assert(approval.approval_required && approval.approvalId, 'hash command should require approval before replay');
+        return (await decideApproval(dataRoot, approval.approvalId, { approved: true, decidedBy: 'smoke' })).replayResult;
+      };
+      for (const [label, execute] of [['direct', (input) => allowRegistry.execute('terminal', input)], ['approved', replay]] as const) {
+        const foreground = await execute(hashInput);
+        assert(foreground?.ok === true && foreground.stdout.trim() === expectedHash,
+          `${label} PowerShell Get-FileHash should load the system module: ${foreground?.stderr || foreground?.error || ''}`);
+        const background = await execute({ ...hashInput, background: true });
+        assert(background?.ok === true && background.processId, `${label} background hash command should start`);
+        const waited = await allowRegistry.execute('process', { operation: 'wait', processId: background.processId, timeoutMs: 10000 });
+        const logs = await allowRegistry.execute('process', { operation: 'logs', processId: background.processId });
+        assert(waited.ok === true && logs.logs.some((row) => String(row.text || '').trim() === expectedHash),
+          `${label} background PowerShell Get-FileHash should return the expected digest`);
+      }
+      assert(process.env.PSModulePath === inheritedModulePath, 'PowerShell execution should preserve the parent module path');
+    } finally {
+      if (originalModulePath === undefined) delete process.env.PSModulePath;
+      else process.env.PSModulePath = originalModulePath;
+    }
+  }
   const foregroundStdin = await allowRegistry.execute('terminal', {
     command: process.execPath,
     args: ['-e', 'const timer = setTimeout(() => process.exit(2), 5000); process.stdin.once("end", () => { clearTimeout(timer); console.log("FOREGROUND_STDIN_CLOSED"); }); process.stdin.resume();'],

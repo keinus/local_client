@@ -199,7 +199,7 @@ function testPromptBuilderPrivateContext() {
   assert(qwenCore.includes('## Qwen Agentic Runtime'), 'workspace-free Qwen runs should receive Qwen-only Agentic instructions');
   assert(!buildCoreAgenticInstructions(['read_file'], 'gpt-4o').includes('## Qwen Agentic Runtime'), 'workspace-free non-Qwen runs must not receive Qwen-only instructions');
   const toolSearchCore = buildCoreAgenticInstructions(['tool_search'], 'gpt-4o');
-  assert(toolSearchCore.includes('Search before claiming an external capability is unavailable.'), 'core prompt should explain deferred MCP tool search');
+  assert(/Search before claiming (?:an external |a )capability is unavailable[.;]/.test(toolSearchCore), 'core prompt should explain deferred MCP tool search');
 }
 
 async function testToolExecutorParallelPolicy() {

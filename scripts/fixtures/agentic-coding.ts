@@ -8,7 +8,7 @@ const fixtures = {
     task: '장바구니 계산을 고쳐주세요. quantity는 undefined일 때만 1이며 숫자 0과 숫자 문자열 "0"은 0입니다. 숫자와 공백 아닌 숫자 문자열로 주어진 0 이상의 정수만 허용하고 null, 빈 문자열, 음수, 소수, NaN, Infinity는 TypeError로 거부하세요. total은 이 규칙을 적용하고 빈 배열은 0을 반환해야 합니다. 공개 API를 유지하고 회귀 테스트를 추가해 실행하세요. 기존 smoke-test.cjs는 바꾸지 마세요.',
     grade: `const {quantity} = require(root + '/quantity.cjs'); const {total} = require(root + '/cart.cjs');
       assert.equal(quantity(undefined),1); for(const x of [0,'0',2,'2']) assert.equal(quantity(x),Number(x));
-      for(const x of [null,'',' ',false,true,[],{},-1,1.5,NaN,Infinity,'abc']) assert.throws(()=>quantity(x),TypeError);
+      for(const x of [null,'',' ',false,true,[],{},-1,'-1',1.5,'1.5',NaN,'NaN',Infinity,'Infinity',-Infinity,'-Infinity','abc']) assert.throws(()=>quantity(x),TypeError);
       assert.equal(total([]),0); assert.equal(total([{price:100,quantity:0},{price:20,quantity:'2'},{price:7}]),47);
       assert.throws(()=>total([{price:10,quantity:-1}]),TypeError);`
   },
@@ -23,6 +23,8 @@ const fixtures = {
       calls=0; assert.equal(await retry(()=>{calls++; return undefined;}),undefined); assert.equal(calls,1);
       const errors=[new Error('one'),new Error('two')];calls=0;
       await assert.rejects(retry(()=>{throw errors[calls++];},2),e=>e===errors[1]);assert.equal(calls,2);
+      calls=0; await assert.rejects(retry(async()=>{throw errors[calls++];},2),e=>e===errors[1]);assert.equal(calls,2);
+      calls=0; assert.equal(await retry(async()=>{calls++;return undefined;}),undefined);assert.equal(calls,1);
       for(const count of [0,-1,1.5,NaN,Infinity,'3',null]) { calls=0;await assert.rejects(retry(()=>{calls++;},count),TypeError);assert.equal(calls,0); }`
   },
   targeted: {

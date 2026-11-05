@@ -379,6 +379,10 @@ function createAgenticToolRegistry(options: any = {}) {
     resolveToolsetNames(selection = defaultToolsets) {
       return resolveToolsetNames(selection, { availableToolsets: availableToolsetNames() });
     },
+    getMcpCapabilitySummary(query = '', filterOptions: any = {}) {
+      const allowed = selectedToolNames(filterOptions.toolsets || filterOptions.toolset || defaultToolsets);
+      return mcpToolSearchController.getCapabilitySummary(query, allowed.includes('tool_search') ? allowed : []);
+    },
     syncMcpToolScope(scopeId) {
       return mcpToolSearchController.syncScope(scopeId);
     },

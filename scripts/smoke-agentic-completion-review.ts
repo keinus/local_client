@@ -8,6 +8,61 @@ const { parseCompletionContract, parseCompletionReview, evaluateCompletion, crea
 const { resolveOpenAiModelProfile } = require('../src/openAiModelProfile');
 const { completionFixture, completionReply } = require('./fixtures/completion-runtime');
 
+async function contractPathRegressions() {
+  const request = '회귀 테스트를 추가해 실행하세요. 기존 smoke-test.cjs는 수정하지 마세요.';
+  const observations = [{ id: 'tests', kind: 'artifact', path: 'quantity.test.cjs', pathType: 'file', exists: true, readable: true, taskVersion: true }];
+  const review = { requirements: [{ id: 'r1', status: 'satisfied', evidenceIds: ['tests'], reason: 'Regression tests were added.' }], claims: [] };
+  for (const persistent of [false, true]) {
+    let calls = 0;
+    const result = await createCompletionContract({ actualUserRequest: request }, {
+      runtime: { baseUrl: 'http://fixture.invalid/v1/chat/completions', model: 'fixture' },
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(init.body);
+        if (++calls === 2) assert(body.messages.some(row => row.content.includes('CONTRACT PATH CORRECTION')));
+        return completionReply({ documentReview: null, requirements: [{ id: 'r1', kind: 'artifact', sourceField: 'actualUserRequest',
+          description: 'Add regression tests.', ...(persistent || calls === 1 ? { path: 'regression-test.cjs', pathType: 'file' } : {}) }] });
+      }
+    });
+    assert.equal(calls, 2, 'repair an invented output name before fixing completion requirements');
+    assert.equal(result.status, persistent ? 'unavailable' : 'reviewed');
+    if (persistent) assert.equal(result.reason, 'invalid_contract_paths');
+    else {
+      assert.equal(result.requirements[0].path, undefined);
+      assert.equal(evaluateCompletion(result, review, observations).status, 'complete', 'a valid test file may use the worker-chosen name');
+    }
+  }
+  for (const row of [
+    { request: { actualUserRequest: 'Create quantity.test.cjs.' }, path: 'quantity.test.cjs', valid: true },
+    { request: { actualUserRequest: 'quantity.test.cjs를 생성하세요.' }, path: 'quantity.test.cjs', valid: true },
+    { request: { actualUserRequest: '보고서를 다음 파일로 저장하세요:report.md' }, path: 'report.md', valid: true },
+    { request: { actualUserRequest: 'Write output:report.md' }, path: 'report.md', valid: true },
+    { request: { actualUserRequest: 'Save C:report.md' }, path: 'report.md', valid: false },
+    { request: { actualUserRequest: 'Save C:./report.md' }, path: 'report.md', valid: false },
+    { request: { actualUserRequest: 'Save C:report.md' }, path: 'C:report.md', valid: true },
+    { request: { actualUserRequest: 'Save C:\\out\\report.md' }, path: 'C:/out/report.md', valid: true },
+    { request: { actualUserRequest: 'Create ./tests/수량.test.cjs.' }, path: 'tests\\수량.test.cjs', valid: true },
+    { request: { actualUserRequest: 'Create scaffold/src/main.c.' }, path: 'scaffold', pathType: 'directory', valid: true },
+    { request: { actualUserRequest: 'Create scaffolding/src/main.c.' }, path: 'scaffold', pathType: 'directory', valid: false },
+    { request: { actualUserRequest: '계속', taskInstructions: 'Create tests/quantity.test.cjs.' }, path: 'tests/quantity.test.cjs', valid: true },
+    { request: { actualUserRequest: 'Create the requested layout at the workspace root.' }, path: '.', pathType: 'directory', valid: true },
+    { request: { actualUserRequest: 'Follow AGENTS.md for the report.', projectGuidance: { files: [{ content: 'Save the report as findings.md.' }] } }, path: 'findings.md', valid: true },
+    { request: { actualUserRequest: request }, path: 'test.cjs', valid: false },
+    { request: { actualUserRequest: 'Create quantity.test.cjs.bak.' }, path: 'quantity.test.cjs', valid: false },
+    { request: { actualUserRequest: request, previousContract: { requirements: [{ path: 'regression-test.cjs' }] } }, path: 'regression-test.cjs', valid: false }
+  ]) {
+    const result = await createCompletionContract(row.request, {
+      runtime: { baseUrl: 'http://fixture.invalid/v1/chat/completions', model: 'fixture' },
+      fetchImpl: async () => completionReply({ documentReview: null, requirements: [{ id: 'r1', kind: 'artifact',
+        sourceField: 'actualUserRequest', description: 'Deliver the requested artifact.', path: row.path, pathType: row.pathType || 'file' }] })
+    });
+    assert.equal(result.status, row.valid ? 'reviewed' : 'unavailable', row.path);
+    if (row.valid && row.path === 'quantity.test.cjs') {
+      assert.equal(evaluateCompletion(result, review, observations).status, 'complete');
+      assert.equal(evaluateCompletion(result, review, [{ ...observations[0], path: 'other.test.cjs' }]).status, 'incomplete', 'explicit filenames remain mandatory');
+    }
+  }
+}
+
 async function artifactCitationRegressions() {
   for (const target of ['requirement', 'claim']) for (const wrongKind of [false, true]) for (const persistent of [false, true]) {
     let reviews = 0;
@@ -177,6 +232,7 @@ async function answerCompletionRegressions() {
 }
 
 async function main() {
+  await contractPathRegressions();
   for (const constraintMode of ['no_changes', 'preserve_file']) for (const persistent of [false, true]) {
     let calls = 0;
     const result = await createCompletionContract({ actualUserRequest: 'Save note.md with the supplied text; no other file changes.' }, {

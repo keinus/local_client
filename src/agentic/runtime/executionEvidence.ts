@@ -2,8 +2,9 @@ const fs = require('node:fs');
 const crypto = require('node:crypto');
 const path = require('node:path');
 const { assertPathAllowed } = require('../toolGuards');
-const { verificationCommandInfo, verificationDiagnostics, isNativeCodePath, nativeVerificationGuidance, nativeBuildOutputPath, nativeExecutionTarget, isVerificationCommand } = require('./verificationPolicy');
-const { observeWorkspaceFiles, workspaceObservationChanges } = require('./workspaceObservation');
+const { commandTextFromInput } = require('../shellInvocation');
+const { verificationCommandInfo, verificationDiagnostics, isNativeCodePath, nativeVerificationGuidance, nativeBuildOutputPath, nativeBuildInputPaths, nativeExecutionTarget, isVerificationCommand } = require('./verificationPolicy');
+const { observeWorkspaceFiles, observeRemoteWorkspaceFiles, workspaceObservationChanges } = require('./workspaceObservation');
 
 function stableValue(value) {
   if (Array.isArray(value)) return value.map(stableValue);
@@ -29,6 +30,16 @@ function resultDigest(tool, output) {
 
 function createExecutionEvidenceTracker(workspace: any = {}) {
   const root = String(workspace.workspaceRoot || workspace.root || '');
+  const remote = workspace.kind === 'ssh' || workspace.backend?.kind === 'ssh';
+  const workspacePath = remote ? path.posix : path;
+  let remoteState: any = { files: new Map(), knownPaths: new Set(), contents: new Map(), complete: false };
+  const remoteExtraFiles = new Map();
+  const watchedRemotePaths = new Set<string>();
+  const observe = () => remote ? remoteState : observeWorkspaceFiles(workspace);
+  const relativeRemotePath = file => {
+    const relative = path.posix.isAbsolute(file) ? path.posix.relative(root, file) : path.posix.normalize(file);
+    return relative === '..' || relative.startsWith('../') ? null : relative;
+  };
   const tracked = new Map();
   const baselines = new Map();
   const processes = new Map();
@@ -37,19 +48,20 @@ function createExecutionEvidenceTracker(workspace: any = {}) {
   const observations = new WeakMap();
   const executionStarts = new WeakMap();
   let inputStateCache = null;
-  const verificationInputs = (command) => {
-    const state = inputStateCache?.state || observeWorkspaceFiles(workspace);
+  const verificationInputs = (command, state = inputStateCache?.state || observe()) => {
     // Known code checks use code/config/assets and any documents referenced by
     // those inputs. Unknown commands keep the full workspace fingerprint.
     const codeCheck = isVerificationCommand(command);
     const documents = /\.(?:md|txt|rst|adoc)$/i;
     const documentPaths = [...state.files.keys()].filter(file => documents.test(file));
-    const referenced = new Set<string>(inputStateCache?.referenced || []);
-    if (!inputStateCache && documentPaths.length) {
+    const cached = inputStateCache?.state === state ? inputStateCache : null;
+    const referenced = new Set<string>(cached?.referenced || []);
+    if (!cached && documentPaths.length) {
       for (const file of state.files.keys()) {
         if (documents.test(file)) continue;
         try {
-          const text = fs.readFileSync(assertPathAllowed(root, file, workspace.policy || {}, 'read').absolutePath, 'utf8');
+          const text = remote ? state.contents.get(file).toString('utf8')
+            : fs.readFileSync(assertPathAllowed(root, file, workspace.policy || {}, 'read').absolutePath, 'utf8');
           for (const doc of documentPaths) if (text.includes(doc) || text.includes(path.basename(doc))) referenced.add(doc);
           // Dynamic file discovery can consume any document: retain all inputs.
           if (/readdir|glob\s*\(|globSync|walk\s*\(|rglob\s*\(|(?:readFile(?:Sync)?|read_text|read_bytes|open|fopen|ifstream)\s*\(\s*[^'"\s]/.test(text)) {
@@ -65,15 +77,51 @@ function createExecutionEvidenceTracker(workspace: any = {}) {
   };
   let revision = 0;
   const snapshot = (file) => {
-    if (!root || workspace.kind === 'ssh' || workspace.backend?.kind === 'ssh') return null;
+    if (!root) return null;
+    if (remote) {
+      const relative = relativeRemotePath(String(file));
+      if (relative === null) return null;
+      if (remoteExtraFiles.has(relative)) return remoteExtraFiles.get(relative);
+      if (remoteState.files.has(relative)) return { path: relative, digest: remoteState.files.get(relative), ...remoteState.metadata?.get(relative) };
+      return remoteState.complete && !remoteState.knownPaths.has(relative) ? { path: relative, digest: null } : null;
+    }
     try {
       const target = assertPathAllowed(root, file, workspace.policy || {}, 'read');
       const relativePath = target.relativePath.replaceAll('\\', '/');
       if (!fs.existsSync(target.absolutePath)) return { path: relativePath, digest: null };
       const stat = fs.statSync(target.absolutePath);
       if (!stat.isFile() || stat.size > 4 * 1024 * 1024) return null;
-      return { path: relativePath, digest: crypto.createHash('sha256').update(fs.readFileSync(target.absolutePath)).digest('hex') };
+      return { path: relativePath, digest: crypto.createHash('sha256').update(fs.readFileSync(target.absolutePath)).digest('hex'),
+        mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs };
     } catch { return null; }
+  };
+  const nativeInputsCurrent = (command, original, outputPath) => {
+    const current = verificationInputs(command);
+    if (!original.complete || !current.complete) return false;
+    const inputs = original.files.filter(file => file.path !== outputPath);
+    const inputPaths = new Set(inputs.map(file => file.path));
+    // A later build can add an independent output. Keep files already present
+    // in the earlier inputs, even if a subsequent build overwrote them.
+    const currentInputs = current.files.filter(file => file.path !== outputPath
+      && (inputPaths.has(file.path) || !nativeExecutables.has(file.path)));
+    return JSON.stringify(currentInputs) === JSON.stringify(inputs);
+  };
+  const currentNativeBuild = (current) => {
+    const built = current?.digest && nativeExecutables.get(current.path);
+    return built && current.digest === built.digest && nativeInputsCurrent(built.command, built.inputSnapshot, built.path) ? built : null;
+  };
+  const nativeBuildForExecution = (command, cwd) => {
+    const target = nativeExecutionTarget(command);
+    return target ? currentNativeBuild(snapshot(workspacePath.resolve(root, cwd, target))) : null;
+  };
+  const buildInputsObserved = (command, cwd, original) => {
+    const key = file => !remote && process.platform === 'win32' ? file.toLowerCase() : file;
+    const observed = new Set(original.files.map(file => key(file.path)));
+    const inputs = nativeBuildInputPaths(command);
+    return inputs.length > 0 && inputs.every(file => {
+      const relative = workspacePath.relative(root, workspacePath.resolve(cwd, file));
+      return observed.has(key(remote ? relative : relative.replaceAll('\\', '/')));
+    });
   };
   const remember = (file, establishBaseline = true) => {
     const state = snapshot(file);
@@ -102,12 +150,90 @@ function createExecutionEvidenceTracker(workspace: any = {}) {
   };
   return {
     get revision() { return revision; },
-    watch(paths: string[] = []) { for (const file of paths.slice(0, 128)) if (file) remember(file); },
+    serial: remote,
+    nativeBuildForExecution,
+    async refreshRemote(call: any = {}, signal?: AbortSignal) {
+      if (!remote) return;
+      const full = !call.name || ['terminal', 'process', 'execute_code', 'delegate', 'delegate_task', 'verification_plan', 'write_file', 'patch', 'patch_file'].includes(call.name)
+        || call.name.startsWith('mcp__');
+      if (!full && call.name !== 'read_file') return;
+      const backend = workspace.backend || workspace.workspaceBackend || workspace.workspace_backend;
+      if (!backend) return;
+      const observationSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000);
+      const collect = async () => {
+        observationSignal.throwIfAborted();
+        const observed = full ? await observeRemoteWorkspaceFiles(workspace, observationSignal) : remoteState;
+        const state = { ...observed, files: new Map(observed.files), knownPaths: new Set(observed.knownPaths),
+          contents: new Map(observed.contents), metadata: new Map(observed.metadata || []) };
+        const extras = full ? new Map() : new Map(remoteExtraFiles);
+        const candidates = new Set<string>();
+        if (call.arguments?.path) candidates.add(call.arguments.path);
+        const command = String(call.arguments?.command || '').trim() ? commandTextFromInput(call.arguments) : '';
+        for (const output of [nativeBuildOutputPath(command), nativeExecutionTarget(command)]) {
+          if (output) candidates.add(path.posix.resolve(root, call.arguments?.workdir || call.arguments?.cwd || '.', output));
+        }
+        if (full) for (const file of [...nativeExecutables.keys(), ...watchedRemotePaths, ...tracked.keys()]) candidates.add(file);
+        if (candidates.size > 160) state.complete = false;
+        for (const file of [...candidates].slice(0, 160)) {
+          observationSignal.throwIfAborted();
+          const relative = relativeRemotePath(String(file));
+          if (relative === null || (full && state.files.has(relative))) continue;
+          extras.set(relative, null);
+          try {
+            const stat = await backend.lstat(file);
+            observationSignal.throwIfAborted();
+            if (!stat) {
+              extras.set(relative, { path: relative, digest: null });
+              state.files.delete(relative);
+              state.contents.delete(relative);
+              state.knownPaths.delete(relative);
+            }
+            else if (stat.isFile && !stat.isSymbolicLink && stat.size <= 4 * 1024 * 1024) {
+              const content = await backend.readFile(file, { maxBytes: 4 * 1024 * 1024, signal: observationSignal });
+              extras.set(relative, { path: relative, digest: crypto.createHash('sha256').update(content).digest('hex'),
+                mtimeMs: stat.mtimeMs, size: content.length });
+              state.files.set(relative, extras.get(relative).digest);
+              state.contents.set(relative, content);
+              state.knownPaths.add(relative);
+              state.metadata.set(relative, { mtimeMs: stat.mtimeMs, size: content.length });
+            }
+          } catch (error) { if (observationSignal.aborted) throw error; }
+          if (!extras.get(relative)) state.complete = false;
+        }
+        observationSignal.throwIfAborted();
+        return { state, extras };
+      };
+      let onAbort;
+      try {
+        const aborted = new Promise<never>((_resolve, reject) => {
+          onAbort = () => reject(observationSignal.reason);
+          observationSignal.addEventListener('abort', onAbort, { once: true });
+          if (observationSignal.aborted) onAbort();
+        });
+        const observed = await Promise.race([collect(), aborted]);
+        remoteState = observed.state;
+        remoteExtraFiles.clear();
+        for (const [file, value] of observed.extras) remoteExtraFiles.set(file, value);
+      } catch (error) {
+        remoteState = { files: new Map(), knownPaths: new Set(), contents: new Map(), complete: false };
+        remoteExtraFiles.clear();
+        if (signal?.aborted) throw error;
+      } finally {
+        inputStateCache = null;
+        observationSignal.removeEventListener('abort', onAbort);
+      }
+    },
+    watch(paths: string[] = []) { for (const file of paths.slice(0, 128)) if (file) {
+      if (remote && watchedRemotePaths.size < 128) watchedRemotePaths.add(file);
+      remember(file);
+    } },
     refresh,
     fileCurrent(file, digest) { return snapshot(file)?.digest === digest; },
     checkCurrent(check) {
       if (check.stale) return false;
-      if (!check.inputSnapshot?.complete) return check.workspaceRevision === revision;
+      if (check.nativeExecutable && snapshot(check.nativeExecutable.path)?.digest !== check.nativeExecutable.digest) return false;
+      if (!check.inputSnapshot?.complete) return !remote && check.workspaceRevision === revision;
+      if (check.nativeExecutable) return nativeInputsCurrent(check.command, check.inputSnapshot, check.nativeExecutable.path);
       const current = verificationInputs(check.command);
       return current.complete && JSON.stringify(current.files) === JSON.stringify(check.inputSnapshot.files);
     },
@@ -137,6 +263,7 @@ function createExecutionEvidenceTracker(workspace: any = {}) {
       refresh();
       const file = ['read_file', 'write_file', 'patch', 'patch_file'].includes(call.name) ? call.arguments?.path : null;
       const state = file ? snapshot(file) : null;
+      if (remote && ['terminal', 'process'].includes(call.name)) return resultDigest('remote-inputs', verificationInputs(commandTextFromInput(call.arguments)));
       return state ? `${state.path}:${state.digest}` : `workspace:${revision}`;
     },
     before(call, entry: any = {}) {
@@ -144,9 +271,16 @@ function createExecutionEvidenceTracker(workspace: any = {}) {
       if (call.arguments?.path && ['read_file', 'write_file', 'patch', 'patch_file'].includes(call.name)) remember(call.arguments.path);
       if (['terminal', 'process', 'delegate_task', 'delegate'].includes(call.name)) for (const file of tracked.keys()) remember(file);
       const before = new Map(tracked);
-      executionStarts.set(before, Date.now());
       if (['terminal', 'process', 'execute_code'].includes(call.name) || (call.name.startsWith('mcp__') && entry.readOnly !== true)) {
-        observations.set(before, observeWorkspaceFiles(workspace));
+        observations.set(before, observe());
+      }
+      if (call.name === 'terminal' && String(call.arguments?.command || '').trim()) {
+        const command = commandTextFromInput(call.arguments);
+        const cwd = workspacePath.resolve(root, call.arguments?.workdir || call.arguments?.cwd || '.');
+        const output = nativeBuildOutputPath(command);
+        executionStarts.set(before, { command, cwd, startedAt: Date.now(), inputs: verificationInputs(command, observations.get(before)),
+          output: output ? snapshot(workspacePath.resolve(cwd, output)) : null,
+          nativeBuild: nativeBuildForExecution(command, cwd) });
       }
       return before;
     },
@@ -162,7 +296,7 @@ function createExecutionEvidenceTracker(workspace: any = {}) {
       let coverage = null;
       let afterObservation = null;
       if (observation && !skipped) {
-        const after = afterObservation = observeWorkspaceFiles(workspace);
+        const after = afterObservation = observe();
         coverage = { beforeComplete: observation.complete, afterComplete: after.complete };
         for (const [file, baseline] of workspaceObservationChanges(observation, after)) {
           if (!baselines.has(file) && baselines.size < 128) baselines.set(file, baseline);
@@ -202,8 +336,8 @@ function createExecutionEvidenceTracker(workspace: any = {}) {
         return current ? (childEvidence.checks || []).map((check) => ({ ...check, workspaceRevision: revision, childSessionId: child.sessionId })) : [];
       });
       if (call.name === 'terminal' && !skipped && value?.background && value.processId) {
-        processes.set(value.processId, { command: String(value.command || call.arguments?.command || ''), cwd: String(value.cwd || call.arguments?.workdir || root), workspaceRevision: revision,
-          startedAt: executionStarts.get(before) });
+        processes.set(value.processId, { command: String(value.command || commandTextFromInput(call.arguments)),
+          cwd: workspacePath.resolve(root, value.cwd || call.arguments?.workdir || call.arguments?.cwd || '.'), start: executionStarts.get(before) });
         if (afterObservation) processObservations.set(value.processId, afterObservation);
         if (processes.size > 128) {
           const oldest = processes.keys().next().value;
@@ -212,34 +346,50 @@ function createExecutionEvidenceTracker(workspace: any = {}) {
         }
       }
       const launched = process && processes.get(process.id);
+      const start = launched?.start || executionStarts.get(before);
       if (launched && process.status === 'exited' && Number.isInteger(process.exitCode)) evidence.verification = {
-        ...launched, processId: process.id, exitCode: process.exitCode, completed: !process.signal
+        command: launched.command, cwd: launched.cwd, startedAt: start?.startedAt, workspaceRevision: revision,
+        processId: process.id, exitCode: process.exitCode, completed: !process.signal
       };
       if (process?.status === 'exited') processObservations.delete(process.id);
       const exitCode = value?.exitCode ?? value?.exit_code;
       if (call.name === 'terminal' && !skipped && !value?.background && Number.isInteger(exitCode)) evidence.verification = {
-        command: String(value.command || call.arguments?.command || ''),
-        cwd: String(value.cwd || call.arguments?.workdir || root),
+        command: String(value.command || start?.command || call.arguments?.command || ''),
+        cwd: workspacePath.resolve(root, value.cwd || call.arguments?.workdir || call.arguments?.cwd || '.'),
         exitCode,
-        startedAt: executionStarts.get(before),
+        startedAt: start?.startedAt,
         completed: !value.timedOut && !value.aborted && !value.cancelled && !value.signal,
         workspaceRevision: revision
       };
       if (evidence.verification) {
         Object.assign(evidence.verification, verificationCommandInfo(evidence.verification.command));
         const check = evidence.verification;
-        if (check.completed) check.inputSnapshot = verificationInputs(check.command);
-        const outputPath = nativeBuildOutputPath(check.command);
-        if (outputPath && check.completed && check.exitCode === 0) {
-          const built = snapshot(path.resolve(check.cwd, outputPath));
-          if (built?.digest) nativeExecutables.set(built.path, { ...built, command: check.command, workspaceRevision: check.workspaceRevision });
-          if (nativeExecutables.size > 32) nativeExecutables.delete(nativeExecutables.keys().next().value);
+        const matchingStart = start?.command === check.command && start.cwd === check.cwd;
+        if (check.completed) {
+          const inputs = verificationInputs(check.command, afterObservation || undefined);
+          const oldOutput = matchingStart && start.output;
+          const output = oldOutput && check.exitCode === 0 && snapshot(oldOutput.path);
+          const emitted = output?.digest && (output.digest !== oldOutput.digest || output.mtimeMs !== oldOutput.mtimeMs
+            || output.ctimeMs !== oldOutput.ctimeMs);
+          const existing = output?.digest && currentNativeBuild(output);
+          const outputPath = (emitted || existing) && !isNativeCodePath(output.path) ? output.path : '';
+          const withoutOutput = files => outputPath ? files.filter(file => file.path !== outputPath) : files;
+          const changedInputs = !matchingStart || JSON.stringify(withoutOutput(start.inputs.files)) !== JSON.stringify(withoutOutput(inputs.files));
+          check.inputSnapshot = { ...inputs, complete: matchingStart && start.inputs.complete && inputs.complete && !changedInputs };
+          if (check.exitCode === 0 && changedInputs) check.stale = true;
+          if (outputPath && check.inputSnapshot.complete) {
+            const binary = { path: output.path, digest: output.digest };
+            check.nativeExecutable = binary;
+            if (emitted && !process && buildInputsObserved(check.command, check.cwd, start.inputs)) {
+              nativeExecutables.set(output.path, { ...binary, command: check.command, inputSnapshot: check.inputSnapshot });
+            }
+            if (nativeExecutables.size > 32) nativeExecutables.delete(nativeExecutables.keys().next().value);
+          }
         }
-        const executable = nativeExecutionTarget(check.command);
-        const current = executable ? snapshot(path.resolve(check.cwd, executable)) : null;
-        const built = current && nativeExecutables.get(current.path);
-        if (!check.accepted && built && current.digest === built.digest) {
-          Object.assign(check, { accepted: true, kind: 'native-execution', buildCommand: built.command, workspaceRevision: built.workspaceRevision });
+        const built = !check.accepted && matchingStart && start.nativeBuild && nativeBuildForExecution(check.command, check.cwd);
+        if (built && built === start.nativeBuild) {
+          Object.assign(check, { accepted: true, kind: 'native-execution', buildCommand: built.command,
+            nativeExecutable: { path: built.path, digest: built.digest } });
           delete check.reason;
         }
         if (evidence.verification.accepted && evidence.verification.exitCode !== 0) {

@@ -7,6 +7,7 @@ const { withBundledRipgrepOnPath } = require('../ripgrepRuntime');
 const {
   commandTextFromInput,
   shellCommandArgs,
+  shellCommandEnv,
   structuredProcessSpecFromInput
 } = require('../shellInvocation');
 const {
@@ -98,7 +99,7 @@ function runForeground(commandText, cwd, idleTimeoutMs, maxTimeoutMs, limits, ct
       cwd,
       shell: false,
       windowsHide: true,
-      env: withBundledRipgrepOnPath(),
+      env: shellCommandEnv(shell.command, withBundledRipgrepOnPath()),
       stdio: ['ignore', 'pipe', 'pipe']
     });
     let stdout = '';
@@ -361,7 +362,7 @@ function createTerminalTools(options: any = {}) {
             command: invocation.command,
             args: invocation.args,
             cwd,
-            env: withBundledRipgrepOnPath(),
+            env: shellCommandEnv(invocation.command, withBundledRipgrepOnPath()),
             notifyOnComplete,
             watchPatterns,
             signal: eventCtx.signal,

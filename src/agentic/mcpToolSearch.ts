@@ -178,6 +178,33 @@ function createMcpToolSearchController(options: any = {}) {
       }
       return catalog.length;
     },
+    getCapabilitySummary(query = '', allowedToolNames: string[] = []) {
+      const allowed = new Set(allowedToolNames);
+      const entries = catalog.filter(entry => allowed.has(entry.name));
+      const scores = bm25Scores(entries, capabilityTokens(query));
+      const ranked = entries.slice().sort((a, b) => (scores.get(b.name) || 0) - (scores.get(a.name) || 0) || a.name.localeCompare(b.name));
+      const groups = new Map<string, any>();
+      for (const entry of ranked) {
+        if (!groups.has(entry.serverId)) groups.set(entry.serverId, {
+          serverId: entry.serverId,
+          title: compactText(entry.serverTitle, 80),
+          toolCount: 0,
+          examples: []
+        });
+        const group = groups.get(entry.serverId);
+        group.toolCount++;
+        if (group.examples.length < 3) group.examples.push({ name: entry.name, description: compactText(entry.description, 120) });
+      }
+      const summary = { servers: [], omittedServers: groups.size };
+      for (const group of groups.values()) {
+        if (summary.servers.length >= 6) break;
+        const next = { servers: [...summary.servers, group], omittedServers: summary.omittedServers - 1 };
+        if (JSON.stringify(next).replaceAll('<', '\\u003c').length > 3000) continue;
+        summary.servers = next.servers;
+        summary.omittedServers = next.omittedServers;
+      }
+      return summary;
+    },
     search(input: any = {}) {
       const query = String(input.query || '').trim().slice(0, 2000);
       const selections = asArray(input.select || input.names || input.tools)
@@ -295,7 +322,7 @@ function createMcpToolSearchTool(controller, checkFn) {
     toolset: 'mcp',
     readOnly: true,
     checkFn,
-    spec: toolSpec('tool_search', 'Search configured MCP capabilities and load only the matched native tool schemas for the next model step. Use this when an external-system task has no suitable visible tool. Search by capability keywords, or use select for an exact known tool name.', {
+    spec: toolSpec('tool_search', 'Search configured MCP capabilities and load matched native tool schemas for the next step. Use relevant specialized capabilities for code navigation, documentation, browsing, or connected data even when generic file/terminal tools are visible; the user need not mention MCP. Search by capability keywords or select an exact known tool name. Skip unrelated capabilities and tasks answerable from supplied content alone.', {
       type: 'object',
       properties: {
         query: { type: 'string', description: 'Natural-language capability query.' },
