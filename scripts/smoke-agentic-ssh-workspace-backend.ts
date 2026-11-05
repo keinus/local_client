@@ -128,9 +128,10 @@ async function verifySshFilePathsAndSearch(dataRoot) {
 
   await check('remote completion observes directory creation and its nested layout', async () => {
     const target = { path: 'scaffold', pathType: 'directory' };
+    const completionBackend = createBackend(remote, '/srv/project', { readRoots: ['/srv/project/'] });
     const fixture = await completionFixture([{ kind: 'change', ...target }, { kind: 'artifact', ...target },
       { kind: 'artifact', path: 'scaffold/tests/unit', pathType: 'directory' }], {
-      workspaceContext: { kind: 'ssh', workspaceRoot: backend.root, workspaceId: backend.workspaceId, backend, policy: backend.policy },
+      workspaceContext: { kind: 'ssh', workspaceRoot: completionBackend.root, workspaceId: completionBackend.workspaceId, backend: completionBackend, policy: completionBackend.policy },
       task: 'Create scaffold/src/main.c and an empty scaffold/tests/unit directory.'
     });
     await fixture.run('write_file', { path: 'scaffold/src/main.c', content: 'int main(void) { return 0; }\n' });
@@ -153,6 +154,38 @@ async function verifySshFilePathsAndSearch(dataRoot) {
   await check('absolute read_file', async () => {
     const read = await registry.execute('read_file', { path: '/srv/project/src/note.txt' });
     assert(read.ok && read.content.includes('remote backend sentinel'), 'in-workspace absolute file should be readable');
+  });
+  await check('remote read roots use POSIX workspace paths', async () => {
+    const root = '/root/data/cs';
+    const scopedRemote = fakeRemote({ rgMissing: true });
+    for (const directory of ['/root', '/root/data', root, `${root}/src`]) {
+      scopedRemote.nodes.set(directory, { type: 'dir', mode: DIR });
+    }
+    for (const file of ['src/note.txt', 'README.md', 'src/.env']) {
+      scopedRemote.nodes.set(`${root}/${file}`, { type: 'file', mode: FILE, content: Buffer.from('remote root sentinel\n') });
+    }
+    for (const readRoot of ['.', './', root, `${root}/`, 'src', 'src/', './src/', `${root}/src/`]) {
+      const scoped = createBackend(scopedRemote, root, { readRoots: [readRoot] });
+      const tools = createAgenticToolRegistry({ dataRoot, workspaceBackend: scoped, toolsets: ['files'] });
+      for (const file of ['src/note.txt', `${root}/src/note.txt`, `${root}/src\\note.txt`]) {
+        const read = await tools.execute('read_file', { path: file });
+        assert(read.ok && read.content.includes('remote root sentinel'), `read_file failed with readRoots=${readRoot}, path=${file}`);
+      }
+      const search = await tools.execute('search_files', { query: 'sentinel', path: `${root}/src/` });
+      assert(search.results.length === 1 && search.results[0].path === 'src/note.txt', `search must use the same read roots and deny patterns: ${readRoot}`);
+      for (const file of [`${root}/src/.env`, `${root}-other/note.txt`, `${root}/../outside.txt`,
+        ...(readRoot.includes('src') ? [`${root}/README.md`] : [])]) {
+        let error = '';
+        try { await tools.execute('read_file', { path: file }); } catch (err) { error = String(err?.message || err); }
+        assert(/^(path_not_allowed:read|workspace_path_escape)$/.test(error), `read root normalization must preserve boundaries: ${readRoot}, ${file}`);
+      }
+    }
+    for (const readRoots of [[`${root}-other`], ['/root/data'], ['/'], ['../'], ['C:/root/data/cs'], ['/outside', `${root}/src/`]]) {
+      const scoped = createBackend(scopedRemote, root, { readRoots });
+      let error = '';
+      try { await scoped.readFile(`${root}/src/note.txt`); } catch (err) { error = String(err?.message || err); }
+      assert(readRoots.length > 1 ? !error : error === 'path_not_allowed:read', `only roots within the SSH workspace may grant access: ${readRoots}`);
+    }
   });
   await check('absolute search_files', async () => {
     const search = await registry.execute('search_files', { query: 'sentinel', path: '/srv/project/src/note.txt' });
@@ -208,12 +241,14 @@ async function verifySshFilePathsAndSearch(dataRoot) {
     assert(search.results.length === 1 && search.results[0].path === 'src/note.txt', 'search should skip unreadable policy paths before limiting results');
   });
   await check('scoped directory search', async () => {
-    const scoped = createBackend(fakeRemote({ rgResult: {
-      ok: true, exitCode: 0, stdout: './note.txt:1:1:remote backend sentinel\n', stderr: ''
-    } }));
-    const search = await scoped.search({ query: 'sentinel', path: '/srv/project/src' });
-    assert(search.results[0]?.path === 'src/note.txt', 'scoped rg paths should include the directory exactly once');
-    assert((await scoped.readFile(search.results[0].path)).toString().includes('sentinel'), 'scoped results should be readable');
+    for (const readRoot of ['.', 'src/', '/srv/project/src/']) {
+      const scoped = createBackend(fakeRemote({ rgResult: {
+        ok: true, exitCode: 0, stdout: './note.txt:1:1:remote backend sentinel\n', stderr: ''
+      } }), '/srv/project', { readRoots: [readRoot] });
+      const search = await scoped.search({ query: 'sentinel', path: '/srv/project/src' });
+      assert(search.results[0]?.path === 'src/note.txt', 'scoped rg paths should include the directory exactly once');
+      assert((await scoped.readFile(search.results[0].path)).toString().includes('sentinel'), 'scoped results should be readable');
+    }
   });
   await check('fallback filename pagination', async () => {
     const fallback = createBackend(fakeRemote({ rgMissing: true }));

@@ -19,7 +19,7 @@ async function directorySnapshot(backend, target, signal) {
     for (const entry of await backend.readdir(pending[index])) {
       if (entry.name === '.agentic' || entry.name === '.' || entry.name === '..') continue;
       try {
-        if (backend.kind === 'ssh') assertRemotePolicy(entry.path, backend.policy, 'read');
+        if (backend.kind === 'ssh') assertRemotePolicy(backend.canonicalRoot || backend.root, entry.path, backend.policy, 'read');
         else assertPathAllowed(backend.root, entry.path, backend.policy, 'read');
       } catch { continue; }
       if (entries.length >= 512) throw new Error('directory_listing_limit');

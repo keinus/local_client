@@ -40,7 +40,7 @@ function isSymbolicLink(attrs: any = {}) {
 function normalizeRelativePath(value) {
   const raw = (String(value == null ? '.' : value).trim() || '.').replaceAll('\\', '/');
   if (/[\0\r\n]/.test(raw) || posix.isAbsolute(raw) || /^[a-z]:/i.test(raw)) throw new Error('workspace_path_escape');
-  const normalized = posix.normalize(raw);
+  const normalized = posix.normalize(raw).replace(/\/+$/, '');
   if (normalized === '..' || normalized.startsWith('../')) throw new Error('workspace_path_escape');
   return normalized === '' ? '.' : normalized;
 }
@@ -49,6 +49,15 @@ function pathInside(root, candidate) {
   if (!posix.isAbsolute(candidate)) return false;
   const relative = posix.relative(root, candidate);
   return relative === '' || (relative !== '..' && !relative.startsWith('../') && !posix.isAbsolute(relative));
+}
+
+function workspaceRelativePath(root, value) {
+  const raw = String(value == null ? '.' : value).trim() || '.';
+  if (/[\0\r\n]/.test(raw)) throw new Error('workspace_path_escape');
+  if (!posix.isAbsolute(raw)) return normalizeRelativePath(raw);
+  const absolute = posix.normalize(raw);
+  if (!pathInside(root, absolute)) throw new Error('workspace_path_escape');
+  return normalizeRelativePath(posix.relative(root, absolute) || '.');
 }
 
 function wildcardToRegExp(pattern) {
@@ -73,7 +82,7 @@ function deniedByPolicy(relativePath, policy) {
   });
 }
 
-function assertRemotePolicy(relativePath, policyInput, operation) {
+function assertRemotePolicy(workspaceRoot, relativePath, policyInput, operation) {
   const policy = normalizeWorkspacePolicy(policyInput);
   const op = String(operation || 'read');
   if (op === 'write' && policy.writeMode === 'deny') throw new Error('path_not_allowed:write');
@@ -81,8 +90,12 @@ function assertRemotePolicy(relativePath, policyInput, operation) {
   if (deniedByPolicy(relativePath, policy)) throw new Error(`path_not_allowed:${op}`);
   const roots = Array.isArray(policy.readRoots) && policy.readRoots.length ? policy.readRoots : ['.'];
   const allowed = roots.some((root) => {
-    const normalizedRoot = normalizeRelativePath(root);
-    return normalizedRoot === '.' || relativePath === normalizedRoot || relativePath.startsWith(`${normalizedRoot}/`);
+    try {
+      const normalizedRoot = workspaceRelativePath(workspaceRoot, root);
+      return normalizedRoot === '.' || relativePath === normalizedRoot || relativePath.startsWith(`${normalizedRoot}/`);
+    } catch {
+      return false;
+    }
   });
   if (!allowed) throw new Error(`path_not_allowed:${op}`);
   return policy;
@@ -158,16 +171,8 @@ class SshWorkspaceBackend {
 
   async resolvePath(relativePath, operation = 'read', options: any = {}) {
     const root = this.canonicalRoot || this.root;
-    const raw = String(relativePath == null ? '.' : relativePath).trim() || '.';
-    if (/[\0\r\n]/.test(raw)) throw new Error('workspace_path_escape');
-    let relative = raw;
-    if (posix.isAbsolute(raw)) {
-      const absolute = posix.normalize(raw);
-      if (!pathInside(root, absolute)) throw new Error('workspace_path_escape');
-      relative = posix.relative(root, absolute) || '.';
-    }
-    relative = normalizeRelativePath(relative);
-    assertRemotePolicy(relative, this.policy, operation);
+    const relative = workspaceRelativePath(root, relativePath);
+    assertRemotePolicy(root, relative, this.policy, operation);
     const absolutePath = relative === '.' ? root : posix.join(root, relative);
     return await this.session.withSftp(async (sftp) => {
       let canonicalPath;
@@ -333,7 +338,7 @@ class SshWorkspaceBackend {
         try {
           const file = normalizeRelativePath(targetMode === 'files' ? line : match[1]);
           const relative = normalizeRelativePath(posix.join(searchRoot.relativePath === '.' ? '' : searchRoot.relativePath, file));
-          assertRemotePolicy(relative, this.policy, 'read');
+          assertRemotePolicy(this.canonicalRoot || this.root, relative, this.policy, 'read');
           if (targetMode === 'files') {
             return relative.toLowerCase().includes(query.toLowerCase()) ? { path: relative } : null;
           }
@@ -358,7 +363,7 @@ class SshWorkspaceBackend {
       }
       for (const entry of entries) {
         try {
-          assertRemotePolicy(entry.path, this.policy, 'read');
+          assertRemotePolicy(this.canonicalRoot || this.root, entry.path, this.policy, 'read');
         } catch {
           continue;
         }
