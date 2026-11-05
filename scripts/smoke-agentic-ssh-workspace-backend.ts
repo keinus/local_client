@@ -82,6 +82,7 @@ function fakeRemote(options: any = {}) {
     withSftp: async (operation) => await operation(sftp),
     exec: async (input) => {
       if (input.command.includes('command -v rg')) {
+        options.onSearch?.(input);
         if (options.rgMissing) {
           // A failed shell lookup exits 1 unless the command explicitly maps it
           // to a different status from ripgrep's successful no-match exit.
@@ -125,6 +126,20 @@ async function verifySshFilePathsAndSearch(dataRoot) {
   const remote = fakeRemote();
   const backend = createBackend(remote);
   const registry = createAgenticToolRegistry({ dataRoot, workspaceBackend: backend, toolsets: ['files'] });
+
+  await check('search output refreshes the outer tool timeout', async () => {
+    let activity = 0;
+    const activeBackend = createBackend(fakeRemote({ onSearch(input) {
+      assert(input.idleTimeoutMs === 30000 && input.timeoutMs === 1800000, 'SSH search needs a 30s idle timeout and 30m total cap');
+      assert(input.command.includes('--line-buffered'), 'ripgrep output must stream without pipe buffering');
+      input.onStdout?.(Buffer.from('match\n'));
+      input.onStderr?.(Buffer.from('warning\n'));
+      input.onStdout?.(Buffer.alloc(0));
+    } }));
+    const tools = createAgenticToolRegistry({ dataRoot, workspaceBackend: activeBackend, toolsets: ['files'] });
+    await tools.execute('search_files', { query: 'sentinel' }, { onActivity: () => { activity += 1; } });
+    assert(activity === 2, 'only nonempty stdout/stderr should refresh the outer timeout');
+  });
 
   await check('remote completion observes directory creation and its nested layout', async () => {
     const target = { path: 'scaffold', pathType: 'directory' };

@@ -249,7 +249,7 @@ function createBackendFileTools(options: any = {}) {
       }),
       async execute(input: any = {}, ctx: any = {}) {
         await backend.ensureReady(ctx.signal);
-        return await backend.search(input, ctx.signal);
+        return await backend.search({ ...input, onActivity: ctx.onActivity }, ctx.signal);
       }
     },
     write_file: {

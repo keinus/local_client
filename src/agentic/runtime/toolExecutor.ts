@@ -53,16 +53,21 @@ async function executeToolWithTimeout(registry, call, options: any = {}) {
   const controller = new AbortController();
   const linked = anySignal([options.signal, controller.signal]);
   let timer: any = null;
+  let maxTimer: any = null;
+  let finished = false;
+  const searchActivity = String(call.name || '').trim() === 'search_files';
   const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => {
+    const onTimeout = (limitMs) => {
       const err: any = new Error('agentic_tool_timeout');
       err.name = 'AbortError';
       err.code = 'agentic_tool_timeout';
-      err.timeoutMs = timeoutMs;
+      err.timeoutMs = limitMs;
       err.status = 'failed';
       reject(err);
       controller.abort('agentic_tool_timeout');
-    }, timeoutMs);
+    };
+    timer = setTimeout(() => onTimeout(timeoutMs), timeoutMs);
+    if (searchActivity) maxTimer = setTimeout(() => onTimeout(MAX_TOOL_TIMEOUT_MS), MAX_TOOL_TIMEOUT_MS);
   });
   const aborted = new Promise((_, reject) => {
     if (linked.signal.aborted) {
@@ -81,6 +86,7 @@ async function executeToolWithTimeout(registry, call, options: any = {}) {
         toolCallId: call.id,
         toolName: call.name,
         toolArguments: call.arguments || {},
+        onActivity: () => { if (searchActivity && !finished) timer.refresh(); },
         onEvent: (event: any = {}) => {
           options.onEvent?.({
             type: event.type || 'tool_delta',
@@ -94,7 +100,9 @@ async function executeToolWithTimeout(registry, call, options: any = {}) {
       aborted
     ]);
   } finally {
+    finished = true;
     clearTimeout(timer);
+    clearTimeout(maxTimer);
     linked.cleanup();
   }
 }

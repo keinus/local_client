@@ -86,6 +86,7 @@ class Ssh2ConnectionHandle extends EventEmitter {
     const command = String(input.command || '').trim();
     if (!command) throw new Error('command_required');
     const timeoutMs = Math.max(100, Math.min(1800000, Number(input.timeoutMs || input.timeout_ms || 300000)));
+    const idleTimeoutMs = Math.max(0, Math.min(timeoutMs, Number(input.idleTimeoutMs) || 0));
     const maxOutputBytes = Math.max(1024, Math.min(16 * 1024 * 1024, Number(input.maxOutputBytes || input.max_output_bytes || 1024 * 1024)));
     return await new Promise((resolve, reject) => {
       let stream: any = null;
@@ -94,8 +95,10 @@ class Ssh2ConnectionHandle extends EventEmitter {
       let exitCode: any = null;
       let exitSignal = '';
       let settled = false;
+      let idleTimer: any = null;
       const cleanup = () => {
         clearTimeout(timer);
+        clearTimeout(idleTimer);
         signal?.removeEventListener?.('abort', onAbort);
       };
       const fail = (err) => {
@@ -105,28 +108,36 @@ class Ssh2ConnectionHandle extends EventEmitter {
         reject(err);
       };
       const onAbort = () => {
-        try {
-          stream?.close?.();
-          stream?.end?.();
-        } catch {
-          // The operation still rejects even if the remote channel is already closed.
-        }
         const err: any = new Error(String(signal?.reason || 'ssh_operation_aborted'));
         err.name = 'AbortError';
         err.code = 'ssh_operation_aborted';
         fail(err);
+        closeStream();
       };
-      const timer = setTimeout(() => {
+      const closeStream = () => {
         try {
           stream?.close?.();
           stream?.end?.();
         } catch {
-          // Timeout remains the authoritative error.
+          // Preserve the timeout/cancellation even if the channel is already closed.
         }
+      };
+      const onTimeout = (timeoutKind, limitMs) => {
+        if (settled) return;
         const err: any = new Error('terminal_timeout');
         err.code = 'terminal_timeout';
+        err.timeoutKind = timeoutKind;
+        err.timeoutMs = limitMs;
         fail(err);
-      }, timeoutMs);
+        closeStream();
+      };
+      const armIdleTimer = () => {
+        if (settled || !idleTimeoutMs) return;
+        clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => onTimeout('idle', idleTimeoutMs), idleTimeoutMs);
+      };
+      const timer = setTimeout(() => onTimeout('max', timeoutMs), timeoutMs);
+      armIdleTimer();
       signal?.addEventListener?.('abort', onAbort, { once: true });
       if (signal?.aborted) return onAbort();
       const execOptions: any = {};
@@ -134,12 +145,17 @@ class Ssh2ConnectionHandle extends EventEmitter {
       this.client.exec(command, execOptions, (err, channel) => {
         if (err) return fail(err);
         stream = channel;
+        if (settled) return closeStream();
         channel.on('data', (chunk) => {
+          if (settled) return;
           stdout = appendBounded(stdout, chunk, maxOutputBytes);
+          if (chunk.length) armIdleTimer();
           input.onStdout?.(Buffer.from(chunk));
         });
         channel.stderr?.on('data', (chunk) => {
+          if (settled) return;
           stderr = appendBounded(stderr, chunk, maxOutputBytes);
+          if (chunk.length) armIdleTimer();
           input.onStderr?.(Buffer.from(chunk));
         });
         channel.on('exit', (code, signalName) => {

@@ -83,6 +83,14 @@ function agenticDeltaMergeKey(event) {
 
 function mergeAgenticRunEventList(events, event) {
   const rows = Array.isArray(events) ? [...events] : [];
+  if (event?.type === 'completion_review_progress') {
+    const previous = rows.findIndex(row => row?.type === event.type && row.step === event.step && row.output?.phase === event.output?.phase);
+    if (previous >= 0) {
+      if (agenticEventIpcSequence(rows[previous]) > agenticEventIpcSequence(event)) return rows;
+      rows.splice(previous, 1);
+    }
+    return trimAgenticEventRows([...rows, event], 240);
+  }
   if (!agenticMergeableDeltaEvent(event)) return trimAgenticEventRows([...rows, event], 240);
   const key = agenticDeltaMergeKey(event);
   for (let index = rows.length - 1; index >= 0; index -= 1) {
@@ -247,6 +255,9 @@ function agenticEventNeedsTranscriptRender(type) {
   return [
     'verification_plan',
     'completion_evidence',
+    'completion_review',
+    'completion_review_progress',
+    'document_review',
     'step_start',
     'section_start',
     'reasoning_delta',

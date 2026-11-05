@@ -235,6 +235,7 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
     return `<section class="agentic-completion-evaluation" data-agentic-completion-status="${escAttr(presentation.taskStatus)}">
       <header><div><p class="eyebrow">COMPLETION REVIEW</p><h3>종료 평가</h3></div><span class="pill ${escAttr(presentation.tone)}">${esc(presentation.title)}</span></header>
       <p class="agentic-completion-summary">요청사항 충족 여부와 실행 근거를 평가합니다.${evidence?.verificationStatus ? ` 실행 검증: ${esc(verificationLabels[evidence.verificationStatus] || evidence.verificationStatus)}.` : ''}</p>
+      ${review?.progress?.message ? `<p class="agentic-completion-summary">${esc(review.progress.message)}</p>` : ''}
       ${reviewReason ? `<p class="agentic-completion-summary">평가 사유: ${esc(reviewReason)}</p>` : ''}
       ${rows.length ? `<div class="agentic-verification-list">${rows.map(row => `<article data-agentic-evaluation-status="${escAttr(row.status || 'pending')}">
         <span class="agentic-verification-mark" aria-hidden="true"></span><div>
@@ -255,6 +256,7 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
     const history = events.map((event, index) => ({ ...event, index })).filter(event => event.type === 'completion_evidence' && event.output);
     const contractIndex = events.map(event => event.type).lastIndexOf('completion_contract');
     const reviewIndex = events.map(event => event.type).lastIndexOf('completion_review');
+    const progressIndex = events.map(event => event.type).lastIndexOf('completion_review_progress');
     const contract = events[contractIndex]?.output;
     const latest = history.at(-1);
     const persisted = run?.completionEvidence || run?.stats?.completionEvidence;
@@ -262,7 +264,9 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
       && (latest || !persisted || ['running', 'waiting_approval'].includes(run?.status));
     const evidence = evaluating ? null : latest?.output || persisted;
     const previous = evaluating ? history : history.slice(0, -1);
-    return renderAgenticCompletionEvaluation(evidence, contract, evaluating && reviewIndex > contractIndex ? events[reviewIndex]?.output : null)
+    const review = evaluating && reviewIndex > contractIndex ? { ...events[reviewIndex]?.output,
+      ...(progressIndex > reviewIndex ? { progress: events[progressIndex] } : {}) } : null;
+    return renderAgenticCompletionEvaluation(evidence, contract, review)
       + (previous.length ? `<details class="agentic-completion-history"><summary>이전 종료 평가 ${formatNumber(previous.length)}회</summary>
         ${[...previous].reverse().map((event, index) => `<details><summary>${previous.length - index}회${event.step ? ` · 단계 ${esc(event.step)}` : ''} · ${esc(completionPresentation(event.output).title)}</summary>
           ${renderAgenticCompletionEvaluation(event.output, null)}</details>`).join('')}</details>` : '');

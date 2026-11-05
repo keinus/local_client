@@ -326,11 +326,16 @@ class SshWorkspaceBackend {
       return { ok: true, query, target: targetMode, results, matches: results, truncated, nextOffset: truncated ? offset + limit : null };
     };
     const rgArgs = targetMode === 'files'
-      ? `--files --hidden --glob '!.git'`
-      : `--line-number --column --no-heading --color never -- ${shQuote(query)} .`;
+      ? `--line-buffered --files --hidden --glob '!.git'`
+      : `--line-buffered --line-number --column --no-heading --color never -- ${shQuote(query)} .`;
     // Reserve 1 for ripgrep's no-match result; a missing executable needs SFTP fallback.
     const command = `cd -- ${shQuote(searchRoot.absolutePath)} && if command -v rg >/dev/null 2>&1; then rg ${rgArgs}; else exit 127; fi`;
-    const result: any = await this.session.exec({ command, timeoutMs: input.timeoutMs || 30000, maxOutputBytes: 5 * 1024 * 1024, readOnly: true }, signal);
+    const onOutput = (chunk) => { if (chunk.length) input.onActivity?.(); };
+    const result: any = await this.session.exec({
+      command, idleTimeoutMs: input.timeoutMs || 30000, timeoutMs: 1800000,
+      maxOutputBytes: 5 * 1024 * 1024, readOnly: true,
+      onStdout: onOutput, onStderr: onOutput
+    }, signal);
     if (result.ok || result.exitCode === 1) {
       const rows = String(result.stdout || '').split(/\r?\n/).filter(Boolean).map((line) => {
         const match = targetMode === 'files' ? null : line.match(/^(.+?):(\d+):(\d+):(.*)$/);

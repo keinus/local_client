@@ -19,7 +19,7 @@ function fixture(resultText = 'GET retries: 5. POST: never.') {
 }
 
 async function streamedCompletion(mode) {
-  const reviewIdleMs = 600000;
+  const reviewIdleMs = 90000;
   const nativeSet = global.setTimeout, nativeClear = global.clearTimeout;
   const deadlines = new Map<any, { at: number, callback: () => void }>();
   let clock = 0, chunks = 0;
@@ -44,12 +44,12 @@ async function streamedCompletion(mode) {
   const verdict = { requirements: [{ id: 'r', status: 'satisfied', evidenceIds: ['read'], reason: 'Inspected.' }], claims: [] };
   try {
     return await reviewCompletion({ contract: { requirements: [{ id: 'r', kind: 'source' }] }, observations: [{ id: 'read', kind: 'source', sourceText: 'Exact source.' }] }, {
-      runtime: { ...runtime, timeoutMs: reviewIdleMs + 1 }, signal: parent.signal,
+      runtime: { ...runtime, timeoutMs: reviewIdleMs }, signal: parent.signal,
       fetchImpl: async (_url, init) => new Response(new ReadableStream({
         async pull(stream) {
           await new Promise<void>(resolve => setImmediate(resolve));
           if (mode === 'cancel' && chunks === 1) parent.abort(new Error('review fixture cancelled'));
-          advance(mode === 'stalled' && chunks === 1 ? reviewIdleMs + 1 : 240000);
+          advance(mode === 'stalled' && chunks === 1 ? reviewIdleMs + 1 : 30000);
           if (init.signal.aborted) { stream.error(init.signal.reason); return; }
           if (chunks++ < 4) {
             const delta = mode === 'heartbeat' ? {} : chunks % 2 ? { reasoning_content: 'Comparing. ' } : { content: ' ' };

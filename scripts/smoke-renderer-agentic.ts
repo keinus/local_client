@@ -462,6 +462,9 @@ function assertRunWorkspaceViewBehavior(factory) {
   api.renderAgenticVerificationView({ completionEvidence: evidence });
   assert.equal(JSON.stringify(evidence), evidenceBeforeRender, 'rendering must not mutate saved evaluation evidence');
   reviewedRun.events.push({ type: 'completion_review', output: { status: 'started' } });
+  reviewedRun.events.push({ type: 'completion_review_progress', message: '종료 검토 중 · 요청 3회 · 근거 25%',
+    output: { phase: 'completion_review', requests: 3, readChars: 1000, totalChars: 4000 } });
+  assert.match(api.renderAgenticVerificationView(reviewedRun), /종료 검토 중 · 요청 3회 · 근거 25%/);
   assert.match(api.renderAgenticVerificationView(reviewedRun), /평가 중/);
   const complete = { ...evidence, taskStatus: 'complete', assessment: { requirements: evidence.assessment.requirements
     .map(row => ({ ...row, status: 'satisfied', reason: '요구사항 충족' })), unsupportedClaims: [], unmetUserRequests: [] } };
@@ -755,6 +758,21 @@ function assertTranscriptBehavior(createAgenticTranscript) {
   });
 
   const plainValue = (value) => JSON.parse(JSON.stringify(value));
+  const pendingReview: any = { runId: 'review-progress', status: 'running', agenticEvents: [
+    { type: 'model_step', step: 1, output: { finish_reason: 'stop' } },
+    { type: 'completion_review', step: 1, output: { status: 'started' } }
+  ] };
+  assert.equal(transcript.agenticCurrentActivity(pendingReview).activityLabel, '종료 검토 중');
+  for (let requests = 1; requests <= 300; requests++) {
+    pendingReview.agenticEvents = events.mergeAgenticRunEventList(pendingReview.agenticEvents,
+      { type: 'completion_review_progress', step: 1, ipcSequence: requests,
+        message: `종료 검토 중 · 요청 ${requests}회 · 근거 25%`, output: { phase: 'completion_review', requests } });
+  }
+  assert.equal(pendingReview.agenticEvents.length, 3, 'progress updates must not evict the review start or fill the timeline');
+  assert.equal(transcript.agenticCurrentActivity(pendingReview).activityLabel, '종료 검토 중 · 요청 300회 · 근거 25%');
+  const reviewSegments = transcript.agenticRunTranscriptSegments(pendingReview);
+  assert(reviewSegments.some(row => row.text.includes('종료 검토 중 · 요청 300회')));
+  assert.equal(transcript.agenticEventNeedsTranscriptRender('completion_review_progress'), true);
   for (const [evidence, label] of [
     [{ status: 'implemented', verified: true }, '구현 및 검증 완료'],
     [{ status: 'implemented_unverified', verified: false }, '구현됨 · 검증 미확인'],

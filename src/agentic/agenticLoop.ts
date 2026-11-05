@@ -155,16 +155,21 @@ async function executeToolWithTimeout(registry, call, signal, timeoutMs, options
   });
   const controller = new AbortController();
   let timer: any = null;
+  let maxTimer: any = null;
+  let finished = false;
+  const searchActivity = String(call.name || '').trim() === 'search_files';
   const timeoutPromise = new Promise((_, reject) => {
-    timer = setTimeout(() => {
+    const onTimeout = (limitMs) => {
       controller.abort('agentic_tool_timeout');
       const err: any = new Error('agentic_tool_timeout');
       err.name = 'AbortError';
       err.code = 'agentic_tool_timeout';
-      err.timeoutMs = timeout;
+      err.timeoutMs = limitMs;
       err.status = 'failed';
       reject(err);
-    }, timeout);
+    };
+    timer = setTimeout(() => onTimeout(timeout), timeout);
+    if (searchActivity) maxTimer = setTimeout(() => onTimeout(1800000), 1800000);
   });
   try {
     return await Promise.race([
@@ -176,6 +181,7 @@ async function executeToolWithTimeout(registry, call, signal, timeoutMs, options
         toolCallId: call.id,
         toolName: call.name,
         toolArguments: call.arguments || {},
+        onActivity: () => { if (searchActivity && !finished) timer.refresh(); },
         onEvent: (event: any = {}) => {
           options.onEvent?.({
             type: event.type || 'tool_delta',
@@ -188,7 +194,9 @@ async function executeToolWithTimeout(registry, call, signal, timeoutMs, options
       timeoutPromise
     ]);
   } finally {
+    finished = true;
     clearTimeout(timer);
+    clearTimeout(maxTimer);
   }
 }
 

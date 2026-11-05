@@ -38,6 +38,8 @@ npm.cmd run smoke:all
 
 표시 순서 검사는 `npm run smoke:agentic:completion-display`로 정상·거부 후 복구·검토 불가·진행 불가·취소 경로를 확인합니다. 단계 또는 재시도 한도에서 미완료로 종료되면 마지막 답변이 판정 사유와 함께 한 번 전달되는지도 검사합니다. 실제 Electron 화면 검사는 `npm run smoke:agentic-completion-ui`에서 검토 응답을 보류한 상태의 본문 숨김과 통과 후 표시를 확인합니다. 실측의 `answer,write-note,recover-missing-artifact,analysis-file,explain-followup,organize-command`를 선택하면 일반 답변, 파일 저장, 실제 복구, 분석 파일, 저장 세션 후속 설명과 문서 정리의 표시 순서를 대조할 수 있습니다. 실측 로그에는 최종 본문 이벤트도 저장하고, 모든 본문 이벤트 전에 완료 판정이 있는지와 본문 중복 여부를 검사합니다.
 
+`npm run smoke:agentic:review-progress`는 검토 중 추론·요청 횟수·근거 읽기 범위 전달, 내부 JSON 및 미검토 답변의 비공개 유지, 스트림 출력과 반복 요청이 전체 시간 예산을 연장하지 않는 동작, 문서 비교의 제한 시간 및 사용자 취소를 검사합니다. 종료 심사와 문서 비교는 완료 후보별 10분의 절대 마감 시각을 공유하며, 시간 초과를 완료 성공으로 처리하지 않습니다. 렌더러 스모크는 진행 상태 갱신과 300회 갱신 후에도 검토 시작 기록이 유지되는지 확인합니다.
+
 ```powershell
 $env:COMPLETION_EVAL_URL='http://MODEL_SERVER:PORT'
 $env:COMPLETION_EVAL_MODEL='MODEL_ID'

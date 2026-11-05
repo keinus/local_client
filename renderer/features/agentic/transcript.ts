@@ -668,6 +668,17 @@ function createAgenticTranscript(dependencies: any = {}) {
         });
         continue;
       }
+      if (['completion_review', 'completion_review_progress', 'document_review'].includes(type)) {
+        const output = event.output || {};
+        const phase = output.phase || (type === 'document_review' ? 'document_review' : 'completion_review');
+        const label = phase === 'document_review' ? '문서 비교' : phase === 'completion_contract' ? '요청사항 정리' : '종료 검토';
+        agenticUpsertSegment(segments, {
+          id: agenticTranscriptSegmentId(runId, step, 'model_status', phase), kind: 'model_status', step, output,
+          status: ['reviewed', 'pass'].includes(output.status) ? 'completed' : output.status === 'unavailable' ? 'failed' : 'running',
+          text: event.message || `${label} ${output.status === 'unavailable' ? '미확인' : ['reviewed', 'pass'].includes(output.status) ? '완료' : '중'}`
+        });
+        continue;
+      }
       if (type === 'model_step') {
         const output = event.output && typeof event.output === 'object' ? event.output : {};
         segments.push({
@@ -1048,6 +1059,9 @@ function createAgenticTranscript(dependencies: any = {}) {
       tool_delta: '도구 출력 수신',
       todo_snapshot: 'TODO 갱신',
       model_step: 'LLM 응답 수신',
+      completion_review: '종료 검토',
+      completion_review_progress: '검토 진행',
+      document_review: '문서 비교',
       plan_start: '계획 작성 시작',
       plan_ready: '계획 준비 완료',
       approval_required: '승인 필요',
@@ -1213,6 +1227,15 @@ function createAgenticTranscript(dependencies: any = {}) {
       const type = String(event.type || event.event || '').trim();
       const step = Number(event.step || 0) || 0;
       const tool = String(event.tool || event.name || '').trim() || '도구';
+      if (type === 'completion_review_progress') {
+        return { ...base, activityLabel: event.message || '종료 검토 중', source: type };
+      }
+      if (type === 'completion_review' || type === 'document_review') {
+        const label = type === 'document_review' ? '문서 비교' : '종료 검토';
+        const reviewStatus = event.output?.status;
+        return { ...base, activityLabel: `${label} ${['reviewed', 'pass'].includes(reviewStatus) ? '완료' : reviewStatus === 'unavailable' ? '미확인' : '중'}`,
+          tone: reviewStatus === 'unavailable' ? 'warning' : 'info', source: type };
+      }
       if (type === 'context_compression') {
         const output = event?.output && typeof event.output === 'object' ? event.output : {};
         const strategy = String(output.strategy || 'deterministic').trim();

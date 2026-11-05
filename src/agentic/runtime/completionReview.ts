@@ -7,6 +7,7 @@ const { pathKey } = require('../toolResultClassification');
 const { fits: fitsReviewBudget, reviewOutputTokens } = require('./documentReview');
 const { mergeRanges, digest } = require('../sourceEvidence');
 const { parseTaskPlan } = require('./taskContext');
+const { createCompletionReviewDeadline } = require('./completionReviewDeadline');
 const evidenceKinds = ['answer', 'source', 'execution', 'change', 'artifact', 'check', 'constraint'];
 
 function parseCompletionContract(content, request) {
@@ -175,10 +176,8 @@ function shareRepeatedReviewTexts(input) {
 }
 
 async function structuredCompletionRequest(phase, input, options: any = {}) {
-  const controller = new AbortController();
-  const abort = () => controller.abort(options.signal?.reason);
-  if (options.signal?.aborted) abort();
-  else options.signal?.addEventListener('abort', abort, { once: true });
+  const deadline = createCompletionReviewDeadline(options);
+  const { controller } = deadline;
   const timeoutMs = Math.max(45000, Math.min(600000, Number(options.runtime?.timeoutMs) || 90000));
   let timeout;
   const resetTimeout = () => {
@@ -303,6 +302,10 @@ async function structuredCompletionRequest(phase, input, options: any = {}) {
       return progress;
     };
     const coverageRows = coverage => [...coverage].map(([id, ranges]) => ({ id, ranges, hash: digest(references.get(id)) }));
+    let requests = 0;
+    const publishProgress = () => options.onProgress?.({ requests,
+      totalChars: [...references.values()].reduce((sum, text) => sum + text.length, 0),
+      readChars: [...delivered.values()].reduce((sum, ranges) => sum + ranges.reduce((count, range) => count + range.end - range.start, 0), 0) });
     const requestOptions = {
       runtime: options.runtime, profile, sessionId: options.sessionId,
       fetchImpl: options.fetchImpl, executionLog: options.executionLog,
@@ -361,7 +364,11 @@ async function structuredCompletionRequest(phase, input, options: any = {}) {
     const checkedRequest = async (params) => {
       params = prepareRequest(params);
       const request = async () => {
+        controller.signal.throwIfAborted();
+        requests++;
+        publishProgress();
         const response = await requestToolChat(params);
+        controller.signal.throwIfAborted();
         if (params.tools?.length && params.strategy === 'native_then_json_fallback'
           && ['json_fallback', 'qwen_xml_fallback'].includes(response.strategy)) readStrategy = response.strategy;
         return response;
@@ -665,10 +672,11 @@ async function structuredCompletionRequest(phase, input, options: any = {}) {
     }
   } catch (error) {
     if (options.signal?.aborted) throw error;
-    return { status: 'unavailable', reason: controller.signal.aborted ? 'review_timeout' : 'review_request_failed' };
+    return { status: 'unavailable', reason: deadline.expired() ? 'review_time_budget_exhausted'
+      : controller.signal.aborted ? 'review_timeout' : 'review_request_failed' };
   } finally {
     clearTimeout(timeout);
-    options.signal?.removeEventListener('abort', abort);
+    deadline.dispose();
   }
 }
 

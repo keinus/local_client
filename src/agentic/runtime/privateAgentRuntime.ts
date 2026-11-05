@@ -6,6 +6,7 @@ const { createExecutionEvidenceTracker, resultDigest } = require('./executionEvi
 const { observeWorkspaceFiles } = require('./workspaceObservation');
 const { observeCompletionDirectories, fileArtifactTargets } = require('./completionDirectories');
 const { createCompletionContract, reviewCompletion, evaluateCompletion } = require('./completionReview');
+const { COMPLETION_REVIEW_BUDGET_MS } = require('./completionReviewDeadline');
 const { taskStatusForCompletion } = require('../completionStatus');
 const { updateVerificationPlan, recordVerificationAttempt, verificationPlanSnapshot, verificationRetryAllowed, isVerificationRequirement } = require('./verificationPlan');
 const { createSourceEvidenceStore, sourceContextGuidance, activeSourceRanges, mergeRanges } = require('../sourceEvidence');
@@ -1621,12 +1622,35 @@ class PrivateAgentRuntime {
   }
 
   async completionModelOptions(step, phase) {
+    const startedAt = Date.now();
+    let lastProgressAt = 0;
+    let progress: any = { requests: 0 };
+    const publishProgress = (force = false) => {
+      if (!force && Date.now() - lastProgressAt < 1000) return;
+      lastProgressAt = Date.now();
+      const label = phase === 'completion_contract' ? '요청사항 정리 중' : phase === 'document_review' ? '문서 비교 중' : '종료 검토 중';
+      const coverage = progress.totalChars > 0 ? ` · 근거 ${Math.min(100, Math.floor(100 * progress.readChars / progress.totalChars))}%` : '';
+      this.emit({ type: 'completion_review_progress', step,
+        message: `${label} · 요청 ${progress.requests}회${coverage}`,
+        output: { ...progress, phase, elapsedMs: Date.now() - startedAt } });
+    };
     return {
       runtime: await this.prepareProviderContext(this.options.runtime, this.options), profile: this.options.modelProfile || this.options.runtime?.modelProfile,
       sessionId: this.sessionId, signal: this.options.signal, fetchImpl: this.options.fetchImpl,
       onActivity: this.options.onActivity,
       executionLog: this.executionLogContext(step),
-      onUsage: (response) => this.recordModelUsage(response, step, phase)
+      onDelta: delta => {
+        // The internal JSON verdict is not an answer. Only model reasoning is
+        // streamed into the existing thinking panel while final text is held.
+        if (delta?.reasoning) this.emit({ type: 'reasoning_delta', step, reasoning: delta.reasoning, phase,
+          attemptId: `${phase}:${step}` });
+        publishProgress();
+      },
+      onProgress: value => { progress = { ...progress, ...value }; publishProgress(true); },
+      onUsage: response => {
+        this.recordModelUsage(response, step, phase);
+        if (phase === 'document_review') { progress.requests++; publishProgress(true); }
+      }
     };
   }
 
@@ -1699,9 +1723,10 @@ class PrivateAgentRuntime {
     return ids;
   }
 
-  async reviewDocumentCompletion(step, changedPaths) {
+  async reviewDocumentCompletion(step, changedPaths, reviewDeadlineAt = undefined) {
     const plan = this.completionContract?.documentReview;
     if (!plan || !this.sourceEvidence) return null;
+    this.emit({ type: 'document_review', step, output: { status: 'started' } });
     const manifest = this.sourceEvidence.manifest();
     const paths = [...new Set<string>((plan.resultPaths.length ? plan.resultPaths
       : [...this.artifactTargets.map(row => row.path), ...changedPaths]).map(file => this.documentPathKey(file)))];
@@ -1726,6 +1751,7 @@ class PrivateAgentRuntime {
       operation: plan.mode || 'edit', taskPlan: this.todoStore.list(),
       userRequest: JSON.stringify(this.completionTaskRequest()), state: this.documentReviewState }, {
       ...(await this.completionModelOptions(step, 'document_review')),
+      reviewDeadlineAt,
       onCheckpoint: (state) => { this.documentReviewState = state; this.persistContinuationState(); },
       onProgress: (progress) => this.emit({ type: 'document_review', step, output: progress })
     });
@@ -1932,6 +1958,7 @@ class PrivateAgentRuntime {
 
   async completionRecoveryInstructions(step, finalText, usedToolCount) {
     const contract = await this.prepareCompletionContract(step);
+    const reviewDeadlineAt = Date.now() + COMPLETION_REVIEW_BUDGET_MS;
     if (this.pendingTaskCheckpoint) {
       this.pendingCompletionCandidate = null;
       this.completionEvidence = { status: 'unverified', taskStatus: 'incomplete', verified: false, reason: 'task_checkpoint_required' };
@@ -1969,6 +1996,7 @@ class PrivateAgentRuntime {
       if (!review) {
         this.emit({ type: 'completion_review', step, output: { status: 'started' } });
         review = await reviewCompletion(input, { ...(await this.completionModelOptions(step, 'completion_review')),
+          reviewDeadlineAt,
           readEvidence: id => /^source-[a-f0-9]{64}$/.test(id) && this.sourceEvidence ? this.sourceEvidence.get(id.slice(7)).text : null,
           reviewCheckpoint: this.completionReviewProgress.get(key),
           onCheckpoint: checkpoint => {
@@ -1995,7 +2023,7 @@ class PrivateAgentRuntime {
     // Finish missing work and staged writes before starting the semantic review.
     const documentReview = pendingWrite ? null : this.completionContract?.documentReview && review.status !== 'reviewed'
       ? { status: 'pending', reason: review.reason || 'completion_review_unavailable' }
-      : assessment?.status === 'complete' ? await this.reviewDocumentCompletion(step, changedPaths) : null;
+      : assessment?.status === 'complete' ? await this.reviewDocumentCompletion(step, changedPaths, reviewDeadlineAt) : null;
     if (documentReview?.status === 'pending') {
       const detail = { ...documentReview, state: undefined };
       this.completionEvidence = { status: 'unverified', taskStatus: 'pending', verified: false, documentReview: detail };
@@ -2066,6 +2094,9 @@ class PrivateAgentRuntime {
     };
     const reasons = [...new Set<string>((this.completionEvidence?.assessment?.requirements || [])
       .filter(row => ['missing', 'blocked'].includes(row.status)).map(row => String(row.reason || '').trim()).filter(Boolean))];
+    if ([this.completionEvidence?.review?.reason, this.completionEvidence?.documentReview?.reason].includes('review_time_budget_exhausted')) {
+      reasons.unshift('종료 검토가 전체 제한 시간(10분)을 초과했습니다. 완료로 판정하지 않고 현재 답변을 보존했습니다.');
+    }
     const notice = [messages[status], ...reasons.slice(0, 3)].join('\n\n');
     return finalText ? `${notice}\n\n**모델의 마지막 응답**\n\n${finalText}` : notice;
   }

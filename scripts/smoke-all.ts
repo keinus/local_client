@@ -157,6 +157,7 @@ const suites = [
   electronScript('smoke-agentic-completion-evidence'),
   electronScript('smoke-agentic-completion-review'),
   electronScript('smoke-agentic-completion-display'),
+  electronScript('smoke-agentic-review-progress'),
   electronScript('smoke-agentic-completion-integrity'),
   electronScript('smoke-agentic-completion-context'),
   electronScript('smoke-agentic-completion-scope'),

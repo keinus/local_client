@@ -1,12 +1,39 @@
 /* eslint-disable no-console */
 const { createToolRegistry } = require('../src/agentic/toolRegistry');
-const { executeToolCalls } = require('../src/agentic/runtime/toolExecutor');
+const { executeToolCalls, executeToolWithTimeout } = require('../src/agentic/runtime/toolExecutor');
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
 }
 
 async function main() {
+  for (const name of ['search_files', 'read_file']) {
+    let timer: any = null;
+    let done: any = null;
+    let failure: any = null;
+    let activity: any = null;
+    try {
+      await executeToolWithTimeout({ execute(_name, _input, ctx) {
+        activity = ctx.onActivity;
+        return new Promise((resolve) => {
+          timer = setInterval(() => ctx.onActivity?.(), 50);
+          done = setTimeout(() => resolve({ ok: true }), 600);
+        });
+      } }, { name, arguments: {} }, { timeoutMs: 200 });
+    } catch (err) { failure = err; } finally {
+      clearInterval(timer);
+      clearTimeout(done);
+    }
+    assert(name === 'search_files' ? !failure : failure?.code === 'agentic_tool_timeout',
+      'output activity must extend search_files without changing other tool deadlines');
+    activity?.(); // Late output must not re-arm a completed tool timer.
+  }
+  let idleFailure: any = null;
+  try {
+    await executeToolWithTimeout({ execute: () => new Promise(() => {}) },
+      { name: 'search_files', arguments: {} }, { timeoutMs: 100 });
+  } catch (err) { idleFailure = err; }
+  assert(idleFailure?.code === 'agentic_tool_timeout', 'search with no output must still time out');
   const registry = createToolRegistry();
   let handlerCalls = 0;
   registry.register({

@@ -24,6 +24,29 @@ async function startServer() {
         });
         session.on('exec', (acceptExec, rejectExec, info) => {
           const stream = acceptExec();
+          if (info.command.startsWith('timeout-fixture:')) {
+            const mode = info.command.split(':')[1];
+            let ticks = 0;
+            const timer = setInterval(() => {
+              ticks += 1;
+              if (mode !== 'silent' && (mode !== 'stall' || ticks <= 3)) {
+                const output = mode === 'stderr' ? stream.stderr : stream;
+                output.write(`tick-${ticks}\n`);
+              }
+              if (ticks === 12 && ['stdout', 'stderr'].includes(mode)) {
+                clearInterval(timer);
+                stream.exit(0);
+                stream.end();
+              }
+            }, 100);
+            const stop = () => clearInterval(timer);
+            client.once('close', stop);
+            stream.on('close', () => {
+              stop();
+              client.removeListener('close', stop);
+            });
+            return;
+          }
           stream.write(`remote:${info.command}`);
           stream.stderr.write('warning');
           stream.exit(0);
@@ -74,6 +97,35 @@ async function main() {
   assert(result.ok === true && result.stdout === 'remote:pwd', 'SSH exec stdout mismatch');
   assert(result.stderr === 'warning', 'SSH exec stderr mismatch');
   assert(unknownPrompts === 1 && records.length === 1, 'first host key should be explicitly trusted once');
+  for (const output of ['stdout', 'stderr']) {
+    const active = await handle.exec({ command: `timeout-fixture:${output}`, timeoutMs: 3000, idleTimeoutMs: 500 });
+    assert(active.ok && active[output].includes('tick-12'), `${output} activity should extend the SSH idle timeout`);
+  }
+  for (const mode of ['silent', 'stall', 'busy']) {
+    const startedAt = Date.now();
+    let failure: any = null;
+    try {
+      await handle.exec({ command: `timeout-fixture:${mode}`, timeoutMs: 1500, idleTimeoutMs: 500 });
+    } catch (err) { failure = err; }
+    const expectedKind = mode === 'busy' ? 'max' : 'idle';
+    assert(failure?.code === 'terminal_timeout' && failure.timeoutKind === expectedKind,
+      `${mode} should report the ${expectedKind} timeout`);
+    assert(failure.timeoutMs === (mode === 'busy' ? 1500 : 500), 'timeout diagnostics should report the applied limit');
+    if (mode === 'stall') assert(Date.now() - startedAt >= 750, 'idle countdown must start again after the last output');
+  }
+  let fixedTimeout: any = null;
+  try {
+    await handle.exec({ command: 'timeout-fixture:busy', timeoutMs: 500 });
+  } catch (err) { fixedTimeout = err; }
+  assert(fixedTimeout?.code === 'terminal_timeout' && fixedTimeout.timeoutKind === 'max',
+    'SSH commands without an idle timeout must retain their total execution limit');
+  const controller = new AbortController();
+  const cancelTimer = setTimeout(() => controller.abort('cancel-search'), 250);
+  let cancelled: any = null;
+  try {
+    await handle.exec({ command: 'timeout-fixture:busy', timeoutMs: 3000, idleTimeoutMs: 500 }, controller.signal);
+  } catch (err) { cancelled = err; } finally { clearTimeout(cancelTimer); }
+  assert(cancelled?.code === 'ssh_operation_aborted', 'active SSH search must remain cancellable');
   await handle.close();
 
   const second = await connectSsh2({ target, credentials: { password: 'secret' }, verifyHost });
