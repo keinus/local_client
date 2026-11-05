@@ -7,6 +7,7 @@ const { isWorkspaceBackend } = require('../src/agentic/workspaceBackend');
 const { createAgenticToolRegistry } = require('../src/agentic/toolRegistry');
 const { loadProjectContextFromBackend } = require('../src/agentic/projectContext');
 const { buildAgenticSystemPrompt } = require('../src/agentic/promptBuilder');
+const { completionFixture } = require('./fixtures/completion-runtime');
 
 const posix = path.posix;
 const DIR = 0o040755;
@@ -124,6 +125,30 @@ async function verifySshFilePathsAndSearch(dataRoot) {
   const remote = fakeRemote();
   const backend = createBackend(remote);
   const registry = createAgenticToolRegistry({ dataRoot, workspaceBackend: backend, toolsets: ['files'] });
+
+  await check('remote completion observes directory creation and its nested layout', async () => {
+    const target = { path: 'scaffold', pathType: 'directory' };
+    const fixture = await completionFixture([{ kind: 'change', ...target }, { kind: 'artifact', ...target },
+      { kind: 'artifact', path: 'scaffold/tests/unit', pathType: 'directory' }], {
+      workspaceContext: { kind: 'ssh', workspaceRoot: backend.root, workspaceId: backend.workspaceId, backend, policy: backend.policy },
+      task: 'Create scaffold/src/main.c and an empty scaffold/tests/unit directory.'
+    });
+    await fixture.run('write_file', { path: 'scaffold/src/main.c', content: 'int main(void) { return 0; }\n' });
+    remote.nodes.set('/srv/project/scaffold/tests', { type: 'dir', mode: DIR });
+    remote.nodes.set('/srv/project/scaffold/tests/unit', { type: 'dir', mode: DIR });
+    remote.nodes.set('/srv/project/scaffold/private.key', { type: 'file', mode: FILE });
+    const result = await fixture.assess();
+    assert(result.taskStatus === 'complete', JSON.stringify(result.assessment?.requirements));
+    const input = JSON.parse(fixture.requests.at(-1).messages[1].content);
+    const artifact = input.observations.find(row => row.kind === 'artifact' && row.path === target.path);
+    const entries = new Map(JSON.parse(artifact.content).map(row => [row.path, row.type]));
+    assert(entries.get('tests/unit') === 'directory' && entries.get('src/main.c') === 'file', 'reviewer needs the types of nested entries, including empty directories');
+    assert(!entries.has('private.key'), 'directory evidence must follow the SSH read policy');
+    remote.nodes.delete('/srv/project/scaffold/tests/unit');
+    assert((await fixture.assess()).taskStatus === 'incomplete', 'the remaining parent and source file cannot prove a missing nested directory');
+    for (const file of [...remote.nodes.keys()]) if (file === '/srv/project/scaffold' || file.startsWith('/srv/project/scaffold/')) remote.nodes.delete(file);
+    assert((await fixture.assess()).taskStatus === 'incomplete', 'removed remote tree cannot support the old verdict');
+  });
 
   await check('absolute read_file', async () => {
     const read = await registry.execute('read_file', { path: '/srv/project/src/note.txt' });

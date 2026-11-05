@@ -559,7 +559,8 @@ async function runArtifactRecoveryLimitCase() {
   const workspace = ensureAgenticWorkspace(dataRoot, workspaceRoot);
   const threadId = 'agentic-artifact-limit-smoke';
 
-  const upstream = await startFinalOnlyUpstream('explain.md is complete');
+  const candidate = 'Partial report. '.repeat(100) + 'explain.md is complete';
+  const upstream = await startFinalOnlyUpstream(candidate);
   const { provider, providerKey } = startProvider({ upstream, dataRoot });
   await once(provider, 'listening');
   try {
@@ -574,12 +575,15 @@ async function runArtifactRecoveryLimitCase() {
     assert(resp.doneSeen, 'artifact recovery error stream should finish with DONE');
     const message = String(resp.events.find((event) => event.type === 'runtime_error')?.message || '');
     assert(/insufficient_work_coverage/.test(message), 'failure message should include repeated unmet requirement reason');
+    assert(resp.finalText.includes('미완료') && resp.finalText.endsWith(candidate), 'SSE should also deliver the last answer with the incomplete verdict');
     assert(upstream.calls.length === 3, `artifact recovery should stop after 3 finalization recoveries, got ${upstream.calls.length} model calls`);
 
     const runs = createAgenticSessionStore(dataRoot).listRuns(threadId, 1, { includeEvents: true });
     assert(runs.length === 1, 'stored artifact recovery-limit run missing');
     assert(runs[0].status === 'failed', `stored artifact recovery-limit run should be failed, got ${runs[0].status}`);
+    assert(runs[0].final_text === resp.finalText && runs[0].taskStatus === 'incomplete', 'the saved run must preserve the displayed final text and verdict');
     const events = runs[0].events || [];
+    assert(events.find(event => event.type === 'final_text')?.text === resp.finalText, 'reopening the transcript must use the same full answer');
     const recoveryEvents = events.filter((event) => event.type === 'recovery' && event.output?.reason === 'insufficient_work_coverage');
     assert(recoveryEvents.length === 3, `expected 3 artifact recovery events, got ${recoveryEvents.length}`);
     assert(recoveryEvents[2].output?.count === 3, 'third artifact recovery should expose repeat count');

@@ -298,7 +298,7 @@ async function main() {
   const runtimeResult = await fullRuntime.runConversation();
   assert.equal(runtimeResult.finishReason, 'stop');
   assert.equal(runtimeResult.completionEvidence.taskStatus, 'unverified');
-  assert(!runtimeResult.finalText.includes('runtime.txt 생성 완료.'), 'a committed write alone must not publish an unreviewed completion claim');
+  assert(runtimeResult.finalText.endsWith('runtime.txt 생성 완료.') && runtimeResult.finalText.includes('작업 완료를 확인할 수 없습니다.'));
   assert.equal(runtimeCalls, 5);
   assert.equal(fs.readFileSync(path.join(workspaceRoot, 'runtime.txt'), 'utf8'), 'firstlast');
   // More than 1 MiB of file data across ordered calls. Pressure cleanup must keep

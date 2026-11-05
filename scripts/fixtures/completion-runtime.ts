@@ -31,7 +31,7 @@ async function completionFixture(kinds, options: any = {}) {
     description: `Requested ${typeof kind === 'string' ? kind : kind.kind} outcome`, sourceField: 'actualUserRequest',
     ...(typeof kind === 'object' ? kind : {}) }));
   const runtimeOptions = { dataRoot, sessionId: 'integrity', runtime: { baseUrl: 'http://fixture.invalid/v1/chat/completions', model: 'fixture' },
-    workspaceContext: { workspaceRoot: root, workspaceId: 'integrity', policy: { writeMode: 'allow', executeMode: 'allow', readRoots: [root] } },
+    workspaceContext: options.workspaceContext || { workspaceRoot: root, workspaceId: 'integrity', policy: { writeMode: 'allow', executeMode: 'allow', readRoots: [root] } },
     toolsets: ['private_agent'], agenticConfig: { approvals: { mode: 'off' } },
     fetchImpl: async (_url, init) => {
       const body = JSON.parse(init.body); requests.push(body);

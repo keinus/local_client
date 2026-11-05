@@ -81,6 +81,30 @@ async function main() {
       { ok: true, background: true, processId: 'still-running', command: 'node job.cjs' });
     assert.equal((await fixture.assess('The job finished.')).taskStatus, 'incomplete');
   });
+  await check('directory-only writes have current structural evidence', async () => {
+    const requirement = { kind: 'change', path: 'project', pathType: 'directory' };
+    const fixture = await completionFixture([requirement], { autoPlan: false });
+    const result = await fixture.run('terminal', { command: 'node -e "require(\'node:fs\').mkdirSync(\'project/tests/unit\', {recursive:true})"' });
+    assert(result.results[0].ok);
+    const created = await fixture.assess();
+    assert.equal(created.taskStatus, 'complete', created.assessment.requirements[0].reason);
+    assert(created.changedPaths.includes('project'));
+    fs.rmdirSync(path.join(fixture.root, 'project/tests/unit'));
+    fs.rmdirSync(path.join(fixture.root, 'project/tests'));
+    fs.rmdirSync(path.join(fixture.root, 'project'));
+    fs.writeFileSync(path.join(fixture.root, 'project'), 'I am a file');
+    assert.equal((await fixture.assess()).taskStatus, 'incomplete', 'a same-name file cannot satisfy a directory requirement');
+  });
+  await check('unchanged and stale directory layouts cannot establish new work', async () => {
+    const target = { kind: 'artifact', pathType: 'directory', path: '.' };
+    const fixture = await completionFixture([target, { ...target, artifactMode: 'existing' }]);
+    const unchanged = await fixture.assess();
+    assert.deepEqual(unchanged.assessment.requirements.map(row => row.status), ['missing', 'satisfied']);
+    fs.mkdirSync(path.join(fixture.root, 'src'));
+    assert.equal((await fixture.assess()).taskStatus, 'complete');
+    fs.rmdirSync(path.join(fixture.root, 'src'));
+    assert.equal((await fixture.assess()).taskStatus, 'incomplete', 'reverting the layout also reverts its task version');
+  });
   await check('all read pages remain accessible to the completion reviewer', async () => {
     const fixture = await completionFixture(['source'], { files: { 'large.txt': 'IMPORTANT_FIRST_PAGE\nLAST_PAGE\n' } });
     await fixture.run('read_file', { path: 'large.txt', offset: 1, limit: 1 });

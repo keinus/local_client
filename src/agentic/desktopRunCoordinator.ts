@@ -189,6 +189,7 @@ function createDesktopRunCoordinator(options: any = {}) {
     if (entry.terminal) return entry.result;
     const cancelled = entry.controller.signal.aborted || (error?.name === 'AbortError' && !/timeout/i.test(String(error.code || error.message || '')));
     const status = cancelled ? 'cancelled' : 'failed';
+    const finalResponse = !cancelled && error?.agenticFinalText ? { finalText: error.agenticFinalText } : {};
     const errorDetails = cancelled ? null : normalizedErrorDetails(error, entry);
     const message = cancelled
       ? 'agentic_run_cancelled'
@@ -212,6 +213,7 @@ function createDesktopRunCoordinator(options: any = {}) {
     Object.assign(entry.run, {
       ok: false,
       status,
+      ...finalResponse,
       error: message,
       errorDetails,
       ...(cancelled ? { canceledAt: completedAt } : {}),
@@ -226,6 +228,7 @@ function createDesktopRunCoordinator(options: any = {}) {
       output: {
         ok: false,
         status,
+        ...finalResponse,
         error: message,
         errorDetails,
         taskStatus: entry.run.taskStatus,

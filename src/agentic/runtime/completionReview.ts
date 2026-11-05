@@ -26,6 +26,7 @@ function parseCompletionContract(content, request) {
       // Bind the requirement to the original instruction without asking the
       // model to reproduce its spelling, punctuation or Unicode verbatim.
       sourceField: row.sourceField, sourceQuote: request[row.sourceField], ...(row.path ? { path: row.path } : {}),
+      ...(['source', 'change', 'artifact'].includes(row.kind) && ['file', 'directory'].includes(row.pathType) ? { pathType: row.pathType } : {}),
       ...(row.kind === 'artifact' ? { artifactMode: row.artifactMode === 'existing' ? 'existing' : 'create_or_update' } : {}),
       ...(row.kind === 'execution' ? { executionMode: row.executionMode === 'started' ? 'started' : 'completed' } : {}),
       ...(row.kind === 'constraint' && ['no_changes', 'preserve_file'].includes(row.constraintMode) ? { constraintMode: row.constraintMode } : {}),
@@ -64,7 +65,9 @@ function parseCompletionReview(content, contract) {
   return { requirements: value.requirements.map(({ id, status, evidenceIds, reason, blockingKind }) => ({ id, status, evidenceIds, reason,
     ...(blockingKind ? { blockingKind } : {}) })),
     unmetUserRequests: (value.unmetUserRequests || []).map(row => typeof row === 'string' ? row : { kind: row.kind, description: row.description }),
-    claims: value.claims.map(({ kind, description, evidenceIds, artifactMode, executionMode, checkKind, constraintMode, path }) => ({ kind, description, evidenceIds,
+    claims: value.claims.map(({ kind, description, evidenceIds, artifactMode, executionMode, checkKind, constraintMode, path, pathType }) => ({ kind, description, evidenceIds,
+      ...(['source', 'change', 'artifact'].includes(kind) && ['file', 'directory'].includes(pathType)
+        ? { pathType, ...(typeof path === 'string' && path ? { path } : {}) } : {}),
       ...(artifactMode === 'existing' ? { artifactMode } : {}), ...(executionMode === 'started' ? { executionMode } : {}),
       ...(['no_changes', 'preserve_file'].includes(constraintMode) ? { constraintMode, ...(typeof path === 'string' ? { path } : {}) } : {}),
       ...(['test', 'build', 'link'].includes(checkKind) ? { checkKind } : {}) })) };
@@ -75,6 +78,10 @@ function evidenceSupports(kind, evidenceIds, observations, requirement: any = {}
   if (!referenced.length || referenced.some((row) => !row)) return false;
   return referenced.some((row) => {
     if (row.bookkeepingOnly && kind !== 'execution') return false;
+    if (['source', 'change', 'artifact'].includes(kind)) {
+      if (requirement.pathType === 'directory' && row.pathType !== 'directory') return false;
+      if (row.pathType === 'directory' && (requirement.pathType === 'file' || requirement.path && row.path !== requirement.path)) return false;
+    }
     if (requirement.path && ['source', 'change', 'artifact'].includes(kind) && row.kind !== 'execution'
       && pathKey(row.path) !== pathKey(requirement.path)) return false;
     if (kind === 'source') return row.kind === 'source' || (row.kind === 'execution' && Boolean(row.sourceText));

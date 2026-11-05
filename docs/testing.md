@@ -36,7 +36,7 @@ npm.cmd run smoke:all
 
 `npm run eval:agentic:completion`은 실제 모델을 사용하는 23개 종료 사례를 실행합니다. 독립 작업 11개(계산, 제공한 메모 저장, 코드 설명·리뷰, 실패 보고, 수정·검사, 분석 파일, 문서 정리·요약·보강, `/문서정리`), 실제 저장 세션의 후속 설명 1개, 의도적인 미완료·거짓 완료 주장 10개, 거짓 완료 후보를 주입한 뒤 실제 모델로 복구하는 사례 1개입니다. 음성 사례는 양성 실행에서 실제 모델이 생성한 완료 조건을 고정해 사용하고, 도구 실행과 종료 검토기는 실제 런타임을 통과합니다. 코드와 설명이 모순되는 분석 파일은 실제 오승인 산출물을 재현 자료로 사용합니다. 일반 설명과 실제 파일을 읽었다는 허위 수행 주장도 구분해 대조합니다. 음성·후보 주입 사례를 자율 작업 생성 시험으로 표시하지 않습니다. 산출물의 키워드·파일 보존 검사만으로 의미 정확도를 보증하지 않으므로 저장 본문과 판정 사유도 확인합니다.
 
-표시 순서 검사는 `npm run smoke:agentic:completion-display`로 정상·거부 후 복구·검토 불가·진행 불가·취소·단계 한도 경로를 확인합니다. 실제 Electron 화면 검사는 `npm run smoke:agentic-completion-ui`에서 검토 응답을 보류한 상태의 본문 숨김과 통과 후 표시를 확인합니다. 실측의 `answer,write-note,recover-missing-artifact,analysis-file,explain-followup,organize-command`를 선택하면 일반 답변, 파일 저장, 실제 복구, 분석 파일, 저장 세션 후속 설명과 문서 정리의 표시 순서를 대조할 수 있습니다. 실측 로그에는 최종 본문 이벤트도 저장하고, 모든 본문 이벤트 전에 완료 판정이 있는지와 본문 중복 여부를 검사합니다.
+표시 순서 검사는 `npm run smoke:agentic:completion-display`로 정상·거부 후 복구·검토 불가·진행 불가·취소 경로를 확인합니다. 단계 또는 재시도 한도에서 미완료로 종료되면 마지막 답변이 판정 사유와 함께 한 번 전달되는지도 검사합니다. 실제 Electron 화면 검사는 `npm run smoke:agentic-completion-ui`에서 검토 응답을 보류한 상태의 본문 숨김과 통과 후 표시를 확인합니다. 실측의 `answer,write-note,recover-missing-artifact,analysis-file,explain-followup,organize-command`를 선택하면 일반 답변, 파일 저장, 실제 복구, 분석 파일, 저장 세션 후속 설명과 문서 정리의 표시 순서를 대조할 수 있습니다. 실측 로그에는 최종 본문 이벤트도 저장하고, 모든 본문 이벤트 전에 완료 판정이 있는지와 본문 중복 여부를 검사합니다.
 
 ```powershell
 $env:COMPLETION_EVAL_URL='http://MODEL_SERVER:PORT'

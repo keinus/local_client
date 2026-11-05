@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const { attachErrorDiagnostics, captureErrorDiagnostics, diagnosticExecutionContext, omitDiagnosticDetails } = require('../../errorDiagnostics');
 const { createExecutionEvidenceTracker, resultDigest } = require('./executionEvidence');
 const { observeWorkspaceFiles } = require('./workspaceObservation');
+const { observeCompletionDirectories, fileArtifactTargets } = require('./completionDirectories');
 const { createCompletionContract, reviewCompletion, evaluateCompletion } = require('./completionReview');
 const { taskStatusForCompletion } = require('../completionStatus');
 const { updateVerificationPlan, recordVerificationAttempt, verificationPlanSnapshot, verificationRetryAllowed, isVerificationRequirement } = require('./verificationPlan');
@@ -739,6 +740,7 @@ class PrivateAgentRuntime {
   durableContext: any = null;
   artifactTargets: any[];
   artifactBaseline: Map<string, any>;
+  directoryBaselines = new Map<string, any>();
   fileMutationState: Map<string, any>;
   imageArtifactIds: Set<string>;
   recoveryReasonCounts: Map<string, number>;
@@ -883,6 +885,7 @@ class PrivateAgentRuntime {
       completionContractKey: this.completionContractKey,
       completionReviewProgress: [...this.completionReviewProgress],
       artifactBaselines: [...this.artifactBaseline],
+      directoryBaselines: [...this.directoryBaselines],
       latestInstruction: String(this.latestUserInstruction || ''),
       ragContext: this.ragContext,
       ragPolicyEnabled: this.ragPolicyEnabled !== false,
@@ -920,10 +923,10 @@ class PrivateAgentRuntime {
     const continuation = state && typeof state === 'object' ? state : {};
     this.completionContract = continuation.completionContract || null;
     this.completionContractKey = String(continuation.completionContractKey || '');
-    if (this.completionContract?.status === 'reviewed') this.artifactTargets = this.completionContract.requirements
-      .filter(row => row.kind === 'artifact' && row.path).map(row => ({ path: row.path, key: pathKey(row.path) }));
+    if (this.completionContract?.status === 'reviewed') this.artifactTargets = fileArtifactTargets(this.completionContract);
     this.completionReviewProgress = new Map(continuation.completionReviewProgress || []);
     this.artifactBaseline = new Map(continuation.artifactBaselines || []);
+    this.directoryBaselines = new Map(continuation.directoryBaselines || []);
     this.documentOriginalIds = continuation.documentOriginalIds || [];
     this.fileWriteRunIds = new Set((continuation.fileWriteRunIds || [continuation.lastRunId]).filter(id => typeof id === 'string'));
     this.documentReviewState = continuation.documentReviewState || null;
@@ -979,8 +982,11 @@ class PrivateAgentRuntime {
       || typeof this.todoStore?.active === 'function' && this.todoStore.active().length > 0;
     this.activeReplayMode = '';
     this.artifactTargets = hasActiveTodos && this.completionContract?.status === 'reviewed'
-      ? this.completionContract.requirements.filter(row => row.kind === 'artifact' && row.path).map(row => ({ path: row.path, key: pathKey(row.path) })) : [];
-    if (!hasActiveTodos) this.artifactBaseline = new Map();
+      ? fileArtifactTargets(this.completionContract) : [];
+    if (!hasActiveTodos) {
+      this.artifactBaseline = new Map();
+      this.directoryBaselines.clear();
+    }
     this.fileMutationState = new Map();
     this.imageArtifactIds = new Set();
     if (!hasActiveTodos) {
@@ -1477,7 +1483,7 @@ class PrivateAgentRuntime {
     const safeReason = String(reason || '').trim();
     if (!['empty_response', 'intermediate_ack'].includes(safeReason)) return '';
     if (Number(usedToolCount || 0) <= 0) return '';
-    if (Array.isArray(this.artifactTargets) && this.artifactTargets.length) return '';
+    if (this.artifactTargets?.length || this.completionContract?.requirements?.some(row => row.kind === 'artifact')) return '';
     const ledger = this.workLedger || {};
     const evidence = Array.isArray(ledger.evidence) ? ledger.evidence.slice(-8) : [];
     const reads = Array.isArray(ledger.reads) ? ledger.reads.slice(-8) : [];
@@ -1756,9 +1762,11 @@ class PrivateAgentRuntime {
     this.emitVerificationPlan();
     // Filename/verb heuristics are not completion requirements. Only an output
     // explicitly identified in the request contract becomes an artifact target.
-    this.artifactTargets = this.completionContract.status === 'reviewed'
-      ? this.completionContract.requirements.filter((row) => row.kind === 'artifact' && row.path)
-        .map((row) => ({ path: row.path, key: pathKey(row.path) })) : [];
+    this.artifactTargets = this.completionContract.status === 'reviewed' ? fileArtifactTargets(this.completionContract) : [];
+    const directories = await observeCompletionDirectories(this.options, this.completionContract.requirements || []);
+    for (const [file, snapshot] of directories) {
+      if (!this.directoryBaselines.has(file)) this.directoryBaselines.set(file, snapshot);
+    }
     await this.refreshCompletionArtifacts(this.artifactTargets.map(row => row.path));
     this.snapshotArtifactTargets();
     this.executionTracker.watch((this.completionContract.requirements || [])
@@ -1803,7 +1811,7 @@ class PrivateAgentRuntime {
           id, command, cwd, passCriteria, status, needsDiagnosis, latest: latest && { callId: latest.callId, reason: latest.reason, diagnostics: latest.diagnostics } })) });
   }
 
-  completionObservations(finalText) {
+  completionObservations(finalText, directories = new Map()) {
     this.executionTracker.refresh();
     const changedPaths = [...new Set<string>((this.workLedger.changes || []).filter((row) => !row.stale)
       .flatMap((row) => this.executionTracker.netChangedPaths(row.changedPaths || [])))];
@@ -1817,9 +1825,35 @@ class PrivateAgentRuntime {
       return row.sourceText || '';
     };
     const add = (kind, value) => observations.push({ ...value, id: `${kind}-${observations.length}`, kind });
+    const directoryChanges = [];
+    for (const [file, snapshot] of directories) {
+      if (snapshot.type !== 'directory') {
+        if (this.completionContract?.requirements?.some(row => row.path === file && row.pathType === 'directory')) {
+          add('artifact', { path: file, pathType: 'directory', exists: snapshot.type === 'unknown' ? null : false, readable: false, taskVersion: false,
+            observedType: snapshot.type, error: snapshot.error || '',
+            guidance: snapshot.type === 'missing' ? `Requested directory is missing: ${file}`
+              : snapshot.type === 'other' ? `Expected a directory at ${file}, found another entry type.`
+                : `Could not inspect directory ${file}: ${snapshot.error}` });
+        }
+        continue;
+      }
+      const baseline = this.directoryBaselines.get(file);
+      const taskVersion = Boolean(baseline && baseline.type !== 'unknown'
+        && (baseline.type !== 'directory' || baseline.content !== snapshot.content));
+      const directory = { path: file, pathType: 'directory', current: true };
+      const content = this.completionText(snapshot.content);
+      add('source', { ...directory, sourceText: content });
+      add('artifact', { ...directory, exists: true, readable: true, taskVersion, content });
+      if (taskVersion) {
+        directoryChanges.push(file);
+        add('change', { ...directory, beforeType: baseline.type, afterText: content,
+          ...(baseline.type === 'directory' ? { beforeText: this.completionText(baseline.content) } : {}) });
+      }
+    }
+    const netChanges = [...new Set([...changedPaths, ...directoryChanges])];
     add('constraint', { current: true,
-      observedMutationPaths: [...new Set((this.workLedger.changes || []).flatMap(row => row.changedPaths || []))],
-      netChangedPaths: changedPaths,
+      observedMutationPaths: [...new Set([...(this.workLedger.changes || []).flatMap(row => row.changedPaths || []), ...directoryChanges])],
+      netChangedPaths: netChanges,
       unchangedPaths: this.executionTracker.snapshot().filter(row => row.digest && row.digest === row.baselineDigest).map(row => row.path),
       scope: 'Observed workspace effects and tracked file versions only; source/before-after evidence supplies semantic restrictions.' });
     if (this.workLedger.taskPlanReceipt) add('execution', { tool: 'todo', completed: true, current: true, bookkeepingOnly: true,
@@ -1870,12 +1904,14 @@ class PrivateAgentRuntime {
     for (const { inputSnapshot, stale, ...row } of checks) add('execution', { ...row, verificationKind: row.kind, sourceText: exactText(row),
       current: this.executionTracker.checkCurrent({ ...row, stale, inputSnapshot }) });
     for (const file of changedPaths) {
+      if (directories.get(file)?.type === 'directory') continue;
       const original = this.sourceEvidence?.manifest().find(row => this.documentOriginalIds.includes(row.sourceId) && pathKey(row.path) === pathKey(file));
       add('change', { path: file, current: true, afterText: this.completionText(this.completionFileText(file)),
         ...(original ? { beforeText: this.completionText(this.sourceEvidence.get(original.sourceId).text, original.sourceId), beforeSourceId: original.sourceId } : {}) });
     }
     const artifacts = [...new Set([...this.artifactTargets.map((row) => row.path), ...changedPaths])];
     for (const file of artifacts) {
+      if (directories.get(file)?.type === 'directory') continue;
       const snapshot = this.artifactSnapshotForTarget({ path: file });
       add('artifact', { path: file, exists: snapshot.exists === true,
         content: this.completionText(this.completionFileText(file)),
@@ -1883,7 +1919,7 @@ class PrivateAgentRuntime {
         taskVersion: changedPaths.includes(file) || this.verifyExternalArtifactChange({ path: file }).ok === true });
     }
     for (const row of [...(this.workLedger.blockers || []), ...(this.workLedger.approvals || []), ...(this.workLedger.clarifications || [])]) add('blocker', row);
-    return { observations, changedPaths, checks };
+    return { observations, changedPaths: netChanges, checks };
   }
 
   completionWorkspaceFingerprint() {
@@ -1900,14 +1936,17 @@ class PrivateAgentRuntime {
       this.pendingCompletionCandidate = null;
       this.completionEvidence = { status: 'unverified', taskStatus: 'incomplete', verified: false, reason: 'task_checkpoint_required' };
       this.persistContinuationState();
+      this.emit({ type: 'completion_evidence', step, output: this.completionEvidence });
       return { artifactRecovery: null, actionRecovery: '', workRecovery: this.taskCheckpointInstruction() };
     }
     this.pendingCompletionCandidate = { finalText, taskKey: resultDigest('completion-task', this.completionTaskRequest()),
       workspaceFingerprint: this.completionWorkspaceFingerprint() };
     this.persistContinuationState();
-    await this.refreshCompletionArtifacts([...this.artifactTargets.map(row => row.path),
-      ...(this.workLedger.changes || []).flatMap(row => row.changedPaths || [])]);
-    const { observations, changedPaths, checks } = this.completionObservations(finalText);
+    const filePaths = [...this.artifactTargets.map(row => row.path), ...(this.workLedger.changes || []).flatMap(row => row.changedPaths || [])];
+    await this.refreshCompletionArtifacts(filePaths);
+    const observe = async () => this.completionObservations(finalText,
+      await observeCompletionDirectories(this.options, contract.requirements || []));
+    const { observations, changedPaths, checks } = await observe();
     const registeredVerification = verificationPlanSnapshot(this.workLedger, contract, this.executionTracker);
     const verificationEnabled = registeredVerification.required;
     const registeredRequirementIds = new Set(registeredVerification.items.flatMap(item => item.requirementIds));
@@ -1942,8 +1981,8 @@ class PrivateAgentRuntime {
         if (this.completionReviewCache.size > 8) this.completionReviewCache.delete(this.completionReviewCache.keys().next().value);
       }
       // A slow judge must not certify files that changed while it was reading.
-      await this.refreshCompletionArtifacts([...this.artifactTargets.map(row => row.path), ...changedPaths]);
-      const current = { ...input, observations: this.completionObservations(finalText).observations };
+      await this.refreshCompletionArtifacts(filePaths);
+      const current = { ...input, observations: (await observe()).observations };
       if (resultDigest('completion-review', current) !== key) review = { status: 'unavailable', reason: 'evidence_changed_during_review' };
     }
     this.emit({ type: 'completion_review', step, output: review });
@@ -1966,7 +2005,7 @@ class PrivateAgentRuntime {
       const error: any = new Error(`agentic_document_review_pending:${documentReview.reason || 'review_unavailable'}`);
       error.code = 'agentic_document_review_pending';
       error.retryable = false;
-      throw error;
+      this.failCompletion(error, step, finalText);
     }
     this.pendingCompletionCandidate = null;
     this.persistContinuationState();
@@ -2027,7 +2066,17 @@ class PrivateAgentRuntime {
     };
     const reasons = [...new Set<string>((this.completionEvidence?.assessment?.requirements || [])
       .filter(row => ['missing', 'blocked'].includes(row.status)).map(row => String(row.reason || '').trim()).filter(Boolean))];
-    return [messages[status], ...reasons.slice(0, 3)].join('\n\n');
+    const notice = [messages[status], ...reasons.slice(0, 3)].join('\n\n');
+    return finalText ? `${notice}\n\n**모델의 마지막 응답**\n\n${finalText}` : notice;
+  }
+
+  failCompletion(error, step, candidate): never {
+    this.assertNotAborted();
+    const text = this.completionDisplayText(candidate);
+    error.agenticFinalText = text;
+    emitTextDeltas((event) => this.emit(event), step, text);
+    this.emit({ type: 'final_text', step, text, finishReason: error.code });
+    throw error;
   }
 
   emit(event) {
@@ -2680,6 +2729,7 @@ class PrivateAgentRuntime {
       this.durableContext = null;
       this.artifactTargets = [];
       this.artifactBaseline = new Map();
+      this.directoryBaselines.clear();
       this.fileMutationState = new Map();
       this.messages = [];
       this.systemMessage = null;
@@ -3677,7 +3727,7 @@ class PrivateAgentRuntime {
     return { limited: false, repeat };
   }
 
-  recoverFinalization(reason, instruction, step) {
+  recoverFinalization(reason, instruction, step, finalText) {
     const repeat = recordRepeatedRecovery(
       this.recoveryReasonCounts,
       reason,
@@ -3707,13 +3757,13 @@ class PrivateAgentRuntime {
           message: repeat.message
         }
       });
-      throw createRepeatedRecoveryError(repeat.reason, repeat.count, repeat.max);
+      this.failCompletion(createRepeatedRecoveryError(repeat.reason, repeat.count, repeat.max), step, finalText);
     }
     this.pushMessage({ role: 'user', content: instruction, agenticInternal: 'recovery' });
     return repeat;
   }
 
-  requireContinuationAfterLimit(reason, instruction, step) {
+  requireContinuationAfterLimit(reason, instruction, step, finalText) {
     const safeReason = String(reason || 'incomplete').trim() || 'incomplete';
     const message = `agentic_completion_incomplete:${safeReason}`;
     this.emit({
@@ -3732,7 +3782,7 @@ class PrivateAgentRuntime {
     err.code = 'agentic_completion_incomplete';
     err.retryable = false;
     err.recoveryReason = safeReason;
-    throw err;
+    this.failCompletion(err, step, finalText);
   }
 
   maybeCompressContext(options: any = {}, step = 0, retryOptions: any = {}) {
@@ -4040,7 +4090,7 @@ class PrivateAgentRuntime {
     const recovery = await this.completionRecoveryInstructions(step, finalText, this.events.filter((event) => event.type === 'tool_start').length);
     if (recovery.artifactRecovery || recovery.workRecovery) {
       this.pushMessage({ role: 'assistant', content: finalText });
-      this.recoverFinalization('insufficient_work_coverage', recovery.artifactRecovery || recovery.workRecovery, step);
+      this.recoverFinalization('insufficient_work_coverage', recovery.artifactRecovery || recovery.workRecovery, step, finalText);
       return null;
     }
     finalText = this.completionDisplayText(finalText);
@@ -4658,7 +4708,7 @@ class PrivateAgentRuntime {
 
     if (
       !this.artifactTargets.length &&
-      !this.completionContract?.requirements?.some((row) => ['change', 'execution', 'check'].includes(row.kind)) &&
+      !this.completionContract?.requirements?.some((row) => ['artifact', 'change', 'execution', 'check'].includes(row.kind)) &&
       this.toolNames.includes('rag_retrieve') &&
       shouldUseLongFormPlanning(this.messages, { longForm: options.longForm ?? options.long_form })
     ) {
@@ -4757,53 +4807,18 @@ class PrivateAgentRuntime {
           break;
         }
         const { artifactRecovery, actionRecovery, workRecovery } = await this.completionRecoveryInstructions(step, finalText, usedToolCount);
-        if ((artifactRecovery || actionRecovery || workRecovery) && canContinueAfterStep(step)) {
-          // Continue from the rejected draft and its concrete review findings.
+        const instruction = artifactRecovery || actionRecovery || workRecovery;
+        if (instruction) {
+          const reason = artifactRecovery ? 'artifact_incomplete' : actionRecovery ? 'action_not_executed' : 'insufficient_work_coverage';
+          if (!canContinueAfterStep(step)) this.requireContinuationAfterLimit(reason, instruction, step, finalText);
           this.pushMessage({ role: 'assistant', content: finalText, ...responseMessageFields(out) });
-        }
-        if (artifactRecovery && canContinueAfterStep(step)) {
-          this.recoverFinalization('artifact_incomplete', artifactRecovery, step);
+          this.recoverFinalization(reason, instruction, step, finalText);
           this.emit({ type: 'step_finish', step, finishReason: 'recovery' });
           continue;
-        }
-        if (actionRecovery && canContinueAfterStep(step)) {
-          this.recoverFinalization('action_not_executed', actionRecovery, step);
-          this.emit({ type: 'step_finish', step, finishReason: 'recovery' });
-          continue;
-        }
-        if (workRecovery && canContinueAfterStep(step)) {
-          this.recoverFinalization('insufficient_work_coverage', workRecovery, step);
-          this.emit({ type: 'step_finish', step, finishReason: 'recovery' });
-          continue;
-        }
-        if (artifactRecovery || actionRecovery || workRecovery) {
-          this.requireContinuationAfterLimit(
-            artifactRecovery
-              ? 'artifact_incomplete'
-              : actionRecovery ? 'action_not_executed' : 'insufficient_work_coverage',
-            artifactRecovery || actionRecovery || workRecovery,
-            step
-          );
-        }
-        if (artifactRecovery) {
-          finalText = 'Requested file artifact creation could not be verified before the step limit.';
-          finishReason = 'artifact_incomplete';
-        } else if (actionRecovery) {
-          finalText = '요청된 작업을 뒷받침하는 실제 도구 실행 결과를 단계 제한 전에 확인하지 못했습니다.';
-          finishReason = 'action_not_executed';
-        } else if (workRecovery) {
-          finalText = 'The requested analysis/report could not be verified as complete before the step limit. Remaining work needs a todo update and additional source coverage.';
-          finishReason = 'insufficient_work_coverage';
         }
         finalText = this.completionDisplayText(finalText);
         this.pushMessage({ role: 'assistant', content: finalText, ...responseMessageFields(out) });
-        this.settleRuntimeTaskTodo(
-          step,
-          artifactRecovery || actionRecovery || workRecovery ? 'cancelled' : 'completed',
-          artifactRecovery || actionRecovery || workRecovery
-            ? `Stopped without verified completion: ${finishReason || 'incomplete'}.`
-            : 'Final response completed.'
-        );
+        this.settleRuntimeTaskTodo(step, 'completed', 'Final response completed.');
         emitTextDeltas((event) => this.emit(event), step, finalText);
         this.emit({ type: 'final_text', step, text: finalText, finishReason });
         this.emit({ type: 'step_finish', step, finishReason: finishReason || 'stop' });
@@ -4932,28 +4947,13 @@ class PrivateAgentRuntime {
           ? 'artifact_incomplete'
           : actionRecovery ? 'action_not_executed' : 'insufficient_work_coverage',
         artifactRecovery || actionRecovery || workRecovery,
-        maxSteps + 1
+        maxSteps + 1,
+        finalText
       );
-    }
-    if (artifactRecovery) {
-      finalText = 'Requested file artifact creation could not be verified before the step limit.';
-      finishReason = 'artifact_incomplete';
-    } else if (actionRecovery) {
-      finalText = '요청된 작업을 뒷받침하는 실제 도구 실행 결과를 단계 제한 전에 확인하지 못했습니다.';
-      finishReason = 'action_not_executed';
-    } else if (workRecovery) {
-      finalText = 'The requested analysis/report could not be verified as complete before the step limit. Remaining work needs a todo update and additional source coverage.';
-      finishReason = 'insufficient_work_coverage';
     }
     finalText = this.completionDisplayText(finalText);
     this.pushMessage({ role: 'assistant', content: finalText, ...responseMessageFields(out) });
-    this.settleRuntimeTaskTodo(
-      maxSteps + 1,
-      artifactRecovery || actionRecovery || workRecovery ? 'cancelled' : 'completed',
-      artifactRecovery || actionRecovery || workRecovery
-        ? `Stopped without verified completion: ${finishReason || 'incomplete'}.`
-        : 'Final response completed.'
-    );
+    this.settleRuntimeTaskTodo(maxSteps + 1, 'completed', 'Final response completed.');
     emitTextDeltas((event) => this.emit(event), maxSteps + 1, finalText);
     this.emit({ type: 'final_text', step: maxSteps + 1, text: finalText, finishReason });
     this.emit({ type: 'done', step: maxSteps + 1 });

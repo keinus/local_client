@@ -130,7 +130,7 @@ async function answerCompletionRegressions() {
     const result = await runtime.runConversation();
     assert.equal(authorRequests.length, 1, 'a malformed answer citation must not restart answer generation');
     assert.equal(reviews, 2, 'answer citation repair must be bounded to one attempt');
-    if (persistent) assert(!result.finalText.includes(candidate), 'unverified completion claims must stay private');
+    if (persistent) assert(result.finalText.endsWith(candidate) && result.finalText.includes('작업 완료를 확인할 수 없습니다.'));
     else assert.equal(result.finalText, candidate);
     assert(!result.events.some(row => row.type === 'recovery'));
     assert.equal(result.completionEvidence.taskStatus, persistent ? 'unverified' : 'complete');
@@ -259,6 +259,9 @@ async function main() {
   const pending = await fixture(['answer'], satisfy);
   pending.runtime.reviewDocumentCompletion = async () => ({ status: 'pending', reason: 'fixture_interruption' });
   await assert.rejects(pending.runtime.completionRecoveryInstructions(1, 'Saved final candidate.', 0), /agentic_document_review_pending/);
+  const pendingReplies = pending.runtime.events.filter(event => event.type === 'final_text');
+  assert.equal(pendingReplies.length, 1);
+  assert(pendingReplies[0].text.includes('종료 검증이 아직 끝나지 않아') && pendingReplies[0].text.endsWith('Saved final candidate.'));
   const saved = pending.runtime.continuationStateSnapshot();
   assert.equal(saved.pendingCompletionCandidate?.finalText, 'Saved final candidate.', 'a pending review must persist the exact candidate');
   assert.equal(saved.lifecycle, 'active', 'pending final review remains active even when all TODOs are complete');

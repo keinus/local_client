@@ -754,7 +754,7 @@ function compactAgenticEvent(event: any = {}) {
   if (event.at || event.timestamp) out.at = String(event.at || event.timestamp);
   if (event.errorDetails) out.errorDetails = event.errorDetails;
   if (event.message) out.message = compactLogField(event.message, 240);
-  if (event.text) out.text = eventTextField(event.text, 1200);
+  if (event.text) out.text = out.type === 'final_text' ? String(event.text) : eventTextField(event.text, 1200);
   if (event.reasoning) out.reasoning = eventTextField(event.reasoning, 1200);
   if (event.input != null) out.input = event.input;
   if (event.output != null) out.output = event.output;
@@ -908,9 +908,10 @@ async function writeAgenticTextStream(res, model, text, onStreamEvent) {
   res.end();
 }
 
-async function writeAgenticErrorStream(res, model, event, onStreamEvent) {
+async function writeAgenticErrorStream(res, model, event, onStreamEvent, finalText = '') {
   if (res.destroyed || res.writableEnded) return;
   writeAgenticProgressEvent(res, model, event, onStreamEvent);
+  if (finalText) return await writeAgenticTextStream(res, model, finalText, onStreamEvent);
   if (res.destroyed || res.writableEnded) return;
   res.write('data: [DONE]\n\n');
   onStreamEvent?.('data: [DONE]\n\n');
@@ -2886,7 +2887,8 @@ function createChatService(options) {
           }
           const errorEvent = compactAgenticEvent(agenticRuntimeErrorEvent(err));
           streamEvents.push(errorEvent);
-          const finalText = `Agentic 오류: ${String(errorEvent.message || errorEvent.output?.error || 'agentic_runtime_failed')}`;
+          const errorMessage = `Agentic 오류: ${String(errorEvent.message || errorEvent.output?.error || 'agentic_runtime_failed')}`;
+          const finalText = err.agenticFinalText || errorMessage;
           const stats = {
             ...summarizeAgenticEvents(streamEvents),
             status: 'failed',
@@ -2948,9 +2950,9 @@ function createChatService(options) {
               events: streamEvents.slice(0, 80)
             }
           });
-          onLog(`req_id=${reqId} agentic_runtime_error=${compactLogField(finalText, 240)}`);
+          onLog(`req_id=${reqId} agentic_runtime_error=${compactLogField(errorMessage, 240)}`);
           if (isStream) {
-            await writeAgenticErrorStream(res, body.model, errorEvent, logStreamEvent);
+            await writeAgenticErrorStream(res, body.model, errorEvent, logStreamEvent, err.agenticFinalText);
             return;
           }
           const responseErrorCode = String(errorEvent.output?.code || '').trim() === 'upstream_input_too_large_after_history_reset'
@@ -2958,14 +2960,15 @@ function createChatService(options) {
             : 'agentic_runtime_failed';
           writeJson(res, 502, {
             error: {
-              message: finalText,
+              message: errorMessage,
               type: 'api_error',
               param: null,
               code: responseErrorCode
             },
             agentic: {
               run_id: runId,
-              status: 'failed'
+              status: 'failed',
+              ...(err.agenticFinalText ? { finalText } : {})
             }
           });
           return;
