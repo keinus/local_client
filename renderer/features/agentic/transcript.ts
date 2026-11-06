@@ -595,7 +595,7 @@ function createAgenticTranscript(dependencies: any = {}) {
     const events = agenticRunEventList(run);
     const inputs = [events, events.length, events[events.length - 1], options.active === true,
       run.runId, run.run_id, run.id, run.status, run.finalText, run.final_text, run.answer, run.result,
-      run.liveOutput, run.error, run.errorDetails, run.error_details, run.errorLog, run.error_log];
+      run.liveOutput, run.error, run.errorDetails, run.error_details, run.errorLog, run.error_log, run.prompt, run.task];
     const variant = options.active === true ? 1 : 0;
     const variants = transcriptCache.get(run) || [];
     const cached = variants[variant];
@@ -628,7 +628,7 @@ function createAgenticTranscript(dependencies: any = {}) {
           id: agenticTranscriptSegmentId(runId, step, 'step_header', index),
           kind: 'step_header',
           step,
-          text: agenticSegmentTextFromEvent(event) || `Step ${step || ''} - LLM이 다음 행동을 결정 중입니다`
+          text: agenticInlineSummary(agenticSegmentTextFromEvent(event) || agenticRunDisplayPrompt(run) || '작업 준비', 96)
         });
         continue;
       }
@@ -803,7 +803,7 @@ function createAgenticTranscript(dependencies: any = {}) {
         });
         continue;
       }
-      if (type === 'tool_batch_start' || type === 'plan_start' || type === 'plan_ready') {
+      if (type === 'plan_start' || type === 'plan_ready') {
         segments.push({
           id: agenticTranscriptSegmentId(runId, step, 'assistant_text', `${type}-${index}`),
           kind: 'assistant_text',
@@ -877,7 +877,41 @@ function createAgenticTranscript(dependencies: any = {}) {
         });
       }
     }
+    const stepRows = new Map<number, any[]>();
+    for (const segment of segments) {
+      const rows = stepRows.get(segment.step) || [];
+      rows.push(segment);
+      stepRows.set(segment.step, rows);
+    }
+    for (const segment of segments) {
+      if (segment.kind !== 'step_header') continue;
+      const summary = agenticStepHeaderSummary(stepRows.get(segment.step) || [], segment.text);
+      segment.text = `Step ${segment.step || ''} · ${summary}`;
+    }
     return segments;
+  }
+
+  function agenticStepHeaderSummary(segments, fallback) {
+    const actions = [...new Set(segments.filter((segment) => segment.kind === 'command').map((segment) => {
+      const tool = String(segment.tool || '');
+      const labels = {
+        read_file: '파일 읽기', write_file: '파일 작성', edit_file: '파일 수정', apply_patch: '패치 적용',
+        list_files: '파일 목록 확인', search_files: '파일 검색', search: '검색',
+        terminal: '명령 실행', process: '프로세스 실행', execute_code: '코드 실행',
+        todo: '작업 계획 갱신', delegate: '작업 위임', delegate_task: '작업 위임'
+      };
+      const label = labels[tool] || (tool.includes('search') ? '검색' : tool || '도구 실행');
+      const detail = agenticToolInputSummary(tool, segment.input);
+      return agenticInlineSummary(detail ? `${label} · ${detail}` : label, 64);
+    }))];
+    if (actions.length) {
+      return agenticInlineSummary(`${actions.slice(0, 2).join(' / ')}${actions.length > 2 ? ` 외 ${actions.length - 2}개 작업` : ''}`, 96);
+    }
+    const narrative = segments.find((segment) => segment.kind === 'assistant_text' && String(segment.text || '').trim()) ||
+      segments.find((segment) => segment.kind === 'reasoning' && String(segment.text || '').trim());
+    const text = String(narrative?.text || fallback || '작업 준비').trim();
+    const firstLine = text.split(/\r?\n/).find((line) => line.trim()) || text;
+    return agenticInlineSummary(firstLine.replace(/^\s*(?:#{1,6}\s+|[-*]\s+)/, ''), 96);
   }
 
   function agenticLatestReasoningSegment(run) {
@@ -1222,8 +1256,7 @@ function createAgenticTranscript(dependencies: any = {}) {
       source: 'run_status'
     };
     const events = agenticRunEventList(run);
-    for (let index = events.length - 1; index >= 0; index -= 1) {
-      const event = events[index] && typeof events[index] === 'object' ? events[index] : {};
+    function activityFromEvent(event) {
       const type = String(event.type || event.event || '').trim();
       const step = Number(event.step || 0) || 0;
       const tool = String(event.tool || event.name || '').trim() || '도구';
@@ -1276,8 +1309,21 @@ function createAgenticTranscript(dependencies: any = {}) {
       if (type === 'step_start') {
         return { ...base, activityLabel: step ? `Step ${step} · 판단 중` : 'Step · 판단 중', source: type };
       }
+      if (type === 'reasoning_delta') {
+        return { ...base, activityLabel: '추론 중', source: type };
+      }
+      if (['text_delta', 'step_text_delta', 'section_delta'].includes(type)) {
+        return { ...base, activityLabel: '응답 작성 중', source: type };
+      }
+      if (type === 'tool_call_delta') {
+        return { ...base, activityLabel: '도구 호출 준비 중', source: type };
+      }
       if (type === 'model_step') {
         return { ...base, activityLabel: '응답 분석/도구 결정', source: type };
+      }
+      if (type === 'tool_batch_start') {
+        const count = Number(event.output?.count || 0);
+        return { ...base, activityLabel: count > 0 ? `도구 ${count}개 실행 중` : '여러 도구 실행 중', source: type };
       }
       if (type === 'tool_start' || type === 'tool_delta') {
         return { ...base, activityLabel: `${tool} 실행 중`, source: type };
@@ -1289,8 +1335,25 @@ function createAgenticTranscript(dependencies: any = {}) {
       if (type === 'step_finish') {
         return { ...base, activityLabel: step ? `Step ${step} 완료` : 'Step 완료', tone: 'good', source: type };
       }
+      return null;
     }
-    return base;
+    let latest = null;
+    let latestSequence = 0;
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+      const event = events[index] && typeof events[index] === 'object' ? events[index] : {};
+      const sequence = Number(event.ipcSequence || 0);
+      if (sequence > 0 && sequence <= latestSequence) continue;
+      const activity = activityFromEvent(event);
+      if (!activity) continue;
+      // Coalesced deltas keep their original array position. Unsequenced
+      // history still uses array order, without moving events across it.
+      if (!(sequence > 0)) return latest || activity;
+      if (sequence > latestSequence) {
+        latest = activity;
+        latestSequence = sequence;
+      }
+    }
+    return latest || base;
   }
 
   function agenticRunAnswerText(run) {
@@ -1341,17 +1404,13 @@ function createAgenticTranscript(dependencies: any = {}) {
     if (error) return `\n\n[Agentic 오류] ${error}\n\n`;
     const type = String(event.type || '').trim();
     const tool = String(event.tool || '').trim();
+    if (type === 'tool_start' || type === 'tool_batch_start' || type === 'step_start') return '';
     if (type === 'tool_call_delta') return '';
     if (type === 'tool_delta') {
       const output = event.output && typeof event.output === 'object' ? event.output : {};
       const streamName = String(output.stream || '').trim();
       const text = String(output.text || event.text || '').trim();
       return text ? `[${tool || 'tool'}${streamName ? ` ${streamName}` : ''}] ${text}` : '';
-    }
-    if (type === 'tool_start') return `[${tool || 'tool'}] 실행 중`;
-    if (type === 'tool_batch_start') {
-      const count = Number(event.output?.count || 0);
-      return `[tools] ${count > 0 ? `${count}개` : '여러'} 도구 실행 중`;
     }
     if (type === 'tool_result') {
       if (agenticEventRequiresApproval(event)) return '';
@@ -1385,7 +1444,6 @@ function createAgenticTranscript(dependencies: any = {}) {
       ].filter(Boolean).join(' · ');
       return `컨텍스트 복구 · ${strategyLabel} ${phaseLabel}${metrics ? ` (${metrics})` : ''}`;
     }
-    if (type === 'step_start') return `[step ${Number(event.step || 0) || ''}] 다음 행동을 결정합니다.`;
     if (type === 'step_finish') return `[step ${Number(event.step || 0) || ''}] 완료`;
     if (type === 'plan_start') return '[계획] 작성 중';
     if (type === 'plan_ready') return '[계획] 준비 완료';
@@ -1396,11 +1454,6 @@ function createAgenticTranscript(dependencies: any = {}) {
       const streamName = String(output.stream || '').trim();
       const text = String(output.text || event.text || '');
       return text ? `\n\n[${tool || 'tool'}${streamName ? ` ${streamName}` : ''}]\n${text}\n\n` : '';
-    }
-    if (type === 'tool_start') return `\n\n[${tool || 'tool'}] 실행 중...\n\n`;
-    if (type === 'tool_batch_start') {
-      const count = Number(event.output?.count || 0);
-      return `\n\n[tools] ${count > 0 ? `${count}개` : '여러'} 도구 실행 중...\n\n`;
     }
     if (type === 'tool_result') {
       if (agenticEventRequiresApproval(event)) return '';
@@ -1413,7 +1466,6 @@ function createAgenticTranscript(dependencies: any = {}) {
     if (type === 'recovery_partial_final') {
       return '\n\n[복구] 수집된 증거를 바탕으로 부분 결과를 반환합니다.\n\n';
     }
-    if (type === 'step_start') return `\n\n[step ${Number(event.step || 0) || ''}] LLM 판단: 다음 행동을 결정합니다. 도구 호출 또는 최종 답변을 선택하는 단계입니다.\n\n`;
     if (type === 'step_finish') return `\n\n[step ${Number(event.step || 0) || ''}] 완료\n\n`;
     if (type === 'plan_start') return `\n\n[계획] 계획을 작성 중입니다...\n\n`;
     if (type === 'plan_ready') return `\n\n[계획] 계획이 준비되었습니다\n\n`;

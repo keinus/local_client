@@ -17,7 +17,7 @@ const {
   recordRepeatedRecovery,
   createRepeatedRecoveryError
 } = require('./runtime/responseRecovery');
-const { resolveToolExecutionTimeoutMs } = require('./runtime/toolExecutor');
+const { resolveToolExecutionTimeoutMs, executeToolWithTimeout: executeRuntimeToolWithTimeout } = require('./runtime/toolExecutor');
 const { inspectToolResult } = require('./toolDiagnostics');
 const { createIterationBudget, normalizeStepLimit } = require('./runtime/iterationBudget');
 const {
@@ -153,11 +153,11 @@ async function executeToolWithTimeout(registry, call, signal, timeoutMs, options
   const timeout = resolveToolExecutionTimeoutMs(call, {
     timeoutMs: clampInt(timeoutMs, 300000, 1000, 1800000)
   });
+  if (timeout === 0) {
+    return await executeRuntimeToolWithTimeout(registry, call, { ...options, signal });
+  }
   const controller = new AbortController();
   let timer: any = null;
-  let maxTimer: any = null;
-  let finished = false;
-  const searchActivity = String(call.name || '').trim() === 'search_files';
   const timeoutPromise = new Promise((_, reject) => {
     const onTimeout = (limitMs) => {
       controller.abort('agentic_tool_timeout');
@@ -169,7 +169,6 @@ async function executeToolWithTimeout(registry, call, signal, timeoutMs, options
       reject(err);
     };
     timer = setTimeout(() => onTimeout(timeout), timeout);
-    if (searchActivity) maxTimer = setTimeout(() => onTimeout(1800000), 1800000);
   });
   try {
     return await Promise.race([
@@ -181,7 +180,6 @@ async function executeToolWithTimeout(registry, call, signal, timeoutMs, options
         toolCallId: call.id,
         toolName: call.name,
         toolArguments: call.arguments || {},
-        onActivity: () => { if (searchActivity && !finished) timer.refresh(); },
         onEvent: (event: any = {}) => {
           options.onEvent?.({
             type: event.type || 'tool_delta',
@@ -194,9 +192,7 @@ async function executeToolWithTimeout(registry, call, signal, timeoutMs, options
       timeoutPromise
     ]);
   } finally {
-    finished = true;
     clearTimeout(timer);
-    clearTimeout(maxTimer);
   }
 }
 

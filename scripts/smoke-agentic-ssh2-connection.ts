@@ -1,7 +1,9 @@
 /* eslint-disable no-console */
 const crypto = require('node:crypto');
+const { EventEmitter } = require('node:events');
+const { mock } = require('node:test');
 const { Server } = require('ssh2');
-const { connectSsh2, createKnownHostVerificationHandler } = require('../src/agentic/ssh/ssh2Connection');
+const { Ssh2ConnectionHandle, connectSsh2, createKnownHostVerificationHandler } = require('../src/agentic/ssh/ssh2Connection');
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -63,6 +65,40 @@ async function startServer() {
 }
 
 async function main() {
+  // Advance well past both old limits without waiting thirty minutes in CI.
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const client: any = new EventEmitter();
+    let channel: any;
+    let closed = 0;
+    client.exec = (_command, _options, callback) => {
+      channel = new EventEmitter();
+      channel.stderr = new EventEmitter();
+      channel.close = () => { closed += 1; };
+      channel.end = () => undefined;
+      callback(null, channel);
+    };
+    const connection = new Ssh2ConnectionHandle(client, {});
+    const pending = connection.exec({ command: 'rg sentinel .', timeoutMs: 0, idleTimeoutMs: 0 })
+      .then(value => ({ value, error: null }), error => ({ value: null, error }));
+    mock.timers.tick(2 * 60 * 60 * 1000);
+    channel.emit('data', Buffer.from('src/file.ts:1:1:sentinel\n'));
+    channel.emit('exit', 0);
+    channel.emit('close');
+    const completed = await pending;
+    assert(completed.value?.ok && completed.value.stdout.includes('sentinel') && closed === 0,
+      'explicitly unlimited SSH search must finish after hours without output');
+    const abortController = new AbortController();
+    const cancelling = connection.exec({ command: 'rg absent .', timeoutMs: 0, idleTimeoutMs: 0 }, abortController.signal)
+      .then(() => null, error => error);
+    mock.timers.tick(2 * 60 * 60 * 1000);
+    abortController.abort('cancel-search');
+    const cancelledSearch = await cancelling;
+    assert(cancelledSearch?.code === 'ssh_operation_aborted' && closed === 1,
+      'unlimited silent SSH search must close its channel when cancelled');
+  } finally {
+    mock.timers.reset();
+  }
   const server = await startServer();
   const address: any = server.address();
   const records = [];

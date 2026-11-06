@@ -336,7 +336,13 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
         <div class="agentic-todo-list agentic-tree-todos" data-agentic-todo-visible-count="${progress.total}" data-agentic-todo-total-count="${progress.total}">
           ${progress.todos.length ? progress.todos.map((todo, index) => {
             const status = String(todo?.status || 'pending');
-            return `<article class="agentic-todo-row ${escAttr(agenticTodoStatusTone(todo))}" data-agentic-todo-status="${escAttr(status)}"><span class="agentic-tree-node" aria-hidden="true">${status === 'completed' ? '' : index + 1}</span><div><strong class="agentic-todo-content">${esc(todo?.content || todo?.title || '')}</strong><small class="agentic-todo-state">${esc(agenticTodoStatusLabel(todo))}</small></div></article>`;
+            const content = String(todo?.content || todo?.title || '');
+            const summary = String(todo?.summary || todo?.title || content).trim()
+              .replace(/^(?:#{1,6}\s+|[-*]\s+|\d+[.)]\s+)/, '')
+              .split(/\r?\n|(?<=[.!?。])\s+/u)[0].trim();
+            const characters = Array.from(summary);
+            const label = characters.length > 64 ? `${characters.slice(0, 61).join('').trimEnd()}...` : summary;
+            return `<article class="agentic-todo-row ${escAttr(agenticTodoStatusTone(todo))}" data-agentic-todo-status="${escAttr(status)}"><span class="agentic-tree-node" aria-hidden="true">${status === 'completed' ? '' : index + 1}</span><div><strong class="agentic-todo-content" title="${escAttr(content)}">${esc(label)}</strong><small class="agentic-todo-state">${esc(agenticTodoStatusLabel(todo))}</small></div></article>`;
           }).join('') : '<p class="empty-note">아직 작업 계획이 없습니다.</p>'}
         </div>
         ${activityRows.length ? `<div class="agentic-tree-runtime"><h4>최근 실행 내역</h4>${activityRows.map((segment) => `<div><span aria-hidden="true"></span><p><strong>${esc(agenticSegmentTitle(segment))}</strong><small>${esc(agenticSegmentSummary(segment))}</small></p></div>`).join('')}</div>` : ''}

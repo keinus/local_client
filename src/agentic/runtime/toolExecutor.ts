@@ -8,6 +8,8 @@ const TERMINAL_SETTLE_GRACE_MS = 10000;
 const NORMALIZED_CALL = Symbol('normalizedToolCall');
 
 function resolveToolExecutionTimeoutMs(call: any = {}, options: any = {}) {
+  // File searches can scan large remote trees without producing any output.
+  if (String(call.name || '').trim() === 'search_files') return 0;
   const configured = Number(options.timeoutMs || 300000);
   const timeoutMs = Math.max(
     100,
@@ -53,10 +55,8 @@ async function executeToolWithTimeout(registry, call, options: any = {}) {
   const controller = new AbortController();
   const linked = anySignal([options.signal, controller.signal]);
   let timer: any = null;
-  let maxTimer: any = null;
-  let finished = false;
-  const searchActivity = String(call.name || '').trim() === 'search_files';
   const timeout = new Promise((_, reject) => {
+    if (timeoutMs === 0) return;
     const onTimeout = (limitMs) => {
       const err: any = new Error('agentic_tool_timeout');
       err.name = 'AbortError';
@@ -67,7 +67,6 @@ async function executeToolWithTimeout(registry, call, options: any = {}) {
       controller.abort('agentic_tool_timeout');
     };
     timer = setTimeout(() => onTimeout(timeoutMs), timeoutMs);
-    if (searchActivity) maxTimer = setTimeout(() => onTimeout(MAX_TOOL_TIMEOUT_MS), MAX_TOOL_TIMEOUT_MS);
   });
   const aborted = new Promise((_, reject) => {
     if (linked.signal.aborted) {
@@ -86,7 +85,6 @@ async function executeToolWithTimeout(registry, call, options: any = {}) {
         toolCallId: call.id,
         toolName: call.name,
         toolArguments: call.arguments || {},
-        onActivity: () => { if (searchActivity && !finished) timer.refresh(); },
         onEvent: (event: any = {}) => {
           options.onEvent?.({
             type: event.type || 'tool_delta',
@@ -100,9 +98,7 @@ async function executeToolWithTimeout(registry, call, options: any = {}) {
       aborted
     ]);
   } finally {
-    finished = true;
     clearTimeout(timer);
-    clearTimeout(maxTimer);
     linked.cleanup();
   }
 }

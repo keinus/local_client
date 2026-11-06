@@ -455,7 +455,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     if (kind === 'step_header') {
       return `
         <div class="agentic-transcript-segment agentic-segment-step-header" ${attrs}>
-          <span>${esc(segment.text || title)}</span>
+          <span title="${escAttr(segment.text || title)}">${esc(segment.text || title)}</span>
         </div>
       `;
     }
@@ -1003,9 +1003,11 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     }
     renderedStepMarkup.delete(stepHost);
     renderAgenticLiveThinkingMarkdownHosts(nextNode);
-    return kind === 'reasoning'
+    const liveHost = kind === 'reasoning'
       ? nextNode.querySelector('[data-agentic-live-thinking="true"]')
       : nextNode.querySelector('[data-agentic-live-output="true"]');
+    syncAgenticLiveStepHeader(liveHost);
+    return liveHost;
   }
 
   function agenticStructuredGroupNode(transcriptHost, type, step) {
@@ -1328,7 +1330,16 @@ function createAgenticTranscriptView(dependencies: any = {}) {
   function markAgenticUserScrollIntent(durationMs = 1200) {
     agenticScrollMutationGuardToken += 1;
     agenticScrollMutationGuardActive = false;
+    // Input arrives before the scroll event. Release pending output restores
+    // here so a streamed update cannot erase the user's movement in between.
+    state.agenticScrollRestoreToken += 1;
+    state.agenticUserScrollToken += 1;
+    state.agenticProgrammaticScrollToken += 1;
+    state.agenticProgrammaticScroll = false;
+    state.agenticProgrammaticScrollUntil = 0;
+    state.agenticPinnedToBottom = false;
     state.agenticUserScrollIntentUntil = Number(performance?.now?.() || Date.now()) + Math.max(100, Number(durationMs || 1200));
+    syncAgenticJumpToLatestButton();
   }
 
   function beginAgenticScrollMutationGuard() {
@@ -1366,6 +1377,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     const scrollEl = agenticOutputScrollElement(box);
     if (!scrollEl) return;
     state.agenticScrollRestoreToken += 1;
+    state.agenticUserScrollIntentUntil = 0;
     pinAgenticOutputToBottom(scrollEl);
   }
 
@@ -1411,15 +1423,15 @@ function createAgenticTranscriptView(dependencies: any = {}) {
 
   function rememberAgenticOutputScroll(scrollEl) {
     if (!scrollEl) return;
-    if (agenticScrollMutationGuardActive) return;
     const programmatic = isAgenticProgrammaticScroll(scrollEl);
     const explicitUserScroll = !programmatic && hasAgenticUserScrollIntent();
+    if (agenticScrollMutationGuardActive && !explicitUserScroll) return;
     if (explicitUserScroll) {
       state.agenticScrollRestoreToken += 1;
       state.agenticUserScrollToken += 1;
     }
     state.agenticScrollTop = Number(scrollEl.scrollTop || 0);
-    if (programmatic || explicitUserScroll) {
+    if (explicitUserScroll) {
       state.agenticPinnedToBottom = shouldKeepScrollAtBottom(scrollEl, 24);
     } else if (state.agenticPinnedToBottom) {
       scheduleAgenticLivePostMutation();
@@ -1473,21 +1485,49 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     if (!scrollEl) return;
     if (scrollEl.dataset.agenticScrollBound !== 'true') {
       scrollEl.dataset.agenticScrollBound = 'true';
-      scrollEl.addEventListener('wheel', () => markAgenticUserScrollIntent(), { passive: true });
-      scrollEl.addEventListener('touchstart', () => markAgenticUserScrollIntent(), { passive: true });
-      scrollEl.addEventListener('touchmove', () => markAgenticUserScrollIntent(), { passive: true });
+      let gestureStart = null;
+      const gestureEndEvents = ['pointerup', 'pointercancel', 'touchend', 'touchcancel'];
+      const finishGesture = (event) => {
+        // Native touch panning cancels the pointer stream before touchend.
+        if (gestureStart?.touch && String(event.type || '').startsWith('pointer')) return;
+        const start = gestureStart;
+        gestureStart = null;
+        gestureEndEvents.forEach((type) => window.removeEventListener(type, finishGesture));
+        const stayedPut = start?.touch ? !start.moved : start && Math.abs(scrollEl.scrollTop - start.top) <= 1;
+        if (start?.pinned && scrollEl.isConnected && stayedPut) {
+          scrollAgenticOutputToBottom(scrollEl);
+        }
+      };
+      const beginGesture = (durationMs = 1200, touch = false) => {
+        if (!gestureStart) {
+          gestureStart = { pinned: Boolean(state.agenticPinnedToBottom), top: Number(scrollEl.scrollTop || 0), touch, moved: false };
+          gestureEndEvents.forEach((type) => window.addEventListener(type, finishGesture, { passive: true }));
+        }
+        markAgenticUserScrollIntent(durationMs);
+      };
+      scrollEl.addEventListener('wheel', (event) => {
+        if (event.deltaY < 0 || !shouldKeepScrollAtBottom(scrollEl, 24)) markAgenticUserScrollIntent();
+        else if (event.deltaY > 0) syncAgenticOutputScrollAfterRender(scrollEl, true);
+      }, { passive: true });
+      scrollEl.addEventListener('touchstart', () => beginGesture(1200, true), { passive: true });
+      scrollEl.addEventListener('touchmove', () => {
+        beginGesture(1200, true);
+        gestureStart.moved = true;
+      }, { passive: true });
       scrollEl.addEventListener('pointerdown', (event) => {
         const rect = scrollEl.getBoundingClientRect();
         const scrollbarWidth = Math.max(0, Number(scrollEl.offsetWidth || 0) - Number(scrollEl.clientWidth || 0));
         const scrollbarHitWidth = Math.max(14, scrollbarWidth + 2);
         const onScrollbar = elementHasVerticalScroll(scrollEl) && Number(event.clientX || 0) >= rect.right - scrollbarHitWidth;
         if (onScrollbar || event.pointerType === 'touch' || Number(event.button) === 1) {
-          markAgenticUserScrollIntent(1800);
+          beginGesture(1800, event.pointerType === 'touch');
         }
       }, { passive: true });
       scrollEl.addEventListener('keydown', (event) => {
         if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(String(event.key || ''))) {
-          markAgenticUserScrollIntent();
+          const movingUp = ['ArrowUp', 'PageUp', 'Home'].includes(event.key) || (event.key === ' ' && event.shiftKey);
+          if (movingUp || !shouldKeepScrollAtBottom(scrollEl, 24)) markAgenticUserScrollIntent();
+          else syncAgenticOutputScrollAfterRender(scrollEl, true);
         }
       });
       scrollEl.addEventListener('scroll', () => rememberAgenticOutputScroll(scrollEl), { passive: true });
@@ -1572,6 +1612,21 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     return true;
   }
 
+  function syncAgenticLiveStepHeader(host) {
+    const stepHost = host?.closest?.('[data-agentic-transcript-step]');
+    const header = stepHost?.querySelector('[data-agentic-segment-kind="step_header"] span');
+    if (!header || stepHost.querySelector('[data-agentic-segment-kind="command"]')) return;
+    const source = stepHost.querySelector('[data-agentic-segment-kind="assistant_text"] [data-agentic-live-output]') || host;
+    const textNode = source.firstChild;
+    const sample = (textNode?.nodeType === 3 ? textNode.data : String(source.textContent || '')).slice(0, 576);
+    const firstLine = sample.trim().split(/\r?\n/).find((line) => line.trim()) || '';
+    const summary = agenticInlineSummary(firstLine.replace(/^\s*(?:#{1,6}\s+|[-*]\s+)/, ''), 96);
+    if (!summary) return;
+    const text = `Step ${Number(stepHost.getAttribute('data-agentic-transcript-step') || 0) || ''} · ${summary}`;
+    if (header.textContent !== text) header.textContent = text;
+    header.title = text;
+  }
+
   function flushAgenticLiveDeltaPatches() {
     agenticLiveDeltaPatchFrame = 0;
     const patches = [...agenticLiveDeltaPatches.values()];
@@ -1589,6 +1644,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
         appendAgenticLiveAssistantText(host, patch.text);
         agenticLiveOutputAppendCount += 1;
       }
+      syncAgenticLiveStepHeader(host);
       patched = true;
     }
     if (patched) {

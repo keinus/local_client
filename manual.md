@@ -799,7 +799,7 @@ SSH 원격 workspace를 여는 흐름은 다음과 같습니다.
 
 SSH의 `read_file`·`search_files` 경로와 policy의 `readRoots`는 선택한 원격 workspace 기준 상대 경로 또는 그 안의 Linux 절대 경로를 받습니다. 예를 들어 workspace가 `/root/data/cs`이면 읽기 root `.`·`./`·`/root/data/cs/`는 같은 범위이며, `src/`·`/root/data/cs/src/`는 `src` 아래로 제한합니다. 경로는 연결된 SSH 호스트에서 검사하며 기존 차단 패턴과 workspace 경계도 적용합니다.
 
-SSH `search_files`의 ripgrep 실행은 표준 출력이나 표준 오류가 들어올 때마다 30초 무응답 타이머를 다시 시작합니다. 공통 도구 타이머도 같은 출력 활동에 맞춰 갱신하며, 출력이 계속되더라도 총 실행 시간은 최대 30분입니다. 첫 결과가 나오기 전이나 마지막 출력 이후 30초 동안 출력이 없으면 시간 초과로 종료합니다. 검색 결과가 없는 동안에는 파일을 계속 읽고 있어도 출력이 없을 수 있으므로, 큰 폴더에서 무응답 시간 초과가 나면 `path`로 검색 범위를 좁힐 수 있습니다.
+`search_files`에는 공통 도구 실행 시간 제한을 적용하지 않습니다. SSH 검색의 ripgrep 실행에도 무응답 시간과 총 실행 시간 제한이 없으므로, 첫 결과가 늦게 나오거나 한동안 출력이 없어도 검색을 계속합니다. Agentic의 `중지`로 진행 중인 검색을 취소할 수 있습니다. SSH 연결 수립 제한과 다른 도구의 실행 시간 제한은 각각의 기존 설정을 따릅니다.
 
 원격 작업 완료 화면의 `VS Code에서 열기`는 저장된 SSH 접속 대상과 canonical 원격 폴더를 VS Code의 Remote - SSH로 전달합니다. 앱의 SSH 연결이 끊어진 상태에서도 사용할 수 있습니다. 로컬 PC에 VS Code와 Remote - SSH 확장이 필요하며, VS Code가 별도 SSH 연결을 생성하므로 인증을 다시 요청할 수 있습니다. SSH config 별칭은 그대로 사용하므로 해당 별칭의 포트, `IdentityFile`, `ProxyJump`, `ProxyCommand`를 VS Code에서도 사용할 수 있습니다. 앱 프로필의 사용자명·호스트·포트는 전달하지만 앱의 인증 정보나 전용 private key 설정은 공유하지 않으므로, 필요한 키는 VS Code가 사용하는 SSH config/agent에도 설정해야 합니다.
 

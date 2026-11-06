@@ -111,7 +111,7 @@ const AGENTIC_FACTORY_MEMBERS = Object.freeze({
     'mount', 'render', 'resizePrompt', 'capturePrompt', 'finishComposition', 'setComposerExpanded', 'setAttachmentPanelOpen', 'onModelsChanged',
     'renderAttachmentPreview', 'renderOutputApprovalPanel',
     'renderOutcome',
-    'renderTodoPanelMount', 'renderHistoryListMount'
+    'renderTodoPanelMount', 'renderHistoryListMount', 'syncComposerStatus'
   ],
   controller: [
     'hasDuplicateAttachment', 'addAttachmentFiles', 'removeAttachment',
@@ -362,6 +362,128 @@ function assertTranscriptViewBehavior() {
   assert.equal(view.flushMessagesRender(), true);
   assert.deepStrictEqual(canceledFrames, [17]);
   assert.equal(view.flushMessagesRender(), false);
+
+  const liveFrames = [];
+  const liveHeader = { textContent: 'Step 2 · 화면 상태 정리' };
+  let hasCommand = false;
+  const liveStep = {
+    getAttribute: () => '2',
+    querySelector: (selector) => selector === '[data-agentic-segment-kind="step_header"] span' ? liveHeader
+      : selector === '[data-agentic-segment-kind="command"]' && hasCommand ? {} : null
+  };
+  const liveText = { nodeType: 3, data: '검사 결과를', appendData(text) { this.data += text; } };
+  const liveHost = {
+    dataset: { agenticLivePlain: 'true' }, isConnected: true,
+    firstChild: liveText, childNodes: [liveText], closest: () => liveStep,
+    get textContent() { return liveText.data; }
+  };
+  const liveBox = { scrollTop: 120, querySelector: (selector) => selector === '[data-agentic-live-output="true"]' ? liveHost : null };
+  const liveModule = loadRendererModule(repoRoot, AGENTIC_MODULE_FACTORIES.transcriptView[0], {
+    window: { requestAnimationFrame: (callback) => { liveFrames.push(callback); return liveFrames.length; } },
+    document: { getElementById: (id) => id === 'agenticMessages' ? liveBox : null }
+  });
+  const liveView = liveModule.createAgenticTranscriptView({
+    state: { agenticPinnedToBottom: false },
+    transcript: {
+      agenticConversationRuns: () => [{ runId: 'live-summary' }],
+      agenticRunIdValue: (run) => run.runId,
+      agenticInlineSummary: (text, limit) => String(text).slice(0, limit)
+    }
+  });
+  assert.equal(liveView.appendLiveOutput('live-summary', ' 정리하고 있습니다.'), true);
+  liveFrames.shift()();
+  assert.equal(liveHeader.textContent, 'Step 2 · 검사 결과를 정리하고 있습니다.', 'streaming prose must refresh the step summary without a full render');
+  assert.equal(liveBox.scrollTop, 120, 'updating a step summary must preserve the reader position');
+  liveFrames.length = 0;
+  hasCommand = true;
+  liveHeader.textContent = 'Step 2 · 명령 실행 · npm test';
+  liveView.appendLiveOutput('live-summary', ' 추가 설명');
+  liveFrames.shift()();
+  assert.equal(liveHeader.textContent, 'Step 2 · 명령 실행 · npm test', 'streaming commentary must preserve the more concrete tool summary');
+
+  const listeners = new Map();
+  const gestureListeners = new Map();
+  const frames = [];
+  const restores = [];
+  const box = {
+    dataset: {}, isConnected: true, scrollTop: 1000, scrollHeight: 1500, clientHeight: 500,
+    offsetWidth: 500, clientWidth: 480, getBoundingClientRect: () => ({ right: 500 }),
+    addEventListener: (type, listener) => listeners.set(type, listener)
+  };
+  const scrollState: any = {
+    agenticPinnedToBottom: true, agenticScrollTop: 1000,
+    agenticScrollRestoreToken: 0, agenticUserScrollToken: 0,
+    agenticProgrammaticScrollToken: 0, agenticProgrammaticScroll: false
+  };
+  const scrollModule = loadRendererModule(repoRoot, AGENTIC_MODULE_FACTORIES.transcriptView[0], {
+    window: {
+      requestAnimationFrame: (callback) => { frames.push(callback); return frames.length; },
+      addEventListener: (type, listener) => gestureListeners.set(type, listener),
+      removeEventListener: (type) => gestureListeners.delete(type)
+    },
+    document: { getElementById: (id) => id === 'agenticMessages' ? box : null },
+    performance: { now: () => 100 }
+  });
+  const scrollView = scrollModule.createAgenticTranscriptView({
+    state: scrollState,
+    transcript: { agenticConversationRuns: () => [], agenticRunMessages: () => [], shouldRenderAgenticManualMessages: () => false },
+    activeAgenticRun: () => null, renderTodoPanelMount: () => undefined,
+    afterConversationRender: (callback) => restores.push(callback),
+    restoreScrollablePosition: (element, top) => { element.scrollTop = top; },
+    scrollMaxTop: () => box.scrollHeight - box.clientHeight,
+    shouldKeepScrollAtBottom: () => box.scrollTop >= box.scrollHeight - box.clientHeight - 24,
+    scrollScrollableToBottom: () => { box.scrollTop = box.scrollHeight - box.clientHeight; },
+    elementHasVerticalScroll: () => true,
+    conversationFindState: () => ({ open: false, query: '' })
+  });
+  scrollView.bindOutputScroll();
+  // Wheel input precedes the browser's scroll notification. A pending output
+  // frame must yield now, before it can snap the reader back to the bottom.
+  listeners.get('wheel')({ deltaY: -200 });
+  box.scrollTop = 800;
+  frames.shift()();
+  assert.equal(box.scrollTop, 800, 'output arriving before the scroll event must not undo an upward wheel gesture');
+  assert.equal(scrollState.agenticPinnedToBottom, false);
+  assert(scrollState.agenticUserScrollToken > 0, 'user intent must invalidate queued position restores immediately');
+  scrollView.resetOutputScrollState();
+  box.scrollTop = 1000;
+  listeners.get('wheel')({ deltaY: 200 });
+  assert.equal(scrollState.agenticPinnedToBottom, true, 'scrolling down at the bottom must keep following output');
+  listeners.get('wheel')({ deltaY: -200 });
+  scrollState.agenticScrollTop = 1000;
+  scrollView.renderMessages();
+  box.scrollTop = 800;
+  listeners.get('scroll')();
+  restores.shift()();
+  assert.equal(box.scrollTop, 800, 'a structural render must not suppress a user scroll and restore the old position');
+  scrollView.resetOutputScrollState();
+  box.scrollTop = 1000;
+  listeners.get('keydown')({ key: 'PageDown' });
+  assert.equal(scrollState.agenticPinnedToBottom, true, 'PageDown at the bottom must keep following output');
+  listeners.get('keydown')({ key: 'PageUp' });
+  assert.equal(scrollState.agenticPinnedToBottom, false, 'PageUp must release output following before the scroll event');
+  scrollView.resetOutputScrollState();
+  (box.dataset as any).agenticDetachedPinned = 'true';
+  scrollView.restoreMessagesAfterViewRender(box);
+  box.scrollHeight += 200;
+  listeners.get('scroll')();
+  assert.equal(scrollState.agenticPinnedToBottom, true, 'markdown growth after a bottom jump must not be mistaken for scrolling away');
+  while (frames.length) frames.shift()();
+  assert.equal(box.scrollTop, 1200, 'bottom following must catch up with asynchronous markdown layout');
+  listeners.get('touchstart')();
+  gestureListeners.get('pointercancel')?.({ type: 'pointercancel' });
+  assert.equal(scrollState.agenticPinnedToBottom, false, 'native touch panning cancels pointer events before the touch gesture ends');
+  box.scrollHeight += 200;
+  box.scrollTop -= 50; // Markdown settling can change geometry without a touchmove.
+  gestureListeners.get('touchend')?.({ type: 'touchend' });
+  assert.equal(scrollState.agenticPinnedToBottom, true, 'a tap without scrolling must resume following new output');
+  assert.equal(box.scrollTop, 1400, 'output arriving during a tap must remain visible when the tap ends');
+  listeners.get('pointerdown')({ clientX: 499, pointerType: 'mouse', button: 0 });
+  box.scrollTop = 800;
+  gestureListeners.get('pointerup')?.({ type: 'pointerup' });
+  assert.equal(scrollState.agenticPinnedToBottom, false, 'scrollbar movement must leave the reader unpinned');
+  assert.equal(box.scrollTop, 800);
+  assert.equal(gestureListeners.size, 0, 'gesture completion listeners must be released');
 }
 
 function plainObject(value) {
@@ -431,6 +553,24 @@ function assertRunWorkspaceViewBehavior(factory) {
   assert.equal(presentation.activityLabel, '문서 분류 중');
   assert.equal(presentation.todoLabel, '1/3 완료');
   assert.equal(presentation.elapsedLabel, '00:03:18');
+  const longInstruction = '스텝 액티비티 상태 표시를 간결하게 정리해 주세요.\n' + '원래 지시문과 실행 기록은 그대로 보존해야 합니다. '.repeat(30);
+  const compactRun = { ...run, todoOutput: { todos: [
+    { status: 'in_progress', content: longInstruction },
+    { status: 'pending', title: '렌더러 검사 실행', content: longInstruction },
+    { status: 'pending', content: '<img src=x onerror=alert(1)> ' + '긴 제목 '.repeat(50) },
+    { status: 'pending', content: '1. 상태 표시를 정리합니다. 추가 조건은 원문에 보존합니다.' }
+  ] } };
+  const beforeCompactRender = JSON.stringify(compactRun);
+  const compactHtml = api.renderAgenticActivityTree(compactRun);
+  const compactLabels = [...compactHtml.matchAll(/class="agentic-todo-content"[^>]*>([^<]*)<\/strong>/g)].map((match) => match[1]);
+  assert.equal(compactLabels.length, 4);
+  assert.equal(compactLabels[0], '스텝 액티비티 상태 표시를 간결하게 정리해 주세요.');
+  assert.equal(compactLabels[1], '렌더러 검사 실행');
+  assert.equal(compactLabels[3], '상태 표시를 정리합니다.', 'numbered instructions must retain the actual task instead of only its number');
+  assert(compactLabels.every((label) => label.length <= 100), 'inspector task labels must stay compact');
+  assert(compactHtml.includes(`title="${format.escAttr(longInstruction)}"`), 'full instructions must remain available in the tooltip');
+  assert(!compactHtml.includes('<img'), 'task summaries must escape markup');
+  assert.equal(JSON.stringify(compactRun), beforeCompactRender, 'summaries must not modify saved task instructions');
   const contract = { status: 'reviewed', requirements: [
     { id: 'change', kind: 'change', description: '요청한 기능 구현' },
     { id: 'report', kind: 'artifact', description: '결과 보고서 저장' },
@@ -570,6 +710,7 @@ async function assertControllerBehavior(createAgenticRunController) {
   let scheduleCount = 0;
   let structuredPatchCount = 0;
   let renderCount = 0;
+  let composerStatusSyncs = 0;
   let api: any = {
     listAgenticApprovals: async () => ({ approvals: [] }),
     cancelAgenticRun: async () => ({ ok: true })
@@ -615,6 +756,7 @@ async function assertControllerBehavior(createAgenticRunController) {
     git: { refreshAgenticGit: async () => undefined },
     view: {
       render: () => { renderCount += 1; },
+      syncComposerStatus: () => { composerStatusSyncs += 1; },
       resizePrompt: () => undefined,
       renderAttachmentPreview: () => undefined
     },
@@ -673,6 +815,13 @@ async function assertControllerBehavior(createAgenticRunController) {
   });
   assert.equal(structuredPatchCount, 1, 'context compression should patch its structured group once');
   assert.equal(scheduleCount, 1, 'a successful structured group patch should not schedule a transcript render');
+  const syncsBeforeBatch = composerStatusSyncs;
+  controller.handleRunEvent({
+    runId: 'run-batch', workspaceId: 'workspace-1', threadId: 'thread-1', sequence: 1,
+    event: { type: 'tool_batch_start', step: 1, output: { count: 3 } }
+  });
+  assert.equal(composerStatusSyncs, syncsBeforeBatch + 1, 'batch events must refresh the composer status immediately');
+  assert.equal(scheduleCount, 1, 'batch progress must not schedule a transcript render');
   for (const [index, type] of ['completion_contract', 'completion_review', 'completion_evidence', 'verification_plan'].entries()) {
     const before = renderCount;
     controller.handleRunEvent({ runId: 'run-evaluation', workspaceId: 'workspace-1', threadId: 'thread-evaluation', sequence: index + 1,
@@ -758,11 +907,106 @@ function assertTranscriptBehavior(createAgenticTranscript) {
   });
 
   const plainValue = (value) => JSON.parse(JSON.stringify(value));
+  const batchEvent = { type: 'tool_batch_start', step: 1, output: { count: 3 } };
+  assert.equal(transcript.agenticCurrentActivity({ status: 'running', events: [batchEvent] }).activityLabel,
+    '도구 3개 실행 중', 'batch progress belongs in the composer status');
+  assert.equal(transcript.agenticEventOutputText(batchEvent), '', 'batch progress must not append to the answer');
+  assert.equal(transcript.agenticEventOutputText({ type: 'tool_start', tool: 'read_file' }), '',
+    'tool start progress must not append to the answer');
+  assert.equal(transcript.agenticEventOutputText({ type: 'step_start', step: 1 }), '',
+    'generic decision messages must not accumulate in fallback answers');
+  assert.equal(events.agenticEventNeedsTranscriptRender('tool_batch_start'), false,
+    'a status-only batch event must not rebuild the conversation');
+  const stepRun = { runId: 'compact-step-summaries', status: 'completed', prompt: '화면의 상태 표시 개선', events: [
+    { type: 'step_start', step: 1 }, batchEvent,
+    { type: 'tool_start', step: 1, tool: 'read_file', callId: 'read', input: { path: 'README.md' } },
+    { type: 'step_start', step: 2 },
+    { type: 'tool_start', step: 2, tool: 'terminal', callId: 'check', input: { command: 'npm test' } },
+    { type: 'step_start', step: 3 },
+    { type: 'text_delta', step: 3, text: '검사 결과를 정리했습니다.\n' + '세부 설명 '.repeat(100) }
+  ] };
+  const compactSegments = transcript.agenticRunTranscriptSegments(stepRun);
+  assert(!compactSegments.some((segment) => /\[tools\]|도구 실행 중/.test(segment.text || '')),
+    'batch status must not become a conversation segment');
+  const stepLabels = compactSegments.filter((segment) => segment.kind === 'step_header').map((segment) => segment.text);
+  assert.match(stepLabels[0], /파일 읽기.*README\.md/);
+  assert.match(stepLabels[1], /명령 실행.*npm test/);
+  assert.match(stepLabels[2], /검사 결과를 정리했습니다/);
+  assert(stepLabels.every((label) => label.length <= 120 && !label.includes('다음 행동을 결정')),
+    'each step needs a short summary grounded in its own actions');
+  const pendingStep = transcript.agenticRunTranscriptSegments({ runId: 'pending-step', status: 'running',
+    prompt: '검색 결과 정렬 개선', events: [{ type: 'step_start', step: 1 }] });
+  assert.match(pendingStep[0].text, /검색 결과 정렬 개선/, 'initial step should use the request until action details arrive');
+  const longEvents = Array.from({ length: 160 }, (_, index) => {
+    const step = index + 1;
+    return [
+      { type: 'step_start', step },
+      { type: 'reasoning_delta', step, reasoning: `inspect ${step}` },
+      { type: 'text_delta', step, text: `progress ${step}` },
+      { type: 'tool_start', step, tool: 'terminal', callId: `long-${step}`, input: { command: `echo ${step}` } },
+      { type: 'tool_result', step, tool: 'terminal', callId: `long-${step}`, output: { ok: true, stdout: `result ${step}` } }
+    ];
+  }).flat();
+  let retained = [];
+  for (const event of longEvents) retained = events.mergeAgenticRunEventList(retained, event);
+  assert.equal(retained.length, 800, 'long live runs must retain early steps, reasoning, text and commands');
+  const restoredEvents = events.mergeAgenticEventListsPreservingLocal(retained, longEvents);
+  assert.equal(restoredEvents.length, 800, 'history refresh must preserve all steps without duplicate events');
+  const longSegments = transcript.agenticRunTranscriptSegments({ runId: 'long-run', status: 'running', events: restoredEvents });
+  assert.equal(longSegments.filter(row => row.kind === 'step_header').length, 160);
+  assert(longSegments.some(row => row.kind === 'command' && row.step === 1 && row.input.command === 'echo 1'));
+  assert(longSegments.some(row => row.kind === 'tool_result' && row.step === 160));
+  for (const activityCount of [230, 240, 300]) {
+    let busyStepEvents = events.mergeAgenticRunEventList([], { type: 'reasoning_delta', step: 1, reasoning: 'Initial reasoning before many activities.' });
+    for (let index = 0; index < 10; index += 1) {
+      busyStepEvents = events.mergeAgenticRunEventList(busyStepEvents,
+        { type: 'context_compression', step: 1, output: { status: 'completed', index } });
+    }
+    for (let index = 0; index < activityCount; index += 1) {
+      busyStepEvents = events.mergeAgenticRunEventList(busyStepEvents,
+        { type: 'tool_result', step: 1, tool: 'terminal', callId: `busy-${index}`, output: { ok: true, stdout: `activity ${index}` } });
+    }
+    for (const event of [
+      { type: 'reasoning_delta', step: 1, reasoning: ' Reasoning after the activities.' },
+      { type: 'step_start', step: 2 },
+      { type: 'reasoning_delta', step: 2, reasoning: 'Next step reasoning.' },
+      { type: 'text_delta', step: 2, text: 'Next step result.' }
+    ]) busyStepEvents = events.mergeAgenticRunEventList(busyStepEvents, event);
+    const busyRun = { runId: `busy-step-${activityCount}`, status: 'running', events: busyStepEvents };
+    for (const run of [busyRun, transcript.mergeAgenticRunPreservingLocal(busyRun, busyRun)]) {
+      const segments = transcript.agenticRunTranscriptSegments(run, { active: true });
+      assert.equal(segments.filter(row => row.kind === 'tool_result' && row.step === 1).length, activityCount);
+      assert(segments.some(row => row.kind === 'reasoning' && row.step === 1 && row.text.includes('Initial reasoning') && row.text.includes('Reasoning after')),
+        `${activityCount} activities must not evict the same step's reasoning`);
+      assert(segments.some(row => row.kind === 'reasoning' && row.step === 2 && row.text === 'Next step reasoning.'),
+        `${activityCount} activities must not discard newly arriving reasoning`);
+      assert(segments.some(row => row.kind === 'assistant_text' && row.step === 2 && row.text === 'Next step result.'),
+        `${activityCount} activities must not discard the next result`);
+    }
+  }
   const pendingReview: any = { runId: 'review-progress', status: 'running', agenticEvents: [
     { type: 'model_step', step: 1, output: { finish_reason: 'stop' } },
     { type: 'completion_review', step: 1, output: { status: 'started' } }
   ] };
   assert.equal(transcript.agenticCurrentActivity(pendingReview).activityLabel, '종료 검토 중');
+  for (const [event, label] of [
+    [{ type: 'reasoning_delta', reasoning: 'inspect the search' }, '추론 중'],
+    [{ type: 'text_delta', text: '검색 결과를 확인했습니다.' }, '응답 작성 중'],
+    [{ type: 'step_text_delta', text: '다음 검색을 시작합니다.' }, '응답 작성 중'],
+    [{ type: 'tool_call_delta', tool: 'search_files' }, '도구 호출 준비 중']
+  ]) {
+    assert.equal(transcript.agenticCurrentActivity({ status: 'running', events: [
+      { type: 'tool_result', tool: 'read_file', output: { ok: true } }, event
+    ] }).activityLabel, label, 'live model activity must replace the previous tool result');
+  }
+  let interleavedActivity = [];
+  for (const event of [
+    { type: 'reasoning_delta', step: 1, ipcSequence: 1, reasoning: 'first' },
+    { type: 'text_delta', step: 1, ipcSequence: 2, text: 'progress' },
+    { type: 'reasoning_delta', step: 1, ipcSequence: 3, reasoning: 'continued' }
+  ]) interleavedActivity = events.mergeAgenticRunEventList(interleavedActivity, event);
+  assert.equal(transcript.agenticCurrentActivity({ status: 'running', events: interleavedActivity }).activityLabel,
+    '추론 중', 'coalesced deltas must use arrival sequence rather than their original array positions');
   for (let requests = 1; requests <= 300; requests++) {
     pendingReview.agenticEvents = events.mergeAgenticRunEventList(pendingReview.agenticEvents,
       { type: 'completion_review_progress', step: 1, ipcSequence: requests,

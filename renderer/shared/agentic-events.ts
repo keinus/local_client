@@ -55,9 +55,12 @@ function agenticAlwaysRetainEvent(event) {
   ].includes(type);
 }
 
-function trimAgenticEventRows(rows, limit = 240) {
+function trimAgenticEventRows(rows, limit = 0) {
   const source = Array.isArray(rows) ? rows : [];
-  const max = Math.max(20, Number(limit || 240));
+  // A run transcript is history, not a rolling status buffer. Coalesce deltas
+  // below, but only discard events when a caller explicitly requests a limit.
+  if (!Number.isFinite(Number(limit)) || Number(limit) <= 0) return source;
+  const max = Math.max(20, Number(limit));
   if (source.length <= max) return source;
   let removable = source.length - max;
   const kept = [];
@@ -89,9 +92,9 @@ function mergeAgenticRunEventList(events, event) {
       if (agenticEventIpcSequence(rows[previous]) > agenticEventIpcSequence(event)) return rows;
       rows.splice(previous, 1);
     }
-    return trimAgenticEventRows([...rows, event], 240);
+    return trimAgenticEventRows([...rows, event]);
   }
-  if (!agenticMergeableDeltaEvent(event)) return trimAgenticEventRows([...rows, event], 240);
+  if (!agenticMergeableDeltaEvent(event)) return trimAgenticEventRows([...rows, event]);
   const key = agenticDeltaMergeKey(event);
   for (let index = rows.length - 1; index >= 0; index -= 1) {
     const row = rows[index];
@@ -130,9 +133,9 @@ function mergeAgenticRunEventList(events, event) {
     const mergedSequence = Math.max(agenticEventIpcSequence(row), agenticEventIpcSequence(event));
     if (mergedSequence > 0) merged.ipcSequence = mergedSequence;
     rows[index] = merged;
-    return trimAgenticEventRows(rows, 240);
+    return trimAgenticEventRows(rows);
   }
-  return trimAgenticEventRows([...rows, event], 240);
+  return trimAgenticEventRows([...rows, event]);
 }
 
 function mergeAgenticFinalEventList(currentEvents, returnedEvents) {
@@ -273,7 +276,6 @@ function agenticEventNeedsTranscriptRender(type) {
     'tool_result',
     'artifact_created',
     'todo_snapshot',
-    'tool_batch_start',
     'context_compression',
     'run_cancel',
     'run_cancel_error',

@@ -85,8 +85,12 @@ class Ssh2ConnectionHandle extends EventEmitter {
     if (!this.alive) throw new Error('ssh_connection_lost');
     const command = String(input.command || '').trim();
     if (!command) throw new Error('command_required');
-    const timeoutMs = Math.max(100, Math.min(1800000, Number(input.timeoutMs || input.timeout_ms || 300000)));
-    const idleTimeoutMs = Math.max(0, Math.min(timeoutMs, Number(input.idleTimeoutMs) || 0));
+    // An explicit zero disables the execution deadline; omitted values retain
+    // the normal command timeout. search_files supplies zero for both timers.
+    const requestedTimeout = input.timeoutMs ?? input.timeout_ms;
+    const timeoutMs = requestedTimeout === 0 ? 0
+      : Math.max(100, Math.min(1800000, Number(requestedTimeout || 300000)));
+    const idleTimeoutMs = Math.max(0, Math.min(timeoutMs || 1800000, Number(input.idleTimeoutMs) || 0));
     const maxOutputBytes = Math.max(1024, Math.min(16 * 1024 * 1024, Number(input.maxOutputBytes || input.max_output_bytes || 1024 * 1024)));
     return await new Promise((resolve, reject) => {
       let stream: any = null;
@@ -136,7 +140,7 @@ class Ssh2ConnectionHandle extends EventEmitter {
         clearTimeout(idleTimer);
         idleTimer = setTimeout(() => onTimeout('idle', idleTimeoutMs), idleTimeoutMs);
       };
-      const timer = setTimeout(() => onTimeout('max', timeoutMs), timeoutMs);
+      const timer = timeoutMs === 0 ? null : setTimeout(() => onTimeout('max', timeoutMs), timeoutMs);
       armIdleTimer();
       signal?.addEventListener?.('abort', onAbort, { once: true });
       if (signal?.aborted) return onAbort();

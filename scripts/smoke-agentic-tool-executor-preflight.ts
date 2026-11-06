@@ -1,6 +1,7 @@
 /* eslint-disable no-console */
 const { createToolRegistry } = require('../src/agentic/toolRegistry');
 const { executeToolCalls, executeToolWithTimeout } = require('../src/agentic/runtime/toolExecutor');
+const { mock } = require('node:test');
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -8,32 +9,43 @@ function assert(condition, message) {
 
 async function main() {
   for (const name of ['search_files', 'read_file']) {
-    let timer: any = null;
     let done: any = null;
     let failure: any = null;
-    let activity: any = null;
     try {
-      await executeToolWithTimeout({ execute(_name, _input, ctx) {
-        activity = ctx.onActivity;
+      await executeToolWithTimeout({ execute() {
         return new Promise((resolve) => {
-          timer = setInterval(() => ctx.onActivity?.(), 50);
           done = setTimeout(() => resolve({ ok: true }), 600);
         });
       } }, { name, arguments: {} }, { timeoutMs: 200 });
     } catch (err) { failure = err; } finally {
-      clearInterval(timer);
       clearTimeout(done);
     }
     assert(name === 'search_files' ? !failure : failure?.code === 'agentic_tool_timeout',
-      'output activity must extend search_files without changing other tool deadlines');
-    activity?.(); // Late output must not re-arm a completed tool timer.
+      'silent search_files must finish beyond the configured timeout without changing other tool deadlines');
   }
-  let idleFailure: any = null;
+  const controller = new AbortController();
+  let searchSignal: AbortSignal;
+  let cancelFailure: any = null;
+  const cancelTimer = setTimeout(() => controller.abort('cancel-search'), 250);
   try {
-    await executeToolWithTimeout({ execute: () => new Promise(() => {}) },
+    await executeToolWithTimeout({ execute(_name, _input, ctx) {
+      searchSignal = ctx.signal;
+      return new Promise(() => {});
+    } }, { name: 'search_files', arguments: {} }, { timeoutMs: 100, signal: controller.signal });
+  } catch (err) { cancelFailure = err; } finally { clearTimeout(cancelTimer); }
+  assert(cancelFailure?.name === 'AbortError' && cancelFailure.message === 'cancel-search',
+    'silent search must remain cancellable even if the handler does not settle');
+  assert(searchSignal.aborted && searchSignal.reason === 'cancel-search', 'cancellation must reach the search backend');
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    let finishSearch;
+    const pending = executeToolWithTimeout({ execute: () => new Promise(resolve => { finishSearch = resolve; }) },
       { name: 'search_files', arguments: {} }, { timeoutMs: 100 });
-  } catch (err) { idleFailure = err; }
-  assert(idleFailure?.code === 'agentic_tool_timeout', 'search with no output must still time out');
+    mock.timers.tick(2 * 60 * 60 * 1000);
+    finishSearch({ ok: true, results: [{ path: 'found-after-long-scan.ts' }] });
+    const result: any = await pending;
+    assert(result.ok && result.results[0].path === 'found-after-long-scan.ts', 'search must not inherit an absolute tool deadline');
+  } finally { mock.timers.reset(); }
   const registry = createToolRegistry();
   let handlerCalls = 0;
   registry.register({

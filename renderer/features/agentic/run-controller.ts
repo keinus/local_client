@@ -848,6 +848,7 @@ function createAgenticRunController(dependencies: any = {}) {
       if (['context_compression', 'runtime_retry'].includes(type)) {
         structuredGroupPatched = patchAgenticStructuredEventGroup(runId, type, agentic.step);
       }
+      view.syncComposerStatus?.();
       if (['verification_plan', 'completion_contract', 'completion_review', 'completion_review_progress', 'document_review', 'completion_evidence'].includes(type)) {
         renderAgenticView({ preserveMessages: true, refreshRunId: runId });
       }

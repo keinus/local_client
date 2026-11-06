@@ -6,7 +6,6 @@ const { completionForRun, taskStatusForCompletion } = require('./completionStatu
 
 const HISTORY_VERSION = 2;
 const MAX_TEXT_CHARS = 0;
-const MAX_EVENTS = 400;
 const MAX_MESSAGES = 200;
 const ERROR_EVENT_TYPES = new Set(['runtime_error', 'runtime_retry', 'run_failed', 'run_error', 'stream_error', 'recovery_limit']);
 
@@ -206,7 +205,7 @@ function fingerprintJson(value) {
   }
 }
 
-function mergeJsonRows(existingRows, incomingRows, limit) {
+function mergeJsonRows(existingRows, incomingRows) {
   const out = [];
   const seen = new Set();
   for (const row of [...arrayFromAny(existingRows), ...arrayFromAny(incomingRows)]) {
@@ -217,7 +216,7 @@ function mergeJsonRows(existingRows, incomingRows, limit) {
     seen.add(key);
     out.push(normalized);
   }
-  return out.slice(-Math.max(1, Number(limit || MAX_EVENTS)));
+  return out;
 }
 
 function chooseLongerText(incoming, existing) {
@@ -234,8 +233,7 @@ function mergeWorkspaceRunInput(existing: any = {}, incoming: any = {}) {
   };
   const events = mergeJsonRows(
     arrayFromAny(existing.events, existing.agenticEvents, existing.agentic_events),
-    arrayFromAny(incoming.events, incoming.agenticEvents, incoming.agentic_events),
-    MAX_EVENTS
+    arrayFromAny(incoming.events, incoming.agenticEvents, incoming.agentic_events)
   );
   if (events.length) {
     merged.events = events;
@@ -299,8 +297,7 @@ function normalizeRunRecord(input: any = {}) {
     ? (input.events || input.agenticEvents || input.agentic_events)
     : [])
     .map(normalizeEvent)
-    .filter(Boolean)
-    .slice(-MAX_EVENTS);
+    .filter(Boolean);
   const messages = (Array.isArray(input.messages) ? input.messages : [])
     .map(normalizeMessage)
     .filter(Boolean)

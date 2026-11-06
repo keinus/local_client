@@ -232,10 +232,10 @@ async function verifySshFilePathsAndSearch(dataRoot) {
     } finally { clearTimeout(timer); }
   });
 
-  await check('search output refreshes the outer tool timeout', async () => {
+  await check('search has no deadline and still reports output activity', async () => {
     let activity = 0;
     const activeBackend = createBackend(fakeRemote({ onSearch(input) {
-      assert(input.idleTimeoutMs === 30000 && input.timeoutMs === 1800000, 'SSH search needs a 30s idle timeout and 30m total cap');
+      assert(input.idleTimeoutMs === 0 && input.timeoutMs === 0, 'SSH search must disable both idle and total execution deadlines');
       assert(input.command.includes('--line-buffered'), 'ripgrep output must stream without pipe buffering');
       input.onStdout?.(Buffer.from('match\n'));
       input.onStderr?.(Buffer.from('warning\n'));
@@ -243,7 +243,7 @@ async function verifySshFilePathsAndSearch(dataRoot) {
     } }));
     const tools = createAgenticToolRegistry({ dataRoot, workspaceBackend: activeBackend, toolsets: ['files'] });
     await tools.execute('search_files', { query: 'sentinel' }, { onActivity: () => { activity += 1; } });
-    assert(activity === 2, 'only nonempty stdout/stderr should refresh the outer timeout');
+    assert(activity === 2, 'only nonempty stdout/stderr should report search activity');
   });
 
   await check('remote completion observes directory creation and its nested layout', async () => {

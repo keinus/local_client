@@ -320,8 +320,9 @@ function main() {
   assert(/emitUnstreamedStepTextDeltas\(\(event\)\s*=>\s*this\.emit\(event\),\s*step,\s*isTextToolReplayMode\(out\.replayMode\)\s*\?\s*''\s*:\s*out\.content,\s*''\)/.test(privateToolStepSource), 'private Agentic runtime should publish buffered commentary only after identifying a tool step');
   assert(privateToolStepSource.indexOf('emitUnstreamedStepTextDeltas') >= 0 && privateToolStepSource.indexOf('emitUnstreamedStepTextDeltas') < privateToolStepSource.indexOf("this.emit({ type: 'tool_start'"), 'private Agentic step LLM text should appear before the next tool log');
   assert(/type\s*===\s*'step_text_delta'/.test(transcriptSource), 'Agentic renderer should render per-step LLM text delta events');
-  assert(/type\s*===\s*'step_start'[\s\S]*LLM 판단[\s\S]*도구 호출[\s\S]*최종 답변/.test(transcriptSource), 'Agentic step start output should explain what the step is before the model output');
-  assert(/LLM이 다음 행동을 결정 중입니다/.test(transcriptSegmentsSource), 'Agentic step headers should show the current LLM decision phase');
+  assert(/type\s*===\s*'step_start'\)\s*return '';/.test(transcriptSource), 'Agentic step start should not append generic progress to answer text');
+  assert(/agenticStepHeaderSummary/.test(transcriptSegmentsSource), 'Agentic step headers should summarize actual actions');
+  assert(!/LLM이 다음 행동을 결정 중입니다/.test(transcriptSegmentsSource), 'Agentic step headers should not repeat a generic decision message');
   assert(/type\s*===\s*'text_delta'/.test(agenticControllerSource), 'Agentic renderer should render final LLM text delta events before completion logs');
   assert(/function\s+appendAgenticFinalReplayChunk/.test(agenticControllerSource), 'Agentic renderer should buffer final replay chunks to avoid duplicate stream text');
   assert(/type\s*===\s*'text_delta'\s*\|\|\s*type\s*===\s*'step_text_delta'\s*\|\|\s*type\s*===\s*'section_delta'/.test(runEventHandlerSource), 'Agentic renderer should mirror all visible agentic text deltas');

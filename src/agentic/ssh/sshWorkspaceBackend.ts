@@ -332,7 +332,7 @@ class SshWorkspaceBackend {
     const command = `cd -- ${shQuote(searchRoot.absolutePath)} && if command -v rg >/dev/null 2>&1; then rg ${rgArgs}; else exit 127; fi`;
     const onOutput = (chunk) => { if (chunk.length) input.onActivity?.(); };
     const result: any = await this.session.exec({
-      command, idleTimeoutMs: input.timeoutMs || 30000, timeoutMs: 1800000,
+      command, idleTimeoutMs: 0, timeoutMs: 0,
       maxOutputBytes: 5 * 1024 * 1024, readOnly: true,
       onStdout: onOutput, onStderr: onOutput
     }, signal);

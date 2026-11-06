@@ -623,11 +623,12 @@ function createAgenticView(dependencies: any = {}) {
 
   function renderAgenticComposer(context: any = {}) {
     const attachmentBusy = Number(state.agenticAttachmentPendingCount || 0) > 0;
+    const activity = context.run ? agenticCurrentActivity(context.run).activityLabel : '';
     return `
       <div class="composer-shell agentic-composer-panel${state.agenticComposerExpanded ? ' is-expanded' : ''}" data-agentic-composer="true">
         ${context.reference ? `<div class="agentic-composer-context" role="status">이전 결과를 참고하고 있습니다. 작성 대상: ${esc(context.activeTitle)} <button type="button" class="secondary slim-btn" data-agentic-return-active>작성 중인 작업으로</button>${!context.inputBlocked ? '<button type="button" class="secondary slim-btn" data-agentic-continue-selected>이 작업에서 이어서 작성</button>' : ''}</div>` : ''}
         <div class="composer-field">
-          <div class="agentic-composer-heading"><label class="composer-label" for="agenticTaskPrompt">${context.run ? '후속 지시' : '작업 지시'}</label><button type="button" class="secondary slim-btn" data-agentic-expand-composer aria-expanded="${state.agenticComposerExpanded === true}">${state.agenticComposerExpanded ? '입력창 줄이기' : '넓게 쓰기'}</button></div>
+          <div class="agentic-composer-heading"><label class="composer-label" for="agenticTaskPrompt"><span>${context.run ? '후속 지시' : '작업 지시'}</span><span data-agentic-composer-status role="status" aria-live="polite" title="${escAttr(activity)}" ${activity ? '' : 'hidden'}>${activity ? ` · ${esc(activity)}` : ''}</span></label><button type="button" class="secondary slim-btn" data-agentic-expand-composer aria-expanded="${state.agenticComposerExpanded === true}">${state.agenticComposerExpanded ? '입력창 줄이기' : '넓게 쓰기'}</button></div>
           <div id="agenticAttachmentPreview" class="chat-attachment-preview hidden"></div>
           <div class="composer-input-shell">
             <pa-prompt-editor id="agenticTaskPrompt" data-prompt-density="compact" ${context.hasWorkspace ? '' : 'disabled'} data-input-role="combobox" aria-label="작업 지시" aria-expanded="false" placeholder="이 프로젝트에서 할 작업을 입력하세요. / 명령·스킬">${esc(state.agenticTaskDraft || '')}</pa-prompt-editor>
@@ -641,6 +642,17 @@ function createAgenticView(dependencies: any = {}) {
         ${state.agenticComposerNotice ? `<p class="agentic-composer-notice" role="status">${esc(state.agenticComposerNotice)}</p>` : ''}
       </div>
     `;
+  }
+
+  function syncAgenticComposerStatus() {
+    const host = document.querySelector('#view-agentic [data-agentic-composer-status]');
+    if (!host) return;
+    const run = activeAgenticRun();
+    const activity = run ? agenticCurrentActivity(run).activityLabel : '';
+    const text = activity ? ` · ${activity}` : '';
+    if (host.textContent !== text) host.textContent = text;
+    host.title = activity;
+    host.hidden = !activity;
   }
 
   function syncAgenticElapsedClock(run) {
@@ -812,7 +824,8 @@ function createAgenticView(dependencies: any = {}) {
     renderOutputApprovalPanel: renderAgenticOutputApprovalPanel,
     renderOutcome: renderAgenticOutcome,
     renderTodoPanelMount: renderAgenticTodoPanelMount,
-    renderHistoryListMount: renderAgenticHistoryListMount
+    renderHistoryListMount: renderAgenticHistoryListMount,
+    syncComposerStatus: syncAgenticComposerStatus
   };
 }
 

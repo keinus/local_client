@@ -188,6 +188,23 @@ function main() {
   fs.mkdirSync(otherWorkspace, { recursive: true });
   assert(listWorkspaceAgenticRuns(otherWorkspace, { limit: 10 }).length === 0, 'other workspace should not see runs');
 
+  const longEvents = Array.from({ length: 160 }, (_, index) => {
+    const step = index + 1;
+    return [
+      { type: 'step_start', step },
+      { type: 'tool_start', step, tool: 'terminal', callId: `long-${step}`, input: { command: `echo ${step}` } },
+      { type: 'tool_result', step, tool: 'terminal', callId: `long-${step}`, output: { ok: true, stdout: `result ${step}` } }
+    ];
+  }).flat();
+  saveWorkspaceAgenticRun(workspaceRoot, { runId: 'long-steps', status: 'running', events: longEvents });
+  const restoredLong = getWorkspaceAgenticRun(workspaceRoot, 'long-steps');
+  assert(restoredLong.events.length === 480, '160-step saved run must retain all events');
+  assert(restoredLong.events[0].step === 1, 'saved run must keep its first step');
+  saveWorkspaceAgenticRun(workspaceRoot, { runId: 'long-steps', status: 'completed', events: [longEvents[479], { type: 'run_completed' }] });
+  const completedLong = getWorkspaceAgenticRun(workspaceRoot, 'long-steps');
+  assert(completedLong.events.length === 481, 'sparse completion must merge and retain all earlier events without duplicates');
+  assert(completedLong.events[0].step === 1 && completedLong.events[479].step === 160, 'history must span the entire run after completion');
+
   console.log(JSON.stringify({ ok: true, runDir: workspaceRunDir(workspaceRoot), count: all.length }));
 }
 
