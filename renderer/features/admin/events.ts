@@ -262,6 +262,7 @@ function bindAdminEvents({
     if (agenticToolButton) {
       const action = agenticToolButton.dataset.adminAgenticToolAction || '';
       if (action === 'refresh' || action === 'processes') void refreshAdminAgenticTools();
+      if (action === 'setup-codex') void refreshAdminAgenticTools({ setupCodex: true });
       return;
     }
     const mcpButton = event.target.closest('[data-admin-mcp-action]');

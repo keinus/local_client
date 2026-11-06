@@ -77,16 +77,6 @@ async function main() {
     }, config);
     assert(rawRows.some((row) => row.path === 'raw/source.md'), 'raw LanceDB search failed');
 
-    const toolRegistryPath = require.resolve('../src/agentic/toolRegistry');
-    delete require.cache[toolRegistryPath];
-    const { createAgenticToolRegistry } = require('../src/agentic/toolRegistry');
-    const registry = createAgenticToolRegistry({ dataRoot, wikiConfig: config.wiki });
-    const chunkResult = await registry.execute('wiki_search_chunks', {
-      query: 'lanceonlyneedle',
-      limit: 4
-    });
-    assert(chunkResult.results?.length > 0, 'agentic chunk search failed');
-    assert(chunkResult.results.some((row) => String(row.chunk_id || '').trim()), 'projected chunk id missing');
     console.log(JSON.stringify({ ok: true, search: searchRows.length, related: relatedRows.length, raw: rawRows.length }));
   } finally {
     sqliteDb.getAppDb = originalGetAppDb;

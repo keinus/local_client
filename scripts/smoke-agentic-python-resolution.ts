@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { pythonCandidates, resolvePython } = require('../src/agentic/tools/codeExecutionTool');
+const { pythonCandidates, resolvePython } = require('../src/agentic/pythonRuntime');
 
 function assert(condition, message) {
   if (!condition) {

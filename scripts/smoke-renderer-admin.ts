@@ -359,7 +359,7 @@ function checkConfigFormConstruction() {
   assert(elements.adminAgenticApiMode.value === 'responses', 'Agentic API selection must survive form synchronization');
   elements.adminAgenticApiMode.value = 'chat_completions';
   elements.adminUpstreamResponsesPath.value = '/custom/responses';
-  assert(form.readConfigForm().agentic.apiMode === 'chat_completions', 'Agentic API selection must save');
+  assert(form.readConfigForm().agentic.apiMode === 'responses', 'Codex must retain Responses even if a stale form sends Chat Completions');
   assert(form.readConfigForm().apiPaths.upstreamResponsesPath === '/custom/responses', 'Responses path must save');
   elements.adminAgenticApiMode.value = 'responses';
   elements.adminUpstreamResponsesPath.value = '/v1/responses';
@@ -521,7 +521,7 @@ function checkAgenticAdminConstruction() {
     adminAgenticMcpManualOpen: false,
     adminAgenticMcpManifestOpen: false,
     adminAgenticMcpManifestDraft: '',
-    adminAgenticToolDiagnostics: { python: { available: true, executable: 'python' } },
+    adminAgenticToolDiagnostics: { codex: { available: true, sandbox: { status: 'ready' } } },
     adminAgenticProcesses: [{ id: 'proc-a', status: 'running', pid: 42, command: 'node task.js' }],
     adminAgenticToolError: '',
     adminAgenticToolLoading: false
@@ -604,15 +604,13 @@ function checkAgenticAdminConstruction() {
   ], 'Admin runtime page API changed');
   const runtimeHtml = runtimePage.adminAgenticRuntimeHtml();
   for (const id of [
-    'adminAgenticToolOutputMaxBytes', 'adminAgenticToolPersistOverBytes',
-    'adminAgenticApprovalMode', 'adminAgenticApprovalTimeoutMs',
-    'adminAgenticAlwaysAllow', 'adminAgenticTerminalBackend',
-    'adminAgenticTerminalTimeoutMs', 'adminAgenticPythonPath',
-    'adminAgenticCodeMode', 'adminAgenticSkillManageEnabled',
-    'adminAgenticSkillGuardMode'
+    'adminAgenticApiMode', 'adminUpstreamResponsesPath', 'adminAgenticRagEnabled', 'adminAgenticApprovalTimeoutMs'
   ]) {
     assert(runtimeHtml.includes(`id="${id}"`), `Admin runtime setting missing: ${id}`);
   }
+  assert(!runtimeHtml.includes('id="adminAgenticAlwaysAllow"'), 'removed legacy engine controls must not be offered');
+  state.adminAgenticToolDiagnostics = { codex: { available: true, sandbox: { status: 'notConfigured' } } };
+  assert(runtimePage.adminAgenticRuntimeHtml().includes('data-admin-agentic-tool-action="setup-codex"'), 'Windows setup must be available only when native readiness requires it');
   assert(!runtimeHtml.includes('data-admin-process-kill'), 'process action leaked into runtime settings');
   const processesHtml = runtimePage.adminAgenticProcessesHtml();
   assert(processesHtml.includes('data-admin-process-kill="proc-a"'), 'Admin process action markup changed');
@@ -1227,7 +1225,8 @@ function checkAdminSettingsSearchAndDraft() {
     'ADMIN_SETTING_FIELDS', 'adminSettingById', 'groupAdminSearchResults',
     'searchAdminSettings'
   ], 'Admin search exports changed');
-  assert(searchModule.ADMIN_SETTING_FIELDS.length === 61, 'tracked Admin field count changed');
+  assert(new Set(searchModule.ADMIN_SETTING_FIELDS.map(field => field.id)).size === searchModule.ADMIN_SETTING_FIELDS.length, 'Admin search fields must have unique IDs');
+  assert(!searchModule.ADMIN_SETTING_FIELDS.some(field => field.id === 'adminAgenticAlwaysAllow'), 'removed engine settings must not appear in search');
   assert(searchModule.searchAdminSettings('Responses').some(row => row.id === 'adminAgenticApiMode'), 'Responses API setting must be searchable');
   assert(searchModule.ADMIN_SETTING_FIELDS.every(field => !field.id.startsWith('adminProvider')), 'external API settings must not be searchable');
   for (const query of ['temperature', '온도', '샘플링']) {

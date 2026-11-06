@@ -45,14 +45,8 @@ function main() {
   const markdownCss = read('renderer/styles-v3/80-markdown.css');
   const markdownViewerSource = read('renderer/chat-markdown-viewer.tsx');
   const responsiveCss = read('renderer/styles-v3/90-responsive.css');
-  const agenticLoop = read('src/agentic/agenticLoop.ts');
-  const privateRuntime = read('src/agentic/runtime/privateAgentRuntime.ts');
-  const sharedRuntimePolicy = read('src/agentic/runtime/sharedRuntimePolicy.ts');
   const imageArtifacts = read('src/agentic/imageArtifacts.ts');
-  const todoTool = read('src/agentic/tools/todoTool.ts');
   const llmClient = read('src/llmClient.ts');
-  const openAiToolClient = read('src/agentic/openAiToolClient.ts');
-  const toolExecutor = read('src/agentic/runtime/toolExecutor.ts');
   const providerServer = read('src/chatService.ts');
   const ipc = read('src/ipc.ts');
   const preload = read('preload.ts');
@@ -116,16 +110,6 @@ function main() {
   const bindEventsSource = rendererFunctionSource(rendererSources, 'bindAgenticEvents');
   const answerPosition = agenticRenderSource.indexOf('renderAgenticAnswerViewer({ hasWorkspace })');
   const composerPosition = agenticRenderSource.indexOf('renderAgenticComposer({ hasWorkspace');
-  const legacyToolStepStart = agenticLoop.indexOf('if (isTextToolReplayMode(out.replayMode))');
-  const legacyToolStepEnd = agenticLoop.indexOf("emit({ type: 'step_finish', step, finishReason: 'tool-calls' });", legacyToolStepStart);
-  const legacyToolStepSource = legacyToolStepStart >= 0 && legacyToolStepEnd > legacyToolStepStart
-    ? agenticLoop.slice(legacyToolStepStart, legacyToolStepEnd)
-    : '';
-  const privateToolStepStart = privateRuntime.indexOf('this.pushMessage(isTextToolReplayMode(out.replayMode)');
-  const privateToolStepEnd = privateRuntime.indexOf("this.emit({ type: 'step_finish', step, finishReason: 'tool-calls' });", privateToolStepStart);
-  const privateToolStepSource = privateToolStepStart >= 0 && privateToolStepEnd > privateToolStepStart
-    ? privateRuntime.slice(privateToolStepStart, privateToolStepEnd)
-    : '';
 
   assert(/id="view-agentic"/.test(read('renderer/index.html')), 'Agentic view host missing');
   assert(agenticCss.includes('#view-agentic {'), 'Agentic slate root scope missing');
@@ -168,7 +152,6 @@ function main() {
   assert(/resolveAgenticArtifact/.test(markdownViewerSource), 'shared Markdown image preview resolver missing');
   assert(markdownCss.includes('.markdown-artifact-preview'), 'shared Markdown image preview styling missing');
   assert(agenticCss.includes('.agentic-artifact-host'), 'Agentic artifact host width styling missing');
-  assert(/extractImageArtifactCandidates/.test(privateRuntime) && /type:\s*'artifact_created'/.test(privateRuntime), 'private runtime image artifact emission missing');
   assert(/assertPathAllowed/.test(imageArtifacts) && /sniffImage/.test(imageArtifacts), 'image artifact workspace and magic-byte validation missing');
   assert(/agentic:resolve-artifact/.test(ipc) && /agentic:open-artifact/.test(ipc) && /agentic:reveal-artifact/.test(ipc), 'workspace-scoped image artifact IPC missing');
   assert(/resolveAgenticArtifact/.test(preload) && /openAgenticArtifact/.test(preload) && /revealAgenticArtifact/.test(preload), 'image artifact preload bridge missing');
@@ -285,40 +268,14 @@ function main() {
   assert(!/renderAgenticLiveThinkingHtml\(run,\s*isActive\)/.test(liveMessagesSource), 'Agentic live messages should not render one run-level thinking block');
   assert(!/thinking:\s*agenticRunThinkingText\(run\)/.test(transcriptSource), 'Agentic completed messages should not collapse all step reasoning into one thinking block');
   assert(/reasoning_delta/.test(transcriptSource) && /agenticAppendSegmentText/.test(transcriptSource), 'Agentic reasoning deltas should append to segment text, not answer text');
-  assert(/type:\s*'step_text_delta'/.test(sharedRuntimePolicy), 'shared Agentic runtime policy should emit per-step LLM text before tool logs');
-  assert(/emitUnstreamedStepTextDeltas/.test(agenticLoop) && /emitUnstreamedStepTextDeltas/.test(privateRuntime), 'both Agentic runtimes should use the shared step text policy');
-  assert(/event\?\.type\s*===\s*'step_text_delta'/.test(privateRuntime), 'private Agentic runtime should not persist streaming step text fragments as durable tool events');
-  assert(/function\s+emitStreamingModelDelta/.test(sharedRuntimePolicy), 'shared Agentic runtime policy should emit live model stream deltas');
-  assert(/emitStreamingModelDelta/.test(agenticLoop) && /emitStreamingModelDelta/.test(privateRuntime), 'both Agentic runtimes should use the shared streaming policy');
   assert(/toolCallDelta/.test(llmClient), 'LLM stream parser should surface native tool call deltas');
-  assert(/stream:\s*Boolean\(options\.stream\s*===\s*true\)/.test(openAiToolClient), 'native tool calls should no longer force upstream non-streaming');
-  assert(/tool_call_delta/.test(sharedRuntimePolicy), 'shared Agentic runtime policy should stream native tool-call assembly events');
-  assert(/tool_call_delta/.test(privateRuntime), 'private Agentic runtime should filter native tool-call assembly events from durable history');
-  assert(/tool_delta/.test(toolExecutor), 'private tool executor should forward tool progress events');
   assert(/tool_call_delta/.test(transcriptSource) && /tool_delta/.test(transcriptSource), 'Agentic renderer should recognize streamed tool-use events');
   assert(/kind:\s*'tool_stream'/.test(transcriptSource), 'Agentic transcript should create stream segments from tool_delta');
   assert(/consoleStream[\s\S]*Console/.test(transcriptSource), 'Agentic renderer should label terminal stdout/stderr as console streams');
   assert(/model_step/.test(transcriptSource) && /agenticModelStepSummary/.test(transcriptSource), 'Agentic renderer should summarize model_step progress events');
-  assert(/event\?\.type\s*===\s*'reasoning_delta'/.test(privateRuntime), 'private Agentic runtime should not persist streaming reasoning fragments as durable tool events');
-  assert(/streamed_text_chars/.test(agenticLoop) && /streamed_text_chars/.test(privateRuntime), 'Agentic runtimes should report streamed text counts in model_step events');
-  assert(/tool_calls/.test(agenticLoop) && /tool_calls/.test(privateRuntime), 'Agentic runtimes should report tool call counts in model_step events');
-  assert(/input:\s*call\.arguments/.test(agenticLoop) && /input:\s*this\.toolEventInput\(call\)/.test(privateRuntime), 'Agentic tool_result events should retain original tool input');
-  assert(/evidence:\s*\{\s*type:\s*'string'\s*\}/.test(todoTool), 'Agentic todo tool schema should accept structured completion evidence');
-  assert(/completedAt/.test(todoTool) && /updatedAt/.test(todoTool), 'Agentic todo state should preserve timestamps for left-panel status display');
-  assert(/type:\s*'todo_snapshot'/.test(agenticLoop) && /type:\s*'todo_snapshot'/.test(privateRuntime), 'Agentic runtimes should emit todo_snapshot events after todo updates');
   assert(/'todo_snapshot'/.test(agenticEventNeedsTranscriptRenderSource), 'Agentic renderer should remount the left TODO panel when todo_snapshot arrives');
   assert(/function\s+latestAgenticTodoOutput/.test(transcriptSource) && /type\s*!==\s*'todo_snapshot'/.test(transcriptSource), 'Agentic left TODO panel should prefer todo_snapshot before legacy tool_result fallback');
   assert(/agenticTodoEvidenceText/.test(transcriptSource) && /완료 근거 없음/.test(agenticViewSource), 'Agentic left TODO panel should show completion evidence and missing-evidence states');
-  assert(/reasoning:\s*reasoningContent/.test(openAiToolClient), 'Agentic transport responses should preserve collected reasoning text');
-  assert(/onDelta:\s*\(delta\)\s*=>\s*emitStreamingModelDelta\(emit,\s*step,\s*streamed,\s*delta\)/.test(agenticLoop), 'legacy Agentic loop should wire model stream deltas into Agentic events');
-  assert(/onDelta:\s*\(delta\)\s*=>\s*emitStreamingModelDelta\(\(event\)\s*=>\s*this\.emit\(event\),\s*step,\s*streamed,\s*delta,\s*\{ deferText: true \}\)/.test(privateRuntime), 'private Agentic runtime should buffer candidate prose while streaming progress');
-  assert(agenticLoop.indexOf("emit({ type: 'step_start', step });") >= 0 && agenticLoop.indexOf("emit({ type: 'step_start', step });") < agenticLoop.indexOf('const out = await requestToolChat({'), 'legacy Agentic step label should be emitted before the LLM call starts');
-  assert(privateRuntime.indexOf("this.emit({ type: 'step_start', step });") >= 0 && privateRuntime.indexOf("this.emit({ type: 'step_start', step });") < privateRuntime.indexOf('const out = await this.requestToolChatWithFallback({'), 'private Agentic step label should be emitted before the LLM call starts');
-  assert(/function\s+emitUnstreamedStepTextDeltas/.test(sharedRuntimePolicy), 'shared Agentic runtime policy should suppress duplicate streamed step text');
-  assert(/emitUnstreamedStepTextDeltas\(emit,\s*step,\s*isTextToolReplayMode\(out\.replayMode\)\s*\?\s*''\s*:\s*out\.content,\s*streamed\.text\)/.test(legacyToolStepSource), 'legacy Agentic loop should append only unstreamed native step LLM text inside tool-call steps');
-  assert(legacyToolStepSource.indexOf('emitUnstreamedStepTextDeltas') >= 0 && legacyToolStepSource.indexOf('emitUnstreamedStepTextDeltas') < legacyToolStepSource.indexOf("emit({ type: 'tool_start'"), 'legacy Agentic step LLM text should appear before the next tool log');
-  assert(/emitUnstreamedStepTextDeltas\(\(event\)\s*=>\s*this\.emit\(event\),\s*step,\s*isTextToolReplayMode\(out\.replayMode\)\s*\?\s*''\s*:\s*out\.content,\s*''\)/.test(privateToolStepSource), 'private Agentic runtime should publish buffered commentary only after identifying a tool step');
-  assert(privateToolStepSource.indexOf('emitUnstreamedStepTextDeltas') >= 0 && privateToolStepSource.indexOf('emitUnstreamedStepTextDeltas') < privateToolStepSource.indexOf("this.emit({ type: 'tool_start'"), 'private Agentic step LLM text should appear before the next tool log');
   assert(/type\s*===\s*'step_text_delta'/.test(transcriptSource), 'Agentic renderer should render per-step LLM text delta events');
   assert(/type\s*===\s*'step_start'\)\s*return '';/.test(transcriptSource), 'Agentic step start should not append generic progress to answer text');
   assert(/agenticStepHeaderSummary/.test(transcriptSegmentsSource), 'Agentic step headers should summarize actual actions');
@@ -496,14 +453,14 @@ function main() {
   assert(/approvalRunId\s*\|\|\s*listedApproval\?\.runId/.test(decideApprovalSource), 'approval resume should prefer the approval-owned run id');
   assert(/targetThreadId\s*\?\s*\{\s*threadId:\s*targetThreadId\s*\}/.test(decideApprovalSource), 'approval resume should only send a thread id resolved from the owning run');
   assert(/approval_already_decided/.test(decideApprovalSource) && /approval_stale/.test(decideApprovalSource), 'stale approval clicks should retire without surfacing a fatal approval error');
-  assert(/runId:\s*approval\.runId/.test(ipc) && /toolCallId:\s*approval\.toolCallId/.test(ipc), 'approval list IPC should preserve run and tool-call ownership metadata');
+  assert(/approvals: listCodexApprovals\(dataRoot/.test(ipc), 'approval list IPC must forward native request ownership metadata');
   assert(/state\.agenticRunning\s*=\s*true/.test(decideApprovalSource), 'approved Agentic run should return to running state while continuing');
   assert(/승인됨/.test(decideApprovalSource), 'approved continuation should mark output with a Korean continuation message');
   assert(/appendAgenticRunThinking\(runId,\s*agentic\.reasoning\)/.test(runEventHandlerSource), 'Agentic progress reasoning should be stored as thinking');
   assert(/agentic\.reasoning[\s\S]*transcriptNeedsRender\s*=\s*true/.test(runEventHandlerSource), 'Agentic progress reasoning should request a coalesced visible thinking update');
   assert(/reasoning_content\s*=\s*appendReadableTextChunk\(String\(pendingAssistant\.reasoning_content\s*\|\|\s*''\),\s*event\.reasoning\)/.test(chatStreamHandlerSource), 'Workspace thinking chunks should be joined with a readable boundary');
   assert(!/appendAgenticRunOutput\(runId,\s*agentic\.reasoning\)/.test(runEventHandlerSource), 'Agentic reasoning should not be appended as plain answer text');
-  assert(/command:\s*commandText/.test(read('src/agentic/tools/terminalTool.ts')) && /cwd,/.test(read('src/agentic/tools/terminalTool.ts')), 'Terminal tool result should retain command and cwd context');
+  assert(/command: item.command, cwd: item.cwd/.test(read('src/agentic/codexEvents.ts')), 'Native terminal events retain command and cwd context');
   assert(/function\s+eventTextField/.test(providerServer), 'Agentic provider stream should preserve text/reasoning whitespace in wire events');
   assert(/agenticRunIdFromClientRequest\(clientRequestId\)\s*\|\|\s*createAgenticRunId\(\)/.test(providerServer), 'Agentic provider should reuse renderer client request id as run id to avoid duplicate workspace history');
   assert(!/event\.reasoning\)\s*out\.reasoning\s*=\s*compactLogField\(event\.reasoning/.test(providerServer), 'Agentic provider stream must not trim reasoning deltas before renderer receives them');
@@ -512,8 +469,8 @@ function main() {
   assert(!/const\s+conversationId/.test(viewSource), 'Agentic view should not compute a raw thread id for display');
   assert(!/esc\(runId\s*\|\|\s*'pending'\)/.test(runListSource), 'Agentic run list should not render raw run ids');
   assert(!/esc\(run\.runId\s*\|\|\s*'pending'\)/.test(answerViewerSource), 'Agentic answer meta should not render raw run ids');
-  assert(/adminAgenticAlwaysAllow/.test(agenticAdminSource), 'Admin always allow approval option missing');
-  assert(/cfg\.agentic\.approvals\.alwaysAllow/.test(adminConfigFormSource), 'Admin always allow option should be saved');
+  assert(/Codex/.test(agenticAdminSource) && /responses/.test(agenticAdminSource), 'Admin must show the native engine and Responses provider');
+  assert(/cfg\.agentic\.rag\.enabled/.test(adminConfigFormSource), 'Admin RAG toggle must remain saved');
   assert(/waiting_approval/.test(agenticControllerSource), 'Agentic approval waiting status missing');
   assert(/approval_required/.test(transcriptSource), 'Agentic approval required event handling missing');
   assert(/grid-template-columns:\s*minmax\(0,\s*1fr\)\s+252px/.test(agenticCss), 'desktop conversation and right inspector grid missing');

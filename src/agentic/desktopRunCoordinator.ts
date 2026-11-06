@@ -126,6 +126,8 @@ function createDesktopRunCoordinator(options: any = {}) {
       'systemMessage',
       'systemPrompt',
       'sessionId',
+      'codexThreadId',
+      'codexTurnId',
       'persistedIncrementally',
       'keepSessionOpen',
       'longLivedSession',

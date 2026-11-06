@@ -5,7 +5,7 @@ const { createAgenticRunService } = require('../src/agentic/agenticRunService');
 async function main() {
   const calls = [];
   const service = createAgenticRunService({
-    runAgenticLoopFn: async (options) => {
+    codexService: { execute: async (options) => {
       calls.push(options);
       options.onEvent?.({
         type: 'tool_result',
@@ -22,7 +22,7 @@ async function main() {
         }],
         messages: []
       };
-    }
+    } }
   });
   const seenEvents = [];
   const result = await service.execute({

@@ -1,0 +1,93 @@
+const path = require('node:path');
+const { normalizeWorkspacePolicy } = require('./workspacePolicy');
+const { normalizeApiPaths, joinBaseUrlAndApiPath } = require('../apiPaths');
+
+function toml(value) {
+  if (Array.isArray(value)) return `[${value.map(toml).join(',')}]`;
+  if (value && typeof value === 'object') return `{${Object.entries(value).map(([key, entry]) => `${JSON.stringify(key)}=${toml(entry)}`).join(',')}}`;
+  return JSON.stringify(value);
+}
+
+function codexPermissionConfig(context: any = {}, skillRoots: string[] = []) {
+  const policy = normalizeWorkspacePolicy(context.policy);
+  const paths = context.kind === 'ssh' ? path.posix : path;
+  const root = context.workspaceRoot;
+  if (!root) throw new Error('workspace_required');
+  const scoped: any = {};
+  if (!policy.readRoots.length) throw new Error('codex_read_roots_empty');
+  for (const value of policy.readRoots) {
+    const relative = paths.relative(root, paths.resolve(root, value)).replaceAll('\\', '/');
+    if (relative === '..' || relative.startsWith('../') || paths.isAbsolute(relative)) throw new Error('codex_read_root_outside_workspace');
+    scoped[relative || '.'] = policy.writeMode === 'allow' ? 'write' : 'read';
+  }
+  for (const pattern of [...policy.denyPatterns, ...policy.secrets.denyPatterns]) {
+    const relative = pattern.replaceAll('\\', '/').replace(/^\.\//, '');
+    if (relative.startsWith('/') || relative.split('/').includes('..') || /[\r\n\0]/.test(relative)) throw new Error('codex_deny_pattern_invalid');
+    scoped[`**/${relative}`] = 'deny';
+    if (relative === '.env') scoped['**/.env.*'] = 'deny';
+    if (!relative.includes('*')) scoped[`**/${relative}/**`] = 'deny';
+  }
+  return {
+    default_permissions: 'privatearchive',
+    'permissions.privatearchive.filesystem': { ':root': 'deny', ':minimal': 'read', ...Object.fromEntries(skillRoots.map((skillRoot) => [skillRoot, 'read'])), [root]: scoped },
+    'permissions.privatearchive.network.enabled': false
+  };
+}
+
+function codexProviderBaseUrl(runtime) {
+  if (!runtime.baseUrl || !runtime.model) throw new Error('codex_provider_required');
+  const url = new URL(runtime.baseUrl);
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error('codex_provider_url_invalid');
+  const responsePath = normalizeApiPaths(runtime.apiPaths).upstreamResponsesPath;
+  if (!responsePath.endsWith('/responses')) throw new Error('codex_responses_path_must_end_with_responses');
+  return runtime.apiPaths || !url.pathname.replace(/\/+$/, '').endsWith('/v1')
+    ? joinBaseUrlAndApiPath(url.href, responsePath, runtime.apiPaths).replace(/\/responses\/?$/, '')
+    : url.href.replace(/\/+$/, '');
+}
+
+function codexProcessOptions(options, home) {
+  const runtime = options.runtime || {};
+  const baseUrl = codexProviderBaseUrl(runtime);
+  const env: any = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(CODEX_|OPENAI_|CHATGPT_|ELECTRON_|PRIVATEARCHIVE_CODEX_)/i.test(key)));
+  const pathKey = Object.keys(env).find((key) => key.toLowerCase() === 'path');
+  if (pathKey) env[pathKey] = String(env[pathKey]).split(path.delimiter)
+    .filter((entry) => !/[\\/]\.cache[\\/]codex-runtimes[\\/]|[\\/]\.codex[\\/]tmp[\\/]|[\\/]WindowsApps[\\/]OpenAI\.Codex_/i.test(entry)).join(path.delimiter);
+  env.CODEX_HOME = home;
+  const token = String(runtime.token || runtime.apiKey || '');
+  if (/[\r\n\0]/.test(token)) throw new Error('codex_provider_token_invalid');
+  if (token) env.PRIVATEARCHIVE_CODEX_API_KEY = token;
+  const provider = { name: 'PrivateArchive OSS', base_url: baseUrl, wire_api: 'responses',
+    requires_openai_auth: false, supports_websockets: false,
+    ...(token ? { env_key: 'PRIVATEARCHIVE_CODEX_API_KEY' } : {}) };
+  const context = options.workspaceContext || {};
+  const settings = {
+    model_provider: 'privatearchive', model: runtime.model, 'model_providers.privatearchive': provider,
+    'analytics.enabled': false, 'feedback.enabled': false,
+    'shell_environment_policy.exclude': ['PRIVATEARCHIVE_CODEX_*'],
+    'features.default_mode_request_user_input': true,
+    'features.shell_tool': context.policy?.executeMode !== 'deny', web_search: 'disabled',
+    ...(context.kind !== 'ssh' && process.platform === 'win32' ? { 'features.prefer_mxc': true, 'windows.sandbox': 'elevated' } : {}),
+    ...codexPermissionConfig(context, options.skillRoots || [])
+  };
+  return { cwd: home, env, args: Object.entries(settings).flatMap(([key, value]) => ['-c', `${key}=${toml(value)}`]) };
+}
+
+function codexThreadConfig(options) {
+  const config: any = {};
+  const mcp = options.agenticConfig?.mcp;
+  if (mcp?.enabled) {
+    config.mcp_servers = {};
+    for (const server of mcp.servers || []) {
+      if (!server.enabled || !server.command) continue;
+      config.mcp_servers[server.id] = {
+        command: server.command, args: server.args || [], env: server.env || {}, env_vars: server.envFromHost || [],
+        ...(server.cwd ? { cwd: server.cwd } : {}),
+        ...(server.allowTools?.length ? { enabled_tools: server.allowTools } : {}),
+        ...(server.denyTools?.length ? { disabled_tools: server.denyTools } : {})
+      };
+    }
+  }
+  return config;
+}
+
+module.exports = { codexPermissionConfig, codexProcessOptions, codexThreadConfig, codexProviderBaseUrl };

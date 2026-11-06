@@ -82,7 +82,7 @@ function normalizeMcpSettings(input: any = {}) {
 
 function defaultAgenticSettings() {
   return {
-    apiMode: 'chat_completions',
+    apiMode: 'responses',
     rag: { enabled: true },
     runtime: {
       maxToolCalls: 0,
@@ -164,7 +164,7 @@ function normalizeAgenticSettings(input: any = {}) {
   const context = raw.context || {};
   const runtime = raw.runtime || {};
   return {
-    apiMode: raw.apiMode == null ? defaults.apiMode : String(raw.apiMode),
+    apiMode: raw.apiMode == null || raw.apiMode === 'chat_completions' ? defaults.apiMode : String(raw.apiMode),
     rag: { enabled: isAgenticRagEnabled(raw) },
     runtime: {
       maxToolCalls: clampNumber(runtime.maxToolCalls ?? runtime.max_tool_calls, defaults.runtime.maxToolCalls, 0, Number.MAX_SAFE_INTEGER),
@@ -236,8 +236,8 @@ function isAgenticRagEnabled(settings: any = {}) {
 
 function validateAgenticSettings(settings) {
   const normalized = normalizeAgenticSettings(settings);
-  if (!['chat_completions', 'responses'].includes(normalized.apiMode)) {
-    throw new Error('invalid_config: agentic.apiMode must be chat_completions|responses');
+  if (normalized.apiMode !== 'responses') {
+    throw new Error('invalid_config: agentic.apiMode must be responses');
   }
   const ids = new Set();
   for (const server of normalized.mcp.servers) {

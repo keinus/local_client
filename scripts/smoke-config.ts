@@ -91,7 +91,8 @@ function expectFailure(fn, expectedText) {
 
 function main() {
   const defaults = defaultConfig();
-  assert(defaults.agentic.apiMode === 'chat_completions', 'Existing installations must retain Chat Completions');
+  assert(defaults.agentic.apiMode === 'responses', 'Codex Agentic uses Responses');
+  assert(require('../src/agentic/agenticConfig').normalizeAgenticSettings({ apiMode: 'chat_completions' }).apiMode === 'responses', 'Migrate the previous Agentic transport setting');
   assert(defaults.apiPaths.upstreamResponsesPath === '/v1/responses', 'Responses path must have a default');
   assert(defaults.agentic.rag.enabled === true, 'Agentic RAG must default to enabled for existing configs');
   const ragRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-rag-config-'));

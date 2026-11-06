@@ -23,7 +23,7 @@ const { contextWindowState, contextWindowTooLargeError, traceForContextWindow } 
 const { sanitizeChatAttachmentMetadata } = require('./attachmentStore');
 const { assistantPartsFromMessage, messageReasoningText, textFromTextPartsOnly } = require('./thinkingContent');
 const { auditCitations } = require('./citationAudit');
-const { createAgenticRunId, summarizeAgenticEvents } = require('./agentic/agenticLoop');
+const { createAgenticRunId, summarizeAgenticEvents } = require('./agentic/runEvents');
 const { executeAgenticRun } = require('./agentic/agenticRunService');
 const { createAgenticSessionStore } = require('./agentic/sessionStore');
 const { getAgenticWorkspace, agenticWorkspaceStorageRoot } = require('./agentic/workspaceRegistry');
@@ -45,8 +45,7 @@ const RAG_PRELOAD_MODULES = Object.freeze([
   './contextCompactor',
   './wikiStore',
   './wikiVectorStore',
-  './ragOptions',
-  './agentic/toolRegistry'
+  './ragOptions'
 ]);
 
 let reusableRagWorkerState: any = null;
@@ -2772,7 +2771,7 @@ function createChatService(options) {
           const result = await executeAgenticRun({
             runtime: {
               ...live.upstreamConfig,
-              apiMode: live.agenticConfig?.apiMode || 'chat_completions',
+              apiMode: live.agenticConfig?.apiMode || 'responses',
               model: body.model,
               modelProfile,
               modelMeta: live.modelMeta
@@ -2784,7 +2783,7 @@ function createChatService(options) {
             threadId,
             sessionId: runId,
             runId,
-            messages: upstreamBody.messages,
+            messages: body.messages,
             approvalResume: body?.metadata?.approval_resume || agenticMetadata.approval_resume || null,
             workspaceContext: agenticWorkspaceContext,
             agenticCommand: agenticMetadata.command || agenticMetadata.slash_command || agenticMetadata.slashCommand || null,

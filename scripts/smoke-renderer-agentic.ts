@@ -545,6 +545,15 @@ function assertRunWorkspaceViewBehavior(factory) {
       { status: 'pending', content: '대기 항목' }
     ] }
   };
+  const nativeHtml = api.renderAgenticVerificationView({ status: 'completed', events: [
+    { type: 'codex_thread', output: { threadId: 'native' } },
+    { type: 'tool_result', tool: 'terminal', output: { type: 'commandExecution', command: '<check>', cwd: '.', exitCode: 1, status: 'completed' } },
+    { type: 'done', output: { engine: 'codex', status: 'completed' } }
+  ] });
+  assert.match(nativeHtml, /Codex 응답 완료/);
+  assert.match(nativeHtml, /명령 실행 결과/);
+  assert.match(nativeHtml, /&lt;check&gt;/);
+  assert(!nativeHtml.includes('종료 평가 대기'), 'native runs must not wait for the removed completion reviewer');
   assert.deepStrictEqual(
     plainObject(api.agenticTodoProgress(run)),
     { completed: 1, total: 3, label: '1/3 완료', todos: run.todoOutput.todos }

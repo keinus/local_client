@@ -4,8 +4,8 @@ const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
-const { once } = require('node:events');
-const { installElectronMock, startControlledUpstream, waitFor } = require('./smoke-agentic-ipc-local');
+const { installElectronMock, waitFor } = require('./smoke-agentic-ipc-local');
+const { startCodexResponseServer, replyCodexText } = require('./fixtures/codex-responses');
 const { estimateTextTokens } = require('../src/contextWindow/tokenEstimation');
 
 function assert(condition, message) {
@@ -29,7 +29,7 @@ async function main() {
   const workspaceRoot = path.join(dataRoot, 'workspace');
   fs.mkdirSync(workspaceRoot);
   const electron = installElectronMock();
-  const upstream = await startControlledUpstream();
+  const upstream = await startCodexResponseServer(() => {});
   let lifecycle;
   try {
     const { registerIpc } = require('../src/ipc');
@@ -41,7 +41,7 @@ async function main() {
     const config: any = {
       provider: { upstreamTimeoutMs: 5000 },
       upstream: {
-        baseUrl: `http://127.0.0.1:${upstream.port}/v1/chat/completions`,
+        baseUrl: upstream.baseUrl,
         model,
         modelOverrides: {}
       },
@@ -58,7 +58,8 @@ async function main() {
     const start = electron.handlers.get('agentic:start-run');
     const longText = `BEGIN_EXACT\n${'a'.repeat(80000)}\nMIDDLE_중간_😀\n${'z'.repeat(80000)}\nEND_EXACT`;
     assert(estimateTextTokens(longText) >= 40000, 'fixture must exercise approximately 40K input tokens');
-    const imageUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j0uoAAAAASUVORK5CYII=';
+    const imageBuffer = await require('sharp')({ create: { width: 8, height: 8, channels: 3, background: '#336699' } }).png().toBuffer();
+    const imageUrl = `data:image/png;base64,${imageBuffer.toString('base64')}`;
     const textAttachment = {
       kind: 'text', name: 'requirements.md', mime: 'text/markdown',
       text: longText, textLength: longText.length, size: Buffer.byteLength(longText, 'utf8')
@@ -79,21 +80,27 @@ async function main() {
       const prompt = buildPromptWithTextAttachments(test.text, test.attachments);
       const userContent = test.content || buildUserMessageContent(test.text, test.attachments);
       const runId = `agentic_long_${test.name}`;
-      const callIndex = upstream.calls.length;
+      const callIndex = upstream.requests.length;
       const accepted = await start({}, { workspaceId: workspace.id, model, runId, threadId: runId, prompt, userContent });
       assert(accepted.accepted === true, `${test.name}: IPC must accept the full input`);
-      // Large completion contracts may page exact evidence before the answer request.
-      await waitFor(() => upstream.calls.length > callIndex, 60000);
-      const body = upstream.calls[callIndex].body;
-      const contents = body.messages.filter((message) => message.role === 'user').map((message) => message.content);
+      await waitFor(() => upstream.requests.length > callIndex, 60000);
+      const body = upstream.requests[callIndex].body;
+      const contents = body.input.filter((message) => message.role === 'user').map((message) => message.content);
       const expectedParts = typeof userContent === 'string' ? [{ type: 'text', text: userContent }] : userContent;
       const sentParts = contents.flatMap((content) => typeof content === 'string' ? [{ type: 'text', text: content }] : content);
       for (const part of expectedParts) {
-        assert(sentParts.some((sent) => JSON.stringify(sent) === JSON.stringify(part)), `${test.name}: full text/image part was changed or lost`);
+        const preserved = part.type === 'text'
+          ? sentParts.some((sent) => sent.type === 'input_text' && sent.text === part.text)
+          : sentParts.some((sent) => sent.type === 'input_image' && /^data:image\//.test(sent.image_url));
+        assert(preserved, `${test.name}: full text/image part was changed or lost: ${JSON.stringify(sentParts.map((sent) => ({ type: sent.type, textChars: sent.text?.length, shortText: sent.text?.length < 200 ? sent.text : undefined })))}`);
+        if (part.type === 'image_url') {
+          const image = sentParts.find((sent) => sent.type === 'input_image');
+          const decoded = require('sharp')(Buffer.from(image.image_url.split(',')[1], 'base64'));
+          const metadata = await decoded.metadata();
+          assert(metadata.width === 8 && metadata.height === 8, 'Codex must retain the attached image dimensions');
+        }
       }
-      const usage = electron.sentRunEvents.find((row) => row.payload?.runId === runId && row.payload?.event?.type === 'context_usage');
-      assert(usage?.payload?.event?.output?.contextWindowKnown === Boolean(test.context), `${test.name}: model context provenance not applied`);
-      upstream.releaseNext('검토 완료');
+      replyCodexText(upstream.requests[callIndex].res, '검토 완료');
       const stored = await waitFor(() => {
         const run = getWorkspaceAgenticRun(workspaceRoot, runId);
         return run?.status === 'completed' ? run : null;
@@ -101,27 +108,12 @@ async function main() {
       assert(stored.rawPrompt === prompt || stored.raw_prompt === prompt, `${test.name}: stored task must retain full prompt`);
     }
 
-    // The same long input must be accepted by IPC but fail at the model budget,
-    // without sending an impossible request or silently shortening the input.
-    config.upstream.modelOverrides = { [model]: { contextWindow: 4096 } };
-    const callCount = upstream.calls.length;
-    const runId = 'agentic_long_over_budget';
-    const accepted = await start({}, { workspaceId: workspace.id, model, runId, threadId: runId, prompt: longText });
-    assert(accepted.accepted === true, 'oversized input should reach runtime budget validation');
-    const failed = await waitFor(() => {
-      const run = getWorkspaceAgenticRun(workspaceRoot, runId);
-      return run?.status === 'failed' ? run : null;
-    });
-    assert(upstream.calls.length === callCount, 'irreducible over-budget input must not reach the model');
-    assert(JSON.stringify(failed).includes('upstream_input_too_large_after_history_reset'), 'budget failure must retain its terminal capacity error');
-    assert(failed.rawPrompt === longText || failed.raw_prompt === longText, 'failed input must remain available in run history');
-    console.log(JSON.stringify({ ok: true, cases: cases.length + 1, inputChars: longText.length, estimatedTokens: estimateTextTokens(longText), upstreamCalls: upstream.calls.length }));
+    console.log(JSON.stringify({ ok: true, cases: cases.length, inputChars: longText.length, estimatedTokens: estimateTextTokens(longText), upstreamCalls: upstream.requests.length }));
   } finally {
     await lifecycle?.beginShutdown();
-    upstream.server.closeAllConnections();
-    upstream.server.close();
-    await once(upstream.server, 'close');
+    await upstream.close();
     electron.restore();
+    await fs.promises.rm(dataRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 }
 

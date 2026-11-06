@@ -11,7 +11,6 @@ const {
   stripAgenticSlashCommandFromContent,
   stripAgenticSlashCommandText
 } = require('../src/agentic/slashCommand');
-const { PrivateAgentRuntime } = require('../src/agentic/runtime/privateAgentRuntime');
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -94,53 +93,6 @@ function main() {
   assert(designContext?.relativePath === 'design.md', 'design.md should be loaded as design context');
   assert(designContext.content.includes('Design token text'), 'design.md content should be readable');
 
-  const runtime = new PrivateAgentRuntime({
-    dataRoot,
-    workspaceContext,
-    agenticCommand: designCommand
-  });
-  runtime.messages = [{ role: 'user', content: 'refine transcript rendering' }];
-  const explicitMessages = runtime.buildRequestMessages();
-  const explicitText = messagesText(explicitMessages);
-  assert(explicitText.includes('## Active Agentic Command'), 'active command context should be injected');
-  assert(explicitText.includes('## Project Design Context'), 'project design context should be injected');
-  assert(explicitText.includes('Design token text for transcript rendering.'), 'design.md content should enter request context');
-  assert(!explicitText.includes('/design refine'), 'slash token should not be required in runtime prompt');
-
-  const misraRuntime = new PrivateAgentRuntime({
-    dataRoot,
-    workspaceContext,
-    agenticCommand: misraCommand
-  });
-  misraRuntime.mcpDiscoveries = [{
-    available: true,
-    server: { id: 'private_airgap_docs', title: 'Private Airgap Docs MCP' },
-    tools: []
-  }];
-  misraRuntime.mcpRouting = {
-    ...misraSelection,
-    available: true,
-    error: ''
-  };
-  misraRuntime.messages = [{ role: 'user', content: 'check this C module' }];
-  const misraText = messagesText(misraRuntime.buildRequestMessages());
-  assert(misraText.includes('## Active Command MCP Route'), '/misra should inject MCP routing context');
-  assert(misraText.includes('selected_server_id: private_airgap_docs'), '/misra context should name the Airgap Docs MCP server');
-  assert(misraText.includes('library_name: MISRA 룰북'), '/misra context should name the MISRA rulebook library');
-  assert(misraText.includes('library_id: /standards/misra'), '/misra context should include the canonical MISRA library id');
-  assert(misraText.includes('required_tool: query_docs'), '/misra context should require query_docs');
-  assert(misraText.includes('provider_tool: mcp__private_airgap_docs__query_docs'), '/misra context should include the provider-safe Airgap Docs tool name');
-  assert(misraText.includes('call_arguments: {"libraryId":"/standards/misra","query":"<task-specific query>"}'), '/misra context should include explicit Airgap Docs query arguments');
-  assert(misraText.includes('Call mcp__private_airgap_docs__query_docs with libraryId "/standards/misra"'), '/misra prompt should explicitly describe the Airgap Docs query call');
-
-  const inferredRuntime = new PrivateAgentRuntime({
-    dataRoot,
-    workspaceContext
-  });
-  inferredRuntime.messages = [{ role: 'user', content: 'Fix renderer CSS transcript rendering spacing' }];
-  const inferredText = messagesText(inferredRuntime.buildRequestMessages());
-  assert(inferredText.includes('## Project Design Context'), 'design keywords should auto-inject design context');
-
   const skillDir = path.join(workspaceRoot, '.agentic', 'skills', 'smoke-selected');
   fs.mkdirSync(skillDir, { recursive: true });
   fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '# Selected Skill\n\nSelected skill unique verification instruction.');
@@ -151,13 +103,7 @@ function main() {
   for (const text of ['/skill:../secret inspect', '/skill: inspect', 'text /skill:smoke-selected', '/unknown task', '/tmp/file.txt']) {
     assert(resolveAgenticCommand(text, { infer: false }) === null, `ordinary or invalid text must remain literal: ${text}`);
   }
-  const skillRuntime = new PrivateAgentRuntime({ dataRoot, workspaceContext, agenticCommand: skillCommand });
-  skillRuntime.messages = [{ role: 'user', content: 'inspect the change' }];
-  const skillText = messagesText(skillRuntime.buildRequestMessages());
-  assert(skillText.includes('Selected skill unique verification instruction.'), 'selected project skill body must reach the model request');
-  const missingSkillRuntime = new PrivateAgentRuntime({ dataRoot, workspaceContext, agenticCommand: resolveAgenticCommand('/skill:missing-selected inspect') });
-  assert(missingSkillRuntime.formatActiveCommandContext().includes('Selected skill missing-selected is unavailable'), 'missing explicitly selected skills must be reported');
-
+  fs.rmSync(tempRoot, { recursive: true, force: true });
   console.log(JSON.stringify({ ok: true, command: designCommand.command, designPath: designContext.relativePath }));
 }
 

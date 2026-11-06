@@ -1,13 +1,12 @@
 # 개인 기록 (Private Archive) 기술 사양
 
-이 문서는 `personal-archive-desktop` `0.7.15` 코드베이스의 현재 구현 사양서이다. 기능별 입력과 결과, 실행 경로, 저장 구조, 외부 연동 계약, 실패 처리와 검증 기준을 정의한다. 구현 근거는 TypeScript 원본과 빌드 설정이며, 제품 요구사항이나 과거 계획만 있는 기능은 구현 완료로 취급하지 않는다.
+이 문서는 `personal-archive-desktop` `0.7.17-codex.0` 코드베이스의 현재 구현 사양서이다. 기능별 입력과 결과, 실행 경로, 저장 구조, 외부 연동 계약, 실패 처리와 검증 기준을 정의한다. 구현 근거는 TypeScript 원본과 빌드 설정이며, 제품 요구사항이나 과거 계획만 있는 기능은 구현 완료로 취급하지 않는다.
 
 - 제품명: `개인 기록`
 - 영문 보조명: `Private Archive`
 - 코드 패키지: `personal-archive-desktop`
 - 패키징 이름: `PrivateArchive`
 - 문서 기준일: `2026-11-01` (Asia/Seoul)
-- 구현 기준 커밋: `c144d0af49e2490a888ebb243dc26b6fd925d0f7`
 - 코드 기준: `main.ts`, `preload.ts`, `renderer/`, `src/`, `resources/prompts/`, `scripts/`
 - 관련 문서: [README](./README.md), [제품 요구사항](./prd.md), [RAG 설계 문서](./rag.md), [사용자 매뉴얼](./manual.md)
 - 생성 산출물 제외: `build/`, `dist/`, `output/`, `node_modules/`
@@ -34,9 +33,9 @@
 | 지식 탐색·관리 | 트리·컬렉션·검색·즐겨찾기·최근 열람·오래된 지식 검토 | 문서 조회·이동·삭제·검토 상태 | `renderer/features/knowledge/`, `src/knowledge/agedKnowledge.ts` |
 | 백업·복원 | KB ZIP export/import, Markdown 폴더 import | 문서·관계·첨부·입력 스냅샷의 보관·복원 | `src/knowledge/kbArchiveV3.ts`, `src/wiki/kbZipCodec.ts` |
 | Wiki/MCP RAG | 질문으로 로컬 Wiki와 조건을 만족한 읽기 전용 MCP 병렬 검색 | `[D#]` 근거 context, citation 목록, 검색 trace | `src/ragPreparationService.ts`, `src/workers/ragWorker.ts`, `src/mcpRagSearch.ts` |
-| 로컬 Agentic | 등록 workspace에서 파일·검색·terminal·Git·계획 도구 실행 | run/session, 도구 결과, 승인 기록, 산출물·검증 근거 | `src/agentic/runtime/privateAgentRuntime.ts`, `src/agentic/toolRegistry.ts` |
-| SSH Agentic | SSH Linux workspace 연결 후 공통 backend로 작업 | 원격 파일·검색·foreground terminal·Git 결과 | `src/agentic/ssh/`, `src/agentic/workspaceBackend.ts` |
-| 문서정리 | `/문서정리`로 원문 텍스트·목표 언어·분할 기준 지정 | 구간별 검수된 Wiki, 원문 사본·대응표·Markdown 사본 | `src/agentic/documentOrganization.ts`, `src/agentic/documentOrganizationStore.ts` |
+| 로컬 Agentic | 번들 Codex의 파일·명령·MCP 실행 | 답변·도구 결과·native 세션 | `src/agentic/codexRunService.ts` |
+| SSH Agentic | 원격 Codex와 SSH 서비스 전달 | 원격 실행·로컬 모델/MCP 연결 | `src/agentic/ssh/`, `src/agentic/codexRemoteGateway.ts` |
+
 | MCP·Skills 관리 | 서버 설정/패키지 설치, 로컬 skill 조회·편집·선택 | 재사용 가능한 MCP 연결과 지연 노출 도구, skill 파일 | `src/mcpProcessHost.ts`, `src/agentic/mcpInstallStore.ts`, `src/agentic/skillStore.ts` |
 | Admin | upstream·생성 옵션·경로·RAG·검색·DB·Agentic 설정과 진단 | 저장/적용 설정 snapshot, 모델 목록, 런타임 상태 | `renderer/features/admin/`, `src/config.ts`, `src/runtimeState.ts`, `src/ipc.ts` |
 
@@ -241,9 +240,7 @@ Renderer가 만드는 attachment-bearing Chat 요청은 `metadata.rag.enabled=fa
 
 ### 8.2 Agentic 분기 조건
 
-`metadata.agentic.enabled === true`일 때 채팅 서비스는 일반 Chat RAG pre-processing을 끈다. Agentic runtime은 RAG가 켜지고 해당 도구가 허용된 새 사용자 턴에서 첫 모델 호출 전에 공통 검색을 수행한다. 승인 재개·내부 재시도에는 같은 근거를 재사용하며 `/misra` 등 제한된 경로는 유지한다. 이후 `rag_retrieve`, `rag_retrieve_page`, `wiki_get_doc`으로 추가 조회할 수 있다. workspace id가 없거나 registry에 없으면 `agentic_workspace_required` 또는 `agentic_workspace_not_found`를 반환한다.
-
-데스크톱 Agentic은 `agentic:start-run`/`agentic:resume-run` IPC와 `desktopRunCoordinator`를 사용한다.  request id 기반 이벤트와 저장된 run 상태로 복원한다.
+`metadata.agentic.enabled === true`이면 일반 Chat RAG prompt 조립 대신 Codex 실행 서비스로 전달한다. workspace id가 없거나 registry에 없으면 요청을 거부한다. 데스크톱은 start-run IPC와 desktopRunCoordinator를 통해 실행 상태와 이벤트를 관리한다. 기존 RAG 검색은 Codex 서비스에서 검색 전용으로 수행하고 근거만 전달한다.
 
 ### 8.3 Streaming 설계
 
@@ -419,127 +416,21 @@ Context assembler는 다음을 수행한다.
 
 ## 15. Agentic runtime 설계
 
-Agentic은 일반 Chat의 확장이 아니라 별도 작업 runtime이다. 중심 파일은 `src/agentic/runtime/privateAgentRuntime.ts`, `src/agentic/toolRegistry.ts`, `src/agentic/runtime/toolExecutor.ts`, `src/agentic/workspacePolicy.ts`다.
+Agentic의 실행 엔진은 번들 Codex app-server 0.167.0이다. Electron이 자식 프로세스를 시작하고 stdio JSONL로 initialize, thread/start 또는 thread/resume, turn/start를 호출한다. 기존 모델·도구 루프와 Agentic 전용 프롬프트는 제거했다.
 
-### 15.1 Workspace registry
+`src/agentic/codexClient.ts`는 프레이밍·요청 ID·오류·종료를 처리한다. `src/agentic/codexRunService.ts`는 app thread와 native thread 연결, RAG 전달, 취소·승인을 담당한다. `src/agentic/codexEvents.ts`는 기존 UI 이벤트로 변환한다. 인증키는 자식 환경에만 전달하고 세션 매핑이나 argv에 쓰지 않는다.
 
-Agentic 실행에는 workspace가 필요하다. Renderer와 채팅 서비스는 절대 경로 대신 `workspace_id`를 사용하고, registry가 id와 root path를 해석한다. workspace 안에는 `.agentic/workspace.json`, `.agentic/policy.json`, `.agentic/.gitignore`가 생성된다.
+workspace registry와 `.agentic/policy.json`은 유지한다. Codex의 filesystem permission profile에 읽기 root·쓰기 정책·제외 패턴을 전달한다. 추가 권한 요청은 원래 native 요청에 accept/decline으로 응답하고 명령을 replay하지 않는다. 과거 승인 재개 payload는 실행할 수 없다.
 
-Agentic thread는 첫 run의 model을 `agentic_threads`, run record와 workspace history에 저장한다. 새 run, follow-up, approval resume은 renderer와 IPC 양쪽에서 이 값을 검사하고 다른 model이면 `agentic_thread_model_mismatch`로 거부한다. 모델 변경은 새 thread에서만 허용한다.
+Codex state는 `data/agentic/codex` 아래 전용 CODEX_HOME에 기록한다. 앱의 기존 DB·workspace 실행 히스토리는 보존한다. 새 실행은 native thread를 재개하며 최초 전환에 과거 사용자·답변 문맥만 넘긴다. 앱 자체 baseInstructions/developerInstructions는 주입하지 않는다.
 
-로컬 workspace와 SSH Linux workspace는 `workspaceBackend` 계약을 공유한다. SSH는 Direct/ProxyJump/해석된 ProxyCommand, host fingerprint, 인증 prompt, SFTP 탐색과 연결 재사용을 지원한다. 원격 file/search/foreground terminal/Git은 canonical root에서 실행하며 v1의 원격 delegation·execute_code·artifact preview·worktree/PR 생성은 지원하지 않는다.
+RAG는 `src/ragPreparationService.ts`의 retrievalOnly 검색 결과를 사용한다. 검색 발췌와 출처를 현재 사용자 입력에 첨부하고 활성화·scope·취소 정책을 유지한다. 설정된 MCP와 명시적 skill 입력은 Codex에 연결한다.
 
-### 15.2 Private home
+SSH 작업의 Codex 프로세스는 원격에서 실행한다. `src/agentic/codexRemoteGateway.ts`가 고정된 모델 Responses 경로와 활성 로컬 MCP를 원격 loopback SSH 전달 포트로 제공한다. 임시 토큰으로 인증하며 원래 provider 키는 로컬에 남는다. 종료 시 터널과 MCP scope를 닫고 자동 재실행하지 않는다.
 
-Agentic state는 workspace 밖 중앙 home에 저장된다.
+새 완료 표시는 Codex 턴 종료이며 앱 자체 의미 검토·완료 계약·검증 계획 엔진은 없다. 실제 명령 종료 코드와 도구 결과를 표시하며 과거 완료 평가 데이터는 계속 렌더링한다. 로컬 이미지 산출물은 경로·형식 검증 후 기존 미리보기에 전달한다.
 
-```text
-data/
-  agentic/
-    state.sqlite
-    workspaces.json
-    approvals.json
-    memories/
-      USER.md
-      MEMORY.md
-      workspaces/<workspace-id>/MEMORY.md
-    processes/
-    traces/
-    cache/
-```
-
-workspace 안에는 portable identity와 policy만 두고, long-lived session, memory, approval, process state는 앱 data root 아래에서 관리한다.
-
-### 15.3 Tool registry
-
-Tool registry는 선택된 toolset에 따라 도구를 노출한다.
-
-| Tool family | 대표 도구 | 역할 |
-| --- | --- | --- |
-| RAG/Wiki | `rag_retrieve`, `wiki_get_doc`, `wiki_search_docs` | local Wiki 근거 검색과 읽기 |
-| File | `read_file`, `search_files`, `write_file`, `patch` | workspace 파일 읽기와 변경 |
-| Terminal/process | `terminal`, `process` | 승인 기반 명령 실행과 process 관리 |
-| Memory/session | `memory`, `session_search`, `session_read` | 장기 맥락과 과거 session 검색·원문 페이지 읽기 |
-| Planning | `todo` | 장기 작업의 visible plan과 evidence 유지 |
-| Skills/delegation | `skills_list`, `skill_view`, `skill_manage`, `delegate_task` | 확장 지식과 하위 작업 분리 |
-| Tool discovery | `toolset_select`, `tool_search` | 선택적 내장 도구와 MCP 도구의 지연 노출 |
-| MCP | `mcp__<server>__<tool>`, `mcp_list_resources`, `mcp_read_resource`, `mcp_list_prompts`, `mcp_get_prompt` | 외부 stdio tool/resource/prompt 접근 |
-
-입력 첫 줄의 `/plan`, `/구현`, `/debug`, `/review`, `/delegate`, `/design`, `/misra`, `/문서정리`는 `src/agentic/slashCommand.ts`에서 turn-scoped command metadata로 정규화한다. `/design`은 안전 검사를 통과한 workspace `design.md`/`DESIGN.md`를 사용하고, `/misra`는 Airgap Docs MCP와 `/standards/misra` library로 route를 제한한다. `/문서정리`는 일반 도구 선택 loop에서 전용 문서 처리기로 분기한다.
-
-### 15.4 Approval
-
-기본 workspace policy는 `readRoots: ['.']`, `writeMode: 'ask'`, `executeMode: 'ask'`, `allowSymlinks: false`다. 보호 경로·secret pattern을 먼저 검사하고 write, patch, terminal/process 실행에 필요한 approval record를 만든다. `allow`/`deny`, 전역 `alwaysAllow`, 위험 명령 검사와 allowlist가 실제 승인 여부를 바꾸므로 모든 쓰기가 매번 사용자 확인을 받는 계약은 아니다. 로컬 terminal의 기본 backend는 `local`이며 설정에 Docker/Singularity 항목이 있어도 해당 backend 실행은 `terminal_backend_unavailable`로 거부한다.
-
-승인 record는 run/session/tool call·workspace와 요청 인자·cwd, replay에 필요한 파일 존재 여부/hash 등을 보관한다. 승인 결정 시 저장된 동작을 replay하고 `replayResult`에 실제 성공·실패를 기록한다. 파일 변경 승인은 대상이 그 사이 바뀌었으면 거부한다. `agentic:resume-run`은 저장된 session message와 이 도구 결과를 이어 붙여 추론을 재개한다. 승인 상태 `approved`만으로 도구 실행 성공을 판정하지 않는다.
-
-승인 수명은 `pending` → `executing`/`rejecting` → `approved`/`rejected`가 기본이며, 만료·실행 중단 복구에 `expired`/`failed`도 사용한다. 구현 근거: `src/agentic/approvalStore.ts`, `src/agentic/tools/fileTools.ts`, `src/agentic/tools/terminalTool.ts`.
-
-### 15.5 Finalization guard
-
-Private Agent runtime은 artifact 작업이 실제로 완료되었는지 검증한다. file write, patch, 외부 artifact 변경이 요청되었는데 산출물이 확인되지 않으면 final answer를 그대로 받아들이지 않고 recovery를 시도한다. broad task에서는 todo plan과 evidence coverage가 없으면 완료를 늦춘다.
-
-runtime은 관찰한 파일·변경 revision·도구 결과·검사 exit code를 completion evidence에 묶는다. 코딩 작업은 실제 변경 뒤의 빌드/검사 결과를 확인하고 문서 작업은 원문과 산출물 구간을 대조한다. `implemented_unverified`, `incomplete`, `already_satisfied`, `inspected` 등 결과를 구분한다. 따라서 run의 실행 종료 상태와 사용자가 요청한 작업의 완료·검증 상태는 따로 읽어야 한다. 의미 검수는 LLM 판정이므로 기계적 hash/범위 검사가 의미적 완전성 자체를 증명하지 않는다.
-
-### 15.6 실행 상태와 이벤트
-
-| run 상태 | 의미 | 후속 동작 |
-| --- | --- | --- |
-| `running` | main이 소유한 실행이 진행 중 | 이벤트 구독, snapshot 조회, 취소 가능 |
-| `waiting_approval` | 도구 결과에 필요한 승인에서 중단 | 승인 결정과 replay 후 resume |
-| `completed` | 실행이 결과를 반환 | `completionEvidence`·task status·검사 결과로 요청 충족 여부 확인 |
-| `cancelled` | AbortSignal 등 사용자 취소로 종료 | 이미 수행한 변경·저장 이력은 별도 확인 |
-| `failed` | 실행 오류로 종료 | 구조화된 오류·진단·실행 이력 확인 |
-
-취소 API는 정리가 진행 중이면 일시적으로 `cancelling`을 반환할 수 있다. 일반 import job의 취소 상태 문자열은 `canceled`로 Agentic run의 `cancelled`와 다르다.
-
-`src/agentic/desktopRunCoordinator.ts`는 run별 순번 `ipcSequence`, live text/reasoning, attempt별 출력, terminal 상태를 관리한다. Renderer는 `agentic:run-event`를 받아 snapshot과 병합하고, 재시도로 폐기된 model attempt의 출력을 중복 표시하지 않게 복원한다. 화면을 다시 그리는 것과 앱 재시작 후 실행을 자동으로 계속하는 것은 별개다. DB에 기록된 실행 이력은 조회할 수 있지만 종료된 프로세스의 진행 중 run을 무조건 자동 재실행하지 않는다.
-
-### 15.7 Context·도구 실행 제약
-
-Agentic은 별도 context compressor·archive·복구 정책을 사용한다. 요청 JSON의 상한은 1 MiB, 압축 검토 기준은 768 KiB, 축소 목표는 512 KiB다. 이 값은 모델 token window와 독립적이다. 모델별 한도와 출력 예약도 함께 검사하고, 필수 사용자 지시를 임의의 IPC 문자 상한으로 잘라서 받지 않는다.
-
-도구 호출 전 AJV schema 검증을 수행한다. 병렬 batch는 읽기 도구끼리 또는 대상 파일이 겹치지 않는 제한된 쓰기 도구끼리만 허용하고, 읽기·쓰기 혼합이나 interactive 도구는 순차 실행한다. 기본 최대 동시성은 4다. 도구 결과가 크면 요약 표시와 전체 출력 보관을 분리하고 필요한 범위를 다시 읽는 도구를 제공한다.
-
-`delegate_task`는 로컬 workspace의 하위 작업을 위한 기능이다. 기본 delegation depth는 1, 동시 child는 3이며 부모·자식 계보와 결과를 저장한다. toolset과 capability 선택은 설치·연결된 도구를 노출하는 과정이다. 도구 검색만으로 외부 서비스나 skill을 자동 설치하지 않는다.
-
-구현 근거: `src/agentic/runtime/contextBudget.ts`, `src/agentic/runtime/contextCompressor.ts`, `src/agentic/runtime/toolExecutor.ts`, `src/agentic/toolSchemaValidation.ts`, `src/agentic/toolOutput.ts`, `src/agentic/tools/delegateTool.ts`.
-
-### 15.8 SSH workspace
-
-SSH 연결은 profile/SSH config·quick connect에서 대상을 해석하고, Direct·ProxyJump·지원되는 ProxyCommand를 통해 접속한다. host fingerprint 신뢰 확인과 인증 prompt를 거친 뒤 SFTP로 remote root를 선택한다. 원격 root는 canonical POSIX 경로로 등록하고 재사용 연결·재연결·연결 로그를 제공한다. host key 변경은 기존 신뢰를 자동으로 덮어쓰지 않고 별도 replacement 결정을 요구한다.
-
-| 기능 | SSH 지원 범위 |
-| --- | --- |
-| 파일 | 디렉터리 탐색, 읽기, hash 확인, atomic write·patch와 경로 정책 |
-| 검색 | 원격 ripgrep. 사용할 수 없으면 제한된 SFTP 탐색으로 fallback |
-| 명령 | canonical root 아래 foreground 명령, timeout·취소. background process는 미지원 |
-| Git | status·diff·log·stage·unstage·revert·commit·push, worktree 목록 조회 |
-| 원격 전용 제약 | delegation, `execute_code`, artifact preview, worktree 생성·제거와 PR 생성 미지원 |
-| 저장 | session·run·승인·신뢰 host와 원격 workspace registry는 앱의 로컬 data root에서 관리 |
-
-SSH에서 명령/변경 도중 연결이 끊겨 결과가 불분명하면 실행 결과를 모르는 상태로 취급하고 무조건 replay하지 않는다. 구현 근거: `src/agentic/ssh/sshWorkspaceBackend.ts`, `src/agentic/ssh/sshConnectionController.ts`, `src/agentic/ssh/sshGitService.ts`, `src/agentic/tools/backendTerminalTool.ts`.
-
-### 15.9 문서정리 전용 처리
-
-`/문서정리`(`/document-organize`, `/doc-organize`)는 하나의 로컬 원문 텍스트를 요청 언어와 분할 기준에 맞춰 Wiki로 작성한다. 입력은 UTF-8 또는 BOM이 있는 UTF-16 텍스트다. 일반 Knowledge의 PDF/DOCX parser와 별개이므로 이 명령에 바이너리 PDF/DOCX를 직접 지정하는 기능은 아니다. SSH workspace에서는 실행하지 않는다.
-
-1. 사용자 요청에서 원문 경로·언어·장절 등 분할 기준을 해석한다. 경로나 분할 기준이 불분명하면 `needs_input`으로 질문한다. 선택한 경로는 실제 사용자 요청에 명시되어 있어야 한다. 상대 경로는 workspace 읽기 정책을 적용하며, 명시한 절대 경로는 workspace 밖의 로컬 원문도 허용한다.
-2. 원문 byte 사본과 text hash를 보관하고 job cursor·문서 목록·candidate·검수 기록을 저장한다. workspace/thread scope의 lock으로 중복 실행을 막는다.
-3. 연속 원문 unit을 빠짐·겹침 없이 배정하고 Wiki 조각을 생성한다. 원문 맥락을 유지하면서 모델 입력·출력/페이지 한도에 맞춰 범위를 조정한다.
-4. 원문→Wiki coverage, Wiki→원문 fidelity, 언어와 경계 검수를 수행한다. 검수 이슈에 따라 수정·재판정하며, 출처 범위/hash 검사만으로 의미 검수를 대체하지 않는다.
-5. 검수된 fragment와 상태를 먼저 확정한 뒤 조립한 Wiki를 `draft`로 저장한다. 원문·검수·대응표는 Wiki 본문 밖에 둔다. 외부에서 Wiki가 수정되었으면 `document_wiki_conflict`로 보호한다.
-6. 전체 원문 coverage·검수·저장 일치를 확인하면 Wiki를 `active`로 전환하고 job을 `complete`로 기록한다. 취소는 `paused`, 해결되지 않은 오류는 `pending`으로 남겨 이어서 처리한다.
-
-보관 디렉터리에는 `source.original`, `state.json`, candidate와 fragment, `mapping.json`, `markdown/` 사본 등이 있다. 대응표의 offset 단위는 UTF-16, 0부터 시작하며 end는 제외한다. 원문이 실행 중 변경되면 결과는 시작 시 보관한 사본 기준임을 알린다. 구현 근거: `src/agentic/documentOrganization.ts`, `src/agentic/documentOrganizationStore.ts`, `src/agentic/runtime/privateAgentRuntime.ts`의 `runDocumentOrganizationCommand()`.
-
-### 15.10 MCP·Skills 연동
-
-MCP는 활성화한 stdio 서버를 앱 소유 utility process에서 유지한다. 서버별 command·args·cwd·명시적 env와 `envFromHost` allowlist, 도구 allow/deny, discovery/call timeout을 적용한다. `tool_search`로 찾아 공개하는 도구는 schema 수·token 예산 안에서 제한하고, resource·prompt 조회도 지원한다. 설치 ZIP/manifest와 서버 설정의 변경·연결 테스트는 Admin IPC를 사용한다.
-
-일반 Agentic MCP 호출은 서버의 읽기 전용 자동 승인·도구 annotation·승인 설정에 따라 실행하거나 승인을 기다린다. Chat RAG 자동 검색은 더 좁게, server의 `autoApproveReadOnly`와 tool의 `readOnlyHint`, 검색 schema와 RAG 검색 허용 조건을 모두 만족한 경우만 실행한다. MCP 응답은 외부 데이터/도구 결과로 취급한다.
-
-Skills는 `SKILL.md`와 허용된 `references`, `templates`, `scripts`, `assets` 파일을 조회·관리하고 필요할 때 본문을 노출한다. 내장 skill 활성화, 사용자 skill 가져오기·편집, pack 설치와 composer 선택을 제공한다. 실제 실행은 별도의 파일·terminal·도구 policy를 따른다. 구현 근거: `src/agentic/mcpManager.ts`, `src/agentic/tools/mcpTools.ts`, `src/agentic/skillStore.ts`, `src/agentic/skillPackStore.ts`.
+Windows 초기 환경, SSH 제약, 패키징·검증 범위는 [Codex 실행 엔진](docs/agentic-codex-runtime.md)을 따른다.
 
 ## 16. Renderer 설계
 
@@ -712,11 +603,6 @@ npm run smoke:rag-eval-suite
 npm run smoke:agentic-rendering
 npm run smoke:agentic-workspace-ui
 npm run smoke:agentic-session-db
-npm run smoke:agentic-runtime-loop
-npm run smoke:agentic-file-tools
-npm run smoke:agentic-recovery-repeat
-npm run smoke:agentic-approval-resume
-npm run smoke:agentic-transport-recovery
 npm run smoke:agentic-slash-commands
 npm run smoke:agentic-mcp-management
 npm run smoke:mcp-process-manager
@@ -744,10 +630,6 @@ npm run smoke:conversation-find
 | 검색 품질·시간 예산 | ranking fixture 충족, deadline 이후 부분 결과·취소 상태 처리 | `npm run smoke:search-benchmark`, `npm run smoke:search-deadline` |
 | Projection·embedding | lexical-first와 vector 상태, 공유 host RPC·fallback | `npm run smoke:wiki-search-two-stage`, `npm run smoke:embedding-host-rpc` |
 | RAG 공통 경로 | Chat/Agentic의 근거 준비·MCP 격리·토큰 예산 | `npm run smoke:wiki-rag-worker`, `npm run smoke:mcp-rag`, `npm run smoke:agentic-rag`, `npm run smoke:rag-upstream-prompt-budget` |
-| Agentic 승인 | 승인 전 mutation 없음, 대상 변경 감지와 resume 결과 재사용 | `npm run smoke:agentic-approval-safety`, `npm run smoke:agentic-file-staleness`, `npm run smoke:agentic-approval-resume` |
-| Agentic 완료 | run 종료와 task 완료 구분, 변경 뒤 실제 검사 근거 | `npm run smoke:agentic:completion-evidence`, `npm run smoke:agentic:completion-integrity`, `npm run smoke:agentic:native-verification` |
-| 문서정리 | 원문 unit coverage·의미 검수·이어쓰기·Wiki 저장 일치 | `npm run smoke:agentic-document-organization`, `npm run smoke:agentic-document-generality`, `npm run smoke:agentic-document-continuation` |
-| SSH | 연결·canonical root·정책·승인 replay와 연결 손실 처리 | `npm run smoke:agentic-ssh-workspace-backend`, `npm run smoke:agentic-ssh-security-state`, `npm run smoke:agentic-ssh-approval-replay` |
 | Renderer | feature module 연결과 runtime 로드, Markdown sanitization | `npm run smoke:renderer-architecture`, `npm run smoke:renderer-module-runtime`, `npm run smoke:markdown-security` |
 
 ## 22. 상세 프로세스
@@ -774,7 +656,7 @@ npm run smoke:conversation-find
 6. Tool executor가 workspace policy와 approval 필요 여부를 판정한다.
 7. 허용된 읽기/검색 도구는 실행하고, mutation 도구는 정책에 따라 실행·거부하거나 approval record를 만든다.
 8. 사용자가 승인하면 resume run이 tool result를 투입해 이어진다.
-9. runtime이 todo/evidence/artifact completion을 확인한 뒤 final answer를 저장한다.
+9. Codex 턴 종료 후 답변·계획·도구 이벤트와 native thread/turn ID를 저장한다.
 
 ### 22.3 Search projection
 
@@ -806,12 +688,12 @@ npm run smoke:conversation-find
 | 검색 결과 | Top-K는 최대 수이며 관련 문서·현재 revision·장치 상태·모델 입력 예산에 따라 실제 포함 수가 작아질 수 있음 | `src/wikiSearchFusion.ts`, `src/ragContextBudget.ts` |
 | Wiki 원본·초안 | raw source·입력 스냅샷·작성 중 초안은 기본 RAG에서 제외. 일부 구버전 API/field는 기존 데이터 호환용 | `src/wikiStore.ts`, `src/knowledge/importService.ts` |
 | 구성 버전 | 기본 `composeWikis` export는 v4 simple. v2·v3 구현과 기존 검수 데이터 지원이 남아 있음 | `src/knowledge/wikiComposer.ts`, `src/knowledge/importService.ts` |
-| 문서정리 입력 | 한 job에 로컬 텍스트 원문 하나. UTF-8/BOM UTF-16, 명시한 경로와 분할 기준 필요. PDF 평가용 보조 경로를 일반 명령의 PDF 직접 입력 지원으로 해석하지 않음 | `src/agentic/documentOrganization.ts`, `src/agentic/documentOrganizationStore.ts` |
-| Terminal backend | 로컬 foreground/background 실행과 별도 SSH foreground 경로. Docker/Singularity 설정만으로 해당 backend 사용 불가 | `src/agentic/tools/terminalTool.ts`, `src/agentic/tools/backendTerminalTool.ts` |
-| Cron | `cronjob`와 legacy alias는 jobs JSON 생성·수정·pause/resume·삭제 가능. `trigger`는 `lastTriggeredAt`만 갱신하며 실제 run을 dispatch하지 않음. 시간 기반 자동 실행 scheduler는 현재 앱 경로에 없음 | `src/agentic/tools/cronjobTool.ts`, `main.ts` |
-| Kanban | 정식 kanban 도구는 board JSON의 작업·comment·상태 관리. 남은 legacy `kanban_update`는 `extension_pending` 스텁이며 정식 도구와 구분 | `src/agentic/tools/kanbanTools.ts`, `src/agentic/tools/extensionStubs.ts`, `src/agentic/toolRegistry.ts` |
-| SSH 범위 | 로컬 기능 전체와 동등하지 않음. background·delegation·execute_code·일부 artifact/Git 작업 제한 | `src/agentic/toolRegistry.ts`, `src/agentic/tools/backendTerminalTool.ts`, `src/agentic/tools/backendGitTool.ts` |
-| 검증 의미 | 모델 token 추정과 LLM 검수는 오차가 있음. 기계적 범위·hash·citation 검사와 실제 의미 검수·동작 검증을 구분 | `src/contextWindow/tokenEstimation.ts`, `src/knowledge/reviewVerification.ts`, `src/agentic/runtime/documentReview.ts` |
+
+| Terminal backend | Codex native 명령 도구. 로컬과 SSH 실행 위치를 분리 | `src/agentic/codexRunService.ts` |
+
+
+| SSH 범위 | 원격 Codex 버전과 포트 전달 필요. 원격 이미지 미리보기는 미지원 | `src/agentic/ssh/sshWorkspaceBackend.ts` |
+| 검증 의미 | 모델 답변·턴 종료와 실제 동작 검증 성공을 구분 | `src/agentic/completionStatus.ts`, `src/knowledge/reviewVerification.ts` |
 | 재시작·복구 | durable session/queue/checkpoint로 이력 조회·부분 재개 가능. 메모리 job 목록과 실행 프로세스가 앱 재시작 뒤 그대로 살아나는 계약은 없음 | `src/jobManager.ts`, `src/knowledge/importService.ts`, `src/agentic/desktopRunCoordinator.ts` |
 
 이 표는 현재 코드의 지원 범위를 설명한다. 향후 기능 약속이나 성능 보장으로 사용하지 않는다. 요구사항 변경은 [PRD](./prd.md), 사용자 절차는 [매뉴얼](./manual.md), 설정 숫자 기준은 [런타임 기준표](./docs/runtime-reference.md)와 함께 관리한다.

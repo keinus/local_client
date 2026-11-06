@@ -3,7 +3,6 @@ const http = require('node:http');
 const { once } = require('node:events');
 const { consumeUpstreamLlmResponseForTest: consume, createUpstreamLlmClient } = require('../src/upstreamLlmClient');
 const { resolveOpenAiModelProfile } = require('../src/openAiModelProfile');
-const { requestToolChat } = require('../src/agentic/openAiToolClient');
 
 const qwen = resolveOpenAiModelProfile('qwen3.6-plus', { supportedParameters: ['tools'] });
 const generic = resolveOpenAiModelProfile('assembly-test', { supportedParameters: ['tools'] });
@@ -11,15 +10,6 @@ const event = (delta, finishReason = null) => `data: ${JSON.stringify({ choices:
 const tool = (index, id, name, args) => ({ index, ...(id ? { id } : {}), function: { ...(name ? { name } : {}), arguments: args } });
 const done = 'data: [DONE]\n\n';
 const response = (body) => new Response(body, { headers: { 'Content-Type': 'text/event-stream' } });
-const tools = [{ type: 'function', function: {
-  name: 'read_file', parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'], additionalProperties: false }
-} }];
-const agentRequest = (body, profile = qwen, extra: any = {}) => requestToolChat({
-  runtime: { baseUrl: 'http://assembly-test.invalid/v1', model: profile.id },
-  profile, strategy: 'native', tools, messages: [{ role: 'user', content: 'Read files.' }],
-  fetchImpl: async () => response(body), ...extra
-});
-
 async function textCases() {
   let checks = 0;
   for (const profile of [qwen, generic]) {
@@ -38,15 +28,9 @@ async function textCases() {
     const prefix = 'a'.repeat(9000);
     const snapshots = [prefix, prefix, prefix + '😀', prefix, prefix + '😀 끝']
       .map((text) => event({ content: text, reasoning_content: text })).join('') + event({}, 'stop') + done;
-    const result = await agentRequest(snapshots, cumulative, {
-      tools: [], toolChoice: 'none', fetchImpl: async (_url, init) => {
-        const body = JSON.parse(init.body);
-        assert.equal(body.streamTextMode, undefined, 'client assembly mode must not leak into the API body');
-        return response(snapshots);
-      }
-    });
+    const result = await consume(response(snapshots), { profile: cumulative });
     assert.equal(result.content, prefix + '😀 끝');
-    assert.equal(result.reasoning, prefix + '😀 끝');
+    assert.equal(result.reasoningContent, prefix + '😀 끝');
     const relayed = [];
     await consume(response(event({ content: 'A', reasoning: 'R' }) + event({ content: 'AB', reasoning: 'RS' }, 'stop') + done), {
       profile: cumulative, onEvent: (row) => { if (row.payload) relayed.push(row); }
@@ -76,7 +60,6 @@ async function toolCases() {
           return true;
         });
         assert.equal(events.some((row) => row.done), false, 'an incomplete batch must not publish DONE');
-        await assert.rejects(agentRequest(body, profile), (error) => error.code === 'provider_stream_terminated');
         checks++;
       }
     }
@@ -84,9 +67,8 @@ async function toolCases() {
       assert.equal(error.errorDetails.transport.eofRecovery.outcome, 'unconsumed_sse_tail');
       return true;
     });
-    const truncated = await agentRequest(complete + event({ tool_calls: [tool(1, 'call_b', 'read_file', '{"path":')] }, 'length') + done, profile);
+    const truncated = await consume(response(complete + event({ tool_calls: [tool(1, 'call_b', 'read_file', '{"path":')] }, 'length') + done), { profile });
     assert.equal(truncated.finishReason, 'length');
-    assert.equal(truncated.toolCalls.length, 0, 'an explicit length stop must not execute even the complete first call');
     checks += 2;
   }
   for (const repeatId of [false, true]) {
@@ -96,9 +78,8 @@ async function toolCases() {
         + event({ tool_calls: [tool(0, repeatId ? 'call_a' : '', 'file', earlyArguments ? '' : '"a.ts"}')] })
         + event({ tool_calls: [tool(1, repeatId ? 'call_b' : '', 'file', '"b.ts"}')] })
         + event({ tool_calls: [tool(0, '', 'read_file', ''), tool(1, '', 'read_file', '')] }, 'tool_calls') + done;
-      const result = await agentRequest(body);
-      assert.deepEqual(result.invalidToolCallErrors, []);
-      assert.deepEqual(result.toolCalls.map((call) => [call.name, call.arguments.path]), [['read_file', 'a.ts'], ['read_file', 'b.ts']]);
+      const result = await consume(response(body), { profile: qwen });
+      assert.deepEqual(result.toolCalls.map((call) => [call.function.name, JSON.parse(call.function.arguments).path]), [['read_file', 'a.ts'], ['read_file', 'b.ts']]);
       checks++;
     }
   }

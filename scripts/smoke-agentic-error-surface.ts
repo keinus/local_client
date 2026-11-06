@@ -2,154 +2,60 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { once } = require('node:events');
 const { startChatTestServer } = require('./chat-test-server');
-const { initWiki } = require('../src/wikiStore');
+const { startCodexResponseServer } = require('./fixtures/codex-responses');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 
-function assert(condition, message) {
-  if (!condition) throw new Error(message);
-}
+function assert(condition, message) { if (!condition) throw new Error(message); }
 
 function extractSseEvents(text) {
-  const events = [];
   const frames = String(text || '').split(/\r?\n\r?\n/);
-  // A network chunk can stop inside JSON, even after the event type arrived.
-  // Only the blank-line delimiter completes an SSE frame.
   frames.pop();
-  for (const frame of frames) {
-    const lines = frame.split(/\r?\n/).filter((line) => line.startsWith('data: '));
-    if (!lines.length) continue;
-    const data = lines.map((line) => line.slice(6)).join('\n').trim();
-    if (!data || data === '[DONE]') continue;
-    events.push(JSON.parse(data));
-  }
-  return events;
-}
-
-function startProvider({ dataRoot, workspace }) {
-  const providerKey = 'agentic-error-surface-key';
-  const logs = [];
-  const provider = startChatTestServer({
-    host: '127.0.0.1',
-    port: 0,
-    providerKey,
-    dataRoot,
-    onLog: (line) => logs.push(String(line || '')),
-    getRuntimeState: () => ({
-      upstreamToken: '',
-      appliedConfig: {
-        provider: {
-          requestBodyMaxBytes: 1024 * 1024,
-          upstreamTimeoutMs: 500,
-          rateLimitRpm: 0
-        },
-        upstream: {
-          baseUrl: 'http://127.0.0.1:9/v1/chat/completions',
-          model: 'agentic-error-model'
-        },
-        rag: {
-          enabledDefault: false
-        },
-        agentic: {
-          terminal: { defaultTimeoutMs: 1000 },
-          toolOutput: { maxBytes: 20000, persistOverBytes: 12000 },
-          approvals: { mode: 'manual' }
-        },
-        wiki: {}
-      }
-    })
+  return frames.flatMap(frame => {
+    const data = frame.split(/\r?\n/).filter(line => line.startsWith('data: ')).map(line => line.slice(6)).join('\n').trim();
+    return data && data !== '[DONE]' ? [JSON.parse(data)] : [];
   });
-  return { provider, providerKey, logs };
 }
 
 async function main() {
-  const retryFrame = 'data: ' + JSON.stringify({agentic_event:{type:'runtime_retry',message:'failure detail'}}) + '\n\n';
-  for (const cut of [retryFrame.indexOf('runtime_retry') + 'runtime_retry'.length, retryFrame.length - 1]) {
-    assert(extractSseEvents(retryFrame.slice(0, cut)).length === 0, 'partial retry frames must wait for the remaining bytes');
-    assert(extractSseEvents(retryFrame.slice(0, cut) + retryFrame.slice(cut)).length === 1, 'completed retry frames must remain readable');
+  const frame = 'data: ' + JSON.stringify({ agentic_event: { type: 'runtime_error', message: 'failure detail' } }) + '\n\n';
+  for (const cut of [frame.indexOf('runtime_error') + 'runtime_error'.length, frame.length - 1]) {
+    assert(extractSseEvents(frame.slice(0, cut)).length === 0, 'partial error frames must wait for remaining bytes');
+    assert(extractSseEvents(frame.slice(0, cut) + frame.slice(cut)).length === 1, 'completed error frame must remain readable');
   }
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-error-surface-'));
   const workspaceRoot = path.join(dataRoot, 'repo');
-  fs.mkdirSync(workspaceRoot, { recursive: true });
-  fs.writeFileSync(path.join(workspaceRoot, 'AGENTS.md'), 'Agentic error surface smoke.\n', 'utf8');
-  initWiki(dataRoot);
+  fs.mkdirSync(workspaceRoot);
   const workspace = ensureAgenticWorkspace(dataRoot, workspaceRoot);
-  const { provider, providerKey, logs } = startProvider({ dataRoot, workspace });
-  await once(provider, 'listening');
-  const baseUrl = `http://127.0.0.1:${provider.address().port}`;
-  const controller = new AbortController();
-
+  const upstream = await startCodexResponseServer(({ res }) => {
+    res.writeHead(401, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: { message: 'NATIVE_PROVIDER_FAILURE', type: 'authentication_error' } }));
+  });
+  const provider = startChatTestServer({ dataRoot, port: 0, onLog: () => {}, getRuntimeState: () => ({
+    appliedConfig: { upstream: { baseUrl: upstream.baseUrl, model: 'oss-test' }, rag: { enabledDefault: false } }
+  }) });
+  await provider.ready;
   try {
-    const resp = await fetch(`${baseUrl}/v1/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${providerKey}`
-      },
-      body: JSON.stringify({
-        model: 'agentic-error-model',
-        messages: [{ role: 'user', content: 'Trigger the agentic upstream error surface smoke.' }],
-        stream: true,
-        metadata: {
-          rag: { enabled: false },
-          agentic: { enabled: true, workspace_id: workspace.id, max_steps: 1 },
-          thread_id: 'agentic-error-surface-smoke'
-        }
-      }),
-      signal: controller.signal
+    const response = await fetch(`http://127.0.0.1:${provider.address().port}/v1/chat/completions`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(45000),
+      body: JSON.stringify({ model: 'oss-test', messages: [{ role: 'user', content: 'Trigger a native provider failure.' }],
+        metadata: { rag: { enabled: false }, agentic: { enabled: true, workspace_id: workspace.id }, thread_id: 'error-thread' } })
     });
-    assert(resp.status === 200, `agentic retry stream should stay readable as SSE, got ${resp.status}: logs=${logs.slice(-10).join(' || ')}`);
-    const reader = resp.body.getReader();
-    const decoder = new TextDecoder();
-    let text = '';
-    let events = [];
-    let runtimeRetry = null;
-    const deadline = Date.now() + 5000;
-    while (!runtimeRetry && Date.now() < deadline) {
-      const next: any = await Promise.race([
-        reader.read(),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('runtime_retry_timeout')), 1000))
-      ]);
-      if (next.done) break;
-      text += decoder.decode(next.value, { stream: true });
-      events = extractSseEvents(text);
-      runtimeRetry = events
-        .map((event) => event.agentic_event || event?.choices?.[0]?.delta?.agentic_event)
-        .find((event) => event?.type === 'runtime_retry');
-    }
-    assert(runtimeRetry, `runtime_retry event missing: ${text.slice(0, 600)}`);
-    const errorDetail = String(runtimeRetry.message || runtimeRetry.output?.error || '').trim();
-    assert(errorDetail, `runtime_retry should include provider failure detail: ${JSON.stringify(runtimeRetry)}`);
-    assert(runtimeRetry.output?.ok === false, `runtime_retry output should be classified as an error: ${JSON.stringify(runtimeRetry)}`);
-    assert(runtimeRetry.output?.status === 'retrying', `runtime_retry output should keep the run active: ${JSON.stringify(runtimeRetry)}`);
-    assert(runtimeRetry.output?.retrying === true, `runtime_retry should be explicitly retrying: ${JSON.stringify(runtimeRetry)}`);
-    const diagnostics = runtimeRetry.errorDetails;
-    assert(diagnostics?.stack && diagnostics?.cause?.stack, 'SSE must retain top-level and nested cause stacks');
-    assert(diagnostics?.context?.currentFunction === 'execute', 'SSE must retain the upstream request failure boundary');
-    assert(diagnostics?.transport?.url?.includes('127.0.0.1:9'), 'SSE must retain the upstream request endpoint');
-    assert(diagnostics?.context?.sessionId, 'SSE must retain session identity');
-    assert(
-      runtimeRetry.output?.cause && (runtimeRetry.output.cause.message || runtimeRetry.output.cause.code),
-      `runtime_retry output should preserve structured error.cause details: ${JSON.stringify(runtimeRetry)}`
-    );
-    controller.abort('smoke_cancel');
-    await reader.cancel('smoke_cancel').catch(() => {});
-
-    console.log(JSON.stringify({
-      ok: true,
-      status: resp.status,
-      events: events.length,
-      error: runtimeRetry.message
-    }));
+    assert(response.status === 200, 'Agentic failure should remain readable as SSE');
+    const text = await response.text();
+    const events = extractSseEvents(text).map(row => row.agentic_event || row.choices?.[0]?.delta?.agentic_event).filter(Boolean);
+    const failure = events.find(row => row.type === 'runtime_error');
+    assert(failure, 'native failure must reach the UI');
+    assert(failure.output?.ok === false && failure.output?.status === 'failed', 'native failure must settle as failed');
+    assert(failure.message.includes('NATIVE_PROVIDER_FAILURE'), 'provider diagnostic must remain visible');
+    assert(failure.errorDetails?.stack, 'local adapter failure boundary must retain its stack');
+    assert(!events.some(row => row.type === 'runtime_retry'), 'the removed engine must not replay the request');
+    assert(upstream.requests.length >= 1, 'failure must originate from the real native provider connection');
+    assert((text.match(/data: \[DONE\]/g) || []).length === 1, 'failed stream must terminate once');
+    console.log(JSON.stringify({ ok: true, events: events.length, upstreamCalls: upstream.requests.length }));
   } finally {
-    controller.abort('smoke_cleanup');
-    provider.close();
-    await once(provider, 'close');
+    await provider.closeAsync();
+    await upstream.close();
+    await fs.promises.rm(dataRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 }
-
-main().catch((err) => {
-  console.error(`SMOKE FAIL: ${err.message}`);
-  process.exit(1);
-});
+void main().catch(error => { console.error(`SMOKE FAIL: ${error.stack || error}`); process.exitCode = 1; });

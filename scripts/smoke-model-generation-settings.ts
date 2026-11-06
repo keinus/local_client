@@ -3,7 +3,6 @@ const { defaultConfig, validateRuntimeConfig } = require('../src/config');
 const { resolveOpenAiModelProfile } = require('../src/openAiModelProfile');
 const { transformChatBodyForModel } = require('../src/openAiModelTransform');
 const { forwardChatBody } = require('../src/ragContextBudget');
-const { buildToolRequest } = require('../src/agentic/openAiToolClient');
 const { buildChatBody } = require('../src/llmClient');
 const { contextWindowState } = require('../src/contextWindow/requestPreflight');
 const { validateModelGenerationSettings, generationValues } = require('../src/modelGenerationSettings');
@@ -36,9 +35,6 @@ function run() {
       assert.equal(output.generation.sources.reasoningBudgetTokens, 'model');
       assert.deepEqual(wire(profile, output.body).body, output.body, 'repeated transformation preserves wire body');
       assert.equal(forwardChatBody(output.body)[param], budget, 'RAG must preserve reasoning options');
-      const toolBody = buildToolRequest({ profile, model, messages, tools: [], strategy: 'native' }).body;
-      assert.equal(toolBody[param], budget, 'non-Qwen Agentic must apply saved defaults');
-      assert.equal(toolBody[adapter === 'vllm' ? 'max_completion_tokens' : 'max_tokens'], 90000);
     }
   }
   const combined = profileFor('llama-cpp', { reasoningEffort: 'medium', reasoningBudgetTokens: 4096, maxCompletionTokens: 16384 });
@@ -122,7 +118,6 @@ function run() {
     for (const effort of levels) {
       const savedProfile = resolveOpenAiModelProfile(id, {}, { [id]: { generation: { reasoningEffort: effort, maxCompletionTokens: 8192 } } });
       assert.equal(wire(savedProfile).body.reasoning_effort, effort);
-      assert.equal(buildToolRequest({ profile: savedProfile, model: id, messages, tools: [] }).body.reasoning_effort, effort);
     }
   }
   assert.equal(resolveOpenAiModelProfile('Qwen/Qwen3.6-27B').qwen.reasoning.mode, 'toggle');
@@ -138,8 +133,6 @@ function run() {
     }
     assert.throws(() => wire(profile, { reasoning_effort: 'medium' }), /unsupported_reasoning_effort/);
     assert.throws(() => wire(profile, { thinking_budget: 4096 }), /unsupported_generation_option:reasoning_budget/, 'do not silently send ignored budget fields');
-    const fallback = buildToolRequest({ profile, model: id, messages, tools: [], strategy: 'json_fallback', forceDisableThinking: true });
-    assert.equal(fallback.body.think, undefined, 'internal fallback must respect mandatory reasoning');
   }
   const kimiOfficial = resolveOpenAiModelProfile('kimi-k3', { baseUrl: 'https://api.moonshot.ai/v1' }, {
     'kimi-k3': { generation: { reasoningEffort: 'high', maxCompletionTokens: 8192 } }
@@ -170,7 +163,6 @@ function run() {
     const transformed = wire(profile);
     assert.equal(transformed.body.temperature, temperature, 'saved AWQ temperature reaches chat');
     assert.equal(transformed.generation.sources.temperature, 'model');
-    assert.equal(buildToolRequest({ profile, model: awq, messages, tools: [] }).body.temperature, temperature, 'Agentic applies saved temperature');
     assert.equal(forwardChatBody(transformed.body).temperature, temperature, 'RAG preserves temperature');
     assert.deepEqual(wire(profile, transformed.body).body, transformed.body, 'repeated transforms preserve temperature');
     assert.equal(wire(profile, { temperature: 0.25 }).body.temperature, 0.25, 'explicit request wins');

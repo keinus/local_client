@@ -4,7 +4,7 @@ const net = require('node:net');
 const { once } = require('node:events');
 const { captureErrorDiagnostics, attachErrorDiagnostics, diagnosticInput, omitDiagnosticDetails, redactDiagnosticText } = require('../src/errorDiagnostics');
 const { createUpstreamLlmClient, consumeUpstreamLlmResponseForTest } = require('../src/upstreamLlmClient');
-const { resultDigest } = require('../src/agentic/runtime/executionEvidence');
+const { resultDigest } = require('../src/agentic/toolResultDigest');
 
 async function main() {
   const root = Object.assign(new Error('socket closed; Authorization: Bearer top-secret'), {

@@ -393,7 +393,7 @@ function createAgenticRunController(dependencies: any = {}) {
         }
       }
       if (targetRunId) {
-        if (approved !== true) {
+        if (approved !== true && !id.startsWith('codex_')) {
           updateAgenticRun(targetRunId, {
             status: 'rejected',
             completedAt: new Date().toISOString()

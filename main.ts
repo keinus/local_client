@@ -8,7 +8,6 @@ const { createLogger } = require('./src/logger');
 const { registerIpc } = require('./src/ipc');
 const { createChatService } = require('./src/chatService');
 const { createSshConnectionController } = require('./src/agentic/ssh/sshConnectionController');
-const { loadProjectContextFromBackend } = require('./src/agentic/projectContext');
 const { createHistoryStore } = require('./src/historyStore');
 const { createRuntimeState } = require('./src/runtimeState');
 const { closeAllAppDbs, initializeAppDb } = require('./src/sqliteDb');
@@ -730,8 +729,7 @@ if (singleInstanceLockAcquired) app.whenReady().then(async () => {
       createMcpClient,
       resolveAgenticWorkspaceBackend: async (workspace, signal) => {
         const workspaceBackend = await sshConnections.createWorkspaceBackend(workspace, signal, { requireConnected: true });
-        const projectContext = await loadProjectContextFromBackend(workspaceBackend);
-        return { workspaceBackend, projectContext };
+        return { workspaceBackend, projectContext: null };
       }
     });
 

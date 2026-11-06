@@ -1,4 +1,4 @@
-const { completionPresentation } = require('../../../src/agentic/completionStatus');
+const { completionForRun, completionPresentation } = require('../../../src/agentic/completionStatus');
 
 function createAgenticRunWorkspaceView(dependencies: any = {}) {
   const { state, transcript, esc, escAttr, formatNumber, executionLogView } = dependencies;
@@ -273,6 +273,21 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
   }
 
   function renderAgenticVerificationView(run) {
+    const completion = completionForRun({ ...run, events: agenticRunEventList(run) });
+    if (completion?.engine === 'codex') {
+      const commands = agenticRunEventList(run).filter(event => event.type === 'tool_result' && event.output?.type === 'commandExecution');
+      return `<div class="agentic-verification-view" data-agentic-verification-view>
+        <section class="agentic-completion-evaluation"><header><h3>${esc(completionPresentation(completion).title)}</h3></header>
+          <p class="agentic-completion-summary">요청 처리 결과와 검증 설명은 Codex 답변에서 확인할 수 있습니다.</p></section>
+        <header><div><p class="eyebrow">EXECUTION</p><h3>명령 실행 결과</h3></div><span class="pill">${commands.length}개</span></header>
+        ${commands.length ? `<div class="agentic-verification-list">${commands.map(event => {
+          const output = event.output;
+          return `<article><div><strong><code>${esc(output.command || '')}</code></strong><p>작업 폴더: ${esc(output.cwd || '.')}</p>
+            ${output.aggregatedOutput ? `<details><summary>출력 보기</summary><pre>${esc(output.aggregatedOutput)}</pre></details>` : ''}</div>
+            <span class="pill ${output.exitCode === 0 ? 'good' : 'danger'}">${output.exitCode == null ? esc(output.status) : `종료 코드 ${esc(output.exitCode)}`}</span></article>`;
+        }).join('')}</div>` : '<p class="empty-note">실행된 명령이 없습니다.</p>'}
+      </div>`;
+    }
     const rows = agenticVerificationRows(run);
     const requiredRows = rows.filter(row => !row.informational);
     const passed = requiredRows.filter((row) => row.status === 'passed').length;

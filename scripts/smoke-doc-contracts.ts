@@ -7,7 +7,7 @@ const rootDir = path.resolve(__dirname, '..', '..');
 const currentDocs = [
   'README.md', 'manual.md', 'prd.md', 'spec.md', 'rag.md', 'mcp_prd.md',
   'docs/README.md', 'docs/runtime-reference.md', 'docs/testing.md',
-  'docs/agentic-context-policy.md', 'docs/agentic-local-verification.md',
+  'docs/agentic-codex-runtime.md', 'docs/agentic-context-policy.md', 'docs/agentic-local-verification.md',
   'docs/agentic-qwen-runtime.md', 'docs/knowledge-composition-v3.md',
   'docs/search-benchmark.md'
 ];

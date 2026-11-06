@@ -1,37 +1,8 @@
 # 개인 기록 (Private Archive) 사용 매뉴얼
 
-### Agentic 검증 방안과 재작업
+### Agentic 실행 결과
 
-Agentic은 작업이 미완료로 끝나도 모델이 작성한 마지막 응답을 표시합니다. 이때 본문 앞에 종료 판정과 확인된 미충족 사유를 함께 표시합니다. 검토나 보완 작업이 진행 중이면 도구 실행과 추론 진행 상황을 먼저 보여 주고, 최종 본문은 실행이 끝날 때 한 번 표시합니다. 긴 보고서에도 같은 기준을 적용합니다.
-
-검증 탭에는 요청사항별 종료 평가 항목과 최신 판정, 판정 사유·근거, 미충족 요청과 근거가 부족한 주장, 문서 비교 결과를 함께 표시합니다. 실행 검증 방안이 없어도 구현·산출물의 종료 평가 내역은 표시되며, 이전 평가 이력도 펼쳐 볼 수 있습니다. 종료 평가 항목의 충족 여부는 실행 검사의 PASS 개수와 별도로 표시됩니다.
-
-등록된 검증 방안이 없으면 검증 루틴과 검증 실패에 따른 재작업을 실행하지 않습니다. 검증은 미실행으로 기록하며, 미등록이나 PASS 부재만으로 작업 미완료를 판정하지 않습니다. 실제 구현·산출물 누락에 대한 완료 확인은 유지합니다.
-
-검증에 따른 재작업은 등록된 방안의 현재 미실행·실패·재검증 필요 상태에만 적용합니다. 등록 외 검사 실패, 미등록 검사 항목, 종료 심사가 제시한 추가 검증 의견은 기록하되 종료를 막지 않습니다. 동일 검사가 현재 코드에서 통과하면 과거 실패의 원인 분석 기록이 없어도 종료할 수 있습니다. 종료 심사에서는 검사 범위나 PASS 조건을 확대하지 않습니다. 실제 요청한 구현·산출물 누락과 근거 없는 성공 주장은 계속 확인합니다.
-
-사용자 요청·프로젝트 지침·실제 변경에 필요한 실행 검증이 있으면 LLM이 첫 검사 전에 `verification_plan`으로 방안을 등록합니다. 첫 등록 전에도 런타임은 등록 방법과 연결할 요구사항 ID를 안내합니다. 아직 방안이 없다는 이유로 필요한 검증을 생략하지 않으며, 검증 생략 요청이나 검증이 불필요한 설명·질의에는 검사를 추가하지 않습니다. 실제 프로젝트 설정·검사 코드를 확인한 뒤 목적, 실행 절차, 명령과 작업 폴더, 관찰 가능한 PASS 조건, 선정 근거와 필요한 출력을 지정해야 합니다. 동작 검사는 assertion을 가진 코드로 실행하며, 설명이나 PASS 출력문만으로 통과할 수 없습니다. 검증 탭에서 등록된 방안과 실제 결과를 확인할 수 있습니다.
-
-등록 후 같은 명령·작업 폴더에서 정상 종료하고 종료 코드 0과 모든 필수 출력을 충족해야 PASS입니다. 실패하면 LLM이 해당 실행의 원인과 다음 조치를 기록하고 요청 범위에서 수정·재검증합니다. 모든 필수 검사가 현재 코드에서 PASS이면 종료합니다. 관련 파일이 바뀌면 재검증이 필요하고, 이전 실행·원인 분석 이력은 보존됩니다. 같은 실패가 코드 변화 없이 3회 반복되면 진행 불가로 중단합니다. 실행 환경 누락은 성공으로 표시하지 않습니다. 실패 결과 보고만 요청한 작업은 코드를 자동 수정하지 않습니다. 문서의 의미 보존 검사는 기존 원문·수정본 비교를 사용합니다.
-
-종료 심사는 긴 근거를 나누어 읽고 중간 판단과 읽은 범위를 보존합니다. 중간 요약이 출력 한도로 잘리면 모델의 출력·문맥 한도 안에서 출력 예산을 늘려 한 번 재시도합니다. 복구할 수 없거나 인용 근거가 유효하지 않으면 완료 판정을 미확인 또는 대기 상태로 남기며, 성공으로 처리하지 않습니다.
-
-종료 검토 중에는 현재 검토 단계·모델 요청 횟수·근거 읽기 진행률과 모델이 보내는 추론을 표시합니다. `finish_reason: stop`은 개별 모델 응답의 종료이며 전체 작업의 완료를 뜻하지 않습니다. 완료 후보 하나의 종료 심사와 후속 문서 비교는 합쳐서 최대 10분 동안 수행하며, 새 출력이나 후속 요청이 이 시간을 연장하지 않습니다. 제한에 도달하면 미확인 또는 대기 사유와 모델의 마지막 답변을 표시하고, 저장된 검토 체크포인트는 유지합니다.
-
-특정 소스 파일의 변경 금지는 해당 파일의 변경 이력과 시작 시점 내용을 검사하므로, 소스를 보존한 분석 보고서 생성은 허용합니다. 작업 공간 전체의 변경 금지는 별도로 유지됩니다. 명령을 실행하고 결과만 보고하는 요구사항은 PASS 검사 등록 대상이 아니며, 이전 실행에 저장된 해당 등록도 종료를 막지 않습니다. 실제 실패 기록은 보존합니다. 검사 등록 오류에는 잘못된 필드, 요구사항 ID·종류와 등록 가능한 ID를 표시합니다.
-
-요청한 파일만 저장하고 다른 파일을 건드리지 않는 조건은 허용된 경로와 실제 변경 경로를 대조합니다. 산출물 생성과 같은 경로의 변경 금지가 함께 등록되면 작업 전에 범위 교정을 한 번 요청합니다. 실제 사용자 제한은 임의로 삭제하지 않으며, 모순을 해소하지 못하면 완료 조건을 미확인 상태로 남깁니다.
-
-문서 비교는 원문·기존 문서의 수정 전 내용·최종 결과를 구분합니다. 새로 만든 파일을 저장 후 다시 읽거나 수정해도 수정 전 원본으로 등록하지 않습니다. 세션 복원에서도 작업 시작 때 없었던 산출물을 원본으로 취급하지 않으며, 내용이 같은 스냅샷도 원본과 결과의 역할을 구분해 전달합니다.
-
-한 응답에 작업 목록 갱신과 파일 수정이 함께 있으면, 각 파일 수정이 실행된 시점의 작업 ID에 진행 기록을 연결합니다. 앞선 작업의 완료 상태를 갱신한 뒤 수정했는데도 완료된 이전 작업에 다시 진행 보고를 요구하는 반복을 방지합니다.
-
-설명과 분석 보고서는 요청 항목의 존재뿐 아니라 원문 코드·수치 예시·제안 코드·주석 사이의 일치도 종료 심사에서 대조합니다. 코드 원문을 바탕으로 새로 만드는 분석 보고서도 문서 의미 검토 대상입니다. 원문 파일 없이 사용자에게 받은 텍스트만 저장하는 작업은 일반 종료 심사에서 저장 내용과 요청문을 비교합니다. 구체적인 모순은 해당 답변이나 보고서의 수정 사유이며, 문서 작업에 실행 검사를 추가하라는 뜻은 아닙니다.
-
-앞선 대화에 있는 코드나 사실을 설명하는 문장은 새 파일 읽기를 수행했다는 주장으로 취급하지 않습니다. 실제로 읽기·검색·수정을 수행했다고 밝힌 경우에는 해당 작업의 관찰 근거를 검사합니다.
-
-파일 부재나 명령 실패를 보여 주는 증거도 거짓 완료 주장의 판정 근거로 유지합니다. 이런 부정 증거를 인용 형식 오류로 오해해 관계없는 성공 증거로 바꾸도록 반복 요청하지 않습니다.
-
+Agentic은 Codex가 만든 답변·계획·도구 실행을 표시합니다. `Codex 응답 완료`는 턴이 끝났다는 뜻입니다. 수행한 검사와 제한은 답변 및 실제 명령 출력에서 확인하세요. 이전 엔진의 별도 완료 심사와 자동 재작업은 제거했으며 과거 실행의 평가 기록은 계속 읽을 수 있습니다.
 
 - 문서 기준일: `2026-10-17`
 - 관련 문서: [README](./README.md), [PRD](./prd.md)
@@ -117,7 +88,7 @@ http://192.168.50.23:8080/proxy
 
 모델 목록 조회에 쓰는 endpoint 매핑은 Admin `API Paths`의 `Upstream chat`, `Upstream models` 값으로 결정됩니다. Open WebUI를 사용할 때는 이 두 값을 `/api/chat/completions`, `/api/v1/models`로 직접 설정합니다.
 
-모든 upstream chat-completion은 프로세스 전체에서 하나인 FIFO client를 거칩니다. Chat, RAG, Wiki materialize, 분석·압축, Agentic을 합쳐 한 번에 요청 하나만 실행하며, 나머지는 Promise queue에서 순서대로 대기합니다. 모든 completion 요청은 upstream에 `stream: true`로 전송되고 요청마다 새 연결을 사용합니다. client는 `[DONE]` 또는 응답 끝까지 받은 뒤 그 연결을 닫아야만 다음 요청을 시작합니다. 일반 Chat에서 `Stream`을 끈 경우에도 이 내부 규칙은 같고, 사용자에게 반환하는 응답 형식만 JSON입니다.
+Chat, RAG, Wiki materialize, 분석·압축의 upstream chat-completion은 프로세스 전체에서 하나인 FIFO client를 거칩니다. 한 번에 요청 하나만 실행하며, 나머지는 Promise queue에서 순서대로 대기합니다. 이 completion 요청은 upstream에 `stream: true`로 전송되고 요청마다 새 연결을 사용합니다. client는 `[DONE]` 또는 응답 끝까지 받은 뒤 그 연결을 닫아야만 다음 요청을 시작합니다. 일반 Chat에서 `Stream`을 끈 경우에도 이 내부 규칙은 같고, 사용자에게 반환하는 응답 형식만 JSON입니다. Agentic은 Codex app-server가 별도의 Responses 연결을 관리합니다.
 
 Agentic은 모델의 토큰 윈도우와 별도로 upstream 요청 JSON 전체에 **1 MiB(1,048,576바이트)** 상한을 적용합니다. 메시지, 파일 쓰기 인자, reasoning, 도구 정의와 JSON 이스케이프를 포함한 UTF-8 크기를 검사합니다. 작업공간 런타임은 상한 초과 시 전송 전에 기존 이력을 컴팩션하고, 모델 용량을 모르는 경우에도 같은 바이트 검사를 수행합니다. 최신 사용자 지시와 시스템 지시는 보존하며, 원래 대화는 로컬 세션 DB에 남습니다. 압축 후 요청, provider/protocol fallback, LLM 요약 요청도 상한을 넘겨 전송하지 않습니다. nginx의 HTML 응답을 포함한 HTTP 413도 같은 용량 복구 경로로 처리합니다. 필수 입력 자체를 줄일 수 없으면 `upstream_input_too_large_after_history_reset`으로 종료합니다.
 
@@ -469,11 +440,11 @@ Admin의 연결 section에서 다음 값을 설정합니다.
 
 ### Upstream timeout
 
-`upstream.timeoutMs`는 upstream 응답 헤더 또는 다음 스트림 청크를 기다리는 idle timeout입니다. 기본값은 `900000`ms(15분)이며 스트림 데이터가 들어올 때마다 다시 시작합니다. Agentic의 단일 모델 호출에는 `max(30분, idle timeout의 2배)`인 별도 overall timeout이 적용됩니다. 장시간 스트림은 앱이 이 두 한도를 직접 관리하므로 Undici의 기본 5분 body timeout이 먼저 연결을 끊지 않습니다.
+`upstream.timeoutMs`는 upstream 응답 헤더 또는 다음 스트림 청크를 기다리는 idle timeout입니다. 기본값은 `900000`ms(15분)이며 스트림 데이터가 들어올 때마다 다시 시작합니다. Agentic 모델 요청의 시간 제한과 복구는 Codex가 관리합니다. 장시간 스트림은 앱이 이 두 한도를 직접 관리하므로 Undici의 기본 5분 body timeout이 먼저 연결을 끊지 않습니다.
 
 Wiki 생성·작성·검수(v3/v4)의 모델 호출은 별도 설정을 사용합니다. `wiki.compositionFirstResponseTimeoutMs`는 첫 모델 응답 대기 제한(기본 `180000`ms), `wiki.compositionIdleTimeoutMs`는 응답 시작 후 데이터 무수신 제한(기본 `60000`ms), `wiki.compositionOverallTimeoutMs`는 호출 전체 제한(기본 `600000`ms)입니다. HTTP 헤더·빈 역할 이벤트·SSE keepalive는 첫 모델 응답으로 세지 않으며, 본문·추론·도구 호출·완료 이벤트가 오면 스트리밍 단계로 전환합니다. JSON 호환 응답은 JSON 본문 수신부터 스트리밍 제한을 적용합니다. 전체 제한은 다른 제한보다 짧아도 그대로 적용하며 재시도나 수신으로 연장하지 않습니다. 세 값은 1~2147483647의 정수(ms)이며 설정을 저장하면 다음 호출부터 반영됩니다. 앱과 실제 모델 평가 스크립트는 같은 `buildKnowledgeRuntime` 함수와 기본값을 사용합니다. 검수 시간 초과 시 완료한 본문은 보존하고 미검수로 표시합니다.
 
-일반 Chat과 내부 LLM 요청은 첫 응답 이벤트를 받기 전에 연결이 끊기면 새 연결로 최대 두 번 재시도합니다. 원래 요청 내용과 시간 제한을 유지하며 사용자 취소는 재시도 대기 중에도 즉시 적용됩니다. 이미 응답 이벤트를 전달한 요청, 인증·인증서·잘못된 주소 오류는 자동 재전송하지 않습니다. Agentic은 자체 런타임의 재시도 정책을 사용합니다. 복구에 실패하면 `fetch failed (ECONNRESET)`처럼 확인 가능한 연결 오류 코드를 표시하며, 답변 도중 끊긴 스트림은 완료로 표시하지 않습니다.
+일반 Chat과 내부 LLM 요청은 첫 응답 이벤트를 받기 전에 연결이 끊기면 새 연결로 최대 두 번 재시도합니다. 원래 요청 내용과 시간 제한을 유지하며 사용자 취소는 재시도 대기 중에도 즉시 적용됩니다. 이미 응답 이벤트를 전달한 요청, 인증·인증서·잘못된 주소 오류는 자동 재전송하지 않습니다. Agentic은 Codex의 요청 정책을 사용합니다. 복구에 실패하면 `fetch failed (ECONNRESET)`처럼 확인 가능한 연결 오류 코드를 표시하며, 답변 도중 끊긴 스트림은 완료로 표시하지 않습니다.
 
 JSON 응답을 요청한 경우와 다문서 합성 중에도 upstream의 reasoning/content/tool-call 청크 수신은 idle timeout을 갱신합니다. 단일 답변 SSE에서 `finish_reason`을 받으면 뒤따르는 usage 또는 `[DONE]`을 최대 250ms 기다린 뒤 해당 모델 요청의 연결을 정리합니다. 종료 표시와 완전한 도구 인자를 받은 후의 `Invalid EOF state` 등 전송 종료는 완료로 처리하지만, 미완성 프레임·도구 인자, 수신한 서버 오류, 사용자 취소는 성공으로 바꾸지 않습니다. 250ms보다 늦게 도착하는 usage 정보는 수집되지 않을 수 있습니다. `n > 1`인 다중 답변 요청에는 이 조기 종료를 적용하지 않습니다.
 
@@ -507,7 +478,7 @@ Timeout, 사용자 취소, 잘못된 SSE, 연결 오류가 발생하면 현재 �
 
 일반 Chat RAG는 요청의 `doc_top_k` 또는 `docTopKDefault`를 최대 근거 수로 사용합니다. 관련성 필터를 통과한 상위 결과가 모델 입력 한도에 들어가면 모두 포함하며, `rag.upstreamMaxBytes`(예: 33KB)나 고정 문자 예산으로 다시 줄이지 않습니다. 이 바이트 설정은 비-RAG 채팅과 공용 LLM 작업의 기존 제한으로 유지되지만 신규 Wiki 생성·원문 대조에는 적용하지 않습니다.
 
-Admin → AI 연결 → **컨텍스트 윈도우 (토큰)**에서 선택된 모델의 전체 토큰 한도를 설정합니다. 입력과 출력이 공유하는 한도이며, 출력 예약과 추정 오차 여유를 제외한 공간을 입력에 사용합니다. 범위는 0~2,097,152이고 **0은 자동**입니다. 값은 `upstream.modelOverrides[실제 모델 ID].contextWindow`에 저장되어 일반 채팅·RAG·Agentic의 예산 계산에 적용됩니다. 저장 후 새 요청부터 적용되며 앱을 재시작해도 유지됩니다. 모델을 전환하면 해당 모델의 값을 표시하고, 저장 전 여러 모델에서 편집한 값도 보존합니다. 자동으로 되돌리면 수동 용량만 제거하고 다른 모델별 설정은 유지합니다. 이 설정은 서버에 로드된 모델의 실제 용량을 늘리지 않습니다. Agentic이 더 작은 실제 로드 용량을 확인하면 작은 값을 사용합니다.
+Admin → AI 연결 → **컨텍스트 윈도우 (토큰)**에서 선택된 모델의 전체 토큰 한도를 설정합니다. 입력과 출력이 공유하는 한도이며, 출력 예약과 추정 오차 여유를 제외한 공간을 입력에 사용합니다. 범위는 0~2,097,152이고 **0은 자동**입니다. 값은 `upstream.modelOverrides[실제 모델 ID].contextWindow`에 저장되어 일반 채팅·RAG의 예산 계산에 적용됩니다. 저장 후 새 요청부터 적용되며 앱을 재시작해도 유지됩니다. 모델을 전환하면 해당 모델의 값을 표시하고, 저장 전 여러 모델에서 편집한 값도 보존합니다. 자동으로 되돌리면 수동 용량만 제거하고 다른 모델별 설정은 유지합니다. 이 설정은 서버에 로드된 모델의 실제 용량을 늘리지 않습니다. Agentic의 문맥 관리는 Codex에 맡깁니다.
 
 기존 **전체 컨텍스트(chars)** 입력란은 제거했습니다. 예전 문자 예산을 토큰 용량으로 자동 변환하지 않습니다. `rag.contextMaxCharsTotal`은 이전 문자 기반 복구와 설정 파일 호환을 위해 유지되며 수동 모델 한도를 대체하지 않습니다. **근거 컨텍스트**는 문자 기반 근거 압축에 사용하는 별도 설정입니다. 슬라이더와 숫자 직접 입력은 모두 변경 표시와 저장 버튼에 반영됩니다.
 
@@ -752,227 +723,43 @@ npm run benchmark:wiki-search-runtime -- --data-root="<data 경로>" --cases="<W
 
 ## 5. Agentic 사용
 
-Admin → 에이전트 실행 → 모델 호출 방식에서 `Agentic API`를 `Responses`로 선택하면 Agentic의 모델 호출, 내부 완료·문서 검토와 컨텍스트 압축에 Responses API를 사용합니다. 설정 키는 `agentic.apiMode`이며 `chat_completions`(기본값), `responses`를 지원합니다. 일반 Chat·Wiki의 호출 방식은 유지됩니다. AI 연결에 저장된 서버 주소와 Bearer token을 그대로 사용하며 `Responses 경로`(`apiPaths.upstreamResponsesPath`, 기본 `/v1/responses`)는 서버에 맞게 지정합니다. API 선택과 경로는 저장 후 다음 실행·승인 재개부터 적용됩니다.
+### 시작하기
 
-Responses 요청은 `store: false`로 전송하며, 도구 호출의 `call_id`와 암호화된 reasoning 항목을 로컬 세션에 보관해 다음 호출과 재개에 전달합니다. 미완성 응답·스트림 중단에서는 도구를 실행하지 않습니다. 서버와 모델이 Responses의 function calling을 지원해야 하며 Chat Completions로 자동 전환하지 않습니다.
+기존 exe를 실행한 뒤 왼쪽 메뉴의 Agentic을 엽니다. 번들 Codex app-server는 자동으로 시작·종료합니다. OSS 모델 서버는 별도로 연결 가능해야 합니다.
 
-외부 클라이언트용 HTTP API는 제공하지 않습니다. Chat·Agentic·Wiki는 데스크톱 앱에서 사용합니다.
+1. AI 연결에서 서버 주소·인증·모델을 설정합니다. 서버는 Responses API, SSE와 도구 호출을 지원해야 합니다.
+2. Agentic의 workspace 선택 또는 workspace 변경에서 로컬 폴더나 SSH 작업공간을 고릅니다. 로컬 폴더의 `.agentic/workspace.json`과 `.agentic/policy.json`이 없으면 생성합니다.
+3. 새 작업에서 모델을 선택하고 요청을 입력합니다. 첫 실행 뒤에는 같은 thread의 모델을 유지합니다.
+4. 실행 중 답변·추론·도구 활동을 확인하고 필요하면 취소합니다. 추가 권한 요청은 승인 카드에서 결정합니다.
+5. 작업 히스토리에서 이전 대화를 열어 이어서 요청합니다. 새 실행은 저장된 Codex thread를 재개합니다.
 
-### 5.5 Agentic workspace mode
+설정 > 에이전트 실행에는 Codex 상태, Responses 경로, RAG 사용과 승인 대기시간이 있습니다. `agentic.apiMode`는 `responses`로 고정되고 기존 Chat Completions 저장값은 자동 전환됩니다. `apiPaths.upstreamResponsesPath` 기본값은 `/v1/responses`입니다. 일반 Chat·Wiki 호출 방식은 유지됩니다.
 
-Agentic은 Chat 안에서 켜는 모드가 아니라 왼쪽 메뉴의 `Agentic` 화면에서 실행합니다.
+Windows 초기 설정 안내가 나오면 같은 화면에서 Windows 실행 환경 설정을 누릅니다. Windows 관리자 권한 확인 창이 표시될 수 있습니다. 상태 새로고침만으로 설정을 실행하지 않습니다.
 
-Agentic 화면은 왼쪽 작업 상태와 중앙 결과·입력 영역으로 구성합니다. `작업 상태` 버튼으로 패널을 접어 본문을 넓힐 수 있습니다. 상단 `작업` 버튼은 작업 히스토리를 overlay로 엽니다. 중앙의 `요청·계획`, `변경 N`, `결과·대화`, `검증 N`, `실행 기록 N` 탭에서 요청, Git diff, 답변, 검증 근거, 실행 로그를 확인합니다. 완료된 답변은 `결과로 이동`으로 바로 읽을 수 있습니다.
+### 작업 화면
 
-`실행 기록`의 **요청 · 응답 전체**에서 각 모델·도구 호출을 펼치면 전송한 요청과 받은 응답을 읽기 쉬운 형태로 확인할 수 있습니다. 모델 요청은 시스템 지침, 사용자·모델 메시지, 도구 결과를 역할별로 보여 주며, 도구 정의와 요청 설정도 펼쳐 볼 수 있습니다. 응답은 본문, 모델이 제공한 추론, 도구 호출 인자, 토큰 사용량 등을 항목별로 표시합니다. 도구 요청과 결과 역시 명령, 경로, 표준 출력, 오류 출력 등으로 나눠 표시합니다.
+상단 작업 버튼에서 작업 히스토리를 열고, 중앙의 요청·계획, 변경, 결과·대화, 검증, 실행 기록 탭을 사용합니다. 작업 상태 패널은 작업 계획과 진행 상태를 표시하며 접어서 본문을 넓힐 수 있습니다. 좁은 화면에서는 work inspector가 drawer로 표시됩니다.
 
-- 모델 재시도와 fallback 호출은 각각 기록하며, 스트림 오류·취소 시에는 중단 시점까지 받은 내용을 보존합니다.
-- 기록 본문은 로컬 `data/agentic/state.sqlite`의 별도 테이블에 저장합니다. 실행 이벤트 요약이나 모델 문맥 압축으로 본문을 줄이지 않습니다. 인증 헤더는 기록하지 않습니다.
-- 본문은 호출을 펼칠 때 불러옵니다. 기록이 많으면 `다음 기록 더 보기`로 계속 조회할 수 있고, 진행 중 기록은 자동 갱신하거나 `새로고침`으로 다시 조회할 수 있습니다.
-- 적용 전 실행은 기존 `런타임 기록`에서 저장된 내용을 펼쳐 확인합니다. 과거에 저장하지 않았거나 이미 잘린 내용, 도구·공급자가 반환하지 않은 내용은 복원할 수 없습니다.
+대화에는 답변과 승인 카드가 나타납니다. 활동과 실행 기록에는 Codex의 명령·도구 결과·추론이 표시됩니다. 검증 탭은 실제 명령과 종료 코드를 보여 줍니다. 종료 코드 0이 모든 요청을 충족했다는 보장은 아닙니다. 과거 엔진의 평가 내역은 이전 실행에서 계속 볼 수 있습니다.
 
-작업 상태는 진행 단계와 완료·진행 중·대기 작업을 요약합니다. `변경` 탭은 현재 workspace의 파일과 diff를 우선 표시하고, 아래에서 커밋 메시지를 작성합니다. 일괄 stage·push·PR·worktree 작업은 `Git 작업 · worktree 관리`를 펼쳐 사용합니다. 이전 작업을 열어도 Git 영역은 현재 workspace 상태를 보여 줍니다.
+변경 탭은 현재 workspace의 Git 상태와 diff를 보여 줍니다. 과거 실행을 열어도 Git 영역은 현재 파일 상태입니다. 커밋·stage·push·worktree UI와 탐색기·VS Code 열기는 기존대로 사용합니다.
 
-초안, 첨부, 선택 범위와 입력창 스크롤은 앱이 열려 있는 동안 workspace와 작업별로 보존됩니다. `새 작업`을 시작해도 이전 초안은 히스토리의 `작성 중` 또는 `초안 있음` 항목으로 돌아갈 수 있습니다. 실행 중이 아닐 때 이전 작업을 선택하면 그 작업의 초안과 실행 대상으로 함께 전환합니다. 실행 중에는 이전 결과를 참고할 수 있으며, 입력창에 실제 작성 대상을 표시합니다. `작성 중인 작업으로`를 눌러 돌아가거나 실행 종료 후 `이 작업에서 이어서 작성`을 선택하세요. 앱 종료·재시작 후 초안 복원은 지원하지 않습니다.
+입력 초안·첨부·선택 범위는 앱이 열린 동안 작업별로 유지됩니다. 넓게 쓰기와 대화 찾기, 텍스트·이미지 첨부를 사용할 수 있습니다. Codex가 지원하는 이미지 형식과 모델의 이미지 입력 지원이 필요합니다. 생성된 로컬 이미지 파일은 기존 산출물 미리보기에서 확인합니다.
 
-긴 지시는 `넓게 쓰기`로 편집하고 `입력창 줄이기` 또는 Escape로 돌아옵니다. 탭 전환 후에도 선택 범위와 Undo를 유지합니다. 첨부는 한 줄로 표시하며 `자세히`에서 세부 정보를 확인합니다. 실행 접수에 실패하면 이후에 작성한 새 초안이 없는 경우 보낸 지시와 첨부를 복원합니다.
+### 검색과 확장
 
-workspace 이름 옆에는 로컬 workspace의 `탐색기에서 열기`, `VS Code에서 열기`와 공통 `workspace 변경`을 모았습니다. SSH workspace에서는 대신 `SSH · Linux · 연결 상태`, `재연결`, `연결 끊기`, `로그`가 표시됩니다. workspace를 선택하지 않은 상태에서는 열기 동작이 비활성화되고 이유가 안내됩니다. 폭이 1024px보다 좁아지면 work inspector는 run header의 `작업 상태` 버튼으로 여는 drawer가 됩니다. `Escape`로 overlay나 drawer를 닫으면 focus가 원래 버튼으로 돌아갑니다.
+RAG를 켜면 기존 Wiki/MCP 검색 결과의 출처·제목·발췌를 Codex 입력으로 전달합니다. `agentic.rag.enabled`와 요청의 검색 선택을 따릅니다. 발췌 전달은 원문 전체의 완독을 뜻하지 않습니다.
 
-1. `Agentic` 화면으로 이동합니다.
-2. workspace 이름 옆 메뉴의 `workspace 선택` 또는 `workspace 변경`에서 로컬 폴더 또는 `원격에 연결…`을 선택합니다.
-3. 로컬 폴더를 선택하면 해당 폴더 아래 `.agentic/workspace.json`과 `.agentic/policy.json`이 없을 때 자동 생성됩니다.
-4. 로컬 workspace는 같은 메뉴에서 `탐색기에서 열기` 또는 `VS Code에서 열기`로 폴더를 열 수 있습니다.
-5. 상단 `작업`을 눌러 이전 실행을 검색·선택하거나 `새 작업`을 시작합니다.
-6. 첫 실행 전 Agentic 모델을 선택합니다.
-7. 작업 지시 입력창에 요청을 입력하거나 파일을 첨부하고 `실행`을 누릅니다.
-8. `대화`, `변경`, `활동`과 오른쪽 `작업 계획`에서 runtime event, tool activity, TODO evidence, approval 대기, Git 상태를 확인합니다. 전체 Git 상세는 `변경` 탭에서 확인합니다.
+Admin의 MCP 설치·설정·테스트와 Skills 관리 화면은 유지됩니다. 활성 MCP 서버는 Codex에 연결하고 명시적으로 고른 `/skill`은 native skill 입력으로 넘깁니다. 다른 slash 명령은 원래 명령을 전달하며 이전 엔진 전용 workflow 프롬프트는 삽입하지 않습니다.
 
-SSH 원격 workspace를 여는 흐름은 다음과 같습니다.
+### SSH와 저장
 
-1. `원격에 연결…` sheet에서 `%USERPROFILE%\.ssh\config` alias, 앱 저장 profile, 최근 원격 폴더 중 하나를 선택하거나 `user@host`, `user@host:port`, `ssh://user@host:port`를 입력합니다.
-2. 처음 보는 host는 key type과 SHA-256 fingerprint를 확인해 신뢰합니다. 저장된 fingerprint가 달라졌다면 자동으로 덮어쓰지 않으며 명시적인 교체 확인이 필요합니다.
-3. SSH agent/private key를 먼저 사용하고 필요한 경우 key passphrase, password, keyboard-interactive/2FA 입력창에 응답합니다. 이 값은 renderer나 설정 파일에 저장하지 않습니다.
-4. 연결된 서버의 home에서 SFTP 폴더 목록을 탐색하거나 절대경로를 입력하고, 선택한 폴더를 workspace로 엽니다.
-5. Agentic file/search/foreground terminal/Git은 모두 SFTP `realpath`로 확인한 같은 Linux root를 사용합니다. 한 run이 끝나도 SSH 연결은 유지됩니다.
-6. 다른 workspace로 전환하거나 `연결 끊기`를 누르거나 앱을 종료하면 SSH 연결과 `ProxyCommand` helper가 정리됩니다. 저장된 최근 workspace와 실행 history는 남아 있어 다시 연결할 수 있습니다.
+SSH 연결·호스트 키 신뢰 확인·재연결은 기존 화면에서 수행합니다. 원격 Linux 호스트의 PATH에 `codex-cli 0.167.0`이 필요합니다. 앱의 로컬 모델·MCP 설정은 SSH 원격 loopback 포트 전달로 연결합니다. 원격 포트 전달이 허용되지 않으면 오류를 표시하며 로컬에서 대신 실행하지 않습니다.
 
-SSH의 `read_file`·`search_files` 경로와 policy의 `readRoots`는 선택한 원격 workspace 기준 상대 경로 또는 그 안의 Linux 절대 경로를 받습니다. 예를 들어 workspace가 `/root/data/cs`이면 읽기 root `.`·`./`·`/root/data/cs/`는 같은 범위이며, `src/`·`/root/data/cs/src/`는 `src` 아래로 제한합니다. 경로는 연결된 SSH 호스트에서 검사하며 기존 차단 패턴과 workspace 경계도 적용합니다.
+앱 실행 기록은 `data/agentic`, Codex 상태와 세션은 `data/agentic/codex`에 저장합니다. 과거 사용자·답변 문맥은 첫 전환 때 전달하고 이전 시스템·도구 프롬프트는 제외합니다. 과거 승인 재개 데이터로 명령을 다시 실행하지 않습니다.
 
-`search_files`에는 공통 도구 실행 시간 제한을 적용하지 않습니다. SSH 검색의 ripgrep 실행에도 무응답 시간과 총 실행 시간 제한이 없으므로, 첫 결과가 늦게 나오거나 한동안 출력이 없어도 검색을 계속합니다. Agentic의 `중지`로 진행 중인 검색을 취소할 수 있습니다. SSH 연결 수립 제한과 다른 도구의 실행 시간 제한은 각각의 기존 설정을 따릅니다.
-
-원격 작업 완료 화면의 `VS Code에서 열기`는 저장된 SSH 접속 대상과 canonical 원격 폴더를 VS Code의 Remote - SSH로 전달합니다. 앱의 SSH 연결이 끊어진 상태에서도 사용할 수 있습니다. 로컬 PC에 VS Code와 Remote - SSH 확장이 필요하며, VS Code가 별도 SSH 연결을 생성하므로 인증을 다시 요청할 수 있습니다. SSH config 별칭은 그대로 사용하므로 해당 별칭의 포트, `IdentityFile`, `ProxyJump`, `ProxyCommand`를 VS Code에서도 사용할 수 있습니다. 앱 프로필의 사용자명·호스트·포트는 전달하지만 앱의 인증 정보나 전용 private key 설정은 공유하지 않으므로, 필요한 키는 VS Code가 사용하는 SSH config/agent에도 설정해야 합니다.
-
-`ProxyCommand`는 사용자가 선택한 OpenSSH config에서 해석된 값만 transport로 실행합니다. Quick Connect 입력이나 Agentic prompt가 임의의 `ProxyCommand`를 만들 수는 없습니다. 연결 로그에는 단계와 오류 code만 남고 password, passphrase, 2FA, private key 경로, raw config, `ProxyCommand` 원문은 기록하지 않습니다.
-
-SSH v1은 Linux server, foreground command, 기본 file/search/Git 작업에 집중합니다. 연결 단절 뒤 background process reattach, remote artifact preview/cache, remote delegation, remote `execute_code`, Git worktree/PR 생성은 지원하지 않습니다. 이런 도구는 원격 workspace의 모델 tool 목록에서도 제외하거나 명시적으로 unavailable로 반환합니다.
-
-원격 file 도구는 canonical workspace root와 symlink 경계를 검사하지만, 승인된 terminal 명령은 OS sandbox가 아닙니다. `executeMode` approval은 명령 실행 의사를 확인하는 장치이며 SSH 계정 자체의 서버 권한을 축소하지 않으므로, 원격 계정과 서버 권한은 최소 권한으로 구성하세요.
-
-Agentic의 모델 선택은 Chat과 독립적입니다. 새 Agentic 대화에서는 첫 실행 전에 모델을 선택할 수 있고, 첫 실행 이후에는 해당 대화에 모델이 고정됩니다. 다른 모델을 사용하려면 `새 대화`를 시작하세요. 후속 실행과 approval 승인 후 재개도 처음 선택한 모델을 계속 사용합니다. renderer와 main IPC가 저장된 thread model을 함께 검사하므로 불일치는 `agentic_thread_model_mismatch`로 거부됩니다.
-
-Agentic 입력창의 `첨부·모드` 메뉴에서 파일 첨부와 slash command를 선택할 수 있습니다. 첨부 제한과 변환 규칙은 Chat과 같고, text 파일은 작업 prompt에 포함되며 image는 multimodal user content로 전달됩니다. 대화 상단의 `찾기`는 현재 Agentic transcript의 일치 결과를 이동합니다.
-
-Agentic runtime의 예상하지 못한 오류 재시도는 `unexpectedRetryMaxAttempts`로 제한합니다. 기본값은 추가 재시도 3회이며 허용 범위는 0~20회입니다. `unexpectedRetryDelayMs`는 첫 재시도 지연으로 기본 1000ms이고, 이후 최대 30초까지 지수적으로 증가합니다. Context capacity 오류는 이 일반 재시도에 들어가지 않고 deterministic compaction, LLM compaction, minimal history reset을 각각 한 번만 거친 뒤에도 실패하면 종료됩니다.
-
-Agentic workspace 폴더는 실행 기준 cwd입니다. session history, prompt snapshot, memory, approval, process registry는 기본적으로 앱 data의 `data/agentic` 아래에 저장됩니다. Workspace 폴더 안에는 portable identity와 policy만 저장합니다.
-
-코딩 작업에서 기존 코드의 같은 문구가 여러 곳에 있으면 patch는 주변 문맥을 보강하도록 안내합니다. 전체 치환과 Windows 줄바꿈은 원문 기준으로 처리합니다. 파일 분할 쓰기를 켠 경우에도 여러 파일을 함께 읽는 호출은 허용되며, 파일을 쓰는 호출에는 분할 크기와 한 응답당 한 호출 제한이 적용됩니다.
-
-실패한 검사는 코드 수정이나 다른 검사의 성공만으로 해결 처리하지 않습니다. 같은 명령과 작업 폴더에서 다시 성공해야 합니다. 검증만 요청한 작업도 실제 검사 결과를 확인하며, 검증을 실행할 수 없으면 미검증으로 보고합니다. 하위 작업 위임은 `task` 하나에 읽기·수정·검증 절차를 묶고, `tasks`는 서로 독립적인 작업에 사용합니다.
-
-로컬 명령의 취소·timeout은 자식 프로세스 트리 종료를 기다립니다. Windows에서는 `taskkill /T /F`가 끝난 뒤 종료 확인 대기를 시작하므로 시스템 부하에 따라 취소 완료까지 추가 시간이 걸릴 수 있습니다. 백그라운드 시작 중 취소된 경우에도 종료 정리를 마친 뒤 취소 오류를 반환합니다.
-
-```text
-data/agentic/state.sqlite
-data/agentic/memories/USER.md
-data/agentic/memories/MEMORY.md
-data/agentic/memories/workspaces/<workspace-id>/MEMORY.md
-<workspace>/.agentic/workspace.json
-<workspace>/.agentic/policy.json
-```
-
-데스크톱 Agentic 실행은 Electron main process가 소유합니다. `agentic:start-run`은 검증 뒤 `accepted` 상태를 반환하며, 실행 진행은 전용 `agentic:run-event` IPC 채널로 전달됩니다. 실시간 승인 후 `agentic:resume-run`은 기존 실행의 종료와 이력 저장을 기다린 뒤 재개를 접수합니다. 이 대기 중에도 실행을 중지할 수 있습니다. 데스크톱 RAG와 tool 실행 중에는 main process 내부에서 실행합니다. Renderer reload나 window 재생성은 실행을 취소하지 않으며, 실행 중 snapshot의 `lastSequence`와 event sequence로 놓친 진행 상황을 복원합니다.
-
-기본 policy는 쓰기와 명령 실행을 즉시 수행하지 않고 approval 요청으로 남깁니다. `.env`, `.git`, `node_modules`, `dist`, `build`와 workspace 밖 symlink는 기본 차단됩니다.
-
-Approval을 승인하면 `agentic:decide-approval`이 승인 결정과 replay 결과를 저장하고, UI는 `agentic:resume-run`으로 같은 run과 session message 흐름에 tool result를 붙입니다. Resume IPC는 기존 실행이 종료된 뒤 `accepted`를 반환하며, 재개한 실행의 완료를 기다리지 않습니다. 이후 진행과 terminal 결과는 같은 sequenced Agentic IPC event 채널로 전달됩니다. 동일 승인에 대한 중복 재개는 한 번만 시작합니다. 승인 처리 후 재개 접수에 실패하면 **계속하기**로 저장된 처리 결과를 이어서 전달할 수 있으며, 승인한 도구를 다시 실행하지 않습니다. 이 복구 요청은 이력을 다시 불러와도 표시됩니다. 대기 승인이 없는 이전 실행은 새 작업 버튼을 잠그지 않습니다. Background process는 `process` 도구의 `list`, `get`, `logs`, `notifications`, `stdin`, `wait`, `kill`, `close` operation으로 관리합니다.
-
-Admin > Skills의 명시적인 `Install Superpowers` 버튼은 `obra/Superpowers`를 앱 data의 `agentic/skill-packs/superpowers`에 설치하거나 업데이트합니다. 일반 스킬 탐색은 네트워크를 사용하지 않고, 앱 번들·사용자 설치·설치 팩·선택한 프로젝트의 `.agentic/skills`만 읽습니다. 다른 앱의 Codex/Claude 스킬 폴더·플러그인 캐시와 미설치 optional 스킬은 참조하지 않습니다. 팩의 `.codex-plugin/plugin.json`에서는 로컬 `skills` 경로만 읽고 command hook은 실행하지 않습니다. Bootstrap 본문은 자동 주입하지 않습니다.
-
-현재 요청에 맞는 스킬을 최대 8개 추천하고 `skills_list`에서 한국어·영어의 여러 키워드로 추가 검색할 수 있습니다. `skill_view`의 `truncated`가 true이면 `nextOffset`으로 다음 본문을 읽습니다. 기본 Agentic의 추가 도구는 `toolset_select`, 등록된 MCP 도구는 `tool_search`로 불러옵니다. MCP 검색 기본 반환 수는 3개이며 누적 노출은 12개/추정 6,000토큰 이내로 유지합니다. 자원이 없는 서버의 resource/prompt bridge는 노출하지 않습니다. 예산과 사용량 이벤트는 [컨텍스트 정책](docs/agentic-context-policy.md)에 정리했습니다.
-
-스킬은 작업에 필요한 절차·전문 지식·검증 방법을 보완할 때 모델이 선택합니다. 단순 질의와 문구 교정은 직접 처리할 수 있습니다. 주요 개발 스킬에는 사용 조건·추가 가치·생략 조건을 짧게 안내하며, 앱 안내와 설치된 원문은 구분합니다. 사용자·프로젝트의 동명 스킬 설명은 우선합니다. 여러 줄 YAML 설명도 읽으며 잘못된 frontmatter는 검색 결과의 `metadataWarnings`로 확인할 수 있습니다.
-
-선택한 스킬의 첫 본문 페이지에는 참고 파일 목록이 포함됩니다. 필요한 파일만 `skill_view`의 `relativePath`로 읽으며 SSH에서도 이 도구는 앱에 설치된 로컬 스킬을 읽습니다. 실패한 명령·검증이나 진행 중 TODO의 변경은 후보를 갱신할 수 있지만 자동 호출을 유발하지 않습니다. `skill_candidates`, `skill_observation` 이벤트에는 제공한 후보와 문서 해시·조회 범위를 기록합니다. 문서 조회는 절차 이행을 증명하지 않으며, 완료 판정은 실제 작업·검증 결과를 사용합니다.
-
-Agentic 입력창 첫 줄에서 `/`를 입력하면 지원 명령과 현재 workspace에서 사용 가능한 스킬의 팝업이 열립니다. 이어서 이름·설명·한국어 별칭을 입력해 검색하고, `↑`/`↓`로 이동해 `Enter` 또는 `Tab`으로 선택하거나 항목을 클릭합니다. 선택은 입력만 완성하며 바로 실행하지 않습니다. `Esc`로 팝업을 닫고 원래 텍스트를 그대로 작성할 수 있습니다. 일반 텍스트 입력, `Enter` 전송과 `Shift+Enter` 줄바꿈도 계속 사용할 수 있습니다.
-
-스킬을 선택하면 `/skill:systematic-debugging `처럼 입력됩니다. 작업 내용을 이어 작성해 전송하면 해당 스킬의 본문을 이번 요청에 적용합니다. 같은 문법을 직접 입력해도 동일하게 동작합니다. 목록에는 활성화된 앱 번들·사용자 설치·설치 팩·선택한 로컬 프로젝트의 `.agentic/skills`가 포함됩니다. SSH workspace에서는 앱에 설치된 스킬만 표시합니다. 설치되지 않았거나 비활성화된 스킬을 직접 지정하면 본문을 불러올 수 없음을 안내합니다.
-
-Agentic 작업 입력 첫 줄의 slash command는 해당 turn에만 적용됩니다. `/plan`은 plan/writing-plans 계열 skill, `/구현`은 test-driven-development 계열 skill, `/debug`는 systematic-debugging, `/review`는 requesting-code-review, `/delegate`는 subagent-driven-development를 우선 적용합니다. `/design`은 workspace 루트의 `design.md` 또는 `DESIGN.md`를 Project Design Context로 읽고 UI, frontend, renderer, CSS, visual, transcript rendering 관련 작업에만 참고합니다. 일반 요청에도 해당 디자인 키워드가 있으면 같은 컨텍스트를 자동 적용합니다. `/misra`는 설정된 Private Airgap Docs MCP의 `MISRA 룰북`(`/standards/misra`)에 `query_docs`를 실행하도록 MCP route를 제한합니다. 필요한 서버나 library가 없으면 unavailable을 명시하고 다른 근거로 자동 대체하지 않습니다.
-
-`/문서정리`는 원문 전체의 의미와 정보를 담은 Markdown Wiki를 작성하는 전용 명령입니다. 원문을 문자 그대로 옮기거나 같은 길이·문장 순서·PDF 배치를 유지하는 것이 목표가 아닙니다. 문장을 바꾸고 관련 정보를 표·목록으로 재구성할 수 있으며, 사실·관계·조건·예외·수치·예제·표 항목·각주·참조를 빠뜨리거나 새 주장을 추가하면 안 됩니다. 입력창에서 `/문서`를 입력하거나 첨부·모드 메뉴에서 **문서정리**를 선택하고 원문 경로, 작성 언어와 문서 분할 기준을 지정하세요.
-
-```text
-/문서정리 "C:\Users\keinu\Downloads\NIST.SP.800-53r5.txt"의 전체 내용을 담은 한국어 Wiki를 AC-1, AC-2 같은 최상위 통제 식별자별로 작성해. AC-1(1) 같은 하위 항목은 같은 문서에 두고, 표현과 구성을 바꾸더라도 모든 의미를 보존해.
-/문서정리 "C:\Documents\manual.txt"를 각 장별 Wiki로 나누고 한국어로 번역해. 절·표·각주·부록을 생략하지 마.
-/문서정리 계속
-```
-
-전체 원문을 모델에 넣지 않고 기본 약 3,000자 이내의 연속 구간을 처리합니다. 가능한 경우 문단·문장 끝에서 구간을 나누며, 작은 Wiki 페이지 상한 때문에 읽기 문맥까지 같은 크기로 제한하지 않습니다. LLM이 사용자 기준에 맞는 경계를 정하고 각 구간의 전체 내용을 작성합니다. 독립된 LLM 호출로 원문→Wiki의 누락과 Wiki→원문의 근거 없는 추가·왜곡을 각각 검토하고, 문서 계층·제목도 별도로 확인합니다. 한 검토의 판정을 다른 검토의 근거로 전달하지 않습니다. 실패한 구간은 수정 후 재검토하고, 입력 용량·출력 잘림·반복된 분할 오류가 있으면 구간을 줄입니다. 프로그램은 전 원문 구간의 처리 여부와 LLM이 반환한 본문이 Wiki·Markdown에 그대로 저장됐는지를 검사합니다. 원문 처리율은 의미 보존율이 아니며, 길이·해시·문자 일치로 내용 검토를 대체하지 않습니다.
-
-PDF의 여러 열이 하나의 텍스트 줄로 합쳐지는 등 구조 손실이 의심되면 별도 LLM 호출로 원문 구조를 점검합니다. 구조를 확정할 수 없다는 판정이 나오면 해당 범위와 원문 인용을 표시하고 원본 PDF·열·셀 경계를 다시 확인하도록 안내합니다. 이때 추정으로 Wiki를 완성하지 않습니다. 복구한 자료는 별도 텍스트로 지정해 새 작업으로 처리합니다. 구조 점검도 모델 판단이므로 중요한 다단 표는 원본 레이아웃과 대조해야 합니다.
-
-검토 모델에는 원문과 해당 번역을 짝지어 전달하고, 구간 경계에서는 직전에 저장한 번역 끝부분도 참고용으로 제공합니다. 직접 응답 모드를 지원하는 모델은 장시간 추론 없이 번역·대조하며, 해당 옵션을 거부하거나 추론이 필수인 모델은 지원되는 추론 방식으로 처리합니다. 출력 예산은 모델의 실제 컨텍스트·출력 한도 안에서 확보합니다.
-
-내용이 맞아도 요청한 언어를 지키지 않은 결과를 찾기 위해 본문·목록·표 셀·직책의 언어를 별도 LLM 호출로 확인합니다. 사람·기관의 고유명사, 약어, URL, 코드·인용 문자열은 유지할 수 있지만 일반적인 직책 설명을 고유명사로 간주해 미번역 상태로 남기지 않습니다. 검토 기록의 `coverage`, `fidelity`, `language`는 각각 누락·근거/왜곡·언어 판정이며, 프로그램은 이 기록과 저장 일치를 검사합니다.
-
-Wiki에는 작성한 내용만 저장합니다. 원문 파일은 수정하지 않으며 `data/agentic/document-organization/<scope>/<job>/`에 `source.original`(원본 바이트), `mapping.json`(원문 UTF-16 문자 범위와 Wiki 문서·범위·해시·검토 결과), `fragments/`, `markdown/`을 따로 보관합니다. 검토 전 본문은 `candidate.json`에 따로 두며 Wiki에 반영하지 않습니다. 검토 중 중단했다면 재개할 때 이 후보를 원문과 다시 대조합니다. 실행 결과에 보관 위치를 표시합니다. 별도 정보가 없는 반복 표현은 통합할 수 있고, 단순 쪽번호·장식·반복 머리말은 재현하지 않아도 됩니다. 해당 구간 전체가 배치 요소뿐이라면 LLM의 두 방향 검토를 거쳐 `disposition: layout_only`, 제외 이유, `path: null`로 대응표에 기록하며 빈 Wiki를 만들지 않습니다. 의미 있는 기호·주의사항·각주·참조나 해석이 불명확한 실질 내용은 장식으로 취급하지 않습니다.
-
-중간 Wiki는 초안 상태로 저장하고 전 구간 검증이 끝나면 활성화합니다. 취소·오류 후 같은 대화에서 `/문서정리 계속`으로 재개하면 통과·저장한 구간을 다시 번역하지 않고, 응답 잘림으로 줄인 처리 구간 크기도 유지합니다. 원문 사본·번역 조각 손상이나 사용자의 Wiki 수정이 발견되면 덮어쓰지 않고 중단합니다. 분할 기준을 바꾸는 요청은 새 작업으로 만들며 기존 결과를 덮어쓰지 않습니다. 생성 경로는 `wiki/documents/<제목>-<작업ID>/0001-<절제목>.md` 형식입니다. 한 절이 Wiki 페이지 상한을 넘으면 같은 절의 후속 문서로 이어서 저장합니다.
-
-현재 입력은 로컬 UTF-8 또는 BOM이 있는 UTF-16 텍스트 파일 하나입니다. 작업공간 밖 파일은 프롬프트에 명시한 절대 경로만 읽으며, 작업공간 접근 정책 전체를 확장하지 않습니다. SSH·PDF·DOCX는 텍스트로 내보낸 뒤 로컬 작업공간에서 사용하세요. 경로나 분할 기준이 불명확하면 질문합니다. 실제 문서가 길수록 번역·대조 모델 호출과 보관 공간이 추가로 필요합니다.
-
-MCP의 전체 tool/resource/prompt 기능은 Agentic에서 사용하고, 통합 RAG는 허용된 읽기 전용 데이터 검색 결과만 근거로 사용합니다. RAG가 켜져 있으면 Agentic도 새 질문의 첫 모델 요청 전에 Chat과 같은 Wiki·MCP 검색을 수행하며, `rag.docTopKDefault`와 모델 컨텍스트 한도를 적용합니다. 검색 결과는 도구 실행 단계·승인 재개·내부 재시도에서 재사용하고 새 질문에서 갱신합니다. 추가 `rag_retrieve`도 같은 검색을 사용하며 여러 일치 구간을 보존합니다. `/misra`처럼 근거 경로를 제한한 명령은 해당 경로를 유지합니다.
-
-대량 근거 조회 도구 `rag_retrieve_page`는 최대 1,000개 문서를 커서 방식으로 페이지네이션합니다. 최초 호출 예시는 `{"query":"휴가 정책","topK":1000,"pageSize":20}`입니다. 이후 같은 `query`와 응답의 `pagination.nextCursor`를 `cursor`에 넣어 호출하고, `pagination.hasMore=false`이면 종료합니다. 페이지 크기는 기본 20개·최대 50개이며 `topK`는 모든 페이지를 합한 문서 상한입니다. `pagination.totalResults`는 검색으로 확보한 문서 수입니다. 페이지별 본문과 일치 청크는 유지되며, 같은 커서를 재호출하면 같은 순서의 결과를 반환합니다. 커서는 해당 실행 내 최근 3개 검색에서 15분 동안 유효하며 만료·실행 재시작 시 `cursor` 없이 다시 검색합니다. `partial=true`이면 시간 초과나 검색 소스 경고를 `warnings`/`ragTrace`에서 확인합니다. 일반 Chat의 자동 RAG 문서 수와 기존 MCP 검색 한도는 바뀌지 않습니다.
-
-Admin > MCP에서 `Install manifest`, `Import MCP ZIP`, `Add stdio server` 중 하나로 서버를 등록합니다. 서버별 `Chat RAG: On/Off`는 Chat·Agentic·Knowledge의 통합 RAG 검색 포함 여부를 바꾸며, `Off`여도 Agentic의 개별 MCP 도구와 서버 프로세스는 계속 사용할 수 있습니다. 기존 서버는 `ragSearchEnabled`가 없으면 `On`으로 처리됩니다. 등록 후 앱은 `agentic.mcp.servers[]` 설정을 자동으로 갱신하고 즉시 discovery test를 실행합니다. v1은 tools/list, tools/call, resources/list, resources/templates/list, resources/read, prompts/list, prompts/get을 지원하지만 transport는 stdio만 지원합니다. `dist/private-agent-airgap-mcp-0.5.24.zip`은 `Import MCP ZIP`으로 설치하며, Python 표준 라이브러리와 bundled ripgrep으로 seed 문서를 조회하는 MCP 서버로 실행됩니다.
-
-앱은 MCP stdio 서버를 별도 utility process에서 장기 실행합니다. 앱 시작은 서버 warmup 완료를 기다리지 않으며, 활성 서버의 background discovery와 Private Airgap Docs package router compile을 시작합니다. 이 warmup은 검색 범위 metadata를 준비할 뿐 모든 Markdown 본문을 미리 읽지 않습니다. 진행 중 첫 요청이 오면 같은 시작 작업에 합류합니다. 준비된 연결은 Chat RAG, Agentic, 승인 replay, Admin 사이에서 공유되므로 두 번째 이후 요청은 일반적으로 프로세스 시작과 discovery 시간을 다시 내지 않습니다. Chat RAG에서는 MCP 조회와 Wiki 검색을 겹쳐 실행하므로 전체 retrieval 시간은 두 검색의 합보다 느린 branch에 가깝습니다. 요청 취소나 화면 작업 종료는 해당 scope만 닫고, 앱 종료·서버 비활성화·설정 변경·Admin reload만 실제 서버 전송을 닫습니다.
-
-일반 Chat은 새 Private Airgap Docs에서 질문당 빠른 `search_docs` 한 번을 우선 사용합니다. 패키지가 이 tool을 제공하지 않으면 기존 `list_libraries`/`query_docs` 방식으로 fallback하므로 legacy package도 계속 동작합니다. Private Docs에는 앱이 소유하는 공통 1900ms 검색 예산과 새 패키지가 소유하는 1700ms 내부 deadline이 적용됩니다. 패키지의 `partial=true`는 deadline 안에 수집된 bounded evidence가 불완전할 수 있지만 여전히 사용 가능하다는 뜻이므로, 반환된 근거는 citation budget을 통과하면 답변에 포함될 수 있습니다.
-
-Legacy Private Docs가 1900ms guard에 걸리면 앱은 100ms 뒤 그 서버에만 recovery probe를 보냅니다. probe에도 응답하지 않을 때만 해당 MCP 연결 하나를 교체하고, 건강한 다른 MCP 서버와 Wiki 검색은 유지합니다. Trace의 `recovery_scheduled=true`는 이 legacy recovery probe가 예약됐다는 뜻이지 즉시 모든 MCP를 재시작했다는 뜻이 아닙니다.
-
-Admin > MCP 상태의 `warm/cold`, discovery ms, call ms, restart 횟수로 병목을 구분합니다. Chat RAG 상세 정보의 `MCP cold`는 프로세스 시작/discovery가 포함된 경우이고 `MCP warm`은 연결 재사용, `MCP timeout`은 요청 상한 초과입니다. Airgap trace의 `route_ms`, `ripgrep_ms`, `hydrate_ms`, `rank_ms`는 각각 범위 routing, ripgrep 후보 수집, Markdown 본문 적재, 최종 ranking 시간입니다. JSON 상세에서는 `airgap.timing_ms.route`, `ripgrep`, `hydrate`, `rank`로 표시됩니다. `selected`의 공개 library/scope ID는 실제로 검색한 범위이고, `candidate_count`는 찾은 후보 문서 수, `documents_read`는 hydrate 단계에서 실제로 읽은 문서 수입니다. MCP가 실패해도 일반 Chat은 Wiki-only 검색을 계속합니다. 설정의 env/args 및 stderr에 포함될 수 있는 비밀값은 상태와 trace에서 redaction됩니다.
-
-DuckDuckGo 웹 검색이 필요하면 Windows x64용 GitHub Release asset인 `PersonalArchive-0.6.20-duckduckgo-mcp-win-x64.zip`을 내려받고 **Admin > MCP > Import MCP ZIP**에서 선택하세요. ZIP에는 CPython 3.13.14와 모든 Python 의존성이 들어 있으므로 별도 계정, 로그인, API 키, 시스템 Python, pip, uv, Node.js가 필요하지 않습니다. 등록 후 Agentic에서 `search`로 DuckDuckGo를 검색하고 `fetch_content`로 공개 HTTP(S) 페이지의 본문을 가져올 수 있습니다. 두 도구는 읽기 전용이며 private·loopback·link-local·cloud metadata 주소를 차단합니다. 일반 HTTP 요청이 거부되면 번들된 `curl_cffi` fallback을 사용할 수 있습니다. 이 ZIP을 가져오는 것만으로 일반 Chat RAG 설정이나 동작이 바뀌지는 않습니다.
-
-패키지 재빌드와 실제 ZIP 설치·검색·공개 페이지 가져오기·내부 주소 차단 검증은 각각 아래 명령으로 실행합니다.
-
-```powershell
-npm run build:mcp:duckduckgo
-npm run smoke:mcp:duckduckgo
-```
-
-인터넷에서 찾은 MCP 실행 예시가 아래처럼 command/args만 있다면 그대로 `Install manifest`에 붙여넣을 수 있습니다.
-
-```json
-{
-  "chrome-devtools": {
-    "command": "npx",
-    "args": ["-y", "chrome-devtools-mcp@latest"]
-  }
-}
-```
-
-전체 설정을 직접 다뤄야 할 때는 MCP detail의 `Advanced JSON`을 열어 확인합니다.
-
-```json
-{
-  "enabled": true,
-  "discoveryTimeoutMs": 5000,
-  "callTimeoutMs": 300000,
-  "servers": [
-    {
-      "id": "local_docs",
-      "enabled": true,
-      "type": "stdio",
-      "command": "node",
-      "args": ["tools/mcp-server.js"],
-      "discoveryTimeoutMs": 15000,
-      "autoApproveReadOnly": true,
-      "ragSearchEnabled": true
-    }
-  ]
-}
-```
-
-느리게 시작하는 서버는 `servers[].discoveryTimeoutMs`로 해당 서버만 1,000~60,000ms 범위에서 discovery 제한을 늘릴 수 있습니다. ZIP의 `mcp-package.json`에도 같은 필드를 사용할 수 있습니다.
-
-MCP tool은 `mcp__<serverId>__<toolName>` 형태로 Agentic tool schema에 등록됩니다. Resource와 prompt는 `mcp_list_resources`, `mcp_read_resource`, `mcp_list_prompts`, `mcp_get_prompt` bridge tool로 읽습니다. Mutating 또는 read-only 여부가 불확실한 MCP tool은 approval 요청으로 남고, 승인 후 replay 결과가 기존 tool result처럼 session에 이어집니다. MCP 설정에는 token 값을 직접 넣지 말고 필요한 경우 `envFromHost`로 환경 변수 이름만 전달하세요.
-
-Agentic 출력은 step별로 읽습니다.
-
-- `[step N]` header는 해당 판단/실행 단계가 시작되었음을 먼저 보여줍니다.
-- `Reasoning - step N`은 모델의 `reasoning_delta`만 모은 블록입니다. 일반 답변과 섞이지 않으며 Markdown으로 렌더링됩니다.
-- `Output - step N`은 사용자에게 보일 모델 답변 또는 다음 로그 설명입니다.
-- `Command`는 모델이 선택한 tool call입니다. 기본적으로 접혀 있으며 펼치면 tool 이름, call id, 입력을 볼 수 있습니다.
-- `Result`는 tool 실행 로그와 반환값입니다. 기본적으로 접혀 있으며 필요한 경우만 펼쳐 디버깅합니다.
-- `Recovery`는 `empty_response`, `invalid_tool`, `artifact_incomplete` 같은 복구 시도를 표시합니다. `artifact_incomplete`는 파일 산출물이 필요한데 write/patch와 read-back 검증 없이 모델이 최종 답변하려 할 때 다음 step으로 되돌리는 신호입니다.
-- `Error`는 복구 한도 초과, provider 오류, stream 중단 같은 최종 실패를 표시합니다.
-
-Step의 오류 묶음을 펼치면 각 실패와 재시도에 대해 오류 원문, 중첩 `cause`와 호출 스택, 예외의 파일·행·열, 현재 함수와 호출한 함수, 직전에 완료한 모델/도구 작업, 오류가 전달된 함수 목록, 최근 실행 이력을 확인할 수 있습니다. 도구 이름·호출 ID·명령·작업 경로·종료 코드와 실행/세션/모델 식별 정보도 함께 기록됩니다. 병렬 도구는 호출 ID별 입력과 동시 요청 목록을 구분합니다. 예외를 던지지 않고 실패 결과를 반환한 도구는 실제 예외 발생 위치 대신 실패를 관측한 함수와 스택을 명시합니다. 스택의 행·열은 실행 중인 JavaScript 파일 기준입니다.
-
-도구 호출은 실행 전에 이름과 JSON 스키마(필수 필드, 타입, 허용 값, 추가 필드)를 검사합니다. 명시적인 `null`·문자열·배열을 빈 인자 객체로 바꾸지 않습니다. 한 모델 응답에 유효한 호출과 잘못된 호출이 섞여 있으면 해당 응답 전체를 실행하지 않고, 검증 오류를 모델에 돌려주어 기존 복구 한도 내에서 수정하도록 합니다. 이는 잘못된 호출의 **실행을 차단**하는 기능이며, 모델이 처음부터 올바른 토큰만 생성하도록 보장하는 추론 서버의 제약 디코딩과는 구분됩니다.
-
-도구 결과 요약과 오류/복구 상세에는 다음 분류, 판단 확실성, 실행 여부, 근거 및 확인할 항목을 표시합니다.
-
-| 분류 | 판단 근거 |
-| --- | --- |
-| 모델 호출 형식 오류 | 이름·인자가 호출 규격과 불일치. 실행 전 차단됨 |
-| 도구 설정 오류 | 앱에 등록된 스키마나 실행 함수가 잘못됨 |
-| OS·환경 오류 | `ENOENT`, `EACCES` 등 구조화된 OS/연결 오류 코드 |
-| 명령·구문 오류 의심 | 실패 종료와 stderr의 셸·CLI·언어 구문 오류 표식. 모델 명령인지 실행 파일 내부 오류인지는 미확정 |
-| 실행 후 실패 | 실패 종료 코드, `ok: false`, MCP의 `isError: true` |
-| 반환 결과 검증 실패 | 반환값 누락 또는 성공 표시와 실패 종료 코드 등의 모순 |
-| 실행 정책 차단 / 시간 초과 / 취소 / 원인 미확정 | 정책 오류, 시간 제한, 취소 신호 또는 부족한 근거 |
-
-`ENOENT`만으로 모델이 경로를 잘못 썼는지 설치가 누락됐는지 단정하지 않습니다. 빈 검색 결과나 정상 종료의 stderr만으로 실패 판정을 내리지 않습니다. 종료 코드 0은 작업 의도까지 충족했다는 보장이 아니며, 결과의 의미적 정확성은 실제 파일·테스트·작업별 검증으로 확인해야 합니다. 실행 후 실패·시간 초과는 이미 변경이 발생했을 수 있어, 분류 기능 자체가 변경 도구를 자동 재실행하지 않습니다. 분류와 검증 상세는 큰 출력의 별도 저장 및 실행 기록 재열기 이후에도 보존됩니다.
-
-모델 통신 오류에는 요청 주소, 응답 상태·전송/압축 헤더·서버 요청 ID, 시간 제한·경과 시간·마지막 수신 시각, 수신 바이트/청크/SSE 수, `finish_reason`/`[DONE]` 수신 여부와 도구 인자의 완성 여부를 추가합니다. `모델 HTTP/스트리밍 진단`의 `responseAssembly`에는 오류 직전까지 조립한 `content`, `reasoningContent`, 도구별 `argumentsText`(파일 생성 내용 포함), 미처리 `unparsedBuffer`, JSON 응답의 `rawJson`, 마지막으로 해석을 시도한 `lastSseEvent`와 각 원문 길이를 기록합니다. `Invalid EOF state`의 연결 종료 주체처럼 클라이언트에서 확정할 수 없는 원인은 단정하지 않고 확인할 항목을 표시합니다. 진단은 실행 기록에 저장되어 다시 열어도 유지됩니다. 인증 정보는 마스킹하고 모델 요청 입력은 복사하지 않으며, 긴 응답/출력/스택은 크기 제한에 따라 앞뒤를 보존하고 생략량을 표시합니다. 이 정보는 변경 적용 후 발생하는 오류부터 수집되며 과거에 저장하지 않은 정보는 복원할 수 없습니다.
-
-Agentic output 영역이 맨 아래에 붙어 있는 상태라면 새 segment가 들어올 때 자동으로 bottom sticky scroll이 유지됩니다. 사용자가 중간 로그를 직접 보고 있으면 강제로 스크롤을 끌어내리지 않습니다.
-
-승인 요청은 `대화` 안의 구조화된 승인 카드로 표시됩니다. 카드에서 목적, 명령/입력, 영향 범위, 위험 수준, 승인 필요 이유를 확인한 뒤 승인하거나 거절합니다. 버튼이 보이지 않는데 `approval_required`가 stream에 있다면 `tool_result.output.approvalId`로 pending approval row를 합성해야 하는 상태입니다. Admin에서 `Always allow approvals`를 켠 뒤 새로 시작한 run은 file/terminal/process approval gate를 즉시 통과하지만, 이미 만들어진 pending approval이나 과거 기록은 소급 변경하지 않습니다.
-
-디버깅할 때는 세 곳을 함께 확인합니다.
-
-- app log의 `agentic_event` stream payload
-- `data/agentic/state.sqlite`의 `runs.events_json`과 `runs.final_text`
-- renderer DOM의 `data-agentic-segment-kind="reasoning"`, `"assistant_text"`, `"command"`, `"tool_result"`, `"approval"`, `"error"`
+첫 전환 배포는 전체 설치본/Windows zip으로 설치하세요. `app.asar`만 교체하면 새 실행 파일이 누락될 수 있습니다. 자세한 경계와 검증은 [Codex 실행 엔진](docs/agentic-codex-runtime.md)을 참고하세요.
 
 ## 6. 데이터와 파일
 
@@ -1093,17 +880,9 @@ Agentic:
 npm run smoke:agentic-rendering
 npm run smoke:agentic-workspace-ui
 npm run smoke:agentic-session-db
-npm run smoke:agentic-runtime-loop
-npm run smoke:agentic-file-tools
-npm run smoke:agentic-recovery-repeat
 npm run smoke:agentic-loop
 npm run smoke:agentic-rag
-npm run smoke:agentic-tool-validation
-npm run smoke:agentic-long-form
 npm run smoke:agentic-cancel
-npm run smoke:agentic-openai-json-fallback
-npm run smoke:agentic-openai-native-then-fallback
-npm run smoke:agentic-always-streaming
 npm run smoke:agentic-slash-commands
 npm run smoke:agentic-mcp-management
 npm run smoke:mcp-process-manager
@@ -1249,16 +1028,6 @@ Workspace RAG는 저장된 Wiki를 근거로 사용합니다. 새 Wiki 편집기
 
 로컬 Agentic의 언어 버전·검사 범위·검색 부분 결과 처리 기준: [docs/agentic-local-verification.md](docs/agentic-local-verification.md).
 
-## Agentic RAG 원문 읽기와 보고서 검증
+## Agentic RAG 검증
 
-검색은 관련 발췌를 찾는 단계입니다. `rag_retrieve`/`rag_retrieve_page`의 결과가 문서 전문이나 저장소 전체를 뜻하지는 않습니다. 전체 자료 조사 요청에는 다음 도구를 사용합니다.
-
-- `wiki_list_docs`: 승인된 로컬 Wiki 문서를 경로순으로 열거합니다. `pathPrefix`(기본 `wiki/`)와 `limit`(기본 25, 최대 50)을 지정하고 `pagination.nextAfterPath`를 다음 `afterPath`로 넘깁니다. 검색의 1,000건 상한은 적용하지 않습니다. 실시간 목록이므로 조사 중 문서가 추가·변경되면 목록을 다시 확인해야 합니다.
-- `wiki_get_doc`: Markdown 표·줄바꿈·공백을 보존한 원문 페이지를 반환합니다. `path`로 시작하고 `pagination.nextOffset`과 첫 응답의 `contentHash`를 다음 요청에 전달합니다. 기본 8,000자, 최대 12,000자이며 위치는 UTF-16 문자 단위, 끝 위치는 제외입니다. 이모지의 두 코드 단위를 분리하지 않기 위해 경계에서 1자가 추가될 수 있습니다. `hasMore=false`까지 읽어야 문서 끝에 도달합니다. `coverage.complete`는 중간 누락 없이 전부 전달된 경우에만 참이며 끝부분만 읽으면 거짓입니다. 문서 내용 변경 시 이어 읽기를 거부하므로 offset 0부터 다시 시작합니다.
-- `rag_check_evidence`: 필요한 문서 `paths`와 인용 `citations`를 현재 승인된 원문에 대조합니다. 인용에는 `path`, 읽기 결과의 `contentHash`, 정확한 `quote`를 넣습니다. 반복되는 인용문은 발생 횟수(`occurrenceCount`)와 처음 5개 후보 위치(`matchingOffsets`)를 반환하므로 필요한 `startOffset`을 지정해 재검증합니다. 읽지 않은 구간, 오래된 해시, 원문과 다른 인용은 검증 실패입니다. 한 번에 문서·인용 각각 최대 50개를 검사할 수 있습니다.
-
-읽기 이력은 현재 도구 실행 인스턴스에 한정됩니다. 새 실행에서 검증하려면 다시 읽어야 합니다. 전체 읽기는 모델에 원문이 전달되었다는 뜻이며 모델의 이해·기억·보고서 완전성을 보증하지 않습니다. 인용 검증도 문자열 일치와 읽은 범위만 판정하므로 해석·계산·단위·정정·예외는 별도로 확인해야 합니다. 실제 보고서에는 출처 경로와 줄/문자 범위, 확인하지 못한 범위를 적습니다.
-
-전체 문서를 읽는 요청은 일반 도구 루프에서 처리합니다. 별도 장문 계획 모드는 검색 발췌로 섹션을 작성하며 중복 출처 제거, 줄바꿈 보존, 절단·부분 검색 표시를 적용합니다. 이 모드는 전체 정독을 주장하지 않습니다. MCP 원문은 해당 서버가 제공하는 읽기 도구로 확인해야 하며 위 세 도구는 승인된 로컬 Wiki를 대상으로 합니다. 임포트 과정에서 추출되지 않은 PDF/이미지 원문을 이 도구가 복원하지는 않습니다.
-
-검증 명령: `npm.cmd run smoke:agentic-rag-suite`. 실제 모델 평가는 앱 설정 폴더를 `AGENTIC_EVAL_CONFIG_ROOT`, 결과 폴더를 `AGENTIC_EVAL_OUTPUT`으로 지정한 뒤 `npm.cmd run eval:agentic-rag`를 실행합니다. 실제 모델을 호출하며 임시 Wiki 자료만 사용하고 저장된 연결·인증 설정은 변경하지 않습니다. 원문, 생성 보고서, 수치·인용·완독·모델 전달 원문 대조 결과를 결과 폴더에 저장합니다.
+`npm.cmd run smoke:agentic-rag`는 검색 결과가 실제 Codex를 거쳐 모델 요청에 전달되는지 확인합니다. 공용 검색 회귀는 `npm.cmd run smoke:agentic-rag-suite`로 검사합니다. 실제 모델의 이해·생성 품질은 별도 평가 대상입니다.

@@ -47,7 +47,6 @@ const {
 const { saveSshWorkspacePolicy, pinSshWorkspace } = require('./agentic/ssh/sshWorkspaceRegistry');
 const { createSshConnectionController, targetPublicProjection: targetPublicSshTarget } = require('./agentic/ssh/sshConnectionController');
 const { vscodeRemoteUri } = require('./agentic/ssh/vscodeRemoteUri');
-const { loadProjectContextFromBackend } = require('./agentic/projectContext');
 const {
   getSshGitStatus,
   getSshGitDiff,
@@ -60,17 +59,11 @@ const {
   publicAgenticImageArtifact,
   agenticImageArtifactDataUrl
 } = require('./agentic/imageArtifacts');
-const {
-  listPendingApprovals,
-  listApprovedApprovals,
-  decideApproval,
-  getApproval
-} = require('./agentic/approvalStore');
-const { approvalWasResumed, approvalNeedsContinuation } = require('./agentic/approvalContinuation');
 const { createAgenticSessionStore } = require('./agentic/sessionStore');
 const { createAgenticRunService } = require('./agentic/agenticRunService');
+const { listCodexApprovals, getCodexApproval, decideCodexApproval } = require('./agentic/codexApprovals');
+const { shutdownCodexRuns } = require('./agentic/codexRunService');
 const { createDesktopRunCoordinator } = require('./agentic/desktopRunCoordinator');
-const { getAgenticRun, listAgenticSessionMessages } = require('./agentic/sessionDb');
 const {
   saveWorkspaceAgenticRun,
   listWorkspaceAgenticRuns,
@@ -114,7 +107,7 @@ const {
   processNotifications,
   killProcess
 } = require('./agentic/tools/processRegistry');
-const { resolvePython } = require('./agentic/tools/codeExecutionTool');
+const { resolveCodexExecutable } = require('./agentic/codexProcess');
 const {
   installMcpManifestPackage,
   installMcpZipPackage,
@@ -458,81 +451,6 @@ function buildAgenticConversationMessages(dataRoot, threadId, prompt, options: a
   return messages.slice(-maxMessages);
 }
 
-function normalizeStoredAgenticMessageForResume(message: any = {}) {
-  const role = String(message.role || '').trim();
-  if (!['system', 'user', 'assistant', 'tool'].includes(role)) return null;
-  const out: any = {
-    role,
-    content: typeof message.content === 'string' ? message.content : ''
-  };
-  if (message.name) out.name = String(message.name || '').trim();
-  if (message.tool_call_id) out.tool_call_id = String(message.tool_call_id || '').trim();
-  if (Array.isArray(message.tool_calls)) out.tool_calls = message.tool_calls;
-  if (Array.isArray(message.responsesItems)) out.responsesItems = message.responsesItems;
-  return out;
-}
-
-function buildAgenticResumeMessages(dataRoot, approval) {
-  const sessionId = String(approval?.sessionId || approval?.session_id || '').trim();
-  const rows = sessionId ? listAgenticSessionMessages(dataRoot, sessionId, 1000) : [];
-  const messages = rows.map(normalizeStoredAgenticMessageForResume).filter(Boolean);
-  const replayResult = approval?.replayResult || approval?.decision?.execution || {};
-  const toolCallId = String(approval?.toolCallId || approval?.request?.toolCallId || '').trim();
-  const toolName = String(approval?.toolName || approval?.operation || '').trim();
-  if (toolCallId) {
-    messages.push({
-      role: 'tool',
-      tool_call_id: toolCallId,
-      name: toolName,
-      content: JSON.stringify({
-        ok: Boolean(replayResult?.ok === true),
-        result: replayResult
-      })
-    });
-  } else {
-    messages.push({
-      role: 'user',
-      content: [
-        'Approval replay completed. Continue the current agentic task using this tool result.',
-        '',
-        JSON.stringify({
-          approval_id: approval?.id || '',
-          operation: approval?.operation || '',
-          replay_result: replayResult
-        })
-      ].join('\n')
-    });
-  }
-  return messages;
-}
-
-function buildAgenticApprovalResumeMetadata(approval) {
-  const replayResult = approval?.replayResult || approval?.decision?.execution || {};
-  return {
-    approval_id: approval?.id || '',
-    approvalId: approval?.id || '',
-    previous_run_id: approval?.runId || '',
-    previousRunId: approval?.runId || '',
-    previous_session_id: approval?.sessionId || '',
-    previousSessionId: approval?.sessionId || '',
-    operation: approval?.operation || '',
-    tool_call_id: approval?.toolCallId || '',
-    toolCallId: approval?.toolCallId || '',
-    tool_name: approval?.toolName || approval?.operation || '',
-    toolName: approval?.toolName || approval?.operation || '',
-    arguments: approval?.arguments || approval?.request?.arguments || {},
-    replay_result: replayResult,
-    replayResult
-  };
-}
-
-function buildAgenticApprovalResumePlaceholderMessages() {
-  return [{
-    role: 'user',
-    content: 'Continue the current agentic session after approval replay.'
-  }];
-}
-
 function workspaceAgenticThreadModel(workspaceRoot, threadId) {
   const normalizedWorkspaceRoot = String(workspaceRoot || '').trim();
   const normalizedThreadId = String(threadId || '').trim();
@@ -562,33 +480,6 @@ function resolveAgenticThreadModel(options: any = {}) {
   const model = lockedModel || requestedModel || String(options.fallbackModel || '').trim();
   if (!model) throw new Error('model_required');
   return model;
-}
-
-function resolveAgenticApprovalRunContext(dataRoot, workspace, approval, requestedThreadId = '') {
-  const previousRun = approval.runId
-    ? getAgenticRun(dataRoot, approval.runId, { includeEvents: true })
-    : null;
-  const previousWorkspaceRun = approval.runId
-    ? getWorkspaceAgenticRun(agenticWorkspaceStorageRoot(dataRoot, workspace), approval.runId)
-    : null;
-  const sessionThreadId = String(previousRun?.thread_id || previousRun?.threadId || '').trim();
-  const workspaceThreadId = String(previousWorkspaceRun?.threadId || previousWorkspaceRun?.thread_id || '').trim();
-  if (sessionThreadId && workspaceThreadId && sessionThreadId !== workspaceThreadId) {
-    throw new Error('agentic_approval_thread_mismatch');
-  }
-  const authoritativeThreadId = sessionThreadId || workspaceThreadId;
-  const suppliedThreadId = String(requestedThreadId || '').trim();
-  if (authoritativeThreadId && suppliedThreadId && authoritativeThreadId !== suppliedThreadId) {
-    throw new Error('agentic_approval_thread_mismatch');
-  }
-  const threadId = authoritativeThreadId || suppliedThreadId;
-  if (!threadId) throw new Error('agentic_approval_thread_required');
-  return {
-    previousRun,
-    previousWorkspaceRun,
-    threadId,
-    previousModel: String(previousRun?.model || previousWorkspaceRun?.model || '').trim()
-  };
 }
 
 function decodeRagTraceHeader(value) {
@@ -907,7 +798,7 @@ function registerIpc({
     const appliedConfig = getAppliedConfig();
     const upstreamMaxBytes = Number(appliedConfig?.rag?.upstreamMaxBytes || 0) || undefined;
     return {
-      apiMode: appliedConfig?.agentic?.apiMode || 'chat_completions',
+      apiMode: appliedConfig?.agentic?.apiMode || 'responses',
       baseUrl: String(appliedConfig?.upstream?.baseUrl || '').trim(),
       fileWriteChunkingEnabled: appliedConfig?.upstream?.fileWriteChunkingEnabled === true,
       fileWriteChunkMaxChars: appliedConfig?.upstream?.fileWriteChunkMaxChars ?? 4000,
@@ -1077,142 +968,9 @@ function registerIpc({
   async function prepareWorkspaceExecution(workspace, signal?: AbortSignal) {
     if (workspace.kind !== 'ssh') return { workspaceBackend: null, projectContext: null };
     const workspaceBackend = await sshConnections.createWorkspaceBackend(workspace, signal);
-    const projectContext = await loadProjectContextFromBackend(workspaceBackend);
-    return { workspaceBackend, projectContext };
+    return { workspaceBackend, projectContext: null };
   }
 
-  const approvalContinuations = new Map();
-
-  async function startDesktopApprovalContinuation(payload: any = {}, approval: any = {}) {
-    const key = String(approval.runId || approval.id || '');
-    const previous = approvalContinuations.get(key);
-    if (previous?.approvalId === approval.id) return await previous.promise;
-    const entry = {
-      approvalId: approval.id,
-      promise: Promise.resolve(previous?.promise).catch(() => {}).then(() => (
-        continueDesktopApprovedRun(payload, approval)
-      ))
-    };
-    approvalContinuations.set(key, entry);
-    try {
-      return await entry.promise;
-    } finally {
-      if (approvalContinuations.get(key) === entry) approvalContinuations.delete(key);
-    }
-  }
-
-  async function continueDesktopApprovedRun(payload: any = {}, approval: any = {}) {
-    const p = asObject(payload);
-    const requestedRunId = asString(p, 'runId', '', 160).trim() || String(approval.runId || '').trim();
-    if (approval.runId && requestedRunId !== approval.runId) throw new Error('agentic_approval_run_mismatch');
-    const active = desktopAgenticRuns.getSnapshot(requestedRunId);
-    if (active) {
-      if (approvalWasResumed(active, approval)) return { ...active, accepted: true, alreadyResumed: true };
-      const ownsApproval = active.events.some((event) => (
-        event.type === 'tool_result' &&
-        String(event.output?.approvalId || event.output?.approval_id || '') === approval.id
-      ));
-      if (!ownsApproval) throw new Error('agentic_run_already_active');
-      // A live approval can be decided while the previous turn is still producing
-      // its approval summary. Read history only after its terminal event is saved.
-      const settled = await desktopAgenticRuns.waitForRun(requestedRunId);
-      if (settled?.status === 'cancelled') throw new Error('agentic_run_cancelled');
-    }
-    if (ipcShuttingDown) throw new Error('agentic_shutdown_in_progress');
-    const workspaceId = String(approval.workspaceId || '').trim();
-    const workspace = workspaceId ? getAgenticWorkspace(dataRoot, workspaceId) : null;
-    if (!workspace) throw new Error('workspace_unknown');
-    const appliedConfig = getAppliedConfig();
-    const approvalContext = resolveAgenticApprovalRunContext(
-      dataRoot,
-      workspace,
-      approval,
-      asString(p, 'threadId', '', 256)
-    );
-    const previousRun = approvalContext.previousRun;
-    const previousWorkspaceRun = approvalContext.previousWorkspaceRun;
-    if (approvalWasResumed(previousWorkspaceRun, approval)) {
-      return { ...previousWorkspaceRun, accepted: true, alreadyResumed: true };
-    }
-    const threadId = approvalContext.threadId;
-    const model = resolveAgenticThreadModel({
-      workspaceRoot: agenticWorkspaceStorageRoot(dataRoot, workspace),
-      threadId,
-      requestedModel: asString(p, 'model', '', 256),
-      previousModel: approvalContext.previousModel,
-      fallbackModel: appliedConfig?.upstream?.model
-    });
-    const runId = /^[A-Za-z0-9_.:-]{1,160}$/.test(requestedRunId)
-      ? requestedRunId
-      : `agentic_resume_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-    if (desktopAgenticRuns.getSnapshot(runId)) throw new Error('agentic_run_already_active');
-    const previousPrompt = String(
-      previousRun?.prompt ||
-      previousRun?.task ||
-      previousWorkspaceRun?.prompt ||
-      previousWorkspaceRun?.task ||
-      ''
-    );
-    const previousRawPrompt = String(
-      previousRun?.raw_prompt ||
-      previousRun?.rawPrompt ||
-      previousRun?.prompt ||
-      previousWorkspaceRun?.rawPrompt ||
-      previousWorkspaceRun?.raw_prompt ||
-      previousWorkspaceRun?.prompt ||
-      ''
-    );
-    const previousEvents = Array.isArray(previousWorkspaceRun?.events)
-      ? previousWorkspaceRun.events
-      : Array.isArray(previousRun?.events)
-        ? previousRun.events
-        : [];
-    const previousLastSequence = Math.max(
-      Number(previousWorkspaceRun?.lastSequence || previousWorkspaceRun?.last_sequence || 0) || 0,
-      Number(previousRun?.lastSequence || previousRun?.last_sequence || 0) || 0,
-      ...previousEvents.map((event) => Number(event?.ipcSequence || event?.ipc_sequence || 0) || 0),
-      0
-    );
-    const agenticCommand = previousWorkspaceRun?.agenticCommand ||
-      previousWorkspaceRun?.agentic_command ||
-      previousRun?.agenticCommand ||
-      previousRun?.agentic_command ||
-      null;
-    const prepared = await prepareWorkspaceExecution(workspace);
-    if (ipcShuttingDown) throw new Error('agentic_shutdown_in_progress');
-    return startDesktopAgenticExecution({
-      workspace,
-      ...prepared,
-      model,
-      run: {
-        ok: true,
-        runId,
-        workspaceId: workspace.id,
-        workspace: publicAgenticWorkspace(workspace),
-        threadId,
-        model,
-        status: 'running',
-        prompt: previousPrompt,
-        rawPrompt: previousRawPrompt,
-        raw_prompt: previousRawPrompt,
-        events: previousEvents,
-        lastSequence: previousLastSequence,
-        resumedApprovalIds: [...new Set([
-          ...(Array.isArray(previousWorkspaceRun?.resumedApprovalIds) ? previousWorkspaceRun.resumedApprovalIds : []),
-          approval.id
-        ])],
-        ...(agenticCommand ? {
-          agenticCommand,
-          agentic_command: agenticCommand
-        } : {}),
-        startedAt: previousWorkspaceRun?.startedAt || previousRun?.created_at || new Date().toISOString()
-      },
-      messages: buildAgenticApprovalResumePlaceholderMessages(),
-      approvalResume: buildAgenticApprovalResumeMetadata(approval),
-      agenticCommand,
-      maxSteps: asNonNegativeInt(p, 'maxSteps', 0, Number.MAX_SAFE_INTEGER)
-    });
-  }
   let ipcShuttingDown = false;
   let ipcShutdownPromise: Promise<any> | null = null;
   const searchProjectionWorkerCoordinator = createSearchProjectionWorkerCoordinator({
@@ -1870,21 +1628,24 @@ function registerIpc({
   ipcMain.handle('agentic:get-tool-config', async () => {
     const cfg = getAppliedConfig();
     const agentic = cfg?.agentic || defaultConfig().agentic;
-    const python = resolvePython(agentic?.codeExecution?.pythonPath || '');
+    let codex: any = { available: false, executable: '', error: '' };
+    try { codex = { available: true, executable: resolveCodexExecutable(), error: '',
+      sandbox: await require('./agentic/codexWindowsSandbox').inspectCodexWindowsSandbox(dataRoot) }; }
+    catch (error) { codex.error = error.message; }
     return {
       ok: true,
       agentic,
       diagnostics: {
-        python: {
-          available: Boolean(python),
-          executable: python || '',
-          configuredPath: String(agentic?.codeExecution?.pythonPath || '')
-        },
+        codex,
         terminal: {
           backend: String(agentic?.terminal?.backend || 'local')
         }
       }
     };
+  });
+
+  ipcMain.handle('agentic:setup-codex-sandbox', async () => {
+    return await require('./agentic/codexWindowsSandbox').inspectCodexWindowsSandbox(dataRoot, true);
   });
 
   ipcMain.handle('agentic:get-mcp-status', async () => {
@@ -2057,83 +1818,25 @@ function registerIpc({
 
   ipcMain.handle('agentic:list-approvals', async (_event, payload) => {
     const p = asObject(payload);
-    const workspaceId = asString(p, 'workspaceId', '', 160).trim();
-    const workspace = workspaceId ? getAgenticWorkspace(dataRoot, workspaceId) : null;
-    const recoveryRuns = new Map();
-    const resumable = workspace ? listApprovedApprovals(dataRoot, workspaceId).filter((approval) => {
-      if (!approval.runId || desktopAgenticRuns.getSnapshot(approval.runId)) return false;
-      if (!recoveryRuns.has(approval.runId)) {
-        recoveryRuns.set(approval.runId, getWorkspaceAgenticRun(agenticWorkspaceStorageRoot(dataRoot, workspace), approval.runId));
-      }
-      return approvalNeedsContinuation(recoveryRuns.get(approval.runId), approval);
-    }) : [];
-    return {
-      ok: true,
-      resumableApprovals: resumable.map((approval) => ({
-        id: approval.id,
-        runId: approval.runId,
-        workspaceId: approval.workspaceId,
-        status: 'approved',
-        resumeRequired: true,
-        operation: approval.operation,
-        arguments: approval.arguments,
-        cwd: approval.cwd
-      })),
-      approvals: listPendingApprovals(dataRoot, workspaceId).map((approval) => ({
-        id: approval.id,
-        workspaceId: approval.workspaceId,
-        sessionId: approval.sessionId,
-        runId: approval.runId,
-        operation: approval.operation,
-        toolCallId: approval.toolCallId,
-        toolName: approval.toolName,
-        arguments: approval.arguments,
-        cwd: approval.cwd,
-        status: approval.status,
-        request: approval.request,
-        createdAt: approval.createdAt,
-        summary: `${approval.operation}: ${JSON.stringify(approval.request || {}).slice(0, 240)}`
-      }))
-    };
+    return { ok: true, resumableApprovals: [], approvals: listCodexApprovals(dataRoot, asString(p, 'workspaceId', '', 160).trim()) };
   });
 
   ipcMain.handle('agentic:decide-approval', async (_event, payload) => {
     const p = asObject(payload);
     const approvalId = asString(p, 'approvalId', '', 200).trim();
     if (!approvalId) throw new Error('approval_id_required');
-    const approval = await decideApproval(dataRoot, approvalId, {
-      approved: p.approved === true,
-      reason: asString(p, 'reason', '', 500).trim(),
-      decidedBy: 'renderer',
-      createMcpClient,
-      resolveWorkspaceBackend: (workspace, signal) => sshConnections.createWorkspaceBackend(workspace, signal)
-    });
-    let continuation = null;
-    if (p.approved === true && p.continue === true && approval?.decision?.execution) {
-      try {
-        continuation = await startDesktopApprovalContinuation(p, approval);
-      } catch (err) {
-        continuation = {
-          ok: false,
-          error: err?.message || String(err || 'approval_continuation_failed')
-        };
-      }
-    }
-    return {
-      ok: true,
-      approval,
-      continuation
-    };
+    const approval = decideCodexApproval(dataRoot, approvalId, p.approved === true);
+    return { ok: true, approval, continuation: null };
   });
 
   ipcMain.handle('agentic:resume-run', async (_event, payload) => {
     const p = asObject(payload);
     const approvalId = asString(p, 'approvalId', '', 200).trim();
-    if (!approvalId) throw new Error('approval_id_required');
-    const approval = getApproval(dataRoot, approvalId);
-    if (!approval) throw new Error('approval_not_found');
-    if (approval.status !== 'approved') throw new Error('approval_not_approved');
-    return await startDesktopApprovalContinuation(p, approval);
+    const approval = getCodexApproval(dataRoot, approvalId);
+    if (!approval || approval.status !== 'approved') throw new Error('approval_not_approved');
+    if (p.runId && p.runId !== approval.runId) throw new Error('agentic_approval_run_mismatch');
+    const snapshot = desktopAgenticRuns.getSnapshot(approval.runId) || await desktopAgenticRuns.waitForRun(approval.runId);
+    return { ...snapshot, ok: true, accepted: true, alreadyResumed: true, runId: approval.runId };
   });
 
   ipcMain.handle('agentic:list-runs', async (_event, payload) => {
@@ -3900,6 +3603,7 @@ function registerIpc({
       const workers = Array.from(activeWorkerByJobId.values());
       await Promise.allSettled([
         desktopAgenticRuns.shutdown(abortReason),
+        shutdownCodexRuns(),
         sshConnections.shutdown(),
         knowledgeImports.shutdown(),
         stopBackgroundSearchProjectionDrains(dataRoot, getAppliedConfig()),

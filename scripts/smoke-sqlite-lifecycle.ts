@@ -74,7 +74,7 @@ function main() {
   for (const file of [
     'src/ipc.ts',
     'src/chatService.ts',
-    'src/agentic/toolRegistry.ts',
+    'src/agentic/codexRunService.ts',
     'src/workers/ragWorker.ts'
   ]) {
     assertNoRuntimeCall(file, 'flushAppDb');

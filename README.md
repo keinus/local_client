@@ -14,7 +14,7 @@
 - 영문 보조명: `Private Archive`
 - 코드 패키지: `personal-archive-desktop`
 - 패키징 이름: `PrivateArchive`
-- 현재 버전: `0.7.15`
+- 현재 버전: `0.7.17-codex.0`
 - 문서 기준일: `2026-10-17`
 - 주요 기술: Electron, TypeScript, SQLite, LanceDB, Transformers.js, React, OpenAI-compatible API
 - 관련 문서: [사용자 매뉴얼](./manual.md), [제품 요구사항](./prd.md), [기술 사양](./spec.md), [RAG 설계 문서](./rag.md)
@@ -82,7 +82,7 @@ npm run start
 
 Base URL에는 endpoint를 제외한 upstream 서버 기준 URL을 입력합니다. 예를 들어 `http://host:port` 또는 reverse proxy prefix가 있다면 `http://host:port/proxy`처럼 저장합니다. Chat, Wiki materialize, Agentic 실행, 모델 동기화는 이 Base URL 뒤에 Admin `API Paths`의 경로를 붙여 호출합니다.
 
-모든 upstream chat-completion 요청은 프로세스 전체에서 하나의 FIFO client를 공유합니다. 한 번에 LLM 요청 하나만 실행되며, Chat, RAG, Wiki materialize, 분석·압축, Agentic의 후속 요청은 앞선 응답이 끝날 때까지 비동기 대기합니다. 각 completion은 내부적으로 항상 streaming을 사용하고 요청마다 새 연결을 만든 뒤, `[DONE]` 또는 응답 끝까지 소비하고 연결을 닫은 후 다음 요청을 시작합니다. 따라서 긴 Chat이나 Agentic 응답은 뒤의 LLM 작업을 의도적으로 지연하지만 renderer IPC, 로컬 도구, 로컬 RAG 검색과 Node.js event loop는 차단하지 않습니다.
+모든 upstream chat-completion 요청은 프로세스 전체에서 하나의 FIFO client를 공유합니다. 한 번에 LLM 요청 하나만 실행되며, 일반 Chat, RAG, Wiki materialize, 분석·압축 요청은 앞선 응답이 끝날 때까지 비동기 대기합니다. 각 completion은 내부적으로 항상 streaming을 사용하고 요청마다 새 연결을 만든 뒤, `[DONE]` 또는 응답 끝까지 소비하고 연결을 닫은 후 다음 요청을 시작합니다. 따라서 긴 Chat 응답은 뒤의 LLM 작업을 의도적으로 지연하지만 renderer IPC, 로컬 도구, 로컬 RAG 검색과 Node.js event loop는 차단하지 않습니다.
 
 모델 catalog 조회, embedding 요청, Electron IPC, 앱 내부 채팅 호출는 이 LLM FIFO 대상이 아닙니다. 일반 Chat의 `stream: false` 응답은 앱 내부에 JSON으로 전달되지만 upstream LLM 통신 자체는 streaming으로 처리됩니다.
 
@@ -260,136 +260,17 @@ Admin의 Semantic Vector 카드에서는 embedding을 명시적으로 미리 준
 
 ## Agentic runtime
 
-관리 > 에이전트 실행 > **지식 검색(RAG) 사용**은 `agentic.rag.enabled`(기본값 `true`)로 저장됩니다. `false`이면 Agentic의 초기 통합 검색과 모든 내장 Wiki/RAG 도구(검색·목록·원문 읽기·근거 검사)를 차단합니다. 장문 RAG 전용 처리는 일반 Agentic 도구 루프로 진행하며 위임 작업에도 같은 정책이 적용됩니다. 저장 후 다음 실행과 승인 재개부터 적용되고, 이전 실행의 캐시된 RAG 근거는 다시 주입하지 않습니다. 이미 진행 중인 실행과 기존 대화 기록은 변경하지 않습니다. 일반 채팅의 `rag.enabledDefault`, 파일·Git·터미널·메모리와 일반 MCP 도구의 직접 호출은 이 설정의 영향을 받지 않습니다. 초기 검색은 기존 요청의 `ragEnabled` 조건도 충족해야 실행됩니다.
+Agentic은 앱에 번들된 **Codex app-server 0.167.0**을 실행 엔진으로 사용합니다. 기존 exe를 실행하면 앱이 내부 프로세스를 시작하고 종료합니다. Codex 전역 설치나 별도 서버 실행 명령은 필요하지 않습니다. OSS 모델 서버는 접근 가능해야 하며 Responses API·SSE·도구 호출을 지원해야 합니다.
 
-RAG가 켜져 있으면 Agentic도 새 사용자 질문마다 첫 모델 요청 전에 Chat과 같은 Wiki·읽기 전용 MCP 통합 검색을 실행합니다. `rag.docTopKDefault`와 서버별 `ragSearchEnabled`를 함께 적용하며, 여러 검색 구간을 첫 구간이나 2,200자로 잘라 버리지 않습니다. 검색 근거는 Chat과 같은 조립기로 모델의 컨텍스트 한도에 맞추고, 도구 실행 단계·승인 재개·내부 재시도에서는 같은 검색 결과를 재사용합니다. 추가 `rag_retrieve`도 같은 통합 검색을 사용합니다. `/misra`처럼 명시적으로 근거 경로를 제한한 명령은 해당 경로를 유지합니다.
+Agentic 실행 전에는 반드시 workspace 폴더를 선택해야 합니다. 작업 히스토리·대화·변경·활동과 work inspector는 유지합니다. workspace의 `.agentic/policy.json`을 Codex 권한으로 전달하고 승인 버튼은 대기 중인 원래 요청에 응답합니다. 이전 엔진의 명령 replay, 시스템 프롬프트, 완료 심사 루프는 제거했습니다.
 
-많은 근거를 조사할 때는 `rag_retrieve_page`로 검색당 최대 1,000개 문서를 페이지별로 조회할 수 있습니다. `query`와 선택 항목 `topK`(기본·최대 1,000), `pageSize`(기본 20, 최대 50)를 전달하고, 다음 호출에 같은 `query`와 반환된 `pagination.nextCursor`를 `cursor`로 전달합니다. `pagination.hasMore=false`이면 마지막 페이지입니다. 검색 결과는 실행 내에서 15분간, 최근 3개 검색까지 보관하여 페이지 간 순서를 유지합니다. 만료된 커서는 `cursor` 없이 다시 검색해야 합니다. `pagination.totalResults`는 이번 검색에서 확보한 문서 수이며 전체 일치 문서 수는 아닙니다. 검색 시간 예산·MCP 서버별 포함 설정과 기존 MCP 결과 한도는 그대로 적용되며, 불완전한 검색은 `partial`과 `ragTrace`에 표시됩니다.
+RAG는 기존 검색 서비스를 유지합니다. 매 요청에서 출처·제목·검색 발췌를 Codex에 전달하며 프롬프트·도구·문맥 관리는 Codex가 담당합니다. Admin에 등록한 MCP와 명시적으로 선택한 스킬을 연결합니다.
 
-Agentic 실행 전에는 반드시 workspace 폴더를 선택해야 합니다. 선택된 폴더는 Private Agent의 `TERMINAL_CWD`/기본 `workdir`에 대응하며, renderer 요청은 절대 경로 대신 `workspace_id`를 사용합니다. 등록되지 않은 workspace id는 거부합니다.
+Codex 상태는 앱의 `data/agentic/codex`에 저장하고 같은 thread의 후속 요청을 재개합니다. 기존 실행 기록은 계속 볼 수 있습니다. 새 완료 표시는 턴 종료를 의미하며 별도 테스트 성공 판정은 아닙니다. 검증 탭은 실제 명령의 종료 코드와 출력을 보여 줍니다.
 
-데스크톱 Agentic 실행은 Electron main process가 소유합니다. 시작과 승인 후 재개 IPC는 동기 검증을 마치면 즉시 `accepted` 상태를 반환하고, 진행 상황은 전용 `agentic:run-event` IPC 채널로 전달합니다. 따라서 데스크톱 RAG나 tool 실행을 기다리는 동안 main process 내부에서 실행합니다. Renderer가 reload되거나 window가 다시 만들어져도 실행은 취소되지 않으며, 실행 중 snapshot과 event sequence를 다시 읽어 놓친 진행 상황을 복원합니다.
+SSH workspace는 원격 Codex에서 실행하며 로컬 모델·MCP 연결은 기존 SSH 터널로 전달합니다. 원격에 동일 버전 Codex와 포트 전달 권한이 필요합니다. 이 전환의 첫 배포는 번들 실행 파일을 포함한 전체 설치본을 사용해야 합니다.
 
-데스크톱 화면은 넓은 run canvas와 240px work inspector를 기본으로 사용합니다. 상단 `작업` 버튼은 320px 작업 히스토리를 overlay로 열기 때문에 대화 본문 폭을 줄이지 않습니다. 히스토리에서는 workspace별 실행을 검색·선택하거나 새 작업을 시작할 수 있고, 실행을 고르면 overlay가 닫히며 run header로 focus가 돌아옵니다. workspace 이름 옆 overflow menu에는 Explorer/VS Code 열기와 workspace 변경을 모았습니다.
-
-run header는 실행 상태·현재 활동·Todo 진행률·경과 시간을 요약하고, 오른쪽 work inspector는 compact Todo와 Git branch/변경/staged 요약만 유지합니다. 완료 evidence는 Todo 행을 펼쳐 확인하고, 전체 Git 파일·diff·stage/worktree 작업은 `보기` 또는 `변경` 탭에서 수행합니다. 작은 화면에서는 work inspector가 `작업 상태` drawer로 전환되며 `Escape`와 focus 복원을 지원합니다.
-
-Agentic 모델은 새 대화의 첫 실행 전에 선택합니다. 첫 run이 시작되면 해당 thread의 모델이 session DB와 workspace history에 고정되고, follow-up과 approval resume도 같은 모델을 사용합니다. 다른 모델이 필요하면 `새 대화`를 시작해야 하며, renderer와 IPC는 불일치 요청을 `agentic_thread_model_mismatch`로 거부합니다.
-
-Chat과 Agentic composer는 한 요청에 최대 4개 파일을 받습니다. 이미지 원본은 PNG/JPEG/WEBP, 파일당 최대 8 MiB이며 renderer가 최대 1536px·약 700 KiB JPEG로 축소한 뒤 `data/attachments/chat/`에 content hash 이름으로 저장합니다. 텍스트·코드 파일은 파일당 최대 1 MiB이고 바이너리 여부를 검사한 뒤 `<attached_file>` block으로 prompt에 붙습니다. Chat UI는 첨부가 있는 요청에서 통합 RAG를 끄므로 첨부 해석과 Wiki/MCP 근거 검색을 한 요청에 섞지 않습니다. 이미지 입력은 선택한 upstream 모델이 image content part를 지원해야 합니다.
-
-Agentic 상태는 workspace 폴더가 아니라 앱 data 아래 중앙 home에 저장됩니다.
-
-```text
-data/
-  agentic/
-    state.sqlite
-    workspaces.json
-    approvals.json
-    memories/
-      USER.md
-      MEMORY.md
-      workspaces/<workspace-id>/MEMORY.md
-    processes/
-    traces/
-    cache/
-```
-
-Workspace 폴더에는 portable identity와 policy만 둡니다.
-
-```text
-<workspace>/
-  .agentic/
-    workspace.json
-    policy.json
-    .gitignore
-```
-
-기본 policy는 `readRoots: ['.']`, `writeMode: 'ask'`, `executeMode: 'ask'`이며 `.env`, `.git`, `node_modules`, `dist`, `build` 같은 경로와 workspace 밖 symlink escape를 차단합니다. File write, patch, terminal/process 실행은 기본적으로 approval 요청으로 남고, policy가 `allow`일 때만 즉시 실행됩니다.
-
-승인이 필요한 write/patch/terminal 작업은 approval record에 `runId`, `sessionId`, `toolCallId`, `toolName`, `arguments`, `cwd`, `workspaceId`, `replayResult`를 남깁니다. Renderer는 `agentic:decide-approval`로 승인 여부만 기록하고, 승인된 작업은 `agentic:resume-run`으로 저장된 session message와 tool result를 이어 붙여 재개합니다.
-
-Agentic Skills는 앱의 `resources/skills/bundled`, 사용자 설치 폴더, 설치된 `data/agentic/skill-packs/<pack-id>/skills`, 선택한 workspace의 `.agentic/skills`만 읽습니다. 미설치 `optional` 스킬과 호스트의 Codex/Claude/다른 앱 스킬·플러그인 캐시는 탐색하지 않습니다. `skills_list`는 한국어·영어 키워드로 검색하고, 현재 질의에 맞는 최대 8개만 초기 프롬프트에 추천합니다. `skill_view`는 본문을 필요할 때 읽으며 `offset`, `nextOffset`, `contentHash`로 긴 문서를 이어 읽습니다. Bootstrap 본문 자동 주입은 제거했습니다. 기존 `bootstrapSkillNames` 설정은 관련될 때 조회할 보조 이름으로만 사용합니다.
-
-Admin > Skills의 명시적인 `Install Superpowers` 버튼은 `obra/Superpowers`를 앱 data에 git clone/update하는 기존 설치 기능입니다. 일반 스킬 검색·추천·조회는 네트워크 연결이나 자동 다운로드를 하지 않습니다. 설치 팩의 `.codex-plugin/plugin.json`은 로컬 `skills` 경로만 해석하며 session-start command hook은 실행하지 않습니다.
-
-기본 Agentic은 파일·터미널·TODO·스킬 도구부터 시작하고 질의에 맞는 추가 도구를 노출합니다. 추가 기능은 `toolset_select`로 선택하며, 명시적으로 지정한 toolset의 권한 범위를 확장하지 않습니다. `agentic.context` 기본값은 `adaptiveTools: true`, `toolHistoryTokens: 16000`, `memoryMaxChars: 12000`, `projectMaxChars: 24000`입니다. `agentic.mcp.maxRevealedTools: 12`, `maxSchemaTokens: 6000`으로 검색 후 노출되는 MCP 스키마를 제한합니다. 상세 동작과 측정 한계는 [컨텍스트 정책](docs/agentic-context-policy.md)을 참고하세요.
-
-Agentic 입력 첫 줄에는 `/plan`, `/구현`, `/debug`, `/review`, `/delegate`, `/design`, `/misra` 같은 slash command를 사용할 수 있습니다. `/design`은 작업 본문에서 명령 토큰을 제거하고, workspace 루트의 `design.md` 또는 `DESIGN.md`를 Project Design Context로 읽어 UI, frontend, renderer, CSS, visual, transcript rendering 관련 판단에만 사용합니다. 같은 디자인 키워드가 일반 요청에 들어와도 디자인 컨텍스트를 자동으로 붙입니다. `/misra`는 Private Airgap Docs MCP만 선택해 `query_docs`로 `MISRA 룰북`(`/standards/misra`)을 먼저 조회하며, 해당 서버나 library가 없으면 다른 출처로 조용히 대체하지 않고 unavailable 상태를 보고합니다.
-
-`/문서정리 "원문.txt의 절대 경로"를 전체 내용을 담은 한국어 Wiki로 작성하고 장절별로 나눠줘`는 긴 원문을 구간별로 읽어 전체 의미를 보존한 Wiki를 작성합니다. 문장·표현·배치는 바꿀 수 있으며, 별도 LLM 호출로 원문→Wiki의 누락과 Wiki→원문의 근거 없는 추가·왜곡을 대조합니다. Wiki에는 작성한 내용만 넣고 원본 바이트·원문/Wiki 대응표·Markdown 사본은 별도 보관합니다. `/문서정리 계속`으로 저장한 구간부터 재개할 수 있습니다. 상세 검토 방식과 지원 형식은 [사용 설명서](manual.md)를 참고하세요.
-
-Agentic MCP v1은 Admin > MCP에서 관리합니다. ZIP을 가져오거나 `Install manifest`에 JSON을 붙여넣으면 앱 data 아래 `mcp/packages/`에 관리 항목을 만들고, `agentic.mcp.servers[]` 설정을 자동으로 추가한 뒤 즉시 discovery test를 실행합니다. MCP의 전체 tool/resource/prompt capability는 Agentic registry에만 붙고, 일반 Chat에는 명시적으로 허용된 읽기 전용 데이터 검색 결과만 RAG evidence로 들어갑니다. 서버가 available이면 Agentic MCP tool은 `mcp__<serverId>__<toolName>` 형태의 provider-safe 이름으로 노출되고, resources/prompts는 `mcp_list_resources`, `mcp_read_resource`, `mcp_list_prompts`, `mcp_get_prompt` bridge tool로 접근합니다. MCP tool call은 기본 approval 대상이며, server 설정의 `autoApproveReadOnly`와 MCP tool annotation의 `readOnlyHint`가 모두 맞을 때만 자동 실행됩니다. `private-agent-airgap-mcp-0.5.28.zip`은 이 ZIP 설치 경로로 등록하며, Python 표준 라이브러리와 bundled ripgrep으로 seed 문서를 조회하는 MCP 서버로 실행됩니다.
-
-Agentic은 현재 허용된 MCP 서버의 기능 요약을 초기 문맥에 제공합니다. 질의와 관련된 기능을 앞에 배치하고 최대 6개 서버·서버당 3개 도구 예시·JSON 3,000자까지 전달합니다. 실제 도구 스키마는 `tool_search` 검색 후 다음 단계에 노출됩니다. 코드 탐색·문서 조회·웹 조사 등에 관련 전문 기능이 있으면 사용자가 MCP를 명시하지 않아도 검색하도록 안내하며, 일반 파일·터미널 도구가 있어도 MCP를 함께 검토합니다. 단순 질의에는 호출을 강제하지 않습니다. 대화 재개 시 요약을 갱신하며 서버 선택 범위, 하위 에이전트 도구 허용 목록과 승인 정책을 유지합니다.
-
-`npm run eval:agentic-mcp-selection`은 실제 모델에 MCP를 언급하지 않은 코드 참조 조사·연결 문서 조회·단순 계산 요청을 전달합니다. MCP 서비스는 읽기 전용 합성 fixture이며 모델 응답은 모킹하지 않습니다. 앞의 두 사례는 `tool_search`와 해당 전문 도구의 성공 및 답변을, 단순 계산은 불필요한 MCP 호출이 없는지 검사합니다. `REAL_LLM_BASE_URL`, `REAL_LLM_MODEL`과 필요한 경우 `REAL_LLM_API_KEY`를 설정하거나 `AGENTIC_EVAL_CONFIG_ROOT`로 앱 데이터 폴더를 지정하세요. 결과는 `output/agentic-mcp-selection-<timestamp>/report.json`에 저장하며, 연결 설정이 없으면 평가를 통과 처리하지 않습니다.
-
-실패한 사례만 재실행하려면 `REAL_LLM_CASES`에 `code-references`, `connected-docs`, `simple-answer`를 쉼표로 구분해 지정합니다. 느린 모델에서는 `REAL_LLM_CASE_TIMEOUT_MS`로 사례별 전체 제한 시간(기본 240,000ms)을 조정할 수 있습니다. 보고서의 `selectionPassed`는 도구 선택·호출 결과이고, `passed`는 최종 답변까지 확인한 결과입니다.
-
-ZIP 설치는 패키지 이름과 버전을 먼저 확인하고 최종 폴더에 바로 압축을 풉니다. ZIP 해시 계산과 파일 압축 해제는 스트리밍으로 처리하며, ZIP 파일·개별 파일·압축 해제 합계의 고정 용량 상한은 없습니다. ZIP64를 지원하고 경로·중복 항목·실제 해제 크기·CRC를 검증합니다. 항목 수 제한은 60,000개이며, 압축률 제한은 적용하지 않습니다. Windows에서 폴더 이름 변경이 잠금 때문에 실패하는 문제를 피하기 위해 `.tmp` 폴더를 만든 뒤 이름을 바꾸는 단계는 사용하지 않습니다. 같은 ZIP이나 manifest를 다시 설치하면 기존 폴더를 보존하고 새 폴더에 설치하며, 압축 해제와 패키지 검증이 끝나면 서버 설정을 전환하고 discovery test를 실행합니다. 압축 해제나 패키지 검증이 실패하면 새 폴더만 정리하고 기존 설정과 패키지를 유지합니다. 이전 설치 폴더는 자동으로 삭제하지 않습니다.
-
-Admin > MCP의 설치된 서버 목록과 상세 화면에는 서버가 연결 시 응답한 **서버 버전**과 설치 메타데이터의 **패키지 버전**이 표시됩니다. 목록에서는 두 버전이 같으면 한 번만 표시하며, 아직 연결하지 않은 서버도 패키지 버전이 있으면 확인할 수 있습니다. 버전 정보가 없으면 `버전 미확인`으로 표시됩니다. 활성 서버의 `테스트` 또는 `상태 새로고침`으로 서버 버전을 확인할 수 있습니다.
-
-Windows x64에서는 GitHub Release의 `PersonalArchive-0.6.20-duckduckgo-mcp-win-x64.zip`을 내려받아 **Admin > MCP > Import MCP ZIP**으로 가져오면 DuckDuckGo 웹 검색 MCP를 사용할 수 있습니다. ZIP에 CPython 3.13.14와 모든 의존성이 포함되어 있어 계정, 로그인, API 키, 시스템 Python, pip, uv, Node.js가 필요하지 않습니다. `search`는 DuckDuckGo 검색 결과를, `fetch_content`는 공개 HTTP(S) 페이지의 정리된 본문을 반환합니다. 두 도구는 읽기 전용으로 선언되며 private·loopback·link-local·cloud metadata 주소는 차단됩니다. 일반 HTTP 클라이언트를 거부하는 사이트에서는 번들된 `curl_cffi` fallback을 사용할 수 있습니다.
-
-유지보수자는 아래 명령으로 동일한 ZIP을 재현 빌드하고, 실제 Import MCP ZIP 경로와 도구 호출까지 검증할 수 있습니다.
-
-```powershell
-npm run build:mcp:duckduckgo
-npm run smoke:mcp:duckduckgo
-```
-
-Serena는 현재 릴리즈의 `PersonalArchive-<version>-serena-mcp-win-x64.zip`을 **Admin > MCP > Import MCP ZIP**으로 가져옵니다. 기존 `serena` 항목의 실행 경로가 새 패키지로 갱신됩니다. Python 런타임과 전체 Python 의존성, Node.js, TypeScript 언어 서버, Pyright를 포함하므로 JavaScript·TypeScript·Python 심볼 분석에 시스템 Python/Node/npm/uv나 실행 시 다운로드가 필요하지 않습니다. 다른 언어는 해당 언어 서버와 도구 체인이 필요합니다. 새로 설치한 Serena에서 `activate_project`로 작업 폴더를 선택하세요.
-
-기존 ZIP은 MCP 연결 자체가 성공해도 프로젝트 초기화에서 Node/npm 또는 uv가 없어 분석에 실패할 수 있었습니다. 새 패키지는 번들된 언어 서버를 직접 실행하며, 설치 경로에 한글·공백이 있거나 설치 폴더를 옮긴 경우도 검증합니다. 빌드와 실제 MCP 심볼·참조 검색 검증 명령은 다음과 같습니다.
-
-```powershell
-npm.cmd run build:mcp:serena
-npm.cmd run smoke:mcp:serena
-```
-
-패키지 구성, 설정 보존, 지원 범위는 [Serena 패키지 안내](resources/mcp/serena/README.md)를 참고하세요.
-
-짧은 manifest는 server id를 key로 둔 아래 형태를 지원합니다.
-
-```json
-{
-  "chrome-devtools": {
-    "command": "npx",
-    "args": ["-y", "chrome-devtools-mcp@latest"]
-  }
-}
-```
-
-고급 설정에서는 전체 MCP JSON을 직접 확인하거나 수정할 수 있습니다.
-
-```json
-{
-  "enabled": true,
-  "discoveryTimeoutMs": 5000,
-  "callTimeoutMs": 300000,
-  "servers": [
-    {
-      "id": "local_docs",
-      "enabled": true,
-      "type": "stdio",
-      "command": "node",
-      "args": ["tools/mcp-server.js"],
-      "discoveryTimeoutMs": 15000,
-      "autoApproveReadOnly": true,
-      "ragSearchEnabled": true,
-      "envFromHost": ["PATH"]
-    }
-  ]
-}
-```
-
-느리게 시작하는 서버는 `servers[].discoveryTimeoutMs`로 해당 서버만 1,000~60,000ms 범위에서 discovery 제한을 늘릴 수 있습니다. ZIP의 `mcp-package.json`에도 같은 필드를 사용할 수 있으므로, 모든 MCP 서버에 적용되는 전역 제한을 불필요하게 늘리지 않아도 됩니다.
-
-MCP 서버의 `env`, `args`, stderr에는 secret이 섞일 수 있으므로 diagnostics와 event에는 redaction된 public 정보만 표시합니다. upstream token을 MCP 설정에 직접 저장하지 말고 필요한 경우 `envFromHost`로 로컬 환경 변수 이름만 전달하세요.
-
-Agentic 출력은 main process의 sequenced `agentic:run-event`를 renderer에서 step별 transcript segment로 재구성합니다. 외부 REST client에서는 같은 runtime event가 SSE `agentic_event`로 전달됩니다. 일반 답변과 승인 카드는 중앙 `대화`, 전체 Git diff는 `변경`, reasoning·command·tool result의 시간순 기록은 `활동`에서 확인합니다. Reasoning은 `reasoning_delta`만 모아 step별 Markdown 블록으로 렌더링하고, 일반 답변은 `assistant_text`에만 표시합니다. 모델이 선택한 tool call은 `command`, 실행 로그와 반환값은 `tool_result`로 분리하며 둘 다 기본 folded 상태입니다.
+설정·Windows 초기 실행 환경·권한·SSH·검증 범위는 [Codex 실행 엔진 안내](docs/agentic-codex-runtime.md)를 참고하세요.
 
 ## 데스크톱 내부 통신
 
@@ -412,7 +293,7 @@ portable 실행에서는 `PORTABLE_EXECUTABLE_DIR` 아래의 `data/`를 사용�
 | local master key | `data/secrets/local_secret_key.bin` |
 | 채팅 history | `data/llm_wiki.sqlite` |
 | Agentic session DB | `data/agentic/state.sqlite` |
-| Agentic approvals/processes | `data/agentic/approvals.json`, `data/agentic/processes/` |
+| Agentic native 세션 | `data/agentic/codex/` (승인 대기는 프로세스 메모리) |
 | Agentic skill packs | `data/agentic/skill-packs/` |
 | 관리형 MCP packages | `data/mcp/packages/` |
 | Chat/Agentic 이미지 첨부 | `data/attachments/chat/` |
@@ -553,10 +434,6 @@ npm run smoke:wiki-kb-zip
 npm run smoke:agentic-rendering
 npm run smoke:agentic-workspace-ui
 npm run smoke:agentic-session-db
-npm run smoke:agentic-runtime-loop
-npm run smoke:agentic-file-tools
-npm run smoke:agentic-recovery-repeat
-npm run smoke:agentic-tool-validation
 npm run smoke:agentic-loop
 npm run smoke:rag-eval-suite
 npm run smoke:admin-diagnostics-ui
@@ -656,6 +533,6 @@ Chat의 **내 지식 사용**을 켜면 저장된 지식과 허용된 검색 도
 
 로컬 Agentic의 언어 버전·검사 범위·검색 부분 결과 처리 기준: [docs/agentic-local-verification.md](docs/agentic-local-verification.md).
 
-Qwen 3.5/3.8 Agentic은 native 도구 호출을 우선하며, 서버별 thinking 옵션은 `upstream.modelOverrides[실제 모델 ID].qwen`에서 지정합니다. Qwen 공통 sampling 기본값을 강제하지 않습니다. `agentic.runtime`에는 부모·자식 공유 도구 호출 한도와 위임 깊이를 설정할 수 있습니다. 설정 예시와 실제 모델 평가 방법은 [Agentic Qwen 런타임](docs/agentic-qwen-runtime.md)을 참고하세요.
+Agentic의 OSS 모델 연결은 [Codex 실행 엔진](docs/agentic-codex-runtime.md)을 따릅니다. 일반 Chat의 Qwen 설정과 Agentic 설정을 구분하세요.
 
 SSE의 본문·reasoning 텍스트는 모델 종류와 관계없이 기본적으로 수신한 delta를 그대로 이어 붙입니다. 누적된 전체 텍스트를 매번 보내는 서버에만 `upstream.modelOverrides[실제 모델 ID].streamTextMode`를 `"cumulative"`로 지정하세요. 기본값은 `"delta"`이며 이 설정은 클라이언트 조립에만 적용되어 서버 요청 본문에는 전송되지 않습니다. `function.arguments`는 두 모드 모두 delta로 조립합니다. 단일 답변은 완료 신호 뒤 usage 또는 `[DONE]`을 최대 250ms 기다립니다. 다중 답변과 미완성 이벤트·도구 인자는 별도 완료 검사를 유지합니다. 정상 EOF와 `[DONE]`에서도 미완성 도구 호출·이벤트를 검증하며, 명시적인 `finish_reason: "length"`는 도구 실행 없이 기존 잘림 복구로 처리합니다.

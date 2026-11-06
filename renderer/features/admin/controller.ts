@@ -94,11 +94,13 @@ function createAdminController({
     }
   }
 
-  async function refreshAdminAgenticTools() {
+  async function refreshAdminAgenticTools(options: any = {}) {
+    if (state.adminAgenticToolLoading) return;
     state.adminAgenticToolLoading = true;
     state.adminAgenticToolError = '';
     renderAdminUi();
     try {
+      if (options.setupCodex === true) await getAppApi().setupAgenticCodexSandbox();
       if (typeof getAppApi().getAgenticToolConfig === 'function') {
         const out = await getAppApi().getAgenticToolConfig();
         state.adminAgenticToolConfig = out?.agentic || null;

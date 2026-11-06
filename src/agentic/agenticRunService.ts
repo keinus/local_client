@@ -1,4 +1,5 @@
-const { runAgenticLoop, summarizeAgenticEvents } = require('./agenticLoop');
+const { createCodexRunService } = require('./codexRunService');
+const { summarizeAgenticEvents } = require('./runEvents');
 const { completionForRun, taskStatusForCompletion } = require('./completionStatus');
 
 function projectAgenticRunResult(result: any = {}) {
@@ -8,8 +9,8 @@ function projectAgenticRunResult(result: any = {}) {
   const taskStatus = taskStatusForCompletion(completionEvidence);
   return {
     ...result,
-    ok: true,
-    status: String(stats.status || 'completed'),
+    ok: result.ok !== false,
+    status: String(result.status || stats.status || 'completed'),
     taskStatus,
     completionEvidence,
     finalText: String(result.finalText || '').trim(),
@@ -19,10 +20,10 @@ function projectAgenticRunResult(result: any = {}) {
 }
 
 function createAgenticRunService(dependencies: any = {}) {
-  const runAgenticLoopFn = dependencies.runAgenticLoopFn || runAgenticLoop;
+  const codexService = dependencies.codexService || createCodexRunService(dependencies);
   return {
     async execute(options: any = {}) {
-      const result = await runAgenticLoopFn(options);
+      const result = await codexService.execute(options);
       return projectAgenticRunResult(result);
     }
   };

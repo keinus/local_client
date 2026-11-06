@@ -174,7 +174,9 @@ function runSelectionSuite() {
 function runRagKeepAliveSuite() {
   assert(__test.isRagWorkerKeepAliveEnabled() === true, 'RAG worker keep-alive should be enabled');
   const preload = __test.preloadRagModules();
-  assert(Array.isArray(preload.loaded) && preload.loaded.length >= 6, 'RAG modules should preload into memory');
+  for (const moduleId of ['./contextAssembler', './contextCompactor', './wikiStore', './wikiVectorStore', './ragOptions']) {
+    assert(preload.loaded.includes(moduleId), `RAG module should preload into memory: ${moduleId}`);
+  }
   assert(Array.isArray(preload.errors) && preload.errors.length === 0, `RAG module preload errors: ${preload.errors.join(' | ')}`);
 }
 

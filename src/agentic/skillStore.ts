@@ -582,6 +582,7 @@ module.exports = {
   listAllSkillRecords,
   listManageableSkills,
   readSkillContent,
+  resolveSkillFile,
   validateSkillContent,
   saveUserSkill,
   importSkillFolder,

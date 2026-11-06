@@ -3,7 +3,7 @@
 > 이 파일은 `npm run docs:sync`로 생성합니다. 설명 문서는 수정하되 이 표는 직접 편집하지 않습니다.
 
 - 패키지: `personal-archive-desktop`
-- 버전: `0.7.15`
+- 버전: `0.7.17-codex.0`
 - 앱 ID: `com.personalarchive.desktop`
 - 패키징 제품명: `PrivateArchive`
 
@@ -14,6 +14,8 @@
 upstream Base URL·token·profile·model은 환경 변수 또는 사용자 설정에서 오므로 값을 생성하지 않습니다. `UPSTREAM_BASE_URL`, `UPSTREAM_BEARER_TOKEN`, `UPSTREAM_PROFILE_ID`(미지정 시 `default`), `UPSTREAM_MODEL`을 읽습니다. 키와 토큰은 이 문서에 기록하지 않습니다.
 
 일반 Chat RAG는 모델 입력 토큰 한도를 사용하며 아래 공용 문자/byte 기본값을 고정 상한으로 적용하지 않습니다. `wiki.databaseMode`는 로드 시 `file`, 임베딩 provider/model/dimensions는 내장 E5로 정규화됩니다. API path와 달리 Wiki 설정은 저장 후 재시작이 필요합니다.
+
+Agentic은 Codex app-server를 사용합니다. 아래의 기존 agentic.runtime·toolOutput·context·codeExecution 및 approvals.mode/alwaysAllow 값은 저장 호환용이며 새 엔진을 제어하지 않습니다. 현재 적용 범위는 [Codex 실행 엔진](agentic-codex-runtime.md)을 참고하세요.
 
 ## API 경로
 
@@ -50,7 +52,7 @@ upstream Base URL·token·profile·model은 환경 변수 또는 사용자 설�
 | `rag.longContextSynthesisGroupSize` | `10` |
 | `rag.longContextSynthesisGroupMaxTokens` | `4096` |
 | `rag.longContextSynthesisFinalMaxTokens` | `8192` |
-| `agentic.apiMode` | `"chat_completions"` |
+| `agentic.apiMode` | `"responses"` |
 | `agentic.rag.enabled` | `true` |
 | `agentic.runtime.maxToolCalls` | `0` |
 | `agentic.runtime.toolCheckpointInterval` | `200` |

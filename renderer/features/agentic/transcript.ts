@@ -985,7 +985,7 @@ function createAgenticTranscript(dependencies: any = {}) {
       counts.in_progress ? `${counts.in_progress} in progress` : '',
       counts.pending ? `${counts.pending} pending` : '',
       counts.completed ? `${counts.completed} done` : '',
-      todos.some((todo) => String(todo?.status || '') === 'completed' && !agenticTodoEvidenceText(todo)) ? 'evidence missing' : ''
+      todos.some((todo) => todo?.engine !== 'codex' && String(todo?.status || '') === 'completed' && !agenticTodoEvidenceText(todo)) ? 'evidence missing' : ''
     ].filter(Boolean);
     const activeText = agenticInlineSummary(active?.content || '', 120);
     return `${parts.join(', ') || `${todos.length} item${todos.length === 1 ? '' : 's'}`}${activeText ? ` - ${activeText}` : ''}`;
@@ -1009,7 +1009,7 @@ function createAgenticTranscript(dependencies: any = {}) {
 
   function agenticTodoStatusTone(todo) {
     const status = String(todo?.status || 'pending').trim();
-    if (status === 'completed') return agenticTodoEvidenceText(todo) ? 'good' : 'warning';
+    if (status === 'completed') return todo?.engine === 'codex' || agenticTodoEvidenceText(todo) ? 'good' : 'warning';
     if (status === 'in_progress') return 'warning';
     if (status === 'cancelled') return 'danger';
     return '';

@@ -1,5 +1,6 @@
 const path = require('node:path');
 const crypto = require('node:crypto');
+const fs = require('node:fs');
 const { normalizeWorkspacePolicy } = require('../workspacePolicy');
 const { searchSingleFile } = require('../workspaceFileSearch');
 
@@ -153,6 +154,63 @@ class SshWorkspaceBackend {
       this.canonicalRoot = posix.normalize(root);
       this.root = this.canonicalRoot;
     }, signal, { readOnly: true });
+  }
+
+  async spawnCodex(options: any = {}, signal?: AbortSignal) {
+    const token = String(options.env?.PRIVATEARCHIVE_CODEX_API_KEY || '');
+    if (/[\r\n\0]/.test(token)) throw new Error('codex_provider_token_invalid');
+    const handle = await this.session.ensureConnected(signal);
+    const version = await handle.exec({ command: 'codex --version', timeoutMs: 15000, maxOutputBytes: 1024 }, signal);
+    if (!version.ok || !/^codex-cli 0\.167\.0\s*$/.test(String(version.stdout || ''))) {
+      throw new Error('codex_remote_version_required:0.167.0');
+    }
+    const scope = crypto.createHash('sha256').update(this.workspaceId).digest('hex').slice(0, 24);
+    // Read credentials over the encrypted channel, never in the remote command line.
+    const command = [
+      'IFS= read -r PRIVATEARCHIVE_CODEX_API_KEY || exit 65',
+      'export PRIVATEARCHIVE_CODEX_API_KEY',
+      `export CODEX_HOME="$HOME/.local/share/PrivateArchive/codex/${scope}"`,
+      'umask 077',
+      'mkdir -p -- "$CODEX_HOME" || exit 73',
+      `cd -- ${shQuote(this.root)} || exit 72`,
+      `exec codex app-server --listen stdio:// ${(options.args || []).map(shQuote).join(' ')}`
+    ].join('\n');
+    const child = await handle.spawnProcess(command, signal);
+    child.stdin.write(`${token}\n`);
+    return child;
+  }
+
+  async forwardCodexPort(localPort, signal?: AbortSignal) {
+    const handle = await this.session.ensureConnected(signal);
+    return await handle.forwardLocalPort(localPort, signal);
+  }
+
+  async stageCodexSkill(skill, signal?: AbortSignal) {
+    const { listSkillResources, resolveSkillFile } = require('../skillStore');
+    const resources = listSkillResources(skill, 2000);
+    if (resources.truncated) throw new Error('codex_remote_skill_too_large');
+    const files = ['SKILL.md', ...resources.files].map((relative) => ({
+      relative, content: fs.readFileSync(resolveSkillFile(skill, relative))
+    }));
+    if (files.reduce((size, row) => size + row.content.length, 0) > 32 * 1024 * 1024) throw new Error('codex_remote_skill_too_large');
+    const digest = crypto.createHash('sha256');
+    for (const file of files) digest.update(file.relative).update(file.content);
+    const directory = digest.digest('hex');
+    const handle = await this.session.ensureConnected(signal);
+    const home = await handle.exec({ command: 'printf %s "$HOME"', timeoutMs: 15000 }, signal);
+    const remoteHome = String(home.stdout || '');
+    if (!home.ok || !posix.isAbsolute(remoteHome) || /[\r\n\0]/.test(remoteHome)) throw new Error('codex_remote_home_invalid');
+    const root = posix.join(remoteHome, '.local', 'share', 'PrivateArchive', 'codex-skills', directory);
+    const dirs = [...new Set(files.map((file) => posix.dirname(posix.join(root, file.relative))))];
+    const prepared = await handle.exec({ command: `umask 077; mkdir -p -- ${dirs.map(shQuote).join(' ')}`, timeoutMs: 15000 }, signal);
+    if (!prepared.ok) throw new Error('codex_remote_skill_prepare_failed');
+    await this.session.withSftp(async (sftp) => {
+      for (const file of files) {
+        if (signal?.aborted) throw new Error('ssh_operation_aborted');
+        await sftpCall(sftp, 'writeFile', posix.join(root, file.relative), file.content, { mode: 0o600 });
+      }
+    }, signal);
+    return posix.join(root, 'SKILL.md');
   }
 
   async nearestExistingRealPath(sftp, absolutePath) {

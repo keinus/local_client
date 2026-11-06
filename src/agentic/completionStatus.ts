@@ -1,7 +1,11 @@
 // Shared by the runtime projection and renderer. Execution termination is not a
 // certificate that the user's requested outcomes were achieved.
 function completionForRun(run: any = {}) {
-  const event = (Array.isArray(run.events) ? run.events : []).filter(row => row.type === 'completion_evidence').at(-1);
+  const events = Array.isArray(run.events) ? run.events : [];
+  if (events.some(row => row.type === 'codex_thread' || row.output?.engine === 'codex')) {
+    return { engine: 'codex', status: run.status || events.filter(row => row.type === 'done').at(-1)?.output?.status || 'running', taskStatus: 'unverified' };
+  }
+  const event = events.filter(row => row.type === 'completion_evidence').at(-1);
   return event?.output || run.completionEvidence || run.stats?.completionEvidence || null;
 }
 
@@ -14,6 +18,11 @@ function taskStatusForCompletion(evidence: any) {
 
 function completionPresentation(evidence: any) {
   const taskStatus = taskStatusForCompletion(evidence);
+  if (evidence?.engine === 'codex') {
+    const title = evidence.status === 'completed' ? 'Codex 응답 완료'
+      : evidence.status === 'failed' ? 'Codex 실행 실패' : evidence.status === 'cancelled' ? 'Codex 실행 취소' : 'Codex 실행 중';
+    return { taskStatus, title, label: title, tone: '' };
+  }
   if (taskStatus !== 'complete') {
     const labels = { incomplete: '작업 미완료', blocked: '진행 불가', pending: '완료 판정 대기', unverified: '완료 판정 미확인' };
     const label = taskStatus === 'incomplete' && evidence?.checks?.some(row => row.exitCode !== 0)

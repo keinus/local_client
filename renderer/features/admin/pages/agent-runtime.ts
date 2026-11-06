@@ -3,109 +3,52 @@ const { esc, escAttr } = require('../../../shared/format');
 function createAdminAgentRuntimePage({ state }) {
   function adminAgenticRuntimeHtml() {
     const cfg = state.configSnapshot?.saved?.agentic || state.configSnapshot?.applied?.agentic || {};
-    const diag = state.adminAgenticToolDiagnostics || {};
-    const python = diag.python || {};
+    const codex = state.adminAgenticToolDiagnostics?.codex || {};
     return `
       <section class="admin-page-panel" data-admin-page-panel="agent-runtime" aria-labelledby="admin-agent-runtime-page-title">
-        <div class="admin-page-layout">
-          <div class="admin-page-main">
-            <header class="admin-page-heading">
-              <p class="eyebrow">CONFIGURATION</p>
-              <h1 id="admin-agent-runtime-page-title">에이전트 실행</h1>
-              <p>지식 검색, 도구 출력, 승인, 터미널, Python과 Skill 실행 정책을 관리합니다.</p>
-            </header>
-            <section class="admin-settings-section">
-              <div class="admin-section-heading"><div><p class="eyebrow">MODEL API</p><h2>모델 호출 방식</h2></div></div>
-              <div class="admin-settings-list">
-                <label class="admin-setting-row" data-admin-setting-id="adminAgenticApiMode">
-                  <span class="admin-setting-label"><strong>Agentic API</strong><small>에이전트 실행과 내부 검토에 사용할 API입니다. AI 연결의 서버 주소와 인증을 사용하며 저장 후 다음 실행부터 적용됩니다.</small></span>
-                  <span class="admin-setting-control"><select id="adminAgenticApiMode"><option value="chat_completions" ${cfg.apiMode !== 'responses' ? 'selected' : ''}>Chat Completions</option><option value="responses" ${cfg.apiMode === 'responses' ? 'selected' : ''}>Responses</option></select></span>
-                </label>
-                <label class="admin-setting-row" data-admin-setting-id="adminUpstreamResponsesPath">
-                  <span class="admin-setting-label"><strong>Responses 경로</strong><small>서버 주소에 연결할 Responses API 경로입니다.</small></span>
-                  <span class="admin-setting-control"><input id="adminUpstreamResponsesPath" value="${escAttr(state.configSnapshot?.saved?.apiPaths?.upstreamResponsesPath || state.configSnapshot?.applied?.apiPaths?.upstreamResponsesPath || '/v1/responses')}" placeholder="/v1/responses" /></span>
-                </label>
-              </div>
-            </section>
-            <section class="admin-settings-section">
-              <div class="admin-section-heading"><div><p class="eyebrow">KNOWLEDGE</p><h2>지식 검색</h2></div></div>
-              <div class="admin-settings-list">
-                <label class="admin-setting-row admin-switch-setting-row" data-admin-setting-id="adminAgenticRagEnabled">
-                  <span class="admin-setting-label"><strong>지식 검색(RAG) 사용</strong><small>끄면 Agentic의 초기 지식 검색과 Wiki/RAG 도구 사용을 차단합니다. 저장 후 다음 실행과 승인 재개부터 적용됩니다. 일반 채팅의 RAG 설정은 유지됩니다.</small></span>
-                  <span class="admin-setting-control"><input id="adminAgenticRagEnabled" class="toggle-switch" type="checkbox" ${cfg.rag?.enabled !== false ? 'checked' : ''} /></span>
-                </label>
-              </div>
-            </section>
-            <section class="admin-settings-section admin-agentic-tools-panel">
-              <div class="admin-section-heading">
-                <div><p class="eyebrow">TOOL OUTPUT</p><h2>도구 출력</h2></div>
-                <button type="button" class="secondary" data-admin-agentic-tool-action="refresh">상태 새로고침</button>
-              </div>
-              <span id="adminAgenticToolsNotice" class="notice ${state.adminAgenticToolError ? 'danger' : 'neutral'}" role="status">${esc(state.adminAgenticToolError || (state.adminAgenticToolLoading ? '실행 환경을 확인하고 있습니다.' : '도구 설정을 불러왔습니다.'))}</span>
-              <div class="admin-settings-list">
-                <label class="admin-setting-row" data-admin-setting-id="adminAgenticToolOutputMaxBytes">
-                  <span class="admin-setting-label"><strong>최대 출력 크기</strong><small>한 번의 도구 호출에서 보관할 최대 출력 크기입니다.</small></span>
-                  <span class="admin-setting-control admin-unit-input"><input id="adminAgenticToolOutputMaxBytes" type="number" min="1000" value="${escAttr(cfg.toolOutput?.maxBytes || 100000)}" /><span class="admin-unit-pill">bytes</span></span>
-                </label>
-                <label class="admin-setting-row" data-admin-setting-id="adminAgenticToolPersistOverBytes">
-                  <span class="admin-setting-label"><strong>파일로 보관할 기준 크기</strong><small>이 크기를 넘는 도구 결과는 파일로 보관합니다.</small></span>
-                  <span class="admin-setting-control admin-unit-input"><input id="adminAgenticToolPersistOverBytes" type="number" min="1000" value="${escAttr(cfg.toolOutput?.persistOverBytes || 60000)}" /><span class="admin-unit-pill">bytes</span></span>
-                </label>
-              </div>
-            </section>
-            <section class="admin-settings-section">
-              <div class="admin-section-heading"><div><p class="eyebrow">APPROVALS</p><h2>실행 승인</h2></div></div>
-              <div class="admin-settings-list">
-                <label class="admin-setting-row" data-admin-setting-id="adminAgenticApprovalMode">
-                  <span class="admin-setting-label"><strong>승인 방식</strong><small>도구 실행 전 사용자 승인 정책입니다.</small></span>
-                  <span class="admin-setting-control"><select id="adminAgenticApprovalMode">${['manual', 'smart', 'off'].map((mode) => `<option value="${mode}" ${String(cfg.approvals?.mode || 'manual') === mode ? 'selected' : ''}>${({manual:'매번 승인',smart:'위험 작업 승인',off:'사용 안 함',local:'로컬 컴퓨터',docker:'Docker',singularity:'Singularity',project:'프로젝트 범위',strict:'엄격',trusted:'신뢰한 Skill'})[mode] || mode}</option>`).join('')}</select></span>
-                </label>
-                <label class="admin-setting-row" data-admin-setting-id="adminAgenticApprovalTimeoutMs">
-                  <span class="admin-setting-label"><strong>승인 대기시간</strong><small>승인 응답을 기다리는 최대 시간입니다.</small></span>
-                  <span class="admin-setting-control admin-unit-input"><input id="adminAgenticApprovalTimeoutMs" type="number" min="1000" value="${escAttr(cfg.approvals?.timeoutMs || 300000)}" /><span class="admin-unit-pill">ms</span></span>
-                </label>
-                <label class="admin-setting-row admin-switch-setting-row" data-admin-setting-id="adminAgenticAlwaysAllow">
-                  <span class="admin-setting-label"><strong>승인 유지</strong><small>허용한 승인을 이후 실행에서도 유지합니다.</small></span>
-                  <span class="admin-setting-control"><input id="adminAgenticAlwaysAllow" class="toggle-switch" type="checkbox" ${cfg.approvals?.alwaysAllow === true ? 'checked' : ''} /></span>
-                </label>
-              </div>
-            </section>
-            <section class="admin-settings-section">
-              <div class="admin-section-heading"><div><p class="eyebrow">RUNTIME</p><h2>터미널과 Python</h2></div></div>
-              <div class="admin-settings-list">
-                <label class="admin-setting-row" data-admin-setting-id="adminAgenticTerminalBackend">
-                  <span class="admin-setting-label"><strong>터미널 실행 환경</strong><small>명령 실행에 사용할 격리 환경입니다.</small></span>
-                  <span class="admin-setting-control"><select id="adminAgenticTerminalBackend">${['local', 'docker', 'singularity'].map((mode) => `<option value="${mode}" ${String(cfg.terminal?.backend || 'local') === mode ? 'selected' : ''}>${({manual:'매번 승인',smart:'위험 작업 승인',off:'사용 안 함',local:'로컬 컴퓨터',docker:'Docker',singularity:'Singularity',project:'프로젝트 범위',strict:'엄격',trusted:'신뢰한 Skill'})[mode] || mode}</option>`).join('')}</select></span>
-                </label>
-                <label class="admin-setting-row" data-admin-setting-id="adminAgenticTerminalTimeoutMs">
-                  <span class="admin-setting-label"><strong>명령 제한시간</strong><small>터미널 명령의 기본 제한시간입니다.</small></span>
-                  <span class="admin-setting-control admin-unit-input"><input id="adminAgenticTerminalTimeoutMs" type="number" min="1000" value="${escAttr(cfg.terminal?.defaultTimeoutMs || 300000)}" /><span class="admin-unit-pill">ms</span></span>
-                </label>
-                <label class="admin-setting-row" data-admin-setting-id="adminAgenticPythonPath">
-                  <span class="admin-setting-label"><strong>Python 실행 파일</strong><small id="adminAgenticPythonHint">${esc(python.available ? `감지된 경로: ${python.executable}` : '비워 두면 Python 3을 자동으로 찾습니다.')}</small></span>
-                  <span class="admin-setting-control"><input id="adminAgenticPythonPath" value="${escAttr(cfg.codeExecution?.pythonPath || '')}" placeholder="자동 감지" aria-describedby="adminAgenticPythonHint" /></span>
-                </label>
-                <label class="admin-setting-row" data-admin-setting-id="adminAgenticCodeMode">
-                  <span class="admin-setting-label"><strong>코드 실행 범위</strong><small>프로젝트 접근 범위를 결정합니다.</small></span>
-                  <span class="admin-setting-control"><select id="adminAgenticCodeMode">${['project', 'strict'].map((mode) => `<option value="${mode}" ${String(cfg.codeExecution?.mode || 'project') === mode ? 'selected' : ''}>${({manual:'매번 승인',smart:'위험 작업 승인',off:'사용 안 함',local:'로컬 컴퓨터',docker:'Docker',singularity:'Singularity',project:'프로젝트 범위',strict:'엄격',trusted:'신뢰한 Skill'})[mode] || mode}</option>`).join('')}</select></span>
-                </label>
-              </div>
-            </section>
-            <section class="admin-settings-section">
-              <div class="admin-section-heading"><div><p class="eyebrow">SKILLS</p><h2>Skill 실행 정책</h2></div></div>
-              <div class="admin-settings-list">
-                <label class="admin-setting-row admin-switch-setting-row" data-admin-setting-id="adminAgenticSkillManageEnabled">
-                  <span class="admin-setting-label"><strong>Skill 관리 허용</strong><small>에이전트가 사용자 Skill을 관리할 수 있습니다.</small></span>
-                  <span class="admin-setting-control"><input id="adminAgenticSkillManageEnabled" class="toggle-switch" type="checkbox" ${cfg.skills?.skillManageEnabled !== false ? 'checked' : ''} /></span>
-                </label>
-                <label class="admin-setting-row" data-admin-setting-id="adminAgenticSkillGuardMode">
-                  <span class="admin-setting-label"><strong>Skill 신뢰 정책</strong><small>Skill 실행 시 적용할 신뢰 수준입니다.</small></span>
-                  <span class="admin-setting-control"><select id="adminAgenticSkillGuardMode">${['strict', 'trusted', 'off'].map((mode) => `<option value="${mode}" ${String(cfg.skills?.guardMode || 'strict') === mode ? 'selected' : ''}>${({manual:'매번 승인',smart:'위험 작업 승인',off:'사용 안 함',local:'로컬 컴퓨터',docker:'Docker',singularity:'Singularity',project:'프로젝트 범위',strict:'엄격',trusted:'신뢰한 Skill'})[mode] || mode}</option>`).join('')}</select></span>
-                </label>
-              </div>
-            </section>
-          </div>
-        </div>
+        <div class="admin-page-layout"><div class="admin-page-main">
+          <header class="admin-page-heading">
+            <p class="eyebrow">CONFIGURATION</p><h1 id="admin-agent-runtime-page-title">에이전트 실행</h1>
+            <p>Codex 실행 상태, 모델 연결, 지식 검색과 승인 대기시간을 관리합니다.</p>
+          </header>
+          <section class="admin-settings-section admin-agentic-tools-panel">
+            <div class="admin-section-heading"><div><p class="eyebrow">CODEX</p><h2>실행 엔진</h2></div><button type="button" class="secondary" data-admin-agentic-tool-action="refresh">상태 새로고침</button></div>
+            <span id="adminAgenticToolsNotice" class="notice ${state.adminAgenticToolError || codex.error ? 'danger' : 'neutral'}" role="status">${esc(state.adminAgenticToolError || codex.error || (state.adminAgenticToolLoading ? 'Codex를 확인하고 있습니다.' : codex.available ? '앱에 포함된 Codex를 사용할 수 있습니다.' : 'Codex 상태를 새로고침하세요.'))}</span>
+            <p class="admin-section-copy">프롬프트, 도구 실행과 대화 관리는 Codex가 담당합니다. 파일 접근과 실행 권한은 작업공간 정책을 따릅니다.</p>
+            ${['notConfigured', 'updateRequired'].includes(codex.sandbox?.status) ? `<p class="notice warning">Windows 실행 환경의 초기 설정 또는 업데이트가 필요합니다.</p><button type="button" class="secondary" data-admin-agentic-tool-action="setup-codex" ${state.adminAgenticToolLoading ? 'disabled' : ''}>Windows 실행 환경 설정</button><p class="admin-section-copy">Windows 관리자 권한 확인 창이 표시될 수 있습니다.</p>` : ''}
+          </section>
+          <section class="admin-settings-section">
+            <div class="admin-section-heading"><div><p class="eyebrow">MODEL API</p><h2>모델 연결</h2></div></div>
+            <div class="admin-settings-list">
+              <label class="admin-setting-row" data-admin-setting-id="adminAgenticApiMode">
+                <span class="admin-setting-label"><strong>Agentic API</strong><small>AI 연결의 서버 주소와 인증을 사용합니다. 연결할 모델 서버는 Responses API와 도구 호출을 지원해야 합니다.</small></span>
+                <span class="admin-setting-control"><select id="adminAgenticApiMode" disabled><option value="responses" selected>Responses · Codex</option></select></span>
+              </label>
+              <label class="admin-setting-row" data-admin-setting-id="adminUpstreamResponsesPath">
+                <span class="admin-setting-label"><strong>Responses 경로</strong><small>서버 주소에 연결할 API 경로입니다.</small></span>
+                <span class="admin-setting-control"><input id="adminUpstreamResponsesPath" value="${escAttr(state.configSnapshot?.saved?.apiPaths?.upstreamResponsesPath || state.configSnapshot?.applied?.apiPaths?.upstreamResponsesPath || '/v1/responses')}" placeholder="/v1/responses" /></span>
+              </label>
+            </div>
+          </section>
+          <section class="admin-settings-section">
+            <div class="admin-section-heading"><div><p class="eyebrow">KNOWLEDGE</p><h2>지식 검색</h2></div></div>
+            <div class="admin-settings-list">
+              <label class="admin-setting-row admin-switch-setting-row" data-admin-setting-id="adminAgenticRagEnabled">
+                <span class="admin-setting-label"><strong>지식 검색(RAG) 사용</strong><small>매 요청마다 기존 지식을 검색해 출처와 본문 발췌를 Codex에 전달합니다. 변경은 다음 요청부터 적용됩니다.</small></span>
+                <span class="admin-setting-control"><input id="adminAgenticRagEnabled" class="toggle-switch" type="checkbox" ${cfg.rag?.enabled !== false ? 'checked' : ''} /></span>
+              </label>
+            </div>
+          </section>
+          <section class="admin-settings-section">
+            <div class="admin-section-heading"><div><p class="eyebrow">APPROVALS</p><h2>실행 승인</h2></div></div>
+            <div class="admin-settings-list">
+              <label class="admin-setting-row" data-admin-setting-id="adminAgenticApprovalTimeoutMs">
+                <span class="admin-setting-label"><strong>승인 대기시간</strong><small>Codex가 요청한 승인을 기다리는 시간입니다. 시간이 지나면 해당 요청을 거절합니다.</small></span>
+                <span class="admin-setting-control admin-unit-input"><input id="adminAgenticApprovalTimeoutMs" type="number" min="1000" value="${escAttr(cfg.approvals?.timeoutMs || 300000)}" /><span class="admin-unit-pill">ms</span></span>
+              </label>
+            </div>
+          </section>
+        </div></div>
       </section>
     `;
   }

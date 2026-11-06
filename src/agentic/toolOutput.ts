@@ -128,7 +128,7 @@ function buildPersistedToolResult(dataRoot, toolName, output, limitsInput: any =
   const serialized = serializeOutput(output);
   const stored = persistTextResult(dataRoot, serialized, { tool: toolName });
   return {
-    resultDigest: require('./runtime/executionEvidence').resultDigest(toolName, output),
+    resultDigest: require('./toolResultDigest').resultDigest(toolName, output),
     ...(output?.executionEvidence ? { executionEvidence: output.executionEvidence } : {}),
     ...(['delegate', 'delegate_task'].includes(toolName) && output?.childUsage ? { childUsage: output.childUsage } : {}),
     ok: output?.ok !== false,

@@ -88,7 +88,7 @@ function main() {
   assert(/accepted/.test(startHandlerSource), 'desktop start must return accepted state');
   assert(/agentic:run-event/.test(ipc), 'Main should publish dedicated Agentic run events');
   assert(approvalHandlerStart >= 0 && approvalHandlerEnd > approvalHandlerStart, 'approval handler source missing');
-  assert(/startDesktopApprovalContinuation\(/.test(approvalHandlerSource), 'approval continuation should enter the Main-owned coordinator');
+  assert(/decideCodexApproval\(/.test(approvalHandlerSource), 'approvals must reply to the pending native Codex request');
   assert(!/localProviderChatUrl|longLivedFetch|postJson/.test(approvalHandlerSource), 'approval continuation must not fetch the embedded provider');
 
   console.log(JSON.stringify({ ok: true, checks: 43 }));

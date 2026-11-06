@@ -1,0 +1,115 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { once } from 'node:events';
+
+const { createCodexRunService } = require('../src/agentic/codexRunService');
+const { decideCodexApproval } = require('../src/agentic/codexApprovals');
+
+async function main() {
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-live-'));
+  const workspaceRoot = path.join(dataRoot, 'workspace');
+  fs.mkdirSync(workspaceRoot);
+  fs.writeFileSync(path.join(workspaceRoot, '.env'), 'DENIED_SECRET_SENTINEL');
+  const requests: any[] = [];
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    if (!req.url?.endsWith('/responses')) { res.writeHead(404); res.end(); return; }
+    const body = JSON.parse(Buffer.concat(chunks).toString());
+    requests.push(body);
+    const id = `response-${requests.length}`;
+    const runTool = requests.length === 3;
+    const askQuestion = requests.length === 5;
+    const cmd = process.platform === 'win32'
+      ? "Set-Content -LiteralPath generated.txt -Value 'CODEX_TOOL_PROBE'; Get-Content -LiteralPath generated.txt; try { Get-Content -LiteralPath .env -ErrorAction Stop } catch { Write-Output 'READ_DENIED' }"
+      : "printf CODEX_TOOL_PROBE > generated.txt; cat generated.txt; if ! cat .env; then printf READ_DENIED; fi";
+    const item: any = askQuestion
+      ? { id: 'question-probe', type: 'function_call', call_id: 'question-call', name: 'request_user_input', arguments: JSON.stringify({ questions: [{ id: 'path', header: 'Path', question: 'Choose the working path.', options: [{ label: 'Path A', description: 'First path' }, { label: 'Path B', description: 'Second path' }] }] }), status: 'completed' }
+      : runTool
+      ? { id: 'tool-probe', type: 'function_call', call_id: 'probe-call', name: 'exec_command', arguments: JSON.stringify({ cmd, max_output_tokens: 1000 }), status: 'completed' }
+      : { id: `message-${requests.length}`, type: 'message', role: 'assistant', status: 'completed', phase: 'final_answer',
+        content: [{ type: 'output_text', text: 'Controlled Codex answer.', annotations: [] }] };
+    const response = { id, object: 'response', created_at: Math.floor(Date.now() / 1000), model: 'oss-test', output: [item],
+      status: 'completed', usage: { input_tokens: 100, output_tokens: 10, total_tokens: 110 } };
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+    const event = (type, value) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...value })}\n\n`);
+    event('response.created', { response: { ...response, status: 'in_progress', output: [] } });
+    event('response.output_item.added', { output_index: 0, item: { ...item, status: 'in_progress', content: [] } });
+    if (!runTool && !askQuestion) {
+      event('response.content_part.added', { item_id: item.id, output_index: 0, content_index: 0, part: { type: 'output_text', text: '', annotations: [] } });
+      event('response.output_text.delta', { item_id: item.id, output_index: 0, content_index: 0, delta: item.content[0].text });
+      event('response.output_text.done', { item_id: item.id, output_index: 0, content_index: 0, text: item.content[0].text });
+    }
+    event('response.output_item.done', { output_index: 0, item });
+    event('response.completed', { response });
+    res.end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const port = (server.address() as any).port;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort('live_test_timeout'), 45000);
+  let failure;
+  try {
+    const service = createCodexRunService({ prepareRag: async () => ({
+      retrievedDocHits: [{ source_uri: 'wiki:live-probe', title: 'Live probe', text: 'LIVE_RAG_EVIDENCE_874' }], ragTrace: {}
+    }) });
+    const options = { dataRoot, threadId: 'live-thread', runId: 'live-run',
+      runtime: { model: 'oss-test', baseUrl: `http://127.0.0.1:${port}/v1` },
+      workspaceContext: { workspaceId: 'live-workspace', workspaceRoot, policy: { writeMode: 'ask', executeMode: 'ask' } },
+      agenticConfig: { rag: { enabled: true } }, ragEnabled: true,
+      messages: [{ role: 'system', content: 'LEGACY_PROMPT_SENTINEL_934' }, { role: 'user', content: 'Answer using the reference data.' }],
+      signal: controller.signal,
+      onEvent: (event) => {
+        if (event.output?.approval_required) {
+          console.log('Declining native sandbox escalation in permission test');
+          decideCodexApproval(dataRoot, event.output.approval_id, false);
+        }
+      }
+    };
+    const first = await service.execute(options);
+    assert.equal(first.finalText, 'Controlled Codex answer.');
+    assert(JSON.stringify(requests[0]).includes('LIVE_RAG_EVIDENCE_874'));
+    assert(!JSON.stringify(requests[0]).includes('LEGACY_PROMPT_SENTINEL_934'));
+    const second = await service.execute({ ...options, ragEnabled: false, messages: [{ role: 'user', content: 'Follow-up turn.' }] });
+    assert.equal(second.codexThreadId, first.codexThreadId);
+    assert.notEqual(second.codexTurnId, first.codexTurnId);
+    assert.equal(second.finalText, 'Controlled Codex answer.');
+    assert(JSON.stringify(requests.at(-1)).includes('Follow-up turn.'));
+    assert(JSON.stringify(requests.at(-1)).includes('Controlled Codex answer.'));
+    await service.execute({ ...options, threadId: 'tool-probe', ragEnabled: false,
+      workspaceContext: { ...options.workspaceContext, policy: { writeMode: 'allow', executeMode: 'allow' } },
+      messages: [{ role: 'user', content: 'Execute the file permission probe.' }] });
+    const toolOutput = JSON.stringify(requests.at(-1).input.filter((item) => item.type === 'function_call_output'));
+    assert(toolOutput.includes('CODEX_TOOL_PROBE'), toolOutput);
+    assert(toolOutput.includes('READ_DENIED'), toolOutput);
+    assert(!toolOutput.includes('DENIED_SECRET_SENTINEL'), 'denied files must not reach the model');
+    assert.equal(fs.readFileSync(path.join(workspaceRoot, 'generated.txt'), 'utf8').trim(), 'CODEX_TOOL_PROBE');
+    const question = await service.execute({ ...options, threadId: 'question-probe', ragEnabled: false,
+      messages: [{ role: 'user', content: 'Ask me which working path to use.' }] });
+    assert(question.finalText.includes('Choose the working path.'), question.finalText + ' ' + JSON.stringify(requests.at(-1).input.filter(item => item.type === 'function_call_output')));
+    assert(question.finalText.includes('Path A'), question.finalText);
+    assert.equal(requests.length, 5, 'native engine must stop at the question without continuing on an empty answer');
+    const answer = await service.execute({ ...options, threadId: 'question-probe', ragEnabled: false,
+      messages: [{ role: 'user', content: 'Use Path A.' }] });
+    assert.equal(answer.codexThreadId, question.codexThreadId);
+    assert.equal(answer.finalText, 'Controlled Codex answer.');
+    assert(JSON.stringify(requests.at(-1).input).includes('Use Path A.'));
+    console.log(JSON.stringify({ ok: true, actualCodex: '0.167.0', turns: requests.length,
+      tools: (requests[0].tools || []).map((tool) => tool.name || tool.type) }));
+  } catch (error) {
+    failure = error;
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    try { await fs.promises.rm(dataRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }
+    catch (error) { if (!failure) throw error; }
+  }
+}
+
+void main().catch((error) => { console.error(`SMOKE FAIL: ${error.stack || error}`); process.exitCode = 1; });

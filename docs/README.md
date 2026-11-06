@@ -14,9 +14,10 @@
 | [MCP 사양](../mcp_prd.md) | stdio MCP 설치·검색·권한·연결 수명 |
 | [런타임 기준표](runtime-reference.md) | 코드에서 생성한 버전·API path·설정 기본값 |
 | [검증 안내](testing.md) | 자동 검사 범위와 외부 환경이 필요한 검증 |
+| [Codex 실행 엔진](agentic-codex-runtime.md) | exe·모델 연결·RAG·SSH·배포 경계 |
 | [Agentic 컨텍스트](agentic-context-policy.md) | 스킬 출처·입력 예산·세션 압축 |
 | [Agentic 로컬 검증](agentic-local-verification.md) | 프로젝트별 빌드·정적 검사 정책 |
-| [Qwen 런타임](agentic-qwen-runtime.md) | 모델 호환·도구·추론·완료 판정 |
+| [Qwen 런타임](agentic-qwen-runtime.md) | OSS 모델 연결과 전환 안내 |
 | [Wiki 구성 v3](knowledge-composition-v3.md) | 현행 생성·분리 검수·체크포인트 |
 | [검색 벤치마크](search-benchmark.md) | 재현 명령·측정 경계·품질 gate |
 

@@ -1,0 +1,180 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const { createCodexRunService } = require('../src/agentic/codexRunService');
+const { listCodexApprovals, decideCodexApproval, registerCodexApproval, expireCodexApprovals } = require('../src/agentic/codexApprovals');
+
+async function checkApprovalOwnership() {
+  const dataRoot = 'approval-owner-fixture';
+  const ownerA = {}, ownerB = {};
+  const decisions = [];
+  const message = { id: 1, method: 'item/commandExecution/requestApproval', params: { threadId: 'thread', itemId: 'item' } };
+  try {
+    const first = registerCodexApproval({ dataRoot, runId: 'same-id', approvalOwner: ownerA }, message, { respond: (...args) => decisions.push(args) }, () => {});
+    const second = registerCodexApproval({ dataRoot, runId: 'same-id', approvalOwner: ownerB }, { ...message, id: 2 }, { respond: (...args) => decisions.push(args) }, () => {});
+    expireCodexApprovals(dataRoot, ownerA);
+    assert.deepEqual(listCodexApprovals(dataRoot).map(row => row.id), [second], 'only the finishing execution owns its approvals');
+    assert.throws(() => decideCodexApproval(dataRoot, first, true), /approval_not_pending/);
+    decideCodexApproval(dataRoot, second, false);
+    assert.deepEqual(decisions, [[2, { decision: 'decline' }]]);
+    assert.throws(() => decideCodexApproval(dataRoot, second, true), /approval_not_pending/);
+    const expiring = registerCodexApproval({ dataRoot, runId: 'same-id', approvalOwner: ownerB, agenticConfig: { approvals: { timeoutMs: 5 } } }, message, { respond: (...args) => decisions.push(args) }, () => {});
+    await new Promise(resolve => setTimeout(resolve, 15));
+    assert.throws(() => decideCodexApproval(dataRoot, expiring, true), /approval_not_pending/);
+    assert.equal(decisions.length, 2);
+  } finally {
+    expireCodexApprovals(dataRoot, ownerA);
+    expireCodexApprovals(dataRoot, ownerB);
+    expireCodexApprovals(dataRoot, 'same-id');
+  }
+}
+
+async function main() {
+  await checkApprovalOwnership();
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-codex-'));
+  const requests: any[] = [];
+  const starts: any[] = [];
+  const events: any[] = [];
+  let scenario = 'success';
+  let closed = 0;
+  let searches = 0;
+  let gatewayClosed = 0;
+  const service = createCodexRunService({
+    recordEvent: () => {},
+    createRemoteGateway: async () => ({ runtime: { model: 'oss-model', baseUrl: 'http://127.0.0.1:45555/v1', token: 'gateway-only-token' },
+      threadConfig: { mcp_servers: { local: { url: 'http://127.0.0.1:45555/mcp/local' } } }, close: async () => { gatewayClosed++; } }),
+    readSkillContent: (input) => ({ name: input.name, path: path.join(dataRoot, 'selected', 'SKILL.md') }),
+    prepareRag: async (payload, context) => {
+      searches++;
+      assert.equal(payload.queryForRetrieval, '현재 질문');
+      assert.equal(payload.retrievalOnly, true);
+      assert(context.signal);
+      return { retrievedDocHits: [{ source_uri: 'wiki:sample', title: '근거', retrieval_text: 'RAG_EVIDENCE_42' }], ragTrace: { requested_top_k: 1 } };
+    },
+    createClient: async (processOptions, handlers) => {
+      starts.push(processOptions);
+      const notify = (method, params) => handlers.onNotification({ method, params: { threadId: 'codex-thread', turnId: 'turn-1', ...params } });
+      return {
+        request: async (method, params) => {
+          requests.push({ method, params });
+          if (method === 'initialize') return {};
+          if (method === 'windowsSandbox/readiness') return { status: 'ready' };
+          if (method === 'skills/extraRoots/set') return {};
+          if (method.startsWith('thread/')) return { thread: { id: 'codex-thread' } };
+          if (method === 'turn/interrupt') {
+            notify('turn/completed', { turn: { id: 'turn-1', status: 'interrupted' } });
+            return {};
+          }
+          if (method === 'turn/start') {
+            if (scenario === 'approval') {
+              handlers.onRequest({ id: 99, method: 'item/commandExecution/requestApproval', params: { threadId: 'codex-thread', turnId: 'turn-1', itemId: 'cmd-1', command: 'echo sample', cwd: dataRoot } });
+            } else if (scenario === 'question') {
+              handlers.onRequest({ id: 100, method: 'item/tool/requestUserInput', params: { threadId: 'codex-thread', turnId: 'turn-1', itemId: 'question-1', questions: [{ id: 'choice', question: '어떤 경로를 사용할까요?', options: [{ label: 'A', description: '첫 번째 경로' }, { label: 'B', description: '두 번째 경로' }] }] } });
+            } else if (scenario === 'elicitation') {
+              handlers.onRequest({ id: 101, method: 'mcpServer/elicitation/request', params: { threadId: 'codex-thread', turnId: 'turn-1', serverName: 'docs', mode: 'form', message: 'MCP 입력 필요' } });
+            } else if (scenario !== 'cancel') {
+              notify('item/agentMessage/delta', { itemId: 'answer-1', delta: '답변' });
+              notify('item/completed', { item: { type: 'agentMessage', id: 'answer-1', text: '답변', phase: 'final_answer' } });
+              notify('turn/completed', { turn: { id: 'turn-1', status: scenario === 'fail' ? 'failed' : 'completed', error: { message: 'fixture failure' } } });
+            }
+            return { turn: { id: 'turn-1' } };
+          }
+          throw new Error(`unexpected request:${method}`);
+        },
+        notify: () => {},
+        respond: (id, value) => {
+          if (id === 100) { assert.deepEqual(value, { answers: {} }); return; }
+          if (id === 101) { assert.equal(value.action, 'cancel'); return; }
+          assert.equal(id, 99);
+          assert.equal(value.decision, 'accept');
+          notify('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+        },
+        reject: () => { throw new Error('unexpected unsupported native request'); },
+        close: async () => { closed++; },
+        onClose: () => () => {}
+      };
+    }
+  });
+  const controller = new AbortController();
+  const options = {
+    dataRoot, threadId: 'app-thread', runId: 'app-run',
+    workspaceContext: { workspaceId: 'workspace', workspaceRoot: dataRoot, policy: { writeMode: 'ask', executeMode: 'ask' } },
+    runtime: { model: 'oss-model', baseUrl: 'http://localhost:11434/v1', apiKey: 'private-test-key' },
+    messages: [{ role: 'system', content: 'LEGACY_SYSTEM_MUST_NOT_REACH_CODEX' }, { role: 'user', content: '현재 질문' }],
+    ragEnabled: true, agenticConfig: { rag: { enabled: true } },
+    signal: controller.signal, onEvent: (event) => events.push(event)
+  };
+  const result = await service.execute(options);
+  assert.equal(result.finalText, '답변');
+  assert.equal(result.codexThreadId, 'codex-thread');
+  assert.equal(searches, 1);
+  assert(events.some((row) => row.type === 'text_delta' && row.text === '답변'));
+  const firstInput = requests.find((row) => row.method === 'turn/start').params.input;
+  assert(JSON.stringify(firstInput).includes('RAG_EVIDENCE_42'));
+  assert(JSON.stringify(firstInput).includes('wiki:sample'));
+  assert(!JSON.stringify(requests).includes('LEGACY_SYSTEM'));
+  assert(!JSON.stringify(requests).includes('baseInstructions'));
+  assert(!JSON.stringify(requests).includes('developerInstructions'));
+  assert(!JSON.stringify(requests).includes('private-test-key'));
+  assert(starts[0].env.CODEX_HOME.startsWith(dataRoot));
+  assert.equal(starts[0].env.PRIVATEARCHIVE_CODEX_API_KEY, 'private-test-key');
+  assert(!JSON.stringify(starts[0].args).includes('private-test-key'));
+  await service.execute({ ...options, threadId: 'remote', ragEnabled: false,
+    workspaceContext: { ...options.workspaceContext, kind: 'ssh', workspaceRoot: '/workspace' } });
+  assert.equal(gatewayClosed, 1, 'remote gateway closes with its run');
+  assert.equal(starts.at(-1).env.PRIVATEARCHIVE_CODEX_API_KEY, 'gateway-only-token');
+  assert(requests.filter(row => row.method === 'thread/start').at(-1).params.config.mcp_servers.local.url.includes('/mcp/local'));
+  await service.execute({ ...options, ragEnabled: false });
+  assert.equal(searches, 1);
+  assert(requests.some((row) => row.method === 'thread/resume' && row.params.threadId === 'codex-thread'));
+  assert(!JSON.stringify(requests.filter((row) => row.method === 'turn/start').at(-1)).includes('RAG_EVIDENCE_42'));
+  await service.execute({ ...options, agenticConfig: { rag: { enabled: false } } });
+  assert.equal(searches, 1);
+  scenario = 'fail';
+  await assert.rejects(service.execute({ ...options, ragEnabled: false }), /fixture failure/);
+  scenario = 'cancel';
+  const cancellation = new AbortController();
+  const cancelling = service.execute({ ...options, ragEnabled: false, signal: cancellation.signal });
+  await new Promise((resolve) => setImmediate(resolve));
+  cancellation.abort('test cancel');
+  await assert.rejects(cancelling, (error: any) => error.name === 'AbortError');
+  scenario = 'approval';
+  const approving = service.execute({ ...options, ragEnabled: false });
+  await new Promise((resolve) => setImmediate(resolve));
+  const pending = listCodexApprovals(dataRoot, 'workspace');
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].runId, 'app-run');
+  assert.throws(() => decideCodexApproval('another-data-root', pending[0].id, true), /approval_not_found/);
+  decideCodexApproval(dataRoot, pending[0].id, true);
+  await approving;
+  assert.equal(listCodexApprovals(dataRoot, 'workspace').length, 0);
+  assert.throws(() => decideCodexApproval(dataRoot, pending[0].id, true), /approval_not_pending/);
+  assert.equal(closed, 7);
+  scenario = 'success';
+  await service.execute({ ...options, ragEnabled: false, agenticCommand: { command: 'skill', skillNames: ['selected'], source: 'slash' } });
+  assert(requests.filter((row) => row.method === 'turn/start').at(-1).params.input.some((row) => row.type === 'skill' && row.name === 'selected'));
+  assert(requests.some((row) => row.method === 'skills/extraRoots/set'));
+  await service.execute({ ...options, ragEnabled: false, agenticCommand: { command: 'plan', source: 'slash', token: '/plan', instruction: 'LEGACY_COMMAND_PROMPT' } });
+  const commandInput = requests.filter((row) => row.method === 'turn/start').at(-1).params.input;
+  assert(commandInput.some((row) => row.text?.startsWith('/plan ')));
+  assert(!JSON.stringify(requests).includes('LEGACY_COMMAND_PROMPT'));
+  scenario = 'question';
+  const question = await service.execute({ ...options, ragEnabled: false });
+  assert(question.finalText.includes('어떤 경로를 사용할까요?'));
+  assert(question.finalText.includes('첫 번째 경로'));
+  assert(question.finalText.includes('후속 지시'));
+  assert(events.some(row => row.type === 'text_delta' && row.text.includes('어떤 경로를 사용할까요?')));
+  assert(requests.some(row => row.method === 'turn/interrupt'));
+  scenario = 'elicitation';
+  assert((await service.execute({ ...options, ragEnabled: false })).finalText.includes('MCP 입력 필요'));
+  scenario = 'success';
+  await service.execute({ ...options, ragEnabled: false, messages: [{ role: 'user', content: 'A 경로' }] });
+  assert.equal(requests.filter(row => row.method === 'thread/resume').at(-1).params.threadId, question.codexThreadId);
+  assert.deepEqual(requests.filter(row => row.method === 'turn/start').at(-1).params.input, [{ type: 'text', text: 'A 경로', text_elements: [] }]);
+  fs.rmSync(dataRoot, { recursive: true, force: true });
+  console.log('PASS: Codex lifecycle, RAG propagation, prompt ownership, resume, approval and cancellation');
+}
+
+void main().catch((error) => { console.error(`SMOKE FAIL: ${error.stack || error}`); process.exitCode = 1; });

@@ -44,6 +44,7 @@ contextBridge.exposeInMainWorld('appApi', {
   runAgenticGitAction: (payload) => ipcRenderer.invoke('agentic:git-action', payload),
   initAgenticGitRepository: (payload) => ipcRenderer.invoke('agentic:git-init', payload),
   getAgenticToolConfig: () => ipcRenderer.invoke('agentic:get-tool-config'),
+  setupAgenticCodexSandbox: () => ipcRenderer.invoke('agentic:setup-codex-sandbox'),
   getAgenticMcpStatus: () => ipcRenderer.invoke('agentic:get-mcp-status'),
   listAgenticMcpInstallations: () => ipcRenderer.invoke('agentic:list-mcp-installations'),
   installAgenticMcpZip: (payload) => ipcRenderer.invoke('agentic:install-mcp-zip', payload),

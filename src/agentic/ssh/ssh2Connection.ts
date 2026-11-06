@@ -1,6 +1,7 @@
 const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
+const net = require('node:net');
 const { Client, utils } = require('ssh2');
 
 const INTERACTIVE_HANDSHAKE_TIMEOUT_MS = 5 * 60 * 1000;
@@ -78,6 +79,118 @@ class Ssh2ConnectionHandle extends EventEmitter {
     if (!this.alive) throw new Error('ssh_connection_lost');
     return await callbackPromise((callback) => {
       this.client.forwardOut('127.0.0.1', 0, String(host || ''), Number(port || 22), callback);
+    });
+  }
+
+  async forwardLocalPort(localPort, signal?: AbortSignal) {
+    if (!this.alive) throw new Error('ssh_connection_lost');
+    if (signal?.aborted) throw new Error('ssh_operation_aborted');
+    if (!Number.isInteger(localPort) || localPort < 1 || localPort > 65535) throw new Error('ssh_forward_port_invalid');
+    const sockets = new Set<any>();
+    let remotePort = 0;
+    let closed = false;
+    let closePromise;
+    let rejectOpening;
+    const close = () => {
+      if (closed) return closePromise;
+      closed = true;
+      rejectOpening?.(new Error('ssh_operation_aborted'));
+      this.client.removeListener('tcp connection', onConnection);
+      this.removeListener('close', close);
+      this.removeListener('end', close);
+      signal?.removeEventListener('abort', close);
+      for (const socket of sockets) socket.destroy();
+      sockets.clear();
+      closePromise = remotePort && this.alive ? new Promise<void>(resolve => {
+        const timer = setTimeout(resolve, 3000);
+        this.client.unforwardIn('127.0.0.1', remotePort, () => { clearTimeout(timer); resolve(); });
+      }) : Promise.resolve();
+      return closePromise;
+    };
+    const onConnection = (info, accept, reject) => {
+      if (info.destPort !== remotePort) return;
+      if (closed || info.destIP !== '127.0.0.1') { reject(); return; }
+      const channel = accept();
+      const socket = net.connect({ host: '127.0.0.1', port: localPort });
+      sockets.add(channel);
+      sockets.add(socket);
+      const cleanup = () => { channel.destroy(); socket.destroy(); sockets.delete(channel); sockets.delete(socket); };
+      channel.once('error', cleanup);
+      socket.once('error', cleanup);
+      channel.once('close', cleanup);
+      socket.once('close', cleanup);
+      channel.pipe(socket).pipe(channel);
+    };
+    this.client.on('tcp connection', onConnection);
+    this.once('close', close);
+    this.once('end', close);
+    signal?.addEventListener('abort', close, { once: true });
+    try {
+      remotePort = await new Promise<number>((resolve, reject) => {
+        rejectOpening = reject;
+        const timer = setTimeout(() => reject(new Error('ssh_forward_timeout')), 15000);
+        this.client.forwardIn('127.0.0.1', 0, (error, port) => {
+          clearTimeout(timer);
+          if (closed) { if (!error) this.client.unforwardIn('127.0.0.1', port, () => {}); reject(new Error('ssh_operation_aborted')); }
+          else if (error) reject(new Error('codex_ssh_forwarding_unavailable'));
+          else resolve(port);
+        });
+      });
+      rejectOpening = null;
+      if (closed || signal?.aborted) throw new Error('ssh_operation_aborted');
+      return { port: remotePort, close };
+    } catch (error) { await close(); throw error; }
+  }
+
+  async spawnProcess(command: string, signal?: AbortSignal) {
+    if (!this.alive) throw new Error('ssh_connection_lost');
+    if (signal?.aborted) throw new Error('ssh_operation_aborted');
+    return await new Promise<any>((resolve, reject) => {
+      let stream: any;
+      let child: any;
+      let settled = false;
+      let exited = false;
+      let exitCode = null;
+      let exitSignal = null;
+      const finish = (code = null, exitSignal = null) => {
+        if (exited) return;
+        exited = true;
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        this.removeListener('close', onDisconnect);
+        this.removeListener('end', onDisconnect);
+        this.removeListener('error', onDisconnect);
+        if (!settled) { settled = true; reject(new Error('ssh_process_start_failed')); }
+        else child?.emit('exit', code, exitSignal);
+      };
+      const stop = () => {
+        try { stream?.signal?.('TERM'); } catch { /* Channel may already be closed. */ }
+        try { stream?.close?.(); } finally { finish(null, 'TERM'); }
+      };
+      const onAbort = () => stop();
+      const onDisconnect = () => finish(null, 'ssh_connection_lost');
+      const timer = setTimeout(() => stop(), 30000);
+      this.once('close', onDisconnect);
+      this.once('end', onDisconnect);
+      this.once('error', onDisconnect);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      this.client.exec(command, {}, (error, channel) => {
+        stream = channel;
+        if (exited) { stream?.close?.(); return; }
+        if (error) { finish(); return; }
+        clearTimeout(timer);
+        child = new EventEmitter();
+        child.stdin = channel;
+        child.stdout = channel;
+        child.stderr = channel.stderr;
+        child.stop = stop;
+        child.on('error', () => {});
+        channel.once('exit', (code, signalName) => { exitCode = code; exitSignal = signalName; });
+        channel.once('close', () => finish(exitCode, exitSignal));
+        channel.once('error', () => finish(null, 'ssh_channel_error'));
+        settled = true;
+        resolve(child);
+      });
     });
   }
 

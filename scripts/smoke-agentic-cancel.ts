@@ -1,5 +1,5 @@
 /* eslint-disable no-console */
-const http = require('node:http');
+const { startCodexResponseServer } = require('./fixtures/codex-responses');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -7,24 +7,6 @@ const { once } = require('node:events');
 const { startChatTestServer } = require('./chat-test-server');
 const { initWiki } = require('../src/wikiStore');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
-
-function readJson(req) {
-  return new Promise((resolve, reject) => {
-    let raw = '';
-    req.setEncoding('utf8');
-    req.on('data', (chunk) => {
-      raw += chunk;
-    });
-    req.on('end', () => {
-      try {
-        resolve(raw ? JSON.parse(raw) : {});
-      } catch (err) {
-        reject(err);
-      }
-    });
-    req.on('error', reject);
-  });
-}
 
 function waitFor(predicate, timeoutMs, label) {
   const started = Date.now();
@@ -52,30 +34,6 @@ function withTimeout(promise, timeoutMs, label) {
       timer = setTimeout(() => reject(new Error(`timeout:${label}`)), timeoutMs);
     })
   ]);
-}
-
-async function startSlowUpstream() {
-  const calls = [];
-  let resolveClosed: any = null;
-  const upstreamClosed = new Promise((resolve) => {
-    resolveClosed = resolve;
-  });
-  const server = http.createServer(async (req, res) => {
-    res.on('close', () => {
-      if (!res.writableEnded) resolveClosed(true);
-    });
-    const body: any = await readJson(req);
-    if (require('./fixtures/agentic-completion').respondCompletionProtocol(res, body)) return;
-    calls.push(body);
-  });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  return {
-    server,
-    calls,
-    upstreamClosed,
-    baseUrl: `http://127.0.0.1:${server.address().port}/v1/chat/completions`
-  };
 }
 
 function startProvider({ upstream, dataRoot }) {
@@ -114,7 +72,7 @@ async function main() {
   fs.mkdirSync(workspaceRoot, { recursive: true });
   const workspace = ensureAgenticWorkspace(dataRoot, workspaceRoot);
   initWiki(dataRoot);
-  const upstream = await startSlowUpstream();
+  const upstream = await startCodexResponseServer(() => {});
   const { provider, providerKey } = startProvider({ upstream, dataRoot });
   await once(provider, 'listening');
   const baseUrl = `http://127.0.0.1:${provider.address().port}`;
@@ -140,7 +98,7 @@ async function main() {
       signal: controller.signal
     });
 
-    await waitFor(() => upstream.calls.length > 0, 5000, 'upstream_call');
+    await waitFor(() => upstream.requests.length > 0, 20000, 'upstream_call');
     controller.abort('smoke_cancel');
 
     let requestOutcome = '';
@@ -150,12 +108,11 @@ async function main() {
     } catch (err) {
       requestOutcome = err?.name || String(err?.message || 'rejected');
     }
-    await withTimeout(upstream.upstreamClosed, 5000, 'upstream_abort_close');
-    console.log(JSON.stringify({ ok: true, upstream_calls: upstream.calls.length, request_outcome: requestOutcome }));
+    await waitFor(() => upstream.requests[0]?.closed, 10000, 'native_upstream_abort_close');
+    console.log(JSON.stringify({ ok: true, upstream_calls: upstream.requests.length, request_outcome: requestOutcome }));
   } finally {
     provider.close();
-    upstream.server.close();
-    await Promise.all([once(provider, 'close'), once(upstream.server, 'close')]);
+    await Promise.all([once(provider, 'close'), upstream.close()]);
   }
 }
 

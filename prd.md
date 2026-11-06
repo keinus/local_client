@@ -6,7 +6,7 @@
 - 영문 보조명: `Private Archive`
 - 코드 패키지: `personal-archive-desktop`
 - 패키징 이름: `PrivateArchive`
-- 현재 버전: `0.7.15`
+- 현재 버전: `0.7.17-codex.0`
 - 문서 기준일: `2026-10-17`
 - 제품 문장: 내 자료를 내 컴퓨터에 두고, 내가 검토한 근거만 답변에 쓰는 개인 지식 아카이브
 
@@ -127,17 +127,17 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 1. 사용자가 Agentic 화면에서 workspace를 선택한다.
 2. 새 대화에서 모델을 고르고, 필요하면 파일을 첨부하거나 turn-scoped slash command를 선택한다.
 3. 첫 실행이 시작되면 모델이 해당 Agentic thread에 고정된다.
-4. Agentic runtime이 필요한 파일 읽기, 검색, terminal command를 계획한다.
+4. 앱에 포함한 Codex app-server가 프롬프트·문맥·도구 실행을 관리하고 앱은 기존 RAG 검색 근거를 전달한다.
 5. 설정된 MCP server가 있으면 tools/resources/prompts를 Agentic 도구로 사용할 수 있다.
-6. write/patch/terminal/MCP mutating 작업은 approval을 요청한다.
-7. 사용자가 승인하면 같은 thread·model로 작업이 resume된다.
-8. 결과와 todo evidence가 session에 남는다.
+6. Codex가 추가 실행 권한을 요청하면 기존 승인 UI에서 결정한다.
+7. 승인은 원래 native 요청에 응답하고 같은 thread·model에서 계속한다.
+8. 답변·계획·도구 결과와 native 세션 ID가 실행 기록에 남는다.
 
 성공 기준:
 
 - 승인 대기와 완료 상태가 명확히 구분된다.
-- 파일 변경 작업은 실제 산출물 검증 후 완료된다.
-- 긴 작업은 todo/evidence 흐름으로 추적된다.
+- Codex 응답 종료와 실제 검증 성공을 구분해 표시한다.
+- 긴 작업은 native 계획과 실행 이벤트로 추적된다.
 
 ## 7. 기능 요구사항
 
@@ -207,28 +207,30 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 
 ### 7.5 Agentic workspace
 
-Agentic session, memory, approval, process 상태는 앱의 `data/agentic` home에 저장한다. 각 workspace의 실행 경계는 `.agentic/policy.json`으로 제한하며 write/patch/terminal/process 도구는 approval-gated로 실행한다.
+앱 실행 기록은 `data/agentic`, Codex 상태는 `data/agentic/codex`에 저장한다. workspace의 `.agentic/policy.json`을 native 권한으로 전달하고 추가 실행은 Codex의 approval-gated 요청에 응답한다.
 
 | ID | 요구사항 | 우선순위 |
 | --- | --- | --- |
 | PRD-AGENT-001 | Agentic 실행 전 workspace 폴더를 선택해야 한다. | P0 |
 | PRD-AGENT-002 | Agentic 요청은 절대 경로 대신 `metadata.agentic.workspace_id`를 사용해야 하며, 누락되거나 registry에 없는 ID는 거부해야 한다. | P0 |
 | PRD-AGENT-003 | workspace policy는 read/write/execute 범위를 제한해야 한다. | P0 |
-| PRD-AGENT-004 | write/patch/terminal/process 실행은 approval gate를 거쳐야 한다. | P0 |
-| PRD-AGENT-005 | 승인 후 resume run으로 작업을 이어갈 수 있어야 한다. | P0 |
+| PRD-AGENT-004 | 추가 실행 권한은 Codex가 요청하며 기존 승인 UI에서 원래 요청에 응답해야 한다. | P0 |
+| PRD-AGENT-005 | 승인된 명령을 앱이 replay하지 않고 현재 Codex 턴에서 이어가야 한다. | P0 |
 | PRD-AGENT-006 | Agentic transcript는 reasoning, command, tool result를 구분해 보여야 한다. | P0 |
-| PRD-AGENT-007 | 파일 산출물 작업은 완료 전 실제 변경 여부를 검증해야 한다. | P0 |
-| PRD-AGENT-008 | broad task는 todo/evidence 기반으로 진행 상태를 보여야 한다. | P1 |
+| PRD-AGENT-007 | Codex 턴 종료와 실제 테스트·요구사항 달성 여부를 동일한 성공으로 표시하지 않아야 한다. | P0 |
+| PRD-AGENT-008 | Codex 계획·명령·도구 결과를 기존 작업 상태 UI에 표시해야 한다. | P0 |
 | PRD-AGENT-009 | Agentic은 Admin에서 등록한 stdio MCP server의 tools/resources/prompts를 사용할 수 있어야 한다. | P1 |
-| PRD-AGENT-010 | MCP mutating 또는 read-only 여부가 불확실한 tool은 approval replay 경로를 통과해야 한다. | P0 |
-| PRD-AGENT-011 | Agentic은 Admin에서 Superpowers를 skill pack으로 설치하고 `using-superpowers`를 bootstrap skill로 사용할 수 있어야 하며, plugin command hook은 자동 실행하지 않아야 한다. | P1 |
-| PRD-AGENT-012 | Agentic은 `/plan`, `/구현`, `/design` 같은 slash command를 turn-scoped workflow 지시로 해석하고, `/design` 또는 디자인 관련 요청에는 `design.md`/`DESIGN.md`를 Project Design Context로 사용해야 한다. | P1 |
+| PRD-AGENT-010 | MCP 실행은 Codex에 맡기며 앱의 이전 approval replay 경로는 제거해야 한다. | P0 |
+| PRD-AGENT-011 | Admin의 스킬 팩 설치는 유지하고 명시적으로 고른 스킬을 native skill 입력으로 전달해야 한다. | P0 |
+| PRD-AGENT-012 | slash command의 사용자 입력을 Codex에 전달하고 이전 엔진의 workflow system prompt를 삽입하지 않아야 한다. | P0 |
 | PRD-AGENT-013 | 새 Agentic thread는 첫 실행 전 모델을 선택할 수 있고, 첫 실행 이후 follow-up·approval resume을 포함해 같은 모델을 강제해야 한다. | P0 |
 | PRD-AGENT-014 | Agentic workspace는 Explorer와 VS Code로 열 수 있어야 하며, 실행 중에는 workspace 전환을 차단해야 한다. | P1 |
-| PRD-AGENT-015 | `/misra`는 지정된 Airgap Docs MCP와 `/standards/misra` library로 route를 제한하고 unavailable 상태를 명시해야 한다. | P1 |
-| PRD-AGENT-016 | MCP 연결은 앱 소유 utility process에서 재사용하고 요청 취소는 해당 scope만 닫아야 한다. | P0 |
+| PRD-AGENT-015 | 전문 명령의 MCP 서버 선택 범위는 유지하고 지정 서버를 사용할 수 없으면 오류를 표시해야 한다. | P0 |
+| PRD-AGENT-016 | RAG·Admin의 MCP는 기존 utility process를 재사용하고 Codex 로컬 MCP는 native 연결, SSH MCP는 실행별 gateway scope로 연결해야 한다. | P0 |
 | PRD-AGENT-017 | 데스크톱 실행은 분리된 start/resume IPC와 run 상태를 사용하고, HTTP 스트림 연결에 실행 수명을 묶지 않아야 한다. | P0 |
-| PRD-AGENT-018 | SSH Linux workspace에서 파일·검색·foreground terminal·Git을 지원하고 연결 신뢰 확인과 재연결을 제공해야 한다. 원격 delegation·execute_code·artifact preview·worktree/PR 생성은 v1 범위 밖이다. | P1 |
+| PRD-AGENT-018 | SSH Linux workspace는 원격 Codex에서 실행하고 로컬 모델·MCP를 SSH 전달로 연결해야 한다. 원격 바이너리 버전·포트 전달 제약을 명시하며 로컬 실행 fallback은 없어야 한다. | P0 |
+
+현재 실행 경계와 전환 제약은 [Codex 실행 엔진](docs/agentic-codex-runtime.md)을 따른다.
 
 ### 7.6 Admin
 

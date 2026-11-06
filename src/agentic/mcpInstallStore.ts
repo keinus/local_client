@@ -3,7 +3,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const yauzl = require('yauzl');
 const { pipeline } = require('node:stream/promises');
-const { resolvePython } = require('./tools/codeExecutionTool');
+const { resolvePython } = require('./pythonRuntime');
 
 const MAX_MCP_ZIP_ENTRIES = 60000;
 const MCP_PACKAGE_MANIFEST = 'mcp-package.json';

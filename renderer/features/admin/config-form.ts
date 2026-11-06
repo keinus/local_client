@@ -278,7 +278,7 @@ function createAdminConfigForm({
     setValue('adminUpstreamModelCatalogPath', apiPaths.upstreamModelCatalogPath);
     setValue('adminUpstreamChatCompletionsPath', apiPaths.upstreamChatCompletionsPath);
     setValue('adminUpstreamResponsesPath', apiPaths.upstreamResponsesPath);
-    setValue('adminAgenticApiMode', cfg.agentic?.apiMode || 'chat_completions');
+    setValue('adminAgenticApiMode', cfg.agentic?.apiMode || 'responses');
     setValue('adminUpstreamTimeoutMs', cfg.upstream?.timeoutMs || 900000);
 
     setChecked('adminRagEnabledDefault', cfg.rag?.enabledDefault ?? true);
@@ -464,21 +464,10 @@ function createAdminConfigForm({
     cfg.logging.level = document.getElementById('adminLogLevel').value;
     cfg.logging.rotateMaxBytes = ensureMegabytesToBytes(document.getElementById('adminLogRotateMaxBytes').value, 'Rotate Max Size', 20 * BYTES_PER_MB);
     cfg.logging.rotateMaxFiles = ensurePositiveInt(document.getElementById('adminLogRotateMaxFiles').value, 'Rotate Max Files', 5);
-    if (document.getElementById('adminAgenticToolOutputMaxBytes')) {
-      cfg.agentic.apiMode = document.getElementById('adminAgenticApiMode')?.value || cfg.agentic.apiMode || 'chat_completions';
+    if (document.getElementById('adminAgenticRagEnabled')) {
+      cfg.agentic.apiMode = 'responses';
       cfg.agentic.rag.enabled = Boolean(document.getElementById('adminAgenticRagEnabled').checked);
-      cfg.agentic.toolOutput.maxBytes = ensurePositiveInt(document.getElementById('adminAgenticToolOutputMaxBytes').value, 'Tool output max bytes', 100000, 1000);
-      cfg.agentic.toolOutput.persistOverBytes = ensurePositiveInt(document.getElementById('adminAgenticToolPersistOverBytes').value, 'Persist result over bytes', 60000, 1000);
-      cfg.agentic.approvals.mode = document.getElementById('adminAgenticApprovalMode').value || 'manual';
       cfg.agentic.approvals.timeoutMs = ensurePositiveInt(document.getElementById('adminAgenticApprovalTimeoutMs').value, 'Approval timeout', 300000, 1000);
-      cfg.agentic.approvals.alwaysAllow = Boolean(document.getElementById('adminAgenticAlwaysAllow')?.checked);
-      cfg.agentic.terminal.backend = document.getElementById('adminAgenticTerminalBackend').value || 'local';
-      cfg.agentic.terminal.defaultTimeoutMs = ensurePositiveInt(document.getElementById('adminAgenticTerminalTimeoutMs').value, 'Terminal timeout', 300000, 1000);
-      cfg.agentic.codeExecution.runtime = 'python';
-      cfg.agentic.codeExecution.pythonPath = document.getElementById('adminAgenticPythonPath').value.trim();
-      cfg.agentic.codeExecution.mode = document.getElementById('adminAgenticCodeMode').value || 'project';
-      cfg.agentic.skills.skillManageEnabled = Boolean(document.getElementById('adminAgenticSkillManageEnabled').checked);
-      cfg.agentic.skills.guardMode = document.getElementById('adminAgenticSkillGuardMode').value || 'strict';
       const mcpEditor = document.getElementById('adminAgenticMcpJson');
       if (mcpEditor) {
         try {

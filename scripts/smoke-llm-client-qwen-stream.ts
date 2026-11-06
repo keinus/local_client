@@ -1,7 +1,6 @@
 /* eslint-disable no-console */
 const { TextEncoder } = require('node:util');
 const { completionStreamText } = require('../src/llmClient');
-const { requestToolChat } = require('../src/agentic/openAiToolClient');
 const { resolveOpenAiModelProfile } = require('../src/openAiModelProfile');
 const {
   formatQwenToolCalls,
@@ -11,7 +10,6 @@ const {
   qwenToolCallStyle,
   stringifyQwenToolResult
 } = require('../src/qwenAgenticSupport');
-const { PrivateAgentRuntime } = require('../src/agentic/runtime/privateAgentRuntime');
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -245,80 +243,6 @@ function testQwenTextToolCallProtocol() {
   assert(isQwenToolCallProfile(resolveOpenAiModelProfile('gpt-4o')) === false, 'non-Qwen model must not use Qwen protocol');
 }
 
-async function testQwenVlRequestUsesJsonTagProtocol() {
-  let requestBody: any = null;
-  const profile = resolveOpenAiModelProfile('qwen2.5-vl-7b-instruct', { supportedParameters: ['tools'] });
-  const result = await requestToolChat({
-    runtime: {
-      baseUrl: 'http://qwen-vl.local/v1/chat/completions',
-      model: 'qwen2.5-vl-7b-instruct',
-      modelMeta: { supportedParameters: ['tools'] }
-    },
-    profile,
-    messages: [{ role: 'user', content: 'Read image metadata.' }],
-    tools: [{
-      type: 'function',
-      function: {
-        name: 'read_file',
-        description: 'Read a file.',
-        parameters: {
-          type: 'object',
-          properties: { path: { type: 'string' } },
-          required: ['path']
-        }
-      }
-    }],
-    toolChoice: 'auto',
-    stream: false,
-    fetchImpl: async (_url, options: any = {}) => {
-      requestBody = JSON.parse(String(options.body || '{}'));
-      return new Response(JSON.stringify({
-        id: 'qwen-vl-json-tag',
-        object: 'chat.completion',
-        created: Math.floor(Date.now() / 1000),
-        model: 'qwen2.5-vl-7b-instruct',
-        choices: [{
-          index: 0,
-          message: {
-            role: 'assistant',
-            content: '<tool_call>\n{"name":"read_file","arguments":{"path":"image.txt"}}\n</tool_call>'
-          },
-          finish_reason: 'stop'
-        }]
-      }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json; charset=utf-8' }
-      });
-    }
-  });
-  const prompt = (requestBody?.messages || []).map((message) => message.content).join('\n');
-  assert(Array.isArray(requestBody?.tools), 'Qwen VL native request should retain native tool schemas');
-  assert(!prompt.includes('Qwen Tool Calling Protocol'), 'native Qwen requests must not force a text protocol');
-  assert(!prompt.includes('<function=TOOL_NAME>'), 'Qwen VL request must not select the coder function-tag example');
-  assert(result.toolCalls[0]?.name === 'read_file', 'Qwen VL JSON-tag response should become an executable tool call');
-  assert(result.toolCalls[0]?.arguments?.path === 'image.txt', 'Qwen VL JSON-tag arguments should be preserved');
-  assert(result.replayMode === 'qwen_xml_fallback', `Qwen VL textual call replay mode mismatch: ${result.replayMode}`);
-}
-
-async function testQwenDuplicateProviderCallIsNotExecuted() {
-  const runtime = new PrivateAgentRuntime({});
-  runtime.handledQwenProviderToolCallIds = new Set(['call_1']);
-  const result = await runtime.executeToolCalls([
-    {
-      id: 'call_1__qwen_dup_2',
-      name: 'read_file',
-      arguments: { path: 'b.ts' },
-      providerToolCallId: 'call_1'
-    }
-  ], 1, 'native');
-
-  assert(result.repeatedBlocked === 1, `duplicate provider id should be blocked, got ${result.repeatedBlocked}`);
-  const event = runtime.events.find((row) => row.type === 'tool_result');
-  assert(event?.output?.duplicateProviderToolCallSkipped === true, 'duplicate provider id should emit skipped tool result');
-  assert(runtime.messages[0]?.role === 'tool', 'duplicate provider id should still close the tool call with a tool message');
-  assert(runtime.messages[0]?.tool_call_id === 'call_1__qwen_dup_2', 'duplicate provider id tool result should use normalized call id');
-}
-
 async function main() {
   await testQwenCumulativeAndToolParsing();
   await testQwenTruncatedToolCall();
@@ -326,8 +250,6 @@ async function main() {
   await testNonQwenKeepsAppendBehavior();
   testQwenToolCallIdNormalization();
   testQwenTextToolCallProtocol();
-  await testQwenVlRequestUsesJsonTagProtocol();
-  await testQwenDuplicateProviderCallIsNotExecuted();
   console.log(JSON.stringify({ ok: true }));
 }
 

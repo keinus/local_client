@@ -88,7 +88,7 @@ RAG, Wiki, MCP, read-only tool, BM25, n-gram, LanceDB, ANN, weighted RRF, contex
 
 ### 1.3 문서 범위
 
-Chat·Knowledge RAG 검색·Agentic 턴 검색과 `rag_retrieve`는 `src/ragPreparationService.ts`의 `prepareRag()`를 공유한다. Knowledge의 `retrievalOnly`는 모델 생성·context fitting 전에 반환한다. 일반 Chat은 데이터 검색용 읽기 전용 MCP 도구만 RAG adapter로 사용하며 Agentic 전체 MCP tool loop와는 권한을 구분한다.
+Chat·Knowledge RAG 검색·Agentic 턴 검색은 `src/ragPreparationService.ts`의 `prepareRag()`를 공유한다. Knowledge의 `retrievalOnly`는 모델 생성·context fitting 전에 반환한다. 일반 Chat은 데이터 검색용 읽기 전용 MCP 도구만 RAG adapter로 사용하며 Codex의 MCP 실행와는 권한을 구분한다.
 
 ---
 
@@ -637,7 +637,7 @@ Long-context synthesis는 많은 RAG 문서를 단계적으로 합성하는 stre
 
 큰 Chat RAG도 최종 답변 토큰을 upstream에서 받는 대로 전달한다. `large_rag_stream_mode=upstream_stream`이며 고정 byte 초과를 이유로 non-stream 호출 후 SSE replay로 전환하지 않는다. 다문서 합성은 그룹 처리 중 heartbeat/progress comment를 보내고 최종 합성만 실시간 전달한다. 중간 구조화 초안은 답변에 섞지 않는다.
 
-Chat·Wiki·Agentic의 모든 completion은 프로세스 공용 FIFO client를 통과하며 한 번에 하나씩 실행한다. 외부 non-stream 요청도 내부 upstream 통신은 streaming이고 완성된 JSON으로 반환한다. idle timeout 기본값은 15분이며 청크 수신 때 갱신한다. 종료 표시 뒤 usage/DONE 대기와 EOF 복구 조건은 [매뉴얼](./manual.md#provider-timeout)에 설명한다.
+일반 Chat·Wiki의 completion은 프로세스 공용 FIFO client를 통과하며 한 번에 하나씩 실행한다. 외부 non-stream 요청도 내부 upstream 통신은 streaming이고 완성된 JSON으로 반환한다. idle timeout 기본값은 15분이며 청크 수신 때 갱신한다. 종료 표시 뒤 usage/DONE 대기와 EOF 복구 조건은 [매뉴얼](./manual.md#provider-timeout)에 설명한다.
 
 ---
 
@@ -781,7 +781,7 @@ RAG timeout이나 proxy timeout을 분석할 때는 세 가지 body 크기를 �
 2. provider 내부에서 RAG context를 조립한 logical prompt
 3. provider가 upstream/model server로 보내는 최종 JSON body
 
-`provider.requestBodyMaxBytes`는 첫 번째에 적용된다. `rag.upstreamMaxBytes`는 세 번째 중 비-RAG·공용 작업에 적용되며 일반 Chat RAG에는 적용되지 않는다. Agentic은 별도 1 MiB 전송 상한을 사용한다. nginx proxy 앞에서 timeout이 발생한다면 어느 방향의 request가 timeout인지 먼저 확인해야 한다.
+`provider.requestBodyMaxBytes`는 첫 번째에 적용된다. `rag.upstreamMaxBytes`는 세 번째 중 비-RAG·공용 작업에 적용되며 일반 Chat RAG에는 적용되지 않는다. Agentic 입력 처리는 Codex가 담당한다. nginx proxy 앞에서 timeout이 발생한다면 어느 방향의 request가 timeout인지 먼저 확인해야 한다.
 
 ### 14.3 개선 방향
 
