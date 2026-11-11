@@ -1,6 +1,6 @@
 # Agentic의 Codex 실행 엔진
 
-Agentic의 화면과 Electron exe 진입점은 유지한다. 모델·도구 실행 루프, 시스템 프롬프트, 대화 문맥 관리는 앱에 포함한 Codex app-server 0.167.0이 담당한다. 기존 Agentic 엔진과 전용 프롬프트로 돌아가는 fallback은 없다.
+Agentic의 화면과 Electron exe 진입점은 유지한다. 모델·도구 실행 루프, 시스템 프롬프트, 대화 문맥 관리는 앱에 포함한 Codex app-server 0.167.1이 담당한다. 기존 Agentic 엔진과 전용 프롬프트로 돌아가는 fallback은 없다.
 
 ## 실행과 모델 연결
 
@@ -36,7 +36,7 @@ Codex 설정·세션은 앱 데이터의 `data/agentic/codex` 아래 전용 CODE
 
 ## SSH workspace
 
-Codex 실행과 파일·명령 작업은 SSH 원격 호스트에서 수행한다. 원격 호스트의 PATH에 `codex-cli 0.167.0`이 있어야 하며 없거나 버전이 다르면 명확한 오류로 끝난다. 로컬 경로로 바꾸어 실행하지 않는다.
+Codex 실행과 파일·명령 작업은 SSH 원격 호스트에서 수행한다. 원격 호스트의 PATH에 `codex-cli 0.167.1`이 있어야 하며 없거나 버전이 다르면 명확한 오류로 끝난다. 로컬 경로로 바꾸어 실행하지 않는다.
 
 기존 SSH 연결의 원격 loopback 포트 전달로 로컬에 설정된 모델 서버와 MCP에 접근한다. 전달 대상은 해당 실행의 Responses 경로와 활성 MCP 서버로 한정하고 임시 인증 토큰을 사용한다. 원래 모델 인증키와 MCP 실행 환경은 로컬에 남긴다. SSH 서버가 원격 포트 전달을 허용해야 한다. 취소·종료 때 전달 포트와 클라이언트 scope를 닫는다. 원격 이미지 미리보기 등 기존 SSH UI 제한은 유지한다.
 

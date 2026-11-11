@@ -14,7 +14,7 @@
 - 영문 보조명: `Private Archive`
 - 코드 패키지: `personal-archive-desktop`
 - 패키징 이름: `PrivateArchive`
-- 현재 버전: `0.7.17-codex.0`
+- 현재 버전: `0.7.18`
 - 문서 기준일: `2026-10-17`
 - 주요 기술: Electron, TypeScript, SQLite, LanceDB, Transformers.js, React, OpenAI-compatible API
 - 관련 문서: [사용자 매뉴얼](./manual.md), [제품 요구사항](./prd.md), [기술 사양](./spec.md), [RAG 설계 문서](./rag.md)
@@ -260,7 +260,7 @@ Admin의 Semantic Vector 카드에서는 embedding을 명시적으로 미리 준
 
 ## Agentic runtime
 
-Agentic은 앱에 번들된 **Codex app-server 0.167.0**을 실행 엔진으로 사용합니다. 기존 exe를 실행하면 앱이 내부 프로세스를 시작하고 종료합니다. Codex 전역 설치나 별도 서버 실행 명령은 필요하지 않습니다. OSS 모델 서버는 접근 가능해야 하며 Responses API·SSE·도구 호출을 지원해야 합니다.
+Agentic은 앱에 번들된 **Codex app-server 0.167.1**을 실행 엔진으로 사용합니다. 기존 exe를 실행하면 앱이 내부 프로세스를 시작하고 종료합니다. Codex 전역 설치나 별도 서버 실행 명령은 필요하지 않습니다. OSS 모델 서버는 접근 가능해야 하며 Responses API·SSE·도구 호출을 지원해야 합니다.
 
 Agentic 실행 전에는 반드시 workspace 폴더를 선택해야 합니다. 작업 히스토리·대화·변경·활동과 work inspector는 유지합니다. workspace의 `.agentic/policy.json`을 Codex 권한으로 전달하고 승인 버튼은 대기 중인 원래 요청에 응답합니다. 이전 엔진의 명령 replay, 시스템 프롬프트, 완료 심사 루프는 제거했습니다.
 

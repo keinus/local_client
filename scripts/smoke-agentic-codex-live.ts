@@ -4,11 +4,18 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
+import { execFileSync } from 'node:child_process';
 
 const { createCodexRunService } = require('../src/agentic/codexRunService');
 const { decideCodexApproval } = require('../src/agentic/codexApprovals');
+const { resolveCodexExecutable } = require('../src/agentic/codexProcess');
+const { version: codexVersion } = require('@openai/codex/package.json');
 
 async function main() {
+  const actualCodex = execFileSync(resolveCodexExecutable(), ['--version'], {
+    encoding: 'utf8', timeout: 15000, windowsHide: true
+  }).trim();
+  assert.equal(actualCodex, `codex-cli ${codexVersion}`);
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-live-'));
   const workspaceRoot = path.join(dataRoot, 'workspace');
   fs.mkdirSync(workspaceRoot);
@@ -98,7 +105,7 @@ async function main() {
     assert.equal(answer.codexThreadId, question.codexThreadId);
     assert.equal(answer.finalText, 'Controlled Codex answer.');
     assert(JSON.stringify(requests.at(-1).input).includes('Use Path A.'));
-    console.log(JSON.stringify({ ok: true, actualCodex: '0.167.0', turns: requests.length,
+    console.log(JSON.stringify({ ok: true, actualCodex, turns: requests.length,
       tools: (requests[0].tools || []).map((tool) => tool.name || tool.type) }));
   } catch (error) {
     failure = error;

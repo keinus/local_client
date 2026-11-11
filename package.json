@@ -1,6 +1,6 @@
 {
   "name": "personal-archive-desktop",
-  "version": "0.7.17-codex.0",
+  "version": "0.7.18",
   "private": true,
   "description": "Private Archive desktop app for local private knowledge and cited RAG",
   "main": "build/main.js",
@@ -277,7 +277,7 @@
     "@lmstudio/sdk": "2.1.0",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "@napi-rs/canvas": "1.0.8",
-    "@openai/codex": "0.167.0",
+    "@openai/codex": "0.167.1",
     "@vscode/ripgrep": "^1.18.0",
     "ajv": "8.20.0",
     "ajv-formats": "3.0.1",

@@ -1,6 +1,7 @@
 const path = require('node:path');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const { version: codexVersion } = require('@openai/codex/package.json');
 const { normalizeWorkspacePolicy } = require('../workspacePolicy');
 const { searchSingleFile } = require('../workspaceFileSearch');
 
@@ -161,8 +162,8 @@ class SshWorkspaceBackend {
     if (/[\r\n\0]/.test(token)) throw new Error('codex_provider_token_invalid');
     const handle = await this.session.ensureConnected(signal);
     const version = await handle.exec({ command: 'codex --version', timeoutMs: 15000, maxOutputBytes: 1024 }, signal);
-    if (!version.ok || !/^codex-cli 0\.167\.0\s*$/.test(String(version.stdout || ''))) {
-      throw new Error('codex_remote_version_required:0.167.0');
+    if (!version.ok || String(version.stdout || '').trimEnd() !== `codex-cli ${codexVersion}`) {
+      throw new Error(`codex_remote_version_required:${codexVersion}`);
     }
     const scope = crypto.createHash('sha256').update(this.workspaceId).digest('hex').slice(0, 24);
     // Read credentials over the encrypted channel, never in the remote command line.

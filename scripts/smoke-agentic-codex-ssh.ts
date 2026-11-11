@@ -8,6 +8,7 @@ import net from 'node:net';
 
 const { Ssh2ConnectionHandle } = require('../src/agentic/ssh/ssh2Connection');
 const { SshWorkspaceBackend } = require('../src/agentic/ssh/sshWorkspaceBackend');
+const { version: codexVersion } = require('@openai/codex/package.json');
 
 async function main() {
   const transport: any = new EventEmitter();
@@ -57,10 +58,11 @@ async function main() {
   } finally { await new Promise<void>(resolve => localServer.close(() => resolve())); }
 
   let bootstrap = '';
+  let remoteVersion = codexVersion;
   const remote = { stdin: { write: (value) => { bootstrap += value; } } };
   const backend = new SshWorkspaceBackend({ workspaceId: 'workspace', root: '/work/space with quote\'s',
     session: { ensureConnected: async () => ({
-      exec: async () => ({ ok: true, stdout: 'codex-cli 0.167.0\n' }),
+      exec: async () => ({ ok: true, stdout: `codex-cli ${remoteVersion}\n` }),
       spawnProcess: async (value) => { command = value; return remote; }
     }) }
   });
@@ -72,11 +74,14 @@ async function main() {
   assert(command.includes('app-server'));
   assert(command.includes('PRIVATEARCHIVE_CODEX_API_KEY'));
   assert(command.includes('CODEX_HOME='));
+  const versionError = { message: `codex_remote_version_required:${codexVersion}` };
+  remoteVersion = `${codexVersion}-alpha.1`;
+  await assert.rejects(backend.spawnCodex(options), versionError);
   await assert.rejects(backend.spawnCodex({ ...options, env: { PRIVATEARCHIVE_CODEX_API_KEY: 'bad\nkey' } }), /codex_provider_token_invalid/);
   const missing = new SshWorkspaceBackend({ workspaceId: 'workspace', root: '/work', session: {
     ensureConnected: async () => ({ exec: async () => ({ ok: false, stdout: '' }) })
   } });
-  await assert.rejects(missing.spawnCodex(options), /codex_remote_version_required:0.167.0/);
+  await assert.rejects(missing.spawnCodex(options), versionError);
   const skillDir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-ssh-skill-'));
   try {
     fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '# Selected skill');
