@@ -191,7 +191,7 @@ function createShellNavigation({
     let buttons = Array.from(container.querySelectorAll('.menu-item'));
     if (!buttons.length) {
       container.innerHTML = MENU.map((item) => `
-          <button type="button" class="menu-item" data-view="${item.key}">
+          <button type="button" class="menu-item" data-view="${item.key}" title="${esc(item.label)}">
             <span class="menu-item-icon">${navIconHtml(item.key)}</span>
             <span class="menu-item-copy">
               <span class="menu-item-label">${esc(item.label)}</span>

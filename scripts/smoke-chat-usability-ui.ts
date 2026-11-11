@@ -25,16 +25,14 @@ async function main() {
       await click(client, '[data-theme-choice="' + theme + '"]');
       for (const [width, height] of [[1280,720],[1440,900],[1920,1080]]) {
         await viewport(client, width, height);
-        await client.evaluate("new Promise(resolve=>{let frames=6;const tick=()=>--frames?requestAnimationFrame(tick):resolve(true);requestAnimationFrame(tick);})");
         await client.evaluate("document.getElementById('chatMessages').scrollTop=0;true;");
-        await client.evaluate("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))");
         await waitFor(client,"document.getElementById('chatMessages').scrollTop<=1 && document.querySelector('.message.user').getBoundingClientRect().height<=80",5000);
         const result = await client.evaluate(snapshotExpression);
         measurements.push({ theme, width, height, ...result });
         assert(Math.abs(result.prose.x-result.prompt.x) <= 2, 'Reading/input axis mismatch: ' + JSON.stringify(result));
-        assert(result.prose.width <= 960 && !result.bodyOverflow, 'Reading width or overflow');
+        assert(Math.abs(result.composer.width - 736) <= 1 && result.prose.width <= 736 && !result.bodyOverflow, 'Reading/composer width or overflow');
         const typography = await client.evaluate(`({size:getComputedStyle(document.querySelector('.message.assistant .message-body > p')).fontSize,userHeight:document.querySelector('.message.user').getBoundingClientRect().height})`);
-        assert(typography.size === '16px' && typography.userHeight <= 80, 'Typography/short question: ' + JSON.stringify(typography));
+        assert(typography.size === '15px' && typography.userHeight <= 80, 'Typography/short question: ' + JSON.stringify(typography));
         await h.capture('reading-' + theme + '-' + width);
       }
       const palette = await client.evaluate(`(() => {
@@ -46,7 +44,7 @@ async function main() {
       assert(new Set(palette.map((row) => row.color)).size >= 3 && palette.every((row) => row.contrast >= 4.5), 'Code palette: ' + JSON.stringify(palette));
       measurements.push({ theme, palette });
     }
-    checks.push('Two themes × three desktop sizes: 16px body, aligned text, compact question, syntax contrast');
+    checks.push('Two themes × three desktop sizes: 15px body, 736px composer, aligned text, compact question, syntax contrast');
     await click(client, '[data-theme-choice="dark"]');
     await viewport(client,1440,900);
     await client.evaluate("Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.__copiedCode=text;}}});true;");
@@ -201,6 +199,7 @@ async function main() {
     await click(client,'#newConversationBtn');
     await input(client,'#chatPrompt','앞 내용 / 뒤 내용');
     await client.evaluate("document.getElementById('chatPrompt').setSelectionRange(5,5);document.getElementById('chatPrompt').dispatchEvent(new Event('select'));true;");
+    await click(client,'.chat-empty-suggestions summary');
     await click(client,'[data-prompt-suggestion]');
     assert(await client.evaluate("document.getElementById('chatPrompt').value.startsWith('앞 내용 ') && document.getElementById('chatPrompt').value.endsWith('/ 뒤 내용')"),'Suggested question overwrote existing text');
     checks.push('Full attachment panel removal restores policy and focus; suggested questions insert at the draft selection');

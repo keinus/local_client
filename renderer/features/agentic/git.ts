@@ -130,6 +130,41 @@ function createAgenticGit(dependencies: any = {}) {
     `;
   }
 
+  function renderDiffLines(diff) {
+    return diff.split('\n').map((line) => {
+      const kind = line.startsWith('@@') ? 'hunk' : line.startsWith('+') && !line.startsWith('+++') ? 'added' : line.startsWith('-') && !line.startsWith('---') ? 'removed' : 'context';
+      return `<span class="agentic-diff-line ${kind}">${esc(line) || ' '}</span>`;
+    }).join('\n');
+  }
+
+  function renderAgenticReviewGit(hasWorkspace) {
+    const status = state.agenticGitStatus;
+    const files = Array.isArray(status?.files) ? status.files : [];
+    return `
+      <div class="agentic-review-git-head">
+        <strong>${esc(agenticGitStatusLabel(status))}</strong>
+        <button type="button" class="secondary slim-btn" data-agentic-git-details ${hasWorkspace ? '' : 'disabled'}>전체 보기</button>
+      </div>
+      ${files.map((file) => {
+        const filePath = String(file.path || '');
+        const expanded = Boolean(filePath && state.agenticReviewDiffPath === filePath && state.agenticGitDiffPath === filePath);
+        const diff = String(state.agenticGitDiff?.diff || '');
+        const firstHunk = diff.search(/^@@/m);
+        const preview = firstHunk === -1 ? diff : diff.slice(firstHunk);
+        const message = state.agenticGitBusy ? '변경을 불러오는 중입니다.' : state.agenticGitError ? '변경을 불러오지 못했습니다.' : '이 범위에 diff가 없습니다.';
+        return `<div class="agentic-review-file">
+          <button type="button" data-agentic-review-file="${escAttr(filePath)}" aria-expanded="${expanded}" title="${escAttr(filePath)}">
+            <span class="agentic-review-file-name">${esc(filePath.split(/[\\/]/).pop() || filePath)}</span><code>${esc(file.xy || '')}</code>
+          </button>
+          ${expanded ? `<div class="agentic-review-file-preview">
+            <small>${esc(filePath)}</small>
+            ${preview ? `<pre class="agentic-git-diff" tabindex="0" aria-label="코드 변경 미리보기">${renderDiffLines(preview)}</pre>` : `<p class="empty-note" role="status">${message}</p>`}
+            ${state.agenticGitDiff?.truncated ? '<p class="empty-note">일부 변경만 표시됩니다.</p>' : ''}
+          </div>` : ''}
+        </div>`;
+      }).join('')}`;
+  }
+
   function renderAgenticGitView(hasWorkspace) {
     const status = state.agenticGitStatus && typeof state.agenticGitStatus === 'object' ? state.agenticGitStatus : null;
     const disabled = !hasWorkspace || state.agenticGitBusy;
@@ -142,10 +177,7 @@ function createAgenticGit(dependencies: any = {}) {
         ? `${state.agenticGitScope} · ${state.agenticGitDiffPath}`
         : `${state.agenticGitScope} diff`
       : 'Git 저장소가 확인되면 diff를 표시합니다.';
-    const diffHtml = (diffText || (state.agenticGitError ? 'diff를 불러오지 못했습니다.' : '이 범위에 diff가 없습니다.')).split('\n').map((line) => {
-      const kind = line.startsWith('@@') ? 'hunk' : line.startsWith('+') && !line.startsWith('+++') ? 'added' : line.startsWith('-') && !line.startsWith('---') ? 'removed' : 'context';
-      return `<span class="agentic-diff-line ${kind}">${esc(line) || ' '}</span>`;
-    }).join('\n');
+    const diffHtml = renderDiffLines(diffText || (state.agenticGitError ? 'diff를 불러오지 못했습니다.' : '이 범위에 diff가 없습니다.'));
     return `
       <section class="agentic-git-view" data-agentic-git-view aria-label="Git 변경 검토">
         <header class="agentic-git-view-head">
@@ -323,6 +355,7 @@ function createAgenticGit(dependencies: any = {}) {
   return {
     renderAgenticGitSummary,
     renderAgenticGitView,
+    renderAgenticReviewGit,
     refreshAgenticGit,
     runSelectedAgenticGitAction,
     initSelectedAgenticGitRepository

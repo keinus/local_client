@@ -158,6 +158,7 @@ function createAgenticWorkspace(dependencies: any = {}) {
     state.agenticGitDiff = null;
     state.agenticGitWorktrees = [];
     state.agenticGitDiffPath = '';
+    state.agenticReviewDiffPath = '';
     state.agenticCenterView = 'conversation';
     state.agenticTaskInboxOpen = false;
     state.agenticTaskSearchQuery = '';

@@ -1,16 +1,19 @@
+const { AGENTIC_HISTORY_DOCK_QUERY, AGENTIC_REVIEW_DOCK_QUERY, agenticHistoryDocked, agenticReviewDocked } = require('./layout');
+
 const toggleBoundHosts = new WeakSet();
 const eventBoundHosts = new WeakSet();
 
 function focusAgenticDrawer(host, selector) {
   const drawer = host?.querySelector?.(selector);
-  const first = drawer?.querySelector?.('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])');
+  if (!drawer || drawer.inert || !drawer.getClientRects().length) return;
+  const first = [...drawer.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+    .find((element) => element.getClientRects().length);
   if (first) {
-    first.focus?.();
-    return;
+    first.focus?.({ preventScroll: true });
+    if (drawer.contains(document.activeElement)) return;
   }
-  if (!drawer) return;
   if (!drawer.hasAttribute?.('tabindex')) drawer.setAttribute?.('tabindex', '-1');
-  drawer.focus?.();
+  drawer.focus?.({ preventScroll: true });
 }
 
 function closeAgenticDrawers(state, actions, focusId = '') {
@@ -24,7 +27,7 @@ function closeAgenticDrawers(state, actions, focusId = '') {
 
 function trapAgenticDrawerFocus(event, drawer) {
   const focusable = [...drawer.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')]
-    .filter((element) => !element.hasAttribute('hidden'));
+    .filter((element) => !element.closest('[hidden], [inert]') && element.getClientRects().length);
   if (!focusable.length) return;
   const first = focusable[0];
   const last = focusable[focusable.length - 1];
@@ -48,6 +51,23 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
   eventBoundHosts.add(host);
   let promptResizeFrame = 0;
 
+  let historyDocked = agenticHistoryDocked();
+  let reviewDocked = agenticReviewDocked();
+  function syncDocking() {
+    const nextHistoryDocked = agenticHistoryDocked();
+    const nextReviewDocked = agenticReviewDocked();
+    if (historyDocked === nextHistoryDocked && reviewDocked === nextReviewDocked) return;
+    if (historyDocked !== nextHistoryDocked) state.agenticTaskInboxOpen = false;
+    if (reviewDocked !== nextReviewDocked) state.agenticWorkInspectorOpen = false;
+    historyDocked = nextHistoryDocked;
+    reviewDocked = nextReviewDocked;
+    if (state.view === 'agentic') actions.render({ preserveMessages: true });
+  }
+  window.addEventListener?.('resize', syncDocking);
+  for (const query of [AGENTIC_HISTORY_DOCK_QUERY, AGENTIC_REVIEW_DOCK_QUERY]) {
+    window.matchMedia?.(query)?.addEventListener?.('change', syncDocking);
+  }
+
   function schedulePromptResize() {
     if (promptResizeFrame) return;
     promptResizeFrame = window.requestAnimationFrame(() => {
@@ -59,17 +79,23 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
   host.addEventListener('click', (event) => {
     const target = event.target;
     if (target?.closest?.('[data-agentic-task-inbox-toggle]')) {
+      if (agenticHistoryDocked()) {
+        state.agenticHistoryCollapsed = !state.agenticHistoryCollapsed;
+        actions.render({ preserveMessages: true });
+        queueMicrotask(() => document.getElementById('agenticTaskInboxToggle')?.focus());
+        return;
+      }
       const opening = !state.agenticTaskInboxOpen;
       state.agenticTaskInboxOpen = opening;
       state.agenticWorkInspectorOpen = false;
       state.agenticWorkspaceMenuOpen = '';
       actions.render({ preserveMessages: true });
-      if (opening) focusAgenticDrawer(host, '[data-agentic-task-inbox]');
+      if (opening) queueMicrotask(() => focusAgenticDrawer(host, '[data-agentic-task-inbox]'));
       else queueMicrotask(() => document.getElementById('agenticTaskInboxToggle')?.focus());
       return;
     }
     if (target?.closest?.('[data-agentic-inspector-toggle]')) {
-      if (window.innerWidth > 1023) {
+      if (agenticReviewDocked()) {
         state.agenticInspectorCollapsed = !state.agenticInspectorCollapsed;
         actions.render({ preserveMessages: true });
         queueMicrotask(() => document.getElementById('agenticInspectorToggle')?.focus());
@@ -77,10 +103,10 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       }
       const opening = !state.agenticWorkInspectorOpen;
       state.agenticWorkInspectorOpen = opening;
-      state.agenticTaskInboxOpen = false;
+      if (!agenticHistoryDocked()) state.agenticTaskInboxOpen = false;
       state.agenticWorkspaceMenuOpen = '';
       actions.render({ preserveMessages: true });
-      if (opening) focusAgenticDrawer(host, '[data-agentic-work-inspector]');
+      if (opening) queueMicrotask(() => focusAgenticDrawer(host, '[data-agentic-work-inspector]'));
       else queueMicrotask(() => document.getElementById('agenticInspectorToggle')?.focus());
       return;
     }
@@ -91,7 +117,40 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
     }
     if (target?.closest?.('[data-agentic-history-close]')) {
       event.preventDefault();
+      if (agenticHistoryDocked()) {
+        state.agenticHistoryCollapsed = true;
+        actions.render({ preserveMessages: true });
+        queueMicrotask(() => document.getElementById('agenticTaskInboxToggle')?.focus());
+        return;
+      }
       closeAgenticDrawers(state, actions, 'agenticTaskInboxToggle');
+      return;
+    }
+    const reviewTab = target?.closest?.('[data-agentic-review-tab]');
+    if (reviewTab) {
+      const tab = reviewTab.dataset.agenticReviewTab;
+      state.agenticReviewTab = tab;
+      actions.render({ preserveMessages: true });
+      host.querySelector(`[data-agentic-review-tab="${tab}"]`)?.focus();
+      return;
+    }
+    const reviewFile = target?.closest?.('[data-agentic-review-file]');
+    if (reviewFile) {
+      if (state.agenticGitBusy) return;
+      const filePath = reviewFile.dataset.agenticReviewFile;
+      const restoreFocus = () => {
+        [...host.querySelectorAll('[data-agentic-review-file]')].find(button => button.dataset.agenticReviewFile === filePath)?.focus();
+      };
+      state.agenticReviewDiffPath = state.agenticReviewDiffPath === filePath ? '' : filePath;
+      if (state.agenticReviewDiffPath) {
+        state.agenticGitDiffPath = filePath;
+        void actions.refreshAgenticGit({ render: true }).finally(() => {
+          if (document.activeElement === document.body) restoreFocus();
+        });
+      } else {
+        actions.render({ preserveMessages: true });
+      }
+      restoreFocus();
       return;
     }
     const workspaceMenuToggle = target?.closest?.('[data-agentic-workspace-menu-toggle]');
@@ -163,6 +222,7 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       event.preventDefault();
       event.stopPropagation();
       if (gitDetailsButton.disabled) return;
+      state.agenticWorkInspectorOpen = false;
       actions.selectCenterView('changes', true);
       return;
     }

@@ -69,12 +69,12 @@ function createChatMessagesView({
     return `
       <section class="chat-empty-state">
         <div class="chat-empty-copy-block">
-          <h3 class="chat-empty-title">무엇이 궁금하세요?</h3>
-          <p class="chat-empty-copy">내 지식에서 근거를 찾거나, 자유롭게 대화해 보세요.</p>
+          <h3 class="chat-empty-title">무엇을 도와드릴까요?</h3>
         </div>
-        <div class="chat-empty-actions">
-          ${suggestions}
-        </div>
+        <details class="chat-empty-suggestions">
+          <summary>질문 예시</summary>
+          <div class="chat-empty-actions">${suggestions}</div>
+        </details>
       </section>
     `;
   }
@@ -214,11 +214,17 @@ function createChatMessagesView({
   function scheduleChatWikiSaveActions(box, messages) {
     if (!box) return;
     box.__chatWikiActionMessages = Array.isArray(messages) ? messages : [];
-    if (box.__chatWikiActionFrame) return;
-    box.__chatWikiActionFrame = window.requestAnimationFrame(() => {
-      box.__chatWikiActionFrame = 0;
+    if (box.__chatWikiActionScheduled) return;
+    box.__chatWikiActionScheduled = true;
+    let frame = 0;
+    const mount = () => {
+      window.clearTimeout?.(timeout);
+      window.cancelAnimationFrame?.(frame);
+      box.__chatWikiActionScheduled = false;
       mountChatWikiSaveActions(box, box.__chatWikiActionMessages || []);
-    });
+    };
+    const timeout = window.setTimeout?.(mount, 100);
+    frame = window.requestAnimationFrame(mount);
   }
 
   function revealChatCitationSource(citationId, messageKey = '') {

@@ -95,9 +95,9 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
           <time data-agentic-elapsed>${esc(presentation.elapsedLabel)}</time>
         </div>
         <div class="agentic-run-toolbar">
-          <button id="agenticTaskInboxToggle" type="button" class="secondary slim-btn agentic-history-trigger" data-agentic-task-inbox-toggle aria-controls="agenticTaskInbox" aria-expanded="${state.agenticTaskInboxOpen}">작업 기록</button>
+          <button id="agenticTaskInboxToggle" type="button" class="secondary slim-btn agentic-history-trigger" data-agentic-task-inbox-toggle aria-controls="agenticTaskInbox" aria-expanded="${context.historyExpanded === true}">작업 기록</button>
           <button type="button" class="secondary slim-btn" data-agentic-new-task ${context.newTaskDisabled ? 'disabled' : ''}>새 작업</button>
-          <button id="agenticInspectorToggle" type="button" class="secondary slim-btn agentic-drawer-trigger" data-agentic-inspector-toggle aria-controls="agenticWorkInspector" aria-expanded="${context.inspectorExpanded === true}">작업 상태</button>
+          <button id="agenticInspectorToggle" type="button" class="secondary slim-btn agentic-drawer-trigger" data-agentic-inspector-toggle aria-controls="agenticWorkInspector" aria-expanded="${context.inspectorExpanded === true}" ${run ? '' : 'hidden'}>작업 검토</button>
           ${context.cancelable ? '<button type="button" class="secondary slim-btn danger" id="cancelAgenticRunBtn">중지</button>' : ''}
         </div>
       </header>

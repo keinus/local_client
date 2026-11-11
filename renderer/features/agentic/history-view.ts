@@ -114,15 +114,20 @@ function createAgenticHistoryView(dependencies: any = {}) {
   }
 
   function renderAgenticHistoryOverlay(context: any = {}) {
-    const open = state.agenticTaskInboxOpen === true;
+    const open = context.docked ? !state.agenticHistoryCollapsed : state.agenticTaskInboxOpen === true;
+    const identity = workspaceIdentity();
     const workspaceControl = context.hasWorkspace
-      ? `<strong title="${escAttr(context.workspaceTitle || '')}">${esc(context.workspaceTitle || 'workspace')}</strong>`
-      : '<button type="button" class="secondary slim-btn" data-agentic-workspace-picker>workspace 선택</button>';
+      ? `<details class="agentic-history-project">
+          <summary title="${escAttr(identity.path)}">${esc(identity.name)}</summary>
+          <div class="agentic-project-path" title="${escAttr(identity.path)}">${esc(identity.path)}</div>
+          ${renderAgenticWorkspaceActions(true, 'history')}
+        </details>`
+      : '<button type="button" class="secondary slim-btn" data-agentic-workspace-picker>프로젝트 선택</button>';
     return `
-      <aside id="agenticTaskInbox" class="panel agentic-task-inbox${open ? ' is-open' : ''}"
+      <aside id="agenticTaskInbox" class="panel agentic-task-inbox${context.docked ? ' is-docked' : ''}${open ? ' is-open' : ''}"
         data-agentic-task-inbox aria-label="작업 히스토리" aria-hidden="${open ? 'false' : 'true'}"${open ? '' : ' inert'}>
         <header class="agentic-task-inbox-head">
-          <h2>작업 히스토리</h2>
+          <h2>Agentic</h2>
           <div class="agentic-task-inbox-actions">
             <button type="button" class="primary slim-btn" id="newAgenticConversationBtn"${context.newTaskDisabled ? ' disabled' : ''}>새 작업</button>
             <button type="button" class="secondary slim-btn" data-agentic-history-close aria-label="작업 히스토리 닫기">닫기</button>
@@ -132,7 +137,7 @@ function createAgenticHistoryView(dependencies: any = {}) {
           <span class="sr-only">작업 검색</span>
           <input type="search" value="${escAttr(state.agenticTaskSearchQuery || '')}" placeholder="작업 검색" data-agentic-task-search />
         </label>
-        <div class="agentic-history-workspace">${workspaceControl}<div class="agentic-project-path" title="${escAttr(workspaceIdentity().path)}">${esc(workspaceIdentity().path)}</div>${renderAgenticWorkspaceActions(context.hasWorkspace, 'history')}</div>
+        <div class="agentic-history-workspace">${workspaceControl}</div>
         <div class="agentic-inbox-runs" data-agentic-history-list>${renderAgenticHistoryList()}</div>
       </aside>
     `;

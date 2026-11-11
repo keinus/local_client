@@ -63,6 +63,11 @@ function bindChatEvents({
       setWorkspaceChatTab(tab.dataset.workspaceChatTab);
       return;
     }
+    if (event.target.closest('[data-workspace-close-sources]')) {
+      setWorkspaceChatTab('conversation');
+      focusElementWithoutScroll(document.getElementById('workspaceConversationTab'));
+      return;
+    }
     if (event.target.closest('[data-conversation-find-open="workspace"]')) {
       setWorkspaceChatTab('conversation');
     }
@@ -113,7 +118,7 @@ function bindChatEvents({
       document.querySelector(`[data-workspace-chat-tab="${next}"]`)?.focus();
       return;
     }
-    if (event.key === 'Tab' && state.workspaceConversationDrawerOpen) {
+    if (event.key === 'Tab' && isWorkspaceConversationDrawer() && state.workspaceConversationDrawerOpen) {
       const rail = document.getElementById('workspaceConversationRail');
       const controls = Array.from(rail.querySelectorAll('button:not(:disabled), input:not(:disabled), [tabindex="0"]'))
         .filter((node) => node.getClientRects().length);
@@ -157,10 +162,17 @@ function bindChatEvents({
       view.setComposerExpanded(false);
       return;
     }
-    if (isWorkspaceConversationDrawer() && state.workspaceConversationDrawerOpen) {
+    const historyHasFocus = document.getElementById('workspaceConversationRail')?.contains?.(event.target);
+    if (isWorkspaceConversationDrawer() ? state.workspaceConversationDrawerOpen : historyHasFocus && !state.workspaceConversationRailCollapsed) {
       event.preventDefault();
       focusElementWithoutScroll(document.getElementById('openConversationRailBtn'));
       setWorkspaceConversationRailOpen(false);
+      return;
+    }
+    if (document.getElementById('workspaceSourcesPanel')?.hidden === false) {
+      event.preventDefault();
+      setWorkspaceChatTab('conversation');
+      focusElementWithoutScroll(document.getElementById('workspaceConversationTab'));
     }
   });
 

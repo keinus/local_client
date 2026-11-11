@@ -15,7 +15,8 @@ const RENDERER_STYLE_FILES = [
   '60-knowledge.css',
   '70-admin.css',
   '80-markdown.css',
-  '90-responsive.css'
+  '90-responsive.css',
+  '95-conversations.css'
 ];
 
 async function findRepoRoot(startDir) {

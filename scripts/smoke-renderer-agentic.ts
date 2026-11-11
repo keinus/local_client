@@ -80,7 +80,7 @@ const AGENTIC_FACTORY_MEMBERS = Object.freeze({
     'bindOutputScroll', 'snapshotRenderCounters'
   ],
   git: [
-    'renderAgenticGitSummary', 'renderAgenticGitView',
+    'renderAgenticGitSummary', 'renderAgenticGitView', 'renderAgenticReviewGit',
     'refreshAgenticGit', 'runSelectedAgenticGitAction',
     'initSelectedAgenticGitRepository'
   ],

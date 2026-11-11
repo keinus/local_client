@@ -53,7 +53,8 @@ async function main() {
         assert(result.buttons.length === 3 && result.buttons.every(button => button.visible && button.hit), 'Project shortcuts obscured: ' + JSON.stringify(result.buttons));
         assert(!result.overflow && result.composer.bottom <= height && result.stage.height > 150 && result.stage.bottom <= result.composer.top, 'Layout overflow: ' + JSON.stringify(result));
         assert(result.tabs === 5, 'A feature tab was removed');
-        if (width >= 1024) assert(result.inspector.left >= result.stage.right, 'Inspector should be to the right of the conversation');
+        if (width >= 1300) assert(result.inspector.width === 300 && result.inspector.left >= result.stage.right, '300px inspector should be to the right of the conversation');
+        else assert(await c.evaluate("getComputedStyle(document.querySelector('#agenticWorkInspector')).visibility==='hidden'"), 'Inspector should start closed in a compact window');
         await c.evaluate(`(() => {const box=document.getElementById('agenticMessages');box.dispatchEvent(new WheelEvent('wheel',{deltaY:-800,bubbles:true}));box.scrollTop=0;return true;})()`);
         await sleep(100);
         await h.capture(`${theme}-${width}`);

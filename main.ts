@@ -64,10 +64,10 @@ const APP_DISPLAY_NAME = '개인 기록';
 const OPEN_SOURCE_LICENSE_NOTICE_PATH = path.join(__dirname, 'open-source-licenses.txt');
 
 function initialWindowBounds(workAreaSize: any = {}) {
-  const availableWidth = Math.max(1, Math.floor(Number(workAreaSize.width) || 1680));
-  const availableHeight = Math.max(1, Math.floor(Number(workAreaSize.height) || 1050));
-  const width = Math.min(1680, availableWidth);
-  const height = Math.min(1050, availableHeight);
+  const availableWidth = Math.max(1, Math.floor(Number(workAreaSize.width) || 1500));
+  const availableHeight = Math.max(1, Math.floor(Number(workAreaSize.height) || 1000));
+  const width = Math.min(1500, availableWidth);
+  const height = Math.min(1000, availableHeight);
   return {
     width,
     height,

@@ -14,6 +14,9 @@ async function main() {
     await sleep(180);
   };
   const snapshot = () => c.evaluate('window.__agenticSmokeRender.snapshot().draft');
+  const openHistory = async () => {
+    if (await c.evaluate("document.querySelector('#agenticTaskInbox').inert")) await click(c,'#agenticTaskInboxToggle');
+  };
   const metrics = () => c.evaluate(`(() => {
     const rect=s=>document.querySelector(s).getBoundingClientRect().toJSON();
     const p=document.getElementById('agenticTaskPrompt');
@@ -43,12 +46,12 @@ async function main() {
         await waitFor(c, `(() => {const rows=document.querySelectorAll('[data-agentic-segment-kind="assistant_text"]');const result=rows[rows.length-1];return Math.abs(result.getBoundingClientRect().top-document.getElementById('agenticMessages').getBoundingClientRect().top)<=2;})()`);
         const m = await metrics();
         const reading = await c.evaluate(`(() => {const e=[...document.querySelectorAll('.agentic-live-output .markdown-document > p')].pop();return {size:getComputedStyle(e).fontSize,width:e.getBoundingClientRect().width};})()`);
-        assert(reading.size === '16px' && reading.width <= 960 && !m.overflow, 'Reading width: ' + JSON.stringify({m,reading}));
+        assert(reading.size === '15px' && reading.width <= 736 && m.composer.width <= 736 && !m.overflow, 'Reading width: ' + JSON.stringify({m,reading}));
         measurements.push({theme,width:w,...m,reading});
         await h.capture(`reading-${theme}-${w}`);
       }
     }
-    checks.push('Dark/light, four window widths: 16px readable results without page overflow');
+    checks.push('Dark/light, four window widths: 15px body and up to 736px composer without page overflow');
     await viewport(c,1280,720);
     await input(c,'#agenticTaskPrompt',longDraft);
     const files = ['review.txt','sample.ts','notes.md','extra.txt'].map((name,i) => {
@@ -78,30 +81,30 @@ async function main() {
     assert(!(await snapshot()).expanded, 'Escape did not collapse editor');
     checks.push('16-line draft plus four native file attachments; selection, scroll and node retained; expanded editor without overlap');
 
-    await click(c,'#agenticTaskInboxToggle');
+    await openHistory();
     await click(c,'[data-agentic-run-id="audit-run-b"]');
     assert((await snapshot()).threadId === 'audit-thread-b' && (await snapshot()).text === '' && !(await snapshot()).attachments.length, 'Idle history mixed task drafts');
     assert(await c.evaluate("document.querySelector('[data-agentic-run-header] h2').textContent.includes('자료 가져오기')"), 'History header not updated');
     await input(c,'#agenticTaskPrompt','작업 B에만 남길 초안');
-    await click(c,'#agenticTaskInboxToggle');
+    await openHistory();
     await click(c,'[data-agentic-run-id="audit-run-a"]');
     assert((await snapshot()).text === longDraft && (await snapshot()).attachments.length === 4, 'Task A draft not restored');
-    await click(c,'#agenticTaskInboxToggle');
+    await openHistory();
     await click(c,'#newAgenticConversationBtn');
     await sleep(250);
     assert((await snapshot()).text === '' && !(await snapshot()).attachments.length, 'New task inherited old input');
     await input(c,'#agenticTaskPrompt','실행 전 보관할 새 작업 초안');
     const draftId = (await snapshot()).threadId;
-    await click(c,'#agenticTaskInboxToggle');
+    await openHistory();
     await click(c,'#newAgenticConversationBtn');
     await sleep(250);
-    await click(c,'#agenticTaskInboxToggle');
+    await openHistory();
     await click(c,`[data-agentic-draft-thread-id="${draftId}"]`);
     assert((await snapshot()).text === '실행 전 보관할 새 작업 초안', 'Draft-only history did not restore input');
     checks.push('History target switches with its own draft; new tasks retain draft-only history');
 
     await seed({...fixture,running:true,runs:fixture.runs.map((r)=>r.runId===fixture.activeRunId?{...r,status:'running',finalText:''}:r)});
-    await click(c,'#agenticTaskInboxToggle');
+    await openHistory();
     await click(c,'[data-agentic-run-id="audit-run-b"]');
     const preview = await snapshot();
     assert(preview.threadId === 'audit-thread-a' && preview.activeRunId === 'audit-run-a' && preview.selectedRunId === 'audit-run-b', 'Running preview changed execution target');

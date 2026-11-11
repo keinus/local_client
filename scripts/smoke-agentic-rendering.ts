@@ -2341,43 +2341,52 @@ function buildFocusedWorkspaceExpression(width) {
           canvasContainerType: runCanvas ? getComputedStyle(runCanvas).containerType : ''
         };
       };
-      const initial = window.__agenticSmokeRender.snapshot().workspace;
+      const historyDocked = ${width} >= 761;
+      const historyToggle = () => document.getElementById('agenticTaskInboxToggle').click();
+      const snapshot = () => window.__agenticSmokeRender.snapshot().workspace;
+      if (historyDocked && !snapshot().taskInboxVisible) historyToggle();
+      const initial = snapshot();
       const initialContentGeometry = captureContentGeometry();
-      document.getElementById('agenticTaskInboxToggle').click();
-      await waitFor(() => window.__agenticSmokeRender.snapshot().workspace?.taskInboxOpen);
-      const openHistory = window.__agenticSmokeRender.snapshot().workspace;
+      if (historyDocked) {
+        historyToggle();
+        await waitFor(() => !snapshot().taskInboxVisible, 'collapse docked history');
+      }
+      const closedHistory = snapshot();
+      historyToggle();
+      await waitFor(() => snapshot().taskInboxVisible, 'open history');
+      const openHistory = snapshot();
       const historySearch = document.querySelector('[data-agentic-task-search]');
       historySearch.value = 'Agentic 화면';
       historySearch.dispatchEvent(new Event('input', { bubbles: true }));
       await waitFor(() => window.__agenticSmokeRender.snapshot().workspace?.historyVisibleRows === 1);
       const filteredHistory = window.__agenticSmokeRender.snapshot().workspace;
       document.querySelector('[data-agentic-history-list] [data-agentic-run-id]').click();
-      await waitFor(() => !window.__agenticSmokeRender.snapshot().workspace?.taskInboxOpen);
+      await waitFor(() => snapshot().taskInboxVisible === historyDocked, 'history selection state');
       await waitFor(() => (document.querySelector('[data-agentic-run-header] h2')?.textContent || '').includes('Agentic 화면'));
       await wait(0);
       const afterRunSelection = window.__agenticSmokeRender.snapshot().workspace;
 
-      document.getElementById('agenticTaskInboxToggle').click();
-      await waitFor(() => window.__agenticSmokeRender.snapshot().workspace?.taskInboxOpen);
-      await waitFor(
-        () => Boolean(document.activeElement?.closest?.('[data-agentic-task-inbox]')),
-        'inbox_focus_inside'
-      );
-      const inboxFocusInside = true;
+      if (!historyDocked) historyToggle();
+      await waitFor(() => snapshot().taskInboxVisible);
+      if (!historyDocked) {
+        await waitFor(() => Boolean(document.activeElement?.closest?.('[data-agentic-task-inbox]')), 'inbox_focus_inside');
+      }
       const workspaceActionLabels = [...document.querySelectorAll('[data-agentic-workspace-actions="history"] button')]
         .map((item) => String(item.textContent || '').trim());
-      document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-      await waitFor(() => !window.__agenticSmokeRender.snapshot().workspace?.taskInboxOpen);
+      if (historyDocked) document.querySelector('[data-agentic-history-close]').click();
+      else document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await waitFor(() => !snapshot().taskInboxVisible);
       await waitFor(() => document.activeElement?.id === 'agenticTaskInboxToggle', 'inbox_focus_restored');
       const inboxFocusRestored = true;
       let inspectorFocusInside = null;
       let inspectorFocusRestored = null;
-      if (${width} < 1024) {
+      if (historyDocked) historyToggle();
+      if (${width} < 1300) {
         document.getElementById('agenticInspectorToggle').click();
         await waitFor(() => window.__agenticSmokeRender.snapshot().workspace?.workInspectorOpen);
         await waitFor(
           () => Boolean(document.activeElement?.closest?.('[data-agentic-work-inspector]')),
-          'inspector_focus_inside'
+          'inspector_focus_inside_' + ${width}
         );
         inspectorFocusInside = true;
         document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
@@ -2385,6 +2394,11 @@ function buildFocusedWorkspaceExpression(width) {
         await waitFor(() => document.activeElement?.id === 'agenticInspectorToggle', 'inspector_focus_restored');
         inspectorFocusRestored = true;
       }
+      if (${width} < 1300) document.getElementById('agenticInspectorToggle').click();
+      document.querySelector('[data-agentic-review-tab="activity"]').click();
+      await waitFor(() => snapshot().todoVisible, 'work tab displays the plan');
+      document.querySelector('[data-agentic-review-tab="changes"]').click();
+      if (${width} < 1300) document.getElementById('agenticInspectorToggle').click();
       document.getElementById('agenticCenterTab-document').click();
       await waitFor(() => window.__agenticSmokeRender.snapshot().workspace?.centerView === 'document');
       const documentPanelVisible = Boolean(document.getElementById('agenticDocumentPanel')?.getClientRects().length);
@@ -2403,10 +2417,10 @@ function buildFocusedWorkspaceExpression(width) {
         initial,
         initialContentGeometry,
         openHistory,
+        closedHistory,
         filteredHistory,
         afterRunSelection,
         changes: window.__agenticSmokeRender.snapshot().workspace,
-        inboxFocusInside,
         inboxFocusRestored,
         inspectorFocusInside,
         inspectorFocusRestored,
@@ -2442,16 +2456,9 @@ function assertFocusedWorkspaceSnapshot(snapshot, width) {
   assert(Math.abs(transcriptWidth - expectedTranscriptWidth) <= 2, `Agentic transcript did not fill its responsive content width at ${width}px: ${JSON.stringify(geometry)}`);
   const narrativeWidth = transcriptWidth - Number(geometry.narrativePaddingInline || 0);
   assert(Math.abs(Number(geometry.markdownRenderer?.width || 0) - narrativeWidth) <= 2, `Agent narrative copy did not fill its step content box at ${width}px: ${JSON.stringify(geometry)}`);
-  assert(Math.abs(Number(geometry.narrativeDocument?.width || 0) - Math.min(960, narrativeWidth)) <= 2, `Agentic prose did not respect its readable width at ${width}px: ${JSON.stringify(geometry)}`);
-  assert(composerWidth >= Math.min(1000, Number(geometry.runCanvas?.width || 0) * 0.85) - 2, `Agentic composer did not fill the available writing width at ${width}px: ${JSON.stringify(geometry)}`);
-  assert(composerWidth <= 1002, `Agentic composer exceeded its reading column at ${width}px: ${JSON.stringify(geometry)}`);
-  assert(composerWidth >= transcriptWidth, `Agentic command composer should span at least the live transcript width at ${width}px: ${JSON.stringify(geometry)}`);
-  if (width >= 1400 && width < 1600) {
-    assert(transcriptWidth > 820 && composerWidth > 820, `Agentic content stayed at the legacy 820px cap at ${width}px: ${JSON.stringify(geometry)}`);
-  }
-  if (width >= 1900) {
-    assert(conversationMaxWidth === 1000 && Math.abs(transcriptWidth - composerWidth) <= 2, `Agentic wide-screen prose and composer should share the 1000px column at ${width}px: ${JSON.stringify(geometry)}`);
-  }
+  assert(Math.abs(Number(geometry.narrativeDocument?.width || 0) - Math.min(736, narrativeWidth)) <= 2, `Agentic prose did not respect its readable width at ${width}px: ${JSON.stringify(geometry)}`);
+  assert(conversationMaxWidth === 736 && composerWidth <= 736, `Agentic composer exceeded its reading column at ${width}px: ${JSON.stringify(geometry)}`);
+  if (width >= 1440) assert(Math.abs(transcriptWidth - composerWidth) <= 2, `Agentic prose and composer should share the 736px column at ${width}px: ${JSON.stringify(geometry)}`);
   assert(snapshot?.initial?.runHeaderTitleFullyVisible === true, `run title clipped at ${width}px`);
   assert(!String(snapshot?.initial?.runHeaderTitle || '').startsWith('/'), `slash command leaked into run title at ${width}px`);
   assert(snapshot?.initial?.cancelButtonSingleLine === true, `cancel action wrapped at ${width}px`);
@@ -2467,14 +2474,17 @@ function assertFocusedWorkspaceSnapshot(snapshot, width) {
   assert(String(snapshot?.initial?.todoProgressText || '').includes('완료'), `work plan progress status missing at ${width}px`);
   assert(snapshot?.initial?.gitSummaryVisible === false, `Git/folder summary should be removed from the work inspector at ${width}px`);
   assert(snapshot?.initial?.changedFileCount === 3, `Git count mismatch at ${width}px`);
-  assert(snapshot?.initial?.taskInboxVisible === false, `history should start closed at ${width}px`);
+  const historyDocked = width >= 761;
+  assert(snapshot?.initial?.taskInboxVisible === historyDocked, `history default differs from docking at ${width}px`);
   assert(snapshot?.openHistory?.taskInboxVisible === true, `history did not open at ${width}px`);
-  assert(snapshot?.openHistory?.historyWidth >= 312 && snapshot.openHistory.historyWidth <= 328, `history width mismatch at ${width}px`);
-  assert(Math.abs(snapshot.openHistory.runCanvasWidth - snapshot.initial.runCanvasWidth) <= 1, `history resized canvas at ${width}px`);
+  const historyWidth = width >= 1300 ? 244 : historyDocked ? 220 : 320;
+  assert(Math.abs(snapshot.openHistory.historyWidth - historyWidth) <= 1, `history width mismatch at ${width}px`);
+  const expectedReflow = historyDocked ? historyWidth : 0;
+  assert(Math.abs(snapshot.closedHistory.runCanvasWidth - snapshot.openHistory.runCanvasWidth - expectedReflow) <= 1, `unexpected history reflow at ${width}px`);
   assert(snapshot?.filteredHistory?.historyVisibleRows === 1, `history search did not filter to one run at ${width}px`);
-  assert(snapshot?.afterRunSelection?.taskInboxOpen === false, `history did not close after run selection at ${width}px`);
+  assert(snapshot?.afterRunSelection?.taskInboxVisible === historyDocked, `history selection affected the dock at ${width}px`);
   assert(snapshot?.afterRunSelection?.historySearchValue === '', `history search did not clear after run selection at ${width}px`);
-  assert(snapshot?.inboxFocusInside === true && snapshot?.inboxFocusRestored === true, `history focus lifecycle failed at ${width}px`);
+  assert(snapshot?.inboxFocusRestored === true, `history focus lifecycle failed at ${width}px`);
   assert(snapshot?.workspaceActionLabels?.join('|') === '탐색기|VS Code|프로젝트 변경', `direct workspace actions mismatch at ${width}px`);
   assert(snapshot?.compactGitSummary?.fileListPresent === false, `Git file list leaked into inspector at ${width}px`);
   assert(snapshot?.compactGitSummary?.refreshPresent === false, `Git refresh leaked into inspector at ${width}px`);
@@ -2484,14 +2494,8 @@ function assertFocusedWorkspaceSnapshot(snapshot, width) {
   assert(snapshot?.verificationPanelVisible === true, `verification view failed at ${width}px`);
   assert(snapshot?.logsPanelVisible === true && Number(snapshot?.logRowCount || 0) > 0, `command log view failed at ${width}px`);
   assert(snapshot?.changes?.todoPresent === true, `work plan disappeared in changes view at ${width}px`);
-  if (width >= 1320) {
-    assert(snapshot.initial.runCanvasWidth >= 900, `run canvas too narrow at ${width}px`);
-    assert(snapshot.initial.workInspectorWidth <= 260, `activity tree too wide at ${width}px`);
-  } else if (width >= 1024) {
-    assert(snapshot.initial.runCanvasWidth >= 720, `run canvas below the intermediate-width floor at ${width}px`);
-  }
-  if (width >= 1024) {
-    assert(snapshot.initial.workInspectorVisible && snapshot.initial.todoVisible, `inspector must remain visible at ${width}px`);
+  if (width >= 1300) {
+    assert(snapshot.initial.workInspectorVisible && snapshot.initial.workInspectorWidth === 300, `inspector should dock at 300px at ${width}px`);
   } else {
     assert(snapshot.initial.workInspectorVisible === false, 'narrow inspector should start closed');
     assert(snapshot.inspectorFocusInside === true && snapshot.inspectorFocusRestored === true, 'inspector focus lifecycle failed');

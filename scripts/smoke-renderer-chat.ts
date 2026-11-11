@@ -222,7 +222,7 @@ function checkMessagesView() {
   const emptyHtml = messagesView.emptyConversationHtml();
   assert(!emptyHtml.includes('START HERE'), 'Chat empty state should not expose an English eyebrow');
   assert(!emptyHtml.includes('chat-empty-meta'), 'Chat empty state should not duplicate runtime Context');
-  assert(emptyHtml.includes('무엇이 궁금하세요?'), 'Chat empty state prompt changed');
+  assert(emptyHtml.includes('무엇을 도와드릴까요?'), 'Chat empty state prompt changed');
   assert((emptyHtml.match(/data-prompt-suggestion=/g) || []).length === 3, 'Chat starter action count changed');
 }
 
@@ -727,6 +727,7 @@ function checkEvents() {
     'renderer/features/chat/index.ts',
     {
       window: {
+        innerWidth: 700,
         matchMedia: () => ({ matches: true }),
         requestAnimationFrame: (operation) => {
           operation();

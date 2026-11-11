@@ -210,7 +210,8 @@ async function main() {
         assertContained(snapshot, 'shortTableWrap');
         assertContained(snapshot, 'codeShell');
         const metrics = snapshot.responsiveMetrics || {};
-        for (const key of ['AssistantMaxWidth', 'ProseMaxWidth', 'ProseSize', 'TableMinWidth']) {
+        assert(metrics.computedAssistantMaxWidth === '736px', 'The conversation width token did not resolve to 736px');
+        for (const key of ['ProseMaxWidth', 'ProseSize', 'TableMinWidth']) {
           assert(
             metrics[`inline${key}`] && metrics[`inline${key}`] === metrics[`computed${key}`],
             `responsive Markdown metric ${key} was overridden at ${width}px: ${JSON.stringify(metrics)}`

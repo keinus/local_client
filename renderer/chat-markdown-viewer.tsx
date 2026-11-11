@@ -368,27 +368,13 @@ function applyResponsiveLayout(container, width) {
   if (!container) return pickResponsiveLayout(width);
   const availableWidth = width || container.clientWidth || container.getBoundingClientRect().width || 0;
   const layout = pickResponsiveLayout(availableWidth);
-  if (container.closest('.workspace-focus-canvas')) {
-    const panel = container.closest('.workspace-chat-layout');
-    const canvasWidth = panel?.clientWidth || availableWidth;
-    const compact = window.innerWidth < 760;
-    const gutter = compact ? 12 : 24;
-    const inset = compact ? 12 : 20;
-    const readingWidth = Math.max(0, Math.min(canvasWidth - gutter * 2, 1000) - inset * 2 - 2);
-    layout.assistantMaxWidth = Math.min(1400, canvasWidth - gutter * 2) + 'px';
-    layout.userMaxWidth = layout.assistantMaxWidth;
-    layout.proseMaxWidth = readingWidth + 'px';
-    layout.proseSize = compact ? '15px' : '16px';
-    layout.proseLineHeight = '1.72';
-    layout.blockGap = '15px';
-  }
   container.dataset.layout = layout.name;
-  if (container.closest('.agentic-run-canvas')) {
-    layout.assistantMaxWidth = '100%';
-    layout.userMaxWidth = '100%';
-    layout.proseMaxWidth = '960px';
-    layout.proseSize = window.innerWidth < 760 ? '15px' : '16px';
-    layout.proseLineHeight = '1.72';
+  if (container.closest('.workspace-focus-canvas, .agentic-run-canvas')) {
+    layout.assistantMaxWidth = 'var(--conversation-width, 736px)';
+    layout.userMaxWidth = 'min(88%, 580px)';
+    layout.proseMaxWidth = '100%';
+    layout.proseSize = '15px';
+    layout.proseLineHeight = '1.75';
     layout.blockGap = '15px';
   }
   container.style.setProperty('--assistant-message-max-width', layout.assistantMaxWidth);

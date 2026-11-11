@@ -104,7 +104,7 @@ function createChatController({
     }
     view.setComposerExpanded?.(false, { focus: false });
     state.chatAttachmentPanelOpen = false;
-    view.setWorkspaceConversationRailOpen?.(false);
+    if (state.workspaceConversationDrawerOpen) view.setWorkspaceConversationRailOpen?.(false);
     view.restoreWorkspaceDraft?.({ focus: false });
     renderWorkspaceSidebar();
     renderWorkspaceConversation();
