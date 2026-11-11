@@ -22,6 +22,8 @@ function main() {
   const providerServer = read('src/chatService.ts');
   const longLivedFetch = read('src/longLivedFetch.ts');
   const ipc = read('src/ipc.ts');
+  const mainSource = read('main.ts');
+  const codexGeneration = read('src/codexGeneration.ts');
 
   assert.match(llmClient, /getUpstreamLlmClient/);
   assert.match(providerServer, /getUpstreamLlmClient/);
@@ -34,7 +36,9 @@ function main() {
   assert.match(upstreamClient, /Connection:\s*'close'/);
   assert.match(upstreamClient, /dispatcher\.close/);
   assert.match(upstreamClient, /dispatcher\.destroy/);
-  assert.match(upstreamClient, /const upstreamLlmClient\s*=\s*createUpstreamLlmClient\(\)/);
+  assert.match(upstreamClient, /let upstreamLlmClient\s*=\s*createUpstreamLlmClient\(\)/);
+  assert.match(mainSource, /installCodexGeneration\(dataRoot\)/, 'Electron must install the Codex generation transport');
+  assert.match(codexGeneration, /installUpstreamLlmTransport\(/, 'Codex generation must use the shared queue');
   assert.match(longLivedFetch, /longLivedDispatcher/, 'loopback streaming transport should remain separate');
   assert.match(ipc, /chatService\.request/, 'IPC must call chat directly');
   assert.doesNotMatch(ipc, /longLivedFetch|localProviderChatUrl/, 'IPC must not use a loopback HTTP transport');

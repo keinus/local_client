@@ -84,11 +84,11 @@ http://192.168.50.23:8080
 http://192.168.50.23:8080/proxy
 ```
 
-앱은 Base URL을 endpoint를 제외한 서버 기준 URL로 취급합니다. Workspace나 Wiki materialize 등은 이 값 뒤에 `apiPaths.upstreamChatCompletionsPath`를 붙이고, 모델 목록은 `apiPaths.upstreamModelCatalogPath`를 붙여 조회합니다. 설정 저장이나 앱 시작은 잘못된 Base URL 때문에 차단하지 않습니다.
+앱은 Base URL을 서버 기준 URL로 취급합니다. Codex 모델 요청은 `apiPaths.upstreamResponsesPath`, 모델 목록 조회는 `apiPaths.upstreamModelCatalogPath`를 사용합니다.
 
 모델 목록 조회에 쓰는 endpoint 매핑은 Admin `API Paths`의 `Upstream chat`, `Upstream models` 값으로 결정됩니다. Open WebUI를 사용할 때는 이 두 값을 `/api/chat/completions`, `/api/v1/models`로 직접 설정합니다.
 
-Chat, RAG, Wiki materialize, 분석·압축의 upstream chat-completion은 프로세스 전체에서 하나인 FIFO client를 거칩니다. 한 번에 요청 하나만 실행하며, 나머지는 Promise queue에서 순서대로 대기합니다. 이 completion 요청은 upstream에 `stream: true`로 전송되고 요청마다 새 연결을 사용합니다. client는 `[DONE]` 또는 응답 끝까지 받은 뒤 그 연결을 닫아야만 다음 요청을 시작합니다. 일반 Chat에서 `Stream`을 끈 경우에도 이 내부 규칙은 같고, 사용자에게 반환하는 응답 형식만 JSON입니다. Agentic은 Codex app-server가 별도의 Responses 연결을 관리합니다.
+Chat, RAG 답변, Wiki 생성, 분석·압축은 공용 생성 큐를 거쳐 로컬 Codex에서 처리합니다. 일반 Chat에서 `Stream`을 끄면 완성된 답변을 반환합니다. Agentic은 별도의 Codex 스레드에서 동작합니다.
 
 Agentic은 모델의 토큰 윈도우와 별도로 upstream 요청 JSON 전체에 **1 MiB(1,048,576바이트)** 상한을 적용합니다. 메시지, 파일 쓰기 인자, reasoning, 도구 정의와 JSON 이스케이프를 포함한 UTF-8 크기를 검사합니다. 작업공간 런타임은 상한 초과 시 전송 전에 기존 이력을 컴팩션하고, 모델 용량을 모르는 경우에도 같은 바이트 검사를 수행합니다. 최신 사용자 지시와 시스템 지시는 보존하며, 원래 대화는 로컬 세션 DB에 남습니다. 압축 후 요청, provider/protocol fallback, LLM 요약 요청도 상한을 넘겨 전송하지 않습니다. nginx의 HTML 응답을 포함한 HTTP 413도 같은 용량 복구 경로로 처리합니다. 필수 입력 자체를 줄일 수 없으면 `upstream_input_too_large_after_history_reset`으로 종료합니다.
 
@@ -444,7 +444,7 @@ Admin의 연결 section에서 다음 값을 설정합니다.
 
 Wiki 생성·작성·검수(v3/v4)의 모델 호출은 별도 설정을 사용합니다. `wiki.compositionFirstResponseTimeoutMs`는 첫 모델 응답 대기 제한(기본 `180000`ms), `wiki.compositionIdleTimeoutMs`는 응답 시작 후 데이터 무수신 제한(기본 `60000`ms), `wiki.compositionOverallTimeoutMs`는 호출 전체 제한(기본 `600000`ms)입니다. HTTP 헤더·빈 역할 이벤트·SSE keepalive는 첫 모델 응답으로 세지 않으며, 본문·추론·도구 호출·완료 이벤트가 오면 스트리밍 단계로 전환합니다. JSON 호환 응답은 JSON 본문 수신부터 스트리밍 제한을 적용합니다. 전체 제한은 다른 제한보다 짧아도 그대로 적용하며 재시도나 수신으로 연장하지 않습니다. 세 값은 1~2147483647의 정수(ms)이며 설정을 저장하면 다음 호출부터 반영됩니다. 앱과 실제 모델 평가 스크립트는 같은 `buildKnowledgeRuntime` 함수와 기본값을 사용합니다. 검수 시간 초과 시 완료한 본문은 보존하고 미검수로 표시합니다.
 
-일반 Chat과 내부 LLM 요청은 첫 응답 이벤트를 받기 전에 연결이 끊기면 새 연결로 최대 두 번 재시도합니다. 원래 요청 내용과 시간 제한을 유지하며 사용자 취소는 재시도 대기 중에도 즉시 적용됩니다. 이미 응답 이벤트를 전달한 요청, 인증·인증서·잘못된 주소 오류는 자동 재전송하지 않습니다. Agentic은 Codex의 요청 정책을 사용합니다. 복구에 실패하면 `fetch failed (ECONNRESET)`처럼 확인 가능한 연결 오류 코드를 표시하며, 답변 도중 끊긴 스트림은 완료로 표시하지 않습니다.
+Codex가 모델 연결과 재시도를 관리합니다. 사용자가 취소하거나 응답 시간 제한에 도달하면 진행 중인 턴을 중단합니다.
 
 JSON 응답을 요청한 경우와 다문서 합성 중에도 upstream의 reasoning/content/tool-call 청크 수신은 idle timeout을 갱신합니다. 단일 답변 SSE에서 `finish_reason`을 받으면 뒤따르는 usage 또는 `[DONE]`을 최대 250ms 기다린 뒤 해당 모델 요청의 연결을 정리합니다. 종료 표시와 완전한 도구 인자를 받은 후의 `Invalid EOF state` 등 전송 종료는 완료로 처리하지만, 미완성 프레임·도구 인자, 수신한 서버 오류, 사용자 취소는 성공으로 바꾸지 않습니다. 250ms보다 늦게 도착하는 usage 정보는 수집되지 않을 수 있습니다. `n > 1`인 다중 답변 요청에는 이 조기 종료를 적용하지 않습니다.
 
@@ -755,7 +755,7 @@ Admin의 MCP 설치·설정·테스트와 Skills 관리 화면은 유지됩니�
 
 ### SSH와 저장
 
-SSH 연결·호스트 키 신뢰 확인·재연결은 기존 화면에서 수행합니다. 원격 Linux 호스트의 PATH에 `codex-cli 0.167.1`이 필요합니다. 앱의 로컬 모델·MCP 설정은 SSH 원격 loopback 포트 전달로 연결합니다. 원격 포트 전달이 허용되지 않으면 오류를 표시하며 로컬에서 대신 실행하지 않습니다.
+SSH 연결·호스트 키 신뢰 확인·재연결은 기존 화면에서 수행합니다. Codex와 모델·MCP 연결은 로컬에 있습니다. 원격 파일 작업은 SFTP를 사용하며, 원격 셸 명령은 명령마다 승인한 뒤 실행합니다. SSH 호스트에 Codex 설치나 포트 포워딩은 필요 없습니다.
 
 앱 실행 기록은 `data/agentic`, Codex 상태와 세션은 `data/agentic/codex`에 저장합니다. 과거 사용자·답변 문맥은 첫 전환 때 전달하고 이전 시스템·도구 프롬프트는 제외합니다. 과거 승인 재개 데이터로 명령을 다시 실행하지 않습니다.
 

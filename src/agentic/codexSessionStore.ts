@@ -7,7 +7,10 @@ function codexSessionPaths(options: any = {}) {
   const home = path.join(path.resolve(options.dataRoot), 'agentic', 'codex');
   const key = crypto.createHash('sha256').update(JSON.stringify([
     options.workspaceContext?.workspaceId || '', options.workspaceContext?.workspaceRoot || '',
-    options.threadId || 'default', options.runtime?.baseUrl || ''
+    options.threadId || 'default', options.runtime?.baseUrl || '',
+    ...(options.workspaceContext?.kind === 'ssh' ? ['local-codex',
+      options.workspaceContext.policy?.writeMode || 'ask',
+      options.workspaceContext.policy?.executeMode || 'ask'] : [])
   ])).digest('hex');
   return { home, key, file: path.join(home, 'app-threads', `${key}.json`) };
 }

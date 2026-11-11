@@ -146,6 +146,7 @@ async function chatCompletion(options: any = {}): Promise<any> {
   const completion = await (options.upstreamClient || getUpstreamLlmClient()).request({
     apiMode: runtime.apiMode,
     url,
+    generation: { runtime, body },
     headers: {
       'Content-Type': 'application/json',
       ...(runtime.token ? { Authorization: `Bearer ${runtime.token}` } : {}),

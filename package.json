@@ -1,6 +1,6 @@
 {
   "name": "personal-archive-desktop",
-  "version": "0.7.18",
+  "version": "0.7.19",
   "private": true,
   "description": "Private Archive desktop app for local private knowledge and cited RAG",
   "main": "build/main.js",
@@ -256,12 +256,12 @@
     "smoke:agentic-codex-client": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-codex-client.js",
     "smoke:agentic-codex-runtime": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-codex-runtime.js",
     "smoke:agentic-codex-live": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-codex-live.js",
-    "smoke:agentic-codex-ssh": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-codex-ssh.js",
+    "smoke:agentic-codex-ssh": "npm run build:node && node build/scripts/smoke-agentic-codex-ssh-local.js",
     "smoke:agentic-codex-package": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-codex-package.js",
     "smoke:agentic-codex-config": "npm run build:node && node build/scripts/smoke-agentic-codex-config.js",
     "smoke:agentic-codex-windows": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-codex-windows.js",
     "smoke:agentic-codex-extensions": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-codex-extensions.js",
-    "smoke:agentic-codex-gateway": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-codex-gateway.js"
+    "smoke:codex-generation": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-codex-generation.js"
   },
   "devDependencies": {
     "@types/node": "^20.19.33",

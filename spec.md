@@ -1,6 +1,6 @@
 # 개인 기록 (Private Archive) 기술 사양
 
-이 문서는 `personal-archive-desktop` `0.7.18` 코드베이스의 현재 구현 사양서이다. 기능별 입력과 결과, 실행 경로, 저장 구조, 외부 연동 계약, 실패 처리와 검증 기준을 정의한다. 구현 근거는 TypeScript 원본과 빌드 설정이며, 제품 요구사항이나 과거 계획만 있는 기능은 구현 완료로 취급하지 않는다.
+이 문서는 `personal-archive-desktop` `0.7.19` 코드베이스의 현재 구현 사양서이다. 기능별 입력과 결과, 실행 경로, 저장 구조, 외부 연동 계약, 실패 처리와 검증 기준을 정의한다.
 
 - 제품명: `개인 기록`
 - 영문 보조명: `Private Archive`
@@ -34,7 +34,7 @@
 | 백업·복원 | KB ZIP export/import, Markdown 폴더 import | 문서·관계·첨부·입력 스냅샷의 보관·복원 | `src/knowledge/kbArchiveV3.ts`, `src/wiki/kbZipCodec.ts` |
 | Wiki/MCP RAG | 질문으로 로컬 Wiki와 조건을 만족한 읽기 전용 MCP 병렬 검색 | `[D#]` 근거 context, citation 목록, 검색 trace | `src/ragPreparationService.ts`, `src/workers/ragWorker.ts`, `src/mcpRagSearch.ts` |
 | 로컬 Agentic | 번들 Codex의 파일·명령·MCP 실행 | 답변·도구 결과·native 세션 | `src/agentic/codexRunService.ts` |
-| SSH Agentic | 원격 Codex와 SSH 서비스 전달 | 원격 실행·로컬 모델/MCP 연결 | `src/agentic/ssh/`, `src/agentic/codexRemoteGateway.ts` |
+| SSH Agentic | 로컬 Codex와 SSH 도구 | 원격 파일·승인된 명령 | `src/agentic/codexSshTools.ts`, `src/agentic/ssh/` |
 
 | MCP·Skills 관리 | 서버 설정/패키지 설치, 로컬 skill 조회·편집·선택 | 재사용 가능한 MCP 연결과 지연 노출 도구, skill 파일 | `src/mcpProcessHost.ts`, `src/agentic/mcpInstallStore.ts`, `src/agentic/skillStore.ts` |
 | Admin | upstream·생성 옵션·경로·RAG·검색·DB·Agentic 설정과 진단 | 저장/적용 설정 snapshot, 모델 목록, 런타임 상태 | `renderer/features/admin/`, `src/config.ts`, `src/runtimeState.ts`, `src/ipc.ts` |
@@ -246,7 +246,7 @@ Renderer가 만드는 attachment-bearing Chat 요청은 `metadata.rag.enabled=fa
 
 일반 stream은 upstream SSE를 relay한다. Agentic stream은 일반 answer delta와 별개로 `agentic_event` chunk를 보낸다. Renderer는 이 event를 `reasoning`, `assistant_text`, `command`, `tool_result`, `approval`, `recovery`, `error` segment로 복원한다.
 
-공용 upstream client는 `src/upstreamLlmClient.ts`다. 각 프로세스 안에서 LLM completion을 FIFO로 직렬 처리하고 요청마다 새 연결을 사용한다. Provider 응답이 JSON이어도 upstream 통신은 streaming으로 처리한다. 모델 목록·embedding·로컬 IPC·검색은 이 completion queue 대상이 아니며, 여러 프로세스 전체를 하나의 전역 queue로 묶는 계약도 아니다. 긴 추론은 같은 프로세스의 후속 completion을 지연시킬 수 있다.
+`src/upstreamLlmClient.ts`의 공용 생성 큐는 `src/codexGeneration.ts`에서 로컬 Codex에 요청을 연결한다. Chat과 Wiki는 임시 스레드, Agentic은 영속 스레드를 사용한다. 모델 목록·임베딩·로컬 IPC·검색은 생성 큐의 대상이 아니다.
 
 ### 8.4 Chat 요청·응답 계약
 
@@ -426,7 +426,7 @@ Codex state는 `data/agentic/codex` 아래 전용 CODEX_HOME에 기록한다. �
 
 RAG는 `src/ragPreparationService.ts`의 retrievalOnly 검색 결과를 사용한다. 검색 발췌와 출처를 현재 사용자 입력에 첨부하고 활성화·scope·취소 정책을 유지한다. 설정된 MCP와 명시적 skill 입력은 Codex에 연결한다.
 
-SSH 작업의 Codex 프로세스는 원격에서 실행한다. `src/agentic/codexRemoteGateway.ts`가 고정된 모델 Responses 경로와 활성 로컬 MCP를 원격 loopback SSH 전달 포트로 제공한다. 임시 토큰으로 인증하며 원래 provider 키는 로컬에 남는다. 종료 시 터널과 MCP scope를 닫고 자동 재실행하지 않는다.
+SSH 작업의 Codex 프로세스는 로컬에서 실행한다. `src/agentic/codexSshTools.ts`가 원격 SFTP 및 SSH 명령을 Codex 도구로 제공한다. 원격 셸은 요청마다 승인해야 하며 앱이 로컬 셸로 대신 실행하지 않는다.
 
 새 완료 표시는 Codex 턴 종료이며 앱 자체 의미 검토·완료 계약·검증 계획 엔진은 없다. 실제 명령 종료 코드와 도구 결과를 표시하며 과거 완료 평가 데이터는 계속 렌더링한다. 로컬 이미지 산출물은 경로·형식 검증 후 기존 미리보기에 전달한다.
 
@@ -692,7 +692,7 @@ npm run smoke:conversation-find
 | Terminal backend | Codex native 명령 도구. 로컬과 SSH 실행 위치를 분리 | `src/agentic/codexRunService.ts` |
 
 
-| SSH 범위 | 원격 Codex 버전과 포트 전달 필요. 원격 이미지 미리보기는 미지원 | `src/agentic/ssh/sshWorkspaceBackend.ts` |
+| SSH 범위 | 로컬 Codex, SFTP, 명령별 승인. 원격 이미지 미리보기는 미지원 | `src/agentic/codexSshTools.ts` |
 | 검증 의미 | 모델 답변·턴 종료와 실제 동작 검증 성공을 구분 | `src/agentic/completionStatus.ts`, `src/knowledge/reviewVerification.ts` |
 | 재시작·복구 | durable session/queue/checkpoint로 이력 조회·부분 재개 가능. 메모리 job 목록과 실행 프로세스가 앱 재시작 뒤 그대로 살아나는 계약은 없음 | `src/jobManager.ts`, `src/knowledge/importService.ts`, `src/agentic/desktopRunCoordinator.ts` |
 

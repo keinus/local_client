@@ -3,6 +3,7 @@ const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
 const { spawn } = require('node:child_process');
+const { replyCodexText } = require('./fixtures/codex-responses');
 const { assert, sleep, findFreePort, createIsolatedElectronEnv, configureIsolatedApp, waitForDebugger, pickPageTarget, CdpClient } = require('./cdp-smoke-utils');
 
 async function waitFor(client, expression, timeout = 20000) {
@@ -77,7 +78,7 @@ async function createHarness(name, { inspectMain = false, modelRows = [{ id: 'gp
   const requests = [];
   const held = [];
   let responseMode = 'hold';
-  const finish = (res) => { if (!res.destroyed && !res.writableEnded) res.end('data: [DONE]\n\n'); };
+  const finish = (res) => { if (!res.destroyed && !res.writableEnded) replyCodexText(res, '검증용 응답입니다.'); };
   const server = http.createServer((req, res) => {
     if (req.method === 'GET') {
       res.setHeader('Content-Type', 'application/json');
@@ -89,12 +90,10 @@ async function createHarness(name, { inspectMain = false, modelRows = [{ id: 'gp
     req.on('end', () => {
       requests.push(JSON.parse(Buffer.concat(chunks).toString() || '{}'));
       if (responseMode === 'error') {
-        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.writeHead(400, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: { message: '의도한 검증 오류' } }));
         return;
       }
-      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-      res.write('data: ' + JSON.stringify({ id: 'ui-smoke', choices: [{ index: 0, delta: { content: '검증용 응답입니다.' }, finish_reason: null }] }) + '\n\n');
       if (responseMode === 'hold') held.push(res); else finish(res);
     });
   });

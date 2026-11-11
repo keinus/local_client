@@ -1,7 +1,6 @@
 const path = require('node:path');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
-const { version: codexVersion } = require('@openai/codex/package.json');
 const { normalizeWorkspacePolicy } = require('../workspacePolicy');
 const { searchSingleFile } = require('../workspaceFileSearch');
 
@@ -10,6 +9,7 @@ const S_IFMT = 0o170000;
 const S_IFDIR = 0o040000;
 const S_IFREG = 0o100000;
 const S_IFLNK = 0o120000;
+const writesByWorkspace = new Map<string, Promise<any>>();
 
 function sftpCall(sftp, method, ...args) {
   return new Promise((resolve, reject) => {
@@ -157,63 +157,6 @@ class SshWorkspaceBackend {
     }, signal, { readOnly: true });
   }
 
-  async spawnCodex(options: any = {}, signal?: AbortSignal) {
-    const token = String(options.env?.PRIVATEARCHIVE_CODEX_API_KEY || '');
-    if (/[\r\n\0]/.test(token)) throw new Error('codex_provider_token_invalid');
-    const handle = await this.session.ensureConnected(signal);
-    const version = await handle.exec({ command: 'codex --version', timeoutMs: 15000, maxOutputBytes: 1024 }, signal);
-    if (!version.ok || String(version.stdout || '').trimEnd() !== `codex-cli ${codexVersion}`) {
-      throw new Error(`codex_remote_version_required:${codexVersion}`);
-    }
-    const scope = crypto.createHash('sha256').update(this.workspaceId).digest('hex').slice(0, 24);
-    // Read credentials over the encrypted channel, never in the remote command line.
-    const command = [
-      'IFS= read -r PRIVATEARCHIVE_CODEX_API_KEY || exit 65',
-      'export PRIVATEARCHIVE_CODEX_API_KEY',
-      `export CODEX_HOME="$HOME/.local/share/PrivateArchive/codex/${scope}"`,
-      'umask 077',
-      'mkdir -p -- "$CODEX_HOME" || exit 73',
-      `cd -- ${shQuote(this.root)} || exit 72`,
-      `exec codex app-server --listen stdio:// ${(options.args || []).map(shQuote).join(' ')}`
-    ].join('\n');
-    const child = await handle.spawnProcess(command, signal);
-    child.stdin.write(`${token}\n`);
-    return child;
-  }
-
-  async forwardCodexPort(localPort, signal?: AbortSignal) {
-    const handle = await this.session.ensureConnected(signal);
-    return await handle.forwardLocalPort(localPort, signal);
-  }
-
-  async stageCodexSkill(skill, signal?: AbortSignal) {
-    const { listSkillResources, resolveSkillFile } = require('../skillStore');
-    const resources = listSkillResources(skill, 2000);
-    if (resources.truncated) throw new Error('codex_remote_skill_too_large');
-    const files = ['SKILL.md', ...resources.files].map((relative) => ({
-      relative, content: fs.readFileSync(resolveSkillFile(skill, relative))
-    }));
-    if (files.reduce((size, row) => size + row.content.length, 0) > 32 * 1024 * 1024) throw new Error('codex_remote_skill_too_large');
-    const digest = crypto.createHash('sha256');
-    for (const file of files) digest.update(file.relative).update(file.content);
-    const directory = digest.digest('hex');
-    const handle = await this.session.ensureConnected(signal);
-    const home = await handle.exec({ command: 'printf %s "$HOME"', timeoutMs: 15000 }, signal);
-    const remoteHome = String(home.stdout || '');
-    if (!home.ok || !posix.isAbsolute(remoteHome) || /[\r\n\0]/.test(remoteHome)) throw new Error('codex_remote_home_invalid');
-    const root = posix.join(remoteHome, '.local', 'share', 'PrivateArchive', 'codex-skills', directory);
-    const dirs = [...new Set(files.map((file) => posix.dirname(posix.join(root, file.relative))))];
-    const prepared = await handle.exec({ command: `umask 077; mkdir -p -- ${dirs.map(shQuote).join(' ')}`, timeoutMs: 15000 }, signal);
-    if (!prepared.ok) throw new Error('codex_remote_skill_prepare_failed');
-    await this.session.withSftp(async (sftp) => {
-      for (const file of files) {
-        if (signal?.aborted) throw new Error('ssh_operation_aborted');
-        await sftpCall(sftp, 'writeFile', posix.join(root, file.relative), file.content, { mode: 0o600 });
-      }
-    }, signal);
-    return posix.join(root, 'SKILL.md');
-  }
-
   async nearestExistingRealPath(sftp, absolutePath) {
     let current = absolutePath;
     while (true) {
@@ -231,7 +174,7 @@ class SshWorkspaceBackend {
   async resolvePath(relativePath, operation = 'read', options: any = {}) {
     const root = this.canonicalRoot || this.root;
     const relative = workspaceRelativePath(root, relativePath);
-    assertRemotePolicy(root, relative, this.policy, operation);
+    const policy = assertRemotePolicy(root, relative, this.policy, operation);
     const absolutePath = relative === '.' ? root : posix.join(root, relative);
     return await this.session.withSftp(async (sftp) => {
       let canonicalPath;
@@ -244,6 +187,9 @@ class SshWorkspaceBackend {
       }
       canonicalPath = posix.normalize(canonicalPath);
       if (!pathInside(root, canonicalPath)) throw new Error('workspace_path_escape');
+      const canonicalRelative = workspaceRelativePath(root, canonicalPath);
+      if (!policy.allowSymlinks && canonicalRelative !== relative) throw new Error('workspace_symlink_not_allowed');
+      assertRemotePolicy(root, canonicalRelative, policy, operation);
       return { root, absolutePath, canonicalPath, relativePath: relative };
     }, options.signal, { readOnly: true });
   }
@@ -269,8 +215,8 @@ class SshWorkspaceBackend {
     }, undefined, { readOnly: true });
   }
 
-  async readdir(relativePath = '.') {
-    const target = await this.resolvePath(relativePath, 'read');
+  async readdir(relativePath = '.', signal?: AbortSignal) {
+    const target = await this.resolvePath(relativePath, 'read', { signal });
     return await this.session.withSftp(async (sftp) => {
       const entries: any[] = await sftpCall(sftp, 'readdir', target.absolutePath) as any[];
       return entries.map((entry) => {
@@ -287,7 +233,7 @@ class SshWorkspaceBackend {
           mtimeMs: Number(attrs.mtime || 0) * 1000
         };
       }).sort((left, right) => left.name.localeCompare(right.name));
-    }, undefined, { readOnly: true });
+    }, signal, { readOnly: true });
   }
 
   async readFile(relativePath, options: any = {}) {
@@ -304,18 +250,20 @@ class SshWorkspaceBackend {
     }, options.signal, { readOnly: true });
   }
 
-  async ensureDirectory(sftp, absoluteDirectory) {
+  async ensureDirectory(sftp, absoluteDirectory, signal?: AbortSignal) {
     const root = this.canonicalRoot || this.root;
     const relative = posix.relative(root, absoluteDirectory);
     if (relative === '' || relative === '.') return;
     let current = root;
     for (const segment of relative.split('/').filter(Boolean)) {
+      signal?.throwIfAborted();
       current = posix.join(current, segment);
       try {
         const attrs: any = await sftpCall(sftp, 'stat', current);
         if (!isDirectory(attrs)) throw new Error('workspace_parent_not_directory');
       } catch (err) {
         if (!isMissingError(err)) throw err;
+        signal?.throwIfAborted();
         await sftpCall(sftp, 'mkdir', current, { mode: 0o755 });
       }
       const canonical = String(await sftpCall(sftp, 'realpath', current));
@@ -325,9 +273,21 @@ class SshWorkspaceBackend {
 
   async writeFileAtomic(relativePath, content, options: any = {}) {
     const target = await this.resolvePath(relativePath, 'write', { allowMissing: true, signal: options.signal });
+    const key = `${this.workspaceId}:${target.canonicalPath}`;
+    const previous = writesByWorkspace.get(key);
+    const write = (previous || Promise.resolve()).catch(() => {}).then(
+      () => this.writeResolvedFile(target, content, options));
+    writesByWorkspace.set(key, write);
+    try { return await write; }
+    finally { if (writesByWorkspace.get(key) === write) writesByWorkspace.delete(key); }
+  }
+
+  async writeResolvedFile(target, content, options) {
     const buffer = Buffer.isBuffer(content) ? content : Buffer.from(String(content ?? ''), options.encoding || 'utf8');
+    const signal = options.signal;
     let mutationStarted = false;
     try {
+      signal?.throwIfAborted();
       return await this.session.withSftp(async (sftp) => {
         let current: Buffer | null = null;
         try {
@@ -341,15 +301,18 @@ class SshWorkspaceBackend {
         const expectedHash = String(options.expectedHash || options.expected_hash || '').trim();
         if (expectedHash && (!current || hashBuffer(current) !== expectedHash)) throw new Error('stale_file');
 
-        await this.ensureDirectory(sftp, posix.dirname(target.absolutePath));
+        signal?.throwIfAborted();
+        await this.ensureDirectory(sftp, posix.dirname(target.absolutePath), signal);
         const tempPath = posix.join(
           posix.dirname(target.absolutePath),
           `.${posix.basename(target.absolutePath)}.agentic-${crypto.randomBytes(6).toString('hex')}.tmp`
         );
         try {
+          signal?.throwIfAborted();
           mutationStarted = true;
           await sftpCall(sftp, 'writeFile', tempPath, buffer, { mode: options.mode || 0o644 });
-          if (typeof sftp.ext_openssh_rename === 'function') {
+          signal?.throwIfAborted();
+          if (options.expectedExists !== false && typeof sftp.ext_openssh_rename === 'function') {
             await sftpCall(sftp, 'ext_openssh_rename', tempPath, target.absolutePath);
           } else {
             await sftpCall(sftp, 'rename', tempPath, target.absolutePath);
@@ -362,7 +325,7 @@ class SshWorkspaceBackend {
           }
         }
         return { path: target.relativePath, size: buffer.length, sha256: hashBuffer(buffer) };
-      }, options.signal);
+      }, signal);
     } catch (err) {
       if (mutationStarted && isRemoteConnectionLoss(err)) throw remoteOperationAmbiguous(err);
       throw err;
@@ -379,10 +342,10 @@ class SshWorkspaceBackend {
     const targetMode = String(input.target || 'content').trim() || 'content';
     const limit = Math.max(1, Math.min(200, Math.floor(Number(input.limit) || 50)));
     const offset = Math.max(0, Math.floor(Number(input.offset) || 0));
-    const pageResults = (rows) => {
+    const pageResults = (rows, scanLimited = false) => {
       const results = rows.slice(offset, offset + limit);
       const truncated = rows.length > offset + limit;
-      return { ok: true, query, target: targetMode, results, matches: results, truncated, nextOffset: truncated ? offset + limit : null };
+      return { ok: true, query, target: targetMode, results, matches: results, truncated, scanLimited, nextOffset: truncated ? offset + limit : null };
     };
     const rgArgs = targetMode === 'files'
       ? `--line-buffered --files --hidden --glob '!.git'`
@@ -390,12 +353,12 @@ class SshWorkspaceBackend {
     // Reserve 1 for ripgrep's no-match result; a missing executable needs SFTP fallback.
     const command = `cd -- ${shQuote(searchRoot.absolutePath)} && if command -v rg >/dev/null 2>&1; then rg ${rgArgs}; else exit 127; fi`;
     const onOutput = (chunk) => { if (chunk.length) input.onActivity?.(); };
-    const result: any = await this.session.exec({
+    const result: any = input.sftpOnly ? null : await this.session.exec({
       command, idleTimeoutMs: 0, timeoutMs: 0,
       maxOutputBytes: 5 * 1024 * 1024, readOnly: true,
       onStdout: onOutput, onStderr: onOutput
     }, signal);
-    if (result.ok || result.exitCode === 1) {
+    if (result?.ok || result?.exitCode === 1) {
       const rows = String(result.stdout || '').split(/\r?\n/).filter(Boolean).map((line) => {
         const match = targetMode === 'files' ? null : line.match(/^(.+?):(\d+):(\d+):(.*)$/);
         if (targetMode !== 'files' && !match) return null;
@@ -416,16 +379,22 @@ class SshWorkspaceBackend {
     // Fall back to SFTP when the optional remote executable is absent or fails.
     const results: any[] = [];
     const stack = [searchRoot.relativePath];
+    const scanLimit = input.sftpOnly ? 1000 : 5000;
+    let bytesLeft = input.sftpOnly ? 8 * 1024 * 1024 : Infinity;
     let visited = 0;
-    while (stack.length && visited < 5000 && results.length < offset + limit + 1) {
+    while (stack.length && visited < scanLimit && bytesLeft > 0 && results.length < offset + limit + 1) {
+      signal?.throwIfAborted();
       const current = stack.pop();
       let entries = [];
       try {
-        entries = await this.readdir(current);
+        entries = await this.readdir(current, signal);
       } catch {
         continue;
       }
       for (const entry of entries) {
+        signal?.throwIfAborted();
+        if (visited >= scanLimit || bytesLeft <= 0 || results.length >= offset + limit + 1) break;
+        if (input.sftpOnly) visited += 1;
         try {
           assertRemotePolicy(this.canonicalRoot || this.root, entry.path, this.policy, 'read');
         } catch {
@@ -433,22 +402,23 @@ class SshWorkspaceBackend {
         }
         if (entry.isDirectory) stack.push(entry.path);
         if (!entry.isFile) continue;
-        visited += 1;
+        if (!input.sftpOnly) visited += 1;
         if (targetMode === 'files') {
           if (entry.path.toLowerCase().includes(query.toLowerCase())) results.push({ path: entry.path });
         } else {
           try {
-            const text = (await this.readFile(entry.path, { maxBytes: 2 * 1024 * 1024, signal })).toString('utf8');
+            const buffer = await this.readFile(entry.path, { maxBytes: Math.min(2 * 1024 * 1024, bytesLeft), signal });
+            bytesLeft -= buffer.length;
+            const text = buffer.toString('utf8');
             const index = text.toLowerCase().indexOf(query.toLowerCase());
             if (index >= 0) results.push({ path: entry.path, line: text.slice(0, index).split(/\r?\n/).length, snippet: text.split(/\r?\n/)[text.slice(0, index).split(/\r?\n/).length - 1] || '' });
           } catch {
             // Ignore non-text, denied, and oversized files in fallback search.
           }
         }
-        if (visited >= 5000 || results.length >= offset + limit + 1) break;
       }
     }
-    return pageResults(results);
+    return pageResults(results, visited >= scanLimit || bytesLeft <= 0);
   }
 
   async exec(input: any = {}, signal?: AbortSignal) {

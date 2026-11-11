@@ -187,7 +187,8 @@ async function buildContextErrorCompactedPackage({
   traceBase,
   messages,
   queryForRetrieval,
-  contextError
+  contextError,
+  signal = null
 }) {
   const rows = Array.isArray(selectedHits) ? selectedHits : [];
   const availableTokens = positiveInt(contextError?.availableContextTokens, 0);
@@ -222,6 +223,7 @@ async function buildContextErrorCompactedPackage({
       },
       upstreamConfig,
       targetChars,
+      signal,
       compactAll: true
     });
     const docsBudget = Math.max(800, Math.min(
@@ -458,7 +460,8 @@ async function buildRagResult(inputPayload, options: any = {}) {
       traceBase,
       messages,
       queryForRetrieval,
-      contextError
+      contextError,
+      signal: options.signal
     });
     timings.compaction_ms = Date.now() - compactionStartedAt;
     if (compactedPackage?.package) {

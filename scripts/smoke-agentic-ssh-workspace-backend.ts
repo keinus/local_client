@@ -132,8 +132,23 @@ async function main() {
   }
   assert(ambiguous, 'disconnect after remote write begins should be reported as ambiguous');
   remote.sftp.writeFile = originalWriteFile;
+  const writes = await Promise.allSettled([
+    backend.writeFileAtomic('src/race.txt', 'first', { expectedExists: false }),
+    backend.writeFileAtomic('src/race.txt', 'second', { expectedExists: false })
+  ]);
+  assert(writes.filter((row) => row.status === 'fulfilled').length === 1, 'only one conditional creation may succeed');
+  const canceled = new AbortController();
+  remote.sftp.writeFile = (file, content, options, callback) => originalWriteFile(file, content, options, (error) => {
+    canceled.abort();
+    callback(error);
+  });
+  await require('node:assert/strict').rejects(backend.writeFileAtomic('src/canceled.txt', 'canceled', { signal: canceled.signal }), { name: 'AbortError' });
+  assert(!remote.nodes.has('/srv/project/src/canceled.txt'), 'cancel must prevent publishing the temporary file');
+  remote.sftp.writeFile = originalWriteFile;
   const search = await backend.search({ query: 'sentinel', path: '.', limit: 10 });
   assert(search.results[0]?.path === 'src/note.txt', 'SSH remote rg result mismatch');
+  const withoutShell = await backend.search({ query: 'sentinel', path: '.', limit: 10, sftpOnly: true });
+  assert(withoutShell.results[0]?.path === 'src/note.txt', 'SSH SFTP-only search mismatch');
   const singleFileSearch = await backend.search({ query: 'sentinel', path: 'src/note.txt', limit: 10 });
   assert(singleFileSearch.results[0]?.path === 'src/note.txt', 'SSH search should accept a file path without nesting the file name');
   const executed = await backend.exec({ command: 'pwd', cwd: 'src' });

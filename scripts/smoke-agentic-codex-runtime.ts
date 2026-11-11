@@ -40,11 +40,8 @@ async function main() {
   let scenario = 'success';
   let closed = 0;
   let searches = 0;
-  let gatewayClosed = 0;
   const service = createCodexRunService({
     recordEvent: () => {},
-    createRemoteGateway: async () => ({ runtime: { model: 'oss-model', baseUrl: 'http://127.0.0.1:45555/v1', token: 'gateway-only-token' },
-      threadConfig: { mcp_servers: { local: { url: 'http://127.0.0.1:45555/mcp/local' } } }, close: async () => { gatewayClosed++; } }),
     readSkillContent: (input) => ({ name: input.name, path: path.join(dataRoot, 'selected', 'SKILL.md') }),
     prepareRag: async (payload, context) => {
       searches++;
@@ -122,10 +119,14 @@ async function main() {
   assert.equal(starts[0].env.PRIVATEARCHIVE_CODEX_API_KEY, 'private-test-key');
   assert(!JSON.stringify(starts[0].args).includes('private-test-key'));
   await service.execute({ ...options, threadId: 'remote', ragEnabled: false,
-    workspaceContext: { ...options.workspaceContext, kind: 'ssh', workspaceRoot: '/workspace' } });
-  assert.equal(gatewayClosed, 1, 'remote gateway closes with its run');
-  assert.equal(starts.at(-1).env.PRIVATEARCHIVE_CODEX_API_KEY, 'gateway-only-token');
-  assert(requests.filter(row => row.method === 'thread/start').at(-1).params.config.mcp_servers.local.url.includes('/mcp/local'));
+    workspaceContext: { ...options.workspaceContext, kind: 'ssh', workspaceRoot: '/workspace',
+      backend: { ensureReady: async () => {}, readFile: async () => Buffer.from('Remote project instructions') } },
+    agenticConfig: { mcp: { enabled: true, servers: [{ id: 'local', enabled: true, command: 'local-mcp' }] } } });
+  assert.equal(starts.at(-1).env.PRIVATEARCHIVE_CODEX_API_KEY, 'private-test-key');
+  const sshThread = requests.filter(row => row.method === 'thread/start').at(-1).params;
+  assert.equal(sshThread.config.mcp_servers.local.command, 'local-mcp');
+  assert(sshThread.cwd.startsWith(dataRoot));
+  assert(sshThread.dynamicTools.some(tool => tool.name === 'ssh_read_file'));
   await service.execute({ ...options, ragEnabled: false });
   assert.equal(searches, 1);
   assert(requests.some((row) => row.method === 'thread/resume' && row.params.threadId === 'codex-thread'));

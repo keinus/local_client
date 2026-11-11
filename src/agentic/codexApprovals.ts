@@ -8,18 +8,24 @@ function publicApproval(row) {
 
 function registerCodexApproval(options, message, client, emit) {
   const params = message.params || {};
-  const command = message.method === 'item/commandExecution/requestApproval';
+  const operation = message.method === 'item/commandExecution/requestApproval' ? 'execute' : 'write';
+  return registerApproval(options, params, operation, (approved) => {
+    client.respond(message.id, { decision: approved ? 'accept' : 'decline' });
+  }, emit);
+}
+
+function registerApproval(options, params, operation, respond, emit) {
   const id = `codex_${crypto.randomUUID()}`;
   const row: any = {
     id, dataRoot: options.dataRoot, approvalOwner: options.approvalOwner, workspaceId: options.workspaceContext?.workspaceId || '',
     sessionId: params.threadId, runId: options.runId || options.sessionId || '',
-    toolCallId: params.itemId, toolName: command ? 'terminal' : 'patch',
-    operation: command ? 'execute' : 'write', arguments: params,
+    toolCallId: params.itemId, toolName: operation === 'execute' ? 'terminal' : 'patch',
+    operation, arguments: params,
     cwd: params.cwd || options.workspaceContext?.workspaceRoot || '',
     status: 'pending', request: params, createdAt: new Date().toISOString(),
     engine: 'codex', resumeRequired: false,
     respond: (approved) => {
-      client.respond(message.id, { decision: approved ? 'accept' : 'decline' });
+      respond(approved);
       emit({ type: 'approval_resolved', output: { approval_id: id, approved } });
     }
   };
@@ -32,6 +38,20 @@ function registerCodexApproval(options, message, client, emit) {
   emit({ type: 'tool_result', tool: row.toolName, callId: params.itemId, step: options.step,
     output: { ok: false, approval_required: true, approval_id: id, approval: publicApproval(row) } });
   return id;
+}
+
+async function requestCodexSshApproval(options, params, operation, signal, emit) {
+  if (signal.aborted) return false;
+  let cancel;
+  try {
+    return await new Promise<boolean>((resolve) => {
+      cancel = () => resolve(false);
+      signal.addEventListener('abort', cancel, { once: true });
+      registerApproval(options, params, operation, resolve, emit);
+    });
+  } finally {
+    signal.removeEventListener('abort', cancel);
+  }
 }
 
 function listCodexApprovals(dataRoot, workspaceId = '') {
@@ -72,4 +92,4 @@ function expireCodexApprovals(dataRoot, approvalOwner) {
   }
 }
 
-module.exports = { registerCodexApproval, listCodexApprovals, getCodexApproval, decideCodexApproval, expireCodexApprovals };
+module.exports = { registerCodexApproval, requestCodexSshApproval, listCodexApprovals, getCodexApproval, decideCodexApproval, expireCodexApprovals };

@@ -7,6 +7,7 @@ const { loadRuntimeConfig } = require('./src/config');
 const { createLogger } = require('./src/logger');
 const { registerIpc } = require('./src/ipc');
 const { createChatService } = require('./src/chatService');
+const { installCodexGeneration } = require('./src/codexGeneration');
 const { createSshConnectionController } = require('./src/agentic/ssh/sshConnectionController');
 const { createHistoryStore } = require('./src/historyStore');
 const { createRuntimeState } = require('./src/runtimeState');
@@ -700,6 +701,7 @@ if (singleInstanceLockAcquired) app.whenReady().then(async () => {
     ensureDataLayout(dataRoot);
 
     const config = loadRuntimeConfig(dataRoot);
+    installCodexGeneration(dataRoot);
     const logger = createLogger(dataRoot, config.logging);
     initializeAppDb(dataRoot, config);
     installEmbeddingHost();

@@ -1,18 +1,26 @@
 const http = require('node:http');
 const { once } = require('node:events');
 
-function replyCodexText(res, text = 'Codex fixture answer') {
-  const item = { id: 'message', type: 'message', role: 'assistant', status: 'completed', phase: 'final_answer',
-    content: [{ type: 'output_text', text, annotations: [] }] };
+function replyCodexText(res, text = 'Codex fixture answer', incompleteReason = '') {
+  replyCodexItem(res, { id: 'message', type: 'message', role: 'assistant', status: 'completed', phase: 'final_answer',
+    content: [{ type: 'output_text', text, annotations: [] }] }, incompleteReason);
+}
+
+function replyCodexCall(res, name, args, callId) {
+  replyCodexItem(res, { id: callId, type: 'function_call', name, arguments: JSON.stringify(args), call_id: callId, status: 'completed' });
+}
+
+function replyCodexItem(res, item, incompleteReason = '') {
   const response = { id: 'response', object: 'response', created_at: Math.floor(Date.now() / 1000), model: 'oss-test',
-    status: 'completed', output: [item], usage: { input_tokens: 20, output_tokens: 5, total_tokens: 25 } };
+    status: incompleteReason ? 'incomplete' : 'completed', output: [item], usage: { input_tokens: 20, output_tokens: 5, total_tokens: 25 },
+    ...(incompleteReason ? { incomplete_details: { reason: incompleteReason } } : {}) };
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
   for (const event of [
     { type: 'response.created', response: { ...response, status: 'in_progress', output: [] } },
     { type: 'response.output_item.added', output_index: 0, item: { ...item, status: 'in_progress', content: [] } },
-    { type: 'response.output_text.delta', output_index: 0, content_index: 0, item_id: 'message', delta: text },
+    ...(item.type === 'message' ? [{ type: 'response.output_text.delta', output_index: 0, content_index: 0, item_id: item.id, delta: item.content[0].text }] : []),
     { type: 'response.output_item.done', output_index: 0, item },
-    { type: 'response.completed', response }
+    { type: incompleteReason ? 'response.incomplete' : 'response.completed', response }
   ]) res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
   res.end();
 }
@@ -37,4 +45,4 @@ async function startCodexResponseServer(handler = null) {
     close: async () => { server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve())); } };
 }
 
-module.exports = { startCodexResponseServer, replyCodexText };
+module.exports = { startCodexResponseServer, replyCodexText, replyCodexCall };

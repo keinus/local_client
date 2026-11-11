@@ -163,6 +163,7 @@ async function main() {
     assert(h.requests.length > 0, 'Mock provider did not receive the request');
     h.release();
     await waitFor(client,"document.getElementById('sendChatBtn').textContent==='보내기'",30000);
+    assert(await client.evaluate("document.querySelector('#chatMessages').textContent.includes('검증용 응답입니다.')"), 'Codex response missing from conversation');
     assert(await client.evaluate("document.getElementById('chatPrompt').value") === '생성 중 작성하는 다음 질문','Completion overwrote next draft');
     h.responseMode('error');
     await click(client,'#sendChatBtn');

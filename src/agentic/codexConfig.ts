@@ -60,13 +60,19 @@ function codexProcessOptions(options, home) {
     requires_openai_auth: false, supports_websockets: false,
     ...(token ? { env_key: 'PRIVATEARCHIVE_CODEX_API_KEY' } : {}) };
   const context = options.workspaceContext || {};
+  const isolated = options.noLocalTools === true;
   const settings = {
     model_provider: 'privatearchive', model: runtime.model, 'model_providers.privatearchive': provider,
     'analytics.enabled': false, 'feedback.enabled': false,
     'shell_environment_policy.exclude': ['PRIVATEARCHIVE_CODEX_*'],
-    'features.default_mode_request_user_input': true,
-    'features.shell_tool': context.policy?.executeMode !== 'deny', web_search: 'disabled',
-    ...(context.kind !== 'ssh' && process.platform === 'win32' ? { 'features.prefer_mxc': true, 'windows.sandbox': 'elevated' } : {}),
+    'features.default_mode_request_user_input': options.allowQuestions !== false,
+    'features.shell_tool': !isolated && context.policy?.executeMode !== 'deny', web_search: 'disabled',
+    ...(isolated ? {
+      'features.apps': false, 'features.multi_agent': false, 'features.multi_agent_v2': false,
+      'features.goals': false, 'features.view_image': false, 'features.image_generation': false,
+      'features.shell_snapshot': false, 'features.skip_host_skill_discovery': true, project_doc_max_bytes: 0
+    } : {}),
+    ...(!isolated && context.kind !== 'ssh' && process.platform === 'win32' ? { 'features.prefer_mxc': true, 'windows.sandbox': 'elevated' } : {}),
     ...codexPermissionConfig(context, options.skillRoots || [])
   };
   return { cwd: home, env, args: Object.entries(settings).flatMap(([key, value]) => ['-c', `${key}=${toml(value)}`]) };

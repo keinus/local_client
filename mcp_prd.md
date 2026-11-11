@@ -8,7 +8,7 @@ Agentic 실행은 Codex app-server에 맡긴다. Admin의 MCP 설치·설정·�
 - SSH Codex: 앱이 기존 로컬 MCP facade를 실행별 scope로 열고, 인증된 Streamable HTTP gateway를 SSH loopback 전달 포트에 연결한다. 로컬 실행 경로나 인증 환경을 원격에 복사하지 않는다.
 - RAG·Admin: 기존 mcpProcessHost/mcpConnectionRegistry가 연결 재사용·검색·진단을 관리한다. 서버별 ragSearchEnabled는 검색 포함 여부만 제어한다.
 
-`src/agentic/codexConfig.ts`와 `src/agentic/codexRemoteGateway.ts`가 Codex 연결을 담당한다. 이벤트는 native MCP 도구 결과를 기존 UI로 변환하며 추가 권한은 Codex의 승인 요청에 응답한다. 이전 autoApproveReadOnly 설정을 native 실행의 권한 보장으로 해석하지 않는다.
+`src/agentic/codexConfig.ts`가 로컬 Codex에 MCP 설정을 전달한다. SSH 작업에서도 MCP는 로컬에서 실행한다. 이벤트는 native MCP 도구 결과를 기존 UI로 변환하며 추가 권한은 Codex의 승인 요청에 응답한다.
 
 ## 설정 계약
 
@@ -115,6 +115,6 @@ UI는 기능 설명 문구를 길게 넣지 않고, 설정/상태/액션 중심�
 
 ## 검증
 
-`npm run smoke:agentic-codex-extensions`는 실제 Codex의 설정된 로컬 MCP 발견·호출을, `npm run smoke:agentic-codex-gateway`는 SSH 전달 경로의 인증·MCP HTTP protocol·scope 종료를 검사한다. 실제 원격 호스트 검증과는 구분한다. 설치·관리·검색 회귀는 `npm run smoke:agentic-mcp-management`, `npm run smoke:mcp-process-manager`, `npm run smoke:mcp-rag`로 확인한다.
+`npm run smoke:agentic-codex-extensions`는 실제 Codex의 로컬 MCP 발견·호출을 검사한다. 설치·관리·검색 회귀는 `npm run smoke:agentic-mcp-management`, `npm run smoke:mcp-process-manager`, `npm run smoke:mcp-rag`로 확인한다.
 
 [Codex 실행 엔진과 배포 제약](docs/agentic-codex-runtime.md)

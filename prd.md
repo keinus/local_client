@@ -6,7 +6,7 @@
 - 영문 보조명: `Private Archive`
 - 코드 패키지: `personal-archive-desktop`
 - 패키징 이름: `PrivateArchive`
-- 현재 버전: `0.7.18`
+- 현재 버전: `0.7.19`
 - 문서 기준일: `2026-10-17`
 - 제품 문장: 내 자료를 내 컴퓨터에 두고, 내가 검토한 근거만 답변에 쓰는 개인 지식 아카이브
 
@@ -228,7 +228,7 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 | PRD-AGENT-015 | 전문 명령의 MCP 서버 선택 범위는 유지하고 지정 서버를 사용할 수 없으면 오류를 표시해야 한다. | P0 |
 | PRD-AGENT-016 | RAG·Admin의 MCP는 기존 utility process를 재사용하고 Codex 로컬 MCP는 native 연결, SSH MCP는 실행별 gateway scope로 연결해야 한다. | P0 |
 | PRD-AGENT-017 | 데스크톱 실행은 분리된 start/resume IPC와 run 상태를 사용하고, HTTP 스트림 연결에 실행 수명을 묶지 않아야 한다. | P0 |
-| PRD-AGENT-018 | SSH Linux workspace는 원격 Codex에서 실행하고 로컬 모델·MCP를 SSH 전달로 연결해야 한다. 원격 바이너리 버전·포트 전달 제약을 명시하며 로컬 실행 fallback은 없어야 한다. | P0 |
+| PRD-AGENT-018 | SSH Linux 작업공간은 로컬 번들 Codex에서 제어하고 파일과 승인된 명령은 SSH로 처리한다. 원격 Codex 설치와 역방향 포트 전달은 필요 없다. | P0 |
 
 현재 실행 경계와 전환 제약은 [Codex 실행 엔진](docs/agentic-codex-runtime.md)을 따른다.
 

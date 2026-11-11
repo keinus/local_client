@@ -49,12 +49,13 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
   function agenticApprovalPresentation(row) {
     const request = row?.request && typeof row.request === 'object' ? row.request : {};
     const operation = String(row?.operation || row?.toolName || row?.tool || request.tool || '').toLowerCase();
+    const remoteCommand = request.remote === true && operation === 'execute';
     const args = row?.arguments && typeof row.arguments === 'object'
       ? row.arguments
       : request.input && typeof request.input === 'object'
         ? request.input
         : {};
-    const purpose = /terminal|process|command/.test(operation)
+    const purpose = remoteCommand ? 'SSH 명령 실행' : /terminal|process|command|execute/.test(operation)
       ? '명령 실행'
       : /write|patch|file/.test(operation)
         ? '파일 변경'
@@ -70,7 +71,7 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
       scope,
       riskLabel: lowRisk ? '낮음' : '확인 필요',
       riskTone: lowRisk ? 'good' : 'warning',
-      reason: lowRisk
+      reason: remoteCommand ? '원격 계정 권한으로 실행됩니다. 명령이 접근하거나 변경할 범위를 확인하세요.' : lowRisk
         ? '읽기 범위를 확인한 뒤 계속합니다.'
         : 'workspace에 변경 또는 실행 영향이 있어 승인이 필요합니다.'
     };

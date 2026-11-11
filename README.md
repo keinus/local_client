@@ -14,7 +14,7 @@
 - 영문 보조명: `Private Archive`
 - 코드 패키지: `personal-archive-desktop`
 - 패키징 이름: `PrivateArchive`
-- 현재 버전: `0.7.18`
+- 현재 버전: `0.7.19`
 - 문서 기준일: `2026-10-17`
 - 주요 기술: Electron, TypeScript, SQLite, LanceDB, Transformers.js, React, OpenAI-compatible API
 - 관련 문서: [사용자 매뉴얼](./manual.md), [제품 요구사항](./prd.md), [기술 사양](./spec.md), [RAG 설계 문서](./rag.md)
@@ -82,9 +82,9 @@ npm run start
 
 Base URL에는 endpoint를 제외한 upstream 서버 기준 URL을 입력합니다. 예를 들어 `http://host:port` 또는 reverse proxy prefix가 있다면 `http://host:port/proxy`처럼 저장합니다. Chat, Wiki materialize, Agentic 실행, 모델 동기화는 이 Base URL 뒤에 Admin `API Paths`의 경로를 붙여 호출합니다.
 
-모든 upstream chat-completion 요청은 프로세스 전체에서 하나의 FIFO client를 공유합니다. 한 번에 LLM 요청 하나만 실행되며, 일반 Chat, RAG, Wiki materialize, 분석·압축 요청은 앞선 응답이 끝날 때까지 비동기 대기합니다. 각 completion은 내부적으로 항상 streaming을 사용하고 요청마다 새 연결을 만든 뒤, `[DONE]` 또는 응답 끝까지 소비하고 연결을 닫은 후 다음 요청을 시작합니다. 따라서 긴 Chat 응답은 뒤의 LLM 작업을 의도적으로 지연하지만 renderer IPC, 로컬 도구, 로컬 RAG 검색과 Node.js event loop는 차단하지 않습니다.
+일반 Chat, RAG 답변, Wiki 생성 및 분석·압축은 하나의 생성 큐를 공유합니다. 앱에 포함된 Codex App Server가 각 요청을 처리하며, 긴 응답 동안에도 화면과 로컬 검색은 계속 사용할 수 있습니다.
 
-모델 catalog 조회, embedding 요청, Electron IPC, 앱 내부 채팅 호출는 이 LLM FIFO 대상이 아닙니다. 일반 Chat의 `stream: false` 응답은 앱 내부에 JSON으로 전달되지만 upstream LLM 통신 자체는 streaming으로 처리됩니다.
+모델 목록 조회, 임베딩, 검색, 저장은 기존 로컬 서비스에서 처리합니다. 일반 Chat에서 스트리밍을 끄면 앱은 완성된 답변을 JSON으로 반환합니다.
 
 ### 4. 자료 추가
 
@@ -260,7 +260,7 @@ Admin의 Semantic Vector 카드에서는 embedding을 명시적으로 미리 준
 
 ## Agentic runtime
 
-Agentic은 앱에 번들된 **Codex app-server 0.167.1**을 실행 엔진으로 사용합니다. 기존 exe를 실행하면 앱이 내부 프로세스를 시작하고 종료합니다. Codex 전역 설치나 별도 서버 실행 명령은 필요하지 않습니다. OSS 모델 서버는 접근 가능해야 하며 Responses API·SSE·도구 호출을 지원해야 합니다.
+**Codex App Server 0.167.1**은 일반 Chat, RAG 답변, Wiki 생성, Agentic의 AI 백엔드입니다. 앱이 로컬에서 프로세스를 시작하고 종료합니다. 모델 서버는 Responses API, SSE 및 Codex가 보내는 도구 스키마를 지원해야 합니다.
 
 Agentic 실행 전에는 반드시 workspace 폴더를 선택해야 합니다. 작업 히스토리·대화·변경·활동과 work inspector는 유지합니다. workspace의 `.agentic/policy.json`을 Codex 권한으로 전달하고 승인 버튼은 대기 중인 원래 요청에 응답합니다. 이전 엔진의 명령 replay, 시스템 프롬프트, 완료 심사 루프는 제거했습니다.
 
@@ -268,7 +268,7 @@ RAG는 기존 검색 서비스를 유지합니다. 매 요청에서 출처·제�
 
 Codex 상태는 앱의 `data/agentic/codex`에 저장하고 같은 thread의 후속 요청을 재개합니다. 기존 실행 기록은 계속 볼 수 있습니다. 새 완료 표시는 턴 종료를 의미하며 별도 테스트 성공 판정은 아닙니다. 검증 탭은 실제 명령의 종료 코드와 출력을 보여 줍니다.
 
-SSH workspace는 원격 Codex에서 실행하며 로컬 모델·MCP 연결은 기존 SSH 터널로 전달합니다. 원격에 동일 버전 Codex와 포트 전달 권한이 필요합니다. 이 전환의 첫 배포는 번들 실행 파일을 포함한 전체 설치본을 사용해야 합니다.
+SSH 작업공간에서도 앱에 포함된 Codex를 로컬에서 실행합니다. 파일 작업은 SFTP로, 승인된 셸 명령은 기존 SSH 연결로 처리합니다. 원격 호스트에는 Codex 설치나 포트 포워딩이 필요 없습니다.
 
 설정·Windows 초기 실행 환경·권한·SSH·검증 범위는 [Codex 실행 엔진 안내](docs/agentic-codex-runtime.md)를 참고하세요.
 
@@ -533,6 +533,6 @@ Chat의 **내 지식 사용**을 켜면 저장된 지식과 허용된 검색 도
 
 로컬 Agentic의 언어 버전·검사 범위·검색 부분 결과 처리 기준: [docs/agentic-local-verification.md](docs/agentic-local-verification.md).
 
-Agentic의 OSS 모델 연결은 [Codex 실행 엔진](docs/agentic-codex-runtime.md)을 따릅니다. 일반 Chat의 Qwen 설정과 Agentic 설정을 구분하세요.
+모델 연결과 지원하는 생성 옵션은 [Codex 실행 엔진](docs/agentic-codex-runtime.md)을 참고하세요.
 
 SSE의 본문·reasoning 텍스트는 모델 종류와 관계없이 기본적으로 수신한 delta를 그대로 이어 붙입니다. 누적된 전체 텍스트를 매번 보내는 서버에만 `upstream.modelOverrides[실제 모델 ID].streamTextMode`를 `"cumulative"`로 지정하세요. 기본값은 `"delta"`이며 이 설정은 클라이언트 조립에만 적용되어 서버 요청 본문에는 전송되지 않습니다. `function.arguments`는 두 모드 모두 delta로 조립합니다. 단일 답변은 완료 신호 뒤 usage 또는 `[DONE]`을 최대 250ms 기다립니다. 다중 답변과 미완성 이벤트·도구 인자는 별도 완료 검사를 유지합니다. 정상 EOF와 `[DONE]`에서도 미완성 도구 호출·이벤트를 검증하며, 명시적인 `finish_reason: "length"`는 도구 실행 없이 기존 잘림 복구로 처리합니다.

@@ -1585,6 +1585,7 @@ async function fetchUpstreamChatCompletion({
     : prepareUpstreamJsonBody(outboundBody, { maxBytes: budget.maxBytes });
   const completion = await getUpstreamLlmClient().request({
     url,
+    generation: { runtime: { baseUrl, token, apiPaths, model: outboundBody.model }, body: JSON.parse(prepared.json) },
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {})

@@ -883,10 +883,9 @@ function createUpstreamLlmClient(dependencies: any = {}) {
       }
       active = entry;
       entry.cleanupQueuedAbort();
-      Promise.resolve(execute(entry.options, {
-        fetchImpl: entry.options.fetchImpl || fetchImpl,
-        AgentCtor
-      }))
+      Promise.resolve().then(() => dependencies.executeRequest
+        ? dependencies.executeRequest(entry.options)
+        : execute(entry.options, { fetchImpl: entry.options.fetchImpl || fetchImpl, AgentCtor }))
         .then(entry.resolve, entry.reject)
         .finally(() => {
           active = null;
@@ -935,7 +934,11 @@ function createUpstreamLlmClient(dependencies: any = {}) {
   };
 }
 
-const upstreamLlmClient = createUpstreamLlmClient();
+let upstreamLlmClient = createUpstreamLlmClient();
+
+function installUpstreamLlmTransport(executeRequest) {
+  upstreamLlmClient = createUpstreamLlmClient({ executeRequest });
+}
 
 function getUpstreamLlmClient() {
   return upstreamLlmClient;
@@ -949,5 +952,6 @@ module.exports = {
   consumeUpstreamLlmResponseForTest,
   createAbortError,
   createUpstreamLlmClient,
+  installUpstreamLlmTransport,
   getUpstreamLlmClient
 };

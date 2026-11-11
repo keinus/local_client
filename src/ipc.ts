@@ -63,6 +63,7 @@ const { createAgenticSessionStore } = require('./agentic/sessionStore');
 const { createAgenticRunService } = require('./agentic/agenticRunService');
 const { listCodexApprovals, getCodexApproval, decideCodexApproval } = require('./agentic/codexApprovals');
 const { shutdownCodexRuns } = require('./agentic/codexRunService');
+const { shutdownCodexGeneration } = require('./codexGeneration');
 const { createDesktopRunCoordinator } = require('./agentic/desktopRunCoordinator');
 const {
   saveWorkspaceAgenticRun,
@@ -3604,6 +3605,7 @@ function registerIpc({
       await Promise.allSettled([
         desktopAgenticRuns.shutdown(abortReason),
         shutdownCodexRuns(),
+        shutdownCodexGeneration(),
         sshConnections.shutdown(),
         knowledgeImports.shutdown(),
         stopBackgroundSearchProjectionDrains(dataRoot, getAppliedConfig()),
