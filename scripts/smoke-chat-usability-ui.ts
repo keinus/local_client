@@ -23,14 +23,18 @@ async function main() {
     await h.seed(fixture);
     for (const theme of ['dark', 'light']) {
       await click(client, '[data-theme-choice="' + theme + '"]');
-      for (const [width, height] of [[1280,720],[1440,900],[1920,1080]]) {
+      for (const [width, height, expectedWidth] of [
+        [1280, 720, 736], [1440, 900, 736], [1920, 1080, 880], [2560, 1080, 1168], [3440, 1080, 1200]
+      ]) {
         await viewport(client, width, height);
         await client.evaluate("document.getElementById('chatMessages').scrollTop=0;true;");
         await waitFor(client,"document.getElementById('chatMessages').scrollTop<=1 && document.querySelector('.message.user').getBoundingClientRect().height<=80",5000);
         const result = await client.evaluate(snapshotExpression);
         measurements.push({ theme, width, height, ...result });
         assert(Math.abs(result.prose.x-result.prompt.x) <= 2, 'Reading/input axis mismatch: ' + JSON.stringify(result));
-        assert(Math.abs(result.composer.width - 736) <= 1 && result.prose.width <= 736 && !result.bodyOverflow, 'Reading/composer width or overflow');
+        assert(Math.abs(result.composer.width - expectedWidth) <= 1
+          && result.prose.width >= expectedWidth - 40 && result.prose.width <= expectedWidth && !result.bodyOverflow,
+        `Reading/composer width at ${width}px: ${result.prose.width}/${result.composer.width}, expected ${expectedWidth}px without overflow`);
         const typography = await client.evaluate(`({size:getComputedStyle(document.querySelector('.message.assistant .message-body > p')).fontSize,userHeight:document.querySelector('.message.user').getBoundingClientRect().height})`);
         assert(typography.size === '15px' && typography.userHeight <= 80, 'Typography/short question: ' + JSON.stringify(typography));
         await h.capture('reading-' + theme + '-' + width);
@@ -44,7 +48,7 @@ async function main() {
       assert(new Set(palette.map((row) => row.color)).size >= 3 && palette.every((row) => row.contrast >= 4.5), 'Code palette: ' + JSON.stringify(palette));
       measurements.push({ theme, palette });
     }
-    checks.push('Two themes × three desktop sizes: 15px body, 736px composer, aligned text, compact question, syntax contrast');
+    checks.push('Both themes: 15px body and aligned prose/composer scaling from 736px to 1200px, compact question, syntax contrast');
     await click(client, '[data-theme-choice="dark"]');
     await viewport(client,1440,900);
     await client.evaluate("Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.__copiedCode=text;}}});true;");

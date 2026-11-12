@@ -11,6 +11,12 @@
   --conversation-send-text: #fff;
 }
 
+@media (width > 1600px) {
+  :is(#view-workspace, #view-agentic) {
+    --conversation-width: min(calc(736px + (100vw - 1600px) * 0.45), 1200px);
+  }
+}
+
 :root[data-theme='dark'] :is(#view-workspace, #view-agentic) {
   --conversation-history: #1c1c1c;
   --conversation-input: #303030;

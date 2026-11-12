@@ -3375,7 +3375,7 @@ async function main() {
         const viewportChecks = [];
         const screenshotPaths = [];
         const screenshotDir = String(process.env.LOCAL_CLIENT_SMOKE_SCREENSHOT_DIR || '').trim();
-        for (const width of [1440, 760]) {
+        for (const width of [1440, 760, 390]) {
           await client.send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
           const visible = await client.evaluate(`(async () => {
             await new Promise((resolve) => setTimeout(resolve, 150));
@@ -3383,7 +3383,12 @@ async function main() {
             const scrollHost = document.getElementById('agenticMessages');
             scrollHost.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -240 }));
             const details = group.querySelector('details');
-            if (!details.open) details.querySelector('summary').click();
+            const summary = details.querySelector('summary');
+            if (details.open) summary.click();
+            const activityHeight = document.querySelector('[data-agentic-step-activity="4"]').getBoundingClientRect().height;
+            const collapsedErrorHeights = [...document.querySelectorAll('[data-agentic-error-group^="step:"]')]
+              .map((errorGroup) => errorGroup.getBoundingClientRect().height);
+            summary.click();
             for (let attempt = 0; attempt < 50 && !group.querySelector('.agentic-segment-code'); attempt += 1) {
               await new Promise((resolve) => setTimeout(resolve, 20));
             }
@@ -3393,11 +3398,16 @@ async function main() {
             await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
             const rect = group.getBoundingClientRect();
             return { title: document.title, url: location.href, bodyLength: document.body.innerText.length, width: innerWidth,
-              groupWidth: rect.width, groupHeight: rect.height, groupTop: rect.top,
+              groupWidth: rect.width, groupHeight: rect.height, groupTop: rect.top, activityHeight, collapsedErrorHeights,
               expanded: details.open, diagnosticCharacters: group.querySelector('.agentic-segment-code')?.textContent.length || 0,
               horizontalOverflow: Math.max(0, document.documentElement.scrollWidth - innerWidth) };
           })()`);
           assert(visible.title === '개인 기록' && visible.url.endsWith('/renderer/index.html'), `unexpected app page: ${JSON.stringify(visible)}`);
+          assert(
+            visible.activityHeight > 0 && visible.collapsedErrorHeights.length === 2
+              && visible.collapsedErrorHeights.every((height) => Math.abs(height - visible.activityHeight) <= 1),
+            `collapsed step errors should match Activity height at ${width}px: ${JSON.stringify(visible)}`
+          );
           assert(visible.bodyLength > 100 && visible.groupWidth > 150 && visible.groupHeight > 100 && visible.groupTop >= 0 && visible.expanded && visible.diagnosticCharacters > 1000, `diagnostics view must be visible and nonblank: ${JSON.stringify(visible)}`);
           assert(visible.horizontalOverflow <= 2, `diagnostics should fit the viewport: ${JSON.stringify(visible)}`);
           viewportChecks.push(visible);

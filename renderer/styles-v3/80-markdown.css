@@ -1179,5 +1179,5 @@
 /* Keep Agentic prose aligned with the composer at every desktop width. */
 #view-agentic .agentic-answer-viewer { --agentic-conversation-max-width: 1000px; }
 #view-agentic .agentic-messages > .message { padding-inline: 12px; }
-#view-agentic .agentic-segment-text .markdown-document { max-width: 960px; margin-inline: 0; }
+#view-agentic .agentic-segment-text .markdown-document { margin-inline: 0; }
 #view-agentic .agentic-live-output .markdown-body { font-size: var(--chat-prose-size, 16px); line-height: 1.72; }

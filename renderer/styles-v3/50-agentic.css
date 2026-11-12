@@ -2265,35 +2265,35 @@
   background: transparent;
 }
 
-#view-agentic [data-agentic-step-activity] {
+#view-agentic :is([data-agentic-step-activity], [data-agentic-error-group^='step:']) {
   padding: 0;
   border: 0;
   background: transparent;
 }
 
-#view-agentic [data-agentic-step-activity] > details {
+#view-agentic :is([data-agentic-step-activity], [data-agentic-error-group^='step:']) > details {
   display: block;
 }
 
-#view-agentic [data-agentic-step-activity] > details > summary {
+#view-agentic :is([data-agentic-step-activity], [data-agentic-error-group^='step:']) > details > summary {
   min-height: 32px;
   padding: 4px 9px;
   line-height: 22px;
 }
 
-#view-agentic [data-agentic-step-activity] > details > summary .agentic-segment-summary-row {
+#view-agentic :is([data-agentic-step-activity], [data-agentic-error-group^='step:']) > details > summary .agentic-segment-summary-row {
   display: inline-flex;
   vertical-align: middle;
 }
 
-#view-agentic [data-agentic-step-activity] > details > summary .agentic-segment-summary-copy {
+#view-agentic :is([data-agentic-step-activity], [data-agentic-error-group^='step:']) > details > summary .agentic-segment-summary-copy {
   display: flex;
   flex: 1;
   align-items: center;
   gap: 8px;
 }
 
-#view-agentic [data-agentic-step-activity] > details > summary :is(.agentic-segment-title, .pill) {
+#view-agentic :is([data-agentic-step-activity], [data-agentic-error-group^='step:']) > details > summary :is(.agentic-segment-title, .pill) {
   flex-shrink: 0;
 }
 
@@ -2467,7 +2467,6 @@
 #view-agentic .agentic-composer-panel {
   box-sizing: border-box;
   width: min(calc(100% - 36px), 1000px);
-  max-width: 1000px;
   margin: 10px auto 12px;
   border-radius: 9px;
   padding: 9px 10px;
