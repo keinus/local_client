@@ -13,8 +13,11 @@
 
 .side-nav {
   position: relative;
+  inset: auto;
   z-index: var(--v3-z-nav);
   display: flex;
+  width: auto;
+  height: auto;
   min-width: 0;
   min-height: 0;
   flex-direction: column;
@@ -27,6 +30,8 @@
   border-right: 1px solid var(--sidebar-border);
   border-radius: 0;
   box-shadow: none;
+  transform: none;
+  transition: none;
 }
 
 .brand-row {
@@ -352,4 +357,68 @@
   box-shadow: none;
   transform: none;
   transition: opacity var(--v3-motion-medium) var(--v3-ease);
+}
+
+@media (width > 760px) {
+  .side-nav {
+    padding: 9px 5px;
+  }
+
+  .side-nav .brand-row,
+  .nav-scrim {
+    display: none;
+  }
+
+  .side-nav :is(.menu, .nav-footer) {
+    gap: 5px;
+    margin-inline: 0;
+    border: 0;
+    padding: 0;
+  }
+
+  .side-nav :is(.menu-item, .nav-footer-item) {
+    display: grid;
+    width: 36px;
+    min-height: 36px;
+    grid-template-columns: 1fr;
+    place-items: center;
+    gap: 0;
+    border-radius: 9px;
+    padding: 0;
+    color: var(--v3-nav-muted);
+    background: transparent;
+  }
+
+  .side-nav :is(.menu-item[aria-current='page'], .menu-item:hover:not(:disabled), .nav-footer-item:hover:not(:disabled)) {
+    color: var(--v3-nav-text);
+    background: var(--v3-nav-soft);
+    box-shadow: none;
+  }
+
+  .side-nav .menu-item .menu-item-icon,
+  .side-nav .nav-footer-icon {
+    color: inherit;
+  }
+
+  .side-nav :is(.menu-item-copy, .nav-footer-item > span:last-child, .theme-control-label) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .side-nav .theme-control {
+    padding: 0;
+  }
+
+  .side-nav .theme-toggle-group {
+    grid-template-columns: 1fr;
+    padding: 0;
+  }
+
+  .side-nav .theme-toggle-group button {
+    min-height: 25px;
+    padding: 0;
+  }
 }

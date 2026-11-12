@@ -1,14 +1,5 @@
 /* Focused Agentic workspace: task inbox, run canvas, work inspector, and transcript. */
 #view-agentic {
-  --v3-bg: #151a22;
-  --v3-surface: #1c222c;
-  --v3-surface-soft: #202733;
-  --v3-surface-strong: #293241;
-  --v3-line: #303846;
-  --v3-line-strong: #455064;
-  --v3-text: #e6eaf0;
-  --v3-text-soft: #a6afbf;
-  --v3-text-faint: #96a0b0;
   --v3-accent: #9baafb;
   --v3-accent-strong: #b4bfff;
   --v3-accent-soft: #262f4a;
@@ -21,15 +12,6 @@
 }
 
 :root[data-theme='light'] #view-agentic {
-  --v3-bg: #ffffff;
-  --v3-surface: #f6f8fb;
-  --v3-surface-soft: #edf1f7;
-  --v3-surface-strong: #e3e8f1;
-  --v3-line: #dce2eb;
-  --v3-line-strong: #b6c0d0;
-  --v3-text: #202938;
-  --v3-text-soft: #526077;
-  --v3-text-faint: #5e6c80;
   --v3-accent: #4056bb;
   --v3-accent-strong: #354aab;
   --v3-accent-soft: #e9edff;

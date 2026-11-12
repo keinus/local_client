@@ -3584,12 +3584,6 @@ Shared tokens, primitives and Markdown remain in their shared modules. */
   --knowledge-text-muted: var(--v3-text-soft);
 }
 
-@media (min-width: 1081px) {
-  body[data-active-view='knowledge'] .app-shell {
-    grid-template-columns: var(--v3-nav-width) minmax(0, 1fr);
-  }
-}
-
 #view-knowledge .knowledge-shell-panel {
   position: relative;
   display: grid;

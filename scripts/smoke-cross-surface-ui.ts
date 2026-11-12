@@ -21,14 +21,14 @@ const VIEW_CASES = Object.freeze([
     root: '#view-workspace',
     surface: '.workspace-main-canvas',
     header: '.conversation-stage-head',
-    focus: '#chatPrompt',
+    focus: '#newConversationBtn',
     requiredGuardSelectors: ['.workspace-conversation-rail', '.workspace-message-stage', '.composer-shell']
   },
   {
     key: 'agentic',
     root: '#view-agentic',
     surface: '.agentic-run-canvas',
-    header: '.agentic-run-header',
+    header: '.agentic-workbench-header',
     focus: '[data-agentic-task-inbox-toggle]',
     requiredGuardSelectors: ['.agentic-run-canvas', '.agentic-work-inspector']
   },
@@ -68,26 +68,34 @@ const VIEWPORTS = Object.freeze([
 
 const THEMES = Object.freeze({
   dark: {
-    rootBackground: 'rgb(17, 20, 22)',
-    rootColor: 'rgb(237, 240, 242)',
+    rootBackground: 'rgb(24, 24, 24)',
+    rootColor: 'rgb(243, 243, 243)',
+    navBackground: 'rgb(32, 32, 32)',
     accent: '#5d83d6',
     accentStrong: '#82a3ea',
-    surfaces: ['rgb(17, 20, 22)', 'rgb(23, 27, 30)', 'rgb(28, 33, 37)'],
-    border: 'rgb(43, 50, 56)',
+    agenticAccent: '#9baafb',
+    agenticAccentStrong: '#b4bfff',
+    agenticFocus: 'rgb(180, 191, 255)',
+    surfaces: ['rgb(24, 24, 24)', 'rgb(36, 36, 36)', 'rgb(41, 41, 41)'],
+    border: 'rgb(52, 52, 52)',
     focus: 'rgb(130, 163, 234)',
-    knowledgeFocus: 'rgb(93, 131, 214)',
-    tableHeader: 'rgb(28, 33, 37)',
-    tableBody: ['rgb(23, 27, 30)', 'rgba(0, 0, 0, 0)']
+    primaryFocus: 'rgb(93, 131, 214)',
+    tableHeader: 'rgb(41, 41, 41)',
+    tableBody: ['rgb(36, 36, 36)', 'rgba(0, 0, 0, 0)']
   },
   light: {
     rootBackground: 'rgb(247, 248, 249)',
     rootColor: 'rgb(23, 26, 29)',
+    navBackground: 'rgb(240, 240, 240)',
     accent: '#315dcc',
     accentStrong: '#2449a7',
+    agenticAccent: '#4056bb',
+    agenticAccentStrong: '#354aab',
+    agenticFocus: 'rgb(53, 74, 171)',
     surfaces: ['rgb(247, 248, 249)', 'rgb(255, 255, 255)', 'rgb(241, 243, 245)'],
     border: 'rgb(222, 227, 231)',
     focus: 'rgb(36, 73, 167)',
-    knowledgeFocus: 'rgb(49, 93, 204)',
+    primaryFocus: 'rgb(49, 93, 204)',
     tableHeader: 'rgb(241, 243, 245)',
     tableBody: ['rgb(255, 255, 255)', 'rgba(0, 0, 0, 0)']
   }
@@ -278,12 +286,8 @@ async function prepareKnowledgeEvidence(client, fixture, viewport) {
       });
       document.querySelector('[data-view="knowledge"]')?.click();
       await waitFor('active', () => document.body.dataset.activeView === 'knowledge');
-      document.querySelector('[data-knowledge-tab="wiki"]')?.click();
-      const search = await waitFor('search', () => document.getElementById('wikiDocSearch'));
-      search.value = fixture.title;
-      search.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: fixture.title }));
-      const row = await waitFor('fixture_row', () => [...document.querySelectorAll('[data-wiki-catalog-open], [data-wiki-search-result], [data-wiki-select-doc]')]
-        .find((element) => String(element.dataset.wikiCatalogOpen || element.dataset.wikiSearchResult || element.dataset.wikiSelectDoc || '') === fixture.path));
+      (await waitFor('catalog_navigation', () => document.querySelector('[data-knowledge-nav="all"]'))).click();
+      const row = await waitFor('fixture_row', () => document.querySelector('[data-wiki-catalog-open="' + CSS.escape(fixture.path) + '"]'));
       row.click();
       await waitForStableElement('rendered_fixture', () => {
         const candidate = document.querySelector('[data-wiki-markdown-doc="' + CSS.escape(fixture.path) + '"]');
@@ -506,6 +510,7 @@ function snapshotExpression(viewCase) {
         visibleViewIds: [...document.querySelectorAll('.main-panel > .view:not(.hidden)')].map((element) => element.id),
         rootBackground: rootStyle.backgroundColor,
         rootColor: rootStyle.color,
+        navBackground: getComputedStyle(document.getElementById('sideNav')).backgroundColor,
         surfaceBackground: surfaceStyle.backgroundColor,
         headerBackground: headerStyle.backgroundColor,
         headerBorder: headerStyle.borderBottomColor,
@@ -523,6 +528,7 @@ function snapshotExpression(viewCase) {
         documentOverflowX: Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth),
         rootOverflowX: Math.max(0, root.scrollWidth - root.clientWidth),
         sideNavScrollTop: Math.round(document.querySelector('.side-nav')?.scrollTop || 0),
+        sideNavRect: rectSnapshot('#sideNav'),
         brandRect: rectSnapshot('.brand-row'),
         menuRect: rectSnapshot('#menu'),
         navFooterRect: rectSnapshot('.nav-footer'),
@@ -587,26 +593,33 @@ function assertSnapshot(snapshot, viewport, viewCase, themeName) {
   assert(snapshot.theme === themeName, `${viewCase.key} theme changed: ${snapshot.theme}`);
   assert(snapshot.rootBackground === theme.rootBackground, `${viewCase.key} canvas color changed: ${snapshot.rootBackground}`);
   assert(snapshot.rootColor === theme.rootColor, `${viewCase.key} text color changed: ${snapshot.rootColor}`);
-  assert(snapshot.accentToken === theme.accent, `${viewCase.key} accent token changed: ${snapshot.accentToken}`);
-  assert(snapshot.accentStrongToken === theme.accentStrong, `${viewCase.key} strong accent changed: ${snapshot.accentStrongToken}`);
+  assert(snapshot.navBackground === theme.navBackground, `${viewCase.key} global navigation color changed: ${snapshot.navBackground}`);
+  const agentic = viewCase.key === 'agentic';
+  assert(snapshot.accentToken === (agentic ? theme.agenticAccent : theme.accent), `${viewCase.key} accent token changed: ${snapshot.accentToken}`);
+  assert(snapshot.accentStrongToken === (agentic ? theme.agenticAccentStrong : theme.accentStrong), `${viewCase.key} strong accent changed: ${snapshot.accentStrongToken}`);
   assert(
     theme.surfaces.includes(snapshot.surfaceBackground),
     `${viewCase.key} left the approved ${themeName} surface set: ${snapshot.surfaceBackground}`
   );
   assert(snapshot.headerBorder === theme.border, `${viewCase.key} header divider changed: ${snapshot.headerBorder}`);
-  if (viewport.width <= 1080) {
+  if (viewport.width <= 760) {
     assert(
       theme.surfaces.includes(snapshot.mainControlsBackground),
       `${viewCase.key} mobile shell header left the approved surface at ${viewport.width}px: ${snapshot.mainControlsBackground}`
     );
     assert(snapshot.mainControlsHeight === 54, `${viewCase.key} mobile shell header height changed: ${snapshot.mainControlsHeight}`);
+    assert(snapshot.rootRect.left === 0, `${viewCase.key} mobile navigation took up workspace width`);
+  } else {
+    assert(snapshot.mainControlsHeight === 0, `${viewCase.key} displayed the mobile shell header on desktop`);
+    assert(snapshot.sideNavRect.left === 0 && snapshot.sideNavRect.width === 48 && snapshot.rootRect.left === 48,
+      `${viewCase.key} desktop navigation drifted at ${viewport.width}px: ${JSON.stringify(snapshot.sideNavRect)}`);
   }
   assert(snapshot.focused === true, `${viewCase.key} focus target did not receive focus`);
   assert(
     snapshot.focusOutlineWidth === '2px' && snapshot.focusOutlineStyle === 'solid',
     `${viewCase.key} focus ring changed: ${snapshot.focusOutlineWidth} ${snapshot.focusOutlineStyle}`
   );
-  const expectedFocus = viewCase.key === 'knowledge' ? theme.knowledgeFocus : theme.focus;
+  const expectedFocus = agentic ? theme.agenticFocus : viewCase.key === 'workspace' ? theme.focus : theme.primaryFocus;
   assert(snapshot.focusOutlineColor === expectedFocus, `${viewCase.key} focus color changed: ${snapshot.focusOutlineColor}`);
   for (const guard of snapshot.guardCounts || []) {
     assert(guard.count > 0, `${viewCase.key} required guard matched zero elements at ${viewport.width}px: ${guard.selector}`);
@@ -618,12 +631,9 @@ function assertSnapshot(snapshot, viewport, viewCase, themeName) {
   assert(snapshot.surfaceRect.width > 0 && snapshot.surfaceRect.height > 0, `${viewCase.key} surface collapsed at ${viewport.width}px`);
   assert(snapshot.rootRect.left >= 0, `${viewCase.key} root escaped left at ${viewport.width}px`);
   assert(snapshot.rootRect.right <= viewport.width + 1, `${viewCase.key} root escaped right at ${viewport.width}px`);
-  if (viewport.width > 1080) {
+  if (viewport.width > 760) {
     assert(snapshot.sideNavScrollTop === 0, `${viewCase.key} desktop navigation scrolled: ${snapshot.sideNavScrollTop}`);
-    assert(
-      snapshot.brandRect.height > 0 && snapshot.brandRect.top >= 0 && snapshot.brandRect.bottom <= viewport.height,
-      `${viewCase.key} desktop brand escaped the navigation: ${JSON.stringify(snapshot.brandRect)}`
-    );
+    assert(snapshot.brandRect.height === 0, `${viewCase.key} desktop rail showed the drawer branding`);
     assert(
       snapshot.navFooterRect.height > 0 && snapshot.navFooterRect.top >= 0 && snapshot.navFooterRect.bottom <= viewport.height,
       `${viewCase.key} desktop navigation footer escaped: ${JSON.stringify(snapshot.navFooterRect)}`
@@ -811,23 +821,23 @@ async function runCrossSurface(port) {
           const documentInfo = await exerciseKnowledgeSurface(
             client,
             '.knowledge-utility-rail',
-            '[data-knowledge-context-tab="sources"]'
+            '[data-knowledge-context-tab="related"]'
           );
           assertKnowledgeEvidence(documentInfo, 'Knowledge reader context rail', themeName);
           if (captureDir) {
             captures.push(await captureViewport(client, captureDir, viewCase, viewport, `${themeName}-knowledge-document-info`));
           }
-          const addDataWorkspace = await exerciseKnowledgeSurface(
+          const wikiComposer = await exerciseKnowledgeSurface(
             client,
-            '.knowledge-add-data-workspace',
+            '.wiki-composer-dialog[open]',
             '[data-knowledge-add-data]'
           );
-          assertKnowledgeEvidence(addDataWorkspace, 'Knowledge data-add workspace', themeName);
+          assertKnowledgeEvidence(wikiComposer, 'Wiki composer', themeName);
           if (captureDir) {
-            captures.push(await captureViewport(client, captureDir, viewCase, viewport, `${themeName}-knowledge-add-data`));
+            captures.push(await captureViewport(client, captureDir, viewCase, viewport, `${themeName}-wiki-composer`));
           }
-          await closeKnowledgeSurface(client, '.knowledge-add-data-workspace', '[data-knowledge-close-add-data]');
-          snapshot.knowledgeSurfaces = { documentInfo, addDataWorkspace };
+          await closeKnowledgeSurface(client, '.wiki-composer-dialog[open]', '[data-rich-action="close"]');
+          snapshot.knowledgeSurfaces = { documentInfo, wikiComposer };
         }
         }
       }

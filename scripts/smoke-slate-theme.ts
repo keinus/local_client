@@ -76,17 +76,18 @@ function checkSharedTheme() {
   const html = read('renderer/index.html');
   const tokens = read('renderer/styles-v3/00-tokens.css');
   const shell = read('renderer/styles-v3/30-shell.css');
+  const conversations = read('renderer/styles-v3/95-conversations.css');
   const theme = read('renderer/features/shell/theme.ts');
   const expectedTokens = {
-    '--background': '#111416',
-    '--foreground': '#edf0f2',
-    '--card': '#171b1e',
+    '--background': '#181818',
+    '--foreground': '#f3f3f3',
+    '--card': '#242424',
     '--primary': '#5d83d6',
     '--primary-foreground': '#f8faff',
-    '--border': '#2b3238',
-    '--input': '#3a434b',
-    '--sidebar': '#0c0f11',
-    '--sidebar-foreground': '#edf0f2',
+    '--border': '#343434',
+    '--input': '#424242',
+    '--sidebar': '#202020',
+    '--sidebar-foreground': 'var(--foreground)',
     '--v3-bg': 'var(--background)',
     '--v3-surface': 'var(--card)',
     '--v3-nav': 'var(--sidebar)',
@@ -101,7 +102,9 @@ function checkSharedTheme() {
   assertIncludes(tokens, " :root[data-theme='light']".trim(), 'light theme override missing');
   assertIncludes(tokens, '--v3-accent-soft: rgba(var(--accent-soft-rgb), 0.16);', 'selected tint changed');
   assertIncludes(tokens, '--v3-success: var(--success);', 'success semantic token changed');
-  assertIncludes(tokens, '--v3-nav-width: 224px;', 'desktop sidebar width changed');
+  assertIncludes(tokens, '--v3-nav-width: 48px;', 'desktop sidebar width changed');
+  assertRuleUsesToken(shell, '.app-shell', 'grid-template-columns', ['var(--v3-nav-width) minmax(0, 1fr)'], 'shared sidebar width');
+  assert(!conversations.includes('data-active-view'), 'shared shell and palette must not be scoped to conversation views');
   assertIncludes(html, '<html lang="ko" data-theme="dark">', 'dark theme must be the initial document theme');
   assertIncludes(html, '<meta name="color-scheme" content="dark light" />', 'Chromium dual color scheme missing');
   assertIncludes(html, '<p class="brand-title">개인 기록</p>', 'Korean product name missing');

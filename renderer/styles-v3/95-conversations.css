@@ -1,100 +1,25 @@
-/* Shared desktop conversation layout. The navigation of Knowledge and Admin
-   keeps its full labels when either of those workspaces is active. */
-body:is([data-active-view='workspace'], [data-active-view='agentic']) {
+/* Layout and input colors for Chat and Agentic. */
+:is(#view-workspace, #view-agentic) {
   --conversation-width: 736px;
   --conversation-inset: 24px;
   --conversation-history-width: 244px;
   --conversation-review-width: 300px;
   --conversation-history: #f7f7f7;
-  --conversation-rail: #f0f0f0;
   --conversation-input: #f3f3f3;
-  --conversation-selected: #e8e8e8;
+  --conversation-selected: var(--v3-nav-soft);
   --conversation-send: #242424;
   --conversation-send-text: #fff;
 }
 
-:root:not([data-theme='light']) :is(body[data-active-view='workspace'], body[data-active-view='agentic'], #view-agentic) {
-  --v3-bg: #181818;
-  --v3-surface: #242424;
-  --v3-surface-soft: #292929;
-  --v3-surface-strong: #2e2e2e;
-  --v3-line: #343434;
-  --v3-line-strong: #424242;
-  --v3-text: #f3f3f3;
-  --v3-text-soft: #a8a8a8;
+:root[data-theme='dark'] :is(#view-workspace, #view-agentic) {
   --conversation-history: #1c1c1c;
-  --conversation-rail: #202020;
   --conversation-input: #303030;
-  --conversation-selected: #2e2e2e;
   --conversation-send: #f4f4f4;
   --conversation-send-text: #1b1b1b;
 }
 
 @media (max-width: 1299px) {
-  body:is([data-active-view='workspace'], [data-active-view='agentic']) { --conversation-history-width: 220px; }
-}
-
-@media (min-width: 761px) {
-  body:is([data-active-view='workspace'], [data-active-view='agentic']) .app-shell {
-    display: grid;
-    grid-template-columns: 48px minmax(0, 1fr);
-  }
-
-  body:is([data-active-view='workspace'], [data-active-view='agentic']) .side-nav {
-    position: relative;
-    inset: auto;
-    width: auto;
-    height: auto;
-    padding: 9px 5px;
-    transform: none;
-    transition: none;
-    border-color: var(--v3-line);
-    background: var(--conversation-rail);
-  }
-
-  body:is([data-active-view='workspace'], [data-active-view='agentic']) :is(.side-nav .brand-row, .main-controls, .nav-scrim) { display: none; }
-  body:is([data-active-view='workspace'], [data-active-view='agentic']) .main-panel { grid-template-rows: minmax(0, 1fr); }
-  body:is([data-active-view='workspace'], [data-active-view='agentic']) .main-panel > .view { grid-row: 1; }
-  body:is([data-active-view='workspace'], [data-active-view='agentic']) .side-nav :is(.menu, .nav-footer) { margin-inline: 0; padding: 0; gap: 5px; border: 0; }
-  body:is([data-active-view='workspace'], [data-active-view='agentic']) .side-nav :is(.menu-item, .nav-footer-item) {
-    display: grid;
-    width: 36px;
-    height: 36px;
-    min-height: 36px;
-    grid-template-columns: 1fr;
-    place-items: center;
-    gap: 0;
-    padding: 0;
-    border-radius: 9px;
-    color: var(--v3-text-soft);
-    background: transparent;
-  }
-
-  body:is([data-active-view='workspace'], [data-active-view='agentic']) .side-nav :is(.menu-item.active, .menu-item:hover, .nav-footer-item:hover) {
-    color: var(--v3-text);
-    background: var(--conversation-selected);
-    box-shadow: none;
-  }
-
-  body:is([data-active-view='workspace'], [data-active-view='agentic']) .side-nav :is(.menu-item-icon, .nav-footer-icon) { color: inherit; }
-  body:is([data-active-view='workspace'], [data-active-view='agentic']) .side-nav :is(.menu-item-copy, .nav-footer-item > span:last-child, .theme-control-label) {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
-
-  body:is([data-active-view='workspace'], [data-active-view='agentic']) .side-nav .theme-control { padding: 0; margin: 0; }
-  body:is([data-active-view='workspace'], [data-active-view='agentic']) .side-nav .theme-toggle-group {
-    display: grid;
-    grid-template-columns: 1fr;
-    width: 100%;
-    padding: 0;
-    background: transparent;
-  }
-
-  body:is([data-active-view='workspace'], [data-active-view='agentic']) .side-nav .theme-toggle-group button { min-height: 25px; padding: 0; font-size: 11px; }
+  :is(#view-workspace, #view-agentic) { --conversation-history-width: 220px; }
 }
 
 /* Chat */
@@ -476,7 +401,7 @@ body:is([data-active-view='workspace'], [data-active-view='agentic']) {
 }
 
 @media (max-width: 760px) {
-  body:is([data-active-view='workspace'], [data-active-view='agentic']) { --conversation-inset: 14px; }
+  :is(#view-workspace, #view-agentic) { --conversation-inset: 14px; }
   #view-workspace .workspace-focused-shell.workspace-focus-canvas .conversation-stage-head { flex-wrap: wrap; }
   #view-workspace .workspace-focus-canvas .conversation-title-block { flex: 1 1 120px; order: 0; }
   #view-workspace .workspace-focus-canvas .conversation-head-actions { flex-wrap: wrap; margin-left: 0; }
