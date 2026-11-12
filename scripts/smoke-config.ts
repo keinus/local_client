@@ -92,6 +92,9 @@ function expectFailure(fn, expectedText) {
 function main() {
   const defaults = defaultConfig();
   assert(defaults.agentic.apiMode === 'responses', 'Codex Agentic uses Responses');
+  assert(defaults.agentic.approvals.executionMode === 'always', 'Agentic must execute automatically by default');
+  assert(require('../src/agentic/agenticConfig').normalizeAgenticSettings({ approvals: { mode: 'manual' } }).approvals.executionMode === 'always',
+    'Older saved settings without a Codex execution approval choice must use the new default');
   assert(require('../src/agentic/agenticConfig').normalizeAgenticSettings({ apiMode: 'chat_completions' }).apiMode === 'responses', 'Migrate the previous Agentic transport setting');
   assert(defaults.apiPaths.upstreamResponsesPath === '/v1/responses', 'Responses path must have a default');
   assert(defaults.agentic.rag.enabled === true, 'Agentic RAG must default to enabled for existing configs');
@@ -99,9 +102,11 @@ function main() {
   const ragConfig = defaultConfig();
   ragConfig.agentic.rag.enabled = false;
   ragConfig.agentic.apiMode = 'responses';
+  ragConfig.agentic.approvals.executionMode = 'manual';
   saveRuntimeConfig(ragRoot, ragConfig);
   assert(loadRuntimeConfig(ragRoot).agentic.apiMode === 'responses', 'Agentic API mode must persist');
   const savedRag = loadRuntimeConfig(ragRoot);
+  assert(savedRag.agentic.approvals.executionMode === 'manual', 'Execution-only approval must survive save/load');
   assert(savedRag.agentic.rag.enabled === false, 'Agentic RAG off must survive save/load');
   assert(savedRag.rag.enabledDefault === defaults.rag.enabledDefault, 'Agentic setting must preserve Chat RAG');
   assert(mergeHotReloadableConfig(defaults, savedRag).agentic.rag.enabled === false, 'Agentic RAG must hot reload');

@@ -58,6 +58,7 @@ const ADMIN_SETTING_FIELDS = Object.freeze([
   field('adminAgenticApiMode', 'agent-runtime', 'Agentic API', ['Codex', 'Responses', '모델', '호출']),
   field('adminUpstreamResponsesPath', 'agent-runtime', 'Responses 경로', ['API', '모델', '호출']),
   field('adminAgenticRagEnabled', 'agent-runtime', '지식 검색(RAG) 사용', ['Agentic', 'Wiki', '검색', '근거', '도구']),
+  field('adminAgenticExecutionApproval', 'agent-runtime', '승인 방식', ['항상 승인', '사용자 승인', '명령 실행']),
   field('adminAgenticApprovalTimeoutMs', 'agent-runtime', 'Approval timeout', ['승인', '제한시간']),
   field('adminLogLevel', 'records', '로그 상세 수준', ['log']),
   field('adminLogRotateMaxBytes', 'records', '로그 파일 최대 크기', ['log', 'rotation']),

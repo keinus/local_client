@@ -3,7 +3,7 @@
 > 이 파일은 `npm run docs:sync`로 생성합니다. 설명 문서는 수정하되 이 표는 직접 편집하지 않습니다.
 
 - 패키지: `personal-archive-desktop`
-- 버전: `0.7.19`
+- 버전: `0.7.20`
 - 앱 ID: `com.personalarchive.desktop`
 - 패키징 제품명: `PrivateArchive`
 
@@ -69,6 +69,7 @@ Agentic은 Codex app-server를 사용합니다. 아래의 기존 agentic.runtime
 | `agentic.toolOutput.maxLineLength` | `4000` |
 | `agentic.toolOutput.persistOverBytes` | `60000` |
 | `agentic.approvals.mode` | `"manual"` |
+| `agentic.approvals.executionMode` | `"always"` |
 | `agentic.approvals.alwaysAllow` | `false` |
 | `agentic.approvals.timeoutMs` | `300000` |
 | `agentic.approvals.cronMode` | `"deny"` |

@@ -57,26 +57,31 @@ async function main() {
     }
   });
   try {
-    const result = await createCodexRunService().execute({
-      dataRoot, threadId: 'ssh-thread', runId: 'ssh-run',
-      runtime: { model: 'oss-test', baseUrl: provider.baseUrl },
-      workspaceContext: { kind: 'ssh', workspaceId: 'ssh-project', workspaceRoot: '/srv/project', backend,
-        policy: { writeMode: 'ask', executeMode: 'allow' } },
-      messages: [{ role: 'user', content: 'Read and update the remote project.' }],
-      signal: AbortSignal.timeout(30000),
-      onEvent: (event) => {
-        const approval = event.output?.approval;
-        if (!approval) return;
-        if (approval.operation === 'write') assert.deepEqual(calls, ['read']);
-        if (approval.operation === 'execute') assert.deepEqual(calls, ['read', 'write']);
-        calls.push('approved-' + approval.operation);
-        decideCodexApproval(dataRoot, approval.id, true);
-        calls.pop();
-      }
-    });
-    assert.equal(result.finalText, 'Remote work completed.');
-    assert.deepEqual(calls, ['read', 'write', 'exec']);
-    console.log('PASS: local Codex runs remote tools through SSH without a remote process or port forward');
+    const service = createCodexRunService();
+    for (const executionMode of [undefined, 'manual']) {
+      calls.length = 0;
+      const approvals = [];
+      const result = await service.execute({
+        dataRoot, threadId: `ssh-${executionMode}`, runId: `ssh-${executionMode}`,
+        runtime: { model: 'oss-test', baseUrl: provider.baseUrl },
+        workspaceContext: { kind: 'ssh', workspaceId: 'ssh-project', workspaceRoot: '/srv/project', backend,
+          policy: { writeMode: 'ask', executeMode: 'ask' } },
+        agenticConfig: { approvals: { executionMode } },
+        messages: [{ role: 'user', content: 'Read and update the remote project.' }],
+        signal: AbortSignal.timeout(30000),
+        onEvent: (event) => {
+          const approval = event.output?.approval;
+          if (!approval) return;
+          approvals.push(approval.operation);
+          assert.deepEqual(calls, ['read', 'write']);
+          decideCodexApproval(dataRoot, approval.id, true);
+        }
+      });
+      assert.equal(result.finalText, 'Remote work completed.');
+      assert.deepEqual(calls, ['read', 'write', 'exec']);
+      assert.deepEqual(approvals, executionMode === 'manual' ? ['execute'] : []);
+    }
+    console.log('PASS: local Codex runs remote tools through SSH with automatic or execution-only approval');
   } finally {
     await provider.close();
     await fs.promises.rm(dataRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

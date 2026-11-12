@@ -4,12 +4,13 @@ function createAdminAgentRuntimePage({ state }) {
   function adminAgenticRuntimeHtml() {
     const cfg = state.configSnapshot?.saved?.agentic || state.configSnapshot?.applied?.agentic || {};
     const codex = state.adminAgenticToolDiagnostics?.codex || {};
+    const manualApproval = cfg.approvals?.executionMode === 'manual';
     return `
       <section class="admin-page-panel" data-admin-page-panel="agent-runtime" aria-labelledby="admin-agent-runtime-page-title">
         <div class="admin-page-layout"><div class="admin-page-main">
           <header class="admin-page-heading">
             <p class="eyebrow">CONFIGURATION</p><h1 id="admin-agent-runtime-page-title">에이전트 실행</h1>
-            <p>Codex 실행 상태, 모델 연결, 지식 검색과 승인 대기시간을 관리합니다.</p>
+            <p>Codex 실행 상태, 모델 연결, 지식 검색과 실행 승인을 관리합니다.</p>
           </header>
           <section class="admin-settings-section admin-agentic-tools-panel">
             <div class="admin-section-heading"><div><p class="eyebrow">CODEX</p><h2>실행 엔진</h2></div><button type="button" class="secondary" data-admin-agentic-tool-action="refresh">상태 새로고침</button></div>
@@ -42,8 +43,15 @@ function createAdminAgentRuntimePage({ state }) {
           <section class="admin-settings-section">
             <div class="admin-section-heading"><div><p class="eyebrow">APPROVALS</p><h2>실행 승인</h2></div></div>
             <div class="admin-settings-list">
+              <label class="admin-setting-row" data-admin-setting-id="adminAgenticExecutionApproval">
+                <span class="admin-setting-label"><strong>승인 방식</strong><small>허용된 파일 변경은 자동으로 적용합니다. 사용자 승인을 선택하면 명령 실행 전에 확인합니다.</small></span>
+                <span class="admin-setting-control"><select id="adminAgenticExecutionApproval">
+                  <option value="always"${manualApproval ? '' : ' selected'}>항상 승인</option>
+                  <option value="manual"${manualApproval ? ' selected' : ''}>사용자 승인</option>
+                </select></span>
+              </label>
               <label class="admin-setting-row" data-admin-setting-id="adminAgenticApprovalTimeoutMs">
-                <span class="admin-setting-label"><strong>승인 대기시간</strong><small>Codex가 요청한 승인을 기다리는 시간입니다. 시간이 지나면 해당 요청을 거절합니다.</small></span>
+                <span class="admin-setting-label"><strong>승인 대기시간</strong><small>사용자 승인 모드에서 명령 실행 승인을 기다리는 시간입니다. 시간이 지나면 해당 요청을 거절합니다.</small></span>
                 <span class="admin-setting-control admin-unit-input"><input id="adminAgenticApprovalTimeoutMs" type="number" min="1000" value="${escAttr(cfg.approvals?.timeoutMs || 300000)}" /><span class="admin-unit-pill">ms</span></span>
               </label>
             </div>

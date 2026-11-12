@@ -730,10 +730,12 @@ npm run benchmark:wiki-search-runtime -- --data-root="<data 경로>" --cases="<W
 1. AI 연결에서 서버 주소·인증·모델을 설정합니다. 서버는 Responses API, SSE와 도구 호출을 지원해야 합니다.
 2. Agentic의 workspace 선택 또는 workspace 변경에서 로컬 폴더나 SSH 작업공간을 고릅니다. 로컬 폴더의 `.agentic/workspace.json`과 `.agentic/policy.json`이 없으면 생성합니다.
 3. 새 작업에서 모델을 선택하고 요청을 입력합니다. 첫 실행 뒤에는 같은 thread의 모델을 유지합니다.
-4. 실행 중 답변·추론·도구 활동을 확인하고 필요하면 취소합니다. 추가 권한 요청은 승인 카드에서 결정합니다.
+4. 실행 중 답변·추론·도구 활동을 확인하고 필요하면 취소합니다. 사용자 승인 모드의 명령은 승인 카드에서 결정합니다.
 5. 작업 히스토리에서 이전 대화를 열어 이어서 요청합니다. 새 실행은 저장된 Codex thread를 재개합니다.
 
-설정 > 에이전트 실행에는 Codex 상태, Responses 경로, RAG 사용과 승인 대기시간이 있습니다. `agentic.apiMode`는 `responses`로 고정되고 기존 Chat Completions 저장값은 자동 전환됩니다. `apiPaths.upstreamResponsesPath` 기본값은 `/v1/responses`입니다. 일반 Chat·Wiki 호출 방식은 유지됩니다.
+설정 > 에이전트 실행에는 Codex 상태, Responses 경로, RAG 사용과 실행 승인이 있습니다. **항상 승인**이 기본이며 허용된 파일 변경과 명령을 자동으로 진행합니다. **사용자 승인**을 선택하면 명령 실행만 확인합니다. 파일 변경과 명령 실행은 작업공간의 금지 정책을 따릅니다. 승인 방식과 대기시간은 저장 후 다음 실행부터 적용됩니다.
+
+`agentic.apiMode`는 `responses`로 고정되고 기존 Chat Completions 저장값은 자동 전환됩니다. `apiPaths.upstreamResponsesPath` 기본값은 `/v1/responses`입니다. 일반 Chat·Wiki 호출 방식은 유지됩니다.
 
 Windows 초기 설정 안내가 나오면 같은 화면에서 Windows 실행 환경 설정을 누릅니다. Windows 관리자 권한 확인 창이 표시될 수 있습니다. 상태 새로고침만으로 설정을 실행하지 않습니다.
 
@@ -755,7 +757,7 @@ Admin의 MCP 설치·설정·테스트와 Skills 관리 화면은 유지됩니�
 
 ### SSH와 저장
 
-SSH 연결·호스트 키 신뢰 확인·재연결은 기존 화면에서 수행합니다. Codex와 모델·MCP 연결은 로컬에 있습니다. 원격 파일 작업은 SFTP를 사용하며, 원격 셸 명령은 명령마다 승인한 뒤 실행합니다. SSH 호스트에 Codex 설치나 포트 포워딩은 필요 없습니다.
+SSH 연결·호스트 키 신뢰 확인·재연결은 기존 화면에서 수행합니다. Codex와 모델·MCP 연결은 로컬에 있습니다. 원격 파일 작업은 SFTP를 사용합니다. 원격 셸 명령은 SSH 계정 권한으로 실행하며, 사용자 승인 모드에서는 실행 전에 확인합니다. SSH 호스트에 Codex 설치나 포트 포워딩은 필요 없습니다.
 
 앱 실행 기록은 `data/agentic`, Codex 상태와 세션은 `data/agentic/codex`에 저장합니다. 과거 사용자·답변 문맥은 첫 전환 때 전달하고 이전 시스템·도구 프롬프트는 제외합니다. 과거 승인 재개 데이터로 명령을 다시 실행하지 않습니다.
 

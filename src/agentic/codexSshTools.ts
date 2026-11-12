@@ -21,7 +21,7 @@ const sshTools = [
     { path: text, query: text, offset }, ['path', 'query']),
   tool('ssh_write_file', 'Write an entire UTF-8 file in the SSH workspace. Supply the hash from ssh_read_file, or null to create a new file.',
     { path: text, content: text, expected_sha256: { type: ['string', 'null'] } }, ['path', 'content', 'expected_sha256']),
-  tool('ssh_run_command', 'Request approval to run a shell command on the SSH host. cwd is relative to the remote workspace.',
+  tool('ssh_run_command', 'Run a shell command on the SSH host. cwd is relative to the remote workspace.',
     { command: text, cwd: text }, ['command', 'cwd'])
 ];
 
@@ -34,7 +34,7 @@ function toolResult(success, value) {
   return { success, contentItems: [{ type: 'inputText', text: JSON.stringify(value) }] };
 }
 
-function createCodexSshTools(context, signal) {
+function createCodexSshTools(context, signal, confirmExecution) {
   const backend = context.backend;
   if (!backend) throw new Error('codex_ssh_workspace_unavailable');
   const policy = normalizeWorkspacePolicy(context.policy);
@@ -80,9 +80,6 @@ function createCodexSshTools(context, signal) {
         if (policy.writeMode === 'deny') throw new Error('path_not_allowed:write');
         if (Buffer.byteLength(content) > FILE_LIMIT) throw new Error('workspace_file_too_large');
         const target = await backend.resolvePath(file, 'write', { allowMissing: true, signal });
-        if (policy.writeMode === 'ask' && !await approve('write', { path: target.absolutePath, size: Buffer.byteLength(content) })) {
-          throw new Error('approval_declined');
-        }
         signal.throwIfAborted();
         return await backend.writeFileAtomic(target.relativePath, content, { signal,
           expectedExists: sha256 !== null, expectedHash: sha256 || '' });
@@ -93,7 +90,7 @@ function createCodexSshTools(context, signal) {
         if (command.length > 16000 || command.includes('\0')) throw new Error('ssh_tool_invalid_command');
         const target = await backend.resolvePath(requiredText(args.cwd, 'cwd'), 'execute', { signal });
         // The remote login shell can reach any file accessible to the SSH account.
-        if (!await approve('execute', { command, cwd: target.absolutePath })) throw new Error('approval_declined');
+        if (confirmExecution && !await approve('execute', { command, cwd: target.absolutePath })) throw new Error('approval_declined');
         signal.throwIfAborted();
         const result = await backend.exec({ command, cwd: target.relativePath, timeoutMs: 120000,
           maxOutputBytes: 48 * 1024 }, signal);

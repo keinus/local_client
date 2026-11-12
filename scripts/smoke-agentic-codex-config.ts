@@ -16,6 +16,8 @@ function main() {
   assert(!JSON.stringify(processOptions.args).includes('provider-secret'));
   assert(!JSON.stringify(processOptions.args).includes('mcp-secret'));
   assert(processOptions.args.includes('features.shell_tool=false'));
+  assert(codexProcessOptions({ ...base, workspaceContext: { workspaceRoot, policy: { execute_mode: 'deny' } } }, processOptions.cwd)
+    .args.includes('features.shell_tool=false'), 'legacy execution denial must hide the shell tool');
   assert.equal(processOptions.env.PRIVATEARCHIVE_CODEX_API_KEY, 'provider-secret');
   assert(processOptions.args.some((arg) => arg.includes('http://localhost:11434/v1')));
   const threadConfig = codexThreadConfig(base);

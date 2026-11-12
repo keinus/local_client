@@ -2,8 +2,11 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const assert = require('node:assert/strict');
+const { createRequire } = require('node:module');
 const { startCodexResponseServer, replyCodexText } = require('./fixtures/codex-responses');
-const { createCodexRunService } = require('../src/agentic/codexRunService');
+const { createCodexRunService } = process.argv[2]
+  ? createRequire(path.join(path.resolve(process.argv[2]), 'package.json'))('./build/src/agentic/codexRunService.js')
+  : require('../src/agentic/codexRunService');
 
 async function main() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-extensions-'));
@@ -28,21 +31,34 @@ else if(m.method==='tools/list')result={tools:[{name:'ping',description:'Local i
 else if(m.method==='tools/call')result={content:[{type:'text',text:process.env.FIXTURE_TOKEN==='fixture-secret'?'MCP_FIXTURE_OK':'MCP_ENV_MISSING'}]};
 process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`);
   let requestedTool = '';
+  let namespaceRejections = 0;
+  let toolCallInHistory = false;
   const upstream = await startCodexResponseServer(({ body, res }) => {
-    const namespace = (body.tools || []).find(row => row.type === 'namespace' && row.name === 'mcp__fixture');
-    const tool = namespace?.tools?.find(row => row.name === 'ping') || (body.tools || []).find(row => String(row.name).includes('fixture') && String(row.name).endsWith('ping'));
+    const namespaceIndex = (body.tools || []).findIndex(row => row.type === 'namespace');
+    if (namespaceIndex !== -1) {
+      namespaceRejections++;
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'Tool type namespace not supported', type: 'invalid_request_error', param: `tools[${namespaceIndex}].type` } }));
+      return;
+    }
+    const tool = (body.tools || []).find(row => row.type === 'function' && String(row.name).includes('fixture') && String(row.name).includes('ping'));
     if (!requestedTool && tool) {
       requestedTool = tool.name;
-      const item = { id: 'mcp-probe', type: 'function_call', call_id: 'mcp-call', name: tool.name, ...(namespace ? { namespace: namespace.name } : {}), arguments: '{}' , status: 'completed' };
+      const item = { id: 'mcp-probe', type: 'function_call', call_id: 'mcp-call', name: tool.name, arguments: '{}', status: 'completed' };
       const response = { id: 'mcp-response', object: 'response', status: 'completed', output: [item] };
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       for (const event of [
         { type: 'response.created', response: { ...response, status: 'in_progress', output: [] } },
+        { type: 'response.output_item.added', output_index: 0, item: { ...item, status: 'in_progress', arguments: '' } },
         { type: 'response.output_item.done', output_index: 0, item },
         { type: 'response.completed', response }
       ]) res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
       res.end();
-    } else replyCodexText(res);
+    } else {
+      toolCallInHistory = body.input.some(item => item.type === 'function_call' && item.call_id === 'mcp-call' &&
+        item.name === requestedTool && !item.namespace);
+      replyCodexText(res);
+    }
   });
   try {
     const service = createCodexRunService({ readSkillContent: () => ({ name: 'selected-skill', path: path.join(skillRoot, 'SKILL.md') }) });
@@ -54,10 +70,13 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
         env: { ELECTRON_RUN_AS_NODE: '1', FIXTURE_TOKEN: 'fixture-secret' } }] } }, signal: AbortSignal.timeout(30000) });
     assert(JSON.stringify(upstream.requests[0].body.input).includes('SKILL_REFERENCE_SENTINEL_984'), 'native Codex must load the explicitly selected skill');
     assert(!JSON.stringify(upstream.requests[0].body).includes('HOST_SKILL_MUST_NOT_LEAK_629'), 'native Codex must not load skills from the host user profile');
+    assert.equal(namespaceRejections, 1, 'retry in compatibility mode only once per run');
     assert(requestedTool, `native Codex must discover MCP tools: ${JSON.stringify(upstream.requests[0].body.tools.map(tool => tool.name || tool.type))}`);
+    assert(toolCallInHistory, 'the provider must receive the same flat function name in history');
     assert(JSON.stringify(upstream.requests.at(-1).body.input).includes('MCP_FIXTURE_OK'), 'native Codex must execute the configured MCP server');
     assert(result.events.some(event => event.tool === 'fixture/ping' && event.type === 'tool_result' && event.output.ok));
-    console.log('PASS: real Codex selected skill loading and configured MCP discovery/execution');
+    assert.equal(result.finalText, 'Codex fixture answer');
+    console.log('PASS: real Codex selected skill loading and MCP execution through a Responses provider that rejects namespace tools');
   } finally {
     for (const [key, value] of Object.entries(originalHome)) { if (value == null) delete process.env[key]; else process.env[key] = value; }
     await upstream.close();

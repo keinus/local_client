@@ -18,7 +18,7 @@ function codexPermissionConfig(context: any = {}, skillRoots: string[] = []) {
   for (const value of policy.readRoots) {
     const relative = paths.relative(root, paths.resolve(root, value)).replaceAll('\\', '/');
     if (relative === '..' || relative.startsWith('../') || paths.isAbsolute(relative)) throw new Error('codex_read_root_outside_workspace');
-    scoped[relative || '.'] = policy.writeMode === 'allow' ? 'write' : 'read';
+    scoped[relative || '.'] = policy.writeMode === 'deny' ? 'read' : 'write';
   }
   for (const pattern of [...policy.denyPatterns, ...policy.secrets.denyPatterns]) {
     const relative = pattern.replaceAll('\\', '/').replace(/^\.\//, '');
@@ -66,7 +66,7 @@ function codexProcessOptions(options, home) {
     'analytics.enabled': false, 'feedback.enabled': false,
     'shell_environment_policy.exclude': ['PRIVATEARCHIVE_CODEX_*'],
     'features.default_mode_request_user_input': options.allowQuestions !== false,
-    'features.shell_tool': !isolated && context.policy?.executeMode !== 'deny', web_search: 'disabled',
+    'features.shell_tool': !isolated && normalizeWorkspacePolicy(context.policy).executeMode !== 'deny', web_search: 'disabled',
     ...(isolated ? {
       'features.apps': false, 'features.multi_agent': false, 'features.multi_agent_v2': false,
       'features.goals': false, 'features.view_image': false, 'features.image_generation': false,

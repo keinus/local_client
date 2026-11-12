@@ -1,0 +1,144 @@
+const http = require('node:http');
+const https = require('node:https');
+const crypto = require('node:crypto');
+const { once } = require('node:events');
+const { pipeline } = require('node:stream/promises');
+const { codexProviderBaseUrl } = require('./agentic/codexConfig');
+const { flattenCodexNamespaces, restoreCodexNamespaceEvents, restoreCodexOutput } = require('./agentic/codexNamespaceTools');
+
+const maxBodyBytes = 64 * 1024 * 1024;
+
+async function readBody(source) {
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const chunk of source.iterator({ destroyOnReturn: false })) {
+    size += chunk.length;
+    if (size > maxBodyBytes) throw Object.assign(new Error('codex_provider_body_too_large'), { status: 413 });
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+function rejectsNamespaceTool(body) {
+  const matches = (value) => /\bnamespace\b/i.test(value) && /(?:^|[^a-z])tools?(?:[^a-z]|$)/i.test(value);
+  let payload;
+  try { payload = JSON.parse(body); } catch { return matches(body); }
+  if (Array.isArray(payload?.detail)) {
+    return payload.detail.some(issue => matches([issue?.loc, issue?.msg, issue?.input?.type ?? issue?.input].join(' ')));
+  }
+  const error = payload?.error ?? payload;
+  return matches(typeof error === 'string' ? error : [error?.message, error?.param, error?.code, payload?.detail].join(' '));
+}
+
+// Codex owns the turn and request history. Apply the app's explicit generation
+// limits to its Responses request before sending it to the configured provider.
+async function openCodexGenerationGateway(runtime, body, signal) {
+  const overrides: any = {};
+  const maxTokens = Number(body.max_completion_tokens ?? body.max_tokens);
+  if (Number.isSafeInteger(maxTokens) && maxTokens > 0) overrides.max_output_tokens = maxTokens;
+  for (const key of ['temperature', 'top_p']) {
+    if (Number.isFinite(body[key])) overrides[key] = body[key];
+  }
+  if (!Object.keys(overrides).length) return null;
+  return openCodexResponsesGateway(runtime, signal, { overrides });
+}
+
+function openCodexAgenticGateway(runtime = {}, signal) {
+  return openCodexResponsesGateway(runtime, signal, { agentic: true });
+}
+
+async function openCodexResponsesGateway(runtime, signal, { overrides = {}, agentic = false }) {
+  const baseUrl = codexProviderBaseUrl(runtime);
+  const token = crypto.randomBytes(32).toString('hex');
+  const apiKey = runtime.token || runtime.apiKey;
+  const authorization = apiKey ? `Bearer ${apiKey}` : '';
+  if (/[\r\n\0]/.test(authorization)) throw new Error('codex_provider_token_invalid');
+  let useFlatTools = false;
+  const server = http.createServer(async (req, res) => {
+    if (req.headers.origin || req.headers.authorization !== `Bearer ${token}`) {
+      res.writeHead(403).end();
+      return;
+    }
+    const responseRoute = req.method === 'POST' && (req.url === '/v1/responses' || (agentic && req.url === '/v1/responses/compact'));
+    const modelRoute = agentic && req.method === 'GET' && /^\/v1\/models(?:\?.*)?$/.test(req.url || '');
+    if (!responseRoute && !modelRoute) {
+      res.writeHead(404).end();
+      return;
+    }
+    const controller = new AbortController();
+    const requestSignal = AbortSignal.any([signal, controller.signal]);
+    res.once('close', () => controller.abort());
+    try {
+      const payload = responseRoute ? { ...JSON.parse(await readBody(req)), ...overrides } : null;
+      requestSignal.throwIfAborted();
+      const target = new URL(`${baseUrl}${req.url.slice('/v1'.length)}`);
+      const headers = { 'Content-Type': 'application/json', Accept: req.headers.accept || 'text/event-stream',
+        ...(authorization ? { Authorization: authorization } : {}) };
+      if (agentic) {
+        headers['Accept-Encoding'] = 'identity';
+        for (const [key, value] of Object.entries(req.headers)) {
+          if (key.startsWith('x-codex-') || ['x-client-request-id', 'x-openai-subagent', 'session_id', 'thread_id'].includes(key)) headers[key] = value;
+        }
+      }
+      const send = (body) => new Promise<any>((resolve, reject) => {
+        const upstream = (target.protocol === 'https:' ? https : http).request(target,
+          { method: req.method, signal: requestSignal, headers }, resolve);
+        upstream.once('error', reject);
+        upstream.end(body ? JSON.stringify(body) : undefined);
+      });
+      let flat = useFlatTools && payload ? flattenCodexNamespaces(payload) : null;
+      let response = await send(flat?.body ?? payload);
+      let buffered: string | undefined;
+      if (agentic && !flat && payload && [400, 422].includes(response.statusCode)) {
+        const fallback = flattenCodexNamespaces(payload);
+        if (fallback) {
+          buffered = await readBody(response);
+          if (rejectsNamespaceTool(buffered)) {
+            useFlatTools = true;
+            flat = fallback;
+            response = await send(flat.body);
+            buffered = undefined;
+          }
+        }
+      }
+      const status = response.statusCode || 502;
+      const type = response.headers['content-type'] || 'application/json';
+      const responseHeaders = { 'Content-Type': type };
+      for (const key of ['retry-after', 'x-codex-turn-state', 'x-request-id', 'content-encoding']) {
+        if (response.headers[key]) responseHeaders[key] = response.headers[key];
+      }
+      requestSignal.throwIfAborted();
+      if (buffered !== undefined) {
+        res.writeHead(status, responseHeaders).end(buffered);
+      } else if (flat?.identities.size && status >= 200 && status < 300 && type.includes('text/event-stream')) {
+        res.writeHead(status, responseHeaders);
+        await pipeline(response, (source) => restoreCodexNamespaceEvents(source, flat.identities), res);
+      } else if (flat?.identities.size && status >= 200 && status < 300 && type.includes('application/json')) {
+        const result = restoreCodexOutput(JSON.parse(await readBody(response)), flat.identities);
+        res.writeHead(status, responseHeaders).end(JSON.stringify(result));
+      } else {
+        res.writeHead(status, responseHeaders);
+        await pipeline(response, res);
+      }
+    } catch (error) {
+      if (res.destroyed) return;
+      if (!res.headersSent) res.writeHead(error.status === 413 ? 413 : 502).end('codex_provider_request_failed');
+      else res.destroy();
+    }
+  });
+  const close = () => {
+    server.closeAllConnections();
+    return new Promise<void>((resolve) => server.close(() => resolve()));
+  };
+  try {
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    signal.throwIfAborted();
+    return { runtime: { ...runtime, baseUrl: `http://127.0.0.1:${server.address().port}/v1`, apiPaths: undefined, token }, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+module.exports = { openCodexGenerationGateway, openCodexAgenticGateway };

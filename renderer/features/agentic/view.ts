@@ -475,13 +475,13 @@ function createAgenticView(dependencies: any = {}) {
   function renderAgenticWorkspaceScopeSummary() {
     const policy = state.agenticWorkspacePolicy && typeof state.agenticWorkspacePolicy === 'object' ? state.agenticWorkspacePolicy : {};
     const readRoots = Array.isArray(policy.readRoots) && policy.readRoots.length ? policy.readRoots.join(', ') : '.';
-    const writeMode = String(policy.writeMode || 'ask');
-    const executeMode = String(policy.executeMode || 'ask');
+    const writeDenied = policy.writeMode === 'deny';
+    const executeDenied = policy.executeMode === 'deny' || (writeDenied && state.agenticWorkspaceKind === 'ssh');
     return `
       <div class="agentic-workspace-meta" data-agentic-workspace-scope>
         <span title="${escAttr(readRoots)}">읽기 root: ${esc(readRoots)}</span>
-        <span>쓰기: ${esc(writeMode)}</span>
-        <span>실행: ${esc(executeMode)}</span>
+        <span>쓰기 ${writeDenied ? '차단' : '허용'}</span>
+        <span>실행 ${executeDenied ? '차단' : '허용'}</span>
       </div>
     `;
   }
@@ -659,8 +659,8 @@ function createAgenticView(dependencies: any = {}) {
   function renderAgenticComposer(context: any = {}) {
     const attachmentBusy = Number(state.agenticAttachmentPendingCount || 0) > 0;
     const activity = ['running', 'waiting_approval'].includes(context.run?.status) ? agenticCurrentActivity(context.run).activityLabel : '';
-    const writeMode = state.agenticWorkspacePolicy?.writeMode || 'ask';
-    const writeLabel = { ask: '변경 시 확인', allow: '쓰기 허용', deny: '쓰기 차단' }[writeMode];
+    const writeMode = state.agenticWorkspacePolicy?.writeMode === 'deny' ? 'deny' : 'allow';
+    const writeLabel = writeMode === 'deny' ? '쓰기 차단' : '쓰기 허용';
     const sendLabel = attachmentBusy ? '첨부 처리 중...' : context.runButtonLabel;
     return `
       <div class="composer-shell agentic-composer-panel${state.agenticComposerExpanded ? ' is-expanded' : ''}" data-agentic-composer="true">

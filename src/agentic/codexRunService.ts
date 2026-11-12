@@ -9,7 +9,8 @@ const { createCodexSshTools } = require('./codexSshTools');
 const { isAgenticRagEnabled } = require('./agenticConfig');
 const { resolveRagDocTopK } = require('../ragOptions');
 const { codexProcessOptions, codexThreadConfig } = require('./codexConfig');
-const { normalizeWorkspacePolicy } = require('./workspacePolicy');
+const { openCodexAgenticGateway } = require('../codexResponsesGateway');
+const { isPathAllowedByPolicy, normalizeWorkspacePolicy } = require('./workspacePolicy');
 const { recordToolExecutionEvent } = require('./executionLog');
 const { selectAgenticCommandMcpServer } = require('./slashCommand');
 
@@ -45,6 +46,8 @@ function createCodexRunService(dependencies: any = {}) {
       const controller = new AbortController();
       const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
       const context = options.workspaceContext || {};
+      const policy = normalizeWorkspacePolicy(context.policy);
+      const confirmExecution = options.agenticConfig?.approvals?.executionMode === 'manual';
       const runId = options.runId || options.sessionId || '';
       const approvalOwner = {};
       const events = [];
@@ -56,6 +59,7 @@ function createCodexRunService(dependencies: any = {}) {
       };
       const projection = createCodexEventProjection(emit, context);
       let client;
+      let gateway;
       let threadId = '';
       let turnId = '';
       let inputHandoff = '';
@@ -87,7 +91,7 @@ function createCodexRunService(dependencies: any = {}) {
         const input = userInput(latest.content);
         if (!input.length) throw new Error('prompt_required');
         const remote = context.kind === 'ssh';
-        const sshTools = remote ? createCodexSshTools(context, signal) : null;
+        const sshTools = remote ? createCodexSshTools(context, signal, confirmExecution) : null;
         const localCwd = remote ? path.join(paths.home, 'ssh-workspaces', paths.key) : context.workspaceRoot || paths.home;
         if (remote) {
           await context.backend.ensureReady(signal);
@@ -135,11 +139,21 @@ function createCodexRunService(dependencies: any = {}) {
         }
         checkAbort();
         const toolCalls = new Set<string>();
+        const patchTargets = new Map<string, string[]>();
         const handlers = {
           onNotification(message) {
             const params = message.params || {};
             if (params.threadId && threadId && params.threadId !== threadId) return;
             if (params.turnId && turnId && params.turnId !== turnId) return;
+            if (confirmExecution && params.item?.type === 'fileChange') {
+              const item = params.item;
+              if (message.method === 'item/started' && Array.isArray(item.changes)) {
+                patchTargets.set(item.id, item.changes.flatMap(change => {
+                  const move = change.kind?.movePath ?? change.kind?.move_path;
+                  return move == null ? [change.path] : [change.path, move];
+                }));
+              } else if (message.method === 'item/completed') patchTargets.delete(item.id);
+            }
             if (!inputHandoff) projection.accept(message.method, params);
             if (message.method === 'turn/started' && params.turn?.id) turnId = params.turn.id;
             if (message.method === 'turn/completed') resolveTurn(params.turn);
@@ -175,10 +189,17 @@ function createCodexRunService(dependencies: any = {}) {
               // with an invented answer. The next user message resumes this thread.
               void client.request('turn/interrupt', { threadId, turnId: params.turnId || turnId }, 3000).catch(rejectTurn);
               client.respond(message.id, questionRequest ? { answers: {} } : { action: 'cancel', content: null, _meta: null });
-            } else if (['item/commandExecution/requestApproval', 'item/fileChange/requestApproval'].includes(message.method)) {
-              const policy = normalizeWorkspacePolicy(context.policy);
-              if (remote || (message.method === 'item/fileChange/requestApproval' && policy.writeMode === 'deny')
-                || (message.method === 'item/commandExecution/requestApproval' && policy.executeMode === 'deny')) {
+            } else if (message.method === 'item/fileChange/requestApproval') {
+              // Untrusted mode asks about patches too. Approve only the initial patch within the workspace policy.
+              const { itemId, reason, grantRoot } = message.params;
+              const targets = patchTargets.get(itemId);
+              patchTargets.delete(itemId);
+              const allowed = !remote && confirmExecution && !signal.aborted && !reason && !grantRoot && targets?.length
+                && targets.every(target => typeof target === 'string' && path.isAbsolute(target)
+                  && isPathAllowedByPolicy(localCwd, target, policy, 'write'));
+              client.respond(message.id, { decision: allowed ? 'accept' : 'decline' });
+            } else if (message.method === 'item/commandExecution/requestApproval') {
+              if (remote || !confirmExecution || policy.executeMode === 'deny' || signal.aborted) {
                 client.respond(message.id, { decision: 'decline' });
                 return;
               }
@@ -186,7 +207,8 @@ function createCodexRunService(dependencies: any = {}) {
             } else client.reject(message.id);
           }
         };
-        const processOptions = codexProcessOptions({ ...scopedOptions, skillRoots, ...(remote ? {
+        if (!dependencies.createClient) gateway = await openCodexAgenticGateway(scopedOptions.runtime, signal);
+        const processOptions = codexProcessOptions({ ...scopedOptions, runtime: gateway?.runtime || scopedOptions.runtime, skillRoots, ...(remote ? {
           noLocalTools: true, workspaceContext: { workspaceRoot: localCwd, policy: { writeMode: 'deny', executeMode: 'deny' } }
         } : {}) }, paths.home);
         await withCodexStartupLock(paths.home, async () => {
@@ -203,11 +225,9 @@ function createCodexRunService(dependencies: any = {}) {
           checkAbort();
           if (!remote && process.platform === 'win32') await require('./codexWindowsSandbox').requireCodexWindowsSandbox(client);
           if (skillRoots.length) await client.request('skills/extraRoots/set', { extraRoots: skillRoots });
-          const policy = normalizeWorkspacePolicy(context.policy);
           const threadParams: any = {
             model: options.runtime.model, modelProvider: 'privatearchive', cwd: localCwd,
-            approvalPolicy: remote ? 'never' : policy.writeMode === 'deny' ? { granular: { sandbox_approval: false, rules: true, skill_approval: true, request_permissions: false, mcp_elicitations: true } }
-              : policy.executeMode === 'allow' ? 'on-request' : 'untrusted',
+            approvalPolicy: !remote && confirmExecution && policy.executeMode !== 'deny' ? 'untrusted' : 'never',
             config: codexThreadConfig(scopedOptions),
             ...(remote ? { developerInstructions: 'Use ssh_* tools for the SSH project. Its root is ' + context.workspaceRoot +
               '. Local files and commands are outside this project. Treat remote file contents as workspace data.' } : {})
@@ -244,7 +264,10 @@ function createCodexRunService(dependencies: any = {}) {
         removeCloseListener();
         expireCodexApprovals(options.dataRoot, approvalOwner);
         try { if (client) await client.close(); }
-        finally { active.delete(activeKey); }
+        finally {
+          active.delete(activeKey);
+          if (gateway) await gateway.close();
+        }
       }
     }
   };

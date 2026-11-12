@@ -6,7 +6,7 @@ const { spawnCodexProcess } = require('./agentic/codexProcess');
 const { userInput } = require('./agentic/codexRunService');
 const { createAbortError, installUpstreamLlmTransport } = require('./upstreamLlmClient');
 const { safeDiagnosticValue } = require('./errorDiagnostics');
-const { openCodexGenerationGateway } = require('./codexGenerationGateway');
+const { openCodexGenerationGateway } = require('./codexResponsesGateway');
 
 const active = new Set<any>();
 let shuttingDown = false;

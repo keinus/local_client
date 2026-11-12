@@ -132,6 +132,7 @@ function checkConfigFormConstruction() {
     'adminUpstreamResponsesPath',
     'adminAgenticToolPersistOverBytes',
     'adminAgenticApprovalMode',
+    'adminAgenticExecutionApproval',
     'adminAgenticApprovalTimeoutMs',
     'adminAgenticAlwaysAllow',
     'adminAgenticTerminalBackend',
@@ -270,7 +271,7 @@ function checkConfigFormConstruction() {
       apiMode: 'responses',
       rag: { enabled: false },
       toolOutput: { maxBytes: 120000, persistOverBytes: 65000 },
-      approvals: { mode: 'manual', timeoutMs: 310000, alwaysAllow: true },
+      approvals: { mode: 'manual', executionMode: 'manual', timeoutMs: 310000, alwaysAllow: true },
       terminal: { backend: 'local', defaultTimeoutMs: 320000 },
       codeExecution: { runtime: 'python', pythonPath: 'python.exe', mode: 'project' },
       skills: { skillManageEnabled: true, guardMode: 'strict' },
@@ -357,6 +358,10 @@ function checkConfigFormConstruction() {
   const roundTrip = form.readConfigForm();
   assert(JSON.stringify(roundTrip) === JSON.stringify(savedConfig), `Admin config round trip changed: ${JSON.stringify(roundTrip)}`);
   assert(elements.adminAgenticApiMode.value === 'responses', 'Agentic API selection must survive form synchronization');
+  assert(elements.adminAgenticExecutionApproval.value === 'manual', 'Saved execution approval must be shown');
+  elements.adminAgenticExecutionApproval.value = 'always';
+  assert(form.readConfigForm().agentic.approvals.executionMode === 'always', 'Execution approval selection must save');
+  elements.adminAgenticExecutionApproval.value = 'manual';
   elements.adminAgenticApiMode.value = 'chat_completions';
   elements.adminUpstreamResponsesPath.value = '/custom/responses';
   assert(form.readConfigForm().agentic.apiMode === 'responses', 'Codex must retain Responses even if a stale form sends Chat Completions');
@@ -604,11 +609,12 @@ function checkAgenticAdminConstruction() {
   ], 'Admin runtime page API changed');
   const runtimeHtml = runtimePage.adminAgenticRuntimeHtml();
   for (const id of [
-    'adminAgenticApiMode', 'adminUpstreamResponsesPath', 'adminAgenticRagEnabled', 'adminAgenticApprovalTimeoutMs'
+    'adminAgenticApiMode', 'adminUpstreamResponsesPath', 'adminAgenticRagEnabled', 'adminAgenticExecutionApproval', 'adminAgenticApprovalTimeoutMs'
   ]) {
     assert(runtimeHtml.includes(`id="${id}"`), `Admin runtime setting missing: ${id}`);
   }
   assert(!runtimeHtml.includes('id="adminAgenticAlwaysAllow"'), 'removed legacy engine controls must not be offered');
+  assert(runtimeHtml.includes('value="always" selected>항상 승인') && runtimeHtml.includes('value="manual">사용자 승인'), 'Execution approval options must default to always');
   state.adminAgenticToolDiagnostics = { codex: { available: true, sandbox: { status: 'notConfigured' } } };
   assert(runtimePage.adminAgenticRuntimeHtml().includes('data-admin-agentic-tool-action="setup-codex"'), 'Windows setup must be available only when native readiness requires it');
   assert(!runtimeHtml.includes('data-admin-process-kill'), 'process action leaked into runtime settings');
@@ -1228,6 +1234,7 @@ function checkAdminSettingsSearchAndDraft() {
   assert(new Set(searchModule.ADMIN_SETTING_FIELDS.map(field => field.id)).size === searchModule.ADMIN_SETTING_FIELDS.length, 'Admin search fields must have unique IDs');
   assert(!searchModule.ADMIN_SETTING_FIELDS.some(field => field.id === 'adminAgenticAlwaysAllow'), 'removed engine settings must not appear in search');
   assert(searchModule.searchAdminSettings('Responses').some(row => row.id === 'adminAgenticApiMode'), 'Responses API setting must be searchable');
+  assert(searchModule.searchAdminSettings('사용자 승인').some(row => row.id === 'adminAgenticExecutionApproval'), 'Execution approval must be searchable');
   assert(searchModule.ADMIN_SETTING_FIELDS.every(field => !field.id.startsWith('adminProvider')), 'external API settings must not be searchable');
   for (const query of ['temperature', '온도', '샘플링']) {
     assert(searchModule.searchAdminSettings(query).some(row => row.id === 'adminTemperature'), 'temperature setting must be searchable: ' + query);

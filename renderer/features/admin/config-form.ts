@@ -320,9 +320,8 @@ function createAdminConfigForm({
     setChecked('adminAgenticRagEnabled', cfg.agentic?.rag?.enabled !== false);
     setValue('adminAgenticToolOutputMaxBytes', cfg.agentic?.toolOutput?.maxBytes || 100000);
     setValue('adminAgenticToolPersistOverBytes', cfg.agentic?.toolOutput?.persistOverBytes || 60000);
-    setValue('adminAgenticApprovalMode', cfg.agentic?.approvals?.mode || 'manual');
+    setValue('adminAgenticExecutionApproval', cfg.agentic?.approvals?.executionMode === 'manual' ? 'manual' : 'always');
     setValue('adminAgenticApprovalTimeoutMs', cfg.agentic?.approvals?.timeoutMs || 300000);
-    setChecked('adminAgenticAlwaysAllow', cfg.agentic?.approvals?.alwaysAllow === true);
     setValue('adminAgenticTerminalBackend', cfg.agentic?.terminal?.backend || 'local');
     setValue('adminAgenticTerminalTimeoutMs', cfg.agentic?.terminal?.defaultTimeoutMs || 300000);
     setValue('adminAgenticPythonPath', cfg.agentic?.codeExecution?.pythonPath || '');
@@ -467,6 +466,8 @@ function createAdminConfigForm({
     if (document.getElementById('adminAgenticRagEnabled')) {
       cfg.agentic.apiMode = 'responses';
       cfg.agentic.rag.enabled = Boolean(document.getElementById('adminAgenticRagEnabled').checked);
+      const executionApproval = document.getElementById('adminAgenticExecutionApproval');
+      if (executionApproval) cfg.agentic.approvals.executionMode = executionApproval.value === 'manual' ? 'manual' : 'always';
       cfg.agentic.approvals.timeoutMs = ensurePositiveInt(document.getElementById('adminAgenticApprovalTimeoutMs').value, 'Approval timeout', 300000, 1000);
       const mcpEditor = document.getElementById('adminAgenticMcpJson');
       if (mcpEditor) {

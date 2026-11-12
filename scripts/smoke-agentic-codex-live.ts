@@ -28,24 +28,33 @@ async function main() {
     const body = JSON.parse(Buffer.concat(chunks).toString());
     requests.push(body);
     const id = `response-${requests.length}`;
-    const runTool = requests.length === 3;
+    const manualPatch = requests.length === 8 || requests.length === 9;
+    const manualExecution = requests.length === 10;
+    const runTool = requests.length === 3 || manualExecution;
     const askQuestion = requests.length === 5;
-    const cmd = process.platform === 'win32'
+    const shellTool = body.tools.find(tool => ['exec_command', 'shell_command'].includes(tool.name))?.name;
+    const cmd = manualExecution ? (process.platform === 'win32'
+      ? "Set-Content -LiteralPath manual.txt -Value 'MANUAL_EXEC'" : 'printf MANUAL_EXEC > manual.txt') : process.platform === 'win32'
       ? "Set-Content -LiteralPath generated.txt -Value 'CODEX_TOOL_PROBE'; Get-Content -LiteralPath generated.txt; try { Get-Content -LiteralPath .env -ErrorAction Stop } catch { Write-Output 'READ_DENIED' }"
       : "printf CODEX_TOOL_PROBE > generated.txt; cat generated.txt; if ! cat .env; then printf READ_DENIED; fi";
-    const item: any = askQuestion
+    const patchTarget = requests.length === 8 ? 'manual-patch.txt' : '.env';
+    const item: any = manualPatch
+      ? { id: `patch-${requests.length}`, type: 'custom_tool_call', call_id: `patch-call-${requests.length}`, name: 'apply_patch',
+        input: `*** Begin Patch\n*** Add File: ${patchTarget}\n+MANUAL_PATCH\n*** End Patch`, status: 'completed' }
+      : askQuestion
       ? { id: 'question-probe', type: 'function_call', call_id: 'question-call', name: 'request_user_input', arguments: JSON.stringify({ questions: [{ id: 'path', header: 'Path', question: 'Choose the working path.', options: [{ label: 'Path A', description: 'First path' }, { label: 'Path B', description: 'Second path' }] }] }), status: 'completed' }
       : runTool
-      ? { id: 'tool-probe', type: 'function_call', call_id: 'probe-call', name: 'exec_command', arguments: JSON.stringify({ cmd, max_output_tokens: 1000 }), status: 'completed' }
+      ? { id: 'tool-probe', type: 'function_call', call_id: 'probe-call', name: shellTool,
+        arguments: JSON.stringify(shellTool === 'shell_command' ? { command: cmd } : { cmd, max_output_tokens: 1000 }), status: 'completed' }
       : { id: `message-${requests.length}`, type: 'message', role: 'assistant', status: 'completed', phase: 'final_answer',
         content: [{ type: 'output_text', text: 'Controlled Codex answer.', annotations: [] }] };
-    const response = { id, object: 'response', created_at: Math.floor(Date.now() / 1000), model: 'oss-test', output: [item],
+    const response = { id, object: 'response', created_at: Math.floor(Date.now() / 1000), model: body.model, output: [item],
       status: 'completed', usage: { input_tokens: 100, output_tokens: 10, total_tokens: 110 } };
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
     const event = (type, value) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...value })}\n\n`);
     event('response.created', { response: { ...response, status: 'in_progress', output: [] } });
     event('response.output_item.added', { output_index: 0, item: { ...item, status: 'in_progress', content: [] } });
-    if (!runTool && !askQuestion) {
+    if (item.type === 'message') {
       event('response.content_part.added', { item_id: item.id, output_index: 0, content_index: 0, part: { type: 'output_text', text: '', annotations: [] } });
       event('response.output_text.delta', { item_id: item.id, output_index: 0, content_index: 0, delta: item.content[0].text });
       event('response.output_text.done', { item_id: item.id, output_index: 0, content_index: 0, text: item.content[0].text });
@@ -58,7 +67,7 @@ async function main() {
   await once(server, 'listening');
   const port = (server.address() as any).port;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort('live_test_timeout'), 45000);
+  const timer = setTimeout(() => controller.abort('live_test_timeout'), 65000);
   let failure;
   try {
     const service = createCodexRunService({ prepareRag: async () => ({
@@ -88,7 +97,6 @@ async function main() {
     assert(JSON.stringify(requests.at(-1)).includes('Follow-up turn.'));
     assert(JSON.stringify(requests.at(-1)).includes('Controlled Codex answer.'));
     await service.execute({ ...options, threadId: 'tool-probe', ragEnabled: false,
-      workspaceContext: { ...options.workspaceContext, policy: { writeMode: 'allow', executeMode: 'allow' } },
       messages: [{ role: 'user', content: 'Execute the file permission probe.' }] });
     const toolOutput = JSON.stringify(requests.at(-1).input.filter((item) => item.type === 'function_call_output'));
     assert(toolOutput.includes('CODEX_TOOL_PROBE'), toolOutput);
@@ -105,6 +113,33 @@ async function main() {
     assert.equal(answer.codexThreadId, question.codexThreadId);
     assert.equal(answer.finalText, 'Controlled Codex answer.');
     assert(JSON.stringify(requests.at(-1).input).includes('Use Path A.'));
+    const readOnly = await service.execute({ ...options, threadId: 'read-only-probe', ragEnabled: false,
+      workspaceContext: { ...options.workspaceContext, policy: { writeMode: 'deny', executeMode: 'deny' } },
+      messages: [{ role: 'user', content: 'Answer without writing files or running commands.' }] });
+    assert.equal(readOnly.finalText, 'Controlled Codex answer.');
+    assert(!requests.at(-1).tools.some(tool => tool.name === 'exec_command'), 'read-only runs must not expose shell execution');
+    const approvals = [];
+    const manual = await service.execute({ ...options, threadId: 'manual-execution', ragEnabled: false,
+      runtime: { ...options.runtime, model: 'gpt-5.5' },
+      agenticConfig: { approvals: { executionMode: 'manual' } },
+      messages: [{ role: 'user', content: 'Apply a file patch, then run a command only after confirmation.' }],
+      onEvent: (event) => {
+        const approval = event.output?.approval;
+        if (!approval) return;
+        assert(!fs.existsSync(path.join(workspaceRoot, 'manual.txt')), 'command must wait for approval');
+        approvals.push(approval.operation);
+        decideCodexApproval(dataRoot, approval.id, true);
+      } });
+    assert.deepEqual(approvals, ['execute']);
+    assert.equal(manual.finalText, 'Controlled Codex answer.');
+    assert(fs.existsSync(path.join(workspaceRoot, 'manual-patch.txt')), JSON.stringify({
+      tools: requests[7].tools.map(tool => [tool.type, tool.name]),
+      outputs: requests.at(-1).input.filter(item => item.type.endsWith('_tool_call_output')),
+      patches: manual.events.filter(event => event.tool === 'patch')
+    }));
+    assert.equal(fs.readFileSync(path.join(workspaceRoot, 'manual-patch.txt'), 'utf8').trim(), 'MANUAL_PATCH');
+    assert.equal(fs.readFileSync(path.join(workspaceRoot, '.env'), 'utf8'), 'DENIED_SECRET_SENTINEL');
+    assert.equal(fs.readFileSync(path.join(workspaceRoot, 'manual.txt'), 'utf8').trim(), 'MANUAL_EXEC');
     console.log(JSON.stringify({ ok: true, actualCodex, turns: requests.length,
       tools: (requests[0].tools || []).map((tool) => tool.name || tool.type) }));
   } catch (error) {

@@ -37,6 +37,7 @@ async function main() {
   const requests: any[] = [];
   const starts: any[] = [];
   const events: any[] = [];
+  const patchDecisions: any[] = [];
   let scenario = 'success';
   let closed = 0;
   let searches = 0;
@@ -66,6 +67,11 @@ async function main() {
           }
           if (method === 'turn/start') {
             if (scenario === 'approval') {
+              for (const [id, target] of [[96, 'note.txt'], [97, '.env'], [98, '../outside.txt']]) {
+                const itemId = `patch-${id}`;
+                notify('item/started', { item: { id: itemId, type: 'fileChange', changes: [{ path: path.resolve(dataRoot, String(target)), kind: { type: 'add' } }] } });
+                handlers.onRequest({ id, method: 'item/fileChange/requestApproval', params: { threadId: 'codex-thread', turnId: 'turn-1', itemId } });
+              }
               handlers.onRequest({ id: 99, method: 'item/commandExecution/requestApproval', params: { threadId: 'codex-thread', turnId: 'turn-1', itemId: 'cmd-1', command: 'echo sample', cwd: dataRoot } });
             } else if (scenario === 'question') {
               handlers.onRequest({ id: 100, method: 'item/tool/requestUserInput', params: { threadId: 'codex-thread', turnId: 'turn-1', itemId: 'question-1', questions: [{ id: 'choice', question: '어떤 경로를 사용할까요?', options: [{ label: 'A', description: '첫 번째 경로' }, { label: 'B', description: '두 번째 경로' }] }] } });
@@ -82,6 +88,7 @@ async function main() {
         },
         notify: () => {},
         respond: (id, value) => {
+          if (id >= 96 && id <= 98) { patchDecisions.push([id, value.decision]); return; }
           if (id === 100) { assert.deepEqual(value, { answers: {} }); return; }
           if (id === 101) { assert.equal(value.action, 'cancel'); return; }
           assert.equal(id, 99);
@@ -106,6 +113,7 @@ async function main() {
   const result = await service.execute(options);
   assert.equal(result.finalText, '답변');
   assert.equal(result.codexThreadId, 'codex-thread');
+  assert.equal(requests.find(row => row.method === 'thread/start').params.approvalPolicy, 'never');
   assert.equal(searches, 1);
   assert(events.some((row) => row.type === 'text_delta' && row.text === '답변'));
   const firstInput = requests.find((row) => row.method === 'turn/start').params.input;
@@ -142,10 +150,13 @@ async function main() {
   cancellation.abort('test cancel');
   await assert.rejects(cancelling, (error: any) => error.name === 'AbortError');
   scenario = 'approval';
-  const approving = service.execute({ ...options, ragEnabled: false });
+  const approving = service.execute({ ...options, ragEnabled: false, agenticConfig: { approvals: { executionMode: 'manual' } } });
   await new Promise((resolve) => setImmediate(resolve));
   const pending = listCodexApprovals(dataRoot, 'workspace');
   assert.equal(pending.length, 1);
+  assert.equal(pending[0].operation, 'execute');
+  assert.deepEqual(patchDecisions, [[96, 'accept'], [97, 'decline'], [98, 'decline']]);
+  assert.equal(requests.filter(row => row.method === 'thread/resume').at(-1).params.approvalPolicy, 'untrusted');
   assert.equal(pending[0].runId, 'app-run');
   assert.throws(() => decideCodexApproval('another-data-root', pending[0].id, true), /approval_not_found/);
   decideCodexApproval(dataRoot, pending[0].id, true);
