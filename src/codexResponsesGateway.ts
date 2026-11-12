@@ -30,6 +30,24 @@ function rejectsNamespaceTool(body) {
   return matches(typeof error === 'string' ? error : [error?.message, error?.param, error?.code, payload?.detail].join(' '));
 }
 
+function omitMalformedToolHistory(payload) {
+  if (!Array.isArray(payload.input)) return payload;
+  const malformed = new Set();
+  for (const item of payload.input) {
+    if (item?.type !== 'function_call' || !item.call_id || typeof item.arguments !== 'string') continue;
+    try {
+      JSON.parse(item.arguments);
+    } catch {
+      malformed.add(item.call_id);
+    }
+  }
+  if (!malformed.size) return payload;
+  // Codex retains rejected calls in its session. Keep the provider's replay
+  // valid without inventing arguments or leaving an unpaired tool output.
+  return { ...payload, input: payload.input.filter(item =>
+    !((item?.type === 'function_call' || item?.type === 'function_call_output') && malformed.has(item.call_id))) };
+}
+
 // Codex owns the turn and request history. Apply the app's explicit generation
 // limits to its Responses request before sending it to the configured provider.
 async function openCodexGenerationGateway(runtime, body, signal) {
@@ -69,7 +87,8 @@ async function openCodexResponsesGateway(runtime, signal, { overrides = {}, agen
     const requestSignal = AbortSignal.any([signal, controller.signal]);
     res.once('close', () => controller.abort());
     try {
-      const payload = responseRoute ? { ...JSON.parse(await readBody(req)), ...overrides } : null;
+      const incoming = responseRoute ? { ...JSON.parse(await readBody(req)), ...overrides } : null;
+      const payload = agentic && incoming ? omitMalformedToolHistory(incoming) : incoming;
       requestSignal.throwIfAborted();
       const target = new URL(`${baseUrl}${req.url.slice('/v1'.length)}`);
       const headers = { 'Content-Type': 'application/json', Accept: req.headers.accept || 'text/event-stream',

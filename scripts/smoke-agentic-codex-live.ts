@@ -21,11 +21,25 @@ async function main() {
   fs.mkdirSync(workspaceRoot);
   fs.writeFileSync(path.join(workspaceRoot, '.env'), 'DENIED_SECRET_SENTINEL');
   const requests: any[] = [];
+  const malformedCallId = 'malformed-history-call';
+  const replayRequests: any[] = [];
   const server = http.createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     if (!req.url?.endsWith('/responses')) { res.writeHead(404); res.end(); return; }
     const body = JSON.parse(Buffer.concat(chunks).toString());
+    const replayProbe = JSON.stringify(body.input).includes('MALFORMED_HISTORY_PROBE');
+    if (replayProbe) {
+      replayRequests.push(body);
+      const malformedCall = body.input.find(item => item.type === 'function_call' && item.call_id === malformedCallId);
+      const rejection = replayRequests.length === 2 ? 'Controlled failure after the malformed tool call'
+        : malformedCall ? 'Unterminated string starting at: line 1 column 8 (char 7)' : '';
+      if (rejection) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: rejection, type: 'invalid_request_error' } }));
+        return;
+      }
+    }
     requests.push(body);
     const id = `response-${requests.length}`;
     const manualPatch = requests.length === 8 || requests.length === 9;
@@ -38,7 +52,10 @@ async function main() {
       ? "Set-Content -LiteralPath generated.txt -Value 'CODEX_TOOL_PROBE'; Get-Content -LiteralPath generated.txt; try { Get-Content -LiteralPath .env -ErrorAction Stop } catch { Write-Output 'READ_DENIED' }"
       : "printf CODEX_TOOL_PROBE > generated.txt; cat generated.txt; if ! cat .env; then printf READ_DENIED; fi";
     const patchTarget = requests.length === 8 ? 'manual-patch.txt' : '.env';
-    const item: any = manualPatch
+    const item: any = replayProbe && replayRequests.length === 1
+      ? { id: 'malformed-history', type: 'function_call', call_id: malformedCallId, name: shellTool,
+        arguments: '{"cmd":"unfinished', status: 'completed' }
+      : manualPatch
       ? { id: `patch-${requests.length}`, type: 'custom_tool_call', call_id: `patch-call-${requests.length}`, name: 'apply_patch',
         input: `*** Begin Patch\n*** Add File: ${patchTarget}\n+MANUAL_PATCH\n*** End Patch`, status: 'completed' }
       : askQuestion
@@ -140,6 +157,18 @@ async function main() {
     assert.equal(fs.readFileSync(path.join(workspaceRoot, 'manual-patch.txt'), 'utf8').trim(), 'MANUAL_PATCH');
     assert.equal(fs.readFileSync(path.join(workspaceRoot, '.env'), 'utf8'), 'DENIED_SECRET_SENTINEL');
     assert.equal(fs.readFileSync(path.join(workspaceRoot, 'manual.txt'), 'utf8').trim(), 'MANUAL_EXEC');
+
+    const replayOptions = { ...options, threadId: 'malformed-tool-history', ragEnabled: false,
+      messages: [{ role: 'user', content: 'MALFORMED_HISTORY_PROBE: Run the fixture check.' }] };
+    await assert.rejects(service.execute(replayOptions), /Controlled failure after the malformed tool call/);
+    const resumed = await service.execute({ ...replayOptions,
+      messages: [{ role: 'user', content: 'MALFORMED_HISTORY_PROBE: Continue the fixture check.' }] });
+    assert.equal(resumed.finalText, 'Controlled Codex answer.');
+    assert.equal(replayRequests.length, 3);
+    const resumedInput = JSON.stringify(replayRequests.at(-1).input);
+    assert(resumedInput.includes('Run the fixture check.'), 'resume must retain the original user message');
+    assert(resumedInput.includes('Continue the fixture check.'), 'resume must forward the follow-up user message');
+    assert(!resumedInput.includes(malformedCallId), 'resume must omit the malformed call and its matching output');
     console.log(JSON.stringify({ ok: true, actualCodex, turns: requests.length,
       tools: (requests[0].tools || []).map((tool) => tool.name || tool.type) }));
   } catch (error) {
