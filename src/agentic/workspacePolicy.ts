@@ -2,9 +2,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
-const POLICY_VERSION = 1;
-const DEFAULT_DENY_PATTERNS = ['.env', '.git', 'node_modules', 'dist', 'build'];
-const DEFAULT_SECRET_PATTERNS = ['.env', '*.pem', '*.key', '*token*', '*secret*'];
+const POLICY_VERSION = 2;
+const LEGACY_DENY_PATTERNS = ['.env', '.git', 'node_modules', 'dist', 'build'];
+const LEGACY_SECRET_PATTERNS = ['.env', '*.pem', '*.key', '*token*', '*secret*'];
 
 function workspaceAgenticDir(workspaceRoot) {
   return path.join(path.resolve(String(workspaceRoot || '')), '.agentic');
@@ -20,10 +20,10 @@ function defaultWorkspacePolicy() {
     readRoots: ['.'],
     writeMode: 'ask',
     executeMode: 'ask',
-    denyPatterns: DEFAULT_DENY_PATTERNS.slice(),
+    denyPatterns: [],
     allowSymlinks: false,
     secrets: {
-      denyPatterns: DEFAULT_SECRET_PATTERNS.slice()
+      denyPatterns: []
     }
   };
 }
@@ -41,18 +41,25 @@ function normalizeStringArray(value, fallback) {
     .slice(0, 200);
 }
 
+function normalizeDenyPatterns(value, version, legacyDefaults) {
+  const patterns = normalizeStringArray(value, []);
+  const startsWithLegacyDefaults = version === 1 && legacyDefaults.every((pattern, index) => patterns[index] === pattern);
+  return startsWithLegacyDefaults ? patterns.slice(legacyDefaults.length) : patterns;
+}
+
 function normalizeWorkspacePolicy(policy) {
   const raw = policy && typeof policy === 'object' ? policy : {};
   const defaults = defaultWorkspacePolicy();
+  const version = Number(raw.version) || defaults.version;
   return {
-    version: Number(raw.version || defaults.version) || defaults.version,
+    version: version === 1 ? POLICY_VERSION : version,
     readRoots: normalizeStringArray(raw.readRoots || raw.read_roots, defaults.readRoots),
     writeMode: normalizeMode(raw.writeMode || raw.write_mode, defaults.writeMode),
     executeMode: normalizeMode(raw.executeMode || raw.execute_mode, defaults.executeMode),
-    denyPatterns: normalizeStringArray(raw.denyPatterns || raw.deny_patterns, defaults.denyPatterns),
+    denyPatterns: normalizeDenyPatterns(raw.denyPatterns || raw.deny_patterns, version, LEGACY_DENY_PATTERNS),
     allowSymlinks: raw.allowSymlinks === true || raw.allow_symlinks === true,
     secrets: {
-      denyPatterns: normalizeStringArray(raw.secrets?.denyPatterns || raw.secrets?.deny_patterns, defaults.secrets.denyPatterns)
+      denyPatterns: normalizeDenyPatterns(raw.secrets?.denyPatterns || raw.secrets?.deny_patterns, version, LEGACY_SECRET_PATTERNS)
     }
   };
 }
@@ -148,19 +155,13 @@ function isDeniedByPattern(relativePath, policy) {
   const normalizedRel = String(relativePath || '').replaceAll('\\', '/');
   const segments = normalizedRel.split('/').filter(Boolean);
   const basename = segments[segments.length - 1] || '';
-  const patterns = [
-    ...normalizeStringArray(policy.denyPatterns, DEFAULT_DENY_PATTERNS),
-    ...normalizeStringArray(policy.secrets?.denyPatterns, DEFAULT_SECRET_PATTERNS)
-  ];
+  const patterns = [...policy.denyPatterns, ...policy.secrets.denyPatterns];
   return patterns.some((pattern) => {
-    const raw = String(pattern || '').trim();
-    if (!raw) return false;
-    if (raw === '.env') return basename === '.env' || basename.startsWith('.env.');
-    if (raw.includes('*')) {
-      const re = wildcardToRegExp(raw);
+    if (pattern.includes('*')) {
+      const re = wildcardToRegExp(pattern);
       return re.test(basename) || re.test(normalizedRel);
     }
-    return basename === raw || segments.includes(raw) || normalizedRel === raw || normalizedRel.startsWith(`${raw}/`);
+    return basename === pattern || segments.includes(pattern) || normalizedRel === pattern || normalizedRel.startsWith(`${pattern}/`);
   });
 }
 

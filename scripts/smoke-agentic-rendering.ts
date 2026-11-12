@@ -2337,7 +2337,6 @@ function buildFocusedWorkspaceExpression(width) {
           narrativePaddingInline: Number.parseFloat(stepStyle?.paddingLeft || '0') + Number.parseFloat(stepStyle?.paddingRight || '0'),
           narrativeDocument: rect(markdownRenderer?.querySelector('.markdown-document')),
           composer: rect(composer),
-          conversationMaxWidth: Math.round(Number.parseFloat(transcriptStyle?.getPropertyValue('--agentic-conversation-max-width') || '0')),
           canvasContainerType: runCanvas ? getComputedStyle(runCanvas).containerType : ''
         };
       };
@@ -2442,23 +2441,23 @@ function buildFocusedWorkspaceExpression(width) {
 
 function assertFocusedWorkspaceSnapshot(snapshot, width) {
   const geometry = snapshot?.initialContentGeometry || {};
-  const conversationMaxWidth = Number(geometry.conversationMaxWidth || 0);
+  const conversationMaxWidth = Math.min(736 + Math.max(0, width - 1600) * 0.45, 1200);
   const messagesContentWidth = Number(geometry.messagesContentWidth || 0);
   const transcriptWidth = Number(geometry.transcript?.width || 0);
   const composerWidth = Number(geometry.composer?.width || 0);
   const expectedTranscriptWidth = Math.min(messagesContentWidth, conversationMaxWidth);
   assert(snapshot?.initial?.documentOverflowX === false, `document overflow at ${width}px`);
   assert(geometry.canvasContainerType === 'inline-size', `Agentic canvas is not an inline-size container at ${width}px: ${geometry.canvasContainerType}`);
-  assert(conversationMaxWidth > 0 && messagesContentWidth > 0, `Agentic responsive width contract is missing at ${width}px: ${JSON.stringify(geometry)}`);
+  assert(messagesContentWidth > 0, `Agentic messages have no content width at ${width}px: ${JSON.stringify(geometry)}`);
   assert(JSON.stringify((geometry.transcriptSteps || []).map((group) => group.step)) === JSON.stringify(['1', '2']), `Agentic transcript should preserve step groups at ${width}px: ${JSON.stringify(geometry.transcriptSteps)}`);
   assert(Number(geometry.transcriptStepGap || 0) >= 18, `Agentic step spacing is too tight at ${width}px: ${JSON.stringify(geometry)}`);
   assert((geometry.transcriptStepGaps || []).every((gap) => Math.abs(Number(gap || 0) - Number(geometry.transcriptStepGap || 0)) <= 1), `Agentic step spacing is inconsistent at ${width}px: ${JSON.stringify(geometry)}`);
   assert(Math.abs(transcriptWidth - expectedTranscriptWidth) <= 2, `Agentic transcript did not fill its responsive content width at ${width}px: ${JSON.stringify(geometry)}`);
   const narrativeWidth = transcriptWidth - Number(geometry.narrativePaddingInline || 0);
   assert(Math.abs(Number(geometry.markdownRenderer?.width || 0) - narrativeWidth) <= 2, `Agent narrative copy did not fill its step content box at ${width}px: ${JSON.stringify(geometry)}`);
-  assert(Math.abs(Number(geometry.narrativeDocument?.width || 0) - Math.min(736, narrativeWidth)) <= 2, `Agentic prose did not respect its readable width at ${width}px: ${JSON.stringify(geometry)}`);
-  assert(conversationMaxWidth === 736 && composerWidth <= 736, `Agentic composer exceeded its reading column at ${width}px: ${JSON.stringify(geometry)}`);
-  if (width >= 1440) assert(Math.abs(transcriptWidth - composerWidth) <= 2, `Agentic prose and composer should share the 736px column at ${width}px: ${JSON.stringify(geometry)}`);
+  assert(Math.abs(Number(geometry.narrativeDocument?.width || 0) - narrativeWidth) <= 2, `Agentic prose did not fill its readable width at ${width}px: ${JSON.stringify(geometry)}`);
+  assert(composerWidth > 0 && composerWidth <= conversationMaxWidth + 2, `Agentic composer exceeded its reading column at ${width}px: ${JSON.stringify(geometry)}`);
+  if (width >= 1440) assert(Math.abs(transcriptWidth - composerWidth) <= 2, `Agentic prose and composer should share the same column at ${width}px: ${JSON.stringify(geometry)}`);
   assert(snapshot?.initial?.runHeaderTitleFullyVisible === true, `run title clipped at ${width}px`);
   assert(!String(snapshot?.initial?.runHeaderTitle || '').startsWith('/'), `slash command leaked into run title at ${width}px`);
   assert(snapshot?.initial?.cancelButtonSingleLine === true, `cancel action wrapped at ${width}px`);
@@ -3608,8 +3607,8 @@ async function main() {
       assert(JSON.stringify(result.reasoningDetailOpenStates || []) === JSON.stringify([false, false, false]), `all reasoning details should be folded by default, got ${JSON.stringify(result.reasoningDetailOpenStates)}`);
       assert(String(result.step2Text || '').includes('Step 2 Reasoning'), 'step 2 reasoning text missing');
       assert(String(result.step3Text || '').includes('Step 3 Reasoning'), 'step 3 reasoning text missing');
-      assert(String(result.messageGap || '') === '26px', `Agentic conversation turn gap should be 26px, got ${result.messageGap}`);
-      assert(String(result.messagePaddingTop || '') === '26px', `Agentic conversation top padding should be 26px, got ${result.messagePaddingTop}`);
+      assert(String(result.messageGap || '') === '18px', `Agentic conversation turn gap should be 18px, got ${result.messageGap}`);
+      assert(String(result.messagePaddingTop || '') === '24px', `Agentic conversation top padding should be 24px, got ${result.messagePaddingTop}`);
       assert(String(result.messageMetaMarginBottom || '') === '3px', `Agentic message meta margin should be compact, got ${result.messageMetaMarginBottom}`);
       assert(result.commandSegments === 1, `expected command segment, got ${result.commandSegments}`);
       assert(result.modelSegments === 1, `expected model status segment, got ${result.modelSegments}`);
@@ -3624,10 +3623,10 @@ async function main() {
       assert(JSON.stringify(result.activityOpenStates || []) === JSON.stringify([false]), `completed step activity should collapse by default, got ${JSON.stringify(result.activityOpenStates)}`);
       assert(String(result.activityText || '').includes('Step 1 activity'), 'step activity group title missing');
       assert(String(result.activityItemKinds || '') === 'model_status|command|tool_stream|tool_result', `step activity group should combine model, command, stream, and result rows, got ${result.activityItemKinds}`);
-      assert(String(result.activityDetailsBackground || '') === 'rgb(28, 34, 44)', `step activity container should use the dark surface, got ${result.activityDetailsBackground}`);
+      assert(String(result.activityDetailsBackground || '') === 'rgb(36, 36, 36)', `step activity container should use the dark surface, got ${result.activityDetailsBackground}`);
       assert((result.activityItemBackgrounds || []).length === 4, `expected four themed step activity items, got ${JSON.stringify(result.activityItemBackgrounds)}`);
-      assert((result.activityItemBackgrounds || []).every((color) => color === 'rgb(32, 39, 51)'), `step activity items should use the dark soft surface, got ${JSON.stringify(result.activityItemBackgrounds)}`);
-      assert((result.activityItemBorders || []).every((color) => color === 'rgb(48, 56, 70)'), `step activity item borders should use the slate divider, got ${JSON.stringify(result.activityItemBorders)}`);
+      assert((result.activityItemBackgrounds || []).every((color) => color === 'rgb(41, 41, 41)'), `step activity items should use the dark soft surface, got ${JSON.stringify(result.activityItemBackgrounds)}`);
+      assert((result.activityItemBorders || []).every((color) => color === 'rgb(52, 52, 52)'), `step activity item borders should use the dark divider, got ${JSON.stringify(result.activityItemBorders)}`);
       assert(result.debugParitySnapshot?.assistantSegments === 1, `debug stream text should render as one assistant segment, got ${result.debugParitySnapshot?.assistantSegments}`);
       assert(result.debugParitySnapshot?.assistantMarkdownHosts === 1, `debug stream text should expose one assistant markdown host, got ${result.debugParitySnapshot?.assistantMarkdownHosts}`);
       assert(result.debugParitySnapshot?.reasoningSegments === 1, `debug stream reasoning should render as one reasoning segment, got ${result.debugParitySnapshot?.reasoningSegments}`);

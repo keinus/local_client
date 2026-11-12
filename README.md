@@ -14,8 +14,8 @@
 - 영문 보조명: `Private Archive`
 - 코드 패키지: `personal-archive-desktop`
 - 패키징 이름: `PrivateArchive`
-- 현재 버전: `0.7.20`
-- 문서 기준일: `2026-10-17`
+- 현재 버전: `0.7.23`
+- 문서 기준일: `2026-11-12`
 - 주요 기술: Electron, TypeScript, SQLite, LanceDB, Transformers.js, React, OpenAI-compatible API
 - 관련 문서: [사용자 매뉴얼](./manual.md), [제품 요구사항](./prd.md), [기술 사양](./spec.md), [RAG 설계 문서](./rag.md)
 - 문서 탐색: [현행 문서와 과거 기록 구분](./docs/README.md), [코드에서 생성한 설정·API 기준표](./docs/runtime-reference.md)
@@ -141,18 +141,17 @@ Knowledge에서는 Wiki만 관리합니다.
 
 Agentic은 workspace 폴더를 지정해 Private Agent 방식 작업을 실행하는 화면입니다. 일반 Chat의 토글이 아니라 별도 작업 모드로 분리되어 있습니다.
 
-- 본문 폭을 유지한 채 `작업` 버튼으로 여는 320px 작업 히스토리 오버레이
-- 중앙 Focus Canvas와 240px work inspector의 집중형 작업 공간
-- 중앙 `대화`·`변경`·`활동` 탭과 탭 우측 대화 내 `찾기`
+- `작업 기록`으로 여는 작업 목록과 `작업 검토` 패널
+- 중앙 `대화`·`요청·계획`·`변경`·`검증`·`실행 기록` 탭과 대화 내 `찾기`
 - 검색·실행 선택·새 작업을 지원하는 workspace별 작업 히스토리
-- work inspector에 유지되는 compact Todo와 Git branch/변경/staged 요약
+- `작업 검토`의 변경·작업·검증 보기와 Git 브랜치·변경·스테이징 요약
 - `변경 검토`로 여는 전체 Git 파일·diff·stage/worktree 화면
 - 로컬 폴더 또는 SSH로 연결한 Linux 원격 폴더를 workspace로 선택
 - `~/.ssh/config`, 앱 저장 profile, `user@host[:port]` Quick Connect
 - host fingerprint와 password/passphrase/2FA prompt, SFTP 원격 폴더 탐색
 - 원격 workspace가 열린 동안 유지되는 SSH session과 재연결·연결 로그·명시적 연결 끊기
 - 로컬 workspace 이름 옆 메뉴에서 Explorer/VS Code 열기와 workspace 변경
-- 좁은 화면에서 `작업 상태` 버튼으로 여는 focus-trapped inspector drawer
+- 좁은 화면에서는 `작업 기록`과 `작업 검토`를 화면 위에 겹쳐 열기
 - workspace-scoped file, patch, terminal, process 도구
 - workspace를 Explorer 또는 VS Code로 열기
 - 첫 실행 전 모델 선택과 대화별 모델 잠금
@@ -268,7 +267,7 @@ RAG는 기존 검색 서비스를 유지합니다. 매 요청에서 출처·제�
 
 Codex 상태는 앱의 `data/agentic/codex`에 저장하고 같은 thread의 후속 요청을 재개합니다. 기존 실행 기록은 계속 볼 수 있습니다. 새 완료 표시는 턴 종료를 의미하며 별도 테스트 성공 판정은 아닙니다. 검증 탭은 실제 명령의 종료 코드와 출력을 보여 줍니다.
 
-SSH 작업공간에서도 앱에 포함된 Codex를 로컬에서 실행합니다. 파일 작업은 SFTP로, 승인된 셸 명령은 기존 SSH 연결로 처리합니다. 원격 호스트에는 Codex 설치나 포트 포워딩이 필요 없습니다.
+로컬 Agentic은 모델에 OS 이름과 Codex가 감지한 셸을 안내합니다. Windows의 기본 셸은 PowerShell입니다. SSH 작업공간에서도 Codex는 로컬에서 실행하며, 파일 작업은 SFTP로, 셸 명령은 원격 Linux의 `/bin/sh`로 처리합니다. 모델에는 원격 실행 환경을 별도로 명시합니다.
 
 설정·Windows 초기 실행 환경·권한·SSH·검증 범위는 [Codex 실행 엔진 안내](docs/agentic-codex-runtime.md)를 참고하세요.
 

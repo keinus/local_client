@@ -88,7 +88,7 @@ RAG, Wiki, MCP, read-only tool, BM25, n-gram, LanceDB, ANN, weighted RRF, contex
 
 ### 1.3 문서 범위
 
-Chat·Knowledge RAG 검색·Agentic 턴 검색은 `src/ragPreparationService.ts`의 `prepareRag()`를 공유한다. Knowledge의 `retrievalOnly`는 모델 생성·context fitting 전에 반환한다. 일반 Chat은 데이터 검색용 읽기 전용 MCP 도구만 RAG adapter로 사용하며 Codex의 MCP 실행와는 권한을 구분한다.
+Chat·Knowledge RAG 검색·Agentic 턴 검색은 `src/ragPreparationService.ts`의 `prepareRag()`를 공유한다. Knowledge와 Agentic의 `retrievalOnly` 검색은 모델 생성·context fitting 전에 반환한다. 일반 Chat의 RAG adapter는 데이터 검색용 읽기 전용 MCP 도구를 사용한다. Agentic에서는 Codex가 검색 발췌를 받아 모델 문맥을 관리하고, 작업용 MCP 도구는 별도 권한에 따라 실행한다.
 
 ---
 

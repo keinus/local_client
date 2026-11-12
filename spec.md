@@ -1,12 +1,12 @@
 # 개인 기록 (Private Archive) 기술 사양
 
-이 문서는 `personal-archive-desktop` `0.7.20` 코드베이스의 현재 구현 사양서이다. 기능별 입력과 결과, 실행 경로, 저장 구조, 외부 연동 계약, 실패 처리와 검증 기준을 정의한다.
+이 문서는 `personal-archive-desktop` `0.7.23` 코드베이스의 현재 구현 사양서이다. 기능별 입력과 결과, 실행 경로, 저장 구조, 외부 연동 계약, 실패 처리와 검증 기준을 정의한다.
 
 - 제품명: `개인 기록`
 - 영문 보조명: `Private Archive`
 - 코드 패키지: `personal-archive-desktop`
 - 패키징 이름: `PrivateArchive`
-- 문서 기준일: `2026-11-01` (Asia/Seoul)
+- 문서 기준일: `2026-11-12` (Asia/Seoul)
 - 코드 기준: `main.ts`, `preload.ts`, `renderer/`, `src/`, `resources/prompts/`, `scripts/`
 - 관련 문서: [README](./README.md), [제품 요구사항](./prd.md), [RAG 설계 문서](./rag.md), [사용자 매뉴얼](./manual.md)
 - 생성 산출물 제외: `build/`, `dist/`, `output/`, `node_modules/`
@@ -420,13 +420,15 @@ Agentic의 실행 엔진은 번들 Codex app-server 0.167.1이다. Electron이 �
 
 `src/agentic/codexClient.ts`는 프레이밍·요청 ID·오류·종료를 처리한다. `src/agentic/codexRunService.ts`는 app thread와 native thread 연결, RAG 전달, 취소·승인을 담당한다. `src/agentic/codexEvents.ts`는 기존 UI 이벤트로 변환한다. 인증키는 자식 환경에만 전달하고 세션 매핑이나 argv에 쓰지 않는다.
 
-workspace registry와 `.agentic/policy.json`은 유지한다. Codex의 filesystem permission profile에 읽기 root·쓰기 정책·제외 패턴을 전달한다. `agentic.approvals.executionMode`의 기본값 `always`는 허용된 파일 변경과 셸 실행을 자동으로 진행한다. `manual`은 허용된 파일 변경을 적용하고 셸 실행 승인을 사용자에게 요청한다. 승인·거절은 원래 native 요청에 응답하며, 과거 승인 재개 payload는 실행할 수 없다.
+workspace registry와 `.agentic/policy.json`으로 작업공간을 관리한다. 기본 로컬 작업공간은 Codex 내장 권한 프로필을 사용한다. 별도로 설정한 읽기 루트나 차단 패턴은 사용자 지정 권한 프로필에 적용한다. `agentic.approvals.executionMode`의 기본값 `always`는 허용된 파일 변경과 셸 실행을 자동으로 진행한다. `manual`은 Codex의 로컬 파일 변경과 셸 실행 승인 요청을 사용자에게 전달한다. 승인·거절은 원래 native 요청에 응답하며, 과거 승인 재개 payload는 실행할 수 없다.
 
-Codex state는 `data/agentic/codex` 아래 전용 CODEX_HOME에 기록한다. 앱의 기존 DB·workspace 실행 히스토리는 보존한다. 새 실행은 native thread를 재개하며 최초 전환에 과거 사용자·답변 문맥만 넘긴다. 앱 자체 baseInstructions/developerInstructions는 주입하지 않는다.
+Codex 상태는 `data/agentic/codex` 아래 전용 CODEX_HOME에 기록한다. 저장된 native thread를 재개하고 최초 전환에는 과거 사용자·답변 문맥을 넘긴다. Codex가 기본 프롬프트를 관리하며, 앱은 `thread/start`와 `thread/resume`의 `developerInstructions`로 명령 실행 환경을 안내한다. 로컬에서는 OS 이름과 `<environment_context>`의 `<shell>`에 맞는 문법을 안내한다. Windows 기본 셸은 PowerShell이다.
 
 RAG는 `src/ragPreparationService.ts`의 retrievalOnly 검색 결과를 사용한다. 검색 발췌와 출처를 현재 사용자 입력에 첨부하고 활성화·scope·취소 정책을 유지한다. 설정된 MCP와 명시적 skill 입력은 Codex에 연결한다.
 
-SSH 작업의 Codex 프로세스는 로컬에서 실행한다. `src/agentic/codexSshTools.ts`가 원격 SFTP 및 SSH 명령을 Codex 도구로 제공한다. 원격 셸은 SSH 계정 권한으로 실행하며, 사용자 승인 모드에서는 실행 전에 확인한다.
+SSH 작업의 Codex 프로세스와 MCP 연결은 로컬에서 실행한다. `src/agentic/codexSshTools.ts`가 원격 SFTP와 `ssh_run_command`를 제공한다. 명령은 원격 Linux 작업공간의 `/bin/sh`에서 SSH 계정 권한으로 실행한다. 앱은 모델에 원격 OS·셸을 명시하고, `<environment_context>`의 셸과 작업 경로가 로컬 Codex 호스트에 속한다고 안내한다. 사용자 승인 모드에서는 명령 실행 전에 확인한다.
+
+`src/codexResponsesGateway.ts`는 이전 도구 호출의 인수가 JSON 객체로 해석되지 않으면 해당 호출과 짝이 되는 출력을 모델 요청에서 제외한다. Codex는 원래 세션 기록을 보관한다. 공급자가 `namespace` 도구 스키마를 거부하면 게이트웨이는 개별 도구로 변환해 한 번 다시 요청하고 Codex에 원래 도구 식별자를 돌려준다.
 
 새 완료 표시는 Codex 턴 종료이며 앱 자체 의미 검토·완료 계약·검증 계획 엔진은 없다. 실제 명령 종료 코드와 도구 결과를 표시하며 과거 완료 평가 데이터는 계속 렌더링한다. 로컬 이미지 산출물은 경로·형식 검증 후 기존 미리보기에 전달한다.
 

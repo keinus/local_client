@@ -24,6 +24,11 @@ function buildModelCatalogUrls(baseUrl, apiPaths) {
     const endpointPath = replacePathSuffix(basePath, sourcePath, targetPath);
     if (endpointPath) return [new URL(endpointPath, origin).toString()];
   }
+  const catalogPath = paths.upstreamModelCatalogPath;
+  const catalogPrefix = catalogPath.slice(0, catalogPath.lastIndexOf('/'));
+  if (catalogPrefix && basePath.endsWith(catalogPrefix)) {
+    return [new URL(basePath + catalogPath.slice(catalogPrefix.length), origin).toString()];
+  }
   const catalogUrl = joinBaseUrlAndApiPath(baseUrl, paths.upstreamModelCatalogPath, paths);
   return catalogUrl ? [catalogUrl] : [];
 }
@@ -110,6 +115,7 @@ function extractModelMetadata(row) {
   const format = pickString(sources, ['format']);
   const tokenizer = pickString(sources, ['tokenizer']);
   const contextWindow = pickNumber(sources, [
+    'n_ctx',
     'context_length',
     'context_window',
     'max_context_length',
@@ -283,7 +289,7 @@ function modelCatalogPayload(models, defaultModelId) {
   };
 }
 
-async function fetchModelCatalog({ baseUrl, token, timeoutMs = 60000, fetchImpl = fetch, apiPaths = null }) {
+async function fetchModelCatalog({ baseUrl, token, timeoutMs = 60000, fetchImpl = fetch, apiPaths = null, signal = undefined }) {
   const urls = buildModelCatalogUrls(baseUrl, apiPaths);
   if (!urls.length) {
     throw new Error('upstream_model_catalog_url_missing');
@@ -292,7 +298,9 @@ async function fetchModelCatalog({ baseUrl, token, timeoutMs = 60000, fetchImpl 
   let lastError = null;
   let emptyResult = null;
   for (const url of urls) {
+    signal?.throwIfAborted();
     const controller = new AbortController();
+    const requestSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const resp = await fetchImpl(url, {
@@ -301,7 +309,7 @@ async function fetchModelCatalog({ baseUrl, token, timeoutMs = 60000, fetchImpl 
           Accept: 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {})
         },
-        signal: controller.signal
+        signal: requestSignal
       });
       const text = await resp.text();
       const payload = parseJsonSafe(text);
@@ -316,7 +324,7 @@ async function fetchModelCatalog({ baseUrl, token, timeoutMs = 60000, fetchImpl 
 
       const models = normalizeModelRows(payload);
       if (models.length) {
-        const loaded = await fetchLmStudioModels({ baseUrl, token }, { fetchImpl, signal: controller.signal });
+        const loaded = await fetchLmStudioModels({ baseUrl, token }, { fetchImpl, signal: requestSignal });
         for (const model of models) {
           const context = loadedModelContext(loaded, model.id);
           if (!context) continue;
@@ -331,6 +339,7 @@ async function fetchModelCatalog({ baseUrl, token, timeoutMs = 60000, fetchImpl 
       }
       lastError = new Error('model_catalog_empty');
     } catch (err) {
+      signal?.throwIfAborted();
       if (err?.name === 'AbortError') {
         if (emptyResult) {
           lastError = new Error('upstream_timeout');

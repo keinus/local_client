@@ -9,12 +9,16 @@ const { createCodexSshTools } = require('./codexSshTools');
 const { isAgenticRagEnabled } = require('./agenticConfig');
 const { resolveRagDocTopK } = require('../ragOptions');
 const { codexProcessOptions, codexThreadConfig } = require('./codexConfig');
+const { discoverCodexContextWindow, recoveryContextWindow } = require('./codexContext');
 const { openCodexAgenticGateway } = require('../codexResponsesGateway');
 const { isPathAllowedByPolicy, normalizeWorkspacePolicy } = require('./workspacePolicy');
 const { recordToolExecutionEvent } = require('./executionLog');
 const { selectAgenticCommandMcpServer } = require('./slashCommand');
 
 const active = new Map<string, any>();
+const localOs = { win32: 'Windows', linux: 'Linux', darwin: 'macOS' }[process.platform] || process.platform;
+const localExecutionInstructions = `The local OS is ${localOs}. The default command shell is the <shell> reported in <environment_context>. Use that shell's syntax.`
+  + (process.platform === 'win32' ? ' On Windows, Codex defaults to PowerShell.' : '');
 
 function abortError(reason = 'agentic_run_cancelled') {
   const error: any = new Error(String(reason));
@@ -65,12 +69,10 @@ function createCodexRunService(dependencies: any = {}) {
       let inputHandoff = '';
       let resolveTurn;
       let rejectTurn;
-      const completed = new Promise<any>((resolve, reject) => { resolveTurn = resolve; rejectTurn = reject; });
-      completed.catch(() => {});
       let removeCloseListener = () => {};
       const checkAbort = () => { if (signal.aborted) throw abortError(signal.reason); };
       const interrupt = () => {
-        rejectTurn(abortError(signal.reason));
+        rejectTurn?.(abortError(signal.reason));
         if (client && threadId && turnId) void client.request('turn/interrupt', { threadId, turnId }, 3000).catch(() => {});
         else if (client) void client.close();
       };
@@ -156,7 +158,7 @@ function createCodexRunService(dependencies: any = {}) {
             }
             if (!inputHandoff) projection.accept(message.method, params);
             if (message.method === 'turn/started' && params.turn?.id) turnId = params.turn.id;
-            if (message.method === 'turn/completed') resolveTurn(params.turn);
+            if (message.method === 'turn/completed') resolveTurn?.(params.turn);
           },
           onRequest(message) {
             if (message.params?.threadId !== threadId) return client.reject(message.id, 'Unknown thread');
@@ -190,14 +192,18 @@ function createCodexRunService(dependencies: any = {}) {
               void client.request('turn/interrupt', { threadId, turnId: params.turnId || turnId }, 3000).catch(rejectTurn);
               client.respond(message.id, questionRequest ? { answers: {} } : { action: 'cancel', content: null, _meta: null });
             } else if (message.method === 'item/fileChange/requestApproval') {
-              // Untrusted mode asks about patches too. Approve only the initial patch within the workspace policy.
               const { itemId, reason, grantRoot } = message.params;
               const targets = patchTargets.get(itemId);
               patchTargets.delete(itemId);
               const allowed = !remote && confirmExecution && !signal.aborted && !reason && !grantRoot && targets?.length
                 && targets.every(target => typeof target === 'string' && path.isAbsolute(target)
                   && isPathAllowedByPolicy(localCwd, target, policy, 'write'));
-              client.respond(message.id, { decision: allowed ? 'accept' : 'decline' });
+              if (!allowed) {
+                client.respond(message.id, { decision: 'decline' });
+                return;
+              }
+              registerCodexApproval({ ...options, runId, approvalOwner, step: projection.stepForItem(itemId) },
+                { ...message, params: { ...message.params, path: targets.join(', ') } }, client, emit);
             } else if (message.method === 'item/commandExecution/requestApproval') {
               if (remote || !confirmExecution || policy.executeMode === 'deny' || signal.aborted) {
                 client.respond(message.id, { decision: 'decline' });
@@ -207,15 +213,19 @@ function createCodexRunService(dependencies: any = {}) {
             } else client.reject(message.id);
           }
         };
-        if (!dependencies.createClient) gateway = await openCodexAgenticGateway(scopedOptions.runtime, signal);
-        const processOptions = codexProcessOptions({ ...scopedOptions, runtime: gateway?.runtime || scopedOptions.runtime, skillRoots, ...(remote ? {
-          noLocalTools: true, workspaceContext: { workspaceRoot: localCwd, policy: { writeMode: 'deny', executeMode: 'deny' } }
-        } : {}) }, paths.home);
-        await withCodexStartupLock(paths.home, async () => {
+        if (!dependencies.createClient) {
+          const contextWindowTokens = await discoverCodexContextWindow(scopedOptions.runtime, signal);
+          gateway = await openCodexAgenticGateway({ ...scopedOptions.runtime, contextWindowTokens }, signal);
+        }
+        let runtime = gateway?.runtime || scopedOptions.runtime;
+        const connectThread = (resumeId) => withCodexStartupLock(paths.home, async () => {
           checkAbort();
+          const processOptions = codexProcessOptions({ ...scopedOptions, runtime, skillRoots, ...(remote ? {
+            noLocalTools: true, workspaceContext: { workspaceRoot: localCwd, policy: { writeMode: 'deny', executeMode: 'deny' } }
+          } : {}) }, paths.home);
           if (dependencies.createClient) client = await dependencies.createClient(processOptions, handlers);
           else client = createCodexClient(spawnCodexProcess(processOptions), handlers);
-          removeCloseListener = client.onClose(rejectTurn);
+          removeCloseListener = client.onClose((error) => rejectTurn?.(error));
           const packagePath = [path.join(__dirname, '../../../package.json'), path.join(__dirname, '../../package.json')].find((file) => fs.existsSync(file));
           await client.request('initialize', {
             clientInfo: { name: 'privatearchive', title: 'PrivateArchive', version: require(packagePath).version },
@@ -229,23 +239,57 @@ function createCodexRunService(dependencies: any = {}) {
             model: options.runtime.model, modelProvider: 'privatearchive', cwd: localCwd,
             approvalPolicy: !remote && confirmExecution && policy.executeMode !== 'deny' ? 'untrusted' : 'never',
             config: codexThreadConfig(scopedOptions),
-            ...(remote ? { developerInstructions: 'Use ssh_* tools for the SSH project. Its root is ' + context.workspaceRoot +
-              '. Local files and commands are outside this project. Treat remote file contents as workspace data.' } : {})
+            developerInstructions: (remote
+              ? `Use ssh_* tools for the SSH project. Its root is ${context.workspaceRoot}. `
+                + 'The remote OS is Linux and ssh_run_command executes commands with /bin/sh. Use POSIX shell syntax. '
+                + 'The shell and cwd in <environment_context> describe the local Codex host. '
+                + 'Local files and commands are outside this project. Treat remote file contents as workspace data.'
+              : localExecutionInstructions) + ' Skip paths ignored by .gitignore during file discovery.'
           };
-          const thread = saved
-            ? await client.request('thread/resume', { ...threadParams, threadId: saved.threadId, excludeTurns: true })
+          const thread = resumeId
+            ? await client.request('thread/resume', { ...threadParams, threadId: resumeId, excludeTurns: true })
             : await client.request('thread/start', { ...threadParams, ...(sshTools ? { dynamicTools: sshTools.specs } : {}) });
           threadId = String(thread.thread?.id || '');
           if (!threadId) throw new Error('codex_thread_id_missing');
           saveCodexSession(paths.file, { threadId });
           emit({ type: 'codex_thread', output: { threadId } });
         });
-        checkAbort();
-        const started = await client.request('turn/start', { threadId, input });
-        turnId = String(started.turn?.id || turnId);
-        saveCodexSession(paths.file, { threadId, turnId });
-        if (signal.aborted) interrupt();
-        const turn = await completed;
+        const runTurn = async (method, params) => {
+          checkAbort();
+          turnId = '';
+          const completed = new Promise<any>((resolve, reject) => { resolveTurn = resolve; rejectTurn = reject; });
+          completed.catch(() => {});
+          try {
+            const started = await client.request(method, { threadId, ...params });
+            turnId = String(started?.turn?.id || turnId);
+            if (method === 'turn/start') saveCodexSession(paths.file, { threadId, turnId });
+            if (signal.aborted) interrupt();
+            const turn = await completed;
+            checkAbort();
+            return turn;
+          } finally {
+            resolveTurn = undefined;
+            rejectTurn = undefined;
+          }
+        };
+        await connectThread(saved?.threadId);
+        let turn = await runTurn('turn/start', { input });
+        const retryWindow = !inputHandoff && turn?.status === 'failed' ? recoveryContextWindow(runtime, turn.error) : 0;
+        if (retryWindow) {
+          emit({ type: 'runtime_retry', output: { reason: 'context_window_exceeded', contextWindowTokens: retryWindow } });
+          removeCloseListener();
+          expireCodexApprovals(options.dataRoot, approvalOwner);
+          await client.close();
+          client = null;
+          runtime = { ...runtime, contextWindowTokens: retryWindow };
+          await connectThread(threadId);
+          turn = await runTurn('thread/compact/start', {});
+          if (turn?.status === 'completed') {
+            turn = await runTurn('turn/start', { input: [textInput(
+              'Continue the task from the previous interrupted turn using the compacted history. Do not repeat completed tool actions.'
+            )] });
+          }
+        }
         checkAbort();
         const finalText = inputHandoff || projection.finish();
         if (!inputHandoff && turn?.status !== 'completed') {

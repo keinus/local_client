@@ -44,14 +44,14 @@ function createAdminAgentRuntimePage({ state }) {
             <div class="admin-section-heading"><div><p class="eyebrow">APPROVALS</p><h2>실행 승인</h2></div></div>
             <div class="admin-settings-list">
               <label class="admin-setting-row" data-admin-setting-id="adminAgenticExecutionApproval">
-                <span class="admin-setting-label"><strong>승인 방식</strong><small>허용된 파일 변경은 자동으로 적용합니다. 사용자 승인을 선택하면 명령 실행 전에 확인합니다.</small></span>
+                <span class="admin-setting-label"><strong>승인 방식</strong><small>사용자 승인을 선택하면 로컬 파일 변경과 명령 실행 전에 확인합니다.</small></span>
                 <span class="admin-setting-control"><select id="adminAgenticExecutionApproval">
                   <option value="always"${manualApproval ? '' : ' selected'}>항상 승인</option>
                   <option value="manual"${manualApproval ? ' selected' : ''}>사용자 승인</option>
                 </select></span>
               </label>
               <label class="admin-setting-row" data-admin-setting-id="adminAgenticApprovalTimeoutMs">
-                <span class="admin-setting-label"><strong>승인 대기시간</strong><small>사용자 승인 모드에서 명령 실행 승인을 기다리는 시간입니다. 시간이 지나면 해당 요청을 거절합니다.</small></span>
+                <span class="admin-setting-label"><strong>승인 대기시간</strong><small>사용자 승인 요청의 대기시간입니다. 시간이 지나면 해당 요청을 거절합니다.</small></span>
                 <span class="admin-setting-control admin-unit-input"><input id="adminAgenticApprovalTimeoutMs" type="number" min="1000" value="${escAttr(cfg.approvals?.timeoutMs || 300000)}" /><span class="admin-unit-pill">ms</span></span>
               </label>
             </div>

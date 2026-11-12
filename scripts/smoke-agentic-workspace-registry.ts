@@ -11,6 +11,7 @@ const {
 } = require('../src/agentic/workspaceRegistry');
 const {
   ensureWorkspacePolicy,
+  loadWorkspacePolicy,
   isPathAllowedByPolicy,
   workspacePolicyHash
 } = require('../src/agentic/workspacePolicy');
@@ -57,13 +58,26 @@ function main() {
   assert(Array.isArray(policy.readRoots) && policy.readRoots.includes('.'), 'default policy should allow root reads');
   assert(policy.writeMode === 'ask', 'default write mode should be ask');
   assert(policy.executeMode === 'ask', 'default execute mode should be ask');
-  for (const denied of ['.env', '.git', 'node_modules', 'dist', 'build']) {
-    assert(policy.denyPatterns.includes(denied), `default deny pattern missing: ${denied}`);
-  }
+  assert(policy.denyPatterns.length === 0 && policy.secrets.denyPatterns.length === 0, 'new workspaces should have no app-provided deny patterns');
   assert(workspacePolicyHash(policy) === first.policyHash, 'registry should store policy hash');
   assert(isPathAllowedByPolicy(workspaceRoot, 'README.md', policy, 'read'), 'README should be readable');
-  assert(!isPathAllowedByPolicy(workspaceRoot, '.env', policy, 'read'), '.env should be denied');
+  assert(isPathAllowedByPolicy(workspaceRoot, '.env', policy, 'read'), 'default policy should permit .env');
+  assert(isPathAllowedByPolicy(workspaceRoot, 'build/secret.txt', policy, 'read'), 'default policy should permit build and secret filenames');
   assert(!isPathAllowedByPolicy(workspaceRoot, '..', policy, 'read'), 'root escape should be denied');
+  const legacyPolicy = { ...policy, version: 1, denyPatterns: ['.env', '.git', 'node_modules', 'dist', 'build'],
+    secrets: { denyPatterns: ['.env', '*.pem', '*.key', '*token*', '*secret*'] } };
+  fs.writeFileSync(policyJsonPath, JSON.stringify(legacyPolicy), 'utf8');
+  const migrated = loadWorkspacePolicy(workspaceRoot);
+  assert(migrated.denyPatterns.length === 0 && migrated.secrets.denyPatterns.length === 0, 'loading old app defaults should remove both deny lists');
+  assert(isPathAllowedByPolicy(workspaceRoot, '.env', migrated, 'read'), 'an existing workspace should regain default .env access');
+  fs.writeFileSync(policyJsonPath, JSON.stringify({ ...legacyPolicy, denyPatterns: [...legacyPolicy.denyPatterns, 'vendor'] }), 'utf8');
+  const extended = loadWorkspacePolicy(workspaceRoot);
+  assert(extended.denyPatterns.length === 1 && extended.denyPatterns[0] === 'vendor', 'custom rules appended to old defaults should be preserved');
+  fs.writeFileSync(policyJsonPath, JSON.stringify({ ...legacyPolicy, denyPatterns: ['build'] }), 'utf8');
+  const custom = ensureWorkspacePolicy(workspaceRoot);
+  assert(custom.denyPatterns.length === 1 && custom.denyPatterns[0] === 'build', 'a customized deny list should be preserved');
+  assert(custom.secrets.denyPatterns.length === 0, 'an untouched legacy secret list should be cleared');
+  assert(readJson(policyJsonPath).version === 2, 'ensuring an existing workspace should save the upgraded policy');
 
   let symlinkChecked = false;
   const escapeLink = path.join(workspaceRoot, 'escape-link');
@@ -86,7 +100,7 @@ function main() {
     internalSymlinkChecked = false;
   }
   if (internalSymlinkChecked) {
-    assert(!isPathAllowedByPolicy(workspaceRoot, path.join('denied-link', 'secret.txt'), policy, 'read'), 'symlink aliases must not bypass canonical deny patterns');
+    assert(!isPathAllowedByPolicy(workspaceRoot, path.join('denied-link', 'secret.txt'), custom, 'read'), 'symlink aliases must not bypass canonical deny patterns');
   }
 
   const copiedRoot = path.join(tempRoot, 'copied-repo');

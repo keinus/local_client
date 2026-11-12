@@ -485,7 +485,9 @@
 
 .admin-page-panel {
   width: 100%;
+  max-width: 1200px;
   min-width: 0;
+  margin-inline: auto;
 }
 
 .admin-page-layout {

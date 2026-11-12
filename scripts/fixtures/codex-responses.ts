@@ -1,18 +1,18 @@
 const http = require('node:http');
 const { once } = require('node:events');
 
-function replyCodexText(res, text = 'Codex fixture answer', incompleteReason = '') {
+function replyCodexText(res, text = 'Codex fixture answer', incompleteReason = '', inputTokens = 20) {
   replyCodexItem(res, { id: 'message', type: 'message', role: 'assistant', status: 'completed', phase: 'final_answer',
-    content: [{ type: 'output_text', text, annotations: [] }] }, incompleteReason);
+    content: [{ type: 'output_text', text, annotations: [] }] }, incompleteReason, inputTokens);
 }
 
 function replyCodexCall(res, name, args, callId) {
   replyCodexItem(res, { id: callId, type: 'function_call', name, arguments: JSON.stringify(args), call_id: callId, status: 'completed' });
 }
 
-function replyCodexItem(res, item, incompleteReason = '') {
+function replyCodexItem(res, item, incompleteReason = '', inputTokens = 20) {
   const response = { id: 'response', object: 'response', created_at: Math.floor(Date.now() / 1000), model: 'oss-test',
-    status: incompleteReason ? 'incomplete' : 'completed', output: [item], usage: { input_tokens: 20, output_tokens: 5, total_tokens: 25 },
+    status: incompleteReason ? 'incomplete' : 'completed', output: [item], usage: { input_tokens: inputTokens, output_tokens: 5, total_tokens: inputTokens + 5 },
     ...(incompleteReason ? { incomplete_details: { reason: incompleteReason } } : {}) };
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
   for (const event of [

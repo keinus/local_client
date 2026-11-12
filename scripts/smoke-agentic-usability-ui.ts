@@ -31,6 +31,7 @@ async function main() {
       await viewport(c,1440,900);
       await click(c, `[data-theme-choice="${theme}"]`);
       await waitFor(c, `document.documentElement.dataset.theme === '${theme}'`);
+      await waitFor(c, "document.getElementById('startAgenticRunBtn').getAnimations().length === 0");
       const contrast = await c.evaluate(`(() => {
         const canvas=document.createElement('canvas');canvas.width=canvas.height=1;const ctx=canvas.getContext('2d');
         const lum=value=>{ctx.clearRect(0,0,1,1);ctx.fillStyle=value;ctx.fillRect(0,0,1,1);return [...ctx.getImageData(0,0,1,1).data].slice(0,3).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4).reduce((s,v,i)=>s+v*[.2126,.7152,.0722][i],0);};

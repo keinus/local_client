@@ -6,8 +6,8 @@
 - 영문 보조명: `Private Archive`
 - 코드 패키지: `personal-archive-desktop`
 - 패키징 이름: `PrivateArchive`
-- 현재 버전: `0.7.20`
-- 문서 기준일: `2026-10-17`
+- 현재 버전: `0.7.23`
+- 문서 기준일: `2026-11-12`
 - 제품 문장: 내 자료를 내 컴퓨터에 두고, 내가 검토한 근거만 답변에 쓰는 개인 지식 아카이브
 
 ## 1. 제품 비전
@@ -226,9 +226,10 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 | PRD-AGENT-013 | 새 Agentic thread는 첫 실행 전 모델을 선택할 수 있고, 첫 실행 이후 follow-up·approval resume을 포함해 같은 모델을 강제해야 한다. | P0 |
 | PRD-AGENT-014 | Agentic workspace는 Explorer와 VS Code로 열 수 있어야 하며, 실행 중에는 workspace 전환을 차단해야 한다. | P1 |
 | PRD-AGENT-015 | 전문 명령의 MCP 서버 선택 범위는 유지하고 지정 서버를 사용할 수 없으면 오류를 표시해야 한다. | P0 |
-| PRD-AGENT-016 | RAG·Admin의 MCP는 기존 utility process를 재사용하고 Codex 로컬 MCP는 native 연결, SSH MCP는 실행별 gateway scope로 연결해야 한다. | P0 |
+| PRD-AGENT-016 | RAG·Admin의 MCP는 기존 utility process를 재사용한다. 로컬과 SSH 작업 모두 MCP 도구 실행은 로컬 Codex의 native 연결을 사용해야 한다. | P0 |
 | PRD-AGENT-017 | 데스크톱 실행은 분리된 start/resume IPC와 run 상태를 사용하고, HTTP 스트림 연결에 실행 수명을 묶지 않아야 한다. | P0 |
-| PRD-AGENT-018 | SSH Linux 작업공간은 로컬 번들 Codex에서 제어하고 파일과 승인된 명령은 SSH로 처리한다. 원격 Codex 설치와 역방향 포트 전달은 필요 없다. | P0 |
+| PRD-AGENT-018 | SSH Linux 작업공간은 로컬 번들 Codex에서 제어한다. 파일은 SFTP, 명령은 원격 `/bin/sh`로 처리하며 설정된 실행 승인 방식을 따른다. 원격 Codex 설치와 역방향 포트 전달은 필요 없다. | P0 |
+| PRD-AGENT-019 | 모델에 로컬 OS와 Codex가 감지한 셸을 안내해야 한다. SSH에서는 원격 Linux와 `/bin/sh`를 명시하고 로컬 Codex 호스트의 셸·경로와 구분해야 한다. | P0 |
 
 현재 실행 경계와 전환 제약은 [Codex 실행 엔진](docs/agentic-codex-runtime.md)을 따른다.
 

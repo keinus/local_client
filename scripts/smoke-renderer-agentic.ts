@@ -916,6 +916,26 @@ function assertTranscriptBehavior(createAgenticTranscript) {
   });
 
   const plainValue = (value) => JSON.parse(JSON.stringify(value));
+  const codexHistory = transcript.agenticRunTranscriptSegments({
+    runId: 'codex-history',
+    status: 'completed',
+    finalText: '트리 구조와 핵심 모듈입니다.\n\n- 진입점',
+    events: [
+      { type: 'text_delta', callId: 'progress', text: '구조를' },
+      { type: 'text_delta', callId: 'progress', text: ' 살펴봅니다.' },
+      { type: 'reasoning_delta', callId: 'reasoning', reasoning: '모듈' },
+      { type: 'reasoning_delta', callId: 'reasoning', reasoning: '\n- 확인' },
+      { type: 'text_delta', callId: 'answer', text: '트리 구조' },
+      { type: 'text_delta', callId: 'answer', text: '와 핵심 모듈입니다.' },
+      { type: 'text_delta', callId: 'answer', text: '\n\n' },
+      { type: 'text_delta', callId: 'answer', text: '- 진입점' }
+    ]
+  });
+  assert.deepEqual(plainValue(codexHistory.map(({ kind, text }) => ({ kind, text }))), [
+    { kind: 'assistant_text', text: '구조를 살펴봅니다.' },
+    { kind: 'reasoning', text: '모듈\n- 확인' },
+    { kind: 'assistant_text', text: '트리 구조와 핵심 모듈입니다.\n\n- 진입점' }
+  ], 'SMOKE FAIL: restored Codex deltas must preserve line breaks and render once per item');
   const batchEvent = { type: 'tool_batch_start', step: 1, output: { count: 3 } };
   assert.equal(transcript.agenticCurrentActivity({ status: 'running', events: [batchEvent] }).activityLabel,
     '도구 3개 실행 중', 'batch progress belongs in the composer status');
@@ -1059,6 +1079,33 @@ function assertTranscriptBehavior(createAgenticTranscript) {
       output: { ok: false, status: 'failed', error: 'stream failed', code: 'E_STREAM' }
     }
   );
+  const shellError = 'Get-ChildItem : \'D:\\study\\castrelyx\\agent\\dist\' 경로에 대한 액세스가 거부되었습니다.\r\n' +
+    '    + FullyQualifiedErrorId : DirUnauthorizedAccessError,Microsoft.PowerShell.Commands.GetChildItemCommand\r\n\r\nCount\r\n-----\r\n   56';
+  for (const scenario of [
+    { name: 'native combined output', output: { aggregatedOutput: shellError, stdout: shellError }, expected: shellError },
+    { name: 'combined output only', output: { aggregatedOutput: shellError }, expected: shellError },
+    { name: 'stdout with blank other streams', output: { stderr: ' \r\n', aggregatedOutput: '\n', stdout: shellError }, expected: shellError },
+    { name: 'stderr takes precedence', output: { stderr: 'stderr failure', aggregatedOutput: shellError, stdout: shellError }, expected: 'stderr failure' },
+    { name: 'explicit message takes precedence', output: { message: 'explicit failure', stderr: shellError }, expected: 'explicit failure' },
+    { name: 'empty output', output: { stderr: ' \r\n', aggregatedOutput: '\n', stdout: ' \t' }, expected: '구체적인 원인이 기록되지 않았습니다.' }
+  ]) {
+    const failure = {
+      type: 'tool_result', step: 2, tool: 'terminal', callId: 'shell-error',
+      input: { command: 'Get-ChildItem -Recurse -File -Depth 3', cwd: 'D:\\study\\castrelyx\\agent' },
+      output: { ok: false, status: 'failed', type: 'commandExecution', exitCode: 1, ...scenario.output }
+    };
+    const failureSegments = transcript.agenticRunTranscriptSegments({
+      runId: `shell-error-${scenario.name}`, status: 'failed', agenticEvents: [failure]
+    });
+    for (const detail of [
+      failureSegments.find((segment) => segment.kind === 'error')?.text,
+      transcript.agenticRunAnswerText({ status: 'failed', errorLog: [failure] })
+    ]) {
+      assert.ok(String(detail).includes(`원인 / 오류 근거: ${scenario.expected}`),
+        `SMOKE FAIL: ${scenario.name} must expose the recorded failure evidence in live and restored errors`);
+      assert.ok(String(detail).includes('종료 코드: 1'), 'SMOKE FAIL: failure evidence must retain the exit code');
+    }
+  }
   assert.equal(transcript.agenticRunIdValue({ run_id: 'run-1' }), 'run-1');
   assert.equal(transcript.agenticRunThreadId({ thread_id: 'thread-1' }), 'thread-1');
   assert.equal(transcript.agenticRunWorkspaceId({ workspace_id: 'workspace-1' }), 'workspace-1');

@@ -51,6 +51,12 @@
   }
 
   #view-workspace .workspace-focused-shell.workspace-focus-canvas[data-rail-collapsed='true'] .workspace-conversation-rail { visibility: hidden; }
+
+  #view-workspace .workspace-focus-canvas .workspace-composer-model {
+    flex: 0 1 220px;
+    width: 220px;
+    min-width: 150px;
+  }
 }
 
 #view-workspace .workspace-focused-shell.workspace-focus-canvas .workspace-conversation-rail { background: var(--conversation-history); }
@@ -387,6 +393,7 @@
 @media (min-width: 1300px) {
   #view-agentic .agentic-focused-workspace:not(.inspector-collapsed) { --review-track: var(--conversation-review-width); }
   #view-agentic .agentic-focused-workspace.inspector-collapsed .agentic-work-inspector { display: none; }
+  #view-agentic .agentic-focused-workspace .agentic-work-inspector.is-open ~ .agentic-drawer-scrim { display: none; }
 }
 
 @media (max-width: 1299px) {
@@ -403,7 +410,7 @@
     visibility: hidden;
   }
   #view-agentic .agentic-focused-workspace .agentic-work-inspector.is-open { visibility: visible; }
-  #view-agentic .agentic-work-inspector.is-open ~ .agentic-drawer-scrim { display: block; position: absolute; inset: 0; }
+  #view-agentic .agentic-focused-workspace .agentic-work-inspector.is-open ~ .agentic-drawer-scrim { display: block; position: absolute; inset: 0; }
 }
 
 @media (max-width: 760px) {

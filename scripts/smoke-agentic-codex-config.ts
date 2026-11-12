@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 
 const { codexProcessOptions, codexThreadConfig, codexPermissionConfig } = require('../src/agentic/codexConfig');
@@ -16,6 +17,28 @@ function main() {
   assert(!JSON.stringify(processOptions.args).includes('provider-secret'));
   assert(!JSON.stringify(processOptions.args).includes('mcp-secret'));
   assert(processOptions.args.includes('features.shell_tool=false'));
+  const qwenContext = codexProcessOptions({
+    ...base, runtime: { ...base.runtime, model: 'qwen3.8-flash-next-iq3_s', contextWindowTokens: 131072 }
+  }, processOptions.cwd);
+  assert(qwenContext.args.includes('model_context_window=131072'));
+  assert(qwenContext.args.includes('model_auto_compact_token_limit=98072'));
+  assert(!processOptions.args.some(arg => arg.startsWith('model_context_window=')));
+  const enabledShell = codexProcessOptions({ ...base, workspaceContext: { workspaceRoot } }, processOptions.cwd);
+  assert(enabledShell.args.includes('default_permissions=":workspace"'), 'default workspaces must use the native workspace profile');
+  assert(!enabledShell.args.some(arg => arg.startsWith('permissions.privatearchive.')), 'default workspaces must not inject app path rules');
+  const readOnlyWorkspace = codexProcessOptions({ ...base, workspaceContext: { workspaceRoot, policy: { writeMode: 'deny' } } }, processOptions.cwd);
+  assert(readOnlyWorkspace.args.includes('default_permissions=":read-only"'), 'read-only workspaces must use the native read-only profile');
+  const bundledRg = require.resolve('@vscode/ripgrep-' + process.platform + '-' + process.arch
+    + '/bin/' + (process.platform === 'win32' ? 'rg.exe' : 'rg'));
+  const executableDirectory = path.dirname(bundledRg);
+  const pathValue = (options) => Object.entries(options.env)
+    .find(([key]) => key.toLowerCase() === 'path')?.[1];
+  assert.equal(String(pathValue(enabledShell)).split(path.delimiter)[0], executableDirectory,
+    'the local Agentic shell must resolve the bundled rg before any system install');
+  assert.match(execFileSync(bundledRg, ['--version'], { encoding: 'utf8', windowsHide: true }), /^ripgrep /);
+  assert(!String(pathValue(processOptions)).split(path.delimiter).includes(executableDirectory));
+  assert(!String(pathValue(codexProcessOptions({ ...base, noLocalTools: true }, processOptions.cwd)))
+    .split(path.delimiter).includes(executableDirectory));
   assert(codexProcessOptions({ ...base, workspaceContext: { workspaceRoot, policy: { execute_mode: 'deny' } } }, processOptions.cwd)
     .args.includes('features.shell_tool=false'), 'legacy execution denial must hide the shell tool');
   assert.equal(processOptions.env.PRIVATEARCHIVE_CODEX_API_KEY, 'provider-secret');
@@ -31,7 +54,7 @@ function main() {
   assert.equal(filesystem[':root'], 'deny');
   assert.equal(filesystem[workspaceRoot].src, 'read');
   assert.equal(filesystem[workspaceRoot]['**/.env'], 'deny');
-  assert.equal(filesystem[workspaceRoot]['**/.env.*'], 'deny');
+  assert(!filesystem[workspaceRoot]['**/.env.*'], 'explicit rules must not inject extra filename patterns');
   assert.equal(filesystem[workspaceRoot]['**/*.key'], 'deny');
   assert(!filesystem[workspaceRoot]['.']);
   assert.throws(() => codexPermissionConfig({ workspaceRoot, policy: { readRoots: [], writeMode: 'allow' } }), /codex_read_roots_empty/);

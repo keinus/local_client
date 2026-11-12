@@ -4,6 +4,8 @@ const crypto = require('node:crypto');
 const { once } = require('node:events');
 const { pipeline } = require('node:stream/promises');
 const { codexProviderBaseUrl } = require('./agentic/codexConfig');
+const { readContextRejection } = require('./agentic/codexContext');
+const { parseJsonSafe } = require('./jsonParsing');
 const { flattenCodexNamespaces, restoreCodexNamespaceEvents, restoreCodexOutput } = require('./agentic/codexNamespaceTools');
 
 const maxBodyBytes = 64 * 1024 * 1024;
@@ -36,7 +38,8 @@ function omitMalformedToolHistory(payload) {
   for (const item of payload.input) {
     if (item?.type !== 'function_call' || !item.call_id || typeof item.arguments !== 'string') continue;
     try {
-      JSON.parse(item.arguments);
+      const args = JSON.parse(item.arguments);
+      if (args === null || typeof args !== 'object' || Array.isArray(args)) malformed.add(item.call_id);
     } catch {
       malformed.add(item.call_id);
     }
@@ -122,6 +125,19 @@ async function openCodexResponsesGateway(runtime, signal, { overrides = {}, agen
       }
       const status = response.statusCode || 502;
       const type = response.headers['content-type'] || 'application/json';
+      const metadata = agentic ? parseJsonSafe(String(req.headers['x-codex-turn-metadata'] || '')) : null;
+      if (metadata?.request_kind === 'compaction' && payload?.stream === true && [400, 413, 422].includes(status)) {
+        buffered ??= await readBody(response);
+        const rejected = readContextRejection(buffered);
+        if (rejected) {
+          // Native local compaction can drop its oldest input and retry on this typed error.
+          const event = { type: 'response.failed', response: { status: 'failed',
+            error: { code: 'context_length_exceeded', message: rejected.message } } };
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+            .end('event: response.failed\ndata: ' + JSON.stringify(event) + '\n\n');
+          return;
+        }
+      }
       const responseHeaders = { 'Content-Type': type };
       for (const key of ['retry-after', 'x-codex-turn-state', 'x-request-id', 'content-encoding']) {
         if (response.headers[key]) responseHeaders[key] = response.headers[key];

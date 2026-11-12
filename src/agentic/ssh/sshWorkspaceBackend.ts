@@ -75,7 +75,6 @@ function deniedByPolicy(relativePath, policy) {
   return patterns.some((pattern) => {
     const raw = String(pattern || '').trim();
     if (!raw) return false;
-    if (raw === '.env') return basename === '.env' || basename.startsWith('.env.');
     if (raw.includes('*')) {
       const re = wildcardToRegExp(raw);
       return re.test(basename) || re.test(normalized);

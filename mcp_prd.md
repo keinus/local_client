@@ -4,11 +4,10 @@ Agentic 실행은 Codex app-server에 맡긴다. Admin의 MCP 설치·설정·�
 
 ## 실행 경로
 
-- 로컬 Codex: 활성 stdio 서버의 command·args·env·cwd와 도구 allow/deny 목록을 native thread 설정으로 전달한다.
-- SSH Codex: 앱이 기존 로컬 MCP facade를 실행별 scope로 열고, 인증된 Streamable HTTP gateway를 SSH loopback 전달 포트에 연결한다. 로컬 실행 경로나 인증 환경을 원격에 복사하지 않는다.
+- 로컬 및 SSH 작업에서 활성 stdio MCP 서버의 command·args·env·cwd와 도구 allow/deny 목록을 로컬 Codex의 native thread 설정으로 전달한다. MCP 서버 프로세스는 앱이 실행되는 컴퓨터에서 시작한다.
 - RAG·Admin: 기존 mcpProcessHost/mcpConnectionRegistry가 연결 재사용·검색·진단을 관리한다. 서버별 ragSearchEnabled는 검색 포함 여부만 제어한다.
 
-`src/agentic/codexConfig.ts`가 로컬 Codex에 MCP 설정을 전달한다. SSH 작업에서도 MCP는 로컬에서 실행한다. 이벤트는 native MCP 도구 결과를 기존 UI로 변환하며 추가 권한은 Codex의 승인 요청에 응답한다.
+`src/agentic/codexConfig.ts`가 MCP 설정을 전달한다. SSH 작업공간의 파일과 원격 셸 명령은 별도 `ssh_*` 도구가 처리한다. 이벤트는 native MCP 도구 결과를 앱 UI로 변환하며 추가 권한은 Codex의 승인 요청에 응답한다.
 
 ## 설정 계약
 

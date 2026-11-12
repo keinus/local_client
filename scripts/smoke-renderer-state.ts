@@ -73,7 +73,7 @@ function main() {
   const { createRendererState } = stateModule;
   const first = createRendererState({ initialAgenticThreadId: ' agentic-fixed ' });
   guard.assertSilent();
-  assert(Object.keys(first).length === 245, `state property count changed: ${Object.keys(first).length}`);
+  assert(Object.keys(first).length === 248, `state property count changed: ${Object.keys(first).length}`);
   assert(JSON.stringify(first) === JSON.stringify(stateDefaults), 'state defaults or property order changed');
   assert(first.workspaceConversationRailCollapsed === false, 'Chat rail should start expanded');
   assert(first.workspaceConversationDrawerOpen === false, 'Chat drawer should start closed');

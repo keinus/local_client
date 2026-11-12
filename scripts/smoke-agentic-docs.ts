@@ -31,10 +31,10 @@ function main() {
   }
   assert(readme.includes('Agentic 실행 전에는 반드시 workspace 폴더를 선택해야'), 'README should document required workspace selection');
   assert(manual.includes('workspace 선택'), 'manual should document workspace selection');
-  for (const label of ['작업 히스토리', '대화', '변경', '활동', '작업 계획', '작업 상태']) {
-    assert(manual.includes(label), `manual should document Agentic focused workspace label:${label}`);
+  for (const label of ['작업 기록', '대화', '요청·계획', '변경', '검증', '실행 기록', '작업 검토']) {
+    assert(manual.includes(`\`${label}\``), `manual should document Agentic focused workspace label:${label}`);
   }
-  assert(readme.includes('work inspector'), 'README should describe the Agentic work inspector');
+  assert(readme.includes('`작업 검토`'), 'README should describe the Agentic review panel');
   assert(!manual.includes('계획 → 실행 → 검증 → 검토'), 'manual should not describe a fixed Agentic stepper');
   assert(prd.includes('approval-gated'), 'PRD should document approval-gated tools');
   console.log(JSON.stringify({ ok: true, docs: 3 }));

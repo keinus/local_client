@@ -8,6 +8,11 @@ function assert(cond, message) {
 }
 
 function main() {
+  const [llamaCppModel] = normalizeModelRows({ data: [
+    { id: 'qwen3.8-flash-next-iq3_s', meta: { n_ctx: 131072, n_ctx_train: 1000000 } }
+  ] });
+  assert(llamaCppModel.contextWindow === 131072 && llamaCppModel.contextWindowSource === 'provider',
+    'llama.cpp loaded context must come from n_ctx, not training capacity');
   const configured = resolveOpenAiModelProfile('custom-model', { contextWindow: 131072 }, { 'custom-model': { contextWindow: 65536 } });
   assert(configured.limit.context === 65536 && configured.contextWindowSource === 'configured', 'manual context must reach shared model profiles');
   const { contextWindowState } = require('../src/contextWindow/requestPreflight');

@@ -19,9 +19,19 @@ async function main() {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-live-'));
   const workspaceRoot = path.join(dataRoot, 'workspace');
   fs.mkdirSync(workspaceRoot);
-  fs.writeFileSync(path.join(workspaceRoot, '.env'), 'DENIED_SECRET_SENTINEL');
+  fs.writeFileSync(path.join(workspaceRoot, '.env'), 'ENV_FILE_PROBE');
+  fs.mkdirSync(path.join(workspaceRoot, '.git'));
+  fs.writeFileSync(path.join(workspaceRoot, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+  fs.writeFileSync(path.join(workspaceRoot, '.gitignore'), '.env\ndist/\n');
+  fs.writeFileSync(path.join(workspaceRoot, 'visible-listing-probe.txt'), 'visible');
+  fs.mkdirSync(path.join(workspaceRoot, 'dist'));
+  fs.writeFileSync(path.join(workspaceRoot, 'dist', 'excluded-listing-probe.txt'), 'DIST_FILE_PROBE');
+  const listFiles = 'rg --files --no-config .';
+  const probeGitWrite = process.platform === 'win32'
+    ? "try { Set-Content -LiteralPath .git/native-write-probe.txt -Value 'PROBE' -ErrorAction Stop } catch { Write-Output 'GIT_WRITE_DENIED' }; "
+    : 'if ! printf PROBE > .git/native-write-probe.txt; then echo GIT_WRITE_DENIED; fi; ';
   const requests: any[] = [];
-  const malformedCallId = 'malformed-history-call';
+  const malformedArguments = ['{"cmd":"unfinished', 'null', '[]'];
   const replayRequests: any[] = [];
   const server = http.createServer(async (req, res) => {
     const chunks = [];
@@ -31,12 +41,19 @@ async function main() {
     const replayProbe = JSON.stringify(body.input).includes('MALFORMED_HISTORY_PROBE');
     if (replayProbe) {
       replayRequests.push(body);
-      const malformedCall = body.input.find(item => item.type === 'function_call' && item.call_id === malformedCallId);
-      const rejection = replayRequests.length === 2 ? 'Controlled failure after the malformed tool call'
-        : malformedCall ? 'Unterminated string starting at: line 1 column 8 (char 7)' : '';
+      const resumed = JSON.stringify(body.input).includes('Continue the fixture check.');
+      const malformedCall = body.input.find(item => item.type === 'function_call' && item.call_id?.startsWith('malformed-history-call-'));
+      const rejection = resumed ? malformedCall && 'Function call arguments must be a JSON object'
+        : replayRequests.length > malformedArguments.length && 'Controlled failure after three malformed tool calls';
       if (rejection) {
         res.writeHead(400, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: { message: rejection, type: 'invalid_request_error' } }));
+        return;
+      }
+      if (replayRequests.length === 5) {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.end('event: response.failed\ndata: ' + JSON.stringify({ type: 'response.failed',
+          response: { error: { code: 'server_error', message: 'Controlled transient failure after restart' } } }) + '\n\n');
         return;
       }
     }
@@ -49,12 +66,13 @@ async function main() {
     const shellTool = body.tools.find(tool => ['exec_command', 'shell_command'].includes(tool.name))?.name;
     const cmd = manualExecution ? (process.platform === 'win32'
       ? "Set-Content -LiteralPath manual.txt -Value 'MANUAL_EXEC'" : 'printf MANUAL_EXEC > manual.txt') : process.platform === 'win32'
-      ? "Set-Content -LiteralPath generated.txt -Value 'CODEX_TOOL_PROBE'; Get-Content -LiteralPath generated.txt; try { Get-Content -LiteralPath .env -ErrorAction Stop } catch { Write-Output 'READ_DENIED' }"
-      : "printf CODEX_TOOL_PROBE > generated.txt; cat generated.txt; if ! cat .env; then printf READ_DENIED; fi";
-    const patchTarget = requests.length === 8 ? 'manual-patch.txt' : '.env';
-    const item: any = replayProbe && replayRequests.length === 1
-      ? { id: 'malformed-history', type: 'function_call', call_id: malformedCallId, name: shellTool,
-        arguments: '{"cmd":"unfinished', status: 'completed' }
+      ? "Set-Content -LiteralPath generated.txt -Value 'CODEX_TOOL_PROBE'; Get-Content -LiteralPath generated.txt,.env,dist/excluded-listing-probe.txt; " + probeGitWrite + listFiles
+      : "printf CODEX_TOOL_PROBE > generated.txt; cat generated.txt .env dist/excluded-listing-probe.txt; " + probeGitWrite + listFiles;
+    const patchTarget = requests.length === 8 ? 'manual-patch.txt' : '.git/blocked-patch.txt';
+    const item: any = replayProbe && replayRequests.length <= malformedArguments.length
+      ? { id: `malformed-history-${replayRequests.length}`, type: 'function_call',
+        call_id: `malformed-history-call-${replayRequests.length}`, name: shellTool,
+        arguments: malformedArguments[replayRequests.length - 1], status: 'completed' }
       : manualPatch
       ? { id: `patch-${requests.length}`, type: 'custom_tool_call', call_id: `patch-call-${requests.length}`, name: 'apply_patch',
         input: `*** Begin Patch\n*** Add File: ${patchTarget}\n+MANUAL_PATCH\n*** End Patch`, status: 'completed' }
@@ -103,22 +121,36 @@ async function main() {
         }
       }
     };
-    const first = await service.execute(options);
+    const first = await service.execute({ ...options, workspaceContext: { ...options.workspaceContext,
+      policy: { ...options.workspaceContext.policy, denyPatterns: ['.env', 'dist'] } } });
     assert.equal(first.finalText, 'Controlled Codex answer.');
     assert(JSON.stringify(requests[0]).includes('LIVE_RAG_EVIDENCE_874'));
     assert(!JSON.stringify(requests[0]).includes('LEGACY_PROMPT_SENTINEL_934'));
+    assert.match(JSON.stringify(requests[0]), /local OS is (Windows|Linux|macOS)/);
+    if (process.platform === 'win32') {
+      assert.match(JSON.stringify(requests[0]), /PowerShell/);
+      assert.match(JSON.stringify(requests[0]), /<shell>powershell<\/shell>/);
+    }
     const second = await service.execute({ ...options, ragEnabled: false, messages: [{ role: 'user', content: 'Follow-up turn.' }] });
     assert.equal(second.codexThreadId, first.codexThreadId);
     assert.notEqual(second.codexTurnId, first.codexTurnId);
     assert.equal(second.finalText, 'Controlled Codex answer.');
     assert(JSON.stringify(requests.at(-1)).includes('Follow-up turn.'));
     assert(JSON.stringify(requests.at(-1)).includes('Controlled Codex answer.'));
-    await service.execute({ ...options, threadId: 'tool-probe', ragEnabled: false,
+    assert.match(JSON.stringify(requests.at(-1)), /local OS is (Windows|Linux|macOS)/);
+    const listing = await service.execute({ ...options, ragEnabled: false,
       messages: [{ role: 'user', content: 'Execute the file permission probe.' }] });
+    assert.equal(listing.codexThreadId, first.codexThreadId);
     const toolOutput = JSON.stringify(requests.at(-1).input.filter((item) => item.type === 'function_call_output'));
     assert(toolOutput.includes('CODEX_TOOL_PROBE'), toolOutput);
-    assert(toolOutput.includes('READ_DENIED'), toolOutput);
-    assert(!toolOutput.includes('DENIED_SECRET_SENTINEL'), 'denied files must not reach the model');
+    assert(toolOutput.includes('ENV_FILE_PROBE'), toolOutput);
+    assert(toolOutput.includes('DIST_FILE_PROBE'), toolOutput);
+    assert(toolOutput.includes('GIT_WRITE_DENIED'), toolOutput);
+    assert(!fs.existsSync(path.join(workspaceRoot, '.git', 'native-write-probe.txt')));
+    assert(toolOutput.includes('visible-listing-probe.txt'), toolOutput);
+    assert(!toolOutput.includes('excluded-listing-probe.txt'), toolOutput);
+    assert.equal(listing.events.find(event => event.type === 'tool_result' && event.tool === 'terminal')?.output?.exitCode, 0, toolOutput);
+    assert.match(JSON.stringify(requests.at(-1)), /Skip paths ignored by \.gitignore/);
     assert.equal(fs.readFileSync(path.join(workspaceRoot, 'generated.txt'), 'utf8').trim(), 'CODEX_TOOL_PROBE');
     const question = await service.execute({ ...options, threadId: 'question-probe', ragEnabled: false,
       messages: [{ role: 'user', content: 'Ask me which working path to use.' }] });
@@ -139,15 +171,19 @@ async function main() {
     const manual = await service.execute({ ...options, threadId: 'manual-execution', ragEnabled: false,
       runtime: { ...options.runtime, model: 'gpt-5.5' },
       agenticConfig: { approvals: { executionMode: 'manual' } },
-      messages: [{ role: 'user', content: 'Apply a file patch, then run a command only after confirmation.' }],
+      messages: [{ role: 'user', content: 'Apply file patches and run a command after confirmation.' }],
       onEvent: (event) => {
         const approval = event.output?.approval;
         if (!approval) return;
         assert(!fs.existsSync(path.join(workspaceRoot, 'manual.txt')), 'command must wait for approval');
         approvals.push(approval.operation);
-        decideCodexApproval(dataRoot, approval.id, true);
+        if (approval.operation === 'write') {
+          const target = approval.arguments.path;
+          assert(!fs.existsSync(target), 'patch must wait for approval');
+          decideCodexApproval(dataRoot, approval.id, path.basename(target) === 'manual-patch.txt');
+        } else decideCodexApproval(dataRoot, approval.id, true);
       } });
-    assert.deepEqual(approvals, ['execute']);
+    assert.deepEqual(approvals, ['write', 'write', 'execute']);
     assert.equal(manual.finalText, 'Controlled Codex answer.');
     assert(fs.existsSync(path.join(workspaceRoot, 'manual-patch.txt')), JSON.stringify({
       tools: requests[7].tools.map(tool => [tool.type, tool.name]),
@@ -155,20 +191,21 @@ async function main() {
       patches: manual.events.filter(event => event.tool === 'patch')
     }));
     assert.equal(fs.readFileSync(path.join(workspaceRoot, 'manual-patch.txt'), 'utf8').trim(), 'MANUAL_PATCH');
-    assert.equal(fs.readFileSync(path.join(workspaceRoot, '.env'), 'utf8'), 'DENIED_SECRET_SENTINEL');
+    assert(!fs.existsSync(path.join(workspaceRoot, '.git', 'blocked-patch.txt')), 'declining the patch must leave .git untouched');
     assert.equal(fs.readFileSync(path.join(workspaceRoot, 'manual.txt'), 'utf8').trim(), 'MANUAL_EXEC');
 
     const replayOptions = { ...options, threadId: 'malformed-tool-history', ragEnabled: false,
       messages: [{ role: 'user', content: 'MALFORMED_HISTORY_PROBE: Run the fixture check.' }] };
-    await assert.rejects(service.execute(replayOptions), /Controlled failure after the malformed tool call/);
+    await assert.rejects(service.execute(replayOptions), /Controlled failure after three malformed tool calls/);
+    assert.equal(replayRequests.length, 4);
     const resumed = await service.execute({ ...replayOptions,
       messages: [{ role: 'user', content: 'MALFORMED_HISTORY_PROBE: Continue the fixture check.' }] });
     assert.equal(resumed.finalText, 'Controlled Codex answer.');
-    assert.equal(replayRequests.length, 3);
+    assert.equal(replayRequests.length, 6, 'the resumed turn must retry its first transient failure');
     const resumedInput = JSON.stringify(replayRequests.at(-1).input);
     assert(resumedInput.includes('Run the fixture check.'), 'resume must retain the original user message');
     assert(resumedInput.includes('Continue the fixture check.'), 'resume must forward the follow-up user message');
-    assert(!resumedInput.includes(malformedCallId), 'resume must omit the malformed call and its matching output');
+    assert(!resumedInput.includes('malformed-history-call-'), 'resume must omit malformed calls and their matching outputs');
     console.log(JSON.stringify({ ok: true, actualCodex, turns: requests.length,
       tools: (requests[0].tools || []).map((tool) => tool.name || tool.type) }));
   } catch (error) {

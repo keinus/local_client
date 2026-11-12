@@ -20,6 +20,8 @@ async function runModelCatalogSuite() {
   const catalogUrls = buildModelCatalogUrls('https://example.test');
   assert(catalogUrls.length === 1, 'model catalog should use a single configured endpoint');
   assert(catalogUrls[0] === 'https://example.test/v1/models', 'model catalog primary URL mismatch');
+  assert(buildModelCatalogUrls('https://example.test/proxy/v1')[0] === 'https://example.test/proxy/v1/models',
+    'model catalog must preserve the proxy prefix without duplicating the API root');
   const v1CatalogUrls = buildModelCatalogUrls('https://example.test/v1/chat/completions');
   assert(v1CatalogUrls.length === 1, 'legacy full chat endpoint should normalize to a single model endpoint');
   assert(v1CatalogUrls[0] === 'https://example.test/v1/models', 'legacy full chat endpoint should map through configured model path');

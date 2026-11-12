@@ -712,7 +712,7 @@ const phase6FactoryContracts = [
     relativePath: 'renderer/features/agentic/git.ts',
     factoryName: 'createAgenticGit',
     members: [
-      'renderAgenticGitSummary', 'renderAgenticGitView', 'refreshAgenticGit',
+      'renderAgenticGitSummary', 'renderAgenticGitView', 'renderAgenticReviewGit', 'refreshAgenticGit',
       'runSelectedAgenticGitAction', 'initSelectedAgenticGitRepository'
     ]
   },
@@ -791,9 +791,9 @@ const phase6DependencyContracts = [
   ['renderer/features/agentic/run-workspace-view.ts', ['../../../src/agentic/completionStatus']],
   ['renderer/features/agentic/execution-log-view.ts', []],
   ['renderer/features/agentic/history-view.ts', []],
-  ['renderer/features/agentic/view.ts', ['../../../src/agentic/completionStatus']],
+  ['renderer/features/agentic/view.ts', ['../../../src/agentic/completionStatus', './layout']],
   ['renderer/features/agentic/run-controller.ts', []],
-  ['renderer/features/agentic/events.ts', []],
+  ['renderer/features/agentic/events.ts', ['./layout']],
   ['renderer/features/agentic/smoke-hook.ts', []],
   ['renderer/features/agentic/index.ts', [
     './events', './execution-log-view', './git', './history-view', './run-controller', './slash-picker', './smoke-hook', './ssh-connection-sheet',

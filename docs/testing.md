@@ -29,7 +29,14 @@ npm.cmd run smoke:all
 
 ## Codex 전환 검사
 
-실행 프로토콜은 smoke:agentic-codex-client/runtime/config/live, 실제 스킬·MCP는 smoke:agentic-codex-extensions, Windows 초기 환경은 smoke:agentic-codex-windows, 로컬 Codex의 SSH 연동은 smoke:agentic-codex-ssh로 검사합니다. Chat과 Wiki의 공용 생성 경로는 smoke:codex-generation으로 검사합니다.
+| 영역 | 명령 |
+| --- | --- |
+| Codex 프로토콜·설정·실행 수명 | `npm run smoke:agentic-codex-client`, `npm run smoke:agentic-codex-config`, `npm run smoke:agentic-codex-runtime` |
+| 로컬 OS·셸 문맥, 재개와 잘못된 도구 이력 처리 | `npm run smoke:agentic-codex-live` |
+| SSH OS·셸 문맥, 원격 파일과 명령 승인 | `npm run smoke:agentic-codex-ssh` |
+| 스킬·MCP·공급자 스키마 호환 | `npm run smoke:agentic-codex-extensions` |
+| Windows 초기 환경 | `npm run smoke:agentic-codex-windows` |
+| Chat과 Wiki 공용 생성 경로 | `npm run smoke:codex-generation` |
 
 `npm run smoke:agentic-ipc-local`과 `npm run smoke:agentic-long-input`은 실제 Codex를 통과하는 IPC·후속 대화·취소·긴 입력·첨부를 확인합니다. `npm run smoke:agentic-completion-ui`는 실제 Electron 화면의 실행 버튼·답변 표시를 검사합니다. 이전 엔진 전용 완료심사·문서 검토·Qwen fallback 검사는 제거했습니다.
 

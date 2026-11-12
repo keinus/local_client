@@ -10520,10 +10520,6 @@ application's existing surface/color tokens. */
     min-width: 0;
   }
 
-  #view-knowledge .knowledge-catalog-filters label:last-child {
-    grid-column: 1 / -1;
-  }
-
   #view-knowledge .knowledge-catalog-filters select {
     width: 100%;
     min-width: 0;

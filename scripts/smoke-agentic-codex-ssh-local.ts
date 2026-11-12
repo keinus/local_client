@@ -10,6 +10,7 @@ const { startCodexResponseServer, replyCodexText, replyCodexCall } = require('./
 async function main() {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-ssh-local-'));
   const calls: string[] = [];
+  const listFiles = 'rg --files --no-config .';
   const backend = {
     ensureReady: async () => {},
     resolvePath: async (file) => ({ relativePath: file, absolutePath: '/srv/project/' + file }),
@@ -26,9 +27,10 @@ async function main() {
       return { path: file };
     },
     exec: async (input) => {
-      assert.equal(input.command, 'pwd');
+      assert.equal(input.command, listFiles);
+      assert.equal(input.cwd, '.');
       calls.push('exec');
-      return { ok: true, exitCode: 0, stdout: '/srv/project\n', stderr: '' };
+      return { ok: true, exitCode: 0, stdout: 'note.txt\nresult.txt\n', stderr: '' };
     }
   };
   const provider = await startCodexResponseServer(({ body, res }) => {
@@ -46,10 +48,10 @@ async function main() {
         break;
       case 'write':
         assert(JSON.stringify(last).includes('result.txt'));
-        tool('ssh_run_command', { command: 'pwd', cwd: '.' }, 'exec');
+        tool('ssh_run_command', { command: listFiles, cwd: '.' }, 'exec');
         break;
       case 'exec':
-        assert(JSON.stringify(last).includes('/srv/project'));
+        assert(JSON.stringify(last).includes('note.txt'));
         replyCodexText(res, 'Remote work completed.');
         break;
       default:
@@ -78,6 +80,10 @@ async function main() {
         }
       });
       assert.equal(result.finalText, 'Remote work completed.');
+      const modelRequest = JSON.stringify(provider.requests.at(-1).body);
+      assert.match(modelRequest, /remote OS is Linux.*\/bin\/sh/);
+      assert.match(modelRequest, /<environment_context>.*local Codex host/);
+      assert.match(modelRequest, /Skip paths ignored by \.gitignore/);
       assert.deepEqual(calls, ['read', 'write', 'exec']);
       assert.deepEqual(approvals, executionMode === 'manual' ? ['execute'] : []);
     }

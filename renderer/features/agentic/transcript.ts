@@ -482,6 +482,8 @@ function createAgenticTranscript(dependencies: any = {}) {
     const command = output.command || input.command || input.cmd || input.code || '';
     const location = output.cwd || output.path || input.cwd || input.workdir || input.path || input.filePath || '';
     const message = String(diagnostics.message || row.message || row.error || output.error || output.message || output.reason || '').trim();
+    const evidence = [message, output.stderr, output.aggregatedOutput, output.stdout]
+      .map((value) => String(value ?? '').trim()).find(Boolean);
     const status = agenticErrorStatus(row);
     const type = String(row.type || row.event || '').trim();
     const code = String(diagnostics.code || row.code || output.code || '').trim();
@@ -536,7 +538,7 @@ function createAgenticTranscript(dependencies: any = {}) {
       command ? `실행 명령:\n${agenticSegmentDataText(command)}` : '',
       output.exitCode != null ? `종료 코드: ${output.exitCode}` : '',
       output.signal ? `종료 신호: ${output.signal}` : '',
-      `원인 / 오류 근거: ${message || output.stderr || '구체적인 원인이 기록되지 않았습니다.'}`,
+      `원인 / 오류 근거: ${evidence || '구체적인 원인이 기록되지 않았습니다.'}`,
       context.input || row.input != null ? `요청 입력:\n${agenticSegmentDataText(input)}` : '',
       status ? `status: ${status}` : '',
       type ? `type: ${type}` : '',
@@ -623,6 +625,7 @@ function createAgenticTranscript(dependencies: any = {}) {
       const step = Number(event.step || 0) || 0;
       const tool = String(event.tool || '').trim();
       const callId = String(event.callId || event.call_id || '').trim();
+      const deltaKey = step || (callId ? `item-${callId}` : index);
       if (type === 'step_start') {
         segments.push({
           id: agenticTranscriptSegmentId(runId, step, 'step_header', index),
@@ -634,7 +637,7 @@ function createAgenticTranscript(dependencies: any = {}) {
       }
       if (type === 'reasoning_delta' || event.reasoning) {
         const reasoningText = String(event.reasoning || event.reasoning_content || event.text || event.delta || '');
-        agenticAppendSegmentText(segments, runId, step, 'reasoning', step || index, reasoningText, {
+        agenticAppendSegmentText(segments, runId, step, 'reasoning', deltaKey, reasoningText, {
           streaming: options.active === true
         });
         continue;
@@ -643,7 +646,7 @@ function createAgenticTranscript(dependencies: any = {}) {
         if ((type === 'text_delta' || type === 'step_text_delta') && supersededTextSteps.has(step)) {
           continue;
         }
-        agenticAppendSegmentText(segments, runId, step, 'assistant_text', step || index, String(event.text || event.delta || ''), {
+        agenticAppendSegmentText(segments, runId, step, 'assistant_text', deltaKey, String(event.text || event.delta || ''), {
           streaming: options.active === true
         });
         continue;

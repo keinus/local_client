@@ -103,11 +103,17 @@ function checkAgenticEventBinding(repoRoot) {
     },
     querySelector(selector) {
       if (['[data-agentic-task-inbox]', '[data-agentic-work-inspector]'].includes(selector)) {
+        const focusTarget = {
+          getClientRects() { return [{}]; },
+          focus() {
+            activeElement = this;
+            calls.push(['drawer-focus', selector]);
+          }
+        };
         return {
-          querySelector() {
-            return { focus() { calls.push(['drawer-focus', selector]); } };
-          },
-          querySelectorAll() { return []; }
+          getClientRects() { return [{}]; },
+          querySelectorAll() { return [focusTarget]; },
+          contains(element) { return element === focusTarget; }
         };
       }
       if (selector === '[data-agentic-workspace-menu="canvas"]') return workspaceMenu;
@@ -156,7 +162,7 @@ function checkAgenticEventBinding(repoRoot) {
       },
       queueMicrotask(callback) { callback(); },
       window: {
-        innerWidth: 1440,
+        innerWidth: 720,
         addEventListener(type, _listener, options = null) {
           registrations.push(['window', type, options]);
         },

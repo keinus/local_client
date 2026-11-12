@@ -61,8 +61,9 @@ function createCodexEventProjection(emit, context: any = {}) {
         emit({ type: 'git_diff', output: { diff: params.diff } });
       } else if (method === 'thread/tokenUsage/updated') {
         usage = params.tokenUsage?.last || null;
-      } else if (method === 'thread/compacted') {
-        emit({ type: 'context_compression', output: { status: 'completed', engine: 'codex' } });
+      } else if (item.type === 'contextCompaction' && ['item/started', 'item/completed'].includes(method)) {
+        const phase = method === 'item/completed' ? 'completed' : 'started';
+        emit({ type: 'context_compression', output: { phase, status: phase, engine: 'codex' } });
       }
     },
     finish() {
