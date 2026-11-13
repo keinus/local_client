@@ -21,6 +21,19 @@ function main() {
   const workspaceRoot = path.join(tempRoot, 'repo');
   fs.mkdirSync(workspaceRoot, { recursive: true });
 
+  const statusWorkspaceRoot = path.join(tempRoot, 'status-repo');
+  saveWorkspaceAgenticRun(statusWorkspaceRoot, { runId: 'status-transition', status: 'running', statusDetail: '도구 응답 대기' });
+  const terminalUpdate = saveWorkspaceAgenticRun(statusWorkspaceRoot, { runId: 'status-transition', status: 'completed' });
+  assert(terminalUpdate.statusDetail === 'completed', 'a sparse terminal update must discard the previous status detail');
+  assert(terminalUpdate.status_detail === terminalUpdate.statusDetail, 'status detail aliases must agree');
+  const explicitDetail = saveWorkspaceAgenticRun(statusWorkspaceRoot, { runId: 'status-detail', status: 'failed', status_detail: 'connection closed' });
+  assert(explicitDetail.statusDetail === 'connection closed', 'explicit status details must survive normalization');
+  const recoveredDetail = saveWorkspaceAgenticRun(statusWorkspaceRoot, {
+    runId: 'older-history', status: 'completed', statusDetail: 'running',
+    events: [{ type: 'run_terminal', output: { status: 'completed', ok: true } }]
+  });
+  assert(recoveredDetail.statusDetail === 'completed', 'stored terminal evidence must replace stale history details');
+
   const first = saveWorkspaceAgenticRun(workspaceRoot, {
     runId: 'agentic:run/one',
     workspaceId: 'ws_file_history',

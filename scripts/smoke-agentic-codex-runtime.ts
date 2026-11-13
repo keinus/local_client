@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const { createCodexRunService } = require('../src/agentic/codexRunService');
+const { createCodexRunService, shutdownCodexRuns } = require('../src/agentic/codexRunService');
 const { listCodexApprovals, decideCodexApproval, registerCodexApproval, expireCodexApprovals } = require('../src/agentic/codexApprovals');
 
 async function checkApprovalOwnership() {
@@ -53,6 +53,7 @@ async function main() {
     },
     createClient: async (processOptions, handlers) => {
       starts.push(processOptions);
+      let clientClosed = false;
       const notify = (method, params) => handlers.onNotification({ method, params: { threadId: 'codex-thread', turnId: 'turn-1', ...params } });
       return {
         request: async (method, params) => {
@@ -96,7 +97,8 @@ async function main() {
           notify('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
         },
         reject: () => { throw new Error('unexpected unsupported native request'); },
-        close: async () => { closed++; },
+        get closed() { return clientClosed; },
+        close: async () => { if (!clientClosed) closed++; clientClosed = true; },
         onClose: () => () => {}
       };
     }
@@ -114,6 +116,7 @@ async function main() {
   assert.equal(result.finalText, '답변');
   assert.equal(result.codexThreadId, 'codex-thread');
   assert.equal(requests.find(row => row.method === 'thread/start').params.approvalPolicy, 'never');
+  assert.equal(requests.find(row => row.method === 'thread/start').params.config.default_permissions, ':danger-full-access');
   assert.equal(searches, 1);
   assert(events.some((row) => row.type === 'text_delta' && row.text === '답변'));
   const firstInput = requests.find((row) => row.method === 'turn/start').params.input;
@@ -144,10 +147,11 @@ async function main() {
   assert.equal(sshThread.config.mcp_servers.local.command, 'local-mcp');
   assert(sshThread.cwd.startsWith(dataRoot));
   assert(sshThread.dynamicTools.some(tool => tool.name === 'ssh_read_file'));
+  const startsBeforeFollowup = starts.length;
   await service.execute({ ...options, ragEnabled: false });
   assert.equal(searches, 1);
-  assert(requests.some((row) => row.method === 'thread/resume' && row.params.threadId === 'codex-thread'));
-  assert.equal(requests.filter(row => row.method === 'thread/resume').at(-1).params.developerInstructions, localInstructions);
+  assert.equal(starts.length, startsBeforeFollowup, 'loaded local thread must reuse its process');
+  assert.equal(requests.filter(row => row.method === 'turn/start').at(-1).params.threadId, 'codex-thread');
   assert(!JSON.stringify(requests.filter((row) => row.method === 'turn/start').at(-1)).includes('RAG_EVIDENCE_42'));
   await service.execute({ ...options, agenticConfig: { rag: { enabled: false } } });
   assert.equal(searches, 1);
@@ -177,7 +181,7 @@ async function main() {
   assert.deepEqual(patchDecisions, [[98, 'decline'], [96, 'accept'], [97, 'decline']]);
   assert.equal(listCodexApprovals(dataRoot, 'workspace').length, 0);
   assert.throws(() => decideCodexApproval(dataRoot, pending[0].id, true), /approval_not_pending/);
-  assert.equal(closed, 7);
+  assert(closed < starts.length, 'the completed execution must leave a reusable connection');
   scenario = 'success';
   await service.execute({ ...options, ragEnabled: false, agenticCommand: { command: 'skill', skillNames: ['selected'], source: 'slash' } });
   assert(requests.filter((row) => row.method === 'turn/start').at(-1).params.input.some((row) => row.type === 'skill' && row.name === 'selected'));
@@ -197,8 +201,17 @@ async function main() {
   assert((await service.execute({ ...options, ragEnabled: false })).finalText.includes('MCP 입력 필요'));
   scenario = 'success';
   await service.execute({ ...options, ragEnabled: false, messages: [{ role: 'user', content: 'A 경로' }] });
-  assert.equal(requests.filter(row => row.method === 'thread/resume').at(-1).params.threadId, question.codexThreadId);
+  assert.equal(requests.filter(row => row.method === 'turn/start').at(-1).params.threadId, question.codexThreadId);
   assert.deepEqual(requests.filter(row => row.method === 'turn/start').at(-1).params.input, [{ type: 'text', text: 'A 경로', text_elements: [] }]);
+  const readOnly = { ...options, threadId: 'readonly-approval', ragEnabled: false,
+    workspaceContext: { ...options.workspaceContext, policy: { writeMode: 'deny', executeMode: 'ask' } } };
+  await service.execute(readOnly);
+  const beforeApprovalChange = requests.length;
+  await service.execute({ ...readOnly, agenticConfig: { approvals: { executionMode: 'manual' } } });
+  assert(requests.slice(beforeApprovalChange).some(row => row.method === 'thread/resume' && row.params.approvalPolicy === 'untrusted'),
+    'changing approval mode must reconfigure a loaded read-only thread even without MCP');
+  await shutdownCodexRuns();
+  assert.equal(closed, starts.length, 'shutdown must close retained connections');
   fs.rmSync(dataRoot, { recursive: true, force: true });
   console.log('PASS: Codex lifecycle, RAG propagation, prompt ownership, resume, approval and cancellation');
 }

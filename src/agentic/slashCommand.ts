@@ -5,6 +5,12 @@ const { isPathAllowedByPolicy } = require('./workspacePolicy');
 const { parseSkillCommand, normalizeSkillCommand } = require('./skillCommand');
 
 const COMMAND_DEFINITIONS = {
+  goal: {
+    command: 'goal',
+    mode: 'goal',
+    skillNames: [],
+    instruction: 'Pursue the explicitly requested native Codex goal until it is complete or cannot continue.'
+  },
   'document-organize': {
     command: 'document-organize',
     mode: 'document-organization',
@@ -62,6 +68,8 @@ const COMMAND_DEFINITIONS = {
 };
 
 const COMMAND_ALIASES = {
+  goal: 'goal',
+  '목표': 'goal',
   '문서정리': 'document-organize',
   'document-organize': 'document-organize',
   'doc-organize': 'document-organize',

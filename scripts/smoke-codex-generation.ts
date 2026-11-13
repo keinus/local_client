@@ -11,6 +11,7 @@ const { closeAllAppDbs } = require('../src/sqliteDb');
 const { initWiki, createWikiDoc, rebuildWikiSearchIndex } = require('../src/wikiStore');
 const { closeWikiSearchDbs } = require('../src/wikiSearchStore');
 const { startCodexResponseServer, replyCodexText } = require('./fixtures/codex-responses');
+const { installCodexGeneration, shutdownCodexGeneration } = require('../src/codexGeneration');
 
 async function main() {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-generation-'));
@@ -32,7 +33,6 @@ async function main() {
   });
   let service;
   try {
-    const { installCodexGeneration } = require('../src/codexGeneration');
     installCodexGeneration(dataRoot);
     ensureDataLayout(dataRoot);
     const config = defaultConfig();
@@ -91,6 +91,7 @@ async function main() {
     if (providerFailure) throw providerFailure;
     console.log('PASS: Chat streaming, RAG citations, Wiki schemas, token limits and cancellation through Codex');
   } finally {
+    await shutdownCodexGeneration();
     await service?.closeAsync();
     await provider.close();
     await closeWikiSearchDbs(dataRoot);

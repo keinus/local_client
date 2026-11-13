@@ -4,11 +4,13 @@ const { createCodexClient } = require('./codexClient');
 const { spawnCodexProcess, withCodexStartupLock } = require('./codexProcess');
 const { codexSessionPaths, readCodexSession, saveCodexSession } = require('./codexSessionStore');
 const { createCodexEventProjection } = require('./codexEvents');
+const { createCodexRunLifecycle } = require('./codexRunLifecycle');
+const { createCodexRuntimePool, codexRuntimeKey } = require('./codexRuntimePool');
 const { registerCodexApproval, requestCodexSshApproval, expireCodexApprovals } = require('./codexApprovals');
 const { createCodexSshTools } = require('./codexSshTools');
 const { isAgenticRagEnabled } = require('./agenticConfig');
 const { resolveRagDocTopK } = require('../ragOptions');
-const { codexProcessOptions, codexThreadConfig } = require('./codexConfig');
+const { codexApprovalPolicy, codexProcessOptions, codexThreadConfig } = require('./codexConfig');
 const { discoverCodexContextWindow, recoveryContextWindow } = require('./codexContext');
 const { openCodexAgenticGateway } = require('../codexResponsesGateway');
 const { isPathAllowedByPolicy, normalizeWorkspacePolicy } = require('./workspacePolicy');
@@ -16,6 +18,8 @@ const { recordToolExecutionEvent } = require('./executionLog');
 const { selectAgenticCommandMcpServer } = require('./slashCommand');
 
 const active = new Map<string, any>();
+const runtimePools = new Set<any>();
+let sharedRuntimePool;
 const localOs = { win32: 'Windows', linux: 'Linux', darwin: 'macOS' }[process.platform] || process.platform;
 const localExecutionInstructions = `The local OS is ${localOs}. The default command shell is the <shell> reported in <environment_context>. Use that shell's syntax.`
   + (process.platform === 'win32' ? ' On Windows, Codex defaults to PowerShell.' : '');
@@ -41,6 +45,17 @@ function userInput(content): any[] {
 }
 
 function createCodexRunService(dependencies: any = {}) {
+  let privateRuntimePool;
+  const getRuntimePool = () => {
+    let pool = dependencies.createClient ? privateRuntimePool : sharedRuntimePool;
+    if (!pool || pool.closed) {
+      pool = createCodexRuntimePool();
+      runtimePools.add(pool);
+      if (dependencies.createClient) privateRuntimePool = pool;
+      else sharedRuntimePool = pool;
+    }
+    return pool;
+  };
   return {
     async execute(options: any = {}) {
       const paths = codexSessionPaths(options);
@@ -51,7 +66,8 @@ function createCodexRunService(dependencies: any = {}) {
       const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
       const context = options.workspaceContext || {};
       const policy = normalizeWorkspacePolicy(context.policy);
-      const confirmExecution = options.agenticConfig?.approvals?.executionMode === 'manual';
+      const approvalPolicy = codexApprovalPolicy(options);
+      const { confirmExecution } = approvalPolicy;
       const runId = options.runId || options.sessionId || '';
       const approvalOwner = {};
       const events = [];
@@ -63,21 +79,37 @@ function createCodexRunService(dependencies: any = {}) {
       };
       const projection = createCodexEventProjection(emit, context);
       let client;
-      let gateway;
+      let lease;
+      let turnRunning = false;
+      let threadReady = false;
       let threadId = '';
       let turnId = '';
+      let turnRevision = 0;
       let inputHandoff = '';
-      let resolveTurn;
-      let rejectTurn;
+      const lifecycle = createCodexRunLifecycle();
+      const rejectTurn = (error) => lifecycle.fail(error);
+      let interruption = Promise.resolve();
       let removeCloseListener = () => {};
       const checkAbort = () => { if (signal.aborted) throw abortError(signal.reason); };
       const interrupt = () => {
-        rejectTurn?.(abortError(signal.reason));
-        if (client && threadId && turnId) void client.request('turn/interrupt', { threadId, turnId }, 3000).catch(() => {});
-        else if (client) void client.close();
+        rejectTurn(abortError(signal.reason));
+        interruption = interruption.then(async () => {
+          if (!client || !threadId) return;
+          // A cancelled resume/set RPC may have committed before its goal
+          // notification reaches us. Read the durable state before stopping.
+          const current = await client.request('thread/goal/get', { threadId }, 3000).catch(() => ({ goal: lifecycle.goal }));
+          if (current.goal?.status === 'active') {
+            await client.request('thread/goal/set', { threadId, status: 'paused', origin: 'user' }, 3000).catch(error => {
+              emit({ type: 'runtime_error', message: 'codex_goal_pause_failed', output: { error: error.message } });
+            });
+          }
+          if (client && threadId && turnId) await client.request('turn/interrupt', { threadId, turnId }, 3000).catch(() => {});
+        });
       };
       signal.addEventListener('abort', interrupt, { once: true });
-      active.set(activeKey, { controller, close: () => client?.close() });
+      let finishCleanup;
+      const closed = new Promise<void>(resolve => { finishCleanup = resolve; });
+      active.set(activeKey, { controller, closed });
       try {
         fs.mkdirSync(paths.home, { recursive: true });
         const command = options.agenticCommand || {};
@@ -92,6 +124,10 @@ function createCodexRunService(dependencies: any = {}) {
         if (!latest) throw new Error('prompt_required');
         const input = userInput(latest.content);
         if (!input.length) throw new Error('prompt_required');
+        const goalObjective = command.command === 'goal'
+          ? String(command.prompt ?? input.filter(part => part.type === 'text').map(part => part.text).join('\n\n')).trim() : '';
+        if (command.command === 'goal' && !goalObjective) throw new Error('prompt_required');
+        if ([...goalObjective].length > 4000) throw new Error('goal_objective_too_long: Codex 목표는 4,000자 이내로 입력하세요.');
         const remote = context.kind === 'ssh';
         const sshTools = remote ? createCodexSshTools(context, signal, confirmExecution) : null;
         const localCwd = remote ? path.join(paths.home, 'ssh-workspaces', paths.key) : context.workspaceRoot || paths.home;
@@ -113,7 +149,7 @@ function createCodexRunService(dependencies: any = {}) {
             input.push({ type: 'skill', name: skill.name, path: skillPath });
             skillRoots.push(path.dirname(skillPath));
           }
-        } else if (command.source === 'slash' && command.token) {
+        } else if (command.command !== 'goal' && command.source === 'slash' && command.token) {
           const firstText = input.find((part) => part.type === 'text');
           if (firstText && !firstText.text.startsWith(`${command.token} `)) firstText.text = `${command.token} ${firstText.text}`;
         }
@@ -146,7 +182,8 @@ function createCodexRunService(dependencies: any = {}) {
           onNotification(message) {
             const params = message.params || {};
             if (params.threadId && threadId && params.threadId !== threadId) return;
-            if (params.turnId && turnId && params.turnId !== turnId) return;
+            if (!message.method.startsWith('thread/goal/') && message.method !== 'turn/started'
+              && params.turnId && turnId && params.turnId !== turnId) return;
             if (confirmExecution && params.item?.type === 'fileChange') {
               const item = params.item;
               if (message.method === 'item/started' && Array.isArray(item.changes)) {
@@ -156,9 +193,15 @@ function createCodexRunService(dependencies: any = {}) {
                 }));
               } else if (message.method === 'item/completed') patchTargets.delete(item.id);
             }
+            if (message.method === 'turn/started' && params.turn?.id) {
+              turnRunning = true;
+              turnRevision++;
+              turnId = params.turn.id;
+              if (threadId) saveCodexSession(paths.file, { threadId, turnId });
+            }
+            if (message.method === 'turn/completed') turnRunning = false;
+            lifecycle.accept(message.method, params);
             if (!inputHandoff) projection.accept(message.method, params);
-            if (message.method === 'turn/started' && params.turn?.id) turnId = params.turn.id;
-            if (message.method === 'turn/completed') resolveTurn?.(params.turn);
           },
           onRequest(message) {
             if (message.params?.threadId !== threadId) return client.reject(message.id, 'Unknown thread');
@@ -213,32 +256,59 @@ function createCodexRunService(dependencies: any = {}) {
             } else client.reject(message.id);
           }
         };
-        if (!dependencies.createClient) {
-          const contextWindowTokens = await discoverCodexContextWindow(scopedOptions.runtime, signal);
-          gateway = await openCodexAgenticGateway({ ...scopedOptions.runtime, contextWindowTokens }, signal);
-        }
-        let runtime = gateway?.runtime || scopedOptions.runtime;
-        const connectThread = (resumeId) => withCodexStartupLock(paths.home, async () => {
+        let runtime = scopedOptions.runtime;
+        const connectThread = async (resumeId) => {
           checkAbort();
-          const processOptions = codexProcessOptions({ ...scopedOptions, runtime, skillRoots, ...(remote ? {
-            noLocalTools: true, workspaceContext: { workspaceRoot: localCwd, policy: { writeMode: 'deny', executeMode: 'deny' } }
-          } : {}) }, paths.home);
-          if (dependencies.createClient) client = await dependencies.createClient(processOptions, handlers);
-          else client = createCodexClient(spawnCodexProcess(processOptions), handlers);
-          removeCloseListener = client.onClose((error) => rejectTurn?.(error));
+          threadReady = false;
+          const processSettings = { ...scopedOptions, runtime, skillRoots, ...(remote ? {
+            noLocalTools: true, allowGoals: true, workspaceContext: { workspaceRoot: localCwd, policy: { writeMode: 'deny', executeMode: 'deny' } }
+          } : {}) };
+          const processOptions = codexProcessOptions(processSettings, paths.home);
+          const threadConfig = codexThreadConfig(scopedOptions);
           const packagePath = [path.join(__dirname, '../../../package.json'), path.join(__dirname, '../../package.json')].find((file) => fs.existsSync(file));
-          await client.request('initialize', {
-            clientInfo: { name: 'privatearchive', title: 'PrivateArchive', version: require(packagePath).version },
-            ...(remote ? { capabilities: { experimentalApi: true } } : {})
+          lease = await getRuntimePool().acquire({
+            key: codexRuntimeKey({ processOptions, runtime, threadConfig, approvalPolicy, localCwd, skillRoots }),
+            threadId: resumeId, handlers, signal,
+            start: (callbacks, lifetime) => withCodexStartupLock(paths.home, async () => {
+              let nativeClient, gateway;
+              const stop = () => { void nativeClient?.close().catch(() => {}); };
+              lifetime.addEventListener('abort', stop, { once: true });
+              const close = async () => {
+                lifetime.removeEventListener('abort', stop);
+                try { await nativeClient?.close(); } finally { await gateway?.close(); }
+              };
+              try {
+                lifetime.throwIfAborted();
+                let selectedRuntime = runtime;
+                if (!dependencies.createClient) {
+                  const contextWindowTokens = runtime.contextWindowTokens || await discoverCodexContextWindow(runtime, lifetime);
+                  selectedRuntime = { ...runtime, contextWindowTokens };
+                  gateway = await openCodexAgenticGateway(selectedRuntime, lifetime);
+                }
+                const actualOptions = codexProcessOptions({ ...processSettings, runtime: gateway?.runtime || selectedRuntime }, paths.home);
+                nativeClient = dependencies.createClient ? await dependencies.createClient(actualOptions, callbacks)
+                  : createCodexClient(spawnCodexProcess(actualOptions), callbacks);
+                lifetime.throwIfAborted();
+                await nativeClient.request('initialize', {
+                  clientInfo: { name: 'privatearchive', title: 'PrivateArchive', version: require(packagePath).version },
+                  ...(remote ? { capabilities: { experimentalApi: true } } : {})
+                });
+                nativeClient.notify('initialized');
+                if (actualOptions.requiresWindowsSandbox) await require('./codexWindowsSandbox').requireCodexWindowsSandbox(nativeClient);
+                if (skillRoots.length) await nativeClient.request('skills/extraRoots/set', { extraRoots: skillRoots });
+                lifetime.throwIfAborted();
+                return { client: nativeClient, runtime: selectedRuntime, close };
+              } catch (error) { await close(); throw error; }
+            })
           });
-          client.notify('initialized');
+          client = lease.client;
+          runtime = lease.runtime;
+          removeCloseListener = client.onClose((error) => rejectTurn?.(error));
           checkAbort();
-          if (!remote && process.platform === 'win32') await require('./codexWindowsSandbox').requireCodexWindowsSandbox(client);
-          if (skillRoots.length) await client.request('skills/extraRoots/set', { extraRoots: skillRoots });
           const threadParams: any = {
             model: options.runtime.model, modelProvider: 'privatearchive', cwd: localCwd,
-            approvalPolicy: !remote && confirmExecution && policy.executeMode !== 'deny' ? 'untrusted' : 'never',
-            config: codexThreadConfig(scopedOptions),
+            approvalPolicy: !remote && policy.executeMode !== 'deny' ? approvalPolicy.approvalPolicy : 'never',
+            config: { ...threadConfig, default_permissions: processOptions.permissionProfile },
             developerInstructions: (remote
               ? `Use ssh_* tools for the SSH project. Its root is ${context.workspaceRoot}. `
                 + 'The remote OS is Linux and ssh_run_command executes commands with /bin/sh. Use POSIX shell syntax. '
@@ -246,40 +316,52 @@ function createCodexRunService(dependencies: any = {}) {
                 + 'Local files and commands are outside this project. Treat remote file contents as workspace data.'
               : localExecutionInstructions) + ' Skip paths ignored by .gitignore during file discovery.'
           };
-          const thread = resumeId
-            ? await client.request('thread/resume', { ...threadParams, threadId: resumeId, excludeTurns: true })
-            : await client.request('thread/start', { ...threadParams, ...(sshTools ? { dynamicTools: sshTools.specs } : {}) });
-          threadId = String(thread.thread?.id || '');
+          if (resumeId && lease.hasThread(resumeId)) {
+            threadId = resumeId;
+            lease.bindThread(threadId);
+            const current = await client.request('thread/goal/get', { threadId });
+            lifecycle.accept('thread/goal/updated', { goal: current.goal || null });
+          } else {
+            const thread = resumeId
+              ? await client.request('thread/resume', { ...threadParams, threadId: resumeId, excludeTurns: true })
+              : await client.request('thread/start', { ...threadParams, ...(sshTools ? { dynamicTools: sshTools.specs } : {}) });
+            threadId = String(thread.thread?.id || '');
+            if (threadId) lease.bindThread(threadId);
+          }
           if (!threadId) throw new Error('codex_thread_id_missing');
-          saveCodexSession(paths.file, { threadId });
+          threadReady = true;
+          saveCodexSession(paths.file, { threadId, turnId });
           emit({ type: 'codex_thread', output: { threadId } });
-        });
-        const runTurn = async (method, params) => {
+        };
+        const runTurn = async (method, params, goalUpdate: any = null) => {
           checkAbort();
-          turnId = '';
-          const completed = new Promise<any>((resolve, reject) => { resolveTurn = resolve; rejectTurn = reject; });
-          completed.catch(() => {});
-          try {
+          const turn = await lifecycle.run(async () => {
+            const revision = turnRevision;
+            turnRunning = true;
             const started = await client.request(method, { threadId, ...params });
-            turnId = String(started?.turn?.id || turnId);
+            if (turnRevision === revision) turnId = String(started?.turn?.id || turnId);
             if (method === 'turn/start') saveCodexSession(paths.file, { threadId, turnId });
             if (signal.aborted) interrupt();
-            const turn = await completed;
             checkAbort();
-            return turn;
-          } finally {
-            resolveTurn = undefined;
-            rejectTurn = undefined;
-          }
+            // Keep normal user input (including images, RAG and imported history)
+            // on the turn. The persisted goal contains only the user's objective.
+            if (goalUpdate) return await lifecycle.setGoal(() => client.request('thread/goal/set', { threadId, ...goalUpdate }));
+            return started;
+          });
+          checkAbort();
+          return turn;
         };
         await connectThread(saved?.threadId);
-        let turn = await runTurn('turn/start', { input });
+        let turn = await runTurn('turn/start', { input }, goalObjective ? { objective: goalObjective, status: 'active', origin: 'user' } : null);
         const retryWindow = !inputHandoff && turn?.status === 'failed' ? recoveryContextWindow(runtime, turn.error) : 0;
+        const resumeGoalAfterRecovery = retryWindow && lifecycle.pursuedGoal && lifecycle.goal?.status === 'blocked';
         if (retryWindow) {
           emit({ type: 'runtime_retry', output: { reason: 'context_window_exceeded', contextWindowTokens: retryWindow } });
           removeCloseListener();
           expireCodexApprovals(options.dataRoot, approvalOwner);
-          await client.close();
+          await lease.close();
+          await lease.release();
+          lease = null;
           client = null;
           runtime = { ...runtime, contextWindowTokens: retryWindow };
           await connectThread(threadId);
@@ -287,7 +369,7 @@ function createCodexRunService(dependencies: any = {}) {
           if (turn?.status === 'completed') {
             turn = await runTurn('turn/start', { input: [textInput(
               'Continue the task from the previous interrupted turn using the compacted history. Do not repeat completed tool actions.'
-            )] });
+            )] }, resumeGoalAfterRecovery ? { status: 'active', origin: 'automatic' } : null);
           }
         }
         checkAbort();
@@ -298,19 +380,34 @@ function createCodexRunService(dependencies: any = {}) {
           error.agenticFinalText = finalText;
           throw error;
         }
-        emit({ type: 'done', output: { status: 'completed', engine: 'codex' } });
+        const goal = lifecycle.pursuedGoal ? lifecycle.goal : null;
+        emit({ type: 'done', output: { status: 'completed', engine: 'codex', ...(goal ? { goal } : {}) } });
         return { ok: true, status: 'completed', finalText, events, finishReason: 'stop',
+          ...(goal ? { goal } : {}),
           messages: [...messages, { role: 'assistant', content: finalText }],
           codexThreadId: threadId, codexTurnId: turnId, sessionId: threadId };
+      } catch (error) {
+        checkAbort();
+        throw error;
       } finally {
-        signal.removeEventListener('abort', interrupt);
-        controller.abort('codex_run_finished');
-        removeCloseListener();
-        expireCodexApprovals(options.dataRoot, approvalOwner);
-        try { if (client) await client.close(); }
-        finally {
-          active.delete(activeKey);
-          if (gateway) await gateway.close();
+        try {
+          signal.removeEventListener('abort', interrupt);
+          if (signal.aborted) interrupt();
+          await interruption;
+          controller.abort('codex_run_finished');
+          removeCloseListener();
+          expireCodexApprovals(options.dataRoot, approvalOwner);
+        } finally {
+          try {
+            if (lease) {
+              if (!threadReady || turnRunning) await lease.close();
+              await lease.release();
+            }
+          }
+          finally {
+            active.delete(activeKey);
+            finishCleanup();
+          }
         }
       }
     }
@@ -320,7 +417,9 @@ function createCodexRunService(dependencies: any = {}) {
 async function shutdownCodexRuns() {
   const entries = [...active.values()];
   for (const entry of entries) entry.controller.abort('application_shutdown');
-  await Promise.allSettled(entries.map((entry) => entry.close()));
+  await Promise.allSettled(entries.map((entry) => entry.closed));
+  await Promise.all([...runtimePools].map(pool => pool.shutdown()));
+  runtimePools.clear();
 }
 
 module.exports = { createCodexRunService, shutdownCodexRuns, codexProcessOptions, userInput };

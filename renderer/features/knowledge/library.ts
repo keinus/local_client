@@ -188,7 +188,8 @@ function createKnowledgeLibrary(dependencies: any = {}) {
       category: String(state.wikiCategoryFilter || 'all'),
 
       sortMode: String(state.wikiSortMode || 'sidebar'),
-      sortDirection: catalogSort().direction,
+      // Preserve the query identity, including an unset default direction.
+      sortDirection: String(state.knowledgeCatalogSortDirection || ''),
       scrollTop: Math.max(0, Math.round(Number(options.scrollTop ?? state.knowledgeCatalogScrollTop ?? 0))),
       scrollLeft: Math.max(0, Math.round(Number(options.scrollLeft ?? state.knowledgeCatalogScrollLeft ?? 0))),
       focusedPath: String(options.focusedPath || '')

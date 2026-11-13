@@ -111,6 +111,7 @@ async function main() {
 
     console.log(JSON.stringify({ ok: true, workspaceId: workspace.id, upstreamCalls: upstream.requests.length }));
   } finally {
+    await require('../src/agentic/codexRunService').shutdownCodexRuns();
     provider.close();
     await Promise.all([once(provider, 'close'), upstream.close()]);
     require('../src/agentic/sessionDb').closeAgenticSessionDbs?.();

@@ -1,6 +1,6 @@
 {
   "name": "personal-archive-desktop",
-  "version": "0.7.23",
+  "version": "0.7.24",
   "private": true,
   "description": "Private Archive desktop app for local private knowledge and cited RAG",
   "main": "build/main.js",
@@ -105,6 +105,8 @@
     "smoke:renderer-agentic": "npm run build:node && node build/scripts/smoke-renderer-agentic.js",
     "smoke:agentic-history-view": "npm run build:node && node build/scripts/smoke-agentic-history-view.js",
     "smoke:agentic-execution-log": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-execution-log.js",
+    "smoke:agentic-execution-log-ui": "npm run build:node && npm run build:renderer && node build/scripts/smoke-agentic-rendering.js --execution-log-only",
+    "smoke:cdp-deadlines": "npm run build:node && node build/scripts/smoke-cdp-deadlines.js",
     "smoke:agentic-drafts": "npm run build:node && node build/scripts/smoke-agentic-drafts.js",
     "smoke:agentic-usability-ui": "npm run build && node build/scripts/smoke-agentic-usability-ui.js",
     "smoke:agentic-slash-picker-ui": "npm run build:node && npm run build:renderer && node build/scripts/smoke-agentic-slash-picker-ui.js",
@@ -262,7 +264,11 @@
     "smoke:agentic-codex-context": "npm run build:node && node build/scripts/smoke-agentic-codex-context.js",
     "smoke:agentic-codex-windows": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-codex-windows.js",
     "smoke:agentic-codex-extensions": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-codex-extensions.js",
-    "smoke:codex-generation": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-codex-generation.js"
+    "smoke:agentic-codex-network": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-codex-network.js",
+    "smoke:agentic-codex-goals": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-codex-goal-lifecycle.js && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-codex-goals.js",
+    "smoke:agentic-goal-ui": "npm run build && node build/scripts/smoke-agentic-rendering.js --goal-only",
+    "smoke:codex-generation": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-codex-generation.js",
+    "smoke:codex-connections": "npm run build:node && node build/scripts/smoke-codex-runtime-pool.js && node build/scripts/run-electron-node.js build/scripts/smoke-codex-connections.js"
   },
   "devDependencies": {
     "@types/node": "^20.19.33",
@@ -270,7 +276,8 @@
     "electron": "^41.10.1",
     "electron-builder": "^26.15.3",
     "esbuild": "^0.28.1",
-    "typescript": "^5.9.3"
+    "typescript": "^5.9.3",
+    "ws": "8.22.0"
   },
   "dependencies": {
     "@huggingface/transformers": "^4.2.0",

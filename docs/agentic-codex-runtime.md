@@ -5,27 +5,29 @@
 ## 실행과 모델 연결
 
 - 사용자는 기존 exe를 실행한다. Agentic 요청을 받으면 앱이 번들 Codex를 숨김 자식 프로세스로 시작하고 JSONL stdio로 통신한다. 별도 Codex 설치나 API 서버 실행 명령은 필요하지 않다.
+- Chat과 Agentic은 응답 후에도 Codex 프로세스와 연결을 유지한다. 같은 실행 설정의 유휴 연결을 재사용하며, 새 대화는 별도 thread를 만든다. 동시에 실행하는 요청은 각자 연결을 배정받는다. Agentic의 메모리에 남아 있는 대화에는 새 turn을 보내고, 재시작 후에는 저장된 thread를 재개한다. Chat의 임시 thread는 요청 종료 후 구독을 해제한다.
+- 요청 취소는 해당 turn을 중단하고 활성 Goal을 일시 정지한다. 중단이 확인된 연결은 다시 사용할 수 있다. 연결 장애나 종료 여부가 불확실한 실행은 연결을 폐기하며 요청을 자동 재실행하지 않는다. 서버·인증·모델·권한·MCP/스킬·생성 옵션이 달라지면 호환되는 별도 연결을 사용한다. 사용하지 않는 연결은 5분 뒤 정리하고 앱 종료 시 모든 연결과 로컬 gateway를 닫는다.
 - OSS 모델을 실행하는 서버는 별도로 접근 가능해야 한다. AI 연결의 서버 주소·토큰·선택 모델을 사용하며 서버는 Responses API, SSE와 Codex가 보내는 도구 스키마를 지원해야 한다. Chat Completions만 지원하는 서버는 사용할 수 없다.
-- 모델 서버가 Agentic의 `namespace` 도구 타입을 HTTP 400 또는 422로 거부하면 앱은 하위 도구를 개별 도구로 펼쳐 한 번 다시 요청한다. 이후 같은 실행에서 이 형식을 사용하며 도구 호출의 원래 이름과 네임스페이스를 복원해 Codex에 전달한다.
+- 모델 서버가 Agentic의 `namespace` 도구 타입을 HTTP 400 또는 422로 거부하면 앱은 하위 도구를 개별 도구로 펼쳐 한 번 다시 요청한다. 이후 같은 연결에서 이 형식을 사용하며 도구 호출의 원래 이름과 네임스페이스를 복원해 Codex에 전달한다.
 - Agentic의 모델 요청을 보낼 때 기존 도구 호출의 인수가 JSON 객체로 해석되지 않으면 해당 호출과 짝이 되는 출력을 요청에서 제외한다. Codex는 원래 세션 기록을 보관한다.
 - `agentic.apiMode`는 `responses`다. 기존 `chat_completions` 저장값은 로드할 때 이 값으로 전환한다. `apiPaths.upstreamResponsesPath`의 기본값은 `/v1/responses`이며 경로는 `/responses`로 끝나야 한다.
 - Chat·Wiki는 공용 생성 큐에서 요청마다 임시 Codex 스레드를 사용한다. 앱이 대화 이력과 검색 근거를 제공하고, Wiki의 JSON 스키마는 해당 턴의 출력 스키마로 전달한다. 스트리밍과 취소를 지원한다. Agentic은 별도의 영속 스레드에서 도구를 실행한다.
 - 추론 강도와 출력 스키마는 Codex에 전달한다. 출력 토큰 상한, 온도, top-p는 필요한 경우 로컬 루프백에서 Codex의 Responses 요청에 적용한다. Chat Completions 전용 옵션과 공급자별 스트리밍 보정은 적용되지 않는다.
-- Windows에서는 Codex의 샌드박스 준비 상태를 확인한다. 지원 PC는 MXC를 사용한다. 초기 설정 또는 업데이트가 필요한 PC는 **설정 > 에이전트 실행 > Windows 실행 환경 설정**을 누른다. 이때 Windows 관리자 권한 확인 창이 표시될 수 있다. 상태 새로고침만으로 설정을 실행하지 않는다.
+- Windows의 제한 실행에서는 Codex의 샌드박스 준비 상태를 확인하며 지원 PC는 MXC를 사용한다. 기본 로컬 작업공간의 **항상 승인** 실행에는 이 설정이 필요 없다. 제한 실행의 초기 설정 또는 업데이트가 필요한 PC는 **설정 > 에이전트 실행 > Windows 실행 환경 설정**을 누른다. 이때 Windows 관리자 권한 확인 창이 표시될 수 있다. 상태 새로고침만으로 설정을 실행하지 않는다.
 
 ## 앱과 Codex의 역할
 
 앱은 workspace 선택, `.agentic/policy.json`, 기존 실행 히스토리와 UI를 관리한다. `src/agentic/codexRunService.ts`가 thread/turn 수명과 취소를 연결하고 `src/agentic/codexEvents.ts`가 답변·추론·도구·계획·이미지 이벤트를 기존 화면에 전달한다. 로컬 Agentic의 개발자 지침에는 OS 이름을 명시하고, 명령 문법은 Codex가 `<environment_context>`에 기록한 실제 셸을 따르도록 안내한다. Windows 기본 셸은 PowerShell이다. Codex는 자체 기본 프롬프트를 사용하고 로컬 프로젝트 지침을 읽는다.
 
-**설정 > 에이전트 실행 > 실행 승인**의 `agentic.approvals.executionMode`는 `always`가 기본이다. **항상 승인**은 허용된 파일 변경과 셸 실행을 자동으로 진행한다. **사용자 승인**(`manual`)은 Codex의 로컬 파일 변경과 셸 실행 승인 요청을 사용자에게 전달한다. 기존 설정에 이 항목이 없으면 기본값을 적용한다. 저장한 값은 다음 실행부터 사용한다.
+**설정 > 에이전트 실행 > 실행 승인**의 `agentic.approvals.executionMode`는 `always`가 기본이다. **항상 승인**은 기본 로컬 작업공간에서 Codex의 `:danger-full-access`와 `approvalPolicy=never`를 사용하여 호스트 파일 변경·명령 실행·LAN·localhost 접근을 승인 요청 없이 진행한다. 활성 MCP 서버에는 `default_tools_approval_mode=approve`를 전달하여 읽기 전용으로 표시되지 않은 도구도 자동 승인한다. 서버·도구 활성화와 allow/deny 목록은 그대로 적용한다. **사용자 승인**(`manual`)은 Codex의 로컬 파일 변경과 셸 실행 승인 요청을 사용자에게 전달한다. 기존 설정에 이 항목이 없으면 기본값을 적용한다. 저장한 값은 기존 대화의 재개를 포함한 다음 실행부터 사용한다.
 
 로컬 Agentic 셸에는 앱에 포함된 ripgrep 실행 경로를 추가한다. 로컬과 SSH에서 파일을 탐색할 때는 `.gitignore`에 해당하는 경로를 건너뛰도록 안내한다.
 
-기본 로컬 작업공간은 Codex 내장 `:workspace` 권한 프로필을 사용하며, 쓰기 금지 작업공간은 `:read-only`를 사용한다. 별도로 지정한 읽기 루트나 차단 패턴은 사용자 지정 권한 프로필에 적용한다. 버전 1 정책을 읽을 때 앱의 기본 차단 목록과 일치하는 앞부분을 걷어내고 추가된 패턴을 적용한다. 실행 확인 여부는 Admin의 승인 방식에 따른다.
+사용자 승인 작업공간은 `:workspace`, 쓰기 금지 작업공간은 `:read-only`에서 상속한 프로필을 사용하며 로컬 Agentic의 네트워크 접근은 허용한다. 별도로 지정한 읽기 루트·차단 패턴·쓰기 및 실행 금지는 네이티브 파일·셸 도구에 항상 승인에서도 적용한다. MCP 서버의 동작 범위는 해당 서버와 도구 allow/deny 설정이 관리한다. 이런 명시적 파일·실행 제한이 있는 작업공간은 전체 접근 프로필로 전환하지 않는다. 앱은 thread 시작·재개 요청에도 현재 프로필을 명시하므로 저장된 과거 권한이 현재 설정을 덮어쓰지 않는다. 버전 1 정책을 읽을 때 앱의 기본 차단 목록과 일치하는 앞부분을 걷어내고 추가된 패턴을 적용한다. Chat·Wiki의 도구 없는 실행과 SSH를 위한 로컬 호스트의 격리 정책은 별도로 유지한다.
 
 Codex 승인 요청은 원래 요청 ID에 응답한다. 승인된 명령을 앱이 다시 실행하는 replay 경로는 없다. 거절·타임아웃·취소·프로세스 종료 시 대기 요청을 정리하며, 연결이 끊겼다고 명령이나 턴을 자동 재실행하지 않는다.
 
-Agentic 실행을 시작할 때 선택한 모델의 서버 컨텍스트 한도를 조회한다. llama.cpp에서는 모델 목록의 `n_ctx`를 읽는다. 모델별 수동 한도가 더 낮으면 그 값을 적용한다. Codex의 자동 압축 임계값은 모델 한도에서 답변과 후속 입력 여유를 뺀 값으로 설정한다.
+Agentic의 새 연결을 시작할 때 선택한 모델의 서버 컨텍스트 한도를 조회한다. llama.cpp에서는 모델 목록의 `n_ctx`를 읽는다. 모델별 수동 한도가 더 낮으면 그 값을 적용한다. 모델 한도 설정이 바뀌면 연결을 다시 구성한다. Codex의 자동 압축 임계값은 모델 한도에서 답변과 후속 입력 여유를 뺀 값으로 설정한다.
 
 모델 서버가 컨텍스트 초과 오류를 반환하면 서버가 보고한 더 낮은 한도나 기존 한도보다 보수적인 값을 적용한다. 같은 Codex 스레드의 이력을 압축하고 이전 작업을 한 번 이어서 시도한다. 압축이나 후속 요청이 실패하면 해당 오류를 표시한다.
 
@@ -53,8 +55,18 @@ Codex의 SSH 도구가 기존 SSH 연결에서 파일 읽기·검색·쓰기를 
 
 ## 검증과 배포
 
-`smoke:agentic-codex-live`는 로컬 첫 요청과 재개 요청의 OS·셸 문맥, 잘못된 도구 이력 처리, 권한과 실제 명령 실행을 확인한다. `smoke:agentic-codex-ssh`는 실제 Codex와 모의 SSH 연결로 원격 OS·셸 문구가 모델 요청에 들어가는지 확인하고 원격 파일 작업·명령 승인 경로를 검사한다. `smoke:agentic-codex-extensions`는 `namespace`를 거부하는 Responses 서버에서 MCP 도구 실행과 최종 답변을 확인한다. `smoke:codex-generation`은 일반 채팅 스트리밍, Wiki 구조화 출력과 취소를 확인한다. `smoke:agentic-rag`는 검색 결과 전달을 확인하고, `smoke:agentic-codex-package`는 Windows 패키지에 포함된 실행 파일을 검사한다.
+`smoke:agentic-codex-live`는 로컬 첫 요청과 재개 요청의 OS·셸 문맥, 잘못된 도구 이력 처리, 권한과 실제 명령 실행을 확인한다. `smoke:agentic-codex-network`는 기본값·명시적 항상 승인·사용자 승인 대화의 재개에서 실제 loopback/LAN HTTP 요청, 호스트 파일 쓰기와 Windows 인터페이스 조회를 확인한다. `SMOKE_AGENTIC_LAN_URL`을 지정하면 해당 LAN HTTP 주소의 200 응답도 확인한다. `smoke:agentic-codex-ssh`는 실제 Codex와 모의 SSH 연결로 원격 OS·셸 문구가 모델 요청에 들어가는지 확인하고 원격 파일 작업·명령 승인 경로를 검사한다. `smoke:agentic-codex-extensions`는 `namespace`를 거부하는 Responses 서버에서 쓰기 MCP 도구의 승인 없는 실행과 최종 답변을 확인한다. `smoke:codex-generation`은 일반 채팅 스트리밍, Wiki 구조화 출력과 취소를 확인한다. `smoke:agentic-rag`는 검색 결과 전달을 확인하고, `smoke:agentic-codex-package`는 Windows 패키지에 포함된 실행 파일을 검사한다.
 
 통제된 서버 테스트는 실제 OSS 모델의 도구 선택 품질이나 특정 서버 호환성을 증명하지 않는다. 실제 모델과 실제 SSH 호스트는 별도 확인이 필요하다. Codex 바이너리는 `app.asar.unpacked`에 포함되므로 이 전환을 처음 배포할 때는 전체 설치본/Windows zip이 필요하다. 기존 설치에 `app.asar`만 덮어쓰면 새 실행 파일이 누락될 수 있다.
 
 공식 프로토콜은 [Codex App Server](https://learn.chatgpt.com/docs/app-server), 권한 설정은 [Permissions](https://learn.chatgpt.com/docs/permissions)를 참고한다.
+
+## Native goals
+
+Agentic의 `/goal <목표>` 또는 `/목표 <목표>`는 현재 대화의 `thread/goal/set`에 `origin: user`, `status: active`를 전송합니다. 별도 토큰 예산은 설정하지 않습니다. Codex가 자동 후속 턴과 목표 상태를 관리하며 앱은 첫 턴 종료 후에도 연결을 유지합니다. 목표가 종료된 뒤 진행 중인 턴의 최종 출력까지 받아 실행 기록에 저장합니다.
+
+목표는 native API의 4,000자 제한을 시작 전에 검사합니다. 이미지·텍스트 첨부, 검색 근거, 이전 대화는 첫 입력 턴으로 전달하며 목표 문자열과 분리합니다. 컨텍스트 복구는 이번 실행에서 활성 상태였던 목표만 재활성화하며, 기존 목표의 예산과 사용량을 초기화하지 않습니다.
+
+중지 버튼은 활성 목표를 native API로 일시 정지한 뒤 진행 중인 턴을 중단합니다. 앱 종료도 같은 정리 절차를 기다린 뒤 Codex 연결을 닫습니다. 같은 대화에서 `/goal <목표>`를 다시 보내면 기존 Codex 대화를 이어서 실행합니다. `Goal 완료 · Codex 판정`은 모델의 완료 판정이며 외부 검증을 대신하지 않습니다. 진행 불가·일시 정지·사용량/예산 한도는 완료와 구분합니다. 목표는 Codex의 영속 상태에 저장되고, 앱 기록에는 `codex_goal` 이벤트로 투영됩니다.
+
+검증: `npm run smoke:agentic-codex-goals`는 실제 번들 Codex와 통제된 Responses 서버로 목표 API 전송, 자동 후속 턴, 완료 후 최종 출력, 중지/재개, 진행 불가·컨텍스트 복구·SSH 상태를 확인합니다. `npm run smoke:agentic-goal-ui`는 목표 메뉴와 상태 표시를 검사합니다.

@@ -10,7 +10,9 @@ async function main() {
   let status = 'notConfigured';
   let success = true;
   let closed = 0;
-  const dependencies = { platform: 'win32', createClient: (_options, handlers) => ({
+  const dependencies = { platform: 'win32', createClient: (options, handlers) => {
+    assert(!options.args.includes('default_permissions=":danger-full-access"'), 'sandbox diagnostics must inspect the restricted execution environment');
+    return {
     request: async (method) => {
       calls.push(method);
       if (method === 'windowsSandbox/readiness') return { status };
@@ -20,7 +22,8 @@ async function main() {
       }
       return {};
     }, notify: () => {}, onClose: () => () => {}, close: async () => { closed++; }
-  }) };
+    };
+  } };
   try {
     assert.equal((await inspectCodexWindowsSandbox(root, false, dependencies)).status, 'notConfigured');
     assert(!calls.includes('windowsSandbox/setupStart'), 'read-only diagnostics must not initiate elevation');

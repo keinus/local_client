@@ -10,6 +10,8 @@ const {
   createIsolatedElectronEnv,
   waitForDebugger,
   pickPageTarget,
+  waitForEvaluation,
+  ELECTRON_UI_SMOKE_FLAGS,
   CdpClient
 } = require('./cdp-smoke-utils');
 
@@ -19,27 +21,29 @@ function randomPort() {
   return 9300 + Math.floor(Math.random() * 400);
 }
 
-function killElectron(child) {
+async function killElectron(child) {
   if (!child || child.killed) return;
   if (process.platform === 'win32') {
-    spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true });
+    if (!child.pid || child.exitCode !== null) return;
+    const cleanup = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        cleanup.kill();
+        console.error(`SMOKE FAIL: Electron cleanup timed out (pid ${child.pid})`);
+        process.exitCode = 1;
+        resolve();
+      }, 5000);
+      const finish = (error?) => {
+        clearTimeout(timer);
+        if (error) { console.error(`SMOKE FAIL: Electron cleanup: ${error.message}`); process.exitCode = 1; }
+        resolve();
+      };
+      cleanup.once('error', finish);
+      cleanup.once('exit', code => finish(code && child.exitCode === null ? new Error(`taskkill exited ${code}`) : null));
+    });
     return;
   }
   child.kill('SIGTERM');
-}
-
-async function evaluateWithRetry(client, expression, timeoutMs = 30000) {
-  const started = Date.now();
-  let lastError = null;
-  while (Date.now() - started < timeoutMs) {
-    try {
-      return await client.evaluate(expression);
-    } catch (err) {
-      lastError = err;
-      await sleep(250);
-    }
-  }
-  throw lastError || new Error('evaluate_timeout');
 }
 
 function buildRenderExpression() {
@@ -108,6 +112,11 @@ function buildRenderExpression() {
       document.querySelector('#agenticCommandMenu [data-agentic-command="misra"]')?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
       await waitFor(() => String(document.getElementById('agenticTaskPrompt')?.value || '').startsWith('/misra '));
       commandUiSnapshot.misraDraft = document.getElementById('agenticTaskPrompt')?.value || '';
+      document.getElementById('attachAgenticFileBtn')?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      await waitFor(() => document.getElementById('agenticCommandMenu'));
+      document.querySelector('#agenticCommandMenu [data-agentic-command="goal"]')?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      await waitFor(() => String(document.getElementById('agenticTaskPrompt')?.value || '').startsWith('/goal '));
+      commandUiSnapshot.goalDraft = document.getElementById('agenticTaskPrompt')?.value || '';
       const agenticPrompt = document.getElementById('agenticTaskPrompt');
       const setAgenticPromptValue = (value) => {
         agenticPrompt.value = value;
@@ -3015,11 +3024,7 @@ function buildTaskResetExpression() {
 async function main() {
   const port = await findFreePort();
   const isolated = await createIsolatedElectronEnv('local-rag-agentic-rendering-ui-');
-  // Frame sampling must keep running when another desktop window covers the test.
-  const frameSamplingFlags = process.argv.includes('--scroll-stability-only')
-    ? ['--disable-gpu', '--disable-features=CalculateNativeWinOcclusion', '--disable-renderer-backgrounding', '--disable-background-timer-throttling']
-    : [];
-  const child = spawn(electronPath, [`--remote-debugging-port=${port}`, ...frameSamplingFlags, '.'], {
+  const child = spawn(electronPath, [`--remote-debugging-port=${port}`, ...ELECTRON_UI_SMOKE_FLAGS, '.'], {
     cwd: rootDir,
     env: {
       ...isolated.env,
@@ -3030,13 +3035,13 @@ async function main() {
   });
   let stderr = '';
   child.stderr?.on('data', (chunk) => {
-    stderr += String(chunk || '').slice(-4000);
+    stderr = (stderr + String(chunk || '')).slice(-12000);
   });
 
   try {
     await waitForDebugger(port, 45000);
     const page = await pickPageTarget(port, 45000);
-    const client = new CdpClient(page.webSocketDebuggerUrl);
+    const client = new CdpClient(page.webSocketDebuggerUrl, 60000);
     await client.connect();
     const rendererErrors = [];
     client.ws.addEventListener('message', (event) => {
@@ -3052,7 +3057,69 @@ async function main() {
       await client.evaluate("window.localStorage.setItem('personal-archive:agentic-smoke-render-hook', '1'); true;");
       await client.evaluate("window.localStorage.setItem('personal-archive:chat-smoke-render-hook', '1'); true;");
       await client.send('Page.reload');
-      await evaluateWithRetry(client, 'Boolean(window.__agenticSmokeRender && window.ChatMarkdownViewer?.renderMarkdown)');
+      await waitForEvaluation(client, 'Boolean(window.__agenticSmokeRender && window.ChatMarkdownViewer?.renderMarkdown)');
+      if (process.argv.includes('--wait-deadline-only')) {
+        let timeout = '';
+        try { await client.evaluate('window.__smokePendingPromise = new Promise(() => {})', 100); }
+        catch (error) { timeout = error.message; }
+        assert(timeout.includes('cdp_request_timeout:Runtime.evaluate'), `a renderer promise without a result must time out in Node: ${timeout}`);
+        assert(client.pending.size === 0, 'the timed-out evaluation must be released');
+        assert(await client.evaluate('true'), 'later evaluations must still work');
+        await client.evaluate('delete window.__smokePendingPromise; true');
+        console.log(JSON.stringify({ ok: true, timeout }));
+        return;
+      }
+      if (process.argv.includes('--execution-log-only')) {
+        const { buildExecutionLogViewExpression } = require('./fixtures/agentic-execution-log');
+        const result = await client.evaluate(buildExecutionLogViewExpression());
+        assert(result.tabLabel === '실행 기록', `log tab must not count runtime events as calls: ${result.tabLabel}`);
+        assert(result.initial.statuses[0] === '응답 대기', 'live requests must remain pending');
+        assert(result.initial.count.includes('불러온 호출 2개'), `loaded count must state its scope: ${result.initial.count}`);
+        assert(result.reopened.reads > 0 && result.reopened.statuses[1] === '완료', 'reopening after completion must reload records');
+        assert(result.reopened.statuses[0] === '결과 미수신' && result.reopened.rawStatus === 'running', 'missing responses must be labelled without rewriting native state');
+        assert(result.disconnected.statuses[0] === '상태 확인 필요' && result.disconnected.message.includes('fixture connection unavailable'), 'a failed read must show uncertainty and the read error');
+        assert(result.reconnected[0] === '결과 미수신', 'a recovered connection must restore the current observation');
+        assert(result.paged.includes('불러온 호출 3개'), 'pagination must count loaded records');
+        assert(result.late.statuses[0] === '실패' && result.late.text.includes('native result arrived'), 'a real late result must replace the missing-result display and detail');
+        assert(result.late.count.includes('불러온 호출 3개'), 'refresh must retain loaded pages');
+        console.log(JSON.stringify({ ok: true, executionLog: result }));
+        return;
+      }
+      if (process.argv.includes('--goal-only')) {
+        const result = await client.evaluate(`(async () => {
+          const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+          const started = Date.now();
+          while (!window.__agenticSmokeRender || !window.ChatMarkdownViewer?.renderMarkdown) {
+            if (Date.now() - started > 10000) throw new Error('goal_ui_not_ready');
+            await wait(50);
+          }
+          const goal = { objective: 'LAN 토폴로지 구현과 Chrome 검증', createdAt: 1, threadId: 'fixture' };
+          const labels = {};
+          for (const status of ['active', 'paused', 'blocked', 'complete']) {
+            window.__agenticSmokeRender.renderRun({ runId: 'goal-ui', status: status === 'active' ? 'running' : 'completed',
+              prompt: goal.objective, agenticCommand: { command: 'goal', token: '/goal' },
+              finalText: status === 'complete' ? 'Goal 실행 결과를 확인했습니다.' : '',
+              agenticEvents: ['active', status].map(s => ({ type: 'codex_goal', output: { engine: 'codex', goal: { ...goal, status: s } } })) });
+            await wait(100);
+            labels[status] = document.querySelector('[data-agentic-current-activity]')?.textContent || '';
+          }
+          document.getElementById('attachAgenticFileBtn')?.click();
+          await wait(80);
+          const menuLabel = document.querySelector('[data-agentic-command="goal"]')?.textContent || '';
+          document.querySelector('[data-agentic-command="goal"]')?.click();
+          await wait(80);
+          return { labels, menuLabel, draft: document.getElementById('agenticTaskPrompt')?.value || '' };
+        })()`);
+        for (const [status, label] of Object.entries({ active: 'Goal 진행 중', paused: 'Goal 일시 정지', blocked: 'Goal 진행 불가', complete: 'Goal 완료 · Codex 판정' })) {
+          assert(String(result.labels[status]).includes(String(label)), `goal status ${status}: ${result.labels[status]}`);
+        }
+        assert(result.menuLabel.includes('Goal') && result.draft.startsWith('/goal '), `goal menu must insert the native goal command: ${JSON.stringify(result)}`);
+        assert(rendererErrors.length === 0, `renderer errors: ${JSON.stringify(rendererErrors)}`);
+        const screenshotDir = String(process.env.LOCAL_CLIENT_SMOKE_SCREENSHOT_DIR || '').trim();
+        const screenshot = screenshotDir ? await captureFocusedWorkspaceScreenshot(client, screenshotDir, 'native-goal') : '';
+        console.log(JSON.stringify({ ok: true, ...result, screenshot }));
+        return;
+      }
       if (process.argv.includes('--task-reset-only')) {
         await client.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
         const result = await client.evaluate(buildTaskResetExpression());
@@ -3339,7 +3406,8 @@ async function main() {
             ? buildCompletionRenderExpression()
             : finalReplayOnly
               ? buildFinalReplayExpression()
-              : buildRenderExpression()
+              : buildRenderExpression(),
+        120000
       );
       if (errorGroupOnly) {
         const snapshot = result?.errorGroupSnapshot || {};
@@ -3564,7 +3632,7 @@ async function main() {
         deviceScaleFactor: 1,
         mobile: false
       });
-      const mobileNavResult: any = await evaluateWithRetry(client, buildMobileNavExpression());
+      const mobileNavResult: any = await client.evaluate(buildMobileNavExpression());
       await client.send('Emulation.clearDeviceMetricsOverride');
       assert(result?.ok === true, 'expected render result');
       assert(Number(mobileNavResult?.viewportWidth || 0) === 860, `mobile nav smoke should run at half-width viewport, got ${mobileNavResult?.viewportWidth}`);
@@ -3588,6 +3656,7 @@ async function main() {
       assert(String(result.commandUiSnapshot?.navScrimBackground || '') === 'rgba(0, 0, 0, 0)', `nav scrim should remain transparent, got ${result.commandUiSnapshot?.navScrimBackground}`);
       assert(String(result.commandUiSnapshot?.draft || '').startsWith('/design '), `design menu item should write /design draft, got ${result.commandUiSnapshot?.draft}`);
       assert(String(result.commandUiSnapshot?.misraDraft || '').startsWith('/misra '), `MISRA menu item should write /misra draft, got ${result.commandUiSnapshot?.misraDraft}`);
+      assert(String(result.commandUiSnapshot?.goalDraft || '').startsWith('/goal '), 'Goal menu item should write /goal draft');
       assert(result.commandUiSnapshot?.menuClosed === true, 'command menu should close after selecting a command');
       assert(Number(result.agenticPromptAutoGrowSnapshot?.shortHeight || 0) >= 48, `Agentic short prompt should keep the compact editor minimum height, got ${result.agenticPromptAutoGrowSnapshot?.shortHeight}`);
       assert(Number(result.agenticPromptAutoGrowSnapshot?.mediumHeight || 0) > Number(result.agenticPromptAutoGrowSnapshot?.shortHeight || 0), `Agentic prompt should grow with multiline input, got short=${result.agenticPromptAutoGrowSnapshot?.shortHeight} medium=${result.agenticPromptAutoGrowSnapshot?.mediumHeight}`);
@@ -3843,6 +3912,16 @@ async function main() {
       assert(Number(layout.runItemCount || 0) === 16, `expected 16 execution history items in layout check, got ${layout.runItemCount}`);
       assert(Number(layout.firstRunItem?.height || 0) > 0, `execution history item rows should not collapse, got first item height ${layout.firstRunItem?.height}`);
       console.log(JSON.stringify(result));
+    } catch (error) {
+      const renderer = await client.evaluate(`({ readyState: document.readyState, visibility: document.visibilityState,
+        focused: document.hasFocus(), smokeHookReady: Boolean(window.__agenticSmokeRender),
+        scroll: window.__agenticSmokeRender?.scrollSnapshot?.() })`, 1500)
+        .catch(diagnosticError => ({ unavailable: diagnosticError.message }));
+      const diagnostics = { error: error.message, renderer, rendererErrors: rendererErrors.slice(-10), stderr };
+      const diagnosticPath = path.join(isolated.portableDir, 'smoke-failure.json');
+      fs.writeFileSync(diagnosticPath, JSON.stringify(diagnostics, null, 2));
+      console.error(`UI smoke diagnostics: ${diagnosticPath}\n${JSON.stringify(renderer)}`);
+      throw error;
     } finally {
       client.close();
     }
@@ -3851,7 +3930,7 @@ async function main() {
     if (stderr) console.error(stderr);
     process.exitCode = 1;
   } finally {
-    killElectron(child);
+    await killElectron(child);
   }
 }
 

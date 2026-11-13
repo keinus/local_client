@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 
-const { codexProcessOptions, codexThreadConfig, codexPermissionConfig } = require('../src/agentic/codexConfig');
+const { codexApprovalPolicy, codexProcessOptions, codexThreadConfig, codexPermissionConfig } = require('../src/agentic/codexConfig');
 
 function main() {
   const workspaceRoot = path.resolve('output/codex-migration/policy-workspace');
@@ -24,10 +24,26 @@ function main() {
   assert(qwenContext.args.includes('model_auto_compact_token_limit=98072'));
   assert(!processOptions.args.some(arg => arg.startsWith('model_context_window=')));
   const enabledShell = codexProcessOptions({ ...base, workspaceContext: { workspaceRoot } }, processOptions.cwd);
-  assert(enabledShell.args.includes('default_permissions=":workspace"'), 'default workspaces must use the native workspace profile');
+  assert(enabledShell.args.includes('default_permissions=":danger-full-access"'), 'automatic workspaces must permit host and network access');
+  assert.equal(enabledShell.requiresWindowsSandbox, false, 'full access must not require sandbox setup or elevation');
   assert(!enabledShell.args.some(arg => arg.startsWith('permissions.privatearchive.')), 'default workspaces must not inject app path rules');
   const readOnlyWorkspace = codexProcessOptions({ ...base, workspaceContext: { workspaceRoot, policy: { writeMode: 'deny' } } }, processOptions.cwd);
-  assert(readOnlyWorkspace.args.includes('default_permissions=":read-only"'), 'read-only workspaces must use the native read-only profile');
+  assert(readOnlyWorkspace.args.includes('permissions.privatearchive.extends=":read-only"'), 'explicit write denial must remain read-only');
+  assert(readOnlyWorkspace.args.includes('permissions.privatearchive.network.enabled=true'));
+  for (const executionMode of [undefined, 'always', 'manual']) {
+    const options = { ...base, workspaceContext: { workspaceRoot },
+      agenticConfig: { ...base.agenticConfig, approvals: { executionMode } } };
+    const configured = codexProcessOptions(options, processOptions.cwd);
+    const manual = executionMode === 'manual';
+    assert.equal(codexApprovalPolicy(options).approvalPolicy, manual ? 'untrusted' : 'never');
+    assert.equal(configured.args.includes('default_permissions=":danger-full-access"'), !manual);
+    assert.equal(configured.requiresWindowsSandbox, manual && process.platform === 'win32');
+    assert.equal(codexThreadConfig(options).mcp_servers.docs.default_tools_approval_mode, manual ? 'auto' : 'approve');
+    if (manual) assert(configured.args.includes('permissions.privatearchive.network.enabled=true'));
+  }
+  const isolated = codexProcessOptions({ ...base, noLocalTools: true }, processOptions.cwd);
+  assert(isolated.args.includes('permissions.privatearchive.network.enabled=false'), 'isolated Chat/Wiki must not gain network access');
+  assert(!isolated.args.includes('default_permissions=":danger-full-access"'));
   const bundledRg = require.resolve('@vscode/ripgrep-' + process.platform + '-' + process.arch
     + '/bin/' + (process.platform === 'win32' ? 'rg.exe' : 'rg'));
   const executableDirectory = path.dirname(bundledRg);
@@ -56,6 +72,7 @@ function main() {
   assert.equal(filesystem[workspaceRoot]['**/.env'], 'deny');
   assert(!filesystem[workspaceRoot]['**/.env.*'], 'explicit rules must not inject extra filename patterns');
   assert.equal(filesystem[workspaceRoot]['**/*.key'], 'deny');
+  assert.equal(permissions['permissions.privatearchive.network.enabled'], true);
   assert(!filesystem[workspaceRoot]['.']);
   assert.throws(() => codexPermissionConfig({ workspaceRoot, policy: { readRoots: [], writeMode: 'allow' } }), /codex_read_roots_empty/);
   assert.throws(() => codexPermissionConfig({ workspaceRoot, policy: { readRoots: ['../outside'] } }), /codex_read_root_outside_workspace/);

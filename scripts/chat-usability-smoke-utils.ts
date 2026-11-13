@@ -4,7 +4,7 @@ const path = require('node:path');
 const http = require('node:http');
 const { spawn } = require('node:child_process');
 const { replyCodexText } = require('./fixtures/codex-responses');
-const { assert, sleep, findFreePort, createIsolatedElectronEnv, configureIsolatedApp, waitForDebugger, pickPageTarget, CdpClient } = require('./cdp-smoke-utils');
+const { assert, sleep, findFreePort, createIsolatedElectronEnv, configureIsolatedApp, waitForDebugger, pickPageTarget, CdpClient, ELECTRON_UI_SMOKE_FLAGS } = require('./cdp-smoke-utils');
 
 async function waitFor(client, expression, timeout = 20000) {
   const start = Date.now();
@@ -25,11 +25,17 @@ async function click(client, selector) {
       const element = document.querySelector(${JSON.stringify(selector)});
       if (!element) return { error: 'Missing control' };
       const rect = element.getBoundingClientRect();
-      const left = Math.max(0, rect.left), right = Math.min(innerWidth, rect.right);
-      const top = Math.max(0, rect.top), bottom = Math.min(innerHeight, rect.bottom);
+      let left = Math.max(0, rect.left), right = Math.min(innerWidth, rect.right);
+      let top = Math.max(0, rect.top), bottom = Math.min(innerHeight, rect.bottom);
+      // A control can be inside the viewport but clipped by a modal's scrolling body.
+      for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+        const style = getComputedStyle(parent), clip = parent.getBoundingClientRect();
+        if (style.overflowX !== 'visible') { left = Math.max(left, clip.left); right = Math.min(right, clip.right); }
+        if (style.overflowY !== 'visible') { top = Math.max(top, clip.top); bottom = Math.min(bottom, clip.bottom); }
+      }
       const point = { x: (left + right) / 2, y: (top + bottom) / 2 };
       const hit = document.elementFromPoint(point.x, point.y);
-      const bounds = [rect.x, rect.y, rect.width, rect.height];
+      const bounds = [left, top, right - left, bottom - top];
       const ready = right > left && bottom > top && !element.disabled && element.contains(hit);
       return { point, bounds, ready };
     })()`);
@@ -53,7 +59,17 @@ async function input(client, selector, text) {
   await waitFor(client, `document.activeElement?.matches(${JSON.stringify(selector)})`, 5000);
   await client.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
   await client.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
-  await client.send('Input.insertText', { text });
+  // A single huge multiline IME commit can leave Electron's CDP request unanswered.
+  // Keep native input events while inserting the complete fixture in bounded chunks.
+  let offset = 0;
+  do {
+    let end = Math.min(offset + 4096, text.length);
+    const last = text.charCodeAt(end - 1);
+    if (end < text.length && ((last >= 0xd800 && last <= 0xdbff)
+      || (last === 13 && text.charCodeAt(end) === 10))) end -= 1;
+    await client.send('Input.insertText', { text: text.slice(offset, end) });
+    offset = end;
+  } while (offset < text.length);
   await sleep(100);
   const value = await client.evaluate(`document.querySelector(${JSON.stringify(selector)})?.value`);
   assert(value === text, 'Native input was not retained in ' + selector + ': ' + JSON.stringify(String(value).slice(0,300)));
@@ -102,7 +118,7 @@ async function createHarness(name, { inspectMain = false, modelRows = [{ id: 'gp
   await configureIsolatedApp(isolated.dataRoot, { upstreamBaseUrl: 'http://127.0.0.1:' + server.address().port, upstreamModel: 'gpt-4o-mini' });
   const port = await findFreePort();
   const mainPort = inspectMain ? await findFreePort() : 0;
-  const child = spawn(require('electron'), [...(inspectMain ? [`--inspect=${mainPort}`] : []), `--remote-debugging-port=${port}`, '--disable-gpu', '.'], {
+  const child = spawn(require('electron'), [...(inspectMain ? [`--inspect=${mainPort}`] : []), `--remote-debugging-port=${port}`, ...ELECTRON_UI_SMOKE_FLAGS, '.'], {
     cwd: path.resolve(__dirname, '..', '..'), env: isolated.env, windowsHide: true, stdio: 'ignore'
   });
   let client;

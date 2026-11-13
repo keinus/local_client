@@ -1,5 +1,6 @@
 const { parseSkillCommand, normalizeSkillCommand } = require('../../../src/agentic/skillCommand');
 const { completionForRun, completionPresentation } = require('../../../src/agentic/completionStatus');
+const { mergeRunStatus } = require('../../../src/agentic/runStatus');
 
 function createAgenticTranscript(dependencies: any = {}) {
   const {
@@ -19,6 +20,7 @@ function createAgenticTranscript(dependencies: any = {}) {
   } = dependencies;
 
   const AGENTIC_COMMAND_LABELS = Object.freeze({
+    goal: 'Goal',
     'document-organize': '문서정리',
     plan: '플랜',
     implement: '구현',
@@ -29,6 +31,7 @@ function createAgenticTranscript(dependencies: any = {}) {
     misra: 'MISRA'
   });
   const AGENTIC_COMMAND_TOKENS = Object.freeze({
+    goal: '/goal',
     'document-organize': '/문서정리',
     plan: '/plan',
     implement: '/구현',
@@ -39,6 +42,8 @@ function createAgenticTranscript(dependencies: any = {}) {
     misra: '/misra'
   });
   const AGENTIC_COMMAND_ALIASES = Object.freeze({
+    goal: 'goal',
+    '목표': 'goal',
     '문서정리': 'document-organize',
     'document-organize': 'document-organize',
     'doc-organize': 'document-organize',
@@ -74,6 +79,7 @@ function createAgenticTranscript(dependencies: any = {}) {
 
   function agenticCommandOptions() {
     const descriptions = {
+      goal: '목표를 저장하고 완료할 때까지 자동으로 이어서 실행',
       'document-organize': '원문을 보관하고 전체 내용을 여러 Wiki 문서로 작성',
       plan: '파일과 검증 단계를 포함한 구현 계획',
       implement: '기능 구현과 테스트·검증',
@@ -282,13 +288,14 @@ function createAgenticTranscript(dependencies: any = {}) {
     const localFinalText = String(local.finalText || local.final_text || '').trim();
     const merged = {
       ...local,
-      ...remote
+      ...remote,
+      ...mergeRunStatus(local, remote)
     };
     const localStatus = String(local.status || '').trim().toLowerCase();
     const remoteStatus = String(remote.status || '').trim().toLowerCase();
     const terminalStatuses = new Set(['completed', 'failed', 'cancelled', 'canceled', 'rejected', 'waiting_approval']);
     if (terminalStatuses.has(localStatus) && !terminalStatuses.has(remoteStatus)) {
-      merged.status = local.status;
+      Object.assign(merged, mergeRunStatus({}, local));
       merged.completedAt = local.completedAt || local.completed_at || merged.completedAt;
     }
     if (!agenticRunThreadId(merged) && agenticRunThreadId(local)) {
@@ -1095,6 +1102,7 @@ function createAgenticTranscript(dependencies: any = {}) {
       tool_call_delta: '도구 호출 준비',
       tool_delta: '도구 출력 수신',
       todo_snapshot: 'TODO 갱신',
+      codex_goal: 'Goal 상태',
       model_step: 'LLM 응답 수신',
       completion_review: '종료 검토',
       completion_review_progress: '검토 진행',
@@ -1261,6 +1269,10 @@ function createAgenticTranscript(dependencies: any = {}) {
     const events = agenticRunEventList(run);
     function activityFromEvent(event) {
       const type = String(event.type || event.event || '').trim();
+      if (type === 'codex_goal' && event.output?.goal) {
+        const presentation = completionPresentation(completionForRun({ goal: event.output.goal }));
+        return { ...base, activityLabel: presentation.label, tone: presentation.tone, source: type };
+      }
       const step = Number(event.step || 0) || 0;
       const tool = String(event.tool || event.name || '').trim() || '도구';
       if (type === 'completion_review_progress') {

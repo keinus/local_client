@@ -5,7 +5,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { once } from 'node:events';
 
-const { createCodexRunService } = require('../src/agentic/codexRunService');
+const { createCodexRunService, shutdownCodexRuns } = require('../src/agentic/codexRunService');
 const { replyCodexText, replyCodexCall } = require('./fixtures/codex-responses');
 const model = 'qwen3.8-flash-next-iq3_s';
 
@@ -107,6 +107,7 @@ async function main() {
   } catch (error) {
     throw serverError || error;
   } finally {
+    await shutdownCodexRuns();
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));
     await fs.promises.rm(dataRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

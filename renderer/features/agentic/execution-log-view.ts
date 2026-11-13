@@ -85,11 +85,24 @@ function createAgenticExecutionLogView({ state, getAppApi, esc, escAttr }) {
     return node?.dataset.scope === scopeFor(run) ? node : null;
   }
 
-  function summary(row) {
+  function summary(row, ctx) {
     const date = new Date(row.startedAt);
     const time = Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString('ko-KR', { hour12: false });
+    const label = row.status === 'running'
+      ? ctx.loadError ? '상태 확인 필요' : ctx.live ? statuses.running : '결과 미수신'
+      : statuses[row.status] || row.status;
     return `<span class="agentic-record-kind">${row.kind === 'model' ? '모델' : '도구'}${row.step ? ` · 단계 ${esc(row.step)}` : ''}</span>
-      <strong>${esc(row.title)}</strong><span class="agentic-record-state">${esc(statuses[row.status] || row.status)}</span><time>${esc(time)}</time>`;
+      <strong>${esc(row.title)}</strong><span class="agentic-record-state">${esc(label)}</span><time>${esc(time)}</time>`;
+  }
+
+  function updateSummaries(ctx) {
+    for (const entry of ctx.rows.values()) {
+      const markup = summary(entry.row, ctx);
+      if (entry.summary !== markup) {
+        entry.node.querySelector('summary').innerHTML = markup;
+        entry.summary = markup;
+      }
+    }
   }
 
   async function loadDetail(ctx, row, node) {
@@ -142,11 +155,6 @@ function createAgenticExecutionLogView({ state, getAppApi, esc, escAttr }) {
             list.appendChild(node);
           }
           entry.row = row;
-          const markup = summary(row);
-          if (entry.summary !== markup) {
-            entry.node.querySelector('summary').innerHTML = markup;
-            entry.summary = markup;
-          }
           if (entry.node.open) void loadDetail(ctx, row, entry.node);
         }
         next = out.nextCursor;
@@ -155,13 +163,16 @@ function createAgenticExecutionLogView({ state, getAppApi, esc, escAttr }) {
       ctx.nextCursor = next;
       ctx.lastLoadedSeq = Math.max(0, ...[...ctx.rows.values()].map((entry) => entry.row.seq));
       ctx.node.querySelector('[data-agentic-log-more]').hidden = next == null;
-      status.textContent = ctx.rows.size ? `${ctx.rows.size}개 호출 · 요청과 응답을 기록 순서대로 표시합니다.`
+      status.textContent = ctx.rows.size ? `불러온 호출 ${ctx.rows.size}개${next == null ? '' : ' · 다음 기록 있음'} · 요청과 응답을 기록 순서대로 표시합니다.`
         : ctx.live ? '첫 요청이 기록되기를 기다리는 중입니다.'
         : '저장된 요청·응답 원문이 없습니다. 이 기능 적용 전 기록은 아래 런타임 기록에서 남아 있는 내용을 확인하세요.';
       ctx.loaded = true;
+      ctx.loadError = false;
     } catch (error) {
+      ctx.loadError = true;
       status.textContent = `실행 기록을 불러오지 못했습니다: ${error?.message || error}`;
     } finally {
+      updateSummaries(ctx);
       ctx.loading = false;
       button.disabled = false;
       if (ctx.refreshRequested) { ctx.refreshRequested = false; void refresh(ctx); }
@@ -212,6 +223,9 @@ function createAgenticExecutionLogView({ state, getAppApi, esc, escAttr }) {
     const statusChanged = ctx.runStatus !== run?.status;
     ctx.runStatus = run?.status;
     ctx.live = ['running', 'waiting_approval'].includes(run?.status);
+    const wasVisible = ctx.visible;
+    ctx.visible = state.agenticCenterView === 'logs';
+    updateSummaries(ctx);
     if (!ctx.live || state.agenticCenterView !== 'logs') {
       if (timer) clearTimeout(timer);
       timer = null;
@@ -222,7 +236,7 @@ function createAgenticExecutionLogView({ state, getAppApi, esc, escAttr }) {
       return;
     }
     if (state.agenticCenterView !== 'logs') return;
-    if (!ctx.loaded || statusChanged) void refresh(ctx);
+    if (!ctx.loaded || statusChanged || !wasVisible) void refresh(ctx);
     if (ctx.live && !timer) {
       const poll = async () => {
         timer = null;

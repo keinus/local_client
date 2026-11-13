@@ -842,11 +842,14 @@ async function assertControllerBehavior(createAgenticRunController) {
     event: { type: 'run_start', message: 'race' }
   });
   assert(state.agenticRuns.some((run) => run.runId === 'run-race'), 'an event arriving before history refresh should create a placeholder run');
+  state.agenticRuns.find((run) => run.runId === 'run-1').statusDetail = '도구 응답 대기';
+  state.agenticRuns.find((run) => run.runId === 'run-1').error = 'transient disconnect before retry';
   controller.handleRunEvent({
     runId: 'run-1', workspaceId: 'workspace-1', threadId: 'thread-1', sequence: 3,
     event: { type: 'run_terminal', output: { ok: true, status: 'completed', finalText: 'once', completedAt: '2026-08-11T00:00:00.000Z' } }
   });
   assert.equal(state.agenticRuns.find((run) => run.runId === 'run-1').status, 'completed');
+  assert.equal(state.agenticRuns.find((run) => run.runId === 'run-1').statusDetail, 'completed', 'a terminal event must replace transient status details');
   assert.equal(state.agenticRunning, false, 'terminal event should release the active run');
 
   let resolveApprovals;
@@ -1146,12 +1149,16 @@ function assertTranscriptBehavior(createAgenticTranscript) {
   assert.equal(transcript.agenticRunEventList(merged).length, 2);
 
   const terminalRaceMerge = transcript.mergeAgenticRunPreservingLocal({
-    runId: 'run-race', status: 'running', lastSequence: 4
+    runId: 'run-race', status: 'running', statusDetail: '응답 대기', lastSequence: 4
   }, {
-    runId: 'run-race', status: 'completed', completedAt: '2026-08-11T00:00:00.000Z', lastSequence: 5
+    runId: 'run-race', status: 'completed', statusDetail: 'completed', completedAt: '2026-08-11T00:00:00.000Z', lastSequence: 5
   });
   assert.equal(terminalRaceMerge.status, 'completed', 'an in-flight running snapshot must not overwrite a local terminal event');
   assert.equal(terminalRaceMerge.lastSequence, 5);
+  assert.equal(terminalRaceMerge.statusDetail, 'completed', 'status and detail must come from the same authoritative snapshot');
+  const refreshedTerminal = transcript.mergeAgenticRunPreservingLocal({ runId: 'run-refresh', status: 'completed', lastSequence: 6 },
+    { runId: 'run-refresh', status: 'running', statusDetail: '응답 대기', lastSequence: 5 });
+  assert.equal(refreshedTerminal.statusDetail, 'completed', 'a sparse terminal refresh must clear old live details');
 
   const segments = transcript.agenticRunTranscriptSegments({
     runId: 'run-segments',

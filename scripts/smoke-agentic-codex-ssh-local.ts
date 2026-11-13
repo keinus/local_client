@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const { createCodexRunService } = require('../src/agentic/codexRunService');
+const { createCodexRunService, shutdownCodexRuns } = require('../src/agentic/codexRunService');
 const { decideCodexApproval } = require('../src/agentic/codexApprovals');
 const { startCodexResponseServer, replyCodexText, replyCodexCall } = require('./fixtures/codex-responses');
 
@@ -89,6 +89,7 @@ async function main() {
     }
     console.log('PASS: local Codex runs remote tools through SSH with automatic or execution-only approval');
   } finally {
+    await shutdownCodexRuns();
     await provider.close();
     await fs.promises.rm(dataRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }

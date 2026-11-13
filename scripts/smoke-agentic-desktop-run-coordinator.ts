@@ -70,9 +70,11 @@ async function main() {
   gate.resolve();
   const completed = await coordinator.waitForRun('run-1');
   assert.equal(completed.status, 'completed');
+  assert.equal(completed.statusDetail, 'completed');
   assert.equal(completed.finalText, 'done');
   assert.equal(persisted.at(-1).status, 'completed');
   assert.equal(published.at(-1).event.type, 'run_terminal');
+  assert.equal(published.at(-1).event.output.statusDetail, completed.statusDetail, 'history and renderer must receive matching state details');
   assert(ordering.lastIndexOf('persist:completed') < ordering.lastIndexOf('publish:run_terminal'));
   assert.equal(coordinator.getSnapshot('run-1'), null);
 
@@ -194,6 +196,7 @@ async function main() {
   const failed = await failedCoordinator.waitForRun('failed-run');
   assert.equal(failed.status, 'failed');
   assert.equal(failed.error, 'runtime exploded');
+  assert.equal(failed.statusDetail, 'runtime exploded');
   assert.deepEqual(failedPublished.map((row) => row.event.type), ['run_error', 'run_terminal']);
 
   const cancelPersisted = [];

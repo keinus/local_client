@@ -1,7 +1,15 @@
 // Shared by the runtime projection and renderer. Execution termination is not a
 // certificate that the user's requested outcomes were achieved.
+const { codexGoalIdentity } = require('./codexRunLifecycle');
+
 function completionForRun(run: any = {}) {
   const events = Array.isArray(run.events) ? run.events : [];
+  const goalEvent = events.filter(row => row.type === 'codex_goal').at(-1);
+  const goal = goalEvent ? goalEvent.output?.goal : run.goal;
+  const pursuedGoal = goal && (goalEvent ? events.some(row => row.type === 'codex_goal' && row.output?.goal?.status === 'active'
+    && codexGoalIdentity(row.output.goal) === codexGoalIdentity(goal)) : Boolean(run.goal));
+  if (pursuedGoal && !(goal.status === 'complete' && ['failed', 'cancelled', 'canceled'].includes(run.status))) return { engine: 'codex', status: run.status || 'running', goal,
+    taskStatus: goal.status === 'complete' ? 'complete' : goal.status === 'active' ? 'pending' : 'blocked' };
   if (events.some(row => row.type === 'codex_thread' || row.output?.engine === 'codex')) {
     return { engine: 'codex', status: run.status || events.filter(row => row.type === 'done').at(-1)?.output?.status || 'running', taskStatus: 'unverified' };
   }
@@ -19,6 +27,12 @@ function taskStatusForCompletion(evidence: any) {
 function completionPresentation(evidence: any) {
   const taskStatus = taskStatusForCompletion(evidence);
   if (evidence?.engine === 'codex') {
+    if (evidence.goal) {
+      const labels = { active: 'Goal 진행 중', paused: 'Goal 일시 정지', blocked: 'Goal 진행 불가',
+        usageLimited: 'Goal 사용량 한도 도달', budgetLimited: 'Goal 토큰 예산 소진', complete: 'Goal 완료 · Codex 판정' };
+      const title = labels[evidence.goal.status] || 'Goal 상태 미확인';
+      return { taskStatus, title, label: title, tone: evidence.goal.status === 'complete' ? 'good' : 'warning' };
+    }
     const title = evidence.status === 'completed' ? 'Codex 응답 완료'
       : evidence.status === 'failed' ? 'Codex 실행 실패' : evidence.status === 'cancelled' ? 'Codex 실행 취소' : 'Codex 실행 중';
     return { taskStatus, title, label: title, tone: '' };

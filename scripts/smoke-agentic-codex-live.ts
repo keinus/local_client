@@ -6,7 +6,7 @@ import path from 'node:path';
 import { once } from 'node:events';
 import { execFileSync } from 'node:child_process';
 
-const { createCodexRunService } = require('../src/agentic/codexRunService');
+const { createCodexRunService, shutdownCodexRuns } = require('../src/agentic/codexRunService');
 const { decideCodexApproval } = require('../src/agentic/codexApprovals');
 const { resolveCodexExecutable } = require('../src/agentic/codexProcess');
 const { version: codexVersion } = require('@openai/codex/package.json');
@@ -28,8 +28,8 @@ async function main() {
   fs.writeFileSync(path.join(workspaceRoot, 'dist', 'excluded-listing-probe.txt'), 'DIST_FILE_PROBE');
   const listFiles = 'rg --files --no-config .';
   const probeGitWrite = process.platform === 'win32'
-    ? "try { Set-Content -LiteralPath .git/native-write-probe.txt -Value 'PROBE' -ErrorAction Stop } catch { Write-Output 'GIT_WRITE_DENIED' }; "
-    : 'if ! printf PROBE > .git/native-write-probe.txt; then echo GIT_WRITE_DENIED; fi; ';
+    ? "Set-Content -LiteralPath .git/native-write-probe.txt -Value 'PROBE' -ErrorAction Stop; "
+    : 'printf PROBE > .git/native-write-probe.txt; ';
   const requests: any[] = [];
   const malformedArguments = ['{"cmd":"unfinished', 'null', '[]'];
   const replayRequests: any[] = [];
@@ -145,8 +145,8 @@ async function main() {
     assert(toolOutput.includes('CODEX_TOOL_PROBE'), toolOutput);
     assert(toolOutput.includes('ENV_FILE_PROBE'), toolOutput);
     assert(toolOutput.includes('DIST_FILE_PROBE'), toolOutput);
-    assert(toolOutput.includes('GIT_WRITE_DENIED'), toolOutput);
-    assert(!fs.existsSync(path.join(workspaceRoot, '.git', 'native-write-probe.txt')));
+    assert.equal(fs.readFileSync(path.join(workspaceRoot, '.git', 'native-write-probe.txt'), 'utf8').trim(), 'PROBE',
+      'automatic full access must not retain implicit native workspace write restrictions after resume');
     assert(toolOutput.includes('visible-listing-probe.txt'), toolOutput);
     assert(!toolOutput.includes('excluded-listing-probe.txt'), toolOutput);
     assert.equal(listing.events.find(event => event.type === 'tool_result' && event.tool === 'terminal')?.output?.exitCode, 0, toolOutput);
@@ -212,6 +212,7 @@ async function main() {
     failure = error;
     throw error;
   } finally {
+    await shutdownCodexRuns();
     clearTimeout(timer);
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));

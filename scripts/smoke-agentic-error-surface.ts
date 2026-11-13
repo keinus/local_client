@@ -53,6 +53,7 @@ async function main() {
     assert((text.match(/data: \[DONE\]/g) || []).length === 1, 'failed stream must terminate once');
     console.log(JSON.stringify({ ok: true, events: events.length, upstreamCalls: upstream.requests.length }));
   } finally {
+    await require('../src/agentic/codexRunService').shutdownCodexRuns();
     await provider.closeAsync();
     await upstream.close();
     await fs.promises.rm(dataRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

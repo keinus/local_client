@@ -111,6 +111,7 @@ async function main() {
     await waitFor(() => upstream.requests[0]?.closed, 10000, 'native_upstream_abort_close');
     console.log(JSON.stringify({ ok: true, upstream_calls: upstream.requests.length, request_outcome: requestOutcome }));
   } finally {
+    await require('../src/agentic/codexRunService').shutdownCodexRuns();
     provider.close();
     await Promise.all([once(provider, 'close'), upstream.close()]);
   }

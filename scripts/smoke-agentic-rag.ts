@@ -9,6 +9,7 @@ const { createAgenticSessionStore } = require('../src/agentic/sessionStore');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 const { postAgenticSse } = require('./agentic-smoke-http');
 const { startCodexResponseServer } = require('./fixtures/codex-responses');
+const { shutdownCodexRuns } = require('../src/agentic/codexRunService');
 
 function startProvider({ upstream, dataRoot, wikiConfig, agenticConfig }) {
   const providerKey = 'provider-smoke-key';
@@ -82,6 +83,7 @@ async function main() {
     assert(disabled.doneSeen);
     assert(!JSON.stringify(upstream.requests.at(-1).body.input).includes('reference_data'));
   } finally {
+    await shutdownCodexRuns();
     provider.closeAllConnections?.();
     await new Promise<void>((resolve) => provider.close(() => resolve()));
     await upstream.close();

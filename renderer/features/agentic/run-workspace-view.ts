@@ -113,7 +113,7 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
       ['document', '요청·계획', 'agenticDocumentPanel'],
       ['changes', `변경 ${formatNumber(Number(context.changedFiles || 0))}`, 'agenticChangesPanel'],
       ['verification', context.verificationCount ? `검증 ${formatNumber(Number(context.verificationCount))}` : '검증', 'agenticVerificationPanel'],
-      ['logs', `실행 기록 ${formatNumber(Number(context.logCount || 0))}`, 'agenticLogsPanel']
+      ['logs', '실행 기록', 'agenticLogsPanel']
     ];
     return `
       <div class="agentic-center-bar">

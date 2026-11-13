@@ -172,4 +172,5 @@ async function main() {
   }
   if(report.cases.some(row=>!row.passed)) throw new Error('evaluation_failed:'+path.join(output,'report.json'));
 }
-main().then(()=>process.exit(0)).catch(error=>{console.error('SMOKE FAIL:',error.message);process.exit(1);});
+main().finally(() => require('../src/agentic/codexRunService').shutdownCodexRuns())
+  .then(()=>process.exit(0)).catch(error=>{console.error('SMOKE FAIL:',error.message);process.exit(1);});

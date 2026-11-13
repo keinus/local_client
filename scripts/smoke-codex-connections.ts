@@ -1,0 +1,134 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const processes = require('../src/agentic/codexProcess');
+const originalSpawn = processes.spawnCodexProcess;
+const children: any[] = [];
+let onSpawn;
+processes.spawnCodexProcess = options => {
+  const child = originalSpawn(options);
+  children.push(child);
+  onSpawn?.(child);
+  return child;
+};
+const { createCodexRunService, shutdownCodexRuns } = require('../src/agentic/codexRunService');
+const { installCodexGeneration, shutdownCodexGeneration } = require('../src/codexGeneration');
+const { getUpstreamLlmClient } = require('../src/upstreamLlmClient');
+const { startCodexResponseServer, replyCodexText } = require('./fixtures/codex-responses');
+
+async function main() {
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-connections-'));
+  let blocked;
+  const provider = await startCodexResponseServer(({ body, res }) => {
+    const latest = JSON.stringify((body.input || []).filter(row => row.role === 'user').at(-1));
+    if (latest.includes('HOLD_CONNECTION_PROBE')) { blocked?.(); return; }
+    replyCodexText(res, 'Reply ' + latest);
+  });
+  const authorizations = [];
+  provider.server.on('request', req => { if (req.url.endsWith('/responses')) authorizations.push(req.headers.authorization); });
+  const runtime = { model: 'oss-test', baseUrl: provider.baseUrl };
+  const signal = AbortSignal.timeout(45000);
+  const service = createCodexRunService({ recordEvent: () => {} });
+  const options = { dataRoot, runtime, signal, threadId: 'alpha',
+    workspaceContext: { workspaceId: 'workspace', workspaceRoot: dataRoot },
+    messages: [{ role: 'user', content: 'ALPHA_PRIVATE' }] };
+  try {
+    const alpha = await service.execute(options);
+    assert.equal(children.length, 1);
+    assert.equal(children[0].exitCode, null, 'completed Agentic requests must retain their Codex process');
+    const followup = await service.execute({ ...options, messages: [{ role: 'user', content: 'ALPHA_FOLLOWUP' }] });
+    assert.equal(followup.codexThreadId, alpha.codexThreadId);
+    assert.equal(children.length, 1, 'follow-up must reuse the initialized connection');
+    assert.match(JSON.stringify(provider.requests.at(-1).body.input), /ALPHA_PRIVATE/);
+    const beta = await service.execute({ ...options, threadId: 'beta', messages: [{ role: 'user', content: 'BETA_ONLY' }] });
+    assert.notEqual(beta.codexThreadId, alpha.codexThreadId);
+    assert.equal(children.length, 1, 'new conversations can share an idle process');
+    assert.doesNotMatch(JSON.stringify(provider.requests.at(-1).body.input), /ALPHA_PRIVATE|ALPHA_FOLLOWUP/);
+    await service.execute({ ...options, messages: [{ role: 'user', content: 'BACK_TO_ALPHA' }] });
+    assert.match(JSON.stringify(provider.requests.at(-1).body.input), /ALPHA_PRIVATE/);
+    assert.doesNotMatch(JSON.stringify(provider.requests.at(-1).body.input), /BETA_ONLY/);
+
+    const cancel = new AbortController();
+    const waiting = new Promise<void>(resolve => { blocked = resolve; });
+    const pending = service.execute({ ...options, threadId: 'cancel', signal: AbortSignal.any([signal, cancel.signal]),
+      messages: [{ role: 'user', content: 'HOLD_CONNECTION_PROBE' }] });
+    const rejected = assert.rejects(pending, { name: 'AbortError' });
+    await waiting;
+    const independent = await service.execute({ ...options, threadId: 'parallel', messages: [{ role: 'user', content: 'INDEPENDENT' }] });
+    assert.match(independent.finalText, /INDEPENDENT/);
+    assert.equal(children.length, 2, 'a busy connection must not be reassigned');
+    cancel.abort('user_cancelled');
+    await rejected;
+    await service.execute({ ...options, threadId: 'cancel', messages: [{ role: 'user', content: 'AFTER_CANCEL' }] });
+    assert.equal(children.length, 2, 'a settled interruption must preserve its connection');
+
+    const crashWaiting = new Promise<void>(resolve => { blocked = resolve; });
+    const crashing = service.execute({ ...options, threadId: 'crash', messages: [{ role: 'user', content: 'HOLD_CONNECTION_PROBE' }] });
+    const crashRejected = assert.rejects(crashing, /codex_process_exit|codex_stdout_closed|codex_client_closed/);
+    await crashWaiting;
+    const beforeCrash = provider.requests.length;
+    children[0].kill();
+    await crashRejected;
+    assert.equal(provider.requests.length, beforeCrash, 'a disconnected turn must never be automatically replayed');
+    const recovered = await service.execute({ ...options, threadId: 'crash', messages: [{ role: 'user', content: 'AFTER_CRASH' }] });
+    assert.match(recovered.finalText, /AFTER_CRASH/);
+
+    await service.execute({ ...options, runtime: { ...runtime, token: 'fixture-token-v2' }, messages: [{ role: 'user', content: 'NEW_CREDENTIALS' }] });
+    assert.equal(authorizations.at(-1), 'Bearer fixture-token-v2');
+    await service.execute({ ...options, messages: [{ role: 'user', content: 'ORIGINAL_CREDENTIALS' }] });
+    assert.equal(authorizations.at(-1), undefined, 'a retained gateway must not use another runtime credential');
+
+    const startupCancel = new AbortController();
+    onSpawn = () => startupCancel.abort('startup_cancelled');
+    await assert.rejects(service.execute({ ...options, threadId: 'startup', runtime: { ...runtime, model: 'startup' },
+      signal: AbortSignal.any([signal, startupCancel.signal]) }), { name: 'AbortError' });
+    onSpawn = null;
+
+    installCodexGeneration(dataRoot);
+    const generate = (text, extra: any = {}, requestSignal = signal) => getUpstreamLlmClient().request({
+      signal: requestSignal, generation: { runtime, body: { model: runtime.model, max_tokens: 64,
+        messages: [{ role: 'user', content: text }], ...extra } }
+    });
+    await generate('CHAT_PRIVATE');
+    const generationCount = children.length;
+    assert.equal(children.at(-1).exitCode, null, 'Chat must retain its process after a generation');
+    const chat = await generate('CHAT_NEW_CONVERSATION');
+    assert.match(chat.content, /CHAT_NEW_CONVERSATION/);
+    assert.equal(children.length, generationCount);
+    assert.doesNotMatch(JSON.stringify(provider.requests.at(-1).body.input), /CHAT_PRIVATE|ALPHA_PRIVATE/);
+    const chatCancel = new AbortController();
+    const chatWaiting = new Promise<void>(resolve => { blocked = resolve; });
+    const interrupted = generate('HOLD_CONNECTION_PROBE', {}, AbortSignal.any([signal, chatCancel.signal]));
+    const chatRejected = assert.rejects(interrupted, { name: 'AbortError' });
+    await chatWaiting;
+    chatCancel.abort('user_cancelled');
+    await chatRejected;
+    await generate('CHAT_AFTER_CANCEL');
+    assert.equal(children.length, generationCount);
+    assert.doesNotMatch(JSON.stringify(provider.requests.at(-1).body.input), /HOLD_CONNECTION_PROBE/);
+    await generate('DIFFERENT_LIMIT', { max_tokens: 128 });
+    assert.equal(provider.requests.at(-1).body.max_output_tokens, 128);
+    await generate('ORIGINAL_LIMIT');
+    assert.equal(provider.requests.at(-1).body.max_output_tokens, 64);
+
+    const generationStartupCancel = new AbortController();
+    onSpawn = () => generationStartupCancel.abort('startup_cancelled');
+    await assert.rejects(generate('CANCEL_STARTUP', { model: 'generation-startup' },
+      AbortSignal.any([signal, generationStartupCancel.signal])), { name: 'AbortError' });
+    onSpawn = null;
+  } finally {
+    onSpawn = null;
+    await shutdownCodexGeneration();
+    await shutdownCodexRuns();
+    processes.spawnCodexProcess = originalSpawn;
+    await provider.close();
+    assert(children.every(child => child.exitCode !== null || child.signalCode !== null), 'shutdown must close idle and active Codex processes');
+    assert(fs.realpathSync(dataRoot).startsWith(fs.realpathSync(os.tmpdir()) + path.sep));
+    await fs.promises.rm(dataRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+  console.log('SMOKE PASS: retained Codex connections, separate conversations, concurrent cancellation and generation settings');
+}
+
+main().catch(error => { console.error('SMOKE FAIL:', error); process.exitCode = 1; });

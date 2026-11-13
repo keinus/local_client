@@ -1,5 +1,6 @@
 const { captureErrorDiagnostics, diagnosticExecutionContext } = require('../errorDiagnostics');
 const { completionForRun, taskStatusForCompletion } = require('./completionStatus');
+const { mergeRunStatus } = require('./runStatus');
 
 function createDesktopRunCoordinator(options: any = {}) {
   const active = new Map();
@@ -150,7 +151,7 @@ function createDesktopRunCoordinator(options: any = {}) {
     const finalText = String(rawResult.finalText || '');
     Object.assign(entry.run, {
       ok: rawResult.ok !== false,
-      status,
+      ...mergeRunStatus({}, { ...rawResult, status }),
       finalText,
       liveOutput: String(entry.run.liveOutput || finalText),
       completedAt: now(),
@@ -164,6 +165,7 @@ function createDesktopRunCoordinator(options: any = {}) {
       output: {
         ok: entry.run.ok,
         status,
+        statusDetail: entry.run.statusDetail,
         finalText: entry.run.finalText,
         taskStatus: entry.run.taskStatus,
         completionEvidence: entry.run.completionEvidence,
@@ -214,7 +216,7 @@ function createDesktopRunCoordinator(options: any = {}) {
     entry.terminal = true;
     Object.assign(entry.run, {
       ok: false,
-      status,
+      ...mergeRunStatus({}, { status, error: message }),
       ...finalResponse,
       error: message,
       errorDetails,
@@ -230,6 +232,7 @@ function createDesktopRunCoordinator(options: any = {}) {
       output: {
         ok: false,
         status,
+        statusDetail: entry.run.statusDetail,
         ...finalResponse,
         error: message,
         errorDetails,

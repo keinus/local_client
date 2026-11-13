@@ -7,9 +7,11 @@ const { userInput } = require('./agentic/codexRunService');
 const { createAbortError, installUpstreamLlmTransport } = require('./upstreamLlmClient');
 const { safeDiagnosticValue } = require('./errorDiagnostics');
 const { openCodexGenerationGateway } = require('./codexResponsesGateway');
+const { createCodexRuntimePool, codexRuntimeKey } = require('./agentic/codexRuntimePool');
 
 const active = new Set<any>();
 let shuttingDown = false;
+let runtimePool = createCodexRuntimePool();
 
 function inputItems(messages) {
   return messages.flatMap((message) => {
@@ -61,7 +63,11 @@ async function generateWithCodex(dataRoot, options) {
   fs.mkdirSync(cwd, { recursive: true });
   const externalSignal = options.signal;
   const controller = new AbortController();
-  let client, gateway, resolveTurn, rejectTurn, idleTimer, firstTimer, overallTimer;
+  let client, lease, resolveTurn, rejectTurn, idleTimer, firstTimer, overallTimer, setupTask;
+  let turnFinished = false;
+  let setupFinished = false;
+  let interruption = Promise.resolve();
+  let removeCloseListener = () => {};
   let threadId = '', turnId = '', content = '', reasoningContent = '', usage = null, firstOutput = false;
   let finishReason = 'stop';
   const streamedItems = new Set<string>();
@@ -69,15 +75,22 @@ async function generateWithCodex(dataRoot, options) {
   const responses = new Map();
   const completed = new Promise<any>((resolve, reject) => { resolveTurn = resolve; rejectTurn = reject; });
   completed.catch(() => {});
+  const interrupt = () => {
+    if (client && threadId && turnId && !turnFinished) {
+      interruption = interruption.then(() => client.request('turn/interrupt', { threadId, turnId }, 2000))
+        .catch(() => lease?.close());
+    }
+  };
   const abort = (reason, timeoutMs = 0) => {
     const error = createAbortError(reason, timeoutMs);
     controller.abort(error);
     rejectTurn(error);
-    if (client && threadId && turnId) void client.request('turn/interrupt', { threadId, turnId }, 2000).catch(() => {});
-    if (client) void client.close().catch(() => {});
+    interrupt();
   };
   const cancel = () => abort(externalSignal?.reason || 'aborted');
-  const entry = { abort, close: () => client?.close() };
+  let finishCleanup;
+  const closed = new Promise<void>(resolve => { finishCleanup = resolve; });
+  const entry = { abort, closed };
   const idleMs = options.idleTimeoutMs || 60000;
   const overallMs = options.overallTimeoutMs || Math.max(idleMs * 2, 30 * 60 * 1000);
   const activity = (output = false) => {
@@ -104,8 +117,11 @@ async function generateWithCodex(dataRoot, options) {
       const { method, params = {} } = message;
       if (params.threadId && params.threadId !== threadId) return;
       if (params.turnId && turnId && params.turnId !== turnId) return;
-      if (method === 'turn/started') turnId = params.turn?.id || turnId;
-      else if (method === 'turn/completed') resolveTurn(params.turn);
+      if (method === 'turn/started') {
+        turnId = params.turn?.id || turnId;
+        if (controller.signal.aborted) interrupt();
+      }
+      else if (method === 'turn/completed') { turnFinished = true; resolveTurn(params.turn); }
       else if (method === 'item/agentMessage/delta') appendText(params.itemId, params.delta);
       else if (method === 'item/completed' && params.item?.type === 'agentMessage' && !streamedItems.has(params.item.id)) {
         appendText(params.item.id, params.item.text);
@@ -145,17 +161,40 @@ async function generateWithCodex(dataRoot, options) {
       options.firstResponseTimeoutCode || 'llm_request_first_response_timeout', options.firstResponseTimeoutMs), options.firstResponseTimeoutMs);
     activity();
     const selectedRuntime = { ...runtime, model: body.model || runtime.model };
-    gateway = await openCodexGenerationGateway(selectedRuntime, body, controller.signal);
-    controller.signal.throwIfAborted();
-    const processOptions = codexProcessOptions({ runtime: gateway?.runtime || selectedRuntime, noLocalTools: true, allowQuestions: false,
+    const processSettings = { runtime: selectedRuntime, noLocalTools: true, allowQuestions: false,
       workspaceContext: { workspaceRoot: cwd, policy: { writeMode: 'deny', executeMode: 'deny' } }
-    }, home);
-    client = createCodexClient(spawnCodexProcess(processOptions), handlers);
-    client.onClose(rejectTurn);
+    };
+    const processOptions = codexProcessOptions(processSettings, home);
+    lease = await runtimePool.acquire({
+      key: codexRuntimeKey({ processOptions, runtime: selectedRuntime, maxTokens: body.max_completion_tokens ?? body.max_tokens,
+        temperature: body.temperature, topP: body.top_p }), handlers, signal: controller.signal,
+      start: async (callbacks, lifetime) => {
+        let nativeClient, gateway;
+        const stop = () => { void nativeClient?.close().catch(() => {}); };
+        lifetime.addEventListener('abort', stop, { once: true });
+        const close = async () => {
+          lifetime.removeEventListener('abort', stop);
+          try { await nativeClient?.close(); } finally { await gateway?.close(); }
+        };
+        try {
+          lifetime.throwIfAborted();
+          gateway = await openCodexGenerationGateway(selectedRuntime, body, lifetime);
+          lifetime.throwIfAborted();
+          nativeClient = createCodexClient(spawnCodexProcess(codexProcessOptions({
+            ...processSettings, runtime: gateway?.runtime || selectedRuntime
+          }, home)), callbacks);
+          await nativeClient.request('initialize', { clientInfo: { name: 'privatearchive_generation', version: '1' },
+            capabilities: { experimentalApi: true } });
+          nativeClient.notify('initialized');
+          lifetime.throwIfAborted();
+          return { client: nativeClient, runtime: selectedRuntime, close };
+        } catch (error) { await close(); throw error; }
+      }
+    });
+    client = lease.client;
+    removeCloseListener = client.onClose(rejectTurn);
     const setup = async () => {
-      await client.request('initialize', { clientInfo: { name: 'privatearchive_generation', version: '1' },
-        capabilities: { experimentalApi: true } });
-      client.notify('initialized');
+      controller.signal.throwIfAborted();
       const functions = (body.tool_choice === 'none' ? [] : body.tools || []).filter((value) => value.type === 'function');
       const dynamicTools = functions.map(({ function: fn }) => {
         responses.set(fn.name, true);
@@ -173,10 +212,13 @@ async function generateWithCodex(dataRoot, options) {
       });
       threadId = String(started.thread?.id || '');
       if (!threadId) throw new Error('codex_thread_id_missing');
+      lease.bindThread(threadId);
+      controller.signal.throwIfAborted();
       const latest = messages.at(-1);
       const finalUser = latest?.role === 'user';
       const history = inputItems(finalUser ? messages.slice(0, -1) : messages);
       if (history.length) await client.request('thread/inject_items', { threadId, items: history });
+      controller.signal.throwIfAborted();
       const input = finalUser ? userInput(latest.content) : [{ type: 'text', text: 'Continue the conversation.', text_elements: [] }];
       if (!input.length) throw new Error('codex_generation_prompt_required');
       const effort = body.reasoning_effort || body.reasoning?.effort;
@@ -186,8 +228,11 @@ async function generateWithCodex(dataRoot, options) {
         ...(schema ? { outputSchema: schema } : {})
       });
       turnId = turn.turn?.id || turnId;
+      setupFinished = true;
+      if (controller.signal.aborted) interrupt();
     };
-    await Promise.race([setup(), completed]);
+    setupTask = setup();
+    await Promise.race([setupTask, completed]);
     const turn = await completed;
     if (externalSignal?.aborted) throw createAbortError(externalSignal.reason);
     if (turn?.status !== 'completed' && finishReason !== 'tool_calls') {
@@ -200,18 +245,38 @@ async function generateWithCodex(dataRoot, options) {
     options.onEvent?.({ done: true });
     return { status: 200, ok: true, content, reasoningContent, finishReason, toolCalls, usage, doneSeen: true,
       transportMode: 'sse', errorText: '', payload: { model: body.model } };
+  } catch (error) {
+    if (controller.signal.aborted) throw controller.signal.reason;
+    throw error;
   } finally {
-    active.delete(entry);
     externalSignal?.removeEventListener('abort', cancel);
     for (const timer of [idleTimer, firstTimer, overallTimer]) clearTimeout(timer);
-    controller.abort('codex_generation_finished');
-    try { if (client) await client.close(); }
-    finally { await gateway?.close(); }
+    try {
+      await interruption;
+      if (lease) {
+        if (controller.signal.aborted && !setupFinished) await lease.close();
+        await setupTask?.catch(() => {});
+        await interruption;
+        removeCloseListener();
+        if (!turnFinished || client.closed) await lease.close();
+        else {
+          try {
+            await client.request('thread/unsubscribe', { threadId });
+            lease.forgetThread(threadId);
+          } catch { await lease.close(); }
+        }
+        await lease.release();
+      }
+    } finally {
+      active.delete(entry);
+      finishCleanup();
+    }
   }
 }
 
 function installCodexGeneration(dataRoot) {
   shuttingDown = false;
+  if (runtimePool.closed) runtimePool = createCodexRuntimePool();
   installUpstreamLlmTransport((options) => generateWithCodex(dataRoot, options));
 }
 
@@ -219,7 +284,8 @@ async function shutdownCodexGeneration() {
   shuttingDown = true;
   const running = [...active];
   for (const entry of running) entry.abort('application_shutdown');
-  await Promise.allSettled(running.map((entry) => entry.close()));
+  await Promise.allSettled(running.map((entry) => entry.closed));
+  await runtimePool.shutdown();
 }
 
 module.exports = { installCodexGeneration, shutdownCodexGeneration };

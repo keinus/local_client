@@ -1,3 +1,5 @@
+const { mergeRunStatus } = require('../../../src/agentic/runStatus');
+
 function createAgenticRunController(dependencies: any = {}) {
   const {
     state,
@@ -559,6 +561,7 @@ function createAgenticRunController(dependencies: any = {}) {
       const out = await appApi.startAgenticRun({
         workspaceId,
         prompt: promptWithAttachments,
+        rawPrompt: prompt,
         runId: pendingRunId,
         model: agenticModel,
         threadId,
@@ -758,9 +761,10 @@ function createAgenticRunController(dependencies: any = {}) {
           .find((run) => agenticRunIdValue(run) === runId);
         const status = String(output.status || (output.ok === false ? 'failed' : 'completed')).trim();
         const finalText = String(output.finalText || currentRun?.finalText || currentRun?.liveOutput || '');
-        const error = String(output.error || agentic.message || currentRun?.error || '').trim();
+        const terminalError = String(output.error || agentic.message || '').trim();
+        const error = terminalError || String(currentRun?.error || '').trim();
         updateAgenticRun(runId, {
-          status,
+          ...mergeRunStatus({}, { ...output, status, error: terminalError }),
           finalText,
           taskStatus: output.taskStatus || currentRun?.taskStatus,
           completionEvidence: output.completionEvidence || currentRun?.completionEvidence,

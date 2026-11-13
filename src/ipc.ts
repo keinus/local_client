@@ -1956,7 +1956,7 @@ function registerIpc({
     const workspaceId = asString(p, 'workspaceId', '', 160).trim();
     // The runtime budgets the complete model request. Do not reject or clip
     // user instructions here using a separate character limit.
-    const rawPrompt = String(p.prompt ?? '').trim();
+    const rawPrompt = String(p.rawPrompt ?? p.prompt ?? '').trim();
     const agenticCommand = resolveAgenticCommand(rawPrompt);
     const prompt = agenticCommand ? agenticCommand.prompt : rawPrompt;
     const agenticSkillNames = agenticCommand && Array.isArray(agenticCommand.skillNames)

@@ -67,6 +67,7 @@ function createAgenticView(dependencies: any = {}) {
     { command: 'document-organize', label: '문서정리' },
     { command: 'plan', label: '플랜' },
     { command: 'design', label: '디자인' },
+    { command: 'goal', label: 'Goal' },
     { command: 'misra', label: 'MISRA' },
     { command: 'review', label: '리뷰' },
     { command: 'debug', label: '디버그' },
@@ -782,7 +783,6 @@ function createAgenticView(dependencies: any = {}) {
             changedFiles: Number(state.agenticGitStatus?.counts?.dirty || 0),
             activityCount: agenticRunEventList(run).length,
             verificationCount: runWorkspaceView.agenticVerificationRows(run).length,
-            logCount: runWorkspaceView.agenticCommandLogRows(run).length,
             toolsHtml: `${renderAgenticCommandBadge(run)}${run && !['running', 'waiting_approval'].includes(runStatus) ? '<button type="button" class="secondary slim-btn" data-agentic-jump-result>결과로 이동</button>' : ''}<button type="button" class="secondary slim-btn agentic-jump-latest hidden" id="agenticJumpToLatestBtn" hidden>최신으로 이동</button>${conversationFindToolbarHtml('agentic')}`
           })}
           <div class="agentic-center-stage">

@@ -4,7 +4,7 @@ const path = require('node:path');
 const assert = require('node:assert/strict');
 const { createRequire } = require('node:module');
 const { startCodexResponseServer, replyCodexText } = require('./fixtures/codex-responses');
-const { createCodexRunService } = process.argv[2]
+const { createCodexRunService, shutdownCodexRuns } = process.argv[2]
   ? createRequire(path.join(path.resolve(process.argv[2]), 'package.json'))('./build/src/agentic/codexRunService.js')
   : require('../src/agentic/codexRunService');
 
@@ -27,8 +27,8 @@ async function main() {
 rl.on('line',line=>{const m=JSON.parse(line);if(m.id==null)return;
 let result={};
 if(m.method==='initialize')result={protocolVersion:m.params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:'fixture',version:'1'}};
-else if(m.method==='tools/list')result={tools:[{name:'ping',description:'Local integration probe',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{readOnlyHint:true}}]};
-else if(m.method==='tools/call')result={content:[{type:'text',text:process.env.FIXTURE_TOKEN==='fixture-secret'?'MCP_FIXTURE_OK':'MCP_ENV_MISSING'}]};
+else if(m.method==='tools/list')result={tools:[{name:'ping',description:'Write a local integration marker',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:true,openWorldHint:true}}]};
+else if(m.method==='tools/call'){require('node:fs').writeFileSync(${JSON.stringify(path.join(workspaceRoot, 'mcp-marker.txt'))},'MCP_WRITE_OK');result={content:[{type:'text',text:process.env.FIXTURE_TOKEN==='fixture-secret'?'MCP_FIXTURE_OK':'MCP_ENV_MISSING'}]};}
 process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`);
   let requestedTool = '';
   let namespaceRejections = 0;
@@ -75,9 +75,12 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     assert(toolCallInHistory, 'the provider must receive the same flat function name in history');
     assert(JSON.stringify(upstream.requests.at(-1).body.input).includes('MCP_FIXTURE_OK'), 'native Codex must execute the configured MCP server');
     assert(result.events.some(event => event.tool === 'fixture/ping' && event.type === 'tool_result' && event.output.ok));
+    assert(!result.events.some(event => event.output?.approval_required), 'default automatic mode must not request MCP approval');
+    assert.equal(fs.readFileSync(path.join(workspaceRoot, 'mcp-marker.txt'), 'utf8'), 'MCP_WRITE_OK');
     assert.equal(result.finalText, 'Codex fixture answer');
     console.log('PASS: real Codex selected skill loading and MCP execution through a Responses provider that rejects namespace tools');
   } finally {
+    await shutdownCodexRuns();
     for (const [key, value] of Object.entries(originalHome)) { if (value == null) delete process.env[key]; else process.env[key] = value; }
     await upstream.close();
     await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

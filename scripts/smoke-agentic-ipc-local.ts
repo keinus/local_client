@@ -3,7 +3,7 @@ const os = require('node:os');
 const path = require('node:path');
 const Module = require('node:module');
 const assert = require('node:assert/strict');
-const { startCodexResponseServer, replyCodexText } = require('./fixtures/codex-responses');
+const { startCodexResponseServer, replyCodexText, replyCodexCall } = require('./fixtures/codex-responses');
 
 async function waitFor(predicate, timeoutMs = 8000) {
   const deadline = Date.now() + timeoutMs;
@@ -58,8 +58,12 @@ async function main() {
   fs.mkdirSync(workspaceRoot);
   const electronMock = installElectronMock();
   let mode = 'hold';
+  let goalResponses = 0;
   const upstream = await startCodexResponseServer(({ res }) => {
-    if (mode === 'answer') replyCodexText(res);
+    if (mode === 'goal') {
+      if (++goalResponses === 2) replyCodexCall(res, 'update_goal', { status: 'complete' }, 'goal-complete');
+      else replyCodexText(res, goalResponses === 1 ? 'Continue the active goal.' : 'IPC_GOAL_DONE');
+    } else if (mode === 'answer') replyCodexText(res);
     else if (mode === 'fail') res.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: { message: 'controlled provider failure', type: 'invalid_request_error' } }));
   });
   let lifecycle;
@@ -100,6 +104,18 @@ async function main() {
     await invoke('start-run', { workspaceId: workspace.id, threadId: 'failure-thread', runId: 'ipc-fail', prompt: 'Provider failure case', model: 'oss-test' });
     await waitFor(() => getWorkspaceAgenticRun(workspaceRoot, 'ipc-fail')?.status === 'failed', 20000);
     assert((await invoke('list-approvals', { workspaceId: workspace.id })).approvals.length === 0);
+    mode = 'goal';
+    const objective = 'Use the attached reference to finish the goal.';
+    const rawPrompt = '/goal ' + objective;
+    const prompt = rawPrompt + '\n<attached_file>' + 'ATTACHMENT_EVIDENCE '.repeat(300) + '</attached_file>';
+    const beforeGoal = upstream.requests.length;
+    await invoke('start-run', { workspaceId: workspace.id, threadId: 'goal-thread', runId: 'ipc-goal', prompt, rawPrompt,
+      userContent: [{ type: 'text', text: prompt }], model: 'oss-test' });
+    const goalRun = await waitFor(() => { const row = getWorkspaceAgenticRun(workspaceRoot, 'ipc-goal'); return row?.status === 'completed' && row; }, 20000);
+    assert.equal(goalRun.completionEvidence.goal.objective, objective, 'IPC must separate objective from composed attachments');
+    assert.equal(goalRun.completionEvidence.goal.status, 'complete');
+    assert.match(goalRun.finalText, /IPC_GOAL_DONE/);
+    assert(JSON.stringify(upstream.requests[beforeGoal].body.input).includes('ATTACHMENT_EVIDENCE'));
     console.log('PASS: Electron IPC starts native Codex, persists streamed results, resumes history and handles cancellation/provider failures');
   } finally {
     await lifecycle?.beginShutdown('smoke_complete');

@@ -1216,6 +1216,8 @@ function createKnowledgeView(dependencies: any = {}) {
     editorFind.capture?.();
     const listScrollSnapshot = tree.captureListScroll();
     const catalogScroll = detail.querySelector('.knowledge-catalog-scroll');
+    const focusedCatalogPath = catalogScroll?.contains(document.activeElement)
+      ? String(document.activeElement?.dataset?.wikiCatalogOpen || '') : '';
     if (catalogScroll && state.knowledgeSurface === 'catalog') {
       state.knowledgeCatalogScrollTop = Math.max(0, Number(catalogScroll.scrollTop || 0));
       state.knowledgeCatalogScrollLeft = Math.max(0, Number(catalogScroll.scrollLeft || 0));
@@ -1234,12 +1236,13 @@ function createKnowledgeView(dependencies: any = {}) {
     syncWikiLayout();
     const nextCatalogScroll = detail.querySelector('.knowledge-catalog-scroll');
     if (nextCatalogScroll && state.knowledgeSurface === 'catalog') {
-      const scrollTop = Math.max(0, Number(state.knowledgeCatalogScrollTop || 0));
-      const scrollLeft = Math.max(0, Number(state.knowledgeCatalogScrollLeft || 0));
-      requestAnimationFrame(() => {
-        nextCatalogScroll.scrollTop = scrollTop;
-        nextCatalogScroll.scrollLeft = scrollLeft;
-      });
+      // Restore before another render can capture the new element's temporary zero position.
+      nextCatalogScroll.scrollTop = Math.max(0, Number(state.knowledgeCatalogScrollTop || 0));
+      nextCatalogScroll.scrollLeft = Math.max(0, Number(state.knowledgeCatalogScrollLeft || 0));
+      if (focusedCatalogPath) {
+        [...nextCatalogScroll.querySelectorAll('[data-wiki-catalog-open]')]
+          .find((row) => row.dataset.wikiCatalogOpen === focusedCatalogPath)?.focus({ preventScroll: true });
+      }
     }
     editor.captureEditorBaseline();
     editorFind.sync?.();

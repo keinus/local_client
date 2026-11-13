@@ -784,7 +784,7 @@ const phase6FactoryContracts = [
 ];
 
 const phase6DependencyContracts = [
-  ['renderer/features/agentic/transcript.ts', ['../../../src/agentic/completionStatus', '../../../src/agentic/skillCommand']],
+  ['renderer/features/agentic/transcript.ts', ['../../../src/agentic/completionStatus', '../../../src/agentic/runStatus', '../../../src/agentic/skillCommand']],
   ['renderer/features/agentic/transcript-view.ts', []],
   ['renderer/features/agentic/git.ts', []],
   ['renderer/features/agentic/workspace.ts', []],
@@ -792,7 +792,7 @@ const phase6DependencyContracts = [
   ['renderer/features/agentic/execution-log-view.ts', []],
   ['renderer/features/agentic/history-view.ts', []],
   ['renderer/features/agentic/view.ts', ['../../../src/agentic/completionStatus', './layout']],
-  ['renderer/features/agentic/run-controller.ts', []],
+  ['renderer/features/agentic/run-controller.ts', ['../../../src/agentic/runStatus']],
   ['renderer/features/agentic/events.ts', ['./layout']],
   ['renderer/features/agentic/smoke-hook.ts', []],
   ['renderer/features/agentic/index.ts', [
@@ -1904,9 +1904,11 @@ function assertPhase6DependencyDirection(sources) {
         ].includes(relativePath) && normalized === 'src/agentic/skillCommand';
         const isSharedCompletionStatus = ['renderer/features/agentic/transcript.ts', 'renderer/features/agentic/view.ts', 'renderer/features/agentic/run-workspace-view.ts']
           .includes(relativePath) && normalized === 'src/agentic/completionStatus';
+        const isSharedRunStatus = ['renderer/features/agentic/transcript.ts', 'renderer/features/agentic/run-controller.ts']
+          .includes(relativePath) && normalized === 'src/agentic/runStatus';
         return !normalized.startsWith('renderer/features/agentic/')
           && !normalized.startsWith('renderer/shared/')
-          && !isSharedSkillCommand && !isSharedCompletionStatus;
+          && !isSharedSkillCommand && !isSharedCompletionStatus && !isSharedRunStatus;
       });
       assert(
         invalidRequests.length === 0,

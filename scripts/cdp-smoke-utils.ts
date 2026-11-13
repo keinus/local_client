@@ -6,6 +6,10 @@ const path = require('node:path');
 const { loadRuntimeConfig, saveRuntimeConfig } = require('../src/config');
 const { resolveDataRoot, ensureDataLayout } = require('../src/paths');
 
+// Layout and requestAnimationFrame checks must run even when another window covers the test.
+const ELECTRON_UI_SMOKE_FLAGS = ['--disable-gpu', '--disable-features=CalculateNativeWinOcclusion',
+  '--disable-renderer-backgrounding', '--disable-background-timer-throttling'];
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -111,25 +115,54 @@ async function pickPageTarget(port, timeoutMs = 30000) {
   throw new Error('page_target_not_found');
 }
 
+// The deadline lives in Node, so a suspended renderer cannot suspend it.
+async function waitForEvaluation(client, expression, timeoutMs = 30000) {
+  const deadline = Date.now() + timeoutMs;
+  let lastError;
+  while (Date.now() < deadline) {
+    try {
+      const value = await client.evaluate(expression, Math.max(1, deadline - Date.now()));
+      if (value) return value;
+    } catch (error) { lastError = error; }
+    const remaining = deadline - Date.now();
+    if (remaining > 0) await sleep(Math.min(50, remaining));
+  }
+  throw new Error(`cdp_condition_timeout:${timeoutMs}ms:${expression.slice(0, 160)}`, { cause: lastError });
+}
+
 class CdpClient {
   wsUrl: string;
   ws: WebSocket | null;
   id: number;
   pending: Map<number, { resolve: (value: any) => void; reject: (err: any) => void }>;
+  timeoutMs: number;
 
-  constructor(wsUrl) {
+  constructor(wsUrl, timeoutMs = 30000) {
     this.wsUrl = wsUrl;
     this.ws = null;
     this.id = 0;
     this.pending = new Map();
+    this.timeoutMs = timeoutMs;
   }
 
-  async connect() {
+  async connect(timeoutMs = this.timeoutMs) {
+    const ws = new WebSocket(this.wsUrl);
     await new Promise<void>((resolve, reject) => {
-      const ws = new WebSocket(this.wsUrl);
+      let connecting = true;
+      const fail = (error) => {
+        if (!connecting) return;
+        connecting = false;
+        clearTimeout(timer);
+        reject(error);
+        ws.close();
+      };
+      const timer = setTimeout(() => fail(new Error('cdp_connect_timeout')), timeoutMs);
       ws.addEventListener(
         'open',
         () => {
+          if (!connecting) { ws.close(); return; }
+          connecting = false;
+          clearTimeout(timer);
           this.ws = ws;
           resolve();
         },
@@ -138,7 +171,7 @@ class CdpClient {
       ws.addEventListener(
         'error',
         (event) => {
-          reject((event as any)?.error || new Error('websocket_open_failed'));
+          fail((event as any)?.error || new Error('websocket_open_failed'));
         },
         { once: true }
       );
@@ -146,10 +179,11 @@ class CdpClient {
         this.handleMessage(event);
       });
       ws.addEventListener('close', () => {
-        for (const { reject: rejectPending } of this.pending.values()) {
-          rejectPending(new Error('cdp_socket_closed'));
+        fail(new Error('cdp_socket_closed'));
+        if (this.ws === ws) {
+          this.ws = null;
+          this.rejectPending();
         }
-        this.pending.clear();
       });
     });
   }
@@ -172,34 +206,49 @@ class CdpClient {
     entry.resolve(payload.result || {});
   }
 
-  async send(method, params: any = {}) {
-    if (!this.ws) throw new Error('cdp_not_connected');
+  async send(method, params: any = {}, timeoutMs = this.timeoutMs) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) throw new Error('cdp_not_connected');
     const id = ++this.id;
-    const promise = new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+    return new Promise((resolve, reject) => {
+      const finish = (error, value?) => {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        if (error) reject(error);
+        else resolve(value);
+      };
+      const timer = setTimeout(() => finish(new Error(`cdp_request_timeout:${method}:${id}:${timeoutMs}ms`)), timeoutMs);
+      this.pending.set(id, { resolve: value => finish(null, value), reject: error => finish(error) });
+      try { this.ws.send(JSON.stringify({ id, method, params })); }
+      catch (error) { finish(error); }
     });
-    this.ws.send(JSON.stringify({ id, method, params }));
-    return promise;
   }
 
-  async evaluate(expression) {
+  async evaluate(expression, timeoutMs = this.timeoutMs) {
     const result: any = await this.send('Runtime.evaluate', {
       expression,
       awaitPromise: true,
       returnByValue: true
-    });
+    }, timeoutMs);
     if (result.exceptionDetails) {
       throw new Error(`runtime_exception:${result.exceptionDetails.exception?.description || result.exceptionDetails.text || 'unknown'}`);
     }
     return result.result ? result.result.value : null;
   }
 
+  rejectPending() {
+    for (const entry of this.pending.values()) entry.reject(new Error('cdp_socket_closed'));
+  }
+
   close() {
-    if (this.ws) this.ws.close();
+    const ws = this.ws;
+    this.ws = null;
+    this.rejectPending();
+    ws?.close();
   }
 }
 
 module.exports = {
+  ELECTRON_UI_SMOKE_FLAGS,
   sleep,
   assert,
   findFreePort,
@@ -208,5 +257,6 @@ module.exports = {
   parseArgs,
   waitForDebugger,
   pickPageTarget,
+  waitForEvaluation,
   CdpClient
 };

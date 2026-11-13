@@ -3,20 +3,37 @@ const { normalizeWorkspacePolicy } = require('./workspacePolicy');
 const { codexContextConfig } = require('./codexContext');
 const { normalizeApiPaths, joinBaseUrlAndApiPath } = require('../apiPaths');
 
+const EXECUTION_APPROVAL = {
+  always: { confirmExecution: false, approvalPolicy: 'never', mcpApprovalMode: 'approve' },
+  manual: { confirmExecution: true, approvalPolicy: 'untrusted', mcpApprovalMode: 'auto' }
+};
+
+function codexApprovalPolicy(options: any = {}) {
+  return EXECUTION_APPROVAL[options.agenticConfig?.approvals?.executionMode === 'manual' ? 'manual' : 'always'];
+}
+
 function toml(value) {
   if (Array.isArray(value)) return `[${value.map(toml).join(',')}]`;
   if (value && typeof value === 'object') return `{${Object.entries(value).map(([key, entry]) => `${JSON.stringify(key)}=${toml(entry)}`).join(',')}}`;
   return JSON.stringify(value);
 }
 
-function codexPermissionConfig(context: any = {}, readOnlyPaths: string[] = [], isolated = false) {
+function codexPermissionConfig(context: any = {}, readOnlyPaths: string[] = [], isolated = false, automatic = false) {
   const policy = normalizeWorkspacePolicy(context.policy);
   const root = context.workspaceRoot;
   if (!root) throw new Error('workspace_required');
   if (!policy.readRoots.length) throw new Error('codex_read_roots_empty');
   const denyPatterns = [...policy.denyPatterns, ...policy.secrets.denyPatterns];
+  const networkEnabled = !isolated && context.kind !== 'ssh';
   if (!isolated && policy.readRoots.length === 1 && policy.readRoots[0] === '.' && !denyPatterns.length) {
-    return { default_permissions: policy.writeMode === 'deny' ? ':read-only' : ':workspace' };
+    if (automatic && networkEnabled && policy.writeMode !== 'deny' && policy.executeMode !== 'deny') {
+      return { default_permissions: ':danger-full-access' };
+    }
+    return {
+      default_permissions: 'privatearchive',
+      'permissions.privatearchive.extends': policy.writeMode === 'deny' ? ':read-only' : ':workspace',
+      'permissions.privatearchive.network.enabled': networkEnabled
+    };
   }
   const paths = context.kind === 'ssh' ? path.posix : path;
   const scoped: any = {};
@@ -34,7 +51,7 @@ function codexPermissionConfig(context: any = {}, readOnlyPaths: string[] = [], 
   return {
     default_permissions: 'privatearchive',
     'permissions.privatearchive.filesystem': { ':root': 'deny', ':minimal': 'read', ...Object.fromEntries(readOnlyPaths.map((entry) => [entry, 'read'])), [root]: scoped },
-    'permissions.privatearchive.network.enabled': false
+    'permissions.privatearchive.network.enabled': networkEnabled
   };
 }
 
@@ -75,6 +92,7 @@ function codexProcessOptions(options, home) {
     ...(token ? { env_key: 'PRIVATEARCHIVE_CODEX_API_KEY' } : {}) };
   const context = options.workspaceContext || {};
   const isolated = options.noLocalTools === true;
+  const approval = codexApprovalPolicy(options);
   const shellEnabled = !isolated && normalizeWorkspacePolicy(context.policy).executeMode !== 'deny';
   const ripgrep = shellEnabled && context.kind !== 'ssh' ? resolveBundledRipgrep() : null;
   const readOnlyPaths = [...(options.skillRoots || [])];
@@ -84,6 +102,9 @@ function codexProcessOptions(options, home) {
     // The Windows shell needs to enumerate this directory to resolve "rg" on PATH.
     readOnlyPaths.push(binDirectory);
   }
+  const permissions = codexPermissionConfig(context, readOnlyPaths, isolated, !approval.confirmExecution);
+  const requiresWindowsSandbox = !isolated && context.kind !== 'ssh' && process.platform === 'win32'
+    && permissions.default_permissions !== ':danger-full-access';
   const settings = {
     model_provider: 'privatearchive', model: runtime.model, 'model_providers.privatearchive': provider,
     ...codexContextConfig(runtime),
@@ -93,13 +114,14 @@ function codexProcessOptions(options, home) {
     'features.shell_tool': shellEnabled, web_search: 'disabled',
     ...(isolated ? {
       'features.apps': false, 'features.multi_agent': false, 'features.multi_agent_v2': false,
-      'features.goals': false, 'features.view_image': false, 'features.image_generation': false,
+      'features.goals': options.allowGoals === true, 'features.view_image': false, 'features.image_generation': false,
       'features.shell_snapshot': false, 'features.skip_host_skill_discovery': true, project_doc_max_bytes: 0
     } : {}),
-    ...(!isolated && context.kind !== 'ssh' && process.platform === 'win32' ? { 'features.prefer_mxc': true, 'windows.sandbox': 'elevated' } : {}),
-    ...codexPermissionConfig(context, readOnlyPaths, isolated)
+    ...(requiresWindowsSandbox ? { 'features.prefer_mxc': true, 'windows.sandbox': 'elevated' } : {}),
+    ...permissions
   };
-  return { cwd: home, env, args: Object.entries(settings).flatMap(([key, value]) => ['-c', `${key}=${toml(value)}`]) };
+  return { cwd: home, env, requiresWindowsSandbox, permissionProfile: permissions.default_permissions,
+    args: Object.entries(settings).flatMap(([key, value]) => ['-c', `${key}=${toml(value)}`]) };
 }
 
 function codexThreadConfig(options) {
@@ -111,6 +133,7 @@ function codexThreadConfig(options) {
       if (!server.enabled || !server.command) continue;
       config.mcp_servers[server.id] = {
         command: server.command, args: server.args || [], env: server.env || {}, env_vars: server.envFromHost || [],
+        default_tools_approval_mode: codexApprovalPolicy(options).mcpApprovalMode,
         ...(server.cwd ? { cwd: server.cwd } : {}),
         ...(server.allowTools?.length ? { enabled_tools: server.allowTools } : {}),
         ...(server.denyTools?.length ? { disabled_tools: server.denyTools } : {})
@@ -120,4 +143,4 @@ function codexThreadConfig(options) {
   return config;
 }
 
-module.exports = { codexPermissionConfig, codexProcessOptions, codexThreadConfig, codexProviderBaseUrl };
+module.exports = { codexApprovalPolicy, codexPermissionConfig, codexProcessOptions, codexThreadConfig, codexProviderBaseUrl };

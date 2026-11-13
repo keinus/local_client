@@ -3,6 +3,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { workspaceAgenticDir } = require('./workspacePolicy');
 const { completionForRun, taskStatusForCompletion } = require('./completionStatus');
+const { mergeRunStatus } = require('./runStatus');
 
 const HISTORY_VERSION = 2;
 const MAX_TEXT_CHARS = 0;
@@ -229,7 +230,8 @@ function mergeWorkspaceRunInput(existing: any = {}, incoming: any = {}) {
   if (!existing || typeof existing !== 'object') return incoming;
   const merged: any = {
     ...existing,
-    ...incoming
+    ...incoming,
+    ...mergeRunStatus(existing, incoming)
   };
   const events = mergeJsonRows(
     arrayFromAny(existing.events, existing.agenticEvents, existing.agentic_events),
@@ -308,7 +310,10 @@ function normalizeRunRecord(input: any = {}) {
   const errorLog = collectErrorLog(input, events);
   const firstError = errorLog.find((row) => String(row?.message || row?.error || '').trim()) || null;
   const error = clipText(input.error || input.body?.error?.message || firstError?.message || firstError?.error || '');
-  const statusDetail = clipText(input.statusDetail || input.status_detail || error || status);
+  const terminal = events.filter(event => event.type === 'run_terminal').at(-1)?.output;
+  const statusDetail = clipText(terminal?.status === status
+    ? mergeRunStatus({}, terminal).statusDetail
+    : input.statusDetail || input.status_detail || error || status);
   const agenticCommand = normalizeAgenticCommandRecord(input);
   const skillNames = agenticCommand ? agenticCommand.skillNames : normalizeSkillNames(input.skillNames || input.skill_names);
   const record: any = {

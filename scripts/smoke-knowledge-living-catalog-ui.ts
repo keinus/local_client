@@ -12,6 +12,7 @@ const {
   createIsolatedElectronEnv,
   waitForDebugger,
   pickPageTarget,
+  ELECTRON_UI_SMOKE_FLAGS,
   CdpClient
 } = require('./cdp-smoke-utils');
 
@@ -224,6 +225,108 @@ async function collectCatalogEvidence(client) {
       tableOverflowX: Math.max(0, Math.round((document.querySelector('.knowledge-catalog-scroll')?.scrollWidth || 0) - (document.querySelector('.knowledge-catalog-scroll')?.clientWidth || 0)))
     };
   })()`, 'catalog_evidence');
+}
+
+async function exerciseCatalogScrollRaces(client) {
+  const result = await evaluate(client, `(async () => {
+    const selectedPath = ${JSON.stringify(selectedPath)};
+    const scroll = () => document.querySelector('.knowledge-catalog-scroll');
+    const setScroll = value => {
+      const element = scroll();
+      element.scrollTop = value;
+      element.dispatchEvent(new Event('scroll', { bubbles: true }));
+    };
+    const holdFrames = () => {
+      const request = window.requestAnimationFrame, cancel = window.cancelAnimationFrame;
+      const pending = new Map();
+      let id = 0;
+      window.requestAnimationFrame = callback => { pending.set(--id, callback); return id; };
+      window.cancelAnimationFrame = token => { if (!pending.delete(token)) cancel.call(window, token); };
+      return {
+        flush() {
+          const callbacks = [...pending.values()]; pending.clear();
+          for (const callback of callbacks) callback(performance.now());
+        },
+        restore() {
+          window.requestAnimationFrame = request; window.cancelAnimationFrame = cancel;
+          for (const callback of pending.values()) request.call(window, callback);
+        }
+      };
+    };
+    setScroll(220);
+    const initial = scroll().scrollTop;
+    let afterRenders, afterNewScroll;
+    const renders = holdFrames();
+    try {
+      // Two genuine workbench renders before the first frame can paint.
+      document.querySelector('[data-knowledge-open-context]').click();
+      document.querySelector('[data-knowledge-open-context]').click();
+      renders.flush(); renders.flush();
+      afterRenders = scroll().scrollTop;
+      document.querySelector('[data-knowledge-open-context]').click();
+      setScroll(80);
+      renders.flush(); renders.flush();
+      afterNewScroll = scroll().scrollTop;
+    } finally { renders.restore(); }
+
+    setScroll(220);
+    document.querySelector('[data-wiki-catalog-open="' + CSS.escape(selectedPath) + '"]').click();
+    const deadline = Date.now() + 15000;
+    while (!document.querySelector('[data-wiki-markdown-doc="' + CSS.escape(selectedPath) + '"] .markdown-document')) {
+      if (Date.now() > deadline) throw new Error('scroll_regression_reader_timeout');
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    const returning = holdFrames();
+    let afterReturnScroll, focusRestored, returnGeometry;
+    try {
+      document.querySelector('[data-knowledge-back-catalog]').click();
+      setScroll(80);
+      returnGeometry = { top: scroll().scrollTop, height: scroll().clientHeight, total: scroll().scrollHeight,
+        rows: document.querySelectorAll('.knowledge-catalog-row').length,
+        tableHeight: document.querySelector('.knowledge-catalog-table')?.getBoundingClientRect().height,
+        surface: document.querySelector('.knowledge-stage-body').dataset.knowledgeSurface };
+      returning.flush(); returning.flush();
+      afterReturnScroll = scroll().scrollTop;
+      focusRestored = document.activeElement?.dataset?.wikiCatalogOpen === selectedPath;
+    } finally { returning.restore(); }
+
+    const lateLoads = [];
+    for (const focusTarget of ['returned-row', 'other-row', 'search']) {
+      // Run open and Back in one JS turn: the real IPC response cannot settle before Back.
+      document.querySelector('[data-wiki-catalog-open="' + CSS.escape(selectedPath) + '"]').click();
+      document.querySelector('[data-knowledge-back-catalog]').click();
+      setScroll(80);
+      const beforeResponse = scroll();
+      const focused = focusTarget === 'search' ? document.querySelector('#wikiDocSearch')
+        : focusTarget === 'other-row' ? [...beforeResponse.querySelectorAll('[data-wiki-catalog-open]')]
+          .find(row => row.dataset.wikiCatalogOpen !== selectedPath)
+        : document.activeElement;
+      focused.focus({ preventScroll: true });
+      const expectedPath = focusTarget === 'returned-row' ? selectedPath : focused.dataset.wikiCatalogOpen || '';
+      const expectedId = focused.id;
+      await new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => { observer.disconnect(); reject(new Error('late_doc_render_timeout')); }, 15000);
+        const observer = new MutationObserver(() => {
+          if (beforeResponse.isConnected) return;
+          clearTimeout(timeout); observer.disconnect(); resolve(null);
+        });
+        observer.observe(document.querySelector('#knowledgeDetail'), { childList: true, subtree: true });
+      });
+      lateLoads.push({ focusTarget, top: scroll().scrollTop,
+        focusPreserved: expectedPath ? document.activeElement?.dataset?.wikiCatalogOpen === expectedPath
+          : document.activeElement?.id === expectedId });
+    }
+    setScroll(0);
+    return { initial, afterRenders, afterNewScroll, afterReturnScroll, focusRestored, returnGeometry, lateLoads };
+  })()`, 'catalog_scroll_races');
+  assert(result.initial === 220, `scroll regression fixture must scroll:${JSON.stringify(result)}`);
+  assert(result.afterRenders === 220, `overlapping renders lost catalog position:${JSON.stringify(result)}`);
+  assert(result.afterNewScroll === 80, `a queued render overwrote newer scrolling:${JSON.stringify(result)}`);
+  assert(result.afterReturnScroll === 80, `reader return overwrote newer scrolling:${JSON.stringify(result)}`);
+  assert(result.focusRestored, `reader return lost keyboard focus:${JSON.stringify(result)}`);
+  assert(result.lateLoads.every(item => item.top === 80 && item.focusPreserved),
+    `late document response lost current scroll or focus:${JSON.stringify(result.lateLoads)}`);
+  return result;
 }
 
 async function exerciseCatalogAndReader(client) {
@@ -459,6 +562,9 @@ async function run(port) {
     await setViewport(client, 1586, 992);
     await openKnowledgeCatalog(client);
 
+    const scrollRaces = await exerciseCatalogScrollRaces(client);
+    if (process.argv.includes('--scroll-restore-only')) return { ok: true, scrollRaces };
+
     const catalogDark = await collectCatalogEvidence(client);
     assert(catalogDark.theme === 'dark', `dark theme missing:${catalogDark.theme}`);
     assert(catalogDark.surface === 'catalog' && catalogDark.rowCount >= fixtureDocs.length, `catalog default missing:${JSON.stringify(catalogDark)}`);
@@ -535,6 +641,7 @@ async function run(port) {
 
     fs.writeFileSync(path.join(outputDir, 'evidence.json'), `${JSON.stringify({
       catalogDark,
+      scrollRaces,
       interaction,
       readerDark,
       readerLight,
@@ -565,7 +672,7 @@ async function main() {
     tags: ['living-catalog-smoke', 'source'],
     bodyMarkdown: '# Private Archive 검색 근거\n\nWiki 검색과 근거 연결 원칙을 기록한 원문입니다.'
   }]);
-  const child = spawn(electronPath, [`--remote-debugging-port=${port}`, '--disable-gpu', '.'], {
+  const child = spawn(electronPath, [`--remote-debugging-port=${port}`, ...ELECTRON_UI_SMOKE_FLAGS, '.'], {
     cwd: repoRoot,
     env: { ...isolated.env, ELECTRON_DISABLE_SECURITY_WARNINGS: '1' },
     windowsHide: true,

@@ -277,21 +277,15 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     clearWikiEditorMode();
     layout.toggleDocumentInfo?.(false);
     renderKnowledgeWorkbench();
-    const restoreCatalogPosition = () => {
-      const scroll = host.querySelector('.knowledge-catalog-scroll');
-      if (scroll) {
-        scroll.scrollTop = Math.max(0, Number(snapshot?.scrollTop || 0));
-        scroll.scrollLeft = Math.max(0, Number(snapshot?.scrollLeft || 0));
-      }
-      const focusPath = String(snapshot?.focusedPath || '');
-      const row = focusPath ? [...host.querySelectorAll('[data-wiki-catalog-open]')]
-        .find((item) => String(item.dataset?.wikiCatalogOpen || '') === focusPath) : null;
-      (row || host.querySelector('#knowledgeCatalogTitle'))?.focus?.({ preventScroll: true });
-    };
-    resizeHost.requestAnimationFrame?.(() => {
-      restoreCatalogPosition();
-      resizeHost.requestAnimationFrame?.(restoreCatalogPosition);
-    });
+    const scroll = host.querySelector('.knowledge-catalog-scroll');
+    if (scroll) {
+      scroll.scrollTop = Math.max(0, Number(snapshot?.scrollTop || 0));
+      scroll.scrollLeft = Math.max(0, Number(snapshot?.scrollLeft || 0));
+    }
+    const focusPath = String(snapshot?.focusedPath || '');
+    const row = focusPath ? [...host.querySelectorAll('[data-wiki-catalog-open]')]
+      .find((item) => String(item.dataset?.wikiCatalogOpen || '') === focusPath) : null;
+    (row || host.querySelector('#knowledgeCatalogTitle'))?.focus?.({ preventScroll: true });
     return true;
   }
 

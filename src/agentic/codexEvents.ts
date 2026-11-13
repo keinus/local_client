@@ -59,6 +59,8 @@ function createCodexEventProjection(emit, context: any = {}) {
             status: row.status === 'inProgress' ? 'in_progress' : row.status, engine: 'codex' })) } });
       } else if (method === 'turn/diff/updated') {
         emit({ type: 'git_diff', output: { diff: params.diff } });
+      } else if (method === 'thread/goal/updated' || method === 'thread/goal/cleared') {
+        emit({ type: 'codex_goal', output: { engine: 'codex', goal: params.goal || null } });
       } else if (method === 'thread/tokenUsage/updated') {
         usage = params.tokenUsage?.last || null;
       } else if (item.type === 'contextCompaction' && ['item/started', 'item/completed'].includes(method)) {

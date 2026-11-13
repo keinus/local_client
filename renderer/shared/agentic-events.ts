@@ -256,6 +256,7 @@ function mergeAgenticEventListsPreservingLocal(localEvents, remoteEvents) {
 
 function agenticEventNeedsTranscriptRender(type) {
   return [
+    'codex_goal',
     'verification_plan',
     'completion_evidence',
     'completion_review',

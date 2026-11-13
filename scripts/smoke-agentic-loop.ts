@@ -130,6 +130,7 @@ async function main() {
 
     console.log(JSON.stringify({ ok: true, calls: upstream.requests.length }));
   } finally {
+    await require('../src/agentic/codexRunService').shutdownCodexRuns();
     provider.close();
     await Promise.all([once(provider, 'close'), upstream.close()]);
   }

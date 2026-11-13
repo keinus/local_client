@@ -18,7 +18,8 @@ async function inspectSandbox(dataRoot, setup, dependencies) {
   if ((dependencies.platform || process.platform) !== 'win32') return { status: 'notRequired' };
   const { home } = codexSessionPaths({ dataRoot });
   fs.mkdirSync(home, { recursive: true });
-  const options = codexProcessOptions({ runtime: { model: 'diagnostics', baseUrl: 'http://127.0.0.1/v1' }, workspaceContext: { workspaceRoot: home } }, home);
+  const options = codexProcessOptions({ runtime: { model: 'diagnostics', baseUrl: 'http://127.0.0.1/v1' },
+    workspaceContext: { workspaceRoot: home }, agenticConfig: { approvals: { executionMode: 'manual' } } }, home);
   let resolveSetup;
   let rejectSetup;
   const completed = new Promise((resolve, reject) => { resolveSetup = resolve; rejectSetup = reject; });
