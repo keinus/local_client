@@ -9,6 +9,7 @@ import { execFileSync } from 'node:child_process';
 const { createCodexRunService, shutdownCodexRuns } = require('../src/agentic/codexRunService');
 const { decideCodexApproval } = require('../src/agentic/codexApprovals');
 const { resolveCodexExecutable } = require('../src/agentic/codexProcess');
+const { replyCodexCall, replyCodexText } = require('./fixtures/codex-responses');
 const { version: codexVersion } = require('@openai/codex/package.json');
 
 async function main() {
@@ -38,7 +39,19 @@ async function main() {
     for await (const chunk of req) chunks.push(chunk);
     if (!req.url?.endsWith('/responses')) { res.writeHead(404); res.end(); return; }
     const body = JSON.parse(Buffer.concat(chunks).toString());
-    const replayProbe = JSON.stringify(body.input).includes('MALFORMED_HISTORY_PROBE');
+    const input = JSON.stringify(body.input);
+    if (input.includes('AGENTIC_PLAN_PROBE')) {
+      const planCallId = 'plan-probe-call';
+      const hasPlanOutput = body.input.some(item => item.type === 'function_call_output' && item.call_id === planCallId);
+      if (!hasPlanOutput && body.tools.some(tool => tool.name === 'update_plan')) {
+        replyCodexCall(res, 'update_plan', { plan: [
+          { step: 'Inspect workspace', status: 'in_progress' },
+          { step: 'Verify result', status: 'pending' }
+        ] }, planCallId);
+      } else replyCodexText(res);
+      return;
+    }
+    const replayProbe = input.includes('MALFORMED_HISTORY_PROBE');
     if (replayProbe) {
       replayRequests.push(body);
       const resumed = JSON.stringify(body.input).includes('Continue the fixture check.');
@@ -121,6 +134,14 @@ async function main() {
         }
       }
     };
+    let planTodos;
+    await service.execute({ ...options, threadId: 'live-plan', runId: 'live-plan', ragEnabled: false,
+      messages: [{ role: 'user', content: 'AGENTIC_PLAN_PROBE: Track the work plan.' }],
+      onEvent: (event) => { if (event.type === 'todo_snapshot') planTodos = event.output.todos; }
+    });
+    assert.deepEqual(planTodos?.map(({ content, status }) => [content, status]), [
+      ['Inspect workspace', 'in_progress'], ['Verify result', 'pending']
+    ], 'Agentic must expose update_plan by default and stream its checklist');
     const first = await service.execute({ ...options, workspaceContext: { ...options.workspaceContext,
       policy: { ...options.workspaceContext.policy, denyPatterns: ['.env', 'dist'] } } });
     assert.equal(first.finalText, 'Controlled Codex answer.');
@@ -138,6 +159,7 @@ async function main() {
     assert(JSON.stringify(requests.at(-1)).includes('Follow-up turn.'));
     assert(JSON.stringify(requests.at(-1)).includes('Controlled Codex answer.'));
     assert.match(JSON.stringify(requests.at(-1)), /local OS is (Windows|Linux|macOS)/);
+    assert(requests.at(-1).tools.some(tool => tool.name === 'update_plan'), 'resumed Agentic threads must expose update_plan');
     const listing = await service.execute({ ...options, ragEnabled: false,
       messages: [{ role: 'user', content: 'Execute the file permission probe.' }] });
     assert.equal(listing.codexThreadId, first.codexThreadId);

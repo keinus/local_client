@@ -2824,11 +2824,18 @@ function createWikiDoc(dataRoot, input, config: any = {}) {
   const searchProjectionEnabled = shouldScheduleSearchProjectionForConfig(cfg);
   const body = String(input?.body_markdown || input?.bodyMarkdown || '');
   const layer = String(input?.layer || 'wiki');
-  if (layer !== 'raw' && body.length > maxWikiPageChars(cfg)) {
+  const keepExisting = input?.ifExists === 'skip';
+  const requiresSplit = layer !== 'raw' && body.length > maxWikiPageChars(cfg);
+  if (!keepExisting && requiresSplit) {
     return { status: 'split_required', candidates: suggestSplit({ bodyMarkdown: body }) };
   }
   const out = withDb(dataRoot, config, (db) => {
     const tx = db.transaction(() => {
+      if (keepExisting) {
+        const existing = getDocByPath(db, normalizePath(input.path, input.title, layer, input.type));
+        if (existing) return { ...existing, skipped: true };
+        if (requiresSplit) return { status: 'split_required', candidates: suggestSplit({ bodyMarkdown: body }) };
+      }
       const row = insertDocRow(db, input, {
         searchProjectionEnabled,
         changeSummary: input?.changeSummary || input?.change_summary || 'create',
@@ -2842,9 +2849,9 @@ function createWikiDoc(dataRoot, input, config: any = {}) {
       }
       return row;
     });
-    return tx();
+    return keepExisting ? tx.immediate() : tx();
   });
-  scheduleSearchProjectionAfterWrite(dataRoot, cfg, out);
+  if (out.id && !out.skipped) scheduleSearchProjectionAfterWrite(dataRoot, cfg, out);
   return out;
 }
 
@@ -6838,7 +6845,14 @@ function kbManifestDocPath(doc) {
 }
 
 function validateKbZipEntries(entries, manifest) {
-  const docPaths = new Set(manifest.docs.map(kbManifestDocPath));
+  const docPaths = new Set();
+  for (const doc of manifest.docs) {
+    const docPath = kbManifestDocPath(doc);
+    const layer = docPath === 'schema.md' ? 'schema' : docPath.split('/')[0];
+    if (String(doc?.layer || '').trim() !== layer) throw kbZipError('kb_zip_doc_layer_invalid', docPath);
+    if (docPaths.has(docPath)) throw kbZipError('kb_zip_entry_duplicate', docPath);
+    docPaths.add(docPath);
+  }
   for (const entryName of entries.keys()) {
     if (entryName === 'kb-export.json') continue;
     const docPath = assertKbDocPath(entryName);
@@ -6857,10 +6871,6 @@ function importKbTags(doc) {
 function importKbDocInput(doc, bodyMarkdown) {
   const layer = String(doc?.layer || '').trim();
   const pathValue = kbManifestDocPath(doc);
-  if (layer !== 'raw' && layer !== 'wiki' && layer !== 'schema') throw kbZipError('kb_zip_doc_layer_invalid', `${pathValue}:${layer}`);
-  if (layer === 'raw' && !pathValue.startsWith('raw/')) throw kbZipError('kb_zip_doc_layer_invalid', `${pathValue}:raw`);
-  if (layer === 'wiki' && !pathValue.startsWith('wiki/')) throw kbZipError('kb_zip_doc_layer_invalid', `${pathValue}:wiki`);
-  if (layer === 'schema' && pathValue !== 'schema.md') throw kbZipError('kb_zip_doc_layer_invalid', `${pathValue}:schema`);
   return {
     layer,
     type: String(doc?.type || (layer === 'raw' ? 'source' : layer === 'schema' ? 'schema' : 'concept')).trim() || (layer === 'raw' ? 'source' : layer === 'schema' ? 'schema' : 'concept'),
@@ -7070,7 +7080,7 @@ function importKbZip(dataRoot, input: any = {}, config = {}) {
   const shouldCancel = typeof input.shouldCancel === 'function' ? input.shouldCancel : null;
   const onStatus = typeof input.onStatus === 'function' ? input.onStatus : null;
   // Restore stored bodies in full, independent of the current authoring limits.
-  const entries = readZipArchive(zipPath, { shouldCancel });
+  const entries = readZipArchive(zipPath, { shouldCancel, maxExpandedBytes: input.maxExpandedBytes });
   const manifest = parseKbZipManifest(entries);
   validateKbZipEntries(entries, manifest);
   const stats = createKbImportStats();
@@ -7086,7 +7096,11 @@ function importKbZip(dataRoot, input: any = {}, config = {}) {
   const out = withDb(dataRoot, cfg, (db) => {
     if (input.previewOnly) return require('./knowledge/archivePreview').previewDocuments(manifest.docs,docPath=>getDocByPath(db,docPath));
     const tx = db.transaction(() => {
-      importKbFolderRows(db, manifest.folders);
+      assertNotKbImportCanceled(shouldCancel);
+      importKbFolderRows(db, conflictPolicy === 'skip' && Array.isArray(manifest.folders) ? manifest.folders.filter((folder) => {
+        const folderPath = normalizeFolderPath(folder?.path || '', folder?.layer || 'wiki');
+        return !db.prepare('SELECT 1 FROM wiki_folders WHERE path = ?').get(folderPath);
+      }) : manifest.folders);
       const rawByPath = new Map();
       let current = 0;
       for (const doc of docsForKbLayer(manifest, 'schema')) {
@@ -7236,9 +7250,10 @@ function importKbZip(dataRoot, input: any = {}, config = {}) {
         `Raw created ${stats.rawImported}, raw updated ${stats.rawUpdated}, wiki created ${stats.wikiImported}, wiki updated ${stats.wikiUpdated}, skipped ${stats.skipped}.`
       ]);
       rebuildWikiIndex(db);
+      assertNotKbImportCanceled(shouldCancel);
       return { ok: true, zipPath, importedPaths, stats };
     });
-    return tx();
+    return conflictPolicy === 'skip' ? tx.immediate() : tx();
   });
   scheduleSearchProjectionDrain(dataRoot, { limit: Math.max(100, stats.wikiImported + stats.wikiUpdated + 1), delayMs: 25 }, cfg);
   return out;

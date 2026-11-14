@@ -257,24 +257,6 @@ function createAgenticTranscript(dependencies: any = {}) {
     };
   }
 
-  function agenticRunImageArtifacts(run) {
-    const byPath = new Map();
-    const add = (value) => {
-      const artifact = normalizeAgenticImageArtifact(value);
-      if (!artifact) return;
-      byPath.set(artifact.relativePath, artifact);
-    };
-    const direct = Array.isArray(run?.artifacts) ? run.artifacts : [];
-    direct.forEach(add);
-    for (const event of agenticRunEventList(run)) {
-      if (String(event?.type || event?.event || '').trim() !== 'artifact_created') continue;
-      const output = event?.output && typeof event.output === 'object' ? event.output : {};
-      if (Array.isArray(output.artifacts)) output.artifacts.forEach(add);
-      add(output.artifact);
-    }
-    return [...byPath.values()];
-  }
-
   function mergeAgenticRunPreservingLocal(refreshed, local) {
     if (!local || typeof local !== 'object') return refreshed;
     const remote = refreshed && typeof refreshed === 'object' ? refreshed : {};
@@ -437,16 +419,24 @@ function createAgenticTranscript(dependencies: any = {}) {
     const text = String(finalText || '').trim();
     if (!text) return true;
     const normalizedText = text.replace(/\s+/g, ' ');
-    return (Array.isArray(segments) ? segments : []).some((segment) => {
-      const kind = String(segment?.kind || '');
-      if (kind !== 'assistant_text' && kind !== 'error') return false;
-      const rendered = String(segment?.text || '').trim();
+    const matches = (value) => {
+      const rendered = String(value || '').trim();
       const normalizedRendered = rendered.replace(/\s+/g, ' ');
       return rendered === text ||
         normalizedRendered === normalizedText ||
         (text.length >= 24 && normalizedRendered.endsWith(normalizedText)) ||
         (text.length > 80 && normalizedRendered.includes(normalizedText));
-    });
+    };
+    if (segments.some((segment) => ['assistant_text', 'error'].includes(segment.kind) && matches(segment.text))) return true;
+    // The final answer may contain both parts of a message split by an image.
+    const splitText = new Map();
+    for (const segment of segments) {
+      if (!segment.streamKey) continue;
+      const parts = splitText.get(segment.streamKey) || [];
+      parts.push(segment.text);
+      splitText.set(segment.streamKey, parts);
+    }
+    return [...splitText.values()].some((parts) => parts.length > 1 && matches(parts.join('')));
   }
 
   const AGENTIC_SUPERSEDED_TEXT_RECOVERY_REASONS = new Set([
@@ -603,7 +593,7 @@ function createAgenticTranscript(dependencies: any = {}) {
     if (!run || typeof run !== 'object') return buildAgenticRunTranscriptSegments(run, options);
     const events = agenticRunEventList(run);
     const inputs = [events, events.length, events[events.length - 1], options.active === true,
-      run.runId, run.run_id, run.id, run.status, run.finalText, run.final_text, run.answer, run.result,
+      run.runId, run.run_id, run.id, run.artifacts, run.status, run.finalText, run.final_text, run.answer, run.result,
       run.liveOutput, run.error, run.errorDetails, run.error_details, run.errorLog, run.error_log, run.prompt, run.task];
     const variant = options.active === true ? 1 : 0;
     const variants = transcriptCache.get(run) || [];
@@ -615,6 +605,14 @@ function createAgenticTranscript(dependencies: any = {}) {
     return segments;
   }
 
+  function agenticAssistantMessageKey(event) {
+    const callId = String(event?.callId || event?.call_id || '').trim();
+    const step = Number(event?.step || 0) || 0;
+    if (callId) return `item-${callId}`;
+    const section = String(event?.section || event?.heading || event?.message || '').trim();
+    return section ? `section-${step}-${section}` : step ? `step-${step}` : '';
+  }
+
   function buildAgenticRunTranscriptSegments(run, options: any = {}) {
     const runId = agenticRunIdValue(run, 'pending');
     const events = agenticRunEventList(run);
@@ -623,39 +621,72 @@ function createAgenticTranscript(dependencies: any = {}) {
       .map((event) => String(event?.attemptId || event?.attempt_id || '').trim())
       .filter(Boolean));
     const supersededTextSteps = agenticSupersededTextSteps(events);
+    const approvalDecisions = new Map();
+    for (const event of events) {
+      if (event?.type !== 'approval_resolved') continue;
+      const id = event.output?.approvalId || event.output?.approval_id;
+      if (id) approvalDecisions.set(id, event.output?.approved === true ? 'running' : 'declined');
+    }
     const segments = [];
+    const artifactRowsByPath = new Map();
+    let reasoningSegment = null;
+    let reasoningIsLast = false;
+    let imageBoundary = '';
+    const appendArtifact = (artifact, step) => {
+      if (!artifact) return;
+      const existing = artifactRowsByPath.get(artifact.relativePath);
+      if (existing) {
+        existing.artifact = artifact;
+        return;
+      }
+      const id = agenticTranscriptSegmentId(runId, step, 'image_artifact', artifact.relativePath);
+      const segment = { id, kind: 'image_artifact', step, artifact };
+      artifactRowsByPath.set(artifact.relativePath, segment);
+      segments.push(segment);
+      imageBoundary = artifact.relativePath;
+    };
     for (let index = 0; index < events.length; index += 1) {
       const event = events[index] && typeof events[index] === 'object' ? events[index] : {};
       const type = String(event.type || event.event || '').trim();
       const attemptId = String(event.attemptId || event.attempt_id || '').trim();
-      if (attemptId && supersededAttemptIds.has(attemptId) && !type.startsWith('model_attempt_')) continue;
       const step = Number(event.step || 0) || 0;
+      if (type === 'artifact_created') {
+        reasoningIsLast = false;
+        const output = event.output || {};
+        for (const value of [...(Array.isArray(output.artifacts) ? output.artifacts : []), output.artifact]) {
+          appendArtifact(normalizeAgenticImageArtifact(value), step);
+        }
+        continue;
+      }
+      if (attemptId && supersededAttemptIds.has(attemptId) && !type.startsWith('model_attempt_')) continue;
       const tool = String(event.tool || '').trim();
       const callId = String(event.callId || event.call_id || '').trim();
-      const deltaKey = step || (callId ? `item-${callId}` : index);
-      if (type === 'step_start') {
-        segments.push({
-          id: agenticTranscriptSegmentId(runId, step, 'step_header', index),
-          kind: 'step_header',
-          step,
-          text: agenticInlineSummary(agenticSegmentTextFromEvent(event) || agenticRunDisplayPrompt(run) || '작업 준비', 96)
-        });
-        continue;
-      }
       if (type === 'reasoning_delta' || event.reasoning) {
         const reasoningText = String(event.reasoning || event.reasoning_content || event.text || event.delta || '');
-        agenticAppendSegmentText(segments, runId, step, 'reasoning', deltaKey, reasoningText, {
-          streaming: options.active === true
-        });
+        const reasoningKey = agenticAssistantMessageKey(event) || 'run';
+        if (!reasoningSegment) {
+          reasoningSegment = agenticAppendSegmentText(segments, runId, step, 'reasoning', reasoningKey, '');
+        }
+        if (reasoningText && reasoningSegment.text && reasoningSegment.streamKey !== reasoningKey) {
+          reasoningSegment.text += '\n\n';
+        }
+        agenticSegmentAppendText(reasoningSegment, reasoningText);
+        reasoningSegment.streamKey = reasoningKey;
+        reasoningIsLast = true;
         continue;
       }
+      reasoningIsLast = false;
       if (type === 'text_delta' || type === 'step_text_delta' || type === 'section_delta') {
         if ((type === 'text_delta' || type === 'step_text_delta') && supersededTextSteps.has(step)) {
           continue;
         }
-        agenticAppendSegmentText(segments, runId, step, 'assistant_text', deltaKey, String(event.text || event.delta || ''), {
-          streaming: options.active === true
-        });
+        const messageKey = agenticAssistantMessageKey(event) || `event-${index}`;
+        const textKey = imageBoundary ? `${messageKey}:after:${imageBoundary}` : messageKey;
+        agenticAppendSegmentText(segments, runId, step, 'assistant_text', textKey,
+          String(event.text || event.delta || ''), {
+            streaming: options.active === true,
+            streamKey: messageKey
+          });
         continue;
       }
       if (type === 'final_text') {
@@ -673,8 +704,11 @@ function createAgenticTranscript(dependencies: any = {}) {
       }
       if (type === 'section_start') {
         const heading = String(event.message || event.output?.heading || '').trim() || `Section ${step || ''}`;
-        agenticAppendSegmentText(segments, runId, step, 'assistant_text', `section-${step || index}`, `## ${heading}\n\n`, {
-          streaming: options.active === true
+        const sectionKey = `section-heading-${step || index}`;
+        const deltaSectionKey = imageBoundary ? `${sectionKey}:after:${imageBoundary}` : sectionKey;
+        agenticAppendSegmentText(segments, runId, step, 'assistant_text', deltaSectionKey, `## ${heading}\n\n`, {
+          streaming: options.active === true,
+          streamKey: agenticAssistantMessageKey(event) || sectionKey
         });
         continue;
       }
@@ -729,32 +763,30 @@ function createAgenticTranscript(dependencies: any = {}) {
       }
       if (type === 'tool_delta') {
         const output = event.output && typeof event.output === 'object' ? event.output : {};
-        segments.push({
-          id: agenticTranscriptSegmentId(runId, step, 'tool_stream', `${callId || index}:${output.stream || ''}`),
-          kind: 'tool_stream',
-          step,
-          callId,
-          tool,
-          output,
-          status: 'streaming',
-          text: String(output.text || event.text || '')
-        });
+        const key = `${callId || index}:${output.stream || ''}`;
+        agenticAppendSegmentText(segments, runId, step, 'tool_stream', key,
+          String(output.text || event.text || output.delta || event.delta || ''), { callId, tool, output, status: 'streaming' });
         continue;
       }
       if (type === 'tool_result') {
         const output = event.output == null ? {} : event.output;
         const outputObject = output && typeof output === 'object' ? output : {};
-        segments.push({
-          id: agenticTranscriptSegmentId(runId, step, agenticEventRequiresApproval(event) ? 'approval' : 'tool_result', callId || index),
-          kind: agenticEventRequiresApproval(event) ? 'approval' : 'tool_result',
+        const approval = agenticEventRequiresApproval(event);
+        const approvalId = outputObject.approvalId || outputObject.approval_id;
+        const kind = approval ? 'approval' : 'tool_result';
+        const status = approval ? (approvalDecisions.get(approvalId) || 'waiting_approval') : agenticToolResultStatus(event);
+        const result = {
+          id: agenticTranscriptSegmentId(runId, step, kind, callId || index),
+          kind,
           step,
           callId,
           tool,
           output,
-          status: outputObject.ok === false ? 'failed' : 'completed',
+          status,
           text: tool || 'tool'
-        });
-        if (outputObject.ok === false && !agenticEventRequiresApproval(event)) {
+        };
+        segments.push(result);
+        if (status === 'failed') {
           const commandSegment = callId ? indexedSegment(segments, agenticTranscriptSegmentId(runId, step, 'command', callId)) : null;
           segments.push({
             id: agenticTranscriptSegmentId(runId, step, 'error', `tool-${callId || index}`),
@@ -762,6 +794,8 @@ function createAgenticTranscript(dependencies: any = {}) {
             step,
             callId,
             tool,
+            toolFailure: true,
+            toolCallKey: agenticToolCallKey(result) || result.id,
             status: 'failed',
             text: agenticErrorDetailText({ ...event, input: event.input ?? commandSegment?.input })
           });
@@ -826,7 +860,11 @@ function createAgenticTranscript(dependencies: any = {}) {
       .filter((segment) => String(segment?.kind || '') === 'error')
       .map((segment) => String(segment?.text || '').trim())
       .filter(Boolean));
+    const toolFailureKeys = new Set(segments.filter((segment) => segment.toolFailure).map(agenticToolCallKey).filter(Boolean));
     for (const [index, row] of agenticRunErrorLogRows(run).entries()) {
+      if (row.type === 'tool_result' && (agenticEventRequiresApproval(row) ||
+        ['declined', 'interrupted'].includes(agenticToolResultStatus({ output: row.output })) ||
+        toolFailureKeys.has(agenticToolCallKey(row)))) continue;
       const text = agenticErrorDetailText(row);
       if (!text || existingErrorText.has(text)) continue;
       existingErrorText.add(text);
@@ -876,10 +914,10 @@ function createAgenticTranscript(dependencies: any = {}) {
         }) || runError
       });
     }
-    if (!segments.length) {
+    if (segments.every((segment) => segment.kind === 'image_artifact')) {
       const fallback = String(run?.liveOutput || run?.finalText || run?.answer || run?.result || run?.error || '').trim();
       if (fallback) {
-        segments.push({
+        segments.unshift({
           id: agenticTranscriptSegmentId(runId, 0, 'assistant_text', 'fallback'),
           kind: 'assistant_text',
           step: 0,
@@ -887,41 +925,15 @@ function createAgenticTranscript(dependencies: any = {}) {
         });
       }
     }
-    const stepRows = new Map<number, any[]>();
-    for (const segment of segments) {
-      const rows = stepRows.get(segment.step) || [];
-      rows.push(segment);
-      stepRows.set(segment.step, rows);
+    if (Array.isArray(run?.artifacts)) {
+      const eventArtifactPaths = new Set(artifactRowsByPath.keys());
+      for (const value of run.artifacts) {
+        const artifact = normalizeAgenticImageArtifact(value);
+        if (artifact && !eventArtifactPaths.has(artifact.relativePath)) appendArtifact(artifact, 0);
+      }
     }
-    for (const segment of segments) {
-      if (segment.kind !== 'step_header') continue;
-      const summary = agenticStepHeaderSummary(stepRows.get(segment.step) || [], segment.text);
-      segment.text = `Step ${segment.step || ''} · ${summary}`;
-    }
+    if (reasoningSegment) reasoningSegment.streaming = options.active === true && reasoningIsLast;
     return segments;
-  }
-
-  function agenticStepHeaderSummary(segments, fallback) {
-    const actions = [...new Set(segments.filter((segment) => segment.kind === 'command').map((segment) => {
-      const tool = String(segment.tool || '');
-      const labels = {
-        read_file: '파일 읽기', write_file: '파일 작성', edit_file: '파일 수정', apply_patch: '패치 적용',
-        list_files: '파일 목록 확인', search_files: '파일 검색', search: '검색',
-        terminal: '명령 실행', process: '프로세스 실행', execute_code: '코드 실행',
-        todo: '작업 계획 갱신', delegate: '작업 위임', delegate_task: '작업 위임'
-      };
-      const label = labels[tool] || (tool.includes('search') ? '검색' : tool || '도구 실행');
-      const detail = agenticToolInputSummary(tool, segment.input);
-      return agenticInlineSummary(detail ? `${label} · ${detail}` : label, 64);
-    }))];
-    if (actions.length) {
-      return agenticInlineSummary(`${actions.slice(0, 2).join(' / ')}${actions.length > 2 ? ` 외 ${actions.length - 2}개 작업` : ''}`, 96);
-    }
-    const narrative = segments.find((segment) => segment.kind === 'assistant_text' && String(segment.text || '').trim()) ||
-      segments.find((segment) => segment.kind === 'reasoning' && String(segment.text || '').trim());
-    const text = String(narrative?.text || fallback || '작업 준비').trim();
-    const firstLine = text.split(/\r?\n/).find((line) => line.trim()) || text;
-    return agenticInlineSummary(firstLine.replace(/^\s*(?:#{1,6}\s+|[-*]\s+)/, ''), 96);
   }
 
   function agenticLatestReasoningSegment(run) {
@@ -1060,6 +1072,9 @@ function createAgenticTranscript(dependencies: any = {}) {
   function agenticToolResultSummary(tool, output) {
     const name = String(tool || '').trim();
     const data = output && typeof output === 'object' ? output : {};
+    if (['declined', 'interrupted'].includes(agenticToolResultStatus({ output: data }))) {
+      return agenticInlineSummary(data.message || data.error || '', 180);
+    }
     if (data.ok === false) return agenticInlineSummary([data.errorDetails?.toolFailure?.label, data.error || data.message || 'failed'].filter(Boolean).join(' · '), 180);
     if (name === 'todo') {
       return agenticTodoSummaryFromRows(data.todos || (data.todo ? [data.todo] : []));
@@ -1231,15 +1246,17 @@ function createAgenticTranscript(dependencies: any = {}) {
     return completionPresentation(evidence).label;
   }
 
-  function agenticToolActivityFailed(event) {
+  function agenticToolResultStatus(event) {
     const output = event?.output && typeof event.output === 'object' ? event.output : {};
     const status = String(event?.status || output.status || '').trim().toLowerCase();
+    if (status === 'declined' || status === 'rejected') return 'declined';
+    if (['cancelled', 'canceled', 'interrupted'].includes(status)) return 'interrupted';
     const exitCode = output.exitCode ?? output.exit_code;
     return ['failed', 'error'].includes(status) ||
-      event?.error != null ||
+      Boolean(event?.error || output.error) ||
       output.ok === false ||
       output.success === false ||
-      (exitCode != null && Number(exitCode) !== 0);
+      (exitCode != null && Number(exitCode) !== 0) ? 'failed' : 'completed';
   }
 
   function agenticCurrentActivity(run) {
@@ -1310,6 +1327,9 @@ function createAgenticTranscript(dependencies: any = {}) {
       if (['run_waiting_approval', 'approval_required'].includes(type) || agenticEventRequiresApproval(event)) {
         return { ...agenticTerminalProgress('waiting_approval'), status: 'waiting_approval', source: type || 'tool_result' };
       }
+      if (type === 'approval_resolved') {
+        return { ...base, activityLabel: event.output?.approved === true ? '승인 완료' : '승인 거절', source: type };
+      }
       if (['run_completed', 'private_runtime_done'].includes(type)) {
         const presentation = completionPresentation(completionForRun({ ...run, events: agenticRunEventList(run) }));
         return { ...agenticTerminalProgress('completed'), status: 'completed', runLabel: presentation.title,
@@ -1344,8 +1364,9 @@ function createAgenticTranscript(dependencies: any = {}) {
         return { ...base, activityLabel: `${tool} 실행 중`, source: type };
       }
       if (type === 'tool_result') {
-        const failed = agenticToolActivityFailed(event);
-        return { ...base, activityLabel: `${tool} ${failed ? '실패' : '완료'}`, tone: failed ? 'danger' : 'good', source: type };
+        const result = agenticToolResultStatus(event);
+        const label = { failed: '실패', declined: '거절', interrupted: '중단', completed: '완료' }[result];
+        return { ...base, activityLabel: `${tool} ${label}`, tone: result === 'failed' ? 'danger' : 'good', source: type };
       }
       if (type === 'step_finish') {
         return { ...base, activityLabel: step ? `Step ${step} 완료` : 'Step 완료', tone: 'good', source: type };
@@ -1583,6 +1604,56 @@ function createAgenticTranscript(dependencies: any = {}) {
     return AGENTIC_STEP_ACTIVITY_KINDS.includes(agenticSegmentKind(segment));
   }
 
+  function agenticToolCallKey(row) {
+    const callId = String(row.callId || row.call_id || '').trim();
+    const step = Number(row.step || 0) || 0;
+    return callId ? `call:${callId}` : step ? `step:${step}:${row.tool || ''}` : '';
+  }
+
+  function agenticActivityGroups(segments) {
+    const groupBySegment = new Map();
+    const calls = new Map();
+    const seenMessages = new Set();
+    let group = { id: 'start', entries: [], calls: [] };
+    for (const segment of segments) {
+      const { kind, streamKey } = segment;
+      if (kind === 'assistant_text' && streamKey && String(segment.text || '').trim() && !seenMessages.has(streamKey)) {
+        seenMessages.add(streamKey);
+        group = { id: streamKey, entries: [], calls: [] };
+      }
+      if (kind === 'model_status') {
+        group.entries.push({ segments: [segment] });
+        groupBySegment.set(segment, group);
+      } else if (agenticIsStepActivitySegment(segment) || kind === 'approval' || segment.toolFailure) {
+        // Streams, approvals and results can arrive after a later message has started.
+        const identifiedKey = segment.toolCallKey || agenticToolCallKey(segment);
+        const key = identifiedKey || `legacy:${segment.tool || ''}`;
+        let call = calls.get(key);
+        // A new unidentified command begins a new invocation. The latest unmatched one owns its output.
+        if (!identifiedKey && kind === 'command' && call?.entry.segments.some((row) => row.kind === 'command')) call = null;
+        if (!call) {
+          const entry = { segments: [], status: 'running' };
+          call = { group, entry };
+          calls.set(key, call);
+          group.entries.push(entry);
+          group.calls.push(entry);
+        }
+        call.entry.segments.push(segment);
+        if (kind === 'tool_result') {
+          if (!identifiedKey) {
+            if (segment.status === 'failed') calls.set(segment.id, call);
+            calls.delete(key);
+          }
+          call.entry.status = segment.status;
+        } else if (kind === 'approval' && call.entry.status === 'running') {
+          call.entry.status = segment.status;
+        }
+        groupBySegment.set(segment, call.group);
+      }
+    }
+    return groupBySegment;
+  }
+
   function agenticErrorGroupKey(segment) {
     const step = Number(segment?.step || 0) || 0;
     return step > 0 ? `step:${step}` : 'run';
@@ -1591,7 +1662,7 @@ function createAgenticTranscript(dependencies: any = {}) {
   function agenticErrorGroups(segments) {
     const groups = new Map();
     for (const segment of Array.isArray(segments) ? segments : []) {
-      if (agenticSegmentKind(segment) !== 'error') continue;
+      if (agenticSegmentKind(segment) !== 'error' || segment.toolFailure) continue;
       const key = agenticErrorGroupKey(segment);
       const group = groups.get(key) || [];
       group.push(segment);
@@ -1606,9 +1677,8 @@ function createAgenticTranscript(dependencies: any = {}) {
     const output = segment?.output && typeof segment.output === 'object' ? segment.output : {};
     const streamName = String(output.stream || '').trim();
     const tool = String(segment?.tool || '').trim();
-    const consoleStream = kind === 'tool_stream' && ['stdout', 'stderr', 'stdin'].includes(streamName) && ['terminal', 'process', 'execute_code'].includes(tool);
-    if (kind === 'step_header') return `Step ${step || ''}`;
-    if (kind === 'reasoning') return `Reasoning${step ? ` - step ${step}` : ''}`;
+    const consoleStream = kind === 'tool_stream' && ['terminal', 'process', 'execute_code'].includes(tool);
+    if (kind === 'reasoning') return 'Reasoning';
     if (kind === 'command') return `Command${tool ? ` - ${tool}` : ''}`;
     if (kind === 'tool_result') return `Result${tool ? ` - ${tool}` : ''}`;
     if (kind === 'tool_stream') return `${consoleStream ? 'Console' : 'Stream'}${streamName ? ` ${streamName}` : ''}`;
@@ -1626,39 +1696,13 @@ function createAgenticTranscript(dependencies: any = {}) {
     if (kind === 'tool_result') return agenticToolResultSummary(segment?.tool, segment?.output);
     if (kind === 'tool_stream') {
       const output = segment?.output && typeof segment.output === 'object' ? segment.output : {};
-      const text = String(output.text || segment?.text || '').trim();
+      const text = String(segment?.text || output.text || '').trim();
       return agenticInlineSummary(text, 180);
     }
     if (kind === 'model_status') return segment?.text || agenticModelStepSummary(segment?.output);
     return agenticInlineSummary(segment?.text || '', 180);
   }
 
-  function agenticStepActivitySummary(segments) {
-    const rows = Array.isArray(segments) ? segments : [];
-    const counts = rows.reduce((acc, segment) => {
-      const kind = agenticSegmentKind(segment);
-      acc[kind] = Number(acc[kind] || 0) + 1;
-      return acc;
-    }, {});
-    const countParts = [
-      counts.command ? `${counts.command} command${counts.command === 1 ? '' : 's'}` : '',
-      counts.tool_stream ? `${counts.tool_stream} stream${counts.tool_stream === 1 ? '' : 's'}` : '',
-      counts.tool_result ? `${counts.tool_result} result${counts.tool_result === 1 ? '' : 's'}` : '',
-      counts.model_status ? 'LLM status' : ''
-    ].filter(Boolean);
-    const detailParts = rows
-      .map((segment) => agenticSegmentSummary(segment))
-      .filter(Boolean)
-      .slice(0, 2);
-    return agenticInlineSummary([...countParts, ...detailParts].join(' | '), 260);
-  }
-
-  function agenticStepActivityTone(segments, isActive) {
-    const rows = Array.isArray(segments) ? segments : [];
-    if (rows.some((segment) => String(segment?.status || '') === 'failed')) return 'danger';
-    if (isActive && rows.some((segment) => ['running', 'streaming'].includes(String(segment?.status || '')))) return 'warning';
-    return 'good';
-  }
   function agenticCommandToken(value) {
     const command = canonicalAgenticCommandName(value) || String(value || '').trim().toLowerCase();
     return AGENTIC_COMMAND_TOKENS[command] || '';
@@ -1679,9 +1723,10 @@ function createAgenticTranscript(dependencies: any = {}) {
     agenticRunThreadId,
     agenticRunWorkspaceId,
     agenticRunEventList,
-    agenticRunImageArtifacts,
     mergeAgenticRunPreservingLocal,
     agenticRunTranscriptSegments,
+    agenticAssistantMessageKey,
+    agenticActivityGroups,
     agenticLatestReasoningSegment,
     agenticEventLabel,
     agenticEventSummary,
@@ -1700,8 +1745,6 @@ function createAgenticTranscript(dependencies: any = {}) {
     agenticSegmentDataText,
     agenticInlineSummary,
     agenticModelStepSummary,
-    agenticStepActivitySummary,
-    agenticStepActivityTone,
     agenticTodosFromOutput,
     agenticTodoEvidenceText,
     agenticTodoStatusTone,

@@ -203,6 +203,124 @@ async function main() {
       const cancelled = document.getElementById('agenticMessages').textContent.includes('중단한 응답');
       return { streamed, rollback, activityOpen, cancelled };
     })()`);
+    if (!baseline) {
+      await client.send('Emulation.setDeviceMetricsOverride', { width: 760, height: 900, deviceScaleFactor: 1, mobile: false });
+      await client.evaluate(`(async () => {
+        const hook = window.__agenticSmokeRender;
+        const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const check = (condition, message) => { if (!condition) throw new Error(message); };
+        const runId = 'grouped-activity';
+        const threadId = 'agentic-smoke-thread';
+        const workspaceId = 'agentic-smoke-workspace';
+        const start = (step, callId) => ({ type: 'tool_start', step, callId, tool: 'terminal', input: { command: 'echo ' + callId } });
+        const output = (step, callId) => ({ type: 'tool_delta', step, callId, tool: 'terminal', output: { stream: 'stdout', text: 'output of ' + callId } });
+        const finish = (step, callId, result) => ({ type: 'tool_result', step, callId, tool: 'terminal', output: result });
+        const say = (callId, text) => ({ type: 'text_delta', callId, text });
+        const events = [start(1, 'before-message'), finish(1, 'before-message', { ok: true }), say('first-message', '구조를 '),
+          say('first-message', '확인합니다.'), start(2, 'slow')];
+        for (let step = 3; step <= 12; step += 1) {
+          const id = 'call-' + step;
+          events.push(start(step, id), output(step, id), finish(step, id, { ok: true, stdout: 'result of ' + id }));
+        }
+        hook.renderRun({ runId, status: 'running', prompt: '활동 카드 확인', events });
+        const transcript = () => document.querySelector('[data-agentic-transcript-run-id="grouped-activity"]');
+        const cards = () => [...transcript().querySelectorAll('.agentic-step-activity-group')];
+        const summary = card => card.querySelector('summary').innerText;
+        const messageText = host => (host.querySelector('.markdown-document') || host).textContent.trim();
+        await paint();
+        check(cards().length === 2, 'The commands before and after the first message must form two activity cards');
+        check(summary(cards()[0]).includes('활동 1개') && summary(cards()[0]).includes('완료'), 'Initial calls must be counted once and marked complete');
+        check(summary(cards()[1]).includes('활동 11개') && summary(cards()[1]).includes('실행 중'), 'A slow call must keep its card running after other calls complete');
+        check(cards().every(card => !card.querySelector('details').open && !card.querySelector('pre')), 'Activity must start folded with lazy details');
+        check(!transcript().querySelector('[data-agentic-segment-kind="step_header"]'), 'Individual tool step headers must be absent from the conversation');
+        const firstMessage = transcript().querySelector('[data-agentic-segment-markdown="assistant"]');
+        check(messageText(firstMessage) === '구조를 확인합니다.', 'Deltas for the same message must stay together: ' + messageText(firstMessage));
+        cards()[1].querySelector('summary').click();
+        await paint();
+        check(cards()[1].querySelectorAll('[data-agentic-segment-kind="command"]').length === 11 &&
+          ['echo call-3', 'output of call-3', 'result of call-3'].every(text => cards()[1].innerText.includes(text)),
+          'Expansion must include early commands, output, and results in a long card');
+
+        let sequence = 0;
+        const receive = event => hook.receiveRunEvent({ runId, threadId, workspaceId, sequence: ++sequence, event });
+        receive(say('second-message', '검증을 '));
+        receive(start(13, 'needs-approval'));
+        receive(say('second-message', '시작합니다.'));
+        const firstChunk = 'first chunk '.repeat(40);
+        receive({ type: 'tool_delta', step: 2, callId: 'slow', tool: 'terminal', text: firstChunk, output: { delta: firstChunk } });
+        await paint();
+        receive({ type: 'tool_delta', step: 2, callId: 'slow', tool: 'terminal', text: 'second chunk', output: { delta: 'second chunk' } });
+        await paint();
+        check([...cards()[1].querySelectorAll('[data-agentic-segment-kind="tool_stream"] pre')].some(row => row.textContent === firstChunk + 'second chunk'),
+          'An expanded card must show streamed output beyond its summary preview while the call is still running');
+        receive(finish(2, 'slow', { status: 'completed', exitCode: 1, stderr: 'late failure' }));
+        await paint();
+        check(cards().length === 3, 'A second message must start one new card and late results must stay with their call');
+        check(cards()[1].querySelector('details').open && cards()[1].innerText.includes('late failure') &&
+          cards()[1].querySelector('[data-agentic-segment-kind="tool_stream"] pre') &&
+          [...cards()[1].querySelectorAll('[data-agentic-segment-kind="tool_stream"] pre')].some(row => row.textContent === firstChunk + 'second chunk') &&
+          summary(cards()[1]).includes('실패 1건') && summary(cards()[1]).includes('완료'),
+          'A late failure must update the open original card and count once');
+        check(!cards()[2].querySelector('details').open && summary(cards()[2]).includes('실패 0건') &&
+          summary(cards()[2]).includes('실행 중') && !cards()[2].textContent.includes('late failure'), 'The newer activity card must keep its own status');
+        const messages = [...transcript().querySelectorAll('[data-agentic-segment-markdown="assistant"]')];
+        const renderedMessages = messages.map(messageText).join('|');
+        check(renderedMessages === '구조를 확인합니다.|검증을 시작합니다.', 'Live deltas must follow their message IDs across tool events: ' + renderedMessages);
+        check(messages[0].compareDocumentPosition(cards()[1]) & Node.DOCUMENT_POSITION_FOLLOWING &&
+          cards()[1].compareDocumentPosition(messages[1]) & Node.DOCUMENT_POSITION_FOLLOWING,
+          'The original activity card must stay between its two messages');
+        cards()[1].querySelector('summary').click();
+        await paint();
+        check(!cards()[1].querySelector('details').open, 'The original card must be collapsible after its result arrives');
+        const findInput = document.querySelector('[data-conversation-find-input="agentic"]');
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true }));
+        findInput.value = 'late failure';
+        findInput.dispatchEvent(new Event('input', { bubbles: true }));
+        await paint();
+        check(cards()[1].querySelector('details').open && Number(CSS.highlights.get('localrag-agentic-find-match')?.size || 0) > 0,
+          'Conversation search must reveal matching output from a folded activity card');
+        document.querySelector('[data-conversation-find-close="agentic"]').click();
+
+        const approval = { id: 'codex_grouped_activity', runId, status: 'pending', operation: 'execute',
+          toolName: 'terminal', arguments: { command: 'echo needs-approval' } };
+        const decisions = [];
+        let activeApproval = approval;
+        let continuation = null;
+        window.appApi = {
+          listAgenticApprovals: async () => ({ approvals: activeApproval ? [activeApproval] : [] }),
+          decideAgenticApproval: async request => { decisions.push(request); activeApproval = null; return { ok: true }; },
+          resumeAgenticRun: async request => { continuation = request; return { accepted: true, status: 'running', lastSequence: sequence }; }
+        };
+        receive(finish(13, 'needs-approval', { ok: false, approval_required: true, approval_id: approval.id }));
+        await paint();
+        const reject = document.querySelector('#agenticMessages [data-agentic-decision="reject"]');
+        check(reject && !reject.closest('details') && reject.getBoundingClientRect().height > 0 &&
+          document.querySelector('#agenticMessages [data-agentic-decision="approve"]'), 'Both approval controls must be usable outside the folded card');
+        check(!cards()[2].querySelector('details').open && summary(cards()[2]).includes('승인 대기') &&
+          summary(cards()[2]).includes('실패 0건'), 'Waiting for approval is a pending state without a tool failure');
+        check(document.documentElement.scrollWidth <= innerWidth, 'Activity and approval must fit the compact workspace');
+        reject.click();
+        await paint();
+        check(decisions[0]?.approvalId === approval.id && decisions[0].approved === false, 'The inline rejection button must send its decision');
+        receive({ type: 'approval_resolved', output: { approval_id: approval.id, approved: false } });
+        await paint();
+        check(summary(cards()[2]).includes('실패 0건') && summary(cards()[2]).includes('거절'), 'A resolved rejection must clear the pending state');
+        receive(finish(13, 'needs-approval', { ok: false, status: 'declined' }));
+        activeApproval = { ...approval, id: 'codex_grouped_accept' };
+        receive(start(14, 'approved-command'));
+        receive(finish(14, 'approved-command', { ok: false, approval_required: true, approval_id: activeApproval.id }));
+        await paint();
+        const approve = document.querySelector('#agenticMessages [data-agentic-approval="codex_grouped_accept"][data-agentic-decision="approve"]');
+        check(approve && !approve.closest('details'), 'Approval must remain accessible after an earlier request was resolved');
+        approve.click();
+        await paint();
+        check(decisions[1]?.approvalId === 'codex_grouped_accept' && decisions[1].approved === true && continuation?.runId === runId,
+          'Inline approval must send its decision and resume the owning run');
+        delete window.appApi;
+        return true;
+      })()`);
+      console.log('SMOKE PASS: Agentic activity groups and inline approval');
+    }
     fs.writeFileSync(path.join(output, 'result.json'), JSON.stringify(result, null, 2));
     console.log(JSON.stringify({ baseline, output, ...result }, null, 2));
     assert(errors.length === 0, errors.join('\n'));

@@ -167,7 +167,7 @@ async function importArchive(root, input, config = {}) {
   const stagedDb = new (require('better-sqlite3'))(path.join(stage, 'documents.sqlite'));
   stagedDb.exec('CREATE TABLE documents(id TEXT PRIMARY KEY, body TEXT NOT NULL)');
   try {
-    await walkZip(input.zipPath || input.zip_path, {bytes: LIMITS.archiveBytes, entries: LIMITS.archiveEntries}, async (name, stream) => {
+    await walkZip(input.zipPath || input.zip_path, {bytes: Math.min(input.maxExpandedBytes ?? Infinity, LIMITS.archiveBytes), entries: LIMITS.archiveEntries}, async (name, stream) => {
       if (input.shouldCancel?.()) fail('knowledge_canceled');
       const file = path.join(stage, id('entry'));
       const digest = crypto.createHash('sha256');
@@ -280,17 +280,20 @@ async function importArchive(root, input, config = {}) {
     if (input.previewOnly) return require('./archivePreview').previewDocuments(manifest.docs,docPath=>store.getDocById(db,docPath));
     // Publish verified immutable objects before the atomic database restore.
     for (const blob of manifest.blobs) {
+      if (input.shouldCancel?.()) fail('knowledge_canceled');
       putBlob(root, db, fs.readFileSync(entries.get('assets/objects/' + blob.id).file), blob.detected_mime, json(blob.metadata_json, {}));
     }
     for (const variant of variants) variant.blobId = putBlob(root, db, fs.readFileSync(variant.file), 'image/webp');
     if (input.shouldCancel?.()) fail('knowledge_canceled');
     const receipt = db.transaction(() => {
+      if (input.shouldCancel?.()) fail('knowledge_canceled');
       const mapping = new Map(), skipped = new Set();
       store.importKbFolderRows(db, manifest.folders.filter((folder) =>
         mode !== 'skip' || !db.prepare('SELECT 1 FROM wiki_folders WHERE path=?').get(folder.path)));
       const stats = {scanned: manifest.docs.length, rawImported: 0, rawUpdated: 0, wikiImported: 0, wikiUpdated: 0, skipped: 0, errors: 0};
       const ordered = [...manifest.docs].sort((a, b) => Number(a.layer === 'wiki') - Number(b.layer === 'wiki'));
       for (const doc of ordered) {
+        if (input.shouldCancel?.()) fail('knowledge_canceled');
         const existing = store.getDocById(db, doc.path);
         if (existing && existing.layer !== doc.layer) fail('knowledge_archive_layer_conflict');
         if (existing && mode === 'skip') {mapping.set(doc.id, existing.id); skipped.add(doc.id); stats.skipped++; continue;}
@@ -361,6 +364,7 @@ async function importArchive(root, input, config = {}) {
         AND EXISTS(SELECT 1 FROM wiki_source_links l LEFT JOIN wiki_docs r ON r.path=l.raw_path AND r.layer='raw'
           WHERE l.wiki_doc_id=wiki_docs.id AND (r.id IS NULL OR r.source_revision!=l.raw_revision OR r.content_hash!=l.raw_hash))`).run();
       store.rebuildWikiIndex(db);
+      if (input.shouldCancel?.()) fail('knowledge_canceled');
       return {ok: true, schemaVersion: 3, stats, importedPaths: manifest.docs.filter((doc) => !skipped.has(doc.id)).map((doc) => doc.path)};
     }).immediate();
     wiki.scheduleSearchProjectionDrain(root, {limit: 250, delayMs: 25}, config);

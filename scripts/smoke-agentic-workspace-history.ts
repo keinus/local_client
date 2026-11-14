@@ -218,6 +218,21 @@ function main() {
   assert(completedLong.events.length === 481, 'sparse completion must merge and retain all earlier events without duplicates');
   assert(completedLong.events[0].step === 1 && completedLong.events[479].step === 160, 'history must span the entire run after completion');
 
+  const approvalEvents = [
+    { type: 'tool_result', step: 1, tool: 'terminal', callId: 'approval-command', output: { ok: false, approval_required: true, approval_id: 'codex_history' } },
+    { type: 'approval_resolved', output: { approval_id: 'codex_history', approved: false } },
+    { type: 'tool_result', step: 1, tool: 'terminal', callId: 'approval-command', output: { ok: false, status: 'declined' } }
+  ];
+  const reviewed = saveWorkspaceAgenticRun(workspaceRoot, { runId: 'reviewed-command', status: 'completed', events: approvalEvents });
+  assert(reviewed.error === '' && !reviewed.errorLog.length, 'waiting for approval and declining a command must not create saved errors');
+  fs.writeFileSync(reviewed.filePath, JSON.stringify({ ...reviewed, error: 'tool_result', statusDetail: 'tool_result', errorLog: [
+    { ...approvalEvents[0], message: 'tool_result', error: 'tool_result', status: 'failed' },
+    { ...approvalEvents[2], message: 'tool_result', error: 'tool_result', status: 'failed' }
+  ] }), 'utf8');
+  const restoredReview = getWorkspaceAgenticRun(workspaceRoot, reviewed.runId);
+  assert(restoredReview.error === '' && !restoredReview.errorLog.length && restoredReview.statusDetail === 'completed',
+    'older saved approval rows must not show a failure when reopened');
+
   console.log(JSON.stringify({ ok: true, runDir: workspaceRunDir(workspaceRoot), count: all.length }));
 }
 

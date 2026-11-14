@@ -904,12 +904,6 @@ select:focus {
   contain-intrinsic-size: auto 44px;
 }
 
-.agentic-segment-step-header {
-  color: var(--text-soft);
-  font-size: 12px;
-  font-weight: 700;
-}
-
 .agentic-segment-head {
   display: flex;
   align-items: center;
@@ -970,10 +964,6 @@ select:focus {
   white-space: normal;
 }
 
-.agentic-segment-command,
-.agentic-segment-result,
-.agentic-segment-model,
-.agentic-segment-approval,
 .agentic-segment-error,
 .agentic-segment-recovery,
 .agentic-step-activity-group {
@@ -1019,10 +1009,6 @@ select:focus {
 
 .agentic-segment-console {
   background: rgba(17, 24, 39, 0.04);
-}
-
-.agentic-segment-model {
-  background: rgba(95, 99, 104, 0.06);
 }
 
 .agentic-segment-code {

@@ -29,6 +29,7 @@ function agenticAlwaysRetainEvent(event) {
     'approval_required',
     'approval_approved',
     'approval_rejected',
+    'approval_resolved',
     'approval_error',
     'approval_continuation',
     'approval_continuation_error',
@@ -84,6 +85,14 @@ function agenticDeltaMergeKey(event) {
   return `${type}:${step}:${attemptId}:${callId}:${streamName}:${section}`;
 }
 
+function agenticImageEvent(event) {
+  return String(event?.type || event?.event || '').trim() === 'artifact_created';
+}
+
+function agenticToolDeltaText(event) {
+  return String(event.output?.text || event.text || event.output?.delta || event.delta || '');
+}
+
 function mergeAgenticRunEventList(events, event) {
   const rows = Array.isArray(events) ? [...events] : [];
   if (event?.type === 'completion_review_progress') {
@@ -96,8 +105,10 @@ function mergeAgenticRunEventList(events, event) {
   }
   if (!agenticMergeableDeltaEvent(event)) return trimAgenticEventRows([...rows, event]);
   const key = agenticDeltaMergeKey(event);
+  const textDelta = agenticTextDeltaEvent(event);
   for (let index = rows.length - 1; index >= 0; index -= 1) {
     const row = rows[index];
+    if (textDelta && agenticImageEvent(row)) break;
     if (!agenticMergeableDeltaEvent(row) || agenticDeltaMergeKey(row) !== key) continue;
     const merged = { ...row };
     if (String(event.type || '') === 'reasoning_delta') {
@@ -124,7 +135,7 @@ function mergeAgenticRunEventList(events, event) {
       merged.output = {
         ...previousOutput,
         ...nextOutput,
-        text: `${String(previousOutput.text || '')}${String(nextOutput.text || event.text || '')}`.slice(-20000)
+        text: `${agenticToolDeltaText(row)}${agenticToolDeltaText(event)}`.slice(-20000)
       };
     } else {
       merged.text = `${String(row.text || row.delta || '')}${String(event.text || event.delta || '')}`;
@@ -214,7 +225,9 @@ function mergeAgenticEventListsPreservingLocal(localEvents, remoteEvents) {
   const seen = new Set(rows.map(agenticEventFingerprint));
   const seenSequences = new Set(rows.map(agenticEventIpcSequence).filter((sequence) => sequence > 0));
   const incoming = canonicalAgenticEventList(remoteEvents);
+  let incomingImageEvent = null;
   for (const event of incoming) {
+    if (agenticImageEvent(event)) incomingImageEvent = event;
     const sequence = agenticEventIpcSequence(event);
     if (sequence > 0 && seenSequences.has(sequence)) continue;
     const key = agenticEventFingerprint(event);
@@ -235,11 +248,34 @@ function mergeAgenticEventListsPreservingLocal(localEvents, remoteEvents) {
         continue;
       }
     }
+    if (event.type === 'tool_delta' && (event.callId || event.call_id || event.step)) {
+      const deltaKey = agenticDeltaMergeKey(event);
+      const localIndex = rows.findIndex((row) => agenticDeltaMergeKey(row) === deltaKey);
+      if (localIndex >= 0) {
+        const local = rows[localIndex];
+        const localSequence = agenticEventIpcSequence(local);
+        const incomingText = agenticToolDeltaText(event);
+        const localText = agenticToolDeltaText(local);
+        if (incomingText.startsWith(localText) || localText.startsWith(incomingText)) {
+          if (incomingText.length > localText.length || (incomingText === localText && sequence > localSequence)) rows[localIndex] = event;
+          if (sequence > 0) seenSequences.add(sequence);
+          continue;
+        }
+      }
+    }
     if (agenticTextDeltaEvent(event)) {
       const deltaKey = agenticDeltaMergeKey(event);
-      const localIndex = rows.findIndex((row) => (
-        agenticTextDeltaEvent(row) && agenticDeltaMergeKey(row) === deltaKey
-      ));
+      const imageSequence = agenticEventIpcSequence(incomingImageEvent);
+      let sameImageBoundary = !incomingImageEvent;
+      const localIndex = rows.findIndex((row) => {
+        if (agenticImageEvent(row)) {
+          sameImageBoundary = Boolean(incomingImageEvent) && (
+            (imageSequence > 0 && agenticEventIpcSequence(row) === imageSequence) ||
+            agenticEventFingerprint(row) === agenticEventFingerprint(incomingImageEvent)
+          );
+        }
+        return sameImageBoundary && agenticTextDeltaEvent(row) && agenticDeltaMergeKey(row) === deltaKey;
+      });
       if (localIndex >= 0) {
         rows[localIndex] = mergeAgenticTextDeltaSnapshots(rows[localIndex], event);
         seen.add(agenticEventFingerprint(rows[localIndex]));
@@ -276,6 +312,7 @@ function agenticEventNeedsTranscriptRender(type) {
     'tool_delta',
     'tool_result',
     'artifact_created',
+    'approval_resolved',
     'todo_snapshot',
     'context_compression',
     'run_cancel',

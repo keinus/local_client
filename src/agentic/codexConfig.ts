@@ -125,7 +125,7 @@ function codexProcessOptions(options, home) {
 }
 
 function codexThreadConfig(options) {
-  const config: any = {};
+  const config: any = { 'tools.update_plan.enabled': true };
   const mcp = options.agenticConfig?.mcp;
   if (mcp?.enabled) {
     config.mcp_servers = {};

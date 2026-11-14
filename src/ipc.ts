@@ -61,6 +61,8 @@ const {
 } = require('./agentic/imageArtifacts');
 const { createAgenticSessionStore } = require('./agentic/sessionStore');
 const { createAgenticRunService } = require('./agentic/agenticRunService');
+const { registerKbFile } = require('./agentic/codexKbRegistration');
+const { LIMITS: KNOWLEDGE_LIMITS } = require('./knowledge/contracts');
 const { listCodexApprovals, getCodexApproval, decideCodexApproval } = require('./agentic/codexApprovals');
 const { shutdownCodexRuns } = require('./agentic/codexRunService');
 const { shutdownCodexGeneration } = require('./codexGeneration');
@@ -910,7 +912,7 @@ function registerIpc({
     }
   }
   const desktopAgenticRuns = createDesktopRunCoordinator({
-    runService: createAgenticRunService(),
+    runService: createAgenticRunService({ registerKbFile: registerAgenticKbFile }),
     publishEvent: publishDesktopAgenticEvent,
     persistRun: (snapshot, context) => {
       const workspaceRoot = String(context?.workspaceRoot || '').trim();
@@ -941,6 +943,7 @@ function registerIpc({
         threadId: input.run.threadId,
         sessionId: input.run.runId,
         runId: input.run.runId,
+        rawPrompt: input.run.rawPrompt,
         messages: input.messages,
         approvalResume: input.approvalResume || null,
         workspaceContext: {
@@ -3472,15 +3475,7 @@ function registerIpc({
     return require('./knowledge/importBatchJob').startImportBatchJob({jobs,imports:knowledgeImports},{folderPath,collectionPath});
   });
 
-  ipcMain.handle('job:start-wiki-kb-import', async (_event, payload) => {
-    const p = asObject(payload);
-    const expectedArchiveHash=asString(p,'expectedArchiveHash','',64);
-    const zipPath = asString(p, 'zipPath', '', 4096).trim() || asString(p, 'zip_path', '', 4096).trim();
-    const conflictPolicy = asString(p, 'conflictPolicy', 'overwrite', 64).trim() || 'overwrite';
-    if (!zipPath) throw new Error('zip_path_required');
-    if (!new Set(['overwrite', 'skip']).has(conflictPolicy)) {
-      throw new Error('invalid_payload:conflictPolicy');
-    }
+  function startWikiKbImport({ zipPath, expectedArchiveHash, conflictPolicy, maxExpandedBytes = undefined, onFinalize = null }) {
     ensureWikiInitialized();
     const initialExtras = {
       phase: 'queued',
@@ -3510,16 +3505,12 @@ function registerIpc({
           const result = await importKbZip(dataRoot, {
             zipPath,
             conflictPolicy,
+            maxExpandedBytes,
             onStatus: (row) => applyDetailedWorkerStatus(jobId, { type: 'status', ...row }),
             shouldCancel: () => jobs.isCancelRequested(jobId)
           }, getAppliedConfig());
           jobs.setResult(jobId, result);
-          jobs.setStatus(
-            jobId,
-            jobs.isCancelRequested(jobId) ? 'canceled' : 'completed',
-            '',
-            jobs.isCancelRequested(jobId) ? { phase: 'canceled' } : completedExtras(result)
-          );
+          jobs.setStatus(jobId, 'completed', '', completedExtras(result));
         } catch (err) {
           if (isJobCanceledError(err) || jobs.isCancelRequested(jobId)) {
             jobs.setStatus(jobId, 'canceled', '', { phase: 'canceled' });
@@ -3527,6 +3518,8 @@ function registerIpc({
           }
           const e = normalizeError(err, 'wiki_kb_import_worker_failed');
           jobs.setStatus(jobId, 'failed', `${e.code}:${e.message}`, { phase: 'failed' });
+        } finally {
+          onFinalize?.(jobId);
         }
       });
       return { job_id: jobId };
@@ -3543,12 +3536,14 @@ function registerIpc({
         zipPath,
         expectedArchiveHash,
         conflictPolicy,
+        maxExpandedBytes,
         wikiConfig: fileModeManualSearchConfig(getAppliedConfig())
       }),
       errorCode: 'wiki_kb_import_worker_failed',
       workerErrorFallback: 'wiki_kb_import_worker_error',
       exitFallback: 'wiki_kb_import_worker_exited_without_result',
       onStatus: applyDetailedWorkerStatus,
+      onFinalize,
       completedExtras,
       onResult: () => {
         const pending = Number(wikiStats(dataRoot, getAppliedConfig())?.searchPending || 0);
@@ -3557,6 +3552,63 @@ function registerIpc({
       canceledExtras: { phase: 'canceled' },
       failedExtras: { phase: 'failed' }
     });
+  }
+
+  async function registerAgenticKbFile(options) {
+    return registerKbFile({
+      ...options,
+      writeMarkdown(input) {
+        const appliedConfig = getAppliedConfig();
+        const result = createWikiDoc(dataRoot, { ...input, layer: 'wiki', ifExists: 'skip', origin: 'import' }, appliedConfig);
+        if (result.status === 'split_required') throw new Error('kb_registration_split_required');
+        return {
+          ok: true,
+          stats: { scanned: 1, wikiImported: result.skipped ? 0 : 1, wikiUpdated: 0, skipped: result.skipped ? 1 : 0 },
+          paths: [result.path], search: wikiSearchAcknowledgement(appliedConfig)
+        };
+      },
+      async restoreZip({ zipPath, expectedArchiveHash, signal }) {
+        signal.throwIfAborted();
+        let jobId;
+        const cancel = () => {
+          if (jobs.cancelJob(jobId)) requestWorkerCancel(activeWorkerByJobId.get(jobId));
+        };
+        try {
+          const job = await new Promise<any>((resolve) => {
+            jobId = startWikiKbImport({ zipPath, expectedArchiveHash, conflictPolicy: 'skip',
+              maxExpandedBytes: KNOWLEDGE_LIMITS.expandedBytes,
+              onFinalize: (id) => resolve(jobs.getJob(id)) }).job_id;
+            signal.addEventListener('abort', cancel, { once: true });
+          });
+          if (job?.status !== 'completed' || !job.result?.ok) throw new Error(job?.error || 'kb_registration_restore_failed');
+          return {
+            ok: true, job_id: jobId, stats: job.result.stats,
+            paths: job.result.importedPaths.filter((docPath) => docPath.startsWith('wiki/')).slice(0, 20),
+            search: wikiSearchAcknowledgement(getAppliedConfig())
+          };
+        } finally { signal.removeEventListener('abort', cancel); }
+      }
+    });
+  }
+
+  function wikiSearchAcknowledgement(appliedConfig) {
+    try {
+      const { searchPending: pending, searchFailed: failed } = wikiStats(dataRoot, appliedConfig);
+      return { pending, failed, status: pending === 0 ? 'index_idle'
+        : appliedConfig?.wiki?.searchSyncMode === 'manual' ? 'manual_index_update_needed' : 'index_update_pending' };
+    } catch {
+      return { status: 'index_status_unavailable' };
+    }
+  }
+
+  ipcMain.handle('job:start-wiki-kb-import', async (_event, payload) => {
+    const p = asObject(payload);
+    const expectedArchiveHash = asString(p, 'expectedArchiveHash', '', 64);
+    const zipPath = asString(p, 'zipPath', '', 4096).trim() || asString(p, 'zip_path', '', 4096).trim();
+    const conflictPolicy = asString(p, 'conflictPolicy', 'overwrite', 64).trim() || 'overwrite';
+    if (!zipPath) throw new Error('zip_path_required');
+    if (!new Set(['overwrite', 'skip']).has(conflictPolicy)) throw new Error('invalid_payload:conflictPolicy');
+    return startWikiKbImport({ zipPath, expectedArchiveHash, conflictPolicy });
   });
 
   ipcMain.handle('job:get', async (_event, payload) => {

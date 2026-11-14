@@ -144,8 +144,7 @@ function main() {
   assert(/function\s+defaultAgenticModelId/.test(modelsSource), 'Agentic default model resolver missing');
   assert(/function\s+agenticThreadModel/.test(agenticWorkspaceSource), 'Agentic thread model resolver missing');
   assert(/function\s+agenticRunWorkspaceId/.test(transcriptSource), 'Agentic run workspace resolver missing');
-  assert(/function\s+agenticRunImageArtifacts/.test(transcriptSource), 'Agentic run image artifact collector missing');
-  assert(/data-agentic-artifacts-run-id/.test(conversationRunSource), 'Agentic transcript image artifact host missing');
+  assert(/data-agentic-artifacts-run-id/.test(transcriptSegmentSource), 'Agentic transcript image artifact host missing');
   assert(/renderArtifacts\(host/.test(transcriptViewSource), 'Agentic transcript should mount artifacts through the shared Markdown viewer');
   assert(/function\s+ArtifactGallery/.test(markdownViewerSource), 'shared Markdown image artifact gallery missing');
   assert(/function\s+ArtifactLightbox/.test(markdownViewerSource), 'shared Markdown image lightbox missing');
@@ -236,32 +235,22 @@ function main() {
   assert(/kind:\s*'command'/.test(transcriptSource), 'Agentic transcript should create separate command segments from tool_start');
   assert(/kind:\s*'model_status'/.test(transcriptSource), 'Agentic transcript should create model status segments from model_step events');
   assert(/function\s+agenticUpsertSegment/.test(transcriptSource), 'Agentic transcript should merge streamed tool call previews with final tool_start rows');
-  assert(/agenticEventRequiresApproval\(event\)\s*\?\s*'approval'\s*:\s*'tool_result'/.test(transcriptSource), 'Agentic transcript should create separate result segments from tool_result');
   assert(/data-agentic-segment-kind="\$\{escAttr\(segment\.kind\)\}"/.test(transcriptViewSource), 'Agentic transcript segments should expose their kind in the DOM');
   assert(/data-agentic-segment-live="true"/.test(transcriptViewSource), 'Agentic transcript should mark the currently live segment');
   assert(/data-agentic-segment-kind="reasoning"/.test(transcriptViewSource) || /agentic-segment-reasoning/.test(transcriptViewSource), 'Agentic reasoning segment DOM/style hook missing');
-  assert(/data-agentic-segment-kind="command"/.test(transcriptViewSource) || /agentic-segment-command/.test(transcriptViewSource), 'Agentic command segment DOM/style hook missing');
-  assert(/agentic-segment-model/.test(css), 'Agentic model status segment styling missing');
   assert(/agentic-segment-console/.test(css), 'Agentic console stream segment styling missing');
-  assert(/function\s+renderAgenticStepActivityGroup/.test(transcriptViewSource), 'Agentic command/result rows should be grouped per step');
+  assert(/function\s+renderAgenticActivityGroup/.test(transcriptViewSource), 'Agentic command and result rows should render in activity groups');
   assert(/agentic-step-activity-group/.test(transcriptViewSource) && /agentic-step-activity-details/.test(transcriptViewSource), 'Agentic step activity should render as one foldable details group');
   assert(/agentic-step-activity-list/.test(css), 'Agentic step activity grouped list styling missing');
   assert(/<summary class="agentic-segment-summary">/.test(transcriptViewSource), 'Agentic step activity group should expose a compact summary');
   assert(/<details class="message-think-details">/.test(transcriptViewSource), 'Agentic reasoning details should render collapsed by default');
   assert(!/<details class="message-think-details"[^>]*\bopen\b/.test(transcriptViewSource), 'Agentic reasoning details should not auto-open while streaming');
   assert(/<details class="agentic-segment-details agentic-step-activity-details">/.test(transcriptViewSource), 'Agentic step activity details should render collapsed by default');
-  assert(/const\s+liveActivity\s*=\s*agenticIsStepActivitySegment\(lastSegment\)\s*\?\s*lastSegment\s*:\s*null/.test(transcriptViewSource), 'Agentic command/stream/result group should track the live activity segment');
   assert(
     /renderAgenticConversationRun\(run,\s*activeRunId\)/.test(liveMessagesSource)
       && /renderAgenticTranscriptSegmentsFromRows\(segments,\s*run,\s*isActive\)/.test(conversationRunSource),
     'Agentic live messages should render segmented transcripts through the per-run renderer'
   );
-  assert(/const\s+lastSegment\s*=\s*\[\.\.\.segments\]\.reverse\(\)\.find\(\(segment\)\s*=>\s*String\(segment\.kind\s*\|\|\s*''\)\.trim\(\)\)/.test(transcriptViewSource), 'Agentic live output should identify the latest transcript segment');
-  assert(/const\s+liveReasoning\s*=\s*String\(lastSegment\?\.kind\s*\|\|\s*''\)\s*===\s*'reasoning'\s*\?\s*lastSegment\s*:\s*null/.test(transcriptViewSource), 'Agentic reasoning should stay open only while it is the latest segment');
-  assert(/liveThinking:\s*isActive\s*&&\s*liveReasoning\?\.id\s*===\s*segment\.id/.test(transcriptViewSource), 'Only the current reasoning segment should be marked as live');
-  assert(/liveActivityId:\s*isActive\s*\?\s*liveActivity\?\.id\s*:\s*''/.test(transcriptViewSource), 'Only the current step activity segment should be marked as live');
-  assert(/function\s+findAgenticLiveThinkingHost/.test(transcriptViewSource), 'Agentic live thinking append should target the latest step host');
-  assert(/findAgenticLiveThinkingHost\(box,\s*run\)/.test(transcriptViewSource), 'Agentic live thinking append should rerender when the latest step host is missing');
   assert(/STORAGE_KEY_PREFIX\s*=\s*'personal-archive'/.test(storageSource), 'Agentic renderer should use the Personal Archive storage prefix');
   assert(/AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY/.test(agenticSmokeHookSource), 'Agentic renderer should expose a guarded smoke render hook');
   assert(/LEGACY_AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY/.test(agenticSmokeHookSource), 'Agentic renderer should keep the legacy smoke render hook fallback');
@@ -270,7 +259,6 @@ function main() {
   assert(/reasoning_delta/.test(transcriptSource) && /agenticAppendSegmentText/.test(transcriptSource), 'Agentic reasoning deltas should append to segment text, not answer text');
   assert(/toolCallDelta/.test(llmClient), 'LLM stream parser should surface native tool call deltas');
   assert(/tool_call_delta/.test(transcriptSource) && /tool_delta/.test(transcriptSource), 'Agentic renderer should recognize streamed tool-use events');
-  assert(/kind:\s*'tool_stream'/.test(transcriptSource), 'Agentic transcript should create stream segments from tool_delta');
   assert(/consoleStream[\s\S]*Console/.test(transcriptSource), 'Agentic renderer should label terminal stdout/stderr as console streams');
   assert(/model_step/.test(transcriptSource) && /agenticModelStepSummary/.test(transcriptSource), 'Agentic renderer should summarize model_step progress events');
   assert(/'todo_snapshot'/.test(agenticEventNeedsTranscriptRenderSource), 'Agentic renderer should remount the left TODO panel when todo_snapshot arrives');
@@ -278,7 +266,7 @@ function main() {
   assert(/agenticTodoEvidenceText/.test(transcriptSource) && /완료 근거 없음/.test(agenticViewSource), 'Agentic left TODO panel should show completion evidence and missing-evidence states');
   assert(/type\s*===\s*'step_text_delta'/.test(transcriptSource), 'Agentic renderer should render per-step LLM text delta events');
   assert(/type\s*===\s*'step_start'\)\s*return '';/.test(transcriptSource), 'Agentic step start should not append generic progress to answer text');
-  assert(/agenticStepHeaderSummary/.test(transcriptSegmentsSource), 'Agentic step headers should summarize actual actions');
+  assert(!/kind:\s*'step_header'/.test(transcriptSegmentsSource), 'Step starts should not add a heading for each tool call');
   assert(!/LLM이 다음 행동을 결정 중입니다/.test(transcriptSegmentsSource), 'Agentic step headers should not repeat a generic decision message');
   assert(/type\s*===\s*'text_delta'/.test(agenticControllerSource), 'Agentic renderer should render final LLM text delta events before completion logs');
   assert(/function\s+appendAgenticFinalReplayChunk/.test(agenticControllerSource), 'Agentic renderer should buffer final replay chunks to avoid duplicate stream text');
@@ -382,7 +370,7 @@ function main() {
   assert(/function\s+scheduleAgenticMessagesRender/.test(transcriptViewSource), 'Agentic stream handler should have a coalesced render scheduler');
   assert(/scheduleAgenticMessagesRender\(\)/.test(runEventHandlerSource), 'Agentic event handler should schedule coalesced transcript renders');
   assert(/function\s+agenticEventCanPatchLiveTranscript/.test(agenticEventsSource), 'Agentic stream handler should distinguish patchable text deltas from structural events');
-  assert(/appendAgenticLiveOutput\(runId,\s*chunk\)/.test(runEventHandlerSource), 'Agentic text deltas should append to the live output host without remounting the full transcript');
+  assert(/appendAgenticLiveOutput\(runId,\s*chunk,/.test(runEventHandlerSource), 'Agentic text deltas should append to the live output host without remounting the full transcript');
   assert(/agenticEventCanPatchLiveTranscript\(type\)/.test(runEventHandlerSource), 'Agentic patchable deltas should bypass structural transcript rerenders after a successful live patch');
   assert(/function\s+agenticEventNeedsTranscriptRender/.test(agenticEventsSource), 'Agentic structural stream events should trigger transcript remounts');
   assert(agenticEventLabelSource.includes('function agenticEventLabel'), 'Agentic renderer should have one transcript event label implementation');

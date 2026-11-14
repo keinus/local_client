@@ -21,6 +21,65 @@ function randomPort() {
   return 9300 + Math.floor(Math.random() * 400);
 }
 
+function buildReasoningGroupingExpression() {
+  return `
+    (async () => {
+      const hook = window.__agenticSmokeRender;
+      const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const panel = () => document.querySelector('[data-agentic-segment-kind="reasoning"]');
+      const host = () => panel()?.querySelector('[data-agentic-segment-markdown="reasoning"]');
+      const text = () => String(host()?.textContent || '');
+      const check = (ok, message) => { if (!ok) throw new Error('SMOKE FAIL: ' + message); };
+      const run = { runId: 'reasoning-group-ui', status: 'running', prompt: 'Reasoning 병합 확인', agenticEvents: [
+        { type: 'text_delta', callId: 'intro', text: '확인을 시작합니다.' },
+        { type: 'reasoning_delta', callId: 'think-1', reasoning: '첫 번째 판단' }
+      ] };
+      hook.renderRun(run);
+      await frame();
+      const firstId = panel()?.dataset.agenticSegmentId;
+      panel().querySelector('summary').click();
+      await frame();
+      check(panel()?.querySelector('details').open, 'reasoning must open when its summary is clicked');
+      for (const event of [
+        { type: 'tool_start', callId: 'read', tool: 'read_file', input: { path: 'README.md' } },
+        { type: 'tool_result', callId: 'read', tool: 'read_file', output: { ok: true } },
+        { type: 'text_delta', callId: 'progress', text: '검사 결과를 확인했습니다.' },
+        { type: 'reasoning_delta', callId: 'think-2', reasoning: '두 번째' },
+        { type: 'reasoning_delta', callId: 'think-2', reasoning: ' 판단' }
+      ]) {
+        hook.streamEvent({ agentic: event });
+        await frame();
+        check(panel()?.querySelector('details').open, 'reasoning must stay open after ' + event.type + ':' + event.callId);
+      }
+      await frame();
+      const expected = '첫 번째 판단\\n\\n두 번째 판단';
+      check(document.querySelectorAll('[data-agentic-segment-kind="reasoning"]').length === 1, 'activity and response messages must not split reasoning');
+      check(panel()?.dataset.agenticSegmentId === firstId, 'new reasoning must retain the first panel ID');
+      check(panel()?.querySelector('details').open, 'streaming reasoning must retain the expanded state');
+      check(text() === expected, 'streaming reasoning must preserve both items once: ' + text());
+      panel().querySelector('summary').click();
+      hook.streamEvent({ agentic: { type: 'reasoning_delta', callId: 'think-3', reasoning: '세 번째 판단' } });
+      await frame();
+      check(!panel()?.querySelector('details').open, 'new reasoning must retain the collapsed state');
+      const combined = expected + '\\n\\n세 번째 판단';
+      check(text() === combined, 'a collapsed panel must also append the next reasoning item');
+      hook.completeRun({ runId: run.runId, finalText: '검사를 완료했습니다.' });
+      await frame();
+      check(text() === combined, 'completion must preserve the merged reasoning');
+      check(host()?.dataset.agenticLiveThinking === 'false', 'completed reasoning must stop streaming');
+      hook.renderRun({ ...run, status: 'completed', agenticEvents: [
+        ...run.agenticEvents,
+        { type: 'reasoning_delta', callId: 'think-2', reasoning: '두 번째 판단' },
+        { type: 'reasoning_delta', callId: 'think-3', reasoning: '세 번째 판단' }
+      ] });
+      await frame();
+      check(text() === combined, 'history refresh must not duplicate merged reasoning');
+      check(document.querySelectorAll('[data-agentic-segment-kind="reasoning"]').length === 1, 'history must retain one reasoning panel');
+      return { ok: true, reasoningSegments: 1, text: text(), retainedPanelId: firstId };
+    })()
+  `;
+}
+
 async function killElectron(child) {
   if (!child || child.killed) return;
   if (process.platform === 'win32') {
@@ -156,19 +215,19 @@ function buildRenderExpression() {
           { type: 'model_step', step: 1, output: { tool_call_strategy: 'native', replay_mode: 'native', finish_reason: 'tool_calls', tool_calls: 1, streamed_text_chars: 24, streamed_reasoning_chars: 18 } },
           { type: 'tool_start', step: 1, tool: 'read_file', callId: 'call_1', input: { path: 'prd.md' } },
           { type: 'text_delta', step: 1, text: 'Activity events remain grouped even when assistant text appears between them.' },
-          { type: 'tool_delta', step: 1, tool: 'terminal', callId: 'call_console', output: { stream: 'stdout', text: 'console line one\\n' } },
+          { type: 'tool_delta', step: 1, tool: 'terminal', callId: 'call_1', output: { stream: 'stdout', text: 'console line one\\n' } },
           { type: 'tool_result', step: 1, tool: 'read_file', callId: 'call_1', output: { ok: true, content: 'read ok' } },
           { type: 'step_finish', step: 1, finishReason: 'tool-calls' },
           { type: 'step_start', step: 2 },
           { type: 'reasoning_delta', step: 2, reasoning: '### Step 2 Reasoning\\n\\n- second item' }
         ]
       });
-      await waitFor(() => document.querySelectorAll('[data-agentic-segment-kind="reasoning"]').length === 2);
+      await waitFor(() => document.querySelectorAll('[data-agentic-segment-kind="reasoning"]').length === 1);
       await waitFor(() => {
         const hosts = [...document.querySelectorAll('[data-agentic-segment-markdown="reasoning"]')];
-        const step1 = hosts.find((host) => String(host.dataset.agenticSegmentId || '').includes(':1:reasoning:'));
-        const step2 = hosts.find((host) => String(host.dataset.agenticSegmentId || '').includes(':2:reasoning:'));
-        return step1?.textContent.includes('Step 1 Reasoning') && !step1?.querySelector('h3') && step2?.dataset?.agenticLivePlain === 'true';
+        const reasoning = hosts[0];
+        return reasoning?.textContent.includes('Step 1 Reasoning') && reasoning?.textContent.includes('Step 2 Reasoning') &&
+          !reasoning?.querySelector('h3') && reasoning?.dataset?.agenticLivePlain === 'true';
       });
       const beforeAppend = window.__agenticSmokeRender.snapshot();
       window.__agenticSmokeRender.appendEvent({ type: 'recovery', step: 2, output: { reason: 'empty_response', count: 1, max: 3 } });
@@ -178,17 +237,14 @@ function buildRenderExpression() {
       await waitFor(() => {
         const hosts = [...document.querySelectorAll('[data-agentic-segment-markdown="reasoning"]')];
         const live = [...document.querySelectorAll('[data-agentic-live-thinking="true"]')];
-        const step2 = hosts.find((host) => String(host.dataset.agenticSegmentId || '').includes(':2:reasoning:'));
-        const step3 = hosts.find((host) => String(host.dataset.agenticSegmentId || '').includes(':3:reasoning:'));
-        return hosts.length === 3 && live.length === 1 &&
-          step2?.textContent.includes('Step 2 Reasoning') && !step2?.querySelector('h3') &&
-          step3?.dataset?.agenticLivePlain === 'true';
+        const reasoning = hosts[0];
+        return hosts.length === 1 && live.length === 1 &&
+          reasoning?.textContent.includes('Step 2 Reasoning') && reasoning?.textContent.includes('Step 3 Reasoning') &&
+          !reasoning?.querySelector('h3') && reasoning?.dataset?.agenticLivePlain === 'true';
       });
       const hosts = [...document.querySelectorAll('[data-agentic-segment-markdown="reasoning"]')];
       const live = [...document.querySelectorAll('[data-agentic-live-thinking="true"]')];
-      const step1 = hosts.find((host) => String(host.dataset.agenticSegmentId || '').includes(':1:reasoning:'));
-      const step2 = hosts.find((host) => String(host.dataset.agenticSegmentId || '').includes(':2:reasoning:'));
-      const step3 = hosts.find((host) => String(host.dataset.agenticSegmentId || '').includes(':3:reasoning:'));
+      const [reasoning] = hosts;
       const activityDetails = document.querySelector('.agentic-step-activity-details');
       const activityItems = [...document.querySelectorAll('.agentic-step-activity-item')];
       const segmentSnapshot = {
@@ -196,15 +252,11 @@ function buildRenderExpression() {
         liveThinkingHosts: live.length,
         liveThinkingSegmentId: live[0]?.dataset?.agenticSegmentId || '',
         reasoningDetailOpenStates: hosts.map((host) => Boolean(host.closest('[data-agentic-segment-kind="reasoning"]')?.querySelector('details')?.open)),
-        step1Text: step1?.textContent || '',
-        step2Text: step2?.textContent || '',
-        step3Text: step3?.textContent || '',
-        step2HasHeading: Boolean(step2?.querySelector('h3')),
-        step2HasList: Boolean(step2?.querySelector('li')),
-        step3HasHeading: Boolean(step3?.querySelector('h3')),
-        step3HasList: Boolean(step3?.querySelector('li')),
-        step3LivePlain: step3?.dataset?.agenticLivePlain === 'true',
-        step3ChildElementCount: Number(step3?.childElementCount || 0),
+        reasoningText: reasoning?.textContent || '',
+        reasoningHasHeading: Boolean(reasoning?.querySelector('h3')),
+        reasoningHasList: Boolean(reasoning?.querySelector('li')),
+        reasoningLivePlain: reasoning?.dataset?.agenticLivePlain === 'true',
+        reasoningChildElementCount: Number(reasoning?.childElementCount || 0),
         commandSegments: document.querySelectorAll('[data-agentic-segment-kind="command"]').length,
         modelSegments: document.querySelectorAll('[data-agentic-segment-kind="model_status"]').length,
         consoleSegments: document.querySelectorAll('.agentic-segment-console').length,
@@ -256,7 +308,7 @@ function buildRenderExpression() {
         .map((row) => {
           const rect = row.getBoundingClientRect();
           return {
-            kind: row.getAttribute('data-agentic-segment-kind') || (row.getAttribute('data-agentic-step-activity') ? 'activity' : ''),
+            kind: row.getAttribute('data-agentic-segment-kind') || (row.hasAttribute('data-agentic-activity-group') ? 'activity' : ''),
             top: Math.round(rect.top),
             bottom: Math.round(rect.bottom),
             height: Math.round(rect.height)
@@ -864,8 +916,8 @@ function buildRenderExpression() {
       });
       await waitFor(() => {
         const transcript = document.querySelector('[data-agentic-transcript-run-id="agentic_stream_error_preservation_smoke"]');
-        return transcript?.querySelectorAll('[data-agentic-segment-kind="step_header"]').length === 2 &&
-          transcript?.querySelectorAll('[data-agentic-segment-kind="reasoning"]').length === 2 &&
+        return transcript?.querySelectorAll('[data-agentic-activity-group]').length === 1 &&
+          transcript?.querySelectorAll('[data-agentic-segment-kind="reasoning"]').length === 1 &&
           transcript?.querySelectorAll('[data-agentic-segment-kind="assistant_text"]').length === 1;
       });
       const streamErrorEvent = {
@@ -926,7 +978,7 @@ function buildRenderExpression() {
       const streamErrorTranscript = document.querySelector('[data-agentic-transcript-run-id="agentic_stream_error_preservation_smoke"]');
       const streamErrorBoxText = streamErrorTranscript?.querySelector('[data-agentic-segment-kind="error"]')?.textContent || '';
       const streamErrorPreservationSnapshot = {
-        stepHeaders: streamErrorTranscript?.querySelectorAll('[data-agentic-segment-kind="step_header"]').length || 0,
+        activityGroups: streamErrorTranscript?.querySelectorAll('[data-agentic-activity-group]').length || 0,
         reasoningSegments: streamErrorTranscript?.querySelectorAll('[data-agentic-segment-kind="reasoning"]').length || 0,
         assistantSegments: streamErrorTranscript?.querySelectorAll('[data-agentic-segment-kind="assistant_text"]').length || 0,
         resultSegments: streamErrorTranscript?.querySelectorAll('[data-agentic-segment-kind="tool_result"]').length || 0,
@@ -1272,7 +1324,7 @@ function buildRenderExpression() {
       }
       await waitFor(() => step4ErrorGroup?.querySelectorAll('[data-agentic-error-item] .agentic-segment-code').length === 3);
       await waitFor(() => runErrorGroup?.querySelectorAll('[data-agentic-error-item] .agentic-segment-code').length === 3);
-      const step4ActivityGroup = document.querySelector('[data-agentic-step-activity="4"]');
+      const step4ActivityGroup = document.querySelector('[data-agentic-activity-group]');
       const errorGroupSnapshot = {
         groups: errorGroups.length,
         step4Count: step4ErrorGroup?.getAttribute('data-agentic-error-count') || '',
@@ -1689,7 +1741,7 @@ function buildErrorGroupRenderExpression() {
       }
       await waitFor(() => step4ErrorGroup?.querySelectorAll('[data-agentic-error-item] .agentic-segment-code').length === 3);
       await waitFor(() => runErrorGroup?.querySelectorAll('[data-agentic-error-item] .agentic-segment-code').length === 3);
-      const step4ActivityGroup = document.querySelector('[data-agentic-step-activity="4"]');
+      const step4ActivityGroup = document.querySelector('[data-agentic-activity-group]');
       return {
         ok: true,
         errorGroupSnapshot: {
@@ -1963,8 +2015,12 @@ function buildContextCompressionRenderExpression() {
       const markdownBefore = document.querySelector('[data-agentic-segment-markdown="assistant"]');
       const countersBefore = window.__agenticSmokeRender.snapshot();
       const patchStartedAt = performance.now();
-      window.__agenticSmokeRender.streamEvent({
-        agentic: {
+      window.__agenticSmokeRender.receiveRunEvent({
+        runId: 'agentic_context_compression_render',
+        workspaceId: 'agentic-smoke-workspace',
+        threadId: 'agentic-smoke-thread',
+        sequence: 241,
+        event: {
           type: 'context_compression',
           step: 1,
           output: {
@@ -1979,10 +2035,10 @@ function buildContextCompressionRenderExpression() {
         }
       });
       const patchDurationMs = performance.now() - patchStartedAt;
-      await waitFor(() => document.querySelector('[data-agentic-context-recovery-group]')?.getAttribute('data-agentic-context-recovery-count') === '240');
+      await waitFor(() => document.querySelector('[data-agentic-context-recovery-group]')?.getAttribute('data-agentic-context-recovery-count') === '241');
       const group = document.querySelector('[data-agentic-context-recovery-group]');
       const cards = [...document.querySelectorAll('[data-agentic-context-recovery-item]')];
-      const activity = document.querySelector('[data-agentic-current-activity-label]');
+      const activity = document.querySelector('[data-agentic-composer-status]');
       const countersAfter = window.__agenticSmokeRender.snapshot();
       return {
         ok: true,
@@ -2886,34 +2942,64 @@ function buildArtifactPreviewExpression() {
       context.fillRect(82, 275, 540, 18);
       context.fillRect(82, 315, 410, 18);
       const previewDataUrl = canvas.toDataURL('image/png');
-      window.__agenticSmokeRender.renderRun({
+      const hook = window.__agenticSmokeRender;
+      const run = {
         runId: 'agentic_artifact_preview_smoke',
         workspaceId: 'agentic-smoke-workspace',
-        status: 'completed',
-        prompt: '현재 화면을 캡처해서 이미지로 보여줘',
-        finalText: '화면 캡처를 완료했습니다.',
-        agenticEvents: [
-          { type: 'step_start', step: 1 },
-          { type: 'tool_result', step: 1, tool: 'terminal', callId: 'capture-one', output: { ok: true, stdout: 'output/capture.png' } },
-          { type: 'artifact_created', step: 1, tool: 'terminal', callId: 'capture-one', output: { artifact: {
-            id: 'artifact-preview-one',
-            kind: 'image',
-            name: 'capture.png',
-            relativePath: 'output/capture.png',
-            mimeType: 'image/png',
-            byteSize: 68,
-            previewDataUrl
-          } } },
-          { type: 'final_text', step: 2, text: '화면 캡처를 완료했습니다.' }
-        ]
-      });
-      const image = await waitFor(() => {
+        prompt: '현재 화면을 캡처해서 이미지로 보여줘'
+      };
+      const before = { type: 'text_delta', step: 1, callId: 'caption', text: '현재 화면을 캡처합니다. ' };
+      const created = { type: 'artifact_created', step: 1, callId: 'capture-one', output: { artifact: {
+        id: 'artifact-preview-one',
+        kind: 'image',
+        name: 'capture.png',
+        relativePath: 'output/capture.png',
+        mimeType: 'image/png',
+        byteSize: 68,
+        previewDataUrl
+      } } };
+      const after = { ...before, text: '화면 캡처를 완료했습니다.' };
+      const findImage = () => {
         const node = document.querySelector('[data-markdown-artifact-preview] img');
         return node?.complete ? node : null;
-      });
-      await wait(120);
-      const host = document.querySelector('[data-agentic-artifacts-run-id="agentic_artifact_preview_smoke"]');
-      const transcript = document.querySelector('[data-agentic-transcript-run-id="agentic_artifact_preview_smoke"]');
+      };
+      const findHost = () => document.querySelector('#agenticMessages .agentic-artifact-host');
+      const readOrder = () => {
+        const host = findHost();
+        const paragraphs = [...document.querySelectorAll('#agenticMessages [data-agentic-segment-markdown="assistant"]')];
+        const earlier = paragraphs.find((node) => node.textContent.includes(before.text.trim()));
+        const later = paragraphs.find((node) => node.textContent.includes(after.text));
+        return {
+          beforeImage: Boolean(earlier?.compareDocumentPosition(host) & Node.DOCUMENT_POSITION_FOLLOWING),
+          afterImage: Boolean(host?.compareDocumentPosition(later || earlier) & Node.DOCUMENT_POSITION_FOLLOWING),
+          afterCount: paragraphs.filter((node) => node.textContent.includes(after.text)).length
+        };
+      };
+      hook.renderRun({ ...run, status: 'running' });
+      const send = (event, sequence) => hook.receiveRunEvent({ ...run, threadId: 'agentic-smoke-thread', sequence, event });
+      send(before, 1);
+      await waitFor(() => document.querySelector('#agenticMessages [data-agentic-live-output="true"]')?.textContent.includes(before.text.trim()));
+      // Deliver the image and the next delta in the same frame.
+      send(created, 2);
+      send(after, 3);
+      await waitFor(() => findImage() && document.getElementById('agenticMessages')?.textContent.includes(after.text));
+      const liveHost = findHost();
+      const liveOrder = readOrder();
+
+      const finalText = before.text + after.text;
+      const agenticEvents = [before, created, after].map((event, index) => ({ ...event, ipcSequence: index + 1 }));
+      send({ type: 'run_terminal', output: { status: 'completed', finalText } }, 4);
+      await waitFor(findImage);
+      const completedOrder = readOrder();
+      const hostPreserved = findHost() === liveHost;
+
+      hook.completeRun({ ...run, finalText, agenticEvents });
+      const refreshedOrder = readOrder();
+      hook.renderRun({ ...run, runId: 'agentic_artifact_preview_history_smoke', status: 'completed', finalText, agenticEvents });
+      const image = await waitFor(findImage);
+      const restoredOrder = readOrder();
+      const host = findHost();
+      const transcript = host?.closest('.message-body')?.querySelector('.agentic-transcript');
       const gallery = host?.querySelector('.markdown-artifacts');
       const artifact = host?.querySelector('[data-markdown-artifact]');
       const preview = host?.querySelector('[data-markdown-artifact-preview]');
@@ -2935,7 +3021,8 @@ function buildArtifactPreviewExpression() {
         await wait(80);
       }
       return {
-        title: document.querySelector('#view-agentic [data-agentic-run-header]')?.textContent || '',
+        title: document.title,
+        frameworkOverlayPresent: Boolean(document.querySelector('vite-error-overlay, #webpack-dev-server-client-overlay')),
         heading: host?.querySelector('.markdown-artifacts-heading')?.textContent || '',
         linkText: link?.textContent || '',
         pathText: host?.querySelector('.markdown-artifact-path')?.textContent || '',
@@ -2945,6 +3032,11 @@ function buildArtifactPreviewExpression() {
         gallery: rect(gallery),
         artifact: rect(artifact),
         preview: rect(preview),
+        liveOrder,
+        completedOrder,
+        refreshedOrder,
+        restoredOrder,
+        hostPreserved,
         imageNaturalWidth: Number(image.naturalWidth || 0),
         lightboxVisible,
         horizontalOverflow: Math.max(0, document.documentElement.scrollWidth - window.innerWidth)
@@ -3058,6 +3150,17 @@ async function main() {
       await client.evaluate("window.localStorage.setItem('personal-archive:chat-smoke-render-hook', '1'); true;");
       await client.send('Page.reload');
       await waitForEvaluation(client, 'Boolean(window.__agenticSmokeRender && window.ChatMarkdownViewer?.renderMarkdown)');
+      if (process.argv.includes('--context-compression-only')) {
+        await waitForEvaluation(client, 'window.__agenticSmokeRender.snapshot().runtimeModelsReady === true');
+      }
+      if (process.argv.includes('--reasoning-group-only') || process.argv.length === 2) {
+        await waitForEvaluation(client, 'window.__agenticSmokeRender.snapshot().runtimeModelsReady === true');
+        const reasoningGroupSnapshot = await client.evaluate(buildReasoningGroupingExpression());
+        if (process.argv.includes('--reasoning-group-only')) {
+          console.log(JSON.stringify(reasoningGroupSnapshot));
+          return;
+        }
+      }
       if (process.argv.includes('--wait-deadline-only')) {
         let timeout = '';
         try { await client.evaluate('window.__smokePendingPromise = new Promise(() => {})', 100); }
@@ -3163,6 +3266,12 @@ async function main() {
             mobile: false
           });
           const snapshot = await client.evaluate(buildArtifactPreviewExpression());
+          for (const phase of ['liveOrder', 'completedOrder', 'refreshedOrder', 'restoredOrder']) {
+            const order = snapshot?.[phase];
+            assert(order?.beforeImage && order?.afterImage && order?.afterCount === 1,
+              `image should stay between the surrounding text in ${phase} at ${width}px: ${JSON.stringify(order)}`);
+          }
+          assert(snapshot?.hostPreserved, `finishing the response should preserve the live artifact card at ${width}px`);
           assert(String(snapshot?.heading || '').includes('생성된 이미지'), `artifact heading missing at ${width}px`);
           assert(snapshot?.linkText === 'capture.png', `artifact filename link missing at ${width}px`);
           assert(snapshot?.pathText === 'output/capture.png', `artifact relative path missing at ${width}px`);
@@ -3452,7 +3561,7 @@ async function main() {
             const details = group.querySelector('details');
             const summary = details.querySelector('summary');
             if (details.open) summary.click();
-            const activityHeight = document.querySelector('[data-agentic-step-activity="4"]').getBoundingClientRect().height;
+            const activityHeight = document.querySelector('[data-agentic-activity-group]').getBoundingClientRect().height;
             const collapsedErrorHeights = [...document.querySelectorAll('[data-agentic-error-group^="step:"]')]
               .map((errorGroup) => errorGroup.getBoundingClientRect().height);
             summary.click();
@@ -3487,15 +3596,15 @@ async function main() {
       if (contextCompressionOnly) {
         assert(result?.ok === true, 'expected context compression render result');
         assert(result.groupCount === 1, `context recovery should render as one summary group, got ${result.groupCount}`);
-        assert(result.retainedCount === 240, `context recovery should retain the canonical 240-event window, got ${result.retainedCount}`);
+        assert(result.retainedCount === 241, `context recovery should retain all 241 events, got ${result.retainedCount}`);
         assert(result.detailCount === 24, `context recovery DOM should be capped at 24 details, got ${result.detailCount}`);
-        assert(String(result.omittedText || '').includes('216'), `omitted recovery count missing: ${result.omittedText}`);
+        assert(String(result.omittedText || '').includes('217'), `omitted recovery count missing: ${result.omittedText}`);
         assert(result.groupOpen === true, 'structured context patch should preserve expanded state');
         assert(result.markdownNodePreserved === true, 'structured context patch should preserve the existing markdown node');
         assert(result.fullRenderDelta === 0 && result.partialRenderDelta === 0, `structured context patch should avoid transcript rerenders: ${JSON.stringify(result)}`);
         assert(result.structuredPatchDelta === 1, `structured context patch counter should increment once, got ${result.structuredPatchDelta}`);
         assert(result.domNodeCount < 300, `bounded context activity should keep DOM below 300 nodes, got ${result.domNodeCount}`);
-        assert(String(result.phase || '').includes('240회') && String(result.phase || '').includes('완료'), `context recovery summary missing: ${result.phase}`);
+        assert(String(result.phase || '').includes('241회') && String(result.phase || '').includes('완료'), `context recovery summary missing: ${result.phase}`);
         assert(String(result.activity || '').includes('최소 이력 재구성 완료'), `active compaction stage missing: ${result.activity}`);
         const screenshotDir = String(process.env.LOCAL_CLIENT_SMOKE_SCREENSHOT_DIR || '').trim();
         if (screenshotDir) {
@@ -3573,8 +3682,8 @@ async function main() {
       if (streamErrorOnly) {
         const snapshot = result?.streamErrorPreservationSnapshot || {};
         assert(result?.ok === true, 'expected render result');
-        assert(snapshot.stepHeaders === 2, `stream failure should preserve both step headers, got ${JSON.stringify(snapshot)}`);
-        assert(snapshot.reasoningSegments === 2, `stream failure should preserve prior reasoning segments, got ${snapshot.reasoningSegments}`);
+        assert(snapshot.activityGroups === 1, `stream failure should preserve the activity card, got ${JSON.stringify(snapshot)}`);
+        assert(snapshot.reasoningSegments === 1, `stream failure should preserve the merged reasoning segment, got ${snapshot.reasoningSegments}`);
         assert(snapshot.assistantSegments === 1, `stream failure should preserve partial assistant output, got ${snapshot.assistantSegments}`);
         assert(snapshot.resultSegments === 1, `stream failure should preserve completed tool results, got ${snapshot.resultSegments}`);
         assert(snapshot.errorSegments === 1, `stream failure should append exactly one error segment, got ${snapshot.errorSegments}`);
@@ -3664,18 +3773,17 @@ async function main() {
       assert(Number(result.agenticPromptAutoGrowSnapshot?.cappedHeight || 0) <= Number(result.agenticPromptAutoGrowSnapshot?.maxHeight || 0) + 1, `Agentic prompt should stop growing at its cap, got height=${result.agenticPromptAutoGrowSnapshot?.cappedHeight} max=${result.agenticPromptAutoGrowSnapshot?.maxHeight}`);
       assert(Number(result.agenticPromptAutoGrowSnapshot?.scrollHeight || 0) > Number(result.agenticPromptAutoGrowSnapshot?.cappedHeight || 0), `Agentic capped prompt should retain scrollable content, got scroll=${result.agenticPromptAutoGrowSnapshot?.scrollHeight} height=${result.agenticPromptAutoGrowSnapshot?.cappedHeight}`);
       assert(Number(result.agenticPromptAutoGrowSnapshot?.scrollTop || 0) > 0, 'Agentic capped editor should allow scrolling its content');
-      assert(result.reasoningSegments === 3, `expected 3 reasoning segments, got ${result.reasoningSegments}`);
-      assert(result.beforeAppend?.reasoningSegments === 2, `expected 2 reasoning segments before append, got ${result.beforeAppend?.reasoningSegments}`);
+      assert(result.reasoningSegments === 1, `expected one merged reasoning segment, got ${result.reasoningSegments}`);
+      assert(result.beforeAppend?.reasoningSegments === 1, `expected one reasoning segment before append, got ${result.beforeAppend?.reasoningSegments}`);
       assert(result.beforeAppend?.liveThinkingHosts === 1, `expected one live thinking host before append, got ${result.beforeAppend?.liveThinkingHosts}`);
-      assert(String(result.beforeAppend?.liveThinkingSegmentId || '').includes(':2:reasoning:'), `step 2 should be live before append, got ${result.beforeAppend?.liveThinkingSegmentId}`);
+      assert(String(result.beforeAppend?.liveThinkingSegmentId || '').includes(':1:reasoning:'), `the first reasoning panel should remain live, got ${result.beforeAppend?.liveThinkingSegmentId}`);
       assert(result.liveThinkingHosts === 1, `expected one live thinking host, got ${result.liveThinkingHosts}`);
-      assert(String(result.liveThinkingSegmentId || '').includes(':3:reasoning:'), `latest live thinking host should be step 3, got ${result.liveThinkingSegmentId}`);
-      assert(result.step2HasHeading === false && result.step2HasList === false, 'collapsed step 2 reasoning should defer markdown parsing');
-      assert(result.step3HasHeading === false && result.step3HasList === false, 'live step 3 reasoning should defer markdown parsing until completion');
-      assert(result.step3LivePlain === true && Number(result.step3ChildElementCount || 0) === 0, 'live step 3 reasoning should remain one plain text node');
-      assert(JSON.stringify(result.reasoningDetailOpenStates || []) === JSON.stringify([false, false, false]), `all reasoning details should be folded by default, got ${JSON.stringify(result.reasoningDetailOpenStates)}`);
-      assert(String(result.step2Text || '').includes('Step 2 Reasoning'), 'step 2 reasoning text missing');
-      assert(String(result.step3Text || '').includes('Step 3 Reasoning'), 'step 3 reasoning text missing');
+      assert(result.liveThinkingSegmentId === result.beforeAppend?.liveThinkingSegmentId, 'new reasoning should reuse the first panel');
+      assert(result.reasoningHasHeading === false && result.reasoningHasList === false, 'live reasoning should defer markdown parsing until completion');
+      assert(result.reasoningLivePlain === true && Number(result.reasoningChildElementCount || 0) === 0, 'live reasoning should remain one plain text node');
+      assert(JSON.stringify(result.reasoningDetailOpenStates || []) === JSON.stringify([false]), `merged reasoning should be folded by default, got ${JSON.stringify(result.reasoningDetailOpenStates)}`);
+      assert(result.reasoningText === '### Step 1 Reasoning\n\n- first item\n\n### Step 2 Reasoning\n\n- second item\n\n### Step 3 Reasoning\n\n- third item',
+        'all three reasoning steps must remain in order without duplication');
       assert(String(result.messageGap || '') === '18px', `Agentic conversation turn gap should be 18px, got ${result.messageGap}`);
       assert(String(result.messagePaddingTop || '') === '24px', `Agentic conversation top padding should be 24px, got ${result.messagePaddingTop}`);
       assert(String(result.messageMetaMarginBottom || '') === '3px', `Agentic message meta margin should be compact, got ${result.messageMetaMarginBottom}`);
@@ -3690,7 +3798,7 @@ async function main() {
       assert(result.recoverySegments === 1, `expected recovery segment, got ${result.recoverySegments}`);
       assert(result.activityGroups === 1, `expected one folded step activity group, got ${result.activityGroups}`);
       assert(JSON.stringify(result.activityOpenStates || []) === JSON.stringify([false]), `completed step activity should collapse by default, got ${JSON.stringify(result.activityOpenStates)}`);
-      assert(String(result.activityText || '').includes('Step 1 activity'), 'step activity group title missing');
+      assert(String(result.activityText || '').includes('활동 1개'), 'activity group should count the call once');
       assert(String(result.activityItemKinds || '') === 'model_status|command|tool_stream|tool_result', `step activity group should combine model, command, stream, and result rows, got ${result.activityItemKinds}`);
       assert(String(result.activityDetailsBackground || '') === 'rgb(36, 36, 36)', `step activity container should use the dark surface, got ${result.activityDetailsBackground}`);
       assert((result.activityItemBackgrounds || []).length === 4, `expected four themed step activity items, got ${JSON.stringify(result.activityItemBackgrounds)}`);
@@ -3725,7 +3833,7 @@ async function main() {
       assert(Number(result.spacingSnapshot?.liveAssistantRowHeight || 0) <= Number(result.spacingSnapshot?.liveAssistantHeight || 0) + Number(result.spacingSnapshot?.liveAssistantLabelHeight || 0) + 16, `assistant transcript row should fit its label and text content, got row=${result.spacingSnapshot?.liveAssistantRowHeight} text=${result.spacingSnapshot?.liveAssistantHeight}`);
       assert(Number(result.spacingSnapshot?.gapAfterFirstText || 0) <= 24, `assistant text should sit close to the following activity block, got gap ${result.spacingSnapshot?.gapAfterFirstText}`);
       assert(Number(result.spacingSnapshot?.gapBeforeLiveText || 0) <= 24, `assistant text should sit close to the previous component block, got gap ${result.spacingSnapshot?.gapBeforeLiveText}`);
-      assert(JSON.stringify((result.spacingSnapshot?.stepGroups || []).map((group) => group.step)) === JSON.stringify(['1', '2', '3']), `Agentic transcript should render one auto-layout group per step, got ${JSON.stringify(result.spacingSnapshot?.stepGroups)}`);
+      assert(JSON.stringify((result.spacingSnapshot?.stepGroups || []).map((group) => group.step)) === JSON.stringify(['1', '1', '2', '3']), `Agentic transcript should lay out the activity card between messages, got ${JSON.stringify(result.spacingSnapshot?.stepGroups)}`);
       assert(Number(result.spacingSnapshot?.stepGroupGap || 0) >= 18, `Agentic steps should have a readable vertical gap, got ${result.spacingSnapshot?.stepGroupGap}`);
       assert((result.spacingSnapshot?.stepGroupGaps || []).every((gap) => Math.abs(Number(gap || 0) - Number(result.spacingSnapshot?.stepGroupGap || 0)) <= 1), `Agentic step gaps should be consistent, got ${JSON.stringify(result.spacingSnapshot?.stepGroupGaps)}`);
       assert(result.singleNewlineSnapshot?.paragraphCount === 1, `single-newline markdown should stay in one paragraph, got ${result.singleNewlineSnapshot?.paragraphCount}`);
@@ -3830,8 +3938,8 @@ async function main() {
       assert(result.failedSnapshot?.errorSegments === 1, `failed run finalText should render as one error segment, got ${result.failedSnapshot?.errorSegments}`);
       assert(result.failedSnapshot?.reasoningSegments === 1, `failed run reasoning should remain visible, got ${result.failedSnapshot?.reasoningSegments}`);
       assert(String(result.failedSnapshot?.text || '').includes('empty_response'), 'failed run finalText error missing from transcript');
-      assert(result.streamErrorPreservationSnapshot?.stepHeaders === 2, `stream failure should preserve both step headers, got ${result.streamErrorPreservationSnapshot?.stepHeaders}`);
-      assert(result.streamErrorPreservationSnapshot?.reasoningSegments === 2, `stream failure should preserve prior reasoning segments, got ${result.streamErrorPreservationSnapshot?.reasoningSegments}`);
+      assert(result.streamErrorPreservationSnapshot?.activityGroups === 1, `stream failure should preserve the activity card, got ${result.streamErrorPreservationSnapshot?.activityGroups}`);
+      assert(result.streamErrorPreservationSnapshot?.reasoningSegments === 1, `stream failure should preserve the merged reasoning segment, got ${result.streamErrorPreservationSnapshot?.reasoningSegments}`);
       assert(result.streamErrorPreservationSnapshot?.assistantSegments === 1, `stream failure should preserve partial assistant output as its own segment, got ${result.streamErrorPreservationSnapshot?.assistantSegments}`);
       assert(result.streamErrorPreservationSnapshot?.resultSegments === 1, `stream failure should preserve completed tool results, got ${result.streamErrorPreservationSnapshot?.resultSegments}`);
       assert(result.streamErrorPreservationSnapshot?.errorSegments === 1, `stream failure should append exactly one error segment, got ${result.streamErrorPreservationSnapshot?.errorSegments}`);

@@ -6,8 +6,9 @@ const { codexSessionPaths, readCodexSession, saveCodexSession } = require('./cod
 const { createCodexEventProjection } = require('./codexEvents');
 const { createCodexRunLifecycle } = require('./codexRunLifecycle');
 const { createCodexRuntimePool, codexRuntimeKey } = require('./codexRuntimePool');
-const { registerCodexApproval, requestCodexSshApproval, expireCodexApprovals } = require('./codexApprovals');
+const { registerCodexApproval, requestCodexToolApproval, expireCodexApprovals } = require('./codexApprovals');
 const { createCodexSshTools } = require('./codexSshTools');
+const { kbRegistrationTool, kbRegistrationIntent } = require('./codexKbRegistration');
 const { isAgenticRagEnabled } = require('./agenticConfig');
 const { resolveRagDocTopK } = require('../ragOptions');
 const { codexApprovalPolicy, codexProcessOptions, codexThreadConfig } = require('./codexConfig');
@@ -86,6 +87,7 @@ function createCodexRunService(dependencies: any = {}) {
       let turnId = '';
       let turnRevision = 0;
       let inputHandoff = '';
+      const kbToolTasks = new Set<Promise<void>>();
       const lifecycle = createCodexRunLifecycle();
       const rejectTurn = (error) => lifecycle.fail(error);
       let interruption = Promise.resolve();
@@ -118,7 +120,6 @@ function createCodexRunService(dependencies: any = {}) {
         if (scope.restricted && !scope.server) throw new Error('agentic_command_mcp_server_unavailable');
         const scopedOptions = scope.restricted ? { ...options, agenticConfig: { ...options.agenticConfig,
           mcp: { ...mcp, servers: [scope.server] } } } : options;
-        const saved = readCodexSession(paths.file);
         const messages = (options.messages || []).filter((row) => ['user', 'assistant'].includes(row.role));
         const latest = [...messages].reverse().find((row) => row.role === 'user');
         if (!latest) throw new Error('prompt_required');
@@ -130,6 +131,17 @@ function createCodexRunService(dependencies: any = {}) {
         if ([...goalObjective].length > 4000) throw new Error('goal_objective_too_long: Codex 목표는 4,000자 이내로 입력하세요.');
         const remote = context.kind === 'ssh';
         const sshTools = remote ? createCodexSshTools(context, signal, confirmExecution) : null;
+        const kbToolEnabled = !remote && !options.noLocalTools && !scope.restricted && Boolean(context.workspaceRoot)
+          && policy.writeMode !== 'deny' && typeof dependencies.registerKbFile === 'function';
+        const kbIntent = kbRegistrationIntent(command.prompt ?? options.rawPrompt);
+        const previous = readCodexSession(paths.file);
+        // The pinned app-server only accepts new dynamic tool definitions on thread/start.
+        const needsKbTool = kbToolEnabled && ['requested', 'possible'].includes(kbIntent) && !previous?.kbRegistrationTool;
+        const saved = needsKbTool ? null : previous;
+        const hasKbTool = saved ? saved.kbRegistrationTool === true : kbToolEnabled;
+        const dynamicTools = [...(sshTools?.specs || []), ...(hasKbTool ? [kbRegistrationTool] : [])];
+        const experimentalApi = remote || hasKbTool;
+        const persistSession = () => saveCodexSession(paths.file, { threadId, turnId, kbRegistrationTool: hasKbTool });
         const localCwd = remote ? path.join(paths.home, 'ssh-workspaces', paths.key) : context.workspaceRoot || paths.home;
         if (remote) {
           await context.backend.ensureReady(signal);
@@ -197,7 +209,7 @@ function createCodexRunService(dependencies: any = {}) {
               turnRunning = true;
               turnRevision++;
               turnId = params.turn.id;
-              if (threadId) saveCodexSession(paths.file, { threadId, turnId });
+              if (threadId) persistSession();
             }
             if (message.method === 'turn/completed') turnRunning = false;
             lifecycle.accept(message.method, params);
@@ -206,16 +218,39 @@ function createCodexRunService(dependencies: any = {}) {
           onRequest(message) {
             if (message.params?.threadId !== threadId) return client.reject(message.id, 'Unknown thread');
             if (turnId && message.params?.turnId && message.params.turnId !== turnId) return client.reject(message.id, 'Unknown turn');
-            if (message.method === 'item/tool/call' && sshTools) {
+            if (message.method === 'item/tool/call') {
               const params = message.params;
-              if (params.namespace || !params.callId || toolCalls.has(params.callId)) return client.reject(message.id, 'Invalid SSH tool call');
+              if (params.namespace || !params.callId || toolCalls.has(params.callId)) return client.reject(message.id, 'Invalid dynamic tool call');
               toolCalls.add(params.callId);
-              const approve = (operation, args) => requestCodexSshApproval(
-                { ...options, runId, approvalOwner, step: projection.stepForItem(params.callId) },
-                { ...args, threadId, itemId: params.callId, remote: true }, operation, signal, emit);
-              void sshTools.execute(params.tool, params.arguments, approve).then((response) => {
-                if (!signal.aborted && !client.closed) client.respond(message.id, response);
-              }).catch(rejectTurn);
+              const requestingClient = client;
+              const respond = (response) => {
+                if (!signal.aborted && !requestingClient.closed) requestingClient.respond(message.id, response);
+              };
+              const approve = (operation, args, toolName?) => requestCodexToolApproval(
+                { ...options, runId, approvalOwner, toolName, step: projection.stepForItem(params.callId) },
+                { ...args, threadId, itemId: params.callId, remote }, operation, signal, emit);
+              if (params.tool === kbRegistrationTool.name && hasKbTool && turnRunning && params.turnId === turnId) {
+                if (!kbToolEnabled || kbIntent === 'forbidden') {
+                  const error = kbToolEnabled ? 'kb_registration_request_required' : 'kb_registration_unavailable';
+                  respond({ success: false, contentItems: [{ type: 'inputText', text: JSON.stringify({ error }) }] });
+                  return;
+                }
+                const task = dependencies.registerKbFile({ args: params.arguments, context, signal,
+                  approve: async (args) => {
+                    if (confirmExecution && !await approve('kb_register', args, kbRegistrationTool.name)) {
+                      throw new Error('kb_registration_declined');
+                    }
+                  }
+                }).then((value) => ({ success: true, value }), (error) => {
+                  const code = String(error?.code || error?.message || '').split(':')[0];
+                  return { success: false, value: { error: /^(?:kb|knowledge|wiki|job)_[a-z0-9_]+$/.test(code)
+                    ? code : code === 'ENOENT' ? 'kb_registration_file_not_found' : 'kb_registration_failed' } };
+                }).then(({ success, value }) => respond({ success, contentItems: [{ type: 'inputText', text: JSON.stringify(value) }] }))
+                  .catch(rejectTurn).finally(() => kbToolTasks.delete(task));
+                kbToolTasks.add(task);
+              } else if (sshTools) {
+                void sshTools.execute(params.tool, params.arguments, approve).then(respond).catch(rejectTurn);
+              } else client.reject(message.id);
             } else if (['item/tool/requestUserInput', 'mcpServer/elicitation/request'].includes(message.method)) {
               const params = message.params;
               const questionRequest = message.method === 'item/tool/requestUserInput';
@@ -267,7 +302,7 @@ function createCodexRunService(dependencies: any = {}) {
           const threadConfig = codexThreadConfig(scopedOptions);
           const packagePath = [path.join(__dirname, '../../../package.json'), path.join(__dirname, '../../package.json')].find((file) => fs.existsSync(file));
           lease = await getRuntimePool().acquire({
-            key: codexRuntimeKey({ processOptions, runtime, threadConfig, approvalPolicy, localCwd, skillRoots }),
+            key: codexRuntimeKey({ processOptions, runtime, threadConfig, approvalPolicy, localCwd, skillRoots, experimentalApi }),
             threadId: resumeId, handlers, signal,
             start: (callbacks, lifetime) => withCodexStartupLock(paths.home, async () => {
               let nativeClient, gateway;
@@ -291,7 +326,7 @@ function createCodexRunService(dependencies: any = {}) {
                 lifetime.throwIfAborted();
                 await nativeClient.request('initialize', {
                   clientInfo: { name: 'privatearchive', title: 'PrivateArchive', version: require(packagePath).version },
-                  ...(remote ? { capabilities: { experimentalApi: true } } : {})
+                  ...(experimentalApi ? { capabilities: { experimentalApi: true } } : {})
                 });
                 nativeClient.notify('initialized');
                 if (actualOptions.requiresWindowsSandbox) await require('./codexWindowsSandbox').requireCodexWindowsSandbox(nativeClient);
@@ -324,13 +359,13 @@ function createCodexRunService(dependencies: any = {}) {
           } else {
             const thread = resumeId
               ? await client.request('thread/resume', { ...threadParams, threadId: resumeId, excludeTurns: true })
-              : await client.request('thread/start', { ...threadParams, ...(sshTools ? { dynamicTools: sshTools.specs } : {}) });
+              : await client.request('thread/start', { ...threadParams, ...(dynamicTools.length ? { dynamicTools } : {}) });
             threadId = String(thread.thread?.id || '');
             if (threadId) lease.bindThread(threadId);
           }
           if (!threadId) throw new Error('codex_thread_id_missing');
           threadReady = true;
-          saveCodexSession(paths.file, { threadId, turnId });
+          persistSession();
           emit({ type: 'codex_thread', output: { threadId } });
         };
         const runTurn = async (method, params, goalUpdate: any = null) => {
@@ -340,7 +375,7 @@ function createCodexRunService(dependencies: any = {}) {
             turnRunning = true;
             const started = await client.request(method, { threadId, ...params });
             if (turnRevision === revision) turnId = String(started?.turn?.id || turnId);
-            if (method === 'turn/start') saveCodexSession(paths.file, { threadId, turnId });
+            if (method === 'turn/start') persistSession();
             if (signal.aborted) interrupt();
             checkAbort();
             // Keep normal user input (including images, RAG and imported history)
@@ -395,6 +430,7 @@ function createCodexRunService(dependencies: any = {}) {
           if (signal.aborted) interrupt();
           await interruption;
           controller.abort('codex_run_finished');
+          await Promise.allSettled(kbToolTasks);
           removeCloseListener();
           expireCodexApprovals(options.dataRoot, approvalOwner);
         } finally {

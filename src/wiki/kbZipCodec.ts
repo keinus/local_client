@@ -140,6 +140,8 @@ function readZipArchive(zipPath, options: any = {}) {
   const centralOffset = buffer.readUInt32LE(eocd + 16);
   if (centralOffset + centralSize > buffer.length) throw kbZipError('kb_zip_invalid', 'central_directory_out_of_range');
   const entries = new Map();
+  const maxExpandedBytes = options.maxExpandedBytes ?? Infinity;
+  let expandedBytes = 0;
   let offset = centralOffset;
   for (let index = 0; index < entryCount; index += 1) {
     assertNotCanceled(shouldCancel);
@@ -150,6 +152,8 @@ function readZipArchive(zipPath, options: any = {}) {
     const expectedCrc = buffer.readUInt32LE(offset + 16);
     const compressedSize = buffer.readUInt32LE(offset + 20);
     const uncompressedSize = buffer.readUInt32LE(offset + 24);
+    expandedBytes += uncompressedSize;
+    if (expandedBytes > maxExpandedBytes) throw kbZipError('kb_zip_expanded_limit');
     const nameLength = buffer.readUInt16LE(offset + 28);
     const extraLength = buffer.readUInt16LE(offset + 30);
     const commentLength = buffer.readUInt16LE(offset + 32);
@@ -171,7 +175,8 @@ function readZipArchive(zipPath, options: any = {}) {
     if (method === 0) {
       data = compressed;
     } else if (method === 8) {
-      data = zlib.inflateRawSync(compressed);
+      data = zlib.inflateRawSync(compressed,
+        Number.isFinite(maxExpandedBytes) ? { maxOutputLength: Math.max(1, uncompressedSize) } : undefined);
     } else {
       throw kbZipError('kb_zip_compression_unsupported', `${entryName}:${method}`);
     }

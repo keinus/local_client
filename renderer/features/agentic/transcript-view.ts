@@ -24,15 +24,14 @@ function createAgenticTranscriptView(dependencies: any = {}) {
   } = dependencies;
   const {
     agenticConversationRuns,
+    agenticActivityGroups,
+    agenticAssistantMessageKey,
     agenticErrorGroupKey,
     agenticErrorGroups,
     agenticErrorStatus,
     agenticInlineSummary,
-    agenticIsStepActivitySegment,
     agenticLatestReasoningSegment,
-    agenticModelStepSummary,
     agenticRunIdValue,
-    agenticRunImageArtifacts,
     agenticRunMessages,
     agenticRunThinkingText,
     agenticRunTranscriptSegments,
@@ -41,10 +40,6 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     agenticSegmentKind,
     agenticSegmentSummary,
     agenticSegmentTitle,
-    agenticStepActivitySummary,
-    agenticStepActivityTone,
-    agenticToolInputSummary,
-    agenticToolResultSummary,
     isAgenticRunLive,
     shouldRenderAgenticManualMessages
   } = transcript;
@@ -76,6 +71,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
 
   let agenticLazyCodeByKey = new Map();
   const renderedMarkdownContent = new WeakMap();
+  const renderedArtifacts = new WeakMap();
   const renderedStepMarkup = new WeakMap();
   const stepRenderCache = new Map();
   let reusableSteps = null;
@@ -86,7 +82,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
 
   function detailsKey(details) {
     const segment = details.closest('.agentic-transcript-segment');
-    return [segment?.dataset.agenticSegmentId, segment?.dataset.agenticStepActivity,
+    return [segment?.dataset.agenticSegmentId, segment?.dataset.agenticActivityGroup,
       segment?.dataset.agenticErrorGroup, segment?.dataset.agenticContextRecoveryGroup, details.className].join('|');
   }
 
@@ -139,7 +135,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
 
   function registerAgenticLazyCode(key, value) {
     if (!key || !agenticLazyCodeValueHasContent(value)) return false;
-    agenticLazyCodeByKey.set(String(key), { value, text: '' });
+    if (agenticLazyCodeByKey.get(key)?.value !== value) agenticLazyCodeByKey.set(key, { value, text: '' });
     return true;
   }
 
@@ -152,11 +148,8 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     return row.text;
   }
 
-  function renderAgenticLazyCodeBlock(value, key, options: any = {}) {
+  function renderAgenticLazyCodeBlock(value, key) {
     if (!registerAgenticLazyCode(key, value)) return '';
-    if (options.renderNow === true) {
-      return `<pre class="agentic-segment-code">${esc(agenticLazyCodeText(key))}</pre>`;
-    }
     return `<div class="agentic-segment-code-slot" data-agentic-lazy-code-host="${escAttr(key)}"></div>`;
   }
 
@@ -164,9 +157,14 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     if (!root) return;
     root.querySelectorAll?.('[data-agentic-lazy-code-host]')?.forEach((host) => {
       const key = String(host.getAttribute('data-agentic-lazy-code-host') || '').trim();
-      if (!key || host.querySelector?.('.agentic-segment-code')) return;
+      if (!key) return;
       const text = agenticLazyCodeText(key);
-      host.innerHTML = text ? `<pre class="agentic-segment-code">${esc(text)}</pre>` : '';
+      const code = host.querySelector?.('.agentic-segment-code');
+      if (code) {
+        if (code.textContent !== text) code.textContent = text;
+      } else if (text) {
+        host.innerHTML = `<pre class="agentic-segment-code">${esc(text)}</pre>`;
+      }
     });
   }
 
@@ -226,47 +224,44 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     `;
   }
 
-  function renderAgenticStepActivityItem(segment, run, isActive, options: any = {}) {
+  function renderAgenticStepActivityItem(segment, run, status) {
     const kind = agenticSegmentKind(segment);
     const runId = agenticRunIdValue(run);
     const tool = String(segment?.tool || '').trim();
     const output = segment?.output && typeof segment.output === 'object' ? segment.output : {};
     const streamName = String(output.stream || '').trim();
-    const consoleStream = kind === 'tool_stream' && ['stdout', 'stderr', 'stdin'].includes(streamName) && ['terminal', 'process', 'execute_code'].includes(tool);
-    const liveSegment = isActive && options.liveActivityId === segment?.id;
-    const title = agenticSegmentTitle(segment);
+    const consoleStream = kind === 'tool_stream' && ['terminal', 'process', 'execute_code'].includes(tool);
+    const liveSegment = status === 'running' && ['command', 'tool_stream'].includes(kind);
+    const title = kind === 'error' ? '오류 상세' : agenticSegmentTitle(segment);
     const summary = agenticSegmentSummary(segment);
     const inputValue = kind === 'command' ? segment?.input : null;
     const outputValue = kind === 'model_status' || kind === 'tool_result'
       ? segment?.output
       : kind === 'tool_stream'
-        ? String(output.text || segment?.text || '')
-        : null;
+        ? String(segment?.text || '')
+        : kind === 'error' ? segment.text : null;
     const todoRows = kind === 'tool_result' ? renderTodoRows(segment?.output) : '';
     const streamTone = streamName === 'stderr' ? 'warning' : '';
-    const statusTone = kind === 'tool_result'
-      ? (segment?.status === 'failed' ? 'danger' : 'good')
+    const statusTone = kind === 'tool_result' || kind === 'error' || kind === 'command'
+      ? (status === 'failed' ? 'danger' : status === 'completed' ? 'good' : 'warning')
       : kind === 'tool_stream'
         ? streamTone
-        : kind === 'command' && liveSegment
-          ? 'warning'
-          : '';
+        : '';
     const pillText = kind === 'model_status'
       ? 'llm'
       : kind === 'command'
-        ? (liveSegment ? 'running' : (tool || 'tool'))
+        ? (agenticActivityStatusLabels[status] || tool || 'tool')
         : kind === 'tool_stream'
           ? (liveSegment ? 'streaming' : (streamName || 'stream'))
-          : String(segment?.status || 'completed');
+          : (agenticActivityStatusLabels[segment.status] || '완료');
     const attrs = `data-agentic-segment-id="${escAttr(segment?.id)}" data-agentic-segment-kind="${escAttr(kind)}"${liveSegment ? ' data-agentic-segment-live="true"' : ''} data-agentic-segment-run-id="${escAttr(runId)}"`;
     const classes = [
       'agentic-step-activity-item',
       `agentic-step-activity-${kind.replace(/_/g, '-')}`,
       consoleStream ? 'agentic-segment-console' : ''
     ].filter(Boolean).join(' ');
-    const renderDetailsNow = options.groupOpen === true;
-    const inputHtml = renderAgenticLazyCodeBlock(inputValue, agenticLazyCodeKey(runId, segment?.id, 'input'), { renderNow: renderDetailsNow });
-    const outputHtml = renderAgenticLazyCodeBlock(outputValue, agenticLazyCodeKey(runId, segment?.id, 'output'), { renderNow: renderDetailsNow });
+    const inputHtml = renderAgenticLazyCodeBlock(inputValue, agenticLazyCodeKey(runId, segment?.id, 'input'));
+    const outputHtml = renderAgenticLazyCodeBlock(outputValue, agenticLazyCodeKey(runId, segment?.id, 'output'));
     return `
       <article class="${escAttr(classes)}" ${attrs}>
         <div class="agentic-step-activity-item-head">
@@ -283,34 +278,30 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     `;
   }
 
-  function renderAgenticStepActivityGroup(segments, run, isActive, options: any = {}) {
-    const rows = Array.isArray(segments) ? segments : [];
-    if (!rows.length) return '';
-    const visibleRows = recentAgenticGroupRows(rows);
-    const step = Number(rows[0]?.step || 0) || 0;
-    const title = `Step ${step || ''} activity`;
-    const summary = agenticStepActivitySummary(rows);
-    const liveActivity = rows.some((segment) => String(segment?.id || '') === String(options.liveActivityId || ''));
-    const tone = agenticStepActivityTone(rows, liveActivity);
-    const attrs = `data-agentic-step-activity="${escAttr(step || '0')}"${liveActivity ? ' data-agentic-segment-live="true"' : ''}`;
+  const agenticActivityStatusLabels = {
+    running: '실행 중', waiting_approval: '승인 대기', completed: '완료', failed: '실패', interrupted: '중단', declined: '거절'
+  };
+
+  function renderAgenticActivityGroup(group, run, status, runLive) {
+    const calls = group.calls;
+    const failed = calls.filter((entry) => entry.status === 'failed').length;
+    const tone = status === 'completed' ? 'good' : 'warning';
     return `
-      <section class="agentic-transcript-segment agentic-step-activity-group" ${attrs}>
+      <section class="agentic-transcript-segment agentic-step-activity-group" data-agentic-activity-group="${escAttr(group.id)}"${status === 'running' ? ' data-agentic-segment-live="true"' : ''}>
         <details class="agentic-segment-details agentic-step-activity-details">
           <summary class="agentic-segment-summary">
             <span class="agentic-segment-summary-row">
-              <span class="agentic-segment-summary-copy">
-                <span class="agentic-segment-title">${esc(title)}</span>
-                ${summary ? `<span class="agentic-segment-subtitle">${esc(summary)}</span>` : ''}
-              </span>
-              <span class="pill ${escAttr(tone)}">${esc(`${rows.length} event${rows.length === 1 ? '' : 's'}`)}</span>
+              <span class="agentic-segment-title">${calls.length ? `활동 ${esc(calls.length)}개` : '응답 분석'}</span>
+              <span class="pill ${escAttr(tone)}">${esc(agenticActivityStatusLabels[status])}</span>
+              ${calls.length ? `<span class="pill ${failed ? 'danger' : 'subtle'}">실패 ${esc(failed)}건</span>` : ''}
             </span>
           </summary>
           <div class="agentic-step-activity-list">
-            ${renderAgenticGroupOmission(rows.length, visibleRows.length, 'activity')}
-            ${visibleRows.map((segment) => renderAgenticStepActivityItem(segment, run, isActive, {
-              ...options,
-              groupOpen: false
-            })).join('')}
+            ${group.entries.map((entry) => {
+              const rows = entry.segments.filter((segment) => segment.kind !== 'approval');
+              const callStatus = !runLive && ['running', 'waiting_approval'].includes(entry.status) ? 'interrupted' : entry.status;
+              return rows.map((segment) => renderAgenticStepActivityItem(segment, run, callStatus)).join('');
+            }).join('')}
           </div>
         </details>
       </section>
@@ -390,7 +381,6 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     const tone = latestPhase === 'failed' ? 'danger' : latestPhase === 'started' ? 'warning' : 'good';
     const phaseLabel = latestPhase === 'failed' ? '실패' : latestPhase === 'started' ? '진행 중' : '완료';
     const title = step > 0 ? `Step ${step} 컨텍스트 복구` : '컨텍스트 복구';
-    const summary = agenticInlineSummary(latest?.text || '', 180);
     return `
       <article
         class="agentic-transcript-segment agentic-segment-recovery agentic-step-activity-group agentic-context-recovery-group"
@@ -402,10 +392,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
         <details class="agentic-segment-details agentic-step-activity-details">
           <summary class="agentic-segment-summary">
             <span class="agentic-segment-summary-row">
-              <span class="agentic-segment-summary-copy">
-                <span class="agentic-segment-title">${esc(title)}</span>
-                ${summary ? `<span class="agentic-segment-subtitle">${esc(summary)}</span>` : ''}
-              </span>
+              <span class="agentic-segment-title">${esc(title)}</span>
               <span class="pill ${escAttr(tone)}">${esc(`${rows.length}회 · ${phaseLabel}`)}</span>
             </span>
           </summary>
@@ -442,22 +429,12 @@ function createAgenticTranscriptView(dependencies: any = {}) {
   function renderAgenticTranscriptSegment(segment, run, isActive, options: any = {}) {
     const kind = agenticSegmentKind(segment) || 'assistant_text';
     const runId = agenticRunIdValue(run);
-    const step = Number(segment?.step || 0) || 0;
-    const tool = String(segment?.tool || '').trim();
-    const output = segment.output && typeof segment.output === 'object' ? segment.output : {};
-    const streamName = String(output.stream || '').trim();
-    const consoleStream = kind === 'tool_stream' && ['stdout', 'stderr', 'stdin'].includes(streamName) && ['terminal', 'process', 'execute_code'].includes(tool);
-    const liveSegment = options.liveOutput === true ||
-      options.liveThinking === true ||
+    const liveSegment = options.liveOutput === true || options.liveThinking === true ||
       (isActive && ['running', 'streaming'].includes(String(segment?.status || '').trim()));
     const title = agenticSegmentTitle(segment);
     const attrs = `data-agentic-segment-id="${escAttr(segment.id)}" data-agentic-segment-kind="${escAttr(segment.kind)}"${liveSegment ? ' data-agentic-segment-live="true"' : ''}`;
-    if (kind === 'step_header') {
-      return `
-        <div class="agentic-transcript-segment agentic-segment-step-header" ${attrs}>
-          <span title="${escAttr(segment.text || title)}">${esc(segment.text || title)}</span>
-        </div>
-      `;
+    if (kind === 'image_artifact') {
+      return `<div class="agentic-transcript-segment agentic-artifact-host markdown-viewer" ${attrs} data-agentic-artifacts-run-id="${escAttr(runId)}" data-agentic-artifact-workspace-id="${escAttr(agenticRunWorkspaceId(run) || state.agenticWorkspaceId || '')}"></div>`;
     }
     if (kind === 'reasoning') {
       const streaming = options.liveThinking === true;
@@ -471,105 +448,11 @@ function createAgenticTranscriptView(dependencies: any = {}) {
             </summary>
             <div class="message-think-body">
               <div class="message-think-toolbar">
-                <span class="message-think-note">step-scoped reasoning</span>
+                <span class="message-think-note">이 응답의 추론 내용</span>
               </div>
-              <div class="message-think-markdown markdown-viewer" data-agentic-live-thinking="${streaming ? 'true' : 'false'}" data-agentic-segment-markdown="reasoning" data-agentic-live-thinking-run-id="${escAttr(runId)}" data-agentic-segment-run-id="${escAttr(runId)}" data-agentic-segment-id="${escAttr(segment.id)}">${esc(segment.text || '')}</div>
+              <div class="message-think-markdown markdown-viewer" data-agentic-live-thinking="${streaming ? 'true' : 'false'}" data-agentic-segment-markdown="reasoning" data-agentic-live-thinking-run-id="${escAttr(runId)}" data-agentic-segment-run-id="${escAttr(runId)}" data-agentic-segment-id="${escAttr(segment.id)}" data-agentic-reasoning-key="${escAttr(segment.streamKey || '')}">${esc(segment.text || '')}</div>
             </div>
           </details>
-        </article>
-      `;
-    }
-    if (kind === 'command') {
-      const summary = agenticToolInputSummary(segment.tool, segment.input);
-      const inputHtml = renderAgenticLazyCodeBlock(segment.input, agenticLazyCodeKey(runId, segment.id, 'input'));
-      return `
-        <article class="agentic-transcript-segment agentic-segment-command" ${attrs}>
-          <details class="agentic-segment-details">
-            <summary class="agentic-segment-summary">
-              <span class="agentic-segment-summary-row">
-                <span class="agentic-segment-summary-copy">
-                  <span class="agentic-segment-title">${esc(title)}</span>
-                  ${summary ? `<span class="agentic-segment-subtitle">${esc(summary)}</span>` : ''}
-                </span>
-                <span class="pill ${isActive ? 'warning' : ''}">${esc(isActive && segment.status === 'running' ? 'running' : (segment.tool || 'tool'))}</span>
-              </span>
-            </summary>
-            ${inputHtml}
-          </details>
-        </article>
-      `;
-    }
-    if (kind === 'model_status') {
-      const summary = segment.text || agenticModelStepSummary(segment.output);
-      const outputHtml = renderAgenticLazyCodeBlock(segment.output, agenticLazyCodeKey(runId, segment.id, 'output'));
-      return `
-        <article class="agentic-transcript-segment agentic-segment-model" ${attrs}>
-          <details class="agentic-segment-details">
-            <summary class="agentic-segment-summary">
-              <span class="agentic-segment-summary-row">
-                <span class="agentic-segment-summary-copy">
-                  <span class="agentic-segment-title">${esc(title)}</span>
-                  ${summary ? `<span class="agentic-segment-subtitle">${esc(summary)}</span>` : ''}
-                </span>
-                <span class="pill">llm</span>
-              </span>
-            </summary>
-            ${outputHtml}
-          </details>
-        </article>
-      `;
-    }
-    if (kind === 'tool_result') {
-      const summary = agenticToolResultSummary(segment.tool, segment.output);
-      const todoRows = renderTodoRows(segment.output);
-      const outputHtml = renderAgenticLazyCodeBlock(segment.output, agenticLazyCodeKey(runId, segment.id, 'output'));
-      return `
-        <article class="agentic-transcript-segment agentic-segment-result" ${attrs}>
-          <details class="agentic-segment-details">
-            <summary class="agentic-segment-summary">
-              <span class="agentic-segment-summary-row">
-                <span class="agentic-segment-summary-copy">
-                  <span class="agentic-segment-title">${esc(title)}</span>
-                  ${summary ? `<span class="agentic-segment-subtitle">${esc(summary)}</span>` : ''}
-                </span>
-                <span class="pill ${segment.status === 'failed' ? 'danger' : 'good'}">${esc(segment.status || 'completed')}</span>
-              </span>
-            </summary>
-            ${todoRows}
-            ${outputHtml}
-          </details>
-        </article>
-      `;
-    }
-    if (kind === 'tool_stream') {
-      const streamTone = streamName === 'stderr' ? 'warning' : '';
-      const outputValue = String(output.text || segment.text || '');
-      const outputHtml = renderAgenticLazyCodeBlock(outputValue, agenticLazyCodeKey(runId, segment.id, 'output'));
-      return `
-        <article class="agentic-transcript-segment agentic-segment-result ${consoleStream ? 'agentic-segment-console' : ''}" ${attrs}>
-          <details class="agentic-segment-details">
-            <summary class="agentic-segment-summary">
-              <span class="agentic-segment-summary-row">
-                <span class="agentic-segment-summary-copy">
-                  <span class="agentic-segment-title">${esc(title)}</span>
-                  ${streamName ? `<span class="agentic-segment-subtitle">${esc(streamName)}</span>` : ''}
-                </span>
-                <span class="pill ${streamTone}">${esc(isActive ? 'streaming' : (streamName || 'stream'))}</span>
-              </span>
-            </summary>
-            ${outputHtml}
-          </details>
-        </article>
-      `;
-    }
-    if (kind === 'approval') {
-      return `
-        <article class="agentic-transcript-segment agentic-segment-approval" ${attrs}>
-          <div class="agentic-segment-head">
-            <span class="agentic-segment-title">${esc(title)}</span>
-            <span class="pill warning">waiting</span>
-          </div>
-          <p>Approval is required before this command can continue.</p>
         </article>
       `;
     }
@@ -591,38 +474,49 @@ function createAgenticTranscriptView(dependencies: any = {}) {
         </article>
       `;
     }
-    return `<article class="agentic-transcript-segment agentic-segment-text" ${attrs}><span class="agentic-narrative-label">Agent</span><div class="agentic-live-output markdown-viewer" data-agentic-segment-markdown="assistant" data-agentic-segment-run-id="${escAttr(runId)}" data-agentic-segment-id="${escAttr(segment.id)}" ${options.liveOutput ? 'data-agentic-live-output="true"' : ''}>${esc(normalizeAgenticAssistantDisplayText(segment.text || '', { preserveTrailingInlineSpace: options.liveOutput === true }))}</div></article>`;
+    return `<article class="agentic-transcript-segment agentic-segment-text" ${attrs}><span class="agentic-narrative-label">Agent</span><div class="agentic-live-output markdown-viewer" data-agentic-segment-markdown="assistant" data-agentic-segment-run-id="${escAttr(runId)}" data-agentic-segment-id="${escAttr(segment.id)}" data-agentic-message-key="${escAttr(segment.streamKey || '')}" ${options.liveOutput ? 'data-agentic-live-output="true"' : ''}>${esc(normalizeAgenticAssistantDisplayText(segment.text || '', { preserveTrailingInlineSpace: options.liveOutput === true }))}</div></article>`;
   }
 
   function renderAgenticTranscriptSegmentsFromRows(segments, run, isActive) {
-    const lastSegment = [...segments].reverse().find((segment) => String(segment.kind || '').trim()) || null;
-    const liveReasoning = String(lastSegment?.kind || '') === 'reasoning' ? lastSegment : null;
-    const liveOutput = String(lastSegment?.kind || '') === 'assistant_text' ? lastSegment : null;
-    const liveActivity = agenticIsStepActivitySegment(lastSegment) ? lastSegment : null;
-    const rows = Array.isArray(segments) ? segments : [];
-    const errorGroups = agenticErrorGroups(rows);
+    const lastSegment = segments.at(-1);
+    const liveReasoning = segments.find((segment) => segment.kind === 'reasoning' && segment.streaming);
+    const liveOutput = !liveReasoning && String(lastSegment?.kind || '') === 'assistant_text' ? lastSegment : null;
+    const errorGroups = agenticErrorGroups(segments);
     const renderedErrorGroups = new Set();
     const contextRecoveryRowsByStep = new Map();
-    const activityRowsByStep = new Map();
-    rows.forEach((segment) => {
+    const activityGroups = agenticActivityGroups(segments);
+    const runLive = isAgenticRunLive(run);
+    segments.forEach((segment) => {
       if (agenticSegmentKind(segment) === 'context_compression') {
         const step = Number(segment?.step || 0) || 0;
         const recoveryRows = contextRecoveryRowsByStep.get(step) || [];
         recoveryRows.push(segment);
         contextRecoveryRowsByStep.set(step, recoveryRows);
       }
-      if (!agenticIsStepActivitySegment(segment)) return;
-      const step = Number(segment?.step || 0) || 0;
-      const activityRows = activityRowsByStep.get(step) || [];
-      activityRows.push(segment);
-      activityRowsByStep.set(step, activityRows);
     });
     const renderedContextRecoverySteps = new Set();
-    const renderedActivitySteps = new Set();
+    const renderedActivityGroups = new Set();
     const renderedRows = [];
-    for (let index = 0; index < rows.length; index += 1) {
-      const segment = rows[index];
+    for (const segment of segments) {
       const step = Number(segment?.step || 0) || 0;
+      const group = activityGroups.get(segment);
+      if (group) {
+        if (renderedActivityGroups.has(group)) continue;
+        renderedActivityGroups.add(group);
+        const statuses = group.calls.map((entry) => entry.status);
+        const status = runLive && statuses.includes('waiting_approval') ? 'waiting_approval'
+          : statuses.includes('running') || statuses.includes('waiting_approval') ? (runLive ? 'running' : 'interrupted')
+          : statuses.includes('interrupted') ? 'interrupted'
+          : statuses.includes('declined') ? 'declined' : 'completed';
+        renderedRows.push({
+          step,
+          activityId: group.id,
+          status,
+          segments: group.entries.flatMap((entry) => entry.segments),
+          render: () => renderAgenticActivityGroup(group, run, status, runLive)
+        });
+        continue;
+      }
       if (agenticSegmentKind(segment) === 'error') {
         const key = agenticErrorGroupKey(segment);
         if (!renderedErrorGroups.has(key)) {
@@ -646,19 +540,6 @@ function createAgenticTranscriptView(dependencies: any = {}) {
         }
         continue;
       }
-      if (agenticIsStepActivitySegment(segment)) {
-        if (!renderedActivitySteps.has(step)) {
-          renderedActivitySteps.add(step);
-          renderedRows.push({
-            step,
-            segments: activityRowsByStep.get(step) || [segment],
-            render: () => renderAgenticStepActivityGroup(activityRowsByStep.get(step) || [segment], run, isActive, {
-              liveActivityId: isActive ? liveActivity?.id : ''
-            })
-          });
-        }
-        continue;
-      }
       renderedRows.push({
         step,
         segments: [segment],
@@ -671,45 +552,44 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     const stepGroups = [];
     renderedRows.forEach((row) => {
       const previousGroup = stepGroups[stepGroups.length - 1];
-      if (previousGroup && previousGroup.step === row.step) {
+      if (!row.activityId && previousGroup && !previousGroup.activityId && previousGroup.step === row.step) {
         previousGroup.rows.push(row);
         return;
       }
-      stepGroups.push({ step: row.step, rows: [row] });
+      stepGroups.push({ step: row.step, activityId: row.activityId, rows: [row] });
     });
     const runId = agenticRunIdValue(run);
     const previousGroups = stepRenderCache.get(runId) || [];
     const nextGroups = [];
     const html = stepGroups.map((group, index) => {
+      const key = group.activityId ? `activity:${group.activityId}` : String(group.step || 0);
       const segments = group.rows.flatMap((row) => row.segments);
-      const liveId = isActive ? [liveOutput?.id, liveReasoning?.id, liveActivity?.id]
+      const status = group.activityId ? group.rows[0].status : '';
+      const liveId = isActive ? [liveOutput?.id, liveReasoning?.id]
         .find((id) => id && segments.some((segment) => segment.id === id)) || '' : '';
       const previous = previousGroups[index];
       const unchanged = previous && previous.active === isActive && previous.liveId === liveId &&
+        previous.key === key && previous.status === status &&
         previous.segments.length === segments.length && segments.every((segment, i) => {
           const old = previous.segments[i];
           const keys = Object.keys(segment);
           return keys.length === Object.keys(old).length && keys.every((key) => segment[key] === old[key]);
         });
       const markup = unchanged ? previous.markup : `
-      <div class="agentic-transcript-step" data-agentic-transcript-step="${escAttr(group.step || '0')}">
+      <div class="agentic-transcript-step" data-agentic-transcript-step="${escAttr(group.step || '0')}"${group.activityId ? ` data-agentic-transcript-key="${escAttr(key)}"` : ''}>
         ${group.rows.map((row) => row.render()).join('')}
       </div>
     `;
-      nextGroups.push({ segments, active: isActive, liveId, markup });
-      const existing = reusableSteps?.get(String(group.step || '0'))?.shift();
+      nextGroups.push({ segments, active: isActive, liveId, key, status, markup });
+      const existing = reusableSteps?.get(key)?.shift();
       // Avoid parsing the HTML of settled history merely to discover it is unchanged.
       if (existing && unchanged && renderedStepMarkup.has(existing)) {
-        return `<div data-agentic-transcript-step="${escAttr(group.step || '0')}" data-agentic-reuse-step></div>`;
+        return `<div data-agentic-transcript-step="${escAttr(group.step || '0')}" data-agentic-transcript-key="${escAttr(key)}" data-agentic-reuse-step></div>`;
       }
       return markup;
     }).join('');
     stepRenderCache.set(runId, nextGroups);
     return html;
-  }
-
-  function renderAgenticTranscriptSegments(run, isActive) {
-    return renderAgenticTranscriptSegmentsFromRows(agenticRunTranscriptSegments(run, { active: isActive }), run, isActive);
   }
 
   function unmountAgenticLiveThinkingMarkdownHosts(root) {
@@ -766,18 +646,20 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     });
     const runs = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
     const segmentCacheByRunId = new Map();
-    includingRoot(root, '[data-agentic-live-thinking], [data-agentic-segment-markdown]').forEach((host) => {
-      if (host.closest('[data-agentic-preserved-render="true"]')) return;
-      const runId = String(host.dataset.agenticSegmentRunId || host.dataset.agenticLiveThinkingRunId || '').trim();
+    const resolveSegment = (runId, segmentId) => {
       const run = runs.find((row) => agenticRunIdValue(row) === runId) || activeAgenticRun();
       const resolvedRunId = agenticRunIdValue(run, runId || 'active');
       if (!segmentCacheByRunId.has(resolvedRunId)) {
         segmentCacheByRunId.set(resolvedRunId, new Map(agenticRunTranscriptSegments(run, { active: isAgenticRunLive(run) })
           .map((segment) => [String(segment.id || ''), segment])));
       }
-      const segments = segmentCacheByRunId.get(resolvedRunId);
+      return { run, segment: segmentCacheByRunId.get(resolvedRunId).get(segmentId) };
+    };
+    includingRoot(root, '[data-agentic-live-thinking], [data-agentic-segment-markdown]').forEach((host) => {
+      if (host.closest('[data-agentic-preserved-render="true"]')) return;
+      const runId = String(host.dataset.agenticSegmentRunId || host.dataset.agenticLiveThinkingRunId || '').trim();
       const segmentId = String(host.dataset.agenticSegmentId || '').trim();
-      const segment = segmentId ? segments.get(segmentId) : null;
+      const { run, segment } = resolveSegment(runId, segmentId);
       const fallback = host.dataset.agenticLiveThinking != null ? agenticRunThinkingText(run) : String(host.textContent || '');
       const content = segment ? String(segment.text || '') : fallback;
       const displayContent = String(host.dataset.agenticSegmentMarkdown || '') === 'assistant'
@@ -799,36 +681,36 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     });
     if (typeof markdownViewer()?.renderArtifacts === 'function') {
       includingRoot(root, '[data-agentic-artifacts-run-id]').forEach((host) => {
-        const runId = String(host.dataset.agenticArtifactsRunId || '').trim();
-        const run = runs.find((row) => agenticRunIdValue(row) === runId) || activeAgenticRun();
-        const workspaceId = agenticRunWorkspaceId(run) || String(state.agenticWorkspaceId || '').trim();
+        const runId = host.dataset.agenticArtifactsRunId;
+        const workspaceId = host.dataset.agenticArtifactWorkspaceId;
+        const { segment } = resolveSegment(runId, host.dataset.agenticSegmentId);
+        if (!segment?.artifact) return;
+        const artifact = segment.artifact;
+        const previous = renderedArtifacts.get(host);
+        const keys = Object.keys(artifact);
+        if (previous && keys.length === Object.keys(previous).length && keys.every((key) => artifact[key] === previous[key])) return;
+        renderedArtifacts.set(host, artifact);
         markdownViewer().renderArtifacts(host, {
-          artifacts: agenticRunImageArtifacts(run),
-          resourceContext: {
-            type: 'agentic-workspace',
-            workspaceId,
-            runId: agenticRunIdValue(run, runId)
-          }
+          artifacts: [artifact],
+          resourceContext: { type: 'agentic-workspace', workspaceId, runId }
         });
       });
     }
   }
 
-  function findAgenticLiveThinkingHost(box, run) {
+  function findAgenticLiveThinkingHost(box, run, event) {
     if (!box) return null;
-    const events = transcript.agenticRunEventList(run);
-    const lastEvent = events[events.length - 1];
-    if (lastEvent?.type === 'reasoning_delta' || lastEvent?.reasoning) {
-      const step = Number(lastEvent.step || 0) || 0;
-      const id = `${agenticRunIdValue(run)}:${step}:reasoning:${step || events.length - 1}`;
-      const host = [...box.querySelectorAll('[data-agentic-live-thinking="true"]')]
-        .find((node) => node.dataset.agenticSegmentId === id);
-      if (host) return host;
+    const hosts = [...box.querySelectorAll('[data-agentic-segment-markdown="reasoning"]')];
+    if (event) {
+      const key = agenticAssistantMessageKey(event) || 'run';
+      return hosts.find((host) => host.dataset.agenticSegmentRunId === agenticRunIdValue(run) &&
+        host.dataset.agenticReasoningKey === key && host.dataset.agenticLiveThinking === 'true') || null;
     }
     const latest = agenticLatestReasoningSegment(run);
-    if (!latest) return box.querySelector('[data-agentic-live-thinking="true"]');
-    return [...box.querySelectorAll('[data-agentic-segment-markdown="reasoning"]')]
-      .find((host) => String(host.dataset.agenticSegmentId || '') === String(latest.id || '') && String(host.dataset.agenticLiveThinking || '') === 'true') || null;
+    if (!latest) return null;
+    return hosts
+      .find((host) => host.dataset.agenticSegmentId === latest.id &&
+        host.dataset.agenticReasoningKey === latest.streamKey && host.dataset.agenticLiveThinking === 'true') || null;
   }
 
   function renderAgenticConversationRun(run, activeRunId) {
@@ -838,12 +720,11 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     const time = run?.startedAt || run?.createdAt;
     const isActive = runId === activeRunId && (isAgenticRunLive(run) || status === 'waiting_approval');
     const segments = agenticRunTranscriptSegments(run, { active: isActive });
-    const artifacts = agenticRunImageArtifacts(run);
     const approvalHtml = runId === activeRunId ? renderOutputApprovalPanel(run, state.agenticApprovals) : '';
     const outcomeHtml = runId === activeRunId && typeof renderOutcome === 'function'
       ? renderOutcome(run)
       : '';
-    const renderAssistant = isActive || segments.length > 0 || artifacts.length > 0 || Boolean(approvalHtml) || Boolean(outcomeHtml);
+    const renderAssistant = isActive || segments.length > 0 || Boolean(approvalHtml) || Boolean(outcomeHtml);
     return `
       ${prompt ? `
         <article class="message user" data-agentic-run-message-id="${escAttr(runId)}" data-agentic-run-message-role="user">
@@ -862,7 +743,6 @@ function createAgenticTranscriptView(dependencies: any = {}) {
           <div class="agentic-transcript" data-agentic-transcript-run-id="${escAttr(runId)}">
             ${renderAgenticTranscriptSegmentsFromRows(segments, run, isActive)}
           </div>
-          ${artifacts.length ? `<div class="agentic-artifact-host markdown-viewer" data-agentic-artifacts-run-id="${escAttr(runId)}"></div>` : ''}
           ${approvalHtml}
         </div>
       </article>` : ''}
@@ -875,12 +755,6 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     if (!box || !id) return [];
     return [...box.querySelectorAll('[data-agentic-run-message-id]')]
       .filter((node) => String(node.dataset.agenticRunMessageId || '') === id);
-  }
-
-  function agenticTranscriptStepHost(transcriptHost, step) {
-    const key = String(Number(step || 0) || 0);
-    return [...(transcriptHost?.querySelectorAll?.('[data-agentic-transcript-step]') || [])]
-      .find((node) => String(node.dataset.agenticTranscriptStep || '0') === key) || null;
   }
 
   function guardAgenticReplacementHeight(currentNode, nextNode, frameCount = 3, options: any = {}) {
@@ -914,9 +788,14 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     nextSegments.forEach((nextSegment) => {
       const segmentId = String(nextSegment.dataset.agenticSegmentId || '').trim();
       const segmentKind = String(nextSegment.dataset.agenticSegmentKind || '').trim();
-      if (!segmentId || !['assistant_text', 'reasoning'].includes(segmentKind)) return;
       const currentSegment = currentById.get(segmentId);
       if (!currentSegment || currentSegment.dataset.agenticSegmentKind !== segmentKind) return;
+      if (segmentKind === 'image_artifact') {
+        if (currentSegment.dataset.agenticArtifactWorkspaceId !== nextSegment.dataset.agenticArtifactWorkspaceId) return;
+        nextSegment.replaceWith(currentSegment);
+        return;
+      }
+      if (!['assistant_text', 'reasoning'].includes(segmentKind)) return;
       const hostSelector = segmentKind === 'reasoning'
         ? '[data-agentic-segment-markdown="reasoning"]'
         : '[data-agentic-segment-markdown="assistant"]';
@@ -940,6 +819,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
 
       if (segmentKind === 'reasoning') {
         const liveThinking = nextHost.dataset.agenticLiveThinking === 'true';
+        currentHost.dataset.agenticReasoningKey = nextHost.dataset.agenticReasoningKey || '';
         currentHost.dataset.agenticLiveThinking = liveThinking ? 'true' : 'false';
         const currentState = currentSegment.querySelector('.message-think-state');
         const nextState = nextSegment.querySelector('.message-think-state');
@@ -972,19 +852,12 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     const isActive = isAgenticRunLive(run);
     if (!runId || !isActive) return null;
     const segments = agenticRunTranscriptSegments(run, { active: true });
-    const segment = [...segments].reverse().find((row) => agenticSegmentKind(row) === kind);
-    if (!segment) return null;
+    const segment = kind === 'reasoning' ? segments.find((row) => row.kind === 'reasoning') : segments.at(-1);
+    if (agenticSegmentKind(segment) !== kind) return null;
     const transcriptHost = [...box.querySelectorAll('[data-agentic-transcript-run-id]')]
       .find((node) => String(node.getAttribute('data-agentic-transcript-run-id') || '') === runId) || null;
     if (!transcriptHost) return null;
     const step = Number(segment?.step || 0) || 0;
-    let stepHost = agenticTranscriptStepHost(transcriptHost, step);
-    if (!stepHost) {
-      stepHost = document.createElement('div');
-      stepHost.className = 'agentic-transcript-step';
-      stepHost.setAttribute('data-agentic-transcript-step', String(step));
-      transcriptHost.appendChild(stepHost);
-    }
     const template = document.createElement('template');
     template.innerHTML = renderAgenticTranscriptSegment(segment, run, true, {
       liveOutput: kind === 'assistant_text',
@@ -992,21 +865,30 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     }).trim();
     const nextNode = template.content.firstElementChild;
     if (!nextNode) return null;
-    const currentNode = [...stepHost.querySelectorAll(':scope > [data-agentic-segment-id]')]
-      .find((node) => String(node.getAttribute('data-agentic-segment-id') || '') === String(segment.id || '')) || null;
+    const currentNode = [...transcriptHost.querySelectorAll('.agentic-transcript-step > [data-agentic-segment-id]')]
+      .find((node) => node.dataset.agenticSegmentId === segment.id) || null;
     if (currentNode) {
+      const currentDetails = currentNode.querySelector('.message-think-details');
+      const nextDetails = nextNode.querySelector('.message-think-details');
+      if (currentDetails && nextDetails) nextDetails.open = currentDetails.open;
       guardAgenticReplacementHeight(currentNode, nextNode, 3, { persistent: true });
       unmountAgenticLiveThinkingMarkdownHosts(currentNode);
       currentNode.replaceWith(nextNode);
     } else {
+      let stepHost = transcriptHost.lastElementChild;
+      if (stepHost?.getAttribute('data-agentic-transcript-step') !== String(step) || stepHost.hasAttribute('data-agentic-transcript-key')) {
+        stepHost = document.createElement('div');
+        stepHost.className = 'agentic-transcript-step';
+        stepHost.setAttribute('data-agentic-transcript-step', String(step));
+        transcriptHost.appendChild(stepHost);
+      }
       stepHost.appendChild(nextNode);
     }
-    renderedStepMarkup.delete(stepHost);
+    renderedStepMarkup.delete(nextNode.closest('[data-agentic-transcript-step]'));
     renderAgenticLiveThinkingMarkdownHosts(nextNode);
     const liveHost = kind === 'reasoning'
       ? nextNode.querySelector('[data-agentic-live-thinking="true"]')
       : nextNode.querySelector('[data-agentic-live-output="true"]');
-    syncAgenticLiveStepHeader(liveHost);
     return liveHost;
   }
 
@@ -1055,7 +937,8 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     if (currentNode) {
       currentNode.replaceWith(nextNode);
     } else {
-      let stepHost = agenticTranscriptStepHost(transcriptHost, numericStep);
+      let stepHost = transcriptHost.lastElementChild;
+      if (stepHost?.dataset.agenticTranscriptKey || stepHost?.dataset.agenticTranscriptStep !== String(numericStep)) stepHost = null;
       if (!stepHost) {
         stepHost = document.createElement('div');
         stepHost.className = 'agentic-transcript-step';
@@ -1102,7 +985,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     const template = document.createElement('template');
     reusableSteps = new Map();
     currentNodes.forEach((node) => node.querySelectorAll('[data-agentic-transcript-step]').forEach((step) => {
-      const key = step.dataset.agenticTranscriptStep;
+      const key = step.dataset.agenticTranscriptKey || step.dataset.agenticTranscriptStep;
       const rows = reusableSteps.get(key) || [];
       rows.push(step);
       reusableSteps.set(key, rows);
@@ -1124,16 +1007,19 @@ function createAgenticTranscriptView(dependencies: any = {}) {
       // a detached template triggers layout/ResizeObserver work even if reused.
       const existingSteps = new Map();
       Array.from(currentTranscript.children).forEach((step: any) => {
-        const key = step.dataset.agenticTranscriptStep;
+        const key = step.dataset.agenticTranscriptKey || step.dataset.agenticTranscriptStep;
         const rows = existingSteps.get(key) || [];
         rows.push(step);
         existingSteps.set(key, rows);
       });
       let cursor = currentTranscript.firstElementChild;
       Array.from(nextTranscript.children).forEach((nextStep: any) => {
-        const currentStep = existingSteps.get(nextStep.dataset.agenticTranscriptStep)?.shift();
-        if (currentStep && (nextStep.hasAttribute('data-agentic-reuse-step') || renderedStepMarkup.get(currentStep) === nextStep.outerHTML)) {
+        const key = nextStep.dataset.agenticTranscriptKey || nextStep.dataset.agenticTranscriptStep;
+        const currentStep = existingSteps.get(key)?.shift();
+        const reuseStep = nextStep.hasAttribute('data-agentic-reuse-step');
+        if (currentStep && (reuseStep || renderedStepMarkup.get(currentStep) === nextStep.outerHTML)) {
           if (currentStep !== cursor) currentTranscript.insertBefore(currentStep, cursor);
+          if (!reuseStep) currentStep.querySelectorAll('details[open]').forEach(hydrateAgenticLazyCodeHosts);
           cursor = currentStep.nextElementSibling;
           return;
         }
@@ -1221,12 +1107,29 @@ function createAgenticTranscriptView(dependencies: any = {}) {
   function renderAgenticLiveMessages(box, activeRun) {
     const activeRunId = agenticRunIdValue(activeRun, 'pending');
     const rows = agenticConversationRuns();
+    const openIds = new Map();
+    box.querySelectorAll('[data-agentic-transcript-run-id]').forEach((node) => {
+      const opened = node.querySelectorAll('[data-agentic-activity-group] > details[open], .agentic-segment-reasoning > details[open]');
+      if (opened.length) openIds.set(node.dataset.agenticTranscriptRunId, new Set(Array.from(opened, detailsKey)));
+    });
     resetAgenticLazyCodeRegistry();
     unmountAgenticLiveThinkingMarkdownHosts(box);
     box.innerHTML = rows.length
       ? rows.map((run) => renderAgenticConversationRun(run, activeRunId)).join('')
       : '<p class="empty-note">workspace를 선택하고 작업을 입력한 뒤 agent를 실행하세요.</p>';
     renderAgenticLiveThinkingMarkdownHosts(box);
+    if (openIds.size) {
+      box.querySelectorAll('[data-agentic-transcript-run-id]').forEach((node) => {
+        const keys = openIds.get(node.dataset.agenticTranscriptRunId);
+        if (!keys) return;
+        node.querySelectorAll('[data-agentic-activity-group] > details, .agentic-segment-reasoning > details').forEach((details) => {
+          if (!keys.has(detailsKey(details))) return;
+          details.open = true;
+          if (details.matches('.message-think-details')) renderAgenticLiveThinkingMarkdownHosts(details);
+          hydrateAgenticLazyCodeHosts(details);
+        });
+      });
+    }
   }
 
   function unmountAgenticMessages() {
@@ -1612,21 +1515,6 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     return true;
   }
 
-  function syncAgenticLiveStepHeader(host) {
-    const stepHost = host?.closest?.('[data-agentic-transcript-step]');
-    const header = stepHost?.querySelector('[data-agentic-segment-kind="step_header"] span');
-    if (!header || stepHost.querySelector('[data-agentic-segment-kind="command"]')) return;
-    const source = stepHost.querySelector('[data-agentic-segment-kind="assistant_text"] [data-agentic-live-output]') || host;
-    const textNode = source.firstChild;
-    const sample = (textNode?.nodeType === 3 ? textNode.data : String(source.textContent || '')).slice(0, 576);
-    const firstLine = sample.trim().split(/\r?\n/).find((line) => line.trim()) || '';
-    const summary = agenticInlineSummary(firstLine.replace(/^\s*(?:#{1,6}\s+|[-*]\s+)/, ''), 96);
-    if (!summary) return;
-    const text = `Step ${Number(stepHost.getAttribute('data-agentic-transcript-step') || 0) || ''} · ${summary}`;
-    if (header.textContent !== text) header.textContent = text;
-    header.title = text;
-  }
-
   function flushAgenticLiveDeltaPatches() {
     agenticLiveDeltaPatchFrame = 0;
     const patches = [...agenticLiveDeltaPatches.values()];
@@ -1644,7 +1532,6 @@ function createAgenticTranscriptView(dependencies: any = {}) {
         appendAgenticLiveAssistantText(host, patch.text);
         agenticLiveOutputAppendCount += 1;
       }
-      syncAgenticLiveStepHeader(host);
       patched = true;
     }
     if (patched) {
@@ -1714,17 +1601,24 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     const scrollEl = agenticOutputScrollElement(box);
     const shouldStickToBottom = Boolean(state.agenticPinnedToBottom);
     const previousScrollTop = Number(scrollEl?.scrollTop || state.agenticScrollTop || 0);
-    let output = box.querySelector('[data-agentic-live-output="true"]');
+    const selector = '[data-agentic-live-output="true"]';
+    const messageKey = agenticAssistantMessageKey(options.event);
+    let output = box.querySelector(selector);
     let renderedFromState = false;
     let mountedLiveSegment = false;
-    if (!output) {
+    if (output && (output.dataset.agenticSegmentRunId !== id || (messageKey && output.dataset.agenticMessageKey !== messageKey))) {
+      if (!renderAgenticRunMessagesFromState(id)) return false;
+      output = box.querySelector(selector);
+      renderedFromState = true;
+    }
+    if (!output && !renderedFromState && !agenticMessagesRenderFrame) {
       output = mountAgenticLatestLiveSegment(box, run, 'assistant_text');
       renderedFromState = Boolean(output);
       mountedLiveSegment = renderedFromState;
     }
-    if (!output) {
+    if (!output && !renderedFromState) {
       if (!renderAgenticRunMessagesFromState(id)) renderAgenticMessages();
-      output = box.querySelector('[data-agentic-live-output="true"]');
+      output = box.querySelector(selector);
       renderedFromState = true;
     }
     if (!output) {
@@ -1752,7 +1646,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     const scrollEl = agenticOutputScrollElement(box);
     const shouldStickToBottom = Boolean(state.agenticPinnedToBottom);
     const previousScrollTop = Number(scrollEl?.scrollTop || state.agenticScrollTop || 0);
-    let output = findAgenticLiveThinkingHost(box, run);
+    let output = findAgenticLiveThinkingHost(box, run, options.event);
     let renderedFromState = false;
     let mountedLiveSegment = false;
     if (!output) {
@@ -1762,7 +1656,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     }
     if (!output) {
       if (!renderAgenticRunMessagesFromState(id)) renderAgenticMessages();
-      output = findAgenticLiveThinkingHost(box, run);
+      output = findAgenticLiveThinkingHost(box, run, options.event);
       renderedFromState = true;
     }
     if (!output) {

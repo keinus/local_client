@@ -797,7 +797,7 @@ function createAgenticRunController(dependencies: any = {}) {
         const chunk = agentic.text || agentic.delta || '';
         appendAgenticRunOutput(runId, chunk);
         if (chunk) {
-          liveTranscriptPatched = appendAgenticLiveOutput(runId, chunk);
+          liveTranscriptPatched = appendAgenticLiveOutput(runId, chunk, { event: agentic });
           if (!liveTranscriptPatched) transcriptNeedsRender = true;
         }
       } else if (type === 'context_compression') {
@@ -814,7 +814,8 @@ function createAgenticRunController(dependencies: any = {}) {
           appendAgenticRunOutput(runId, chunk);
           if (type === 'text_delta' || type === 'step_text_delta' || type === 'section_delta') {
             liveTranscriptPatched = appendAgenticLiveOutput(runId, chunk, {
-              attemptId: agentic.attemptId || agentic.attempt_id || ''
+              attemptId: agentic.attemptId || agentic.attempt_id || '',
+              event: agentic
             });
             if (!liveTranscriptPatched) transcriptNeedsRender = true;
           }
@@ -823,7 +824,8 @@ function createAgenticRunController(dependencies: any = {}) {
       if (agentic.reasoning) {
         appendAgenticRunThinking(runId, agentic.reasoning);
         const thinkingPatched = appendAgenticLiveThinking(runId, agentic.reasoning, {
-          attemptId: agentic.attemptId || agentic.attempt_id || ''
+          attemptId: agentic.attemptId || agentic.attempt_id || '',
+          event: agentic
         });
         liveTranscriptPatched = thinkingPatched || liveTranscriptPatched;
         if (!thinkingPatched) transcriptNeedsRender = true;
@@ -852,7 +854,12 @@ function createAgenticRunController(dependencies: any = {}) {
       if (['context_compression', 'runtime_retry'].includes(type)) {
         structuredGroupPatched = patchAgenticStructuredEventGroup(runId, type, agentic.step);
       }
+      if (type === 'approval_resolved') {
+        void refreshAgenticApprovals().then(() => scheduleAgenticMessagesRender());
+      }
       view.syncComposerStatus?.();
+      // Settle the text above an image before another delta can patch that text node.
+      if (type === 'artifact_created' && renderAgenticRunMessagesFromState(runId)) return;
       if (['verification_plan', 'completion_contract', 'completion_review', 'completion_review_progress', 'document_review', 'completion_evidence'].includes(type)) {
         renderAgenticView({ preserveMessages: true, refreshRunId: runId });
       }

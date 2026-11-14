@@ -48,8 +48,8 @@ const AGENTIC_FACTORY_MEMBERS = Object.freeze({
     'normalizeAgenticCommandForDisplay', 'agenticCommandFromRun',
     'agenticRunDisplayPrompt', 'renderAgenticCommandBadge',
     'agenticRunTitle', 'agenticRunTimeLabel', 'agenticRunIdValue',
-    'agenticRunThreadId', 'agenticRunWorkspaceId', 'agenticRunEventList', 'agenticRunImageArtifacts',
-    'mergeAgenticRunPreservingLocal', 'agenticRunTranscriptSegments',
+    'agenticRunThreadId', 'agenticRunWorkspaceId', 'agenticRunEventList',
+    'mergeAgenticRunPreservingLocal', 'agenticRunTranscriptSegments', 'agenticAssistantMessageKey', 'agenticActivityGroups',
     'agenticLatestReasoningSegment',
     'agenticEventLabel', 'agenticEventSummary', 'agenticEventOutputText',
     'agenticEventRequiresApproval', 'agenticEventNeedsTranscriptRender',
@@ -59,7 +59,6 @@ const AGENTIC_FACTORY_MEMBERS = Object.freeze({
     'agenticErrorGroupKey', 'agenticSegmentTitle', 'agenticSegmentSummary',
     'agenticSegmentDataText',
     'agenticInlineSummary', 'agenticModelStepSummary',
-    'agenticStepActivitySummary', 'agenticStepActivityTone',
     'agenticTodosFromOutput', 'agenticTodoEvidenceText',
     'agenticTodoStatusTone', 'agenticTodoStatusLabel',
     'agenticToolInputSummary', 'agenticToolResultSummary',
@@ -364,17 +363,10 @@ function assertTranscriptViewBehavior() {
   assert.equal(view.flushMessagesRender(), false);
 
   const liveFrames = [];
-  const liveHeader = { textContent: 'Step 2 · 화면 상태 정리' };
-  let hasCommand = false;
-  const liveStep = {
-    getAttribute: () => '2',
-    querySelector: (selector) => selector === '[data-agentic-segment-kind="step_header"] span' ? liveHeader
-      : selector === '[data-agentic-segment-kind="command"]' && hasCommand ? {} : null
-  };
   const liveText = { nodeType: 3, data: '검사 결과를', appendData(text) { this.data += text; } };
   const liveHost = {
-    dataset: { agenticLivePlain: 'true' }, isConnected: true,
-    firstChild: liveText, childNodes: [liveText], closest: () => liveStep,
+    dataset: { agenticLivePlain: 'true', agenticSegmentRunId: 'live-output' }, isConnected: true,
+    firstChild: liveText, childNodes: [liveText], closest: () => ({}),
     get textContent() { return liveText.data; }
   };
   const liveBox = { scrollTop: 120, querySelector: (selector) => selector === '[data-agentic-live-output="true"]' ? liveHost : null };
@@ -385,21 +377,15 @@ function assertTranscriptViewBehavior() {
   const liveView = liveModule.createAgenticTranscriptView({
     state: { agenticPinnedToBottom: false },
     transcript: {
-      agenticConversationRuns: () => [{ runId: 'live-summary' }],
+      agenticConversationRuns: () => [{ runId: 'live-output' }],
       agenticRunIdValue: (run) => run.runId,
-      agenticInlineSummary: (text, limit) => String(text).slice(0, limit)
+      agenticAssistantMessageKey: () => ''
     }
   });
-  assert.equal(liveView.appendLiveOutput('live-summary', ' 정리하고 있습니다.'), true);
+  assert.equal(liveView.appendLiveOutput('live-output', ' 정리하고 있습니다.'), true);
   liveFrames.shift()();
-  assert.equal(liveHeader.textContent, 'Step 2 · 검사 결과를 정리하고 있습니다.', 'streaming prose must refresh the step summary without a full render');
-  assert.equal(liveBox.scrollTop, 120, 'updating a step summary must preserve the reader position');
-  liveFrames.length = 0;
-  hasCommand = true;
-  liveHeader.textContent = 'Step 2 · 명령 실행 · npm test';
-  liveView.appendLiveOutput('live-summary', ' 추가 설명');
-  liveFrames.shift()();
-  assert.equal(liveHeader.textContent, 'Step 2 · 명령 실행 · npm test', 'streaming commentary must preserve the more concrete tool summary');
+  assert.equal(liveText.data, '검사 결과를 정리하고 있습니다.', 'streaming prose must update the live text node');
+  assert.equal(liveBox.scrollTop, 120, 'streaming prose must preserve the reader position');
 
   const listeners = new Map();
   const gestureListeners = new Map();
@@ -939,6 +925,47 @@ function assertTranscriptBehavior(createAgenticTranscript) {
     { kind: 'reasoning', text: '모듈\n- 확인' },
     { kind: 'assistant_text', text: '트리 구조와 핵심 모듈입니다.\n\n- 진입점' }
   ], 'SMOKE FAIL: restored Codex deltas must preserve line breaks and render once per item');
+  const reasoningEvents = [
+    { type: 'text_delta', callId: 'progress', text: '확인을 시작합니다.' },
+    { type: 'reasoning_delta', callId: 'thinking-1', reasoning: '첫 번째' },
+    { type: 'reasoning_delta', callId: 'thinking-1', reasoning: ' 판단' },
+    { type: 'tool_start', callId: 'read', tool: 'read_file', input: { path: 'README.md' } },
+    { type: 'tool_result', callId: 'read', tool: 'read_file', output: { ok: true } },
+    { type: 'text_delta', callId: 'update', text: '결과를 확인했습니다.' },
+    { type: 'reasoning_delta', callId: 'thinking-2', reasoning: '두 번째 판단' }
+  ];
+  const reasoningRun = { runId: 'merged-reasoning', status: 'running', events: reasoningEvents };
+  const firstReasoning = transcript.agenticRunTranscriptSegments({ ...reasoningRun, events: reasoningEvents.slice(0, 3) })
+    .find(row => row.kind === 'reasoning');
+  for (const run of [reasoningRun, { ...reasoningRun, status: 'completed' },
+    transcript.mergeAgenticRunPreservingLocal(reasoningRun, reasoningRun)]) {
+    const segments = transcript.agenticRunTranscriptSegments(run, { active: run.status === 'running' });
+    const reasoning = segments.filter(row => row.kind === 'reasoning');
+    assert.equal(reasoning.length, 1, 'SMOKE FAIL: one response must keep one reasoning panel across activity and assistant messages');
+    assert.equal(reasoning[0].text, '첫 번째 판단\n\n두 번째 판단', 'SMOKE FAIL: reasoning must append in order with a paragraph between items');
+    assert.equal(reasoning[0].id, firstReasoning.id, 'SMOKE FAIL: later reasoning must reuse the first panel');
+    assert.equal(transcript.agenticSegmentTitle(reasoning[0]), 'Reasoning');
+    assert.deepEqual(Array.from(segments, (row: any) => row.kind), ['assistant_text', 'reasoning', 'command', 'tool_result', 'assistant_text']);
+  }
+  const unkeyedReasoning = transcript.agenticRunTranscriptSegments({ runId: 'unkeyed-reasoning', events: [
+    { type: 'reasoning_delta', reasoning: '한' },
+    { type: 'reasoning_delta', reasoning: '글' }
+  ] }).filter(row => row.kind === 'reasoning');
+  assert.equal(unkeyedReasoning.length, 1, 'SMOKE FAIL: unkeyed reasoning chunks must share one panel');
+  assert.equal(unkeyedReasoning[0].text, '한글', 'SMOKE FAIL: token chunks must not gain paragraph breaks');
+  const nextReasoning = transcript.agenticRunTranscriptSegments({ runId: 'next-response', events: [
+    { type: 'reasoning_delta', step: 1, reasoning: '다음 응답' }
+  ] }).find(row => row.kind === 'reasoning');
+  assert.equal(nextReasoning.text, '다음 응답');
+  assert.notEqual(nextReasoning.id, firstReasoning.id, 'SMOKE FAIL: separate responses must keep separate reasoning panels');
+  const resumedReasoning = transcript.agenticRunTranscriptSegments({ runId: 'resumed-reasoning', events: [
+    { type: 'reasoning_delta', callId: 'first', reasoning: '첫 판단' },
+    { type: 'reasoning_delta', callId: 'second', reasoning: '다음 판단' },
+    { type: 'reasoning_delta', callId: 'first', reasoning: '다시 확인' }
+  ] }).filter(row => row.kind === 'reasoning');
+  assert.equal(resumedReasoning.length, 1);
+  assert.equal(resumedReasoning[0].text, '첫 판단\n\n다음 판단\n\n다시 확인',
+    'SMOKE FAIL: resuming an earlier reasoning item must append at the end');
   const batchEvent = { type: 'tool_batch_start', step: 1, output: { count: 3 } };
   assert.equal(transcript.agenticCurrentActivity({ status: 'running', events: [batchEvent] }).activityLabel,
     '도구 3개 실행 중', 'batch progress belongs in the composer status');
@@ -949,7 +976,7 @@ function assertTranscriptBehavior(createAgenticTranscript) {
     'generic decision messages must not accumulate in fallback answers');
   assert.equal(events.agenticEventNeedsTranscriptRender('tool_batch_start'), false,
     'a status-only batch event must not rebuild the conversation');
-  const stepRun = { runId: 'compact-step-summaries', status: 'completed', prompt: '화면의 상태 표시 개선', events: [
+  const stepRun = { runId: 'compact-activity', status: 'completed', prompt: '화면의 상태 표시 개선', events: [
     { type: 'step_start', step: 1 }, batchEvent,
     { type: 'tool_start', step: 1, tool: 'read_file', callId: 'read', input: { path: 'README.md' } },
     { type: 'step_start', step: 2 },
@@ -960,15 +987,20 @@ function assertTranscriptBehavior(createAgenticTranscript) {
   const compactSegments = transcript.agenticRunTranscriptSegments(stepRun);
   assert(!compactSegments.some((segment) => /\[tools\]|도구 실행 중/.test(segment.text || '')),
     'batch status must not become a conversation segment');
-  const stepLabels = compactSegments.filter((segment) => segment.kind === 'step_header').map((segment) => segment.text);
-  assert.match(stepLabels[0], /파일 읽기.*README\.md/);
-  assert.match(stepLabels[1], /명령 실행.*npm test/);
-  assert.match(stepLabels[2], /검사 결과를 정리했습니다/);
-  assert(stepLabels.every((label) => label.length <= 120 && !label.includes('다음 행동을 결정')),
-    'each step needs a short summary grounded in its own actions');
-  const pendingStep = transcript.agenticRunTranscriptSegments({ runId: 'pending-step', status: 'running',
-    prompt: '검색 결과 정렬 개선', events: [{ type: 'step_start', step: 1 }] });
-  assert.match(pendingStep[0].text, /검색 결과 정렬 개선/, 'initial step should use the request until action details arrive');
+  assert.deepEqual(Array.from(compactSegments, (segment: any) => segment.kind), ['command', 'command', 'assistant_text'],
+    'step starts must not create conversation rows');
+  const legacySegments = transcript.agenticRunTranscriptSegments({ runId: 'legacy-calls', status: 'completed', events: [
+    { type: 'tool_start', tool: 'terminal', input: { command: 'echo first' } },
+    { type: 'tool_delta', tool: 'terminal', output: { text: 'first output' } },
+    { type: 'tool_result', tool: 'terminal', output: { ok: false, error: 'first failed' } },
+    { type: 'tool_result', tool: 'terminal', output: { ok: false, error: 'unidentified failure' } }
+  ] });
+  const legacyGroups = transcript.agenticActivityGroups(legacySegments);
+  const legacyCard = legacyGroups.get(legacySegments[0]);
+  assert.deepEqual(plainValue(legacyCard.calls.map(call => ({ status: call.status, rows: call.segments.map(row => row.kind) }))), [
+    { status: 'failed', rows: ['command', 'tool_stream', 'tool_result', 'error'] },
+    { status: 'failed', rows: ['tool_result', 'error'] }
+  ], 'legacy tool failures must count once per call and keep their diagnostics');
   const longEvents = Array.from({ length: 160 }, (_, index) => {
     const step = index + 1;
     return [
@@ -985,7 +1017,7 @@ function assertTranscriptBehavior(createAgenticTranscript) {
   const restoredEvents = events.mergeAgenticEventListsPreservingLocal(retained, longEvents);
   assert.equal(restoredEvents.length, 800, 'history refresh must preserve all steps without duplicate events');
   const longSegments = transcript.agenticRunTranscriptSegments({ runId: 'long-run', status: 'running', events: restoredEvents });
-  assert.equal(longSegments.filter(row => row.kind === 'step_header').length, 160);
+  assert.equal(longSegments.filter(row => row.kind === 'command').length, 160);
   assert(longSegments.some(row => row.kind === 'command' && row.step === 1 && row.input.command === 'echo 1'));
   assert(longSegments.some(row => row.kind === 'tool_result' && row.step === 160));
   for (const activityCount of [230, 240, 300]) {
@@ -1008,9 +1040,11 @@ function assertTranscriptBehavior(createAgenticTranscript) {
     for (const run of [busyRun, transcript.mergeAgenticRunPreservingLocal(busyRun, busyRun)]) {
       const segments = transcript.agenticRunTranscriptSegments(run, { active: true });
       assert.equal(segments.filter(row => row.kind === 'tool_result' && row.step === 1).length, activityCount);
-      assert(segments.some(row => row.kind === 'reasoning' && row.step === 1 && row.text.includes('Initial reasoning') && row.text.includes('Reasoning after')),
+      assert.equal(segments.filter(row => row.kind === 'reasoning').length, 1,
+        'SMOKE FAIL: later steps must append to the same reasoning panel');
+      assert(segments.some(row => row.kind === 'reasoning' && row.text.includes('Initial reasoning') && row.text.includes('Reasoning after')),
         `${activityCount} activities must not evict the same step's reasoning`);
-      assert(segments.some(row => row.kind === 'reasoning' && row.step === 2 && row.text === 'Next step reasoning.'),
+      assert(segments.some(row => row.kind === 'reasoning' && row.text.endsWith('\n\nNext step reasoning.')),
         `${activityCount} activities must not discard newly arriving reasoning`);
       assert(segments.some(row => row.kind === 'assistant_text' && row.step === 2 && row.text === 'Next step result.'),
         `${activityCount} activities must not discard the next result`);
@@ -1112,15 +1146,30 @@ function assertTranscriptBehavior(createAgenticTranscript) {
   assert.equal(transcript.agenticRunIdValue({ run_id: 'run-1' }), 'run-1');
   assert.equal(transcript.agenticRunThreadId({ thread_id: 'thread-1' }), 'thread-1');
   assert.equal(transcript.agenticRunWorkspaceId({ workspace_id: 'workspace-1' }), 'workspace-1');
-  const imageArtifacts = transcript.agenticRunImageArtifacts({
+  const artifactSegments = transcript.agenticRunTranscriptSegments({
+    artifacts: [
+      { id: 'duplicate', relativePath: 'output/old.png' },
+      { id: 'fallback', relativePath: 'output/legacy.gif' }
+    ],
     agenticEvents: [
       { type: 'artifact_created', output: { artifact: { id: 'one', relativePath: 'output/old.png', mimeType: 'image/png' } } },
-      { type: 'artifact_created', output: { artifact: { id: 'two', relativePath: 'output/old.png', mimeType: 'image/png', sha256: 'new' } } },
+      { type: 'text_delta', text: 'Text after the first image.' },
+      { type: 'artifact_created', output: { artifacts: [
+        { id: 'two', relativePath: 'output/old.png', mimeType: 'image/png', sha256: 'new' },
+        { id: 'another', relativePath: 'output/another.webp' }
+      ] } },
       { type: 'artifact_created', output: { artifact: { id: 'ignored', relativePath: '../notes.txt', mimeType: 'text/plain' } } }
     ]
   });
-  assert.equal(imageArtifacts.length, 1, 'artifact collector should deduplicate the same workspace-relative image path');
-  assert.equal(imageArtifacts[0].id, 'two', 'artifact collector should keep the newest image metadata');
+  assert.deepEqual(plainValue(artifactSegments.map((segment) => segment.artifact?.id || segment.text)),
+    ['two', 'Text after the first image.', 'another', 'fallback'],
+    'image events should stay at their first position with current metadata, followed by any legacy images with no event');
+  const imageOnlyHistory = transcript.agenticRunTranscriptSegments({
+    liveOutput: 'Saved response without text events.',
+    agenticEvents: [{ type: 'artifact_created', output: { artifact: { relativePath: 'output/capture.png' } } }]
+  });
+  assert.equal(imageOnlyHistory[0]?.text, 'Saved response without text events.',
+    'an image event must not hide the saved response when text events are absent');
 
   const localFinalText = 'complete local final answer preserved after truncated history refresh';
   const merged = transcript.mergeAgenticRunPreservingLocal({
@@ -1173,7 +1222,7 @@ function assertTranscriptBehavior(createAgenticTranscript) {
   });
   assert.deepStrictEqual(
     Array.from(segments, (segment: any) => segment.kind),
-    ['step_header', 'command', 'tool_result', 'assistant_text']
+    ['command', 'tool_result', 'assistant_text']
   );
 
   const groupedErrors = transcript.agenticErrorGroups([

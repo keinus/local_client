@@ -379,8 +379,11 @@ function createAgenticView(dependencies: any = {}) {
     const rows = Array.isArray(approvals) ? approvals : [];
     const runId = agenticRunIdValue(run);
     const status = String(run?.status || '').trim().toLowerCase();
-    const eventApprovalIds = new Set(agenticRunEventList(run)
-      .filter(agenticEventRequiresApproval)
+    const events = agenticRunEventList(run);
+    const resolved = new Set(events.filter((event) => event?.type === 'approval_resolved')
+      .map((event) => String(event.output?.approvalId || event.output?.approval_id || '').trim()).filter(Boolean));
+    const approvalEvents = events.filter(agenticEventRequiresApproval);
+    const eventApprovalIds = new Set(approvalEvents
       .map((event) => String(event?.output?.approvalId || event?.output?.approval_id || '').trim())
       .filter(Boolean));
     const out = rows.filter((row) => {
@@ -388,6 +391,7 @@ function createAgenticView(dependencies: any = {}) {
       const rowRunId = String(row?.runId || row?.run_id || '').trim();
       const rowStatus = String(row?.status || 'pending').trim().toLowerCase();
       if (!id || (rowStatus !== 'pending' && !(rowStatus === 'approved' && row?.resumeRequired === true))) return false;
+      if (rowStatus === 'pending' && resolved.has(id)) return false;
       return rowRunId ? rowRunId === runId : eventApprovalIds.has(id);
     });
     const seen = new Set(out.map((row) => String(row?.id || '').trim()).filter(Boolean));
@@ -397,12 +401,15 @@ function createAgenticView(dependencies: any = {}) {
     const canSynthesize = (status === 'running' || status === 'waiting_approval') &&
       (state.agenticApprovalsLoaded !== true || state.agenticApprovalsRefreshing === true);
     if (!canSynthesize) return out;
-    for (const event of agenticRunEventList(run)) {
-      if (!agenticEventRequiresApproval(event)) continue;
+    for (const event of approvalEvents) {
       const output = event.output && typeof event.output === 'object' ? event.output : {};
       const id = String(output.approvalId || output.approval_id || '').trim();
-      if (!id || seen.has(id) || finalized.has(id)) continue;
+      if (!id || seen.has(id) || finalized.has(id) || resolved.has(id)) continue;
       seen.add(id);
+      if (output.approval?.id === id) {
+        out.push({ ...output.approval, id, runId, status: 'pending' });
+        continue;
+      }
       out.push({
         id,
         runId,

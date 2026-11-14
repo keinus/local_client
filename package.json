@@ -1,6 +1,6 @@
 {
   "name": "personal-archive-desktop",
-  "version": "0.7.24",
+  "version": "0.7.25",
   "private": true,
   "description": "Private Archive desktop app for local private knowledge and cited RAG",
   "main": "build/main.js",
@@ -203,6 +203,7 @@
     "smoke:rag-chat-40-docs:real-natural": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-rag-chat-40-docs-real-llm-natural.js",
     "smoke:agentic-cancel": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-cancel.js",
     "smoke:agentic-ipc-local": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-ipc-local.js",
+    "smoke:agentic-kb-registration": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-kb-registration.js",
     "smoke:agentic-real-llm": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-real-llm.js",
     "smoke:agentic-ui-encoding": "npm run build && node build/scripts/smoke-agentic-ui-encoding.js",
     "smoke:agentic-error-surface": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-error-surface.js",

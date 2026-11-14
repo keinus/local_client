@@ -74,8 +74,14 @@ function normalizeStatus(value, input: any = {}) {
   return raw || 'completed';
 }
 
+function isNonFailureToolResult(event) {
+  return String(event?.type || event?.event || '') === 'tool_result' &&
+    (event.output?.approval_required === true || ['declined', 'rejected', 'interrupted', 'cancelled', 'canceled'].includes(event.output?.status));
+}
+
 function errorMessageFromEvent(event: any = {}) {
   if (!event || typeof event !== 'object') return '';
+  if (isNonFailureToolResult(event)) return '';
   const type = String(event.type || event.event || '').trim();
   const output = event.output && typeof event.output === 'object' ? event.output : {};
   const failedTool = type === 'tool_result' && output.ok === false;
@@ -91,9 +97,9 @@ function errorMessageFromEvent(event: any = {}) {
   ).trim();
 }
 
-function collectErrorLog(input: any = {}, events = []) {
+function collectErrorLog(input, events, directError) {
   const explicit = Array.isArray(input.errorLog || input.error_log) ? (input.errorLog || input.error_log) : [];
-  const rows = [...explicit];
+  const rows = explicit.filter((row) => !isNonFailureToolResult(row));
   for (const event of events) {
     const message = errorMessageFromEvent(event);
     if (!message) continue;
@@ -111,7 +117,6 @@ function collectErrorLog(input: any = {}, events = []) {
       output: cloneJson(output)
     });
   }
-  const directError = String(input.error || input.body?.error?.message || '').trim();
   if (directError && !rows.some((row) => String(row?.message || row?.error || '') === directError)) {
     rows.push({
       type: 'run_error',
@@ -307,13 +312,21 @@ function normalizeRunRecord(input: any = {}) {
   const startedAt = String(input.startedAt || input.createdAt || input.started_at || input.created_at || nowIso());
   const completedAt = String(input.completedAt || input.completed_at || input.updatedAt || input.updated_at || nowIso());
   const status = normalizeStatus(input.status, input);
-  const errorLog = collectErrorLog(input, events);
+  const storedError = String(input.error || input.body?.error?.message || '').trim();
+  const savedErrors = arrayFromAny(input.errorLog, input.error_log);
+  // Older records also copied approval pseudo-errors into the run-level summary.
+  const staleApprovalError = storedError && !input.errorDetails && savedErrors.some((row) => (
+    isNonFailureToolResult(row) && String(row.message || row.error || '').trim() === storedError
+  ));
+  const directError = staleApprovalError ? '' : storedError;
+  const errorLog = collectErrorLog(input, events, directError);
   const firstError = errorLog.find((row) => String(row?.message || row?.error || '').trim()) || null;
-  const error = clipText(input.error || input.body?.error?.message || firstError?.message || firstError?.error || '');
+  const error = clipText(directError || firstError?.message || firstError?.error || '');
   const terminal = events.filter(event => event.type === 'run_terminal').at(-1)?.output;
+  const savedStatusDetail = input.statusDetail || input.status_detail;
   const statusDetail = clipText(terminal?.status === status
     ? mergeRunStatus({}, terminal).statusDetail
-    : input.statusDetail || input.status_detail || error || status);
+    : (staleApprovalError && savedStatusDetail === storedError ? '' : savedStatusDetail) || error || status);
   const agenticCommand = normalizeAgenticCommandRecord(input);
   const skillNames = agenticCommand ? agenticCommand.skillNames : normalizeSkillNames(input.skillNames || input.skill_names);
   const record: any = {

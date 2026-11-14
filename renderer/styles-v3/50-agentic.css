@@ -899,9 +899,7 @@
 }
 
 #view-agentic .agentic-artifact-host {
-  width: min(100%, var(--agentic-conversation-max-width));
-  min-width: 0;
-  margin: 20px auto 0;
+  width: 100%;
 }
 
 #view-agentic .agentic-transcript-segment {
@@ -971,16 +969,9 @@
   font-weight: 750;
 }
 
-#view-agentic .agentic-segment-subtitle,
-#view-agentic .agentic-segment-step-header {
+#view-agentic .agentic-segment-subtitle {
   color: var(--v3-text-soft);
   font-size: var(--v3-text-xs);
-}
-
-#view-agentic .agentic-segment-step-header {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 #view-agentic .agentic-segment-code {
@@ -2190,7 +2181,7 @@
   padding: 0;
 }
 
-#view-agentic .agentic-messages > .message.assistant:has(.agentic-transcript:empty):not(:has(.agentic-artifact-host)):not(:has(.agentic-approval-banner)):not(:has([data-agentic-live-placeholder])) {
+#view-agentic .agentic-messages > .message.assistant:has(.agentic-transcript:empty):not(:has(.agentic-approval-banner)):not(:has([data-agentic-live-placeholder])) {
   display: none;
 }
 
@@ -2265,49 +2256,53 @@
   background: transparent;
 }
 
-#view-agentic :is([data-agentic-step-activity], [data-agentic-error-group^='step:']) {
+#view-agentic :is([data-agentic-activity-group], [data-agentic-context-recovery-group], [data-agentic-error-group^='step:']) {
   padding: 0;
   border: 0;
   background: transparent;
 }
 
-#view-agentic :is([data-agentic-step-activity], [data-agentic-error-group^='step:']) > details {
+#view-agentic :is([data-agentic-activity-group], [data-agentic-context-recovery-group], [data-agentic-error-group^='step:']) > details {
   display: block;
 }
 
-#view-agentic :is([data-agentic-step-activity], [data-agentic-error-group^='step:']) > details > summary {
+#view-agentic :is([data-agentic-activity-group], [data-agentic-context-recovery-group], [data-agentic-error-group^='step:']) > details > summary {
   min-height: 32px;
   padding: 4px 9px;
   line-height: 22px;
 }
 
-#view-agentic :is([data-agentic-step-activity], [data-agentic-error-group^='step:']) > details > summary .agentic-segment-summary-row {
+#view-agentic :is([data-agentic-activity-group], [data-agentic-context-recovery-group], [data-agentic-error-group^='step:']) > details > summary .agentic-segment-summary-row {
   display: inline-flex;
   vertical-align: middle;
 }
 
-#view-agentic :is([data-agentic-step-activity], [data-agentic-error-group^='step:']) > details > summary .agentic-segment-summary-copy {
+#view-agentic :is([data-agentic-activity-group], [data-agentic-context-recovery-group]) > details > summary .agentic-segment-title {
+  margin-inline-end: auto;
+}
+
+#view-agentic [data-agentic-error-group^='step:'] > details > summary .agentic-segment-summary-copy {
   display: flex;
   flex: 1;
   align-items: center;
   gap: 8px;
 }
 
-#view-agentic :is([data-agentic-step-activity], [data-agentic-error-group^='step:']) > details > summary :is(.agentic-segment-title, .pill) {
+#view-agentic :is([data-agentic-activity-group], [data-agentic-context-recovery-group], [data-agentic-error-group^='step:']) > details > summary :is(.agentic-segment-title, .pill) {
   flex-shrink: 0;
 }
 
-#view-agentic [data-agentic-step-activity] .agentic-step-activity-list {
+#view-agentic :is([data-agentic-activity-group], [data-agentic-context-recovery-group]) .agentic-step-activity-list {
   gap: 4px;
   padding: 0 6px 6px;
 }
 
-#view-agentic [data-agentic-step-activity] .agentic-step-activity-item {
+#view-agentic :is([data-agentic-activity-group], [data-agentic-context-recovery-group]) .agentic-step-activity-item {
   gap: 4px;
   padding: 4px 6px;
 }
 
-#view-agentic [data-agentic-step-activity] .agentic-step-activity-item-head {
+#view-agentic :is([data-agentic-activity-group], [data-agentic-context-recovery-group]) .agentic-step-activity-item-head {
   min-height: 24px;
   padding: 2px 0;
 }

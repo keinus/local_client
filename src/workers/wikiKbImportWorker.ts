@@ -21,6 +21,7 @@ async function main() {
   const result = await importKbZip(String(payload.dataRoot || ''), {
     zipPath: String(payload.zipPath || ''),
     conflictPolicy: String(payload.conflictPolicy || 'overwrite'),
+    maxExpandedBytes: payload.maxExpandedBytes,
     onStatus: (row) => parentPort?.postMessage({ type: 'status', ...row }),
     shouldCancel
   }, wikiConfig);

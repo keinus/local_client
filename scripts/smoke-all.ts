@@ -25,6 +25,7 @@ const suites = [
   electronScript('smoke-agentic-codex-goals'),
   electronScript('smoke-agentic-codex-goal-lifecycle'),
   electronScript('smoke-agentic-ipc-local'),
+  electronScript('smoke-agentic-kb-registration'),
   nodeScript('smoke-agentic-git-diff'),
   nodeScript('smoke-chat-validation'),
   electronScript('smoke-chat-in-process'),

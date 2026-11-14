@@ -55,6 +55,16 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
       : request.input && typeof request.input === 'object'
         ? request.input
         : {};
+    if (operation === 'kb_register') {
+      return {
+        purpose: 'KB 등록',
+        command: String(args.path || ''),
+        scope: String(args.wikiPath || 'ZIP에 기록된 KB 문서 경로'),
+        riskLabel: '확인 필요',
+        riskTone: 'warning',
+        reason: '파일을 로컬 KB에 등록합니다. 같은 경로의 기존 문서는 유지합니다.'
+      };
+    }
     const purpose = remoteCommand ? 'SSH 명령 실행' : /terminal|process|command|execute/.test(operation)
       ? '명령 실행'
       : /write|patch|file/.test(operation)

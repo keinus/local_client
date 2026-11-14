@@ -201,7 +201,8 @@ function createAgenticSmokeHook(dependencies: any = {}) {
         if (event?.reasoning) {
           appendAgenticRunThinking(runId, event.reasoning);
           patched = appendAgenticLiveThinking(runId, event.reasoning, {
-            attemptId: event.attemptId || event.attempt_id || ''
+            attemptId: event.attemptId || event.attempt_id || '',
+            event
           }) || patched;
         }
         if (event?.text || event?.delta) {
@@ -209,7 +210,8 @@ function createAgenticSmokeHook(dependencies: any = {}) {
           appendAgenticRunOutput(runId, chunk);
           if (type === 'text_delta' || type === 'step_text_delta' || type === 'section_delta') {
             patched = appendAgenticLiveOutput(runId, chunk, {
-              attemptId: event.attemptId || event.attempt_id || ''
+              attemptId: event.attemptId || event.attempt_id || '',
+              event
             }) || patched;
           }
         }
@@ -286,6 +288,7 @@ function createAgenticSmokeHook(dependencies: any = {}) {
             && rect.right > 0 && rect.left < window.innerWidth;
         };
         return {
+          runtimeModelsReady: !state.modelOptionsLoading && Boolean(state.modelOptions?.length),
           reasoningSegments: box ? box.querySelectorAll('[data-agentic-segment-kind="reasoning"]').length : 0,
           liveThinkingHosts: box ? box.querySelectorAll('[data-agentic-live-thinking="true"]').length : 0,
           liveThinkingSegmentId: box?.querySelector('[data-agentic-live-thinking="true"]')?.dataset?.agenticSegmentId || '',

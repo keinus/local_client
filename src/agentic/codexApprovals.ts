@@ -19,7 +19,7 @@ function registerApproval(options, params, operation, respond, emit) {
   const row: any = {
     id, dataRoot: options.dataRoot, approvalOwner: options.approvalOwner, workspaceId: options.workspaceContext?.workspaceId || '',
     sessionId: params.threadId, runId: options.runId || options.sessionId || '',
-    toolCallId: params.itemId, toolName: operation === 'execute' ? 'terminal' : 'patch',
+    toolCallId: params.itemId, toolName: options.toolName || (operation === 'execute' ? 'terminal' : 'patch'),
     operation, arguments: params,
     cwd: params.cwd || options.workspaceContext?.workspaceRoot || '',
     status: 'pending', request: params, createdAt: new Date().toISOString(),
@@ -40,14 +40,23 @@ function registerApproval(options, params, operation, respond, emit) {
   return id;
 }
 
-async function requestCodexSshApproval(options, params, operation, signal, emit) {
+async function requestCodexToolApproval(options, params, operation, signal, emit) {
   if (signal.aborted) return false;
   let cancel;
   try {
     return await new Promise<boolean>((resolve) => {
-      cancel = () => resolve(false);
+      let id;
+      cancel = () => {
+        const row = approvals.get(id);
+        if (row?.status === 'pending') {
+          row.status = 'expired';
+          clearTimeout(row.timer);
+        }
+        resolve(false);
+      };
       signal.addEventListener('abort', cancel, { once: true });
-      registerApproval(options, params, operation, resolve, emit);
+      id = registerApproval(options, params, operation, resolve, emit);
+      if (signal.aborted) cancel();
     });
   } finally {
     signal.removeEventListener('abort', cancel);
@@ -92,4 +101,4 @@ function expireCodexApprovals(dataRoot, approvalOwner) {
   }
 }
 
-module.exports = { registerCodexApproval, requestCodexSshApproval, listCodexApprovals, getCodexApproval, decideCodexApproval, expireCodexApprovals };
+module.exports = { registerCodexApproval, requestCodexToolApproval, listCodexApprovals, getCodexApproval, decideCodexApproval, expireCodexApprovals };

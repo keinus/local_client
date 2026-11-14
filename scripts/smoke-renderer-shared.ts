@@ -163,6 +163,24 @@ async function main() {
   ]);
   assert(mergedDelta.length === 1, 'mergeable reasoning deltas no longer fold');
   assert(mergedDelta[0].reasoning === '한국어', 'reasoning delta content changed');
+  const firstText = { type: 'text_delta', callId: 'caption', text: 'Before. ', ipcSequence: 1 };
+  const image = { type: 'artifact_created', output: { artifact: { relativePath: 'output/capture.png' } }, ipcSequence: 2 };
+  const nextText = { ...firstText, text: 'After', ipcSequence: 3 };
+  const continuedText = { ...nextText, text: ' the image.', ipcSequence: 4 };
+  const liveImageEvents = events.canonicalAgenticEventList([firstText, image, nextText]);
+  const refreshedImageEvents = events.mergeAgenticEventListsPreservingLocal(liveImageEvents, [firstText, image, nextText, continuedText]);
+  assert(refreshedImageEvents.length === 3 &&
+    refreshedImageEvents[0].text === 'Before. ' &&
+    refreshedImageEvents[1].type === 'artifact_created' &&
+    refreshedImageEvents[2].text === 'After the image.',
+    'refreshing a streamed response must merge each text part on its original side of the image');
+  const consoleChunk = { type: 'tool_delta', step: 1, callId: 'command', tool: 'terminal', text: 'first ', ipcSequence: 1 };
+  const consoleChunk2 = { ...consoleChunk, text: 'second ', ipcSequence: 2 };
+  const consoleChunk3 = { ...consoleChunk, text: 'third', ipcSequence: 3 };
+  const partialConsole = events.canonicalAgenticEventList([consoleChunk, consoleChunk2]);
+  const refreshedConsole = events.mergeAgenticFinalEventList(partialConsole, [consoleChunk, consoleChunk2, consoleChunk3]);
+  assert(refreshedConsole.length === 1 && refreshedConsole[0].output.text === 'first second third',
+    'refreshing a running tool must not duplicate the already streamed console prefix');
   const preserved = events.mergeAgenticEventListsPreservingLocal(
     [{ type: 'stream_error', message: 'local-only' }],
     [{ type: 'run_completed', message: 'remote' }]

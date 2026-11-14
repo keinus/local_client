@@ -10,6 +10,7 @@ function createCodexEventProjection(emit, context: any = {}) {
     return steps.get(id);
   }
   function toolName(item) {
+    if (item.type === 'dynamicToolCall' && item.tool === 'kb_register_file') return item.tool;
     return item.type === 'commandExecution' ? 'terminal' : item.type === 'fileChange' ? 'patch'
       : item.type === 'mcpToolCall' ? `${item.server}/${item.tool}` : item.type;
   }
