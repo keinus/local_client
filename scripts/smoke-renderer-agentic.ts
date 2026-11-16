@@ -107,7 +107,7 @@ const AGENTIC_FACTORY_MEMBERS = Object.freeze({
     'renderAgenticHistoryList', 'renderAgenticHistoryOverlay'
   ],
   view: [
-    'mount', 'render', 'resizePrompt', 'capturePrompt', 'finishComposition', 'setComposerExpanded', 'setAttachmentPanelOpen', 'onModelsChanged',
+    'mount', 'render', 'resizePrompt', 'capturePrompt', 'finishComposition', 'setAttachmentPanelOpen', 'onModelsChanged',
     'renderAttachmentPreview', 'renderOutputApprovalPanel',
     'renderOutcome',
     'renderTodoPanelMount', 'renderHistoryListMount', 'syncComposerStatus'

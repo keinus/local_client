@@ -752,7 +752,7 @@ const phase6FactoryContracts = [
     members: [
       'mount', 'render', 'resizePrompt', 'onModelsChanged', 'renderAttachmentPreview',
       'renderOutputApprovalPanel', 'renderTodoPanelMount', 'renderHistoryListMount', 'capturePrompt',
-      'finishComposition', 'renderOutcome', 'setAttachmentPanelOpen', 'setComposerExpanded', 'syncComposerStatus'
+      'finishComposition', 'renderOutcome', 'setAttachmentPanelOpen', 'syncComposerStatus'
     ]
   },
   {

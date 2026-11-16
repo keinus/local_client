@@ -17,7 +17,7 @@
 
 ## 앱과 Codex의 역할
 
-앱은 workspace 선택, `.agentic/policy.json`, 기존 실행 히스토리와 UI를 관리한다. `src/agentic/codexRunService.ts`가 thread/turn 수명과 취소를 연결하고 `src/agentic/codexEvents.ts`가 답변·추론·도구·계획·이미지 이벤트를 기존 화면에 전달한다. 로컬 Agentic의 개발자 지침에는 OS 이름을 명시하고, 명령 문법은 Codex가 `<environment_context>`에 기록한 실제 셸을 따르도록 안내한다. Windows 기본 셸은 PowerShell이다. Codex는 자체 기본 프롬프트를 사용하고 로컬 프로젝트 지침을 읽는다.
+앱은 workspace 선택, `.agentic/policy.json`, 기존 실행 히스토리와 UI를 관리한다. `src/agentic/codexRunService.ts`가 thread/turn 수명과 취소를 연결하고 `src/agentic/codexEvents.ts`가 답변·추론·도구·계획·이미지 이벤트를 기존 화면에 전달한다. 로컬 Agentic의 개발자 지침에는 OS 이름을 명시하고, 명령 문법은 Codex가 `<environment_context>`에 기록한 실제 셸을 따르도록 안내한다. Windows의 PowerShell 도구는 Python을 UTF-8 모드로 실행한다. 모델에 전용 `apply_patch` 도구가 표시되면 이를 사용하고, 그 외에는 Git이 있을 때 UTF-8 표준 입력으로 `git apply --check`를 실행한 뒤 패치를 적용하도록 안내한다. Codex는 자체 기본 프롬프트를 사용하고 로컬 프로젝트 지침을 읽는다.
 
 **설정 > 에이전트 실행 > 실행 승인**의 `agentic.approvals.executionMode`는 `always`가 기본이다. **항상 승인**은 기본 로컬 작업공간에서 Codex의 `:danger-full-access`와 `approvalPolicy=never`를 사용하여 호스트 파일 변경·명령 실행·LAN·localhost 접근을 승인 요청 없이 진행한다. 활성 MCP 서버에는 `default_tools_approval_mode=approve`를 전달하여 읽기 전용으로 표시되지 않은 도구도 자동 승인한다. 서버·도구 활성화와 allow/deny 목록은 그대로 적용한다. **사용자 승인**(`manual`)은 Codex의 로컬 파일 변경과 셸 실행 승인 요청을 사용자에게 전달한다. 기존 설정에 이 항목이 없으면 기본값을 적용한다. 저장한 값은 기존 대화의 재개를 포함한 다음 실행부터 사용한다.
 
@@ -31,13 +31,17 @@ Agentic의 새 연결을 시작할 때 선택한 모델의 서버 컨텍스트 �
 
 모델 서버가 컨텍스트 초과 오류를 반환하면 서버가 보고한 더 낮은 한도나 기존 한도보다 보수적인 값을 적용한다. 같은 Codex 스레드의 이력을 압축하고 이전 작업을 한 번 이어서 시도한다. 압축이나 후속 요청이 실패하면 해당 오류를 표시한다.
 
+Agentic의 전송 재시도는 Codex의 스트림 재시도에 맡긴다. HTTP 클라이언트 수준의 중복 재시도는 끄고, 연속 전송 실패는 최초 요청 이후 최대 두 번 재시도한다. 앱 로그의 `agentic_codex_provider` 항목에는 실행 ID, 실패 단계, 오류 코드, 확인할 수 있는 HTTP 상태와 요청 ID가 기록된다. 모델 입력, 서버 응답 본문, 인증 키는 이 진단에 포함하지 않는다.
+
 읽기 root가 명시적으로 빈 배열이면 실행 전에 오류를 표시한다. 이를 전체 workspace 접근으로 바꾸지 않는다. 승인 대기는 실행마다 분리하므로 외부 요청 ID가 겹쳐도 다른 실행의 승인을 만료시키지 않는다.
 
 Codex가 추가 질문을 요청하면 질문과 선택지를 대화에 표시하고 현재 턴을 중단한다. 사용자가 기존 후속 지시 입력란에 답변하면 같은 Codex thread에서 계속한다. 앱은 임의 답변을 선택하지 않는다. MCP의 별도 입력 양식은 지원하지 않으며, 해당 요청을 취소하고 서비스 설정을 완료하도록 안내한다.
 
 ## RAG와 스킬·MCP
 
-RAG는 기존 `prepareRag()`의 검색 전용 경로를 사용한다. Wiki와 활성화된 MCP 검색 결과의 출처, 제목, 검색 발췌, matched chunks를 현재 사용자 입력과 함께 Codex에 전달한다. 자체 Agentic 시스템 프롬프트로 감싸거나 검색 결과를 전체 원문이라고 표시하지 않는다. `agentic.rag.enabled`와 요청의 RAG 선택, 서버별 검색 포함 설정, 검색 취소를 유지한다. 검색된 발췌만 전달하므로 전체 문서를 읽었다는 보장은 없다.
+RAG는 기존 검색 전용 경로를 사용한다. “계속”, “다시”, “이어서 진행해줘”, “재개”, “continue”처럼 이어가기만 요청하면 Wiki와 MCP 검색을 건너뛰고 같은 Codex 스레드에 새 지시를 보낸다. 입력창의 **이어가기** 버튼은 “계속”을 즉시 보내며 작업별 초안과 첨부를 보관한다.
+
+검색이 켜져 있고 새 질문이나 검색 요청이 들어오면 Wiki와 활성 MCP의 발췌에서 동일한 청크를 한 번만 넣는다. 출처와 제목을 붙인 결과는 문서 본문 합계와 전체 JSON 문자 수 한도 안에서 전달한다. `agentic.rag.enabled`, 요청의 RAG 선택, 서버별 검색 포함 설정과 검색 취소를 적용한다.
 
 Admin에서 설치·관리하는 MCP 서버는 로컬 Codex의 MCP 설정으로 연결한다. 활성 서버와 도구 allow/deny 목록을 적용한다. `/skill`로 고른 스킬은 Codex의 명시적 skill 입력으로 전달한다.
 

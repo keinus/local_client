@@ -160,7 +160,6 @@ const stateDefaults = {
   agenticModel: 'local-mvp-model',
   agenticTaskDraft: '',
   agenticDraftsByContext: {},
-  agenticComposerExpanded: false,
   agenticAttachmentPanelOpen: false,
   agenticComposerNotice: '',
   agenticInspectorCollapsed: false,

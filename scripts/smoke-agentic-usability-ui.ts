@@ -81,13 +81,17 @@ async function main() {
     const after = await metrics();
     assert(await c.evaluate('window.__sameAgenticPrompt===document.getElementById("agenticTaskPrompt")'), 'Tab switch replaced the input node');
     assert(JSON.stringify(before.selection) === JSON.stringify(after.selection) && before.scroll === after.scroll, 'Tab switch lost editing position');
-    await click(c,'[data-agentic-expand-composer]');
-    const expanded = await metrics();
-    assert(expanded.prompt.height > combined.prompt.height && expanded.stage.bottom <= expanded.composer.top && expanded.composer.bottom <= 720, 'Expanded editor overlap: '+JSON.stringify(expanded));
-    await h.capture('expanded-editor');
-    await key(c,'Escape');
-    assert(!(await snapshot()).expanded, 'Escape did not collapse editor');
-    checks.push('16-line draft plus four native file attachments; selection, scroll and node retained; expanded editor without overlap');
+    const continuation = await c.evaluate(`(() => {
+      const button = document.querySelector('[data-agentic-continue-run]');
+      if (!button) return null;
+      const r = button.getBoundingClientRect();
+      return { label: button.textContent.trim(), enabled: !button.disabled,
+        hit: button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)), bottom: r.bottom };
+    })()`);
+    assert(continuation?.label === '이어가기' && continuation.enabled && continuation.hit && continuation.bottom <= 720,
+      'Continue button unavailable or covered: ' + JSON.stringify(continuation));
+    await h.capture('continue-control');
+    checks.push('16-line draft plus four native file attachments; selection, scroll and node retained; continue action fits beside send');
 
     await openHistory();
     await click(c,'[data-agentic-run-id="audit-run-b"]');
@@ -101,6 +105,7 @@ async function main() {
     await click(c,'#newAgenticConversationBtn');
     await sleep(250);
     assert((await snapshot()).text === '' && !(await snapshot()).attachments.length, 'New task inherited old input');
+    assert(await c.evaluate("document.querySelector('[data-agentic-continue-run]').disabled"), 'New tasks cannot be continued');
     await input(c,'#agenticTaskPrompt','실행 전 보관할 새 작업 초안');
     const draftId = (await snapshot()).threadId;
     await openHistory();
@@ -117,6 +122,7 @@ async function main() {
     const preview = await snapshot();
     assert(preview.threadId === 'audit-thread-a' && preview.activeRunId === 'audit-run-a' && preview.selectedRunId === 'audit-run-b', 'Running preview changed execution target');
     assert(await c.evaluate("!!document.querySelector('[data-agentic-return-active]') && document.getElementById('startAgenticRunBtn').disabled"), 'Preview context or send lock missing');
+    assert(await c.evaluate("document.querySelector('[data-agentic-continue-run]').disabled"), 'Running history preview must lock continue');
     await h.capture('running-history-reference');
     await click(c,'[data-agentic-return-active]');
     checks.push('History reference during execution preserves active target and labels the composer');

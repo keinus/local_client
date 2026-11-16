@@ -89,6 +89,8 @@ function codexProcessOptions(options, home) {
   if (token) env.PRIVATEARCHIVE_CODEX_API_KEY = token;
   const provider = { name: 'PrivateArchive OSS', base_url: baseUrl, wire_api: 'responses',
     requires_openai_auth: false, supports_websockets: false,
+    // A retry after an HTTP failure already goes through Codex's stream retry loop.
+    ...(options.agenticRun ? { request_max_retries: 0, stream_max_retries: 2 } : {}),
     ...(token ? { env_key: 'PRIVATEARCHIVE_CODEX_API_KEY' } : {}) };
   const context = options.workspaceContext || {};
   const isolated = options.noLocalTools === true;
@@ -110,6 +112,10 @@ function codexProcessOptions(options, home) {
     ...codexContextConfig(runtime),
     'analytics.enabled': false, 'feedback.enabled': false,
     'shell_environment_policy.exclude': ['PRIVATEARCHIVE_CODEX_*'],
+    ...(process.platform === 'win32' && shellEnabled && context.kind !== 'ssh' ? {
+      'shell_environment_policy.set.PYTHONUTF8': '1',
+      'shell_environment_policy.set.PYTHONIOENCODING': 'utf-8'
+    } : {}),
     'features.default_mode_request_user_input': options.allowQuestions !== false,
     'features.shell_tool': shellEnabled, web_search: 'disabled',
     ...(isolated ? {

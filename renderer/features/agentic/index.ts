@@ -307,7 +307,6 @@ function createAgenticFeature(dependencies: any = {}) {
     finishComposition: view.finishComposition,
     selectRun: workspace.selectRun,
     selectDraft: workspace.selectDraft,
-    setComposerExpanded: view.setComposerExpanded,
     setAttachmentPanelOpen: view.setAttachmentPanelOpen,
     handleLazyDetailsToggle: transcriptView.handleLazyDetailsToggle,
     handleApprovalClick: controller.handleApprovalClick,

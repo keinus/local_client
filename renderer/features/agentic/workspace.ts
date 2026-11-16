@@ -287,7 +287,6 @@ function createAgenticWorkspace(dependencies: any = {}) {
     state.agenticTaskInboxOpen = false;
     state.agenticTaskSearchQuery = '';
     state.agenticWorkspaceMenuOpen = '';
-    state.agenticComposerExpanded = false;
     resetOutputScrollState();
     render({ preserveMessages: false });
     return true;
@@ -303,7 +302,6 @@ function createAgenticWorkspace(dependencies: any = {}) {
     state.agenticSelectedRunId = state.agenticRunId;
     state.agenticTaskInboxOpen = false;
     state.agenticTaskSearchQuery = '';
-    state.agenticComposerExpanded = false;
     state.agenticModel = agenticThreadModel(threadId) || resolveAgenticModelSelection();
     saveStoredAgenticThreadId(threadId);
     resetOutputScrollState();

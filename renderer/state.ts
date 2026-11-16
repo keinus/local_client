@@ -160,7 +160,6 @@ function createRendererState(options: any = {}) {
     agenticModel: 'local-mvp-model',
     agenticTaskDraft: '',
     agenticDraftsByContext: {},
-    agenticComposerExpanded: false,
     agenticAttachmentPanelOpen: false,
     agenticComposerNotice: '',
     agenticInspectorCollapsed: false,

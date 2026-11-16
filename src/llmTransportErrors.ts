@@ -4,6 +4,12 @@ const TRANSIENT_TRANSPORT_CODES = new Set([
   'UND_ERR_BODY_TIMEOUT', 'ERR_STREAM_PREMATURE_CLOSE', 'HPE_INVALID_EOF_STATE',
   'provider_stream_terminated'
 ]);
+const CONNECTION_FAILURE_CODES = new Set([
+  ...TRANSIENT_TRANSPORT_CODES,
+  'ENOTFOUND', 'CERT_HAS_EXPIRED', 'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'ERR_TLS_CERT_ALTNAME_INVALID', 'ERR_SSL_WRONG_VERSION_NUMBER'
+]);
 
 function transportErrorChain(error) {
   const pending = [error];
@@ -30,6 +36,14 @@ function isRetryableLlmTransportError(error) {
   return chain.some(item => item.name === 'SocketError' || /^(?:fetch failed|terminated|other side closed)$/i.test(String(item.message || '')));
 }
 
+function llmConnectionFailureCode(error) {
+  const chain = transportErrorChain(error);
+  if (chain.some((item) => item.name === 'AbortError')) return '';
+  const codes = chain.map((item) => item.code).filter(Boolean);
+  return codes.reverse().find((code) => CONNECTION_FAILURE_CODES.has(code)) ||
+    (!codes.length && isRetryableLlmTransportError(error) ? 'UNKNOWN_TRANSPORT_ERROR' : '');
+}
+
 function llmTransportErrorMessage(error, fallback = 'fetch failed') {
   const message = String(error?.message || error || fallback).trim() || fallback;
   const codes = [...new Set(transportErrorChain(error)
@@ -40,4 +54,4 @@ function llmTransportErrorMessage(error, fallback = 'fetch failed') {
   return codes.length ? `${message} (${codes.join(', ')})` : message;
 }
 
-module.exports = { isRetryableLlmTransportError, llmTransportErrorMessage };
+module.exports = { isRetryableLlmTransportError, llmConnectionFailureCode, llmTransportErrorMessage };

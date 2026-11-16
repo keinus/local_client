@@ -1,5 +1,5 @@
 const assert=require('node:assert/strict');
-const {composeWikis}=require('../src/knowledge/wikiComposer');
+const {composeWikisSimple:composeWikis}=require('../src/knowledge/wikiComposerSimple');
 const {documentIr}=require('../src/knowledge/documentIr');
 const {validateDraft}=require('../src/knowledge/coverageValidator');
 const {withinWikiTokenLimit,qualitySummary,recheckWikiSimple}=require('../src/knowledge/wikiComposerSimple');

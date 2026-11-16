@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { getGitStatus, getGitDiff, executeGitAction } = require('../src/agentic/gitService');
+const { getGitStatus, getGitDiff, executeGitAction, initGitRepository } = require('../src/agentic/gitService');
 const { parseShortStatus } = require('../src/agentic/gitStatus');
 const { loadRendererModule } = require('./renderer-module-runtime');
 
@@ -121,12 +121,65 @@ async function checkRenderer() {
   assert(!state.agenticGitDiff && state.agenticGitError === result.message, 'thrown failures must clear stale diffs');
 }
 
+async function checkGitActions(tempRoot) {
+  const { createAgenticGit } = loadRendererModule(path.resolve(__dirname, '..', '..'), 'renderer/features/agentic/git.ts');
+  const root = path.join(tempRoot, 'Workspace with spaces');
+  fs.mkdirSync(root);
+  const nested = path.join(root, 'nested');
+  const workspaceRoot = (workspaceId) => workspaceId === 'nested' ? nested : root;
+  const state: any = { agenticWorkspaceId: 'root' };
+  const api = createAgenticGit({
+    state, esc: String, escAttr: String, formatNumber: String, render: () => undefined,
+    addWorkspaceOpenEvent: () => undefined,
+    getAppApi: () => ({
+      getAgenticGitStatus: ({ workspaceId }) => getGitStatus(workspaceRoot(workspaceId)),
+      getAgenticGitDiff: ({ workspaceId, ...options }) => getGitDiff(workspaceRoot(workspaceId), options),
+      initAgenticGitRepository: ({ workspaceId }) => initGitRepository(workspaceRoot(workspaceId), { explicit: true, confirmation: 'git init' }),
+      runAgenticGitAction: ({ workspaceId, ...options }) => executeGitAction(workspaceRoot(workspaceId), options)
+    })
+  });
+  await api.refreshAgenticGit();
+  assert(api.renderAgenticGitView(true).includes('data-agentic-git-init'), 'a new workspace must offer initialization');
+  await api.initSelectedAgenticGitRepository();
+  assert(!state.agenticGitError && state.agenticGitStatus?.isRepo, 'initialization must refresh the changes panel');
+  git(root, ['config', 'user.name', 'Git Actions Smoke']);
+  git(root, ['config', 'user.email', 'git-actions-smoke@example.invalid']);
+  git(root, ['config', 'commit.gpgSign', 'false']);
+  git(root, ['config', 'core.hooksPath', path.join(tempRoot, 'no-hooks')]);
+  git(root, ['config', 'status.showUntrackedFiles', 'all']);
+
+  const file = 'first-commit.txt';
+  fs.writeFileSync(path.join(root, file), 'content\n');
+  await api.refreshAgenticGit();
+  const button = (action, all = false) => ({ getAttribute: (name) => ({
+    'data-agentic-git-action': action, 'data-agentic-git-all': all ? 'true' : null
+  })[name] || null });
+  state.agenticGitCommitMessage = 'First commit';
+  await api.runSelectedAgenticGitAction(button('commit'));
+  assert(state.agenticGitError.includes(file), `commit without staged changes must show Git's stdout: ${state.agenticGitError}`);
+  assert(state.agenticGitCommitMessage === 'First commit', 'a failed commit must keep the message for retry');
+  assert(!api.renderAgenticGitView(true).includes('diff를 불러오지 못했습니다.'), 'a failed commit must not be presented as a failed diff');
+  await api.runSelectedAgenticGitAction(button('stage', true));
+  assert(state.agenticGitStatus?.counts?.staged === 1, 'the changes panel must show the staged file');
+  await api.runSelectedAgenticGitAction(button('commit'));
+  assert(git(root, ['log', '-1', '--format=%s']).trim() === 'First commit' && !state.agenticGitError,
+    'committing after staging must create the first commit and clear the error');
+
+  fs.mkdirSync(nested);
+  state.agenticWorkspaceId = 'nested';
+  await api.refreshAgenticGit();
+  const view = api.renderAgenticGitView(true);
+  assert(view.includes(state.agenticGitStatus.parentRepoRoot) && view.includes('저장소 루트를 작업 공간으로'), 'a nested workspace must explain how to open its Git repository');
+  assert(!view.includes('data-agentic-git-init'), 'a nested workspace must not offer to initialize over its parent repository');
+}
+
 async function main() {
   checkStatusRecords();
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-git-diff-smoke-'));
   for (const format of ['sha1', 'sha256']) await checkRepository(tempRoot, format);
   await checkRenderer();
-  console.log(JSON.stringify({ ok: true, formats: ['sha1', 'sha256'], checks: ['unborn', 'unicode', 'rename', 'case', 'workspace-boundary', 'invalid-ref', 'truncation', 'renderer-errors'] }));
+  await checkGitActions(tempRoot);
+  console.log(JSON.stringify({ ok: true, formats: ['sha1', 'sha256'], checks: ['unborn', 'unicode', 'rename', 'case', 'workspace-boundary', 'invalid-ref', 'truncation', 'renderer-errors', 'init-stage-commit'] }));
 }
 
 main().catch((err) => {

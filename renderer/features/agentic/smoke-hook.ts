@@ -304,8 +304,7 @@ function createAgenticSmokeHook(dependencies: any = {}) {
             activeRunId: state.agenticRunId,
             selectedRunId: state.agenticSelectedRunId,
             text: String(state.agenticTaskDraft || ''),
-            attachments: (state.agenticAttachments || []).map((row) => ({ id: row.clientId || row.id, name: row.name })),
-            expanded: state.agenticComposerExpanded === true
+            attachments: (state.agenticAttachments || []).map((row) => ({ id: row.clientId || row.id, name: row.name }))
           },
           text: box?.innerText || '',
           workspace: {

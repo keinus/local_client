@@ -66,7 +66,13 @@ function createCodexRuntimePool(options: any = {}) {
         entries.add(entry);
         const callbacks = {
           onNotification: message => deliver(entry, 'onNotification', message),
-          onRequest: message => deliver(entry, 'onRequest', message)
+          onRequest: message => deliver(entry, 'onRequest', message),
+          getProviderDiagnosticReporter: threadId => {
+            const owner = entry.owner;
+            if (!owner || (threadId && owner.threadId && owner.threadId !== threadId)) return undefined;
+            // An in-flight request retains the reporter for the run that started it.
+            return owner.handlers.onProviderDiagnostic;
+          }
         };
         entry.ready = Promise.resolve().then(() => start(callbacks, entry.controller.signal)).then(resource => {
           entry.resource = resource;

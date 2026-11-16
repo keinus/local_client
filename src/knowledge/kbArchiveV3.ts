@@ -300,7 +300,7 @@ async function importArchive(root, input, config = {}) {
         const sourceRevision = existing?.layer === 'raw' ? Math.max(existing.source_revision + 1, Number(doc.source_revision || 1)) : doc.source_revision;
         const bodyMarkdown = stagedDb.prepare('SELECT body FROM documents WHERE id=?').get(doc.id).body;
         const docInput = {...doc, bodyMarkdown, id: existing?.id || id('doc'), tags: json(doc.tags_json, []), source_revision: sourceRevision, claims: [], evidence: [], sourceLinks: []};
-        const result = existing ? store.updateDocRow(db, existing.id, docInput, {allowRawUpdate: true, allowSystemPageMutation: true}) : store.insertDocRow(db, docInput);
+        const result = existing ? store.updateDocRow(db, existing.id, docInput, {allowRawUpdate: true, allowSystemPageMutation: true,skipWikiSizeValidation:true}) : store.insertDocRow(db, docInput);
         mapping.set(doc.id, result.id);
         if (doc.layer === 'raw' || doc.layer === 'wiki') stats[doc.layer + (existing ? 'Updated' : 'Imported')]++;
         db.prepare('DELETE FROM wiki_source_spans WHERE doc_id=?').run(result.id);

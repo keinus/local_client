@@ -7,9 +7,15 @@ const { createCaptureStore } = require('../knowledge/captureStore');
 const { createProcessRpc } = require('../knowledge/processRpc');
 const { scheduleSearchProjectionDrain } = require('../wikiStore');
 
-function registerKnowledgeImportIpc({ipcMain, dataRoot, getConfig, getRuntime, dialog, getWindow, clipboard}: any) {
+function registerKnowledgeImportIpc({ipcMain, dataRoot, getConfig, getRuntime, dialog, getWindow, clipboard, onErrorLog}: any) {
   const captures = createCaptureStore(dataRoot);
-  const rpc = createProcessRpc(path.join(__dirname, '..', 'workers', 'knowledgeImportProcess.js'), {timeoutMs: 45 * 60000, serviceName: 'PrivateArchive Knowledge Import'});
+  const rpc = createProcessRpc(path.join(__dirname, '..', 'workers', 'knowledgeImportProcess.js'), {
+    timeoutMs: 45 * 60000, shutdownTimeoutMs:12000, serviceName: 'PrivateArchive Knowledge Import',
+    onConnectionFailure: (method, causeCode) => {
+      const channel = method === 'generateImport' ? 'generate-import' : method;
+      onErrorLog?.(`knowledge:${channel} code=knowledge_llm_connection_failed causeCode=${causeCode}`);
+    }
+  });
   const senders = new Set();
   const downloads = new Map<string, any>();
   const cleanup = setInterval(() => {
@@ -138,7 +144,7 @@ function registerKnowledgeImportIpc({ipcMain, dataRoot, getConfig, getRuntime, d
       docId: input.docId, expectedRevision: input.expectedRevision, occurrenceId: input.occurrenceId,
       blobId: input.blobId, alt: input.alt, unlink: input.unlink,
       ...(input.captureId ? {capture: captures.get(sender(event), input.captureId, true)} : {})
-    });
+    },getRuntime());
     scheduleSearchProjectionDrain(dataRoot, {delayMs: 25}, getConfig());
     return result;
   });
@@ -158,7 +164,7 @@ function registerKnowledgeImportIpc({ipcMain, dataRoot, getConfig, getRuntime, d
   ipcMain.handle('knowledge:review-history', handler('reviewHistory'));
   ipcMain.handle('knowledge:recheck', (_event,input) => request('recheck',input,getRuntime()));
   ipcMain.handle('knowledge:preview-archive', handler('previewArchive'));
-  ipcMain.handle('knowledge:patch-draft', handler('patchDraft'));
+  ipcMain.handle('knowledge:patch-draft', (_event,input) => request('patchDraft',input,getRuntime()));
   ipcMain.handle('knowledge:cancel-import', handler('cancel'));
   ipcMain.handle('knowledge:resume-import', handler('resume'));
   ipcMain.handle('knowledge:collect-assets', handler('collectAssets'));

@@ -28,8 +28,9 @@ async function main() {
   assert(!reviewModel || reviewRequest,'--review-model is only available with --review-request');
   assert(!reviewReasoning || ['none','low','medium','high'].includes(reviewReasoning),'Invalid review reasoning experiment');
   assert(['single','dual','baseline'].includes(reviewMode),'Use --review-mode single, dual or baseline');
-  const promptSource=fs.readFileSync(path.resolve(__dirname,'../../resources/prompts/wiki/compose-simple.system.md'),'utf8').replace(/\r\n?/g,'\n').trimEnd();
-  assert.equal(loadPrompt('wiki/compose-simple.system.md'),promptSource,'Built prompts are stale: run npm run build:renderer before evaluating');
+  const promptName=reviewRequest ? 'wiki/compose-simple.system.md' : 'wiki/author-agent.system.md';
+  const promptSource=fs.readFileSync(path.resolve(__dirname,'../../resources/prompts',promptName),'utf8').replace(/\r\n?/g,'\n').trimEnd();
+  assert.equal(loadPrompt(promptName),promptSource,'Built prompts are stale: run npm run build:renderer before evaluating');
   assert(Boolean(source) !== Boolean(reviewRequest), 'Use either --source <text file> or --review-request <saved full-review request.json>');
   const dataRoot = path.resolve(arg('--data-root') || process.env.KNOWLEDGE_EVAL_DATA_ROOT || 'node_modules/electron/dist/data');
   assert(fs.existsSync(path.join(dataRoot,'app-config.json')), 'App configuration not found');
@@ -49,6 +50,7 @@ async function main() {
   const startedAt = Date.now(), controller = new AbortController();
   process.once('SIGINT',() => controller.abort('evaluation_interrupted'));
   let calls = 0, lastPhase = '', client, result;
+  const authoringBudget={used:0};
   const events = [];
   const metrics: any = {model:runtime.model,configuredModel,reviewModel:reviewModel || 'app-default',mode:reviewRequest ? 'review-only' : 'compose',
     reviewMode,reviewReasoning:reviewReasoning || 'app-default',stageCalls:{},promptHash:hash(promptSource),configuredProviderIdleMs:runtime.timeoutMs,timeouts:runtime.compositionTimeouts,status:'running'};
@@ -131,21 +133,23 @@ async function main() {
       const parsed=await parseDocument({kind:'text',file,outputDir:path.join(output,'parser')});
       fs.writeFileSync(path.join(output,'source.txt'),parsed.body);
       metrics.sourceHash=hash(parsed.body);
-      result=await composeWikis({body:parsed.body,ir:documentIr(parsed.body),title:arg('--title') || path.basename(file,path.extname(file)),
+      result=await composeWikis({dataRoot:path.join(output,'runtime'),budget:authoringBudget,body:parsed.body,ir:documentIr(parsed.body),title:arg('--title') || path.basename(file,path.extname(file)),
         instructions:arg('--instructions'),runtime,imageMode:'off',extraction:parsed.extraction,onActivity,reviewMode,signal:controller.signal,
         onWikiCompleted:progress=>{
           save('draft.json',progress);
           if(progress.stage==='writing') save('writing-unit-'+progress.completedUnits+'.json',progress.items.at(-1));
         }});
-      metrics.complete=result.items.every(item=>item.qualityReport?.complete);
+      metrics.complete=result.finished;
+      metrics.sourceReview='not-run';
       metrics.wikis=result.items.length;
-      metrics.wikiTokens=result.items.map(item=>item.tokenMeasurement?.tokens ?? null);
+      metrics.wikiTokens=result.items.map(item=>item.sizeReceipt?.tokens ?? null);
+      metrics.tokenMethods=result.items.map(item=>item.sizeReceipt?.method ?? null);
       result.items.forEach((item,i)=>fs.writeFileSync(path.join(output,'wiki-'+(i+1)+'.md'),item.body));
       fs.writeFileSync(path.join(output,'wikis.md'),result.items.map(item=>'# '+item.title+'\n\n'+item.body).join('\n\n---\n\n'));
     }
     save('result.json',result);
     metrics.audit=result.audit;
-    metrics.status=metrics.complete ? 'completed' : 'unreviewed';
+    metrics.status=metrics.complete ? 'completed' : reviewRequest ? 'unreviewed' : 'incomplete';
     if (!metrics.complete) process.exitCode=1;
   } catch(error) {
     metrics.status='failed';
@@ -154,6 +158,7 @@ async function main() {
   } finally {
     clearInterval(pulse);await client?.close();
     if(client)metrics.audit=client.audit;
+    if(!reviewRequest){calls=authoringBudget.used;metrics.stageCalls.writing=calls;}
     Object.assign(metrics,{calls,logicalReviewCalls:reviewRequest ? calls+(metrics.reusedReviewCalls || 0) : undefined,elapsedMs:Date.now()-startedAt});save('metrics.json',metrics);
   }
   console.log(JSON.stringify({status:metrics.status,calls,elapsedMs:metrics.elapsedMs,timeouts:metrics.timeouts,output}));

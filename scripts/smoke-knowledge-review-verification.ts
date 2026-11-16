@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict');
 const {buildReviewChecks,verifyReview,numericValues,verificationPayload}=require('../src/knowledge/reviewVerification');
 const {reviewWikis,qualitySummary}=require('../src/knowledge/wikiComposerSimple');
-const {composeWikis}=require('../src/knowledge/wikiComposer');
+const {composeWikisSimple:composeWikis}=require('../src/knowledge/wikiComposerSimple');
 const {documentIr}=require('../src/knowledge/documentIr');
 const {createCompositionClient}=require('../src/knowledge/compositionClient');
 

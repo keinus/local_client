@@ -55,7 +55,7 @@ function createKnowledgeAddData(dependencies: any = {}) {
     return `<p class="knowledge-add-data-hint ${warning ? 'is-warning' : ''}">${addDataIcon(warning ? 'warning' : 'info')}<span>${esc(text)}</span></p>`;
   }
   function renderFolderFields() {
-    return '<p>PDF·Word·Markdown·HTML·텍스트·이미지를 순서대로 생성·검수하고 초안으로 보관합니다.</p><button type="button" class="secondary" data-wiki-import-pick-folder>자료 폴더 선택</button>';
+    return '<p>PDF·Word·Markdown·HTML·텍스트·이미지를 순서대로 작성하고 초안으로 보관합니다.</p><button type="button" class="secondary" data-wiki-import-pick-folder>자료 폴더 선택</button>';
   }
   function renderSelection(flow) {
     return flow.mode === 'markdown_folder'
@@ -85,7 +85,7 @@ function createKnowledgeAddData(dependencies: any = {}) {
     if (flow.step === 'progress' || flow.step === 'result') return '<footer class="knowledge-add-data-actions">' + hint + '<button type="button" data-knowledge-close-add-data>' + (flow.step === 'progress' ? '백그라운드에서 계속' : '완료') + '</button></footer>';
     return '<footer class="knowledge-add-data-actions">' + hint + (flow.step === 'organize' ? '<button type="button" class="secondary" data-knowledge-add-data-back>이전</button>' : '') + '<button type="button" data-knowledge-add-data-next ' + (currentStepCanContinue(flow) ? '' : 'disabled') + '>' + (flow.mode === 'kb_zip' ? 'ZIP 선택 및 복원' : '자료 폴더 선택') + '</button></footer>';
   }
-  function renderSteps(flow) {return '<p class="knowledge-add-data-steps">' + esc(flow.mode === 'kb_zip' ? '백업 선택 → 복원' : '원문 보관 → Wiki 생성·검수 → 확인 후 저장') + '</p>';}
+  function renderSteps(flow) {return '<p class="knowledge-add-data-steps">' + esc(flow.mode === 'kb_zip' ? '백업 선택 → 복원' : '원문 보관 → Wiki 작성 → 확인 후 저장') + '</p>';}
   function renderWorkspace(context: any = {}) {
     const flow = state.knowledgeAddData;
     if (!flow?.open) return '';

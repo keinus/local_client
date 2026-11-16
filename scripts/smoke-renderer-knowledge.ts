@@ -1539,15 +1539,23 @@ function checkCommonWikiEditor() {
   const base = {esc, busy:false, error:'', wikiView:'edit', sessions:[], savedDrafts:[], inputDraft:{}};
   const manual = renderWikiWorkspace({...base,manualDraft:{title:'직접 작성',body:'<script>초안</script>',tags:[],collectionPath:'wiki'}});
   assert(manual.includes('Wiki 저장') && manual.includes('AI로 정리') && manual.includes('미리보기'), 'manual writing must expose the shared edit, AI and save actions');
+  assert(manual.includes('data-rich-action="generate-manual"') && manual.includes('>추가 요청</button>'), 'AI authoring must start with one click while instructions stay optional');
   assert(manual.includes('&lt;script&gt;초안&lt;/script&gt;') && !manual.includes('<script>'), 'draft text must remain escaped in the editor');
   assert(manual.includes('기본 컬렉션') && !manual.includes('Source'), 'authoring must use a readable collection label without Source controls');
   const imported = renderWikiWorkspace({...base,session:{state:'input_review',title:'가져온 제목',draft:{body:'가져온 본문'}},inputDraft:{title:'수정한 제목',body:'수정한 본문'}});
   assert(imported.includes('수정한 제목') && imported.includes('수정한 본문') && imported.includes('data-rich-action="save-input"')
-    && imported.includes('Wiki 생성 및 검수'), 'imported edits must remain visible before the existing generation and review action');
+    && imported.includes('Wiki 생성'), 'imported edits must remain visible before generation');
   const items = [{id:'a',title:'첫째',body:'본문 A',included:true},{id:'b',title:'둘째',body:'본문 B',included:false}];
   const generated = renderWikiWorkspace({...base,item:items[0],session:{state:'reviewing',draft:{items},coverage:{issues:[]}}});
   assert(generated.includes('1개 Wiki 저장') && generated.includes('저장 제외') && generated.includes('Wiki 초안 목록'), 'batch save must accurately reflect the included Wiki drafts');
   assert(!generated.includes('확인하고 다음') && !generated.includes('wiki-composer-reference'), 'AI results must not require per-page confirmation or show the reference panel by default');
+  const agentDraft = renderWikiWorkspace({...base,item:items[0],session:{state:'reviewing',draft:{items,compositionVersion:5},coverage:{issues:[]}}});
+  assert(agentDraft.includes('원문 대조') && agentDraft.includes('원문 대조 미실행') && agentDraft.includes('1개 Wiki 저장'), 'unreviewed agent drafts must be directly editable and savable with optional review');
+  const {qualityBadgeLabel,qualityLabel}=loadRendererModule(repoRoot,'renderer/features/knowledge/quality-view.ts');
+  assert(qualityBadgeLabel({status:'unreviewed'},{sizePolicy:{}})==='초안', 'new Wiki badges must not imply mandatory review');
+  assert(qualityLabel({status:'unreviewed'},{sizePolicy:{},qualityReport:{}})==='편집 후 원문 대조 가능', 'edited v5 drafts must keep comparison optional');
+  const reviewing = renderWikiWorkspace({...base,rechecking:true,item:items[0],session:{state:'reviewing',draft:{items,compositionVersion:5},coverage:{issues:[]}}});
+  assert(reviewing.includes('data-rich-field="body"') && reviewing.includes('data-rich-action="apply"'), 'optional review must leave editing and saving available');
   const {createKnowledgeLibrary} = loadRendererModule(repoRoot, 'renderer/features/knowledge/library.ts');
   const state: any = {knowledgeTab:'raw',knowledgeNavKey:'source',wikiSourceFilter:'raw/a.md',wikiSortMode:'source',knowledgeReaderContextTab:'sources'};
   createKnowledgeLibrary({state,storage:{getItem:()=>null}}).hydrate();

@@ -13,14 +13,14 @@ const { loadRendererModule } = require('./renderer-module-runtime');
 
 async function checkEditorSaveSequence(service, root, config, runtime) {
   const handlers = {}, drafts = new Map(), receipts = [];
-  let providerFails = false;
+  let providerErrorCode = '';
   const dialog = {open:false,innerHTML:'',addEventListener:(name,handler) => {handlers[name] = handler;},setAttribute() {},
     querySelector:()=>null,querySelectorAll:()=>[],contains:()=>false,showModal(){this.open=true;},close(){this.open=false;}};
   const api = {
     knowledgeListImports:async()=>service.list(),
     knowledgeCreateWikiDraft:async(input)=>service.createWikiDraft(input),
     knowledgePrepareImportSnapshot:async(input)=>service.prepareImportSnapshot(input),
-    knowledgePlan:async(input)=>{if(providerFails)throw new Error('knowledge_llm_not_configured');return service.plan(input,runtime);},
+    knowledgePlan:async(input)=>{if(providerErrorCode)throw new Error(providerErrorCode);return service.plan(input,runtime);},
     knowledgeReview:async(input)=>service.review(input),
     knowledgeGetImport:async(input)=>service.get(input),
     knowledgeApply:async(input)=>service.apply(input),
@@ -61,10 +61,14 @@ async function checkEditorSaveSequence(service, root, config, runtime) {
   }
   assert.notEqual(receipts[0].wikiIds[0],receipts[1].wikiIds[0],'save request replay must not leak between editor sessions');
   assert.equal(Object.keys(JSON.parse(drafts.get('knowledge.wikiComposerDrafts.v1') || '{}')).length,0,'saved manual drafts are removed from the resume list');
-  await editor.openWiki(); edit('title','실패해도 남는 초안'); edit('body','작성 중인 소중한 내용'); providerFails = true;
+  await editor.openWiki(); edit('title','실패해도 남는 초안'); edit('body','작성 중인 소중한 내용'); providerErrorCode = 'knowledge_llm_not_configured';
   click('generate-manual');
   await until(()=>dialog.innerHTML.includes('LLM 서버와 모델') && dialog.innerHTML.includes('data-wiki-draft-field="body"'),'generation failure returns to the editable draft');
   assert(dialog.innerHTML.includes('작성 중인 소중한 내용') && receipts.length === 2,'failed AI generation must not lose edits or commit a Wiki');
+  providerErrorCode = 'Error invoking remote method \'knowledge:plan\': Error: knowledge_llm_connection_failed';
+  click('generate-manual');
+  await until(()=>dialog.innerHTML.includes('모델 서버 연결에 실패했습니다'),'connection failure has a dedicated notice');
+  assert(dialog.innerHTML.includes('작성 중인 소중한 내용'),'connection failure preserves the editable draft');
   await editor.close();
 }
 
@@ -86,7 +90,7 @@ async function main() {
     expectedPlanRevision:session.draft.planRevision,expectedSnapshotDigest:session.draft.snapshotDigest,
     includedItemIds:session.draft.items.filter((item) => item.included !== false).map((item) => item.id),reviewDigest:session.coverage.digest});
   try {
-    service = await createImportService(root,config,{parseDocument});
+    service = await createImportService(root,config,{parseDocument,composeWikis:require('../src/knowledge/wikiComposerSimple').composeWikisSimple});
     const legacy = wiki.addRawSource(root,{title:'기존 보관 자료',bodyMarkdown:'기존 원문',path:'raw/legacy.md'},config);
     const existing = wiki.createWikiDoc(root,{path:'wiki/existing.md',title:'기존 Wiki',bodyMarkdown:'# 기존 Wiki\n\n보존할 본문'},config);
     const rawBefore = service.db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE layer='raw'").get().n;
@@ -99,7 +103,7 @@ async function main() {
     session = service.patchInput({sessionId:session.id,expectedRevision:session.revision,title:'편집한 안내',body:session.draft.body+'\n사용자 추가 내용',tags:['안내']});
     const sessionId = session.id;
     await service.shutdown(); closeAllAppDbs();
-    service = await createImportService(root,config,{parseDocument});
+    service = await createImportService(root,config,{parseDocument,composeWikis:require('../src/knowledge/wikiComposerSimple').composeWikisSimple});
     session = service.get({sessionId});
     assert.match(session.draft.body,/사용자 추가 내용/,'input edits survive a restart');
     session = service.prepareImportSnapshot({sessionId,expectedRevision:session.revision,acceptExtraction:true,organization:'source_only'});

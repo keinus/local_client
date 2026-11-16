@@ -2974,7 +2974,6 @@
   #view-agentic .inspector-collapsed .agentic-run-canvas { grid-column: 1; }
   #view-agentic .inspector-collapsed .agentic-work-inspector { display: none; }
 }
-#view-agentic .agentic-focused-workspace.composer-expanded .agentic-run-canvas { grid-template-rows: auto minmax(64px, 1fr) auto; }
 #view-agentic .agentic-transcript-step { padding-left: 8px; }
 #view-agentic .agentic-transcript-step::before,
 #view-agentic .agentic-transcript-step::after { display: none; }

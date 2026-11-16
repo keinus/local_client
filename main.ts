@@ -740,6 +740,8 @@ if (singleInstanceLockAcquired) app.whenReady().then(async () => {
       chatService,
       dataRoot,
       logFile: logger.getLogFile(),
+      onLog: logger.log,
+      onErrorLog: logger.error,
       historyStore,
       createMcpClient,
       configureMcpHost,

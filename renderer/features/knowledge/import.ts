@@ -141,7 +141,7 @@ function createKnowledgeImport(dependencies: any = {}) {
       queued: '대기 중',
       scanning: 'Markdown 파일 확인 중',
       capturing: '원문 보관 중',
-      generating: 'Wiki 생성 및 검수 중',
+      generating: 'Wiki 작성 중',
       drafts_ready: 'Wiki 초안 준비 완료',
       drafts_preserved: '보관된 초안에서 재개 가능',
       importing: '가져오는 중',

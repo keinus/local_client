@@ -21,9 +21,22 @@ const { startCodexResponseServer, replyCodexText } = require('./fixtures/codex-r
 async function main() {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-connections-'));
   let blocked;
+  const failures = new Map<string, number>();
   const provider = await startCodexResponseServer(({ body, res }) => {
     const latest = JSON.stringify((body.input || []).filter(row => row.role === 'user').at(-1));
     if (latest.includes('HOLD_CONNECTION_PROBE')) { blocked?.(); return; }
+    const failure = /PROVIDER_FAILURE_(headers|stream|eof|http)/.exec(latest)?.[1];
+    if (failure) {
+      failures.set(failure, (failures.get(failure) || 0) + 1);
+      if (failure === 'headers') return res.destroy();
+      if (failure === 'http') {
+        res.writeHead(422, { 'Content-Type': 'application/json', 'x-request-id': 'fixture-http-id' });
+        return res.end(JSON.stringify({ error: { message: 'FIXTURE_RESPONSE_BODY', code: 'fixture_error' } }));
+      }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'x-request-id': 'fixture-stream-id' });
+      if (failure === 'eof') return res.end(': fixture\n\n');
+      return res.write(': fixture\n\n', () => res.destroy());
+    }
     replyCodexText(res, 'Reply ' + latest);
   });
   const authorizations = [];
@@ -52,7 +65,9 @@ async function main() {
 
     const cancel = new AbortController();
     const waiting = new Promise<void>(resolve => { blocked = resolve; });
+    const cancelLogs = [];
     const pending = service.execute({ ...options, threadId: 'cancel', signal: AbortSignal.any([signal, cancel.signal]),
+      runId: 'cancel-probe', onLog: line => cancelLogs.push(line),
       messages: [{ role: 'user', content: 'HOLD_CONNECTION_PROBE' }] });
     const rejected = assert.rejects(pending, { name: 'AbortError' });
     await waiting;
@@ -61,6 +76,7 @@ async function main() {
     assert.equal(children.length, 2, 'a busy connection must not be reassigned');
     cancel.abort('user_cancelled');
     await rejected;
+    assert(!cancelLogs.some(line => line.startsWith('agentic_codex_provider ')), 'a cancelled request is not a provider failure');
     await service.execute({ ...options, threadId: 'cancel', messages: [{ role: 'user', content: 'AFTER_CANCEL' }] });
     assert.equal(children.length, 2, 'a settled interruption must preserve its connection');
 
@@ -79,6 +95,30 @@ async function main() {
     assert.equal(authorizations.at(-1), 'Bearer fixture-token-v2');
     await service.execute({ ...options, messages: [{ role: 'user', content: 'ORIGINAL_CREDENTIALS' }] });
     assert.equal(authorizations.at(-1), undefined, 'a retained gateway must not use another runtime credential');
+
+    async function checkProviderFailure(failure, errorPattern, count) {
+      const logs: string[] = [];
+      const runId = `diagnostics-${failure}`;
+      await assert.rejects(service.execute({ ...options, runId, onLog: line => logs.push(line),
+        messages: [{ role: 'user', content: `PROVIDER_FAILURE_${failure}` }] }), errorPattern);
+      assert.equal(failures.get(failure), count, 'native retries must have a single bounded budget');
+      const prefix = 'agentic_codex_provider ';
+      const records = logs.filter(line => line.startsWith(prefix)).map(line => JSON.parse(line.slice(prefix.length)));
+      assert(records.length > 0, 'the retained gateway must report failures to the current run');
+      assert(records.every(row => row.runId === runId));
+      assert.doesNotMatch(logs.join('\n'), /FIXTURE_RESPONSE_BODY|PROVIDER_FAILURE_|fixture-token-v2/);
+      return records;
+    }
+    const headers = await checkProviderFailure('headers', /502.*ECONNRESET/, 3);
+    assert(headers.some(row => row.phase === 'upstream_headers' && row.code === 'ECONNRESET' && row.httpStatus === 502
+      && Number.isFinite(row.elapsedMs)));
+    const stream = await checkProviderFailure('stream', /stream.*(?:closed|disconnected)/i, 3);
+    assert(stream.some(row => row.phase === 'upstream_stream' && ['ECONNRESET', 'ERR_STREAM_PREMATURE_CLOSE'].includes(row.code)
+      && row.upstreamStatus === 200 && row.upstreamRequestId === 'fixture-stream-id'));
+    const eof = await checkProviderFailure('eof', /stream.*(?:closed|disconnected)/i, 3);
+    assert(eof.some(row => row.phase === 'codex_stream' && row.code === 'responseStreamDisconnected' && row.willRetry === true));
+    const http = await checkProviderFailure('http', /FIXTURE_RESPONSE_BODY/, 3);
+    assert(http.some(row => row.phase === 'upstream_http' && row.upstreamStatus === 422 && row.upstreamRequestId === 'fixture-http-id'));
 
     const startupCancel = new AbortController();
     onSpawn = () => startupCancel.abort('startup_cancelled');
@@ -128,7 +168,7 @@ async function main() {
     assert(fs.realpathSync(dataRoot).startsWith(fs.realpathSync(os.tmpdir()) + path.sep));
     await fs.promises.rm(dataRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
-  console.log('SMOKE PASS: retained Codex connections, separate conversations, concurrent cancellation and generation settings');
+  console.log('SMOKE PASS: retained Codex connections, provider diagnostics, bounded retries, cancellation and generation settings');
 }
 
 main().catch(error => { console.error('SMOKE FAIL:', error); process.exitCode = 1; });

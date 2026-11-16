@@ -227,7 +227,7 @@ async function runComposerSmoke() {
     assert.equal(sourceOnly.receipt.wikiIds.length,0);
     const activityBeforeRestart=service.get({sessionId:session.id}).activity;
     await service.shutdown(); closeAllAppDbs();
-    service=await createImportService(root,{semanticSearchEnabled:false,searchSyncMode:'manual'},{parseDocument});
+    service=await createImportService(root,{semanticSearchEnabled:false,searchSyncMode:'manual'},{parseDocument,composeWikis:require('../src/knowledge/wikiComposerSimple').composeWikisSimple});
     assert.deepEqual(service.get({sessionId:session.id}).activity,activityBeforeRestart,'completed transcript survives reopening the service');
     console.log(JSON.stringify({ok:true,suite:'knowledge-llm-compose',readCalls,calls,saved:receipt.wikiIds.length}));
   } finally {

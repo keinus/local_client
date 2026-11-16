@@ -159,13 +159,6 @@ function createAgenticView(dependencies: any = {}) {
     for (const child of Array.from(template.content.children)) if (child !== nextShell) host.appendChild(child);
   }
 
-  function setComposerExpanded(expanded) {
-    capturePrompt();
-    state.agenticComposerExpanded = expanded;
-    render({ preserveMessages: true });
-    focusElementWithoutScroll(document.getElementById('agenticTaskPrompt'));
-  }
-
   function setAttachmentPanelOpen(open) {
     state.agenticAttachmentPanelOpen = open;
     renderAgenticAttachmentPreview();
@@ -174,13 +167,7 @@ function createAgenticView(dependencies: any = {}) {
   function resizePrompt(promptEl = document.getElementById('agenticTaskPrompt')) {
     if (!promptEl) return;
     const scrollTop = promptEl.scrollTop;
-    const canvas = promptEl.closest('.agentic-run-canvas');
-    const composer = promptEl.closest('[data-agentic-composer]');
-    const chromeHeight = (canvas?.querySelector('.agentic-center-bar')?.clientHeight || 45)
-      + Math.max(80, (composer?.offsetHeight || 0) - promptEl.offsetHeight) + 122;
-    const maxHeight = state.agenticComposerExpanded
-      ? Math.max(96, Math.min(540, (canvas?.clientHeight || window.innerHeight) - chromeHeight))
-      : Math.max(64, Math.min(120, window.innerHeight * 0.13));
+    const maxHeight = Math.max(64, Math.min(120, window.innerHeight * 0.13));
     resizePromptElement(promptEl, maxHeight);
     promptEl.scrollTop = scrollTop;
   }
@@ -670,8 +657,10 @@ function createAgenticView(dependencies: any = {}) {
     const writeMode = state.agenticWorkspacePolicy?.writeMode === 'deny' ? 'deny' : 'allow';
     const writeLabel = writeMode === 'deny' ? '쓰기 차단' : '쓰기 허용';
     const sendLabel = attachmentBusy ? '첨부 처리 중...' : context.runButtonLabel;
+    const canSend = context.hasWorkspace && !context.inputBlocked && !attachmentBusy && !context.reference;
+    const canContinue = canSend && agenticRunMatchesCurrentThread(context.run);
     return `
-      <div class="composer-shell agentic-composer-panel${state.agenticComposerExpanded ? ' is-expanded' : ''}" data-agentic-composer="true">
+      <div class="composer-shell agentic-composer-panel" data-agentic-composer="true">
         ${historyView.renderAgenticProjectHeader(context.hasWorkspace)}
         ${context.reference ? `<div class="agentic-composer-context" role="status">이전 결과를 참고하고 있습니다. 작성 대상: ${esc(context.activeTitle)} <button type="button" class="secondary slim-btn" data-agentic-return-active>작성 중인 작업으로</button>${!context.inputBlocked ? '<button type="button" class="secondary slim-btn" data-agentic-continue-selected>이 작업에서 이어서 작성</button>' : ''}</div>` : ''}
         <div class="composer-field">
@@ -683,8 +672,8 @@ function createAgenticView(dependencies: any = {}) {
             <span class="agentic-composer-permission" data-write-mode="${escAttr(writeMode)}" ${context.hasWorkspace && writeLabel ? '' : 'hidden'}>${esc(writeLabel || '')}</span>
             ${renderAgenticModelControl()}
             <input id="agenticFileInput" type="file" accept="${CHAT_ATTACHMENT_ACCEPT}" multiple hidden />
-            <button type="button" class="secondary slim-btn" data-agentic-expand-composer aria-expanded="${state.agenticComposerExpanded === true}">${state.agenticComposerExpanded ? '접기' : '넓게 쓰기'}</button>
-            <button type="button" id="startAgenticRunBtn" class="composer-send-btn${sendLabel === '실행' ? ' send-icon' : ''}" title="${escAttr(sendLabel)}" ${!context.hasWorkspace || context.inputBlocked || attachmentBusy || context.reference ? 'disabled' : ''}>${esc(sendLabel)}</button>
+            <button type="button" class="secondary slim-btn" data-agentic-continue-run title="입력 없이 현재 작업 이어가기" ${canContinue ? '' : 'disabled'}>이어가기</button>
+            <button type="button" id="startAgenticRunBtn" class="composer-send-btn${sendLabel === '실행' ? ' send-icon' : ''}" title="${escAttr(sendLabel)}" ${canSend ? '' : 'disabled'}>${esc(sendLabel)}</button>
           </div>
         </div>
         <div class="agentic-composer-hint">Enter 실행 <span>·</span> Shift+Enter 줄바꿈</div>
@@ -776,7 +765,7 @@ function createAgenticView(dependencies: any = {}) {
 
     if (!preservedMessages) unmountAgenticMessages();
     const html = `
-      <div class="agentic-focused-workspace${historyDocked && historyExpanded ? ' history-docked' : ''}${inspectorExpanded ? '' : ' inspector-collapsed'}${state.agenticComposerExpanded ? ' composer-expanded' : ''}" data-agentic-workspace-shell>
+      <div class="agentic-focused-workspace${historyDocked && historyExpanded ? ' history-docked' : ''}${inspectorExpanded ? '' : ' inspector-collapsed'}" data-agentic-workspace-shell>
         ${historyView.renderAgenticHistoryOverlay({ docked: historyDocked, hasWorkspace, newTaskDisabled: inputBlocked || Number(state.agenticAttachmentPendingCount || 0) > 0 })}
 
         <div class="agentic-workbench-header">
@@ -863,7 +852,6 @@ function createAgenticView(dependencies: any = {}) {
     resizePrompt,
     capturePrompt,
     finishComposition,
-    setComposerExpanded,
     setAttachmentPanelOpen,
     onModelsChanged,
     renderAttachmentPreview: renderAgenticAttachmentPreview,

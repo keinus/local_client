@@ -9,6 +9,15 @@ function createAgenticGit(dependencies: any = {}) {
     addWorkspaceOpenEvent
   } = dependencies;
 
+  function gitFailureMessage(result, fallback) {
+    return [result.stderr, result.stdout, result.error, result.code]
+      .map((value) => String(value || '').trim()).find(Boolean) || fallback;
+  }
+
+  function gitDiffFailed() {
+    return state.agenticGitDiff?.ok === false || (!state.agenticGitDiff && Boolean(state.agenticGitError));
+  }
+
   function agenticGitStatusLabel(status) {
     if (!state.agenticWorkspaceId) return 'workspace 없음';
     if (state.agenticGitBusy) return '새로고침 중';
@@ -151,7 +160,7 @@ function createAgenticGit(dependencies: any = {}) {
         const diff = String(state.agenticGitDiff?.diff || '');
         const firstHunk = diff.search(/^@@/m);
         const preview = firstHunk === -1 ? diff : diff.slice(firstHunk);
-        const message = state.agenticGitBusy ? '변경을 불러오는 중입니다.' : state.agenticGitError ? '변경을 불러오지 못했습니다.' : '이 범위에 diff가 없습니다.';
+        const message = state.agenticGitBusy ? '변경을 불러오는 중입니다.' : gitDiffFailed() ? '변경을 불러오지 못했습니다.' : '이 범위에 diff가 없습니다.';
         return `<div class="agentic-review-file">
           <button type="button" data-agentic-review-file="${escAttr(filePath)}" aria-expanded="${expanded}" title="${escAttr(filePath)}">
             <span class="agentic-review-file-name">${esc(filePath.split(/[\\/]/).pop() || filePath)}</span><code>${esc(file.xy || '')}</code>
@@ -177,7 +186,7 @@ function createAgenticGit(dependencies: any = {}) {
         ? `${state.agenticGitScope} · ${state.agenticGitDiffPath}`
         : `${state.agenticGitScope} diff`
       : 'Git 저장소가 확인되면 diff를 표시합니다.';
-    const diffHtml = renderDiffLines(diffText || (state.agenticGitError ? 'diff를 불러오지 못했습니다.' : '이 범위에 diff가 없습니다.'));
+    const diffHtml = renderDiffLines(diffText || (gitDiffFailed() ? 'diff를 불러오지 못했습니다.' : '이 범위에 diff가 없습니다.'));
     return `
       <section class="agentic-git-view" data-agentic-git-view aria-label="Git 변경 검토">
         <header class="agentic-git-view-head">
@@ -185,10 +194,10 @@ function createAgenticGit(dependencies: any = {}) {
           <button type="button" class="secondary slim-btn" data-agentic-git-refresh ${state.agenticGitBusy || !hasWorkspace ? 'disabled' : ''}>새로고침</button>
         </header>
         ${!hasWorkspace ? '<p class="empty-note agentic-git-empty">workspace를 선택하세요</p>' : `
-          ${state.agenticGitError ? `<p class="notice danger agentic-git-notice">${esc(state.agenticGitError)}</p>` : ''}
+          ${state.agenticGitError ? `<p class="notice danger agentic-git-notice" role="alert">${esc(state.agenticGitError)}</p>` : ''}
           ${!status ? '<p class="empty-note agentic-git-empty">Git 상태를 불러오지 않았습니다.</p>' : status?.isRepo === false || status?.ok === false ? `
-            <p class="notice ${status?.code === 'git_unavailable' ? 'danger' : 'warning'} agentic-git-notice">${status?.code === 'git_unavailable' ? 'Git 실행 파일을 사용할 수 없습니다.' : 'Git 저장소가 아닙니다'}</p>
-            ${status?.isRepo === false && status?.canInit !== false ? '<button type="button" class="secondary slim-btn danger" data-agentic-git-init>Git 저장소 초기화</button>' : ''}
+            ${state.agenticGitError ? '' : `<p class="notice ${status?.code === 'git_unavailable' ? 'danger' : 'warning'} agentic-git-notice">${status?.code === 'git_unavailable' ? 'Git 실행 파일을 사용할 수 없습니다.' : 'Git 저장소가 아닙니다'}</p>`}
+            ${status?.isRepo === false && status?.canInit !== false ? `<button type="button" class="secondary slim-btn danger" data-agentic-git-init ${disabled ? 'disabled' : ''}>Git 저장소 초기화</button>` : ''}
           ` : `
             <div class="agentic-git-toolbar" aria-label="Git diff 범위">${renderAgenticGitScopeButtons(disabled)}</div>
             <div class="agentic-git-view-layout">
@@ -199,13 +208,14 @@ function createAgenticGit(dependencies: any = {}) {
                 ${state.agenticGitDiff?.truncated ? '<p class="empty-note">diff가 길어 일부만 표시합니다. 파일을 선택해 범위를 좁히세요.</p>' : ''}
               </div>
             </div>
+            ${Number(status?.counts?.dirty || 0) > 0 && !Number(status?.counts?.staged || 0) ? '<p class="helper agentic-git-notice">커밋할 파일을 + 또는 Stage all로 먼저 스테이징하세요.</p>' : ''}
             <div class="agentic-git-commit-row">
+              <button type="button" class="secondary slim-btn" data-agentic-git-action="stage" data-agentic-git-all="true" ${disabled ? 'disabled' : ''}>Stage all</button>
               <input id="agenticGitCommitMessage" type="text" value="${escAttr(state.agenticGitCommitMessage || '')}" aria-label="커밋 메시지" placeholder="커밋 메시지" ${disabled ? 'disabled' : ''} />
               <button type="button" class="secondary slim-btn" data-agentic-git-action="commit" ${disabled ? 'disabled' : ''}>Commit</button>
             </div>
             <details class="agentic-git-management"><summary>Git 작업 · worktree 관리</summary>
             <div class="agentic-git-actions">
-              <button type="button" class="secondary slim-btn" data-agentic-git-action="stage" data-agentic-git-all="true" ${disabled ? 'disabled' : ''}>Stage all</button>
               <button type="button" class="secondary slim-btn" data-agentic-git-action="unstage" data-agentic-git-all="true" ${disabled ? 'disabled' : ''}>Unstage all</button>
               <button type="button" class="secondary slim-btn danger" data-agentic-git-action="revert" data-agentic-git-all="true" ${disabled ? 'disabled' : ''}>Revert all</button>
               <button type="button" class="secondary slim-btn" data-agentic-git-action="push" ${disabled ? 'disabled' : ''}>Push</button>
@@ -247,7 +257,11 @@ function createAgenticGit(dependencies: any = {}) {
         state.agenticGitDiff = null;
         state.agenticGitWorktrees = [];
         state.agenticGitDiffPath = '';
-        state.agenticGitError = status?.code && status.code !== 'git_repo_required' ? String(status.code) : '';
+        if (status.code === 'git_repo_outside_workspace' && status.parentRepoRoot) {
+          state.agenticGitError = `상위 Git 저장소: ${status.parentRepoRoot}. 저장소 루트를 작업 공간으로 여세요.`;
+        } else if (!['git_repo_required', 'git_unavailable'].includes(status.code)) {
+          state.agenticGitError = gitFailureMessage(status, 'git_status_failed');
+        }
         return;
       }
       if (typeof appApi?.getAgenticGitDiff === 'function') {
@@ -258,7 +272,7 @@ function createAgenticGit(dependencies: any = {}) {
           maxChars: 40000
         });
         if (state.agenticGitDiff?.ok === false) {
-          state.agenticGitError = String(state.agenticGitDiff.stderr || state.agenticGitDiff.error || state.agenticGitDiff.code || 'git_diff_failed');
+          state.agenticGitError = gitFailureMessage(state.agenticGitDiff, 'git_diff_failed');
         }
       }
       if (typeof appApi?.listAgenticGitWorktrees === 'function') {
@@ -297,7 +311,8 @@ function createAgenticGit(dependencies: any = {}) {
     if (action === 'commit') {
       payload.message = String(state.agenticGitCommitMessage || '').trim();
       if (!payload.message) {
-        addWorkspaceOpenEvent('git_error', 'Commit message is required.');
+        state.agenticGitError = '커밋 메시지를 입력하세요.';
+        addWorkspaceOpenEvent('git_error', state.agenticGitError);
         return;
       }
     }
@@ -309,7 +324,7 @@ function createAgenticGit(dependencies: any = {}) {
     render();
     try {
       const out = await appApi.runAgenticGitAction(payload);
-      if (out?.ok === false) throw new Error(out.error || out.stderr || out.code || 'git_action_failed');
+      if (out?.ok === false) throw new Error(gitFailureMessage(out, 'git_action_failed'));
       if (action === 'commit') state.agenticGitCommitMessage = '';
       if (action === 'create_worktree') {
         state.agenticGitWorktreeName = '';
@@ -340,7 +355,7 @@ function createAgenticGit(dependencies: any = {}) {
         workspaceId: state.agenticWorkspaceId
       });
       if (out?.canceled) return;
-      if (out?.ok === false) throw new Error(out.error || out.stderr || 'git_init_failed');
+      if (out?.ok === false) throw new Error(gitFailureMessage(out, 'git_init_failed'));
       addWorkspaceOpenEvent('git_init', 'git init completed.');
       await refreshAgenticGit({ render: false });
     } catch (err) {

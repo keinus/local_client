@@ -18,8 +18,32 @@ async function main() {
   }).trim();
   assert.equal(actualCodex, `codex-cli ${codexVersion}`);
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-live-'));
-  const workspaceRoot = path.join(dataRoot, 'workspace');
+  const windows = process.platform === 'win32';
+  const windowsPowerShell = windows ? path.join(process.env.SystemRoot || 'C:\\Windows',
+    'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : '';
+  const workspaceRoot = path.join(dataRoot, windows ? '한글 작업 공간' : 'workspace');
   fs.mkdirSync(workspaceRoot);
+  const fallbackPatchName = '한글 파일.txt';
+  const fallbackPatchValue = "변경된 '내용'과 \"따옴표\"";
+  const manualPatchName = windows ? '수동 패치.txt' : 'manual-patch.txt';
+  if (windows) fs.writeFileSync(path.join(workspaceRoot, fallbackPatchName), 'before\n');
+  const windowsUtf8Probe = [
+    "if ($env:PYTHONUTF8 -ne '1' -or $env:PYTHONIOENCODING -ne 'utf-8') { throw 'Python UTF-8 defaults missing' }",
+    '$OutputEncoding = [System.Text.UTF8Encoding]::new($false)',
+    '[Console]::OutputEncoding = $OutputEncoding',
+    "$patch = @'",
+    `--- "a/${fallbackPatchName}"`,
+    `+++ "b/${fallbackPatchName}"`,
+    '@@ -1 +1 @@',
+    '-before',
+    `+${fallbackPatchValue}`,
+    "'@",
+    '$patch | git -c core.autocrlf=false apply --check -',
+    'if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }',
+    '$patch | git -c core.autocrlf=false apply -',
+    'if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }',
+    `Get-Content -LiteralPath '${fallbackPatchName}' -Encoding UTF8`
+  ].join('\n');
   fs.writeFileSync(path.join(workspaceRoot, '.env'), 'ENV_FILE_PROBE');
   fs.mkdirSync(path.join(workspaceRoot, '.git'));
   fs.writeFileSync(path.join(workspaceRoot, '.git', 'HEAD'), 'ref: refs/heads/main\n');
@@ -77,11 +101,11 @@ async function main() {
     const runTool = requests.length === 3 || manualExecution;
     const askQuestion = requests.length === 5;
     const shellTool = body.tools.find(tool => ['exec_command', 'shell_command'].includes(tool.name))?.name;
-    const cmd = manualExecution ? (process.platform === 'win32'
-      ? "Set-Content -LiteralPath manual.txt -Value 'MANUAL_EXEC'" : 'printf MANUAL_EXEC > manual.txt') : process.platform === 'win32'
-      ? "Set-Content -LiteralPath generated.txt -Value 'CODEX_TOOL_PROBE'; Get-Content -LiteralPath generated.txt,.env,dist/excluded-listing-probe.txt; " + probeGitWrite + listFiles
+    const cmd = manualExecution ? (windows
+      ? "Set-Content -LiteralPath manual.txt -Value 'MANUAL_EXEC'" : 'printf MANUAL_EXEC > manual.txt') : windows
+      ? "Set-Content -LiteralPath generated.txt -Value 'CODEX_TOOL_PROBE'; Get-Content -LiteralPath generated.txt,.env,dist/excluded-listing-probe.txt; " + probeGitWrite + listFiles + '\n' + windowsUtf8Probe
       : "printf CODEX_TOOL_PROBE > generated.txt; cat generated.txt .env dist/excluded-listing-probe.txt; " + probeGitWrite + listFiles;
-    const patchTarget = requests.length === 8 ? 'manual-patch.txt' : '.git/blocked-patch.txt';
+    const patchTarget = requests.length === 8 ? manualPatchName : '.git/blocked-patch.txt';
     const item: any = replayProbe && replayRequests.length <= malformedArguments.length
       ? { id: `malformed-history-${replayRequests.length}`, type: 'function_call',
         call_id: `malformed-history-call-${replayRequests.length}`, name: shellTool,
@@ -93,7 +117,9 @@ async function main() {
       ? { id: 'question-probe', type: 'function_call', call_id: 'question-call', name: 'request_user_input', arguments: JSON.stringify({ questions: [{ id: 'path', header: 'Path', question: 'Choose the working path.', options: [{ label: 'Path A', description: 'First path' }, { label: 'Path B', description: 'Second path' }] }] }), status: 'completed' }
       : runTool
       ? { id: 'tool-probe', type: 'function_call', call_id: 'probe-call', name: shellTool,
-        arguments: JSON.stringify(shellTool === 'shell_command' ? { command: cmd } : { cmd, max_output_tokens: 1000 }), status: 'completed' }
+        arguments: JSON.stringify(shellTool === 'shell_command' ? { command: cmd } : {
+          cmd, max_output_tokens: 1000, ...(windows && !manualExecution ? { shell: windowsPowerShell } : {})
+        }), status: 'completed' }
       : { id: `message-${requests.length}`, type: 'message', role: 'assistant', status: 'completed', phase: 'final_answer',
         content: [{ type: 'output_text', text: 'Controlled Codex answer.', annotations: [] }] };
     const response = { id, object: 'response', created_at: Math.floor(Date.now() / 1000), model: body.model, output: [item],
@@ -174,6 +200,16 @@ async function main() {
     assert.equal(listing.events.find(event => event.type === 'tool_result' && event.tool === 'terminal')?.output?.exitCode, 0, toolOutput);
     assert.match(JSON.stringify(requests.at(-1)), /Skip paths ignored by \.gitignore/);
     assert.equal(fs.readFileSync(path.join(workspaceRoot, 'generated.txt'), 'utf8').trim(), 'CODEX_TOOL_PROBE');
+    if (windows) {
+      assert.equal(fs.readFileSync(path.join(workspaceRoot, fallbackPatchName), 'utf8').trimEnd(), fallbackPatchValue);
+      assert(listing.events.some(event => event.type === 'tool_result' && event.output?.stdout?.includes(fallbackPatchValue)),
+        'Korean command output must reach the Agentic transcript unchanged');
+      for (const request of [requests[0], requests[1]]) {
+        const prompt = JSON.stringify(request);
+        assert.match(prompt, /Select-Object -First/);
+        assert.match(prompt, /git apply --check -/);
+      }
+    }
     const question = await service.execute({ ...options, threadId: 'question-probe', ragEnabled: false,
       messages: [{ role: 'user', content: 'Ask me which working path to use.' }] });
     assert(question.finalText.includes('Choose the working path.'), question.finalText + ' ' + JSON.stringify(requests.at(-1).input.filter(item => item.type === 'function_call_output')));
@@ -202,17 +238,17 @@ async function main() {
         if (approval.operation === 'write') {
           const target = approval.arguments.path;
           assert(!fs.existsSync(target), 'patch must wait for approval');
-          decideCodexApproval(dataRoot, approval.id, path.basename(target) === 'manual-patch.txt');
+          decideCodexApproval(dataRoot, approval.id, path.basename(target) === manualPatchName);
         } else decideCodexApproval(dataRoot, approval.id, true);
       } });
     assert.deepEqual(approvals, ['write', 'write', 'execute']);
     assert.equal(manual.finalText, 'Controlled Codex answer.');
-    assert(fs.existsSync(path.join(workspaceRoot, 'manual-patch.txt')), JSON.stringify({
+    assert(fs.existsSync(path.join(workspaceRoot, manualPatchName)), JSON.stringify({
       tools: requests[7].tools.map(tool => [tool.type, tool.name]),
       outputs: requests.at(-1).input.filter(item => item.type.endsWith('_tool_call_output')),
       patches: manual.events.filter(event => event.tool === 'patch')
     }));
-    assert.equal(fs.readFileSync(path.join(workspaceRoot, 'manual-patch.txt'), 'utf8').trim(), 'MANUAL_PATCH');
+    assert.equal(fs.readFileSync(path.join(workspaceRoot, manualPatchName), 'utf8').trim(), 'MANUAL_PATCH');
     assert(!fs.existsSync(path.join(workspaceRoot, '.git', 'blocked-patch.txt')), 'declining the patch must leave .git untouched');
     assert.equal(fs.readFileSync(path.join(workspaceRoot, 'manual.txt'), 'utf8').trim(), 'MANUAL_EXEC');
 

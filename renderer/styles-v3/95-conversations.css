@@ -354,7 +354,7 @@
 #view-agentic .agentic-composer-panel .composer-input-shell { grid-template-columns: auto minmax(0, 1fr) auto auto auto; gap: 4px; }
 #view-agentic .agentic-composer-permission { color: var(--v3-text-soft); font-size: 13px; }
 #view-agentic .agentic-composer-permission[data-write-mode='ask'] { color: var(--v3-warning); }
-#view-agentic .agentic-composer-panel [data-agentic-expand-composer] { min-height: 32px; padding: 4px 7px; border-color: transparent; font-size: 13px; }
+#view-agentic .agentic-composer-panel [data-agentic-continue-run] { min-height: 32px; padding: 4px 7px; border-color: transparent; font-size: 13px; }
 #view-agentic .agentic-composer-panel .agentic-model-control { justify-content: end; }
 #view-agentic .agentic-composer-panel .agentic-model-control select { height: 32px; font-size: 13px; }
 

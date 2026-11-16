@@ -44,14 +44,16 @@ async function main() {
     const folder=path.join(root,'source');fs.mkdirSync(folder);
     fs.writeFileSync(path.join(folder,'first.md'),'# First source\n\nThe control condition must be retained.');
     fs.writeFileSync(path.join(folder,'second.txt'),'# Second source\n\nThe failed experiment must be retained.');
-    service=await createImportService(root,{semanticSearchEnabled:false,searchSyncMode:'manual'},{parseDocument});
+    service=await createImportService(root,{semanticSearchEnabled:false,searchSyncMode:'manual'},{parseDocument,composeWikis:require('./wiki-agent-fixture').createWikiAgentFixture({beforeTurn:async({input,signal})=>{calls.push(input);if(hold)await new Promise((resolve,reject)=>{releaseHold=resolve;signal.addEventListener('abort',()=>reject(new Error('canceled')),{once:true});});}})});
     captures=createCaptureStore(root);
     const api={
       knowledgeCaptureBegin:p=>captures.begin(1,p),knowledgeCaptureAppend:p=>captures.append(1,{...p,bytes:new Uint8Array(p.bytes)}),knowledgeCaptureFinish:p=>captures.finish(1,p),
       knowledgeCreateImport:p=>service.create({...p,capture:captures.get(1,p.captureId,true)}),
       knowledgeListImports:p=>service.list(p),knowledgeGetImport:p=>service.get(p),knowledgeReview:p=>service.review(p),
-      knowledgeSourcePreview:p=>service.sourcePreview(p),knowledgePatchInput:p=>service.patchInput(p),knowledgePatchDraft:p=>service.patchDraft(p),
+      knowledgeSourcePreview:p=>service.sourcePreview(p),knowledgePatchInput:p=>service.patchInput(p),knowledgePatchDraft:p=>service.patchDraft(p,runtime),
       knowledgeCancelImport:p=>service.cancel(p),
+      knowledgeCreateWikiDraft:p=>service.createWikiDraft(p),knowledgePrepareImportSnapshot:p=>service.prepareImportSnapshot(p),
+      knowledgePlan:p=>service.plan({...p,imageMode:'off'},runtime),knowledgeRecheck:p=>service.recheck(p,runtime),
       knowledgeApply:p=>{const receipt=service.apply(p);receipts.push(receipt);return receipt;},
       knowledgeGenerateImport:async p=>{active++;maxActive=Math.max(maxActive,active);generations.push(p);try{return await service.generateImport({...p,imageMode:'off'},runtime);}finally{active--;}},
       knowledgeChooseImportSource:async p=>{
@@ -99,7 +101,7 @@ async function main() {
     await wait('document.body.textContent.includes("KB ZIP은 관리")');assert.equal(calls.length,0,'dropping a ZIP must not call the LLM');
     await click('[data-rich-method="paste"]');await fill('[data-rich-paste]','# Paste source\n\nPreserve the design rationale.');await fill('[data-rich-entry-tags]','retained-tag');
     await click('[data-rich-action="paste"]');await ready();
-    assert.equal(calls.length,2,'one generation and one review for a short source');assert.equal(receipts.length,0,'no implicit save');
+    assert.equal(calls.length,1,'one agent task and no automatic source review for a short source');assert.equal(receipts.length,0,'no implicit save');
     assert(generations.at(-1).tags.includes('retained-tag'),'pasted source tags survive');await capture('generated-desktop');
     await click('[data-rich-action="apply"]');await wait('document.body.textContent.includes("Wiki를 저장했습니다")');assert.equal(receipts.length,1);
     await evaluate(`window.editor.openFiles([{file:new File(['# File source\\n\\nFull content.'],'first.txt')},{file:new File(['<h1>HTML source</h1><p>Full conditions.</p>'],'second.html')}])`);
@@ -107,13 +109,38 @@ async function main() {
     const beforeNext=calls.length;await click('[data-rich-action="next-document"]');await ready();await wait('document.querySelector(\'[data-rich-field="body"]\')?.value.includes("HTML source")');assert.equal(calls.length,beforeNext,'next prepared document reuses generated work');
     await evaluate('window.editor.openSource("folder")');await ready();assert.equal(generations.length,5);assert.equal(receipts.length,1);
     await evaluate('window.editor.openWiki()');await click('[data-rich-action="import-entry"]');await click('[data-rich-method="url"]');await fill('[data-rich-url]','https://example.test/source.txt');await click('[data-rich-action="url"]');await ready();assert.equal(generations.length,6);
+    await evaluate('window.editor.openWiki()');
+    await fill('[data-wiki-draft-field="body"]',('조건과 예제는 모두 보존합니다.\n\n').repeat(500));
+    const beforeAgentManual=calls.length;
+    await click('[data-rich-action="generate-manual"]');await ready();
+    assert.equal(calls.length,beforeAgentManual+1,'one click starts one agent task without an extra prompt');
+    assert(await evaluate("Boolean(document.querySelector('.wiki-composer-pages'))"),'long source produces several Wiki drafts');
+    assert(await evaluate('document.body.textContent.includes("원문 대조 미실행")'),'source review is optional');
+    await capture('agent-one-click-desktop');
     await client.send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});await capture('generated-mobile');
     await client.send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
+    await click('[data-rich-action="apply"]');await wait('document.body.textContent.includes("Wiki를 저장했습니다")');
+    const savedDoc=require('../src/wikiStore').getWikiDoc(root,receipts.at(-1).wikiIds[0],{semanticSearchEnabled:false,searchSyncMode:'manual'});
+    await evaluate(`window.editor.openWiki(${JSON.stringify(savedDoc)})`);
+    await fill('[data-wiki-draft-field="body"]',savedDoc.body_markdown+'\n저장한 문서를 대조 전에 편집합니다.');
+    await click('[data-rich-action="toggle-quality"]');
+    const beforeSavedReview=generations.length;
+    hold=true;await click('[data-rich-action="recheck"]');await ready();
+    assert.equal(await evaluate('document.querySelector(\'[data-rich-action="recheck"]\').disabled'),true,'comparison button prevents duplicate requests');
+    assert.equal(await evaluate('document.querySelector(\'[data-rich-field="body"]\').disabled'),false,'source comparison leaves the editor available');
+    assert.equal(await evaluate('document.querySelector(\'[data-rich-action="apply"]\').disabled'),false,'source comparison leaves saving available');
+    const editedDuringReview=savedDoc.body_markdown+'\n원문 대조 중에도 편집하고 저장합니다.';
+    await fill('[data-rich-field="body"]',editedDuringReview);
+    const beforeReviewSave=receipts.length;
+    await click('[data-rich-action="apply"]');await wait('document.body.textContent.includes("Wiki를 저장했습니다")');
+    assert.equal(receipts.length,beforeReviewSave+1);assert.equal(generations.length,beforeSavedReview,'saved source comparison does not regenerate');
+    assert.equal(require('../src/wikiStore').getWikiDoc(root,savedDoc.id,{semanticSearchEnabled:false,searchSyncMode:'manual'}).body_markdown,editedDuringReview);
+    hold=false;releaseHold?.();
     hold=true;await evaluate('window.editor.openWiki()');await click('[data-rich-action="import-entry"]');await click('[data-rich-method="paste"]');await fill('[data-rich-paste]','# Cancel source\n\nKeep this original.');await click('[data-rich-action="paste"]');await wait('document.querySelector(\'[data-rich-action="cancel"]\')');
     await click('[data-rich-action="cancel"]');await wait('document.querySelector(\'[data-rich-action="resume"]\')');hold=false;releaseHold?.();
     await click('[data-rich-action="resume"]');await ready();
     assert.equal(errors.length,0,JSON.stringify(errors));
-    console.log(JSON.stringify({ok:true,suite:'knowledge-import-generation-ui',browser:'Chrome',checks:['paste tags','file and HTML batch','folder','ZIP restore guidance, no LLM','URL','sequential generation','no implicit save','prepared draft navigation','cancel and resume','desktop/mobile'],llmFixtureCalls:calls.length,screenshots}));
+    console.log(JSON.stringify({ok:true,suite:'knowledge-import-generation-ui',browser:'Chrome',checks:['paste tags','file and HTML batch','folder','ZIP restore guidance, no LLM','URL','sequential generation','no implicit save','prepared draft navigation','one-click long source','saved source comparison','edit/save during comparison','cancel and resume','desktop/mobile'],llmFixtureCalls:calls.length,screenshots}));
   } finally {
     hold=false;releaseHold?.();
     if(client){await client.send('Browser.close').catch(()=>{});client.close();}

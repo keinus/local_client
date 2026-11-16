@@ -17,7 +17,8 @@ function validateDraft(draft, body, ir, maxChars = 40000) {
   let preserved = 0, edited = 0, excluded = 0;
   const owned = new Uint8Array(ir.blocks.length);
   const v3=draft.compositionVersion===3;
-  const simple=draft.compositionVersion===4;
+  const agent=draft.compositionVersion===5;
+  const simple=draft.compositionVersion===4 || agent;
   const sourceIntervals=[];
   const elementIndex=v3 ? draft.documentElements : null;
   const elementOwned=new Set();
@@ -83,8 +84,8 @@ function validateDraft(draft, body, ir, maxChars = 40000) {
     const mode = item.included === false ? 'excluded' : unchanged ? 'preserve' : 'edited';
     const reviewHash = itemReviewHash(draft,item);
     const isImageAnalysis = mode === 'edited' && item.body === sliceBlocks(generated.body,generated.ir,item.first,item.last);
-    if (!draft.wikiOnly && (mode !== 'preserve' || draft.compositionVersion) && item.acceptedHash !== reviewHash) issues.push({itemId: item.id, code: draft.compositionVersion ? 'composition_confirmation_required' : isImageAnalysis ? 'image_analysis_confirmation_required' : mode === 'edited' ? 'edit_confirmation_required' : 'exclusion_confirmation_required'});
-    if (item.included !== false && (simple ? !require('./wikiComposerSimple').withinWikiTokenLimit(item) : item.body.length > maxChars)) issues.push({itemId: item.id, code: simple ? 'wiki_token_limit' : 'page_too_large'});
+    if (!agent && !draft.wikiOnly && (mode !== 'preserve' || draft.compositionVersion) && item.acceptedHash !== reviewHash) issues.push({itemId: item.id, code: draft.compositionVersion ? 'composition_confirmation_required' : isImageAnalysis ? 'image_analysis_confirmation_required' : mode === 'edited' ? 'edit_confirmation_required' : 'exclusion_confirmation_required'});
+    if (item.included !== false && (agent ? require('./wikiSizePolicy').validateWikiSizeReceipt(item).status!=='verified' : simple ? !require('./wikiComposerSimple').withinWikiTokenLimit(item) : item.body.length > maxChars)) issues.push({itemId: item.id, code: simple ? 'wiki_token_limit' : 'page_too_large'});
     if (item.included !== false && !item.body.trim()) issues.push({itemId: item.id, code: 'empty_page'});
     for (const image of managedImages(item.body)) if (!sourceAssets.has(image.blobId)) fail('knowledge_unknown_draft_asset');
     if (mode === 'preserve') preserved += blockCount;
@@ -103,7 +104,7 @@ function validateDraft(draft, body, ir, maxChars = 40000) {
     ...(draft.imageAnalysis?.length ? {imageAnalysis:draft.imageAnalysis} : {}),
     ...(draft.compositionVersion ? {compositionVersion:draft.compositionVersion,excludedSources:draft.excludedSources} : {})}));
   return {
-    version: simple ? 4 : v3 ? 3 : 2, scope:'structural', digest, valid: issues.length === 0, issues, totalBlocks: ir.blocks.length, preserved, edited, excluded,
+    version: agent ? 5 : simple ? 4 : v3 ? 3 : 2, scope:'structural', digest, valid: issues.length === 0, issues, totalBlocks: ir.blocks.length, preserved, edited, excluded,
     ...(simple ? {qualityReport:require('./wikiComposerSimple').qualitySummary(draft.items,draft.qualityReport?.extractionIssues || []),
       itemQuality:Object.fromEntries(draft.items.map(item=>[item.id,require('./wikiComposerSimple').qualitySummary([item])]))} : {}),
     ...(v3 ? {totalElements:elementIndex.elements.length,qualityReport:require('./wikiComposerV3').qualitySummary(draft.items,draft.qualityReport?.extractionIssues || []),

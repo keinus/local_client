@@ -756,6 +756,8 @@ function registerIpc({
   chatService,
   dataRoot,
   logFile,
+  onLog = null,
+  onErrorLog = null,
   historyStore,
   requestAppQuit = () => {},
   ipcMainDelegate = electronIpcMain,
@@ -964,6 +966,7 @@ function registerIpc({
         agenticConfig: appliedConfig?.agentic || {},
         ragConfig: appliedConfig?.rag || {},
         ragEnabled: appliedConfig?.rag?.enabledDefault !== false,
+        onLog,
         createMcpClient
       }
     });
@@ -1342,6 +1345,7 @@ function registerIpc({
   const knowledgeImports = registerKnowledgeImportIpc({
     ipcMain, dataRoot, getConfig: getAppliedConfig,
     getRuntime: () => buildKnowledgeRuntime(getAppliedConfig(), getUpstreamToken()),
+    onErrorLog,
     dialog, getWindow: (event) => BrowserWindow.fromWebContents(event.sender)
   });
 
@@ -2792,7 +2796,7 @@ function registerIpc({
       oldPath: asString(p, 'oldPath', '', 1024).trim(),
       newPath: asString(p, 'newPath', '', 1024).trim(),
       name: asString(p, 'name', '', 256).trim()
-    }, getAppliedConfig());
+    }, getAppliedConfig(), buildKnowledgeRuntime(getAppliedConfig(), getUpstreamToken()));
   });
 
   ipcMain.handle('wiki:move-folder', async (_event, payload) => {
@@ -2806,7 +2810,7 @@ function registerIpc({
       targetFolder: asString(p, 'targetFolder', '', 1024).trim(),
       newPath: asString(p, 'newPath', '', 1024).trim(),
       name: asString(p, 'name', '', 256).trim()
-    }, getAppliedConfig());
+    }, getAppliedConfig(), buildKnowledgeRuntime(getAppliedConfig(), getUpstreamToken()));
   });
 
   ipcMain.handle('wiki:reorder-folders', async (_event, payload) => {
@@ -2928,7 +2932,7 @@ function registerIpc({
     if (hasPayloadKey(p, 'sourceLinks') || hasPayloadKey(p, 'source_links')) {
       patch.sourceLinks = asObjectArray(p, hasPayloadKey(p, 'sourceLinks') ? 'sourceLinks' : 'source_links', 1000);
     }
-    return updateWikiDoc(dataRoot, id, patch, getAppliedConfig());
+    return updateWikiDoc(dataRoot, id, patch, getAppliedConfig(), buildKnowledgeRuntime(getAppliedConfig(), getUpstreamToken()));
   });
 
   ipcMain.handle('wiki:move-doc', async (_event, payload) => {
@@ -2947,7 +2951,7 @@ function registerIpc({
     } else if (hasPayloadKey(p, 'sort_order')) {
       input.sort_order = asNonNegativeInt(p, 'sort_order', 0, 100000);
     }
-    return moveWikiDoc(dataRoot, id, input, getAppliedConfig());
+    return moveWikiDoc(dataRoot, id, input, getAppliedConfig(),buildKnowledgeRuntime(getAppliedConfig(),getUpstreamToken()));
   });
 
   ipcMain.handle('wiki:move-and-update-doc', async (_event, payload) => {
@@ -3004,7 +3008,7 @@ function registerIpc({
     if (hasPayloadKey(p, 'sourceLinks') || hasPayloadKey(p, 'source_links')) {
       input.sourceLinks = asObjectArray(p, hasPayloadKey(p, 'sourceLinks') ? 'sourceLinks' : 'source_links', 1000);
     }
-    return moveAndUpdateWikiDoc(dataRoot, id, input, getAppliedConfig());
+    return moveAndUpdateWikiDoc(dataRoot, id, input, getAppliedConfig(), buildKnowledgeRuntime(getAppliedConfig(), getUpstreamToken()));
   });
 
   ipcMain.handle('wiki:bulk-move-docs', async (_event, payload) => {
@@ -3015,7 +3019,7 @@ function registerIpc({
       layer: asString(p, 'layer', 'wiki', 64).trim() || 'wiki',
       paths,
       targetFolder: asString(p, 'targetFolder', '', 1024).trim() || asString(p, 'target_folder', '', 1024).trim()
-    }, getAppliedConfig());
+    }, getAppliedConfig(), buildKnowledgeRuntime(getAppliedConfig(), getUpstreamToken()));
   });
 
   ipcMain.handle('wiki:reorder-docs', async (_event, payload) => {

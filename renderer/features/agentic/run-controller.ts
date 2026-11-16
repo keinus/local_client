@@ -471,10 +471,12 @@ function createAgenticRunController(dependencies: any = {}) {
     return true;
   }
 
-  async function startAgenticRun() {
+  async function startAgenticRun({ continuation = false } = {}) {
     const appApi = getAppApi();
     if (state.agenticRunning || state.agenticCanceling || typeof appApi?.startAgenticRun !== 'function') return;
-    if (transcript.agenticInputBlocked?.(activeAgenticRun())) return;
+    const activeRun = activeAgenticRun();
+    if (transcript.agenticInputBlocked?.(activeRun)) return;
+    if (continuation && !workspace.agenticRunMatchesCurrentThread(activeRun)) return;
     const selected = selectedAgenticRun();
     if (selected && agenticRunThreadId(selected) && agenticRunThreadId(selected) !== String(state.agenticThreadId || '')) return;
     if (Number(state.agenticAttachmentPendingCount || 0) > 0) {
@@ -487,9 +489,10 @@ function createAgenticRunController(dependencies: any = {}) {
     }
     const promptEl = document.getElementById('agenticTaskPrompt');
     view.capturePrompt?.();
-    const submission = composerState?.snapshot();
-    const agenticAttachmentsForSend = [...(submission?.attachments || (Array.isArray(state.agenticAttachments) ? state.agenticAttachments : []))];
-    const rawPrompt = String(submission?.text ?? (state.agenticTaskDraft || promptEl?.value || '')).trim();
+    const submission = continuation ? null : composerState?.snapshot();
+    const agenticAttachmentsForSend = continuation ? []
+      : [...(submission?.attachments || (Array.isArray(state.agenticAttachments) ? state.agenticAttachments : []))];
+    const rawPrompt = continuation ? '계속' : String(submission?.text ?? (state.agenticTaskDraft || promptEl?.value || '')).trim();
     const hasTextAttachments = agenticAttachmentsForSend.some((attachment) => String(attachment?.kind || '') === 'text');
     const prompt = rawPrompt || (agenticAttachmentsForSend.length ? (hasTextAttachments ? CHAT_TEXT_DEFAULT_PROMPT : CHAT_IMAGE_DEFAULT_PROMPT) : '');
     const promptCommand = agenticCommandFromPrompt(prompt);
@@ -546,16 +549,19 @@ function createAgenticRunController(dependencies: any = {}) {
     resetAgenticOutputScrollState();
     state.agenticRuns = [pendingRun, ...existingRuns].slice(0, 100);
     state.agenticRunEvents = [{ type: 'run_start', message: 'Agentic 실행을 요청했습니다' }];
-    if (composerState) composerState.clearSubmitted(submission);
-    else {
-      state.agenticTaskDraft = '';
-      state.agenticAttachments = [];
+    if (continuation) {
+      state.agenticCenterView = 'conversation';
+    } else {
+      if (composerState) composerState.clearSubmitted(submission);
+      else {
+        state.agenticTaskDraft = '';
+        state.agenticAttachments = [];
+      }
+      state.agenticAttachmentPanelOpen = false;
+      if (promptEl) promptEl.value = '';
     }
     state.agenticComposerNotice = '';
-    state.agenticComposerExpanded = false;
-    state.agenticAttachmentPanelOpen = false;
     state.agenticCommandMenuOpen = false;
-    if (promptEl) promptEl.value = '';
     renderAgenticView({ preserveMessages: true, refreshRunId: pendingRunId });
     try {
       const out = await appApi.startAgenticRun({

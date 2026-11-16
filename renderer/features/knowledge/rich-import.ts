@@ -4,6 +4,13 @@ const { esc } = require('../../shared/format');
 const {renderGenerationActivity} = require('./generation-activity-view');
 const {qualityBadgeLabel,qualityIssues,qualityAnchor,renderQualitySummary,renderQualityPanel} = require('./quality-view');
 const ERROR_LABELS = {
+  knowledge_wiki_agent_provider_unsupported: '이 서버에서 Wiki 자동 작성 도구를 실행할 수 없습니다. Admin의 Agentic 연결과 Responses 지원을 확인하세요.',
+  knowledge_wiki_agent_size_unverified: '완료한 초안의 크기를 확인하지 못했습니다. 내용을 줄이거나 최초 모델의 토크나이저 연결을 확인하세요.',
+  knowledge_wiki_size_unverified: '편집한 문서의 크기를 확인하지 못했습니다. 내용을 줄이거나 최초 모델의 토크나이저 연결을 확인하세요.',
+  knowledge_wiki_size_over_limit: '편집한 문서가 20,000토큰을 넘었습니다. 내용을 나누거나 줄여주세요.',
+  knowledge_wiki_agent_no_progress: '작성 도구 오류가 반복되어 작업을 보관했습니다. 원문과 완료한 초안을 확인하고 이어서 진행하세요.',
+  knowledge_wiki_agent_request_limit: '이번 실행의 모델 요청 한도에 도달했습니다. 완료한 내용은 보관되며 이어서 진행할 수 있습니다.',
+  knowledge_review_busy: '이 자료의 원문 대조가 이미 진행 중입니다.',
   knowledge_wiki_body_required: 'AI가 정리할 내용을 입력하세요.',
   knowledge_wiki_too_large: '문서가 너무 깁니다. AI로 여러 Wiki로 정리하거나 본문을 줄여주세요.',
   knowledge_invalid_collection_path: '저장할 컬렉션 경로가 올바르지 않습니다. 컬렉션을 다시 선택해 주세요.',
@@ -50,6 +57,7 @@ const ERROR_LABELS = {
   knowledge_invalid_rtf_image: 'Word 클립보드의 이미지 데이터가 손상되었습니다. 다시 복사하거나 DOCX 원본을 가져오세요.',
   knowledge_block_count_limit: '원문 블록이 50,000개를 넘습니다. 문서를 나누어 가져오세요.',
   knowledge_llm_not_configured: 'Admin에서 LLM 서버와 모델을 선택한 뒤 다시 생성하세요. 작성한 내용은 초안으로 보관됩니다.',
+  knowledge_llm_connection_failed: '모델 서버 연결에 실패했습니다. 서버와 네트워크 연결을 확인한 뒤 이어서 진행하세요. 원문과 완료한 초안은 보관됩니다.',
   knowledge_composition_context: '원문 구간의 요청 크기 제한에 도달했습니다. 원문과 완료한 단계는 보관되며, 이어서 진행하면 구간을 다시 나누어 처리합니다.',
   knowledge_request_budget: '요청의 토큰 또는 전송 크기 제한에 도달했습니다. 완료한 Wiki는 보관됩니다. 이어서 진행할 수 있습니다.',
   knowledge_element_budget: '한 원문 요소와 필수 설명을 요청 한도 안에 넣을 수 없습니다. 요청 크기 설정을 확인하세요. 완료한 Wiki는 보관됩니다.',
@@ -170,12 +178,12 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     return result;
   }
   function updateQuality() {
-    if (!dialog?.open || session?.state!=='reviewing' || ![3,4].includes(session?.draft?.compositionVersion)) return;
+    if (!dialog?.open || session?.state!=='reviewing' || ![3,4,5].includes(session?.draft?.compositionVersion)) return;
     const item=currentItem(),shown={...item,...pending.get(item?.id)},qualities=itemQualities(),quality=qualities[item?.id];
     const summary=dialog.querySelector('[data-wiki-quality-summary]');
-    if (summary) summary.innerHTML=renderQualitySummary(quality,shown);
+    if (summary) summary.innerHTML=session.draft.compositionVersion===5 ? '' : renderQualitySummary(quality,shown);
     const panel=dialog.querySelector('[data-wiki-quality-panel]');
-    if (panel) panel.innerHTML=renderQualityPanel({item:shown,quality,source:qualitySource});
+    if (panel) panel.innerHTML=renderQualityPanel({item:shown,quality,source:qualitySource,rechecking,agentDraft:session?.draft?.compositionVersion===5});
     dialog.querySelectorAll('[data-wiki-quality-item]').forEach(el=>{
       const page=session.draft.items.find(p=>p.id===el.dataset.wikiQualityItem);
       el.textContent=qualityBadgeLabel(qualities[page?.id],page);
@@ -523,7 +531,9 @@ function createKnowledgeRichImport(dependencies: any = {}) {
           const heading=dialog?.querySelector('[data-rich-progress-title]');
           if (heading) heading.textContent=rechecking ? '원문과 Wiki를 다시 검수하고 있습니다' : current.snapshotId ? 'AI가 Wiki를 정리하고 있습니다' : '자료를 준비하고 있습니다';
           const completed=dialog?.querySelector('[data-rich-completed-count]');
-          if (completed) completed.textContent=current.generationProgress?.stage==='writing'
+          if (completed) completed.textContent=current.generationProgress?.version===5
+            ? `완료한 Wiki ${current.completedCount || 0}개 · 원문 ${current.generationProgress.processedElements || 0}/${current.generationProgress.totalElements || 0}자 처리`
+            : current.generationProgress?.stage==='writing'
             ? `작성 범위 ${current.generationProgress.completedUnits || 0}/${current.generationProgress.totalPlanned || 0}개 완료 · 최종 Wiki 편수는 작성 후 결정됩니다.`
             : `완료한 초안 ${current.completedCount || 0}개 보관 · 아직 KB에 저장되지 않았습니다.`;
           label = current.activity?.phase || (current.progress ? progressLabel(current.progress.phase) : progressLabel(current.phase));
@@ -867,18 +877,55 @@ function createKnowledgeRichImport(dependencies: any = {}) {
       if (item.id===currentItem()?.id) {qualitySource={index,body:result.body};updateQuality();dialog.querySelector('.wiki-quality-source')?.focus();}return;
     }
     if (action==='recheck') {
+      if (rechecking) return;
+      if (manualDraft?.doc?.sizePolicy || session?.draft?.compositionVersion===5) {
+        let sessionId=session?.id;
+        rechecking=true;qualityOpen=true;render();
+        try {
+          if (manualDraft?.doc?.sizePolicy) {
+            await flush();
+            const current=manualDraft;
+            const restored=await api().knowledgeCreateWikiDraft({requestId:crypto.randomUUID(),reviewExisting:true,
+              docId:current.doc.id,expectedRevision:current.doc.revision,title:current.title,bodyMarkdown:current.body,
+              tags:current.tags,summary:current.summary,collectionPath:current.collectionPath});
+            if (manualDraft!==current) return;
+            session=restored;sessionId=session.id;selected=session.draft.items[0]?.id;
+            // Preserve edits made while the original-source draft was being prepared.
+            pending.set(selected,{title:current.title,body:current.body,tags:current.tags,summary:current.summary});
+            persistManual(true);manualDraft=null;inputDraft={};resetSource();qualityOpen=true;render();
+          }
+          await flush();
+          if (session?.id!==sessionId || session.state!=='reviewing') return;
+          const itemId=currentItem().id;
+          await api().knowledgeRecheck({sessionId,itemId,expectedDraftRevision:session.draft.draftRevision});
+          if (session?.id===sessionId) {
+            await flush();
+            if (session?.id===sessionId && session.state==='reviewing') {
+              const reviewed=await api().knowledgeReview({sessionId});
+              if (session?.id===sessionId && session.state==='reviewing') session=reviewed;
+            }
+          }
+        } finally {
+          rechecking=false;
+          if (session?.id===sessionId) {qualitySource=null;render();}
+          else dialog?.querySelectorAll('[data-rich-action="recheck"]').forEach(button=>{button.disabled=false;});
+        }
+        return;
+      }
       await flush();rechecking=true;session={...session,activity:null};
       try {await withProgress(async()=>{session=await api().knowledgeRecheck({sessionId:session.id,itemId:currentItem().id,expectedDraftRevision:session.draft.draftRevision});});}
       catch(err) {session=await api().knowledgeReview({sessionId:session.id});throw err;}
       finally {rechecking=false;qualityOpen=true;qualitySource=null;render();dialog.querySelector('[data-rich-action="recheck"]')?.focus();}return;
     }
-    if (target.dataset.richCompleted!=null) {
-      const completed=session?.draft?.completedWikis?.[Number(target.dataset.richCompleted)];
+    if (target.dataset.richCompleted!=null || target.dataset.richPreviousCompleted!=null) {
+      const previous=target.dataset.richPreviousCompleted!=null;
+      const index=Number(previous ? target.dataset.richPreviousCompleted : target.dataset.richCompleted);
+      const completed=(previous ? session?.draft?.previousCompletedWikis : session?.draft?.completedWikis)?.[index];
       if (!completed) return;
       const parent=session;
-      await withProgress(async()=>{session=await api().knowledgeCreateWikiDraft({requestId:crypto.randomUUID(),title:completed.title,bodyMarkdown:completed.body,
+      await withProgress(async()=>{session=await api().knowledgeCreateWikiDraft({requestId:crypto.randomUUID(),...(completed.sizePolicy ? {recoverCompleted:{sessionId:parent.id,index,previous}} : {}),title:completed.title,bodyMarkdown:completed.body,
         tags:completed.tags || [],summary:completed.summary || '',collectionPath:parent.collectionPath || 'wiki',assetOwner:{sessionId:parent.id}});});
-      manualDraft=null;inputDraft={};resetSource();wikiView='edit';render();dialog.querySelector('[data-wiki-input-field="title"]')?.focus();return;
+      manualDraft=null;inputDraft={};selected=session.draft?.items?.[0]?.id || '';resetSource();wikiView='edit';render();dialog.querySelector('[data-wiki-input-field="title"], [data-rich-field="title"]')?.focus();return;
     }
     if (action === 'new-manual' || target.dataset.wikiResumeDraft) return openWiki(null,target.dataset.wikiResumeDraft || '');
     if (action === 'discard-current') {
@@ -1011,6 +1058,10 @@ function createKnowledgeRichImport(dependencies: any = {}) {
   async function applyWikiDraft() {
       await flush();
       session = await api().knowledgeReview({sessionId: session.id});
+      if (session.draft.compositionVersion===5 && session.state==='reviewing' &&
+          session.coverage.issues.some(issue=>issue.code==='wiki_token_limit')) {
+        session=await api().knowledgePatchDraft({sessionId:session.id,expectedDraftRevision:session.draft.draftRevision,operations:[]});
+      }
       if (!session.wikiOnly) {
         // Saving is the one explicit confirmation for legacy drafts as well.
         session = await api().knowledgePatchDraft({sessionId:session.id,expectedDraftRevision:session.draft.draftRevision,

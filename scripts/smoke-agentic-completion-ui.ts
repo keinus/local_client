@@ -1,4 +1,5 @@
 /* eslint-disable no-console */
+const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
@@ -6,7 +7,6 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const electronPath = require('electron');
 const {
-  assert,
   findFreePort,
   configureIsolatedApp,
   waitForDebugger,
@@ -67,6 +67,9 @@ function buildCompletionExpression() {
         const button = document.getElementById('startAgenticRunBtn');
         return current && !current.disabled && button ? current : null;
       });
+      if (document.querySelector('[data-agentic-continue-run]')?.disabled !== true) {
+        throw new Error('이어가기 must be disabled before the first run');
+      }
       prompt.value = 'Agentic completion button smoke';
       prompt.dispatchEvent(new Event('input', { bubbles: true }));
       await waitFor('agentic_start_enabled', () => !document.getElementById('startAgenticRunBtn')?.disabled);
@@ -177,6 +180,40 @@ async function main() {
       assert(result?.completed?.outputVisible === true, `Agentic completed output should remain visible: ${JSON.stringify(result)}`);
       assert(result?.completed?.cancelUnavailable === true, `Agentic cancel action should be unavailable after completion: ${JSON.stringify(result)}`);
       assert(fakeUpstream.requests.some((body) => body?.body?.stream === true), 'Agentic smoke should reach the streaming upstream');
+
+      for (const draft of ['', '다음 실행을 위한 초안']) {
+        const requestCount = fakeUpstream.requests.length;
+        const submitted = await client.evaluate(`(() => {
+          const button = document.querySelector('[data-agentic-continue-run]');
+          if (!button || button.disabled) return false;
+          const prompt = document.getElementById('agenticTaskPrompt');
+          prompt.value = ${JSON.stringify(draft)};
+          prompt.dispatchEvent(new Event('input', { bubbles: true }));
+          document.querySelector('[data-agentic-continue-run]').click();
+          return document.querySelector('[data-agentic-continue-run]').disabled
+            && document.getElementById('agenticTaskPrompt').value === ${JSON.stringify(draft)};
+        })()`);
+        assert(submitted, '이어가기 should send immediately while preserving the draft and locking the button');
+        const continuationDeadline = Date.now() + 20000;
+        while (fakeUpstream.requests.length === requestCount && Date.now() < continuationDeadline) {
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        assert.equal(fakeUpstream.requests.length, requestCount + 1);
+        const items = fakeUpstream.requests.at(-1).body.input;
+        const latestUser = items.filter(item => item.role === 'user').at(-1);
+        assert.deepEqual(latestUser.content.map(item => item.text), ['계속']);
+        assert(JSON.stringify(items).includes('Agentic completion button smoke'), 'Codex should continue the existing conversation');
+        assert.equal(await client.evaluate("document.querySelector('[data-agentic-continue-run]').disabled"), true);
+        fakeUpstream.releaseResponse();
+        assert.equal(await client.evaluate(`(async () => {
+          const deadline = Date.now() + 20000;
+          while (document.querySelector('[data-agentic-continue-run]')?.disabled && Date.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 50));
+          }
+          return document.querySelector('[data-agentic-continue-run]')?.disabled === false
+            && document.getElementById('agenticTaskPrompt').value === ${JSON.stringify(draft)};
+        })()`), true, 'the button should unlock without consuming the draft');
+      }
 
       if (screenshotPath) {
         const screenshot = await client.send('Page.captureScreenshot', { format: 'png' });

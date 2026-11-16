@@ -4,6 +4,7 @@ function qualityLabel(quality,item) {
   if (item?.included===false) return '저장 제외';
   if (!quality || quality.status==='unreviewed') {
     if (item?.qualityReport?.version===4 && item.qualityReport.complete===false) return '원문 대조 미완료';
+    if (item?.sizePolicy || item?.doc?.sizePolicy) return item?.qualityReport ? '편집 후 원문 대조 가능' : '원문 대조 미실행';
     return item?.qualityReport ? '편집 후 재검수 필요' : '미검수';
   }
   return quality.status==='reviewed' ? (quality.version===4 ? '원문 대조 완료' : '전 구간 대조 완료') : '확인할 항목 있음';
@@ -37,6 +38,7 @@ function qualityAnchor(item,issue) {
 function qualityBadgeLabel(quality,item) {
   const label=qualityLabel(quality,item);
   if (item?.included===false) return label;
+  if (item?.sizePolicy && (!quality || quality.status==='unreviewed')) return item?.qualityReport ? '편집됨' : '초안';
   if (quality?.status==='unreviewed') return label+' · '+Number(quality.statuses?.unreviewed || item?.primaryElementIds?.length || 1)+'구간';
   const count=quality?.status==='needs_review' ? qualityIssues(item).length : 0;
   return label+(count ? ' · '+count+'건' : '');
@@ -49,13 +51,13 @@ function evidenceNotice(issue) {
   return [['원문',issue.sourceEvidence],['Wiki',issue.wikiEvidence]].filter(([,evidence])=>evidence).map(([name,evidence])=>
     `<p>${esc(name)} 인용: ${esc(labels[evidence.status] || '확인 불가')}</p>`).join('');
 }
-function renderQualityPanel({item,quality,readOnly=false,source=null}:any) {
+function renderQualityPanel({item,quality,readOnly=false,source=null,rechecking=false,agentDraft=false}:any) {
   const stale=(!quality || quality.status==='unreviewed') && item?.qualityReport && !(item.qualityReport.version===4 && item.qualityReport.complete===false),issues=qualityIssues(item);
   const counts=item?.qualityReport?.version===4 ? {...labels,covered:'지적 없음'} : labels;
   return `<p role="status">${esc(qualityLabel(quality,item))}</p><p class="wiki-quality-counts">현재 Wiki · ${Object.entries(quality?.statuses || {}).filter(([,n])=>Number(n)>0).map(([key,n])=>esc(counts[key] || key)+' '+Number(n)).join(' · ')}</p>
     ${stale ? '<p class="wiki-composer-notice">아래 내용은 이전 검수 결과입니다. 현재 본문에 대한 판정이 아닙니다.</p>' : ''}
     ${item?.qualityReport?.reviewedAt ? `<p>마지막 검수: ${esc(new Date(item.qualityReport.reviewedAt).toLocaleString())}</p>` : ''}
-    ${!readOnly ? `<button type="button" data-rich-action="recheck" ${item?.included===false ? 'disabled' : ''}>이 Wiki 다시 검수</button><p>원래 자료와 현재 내용을 대조합니다. 본문은 바뀌지 않으며, 확인할 항목이 있어도 저장할 수 있습니다.</p>` : ''}
+    ${!readOnly ? `<button type="button" data-rich-action="recheck" ${item?.included===false || rechecking ? 'disabled' : ''}>${rechecking ? '원문 대조 중…' : agentDraft ? '원문 대조 실행' : '이 Wiki 다시 검수'}</button><p>원래 자료와 현재 내용을 대조합니다. 본문은 바뀌지 않으며, 확인할 항목이 있어도 저장할 수 있습니다.</p>` : ''}
     ${item?.qualityReport?.version===4 ? '<p>자동 검수는 오류가 없다는 보장이 아닙니다. 인용 일치는 해당 문구의 존재만 확인하며, 지적의 타당성은 원문과 함께 확인해야 합니다.</p>' : ''}
     <div class="wiki-quality-findings">${issues.map((issue,index)=>`<article class="wiki-quality-finding"><h4>${esc(issue.label || '확인 필요')}</h4><p>${esc(issue.reason)}</p>${evidenceNotice(issue)}${issue.sourceQuote ? `<blockquote><strong>원문</strong>${esc(issue.sourceQuote)}</blockquote>` : ''}${issue.wikiQuote ? `<blockquote><strong>Wiki${stale ? ' · 이전 내용' : ''}</strong>${esc(issue.wikiQuote)}</blockquote>` : ''}<div class="wiki-composer-actions">${!readOnly && qualityAnchor(item,issue)>=0 ? `<button type="button" class="secondary" data-rich-quality-jump="${index}">본문 위치로</button>` : ''}${issue.elementId ? `<button type="button" class="secondary" data-rich-quality-source="${index}">근거 보기</button>` : ''}</div>${source?.index===index ? `<div class="wiki-quality-source" tabindex="0"><strong>원문 구간</strong><pre>${esc(source.body)}</pre></div>` : ''}</article>`).join('') || '<p>기록된 확인 항목이 없습니다.</p>'}</div>`;
 }

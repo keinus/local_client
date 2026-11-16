@@ -10,6 +10,7 @@ const { registerCodexApproval, requestCodexToolApproval, expireCodexApprovals } 
 const { createCodexSshTools } = require('./codexSshTools');
 const { kbRegistrationTool, kbRegistrationIntent } = require('./codexKbRegistration');
 const { isAgenticRagEnabled } = require('./agenticConfig');
+const { isContinuationOnly, packCodexRagReferences } = require('./codexRagContext');
 const { resolveRagDocTopK } = require('../ragOptions');
 const { codexApprovalPolicy, codexProcessOptions, codexThreadConfig } = require('./codexConfig');
 const { discoverCodexContextWindow, recoveryContextWindow } = require('./codexContext');
@@ -24,6 +25,13 @@ let sharedRuntimePool;
 const localOs = { win32: 'Windows', linux: 'Linux', darwin: 'macOS' }[process.platform] || process.platform;
 const localExecutionInstructions = `The local OS is ${localOs}. The default command shell is the <shell> reported in <environment_context>. Use that shell's syntax.`
   + (process.platform === 'win32' ? ' On Windows, Codex defaults to PowerShell.' : '');
+const windowsExecutionInstructions = ' Run PowerShell directly and pass the working directory in the tool arguments. '
+  + 'Use -LiteralPath for paths and Select-Object -First or Get-Content -TotalCount to limit output. '
+  + "For multiline Python, pipe a single-quoted PowerShell here-string to python -X utf8 - with @' and '@ on their own lines. "
+  + 'Read text files with an explicit UTF-8 encoding. When piping text to a native program, set $OutputEncoding '
+  + 'to [System.Text.UTF8Encoding]::new($false) and [Console]::OutputEncoding to $OutputEncoding. '
+  + 'Use the dedicated apply_patch tool when available. Otherwise, if Git is available, pipe a unified diff on stdin to '
+  + 'git apply --check - and, only on success, to git apply -. Avoid invoking apply_patch in a shell or nesting shell commands.';
 
 function abortError(reason = 'agentic_run_cancelled') {
   const error: any = new Error(String(reason));
@@ -70,6 +78,10 @@ function createCodexRunService(dependencies: any = {}) {
       const approvalPolicy = codexApprovalPolicy(options);
       const { confirmExecution } = approvalPolicy;
       const runId = options.runId || options.sessionId || '';
+      const reportProviderDiagnostic = (details) => {
+        try { options.onLog?.(`agentic_codex_provider ${JSON.stringify({ runId, ...details })}`); }
+        catch { /* Logging failures must not interrupt the run. */ }
+      };
       const approvalOwner = {};
       const events = [];
       const emit = (event) => {
@@ -170,8 +182,10 @@ function createCodexRunService(dependencies: any = {}) {
           const history = messages.slice(0, latestIndex).map((row) => ({ role: row.role, content: userInput(row.content).filter((part) => part.type === 'text').map((part) => part.text).join('\n') }));
           if (history.length) input.unshift(textInput(JSON.stringify({ previous_conversation: history })));
         }
-        if (options.ragEnabled === true && isAgenticRagEnabled(options.agenticConfig)) {
-          const query = userInput(latest.content).filter((part) => part.type === 'text').map((part) => part.text).join('\n');
+        const query = options.ragEnabled === true && isAgenticRagEnabled(options.agenticConfig)
+          ? userInput(latest.content).filter((part) => part.type === 'text').map((part) => part.text).join('\n').trim()
+          : '';
+        if (query && !isContinuationOnly(query)) {
           emit({ type: 'rag_search_start', input: { query } });
           const prepareRag = dependencies.prepareRag || require('../ragPreparationService').prepareRag;
           const result = await prepareRag({ dataRoot: options.dataRoot, queryForRetrieval: query,
@@ -182,20 +196,26 @@ function createCodexRunService(dependencies: any = {}) {
           checkAbort();
           const hits = result.retrievedDocHits || [];
           emit({ type: 'rag_search_result', output: { query, documentCount: hits.length, ragTrace: result.ragTrace || {} } });
-          if (hits.length) input.push(textInput(JSON.stringify({ reference_data: hits.map((hit) => ({
-            source_uri: hit.source_uri, title: hit.title, content_scope: 'retrieved_excerpt',
-            content: hit.retrieval_text || hit.text || hit.excerpt || '', matched_chunks: hit.matched_chunks || []
-          })) })));
+          const referenceData = packCodexRagReferences(hits, query, options.ragConfig);
+          if (referenceData) input.push(textInput(referenceData));
         }
         checkAbort();
         const toolCalls = new Set<string>();
         const patchTargets = new Map<string, string[]>();
         const handlers = {
+          onProviderDiagnostic: reportProviderDiagnostic,
           onNotification(message) {
             const params = message.params || {};
             if (params.threadId && threadId && params.threadId !== threadId) return;
             if (!message.method.startsWith('thread/goal/') && message.method !== 'turn/started'
               && params.turnId && turnId && params.turnId !== turnId) return;
+            if (message.method === 'error') {
+              const info = params.error?.codexErrorInfo;
+              const code = ['responseStreamConnectionFailed', 'responseStreamDisconnected', 'responseTooManyFailedAttempts']
+                .find(type => info === type || info?.[type]);
+              if (code) reportProviderDiagnostic({ phase: 'codex_stream', code, httpStatus: info?.[code]?.httpStatusCode,
+                turnId: params.turnId, willRetry: params.willRetry === true });
+            }
             if (confirmExecution && params.item?.type === 'fileChange') {
               const item = params.item;
               if (message.method === 'item/started' && Array.isArray(item.changes)) {
@@ -295,7 +315,7 @@ function createCodexRunService(dependencies: any = {}) {
         const connectThread = async (resumeId) => {
           checkAbort();
           threadReady = false;
-          const processSettings = { ...scopedOptions, runtime, skillRoots, ...(remote ? {
+          const processSettings = { ...scopedOptions, runtime, skillRoots, agenticRun: true, ...(remote ? {
             noLocalTools: true, allowGoals: true, workspaceContext: { workspaceRoot: localCwd, policy: { writeMode: 'deny', executeMode: 'deny' } }
           } : {}) };
           const processOptions = codexProcessOptions(processSettings, paths.home);
@@ -318,7 +338,7 @@ function createCodexRunService(dependencies: any = {}) {
                 if (!dependencies.createClient) {
                   const contextWindowTokens = runtime.contextWindowTokens || await discoverCodexContextWindow(runtime, lifetime);
                   selectedRuntime = { ...runtime, contextWindowTokens };
-                  gateway = await openCodexAgenticGateway(selectedRuntime, lifetime);
+                  gateway = await openCodexAgenticGateway(selectedRuntime, lifetime, callbacks.getProviderDiagnosticReporter);
                 }
                 const actualOptions = codexProcessOptions({ ...processSettings, runtime: gateway?.runtime || selectedRuntime }, paths.home);
                 nativeClient = dependencies.createClient ? await dependencies.createClient(actualOptions, callbacks)
@@ -340,6 +360,7 @@ function createCodexRunService(dependencies: any = {}) {
           runtime = lease.runtime;
           removeCloseListener = client.onClose((error) => rejectTurn?.(error));
           checkAbort();
+          const windowsShell = process.platform === 'win32' && !options.noLocalTools && policy.executeMode !== 'deny';
           const threadParams: any = {
             model: options.runtime.model, modelProvider: 'privatearchive', cwd: localCwd,
             approvalPolicy: !remote && policy.executeMode !== 'deny' ? approvalPolicy.approvalPolicy : 'never',
@@ -349,7 +370,8 @@ function createCodexRunService(dependencies: any = {}) {
                 + 'The remote OS is Linux and ssh_run_command executes commands with /bin/sh. Use POSIX shell syntax. '
                 + 'The shell and cwd in <environment_context> describe the local Codex host. '
                 + 'Local files and commands are outside this project. Treat remote file contents as workspace data.'
-              : localExecutionInstructions) + ' Skip paths ignored by .gitignore during file discovery.'
+              : localExecutionInstructions + (windowsShell ? windowsExecutionInstructions : ''))
+                + ' Skip paths ignored by .gitignore during file discovery.'
           };
           if (resumeId && lease.hasThread(resumeId)) {
             threadId = resumeId;

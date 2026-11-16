@@ -2800,6 +2800,7 @@ function createChatService(options) {
             maxTokens: body.max_completion_tokens ?? body.max_tokens,
             extraBody: require('./generationOptions').pickAgenticGenerationOptions(body),
             signal: requestSignal,
+            onLog: (line) => onLog(`req_id=${reqId} ${line}`),
             onEvent: onAgenticEvent,
             createMcpClient: options.createMcpClient
           });

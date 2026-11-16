@@ -64,11 +64,17 @@ async function openCodexGenerationGateway(runtime, body, signal) {
   return openCodexResponsesGateway(runtime, signal, { overrides });
 }
 
-function openCodexAgenticGateway(runtime = {}, signal) {
-  return openCodexResponsesGateway(runtime, signal, { agentic: true });
+function openCodexAgenticGateway(runtime = {}, signal, getProviderDiagnosticReporter?, options: any = {}) {
+  return openCodexResponsesGateway(runtime, signal, { agentic: true, getProviderDiagnosticReporter,
+    allowedFunctionTools: options.allowedFunctionTools, onModelRequest: options.onModelRequest });
 }
 
-async function openCodexResponsesGateway(runtime, signal, { overrides = {}, agentic = false }) {
+function diagnosticId(value) {
+  return typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(value) ? value : undefined;
+}
+
+async function openCodexResponsesGateway(runtime, signal, { overrides = {}, agentic = false, getProviderDiagnosticReporter = undefined,
+  allowedFunctionTools = undefined, onModelRequest = undefined }) {
   const baseUrl = codexProviderBaseUrl(runtime);
   const token = crypto.randomBytes(32).toString('hex');
   const apiKey = runtime.token || runtime.apiKey;
@@ -89,9 +95,26 @@ async function openCodexResponsesGateway(runtime, signal, { overrides = {}, agen
     const controller = new AbortController();
     const requestSignal = AbortSignal.any([signal, controller.signal]);
     res.once('close', () => controller.abort());
+    const metadata = agentic ? parseJsonSafe(String(req.headers['x-codex-turn-metadata'] || '')) : null;
+    const reportDiagnostic = getProviderDiagnosticReporter?.(req.headers.thread_id || metadata?.thread_id);
+    const startedAt = performance.now();
+    let phase = 'gateway_request';
+    let modelActivity;
+    let upstreamResponse;
+    let upstreamAborted = false;
+    const reportFailure = (failurePhase, code, httpStatus) => reportDiagnostic?.({
+      phase: failurePhase, code, httpStatus, upstreamStatus: upstreamResponse?.statusCode,
+      upstreamRequestId: diagnosticId(upstreamResponse?.headers['x-request-id']),
+      clientRequestId: diagnosticId(req.headers['x-client-request-id']),
+      turnId: diagnosticId(metadata?.turn_id),
+      elapsedMs: Math.round(performance.now() - startedAt)
+    });
     try {
       const incoming = responseRoute ? { ...JSON.parse(await readBody(req)), ...overrides } : null;
       const payload = agentic && incoming ? omitMalformedToolHistory(incoming) : incoming;
+      if (allowedFunctionTools && Array.isArray(payload?.tools)) {
+        payload.tools = payload.tools.filter(tool => tool?.type === 'function' && allowedFunctionTools.includes(tool.name));
+      }
       requestSignal.throwIfAborted();
       const target = new URL(`${baseUrl}${req.url.slice('/v1'.length)}`);
       const headers = { 'Content-Type': 'application/json', Accept: req.headers.accept || 'text/event-stream',
@@ -102,12 +125,24 @@ async function openCodexResponsesGateway(runtime, signal, { overrides = {}, agen
           if (key.startsWith('x-codex-') || ['x-client-request-id', 'x-openai-subagent', 'session_id', 'thread_id'].includes(key)) headers[key] = value;
         }
       }
-      const send = (body) => new Promise<any>((resolve, reject) => {
-        const upstream = (target.protocol === 'https:' ? https : http).request(target,
-          { method: req.method, signal: requestSignal, headers }, resolve);
-        upstream.once('error', reject);
-        upstream.end(body ? JSON.stringify(body) : undefined);
-      });
+      const send = (body) => {
+        if (responseRoute) modelActivity = onModelRequest?.({ compact: req.url.endsWith('/compact') || metadata?.request_kind === 'compaction' });
+        requestSignal.throwIfAborted();
+        phase = 'upstream_headers';
+        upstreamResponse = undefined;
+        upstreamAborted = false;
+        return new Promise<any>((resolve, reject) => {
+          const upstream = (target.protocol === 'https:' ? https : http).request(target,
+            { method: req.method, signal: requestSignal, headers }, (reply) => {
+              upstreamResponse = reply;
+              phase = String(reply.headers['content-type']).includes('text/event-stream') ? 'upstream_stream' : 'upstream_body';
+              reply.once('aborted', () => { upstreamAborted = !requestSignal.aborted; });
+              resolve(reply);
+            });
+          upstream.once('error', reject);
+          upstream.end(body ? JSON.stringify(body) : undefined);
+        });
+      };
       let flat = useFlatTools && payload ? flattenCodexNamespaces(payload) : null;
       let response = await send(flat?.body ?? payload);
       let buffered: string | undefined;
@@ -125,7 +160,6 @@ async function openCodexResponsesGateway(runtime, signal, { overrides = {}, agen
       }
       const status = response.statusCode || 502;
       const type = response.headers['content-type'] || 'application/json';
-      const metadata = agentic ? parseJsonSafe(String(req.headers['x-codex-turn-metadata'] || '')) : null;
       if (metadata?.request_kind === 'compaction' && payload?.stream === true && [400, 413, 422].includes(status)) {
         buffered ??= await readBody(response);
         const rejected = readContextRejection(buffered);
@@ -133,6 +167,7 @@ async function openCodexResponsesGateway(runtime, signal, { overrides = {}, agen
           // Native local compaction can drop its oldest input and retry on this typed error.
           const event = { type: 'response.failed', response: { status: 'failed',
             error: { code: 'context_length_exceeded', message: rejected.message } } };
+          reportFailure('upstream_http', 'context_length_exceeded', 200);
           res.writeHead(200, { 'Content-Type': 'text/event-stream' })
             .end('event: response.failed\ndata: ' + JSON.stringify(event) + '\n\n');
           return;
@@ -143,21 +178,37 @@ async function openCodexResponsesGateway(runtime, signal, { overrides = {}, agen
         if (response.headers[key]) responseHeaders[key] = response.headers[key];
       }
       requestSignal.throwIfAborted();
+      if (status >= 400) reportFailure('upstream_http', `HTTP_${status}`, status);
+      const stream = modelActivity ? async function* (source) {
+        for await (const chunk of source) { modelActivity(); yield chunk; }
+      } : null;
       if (buffered !== undefined) {
         res.writeHead(status, responseHeaders).end(buffered);
       } else if (flat?.identities.size && status >= 200 && status < 300 && type.includes('text/event-stream')) {
         res.writeHead(status, responseHeaders);
-        await pipeline(response, (source) => restoreCodexNamespaceEvents(source, flat.identities), res);
+        await pipeline(response, ...(stream ? [stream] : []), (source) => restoreCodexNamespaceEvents(source, flat.identities), res);
       } else if (flat?.identities.size && status >= 200 && status < 300 && type.includes('application/json')) {
         const result = restoreCodexOutput(JSON.parse(await readBody(response)), flat.identities);
         res.writeHead(status, responseHeaders).end(JSON.stringify(result));
       } else {
         res.writeHead(status, responseHeaders);
-        await pipeline(response, res);
+        if (stream) await pipeline(response, stream, res);
+        else await pipeline(response, res);
       }
     } catch (error) {
+      const status = error?.status === 413 ? 413 : 502;
+      const code = typeof error?.code === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/.test(error.code)
+        ? error.code : status === 413 ? 'codex_provider_body_too_large' : 'codex_provider_request_failed';
+      // An upstream abort can also close the downstream response through pipeline().
+      if (!signal.aborted && (!controller.signal.aborted || upstreamAborted)) {
+        reportFailure(phase, code, res.headersSent ? res.statusCode : status);
+      }
       if (res.destroyed) return;
-      if (!res.headersSent) res.writeHead(error.status === 413 ? 413 : 502).end('codex_provider_request_failed');
+      if (!res.headersSent && agentic) {
+        res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+          error: { code, message: `codex_provider_request_failed (${phase}: ${code})` }
+        }));
+      } else if (!res.headersSent) res.writeHead(status).end('codex_provider_request_failed');
       else res.destroy();
     }
   });

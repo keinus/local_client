@@ -1,9 +1,10 @@
-const { LIMITS, fail, hash, checkAbort, boundedText } = require('./contracts');
+const { LIMITS, fail, hash, checkAbort, boundedText, knowledgeLlmConnectionError } = require('./contracts');
 const { sliceBlocks } = require('./documentIr');
 const { buildChatBody } = require('../llmClient');
 const { generationCompletion } = require('./generationActivity');
 const { resolveOpenAiModelProfile } = require('../openAiModelProfile');
 const { loadPrompt } = require('../promptResources');
+const { llmConnectionFailureCode } = require('../llmTransportErrors');
 
 function validateSections(value, window, body, ir, maxChars) {
   if (!value || value.schemaVersion !== 1 || value.windowId !== window.id || !Array.isArray(value.sections) ||
@@ -188,6 +189,8 @@ async function semanticSplitPlan({ body, ir, runtime, granularity = 'standard', 
           });
           continue;
         }
+        const causeCode = llmConnectionFailureCode(error);
+        if (causeCode) throw knowledgeLlmConnectionError(causeCode);
         fail(status ? 'knowledge_llm_http_' + status : 'knowledge_llm_failed');
       }
     }

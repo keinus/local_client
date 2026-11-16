@@ -42,7 +42,6 @@ function createAgenticComposerState({ state, now = () => Date.now() }) {
       state.agenticTaskDraft = draft.text;
       state.agenticAttachments = draft.attachments;
       activeKey = key;
-      state.agenticComposerExpanded = false;
       state.agenticAttachmentPanelOpen = false;
       state.agenticComposerNotice = '';
     }

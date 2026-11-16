@@ -121,7 +121,7 @@ async function run() {
   pairedCalls.length=0;
   await reviewWikis({...pairedClient,fitsAsync:async(stage,payload)=>!payload.comparisonPairs},pairSource,pairWikis,{writingUnits:pairUnits,reviewMode:'baseline'});
   assert.equal(pairedCalls.length,1);assert.equal(pairedCalls[0].source,pairSource,'if pairing overhead does not fit, retain the ordinary single call');
-  const {composeWikis}=require('../src/knowledge/wikiComposer');
+  const {composeWikisSimple:composeWikis}=require('../src/knowledge/wikiComposerSimple');
   const {documentIr}=require('../src/knowledge/documentIr');
   const entire='Opening date.\n\nFirst conditions.\n\nSecond conditions.\n\nFinal reference.';
   const written=[];

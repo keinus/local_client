@@ -1,6 +1,6 @@
 {
   "name": "personal-archive-desktop",
-  "version": "0.7.25",
+  "version": "0.7.26",
   "private": true,
   "description": "Private Archive desktop app for local private knowledge and cited RAG",
   "main": "build/main.js",
@@ -59,6 +59,9 @@
     "smoke:config": "npm run build && node build/scripts/smoke-config.js",
     "smoke:knowledge-import-ipc": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-knowledge-import-ipc.js",
     "smoke:knowledge-import-generation": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-knowledge-import-generation.js",
+    "smoke:knowledge-wiki-agent": "npm run build:node && node build/scripts/smoke-knowledge-wiki-agent.js",
+    "smoke:knowledge-wiki-agent-integration": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-knowledge-wiki-agent-integration.js",
+    "smoke:knowledge-wiki-agent-lifecycle": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-knowledge-wiki-agent-lifecycle.js",
     "smoke:knowledge-import-generation-ui": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-knowledge-import-generation-ui.js",
     "smoke:knowledge-document-parser": "npm run build:node && node build/scripts/smoke-knowledge-document-parser.js",
     "smoke:knowledge-auto-wiki": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-knowledge-auto-wiki.js",

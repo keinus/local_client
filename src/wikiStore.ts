@@ -1315,6 +1315,8 @@ function updateDocRow(db, idOrPath, patch, options: any = {}) {
     : Number(existing.sort_order || 0);
   const summary = Object.prototype.hasOwnProperty.call(patch, 'summary') ? String(patch.summary || '') : existing.summary;
   const tags = Object.prototype.hasOwnProperty.call(patch, 'tags') ? splitTags(patch.tags) : JSON.parse(existing.tags_json || '[]');
+  if (!options.skipWikiSizeValidation) require('./knowledge/wikiStoredSize').validateStoredWikiEdit(db,existing,
+    {title,summary,tags,body:bodyMarkdown},options.wikiSizeValidation);
   const sourceUri = Object.prototype.hasOwnProperty.call(patch, 'source_uri')
     ? String(patch.source_uri || '')
     : Object.prototype.hasOwnProperty.call(patch, 'sourceUri')
@@ -1470,20 +1472,88 @@ function rewritePathPrefix(value, oldPrefix, nextPrefix) {
   return text;
 }
 
+function wikiMoveDestination(existing, input) {
+  const title = String(input.title || existing.title || '').trim() || existing.title;
+  const type = String(input.type || existing.type || (existing.layer === 'raw' ? 'source' : 'concept')).trim() || (existing.layer === 'raw' ? 'source' : 'concept');
+  return { title, type, nextPath: normalizePath(input.newPath || input.path || existing.path, title, existing.layer, type) };
+}
+
+function backlinkPattern(oldPath) {
+  return `%[[${escapeSqlLike(oldPath)}%`;
+}
+
+type WikiBacklink = { id: string; title: string; summary: string; tags_json: string; body_markdown: string };
+
+function findWikiBacklinks(db, oldPath): WikiBacklink[] {
+  return db.prepare(`SELECT id,title,summary,tags_json,body_markdown FROM wiki_docs
+    WHERE status = 'active' AND path NOT IN ('index.md', 'log.md') AND body_markdown LIKE ? ESCAPE '!'`).all(backlinkPattern(oldPath));
+}
+
+function backlinkReceiptKey(ref, body) {
+  return JSON.stringify([ref.id, ref.title, ref.summary, ref.tags_json, sha256(body)]);
+}
+
+function planWikiBacklinkSizes(db, moves, runtime, skipDocId?) {
+  if (!runtime || !moves.some(move => move.nextPath !== move.existing.path) ||
+    !db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wiki_source_spans'").get() ||
+    !db.prepare("SELECT 1 FROM wiki_source_spans WHERE doc_id IS NOT NULL AND json_extract(details_json,'$.version')=5 LIMIT 1").get()) return null;
+  const { storedWikiSize, measureStoredWikiEdit } = require('./knowledge/wikiStoredSize');
+  const staged = new Map<string, WikiBacklink>();
+  const titles = new Map<string, string>();
+  const needed = new Map<string, { current: WikiBacklink; body: string }>();
+  const hasPolicy = new Map<string, boolean>();
+  const matches = db.prepare("SELECT ? LIKE ? ESCAPE '!' AS matches");
+  for (const { existing, nextPath, title } of moves) {
+    titles.set(existing.id, title ?? existing.title);
+    if (existing.path === nextPath) continue;
+    const pattern = backlinkPattern(existing.path);
+    const refs = new Map(findWikiBacklinks(db, existing.path).map(ref => [ref.id, ref]));
+    // A previous move in this batch may have changed which links this step matches.
+    for (const [id, ref] of staged) {
+      if (matches.get(ref.body_markdown, pattern).matches) refs.set(id, ref);
+      else refs.delete(id);
+    }
+    for (const [id, ref] of refs) {
+      if (id === skipDocId) continue;
+      if (!hasPolicy.has(id)) hasPolicy.set(id, Boolean(storedWikiSize(db, id)));
+      if (!hasPolicy.get(id)) continue;
+      const body = rewriteWikiLinkTarget(ref.body_markdown, existing.path, nextPath);
+      if (body === ref.body_markdown) continue;
+      const current = { ...ref, title: titles.get(id) ?? ref.title };
+      needed.set(backlinkReceiptKey(current, body), { current, body });
+      staged.set(id, { ...current, body_markdown: body });
+    }
+  }
+  if (!needed.size) return null;
+  return {
+    bodyFor(id) { return staged.get(id)?.body_markdown; },
+    async measure() {
+      const receipts = new Map();
+      for (const [key, { current, body }] of needed) {
+        receipts.set(key, await measureStoredWikiEdit(db, current, { bodyMarkdown: body }, runtime));
+      }
+      return receipts;
+    }
+  };
+}
+
 function moveDocRow(db, idOrPath, input: any = {}, options: any = {}) {
   const existing = getDocById(db, idOrPath);
   if (!existing) throw new Error(`wiki_doc_not_found:${idOrPath}`);
   if (['schema.md', 'index.md', 'log.md'].includes(existing.path)) {
     throw new Error(`wiki_system_page_move_blocked:${existing.path}`);
   }
-  const title = String(input.title || existing.title || '').trim() || existing.title;
-  const type = String(input.type || existing.type || (existing.layer === 'raw' ? 'source' : 'concept')).trim() || (existing.layer === 'raw' ? 'source' : 'concept');
+  const { title, type, nextPath } = wikiMoveDestination(existing, input);
   const category = String(input.category || existing.category || '').trim();
   const sortOrderRaw = Number(input.sort_order ?? input.sortOrder ?? existing.sort_order ?? 0);
   const sortOrder = Number.isFinite(sortOrderRaw) ? Math.max(0, Math.floor(sortOrderRaw)) : 0;
-  const nextPath = normalizePath(input.newPath || input.path || existing.path, title, existing.layer, type);
   const duplicate = getDocByPath(db, nextPath);
   if (duplicate && duplicate.id !== existing.id) throw new Error(`wiki_path_exists:${nextPath}`);
+
+  if (title!==existing.title) {
+    const {storedWikiItem,validateStoredWikiEdit}=require('./knowledge/wikiStoredSize');
+    validateStoredWikiEdit(db,existing,storedWikiItem(existing,{title}),options.wikiSizeValidation);
+  }
 
   const now = isoNow();
   const recordMutation = options.recordMutation !== false;
@@ -1510,15 +1580,14 @@ function moveDocRow(db, idOrPath, input: any = {}, options: any = {}) {
     db.prepare('UPDATE wiki_evidence SET source_path = ? WHERE source_path = ?').run(nextPath, existing.path);
     db.prepare('UPDATE wiki_source_links SET raw_path = ? WHERE raw_path = ?').run(nextPath, existing.path);
     db.prepare('UPDATE wiki_source_links SET wiki_path = ? WHERE wiki_doc_id = ?').run(nextPath, existing.id);
-    const referencing = db.prepare(
-      "SELECT id, body_markdown FROM wiki_docs WHERE status = ? AND path NOT IN ('index.md', 'log.md') AND body_markdown LIKE ? ESCAPE '!'"
-    ).all('active', `%[[${escapeSqlLike(existing.path)}%`);
-    for (const ref of referencing) {
+    for (const ref of findWikiBacklinks(db, existing.path)) {
+      if (ref.id === options.skipBacklinkDocId) continue;
       const rewritten = rewriteWikiLinkTarget(ref.body_markdown, existing.path, nextPath);
       if (rewritten !== ref.body_markdown) {
         updateDocRow(db, ref.id, { body_markdown: rewritten }, {
           changeSummary: `rewrite link ${existing.path} -> ${nextPath}`,
           searchProjectionEnabled: options.searchProjectionEnabled,
+          wikiSizeValidation: options.wikiBacklinkSizes?.get(backlinkReceiptKey(ref, rewritten)),
           preserveRevision: true
         });
       }
@@ -1763,15 +1832,33 @@ function reorderWikiFolders(dataRoot, input: any = {}, config = {}) {
   })());
 }
 
-function renameWikiFolder(dataRoot, input: any = {}, config = {}) {
+function wikiFolderRenamePaths(input) {
+  const oldPath = normalizeFolderPath(input.path || input.oldPath, input.layer || 'wiki');
+  const newPath = normalizeFolderPath(input.newPath || input.path, folderLayerFromPath(oldPath));
+  if (folderLayerFromPath(oldPath) !== folderLayerFromPath(newPath)) throw new Error('wiki_folder_layer_change_blocked');
+  if (newPath.startsWith(`${oldPath}/`)) throw new Error(`wiki_folder_move_into_self_blocked:${oldPath}:${newPath}`);
+  return { oldPath, newPath };
+}
+
+function wikiFolderDocuments(db, oldPath) {
+  return db.prepare("SELECT id, path FROM wiki_docs WHERE path LIKE ? ESCAPE '!' ORDER BY path")
+    .all(`${escapeSqlLike(oldPath)}/%`);
+}
+
+function renameWikiFolder(dataRoot, input: any = {}, config = {}, runtime?) {
+  const { oldPath, newPath } = wikiFolderRenamePaths(input);
+  const db = openWikiDb(dataRoot, config);
+  const backlinks = runtime && oldPath !== newPath && planWikiBacklinkSizes(db, wikiFolderDocuments(db, oldPath)
+    .map(existing => ({ existing, nextPath: rewritePathPrefix(existing.path, oldPath, newPath) })), runtime);
+  const commit = (sizes?) => renameWikiFolderPrepared(dataRoot, input, config, oldPath, newPath, sizes);
+  return backlinks ? backlinks.measure().then(commit) : commit();
+}
+
+function renameWikiFolderPrepared(dataRoot, input, config, oldPath, newPath, wikiBacklinkSizes?) {
   const cfg = normalizeConfig(config);
   const searchProjectionEnabled = shouldScheduleSearchProjectionForConfig(cfg);
   const out = withDb(dataRoot, cfg, (db) => {
     const tx = db.transaction(() => {
-      const oldPath = normalizeFolderPath(input.path || input.oldPath, input.layer || 'wiki');
-      const newPath = normalizeFolderPath(input.newPath || input.path, folderLayerFromPath(oldPath));
-      if (folderLayerFromPath(oldPath) !== folderLayerFromPath(newPath)) throw new Error('wiki_folder_layer_change_blocked');
-      if (newPath.startsWith(`${oldPath}/`)) throw new Error(`wiki_folder_move_into_self_blocked:${oldPath}:${newPath}`);
       const duplicate = db.prepare('SELECT * FROM wiki_folders WHERE path = ?').get(newPath);
       if (duplicate && duplicate.path !== oldPath) throw new Error(`wiki_folder_exists:${newPath}`);
       const now = isoNow();
@@ -1792,11 +1879,11 @@ function renameWikiFolder(dataRoot, input: any = {}, config = {}) {
         db.prepare('UPDATE wiki_folders SET path = ?, name = ?, updated_at = ? WHERE id = ?')
           .run(nextChildPath, folderNameFromPath(nextChildPath), now, folder.id);
       }
-      const docs = db.prepare("SELECT id, path FROM wiki_docs WHERE path LIKE ? ESCAPE '!'")
-        .all(`${escapeSqlLike(oldPath)}/%`);
+      const docs = wikiFolderDocuments(db, oldPath);
       for (const doc of docs) {
         moveDocRow(db, doc.id, { newPath: rewritePathPrefix(doc.path, oldPath, newPath) }, {
           searchProjectionEnabled,
+          wikiBacklinkSizes,
           recordMutation: false
         });
       }
@@ -1813,7 +1900,7 @@ function renameWikiFolder(dataRoot, input: any = {}, config = {}) {
   return out;
 }
 
-function moveWikiFolder(dataRoot, input: any = {}, config = {}) {
+function moveWikiFolder(dataRoot, input: any = {}, config = {}, runtime?) {
   const layer = String(input.layer || 'wiki').trim() === 'raw' ? 'raw' : 'wiki';
   const oldPath = normalizeFolderPath(input.path || input.oldPath, layer);
   if (oldPath === 'wiki' || oldPath === 'raw') throw new Error(`wiki_folder_root_move_blocked:${oldPath}`);
@@ -1842,7 +1929,7 @@ function moveWikiFolder(dataRoot, input: any = {}, config = {}) {
     path: oldPath,
     newPath,
     name: input.name || folderNameFromPath(newPath)
-  }, config);
+  }, config, runtime);
 }
 
 function deleteWikiFolder(dataRoot, input: any = {}, config = {}) {
@@ -2855,7 +2942,16 @@ function createWikiDoc(dataRoot, input, config: any = {}) {
   return out;
 }
 
-function updateWikiDoc(dataRoot, id, patch, config: any = {}) {
+function updateWikiDoc(dataRoot, id, patch, config: any = {}, runtime?) {
+  const db=openWikiDb(dataRoot,config),existing=getDocById(db,id);
+  const {storedWikiSize,measureStoredWikiEdit}=require('./knowledge/wikiStoredSize');
+  if (!existing || !storedWikiSize(db,existing.id)) return updateWikiDocMeasured(dataRoot,id,patch,config);
+  const revision=existing.revision;
+  return measureStoredWikiEdit(db,existing,patch,runtime).then(measured=>updateWikiDocMeasured(dataRoot,id,
+    {...patch,expectedRevision:patch.expectedRevision || patch.expected_revision || revision},config,measured));
+}
+
+function updateWikiDocMeasured(dataRoot, id, patch, config: any = {}, measured?) {
   const cfg = normalizeConfig(config);
   const searchProjectionEnabled = shouldScheduleSearchProjectionForConfig(cfg);
   const out = withDb(dataRoot, config, (db) => {
@@ -2870,7 +2966,7 @@ function updateWikiDoc(dataRoot, id, patch, config: any = {}) {
       : Object.prototype.hasOwnProperty.call(patch || {}, 'bodyMarkdown')
         ? String(patch.bodyMarkdown || '')
         : null;
-    if (body != null && body.length > maxWikiPageChars(cfg)) {
+    if (!measured && body != null && body.length > maxWikiPageChars(cfg)) {
       return { status: 'split_required', candidates: suggestSplit({ bodyMarkdown: body }) };
     }
     const tx = db.transaction(() => {
@@ -2885,6 +2981,7 @@ function updateWikiDoc(dataRoot, id, patch, config: any = {}) {
         throw new Error(`wiki_update_conflict:${current.path}`);
       }
       const row = updateDocRow(db, id, patch, {
+        wikiSizeValidation:measured,
         searchProjectionEnabled,
         changeSummary: patch.changeSummary || patch.change_summary || 'update',
         revisionOrigin: patch.editOrigin || patch.edit_origin || patch.revisionOrigin || patch.revision_origin || patch.origin || 'manual'
@@ -2903,12 +3000,26 @@ function updateWikiDoc(dataRoot, id, patch, config: any = {}) {
   return out;
 }
 
-function moveWikiDoc(dataRoot, id, input: any = {}, config = {}) {
+function moveWikiDoc(dataRoot, id, input: any = {}, config = {}, runtime?) {
+  const db=openWikiDb(dataRoot,config),existing=getDocById(db,id);
+  if (!existing) return moveWikiDocMeasured(dataRoot,id,input,config);
+  const { title, nextPath } = wikiMoveDestination(existing, input);
+  const {storedWikiSize,measureStoredWikiEdit}=require('./knowledge/wikiStoredSize');
+  const rename = title !== existing.title && storedWikiSize(db, existing.id);
+  const backlinks = planWikiBacklinkSizes(db, [{ existing, nextPath, title }], runtime);
+  if (!rename && !backlinks) return moveWikiDocMeasured(dataRoot,id,input,config);
+  return (async () => {
+    const measured = rename ? await measureStoredWikiEdit(db, existing, { title }, runtime) : null;
+    return moveWikiDocMeasured(dataRoot, id, input, config, measured, await backlinks?.measure());
+  })();
+}
+
+function moveWikiDocMeasured(dataRoot, id, input: any = {}, config = {}, measured?, wikiBacklinkSizes?) {
   const cfg = normalizeConfig(config);
   const searchProjectionEnabled = shouldScheduleSearchProjectionForConfig(cfg);
   const out = withDb(dataRoot, cfg, (db) => {
     const tx = db.transaction(() => {
-      const row = moveDocRow(db, id, input, { searchProjectionEnabled });
+      const row = moveDocRow(db, id, input, { searchProjectionEnabled, wikiSizeValidation:measured, wikiBacklinkSizes });
       if (row.layer === 'wiki') {
         rebuildWikiIndex(db);
         appendLog(db, 'edit', row.title, [`Moved Wiki page to [[${row.path}]].`]);
@@ -2921,15 +3032,41 @@ function moveWikiDoc(dataRoot, id, input: any = {}, config = {}) {
   return out;
 }
 
-function moveAndUpdateWikiDoc(dataRoot, id, input: any = {}, config = {}) {
+function wikiMoveAndUpdatePath(existing, input) {
+  const requestedPath = String(input.newPath || input.new_path || input.path || existing.path).trim();
+  return normalizePath(requestedPath, input.title || existing.title, existing.layer, input.type || existing.type);
+}
+
+function wikiExplicitBody(input) {
+  if (Object.prototype.hasOwnProperty.call(input, 'body_markdown')) return String(input.body_markdown || '');
+  if (Object.prototype.hasOwnProperty.call(input, 'bodyMarkdown')) return String(input.bodyMarkdown || '');
+  return null;
+}
+
+function moveAndUpdateWikiDoc(dataRoot, id, input: any = {}, config = {}, runtime?) {
+  const db=openWikiDb(dataRoot,config),existing=getDocById(db,id);
+  const {storedWikiSize,measureStoredWikiEdit}=require('./knowledge/wikiStoredSize');
+  if (!existing || existing.layer !== 'wiki') return moveAndUpdateWikiDocMeasured(dataRoot,id,input,config);
+  const nextPath = wikiMoveAndUpdatePath(existing, input);
+  const size = storedWikiSize(db, existing.id);
+  const explicitBody = wikiExplicitBody(input);
+  // The supplied body replaces this document's self-links later in the same transaction.
+  const backlinks = planWikiBacklinkSizes(db, [{ existing, nextPath }], runtime, size && explicitBody !== null ? existing.id : undefined);
+  if (!size && !backlinks) return moveAndUpdateWikiDocMeasured(dataRoot,id,input,config);
+  const body = explicitBody ?? backlinks?.bodyFor(existing.id);
+  const prospective = body === undefined ? input : { ...input, body_markdown: body };
+  const expectedRevision = input.expectedRevision || input.expected_revision || existing.revision;
+  return (async () => {
+    const measured = size ? await measureStoredWikiEdit(db, existing, prospective, runtime) : null;
+    return moveAndUpdateWikiDocMeasured(dataRoot, id, { ...input, expectedRevision }, config, measured, await backlinks?.measure());
+  })();
+}
+
+function moveAndUpdateWikiDocMeasured(dataRoot, id, input: any = {}, config = {}, measured?, wikiBacklinkSizes?) {
   const cfg = normalizeConfig(config);
   const searchProjectionEnabled = shouldScheduleSearchProjectionForConfig(cfg);
-  const body = Object.prototype.hasOwnProperty.call(input, 'body_markdown')
-    ? String(input.body_markdown || '')
-    : Object.prototype.hasOwnProperty.call(input, 'bodyMarkdown')
-      ? String(input.bodyMarkdown || '')
-      : null;
-  if (body != null && body.length > maxWikiPageChars(cfg)) {
+  const body = wikiExplicitBody(input);
+  if (!measured && body != null && body.length > maxWikiPageChars(cfg)) {
     return { status: 'split_required', candidates: suggestSplit({ bodyMarkdown: body }) };
   }
   const out = withDb(dataRoot, cfg, (db) => {
@@ -2945,8 +3082,7 @@ function moveAndUpdateWikiDoc(dataRoot, id, input: any = {}, config = {}) {
         || (expectedPath && expectedPath !== existing.path)) {
         throw new Error(`wiki_update_conflict:${existing.path}`);
       }
-      const requestedPath = String(input.newPath || input.new_path || input.path || existing.path).trim();
-      const nextPath = normalizePath(requestedPath, input.title || existing.title, existing.layer, input.type || existing.type);
+      const nextPath = wikiMoveAndUpdatePath(existing, input);
       const duplicate = getDocByPath(db, nextPath);
       if (duplicate && duplicate.id !== existing.id) throw new Error(`wiki_path_exists:${nextPath}`);
       const changeSummary = String(input.changeSummary || input.change_summary || 'direct wiki edit');
@@ -2959,18 +3095,21 @@ function moveAndUpdateWikiDoc(dataRoot, id, input: any = {}, config = {}) {
       if (nextPath !== existing.path) {
         target = moveDocRow(db, existing.id, {
           newPath: nextPath,
-          title: input.title || existing.title,
+          title: existing.title,
           type: input.type || existing.type,
           category: Object.prototype.hasOwnProperty.call(input, 'category') ? input.category : existing.category,
           sortOrder: input.sortOrder ?? input.sort_order ?? existing.sort_order,
           origin: editOrigin
         }, {
           searchProjectionEnabled,
+          wikiBacklinkSizes,
+          skipBacklinkDocId: measured && body !== null ? existing.id : undefined,
           revisionOrigin: editOrigin,
           recordMutation: false
         });
       }
       const row = updateDocRow(db, target.id, patch, {
+        wikiSizeValidation:measured,
         searchProjectionEnabled,
         changeSummary,
         revisionOrigin: editOrigin
@@ -3001,9 +3140,11 @@ function moveAndUpdateWikiDoc(dataRoot, id, input: any = {}, config = {}) {
   return out;
 }
 
-function moveWikiDocs(dataRoot, input: any = {}, config = {}) {
-  const cfg = normalizeConfig(config);
-  const searchProjectionEnabled = shouldScheduleSearchProjectionForConfig(cfg);
+function bulkWikiMovePath(existing, targetFolder) {
+  return `${targetFolder.replace(/\/+$/g, '')}/${fileNameFromWikiPath(existing.path, existing.title)}`;
+}
+
+function moveWikiDocs(dataRoot, input: any = {}, config = {}, runtime?) {
   const rawPaths = Array.isArray(input.paths) ? input.paths : Array.isArray(input.items) ? input.items : [];
   const paths = rawPaths
     .map((item) => String(item?.path || item?.id || item || '').trim())
@@ -3014,7 +3155,23 @@ function moveWikiDocs(dataRoot, input: any = {}, config = {}) {
     input.targetFolder || input.target_folder || input.folderPath || input.folder_path || input.parentPath,
     input.layer || 'wiki'
   );
+  const db = openWikiDb(dataRoot, config);
   const targetLayer = folderLayerFromPath(targetFolder);
+  const candidates = new Map();
+  if (runtime) for (const docPath of paths) {
+    const existing = getDocById(db, docPath);
+    if (existing?.layer === targetLayer && !candidates.has(existing.id)) {
+      candidates.set(existing.id, { existing, nextPath: bulkWikiMovePath(existing, targetFolder) });
+    }
+  }
+  const backlinks = planWikiBacklinkSizes(db, [...candidates.values()], runtime);
+  const commit = (sizes?) => moveWikiDocsPrepared(dataRoot, paths, targetFolder, targetLayer, config, sizes);
+  return backlinks ? backlinks.measure().then(commit) : commit();
+}
+
+function moveWikiDocsPrepared(dataRoot, paths, targetFolder, targetLayer, config, wikiBacklinkSizes?) {
+  const cfg = normalizeConfig(config);
+  const searchProjectionEnabled = shouldScheduleSearchProjectionForConfig(cfg);
   const out = withDb(dataRoot, cfg, (db) => {
     const tx = db.transaction(() => {
       const moved = [];
@@ -3032,7 +3189,7 @@ function moveWikiDocs(dataRoot, input: any = {}, config = {}) {
         if (existing.layer !== targetLayer) {
           throw new Error(`wiki_bulk_move_layer_mismatch:${existing.path}:${targetFolder}`);
         }
-        const nextPath = `${targetFolder.replace(/\/+$/g, '')}/${fileNameFromWikiPath(existing.path, existing.title)}`;
+        const nextPath = bulkWikiMovePath(existing, targetFolder);
         if (nextPath === existing.path) {
           skipped.push({ path: existing.path, reason: 'same_folder' });
           continue;
@@ -3045,7 +3202,7 @@ function moveWikiDocs(dataRoot, input: any = {}, config = {}) {
           type: existing.type,
           category: existing.category,
           sortOrder: existing.sort_order
-        }, { searchProjectionEnabled }));
+        }, { searchProjectionEnabled, wikiBacklinkSizes }));
       }
       appendEvent(db, 'doc_bulk_move', '', `Bulk moved ${moved.length} docs to ${targetFolder}`, {
         path: targetFolder,
@@ -3505,7 +3662,8 @@ function getWikiDoc(dataRoot, idOrPath, config: any = {}) {
        WHERE e.source_path = ?
        ORDER BY d.path, e.claim_id, e.evidence_id`
     ).all(doc.path);
-    return { ...doc, links, backlinks, claims, evidence, sourceEvidence };
+    const sizeContract=require('./knowledge/wikiStoredSize').storedWikiSize(db,doc.id);
+    return { ...doc, links, backlinks, claims, evidence, sourceEvidence,...(sizeContract ? {sizePolicy:sizeContract.sizePolicy} : {}) };
   });
 }
 

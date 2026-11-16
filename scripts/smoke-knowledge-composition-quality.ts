@@ -12,7 +12,7 @@ const {buildChatBody,chatCompletion,extractJson} = require('../src/llmClient');
 const {documentIr,sliceBlocks} = require('../src/knowledge/documentIr');
 const {decodePdfMarkdownText} = require('../src/knowledge/pdfImport');
 const {managedImages,hash} = require('../src/knowledge/contracts');
-const {composeWikis} = require('../src/knowledge/wikiComposer');
+const {composeWikisSimple:composeWikis} = require('../src/knowledge/wikiComposerSimple');
 const {compositionSchema} = require('../src/knowledge/compositionSchema');
 const {loadPrompt} = require('../src/promptResources');
 

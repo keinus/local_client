@@ -41,15 +41,17 @@ async function main() {
   let scenario = 'success';
   let closed = 0;
   let searches = 0;
+  let searchedQuery = '';
+  let retrievedDocHits: any[] = [{ source_uri: 'wiki:sample', title: '근거', retrieval_text: 'RAG_EVIDENCE_42' }];
   const service = createCodexRunService({
     recordEvent: () => {},
     readSkillContent: (input) => ({ name: input.name, path: path.join(dataRoot, 'selected', 'SKILL.md') }),
     prepareRag: async (payload, context) => {
       searches++;
-      assert.equal(payload.queryForRetrieval, '현재 질문');
+      searchedQuery = payload.queryForRetrieval;
       assert.equal(payload.retrievalOnly, true);
       assert(context.signal);
-      return { retrievedDocHits: [{ source_uri: 'wiki:sample', title: '근거', retrieval_text: 'RAG_EVIDENCE_42' }], ragTrace: { requested_top_k: 1 } };
+      return { retrievedDocHits, ragTrace: { requested_top_k: 1 } };
     },
     createClient: async (processOptions, handlers) => {
       starts.push(processOptions);
@@ -118,6 +120,7 @@ async function main() {
   assert.equal(requests.find(row => row.method === 'thread/start').params.approvalPolicy, 'never');
   assert.equal(requests.find(row => row.method === 'thread/start').params.config.default_permissions, ':danger-full-access');
   assert.equal(searches, 1);
+  assert.equal(searchedQuery, '현재 질문');
   assert(events.some((row) => row.type === 'text_delta' && row.text === '답변'));
   const firstInput = requests.find((row) => row.method === 'turn/start').params.input;
   assert(JSON.stringify(firstInput).includes('RAG_EVIDENCE_42'));
@@ -155,6 +158,49 @@ async function main() {
   assert(!JSON.stringify(requests.filter((row) => row.method === 'turn/start').at(-1)).includes('RAG_EVIDENCE_42'));
   await service.execute({ ...options, agenticConfig: { rag: { enabled: false } } });
   assert.equal(searches, 1);
+  for (const prompt of ['계속', '다시.', '이어서', '그럼 계속 진행해 주세요!', '하던 작업을 마저 해줘', '재개해 줘',
+    '재시도', '다시 시도해 줘', '한 번 더 해줘', '이어서 계속 진행해줘', '이어가자', 'Please continue.', 'Pick up where you left off']) {
+    const continued = await service.execute({ ...options, messages: [
+      ...options.messages, { role: 'assistant', content: 'PA_HISTORY_MUST_NOT_BE_REIMPORTED' }, { role: 'user', content: prompt }
+    ] });
+    assert.equal(searches, 1, `${prompt} must continue without querying Wiki or MCP`);
+    assert.equal(continued.codexThreadId, result.codexThreadId);
+    assert.deepEqual(requests.filter(row => row.method === 'turn/start').at(-1).params.input,
+      [{ type: 'text', text: prompt, text_elements: [] }]);
+  }
+
+  const duplicate = 'ONLY_ONCE_DUPLICATE 근거';
+  const evidenceMarker = 'RARE_EVIDENCE_NEAR_THE_END';
+  const externalEvidence = 'MCP_ONLY_EVIDENCE';
+  const longBody = ('한국어 "인용" ' + String.fromCharCode(92) + ' 내역\n').repeat(180) + evidenceMarker;
+  retrievedDocHits = [
+    { source_uri: 'wiki:duplicate', title: '중복 문서', retrieval_text: duplicate + '\n\n' + duplicate,
+      matched_chunks: [{ text: duplicate }, { text: duplicate }] },
+    { source_uri: 'wiki:mirror', title: '복제 문서', retrieval_text: duplicate },
+    { source_uri: 'mcp:fixture', title: '외부 근거', text: externalEvidence },
+    { source_uri: 'wiki:long', title: '긴 문서', retrieval_text: longBody, matched_chunks: [{ text: longBody }] }
+  ];
+  const referencePrompt = '다시 Wiki에서 ' + evidenceMarker + ' 찾아줘';
+  for (const config of [
+    { contextDocsMaxChars: 1200, contextMaxCharsTotal: 4000 },
+    { contextDocsMaxChars: 10000, contextMaxCharsTotal: 1000 }
+  ]) {
+    const searchCount = searches;
+    await service.execute({ ...options, ragConfig: config, messages: [{ role: 'user', content: referencePrompt }] });
+    assert.equal(searches, searchCount + 1, 'a follow-up with a concrete Wiki question must still search');
+    assert.equal(searchedQuery, referencePrompt);
+    const input = requests.filter(row => row.method === 'turn/start').at(-1).params.input;
+    assert.equal(input[0].text, referencePrompt, 'packing references must preserve the entire user prompt');
+    const referenceData = input[1].text;
+    assert(referenceData.length <= config.contextMaxCharsTotal, 'serialized reference data exceeded the total budget');
+    const rows = JSON.parse(referenceData).reference_data;
+    assert(rows.reduce((total, row) => total + row.content.length, 0) <= config.contextDocsMaxChars,
+      'reference excerpts exceeded the document budget');
+    assert.equal(referenceData.split(duplicate).length - 1, 1, 'duplicate content must reach the model once');
+    assert(rows.some(row => row.source_uri === 'wiki:long' && row.content.includes(evidenceMarker)),
+      'a clipped excerpt must keep the relevant evidence near the end');
+    assert(rows.some(row => row.source_uri === 'mcp:fixture' && row.content === externalEvidence));
+  }
   scenario = 'fail';
   await assert.rejects(service.execute({ ...options, ragEnabled: false }), /fixture failure/);
   scenario = 'cancel';

@@ -9,7 +9,9 @@ function assert(cond, message) {
 }
 
 function legacyWikiDependencies(source) {
-  const allowedKnowledgeModules = new Set(['./knowledge/assetStore', './knowledge/kbArchiveV3', './knowledge/archivePreview']);
+  const allowedKnowledgeModules = new Set([
+    './knowledge/assetStore', './knowledge/kbArchiveV3', './knowledge/archivePreview', './knowledge/wikiStoredSize'
+  ]);
   return literalRelativeRequires('src/wikiStore.ts', source)
     .filter((request) => /^\.\/(?:doc|code|kb|knowledge)/.test(request) && !allowedKnowledgeModules.has(request));
 }

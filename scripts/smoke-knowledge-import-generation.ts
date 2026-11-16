@@ -25,7 +25,7 @@ async function main() {
     }};
   const generate=async session=>service.generateImport({sessionId:session.id,expectedRevision:session.revision,imageMode:'off'},runtime);
   try {
-    service=await createImportService(root,config,{parseDocument});
+    service=await createImportService(root,config,{parseDocument,composeWikis:require('../src/knowledge/wikiComposerSimple').composeWikisSimple});
     const folder=path.join(root,'sources'),nested=path.join(folder,'nested');fs.mkdirSync(nested,{recursive:true});
     const png=await require('sharp')({create:{width:2,height:2,channels:3,background:'white'}}).png().toBuffer();
     fs.writeFileSync(path.join(folder,'figure.png'),png);
@@ -119,7 +119,7 @@ async function main() {
     const running=generate(canceled);await ready;service.cancel({sessionId:canceled.id});await assert.rejects(running);
     hold=false;canceled=service.get({sessionId:canceled.id});assert.equal(canceled.state,'canceled');assert(canceled.snapshotId);
     await service.shutdown();service=null;closeAllAppDbs();
-    service=await createImportService(root,config,{parseDocument});
+    service=await createImportService(root,config,{parseDocument,composeWikis:require('../src/knowledge/wikiComposerSimple').composeWikisSimple});
     assert.equal(service.list({batchId:staged.batchId}).length,3,'batch membership survives restart');
     const restart=await service.generateImport({sessionId:canceled.id,expectedRevision:service.get({sessionId:canceled.id}).revision,resume:true,imageMode:'off'},runtime);
     assert.equal(restart.state,'reviewing');

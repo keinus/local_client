@@ -282,8 +282,9 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       actions.selectRun(state.agenticSelectedRunId);
       return;
     }
-    if (target?.closest?.('[data-agentic-expand-composer]')) {
-      actions.setComposerExpanded(!state.agenticComposerExpanded);
+    const continueRun = target?.closest?.('[data-agentic-continue-run]');
+    if (continueRun) {
+      if (!continueRun.disabled) void actions.startRun({ continuation: true });
       return;
     }
     if (target?.closest?.('[data-agentic-attachments-toggle]')) {
@@ -399,11 +400,6 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
   host.addEventListener('keydown', (event) => {
     if (event.isComposing || Number(event.keyCode) === 229 || event.target?.dataset?.composing === 'true') return;
     if (actions.handleSlashKeydown?.(event)) return;
-    if (event.key === 'Escape' && state.agenticComposerExpanded && event.target?.id === 'agenticTaskPrompt') {
-      event.preventDefault();
-      actions.setComposerExpanded(false);
-      return;
-    }
     const sshSheet = host.querySelector?.('[data-agentic-ssh-sheet] .agentic-ssh-sheet');
     if (state.agenticSshFlow?.open && sshSheet) {
       if (event.key === 'Escape') {

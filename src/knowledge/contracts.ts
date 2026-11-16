@@ -18,6 +18,10 @@ function fail(code, detail = ''): never {
   error.code = code;
   throw error;
 }
+function knowledgeLlmConnectionError(causeCode) {
+  const code = 'knowledge_llm_connection_failed';
+  return Object.assign(new Error(code), {code, causeCode});
+}
 function hash(value) { return crypto.createHash('sha256').update(value).digest('hex'); }
 function id(prefix = 'ki') { return prefix + '_' + crypto.randomUUID(); }
 function now() { return new Date().toISOString(); }
@@ -42,4 +46,4 @@ function managedImages(body) {
   });
   return result;
 }
-module.exports = { LIMITS, ASSET_ID, fail, hash, id, now, json, boundedText, checkAbort, revision, managedImages };
+module.exports = { LIMITS, ASSET_ID, fail, knowledgeLlmConnectionError, hash, id, now, json, boundedText, checkAbort, revision, managedImages };

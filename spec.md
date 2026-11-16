@@ -294,7 +294,7 @@ Renderer가 만드는 attachment-bearing Chat 요청은 `metadata.rag.enabled=fa
 | source link | Wiki page와 raw source의 연결 | 간접 참조 |
 | Wiki asset | 문서에 연결된 local asset | 문서 렌더링과 보관 |
 
-파일·붙여넣기·URL 입력을 공통 Wiki 편집기에서 확인하고 `AI로 정리` 또는 직접 편집한 뒤 저장한다. 기본 AI 구성은 `src/knowledge/wikiComposer.ts`가 export하는 `composeWikisSimple()`이며 `compositionVersion: 4`를 반환한다. v3 구성과 검수는 기존 초안·검수 데이터 호환 경로로 남아 있다. 검수 경고는 사용자가 수정·저장할 수 있는 초안에 남고, 일반 편집은 문서 ID·경로와 revision 충돌 검사를 유지한다. 이전 본문 전체의 일반 편집 복원 기능은 없다. KB v3 ZIP은 문서·관계·참조 중인 첨부·입력 스냅샷을 보존하며 복원 기본 정책은 기존 문서 유지이다. 구버전 materialize/change set API는 기존 자료 호환용이다.
+파일·붙여넣기·URL 입력을 공통 Wiki 편집기에서 확인하고 `AI로 정리` 또는 직접 편집한 뒤 저장한다. 기본 AI 구성은 `src/knowledge/wikiComposer.ts`가 export하는 `wikiAgentRunner.ts`의 `composeWikisAgent()`이며 `compositionVersion: 5`를 반환한다. 한 번의 실행 요청으로 원문 읽기·초안 쓰기·완료 확인 도구를 사용하며 16,000토큰 목표와 20,000토큰 상한을 지킨다. 추가 지시와 원문 대조는 선택이며 사후 packing과 자동 검수를 실행하지 않는다. v2~v4 구성과 검수는 기존 초안·검수 데이터 호환 경로로 남아 있다. 검수 경고는 사용자가 수정·저장할 수 있는 초안에 남고, 일반 편집은 문서 ID·경로와 revision 충돌 검사를 유지한다. 이전 본문 전체의 일반 편집 복원 기능은 없다. KB v3 ZIP은 문서·관계·참조 중인 첨부·입력 스냅샷을 보존하며 복원 기본 정책은 기존 문서 유지이다. 구버전 materialize/change set API는 기존 자료 호환용이다.
 
 ### 9.1 기본 AI 구성과 검수
 
