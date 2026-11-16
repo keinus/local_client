@@ -20,7 +20,7 @@ async function main() {
   const metrics = () => c.evaluate(`(() => {
     const rect=s=>document.querySelector(s).getBoundingClientRect().toJSON();
     const p=document.getElementById('agenticTaskPrompt');
-    return {stage:rect('.agentic-center-stage'),composer:rect('[data-agentic-composer]'),prompt:rect('#agenticTaskPrompt'),attachments:rect('#agenticAttachmentPreview'),selection:[p.selectionStart,p.selectionEnd,p.selectionDirection],scroll:p.scrollTop,overflow:document.documentElement.scrollWidth>innerWidth+1};
+    return {stage:rect('.agentic-center-stage'),inset:parseFloat(getComputedStyle(p).getPropertyValue('--conversation-inset')),composer:rect('[data-agentic-composer]'),prompt:rect('#agenticTaskPrompt'),attachments:rect('#agenticAttachmentPreview'),selection:[p.selectionStart,p.selectionEnd,p.selectionDirection],scroll:p.scrollTop,overflow:document.documentElement.scrollWidth>innerWidth+1};
   })()`);
   try {
     await c.send('Page.addScriptToEvaluateOnNewDocument', { source: "localStorage.setItem('personal-archive:agentic-smoke-render-hook','1');" });
@@ -40,8 +40,8 @@ async function main() {
         return {send:ratio(button.color,button.backgroundColor),placeholder:ratio(getComputedStyle(prompt,'::placeholder').color,getComputedStyle(prompt).backgroundColor)};
       })()`);
       assert(contrast.send>=4.5 && contrast.placeholder>=4.5, 'Composer contrast: '+JSON.stringify({theme,...contrast}));
-      for (const [w, height, expectedWidth] of [
-        [1280, 720, 736], [1440, 900, 736], [1920, 1080, 880], [2560, 1080, 1168], [3440, 1080, 1200], [900, 900, 736]
+      for (const [w, height] of [
+        [1280, 720], [1440, 900], [1920, 1080], [2560, 1080], [3440, 1080], [900, 900]
       ]) {
         await viewport(c,w,height);
         await click(c,'[data-agentic-jump-result]');
@@ -49,17 +49,17 @@ async function main() {
         await waitFor(c, `(() => {const rows=document.querySelectorAll('[data-agentic-segment-kind="assistant_text"]');const result=rows[rows.length-1];return Math.abs(result.getBoundingClientRect().top-document.getElementById('agenticMessages').getBoundingClientRect().top)<=2;})()`);
         const m = await metrics();
         const reading = await c.evaluate(`(() => {const e=[...document.querySelectorAll('.agentic-live-output .markdown-document > p')].pop();return {size:getComputedStyle(e).fontSize,width:e.getBoundingClientRect().width};})()`);
-        assert(reading.size === '15px' && reading.width <= expectedWidth && m.composer.width <= expectedWidth && !m.overflow,
+        const expectedWidth = m.stage.width - 2 * m.inset;
+        assert(reading.size === '15px' && reading.width <= expectedWidth + 1 && m.composer.width <= expectedWidth + 1 && !m.overflow,
           `Reading width at ${w}px: ` + JSON.stringify({m,reading}));
-        if (w >= 1920) {
-          assert(Math.abs(m.composer.width - expectedWidth) <= 1 && reading.width >= expectedWidth - 40,
-            `Reading/composer width at ${w}px: ${reading.width}/${m.composer.width}, expected ${expectedWidth}px`);
-        }
+        assert(Math.abs(m.composer.width - expectedWidth) <= 1 && Math.abs(reading.width - expectedWidth) <= 2
+          && Math.abs(m.composer.left - m.stage.left - m.inset) <= 1,
+        `Reading/composer width at ${w}px: ${reading.width}/${m.composer.width}, expected ${expectedWidth}px`);
         measurements.push({theme,width:w,...m,reading});
         await h.capture(`reading-${theme}-${w}`);
       }
     }
-    checks.push('Both themes: 15px body and prose/composer scaling from 736px to 1200px without page overflow');
+    checks.push('Both themes: 15px body and prose/composer filling the same central grid without page overflow');
     await viewport(c,1280,720);
     await input(c,'#agenticTaskPrompt',longDraft);
     const files = ['review.txt','sample.ts','notes.md','extra.txt'].map((name,i) => {

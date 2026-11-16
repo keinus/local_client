@@ -1630,7 +1630,17 @@ function buildDarkSurfaceAuditExpression() {
       window.__chatSmokeRender.showCitationModal(citationPayload);
       const citationModal = await waitFor('citation_modal', () => document.getElementById('chatCitationModal'));
       await wait(120);
+      const paletteProbe = document.createElement('span');
+      paletteProbe.hidden = true;
+      document.body.append(paletteProbe);
+      paletteProbe.style.backgroundColor = 'var(--v3-surface)';
+      const surfaceBackground = getComputedStyle(paletteProbe).backgroundColor;
+      paletteProbe.style.backgroundColor = 'var(--v3-surface-soft)';
+      const softSurfaceBackground = getComputedStyle(paletteProbe).backgroundColor;
+      paletteProbe.remove();
       const citation = {
+        surfaceBackground,
+        softSurfaceBackground,
         cardBackground: getComputedStyle(citationModal.querySelector('.chat-citation-modal-card')).backgroundColor,
         bodyBackground: getComputedStyle(citationModal.querySelector('.chat-citation-modal-body')).backgroundColor,
         metaBackgrounds: [...citationModal.querySelectorAll('.chat-citation-meta > div')].map((row) => getComputedStyle(row).backgroundColor),
@@ -2376,6 +2386,8 @@ function buildFocusedWorkspaceExpression(width) {
         };
         return {
           runCanvas: rect(runCanvas),
+          railLeft: runCanvas.getBoundingClientRect().left + runCanvas.clientLeft + Number.parseFloat(messagesStyle.getPropertyValue('--conversation-inset')),
+          railRight: runCanvas.getBoundingClientRect().left + runCanvas.clientLeft + runCanvas.clientWidth - Number.parseFloat(messagesStyle.getPropertyValue('--conversation-inset')),
           messages: rect(messages),
           messagesPaddingInline: Math.round(
             Number.parseFloat(messagesStyle?.paddingLeft || '0') +
@@ -2506,11 +2518,10 @@ function buildFocusedWorkspaceExpression(width) {
 
 function assertFocusedWorkspaceSnapshot(snapshot, width) {
   const geometry = snapshot?.initialContentGeometry || {};
-  const conversationMaxWidth = Math.min(736 + Math.max(0, width - 1600) * 0.45, 1200);
   const messagesContentWidth = Number(geometry.messagesContentWidth || 0);
   const transcriptWidth = Number(geometry.transcript?.width || 0);
   const composerWidth = Number(geometry.composer?.width || 0);
-  const expectedTranscriptWidth = Math.min(messagesContentWidth, conversationMaxWidth);
+  const expectedTranscriptWidth = Number(geometry.railRight) - Number(geometry.railLeft);
   assert(snapshot?.initial?.documentOverflowX === false, `document overflow at ${width}px`);
   assert(geometry.canvasContainerType === 'inline-size', `Agentic canvas is not an inline-size container at ${width}px: ${geometry.canvasContainerType}`);
   assert(messagesContentWidth > 0, `Agentic messages have no content width at ${width}px: ${JSON.stringify(geometry)}`);
@@ -2521,8 +2532,8 @@ function assertFocusedWorkspaceSnapshot(snapshot, width) {
   const narrativeWidth = transcriptWidth - Number(geometry.narrativePaddingInline || 0);
   assert(Math.abs(Number(geometry.markdownRenderer?.width || 0) - narrativeWidth) <= 2, `Agent narrative copy did not fill its step content box at ${width}px: ${JSON.stringify(geometry)}`);
   assert(Math.abs(Number(geometry.narrativeDocument?.width || 0) - narrativeWidth) <= 2, `Agentic prose did not fill its readable width at ${width}px: ${JSON.stringify(geometry)}`);
-  assert(composerWidth > 0 && composerWidth <= conversationMaxWidth + 2, `Agentic composer exceeded its reading column at ${width}px: ${JSON.stringify(geometry)}`);
-  if (width >= 1440) assert(Math.abs(transcriptWidth - composerWidth) <= 2, `Agentic prose and composer should share the same column at ${width}px: ${JSON.stringify(geometry)}`);
+  assert(composerWidth > 0 && Math.abs(composerWidth - expectedTranscriptWidth) <= 2, `Agentic composer must fill its central grid at ${width}px: ${JSON.stringify(geometry)}`);
+  for (const element of [geometry.transcript, geometry.composer]) assert(Math.abs(element.left - geometry.railLeft) <= 2 && Math.abs(element.right - geometry.railRight) <= 2, `Agentic prose and composer should share the same grid at ${width}px: ${JSON.stringify(geometry)}`);
   assert(snapshot?.initial?.runHeaderTitleFullyVisible === true, `run title clipped at ${width}px`);
   assert(!String(snapshot?.initial?.runHeaderTitle || '').startsWith('/'), `slash command leaked into run title at ${width}px`);
   assert(snapshot?.initial?.cancelButtonSingleLine === true, `cancel action wrapped at ${width}px`);
@@ -3312,10 +3323,10 @@ async function main() {
             admin: snapshot?.admin || []
           }).filter(([, rows]) => rows.length > 0);
           assert(brightSurfaceFindings.length === 0, `visible bright surfaces remained at ${width}px: ${JSON.stringify(brightSurfaceFindings)}`);
-          assert(snapshot?.citation?.cardBackground === 'rgb(23, 27, 30)', `citation modal card should use the dark surface at ${width}px, got ${snapshot?.citation?.cardBackground}`);
-          assert(snapshot?.citation?.bodyBackground === 'rgb(28, 33, 37)', `citation modal body should use the dark soft surface at ${width}px, got ${snapshot?.citation?.bodyBackground}`);
+          assert(snapshot?.citation?.cardBackground === snapshot?.citation?.surfaceBackground, `citation modal card should use the current dark surface at ${width}px, got ${snapshot?.citation?.cardBackground}`);
+          assert(snapshot?.citation?.bodyBackground === snapshot?.citation?.softSurfaceBackground, `citation modal body should use the current dark soft surface at ${width}px, got ${snapshot?.citation?.bodyBackground}`);
           assert((snapshot?.citation?.metaBackgrounds || []).length > 0, `citation metadata should render themed rows at ${width}px`);
-          assert((snapshot?.citation?.metaBackgrounds || []).every((color) => color === 'rgb(28, 33, 37)'), `citation metadata should use the dark soft surface at ${width}px, got ${JSON.stringify(snapshot?.citation?.metaBackgrounds)}`);
+          assert((snapshot?.citation?.metaBackgrounds || []).every((color) => color === snapshot?.citation?.softSurfaceBackground), `citation metadata should use the current dark soft surface at ${width}px, got ${JSON.stringify(snapshot?.citation?.metaBackgrounds)}`);
           snapshots.push({ width, ...snapshot });
           if (screenshotDir) screenshotPaths.push(await captureFocusedWorkspaceScreenshot(client, screenshotDir, `citation-theme-${width}`));
         }

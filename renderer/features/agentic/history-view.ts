@@ -122,7 +122,7 @@ function createAgenticHistoryView(dependencies: any = {}) {
           <div class="agentic-project-path" title="${escAttr(identity.path)}">${esc(identity.path)}</div>
           ${renderAgenticWorkspaceActions(true, 'history')}
         </details>`
-      : '<button type="button" class="secondary slim-btn" data-agentic-workspace-picker>프로젝트 선택</button>';
+      : '';
     return `
       <aside id="agenticTaskInbox" class="panel agentic-task-inbox${context.docked ? ' is-docked' : ''}${open ? ' is-open' : ''}"
         data-agentic-task-inbox aria-label="작업 히스토리" aria-hidden="${open ? 'false' : 'true'}"${open ? '' : ' inert'}>

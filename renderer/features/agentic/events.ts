@@ -172,6 +172,17 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       });
       return;
     }
+    if (target?.closest?.('[data-agentic-show-approvals]')) {
+      event.preventDefault();
+      if (state.agenticSelectedRunId !== state.agenticRunId) actions.selectRun(state.agenticRunId);
+      actions.selectCenterView('conversation', false);
+      queueMicrotask(() => {
+        const card = host.querySelector('#agenticMessages [data-agentic-approval-id]');
+        card?.scrollIntoView({ block: 'center' });
+        card?.focus({ preventScroll: true });
+      });
+      return;
+    }
     const approvalButton = target?.closest?.('[data-agentic-approval]');
     if (approvalButton) {
       event.preventDefault();

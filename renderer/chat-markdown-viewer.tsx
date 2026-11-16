@@ -370,7 +370,7 @@ function applyResponsiveLayout(container, width) {
   const layout = pickResponsiveLayout(availableWidth);
   container.dataset.layout = layout.name;
   if (container.closest('.workspace-focus-canvas, .agentic-run-canvas')) {
-    layout.assistantMaxWidth = 'var(--conversation-width, 736px)';
+    layout.assistantMaxWidth = '100%';
     layout.userMaxWidth = 'min(88%, 580px)';
     layout.proseMaxWidth = '100%';
     layout.proseSize = '15px';

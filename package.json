@@ -1,6 +1,6 @@
 {
   "name": "personal-archive-desktop",
-  "version": "0.7.26",
+  "version": "0.7.27",
   "private": true,
   "description": "Private Archive desktop app for local private knowledge and cited RAG",
   "main": "build/main.js",
@@ -50,6 +50,7 @@
     "smoke:markdown-selection": "npm run build:chat-viewer && node build/scripts/smoke-markdown-selection.js",
     "smoke:markdown-security": "npm run build:chat-viewer && node build/scripts/smoke-markdown-security.js",
     "smoke:chat-markdown-width": "npm run build && node build/scripts/smoke-chat-markdown-width.js",
+    "smoke:conversation-grid": "npm run build:node && npm run build:renderer && node build/scripts/smoke-conversation-grid.js",
     "smoke:native-rebuild-metadata": "npm run build:node && node build/scripts/smoke-native-rebuild-metadata.js",
     "smoke:html-preview": "npm run build && node build/scripts/smoke-html-preview.js",
     "smoke:history": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-history.js",

@@ -2293,6 +2293,20 @@ function registerIpc({
   ipcMain.handle('config:save', async (_event, payload) => {
     const p = asObject(payload);
     const candidateConfig = normalizeRuntimeConfig(asObject(p.config));
+    const baseUrl = candidateConfig.upstream.baseUrl;
+    // Keep legacy invalid URLs loadable and editable until the user replaces or clears them.
+    if (baseUrl !== getAppliedConfig()?.upstream?.baseUrl && baseUrl !== '') {
+      try {
+        if (typeof baseUrl !== 'string') throw new Error();
+        const url = new URL(baseUrl);
+        if (!['http:', 'https:'].includes(url.protocol) || !url.hostname ||
+            url.username || url.password || url.search || url.hash) {
+          throw new Error();
+        }
+      } catch {
+        throw new Error('invalid_config: upstream.baseUrl must be an HTTP(S) URL without credentials, query, or fragment');
+      }
+    }
     if (shouldResetEmbeddingHostForConfigSave(getAppliedConfig(), candidateConfig)) {
       resetEmbeddingHost('embedding_config_saved');
     }

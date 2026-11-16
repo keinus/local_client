@@ -136,6 +136,7 @@ function createAgenticView(dependencies: any = {}) {
       }
     } else stage.replaceWith(nextStage);
     composer.className = nextComposer.className;
+    composer.hidden = nextComposer.hidden;
     for (const selector of ['.agentic-workspace-breadcrumb', '.agentic-composer-heading', '#agenticAttachmentPreview']) {
       composer.querySelector(selector).replaceWith(nextComposer.querySelector(selector));
     }
@@ -482,9 +483,11 @@ function createAgenticView(dependencies: any = {}) {
   }
 
   function renderAgenticReview(run, hasWorkspace, open) {
-    const selected = state.agenticReviewTab || 'changes';
     const changed = Number(state.agenticGitStatus?.counts?.dirty || 0);
-    const tabs = [['changes', changed ? `변경 ${formatNumber(changed)}` : '변경'], ['activity', '작업'], ['verification', '검증']];
+    const tabs = [['changes', changed ? `변경 ${formatNumber(changed)}` : '변경'], ['activity', '작업'], ['verification', '검증']]
+      .filter(([tab]) => tab !== state.agenticCenterView);
+    const selected = tabs.some(([tab]) => tab === (state.agenticReviewTab || 'changes'))
+      ? state.agenticReviewTab || 'changes' : 'activity';
     return `
       <aside id="agenticWorkInspector" class="panel agentic-work-inspector${state.agenticWorkInspectorOpen ? ' is-open' : ''}"
         data-agentic-work-inspector aria-labelledby="agenticReviewTitle" ${open ? '' : 'inert'}>
@@ -563,6 +566,7 @@ function createAgenticView(dependencies: any = {}) {
             ${context.hasWorkspace ? `
               <div class="agentic-empty-state" data-agentic-ready-state>
                 <h3>${esc(historyView.workspaceIdentity().name)}에서 무엇을 할까요?</h3>
+                <p>예: 프로젝트 구조 설명하기 · 오류 원인 찾기 · 변경 코드 검토하기</p>
               </div>
             ` : `
               <div class="agentic-empty-state">
@@ -660,7 +664,7 @@ function createAgenticView(dependencies: any = {}) {
     const canSend = context.hasWorkspace && !context.inputBlocked && !attachmentBusy && !context.reference;
     const canContinue = canSend && agenticRunMatchesCurrentThread(context.run);
     return `
-      <div class="composer-shell agentic-composer-panel" data-agentic-composer="true">
+      <div class="composer-shell agentic-composer-panel" data-agentic-composer="true" ${context.hasWorkspace ? '' : 'hidden'}>
         ${historyView.renderAgenticProjectHeader(context.hasWorkspace)}
         ${context.reference ? `<div class="agentic-composer-context" role="status">이전 결과를 참고하고 있습니다. 작성 대상: ${esc(context.activeTitle)} <button type="button" class="secondary slim-btn" data-agentic-return-active>작성 중인 작업으로</button>${!context.inputBlocked ? '<button type="button" class="secondary slim-btn" data-agentic-continue-selected>이 작업에서 이어서 작성</button>' : ''}</div>` : ''}
         <div class="composer-field">
@@ -753,7 +757,7 @@ function createAgenticView(dependencies: any = {}) {
     const activeRun = activeAgenticRun();
     const preservedLog = executionLogView?.detach(run);
     const reference = Boolean(run && String(run.threadId || run.thread_id || '') !== String(state.agenticThreadId || ''));
-    const centerView = ['document', 'changes', 'conversation', 'verification', 'logs'].includes(String(state.agenticCenterView || ''))
+    const centerView = run && ['document', 'changes', 'conversation', 'verification', 'logs'].includes(String(state.agenticCenterView || ''))
       ? String(state.agenticCenterView)
       : 'conversation';
     const runStatus = String(run?.status || '').trim().toLowerCase();
@@ -776,6 +780,8 @@ function createAgenticView(dependencies: any = {}) {
 
         <main class="panel agentic-run-canvas">
           ${runWorkspaceView.renderAgenticCenterTabs({
+            hasRun: Boolean(run),
+            pendingApprovals: agenticApprovalRowsForRun(activeRun, state.agenticApprovals).length,
             changedFiles: Number(state.agenticGitStatus?.counts?.dirty || 0),
             activityCount: agenticRunEventList(run).length,
             verificationCount: runWorkspaceView.agenticVerificationRows(run).length,

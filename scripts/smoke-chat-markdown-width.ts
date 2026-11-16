@@ -65,14 +65,14 @@ function markdownWidthExpression() {
       }
 
       await waitFor(
-        () => window.ChatMarkdownViewer?.renderConversation && document.getElementById('chatMessages'),
+        () => window.__chatSmokeRender?.renderConversation && document.getElementById('chatMessages'),
         'chat_markdown_viewer'
       );
       document.querySelector('[data-view="workspace"]')?.click();
       await wait(180);
 
       const host = document.getElementById('chatMessages');
-      window.ChatMarkdownViewer.renderConversation(host, {
+      window.__chatSmokeRender.renderConversation({
         messages: [{
           role: 'assistant',
           content: ${JSON.stringify(markdown)},
@@ -104,6 +104,7 @@ function markdownWidthExpression() {
       const hostStyle = getComputedStyle(host);
       return {
         viewportWidth: innerWidth,
+        inset: parseFloat(hostStyle.getPropertyValue('--conversation-inset')),
         layoutTier: host.dataset.layout,
         host: {
           left: Math.round(hostRect.left),
@@ -202,7 +203,7 @@ async function main() {
 
         assert(
           snapshot.host.scrollWidth <= snapshot.host.clientWidth + 1,
-          `chatMessages should not overflow horizontally at ${width}px: ${JSON.stringify(snapshot.host)}`
+          `chatMessages should not overflow horizontally at ${width}px: ${JSON.stringify(snapshot)}`
         );
         assertContained(snapshot, 'message');
         assertContained(snapshot, 'prose');
@@ -210,7 +211,7 @@ async function main() {
         assertContained(snapshot, 'shortTableWrap');
         assertContained(snapshot, 'codeShell');
         const metrics = snapshot.responsiveMetrics || {};
-        assert(metrics.computedAssistantMaxWidth === '736px', 'The conversation width token did not resolve to 736px');
+        assert(metrics.computedAssistantMaxWidth === '100%', 'The conversation must use the available central column');
         for (const key of ['ProseMaxWidth', 'ProseSize', 'TableMinWidth']) {
           assert(
             metrics[`inline${key}`] && metrics[`inline${key}`] === metrics[`computed${key}`],
@@ -218,8 +219,9 @@ async function main() {
           );
         }
         assert(
-          snapshot.message.width <= parseFloat(metrics.computedAssistantMaxWidth) + 1,
-          `assistant message ignored its responsive max width at ${width}px: ${JSON.stringify({ message: snapshot.message, metrics })}`
+          Math.abs(snapshot.message.left - snapshot.host.left - snapshot.inset) <= 1
+            && Math.abs(snapshot.message.right - snapshot.host.right + snapshot.inset) <= 1,
+          `assistant message ignored the central grid at ${width}px: ${JSON.stringify({ message: snapshot.message, host: snapshot.host })}`
         );
         assert(
           snapshot.prose.width <= snapshot.message.width + 1,

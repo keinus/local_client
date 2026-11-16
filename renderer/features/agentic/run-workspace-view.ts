@@ -96,7 +96,7 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
         <div class="agentic-run-title">
           <h2>${esc(title)}</h2>
         </div>
-        <div class="agentic-run-state">
+        <div class="agentic-run-state" ${run ? '' : 'hidden'}>
           <span class="agentic-run-announcement" role="status" aria-live="polite">
             <span class="pill ${escAttr(presentation.tone)}" data-agentic-run-status-label data-agentic-run-status="${escAttr(presentation.status)}">${esc(presentation.statusLabel)}</span>
             <span data-agentic-current-activity data-agentic-activity-source="${escAttr(presentation.activitySource)}">${esc(presentation.activityLabel)}</span>
@@ -126,15 +126,16 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
       ['logs', '실행 기록', 'agenticLogsPanel']
     ];
     return `
-      <div class="agentic-center-bar">
-        <div class="agentic-center-tabs" data-agentic-center-tabs role="tablist" aria-label="실행 보기">
+      <div class="agentic-center-bar" ${context.hasRun === false && !context.pendingApprovals ? 'hidden' : ''}>
+        <div class="agentic-center-tabs" data-agentic-center-tabs role="tablist" aria-label="실행 보기" ${context.hasRun === false ? 'hidden' : ''}>
           ${centerViews.map(([view, label, panelId]) => `
             <button id="agenticCenterTab-${view}" type="button" role="tab"
               data-agentic-center-view="${view}" aria-controls="${panelId}"
               aria-selected="${selected === view}" tabindex="${selected === view ? '0' : '-1'}">${esc(label)}</button>
           `).join('')}
         </div>
-        ${context.toolsHtml && selected === 'conversation' ? `<div class="agentic-center-tools">${context.toolsHtml}</div>` : ''}
+        ${context.hasRun !== false && context.toolsHtml && selected === 'conversation' ? `<div class="agentic-center-tools">${context.toolsHtml}</div>` : ''}
+        ${context.pendingApprovals ? `<div class="agentic-approval-shortcut"><span role="status">승인 요청 ${formatNumber(context.pendingApprovals)}건</span><button type="button" class="secondary slim-btn" data-agentic-show-approvals>요청 보기</button></div>` : ''}
       </div>
     `;
   }
@@ -293,9 +294,10 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
         <header><div><p class="eyebrow">EXECUTION</p><h3>명령 실행 결과</h3></div><span class="pill">${commands.length}개</span></header>
         ${commands.length ? `<div class="agentic-verification-list">${commands.map(event => {
           const output = event.output;
-          return `<article><div><strong><code>${esc(output.command || '')}</code></strong><p>작업 폴더: ${esc(output.cwd || '.')}</p>
+          const status = output.exitCode == null ? 'pending' : output.exitCode === 0 ? 'passed' : 'failed';
+          return `<article data-agentic-verification-status="${status}"><span class="agentic-verification-mark" aria-hidden="true"></span><div><strong><code>${esc(output.command || '')}</code></strong><p>작업 폴더: ${esc(output.cwd || '.')}</p>
             ${output.aggregatedOutput ? `<details><summary>출력 보기</summary><pre>${esc(output.aggregatedOutput)}</pre></details>` : ''}</div>
-            <span class="pill ${output.exitCode === 0 ? 'good' : 'danger'}">${output.exitCode == null ? esc(output.status) : `종료 코드 ${esc(output.exitCode)}`}</span></article>`;
+            <span class="pill ${status === 'passed' ? 'good' : status === 'failed' ? 'danger' : ''}">${output.exitCode == null ? esc(output.status || '대기') : `종료 코드 ${esc(output.exitCode)}`}</span></article>`;
         }).join('')}</div>` : '<p class="empty-note">실행된 명령이 없습니다.</p>'}
       </div>`;
     }

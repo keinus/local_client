@@ -1,6 +1,8 @@
 /* eslint-disable no-console */
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
+const strictAssert = require('node:assert/strict');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -15,7 +17,104 @@ function collect(pattern, text) {
   return out;
 }
 
+async function checkConfigSaveUrlValidation(): Promise<void> {
+  const { loadRuntimeConfig, saveRuntimeConfig } = require('../src/config');
+  const { registerIpc, __test } = require('../src/ipc');
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pa-config-url-smoke-'));
+  const configFile = path.join(dataRoot, 'app-config.json');
+  const originalFetch = globalThis.fetch;
+  const envKeys = ['UPSTREAM_BASE_URL', 'UPSTREAM_MODEL', 'UPSTREAM_PROFILE_ID', 'UPSTREAM_BEARER_TOKEN'];
+  const originalEnv = envKeys.map((key) => [key, process.env[key]]);
+  let networkRequests = 0;
+  try {
+    for (const key of envKeys) delete process.env[key];
+    globalThis.fetch = async () => {
+      networkRequests += 1;
+      throw new Error('unexpected_config_save_network_request');
+    };
+    const apiPaths = {
+      upstreamModelCatalogPath: '/custom/models',
+      upstreamChatCompletionsPath: '/custom/chat/completions',
+      upstreamResponsesPath: '/custom/responses'
+    };
+    const runtimeState = {
+      appliedConfig: saveRuntimeConfig(dataRoot, {
+        upstream: { baseUrl: 'http://127.0.0.1:1/proxy', model: 'fixture-model' },
+        apiPaths
+      })
+    };
+    const handlers = new Map();
+    registerIpc({
+      dataRoot, runtimeState, logFile: '', historyStore: {},
+      ipcMainDelegate: { handle: (channel, handler) => handlers.set(channel, handler) }
+    });
+    const trustedEvent = { senderFrame: { url: __test.trustedRendererUrl() } };
+    const save = (baseUrl, timeoutMs = runtimeState.appliedConfig.upstream.timeoutMs) =>
+      handlers.get('config:save')(trustedEvent, {
+        config: {
+          ...runtimeState.appliedConfig,
+          upstream: { ...runtimeState.appliedConfig.upstream, baseUrl, timeoutMs }
+        }
+      });
+
+    for (const baseUrl of [
+      'not-a-url', 'http://', 'ftp://127.0.0.1', 'http://user:pass@127.0.0.1',
+      'http://127.0.0.1?x=1', 'http://127.0.0.1#part', 123, null
+    ]) {
+      const beforeDisk = fs.readFileSync(configFile, 'utf8');
+      const beforeApplied = structuredClone(runtimeState.appliedConfig);
+      await strictAssert.rejects(save(baseUrl), (error) => {
+        strictAssert.match(error.message, /invalid_config: upstream\.baseUrl/);
+        strictAssert.ok(!error.message.includes(String(baseUrl)), 'URL validation must not expose the input');
+        return true;
+      });
+      strictAssert.equal(fs.readFileSync(configFile, 'utf8'), beforeDisk, 'rejected URL must not overwrite disk');
+      strictAssert.deepEqual(runtimeState.appliedConfig, beforeApplied, 'rejected URL must not change applied config');
+    }
+
+    for (const baseUrl of [
+      '', 'http://127.0.0.1:8080', 'http://192.168.50.23:8080/v1',
+      'http://192.168.50.23:8080/api', 'http://192.168.50.23:8080/api/v1',
+      'https://example.invalid/proxy', 'http://[::1]:8080/proxy'
+    ]) {
+      const snapshot = await save(baseUrl);
+      strictAssert.equal(snapshot.saved.upstream.baseUrl, baseUrl);
+      strictAssert.equal(snapshot.applied.upstream.baseUrl, baseUrl);
+      strictAssert.equal(loadRuntimeConfig(dataRoot).upstream.baseUrl, baseUrl);
+      strictAssert.deepEqual(snapshot.applied.apiPaths, apiPaths);
+      strictAssert.deepEqual(loadRuntimeConfig(dataRoot).apiPaths, apiPaths);
+    }
+
+    for (const recoveredBaseUrl of ['http://127.0.0.1:8080/v1', '']) {
+      // Older versions could persist a malformed URL; startup and Admin recovery must still work.
+      const legacyConfig = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+      legacyConfig.upstream.baseUrl = 'not-a-url';
+      fs.writeFileSync(configFile, JSON.stringify(legacyConfig), 'utf8');
+      runtimeState.appliedConfig = loadRuntimeConfig(dataRoot);
+      strictAssert.equal(runtimeState.appliedConfig.upstream.baseUrl, 'not-a-url');
+      const timeoutMs = runtimeState.appliedConfig.upstream.timeoutMs + 1;
+      const unchangedUrl = await save('not-a-url', timeoutMs);
+      strictAssert.equal(unchangedUrl.applied.upstream.baseUrl, 'not-a-url');
+      strictAssert.equal(unchangedUrl.applied.upstream.timeoutMs, timeoutMs);
+      strictAssert.equal(loadRuntimeConfig(dataRoot).upstream.timeoutMs, timeoutMs);
+      const recovered = await save(recoveredBaseUrl);
+      strictAssert.equal(recovered.applied.upstream.baseUrl, recoveredBaseUrl);
+      strictAssert.equal(loadRuntimeConfig(dataRoot).upstream.baseUrl, recoveredBaseUrl);
+    }
+    strictAssert.equal(networkRequests, 0, 'saving a URL must not require a reachable server');
+  } finally {
+    globalThis.fetch = originalFetch;
+    for (const [key, value] of originalEnv) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    if (fs.existsSync(configFile)) fs.unlinkSync(configFile);
+    fs.rmdirSync(dataRoot);
+  }
+}
+
 async function main() {
+  await checkConfigSaveUrlValidation();
   const repoRoot = path.join(__dirname, '..', '..');
   const ipcPath = path.join(repoRoot, 'src', 'ipc.ts');
   const ipcModuleDir = path.join(repoRoot, 'src', 'ipc');
@@ -353,6 +452,7 @@ async function main() {
       handle_count: handles.length,
       invoke_count: invokes.length,
       trusted_sender_boundary: true,
+      config_save_url_validation: true,
       search_projection_coordination: true
     })
   );

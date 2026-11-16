@@ -10,6 +10,7 @@ const snapshotExpression = `(() => {
   return {thread:window.__chatSmokeRender.snapshot(),text:prompt.value,selection:[prompt.selectionStart,prompt.selectionEnd,prompt.selectionDirection],inputScroll:prompt.scrollTop,
     conversationScroll:document.getElementById('chatMessages').scrollTop,prompt:rect('#chatPrompt'),composer:rect('.chat-composer-area'),answer:rect('#workspaceConversationPanel'),send:rect('#sendChatBtn'),
     prose:rect('.message.assistant .message-body > p'),attachments:rect('#chatAttachmentPreview'),
+    inset:parseFloat(getComputedStyle(document.getElementById('view-workspace')).getPropertyValue('--conversation-inset')),
     bodyOverflow:document.documentElement.scrollWidth>innerWidth+1};
 })()`;
 
@@ -23,15 +24,16 @@ async function main() {
     await h.seed(fixture);
     for (const theme of ['dark', 'light']) {
       await click(client, '[data-theme-choice="' + theme + '"]');
-      for (const [width, height, expectedWidth] of [
-        [1280, 720, 736], [1440, 900, 736], [1920, 1080, 880], [2560, 1080, 1168], [3440, 1080, 1200]
+      for (const [width, height] of [
+        [1280, 720], [1440, 900], [1920, 1080], [2560, 1080], [3440, 1080]
       ]) {
         await viewport(client, width, height);
         await client.evaluate("document.getElementById('chatMessages').scrollTop=0;true;");
         await waitFor(client,"document.getElementById('chatMessages').scrollTop<=1 && document.querySelector('.message.user').getBoundingClientRect().height<=80",5000);
         const result = await client.evaluate(snapshotExpression);
         measurements.push({ theme, width, height, ...result });
-        assert(Math.abs(result.prose.x-result.prompt.x) <= 2, 'Reading/input axis mismatch: ' + JSON.stringify(result));
+        const expectedWidth = result.answer.width - 2 * result.inset;
+        assert(Math.abs(result.prose.x-result.composer.x) <= 1 && Math.abs(result.composer.x-result.answer.x-result.inset) <= 1, 'Reading/composer axis mismatch: ' + JSON.stringify(result));
         assert(Math.abs(result.composer.width - expectedWidth) <= 1
           && result.prose.width >= expectedWidth - 40 && result.prose.width <= expectedWidth && !result.bodyOverflow,
         `Reading/composer width at ${width}px: ${result.prose.width}/${result.composer.width}, expected ${expectedWidth}px without overflow`);
@@ -48,7 +50,7 @@ async function main() {
       assert(new Set(palette.map((row) => row.color)).size >= 3 && palette.every((row) => row.contrast >= 4.5), 'Code palette: ' + JSON.stringify(palette));
       measurements.push({ theme, palette });
     }
-    checks.push('Both themes: 15px body and aligned prose/composer scaling from 736px to 1200px, compact question, syntax contrast');
+    checks.push('Both themes: 15px body and prose/composer aligned to the central grid, compact question, syntax contrast');
     await click(client, '[data-theme-choice="dark"]');
     await viewport(client,1440,900);
     await client.evaluate("Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.__copiedCode=text;}}});true;");
