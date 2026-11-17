@@ -38,10 +38,10 @@ function createAdminAiConnectionPage({
           <label class="admin-setting-row" data-admin-setting-id="adminBaseUrl">
             <span class="admin-setting-label">
               <strong>Base URL</strong>
-              <small>OpenAI 호환 API 엔드포인트 주소를 입력하세요.</small>
+              <small>API 접두 경로까지 입력하세요. Strata·vLLM·LM Studio는 /v1, Open WebUI는 /openai까지 입력합니다. 모델 요청에는 Responses API 지원이 필요합니다.</small>
             </span>
             <span class="admin-setting-control">
-              <input id="adminBaseUrl" placeholder="http://192.168.50.23:8080" />
+              <input id="adminBaseUrl" placeholder="http://192.168.50.23:8080/v1" />
             </span>
           </label>
           <label class="admin-setting-row" data-admin-setting-id="adminModelSelect">
@@ -122,6 +122,7 @@ function createAdminAiConnectionPage({
     return `
       <details class="admin-advanced-disclosure" data-admin-advanced="ai-connection">
         <summary>고급 연결 옵션</summary>
+        <p class="admin-section-copy">기본 경로는 Base URL에 맞춰 연결하므로 변경할 필요가 없습니다. 서버에서 별도 경로를 지정한 경우에만 수정하세요.</p>
         <div class="admin-settings-list">
           <label class="admin-setting-row" data-admin-setting-id="adminUpstreamModelCatalogPath">
             <span class="admin-setting-label"><strong>Upstream models</strong><small>Upstream 모델 목록 경로</small></span>
@@ -159,7 +160,7 @@ function createAdminAiConnectionPage({
         <div class="admin-setting-row admin-token-row">
           <label class="admin-setting-label" for="upstreamToken">
             <strong>Bearer token</strong>
-            <small>일반 설정과 별도로 저장합니다. 연결 검증은 모델 동기화를 사용하세요.</small>
+            <small>API 키 또는 Open WebUI JWT 값만 입력하세요. Bearer 접두어는 앱에서 붙입니다. 연결 검증은 모델 동기화를 사용하세요.</small>
           </label>
           <span class="admin-setting-control admin-secret-row">
             <input id="upstreamToken" type="password" autocomplete="off" placeholder="Bearer token 입력" />

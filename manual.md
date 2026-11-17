@@ -70,23 +70,26 @@ Admin은 여러 section으로 나뉩니다.
 - `History`: 대화 저장소 검토
 - `고급`: API timeout, logging, reverse packing
 
-`연결` section에는 `API Paths` 카드도 있습니다. 여기에서 앱이 호출하는 upstream 모델 catalog와 chat 경로를 바꿀 수 있습니다.
+`AI 연결`의 `고급 연결 옵션`에서 모델 목록과 chat 경로를 바꿀 수 있습니다. 일반 연결에서는 기본값을 유지하고 Base URL만 입력합니다. Responses 경로는 `에이전트 실행`의 모델 연결 설정에 있습니다.
 
 ### 2.2 Base URL 입력
 
-upstream 서버 주소를 입력합니다.
+모델 API의 접두 경로까지 포함한 Base URL을 입력합니다. 서버 유형을 따로 선택하지 않습니다.
 
 예:
 
 ```text
-http://127.0.0.1:11434
-http://192.168.50.23:8080
-http://192.168.50.23:8080/proxy
+http://127.0.0.1:1234/v1
+http://192.168.50.23:8000/v1
+https://webui.example/openai
+https://gateway.example/proxy/v1
 ```
 
-앱은 Base URL을 서버 기준 URL로 취급합니다. Codex 모델 요청은 `apiPaths.upstreamResponsesPath`, 모델 목록 조회는 `apiPaths.upstreamModelCatalogPath`를 사용합니다.
+Strata·vLLM·LM Studio는 보통 `/v1`, Open WebUI의 OpenAI 연결은 `/openai`까지 입력합니다. 기본 설정에서는 이 주소 뒤에 모델 목록 조회용 `/models`, Codex 생성용 `/responses`를 붙입니다. 끝의 `/`는 생략해도 됩니다. 호스트 주소만 입력하면 기존 호환성을 위해 `/v1`을 사용합니다. reverse proxy가 `/proxy/v1`에 API를 제공한다면 `/proxy`가 아니라 `/proxy/v1` 전체를 입력합니다.
 
-모델 목록 조회에 쓰는 endpoint 매핑은 Admin `API Paths`의 `Upstream chat`, `Upstream models` 값으로 결정됩니다. Open WebUI를 사용할 때는 이 두 값을 `/api/chat/completions`, `/api/v1/models`로 직접 설정합니다.
+일반 연결은 Base URL만 설정하고 고급 API 경로는 기본값을 유지합니다. 기존 사용자 지정 `apiPaths`는 계속 적용되므로 이전에 경로를 변경했다면 함께 확인하세요. Open WebUI에는 JWT 또는 API 키 값만 입력합니다. 앱이 `Authorization: Bearer …` 헤더를 추가합니다.
+
+연결한 서버는 Responses API를 지원해야 합니다. Open WebUI의 `/openai/responses`는 뒤에 연결된 모델 서버로 전달하므로 그 서버의 Responses 지원도 필요합니다. `/api/chat/completions`로 경로만 바꾸어도 Codex 프로토콜이 변환되지는 않습니다. HTTP 405가 나면 토큰뿐 아니라 요청 경로와 서버의 Responses 지원 여부를 확인하세요.
 
 Chat, RAG 답변, Wiki 생성, 분석·압축은 공용 생성 큐를 거쳐 로컬 Codex에서 처리합니다. 일반 Chat에서 `Stream`을 끄면 완성된 답변을 반환합니다. Agentic은 별도의 Codex 스레드에서 동작합니다.
 
@@ -431,12 +434,13 @@ Admin의 연결 section에서 다음 값을 설정합니다.
 
 설정 저장 후 upstream idle timeout, API path, RAG, Agentic, upstream 연결 설정은 실행 중인 runtime에 반영됩니다. 저장한 upstream token도 현재 profile과 같으면 즉시 적용됩니다. Wiki 저장·검색·embedding 설정, logging 설정은 시작 시 구성된 store와 service가 계속 사용하므로 `재시작 필요`가 표시됩니다.
 
-기본 endpoint path:
+기본 endpoint path(저장값의 `/v1`은 호스트 주소만 입력한 경우의 기본 접두 경로이며, API 접두 경로가 있는 Base URL에는 중복해서 붙이지 않습니다):
 
 | 설정 | 기본값 | 용도 |
 | --- | --- | --- |
 | `apiPaths.upstreamModelCatalogPath` | `/v1/models` | OpenAI 호환 upstream 모델 목록 |
 | `apiPaths.upstreamChatCompletionsPath` | `/v1/chat/completions` | OpenAI 호환 upstream chat endpoint 매핑 |
+| `apiPaths.upstreamResponsesPath` | `/v1/responses` | Codex 생성 요청 |
 
 ### Upstream timeout
 
@@ -966,7 +970,7 @@ npm run rebuild:native
 
 확인할 것:
 
-- Admin의 Base URL이 endpoint를 제외한 서버 기준 URL인지
+- Admin의 Base URL이 `/v1`, `/openai` 등 API 접두 경로를 포함하고 `/models`, `/responses`를 제외한 주소인지
 - token이 필요한 서버인지
 - token profile이 맞는지
 - upstream이 설정 계열에 맞는 models endpoint를 제공하는지

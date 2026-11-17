@@ -145,7 +145,7 @@ function main() {
   assert(!rendererContains(rendererSources, 'Open WebUI chat'), 'Admin should not render Open WebUI chat path label');
   assert(readConfigFormSource.includes('cfg.apiPaths'), 'Admin config form should read and write apiPaths');
   assert(!/rerank/i.test(readConfigFormSource), 'Admin config form should not read or write reranker settings');
-  assert(rendererContains(rendererSources, 'placeholder="http://192.168.50.23:8080"'), 'Admin Base URL should be the immutable upstream base URL, not a full endpoint');
+  assert(aiConnectionPageText.includes('placeholder="http://192.168.50.23:8080/v1"'), 'Admin Base URL example should include the API prefix without a resource endpoint');
   assert(retrievalPageText.includes('class="admin-settings-list"'), 'Retrieval should use the shared settings-row layout');
   assert(retrievalPageText.includes('class="admin-aligned-range-control"'), 'Retrieval ranges should share one slider/value layout');
   for (const settingId of [

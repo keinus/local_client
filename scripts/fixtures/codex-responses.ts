@@ -33,7 +33,7 @@ async function startCodexResponseServer(handler = null) {
       for await (const chunk of req) chunks.push(chunk);
       if (!req.url.endsWith('/responses')) { res.writeHead(404).end(); return; }
       const body = JSON.parse(Buffer.concat(chunks).toString());
-      const row = { body, res, closed: false };
+      const row = { body, res, url: req.url, authorization: req.headers.authorization, closed: false };
       res.on('close', () => { row.closed = true; });
       requests.push(row);
       if (handler) await handler(row); else replyCodexText(res);

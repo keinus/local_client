@@ -61,9 +61,7 @@ function codexProviderBaseUrl(runtime) {
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error('codex_provider_url_invalid');
   const responsePath = normalizeApiPaths(runtime.apiPaths).upstreamResponsesPath;
   if (!responsePath.endsWith('/responses')) throw new Error('codex_responses_path_must_end_with_responses');
-  return runtime.apiPaths || !url.pathname.replace(/\/+$/, '').endsWith('/v1')
-    ? joinBaseUrlAndApiPath(url.href, responsePath, runtime.apiPaths).replace(/\/responses\/?$/, '')
-    : url.href.replace(/\/+$/, '');
+  return joinBaseUrlAndApiPath(url.href, responsePath, runtime.apiPaths).replace(/\/responses\/?$/, '');
 }
 
 function resolveBundledRipgrep() {

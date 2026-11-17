@@ -98,7 +98,12 @@ async function killElectron(child) {
         resolve();
       };
       cleanup.once('error', finish);
-      cleanup.once('exit', code => finish(code && child.exitCode === null ? new Error(`taskkill exited ${code}`) : null));
+      cleanup.once('exit', async code => {
+        // taskkill can report a disappearing descendant before Node observes the root's exit.
+        const { waitForChildExit } = require('../src/agentic/tools/processRegistry');
+        const exited = await waitForChildExit(child, 1000);
+        finish(!exited ? new Error(`taskkill exited ${code}; Electron is still running`) : null);
+      });
     });
     return;
   }

@@ -57,6 +57,7 @@ async function main() {
     assert.match(JSON.stringify(provider.requests[0].body), /Chat fixture instructions/);
     assert.match(JSON.stringify(provider.requests[0].body.input), /Earlier answer/);
     assert.match(JSON.stringify(provider.requests[0].body.input), /Latest question/);
+    assert.equal(provider.requests[0].url, '/v1/responses', 'saved default paths must not duplicate the API prefix');
 
     const runtime = { baseUrl: provider.baseUrl, model: 'oss-test' };
     const schema = { type: 'object', properties: { title: { type: 'string' } }, required: ['title'], additionalProperties: false };
@@ -88,6 +89,22 @@ async function main() {
     cancel.abort('user_cancel');
     await assert.rejects(pending, { name: 'AbortError' });
     assert.equal(provider.requests.length, 5);
+    const token = 'eyJhbGciOiJub25lIn0.eyJzdWIiOiJzbW9rZSJ9.fixture';
+    for (const prefix of ['/openai', '/proxy/openai', '/tenant/inference']) {
+      for (const maxTokens of [undefined, 64]) {
+        const result = await chatCompletion({
+          runtime: { ...runtime, baseUrl: new URL(prefix, provider.baseUrl).href, token, apiPaths: config.apiPaths },
+          signal: AbortSignal.timeout(30000),
+          body: { model: runtime.model, messages: [{ role: 'user', content: 'Base URL fixture' }],
+            ...(maxTokens ? { max_tokens: maxTokens } : {}) }
+        });
+        assert.equal(result.completion.content, 'Codex chat reply');
+        const request = provider.requests.at(-1);
+        assert.equal(request.url, `${prefix}/responses`, 'native and gateway requests must preserve the entered Base URL');
+        assert.equal(request.authorization, `Bearer ${token}`, 'JWT must reach the configured host as a Bearer token');
+        if (maxTokens) assert.equal(request.body.max_output_tokens, maxTokens);
+      }
+    }
     if (providerFailure) throw providerFailure;
     console.log('PASS: Chat streaming, RAG citations, Wiki schemas, token limits and cancellation through Codex');
   } finally {

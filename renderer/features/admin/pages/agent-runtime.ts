@@ -26,7 +26,7 @@ function createAdminAgentRuntimePage({ state }) {
                 <span class="admin-setting-control"><select id="adminAgenticApiMode" disabled><option value="responses" selected>Responses · Codex</option></select></span>
               </label>
               <label class="admin-setting-row" data-admin-setting-id="adminUpstreamResponsesPath">
-                <span class="admin-setting-label"><strong>Responses 경로</strong><small>서버 주소에 연결할 API 경로입니다.</small></span>
+                <span class="admin-setting-label"><strong>Responses 경로</strong><small>기본값은 AI 연결의 Base URL 뒤에 /responses를 붙입니다. 서버에서 별도 경로를 지정한 경우에만 수정하세요.</small></span>
                 <span class="admin-setting-control"><input id="adminUpstreamResponsesPath" value="${escAttr(state.configSnapshot?.saved?.apiPaths?.upstreamResponsesPath || state.configSnapshot?.applied?.apiPaths?.upstreamResponsesPath || '/v1/responses')}" placeholder="/v1/responses" /></span>
               </label>
             </div>

@@ -14,7 +14,7 @@
 - 영문 보조명: `Private Archive`
 - 코드 패키지: `personal-archive-desktop`
 - 패키징 이름: `PrivateArchive`
-- 현재 버전: `0.7.27`
+- 현재 버전: `0.7.28`
 - 문서 기준일: `2026-11-12`
 - 주요 기술: Electron, TypeScript, SQLite, LanceDB, Transformers.js, React, OpenAI-compatible API
 - 관련 문서: [사용자 매뉴얼](./manual.md), [제품 요구사항](./prd.md), [기술 사양](./spec.md), [RAG 설계 문서](./rag.md)
@@ -80,7 +80,9 @@ npm run start
 3. `모델 동기화`로 모델 목록을 가져옵니다.
 4. 기본 모델을 선택하고 설정을 저장합니다.
 
-Base URL에는 endpoint를 제외한 upstream 서버 기준 URL을 입력합니다. 예를 들어 `http://host:port` 또는 reverse proxy prefix가 있다면 `http://host:port/proxy`처럼 저장합니다. Chat, Wiki materialize, Agentic 실행, 모델 동기화는 이 Base URL 뒤에 Admin `API Paths`의 경로를 붙여 호출합니다.
+Base URL에는 API 접두 경로까지 입력합니다. Strata·vLLM·LM Studio는 `http://host:port/v1`, Open WebUI의 OpenAI 연결은 `https://host/openai`, reverse proxy가 있다면 `https://host/proxy/v1`처럼 입력합니다. 기본 설정에서는 모델 목록은 `/models`, Chat·RAG·Wiki·Agentic 생성은 `/responses`를 이 주소 뒤에 붙입니다. 서버 유형은 선택하지 않습니다. 호스트 주소만 입력한 기존 설정에는 `/v1`을 붙이며, 고급 옵션의 사용자 지정 API 경로는 계속 사용할 수 있습니다.
+
+Open WebUI에는 해당 서버의 JWT 또는 API 키 값을 토큰으로 저장합니다(`Bearer`는 앱에서 추가). Open WebUI의 `/openai/responses`는 연결된 모델 서버의 Responses API를 중계하므로, 해당 서버와 모델도 Responses API를 지원해야 합니다. Chat Completions만 지원하는 서버는 Base URL 변경만으로 연결할 수 없습니다.
 
 일반 Chat, RAG 답변, Wiki 생성 및 분석·압축은 하나의 생성 큐를 공유합니다. 앱에 포함된 Codex App Server가 각 요청을 처리하며, 긴 응답 동안에도 화면과 로컬 검색은 계속 사용할 수 있습니다.
 
@@ -499,7 +501,7 @@ npm run rebuild:native
 
 ### 모델 목록이 비어 있습니다
 
-Admin에서 Base URL, token, token 저장 상태를 확인합니다. Base URL에는 endpoint를 제외한 서버 기준 URL을 입력하고, `API Paths`의 upstream models/chat 경로가 실제 서버 규약과 맞는지 확인합니다.
+Admin에서 Base URL, token, token 저장 상태를 확인합니다. Base URL에는 `/v1` 또는 `/openai` 등 API 접두 경로까지 입력하고 `/models`, `/responses`는 제외합니다. 이전에 API 경로를 직접 변경했다면 고급 옵션도 확인합니다.
 
 ### 답변이 mock처럼 보입니다
 

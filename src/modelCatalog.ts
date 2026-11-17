@@ -4,31 +4,11 @@ const {
 } = require('./openAiModelProfile');
 const { parseJsonSafe } = require('./jsonParsing');
 const { normalizeBaseUrl } = require('./urlUtils');
-const { joinBaseUrlAndApiPath, normalizeApiPaths, replacePathSuffix } = require('./apiPaths');
+const { joinBaseUrlAndApiPath, normalizeApiPaths } = require('./apiPaths');
 const { fetchLmStudioModels, loadedModelContext } = require('./lmStudioContext');
 
 function buildModelCatalogUrls(baseUrl, apiPaths) {
-  const normalized = normalizeBaseUrl(baseUrl);
-  if (!normalized) return [];
-
-  const url = new URL(normalized);
-  const origin = url.origin;
-  const basePath = url.pathname.replace(/\/+$/, '') || '/';
   const paths = normalizeApiPaths(apiPaths);
-  const legacyMappings = [
-    [paths.upstreamModelCatalogPath, paths.upstreamModelCatalogPath],
-    [paths.upstreamChatCompletionsPath, paths.upstreamModelCatalogPath],
-    [paths.upstreamResponsesPath, paths.upstreamModelCatalogPath]
-  ];
-  for (const [sourcePath, targetPath] of legacyMappings) {
-    const endpointPath = replacePathSuffix(basePath, sourcePath, targetPath);
-    if (endpointPath) return [new URL(endpointPath, origin).toString()];
-  }
-  const catalogPath = paths.upstreamModelCatalogPath;
-  const catalogPrefix = catalogPath.slice(0, catalogPath.lastIndexOf('/'));
-  if (catalogPrefix && basePath.endsWith(catalogPrefix)) {
-    return [new URL(basePath + catalogPath.slice(catalogPrefix.length), origin).toString()];
-  }
   const catalogUrl = joinBaseUrlAndApiPath(baseUrl, paths.upstreamModelCatalogPath, paths);
   return catalogUrl ? [catalogUrl] : [];
 }

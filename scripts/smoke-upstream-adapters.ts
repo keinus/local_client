@@ -7,9 +7,54 @@ const {
   normalizeModelRows
 } = require('../src/modelCatalog');
 const { shiftSseFrames, extractSseDataLines } = require('../src/sse');
+const { DEFAULT_API_PATHS } = require('../src/apiPaths');
+const { codexProviderBaseUrl } = require('../src/agentic/codexConfig');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
+}
+
+function runBaseUrlSuite() {
+  for (const [inputPath, apiRoot] of [
+    ['', '/v1'],
+    ['/v1', '/v1'],
+    ['/v1/', '/v1'],
+    ['/proxy/v1', '/proxy/v1'],
+    ['/openai', '/openai'],
+    ['/proxy/openai/', '/proxy/openai'],
+    ['/tenant/inference', '/tenant/inference'],
+    ['/v1/chat/completions', '/v1'],
+    ['/proxy/openai/models', '/proxy/openai'],
+    ['/tenant/inference/responses', '/tenant/inference']
+  ]) {
+    const baseUrl = `https://example.test${inputPath}`;
+    const expectedRoot = `https://example.test${apiRoot}`;
+    for (const apiPaths of [undefined, { ...DEFAULT_API_PATHS }]) {
+      assert(buildModelCatalogUrls(baseUrl, apiPaths)[0] === `${expectedRoot}/models`, `model Base URL mismatch: ${inputPath}`);
+      assert(buildChatCompletionUrls(baseUrl, apiPaths)[0] === `${expectedRoot}/chat/completions`, `chat Base URL mismatch: ${inputPath}`);
+      assert(codexProviderBaseUrl({ baseUrl, model: 'oss-test', apiPaths }) === expectedRoot, `Codex Base URL mismatch: ${inputPath}`);
+    }
+  }
+  const customPaths = {
+    upstreamModelCatalogPath: '/llm/models',
+    upstreamChatCompletionsPath: '/llm/chat/completions',
+    upstreamResponsesPath: '/llm/responses'
+  };
+  for (const suffix of ['/proxy', '/proxy/llm', '/proxy/llm/models']) {
+    const baseUrl = `https://example.test${suffix}`;
+    assert(buildModelCatalogUrls(baseUrl, customPaths)[0] === 'https://example.test/proxy/llm/models', 'custom model path must be preserved');
+    assert(buildChatCompletionUrls(baseUrl, customPaths)[0] === 'https://example.test/proxy/llm/chat/completions', 'custom chat path must be preserved');
+    assert(codexProviderBaseUrl({ baseUrl, model: 'oss-test', apiPaths: customPaths }) === 'https://example.test/proxy/llm', 'custom Responses path must be preserved');
+  }
+  for (const [endpoint, apiPaths, catalogPath, responseRoot] of [
+    ['/proxy/custom/catalog', { upstreamModelCatalogPath: '/custom/catalog' }, '/proxy/custom/catalog', '/proxy/v1'],
+    ['/proxy/llm/responses', { upstreamResponsesPath: '/llm/responses' }, '/proxy/v1/models', '/proxy/llm']
+  ] as const) {
+    const baseUrl = `https://example.test${endpoint}`;
+    assert(buildModelCatalogUrls(baseUrl, apiPaths)[0] === `https://example.test${catalogPath}`, `mixed custom model mapping changed: ${endpoint}`);
+    assert(buildChatCompletionUrls(baseUrl, apiPaths)[0] === 'https://example.test/proxy/v1/chat/completions', `mixed custom chat mapping changed: ${endpoint}`);
+    assert(codexProviderBaseUrl({ baseUrl, model: 'oss-test', apiPaths }) === `https://example.test${responseRoot}`, `mixed custom Responses mapping changed: ${endpoint}`);
+  }
 }
 
 async function runModelCatalogSuite() {
@@ -152,6 +197,7 @@ function runSseSuite() {
 }
 
 async function main() {
+  runBaseUrlSuite();
   await runModelCatalogSuite();
   runSseSuite();
   console.log(JSON.stringify({ ok: true }));

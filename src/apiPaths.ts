@@ -7,6 +7,8 @@ const DEFAULT_API_PATHS = Object.freeze({
 });
 
 const API_PATH_KEYS = Object.keys(DEFAULT_API_PATHS);
+const STANDARD_API_PATHS: string[] = Object.values(DEFAULT_API_PATHS);
+const STANDARD_RESOURCE_PATHS = STANDARD_API_PATHS.map((value) => value.slice('/v1'.length));
 
 function invalidPath(key, detail) {
   throw new Error(`invalid_config: apiPaths.${key} ${detail}`);
@@ -70,18 +72,35 @@ function joinBaseUrlAndApiPath(baseUrl, apiPath, apiPaths = null) {
   const normalized = normalizeBaseUrl(baseUrl);
   if (!normalized) return '';
   const url = new URL(normalized);
-  const basePath = stripKnownApiPathSuffix(url.pathname, apiPaths);
   const path = normalizeApiPath(apiPath, 'apiPath');
-  url.pathname = `${basePath}${path}` || path;
+  if (STANDARD_API_PATHS.includes(path)) {
+    // Standard resources are relative to the entered API root, regardless of server type.
+    let apiRoot = normalizedRequestPath(url.pathname).replace(/\/+$/, '');
+    const customEndpoint = apiPathValues(apiPaths)
+      .find((suffix) => !STANDARD_API_PATHS.includes(suffix) && apiRoot.endsWith(suffix));
+    if (customEndpoint) {
+      // A full custom endpoint input retains its legacy mapping to other configured paths.
+      apiRoot = `${apiRoot.slice(0, -customEndpoint.length)}/v1`;
+    } else {
+      const resource = STANDARD_RESOURCE_PATHS.find((suffix) => apiRoot.endsWith(suffix));
+      if (resource) apiRoot = apiRoot.slice(0, -resource.length);
+    }
+    url.pathname = `${apiRoot || '/v1'}${path.slice('/v1'.length)}`;
+  } else {
+    // Preserve explicit legacy path overrides, including full endpoint inputs.
+    const basePath = stripKnownApiPathSuffix(url.pathname, apiPaths);
+    const segments = path.split('/').filter(Boolean);
+    let suffix = path;
+    for (let count = segments.length - 1; count > 0; count -= 1) {
+      const prefix = `/${segments.slice(0, count).join('/')}`;
+      if (basePath.endsWith(prefix)) {
+        suffix = path.slice(prefix.length);
+        break;
+      }
+    }
+    url.pathname = `${basePath}${suffix}`;
+  }
   return url.toString();
-}
-
-function replacePathSuffix(pathname, sourceSuffix, targetSuffix) {
-  const basePath = normalizedRequestPath(pathname);
-  const sourcePath = normalizeApiPath(sourceSuffix, 'sourceSuffix');
-  const targetPath = normalizeApiPath(targetSuffix, 'targetSuffix');
-  if (!basePath.endsWith(sourcePath)) return '';
-  return `${basePath.slice(0, -sourcePath.length)}${targetPath}`;
 }
 
 module.exports = {
@@ -90,6 +109,5 @@ module.exports = {
   joinBaseUrlAndApiPath,
   normalizeApiPath,
   normalizeApiPaths,
-  replacePathSuffix,
   validateApiPaths
 };
