@@ -110,6 +110,17 @@ async function killElectron(child) {
   child.kill('SIGTERM');
 }
 
+// This function also runs in the Electron renderer via the two activity fixtures below.
+function readAgenticActivityPalette() {
+  const style = getComputedStyle(document.querySelector('[data-agentic-workspace-shell]'));
+  const swatch = document.createElement('span');
+  const color = (token) => {
+    swatch.style.color = style.getPropertyValue(token);
+    return swatch.style.color;
+  };
+  return { surface: color('--v3-surface'), softSurface: color('--v3-surface-soft'), divider: color('--v3-line') };
+}
+
 function buildRenderExpression() {
   return `
     (async () => {
@@ -252,7 +263,9 @@ function buildRenderExpression() {
       const [reasoning] = hosts;
       const activityDetails = document.querySelector('.agentic-step-activity-details');
       const activityItems = [...document.querySelectorAll('.agentic-step-activity-item')];
+      const messagesStyle = getComputedStyle(document.getElementById('agenticMessages'));
       const segmentSnapshot = {
+        activityPalette: (${readAgenticActivityPalette.toString()})(),
         reasoningSegments: hosts.length,
         liveThinkingHosts: live.length,
         liveThinkingSegmentId: live[0]?.dataset?.agenticSegmentId || '',
@@ -278,8 +291,10 @@ function buildRenderExpression() {
         modelText: document.querySelector('[data-agentic-segment-kind="model_status"]')?.textContent || '',
         consoleText: document.querySelector('.agentic-segment-console')?.textContent || '',
         resultText: document.querySelector('[data-agentic-segment-kind="tool_result"]')?.textContent || '',
-        messageGap: getComputedStyle(document.getElementById('agenticMessages')).gap,
-        messagePaddingTop: getComputedStyle(document.getElementById('agenticMessages')).paddingTop,
+        messageFontSize: Number.parseFloat(messagesStyle.fontSize),
+        messageViewportWidth: innerWidth,
+        messageGap: messagesStyle.rowGap,
+        messagePaddingTop: messagesStyle.paddingTop,
         messageMetaMarginBottom: getComputedStyle(document.querySelector('#agenticMessages .message-meta')).marginBottom
       };
       window.__agenticSmokeRender.renderRun({
@@ -1518,15 +1533,16 @@ function buildActivityThemeRenderExpression() {
           { type: 'step_finish', step: 1, finishReason: 'tool-calls' }
         ]
       });
+      await wait(80);
       const details = document.querySelector('.agentic-step-activity-details');
       if (!details) throw new Error('activity_theme_details_missing');
       details.open = true;
-      await wait(80);
       const items = [...details.querySelectorAll('.agentic-step-activity-item')];
       return {
         title: document.title,
         url: location.href,
         detailsBackground: getComputedStyle(details).backgroundColor,
+        activityPalette: (${readAgenticActivityPalette.toString()})(),
         itemBackgrounds: items.map((row) => getComputedStyle(row).backgroundColor),
         itemBorders: items.map((row) => getComputedStyle(row).borderColor),
         visibleItems: items.filter((row) => {
@@ -3392,10 +3408,10 @@ async function main() {
           const snapshot = await client.evaluate(buildActivityThemeRenderExpression());
           assert(String(snapshot?.title || '') === '개인 기록', `unexpected Agentic page title: ${snapshot?.title}`);
           assert(String(snapshot?.url || '').includes('/build/renderer/index.html'), `unexpected Agentic page URL: ${snapshot?.url}`);
-          assert(String(snapshot?.detailsBackground || '') === 'rgb(28, 34, 44)', `step activity container should use the dark surface, got ${snapshot?.detailsBackground}`);
+          assert(snapshot?.detailsBackground === snapshot?.activityPalette.surface, `step activity container should use the dark surface, got ${snapshot?.detailsBackground}`);
           assert((snapshot?.itemBackgrounds || []).length === 4, `expected four themed step activity items, got ${JSON.stringify(snapshot?.itemBackgrounds)}`);
-          assert((snapshot?.itemBackgrounds || []).every((color) => color === 'rgb(32, 39, 51)'), `step activity items should use the dark soft surface, got ${JSON.stringify(snapshot?.itemBackgrounds)}`);
-          assert((snapshot?.itemBorders || []).every((color) => color === 'rgb(48, 56, 70)'), `step activity item borders should use the slate divider, got ${JSON.stringify(snapshot?.itemBorders)}`);
+          assert((snapshot?.itemBackgrounds || []).every((color) => color === snapshot.activityPalette.softSurface), `step activity items should use the dark soft surface, got ${JSON.stringify(snapshot?.itemBackgrounds)}`);
+          assert((snapshot?.itemBorders || []).every((color) => color === snapshot.activityPalette.divider), `step activity item borders should use the slate divider, got ${JSON.stringify(snapshot?.itemBorders)}`);
           assert(Number(snapshot?.visibleItems || 0) === 4, `all step activity items should be visible after expansion, got ${snapshot?.visibleItems}`);
           snapshots.push({ width, ...snapshot });
           if (screenshotDir) {
@@ -3839,8 +3855,11 @@ async function main() {
       assert(JSON.stringify(result.reasoningDetailOpenStates || []) === JSON.stringify([false]), `merged reasoning should be folded by default, got ${JSON.stringify(result.reasoningDetailOpenStates)}`);
       assert(result.reasoningText === '### Step 1 Reasoning\n\n- first item\n\n### Step 2 Reasoning\n\n- second item\n\n### Step 3 Reasoning\n\n- third item',
         'all three reasoning steps must remain in order without duplication');
-      assert(String(result.messageGap || '') === '18px', `Agentic conversation turn gap should be 18px, got ${result.messageGap}`);
-      assert(String(result.messagePaddingTop || '') === '24px', `Agentic conversation top padding should be 24px, got ${result.messagePaddingTop}`);
+      const phoneTurns = result.messageViewportWidth < 720;
+      const turnGap = (phoneTurns ? 1.1 : 1.5) * result.messageFontSize;
+      const turnInset = (phoneTurns ? 1 : 1.5) * result.messageFontSize;
+      assert(Math.abs(Number.parseFloat(result.messageGap) - turnGap) <= .1, `Agentic conversation turn gap should be ${turnGap}px, got ${result.messageGap}`);
+      assert(Math.abs(Number.parseFloat(result.messagePaddingTop) - turnInset) <= .1, `Agentic conversation top padding should be ${turnInset}px, got ${result.messagePaddingTop}`);
       assert(String(result.messageMetaMarginBottom || '') === '3px', `Agentic message meta margin should be compact, got ${result.messageMetaMarginBottom}`);
       assert(result.commandSegments === 1, `expected command segment, got ${result.commandSegments}`);
       assert(result.modelSegments === 1, `expected model status segment, got ${result.modelSegments}`);
@@ -3855,10 +3874,10 @@ async function main() {
       assert(JSON.stringify(result.activityOpenStates || []) === JSON.stringify([false]), `completed step activity should collapse by default, got ${JSON.stringify(result.activityOpenStates)}`);
       assert(String(result.activityText || '').includes('활동 1개'), 'activity group should count the call once');
       assert(String(result.activityItemKinds || '') === 'model_status|command|tool_stream|tool_result', `step activity group should combine model, command, stream, and result rows, got ${result.activityItemKinds}`);
-      assert(String(result.activityDetailsBackground || '') === 'rgb(36, 36, 36)', `step activity container should use the dark surface, got ${result.activityDetailsBackground}`);
+      assert(result.activityDetailsBackground === result.activityPalette.surface, `step activity container should use the dark surface, got ${result.activityDetailsBackground}`);
       assert((result.activityItemBackgrounds || []).length === 4, `expected four themed step activity items, got ${JSON.stringify(result.activityItemBackgrounds)}`);
-      assert((result.activityItemBackgrounds || []).every((color) => color === 'rgb(41, 41, 41)'), `step activity items should use the dark soft surface, got ${JSON.stringify(result.activityItemBackgrounds)}`);
-      assert((result.activityItemBorders || []).every((color) => color === 'rgb(52, 52, 52)'), `step activity item borders should use the dark divider, got ${JSON.stringify(result.activityItemBorders)}`);
+      assert((result.activityItemBackgrounds || []).every((color) => color === result.activityPalette.softSurface), `step activity items should use the dark soft surface, got ${JSON.stringify(result.activityItemBackgrounds)}`);
+      assert((result.activityItemBorders || []).every((color) => color === result.activityPalette.divider), `step activity item borders should use the dark divider, got ${JSON.stringify(result.activityItemBorders)}`);
       assert(result.debugParitySnapshot?.assistantSegments === 1, `debug stream text should render as one assistant segment, got ${result.debugParitySnapshot?.assistantSegments}`);
       assert(result.debugParitySnapshot?.assistantMarkdownHosts === 1, `debug stream text should expose one assistant markdown host, got ${result.debugParitySnapshot?.assistantMarkdownHosts}`);
       assert(result.debugParitySnapshot?.reasoningSegments === 1, `debug stream reasoning should render as one reasoning segment, got ${result.debugParitySnapshot?.reasoningSegments}`);
