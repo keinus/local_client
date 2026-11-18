@@ -57,10 +57,11 @@ async function main() {
 
   const normalBounds = hooks.initialWindowBounds({ width: 1440, height: 852 });
   assert(normalBounds.width === 1440 && normalBounds.height === 852, 'initial window should clamp to work area');
-  assert(normalBounds.minWidth === 1080 && normalBounds.minHeight === 700, 'normal minimum window size mismatch');
+  assert(normalBounds.minWidth === 360 && normalBounds.minHeight === 700, 'window must resize to the mobile Agentic layout');
   const smallBounds = hooks.initialWindowBounds({ width: 800, height: 600 });
   assert(smallBounds.width === 800 && smallBounds.height === 600, 'small work area should remain usable');
-  assert(smallBounds.minWidth === 800 && smallBounds.minHeight === 600, 'minimum size must not exceed a small work area');
+  assert(smallBounds.minWidth === 360 && smallBounds.minHeight === 600, 'minimum size must not exceed a small work area');
+  assert(hooks.initialWindowBounds({ width: 320, height: 560 }).minWidth === 320, 'minimum width must fit narrow displays');
 
   const externalErrors: string[] = [];
   const externalOpened = await hooks.openExternalSafely({

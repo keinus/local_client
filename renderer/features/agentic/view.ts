@@ -1,5 +1,5 @@
 const { completionForRun, completionPresentation } = require('../../../src/agentic/completionStatus');
-const { agenticHistoryDocked, agenticReviewDocked } = require('./layout');
+const { agenticLayoutMode, agenticHistoryDocked, agenticReviewDocked } = require('./layout');
 
 function createAgenticView(dependencies: any = {}) {
   const {
@@ -51,7 +51,7 @@ function createAgenticView(dependencies: any = {}) {
     renderMessages: renderAgenticMessages,
     bindOutputScroll: bindAgenticOutputScroll
   } = transcriptView;
-  const { renderAgenticGitView, renderAgenticReviewGit } = git;
+  const { renderAgenticGitView, renderAgenticReviewGit, renderAgenticDiffPreview } = git;
   const {
     selectedAgenticRun,
     activeAgenticRun,
@@ -101,6 +101,14 @@ function createAgenticView(dependencies: any = {}) {
     const nextCanvas = nextShell.querySelector('.agentic-run-canvas');
     const nextComposer = nextCanvas.querySelector('[data-agentic-composer]');
     shell.className = nextShell.className;
+    shell.dataset.agenticLayout = nextShell.dataset.agenticLayout;
+    for (const selector of ['.agentic-diff-dock', '.agentic-portrait-review']) {
+      const previous = shell.querySelector(selector);
+      const next = nextShell.querySelector(selector);
+      const scrollTop = previous.scrollTop;
+      previous.replaceWith(next);
+      next.scrollTop = scrollTop;
+    }
     for (const selector of ['.agentic-task-inbox', '.agentic-workbench-header', '.agentic-work-inspector', '.agentic-drawer-scrim']) {
       const previous = shell.querySelector(selector);
       const scroller = selector === '.agentic-task-inbox' ? '.agentic-inbox-runs' : '.agentic-review-scroll';
@@ -437,7 +445,7 @@ function createAgenticView(dependencies: any = {}) {
     if (!['completed', 'failed', 'error', 'cancelled', 'canceled'].includes(status)) return '';
     const normalized = status === 'completed' ? 'completed' : status.startsWith('cancel') ? 'cancelled' : 'failed';
     const progress = runWorkspaceView.agenticTodoProgress(run);
-    const dirty = Number(state.agenticGitStatus?.counts?.dirty || 0);
+    const dirty = changedFileCount();
     const incomplete = Math.max(0, progress.total - progress.completed);
     const verificationCount = runWorkspaceView.agenticVerificationRows(run).filter((row) => row.status === 'passed').length;
     const completion = completionForRun({ ...run, events: agenticRunEventList(run) });
@@ -482,8 +490,50 @@ function createAgenticView(dependencies: any = {}) {
     `;
   }
 
-  function renderAgenticReview(run, hasWorkspace, open) {
-    const changed = Number(state.agenticGitStatus?.counts?.dirty || 0);
+  function changedFileCount() {
+    const status = state.agenticGitStatus;
+    return Array.isArray(status?.files) ? status.files.length : Number(status?.counts?.files ?? status?.counts?.dirty ?? 0);
+  }
+
+  function verificationSummary(run, rows) {
+    if (rows.length) {
+      const required = rows.filter(row => !row.informational);
+      const passed = required.filter(row => row.status === 'passed').length;
+      const failed = required.filter(row => row.status === 'failed').length;
+      return required.length
+        ? `${formatNumber(required.length)}개 항목 · 통과 ${formatNumber(passed)}${failed ? ` · 실패 ${formatNumber(failed)}` : ''}`
+        : `참고 기록 ${formatNumber(rows.length)}건`;
+    }
+    const commands = agenticRunEventList(run).filter(event => event.type === 'tool_result' && event.output?.type === 'commandExecution');
+    return commands.length ? `명령 실행 기록 ${formatNumber(commands.length)}건` : '아직 검증 기록이 없습니다';
+  }
+
+  function renderVerificationShortcut(summary) {
+    return `<button type="button" class="agentic-verify-summary" data-agentic-center-view="verification">
+      <strong>검증 결과</strong><span data-agentic-verification-label>${esc(summary)}</span>
+    </button>`;
+  }
+
+  function renderProgressMount(run) {
+    return `<div data-agentic-progress-mount>${runWorkspaceView.renderAgenticProgressCard(run)}</div>`;
+  }
+
+  function renderPortraitReview(run, hasWorkspace, mode, summary) {
+    const visible = Boolean(run) && (mode === 'portrait' || mode === 'portrait-wide');
+    return `<section id="agenticPortraitReview" class="agentic-portrait-review" data-agentic-portrait-review
+      aria-label="작업 검토 요약" tabindex="-1"${visible ? '' : ' hidden'}>
+      ${visible ? `<header class="agentic-review-header"><h2>작업 검토</h2>
+        <button type="button" class="secondary slim-btn" data-agentic-inspector-toggle aria-controls="agenticWorkInspector" aria-expanded="${Boolean(state.agenticWorkInspectorOpen)}">자세히 보기</button>
+      </header><div class="agentic-portrait-board">
+        ${renderProgressMount(run)}
+        <section class="agentic-portrait-files" aria-label="변경 파일">${renderAgenticReviewGit(hasWorkspace, { inlinePreview: mode === 'portrait-wide' })}</section>
+        ${renderVerificationShortcut(summary)}
+      </div>` : ''}
+    </section>`;
+  }
+
+  function renderAgenticReview(run, hasWorkspace, open, mode, summary) {
+    const changed = changedFileCount();
     const tabs = [['changes', changed ? `변경 ${formatNumber(changed)}` : '변경'], ['activity', '작업'], ['verification', '검증']]
       .filter(([tab]) => tab !== state.agenticCenterView);
     const selected = tabs.some(([tab]) => tab === (state.agenticReviewTab || 'changes'))
@@ -495,11 +545,12 @@ function createAgenticView(dependencies: any = {}) {
           <h2 id="agenticReviewTitle">작업 검토</h2>
           <button type="button" class="secondary slim-btn" data-agentic-inspector-toggle aria-label="작업 검토 닫기">닫기</button>
         </header>
-        <div class="agentic-review-tabs" role="group" aria-label="작업 검토 보기">
-          ${tabs.map(([tab, label]) => `<button type="button" class="secondary slim-btn" data-agentic-review-tab="${tab}" aria-pressed="${selected === tab}">${esc(label)}</button>`).join('')}
-        </div>
         <div class="agentic-review-scroll">
-          ${selected === 'changes' ? renderAgenticReviewGit?.(hasWorkspace) || '' : ''}
+          ${open && run ? renderProgressMount(run) : ''}
+          <div class="agentic-review-tabs" role="group" aria-label="작업 검토 보기">
+            ${tabs.map(([tab, label]) => `<button type="button" class="secondary slim-btn" data-agentic-review-tab="${tab}" aria-pressed="${selected === tab}">${esc(label)}</button>`).join('')}
+          </div>
+          ${selected === 'changes' && open ? renderAgenticReviewGit(hasWorkspace, { inlinePreview: mode === 'wide' || mode === 'portrait-wide' || (mode === 'compact' && agenticHistoryDocked()) }) : ''}
           <div ${selected === 'activity' ? '' : 'hidden'}>
             <div id="agenticTodoInspectorMount">${runWorkspaceView.renderAgenticActivityTree(run)}</div>
             ${renderAgenticWorkspaceScopeSummary()}
@@ -507,6 +558,7 @@ function createAgenticView(dependencies: any = {}) {
           ${selected === 'verification' ? `<div class="agentic-review-verification">
             ${runWorkspaceView.renderAgenticVerificationView(run)}
           </div>` : ''}
+          ${run && open && selected === 'changes' && state.agenticCenterView !== 'verification' ? renderVerificationShortcut(summary) : ''}
         </div>
       </aside>`;
   }
@@ -537,17 +589,30 @@ function createAgenticView(dependencies: any = {}) {
     const presentation = runWorkspaceView.agenticRunPresentation(run);
     const mount = document.getElementById('agenticTodoInspectorMount');
     if (mount) mount.innerHTML = runWorkspaceView.renderAgenticTodoInspector(run);
+    for (const phase of document.querySelectorAll('#view-agentic [data-agentic-progress-mount]')) {
+      phase.innerHTML = runWorkspaceView.renderAgenticProgressCard(run);
+    }
+    const labels = document.querySelectorAll('#view-agentic [data-agentic-verification-label]');
+    if (labels.length) {
+      const summary = verificationSummary(run, runWorkspaceView.agenticVerificationRows(run));
+      for (const label of labels) label.textContent = summary;
+    }
     const commandLog = document.querySelector('[data-agentic-command-log]');
     const preservedLog = executionLogView?.detach(run);
     if (commandLog) commandLog.outerHTML = runWorkspaceView.renderAgenticCommandLog(run);
     executionLogView?.sync(run, preservedLog, runWorkspaceView.agenticCommandLogRows(run));
-    const status = document.querySelector('[data-agentic-run-status-label]');
+    const status = document.querySelector<HTMLElement>('[data-agentic-run-status-label]');
     if (status) {
       status.className = `pill ${presentation.tone}`;
+      status.dataset.agenticRunStatus = presentation.status;
       status.textContent = presentation.statusLabel;
     }
-    const activity = document.querySelector('[data-agentic-current-activity]');
-    if (activity) activity.textContent = presentation.activityLabel;
+    const activity = document.querySelector<HTMLElement>('[data-agentic-current-activity]');
+    if (activity) {
+      activity.dataset.agenticActivitySource = presentation.activitySource;
+      activity.textContent = presentation.activityLabel;
+      activity.hidden = presentation.activityLabel === presentation.statusLabel;
+    }
     const progress = document.querySelector('[data-agentic-todo-progress]');
     if (progress) progress.textContent = presentation.todoLabel;
   }
@@ -701,8 +766,10 @@ function createAgenticView(dependencies: any = {}) {
     if (agenticElapsedTimer) clearInterval(agenticElapsedTimer);
     agenticElapsedTimer = null;
     const update = () => {
-      const host = document.querySelector('#view-agentic [data-agentic-elapsed]');
-      if (host) host.textContent = runWorkspaceView.agenticRunPresentation(run).elapsedLabel;
+      const elapsed = runWorkspaceView.agenticRunPresentation(run).elapsedLabel;
+      for (const label of document.querySelectorAll('#view-agentic [data-agentic-elapsed], #view-agentic [data-agentic-phase-elapsed]')) {
+        label.textContent = elapsed;
+      }
     };
     update();
     if (runWorkspaceView.agenticRunPresentation(run).live) {
@@ -766,25 +833,42 @@ function createAgenticView(dependencies: any = {}) {
     const historyDocked = agenticHistoryDocked();
     const historyExpanded = historyDocked ? !state.agenticHistoryCollapsed : state.agenticTaskInboxOpen;
     const inspectorExpanded = agenticReviewDocked() ? Boolean(run) && !state.agenticInspectorCollapsed : state.agenticWorkInspectorOpen;
+    const mode = agenticLayoutMode();
+    const showDiffDock = mode === 'ultrawide' && inspectorExpanded && Boolean(run);
+    const pendingApprovals = agenticApprovalRowsForRun(activeRun, state.agenticApprovals).length;
+    const selectedIsActive = run && activeRun && agenticRunIdValue(run) === agenticRunIdValue(activeRun);
+    const headerApprovals = selectedIsActive && runWorkspaceView.agenticRunPresentation(run).status === 'waiting_approval' ? pendingApprovals : 0;
+    const checks = runWorkspaceView.agenticVerificationRows(run);
+    const summary = run ? verificationSummary(run, checks) : '';
 
     if (!preservedMessages) unmountAgenticMessages();
     const html = `
-      <div class="agentic-focused-workspace${historyDocked && historyExpanded ? ' history-docked' : ''}${inspectorExpanded ? '' : ' inspector-collapsed'}" data-agentic-workspace-shell>
+      <div class="agentic-focused-workspace${historyDocked && historyExpanded ? ' history-docked' : ''}${inspectorExpanded ? '' : ' inspector-collapsed'}" data-agentic-workspace-shell data-agentic-layout="${mode}">
         ${historyView.renderAgenticHistoryOverlay({ docked: historyDocked, hasWorkspace, newTaskDisabled: inputBlocked || Number(state.agenticAttachmentPendingCount || 0) > 0 })}
 
         <div class="agentic-workbench-header">
-          ${runWorkspaceView.renderAgenticRunHeader({ run, runTitle: run ? agenticRunTitle(run) : '', newTaskDisabled: inputBlocked || Number(state.agenticAttachmentPendingCount || 0) > 0, historyExpanded, inspectorExpanded, cancelable: state.agenticRunning && !state.agenticCanceling })}
+          ${runWorkspaceView.renderAgenticRunHeader({
+            run, runTitle: run ? agenticRunTitle(run) : '',
+            workspaceName: hasWorkspace ? historyView.workspaceIdentity().name : '', workspaceKind: state.agenticWorkspaceKind,
+            branch: state.agenticGitStatus?.branch || '', pendingApprovals: headerApprovals,
+            newTaskDisabled: inputBlocked || Number(state.agenticAttachmentPendingCount || 0) > 0,
+            historyExpanded, inspectorExpanded, inlineReview: Boolean(run) && mode === 'portrait-wide',
+            cancelable: state.agenticRunning && !state.agenticCanceling
+          })}
         </div>
 
-        ${renderAgenticReview(run, hasWorkspace, inspectorExpanded)}
+        ${renderAgenticReview(run, hasWorkspace, inspectorExpanded, mode, summary)}
+        <aside class="agentic-diff-dock" data-agentic-diff-dock aria-label="변경 미리보기"${showDiffDock ? '' : ' hidden'}>
+          ${showDiffDock ? renderAgenticDiffPreview(hasWorkspace) : ''}
+        </aside>
 
         <main class="panel agentic-run-canvas">
           ${runWorkspaceView.renderAgenticCenterTabs({
             hasRun: Boolean(run),
-            pendingApprovals: agenticApprovalRowsForRun(activeRun, state.agenticApprovals).length,
-            changedFiles: Number(state.agenticGitStatus?.counts?.dirty || 0),
+            pendingApprovals: headerApprovals ? 0 : pendingApprovals,
+            changedFiles: changedFileCount(),
             activityCount: agenticRunEventList(run).length,
-            verificationCount: runWorkspaceView.agenticVerificationRows(run).length,
+            verificationCount: checks.length,
             toolsHtml: `${renderAgenticCommandBadge(run)}${run && !['running', 'waiting_approval'].includes(runStatus) ? '<button type="button" class="secondary slim-btn" data-agentic-jump-result>결과로 이동</button>' : ''}<button type="button" class="secondary slim-btn agentic-jump-latest hidden" id="agenticJumpToLatestBtn" hidden>최신으로 이동</button>${conversationFindToolbarHtml('agentic')}`
           })}
           <div class="agentic-center-stage">
@@ -794,6 +878,7 @@ function createAgenticView(dependencies: any = {}) {
             <section id="agenticVerificationPanel" role="tabpanel" aria-labelledby="agenticCenterTab-verification" data-agentic-center-panel="verification" ${centerView === 'verification' ? '' : 'hidden'}>${runWorkspaceView.renderAgenticVerificationView(run)}</section>
             <section id="agenticLogsPanel" role="tabpanel" aria-labelledby="agenticCenterTab-logs" data-agentic-center-panel="logs" ${centerView === 'logs' ? '' : 'hidden'}>${runWorkspaceView.renderAgenticCommandLog(run)}</section>
           </div>
+          ${renderPortraitReview(run, hasWorkspace, mode, summary)}
           ${renderAgenticComposer({ hasWorkspace, run: activeRun, inputBlocked, runButtonLabel, reference, activeTitle: activeRun ? agenticRunTitle(activeRun) : '새 작업' })}
         </main>
         <button type="button" class="agentic-drawer-scrim" data-agentic-drawer-scrim aria-label="패널 닫기"></button>

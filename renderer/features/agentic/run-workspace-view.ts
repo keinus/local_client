@@ -12,9 +12,25 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
   function agenticTodoProgress(run) {
     const output = latestAgenticTodoOutput(run);
     const todos = agenticTodosFromOutput(output);
-    const completed = todos.filter((todo) => String(todo?.status || '') === 'completed').length;
+    const completed = todos.filter((todo) => String(todo?.status || '').trim() === 'completed').length;
     const total = todos.length;
     return { completed, total, label: total ? `${completed}/${total} 완료` : '계획 없음', todos };
+  }
+
+  function agenticTodoSummary(todo, limit) {
+    const summary = String(todo?.summary || todo?.title || todo?.content || '').trim()
+      .replace(/^(?:#{1,6}\s+|[-*]\s+|\d+[.)]\s+)/, '')
+      .split(/\r?\n|(?<=[.!?。])\s+/u)[0].trim();
+    const characters = Array.from(summary);
+    return characters.length > limit ? `${characters.slice(0, limit - 3).join('').trimEnd()}...` : summary;
+  }
+
+  function runStartedAt(run) {
+    return run?.startedAt || run?.started_at || run?.createdAt || run?.created_at || undefined;
+  }
+
+  function runLastUpdatedAt(run) {
+    return run?.completedAt || run?.completed_at || run?.updatedAt || run?.updated_at || undefined;
   }
 
   function elapsedLabel(milliseconds) {
@@ -25,13 +41,11 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
     return `${hours}:${minutes}:${remaining}`;
   }
 
-  function agenticRunPresentation(run, nowMs = Date.now()) {
+  function agenticRunPresentation(run, nowMs = Date.now(), progress = agenticTodoProgress(run)) {
     const activity = agenticCurrentActivity(run);
-    const progress = agenticTodoProgress(run);
-    const startedMs = Date.parse(run?.startedAt || run?.createdAt || '');
-    const terminalMs = Date.parse(run?.completedAt || run?.updatedAt || '');
+    const startedMs = new Date(runStartedAt(run)).getTime();
     const active = ['running', 'waiting_approval'].includes(String(activity.status || ''));
-    const endMs = active ? Number(nowMs) : terminalMs;
+    const endMs = active ? Number(nowMs) : new Date(runLastUpdatedAt(run)).getTime();
     return {
       status: String(activity.status || 'idle'),
       activitySource: String(activity.source || ''),
@@ -41,7 +55,7 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
       todoCompleted: progress.completed,
       todoTotal: progress.total,
       todoLabel: progress.label,
-      elapsedLabel: elapsedLabel(Number.isFinite(startedMs) && Number.isFinite(endMs) ? endMs - startedMs : 0),
+      elapsedLabel: endMs >= startedMs ? elapsedLabel(endMs - startedMs) : '—',
       live: active
     };
   }
@@ -91,26 +105,79 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
     const run = context.run && typeof context.run === 'object' ? context.run : null;
     const presentation = agenticRunPresentation(run);
     const title = String(context.runTitle || run?.prompt || run?.task || '새 Agentic 작업').trim();
+    const project = String(context.workspaceName || '').trim();
+    const branch = String(context.branch || '').trim();
+    const runId = String(run?.runId || run?.run_id || '').trim();
+    const date = new Date(runStartedAt(run) || runLastUpdatedAt(run));
+    const hasDate = Number.isFinite(date.getTime());
+    const statusLabel = `<span class="pill ${escAttr(presentation.tone)}" data-agentic-run-status-label data-agentic-run-status="${escAttr(presentation.status)}">${esc(presentation.statusLabel)}</span>`;
+    const reviewTarget = context.inlineReview
+      ? 'aria-controls="agenticPortraitReview"'
+      : `aria-controls="agenticWorkInspector" aria-expanded="${context.inspectorExpanded === true}"`;
     return `
       <header class="agentic-run-header" data-agentic-run-header tabindex="-1">
-        <div class="agentic-run-title">
-          <h2>${esc(title)}</h2>
+        <div class="agentic-context-bar">
+          <div class="agentic-run-identity" role="group" aria-label="현재 작업공간">
+            <img class="agentic-context-mark" src="assets/app-icon.png" width="28" height="28" alt="">
+            <strong lang="en">Agentic</strong>
+            ${project ? `<span class="agentic-path-divider" aria-hidden="true">/</span><span class="agentic-run-project" title="${escAttr(project)}">${esc(project)}</span>` : ''}
+            ${project && branch ? `<span class="agentic-run-branch" title="${escAttr(branch)}"><span class="sr-only">Git 브랜치 </span>${esc(branch)}</span>` : ''}
+            ${project && context.workspaceKind ? `<span class="agentic-workspace-kind">${context.workspaceKind === 'ssh' ? 'SSH' : '로컬'}</span>` : ''}
+          </div>
+          <div class="agentic-run-toolbar">
+            <button id="agenticTaskInboxToggle" type="button" class="secondary slim-btn agentic-history-trigger" data-agentic-task-inbox-toggle aria-controls="agenticTaskInbox" aria-expanded="${context.historyExpanded === true}">작업 기록</button>
+            <button type="button" class="secondary slim-btn" data-agentic-new-task ${context.newTaskDisabled ? 'disabled' : ''}>새 작업</button>
+            <button id="agenticInspectorToggle" type="button" class="secondary slim-btn agentic-drawer-trigger" data-agentic-inspector-toggle ${reviewTarget} ${run ? '' : 'hidden'}>작업 검토</button>
+            ${context.cancelable ? '<button type="button" class="secondary slim-btn danger" id="cancelAgenticRunBtn">중지</button>' : ''}
+          </div>
         </div>
-        <div class="agentic-run-state" ${run ? '' : 'hidden'}>
-          <span class="agentic-run-announcement" role="status" aria-live="polite">
-            <span class="pill ${escAttr(presentation.tone)}" data-agentic-run-status-label data-agentic-run-status="${escAttr(presentation.status)}">${esc(presentation.statusLabel)}</span>
-            <span data-agentic-current-activity data-agentic-activity-source="${escAttr(presentation.activitySource)}">${esc(presentation.activityLabel)}</span>
-          </span>
-          <span data-agentic-todo-progress>${esc(presentation.todoLabel)}</span>
-          <time data-agentic-elapsed>${esc(presentation.elapsedLabel)}</time>
-        </div>
-        <div class="agentic-run-toolbar">
-          <button id="agenticTaskInboxToggle" type="button" class="secondary slim-btn agentic-history-trigger" data-agentic-task-inbox-toggle aria-controls="agenticTaskInbox" aria-expanded="${context.historyExpanded === true}">작업 기록</button>
-          <button type="button" class="secondary slim-btn" data-agentic-new-task ${context.newTaskDisabled ? 'disabled' : ''}>새 작업</button>
-          <button id="agenticInspectorToggle" type="button" class="secondary slim-btn agentic-drawer-trigger" data-agentic-inspector-toggle aria-controls="agenticWorkInspector" aria-expanded="${context.inspectorExpanded === true}" ${run ? '' : 'hidden'}>작업 검토</button>
-          ${context.cancelable ? '<button type="button" class="secondary slim-btn danger" id="cancelAgenticRunBtn">중지</button>' : ''}
+        <div class="agentic-run-heading">
+          <div class="agentic-run-title">
+            ${runId || hasDate ? `<div class="agentic-run-meta">
+              ${runId ? `<span class="agentic-run-id" title="${escAttr(runId)}">RUN ${esc(runId)}</span>` : ''}
+              ${hasDate ? `<time datetime="${date.toISOString()}" title="${escAttr(date.toLocaleString('ko-KR'))}">${esc(date.toLocaleDateString('ko-KR', { year: 'numeric', month: 'long', day: 'numeric' }))}</time>` : ''}
+            </div>` : ''}
+            <h2 title="${escAttr(title)}">${esc(title)}</h2>
+          </div>
+          <div class="agentic-run-state" ${run ? '' : 'hidden'}>
+            <span class="agentic-run-announcement" role="status" aria-live="polite">
+              ${context.pendingApprovals > 0 && presentation.status === 'waiting_approval'
+                ? `<button type="button" class="agentic-run-approval-link" data-agentic-show-approvals aria-label="승인 요청 ${formatNumber(context.pendingApprovals)}건 보기">${statusLabel}</button>`
+                : statusLabel}
+              <span data-agentic-current-activity data-agentic-activity-source="${escAttr(presentation.activitySource)}"${presentation.activityLabel === presentation.statusLabel ? ' hidden' : ''}>${esc(presentation.activityLabel)}</span>
+            </span>
+            <span data-agentic-todo-progress>${esc(presentation.todoLabel)}</span>
+            <time data-agentic-elapsed>${esc(presentation.elapsedLabel)}</time>
+          </div>
         </div>
       </header>
+    `;
+  }
+
+  function renderAgenticProgressCard(run) {
+    if (!run) return '';
+    const progress = agenticTodoProgress(run);
+    const presentation = agenticRunPresentation(run, Date.now(), progress);
+    return `
+      <section class="agentic-phase-card" data-agentic-phase-card aria-label="실행 단계 · ${escAttr(progress.label)}">
+        <div class="agentic-phase-top">
+          <span>실행 단계</span>
+          <span class="agentic-phase-clock"><span class="sr-only">경과 시간 </span><time data-agentic-phase-elapsed>${esc(presentation.elapsedLabel)}</time></span>
+        </div>
+        ${progress.total ? `<div class="agentic-phase-count"><strong>${String(progress.completed).padStart(2, '0')}</strong><span>/ ${String(progress.total).padStart(2, '0')} 완료</span></div>
+          <ol class="agentic-phase-track" aria-label="작업 계획"${progress.total > 4 ? ' tabindex="0"' : ''}>
+            ${progress.todos.map((todo, index) => {
+              const status = String(todo?.status || 'pending').trim();
+              const fullLabel = String(todo?.content || todo?.title || todo?.summary || '').trim() || `${index + 1}단계`;
+              const shortLabel = agenticTodoSummary(todo, 18) || fullLabel;
+              const description = `${fullLabel} · ${agenticTodoStatusLabel(todo)}`;
+              return `<li data-agentic-phase-status="${escAttr(status)}" title="${escAttr(description)}" aria-label="${escAttr(description)}"${status === 'in_progress' ? ' aria-current="step"' : ''}>
+                <span class="agentic-phase-node" aria-hidden="true">${status === 'completed' ? '✓' : status === 'cancelled' ? '−' : ''}</span>
+                <span class="agentic-phase-name">${esc(shortLabel)}</span>
+              </li>`;
+            }).join('')}
+          </ol>` : '<p class="agentic-phase-empty">등록된 실행 계획이 없습니다.</p>'}
+      </section>
     `;
   }
 
@@ -349,7 +416,7 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
 
   function renderAgenticActivityTree(run) {
     const progress = agenticTodoProgress(run);
-    const presentation = agenticRunPresentation(run);
+    const presentation = agenticRunPresentation(run, Date.now(), progress);
     const activityRows = agenticRunTranscriptSegments(run)
       .filter((segment) => agenticIsStepActivitySegment(segment))
       .filter((segment) => !Array.isArray(segment?.output?.todos) && !/todo/i.test(String(segment?.tool || '')))
@@ -365,11 +432,7 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
           ${progress.todos.length ? progress.todos.map((todo, index) => {
             const status = String(todo?.status || 'pending');
             const content = String(todo?.content || todo?.title || '');
-            const summary = String(todo?.summary || todo?.title || content).trim()
-              .replace(/^(?:#{1,6}\s+|[-*]\s+|\d+[.)]\s+)/, '')
-              .split(/\r?\n|(?<=[.!?。])\s+/u)[0].trim();
-            const characters = Array.from(summary);
-            const label = characters.length > 64 ? `${characters.slice(0, 61).join('').trimEnd()}...` : summary;
+            const label = agenticTodoSummary(todo, 64);
             return `<article class="agentic-todo-row ${escAttr(agenticTodoStatusTone(todo))}" data-agentic-todo-status="${escAttr(status)}"><span class="agentic-tree-node" aria-hidden="true">${status === 'completed' ? '' : index + 1}</span><div><strong class="agentic-todo-content" title="${escAttr(content)}">${esc(label)}</strong><small class="agentic-todo-state">${esc(agenticTodoStatusLabel(todo))}</small></div></article>`;
           }).join('') : '<p class="empty-note">아직 작업 계획이 없습니다.</p>'}
         </div>
@@ -387,6 +450,7 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
     agenticRunPresentation,
     agenticApprovalPresentation,
     renderAgenticRunHeader,
+    renderAgenticProgressCard,
     renderAgenticCenterTabs,
     renderAgenticActivityView,
     renderAgenticWorkDocument,

@@ -1,4 +1,4 @@
-const { AGENTIC_HISTORY_DOCK_QUERY, AGENTIC_REVIEW_DOCK_QUERY, agenticHistoryDocked, agenticReviewDocked } = require('./layout');
+const { AGENTIC_HISTORY_DOCK_QUERY, AGENTIC_REVIEW_DOCK_QUERY, agenticLayoutMode, agenticHistoryDocked, agenticReviewDocked } = require('./layout');
 
 const toggleBoundHosts = new WeakSet();
 const eventBoundHosts = new WeakSet();
@@ -53,14 +53,17 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
 
   let historyDocked = agenticHistoryDocked();
   let reviewDocked = agenticReviewDocked();
+  let layoutMode = agenticLayoutMode();
   function syncDocking() {
     const nextHistoryDocked = agenticHistoryDocked();
     const nextReviewDocked = agenticReviewDocked();
-    if (historyDocked === nextHistoryDocked && reviewDocked === nextReviewDocked) return;
+    const nextMode = agenticLayoutMode();
+    if (historyDocked === nextHistoryDocked && reviewDocked === nextReviewDocked && layoutMode === nextMode) return;
     if (historyDocked !== nextHistoryDocked) state.agenticTaskInboxOpen = false;
-    if (reviewDocked !== nextReviewDocked) state.agenticWorkInspectorOpen = false;
+    if (reviewDocked !== nextReviewDocked || layoutMode !== nextMode) state.agenticWorkInspectorOpen = false;
     historyDocked = nextHistoryDocked;
     reviewDocked = nextReviewDocked;
+    layoutMode = nextMode;
     if (state.view === 'agentic') actions.render({ preserveMessages: true });
   }
   window.addEventListener?.('resize', syncDocking);
@@ -74,6 +77,12 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       promptResizeFrame = 0;
       actions.resizePrompt();
     });
+  }
+
+  function focusGitButton(panel, attribute, value) {
+    const buttons = host.querySelector(panel)?.querySelectorAll(`[${attribute}]`) || [];
+    [...buttons].find(button => button.getAttribute(attribute) === value && !button.disabled
+      && !button.closest('[hidden], [inert]') && button.getClientRects().length)?.focus({ preventScroll: true });
   }
 
   host.addEventListener('click', (event) => {
@@ -94,7 +103,14 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       else queueMicrotask(() => document.getElementById('agenticTaskInboxToggle')?.focus());
       return;
     }
-    if (target?.closest?.('[data-agentic-inspector-toggle]')) {
+    const reviewToggle = target?.closest?.('[data-agentic-inspector-toggle]');
+    if (reviewToggle) {
+      if (reviewToggle.getAttribute('aria-controls') === 'agenticPortraitReview') {
+        const overview = host.querySelector('#agenticPortraitReview');
+        overview?.scrollIntoView({ block: 'nearest' });
+        overview?.focus({ preventScroll: true });
+        return;
+      }
       if (agenticReviewDocked()) {
         state.agenticInspectorCollapsed = !state.agenticInspectorCollapsed;
         actions.render({ preserveMessages: true });
@@ -136,21 +152,29 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
     }
     const reviewFile = target?.closest?.('[data-agentic-review-file]');
     if (reviewFile) {
-      if (state.agenticGitBusy) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const workspaceId = state.agenticWorkspaceId;
       const filePath = reviewFile.dataset.agenticReviewFile;
-      const restoreFocus = () => {
-        [...host.querySelectorAll('[data-agentic-review-file]')].find(button => button.dataset.agenticReviewFile === filePath)?.focus();
-      };
-      state.agenticReviewDiffPath = state.agenticReviewDiffPath === filePath ? '' : filePath;
-      if (state.agenticReviewDiffPath) {
-        state.agenticGitDiffPath = filePath;
-        void actions.refreshAgenticGit({ render: true }).finally(() => {
-          if (document.activeElement === document.body) restoreFocus();
-        });
-      } else {
-        actions.render({ preserveMessages: true });
+      const file = state.agenticGitStatus?.files?.find(row => row.path === filePath);
+      if (!workspaceId || !filePath || !file) return;
+      const mode = agenticLayoutMode();
+      const center = mode === 'desktop' || mode === 'portrait' || (mode === 'compact' && !agenticHistoryDocked());
+      const inline = !center && mode !== 'ultrawide';
+      const nextPath = inline && state.agenticGitDiffPath === filePath ? '' : filePath;
+      const panel = center ? '#agenticChangesPanel'
+        : reviewFile.closest('[data-agentic-portrait-review]') ? '[data-agentic-portrait-review]' : '[data-agentic-work-inspector]';
+      state.agenticReviewDiffPath = nextPath;
+      state.agenticGitDiffPath = nextPath;
+      if (nextPath) {
+        state.agenticGitScope = file.staged && (!file.unstaged || state.agenticGitScope === 'staged') ? 'staged' : 'unstaged';
       }
-      restoreFocus();
+      if (center) {
+        state.agenticWorkInspectorOpen = false;
+        actions.selectCenterView('changes', false);
+      }
+      void actions.refreshAgenticGit({ render: true, diffOnly: true });
+      focusGitButton(panel, center ? 'data-agentic-git-file' : 'data-agentic-review-file', filePath);
       return;
     }
     const workspaceMenuToggle = target?.closest?.('[data-agentic-workspace-menu-toggle]');
@@ -198,6 +222,7 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
     const centerViewButton = target?.closest?.('[data-agentic-center-view]');
     if (centerViewButton) {
       event.preventDefault();
+      if (centerViewButton.closest?.('[data-agentic-work-inspector]')) state.agenticWorkInspectorOpen = false;
       const viewName = String(centerViewButton.getAttribute('data-agentic-center-view') || 'conversation');
       actions.selectCenterView(viewName, true);
       return;
@@ -259,16 +284,20 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       event.stopPropagation();
       if (gitScopeButton.disabled) return;
       state.agenticGitScope = String(gitScopeButton.getAttribute('data-agentic-git-scope') || 'unstaged');
-      void actions.refreshAgenticGit({ render: true });
+      void actions.refreshAgenticGit({ render: true, diffOnly: true });
+      focusGitButton('#agenticChangesPanel', 'data-agentic-git-scope', state.agenticGitScope);
       return;
     }
     const gitFileButton = target?.closest?.('[data-agentic-git-file]');
     if (gitFileButton) {
       event.preventDefault();
       event.stopPropagation();
-      state.agenticGitDiffPath = String(gitFileButton.getAttribute('data-agentic-git-file') || '').trim();
-      actions.selectCenterView('changes', false);
-      void actions.refreshAgenticGit({ render: true });
+      const filePath = String(gitFileButton.getAttribute('data-agentic-git-file') || '');
+      state.agenticGitDiffPath = state.agenticReviewDiffPath = filePath;
+      if (state.agenticCenterView !== 'changes') actions.selectCenterView('changes', false);
+      void actions.refreshAgenticGit({ render: true, diffOnly: true });
+      if (filePath) focusGitButton('#agenticChangesPanel', 'data-agentic-git-file', filePath);
+      else focusGitButton('#agenticChangesPanel', 'data-agentic-git-scope', state.agenticGitScope || 'unstaged');
       return;
     }
     const gitActionButton = target?.closest?.('[data-agentic-git-action]');

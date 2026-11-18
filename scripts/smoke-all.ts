@@ -59,6 +59,7 @@ const suites = [
   nodeScript('smoke-chat-drafts'),
   nodeScript('smoke-agentic-drafts'),
   nodeScript('smoke-agentic-usability-ui'),
+  nodeScript('smoke-agentic-prototype'),
   nodeScript('smoke-chat-usability-ui'),
   nodeScript('smoke-chat-wiki-draft-ui'),
   nodeScript('smoke-renderer-knowledge'),

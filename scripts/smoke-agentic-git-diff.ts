@@ -5,6 +5,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { getGitStatus, getGitDiff, executeGitAction, initGitRepository } = require('../src/agentic/gitService');
 const { parseShortStatus } = require('../src/agentic/gitStatus');
+const { getSshGitStatus, getSshGitDiff } = require('../src/agentic/ssh/sshGitService');
 const { loadRendererModule } = require('./renderer-module-runtime');
 
 function assert(condition, message) {
@@ -119,6 +120,87 @@ async function checkRenderer() {
   result = new Error('git_path_absolute_not_allowed');
   await api.refreshAgenticGit();
   assert(!state.agenticGitDiff && state.agenticGitError === result.message, 'thrown failures must clear stale diffs');
+  state.agenticGitScope = 'last_run';
+  result = { ok: true, note: 'last_run_baseline_unavailable_using_HEAD', diff: '+included before the run' };
+  await api.refreshAgenticGit();
+  assert(api.renderAgenticDiffPreview(true).includes('HEAD') && api.renderAgenticGitView(true).includes('HEAD'),
+    'both Git views must identify the actual HEAD fallback when the run has no baseline');
+}
+
+async function checkRendererSelections() {
+  const root = path.resolve(__dirname, '..', '..');
+  const { createAgenticGit } = loadRendererModule(root, 'renderer/features/agentic/git.ts');
+  const { esc, escAttr } = loadRendererModule(root, 'renderer/shared/format.ts');
+  const state: any = { agenticWorkspaceId: 'one', agenticGitScope: 'unstaged' };
+  const first = 'src/first.ts';
+  const second = 'src/two & three.ts';
+  const fresh = 'new.txt';
+  const files = [{ path: first, unstaged: true }, { path: second, unstaged: true }, { path: fresh, untracked: true }];
+  let pendingDiff;
+  let renders = 0;
+  const api = createAgenticGit({
+    state, esc, escAttr, formatNumber: String, render: () => { renders++; },
+    getAppApi: () => ({
+      getAgenticGitStatus: async ({ workspaceId }) => ({ ok: true, isRepo: true, branch: workspaceId, files }),
+      getAgenticGitDiff: query => new Promise(resolve => { pendingDiff = { query, finish: resolve }; })
+    })
+  });
+  async function select(filePath, workspaceId = 'one') {
+    state.agenticWorkspaceId = workspaceId;
+    state.agenticGitDiffPath = state.agenticReviewDiffPath = filePath;
+    pendingDiff = null;
+    const done = api.refreshAgenticGit();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert(pendingDiff?.query.workspaceId === workspaceId && pendingDiff?.query.path === filePath,
+      'the IPC request must read the file and workspace chosen by the user');
+    return { done, finish: pendingDiff.finish };
+  }
+
+  const a = await select(first);
+  const b = await select(second);
+  a.finish({ ok: true, diff: '+obsolete-selection' });
+  await a.done;
+  assert(state.agenticGitBusy && !api.renderAgenticGitView(true).includes('obsolete-selection'),
+    'an older response must not finish the current request or display its diff under a different filename');
+  b.finish({ ok: true, diff: '@@ -1 +1 @@\n-old\n+<current>' });
+  await b.done;
+  const preview = api.renderAgenticDiffPreview(true);
+  assert(!state.agenticGitBusy && preview.includes('src/two &amp; three.ts') && preview.includes('+&lt;current&gt;'),
+    'the preview must pair the exact escaped path and escaped patch of the latest selection');
+  assert(api.renderAgenticReviewGit(true).includes('+&lt;current&gt;')
+    && !api.renderAgenticReviewGit(true, { inlinePreview: false }).includes('+&lt;current&gt;'),
+    'only inline reviews should duplicate the selected patch next to the file list');
+  const previousRenders = renders;
+  const background = api.refreshAgenticGit({ render: true, diffOnly: true, background: true });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert(renders === previousRenders && api.renderAgenticDiffPreview(true).includes('+&lt;current&gt;'),
+    'a background refresh must leave the selected patch visible while Git is reading');
+  pendingDiff.finish({ ok: false, error: 'current read failed' });
+  await background;
+  assert(renders === previousRenders + 1 && !api.renderAgenticDiffPreview(true).includes('+&lt;current&gt;')
+    && state.agenticGitError === 'current read failed', 'a failed background read must replace stale content in one render');
+
+  const oldWorkspace = await select(first);
+  const currentWorkspace = await select(first, 'two');
+  currentWorkspace.finish({ ok: true, diff: '+current-workspace' });
+  await currentWorkspace.done;
+  oldWorkspace.finish({ ok: false, error: 'obsolete-workspace-error' });
+  await oldWorkspace.done;
+  assert(!state.agenticGitError && api.renderAgenticDiffPreview(true).includes('+current-workspace'),
+    'a delayed failure in another workspace must not replace a current file with the same path');
+
+  const aggregate = await select('');
+  aggregate.finish({ ok: true, diff: 'diff --git a/first.ts b/first.ts\n+all-files-marker' });
+  await aggregate.done;
+  assert(api.renderAgenticDiffPreview(true).includes('all-files-marker'), 'the unselected dock must show the workspace patch');
+  state.agenticGitDiffPath = state.agenticReviewDiffPath = first;
+  assert(!api.renderAgenticDiffPreview(true).includes('all-files-marker')
+    && !api.renderAgenticGitView(true).includes('all-files-marker'), 'an aggregate patch must never appear under a selected path');
+  const untracked = await select(fresh);
+  untracked.finish({ ok: true, diff: '' });
+  await untracked.done;
+  assert(api.renderAgenticDiffPreview(true).includes('추적되지 않은') && api.renderAgenticGitView(true).includes('추적되지 않은'),
+    'the preview and changes panel must explain why an untracked file has no Git patch');
 }
 
 async function checkGitActions(tempRoot) {
@@ -146,13 +228,12 @@ async function checkGitActions(tempRoot) {
   git(root, ['config', 'user.email', 'git-actions-smoke@example.invalid']);
   git(root, ['config', 'commit.gpgSign', 'false']);
   git(root, ['config', 'core.hooksPath', path.join(tempRoot, 'no-hooks')]);
-  git(root, ['config', 'status.showUntrackedFiles', 'all']);
 
   const file = 'first-commit.txt';
   fs.writeFileSync(path.join(root, file), 'content\n');
   await api.refreshAgenticGit();
-  const button = (action, all = false) => ({ getAttribute: (name) => ({
-    'data-agentic-git-action': action, 'data-agentic-git-all': all ? 'true' : null
+  const button = (action, all = false, filePath = '') => ({ getAttribute: (name) => ({
+    'data-agentic-git-action': action, 'data-agentic-git-all': all ? 'true' : null, 'data-agentic-git-path': filePath
   })[name] || null });
   state.agenticGitCommitMessage = 'First commit';
   await api.runSelectedAgenticGitAction(button('commit'));
@@ -165,6 +246,57 @@ async function checkGitActions(tempRoot) {
   assert(git(root, ['log', '-1', '--format=%s']).trim() === 'First commit' && !state.agenticGitError,
     'committing after staging must create the first commit and clear the error');
 
+  const literal = '[ab].txt';
+  const neighbor = 'a.txt';
+  fs.writeFileSync(path.join(root, literal), 'before\n');
+  fs.writeFileSync(path.join(root, neighbor), 'before\n');
+  git(root, ['add', '--all']);
+  git(root, ['commit', '--quiet', '-m', 'bracket names']);
+  fs.writeFileSync(path.join(root, literal), 'literal-only\n');
+  fs.writeFileSync(path.join(root, neighbor), 'neighbor-only\n');
+  state.agenticGitDiffPath = literal;
+  await api.refreshAgenticGit();
+  const literalPreview = api.renderAgenticDiffPreview(true);
+  assert(literalPreview.includes('+literal-only') && !literalPreview.includes('neighbor-only'),
+    'a real filename containing pathspec metacharacters must show only that file');
+  await api.runSelectedAgenticGitAction(button('stage', false, literal));
+  assert(state.agenticGitStatus.files.find(row => row.path === literal)?.staged
+    && !state.agenticGitStatus.files.find(row => row.path === neighbor)?.staged,
+    'staging one visible file must not stage its pathspec neighbors');
+  state.agenticGitScope = 'staged';
+  await api.refreshAgenticGit({ diffOnly: true });
+  assert(api.renderAgenticDiffPreview(true).includes('+literal-only'), 'the staged preview must show the actual index patch');
+  await api.runSelectedAgenticGitAction(button('unstage', false, literal));
+  assert(state.agenticGitStatus.counts.staged === 0 && state.agenticGitStatus.counts.unstaged === 2,
+    'unstaging the file must leave both working-tree edits intact');
+
+  git(root, ['config', 'status.showUntrackedFiles', 'normal']);
+  fs.mkdirSync(path.join(root, 'brand-new'));
+  for (const name of ['one.txt', 'two.txt']) fs.writeFileSync(path.join(root, 'brand-new', name), name);
+  await api.refreshAgenticGit();
+  const names = state.agenticGitStatus.files.filter(row => row.untracked).map(row => row.path);
+  assert(names.includes('brand-new/one.txt') && names.includes('brand-new/two.txt') && !names.includes('brand-new/'),
+    'new directories must expose each untracked file in the actual picker');
+  const backend = {
+    root: '/fixture', async ensureReady() {}, async exec({ command, maxOutputBytes }) {
+      if (command.includes('--show-toplevel')) return { ok: true, stdout: '/fixture\n' };
+      if (command.includes('--show-current')) return { ok: true, stdout: 'main\n' };
+      const args = Array.from(command.matchAll(/'([^']+)'/g), m => String(m[1]));
+      assert(['status', 'diff'].includes(args[0]) && maxOutputBytes > 0 && maxOutputBytes <= 120000, 'remote reads must use a bounded Git command');
+      return { ok: true, stdout: git(root, args) };
+    }
+  };
+  const ssh = await getSshGitStatus({ backend });
+  assert(ssh.files.filter(row => row.untracked).map(row => row.path).join() === names.join(),
+    'the SSH Git command must enumerate the same individual untracked paths as the local adapter');
+  const lastRun = await getSshGitDiff({ backend, options: { scope: 'last_run', path: 'a.txt' } });
+  assert(lastRun.ok && lastRun.diff.includes('+neighbor-only') && lastRun.note === 'last_run_baseline_unavailable_using_HEAD',
+    'the SSH adapter must disclose that the returned patch compares with HEAD');
+  await api.runSelectedAgenticGitAction(button('stage', false, 'brand-new/one.txt'));
+  assert(state.agenticGitStatus.files.find(row => row.path === 'brand-new/one.txt')?.staged
+    && state.agenticGitStatus.files.find(row => row.path === 'brand-new/two.txt')?.untracked,
+    'staging a new file must leave its sibling untracked');
+
   fs.mkdirSync(nested);
   state.agenticWorkspaceId = 'nested';
   await api.refreshAgenticGit();
@@ -173,13 +305,76 @@ async function checkGitActions(tempRoot) {
   assert(!view.includes('data-agentic-git-init'), 'a nested workspace must not offer to initialize over its parent repository');
 }
 
+async function checkWorkspaceTransitions(tempRoot) {
+  const repoRoot = path.resolve(__dirname, '..', '..');
+  const { createAgenticGit } = loadRendererModule(repoRoot, 'renderer/features/agentic/git.ts');
+  const { createAgenticWorkspace } = loadRendererModule(repoRoot, 'renderer/features/agentic/workspace.ts');
+  const state: any = {};
+  const select = createAgenticWorkspace({
+    state, transcript: {}, modelService: {}, storage: { saveStoredAgenticWorkspaceId() {} }
+  }).applyAgenticWorkspaceSelection;
+  const roots = {};
+  for (const id of ['index', 'tree']) {
+    const location = roots[id] = path.join(tempRoot, id);
+    fs.mkdirSync(location);
+    git(location, ['init', '--quiet']);
+    fs.writeFileSync(path.join(location, 'same.txt'), 'base\n');
+    git(location, ['add', 'same.txt']);
+    git(location, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgSign=false',
+      '-c', 'core.hooksPath=' + path.join(tempRoot, 'no-hooks'), 'commit', '--quiet', '-m', 'base']);
+    fs.writeFileSync(path.join(location, 'same.txt'), id + '-change\n');
+    if (id === 'index') git(location, ['add', 'same.txt']);
+  }
+  let rejectStatus;
+  let slow = false;
+  const gitView = createAgenticGit({
+    state, esc: String, escAttr: String, formatNumber: String, render() {},
+    getAppApi: () => ({
+      getAgenticGitStatus: ({ workspaceId }) => slow ? new Promise((_resolve, reject) => { rejectStatus = reject; })
+        : getGitStatus(roots[workspaceId]),
+      getAgenticGitDiff: ({ workspaceId, ...options }) => getGitDiff(roots[workspaceId], options)
+    })
+  });
+  select({ id: 'index' });
+  await gitView.refreshAgenticGit();
+  assert(gitView.renderAgenticDiffPreview(true).includes('+index-change'), 'an initially staged-only workspace must show its index patch');
+  select({ id: 'tree' });
+  await gitView.refreshAgenticGit();
+  assert(gitView.renderAgenticDiffPreview(true).includes('+tree-change'),
+    'a new unstaged-only workspace must show its own worktree patch after a staged-only workspace');
+  state.agenticGitDiffPath = state.agenticReviewDiffPath = 'same.txt';
+  state.agenticGitScope = 'staged';
+  select({ id: 'tree' });
+  await gitView.refreshAgenticGit();
+  assert(state.agenticGitScope === 'staged' && state.agenticGitDiffPath === 'same.txt' && !state.agenticGitDiff.diff,
+    'reopening the same workspace must preserve the explicitly selected file and scope even when the patch is empty');
+  select({ id: 'index' });
+  await gitView.refreshAgenticGit();
+  state.agenticGitScope = 'unstaged';
+  select({ id: 'index' });
+  await gitView.refreshAgenticGit();
+  assert(state.agenticGitScope === 'unstaged' && !state.agenticGitDiffPath && !state.agenticGitDiff.diff,
+    'reopening the workspace must retain an explicit aggregate Worktree view');
+
+  slow = true;
+  const outdated = gitView.refreshAgenticGit();
+  select({ id: 'tree' });
+  select({ id: 'index' });
+  rejectStatus(new Error('obsolete same-id rejection'));
+  await outdated;
+  assert(!state.agenticGitError && !state.agenticGitStatus && !state.agenticGitBusy,
+    'an old request must stay invalid after A to B to A even before another Git request begins');
+}
+
 async function main() {
   checkStatusRecords();
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-git-diff-smoke-'));
   for (const format of ['sha1', 'sha256']) await checkRepository(tempRoot, format);
   await checkRenderer();
+  await checkRendererSelections();
+  await checkWorkspaceTransitions(tempRoot);
   await checkGitActions(tempRoot);
-  console.log(JSON.stringify({ ok: true, formats: ['sha1', 'sha256'], checks: ['unborn', 'unicode', 'rename', 'case', 'workspace-boundary', 'invalid-ref', 'truncation', 'renderer-errors', 'init-stage-commit'] }));
+  console.log(JSON.stringify({ ok: true, formats: ['sha1', 'sha256'], checks: ['unborn', 'unicode', 'rename', 'case', 'workspace-boundary', 'invalid-ref', 'truncation', 'renderer-errors', 'selection-races', 'workspace-scope', 'background-refresh', 'untracked-preview', 'untracked-siblings', 'literal-path-actions', 'ssh-scope', 'init-stage-commit'] }));
 }
 
 main().catch((err) => {

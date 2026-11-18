@@ -154,20 +154,25 @@ function createAgenticWorkspace(dependencies: any = {}) {
     state.agenticApprovalsLoaded = false;
     state.agenticApprovalsRefreshing = false;
     state.agenticApprovalsRefreshGeneration = Math.max(0, Number(state.agenticApprovalsRefreshGeneration || 0)) + 1;
-    state.agenticGitStatus = null;
-    state.agenticGitDiff = null;
-    state.agenticGitWorktrees = [];
-    state.agenticGitDiffPath = '';
-    state.agenticReviewDiffPath = '';
+    if (previousWorkspaceId !== workspaceId) {
+      state.agenticWorkspaceGeneration = Number(state.agenticWorkspaceGeneration || 0) + 1;
+      state.agenticGitStatus = null;
+      state.agenticGitDiff = null;
+      state.agenticGitWorktrees = [];
+      state.agenticGitScope = 'unstaged';
+      state.agenticGitDiffPath = '';
+      state.agenticReviewDiffPath = '';
+      state.agenticGitBusy = false;
+      state.agenticGitError = '';
+      state.agenticGitCommitMessage = '';
+      state.agenticGitWorktreeName = '';
+      state.agenticGitWorktreeBase = '';
+    }
     state.agenticCenterView = 'conversation';
     state.agenticTaskInboxOpen = false;
     state.agenticTaskSearchQuery = '';
     state.agenticWorkspaceMenuOpen = '';
     state.agenticWorkInspectorOpen = false;
-    state.agenticGitError = '';
-    state.agenticGitCommitMessage = '';
-    state.agenticGitWorktreeName = '';
-    state.agenticGitWorktreeBase = '';
     saveStoredAgenticWorkspaceId(workspaceId);
     if (options.event !== false) {
       state.agenticRunEvents = [{ type: 'workspace_selected', message: state.agenticWorkspaceDisplayName }];

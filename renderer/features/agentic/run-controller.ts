@@ -77,6 +77,14 @@ function createAgenticRunController(dependencies: any = {}) {
     mergeAgenticFinalEventList
   } = events;
   const { saveStoredAgenticThreadId } = storage;
+  let liveGitRefreshTimer: ReturnType<typeof setTimeout>;
+
+  function scheduleLiveGitRefresh(workspaceId) {
+    clearTimeout(liveGitRefreshTimer);
+    liveGitRefreshTimer = setTimeout(() => {
+      if (state.agenticWorkspaceId === workspaceId) void refreshAgenticGit({ render: true, background: true });
+    }, 180);
+  }
 
   function hasDuplicateAgenticAttachment(attachment) {
     const key = chatAttachmentDuplicateKey(attachment);
@@ -790,10 +798,12 @@ function createAgenticRunController(dependencies: any = {}) {
         }
         renderAgenticView({ preserveMessages: true, refreshRunId: runId });
         void refreshAgenticApprovals().then(() => renderAgenticView({ preserveMessages: true }));
-        void refreshAgenticGit({ render: false });
+        clearTimeout(liveGitRefreshTimer);
+        void refreshAgenticGit({ render: true, background: true });
         return;
       }
       if (String(state.agenticRunId || '') === runId) state.agenticRunning = true;
+      const requiresApproval = agenticEventRequiresApproval(agentic);
       if (type === 'section_start') {
         const heading = String(agentic.message || agentic.output?.heading || '').trim();
         const chunk = `${String(selectedAgenticRun()?.liveOutput || '').trim() ? '\n\n' : ''}## ${heading || `Section ${agentic.step || ''}`}\n\n`;
@@ -808,12 +818,11 @@ function createAgenticRunController(dependencies: any = {}) {
         }
       } else if (type === 'context_compression') {
         // The recovery group is patched after run status is updated below.
-      } else if (agenticEventRequiresApproval(agentic)) {
+      } else if (requiresApproval) {
         const chunk = `\n\n[승인 필요] 계속하려면 대기 중인 승인 요청을 검토하세요.\n\n`;
         appendAgenticRunOutput(runId, chunk);
         updateAgenticRun(runId, { status: 'waiting_approval' });
         transcriptNeedsRender = true;
-        void refreshAgenticApprovals().then(() => scheduleAgenticMessagesRender());
       } else {
         const chunk = agenticError ? '' : agenticEventOutputText(agentic);
         if (chunk) {
@@ -836,7 +845,7 @@ function createAgenticRunController(dependencies: any = {}) {
         liveTranscriptPatched = thinkingPatched || liveTranscriptPatched;
         if (!thinkingPatched) transcriptNeedsRender = true;
       }
-      if (!agenticEventRequiresApproval(agentic)) {
+      if (!requiresApproval) {
         if (agenticError) {
           const retrying = type === 'runtime_retry' || agentic?.output?.retrying === true || String(agentic?.output?.status || '').trim() === 'retrying';
           updateAgenticRun(runId, retrying
@@ -860,8 +869,17 @@ function createAgenticRunController(dependencies: any = {}) {
       if (['context_compression', 'runtime_retry'].includes(type)) {
         structuredGroupPatched = patchAgenticStructuredEventGroup(runId, type, agentic.step);
       }
-      if (type === 'approval_resolved') {
-        void refreshAgenticApprovals().then(() => scheduleAgenticMessagesRender());
+      if (requiresApproval || type === 'approval_resolved') {
+        void refreshAgenticApprovals().then(() => {
+          if (state.agenticWorkspaceId === workspaceId) renderAgenticView({ preserveMessages: true, refreshRunId: runId });
+        });
+      }
+      const changedFiles = type === 'tool_result' && (
+        agentic.output?.type === 'fileChange' ||
+        (agentic.output?.type === 'dynamicToolCall' && agentic.output.tool === 'ssh_write_file' && agentic.output.ok)
+      );
+      if (requiresApproval || type === 'git_diff' || changedFiles) {
+        scheduleLiveGitRefresh(workspaceId);
       }
       view.syncComposerStatus?.();
       // Settle the text above an image before another delta can patch that text node.

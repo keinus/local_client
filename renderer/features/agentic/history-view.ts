@@ -79,38 +79,68 @@ function createAgenticHistoryView(dependencies: any = {}) {
   function renderAgenticHistoryList() {
     const drafts = composerState?.listDrafts() || [];
     const allRuns = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
+    const query = String(state.agenticTaskSearchQuery || '').trim().toLocaleLowerCase('ko-KR');
     const draftOnly = drafts.filter((draft) => !allRuns.some((run) => String(run.threadId || run.thread_id || '') === draft.threadId))
-      .filter((draft) => !state.agenticTaskSearchQuery || draft.text.toLocaleLowerCase('ko-KR').includes(String(state.agenticTaskSearchQuery).toLocaleLowerCase('ko-KR')));
-    const runs = filterAgenticHistoryRuns(
-      Array.isArray(state.agenticRuns) ? state.agenticRuns : [],
-      state.agenticTaskSearchQuery
-    );
+      .filter((draft) => !query || draft.text.toLocaleLowerCase('ko-KR').includes(query));
+    const runs = filterAgenticHistoryRuns(allRuns, query);
     if (!runs.length && !draftOnly.length) {
-      return state.agenticTaskSearchQuery
+      return query
         ? '<p class="empty-note agentic-history-empty">일치하는 작업이 없습니다.</p>'
         : '<p class="empty-note agentic-history-empty">아직 작업 히스토리가 없습니다.</p>';
     }
-    return `<div class="agentic-run-list">${draftOnly.map((draft) => `
-      <button type="button" class="agentic-run-item" data-agentic-draft-thread-id="${escAttr(draft.threadId)}" ${state.agenticRunning ? 'disabled' : ''}>
-        <span class="agentic-run-item-main"><strong>${esc(draft.text.trim().split('\n')[0].slice(0, 100) || '첨부한 새 작업')}</strong></span>
-        <span class="agentic-run-item-meta"><span class="pill">작성 중</span>${draft.attachments.length ? `<span>첨부 ${draft.attachments.length}개</span>` : ''}</span>
-      </button>`).join('')}${runs.map((run) => {
+    const today = new Date();
+    const todayStart = today.setHours(0, 0, 0, 0);
+    const yesterdayStart = new Date(today).setDate(today.getDate() - 1);
+    const weekStart = new Date(today).setDate(today.getDate() - (today.getDay() + 6) % 7);
+    function historyGroup(day) {
+      if (!Number.isFinite(day)) return '날짜 미상';
+      if (day === todayStart) return '오늘';
+      if (day === yesterdayStart) return '어제';
+      if (day > todayStart) return '다른 날짜';
+      return day >= weekStart ? '이번 주' : '이전 기록';
+    }
+    const groups = new Map<string, string[]>(
+      ['작성 중', '오늘', '어제', '이번 주', '이전 기록', '다른 날짜', '날짜 미상'].map((group) => [group, []])
+    );
+    for (const draft of draftOnly) {
+      const selected = !state.agenticSelectedRunId && draft.threadId === state.agenticThreadId;
+      const title = draft.text.trim().split('\n')[0].slice(0, 100) || '첨부한 새 작업';
+      groups.get('작성 중').push(`
+        <button type="button" class="agentic-run-item${selected ? ' active' : ''}" data-agentic-history-status="draft"
+          data-agentic-draft-thread-id="${escAttr(draft.threadId)}"${selected ? ' aria-current="true"' : ''}${state.agenticRunning ? ' disabled' : ''}>
+          <span class="agentic-history-dot" aria-hidden="true"></span>
+          <span class="agentic-run-item-main"><strong title="${escAttr(title)}">${esc(title)}</strong></span>
+          <span class="agentic-run-item-meta"><span class="pill">초안</span>${draft.attachments.length ? `<span>첨부 ${draft.attachments.length}개</span>` : ''}</span>
+        </button>`);
+    }
+    for (const run of runs) {
       const runId = runIdValue(run);
-      const selected = String(state.agenticSelectedRunId || '') === runId;
+      const selected = Boolean(runId) && String(state.agenticSelectedRunId || '') === runId;
       const presentation = runPresentation(run);
-      const timestamp = run.updatedAt || run.completedAt || run.startedAt || run.createdAt || '';
-      return `
+      const timestamp = run.updatedAt || run.updated_at || run.completedAt || run.completed_at
+        || run.startedAt || run.started_at || run.createdAt || run.created_at || undefined;
+      const date = new Date(timestamp);
+      const day = new Date(date).setHours(0, 0, 0, 0);
+      const group = historyGroup(day);
+      const title = runTitle(run);
+      const shortTime = group === '오늘' || group === '어제'
+        ? date.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false })
+        : runTimeLabel(timestamp);
+      groups.get(group).push(`
         <button type="button" class="agentic-run-item${selected ? ' active' : ''}"
-          data-agentic-run-id="${escAttr(runId)}"${selected ? ' aria-current="true"' : ''}>
-          <span class="agentic-run-item-main"><strong>${esc(runTitle(run))}</strong></span>
+          data-agentic-run-id="${escAttr(runId)}" data-agentic-history-status="${escAttr(presentation.status)}"${selected ? ' aria-current="true"' : ''}>
+          <span class="agentic-history-dot" aria-hidden="true"></span>
+          <span class="agentic-run-item-main"><strong title="${escAttr(title)}">${esc(title)}</strong></span>
           <span class="agentic-run-item-meta">
+            ${Number.isFinite(day) ? `<time datetime="${date.toISOString()}" title="${escAttr(date.toLocaleString('ko-KR'))}">${esc(shortTime)}</time>` : ''}
             <span class="pill ${escAttr(presentation.tone)}">${esc(presentation.statusLabel)}</span>
             ${drafts.some((draft) => draft.threadId === String(run.threadId || run.thread_id || '')) ? '<span class="pill">초안 있음</span>' : ''}
-            <time${timestamp ? ` datetime="${escAttr(timestamp)}"` : ''}>${esc(runTimeLabel(timestamp))}</time>
           </span>
         </button>
-      `;
-    }).join('')}</div>`;
+      `);
+    }
+    return `<div class="agentic-run-list">${Array.from(groups, ([label, rows]) => rows.length
+      ? `<section class="agentic-history-group"><h3>${label}</h3>${rows.join('')}</section>` : '').join('')}</div>`;
   }
 
   function renderAgenticHistoryOverlay(context: any = {}) {
@@ -118,7 +148,7 @@ function createAgenticHistoryView(dependencies: any = {}) {
     const identity = workspaceIdentity();
     const workspaceControl = context.hasWorkspace
       ? `<details class="agentic-history-project">
-          <summary title="${escAttr(identity.path)}">${esc(identity.name)}</summary>
+          <summary title="${escAttr(identity.path)}"><span class="agentic-history-project-name">${esc(identity.name)}</span><small class="agentic-history-location">${esc(identity.location)}</small></summary>
           <div class="agentic-project-path" title="${escAttr(identity.path)}">${esc(identity.path)}</div>
           ${renderAgenticWorkspaceActions(true, 'history')}
         </details>`
@@ -126,19 +156,23 @@ function createAgenticHistoryView(dependencies: any = {}) {
     return `
       <aside id="agenticTaskInbox" class="panel agentic-task-inbox${context.docked ? ' is-docked' : ''}${open ? ' is-open' : ''}"
         data-agentic-task-inbox aria-label="작업 히스토리" aria-hidden="${open ? 'false' : 'true'}"${open ? '' : ' inert'}>
-        <header class="agentic-task-inbox-head">
-          <h2>Agentic</h2>
+        <header class="agentic-history-brand">
+          <img src="assets/app-icon.png" width="38" height="38" alt="">
+          <div><strong>개인 기록</strong><small lang="en">Private Archive</small></div>
+          <button type="button" class="secondary slim-btn" data-agentic-history-close aria-label="작업 히스토리 닫기" title="작업 기록 닫기"><span aria-hidden="true">×</span></button>
+        </header>
+        <div class="agentic-task-inbox-head">
+          <h2 lang="en">Agentic<span class="agentic-brand-period" aria-hidden="true">.</span></h2>
           <div class="agentic-task-inbox-actions">
             <button type="button" class="primary slim-btn" id="newAgenticConversationBtn"${context.newTaskDisabled ? ' disabled' : ''}>새 작업</button>
-            <button type="button" class="secondary slim-btn" data-agentic-history-close aria-label="작업 히스토리 닫기">닫기</button>
           </div>
-        </header>
+        </div>
         <label class="agentic-history-search">
           <span class="sr-only">작업 검색</span>
           <input type="search" value="${escAttr(state.agenticTaskSearchQuery || '')}" placeholder="작업 검색" data-agentic-task-search />
         </label>
-        <div class="agentic-history-workspace">${workspaceControl}</div>
-        <div class="agentic-inbox-runs" data-agentic-history-list>${renderAgenticHistoryList()}</div>
+        <nav class="agentic-inbox-runs" data-agentic-history-list aria-label="저장된 작업">${renderAgenticHistoryList()}</nav>
+        ${workspaceControl ? `<footer class="agentic-history-workspace">${workspaceControl}</footer>` : ''}
       </aside>
     `;
   }

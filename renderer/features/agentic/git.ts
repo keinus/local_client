@@ -9,13 +9,99 @@ function createAgenticGit(dependencies: any = {}) {
     addWorkspaceOpenEvent
   } = dependencies;
 
+  let activeRefresh = null;
+  const writingWorkspaces = new Set();
+  const scopeLabels = { unstaged: 'Worktree', staged: 'Staged', branch: 'Branch', last_run: 'Last run' };
+
+  function isSelectedWorkspace(workspaceId, generation) {
+    return workspaceId === state.agenticWorkspaceId && generation === state.agenticWorkspaceGeneration;
+  }
+
+  function syncGitBusy() {
+    const workspaceId = state.agenticWorkspaceId;
+    const reading = activeRefresh && isSelectedWorkspace(activeRefresh.workspaceId, activeRefresh.generation);
+    state.agenticGitBusy = Boolean(workspaceId && (reading || writingWorkspaces.has(workspaceId)));
+  }
+
+  function renderGit(keepDiffScroll = false) {
+    const doc = globalThis.document;
+    const active = doc?.activeElement;
+    const pane = active?.closest?.('#view-agentic') && active.parentElement?.closest('[id]');
+    const attributes = pane ? [...active.attributes].filter(attr => attr.name.startsWith('data-agentic-') || attr.name === 'aria-label') : [];
+    const offsets = [];
+    if (keepDiffScroll && doc) {
+      for (const panel of ['#agenticChangesPanel', '#agenticPortraitReview', '#agenticWorkInspector', '[data-agentic-diff-dock]']) {
+        const selector = `${panel} pre.agentic-git-diff`;
+        const code = doc.querySelector(selector);
+        if (code && (code.scrollTop || code.scrollLeft) && !code.closest('[hidden], [inert]') && code.getClientRects().length) {
+          offsets.push({ selector, top: code.scrollTop, left: code.scrollLeft });
+        }
+      }
+    }
+    render({ preserveMessages: true });
+    for (const { selector, top, left } of offsets) doc.querySelector(selector)?.scrollTo(left, top);
+    if (!pane || active.isConnected || doc.activeElement !== doc.body) return;
+    const replacement = active.id ? doc.getElementById(active.id) : attributes.length
+      && [...(doc.getElementById(pane.id)?.querySelectorAll(active.tagName) || [])]
+        .find(node => attributes.every(attr => node.getAttribute(attr.name) === attr.value));
+    if (replacement && !replacement.disabled && !replacement.closest('[hidden], [inert]') && replacement.getClientRects().length) {
+      replacement.focus({ preventScroll: true });
+    }
+  }
+
+  function selectedGitDiff() {
+    const diff = state.agenticGitDiff;
+    if (!diff || (diff.workspaceId && diff.workspaceId !== state.agenticWorkspaceId)) return null;
+    if (diff.scope && diff.scope !== (state.agenticGitScope || 'unstaged')) return null;
+    return (diff.requestedPath || '') === (state.agenticGitDiffPath || '') ? diff : null;
+  }
+
+  function selectedGitStatus() {
+    const status = state.agenticGitStatus;
+    return status && (!status.workspaceId || status.workspaceId === state.agenticWorkspaceId) ? status : null;
+  }
+
+  function filePathspec(filePath) {
+    return filePath.startsWith(':') || /[*?[\]\\]/.test(filePath) ? `:(literal)${filePath}` : filePath;
+  }
+
+  function diffScopeLabel(diff) {
+    if (diff?.note === 'last_run_baseline_unavailable_using_HEAD') return 'Last run · 실행 전 기준 없음, HEAD와 비교';
+    if (diff?.note === 'unborn_HEAD_using_empty_tree') return '첫 커밋 전 빈 트리와 비교';
+    return scopeLabels[state.agenticGitScope] || scopeLabels.unstaged;
+  }
+
+  function splitGitPath(path) {
+    const parts = path.replace(/\/$/, '').split('/');
+    const name = parts.pop() || path;
+    return { name, directory: parts.join('/') };
+  }
+
   function gitFailureMessage(result, fallback) {
     return [result.stderr, result.stdout, result.error, result.code]
       .map((value) => String(value || '').trim()).find(Boolean) || fallback;
   }
 
-  function gitDiffFailed() {
-    return state.agenticGitDiff?.ok === false || (!state.agenticGitDiff && Boolean(state.agenticGitError));
+  function diffNotice(hasWorkspace, diff) {
+    if (!hasWorkspace) return '작업 공간을 선택하세요.';
+    if (!diff && state.agenticGitBusy) return '변경을 불러오는 중입니다.';
+    if (diff?.ok === false || (!diff && state.agenticGitError)) return '변경을 불러오지 못했습니다.';
+    const status = selectedGitStatus();
+    if (!status) return 'Git 상태를 아직 불러오지 않았습니다.';
+    if (status.code === 'git_unavailable') return 'Git 실행 파일을 사용할 수 없습니다.';
+    if (status.isRepo === false) return 'Git 저장소가 아닙니다.';
+    if (status.ok === false) return 'Git 상태를 불러오지 못했습니다.';
+    if (!diff) return '변경을 아직 불러오지 않았습니다.';
+    const path = state.agenticGitDiffPath;
+    const files = Array.isArray(status.files) ? status.files : [];
+    const selected = path ? files.filter(file => file.path === path) : files;
+    if (selected.length && selected.every(file => file.untracked)) {
+      return '아직 추적되지 않은 파일입니다. 스테이징하면 Staged에서 변경 내용을 볼 수 있습니다.';
+    }
+    if ((state.agenticGitScope || 'unstaged') === 'unstaged' && selected.some(file => file.staged) && !selected.some(file => file.unstaged)) {
+      return '스테이징된 변경은 Staged에서 볼 수 있습니다.';
+    }
+    return '이 범위에 diff가 없습니다.';
   }
 
   function agenticGitStatusLabel(status) {
@@ -25,8 +111,8 @@ function createAgenticGit(dependencies: any = {}) {
     if (!status) return '불러오지 않음';
     if (status.isRepo === false) return 'Git 아님';
     if (status.clean) return '변경 없음';
-    const counts = status.counts || {};
-    return `${formatNumber(Number(counts.dirty || 0))}개 변경`;
+    const count = Array.isArray(status.files) ? status.files.length : Number(status.counts?.files ?? status.counts?.dirty ?? 0);
+    return `${formatNumber(count)}개 변경`;
   }
 
   function agenticGitStatusTone(status) {
@@ -46,13 +132,7 @@ function createAgenticGit(dependencies: any = {}) {
   }
 
   function renderAgenticGitScopeButtons(disabled) {
-    const scopes = [
-      ['unstaged', 'Worktree'],
-      ['staged', 'Staged'],
-      ['branch', 'Branch'],
-      ['last_run', 'Last run']
-    ];
-    return scopes.map(([scope, label]) => `
+    return Object.entries(scopeLabels).map(([scope, label]) => `
       <button type="button" class="secondary slim-btn ${state.agenticGitScope === scope ? 'active' : ''}" data-agentic-git-scope="${escAttr(scope)}" ${disabled ? 'disabled' : ''}>${esc(label)}</button>
     `).join('');
   }
@@ -64,9 +144,7 @@ function createAgenticGit(dependencies: any = {}) {
       <div class="agentic-git-file-list">
         ${files.map((file) => {
           const filePath = String(file?.path || '');
-          const pathParts = filePath.split(/[\\/]/);
-          const fileName = pathParts.pop() || filePath;
-          const parentPath = pathParts.join('/');
+          const { name, directory } = splitGitPath(filePath);
           const selected = filePath && state.agenticGitDiffPath === filePath;
           const canStage = file.unstaged || file.untracked || !file.staged;
           const canUnstage = file.staged;
@@ -75,7 +153,7 @@ function createAgenticGit(dependencies: any = {}) {
             <div class="agentic-git-file-row ${selected ? 'active' : ''}">
               <button type="button" class="agentic-git-file-path" data-agentic-git-file="${escAttr(filePath)}" title="${escAttr(filePath)}" aria-label="${escAttr(`${file.xy || ''} ${filePath}`.trim())}" aria-current="${selected}">
                 <span>${esc(file.xy || '')}</span>
-                <strong>${esc(fileName)}${parentPath ? `<small>${esc(parentPath)}</small>` : ''}</strong>
+                <strong>${esc(name)}${directory ? `<small>${esc(directory)}</small>` : ''}</strong>
               </button>
               <div class="agentic-git-file-actions">
                 <button type="button" class="secondary slim-btn" data-agentic-git-action="stage" data-agentic-git-path="${escAttr(filePath)}" aria-label="${escAttr(filePath)} 스테이지" title="스테이지" ${canStage ? '' : 'disabled'}>+</button>
@@ -110,7 +188,7 @@ function createAgenticGit(dependencies: any = {}) {
   }
 
   function renderAgenticGitSummary(hasWorkspace) {
-    const status = state.agenticGitStatus && typeof state.agenticGitStatus === 'object' ? state.agenticGitStatus : null;
+    const status = selectedGitStatus();
     const counts = status?.counts || {};
     const expanded = state.agenticInspectorSections?.git !== false;
     const branch = String(status?.branch || 'Repository');
@@ -140,53 +218,93 @@ function createAgenticGit(dependencies: any = {}) {
   }
 
   function renderDiffLines(diff) {
-    return diff.split('\n').map((line) => {
-      const kind = line.startsWith('@@') ? 'hunk' : line.startsWith('+') && !line.startsWith('+++') ? 'added' : line.startsWith('-') && !line.startsWith('---') ? 'removed' : 'context';
-      return `<span class="agentic-diff-line ${kind}">${esc(line) || ' '}</span>`;
+    let oldLine = 0;
+    let newLine = 0;
+    let inHunk = false;
+    let added = 0;
+    let removed = 0;
+    const html = diff.split('\n').map((line) => {
+      const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+      let kind = 'context';
+      let numbers = '';
+      if (hunk) {
+        inHunk = true;
+        oldLine = Number(hunk[1]);
+        newLine = Number(hunk[2]);
+        kind = 'hunk';
+      } else if (line.startsWith('diff --')) {
+        inHunk = false;
+      } else if (inHunk && /^[ +\-]/.test(line)) {
+        const before = line[0] !== '+' ? oldLine++ : '';
+        const after = line[0] !== '-' ? newLine++ : '';
+        numbers = ` data-old-line="${before}" data-new-line="${after}"`;
+        if (line[0] === '+') { kind = 'added'; added++; }
+        if (line[0] === '-') { kind = 'removed'; removed++; }
+      }
+      return `<span class="agentic-diff-line ${kind}"${numbers}>${esc(line)}</span>`;
     }).join('\n');
+    return { html, added, removed };
   }
 
-  function renderAgenticReviewGit(hasWorkspace) {
-    const status = state.agenticGitStatus;
+  function renderDiffPreviewContent(hasWorkspace) {
+    const path = hasWorkspace ? String(state.agenticGitDiffPath || '') : '';
+    const diff = hasWorkspace ? selectedGitDiff() : null;
+    const text = diff?.ok === false ? '' : String(diff?.diff || '');
+    const scope = diffScopeLabel(diff);
+    const firstHunk = path && text ? text.search(/^@@/m) : -1;
+    const patch = text ? renderDiffLines(firstHunk < 0 ? text : text.slice(firstHunk)) : null;
+    return `<div class="agentic-review-file-preview" data-agentic-diff-preview>
+      <div class="agentic-diff-preview-head">
+        <strong>${esc(path ? splitGitPath(path).name : '작업 공간 전체')}</strong>
+        ${patch && (patch.added || patch.removed) ? `<span class="agentic-diff-count" aria-label="표시된 줄 중 추가 ${patch.added}, 삭제 ${patch.removed}"><b>+${patch.added}</b> <em>−${patch.removed}</em></span>` : ''}
+      </div>
+      <div class="agentic-diff-preview-meta"><span class="agentic-diff-scope">${esc(scope)}</span>${path ? ` <span class="agentic-diff-path">${esc(path)}</span>` : ''}</div>
+      ${patch ? `<pre class="agentic-git-diff" tabindex="0" aria-label="코드 변경 미리보기">${patch.html}</pre>` : `<p class="empty-note" role="status">${esc(diffNotice(hasWorkspace, diff))}</p>`}
+      ${diff?.truncated ? '<p class="empty-note">일부 변경만 표시됩니다.</p>' : ''}
+    </div>`;
+  }
+
+  function renderAgenticDiffPreview(hasWorkspace) {
+    return `<header class="agentic-diff-dock-head"><h2>변경 미리보기</h2></header>${renderDiffPreviewContent(hasWorkspace)}`;
+  }
+
+  function renderAgenticReviewGit(hasWorkspace, { inlinePreview = true } = {}) {
+    const status = hasWorkspace ? selectedGitStatus() : null;
     const files = Array.isArray(status?.files) ? status.files : [];
     return `
       <div class="agentic-review-git-head">
-        <strong>${esc(agenticGitStatusLabel(status))}</strong>
+        <strong>변경 파일 ${status?.isRepo && status.ok !== false ? `<span class="agentic-file-count">${esc(formatNumber(files.length))}</span>` : ''}</strong>
         <button type="button" class="secondary slim-btn" data-agentic-git-details ${hasWorkspace ? '' : 'disabled'}>전체 보기</button>
       </div>
+      ${!files.length ? `<p class="empty-note" role="status">${esc(agenticGitStatusLabel(status))}</p>` : ''}
       ${files.map((file) => {
         const filePath = String(file.path || '');
-        const expanded = Boolean(filePath && state.agenticReviewDiffPath === filePath && state.agenticGitDiffPath === filePath);
-        const diff = String(state.agenticGitDiff?.diff || '');
-        const firstHunk = diff.search(/^@@/m);
-        const preview = firstHunk === -1 ? diff : diff.slice(firstHunk);
-        const message = state.agenticGitBusy ? '변경을 불러오는 중입니다.' : gitDiffFailed() ? '변경을 불러오지 못했습니다.' : '이 범위에 diff가 없습니다.';
+        const selected = filePath !== '' && state.agenticGitDiffPath === filePath;
+        const { name, directory } = splitGitPath(filePath);
+        const xy = String(file.xy || '').trim();
         return `<div class="agentic-review-file">
-          <button type="button" data-agentic-review-file="${escAttr(filePath)}" aria-expanded="${expanded}" title="${escAttr(filePath)}">
-            <span class="agentic-review-file-name">${esc(filePath.split(/[\\/]/).pop() || filePath)}</span><code>${esc(file.xy || '')}</code>
+          <button type="button" data-agentic-review-file="${escAttr(filePath)}" aria-label="${escAttr(xy ? `${xy} ${filePath}` : filePath)}"
+            aria-pressed="${selected}" ${inlinePreview ? `aria-expanded="${selected}"` : ''} title="${escAttr(filePath)}">
+            <span class="agentic-review-file-name">${esc(name)}${directory ? `<small class="agentic-review-file-path">${esc(directory)}</small>` : ''}</span><code data-agentic-file-status="${escAttr(xy)}">${esc(xy)}</code>
           </button>
-          ${expanded ? `<div class="agentic-review-file-preview">
-            <small>${esc(filePath)}</small>
-            ${preview ? `<pre class="agentic-git-diff" tabindex="0" aria-label="코드 변경 미리보기">${renderDiffLines(preview)}</pre>` : `<p class="empty-note" role="status">${message}</p>`}
-            ${state.agenticGitDiff?.truncated ? '<p class="empty-note">일부 변경만 표시됩니다.</p>' : ''}
-          </div>` : ''}
+          ${selected && inlinePreview ? renderDiffPreviewContent(hasWorkspace) : ''}
         </div>`;
-      }).join('')}`;
+      }).join('')}
+      ${status?.truncated ? '<p class="empty-note">변경 파일 목록의 일부만 표시됩니다.</p>' : ''}`;
   }
 
   function renderAgenticGitView(hasWorkspace) {
-    const status = state.agenticGitStatus && typeof state.agenticGitStatus === 'object' ? state.agenticGitStatus : null;
+    const status = selectedGitStatus();
     const disabled = !hasWorkspace || state.agenticGitBusy;
     const repoReady = hasWorkspace && Boolean(status) && status?.isRepo !== false && status?.ok !== false;
-    const diffText = repoReady && state.agenticGitDiff?.diff
-      ? String(state.agenticGitDiff.diff || '')
-      : '';
-    const diffNotice = repoReady
+    const diff = repoReady ? selectedGitDiff() : null;
+    const diffText = diff?.ok !== false ? String(diff?.diff || '') : '';
+    const diffTitle = repoReady
       ? state.agenticGitDiffPath
-        ? `${state.agenticGitScope} · ${state.agenticGitDiffPath}`
-        : `${state.agenticGitScope} diff`
+        ? `${diffScopeLabel(diff)} · ${state.agenticGitDiffPath}`
+        : `${diffScopeLabel(diff)} diff`
       : 'Git 저장소가 확인되면 diff를 표시합니다.';
-    const diffHtml = renderDiffLines(diffText || (gitDiffFailed() ? 'diff를 불러오지 못했습니다.' : '이 범위에 diff가 없습니다.'));
+    const diffHtml = diffText ? renderDiffLines(diffText).html : esc(diffNotice(hasWorkspace, diff));
     return `
       <section class="agentic-git-view" data-agentic-git-view aria-label="Git 변경 검토">
         <header class="agentic-git-view-head">
@@ -195,17 +313,17 @@ function createAgenticGit(dependencies: any = {}) {
         </header>
         ${!hasWorkspace ? '<p class="empty-note agentic-git-empty">workspace를 선택하세요</p>' : `
           ${state.agenticGitError ? `<p class="notice danger agentic-git-notice" role="alert">${esc(state.agenticGitError)}</p>` : ''}
-          ${!status ? '<p class="empty-note agentic-git-empty">Git 상태를 불러오지 않았습니다.</p>' : status?.isRepo === false || status?.ok === false ? `
+          ${!status ? `<p class="empty-note agentic-git-empty" role="status">${state.agenticGitBusy ? 'Git 상태를 불러오는 중입니다.' : 'Git 상태를 불러오지 않았습니다.'}</p>` : status?.isRepo === false || status?.ok === false ? `
             ${state.agenticGitError ? '' : `<p class="notice ${status?.code === 'git_unavailable' ? 'danger' : 'warning'} agentic-git-notice">${status?.code === 'git_unavailable' ? 'Git 실행 파일을 사용할 수 없습니다.' : 'Git 저장소가 아닙니다'}</p>`}
             ${status?.isRepo === false && status?.canInit !== false ? `<button type="button" class="secondary slim-btn danger" data-agentic-git-init ${disabled ? 'disabled' : ''}>Git 저장소 초기화</button>` : ''}
           ` : `
-            <div class="agentic-git-toolbar" aria-label="Git diff 범위">${renderAgenticGitScopeButtons(disabled)}</div>
+            <div class="agentic-git-toolbar" aria-label="Git diff 범위">${renderAgenticGitScopeButtons(writingWorkspaces.has(state.agenticWorkspaceId))}</div>
             <div class="agentic-git-view-layout">
               <aside class="agentic-git-files" aria-label="변경 파일">${renderAgenticGitFileRows(status)}</aside>
               <div class="agentic-git-diff-pane">
-                <div class="agentic-git-diff-head"><span>${esc(diffNotice)}</span>${state.agenticGitDiffPath ? '<button type="button" class="secondary slim-btn" data-agentic-git-file="">모든 파일</button>' : ''}</div>
+                <div class="agentic-git-diff-head"><span>${esc(diffTitle)}</span>${state.agenticGitDiffPath ? '<button type="button" class="secondary slim-btn" data-agentic-git-file="">모든 파일</button>' : ''}</div>
                 <pre class="agentic-git-diff" tabindex="0" aria-label="코드 변경 내용">${diffHtml}</pre>
-                ${state.agenticGitDiff?.truncated ? '<p class="empty-note">diff가 길어 일부만 표시합니다. 파일을 선택해 범위를 좁히세요.</p>' : ''}
+                ${diff?.truncated ? '<p class="empty-note">diff가 길어 일부만 표시합니다. 파일을 선택해 범위를 좁히세요.</p>' : ''}
               </div>
             </div>
             ${Number(status?.counts?.dirty || 0) > 0 && !Number(status?.counts?.staged || 0) ? '<p class="helper agentic-git-notice">커밋할 파일을 + 또는 Stage all로 먼저 스테이징하세요.</p>' : ''}
@@ -236,27 +354,47 @@ function createAgenticGit(dependencies: any = {}) {
     `;
   }
 
-  async function refreshAgenticGit(options = {}) {
+  async function refreshAgenticGit(options: any = {}) {
     const appApi = getAppApi();
-    if (!state.agenticWorkspaceId || typeof appApi?.getAgenticGitStatus !== 'function') {
+    const workspaceId = state.agenticWorkspaceId;
+    if (!workspaceId || typeof appApi?.getAgenticGitStatus !== 'function') {
+      activeRefresh = null;
       state.agenticGitStatus = null;
       state.agenticGitDiff = null;
       state.agenticGitWorktrees = [];
       state.agenticGitError = '';
+      syncGitBusy();
       return;
     }
-    const shouldRender = options.render !== false;
-    state.agenticGitBusy = true;
+    const previousStatus = selectedGitStatus();
+    const previousRead = activeRefresh && isSelectedWorkspace(activeRefresh.workspaceId, activeRefresh.generation) ? activeRefresh : null;
+    const request = {
+      workspaceId,
+      generation: state.agenticWorkspaceGeneration,
+      path: state.agenticGitDiffPath || '',
+      scope: state.agenticGitScope || 'unstaged',
+      diffOnly: Boolean(options.diffOnly && previousStatus?.ok && (!previousRead || previousRead.diffOnly)),
+      renderOnFinish: options.render !== false || previousRead?.renderOnFinish
+    };
+    const isCurrent = () => activeRefresh === request && isSelectedWorkspace(workspaceId, request.generation)
+      && request.path === (state.agenticGitDiffPath || '') && request.scope === (state.agenticGitScope || 'unstaged');
+    activeRefresh = request;
+    syncGitBusy();
     state.agenticGitError = '';
-    state.agenticGitDiff = null;
-    if (shouldRender) render();
+    if (!options.background) {
+      state.agenticGitDiff = null;
+      if (options.render !== false) renderGit();
+    }
+    let receivedDiff = false;
     try {
-      const status = await appApi.getAgenticGitStatus({ workspaceId: state.agenticWorkspaceId });
-      state.agenticGitStatus = status;
+      const status = request.diffOnly ? previousStatus : await appApi.getAgenticGitStatus({ workspaceId });
+      if (!isCurrent()) return;
+      state.agenticGitStatus = request.diffOnly ? previousStatus : status && { ...status, workspaceId };
       if (status?.isRepo === false || status?.ok === false) {
         state.agenticGitDiff = null;
         state.agenticGitWorktrees = [];
         state.agenticGitDiffPath = '';
+        state.agenticReviewDiffPath = '';
         if (status.code === 'git_repo_outside_workspace' && status.parentRepoRoot) {
           state.agenticGitError = `상위 Git 저장소: ${status.parentRepoRoot}. 저장소 루트를 작업 공간으로 여세요.`;
         } else if (!['git_repo_required', 'git_unavailable'].includes(status.code)) {
@@ -264,31 +402,46 @@ function createAgenticGit(dependencies: any = {}) {
         }
         return;
       }
+      const files = Array.isArray(status?.files) ? status.files : [];
+      if (!previousStatus && !request.path && request.scope === 'unstaged' && files.some(file => file.staged) && !files.some(file => file.unstaged)) {
+        state.agenticGitScope = request.scope = 'staged';
+      }
       if (typeof appApi?.getAgenticGitDiff === 'function') {
-        state.agenticGitDiff = await appApi.getAgenticGitDiff({
-          workspaceId: state.agenticWorkspaceId,
-          scope: state.agenticGitScope || 'unstaged',
-          path: state.agenticGitDiffPath || '',
+        const diff = await appApi.getAgenticGitDiff({
+          workspaceId,
+          scope: request.scope,
+          path: filePathspec(request.path),
           maxChars: 40000
         });
-        if (state.agenticGitDiff?.ok === false) {
-          state.agenticGitError = gitFailureMessage(state.agenticGitDiff, 'git_diff_failed');
+        if (!isCurrent()) return;
+        receivedDiff = true;
+        state.agenticGitDiff = diff && { ...diff, workspaceId, scope: request.scope, requestedPath: request.path };
+        if (diff?.ok === false) {
+          state.agenticGitError = gitFailureMessage(diff, 'git_diff_failed');
         }
-      }
-      if (typeof appApi?.listAgenticGitWorktrees === 'function') {
-        const worktrees = await appApi.listAgenticGitWorktrees({ workspaceId: state.agenticWorkspaceId });
+      } else state.agenticGitDiff = null;
+      if (!request.diffOnly && typeof appApi?.listAgenticGitWorktrees === 'function') {
+        const worktrees = await appApi.listAgenticGitWorktrees({ workspaceId });
+        if (!isCurrent()) return;
         state.agenticGitWorktrees = Array.isArray(worktrees?.worktrees) ? worktrees.worktrees : [];
       }
     } catch (err) {
-      state.agenticGitError = err?.message || String(err || 'git_refresh_failed');
+      if (isCurrent()) {
+        if (!receivedDiff) state.agenticGitDiff = null;
+        state.agenticGitError = err?.message || String(err || 'git_refresh_failed');
+      }
     } finally {
-      state.agenticGitBusy = false;
-      if (shouldRender) render();
+      if (activeRefresh === request) {
+        const keepDiffScroll = options.background && isCurrent() && receivedDiff && state.agenticGitDiff?.ok !== false;
+        activeRefresh = null;
+        syncGitBusy();
+        if (isSelectedWorkspace(workspaceId, request.generation) && request.renderOnFinish) renderGit(keepDiffScroll);
+      }
     }
   }
 
   async function runSelectedAgenticGitAction(button) {
-    if (!button || !state.agenticWorkspaceId || state.agenticGitBusy) return;
+    if (!button || !state.agenticWorkspaceId || state.agenticGitBusy || writingWorkspaces.has(state.agenticWorkspaceId)) return;
     const appApi = getAppApi();
     if (typeof appApi?.runAgenticGitAction !== 'function') {
       addWorkspaceOpenEvent('git_error', 'Git action API is not available.');
@@ -296,7 +449,7 @@ function createAgenticGit(dependencies: any = {}) {
     }
     const action = String(button.getAttribute('data-agentic-git-action') || '').trim();
     if (!action) return;
-    const pathValue = String(button.getAttribute('data-agentic-git-path') || '').trim();
+    const pathValue = String(button.getAttribute('data-agentic-git-path') || '');
     const targetPath = String(button.getAttribute('data-agentic-git-target') || '').trim();
     const all = button.getAttribute('data-agentic-git-all') === 'true';
     if ((action === 'revert' && all) && !window.confirm('Discard all tracked working-tree changes?')) return;
@@ -304,7 +457,7 @@ function createAgenticGit(dependencies: any = {}) {
     const payload: any = {
       workspaceId: state.agenticWorkspaceId,
       action,
-      ...(pathValue ? { path: pathValue } : {}),
+      ...(pathValue ? { path: filePathspec(pathValue) } : {}),
       ...(targetPath ? { targetPath } : {}),
       ...(all ? { all: true } : {})
     };
@@ -320,10 +473,13 @@ function createAgenticGit(dependencies: any = {}) {
       payload.name = String(state.agenticGitWorktreeName || '').trim();
       payload.base = String(state.agenticGitWorktreeBase || '').trim() || 'HEAD';
     }
-    state.agenticGitBusy = true;
-    render();
+    const generation = state.agenticWorkspaceGeneration;
+    writingWorkspaces.add(payload.workspaceId);
+    syncGitBusy();
+    render({ preserveMessages: true });
     try {
       const out = await appApi.runAgenticGitAction(payload);
+      if (!isSelectedWorkspace(payload.workspaceId, generation)) return;
       if (out?.ok === false) throw new Error(gitFailureMessage(out, 'git_action_failed'));
       if (action === 'commit') state.agenticGitCommitMessage = '';
       if (action === 'create_worktree') {
@@ -333,37 +489,45 @@ function createAgenticGit(dependencies: any = {}) {
       addWorkspaceOpenEvent('git_action', `${action}: ok`);
       await refreshAgenticGit({ render: false });
     } catch (err) {
+      if (!isSelectedWorkspace(payload.workspaceId, generation)) return;
       state.agenticGitError = err?.message || String(err || 'git_action_failed');
       addWorkspaceOpenEvent('git_error', state.agenticGitError);
     } finally {
-      state.agenticGitBusy = false;
-      render();
+      writingWorkspaces.delete(payload.workspaceId);
+      syncGitBusy();
+      if (isSelectedWorkspace(payload.workspaceId, generation)) render({ preserveMessages: true });
+      else if (payload.workspaceId === state.agenticWorkspaceId) await refreshAgenticGit();
     }
   }
 
   async function initSelectedAgenticGitRepository() {
-    if (!state.agenticWorkspaceId || state.agenticGitBusy) return;
+    if (!state.agenticWorkspaceId || state.agenticGitBusy || writingWorkspaces.has(state.agenticWorkspaceId)) return;
     const appApi = getAppApi();
     if (typeof appApi?.initAgenticGitRepository !== 'function') {
       addWorkspaceOpenEvent('git_error', 'Git init API is not available.');
       return;
     }
-    state.agenticGitBusy = true;
-    render();
+    const workspaceId = state.agenticWorkspaceId;
+    const generation = state.agenticWorkspaceGeneration;
+    writingWorkspaces.add(workspaceId);
+    syncGitBusy();
+    render({ preserveMessages: true });
     try {
-      const out = await appApi.initAgenticGitRepository({
-        workspaceId: state.agenticWorkspaceId
-      });
+      const out = await appApi.initAgenticGitRepository({ workspaceId });
+      if (!isSelectedWorkspace(workspaceId, generation)) return;
       if (out?.canceled) return;
       if (out?.ok === false) throw new Error(gitFailureMessage(out, 'git_init_failed'));
       addWorkspaceOpenEvent('git_init', 'git init completed.');
       await refreshAgenticGit({ render: false });
     } catch (err) {
+      if (!isSelectedWorkspace(workspaceId, generation)) return;
       state.agenticGitError = err?.message || String(err || 'git_init_failed');
       addWorkspaceOpenEvent('git_error', state.agenticGitError);
     } finally {
-      state.agenticGitBusy = false;
-      render();
+      writingWorkspaces.delete(workspaceId);
+      syncGitBusy();
+      if (isSelectedWorkspace(workspaceId, generation)) render({ preserveMessages: true });
+      else if (workspaceId === state.agenticWorkspaceId) await refreshAgenticGit();
     }
   }
 
@@ -371,6 +535,7 @@ function createAgenticGit(dependencies: any = {}) {
     renderAgenticGitSummary,
     renderAgenticGitView,
     renderAgenticReviewGit,
+    renderAgenticDiffPreview,
     refreshAgenticGit,
     runSelectedAgenticGitAction,
     initSelectedAgenticGitRepository

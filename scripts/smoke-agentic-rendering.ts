@@ -2314,7 +2314,7 @@ function buildFocusedWorkspaceExpression(width) {
         }
         throw new Error('focused_workspace_wait_timeout:' + label);
       };
-      await waitFor(() => window.__agenticSmokeRender);
+      await waitFor(() => window.__agenticSmokeRender && window.ChatMarkdownViewer?.renderMarkdown);
       window.__agenticSmokeRender.renderRuns({
         centerView: 'conversation',
         activeRunId: 'focused-run',
@@ -2369,7 +2369,13 @@ function buildFocusedWorkspaceExpression(width) {
           updatedAt: '2026-08-05T00:10:00.000Z'
         }]
       });
-      await wait(80);
+      const rect = (element) => {
+        const bounds = element?.getBoundingClientRect();
+        return bounds ? {
+          left: bounds.left, right: bounds.right, width: bounds.width,
+          top: bounds.top, bottom: bounds.bottom, height: bounds.height
+        } : null;
+      };
       const captureContentGeometry = () => {
         const runCanvas = document.querySelector('.agentic-run-canvas');
         const messages = document.getElementById('agenticMessages');
@@ -2381,15 +2387,15 @@ function buildFocusedWorkspaceExpression(width) {
         const transcriptStyle = transcript ? getComputedStyle(transcript) : null;
         const stepGroups = [...(transcript?.querySelectorAll(':scope > .agentic-transcript-step') || [])];
         const stepStyle = stepGroups[0] ? getComputedStyle(stepGroups[0]) : null;
-        const rect = (element) => {
-          const bounds = element?.getBoundingClientRect();
-          return bounds ? {
-            left: Math.round(bounds.left),
-            right: Math.round(bounds.right),
-            width: Math.round(bounds.width)
-          } : null;
-        };
+        const shell = document.querySelector('[data-agentic-workspace-shell]');
         return {
+          viewportHeight: innerHeight,
+          shell: rect(shell),
+          fontSize: Number.parseFloat(getComputedStyle(shell).fontSize),
+          inspector: rect(document.querySelector('[data-agentic-work-inspector]')),
+          diffDock: rect(document.querySelector('[data-agentic-diff-dock]')),
+          answer: rect(document.querySelector('.agentic-answer-viewer')),
+          inlineReview: rect(document.querySelector('[data-agentic-portrait-review]')),
           runCanvas: rect(runCanvas),
           railLeft: runCanvas.getBoundingClientRect().left + runCanvas.clientLeft + Number.parseFloat(messagesStyle.getPropertyValue('--conversation-inset')),
           railRight: runCanvas.getBoundingClientRect().left + runCanvas.clientLeft + runCanvas.clientWidth - Number.parseFloat(messagesStyle.getPropertyValue('--conversation-inset')),
@@ -2422,10 +2428,14 @@ function buildFocusedWorkspaceExpression(width) {
           canvasContainerType: runCanvas ? getComputedStyle(runCanvas).containerType : ''
         };
       };
-      const historyDocked = ${width} >= 761;
+      const landscape = innerWidth > innerHeight;
+      const historyDocked = ${width} >= 761 && landscape;
+      const inspectorDocked = ${width} >= 1300 && landscape;
+      const toggleInspector = () => document.querySelector('[data-agentic-inspector-toggle][aria-controls="agenticWorkInspector"]').click();
       const historyToggle = () => document.getElementById('agenticTaskInboxToggle').click();
       const snapshot = () => window.__agenticSmokeRender.snapshot().workspace;
       if (historyDocked && !snapshot().taskInboxVisible) historyToggle();
+      await waitFor(() => document.querySelector('#agenticMessages [data-agentic-transcript-run-id="focused-run"] .agentic-live-output .markdown-document'), 'render focused narrative');
       const initial = snapshot();
       const initialContentGeometry = captureContentGeometry();
       if (historyDocked) {
@@ -2435,7 +2445,15 @@ function buildFocusedWorkspaceExpression(width) {
       const closedHistory = snapshot();
       historyToggle();
       await waitFor(() => snapshot().taskInboxVisible, 'open history');
-      const openHistory = snapshot();
+      const inbox = document.querySelector('[data-agentic-task-inbox]');
+      const shell = document.querySelector('[data-agentic-workspace-shell]');
+      await waitFor(() => Math.abs(inbox.getBoundingClientRect().left - shell.getBoundingClientRect().left) <= 1, 'history reaches shell edge');
+      const openHistory = {
+        ...snapshot(),
+        history: rect(inbox),
+        fontSize: Number.parseFloat(getComputedStyle(inbox).fontSize),
+        canvas: rect(document.querySelector('.agentic-run-canvas'))
+      };
       const historySearch = document.querySelector('[data-agentic-task-search]');
       historySearch.value = 'Agentic 화면';
       historySearch.dispatchEvent(new Event('input', { bubbles: true }));
@@ -2462,8 +2480,8 @@ function buildFocusedWorkspaceExpression(width) {
       let inspectorFocusInside = null;
       let inspectorFocusRestored = null;
       if (historyDocked) historyToggle();
-      if (${width} < 1300) {
-        document.getElementById('agenticInspectorToggle').click();
+      if (!inspectorDocked) {
+        toggleInspector();
         await waitFor(() => window.__agenticSmokeRender.snapshot().workspace?.workInspectorOpen);
         await waitFor(
           () => Boolean(document.activeElement?.closest?.('[data-agentic-work-inspector]')),
@@ -2475,11 +2493,11 @@ function buildFocusedWorkspaceExpression(width) {
         await waitFor(() => document.activeElement?.id === 'agenticInspectorToggle', 'inspector_focus_restored');
         inspectorFocusRestored = true;
       }
-      if (${width} < 1300) document.getElementById('agenticInspectorToggle').click();
+      if (!inspectorDocked) toggleInspector();
       document.querySelector('[data-agentic-review-tab="activity"]').click();
       await waitFor(() => snapshot().todoVisible, 'work tab displays the plan');
       document.querySelector('[data-agentic-review-tab="changes"]').click();
-      if (${width} < 1300) document.getElementById('agenticInspectorToggle').click();
+      if (!inspectorDocked) toggleInspector();
       document.getElementById('agenticCenterTab-document').click();
       await waitFor(() => window.__agenticSmokeRender.snapshot().workspace?.centerView === 'document');
       const documentPanelVisible = Boolean(document.getElementById('agenticDocumentPanel')?.getClientRects().length);
@@ -2547,19 +2565,36 @@ function assertFocusedWorkspaceSnapshot(snapshot, width) {
   assert(snapshot?.initial?.conversationFindVisible === true, `conversation find is not visible at ${width}px`);
   assert(snapshot?.initial?.commandBadgeVisible === true, `slash command badge is not visible at ${width}px`);
   assert(snapshot?.initial?.commandLogVisible === false, `command log should not consume live activity height at ${width}px`);
-  assert(Number(snapshot?.initial?.conversationBodyHeight || 0) >= 400, `conversation should retain 400px below the persistent project header at ${width}px: ${snapshot?.initial?.conversationBodyHeight}`);
+  const bodyHeight = Number(snapshot?.initial?.conversationBodyHeight || 0);
+  if (width >= 720 && width <= geometry.viewportHeight) {
+    const review = geometry.inlineReview;
+    assert(review?.height > 0 && bodyHeight + review.height >= 400 && bodyHeight >= Math.min(400, review.height)
+      && geometry.answer.bottom <= review.top + 1 && review.bottom <= geometry.composer.top + 1,
+      `portrait conversation and review must share at least 400px above the composer at ${width}px: ${JSON.stringify({ bodyHeight, review, composer: geometry.composer })}`);
+  } else {
+    assert(bodyHeight >= 400, `conversation should retain 400px below the persistent project header at ${width}px: ${bodyHeight}`);
+  }
   assert(snapshot?.initial?.todoPresent === true, `work plan missing from DOM at ${width}px`);
   assert(snapshot?.initial?.todoCollapseTogglePresent === false, `work plan collapse control should be removed at ${width}px`);
   assert(snapshot?.initial?.todoDetailsCount === 0, `work plan items should not render disclosure rows at ${width}px`);
   assert(String(snapshot?.initial?.todoProgressText || '').includes('완료'), `work plan progress status missing at ${width}px`);
   assert(snapshot?.initial?.gitSummaryVisible === false, `Git/folder summary should be removed from the work inspector at ${width}px`);
   assert(snapshot?.initial?.changedFileCount === 3, `Git count mismatch at ${width}px`);
-  const historyDocked = width >= 761;
+  const landscape = width > geometry.viewportHeight;
+  const historyDocked = width >= 761 && landscape;
   assert(snapshot?.initial?.taskInboxVisible === historyDocked, `history default differs from docking at ${width}px`);
   assert(snapshot?.openHistory?.taskInboxVisible === true, `history did not open at ${width}px`);
-  const historyWidth = width >= 1300 ? 244 : historyDocked ? 220 : 320;
-  assert(Math.abs(snapshot.openHistory.historyWidth - historyWidth) <= 1, `history width mismatch at ${width}px`);
-  const expectedReflow = historyDocked ? historyWidth : 0;
+  const opened = snapshot.openHistory;
+  const unit = geometry.fontSize;
+  // Reference rail proportions allow up to half a text unit for the Electron shell.
+  const idealRail = width >= 3000 ? 16 * unit : Math.min(19 * unit, Math.max(14.5 * unit, width * .16));
+  const expectedWidth = historyDocked ? idealRail : Math.min(20 * opened.fontSize, geometry.shell.width * .91);
+  assert(Math.abs(opened.history.width - expectedWidth) <= (historyDocked ? unit / 2 + 1 : 1),
+    `history width mismatch at ${width}px: ${opened.history.width}, expected ${expectedWidth}`);
+  assert(Math.abs(opened.history.left - geometry.shell.left) <= 1
+    && Math.abs(opened.canvas.left - (historyDocked ? opened.history.right : geometry.shell.left)) <= 1,
+    `history and conversation bounds disagree at ${width}px: ${JSON.stringify(opened.history)} ${JSON.stringify(opened.canvas)}`);
+  const expectedReflow = historyDocked ? opened.history.width : 0;
   assert(Math.abs(snapshot.closedHistory.runCanvasWidth - snapshot.openHistory.runCanvasWidth - expectedReflow) <= 1, `unexpected history reflow at ${width}px`);
   assert(snapshot?.filteredHistory?.historyVisibleRows === 1, `history search did not filter to one run at ${width}px`);
   assert(snapshot?.afterRunSelection?.taskInboxVisible === historyDocked, `history selection affected the dock at ${width}px`);
@@ -2574,8 +2609,12 @@ function assertFocusedWorkspaceSnapshot(snapshot, width) {
   assert(snapshot?.verificationPanelVisible === true, `verification view failed at ${width}px`);
   assert(snapshot?.logsPanelVisible === true && Number(snapshot?.logRowCount || 0) > 0, `command log view failed at ${width}px`);
   assert(snapshot?.changes?.todoPresent === true, `work plan disappeared in changes view at ${width}px`);
-  if (width >= 1300) {
-    assert(snapshot.initial.workInspectorVisible && snapshot.initial.workInspectorWidth === 300, `inspector should dock at 300px at ${width}px`);
+  if (width >= 1300 && landscape) {
+    const idealReview = width >= 3000 ? 19.5 * unit : Math.min(25 * unit, Math.max(18 * unit, width * .211));
+    const rightEdge = geometry.diffDock?.width ? geometry.diffDock.left : geometry.shell.right;
+    assert(snapshot.initial.workInspectorVisible && Math.abs(geometry.inspector.width - idealReview) <= unit / 2 + 1
+      && Math.abs(geometry.inspector.left - geometry.runCanvas.right) <= 1 && Math.abs(geometry.inspector.right - rightEdge) <= 1,
+      `inspector does not fill its responsive column at ${width}px: ${JSON.stringify(geometry.inspector)}, expected width ${idealReview}`);
   } else {
     assert(snapshot.initial.workInspectorVisible === false, 'narrow inspector should start closed');
     assert(snapshot.inspectorFocusInside === true && snapshot.inspectorFocusRestored === true, 'inspector focus lifecycle failed');

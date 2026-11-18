@@ -1202,6 +1202,10 @@ function createAgenticTranscript(dependencies: any = {}) {
     return clipConversationText(String(raw || '').replace(/\s+/g, ' ').trim(), 220);
   }
 
+  function hasAgenticTodoPlan(output) {
+    return Array.isArray(output.todos) || Array.isArray(output.result?.todos) || agenticTodosFromOutput(output).length > 0;
+  }
+
   function latestAgenticTodoOutput(run) {
     const events = agenticRunEventList(run);
     for (let index = events.length - 1; index >= 0; index -= 1) {
@@ -1209,7 +1213,7 @@ function createAgenticTranscript(dependencies: any = {}) {
       const type = String(event.type || event.event || '').trim();
       if (type !== 'todo_snapshot') continue;
       const output = event.output && typeof event.output === 'object' ? event.output : {};
-      if (agenticTodosFromOutput(output).length) return output;
+      if (hasAgenticTodoPlan(output)) return output;
     }
     for (let index = events.length - 1; index >= 0; index -= 1) {
       const event = events[index] && typeof events[index] === 'object' ? events[index] : {};
@@ -1217,7 +1221,7 @@ function createAgenticTranscript(dependencies: any = {}) {
       const tool = String(event.tool || event.name || '').trim();
       if (type !== 'tool_result' || tool !== 'todo') continue;
       const output = event.output && typeof event.output === 'object' ? event.output : {};
-      if (agenticTodosFromOutput(output).length) return output;
+      if (hasAgenticTodoPlan(output)) return output;
     }
     return null;
   }

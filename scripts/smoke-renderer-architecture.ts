@@ -711,7 +711,7 @@ const phase6FactoryContracts = [
     relativePath: 'renderer/features/agentic/git.ts',
     factoryName: 'createAgenticGit',
     members: [
-      'renderAgenticGitSummary', 'renderAgenticGitView', 'renderAgenticReviewGit', 'refreshAgenticGit',
+      'renderAgenticGitSummary', 'renderAgenticGitView', 'renderAgenticReviewGit', 'renderAgenticDiffPreview', 'refreshAgenticGit',
       'runSelectedAgenticGitAction', 'initSelectedAgenticGitRepository'
     ]
   },
@@ -732,7 +732,7 @@ const phase6FactoryContracts = [
     factoryName: 'createAgenticRunWorkspaceView',
     members: [
       'agenticTodoProgress', 'agenticRunPresentation', 'agenticApprovalPresentation',
-      'renderAgenticRunHeader', 'renderAgenticCenterTabs', 'renderAgenticActivityView',
+      'renderAgenticRunHeader', 'renderAgenticProgressCard', 'renderAgenticCenterTabs', 'renderAgenticActivityView',
       'renderAgenticTodoInspector', 'agenticCommandLogRows', 'agenticVerificationRows',
       'renderAgenticActivityTree', 'renderAgenticCommandLog', 'renderAgenticVerificationView',
       'renderAgenticWorkDocument'

@@ -113,6 +113,7 @@
     "smoke:cdp-deadlines": "npm run build:node && node build/scripts/smoke-cdp-deadlines.js",
     "smoke:agentic-drafts": "npm run build:node && node build/scripts/smoke-agentic-drafts.js",
     "smoke:agentic-usability-ui": "npm run build && node build/scripts/smoke-agentic-usability-ui.js",
+    "smoke:agentic-prototype": "npm run build:node && npm run build:renderer && node build/scripts/smoke-agentic-prototype.js",
     "smoke:agentic-slash-picker-ui": "npm run build:node && npm run build:renderer && node build/scripts/smoke-agentic-slash-picker-ui.js",
     "smoke:renderer-shell": "npm run build:node && node build/scripts/smoke-renderer-shell.js",
     "smoke:chat-request-policy": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-chat-request-policy.js",

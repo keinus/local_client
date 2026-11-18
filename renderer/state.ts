@@ -122,6 +122,7 @@ function createRendererState(options: any = {}) {
       agentic: createConversationFindState()
     },
     agenticWorkspaceId: '',
+    agenticWorkspaceGeneration: 0,
     agenticWorkspaceRootLabel: '',
     agenticWorkspaceDisplayName: '',
     agenticWorkspacePolicy: null,

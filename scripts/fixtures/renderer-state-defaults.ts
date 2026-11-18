@@ -122,6 +122,7 @@ const stateDefaults = {
     }
   },
   agenticWorkspaceId: '',
+  agenticWorkspaceGeneration: 0,
   agenticWorkspaceRootLabel: '',
   agenticWorkspaceDisplayName: '',
   agenticWorkspacePolicy: null,

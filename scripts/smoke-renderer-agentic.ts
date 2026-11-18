@@ -79,7 +79,7 @@ const AGENTIC_FACTORY_MEMBERS = Object.freeze({
     'bindOutputScroll', 'snapshotRenderCounters'
   ],
   git: [
-    'renderAgenticGitSummary', 'renderAgenticGitView', 'renderAgenticReviewGit',
+    'renderAgenticGitSummary', 'renderAgenticGitView', 'renderAgenticReviewGit', 'renderAgenticDiffPreview',
     'refreshAgenticGit', 'runSelectedAgenticGitAction',
     'initSelectedAgenticGitRepository'
   ],
@@ -96,7 +96,7 @@ const AGENTIC_FACTORY_MEMBERS = Object.freeze({
   ],
   runWorkspaceView: [
     'agenticTodoProgress', 'agenticRunPresentation',
-    'agenticApprovalPresentation', 'renderAgenticRunHeader',
+    'agenticApprovalPresentation', 'renderAgenticRunHeader', 'renderAgenticProgressCard',
     'renderAgenticCenterTabs', 'renderAgenticActivityView',
     'renderAgenticWorkDocument', 'renderAgenticVerificationView',
     'agenticCommandLogRows', 'renderAgenticCommandLog', 'renderAgenticActivityTree', 'agenticVerificationRows',
@@ -290,7 +290,7 @@ async function assertFactoryContract(sources, key) {
   if (key === 'workspace') assertWorkspaceModuleBehavior();
   if (key === 'runWorkspaceView') assertRunWorkspaceViewBehavior(factory);
   if (key === 'view') assertViewTodoRowsBehavior();
-  if (key === 'controller') await assertControllerBehavior(factory);
+  if (key === 'controller') await assertControllerBehavior(loadRendererModule(repoRoot, relativePath)[factoryName]);
 }
 
 function assertTranscriptOwnershipMutation(sources) {
@@ -706,6 +706,7 @@ async function assertControllerBehavior(createAgenticRunController) {
   let structuredPatchCount = 0;
   let renderCount = 0;
   let composerStatusSyncs = 0;
+  let gitRefreshCount = 0;
   let api: any = {
     listAgenticApprovals: async () => ({ approvals: [] }),
     cancelAgenticRun: async () => ({ ok: true })
@@ -748,7 +749,7 @@ async function assertControllerBehavior(createAgenticRunController) {
       resolveAgenticModelSelection: () => 'model-1',
       refreshAgenticRuns: async () => undefined
     },
-    git: { refreshAgenticGit: async () => undefined },
+    git: { refreshAgenticGit: async () => { gitRefreshCount += 1; } },
     view: {
       render: () => { renderCount += 1; },
       syncComposerStatus: () => { composerStatusSyncs += 1; },
@@ -823,6 +824,17 @@ async function assertControllerBehavior(createAgenticRunController) {
       event: { type, output: { status: 'reviewed' } } });
     assert.equal(renderCount, before + 1, `${type} must refresh the verification tab immediately`);
   }
+  const sshRun = { runId: 'run-ssh', workspaceId: 'workspace-1', threadId: 'thread-ssh' };
+  const sshWrite = { type: 'tool_result', output: { type: 'dynamicToolCall', tool: 'ssh_write_file', ok: true } };
+  controller.handleRunEvent({ ...sshRun, sequence: 1, event: sshWrite });
+  controller.handleRunEvent({ ...sshRun, sequence: 2, event: sshWrite });
+  await new Promise(resolve => setTimeout(resolve, 250));
+  assert.equal(gitRefreshCount, 1, 'adjacent SSH writes should refresh the selected workspace once');
+  controller.handleRunEvent({ ...sshRun, sequence: 3, event: sshWrite });
+  state.agenticWorkspaceId = 'workspace-2';
+  await new Promise(resolve => setTimeout(resolve, 250));
+  assert.equal(gitRefreshCount, 1, 'a pending SSH Git refresh must not update another workspace');
+  state.agenticWorkspaceId = 'workspace-1';
   controller.handleRunEvent({
     runId: 'run-race', workspaceId: 'workspace-1', threadId: 'thread-race', sequence: 1,
     event: { type: 'run_start', message: 'race' }
@@ -905,6 +917,15 @@ function assertTranscriptBehavior(createAgenticTranscript) {
   });
 
   const plainValue = (value) => JSON.parse(JSON.stringify(value));
+  for (const type of ['todo_snapshot', 'tool_result']) {
+    for (const cleared of [{ todos: [] }, { result: { todos: [] } }]) {
+      const latest = transcript.latestAgenticTodoOutput({ events: [
+        { type, tool: 'todo', output: { todos: [{ content: 'old plan', status: 'completed' }] } },
+        { type, tool: 'todo', output: cleared }
+      ] });
+      assert.deepEqual(plainValue(latest), cleared, `clearing the plan via ${type} must replace earlier steps`);
+    }
+  }
   const codexHistory = transcript.agenticRunTranscriptSegments({
     runId: 'codex-history',
     status: 'completed',

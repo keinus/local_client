@@ -251,7 +251,7 @@ async function getGitStatus(workspaceRoot) {
   const [branch, sha, shortStatus, upstream] = await Promise.all([
     runGit(repoRoot, ['branch', '--show-current'], { timeoutMs: 10000, maxChars: 20000 }),
     runGit(repoRoot, ['rev-parse', '--short', 'HEAD'], { timeoutMs: 10000, maxChars: 20000 }),
-    runGit(repoRoot, ['status', '--porcelain=v1', '-z'], { timeoutMs: 10000, maxChars: 60000 }),
+    runGit(repoRoot, ['status', '--porcelain=v1', '-z', '--untracked-files=all'], { timeoutMs: 10000, maxChars: 60000 }),
     upstreamInfo(repoRoot)
   ]);
   if (!(shortStatus as any).ok) {

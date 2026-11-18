@@ -71,7 +71,7 @@ function initialWindowBounds(workAreaSize: any = {}) {
   return {
     width,
     height,
-    minWidth: Math.min(1080, width),
+    minWidth: Math.min(360, width),
     minHeight: Math.min(700, height)
   };
 }

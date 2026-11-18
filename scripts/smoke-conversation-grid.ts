@@ -13,12 +13,13 @@ async function main() {
     await c.evaluate(`window.__agenticSmokeRender.renderRuns(${JSON.stringify(data)});true`);
     await sleep(180);
   };
-  const aligned = async (owner, selectors, label) => {
+  const aligned = async (owner, selectors, label, contentBox = false) => {
     const result = await c.evaluate(`(() => {
       const owner=document.querySelector(${JSON.stringify(owner)}), r=owner.getBoundingClientRect();
-      const inset=parseFloat(getComputedStyle(owner).getPropertyValue('--conversation-inset'));
-      return {left:r.left+owner.clientLeft+inset,right:r.left+owner.clientLeft+owner.clientWidth-inset,
-        rows:${JSON.stringify(selectors)}.map(selector=>{const e=document.querySelector(selector),b=e?.getBoundingClientRect();return {selector,left:b?.left,right:b?.right,width:b?.width};}),
+      const style=getComputedStyle(owner), inset=parseFloat(style.getPropertyValue('--conversation-inset'));
+      const leftInset=${contentBox} ? parseFloat(style.paddingLeft) : inset, rightInset=${contentBox} ? parseFloat(style.paddingRight) : inset;
+      return {left:r.left+owner.clientLeft+leftInset,right:r.left+owner.clientLeft+owner.clientWidth-rightInset,
+        rows:${JSON.stringify(selectors)}.map(selector=>{const e=(${contentBox} ? owner : document).querySelector(selector),b=e?.getBoundingClientRect();return {selector,left:b?.left,right:b?.right,width:b?.width};}),
         overflow:document.documentElement.scrollWidth>innerWidth+1};
     })()`);
     check(!result.overflow && result.rows.every(row => row.width > 0 && Math.abs(row.left - result.left) <= 1 && Math.abs(row.right - result.right) <= 1), label + ': ' + JSON.stringify(result));
@@ -30,13 +31,13 @@ async function main() {
     const lum=color=>{ctx.fillStyle=color;ctx.fillRect(0,0,1,1);return [...ctx.getImageData(0,0,1,1).data].slice(0,3).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4).reduce((s,v,i)=>s+v*[.2126,.7152,.0722][i],0);};
     const a=lum(s.color),b=lum(background);return (Math.max(a,b)+.05)/(Math.min(a,b)+.05);
   })()`);
-  const headerAligned = async (header, leading, actions, label) => {
+  const headerAligned = async (header, leadingSelectors, actions, label) => {
     const result = await c.evaluate(`(() => {
       const h=document.querySelector(${JSON.stringify(header)}),hr=h.getBoundingClientRect();
       const inset=parseFloat(getComputedStyle(h).getPropertyValue('--conversation-inset'));
-      const first=document.querySelector(${JSON.stringify(leading)}).getBoundingClientRect();
+      const leadingOffsets=${JSON.stringify(leadingSelectors)}.map(selector=>document.querySelector(selector).getBoundingClientRect().left-(hr.left+inset));
       const buttons=[...document.querySelectorAll(${JSON.stringify(actions)})].filter(e=>e.getBoundingClientRect().height && getComputedStyle(e).visibility==='visible');
-      return {left:first.left-(hr.left+inset),right:buttons.at(-1).getBoundingClientRect().right-(hr.right-inset),
+      return {leadingOffsets,right:buttons.at(-1).getBoundingClientRect().right-(hr.right-inset),
         buttons:buttons.map(e=>{
           const b=e.getBoundingClientRect(),range=document.createRange(),walker=document.createTreeWalker(e,NodeFilter.SHOW_TEXT),rects=[];
           for(let node=walker.nextNode();node;node=walker.nextNode()){
@@ -47,7 +48,7 @@ async function main() {
           return {text:e.innerText,height:b.height,textOffset:center-b.top-b.height/2};
         })};
     })()`);
-    check(Math.abs(result.left) <= 1 && Math.abs(result.right) <= 1 && result.buttons.every(button => Math.abs(button.height - 32) <= 1 && Math.abs(button.textOffset) <= 1.5), label + ': ' + JSON.stringify(result));
+    check(result.leadingOffsets.every(offset => Math.abs(offset) <= 1) && Math.abs(result.right) <= 1 && result.buttons.every(button => Math.abs(button.height - 32) <= 1 && Math.abs(button.textOffset) <= 1.5), label + ': ' + JSON.stringify(result));
   };
   try {
     await c.send('Page.addScriptToEvaluateOnNewDocument', { source: "localStorage.setItem('personal-archive:agentic-smoke-render-hook','1');" });
@@ -68,7 +69,7 @@ async function main() {
       for (const width of [900, 1280, 1920, 3440]) {
         await viewport(c, width, 900);
         await seed();
-        await headerAligned('.agentic-run-header', '.agentic-run-title', '.agentic-run-toolbar button', `Agentic header ${theme} ${width}`);
+        await headerAligned('.agentic-context-bar', ['.agentic-run-identity', '.agentic-run-title'], '.agentic-run-toolbar button', `Agentic header ${theme} ${width}`);
         const centerBarHeight = await c.evaluate(`document.querySelector('.agentic-center-bar').getBoundingClientRect().height`);
         const centerButtons = await c.evaluate(`(() => {
           const buttons=[...document.querySelectorAll('.agentic-center-tools button')].filter(e=>e.getBoundingClientRect().height);
@@ -79,7 +80,8 @@ async function main() {
           const fileContrast = await contrast('.agentic-review-file-name', '.agentic-work-inspector');
           check(fileContrast >= 4.5, `Agentic ${theme} ${width} inspector filename contrast: ${fileContrast}`);
         }
-        await aligned('.agentic-run-canvas', ['#agenticMessages > .message.assistant', '[data-agentic-composer]', '[data-agentic-workspace-breadcrumb]', '.agentic-outcome'], `Agentic ${theme} ${width}`);
+        await aligned('.agentic-run-canvas', ['#agenticMessages > .message.assistant', '[data-agentic-composer]', '.agentic-outcome'], `Agentic ${theme} ${width}`);
+        await aligned('[data-agentic-composer]', ['[data-agentic-workspace-breadcrumb]', '.composer-field'], `Agentic project and editor ${theme} ${width}`, true);
         for (const [tab, content] of [
           ['document', '.agentic-document-lead'], ['changes', '.agentic-git-view-layout'],
           ['verification', '#agenticVerificationPanel .agentic-verification-view > header'],
@@ -94,7 +96,7 @@ async function main() {
         }
         await h.seed(chatFixture);
         await click(c, '[data-view="workspace"]');
-        await headerAligned('.conversation-stage-head', '.conversation-rail-open-btn', '.conversation-head-actions button', `Chat header ${theme} ${width}`);
+        await headerAligned('.conversation-stage-head', ['.conversation-rail-open-btn'], '.conversation-head-actions button', `Chat header ${theme} ${width}`);
         await aligned('#workspaceConversationPanel', ['#chatMessages > .message.assistant', '.chat-composer-area', '.chat-composer-area .composer-shell'], `Chat ${theme} ${width}`);
         await click(c, '#expandChatComposerBtn');
         await aligned('#workspaceConversationPanel', ['.chat-composer-area', '.chat-composer-area .composer-shell'], `Chat expanded ${theme} ${width}`);

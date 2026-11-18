@@ -156,7 +156,7 @@ async function createHarness(name, { inspectMain = false, modelRows = [{ id: 'gp
     }
   } catch (error) { await close(); throw error; }
   return {
-    client, outputDir, isolated, close, requests,
+    client, mainClient, outputDir, isolated, close, requests,
     responseMode(mode) { responseMode = mode; },
     async zoom(factor) {
       assert(mainClient, 'Main inspector is required for real Electron zoom');

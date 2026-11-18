@@ -28,7 +28,7 @@ async function hasWorkspaceRepository(input) {
 async function getSshGitStatus(input: any = {}) {
   if (!await hasWorkspaceRepository(input)) return { ok: false, isRepo: false, code: 'git_repo_required', error: 'git_repo_required', canInit: true };
   const branch = await readGit(input, ['branch', '--show-current']);
-  const status = await readGit(input, ['status', '--porcelain=v1', '-z', '--branch']);
+  const status = await readGit(input, ['status', '--porcelain=v1', '-z', '--branch', '--untracked-files=all']);
   if (!status.ok) return { ok: false, isRepo: true, error: status.stderr || 'git_status_failed' };
   const firstRecord = String(status.stdout || '').split('\0')[0];
   const files = parseShortStatus(status.stdout);
@@ -49,7 +49,8 @@ async function getSshGitDiff(input: any = {}) {
   const paths = normalizePathspecs(options);
   if (paths.length) args.push('--', ...paths);
   const result = await readGit(input, args);
-  return { ok: result.ok, isRepo: true, scope, diff: result.stdout || '', stderr: result.stderr || '', truncated: false };
+  return { ok: result.ok, isRepo: true, scope, diff: result.stdout || '', stderr: result.stderr || '', truncated: false,
+    note: scope === 'last_run' ? 'last_run_baseline_unavailable_using_HEAD' : '' };
 }
 
 async function listSshGitWorktrees(input: any = {}) {
