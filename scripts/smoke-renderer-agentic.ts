@@ -96,7 +96,7 @@ const AGENTIC_FACTORY_MEMBERS = Object.freeze({
   ],
   runWorkspaceView: [
     'agenticTodoProgress', 'agenticRunPresentation',
-    'agenticApprovalPresentation', 'renderAgenticRunHeader', 'renderAgenticProgressCard',
+    'agenticApprovalPresentation', 'renderAgenticRunHeader',
     'renderAgenticCenterTabs', 'renderAgenticActivityView',
     'renderAgenticWorkDocument', 'renderAgenticVerificationView',
     'agenticCommandLogRows', 'renderAgenticCommandLog', 'renderAgenticActivityTree', 'agenticVerificationRows',
@@ -546,7 +546,7 @@ function assertRunWorkspaceViewBehavior(factory) {
   );
   const presentation = api.agenticRunPresentation(run, Date.parse('2026-08-08T00:03:18.000Z'));
   assert.equal(presentation.activityLabel, '문서 분류 중');
-  assert.equal(presentation.todoLabel, '1/3 완료');
+  assert.equal(api.agenticTodoProgress(run).label, '1/3 완료');
   assert.equal(presentation.elapsedLabel, '00:03:18');
   const longInstruction = '스텝 액티비티 상태 표시를 간결하게 정리해 주세요.\n' + '원래 지시문과 실행 기록은 그대로 보존해야 합니다. '.repeat(30);
   const compactRun = { ...run, todoOutput: { todos: [

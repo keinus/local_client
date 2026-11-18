@@ -333,7 +333,7 @@ function createAgenticSmokeHook(dependencies: any = {}) {
             })(),
             runHeaderTitle: String(document.querySelector('[data-agentic-run-header] h2')?.textContent || '').trim(),
             cancelButtonSingleLine: (() => {
-              const button = document.getElementById('cancelAgenticRunBtn');
+              const button = document.querySelector('#startAgenticRunBtn[data-agentic-run-action="cancel"]');
               return Boolean(button && getComputedStyle(button).whiteSpace === 'nowrap');
             })(),
             runCanvasWidth: Math.round(document.querySelector('.agentic-run-canvas')?.getBoundingClientRect().width || 0),

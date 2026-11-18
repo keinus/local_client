@@ -61,9 +61,10 @@ function main() {
   assert(/const\s+attachmentBusy\s*=\s*Number\(state\.agenticAttachmentPendingCount\s*\|\|\s*0\)\s*>\s*0/.test(agenticView), 'Agentic composer should derive attachment busy state');
   assert(/const\s+inputBlocked\s*=\s*agenticInputBlocked\(activeRun\)/.test(agenticView), 'Agentic render should derive active-run input blocking');
   assert(
-    /const\s+canSend\s*=\s*context\.hasWorkspace\s*&&\s*!context\.inputBlocked\s*&&\s*!attachmentBusy\s*&&\s*!context\.reference;/.test(agenticView)
-      && /id="startAgenticRunBtn"[^\r\n]*\$\{canSend\s*\?\s*''\s*:\s*'disabled'\}/.test(agenticView),
-    'Agentic run button should also block execution while referencing another thread'
+    /canStart:\s*hasWorkspace\s*&&\s*!inputBlocked\s*&&\s*!attachmentBusy\s*&&\s*!reference,/.test(agenticView)
+      && /const\s+enabled\s*=\s*active\s*\?\s*context\.hasWorkspace\s*:\s*context\.canStart;/.test(agenticView)
+      && /\$\{enabled\s*\?\s*''\s*:\s*' disabled'\}/.test(agenticView),
+    'Agentic must block starting while referencing another thread and allow stopping an active run'
   );
 
   assert(/id="view-agentic"/.test(html), 'index.html should include Agentic view host');

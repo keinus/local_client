@@ -391,12 +391,14 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       actions.removeAttachment(removeAttachmentButton.dataset.agenticAttachmentRemove);
       return;
     }
-    if (target?.closest?.('#startAgenticRunBtn')) {
-      actions.startRun();
-      return;
-    }
-    if (target?.closest?.('#cancelAgenticRunBtn')) {
-      actions.cancelRun();
+    const runAction = target?.closest?.('#startAgenticRunBtn');
+    if (runAction) {
+      if (runAction.disabled || runAction.getAttribute('aria-disabled') === 'true') return;
+      if (runAction.dataset.agenticRunAction === 'cancel') {
+        if (state.agenticRunning) void actions.cancelRun();
+      } else {
+        void actions.startRun();
+      }
       return;
     }
     if (state.agenticCommandMenuOpen && !target?.closest?.('#agenticCommandMenu')) {
@@ -439,6 +441,10 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
   });
   host.addEventListener('keydown', (event) => {
     if (event.isComposing || Number(event.keyCode) === 229 || event.target?.dataset?.composing === 'true') return;
+    if (event.repeat && event.target?.id === 'startAgenticRunBtn' && (event.key === 'Enter' || event.key === ' ')) {
+      event.preventDefault();
+      return;
+    }
     if (actions.handleSlashKeydown?.(event)) return;
     const sshSheet = host.querySelector?.('[data-agentic-ssh-sheet] .agentic-ssh-sheet');
     if (state.agenticSshFlow?.open && sshSheet) {

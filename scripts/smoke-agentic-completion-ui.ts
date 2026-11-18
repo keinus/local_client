@@ -38,6 +38,17 @@ function closeServer(server) {
   return new Promise<void>((resolve) => server.close(() => resolve()));
 }
 
+const readRunAction = `(() => {
+  const button = document.getElementById('startAgenticRunBtn');
+  return {
+    label: button?.textContent.trim(),
+    enabled: Boolean(button && !button.disabled && button.getAttribute('aria-disabled') !== 'true'),
+    inComposer: Boolean(button?.closest('[data-agentic-composer]')),
+    headerStop: [...document.querySelectorAll('[data-agentic-run-header] button')].some(button =>
+      (button.getAttribute('aria-label') || button.textContent).trim() === '중지')
+  };
+})()`;
+
 function buildCompletionExpression() {
   return `
     (async () => {
@@ -74,39 +85,22 @@ function buildCompletionExpression() {
       prompt.dispatchEvent(new Event('input', { bubbles: true }));
       await waitFor('agentic_start_enabled', () => !document.getElementById('startAgenticRunBtn')?.disabled);
       document.getElementById('startAgenticRunBtn')?.click();
-      const running = await waitFor('agentic_running', () => {
-        const button = document.getElementById('startAgenticRunBtn');
-        const cancelButton = document.getElementById('cancelAgenticRunBtn');
-        return button?.disabled && button.textContent?.trim() === '실행 중'
-          ? { disabled: true, label: button.textContent.trim(), cancelEnabled: Boolean(cancelButton && !cancelButton.disabled) }
-          : null;
-      });
       window.__agenticCompletionResult = (async () => {
       const completed = await waitFor('agentic_completed', () => {
-        const button = document.getElementById('startAgenticRunBtn');
+        const action = ${readRunAction};
         const output = document.getElementById('agenticMessages')?.textContent || '';
-        return button && !button.disabled && button.textContent?.trim() === '실행' && output.includes('agentic completion smoke ok')
-          ? {
-              enabled: true,
-              label: button.textContent.trim(),
-              outputVisible: true,
-              cancelUnavailable: (() => {
-                const cancelButton = document.getElementById('cancelAgenticRunBtn');
-                return !cancelButton || cancelButton.disabled;
-              })()
-            }
-          : null;
+        return action.enabled && action.label === '실행' && output.includes('agentic completion smoke ok')
+          ? { ...action, outputVisible: true } : null;
       });
       return {
         title: document.title,
         href: location.href,
         bodyTextLength: document.body?.textContent?.length || 0,
         viewVisible: !document.getElementById('view-agentic')?.classList.contains('hidden'),
-        running,
         completed
       };
       })();
-      return { running };
+      return true;
     })();
   `;
 }
@@ -159,9 +153,10 @@ async function main() {
       assert(fakeUpstream.state.responseWaiting, 'native Codex response should be pending');
       const pending: any = await client.evaluate(`new Promise(resolve => setTimeout(() => resolve({
         output: document.getElementById('agenticMessages')?.textContent || '',
-        running: Boolean(document.getElementById('startAgenticRunBtn')?.disabled)
+        action: ${readRunAction}
       }), 500))`);
-      assert(pending.running, 'run should remain active while the provider response is pending');
+      assert.deepEqual(pending.action, { label: '중지', enabled: true, inComposer: true, headerStop: false },
+        'the composer action must be the only Stop while the provider response is pending');
       assert(!pending.output.includes('agentic completion smoke ok'), 'an unreceived answer must not appear in the UI');
       const screenshotPath = String(process.env.LOCAL_CLIENT_SMOKE_SCREENSHOT || '').trim();
       if (screenshotPath) {
@@ -174,11 +169,8 @@ async function main() {
       assert(String(result?.href || '').includes('/build/renderer/index.html'), `unexpected page URL: ${JSON.stringify(result)}`);
       assert(Number(result?.bodyTextLength || 0) > 100, `renderer should not be blank: ${JSON.stringify(result)}`);
       assert(result?.viewVisible === true, `Agentic view should remain visible after completion: ${JSON.stringify(result)}`);
-      assert(result?.running?.disabled === true && result?.running?.label === '실행 중', `Agentic button should enter running state: ${JSON.stringify(result)}`);
-      assert(result?.running?.cancelEnabled === true, `Agentic cancel button should be available while running: ${JSON.stringify(result)}`);
-      assert(result?.completed?.enabled === true && result?.completed?.label === '실행', `Agentic button should return after completion: ${JSON.stringify(result)}`);
-      assert(result?.completed?.outputVisible === true, `Agentic completed output should remain visible: ${JSON.stringify(result)}`);
-      assert(result?.completed?.cancelUnavailable === true, `Agentic cancel action should be unavailable after completion: ${JSON.stringify(result)}`);
+      assert.deepEqual(result?.completed, { label: '실행', enabled: true, inComposer: true, headerStop: false, outputVisible: true },
+        'the composer should return to Run and leave the response visible after completion');
       assert(fakeUpstream.requests.some((body) => body?.body?.stream === true), 'Agentic smoke should reach the streaming upstream');
 
       for (const draft of ['', '다음 실행을 위한 초안']) {
@@ -215,11 +207,57 @@ async function main() {
         })()`), true, 'the button should unlock without consuming the draft');
       }
 
+      const requestCount = fakeUpstream.requests.length;
+      const draftAfterStop = '중지 후에도 보존할 초안';
+      await client.evaluate(`(() => {
+        const prompt = document.getElementById('agenticTaskPrompt');
+        prompt.value = '중지 동작을 확인할 작업';
+        prompt.dispatchEvent(new Event('input', { bubbles: true }));
+        document.getElementById('startAgenticRunBtn').click();
+        prompt.value = ${JSON.stringify(draftAfterStop)};
+        prompt.dispatchEvent(new Event('input', { bubbles: true }));
+        prompt.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        return true;
+      })()`);
+      const stopDeadline = Date.now() + 20000;
+      while (fakeUpstream.requests.length === requestCount && Date.now() < stopDeadline) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      assert.equal(fakeUpstream.requests.length, requestCount + 1, 'Enter during the run must not interrupt or resubmit it');
+      const stop = await client.evaluate(`(() => {
+        const button = document.getElementById('startAgenticRunBtn');
+        const rect = button.getBoundingClientRect();
+        const point = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+        return ${readRunAction}.label === '중지' && !button.disabled
+          && button.contains(document.elementFromPoint(point.x, point.y)) ? point : null;
+      })()`);
+      assert(stop, 'the enabled composer Stop must be hittable in its original position');
+      await client.send('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...stop });
+      await client.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...stop });
+      const cancelled: any = await client.evaluate(`(async () => {
+        const deadline = Date.now() + 10000;
+        while (Date.now() < deadline) {
+          const action = ${readRunAction};
+          const status = document.querySelector('[data-agentic-run-status-label]')?.textContent.trim();
+          if (action.label === '실행' && action.enabled && status === '취소') {
+            return { action, status, draft: document.getElementById('agenticTaskPrompt').value };
+          }
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        return null;
+      })()`);
+      assert(cancelled && cancelled.draft === draftAfterStop, 'Stop must cancel the actual run, restore Run and preserve the draft');
+      while (!fakeUpstream.requests[requestCount].closed && Date.now() < stopDeadline) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      assert(fakeUpstream.requests[requestCount].closed, 'Stop must close the active model request');
+      assert.equal(fakeUpstream.requests.length, requestCount + 1, 'stopping must not start another run');
+
       if (screenshotPath) {
         const screenshot = await client.send('Page.captureScreenshot', { format: 'png' });
         fs.writeFileSync(screenshotPath, Buffer.from(screenshot.data, 'base64'));
       }
-      console.log(JSON.stringify({ ok: true, pending, result, upstreamRequests: fakeUpstream.requests.length, screenshotPath }));
+      console.log(JSON.stringify({ ok: true, pending, result, cancelled, upstreamRequests: fakeUpstream.requests.length, screenshotPath }));
     } finally {
       client.close();
     }

@@ -165,32 +165,46 @@ async function checkIncomingApproval(h, base, workspace, run) {
   return approval;
 }
 
-async function verifyLayout(c, screen) {
-  const m = await read(c, `return {
+async function verifyLayout(c, screen, running = false) {
+  const m = await read(c, `const title = q('.agentic-run-title h2');
+  const action = q('#startAgenticRunBtn');
+  return {
     mode: q('[data-agentic-layout]')?.dataset.agenticLayout, width: innerWidth, height: innerHeight,
     pageWidth: document.documentElement.scrollWidth, pageHeight: document.documentElement.scrollHeight,
     history: rect(q('#agenticTaskInbox')), inspector: rect(q('#agenticWorkInspector')), dock: rect(q('[data-agentic-diff-dock]')),
     center: rect(q('.agentic-run-canvas')), stage: rect(q('.agentic-center-stage')), composer: rect(q('[data-agentic-composer]')),
-    send: rect(q('#startAgenticRunBtn')), overview: rect(q('[data-agentic-portrait-review]')),
-    phase: rect(q('[data-agentic-portrait-review] [data-agentic-phase-card]')),
-    files: rect(q('[data-agentic-portrait-review] [data-agentic-review-file]'))
+    send: rect(action), overview: rect(q('[data-agentic-portrait-review]')),
+    action: action?.textContent.trim(),
+    actionEnabled: Boolean(action && !action.disabled),
+    title: rect(title), titleSize: Number.parseFloat(getComputedStyle(title).fontSize),
+    runDate: Boolean(q('[data-agentic-run-header] time:not([data-agentic-elapsed])')),
+    phaseCard: Boolean(q('[data-agentic-phase-card]')),
+    reviewTabs: rect(q('.agentic-review-tabs')),
+    files: rect(q('[data-agentic-portrait-review] .agentic-portrait-files')),
+    verification: rect(q('[data-agentic-portrait-review] .agentic-verify-summary'))
   };`);
   const details = screen.name + ' ' + JSON.stringify(m);
   assert(m.mode === screen.mode && m.width === screen.width && m.height === screen.height, 'Incorrect responsive layout: ' + details);
   assert(m.pageWidth <= m.width + 1 && m.pageHeight <= m.height + 1 && m.stage && m.composer && m.send
     && m.composer.bottom <= m.height + 1 && m.send.right <= m.width + 1, 'Scrollable viewport or clipped composer: ' + details);
+  assert(m.title && m.titleSize >= 14 && m.titleSize <= 17 && m.title.height <= 24 && !m.runDate,
+    'Run title should fit in one compact line without dated metadata: ' + details);
+  assert(!m.phaseCard && m.actionEnabled && m.action === (running ? '중지' : '실행'),
+    'The composer must switch between Run and Stop, and the review must have no standalone progress card: ' + details);
   if (['desktop', 'wide', 'ultrawide'].includes(screen.mode)) {
     assert(m.history && m.inspector && !m.overview && m.history.right <= m.center.left + 1
       && m.center.right <= m.inspector.left + 1, 'History, conversation and inspector must be adjacent: ' + details);
+    assert(m.history.width >= 180 && m.history.width <= 232 && m.inspector.width >= 248 && m.inspector.width <= 305
+      && m.reviewTabs && m.reviewTabs.top - m.inspector.top < 90, 'Side panels must leave room for the conversation: ' + details);
     assert(screen.diff === 'dock' ? m.dock && m.inspector.right <= m.dock.left + 1 : !m.dock, 'Unexpected diff column: ' + details);
   } else {
     assert(!m.history && !m.inspector && !m.dock, 'Collapsed panes cover the single conversation column: ' + details);
     if (screen.mode === 'compact') assert(!m.overview, 'Mobile should open review in the bottom sheet: ' + details);
     else {
-      assert(m.overview && m.phase && m.files && m.stage.bottom <= m.overview.top + 1
+      assert(m.overview && m.files && m.verification && m.stage.bottom <= m.overview.top + 1
         && m.overview.bottom <= m.composer.top + 1, 'Portrait review must sit between conversation and composer: ' + details);
-      const separateColumns = m.phase.right <= m.files.left + 1;
-      assert(screen.mode === 'portrait-wide' ? separateColumns : m.phase.bottom <= m.files.top + 1,
+      const separateColumns = m.files.right <= m.verification.left + 1;
+      assert(screen.mode === 'portrait-wide' ? separateColumns : m.files.bottom <= m.verification.top + 1,
         'Wide portrait needs two review columns and FHD portrait needs a stacked summary: ' + details);
     }
   }
@@ -241,27 +255,30 @@ function liveRun(id, status) {
 async function verifyLiveProgress(c, base) {
   const run = liveRun('prototype-live', 'running');
   await seed(c, { ...base, activeRunId: run.runId, selectedRunId: run.runId, threadId: run.threadId, running: true, runs: [run] });
-  const card = '#agenticWorkInspector [data-agentic-phase-card]';
-  const phaseState = `const card = q(args.card); if (!rect(card)) return null;
-    return { count: q('.agentic-phase-count', card)?.innerText.replace(/\\s+/g, ''),
-      statuses: all('[data-agentic-phase-status]',card).map(e => e.dataset.agenticPhaseStatus),
-      names: all('[data-agentic-phase-status]',card).map(e => e.innerText), elapsed: q('time',card)?.innerText };`;
-  const before = await read(c, phaseState, { card });
+  await click(c, '#agenticWorkInspector [data-agentic-review-tab="activity"]');
+  const work = '#agenticWorkInspector [data-agentic-todo-inspector]';
+  const progressState = `const work = q(args.work); if (!rect(work)) return null;
+    return { count: q('[data-agentic-todo-summary]',work)?.innerText.replace(/\\s+/g, ''),
+      statuses: all('[data-agentic-todo-status]',work).map(e => e.dataset.agenticTodoStatus),
+      names: all('.agentic-todo-content',work).map(e => e.innerText), elapsed: q('[data-agentic-elapsed]')?.innerText };`;
+  const before = await read(c, progressState, { work });
   const seconds = elapsed => /^\d+:\d\d(?::\d\d)?$/.test(elapsed)
     ? elapsed.split(':').reduce((sum, part) => sum * 60 + Number(part), 0) : NaN;
   assert(before?.count?.match(/^0?2\/0?5완료$/) && before.statuses.join() === 'completed,completed,in_progress,pending,pending'
     && before.names.every((label, index) => label.includes(stages[index].content))
     && Math.abs(seconds(before.elapsed) - (Date.now() - Date.parse(run.startedAt)) / 1000) < 4, 'Five-step run progress: ' + JSON.stringify(before));
-  await until(c, `const time = q(args.card + ' time')?.innerText; return time && time !== args.before;`, { card, before: before.elapsed });
-  assert(seconds((await read(c, phaseState, { card })).elapsed) > seconds(before.elapsed), 'The live elapsed clock must advance');
+  await until(c, `const time = q('[data-agentic-elapsed]')?.innerText; return time && time !== args.before;`, { before: before.elapsed });
+  assert(seconds((await read(c, progressState, { work })).elapsed) > seconds(before.elapsed), 'The live elapsed clock must advance');
   const next = stages.map((stage, i) => i === 2 ? { ...stage, status: 'completed' } : i === 3 ? { ...stage, status: 'in_progress' } : stage);
   const streamPlan = todos => c.evaluate(`window.__agenticSmokeRender.streamEvent(${JSON.stringify({ agentic: { type: 'todo_snapshot', output: { todos } } })}); true;`);
   await streamPlan(next);
-  await until(c, `return q(args.card)?.getAttribute('aria-label')?.includes('3/5');`, { card });
-  const after = await read(c, phaseState, { card });
+  await until(c, `return q(args.work + ' [data-agentic-todo-summary]')?.textContent.includes('3/5');`, { work });
+  const after = await read(c, progressState, { work });
   assert(after.count.match(/^0?3\/0?5완료$/) && after.statuses.join() === 'completed,completed,completed,in_progress,pending', 'Updated plan: ' + JSON.stringify(after));
   await streamPlan([]);
-  await until(c, `const card = q(args.card); return rect(card) && !q('[data-agentic-phase-status]',card) && !q('.agentic-phase-count',card);`, { card });
+  await until(c, `const work = q(args.work); return rect(work) && !q('[data-agentic-todo-status]',work)
+    && q('[data-agentic-todo-summary]',work)?.textContent.trim() === '계획 없음';`, { work });
+  await click(c, '#agenticWorkInspector [data-agentic-review-tab="changes"]');
 }
 
 async function checkDrawer(c, trigger, panel, bottomSheet = false) {
@@ -338,7 +355,7 @@ async function checkGitKeyboard(c) {
 async function checkScreen(h, screen, index) {
   const c = h.client;
   await viewport(c, screen.width, screen.height);
-  await verifyLayout(c, screen);
+  await verifyLayout(c, screen, true);
   const surface = screen.mode.startsWith('portrait') ? portrait : review;
   if (screen.diff === 'center') await captureScreen(h, screen);
   if (screen.mode === 'compact') {
@@ -411,7 +428,7 @@ async function main() {
       text: q('[data-agentic-run-header]').innerText, changes: q('#agenticCenterTab-changes').innerText,
       response: q('#agenticMessages').innerText
     };`);
-    assert(header.text.includes(workspace.workspaceDisplayName) && header.text.includes('search-review') && header.text.includes(run.runId)
+    assert(header.text.includes(workspace.workspaceDisplayName) && header.text.includes('search-review') && !header.text.includes(run.runId)
       && /변경\s*3\b/.test(header.changes) && header.response.includes('검색 결과의 정렬 기준을 보존했습니다'),
       'Run header, unique changed file count and streamed answer must use the selected workspace/run: ' + JSON.stringify(header));
     await click(c, review + ' [data-agentic-center-view="verification"]');

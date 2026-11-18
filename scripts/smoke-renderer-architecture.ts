@@ -732,7 +732,7 @@ const phase6FactoryContracts = [
     factoryName: 'createAgenticRunWorkspaceView',
     members: [
       'agenticTodoProgress', 'agenticRunPresentation', 'agenticApprovalPresentation',
-      'renderAgenticRunHeader', 'renderAgenticProgressCard', 'renderAgenticCenterTabs', 'renderAgenticActivityView',
+      'renderAgenticRunHeader', 'renderAgenticCenterTabs', 'renderAgenticActivityView',
       'renderAgenticTodoInspector', 'agenticCommandLogRows', 'agenticVerificationRows',
       'renderAgenticActivityTree', 'renderAgenticCommandLog', 'renderAgenticVerificationView',
       'renderAgenticWorkDocument'

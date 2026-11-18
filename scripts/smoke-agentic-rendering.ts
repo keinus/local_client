@@ -2601,11 +2601,8 @@ function assertFocusedWorkspaceSnapshot(snapshot, width) {
   assert(snapshot?.initial?.taskInboxVisible === historyDocked, `history default differs from docking at ${width}px`);
   assert(snapshot?.openHistory?.taskInboxVisible === true, `history did not open at ${width}px`);
   const opened = snapshot.openHistory;
-  const unit = geometry.fontSize;
-  // Reference rail proportions allow up to half a text unit for the Electron shell.
-  const idealRail = width >= 3000 ? 16 * unit : Math.min(19 * unit, Math.max(14.5 * unit, width * .16));
-  const expectedWidth = historyDocked ? idealRail : Math.min(20 * opened.fontSize, geometry.shell.width * .91);
-  assert(Math.abs(opened.history.width - expectedWidth) <= (historyDocked ? unit / 2 + 1 : 1),
+  const expectedWidth = historyDocked ? Math.min(230, Math.max(180, width * .12)) : Math.min(280, geometry.shell.width * .88);
+  assert(Math.abs(opened.history.width - expectedWidth) <= 1,
     `history width mismatch at ${width}px: ${opened.history.width}, expected ${expectedWidth}`);
   assert(Math.abs(opened.history.left - geometry.shell.left) <= 1
     && Math.abs(opened.canvas.left - (historyDocked ? opened.history.right : geometry.shell.left)) <= 1,
@@ -2626,9 +2623,9 @@ function assertFocusedWorkspaceSnapshot(snapshot, width) {
   assert(snapshot?.logsPanelVisible === true && Number(snapshot?.logRowCount || 0) > 0, `command log view failed at ${width}px`);
   assert(snapshot?.changes?.todoPresent === true, `work plan disappeared in changes view at ${width}px`);
   if (width >= 1300 && landscape) {
-    const idealReview = width >= 3000 ? 19.5 * unit : Math.min(25 * unit, Math.max(18 * unit, width * .211));
+    const idealReview = Math.min(304, Math.max(248, width * .15));
     const rightEdge = geometry.diffDock?.width ? geometry.diffDock.left : geometry.shell.right;
-    assert(snapshot.initial.workInspectorVisible && Math.abs(geometry.inspector.width - idealReview) <= unit / 2 + 1
+    assert(snapshot.initial.workInspectorVisible && Math.abs(geometry.inspector.width - idealReview) <= 1
       && Math.abs(geometry.inspector.left - geometry.runCanvas.right) <= 1 && Math.abs(geometry.inspector.right - rightEdge) <= 1,
       `inspector does not fill its responsive column at ${width}px: ${JSON.stringify(geometry.inspector)}, expected width ${idealReview}`);
   } else {

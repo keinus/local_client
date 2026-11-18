@@ -109,7 +109,7 @@ function main() {
   const conversationRunsSource = rendererFunctionSource(rendererSources, 'agenticConversationRuns');
   const bindEventsSource = rendererFunctionSource(rendererSources, 'bindAgenticEvents');
   const answerPosition = agenticRenderSource.indexOf('renderAgenticAnswerViewer({ hasWorkspace })');
-  const composerPosition = agenticRenderSource.indexOf('renderAgenticComposer({ hasWorkspace');
+  const composerPosition = agenticRenderSource.indexOf('renderAgenticComposer(');
 
   assert(/id="view-agentic"/.test(read('renderer/index.html')), 'Agentic view host missing');
   assert(agenticCss.includes('#view-agentic {'), 'Agentic slate root scope missing');

@@ -121,7 +121,10 @@ async function main() {
     await click(c,'[data-agentic-run-id="audit-run-b"]');
     const preview = await snapshot();
     assert(preview.threadId === 'audit-thread-a' && preview.activeRunId === 'audit-run-a' && preview.selectedRunId === 'audit-run-b', 'Running preview changed execution target');
-    assert(await c.evaluate("!!document.querySelector('[data-agentic-return-active]') && document.getElementById('startAgenticRunBtn').disabled"), 'Preview context or send lock missing');
+    assert(await c.evaluate(`(() => {
+      const action = document.getElementById('startAgenticRunBtn');
+      return !!document.querySelector('[data-agentic-return-active]') && action?.textContent.trim() === '중지' && !action.disabled;
+    })()`), 'A historical preview must keep Stop available for the active run');
     assert(await c.evaluate("document.querySelector('[data-agentic-continue-run]').disabled"), 'Running history preview must lock continue');
     await h.capture('running-history-reference');
     await click(c,'[data-agentic-return-active]');
