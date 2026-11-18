@@ -11,9 +11,9 @@ const { createCodexRunService, shutdownCodexRuns } = process.argv[2]
 async function main() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-extensions-'));
   const workspaceRoot = path.join(root, 'workspace');
-  const skillRoot = path.join(root, 'selected-skill');
+  const skillRoot = path.join(root, 'agentic', 'skills', 'selected-skill');
   fs.mkdirSync(workspaceRoot);
-  fs.mkdirSync(skillRoot);
+  fs.mkdirSync(skillRoot, { recursive: true });
   const hostHome = path.join(root, 'host-home');
   const hostSkill = path.join(hostHome, '.agents', 'skills', 'host-only');
   fs.mkdirSync(hostSkill, { recursive: true });
@@ -61,14 +61,17 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     }
   });
   try {
-    const service = createCodexRunService({ readSkillContent: () => ({ name: 'selected-skill', path: path.join(skillRoot, 'SKILL.md') }) });
+    const service = createCodexRunService();
     const result = await service.execute({ dataRoot: root, threadId: 'extensions', runId: 'extensions',
       workspaceContext: { workspaceId: 'workspace', workspaceRoot, policy: { executeMode: 'allow', writeMode: 'allow' } },
       runtime: { model: 'oss-test', baseUrl: upstream.baseUrl }, messages: [{ role: 'user', content: 'Run the selected skill and ping tool.' }],
-      agenticCommand: { command: 'skill', skillNames: ['selected-skill'] },
+      agenticCommand: { command: 'skill', skillNames: ['selected-skill', 'systematic-debugging', 'tdd'] },
       agenticConfig: { mcp: { enabled: true, servers: [{ id: 'fixture', enabled: true, command: process.execPath, args: [serverPath],
         env: { ELECTRON_RUN_AS_NODE: '1', FIXTURE_TOKEN: 'fixture-secret' } }] } }, signal: AbortSignal.timeout(30000) });
-    assert(JSON.stringify(upstream.requests[0].body.input).includes('SKILL_REFERENCE_SENTINEL_984'), 'native Codex must load the explicitly selected skill');
+    const firstInput = JSON.stringify(upstream.requests[0].body.input);
+    assert(firstInput.includes('SKILL_REFERENCE_SENTINEL_984'), 'native Codex must load the explicitly selected user skill');
+    assert(firstInput.includes('NO FIXES WITHOUT ROOT CAUSE INVESTIGATION FIRST'), 'native Codex must load the selected Superpowers skill');
+    assert(firstInput.includes('TDD is the red → green loop.'), 'native Codex must load the selected Matt Pocock skill');
     assert(!JSON.stringify(upstream.requests[0].body).includes('HOST_SKILL_MUST_NOT_LEAK_629'), 'native Codex must not load skills from the host user profile');
     assert.equal(namespaceRejections, 1, 'retry in compatibility mode only once per run');
     assert(requestedTool, `native Codex must discover MCP tools: ${JSON.stringify(upstream.requests[0].body.tools.map(tool => tool.name || tool.type))}`);

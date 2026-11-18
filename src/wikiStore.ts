@@ -14,6 +14,7 @@ const {
   WIKI_SEARCH_SCHEMA_VERSION,
   searchIndexSupport,
   wikiSearchTableNames,
+  wikiSearchEmbeddingMatches,
   openWikiSearchDb,
   createWikiSearchGeneration,
   finalizeWikiSearchGeneration,
@@ -77,7 +78,7 @@ const DEFAULT_WIKI_CONFIG = Object.freeze({
   includeNeedsRefreshInRag: false,
   semanticScoreThreshold: 0.7,
   embeddingProvider: 'local_transformers',
-  embeddingModel: 'intfloat/multilingual-e5-small',
+  embeddingModel: 'dragonkue/multilingual-e5-small-ko-v2',
   embeddingDimensions: 384,
   embeddingDevice: 'auto',
   embeddingDtype: 'q8',
@@ -8001,10 +8002,12 @@ async function retrySearchIndexQueueUnlocked(dataRoot, input: any = {}, config =
     return rebuildWikiSearchIndexUnlocked(dataRoot, { ...input, reason: state.reason || 'search_index_not_ready' }, cfg);
   }
   const limit = Math.max(1, Math.floor(Number(input.limit || 100)));
+  const vectorsTable = wikiSearchEmbeddingMatches(manifest, cfg) ? manifest.vectors_table : '';
   const options = {
     generation: manifest.generation,
     chunksTable: manifest.chunks_table,
-    vectorsTable: manifest.vectors_table,
+    vectorsTable,
+    embedMissingVectors: Boolean(vectorsTable),
     edgesTable: manifest.edges_table,
     headsTable: manifest.heads_table,
     embeddingBatchSize: input.embeddingBatchSize || input.embedding_batch_size || 0,

@@ -4,7 +4,7 @@
 
 Agentic은 Codex가 만든 답변·계획·도구 실행을 표시합니다. `Codex 응답 완료`는 턴이 끝났다는 뜻입니다. 수행한 검사와 제한은 답변 및 실제 명령 출력에서 확인하세요. 이전 엔진의 별도 완료 심사와 자동 재작업은 제거했으며 과거 실행의 평가 기록은 계속 읽을 수 있습니다.
 
-- 문서 기준일: `2026-11-12`
+- 문서 기준일: `2026-11-18`
 - 관련 문서: [README](./README.md), [PRD](./prd.md)
 
 ## 1. 준비와 설치
@@ -63,12 +63,7 @@ npm run start
 
 왼쪽 메뉴에서 `Admin`을 선택합니다.
 
-Admin은 여러 section으로 나뉩니다.
-
-- `연결`: Base URL, token, 모델 목록
-- `RAG`: retrieval, context, semantic vector
-- `History`: 대화 저장소 검토
-- `고급`: API timeout, logging, reverse packing
+Admin의 `AI 연결`에서 Base URL·토큰·모델을 설정합니다. `검색·근거`에서 RAG와 벡터를 설정하고, `기록·로그`에서 대화 기록과 로그 정책을 확인합니다.
 
 `AI 연결`의 `고급 연결 옵션`에서 모델 목록과 chat 경로를 바꿀 수 있습니다. 일반 연결에서는 기본값을 유지하고 Base URL만 입력합니다. Responses 경로는 `에이전트 실행`의 모델 연결 설정에 있습니다.
 
@@ -91,25 +86,9 @@ Strata·vLLM·LM Studio는 보통 `/v1`, Open WebUI의 OpenAI 연결은 `/openai
 
 연결한 서버는 Responses API를 지원해야 합니다. Open WebUI의 `/openai/responses`는 뒤에 연결된 모델 서버로 전달하므로 그 서버의 Responses 지원도 필요합니다. `/api/chat/completions`로 경로만 바꾸어도 Codex 프로토콜이 변환되지는 않습니다. HTTP 405가 나면 토큰뿐 아니라 요청 경로와 서버의 Responses 지원 여부를 확인하세요.
 
-Chat, RAG 답변, Wiki 생성, 분석·압축은 공용 생성 큐를 거쳐 로컬 Codex에서 처리합니다. 일반 Chat에서 `Stream`을 끄면 완성된 답변을 반환합니다. Agentic은 별도의 Codex 스레드에서 동작합니다.
+Chat과 RAG 답변·압축·합성은 main 프로세스의 생성 큐를 거쳐 로컬 Codex에서 처리합니다. `Stream`을 끄면 완성된 답변을 받습니다. 모델 목록, 로컬 검색과 임베딩은 생성 큐와 독립적으로 동작합니다.
 
-Agentic은 모델의 토큰 윈도우와 별도로 upstream 요청 JSON 전체에 **1 MiB(1,048,576바이트)** 상한을 적용합니다. 메시지, 파일 쓰기 인자, reasoning, 도구 정의와 JSON 이스케이프를 포함한 UTF-8 크기를 검사합니다. 작업공간 런타임은 상한 초과 시 전송 전에 기존 이력을 컴팩션하고, 모델 용량을 모르는 경우에도 같은 바이트 검사를 수행합니다. 최신 사용자 지시와 시스템 지시는 보존하며, 원래 대화는 로컬 세션 DB에 남습니다. 압축 후 요청, provider/protocol fallback, LLM 요약 요청도 상한을 넘겨 전송하지 않습니다. nginx의 HTML 응답을 포함한 HTTP 413도 같은 용량 복구 경로로 처리합니다. 필수 입력 자체를 줄일 수 없으면 `upstream_input_too_large_after_history_reset`으로 종료합니다.
-
-`stream: true`는 응답을 나눠 받는 설정이며 요청 JSON 크기를 줄이지 않습니다. 아래 파일 쓰기 분할 옵션도 한 번에 생성할 파일 내용만 제한하므로 누적 이력의 요청 바이트 검사와 함께 적용됩니다.
-
-요청이 **768 KiB**를 넘으면 오래된 문맥 정리를 시작하고 **512 KiB 이하**를 목표로 줄입니다. 최신 사용자 지시·시스템 지시 때문에 목표까지 줄이지 못할 수 있으며, 최종 1 MiB 상한은 항상 적용됩니다. 원문은 로컬 DB에 보존하고 LLM에는 작업 요약, 최근 대화와 필요한 근거만 보냅니다. 압축해도 세션 ID는 유지되며 재시작 시 활성 문맥 체크포인트와 이후 메시지를 복원합니다. 완료된 큰 도구 호출은 결과·파일 경로·해시·원문 참조로 대체하고, 아직 읽지 않은 최신 결과와 승인 대기 호출은 보호합니다. 성공한 파일 쓰기는 최신 결과라도 실행 확인 정보를 남기면서 큰 인자를 외부화할 수 있습니다.
-
-`session_search`는 현재 대화에서 압축된 원문과 도구 인자까지 검색합니다. `session_read`는 검색된 `message_id`의 `content`, `tool_calls`, `reasoning`을 기본 4,000자/최대 8,000자씩 읽으며 `next_offset`과 이웃 메시지 ID를 제공합니다. offset은 JavaScript 문자열의 UTF-16 위치이고, `read_tool_result`의 행 번호와 다릅니다. 기본 검색 범위는 현재 작업공간이며 `all_profile`을 명시하면 프로필 전체를 조회합니다. 취소된 턴은 원문 보관만 하고 활성 문맥과 검색 결과에서 제외합니다.
-
-긴 LLM 응답이 실행 중이면 뒤의 LLM 작업은 의도적으로 기다립니다. 이 대기는 Node.js event loop를 동기적으로 막지 않으므로 renderer IPC, 로컬 파일·도구 실행, Wiki/MCP 검색 같은 비-LLM 작업은 계속 진행할 수 있습니다. 모델 catalog, embedding, Electron IPC, 앱 내부 채팅 호출은 이 FIFO에 포함되지 않습니다.
-
-### 큰 파일 응답에서 연결이 끊기는 환경
-
-관리자 **AI 연결**에서 **파일 쓰기 분할 사용**과 **호출당 파일 내용 최대 길이**를 지정합니다. 기본값은 켜짐 / 4,000자이며, 256~64,000자 사이에서 설정할 수 있습니다. 기존 설정 파일에 명시된 꺼짐 값은 유지합니다. 설정 키는 `upstream.fileWriteChunkingEnabled`, `upstream.fileWriteChunkMaxChars`입니다. 저장 후 시작하는 에이전트 실행부터 현재 upstream 연결의 모든 모델에 적용됩니다.
-
-분할 모드에서는 모델에게 응답마다 도구 호출 하나와 파일 조각 하나만 생성하도록 지시합니다. `write_file`은 `write_id`, 0부터 시작하는 `chunk_index`, 마지막 조각의 `final: true`로 파일을 완성합니다. 조각은 런타임 데이터 폴더에 임시 보관하며 마지막 조각까지 받기 전에는 대상 파일을 변경하지 않습니다. 같은 조각의 재전송은 중복 저장하지 않고, 기존 승인·경로 제한과 변경 충돌 검사를 유지합니다. 로컬 및 SSH 작업공간에 적용됩니다.
-
-파일 도구가 있는 모델 요청의 스트림이 끊기거나 크기 제한을 어기면 같은 요청의 조각 한도를 최대 두 번 절반으로 줄여 재시도합니다(기본 4,000 → 2,000 → 1,000자). 줄인 값은 해당 연결·세션에서 15분간 유지합니다. 인증 실패와 사용자 취소는 이 재시도를 하지 않습니다. 프롬프트와 도구 스키마로 생성량을 유도하는 기능이므로 프록시를 지나는 실제 응답 바이트 크기를 보장하지 않습니다. JSON·SSE·reasoning에 필요한 공간은 별도이며, 일반 최종 답변을 지정 길이에서 자르지 않습니다.
+Wiki의 `AI로 정리`는 별도 Codex 작업에서 Responses로 초안을 작성합니다. 가져오기 프로세스의 이미지 분석, 선택적 원문 대조와 구버전 검수에는 기본 `/chat/completions` 또는 설정한 `apiPaths.upstreamChatCompletionsPath`가 필요합니다. Agentic의 모델 한도와 대화 압축은 [Agentic 컨텍스트 정책](docs/agentic-context-policy.md)을 참고하세요.
 
 ### 2.3 Token 저장
 
@@ -135,7 +114,7 @@ Bearer token이 필요한 서버라면 token 영역에 값을 입력하고 저�
 - tool call 전략
 - JSON mode, temperature, reasoning 관련 추정값
 
-모델별 profile은 OpenAI-compatible API 차이를 줄이는 데 사용됩니다. 예를 들어 일부 모델은 `max_tokens`를 생략하거나, native tool call 대신 JSON fallback을 사용합니다.
+모델 프로필은 컨텍스트 한도와 생성 옵션의 표시·검증에 사용됩니다. Codex의 도구 호출은 연결한 Responses 서버의 지원 범위를 따릅니다.
 
 ## 3. 화면별 사용법
 
@@ -169,7 +148,7 @@ Workspace는 질문하고 답변을 받는 기본 작업 화면입니다.
 2. Wiki page와 허용된 읽기 전용 데이터 MCP를 동시에 검색합니다.
 3. context budget에 맞게 문서를 고릅니다.
 4. system message 뒤에 RAG context를 삽입합니다.
-5. upstream chat completions endpoint로 요청합니다.
+5. 앱이 대화와 근거를 로컬 Codex에 전달하고, Codex가 upstream Responses에 요청합니다.
 6. streaming이면 delta를 받아 화면에 표시합니다.
 7. 응답과 RAG trace를 history에 저장합니다.
 
@@ -389,6 +368,8 @@ Admin → **AI 연결 → 선택 모델 생성 설정**에서 선택한 모델�
 
 기본값에서는 해당 요청 필드를 생략합니다. **기본값으로 되돌리기** 후 저장하면 기존 고급 `defaultExtraBody`의 temperature와 추론 설정도 가려집니다. 요청별로 직접 지정한 값이 있으면 저장한 모델 설정보다 우선합니다. 내부 JSON 생성, Wiki 문서화, 대화 압축에는 작업별 제한이 우선합니다.
 
+일반 Chat의 Codex 경로는 허용된 리즈닝 에포트를 턴에 전달하고 온도·top-p·합산 출력 상한을 필요에 따라 Responses 요청에 적용합니다. 아래 숫자 추론 예산 필드와 공급자별 매핑 설명은 Chat Completions 호환 경로의 계약입니다. Agentic의 `컨텍스트 윈도우 (토큰)`는 실행할 모델의 입력과 출력이 공유하는 한도입니다.
+
 모델 카탈로그의 `supported_parameters`와 `reasoning_efforts`(또는 `thinking.values`)를 지원 정보로 사용합니다. 단순히 `reasoning_effort`라는 필드 이름만 있는 경우 지원 강도를 추측하지 않습니다. 카탈로그에서 지원 정보를 제공하지 않으면 공식 모델 문서에 근거가 있는 강도만 표시하며 숫자 추론 예산은 숨깁니다. OpenAI 공식 API의 일부 모델은 해당 API의 문서화된 강도를 사용합니다. 엔진 선택으로 숨겨진 옵션을 강제로 활성화하는 기능은 없습니다.
 
 카탈로그가 합산 예산 필드를 명시하거나 기존 `maxOutputTokensParam`이 설정되어 있으면 그 호환 정보를 우선합니다. 그렇지 않으면 기존 모델별 Chat Completions 호환 규칙을 사용합니다. 잘못된 정수·추론 중단과 활성화의 충돌·모델이 알린 최대 출력 한도 초과는 저장/요청 오류로 표시합니다. 앱의 추정 한도를 이유로 사용자 예산을 32K/64K로 줄이지 않습니다. 지원이 확인되지 않는 이전 저장값은 초기화할 수 있도록 표시하며, 해당 값을 사용하는 요청은 오류를 반환합니다. Open WebUI 등의 중간 서버가 기본값을 삽입하면 필드 생략 시 그 연결의 기본값이 적용될 수 있습니다.
@@ -439,26 +420,14 @@ Admin의 연결 section에서 다음 값을 설정합니다.
 | 설정 | 기본값 | 용도 |
 | --- | --- | --- |
 | `apiPaths.upstreamModelCatalogPath` | `/v1/models` | OpenAI 호환 upstream 모델 목록 |
-| `apiPaths.upstreamChatCompletionsPath` | `/v1/chat/completions` | OpenAI 호환 upstream chat endpoint 매핑 |
-| `apiPaths.upstreamResponsesPath` | `/v1/responses` | Codex 생성 요청 |
+| `apiPaths.upstreamChatCompletionsPath` | `/v1/chat/completions` | 가져오기 프로세스의 이미지 분석·원문 대조 등 호환 호출 |
+| `apiPaths.upstreamResponsesPath` | `/v1/responses` | Chat·RAG 답변, Wiki 초안 작성, Agentic의 Codex 생성 요청 |
 
 ### Upstream timeout
 
-`upstream.timeoutMs`는 upstream 응답 헤더 또는 다음 스트림 청크를 기다리는 idle timeout입니다. 기본값은 `900000`ms(15분)이며 스트림 데이터가 들어올 때마다 다시 시작합니다. Agentic 모델 요청의 시간 제한과 복구는 Codex가 관리합니다. 장시간 스트림은 앱이 이 두 한도를 직접 관리하므로 Undici의 기본 5분 body timeout이 먼저 연결을 끊지 않습니다.
+`upstream.timeoutMs`의 기본값은 `900000`ms(15분)입니다. Chat 생성은 Codex에서 받은 답변·추론 등 진행 이벤트에 따라 idle 제한을 갱신합니다. 사용자 취소는 대기 중인 생성 요청이나 실행 중인 턴에 전달됩니다. 진행 중인 턴의 중단이 확인되면 호환 연결을 다시 사용할 수 있습니다. Agentic의 전송 재시도와 모델 문맥 복구는 [Codex 실행 엔진](docs/agentic-codex-runtime.md)을 참고하세요.
 
-Wiki 생성·작성·검수(v3/v4)의 모델 호출은 별도 설정을 사용합니다. `wiki.compositionFirstResponseTimeoutMs`는 첫 모델 응답 대기 제한(기본 `180000`ms), `wiki.compositionIdleTimeoutMs`는 응답 시작 후 데이터 무수신 제한(기본 `60000`ms), `wiki.compositionOverallTimeoutMs`는 호출 전체 제한(기본 `600000`ms)입니다. HTTP 헤더·빈 역할 이벤트·SSE keepalive는 첫 모델 응답으로 세지 않으며, 본문·추론·도구 호출·완료 이벤트가 오면 스트리밍 단계로 전환합니다. JSON 호환 응답은 JSON 본문 수신부터 스트리밍 제한을 적용합니다. 전체 제한은 다른 제한보다 짧아도 그대로 적용하며 재시도나 수신으로 연장하지 않습니다. 세 값은 1~2147483647의 정수(ms)이며 설정을 저장하면 다음 호출부터 반영됩니다. 앱과 실제 모델 평가 스크립트는 같은 `buildKnowledgeRuntime` 함수와 기본값을 사용합니다. 검수 시간 초과 시 완료한 본문은 보존하고 미검수로 표시합니다.
-
-Codex가 모델 연결과 재시도를 관리합니다. 사용자가 취소하거나 응답 시간 제한에 도달하면 진행 중인 턴을 중단합니다.
-
-JSON 응답을 요청한 경우와 다문서 합성 중에도 upstream의 reasoning/content/tool-call 청크 수신은 idle timeout을 갱신합니다. 단일 답변 SSE에서 `finish_reason`을 받으면 뒤따르는 usage 또는 `[DONE]`을 최대 250ms 기다린 뒤 해당 모델 요청의 연결을 정리합니다. 종료 표시와 완전한 도구 인자를 받은 후의 `Invalid EOF state` 등 전송 종료는 완료로 처리하지만, 미완성 프레임·도구 인자, 수신한 서버 오류, 사용자 취소는 성공으로 바꾸지 않습니다. 250ms보다 늦게 도착하는 usage 정보는 수집되지 않을 수 있습니다. `n > 1`인 다중 답변 요청에는 이 조기 종료를 적용하지 않습니다.
-
-연결이 끝나면 이미 받은 SSE 버퍼를 먼저 해석합니다. 마지막 빈 줄이 빠졌더라도 완전한 JSON 이벤트 또는 `[DONE]`이면 조립에 반영합니다. 단일 답변에서 모든 도구 호출의 이름과 인자 JSON 객체가 완성됐으면, `finish_reason`과 `[DONE]`이 모두 없어도 연결 종료를 도구 호출 완료로 인정합니다. 일반 EOF와 `Invalid EOF state` 양쪽에 적용하며 결과의 `finishReasonInferred: true`로 서버의 종료 표시 없이 완료를 판정했음을 구분합니다. JSON이 잘렸거나 추가 도구 호출이 미완성인 경우, 수신한 서버 오류, 사용자 취소는 성공으로 바꾸지 않습니다. 도구 호출이 없는 일반 텍스트와 빈 응답은 종료 표시가 필요합니다. 오류 상세 정보의 `eofRecovery`에는 종료 형태, 버퍼 처리 전후 길이, 마지막 이벤트 반영 여부와 복구 불가 사유를 기록합니다.
-
-RAG 입력 한도 오류 후 문서 압축과 최종 재요청에서도 실제 수신 청크(reasoning, content, SSE heartbeat comment 포함)가 앱의 upstream idle timeout을 갱신합니다. 압축용 JSON 요청의 형식 호환 재시도와 이어쓰기에도 같은 규칙을 적용합니다. 사용자 취소나 앱의 upstream idle timeout은 진행 중인 압축 요청에도 전달되며, 연결을 정리한 뒤 나머지 문서 처리와 최종 재요청을 중단합니다. Thinking 생성 설정은 이 연결 관리와 별개입니다.
-
-Heartbeat와 토큰 전송은 idle timeout을 갱신합니다. upstream 서버가 전체 요청 시간에 적용하는 별도 제한은 서버 설정을 따릅니다.
-
-Timeout, 사용자 취소, 잘못된 SSE, 연결 오류가 발생하면 현재 요청 전용 연결을 파기한 뒤 FIFO lease를 해제합니다. Queue에서 아직 시작하지 않은 요청이 취소되면 upstream에 소켓이나 HTTP header를 만들지 않습니다.
+Wiki 작성과 원문 대조의 모델 요청은 `wiki.compositionFirstResponseTimeoutMs`(기본 `180000`ms), `wiki.compositionIdleTimeoutMs`(`60000`ms), `wiki.compositionOverallTimeoutMs`(`600000`ms)를 사용합니다. 세 값은 1~2147483647의 정수(ms)이며 저장 후 새 호출부터 반영됩니다. v5 작성은 첫 응답 본문 데이터를 기다린 뒤 후속 데이터에 따라 idle 제한을 갱신합니다. v5 작성 작업 전체에는 별도의 43분 제한도 있습니다. 원문 대조가 시간 초과로 끝나면 초안을 보관하고 대조 미완료로 표시합니다.
 
 기존 기본값인 `60000`ms 또는 `600000`ms가 저장된 설정은 로드 시 15분 기본값으로 마이그레이션합니다. 사용자가 직접 지정한 다른 timeout 값은 유지합니다.
 
@@ -519,11 +488,11 @@ Wiki 검색은 기본적으로 LanceDB hybrid backend를 사용합니다. SQLite
 
 1. Semantic search enabled
 2. embedding provider: `local_transformers`
-3. embedding model: `intfloat/multilingual-e5-small`
+3. embedding model: `dragonkue/multilingual-e5-small-ko-v2`
 4. embedding dimensions: `384`
 5. embedding device: `auto` (WebGPU fp32 시도 후 CPU q8, CPU fp32 순서로 fallback)
 6. embedding dtype: `q8`
-7. bundled model files under `resources/models/transformers/intfloat/multilingual-e5-small/`
+7. bundled model files under `resources/models/transformers/dragonkue/multilingual-e5-small-ko-v2/`
 8. search projection drain 또는 explicit full rebuild
 
 기본값:
@@ -534,7 +503,7 @@ Wiki 검색은 기본적으로 LanceDB hybrid backend를 사용합니다. SQLite
 | ANN search | `true` |
 | semantic score threshold | `0.7` |
 | embedding provider | `local_transformers` |
-| embedding model | `intfloat/multilingual-e5-small` |
+| embedding model | `dragonkue/multilingual-e5-small-ko-v2` |
 | embedding dimensions | `384` |
 | embedding device | `auto` |
 | embedding dtype | `q8` |
@@ -741,7 +710,7 @@ npm run benchmark:wiki-search-runtime -- --data-root="<data 경로>" --cases="<W
 
 설정 > 에이전트 실행에는 Codex 상태, Responses 경로, RAG 사용과 실행 승인이 있습니다. **항상 승인**이 기본이며 기본 로컬 작업공간의 파일 변경·명령·LAN·localhost 접근과 활성 MCP 도구 호출을 승인 요청 없이 진행합니다. 별도로 지정한 작업공간의 읽기·쓰기·실행 제한은 네이티브 파일·셸 도구에 유지됩니다. MCP 서버의 동작 범위는 서버 설정과 도구 allow/deny 목록으로 관리합니다. **사용자 승인**을 선택하면 로컬 파일 변경과 명령 실행에 대한 Codex 승인 요청을 확인합니다. 승인 방식과 대기시간은 기존 대화의 재개를 포함한 다음 실행부터 적용됩니다.
 
-`agentic.apiMode`는 `responses`로 고정되고 기존 Chat Completions 저장값은 자동 전환됩니다. `apiPaths.upstreamResponsesPath` 기본값은 `/v1/responses`입니다. 일반 Chat·Wiki 호출 방식은 유지됩니다.
+`agentic.apiMode`는 `responses`로 고정되고 기존 Chat Completions 저장값은 자동 전환됩니다. Agentic·Chat·Wiki 초안 작성의 Responses 경로는 `apiPaths.upstreamResponsesPath`에서 함께 설정합니다.
 
 기본 로컬 작업공간의 항상 승인 실행에는 Windows 샌드박스 설정이 필요하지 않습니다. 사용자 승인이나 명시적으로 제한한 작업공간에서 Windows 초기 설정 안내가 나오면 같은 화면에서 Windows 실행 환경 설정을 누릅니다. Windows 관리자 권한 확인 창이 표시될 수 있습니다. 상태 새로고침만으로 설정을 실행하지 않습니다.
 
@@ -765,7 +734,7 @@ Agentic은 Codex의 `update_plan` 도구를 기본으로 켭니다. 모델이 �
 
 실행 기록의 `불러온 호출 N개`는 현재 목록에 불러온 요청·응답 기록 수입니다. `다음 기록 있음`이 표시되면 더 불러올 수 있습니다. 앱 실행이 끝났지만 개별 도구의 종료 응답을 받지 못했다면 `결과 미수신`, 기록을 조회하지 못했다면 `상태 확인 필요`로 표시합니다. 이는 도구의 성공·실패 판정이 아니며, 탭을 다시 열거나 새로고침하면 저장된 최신 결과를 반영합니다.
 
-변경 탭은 현재 workspace의 Git 상태와 diff를 보여 줍니다. 과거 실행을 열어도 Git 영역은 현재 파일 상태입니다. 커밋·stage·push·worktree UI와 탐색기·VS Code 열기는 기존대로 사용합니다.
+변경 탭은 현재 workspace의 Git 상태와 diff를 보여 줍니다. `작업 검토`에서 변경 파일 이름을 누르면 해당 파일의 diff 미리보기가 열립니다. 과거 실행을 열어도 Git 영역은 현재 작업공간의 파일 상태를 표시합니다.
 
 입력 초안·첨부·선택 범위는 앱이 열린 동안 작업별로 유지됩니다. **이어가기** 버튼을 누르면 입력창에 글을 쓰지 않아도 현재 대화에 “계속”을 보냅니다. 작성 중인 초안과 첨부는 보관됩니다. 대화 찾기와 텍스트·이미지 첨부를 사용할 수 있습니다. Codex가 지원하는 이미지 형식과 모델의 이미지 입력 지원이 필요합니다. 생성된 로컬 이미지 파일은 기존 산출물 미리보기에서 확인합니다.
 
@@ -773,7 +742,9 @@ Agentic은 Codex의 `update_plan` 도구를 기본으로 켭니다. 모델이 �
 
 RAG가 켜져 있을 때 새 질문이나 검색 요청에 관련 Wiki/MCP 발췌를 보냅니다. 동일한 청크는 한 번만 붙이고 문서 본문과 전체 참고자료의 설정 한도를 지킵니다. “계속”, “다시”, “이어서”처럼 작업을 잇기만 하는 지시는 검색 없이 기존 Codex 스레드에 전달합니다.
 
-Admin의 MCP 설치·설정·테스트와 Skills 관리 화면은 유지됩니다. 활성 MCP 서버는 Codex에 연결하고 명시적으로 고른 `/skill`은 native skill 입력으로 넘깁니다. 다른 slash 명령은 원래 명령을 전달하며 이전 엔진 전용 workflow 프롬프트는 삽입하지 않습니다.
+Admin > Skills에서 기본 제공되는 Superpowers와 Matt Pocock 스킬을 관리할 수 있습니다. Superpowers Git 버전은 패키지 관리에서 별도로 설치하거나 업데이트할 수 있습니다. 활성 MCP 서버는 Codex에 연결하고 명시적으로 고른 `/skill`은 native skill 입력으로 넘깁니다. 다른 slash 명령은 원래 명령을 전달하며 이전 엔진 전용 workflow 프롬프트는 삽입하지 않습니다.
+
+Playwright MCP는 앱에 포함되며 새 설치와 업데이트의 **Admin > MCP**에 자동 등록됩니다. 전체 MCP와 Playwright 항목을 켜면 Agentic에서 설치된 Google Chrome을 헤드리스 모드와 격리 프로필로 실행합니다. 이미 `playwright` ID를 쓰고 있으면 기존 설정이 우선합니다. 앱은 `agentic.mcp.bundledPlaywrightRegistered`에 등록 여부를 기록해 삭제한 항목이 다시 나타나는 것을 방지합니다.
 
 ### SSH와 저장
 
@@ -805,7 +776,9 @@ Portable 실행:
 | Wiki DB | `data/llm_wiki.sqlite` |
 | 채팅 history | `data/llm_wiki.sqlite` |
 | Agentic session DB | `data/agentic/state.sqlite` |
-| Agentic approvals/processes | `data/agentic/approvals.json`, `data/agentic/processes/` |
+| Codex 실행 세션·앱 대화 매핑 | `data/agentic/codex/`, `data/agentic/codex/app-threads/` |
+| Wiki 작성용 Codex 상태 | `data/agentic/wiki-author-codex/` |
+| Chat 생성용 Codex 작업 영역 | `data/codex/generation/` |
 | Agentic skill packs | `data/agentic/skill-packs/` |
 | 관리형 MCP packages | `data/mcp/packages/` |
 | Chat/Agentic 이미지 첨부 | `data/attachments/chat/` |
@@ -851,6 +824,8 @@ npm run dist:linux
 ```
 
 패키징은 `electron-builder`를 사용합니다. `resources/`는 `extraResources`로 포함되며, native `.node`, `better-sqlite3`, `onnxruntime-node`, `@lancedb`, `@vscode/ripgrep-*` 실행 파일은 `asarUnpack`에 포함됩니다. Agentic 파일 검색과 터미널 명령은 배포물 안의 `rg` 실행 파일을 우선 사용합니다.
+
+배포 빌드는 제품 마크다운 문서를 원래 경로대로 `app.asar/build/resources/private-archive-docs.zip`에 묶습니다.
 
 ## 8. 검증 명령
 
@@ -993,7 +968,7 @@ npm run rebuild:native
 
 - 일반 Chat RAG: 모델별 `컨텍스트 윈도우 (토큰)`, 출력 예산과 참고 자료 수(Top K)를 확인합니다. 고정 문자 설정과 `rag.upstreamMaxBytes`는 이 경로를 줄이지 않습니다. 현재 질문 자체가 너무 크면 직접 나누어 입력합니다.
 - 비-RAG 채팅·공용 LLM 작업: 기존 byte fitting과 `rag.upstreamMaxBytes`를 확인합니다. 신규 Wiki 생성·원문 대조는 이 바이트 제한 대신 모델 컨텍스트와 출력 예산을 확인합니다.
-- Agentic: 1 MiB 전송 상한과 세션 압축 진단을 확인합니다. 필수 입력까지 초과하면 지시를 나눕니다.
+- Agentic: 모델 컨텍스트 한도와 Responses 서버 또는 프록시의 요청 크기 제한을 확인합니다. 모델의 컨텍스트 초과에는 Codex 세션 압축이 적용됩니다. 현재 지시·첨부만으로 제한을 넘으면 입력을 나눕니다.
 
 ### 검색 결과가 적습니다
 

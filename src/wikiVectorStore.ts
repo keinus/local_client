@@ -5,8 +5,7 @@ const { performance } = require('node:perf_hooks');
 const { resolveTransformersModelRoot } = require('./paths');
 
 const DEFAULT_EMBEDDING_TIMEOUT_MS = 60000;
-const DEFAULT_LOCAL_EMBEDDING_MODEL = 'intfloat/multilingual-e5-small';
-const DEFAULT_LOCAL_EMBEDDING_RUNTIME_MODEL = 'intfloat/multilingual-e5-small';
+const DEFAULT_LOCAL_EMBEDDING_MODEL = 'dragonkue/multilingual-e5-small-ko-v2';
 const DEFAULT_LOCAL_EMBEDDING_DIMENSIONS = 384;
 const DEFAULT_LOCAL_EMBEDDING_DEVICE = 'auto';
 const DEFAULT_LOCAL_EMBEDDING_DTYPE = 'q8';
@@ -52,9 +51,7 @@ function isDefaultE5Model(model) {
 }
 
 function localTransformersRuntimeModel(model) {
-  const clean = String(model || '').trim();
-  if (!clean || clean === DEFAULT_LOCAL_EMBEDDING_MODEL) return DEFAULT_LOCAL_EMBEDDING_RUNTIME_MODEL;
-  return clean;
+  return String(model || '').trim() || DEFAULT_LOCAL_EMBEDDING_MODEL;
 }
 
 function localTransformersModelRoot() {
@@ -1130,6 +1127,7 @@ async function closeLocalEmbeddingRuntimes() {
 }
 
 module.exports = {
+  normalizeWikiEmbeddingConfig,
   getWikiVectorSupportStatus,
   isWikiEmbeddingEnabled,
   buildWikiVectorChunks,

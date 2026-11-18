@@ -251,7 +251,7 @@ function checkConfigFormConstruction() {
       includeNeedsRefreshInRag: true,
       semanticScoreThreshold: 0.65,
       embeddingProvider: 'local_transformers',
-      embeddingModel: 'intfloat/multilingual-e5-small',
+      embeddingModel: 'dragonkue/multilingual-e5-small-ko-v2',
       embeddingDimensions: 384,
       embeddingDevice: 'auto',
       embeddingDtype: 'q8',
@@ -494,7 +494,7 @@ function checkAgenticAdminConstruction() {
   assertExactKeys(agenticModule, ['createAgenticAdminView'], 'Agentic Admin module exports changed');
   const state = {
     adminSkills: [
-      { origin: 'builtin', name: 'builtin-skill', title: 'Built in', description: 'core', enabled: true },
+      { origin: 'builtin', name: 'using-superpowers', title: 'Built in', description: 'core', enabled: true, relativeDir: 'superpowers/using-superpowers' },
       { origin: 'user', name: 'user-skill', title: 'User skill', description: 'custom', enabled: true }
     ],
     adminSkillQuery: '',
@@ -578,6 +578,11 @@ function checkAgenticAdminConstruction() {
     'adminSkillByKey', 'adminSkillKey', 'adminSkillsHtml',
     'defaultSkillTemplate', 'filteredAdminSkills', 'renderAdminSkills'
   ], 'Admin Skills page API changed');
+  const bundledSkillsHtml = skillsPage.adminSkillsHtml();
+  assert(bundledSkillsHtml.includes('기본 제공 · Skill 1개') && bundledSkillsHtml.includes('Git 버전 설치'), 'bundled Superpowers should be shown before any Git install');
+  state.adminSkillPacks.push({ id: 'superpowers', installed: true, skillCount: 2, version: '7.0.2' });
+  const installedSkillsHtml = skillsPage.adminSkillsHtml();
+  assert(installedSkillsHtml.includes('Git 설치 · Skill 2개 · v7.0.2') && installedSkillsHtml.includes('Git 버전 업데이트'), 'installed Superpowers should keep its Git update action');
   assertExactKeys(mcpPage, [
     'adminAgenticMcpJson', 'adminAgenticMcpSecretWarning',
     'adminMcpInstalledRows', 'adminMcpManagementHtml', 'adminMcpRowById',
@@ -728,7 +733,7 @@ function checkAdminJobsViewConstruction() {
         ok: true,
         embeddingEnabled: true,
         embeddingProvider: 'local_transformers',
-        embeddingModel: 'intfloat/multilingual-e5-small',
+        embeddingModel: 'dragonkue/multilingual-e5-small-ko-v2',
         embeddingDimensions: 384,
         embeddingDevice: 'auto',
         embeddingDtype: 'q8'
@@ -757,7 +762,7 @@ function checkAdminJobsViewConstruction() {
         semanticSearchEnabled: true,
         semanticScoreThreshold: 0.7,
         embeddingProvider: 'local_transformers',
-        embeddingModel: 'intfloat/multilingual-e5-small',
+        embeddingModel: 'dragonkue/multilingual-e5-small-ko-v2',
         embeddingDimensions: 384,
         embeddingDevice: 'auto',
         embeddingDtype: 'q8'

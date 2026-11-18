@@ -12,14 +12,79 @@ const {
   deleteWikiDoc,
   rebuildWikiSearchIndex,
   retrySearchIndexQueue,
+  stopBackgroundSearchProjectionDrains,
   searchWikiDocs,
   wikiStats
 } = require('../src/wikiStore');
-const { getWikiSearchDiagnostics, closeWikiSearchDbs } = require('../src/wikiSearchStore');
+const { getWikiSearchDiagnostics, readActiveWikiSearchManifest, wikiSearchTableNames, closeWikiSearchDbs } = require('../src/wikiSearchStore');
+const { setLocalEmbeddingRunner, clearLocalEmbeddingRunner } = require('../src/wikiVectorStore');
 const { closeAllAppDbs } = require('../src/sqliteDb');
+const { startSmokeEmbeddingServer } = require('./wiki-smoke-utils');
 
 function assert(condition, message) {
   if (!condition) throw new Error(`SMOKE FAIL: Wiki search projection: ${message}`);
+}
+
+async function verifyEmbeddingModelSwitch() {
+  const tempRoot = fs.realpathSync(os.tmpdir());
+  const dataRoot = fs.mkdtempSync(path.join(tempRoot, 'wiki-embedding-migration-'));
+  const previousModel = 'intfloat/multilingual-e5-small';
+  const legacyServer = await startSmokeEmbeddingServer({ model: previousModel, dimensions: 384 });
+  const legacy = {
+    wiki: {
+      ...legacyServer.config.wiki,
+      databaseFile: 'wiki.sqlite', searchSyncMode: 'manual',
+      embeddingDevice: 'cpu', embeddingDtype: 'q8', searchLexicalFirst: false
+    }
+  };
+  const current = { wiki: { ...legacy.wiki, embeddingProvider: 'local_transformers', searchSyncMode: 'after_commit', searchLexicalFirst: true,
+    embeddingModel: 'dragonkue/multilingual-e5-small-ko-v2', embeddingBaseUrl: '' } };
+  let embeddings = 0;
+  const vector = Array.from({ length: 384 }, (_value, index) => Number(index === 0));
+  setLocalEmbeddingRunner(async (texts) => {
+    embeddings += texts.length;
+    return texts.map(() => vector);
+  });
+  try {
+    createWikiDoc(dataRoot, { layer: 'schema', path: 'schema.md', title: 'Schema', body_markdown: '# Schema' }, legacy);
+    const doc = createWikiDoc(dataRoot, {
+      path: 'wiki/migration.md', title: 'Migration marker', body_markdown: '# Migration marker\n\nThe vector migration marker belongs to this page.'
+    }, legacy);
+    const oldIndex = await rebuildWikiSearchIndex(dataRoot, {}, legacy);
+    assert(oldIndex.ok && oldIndex.vectors > 0 && oldIndex.remaining === 0, 'legacy fixture should contain synced vectors');
+
+    const initialized = initWiki(dataRoot, current);
+    assert(initialized.searchPending === 0 && !wikiStats(dataRoot, current).searchState.requiresFullRebuild,
+      'starting the app with a new embedding model must leave the existing generation in place');
+    const query = { query: 'migration marker', debug: true };
+    const during = await searchWikiDocs(dataRoot, query, current);
+    assert(during.hits.some(row => row.id === doc.id), 'lexical search should find documents in an earlier generation');
+    assert(during.debug.candidateCounts.ann === 0 && embeddings === 0, 'search must skip incompatible vectors');
+
+    const manual = { wiki: { ...current.wiki, searchSyncMode: 'manual' } };
+    const updated = await updateWikiDoc(dataRoot, doc.id, { summary: 'Updated search marker' }, manual);
+    const drained = await retrySearchIndexQueue(dataRoot, {}, manual);
+    assert(drained.ok && drained.remaining === 0 && drained.generation === oldIndex.generation,
+      'incremental keyword updates should finish in the existing generation');
+    const active = await readActiveWikiSearchManifest(dataRoot, current, { fresh: true });
+    assert(active.vectors_table === oldIndex.manifest.vectors_table && embeddings === 0,
+      'incremental sync must avoid embedding into the previous model table');
+    const latest = await searchWikiDocs(dataRoot, { query: 'updated search marker', debug: true }, manual);
+    assert(latest.hits.some(row => row.id === doc.id && row.revision === updated.revision), 'updated content should remain searchable');
+
+    const stale = { wiki: { ...current.wiki, embeddingModel: previousModel, embeddingDimensions: 999 } };
+    assert(wikiSearchTableNames(2, stale).vectors === wikiSearchTableNames(2, current).vectors,
+      'an old model setting should use the effective model identity and dimensions');
+  } finally {
+    await stopBackgroundSearchProjectionDrains(dataRoot, current);
+    clearLocalEmbeddingRunner();
+    await legacyServer.close();
+    await closeWikiSearchDbs(dataRoot).catch(() => {});
+    closeAllAppDbs();
+    const relative = path.relative(tempRoot, fs.realpathSync(dataRoot));
+    assert(/^wiki-embedding-migration-[^/\\]+$/.test(relative), 'migration fixture cleanup path');
+    try { fs.rmSync(dataRoot, { recursive: true, force: true }); } catch { /* native handles may still be closing */ }
+  }
 }
 
 async function main() {
@@ -105,6 +170,7 @@ async function main() {
     assert(!deletedRows.some((row) => row.id === first.id), 'deleted head remained visible');
     const diagnostics = await getWikiSearchDiagnostics(dataRoot, config);
     assert(diagnostics.ready, `diagnostics not ready: ${diagnostics.reason}`);
+    await verifyEmbeddingModelSwitch();
     console.log(JSON.stringify({ ok: true, generation: diagnostics.generation, tables: diagnostics.tables }));
   } finally {
     await closeWikiSearchDbs(dataRoot).catch(() => {});

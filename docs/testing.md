@@ -18,27 +18,36 @@ npm.cmd run smoke:all
 | --- | --- |
 | 문서·기본값 | `npm run docs:sync`, `npm run smoke:docs` |
 | 설정·모델 생성 옵션 | `npm run smoke:config`, `npm run smoke:model-generation-settings` |
+| Base URL·경로 호환 | `npm run smoke:upstream-adapters`, `npm run smoke:agentic-codex-config` |
 | Electron/IPC | `npm run smoke:electron-security`, `npm run smoke:ipc-contract`, `npm run smoke:main-lifecycle` |
 | Renderer 모듈 | `npm run smoke:renderer-architecture`, `npm run smoke:renderer-module-runtime` |
 | Chat | `npm run smoke:chat-request-policy`, `npm run smoke:chat-stream-errors`, `npm run smoke:chat-usability-ui` |
+| 대화 레이아웃·작업 검토 | `npm run smoke:conversation-grid`, `npm run smoke:agentic-rendering`, `npm run smoke:agentic-git-diff` |
 | 검색·공통 RAG | `npm run smoke:search-benchmark`, `npm run smoke:search-deadline`, `npm run smoke:rag-context-window`, `npm run smoke:rag-vector-first`, `npm run smoke:rag-graph` |
 | MCP·임베딩 | `npm run smoke:mcp-rag`, `npm run smoke:mcp-process-manager`, `npm run smoke:wiki-rag-worker`, `npm run smoke:embedding-host-rpc` |
-| Knowledge | `npm run smoke:wiki-workspace`, `npm run smoke:knowledge-composition-v3`, `npm run smoke:knowledge-product-flow`, `npm run smoke:wiki-kb-zip` |
+| Wiki v5 작성 도구·체크포인트 | `npm run smoke:knowledge-wiki-agent` |
+| Wiki v5 편집·원문 대조·재개·저장·복원 | `npm run smoke:knowledge-wiki-agent-integration`, `npm run smoke:knowledge-wiki-agent-lifecycle`, `npm run smoke:knowledge-import-generation-ui` |
+| Knowledge 편집·백업·구형 검수 호환 | `npm run smoke:wiki-workspace`, `npm run smoke:wiki-kb-zip`, `npm run smoke:knowledge-composition-v3`, `npm run smoke:knowledge-review-verification` |
 
 스모크는 실패 시 `SMOKE FAIL:`과 비정상 종료 코드를 남깁니다. 임시 DB·모의 upstream·모의 MCP를 사용하는 검사의 성공은 실제 사용자 DB·실제 LLM·SSH 서버나 배포 설치본의 성공을 대신하지 않습니다.
 
-## Codex 전환 검사
+## Codex 실행 검사
 
 | 영역 | 명령 |
 | --- | --- |
 | Codex 프로토콜·설정·실행 수명 | `npm run smoke:agentic-codex-client`, `npm run smoke:agentic-codex-config`, `npm run smoke:agentic-codex-runtime` |
+| 연결 재사용·취소·장애 후 폐기 | `npm run smoke:codex-connections` |
+| 모델 컨텍스트 한도와 압축 복구 | `npm run smoke:agentic-codex-context` |
 | 로컬 OS·셸 문맥, 재개와 잘못된 도구 이력 처리 | `npm run smoke:agentic-codex-live` |
+| 로컬 실행 승인과 loopback·LAN 접근 | `npm run smoke:agentic-codex-network` |
 | SSH OS·셸 문맥, 원격 파일과 명령 승인 | `npm run smoke:agentic-codex-ssh` |
 | 스킬·MCP·공급자 스키마 호환 | `npm run smoke:agentic-codex-extensions` |
+| native Goal 시작·진행·중지와 상태 표시 | `npm run smoke:agentic-codex-goals`, `npm run smoke:agentic-goal-ui` |
+| 로컬 Agentic의 Markdown·KB ZIP 등록과 승인 | `npm run smoke:agentic-kb-registration` |
 | Windows 초기 환경 | `npm run smoke:agentic-codex-windows` |
-| Chat과 Wiki 공용 생성 경로 | `npm run smoke:codex-generation` |
+| Chat 스트리밍·RAG·공용 구조화 출력·Responses URL | `npm run smoke:codex-generation` |
 
-`npm run smoke:agentic-ipc-local`과 `npm run smoke:agentic-long-input`은 실제 Codex를 통과하는 IPC·후속 대화·취소·긴 입력·첨부를 확인합니다. `npm run smoke:agentic-completion-ui`는 실제 Electron 화면의 실행 버튼·답변 표시를 검사합니다. 이전 엔진 전용 완료심사·문서 검토·Qwen fallback 검사는 제거했습니다.
+`npm run smoke:agentic-ipc-local`과 `npm run smoke:agentic-long-input`은 실제 Codex를 통과하는 IPC·후속 대화·취소·긴 입력·첨부를 확인합니다. `npm run smoke:agentic-completion-ui`는 실제 Electron 화면의 실행 버튼·답변 표시를 검사합니다. `SMOKE_AGENTIC_LAN_URL`을 지정하면 네트워크 스모크가 해당 LAN URL의 응답도 확인합니다.
 
 ## 외부 환경과 실측
 

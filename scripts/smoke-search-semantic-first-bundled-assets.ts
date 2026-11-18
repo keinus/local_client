@@ -4,13 +4,16 @@ const path = require('node:path');
 const { assert } = require('./wiki-smoke-utils');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
-const e5Dir = path.join(repoRoot, 'resources', 'models', 'transformers', 'intfloat', 'multilingual-e5-small');
+const e5Dir = path.join(repoRoot, 'resources', 'models', 'transformers', 'dragonkue', 'multilingual-e5-small-ko-v2');
 const gteDir = path.join(repoRoot, 'resources', 'models', 'transformers', 'onnx-community', 'gte-multilingual-reranker-base');
 const mainText = fs.readFileSync(path.join(repoRoot, 'main.ts'), 'utf8');
 const providerText = fs.readFileSync(path.join(repoRoot, 'src', 'chatService.ts'), 'utf8');
 const afterPackText = fs.readFileSync(path.join(repoRoot, 'scripts', 'electron-after-pack.ts'), 'utf8');
 
-assert(fs.existsSync(path.join(e5Dir, 'onnx', 'model_quantized.onnx')), 'bundled E5 q8 model missing');
+for (const file of ['model.onnx', 'model_quantized.onnx']) {
+  const weightsPath = path.join(e5Dir, 'onnx', file);
+  assert(fs.existsSync(weightsPath) && fs.statSync(weightsPath).size > 1024, `bundled Korean E5 weights missing: ${file}`);
+}
 assert(!fs.existsSync(path.join(repoRoot, 'src', 'wikiReranker.ts')), 'reranker runtime remains');
 assert(!fs.existsSync(gteDir), 'bundled GTE model remains');
 assert(!mainText.includes('scheduleWikiRerankerPrewarm'), 'GTE prewarm remains');

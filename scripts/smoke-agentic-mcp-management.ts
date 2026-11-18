@@ -174,7 +174,7 @@ async function smokeMcpRemoval(root, zipPath) {
       ipcMainDelegate: { handle: (channel, handler) => handlers.set(channel, handler) },
       configureMcpHost: async (agenticConfig) => {
         configurationCalls += 1;
-        assertStrict.equal(agenticConfig.mcp.servers.length, 0, 'shutdown config must exclude the removed MCP');
+        assertStrict.ok(!agenticConfig.mcp.servers.some((server) => server.id === 'mock_mcp'), 'shutdown config must exclude the removed MCP');
         if (stopError) throw new Error(stopError);
         await shutdownGate;
         return host.configure(agenticConfig);
@@ -202,7 +202,8 @@ async function smokeMcpRemoval(root, zipPath) {
     assertStrict.equal(failedRemoval.ok, false, 'shutdown failure must not be reported as successful removal');
     assertStrict.match(failedRemoval.error, /mcp_shutdown_test_failed/);
     assertStrict.equal(fs.existsSync(path.join(failed.installation.dir, 'server.js')), true, 'shutdown failure must leave package files intact');
-    assertStrict.equal(failedRemoval.configSnapshot.applied.agentic.mcp.servers.length, 0, 'partial removal should return the saved config to the UI');
+    assertStrict.ok(!failedRemoval.configSnapshot.applied.agentic.mcp.servers.some((server) => server.id === 'mock_mcp'),
+      'partial removal should return the saved config to the UI');
 
     runtimeState.appliedConfig = upsertMcpServerConfig(defaultConfig(), {
       id: 'mock_mcp', enabled: true, type: 'stdio', command: nodeCommand(), args: [], cwd: root
@@ -598,7 +599,7 @@ async function main() {
     assertStrict.equal(result.ok, true, result.error);
     assertStrict.equal(result.test.ok, true, 'IPC must run discovery after extraction');
     assertStrict.deepEqual(result.configSnapshot.applied.agentic.mcp.servers.map((server) => server.id).sort(),
-      ['concurrent_server', 'mock_mcp'], 'async installation must preserve concurrent settings changes');
+      ['concurrent_server', 'mock_mcp', 'playwright'], 'async installation must preserve concurrent settings changes');
   } finally {
     releaseStat();
     fs.promises.stat = originalStat;

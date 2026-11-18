@@ -103,10 +103,16 @@ function createAdminSkillsPage({ state }) {
   function adminSkillPackSummaryHtml() {
     const pack = (Array.isArray(state.adminSkillPacks) ? state.adminSkillPacks : []).find(row => row.id === 'superpowers');
     const installed = pack?.installed === true;
+    const bundled = (Array.isArray(state.adminSkills) ? state.adminSkills : [])
+      .filter(skill => skill.origin === 'builtin' && skill.relativeDir?.startsWith('superpowers/')).length;
+    const bundledStatus = bundled ? `기본 제공 · Skill ${formatNumber(bundled)}개` : '설치되지 않음';
+    const status = installed
+      ? `Git 설치 · Skill ${formatNumber(pack.skillCount || 0)}개${pack.version ? ` · v${esc(pack.version)}` : ''}${pack.commit ? ` · ${esc(pack.commit)}` : ''}`
+      : bundledStatus;
     return `
       <div class="admin-skill-pack-strip">
-        <div><strong>Superpowers</strong><span>${installed ? `Skill ${formatNumber(pack.skillCount || 0)}개${pack.version ? ` · v${esc(pack.version)}` : ''}${pack.commit ? ` · ${esc(pack.commit)}` : ''}` : '설치되지 않음'}</span></div>
-        <button type="button" class="secondary" data-admin-skill-action="install-superpowers" ${state.adminSkillPackBusy ? 'disabled' : ''}>${state.adminSkillPackBusy ? '설치 중…' : installed ? 'Superpowers 업데이트' : 'Superpowers 설치'}</button>
+        <div><strong>Superpowers</strong><span>${status}</span></div>
+        <button type="button" class="secondary" data-admin-skill-action="install-superpowers" ${state.adminSkillPackBusy ? 'disabled' : ''}>${state.adminSkillPackBusy ? '설치 중…' : installed ? 'Git 버전 업데이트' : 'Git 버전 설치'}</button>
       </div>
     `;
   }

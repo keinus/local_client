@@ -423,6 +423,38 @@ function copySkillDir(sourceDir, targetDir) {
   }
 }
 
+function resolveCodexSkillPath(skill, codexHome) {
+  if (skill.origin !== 'builtin' || !process.versions.electron) return skill.path;
+  const archivePath = /^(.*?[\\/]app\.asar)[\\/]/i.exec(skill.root)?.[1];
+  if (!archivePath) return skill.path;
+  const archive = require('original-fs').statSync(archivePath);
+  if (!archive.isFile()) return skill.path;
+
+  // Native Codex needs real files. Keep the bundle layout for relative references.
+  const snapshot = crypto.createHash('sha256')
+    .update(JSON.stringify([skill.root, archive.size, archive.mtimeMs, archive.ino]))
+    .digest('hex').slice(0, 20);
+  const cacheRoot = path.join(codexHome, 'bundled-skills');
+  const targetRoot = path.join(cacheRoot, snapshot);
+  const targetPath = path.join(targetRoot, path.relative(skill.root, skill.path));
+  if (fs.existsSync(targetPath)) return targetPath;
+
+  fs.mkdirSync(cacheRoot, { recursive: true });
+  const staging = fs.mkdtempSync(path.join(cacheRoot, '.staging-'));
+  try {
+    copySkillDir(skill.root, staging);
+    try {
+      fs.renameSync(staging, targetRoot);
+    } catch (error) {
+      // Another app instance may have published the same snapshot.
+      if (!fs.existsSync(targetPath)) throw error;
+    }
+  } finally {
+    fs.rmSync(staging, { recursive: true, force: true });
+  }
+  return targetPath;
+}
+
 function importSkillFolder(dataRoot, input: any = {}) {
   const sourceDir = path.resolve(String(input.sourceDir || input.path || '').trim());
   if (!sourceDir || !fs.existsSync(sourceDir) || !fs.statSync(sourceDir).isDirectory()) {
@@ -582,6 +614,7 @@ module.exports = {
   listAllSkillRecords,
   listManageableSkills,
   readSkillContent,
+  resolveCodexSkillPath,
   resolveSkillFile,
   validateSkillContent,
   saveUserSkill,

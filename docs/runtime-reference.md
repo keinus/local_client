@@ -3,7 +3,7 @@
 > 이 파일은 `npm run docs:sync`로 생성합니다. 설명 문서는 수정하되 이 표는 직접 편집하지 않습니다.
 
 - 패키지: `personal-archive-desktop`
-- 버전: `0.7.28`
+- 버전: `0.7.29`
 - 앱 ID: `com.personalarchive.desktop`
 - 패키징 제품명: `PrivateArchive`
 
@@ -160,7 +160,7 @@ Agentic은 Codex app-server를 사용합니다. 아래의 기존 agentic.runtime
 | `wiki.includeNeedsRefreshInRag` | `false` |
 | `wiki.semanticScoreThreshold` | `0.7` |
 | `wiki.embeddingProvider` | `"local_transformers"` |
-| `wiki.embeddingModel` | `"intfloat/multilingual-e5-small"` |
+| `wiki.embeddingModel` | `"dragonkue/multilingual-e5-small-ko-v2"` |
 | `wiki.embeddingDimensions` | `384` |
 | `wiki.embeddingDevice` | `"auto"` |
 | `wiki.embeddingDtype` | `"q8"` |

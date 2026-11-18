@@ -3,6 +3,7 @@ const { performance } = require('node:perf_hooks');
 const {
   buildWikiVectorChunks,
   embedDocumentTextsBatched,
+  normalizeWikiEmbeddingConfig,
   isWikiEmbeddingEnabled
 } = require('./wikiVectorStore');
 const {
@@ -205,7 +206,7 @@ function buildWikiSearchChunkRows(doc, chunks, generation, config: any = {}) {
 }
 
 function buildWikiSearchVectorRows(doc, chunks, vectors, generation, config: any = {}) {
-  const cfg = wikiConfig(config);
+  const embedding = normalizeWikiEmbeddingConfig(config);
   const layer = String(doc?.layer || 'wiki');
   return (Array.isArray(chunks) ? chunks : []).map((chunk, index) => ({
     generation: Number(generation || 0),
@@ -229,9 +230,9 @@ function buildWikiSearchVectorRows(doc, chunks, vectors, generation, config: any
     freshness_status: String(doc?.freshness_status || 'current'),
     source_kind: layer === 'raw' ? 'raw' : layer === 'wiki' ? 'materialized' : 'system',
     content_hash: String(doc?.content_hash || ''),
-    embedding_provider: String(cfg.embeddingProvider || 'disabled'),
-    embedding_model: String(cfg.embeddingModel || ''),
-    embedding_dimensions: Math.max(1, Number(cfg.embeddingDimensions || 384)),
+    embedding_provider: embedding.provider,
+    embedding_model: embedding.model,
+    embedding_dimensions: embedding.dimensions || 384,
     vector: vectors[index]
   }));
 }

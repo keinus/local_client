@@ -136,8 +136,8 @@ function verifyE5EmbeddingModel(appOutDir) {
     'resources',
     'models',
     'transformers',
-    'intfloat',
-    'multilingual-e5-small'
+    'dragonkue',
+    'multilingual-e5-small-ko-v2'
   );
   const required = [
     path.join(modelDir, 'config.json'),
@@ -147,9 +147,10 @@ function verifyE5EmbeddingModel(appOutDir) {
     path.join(modelDir, 'onnx', 'model.onnx'),
     path.join(modelDir, 'onnx', 'model_quantized.onnx')
   ];
-  const missing = required.filter((filePath) => !fs.existsSync(filePath));
+  const missing = required.filter((filePath) => !fs.existsSync(filePath)
+    || (path.extname(filePath) === '.onnx' && fs.statSync(filePath).size <= 1024));
   if (missing.length) {
-    throw new Error(`[e5-embedding] required embedding model files missing: ${missing.map((filePath) => path.relative(modelDir, filePath)).join(', ')}`);
+    throw new Error(`[e5-embedding] required embedding model files missing or incomplete: ${missing.map((filePath) => path.relative(modelDir, filePath)).join(', ')}`);
   }
   console.log('[e5-embedding] afterPack verified bundled embedding model');
 }
@@ -217,6 +218,7 @@ module.exports = async function afterPack(context) {
   pruneOnnxRuntimeBinaries(context.appOutDir, platform, arch);
   verifyE5EmbeddingModel(context.appOutDir);
   verifyLanceDbRuntimeDeps(context.appOutDir);
+  verifyAsarRuntimeFile(context.appOutDir, 'node_modules/@playwright/mcp/cli.js');
   verifyBundledRipgrep(context.appOutDir, platform, arch);
 
   const keepPkg = pickLanceNativePackage(platform, arch);

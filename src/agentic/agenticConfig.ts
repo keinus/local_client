@@ -1,3 +1,5 @@
+const PLAYWRIGHT_MCP_ID = 'playwright';
+
 function clampNumber(value, fallback, min, max) {
   const n = Number(value);
   if (!Number.isFinite(n)) return fallback;
@@ -58,6 +60,7 @@ function normalizeMcpServer(value: any = {}, index = 0) {
     denyTools: normalizeStringArray(raw.denyTools || raw.deny_tools, [], 200),
     autoApproveReadOnly: raw.autoApproveReadOnly === true || raw.auto_approve_read_only === true,
     ragSearchEnabled: raw.ragSearchEnabled !== false && raw.rag_search_enabled !== false,
+    ...(id === PLAYWRIGHT_MCP_ID && raw.bundled === true ? { bundled: true } : {}),
     ...(discoveryTimeout == null || discoveryTimeout === '' ? {} : {
       discoveryTimeoutMs: clampNumber(discoveryTimeout, 5000, 1000, 60000)
     })
@@ -66,9 +69,11 @@ function normalizeMcpServer(value: any = {}, index = 0) {
 
 function normalizeMcpSettings(input: any = {}) {
   const raw = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
-  const servers = Array.isArray(raw.servers)
-    ? raw.servers.slice(0, 50).map((server, index) => normalizeMcpServer(server, index))
-    : [];
+  const candidates = Array.isArray(raw.servers) ? raw.servers : [];
+  const bundled = candidates.find((server) => server?.id === PLAYWRIGHT_MCP_ID && server.bundled === true);
+  // Keep all 50 user-configured slots available after adding the app bundle.
+  const servers = (bundled ? candidates.filter((server) => server !== bundled) : candidates).slice(0, 50);
+  if (bundled) servers.push(bundled);
   return {
     enabled: raw.enabled === true,
     maxRevealedTools: clampNumber(raw.maxRevealedTools ?? raw.max_revealed_tools, 12, 1, 50),
@@ -76,7 +81,8 @@ function normalizeMcpSettings(input: any = {}) {
     discoveryTimeoutMs: clampNumber(raw.discoveryTimeoutMs || raw.discovery_timeout_ms, 5000, 1000, 60000),
     callTimeoutMs: clampNumber(raw.callTimeoutMs || raw.call_timeout_ms, 300000, 1000, 1800000),
     cacheTtlMs: clampNumber(raw.cacheTtlMs || raw.cache_ttl_ms, 30000, 1000, 300000),
-    servers
+    ...(raw.bundledPlaywrightRegistered === true ? { bundledPlaywrightRegistered: true } : {}),
+    servers: servers.map(normalizeMcpServer)
   };
 }
 
@@ -252,6 +258,7 @@ function validateAgenticSettings(settings) {
 }
 
 module.exports = {
+  PLAYWRIGHT_MCP_ID,
   defaultAgenticSettings,
   normalizeAgenticSettings,
   normalizeMcpSettings,

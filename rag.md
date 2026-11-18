@@ -1,6 +1,6 @@
 # 개인 기록 (Private Archive)의 RAG 구현 상세 보고서
 
-> 현재 검색 구조(2026-10-17, v0.7.0): SQLite는 Wiki 원본, revision, freshness, 상태와 durable projection queue를 관리하는 control plane이다. 일반 Wiki/RAG/Agentic 검색 읽기는 LanceDB active generation만 사용한다. LanceDB에서 ANN, BM25 FTS, n-gram FTS, scalar/label-list filter, 벡터 우선 선택·BM25 추가·직접 링크 1단계 graph, revision-head 검증과 matched-chunk fetch를 수행하며 SQLite hydrate는 없다.
+> `0.7.28`의 검색에서 SQLite는 Wiki 원본, revision, freshness, 상태와 durable projection queue를 관리한다. 일반 Wiki/RAG/Agentic 검색은 LanceDB active generation에서 ANN, BM25 FTS, n-gram FTS, 필터, 벡터 우선 선택·BM25 추가·직접 링크 graph, revision head 검증과 matched-chunk 조회를 수행한다.
 
 현재 검색 흐름:
 
@@ -101,7 +101,7 @@ Chat·Knowledge RAG 검색·Agentic 턴 검색은 `src/ragPreparationService.ts`
 | 레이어 | 주요 파일 | 책임 |
 | --- | --- | --- |
 | Renderer UI | `renderer/features/chat/`, `renderer/features/knowledge/rag-search.ts` | Chat 입력, RAG on/off, Top-K 설정, trace 표시, compaction notice |
-| 내부 채팅 서비스 | `src/chatService.ts` | 내부 요청 validation, 공통 RAG 서비스 호출, upstream relay, fallback |
+| 내부 채팅 서비스 | `src/chatService.ts`, `src/codexGeneration.ts` | 내부 요청 검증, 공통 RAG 호출, Codex 생성과 응답 이벤트 변환 |
 | 공통 RAG 서비스 | `src/ragPreparationService.ts`, `src/workers/ragWorker.ts` | 현재 앱은 함수를 직접 호출해 Wiki/MCP 병렬 검색, hit 변환과 모델 토큰 fitting을 수행한다. worker entry는 독립 실행·검증용으로 유지 |
 | MCP RAG Adapter | `src/mcpRagSearch.ts` | 허용 서버 선별, 읽기 전용 도구 검증, 검색 호출, MCP 결과의 `docHit` 변환 |
 | Wiki Store | `src/wikiStore.ts` | SQLite schema, Wiki 문서·revision·상태·projection queue 관리 |
@@ -181,7 +181,7 @@ Chat·Knowledge RAG 검색·Agentic 턴 검색은 `src/ragPreparationService.ts`
 - `includeNeedsRefreshInRag`: `false` (명시적 고급 opt-in이 없으면 `current`가 아닌 Wiki를 제외)
 - `semanticScoreThreshold`: `0.7`
 - `embeddingProvider`: `local_transformers`
-- `embeddingModel`: `intfloat/multilingual-e5-small`
+- `embeddingModel`: `dragonkue/multilingual-e5-small-ko-v2`
 - `embeddingDimensions`: `384`
 - `embeddingDevice`: `auto`
 - `embeddingDtype`: `q8`
@@ -232,7 +232,7 @@ RAG의 primary corpus는 SQLite의 `wiki_docs`이다. 이 테이블은 `wiki`, `
 
 ### 4.3 Chunk와 ANN 인덱스
 
-semantic vector table 이름은 generation과 embedding schema/provider/model/dimensions fingerprint를 포함한다. 현재 내장 모델은 `intfloat/multilingual-e5-small` 384차원이며, fingerprint가 다른 vector가 같은 table에 섞이지 않는다.
+semantic vector table 이름은 generation과 embedding schema/provider/model/dimensions fingerprint를 포함한다. 현재 내장 모델은 `dragonkue/multilingual-e5-small-ko-v2` 384차원이며, fingerprint가 다른 vector가 같은 table에 섞이지 않는다.
 
 vector row는 문서 단위가 아니라 chunk 단위로 만들어진다. E5 입력 규칙에 맞춰 query에는 `query:`, 문서 chunk에는 `passage:` prefix를 붙인다. 문서 chunk text 구성은 다음과 같다.
 
@@ -275,7 +275,7 @@ SQLite의 `wiki_search_state`는 active generation과 rebuild 상태를, `wiki_s
 8. RAG 결과의 trace를 `X-Rag-Trace` header에 넣는다.
 9. RAG 결과에 local error가 있으면 upstream 호출 없이 local JSON error를 반환한다.
 10. RAG가 조립한 `messages`로 upstream request body를 구성한다.
-11. streaming, non-streaming, long-context synthesis, fallback 경로 중 하나를 실행한다.
+11. Chat의 공용 생성 큐에서 기본 답변·압축·다문서 합성을 실행한다. Codex는 설정된 Responses 경로에 요청하며 앱은 stream 또는 JSON으로 응답한다.
 12. 응답과 RAG trace를 history에 저장한다.
 
 ### 5.2 Query 추출
@@ -637,7 +637,7 @@ Long-context synthesis는 많은 RAG 문서를 단계적으로 합성하는 stre
 
 큰 Chat RAG도 최종 답변 토큰을 upstream에서 받는 대로 전달한다. `large_rag_stream_mode=upstream_stream`이며 고정 byte 초과를 이유로 non-stream 호출 후 SSE replay로 전환하지 않는다. 다문서 합성은 그룹 처리 중 heartbeat/progress comment를 보내고 최종 합성만 실시간 전달한다. 중간 구조화 초안은 답변에 섞지 않는다.
 
-일반 Chat·Wiki의 completion은 프로세스 공용 FIFO client를 통과하며 한 번에 하나씩 실행한다. 외부 non-stream 요청도 내부 upstream 통신은 streaming이고 완성된 JSON으로 반환한다. idle timeout 기본값은 15분이며 청크 수신 때 갱신한다. 종료 표시 뒤 usage/DONE 대기와 EOF 복구 조건은 [매뉴얼](./manual.md#provider-timeout)에 설명한다.
+일반 Chat의 답변·압축·합성은 main 프로세스의 FIFO 생성 큐를 통과한다. `src/codexGeneration.ts`는 호환되는 Codex 프로세스에서 임시 스레드를 만들고 Responses 스트림을 앱의 내부 Chat 이벤트로 변환한다. non-stream 요청은 같은 생성 경로에서 완성된 JSON을 반환한다. 기본 15분 idle 제한은 답변·추론 등 진행 이벤트로 갱신한다. [Upstream timeout](./manual.md#upstream-timeout)
 
 ---
 
@@ -775,13 +775,7 @@ RAG 구현은 여러 smoke script로 검증된다. package script 기준 주요 
 
 ### 14.2 운영상 주의점
 
-RAG timeout이나 proxy timeout을 분석할 때는 세 가지 body 크기를 구분해야 한다.
-
-1. renderer에서 local provider로 들어오는 request body
-2. provider 내부에서 RAG context를 조립한 logical prompt
-3. provider가 upstream/model server로 보내는 최종 JSON body
-
-`provider.requestBodyMaxBytes`는 첫 번째에 적용된다. `rag.upstreamMaxBytes`는 세 번째 중 비-RAG·공용 작업에 적용되며 일반 Chat RAG에는 적용되지 않는다. Agentic 입력 처리는 Codex가 담당한다. nginx proxy 앞에서 timeout이 발생한다면 어느 방향의 request가 timeout인지 먼저 확인해야 한다.
+RAG 요청은 Electron IPC로 들어와 main 프로세스에서 모델 입력 토큰 예산에 맞게 조립된다. `rag.upstreamMaxBytes`는 비-RAG Chat과 일부 호환 호출의 본문 fitting에 쓰인다. 모델 서버나 중간 프록시는 실제 Responses 요청에 별도의 제한을 적용할 수 있다. Agentic 검색 발췌와 Codex의 문맥 압축은 [Agentic 컨텍스트 정책](./docs/agentic-context-policy.md)을 따른다.
 
 ### 14.3 개선 방향
 
@@ -801,4 +795,4 @@ RAG timeout이나 proxy timeout을 분석할 때는 세 가지 body 크기를 �
 
 현재 구현은 SQLite 원본·상태 저장소, LanceDB 벡터 우선 선택·BM25 추가·직접 링크 graph, 공통 Wiki/MCP 병렬 검색, matched-chunk citation, 모델 입력 토큰 fitting을 연결한다. 비교용 weighted RRF와 비-RAG byte fitting을 현재 기본 경로와 구분한다.
 
-설정 기본값과 API 경로는 [코드 생성 기준표](./docs/runtime-reference.md), 이번 대조 범위와 검증 결과는 [구현·문서 감사](./docs/implementation-doc-audit-2026-10-17.md)에 기록한다. 실제 외부 모델·SSH·설치본 품질은 해당 환경의 별도 검증이 필요하다.
+설정 기본값과 API 경로는 [코드 생성 기준표](./docs/runtime-reference.md)에 있다. [2026-10-17 구현·문서 감사](./docs/implementation-doc-audit-2026-10-17.md)는 당시 코드와 검증 결과를 기록한다.

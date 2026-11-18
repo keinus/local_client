@@ -124,8 +124,14 @@ function main() {
   assert(builtinRoots.has(path.resolve(resourceSkillRootCandidates()[0] || '')), 'bundled skill resources must take precedence over external resourcesPath files');
   const manageable = listManageableSkills(dataRoot);
   const builtins = manageable.filter((skill) => skill.origin === 'builtin');
-  assert(builtins.length >= 40, `expected installed bundled skills, got ${builtins.length}`);
-  assert(builtins.every((skill) => !String(skill.path).replaceAll('\\', '/').includes('/skills/optional/')), 'uninstalled optional skills must be excluded');
+  const bundledCounts = { superpowers: 15, mattpocock: 27 };
+  for (const [collection, count] of Object.entries(bundledCounts)) {
+    const found = builtins.filter((skill) => skill.relativeDir.startsWith(`${collection}/`));
+    assert(found.length === count, `expected ${count} bundled ${collection} skills, got ${found.length}`);
+  }
+  assert(builtins.length === 42, `expected only the two bundled collections, got ${builtins.length} skills`);
+  assert(listSkills({ dataRoot }).length === builtins.length, 'every bundled skill name must be selectable on a fresh install');
+  assert(builtins.every((skill) => skill.description), 'bundled skill descriptions must be discoverable');
   assert(!manageable.some((skill) => skill.name.includes('mcp')), 'MCP skills should be excluded');
   assert(builtins.some((skill) => skill.name === 'systematic-debugging'), 'systematic-debugging builtin missing');
 
@@ -136,6 +142,10 @@ function main() {
     includeExternal: false
   });
   assert(String(builtin.content || '').toLowerCase().includes('debugging'), 'builtin skill content missing');
+  for (const [name, relativePath] of [['brainstorming', 'scripts/start-server.sh'], ['tdd', 'mocking.md']]) {
+    const supportingFile = readSkillContent({ dataRoot, name, origin: 'builtin', relativePath });
+    assert(supportingFile.content.trim(), `expected bundled supporting file ${name}/${relativePath}`);
+  }
 
   setBuiltinSkillEnabled(dataRoot, 'systematic-debugging', false);
   assert(readSkillState(dataRoot).disabledBuiltins.includes('systematic-debugging'), 'disabled builtin should persist');

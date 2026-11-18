@@ -8,11 +8,17 @@ const {
   defaultRagSettings,
   normalizeRagSettings
 } = require('./ragOptions');
-const { defaultAgenticSettings, normalizeAgenticSettings, validateAgenticSettings } = require('./agentic/agenticConfig');
+const {
+  PLAYWRIGHT_MCP_ID,
+  defaultAgenticSettings,
+  normalizeAgenticSettings,
+  normalizeMcpSettings,
+  validateAgenticSettings
+} = require('./agentic/agenticConfig');
 const { DEFAULT_COMPOSITION_TIMEOUTS, COMPOSITION_TIMEOUT_CONFIG_KEYS } = require('./knowledge/compositionRuntime');
 
 const DEFAULT_LOCAL_EMBEDDING_PROVIDER = 'local_transformers';
-const DEFAULT_LOCAL_EMBEDDING_MODEL = 'intfloat/multilingual-e5-small';
+const DEFAULT_LOCAL_EMBEDDING_MODEL = 'dragonkue/multilingual-e5-small-ko-v2';
 const DEFAULT_LOCAL_EMBEDDING_DIMENSIONS = 384;
 const DEFAULT_LOCAL_EMBEDDING_DEVICE = 'auto';
 const DEFAULT_LOCAL_EMBEDDING_DTYPE = 'q8';
@@ -301,11 +307,31 @@ function writeJsonConfigAtomic(filePath, value) {
   }
 }
 
+function prepareBundledPlaywrightMcp(config, dataRoot) {
+  const mcp = config.agentic.mcp;
+  if (!mcp.bundledPlaywrightRegistered) {
+    const servers = mcp.servers.some((server) => server.id === PLAYWRIGHT_MCP_ID)
+      ? mcp.servers
+      : [...mcp.servers, { id: PLAYWRIGHT_MCP_ID, title: 'Playwright MCP', bundled: true, ragSearchEnabled: false }];
+    config.agentic.mcp = normalizeMcpSettings({ ...mcp, bundledPlaywrightRegistered: true, servers });
+  }
+
+  const server = config.agentic.mcp.servers.find((row) => row.id === PLAYWRIGHT_MCP_ID && row.bundled === true);
+  if (!server) return;
+
+  const packageDir = path.dirname(require.resolve('@playwright/mcp/package.json'));
+  server.command = process.execPath;
+  server.args = [path.join(packageDir, 'cli.js'), '--browser', 'chrome', '--headless', '--isolated'];
+  server.cwd = path.resolve(dataRoot, 'mcp', 'playwright');
+  if (process.versions.electron) server.env.ELECTRON_RUN_AS_NODE = '1';
+}
+
 function loadRuntimeConfig(dataRoot) {
   const filePath = configPath(dataRoot);
   const defaults = defaultConfig();
   const loaded = loadJsonConfig(filePath);
   if (!loaded.exists) {
+    prepareBundledPlaywrightMcp(defaults, dataRoot);
     const persistedDefaults = stripPersistedSecrets(defaults);
     persistedDefaults.upstream = {
       ...persistedDefaults.upstream,
@@ -321,12 +347,14 @@ function loadRuntimeConfig(dataRoot) {
 
   const raw = loaded.value;
   const merged = mergeConfig(defaults, stripPersistedSecrets(raw));
+  prepareBundledPlaywrightMcp(merged, dataRoot);
   validateRuntimeConfig(merged);
   return merged;
 }
 
 function saveRuntimeConfig(dataRoot, rawConfig) {
   const merged = normalizeRuntimeConfig(rawConfig);
+  prepareBundledPlaywrightMcp(merged, dataRoot);
 
   const persisted = stripPersistedSecrets(merged);
 

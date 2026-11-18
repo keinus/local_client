@@ -23,8 +23,8 @@ resources/models/transformers/*
 !resources/models/transformers/onnx-community/
 !resources/models/transformers/onnx-community/gte-multilingual-reranker-base/
 !resources/models/transformers/onnx-community/gte-multilingual-reranker-base/**
-!resources/models/transformers/intfloat/
-!resources/models/transformers/intfloat/multilingual-e5-small/
-!resources/models/transformers/intfloat/multilingual-e5-small/**
+!resources/models/transformers/dragonkue/
+!resources/models/transformers/dragonkue/multilingual-e5-small-ko-v2/
+!resources/models/transformers/dragonkue/multilingual-e5-small-ko-v2/**
 opencode/
 kilocode/

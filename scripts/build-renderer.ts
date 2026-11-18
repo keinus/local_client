@@ -143,7 +143,9 @@ async function copyPromptResources(rootDir) {
 }
 
 async function copySkillResources(rootDir) {
-  await copyDir(path.join(rootDir, 'resources', 'skills'), path.join(rootDir, 'build', 'resources', 'skills'));
+  const target = path.join(rootDir, 'build', 'resources', 'skills');
+  await fs.rm(target, { recursive: true, force: true });
+  await copyDir(path.join(rootDir, 'resources', 'skills'), target);
 }
 
 async function build() {

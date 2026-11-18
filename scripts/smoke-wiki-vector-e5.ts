@@ -11,7 +11,7 @@ let extractorCalls = 0;
 
 function createFakeE5Root() {
   const root = tempDataRoot('local-rag-e5-models');
-  const modelDir = path.join(root, 'intfloat', 'multilingual-e5-small');
+  const modelDir = path.join(root, 'dragonkue', 'multilingual-e5-small-ko-v2');
   fs.mkdirSync(path.join(modelDir, 'onnx'), { recursive: true });
   fs.writeFileSync(path.join(modelDir, 'config.json'), '{}', 'utf8');
   fs.writeFileSync(path.join(modelDir, 'tokenizer.json'), '{}', 'utf8');
@@ -27,7 +27,7 @@ function e5Config(device = 'auto') {
     wiki: {
       semanticSearchEnabled: true,
       embeddingProvider: 'local_transformers',
-      embeddingModel: 'stale-model-should-be-ignored',
+      embeddingModel: 'intfloat/multilingual-e5-small',
       embeddingDimensions: 999,
       embeddingDevice: device,
       embeddingDtype: 'q8',
@@ -45,7 +45,7 @@ Module._load = function patchedLoad(request, parent, isMain) {
       pipeline: async (task, model, options) => {
         pipelineLoadAttempts.push({ task, model, options });
         assert(task === 'feature-extraction', `unexpected pipeline task ${task}`);
-        assert(model === 'intfloat/multilingual-e5-small', `unexpected pipeline model ${model}`);
+        assert(model === 'dragonkue/multilingual-e5-small-ko-v2', `unexpected pipeline model ${model}`);
         if (options?.device === 'webgpu') {
           assert(options?.dtype === 'fp32', `webgpu E5 should use fp32, got ${options?.dtype}`);
           throw new Error('simulated webgpu unavailable');
@@ -86,7 +86,7 @@ async function main() {
   try {
     const config = e5Config('auto');
     const support = getWikiVectorSupportStatus(config);
-    assert(support.embeddingModel === 'intfloat/multilingual-e5-small', `support should report E5, got ${support.embeddingModel}`);
+    assert(support.embeddingModel === 'dragonkue/multilingual-e5-small-ko-v2', `support should report Korean E5, got ${support.embeddingModel}`);
     assert(support.embeddingDimensions === 384, `support should report 384 dims, got ${support.embeddingDimensions}`);
     assert(support.embeddingDevice === 'auto', `support should report configured auto device, got ${support.embeddingDevice}`);
 

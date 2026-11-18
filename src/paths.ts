@@ -26,6 +26,7 @@ function ensureDataLayout(dataRoot) {
   const dirs = [
     dataRoot,
     path.join(dataRoot, 'logs'),
+    path.join(dataRoot, 'mcp', 'playwright'),
     path.join(dataRoot, 'secrets'),
     path.join(dataRoot, 'attachments'),
     path.join(dataRoot, 'attachments', 'chat'),

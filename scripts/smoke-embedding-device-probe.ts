@@ -8,7 +8,7 @@ function embeddingConfig(device, provider = 'local_transformers') {
     wiki: {
       semanticSearchEnabled: true,
       embeddingProvider: provider,
-      embeddingModel: 'intfloat/multilingual-e5-small',
+      embeddingModel: 'dragonkue/multilingual-e5-small-ko-v2',
       embeddingDimensions: 384,
       embeddingDevice: device,
       embeddingDtype: 'q8',

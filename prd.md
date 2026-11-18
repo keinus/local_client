@@ -6,8 +6,8 @@
 - 영문 보조명: `Private Archive`
 - 코드 패키지: `personal-archive-desktop`
 - 패키징 이름: `PrivateArchive`
-- 현재 버전: `0.7.28`
-- 문서 기준일: `2026-11-12`
+- 현재 버전: `0.7.29`
+- 문서 기준일: `2026-11-18`
 - 제품 문장: 내 자료를 내 컴퓨터에 두고, 내가 검토한 근거만 답변에 쓰는 개인 지식 아카이브
 
 ## 1. 제품 비전
@@ -83,21 +83,21 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 ### 6.1 첫 실행과 모델 연결
 
 1. 사용자가 앱을 실행한다.
-2. Admin에서 upstream Base URL과 token을 입력한다.
+2. Admin의 AI 연결에 API 접두 경로를 포함한 Base URL과 토큰을 입력한다.
 3. 모델 동기화를 실행한다.
 4. 기본 모델을 선택한다.
 5. runtime status에서 연결 성공 여부를 확인한다.
 
 성공 기준:
 
-- 사용자는 endpoint path를 몰라도 기본 OpenAI-compatible 서버를 연결할 수 있다.
+- 사용자는 API 접두 경로를 입력해 Responses를 지원하는 모델 서버를 연결할 수 있다.
 - 연결 실패 시 token, Base URL, model catalog path 문제를 구분할 수 있다.
 
 ### 6.2 Wiki 작성과 자료 가져오기
 
 1. 사용자가 Knowledge에서 새 Wiki를 열어 직접 작성하거나 파일·Word 붙여넣기·URL을 가져온다.
 2. 가져온 내용과 이미지·첨부를 같은 Wiki 편집기에서 확인하고 수정한다.
-3. 필요하면 정리하기로 Wiki 초안을 만들고 검수 결과를 확인한다.
+3. 필요하면 `AI로 정리`로 v5 Wiki 초안을 만들고 `원문 대조`를 선택해 결과를 확인한다.
 4. 초안을 저장하면 Wiki가 검색과 답변의 근거가 된다.
 5. 작성 중 상태는 재개할 수 있고 KB ZIP으로 문서·원문 스냅샷·첨부를 백업한다.
 
@@ -129,7 +129,7 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 3. 첫 실행이 시작되면 모델이 해당 Agentic thread에 고정된다.
 4. 앱에 포함한 Codex app-server가 프롬프트·문맥·도구 실행을 관리하고 앱은 기존 RAG 검색 근거를 전달한다.
 5. 설정된 MCP server가 있으면 tools/resources/prompts를 Agentic 도구로 사용할 수 있다.
-6. Codex가 추가 실행 권한을 요청하면 기존 승인 UI에서 결정한다.
+6. 사용자 승인 모드에서 Codex가 실행 권한을 요청하면 승인 UI에서 결정한다.
 7. 승인은 원래 native 요청에 응답하고 같은 thread·model에서 계속한다.
 8. 답변·계획·도구 결과와 native 세션 ID가 실행 기록에 남는다.
 
@@ -158,8 +158,8 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 | PRD-KB-001 | 사용자는 하나의 Wiki 편집기에서 문서를 작성·수정하고 자료를 가져올 수 있어야 한다. | P0 |
 | PRD-KB-002 | 입력 스냅샷·작성 중 초안·구버전 raw 문서는 기본 Chat RAG corpus에서 제외되어야 한다. | P0 |
 | PRD-KB-003 | 신규 가져오기는 raw 문서 생성 없이 입력 스냅샷을 준비하고 Wiki로 저장되어야 한다. | P0 |
-| PRD-KB-004 | 같은 편집기에서 LLM 정리와 검수를 실행하고 Wiki 초안을 저장할 수 있어야 한다. | P0 |
-| PRD-KB-005 | 긴 문서는 제한된 입력 단위로 분석·작성·검수하고 중단 후 재개할 수 있어야 한다. | P1 |
+| PRD-KB-004 | 같은 편집기에서 Codex로 Wiki 초안을 생성하고, 원문 대조를 선택적으로 실행하며, 사용자가 저장할 수 있어야 한다. | P0 |
+| PRD-KB-005 | 긴 문서는 원문 순서를 유지하며 필요한 만큼 나눠 읽고 이어 쓸 수 있어야 한다. 중단 후 체크포인트에서 재개하거나 완료한 초안을 따로 편집할 수 있어야 한다. | P1 |
 | PRD-KB-006 | Wiki는 폴더·태그·문서 정보를 관리하고 원문 스냅샷·출처·근거 연결을 내부적으로 보존해야 한다. | P0 |
 | PRD-KB-007 | Markdown folder import와 Wiki Markdown export를 지원해야 한다. | P0 |
 | PRD-KB-008 | KB ZIP export/import로 archive를 백업하고 복원할 수 있어야 한다. | P0 |
@@ -175,6 +175,7 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 | PRD-KB-018 | Wiki는 `llm_managed`, `human_curated`, `hybrid` 관리 방식을 제공하고 현재 revision metadata에 origin과 변경 요약을 남겨야 한다. | P1 |
 | PRD-KB-019 | assistant 답변은 자동 저장하지 않고, 사용자가 명시적으로 선택할 때만 편집 가능한 Wiki draft와 인용 출처 검토를 거쳐 저장해야 한다. | P1 |
 | PRD-KB-020 | Wiki는 넓은 리더를 기본으로 제공하고, 구버전 원문 링크는 별도 관리 기능 없이 읽기 전용으로 확인할 수 있어야 한다. | P0 |
+| PRD-KB-021 | v5 Wiki는 제목·요약·태그·본문이 20,000토큰 이내임을 저장 전에 확인하고, 이 정책을 저장 후 편집과 KB ZIP 복원에도 적용해야 한다. | P0 |
 
 ### 7.3 Chat and RAG
 
@@ -201,7 +202,7 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 | ID | 요구사항 | 우선순위 |
 | --- | --- | --- |
 | PRD-CHAT-001 | Chat은 Electron IPC에서 프로세스 내부 서비스를 호출하고 HTTP 수신 포트를 열지 않아야 한다. | P0 |
-| PRD-CHAT-002 | upstream Base URL과 API path는 Admin에서 조정 가능해야 한다. | P0 |
+| PRD-CHAT-002 | Admin의 Base URL에서 모델 목록과 Responses 경로를 해석하고 고급 API 경로 변경을 지원해야 한다. | P0 |
 | PRD-CHAT-003 | stream과 non-stream 응답, 취소, 이력 저장을 지원해야 한다. | P0 |
 | PRD-CHAT-004 | upstream timeout과 bad response를 구조화된 오류로 반환해야 한다. | P0 |
 
@@ -212,7 +213,7 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 | ID | 요구사항 | 우선순위 |
 | --- | --- | --- |
 | PRD-AGENT-001 | Agentic 실행 전 workspace 폴더를 선택해야 한다. | P0 |
-| PRD-AGENT-002 | Agentic 요청은 절대 경로 대신 `metadata.agentic.workspace_id`를 사용해야 하며, 누락되거나 registry에 없는 ID는 거부해야 한다. | P0 |
+| PRD-AGENT-002 | 데스크톱 Agentic 요청의 `workspaceId`는 등록된 작업공간을 가리켜야 한다. ID가 누락되거나 등록돼 있지 않으면 오류를 표시해야 한다. | P0 |
 | PRD-AGENT-003 | workspace policy는 read/write/execute 범위를 제한해야 한다. | P0 |
 | PRD-AGENT-004 | 추가 실행 권한은 Codex가 요청하며 기존 승인 UI에서 원래 요청에 응답해야 한다. | P0 |
 | PRD-AGENT-005 | 승인된 명령을 앱이 replay하지 않고 현재 Codex 턴에서 이어가야 한다. | P0 |
@@ -223,13 +224,15 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 | PRD-AGENT-010 | MCP 실행은 Codex에 맡기며 앱의 이전 approval replay 경로는 제거해야 한다. | P0 |
 | PRD-AGENT-011 | Admin의 스킬 팩 설치는 유지하고 명시적으로 고른 스킬을 native skill 입력으로 전달해야 한다. | P0 |
 | PRD-AGENT-012 | slash command의 사용자 입력을 Codex에 전달하고 이전 엔진의 workflow system prompt를 삽입하지 않아야 한다. | P0 |
-| PRD-AGENT-013 | 새 Agentic thread는 첫 실행 전 모델을 선택할 수 있고, 첫 실행 이후 follow-up·approval resume을 포함해 같은 모델을 강제해야 한다. | P0 |
+| PRD-AGENT-013 | 새 Agentic thread에서 첫 실행 전 모델을 선택할 수 있고, 이후 실행과 승인 처리에는 해당 대화의 모델을 사용해야 한다. | P0 |
 | PRD-AGENT-014 | Agentic workspace는 Explorer와 VS Code로 열 수 있어야 하며, 실행 중에는 workspace 전환을 차단해야 한다. | P1 |
 | PRD-AGENT-015 | 전문 명령의 MCP 서버 선택 범위는 유지하고 지정 서버를 사용할 수 없으면 오류를 표시해야 한다. | P0 |
 | PRD-AGENT-016 | RAG·Admin의 MCP는 기존 utility process를 재사용한다. 로컬과 SSH 작업 모두 MCP 도구 실행은 로컬 Codex의 native 연결을 사용해야 한다. | P0 |
 | PRD-AGENT-017 | 데스크톱 실행은 분리된 start/resume IPC와 run 상태를 사용하고, HTTP 스트림 연결에 실행 수명을 묶지 않아야 한다. | P0 |
 | PRD-AGENT-018 | SSH Linux 작업공간은 로컬 번들 Codex에서 제어한다. 파일은 SFTP, 명령은 원격 `/bin/sh`로 처리하며 설정된 실행 승인 방식을 따른다. 원격 Codex 설치와 역방향 포트 전달은 필요 없다. | P0 |
 | PRD-AGENT-019 | 모델에 로컬 OS와 Codex가 감지한 셸을 안내해야 한다. SSH에서는 원격 Linux와 `/bin/sh`를 명시하고 로컬 Codex 호스트의 셸·경로와 구분해야 한다. | P0 |
+| PRD-AGENT-020 | `/goal`·`/목표`로 Codex 목표를 설정하고 자동 후속 턴과 목표 상태를 표시해야 한다. 중지 시 활성 목표를 일시 정지해야 한다. | P1 |
+| PRD-AGENT-021 | 로컬 작업공간의 준비된 Markdown 또는 앱 KB ZIP을 사용자 요청으로 등록하고, 동일 경로의 문서는 보존하며 검색 색인 상태를 반환해야 한다. | P1 |
 
 현재 실행 경계와 전환 제약은 [Codex 실행 엔진](docs/agentic-codex-runtime.md)을 따른다.
 
@@ -277,7 +280,7 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 
 - semantic vector, upstream stream, Agentic tool call 실패는 구조화된 오류 또는 fallback으로 처리한다.
 - 앱 시작 실패는 bootstrap error log에 남긴다.
-- 긴 Chat RAG는 모델 입력 토큰 한도를 검사한다. 비-RAG byte fitting과 Agentic 세션 압축·1 MiB 전송 상한은 각각의 경로에서 적용한다.
+- 긴 Chat RAG는 모델 입력 토큰 한도를 검사한다. 비-RAG Chat은 byte fitting을 적용하며 Agentic의 세션 압축은 Codex가 관리한다.
 - MCP, embedding, automatic search projection drain은 앱 소유 utility process에서 격리하고 비정상 종료 후 다음 요청에서 재생성한다.
 - 앱 종료는 채팅 서비스, IPC job, MCP/search projection/embedding process, LanceDB와 SQLite를 순서대로 정리하고 진행 상태를 renderer에 표시한다.
 - smoke script로 주요 회귀를 재현할 수 있어야 한다.
@@ -287,12 +290,12 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 - RAG 검색은 공통 비동기 함수에서 Wiki/MCP를 병렬 실행한다. 현재 호출 경로는 별도 worker dispatch가 아니며 동기 JS·native I/O를 포함한 UI 응답 시간은 별도 측정한다.
 - automatic search projection drain은 utility process에서 수행하고, 명시적 projection drain/rebuild와 import는 취소 가능한 job 흐름을 따른다.
 - embedding은 장치·token 상한 안에서 동적 batch 축소를 지원하고, projection은 bounded pipeline과 fingerprint 기반 embedding cache를 사용해야 한다.
-- MCP server connection과 discovery cache는 Chat RAG, Agentic, approval replay, Admin 사이에서 재사용한다.
+- 앱의 MCP utility process는 공통 RAG 검색과 Admin 사이에서 서버 연결과 discovery cache를 재사용한다. 작업용 MCP는 Codex 연결에서 실행한다.
 - channel별 후보 상한을 적용하고 head 검증 후 벡터/BM25/graph 몫을 선택하여 matched chunk를 조회한다.
 - locked 검색 평가는 Hit@5 `>= 0.70`, nDCG@5 `>= 0.4876322040467079`, hard-negative pair accuracy `>= 0.50`, hard-negative outrank rate `<= 0.40`을 만족해야 한다.
 - locked latency는 warm search p95 `<= 200 ms`, semantic-first ranking p95 `<= 1 ms`를 만족해야 한다.
 - 언어 slice Hit@5/nDCG@5 하한은 `ko-ko` `0.7666666666666667/0.5392236128228967`, `en-en` `0.90/0.7112411471351603`, `ko-en` `0.30/0.13984282650573865`, `en-ko` `0.35/0.24913457201178443`, exact `1.00/0.8436111914157038`이다.
-- context budget은 모델 context window를 따르며, 수신 body·비-RAG·Agentic 전송의 byte 제한은 구분한다.
+- context budget은 모델 context window를 따르며 비-RAG Chat의 byte fitting은 설정된 전송 예산을 사용한다.
 
 ### 8.5 Maintainability
 
@@ -349,10 +352,10 @@ README는 다음 순서로 읽혀야 한다.
 - SQLite 기반 raw/Wiki/history와 revision·freshness·change set·durable projection queue 관리
 - LanceDB 벡터 우선 + BM25 추가 + 직접 링크 graph 검색, 비교용 weighted RRF와 citation-aware matched-chunk RAG
 - Chat/Agentic image·text attachment와 conversation find
-- workspace-scoped Agentic runtime, thread model lock, approval replay, skills와 slash command
-- stdio MCP ZIP/manifest/manual 설치, persistent connection reuse, Agentic full capability와 read-only Chat RAG
+- 작업공간별 Codex 세션, 대화별 모델 고정, 실행 승인, 스킬·슬래시 명령, native Goal과 KB 등록
+- stdio MCP 설치·관리, Codex 작업 도구와 읽기 전용 RAG 검색 연결
 - embedding, automatic search projection drain, MCP utility process와 graceful shutdown
-- 공통 Wiki 편집기, 구성 v3·분리 검수, 초안 재개와 KB 복원 미리보기
+- 공통 Wiki 편집기, v5 Codex 작성과 선택 원문 대조, 초안 재개와 KB 복원 미리보기
 - 모델별 생성 설정·컨텍스트 한도, 저장 전 Admin 초안 보존, SSH Linux workspace
 - renderer feature/state/shared 모듈 분리와 구조·runtime 검사
 - Windows installer/portable/zip, Linux package와 app.asar-only release 흐름

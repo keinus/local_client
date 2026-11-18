@@ -14,8 +14,8 @@
 - 영문 보조명: `Private Archive`
 - 코드 패키지: `personal-archive-desktop`
 - 패키징 이름: `PrivateArchive`
-- 현재 버전: `0.7.28`
-- 문서 기준일: `2026-11-12`
+- 현재 버전: `0.7.29`
+- 문서 기준일: `2026-11-18`
 - 주요 기술: Electron, TypeScript, SQLite, LanceDB, Transformers.js, React, OpenAI-compatible API
 - 관련 문서: [사용자 매뉴얼](./manual.md), [제품 요구사항](./prd.md), [기술 사양](./spec.md), [RAG 설계 문서](./rag.md)
 - 문서 탐색: [현행 문서와 과거 기록 구분](./docs/README.md), [코드에서 생성한 설정·API 기준표](./docs/runtime-reference.md)
@@ -47,7 +47,7 @@ Chat에서 RAG를 켜고 질문합니다. 답변은 선택된 Wiki page와 허�
 
 ### 4. 맡긴다
 
-Agentic 화면에서는 workspace 폴더를 선택하고 Private Agent 방식 작업을 실행합니다. 장기 작업은 session DB, reasoning transcript, tool result, approval resume을 통해 이어집니다.
+Agentic 화면에서는 작업공간을 선택해 번들 Codex로 작업을 실행합니다. 후속 지시는 같은 Codex 대화에서 이어가고, 계획·명령·승인·도구 결과는 실행 기록에서 확인합니다.
 
 ## 빠른 시작
 
@@ -84,7 +84,7 @@ Base URL에는 API 접두 경로까지 입력합니다. Strata·vLLM·LM Studio�
 
 Open WebUI에는 해당 서버의 JWT 또는 API 키 값을 토큰으로 저장합니다(`Bearer`는 앱에서 추가). Open WebUI의 `/openai/responses`는 연결된 모델 서버의 Responses API를 중계하므로, 해당 서버와 모델도 Responses API를 지원해야 합니다. Chat Completions만 지원하는 서버는 Base URL 변경만으로 연결할 수 없습니다.
 
-일반 Chat, RAG 답변, Wiki 생성 및 분석·압축은 하나의 생성 큐를 공유합니다. 앱에 포함된 Codex App Server가 각 요청을 처리하며, 긴 응답 동안에도 화면과 로컬 검색은 계속 사용할 수 있습니다.
+일반 Chat, RAG 답변과 Chat의 문맥 압축·합성은 main 프로세스의 생성 큐에서 Codex를 사용합니다. Wiki의 `AI로 정리`는 별도 Codex 작업을 실행합니다. 선택 기능인 원문 대조와 이미지 분석은 Knowledge 가져오기 프로세스에서 설정된 Chat Completions 경로를 사용합니다.
 
 모델 목록 조회, 임베딩, 검색, 저장은 기존 로컬 서비스에서 처리합니다. 일반 Chat에서 스트리밍을 끄면 앱은 완성된 답변을 JSON으로 반환합니다.
 
@@ -141,12 +141,12 @@ Knowledge에서는 Wiki만 관리합니다.
 
 ### Agentic
 
-Agentic은 workspace 폴더를 지정해 Private Agent 방식 작업을 실행하는 화면입니다. 일반 Chat의 토글이 아니라 별도 작업 모드로 분리되어 있습니다.
+Agentic은 지정한 로컬 또는 SSH 작업공간에서 Codex 작업을 실행하는 화면입니다.
 
 - `작업 기록`으로 여는 작업 목록과 `작업 검토` 패널
 - 중앙 `대화`·`요청·계획`·`변경`·`검증`·`실행 기록` 탭과 대화 내 `찾기`
 - 검색·실행 선택·새 작업을 지원하는 workspace별 작업 히스토리
-- `작업 검토`의 변경·작업·검증 보기와 Git 브랜치·변경·스테이징 요약
+- `작업 검토`의 파일별 Git diff 미리보기, 작업 진행, 검증 결과
 - `변경 검토`로 여는 전체 Git 파일·diff·stage/worktree 화면
 - 로컬 폴더 또는 SSH로 연결한 Linux 원격 폴더를 workspace로 선택
 - `~/.ssh/config`, 앱 저장 profile, `user@host[:port]` Quick Connect
@@ -154,18 +154,17 @@ Agentic은 workspace 폴더를 지정해 Private Agent 방식 작업을 실행�
 - 원격 workspace가 열린 동안 유지되는 SSH session과 재연결·연결 로그·명시적 연결 끊기
 - 로컬 workspace 이름 옆 메뉴에서 Explorer/VS Code 열기와 workspace 변경
 - 좁은 화면에서는 `작업 기록`과 `작업 검토`를 화면 위에 겹쳐 열기
-- workspace-scoped file, patch, terminal, process 도구
-- workspace를 Explorer 또는 VS Code로 열기
+- 로컬 파일·패치·셸 도구와 SSH 파일·셸 도구
 - 첫 실행 전 모델 선택과 대화별 모델 잠금
 - 이미지·텍스트 파일 첨부와 대화 내 찾기
-- memory, session search, skills, delegation 도구
-- Admin > Skills에서 설치하는 Superpowers skill pack
+- Admin > Skills에서 관리하는 Superpowers와 Matt Pocock 기본 스킬
 - stdio MCP server의 tools/resources/prompts
-- approval-gated write/execute
+- 작업공간의 파일·실행 정책과 설정된 승인 방식
 - step-scoped reasoning과 folded command/result transcript
 - 현재 작업과 TODO evidence를 보여 주는 진행 패널
 - recovery, error, approval segment 표시
-- cancel, resume, approval replay
+- 턴 중지·후속 지시와 `/goal`·`/목표`를 통한 자동 후속 턴
+- 로컬 작업공간 내 준비된 Markdown과 KB ZIP의 명시적 KB 등록
 
 SSH remote workspace는 Direct, `ProxyJump`, OpenSSH config에서 해석한 `ProxyCommand`를 지원합니다. Agentic file/search/foreground terminal/Git은 선택한 canonical Linux 폴더에서 실행되며, 한 run이 끝나도 같은 SSH 연결을 계속 사용합니다. 연결은 다른 workspace로 전환하거나 `연결 끊기`를 누르거나 앱을 종료할 때 닫힙니다. v1에서는 원격 background process reattach, remote artifact preview, delegation, `execute_code`, worktree/PR 생성은 지원하지 않습니다.
 
@@ -191,7 +190,7 @@ Admin은 런타임 연결과 기본 정책을 관리합니다.
 
 사용자는 Wiki 문서와 작성 중 초안을 관리합니다. 저장한 Wiki가 검색과 답변의 근거입니다. 입력 자료와 이미지 연결은 변환·초안 재개·첨부 보존·백업에 내부적으로 사용됩니다. 기존 Source와 근거 데이터는 호환성을 위해 유지되며 별도 Source 관리 화면은 제공하지 않습니다.
 
-자동 정리는 원문 전체를 한국어 Markdown으로 충실하게 재작성하도록 지시합니다. 사실·조건·수치·표·수식·코드·예제·각주·참고문헌을 원문 순서대로 보존하며 크기를 맞추려고 요약하거나 내용을 추가하지 않습니다. v5는 설정된 모델의 전용 Agentic 작업으로 문서를 읽고, 약 16,000토큰을 목표로 자연스러운 주제 경계에서 Wiki를 작성합니다. 제목·요약·태그·본문을 포함한 상한은 20,000토큰입니다. 모델 응답 한도가 작으면 같은 Wiki에 이어 쓰며 작성 후 병합이나 자동 검수는 하지 않습니다. Responses와 function tool을 지원하는 연결이 필요하고 다른 모델로 자동 전환하지 않습니다. 크기 측정이 불가능한 초안은 편집 가능한 상태로 보관하고 최종 저장을 보류합니다. 선택 실행인 원문 대조는 지적만 반환하며 본문을 바꾸거나 저장을 막지 않습니다. [Wiki Agentic 작성 설계](docs/superpowers/specs/2026-11-12-wiki-agent-authoring-design.md)와 [기존 v4 호환 경로](docs/knowledge-composition-simple.md)에 세부 동작을 설명합니다.
+자동 정리는 원문 전체를 한국어 Markdown으로 충실하게 재작성하도록 지시합니다. 사실·조건·수치·표·수식·코드·예제·각주·참고문헌을 원문 순서대로 보존하며 크기를 맞추려고 요약하거나 내용을 추가하지 않습니다. v5는 설정된 모델의 전용 Agentic 작업으로 문서를 읽고, 약 16,000토큰을 목표로 자연스러운 주제 경계에서 Wiki를 작성합니다. 제목·요약·태그·본문을 포함한 상한은 20,000토큰입니다. 모델 응답 한도가 작으면 같은 Wiki에 이어 쓰며 작성 후 병합이나 자동 검수는 하지 않습니다. Responses와 function tool을 지원하는 연결이 필요하고 다른 모델로 자동 전환하지 않습니다. 크기 측정이 불가능한 초안은 편집 가능한 상태로 보관하고 최종 저장을 보류합니다. 선택 실행인 원문 대조는 지적만 반환하며 본문을 바꾸거나 저장을 막지 않습니다. [Wiki v5 작성과 원문 대조](spec.md#91-기본-ai-구성과-검수)
 
 AI 정리는 편집 가능한 초안을 만들며 명시적으로 저장해야 Wiki가 바뀝니다. 기존 문서를 수정하면 ID와 경로를 유지하고 revision으로 동시 수정 충돌을 확인합니다. 일반 편집의 이전 본문 사본은 별도로 보관하지 않습니다.
 
@@ -249,7 +248,7 @@ Private Docs 검색에는 앱의 공통 1900ms 검색 예산과 새 패키지 �
 
 Chat RAG 상세 trace의 MCP 서버 행에는 `connection_reused`, `wait_ms`, `discovery_ms`, `tool_ms`, `restart_count`가 표시됩니다. Airgap 상세 timing의 `route_ms`, `ripgrep_ms`, `hydrate_ms`, `rank_ms`(JSON에서는 각각 `airgap.timing_ms.route`, `ripgrep`, `hydrate`, `rank`)는 범위 선택, 후보 검색, 본문 적재, 최종 정렬 시간을 뜻합니다. 선택된 scope ID와 `candidate_count`/`documents_read`는 router가 고른 공개 범위, 검색 후보 수, 실제 읽은 문서 수이며, `recovery_scheduled`는 legacy timeout 뒤 해당 연결의 100ms recovery probe가 예약됐음을 뜻합니다. `MCP warm`은 기존 연결과 discovery cache를 재사용한 요청, `MCP cold`는 시작 또는 discovery 비용을 낸 요청, `MCP timeout`은 요청 상한 초과입니다. Admin > MCP에서는 서버별 warm/cold 상태, 최근 discovery/call 시간, 재시작 횟수와 redaction된 마지막 오류를 확인할 수 있습니다.
 
-Semantic vector는 기본 ON입니다. `wiki.embeddingProvider` 기본값은 `local_transformers`이고, 한국어와 영문을 지원하는 내장 모델은 `intfloat/multilingual-e5-small` (384 dims)로 고정됩니다. query 입력은 `query:`, 문서 chunk 입력은 `passage:` prefix를 붙입니다. 색인은 계속 chunk 단위로 저장·검색하며, Markdown 구조로 후보 경계를 빠르게 잡은 뒤 실제 E5 tokenizer로 각 최종 passage를 검증합니다. 기본 body target은 448 content token, overlap은 최대 32 content token입니다. title·summary·tags를 합친 metadata는 body 예산을 남기기 위해 특수 토큰을 포함해 최대 64 token으로 잘릴 수 있으며, 최종 passage 전체는 모델 특수 토큰까지 포함해 512 token을 넘지 않습니다. `auto` device는 Intel을 포함한 WebGPU fp32를 먼저 시도하고 실패하면 CPU q8, CPU fp32 순서로 fallback합니다. fallback 결과는 저장 설정으로 쓰지 않고 runtime 상태로만 표시합니다.
+Semantic vector는 기본 ON입니다. `wiki.embeddingProvider` 기본값은 `local_transformers`이고, 한국어와 영문을 지원하는 내장 모델은 `dragonkue/multilingual-e5-small-ko-v2` (384 dims)로 고정됩니다. query 입력은 `query:`, 문서 chunk 입력은 `passage:` prefix를 붙입니다. 색인은 계속 chunk 단위로 저장·검색하며, Markdown 구조로 후보 경계를 빠르게 잡은 뒤 실제 E5 tokenizer로 각 최종 passage를 검증합니다. 기본 body target은 448 content token, overlap은 최대 32 content token입니다. title·summary·tags를 합친 metadata는 body 예산을 남기기 위해 특수 토큰을 포함해 최대 64 token으로 잘릴 수 있으며, 최종 passage 전체는 모델 특수 토큰까지 포함해 512 token을 넘지 않습니다. `auto` device는 Intel을 포함한 WebGPU fp32를 먼저 시도하고 실패하면 CPU q8, CPU fp32 순서로 fallback합니다. fallback 결과는 저장 설정으로 쓰지 않고 runtime 상태로만 표시합니다.
 
 Admin의 Semantic Vector 카드에서는 embedding을 명시적으로 미리 준비하고, projection drain/rebuild의 처리 속도, 경과 시간, ETA, 검색 가능 문서 수와 vector 대기 수를 확인할 수 있습니다. 앱 시작만으로 모델을 자동 적재하지는 않습니다. 로컬 embedding text batch는 기본 16개에서 시작하되 CPU 8개/WebGPU 32개와 16,384 token 상한 안에서 동작하고, 메모리 압력 오류가 나면 자동으로 절반씩 줄여 재시도합니다. projection은 기본 깊이 2의 bounded pipeline으로 다음 batch의 chunk 준비·embedding과 직전 LanceDB commit을 겹칩니다.
 
@@ -261,11 +260,11 @@ Admin의 Semantic Vector 카드에서는 embedding을 명시적으로 미리 준
 
 ## Agentic runtime
 
-**Codex App Server 0.167.1**은 일반 Chat, RAG 답변, Wiki 생성, Agentic의 AI 백엔드입니다. 앱이 로컬에서 프로세스를 시작하고 종료합니다. 모델 서버는 Responses API, SSE 및 Codex가 보내는 도구 스키마를 지원해야 합니다.
+**Codex App Server 0.167.1**은 일반 Chat, RAG 답변, Wiki 초안 작성, Agentic의 AI 백엔드입니다. 앱이 로컬에서 프로세스를 시작하고 종료합니다. 모델 서버는 Responses API와 SSE를 지원해야 하며, Wiki 작성과 Agentic에는 도구 호출 지원도 필요합니다.
 
 Agentic 실행 전에는 반드시 workspace 폴더를 선택해야 합니다. 작업 히스토리·대화·변경·활동과 work inspector는 유지합니다. workspace의 `.agentic/policy.json`을 Codex 권한으로 전달하고 승인 버튼은 대기 중인 원래 요청에 응답합니다. 이전 엔진의 명령 replay, 시스템 프롬프트, 완료 심사 루프는 제거했습니다.
 
-RAG는 기존 검색 서비스를 유지합니다. 매 요청에서 출처·제목·검색 발췌를 Codex에 전달하며 프롬프트·도구·문맥 관리는 Codex가 담당합니다. Admin에 등록한 MCP와 명시적으로 선택한 스킬을 연결합니다.
+Agentic은 RAG가 켜진 새 질문에서 기존 Wiki/MCP 검색 서비스를 호출하고 출처·제목·발췌를 Codex에 전달합니다. `계속` 같은 재개 지시는 저장된 대화에 바로 전달합니다. 작업용 MCP와 명시적으로 선택한 스킬은 Codex에 연결합니다.
 
 Codex 상태는 앱의 `data/agentic/codex`에 저장하고 같은 thread의 후속 요청을 재개합니다. 기존 실행 기록은 계속 볼 수 있습니다. 새 완료 표시는 턴 종료를 의미하며 별도 테스트 성공 판정은 아닙니다. 검증 탭은 실제 명령의 종료 코드와 출력을 보여 줍니다.
 
@@ -295,6 +294,7 @@ portable 실행에서는 `PORTABLE_EXECUTABLE_DIR` 아래의 `data/`를 사용�
 | 채팅 history | `data/llm_wiki.sqlite` |
 | Agentic session DB | `data/agentic/state.sqlite` |
 | Agentic native 세션 | `data/agentic/codex/` (승인 대기는 프로세스 메모리) |
+| Chat Codex 생성·Wiki 작성 영역 | `data/codex/generation/`, `data/agentic/wiki-author-codex/` |
 | Agentic skill packs | `data/agentic/skill-packs/` |
 | 관리형 MCP packages | `data/mcp/packages/` |
 | Chat/Agentic 이미지 첨부 | `data/attachments/chat/` |
@@ -356,7 +356,7 @@ upstream token는 config JSON에 저장하지 않고 local AES-GCM secret file�
 │  ├─ prompts/                     # runtime prompt templates
 │  ├─ mcp/                         # packageable MCP runtime resources
 │  ├─ models/transformers/         # bundled E5 embedding model
-│  ├─ skills/                      # bundled/optional Agentic skills
+│  ├─ skills/                      # bundled Agentic skills and licenses
 │  ├─ THIRD_PARTY_MODELS.md
 │  └─ licenses/
 ├─ scripts/                        # build, packaging, smoke scripts
@@ -536,4 +536,4 @@ Chat의 **내 지식 사용**을 켜면 저장된 지식과 허용된 검색 도
 
 모델 연결과 지원하는 생성 옵션은 [Codex 실행 엔진](docs/agentic-codex-runtime.md)을 참고하세요.
 
-SSE의 본문·reasoning 텍스트는 모델 종류와 관계없이 기본적으로 수신한 delta를 그대로 이어 붙입니다. 누적된 전체 텍스트를 매번 보내는 서버에만 `upstream.modelOverrides[실제 모델 ID].streamTextMode`를 `"cumulative"`로 지정하세요. 기본값은 `"delta"`이며 이 설정은 클라이언트 조립에만 적용되어 서버 요청 본문에는 전송되지 않습니다. `function.arguments`는 두 모드 모두 delta로 조립합니다. 단일 답변은 완료 신호 뒤 usage 또는 `[DONE]`을 최대 250ms 기다립니다. 다중 답변과 미완성 이벤트·도구 인자는 별도 완료 검사를 유지합니다. 정상 EOF와 `[DONE]`에서도 미완성 도구 호출·이벤트를 검증하며, 명시적인 `finish_reason: "length"`는 도구 실행 없이 기존 잘림 복구로 처리합니다.
+Knowledge 원문 대조 등에서 사용하는 Chat Completions 호환 클라이언트는 SSE 텍스트를 기본 `delta`로 조립합니다. 누적 텍스트를 보내는 호환 서버는 `upstream.modelOverrides[실제 모델 ID].streamTextMode`를 `"cumulative"`로 설정할 수 있습니다.

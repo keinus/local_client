@@ -50,7 +50,7 @@ function baseConfig() {
       includeNeedsRefreshInRag: false,
       semanticScoreThreshold: 0.7,
       embeddingProvider: 'local_transformers',
-      embeddingModel: 'intfloat/multilingual-e5-small',
+      embeddingModel: 'dragonkue/multilingual-e5-small-ko-v2',
       embeddingDimensions: 384,
       embeddingDevice: 'auto',
       embeddingDtype: 'q8',
@@ -131,8 +131,8 @@ function main() {
   assert(defaults.wiki.includeNeedsRefreshInRag === false, 'stale Wiki pages should be excluded from RAG by default');
   assert(defaults.wiki.databaseMode === 'file', 'wiki sqlite database should default to file mode');
   assert(defaults.wiki.embeddingProvider === 'local_transformers', 'default embedding provider should be local_transformers');
-  assert(defaults.wiki.embeddingModel === 'intfloat/multilingual-e5-small', 'default embedding model should be multilingual-e5-small');
-  assert(defaults.wiki.embeddingDimensions === 384, 'default embedding dimensions should be 384 for multilingual-e5-small');
+  assert(defaults.wiki.embeddingModel === 'dragonkue/multilingual-e5-small-ko-v2', 'default embedding model should be the Korean E5 fine-tune');
+  assert(defaults.wiki.embeddingDimensions === 384, 'default embedding dimensions should be 384 for the Korean E5 model');
   assert(defaults.wiki.embeddingDevice === 'auto', 'default embedding device should be auto');
   assert(defaults.wiki.embeddingDtype === 'q8', 'default embedding dtype should be q8');
   assert(defaults.wiki.embeddingBatchMode === 'auto', 'embedding batch mode should default to auto');
@@ -302,7 +302,7 @@ function main() {
   persisted.wiki.databaseMode = 'memory';
   persisted.wiki.embeddingProvider = 'disabled';
   persisted.wiki.semanticSearchEnabled = false;
-  persisted.wiki.embeddingModel = '';
+  persisted.wiki.embeddingModel = 'intfloat/multilingual-e5-small';
   persisted.wiki.embeddingDimensions = 0;
   persisted.wiki.semanticLimit = 20;
   Object.assign(persisted.wiki, {
@@ -328,7 +328,7 @@ function main() {
   assert(migrated.wiki.databaseMode === 'file', 'persisted memory sqlite mode should migrate to file mode');
   assert(migrated.wiki.semanticSearchEnabled === true, 'persisted disabled semantic search should migrate to enabled');
   assert(migrated.wiki.embeddingProvider === 'local_transformers', 'persisted disabled embedding provider should migrate to local_transformers');
-  assert(migrated.wiki.embeddingModel === 'intfloat/multilingual-e5-small', 'persisted disabled embedding model should migrate to multilingual-e5-small');
+  assert(migrated.wiki.embeddingModel === 'dragonkue/multilingual-e5-small-ko-v2', 'persisted multilingual E5 should migrate to the Korean E5 fine-tune');
   assert(migrated.wiki.embeddingDimensions === 384, 'persisted disabled embedding dimensions should migrate to 384');
   assert(migrated.wiki.embeddingDevice === 'auto', 'persisted disabled embedding device should migrate to auto');
   assert(migrated.wiki.embeddingDtype === 'q8', 'persisted disabled embedding dtype should migrate to q8');
@@ -513,7 +513,7 @@ function main() {
   richImportOff.wiki.richImportEnabled = false;
   validateRuntimeConfig(richImportOff);
   localEmbeddingConfig.wiki.embeddingProvider = 'local_transformers';
-  localEmbeddingConfig.wiki.embeddingModel = 'intfloat/multilingual-e5-small';
+  localEmbeddingConfig.wiki.embeddingModel = 'dragonkue/multilingual-e5-small-ko-v2';
   localEmbeddingConfig.wiki.embeddingDimensions = 384;
   localEmbeddingConfig.wiki.embeddingDevice = 'webgpu';
   localEmbeddingConfig.wiki.embeddingDtype = 'q8';

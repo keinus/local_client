@@ -210,7 +210,7 @@ function createAdminJobsView({
     const cutoffField = document.getElementById('adminWikiSemanticScoreThreshold');
     const semanticEnabled = enabledField ? Boolean(enabledField.checked) : wiki.semanticSearchEnabled !== false;
     const provider = String(support.embeddingProvider || wiki.embeddingProvider || 'local_transformers');
-    const model = String(support.embeddingModel || wiki.embeddingModel || 'intfloat/multilingual-e5-small');
+    const model = String(support.embeddingModel || wiki.embeddingModel || 'dragonkue/multilingual-e5-small-ko-v2');
     const dimensions = Number(support.embeddingDimensions || wiki.embeddingDimensions || 384);
     const device = String(support.embeddingDevice || wiki.embeddingDevice || 'auto');
     const dtype = String(support.embeddingDtype || wiki.embeddingDtype || 'q8');
@@ -248,8 +248,9 @@ function createAdminJobsView({
     const searchTables = searchStatus.tables && typeof searchStatus.tables === 'object' ? searchStatus.tables : {};
     const requiredIndices = searchStatus.required && typeof searchStatus.required === 'object' ? searchStatus.required : {};
     const tableName = String(manifest.chunks_table || support.tableName || '').trim();
-    const searchReady = searchStatus.ready === true;
-    const statusValue = searchReady ? 'Ready' : 'Check';
+    const embeddingChanged = searchStatus.reason === 'wiki_search_embedding_model_changed';
+    const searchReady = searchStatus.ready === true && !embeddingChanged;
+    const statusValue = embeddingChanged ? 'Keyword search' : searchReady ? 'Ready' : 'Check';
     const statusTone = searchReady ? 'good' : 'warning';
     const issueText = (Array.isArray(searchStatus.errors) && searchStatus.errors.length)
       ? searchStatus.errors[0]
@@ -274,7 +275,7 @@ function createAdminJobsView({
       </section>
       ${adminMiniStatHtml('LanceDB', lanceOk ? 'Ready' : 'Missing', support.loadedName || 'native module', lanceOk ? 'good' : 'warning')}
       ${adminMiniStatHtml('Generation', formatNumber(searchStatus.generation || 0), searchReady ? 'active and verified' : issueText, statusTone)}
-      ${adminMiniStatHtml('ANN', semanticEnabled ? 'Enabled' : 'Disabled', `cutoff ${scoreCutoff > 0 ? scoreCutoff.toFixed(2) : 'off'}`, semanticEnabled && supportEnabled ? 'good' : '')}
+      ${adminMiniStatHtml('ANN', embeddingChanged ? 'Inactive' : semanticEnabled ? 'Enabled' : 'Disabled', `cutoff ${scoreCutoff > 0 ? scoreCutoff.toFixed(2) : 'off'}`, embeddingChanged ? 'warning' : semanticEnabled && supportEnabled ? 'good' : '')}
       ${adminMiniStatHtml('Queue', queueProgressValue, queueDetail, failed ? 'warning' : '')}
       ${adminMiniStatHtml('Searchable', formatNumber(searchable), `${formatNumber(lexicalPending)} lexical pending`, lexicalPending ? 'warning' : 'good')}
       ${adminMiniStatHtml('Vectors', formatNumber(vectorSynced), `${formatNumber(vectorPending)} pending`, vectorPending ? 'warning' : 'good')}

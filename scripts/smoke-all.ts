@@ -104,6 +104,7 @@ const suites = [
   electronScript('smoke-agentic-workspace-required'),
   nodeScript('smoke-agentic-patch-quality'),
   electronScript('smoke-agentic-slash-commands'),
+  electronScript('smoke-bundled-playwright-mcp'),
   electronScript('smoke-agentic-mcp-management'),
   electronScript('smoke-mcp-process-manager'),
   nodeScript('smoke-agentic-skills'),

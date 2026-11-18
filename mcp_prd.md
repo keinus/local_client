@@ -5,9 +5,9 @@ Agentic 실행은 Codex app-server에 맡긴다. Admin의 MCP 설치·설정·�
 ## 실행 경로
 
 - 로컬 및 SSH 작업에서 활성 stdio MCP 서버의 command·args·env·cwd와 도구 allow/deny 목록을 로컬 Codex의 native thread 설정으로 전달한다. MCP 서버 프로세스는 앱이 실행되는 컴퓨터에서 시작한다.
-- RAG·Admin: 기존 mcpProcessHost/mcpConnectionRegistry가 연결 재사용·검색·진단을 관리한다. 서버별 ragSearchEnabled는 검색 포함 여부만 제어한다.
+- RAG·Admin의 서버 연결·검색·진단은 `src/mcpProcessHost.ts`와 `src/agentic/mcpConnectionRegistry.ts`가 관리한다. 서버별 `ragSearchEnabled`는 공통 검색의 포함 여부를 제어한다.
 
-`src/agentic/codexConfig.ts`가 MCP 설정을 전달한다. SSH 작업공간의 파일과 원격 셸 명령은 별도 `ssh_*` 도구가 처리한다. 이벤트는 native MCP 도구 결과를 앱 UI로 변환하며 추가 권한은 Codex의 승인 요청에 응답한다.
+`src/agentic/codexConfig.ts`가 native MCP 설정을 전달한다. 항상 승인 모드는 `default_tools_approval_mode=approve`, 사용자 승인 모드는 `auto`를 사용한다. 서버 및 도구별 활성화 설정은 두 모드에 적용한다. 도구 실행 이벤트는 앱 UI에 투영하고 추가 승인에는 원래 Codex 요청으로 응답한다.
 
 ## 설정 계약
 
@@ -57,9 +57,9 @@ Agentic 실행은 Codex app-server에 맡긴다. Admin의 MCP 설치·설정·�
 - `envFromHost`: host process env에서 전달할 env key allowlist
 - `allowTools`: 비어 있으면 denyTools 제외 전체 허용
 - `denyTools`: allowTools보다 우선
-- `autoApproveReadOnly`: MCP tool annotation이 read-only일 때만 자동 승인 후보가 된다
+- `autoApproveReadOnly`는 공통 RAG 검색의 서버 사용 조건이다. 해당 도구도 `readOnlyHint=true`이고 `destructiveHint`가 `true`가 아니어야 한다.
 - `ragSearchEnabled`: 기본 true. false면 Chat·Knowledge·Agentic의 공통 RAG 검색에서 제외하며 Agentic의 명시적 MCP 도구 접근은 유지한다
-- `maxRevealedTools` / `maxSchemaTokens`: 지연 노출 도구 수·추정 schema token 상한, 기본 12개/6,000토큰
+- `maxRevealedTools`와 `maxSchemaTokens`는 이전 설정 파일을 위한 호환 필드다. Codex에는 활성 서버와 허용·차단 도구 목록을 전달한다.
 
 secret 정책:
 
@@ -94,7 +94,7 @@ secret 정책:
 
 ### 11.2 UI
 
-Admin > MCP가 제공하는 화면:
+Admin의 `MCP 서버`에서 다음 작업을 할 수 있다.
 
 - Install manifest, Import MCP ZIP, Add stdio server
 - MCP 전체 enable/disable과 Reload all

@@ -83,8 +83,11 @@ function main() {
   }
   const buildSkillDir = path.join(repoRoot, 'build', 'resources', 'skills');
   assert(fs.existsSync(buildSkillDir), 'skill resources should be copied into build/resources/skills');
-  assert(fs.existsSync(path.join(buildSkillDir, 'bundled', 'software-development', 'systematic-debugging', 'SKILL.md')), 'built skill resource missing');
-  assert(!fs.existsSync(path.join(buildSkillDir, 'bundled', 'mcp')), 'MCP bundled skill resources should be excluded');
+  const builtCollections = fs.readdirSync(path.join(buildSkillDir, 'bundled')).sort();
+  assert(builtCollections.join(',') === 'mattpocock,superpowers', `unexpected built skill collections: ${builtCollections}`);
+  assert(!fs.existsSync(path.join(buildSkillDir, 'optional')), 'retired optional skills should be excluded from the build');
+  assert(fs.existsSync(path.join(buildSkillDir, 'bundled', 'superpowers', 'systematic-debugging', 'SKILL.md')), 'built Superpowers skill missing');
+  assert(fs.existsSync(path.join(buildSkillDir, 'bundled', 'mattpocock', 'engineering', 'tdd', 'mocking.md')), 'built Matt Pocock skill reference missing');
 
   const checkedSources = [
     ...readRendererSources(repoRoot).entries(),

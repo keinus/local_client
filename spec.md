@@ -1,12 +1,12 @@
 # 개인 기록 (Private Archive) 기술 사양
 
-이 문서는 `personal-archive-desktop` `0.7.28` 코드베이스의 현재 구현 사양서이다. 기능별 입력과 결과, 실행 경로, 저장 구조, 외부 연동 계약, 실패 처리와 검증 기준을 정의한다.
+이 문서는 `personal-archive-desktop` `0.7.29` 코드베이스의 현재 구현 사양서이다. 기능별 입력과 결과, 실행 경로, 저장 구조, 외부 연동 계약, 실패 처리와 검증 기준을 정의한다.
 
 - 제품명: `개인 기록`
 - 영문 보조명: `Private Archive`
 - 코드 패키지: `personal-archive-desktop`
 - 패키징 이름: `PrivateArchive`
-- 문서 기준일: `2026-11-12` (Asia/Seoul)
+- 문서 기준일: `2026-11-18` (Asia/Seoul)
 - 코드 기준: `main.ts`, `preload.ts`, `renderer/`, `src/`, `resources/prompts/`, `scripts/`
 - 관련 문서: [README](./README.md), [제품 요구사항](./prd.md), [RAG 설계 문서](./rag.md), [사용자 매뉴얼](./manual.md)
 - 생성 산출물 제외: `build/`, `dist/`, `output/`, `node_modules/`
@@ -29,17 +29,16 @@
 | Chat | 모델·질문·대화 이력과 선택적 RAG/첨부로 요청 | 응답, reasoning, thread history, citation·trace | `renderer/features/chat/`, `src/chatService.ts`, `src/historyStore.ts` |
 | Knowledge 작성 | 제목·Markdown·태그·요약을 공통 편집기에서 저장 | Wiki 문서와 revision, 검색 갱신 queue | `renderer/features/knowledge/editor.ts`, `src/wikiStore.ts` |
 | 자료 가져오기 | 텍스트·Markdown·DOCX·PDF·HTML·이미지·붙여넣기·URL·자료 폴더 | 입력 스냅샷, 첨부, 수정 가능한 Wiki 초안 | `src/knowledge/importService.ts`, `src/knowledge/documentParser.ts`, `src/knowledge/importSources.ts` |
-| AI 구성·검수 | 모델 한도 내 작성, 필요 시 분할·묶기, 원문 대조와 검수 후보 재판정 | 여러 Wiki 초안과 검수 결과, 명시적 저장 | `src/knowledge/wikiComposer.ts`, `src/knowledge/wikiComposerSimple.ts`, `src/knowledge/reviewVerification.ts` |
+| AI 구성·검수 | 원문 순서에 따른 v5 Wiki 초안 작성, 사용자 선택에 따른 원문 대조 | 편집 가능한 Wiki 초안, 크기 검증, 명시적 저장 | `src/knowledge/wikiAgentRunner.ts`, `src/knowledge/wikiAgentTools.ts`, `src/knowledge/importService.ts` |
 | 지식 탐색·관리 | 트리·컬렉션·검색·즐겨찾기·최근 열람·오래된 지식 검토 | 문서 조회·이동·삭제·검토 상태 | `renderer/features/knowledge/`, `src/knowledge/agedKnowledge.ts` |
 | 백업·복원 | KB ZIP export/import, Markdown 폴더 import | 문서·관계·첨부·입력 스냅샷의 보관·복원 | `src/knowledge/kbArchiveV3.ts`, `src/wiki/kbZipCodec.ts` |
 | Wiki/MCP RAG | 질문으로 로컬 Wiki와 조건을 만족한 읽기 전용 MCP 병렬 검색 | `[D#]` 근거 context, citation 목록, 검색 trace | `src/ragPreparationService.ts`, `src/workers/ragWorker.ts`, `src/mcpRagSearch.ts` |
 | 로컬 Agentic | 번들 Codex의 파일·명령·MCP 실행 | 답변·도구 결과·native 세션 | `src/agentic/codexRunService.ts` |
 | SSH Agentic | 로컬 Codex와 SSH 도구 | 원격 파일·승인된 명령 | `src/agentic/codexSshTools.ts`, `src/agentic/ssh/` |
-
-| MCP·Skills 관리 | 서버 설정/패키지 설치, 로컬 skill 조회·편집·선택 | 재사용 가능한 MCP 연결과 지연 노출 도구, skill 파일 | `src/mcpProcessHost.ts`, `src/agentic/mcpInstallStore.ts`, `src/agentic/skillStore.ts` |
+| MCP·Skills 관리 | 서버 설정/패키지 설치, 로컬 skill 조회·편집·선택 | RAG·Admin용 MCP 연결, Codex MCP 설정, skill 파일 | `src/mcpProcessHost.ts`, `src/agentic/codexConfig.ts`, `src/agentic/skillStore.ts` |
 | Admin | upstream·생성 옵션·경로·RAG·검색·DB·Agentic 설정과 진단 | 저장/적용 설정 snapshot, 모델 목록, 런타임 상태 | `renderer/features/admin/`, `src/config.ts`, `src/runtimeState.ts`, `src/ipc.ts` |
 
-일반 Knowledge 가져오기는 사용자의 저장 동작으로 Wiki를 확정한다. `/문서정리`는 명령 실행에 따라 중간 Wiki를 `draft`로 기록하고, 전체 검수를 마치면 `active`로 전환하는 별도 경로다. 두 경로의 저장 조건을 구분한다.
+Knowledge 가져오기는 사용자가 저장할 때 Wiki를 확정한다. Agentic에서는 로컬 작업공간의 준비된 Markdown과 KB ZIP을 `kb_register_file`로 등록한다. `/문서정리`의 입력은 Codex 작업 지시로 전달한다.
 
 ## 2. 구현 사상
 
@@ -55,15 +54,15 @@ LLM이 답을 만드는 방식보다 어떤 근거가 답에 들어갔는지를 
 
 신규 자료는 입력 스냅샷과 작성 중 초안으로 처리하며, 공통 Wiki 편집기에서 명시적으로 저장한 뒤 기본 RAG corpus에 들어간다. 구버전 raw source와 source link는 출처 확인·기존 초안 재개·백업 호환용으로 유지한다. Source 관리·승격 UI와 `raw_search_sources` 도구는 제공하지 않는다.
 
-Wiki의 `active` 상태는 검색 포함 조건이다. 모든 active 문서가 사람이 수동 검수했다는 보장은 아니다. REST로 생성한 문서와 `/문서정리`가 완료 후 활성화한 문서도 존재한다.
+Wiki의 `active` 상태는 검색 포함 조건이다. 수동 편집과 자료 가져오기는 사용자가 저장할 때 검색 갱신을 예약한다. 원문 대조 결과는 별도의 검수 데이터로 관리한다.
 
 ### 2.4 Degrade gracefully
 
 로컬 ANN, upstream 모델, streaming, Agentic tool call 중 일부가 실패해도 전체 앱이 무너지지 않아야 한다. embedding 또는 ANN이 준비되지 않으면 LanceDB BM25/exact/n-gram으로 검색을 계속한다. 기본 벡터 우선 모드는 유효 벡터 출발점이 없으면 그래프를 확장하지 않는다. upstream stream 오류는 구조화된 오류 또는 fallback 경로로 표면화한다.
 
-### 2.5 Approval before mutation
+### 2.5 작업공간 정책과 실행 승인
 
-Agentic runtime은 읽기와 검색을 적극적으로 허용하지만, 파일 변경과 terminal/process 실행은 workspace policy와 approval gate를 통과해야 한다. 사용자가 맡기는 작업은 강력해야 하지만, 자동 변경은 추적 가능하고 되돌릴 수 있는 형태로 남아야 한다.
+Agentic의 읽기·쓰기·셸 범위는 적용된 workspace policy에 따른다. 기본값인 항상 승인은 허용된 작업을 자동 실행하며, 사용자 승인 모드에서는 Codex의 권한 요청을 UI에서 처리한다.
 
 ## 3. 전체 아키텍처
 
@@ -80,13 +79,18 @@ flowchart LR
   McpHost --> McpProcess[MCP utility process<br/>persistent server registry]
   IPC --> Chat[In-process Chat service]
   IPC --> RAG[prepareRag / buildRagResult<br/>공통 비동기 검색과 context 조립]
+  IPC --> Agentic[Codex run service<br/>workspace, approvals, sessions]
   Chat --> RAG
   RAG --> Wiki[Wiki store + search<br/>SQLite control plane + LanceDB]
-  Chat --> Upstream[OpenAI-compatible upstream]
-  Chat --> Agentic[Agentic runtime<br/>workspace tools, approvals, sessions]
+  RAG --> McpHost
+  Chat --> ChatCodex[공용 생성 큐 / Codex 임시 스레드]
+  ChatCodex --> Upstream[Upstream 모델 API]
+  Jobs --> WikiCodex[Knowledge 가져오기 / Codex 작성]
+  WikiCodex --> Upstream
   Agentic --> Workspace[Selected workspace]
   Agentic --> RAG
-  Agentic --> McpHost
+  Agentic --> Upstream
+  Agentic --> NativeMcp[Codex native MCP]
   SearchProcess --> EmbeddingHost[Shared embedding host<br/>utility process RPC]
 ```
 
@@ -95,12 +99,12 @@ flowchart LR
 | Electron shell | `main.ts`, `preload.ts` | 앱 부트스트랩, 보안 설정, 채팅 서비스/IPC 시작, renderer bridge |
 | Renderer UI | `renderer/app.ts`, `renderer/state.ts`, `renderer/features/`, `renderer/shared/`, `renderer/chat-markdown-viewer.tsx` | feature 조립, 상태, 화면별 제어·렌더링과 markdown/citation |
 | IPC orchestration | `src/ipc.ts` | renderer-main 계약, 작업 취소, worker job orchestration, dialog/window control |
-| 내부 채팅 서비스 | `src/chatService.ts` | 내부 채팅 요청 검증, RAG 적용, upstream relay, stream parsing |
+| 내부 채팅 서비스 | `src/chatService.ts`, `src/codexGeneration.ts` | 내부 채팅 검증, RAG, 공용 생성 큐, Codex 이벤트의 Chat 응답 변환 |
 | Wiki/RAG engine | `src/wikiStore.ts`, `src/wikiSearchProjection.ts`, `src/wikiSearchStore.ts`, `src/wikiSearchFusion.ts`, `src/wikiVectorStore.ts`, `src/ragPreparationService.ts`, `src/workers/ragWorker.ts` | SQLite Wiki/state, LanceDB 벡터 우선 검색, 병렬 Wiki/MCP 검색, context 조립 |
 | Context budget | `src/contextAssembler.ts`, `src/ragContextBudget.ts`, `src/ragPromptBudget.ts`, `src/contextCompactor.ts` | Chat RAG 모델 토큰 예산, 비-RAG byte fitting, capacity 오류 후 compaction |
-| Knowledge authoring | `src/knowledge/`, `src/ipc/registerKnowledgeImportIpc.ts`, `renderer/features/knowledge/` | 입력 스냅샷, 문서 파싱, 공통 Wiki 편집, 기본 구성 v4·검수와 v3 호환, 백업·복원 |
+| Knowledge authoring | `src/knowledge/`, `src/ipc/registerKnowledgeImportIpc.ts`, `renderer/features/knowledge/` | 입력 스냅샷, Wiki v5 작성, 선택 원문 대조, v2~v4 자료 호환, 백업·복원 |
 | MCP RAG adapter | `src/mcpRagSearch.ts` | 읽기 전용 데이터 검색 tool 탐지, 결과 표준화, timeout/failure 격리 |
-| Agentic runtime | `src/agentic/**` | workspace registry, policy, private agent loop, tool registry, approvals, session DB |
+| Agentic runtime | `src/agentic/codexRunService.ts`, `src/agentic/codexRuntimePool.ts` | 작업공간 정책, Codex 연결·세션, 승인·이벤트 투영 |
 | Process isolation | `src/mcpProcessHost.ts`, `src/wikiSearchProjectionHost.ts`, `src/embeddingHost.ts`, `src/workers/*Process.ts` | MCP connection, automatic search projection, local embedding을 앱 소유 utility process로 격리 |
 | Attachment handling | `src/attachmentStore.ts`, `renderer/app.ts` | image 저장/검증, text prompt 삽입, history metadata |
 | Build and smoke | `scripts/**` | build, packaging, smoke 검증, Electron Node runner |
@@ -159,9 +163,9 @@ Renderer는 Node API를 직접 사용하지 않고 `preload.ts`가 노출하는 
 | LanceDB vector store | `data/lancedb/wiki_vectors/` |
 | Transformers model cache | `data/models/transformers/` |
 | Agentic session DB | `data/agentic/state.sqlite` |
-| Agentic approvals/processes | `data/agentic/approvals.json`, `data/agentic/processes/` |
+| Agentic Codex 세션과 앱 대화 매핑 | `data/agentic/codex/`, `data/agentic/codex/app-threads/` |
+| Chat 및 Wiki 작성의 별도 Codex 작업 영역 | `data/codex/generation/`, `data/agentic/wiki-author-codex/` |
 | Agentic skill packs | `data/agentic/skill-packs/` |
-| 문서정리 원문·대응표·검수 상태 | `data/agentic/document-organization/<scope>/<job-id>/` |
 | SSH workspace·신뢰 host | `data/agentic/ssh/ssh-workspaces.json`, `data/agentic/ssh/known-hosts.json` |
 | MCP managed packages | `data/mcp/packages/` |
 | 로그 | `data/logs/app.log` |
@@ -195,19 +199,21 @@ Renderer는 Node API를 직접 사용하지 않고 `preload.ts`가 노출하는 
 
 ### 7.1 Upstream 제한시간
 
-`upstream.timeoutMs`는 응답 헤더 또는 다음 스트림 청크를 기다리는 idle timeout이며 기본 900,000ms입니다. 기존 `provider.upstreamTimeoutMs`의 사용자 지정값은 로드 시 옮기고 서버 설정은 제거합니다.
+`upstream.timeoutMs`의 기본값은 900,000ms다. Chat의 Codex 생성에서는 답변·추론 등 진행 이벤트를 기준으로 idle 타이머를 갱신한다. 기존 `provider.upstreamTimeoutMs`의 사용자 지정값은 로드 시 옮긴다.
 
 ### 7.2 API path 설정
 
-`apiPaths.upstreamModelCatalogPath`와 `apiPaths.upstreamChatCompletionsPath`는 앱이 호출하는 upstream 경로입니다. 외부 클라이언트용 수신 경로는 없습니다.
+`src/apiPaths.ts`는 `upstream.baseUrl`의 경로를 API 접두 경로로 사용한다. 기본 설정의 `/v1/models`, `/v1/responses`, `/v1/chat/completions`는 각각 `/models`, `/responses`, `/chat/completions`를 접두 경로에 붙인다. 예를 들어 `https://host/proxy/v1`의 Codex 요청은 `https://host/proxy/v1/responses`로 간다. 호스트만 입력한 주소에는 기본 접두 경로 `/v1`을 사용한다.
+
+모델 목록은 `apiPaths.upstreamModelCatalogPath`, Codex의 Chat·Wiki 작성·Agentic은 `apiPaths.upstreamResponsesPath`를 사용한다. Knowledge 가져오기 프로세스의 원문 대조 등 Chat Completions 호출은 `apiPaths.upstreamChatCompletionsPath`를 사용한다. 사용자 지정 경로를 유지하며 Codex의 Responses 경로는 `/responses`로 끝나야 한다. 저장 기본값은 [런타임 기준표](docs/runtime-reference.md)에 있다.
 
 ### 7.3 Wiki 검색 설정
 
-Wiki는 file database mode를 강제한다. semantic ANN은 local Transformers 기반 `intfloat/multilingual-e5-small`, 384 dims를 사용한다. embedding batch는 `auto`, 시작 16, 최대 32, 최대 16,384 token이며 lexical-first와 embedding cache, projection pipeline depth 2를 기본으로 한다. 기본 순위는 `vector_first`: 벡터 20개, 중복 없는 BM25 최대 2개, 직접 링크 그래프 최대 3개이다. `weighted_rrf`는 비교용이며 별도 reranker는 없다.
+Wiki는 file database mode를 강제한다. semantic ANN은 local Transformers 기반 `dragonkue/multilingual-e5-small-ko-v2`, 384 dims를 사용한다. embedding batch는 `auto`, 시작 16, 최대 32, 최대 16,384 token이며 lexical-first와 embedding cache, projection pipeline depth 2를 기본으로 한다. 기본 순위는 `vector_first`: 벡터 20개, 중복 없는 BM25 최대 2개, 직접 링크 그래프 최대 3개이다. `weighted_rrf`는 비교용이며 별도 reranker는 없다.
 
 ### 7.4 RAG budget 설정
 
-일반 Chat RAG는 요청 Top-K(기본 25)와 전체 모델 입력 토큰 한도를 사용한다. `ragContextBudget`이 출력 예약·안전 여유를 제외한 한도 안에서 검색 순위를 보존하고, 경계 근거만 발췌한 뒤 하위 근거를 제외한다. `contextMaxCharsTotal`, `contextDocsMaxChars`, `upstreamMaxBytes`를 일반 Chat RAG의 고정 상한으로 재적용하지 않는다. 비-RAG·공용 LLM 작업의 기존 byte fitting, Agentic 1 MiB 전송 제한은 별개이다.
+일반 Chat RAG는 요청 Top-K(기본 25)와 전체 모델 입력 토큰 한도를 사용한다. `ragContextBudget`이 출력 예약·안전 여유를 제외한 한도 안에서 검색 순위를 보존하고, 경계 근거만 발췌한 뒤 하위 근거를 제외한다. `contextMaxCharsTotal`, `contextDocsMaxChars`, `upstreamMaxBytes`를 일반 Chat RAG의 고정 상한으로 재적용하지 않는다. 비-RAG 채팅은 기존 byte fitting을 적용한다. Agentic의 검색 발췌 문자 한도와 세션 압축은 [Agentic 컨텍스트 정책](docs/agentic-context-policy.md)을 따른다.
 
 Admin의 모델별 전체 토큰 한도는 `upstream.modelOverrides[modelId].contextWindow`에 저장한다. 모델별 생성 설정은 같은 override의 `generation`에 저장하고, `src/modelGenerationSettings.ts`가 지원 추론 강도·숫자 추론 예산·합산 출력 예산을 검증한다. 자세한 입력 규칙은 [매뉴얼](./manual.md#모델별-생성-설정)을 따른다.
 
@@ -233,7 +239,7 @@ Wiki search projection 기본값은 `searchSyncMode=after_commit`이다. `manual
 6. 일반 Chat이고 RAG가 enabled이면 공통 `prepareRag()`로 Wiki와 허용된 읽기 전용 MCP를 병렬 검색한다. 이미 준비된 `metadata.rag.applied=true` 요청은 검색을 반복하지 않는다.
 7. RAG trace를 `X-Rag-Trace` header로 설정한다.
 8. upstream body를 만들고 RAG는 모델 토큰 예산, 비-RAG는 기존 byte fitting과 모델 한도를 검사한다.
-9. 프로세스 공용 FIFO client에서 upstream streaming 요청을 실행한다. 내부 응답은 요청에 따라 SSE 또는 JSON이며 네트워크 수신 포트를 열지 않는다.
+9. 프로세스 공용 FIFO에서 임시 Codex 스레드를 만들고 upstream Responses로 생성한다. 내부 Chat 응답은 요청에 따라 SSE 또는 JSON이다.
 10. 응답, trace, reasoning/text delta를 history에 저장한다.
 
 Renderer가 만드는 attachment-bearing Chat 요청은 `metadata.rag.enabled=false`다. Image는 OpenAI-compatible `image_url` content part로 보내고, text attachment는 `<attached_file>` block으로 user text에 포함한다. Image 저장본은 파일당 main-process 2 MiB 상한과 `attachments/chat/` 경로 검사를 다시 통과한다.
@@ -244,9 +250,9 @@ Renderer가 만드는 attachment-bearing Chat 요청은 `metadata.rag.enabled=fa
 
 ### 8.3 Streaming 설계
 
-일반 stream은 upstream SSE를 relay한다. Agentic stream은 일반 answer delta와 별개로 `agentic_event` chunk를 보낸다. Renderer는 이 event를 `reasoning`, `assistant_text`, `command`, `tool_result`, `approval`, `recovery`, `error` segment로 복원한다.
+일반 stream은 Codex의 텍스트·추론 이벤트를 Chat Completions 형태로 투영한다. 내부 Agentic stream의 `agentic_event` chunk는 답변, 추론, 명령, 도구 결과, 승인, 복구, 오류 등을 전달한다. 데스크톱 Agentic은 전용 `agentic:run-event` IPC를 사용한다.
 
-`src/upstreamLlmClient.ts`의 공용 생성 큐는 `src/codexGeneration.ts`에서 로컬 Codex에 요청을 연결한다. Chat과 Wiki는 임시 스레드, Agentic은 영속 스레드를 사용한다. 모델 목록·임베딩·로컬 IPC·검색은 생성 큐의 대상이 아니다.
+`src/upstreamLlmClient.ts`의 main 프로세스 생성 큐는 `src/codexGeneration.ts`가 설치한 Codex 전송을 사용한다. Chat은 호환 연결의 임시 스레드에 대화 이력을 주입한다. Agentic은 영속 스레드를 재개하며, Wiki 작성은 가져오기 프로세스에서 별도 Codex 클라이언트를 사용한다.
 
 ### 8.4 Chat 요청·응답 계약
 
@@ -294,18 +300,17 @@ Renderer가 만드는 attachment-bearing Chat 요청은 `metadata.rag.enabled=fa
 | source link | Wiki page와 raw source의 연결 | 간접 참조 |
 | Wiki asset | 문서에 연결된 local asset | 문서 렌더링과 보관 |
 
-파일·붙여넣기·URL 입력을 공통 Wiki 편집기에서 확인하고 `AI로 정리` 또는 직접 편집한 뒤 저장한다. 기본 AI 구성은 `src/knowledge/wikiComposer.ts`가 export하는 `wikiAgentRunner.ts`의 `composeWikisAgent()`이며 `compositionVersion: 5`를 반환한다. 한 번의 실행 요청으로 원문 읽기·초안 쓰기·완료 확인 도구를 사용하며 16,000토큰 목표와 20,000토큰 상한을 지킨다. 추가 지시와 원문 대조는 선택이며 사후 packing과 자동 검수를 실행하지 않는다. v2~v4 구성과 검수는 기존 초안·검수 데이터 호환 경로로 남아 있다. 검수 경고는 사용자가 수정·저장할 수 있는 초안에 남고, 일반 편집은 문서 ID·경로와 revision 충돌 검사를 유지한다. 이전 본문 전체의 일반 편집 복원 기능은 없다. KB v3 ZIP은 문서·관계·참조 중인 첨부·입력 스냅샷을 보존하며 복원 기본 정책은 기존 문서 유지이다. 구버전 materialize/change set API는 기존 자료 호환용이다.
+파일·붙여넣기·URL 입력을 공통 Wiki 편집기에서 확인해 직접 편집하거나 `AI로 정리`를 실행한 뒤 저장한다. 일반 편집은 문서 ID·경로와 revision 충돌 검사를 유지한다. KB v3 ZIP은 문서·관계·참조 중인 첨부·입력 스냅샷을 보존하며 기본 복원 정책은 기존 문서 유지다. 구버전 materialize/change set API는 저장 자료를 읽고 적용하는 호환 경로다.
 
 ### 9.1 기본 AI 구성과 검수
 
-1. 입력 본문과 문서 IR을 준비하고 필요한 이미지 분석을 수행한다.
-2. 모델 입력 예산에 원문이 들어가면 해당 범위를 함께 작성한다. 초과할 때만 원문을 더 작은 범위로 나눈다.
-3. 단일 Wiki 생성 또는 작성 범위 계획을 받아 순서대로 작성한다. 실제 출력 한도 오류가 발생하면 별도 분할 계획으로 재시도한다.
-4. 작성 범위를 축약하지 않고 Wiki당 최대 20,000토큰을 기준으로 묶는다. tokenizer를 사용할 수 없으면 보수적인 UTF-8 byte 기준을 사용한다. v4 초안 적용은 이 token 기준을 검사하고, 일반 Wiki CRUD와 구버전 초안의 `maxWikiPageChars` 문자 검사는 별도 경로다.
-5. 최종 Wiki와 원문을 읽기 전용으로 대조한다. 입력 한도를 넘으면 검수 범위를 나누고, 기본 경로는 검수 후보의 근거 확인·재판정도 수행한다.
-6. `qualityReport`에 본문·metadata·원문 hash, 검수 범위, 완료 여부, 이슈와 판정 결과를 남긴다. 검수 실패·미완료는 `uncertain` 또는 `unreviewed`/`needs_review` 상태로 보이며 자동 합격 처리하지 않는다.
+1. `src/knowledge/importService.ts`가 고정된 원문 스냅샷과 문서 IR을 준비한다. 이미지 분석을 선택한 경우 해당 결과를 작성에 제공한다.
+2. `src/knowledge/wikiComposer.ts`의 `composeWikis`는 `src/knowledge/wikiAgentRunner.ts`의 `composeWikisAgent()`를 호출한다. 전용 Codex 프로세스와 설정된 모델의 streaming Responses를 사용하며, `src/knowledge/wikiAgentTools.ts`의 `read_document`, `write_wiki`, `finish_wikis`만 허용한다.
+3. 작성 도구는 원문의 위치를 커서로 확인하고 순번이 있는 Markdown 조각을 누적한다. 도구가 인정한 조각과 완료 초안을 `wiki-agent:v5` 체크포인트에 기록한다. 전체 원문의 읽기·할당, 최종 초안과 크기 검증이 끝나면 `compositionVersion: 5`의 완료 초안을 반환한다. 중단 시 완료 초안을 따로 편집할 수 있다.
+4. Wiki당 제목·요약·태그·본문을 합쳐 16,000토큰을 목표로 쓰고, 저장 시 20,000토큰 상한을 검증한다. `src/knowledge/wikiSizePolicy.ts`는 작성 모델의 토크나이저 또는 보수적 UTF-8 바이트 상한으로 측정한다. 상한 이내임을 확인하지 못한 초안은 편집 가능 상태로 보관한다. 크기 정책과 측정 근거는 저장 후 편집 및 KB ZIP 백업·복원에도 적용한다.
+5. 사용자는 크기가 검증된 초안을 바로 저장하거나 원문 대조를 실행할 수 있다. 선택 대조는 `src/knowledge/wikiComposerSimple.ts`의 `recheckWikiSimple()`을 사용한다. 대조 동안 편집·저장이 가능하며 본문·문서 정보·원문 참조가 바뀌거나 저장이 끝난 경우 이전 대조 결과를 반영하지 않는다.
 
-일반 생성의 검수 경고는 명시적 사용자 저장을 일괄 차단하는 조건이 아니다. 이미지·추출 경고와 미검수 항목을 함께 확인할 수 있게 한다. 구현 근거: `src/knowledge/wikiComposerSimple.ts`, `src/knowledge/wikiPacking.ts`, `src/knowledge/compositionTokenizer.ts`, `src/knowledge/reviewVerification.ts`.
+v2~v4의 작성·분할·검수와 체크포인트는 기존 자료의 호환 경로다. 구조·크기 검증과 원문 대조 결과는 편집기에서 각각 표시한다.
 
 ### 9.2 가져오기 상태와 충돌 처리
 
@@ -412,13 +417,13 @@ Context assembler는 다음을 수행한다.
 | RAG token fitting | `ragContextBudget.ts` | 아니오 | 검색 순위 보존·경계 발췌·하위 근거 제외 |
 | context capacity fallback | `contextCompactor.ts`, `chatService.ts` | 예 | upstream context length 오류 후 재시도 |
 
-앞의 두 방식은 deterministic하고 local이다. LLM compaction은 upstream이 context capacity error를 반환했을 때 selected RAG hit를 요약해 non-stream retry를 시도한다. 다문서 합성은 stream/non-stream 양쪽을 지원하며 stream에서는 진행 heartbeat 뒤 최종 생성 토큰을 즉시 전달한다. Agentic의 세션 압축과 1 MiB 전송 상한은 [별도 정책](./docs/agentic-context-policy.md)을 따른다.
+앞의 두 방식은 deterministic하고 local이다. LLM compaction은 upstream이 context capacity error를 반환했을 때 selected RAG hit를 요약해 non-stream retry를 시도한다. 다문서 합성은 stream/non-stream 양쪽을 지원하며 stream에서는 진행 heartbeat 뒤 최종 생성 토큰을 즉시 전달한다. Agentic의 세션 압축은 [Agentic 컨텍스트 정책](./docs/agentic-context-policy.md)을 따른다.
 
 ## 15. Agentic runtime 설계
 
 Agentic의 실행 엔진은 번들 Codex app-server 0.167.1이다. Electron이 자식 프로세스를 시작하고 stdio JSONL로 initialize, thread/start 또는 thread/resume, turn/start를 호출한다. 기존 모델·도구 루프와 Agentic 전용 프롬프트는 제거했다.
 
-`src/agentic/codexClient.ts`는 프레이밍·요청 ID·오류·종료를 처리한다. `src/agentic/codexRunService.ts`는 app thread와 native thread 연결, RAG 전달, 취소·승인을 담당한다. `src/agentic/codexEvents.ts`는 기존 UI 이벤트로 변환한다. 인증키는 자식 환경에만 전달하고 세션 매핑이나 argv에 쓰지 않는다.
+`src/agentic/codexClient.ts`는 프레이밍·요청 ID·오류·종료를 처리한다. `src/agentic/codexRunService.ts`는 app thread와 native thread 연결, RAG 전달, 취소·승인을 담당한다. `src/agentic/codexEvents.ts`는 기존 UI 이벤트로 변환한다. upstream 인증은 게이트웨이가 HTTP 헤더에 적용하고, Codex가 게이트웨이에 사용하는 인증 값은 자식 환경으로 전달한다.
 
 workspace registry와 `.agentic/policy.json`으로 작업공간을 관리한다. 기본 로컬 작업공간은 Codex 내장 권한 프로필을 사용한다. 별도로 설정한 읽기 루트나 차단 패턴은 사용자 지정 권한 프로필에 적용한다. `agentic.approvals.executionMode`의 기본값 `always`는 허용된 파일 변경과 셸 실행을 자동으로 진행한다. `manual`은 Codex의 로컬 파일 변경과 셸 실행 승인 요청을 사용자에게 전달한다. 승인·거절은 원래 native 요청에 응답하며, 과거 승인 재개 payload는 실행할 수 없다.
 
@@ -426,11 +431,13 @@ Codex 상태는 `data/agentic/codex` 아래 전용 CODEX_HOME에 기록한다. �
 
 RAG는 `src/ragPreparationService.ts`의 retrievalOnly 검색 결과를 사용한다. 검색 발췌와 출처를 현재 사용자 입력에 첨부하고 활성화·scope·취소 정책을 유지한다. 설정된 MCP와 명시적 skill 입력은 Codex에 연결한다.
 
+`/goal`·`/목표`는 Codex native Goal을 설정한다. Codex가 후속 턴을 실행하며 앱은 진행·일시 정지·한도 도달·완료 상태를 `codex_goal` 이벤트로 기록한다. 로컬 쓰기 허용 작업공간의 `kb_register_file`은 준비된 Markdown 또는 PA KB ZIP을 앱의 Wiki 저장·복원에 연결한다. 기존 경로는 건너뛰며 사용자 승인 모드에서는 등록 전에 응답을 기다린다.
+
 SSH 작업의 Codex 프로세스와 MCP 연결은 로컬에서 실행한다. `src/agentic/codexSshTools.ts`가 원격 SFTP와 `ssh_run_command`를 제공한다. 명령은 원격 Linux 작업공간의 `/bin/sh`에서 SSH 계정 권한으로 실행한다. 앱은 모델에 원격 OS·셸을 명시하고, `<environment_context>`의 셸과 작업 경로가 로컬 Codex 호스트에 속한다고 안내한다. 사용자 승인 모드에서는 명령 실행 전에 확인한다.
 
 `src/codexResponsesGateway.ts`는 이전 도구 호출의 인수가 JSON 객체로 해석되지 않으면 해당 호출과 짝이 되는 출력을 모델 요청에서 제외한다. Codex는 원래 세션 기록을 보관한다. 공급자가 `namespace` 도구 스키마를 거부하면 게이트웨이는 개별 도구로 변환해 한 번 다시 요청하고 Codex에 원래 도구 식별자를 돌려준다.
 
-새 완료 표시는 Codex 턴 종료이며 앱 자체 의미 검토·완료 계약·검증 계획 엔진은 없다. 실제 명령 종료 코드와 도구 결과를 표시하며 과거 완료 평가 데이터는 계속 렌더링한다. 로컬 이미지 산출물은 경로·형식 검증 후 기존 미리보기에 전달한다.
+`Codex 응답 완료`는 턴 종료 상태다. 검증 화면은 실제 명령 종료 코드와 도구 결과를 표시하며, 과거 실행의 완료 평가 데이터도 계속 렌더링한다. 로컬 이미지 산출물은 경로·형식 검증 후 미리보기에 전달한다.
 
 Windows 초기 환경, SSH 제약, 패키징·검증 범위는 [Codex 실행 엔진](docs/agentic-codex-runtime.md)을 따른다.
 
@@ -449,6 +456,8 @@ Chat은 thread history, model selection, RAG controls, citation modal, trace dis
 ### 16.2 Agentic rendering
 
 Agentic renderer는 데스크톱 `agentic:run-event` IPC와 실행 snapshot을 segment로 복원하며 내부 스트림의 `agentic_event`도 처리한다. segment kind는 reasoning, assistant text, model status, command, tool stream/result, approval, recovery, error로 나뉜다. 선택된 run의 최신 `todo_snapshot`은 별도 진행 패널에 evidence와 함께 표시한다. 모델 selector는 thread model이 고정되면 disabled되고, composer는 Chat과 같은 attachment 규칙과 conversation find를 사용한다. 실행 상태는 active run status, event sequence, pending approval, start/resume 반환 status와 호환 SSE의 종료 상태를 함께 보고 판단한다.
+
+`작업 검토`에서는 현재 작업공간의 Git 변경 파일을 펼쳐 diff를 볼 수 있다. `작업`은 native 계획과 활동을, `검증`은 명령별 실행 결과를 표시한다. 이력의 실행 결과와 현재 Git 파일 상태는 각각 조회한다.
 
 ### 16.3 Admin rendering
 
@@ -482,7 +491,7 @@ Worker thread와 Electron utility process는 UI와 main process의 응답성을 
 | --- | --- | --- |
 | MCP RAG adapter | `src/mcpRagSearch.ts` | 안전한 읽기 전용 MCP 검색과 표준 doc hit 변환 |
 | 공통 비동기 함수 / 호환 worker entry | `src/ragPreparationService.ts`, `src/workers/ragWorker.ts` | 현재 앱은 `buildRagResult()`를 직접 호출하고 Wiki/MCP 병렬 검색·context 조립을 공유한다. worker entry는 독립 호출·검증용으로 유지 |
-| Utility process | `src/workers/knowledgeDocumentProcess.ts`, `src/workers/knowledgeImportProcess.ts` | 문서 파싱과 가져오기·구성 작업의 격리 |
+| Utility process | `src/workers/knowledgeDocumentProcess.ts`, `src/workers/knowledgeImportProcess.ts` | 문서 파싱, 가져오기, 전용 Codex 작성과 호환 검수 |
 | Cancellable worker thread | `src/workers/wikiImportWorker.ts` | Markdown folder import |
 | Cancellable worker thread | `src/workers/wikiKbImportWorker.ts` | KB ZIP import |
 | Search projection utility process | `src/workers/wikiSearchProjectionProcess.ts` | `after_commit` 및 명시적 drain/rebuild, chunk/vector/edge/head projection 처리 |
@@ -497,26 +506,25 @@ Worker thread와 Electron utility process는 UI와 main process의 응답성을 
 | --- | --- | --- |
 | Bootstrap | 앱 시작 실패 | bootstrap log 기록, 사용자 메시지 분기 |
 | Native module | SQLite/LanceDB 로드 실패 | rebuild 안내, fallback 가능 영역은 degrade |
-| Upstream timeout | 504 또는 stream terminated | 구조화된 오류, Agentic fallback/recovery |
+| Upstream timeout | 504 또는 stream terminated | 현재 요청의 오류 표시, Codex 스트림 재시도와 취소 |
 | 입력 용량 초과 | 모델 token 한도 또는 해당 경로 byte 제한 초과 | Chat RAG는 순위 보존 token fitting·필수 입력 검사, 비-RAG는 byte fitting, Agentic은 별도 세션 압축 |
 | ANN unavailable | embedding/vector search 실패 | LanceDB BM25/exact/n-gram 복구, 기본 모드 graph 생략 |
 | MCP utility process 종료 | 진행 중 MCP RPC 실패 | inline fallback 없이 다음 요청에서 process 재생성·최신 설정 재적용 |
 | Search projection process 종료 | automatic queue 중단 | backoff 후 재시작하고 durable queue/checkpoint 상태로 재개 |
-| Agentic approval | mutation 대기 | pending approval 상태 유지, resume으로 재개 |
-| Artifact incomplete | 산출물 미검증 | finalization recovery |
+| Agentic approval | 파일·명령 등 권한 결정 대기 | 원래 요청에 승인·거절을 전달하고 현재 턴을 이어감 |
+| Wiki 작성 중단 | 완료 초안 또는 진행 체크포인트 남음 | 작업 재개 또는 완료 초안을 별도 편집 |
 
 ## 19. 보안 설계
 
 - Electron sandbox와 context isolation을 약화하지 않는다.
 - renderer는 preload bridge를 통해서만 main 기능을 호출한다.
 - upstream token은 config JSON에 저장하지 않는다.
-- Wiki REST API는 loopback 전용이다.
-- Wiki REST API payload에서 token, api key, baseUrl, headers 같은 runtime 연결 값은 거부한다.
+- Wiki 조작은 허용된 renderer의 IPC로 받는다. AI 연결 값은 앱의 저장된 설정으로 결정한다.
 - Chat image path는 `attachments/chat/` 내부만 허용하고 file name은 content hash로 만든다.
 - HTML preview는 별도 sandbox/partition에서 실행하고 외부 request, redirect, 새 창과 permission을 차단한다.
 - raw source와 Wiki page의 trust boundary를 유지한다.
-- Agentic write/execute는 workspace policy와 approval gate를 통과해야 한다.
-- `.env`, `.git`, `node_modules`, `dist`, `build` 같은 경로와 workspace 밖 symlink escape를 차단한다.
+- Agentic write/execute는 적용된 workspace policy와 실행 승인 설정을 따른다.
+- 작업공간에 지정한 읽기 루트·차단 패턴·쓰기·실행 제한은 Codex 권한 프로필에 전달한다. `kb_register_file`은 실제 파일 경로가 로컬 작업공간 안에 있는지도 검사한다.
 - MCP env/args/stderr와 diagnostics는 secret pattern을 redaction하고, host env는 `envFromHost` allowlist만 전달한다.
 
 로컬 저장과 외부 전송의 경계는 다음과 같다.
@@ -626,13 +634,13 @@ npm run smoke:conversation-find
 | Provider | 모델·메시지·생성 옵션 validation, streaming/JSON 응답 처리 | `npm run smoke:chat-validation`, `npm run smoke:upstream-llm-singleton`, `npm run smoke:chat-stream-resilience` |
 | Chat source mode | 첨부 요청에서 RAG off, 요청 정책과 history metadata 일치 | `npm run smoke:chat-request-policy`, `npm run smoke:chat-attachments` |
 | Wiki·편집 | 문서·관계·revision·자산 참조를 저장하고 충돌 거부 | `npm run smoke:wiki-store`, `npm run smoke:wiki-assets`, `npm run smoke:wiki-workspace` |
-| Knowledge 구성 | 기본 v4 작성·묶기·검수·재판정과 경고 보존 | `npm run smoke:knowledge-composition-simple`, `npm run smoke:wiki-packing`, `npm run smoke:knowledge-review-verification` |
+| Knowledge 구성 | v5 작성 도구, 체크포인트, 선택 대조, 저장·복원 시 크기 정책 | `npm run smoke:knowledge-wiki-agent`, `npm run smoke:knowledge-wiki-agent-integration`, `npm run smoke:knowledge-wiki-agent-lifecycle` |
 | 가져오기 | 파일·URL·clipboard의 검증, 원문·이미지·초안 보존 | `npm run smoke:knowledge-document-parser`, `npm run smoke:knowledge-url-import`, `npm run smoke:knowledge-rich-import` |
 | 백업 | KB ZIP round trip과 첨부·관계 복원 | `npm run smoke:wiki-kb-zip` |
 | 검색 품질·시간 예산 | ranking fixture 충족, deadline 이후 부분 결과·취소 상태 처리 | `npm run smoke:search-benchmark`, `npm run smoke:search-deadline` |
 | Projection·embedding | lexical-first와 vector 상태, 공유 host RPC·fallback | `npm run smoke:wiki-search-two-stage`, `npm run smoke:embedding-host-rpc` |
 | RAG 공통 경로 | Chat/Agentic의 근거 준비·MCP 격리·토큰 예산 | `npm run smoke:wiki-rag-worker`, `npm run smoke:mcp-rag`, `npm run smoke:agentic-rag`, `npm run smoke:rag-upstream-prompt-budget` |
-| Renderer | feature module 연결과 runtime 로드, Markdown sanitization | `npm run smoke:renderer-architecture`, `npm run smoke:renderer-module-runtime`, `npm run smoke:markdown-security` |
+| Renderer | feature 연결, 대화 레이아웃과 변경 미리보기, Markdown sanitization | `npm run smoke:renderer-architecture`, `npm run smoke:conversation-grid`, `npm run smoke:markdown-security` |
 
 ## 22. 상세 프로세스
 
@@ -653,12 +661,11 @@ npm run smoke:conversation-find
 1. 사용자가 Agentic 화면에서 workspace를 선택한다.
 2. 데스크톱 renderer가 workspace id와 task prompt를 `agentic:start-run` IPC로 보낸다.
 3. 해당 진입점이 workspace registry와 thread model을 검증하고 run service를 시작한다.
-4. Private Agent runtime이 prompt snapshot, memory, session state, tool specs를 구성한다.
-5. 모델이 tool call을 선택한다.
-6. Tool executor가 workspace policy와 approval 필요 여부를 판정한다.
-7. 허용된 읽기/검색 도구는 실행하고, mutation 도구는 정책에 따라 실행·거부하거나 approval record를 만든다.
-8. 사용자가 승인하면 resume run이 tool result를 투입해 이어진다.
-9. Codex 턴 종료 후 답변·계획·도구 이벤트와 native thread/turn ID를 저장한다.
+4. `src/agentic/codexRunService.ts`가 현재 권한과 MCP 설정에 맞는 연결을 확보하고 스레드를 시작하거나 재개한다.
+5. 사용자 입력과 필요한 검색 근거를 전달해 Codex 턴을 시작한다.
+6. Codex가 도구를 실행하고 SSH나 KB 등록 등 앱 도구는 등록된 핸들러로 호출한다.
+7. 사용자 승인이 필요한 경우 `agentic:decide-approval`로 원래 대기 요청에 응답한다. `agentic:resume-run`은 같은 실행의 상태를 반환하는 호환 진입점이다.
+8. 턴과 해당하는 Goal의 상태, 답변·계획·도구 이벤트, native thread/turn ID를 저장한다.
 
 ### 22.3 Search projection
 
@@ -689,11 +696,8 @@ npm run smoke:conversation-find
 | 검색 deadline | 1,900ms는 공통 검색 대기 예산. 동기 JS·중단 불가 native I/O·앱 전체 응답 시간의 hard SLA가 아님 | `src/searchBudget.ts`, `src/ragPreparationService.ts` |
 | 검색 결과 | Top-K는 최대 수이며 관련 문서·현재 revision·장치 상태·모델 입력 예산에 따라 실제 포함 수가 작아질 수 있음 | `src/wikiSearchFusion.ts`, `src/ragContextBudget.ts` |
 | Wiki 원본·초안 | raw source·입력 스냅샷·작성 중 초안은 기본 RAG에서 제외. 일부 구버전 API/field는 기존 데이터 호환용 | `src/wikiStore.ts`, `src/knowledge/importService.ts` |
-| 구성 버전 | 기본 `composeWikis` export는 v4 simple. v2·v3 구현과 기존 검수 데이터 지원이 남아 있음 | `src/knowledge/wikiComposer.ts`, `src/knowledge/importService.ts` |
-
+| 구성 버전 | 기본 `composeWikis`는 v5 Codex 작성. v2~v4 초안과 기존 검수 데이터를 지원 | `src/knowledge/wikiComposer.ts`, `src/knowledge/importService.ts` |
 | Terminal backend | Codex native 명령 도구. 로컬과 SSH 실행 위치를 분리 | `src/agentic/codexRunService.ts` |
-
-
 | SSH 범위 | 로컬 Codex, SFTP, Admin 승인 방식에 따른 셸 실행. 원격 이미지 미리보기는 미지원 | `src/agentic/codexSshTools.ts` |
 | 검증 의미 | 모델 답변·턴 종료와 실제 동작 검증 성공을 구분 | `src/agentic/completionStatus.ts`, `src/knowledge/reviewVerification.ts` |
 | 재시작·복구 | durable session/queue/checkpoint로 이력 조회·부분 재개 가능. 메모리 job 목록과 실행 프로세스가 앱 재시작 뒤 그대로 살아나는 계약은 없음 | `src/jobManager.ts`, `src/knowledge/importService.ts`, `src/agentic/desktopRunCoordinator.ts` |

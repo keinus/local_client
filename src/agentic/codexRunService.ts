@@ -166,10 +166,11 @@ function createCodexRunService(dependencies: any = {}) {
         }
         const skillRoots = [];
         if (command.command === 'skill') {
+          const skillStore = require('./skillStore');
+          const readSkill = dependencies.readSkillContent || skillStore.readSkillContent;
           for (const name of command.skillNames || []) {
-            const readSkill = dependencies.readSkillContent || require('./skillStore').readSkillContent;
             const skill = readSkill({ dataRoot: options.dataRoot, workspaceRoot: context.kind === 'ssh' ? undefined : context.workspaceRoot, name });
-            const skillPath = skill.path;
+            const skillPath = skillStore.resolveCodexSkillPath(skill, paths.home);
             input.push({ type: 'skill', name: skill.name, path: skillPath });
             skillRoots.push(path.dirname(skillPath));
           }

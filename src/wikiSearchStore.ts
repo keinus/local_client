@@ -7,6 +7,7 @@ const { prepareWikiLexicalQuery } = require('./wikiSearchQuery');
 const { createQueryEmbeddingCache } = require('./queryEmbeddingCache');
 const {
   embedTexts,
+  normalizeWikiEmbeddingConfig,
   isWikiEmbeddingEnabled
 } = require('./wikiVectorStore');
 const {
@@ -80,14 +81,19 @@ function searchIndexSupport() {
 
 function embeddingFingerprint(config: any = {}) {
   const cfg = wikiConfig(config);
+  const { provider, model, dimensions, dtype } = normalizeWikiEmbeddingConfig(cfg);
   const source = JSON.stringify({
-    provider: String(cfg.embeddingProvider || 'disabled'),
-    model: String(cfg.embeddingModel || ''),
-    dimensions: Math.max(1, Number(cfg.embeddingDimensions || 384)),
-    dtype: String(cfg.embeddingDtype || ''),
+    provider,
+    model: provider === 'disabled' ? '' : model,
+    dimensions: dimensions || 384,
+    dtype,
     chunkPolicyVersion: Math.max(1, Number(cfg.embeddingChunkPolicyVersion || 2))
   });
   return crypto.createHash('sha256').update(source).digest('hex').slice(0, 8);
+}
+
+function wikiSearchEmbeddingMatches(manifest, config: any = {}) {
+  return manifest?.embedding_fingerprint === embeddingFingerprint(config);
 }
 
 function embeddingCacheTableName(config: any = {}) {
@@ -201,8 +207,8 @@ async function ensureIndex(table, column, config) {
 }
 
 function generationSeedRows(generation, config: any = {}) {
-  const cfg = wikiConfig(config);
-  const dimensions = Math.max(1, Number(cfg.embeddingDimensions || 384));
+  const embedding = normalizeWikiEmbeddingConfig(config);
+  const dimensions = embedding.dimensions || 384;
   const common = {
     generation,
     chunk_id: '__seed__',
@@ -252,8 +258,8 @@ function generationSeedRows(generation, config: any = {}) {
       status: 'archived',
       freshness_status: 'current',
       source_kind: 'seed',
-      embedding_provider: String(cfg.embeddingProvider || 'disabled'),
-      embedding_model: String(cfg.embeddingModel || ''),
+      embedding_provider: embedding.provider,
+      embedding_model: embedding.model,
       embedding_dimensions: dimensions,
       vector: new Array(dimensions).fill(0)
     }],
@@ -546,7 +552,7 @@ async function pruneWikiEmbeddingCache(dataRoot, table, config: any = {}) {
 async function writeWikiEmbeddingCache(dataRoot, entries, config: any = {}) {
   const cfg = wikiConfig(config);
   if (cfg.embeddingCacheEnabled === false) return { ok: true, count: 0, skipped: true };
-  const dimensions = Math.max(1, Number(cfg.embeddingDimensions || 384));
+  const dimensions = normalizeWikiEmbeddingConfig(cfg).dimensions || 384;
   const clean = (Array.isArray(entries) ? entries : []).map((entry) => {
     const key = embeddingCacheKeyForText(entry?.text, cfg);
     const vector = Array.isArray(entry?.vector) || ArrayBuffer.isView(entry?.vector)
@@ -1363,8 +1369,9 @@ async function searchWikiLanceHybrid(dataRoot, input: any = {}, config: any = {}
     tableName: manifest.chunks_table, filter: filterState.predicate, limit: ngramLimit,
     signal, deadlineMs: deadlineMs - ANN_RESERVE_MS, maxChunksPerDoc: cfg.maxChunksPerDoc
   }), ANN_RESERVE_MS));
+  const vectorsTable = wikiSearchEmbeddingMatches(manifest, cfg) ? manifest.vectors_table : '';
   let queryVector = null;
-  const annPromise = cfg.annEnabled && input.ann !== false && input.semantic !== false && !filterState.rawOnly && manifest.vectors_table && isWikiEmbeddingEnabled(cfg)
+  const annPromise = cfg.annEnabled && input.ann !== false && input.semantic !== false && !filterState.rawOnly && vectorsTable && isWikiEmbeddingEnabled(cfg)
     ? timedCall(() => bounded(async (signal) => {
         const embeddingStartedAt = performance.now();
         let vector;
@@ -1379,7 +1386,7 @@ async function searchWikiLanceHybrid(dataRoot, input: any = {}, config: any = {}
         if (signal.aborted) throw signal.reason;
         const annStartedAt = performance.now();
         const rows = await searchWikiAnnChunks(dataRoot, vector, {
-          tableName: manifest.vectors_table,
+          tableName: vectorsTable,
           filter: filterState.predicate,
           limit: annLimit,
           signal, deadlineMs: deadlineMs - ANN_RESERVE_MS, maxChunksPerDoc: cfg.maxChunksPerDoc,
@@ -1437,7 +1444,7 @@ async function searchWikiLanceHybrid(dataRoot, input: any = {}, config: any = {}
       if (!vectorFirst || !neighbors.length) return neighbors;
       if (signal.aborted) throw signal.reason;
       return searchWikiGraphEvidence(dataRoot, neighbors, queryText, queryVector, {
-        filter: filterState.predicate, vectorsTable: manifest.vectors_table, chunksTable: manifest.chunks_table,
+        filter: filterState.predicate, vectorsTable, chunksTable: manifest.chunks_table,
         signal, deadlineMs: deadlineMs - ANN_RESERVE_MS, refineFactor: cfg.annRefineFactor,
         scoreThreshold: Number(input.semanticScoreThreshold ?? cfg.semanticScoreThreshold ?? 0.7)
       });
@@ -1607,9 +1614,10 @@ async function getWikiSearchDiagnostics(dataRoot, config: any = {}) {
   }
   const rows: any = {};
   const indices: any = {};
+  const embeddingChanged = Boolean(manifest.vectors_table) && !wikiSearchEmbeddingMatches(manifest, config);
   for (const [key, tableName] of Object.entries({
     chunks: manifest.chunks_table,
-    vectors: manifest.vectors_table,
+    vectors: embeddingChanged ? '' : manifest.vectors_table,
     edges: manifest.edges_table,
     heads: manifest.heads_table
   })) {
@@ -1632,15 +1640,16 @@ async function getWikiSearchDiagnostics(dataRoot, config: any = {}) {
     headDocId: hasColumnIndex(indices.heads, 'doc_id'),
     ann: hasColumnIndex(indices.vectors, 'vector') || rows.vectors < WIKI_SEARCH_VECTOR_INDEX_MIN_ROWS
   };
+  const ready = Object.values(required).every(Boolean);
   return {
     ...support,
-    ready: Object.values(required).every(Boolean),
+    ready,
     generation: manifest.generation,
     manifest,
     tables: rows,
     indices,
     required,
-    reason: Object.values(required).every(Boolean) ? '' : 'wiki_search_required_index_missing'
+    reason: ready ? (embeddingChanged ? 'wiki_search_embedding_model_changed' : '') : 'wiki_search_required_index_missing'
   };
 }
 
@@ -1733,6 +1742,7 @@ module.exports = {
   WIKI_SEARCH_META_TABLE,
   searchIndexSupport,
   wikiSearchTableNames,
+  wikiSearchEmbeddingMatches,
   openWikiSearchDb,
   createWikiSearchGeneration,
   ensureWikiSearchGenerationIndexes,

@@ -445,7 +445,7 @@ function createAdminConfigForm({
     cfg.wiki.includeNeedsRefreshInRag = Boolean(document.getElementById('adminWikiIncludeNeedsRefreshInRag')?.checked);
     cfg.wiki.semanticScoreThreshold = ensureUnitNumber(document.getElementById('adminWikiSemanticScoreThreshold').value, 'Semantic Score Cutoff', 0.7);
     cfg.wiki.embeddingProvider = 'local_transformers';
-    cfg.wiki.embeddingModel = 'intfloat/multilingual-e5-small';
+    cfg.wiki.embeddingModel = 'dragonkue/multilingual-e5-small-ko-v2';
     cfg.wiki.embeddingDimensions = 384;
     cfg.wiki.embeddingDevice = 'auto';
     cfg.wiki.embeddingDtype = 'q8';

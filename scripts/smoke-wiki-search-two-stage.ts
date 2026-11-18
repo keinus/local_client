@@ -27,7 +27,7 @@ const { assert, tempDataRoot, smokeEmbeddingVector } = require('./wiki-smoke-uti
 
 function bundledE5Root() {
   const root = path.join(process.cwd(), 'resources', 'models', 'transformers');
-  const tokenizerPath = path.join(root, 'intfloat', 'multilingual-e5-small', 'tokenizer.json');
+  const tokenizerPath = path.join(root, 'dragonkue', 'multilingual-e5-small-ko-v2', 'tokenizer.json');
   assert(fs.existsSync(tokenizerPath), `bundled E5 tokenizer missing: ${tokenizerPath}`);
   return root;
 }
@@ -41,7 +41,7 @@ function twoStageConfig() {
       semanticSearchEnabled: true,
       annEnabled: true,
       embeddingProvider: 'local_transformers',
-      embeddingModel: 'intfloat/multilingual-e5-small',
+      embeddingModel: 'dragonkue/multilingual-e5-small-ko-v2',
       embeddingDimensions: 384,
       embeddingDevice: 'cpu',
       embeddingDtype: 'q8',
@@ -113,7 +113,7 @@ async function main() {
     assert(Number(chunkMetrics?.budgetChecks || 0) <= verifiedChunks.length * 2 + Number(chunkMetrics?.fallbackSearches || 0) * 16,
       `normal chunk fitting should use at most two checks before fallback: ${JSON.stringify(chunkMetrics)}`);
     const { AutoTokenizer } = require('@huggingface/transformers');
-    const tokenizer = await AutoTokenizer.from_pretrained('intfloat/multilingual-e5-small');
+    const tokenizer = await AutoTokenizer.from_pretrained('dragonkue/multilingual-e5-small-ko-v2');
     const tokenCount = async (text, addSpecialTokens) => {
       const encoded = await tokenizer(String(text || ''), {
         add_special_tokens: addSpecialTokens === true,

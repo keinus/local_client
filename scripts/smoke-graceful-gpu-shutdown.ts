@@ -64,7 +64,7 @@ async function main() {
   const config = loadRuntimeConfig(dataRoot);
   config.wiki.semanticSearchEnabled = true;
   config.wiki.embeddingProvider = 'local_transformers';
-  config.wiki.embeddingModel = 'intfloat/multilingual-e5-small';
+  config.wiki.embeddingModel = 'dragonkue/multilingual-e5-small-ko-v2';
   config.wiki.embeddingDimensions = 384;
   config.wiki.embeddingDevice = 'webgpu';
   config.wiki.embeddingDtype = 'q8';
