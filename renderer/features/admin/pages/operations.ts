@@ -1,83 +1,106 @@
+const { replaceAdminHtml } = require('../interaction');
+const { sectionLink } = require('../settings-markup');
+
 function createAdminOperationsPage({ agenticAdminView, jobsView }) {
   function operationsMaintenanceHtml() {
     return `
-      <section class="admin-settings-section" aria-labelledby="admin-vector-maintenance-heading">
-        <div class="admin-section-heading">
-          <div><p class="eyebrow">LANCEDB SEARCH</p><h2 id="admin-vector-maintenance-heading">검색 인덱스 유지보수</h2></div>
+      <section class="admin-sheet" aria-labelledby="admin-vector-maintenance-heading">
+        <header class="admin-section-heading">
+          <h2 id="admin-vector-maintenance-heading">검색 인덱스 유지보수</h2>
+          <span id="adminVectorSummary" class="admin-list-tools" role="status">LanceDB · 상태 확인 중</span>
+        </header>
+        <div class="admin-sheet-body">
+          <div class="admin-setting-row">
+            <label class="admin-setting-label" for="adminWikiSearchRebuildExecutionMode">실행 모드</label>
+            <div class="admin-setting-control"><select id="adminWikiSearchRebuildExecutionMode" aria-describedby="adminExecutionModeHint">
+              <option value="balanced" selected>균형 모드 · UI 우선</option>
+              <option value="throughput">처리량 모드</option>
+            </select></div>
+            <small class="admin-field-hint" id="adminExecutionModeHint">균형 모드는 앱의 응답성을, 처리량 모드는 색인 속도를 우선합니다.</small>
+          </div>
+          <div class="admin-resource-row">
+            <div class="admin-row-copy"><strong>임베딩 준비</strong><small>검색에 사용할 로컬 임베딩 모델을 미리 불러옵니다.</small></div>
+            <div class="admin-row-actions"><button type="button" class="secondary" id="adminPrewarmEmbeddingBtn">준비</button></div>
+          </div>
+          <div class="admin-resource-row">
+            <div class="admin-row-copy"><strong>대기열 처리</strong><small>새 자료와 갱신된 문서를 검색 인덱스에 반영합니다.</small></div>
+            <div class="admin-row-actions"><button type="button" class="secondary" id="adminDrainVectorSyncBtn">처리 시작</button></div>
+          </div>
+          <div class="admin-resource-row">
+            <div class="admin-row-copy"><strong>부분 복구</strong><small>누락되거나 오래된 검색 인덱스를 복구합니다.</small></div>
+            <div class="admin-row-actions"><button type="button" class="secondary" id="adminRebuildVectorIndexBtn">복구 시작</button></div>
+          </div>
+          <div class="admin-resource-row">
+            <div class="admin-row-copy"><strong>전체 재색인</strong><small>모든 문서의 검색 인덱스를 다시 만듭니다. 작업 중에는 검색이 느려질 수 있습니다.</small></div>
+            <div class="admin-row-actions"><button type="button" class="secondary danger" id="adminFullRebuildVectorIndexBtn" data-admin-confirm-impact="full-reindex">전체 재색인</button></div>
+          </div>
+          <div id="adminVectorProgress" class="job-progress-status muted" hidden></div>
+          <details class="admin-advanced-disclosure">
+            <summary id="admin-vector-diagnostics-heading">LanceDB 검색 진단</summary>
+            <span id="adminVectorNotice" class="notice neutral" role="status">검색 인덱스 상태를 확인하고 있습니다.</span>
+            <div id="adminVectorStatusGrid" class="model-meta-grid admin-vector-status-grid"></div>
+          </details>
         </div>
-        <p class="admin-section-copy">대기열 처리, 부분 복구, 전체 재색인은 별도 저우선순위 프로세스에서 실행됩니다. 전체 재색인은 현재 검색 작업에 영향을 줄 수 있습니다.</p>
-        <div class="admin-operation-actions">
-          <select id="adminWikiSearchRebuildExecutionMode" aria-label="검색 재색인 실행 모드">
-            <option value="balanced" selected>균형 모드 (UI 우선)</option>
-            <option value="throughput">처리량 모드</option>
-          </select>
-          <button type="button" class="secondary" id="adminPrewarmEmbeddingBtn">Embedding 준비</button>
-          <button type="button" class="secondary" id="adminDrainVectorSyncBtn">대기열 처리</button>
-          <button type="button" class="secondary" id="adminRebuildVectorIndexBtn">검색 인덱스 복구</button>
-          <button type="button" id="adminFullRebuildVectorIndexBtn" data-admin-confirm-impact="full-reindex">전체 재색인</button>
-        </div>
-        <span id="adminVectorNotice" class="notice neutral" role="status">검색 인덱스 상태를 준비 중입니다.</span>
-        <div id="adminVectorProgress" class="job-progress-status muted" hidden></div>
-      </section>
-      <section class="admin-settings-section" aria-labelledby="admin-vector-diagnostics-heading">
-        <div class="admin-section-heading"><div><p class="eyebrow">DIAGNOSTICS</p><h2 id="admin-vector-diagnostics-heading">LanceDB 검색 진단</h2></div></div>
-        <div id="adminVectorStatusGrid" class="model-meta-grid admin-vector-status-grid"></div>
       </section>
     `;
   }
 
   function operationsJobsHtml() {
     return `
-      <section class="admin-settings-section" aria-labelledby="admin-jobs-heading">
-        <div class="admin-section-heading">
-          <div><p class="eyebrow">JOBS</p><h2 id="admin-jobs-heading">작업</h2></div>
-          <div class="admin-operation-actions">
+      <section class="admin-sheet admin-sheet-start" aria-labelledby="admin-jobs-heading">
+        <header class="admin-section-heading">
+          <h2 id="admin-jobs-heading">백그라운드 작업</h2>
+          <div class="admin-list-tools">
+            ${sectionLink('operations/maintenance', '인덱스 유지보수')}
             <select id="jobFilter" aria-label="작업 상태 필터">
-              <option value="all">전체</option>
+              <option value="all">모든 상태</option>
               <option value="active">진행 중</option>
-              <option value="failed">실패</option>
               <option value="completed">완료</option>
+              <option value="failed">실패</option>
+              <option value="canceled">취소됨</option>
             </select>
-            <span id="jobCountPill" class="pill">0건</span>
+            <span id="jobCountPill" class="sr-only" role="status"></span>
             <button type="button" id="refreshJobs" class="secondary">새로고침</button>
           </div>
-        </div>
-        <div id="opsSummary" class="admin-operations-summary"></div>
-        <div id="jobsList" class="jobs-list"></div>
-        <details id="jobsRawDisclosure" class="admin-advanced-disclosure">
-          <summary>작업 직접 취소와 원본 데이터</summary>
-          <div class="admin-operation-inline-form">
-            <input id="cancelJobId" placeholder="job id" aria-label="취소할 작업 ID" />
-            <button type="button" id="cancelJob" class="secondary danger">작업 취소</button>
+        </header>
+        <div class="admin-sheet-body">
+          <div id="jobsList">
+            <div id="adminJobRows"></div>
+            <dialog id="adminJobDialog" class="admin-resource-dialog" aria-labelledby="adminJobDialogTitle">
+              <header class="admin-dialog-heading"><h2 id="adminJobDialogTitle">작업 상세</h2><form method="dialog"><button class="secondary" autofocus>닫기</button></form></header>
+              <div id="adminJobDialogBody" class="admin-dialog-body"></div>
+              <p id="adminJobDialogNotice" class="notice danger" role="alert" hidden></p>
+            </dialog>
           </div>
-          <pre id="jobsRaw" class="admin-raw-output"></pre>
-        </details>
+          <details id="jobsRawDisclosure" class="admin-advanced-disclosure">
+            <summary>작업 통계와 원본 데이터</summary>
+            <div id="opsSummary" class="admin-operations-summary"></div>
+            <div class="admin-operation-inline-form">
+              <input id="cancelJobId" placeholder="취소할 작업 ID" aria-label="취소할 작업 ID" />
+              <button type="button" id="cancelJob" class="secondary danger">작업 취소</button>
+            </div>
+            <pre id="jobsRaw" class="admin-raw-output"></pre>
+          </details>
+        </div>
       </section>
     `;
   }
 
   function operationsPageHtml() {
     return `
-      <section class="admin-page-panel" data-admin-page-panel="operations" aria-labelledby="admin-operations-page-title">
-        <div class="admin-page-layout">
-          <div class="admin-page-main">
-            <header class="admin-page-heading">
-              <p class="eyebrow">OPERATIONS</p>
-              <h1 id="admin-operations-page-title">상태·작업</h1>
-              <p>Vector 유지보수, 진단, 백그라운드 작업과 프로세스를 관리합니다.</p>
-            </header>
-            ${operationsMaintenanceHtml()}
-            ${operationsJobsHtml()}
-            <div id="adminProcessesMount">${agenticAdminView.adminAgenticProcessesHtml()}</div>
-          </div>
-        </div>
-      </section>
+      <div class="admin-page-panel" data-admin-page-panel="operations" hidden>
+        ${operationsJobsHtml()}
+        <div id="adminProcessesMount">${agenticAdminView.adminAgenticProcessesHtml()}</div>
+      </div>
+      <div class="admin-page-panel" data-admin-page-panel="operations/maintenance" hidden>
+        ${operationsMaintenanceHtml()}
+      </div>
     `;
   }
 
   function renderOperationsStatus() {
     const processes = document.getElementById('adminProcessesMount');
-    if (processes) processes.innerHTML = agenticAdminView.adminAgenticProcessesHtml();
+    if (processes) replaceAdminHtml(processes, agenticAdminView.adminAgenticProcessesHtml());
     jobsView.renderAdminVectorStatus();
     jobsView.renderAdminVectorProgress();
     jobsView.renderOpsSummary();

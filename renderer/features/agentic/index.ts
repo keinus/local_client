@@ -22,6 +22,7 @@ function createAgenticFeature(dependencies: any = {}) {
     nextPaintFrame,
     getMarkdownViewer,
     showNotice,
+    setView,
     renderViews,
     updateView,
     resizePromptElement,
@@ -80,7 +81,7 @@ function createAgenticFeature(dependencies: any = {}) {
   let controller;
   let sshSheet;
   let sshEventsBound = false;
-  const composerState = createAgenticComposerState({ state });
+  const composerState = createAgenticComposerState({ state, getAppApi, onStorageStatusChange: () => view?.syncComposerStatus() });
 
   const transcript = createAgenticTranscript({
     state,
@@ -160,9 +161,10 @@ function createAgenticFeature(dependencies: any = {}) {
     refreshApprovals: (...args) => controller.refreshApprovals(...args),
     refreshGit: (...args) => git.refreshAgenticGit(...args),
     render: (options: any = {}) => view.render({ preserveMessages: true, ...options }),
+    renderHistory: () => view?.renderHistoryListMount(),
     addWorkspaceOpenEvent: addAgenticWorkspaceOpenEvent,
     agenticEventIpcSequence,
-    openWorkspacePicker: () => sshSheet?.open?.()
+    openWorkspacePicker: (invoker) => sshSheet?.open?.(invoker)
   });
 
   git = createAgenticGit({
@@ -188,7 +190,6 @@ function createAgenticFeature(dependencies: any = {}) {
     scrollMaxTop,
     scrollScrollableToBottom,
     shouldKeepScrollAtBottom,
-    appendAgenticReasoningChunk,
     normalizeAgenticAssistantDisplayText,
     conversationFindState,
     syncConversationFindHighlights,
@@ -220,7 +221,7 @@ function createAgenticFeature(dependencies: any = {}) {
     conversationFindToolbarHtml,
     CHAT_ATTACHMENT_ACCEPT,
     CHAT_ATTACHMENT_MAX_COUNT,
-    renderSshSheet: () => sshSheet?.renderHtml?.() || '',
+    syncSshSheet: (host) => sshSheet?.sync(host),
     syncSlashPicker: () => slashPicker.sync()
   });
 
@@ -306,15 +307,24 @@ function createAgenticFeature(dependencies: any = {}) {
     capturePrompt: view.capturePrompt,
     finishComposition: view.finishComposition,
     selectRun: workspace.selectRun,
+    searchHistory: workspace.searchHistory,
+    showMoreHistory: workspace.showMoreHistory,
+    retryHistory: workspace.retryHistory,
     selectDraft: workspace.selectDraft,
     setAttachmentPanelOpen: view.setAttachmentPanelOpen,
     handleLazyDetailsToggle: transcriptView.handleLazyDetailsToggle,
     handleApprovalClick: controller.handleApprovalClick,
+    recoverRun: controller.recoverRun,
+    openConnectionSettings() {
+      view.capturePrompt();
+      state.adminSection = 'settings';
+      setView('admin');
+      document.getElementById('admin-ai-connection-heading')?.focus();
+    },
     selectCenterView,
     resetOutputScrollState: transcriptView.resetOutputScrollState,
     jumpToResult: transcriptView.jumpToResult,
     render: view.render,
-    renderAgenticHistoryListMount: view.renderHistoryListMount,
     openSelectedAgenticWorkspace: workspace.openSelectedAgenticWorkspace,
     refreshAgenticGit: git.refreshAgenticGit,
     initSelectedAgenticGitRepository: git.initSelectedAgenticGitRepository,

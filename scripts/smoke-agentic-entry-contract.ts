@@ -61,8 +61,9 @@ function main() {
   assert(/const\s+attachmentBusy\s*=\s*Number\(state\.agenticAttachmentPendingCount\s*\|\|\s*0\)\s*>\s*0/.test(agenticView), 'Agentic composer should derive attachment busy state');
   assert(/const\s+inputBlocked\s*=\s*agenticInputBlocked\(activeRun\)/.test(agenticView), 'Agentic render should derive active-run input blocking');
   assert(
-    /canStart:\s*hasWorkspace\s*&&\s*!inputBlocked\s*&&\s*!attachmentBusy\s*&&\s*!reference,/.test(agenticView)
-      && /const\s+enabled\s*=\s*active\s*\?\s*context\.hasWorkspace\s*:\s*context\.canStart;/.test(agenticView)
+    /const\s+canCompose\s*=\s*hasWorkspace\s*&&\s*!inputBlocked\s*&&\s*!reference;/.test(agenticView)
+      && /canStart:\s*canCompose\s*&&\s*!attachmentBusy,/.test(agenticView)
+      && /const\s+enabled\s*=\s*active\s*\?\s*context\.hasWorkspace\s*:\s*context\.canStart\s*&&\s*hasDraftContent\(/.test(agenticView)
       && /\$\{enabled\s*\?\s*''\s*:\s*' disabled'\}/.test(agenticView),
     'Agentic must block starting while referencing another thread and allow stopping an active run'
   );

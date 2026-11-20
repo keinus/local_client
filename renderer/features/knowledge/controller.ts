@@ -500,7 +500,7 @@ function createKnowledgeController({
     const drainChanged = completedDrainId && completedDrainId !== String(state.lastAppliedWikiVectorDrainJobId || '').trim();
     const rebuildChanged = completedRebuildId && completedRebuildId !== String(state.lastAppliedWikiVectorRebuildJobId || '').trim();
     if (!drainChanged && !rebuildChanged) {
-      if ((activeDrain || activeRebuild) && state.view === 'admin' && state.adminSection === 'operations') {
+      if ((activeDrain || activeRebuild) && state.view === 'admin' && ['operations', 'operations/maintenance'].includes(state.adminSection)) {
         state.wikiStats = await knowledgeAppApi().wikiStats() || null;
       }
       return;

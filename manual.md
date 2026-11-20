@@ -61,11 +61,13 @@ npm run start
 
 ### 2.1 Admin으로 이동
 
-왼쪽 메뉴에서 `Admin`을 선택합니다.
+왼쪽 메뉴에서 `Admin` 또는 `설정`을 엽니다.
 
-Admin의 `AI 연결`에서 Base URL·토큰·모델을 설정합니다. `검색·근거`에서 RAG와 벡터를 설정하고, `기록·로그`에서 대화 기록과 로그 정책을 확인합니다.
+- **환경 설정**에서 서버 주소, API 토큰, 기본 모델, 내 자료 검색, 최대 근거 수, 명령 실행 승인을 설정합니다. `모델과 연결 옵션`에서 모델별 응답 설정과 서버 요청 경로를, `검색 옵션`에서 벡터 검색과 순위를 조정합니다. Responses 경로와 Codex 상태는 `에이전트 옵션`에서 확인합니다.
+- **도구 관리**에서 스킬과 MCP 서버를 관리합니다. 서버별 설정은 해당 서버의 상세 화면에서, 전체 설정은 `JSON 편집`에서 엽니다.
+- **작업과 기록**에서 작업, 프로세스, 저장된 대화를 확인합니다. 검색 색인 복구와 로그 보관 정책은 각각 `인덱스 유지보수`와 `로그 설정`에서 관리합니다.
 
-`AI 연결`의 `고급 연결 옵션`에서 모델 목록과 chat 경로를 바꿀 수 있습니다. 일반 연결에서는 기본값을 유지하고 Base URL만 입력합니다. Responses 경로는 `에이전트 실행`의 모델 연결 설정에 있습니다.
+`설정 검색`은 `/` 또는 `Ctrl+K`로 열 수 있습니다. 값을 바꾸면 하단에 변경 건수가 표시됩니다. 건수를 누르면 변경 전후 값을 확인하고 해당 항목으로 돌아갈 수 있습니다. 다른 화면에서 편집한 값도 `변경 저장`으로 함께 저장합니다. API 토큰은 입력 창의 `토큰 저장`으로 따로 저장합니다.
 
 ### 2.2 Base URL 입력
 
@@ -353,7 +355,7 @@ Markdown folder import는 일반 `.md`를 Wiki page로 가져오는 기능이고
 
 ### 모델별 생성 설정
 
-Admin → **AI 연결 → 선택 모델 생성 설정**에서 선택한 모델의 요청별 생성 옵션을 편집합니다. 서빙엔진을 알거나 선택할 필요가 없습니다. 여러 모델을 전환하며 편집한 초안도 함께 저장되고, 새 요청부터 적용됩니다.
+**환경 설정 → 모델과 연결 옵션**에서 편집 대상을 선택해 모델별 응답 옵션을 조정합니다. 기본 모델과 편집할 모델을 따로 선택할 수 있습니다. 서빙엔진을 알거나 선택할 필요가 없습니다. 여러 모델을 전환하며 편집한 초안도 함께 저장되고, 새 요청부터 적용됩니다.
 
 | 설정 | 값 | 의미 |
 | --- | --- | --- |
@@ -451,7 +453,7 @@ Wiki 작성과 원문 대조의 모델 요청은 `wiki.compositionFirstResponseT
 
 일반 Chat RAG는 요청의 `doc_top_k` 또는 `docTopKDefault`를 최대 근거 수로 사용합니다. 관련성 필터를 통과한 상위 결과가 모델 입력 한도에 들어가면 모두 포함하며, `rag.upstreamMaxBytes`(예: 33KB)나 고정 문자 예산으로 다시 줄이지 않습니다. 이 바이트 설정은 비-RAG 채팅과 공용 LLM 작업의 기존 제한으로 유지되지만 신규 Wiki 생성·원문 대조에는 적용하지 않습니다.
 
-Admin → AI 연결 → **컨텍스트 윈도우 (토큰)**에서 선택된 모델의 전체 토큰 한도를 설정합니다. 입력과 출력이 공유하는 한도이며, 출력 예약과 추정 오차 여유를 제외한 공간을 입력에 사용합니다. 범위는 0~2,097,152이고 **0은 자동**입니다. 값은 `upstream.modelOverrides[실제 모델 ID].contextWindow`에 저장되어 일반 채팅·RAG의 예산 계산에 적용됩니다. 저장 후 새 요청부터 적용되며 앱을 재시작해도 유지됩니다. 모델을 전환하면 해당 모델의 값을 표시하고, 저장 전 여러 모델에서 편집한 값도 보존합니다. 자동으로 되돌리면 수동 용량만 제거하고 다른 모델별 설정은 유지합니다. 이 설정은 서버에 로드된 모델의 실제 용량을 늘리지 않습니다. Agentic의 문맥 관리는 Codex에 맡깁니다.
+환경 설정 → 모델과 연결 옵션 → **컨텍스트 윈도우**에서 선택된 모델의 전체 토큰 한도를 설정합니다. 입력과 출력이 공유하는 한도이며, 출력 예약과 추정 오차 여유를 제외한 공간을 입력에 사용합니다. 범위는 0~2,097,152이고 **0은 자동**입니다. 값은 `upstream.modelOverrides[실제 모델 ID].contextWindow`에 저장되어 일반 채팅·RAG의 예산 계산에 적용됩니다. 저장 후 새 요청부터 적용되며 앱을 재시작해도 유지됩니다. 모델을 전환하면 해당 모델의 값을 표시하고, 저장 전 여러 모델에서 편집한 값도 보존합니다. 자동으로 되돌리면 수동 용량만 제거하고 다른 모델별 설정은 유지합니다. 이 설정은 서버에 로드된 모델의 실제 용량을 늘리지 않습니다. Agentic의 문맥 관리는 Codex에 맡깁니다.
 
 기존 **전체 컨텍스트(chars)** 입력란은 제거했습니다. 예전 문자 예산을 토큰 용량으로 자동 변환하지 않습니다. `rag.contextMaxCharsTotal`은 이전 문자 기반 복구와 설정 파일 호환을 위해 유지되며 수동 모델 한도를 대체하지 않습니다. **근거 컨텍스트**는 문자 기반 근거 압축에 사용하는 별도 설정입니다. 슬라이더와 숫자 직접 입력은 모두 변경 표시와 저장 버튼에 반영됩니다.
 
@@ -530,11 +532,11 @@ Vector relevance는 cosine distance를 `1 - distance / 2`로 변환하고 0~1로
 
 E5 입력은 query에는 `query:`, 문서 chunk에는 `passage:` prefix를 붙입니다. Markdown 구조와 E5 tokenizer로 만든 동일 chunk를 lexical/vector 양쪽에서 사용합니다. 기본 body target/overlap은 448/32 token이고 metadata 예산은 64 token입니다. LanceDB generation에는 검색용 chunk text, vector, graph edge, revision head를 분리 저장합니다. row count가 4096 이상이면 vector IVF_PQ를 만들고, lexical table에는 simple-tokenizer BM25와 2~3자 n-gram FTS, BTree/Bitmap/LabelList 인덱스를 생성합니다.
 
-Admin의 `Embedding 준비`는 사용자가 눌렀을 때만 모델을 미리 적재합니다. 검색 projection drain/rebuild는 Electron 메인 프로세스가 아니라 저우선순위 utility process에서 실행되고, embedding은 별도 embedding process에 요청합니다. 따라서 chunking과 LanceDB write가 UI event loop를 점유하지 않으며 query embedding은 index 요청보다 우선 처리됩니다. 진행 화면에는 docs/s, 경과 시간, ETA, 검색 가능 문서와 vector 대기 상태를 표시합니다. `writing_chunks`, `writing_vectors`, `writing_graph`, `writing_heads` 중에는 전체 문서 수와 별도로 현재 stage row 수, stage 경과 시간과 write batch 진행을 갱신합니다.
+작업과 기록 → 인덱스 유지보수의 `임베딩 준비`는 사용자가 눌렀을 때만 모델을 미리 적재합니다. 검색 projection drain/rebuild는 Electron 메인 프로세스가 아니라 저우선순위 utility process에서 실행되고, embedding은 별도 embedding process에 요청합니다. 따라서 chunking과 LanceDB write가 UI event loop를 점유하지 않으며 query embedding은 index 요청보다 우선 처리됩니다. 진행 화면에는 docs/s, 경과 시간, ETA, 검색 가능 문서와 vector 대기 상태를 표시합니다. `writing_chunks`, `writing_vectors`, `writing_graph`, `writing_heads` 중에는 전체 문서 수와 별도로 현재 stage row 수, stage 경과 시간과 write batch 진행을 갱신합니다.
 
 기본 projection은 lexical-first 두 단계로 처리합니다. 첫 단계는 BM25/n-gram chunk, graph, revision head를 commit해 embedding 완료 전에도 문서를 검색할 수 있게 합니다. 둘째 단계는 vector mask만 남은 durable queue를 처리합니다. embedding batch는 설정한 시작값에서 CPU 8/WebGPU 32와 전체 token 상한 안에서 동작하며 메모리 압력 오류 시 절반으로 줄여 재시도합니다. 깊이 2의 bounded pipeline은 다음 batch의 chunk 준비·embedding과 직전 LanceDB write를 겹칩니다. model, dimensions, dtype, chunk policy와 정규화 text가 같은 embedding은 LanceDB cache에서 재사용합니다.
 
-Admin의 `대기열 처리`는 키워드 색인 이후 남은 vector 단계도 이어서 실행합니다. `Queue`는 모든 필요한 단계가 끝나지 않은 문서 수이며, 각 batch 저장 완료 후 반영되고 실행 중에도 작업 상태 조회에 맞춰 갱신됩니다. 키워드 색인만 끝난 문서는 임베딩이 완료될 때까지 Queue에 남습니다. 실패하거나 진행이 없는 경우에는 작업을 중단하고 미완료 항목을 큐에 보존합니다. 취소 후 다시 실행하면 완료된 batch를 제외한 남은 작업을 처리합니다.
+작업과 기록 → 인덱스 유지보수의 `대기열 처리`는 키워드 색인 이후 남은 vector 단계도 이어서 실행합니다. `Queue`는 모든 필요한 단계가 끝나지 않은 문서 수이며, 각 batch 저장 완료 후 반영되고 실행 중에도 작업 상태 조회에 맞춰 갱신됩니다. 키워드 색인만 끝난 문서는 임베딩이 완료될 때까지 Queue에 남습니다. 실패하거나 진행이 없는 경우에는 작업을 중단하고 미완료 항목을 큐에 보존합니다. 취소 후 다시 실행하면 완료된 batch를 제외한 남은 작업을 처리합니다.
 
 전체 재색인은 기본 `균형 모드 (UI 우선)`와 선택 가능한 `처리량 모드`를 제공합니다. 균형 모드는 batch를 작게 유지해 채팅 검색이 끼어들 수 있는 간격을 짧게 하고, 처리량 모드는 document/LanceDB write batch를 키웁니다. 새 generation은 lexical/graph/head를 append-only로 적재하고 FTS·scalar·label-list 인덱스와 head/hash를 검증한 뒤 active manifest를 전환합니다. vector는 후속 queue에서 채우고 충분한 row가 모이면 ANN 인덱스를 준비합니다. 완료된 문서 batch의 `doc_pk`와 누적 통계는 SQLite checkpoint에 저장되므로 취소·오류·앱 재시작 뒤 같은 설정과 실행 모드로 다시 시작하면 기존 shadow generation에서 이어집니다. 강제 전체 재색인은 checkpoint를 무시하고 새 generation을 만듭니다.
 
@@ -558,7 +560,7 @@ ANN + BM25 + n-gram candidates
 
 Top K는 총 상한입니다. 기본값은 벡터 20개 + BM25 최대 2개 + 그래프 최대 3개이며 중복은 앞서 선택된 문서 전체와 비교합니다. 그래프를 꺼도 기본 요청은 벡터 20개 + BM25 최대 2개입니다. 명시적 20에서는 벡터 20개를 유지하며, 세 채널의 설정 합보다 큰 요청만 BM25·그래프 몫을 제외한 벡터 수를 늘립니다. `bm25MinAppend=2`에서는 가능한 BM25 문서 2개를 위해 벡터 뒤쪽 자리를 양보합니다(총 20이면 보통 18+2). 후보가 없으면 강제로 채우지 않고 `bm25MinimumShortfall`로 기록합니다. MCP 출처별 몫이나 모델 토큰 예산은 이후에도 적용되므로 최소 추가 수는 최종 모델 입력 보장이 아닙니다.
 
-Admin > 검색·근거에서 검색 순서와 벡터 우선 수, BM25 추가 상한·최소 수, 그래프 추가 상한·토큰 상한을 조정합니다. 기본 순서에서 exact/n-gram/graph는 가산점이 아닙니다. 그래프는 기본 활성화이고 검색별 `graph:false` 또는 `wiki.graphEnabled=false`로 끕니다. 비교용 `weighted_rrf` 모드에서는 기존 ANN/BM25/n-gram/exact/graph weight `1.0/0.85/0.7/1.2/0.2`와 공통 출처·태그 확장을 사용합니다. SQLite hydrate는 없으며 trace의 기존 `seed_rrf_ms`/`final_rrf_ms` 키는 호환용 순위 처리 시간입니다. 최종 순위 처리 시간은 `ranking_ms`이며 검증 후 몫 배정인 `selection_ms`도 포함합니다. 실제 정책은 `debug.selection.mode` 및 `ragTrace.search_selection`을 확인합니다.
+환경 설정 → 검색 옵션에서 검색 순서와 벡터 우선 수, BM25 추가 상한·최소 수, 그래프 추가 상한·토큰 상한을 조정합니다. 기본 순서에서 exact/n-gram/graph는 가산점이 아닙니다. 그래프는 기본 활성화이고 검색별 `graph:false` 또는 `wiki.graphEnabled=false`로 끕니다. 비교용 `weighted_rrf` 모드에서는 기존 ANN/BM25/n-gram/exact/graph weight `1.0/0.85/0.7/1.2/0.2`와 공통 출처·태그 확장을 사용합니다. SQLite hydrate는 없으며 trace의 기존 `seed_rrf_ms`/`final_rrf_ms` 키는 호환용 순위 처리 시간입니다. 최종 순위 처리 시간은 `ranking_ms`이며 검증 후 몫 배정인 `selection_ms`도 포함합니다. 실제 정책은 `debug.selection.mode` 및 `ragTrace.search_selection`을 확인합니다.
 
 기존 설치의 설정에 `rerank*` 키가 남아 있으면 불러오기·저장 과정에서 제거됩니다. 사용자에게 별도의 reranker 모델 설정은 노출하지 않습니다.
 
@@ -652,7 +654,7 @@ Semantic vector는 기본 ON입니다.
 - `Full rebuild`는 새 generation에 append한 뒤 head/hash/index 검증이 성공할 때만 active manifest를 바꿉니다.
 - 자동 `after_commit` drain은 utility process가 담당하고, 로컬 embedding은 shared embedding host를 재사용합니다.
 - embedding 실패는 lexical/head projection과 분리해 상태에 기록하며 BM25/n-gram 검색은 계속 사용할 수 있습니다.
-- Admin의 `Warm embedding`은 명시적으로만 모델을 준비하며 최근 cold/warm 실행 시간과 queue wait를 상태에 표시합니다.
+- 인덱스 유지보수의 `임베딩 준비`은 명시적으로만 모델을 준비하며 최근 cold/warm 실행 시간과 queue wait를 상태에 표시합니다.
 - embedding text는 title, summary, tags, body 일부를 합친 값입니다.
 - model, dimensions, text policy fingerprint로 LanceDB table을 분리합니다.
 - active manifest cache TTL은 짧게 유지하며 rebuild cutover 때 즉시 무효화합니다.
@@ -702,13 +704,13 @@ npm run benchmark:wiki-search-runtime -- --data-root="<data 경로>" --cases="<W
 
 기존 exe를 실행한 뒤 왼쪽 메뉴의 Agentic을 엽니다. 번들 Codex app-server는 자동으로 시작·종료합니다. OSS 모델 서버는 별도로 연결 가능해야 합니다.
 
-1. AI 연결에서 서버 주소·인증·모델을 설정합니다. 서버는 Responses API, SSE와 도구 호출을 지원해야 합니다.
+1. 환경 설정에서 서버 주소·인증·기본 모델을 설정합니다. 서버는 Responses API, SSE와 도구 호출을 지원해야 합니다.
 2. Agentic의 workspace 선택 또는 workspace 변경에서 로컬 폴더나 SSH 작업공간을 고릅니다. 로컬 폴더의 `.agentic/workspace.json`과 `.agentic/policy.json`이 없으면 생성합니다.
-3. 새 작업에서 모델을 선택하고 요청을 입력합니다. 첫 실행 뒤에는 같은 thread의 모델을 유지합니다.
+3. 새 작업에서 모델을 선택하고 실행 버튼 옆의 프로젝트 쓰기 권한과 명령 승인 방식을 확인합니다. 지시를 입력하거나 파일을 첨부하면 실행할 수 있습니다. 첫 실행 뒤에는 같은 thread의 모델을 유지합니다.
 4. 실행 중 답변·추론·도구 활동을 확인하고 필요하면 취소합니다. 사용자 승인 모드의 명령은 승인 카드에서 결정합니다.
-5. 작업 히스토리에서 이전 대화를 열어 이어서 요청합니다. 새 실행은 저장된 Codex thread를 재개합니다.
+5. 작업 기록에서 제목이나 상태로 프로젝트 전체의 작업을 검색하고 이전 대화를 열어 이어서 요청합니다. 새 실행은 저장된 Codex thread를 재개합니다.
 
-설정 > 에이전트 실행에는 Codex 상태, Responses 경로, RAG 사용과 실행 승인이 있습니다. **항상 승인**이 기본이며 기본 로컬 작업공간의 파일 변경·명령·LAN·localhost 접근과 활성 MCP 도구 호출을 승인 요청 없이 진행합니다. 별도로 지정한 작업공간의 읽기·쓰기·실행 제한은 네이티브 파일·셸 도구에 유지됩니다. MCP 서버의 동작 범위는 서버 설정과 도구 allow/deny 목록으로 관리합니다. **사용자 승인**을 선택하면 로컬 파일 변경과 명령 실행에 대한 Codex 승인 요청을 확인합니다. 승인 방식과 대기시간은 기존 대화의 재개를 포함한 다음 실행부터 적용됩니다.
+환경 설정에서 명령 실행 승인 방식을 선택합니다. 에이전트 옵션에서 Codex 상태, Responses 경로, 에이전트의 RAG 사용과 승인 대기시간을 확인합니다. **항상 승인**이 기본이며 기본 로컬 작업공간의 파일 변경·명령·LAN·localhost 접근과 활성 MCP 도구 호출을 승인 요청 없이 진행합니다. 별도로 지정한 작업공간의 읽기·쓰기·실행 제한은 네이티브 파일·셸 도구에 유지됩니다. MCP 서버의 동작 범위는 서버 설정과 도구 allow/deny 목록으로 관리합니다. **사용자 승인**을 선택하면 로컬 파일 변경과 명령 실행에 대한 Codex 승인 요청을 확인합니다. 승인 방식과 대기시간은 기존 대화의 재개를 포함한 다음 실행부터 적용됩니다.
 
 `agentic.apiMode`는 `responses`로 고정되고 기존 Chat Completions 저장값은 자동 전환됩니다. Agentic·Chat·Wiki 초안 작성의 Responses 경로는 `apiPaths.upstreamResponsesPath`에서 함께 설정합니다.
 
@@ -728,23 +730,25 @@ Markdown에는 `wiki/` 아래의 문서 경로를 지정할 수 있습니다. �
 
 상단 `작업 기록`에서 이전 작업을 열고, 중앙의 `대화`, `요청·계획`, `변경`, `검증`, `실행 기록` 탭을 사용합니다. `작업 검토`에는 변경 파일, 작업 진행, 검증 근거가 있습니다. 화면 폭에 따라 고정 패널이나 화면 위에 겹쳐 열리는 패널로 표시됩니다.
 
-대화에는 답변과 승인 카드가 나타납니다. 활동과 실행 기록에는 Codex의 명령·도구 결과·추론이 표시됩니다. 검증 탭은 실제 명령과 종료 코드를 보여 줍니다. 종료 코드 0이 모든 요청을 충족했다는 보장은 아닙니다. 과거 엔진의 평가 내역은 이전 실행에서 계속 볼 수 있습니다.
+대화에는 답변과 승인 카드가 나타납니다. **답변 필요**가 표시되면 질문을 확인하고 답을 입력해 같은 대화에서 계속합니다. 활동과 실행 기록에는 Codex의 명령·도구 결과·추론이 표시됩니다. 작업 요약에서 명령 결과를 확인하고 검증 탭에서 각 명령의 출력과 종료 코드를 읽을 수 있습니다. 과거 엔진의 평가 내역은 이전 실행에서 계속 볼 수 있습니다.
+
+인증·연결 오류가 나면 결과 카드의 **연결 설정 열기**에서 서버 주소와 인증을 확인합니다. 원래 지시와 첨부가 모두 있으면 같은 대화에서 재시도할 수 있습니다. 이전 기록에 빠진 첨부가 있으면 먼저 원래 지시를 불러오고 안내된 파일을 다시 추가합니다.
 
 Agentic은 Codex의 `update_plan` 도구를 기본으로 켭니다. 모델이 도구를 호출하면 `작업 상태`와 `요청·계획`에 단계와 진행 상태가 표시됩니다.
 
 실행 기록의 `불러온 호출 N개`는 현재 목록에 불러온 요청·응답 기록 수입니다. `다음 기록 있음`이 표시되면 더 불러올 수 있습니다. 앱 실행이 끝났지만 개별 도구의 종료 응답을 받지 못했다면 `결과 미수신`, 기록을 조회하지 못했다면 `상태 확인 필요`로 표시합니다. 이는 도구의 성공·실패 판정이 아니며, 탭을 다시 열거나 새로고침하면 저장된 최신 결과를 반영합니다.
 
-변경 탭은 현재 workspace의 Git 상태와 diff를 보여 줍니다. `작업 검토`에서 변경 파일 이름을 누르면 해당 파일의 diff 미리보기가 열립니다. 과거 실행을 열어도 Git 영역은 현재 작업공간의 파일 상태를 표시합니다.
+변경 탭의 **마지막 커밋 이후**에는 Git이 추적하는 파일에서 사용자와 Agentic이 만든 변경이 함께 표시됩니다. 새 파일은 스테이징하면 비교에 포함됩니다. 첫 커밋 전에는 빈 트리를 기준으로 비교합니다. `작업 검토`에서 변경 파일 이름을 누르면 해당 파일의 diff 미리보기가 열립니다.
 
-입력 초안·첨부·선택 범위는 앱이 열린 동안 작업별로 유지됩니다. **이어가기** 버튼을 누르면 입력창에 글을 쓰지 않아도 현재 대화에 “계속”을 보냅니다. 작성 중인 초안과 첨부는 보관됩니다. 대화 찾기와 텍스트·이미지 첨부를 사용할 수 있습니다. Codex가 지원하는 이미지 형식과 모델의 이미지 입력 지원이 필요합니다. 생성된 로컬 이미지 파일은 기존 산출물 미리보기에서 확인합니다.
+입력 중인 지시와 첨부는 프로젝트와 작업별로 저장됩니다. 앱을 다시 열면 작성하던 작업과 유효한 첨부가 복원됩니다. 일반 대화에서 **이어가기**를 누르면 작성 중인 초안과 첨부를 보관하고 현재 대화에 “계속”을 보냅니다. 대화 찾기와 텍스트·이미지 첨부를 사용할 수 있습니다. Codex가 지원하는 이미지 형식과 모델의 이미지 입력 지원이 필요합니다. 생성된 로컬 이미지 파일은 기존 산출물 미리보기에서 확인합니다.
 
 ### 검색과 확장
 
 RAG가 켜져 있을 때 새 질문이나 검색 요청에 관련 Wiki/MCP 발췌를 보냅니다. 동일한 청크는 한 번만 붙이고 문서 본문과 전체 참고자료의 설정 한도를 지킵니다. “계속”, “다시”, “이어서”처럼 작업을 잇기만 하는 지시는 검색 없이 기존 Codex 스레드에 전달합니다.
 
-Admin > Skills에서 기본 제공되는 Superpowers와 Matt Pocock 스킬을 관리할 수 있습니다. Superpowers Git 버전은 패키지 관리에서 별도로 설치하거나 업데이트할 수 있습니다. 활성 MCP 서버는 Codex에 연결하고 명시적으로 고른 `/skill`은 native skill 입력으로 넘깁니다. 다른 slash 명령은 원래 명령을 전달하며 이전 엔진 전용 workflow 프롬프트는 삽입하지 않습니다.
+도구 관리의 스킬 목록에서 기본 제공되는 Superpowers와 Matt Pocock 스킬을 관리할 수 있습니다. Superpowers Git 버전은 패키지 관리에서 별도로 설치하거나 업데이트할 수 있습니다. 활성 MCP 서버는 Codex에 연결하고 명시적으로 고른 `/skill`은 native skill 입력으로 넘깁니다. 다른 slash 명령은 원래 명령을 전달하며 이전 엔진 전용 workflow 프롬프트는 삽입하지 않습니다.
 
-Playwright MCP는 앱에 포함되며 새 설치와 업데이트의 **Admin > MCP**에 자동 등록됩니다. 전체 MCP와 Playwright 항목을 켜면 Agentic에서 설치된 Google Chrome을 헤드리스 모드와 격리 프로필로 실행합니다. 이미 `playwright` ID를 쓰고 있으면 기존 설정이 우선합니다. 앱은 `agentic.mcp.bundledPlaywrightRegistered`에 등록 여부를 기록해 삭제한 항목이 다시 나타나는 것을 방지합니다.
+Playwright MCP는 앱에 포함되며 새 설치와 업데이트의 **도구 관리 → MCP 서버**에 자동 등록됩니다. 전체 MCP와 Playwright 항목을 켜면 Agentic에서 설치된 Google Chrome을 헤드리스 모드와 격리 프로필로 실행합니다. 이미 `playwright` ID를 쓰고 있으면 기존 설정이 우선합니다. 앱은 `agentic.mcp.bundledPlaywrightRegistered`에 등록 여부를 기록해 삭제한 항목이 다시 나타나는 것을 방지합니다.
 
 ### SSH와 저장
 
@@ -752,7 +756,7 @@ SSH 연결 화면에서 호스트 키를 확인하고 필요하면 재연결합�
 
 앱 실행 기록은 `data/agentic`, Codex 상태와 세션은 `data/agentic/codex`에 저장합니다. 과거 사용자·답변 문맥은 첫 전환 때 전달하고 이전 시스템·도구 프롬프트는 제외합니다. 과거 승인 재개 데이터로 명령을 다시 실행하지 않습니다.
 
-첫 전환 배포는 전체 설치본/Windows zip으로 설치하세요. `app.asar`만 교체하면 새 실행 파일이 누락될 수 있습니다. 자세한 경계와 검증은 [Codex 실행 엔진](docs/agentic-codex-runtime.md)을 참고하세요.
+Windows x64의 새 Codex OSS 실행 엔진은 전체 설치본 또는 Windows ZIP으로 설치하세요. 기존 설치에서 `app.asar`만 교체하면 설치되어 있던 Codex를 사용합니다. [Codex 실행 엔진](docs/agentic-codex-runtime.md)
 
 ## 6. 데이터와 파일
 

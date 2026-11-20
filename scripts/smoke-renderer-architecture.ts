@@ -230,22 +230,23 @@ const phase2OwnerContracts = [
 
 const phase3OwnerContracts = [
   ['renderer/features/admin/navigation.ts', [
-    'ADMIN_PAGE_GROUPS', 'ADMIN_PAGE_ALIASES', 'adminPageKeys',
-    'normalizeAdminPage', 'adminNavigationHtml'
+    'ADMIN_VIEWS', 'ADMIN_PAGE_ALIASES', 'adminPageKeys', 'adminViewKeys',
+    'normalizeAdminPage', 'adminNavigationHtml', 'primaryAdminPage', 'adminPageTitle'
   ]],
   ['renderer/features/admin/settings-search.ts', [
-    'ADMIN_SETTING_FIELDS', 'field', 'normalizeSearchText',
-    'adminSettingById', 'searchAdminSettings', 'groupAdminSearchResults'
+    'ADMIN_SETTING_FIELDS', 'FINDER_TARGETS', 'field', 'filterResults',
+    'adminSettingById', 'searchAdminSettings', 'finderResults', 'groupAdminSearchResults'
   ]],
+  ['renderer/features/admin/settings-markup.ts', ['settingRow', 'numberSetting', 'toggleSetting', 'sectionLink']],
   ['renderer/features/admin/draft-state.ts', ['createAdminDraftState']],
   ['renderer/features/admin/pages/ai-connection.ts', [
-    'createAdminAiConnectionPage', 'aiConnectionModelMetaValue', 'aiConnectionSettingsHtml',
-    'aiConnectionEndpointsHtml', 'aiConnectionTokenHtml', 'aiConnectionHtml',
+    'createAdminAiConnectionPage', 'aiConnectionModelMetaValue', 'aiConnectionOverviewHtml',
+    'aiConnectionModelHtml', 'aiConnectionTokenHtml', 'aiConnectionHtml',
     'renderAiConnectionModelCatalog', 'renderAiConnectionTokenMeta', 'renderAiConnectionStatus'
   ]],
   ['renderer/features/admin/pages/retrieval.ts', [
-    'createAdminRetrievalPage', 'retrievalSettingsHtml',
-    'retrievalAdvancedHtml', 'retrievalPageHtml', 'renderRetrievalHints',
+    'createAdminRetrievalPage', 'retrievalDefaultsHtml',
+    'retrievalPageHtml', 'renderRetrievalHints',
     'renderRetrievalStatus'
   ]],
   ['renderer/features/admin/pages/operations.ts', [
@@ -268,7 +269,7 @@ const phase3OwnerContracts = [
     'readTrackedFieldValues', 'captureTrackedBaseline',
     'setTrackedFieldError', 'validateTrackedField', 'trackConfigField',
     'adminApiPathDefaults',
-    'adminApiPaths', 'readAdminApiPath', 'buildAdminApiPathsFromForm',
+    'adminApiPaths', 'readAdminApiPath', 'selectModelForField',
     'currentProfileId', 'syncAdminRangePair', 'syncConfigForm', 'resetConfigDraft',
     'readConfigForm', 'buildModelCatalogRequestFromForm'
   ]],
@@ -281,12 +282,12 @@ const phase3OwnerContracts = [
   ]],
   ['renderer/features/admin/pages/mcp.ts', [
     'createAdminMcpPage', 'mcpCurrentConfig', 'defaultAgenticMcpSettings',
-    'adminAgenticMcpJson', 'adminAgenticMcpSecretWarning',
+    'adminAgenticMcpJson', 'adminAgenticMcpSavedJson', 'validateAdminMcpJson', 'adminAgenticMcpSecretWarning',
     'updateAdminMcpSecretWarning', 'adminAgenticMcpStatusHtml',
     'adminMcpConfig', 'adminMcpServersFromConfig', 'adminMcpStatusById',
     'adminMcpInstalledRows', 'adminMcpStatusLabel', 'adminMcpMetricLine',
     'adminMcpInstalledRowHtml', 'adminMcpManualFormHtml',
-    'adminMcpManifestFormHtml', 'adminMcpSelectedRow', 'adminMcpRowById',
+    'adminMcpManifestFormHtml', 'adminMcpRowById',
     'adminMcpDetailsHtml', 'adminMcpManagementHtml', 'renderAdminMcpPanel',
     'renderAdminMcpUi'
   ]],
@@ -304,12 +305,9 @@ const phase3OwnerContracts = [
     'renderJobs', 'setJobControls', 'renderRawJobs', 'renderCancelError'
   ]],
   ['renderer/features/admin/view.ts', [
-    'createAdminView', 'adminPageByKey', 'adminPageTitle',
-    'adminCommandBarHtml', 'adminSearchResultsHtml', 'renderAdminDraftState',
-    'mountAdminView', 'renderAdminUi',
-    'renderAdminOverview', 'renderAdminModelCatalog', 'renderTokenMeta',
-    'selectHistoryReviewThread', 'renderAdminHistoryReview',
-    'showAdminNotice', 'renderAdminView'
+    'createAdminView', 'PAGE_SOURCES', 'commandBarHtml', 'dialogHead',
+    'renderSearchResults', 'getDraftChanges', 'renderReview', 'renderAdminDraftState',
+    'mountAdminView', 'renderAdminUi', 'renderAdminOverview', 'showAdminNotice'
   ]],
   ['renderer/features/admin/controller.ts', [
     'createAdminController', 'refreshAdminSkills',
@@ -322,7 +320,7 @@ const phase3OwnerContracts = [
     'killAdminAgenticProcess', 'openAdminSkill', 'beginNewAdminSkill',
     'saveAdminSkillEditor', 'importAdminSkillFolder', 'deleteAdminSkill',
     'toggleAdminSkillPinned', 'toggleBuiltinAdminSkill', 'refreshConfig',
-    'refreshStatus', 'refreshTokenMeta', 'saveAdminConfig',
+    'refreshStatus', 'refreshTokenMeta', 'checkAdminConnection', 'saveAdminConfig',
     'saveUpstreamToken', 'prewarmAdminEmbedding', 'rebuildAdminVectorIndex',
     'startAdminVectorDrain'
   ]],
@@ -354,13 +352,14 @@ const phase2ExportContracts = [
 
 const phase3ExportContracts = [
   ['renderer/features/admin/navigation.ts', [
-    'ADMIN_PAGE_GROUPS', 'adminNavigationHtml', 'adminPageKeys',
-    'normalizeAdminPage'
+    'adminNavigationHtml', 'adminPageKeys', 'adminViewKeys', 'adminPageTitle',
+    'normalizeAdminPage', 'primaryAdminPage'
   ]],
   ['renderer/features/admin/settings-search.ts', [
     'ADMIN_SETTING_FIELDS', 'adminSettingById', 'groupAdminSearchResults',
-    'searchAdminSettings'
+    'finderResults', 'searchAdminSettings'
   ]],
+  ['renderer/features/admin/settings-markup.ts', ['settingRow', 'numberSetting', 'toggleSetting', 'sectionLink']],
   ['renderer/features/admin/draft-state.ts', ['createAdminDraftState']],
   ['renderer/features/admin/pages/ai-connection.ts', ['createAdminAiConnectionPage']],
   ['renderer/features/admin/pages/retrieval.ts', ['createAdminRetrievalPage']],
@@ -385,19 +384,20 @@ const phase3DependencyContracts = [
   ['renderer/features/admin/navigation.ts', ['../../shared/format']],
   ['renderer/features/admin/settings-search.ts', ['./navigation']],
   ['renderer/features/admin/draft-state.ts', []],
-  ['renderer/features/admin/pages/ai-connection.ts', ['../../../shared/dom', '../../../shared/format']],
+  ['renderer/features/admin/settings-markup.ts', ['../../shared/format']],
+  ['renderer/features/admin/pages/ai-connection.ts', ['../settings-markup', '../../../shared/dom', '../../../shared/format']],
   ['renderer/features/admin/pages/retrieval.ts', [
-    '../../../shared/attachments', '../../../shared/dom', '../../../shared/format'
+    '../settings-markup', '../../../shared/attachments'
   ]],
-  ['renderer/features/admin/pages/operations.ts', []],
+  ['renderer/features/admin/pages/operations.ts', ['../interaction', '../settings-markup']],
   ['renderer/features/admin/agentic-admin.ts', [
     './pages/agent-runtime', './pages/mcp', './pages/skills'
   ]],
   ['renderer/features/admin/pages/skills.ts', ['../interaction', '../../../shared/format']],
-  ['renderer/features/admin/pages/mcp.ts', ['../interaction', '../../../shared/format']],
-  ['renderer/features/admin/pages/agent-runtime.ts', ['../../../shared/format']],
-  ['renderer/features/admin/pages/records.ts', ['../../../shared/format']],
-  ['renderer/features/admin/view.ts', ['../../shared/dom', '../../shared/format']],
+  ['renderer/features/admin/pages/mcp.ts', ['../interaction', '../../../shared/format', '../../../../src/agentic/agenticConfig']],
+  ['renderer/features/admin/pages/agent-runtime.ts', ['../../../shared/format', '../../../shared/dom', '../settings-markup']],
+  ['renderer/features/admin/pages/records.ts', ['../../../shared/format', '../interaction', '../settings-markup']],
+  ['renderer/features/admin/view.ts', ['../../shared/dom', '../../shared/format', './interaction']],
   ['renderer/features/admin/index.ts', [
     '../../shared/dom', './agentic-admin', './config-form', './controller',
     './draft-state', './events', './jobs-view', './navigation',
@@ -680,7 +680,7 @@ const phase6FactoryContracts = [
       'normalizeAgenticCommandForDisplay', 'agenticCommandFromRun',
       'agenticRunDisplayPrompt', 'renderAgenticCommandBadge', 'agenticRunTitle',
       'agenticRunTimeLabel', 'agenticRunIdValue', 'agenticRunThreadId',
-      'agenticRunWorkspaceId', 'agenticRunEventList', 'mergeAgenticRunPreservingLocal',
+      'agenticRunWorkspaceId', 'agenticRunEventList', 'agenticCompletionForRun', 'agenticThreadUserInput', 'mergeAgenticRunPreservingLocal',
       'agenticRunTranscriptSegments', 'agenticAssistantMessageKey', 'agenticActivityGroups', 'agenticLatestReasoningSegment',
       'agenticEventLabel', 'agenticEventSummary', 'agenticEventOutputText',
       'agenticEventRequiresApproval', 'agenticEventNeedsTranscriptRender',
@@ -723,6 +723,7 @@ const phase6FactoryContracts = [
       'agenticRunMatchesCurrentThread', 'selectedAgenticRun', 'activeAgenticRun',
       'explicitlySelectedAgenticRun', 'latestCurrentThreadAgenticRun', 'agenticTodoPanelRun',
       'applyAgenticWorkspaceSelection', 'refreshAgenticRuns', 'startNewAgenticConversation',
+      'searchHistory', 'showMoreHistory', 'retryHistory',
       'selectAgenticWorkspace', 'openSelectedAgenticWorkspace', 'restoreAgenticWorkspaceSelection',
       'selectDraft', 'selectRun'
     ]
@@ -733,7 +734,7 @@ const phase6FactoryContracts = [
     members: [
       'agenticTodoProgress', 'agenticRunPresentation', 'agenticApprovalPresentation',
       'renderAgenticRunHeader', 'renderAgenticCenterTabs', 'renderAgenticActivityView',
-      'renderAgenticTodoInspector', 'agenticCommandLogRows', 'agenticVerificationRows',
+      'renderAgenticTodoInspector', 'agenticCommandLogRows', 'agenticVerificationRows', 'agenticVerificationSummary',
       'renderAgenticActivityTree', 'renderAgenticCommandLog', 'renderAgenticVerificationView',
       'renderAgenticWorkDocument'
     ]
@@ -763,7 +764,7 @@ const phase6FactoryContracts = [
       'applyCommandDraft', 'updateRun', 'appendRunOutput', 'appendRunThinking',
       'appendRunEvent', 'appendFinalReplayChunk', 'takeFinalReplayText',
       'clearFinalReplay', 'refreshApprovals', 'decideApproval',
-      'handleApprovalClick', 'startRun', 'cancelRun', 'handleRunEvent'
+      'handleApprovalClick', 'recoverRun', 'startRun', 'cancelRun', 'handleRunEvent'
     ]
   },
   {
@@ -787,11 +788,11 @@ const phase6DependencyContracts = [
   ['renderer/features/agentic/transcript-view.ts', []],
   ['renderer/features/agentic/git.ts', []],
   ['renderer/features/agentic/workspace.ts', []],
-  ['renderer/features/agentic/run-workspace-view.ts', ['../../../src/agentic/completionStatus']],
+  ['renderer/features/agentic/run-workspace-view.ts', ['../../../src/agentic/codexCommandResults', '../../../src/agentic/completionStatus']],
   ['renderer/features/agentic/execution-log-view.ts', []],
   ['renderer/features/agentic/history-view.ts', []],
-  ['renderer/features/agentic/view.ts', ['../../../src/agentic/completionStatus', './layout']],
-  ['renderer/features/agentic/run-controller.ts', ['../../../src/agentic/runStatus']],
+  ['renderer/features/agentic/view.ts', ['../../../src/agentic/completionStatus', './failure-recovery', './layout']],
+  ['renderer/features/agentic/run-controller.ts', ['../../../src/agentic/runStatus', './failure-recovery']],
   ['renderer/features/agentic/events.ts', ['./layout']],
   ['renderer/features/agentic/smoke-hook.ts', []],
   ['renderer/features/agentic/index.ts', [
@@ -1007,7 +1008,7 @@ const phase3FactoryContracts = [
     members: [
       'adminSkillKey', 'adminSkillByKey', 'filteredAdminSkills', 'adminSkillsHtml',
       'renderAdminSkills', 'defaultSkillTemplate', 'defaultAgenticMcpSettings',
-      'adminAgenticMcpJson', 'adminAgenticMcpSecretWarning',
+      'adminAgenticMcpJson', 'adminAgenticMcpSavedJson', 'validateAdminMcpJson', 'adminAgenticMcpSecretWarning',
       'updateAdminMcpSecretWarning', 'adminMcpInstalledRows', 'adminMcpRowById',
       'adminMcpManagementHtml', 'renderAdminMcpPanel', 'renderAdminMcpUi',
       'adminAgenticProcessesHtml', 'adminAgenticRuntimeHtml',
@@ -1026,7 +1027,7 @@ const phase3FactoryContracts = [
     relativePath: 'renderer/features/admin/pages/mcp.ts',
     factoryName: 'createAdminMcpPage',
     members: [
-      'defaultAgenticMcpSettings', 'adminAgenticMcpJson',
+      'defaultAgenticMcpSettings', 'adminAgenticMcpJson', 'adminAgenticMcpSavedJson', 'validateAdminMcpJson',
       'adminAgenticMcpSecretWarning', 'updateAdminMcpSecretWarning',
       'adminMcpInstalledRows', 'adminMcpRowById', 'adminMcpManagementHtml',
       'renderAdminMcpPanel', 'renderAdminMcpUi'
@@ -1248,7 +1249,7 @@ function assertStandaloneSharedPolicy(relativePath, source) {
 }
 
 function checkSharedPolicyDependencies(repoRoot) {
-  for (const relativePath of ['src/chatRequestPolicy.ts', 'src/wikiChangeSetReviewState.ts']) {
+  for (const relativePath of ['src/chatRequestPolicy.ts', 'src/wikiChangeSetReviewState.ts', 'src/agentic/agenticConfig.ts']) {
     const source = fs.readFileSync(path.join(repoRoot, relativePath), 'utf8');
     assertStandaloneSharedPolicy(relativePath, source);
     for (const mutation of [
@@ -1903,11 +1904,13 @@ function assertPhase6DependencyDirection(sources) {
         ].includes(relativePath) && normalized === 'src/agentic/skillCommand';
         const isSharedCompletionStatus = ['renderer/features/agentic/transcript.ts', 'renderer/features/agentic/view.ts', 'renderer/features/agentic/run-workspace-view.ts']
           .includes(relativePath) && normalized === 'src/agentic/completionStatus';
+        const isSharedCommandResults = relativePath === 'renderer/features/agentic/run-workspace-view.ts'
+          && normalized === 'src/agentic/codexCommandResults';
         const isSharedRunStatus = ['renderer/features/agentic/transcript.ts', 'renderer/features/agentic/run-controller.ts']
           .includes(relativePath) && normalized === 'src/agentic/runStatus';
         return !normalized.startsWith('renderer/features/agentic/')
           && !normalized.startsWith('renderer/shared/')
-          && !isSharedSkillCommand && !isSharedCompletionStatus && !isSharedRunStatus;
+          && !isSharedSkillCommand && !isSharedCompletionStatus && !isSharedCommandResults && !isSharedRunStatus;
       });
       assert(
         invalidRequests.length === 0,

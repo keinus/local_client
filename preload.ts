@@ -20,6 +20,8 @@ contextBridge.exposeInMainWorld('appApi', {
   previewHtmlSnippet: (payload) => ipcRenderer.invoke('app:preview-html-snippet', payload),
   selectAgenticWorkspace: (payload) => ipcRenderer.invoke('agentic:select-workspace', payload),
   listAgenticWorkspaces: () => ipcRenderer.invoke('agentic:list-workspaces'),
+  readAgenticDrafts: (payload) => ipcRenderer.invoke('agentic:read-drafts', payload),
+  saveAgenticDraft: (payload) => ipcRenderer.invoke('agentic:save-draft', payload),
   listAgenticSshTargets: () => ipcRenderer.invoke('agentic:list-ssh-targets'),
   refreshAgenticSshTargets: () => ipcRenderer.invoke('agentic:refresh-ssh-targets'),
   parseAgenticSshQuickConnect: (payload) => ipcRenderer.invoke('agentic:parse-ssh-quick-connect', payload),

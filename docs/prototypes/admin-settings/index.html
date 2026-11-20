@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="ko" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <link rel="icon" href="app-icon.png">
+  <link rel="stylesheet" href="styles.css?rev=4">
+  <title>관리 설정 시안 · 개인 기록</title>
+  <script src="catalog.js?rev=4" defer></script>
+  <script src="resources.js?rev=4" defer></script>
+  <script src="app.js?rev=4" defer></script>
+</head>
+<body>
+  <a class="skip" href="#pageTitle">설정 본문으로 이동</a>
+  <div class="workspace" id="workspace">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand"><img src="app-icon.png" alt="" width="26" height="26"><strong>개인 기록</strong><h1>관리 설정</h1></div>
+        <nav id="nav" class="primary-nav" aria-label="관리 설정 메뉴"></nav>
+        <div class="top-actions">
+          <span class="preview-note" title="모든 값과 작업은 예시입니다. 새로고침하면 초기화됩니다."><span class="sample-dot"></span>디자인 시안</span>
+          <button type="button" class="find-button" id="openSearch" aria-haspopup="dialog" aria-label="설정 검색"><span id="searchIcon"></span><span>설정 검색</span><kbd>/</kbd></button>
+          <button type="button" class="icon-button" id="themeToggle" aria-label="밝은 테마로 전환"></button>
+        </div>
+      </div>
+    </header>
+    <main id="content" class="page-wrap" aria-labelledby="pageTitle">
+      <header class="page-heading">
+        <a id="backToPage" class="back-link" hidden></a>
+        <h2 id="pageTitle" tabindex="-1"></h2>
+      </header>
+      <div id="viewBody"></div>
+    </main>
+    <footer class="draftbar" id="draftbar" aria-label="설정 변경 작업" hidden>
+      <div class="draft-inner">
+        <button type="button" class="draft-count" id="reviewDraft"></button>
+        <div class="button-group"><button type="button" class="button ghost" id="discardDraft">되돌리기</button><button type="button" class="button primary" id="saveDraft">변경 저장</button></div>
+      </div>
+    </footer>
+  </div>
+  <dialog id="modal" aria-labelledby="modalTitle"><div id="dialogContent"></div></dialog>
+  <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+  <noscript>이 시안에서 설정 메뉴와 예시 작업을 확인하려면 JavaScript를 켜 주세요.</noscript>
+</body>
+</html>

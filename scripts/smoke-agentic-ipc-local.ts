@@ -80,8 +80,13 @@ async function main() {
         rag: { enabledDefault: false }, wiki: {}, agentic: { rag: { enabled: false } } }, upstreamToken: '' },
       historyStore: { getStoreMode: () => 'memory', getStorePath: () => '', appendMessage: () => {}, appendTurn: () => {} } });
     const invoke = (name, payload) => electronMock.handlers.get('agentic:' + name)({}, payload);
-    const accepted = await invoke('start-run', { workspaceId: workspace.id, threadId: 'ipc-thread', runId: 'ipc-native', prompt: 'Current request', model: 'oss-test' });
+    const draftContext = { workspaceId: workspace.id, threadId: 'ipc-thread' };
+    await invoke('save-draft', { ...draftContext, text: 'Current request', token: 'submitted-revision', attachments: [] });
+    await assert.rejects(invoke('start-run', { ...draftContext, prompt: '', draftToken: 'submitted-revision' }), /prompt_required/);
+    assert.equal((await invoke('read-drafts', draftContext)).drafts[0].text, 'Current request');
+    const accepted = await invoke('start-run', { ...draftContext, runId: 'ipc-native', prompt: 'Current request', model: 'oss-test', draftToken: 'submitted-revision' });
     assert(accepted.accepted && accepted.status === 'running');
+    assert.equal((await invoke('read-drafts', draftContext)).drafts.length, 0, 'the main process must clear an accepted draft even if the renderer has gone away');
     await waitFor(() => upstream.requests[0], 20000);
     const input = JSON.stringify(upstream.requests[0].body.input);
     assert(input.includes('Prior user request') && input.includes('Prior assistant answer') && input.includes('Current request'));

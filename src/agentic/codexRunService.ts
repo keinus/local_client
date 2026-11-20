@@ -5,6 +5,7 @@ const { spawnCodexProcess, withCodexStartupLock } = require('./codexProcess');
 const { codexSessionPaths, readCodexSession, saveCodexSession } = require('./codexSessionStore');
 const { createCodexEventProjection } = require('./codexEvents');
 const { createCodexRunLifecycle } = require('./codexRunLifecycle');
+const { legacyCodexUserInput } = require('./completionStatus');
 const { createCodexRuntimePool, codexRuntimeKey } = require('./codexRuntimePool');
 const { registerCodexApproval, requestCodexToolApproval, expireCodexApprovals } = require('./codexApprovals');
 const { createCodexSshTools } = require('./codexSshTools');
@@ -99,6 +100,7 @@ function createCodexRunService(dependencies: any = {}) {
       let turnId = '';
       let turnRevision = 0;
       let inputHandoff = '';
+      let inputKind = '';
       const kbToolTasks = new Set<Promise<void>>();
       const lifecycle = createCodexRunLifecycle();
       const rejectTurn = (error) => lifecycle.fail(error);
@@ -147,13 +149,24 @@ function createCodexRunService(dependencies: any = {}) {
           && policy.writeMode !== 'deny' && typeof dependencies.registerKbFile === 'function';
         const kbIntent = kbRegistrationIntent(command.prompt ?? options.rawPrompt);
         const previous = readCodexSession(paths.file);
+        const previousMessage = messages[messages.lastIndexOf(latest) - 1];
+        let pendingUserInput = previous?.pendingUserInput || (previous && previousMessage?.role === 'assistant'
+          ? legacyCodexUserInput(previousMessage.content) : null);
+        if (pendingUserInput && !input.some(part => part.type === 'text' && part.text.trim())) throw new Error('prompt_required');
         // The pinned app-server only accepts new dynamic tool definitions on thread/start.
-        const needsKbTool = kbToolEnabled && ['requested', 'possible'].includes(kbIntent) && !previous?.kbRegistrationTool;
+        const needsKbTool = !pendingUserInput && kbToolEnabled && ['requested', 'possible'].includes(kbIntent) && !previous?.kbRegistrationTool;
         const saved = needsKbTool ? null : previous;
         const hasKbTool = saved ? saved.kbRegistrationTool === true : kbToolEnabled;
         const dynamicTools = [...(sshTools?.specs || []), ...(hasKbTool ? [kbRegistrationTool] : [])];
         const experimentalApi = remote || hasKbTool;
-        const persistSession = () => saveCodexSession(paths.file, { threadId, turnId, kbRegistrationTool: hasKbTool });
+        const persistSession = () => saveCodexSession(paths.file, { threadId, turnId, kbRegistrationTool: hasKbTool, pendingUserInput });
+        let submittingReply = false;
+        const acceptUserReply = () => {
+          if (!submittingReply) return;
+          submittingReply = false;
+          if (pendingUserInput?.runId) emit({ type: 'codex_user_input_answered', output: { runId: pendingUserInput.runId } });
+          pendingUserInput = null;
+        };
         const localCwd = remote ? path.join(paths.home, 'ssh-workspaces', paths.key) : context.workspaceRoot || paths.home;
         if (remote) {
           await context.backend.ensureReady(signal);
@@ -230,6 +243,7 @@ function createCodexRunService(dependencies: any = {}) {
               turnRunning = true;
               turnRevision++;
               turnId = params.turn.id;
+              acceptUserReply();
               if (threadId) persistSession();
             }
             if (message.method === 'turn/completed') turnRunning = false;
@@ -276,14 +290,17 @@ function createCodexRunService(dependencies: any = {}) {
               const params = message.params;
               const questionRequest = message.method === 'item/tool/requestUserInput';
               if (questionRequest) {
-                const questions = params.questions || [];
-                inputHandoff = 'Codex 확인 요청\n\n' + questions.map(question => [question.question,
+                const questions = Array.isArray(params.questions) ? params.questions : [];
+                inputKind = questions.some(question => question.isSecret) ? 'secret' : 'question';
+                const visible = questions.filter(question => !question.isSecret).map(question => [question.question,
                   ...(question.options || []).map(option => `- ${option.label}${option.description ? `: ${option.description}` : ''}`)
-                ].join('\n')).join('\n\n') + '\n\n' + (questions.some(question => question.isSecret)
-                  ? '비밀 값은 해당 서비스의 자격 증명 설정에 입력하고, 후속 지시에는 설정 완료 여부를 알려 주세요.'
-                  : '후속 지시 칸에 답변을 보내면 같은 Codex 대화에서 이어서 진행합니다.');
+                ].join('\n'));
+                inputHandoff = ['Codex 확인 요청', ...visible, inputKind === 'secret'
+                  ? '비밀 값은 해당 서비스의 자격 증명 설정에 입력하고, 여기에는 설정 완료 여부를 알려 주세요.'
+                  : '아래에 답변을 보내면 같은 Codex 대화에서 이어서 진행합니다.'].join('\n\n');
               } else {
-                inputHandoff = `MCP 추가 입력 요청: ${params.serverName}\n\n${params.message || ''}\n\n이 앱은 MCP 입력 양식을 지원하지 않아 요청을 취소했습니다. 해당 서비스에서 필요한 설정을 완료한 뒤 후속 지시로 알려 주세요.`;
+                inputKind = 'elicitation';
+                inputHandoff = `MCP 추가 입력 요청: ${params.serverName}\n\n${params.message || ''}\n\n입력 양식 요청을 취소했습니다. 해당 서비스에서 필요한 설정을 마친 뒤 여기에 완료 여부를 알려 주세요.`;
               }
               projection.accept('item/completed', { item: { id: `input-${message.id}`, type: 'agentMessage', phase: 'final_answer', text: inputHandoff } });
               // Interrupt before releasing the question so the engine cannot continue
@@ -396,9 +413,13 @@ function createCodexRunService(dependencies: any = {}) {
           const turn = await lifecycle.run(async () => {
             const revision = turnRevision;
             turnRunning = true;
+            if (method === 'turn/start') submittingReply = Boolean(pendingUserInput);
             const started = await client.request(method, { threadId, ...params });
             if (turnRevision === revision) turnId = String(started?.turn?.id || turnId);
-            if (method === 'turn/start') persistSession();
+            if (method === 'turn/start') {
+              acceptUserReply();
+              persistSession();
+            }
             if (signal.aborted) interrupt();
             checkAbort();
             // Keep normal user input (including images, RAG and imported history)
@@ -439,6 +460,11 @@ function createCodexRunService(dependencies: any = {}) {
           throw error;
         }
         const goal = lifecycle.pursuedGoal ? lifecycle.goal : null;
+        if (inputKind) {
+          pendingUserInput = { kind: inputKind, runId };
+          persistSession();
+          emit({ type: 'codex_user_input', output: { kind: inputKind } });
+        }
         emit({ type: 'done', output: { status: 'completed', engine: 'codex', ...(goal ? { goal } : {}) } });
         return { ok: true, status: 'completed', finalText, events, finishReason: 'stop',
           ...(goal ? { goal } : {}),

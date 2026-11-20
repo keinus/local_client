@@ -66,7 +66,7 @@ async function generateWithCodex(dataRoot, options) {
   let client, lease, resolveTurn, rejectTurn, idleTimer, firstTimer, overallTimer, setupTask;
   let turnFinished = false;
   let setupFinished = false;
-  let interruption = Promise.resolve();
+  let interruption: Promise<void> | undefined;
   let removeCloseListener = () => {};
   let threadId = '', turnId = '', content = '', reasoningContent = '', usage = null, firstOutput = false;
   let finishReason = 'stop';
@@ -75,11 +75,18 @@ async function generateWithCodex(dataRoot, options) {
   const responses = new Map();
   const completed = new Promise<any>((resolve, reject) => { resolveTurn = resolve; rejectTurn = reject; });
   completed.catch(() => {});
+  let settleTurn;
+  const settledTurn = new Promise<void>(resolve => { settleTurn = resolve; });
   const interrupt = () => {
-    if (client && threadId && turnId && !turnFinished) {
-      interruption = interruption.then(() => client.request('turn/interrupt', { threadId, turnId }, 2000))
-        .catch(() => lease?.close());
-    }
+    if (!client || !threadId || !turnId || turnFinished || interruption) return;
+    const timeoutMs = 2000;
+    let timer: NodeJS.Timeout;
+    const deadline = new Promise<void>(resolve => { timer = setTimeout(resolve, timeoutMs); });
+    // The interrupt reply can arrive before the turn has finished.
+    interruption = Promise.race([
+      client.request('turn/interrupt', { threadId, turnId }, timeoutMs).then(() => settledTurn),
+      deadline
+    ]).catch(() => {}).finally(() => clearTimeout(timer));
   };
   const abort = (reason, timeoutMs = 0) => {
     const error = createAbortError(reason, timeoutMs);
@@ -121,7 +128,11 @@ async function generateWithCodex(dataRoot, options) {
         turnId = params.turn?.id || turnId;
         if (controller.signal.aborted) interrupt();
       }
-      else if (method === 'turn/completed') { turnFinished = true; resolveTurn(params.turn); }
+      else if (method === 'turn/completed') {
+        turnFinished = true;
+        settleTurn();
+        resolveTurn(params.turn);
+      }
       else if (method === 'item/agentMessage/delta') appendText(params.itemId, params.delta);
       else if (method === 'item/completed' && params.item?.type === 'agentMessage' && !streamedItems.has(params.item.id)) {
         appendText(params.item.id, params.item.text);
@@ -192,7 +203,10 @@ async function generateWithCodex(dataRoot, options) {
       }
     });
     client = lease.client;
-    removeCloseListener = client.onClose(rejectTurn);
+    removeCloseListener = client.onClose(error => {
+      settleTurn();
+      rejectTurn(error);
+    });
     const setup = async () => {
       controller.signal.throwIfAborted();
       const functions = (body.tool_choice === 'none' ? [] : body.tools || []).filter((value) => value.type === 'function');

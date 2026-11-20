@@ -5,18 +5,31 @@ import os from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 
 const { createCodexRunService, shutdownCodexRuns } = require('../src/agentic/codexRunService');
+const { completionForRun } = require('../src/agentic/completionStatus');
 const { decideCodexApproval } = require('../src/agentic/codexApprovals');
 const { resolveCodexExecutable } = require('../src/agentic/codexProcess');
 const { replyCodexCall, replyCodexText } = require('./fixtures/codex-responses');
-const { version: codexVersion } = require('@openai/codex/package.json');
 
 async function main() {
-  const actualCodex = execFileSync(resolveCodexExecutable(), ['--version'], {
-    encoding: 'utf8', timeout: 15000, windowsHide: true
-  }).trim();
-  assert.equal(actualCodex, `codex-cli ${codexVersion}`);
+  const executable = resolveCodexExecutable();
+  let actualCodex: string;
+  if (process.platform === 'win32' && process.arch === 'x64') {
+    const bundle = path.resolve(__dirname, '../../resources/codex-oss/x64');
+    assert.equal(executable, path.join(bundle, 'bin', 'codex.exe'), 'Windows x64 must run the Codex OSS bundle');
+    const provenance = JSON.parse(fs.readFileSync(path.join(bundle, 'provenance.json'), 'utf8'));
+    const hash = createHash('sha256');
+    for await (const chunk of fs.createReadStream(executable)) hash.update(chunk);
+    assert.equal(hash.digest('hex'), provenance.sha256['bin/codex.exe']);
+    actualCodex = provenance.cliVersion;
+  } else {
+    actualCodex = execFileSync(executable, ['--version'], {
+      encoding: 'utf8', timeout: 15000, windowsHide: true
+    }).trim();
+    assert.equal(actualCodex, `codex-cli ${require('@openai/codex/package.json').version}`);
+  }
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-live-'));
   const windows = process.platform === 'win32';
   const windowsPowerShell = windows ? path.join(process.env.SystemRoot || 'C:\\Windows',
@@ -210,14 +223,17 @@ async function main() {
         assert.match(prompt, /git apply --check -/);
       }
     }
-    const question = await service.execute({ ...options, threadId: 'question-probe', ragEnabled: false,
+    const question = await service.execute({ ...options, threadId: 'question-probe', runId: 'path-question', ragEnabled: false,
       messages: [{ role: 'user', content: 'Ask me which working path to use.' }] });
     assert(question.finalText.includes('Choose the working path.'), question.finalText + ' ' + JSON.stringify(requests.at(-1).input.filter(item => item.type === 'function_call_output')));
     assert(question.finalText.includes('Path A'), question.finalText);
+    assert.equal(completionForRun(question).taskStatus, 'needs_reply');
     assert.equal(requests.length, 5, 'native engine must stop at the question without continuing on an empty answer');
-    const answer = await service.execute({ ...options, threadId: 'question-probe', ragEnabled: false,
+    const answer = await service.execute({ ...options, threadId: 'question-probe', runId: 'path-reply', ragEnabled: false,
       messages: [{ role: 'user', content: 'Use Path A.' }] });
     assert.equal(answer.codexThreadId, question.codexThreadId);
+    assert.notEqual(answer.codexTurnId, question.codexTurnId);
+    assert.equal(completionForRun(answer).answeredRunId, 'path-question');
     assert.equal(answer.finalText, 'Controlled Codex answer.');
     assert(JSON.stringify(requests.at(-1).input).includes('Use Path A.'));
     const readOnly = await service.execute({ ...options, threadId: 'read-only-probe', ragEnabled: false,

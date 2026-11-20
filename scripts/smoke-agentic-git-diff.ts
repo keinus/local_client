@@ -18,6 +18,21 @@ function git(root, args) {
   return result.stdout;
 }
 
+function sshBackend(root) {
+  return {
+    root: '/fixture', async ensureReady() {}, async exec({ command, maxOutputBytes, readOnly }) {
+      assert(readOnly && maxOutputBytes > 0 && maxOutputBytes <= 120000, 'remote Git reads must be bounded and read-only');
+      const args = Array.from(command.matchAll(/'([^']+)'/g), m => String(m[1]));
+      assert(command.startsWith('git ') && ['rev-parse', 'symbolic-ref', 'show-ref', 'hash-object', 'branch', 'status', 'diff'].includes(args[0]),
+        'the SSH backend should only issue the expected Git queries');
+      if (args[0] === 'rev-parse' && args[1] === '--show-toplevel') return { ok: true, stdout: '/fixture\n' };
+      if (args.includes('--stdin')) assert(/<\s*\/dev\/null/.test(command), 'remote Git must receive EOF when hashing the empty tree');
+      const result = spawnSync('git', args, { cwd: root, encoding: 'utf8', input: '', windowsHide: true });
+      return { ok: result.status === 0, exitCode: result.status, stdout: result.stdout, stderr: result.stderr };
+    }
+  };
+}
+
 function checkStatusRecords() {
   const name = ' 공백 -> "한글"\t줄\n바꿈.txt ';
   const original = 'original\\name.txt';
@@ -38,6 +53,7 @@ async function checkRepository(tempRoot, format) {
   git(root, ['config', 'commit.gpgSign', 'false']);
   git(root, ['config', 'core.autocrlf', 'false']);
   git(root, ['config', 'core.quotePath', 'true']);
+  const backend = sshBackend(root);
   for (const scope of ['head', 'all', 'last_run', 'branch']) {
     const empty = await getGitDiff(root, { scope });
     assert(empty.ok && empty.diff === '', `${format}: an empty unborn repository must return an empty diff`);
@@ -51,14 +67,32 @@ async function checkRepository(tempRoot, format) {
     const result = await getGitDiff(root, { scope });
     assert(result.ok && result.diff.includes('+working-tree'), `${format}: unborn ${scope} must compare the worktree to the empty tree: ${result.stderr}`);
     assert(result.note.includes('unborn'), `${format}: unborn fallback must be explicit`);
+    const ssh = await getSshGitDiff({ backend, options: { scope } });
+    assert(ssh.ok && ssh.diff === result.diff && ssh.note === result.note,
+      `${format}: remote unborn ${scope} must match the local patch and identify its empty tree baseline: ${ssh.stderr}`);
   }
   const branch = await getGitDiff(root, { scope: 'branch' });
   assert(branch.ok && branch.diff === '', `${format}: an unborn branch has no committed diff`);
   assert(git(root, ['status', '--porcelain']).includes('AM note.txt'), 'read-only diff must not change the index');
-  git(root, ['add', 'note.txt']);
+  fs.writeFileSync(path.join(root, 'later.txt'), 'initial\n');
+  git(root, ['add', 'note.txt', 'later.txt']);
   git(root, ['commit', '--quiet', '-m', 'initial']);
   const invalid = await getGitDiff(root, { scope: 'branch', base: 'missing-smoke-ref' });
   assert(!invalid.ok && invalid.stderr, 'invalid refs must remain errors after HEAD exists');
+
+  fs.writeFileSync(path.join(root, 'note.txt'), 'staged before the run\n');
+  git(root, ['add', 'note.txt']);
+  const beforeRun = await getGitDiff(root, { scope: 'head' });
+  assert(beforeRun.ok && beforeRun.diff.includes('+staged before the run'), 'the baseline fixture must already contain a staged user edit');
+  fs.writeFileSync(path.join(root, 'later.txt'), 'edited during the run\n');
+  fs.writeFileSync(path.join(root, 'untracked.txt'), 'untracked content\n');
+  for (const scope of ['head', 'last_run']) {
+    const current = await getGitDiff(root, { scope });
+    const ssh = await getSshGitDiff({ backend, options: { scope } });
+    assert(current.ok && current.diff.includes('+staged before the run') && current.diff.includes('+edited during the run')
+      && !current.diff.includes('untracked'), `${format}: ${scope} must show all net tracked edits since the commit`);
+    assert(ssh.ok && ssh.diff === current.diff, `${format}: remote ${scope} must show the same tracked edits`);
+  }
 
   const unicodePath = '한글 파일.txt';
   fs.writeFileSync(path.join(root, unicodePath), 'before\n');
@@ -104,11 +138,12 @@ async function checkRenderer() {
   const { createAgenticGit } = loadRendererModule(repoRoot, 'renderer/features/agentic/git.ts');
   const state: any = { agenticWorkspaceId: 'test', agenticGitScope: 'branch', agenticGitDiff: { diff: '+stale' } };
   let result: any = { ok: false, diff: '', stderr: 'fatal: bad revision missing' };
+  let requestedScope = '';
   const api = createAgenticGit({
     state, esc: String, escAttr: String, formatNumber: String, render: () => undefined,
     getAppApi: () => ({
       getAgenticGitStatus: async () => ({ ok: true, isRepo: true, files: [] }),
-      getAgenticGitDiff: async () => { if (result instanceof Error) throw result; return result; }
+      getAgenticGitDiff: async ({ scope }) => { requestedScope = scope; if (result instanceof Error) throw result; return result; }
     })
   });
   await api.refreshAgenticGit();
@@ -120,11 +155,28 @@ async function checkRenderer() {
   result = new Error('git_path_absolute_not_allowed');
   await api.refreshAgenticGit();
   assert(!state.agenticGitDiff && state.agenticGitError === result.message, 'thrown failures must clear stale diffs');
+  state.agenticSelectedRunId = 'old-completed-run';
+  state.agenticRunId = 'current-run';
   state.agenticGitScope = 'last_run';
-  result = { ok: true, note: 'last_run_baseline_unavailable_using_HEAD', diff: '+included before the run' };
+  result = { ok: true, diff: '+included before the run' };
+  state.agenticGitDiff = { ...result, scope: 'last_run', note: 'last_run_baseline_unavailable_using_HEAD' };
+  assert(api.renderAgenticDiffPreview(true).includes('마지막 커밋 이후'), 'cached legacy diffs must identify the commit baseline before refreshing');
   await api.refreshAgenticGit();
-  assert(api.renderAgenticDiffPreview(true).includes('HEAD') && api.renderAgenticGitView(true).includes('HEAD'),
-    'both Git views must identify the actual HEAD fallback when the run has no baseline');
+  assert(requestedScope === 'head' && state.agenticGitScope === 'head', 'a legacy selection must request the current workspace HEAD scope');
+  const view = api.renderAgenticGitView(true);
+  assert(view.includes('data-agentic-git-scope="head"') && !view.includes('data-agentic-git-scope="last_run"'),
+    'the changes panel must offer the canonical HEAD scope');
+  for (const markup of [api.renderAgenticDiffPreview(true), view]) {
+    assert(markup.includes('마지막 커밋 이후') && markup.includes('현재 작업 공간') && markup.includes('추적 파일')
+      && markup.includes('+included before the run') && !markup.includes('Last run') && !markup.includes('실행 전 기준'),
+      'viewing an old run must label the displayed patch as current tracked workspace changes since the last commit');
+  }
+  result = { ok: true, note: 'unborn_HEAD_using_empty_tree', diff: '+newly staged file' };
+  await api.refreshAgenticGit();
+  for (const markup of [api.renderAgenticDiffPreview(true), api.renderAgenticGitView(true)]) {
+    assert(markup.includes('첫 커밋 전') && markup.includes('빈 트리') && markup.includes('+newly staged file'),
+      'both views must identify the empty baseline before the first commit');
+  }
 }
 
 async function checkRendererSelections() {
@@ -277,15 +329,7 @@ async function checkGitActions(tempRoot) {
   const names = state.agenticGitStatus.files.filter(row => row.untracked).map(row => row.path);
   assert(names.includes('brand-new/one.txt') && names.includes('brand-new/two.txt') && !names.includes('brand-new/'),
     'new directories must expose each untracked file in the actual picker');
-  const backend = {
-    root: '/fixture', async ensureReady() {}, async exec({ command, maxOutputBytes }) {
-      if (command.includes('--show-toplevel')) return { ok: true, stdout: '/fixture\n' };
-      if (command.includes('--show-current')) return { ok: true, stdout: 'main\n' };
-      const args = Array.from(command.matchAll(/'([^']+)'/g), m => String(m[1]));
-      assert(['status', 'diff'].includes(args[0]) && maxOutputBytes > 0 && maxOutputBytes <= 120000, 'remote reads must use a bounded Git command');
-      return { ok: true, stdout: git(root, args) };
-    }
-  };
+  const backend = sshBackend(root);
   const ssh = await getSshGitStatus({ backend });
   assert(ssh.files.filter(row => row.untracked).map(row => row.path).join() === names.join(),
     'the SSH Git command must enumerate the same individual untracked paths as the local adapter');
@@ -335,31 +379,31 @@ async function checkWorkspaceTransitions(tempRoot) {
       getAgenticGitDiff: ({ workspaceId, ...options }) => getGitDiff(roots[workspaceId], options)
     })
   });
-  select({ id: 'index' });
+  await select({ id: 'index' });
   await gitView.refreshAgenticGit();
   assert(gitView.renderAgenticDiffPreview(true).includes('+index-change'), 'an initially staged-only workspace must show its index patch');
-  select({ id: 'tree' });
+  await select({ id: 'tree' });
   await gitView.refreshAgenticGit();
   assert(gitView.renderAgenticDiffPreview(true).includes('+tree-change'),
     'a new unstaged-only workspace must show its own worktree patch after a staged-only workspace');
   state.agenticGitDiffPath = state.agenticReviewDiffPath = 'same.txt';
   state.agenticGitScope = 'staged';
-  select({ id: 'tree' });
+  await select({ id: 'tree' });
   await gitView.refreshAgenticGit();
   assert(state.agenticGitScope === 'staged' && state.agenticGitDiffPath === 'same.txt' && !state.agenticGitDiff.diff,
     'reopening the same workspace must preserve the explicitly selected file and scope even when the patch is empty');
-  select({ id: 'index' });
+  await select({ id: 'index' });
   await gitView.refreshAgenticGit();
   state.agenticGitScope = 'unstaged';
-  select({ id: 'index' });
+  await select({ id: 'index' });
   await gitView.refreshAgenticGit();
   assert(state.agenticGitScope === 'unstaged' && !state.agenticGitDiffPath && !state.agenticGitDiff.diff,
     'reopening the workspace must retain an explicit aggregate Worktree view');
 
   slow = true;
   const outdated = gitView.refreshAgenticGit();
-  select({ id: 'tree' });
-  select({ id: 'index' });
+  await select({ id: 'tree' });
+  await select({ id: 'index' });
   rejectStatus(new Error('obsolete same-id rejection'));
   await outdated;
   assert(!state.agenticGitError && !state.agenticGitStatus && !state.agenticGitBusy,
@@ -374,7 +418,7 @@ async function main() {
   await checkRendererSelections();
   await checkWorkspaceTransitions(tempRoot);
   await checkGitActions(tempRoot);
-  console.log(JSON.stringify({ ok: true, formats: ['sha1', 'sha256'], checks: ['unborn', 'unicode', 'rename', 'case', 'workspace-boundary', 'invalid-ref', 'truncation', 'renderer-errors', 'selection-races', 'workspace-scope', 'background-refresh', 'untracked-preview', 'untracked-siblings', 'literal-path-actions', 'ssh-scope', 'init-stage-commit'] }));
+  console.log(JSON.stringify({ ok: true, formats: ['sha1', 'sha256'], checks: ['unborn', 'tracked-edits-since-head', 'legacy-scope', 'old-run-workspace-label', 'unicode', 'rename', 'case', 'workspace-boundary', 'invalid-ref', 'truncation', 'renderer-errors', 'selection-races', 'workspace-scope', 'background-refresh', 'untracked-preview', 'untracked-siblings', 'literal-path-actions', 'ssh-scope', 'init-stage-commit'] }));
 }
 
 main().catch((err) => {

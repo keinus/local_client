@@ -51,7 +51,12 @@ async function main() {
   assert(text.appendReadableTextChunk('alpha', 'beta') === 'alphabeta', 'ASCII stream chunk joining changed');
   assert(text.appendReadableTextChunk('안녕', 'world') === '안녕 world', 'mixed stream chunk joining changed');
   assert(text.appendAgenticReasoningChunk('한국', '어') === '한국어', 'Korean reasoning chunk joining changed');
+  assert(['**', '중요', '**', ' 및 ', '`', '한글API', '`'].reduce(text.appendAgenticReasoningChunk, '') === '**중요** 및 `한글API`',
+    'reasoning deltas must preserve Markdown delimiters and model-supplied whitespace');
   assert(text.normalizeAgenticAssistantDisplayText('\n\nanswer  \n\n\n') === 'answer\n\n', 'assistant display normalization changed');
+  assert(text.normalizeAgenticAssistantDisplayText('\u00a0\r\n') === '', 'a blank assistant snapshot must stay empty');
+  assert(text.normalizeAgenticAssistantDisplayText('answer  \r\n', { maxTrailingNewlines: 0, preserveTrailingInlineSpace: true }) === 'answer',
+    'a compact snapshot must remove the entire terminal blank line');
   assert(text.clipConversationText('alpha beta gamma', 11) === 'alpha beta…', 'conversation clipping changed');
 
   const attachments = loadRendererModule(repoRoot, 'renderer/shared/attachments.ts', {

@@ -125,10 +125,12 @@ function checkAgenticEventBinding(repoRoot) {
     get(_target, property) {
       if (property === 'handleApprovalClick') return (button) => calls.push(['approval', button.id]);
       if (property === 'startRun') return () => calls.push(['start']);
+      if (property === 'recoverRun') return (id, mode) => calls.push(['recover', id, mode]);
+      if (property === 'openConnectionSettings') return () => calls.push(['connection-settings']);
       if (property === 'handleLazyDetailsToggle') return () => calls.push(['toggle']);
       if (property === 'selectCenterView') return (viewName, focus) => calls.push(['center', viewName, focus]);
       if (property === 'render') return (options) => calls.push(['render', options]);
-      if (property === 'renderAgenticHistoryListMount') return () => calls.push(['history-list-render']);
+      if (property === 'searchHistory') return query => calls.push(['history-search', query]);
       if (property === 'resetOutputScrollState') return () => calls.push(['reset-output-scroll']);
       if (property === 'selectRun') return (runId) => calls.push(['select-run', runId]);
       return () => undefined;
@@ -145,7 +147,6 @@ function checkAgenticEventBinding(repoRoot) {
     {
       document: {
         getElementById(id) {
-          if (id === 'agenticTaskPrompt') return { focus() { calls.push(['focus-composer']); } };
           if (id === 'agenticTaskInboxToggle' || id === 'agenticInspectorToggle') {
             return { focus() { calls.push(['trigger-focus', id]); } };
           }
@@ -237,11 +238,15 @@ function checkAgenticEventBinding(repoRoot) {
   listeners.get('click')({
     target: {
       closest(selector) {
-        return selector === '[data-agentic-focus-composer]' ? {} : null;
+        return selector === '[data-agentic-recover-run]' ? { dataset: { agenticRecoverRun: 'failed-401', agenticRecoveryMode: 'retry' } } : null;
       }
     },
     preventDefault() {},
     stopPropagation() {}
+  });
+  listeners.get('click')({
+    target: { closest: selector => selector === '[data-agentic-connection-settings]' ? {} : null },
+    preventDefault() {}
   });
   listeners.get('click')({
     target: {
@@ -264,7 +269,8 @@ function checkAgenticEventBinding(repoRoot) {
       ['approval', 'approval-1'],
       ['start'],
       ['center', 'activity', true],
-      ['focus-composer'],
+      ['recover', 'failed-401', 'retry'],
+      ['connection-settings'],
       ['render', { preserveMessages: true }],
       ['drawer-focus', '[data-agentic-task-inbox]'],
       ['render', { preserveMessages: true }],
@@ -280,8 +286,7 @@ function checkAgenticEventBinding(repoRoot) {
       matches(selector) { return selector === '[data-agentic-task-search]'; }
     }
   });
-  assert(state.agenticTaskSearchQuery === '관리자', 'history search state did not update');
-  assert(calls.some(([name]) => name === 'history-list-render'), 'history list did not rerender');
+  assert(calls.some(([name, query]) => name === 'history-search' && query === '관리자'), 'history search input did not reach the project history');
 
   calls.length = 0;
   listeners.get('click')({

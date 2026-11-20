@@ -1,5 +1,6 @@
 const path = require('node:path');
 const { parseShortStatus } = require('../gitStatus');
+const { unbornHeadEmptyTree } = require('../gitService');
 const { shQuote, isRemoteConnectionLoss, remoteOperationAmbiguous } = require('./sshWorkspaceBackend');
 
 function normalizePathspecs(input: any = {}) {
@@ -14,7 +15,7 @@ function normalizePathspecs(input: any = {}) {
 
 async function readGit(input, args) {
   await input.backend.ensureReady(input.signal);
-  return input.backend.exec({ command: `git ${args.map(shQuote).join(' ')}`, cwd: '.',
+  return input.backend.exec({ command: `git ${args.map(shQuote).join(' ')} </dev/null`, cwd: '.',
     timeoutMs: input.options?.timeoutMs || 30000, maxOutputBytes: input.options?.maxChars || 120000, readOnly: true }, input.signal);
 }
 
@@ -41,16 +42,24 @@ async function getSshGitStatus(input: any = {}) {
 async function getSshGitDiff(input: any = {}) {
   if (!await hasWorkspaceRepository(input)) return { ok: false, isRepo: false, code: 'git_repo_required', error: 'git_repo_required' };
   const options = input.options || {};
-  const scope = String(options.scope || 'unstaged');
-  const args = ['diff'];
+  const scope = String(options.scope || 'unstaged').trim().toLowerCase();
+  const fromHead = ['head', 'all', 'last_run'].includes(scope);
+  const args = ['diff', '--no-color'];
   if (scope === 'staged') args.push('--cached');
-  if (['head', 'all', 'last_run'].includes(scope)) args.push('HEAD');
+  if (fromHead) args.push('HEAD');
   if (scope === 'branch') args.push(String(options.base || options.baseRef || 'HEAD'));
   const paths = normalizePathspecs(options);
-  if (paths.length) args.push('--', ...paths);
-  const result = await readGit(input, args);
-  return { ok: result.ok, isRepo: true, scope, diff: result.stdout || '', stderr: result.stderr || '', truncated: false,
-    note: scope === 'last_run' ? 'last_run_baseline_unavailable_using_HEAD' : '' };
+  args.push('--', ...paths);
+  let result = await readGit(input, args);
+  let note = scope === 'last_run' ? 'last_run_baseline_unavailable_using_HEAD' : '';
+  if (fromHead && !result.ok) {
+    const emptyTree = await unbornHeadEmptyTree(probe => readGit(input, probe));
+    if (emptyTree) {
+      result = await readGit(input, ['diff', '--no-color', emptyTree, '--', ...paths]);
+      note = 'unborn_HEAD_using_empty_tree';
+    }
+  }
+  return { ok: result.ok, isRepo: true, scope, diff: result.stdout || '', stderr: result.stderr || '', truncated: false, note };
 }
 
 async function listSshGitWorktrees(input: any = {}) {

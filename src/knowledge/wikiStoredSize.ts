@@ -1,8 +1,18 @@
 const {json,fail}=require('./contracts');
 const {validateWikiSizeReceipt,measureWikiSizeConservatively,measureWikiSize}=require('./wikiSizePolicy');
 
+function hasWikiSourceSpanDetails(db) {
+  return Boolean(db.prepare("SELECT 1 FROM pragma_table_info('wiki_source_spans') WHERE name='details_json'").get());
+}
+
+function hasStoredWikiSizes(db) {
+  return hasWikiSourceSpanDetails(db) && Boolean(db.prepare(
+    "SELECT 1 FROM wiki_source_spans WHERE doc_id IS NOT NULL AND json_extract(details_json,'$.version')=5 LIMIT 1"
+  ).get());
+}
+
 function storedWikiSize(db,docId) {
-  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wiki_source_spans'").get()) return null;
+  if (!hasWikiSourceSpanDetails(db)) return null;
   const row=db.prepare("SELECT details_json FROM wiki_source_spans WHERE doc_id=? AND json_extract(details_json,'$.version')=5 ORDER BY rowid DESC LIMIT 1").get(docId);
   const details=json(row?.details_json,{});
   return details.sizePolicy ? {sizePolicy:details.sizePolicy,sizeReceipt:details.sizeReceipt} : null;
@@ -47,4 +57,4 @@ function validateStoredWikiEdit(db,existing,item,measured?) {
     .run(JSON.stringify({...json(row.details_json,{}),sizePolicy:policy,sizeReceipt}),row.id);
 }
 
-module.exports={storedWikiSize,storedWikiItem,measureStoredWikiEdit,validateStoredWikiEdit};
+module.exports={hasStoredWikiSizes,storedWikiSize,storedWikiItem,measureStoredWikiEdit,validateStoredWikiEdit};

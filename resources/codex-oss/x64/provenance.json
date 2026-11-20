@@ -1,0 +1,16 @@
+{
+  "repository": "https://github.com/keinus/codex-oss",
+  "sourceCommit": "e8f4f5e42b354ef7d2e24ed98dc3413ff5a59820",
+  "target": "x86_64-pc-windows-msvc",
+  "rustc": "1.95.0",
+  "profile": "release",
+  "cliVersion": "codex-cli 0.0.0",
+  "sha256": {
+    "bin/codex-code-mode-host.exe": "37aeef651d3bdfacf6e78658f572c5c07510f31ff7a98b65abafbe2956950fb6",
+    "bin/codex-exec-server.exe": "664d3582b2a1cebd0bad967f9fa75f99b9901fcaf1acced3d04ddb016a01cb2a",
+    "bin/codex.exe": "ebfc6fcc95de2af55849e11636d2ebbb4d76132d2afc691d7862a596c06743ed",
+    "codex-path/rg.exe": "14231169855ec5205cf5a1b6f1db358ff4aed4247c86b69ce8aae647c77f6680",
+    "codex-resources/codex-command-runner.exe": "88cab57f3c6621efcc43da0758d21ceb5022758412e178fc98003513d4e5f6e4",
+    "codex-resources/codex-windows-sandbox-setup.exe": "19b7e299ced805ad9f176ef753628585fb9ad5f75e6e0d744fb21fe9789efb62"
+  }
+}

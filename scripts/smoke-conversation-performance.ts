@@ -22,7 +22,8 @@ async function main() {
   const affected = new Set([
     'renderer/chat-markdown-viewer.tsx', 'renderer/shared/citations.ts',
     'renderer/features/chat/messages-view.ts', 'renderer/features/chat/sources-view.ts',
-    'renderer/features/agentic/transcript.ts', 'renderer/features/agentic/transcript-view.ts'
+    'renderer/features/agentic/transcript.ts', 'renderer/features/agentic/transcript-view.ts',
+    'renderer/features/agentic/view.ts', 'renderer/features/agentic/execution-log-view.ts'
   ]);
   const plugins = baseline ? [{ name: 'baseline', setup(build) {
     build.onLoad({ filter: /\.[jt]sx?$/ }, (args) => {
@@ -144,6 +145,9 @@ async function main() {
       const agenticClosedCodeBlocks = stableThinking.querySelectorAll('pre').length;
       const thinkDetails = stableThinking.closest('details'); thinkDetails.open = true;
       await waitFor(() => stableThinking.querySelector('pre'));
+      const steadyPanels = ['.agentic-diff-dock', '.agentic-portrait-review', '.agentic-inbox-runs',
+        '#agenticChangesPanel', '#agenticVerificationPanel', '.agentic-workspace-breadcrumb']
+        .map(selector => [selector, document.querySelector(selector)]);
       let markdownCalls = 0;
       const original = window.ChatMarkdownViewer.renderMarkdown;
       window.ChatMarkdownViewer.renderMarkdown = (...args) => { markdownCalls++; return original(...args); };
@@ -159,6 +163,16 @@ async function main() {
       }
       const agenticReused = stable === document.querySelector('[data-agentic-segment-markdown="assistant"]');
       const thinkingKeptOpen = thinkDetails.isConnected && thinkDetails.open;
+      const panelsReused = steadyPanels.every(([selector, node]) => node && node === document.querySelector(selector));
+      const progressWork = [];
+      for (let sequence = 1; sequence <= 3; sequence++) {
+        started = performance.now();
+        agenticFeature.handleRunEvent({ runId: 'performance-run', threadId: state.agenticThreadId,
+          workspaceId: state.agenticWorkspaceId, sequence, event: { type: 'completion_review_progress', step: 100, message: '검토 ' + sequence } });
+        progressWork.push(performance.now() - started);
+        await paint();
+      }
+      const progressShown = document.querySelector('[data-agentic-current-activity]').textContent === '검토 3';
       state.agenticRuns = [{ ...state.agenticRuns[0], status: 'completed', finalText: '최종 결과 **완료**' }];
       state.agenticRunning = false;
       agenticFeature.render({ preserveMessages: true, refreshRunId: 'performance-run' });
@@ -169,8 +183,9 @@ async function main() {
         chatWorkMedianMs: median(chatWork), agenticWorkMedianMs: median(agenticWork),
         agenticInitialMs, agenticUpdateMedianMs: median(agenticDurations), chatReused, sourceOwner, thinkingExpanded,
         chatSearchWorks, closedThinkingCodeBlocks, agenticClosedCodeBlocks, agenticReused, thinkingKeptOpen,
-        markdownCalls, completed, errors, messageCount: messages.length, eventCount: events.length };
-    })()`);
+        markdownCalls, panelsReused, progressWorkMedianMs: median(progressWork), progressShown,
+        completed, errors, messageCount: messages.length, eventCount: events.length };
+    })()`, 60000);
     errors.push(...result.errors);
     const screenshot = await client.send('Page.captureScreenshot', { format: 'png' });
     fs.writeFileSync(path.join(output, 'agentic.png'), Buffer.from(screenshot.data, 'base64'));
@@ -204,6 +219,73 @@ async function main() {
       return { streamed, rollback, activityOpen, cancelled };
     })()`);
     if (!baseline) {
+      result.readingPanels = await client.evaluate(`(async () => {
+        const { state, agenticFeature } = window.__performanceTest;
+        const hook = window.__agenticSmokeRender;
+        const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const runId = 'reading-run-panels';
+        const plan = { type: 'verification_plan', output: { items: [{ title: '확인 항목', status: 'failed',
+          attempts: [{ status: 'failed', reason: '첫 실행', output: '검증 출력' }] }] } };
+        const events = Array.from({ length: 50 }, (_, i) => ({ type: 'tool_result', step: i + 1, tool: 'read_file',
+          callId: 'call-' + i, output: { ok: true, content: '기록 ' + i } }));
+        hook.renderRun({ runId, status: 'running', prompt: '패널 상태 보존', events: [plan, ...events] });
+        const editor = document.getElementById('agenticTaskPrompt');
+        editor.value = '작성 중인 후속 지시';
+        editor.dispatchEvent(new Event('input', { bubbles: true }));
+        editor.focus();
+        editor.setSelectionRange(1, 4, 'backward');
+        agenticFeature.render({ preserveMessages: true, refreshRunId: runId });
+        const draft = document.activeElement === editor && editor.value === '작성 중인 후속 지시'
+          && editor.selectionStart === 1 && editor.selectionEnd === 4 && editor.selectionDirection === 'backward';
+        const project = document.querySelector('.agentic-history-project');
+        project.open = true;
+        document.getElementById('agenticCenterTab-verification').click(); await paint();
+        const details = document.querySelector('#agenticVerificationPanel [data-agentic-verification-status] details');
+        details.open = true;
+        const summary = details.querySelector('summary');
+        summary.focus();
+        agenticFeature.handleRunEvent({ runId, workspaceId: state.agenticWorkspaceId, threadId: state.agenticThreadId,
+          sequence: 1, event: { type: 'completion_review_progress', step: 50, message: '검토 진행' } });
+        await paint();
+        const verification = details.isConnected && details.open && document.activeElement === summary;
+        const revisedItem = { ...plan.output.items[0], procedure: '갱신된 방법',
+          attempts: [...plan.output.items[0].attempts, { status: 'passed', output: '재검증 출력' }] };
+        agenticFeature.handleRunEvent({ runId, workspaceId: state.agenticWorkspaceId, threadId: state.agenticThreadId,
+          sequence: 2, event: { ...plan, output: { items: [revisedItem] } } });
+        await paint();
+        const revisedDetails = document.querySelector('#agenticVerificationPanel [data-agentic-verification-status] details');
+        const verificationUpdated = revisedDetails.open && document.activeElement === revisedDetails.querySelector('summary')
+          && revisedDetails.textContent.includes('재검증 출력');
+        const projectOpen = project.isConnected && project.open;
+        const record = { recordId: 'saved', seq: 1, kind: 'tool', title: '저장된 호출', status: 'completed',
+          startedAt: '2026-11-13T00:00:00Z', completedAt: '2026-11-13T00:00:01Z', response: { stdout: '저장된 출력' } };
+        window.appApi = { getAgenticExecutionLog: async ({ recordId }) => recordId
+          ? { record } : { records: [record], nextCursor: null } };
+        document.getElementById('agenticCenterTab-logs').click(); await paint();
+        const log = document.querySelector('.agentic-command-log-scroll');
+        const legacy = log.querySelector('.agentic-legacy-log');
+        const saved = log.querySelector('[data-agentic-record-id="saved"]');
+        saved.open = true;
+        legacy.open = true;
+        const first = legacy.querySelector('[data-agentic-legacy-index="0"]');
+        first.open = true; await paint();
+        const firstSummary = first.querySelector('summary');
+        firstSummary.focus({ preventScroll: true });
+        log.scrollTop = 64;
+        const top = log.scrollTop;
+        hook.appendEvent({ type: 'tool_result', step: 51, tool: 'read_file', callId: 'late-row',
+          output: { ok: true, content: '마지막 기록 상세' } });
+        await paint();
+        const latest = document.querySelector('.agentic-legacy-log [data-agentic-legacy-index]:last-child');
+        latest.open = true; await paint();
+        const logReading = log.isConnected && saved.isConnected && saved.open && saved.textContent.includes('저장된 출력')
+          && legacy.open && first.open && document.activeElement === firstSummary
+          && top > 0 && log.scrollTop === top && first.querySelector('[data-agentic-legacy-body]').textContent.includes('기록 0')
+          && latest.querySelector('[data-agentic-legacy-body]').textContent.includes('마지막 기록 상세');
+        document.getElementById('agenticCenterTab-conversation').click();
+        delete window.appApi;
+        return { draft, verification, verificationUpdated, projectOpen, logReading };
+      })()`);
       await client.send('Emulation.setDeviceMetricsOverride', { width: 760, height: 900, deviceScaleFactor: 1, mobile: false });
       await client.evaluate(`(async () => {
         const hook = window.__agenticSmokeRender;
@@ -329,6 +411,8 @@ async function main() {
     if (!baseline) {
       assert(result.closedThinkingCodeBlocks === 0 && result.agenticClosedCodeBlocks === 0, 'Collapsed thinking was parsed eagerly');
       assert(result.agenticReused && result.thinkingKeptOpen, 'Activity refresh replaced settled content');
+      assert(result.panelsReused && result.progressShown, 'A run update replaced unchanged workspace panels or missed review progress');
+      assert(Object.values(result.readingPanels).every(Boolean), 'A run update interrupted panel reading: ' + JSON.stringify(result.readingPanels));
       assert(result.markdownCalls < 10, 'Activity refresh reparsed historical markdown: ' + result.markdownCalls);
       assert(Object.values(result.transitions).every(Boolean), 'Streaming/rollback/activity/cancel transition regressed');
     }

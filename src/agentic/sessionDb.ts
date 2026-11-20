@@ -79,7 +79,7 @@ function agenticDeltaMergeKey(event: any = {}) {
   const step = String(event.step ?? '');
   const section = String(event.section || event.message || event.heading || '');
   const attemptId = String(event.attemptId || event.attempt_id || '');
-  return `${type}:${step}:${attemptId}:${section}`;
+  return JSON.stringify([type, step, attemptId, event.callId || event.call_id || '', section]);
 }
 
 function agenticDeltaChunk(event: any = {}) {
@@ -125,6 +125,7 @@ function compactAgenticEventsForStorage(events, limit = 400) {
   const merged = [];
   const indexByKey = new Map();
   for (const event of rows) {
+    if (event.type === 'artifact_created') indexByKey.clear();
     const key = agenticDeltaMergeKey(event);
     if (key && indexByKey.has(key)) {
       appendAgenticDeltaEvent(merged[indexByKey.get(key)], event);

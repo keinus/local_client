@@ -5,6 +5,7 @@ import path from 'node:path';
 
 const { createCodexRunService, shutdownCodexRuns } = require('../src/agentic/codexRunService');
 const { decideCodexApproval } = require('../src/agentic/codexApprovals');
+const { codexCommandResults } = require('../src/agentic/codexCommandResults');
 const { startCodexResponseServer, replyCodexText, replyCodexCall } = require('./fixtures/codex-responses');
 
 async function main() {
@@ -63,6 +64,7 @@ async function main() {
     for (const executionMode of [undefined, 'manual']) {
       calls.length = 0;
       const approvals = [];
+      const events = [];
       const result = await service.execute({
         dataRoot, threadId: `ssh-${executionMode}`, runId: `ssh-${executionMode}`,
         runtime: { model: 'oss-test', baseUrl: provider.baseUrl },
@@ -72,6 +74,7 @@ async function main() {
         messages: [{ role: 'user', content: 'Read and update the remote project.' }],
         signal: AbortSignal.timeout(30000),
         onEvent: (event) => {
+          events.push(event);
           const approval = event.output?.approval;
           if (!approval) return;
           approvals.push(approval.operation);
@@ -86,6 +89,8 @@ async function main() {
       assert.match(modelRequest, /Skip paths ignored by \.gitignore/);
       assert.deepEqual(calls, ['read', 'write', 'exec']);
       assert.deepEqual(approvals, executionMode === 'manual' ? ['execute'] : []);
+      assert.deepEqual(codexCommandResults(events).map(row => [row.command, row.status, row.exitCode]),
+        [[listFiles, 'passed', 0]], 'the SSH verification list must retain exactly the executed command');
     }
     console.log('PASS: local Codex runs remote tools through SSH with automatic or execution-only approval');
   } finally {

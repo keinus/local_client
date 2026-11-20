@@ -154,6 +154,11 @@
   &:has(.agentic-run-approval-link) .agentic-approval-shortcut { display: none; }
 }
 
+:root[data-theme='dark'] #view-agentic [data-agentic-layout] .empty-note {
+  color: var(--v3-text-soft);
+  background-color: transparent;
+}
+
 :root[data-theme='light'] #view-agentic [data-agentic-layout] {
   --ag-body: #36475a;
   --ag-amber-line: #e3c88f;
@@ -238,7 +243,7 @@
   .agentic-run-item:hover:not(:disabled) { border-color: transparent; background: #ffffff0f; }
   .agentic-run-item:is(.active, [aria-current='true']) { border-color: #50627e; background: #31425d; color: #fff; }
   .agentic-history-dot { grid-area: 1 / 1 / 3 / 2; width: .42em; height: .42em; margin-top: .45em; border: 1.5px solid #9fb0c7; border-radius: 50%; }
-  [data-agentic-history-status='waiting_approval'] .agentic-history-dot { border-color: #f3c16c; background: #f3c16c; }
+  :is([data-agentic-history-status='waiting_approval'], [data-agentic-history-status='needs_reply']) .agentic-history-dot { border-color: #f3c16c; background: #f3c16c; }
   [data-agentic-history-status='running'] .agentic-history-dot { border-color: #a6b9ff; background: #a6b9ff; }
   .agentic-run-item-main { grid-column: 2; }
   .agentic-run-item-main strong { display: block; font-size: max(13px, .84em); font-weight: 565; }
@@ -398,6 +403,8 @@
   .agentic-composer-panel:not(:has(.agentic-composer-notice)) .agentic-composer-heading { position: absolute; inset: auto auto .45em .85em; max-width: 53%; min-height: 0; }
   .agentic-composer-panel .agentic-composer-heading .composer-label { font-size: 11px; }
   .agentic-composer-hint { min-height: 16px; text-align: end; }
+  .agentic-composer-permission { display: grid; gap: 1px; line-height: 1.2; font-size: 12px; white-space: nowrap; }
+  .agentic-composer-permission [data-execution-approval] { color: var(--v3-text); }
   .agentic-model-control select { text-overflow: ellipsis; }
 
   .agentic-work-inspector {

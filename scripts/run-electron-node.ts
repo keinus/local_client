@@ -9,10 +9,7 @@ if (!script) {
 }
 
 const rootDir = path.resolve(__dirname, '..', '..');
-const electronBin =
-  process.platform === 'win32'
-    ? path.join(rootDir, 'node_modules', 'electron', 'dist', 'electron.exe')
-    : path.join(rootDir, 'node_modules', '.bin', 'electron');
+const electronBin = require('electron');
 const child = spawnSync(electronBin, [script, ...process.argv.slice(3)], {
   cwd: rootDir,
   stdio: 'inherit',

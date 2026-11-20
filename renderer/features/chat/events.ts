@@ -231,7 +231,7 @@ function bindChatEvents({
     focusElementWithoutScroll(document.getElementById('openConversationRailBtn'));
   });
   document.getElementById('openChatAdminSettingsBtn')?.addEventListener('click', () => {
-    state.adminSection = 'ai-connection';
+    state.adminSection = 'settings';
     shellPorts?.setView?.('admin');
   });
   document.getElementById('closeChatSettingsBtn')?.addEventListener('click', () => {

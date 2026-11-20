@@ -10,7 +10,7 @@ function createCodexEventProjection(emit, context: any = {}) {
     return steps.get(id);
   }
   function toolName(item) {
-    if (item.type === 'dynamicToolCall' && item.tool === 'kb_register_file') return item.tool;
+    if (item.type === 'dynamicToolCall' && ['kb_register_file', 'ssh_run_command'].includes(item.tool)) return item.tool;
     return item.type === 'commandExecution' ? 'terminal' : item.type === 'fileChange' ? 'patch'
       : item.type === 'mcpToolCall' ? `${item.server}/${item.tool}` : item.type;
   }
@@ -32,6 +32,7 @@ function createCodexEventProjection(emit, context: any = {}) {
       }
       if (method === 'item/agentMessage/delta') {
         const row = messages.get(callId) || { text: '' };
+        if (row.completed) return;
         row.text += String(params.delta || '');
         messages.set(callId, row);
         emit({ type: 'text_delta', text: String(params.delta || ''), callId });
@@ -39,8 +40,10 @@ function createCodexEventProjection(emit, context: any = {}) {
         emit({ type: 'reasoning_delta', reasoning: String(params.delta || ''), callId });
       } else if (method === 'item/completed' && item.type === 'agentMessage') {
         const previous = messages.get(callId);
-        if (!previous?.text && item.text) emit({ type: 'text_delta', text: item.text, callId });
-        messages.set(callId, { text: String(item.text || previous?.text || ''), phase: item.phase });
+        const text = String(item.text ?? previous?.text ?? '');
+        if (!previous?.text && text) emit({ type: 'text_delta', text, callId });
+        messages.set(callId, { text, phase: item.phase, completed: true });
+        if (callId) emit({ type: 'final_text', callId, text, output: { phase: item.phase } });
       } else if (['item/started', 'item/completed'].includes(method)
         && ['commandExecution', 'fileChange', 'mcpToolCall', 'webSearch', 'collabAgentToolCall', 'dynamicToolCall', 'imageGeneration', 'imageView'].includes(item.type)) {
         const number = step(callId);

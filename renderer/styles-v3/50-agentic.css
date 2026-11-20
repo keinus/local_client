@@ -355,7 +355,7 @@
   background: var(--v3-accent-soft);
 }
 
-#view-agentic [data-agentic-run-status-label][data-agentic-run-status='waiting_approval'] {
+#view-agentic [data-agentic-run-status-label]:is([data-agentic-run-status='waiting_approval'], [data-agentic-run-status='needs_reply']) {
   border-color: var(--v3-warning);
   color: var(--v3-warning);
   background: var(--v3-warning-soft);
@@ -1223,7 +1223,7 @@
   content: '';
 }
 
-#view-agentic .agentic-outcome-message:has([data-agentic-outcome-status='unverified'], [data-agentic-outcome-status='pending'], [data-agentic-outcome-status='blocked'])::before {
+#view-agentic .agentic-outcome-message:has([data-agentic-outcome-status='unverified'], [data-agentic-outcome-status='pending'], [data-agentic-outcome-status='blocked'], [data-agentic-outcome-status='needs_reply'])::before {
   background: var(--v3-warning);
   box-shadow: 0 0 0 1px var(--v3-warning);
 }
@@ -1532,30 +1532,29 @@
     transition: none !important;
   }
 }
-.agentic-ssh-sheet-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 1200;
-  display: grid;
-  place-items: center;
-  padding: 24px;
+.agentic-ssh-sheet::backdrop {
   background: rgba(5, 8, 12, 0.78);
   backdrop-filter: blur(4px);
 }
 
 .agentic-ssh-sheet {
-  position: relative;
-  display: grid;
+  position: fixed;
+  inset: 0;
+  margin: auto;
   gap: 20px;
   width: min(940px, 96vw);
+  max-width: calc(100% - 48px);
   max-height: min(820px, 92vh);
   padding: 0;
   overflow: auto;
+  color: inherit;
   border: 1px solid var(--border);
   border-radius: 12px;
   background: #151b22;
   box-shadow: 0 28px 80px rgba(0, 0, 0, 0.52);
 }
+
+.agentic-ssh-sheet[open] { display: grid; }
 
 .agentic-ssh-sheet > header,
 .agentic-ssh-sheet-footer,
@@ -2026,8 +2025,8 @@
 }
 
 @media (max-width: 760px) {
-  .agentic-ssh-sheet-backdrop {
-    padding: 8px;
+  .agentic-ssh-sheet {
+    max-width: calc(100% - 16px);
   }
 
   .agentic-ssh-target-grid {
@@ -2863,6 +2862,7 @@
 }
 
 #view-agentic [data-agentic-verification-status='pending'] .agentic-verification-mark,
+#view-agentic [data-agentic-verification-status='unknown'] .agentic-verification-mark,
 #view-agentic [data-agentic-verification-status='not_run'] .agentic-verification-mark,
 #view-agentic [data-agentic-verification-status='stale'] .agentic-verification-mark,
 #view-agentic [data-agentic-verification-status='blocked'] .agentic-verification-mark {

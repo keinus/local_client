@@ -13,7 +13,7 @@ async function main() {
         output: { approval_required: true }
       });
       return {
-        finalText: 'Approval is required.',
+        finalText: '    Approval is required.\n',
         finishReason: 'stop',
         events: [{
           type: 'tool_result',
@@ -32,7 +32,7 @@ async function main() {
 
   assert.equal(calls.length, 1);
   assert.equal(result.status, 'waiting_approval');
-  assert.equal(result.finalText, 'Approval is required.');
+  assert.equal(result.finalText, '    Approval is required.\n', 'Agentic result projection must preserve Markdown indentation and final newline');
   assert.equal(result.stats.approval_required_count, 1);
   assert.equal(seenEvents.length, 1);
   console.log(JSON.stringify({ ok: true }));

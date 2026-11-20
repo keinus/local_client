@@ -23,6 +23,10 @@ const ALLOWED_EXTERNAL_RENDERER_DEPENDENCIES: Array<{
     targetPath: 'src/qwenModelProfile.ts'
   },
   {
+    sourcePath: 'renderer/features/admin/pages/mcp.ts',
+    targetPath: 'src/agentic/agenticConfig.ts'
+  },
+  {
     sourcePath: 'renderer/features/knowledge/review.ts',
     targetPath: 'src/wikiChangeSetReviewState.ts'
   },
@@ -53,6 +57,10 @@ const ALLOWED_EXTERNAL_RENDERER_DEPENDENCIES: Array<{
   {
     sourcePath: 'renderer/features/agentic/run-workspace-view.ts',
     targetPath: 'src/agentic/completionStatus.ts'
+  },
+  {
+    sourcePath: 'renderer/features/agentic/run-workspace-view.ts',
+    targetPath: 'src/agentic/codexCommandResults.ts'
   },
   {
     sourcePath: 'renderer/features/agentic/transcript.ts',

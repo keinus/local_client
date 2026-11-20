@@ -3,6 +3,11 @@ const path = require('node:path');
 const { loadRendererModule } = require('./renderer-module-runtime');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
+const primaryPages = ['settings', 'tools', 'operations'];
+const adminRoutes = [
+  'settings', 'settings/model', 'settings/search', 'settings/agent',
+  'tools', 'tools/json', 'operations', 'operations/maintenance', 'operations/logs'
+];
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -82,6 +87,7 @@ function checkConfigFormConstruction() {
     'adminFileWriteChunkMaxChars',
     'upstreamToken',
     'adminModelSelect',
+    'adminEditModel',
     'adminTemperature',
     'adminReasoningEffort',
     'adminReasoningBudgetTokens',
@@ -307,6 +313,7 @@ function checkConfigFormConstruction() {
   guard.assertSilent('Admin config form');
   assertExactKeys(form, [
     'resetModelGeneration',
+    'selectModelForField',
     'buildModelCatalogRequestFromForm',
     'captureTrackedBaseline',
     'currentProfileId',
@@ -344,9 +351,10 @@ function checkConfigFormConstruction() {
   elements.adminUpstreamTimeoutMs.validationMessage = '';
   form.trackConfigField(elements.adminUpstreamTimeoutMs);
   assert(!draftState.hasErrors(), 'valid field should clear its draft error');
+  elements.adminBaseUrl.value = 'http://unapplied.invalid';
+  elements.adminUpstreamModelCatalogPath.value = '/unapplied/models';
   assert(JSON.stringify(form.buildModelCatalogRequestFromForm({ strict: true })) === JSON.stringify({
     baseUrl: 'http://127.0.0.1:1234',
-    token: 'draft-token',
     profileId: 'profile-a',
     apiPaths: {
       upstreamModelCatalogPath: '/v1/models',
@@ -354,7 +362,9 @@ function checkConfigFormConstruction() {
       upstreamResponsesPath: '/v1/responses'
     },
     strict: true
-  }), 'Admin model catalog request changed');
+  }), 'catalog probes must use applied routing and leave unsaved credentials on the form');
+  elements.adminBaseUrl.value = baselineUrl;
+  elements.adminUpstreamModelCatalogPath.value = savedConfig.apiPaths.upstreamModelCatalogPath;
   const roundTrip = form.readConfigForm();
   assert(JSON.stringify(roundTrip) === JSON.stringify(savedConfig), `Admin config round trip changed: ${JSON.stringify(roundTrip)}`);
   assert(elements.adminAgenticApiMode.value === 'responses', 'Agentic API selection must survive form synchronization');
@@ -405,16 +415,17 @@ function checkConfigFormConstruction() {
   form.trackConfigField({ id: 'adminContextWindowTokensRange', closest: () => ({ dataset: { adminSettingId: 'adminContextWindowTokens' } }) });
   assert(draftState.isDirty('adminContextWindowTokens'), 'range input must mark the canonical token field dirty');
   assert(form.readConfigForm().upstream.modelOverrides['model-a'].contextWindow === 65536, 'token setting must persist by selected model');
-  elements.adminModelSelect.value = 'model-b';
+  elements.adminEditModel.value = 'model-b';
   form.syncModelContextWindow();
   assert(elements.adminContextWindowTokens.value === '0', 'model B must not inherit model A capacity');
   elements.adminContextWindowTokens.value = '32769';
   form.trackConfigField(elements.adminContextWindowTokens);
-  elements.adminModelSelect.value = 'model-a';
+  elements.adminEditModel.value = 'model-a';
   form.syncModelContextWindow();
   assert(elements.adminContextWindowTokens.value === '65536', 'model A draft must survive switching models');
   const bothModels = form.readConfigForm().upstream.modelOverrides;
   assert(bothModels['model-a'].contextWindow === 65536 && bothModels['model-b'].contextWindow === 32769, 'all edited model budgets must be saved without rounding');
+  assert(draftState.changes().filter(change => change.id === 'adminContextWindowTokens').map(change => change.modelId).sort().join(',') === 'model-a,model-b', 'review must distinguish edits to the same setting on different models');
   form.resetConfigDraft();
   assert(elements.adminContextWindowTokens.value === '0' && !draftState.isDirty('adminContextWindowTokens'), 'reset must clear token drafts');
   savedConfig.upstream.modelOverrides = { 'model-a': { contextWindowTokens: 65536, supportsTemperature: false } };
@@ -434,22 +445,23 @@ function checkConfigFormConstruction() {
   elements.adminMaxCompletionTokens.value = '90000';
   form.trackConfigField(elements.adminMaxCompletionTokens);
   assert(form.readConfigForm().upstream.modelOverrides['model-a'].generation.reasoningBudgetTokens === 0, 'zero reasoning budget must survive form serialization');
-  elements.adminModelSelect.value = 'model-b';
+  elements.adminEditModel.value = 'model-b';
   form.syncModelContextWindow();
+  assert(form.readConfigForm().upstream.model === 'model-a', 'editing model B must preserve the default model');
   assert(elements.adminReasoningBudgetTokens.value === '', 'model B must use server defaults');
   elements.adminTemperature.value = '0';
   form.trackConfigField(elements.adminTemperature);
   assert(form.readConfigForm().upstream.modelOverrides['model-b'].generation.temperature === 0, 'zero temperature must be saved');
   elements.adminReasoningBudgetTokens.value = '-1';
   form.trackConfigField(elements.adminReasoningBudgetTokens);
-  elements.adminModelSelect.value = 'model-a';
+  elements.adminEditModel.value = 'model-a';
   form.syncModelContextWindow();
   assert(elements.adminReasoningBudgetTokens.value === '0', 'model generation drafts must survive model navigation');
   assert(elements.adminTemperature.value === '', 'model A must not inherit model B temperature');
   const generationModels = form.readConfigForm().upstream.modelOverrides;
   assert(generationModels['model-b'].generation.reasoningBudgetTokens === -1 && generationModels['model-a'].generation.maxCompletionTokens === 90000, 'save must include all edited models');
   assert(generationModels['model-a'].supportsTemperature === false, 'generation edits must preserve unrelated overrides');
-  elements.adminModelSelect.value = 'model-b';
+  elements.adminEditModel.value = 'model-b';
   form.syncModelContextWindow();
   assert(elements.adminTemperature.value === '0', 'zero temperature draft must survive model switching');
   elements.adminTemperature.value = '2.1';
@@ -459,7 +471,7 @@ function checkConfigFormConstruction() {
   form.trackConfigField(elements.adminTemperature);
   assert(!draftState.hasErrors(), 'decimal temperature must clear validation errors');
   assert(form.readConfigForm().upstream.modelOverrides['model-b'].generation.temperature === 0.123, 'temperature must preserve decimal precision');
-  elements.adminModelSelect.value = 'model-a';
+  elements.adminEditModel.value = 'model-a';
   form.syncModelContextWindow();
   elements.adminReasoningBudgetTokens.value = '-2';
   form.trackConfigField(elements.adminReasoningBudgetTokens);
@@ -523,6 +535,7 @@ function checkAgenticAdminConstruction() {
     adminAgenticMcpBusy: false,
     adminAgenticMcpError: '',
     adminAgenticMcpSelectedServerId: '',
+    adminMcpDetailsOpen: false,
     adminAgenticMcpManualOpen: false,
     adminAgenticMcpManifestOpen: false,
     adminAgenticMcpManifestDraft: '',
@@ -586,11 +599,29 @@ function checkAgenticAdminConstruction() {
   assertExactKeys(mcpPage, [
     'adminAgenticMcpJson', 'adminAgenticMcpSecretWarning',
     'adminMcpInstalledRows', 'adminMcpManagementHtml', 'adminMcpRowById',
+    'adminAgenticMcpSavedJson', 'validateAdminMcpJson',
     'defaultAgenticMcpSettings', 'renderAdminMcpPanel', 'renderAdminMcpUi',
     'updateAdminMcpSecretWarning'
   ], 'Admin MCP page API changed');
+  const validServers = [
+    { id: 'playwright', bundled: true, enabled: false, type: 'stdio' },
+    { name: 'docs', label: 'Docs', transport: 'stdio', command: 'node', args: ['server.js'], env_from_host: ['PATH'], auto_approve_read_only: true, rag_search_enabled: false }
+  ];
+  assert(mcpPage.validateAdminMcpJson(JSON.stringify({ enabled: true, servers: validServers })) === '', 'existing installation and legacy server aliases must remain editable');
+  const marker = 'private-smoke-value';
+  for (const [servers, expected] of [
+    [{}, '서버 배열'],
+    [[{ id: 'same', command: 'node' }, { name: 'same', command: 'node' }], '다른 ID'],
+    [[{ id: 'bad-args', command: 'node', args: [42] }], 'args'],
+    [[{ id: 'no-command', enabled: true, env: { SOME_TOKEN: marker } }], '실행 명령']
+  ] as const) {
+    const error = mcpPage.validateAdminMcpJson(JSON.stringify({ enabled: true, servers }));
+    assert(typeof error === 'string' && error.includes(expected) && !error.includes(marker), 'invalid MCP server must identify the failing field without exposing values: ' + expected);
+  }
+  state.adminMcpDetailsOpen = true;
+  state.adminAgenticMcpSelectedServerId = 'server-a';
   const mcpHtml = mcpPage.adminMcpManagementHtml();
-  assert(mcpHtml.includes('data-admin-mcp-action="toggle-rag-search"'), 'Admin MCP rows should expose a Chat RAG inclusion toggle');
+  assert(mcpHtml.includes('data-admin-mcp-action="toggle-rag-search"'), 'Admin MCP details should expose a Chat RAG inclusion toggle');
   assert(mcpHtml.includes('서버 버전 1.2.3 · 패키지 버전 1.0.0'), 'MCP rows should distinguish runtime and package versions');
   assert(mcpHtml.includes('패키지 버전 2.0.0'), 'MCP rows should show package versions before server discovery');
   assert(mcpHtml.includes('<strong>서버 버전</strong>1.2.3'), 'MCP details should show the runtime version');
@@ -605,6 +636,7 @@ function checkAgenticAdminConstruction() {
   assert(!escapedVersionHtml.includes('<script>test') && escapedVersionHtml.includes('&lt;script&gt;test'), 'package versions should be escaped');
   state.adminAgenticMcpStatus.servers[0].serverVersion.version = '1.2.3';
   state.adminAgenticMcpInstallations.installed[0].packageVersion = '1.0.0';
+  state.adminMcpDetailsOpen = false;
   state.adminAgenticMcpManualOpen = true;
   assert(mcpPage.adminMcpManagementHtml().includes('id="adminMcpManualRagSearch"'), 'manual MCP form should configure Chat RAG inclusion');
   state.adminAgenticMcpManualOpen = false;
@@ -614,12 +646,12 @@ function checkAgenticAdminConstruction() {
   ], 'Admin runtime page API changed');
   const runtimeHtml = runtimePage.adminAgenticRuntimeHtml();
   for (const id of [
-    'adminAgenticApiMode', 'adminUpstreamResponsesPath', 'adminAgenticRagEnabled', 'adminAgenticExecutionApproval', 'adminAgenticApprovalTimeoutMs'
+    'adminAgenticApiMode', 'adminUpstreamResponsesPath', 'adminAgenticRagEnabled', 'adminAgenticApprovalTimeoutMs'
   ]) {
     assert(runtimeHtml.includes(`id="${id}"`), `Admin runtime setting missing: ${id}`);
   }
   assert(!runtimeHtml.includes('id="adminAgenticAlwaysAllow"'), 'removed legacy engine controls must not be offered');
-  assert(runtimeHtml.includes('value="always" selected>항상 승인') && runtimeHtml.includes('value="manual">사용자 승인'), 'Execution approval options must default to always');
+  assert(!runtimeHtml.includes('id="adminAgenticExecutionApproval"'), 'Execution approval control must only appear on the settings home');
   state.adminAgenticToolDiagnostics = { codex: { available: true, sandbox: { status: 'notConfigured' } } };
   assert(runtimePage.adminAgenticRuntimeHtml().includes('data-admin-agentic-tool-action="setup-codex"'), 'Windows setup must be available only when native readiness requires it');
   assert(!runtimeHtml.includes('data-admin-process-kill'), 'process action leaked into runtime settings');
@@ -631,6 +663,7 @@ function checkAgenticAdminConstruction() {
   guard.assertSilent('Agentic Admin view');
   assertExactKeys(view, [
     'adminAgenticMcpJson', 'adminAgenticMcpSecretWarning',
+    'adminAgenticMcpSavedJson', 'validateAdminMcpJson',
     'adminAgenticProcessesHtml', 'adminAgenticRuntimeHtml',
     'adminAgenticToolsHtml', 'adminMcpInstalledRows', 'adminMcpManagementHtml',
     'adminMcpRowById', 'adminSkillByKey', 'adminSkillKey', 'adminSkillsHtml',
@@ -651,6 +684,7 @@ function checkAdminJobsViewConstruction() {
   const elements: Record<string, any> = {};
   for (const id of [
     'jobsList',
+    'adminJobRows', 'adminJobDialog', 'adminJobDialogTitle', 'adminJobDialogBody', 'adminJobDialogNotice',
     'jobCountPill',
     'adminVectorStatusGrid',
     'adminVectorNotice',
@@ -677,6 +711,11 @@ function checkAdminJobsViewConstruction() {
       className: ''
     };
   }
+  for (const id of ['adminJobRows', 'adminJobDialogBody', 'adminJobDialog']) {
+    elements[id].contains = () => false;
+    elements[id].dataset = {};
+  }
+  elements.adminJobDialog.showModal = () => { elements.adminJobDialog.open = true; };
   elements.adminWikiSemanticSearchEnabled.checked = true;
   elements.adminWikiSemanticScoreThreshold.value = '0.7';
   guard.globals.document = {
@@ -796,12 +835,14 @@ function checkAdminJobsViewConstruction() {
   ], 'Admin jobs view API changed');
 
   jobsView.renderJobs();
-  assert(elements.jobsList.innerHTML.includes('wiki_search_drain'), 'Admin job kind rendering changed');
-  assert(elements.jobsList.innerHTML.includes('data-job-cancel="drain-active"'), 'Admin cancel action changed');
+  assert(elements.adminJobRows.innerHTML.includes('검색 대기열 처리') && elements.adminJobRows.innerHTML.includes('data-admin-job-open="drain-active"'), 'Admin job kind and details trigger must identify the active job');
+  elements.adminJobRows.onclick({ target: { closest: () => ({ dataset: { adminJobOpen: 'drain-active' } }) } });
+  assert(elements.adminJobDialog.open && elements.adminJobDialogBody.innerHTML.includes('wiki_search_drain') && elements.adminJobDialogBody.innerHTML.includes('data-job-cancel="drain-active"'), 'Admin job details must retain its kind and scoped cancel action');
+  elements.adminJobDialog.open = false;
 
   state.jobFilter = 'completed';
   jobsView.renderJobs();
-  assert(elements.jobsList.innerHTML.includes('선택한 상태의 작업이 없습니다.'), 'Admin empty job filter rendering changed');
+  assert(elements.adminJobRows.innerHTML.includes('선택한 상태의 작업이 없습니다.'), 'Admin empty job filter rendering changed');
   state.jobFilter = 'all';
 
   jobsView.renderAdminVectorStatus();
@@ -1015,183 +1056,95 @@ function checkAdminViewConstruction() {
 
 function checkAdminControlDeckViewConstruction() {
   const guard = constructionGuard();
-  function classList() {
-    return {
-      values: new Set(),
-      toggle(name, force) {
-        if (force === true) this.values.add(name);
-        else if (force === false) this.values.delete(name);
-      },
-      remove(name) {
-        this.values.delete(name);
-      }
-    };
-  }
-  const elements: Record<string, any> = {};
-  for (const id of [
-    'view-admin', 'adminPageTitle', 'adminNavigationToggle',
-    'upstreamToken', 'toggleUpstreamTokenVisibility', 'adminNotice',
-    'adminSettingsSearch', 'adminSettingsSearchResults', 'adminModifiedOnly',
-    'adminDirtyCount', 'saveConfigBtn', 'resetConfigDraftBtn'
-  ]) {
-    elements[id] = {
-      hidden: false,
-      innerHTML: '',
-      textContent: '',
-      type: '',
-      value: '',
-      checked: false,
-      disabled: false,
-      attributes: {},
-      classList: classList(),
-      setAttribute(name, value) {
-        this.attributes[name] = String(value);
-      }
-    };
-  }
-  const pageKeys = [
-    'ai-connection', 'retrieval', 'agent-runtime', 'skills',
-    'mcp', 'operations', 'records'
-  ];
-  const pageButtons = Object.fromEntries(pageKeys.map((key) => [key, {
-    dataset: { adminPage: key },
-    attributes: {},
-    tabIndex: -1,
-    classList: classList(),
-    setAttribute(name, value) {
-      this.attributes[name] = String(value);
-    }
-  }]));
-  const pagePanels = Object.fromEntries(pageKeys.map((key) => [key, {
-    dataset: { adminPagePanel: key },
-    hidden: false,
-    classList: classList()
-  }]));
-  const settingRows = ['adminBaseUrl', 'adminUpstreamTimeoutMs', 'adminWikiEmbeddingTimeoutMs'].map((id) => ({
-    dataset: { adminSettingId: id },
-    hidden: false,
-    attributes: {},
-    classList: classList(),
-    dirtyLabel: null,
-    setAttribute(name, value) {
-      this.attributes[name] = String(value);
-    },
-    removeAttribute(name) {
-      delete this.attributes[name];
-    },
-    querySelector(selector) {
-      if (selector === '.admin-setting-dirty-label') return this.dirtyLabel;
-      if (selector === '.admin-setting-label') {
-        return {
-          appendChild: (node) => {
-            this.dirtyLabel = node;
-          }
-        };
-      }
-      return null;
-    }
-  }));
+  const element = (dataset: Record<string, string> = {}) => ({
+    dataset, hidden: false, open: false, innerHTML: '', textContent: '', value: '', disabled: false, type: '',
+    attributes: {} as Record<string, string>, classList: { toggle() {} }, contains: () => false,
+    dialogs: [] as Array<{ open: boolean, close: () => void }>,
+    querySelectorAll(selector) { return selector === 'dialog[open]' ? this.dialogs.filter(dialog => dialog.open) : []; },
+    setAttribute(name, value) { this.attributes[name] = String(value); },
+    removeAttribute(name) { delete this.attributes[name]; }
+  });
+  const elements = Object.fromEntries([
+    'view-admin', 'adminPageTitle', 'adminBack', 'upstreamToken', 'toggleUpstreamTokenVisibility', 'adminNotice',
+    'adminSettingsSearch', 'adminSettingsSearchResults', 'adminModifiedOnly', 'adminSearchDialog', 'adminReviewDialog',
+    'adminReviewList', 'adminReviewSave', 'adminDraftbar', 'adminDirtyCount', 'saveConfigBtn', 'resetConfigDraftBtn'
+  ].map(id => [id, element()]));
+  const buttons = primaryPages.map(key => element({ adminPage: key }));
+  const panels = [...adminRoutes, 'operations'].map(key => element({ adminPagePanel: key }));
+  const detailDialog = { open: false, close() { this.open = false; } };
+  panels.find(panel => panel.dataset.adminPagePanel === 'tools').dialogs.push(detailDialog);
+  const rows = ['adminBaseUrl', 'adminUpstreamTimeoutMs', 'adminWikiEmbeddingTimeoutMs'].map(id => element({ adminSettingId: id }));
   guard.globals.document = {
-    getElementById: guard.boundary('document.getElementById', (id) => elements[id] || null),
-    createElement: guard.boundary('document.createElement', () => ({
-      className: '',
-      textContent: '',
-      hidden: false,
-      remove() {
-        this.hidden = true;
-      }
-    })),
-    querySelectorAll: guard.boundary('document.querySelectorAll', (selector) => {
-      if (selector === '[data-admin-page]') return Object.values(pageButtons);
-      if (selector === '[data-admin-page-panel]') return Object.values(pagePanels);
-      if (selector === '[data-admin-setting-id]') return settingRows;
-      return [];
-    })
+    getElementById: guard.boundary('document.getElementById', id => elements[id] || null),
+    querySelector: guard.boundary('document.querySelector', () => null),
+    querySelectorAll: guard.boundary('document.querySelectorAll', selector => ({
+      '[data-admin-page]': buttons, '[data-admin-page-panel]': panels, '[data-admin-setting-id]': rows
+    })[selector] || [])
   };
-  const navigationModule = loadRendererModule(repoRoot, 'renderer/features/admin/navigation.ts');
+  const navigation = loadRendererModule(repoRoot, 'renderer/features/admin/navigation.ts');
   const draftModule = loadRendererModule(repoRoot, 'renderer/features/admin/draft-state.ts');
-  const searchModule = loadRendererModule(repoRoot, 'renderer/features/admin/settings-search.ts');
-  const renderCalls = [];
-  const pages = pageKeys.map((key) => ({
-    key,
-    html: () => `<section data-admin-page-panel="${key}"></section>`,
-    render: guard.boundary(`render:${key}`, () => renderCalls.push(key)),
-    renderModelCatalog: key === 'ai-connection' ? () => undefined : undefined,
-    renderTokenMeta: key === 'ai-connection' ? () => undefined : undefined,
-    renderHistoryReview: key === 'records' ? () => undefined : undefined,
-    selectHistoryReviewThread: key === 'records'
-      ? ({ preferredThreadId }) => preferredThreadId
-      : undefined
-  }));
-  const viewModule = loadRendererModule(
-    repoRoot,
-    'renderer/features/admin/view.ts',
-    guard.globals
-  );
+  const settingsSearch = loadRendererModule(repoRoot, 'renderer/features/admin/settings-search.ts');
+  const viewModule = loadRendererModule(repoRoot, 'renderer/features/admin/view.ts', guard.globals);
   const state = {
-    adminSection: 'ai-connection',
-    adminNavigationOpen: false,
-    adminTokenVisible: false,
-    adminSettingsQuery: '',
-    adminSettingsModifiedOnly: false,
-    adminSettingsHighlightId: '',
-    adminConfigSaving: false
+    adminSection: 'settings', adminTokenVisible: false, adminSettingsQuery: '', adminSettingsModifiedOnly: false,
+    adminSettingsHighlightId: '', adminConfigSaving: false
   };
   const draftState = draftModule.createAdminDraftState();
-  draftState.captureBaseline({
-    adminBaseUrl: 'http://one',
-    adminUpstreamTimeoutMs: '900000',
-    adminWikiEmbeddingTimeoutMs: '60000'
-  });
+  draftState.captureBaseline({ adminBaseUrl: 'http://one', adminUpstreamTimeoutMs: '900000', adminWikiEmbeddingTimeoutMs: '60000' });
+  const renderCalls = [];
+  const pages = ['ai-connection', 'retrieval', 'agent-runtime', 'skills', 'mcp', 'operations', 'records'].map(key => ({
+    key, html: () => '<section></section>', render: guard.boundary('render:' + key, () => renderCalls.push(key)),
+    selectHistoryReviewThread: key === 'records' ? ({ preferredThreadId }) => preferredThreadId : undefined
+  }));
   const adminView = viewModule.createAdminView({
-    state,
-    navigation: navigationModule,
-    pages,
-    draftState,
-    settingsSearch: searchModule,
+    state, navigation, pages, draftState, settingsSearch,
+    savedMcpJson: guard.boundary('savedMcpJson', () => '{}'),
     jobsView: {
       renderOpsSummary: guard.boundary('renderOpsSummary', () => undefined),
       renderAdminVectorStatus: guard.boundary('renderAdminVectorStatus', () => undefined)
     }
   });
-  guard.assertSilent('Admin control deck view');
+  guard.assertSilent('Admin view');
   assertExactKeys(adminView, [
-    'mount', 'render', 'renderAdminUi', 'renderDraftSummary', 'renderAdminOverview',
-    'renderAdminModelCatalog', 'renderTokenMeta', 'selectHistoryReviewThread',
-    'renderAdminHistoryReview', 'showAdminNotice', 'renderOpsSummary',
-    'renderAdminVectorStatus'
+    'mount', 'render', 'renderAdminUi', 'renderDraftSummary', 'renderAdminOverview', 'renderSearchResults',
+    'renderReview', 'getDraftChanges', 'renderAdminModelCatalog', 'renderTokenMeta', 'selectHistoryReviewThread',
+    'renderAdminHistoryReview', 'showAdminNotice', 'renderOpsSummary', 'renderAdminVectorStatus'
   ], 'Admin view API changed');
 
   adminView.mount();
   const markup = elements['view-admin'].innerHTML;
-  for (const page of pageKeys) {
-    assert(markup.includes(`data-admin-page-panel="${page}"`), `Admin page missing: ${page}`);
+  for (const id of ['adminSettingsSearch', 'adminModifiedOnly', 'adminOpenSearch', 'adminSearchDialog', 'adminDirtyCount', 'adminReviewDialog', 'adminBack']) {
+    assert(markup.includes('id="' + id + '"'), 'Admin shell control missing: ' + id);
   }
-  assert(!markup.includes('admin-panel-advanced'), 'old advanced panel remained');
-  assert(!markup.includes('role="tablist"'), 'old horizontal tab semantics remained');
-  assert(markup.includes('id="adminSettingsSearch"'), 'settings search input missing');
-  assert(markup.includes('id="adminModifiedOnly"'), 'modified filter missing');
-  assert(markup.includes('id="adminNavigationToggle"'), 'mobile navigation toggle missing');
+  assert(!markup.includes('admin-panel-advanced') && !markup.includes('adminNavigationToggle'), 'obsolete Admin navigation remained');
+  assert(elements.adminDraftbar.hidden && elements.saveConfigBtn.disabled, 'clean draft footer should be hidden');
 
-  state.adminSection = 'records';
-  adminView.renderAdminUi();
-  assert(pageButtons.records.attributes['aria-current'] === 'page', 'Admin active page ARIA changed');
-  assert(pagePanels['ai-connection'].hidden === true && pagePanels.records.hidden === false, 'Admin page visibility changed');
-  assert(renderCalls.at(-1) === 'records', 'Admin active page renderer changed');
+  for (const route of adminRoutes) {
+    state.adminSection = route;
+    adminView.renderAdminUi();
+    assert(panels.every(panel => panel.hidden === (panel.dataset.adminPagePanel !== route)), 'Admin panel visibility changed: ' + route);
+    assert(buttons.every(button => (button.attributes['aria-current'] === 'page') === (button.dataset.adminPage === route.split('/')[0])), 'Admin active primary ARIA changed: ' + route);
+    assert(elements.adminBack.hidden === !route.includes('/'), 'back control should appear on details: ' + route);
+    if (route === 'tools') detailDialog.open = true;
+    if (route === 'tools/json') assert(!detailDialog.open, 'leaving Tools must close a resource dialog hosted in its panel');
+  }
+  assert(renderCalls.at(-1) === 'records', 'log route should refresh the records module');
   assert(adminView.selectHistoryReviewThread({ preferredThreadId: 'b' }) === 'b', 'Admin records delegation changed');
 
   draftState.update('adminBaseUrl', 'http://changed');
+  elements.adminSearchDialog.open = true;
+  elements.adminReviewDialog.open = true;
   state.adminSettingsQuery = 'timeout';
   adminView.renderAdminUi();
-  assert(elements.adminDirtyCount.textContent === '변경 1', 'Admin dirty count changed');
-  assert(elements.saveConfigBtn.disabled === false && elements.saveConfigBtn.textContent === '변경사항 1개 저장', 'Admin save state changed');
-  assert(settingRows[0].attributes['data-admin-dirty'] === 'true', 'Admin dirty row marker missing');
-  assert(settingRows[0].dirtyLabel?.textContent === '변경됨', 'Admin dirty label missing');
-  assert(elements.adminSettingsSearchResults.innerHTML.includes('adminUpstreamTimeoutMs'), 'connection timeout search result missing');
-  assert(elements.adminSettingsSearchResults.innerHTML.includes('adminWikiEmbeddingTimeoutMs'), 'retrieval timeout search result missing');
+  assert(!elements.adminDraftbar.hidden && !elements.saveConfigBtn.disabled && elements.adminDirtyCount.textContent.includes('1'), 'single dirty draft footer changed');
+  assert(rows[0].attributes['data-admin-dirty'] === 'true', 'Admin dirty row marker missing');
+  assert(elements.adminReviewList.innerHTML.includes('<del>http://one</del>') && elements.adminReviewList.innerHTML.includes('<ins>http://changed</ins>'), 'review must present both values');
+  assert(elements.adminSettingsSearchResults.innerHTML.includes('adminUpstreamTimeoutMs') && elements.adminSettingsSearchResults.innerHTML.includes('adminWikiEmbeddingTimeoutMs'), 'cross-page timeout search results missing');
+  state.adminSettingsQuery = '';
   state.adminSettingsModifiedOnly = true;
   adminView.renderAdminUi();
-  assert(settingRows[0].hidden === false && settingRows[1].hidden === true, 'Admin modified-only visibility changed');
+  assert(elements.adminSettingsSearchResults.innerHTML.includes('data-admin-search-result="adminBaseUrl"') && !elements.adminSettingsSearchResults.innerHTML.includes('adminUpstreamTimeoutMs'), 'modified-only finder should restrict hits to dirty fields');
+  assert(rows.every(row => !row.hidden), 'filtering the finder must keep all supported settings on their pages');
 }
 
 function checkAdminNavigation() {
@@ -1200,29 +1153,30 @@ function checkAdminNavigation() {
     'renderer/features/admin/navigation.ts'
   );
   assertExactKeys(navigationModule, [
-    'ADMIN_PAGE_GROUPS', 'adminNavigationHtml', 'adminPageKeys',
-    'normalizeAdminPage'
+    'adminNavigationHtml', 'adminPageKeys', 'adminPageTitle', 'adminViewKeys', 'normalizeAdminPage', 'primaryAdminPage'
   ], 'Admin navigation exports changed');
-  assert(
-    navigationModule.adminPageKeys().join(',') ===
-      'ai-connection,retrieval,agent-runtime,skills,mcp,operations,records',
-    'Admin page order changed'
-  );
-  assert(navigationModule.normalizeAdminPage('runtime') === 'ai-connection', 'runtime alias changed');
-  assert(navigationModule.normalizeAdminPage('advanced') === 'ai-connection', 'advanced alias changed');
-  assert(navigationModule.normalizeAdminPage('history') === 'records', 'history alias changed');
-  assert(navigationModule.normalizeAdminPage('unknown') === 'ai-connection', 'Admin fallback changed');
-  const navigationHtml = navigationModule.adminNavigationHtml('retrieval');
-  assert(navigationHtml.includes('data-admin-page="retrieval"'), 'retrieval navigation missing');
-  assert(navigationHtml.includes('aria-current="page"'), 'active page ARIA missing');
-  assert(!navigationHtml.includes('data-admin-page="advanced"'), 'advanced page must not exist');
-
+  assert(navigationModule.adminPageKeys().join(',') === primaryPages.join(','), 'Admin primary page order changed');
+  assert(navigationModule.adminViewKeys().join(',') === adminRoutes.join(','), 'Admin detail routes changed');
+  for (const route of adminRoutes) {
+    assert(navigationModule.normalizeAdminPage(route) === route, 'canonical route lost: ' + route);
+    const primary = route.split('/')[0];
+    const buttons = navigationModule.adminNavigationHtml(route).match(/<button\b[^>]*>/g) || [];
+    const active = buttons.filter(button => button.includes('aria-current="page"'));
+    assert(buttons.length === 3 && active.length === 1 && active[0].includes('data-admin-page="' + primary + '"'),
+      'child route should keep its primary button active: ' + route);
+  }
+  for (const [legacy, route] of Object.entries({
+    runtime: 'settings', 'ai-connection': 'settings', advanced: 'settings/model', retrieval: 'settings/search',
+    'agent-runtime': 'settings/agent', skills: 'tools', mcp: 'tools', records: 'operations', history: 'operations', unknown: 'settings'
+  })) {
+    assert(navigationModule.normalizeAdminPage(legacy) === route, 'legacy Admin route changed: ' + legacy);
+  }
   const stateModule = loadRendererModule(repoRoot, 'renderer/state.ts');
   const state = stateModule.createRendererState();
-  assert(state.adminSection === 'ai-connection', 'Admin initial page changed');
+  assert(state.adminSection === 'settings', 'Admin initial page changed');
   assert(state.adminSettingsQuery === '', 'Admin search default changed');
   assert(state.adminSettingsModifiedOnly === false, 'Admin modified filter default changed');
-  assert(state.adminNavigationOpen === false, 'Admin navigation drawer default changed');
+  assert(state.adminConnectionCheck === null, 'Admin must not report a connection check before running one');
   assert(state.adminSettingsHighlightId === '', 'Admin highlight default changed');
   assert(state.adminConfigSaving === false, 'Admin saving state default changed');
 }
@@ -1233,10 +1187,10 @@ function checkAdminSettingsSearchAndDraft() {
     'renderer/features/admin/settings-search.ts'
   );
   assertExactKeys(searchModule, [
-    'ADMIN_SETTING_FIELDS', 'adminSettingById', 'groupAdminSearchResults',
+    'ADMIN_SETTING_FIELDS', 'adminSettingById', 'finderResults', 'groupAdminSearchResults',
     'searchAdminSettings'
   ], 'Admin search exports changed');
-  assert(new Set(searchModule.ADMIN_SETTING_FIELDS.map(field => field.id)).size === searchModule.ADMIN_SETTING_FIELDS.length, 'Admin search fields must have unique IDs');
+  assert(searchModule.ADMIN_SETTING_FIELDS.length === 52 && new Set(searchModule.ADMIN_SETTING_FIELDS.map(field => field.id)).size === 52, 'Admin search must cover 52 distinct config fields');
   assert(!searchModule.ADMIN_SETTING_FIELDS.some(field => field.id === 'adminAgenticAlwaysAllow'), 'removed engine settings must not appear in search');
   assert(searchModule.searchAdminSettings('Responses').some(row => row.id === 'adminAgenticApiMode'), 'Responses API setting must be searchable');
   assert(searchModule.searchAdminSettings('사용자 승인').some(row => row.id === 'adminAgenticExecutionApproval'), 'Execution approval must be searchable');
@@ -1249,8 +1203,9 @@ function checkAdminSettingsSearchAndDraft() {
     'timeout search missing connection setting'
   );
   assert(
-    searchModule.searchAdminSettings('로그').every((row) => row.page === 'records'),
-    'log search escaped the records page'
+    searchModule.searchAdminSettings('로그').filter(row => row.page === 'operations/logs').map(row => row.id).sort().join(',')
+      === 'adminLogLevel,adminLogRotateMaxBytes,adminLogRotateMaxFiles',
+    'Korean log search should find all three log policy settings on the logs detail page'
   );
   assert(
     searchModule.searchAdminSettings('', {
@@ -1263,7 +1218,7 @@ function checkAdminSettingsSearchAndDraft() {
     Object.keys(searchModule.groupAdminSearchResults([
       searchModule.adminSettingById('adminLogLevel'),
       searchModule.adminSettingById('adminBaseUrl')
-    ])).join(',') === 'ai-connection,records',
+    ])).join(',') === 'settings,operations/logs',
     'search result page order changed'
   );
 
@@ -1274,15 +1229,18 @@ function checkAdminSettingsSearchAndDraft() {
   assertExactKeys(draftModule, ['createAdminDraftState'], 'Admin draft exports changed');
   const draft = draftModule.createAdminDraftState();
   assertExactKeys(draft, [
-    'captureBaseline', 'commitCurrent', 'currentValues', 'dirtyCount',
+    'captureBaseline', 'changes', 'commitCurrent', 'currentValues', 'dirtyCount',
     'dirtyKeys', 'errorEntries', 'hasErrors', 'isDirty',
-    'resetToBaseline', 'setError', 'update'
+    'resetToBaseline', 'setError', 'setModelChanges', 'update'
   ], 'Admin draft API changed');
   draft.captureBaseline({ adminBaseUrl: 'http://one', adminRagEnabledDefault: true });
   draft.update('adminBaseUrl', 'http://two');
   assert(draft.dirtyCount() === 1 && draft.isDirty('adminBaseUrl'), 'draft dirty transition changed');
   draft.setError('adminBaseUrl', 'URL을 입력하세요');
   assert(draft.hasErrors() && draft.errorEntries()[0][0] === 'adminBaseUrl', 'draft error transition changed');
+  assert(JSON.stringify(draft.changes()) === JSON.stringify([{
+    id: 'adminBaseUrl', modelId: '', before: 'http://one', after: 'http://two', error: 'URL을 입력하세요'
+  }]), 'review must include the original value, edited value and validation error');
   draft.update('adminBaseUrl', 'http://one');
   draft.setError('adminBaseUrl', '');
   assert(draft.dirtyCount() === 0 && !draft.hasErrors(), 'draft clean transition changed');
@@ -1379,6 +1337,7 @@ function checkAdminRetrievalAndOperationsPages() {
     'Admin retrieval page API changed'
   );
   const retrievalHtml = retrievalPage.html();
+  assert(retrievalHtml.includes('id="adminAgenticExecutionApproval"') && retrievalHtml.includes('value="always" selected>항상 승인') && retrievalHtml.includes('value="manual">사용자에게 확인'), 'Execution approval must default to always and offer manual confirmation');
   assert(!retrievalHtml.includes('adminContextWindowTokens'), 'model context capacity belongs only to AI connection');
   assert(retrievalHtml.includes('id="adminReversePacking"'), 'reverse packing missing from retrieval');
   for (const legacyId of [
@@ -1514,6 +1473,7 @@ async function checkAdminControllerConstruction() {
     return { setAttribute() {}, addEventListener(_name, callback) { close = callback; }, showModal() { this.returnValue = 'confirm'; close(); }, remove() {} };
   };
   guard.globals.window = { confirm: guard.boundary('window.confirm', () => true) };
+  (guard.globals as any).performance = { now: () => 42 };
   const api: Record<string, any> = {
     async getRuntimeConfig() {
       calls.push(['api:getRuntimeConfig']);
@@ -1586,6 +1546,7 @@ async function checkAdminControllerConstruction() {
   });
   guard.assertSilent('Admin controller');
   assertExactKeys(controller, [
+    'checkAdminConnection',
     'refreshAdminSkills',
     'installAdminSuperpowersSkillPack',
     'refreshAdminAgenticTools',
@@ -1629,6 +1590,23 @@ async function checkAdminControllerConstruction() {
     ['admin:notice'],
     ['admin:overview']
   ]), `Admin config refresh order changed: ${JSON.stringify(calls)}`);
+
+  state.configSnapshot.applied = { upstream: { baseUrl: 'http://running', profileId: 'profile-a' } };
+  api.listProviderModels = async (...args) => {
+    assert(args.length === 0, 'connection check must use the applied server and its stored credential');
+    return { sourceUrl: 'http://running/v1/models', models: [{ id: 'active' }] };
+  };
+  await controller.checkAdminConnection();
+  assert(state.adminConnectionCheck.ok && state.adminConnectionCheck.baseUrl === 'http://running' && state.adminConnectionCheck.profileId === 'profile-a', 'connection check must identify the applied profile');
+  for (const response of [
+    { models: [{ id: 'cached' }] },
+    { sourceUrl: 'http://running/v1/models', fallbackReason: 'model_catalog_empty' },
+    { sourceUrl: 'http://running/v1/models', error: 'connection refused' }
+  ]) {
+    api.listProviderModels = async () => response;
+    await controller.checkAdminConnection();
+    assert(!state.adminConnectionCheck.ok && notices.at(-1)?.tone === 'danger', 'unconfirmed model lists must not be reported as successful connection checks');
+  }
 
   calls.length = 0;
   await controller.refreshStatus();
@@ -1825,7 +1803,8 @@ async function checkAdminFeatureConstruction() {
       hidden: false,
       className: '',
       classList: { toggle() {}, remove() {} },
-      setAttribute() {}
+      setAttribute() {},
+      contains: () => false
     };
     let trackedValue = '';
     Object.defineProperty(element, trackedProperty, {
@@ -1845,7 +1824,7 @@ async function checkAdminFeatureConstruction() {
     adminVectorStatusGrid: trackedElement('vector', 'innerHTML'),
     adminVectorNotice: { textContent: '', className: '' },
     adminVectorProgress: { className: '', innerHTML: '' },
-    jobsList: trackedElement('jobs', 'innerHTML'),
+    adminJobRows: trackedElement('jobs', 'innerHTML'),
     opsSummary: trackedElement('ops', 'innerHTML'),
     jobsRaw: trackedElement('raw', 'textContent'),
     adminDrainVectorSyncBtn: { disabled: false },
@@ -1958,11 +1937,19 @@ function checkAdminEventRegistration() {
   const calls = [];
   const elements: Record<string, any> = {};
   const documentStub = {
+    addEventListener(type, handler) {
+      registrations.push('document:' + type);
+      handlers['document:' + type] = handler;
+    },
+    querySelector: () => elements.adminSearchDialog?.open ? elements.adminSearchDialog : null,
     querySelectorAll: () => [],
     getElementById(id) {
       if (!elements[id]) {
         elements[id] = {
-          focused: false,
+          id, focused: false, open: false,
+          showModal() { this.open = true; },
+          close() { this.open = false; },
+          querySelectorAll: () => [],
           focus() {
             this.focused = true;
           },
@@ -1980,7 +1967,12 @@ function checkAdminEventRegistration() {
     'renderer/features/admin/events.ts',
     {
       document: documentStub,
-      window: { confirm: () => true },
+      window: {
+        addEventListener(type, handler) {
+          registrations.push('window:' + type);
+          handlers['window:' + type] = handler;
+        }
+      },
       requestAnimationFrame: (callback) => callback(),
       setTimeout: () => 1,
       clearTimeout: () => undefined
@@ -1994,12 +1986,13 @@ function checkAdminEventRegistration() {
     }
   });
   const state: Record<string, any> = {
+    view: 'admin',
     adminSettingsQuery: '',
     adminSettingsModifiedOnly: false
   };
   eventsModule.bindAdminEvents({
     state,
-    view: proxyMethods({ renderAdminUi: () => calls.push('render') }),
+    view: proxyMethods({ renderSearchResults: () => calls.push('search'), renderAdminUi: () => calls.push('render') }),
     configForm: proxyMethods({ trackConfigField: (target) => calls.push(`track:${target.id}`) }),
     agenticAdminView: proxyMethods(),
     controller: proxyMethods(),
@@ -2008,7 +2001,7 @@ function checkAdminEventRegistration() {
   });
   assert(registrations[0] === 'refreshJobs:click', 'Admin first listener changed');
   assert(registrations.includes('jobsRawDisclosure:toggle'), 'Admin raw jobs lazy rendering listener missing');
-  assert(registrations.includes('view-admin:keydown'), 'Admin keydown delegation missing');
+  assert(registrations.includes('document:keydown'), 'Admin keyboard shortcuts must work while the admin view is open');
   assert(registrations.includes('view-admin:click'), 'Admin click delegation missing');
   assert(registrations.includes('view-admin:input'), 'Admin input delegation missing');
   assert(registrations.includes('view-admin:change'), 'Admin change delegation missing');
@@ -2019,7 +2012,7 @@ function checkAdminEventRegistration() {
   handlers['view-admin:input']({
     target: { id: 'adminSettingsSearch', value: 'timeout' }
   });
-  assert(state.adminSettingsQuery === 'timeout' && calls.at(-1) === 'render', 'Admin search input delegation changed');
+  assert(state.adminSettingsQuery === 'timeout' && calls.at(-1) === 'search', 'Admin search input delegation changed');
   handlers['view-admin:input']({
     target: {
       id: 'adminBaseUrl',
@@ -2035,25 +2028,20 @@ function checkAdminEventRegistration() {
   handlers['view-admin:change']({
     target: { id: 'adminModifiedOnly', checked: true }
   });
-  assert(state.adminSettingsModifiedOnly === true && calls.at(-1) === 'render', 'Admin modified filter delegation changed');
+  assert(state.adminSettingsModifiedOnly === true && calls.at(-1) === 'search', 'Admin modified filter should update the finder');
   let prevented = false;
-  handlers['view-admin:keydown']({
+  handlers['document:keydown']({
     key: '/',
     target: { tagName: 'DIV', isContentEditable: false },
     preventDefault() {
       prevented = true;
     }
   });
-  assert(prevented && elements.adminSettingsSearch.focused, 'Admin search shortcut changed');
+  assert(prevented && elements.adminSearchDialog.open && elements.adminSettingsSearch.focused, 'Admin search shortcut should open the finder and focus its input');
   state.adminSettingsQuery = 'timeout';
-  handlers['view-admin:keydown']({
-    key: 'Escape',
-    target: { tagName: 'INPUT', isContentEditable: false },
-    preventDefault() {
-      prevented = true;
-    }
-  });
-  assert(state.adminSettingsQuery === '', 'Admin search Escape behavior changed');
+  elements.adminSearchDialog.close();
+  handlers['adminOpenSearch:click']();
+  assert(state.adminSettingsQuery === '' && !state.adminSettingsModifiedOnly, 'reopening the finder should reset its query and filter');
 }
 
 async function main() {

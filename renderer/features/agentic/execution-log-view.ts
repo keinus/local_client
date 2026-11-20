@@ -66,6 +66,8 @@ function createAgenticExecutionLogView({ state, getAppApi, esc, escAttr }) {
   let current = null;
   let timer = null;
   const contexts = new WeakMap();
+  const legacyRowsByList = new WeakMap();
+  const legacyBodyMarkup = new WeakMap();
   const scopeFor = (run) => `${run?.workspaceId || run?.workspace_id || state.agenticWorkspaceId || ''}:${run?.runId || run?.run_id || run?.id || ''}`;
 
   function renderShell(run) {
@@ -81,8 +83,9 @@ function createAgenticExecutionLogView({ state, getAppApi, esc, escAttr }) {
 
   function detach(run) {
     const node = document.querySelector('[data-agentic-full-log]');
-    if (node) node.dataset.scrollTop = String(node.closest('.agentic-command-log-scroll')?.scrollTop || 0);
-    return node?.dataset.scope === scopeFor(run) ? node : null;
+    if (!node || node.dataset.scope !== scopeFor(run)) return null;
+    node.dataset.scrollTop = String(node.closest('.agentic-command-log-scroll')?.scrollTop || 0);
+    return node;
   }
 
   function summary(row, ctx) {
@@ -179,6 +182,19 @@ function createAgenticExecutionLogView({ state, getAppApi, esc, escAttr }) {
     }
   }
 
+  function syncLegacyBody(details, rows) {
+    const segment = rows[Number(details.dataset.agenticLegacyIndex)];
+    const body = details.querySelector('[data-agentic-legacy-body]');
+    if (!body || !segment) return;
+    const markup = `${segment.input !== undefined ? `<h4>요청</h4>${renderReadableValue(segment.input, esc)}` : ''}
+      ${segment.output !== undefined ? `<h4>응답</h4>${renderReadableValue(segment.output, esc)}` : ''}
+      ${segment.text ? renderReadableValue(segment.text, esc) : ''}`;
+    if (legacyBodyMarkup.get(body) !== markup) {
+      body.innerHTML = markup;
+      legacyBodyMarkup.set(body, markup);
+    }
+  }
+
   function sync(run, preserved = null, legacyRows = []) {
     const placeholder = document.querySelector('[data-agentic-full-log]');
     if (!placeholder) return;
@@ -188,22 +204,21 @@ function createAgenticExecutionLogView({ state, getAppApi, esc, escAttr }) {
     if (preserved) node.closest('.agentic-command-log-scroll').scrollTop = Number(node.dataset.scrollTop || 0);
     const storageError = node.querySelector('[data-agentic-log-storage-error]');
     const warning = (run?.agenticEvents || run?.events || []).find((event) => event.type === 'execution_record_error');
-    storageError.textContent = warning?.message || '';
-    storageError.hidden = !warning;
+    if (storageError.textContent !== (warning?.message || '')) storageError.textContent = warning?.message || '';
+    if (storageError.hidden !== !warning) storageError.hidden = !warning;
     const legacy = document.querySelector('.agentic-legacy-log');
-    if (legacy && !legacy.dataset.bound) {
-      legacy.dataset.bound = 'true';
-      legacy.addEventListener('toggle', (event) => {
+    if (legacy) {
+      const previousRows = legacyRowsByList.get(legacy);
+      legacyRowsByList.set(legacy, legacyRows);
+      if (!previousRows) legacy.addEventListener('toggle', (event) => {
         const details = event.target;
-        const body = details.querySelector?.('[data-agentic-legacy-body]');
-        if (!details.open || !details.hasAttribute?.('data-agentic-legacy-index') || !body || body.dataset.loaded) return;
-        const segment = legacyRows[Number(details.dataset.agenticLegacyIndex)];
-        if (!segment) return;
-        body.innerHTML = `${segment.input !== undefined ? `<h4>요청</h4>${renderReadableValue(segment.input, esc)}` : ''}
-          ${segment.output !== undefined ? `<h4>응답</h4>${renderReadableValue(segment.output, esc)}` : ''}
-          ${segment.text ? renderReadableValue(segment.text, esc) : ''}`;
-        body.dataset.loaded = 'true';
+        if (details.open && details.hasAttribute?.('data-agentic-legacy-index')) syncLegacyBody(details, legacyRowsByList.get(legacy));
       }, true);
+      for (const details of legacy.querySelectorAll('[data-agentic-legacy-index][open]')) {
+        const index = Number(details.dataset.agenticLegacyIndex);
+        if (previousRows && previousRows[index]?.id !== legacyRows[index]?.id) details.open = false;
+        else syncLegacyBody(details, legacyRows);
+      }
     }
     const runId = String(run?.runId || run?.run_id || run?.id || '');
     if (!current || current.scope !== scope || current.node !== node) {

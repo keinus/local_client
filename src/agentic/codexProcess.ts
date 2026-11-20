@@ -22,12 +22,28 @@ function resolveCodexExecutable(platform = process.platform, arch = process.arch
   };
   const target = targets[`${platform}-${arch}`];
   if (!target) throw new Error(`codex_platform_unsupported:${platform}-${arch}`);
+  const packageName = `@openai/codex-${platform}-${arch}`;
+  const vendorExecutable = path.join('vendor', target, 'bin', platform === 'win32' ? 'codex.exe' : 'codex');
+  if (platform === 'win32' && arch === 'x64') {
+    const appRoot = path.resolve(__dirname, '..', '..', '..');
+    const packaged = path.basename(appRoot) === 'app.asar';
+    const resources = packaged ? path.dirname(appRoot) : path.join(appRoot, 'resources');
+    const executable = path.join(resources, 'codex-oss', 'x64', 'bin', 'codex.exe');
+    const binary = fs.statSync(executable, { throwIfNoEntry: false });
+    if (binary?.isFile() && binary.size > 1024) return executable;
+    if (packaged) {
+      // An app.asar-only update can still use the previous full package's runtime.
+      const installed = path.join(`${appRoot}.unpacked`, 'node_modules', packageName, vendorExecutable);
+      if (fs.existsSync(installed)) return installed;
+    }
+    throw new Error('codex_binary_missing:reinstall_application');
+  }
   let packageFile;
-  try { packageFile = require.resolve(`@openai/codex-${platform}-${arch}/package.json`); } catch {
+  try { packageFile = require.resolve(`${packageName}/package.json`); } catch {
     throw new Error('codex_binary_missing:reinstall_application');
   }
   const root = path.dirname(packageFile).replace(/([\\/])app\.asar([\\/])/, '$1app.asar.unpacked$2');
-  const executable = path.join(root, 'vendor', target, 'bin', platform === 'win32' ? 'codex.exe' : 'codex');
+  const executable = path.join(root, vendorExecutable);
   if (!fs.existsSync(executable)) throw new Error('codex_binary_missing:reinstall_application');
   return executable;
 }

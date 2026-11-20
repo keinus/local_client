@@ -13,7 +13,7 @@ function projectAgenticRunResult(result: any = {}) {
     status: String(result.status || stats.status || 'completed'),
     taskStatus,
     completionEvidence,
-    finalText: String(result.finalText || '').trim(),
+    finalText: String(result.finalText ?? ''),
     events,
     stats: { ...stats, taskStatus, completionEvidence }
   };

@@ -9,6 +9,7 @@ const {
   setValue,
   setNotice
 } = require('../../shared/dom');
+const { replaceAdminHtml } = require('./interaction');
 
 function createAdminJobsView({
   state,
@@ -24,6 +25,7 @@ function createAdminJobsView({
     activeVectorDrainJob,
     currentVectorJob
   } = jobService;
+  let suggestedCancelJobId = '';
 
   function currentConfig() {
     return getCurrentConfig();
@@ -175,11 +177,8 @@ function createAdminJobsView({
     if (state.jobFilter === 'active') {
       return state.jobs.filter((job) => !isTerminalJobStatus(job.status));
     }
-    if (state.jobFilter === 'failed') {
-      return state.jobs.filter((job) => String(job.status || '') === 'failed');
-    }
-    if (state.jobFilter === 'completed') {
-      return state.jobs.filter((job) => String(job.status || '') === 'completed');
+    if (['failed', 'completed', 'canceled'].includes(state.jobFilter)) {
+      return state.jobs.filter((job) => String(job.status || '') === state.jobFilter);
     }
     return [...state.jobs];
   }
@@ -194,6 +193,7 @@ function createAdminJobsView({
   function renderAdminVectorStatus() {
     const grid = document.getElementById('adminVectorStatusGrid');
     const notice = document.getElementById('adminVectorNotice');
+    const summary = document.getElementById('adminVectorSummary');
     if (!grid || !notice) return;
     const cfg = currentConfig();
     const wiki = cfg.wiki || {};
@@ -201,6 +201,7 @@ function createAdminJobsView({
     const stats = state.wikiStats || {};
     const searchStatus = state.status?.wikiSearchStatus || stats.wikiSearchStatus || {};
     if (!state.status?.wikiSearchStatus && !stats.wikiSearchStatus && !stats.searchSupport && typeof state.status?.lanceEnabled !== 'boolean') {
+      if (summary) replaceAdminHtml(summary, 'LanceDB · 상태 미확인');
       grid.innerHTML = '<p class="empty-note">아직 검색 진단 정보를 받지 못했습니다. 설정을 다시 읽거나 유지보수 작업 후 상태를 확인하세요.</p>';
       setNotice('adminVectorNotice', '검색 인덱스 상태를 아직 확인하지 못했습니다.', 'neutral');
       renderAdminVectorProgress();
@@ -257,6 +258,11 @@ function createAdminJobsView({
       : String(searchStatus.reason || reason || 'ready');
     const readyIndexCount = Object.values(requiredIndices).filter(Boolean).length;
     const requiredIndexCount = Object.keys(requiredIndices).length;
+    if (summary) {
+      const documentCount = stats.searchSearchable == null ? '' : ` · 검색 문서 ${formatNumber(searchable)}개`;
+      const label = embeddingChanged ? '키워드 검색' : searchReady ? '사용 가능' : '확인 필요';
+      replaceAdminHtml(summary, `LanceDB${documentCount} <span class="pill ${statusTone}">${label}</span>`);
+    }
 
     grid.innerHTML = `
       <section class="admin-meta-hero compact two-col">
@@ -356,7 +362,7 @@ function createAdminJobsView({
         <span>${esc(kind)}</span>
         ${phase ? `<span>${esc(phase)}</span>` : ''}
       </div>
-      ${Number(job.progress?.total) > 0 ? `<progress class="admin-job-progress" aria-label="검색 작업 진행률" value="${Math.max(0, Math.min(Number(job.progress.current || 0), Number(job.progress.total)))}" max="${Number(job.progress.total)}"></progress>` : ''}
+      ${jobProgressBarHtml(job.progress, '검색 작업 진행률')}
       ${details ? `<div class="job-meta">${esc(details)}</div>` : ''}
       ${job.error ? `<div class="job-error">${esc(job.error)}</div>` : ''}
     `;
@@ -381,65 +387,117 @@ function createAdminJobsView({
     ].join('');
   }
 
-  function renderJobs() {
-    const list = document.getElementById('jobsList');
-    const countPill = document.getElementById('jobCountPill');
-    if (!list) return;
+  function jobTitle(job) {
+    const kind = String(job.kind || '');
+    if (kind === 'wiki_search_rebuild') return job.payload?.forceFullRebuild ? '전체 재색인' : '검색 인덱스 부분 복구';
+    return ({
+      wiki_search_drain: '검색 대기열 처리',
+      wiki_search_optimize: '검색 인덱스 최적화',
+      wiki_import: '문서 가져오기',
+      wiki_kb_import: '지식 자료 가져오기'
+    })[kind] || kind || '백그라운드 작업';
+  }
 
-    const rows = filteredJobs();
-    if (countPill) {
-      countPill.textContent = state.jobFilter === 'all' ? `${rows.length}건` : `${rows.length}건 표시`;
-    }
+  function jobStatusLabel(job) {
+    if (job.cancel_requested && !isTerminalJobStatus(job.status)) return '취소 요청 중';
+    return ({ queued: '대기 중', running: '진행 중', completed: '완료', failed: '실패', canceled: '취소됨' })[job.status] || job.status || '대기 중';
+  }
 
-    if (!rows.length) {
-      list.innerHTML = state.jobFilter && state.jobFilter !== 'all' ? '<p class="empty-note">선택한 상태의 작업이 없습니다. 전체 필터에서 다른 작업을 확인하세요.</p>' : '<p class="empty-note">아직 실행한 작업이 없습니다. 위에서 검색 인덱스 유지보수를 시작하면 진행 상황이 표시됩니다.</p>';
+  function jobProgressBarHtml(progress, label) {
+    const total = Number(progress?.total);
+    if (!Number.isFinite(total) || total <= 0) return '';
+    const current = Math.max(0, Math.min(Number(progress.current) || 0, total));
+    return `<progress class="admin-job-progress" aria-label="${escAttr(label)}" value="${current}" max="${total}"></progress>`;
+  }
+
+  function jobRowHtml(job) {
+    const title = jobTitle(job);
+    const id = escAttr(job.job_id);
+    const mode = ({ balanced: '균형 모드', throughput: '처리량 모드' })[job.payload?.executionMode];
+    return `
+      <article class="admin-resource-row">
+        <div class="admin-row-copy">
+          <strong>${esc(title)}</strong>
+          <small>${esc([formatTime(job.created_at), mode].filter(Boolean).join(' · '))}</small>
+          ${isTerminalJobStatus(job.status) ? '' : jobProgressBarHtml(job.progress, `${title} 진행률`)}
+        </div>
+        <span class="pill ${escAttr(jobTone(job.status))}">${esc(jobStatusLabel(job))}</span>
+        <div class="admin-row-actions"><button type="button" class="secondary" id="adminJobOpen-${id}" data-admin-job-open="${id}" aria-haspopup="dialog" aria-label="${escAttr(title)} 상세">상세</button></div>
+      </article>
+    `;
+  }
+
+  function renderJobDialog(dialog) {
+    const jobId = dialog.dataset.jobId;
+    const job = state.jobs.find((row) => row.job_id === jobId);
+    const body = document.getElementById('adminJobDialogBody');
+    document.getElementById('adminJobDialogTitle').textContent = job ? jobTitle(job) : '작업 상세';
+    if (!job) {
+      replaceAdminHtml(body, '<p class="empty-note">이 작업은 최근 작업 목록에서 제외되었습니다.</p>');
       return;
     }
+    const id = escAttr(jobId);
+    const open = (detailsId) => body.dataset.jobId === jobId && document.getElementById(detailsId)?.open ? ' open' : '';
+    const progress = [job.phase, formatJobProgress(job.progress)].filter(Boolean).join(' · ');
+    const stats = summarizeJobStats(job.stats);
+    const source = job.meta?.current_source_uri || job.meta?.last_trace?.source_uri;
+    const payload = Object.entries(job.payload || {}).map(([key, value]) => `${key}=${value}`).join(' · ');
+    const needsDetails = !job.details_loaded && (job.has_result || Number(job.history_count || 0) > 0);
+    replaceAdminHtml(body, `
+      <p class="job-meta">${esc(job.kind)} · ${esc(jobId)} · ${esc(formatTime(job.created_at))}</p>
+      <span class="pill ${escAttr(jobTone(job.status))}">${esc(jobStatusLabel(job))}</span>
+      ${jobProgressBarHtml(job.progress, '작업 진행률')}
+      ${progress ? `<p class="job-meta">${esc(progress)}</p>` : ''}
+      ${stats ? `<p class="job-meta">${esc(stats)}</p>` : ''}
+      ${source ? `<p class="job-meta">현재 자료 · ${esc(source)}</p>` : ''}
+      ${payload ? `<p class="job-meta">${esc(payload)}</p>` : ''}
+      ${job.error ? `<p class="job-error">${esc(job.error)}</p>` : ''}
+      ${job.result != null ? `<details id="adminJobResult" class="details-block"${open('adminJobResult')}><summary id="adminJobResultSummary">결과</summary><pre>${esc(JSON.stringify(job.result, null, 2))}</pre></details>` : ''}
+      ${job.history?.length ? `<details id="adminJobHistory" class="details-block"${open('adminJobHistory')}><summary id="adminJobHistorySummary">상태 이력</summary><pre>${esc(JSON.stringify(job.history, null, 2))}</pre></details>` : ''}
+      <div class="admin-row-actions">
+        ${needsDetails ? `<button type="button" class="secondary" id="adminLoadJobDetails" data-job-details="${id}">상세 불러오기</button>` : ''}
+        ${isTerminalJobStatus(job.status) ? '' : `<button type="button" class="secondary danger" id="adminCancelCurrentJob" data-job-cancel="${id}" ${job.cancel_requested ? 'disabled' : ''}>작업 취소</button>`}
+      </div>
+    `);
+    body.dataset.jobId = jobId;
+  }
 
-    list.innerHTML = rows
-      .map((job) => {
-        const status = String(job.status || 'queued');
-        const tone = jobTone(status);
-        const phase = String(job.phase || '').trim();
-        const progressText = formatJobProgress(job.progress);
-        const statsText = summarizeJobStats(job.stats);
-        const lastTrace = job.meta?.last_trace && typeof job.meta.last_trace === 'object' ? job.meta.last_trace : null;
-        const currentSource = String(job.meta?.current_source_uri || lastTrace?.source_uri || '').trim();
-        const summary = Object.entries(job.payload || {})
-          .map(([key, value]) => `${key}=${value}`)
-          .join(' · ');
-        const canCancel = !isTerminalJobStatus(status);
-        return `
-          <article class="job-card ${tone}">
-            <div class="job-head">
-              <div>
-                <strong>${esc(job.kind || 'job')}</strong>
-                <div class="job-sub">${esc(job.job_id || '-')}</div>
-              </div>
-              <span class="pill ${tone}">${esc(status)}</span>
-            </div>
-            <div class="job-meta">${esc(formatTime(job.created_at))} · ${esc(summary || 'payload 없음')}</div>
-            ${
-              phase || progressText
-                ? `<div class="job-meta">${esc([phase ? `phase=${phase}` : '', progressText].filter(Boolean).join(' · '))}</div>`
-                : ''
-            }
-            ${statsText ? `<div class="job-meta">${esc(statsText)}</div>` : ''}
-            ${currentSource ? `<div class="job-meta">${esc(`current=${currentSource}`)}</div>` : ''}
-            ${job.error ? `<div class="job-error">${esc(job.error)}</div>` : ''}
-            ${job.result ? `<details class="details-block"><summary>결과</summary><pre>${esc(JSON.stringify(job.result, null, 2))}</pre></details>` : ''}
-            ${Array.isArray(job.history) && job.history.length > 0 ? `<details class="details-block"><summary>상태 이력</summary><pre>${esc(JSON.stringify(job.history, null, 2))}</pre></details>` : ''}
-            ${!job.details_loaded && (job.has_result || Number(job.history_count || 0) > 0) ? `<div class="toolbar"><button type="button" class="secondary" data-job-details="${esc(job.job_id)}">상세 불러오기</button></div>` : ''}
-            ${canCancel ? `<div class="toolbar"><button type="button" class="danger" data-job-cancel="${esc(job.job_id)}">이 작업 취소</button></div>` : ''}
-          </article>
-        `;
-      })
-      .join('');
+  function openJobDialog(event) {
+    const trigger = event.target.closest('[data-admin-job-open]');
+    if (!trigger) return;
+    const dialog = document.getElementById('adminJobDialog');
+    dialog.dataset.jobId = trigger.dataset.adminJobOpen;
+    renderJobDialog(dialog);
+    const notice = document.getElementById('adminJobDialogNotice');
+    notice.hidden = true;
+    dialog.onclick = (event) => {
+      if (event.target.closest('[data-job-details], [data-job-cancel]')) notice.hidden = true;
+    };
+    dialog.onclose = () => (document.getElementById(trigger.id) || document.getElementById('jobFilter'))?.focus({ preventScroll: true });
+    dialog.showModal();
+  }
+
+  function renderJobs() {
+    const list = document.getElementById('adminJobRows');
+    if (!list) return;
+    const rows = filteredJobs();
+    const countPill = document.getElementById('jobCountPill');
+    const countText = `${formatNumber(rows.length)}건 표시`;
+    if (countPill && countPill.textContent !== countText) countPill.textContent = countText;
+    const empty = state.jobFilter && state.jobFilter !== 'all' ? '선택한 상태의 작업이 없습니다.' : '아직 실행한 백그라운드 작업이 없습니다.';
+    replaceAdminHtml(list, rows.map(jobRowHtml).join('') || `<p class="empty-note">${empty}</p>`);
+    list.onclick = openJobDialog;
+    const dialog = document.getElementById('adminJobDialog');
+    if (dialog?.open) renderJobDialog(dialog);
   }
 
   function setJobControls({ activeJob }) {
     const cancelEl = document.getElementById('cancelJobId');
-    if (cancelEl && activeJob?.job_id) cancelEl.value = activeJob.job_id;
+    if (cancelEl && activeJob?.job_id && document.activeElement !== cancelEl
+        && (!cancelEl.value || cancelEl.value === suggestedCancelJobId)) {
+      suggestedCancelJobId = activeJob.job_id;
+      cancelEl.value = suggestedCancelJobId;
+    }
     setValue('jobFilter', state.jobFilter);
   }
 
@@ -456,6 +514,11 @@ function createAdminJobsView({
   function renderCancelError(err) {
     setInfo('jobsRaw', '오류: ' + err.message);
     setNotice('adminNotice', `작업 요청 실패: ${err.message}`, 'danger');
+    if (document.getElementById('adminJobDialog')?.open) {
+      const notice = document.getElementById('adminJobDialogNotice');
+      notice.textContent = `작업 요청 실패: ${err.message}`;
+      notice.hidden = false;
+    }
   }
 
   return {

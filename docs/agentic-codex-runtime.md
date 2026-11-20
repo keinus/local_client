@@ -1,6 +1,10 @@
 # Codex AI 백엔드
 
-앱은 일반 Chat·RAG 답변, Wiki v5 초안 작성, Agentic에 번들 Codex App Server 0.167.1을 사용한다. Codex는 앱과 같은 컴퓨터에서 실행되며 stdio JSONL로 통신한다.
+앱은 일반 Chat·RAG 답변, Wiki v5 초안 작성, Agentic에 번들 Codex App Server를 사용한다. Codex는 앱과 같은 컴퓨터에서 실행되며 stdio JSONL로 통신한다.
+
+Windows x64는 Codex OSS 커밋 `e8f4f5e`를 사용한다. 이 빌드에는 SQLite WAL, Windows 설정 저장, 세션 재개 시 모델 공급자 복원 수정이 포함된다. 다른 지원 대상의 번들 버전은 `@openai/codex` 0.167.1이다. [Codex OSS 소스](https://github.com/keinus/codex-oss/commit/e8f4f5e42b354ef7d2e24ed98dc3413ff5a59820)
+
+Windows x64의 실행 파일과 보조 바이너리는 `resources/codex-oss/x64`에 별도로 패키징하며 빌드에서 SHA-256을 확인한다. 새 엔진을 적용하려면 Windows 전체 ZIP을 사용한다. 이전 전체 배포본에 `app.asar`만 교체하면 설치되어 있는 엔진으로 실행한다. [빌드 출처 및 체크섬](../resources/codex-oss/x64/provenance.json)
 
 ## 실행과 모델 연결
 
@@ -67,7 +71,7 @@ Codex의 SSH 도구가 기존 SSH 연결에서 파일 읽기·검색·쓰기를 
 
 실제 번들 Codex와 통제된 Responses 서버로 실행·연결·모델 문맥을 검사하는 명령은 [검증 안내](testing.md#codex-실행-검사)에 있다. `npm run smoke:agentic-kb-registration`은 로컬 Markdown·ZIP 등록, 기존 경로 보존과 승인 흐름을 검사한다. `npm run smoke:agentic-codex-package`는 Windows 패키지에 포함된 실행 파일의 버전과 stdio 초기화를 검사한다.
 
-통제된 서버 테스트는 실제 OSS 모델의 도구 선택 품질이나 특정 서버 호환성을 증명하지 않는다. 실제 모델과 실제 SSH 호스트는 별도 확인이 필요하다. Codex 바이너리는 `app.asar.unpacked`에 포함되므로 이 전환을 처음 배포할 때는 전체 설치본/Windows zip이 필요하다. 기존 설치에 `app.asar`만 덮어쓰면 새 실행 파일이 누락될 수 있다.
+통제된 서버 테스트는 실제 OSS 모델의 도구 선택 품질이나 특정 서버 호환성을 증명하지 않는다. 실제 모델과 실제 SSH 호스트는 별도 확인이 필요하다.
 
 공식 프로토콜은 [Codex App Server](https://learn.chatgpt.com/docs/app-server), 권한 설정은 [Permissions](https://learn.chatgpt.com/docs/permissions)를 참고한다.
 

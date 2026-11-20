@@ -285,17 +285,16 @@ async function defaultBranchBase(repoRoot) {
   return 'HEAD';
 }
 
-async function unbornHeadEmptyTree(repoRoot) {
-  const options = { timeoutMs: 10000, maxChars: 20000 };
-  const head: any = await runGit(repoRoot, ['rev-parse', '--verify', 'HEAD'], options);
+async function unbornHeadEmptyTree(readGit) {
+  const head = await readGit(['rev-parse', '--verify', 'HEAD']);
   if (head.ok) return '';
-  const symbolic: any = await runGit(repoRoot, ['symbolic-ref', '--quiet', 'HEAD'], options);
+  const symbolic = await readGit(['symbolic-ref', '--quiet', 'HEAD']);
   if (!symbolic.ok) return '';
-  const ref: any = await runGit(repoRoot, ['show-ref', '--verify', '--quiet', oneLine(symbolic.stdout)], options);
+  const ref = await readGit(['show-ref', '--verify', '--quiet', oneLine(symbolic.stdout)]);
   if (ref.exitCode !== 1) return '';
   // Without -w this computes the repository's SHA-1/SHA-256 empty tree ID
   // without writing objects or changing the index.
-  const empty: any = await runGit(repoRoot, ['hash-object', '-t', 'tree', '--stdin'], options);
+  const empty = await readGit(['hash-object', '-t', 'tree', '--stdin']);
   return empty.ok ? oneLine(empty.stdout) : '';
 }
 
@@ -308,7 +307,8 @@ async function getGitDiff(workspaceRoot, input: any = {}) {
   let args;
   let baseRef = String(input.baseRef || input.base || '').trim();
   let note = '';
-  const emptyTree = ['branch', 'head', 'last_run', 'all'].includes(scope) ? await unbornHeadEmptyTree(repoRoot) : '';
+  const emptyTree = ['branch', 'head', 'last_run', 'all'].includes(scope)
+    ? await unbornHeadEmptyTree(args => runGit(repoRoot, args, { timeoutMs: 10000, maxChars: 20000 })) : '';
   if (scope === 'staged') {
     args = ['diff', '--cached', '--no-color', '--'];
   } else if (scope === 'branch') {
@@ -554,6 +554,7 @@ async function initGitRepository(workspaceRoot, input: any = {}) {
 
 module.exports = {
   runGit,
+  unbornHeadEmptyTree,
   getGitStatus,
   getGitDiff,
   getGitLog,

@@ -1,3 +1,4 @@
 resources/models/transformers/**/*.onnx filter=lfs diff=lfs merge=lfs -text
 resources/models/transformers/**/*.onnx_data filter=lfs diff=lfs merge=lfs -text
+resources/codex-oss/**/*.exe filter=lfs diff=lfs merge=lfs -text
 resources/skills/bundled/** text=auto eol=lf

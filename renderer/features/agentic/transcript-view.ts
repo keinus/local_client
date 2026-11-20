@@ -12,7 +12,6 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     scrollMaxTop,
     scrollScrollableToBottom,
     shouldKeepScrollAtBottom,
-    appendAgenticReasoningChunk,
     normalizeAgenticAssistantDisplayText,
     conversationFindState,
     syncConversationFindHighlights,
@@ -71,6 +70,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
 
   let agenticLazyCodeByKey = new Map();
   const renderedMarkdownContent = new WeakMap();
+  const liveAssistantTextStates = new WeakMap();
   const renderedArtifacts = new WeakMap();
   const renderedStepMarkup = new WeakMap();
   const stepRenderCache = new Map();
@@ -432,10 +432,13 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     const liveSegment = options.liveOutput === true || options.liveThinking === true ||
       (isActive && ['running', 'streaming'].includes(String(segment?.status || '').trim()));
     const title = agenticSegmentTitle(segment);
-    const attrs = `data-agentic-segment-id="${escAttr(segment.id)}" data-agentic-segment-kind="${escAttr(segment.kind)}"${liveSegment ? ' data-agentic-segment-live="true"' : ''}`;
+    const markdownReady = kind === 'assistant_text' && (!isActive || segment.status === 'completed');
+    const attrs = `data-agentic-segment-id="${escAttr(segment.id)}" data-agentic-segment-kind="${escAttr(segment.kind)}"${liveSegment ? ' data-agentic-segment-live="true"' : ''}${markdownReady ? ' data-agentic-markdown-ready="true"' : ''}`;
     if (kind === 'image_artifact') {
       return `<div class="agentic-transcript-segment agentic-artifact-host markdown-viewer" ${attrs} data-agentic-artifacts-run-id="${escAttr(runId)}" data-agentic-artifact-workspace-id="${escAttr(agenticRunWorkspaceId(run) || state.agenticWorkspaceId || '')}"></div>`;
     }
+    // HTML parsing normalizes literal CRLF. Keep the original text for Markdown, copy and reuse comparisons.
+    const textHtml = esc(segment.text || '').replace(/\r/g, '&#13;');
     if (kind === 'reasoning') {
       const streaming = options.liveThinking === true;
       return `
@@ -450,7 +453,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
               <div class="message-think-toolbar">
                 <span class="message-think-note">이 응답의 추론 내용</span>
               </div>
-              <div class="message-think-markdown markdown-viewer" data-agentic-live-thinking="${streaming ? 'true' : 'false'}" data-agentic-segment-markdown="reasoning" data-agentic-live-thinking-run-id="${escAttr(runId)}" data-agentic-segment-run-id="${escAttr(runId)}" data-agentic-segment-id="${escAttr(segment.id)}" data-agentic-reasoning-key="${escAttr(segment.streamKey || '')}">${esc(segment.text || '')}</div>
+              <div class="message-think-markdown markdown-viewer" data-agentic-live-thinking="${streaming ? 'true' : 'false'}" data-agentic-segment-markdown="reasoning" data-agentic-live-thinking-run-id="${escAttr(runId)}" data-agentic-segment-run-id="${escAttr(runId)}" data-agentic-segment-id="${escAttr(segment.id)}" data-agentic-reasoning-key="${escAttr(segment.streamKey || '')}">${textHtml}</div>
             </div>
           </details>
         </article>
@@ -470,17 +473,17 @@ function createAgenticTranscriptView(dependencies: any = {}) {
             <span class="agentic-segment-title">${esc(title)}</span>
             <span class="pill ${pillTone}">${esc(compressionPhase || segment.status || kind)}</span>
           </div>
-          <div class="agentic-segment-text">${esc(segment.text || '')}</div>
+          <div class="agentic-segment-text">${textHtml}</div>
         </article>
       `;
     }
-    return `<article class="agentic-transcript-segment agentic-segment-text" ${attrs}><span class="agentic-narrative-label">Agent</span><div class="agentic-live-output markdown-viewer" data-agentic-segment-markdown="assistant" data-agentic-segment-run-id="${escAttr(runId)}" data-agentic-segment-id="${escAttr(segment.id)}" data-agentic-message-key="${escAttr(segment.streamKey || '')}" ${options.liveOutput ? 'data-agentic-live-output="true"' : ''}>${esc(normalizeAgenticAssistantDisplayText(segment.text || '', { preserveTrailingInlineSpace: options.liveOutput === true }))}</div></article>`;
+    return `<article class="agentic-transcript-segment agentic-segment-text" ${attrs}><span class="agentic-narrative-label">Agent</span><div class="agentic-live-output markdown-viewer" data-agentic-segment-markdown="assistant" data-agentic-segment-run-id="${escAttr(runId)}" data-agentic-segment-id="${escAttr(segment.id)}" data-agentic-message-key="${escAttr(segment.streamKey || '')}" ${options.liveOutput ? 'data-agentic-live-output="true"' : ''}>${textHtml}</div></article>`;
   }
 
   function renderAgenticTranscriptSegmentsFromRows(segments, run, isActive) {
     const lastSegment = segments.at(-1);
     const liveReasoning = segments.find((segment) => segment.kind === 'reasoning' && segment.streaming);
-    const liveOutput = !liveReasoning && String(lastSegment?.kind || '') === 'assistant_text' ? lastSegment : null;
+    const liveOutput = !liveReasoning && lastSegment?.kind === 'assistant_text' && lastSegment.status !== 'completed' ? lastSegment : null;
     const errorGroups = agenticErrorGroups(segments);
     const renderedErrorGroups = new Set();
     const contextRecoveryRowsByStep = new Map();
@@ -608,17 +611,20 @@ function createAgenticTranscriptView(dependencies: any = {}) {
 
   function renderAgenticThinkingMarkdownHost(host, thinking) {
     if (!host) return false;
-    const rawContent = String(thinking || '');
+    const content = String(thinking || '');
     const segmentKind = String(host.dataset.agenticSegmentMarkdown || (host.dataset.agenticLiveThinking ? 'thinking' : 'segment')).trim() || 'segment';
-    const content = segmentKind === 'assistant'
-      ? normalizeAgenticAssistantDisplayText(rawContent)
-      : rawContent;
     renderedMarkdownContent.set(host, content);
     const details = host.closest('.message-think-details');
     if (details && !details.open) {
       // Keep searchable text, but parse hidden reasoning only when it is opened.
       host.textContent = content;
       return false;
+    }
+    // Keep the plain preview compact until React commits the formatted answer.
+    // The viewer receives the original source, including indentation and line endings.
+    if (segmentKind === 'assistant' && !host.firstElementChild) {
+      const preview = normalizeAgenticAssistantDisplayText(content);
+      if (host.textContent !== preview) host.textContent = preview;
     }
     if (markdownViewer()?.renderMarkdown) {
       const runId = String(host.dataset.agenticSegmentRunId || host.dataset.agenticLiveThinkingRunId || 'live').trim() || 'live';
@@ -632,7 +638,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
       });
       return true;
     }
-    host.textContent = content;
+    if (segmentKind !== 'assistant') host.textContent = content;
     return false;
   }
 
@@ -662,9 +668,6 @@ function createAgenticTranscriptView(dependencies: any = {}) {
       const { run, segment } = resolveSegment(runId, segmentId);
       const fallback = host.dataset.agenticLiveThinking != null ? agenticRunThinkingText(run) : String(host.textContent || '');
       const content = segment ? String(segment.text || '') : fallback;
-      const displayContent = String(host.dataset.agenticSegmentMarkdown || '') === 'assistant'
-        ? normalizeAgenticAssistantDisplayText(content, { preserveTrailingInlineSpace: host.dataset.agenticLiveOutput === 'true' })
-        : content;
       const livePlain = isAgenticRunLive(run) && (
         host.dataset.agenticLiveOutput === 'true' ||
         host.dataset.agenticLiveThinking === 'true'
@@ -674,10 +677,11 @@ function createAgenticTranscriptView(dependencies: any = {}) {
           markdownViewer().unmountMarkdown(host);
         }
         host.dataset.agenticLivePlain = 'true';
+        const displayContent = host.dataset.agenticLiveOutput === 'true' ? resetAgenticLiveAssistantText(host, content) : content;
         if (String(host.textContent || '') !== displayContent) host.textContent = displayContent;
         return;
       }
-      renderAgenticThinkingMarkdownHost(host, displayContent);
+      renderAgenticThinkingMarkdownHost(host, content);
     });
     if (typeof markdownViewer()?.renderArtifacts === 'function') {
       includingRoot(root, '[data-agentic-artifacts-run-id]').forEach((host) => {
@@ -802,10 +806,8 @@ function createAgenticTranscriptView(dependencies: any = {}) {
       const currentHost = currentSegment.querySelector(hostSelector);
       const nextHost = nextSegment.querySelector(hostSelector);
       if (!currentHost || !nextHost) return;
+      const nextContent = String(nextHost.textContent || '');
       if (currentHost.dataset.agenticLivePlain !== 'true') {
-        const nextContent = segmentKind === 'assistant_text'
-          ? normalizeAgenticAssistantDisplayText(String(nextHost.textContent || ''))
-          : String(nextHost.textContent || '');
         if (nextHost.dataset.agenticLiveThinking === 'true' || nextHost.dataset.agenticLiveOutput === 'true' ||
           renderedMarkdownContent.get(currentHost) !== nextContent) return;
         currentSegment.dataset.agenticPreservedRender = 'true';
@@ -813,8 +815,9 @@ function createAgenticTranscriptView(dependencies: any = {}) {
         preservedSegments.push(currentSegment);
         return;
       }
-      if (!preservePlain) return;
-      if (String(currentHost.textContent || '') !== String(nextHost.textContent || '')) return;
+      if (!preservePlain || nextSegment.dataset.agenticMarkdownReady === 'true') return;
+      const displayContent = segmentKind === 'assistant_text' ? resetAgenticLiveAssistantText(currentHost, nextContent) : nextContent;
+      if (String(currentHost.textContent || '') !== displayContent) return;
       if (segmentKind === 'reasoning' && nextHost.dataset.agenticLiveThinking !== 'true') return;
 
       if (segmentKind === 'reasoning') {
@@ -853,7 +856,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     if (!runId || !isActive) return null;
     const segments = agenticRunTranscriptSegments(run, { active: true });
     const segment = kind === 'reasoning' ? segments.find((row) => row.kind === 'reasoning') : segments.at(-1);
-    if (agenticSegmentKind(segment) !== kind) return null;
+    if (agenticSegmentKind(segment) !== kind || (kind === 'assistant_text' && segment.status === 'completed')) return null;
     const transcriptHost = [...box.querySelectorAll('[data-agentic-transcript-run-id]')]
       .find((node) => String(node.getAttribute('data-agentic-transcript-run-id') || '') === runId) || null;
     if (!transcriptHost) return null;
@@ -1433,6 +1436,10 @@ function createAgenticTranscriptView(dependencies: any = {}) {
           else syncAgenticOutputScrollAfterRender(scrollEl, true);
         }
       });
+      scrollEl.addEventListener('markdown:fragment-navigate', () => {
+        markAgenticUserScrollIntent();
+        syncAgenticOutputScrollAfterRender(scrollEl, false);
+      });
       scrollEl.addEventListener('scroll', () => rememberAgenticOutputScroll(scrollEl), { passive: true });
     }
     const jumpButton = document.getElementById('agenticJumpToLatestBtn');
@@ -1473,33 +1480,18 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     return textNode;
   }
 
-  function agenticTrailingNewlineCount(value) {
-    const match = String(value || '').match(/[ \t]*(?:\n[ \t]*)+$/);
-    return match ? (match[0].match(/\n/g) || []).length : 0;
+  function resetAgenticLiveAssistantText(host, source) {
+    const streamState = {};
+    liveAssistantTextStates.set(host, streamState);
+    return normalizeAgenticAssistantDisplayText(source, { streamState });
   }
 
   function appendAgenticLiveAssistantText(host, value) {
     const textNode = agenticLiveTextNode(host);
     if (!textNode) return false;
-    let chunk = String(value || '').replace(/\r\n?/g, '\n');
-    if (!textNode.data) {
-      if (!chunk.trim()) return true;
-      chunk = chunk.replace(/^(?:[ \t]*\n)+/, '');
-    }
-    const trailingMatch = chunk.match(/[ \t]*(?:\n[ \t]*)+$/);
-    if (trailingMatch) {
-      const trailing = trailingMatch[0];
-      const prefix = chunk.slice(0, chunk.length - trailing.length).replace(/[ \t]+$/, '');
-      const previousTrailing = prefix
-        ? 0
-        : Number(host.dataset.agenticLiveTrailingNewlines || agenticTrailingNewlineCount(textNode.data.slice(-128)) || 0);
-      const incomingTrailing = (trailing.match(/\n/g) || []).length;
-      const keptTrailing = Math.min(incomingTrailing, Math.max(0, 2 - previousTrailing));
-      chunk = `${prefix}${'\n'.repeat(keptTrailing)}`;
-      host.dataset.agenticLiveTrailingNewlines = String(Math.min(2, previousTrailing + keptTrailing));
-    } else {
-      host.dataset.agenticLiveTrailingNewlines = '0';
-    }
+    if (!liveAssistantTextStates.has(host)) resetAgenticLiveAssistantText(host, textNode.data);
+    const streamState = liveAssistantTextStates.get(host);
+    const chunk = normalizeAgenticAssistantDisplayText(value, { streamState });
     if (chunk) textNode.appendData(chunk);
     return true;
   }
@@ -1509,9 +1501,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     if (!textNode) return false;
     const chunk = String(value || '');
     if (!chunk) return true;
-    const tail = textNode.data.slice(-1);
-    const combined = appendAgenticReasoningChunk(tail, chunk);
-    textNode.appendData(combined.slice(tail.length));
+    textNode.appendData(chunk);
     return true;
   }
 

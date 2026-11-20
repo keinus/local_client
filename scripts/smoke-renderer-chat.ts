@@ -833,7 +833,7 @@ function checkEvents() {
   assert(target('toggleWorkspaceChatControlsBtn').attributes['aria-describedby'] === 'workspaceModelNotice', 'Context model warning must be described by its notice');
   assert(target('openChatAdminSettingsBtn').hidden === false, 'Admin recovery action must appear for model errors');
   target('openChatAdminSettingsBtn').dispatch('click');
-  assert(state.adminSection === 'ai-connection', 'Chat recovery action must select Admin connection settings');
+  assert(state.adminSection === 'settings', 'Chat recovery action must select Admin connection settings');
   assert(navigatedView === 'admin', 'Chat recovery action must navigate to Admin');
 }
 

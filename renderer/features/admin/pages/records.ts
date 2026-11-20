@@ -6,8 +6,13 @@ const {
   formatTime,
   parseStructuredText
 } = require('../../../shared/format');
+const { replaceAdminHtml } = require('../interaction');
+const { settingRow, numberSetting, sectionLink } = require('../settings-markup');
 
 function createAdminRecordsPage({ state, threadDisplayTitle }) {
+  const historyPageSize = 24;
+  let visibleThreadCount = historyPageSize;
+
   function recordsMiniStatHtml(title, value, note = '', tone = '') {
     return `
       <article class="admin-mini-stat ${tone}">
@@ -223,35 +228,78 @@ function createAdminRecordsPage({ state, threadDisplayTitle }) {
       state.threadId
     );
     state.historyReviewThreadId = selectedThreadId;
-    const selectedThread = threadRows.find((row) => row.threadId === selectedThreadId) || null;
-    const selectedMessages = selectedThread ? selectedThread.messages || [] : [];
-    const turns = buildRecordsReviewTurns(selectedMessages);
-    host.innerHTML = `
-      <div class="model-meta-grid admin-history-summary">
-        ${recordsMiniStatHtml('대화', formatNumber(threadRows.length), selectedThread ? threadDisplayTitle(selectedThread) : '선택 없음', '')}
-        ${recordsMiniStatHtml('불러온 메시지', formatNumber(rows.length), '최근 대화와 선택한 대화', '')}
-        ${recordsMiniStatHtml('선택한 문답', formatNumber(turns.length), `${formatNumber(selectedMessages.length)}개 메시지`, '')}
-        ${recordsMiniStatHtml('저장소', meta?.mode || '-', meta?.path || 'path 없음', '')}
-      </div>
-      <div class="admin-history-layout">
-        <section class="admin-history-column">
-          <div class="admin-subhead"><span>대화</span><span class="pill subtle">${esc(formatNumber(threadRows.length))}</span></div>
-          <div class="history-thread-list">
-            ${threadRows.slice(0, 24).map((row) => `
-              <button type="button" class="history-thread-card ${row.threadId === selectedThreadId ? 'active' : ''}" data-history-thread-id="${escAttr(row.threadId)}">
-                <strong>${esc(threadDisplayTitle(row))}</strong>
-                <span>${esc(recordsContentPreview([...(row.messages || [])].reverse().find((message) => ['user', 'assistant'].includes(String(message?.role || ''))) || {}, 140))}</span>
-                <span>${esc(row.threadId)} · ${esc(formatNumber(row.messages?.length || 0))} messages · ${esc(formatTime(row.updatedAt))}</span>
-              </button>
-            `).join('') || '<p class="empty-note">저장된 대화가 없습니다. 채팅에서 대화를 시작하면 이곳에 표시됩니다.</p>'}
+    const filter = document.getElementById('adminHistoryFilter');
+    const dialog = document.getElementById('adminHistoryDialog');
+
+    function renderRows(focusIndex = -1) {
+      const query = filter.value.trim().toLowerCase();
+      const matches = query ? threadRows.filter((row) => {
+        const preview = recordsContentPreview(row.messages?.at(-1));
+        return [threadDisplayTitle(row), row.threadId, preview].some((text) => String(text).toLowerCase().includes(query));
+      }) : threadRows;
+      const html = matches.slice(0, visibleThreadCount).map((row) => {
+        const title = threadDisplayTitle(row);
+        const count = row.messages?.length;
+        const id = escAttr(row.threadId);
+        return `
+          <article class="admin-resource-row">
+            <div class="admin-row-copy"><strong>${esc(title)}</strong><small>${esc(formatTime(row.updatedAt))}${count ? ` · 불러온 메시지 ${formatNumber(count)}개` : ` · ${esc(row.threadId)}`}</small></div>
+            <div class="admin-row-actions"><button type="button" class="secondary" id="adminHistoryOpen-${id}" data-history-thread-id="${id}" aria-haspopup="dialog" aria-label="${escAttr(title)} 대화 보기">대화 보기</button></div>
+          </article>
+        `;
+      }).join('');
+      const more = matches.length > visibleThreadCount ? `<button type="button" id="adminHistoryMore" class="secondary">대화 더 보기 · ${formatNumber(matches.length - visibleThreadCount)}개 남음</button>` : '';
+      const empty = query ? '일치하는 대화가 없습니다.' : '저장된 대화가 없습니다.';
+      replaceAdminHtml(host, html ? html + more : `<p class="empty-note">${empty}</p>`);
+      if (matches[focusIndex]) document.getElementById(`adminHistoryOpen-${matches[focusIndex].threadId}`)?.focus();
+    }
+
+    function renderDialog(thread) {
+      const title = document.getElementById('adminHistoryDialogTitle');
+      const body = document.getElementById('adminHistoryDialogBody');
+      title.textContent = thread ? threadDisplayTitle(thread) : '저장된 대화';
+      if (!thread) {
+        replaceAdminHtml(body, '<p class="empty-note">이 대화가 저장된 목록에 없습니다.</p>');
+        return;
+      }
+      const turns = buildRecordsReviewTurns(thread.messages);
+      const empty = thread.threadId === selectedThreadId ? '검토할 메시지가 없습니다.' : '대화 기록을 불러오고 있습니다.';
+      const storageOpen = body.dataset.threadId === thread.threadId && document.getElementById('adminHistoryStorage')?.open;
+      replaceAdminHtml(body, `
+        <p class="job-meta">${esc(thread.threadId)} · ${esc(formatTime(thread.updatedAt))} · 불러온 문답 ${formatNumber(turns.length)}개</p>
+        <div class="history-message-list history-turn-list">${turns.map(recordsTurnReviewHtml).join('') || `<p class="empty-note">${empty}</p>`}</div>
+        <details id="adminHistoryStorage" class="admin-advanced-disclosure" ${storageOpen ? 'open' : ''}>
+          <summary id="adminHistoryStorageSummary">저장소 정보</summary>
+          <div class="model-meta-grid admin-history-summary">
+            ${recordsMiniStatHtml('대화', formatNumber(threadRows.length), '저장된 대화')}
+            ${recordsMiniStatHtml('불러온 메시지', formatNumber(rows.length), '최근 대화와 선택한 대화')}
+            ${recordsMiniStatHtml('선택한 문답', formatNumber(turns.length), `${formatNumber(thread.messages?.length || 0)}개 메시지`)}
+            ${recordsMiniStatHtml('저장소', meta?.mode || '-', meta?.path || '')}
           </div>
-        </section>
-        <section class="admin-history-column wide">
-          <div class="admin-subhead"><span>${esc(selectedThread ? threadDisplayTitle(selectedThread) : 'Conversation')}</span><span class="pill subtle">${esc(formatNumber(turns.length))} turns</span></div>
-          <div class="history-message-list history-turn-list">${turns.map(recordsTurnReviewHtml).join('') || '<p class="empty-note">검토할 사용자 질문과 LLM 응답이 없습니다.</p>'}</div>
-        </section>
-      </div>
-    `;
+        </details>
+      `);
+      body.dataset.threadId = thread.threadId;
+    }
+
+    filter.hidden = threadRows.length < 2 && !filter.value;
+    filter.oninput = () => { visibleThreadCount = historyPageSize; renderRows(); };
+    renderRows();
+    host.onclick = (event) => {
+      if (event.target.closest('#adminHistoryMore')) {
+        const nextIndex = visibleThreadCount;
+        visibleThreadCount += historyPageSize;
+        renderRows(nextIndex);
+        return;
+      }
+      const trigger = event.target.closest('[data-history-thread-id]');
+      if (!trigger) return;
+      dialog.dataset.threadId = trigger.dataset.historyThreadId;
+      document.getElementById('adminHistoryDialogNotice').hidden = true;
+      renderDialog(threadRows.find((row) => row.threadId === dialog.dataset.threadId));
+      dialog.onclose = () => (document.getElementById(trigger.id) || document.getElementById('refreshHistory'))?.focus({ preventScroll: true });
+      dialog.showModal();
+    };
+    if (dialog.open) renderDialog(threadRows.find((row) => row.threadId === dialog.dataset.threadId));
   }
 
   function selectRecordsHistoryReviewThread({
@@ -264,21 +312,20 @@ function createAdminRecordsPage({ state, threadDisplayTitle }) {
 
   function recordsLoggingHtml() {
     return `
-      <section class="admin-settings-section" aria-labelledby="admin-logging-heading">
-        <div class="admin-section-heading"><div><p class="eyebrow">LOGGING</p><h2 id="admin-logging-heading">로그 정책</h2></div></div>
-        <div class="admin-settings-list">
-          <label class="admin-setting-row" data-admin-setting-id="adminLogLevel">
-            <span class="admin-setting-label"><strong>로그 상세 수준</strong><small id="adminLogLevelHint">DEBUG는 문제 분석용이며 로그가 더 빠르게 늘어납니다.</small></span>
-            <span class="admin-setting-control"><select id="adminLogLevel" aria-describedby="adminLogLevelHint"><option value="OFF">OFF · 기록 안 함</option><option value="ERROR">ERROR · 오류만</option><option value="INFO">INFO · 일반 운영</option><option value="DEBUG">DEBUG · 상세 진단</option></select></span>
-          </label>
-          <label class="admin-setting-row" data-admin-setting-id="adminLogRotateMaxBytes">
-            <span class="admin-setting-label"><strong>로그 파일 최대 크기</strong><small id="adminLogRotateMaxBytesHint"></small></span>
-            <span class="admin-setting-control admin-unit-input"><input id="adminLogRotateMaxBytes" type="number" min="1" step="1" value="20" aria-describedby="adminLogRotateMaxBytesHint" /><span class="admin-unit-pill">MB</span></span>
-          </label>
-          <label class="admin-setting-row" data-admin-setting-id="adminLogRotateMaxFiles">
-            <span class="admin-setting-label"><strong>로그 보관 개수</strong><small id="adminLogRotateMaxFilesHint">로그 회전 후 보관할 파일 수입니다.</small></span>
-            <span class="admin-setting-control"><input id="adminLogRotateMaxFiles" type="number" min="1" value="5" aria-describedby="adminLogRotateMaxFilesHint" /></span>
-          </label>
+      <section class="admin-sheet" aria-labelledby="admin-logging-heading">
+        <header class="admin-section-heading"><h2 id="admin-logging-heading">기록 수준과 보관 용량</h2></header>
+        <div class="admin-sheet-body">
+          ${settingRow('adminLogLevel', '로그 상세 수준', `
+            <select id="adminLogLevel" aria-describedby="adminLogLevelHint">
+              <option value="OFF">기록 안 함 · OFF</option>
+              <option value="ERROR">오류만 · ERROR</option>
+              <option value="INFO">일반 운영 · INFO</option>
+              <option value="DEBUG">상세 진단 · DEBUG</option>
+            </select>`, '상세 진단을 선택하면 로그 파일이 빠르게 커질 수 있습니다.')}
+          ${numberSetting('adminLogRotateMaxBytes', '파일 하나의 최대 크기',
+            '이 크기를 넘으면 새 로그 파일에 기록합니다.', { min: 1, value: 20, unit: 'MB' })}
+          ${numberSetting('adminLogRotateMaxFiles', '보관할 로그 파일 수',
+            '로그를 교체한 뒤 보관할 파일 개수입니다.', { min: 1, value: 5, unit: '개' })}
         </div>
       </section>
     `;
@@ -286,19 +333,30 @@ function createAdminRecordsPage({ state, threadDisplayTitle }) {
 
   function recordsPageHtml() {
     return `
-      <section class="admin-page-panel" data-admin-page-panel="records" aria-labelledby="admin-records-page-title">
-        <div class="admin-page-layout">
-          <div class="admin-page-main">
-            <header class="admin-page-heading"><p class="eyebrow">OPERATIONS</p><h1 id="admin-records-page-title">기록·로그</h1><p>저장된 대화 기록을 검토하고 진단 로그 정책을 관리합니다.</p></header>
-            <section class="admin-settings-section admin-history-panel">
-              <div class="admin-section-heading"><div><p class="eyebrow">HISTORY</p><h2>대화 기록 검토</h2></div><button type="button" id="refreshHistory" class="secondary">갱신</button></div>
-              <div id="historyReview" class="admin-history-review"><p class="empty-note">히스토리를 불러오는 중입니다.</p></div>
-              <pre id="historySummary" class="hidden"></pre>
-            </section>
-            ${recordsLoggingHtml()}
+      <div class="admin-page-panel" data-admin-page-panel="operations" hidden>
+        <section class="admin-sheet admin-sheet-end" aria-labelledby="admin-history-heading">
+          <header class="admin-section-heading">
+            <h2 id="admin-history-heading">저장된 대화</h2>
+            <div class="admin-list-tools">
+              ${sectionLink('operations/logs', '로그 설정')}
+              <input id="adminHistoryFilter" type="search" aria-label="저장된 대화 필터" placeholder="대화 찾기" hidden />
+              <button type="button" id="refreshHistory" class="secondary">새로고침</button>
+            </div>
+          </header>
+          <div class="admin-sheet-body">
+            <div id="historyReview"><p class="empty-note">대화 기록을 불러오는 중입니다.</p></div>
+            <pre id="historySummary" class="hidden"></pre>
           </div>
-        </div>
-      </section>
+          <dialog id="adminHistoryDialog" class="admin-resource-dialog" aria-labelledby="adminHistoryDialogTitle">
+            <header class="admin-dialog-heading"><h2 id="adminHistoryDialogTitle">저장된 대화</h2><form method="dialog"><button class="secondary" autofocus>닫기</button></form></header>
+            <p id="adminHistoryDialogNotice" class="notice danger" role="alert" hidden></p>
+            <div id="adminHistoryDialogBody" class="admin-dialog-body"></div>
+          </dialog>
+        </section>
+      </div>
+      <div class="admin-page-panel" data-admin-page-panel="operations/logs" hidden>
+        ${recordsLoggingHtml()}
+      </div>
     `;
   }
 

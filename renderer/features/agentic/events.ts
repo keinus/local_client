@@ -31,10 +31,11 @@ function trapAgenticDrawerFocus(event, drawer) {
   if (!focusable.length) return;
   const first = focusable[0];
   const last = focusable[focusable.length - 1];
-  if (event.shiftKey && document.activeElement === first) {
+  const fromModalSurface = drawer.closest('dialog[open]') && !focusable.includes(document.activeElement);
+  if (event.shiftKey && (document.activeElement === first || fromModalSurface)) {
     event.preventDefault();
     last.focus();
-  } else if (!event.shiftKey && document.activeElement === last) {
+  } else if (!event.shiftKey && (document.activeElement === last || fromModalSurface)) {
     event.preventDefault();
     first.focus();
   }
@@ -83,6 +84,12 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
     const buttons = host.querySelector(panel)?.querySelectorAll(`[${attribute}]`) || [];
     [...buttons].find(button => button.getAttribute(attribute) === value && !button.disabled
       && !button.closest('[hidden], [inert]') && button.getClientRects().length)?.focus({ preventScroll: true });
+  }
+
+  function focusAfterHistorySelection(result, focus) {
+    const finish = opened => { if (opened !== false) queueMicrotask(focus); };
+    if (result?.then) void result.then(finish);
+    else finish(result);
   }
 
   host.addEventListener('click', (event) => {
@@ -214,9 +221,15 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       actions.handleApprovalClick(approvalButton);
       return;
     }
-    if (target?.closest?.('[data-agentic-focus-composer]')) {
+    if (target?.closest?.('[data-agentic-connection-settings]')) {
       event.preventDefault();
-      document.getElementById('agenticTaskPrompt')?.focus();
+      actions.openConnectionSettings();
+      return;
+    }
+    const recovery = target?.closest?.('[data-agentic-recover-run]');
+    if (recovery) {
+      event.preventDefault();
+      if (!recovery.disabled) void actions.recoverRun(recovery.dataset.agenticRecoverRun, recovery.dataset.agenticRecoveryMode);
       return;
     }
     const centerViewButton = target?.closest?.('[data-agentic-center-view]');
@@ -237,10 +250,18 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       }
       return;
     }
+    if (target?.closest?.('[data-agentic-history-more]')) {
+      void actions.showMoreHistory();
+      return;
+    }
+    if (target?.closest?.('[data-agentic-history-retry]')) {
+      void actions.retryHistory();
+      return;
+    }
     const runButton = target?.closest?.('[data-agentic-run-id]');
     if (runButton) {
-      actions.selectRun(String(runButton.getAttribute('data-agentic-run-id') || ''));
-      queueMicrotask(() => document.querySelector('[data-agentic-run-header]')?.focus?.());
+      const selected = actions.selectRun(String(runButton.getAttribute('data-agentic-run-id') || ''));
+      focusAfterHistorySelection(selected, () => document.querySelector('[data-agentic-run-header]')?.focus?.());
       return;
     }
     const workspaceActionButton = target?.closest?.('[data-agentic-workspace-action]');
@@ -310,8 +331,8 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
     }
     const draftButton = target?.closest?.('[data-agentic-draft-thread-id]');
     if (draftButton) {
-      actions.selectDraft(draftButton.getAttribute('data-agentic-draft-thread-id'));
-      queueMicrotask(() => document.getElementById('agenticTaskPrompt')?.focus());
+      const selected = actions.selectDraft(draftButton.getAttribute('data-agentic-draft-thread-id'));
+      focusAfterHistorySelection(selected, () => document.getElementById('agenticTaskPrompt')?.focus());
       return;
     }
     if (target?.closest?.('[data-agentic-return-active]')) {
@@ -348,19 +369,18 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       event.preventDefault();
       event.stopPropagation();
       void actions.handleAgenticSshWorkspaceAction?.(
-        sshWorkspaceActionButton.getAttribute('data-agentic-ssh-workspace-action')
+        sshWorkspaceActionButton.getAttribute('data-agentic-ssh-workspace-action'), sshWorkspaceActionButton
       );
       return;
     }
-    if (target?.closest?.('#agenticWorkspacePickerBtn, [data-agentic-workspace-picker]')) {
+    const picker = target?.closest?.('#agenticWorkspacePickerBtn, [data-agentic-workspace-picker]');
+    if (picker) {
       state.agenticWorkspaceMenuOpen = '';
-      actions.render({ preserveMessages: true });
-      actions.selectAgenticWorkspace();
+      actions.selectAgenticWorkspace({ invoker: picker });
       return;
     }
     if (target?.closest?.('#newAgenticConversationBtn, [data-agentic-new-task]')) {
       state.agenticTaskInboxOpen = false;
-      state.agenticTaskSearchQuery = '';
       state.agenticWorkspaceMenuOpen = '';
       actions.startNewAgenticConversation();
       return;
@@ -413,8 +433,7 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
   });
   host.addEventListener('input', (event) => {
     if (event.target?.matches?.('[data-agentic-task-search]')) {
-      state.agenticTaskSearchQuery = String(event.target.value || '');
-      actions.renderAgenticHistoryListMount();
+      actions.searchHistory(event.target.value);
     } else if (event.target?.id === 'agenticTaskPrompt') {
       state.agenticTaskDraft = String(event.target.value || '');
       actions.capturePrompt?.();
@@ -445,12 +464,11 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       event.preventDefault();
       return;
     }
-    if (actions.handleSlashKeydown?.(event)) return;
-    const sshSheet = host.querySelector?.('[data-agentic-ssh-sheet] .agentic-ssh-sheet');
+    const sshSheet = host.querySelector?.('[data-agentic-ssh-sheet]');
     if (state.agenticSshFlow?.open && sshSheet) {
+      event.stopPropagation();
       if (event.key === 'Escape') {
         event.preventDefault();
-        event.stopPropagation?.();
         void actions.closeAgenticSshSheet?.();
         return;
       }
@@ -469,8 +487,10 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
         sshSheet.querySelector?.('[data-agentic-ssh-action="auth-submit"]')?.click?.();
         return;
       }
-      if (event.key === 'Tab') trapAgenticDrawerFocus(event, sshSheet);
+      if (event.key === 'Tab') trapAgenticDrawerFocus(event, sshSheet.querySelector('.agentic-ssh-prompt') || sshSheet);
+      return;
     }
+    if (actions.handleSlashKeydown?.(event)) return;
     const workspaceMenu = event.target?.closest?.('[data-agentic-workspace-menu]');
     if (workspaceMenu && ['ArrowUp', 'ArrowDown', 'Home', 'End', 'Escape'].includes(String(event.key || ''))) {
       const anchor = String(state.agenticWorkspaceMenuOpen || workspaceMenu.getAttribute?.('data-agentic-workspace-menu') || 'canvas');

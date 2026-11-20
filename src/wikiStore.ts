@@ -1495,10 +1495,9 @@ function backlinkReceiptKey(ref, body) {
 }
 
 function planWikiBacklinkSizes(db, moves, runtime, skipDocId?) {
-  if (!runtime || !moves.some(move => move.nextPath !== move.existing.path) ||
-    !db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wiki_source_spans'").get() ||
-    !db.prepare("SELECT 1 FROM wiki_source_spans WHERE doc_id IS NOT NULL AND json_extract(details_json,'$.version')=5 LIMIT 1").get()) return null;
-  const { storedWikiSize, measureStoredWikiEdit } = require('./knowledge/wikiStoredSize');
+  if (!runtime || !moves.some(move => move.nextPath !== move.existing.path)) return null;
+  const { hasStoredWikiSizes, storedWikiSize, measureStoredWikiEdit } = require('./knowledge/wikiStoredSize');
+  if (!hasStoredWikiSizes(db)) return null;
   const staged = new Map<string, WikiBacklink>();
   const titles = new Map<string, string>();
   const needed = new Map<string, { current: WikiBacklink; body: string }>();

@@ -49,6 +49,7 @@ const AGENTIC_FACTORY_MEMBERS = Object.freeze({
     'agenticRunDisplayPrompt', 'renderAgenticCommandBadge',
     'agenticRunTitle', 'agenticRunTimeLabel', 'agenticRunIdValue',
     'agenticRunThreadId', 'agenticRunWorkspaceId', 'agenticRunEventList',
+    'agenticCompletionForRun', 'agenticThreadUserInput',
     'mergeAgenticRunPreservingLocal', 'agenticRunTranscriptSegments', 'agenticAssistantMessageKey', 'agenticActivityGroups',
     'agenticLatestReasoningSegment',
     'agenticEventLabel', 'agenticEventSummary', 'agenticEventOutputText',
@@ -89,7 +90,7 @@ const AGENTIC_FACTORY_MEMBERS = Object.freeze({
     'selectedAgenticRun', 'activeAgenticRun',
     'explicitlySelectedAgenticRun', 'latestCurrentThreadAgenticRun',
     'agenticTodoPanelRun', 'applyAgenticWorkspaceSelection',
-    'refreshAgenticRuns', 'startNewAgenticConversation',
+    'refreshAgenticRuns', 'searchHistory', 'showMoreHistory', 'retryHistory', 'startNewAgenticConversation',
     'selectRun', 'selectDraft',
     'selectAgenticWorkspace', 'openSelectedAgenticWorkspace',
     'restoreAgenticWorkspaceSelection'
@@ -99,7 +100,7 @@ const AGENTIC_FACTORY_MEMBERS = Object.freeze({
     'agenticApprovalPresentation', 'renderAgenticRunHeader',
     'renderAgenticCenterTabs', 'renderAgenticActivityView',
     'renderAgenticWorkDocument', 'renderAgenticVerificationView',
-    'agenticCommandLogRows', 'renderAgenticCommandLog', 'renderAgenticActivityTree', 'agenticVerificationRows',
+    'agenticCommandLogRows', 'renderAgenticCommandLog', 'renderAgenticActivityTree', 'agenticVerificationRows', 'agenticVerificationSummary',
     'renderAgenticTodoInspector'
   ],
   historyView: [
@@ -117,7 +118,7 @@ const AGENTIC_FACTORY_MEMBERS = Object.freeze({
     'applyCommandDraft', 'updateRun', 'appendRunOutput',
     'appendRunThinking', 'appendRunEvent', 'appendFinalReplayChunk',
     'takeFinalReplayText', 'clearFinalReplay', 'refreshApprovals',
-    'decideApproval', 'handleApprovalClick', 'startRun', 'cancelRun',
+    'decideApproval', 'handleApprovalClick', 'recoverRun', 'startRun', 'cancelRun',
     'handleRunEvent'
   ],
   smokeHook: [
@@ -290,7 +291,9 @@ async function assertFactoryContract(sources, key) {
   if (key === 'workspace') assertWorkspaceModuleBehavior();
   if (key === 'runWorkspaceView') assertRunWorkspaceViewBehavior(factory);
   if (key === 'view') assertViewTodoRowsBehavior();
-  if (key === 'controller') await assertControllerBehavior(loadRendererModule(repoRoot, relativePath)[factoryName]);
+  if (key === 'controller') await assertControllerBehavior(loadRendererModule(repoRoot, relativePath, {
+    document: { getElementById: () => null }
+  })[factoryName]);
 }
 
 function assertTranscriptOwnershipMutation(sources) {
@@ -374,8 +377,14 @@ function assertTranscriptViewBehavior() {
     window: { requestAnimationFrame: (callback) => { liveFrames.push(callback); return liveFrames.length; } },
     document: { getElementById: (id) => id === 'agenticMessages' ? liveBox : null }
   });
+  const { normalizeAgenticAssistantDisplayText } = loadRendererModule(repoRoot, 'renderer/shared/conversation-text.ts');
+  const formatted = [];
   const liveView = liveModule.createAgenticTranscriptView({
     state: { agenticPinnedToBottom: false },
+    normalizeAgenticAssistantDisplayText(source, options) {
+      formatted.push(source);
+      return normalizeAgenticAssistantDisplayText(source, options);
+    },
     transcript: {
       agenticConversationRuns: () => [{ runId: 'live-output' }],
       agenticRunIdValue: (run) => run.runId,
@@ -386,6 +395,15 @@ function assertTranscriptViewBehavior() {
   liveFrames.shift()();
   assert.equal(liveText.data, '검사 결과를 정리하고 있습니다.', 'streaming prose must update the live text node');
   assert.equal(liveBox.scrollTop, 120, 'streaming prose must preserve the reader position');
+  formatted.length = 0;
+  const chunks = ['\r', '\n    ', '결과'];
+  for (const chunk of chunks) {
+    const nextFrame = liveFrames.length;
+    assert.equal(liveView.appendLiveOutput('live-output', chunk), true);
+    liveFrames[nextFrame]();
+  }
+  assert.equal(liveText.data, '검사 결과를 정리하고 있습니다.\n    결과');
+  assert.deepEqual(formatted, chunks, 'subsequent frames must format only the new delta');
 
   const listeners = new Map();
   const gestureListeners = new Map();
@@ -501,6 +519,7 @@ function assertWorkspaceModuleBehavior() {
 
 function assertRunWorkspaceViewBehavior(factory) {
   const format = loadRendererModule(repoRoot, 'renderer/shared/format.ts');
+  assertCodexCommandVerification(factory, format);
   const api = factory({
     state: {},
     transcript: {
@@ -635,6 +654,77 @@ function assertRunWorkspaceViewBehavior(factory) {
   );
 }
 
+function assertCodexCommandVerification(factory, format) {
+  const native = { type: 'codex_thread', output: { threadId: 'native' } };
+  const start = { type: 'tool_start', tool: 'terminal', callId: 'cmd-1', input: { command: 'npm test', cwd: '.' } };
+  const failed = { type: 'tool_result', tool: 'terminal', callId: 'cmd-1',
+    output: { type: 'commandExecution', command: 'npm test', cwd: '.', status: 'completed', exitCode: 1 } };
+  const run = { runId: 'run-1', status: 'completed', events: [native, start, failed] };
+  const state = { agenticRuns: [run] };
+  const { createAgenticTranscript } = loadRendererModule(repoRoot, AGENTIC_MODULE_FACTORIES.transcript[0]);
+  const transcript = createAgenticTranscript({ state, ...format });
+  const base = { state, transcript, esc: format.esc, escAttr: format.escAttr, formatNumber: String };
+  const runWorkspaceView = factory(base);
+  const { createAgenticView } = loadRendererModule(repoRoot, AGENTIC_MODULE_FACTORIES.view[0]);
+  const view = createAgenticView({ ...base, runWorkspaceView, transcriptView: {}, git: {}, workspace: {}, modelService: {} });
+  const outcome = view.renderOutcome(run);
+  assert.match(outcome, /명령 1건 · 실패 1건/, 'the terminal conversation outcome must count the nonzero exit');
+  assert.match(outcome, /Codex 응답 완료/, 'command failure does not change the semantic Codex response status');
+  const detail = runWorkspaceView.renderAgenticVerificationView(run);
+  assert.match(detail, /명령 1건 · 실패 1건/);
+  assert.match(detail, /종료 코드 1/);
+  const tabs = runWorkspaceView.renderAgenticCenterTabs({ verification: runWorkspaceView.agenticVerificationSummary(run) });
+  assert.match(tabs, /id="agenticCenterTab-verification"[^>]+title="명령 1건 · 실패 1건"[^>]*>검증 1</);
+  assert.match(runWorkspaceView.renderAgenticRunHeader({ run }), /명령 실패 1건/);
+  const { createAgenticHistoryView } = loadRendererModule(repoRoot, AGENTIC_MODULE_FACTORIES.historyView[0]);
+  const history = createAgenticHistoryView({ ...base, runIdValue: transcript.agenticRunIdValue,
+    runTitle: transcript.agenticRunTitle, runTimeLabel: transcript.agenticRunTimeLabel,
+    runPresentation: runWorkspaceView.agenticRunPresentation });
+  assert.match(history.renderAgenticHistoryList(), /명령 실패 1건/);
+  assert.doesNotMatch(view.renderOutcome({ ...run, events: [native] }), /실패 1건/);
+  assert.match(view.renderOutcome({ ...run, events: [native] }), /명령 실행 기록 없음/);
+  const approval = { type: 'tool_result', tool: 'terminal', callId: 'cmd-1',
+    output: { ok: false, approval_required: true, approval: { engine: 'codex', arguments: start.input } } };
+  const waiting = { ...run, status: 'waiting_approval', events: [native, approval] };
+  assert.match(runWorkspaceView.renderAgenticVerificationView(waiting), /명령 1건 · 결과 대기 1건/,
+    'requesting approval must never report a command failure');
+  const approvalHeader = runWorkspaceView.renderAgenticRunHeader({ run: waiting, pendingApprovals: 1 });
+  assert.match(approvalHeader, /data-agentic-show-approvals/);
+  assert.doesNotMatch(approvalHeader, /명령 실패/);
+  assert.match(view.renderOutcome({ ...waiting, status: 'completed' }), /명령 1건 · 결과 미확인 1건/);
+  const approved = { ...failed, output: { ...failed.output, exitCode: 0, ok: true } };
+  assert.match(view.renderOutcome({ ...run, events: [native, start, approval, approved, approval] }), /명령 1건 · 성공 1건/);
+
+  const ssh = { type: 'tool_result', tool: 'dynamicToolCall', callId: 'ssh-1', output: { type: 'dynamicToolCall',
+    tool: 'ssh_run_command', status: 'completed', arguments: { command: 'pwd', cwd: '/project' },
+    success: true, contentItems: [{ type: 'inputText', text: '{"ok":true,"exitCode":0,"stdout":"/project"}' }] } };
+  const unreported = { ...failed, callId: 'cmd-2', output: { ...failed.output, status: 'completed', exitCode: null, ok: true } };
+  const mixed = { ...run, status: 'running', events: [native, start, failed, failed, ssh, unreported,
+    { ...start, callId: 'cmd-3', input: { command: 'npm run build' } },
+    { ...ssh, callId: 'ssh-read', output: { ...ssh.output, tool: 'ssh_read_file' } }] };
+  const mixedDetail = runWorkspaceView.renderAgenticVerificationView(mixed);
+  assert.match(mixedDetail, /명령 4건 · 성공 1건 · 실패 1건 · 결과 대기 1건 · 결과 미확인 1건/,
+    'replayed results, non-command tools and incomplete commands need distinct accounting');
+  assert.match(mixedDetail, /<code>pwd<\/code>/);
+  assert.match(mixedDetail, /작업 폴더: \/project/);
+  assert.match(runWorkspaceView.renderAgenticVerificationView({ ...mixed, status: 'completed' }), /결과 미확인 2건/);
+
+  const { createCodexEventProjection } = loadRendererModule(repoRoot, 'src/agentic/codexEvents.ts');
+  const sshEvents = [native];
+  const projection = createCodexEventProjection(event => sshEvents.push(event));
+  const remoteItem = { ...ssh.output, id: 'ssh-2', contentItems: null, success: null, status: 'inProgress' };
+  projection.accept('item/started', { item: remoteItem });
+  assert.match(runWorkspaceView.renderAgenticVerificationView({ status: 'running', events: sshEvents }), /명령 1건 · 결과 대기 1건/);
+  projection.accept('item/completed', { item: { ...remoteItem, success: false, status: 'failed',
+    contentItems: [{ type: 'inputText', text: '{"ok":false,"exitCode":23,"stderr":"remote error"}' }] } });
+  const remoteDetail = runWorkspaceView.renderAgenticVerificationView({ status: 'completed', events: sshEvents });
+  assert.match(remoteDetail, /명령 1건 · 실패 1건/);
+  assert.match(remoteDetail, /종료 코드 23/);
+  assert.match(remoteDetail, /remote error/);
+  const declined = { ...failed, output: { ...failed.output, exitCode: null, status: 'declined', ok: false } };
+  assert.match(view.renderOutcome({ ...run, events: [native, start, declined] }), /명령 1건 · 미실행 1건/);
+}
+
 function assertViewTodoRowsBehavior() {
   let documentReads = 0;
   const viewModule = loadRendererModule(
@@ -713,6 +803,8 @@ async function assertControllerBehavior(createAgenticRunController) {
   };
   const transcript = {
     canonicalAgenticCommandName: (value) => String(value || ''),
+    agenticThreadUserInput: loadRendererModule(repoRoot, AGENTIC_MODULE_FACTORIES.transcript[0])
+      .createAgenticTranscript({ state }).agenticThreadUserInput,
     agenticCommandToken: (value) => value ? `/${value}` : '',
     agenticCommandFromPrompt: () => null,
     agenticRunIdValue: (run) => String(run?.runId || ''),
@@ -745,6 +837,7 @@ async function assertControllerBehavior(createAgenticRunController) {
     workspace: {
       activeAgenticRun: () => state.agenticRuns[0],
       selectedAgenticRun: () => state.agenticRuns[0],
+      agenticRunMatchesCurrentThread: run => run.threadId === state.agenticThreadId,
       agenticThreadModel: () => '',
       resolveAgenticModelSelection: () => 'model-1',
       refreshAgenticRuns: async () => undefined
@@ -874,6 +967,24 @@ async function assertControllerBehavior(createAgenticRunController) {
   await controller.cancelRun();
   assert.equal(state.agenticCanceling, false, 'failed cancellation should clear canceling state');
   assert.equal(renderCount - renderCountBeforeFailure, 2, 'failed cancellation should render start and final state once each');
+
+  const requests = [];
+  api.listAgenticApprovals = async () => ({ approvals: [] });
+  api.startAgenticRun = async payload => { requests.push(payload); return { accepted: true }; };
+  state.agenticThreadId = 'question-thread';
+  state.agenticRuns = [{ runId: 'ask', threadId: 'question-thread', status: 'completed',
+    events: [{ type: 'codex_user_input', output: { kind: 'question' } }] }];
+  state.agenticTaskDraft = '  ';
+  state.agenticAttachments = [{ name: 'reference.txt', kind: 'text' }];
+  await controller.startRun({ continuation: true });
+  await controller.startRun();
+  assert.equal(requests.length, 0, 'neither blank continuation nor attachment defaults can answer a native question');
+  assert.equal(state.agenticAttachments.length, 1, 'a rejected empty reply must preserve its attachment');
+  state.agenticTaskDraft = '두 번째 항목으로 진행해 주세요.';
+  await controller.startRun();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].threadId, 'question-thread');
+  assert.equal(requests[0].rawPrompt, '두 번째 항목으로 진행해 주세요.');
 }
 
 function assertTranscriptBehavior(createAgenticTranscript) {
@@ -893,6 +1004,7 @@ function assertTranscriptBehavior(createAgenticTranscript) {
   assert.equal(deltaSnapshot.ipcSequence, 8, 'delta snapshot merge should preserve the greatest IPC sequence');
   const state = {
     agenticRuns: [],
+    agenticHistoryIndex: null,
     agenticThreadId: 'thread-current',
     agenticSelectedRunId: '',
     agenticRunId: '',
@@ -917,6 +1029,33 @@ function assertTranscriptBehavior(createAgenticTranscript) {
   });
 
   const plainValue = (value) => JSON.parse(JSON.stringify(value));
+  const legacyQuestion = { runId: 'question-1', threadId: 'thread-current', startedAt: '2026-11-19T10:00:00Z',
+    status: 'completed', finalText: 'Codex 확인 요청\n\n경로를 선택하세요.\n\n후속 지시 칸에 답변을 보내면 같은 Codex 대화에서 이어서 진행합니다.',
+    completionEvidence: { engine: 'codex', status: 'completed', taskStatus: 'unverified' } };
+  const question2 = { runId: 'question-2', threadId: 'thread-current', startedAt: '2026-11-19T10:01:00Z',
+    status: 'completed', events: [{ type: 'codex_user_input', output: { kind: 'secret' } }] };
+  state.agenticRuns = [legacyQuestion];
+  assert.equal(transcript.agenticCurrentActivity(legacyQuestion).runLabel, '답변 필요', 'saved native question must not look finished');
+  assert.equal(transcript.agenticCurrentActivity({ ...legacyQuestion, finalText: '다음에 계속할까요?' }).runLabel, 'Codex 응답 완료',
+    'an ordinary assistant question is not a native input handoff');
+  state.agenticRuns = [question2, legacyQuestion];
+  assert.equal(transcript.agenticCurrentActivity(legacyQuestion).runLabel, '답변 보냄');
+  assert.equal(transcript.agenticThreadUserInput('thread-current')?.kind, 'secret', 'older selection must compose for the latest question');
+  const failedBeforeSending = { runId: 'failed', threadId: 'thread-current', status: 'failed', startedAt: '2026-11-19T10:02:00Z' };
+  state.agenticRuns.unshift(failedBeforeSending);
+  assert.equal(transcript.agenticThreadUserInput('thread-current')?.kind, 'secret', 'failed connection must leave the question actionable');
+  state.agenticRuns.unshift({ ...failedBeforeSending, runId: 'other', threadId: 'unrelated', status: 'completed',
+    completionEvidence: { engine: 'codex', status: 'completed', taskStatus: 'unverified' } });
+  assert.equal(transcript.agenticCurrentActivity(question2).status, 'needs_reply', 'unrelated threads cannot answer a question');
+  state.agenticRuns.unshift({ ...failedBeforeSending, runId: 'accepted', events: [{ type: 'codex_user_input_answered', output: { runId: 'question-2' } }] });
+  assert.equal(transcript.agenticCurrentActivity(question2).runLabel, '답변 보냄', 'an accepted answer remains sent even if the model fails');
+  assert.equal(transcript.agenticThreadUserInput('thread-current'), null);
+  state.agenticHistoryIndex = [question2, legacyQuestion];
+  state.agenticRuns = [legacyQuestion];
+  assert.equal(transcript.agenticCurrentActivity(legacyQuestion).runLabel, '답변 보냄', 'a selected archived question must respect the full index');
+  assert.equal(transcript.agenticThreadUserInput('thread-current')?.kind, 'secret', 'a compact same-thread head remains actionable');
+  state.agenticHistoryIndex = null;
+  state.agenticRuns = [];
   for (const type of ['todo_snapshot', 'tool_result']) {
     for (const cleared of [{ todos: [] }, { result: { todos: [] } }]) {
       const latest = transcript.latestAgenticTodoOutput({ events: [
@@ -946,6 +1085,55 @@ function assertTranscriptBehavior(createAgenticTranscript) {
     { kind: 'reasoning', text: '모듈\n- 확인' },
     { kind: 'assistant_text', text: '트리 구조와 핵심 모듈입니다.\n\n- 진입점' }
   ], 'SMOKE FAIL: restored Codex deltas must preserve line breaks and render once per item');
+  const { createCodexEventProjection } = require('../src/agentic/codexEvents');
+  const projectedEvents = [];
+  const projection = createCodexEventProjection(event => projectedEvents.push(event));
+  const answerRows = (events, finalText = '', active = false) => Array.from(
+    transcript.agenticRunTranscriptSegments({ runId: 'markdown', status: active ? 'running' : 'completed', events, finalText }, { active }),
+    (row: any) => row.kind === 'image_artifact' ? row.artifact.relativePath : row.text
+  );
+  const completeItem = (id, text, phase) => projection.accept('item/completed', { item: { type: 'agentMessage', id, phase, text } });
+  projection.accept('item/agentMessage/delta', { itemId: 'note', delta: '진행 중' });
+  projection.accept('item/agentMessage/delta', { itemId: 'result', delta: '- 하나 - 둘' });
+  completeItem('note', '중간 보고', 'commentary');
+  completeItem('result', '- 하나\n- 둘', 'final_answer');
+  assert.deepEqual(answerRows(projectedEvents, '', true), ['중간 보고', '- 하나\n- 둘'],
+    'SMOKE FAIL: completed item text must replace its own streamed Markdown during the run');
+  completeItem('second-result', '    code()\n', 'final_answer');
+  assert.deepEqual(answerRows(projectedEvents, projection.finish()), ['중간 보고', '- 하나\n- 둘', '    code()\n'],
+    'SMOKE FAIL: terminal replay of multiple final items must preserve indentation without an extra combined answer');
+  projection.accept('item/agentMessage/delta', { itemId: 'third', delta: '셋' });
+  projection.accept('item/agentMessage/delta', { itemId: 'fourth', delta: '넷' });
+  completeItem('fourth', '넷째', 'final_answer');
+  completeItem('third', '셋째', 'final_answer');
+  projection.accept('item/agentMessage/delta', { itemId: 'third', delta: '지연된 조각' });
+  assert.deepEqual(answerRows(projectedEvents, projection.finish()), ['중간 보고', '- 하나\n- 둘', '    code()\n', '셋째', '넷째'],
+    'SMOKE FAIL: out-of-order completions and late deltas must preserve each confirmed answer once');
+  const snapshots = transcript.mergeAgenticRunPreservingLocal(
+    { runId: 'markdown', events: [{ type: 'final_text', callId: 'answer', text: '이전', ipcSequence: 5 }] },
+    { runId: 'markdown', events: [{ type: 'final_text', callId: 'answer', text: '확정', ipcSequence: 8 }] }
+  );
+  assert.deepEqual(answerRows(transcript.agenticRunEventList(snapshots)), ['확정'],
+    'SMOKE FAIL: reopening earlier history must not roll back a newer keyed completion');
+  for (const partial of ['- 하나', '- 하나 - 둘']) {
+    assert.deepEqual(answerRows([{ type: 'text_delta', callId: 'old', text: partial }], '- 하나\n- 둘'), ['- 하나\n- 둘'],
+      'SMOKE FAIL: older records must reconcile partial or differently formatted final Markdown');
+  }
+  assert.deepEqual(answerRows([], '    code()\n'), ['    code()\n'], 'SMOKE FAIL: final-only history must keep source whitespace');
+  assert.equal(transcript.agenticRunAnswerText({ finalText: '    code()\n' }), '    code()\n');
+  assert.equal(transcript.agenticRunThinkingText({ liveThinking: '    think()\n' }), '    think()\n');
+  const failed = transcript.agenticRunTranscriptSegments({ runId: 'markdown-error', status: 'failed',
+    events: [{ type: 'run_error', message: '응답 생성 실패' }], finalText: '응답 생성 실패' });
+  assert.equal(failed.filter(row => row.kind === 'error').length, 1, 'SMOKE FAIL: a terminal error already present in diagnostics must render once');
+  assert.equal(answerRows([{ type: 'runtime_retry', message: '연결 확인 후 재시도' }], '확인').at(-1), '확인',
+    'SMOKE FAIL: an earlier diagnostic containing the answer must not hide a successful final');
+  assert.deepEqual(answerRows([
+    { type: 'text_delta', callId: 'img-note', text: '위\n' },
+    { type: 'artifact_created', output: { artifact: { relativePath: 'output/diagram.png' } } },
+    { type: 'text_delta', callId: 'img-note', text: '- 아래' },
+    { type: 'final_text', callId: 'img-note', text: '위\n- 아래\n- 끝', output: { phase: 'final_answer' } }
+  ], '위\n- 아래\n- 끝'), ['위\n', 'output/diagram.png', '- 아래\n- 끝'],
+  'SMOKE FAIL: correcting an item split by an image must keep the image between the original text parts');
   const reasoningEvents = [
     { type: 'text_delta', callId: 'progress', text: '확인을 시작합니다.' },
     { type: 'reasoning_delta', callId: 'thinking-1', reasoning: '첫 번째' },

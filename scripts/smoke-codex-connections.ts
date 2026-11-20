@@ -4,14 +4,38 @@ import os from 'node:os';
 import path from 'node:path';
 
 const processes = require('../src/agentic/codexProcess');
+const clients = require('../src/agentic/codexClient');
 const originalSpawn = processes.spawnCodexProcess;
+const originalCreateClient = clients.createCodexClient;
 const children: any[] = [];
 let onSpawn;
+let deferInterruptedTurn = false;
+let sawDeferredInterrupt = false;
 processes.spawnCodexProcess = options => {
   const child = originalSpawn(options);
   children.push(child);
   onSpawn?.(child);
   return child;
+};
+clients.createCodexClient = (child, callbacks) => {
+  let acknowledgeInterrupt;
+  const interruptAcknowledged = new Promise<void>(resolve => { acknowledgeInterrupt = resolve; });
+  const client = originalCreateClient(child, {
+    ...callbacks,
+    onNotification(message) {
+      if (deferInterruptedTurn && message.method === 'turn/completed' && message.params?.turn?.status === 'interrupted') {
+        sawDeferredInterrupt = true;
+        void interruptAcknowledged.then(() => setImmediate(() => callbacks.onNotification?.(message)));
+      } else callbacks.onNotification?.(message);
+    }
+  });
+  const request = client.request;
+  client.request = async (method, ...args) => {
+    const result = await request(method, ...args);
+    if (deferInterruptedTurn && method === 'turn/interrupt') acknowledgeInterrupt();
+    return result;
+  };
+  return client;
 };
 const { createCodexRunService, shutdownCodexRuns } = require('../src/agentic/codexRunService');
 const { installCodexGeneration, shutdownCodexGeneration } = require('../src/codexGeneration');
@@ -143,10 +167,13 @@ async function main() {
     const interrupted = generate('HOLD_CONNECTION_PROBE', {}, AbortSignal.any([signal, chatCancel.signal]));
     const chatRejected = assert.rejects(interrupted, { name: 'AbortError' });
     await chatWaiting;
+    deferInterruptedTurn = true;
     chatCancel.abort('user_cancelled');
     await chatRejected;
     await generate('CHAT_AFTER_CANCEL');
-    assert.equal(children.length, generationCount);
+    deferInterruptedTurn = false;
+    assert.equal(children.length, generationCount, 'a terminal notification after the interrupt reply must preserve the Chat connection');
+    assert(sawDeferredInterrupt, 'the regression must exercise a delayed terminal notification');
     assert.doesNotMatch(JSON.stringify(provider.requests.at(-1).body.input), /HOLD_CONNECTION_PROBE/);
     await generate('DIFFERENT_LIMIT', { max_tokens: 128 });
     assert.equal(provider.requests.at(-1).body.max_output_tokens, 128);
@@ -160,9 +187,11 @@ async function main() {
     onSpawn = null;
   } finally {
     onSpawn = null;
+    deferInterruptedTurn = false;
     await shutdownCodexGeneration();
     await shutdownCodexRuns();
     processes.spawnCodexProcess = originalSpawn;
+    clients.createCodexClient = originalCreateClient;
     await provider.close();
     assert(children.every(child => child.exitCode !== null || child.signalCode !== null), 'shutdown must close idle and active Codex processes');
     assert(fs.realpathSync(dataRoot).startsWith(fs.realpathSync(os.tmpdir()) + path.sep));

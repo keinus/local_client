@@ -60,6 +60,7 @@ const {
   agenticImageArtifactDataUrl
 } = require('./agentic/imageArtifacts');
 const { createAgenticSessionStore } = require('./agentic/sessionStore');
+const { createAgenticDraftStore } = require('./agentic/draftStore');
 const { createAgenticRunService } = require('./agentic/agenticRunService');
 const { registerKbFile } = require('./agentic/codexKbRegistration');
 const { LIMITS: KNOWLEDGE_LIMITS } = require('./knowledge/contracts');
@@ -69,6 +70,9 @@ const { shutdownCodexGeneration } = require('./codexGeneration');
 const { createDesktopRunCoordinator } = require('./agentic/desktopRunCoordinator');
 const {
   saveWorkspaceAgenticRun,
+  workspaceRunSummary,
+  listWorkspaceAgenticRunPage,
+  getWorkspaceAgenticRunContext,
   listWorkspaceAgenticRuns,
   getWorkspaceAgenticRun
 } = require('./agentic/workspaceHistory');
@@ -770,6 +774,7 @@ function registerIpc({
     allowMissingSenderUrl: (process as any).type !== 'browser'
   });
   const sshConnections = sshConnectionController || createSshConnectionController({ dataRoot });
+  const agenticDrafts = createAgenticDraftStore(dataRoot);
   const publishSshEvent = (channel, payload) => {
     const windows = typeof BrowserWindow?.getAllWindows === 'function' ? BrowserWindow.getAllWindows() : [];
     for (const window of windows) {
@@ -1424,6 +1429,9 @@ function registerIpc({
     };
   });
 
+  ipcMain.handle('agentic:read-drafts', (_event, payload) => agenticDrafts.read(asString(payload, 'workspaceId', '', 160)));
+  ipcMain.handle('agentic:save-draft', (_event, payload) => agenticDrafts.save(asObject(payload)));
+
   ipcMain.handle('agentic:list-ssh-targets', async () => ({
     ok: true,
     targets: sshConnections.listTargets()
@@ -1847,9 +1855,20 @@ function registerIpc({
     return { ...snapshot, ok: true, accepted: true, alreadyResumed: true, runId: approval.runId };
   });
 
+  function interruptedWorkspaceRun(run, at) {
+    const reason = 'agentic_run_interrupted';
+    return {
+      ...run, ok: false, status: 'failed', error: reason, statusDetail: reason, status_detail: reason,
+      events: [...(run.events || []), { type: 'run_interrupted', message: reason,
+        output: { ok: false, status: 'failed', error: reason }, createdAt: at }],
+      completedAt: at, completed_at: at, updatedAt: at, updated_at: at
+    };
+  }
+
   ipcMain.handle('agentic:list-runs', async (_event, payload) => {
     const p = asObject(payload);
     const workspaceId = asString(p, 'workspaceId', '', 160).trim();
+    if (p.historyIndex === true && !workspaceId) throw new Error('workspace_required');
     const threadId = asString(p, 'threadId', '', 256).trim();
     const limit = asPositiveInt(p, 'limit', 20, 100);
     if (workspaceId) {
@@ -1861,43 +1880,32 @@ function registerIpc({
         workspaceId,
         ...(scopedThreadId ? { threadId: scopedThreadId } : {})
       });
-      const activeById = new Map(activeSnapshots.map((run) => [String(run.runId || ''), run]));
-      let runs = listWorkspaceAgenticRuns(workspaceStorageRoot, {
+      const historyIndex = p.historyIndex === true;
+      const activeRows = historyIndex ? activeSnapshots.map(workspaceRunSummary) : activeSnapshots;
+      const activeById = new Map(activeRows.map((run) => [String(run.runId || ''), run]));
+      const page = listWorkspaceAgenticRunPage(workspaceStorageRoot, {
         threadId: scopedThreadId,
+        historyIndex,
         limit
-      }).map((run) => activeById.get(String(run?.runId || run?.run_id || '')) || run);
-      for (const active of activeSnapshots) {
+      });
+      let runs = page.runs.map((run) => activeById.get(String(run?.runId || run?.run_id || '')) || run);
+      for (const active of activeRows) {
         if (!runs.some((run) => String(run?.runId || run?.run_id || '') === active.runId)) {
           runs.unshift(active);
         }
       }
-      runs = runs.slice(0, limit).map((run) => {
+      const hasMore = !historyIndex && (page.hasMore || runs.length > limit);
+      if (!historyIndex) runs = runs.slice(0, limit);
+      runs = runs.map((run) => {
         if (String(run?.status || '').trim().toLowerCase() !== 'running') return run;
         const runId = String(run?.runId || run?.run_id || '').trim();
-        const activeRun = runId ? desktopAgenticRuns.getSnapshot(runId) : null;
-        if (activeRun && String(activeRun.workspaceId || '').trim() === workspace.id) return run;
-        const completedAt = new Date().toISOString();
-        return saveWorkspaceAgenticRun(workspaceStorageRoot, {
-          ...run,
-          ok: false,
-          status: 'failed',
-          error: 'agentic_run_interrupted',
-          statusDetail: 'agentic_run_interrupted',
-          events: [
-            ...(Array.isArray(run.events) ? run.events : []),
-            {
-              type: 'run_interrupted',
-              message: 'agentic_run_interrupted',
-              output: { ok: false, status: 'failed', error: 'agentic_run_interrupted' },
-              createdAt: completedAt
-            }
-          ],
-          completedAt,
-          updatedAt: completedAt
-        });
+        if (activeById.has(runId)) return run;
+        if (historyIndex) return { ...run, status: 'failed' };
+        return saveWorkspaceAgenticRun(workspaceStorageRoot, interruptedWorkspaceRun(run, new Date().toISOString()));
       });
       return {
         ok: true,
+        hasMore,
         runs
       };
     }
@@ -1932,22 +1940,26 @@ function registerIpc({
     const runId = asString(p, 'runId', '', 160).trim();
     if (!runId) throw new Error('run_id_required');
     const workspaceId = asString(p, 'workspaceId', '', 160).trim();
+    const threadId = asString(p, 'threadId', '', 256).trim();
     const active = desktopAgenticRuns.getSnapshot(runId);
-    if (active && (!workspaceId || String(active.workspaceId || '') === workspaceId)) {
-      return { ok: true, run: active };
-    }
+    const scopedActive = !workspaceId || active?.workspaceId === workspaceId ? active : null;
+    if (scopedActive && threadId && threadId !== scopedActive.threadId) return { ok: true, run: null };
+    if (scopedActive && (!workspaceId || p.includeThreadContext !== true)) return { ok: true, run: scopedActive };
     if (workspaceId) {
       const workspace = getAgenticWorkspace(dataRoot, workspaceId);
       if (!workspace) throw new Error('workspace_unknown');
-      return {
-        ok: true,
-        run: getWorkspaceAgenticRun(agenticWorkspaceStorageRoot(dataRoot, workspace), runId, {
-          threadId: asString(p, 'threadId', '', 256).trim()
-        })
+      const root = agenticWorkspaceStorageRoot(dataRoot, workspace);
+      const run = scopedActive || getWorkspaceAgenticRun(root, runId, { threadId });
+      const withCurrentStatus = row => {
+        if (row?.status !== 'running') return row;
+        const live = desktopAgenticRuns.getSnapshot(row.runId);
+        return live?.workspaceId === workspaceId ? live : interruptedWorkspaceRun(row, row.updatedAt || row.completedAt);
       };
+      return { ok: true, run: withCurrentStatus(run), ...(p.includeThreadContext === true && run
+        ? { threadRuns: getWorkspaceAgenticRunContext(root, run).map(withCurrentStatus) } : {}) };
     }
     const run = createAgenticSessionStore(dataRoot).getRun(runId, {
-      threadId: asString(p, 'threadId', '', 256).trim(),
+      threadId,
       includeEvents: true,
       includeMessages: true,
       messageLimit: 1000
@@ -2014,7 +2026,7 @@ function registerIpc({
         prompt,
         rawPrompt,
         raw_prompt: rawPrompt,
-        ...(requestAttachments.length ? { attachments: requestAttachments } : {}),
+        attachments: requestAttachments,
         ...(agenticCommand ? {
           agenticCommand,
           agentic_command: agenticCommand,
@@ -2030,6 +2042,14 @@ function registerIpc({
       longForm: p.longForm === true || p.long_form === true,
       maxSteps: asNonNegativeInt(p, 'maxSteps', 0, Number.MAX_SAFE_INTEGER)
     });
+    // The renderer may reload while a local or SSH start request is in flight.
+    if (accepted?.accepted && p.draftToken) {
+      try {
+        agenticDrafts.accept(workspaceId, threadId, asString(p, 'draftToken', '', 160), asString(p, 'savedDraftToken', '', 160));
+      } catch {
+        accepted.draftClearFailed = true;
+      }
+    }
     return agenticCommand ? {
       ...accepted,
       agenticCommand,
@@ -3683,6 +3703,7 @@ function registerIpc({
         ...workers.map((worker) => cancelWorkerGracefully(worker))
       ]);
       activeWorkerByJobId.clear();
+      agenticDrafts.close();
       return {
         ok: true,
         canceledJobs,

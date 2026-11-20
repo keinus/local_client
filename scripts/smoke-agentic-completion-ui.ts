@@ -5,11 +5,13 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { once } = require('node:events');
 const electronPath = require('electron');
 const {
   findFreePort,
   configureIsolatedApp,
   waitForDebugger,
+  waitForEvaluation,
   pickPageTarget,
   CdpClient
 } = require('./cdp-smoke-utils');
@@ -81,6 +83,25 @@ function buildCompletionExpression() {
       if (document.querySelector('[data-agentic-continue-run]')?.disabled !== true) {
         throw new Error('이어가기 must be disabled before the first run');
       }
+      const runButton = document.getElementById('startAgenticRunBtn');
+      if (!runButton.disabled) throw new Error('an empty task must not enable Run');
+      const policy = document.querySelector('[data-execution-approval]');
+      if (policy?.dataset.executionApproval !== 'always' || policy.textContent.trim() !== '항상 승인') {
+        throw new Error('the applied execution approval mode must be visible before the first run');
+      }
+      for (const [value, disabled] of [['검토', false], ['  ', true], ['', true]]) {
+        prompt.value = value;
+        prompt.dispatchEvent(new Event('input', { bubbles: true }));
+        if (runButton.disabled !== disabled) throw new Error('Run must immediately follow the current input');
+      }
+      const upload = document.getElementById('agenticFileInput');
+      const transfer = new DataTransfer();
+      transfer.items.add(new File(['첨부 내용'], '작업.txt', { type: 'text/plain' }));
+      upload.files = transfer.files;
+      upload.dispatchEvent(new Event('change', { bubbles: true }));
+      await waitFor('attachment_only', () => document.querySelector('[data-agentic-attachment-remove]') && !document.getElementById('startAgenticRunBtn').disabled);
+      document.querySelector('[data-agentic-attachment-remove]').click();
+      if (!document.getElementById('startAgenticRunBtn').disabled) throw new Error('removing the only attachment must disable Run');
       prompt.value = 'Agentic completion button smoke';
       prompt.dispatchEvent(new Event('input', { bubbles: true }));
       await waitFor('agentic_start_enabled', () => !document.getElementById('startAgenticRunBtn')?.disabled);
@@ -89,7 +110,7 @@ function buildCompletionExpression() {
       const completed = await waitFor('agentic_completed', () => {
         const action = ${readRunAction};
         const output = document.getElementById('agenticMessages')?.textContent || '';
-        return action.enabled && action.label === '실행' && output.includes('agentic completion smoke ok')
+        return !action.enabled && action.label === '실행' && output.includes('agentic completion smoke ok')
           ? { ...action, outputVisible: true } : null;
       });
       return {
@@ -103,6 +124,19 @@ function buildCompletionExpression() {
       return true;
     })();
   `;
+}
+
+async function checkRestoredComposer(client, expectedDraft) {
+  await waitForEvaluation(client, `(() => {
+    const menu = document.querySelector('[data-view=agentic]');
+    if (!menu || document.documentElement.dataset.reloadProbe) return false;
+    menu.click();
+    return true;
+  })()`);
+  await waitForEvaluation(client, `document.querySelector('[data-execution-approval="manual"]')?.textContent === '사용자 승인'
+    && document.querySelector('[data-write-mode="allow"]') && document.getElementById('agenticTaskPrompt')?.value === ${JSON.stringify(expectedDraft)}
+    && document.querySelector('#agenticAttachmentPreview .chat-attachment-name')?.textContent === '초안-복원.txt'
+    && !document.getElementById('startAgenticRunBtn').disabled`);
 }
 
 async function main() {
@@ -123,21 +157,18 @@ async function main() {
   const workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-agentic-completion-workspace-'));
   ensureAgenticWorkspace(dataRoot, workspaceRoot);
   const packagedExecutable = String(process.env.LOCAL_CLIENT_SMOKE_EXECUTABLE || '').trim();
-  const child = spawn(packagedExecutable || electronPath, [`--remote-debugging-port=${port}`, ...(packagedExecutable ? [] : ['.'])], {
-    cwd: rootDir,
-    env: {
-      ...env,
-      ELECTRON_DISABLE_SECURITY_WARNINGS: '1',
-      UPSTREAM_BASE_URL: fakeUpstream.baseUrl,
-      UPSTREAM_MODEL: 'oss-test'
-    },
-    windowsHide: true,
-    stdio: ['ignore', 'pipe', 'pipe']
-  });
   let stderr = '';
-  child.stderr?.on('data', (chunk) => {
-    stderr += String(chunk || '').slice(-6000);
-  });
+  function launchApp() {
+    const child = spawn(packagedExecutable || electronPath, [`--remote-debugging-port=${port}`, ...(packagedExecutable ? [] : ['.'])], {
+      cwd: rootDir,
+      env: { ...env, ELECTRON_DISABLE_SECURITY_WARNINGS: '1', UPSTREAM_BASE_URL: fakeUpstream.baseUrl, UPSTREAM_MODEL: 'oss-test' },
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+    child.stderr?.on('data', chunk => { stderr = (stderr + String(chunk)).slice(-6000); });
+    return child;
+  }
+  let child = launchApp();
 
   try {
     await waitForDebugger(port, 45000);
@@ -169,8 +200,8 @@ async function main() {
       assert(String(result?.href || '').includes('/build/renderer/index.html'), `unexpected page URL: ${JSON.stringify(result)}`);
       assert(Number(result?.bodyTextLength || 0) > 100, `renderer should not be blank: ${JSON.stringify(result)}`);
       assert(result?.viewVisible === true, `Agentic view should remain visible after completion: ${JSON.stringify(result)}`);
-      assert.deepEqual(result?.completed, { label: '실행', enabled: true, inComposer: true, headerStop: false, outputVisible: true },
-        'the composer should return to Run and leave the response visible after completion');
+      assert.deepEqual(result?.completed, { label: '실행', enabled: false, inComposer: true, headerStop: false, outputVisible: true },
+        'the cleared composer should disable Run and leave the response visible after completion');
       assert(fakeUpstream.requests.some((body) => body?.body?.stream === true), 'Agentic smoke should reach the streaming upstream');
 
       for (const draft of ['', '다음 실행을 위한 초안']) {
@@ -257,7 +288,39 @@ async function main() {
         const screenshot = await client.send('Page.captureScreenshot', { format: 'png' });
         fs.writeFileSync(screenshotPath, Buffer.from(screenshot.data, 'base64'));
       }
-      console.log(JSON.stringify({ ok: true, pending, result, cancelled, upstreamRequests: fakeUpstream.requests.length, screenshotPath }));
+      const filePath = path.join(portableDir, '초안-복원.txt');
+      fs.writeFileSync(filePath, '저장한 첨부 내용');
+      await client.send('DOM.enable');
+      const doc = await client.send('DOM.getDocument');
+      const fileInput = await client.send('DOM.querySelector', { nodeId: doc.root.nodeId, selector: '#agenticFileInput' });
+      await client.send('DOM.setFileInputFiles', { nodeId: fileInput.nodeId, files: [filePath] });
+      await waitForEvaluation(client, "document.querySelector('#agenticAttachmentPreview .chat-attachment-name')?.textContent === '초안-복원.txt'");
+      await waitForEvaluation(client, "document.querySelector('[data-agentic-draft-storage]')?.textContent === '초안 저장됨'");
+      const appliedMode = await client.evaluate(`(async () => {
+        const { saved } = await window.appApi.getRuntimeConfig();
+        saved.agentic.approvals.executionMode = 'manual';
+        const snapshot = await window.appApi.saveRuntimeConfig({ config: saved });
+        return snapshot.applied.agentic.approvals.executionMode;
+      })()`);
+      assert.equal(appliedMode, 'manual', 'the isolated profile must apply the new approval mode');
+      await client.evaluate("document.documentElement.dataset.reloadProbe = 'before'");
+      await client.send('Page.reload');
+      await checkRestoredComposer(client, draftAfterStop);
+      client.close();
+      const appExited = once(child, 'exit', { signal: AbortSignal.timeout(15000) });
+      killElectron(child);
+      await appExited;
+      child = launchApp();
+      await waitForDebugger(port, 45000);
+      const restartedPage = await pickPageTarget(port, 45000);
+      const restartedClient = new CdpClient(restartedPage.webSocketDebuggerUrl);
+      await restartedClient.connect();
+      try {
+        await checkRestoredComposer(restartedClient, draftAfterStop);
+      } finally {
+        restartedClient.close();
+      }
+      console.log(JSON.stringify({ ok: true, pending, result, cancelled, draftRestoredAfterRestart: true, upstreamRequests: fakeUpstream.requests.length, screenshotPath }));
     } finally {
       client.close();
     }

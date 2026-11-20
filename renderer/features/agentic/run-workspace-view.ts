@@ -1,4 +1,5 @@
 const { completionForRun, completionPresentation } = require('../../../src/agentic/completionStatus');
+const { codexCommandResults } = require('../../../src/agentic/codexCommandResults');
 
 function createAgenticRunWorkspaceView(dependencies: any = {}) {
   const { state, transcript, esc, escAttr, formatNumber, executionLogView } = dependencies;
@@ -8,6 +9,18 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
     agenticRunEventList, agenticRunTranscriptSegments,
     agenticIsStepActivitySegment, agenticSegmentTitle, agenticSegmentSummary
   } = transcript;
+  const commandCache = new WeakMap();
+  const commandLabels = { passed: '성공', failed: '실패', pending: '결과 대기', unknown: '결과 미확인', not_run: '미실행' };
+
+  function runCommands(run, events = agenticRunEventList(run)) {
+    const status = run?.status || '';
+    const last = events.at(-1);
+    const cached = commandCache.get(events);
+    if (cached && cached.status === status && cached.length === events.length && cached.last === last) return cached.rows;
+    const rows = codexCommandResults(events, status);
+    commandCache.set(events, { status, length: events.length, last, rows });
+    return rows;
+  }
 
   function agenticTodoProgress(run) {
     const output = latestAgenticTodoOutput(run);
@@ -41,15 +54,18 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
     return `${hours}:${minutes}:${remaining}`;
   }
 
-  function agenticRunPresentation(run, nowMs = Date.now()) {
-    const activity = agenticCurrentActivity(run);
+  function agenticRunPresentation(run, nowMs = Date.now(), relatedRuns = undefined) {
+    const activity = agenticCurrentActivity(run, relatedRuns);
     const startedMs = new Date(runStartedAt(run)).getTime();
     const active = ['running', 'waiting_approval'].includes(String(activity.status || ''));
     const endMs = active ? Number(nowMs) : new Date(runLastUpdatedAt(run)).getTime();
+    const events = agenticRunEventList(run);
+    const failedCommands = events.length ? runCommands(run, events).filter(row => row.status === 'failed').length : run?.failedCommandCount;
     return {
       status: String(activity.status || 'idle'),
       activitySource: String(activity.source || ''),
       statusLabel: String(activity.runLabel || '대기'),
+      failedCommandLabel: failedCommands > 0 ? `명령 실패 ${formatNumber(failedCommands)}건` : '',
       tone: String(activity.tone || 'subtle'),
       activityLabel: String(activity.activityLabel || '대기 중'),
       elapsedLabel: endMs >= startedMs ? elapsedLabel(endMs - startedMs) : '—',
@@ -133,6 +149,7 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
               ${context.pendingApprovals > 0 && presentation.status === 'waiting_approval'
                 ? `<button type="button" class="agentic-run-approval-link" data-agentic-show-approvals aria-label="승인 요청 ${formatNumber(context.pendingApprovals)}건 보기">${statusLabel}</button>`
                 : statusLabel}
+              <span class="pill danger" data-agentic-header-command-failure${presentation.failedCommandLabel ? '' : ' hidden'}>${esc(presentation.failedCommandLabel)}</span>
               <span data-agentic-current-activity data-agentic-activity-source="${escAttr(presentation.activitySource)}"${presentation.activityLabel === presentation.statusLabel ? ' hidden' : ''}>${esc(presentation.activityLabel)}</span>
             </span>
             <time data-agentic-elapsed>${esc(presentation.elapsedLabel)}</time>
@@ -150,7 +167,7 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
       ['conversation', '대화', 'agenticConversationPanel'],
       ['document', '요청·계획', 'agenticDocumentPanel'],
       ['changes', `변경 ${formatNumber(Number(context.changedFiles || 0))}`, 'agenticChangesPanel'],
-      ['verification', context.verificationCount ? `검증 ${formatNumber(Number(context.verificationCount))}` : '검증', 'agenticVerificationPanel'],
+      ['verification', context.verification?.tabLabel || '검증', 'agenticVerificationPanel'],
       ['logs', '실행 기록', 'agenticLogsPanel']
     ];
     return `
@@ -158,7 +175,7 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
         <div class="agentic-center-tabs" data-agentic-center-tabs role="tablist" aria-label="실행 보기" ${context.hasRun === false ? 'hidden' : ''}>
           ${centerViews.map(([view, label, panelId]) => `
             <button id="agenticCenterTab-${view}" type="button" role="tab"
-              data-agentic-center-view="${view}" aria-controls="${panelId}"
+              data-agentic-center-view="${view}" aria-controls="${panelId}"${view === 'verification' && context.verification ? ` title="${escAttr(context.verification.label)}"` : ''}
               aria-selected="${selected === view}" tabindex="${selected === view ? '0' : '-1'}">${esc(label)}</button>
           `).join('')}
         </div>
@@ -193,8 +210,7 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
     return String(event?.text || event?.message || event?.output?.hypothesis || '').trim();
   }
 
-  function agenticVerificationRows(run) {
-    const events = agenticRunEventList(run);
+  function agenticVerificationRows(run, events = agenticRunEventList(run)) {
     const completion = [...events].reverse().find(event => event.type === 'completion_evidence')?.output
       || run?.completionEvidence || run?.stats?.completionEvidence;
     const plan = [...events].reverse().find(event => event.type === 'verification_plan')?.output || completion?.verificationPlan;
@@ -212,6 +228,29 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
     return (completion?.checks || []).map(check => ({ title: check.command, command: check.command, cwd: check.cwd,
       summary: `종료 코드 ${check.exitCode ?? '미확인'}`, status: !check.completed ? 'pending' : check.stale ? 'stale'
         : check.exitCode === 0 ? 'passed' : 'failed' }));
+  }
+
+  function agenticVerificationSummary(run) {
+    const events = agenticRunEventList(run);
+    const completion = transcript.agenticCompletionForRun ? transcript.agenticCompletionForRun(run) : completionForRun({ ...run, events });
+    const commands = runCommands(run, events);
+    const native = completion?.engine === 'codex' || (!completion && commands.length > 0);
+    const rows = native ? commands : agenticVerificationRows(run, events);
+    const tabLabel = rows.length ? `검증 ${formatNumber(rows.length)}` : '검증';
+    if (native) {
+      const counts = Object.entries(commandLabels).flatMap(([status, name]) => {
+        const count = commands.filter(row => row.status === status).length;
+        return count ? [`${name} ${formatNumber(count)}건`] : [];
+      });
+      const label = rows.length ? [`명령 ${formatNumber(rows.length)}건`, ...counts].join(' · ') : '명령 실행 기록 없음';
+      return { rows, native, completion, tabLabel, label };
+    }
+    const required = rows.filter(row => !row.informational);
+    const passed = required.filter(row => row.status === 'passed').length;
+    const failed = required.filter(row => row.status === 'failed').length;
+    const label = required.length ? `${formatNumber(required.length)}개 항목 · 통과 ${formatNumber(passed)}${failed ? ` · 실패 ${formatNumber(failed)}` : ''}`
+      : rows.length ? `참고 기록 ${formatNumber(rows.length)}건` : '아직 검증 기록이 없습니다';
+    return { rows, native, completion, tabLabel, label, required, passed };
   }
 
   function renderAgenticWorkDocument(run) {
@@ -312,26 +351,21 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
           ${renderAgenticCompletionEvaluation(event.output, null)}</details>`).join('')}</details>` : '');
   }
 
-  function renderAgenticVerificationView(run) {
-    const completion = completionForRun({ ...run, events: agenticRunEventList(run) });
-    if (completion?.engine === 'codex') {
-      const commands = agenticRunEventList(run).filter(event => event.type === 'tool_result' && event.output?.type === 'commandExecution');
+  function renderAgenticVerificationView(run, verification = agenticVerificationSummary(run)) {
+    const { rows, completion } = verification;
+    if (verification.native) {
       return `<div class="agentic-verification-view" data-agentic-verification-view>
         <section class="agentic-completion-evaluation"><header><h3>${esc(completionPresentation(completion).title)}</h3></header>
           <p class="agentic-completion-summary">요청 처리 결과와 검증 설명은 Codex 답변에서 확인할 수 있습니다.</p></section>
-        <header><div><p class="eyebrow">EXECUTION</p><h3>명령 실행 결과</h3></div><span class="pill">${commands.length}개</span></header>
-        ${commands.length ? `<div class="agentic-verification-list">${commands.map(event => {
-          const output = event.output;
-          const status = output.exitCode == null ? 'pending' : output.exitCode === 0 ? 'passed' : 'failed';
-          return `<article data-agentic-verification-status="${status}"><span class="agentic-verification-mark" aria-hidden="true"></span><div><strong><code>${esc(output.command || '')}</code></strong><p>작업 폴더: ${esc(output.cwd || '.')}</p>
-            ${output.aggregatedOutput ? `<details><summary>출력 보기</summary><pre>${esc(output.aggregatedOutput)}</pre></details>` : ''}</div>
-            <span class="pill ${status === 'passed' ? 'good' : status === 'failed' ? 'danger' : ''}">${output.exitCode == null ? esc(output.status || '대기') : `종료 코드 ${esc(output.exitCode)}`}</span></article>`;
-        }).join('')}</div>` : '<p class="empty-note">실행된 명령이 없습니다.</p>'}
+        <header><div><p class="eyebrow">EXECUTION</p><h3>명령 실행 결과</h3><p class="agentic-completion-summary">${esc(verification.label)}</p></div></header>
+        ${rows.length ? `<div class="agentic-verification-list">${rows.map(row => `
+          <article data-agentic-verification-status="${escAttr(row.status)}"><span class="agentic-verification-mark" aria-hidden="true"></span><div><strong><code>${esc(row.command || '명령 미확인')}</code></strong>${row.cwd ? `<p>작업 폴더: ${esc(row.cwd)}</p>` : ''}
+            ${row.output ? `<details><summary>출력 보기</summary><pre>${esc(row.output)}</pre></details>` : ''}</div>
+            <span class="pill ${row.status === 'passed' ? 'good' : row.status === 'failed' ? 'danger' : ''}">${esc(commandLabels[row.status])}${row.exitCode == null ? '' : ` · 종료 코드 ${esc(row.exitCode)}`}</span></article>
+        `).join('')}</div>` : ''}
       </div>`;
     }
-    const rows = agenticVerificationRows(run);
-    const requiredRows = rows.filter(row => !row.informational);
-    const passed = requiredRows.filter((row) => row.status === 'passed').length;
+    const { required: requiredRows, passed } = verification;
     const labels = { pending: '대기', passed: 'PASS', failed: 'FAIL', stale: '재검증 필요', blocked: '진행 불가', not_run: '미실행' };
     return `
       <div class="agentic-verification-view" data-agentic-verification-view>
@@ -419,6 +453,7 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
     renderAgenticCommandLog,
     renderAgenticActivityTree,
     agenticVerificationRows,
+    agenticVerificationSummary,
     renderAgenticTodoInspector
   };
 }

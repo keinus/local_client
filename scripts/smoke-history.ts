@@ -71,11 +71,11 @@ function main() {
   store.appendTurn({
     threadId: 't2',
     userContent: 'question',
-    assistantContent: 'answer',
+    assistantContent: '    answer()\n',
     model: 'm',
     ragEnabled: false,
     kbId: 'k2',
-    metadata: { req_id: 'r3' }
+    metadata: { req_id: 'r3', source: 'agentic' }
   });
   store.appendMessage({
     threadId: 'legacy-user-only',
@@ -176,7 +176,7 @@ function main() {
   const byT2 = store.listRecentMessages('t2', 10);
   assert(byT2.length === 3, `expected 3 t2 messages got ${byT2.length}`);
   assert(byT2.some((row) => row.role === 'user'), 't2 user role missing');
-  assert(byT2.some((row) => row.role === 'assistant'), 't2 assistant role missing');
+  assert(byT2.some((row) => row.role === 'assistant' && row.content === '    answer()\n'), 'SMOKE FAIL: Agentic chat history must preserve Markdown indentation and final newline');
   assert(byT2.some((row) => row.content === 'trailing prompt without answer'), 't2 trailing prompt missing');
 
   const byDedupe = store.listRecentMessages('dedupe', 10);

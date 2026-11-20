@@ -185,7 +185,11 @@ function main() {
       step: 1,
       text: `chunk-${index}\n`
     })),
-    { type: 'step_finish', step: 1, finishReason: 'stop' }
+    { type: 'step_finish', step: 1, finishReason: 'stop' },
+    { type: 'text_delta', callId: 'intro', text: '소개' },
+    { type: 'text_delta', callId: 'answer', text: '그림 위' },
+    { type: 'artifact_created', output: { artifact: { relativePath: 'output/image.png' } } },
+    { type: 'text_delta', callId: 'answer', text: '그림 아래' }
   ];
   recordAgenticRun(dataRoot, {
     runId: 'run_long_stream',
@@ -203,6 +207,9 @@ function main() {
     .join('');
   assert(restoredText.includes('chunk-0'), 'stored long stream should preserve first text delta');
   assert(restoredText.includes('chunk-649'), 'stored long stream should preserve final text delta beyond the old event cap');
+  const messageParts = longRun.events.filter(event => event.callId).map(event => [event.callId, event.text]);
+  assert(JSON.stringify(messageParts) === JSON.stringify([['intro', '소개'], ['answer', '그림 위'], ['answer', '그림 아래']]),
+    'history must retain separate Markdown messages and preserve the image boundary within a message');
 
   const store = createAgenticSessionStore(dataRoot);
   store.appendRun({

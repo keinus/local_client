@@ -1,8 +1,101 @@
 const { CHAT_ATTACHMENT_MAX_COUNT, chatAttachmentDuplicateKey } = require('../../shared/attachments');
 
-function createAgenticComposerState({ state, now = () => Date.now() }) {
+function createAgenticComposerState({ state, now = () => Date.now(), getAppApi, onStorageStatusChange }: any) {
   let activeKey = '';
   const keyFor = (workspaceId = state.agenticWorkspaceId, threadId = state.agenticThreadId) => JSON.stringify([String(workspaceId || ''), String(threadId || '')]);
+  const activeThreads = new Map();
+  const loadedWorkspaces = new Set();
+  const storedAttachments = new Map();
+  const storageStates = new Map();
+  const latestWrites = new Map();
+  const writer = globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  let writeNumber = 0;
+  let draftNumber = 0;
+
+  function report(key, status) {
+    if ((storageStates.get(key) || '') === status) return;
+    if (status) storageStates.set(key, status);
+    else storageStates.delete(key);
+    onStorageStatusChange?.();
+  }
+
+  function storageStatus() {
+    const workspaceId = state.agenticWorkspaceId;
+    return [storageStates.get('read:' + workspaceId), storageStates.get('selection:' + workspaceId), storageStates.get(keyFor())].filter(Boolean).join(' · ');
+  }
+
+  async function write(key, input, onSuccess, pending = '', saved = '') {
+    if (!getAppApi) return;
+    const request = ++writeNumber;
+    latestWrites.set(key, request);
+    report(key, pending);
+    try {
+      await getAppApi().saveAgenticDraft(input);
+      if (latestWrites.get(key) !== request) return;
+      onSuccess?.();
+      report(key, saved);
+    } catch {
+      if (latestWrites.get(key) === request) {
+        report(key, input.active ? '마지막 작업 위치를 저장하지 못했습니다.' : '초안을 저장하지 못했습니다. 창을 닫기 전에 입력을 복사해 주세요.');
+      }
+    }
+  }
+
+  function rememberThread(draft, edited = false) {
+    const { workspaceId, threadId } = draft;
+    if (!workspaceId || !threadId || activeThreads.get(workspaceId) === threadId) return;
+    if (!edited && storageStates.has('read:' + workspaceId)) return;
+    activeThreads.set(workspaceId, threadId);
+    void write('selection:' + workspaceId, { workspaceId, threadId, active: true }, null);
+  }
+
+  function persist(draft) {
+    const { workspaceId, threadId, text, attachments } = draft;
+    if (!workspaceId || !threadId) return;
+    const key = keyFor(workspaceId, threadId);
+    if (key === activeKey) rememberThread(draft, true);
+    // Ordered revisions let the main process clear earlier writes from this renderer even if an acknowledgement is late.
+    const token = `${writer}/${String(++draftNumber).padStart(16, '0')}`;
+    draft.token = token;
+    const empty = !text && !attachments.length;
+    // Only send attachment bodies until the main process has saved this exact list.
+    const payload = { workspaceId, threadId, text, token, empty,
+      ...(storedAttachments.get(key) === attachments ? {} : { attachments }) };
+    void write(key, payload, () => {
+      draft.savedToken = empty ? '' : token;
+      storedAttachments.set(key, attachments);
+    }, '초안 저장 중…', empty ? '' : '초안 저장됨');
+  }
+
+  async function loadWorkspace(workspaceId) {
+    if (!loadedWorkspaces.has(workspaceId) && getAppApi) {
+      try {
+        const { activeThreadId, drafts } = await getAppApi().readAgenticDrafts({ workspaceId });
+        if (!loadedWorkspaces.has(workspaceId)) {
+          for (const row of drafts) {
+            const key = keyFor(workspaceId, row.threadId);
+            const draft = entry(key);
+            if (draft.revision) continue;
+            Object.assign(draft, { text: row.text, token: row.token, savedToken: row.token, attachments: row.attachments, updatedAt: row.updatedAt,
+              selectionStart: row.text.length, selectionEnd: row.text.length });
+            if (key === activeKey) {
+              state.agenticTaskDraft = draft.text;
+              state.agenticAttachments = draft.attachments;
+            }
+            storedAttachments.set(key, draft.attachments);
+            storageStates.set(key, '초안 저장됨');
+          }
+          if (activeThreadId && !activeThreads.has(workspaceId)) activeThreads.set(workspaceId, activeThreadId);
+          loadedWorkspaces.add(workspaceId);
+          report('read:' + workspaceId, '');
+        }
+      } catch {
+        report('read:' + workspaceId, '저장된 초안을 불러오지 못했습니다. 프로젝트를 다시 열어 주세요.');
+        return activeThreads.get(workspaceId) || null;
+      }
+    }
+    return activeThreads.get(workspaceId) || '';
+  }
 
   function entry(key) {
     const rows = state.agenticDraftsByContext || (state.agenticDraftsByContext = {});
@@ -21,12 +114,14 @@ function createAgenticComposerState({ state, now = () => Date.now() }) {
     const draft = entry(key);
     const text = String(state.agenticTaskDraft || '');
     const attachments = Array.isArray(state.agenticAttachments) ? state.agenticAttachments : [];
-    if (draft.text !== text || draft.attachments !== attachments) {
-      draft.revision += 1;
-      draft.updatedAt = now();
-    }
+    const changed = draft.text !== text || (draft.attachments !== attachments && (draft.attachments.length || attachments.length));
     draft.text = text;
     draft.attachments = attachments;
+    if (changed) {
+      draft.revision += 1;
+      draft.updatedAt = now();
+      persist(draft);
+    }
     return draft;
   }
 
@@ -34,7 +129,9 @@ function createAgenticComposerState({ state, now = () => Date.now() }) {
     const key = keyFor();
     if (!activeKey) {
       activeKey = key;
-      return captureProjection(key);
+      const draft = captureProjection(key);
+      rememberThread(draft);
+      return draft;
     }
     captureProjection(activeKey);
     if (key !== activeKey) {
@@ -44,6 +141,7 @@ function createAgenticComposerState({ state, now = () => Date.now() }) {
       activeKey = key;
       state.agenticAttachmentPanelOpen = false;
       state.agenticComposerNotice = '';
+      rememberThread(draft);
     }
     return entry(key);
   }
@@ -75,7 +173,7 @@ function createAgenticComposerState({ state, now = () => Date.now() }) {
 
   function snapshot() {
     const draft = sync();
-    return Object.freeze({ key: activeKey, revision: draft.revision, text: draft.text,
+    return Object.freeze({ key: activeKey, revision: draft.revision, draftToken: draft.token, savedDraftToken: draft.savedToken, text: draft.text,
       attachments: Object.freeze(draft.attachments.map((row) => Object.freeze({ ...row }))) });
   }
 
@@ -90,6 +188,10 @@ function createAgenticComposerState({ state, now = () => Date.now() }) {
       state.agenticTaskDraft = '';
       state.agenticAttachments = draft.attachments;
     }
+    // The main process deletes the matching token only after accepting this run.
+    latestWrites.delete(submission.key);
+    storedAttachments.delete(submission.key);
+    report(submission.key, '');
     return true;
   }
 
@@ -105,6 +207,8 @@ function createAgenticComposerState({ state, now = () => Date.now() }) {
     draft.text = submission.text;
     draft.attachments = submission.attachments.map((row) => ({ ...row }));
     draft.revision += 1;
+    draft.updatedAt = now();
+    persist(draft);
     if (activeKey === submission.key) {
       state.agenticTaskDraft = draft.text;
       state.agenticAttachments = draft.attachments;
@@ -117,9 +221,11 @@ function createAgenticComposerState({ state, now = () => Date.now() }) {
     if (operation.generation !== draft.generation || draft.attachments.length >= CHAT_ATTACHMENT_MAX_COUNT) return false;
     const key = chatAttachmentDuplicateKey(attachment);
     if (key && draft.attachments.some((row) => chatAttachmentDuplicateKey(row) === key)) return false;
-    draft.attachments.push(attachment);
+    draft.attachments = [...draft.attachments, attachment];
+    if (activeKey === operation.key) state.agenticAttachments = draft.attachments;
     draft.revision += 1;
     draft.updatedAt = now();
+    persist(draft);
     return true;
   }
 
@@ -136,7 +242,7 @@ function createAgenticComposerState({ state, now = () => Date.now() }) {
     ));
   }
 
-  return { keyFor, sync, capturePrompt, setText, activate, snapshot, clearSubmitted, restoreSubmitted, beginAttachment, addAttachment, removeAttachment, listDrafts };
+  return { keyFor, sync, capturePrompt, setText, activate, loadWorkspace, storageStatus, snapshot, clearSubmitted, restoreSubmitted, beginAttachment, addAttachment, removeAttachment, listDrafts };
 }
 
 module.exports = { createAgenticComposerState };

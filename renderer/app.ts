@@ -142,6 +142,7 @@ agenticFeature = createAgenticFeature({
   nextPaintFrame: (...args) => shellFeature.nextPaintFrame(...args),
   getMarkdownViewer: () => window.ChatMarkdownViewer,
   showNotice: (...args) => chatFeature.showNotice(...args),
+  setView: (...args) => shellFeature.setView(...args),
   renderViews: (...args) => shellFeature.mount(...args),
   updateView: (...args) => shellFeature.render(...args),
   resizePromptElement: (...args) => shellFeature.resizePromptElement(...args),

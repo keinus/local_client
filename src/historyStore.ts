@@ -230,9 +230,10 @@ function createHistoryStore(dataRoot, config: any = {}) {
   function appendTurn({ threadId, userContent, assistantContent, model, ragEnabled, kbId, metadata, userMetadata, assistantMetadata }) {
     const id = normalizedThreadId(threadId);
     const userText = String(userContent || '').trim();
-    const assistantText = String(assistantContent || '').trim();
+    const rawAnswer = String(assistantContent ?? '');
+    const assistantText = (assistantMetadata?.source ?? metadata?.source) === 'agentic' ? rawAnswer : rawAnswer.trim();
     const assistantHasThinking = hasThinkingMetadata(assistantMetadata || metadata);
-    if (!userText || (!assistantText && !assistantHasThinking)) return false;
+    if (!userText || (!assistantText.trim() && !assistantHasThinking)) return false;
     const timestamp = nowMs();
     const tx = db.transaction(() => {
       appendMessageInTransaction({

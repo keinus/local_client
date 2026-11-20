@@ -12,6 +12,8 @@ npm.cmd run smoke:all
 
 `smoke:all`의 실제 목록은 `scripts/smoke-all.ts`가 관리합니다. 첫 실패에서 비정상 종료하며, `package.json`의 모든 smoke 명령이나 실제 외부 서비스 검증을 포함하는 명령은 아닙니다. 이름에 UI가 들어가도 정적 소스 검사인지 실제 Electron 실행인지는 각 스크립트에서 확인해야 합니다.
 
+`npm install`로 프로젝트의 Node와 Electron을 준비한 뒤 Windows 스모크를 실행합니다. 두 런타임 모두 Windows 프로세스 종료 중 발생하던 libuv 경합 수정이 포함된 버전을 사용합니다. [Node.js 수정 내역](https://nodejs.org/en/blog/release/v24.20.0/)
+
 ## 변경 영역별 추가 검사
 
 | 영역 | 명령 |
@@ -36,6 +38,8 @@ npm.cmd run smoke:all
 | 영역 | 명령 |
 | --- | --- |
 | Codex 프로토콜·설정·실행 수명 | `npm run smoke:agentic-codex-client`, `npm run smoke:agentic-codex-config`, `npm run smoke:agentic-codex-runtime` |
+| Agentic 실행·승인 표시와 재시작 복원 | `npm run smoke:agentic-completion-ui`, `npm run smoke:agentic-drafts` |
+| Agentic 프로젝트 선택·작업 기록·오류 복구 | `npm run smoke:agentic-project-picker`, `npm run smoke:agentic-history-view`, `npm run smoke:agentic-failure-recovery` |
 | 연결 재사용·취소·장애 후 폐기 | `npm run smoke:codex-connections` |
 | 모델 컨텍스트 한도와 압축 복구 | `npm run smoke:agentic-codex-context` |
 | 로컬 OS·셸 문맥, 재개와 잘못된 도구 이력 처리 | `npm run smoke:agentic-codex-live` |

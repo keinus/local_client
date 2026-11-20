@@ -72,7 +72,7 @@ function main() {
   const liveAppendSource = rendererDeclarationSources(rendererSources, [
     'prepareAgenticLivePlainHost',
     'agenticLiveTextNode',
-    'agenticTrailingNewlineCount',
+    'resetAgenticLiveAssistantText',
     'appendAgenticLiveAssistantText',
     'appendAgenticLiveReasoningText',
     'scheduleAgenticLivePostMutation',
@@ -174,7 +174,7 @@ function main() {
   assert(/function\s+appendAgenticRunOutput/.test(agenticControllerSource), 'agentic live output appender missing');
   assert(/function\s+appendAgenticRunThinking/.test(agenticControllerSource), 'agentic thinking appender missing');
   assert(/function\s+appendReadableTextChunk/.test(conversationTextSource), 'readable text chunk join helper missing');
-  assert(/liveThinking:\s*appendAgenticReasoningChunk\(previous,\s*chunk\)/.test(agenticControllerSource), 'Agentic thinking chunks should be joined with a readable boundary');
+  assert(/liveThinking:\s*appendAgenticReasoningChunk\(previous,\s*chunk\)/.test(agenticControllerSource), 'Agentic thinking should retain the provider delta boundaries');
   assert(/function\s+appendAgenticLiveOutput/.test(transcriptViewSource), 'agentic DOM live output appender missing');
   assert(/function\s+appendAgenticLiveThinking/.test(transcriptViewSource), 'agentic DOM live thinking appender missing');
   assert(/function\s+agenticOutputScrollElement/.test(transcriptViewSource), 'Agentic output should resolve the actual inner scroll surface');
@@ -225,12 +225,12 @@ function main() {
   assert(/function\s+agenticRunTranscriptSegments/.test(transcriptSource), 'Agentic output should build renderer-local transcript segments from events');
   assert(/function\s+appendAgenticRunEvent/.test(agenticControllerSource), 'Agentic stream handler should persist events on the active run for segmented rendering');
   assert(/appendAgenticRunEvent\(runId,\s*agentic\)/.test(runEventHandlerSource), 'Agentic run event handler should append each agentic event to the active run');
-  assert(/function\s+appendAgenticReasoningChunk/.test(conversationTextSource), 'Agentic reasoning should use a dedicated readable chunk joiner');
+  assert(/function\s+appendAgenticReasoningChunk/.test(conversationTextSource), 'Agentic reasoning should use its raw delta joiner');
   assert(/function\s+normalizeAgenticAssistantDisplayText/.test(conversationTextSource), 'Agentic assistant display text should trim excessive edge whitespace');
   assert(/function\s+mergeAgenticRunEventList/.test(agenticEventsSource), 'Agentic streaming deltas should be coalesced before event retention caps are applied');
   assert(/function\s+trimAgenticEventRows/.test(agenticEventsSource) && /function\s+agenticAlwaysRetainEvent/.test(agenticEventsSource), 'Agentic event retention should preserve important result/status events before trimming');
   assert(/mergeAgenticRunEventList\([\s\S]*event[\s\S]*\)/.test(appendRunEventSource), 'Agentic run event appender should merge streaming delta events');
-  assert(/appendAgenticReasoningChunk/.test(transcriptSource) && /String\(segment\.kind\s*\|\|\s*''\)\s*===\s*'reasoning'/.test(transcriptSource), 'Agentic transcript builder should preserve readable reasoning boundaries');
+  assert(/appendAgenticReasoningChunk/.test(transcriptSource) && /String\(segment\.kind\s*\|\|\s*''\)\s*===\s*'reasoning'/.test(transcriptSource), 'Agentic transcript builder should retain the source of each reasoning item');
   assert(/agenticAppendSegmentText\(segments,\s*runId,\s*step,\s*'reasoning'/.test(transcriptSource), 'Agentic transcript should create separate reasoning segments');
   assert(/kind:\s*'command'/.test(transcriptSource), 'Agentic transcript should create separate command segments from tool_start');
   assert(/kind:\s*'model_status'/.test(transcriptSource), 'Agentic transcript should create model status segments from model_step events');
@@ -335,7 +335,6 @@ function main() {
   assert(/markdownViewer\(\)\.renderMarkdown/.test(transcriptViewSource), 'Agentic live markdown hosts should use the injected shared markdown renderer');
   assert(/renderAgenticLiveThinkingMarkdownHosts\(box\)/.test(liveMessagesSource), 'Agentic live thinking should render markdown after manual message HTML is mounted');
   assert(/host\.dataset\.agenticLivePlain\s*=\s*'true'/.test(transcriptViewSource), 'Agentic live assistant and reasoning hosts should stay in plain streaming mode');
-  assert(/normalizeAgenticAssistantDisplayText\(rawContent\)/.test(transcriptViewSource), 'Agentic completed assistant markdown should render without excessive edge whitespace');
   assert(/function\s+appendAgenticLiveAssistantText/.test(liveAppendSource), 'Agentic live assistant output should have an incremental text append helper');
   assert(/textNode\.appendData\(chunk\)/.test(liveAppendSource), 'Agentic live assistant output should append only the incoming chunk');
   assert(!/normalizeAgenticAssistantDisplayText\(`\$\{output\.textContent/.test(liveAppendSource), 'Agentic live assistant output must not rebuild the whole accumulated transcript per delta');

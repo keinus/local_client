@@ -14,7 +14,7 @@
 - 영문 보조명: `Private Archive`
 - 코드 패키지: `personal-archive-desktop`
 - 패키징 이름: `PrivateArchive`
-- 현재 버전: `0.7.29`
+- 현재 버전: `0.7.30`
 - 문서 기준일: `2026-11-18`
 - 주요 기술: Electron, TypeScript, SQLite, LanceDB, Transformers.js, React, OpenAI-compatible API
 - 관련 문서: [사용자 매뉴얼](./manual.md), [제품 요구사항](./prd.md), [기술 사양](./spec.md), [RAG 설계 문서](./rag.md)
@@ -157,7 +157,7 @@ Agentic은 지정한 로컬 또는 SSH 작업공간에서 Codex 작업을 실행
 - 로컬 파일·패치·셸 도구와 SSH 파일·셸 도구
 - 첫 실행 전 모델 선택과 대화별 모델 잠금
 - 이미지·텍스트 파일 첨부와 대화 내 찾기
-- Admin > Skills에서 관리하는 Superpowers와 Matt Pocock 기본 스킬
+- 도구 관리의 스킬 목록에서 관리하는 Superpowers와 Matt Pocock 기본 스킬
 - stdio MCP server의 tools/resources/prompts
 - 작업공간의 파일·실행 정책과 설정된 승인 방식
 - step-scoped reasoning과 folded command/result transcript
@@ -175,7 +175,7 @@ Admin은 런타임 연결과 기본 정책을 관리합니다.
 - upstream Base URL, token, 기본 모델 설정
 - upstream model catalog와 chat endpoint 경로 설정
 - 모델 catalog 동기화와 모델 profile 확인
-- 모델별 추론 강도와 출력·추론 합산 예산 설정. 엔진을 선택할 필요 없이 모델이 지원하는 강도만 표시하며, 별도 숫자 추론 예산은 모델 API가 지원 정보를 제공할 때만 표시합니다. 기본값은 요청 필드를 생략합니다. Admin → AI 연결의 설정 방식은 [사용 설명서](manual.md#모델별-생성-설정)를 참고하세요.
+- 모델별 추론 강도와 출력·추론 합산 예산 설정. 엔진을 선택할 필요 없이 모델이 지원하는 강도만 표시하며, 별도 숫자 추론 예산은 모델 API가 지원 정보를 제공할 때만 표시합니다. 기본값은 요청 필드를 생략합니다. 환경 설정 → 모델과 연결 옵션의 사용법은 [사용 설명서](manual.md#모델별-생성-설정)를 참고하세요.
 - Upstream API idle timeout 설정(기본 15분, 스트림 청크마다 갱신, Agentic 단일 모델 호출 전체 상한 30분 이상)
 - RAG context budget, 통합 근거 Top-K와 MCP 근거 포함 여부 설정
 - `갱신 필요` Wiki를 기본 RAG에 포함할지 결정하는 명시적 고급 옵션(기본 off)
@@ -214,7 +214,7 @@ ANN + BM25 + n-gram candidates
 
 ANN 전체 후보 60개와 중복을 비교하지 않으므로 ANN 40위 문서도 BM25 추가 후보가 될 수 있습니다. 중복 문서의 서로 다른 근거 청크는 합치되 벡터 청크를 우선 보존합니다. 최신 revision·상태 검증 뒤 선택하고 matched chunk만 가져오며 검색 요청 중 SQLite hydrate는 수행하지 않습니다.
 
-기본 선택은 **벡터 20개 → 중복 없는 BM25 최대 2개 → 중복 없는 그래프 최대 3개**, 총 최대 25개입니다. 설정은 `wiki.denseTopK=20`, `wiki.bm25AppendTopN=2`, `wiki.graphAppendTopN=3`, `wiki.bm25MinAppend=0`이며 Admin > 검색·근거에서 조정합니다. 후보가 없거나 그래프를 꺼도 빈 몫을 다른 채널로 채우지 않습니다. Chat·Agentic·지식 RAG 검색의 기본 Top K는 25이고 저장된 사용자 설정은 유지됩니다. 명시적 Top K는 총 상한이며, 20이면 벡터 20개를 보존합니다. 설정된 세 채널 합보다 큰 명시적 요청만 벡터 몫을 늘리며 대량 조회 최대 1,000개 계약을 유지합니다.
+기본 선택은 **벡터 20개 → 중복 없는 BM25 최대 2개 → 중복 없는 그래프 최대 3개**, 총 최대 25개입니다. 설정은 `wiki.denseTopK=20`, `wiki.bm25AppendTopN=2`, `wiki.graphAppendTopN=3`, `wiki.bm25MinAppend=0`이며 환경 설정 → 검색 옵션에서 조정합니다. 후보가 없거나 그래프를 꺼도 빈 몫을 다른 채널로 채우지 않습니다. Chat·Agentic·지식 RAG 검색의 기본 Top K는 25이고 저장된 사용자 설정은 유지됩니다. 명시적 Top K는 총 상한이며, 20이면 벡터 20개를 보존합니다. 설정된 세 채널 합보다 큰 명시적 요청만 벡터 몫을 늘리며 대량 조회 최대 1,000개 계약을 유지합니다.
 
 `bm25MinAppend=2`는 총 상한 안에서 가능한 BM25 추가 문서 2개를 위해 벡터 뒤쪽 자리를 양보합니다. 25개에서는 보통 기본 방식과 같고, 20개에서는 벡터 18개+BM25 2개가 됩니다. 유효 후보 부족 시 복제하거나 무관한 문서를 만들어 채우지 않으며 부족분을 trace에 기록합니다. ANN이 실패하거나 유효 결과가 없을 때는 별도 복구 경로로 BM25를 총 상한까지 사용하고 exact/n-gram으로 보완합니다. 이때 벡터 출발점이 없으므로 그래프 확장은 하지 않습니다. 기존 weighted RRF는 `wiki.searchRankingMode=weighted_rrf`로 비교 실행할 수 있습니다.
 
@@ -238,15 +238,15 @@ RAG는 `retrieval_order` 순서를 컨텍스트 조립까지 보존합니다. �
 
 `rag.mcpSearchEnabled=true`이고 MCP 전체 설정이 활성화된 경우, 앱은 `autoApproveReadOnly=true`이고 `ragSearchEnabled`가 꺼지지 않은 서버에서 `readOnlyHint=true`로 선언된 데이터 검색 도구만 추가 호출합니다. 새 Private Airgap Docs 패키지는 Chat 질문당 `search_docs` 한 번을 우선 호출하고, 이 capability가 없는 기존 패키지는 `list_libraries`/`query_docs` 경로로 자동 fallback합니다. Air-gap SAST의 `search_rules`도 기본 어댑터에 포함됩니다. MCP hit은 Wiki hit과 동일한 Top-K·모델 입력 토큰 예산 및 citation audit를 통과합니다. Wiki와 MCP 검색은 겹쳐 실행되므로 검색 준비 시간은 두 경로의 합보다 느린 branch에 가까우며, MCP가 느리거나 실패해도 Wiki 검색은 계속됩니다.
 
-Admin > MCP의 서버별 `Chat RAG: On/Off`로 Chat·Agentic·Knowledge의 공통 RAG 검색에서 서버를 제외할 수 있습니다. `Off`로 바꿔도 서버 자체와 Agentic tool/resource/prompt 접근은 계속 활성 상태로 남습니다. 기존 설정처럼 `ragSearchEnabled`가 없는 서버는 하위 호환을 위해 `true`로 처리합니다.
+도구 관리 → MCP 서버에서 서버의 `상세`를 열고 `포함 해제`를 선택하면 Chat·Agentic·Knowledge의 공통 RAG 검색에서 해당 서버를 제외합니다. 이 경우에도 서버 자체와 Agentic tool/resource/prompt 접근은 계속 활성 상태로 남습니다. 기존 설정처럼 `ragSearchEnabled`가 없는 서버는 하위 호환을 위해 `true`로 처리합니다.
 
 Wiki/MCP 혼합 순위는 각 검색기의 내부 순서와 기존 출처별 할당량을 유지하면서, 다음 근거 본문에 실제로 포함된 질의어 수를 비교합니다. 검색기가 선택적으로 반환한 `query_terms`는 최대 16개, 각 80자로 제한하고 원문 질의어와 합쳐 양쪽 본문에 똑같이 적용합니다. 한국어 기술 용어를 영어 문서와 비교할 수 있으며 메타데이터 자체에는 근거 점수를 주지 않습니다. 이 경로는 추가 모델 호출을 하지 않습니다. 현재 판본 코딩 평가와 원본 평가의 분리 기준은 [검색 검증](docs/search-benchmark.md)을 참고하세요.
 
-MCP stdio 서버는 앱이 소유한 별도 utility process에서 관리됩니다. 앱 시작 뒤 활성 서버를 background warmup하고 Private Airgap Docs package router를 미리 compile하지만, Markdown 본문 전체를 미리 읽지는 않습니다. 같은 연결과 discovery cache를 Chat RAG, Agentic runtime, 승인 replay, Admin 상태/테스트가 공유합니다. Chat 또는 Agentic 요청이 끝나면 해당 요청 scope와 대기 중 호출만 취소하며 정상 MCP 서버 프로세스는 유지됩니다. 서버 설정이 바뀌거나 비활성화되면 변경된 서버만 다시 시작하고, Admin의 `Reload all`은 활성 서버를 명시적으로 다시 discovery합니다.
+MCP stdio 서버는 앱이 소유한 별도 utility process에서 관리됩니다. 앱 시작 뒤 활성 서버를 background warmup하고 Private Airgap Docs package router를 미리 compile하지만, Markdown 본문 전체를 미리 읽지는 않습니다. 같은 연결과 discovery cache를 Chat RAG, Agentic runtime, 승인 replay, Admin 상태/테스트가 공유합니다. Chat 또는 Agentic 요청이 끝나면 해당 요청 scope와 대기 중 호출만 취소하며 정상 MCP 서버 프로세스는 유지됩니다. 서버 설정이 바뀌거나 비활성화되면 변경된 서버만 다시 시작하고, 도구 관리 → MCP 서버 → 런타임 상태의 `전체 다시 불러오기`는 활성 서버를 명시적으로 다시 discovery합니다.
 
 Private Docs 검색에는 앱의 공통 1900ms 검색 예산과 새 패키지 내부의 1700ms deadline이 따로 적용됩니다. 새 `search_docs`가 내부 deadline까지 모은 bounded evidence를 `partial`로 반환하면 사용할 수 있는 근거는 답변에 포함될 수 있습니다. 기존 legacy 서버가 앱 guard를 넘기면 100ms 뒤 응답 probe를 실행하고, 응답하지 않은 경우에만 그 서버 연결 하나를 교체합니다. 다른 MCP 연결과 Wiki 검색은 유지됩니다.
 
-Chat RAG 상세 trace의 MCP 서버 행에는 `connection_reused`, `wait_ms`, `discovery_ms`, `tool_ms`, `restart_count`가 표시됩니다. Airgap 상세 timing의 `route_ms`, `ripgrep_ms`, `hydrate_ms`, `rank_ms`(JSON에서는 각각 `airgap.timing_ms.route`, `ripgrep`, `hydrate`, `rank`)는 범위 선택, 후보 검색, 본문 적재, 최종 정렬 시간을 뜻합니다. 선택된 scope ID와 `candidate_count`/`documents_read`는 router가 고른 공개 범위, 검색 후보 수, 실제 읽은 문서 수이며, `recovery_scheduled`는 legacy timeout 뒤 해당 연결의 100ms recovery probe가 예약됐음을 뜻합니다. `MCP warm`은 기존 연결과 discovery cache를 재사용한 요청, `MCP cold`는 시작 또는 discovery 비용을 낸 요청, `MCP timeout`은 요청 상한 초과입니다. Admin > MCP에서는 서버별 warm/cold 상태, 최근 discovery/call 시간, 재시작 횟수와 redaction된 마지막 오류를 확인할 수 있습니다.
+Chat RAG 상세 trace의 MCP 서버 행에는 `connection_reused`, `wait_ms`, `discovery_ms`, `tool_ms`, `restart_count`가 표시됩니다. Airgap 상세 timing의 `route_ms`, `ripgrep_ms`, `hydrate_ms`, `rank_ms`(JSON에서는 각각 `airgap.timing_ms.route`, `ripgrep`, `hydrate`, `rank`)는 범위 선택, 후보 검색, 본문 적재, 최종 정렬 시간을 뜻합니다. 선택된 scope ID와 `candidate_count`/`documents_read`는 router가 고른 공개 범위, 검색 후보 수, 실제 읽은 문서 수이며, `recovery_scheduled`는 legacy timeout 뒤 해당 연결의 100ms recovery probe가 예약됐음을 뜻합니다. `MCP warm`은 기존 연결과 discovery cache를 재사용한 요청, `MCP cold`는 시작 또는 discovery 비용을 낸 요청, `MCP timeout`은 요청 상한 초과입니다. 도구 관리 → MCP 서버에서는 서버별 warm/cold 상태, 최근 discovery/call 시간, 재시작 횟수와 redaction된 마지막 오류를 확인할 수 있습니다.
 
 Semantic vector는 기본 ON입니다. `wiki.embeddingProvider` 기본값은 `local_transformers`이고, 한국어와 영문을 지원하는 내장 모델은 `dragonkue/multilingual-e5-small-ko-v2` (384 dims)로 고정됩니다. query 입력은 `query:`, 문서 chunk 입력은 `passage:` prefix를 붙입니다. 색인은 계속 chunk 단위로 저장·검색하며, Markdown 구조로 후보 경계를 빠르게 잡은 뒤 실제 E5 tokenizer로 각 최종 passage를 검증합니다. 기본 body target은 448 content token, overlap은 최대 32 content token입니다. title·summary·tags를 합친 metadata는 body 예산을 남기기 위해 특수 토큰을 포함해 최대 64 token으로 잘릴 수 있으며, 최종 passage 전체는 모델 특수 토큰까지 포함해 512 token을 넘지 않습니다. `auto` device는 Intel을 포함한 WebGPU fp32를 먼저 시도하고 실패하면 CPU q8, CPU fp32 순서로 fallback합니다. fallback 결과는 저장 설정으로 쓰지 않고 runtime 상태로만 표시합니다.
 
@@ -260,7 +260,7 @@ Admin의 Semantic Vector 카드에서는 embedding을 명시적으로 미리 준
 
 ## Agentic runtime
 
-**Codex App Server 0.167.1**은 일반 Chat, RAG 답변, Wiki 초안 작성, Agentic의 AI 백엔드입니다. 앱이 로컬에서 프로세스를 시작하고 종료합니다. 모델 서버는 Responses API와 SSE를 지원해야 하며, Wiki 작성과 Agentic에는 도구 호출 지원도 필요합니다.
+**번들 Codex App Server**는 일반 Chat, RAG 답변, Wiki 초안 작성, Agentic의 AI 백엔드입니다. 앱이 로컬에서 프로세스를 시작하고 종료합니다. 모델 서버는 Responses API와 SSE를 지원해야 하며, Wiki 작성과 Agentic에는 도구 호출 지원도 필요합니다. [플랫폼별 Codex 런타임](docs/agentic-codex-runtime.md)
 
 Agentic 실행 전에는 반드시 workspace 폴더를 선택해야 합니다. 작업 히스토리·대화·변경·활동과 work inspector는 유지합니다. workspace의 `.agentic/policy.json`을 Codex 권한으로 전달하고 승인 버튼은 대기 중인 원래 요청에 응답합니다. 이전 엔진의 명령 replay, 시스템 프롬프트, 완료 심사 루프는 제거했습니다.
 

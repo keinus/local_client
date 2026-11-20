@@ -839,7 +839,7 @@ async function main() {
   const adminJobRefreshOrder = [
     'await synchronizeKnowledgeJobs();',
     'renderOpsSummary();',
-    "if (state.view !== 'admin' || state.adminSection !== 'operations') return;",
+    "if (state.view !== 'admin' || !['operations', 'operations/maintenance'].includes(state.adminSection)) return;",
     'setJobControls({ activeJob });',
     'renderAdminVectorStatus();',
     'renderJobs();',

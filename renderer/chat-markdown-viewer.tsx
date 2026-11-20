@@ -152,8 +152,8 @@ function rangeElement(range) {
   return node.parentElement || null;
 }
 
-function openDetailsForRange(range) {
-  for (let el = rangeElement(range); el; el = el.parentElement) {
+function openContainingDetails(element) {
+  for (let el = element; el; el = el.parentElement) {
     if (el instanceof HTMLDetailsElement) el.open = true;
   }
 }
@@ -200,7 +200,7 @@ function applyFindHighlights(container, options: any = {}) {
   }
 
   if (options.scroll === true && activeIndex >= 0) {
-    openDetailsForRange(ranges[activeIndex]);
+    openContainingDetails(rangeElement(ranges[activeIndex]));
     scrollRangeIntoView(ranges[activeIndex]);
   }
 
@@ -1521,6 +1521,36 @@ function MarkdownCode({ className, children, ...rest }) {
   );
 }
 
+function navigateMarkdownFragment(event: React.MouseEvent<HTMLAnchorElement>) {
+  event.preventDefault();
+  const link = event.currentTarget;
+  const viewer = link.closest('.markdown-viewer');
+  const raw = link.hash.slice(1);
+  if (!viewer || !raw) return;
+  let fragment;
+  try {
+    fragment = decodeURIComponent(raw);
+  } catch {
+    return;
+  }
+  const prefix = MARKDOWN_HTML_SANITIZE_SCHEMA.clobberPrefix;
+  const ids = [fragment, prefix + fragment];
+  // GFM keeps non-ASCII footnote IDs percent-encoded in the DOM.
+  if (fragment !== raw) ids.push(raw, prefix + raw);
+  for (const id of ids) {
+    const escaped = CSS.escape(id);
+    const target = Array.from(viewer.querySelectorAll<HTMLElement>(`#${escaped}, a[name=${escaped}]`))
+      .find(element => element.closest('.markdown-viewer') === viewer);
+    if (!target) continue;
+    openContainingDetails(target);
+    if (!target.matches('a[href], button, input, select, textarea, summary, [tabindex]')) target.tabIndex = -1;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: 'start', inline: 'nearest' });
+    target.dispatchEvent(new Event('markdown:fragment-navigate', { bubbles: true }));
+    return;
+  }
+}
+
 function MarkdownLink({ href, children, citationMap = {}, messageKey = '', ...rest }) {
   const rawHref = String(href || '');
   if (rawHref.startsWith(CITATION_LINK_PREFIX)) {
@@ -1560,7 +1590,8 @@ function MarkdownLink({ href, children, citationMap = {}, messageKey = '', ...re
       href={href}
       target={external ? '_blank' : undefined}
       rel={external ? 'noreferrer noopener' : undefined}
-      onClick={localHash ? (event) => event.preventDefault() : rest.onClick}
+      onAuxClick={localHash ? (event) => { if (event.button === 1) event.preventDefault(); } : rest.onAuxClick}
+      onClick={localHash ? navigateMarkdownFragment : rest.onClick}
     >
       {children}
     </a>

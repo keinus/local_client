@@ -1,5 +1,30 @@
 function createAgenticSshConnectionSheet(dependencies: any = {}) {
   const { state, getAppApi, workspace, refreshApprovals, refreshRuns, refreshGit, render, esc, escAttr } = dependencies;
+  let opener = null;
+  let lastMarkup = '';
+
+  function controlSelector(node) {
+    if (!node) return '';
+    if (node.id) return `#${CSS.escape(node.id)}`;
+    const attributes = ['data-agentic-workspace-picker', 'data-agentic-ssh-workspace-action', 'data-agentic-ssh-action', 'data-workspace-id', 'data-target-id', 'data-path'];
+    const selector = attributes.filter(name => node.hasAttribute(name))
+      .map(name => `[${name}="${CSS.escape(node.getAttribute(name))}"]`).join('');
+    if (!selector) return '';
+    const group = node.closest('[data-agentic-workspace-actions]');
+    if (group) return `[data-agentic-workspace-actions="${CSS.escape(group.dataset.agenticWorkspaceActions)}"] ${selector}`;
+    return node.closest('.agentic-empty-state') ? `.agentic-empty-state ${selector}` : selector;
+  }
+
+  function restoreOpener(host, origin) {
+    if (!host || state.view !== 'agentic') return;
+    const source = origin?.node?.isConnected ? origin.node : origin?.selector ? host.querySelector(origin.selector) : null;
+    const alternatives = host.querySelectorAll('.agentic-empty-state [data-agentic-workspace-picker], [data-agentic-workspace-actions="canvas"] [data-agentic-workspace-picker]');
+    for (const control of [source, ...alternatives]) {
+      if (!control || control === document.body || control.disabled || control.closest('[inert]') || !control.getClientRects().length) continue;
+      control.focus({ preventScroll: true });
+      if (document.activeElement === control) return;
+    }
+  }
 
   function icon(name, className = '') {
     const paths = {
@@ -20,7 +45,15 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
     return state.agenticSshFlow;
   }
 
-  function reset(next: any = {}) {
+  function isOpen(current) {
+    return current === flow() && current.open;
+  }
+
+  function reset(next: any = {}, invoker = null) {
+    if (!flow().open && typeof document !== 'undefined') {
+      const node = invoker || document.activeElement;
+      opener = { node, selector: controlSelector(node) };
+    }
     state.agenticSshFlow = {
       open: true,
       step: 'targets',
@@ -45,23 +78,25 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
     };
   }
 
-  async function open() {
+  async function open(invoker = null) {
     if (state.agenticRunning || Number(state.agenticAttachmentPendingCount || 0) > 0) return;
-    reset({ busy: true });
+    reset({ busy: true }, invoker);
+    const current = flow();
     render();
     try {
       const [targetsOut, workspacesOut] = await Promise.all([
         getAppApi()?.listAgenticSshTargets?.(),
         getAppApi()?.listAgenticWorkspaces?.()
       ]);
-      const current = flow();
+      if (!isOpen(current)) return;
       current.targets = Array.isArray(targetsOut?.targets) ? targetsOut.targets : [];
       current.recent = (Array.isArray(workspacesOut?.workspaces) ? workspacesOut.workspaces : [])
         .filter((row) => row?.kind === 'ssh');
       current.busy = false;
     } catch (err) {
-      flow().busy = false;
-      flow().error = err?.message || String(err || 'ssh_targets_failed');
+      if (!isOpen(current)) return;
+      current.busy = false;
+      current.error = err?.message || String(err || 'ssh_targets_failed');
     }
     render();
   }
@@ -69,11 +104,11 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
   async function close() {
     const current = flow();
     const attemptId = String(current.connectionAttemptId || '').trim();
+    current.open = false;
+    render();
     if (attemptId && current.step !== 'opened') {
       await getAppApi()?.cancelAgenticSshConnection?.({ connectionAttemptId: attemptId, reason: 'sheet_closed' }).catch(() => {});
     }
-    current.open = false;
-    render();
   }
 
   async function connect(input) {
@@ -88,6 +123,12 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
     try {
       const pending = getAppApi()?.connectAgenticSshTarget?.(input);
       const out = await pending;
+      if (!isOpen(current)) {
+        if (out?.connectionAttemptId && out.connectionAttemptId !== current.connectionAttemptId) {
+          await getAppApi()?.cancelAgenticSshConnection?.({ connectionAttemptId: out.connectionAttemptId, reason: 'sheet_closed' });
+        }
+        return;
+      }
       current.connectionAttemptId = String(out?.connectionAttemptId || '');
       current.target = out?.target || null;
       current.path = String(out?.home || '/');
@@ -95,6 +136,7 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
       current.busy = false;
       await listDirectory(current.path);
     } catch (err) {
+      if (!isOpen(current)) return;
       current.busy = false;
       current.step = 'targets';
       current.error = err?.message || String(err || 'ssh_connection_failed');
@@ -110,6 +152,8 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
     const requestId = `folder-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     current.directoryRequestId = requestId;
     render();
+    const pathInput = document.getElementById('agenticSshRemotePath') as HTMLInputElement;
+    const pathAtRequest = pathInput?.value;
     try {
       const out = await getAppApi().listAgenticSshRemoteDirectory({
         connectionAttemptId: current.connectionAttemptId,
@@ -118,14 +162,18 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
         showHidden: current.showHidden,
         requestId
       });
-      if (String(out?.connectionAttemptId || '') !== String(current.connectionAttemptId || '')
+      if (!isOpen(current) || String(out?.connectionAttemptId || '') !== String(current.connectionAttemptId || '')
         || String(out?.requestId || '') !== String(current.directoryRequestId || '')) return;
+      if (out.path && out.path !== current.path && pathInput?.isConnected && pathInput.value === pathAtRequest) {
+        pathInput.value = out.path;
+      }
       current.path = String(out?.path || current.path);
       current.parent = String(out?.parent || '');
       current.entries = Array.isArray(out?.entries) ? out.entries : [];
       current.truncated = out?.truncated === true;
       current.busy = false;
     } catch (err) {
+      if (!isOpen(current) || requestId !== current.directoryRequestId) return;
       current.busy = false;
       current.error = err?.message || String(err || 'ssh_directory_failed');
     }
@@ -142,9 +190,10 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
         connectionAttemptId: current.connectionAttemptId,
         path: current.path
       });
+      if (!isOpen(current)) return;
       current.step = 'opened';
       current.open = false;
-      workspace.applyAgenticWorkspaceSelection(out.workspace);
+      if (await workspace.applyAgenticWorkspaceSelection(out.workspace) === false) return;
       await refreshApprovals();
       await refreshRuns({ render: false });
       await refreshGit({ render: false });
@@ -157,7 +206,7 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
 
   async function chooseRecent(workspaceRecord) {
     reset({ step: 'connecting', busy: true });
-    workspace.applyAgenticWorkspaceSelection(workspaceRecord);
+    if (await workspace.applyAgenticWorkspaceSelection(workspaceRecord) === false) return;
     render();
     try {
       const out = await getAppApi().reconnectAgenticWorkspace({ workspaceId: workspaceRecord.id });
@@ -176,14 +225,15 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
   function handleConnectionState(event: any = {}) {
     const current = flow();
     const scope = String(event.workspaceId || '');
-    if (scope === String(state.agenticWorkspaceId || '')) {
-      state.agenticWorkspaceConnectionState = String(event.state || 'disconnected');
-    }
+    const connectionState = String(event.state || 'disconnected');
+    const workspaceChanged = scope && scope === String(state.agenticWorkspaceId || '') && state.agenticWorkspaceConnectionState !== connectionState;
+    if (workspaceChanged) state.agenticWorkspaceConnectionState = connectionState;
     if (scope === String(current.connectionAttemptId || '') || (!current.connectionAttemptId && current.open && current.step === 'connecting')) {
       current.connectionAttemptId = scope || current.connectionAttemptId;
     }
-    if (current.externalPrompt === true && event.state === 'connected') current.open = false;
-    render();
+    const dismissPrompt = current.open && current.externalPrompt && scope === current.connectionAttemptId && connectionState === 'connected';
+    if (dismissPrompt) current.open = false;
+    if (workspaceChanged || dismissPrompt) render();
   }
 
   function handleAuthPrompt(prompt) {
@@ -220,6 +270,7 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
         answers
       });
     } catch (err) {
+      if (!isOpen(current)) return;
       current.busy = false;
       current.error = err?.message || String(err || 'ssh_auth_response_failed');
       render();
@@ -241,18 +292,19 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
         replace: replace === true
       });
     } catch (err) {
+      if (!isOpen(current)) return;
       current.busy = false;
       current.error = err?.message || String(err || 'ssh_host_response_failed');
       render();
     }
   }
 
-  async function workspaceAction(action) {
+  async function workspaceAction(action, invoker = null) {
     const workspaceId = String(state.agenticWorkspaceId || '');
     if (!workspaceId) return;
     try {
       if (action === 'reconnect') {
-        reset({ step: 'connecting', busy: true });
+        reset({ step: 'connecting', busy: true }, invoker);
         render();
         const out = await getAppApi().reconnectAgenticWorkspace({ workspaceId });
         state.agenticWorkspaceConnectionState = String(out?.connection?.state || 'connected');
@@ -267,7 +319,7 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
         state.agenticWorkspaceConnectionState = 'disconnected';
       } else if (action === 'logs') {
         const out = await getAppApi().getAgenticSshConnectionLog({ workspaceId });
-        reset({ step: 'logs', logs: Array.isArray(out?.entries) ? out.entries : [] });
+        reset({ step: 'logs', logs: Array.isArray(out?.entries) ? out.entries : [] }, invoker);
       }
     } catch (err) {
       state.agenticRunEvents = [{ type: 'workspace_error', message: err?.message || String(err || 'ssh_workspace_action_failed') }];
@@ -279,9 +331,12 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
     const action = String(button?.getAttribute?.('data-agentic-ssh-action') || '');
     if (action === 'close') return await close();
     if (action === 'local') {
+      const origin = opener;
       flow().open = false;
       render();
-      return await workspace.selectAgenticWorkspace({ local: true });
+      await workspace.selectAgenticWorkspace({ local: true });
+      if (!flow().open && document.activeElement === document.body) restoreOpener(document.getElementById('view-agentic'), origin);
+      return;
     }
     if (action === 'refresh') return await open();
     if (action === 'quick-connect') {
@@ -360,7 +415,7 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
   function renderTargets(current) {
     return `
       <div class="agentic-workspace-entry-list">
-        <button type="button" class="agentic-workspace-local-entry" data-agentic-ssh-action="local">
+        <button type="button" class="agentic-workspace-local-entry" data-agentic-ssh-action="local" autofocus>
           <span class="agentic-workspace-entry-icon">${icon('folder')}</span>
           <span class="agentic-workspace-entry-copy"><strong>로컬 폴더 열기</strong><small>이 컴퓨터의 프로젝트 폴더를 선택합니다.</small></span>
           ${icon('chevron', 'agentic-workspace-entry-chevron')}
@@ -405,11 +460,11 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
     if (current.hostPrompt) {
       const prompt = current.hostPrompt;
       const mismatch = prompt.status === 'mismatch';
-      return `<div class="agentic-ssh-prompt" role="alertdialog" aria-modal="true"><h4>${mismatch ? '호스트 키가 변경되었습니다' : '호스트 신뢰 확인'}</h4><p>${esc(prompt.host)}:${esc(String(prompt.port))} · ${esc(prompt.keyType)}</p><code>${esc(prompt.fingerprint)}</code>${mismatch ? `<p class="notice danger">기존 fingerprint: ${esc((prompt.trustedFingerprints || []).join(', '))}</p>` : ''}<div><button type="button" class="secondary" data-agentic-ssh-action="host-cancel">취소</button><button type="button" data-agentic-ssh-action="${mismatch ? 'host-replace' : 'host-trust'}">${mismatch ? '변경 확인 및 교체' : '신뢰하고 계속'}</button></div></div>`;
+      return `<div class="agentic-ssh-prompt" role="alertdialog" aria-modal="true" aria-labelledby="agenticSshPromptTitle" data-ssh-challenge="${escAttr(prompt.challengeId || '')}"><h4 id="agenticSshPromptTitle">${mismatch ? '호스트 키가 변경되었습니다' : '호스트 신뢰 확인'}</h4><p>${esc(prompt.host)}:${esc(String(prompt.port))} · ${esc(prompt.keyType)}</p><code>${esc(prompt.fingerprint)}</code>${mismatch ? `<p class="notice danger">기존 fingerprint: ${esc((prompt.trustedFingerprints || []).join(', '))}</p>` : ''}<div><button type="button" class="secondary" data-agentic-ssh-action="host-cancel">취소</button><button type="button" data-agentic-ssh-action="${mismatch ? 'host-replace' : 'host-trust'}">${mismatch ? '변경 확인 및 교체' : '신뢰하고 계속'}</button></div></div>`;
     }
     if (current.authPrompt) {
       const prompt = current.authPrompt;
-      return `<div class="agentic-ssh-prompt" role="dialog" aria-modal="true"><h4>${esc(prompt.title || 'SSH 인증')}</h4>${prompt.instructions ? `<p>${esc(prompt.instructions)}</p>` : ''}${(prompt.prompts || []).map((row, index) => `<label><span>${esc(row.text || `응답 ${index + 1}`)}</span><input data-agentic-ssh-auth-answer type="${row.echo ? 'text' : 'password'}" autocomplete="off"></label>`).join('')}<button type="button" data-agentic-ssh-action="auth-submit">계속</button></div>`;
+      return `<div class="agentic-ssh-prompt" role="dialog" aria-modal="true" aria-labelledby="agenticSshPromptTitle" data-ssh-challenge="${escAttr(prompt.challengeId || '')}"><h4 id="agenticSshPromptTitle">${esc(prompt.title || 'SSH 인증')}</h4>${prompt.instructions ? `<p>${esc(prompt.instructions)}</p>` : ''}${(prompt.prompts || []).map((row, index) => `<label><span>${esc(row.text || `응답 ${index + 1}`)}</span><input data-agentic-ssh-auth-answer type="${row.echo ? 'text' : 'password'}" autocomplete="off"></label>`).join('')}<button type="button" data-agentic-ssh-action="auth-submit">계속</button></div>`;
     }
     return '';
   }
@@ -425,16 +480,86 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
           ? '<div class="agentic-ssh-progress"><span class="spinner"></span><strong>SSH 연결 중…</strong><p>DNS → transport → host 확인 → 인증 → SFTP 순서로 연결합니다.</p></div>'
           : renderTargets(current);
     return `
-      <div class="agentic-ssh-sheet-backdrop" data-agentic-ssh-sheet>
-        <section class="agentic-ssh-sheet" role="dialog" aria-modal="true" aria-labelledby="agenticSshSheetTitle">
+        <dialog class="agentic-ssh-sheet" data-agentic-ssh-sheet aria-labelledby="agenticSshSheetTitle">
           <header><div><h3 id="agenticSshSheetTitle">${current.step === 'targets' ? '워크스페이스 선택' : current.step === 'folders' ? '원격 폴더 선택' : current.step === 'logs' ? '연결 로그' : '원격 워크스페이스 연결'}</h3><p>${current.step === 'targets' ? 'Agentic이 작업할 프로젝트를 선택하세요.' : current.step === 'folders' ? 'Agentic이 작업할 원격 프로젝트 폴더를 선택하세요.' : ''}</p></div><button type="button" class="icon-btn agentic-ssh-close-btn" data-agentic-ssh-action="close" aria-label="닫기">${icon('close')}</button></header>
-          ${current.error ? `<p class="notice danger">${esc(current.error)}</p>` : ''}
+          ${current.error ? `<p class="agentic-ssh-error notice danger">${esc(current.error)}</p>` : ''}
           ${body}
           ${current.busy && current.step !== 'connecting' ? '<div class="agentic-ssh-busy" aria-live="polite">처리 중…</div>' : ''}
           ${renderPrompt(current)}
-        </section>
-      </div>
+        </dialog>
     `;
+  }
+
+  function syncFolderToolbar(toolbar, nextToolbar) {
+    for (const next of nextToolbar.children) {
+      const control = toolbar.querySelector(controlSelector(next));
+      if (next.tagName === 'INPUT') {
+        // A directory response can arrive while the user is typing a different path or filter.
+        if (control.defaultValue === next.defaultValue) continue;
+        if (control.value === control.defaultValue) control.value = next.defaultValue;
+        control.defaultValue = next.defaultValue;
+      } else if (!control.isEqualNode(next)) control.replaceWith(next.cloneNode(true));
+    }
+  }
+
+  function sync(host) {
+    let dialog = host.querySelector('[data-agentic-ssh-sheet]');
+    if (!flow().open) {
+      if (!dialog) return;
+      dialog.close();
+      dialog.remove();
+      lastMarkup = '';
+      restoreOpener(host, opener);
+      opener = null;
+      return;
+    }
+    if (state.view !== 'agentic') return;
+    const markup = renderHtml();
+    if (dialog && markup === lastMarkup) return;
+    lastMarkup = markup;
+    const template = document.createElement('template');
+    template.innerHTML = markup;
+    const nextDialog = template.content.firstElementChild;
+    const nextSections = Array.from(nextDialog.children);
+    const prompt = nextDialog.querySelector('.agentic-ssh-prompt');
+    const previousChallenge = dialog?.querySelector('.agentic-ssh-prompt')?.dataset.sshChallenge;
+    const focused = document.activeElement;
+    const priorControl = previousChallenge === prompt?.dataset.sshChallenge && dialog?.contains(focused) ? controlSelector(focused) : '';
+    for (const section of nextSections) section.inert = Boolean(prompt && section !== prompt);
+    const opening = !dialog;
+    if (opening) {
+      dialog = nextDialog;
+      host.appendChild(dialog);
+      dialog.addEventListener('cancel', event => { event.preventDefault(); void close(); });
+    } else {
+      // Keep unchanged sections connected so target loading and connection events preserve edits, selection and IME.
+      const key = section => section.classList[0] || section.tagName;
+      const sections = new Map(Array.from(dialog.children, section => [key(section), section]));
+      let previous = null;
+      for (const next of nextSections) {
+        let section = sections.get(key(next));
+        sections.delete(key(next));
+        if (!section) {
+          section = next;
+          dialog.insertBefore(section, previous ? previous.nextElementSibling : dialog.firstElementChild);
+        } else {
+          section.inert = next.inert;
+          if (!section.isEqualNode(next)) {
+            if (section.matches('.agentic-ssh-folder-toolbar')) syncFolderToolbar(section, next);
+            else { section.replaceWith(next); section = next; }
+          }
+        }
+        previous = section;
+      }
+      for (const obsolete of sections.values()) obsolete.remove();
+    }
+    if (opening) dialog.showModal();
+    const scope = dialog.querySelector('.agentic-ssh-prompt') || dialog;
+    if (!opening && scope.contains(document.activeElement) && document.activeElement !== dialog) return;
+    const target = (priorControl && scope.querySelector(priorControl))
+      || scope.querySelector('[data-agentic-ssh-auth-answer], [data-agentic-ssh-action="host-cancel"], [data-agentic-ssh-action="local"], #agenticSshRemotePath')
+      || scope.querySelector('button:not(:disabled)');
+    target?.focus({ preventScroll: true });
   }
 
   return {
@@ -445,7 +570,8 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
     handleConnectionState,
     handleAuthPrompt,
     handleHostPrompt,
-    renderHtml
+    renderHtml,
+    sync
   };
 }
 

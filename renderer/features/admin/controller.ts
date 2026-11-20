@@ -373,7 +373,10 @@ function createAdminController({
         configForm.syncMcpConfig();
       }
       state.adminAgenticMcpInstallations = out?.installations || state.adminAgenticMcpInstallations;
-      if (state.adminAgenticMcpSelectedServerId === id) state.adminAgenticMcpSelectedServerId = '';
+      if (state.adminAgenticMcpSelectedServerId === id) {
+        state.adminAgenticMcpSelectedServerId = '';
+        state.adminMcpDetailsOpen = false;
+      }
       if (out?.ok === false) {
         const cleanupPath = String(out?.packageDir || '').trim();
         const message = out?.error || (cleanupPath
@@ -681,8 +684,12 @@ function createAdminController({
     }
   }
 
-  async function refreshConfig() {
+  async function refreshConfig({ discardMcpDraft = false } = {}) {
     state.configSnapshot = await getAppApi().getRuntimeConfig();
+    if (discardMcpDraft) {
+      state.adminAgenticMcpJsonDraft = '';
+      state.adminMcpJsonDirty = false;
+    }
     applyInitialChatDefaults(state.configSnapshot.saved || state.configSnapshot.applied);
     syncChatControls();
     syncConfigForm();
@@ -692,7 +699,7 @@ function createAdminController({
     showAdminNotice(
       state.configSnapshot.restartRequired
         ? '일부 저장된 설정이 현재 실행 프로세스와 다릅니다. 재시작이 필요한 항목이 남아 있습니다.'
-        : '저장된 설정과 현재 실행 설정이 일치합니다. upstream 연결값과 토큰은 즉시 반영됩니다.',
+        : '',
       state.configSnapshot.restartRequired ? 'warning' : 'good'
     );
     renderAdminOverview();
@@ -713,6 +720,31 @@ function createAdminController({
     const profileId = currentProfileId();
     state.tokenMeta = await getAppApi().upstreamTokenMeta({ profileId });
     renderTokenMeta();
+  }
+
+  async function checkAdminConnection() {
+    const upstream = state.configSnapshot?.applied?.upstream || {};
+    const baseUrl = String(upstream.baseUrl || '').trim();
+    const profileId = upstream.profileId || 'default';
+    if (!baseUrl) {
+      showAdminNotice('서버 주소를 저장한 뒤 연결을 확인하세요.', 'warning');
+      return;
+    }
+    const startedAt = performance.now();
+    try {
+      // No form overrides: the IPC handler uses the running server, paths and stored credential.
+      const result = await getAppApi().listProviderModels();
+      if (result?.error || result?.fallbackReason || !result?.sourceUrl) {
+        throw new Error(result?.error || (result?.fallbackReason === 'model_catalog_empty' ? '서버의 모델 목록이 비어 있습니다.' : '모델 목록을 확인할 수 없습니다.'));
+      }
+      const latencyMs = Math.round(performance.now() - startedAt);
+      state.adminConnectionCheck = { baseUrl, profileId, ok: true, latencyMs, checkedAt: Date.now() };
+      showAdminNotice(`적용된 서버에서 모델 목록을 확인했습니다. 응답 시간 ${latencyMs} ms`, 'good');
+    } catch (err) {
+      state.adminConnectionCheck = { baseUrl, profileId, ok: false, checkedAt: Date.now() };
+      showAdminNotice(`서버 연결 확인 실패: ${err.message}`, 'danger');
+    }
+    renderAdminOverview();
   }
 
   async function saveAdminConfig() {
@@ -739,7 +771,7 @@ function createAdminController({
       }
       state.adminAgenticMcpJsonDraft = '';
       state.adminMcpJsonDirty = false;
-      syncConfigForm();
+      syncConfigForm({ keepEditModel: true });
       setInfo('opsRawConfig', state.configSnapshot);
       const probe = state.configSnapshot?.embeddingDeviceProbe || {};
       const restartSuffix = state.configSnapshot.restartRequired ? ' 일부 항목은 재시작 후 적용됩니다.' : '';
@@ -758,8 +790,10 @@ function createAdminController({
       }
       const followups = await Promise.allSettled([refreshStatus(), refreshTokenMeta(), refreshRuntimeModels(), refreshAdminModelCatalog(buildModelCatalogRequestFromForm())]);
       if (followups.some(result => result.status === 'rejected') || state.adminModelOptionsError) showAdminNotice('설정은 저장됐지만 연결 상태를 갱신하지 못했습니다. 모델 동기화 또는 상태 새로고침을 다시 실행하세요.', 'warning');
+      return true;
     } catch (err) {
       showAdminNotice(`설정 저장 실패: ${err.message}`, 'danger');
+      return false;
     } finally {
       state.adminConfigSaving = false;
       renderAdminUi();
@@ -895,8 +929,10 @@ function createAdminController({
       tokenField.value = '';
       const followups = await Promise.allSettled([refreshTokenMeta(), refreshStatus(), refreshAdminModelCatalog(buildModelCatalogRequestFromForm())]);
       showAdminNotice(followups.some(result => result.status === 'rejected') ? '토큰은 저장됐지만 상태를 확인하지 못했습니다. 저장 상태 확인을 다시 실행하세요.' : '토큰을 암호화 파일로 저장했습니다. 채팅과 지식 작업 경로에 즉시 반영됩니다.', followups.some(result => result.status === 'rejected') ? 'warning' : 'good');
+      return true;
     } catch (err) {
       showAdminNotice(`토큰 저장 실패: ${err.message}`, 'danger');
+      return false;
     } finally {
       state.adminTokenSaving = false;
       if (button) { button.disabled = false; button.textContent = '토큰 저장'; }
@@ -904,6 +940,7 @@ function createAdminController({
   }
 
   return {
+    checkAdminConnection,
     refreshAdminSkills,
     installAdminSuperpowersSkillPack,
     refreshAdminAgenticTools,

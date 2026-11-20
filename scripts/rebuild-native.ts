@@ -6,9 +6,7 @@ const { invalidateBetterSqliteElectronRebuildMetadata } = require('./native-rebu
 const rootDir = path.resolve(__dirname, '..', '..');
 const binDir = path.join(rootDir, 'node_modules', '.bin');
 const isWin = process.platform === 'win32';
-const electronBin = isWin
-  ? path.join(rootDir, 'node_modules', 'electron', 'dist', 'electron.exe')
-  : path.join(binDir, 'electron');
+const electronBin = require('electron');
 const builderBin = path.join(binDir, process.platform === 'win32' ? 'electron-builder.cmd' : 'electron-builder');
 const builderCli = path.join(rootDir, 'node_modules', 'electron-builder', 'cli.js');
 const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';

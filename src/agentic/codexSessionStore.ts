@@ -29,6 +29,7 @@ function saveCodexSession(file, row) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const temp = `${file}.${crypto.randomUUID()}.tmp`;
   fs.writeFileSync(temp, JSON.stringify({ threadId: row.threadId, turnId: row.turnId || '',
+    ...(row.pendingUserInput ? { pendingUserInput: row.pendingUserInput } : {}),
     ...(row.kbRegistrationTool ? { kbRegistrationTool: true } : {}), updatedAt: new Date().toISOString() }), { mode: 0o600 });
   fs.renameSync(temp, file);
 }

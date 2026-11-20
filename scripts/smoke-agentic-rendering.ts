@@ -1940,6 +1940,9 @@ function buildApprovalRenderExpression() {
         runs: [runA]
       };
       window.__agenticSmokeRender.renderRuns({ ...recoveryState, approvals: [] });
+      const recoveryPrompt = document.getElementById('agenticTaskPrompt');
+      recoveryPrompt.value = '승인 복구 후 새 지시';
+      recoveryPrompt.dispatchEvent(new Event('input', { bubbles: true }));
       const orphanSnapshot = {
         sendEnabled: !document.getElementById('startAgenticRunBtn')?.disabled,
         newTaskEnabled: !document.getElementById('newAgenticConversationBtn')?.disabled,

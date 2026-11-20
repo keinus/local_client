@@ -11,7 +11,11 @@ function createAgenticGit(dependencies: any = {}) {
 
   let activeRefresh = null;
   const writingWorkspaces = new Set();
-  const scopeLabels = { unstaged: 'Worktree', staged: 'Staged', branch: 'Branch', last_run: 'Last run' };
+  const scopeLabels = { unstaged: 'Worktree', staged: 'Staged', branch: 'Branch', head: '마지막 커밋 이후' };
+
+  function normalizeGitScope(scope) {
+    return scope === 'last_run' ? 'head' : scope || 'unstaged';
+  }
 
   function isSelectedWorkspace(workspaceId, generation) {
     return workspaceId === state.agenticWorkspaceId && generation === state.agenticWorkspaceGeneration;
@@ -52,7 +56,7 @@ function createAgenticGit(dependencies: any = {}) {
   function selectedGitDiff() {
     const diff = state.agenticGitDiff;
     if (!diff || (diff.workspaceId && diff.workspaceId !== state.agenticWorkspaceId)) return null;
-    if (diff.scope && diff.scope !== (state.agenticGitScope || 'unstaged')) return null;
+    if (diff.scope && normalizeGitScope(diff.scope) !== normalizeGitScope(state.agenticGitScope)) return null;
     return (diff.requestedPath || '') === (state.agenticGitDiffPath || '') ? diff : null;
   }
 
@@ -66,9 +70,10 @@ function createAgenticGit(dependencies: any = {}) {
   }
 
   function diffScopeLabel(diff) {
-    if (diff?.note === 'last_run_baseline_unavailable_using_HEAD') return 'Last run · 실행 전 기준 없음, HEAD와 비교';
-    if (diff?.note === 'unborn_HEAD_using_empty_tree') return '첫 커밋 전 빈 트리와 비교';
-    return scopeLabels[state.agenticGitScope] || scopeLabels.unstaged;
+    if (diff?.note === 'unborn_HEAD_using_empty_tree') return '첫 커밋 전 · 빈 트리와 현재 작업 공간의 추적 파일 비교';
+    const scope = normalizeGitScope(state.agenticGitScope);
+    if (scope === 'head' || diff?.note === 'last_run_baseline_unavailable_using_HEAD') return `${scopeLabels.head} · 현재 작업 공간의 추적 파일`;
+    return scopeLabels[scope] || scopeLabels.unstaged;
   }
 
   function splitGitPath(path) {
@@ -96,7 +101,7 @@ function createAgenticGit(dependencies: any = {}) {
     const files = Array.isArray(status.files) ? status.files : [];
     const selected = path ? files.filter(file => file.path === path) : files;
     if (selected.length && selected.every(file => file.untracked)) {
-      return '아직 추적되지 않은 파일입니다. 스테이징하면 Staged에서 변경 내용을 볼 수 있습니다.';
+      return '추적되지 않은 파일은 스테이징한 뒤 Staged 또는 ‘마지막 커밋 이후’에서 확인할 수 있습니다.';
     }
     if ((state.agenticGitScope || 'unstaged') === 'unstaged' && selected.some(file => file.staged) && !selected.some(file => file.unstaged)) {
       return '스테이징된 변경은 Staged에서 볼 수 있습니다.';
@@ -132,8 +137,9 @@ function createAgenticGit(dependencies: any = {}) {
   }
 
   function renderAgenticGitScopeButtons(disabled) {
+    const selected = normalizeGitScope(state.agenticGitScope);
     return Object.entries(scopeLabels).map(([scope, label]) => `
-      <button type="button" class="secondary slim-btn ${state.agenticGitScope === scope ? 'active' : ''}" data-agentic-git-scope="${escAttr(scope)}" ${disabled ? 'disabled' : ''}>${esc(label)}</button>
+      <button type="button" class="secondary slim-btn ${selected === scope ? 'active' : ''}" data-agentic-git-scope="${escAttr(scope)}" aria-pressed="${selected === scope}" ${disabled ? 'disabled' : ''}>${esc(label)}</button>
     `).join('');
   }
 
@@ -255,7 +261,7 @@ function createAgenticGit(dependencies: any = {}) {
     const patch = text ? renderDiffLines(firstHunk < 0 ? text : text.slice(firstHunk)) : null;
     return `<div class="agentic-review-file-preview" data-agentic-diff-preview>
       <div class="agentic-diff-preview-head">
-        <strong>${esc(path ? splitGitPath(path).name : '작업 공간 전체')}</strong>
+        <strong>${esc(path ? splitGitPath(path).name : '현재 작업 공간')}</strong>
         ${patch && (patch.added || patch.removed) ? `<span class="agentic-diff-count" aria-label="표시된 줄 중 추가 ${patch.added}, 삭제 ${patch.removed}"><b>+${patch.added}</b> <em>−${patch.removed}</em></span>` : ''}
       </div>
       <div class="agentic-diff-preview-meta"><span class="agentic-diff-scope">${esc(scope)}</span>${path ? ` <span class="agentic-diff-path">${esc(path)}</span>` : ''}</div>
@@ -265,7 +271,7 @@ function createAgenticGit(dependencies: any = {}) {
   }
 
   function renderAgenticDiffPreview(hasWorkspace) {
-    return `<header class="agentic-diff-dock-head"><h2>변경 미리보기</h2></header>${renderDiffPreviewContent(hasWorkspace)}`;
+    return `<header class="agentic-diff-dock-head"><h2>작업 공간 변경 미리보기</h2></header>${renderDiffPreviewContent(hasWorkspace)}`;
   }
 
   function renderAgenticReviewGit(hasWorkspace, { inlinePreview = true } = {}) {
@@ -273,7 +279,7 @@ function createAgenticGit(dependencies: any = {}) {
     const files = Array.isArray(status?.files) ? status.files : [];
     return `
       <div class="agentic-review-git-head">
-        <strong>변경 파일 ${status?.isRepo && status.ok !== false ? `<span class="agentic-file-count">${esc(formatNumber(files.length))}</span>` : ''}</strong>
+        <strong>현재 작업 공간의 변경 파일 ${status?.isRepo && status.ok !== false ? `<span class="agentic-file-count">${esc(formatNumber(files.length))}</span>` : ''}</strong>
         <button type="button" class="secondary slim-btn" data-agentic-git-details ${hasWorkspace ? '' : 'disabled'}>전체 보기</button>
       </div>
       ${!files.length ? `<p class="empty-note" role="status">${esc(agenticGitStatusLabel(status))}</p>` : ''}
@@ -308,7 +314,7 @@ function createAgenticGit(dependencies: any = {}) {
     return `
       <section class="agentic-git-view" data-agentic-git-view aria-label="Git 변경 검토">
         <header class="agentic-git-view-head">
-          <div><p class="eyebrow">GIT CHANGES</p><h3>${esc(status?.branch || 'Repository')}</h3><span>${esc(agenticGitCountSummary(status))}</span></div>
+          <div><p class="eyebrow">현재 작업 공간의 Git 변경</p><h3>${esc(status?.branch || 'Repository')}</h3><span>${esc(agenticGitCountSummary(status))}</span></div>
           <button type="button" class="secondary slim-btn" data-agentic-git-refresh ${state.agenticGitBusy || !hasWorkspace ? 'disabled' : ''}>새로고침</button>
         </header>
         ${!hasWorkspace ? '<p class="empty-note agentic-git-empty">workspace를 선택하세요</p>' : `
@@ -321,7 +327,7 @@ function createAgenticGit(dependencies: any = {}) {
             <div class="agentic-git-view-layout">
               <aside class="agentic-git-files" aria-label="변경 파일">${renderAgenticGitFileRows(status)}</aside>
               <div class="agentic-git-diff-pane">
-                <div class="agentic-git-diff-head"><span>${esc(diffTitle)}</span>${state.agenticGitDiffPath ? '<button type="button" class="secondary slim-btn" data-agentic-git-file="">모든 파일</button>' : ''}</div>
+                <div class="agentic-git-diff-head"><span>${esc(diffTitle)}</span>${state.agenticGitDiffPath ? '<button type="button" class="secondary slim-btn" data-agentic-git-file="">파일 선택 해제</button>' : ''}</div>
                 <pre class="agentic-git-diff" tabindex="0" aria-label="코드 변경 내용">${diffHtml}</pre>
                 ${diff?.truncated ? '<p class="empty-note">diff가 길어 일부만 표시합니다. 파일을 선택해 범위를 좁히세요.</p>' : ''}
               </div>
@@ -368,11 +374,12 @@ function createAgenticGit(dependencies: any = {}) {
     }
     const previousStatus = selectedGitStatus();
     const previousRead = activeRefresh && isSelectedWorkspace(activeRefresh.workspaceId, activeRefresh.generation) ? activeRefresh : null;
+    state.agenticGitScope = normalizeGitScope(state.agenticGitScope);
     const request = {
       workspaceId,
       generation: state.agenticWorkspaceGeneration,
       path: state.agenticGitDiffPath || '',
-      scope: state.agenticGitScope || 'unstaged',
+      scope: state.agenticGitScope,
       diffOnly: Boolean(options.diffOnly && previousStatus?.ok && (!previousRead || previousRead.diffOnly)),
       renderOnFinish: options.render !== false || previousRead?.renderOnFinish
     };

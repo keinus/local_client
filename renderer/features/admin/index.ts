@@ -115,13 +115,16 @@ function createAdminFeature({
     }
   ];
 
+  const savedMcpJson = () => agenticAdminView.adminAgenticMcpSavedJson(getCurrentConfig()?.agentic || {});
   adminView = createAdminView({
     state,
     navigation,
     pages,
     draftState,
     settingsSearch,
-    jobsView
+    jobsView,
+    savedMcpJson,
+    validateAdminMcpJson: agenticAdminView.validateAdminMcpJson
   });
 
   const configForm = createAdminConfigForm({
@@ -138,7 +141,7 @@ function createAdminFeature({
     renderAdminOverview: adminView.renderAdminOverview,
     draftState,
     settingFields: settingsSearch.ADMIN_SETTING_FIELDS,
-    renderDraftState: adminView.renderAdminUi
+    renderDraftState: adminView.renderDraftSummary
   });
 
   const controller = createAdminController({
@@ -162,7 +165,7 @@ function createAdminFeature({
   async function onJobsChanged({ activeJob }) {
     await synchronizeKnowledgeJobs();
     jobsView.renderOpsSummary();
-    if (state.view !== 'admin' || state.adminSection !== 'operations') return;
+    if (state.view !== 'admin' || !['operations', 'operations/maintenance'].includes(state.adminSection)) return;
     jobsView.setJobControls({ activeJob });
     jobsView.renderAdminVectorStatus();
     jobsView.renderJobs();
@@ -180,6 +183,7 @@ function createAdminFeature({
       state,
       view: {
         ...adminView,
+        savedMcpJson,
         refreshHistory,
         refreshModelCatalog,
         refreshAdminModelCatalog: modelService.refreshAdminModelCatalog

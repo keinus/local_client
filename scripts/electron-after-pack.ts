@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { createHash } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 
 const ARCH_BY_CODE = {
@@ -212,6 +213,29 @@ function verifyBundledRipgrep(appOutDir, platform, arch) {
   console.log(`[ripgrep] afterPack verified bundled executable exists for ${platform}/${arch}`);
 }
 
+async function verifyCodexOssBundle(appOutDir) {
+  const bundle = path.join(appOutDir, 'resources', 'codex-oss', 'x64');
+  const layout = JSON.parse(fs.readFileSync(path.join(bundle, 'codex-package.json'), 'utf8'));
+  if (layout.layoutVersion !== 1 || layout.target !== 'x86_64-pc-windows-msvc' || layout.entrypoint !== 'bin/codex.exe') {
+    throw new Error('[codex-oss] invalid Windows x64 package layout');
+  }
+  const provenance = JSON.parse(fs.readFileSync(path.join(bundle, 'provenance.json'), 'utf8'));
+  const executables = [
+    'bin/codex.exe',
+    'bin/codex-code-mode-host.exe',
+    'bin/codex-exec-server.exe',
+    'codex-path/rg.exe',
+    'codex-resources/codex-command-runner.exe',
+    'codex-resources/codex-windows-sandbox-setup.exe'
+  ];
+  for (const file of executables) {
+    const hash = createHash('sha256');
+    for await (const chunk of fs.createReadStream(path.join(bundle, file))) hash.update(chunk);
+    if (hash.digest('hex') !== provenance.sha256[file]) throw new Error(`[codex-oss] SHA-256 mismatch: ${file}`);
+  }
+  console.log(`[codex-oss] afterPack verified Windows x64 runtime ${provenance.sourceCommit}`);
+}
+
 module.exports = async function afterPack(context) {
   const platform = normalizePlatform(context.platform, context.electronPlatformName);
   const arch = normalizeArch(context.arch);
@@ -220,6 +244,7 @@ module.exports = async function afterPack(context) {
   verifyLanceDbRuntimeDeps(context.appOutDir);
   verifyAsarRuntimeFile(context.appOutDir, 'node_modules/@playwright/mcp/cli.js');
   verifyBundledRipgrep(context.appOutDir, platform, arch);
+  if (platform === 'win32' && arch === 'x64') await verifyCodexOssBundle(context.appOutDir);
 
   const keepPkg = pickLanceNativePackage(platform, arch);
   if (!keepPkg) {

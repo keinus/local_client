@@ -5,6 +5,9 @@ import path from 'node:path';
 
 const { createCodexRunService, shutdownCodexRuns } = require('../src/agentic/codexRunService');
 const { listCodexApprovals, decideCodexApproval, registerCodexApproval, expireCodexApprovals } = require('../src/agentic/codexApprovals');
+const { completionForRun, completionPresentation } = require('../src/agentic/completionStatus');
+const { codexSessionPaths, readCodexSession } = require('../src/agentic/codexSessionStore');
+const { saveWorkspaceAgenticRun, getWorkspaceAgenticRun } = require('../src/agentic/workspaceHistory');
 
 async function checkApprovalOwnership() {
   const dataRoot = 'approval-owner-fixture';
@@ -69,6 +72,7 @@ async function main() {
             return {};
           }
           if (method === 'turn/start') {
+            if (scenario === 'reject-start') throw new Error('fixture turn rejected');
             if (scenario === 'approval') {
               for (const [id, target] of [[96, 'note.txt'], [97, '.env'], [98, '../outside.txt']]) {
                 const itemId = `patch-${id}`;
@@ -78,6 +82,11 @@ async function main() {
               handlers.onRequest({ id: 99, method: 'item/commandExecution/requestApproval', params: { threadId: 'codex-thread', turnId: 'turn-1', itemId: 'cmd-1', command: 'echo sample', cwd: dataRoot } });
             } else if (scenario === 'question') {
               handlers.onRequest({ id: 100, method: 'item/tool/requestUserInput', params: { threadId: 'codex-thread', turnId: 'turn-1', itemId: 'question-1', questions: [{ id: 'choice', question: '어떤 경로를 사용할까요?', options: [{ label: 'A', description: '첫 번째 경로' }, { label: 'B', description: '두 번째 경로' }] }] } });
+            } else if (scenario === 'secret') {
+              handlers.onRequest({ id: 100, method: 'item/tool/requestUserInput', params: { threadId: 'codex-thread', turnId: 'turn-1', questions: [
+                { id: 'token', isSecret: true, question: 'PRIVATE_QUESTION_FIXTURE', options: [{ label: 'PRIVATE_OPTION_FIXTURE' }] },
+                { id: 'profile', question: '사용할 프로필은 무엇인가요?' }
+              ] } });
             } else if (scenario === 'elicitation') {
               handlers.onRequest({ id: 101, method: 'mcpServer/elicitation/request', params: { threadId: 'codex-thread', turnId: 'turn-1', serverName: 'docs', mode: 'form', message: 'MCP 입력 필요' } });
             } else if (scenario !== 'cancel') {
@@ -237,18 +246,47 @@ async function main() {
   assert(commandInput.some((row) => row.text?.startsWith('/plan ')));
   assert(!JSON.stringify(requests).includes('LEGACY_COMMAND_PROMPT'));
   scenario = 'question';
-  const question = await service.execute({ ...options, ragEnabled: false });
+  const question = await service.execute({ ...options, runId: 'question', ragEnabled: false });
   assert(question.finalText.includes('어떤 경로를 사용할까요?'));
   assert(question.finalText.includes('첫 번째 경로'));
-  assert(question.finalText.includes('후속 지시'));
+  assert.equal(question.status, 'completed', 'the interrupted native turn must release its execution slot');
+  assert.equal(completionForRun(question)?.taskStatus, 'needs_reply', 'a native question must survive completion projection');
+  saveWorkspaceAgenticRun(dataRoot, { ...question, runId: 'question', threadId: 'app-thread' });
+  const stored = getWorkspaceAgenticRun(dataRoot, 'question');
+  assert.deepEqual(stored.completionEvidence.userInput, { kind: 'question' });
+  assert.equal(completionPresentation(completionForRun({ ...stored, events: [] })).title, '답변 필요');
+  const sessionFile = codexSessionPaths(options).file;
+  assert.equal(readCodexSession(sessionFile).pendingUserInput.runId, 'question');
   assert(events.some(row => row.type === 'text_delta' && row.text.includes('어떤 경로를 사용할까요?')));
   assert(requests.some(row => row.method === 'turn/interrupt'));
-  scenario = 'elicitation';
-  assert((await service.execute({ ...options, ragEnabled: false })).finalText.includes('MCP 입력 필요'));
+  await shutdownCodexRuns();
+  const beforeReply = requests.length;
+  await assert.rejects(service.execute({ ...options, messages: [{ role: 'user', content: '   ' }] }), /prompt_required/);
+  assert.equal(requests.length, beforeReply, 'blank input must leave the stored native question open');
+  scenario = 'reject-start';
+  await assert.rejects(service.execute({ ...options, runId: 'rejected-reply', ragEnabled: false }), /fixture turn rejected/);
+  assert.equal(readCodexSession(sessionFile).pendingUserInput.runId, 'question', 'a rejected turn cannot consume the pending question');
+  assert(!events.some(row => row.type === 'codex_user_input_answered' && row.output.runId === 'question'));
   scenario = 'success';
-  await service.execute({ ...options, ragEnabled: false, messages: [{ role: 'user', content: 'A 경로' }] });
+  const answered = await service.execute({ ...options, runId: 'answer', ragEnabled: false, messages: [{ role: 'user', content: 'A 경로' }] });
+  assert(requests.slice(beforeReply).some(row => row.method === 'thread/resume' && row.params.threadId === question.codexThreadId));
   assert.equal(requests.filter(row => row.method === 'turn/start').at(-1).params.threadId, question.codexThreadId);
   assert.deepEqual(requests.filter(row => row.method === 'turn/start').at(-1).params.input, [{ type: 'text', text: 'A 경로', text_elements: [] }]);
+  assert.equal(completionForRun(answered).answeredRunId, 'question');
+  assert.equal(readCodexSession(sessionFile).pendingUserInput, undefined);
+  scenario = 'secret';
+  const secret = await service.execute({ ...options, runId: 'secret', ragEnabled: false });
+  assert.equal(completionForRun(secret).userInput.kind, 'secret');
+  assert.doesNotMatch(JSON.stringify(secret), /PRIVATE_(?:QUESTION|OPTION)_FIXTURE/);
+  assert.match(secret.finalText, /자격 증명 설정/);
+  assert.match(secret.finalText, /사용할 프로필/);
+  scenario = 'elicitation';
+  const elicitation = await service.execute({ ...options, runId: 'mcp', ragEnabled: false, messages: [{ role: 'user', content: '설정을 완료했고 개인 프로필을 사용합니다.' }] });
+  assert.match(elicitation.finalText, /MCP 입력 필요/);
+  assert.equal(completionForRun(elicitation).userInput.kind, 'elicitation');
+  assert.equal(completionForRun(elicitation).answeredRunId, 'secret', 'a reply can immediately yield another question');
+  assert.equal(readCodexSession(sessionFile).pendingUserInput.runId, 'mcp');
+  scenario = 'success';
   const readOnly = { ...options, threadId: 'readonly-approval', ragEnabled: false,
     workspaceContext: { ...options.workspaceContext, policy: { writeMode: 'deny', executeMode: 'ask' } } };
   await service.execute(readOnly);

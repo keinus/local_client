@@ -72,30 +72,35 @@ CREATE TABLE IF NOT EXISTS wiki_blob_export_pins(
 );
 `;
 
-function ensureKnowledgeSchema(db) {
-  const exists = db.prepare("SELECT 1 FROM sqlite_master WHERE name='knowledge_schema_migrations'").get();
-  const checksum = hash(MIGRATION);
-  if (exists) {
-    const row = db.prepare('SELECT * FROM knowledge_schema_migrations WHERE version=1').get();
-    if (row) { if (row.checksum !== checksum) fail('knowledge_migration_checksum'); ensureElementSpans(db); return; }
+const ELEMENT_SPANS_MIGRATION = "ALTER TABLE wiki_source_spans ADD COLUMN details_json TEXT NOT NULL DEFAULT '{}'";
+const MIGRATION_CHECKSUMS = { 1: hash(MIGRATION), 2: hash(ELEMENT_SPANS_MIGRATION) };
+
+function appliedKnowledgeMigrations(db) {
+  const versions = new Set<number>();
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='knowledge_schema_migrations'").get()) return versions;
+  for (const { version, checksum } of db.prepare('SELECT version,checksum FROM knowledge_schema_migrations WHERE version IN (1,2)').all()) {
+    if (checksum !== MIGRATION_CHECKSUMS[version]) fail('knowledge_migration_checksum');
+    versions.add(version);
   }
-  db.transaction(() => {
-    db.exec(MIGRATION);
-    const columns = db.prepare('PRAGMA table_info(wiki_change_sets)').all().map((r) => r.name);
-    if (!columns.includes('format_version')) db.exec('ALTER TABLE wiki_change_sets ADD COLUMN format_version INTEGER NOT NULL DEFAULT 1');
-    if (!columns.includes('draft_revision')) db.exec('ALTER TABLE wiki_change_sets ADD COLUMN draft_revision INTEGER NOT NULL DEFAULT 1');
-    db.prepare('INSERT INTO knowledge_schema_migrations VALUES(1,?,?)').run(checksum, now());
-  }).immediate();
-  ensureElementSpans(db);
+  return versions;
 }
-function ensureElementSpans(db) {
-  const sql="ALTER TABLE wiki_source_spans ADD COLUMN details_json TEXT NOT NULL DEFAULT '{}'";
-  const checksum=hash(sql);
-  const old=db.prepare('SELECT * FROM knowledge_schema_migrations WHERE version=2').get();
-  if (old) {if (old.checksum!==checksum) fail('knowledge_migration_checksum');return;}
+
+function ensureKnowledgeSchema(db) {
+  if (appliedKnowledgeMigrations(db).size === 2) return;
   db.transaction(() => {
-    db.exec(sql);
-    db.prepare('INSERT INTO knowledge_schema_migrations VALUES(2,?,?)').run(checksum,now());
+    // Recheck under the write lock and publish the new schema in one commit.
+    const applied = appliedKnowledgeMigrations(db);
+    if (!applied.has(1)) {
+      db.exec(MIGRATION);
+      const columns = db.prepare('PRAGMA table_info(wiki_change_sets)').all().map((row) => row.name);
+      if (!columns.includes('format_version')) db.exec('ALTER TABLE wiki_change_sets ADD COLUMN format_version INTEGER NOT NULL DEFAULT 1');
+      if (!columns.includes('draft_revision')) db.exec('ALTER TABLE wiki_change_sets ADD COLUMN draft_revision INTEGER NOT NULL DEFAULT 1');
+      db.prepare('INSERT INTO knowledge_schema_migrations VALUES(1,?,?)').run(MIGRATION_CHECKSUMS[1], now());
+    }
+    if (!applied.has(2)) {
+      db.exec(ELEMENT_SPANS_MIGRATION);
+      db.prepare('INSERT INTO knowledge_schema_migrations VALUES(2,?,?)').run(MIGRATION_CHECKSUMS[2], now());
+    }
   }).immediate();
 }
 module.exports = { ensureKnowledgeSchema };

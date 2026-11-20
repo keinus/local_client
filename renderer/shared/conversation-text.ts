@@ -16,39 +16,45 @@ function appendReadableTextChunk(previous, chunk) {
 }
 
 function appendAgenticReasoningChunk(previous, chunk) {
-  const before = String(previous || '');
-  const next = String(chunk || '');
-  if (!before || !next) return `${before}${next}`;
-  if (/\s$/.test(before) || /^\s/.test(next)) return `${before}${next}`;
-  const last = before.slice(-1);
-  const first = next[0];
-  if (/[,.;:!?)}\]%]/.test(first)) return `${before}${next}`;
-  if (/[(\[{]$/.test(last)) return `${before}${next}`;
-  if (/[A-Za-z0-9_]$/.test(last) && /^[A-Za-z0-9_]/.test(first)) return `${before}${next}`;
-  if (/[\u3131-\uD79D]$/.test(last) && /^[\u3131-\uD79D]/.test(first)) return `${before}${next}`;
-  if (/`$/.test(last) || /^`/.test(first)) return `${before} ${next}`;
-  if ((/[\u3131-\uD79D]$/.test(last) && /^[A-Za-z0-9_]/.test(first)) || (/[A-Za-z0-9_]$/.test(last) && /^[\u3131-\uD79D]/.test(first))) {
-    return `${before} ${next}`;
-  }
-  return appendReadableTextChunk(before, next);
+  return String(previous || '') + String(chunk || '');
 }
 
 function normalizeAgenticAssistantDisplayText(text, options: any = {}) {
-  const raw = String(text || '').replace(/\r\n?/g, '\n');
+  const raw = String(text || '');
+  if (!raw) return '';
+  const stream = options.streamState || {};
+  const input = stream.endedWithCr && raw.startsWith('\n') ? raw.slice(1) : raw;
+  stream.endedWithCr = raw.endsWith('\r');
+  const maxNewlines = Math.max(0, Number(options.maxTrailingNewlines ?? 2) || 0);
+  let display = '';
+  for (const line of input.replace(/\r\n?/g, '\n').split(/(?<=\n)/)) {
+    const newline = line.endsWith('\n');
+    const body = newline ? line.slice(0, -1) : line;
+    if (/[^ \t]/.test(body)) {
+      // Once more text arrives the withheld whitespace is inside the answer.
+      display += (stream.pending || '') + body;
+      stream.pending = '';
+      stream.started = true;
+      stream.trailingNewlines = 0;
+    } else if (stream.started && stream.trailingNewlines < maxNewlines) {
+      display += body;
+    } else {
+      stream.pending = (stream.pending || '') + body;
+    }
+    if (!newline) continue;
+    if (!stream.started) stream.pending = '';
+    else if (stream.trailingNewlines < maxNewlines) {
+      display += '\n';
+      stream.trailingNewlines++;
+    } else {
+      stream.pending += '\n';
+    }
+  }
+  if (options.streamState) return display;
   if (!raw.trim()) return '';
-  let display = raw.replace(/^(?:[ \t]*\n)+/, '');
-  const trailingMatch = display.match(/[ \t]*(?:\n[ \t]*)+$/);
-  if (trailingMatch) {
-    const trailing = trailingMatch[0];
-    const newlineCount = (trailing.match(/\n/g) || []).length;
-    const maxTrailingNewlines = Math.max(0, Number(options.maxTrailingNewlines ?? 2) || 0);
-    const keep = Math.min(newlineCount, maxTrailingNewlines);
-    display = `${display.slice(0, display.length - trailing.length).replace(/[ \t]+$/, '')}${'\n'.repeat(keep)}`;
-  }
-  if (options.preserveTrailingInlineSpace !== true) {
-    display = display.replace(/[ \t]+$/, '');
-  }
-  return display;
+  const trailing = display.match(/[ \t]*(?:\n[ \t]*)+$/);
+  if (trailing) return display.slice(0, -trailing[0].length) + trailing[0].replace(/[ \t]/g, '');
+  return options.preserveTrailingInlineSpace && !/[\r\n][ \t]*$/.test(raw) ? display : display.replace(/[ \t]+$/, '');
 }
 
 function clipConversationText(text, maxChars) {

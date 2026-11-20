@@ -1,3 +1,4 @@
+const { settingRow, numberSetting, toggleSetting, sectionLink } = require('../settings-markup');
 const { setInfo, setValue } = require('../../../shared/dom');
 const {
   esc,
@@ -13,8 +14,7 @@ function createAdminAiConnectionPage({
 }) {
   const {
     fallbackModelId,
-    availableAdminModelRecords,
-    findAdminModelRecord
+    availableAdminModelRecords
   } = modelService;
 
   function aiConnectionModelMetaValue(value, suffix = '') {
@@ -24,219 +24,206 @@ function createAdminAiConnectionPage({
     return `${String(value)}${suffix}`;
   }
 
-  function aiConnectionSettingsHtml() {
-    return `
-      <section class="admin-settings-section" aria-labelledby="admin-ai-connection-heading">
-        <div class="admin-section-heading">
-          <div>
-            <p class="eyebrow">UPSTREAM</p>
-            <h2 id="admin-ai-connection-heading">연결 설정</h2>
-          </div>
-          <button type="button" id="refreshAdminModelCatalogBtn" class="secondary">모델 동기화</button>
-        </div>
-        <div class="admin-settings-list">
-          <label class="admin-setting-row" data-admin-setting-id="adminBaseUrl">
-            <span class="admin-setting-label">
-              <strong>Base URL</strong>
-              <small>API 접두 경로까지 입력하세요. Strata·vLLM·LM Studio는 /v1, Open WebUI는 /openai까지 입력합니다. 모델 요청에는 Responses API 지원이 필요합니다.</small>
-            </span>
-            <span class="admin-setting-control">
-              <input id="adminBaseUrl" placeholder="http://192.168.50.23:8080/v1" />
-            </span>
-          </label>
-          <label class="admin-setting-row" data-admin-setting-id="adminModelSelect">
-            <span class="admin-setting-label">
-              <strong>기본 모델</strong>
-              <small>새 대화 및 에이전트에 기본으로 사용할 모델입니다.</small>
-            </span>
-            <span class="admin-setting-control">
-              <select id="adminModelSelect"></select>
-            </span>
-          </label>
-          <label class="admin-setting-row" data-admin-setting-id="adminContextWindowTokens">
-            <span class="admin-setting-label"><strong>컨텍스트 윈도우 (토큰)</strong><small>선택 모델의 입력과 출력이 공유하는 전체 한도입니다. 0은 자동이며 채팅·검색·Agentic에 적용됩니다. 서버에 실제로 로드된 모델의 용량을 늘리는 설정은 아닙니다.</small></span>
-            <span class="admin-setting-control">
-              <span class="admin-aligned-range-control">
-                <input id="adminContextWindowTokensRange" type="range" min="0" max="2097152" step="1024" value="0" aria-label="컨텍스트 윈도우 토큰 슬라이더" />
-                <input id="adminContextWindowTokens" type="number" min="0" max="2097152" step="1" value="0" aria-label="컨텍스트 윈도우 토큰" aria-describedby="adminContextWindowTokensHint" />
-              </span>
-              <span id="adminContextWindowTokensHint" class="admin-field-hint"></span>
-            </span>
-          </label>
-        </div>
-        <div class="admin-settings-list">
-          <div class="admin-generation-settings">
-            <div class="admin-section-heading"><div><h3>선택 모델 생성 설정</h3><p id="adminGenerationModel" class="admin-section-copy"></p></div><button id="resetModelGenerationBtn" type="button" class="secondary slim-btn">기본값으로 되돌리기</button></div>
-            <p class="admin-section-copy">채팅과 에이전트의 모델 호출 1회에 적용됩니다. 내부 요약과 문서 처리에는 작업별 제한이 적용됩니다.</p>
-            <label class="admin-setting-row" data-admin-setting-id="adminTemperature">
-              <span class="admin-setting-label"><strong>Temperature (온도)</strong><small>응답의 무작위성을 조절합니다. 0~2 사이의 값이며, 비우면 서버 기본값을 사용합니다.</small></span>
-              <span class="admin-setting-control"><input id="adminTemperature" type="number" min="0" max="2" step="any" placeholder="서버 기본값" /></span>
-            </label>
-            <label class="admin-setting-row" data-admin-setting-id="adminReasoningEffort">
-              <span class="admin-setting-label"><strong>리즈닝 에포트</strong><small>모델이 지원하는 추론 강도를 선택합니다.</small></span>
-              <span class="admin-setting-control"><select id="adminReasoningEffort"><option value="">기본값</option></select></span>
-            </label>
-            <div class="admin-setting-row" data-admin-setting-id="adminReasoningBudgetTokens">
-              <label class="admin-setting-label" for="adminReasoningBudgetTokens"><strong>리즈닝 버짓</strong><small id="adminReasoningBudgetMeaning">모델 API에서 지원하는 경우에만 설정할 수 있습니다.</small></label>
-              <span class="admin-setting-control admin-generation-control">
-                <span class="admin-unit-input"><input id="adminReasoningBudgetTokens" type="number" min="-1" max="2147483647" step="1" placeholder="기본값" aria-describedby="adminGenerationHint adminReasoningBudgetMeaning" /><span class="admin-unit-pill">tokens</span></span>
-                <span class="admin-generation-presets"><button type="button" class="secondary slim-btn" data-generation-preset="">기본값</button><button type="button" class="secondary slim-btn" data-generation-preset="0">중단 0</button><button type="button" class="secondary slim-btn" data-generation-preset="-1">API 기본값 -1</button></span>
-              </span>
-            </div>
-            <label class="admin-setting-row" data-admin-setting-id="adminMaxCompletionTokens">
-              <span class="admin-setting-label"><strong>출력 및 추론 예산</strong><small>답변과 추론을 합친 최대 토큰 수입니다. 비우면 서버 기본값을 사용합니다.</small></span>
-              <span class="admin-setting-control admin-unit-input"><input id="adminMaxCompletionTokens" type="number" min="1" max="2147483647" step="1" placeholder="기본값" aria-describedby="adminGenerationWarning" /><span class="admin-unit-pill">tokens</span></span>
-            </label>
-            <p id="adminGenerationHint" class="admin-field-hint" role="status"></p>
-            <p id="adminGenerationWarning" class="admin-field-hint" role="status"></p>
-          </div>
-          <label class="admin-setting-row" data-admin-setting-id="adminFileWriteChunkingEnabled">
-            <span class="admin-setting-label">
-              <strong>파일 쓰기 분할 사용</strong>
-              <small>큰 파일 응답에서 연결이 끊길 때 켜세요. 현재 서버의 모든 에이전트 모델에 적용됩니다.</small>
-            </span>
-            <span class="admin-setting-control"><input id="adminFileWriteChunkingEnabled" class="toggle-switch" type="checkbox" /></span>
-          </label>
-          <label class="admin-setting-row" data-admin-setting-id="adminFileWriteChunkMaxChars">
-            <span class="admin-setting-label">
-              <strong>호출당 파일 내용 최대 길이</strong>
-              <small id="adminFileWriteChunkMaxCharsHint">파일 내용을 이 길이 이하로 나누도록 모델에 지시합니다. 실제 전송 바이트 제한과는 다릅니다.</small>
-            </span>
-            <span class="admin-setting-control admin-unit-input">
-              <input id="adminFileWriteChunkMaxChars" type="number" min="256" max="64000" value="4000" aria-describedby="adminFileWriteChunkMaxCharsHint" />
-              <span class="admin-unit-pill">자</span>
-            </span>
-          </label>
-        </div>
-        <span id="adminModelCatalogNotice" class="notice neutral" role="status">모델 카탈로그를 준비 중입니다.</span>
-        <span id="adminConnectionNotice" class="notice neutral" role="status" hidden></span>
-        <details class="admin-advanced-disclosure admin-model-disclosure">
-          <summary>선택 모델 상세 정보</summary>
-          <div id="adminModelMetaGrid" class="model-meta-grid"></div>
-        </details>
-      </section>
-    `;
-  }
-
-  function aiConnectionEndpointsHtml() {
-    return `
-      <details class="admin-advanced-disclosure" data-admin-advanced="ai-connection">
-        <summary>고급 연결 옵션</summary>
-        <p class="admin-section-copy">기본 경로는 Base URL에 맞춰 연결하므로 변경할 필요가 없습니다. 서버에서 별도 경로를 지정한 경우에만 수정하세요.</p>
-        <div class="admin-settings-list">
-          <label class="admin-setting-row" data-admin-setting-id="adminUpstreamModelCatalogPath">
-            <span class="admin-setting-label"><strong>Upstream models</strong><small>Upstream 모델 목록 경로</small></span>
-            <span class="admin-setting-control"><input id="adminUpstreamModelCatalogPath" placeholder="/v1/models" /></span>
-          </label>
-          <label class="admin-setting-row" data-admin-setting-id="adminUpstreamChatCompletionsPath">
-            <span class="admin-setting-label"><strong>Upstream chat</strong><small>Upstream 채팅 완료 경로</small></span>
-            <span class="admin-setting-control"><input id="adminUpstreamChatCompletionsPath" placeholder="/v1/chat/completions" /></span>
-          </label>
-          <label class="admin-setting-row" data-admin-setting-id="adminUpstreamTimeoutMs">
-            <span class="admin-setting-label">
-              <strong>API 응답 제한시간</strong>
-              <small id="adminUpstreamTimeoutMsHint">응답 또는 다음 스트림 청크를 기다리는 최대 시간입니다.</small>
-            </span>
-            <span class="admin-setting-control admin-unit-input">
-              <input id="adminUpstreamTimeoutMs" type="number" min="1" value="900000" aria-describedby="adminUpstreamTimeoutMsHint" />
-              <span class="admin-unit-pill">ms</span>
-            </span>
-          </label>
-        </div>
-      </details>
-    `;
-  }
-
   function aiConnectionTokenHtml() {
     return `
-      <section class="admin-settings-section admin-token-section" aria-labelledby="admin-token-heading">
-        <div class="admin-section-heading">
-          <div>
-            <p class="eyebrow">SECRET</p>
-            <h2 id="admin-token-heading">API 토큰</h2>
-          </div>
-        </div>
-        <p class="admin-section-copy">토큰은 일반 설정과 분리된 보안 저장소에 즉시 저장됩니다.</p>
-        <div class="admin-setting-row admin-token-row">
-          <label class="admin-setting-label" for="upstreamToken">
-            <strong>Bearer token</strong>
-            <small>API 키 또는 Open WebUI JWT 값만 입력하세요. Bearer 접두어는 앱에서 붙입니다. 연결 검증은 모델 동기화를 사용하세요.</small>
-          </label>
-          <span class="admin-setting-control admin-secret-row">
-            <input id="upstreamToken" type="password" autocomplete="off" placeholder="Bearer token 입력" />
+      <dialog id="adminTokenDialog" class="admin-dialog admin-resource-dialog admin-token-dialog" aria-labelledby="adminTokenDialogTitle" aria-describedby="adminTokenDialogHelp">
+        <header class="admin-dialog-heading"><h2 id="adminTokenDialogTitle">API 토큰</h2></header>
+        <div class="admin-dialog-body">
+          <p id="adminTokenDialogHelp" class="admin-section-copy">토큰은 선택된 프로필의 보안 저장소에 즉시 저장됩니다. API 키 또는 Open WebUI JWT 값을 입력하세요. 앱에서 Bearer 접두어를 붙입니다.</p>
+          <label class="admin-setting-label" for="upstreamToken">API 토큰</label>
+          <div class="admin-inline-controls admin-secret-row">
+            <input id="upstreamToken" type="password" autocomplete="off" spellcheck="false" autofocus aria-describedby="adminTokenDialogHelp" />
             <button type="button" class="secondary slim-btn" id="toggleUpstreamTokenVisibility" aria-pressed="false">보기</button>
-            <button type="button" id="checkUpstreamToken" class="secondary">저장 상태 확인</button>
-            <button type="button" id="saveUpstreamToken">토큰 저장</button>
-          </span>
+          </div>
+          <div id="adminTokenMeta" class="admin-inline-meta">
+            <span id="tokenStoredNotice" class="notice neutral" role="status">저장 상태 확인 전</span>
+            <dl id="tokenMetaGrid" class="admin-inline-facts"></dl>
+            <button type="button" id="checkUpstreamToken" class="secondary slim-btn">저장 상태 확인</button>
+          </div>
+          <p id="adminTokenDialogNotice" class="notice neutral" role="status" hidden></p>
         </div>
-        <div id="adminTokenMeta" class="admin-inline-meta">
-          <span id="tokenStoredNotice" class="notice neutral" role="status">토큰 저장 상태를 확인 중입니다.</span>
-          <dl id="tokenMetaGrid" class="admin-inline-facts"></dl>
-        </div>
-      </section>
-    `;
+        <footer class="admin-dialog-actions">
+          <button type="button" id="closeAdminTokenDialog" class="secondary">닫기</button>
+          <button type="button" id="saveUpstreamToken">토큰 저장</button>
+        </footer>
+      </dialog>`;
+  }
+
+  function aiConnectionOverviewHtml() {
+    return `
+      <section class="admin-page-panel" data-admin-page-panel="settings" aria-label="AI 서버 연결">
+        <section class="admin-connection-strip" aria-label="적용 중인 연결">
+          <div class="admin-connection-heading"><h2>적용 중인 연결</h2><span id="adminConnectionNotice" class="notice neutral" role="status">확인 필요</span></div>
+          <dl class="admin-connection-facts">
+            <div><dt>서버</dt><dd id="adminAppliedServer">확인 전</dd></div>
+            <div><dt>모델</dt><dd id="adminAppliedModel">확인 전</dd></div>
+            <div><dt>응답</dt><dd id="adminConnectionLatency">측정 전</dd></div>
+          </dl>
+          <div class="admin-connection-actions">
+            <small id="adminConnectionCheckedAt"></small>
+            <button type="button" id="checkAdminConnectionBtn" class="secondary slim-btn">상태 확인</button>
+          </div>
+        </section>
+        <section class="admin-sheet admin-sheet-start" aria-labelledby="admin-ai-connection-heading">
+          <header class="admin-section-heading">
+            <h2 id="admin-ai-connection-heading" tabindex="-1">AI 서버 연결</h2>
+            ${sectionLink('settings/model', '모델과 연결 옵션')}
+          </header>
+          <div class="admin-settings-list">
+            ${settingRow('adminBaseUrl', '서버 주소',
+              '<input id="adminBaseUrl" type="url" placeholder="http://127.0.0.1:1234/v1" autocomplete="off" spellcheck="false" aria-describedby="adminBaseUrlHint" />',
+              'API 경로 포함 · LM Studio /v1, Open WebUI /openai')}
+            <div class="admin-setting-row admin-token-row">
+              <span class="admin-setting-label">API 토큰</span>
+              <div class="admin-setting-control">
+                <span class="admin-inline-controls">
+                  <span id="adminTokenState" role="status">확인 전</span>
+                  <button type="button" id="openAdminTokenDialog" class="secondary slim-btn" aria-haspopup="dialog" aria-controls="adminTokenDialog">토큰 편집</button>
+                </span>
+              </div>
+              <small class="admin-field-hint">토큰 교체는 보안 저장소에 즉시 적용됩니다.</small>
+            </div>
+            ${settingRow('adminModelSelect', '기본 모델', `
+              <div class="admin-inline-controls">
+                <select id="adminModelSelect" aria-describedby="adminModelSelectHint"></select>
+                <button type="button" id="refreshAdminModelCatalogBtn" class="secondary slim-btn">목록 동기화</button>
+              </div>`, '새 채팅과 에이전트에 적용')}
+          </div>
+        </section>
+        ${aiConnectionTokenHtml()}
+      </section>`;
+  }
+
+  function aiConnectionModelHtml() {
+    return `
+      <section class="admin-page-panel" data-admin-page-panel="settings/model" aria-labelledby="admin-generation-heading" hidden>
+        <section class="admin-sheet admin-model-sheet">
+          <header class="admin-section-heading">
+            <h2 id="admin-generation-heading" tabindex="-1">모델별 응답 설정</h2>
+            <div class="admin-inline-controls admin-model-tools">
+              <label for="adminEditModel">편집 대상</label>
+              <select id="adminEditModel" aria-describedby="adminEditModelHint"></select>
+              <small class="sr-only" id="adminEditModelHint">선택한 모델에서 지원하는 옵션만 표시합니다.</small>
+              <button type="button" id="resetModelGenerationBtn" class="secondary slim-btn">기본값 복원</button>
+            </div>
+          </header>
+          <div class="admin-settings-list">
+            ${numberSetting('adminContextWindowTokens', '전체 문맥 한도',
+              '입력과 출력이 공유하는 한도입니다. 0이면 모델에서 자동으로 가져옵니다.',
+              { min: 0, max: 2097152, value: 0, unit: '토큰', rangeStep: 1024 })}
+            ${numberSetting('adminTemperature', '응답 다양성',
+              '값이 낮을수록 응답이 일정해집니다. 비우면 서버 기본값을 사용합니다.',
+              { min: 0, max: 2, step: 'any', value: '', placeholder: '서버 기본값' })}
+            ${settingRow('adminReasoningEffort', '추론 강도',
+              '<select id="adminReasoningEffort" aria-describedby="adminReasoningEffortHint"><option value="">서버 기본값</option></select>',
+              '카탈로그가 안내하는 강도 중에서 선택합니다.')}
+            ${settingRow('adminReasoningBudgetTokens', '추론 토큰 예산', `
+              <span class="admin-unit-input">
+                <input id="adminReasoningBudgetTokens" type="number" min="-1" max="2147483647" step="1" placeholder="서버 기본값" aria-describedby="adminReasoningBudgetMeaning adminGenerationHint" />
+                <span class="admin-unit-pill">토큰</span>
+              </span>
+              <span class="admin-generation-presets">
+                <button type="button" class="secondary slim-btn" data-generation-preset="">기본값</button>
+                <button type="button" class="secondary slim-btn" data-generation-preset="0">중단 0</button>
+                <button type="button" class="secondary slim-btn" data-generation-preset="-1">API 기본값 -1</button>
+              </span>`, '모델 API가 지원하는 추론 토큰 수를 지정합니다.', 'adminReasoningBudgetMeaning')}
+            ${numberSetting('adminMaxCompletionTokens', '출력·추론 합산 한도',
+              '응답 본문과 추론에 사용할 토큰의 합입니다. 비우면 서버 기본값을 사용합니다.',
+              { min: 1, max: 2147483647, value: '', unit: '토큰', placeholder: '서버 기본값', describedBy: 'adminGenerationWarning' })}
+            <p id="adminGenerationWarning" class="admin-field-hint" role="status"></p>
+          </div>
+          <details class="admin-advanced-disclosure" name="admin-model-options" data-admin-advanced="ai-connection">
+            <summary id="admin-routes-heading">요청 경로와 제한시간</summary>
+            <div class="admin-settings-list">
+              ${settingRow('adminUpstreamModelCatalogPath', '모델 목록 경로',
+                '<input id="adminUpstreamModelCatalogPath" placeholder="/v1/models" spellcheck="false" aria-describedby="adminUpstreamModelCatalogPathHint" />',
+                '서버가 모델 목록을 제공하는 경로입니다.')}
+              ${settingRow('adminUpstreamChatCompletionsPath', '채팅 완료 경로',
+                '<input id="adminUpstreamChatCompletionsPath" placeholder="/v1/chat/completions" spellcheck="false" aria-describedby="adminUpstreamChatCompletionsPathHint" />',
+                '서버의 Chat Completions 경로입니다.')}
+              ${numberSetting('adminUpstreamTimeoutMs', 'API 응답 제한시간',
+                '응답 또는 다음 스트림 데이터를 기다리는 최대 시간입니다.',
+                { min: 1, value: 900000, unit: 'ms' })}
+            </div>
+          </details>
+          <details class="admin-advanced-disclosure" name="admin-model-options">
+            <summary id="admin-file-write-heading">긴 파일 쓰기</summary>
+            <div class="admin-settings-list">
+              ${toggleSetting('adminFileWriteChunkingEnabled', '파일 쓰기 분할 사용',
+                '큰 파일을 쓸 때 서버 연결이 끊기면 사용하세요. 현재 서버의 모든 에이전트 모델에 적용됩니다.')}
+              ${numberSetting('adminFileWriteChunkMaxChars', '호출당 파일 내용 최대 길이',
+                '한 번의 호출에서 모델이 쓰도록 안내할 글자 수입니다.',
+                { min: 256, max: 64000, value: 4000, unit: '자' })}
+            </div>
+          </details>
+          <details class="admin-advanced-disclosure admin-model-disclosure" name="admin-model-options">
+            <summary>편집 대상 모델 상세 정보</summary>
+            <p id="adminGenerationHint" class="admin-field-hint" role="status"></p>
+            <span id="adminModelCatalogNotice" class="notice neutral" role="status">모델 목록 확인 전</span>
+            <div id="adminModelMetaGrid" class="model-meta-grid"></div>
+          </details>
+        </section>
+      </section>`;
   }
 
   function aiConnectionHtml() {
-    return `
-      <section class="admin-page-panel" data-admin-page-panel="ai-connection" aria-labelledby="admin-ai-connection-page-title">
-        <div class="admin-page-layout">
-          <div class="admin-page-main">
-            <header class="admin-page-heading">
-              <p class="eyebrow">CONFIGURATION</p>
-              <h1 id="admin-ai-connection-page-title">AI 연결</h1>
-              <p>서버, 기본 모델, 인증 정보를 한곳에서 관리합니다.</p>
-            </header>
-            ${aiConnectionSettingsHtml()}
-            ${aiConnectionTokenHtml()}
-            ${aiConnectionEndpointsHtml()}
-          </div>
-        </div>
-      </section>
-    `;
+    return aiConnectionOverviewHtml() + aiConnectionModelHtml();
   }
 
   function renderAiConnectionModelCatalog() {
     const select = document.getElementById('adminModelSelect');
+    const editor = document.getElementById('adminEditModel');
     const notice = document.getElementById('adminModelCatalogNotice');
     const metaGrid = document.getElementById('adminModelMetaGrid');
     const refreshBtn = document.getElementById('refreshAdminModelCatalogBtn');
-    if (!select || !notice || !metaGrid) return;
+    if (!select || !editor || !notice || !metaGrid) return;
 
     const options = availableAdminModelRecords();
-    const savedModel = String(
-      state.configSnapshot?.saved?.upstream?.model ||
-      state.configSnapshot?.applied?.upstream?.model ||
-      ''
-    ).trim();
-    const savedModelMissing = Boolean(
-      savedModel &&
-      state.adminModelOptionsSourceUrl &&
-      !state.adminModelOptionsLoading &&
-      !options.some((row) => row.id === savedModel)
-    );
-    const selectOptions = savedModelMissing
-      ? [{
-          id: savedModel,
-          label: `${savedModel} (저장됨, 현재 목록 없음)`,
-          description: '저장된 기본 모델이지만 현재 upstream 모델 목록에는 없습니다.'
-        }, ...options]
-      : options;
-    const currentValue = String(select.value || '').trim() || savedModel || options[0]?.id || fallbackModelId();
+    const config = state.configSnapshot?.saved?.upstream || state.configSnapshot?.applied?.upstream || {};
+    const savedModel = String(config.model || '').trim();
+    const defaultId = select.value || savedModel;
+    const editId = editor.value || defaultId || options[0]?.id || fallbackModelId();
+    const fetched = Boolean(state.adminModelOptionsSourceUrl && !state.adminModelOptionsError && !state.adminModelOptionsLoading);
+    const catalogIds = new Set(options.map((row) => row.id));
+    const savedModelMissing = fetched && savedModel && !catalogIds.has(savedModel);
+    const catalogOptionsHtml = options.map((row) =>
+      `<option value="${esc(row.id)}">${esc(row.label || row.id)}</option>`).join('');
 
-    select.innerHTML = selectOptions
-      .map((row) => `<option value="${esc(row.id)}">${esc(row.label || row.id)}</option>`)
-      .join('');
-    const nextValue =
-      selectOptions.find((row) => row.id === currentValue)?.id ||
-      selectOptions.find((row) => row.id === savedModel)?.id ||
-      options[0]?.id ||
-      fallbackModelId();
-    select.value = nextValue;
-    select.disabled = state.adminModelOptionsLoading;
+    function updateSelect(element, selectedId, configuredIds) {
+      const missing = [...new Set(configuredIds)].filter((id) => id && !catalogIds.has(id));
+      const extraOptions = missing.map((id) => {
+        const label = fetched ? `${id} (현재 목록 없음)` : id;
+        return `<option value="${esc(id)}">${esc(label)}</option>`;
+      }).join('');
+      const placeholder = element === select && !savedModel ? '<option value="">기본 모델 선택</option>' : '';
+      element.innerHTML = placeholder + catalogOptionsHtml + extraOptions;
+      element.value = selectedId;
+      element.disabled = state.adminModelOptionsLoading;
+    }
+
+    updateSelect(select, defaultId, [defaultId, savedModel]);
+    updateSelect(editor, editId, [editId, defaultId, savedModel, ...Object.keys(config.modelOverrides || {})]);
     if (refreshBtn) refreshBtn.disabled = state.adminModelOptionsLoading;
 
-    const selected = selectOptions.find((row) => row.id === nextValue) || findAdminModelRecord(nextValue);
+    function modelRecord(id) {
+      return options.find((row) => row.id === id)
+        || (id === savedModel && (!config.modelMeta?.id || config.modelMeta.id === id) ? config.modelMeta : null)
+        || { id };
+    }
+
+    const defaultContext = Number(modelRecord(defaultId).contextWindow || 0);
+    let defaultHint = '새 채팅과 에이전트에 적용';
+    if (defaultContext > 0) defaultHint += ` · 문맥 ${formatNumber(defaultContext)}토큰`;
+    if (state.adminModelOptionsLoading) defaultHint = '모델 목록을 불러오는 중입니다.';
+    else if (state.adminModelOptionsError) defaultHint = `모델 목록 조회 실패 · ${state.adminModelOptionsError}`;
+    else if (defaultId && fetched && !catalogIds.has(defaultId)) defaultHint += ' · 현재 모델 목록에 없음';
+    setInfo('adminModelSelectHint', defaultHint);
+
+    const selected = modelRecord(editId);
+    const editContext = Number(selected.contextWindow || 0);
+    setInfo('adminContextWindowTokensHint', editContext > 0
+      ? `입력과 출력이 공유하는 한도입니다. 0이면 자동 · 모델 문맥 ${formatNumber(editContext)}토큰`
+      : '입력과 출력이 공유하는 한도입니다. 0이면 모델에서 자동으로 가져옵니다.');
     const family = selected?.family || aiConnectionModelMetaValue(selected?.families);
     const chips = [
       selected?.ownedBy ? `provider ${selected.ownedBy}` : '',
@@ -250,17 +237,17 @@ function createAdminAiConnectionPage({
       <section class="admin-meta-hero">
         <div class="admin-meta-copy">
           <span class="admin-meta-label">선택 모델</span>
-          <strong class="admin-meta-title">${esc(selected?.label || selected?.id || '-')}</strong>
-          <span class="admin-meta-note">${esc(selected?.id || '-')}</span>
+          <strong class="admin-meta-title">${esc(selected.label || editId || '-')}</strong>
+          <span id="adminGenerationModel" class="admin-meta-note">${esc(editId || '-')}</span>
         </div>
         <div class="admin-meta-chip-row">
           ${chips.length
             ? chips.map((chip) => `<span class="admin-meta-chip">${esc(chip)}</span>`).join('')
-            : '<span class="admin-meta-chip">metadata unavailable</span>'}
+            : '<span class="admin-meta-chip">상세 정보 없음</span>'}
         </div>
       </section>
-      ${adminMiniStatHtml('컨텍스트', aiConnectionModelMetaValue(selected?.contextWindow, ' tokens'), '입력 + 출력', '')}
-      ${adminMiniStatHtml('출력', aiConnectionModelMetaValue(selected?.maxOutputTokens, ' tokens'), '최대 응답', '')}
+      ${adminMiniStatHtml('전체 문맥 한도', aiConnectionModelMetaValue(selected?.contextWindow, ' 토큰'), '입력 + 출력', '')}
+      ${adminMiniStatHtml('출력', aiConnectionModelMetaValue(selected?.maxOutputTokens, ' 토큰'), '최대 응답', '')}
       ${adminMiniStatHtml('모델 계열', family || '-', selected?.format || '-', '')}
       ${adminMiniStatHtml('에이전트 지원', selected?.recommendedForAgentic === false ? '제한됨' : (selected?.toolCallStrategy || '확인 필요'), selected?.reasoningMode || '-', selected?.profileWarnings?.length ? 'warning' : '')}
     `;
@@ -281,24 +268,24 @@ function createAdminAiConnectionPage({
 
   function renderAiConnectionTokenMeta() {
     const grid = document.getElementById('tokenMetaGrid');
-    const notice = document.getElementById('tokenStoredNotice');
-    if (!grid || !notice) return;
-
-    if (!state.tokenMeta) {
-      setNotice('tokenStoredNotice', '토큰 저장 상태를 확인 중입니다.', 'neutral');
-      grid.innerHTML = '';
-      return;
-    }
-
-    const exists = Boolean(state.tokenMeta.exists);
-    setNotice(
-      'tokenStoredNotice',
-      exists ? '현재 저장된 토큰이 있습니다.' : '현재 저장된 토큰이 없습니다.',
-      exists ? 'good' : 'warning'
-    );
+    if (!grid) return;
+    const upstream = state.status?.upstream || {};
+    const appliedProfile = state.configSnapshot?.applied?.upstream?.profileId || upstream.appliedProfileId;
+    const profile = state.configSnapshot?.saved?.upstream?.profileId || upstream.savedProfileId || appliedProfile || 'default';
+    const meta = state.tokenMeta && (!state.tokenMeta.profileId || state.tokenMeta.profileId === profile) ? state.tokenMeta : null;
+    const exists = typeof meta?.exists === 'boolean' ? meta.exists
+      : upstream.savedProfileId === profile && typeof upstream.storedTokenExists === 'boolean' ? upstream.storedTokenExists : null;
+    const action = exists == null ? '토큰 편집' : exists ? '토큰 교체' : '토큰 등록';
+    setInfo('adminTokenState', exists == null ? '확인 전' : exists ? '등록됨' : '미등록');
+    document.getElementById('adminTokenState')?.setAttribute('data-tone', exists == null ? 'neutral' : exists ? 'good' : 'warning');
+    setInfo('openAdminTokenDialog', action);
+    setInfo('adminTokenDialogTitle', `API ${action}`);
+    setNotice('tokenStoredNotice', exists == null ? '저장 상태 확인 전' : exists ? '저장된 토큰이 있습니다.' : '저장된 토큰이 없습니다.',
+      exists == null ? 'neutral' : exists ? 'good' : 'warning');
     grid.innerHTML = `
-      <div><dt>최근 저장</dt><dd>${esc(state.tokenMeta.modifiedAt ? formatTime(state.tokenMeta.modifiedAt) : '-')}</dd></div>
-      <div><dt>프로필</dt><dd>${esc(state.tokenMeta.profileId || 'default')}</dd></div>
+      <div><dt>저장 프로필</dt><dd>${esc(profile)}</dd></div>
+      ${appliedProfile && appliedProfile !== profile ? `<div><dt>적용 중인 프로필</dt><dd>${esc(appliedProfile)}</dd></div>` : ''}
+      ${meta?.modifiedAt ? `<div><dt>최근 저장</dt><dd>${esc(formatTime(meta.modifiedAt))}</dd></div>` : ''}
     `;
   }
 
@@ -307,20 +294,30 @@ function createAdminAiConnectionPage({
     if (Number.isSafeInteger(contextTokens) && contextTokens >= 0 && contextTokens <= 2097152) {
       setValue('adminContextWindowTokensRange', contextTokens);
     }
-    const model = String(document.getElementById('adminModelSelect')?.value || '').trim();
-    setInfo('adminContextWindowTokensHint', `${model || '모델을 먼저 선택하세요'} · ${contextTokens > 0 ? `${formatNumber(contextTokens)} tokens (입력 + 출력)` : '자동'}`);
-    const notice = document.getElementById('adminConnectionNotice');
+    const applied = state.configSnapshot?.applied?.upstream || {};
     const upstream = state.status?.upstream || {};
-    if (notice) {
-      // Report observed connectivity, never infer success from an unsaved URL.
-      notice.hidden = typeof upstream.ok !== 'boolean';
-      if (!notice.hidden) {
-        const latencyMs = Number(upstream.latencyMs || upstream.lastLatencyMs || 0);
-        setNotice('adminConnectionNotice', upstream.ok
-          ? `현재 적용된 서버에 연결되었습니다.${latencyMs > 0 ? ` 응답 시간 ${formatNumber(latencyMs)} ms` : ''}`
-          : '현재 적용된 서버에 연결할 수 없습니다. 서버 주소와 인증 정보를 확인하세요.', upstream.ok ? 'good' : 'warning');
-      }
+    const baseUrl = String(applied.baseUrl ?? upstream.appliedBaseUrl ?? '').trim().replace(/\/+$/, '');
+    const profile = applied.profileId || upstream.appliedProfileId;
+    const lastCheck = state.adminConnectionCheck;
+    const statusUrl = String(upstream.appliedBaseUrl || '').trim().replace(/\/+$/, '');
+    const currentCheck = baseUrl && String(lastCheck?.baseUrl || '').trim().replace(/\/+$/, '') === baseUrl
+      && (!lastCheck.profileId || !profile || lastCheck.profileId === profile);
+    const statusMatches = Boolean(baseUrl) && (!statusUrl || statusUrl === baseUrl)
+      && (!upstream.appliedProfileId || upstream.appliedProfileId === profile);
+    const observed = currentCheck ? lastCheck : statusMatches ? upstream : {};
+    const ok = observed.ok;
+    let host = '미설정';
+    if (baseUrl) {
+      try { host = new URL(baseUrl).host; } catch { host = '주소 확인 필요'; }
     }
+    setInfo('adminAppliedServer', host);
+    setInfo('adminAppliedModel', applied.model || upstream.appliedModel || '확인 전');
+    const latencyMs = observed.latencyMs ?? observed.lastLatencyMs;
+    const measured = ok === true && latencyMs != null && Number.isFinite(Number(latencyMs)) && Number(latencyMs) >= 0;
+    setInfo('adminConnectionLatency', measured ? `${formatNumber(Math.round(Number(latencyMs)))} ms` : '측정 전');
+    setInfo('adminConnectionCheckedAt', observed.checkedAt ? `${formatTime(observed.checkedAt)} 확인` : '');
+    setNotice('adminConnectionNotice', ok === true ? '연결됨' : ok === false ? '확인 불가' : '확인 필요',
+      ok === true ? 'good' : ok === false ? 'warning' : 'neutral');
     renderAiConnectionTokenMeta();
   }
 

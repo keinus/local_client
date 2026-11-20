@@ -234,6 +234,72 @@ function createAgenticTranscript(dependencies: any = {}) {
     return [];
   }
 
+  function threadHistory(threadId) {
+    const inThread = row => agenticRunThreadId(row) === threadId;
+    const recent = (state.agenticRuns || []).filter(inThread);
+    if (!state.agenticHistoryIndex?.length) return recent;
+    const recentIds = new Set(recent.map(row => agenticRunIdValue(row)));
+    return recent.concat(state.agenticHistoryIndex.filter(row => inThread(row) && !recentIds.has(agenticRunIdValue(row))));
+  }
+
+  function runTime(run) {
+    return new Date(run.startedAt || run.started_at || run.createdAt || run.created_at || run.completedAt || run.completed_at).getTime();
+  }
+
+  function isLater(left, right) {
+    return Number.isFinite(left.time) && Number.isFinite(right.time) && left.time !== right.time
+      ? left.time > right.time : left.index < right.index;
+  }
+
+  // The history rail passes a snapshot to every row when filtering a project.
+  // Traverse that snapshot once, including when thousands of questions match.
+  const repliesBySnapshot = new WeakMap();
+  function threadReplies(runs, threadId) {
+    let threads = repliesBySnapshot.get(runs);
+    if (!threads) {
+      threads = new Map();
+      for (const [index, run] of runs.entries()) {
+        const thread = agenticRunThreadId(run);
+        if (!thread) continue;
+        if (!threads.has(thread)) threads.set(thread, { answered: new Set(), positions: new Map(), latest: null });
+        const group = threads.get(thread);
+        const id = agenticRunIdValue(run);
+        group.positions.set(id, index);
+        const evidence = completionForRun({ ...run, events: agenticRunEventList(run) });
+        if (evidence?.answeredRunId) group.answered.add(evidence.answeredRunId);
+        if (run.status === 'completed' && evidence?.engine === 'codex') {
+          const turn = { id, time: runTime(run), index };
+          if (!group.latest || isLater(turn, group.latest)) group.latest = turn;
+        }
+      }
+      repliesBySnapshot.set(runs, threads);
+    }
+    return threads.get(threadId);
+  }
+
+  function agenticCompletionForRun(run, relatedRuns = undefined) {
+    const evidence = completionForRun({ ...run, events: agenticRunEventList(run) });
+    const threadId = agenticRunThreadId(run);
+    const runId = agenticRunIdValue(run);
+    if (evidence?.taskStatus !== 'needs_reply' || !threadId || !runId) return evidence;
+    const replies = threadReplies(relatedRuns || threadHistory(threadId), threadId);
+    // Legacy histories have no explicit acknowledgement, only the next completed native turn.
+    const latest = replies?.latest;
+    const answered = replies?.answered.has(runId) || (latest && latest.id !== runId &&
+      isLater(latest, { time: runTime(run), index: replies.positions.get(runId) ?? -1 }));
+    return answered ? { ...evidence, userInput: null, userInputAnswered: true, taskStatus: 'unverified' } : evidence;
+  }
+
+  function agenticThreadUserInput(threadId) {
+    if (!threadId) return null;
+    const relatedRuns = threadHistory(threadId);
+    for (const run of relatedRuns) {
+      const evidence = agenticCompletionForRun(run, relatedRuns);
+      if (evidence?.taskStatus === 'needs_reply') return evidence.userInput;
+    }
+    return null;
+  }
+
   function normalizeAgenticImageArtifact(value) {
     const artifact = value && typeof value === 'object' ? value : {};
     const relativePath = String(artifact.relativePath || artifact.relative_path || artifact.path || '').trim().replaceAll('\\', '/');
@@ -415,28 +481,43 @@ function createAgenticTranscript(dependencies: any = {}) {
     return String(output.message || output.error || output.reason || '').trim();
   }
 
-  function agenticFinalTextAlreadyRendered(segments, finalText) {
-    const text = String(finalText || '').trim();
-    if (!text) return true;
-    const normalizedText = text.replace(/\s+/g, ' ');
-    const matches = (value) => {
-      const rendered = String(value || '').trim();
-      const normalizedRendered = rendered.replace(/\s+/g, ' ');
-      return rendered === text ||
-        normalizedRendered === normalizedText ||
-        (text.length >= 24 && normalizedRendered.endsWith(normalizedText)) ||
-        (text.length > 80 && normalizedRendered.includes(normalizedText));
-    };
-    if (segments.some((segment) => ['assistant_text', 'error'].includes(segment.kind) && matches(segment.text))) return true;
-    // The final answer may contain both parts of a message split by an image.
-    const splitText = new Map();
-    for (const segment of segments) {
-      if (!segment.streamKey) continue;
-      const parts = splitText.get(segment.streamKey) || [];
-      parts.push(segment.text);
-      splitText.set(segment.streamKey, parts);
+  function settleAgenticMessage(parts, text) {
+    // An image can split one message into several rows. Keep matching text on
+    // each side of the image and place the correction in the first changed row.
+    let first = 0;
+    let last = parts.length - 1;
+    let start = 0;
+    let end = text.length;
+    while (first < last && text.startsWith(parts[first].text, start)) {
+      start += parts[first].text.length;
+      first++;
     }
-    return [...splitText.values()].some((parts) => parts.length > 1 && matches(parts.join('')));
+    while (last > first && end - parts[last].text.length >= start && text.endsWith(parts[last].text, end)) {
+      end -= parts[last].text.length;
+      last--;
+    }
+    parts[first].text = text.slice(start, end);
+    for (let index = first + 1; index <= last; index++) parts[index].text = '';
+    for (const part of parts) {
+      part.status = 'completed';
+      part.streaming = false;
+    }
+  }
+
+  function reconcileLegacyAgenticFinal(segments, partsByMessage, text, step?) {
+    const latest = segments.filter(row => row.kind === 'assistant_text' && (step == null || row.step === step)).at(-1);
+    if (latest) {
+      const parts = partsByMessage.get(latest.streamKey) || [latest];
+      const previous = parts.map(part => part.text).join('');
+      // Older records have no item completion ID. Only amend the latest
+      // message when it is a prefix or differs solely in Markdown whitespace.
+      if (previous === text || (previous.trim() && (text.startsWith(previous) ||
+        previous.trim().replace(/\s+/g, ' ') === text.trim().replace(/\s+/g, ' ')))) {
+        settleAgenticMessage(parts, text);
+        return true;
+      }
+    }
+    return segments.some(row => row.kind === 'assistant_text' && row.text === text);
   }
 
   const AGENTIC_SUPERSEDED_TEXT_RECOVERY_REASONS = new Set([
@@ -628,6 +709,8 @@ function createAgenticTranscript(dependencies: any = {}) {
       if (id) approvalDecisions.set(id, event.output?.approved === true ? 'running' : 'declined');
     }
     const segments = [];
+    const partsByMessage = new Map();
+    const finalAnswerKeys = new Set();
     const artifactRowsByPath = new Map();
     let reasoningSegment = null;
     let reasoningIsLast = false;
@@ -681,17 +764,30 @@ function createAgenticTranscript(dependencies: any = {}) {
           continue;
         }
         const messageKey = agenticAssistantMessageKey(event) || `event-${index}`;
+        const parts = partsByMessage.get(messageKey);
+        if (parts?.[0].status === 'completed') continue;
         const textKey = imageBoundary ? `${messageKey}:after:${imageBoundary}` : messageKey;
-        agenticAppendSegmentText(segments, runId, step, 'assistant_text', textKey,
+        const part = agenticAppendSegmentText(segments, runId, step, 'assistant_text', textKey,
           String(event.text || event.delta || ''), {
             streaming: options.active === true,
             streamKey: messageKey
           });
+        if (!parts) partsByMessage.set(messageKey, [part]);
+        else if (!parts.includes(part)) parts.push(part);
         continue;
       }
       if (type === 'final_text') {
-        const finalText = String(event.text || event.finalText || event.final_text || event.output?.text || event.output?.message || '').trim();
-        if (finalText && !agenticFinalTextAlreadyRendered(segments, finalText)) {
+        const finalText = String(event.text ?? event.finalText ?? event.final_text ?? event.output?.text ?? event.output?.message ?? '');
+        if (callId) {
+          const key = agenticAssistantMessageKey(event);
+          let parts = partsByMessage.get(key);
+          if (!parts) {
+            parts = [agenticAppendSegmentText(segments, runId, step, 'assistant_text', key, '', { streamKey: key })];
+            partsByMessage.set(key, parts);
+          }
+          settleAgenticMessage(parts, finalText);
+          if (event.output?.phase === 'final_answer') finalAnswerKeys.add(key);
+        } else if (finalText.trim() && !reconcileLegacyAgenticFinal(segments, partsByMessage, finalText, step || undefined)) {
           segments.push({
             id: agenticTranscriptSegmentId(runId, step, 'assistant_text', `final-${index}`),
             kind: 'assistant_text',
@@ -876,18 +972,23 @@ function createAgenticTranscript(dependencies: any = {}) {
         text
       });
     }
-    const finalText = String(run?.finalText || run?.final_text || run?.answer || run?.result || '').trim();
-    if (finalText) {
-      if (!agenticFinalTextAlreadyRendered(segments, finalText)) {
-        const status = String(run?.status || '').trim().toLowerCase();
-        const finalStep = status === 'failed'
+    const finalText = String(run?.finalText || run?.final_text || run?.answer || run?.result || '');
+    if (finalText.trim()) {
+      // Codex assembles the terminal result in message order, even when the
+      // completion events for overlapping messages arrive in a different order.
+      const confirmed = [...partsByMessage].filter(([key]) => finalAnswerKeys.has(key))
+        .map(([, parts]) => parts.map(part => part.text).join('')).join('\n\n');
+      const failed = String(run?.status || '').trim().toLowerCase() === 'failed';
+      const errorShown = failed && segments.some(row => row.kind === 'error' && row.text.includes(finalText.trim()));
+      if (finalText !== confirmed && !errorShown && !reconcileLegacyAgenticFinal(segments, partsByMessage, finalText)) {
+        const finalStep = failed
           ? 0
           : segments.reduce((max, segment) => Math.max(max, Number(segment?.step || 0) || 0), 0);
         segments.push({
-          id: agenticTranscriptSegmentId(runId, finalStep, status === 'failed' ? 'error' : 'assistant_text', 'final'),
-          kind: status === 'failed' ? 'error' : 'assistant_text',
+          id: agenticTranscriptSegmentId(runId, finalStep, failed ? 'error' : 'assistant_text', 'final'),
+          kind: failed ? 'error' : 'assistant_text',
           step: finalStep,
-          status: status === 'failed' ? 'failed' : 'completed',
+          status: failed ? 'failed' : 'completed',
           text: finalText
         });
       }
@@ -915,8 +1016,8 @@ function createAgenticTranscript(dependencies: any = {}) {
       });
     }
     if (segments.every((segment) => segment.kind === 'image_artifact')) {
-      const fallback = String(run?.liveOutput || run?.finalText || run?.answer || run?.result || run?.error || '').trim();
-      if (fallback) {
+      const fallback = String(run?.liveOutput || run?.finalText || run?.answer || run?.result || run?.error || '');
+      if (fallback.trim()) {
         segments.unshift({
           id: agenticTranscriptSegmentId(runId, 0, 'assistant_text', 'fallback'),
           kind: 'assistant_text',
@@ -933,7 +1034,7 @@ function createAgenticTranscript(dependencies: any = {}) {
       }
     }
     if (reasoningSegment) reasoningSegment.streaming = options.active === true && reasoningIsLast;
-    return segments;
+    return segments.filter(row => !(row.kind === 'assistant_text' && row.status === 'completed' && !row.text));
   }
 
   function agenticLatestReasoningSegment(run) {
@@ -1118,6 +1219,8 @@ function createAgenticTranscript(dependencies: any = {}) {
       tool_delta: '도구 출력 수신',
       todo_snapshot: 'TODO 갱신',
       codex_goal: 'Goal 상태',
+      codex_user_input: '질문 도착',
+      codex_user_input_answered: '답변 보냄',
       model_step: 'LLM 응답 수신',
       completion_review: '종료 검토',
       completion_review_progress: '검토 진행',
@@ -1263,13 +1366,14 @@ function createAgenticTranscript(dependencies: any = {}) {
       (exitCode != null && Number(exitCode) !== 0) ? 'failed' : 'completed';
   }
 
-  function agenticCurrentActivity(run) {
+  function agenticCurrentActivity(run, relatedRuns = undefined) {
     const rawStatus = String(run?.status || '').trim().toLowerCase();
     const status = rawStatus || (state.agenticRunning && run ? 'running' : '');
     const terminal = agenticTerminalProgress(status);
     if (terminal && status === 'completed') {
-      const presentation = completionPresentation(completionForRun({ ...run, events: agenticRunEventList(run) }));
-      return { ...terminal, status, runLabel: presentation.title, activityLabel: presentation.label, tone: presentation.tone, source: 'completion_evidence' };
+      const presentation = completionPresentation(agenticCompletionForRun(run, relatedRuns));
+      return { ...terminal, status: presentation.taskStatus === 'needs_reply' ? 'needs_reply' : status,
+        runLabel: presentation.title, activityLabel: presentation.label, tone: presentation.tone, source: 'completion_evidence' };
     }
     if (terminal) return { ...terminal, status, source: 'run_status' };
 
@@ -1335,7 +1439,7 @@ function createAgenticTranscript(dependencies: any = {}) {
         return { ...base, activityLabel: event.output?.approved === true ? '승인 완료' : '승인 거절', source: type };
       }
       if (['run_completed', 'private_runtime_done'].includes(type)) {
-        const presentation = completionPresentation(completionForRun({ ...run, events: agenticRunEventList(run) }));
+        const presentation = completionPresentation(agenticCompletionForRun(run, relatedRuns));
         return { ...agenticTerminalProgress('completed'), status: 'completed', runLabel: presentation.title,
           activityLabel: presentation.label, tone: presentation.tone, source: type };
       }
@@ -1396,11 +1500,16 @@ function createAgenticTranscript(dependencies: any = {}) {
     return latest || base;
   }
 
+  function nonblankMarkdown(value) {
+    const text = String(value ?? '');
+    return text.trim() ? text : '';
+  }
+
   function agenticRunAnswerText(run) {
     if (!run) return '';
     const status = String(run.status || 'completed');
-    const answer = String(run.finalText || run.answer || run.result || '').trim();
-    const liveOutput = String(run.liveOutput || '').trim();
+    const answer = nonblankMarkdown(run.finalText || run.final_text || run.answer || run.result);
+    const liveOutput = nonblankMarkdown(run.liveOutput || run.live_output);
     const statusDetail = String(run.statusDetail || run.status_detail || '').trim();
     const errorLog = agenticRunErrorLogRows(run).map(agenticErrorDetailText).filter(Boolean).join('\n\n');
     const error = errorLog || statusDetail || String(run.error || '').trim();
@@ -1411,7 +1520,7 @@ function createAgenticTranscript(dependencies: any = {}) {
   }
 
   function agenticRunThinkingText(run) {
-    return String(run?.liveThinking || run?.thinking || run?.reasoning || run?.reasoning_content || '').trim();
+    return nonblankMarkdown(run?.liveThinking || run?.live_thinking || run?.thinking || run?.reasoning || run?.reasoning_content);
   }
 
   function agenticRecoveryReasonMessage(reason, output: any = {}) {
@@ -1727,6 +1836,8 @@ function createAgenticTranscript(dependencies: any = {}) {
     agenticRunThreadId,
     agenticRunWorkspaceId,
     agenticRunEventList,
+    agenticCompletionForRun,
+    agenticThreadUserInput,
     mergeAgenticRunPreservingLocal,
     agenticRunTranscriptSegments,
     agenticAssistantMessageKey,

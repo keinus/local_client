@@ -16,6 +16,28 @@ function replaceAdminHtml(host, html) {
   }
 }
 
+function syncAdminResourceDialog(dialog, { active, focusId, returnFocusId, fallbackFocusId }) {
+  if (!dialog) return;
+  const target = active && focusId ? document.getElementById(focusId) : null;
+  if (target && !dialog.open) {
+    dialog.dataset.returnFocusId = returnFocusId;
+    const notice = dialog.querySelector('[data-admin-resource-notice]');
+    if (notice) notice.hidden = true;
+    dialog.oncancel = event => {
+      event.preventDefault();
+      dialog.querySelector('[data-admin-resource-dismiss]')?.click();
+    };
+    dialog.showModal();
+    target.focus();
+  } else if (!target && dialog.open) {
+    dialog.close();
+    if (active) {
+      const trigger = document.getElementById(dialog.dataset.returnFocusId) || document.getElementById(fallbackFocusId);
+      trigger?.focus({ preventScroll: true });
+    }
+  }
+}
+
 function confirmAdminAction({ title, message, confirmLabel = '계속', danger = false }) {
   if (document.querySelector('dialog.admin-confirm-dialog[open]')) return Promise.resolve(false);
   return new Promise((resolve) => {
@@ -43,7 +65,7 @@ function adminSkillHasDraft(state) {
 }
 
 async function confirmAdminSkillDiscard(state) {
-  return !adminSkillHasDraft(state) || await confirmAdminAction({ title: '작성 중인 Skill을 닫을까요?', message: '저장하지 않은 이름과 본문은 사라집니다. 편집을 계속하려면 취소하세요.', confirmLabel: '초안 버리기', danger: true });
+  return !adminSkillHasDraft(state) || await confirmAdminAction({ title: '작성 중인 스킬을 닫을까요?', message: '저장하지 않은 이름과 본문은 사라집니다.', confirmLabel: '초안 버리기', danger: true });
 }
 
 // Update only the status and controls while typing; never replace the textarea.
@@ -59,7 +81,7 @@ function updateAdminSkillDraftUi(state) {
   const save = document.getElementById('adminSkillSaveBtn');
   if (save) {
     save.disabled = !editable || !dirty || !String(editor?.name || '').trim() || !String(editor?.content || '').trim() || state.adminSkillSaving === true;
-    save.textContent = state.adminSkillSaving ? '저장 중…' : 'Skill 저장';
+    save.textContent = state.adminSkillSaving ? '저장 중…' : '스킬 저장';
   }
   const feedback = document.getElementById('adminSkillEditorFeedback');
   if (feedback) {
@@ -68,4 +90,4 @@ function updateAdminSkillDraftUi(state) {
   }
 }
 
-module.exports = { replaceAdminHtml, confirmAdminAction, adminSkillHasDraft, confirmAdminSkillDiscard, updateAdminSkillDraftUi };
+module.exports = { replaceAdminHtml, syncAdminResourceDialog, confirmAdminAction, adminSkillHasDraft, confirmAdminSkillDiscard, updateAdminSkillDraftUi };

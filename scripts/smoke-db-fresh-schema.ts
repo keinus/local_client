@@ -2,9 +2,11 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { initWiki, createWikiDoc } = require('../src/wikiStore');
+const Database = require('better-sqlite3');
+const { initWiki, createWikiDoc, getWikiDoc } = require('../src/wikiStore');
 const { getAppDb, closeAllAppDbs } = require('../src/sqliteDb');
 const { openAgenticSessionDb } = require('../src/agentic/sessionDb');
+const { ensureKnowledgeSchema } = require('../src/knowledge/schema');
 
 function assert(condition, message) {
   if (!condition) throw new Error(`SMOKE FAIL: fresh DB schema: ${message}`);
@@ -13,6 +15,33 @@ function assert(condition, message) {
 function tableNames(db) {
   return db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all()
     .map((row) => String(row.name || ''));
+}
+
+function verifyKnowledgeMigrations(db, dataRoot, config, doc) {
+  const reader = new Database(db.name, { readonly: true });
+  const transaction = db.transaction;
+  // Inspect what another connection can see after each real migration commit.
+  db.transaction = (action) => ({
+    immediate() {
+      const result = transaction.call(db, action).immediate();
+      assert(reader.prepare("SELECT 1 FROM pragma_table_info('wiki_source_spans') WHERE name='details_json'").get(),
+        'a reader must never observe a freshly created wiki_source_spans table without details_json');
+      return result;
+    }
+  });
+  try {
+    ensureKnowledgeSchema(db);
+  } finally {
+    db.transaction = transaction;
+    reader.close();
+  }
+
+  db.exec('ALTER TABLE wiki_source_spans DROP COLUMN details_json; DELETE FROM knowledge_schema_migrations WHERE version=2;');
+  const legacy = getWikiDoc(dataRoot, doc.id, config);
+  assert(legacy?.title === doc.title && !legacy.sizePolicy, 'an existing version 1 Wiki must open without size metadata');
+  ensureKnowledgeSchema(db);
+  assert(db.prepare("SELECT 1 FROM pragma_table_info('wiki_source_spans') WHERE name='details_json'").get(),
+    'an existing version 1 schema must still upgrade');
 }
 
 async function main() {
@@ -53,6 +82,7 @@ async function main() {
     const queued = db.prepare('SELECT doc_id, op, target_revision FROM search_index_sync_queue WHERE doc_id = ?').get(doc.id);
     assert(queued?.op === 'upsert', 'document write must use the current search projection queue');
     assert(Number(queued?.target_revision || 0) === Number(doc.revision || 0), 'queued revision must match the document');
+    verifyKnowledgeMigrations(db, dataRoot, config, doc);
 
     const agenticDb = openAgenticSessionDb(dataRoot);
     try {

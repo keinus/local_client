@@ -377,7 +377,8 @@ function buildDesktopExpression() {
       adminRecoveryButton?.click();
       smokeStage = 'desktop-admin-recovery';
       await waitFor(() => document.body.dataset.activeView === 'admin');
-      const adminRecoveryOpenedConnection = document.querySelector('[data-admin-page="ai-connection"]')?.classList.contains('active') === true;
+      const adminRecoveryOpenedConnection = document.querySelector('[data-admin-page="settings"]')?.getAttribute('aria-current') === 'page'
+        && document.getElementById('adminBaseUrl')?.getClientRects().length > 0;
       document.querySelector('[data-view="workspace"]')?.click();
       await waitFor(() => document.body.dataset.activeView === 'workspace');
       const globalBrandCopyVisible = window.getComputedStyle(document.querySelector('.brand > div:not(.brand-mark)')).display !== 'none';

@@ -1,6 +1,6 @@
 {
   "name": "personal-archive-desktop",
-  "version": "0.7.29",
+  "version": "0.7.30",
   "private": true,
   "description": "Private Archive desktop app for local private knowledge and cited RAG",
   "main": "build/main.js",
@@ -104,14 +104,17 @@
     "smoke:renderer-services": "npm run build:node && node build/scripts/smoke-renderer-services.js",
     "smoke:renderer-admin": "npm run build:node && node build/scripts/smoke-renderer-admin.js",
     "smoke:renderer-chat": "npm run build:node && node build/scripts/smoke-renderer-chat.js",
+    "smoke:conversation-markdown": "npm run build:node && node build/scripts/smoke-conversation-markdown.js",
     "smoke:conversation-performance": "npm run build:node && node build/scripts/smoke-conversation-performance.js",
     "smoke:renderer-knowledge": "npm run build:node && node build/scripts/smoke-renderer-knowledge.js",
     "smoke:renderer-agentic": "npm run build:node && node build/scripts/smoke-renderer-agentic.js",
     "smoke:agentic-history-view": "npm run build:node && node build/scripts/smoke-agentic-history-view.js",
+    "smoke:agentic-failure-recovery": "npm run build:node && node build/scripts/smoke-agentic-failure-recovery.js",
+    "smoke:agentic-project-picker": "npm run build:node && node build/scripts/smoke-agentic-project-picker.js",
     "smoke:agentic-execution-log": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-execution-log.js",
     "smoke:agentic-execution-log-ui": "npm run build:node && npm run build:renderer && node build/scripts/smoke-agentic-rendering.js --execution-log-only",
     "smoke:cdp-deadlines": "npm run build:node && node build/scripts/smoke-cdp-deadlines.js",
-    "smoke:agentic-drafts": "npm run build:node && node build/scripts/smoke-agentic-drafts.js",
+    "smoke:agentic-drafts": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-drafts.js",
     "smoke:agentic-usability-ui": "npm run build && node build/scripts/smoke-agentic-usability-ui.js",
     "smoke:agentic-prototype": "npm run build:node && npm run build:renderer && node build/scripts/smoke-agentic-prototype.js",
     "smoke:agentic-slash-picker-ui": "npm run build:node && npm run build:renderer && node build/scripts/smoke-agentic-slash-picker-ui.js",
@@ -281,9 +284,10 @@
   "devDependencies": {
     "@types/node": "^20.19.33",
     "@types/react": "^19.2.14",
-    "electron": "^41.10.1",
+    "electron": "43.8.11",
     "electron-builder": "^26.15.3",
     "esbuild": "^0.28.1",
+    "node": "24.22.1",
     "typescript": "^5.9.3",
     "ws": "8.22.0"
   },
@@ -336,6 +340,7 @@
     "files": [
       "build/**/*",
       "!build/scripts/chat-test-server.js",
+      "!node_modules/@openai/codex-win32-x64/**",
       "package.json"
     ],
     "asar": true,
@@ -355,7 +360,8 @@
         "from": "resources",
         "to": ".",
         "filter": [
-          "**/*"
+          "**/*",
+          "!codex-oss/**"
         ]
       }
     ],
@@ -370,7 +376,16 @@
         "portable"
       ],
       "icon": "renderer/assets/app-icon.ico",
-      "signAndEditExecutable": false
+      "signAndEditExecutable": false,
+      "extraResources": [
+        {
+          "from": "resources/codex-oss",
+          "to": "codex-oss",
+          "filter": [
+            "${arch}/**/*"
+          ]
+        }
+      ]
     },
     "linux": {
       "icon": "renderer/assets/app-icon.png"

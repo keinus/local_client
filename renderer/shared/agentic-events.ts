@@ -23,6 +23,7 @@ function agenticAlwaysRetainEvent(event) {
   const type = String(event?.type || event?.event || '').trim();
   return [
     'verification_plan',
+    'final_text',
     'tool_result',
     'artifact_created',
     'todo_snapshot',
@@ -33,6 +34,8 @@ function agenticAlwaysRetainEvent(event) {
     'approval_error',
     'approval_continuation',
     'approval_continuation_error',
+    'codex_user_input',
+    'codex_user_input_answered',
     'model_step',
     'completion_evidence',
     'model_attempt_start',
@@ -95,6 +98,14 @@ function agenticToolDeltaText(event) {
 
 function mergeAgenticRunEventList(events, event) {
   const rows = Array.isArray(events) ? [...events] : [];
+  if (event?.type === 'final_text' && (event.callId || event.call_id)) {
+    const callId = event.callId || event.call_id;
+    const previous = rows.findIndex(row => row.type === 'final_text' && (row.callId || row.call_id) === callId);
+    if (previous >= 0) {
+      if (agenticEventIpcSequence(event) >= agenticEventIpcSequence(rows[previous])) rows[previous] = event;
+      return rows;
+    }
+  }
   if (event?.type === 'completion_review_progress') {
     const previous = rows.findIndex(row => row?.type === event.type && row.step === event.step && row.output?.phase === event.output?.phase);
     if (previous >= 0) {
@@ -293,6 +304,7 @@ function mergeAgenticEventListsPreservingLocal(localEvents, remoteEvents) {
 function agenticEventNeedsTranscriptRender(type) {
   return [
     'codex_goal',
+    'final_text',
     'verification_plan',
     'completion_evidence',
     'completion_review',

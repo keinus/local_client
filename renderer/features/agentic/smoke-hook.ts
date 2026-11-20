@@ -125,6 +125,9 @@ function createAgenticSmokeHook(dependencies: any = {}) {
             runId: itemRunId,
             threadId: itemThreadId,
             thread_id: itemThreadId,
+            workspaceId: item.workspaceId || item.workspace_id || state.agenticWorkspaceId,
+            model: item.model || '',
+            ...(Array.isArray(item.attachments) ? { attachments: item.attachments } : {}),
             status: item.status || 'running',
             taskStatus: item.taskStatus,
             completionEvidence: item.completionEvidence,
@@ -238,7 +241,7 @@ function createAgenticSmokeHook(dependencies: any = {}) {
               output: {
                 ok: true,
                 status: 'completed',
-                finalText: takeAgenticFinalReplayText(runId).trim()
+                finalText: takeAgenticFinalReplayText(runId)
               }
             }
           : input.event);

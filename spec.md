@@ -1,6 +1,6 @@
 # 개인 기록 (Private Archive) 기술 사양
 
-이 문서는 `personal-archive-desktop` `0.7.29` 코드베이스의 현재 구현 사양서이다. 기능별 입력과 결과, 실행 경로, 저장 구조, 외부 연동 계약, 실패 처리와 검증 기준을 정의한다.
+이 문서는 `personal-archive-desktop` `0.7.30` 코드베이스의 현재 구현 사양서이다. 기능별 입력과 결과, 실행 경로, 저장 구조, 외부 연동 계약, 실패 처리와 검증 기준을 정의한다.
 
 - 제품명: `개인 기록`
 - 영문 보조명: `Private Archive`
@@ -421,7 +421,7 @@ Context assembler는 다음을 수행한다.
 
 ## 15. Agentic runtime 설계
 
-Agentic의 실행 엔진은 번들 Codex app-server 0.167.1이다. Electron이 자식 프로세스를 시작하고 stdio JSONL로 initialize, thread/start 또는 thread/resume, turn/start를 호출한다. 기존 모델·도구 루프와 Agentic 전용 프롬프트는 제거했다.
+Agentic의 실행 엔진은 번들 Codex app-server다. Electron이 자식 프로세스를 시작하고 stdio JSONL로 initialize, thread/start 또는 thread/resume, turn/start를 호출한다. 기존 모델·도구 루프와 Agentic 전용 프롬프트는 제거했다. [플랫폼별 Codex 런타임](docs/agentic-codex-runtime.md)
 
 `src/agentic/codexClient.ts`는 프레이밍·요청 ID·오류·종료를 처리한다. `src/agentic/codexRunService.ts`는 app thread와 native thread 연결, RAG 전달, 취소·승인을 담당한다. `src/agentic/codexEvents.ts`는 기존 UI 이벤트로 변환한다. upstream 인증은 게이트웨이가 HTTP 헤더에 적용하고, Codex가 게이트웨이에 사용하는 인증 값은 자식 환경으로 전달한다.
 

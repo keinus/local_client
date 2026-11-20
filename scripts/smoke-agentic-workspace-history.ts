@@ -33,6 +33,19 @@ function main() {
     events: [{ type: 'run_terminal', output: { status: 'completed', ok: true } }]
   });
   assert(recoveredDetail.statusDetail === 'completed', 'stored terminal evidence must replace stale history details');
+  saveWorkspaceAgenticRun(statusWorkspaceRoot, {
+    runId: 'with-attachments', workspaceId: 'ws', threadId: 't', status: 'running',
+    attachments: [{ kind: 'text', name: 'source.txt', textLength: 10, preview: 'preview', text: 'private complete file' },
+      { kind: 'image', name: 'view.png', path: 'attachments/chat/image.png', dataUrl: 'full-image-data' }]
+  });
+  saveWorkspaceAgenticRun(statusWorkspaceRoot, { runId: 'with-attachments', status: 'failed', error: 'HTTP 401' });
+  const references = getWorkspaceAgenticRun(statusWorkspaceRoot, 'with-attachments').attachments;
+  assert(references?.length === 2 && references[0].name === 'source.txt' && references[1].path === 'attachments/chat/image.png',
+    'historical recovery must retain submitted attachment references across a sparse failure update');
+  assert(!references[0].text && !references[1].dataUrl, 'attachment references must exclude full file payloads');
+  const knownEmpty = saveWorkspaceAgenticRun(statusWorkspaceRoot, { runId: 'without-attachments', attachments: [] });
+  assert(knownEmpty.attachments?.length === 0 && recoveredDetail.attachments === undefined,
+    'known empty attachment lists must remain distinguishable from older unrecorded lists');
 
   const first = saveWorkspaceAgenticRun(workspaceRoot, {
     runId: 'agentic:run/one',
@@ -188,6 +201,14 @@ function main() {
   assert(!String(longRun?.finalText || '').includes('agentic history truncated'), 'long final text should not be truncated');
   assert(Array.isArray(longRun?.events) && longRun.events.length === 2, 'same-run event history should merge instead of replacing');
   assert(Array.isArray(longRun?.messages) && longRun.messages[0]?.content === longFinal, 'same-run messages should be preserved when sparse completion has none');
+
+  const correctedRunId = 'shorter-confirmed-markdown';
+  saveWorkspaceAgenticRun(workspaceRoot, { runId: correctedRunId, status: 'running', finalText: 'longer temporary answer' });
+  const confirmed = '    ok()\n';
+  saveWorkspaceAgenticRun(workspaceRoot, { runId: correctedRunId, status: 'completed', finalText: confirmed,
+    events: [{ type: 'run_terminal', output: { status: 'completed', finalText: confirmed } }] });
+  assert(getWorkspaceAgenticRun(workspaceRoot, correctedRunId)?.finalText === confirmed,
+    'a shorter authoritative terminal answer must round-trip through workspace history exactly');
 
   const defaults = defaultAgenticSettings();
   assert(defaults.approvals.timeoutMs === 300000, 'approval timeout default should be increased');

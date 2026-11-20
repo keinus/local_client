@@ -1,3 +1,5 @@
+const { normalizeAdminPage, primaryAdminPage } = require('./navigation');
+const { adminSettingById } = require('./settings-search');
 const { confirmAdminAction, confirmAdminSkillDiscard, updateAdminSkillDraftUi } = require('./interaction');
 function bindAdminEvents({
   state,
@@ -61,61 +63,125 @@ function bindAdminEvents({
   const { renderJobs, renderRawJobs } = jobsView;
   const { refreshJobs, loadJobDetails, cancelSelectedJob } = jobService;
   let highlightTimer = null;
+  let pendingMcpWrite = null;
+
+  const admin = document.getElementById('view-admin');
+  const pageTitle = () => document.getElementById('adminPageTitle');
 
   function selectAdminPage(page) {
-    state.adminSection = page;
-    state.adminNavigationOpen = false;
+    const route = normalizeAdminPage(page);
+    state.adminSection = route;
     renderAdminUi();
-    const host = document.querySelector('.admin-page-host');
+    const host = admin.querySelector('.admin-page-host');
     if (host) host.scrollTop = 0;
-    if (state.adminSection === 'operations') { void refreshAdminAgenticTools(); void refreshJobs().catch(err => showAdminNotice(`작업 조회 실패: ${err.message}`, 'danger')); }
-    if (state.adminSection === 'agent-runtime') void refreshAdminAgenticTools();
-    if (state.adminSection === 'skills') void refreshAdminSkills();
-    if (state.adminSection === 'mcp') void refreshAdminAgenticMcp();
+    pageTitle()?.focus({ preventScroll: true });
+    if (route === 'settings/agent' || route === 'operations') void refreshAdminAgenticTools();
+    if (route === 'tools') void refreshAdminSkills();
+    if (route === 'tools' && !state.adminAgenticMcpBusy && !pendingMcpWrite) void refreshAdminAgenticMcp();
+    if (route === 'operations' || route === 'operations/maintenance') {
+      void refreshJobs().catch(err => showAdminNotice(`작업 조회 실패: ${err.message}`, 'danger'));
+    }
+    if (route === 'operations') {
+      void refreshHistory().catch(err => showAdminNotice(`대화 조회 실패: ${err.message}`, 'danger'));
+    }
+    if (route === 'operations/maintenance') {
+      void refreshStatus().catch(err => showAdminNotice(`상태 조회 실패: ${err.message}`, 'danger'));
+    }
   }
 
   function isEditableTarget(target) {
-    const tagName = String(target?.tagName || '').toLowerCase();
-    return ['input', 'textarea', 'select'].includes(tagName) || target?.isContentEditable === true;
+    return Boolean(target?.closest?.('input, textarea, select, [contenteditable="true"]'));
   }
 
-  function clearAdminSearch() {
-    state.adminSettingsQuery = '';
-    renderAdminUi();
+  function openSearch() {
+    const dialog = document.getElementById('adminSearchDialog');
+    if (!dialog.open) {
+      state.adminSettingsQuery = '';
+      state.adminSettingsModifiedOnly = false;
+      dialog.showModal();
+    }
+    view.renderSearchResults();
+    document.getElementById('adminSettingsSearch').focus();
+  }
+
+  function jumpToField(id, page, modelId = '') {
+    if (!id || !page) return;
+    selectAdminPage(page);
+    if (page === 'settings/model' && id !== 'adminPageTitle') {
+      const model = configForm.selectModelForField(id, modelId);
+      if (model === null) {
+        showAdminNotice('이 항목을 지원하는 모델이 목록에 없습니다. 모델 목록을 동기화한 뒤 다시 확인하세요.', 'warning');
+        document.getElementById('adminEditModel')?.focus();
+        return;
+      }
+      view.renderDraftSummary();
+    }
+    let target = document.getElementById(id);
+    if (!target) return;
+    const row = target.closest('[data-admin-setting-id]');
+    for (let parent = target.parentElement; parent && parent !== admin; parent = parent.parentElement) {
+      if (parent.tagName === 'DETAILS') parent.open = true;
+    }
+    if (target.disabled) target = row || pageTitle();
+    if (!target.matches('input, select, textarea, button, a[href], summary, [tabindex]')) target.tabIndex = -1;
+    if (highlightTimer) clearTimeout(highlightTimer);
+    state.adminSettingsHighlightId = id;
+    view.renderDraftSummary();
+    target.focus({ preventScroll: true });
+    (row || target).scrollIntoView({ block: 'nearest' });
+    highlightTimer = setTimeout(() => {
+      state.adminSettingsHighlightId = '';
+      row?.classList.remove('admin-setting-highlight');
+    }, 1800);
   }
 
   function selectAdminSearchResult(button) {
-    const fieldId = String(button?.dataset?.adminSearchResult || '').trim();
-    const page = String(button?.dataset?.adminSearchPage || '').trim();
-    if (!fieldId || !page) return;
-    if (highlightTimer) {
-      clearTimeout(highlightTimer);
-      highlightTimer = null;
+    document.getElementById('adminSearchDialog').close();
+    jumpToField(button.dataset.adminSearchResult, button.dataset.adminSearchPage, button.dataset.adminChangeModel);
+  }
+
+  async function saveChanges() {
+    // MCP actions update the same persisted config. Read the form against their latest snapshot.
+    if (pendingMcpWrite) await pendingMcpWrite;
+    if (state.adminConfigSaving || document.getElementById('loadConfigBtn')?.getAttribute('aria-busy') === 'true' || !configForm.hasUnsavedChanges()) return;
+    const review = document.getElementById('adminReviewDialog');
+    const invalid = view.getDraftChanges().find(row => row.error);
+    if (invalid) {
+      if (review.open) review.close();
+      const field = adminSettingById(invalid.id);
+      if (field) jumpToField(field.id, field.page, invalid.modelId);
+      showAdminNotice(invalid.error, 'danger');
+      return;
     }
-    state.adminSettingsQuery = '';
-    state.adminSettingsHighlightId = fieldId;
-    selectAdminPage(page);
-    const targetField = document.getElementById(fieldId);
-    const targetRow = targetField?.closest?.('[data-admin-setting-id]') || null;
-    const targetDisclosure = targetRow?.closest?.('details.admin-advanced-disclosure') || null;
-    if (targetDisclosure) targetDisclosure.open = true;
-    requestAnimationFrame(() => {
-      targetRow?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
-      targetField?.focus?.({ preventScroll: true });
-      highlightTimer = setTimeout(() => {
-        state.adminSettingsHighlightId = '';
-        highlightTimer = null;
-        requestAnimationFrame(renderAdminUi);
-      }, 1800);
-    });
+    const saved = await saveAdminConfig();
+    if (saved && review.open) review.close();
+    if (saved) pageTitle()?.focus({ preventScroll: true });
+  }
+
+  async function writeMcpConfig(action, ...args) {
+    if (pendingMcpWrite || state.adminConfigSaving) return;
+    pendingMcpWrite = Promise.resolve(action(...args)).catch(err => showAdminNotice(`MCP 설정 변경 실패: ${err.message}`, 'danger'));
+    try { await pendingMcpWrite; }
+    finally { pendingMcpWrite = null; }
   }
 
   async function runAction(button, action, label = '처리 중…') {
     if (button?.disabled) return;
     const previous = button?.textContent;
-    if (button) { button.disabled = true; button.textContent = label; }
+    const iconOnly = button?.classList.contains('admin-icon-button');
+    if (button) {
+      button.disabled = true;
+      button.setAttribute('aria-busy', 'true');
+      if (!iconOnly) button.textContent = label;
+    }
     try { await action(); } catch (err) { showAdminNotice(`작업 실패: ${err.message}`, 'danger'); }
-    finally { if (button?.isConnected) { button.disabled = false; button.textContent = previous; } }
+    finally {
+      if (button?.isConnected) {
+        button.disabled = false;
+        button.removeAttribute('aria-busy');
+        if (!iconOnly) button.textContent = previous;
+      }
+    }
   }
 
   document.getElementById('refreshJobs')?.addEventListener('click', event => void runAction(event.currentTarget, () => refreshJobs({ force: true }), '불러오는 중…'));
@@ -145,24 +211,44 @@ function bindAdminEvents({
   });
   document.getElementById('jobsRawDisclosure')?.addEventListener('toggle', renderRawJobs);
 
-  document.getElementById('refreshStatus')?.addEventListener('click', refreshStatus);
+  document.getElementById('refreshStatus')?.addEventListener('click', event => void runAction(event.currentTarget, refreshStatus));
   document.getElementById('refreshHistory').addEventListener('click', event => void runAction(event.currentTarget, refreshHistory, '불러오는 중…'));
   document.getElementById('loadConfigBtn').addEventListener('click', async event => {
     const button = event.currentTarget;
     if (configForm.hasUnsavedChanges() && !await confirmAdminAction({ title: '저장된 설정을 다시 읽을까요?', message: '저장하지 않은 일반 설정과 MCP JSON 초안이 사라집니다.', confirmLabel: '초안 버리고 다시 읽기', danger: true })) return;
     await runAction(button, async () => {
-      state.adminAgenticMcpJsonDraft = '';
-      state.adminMcpJsonDirty = false;
-      await Promise.all([refreshConfig(), refreshStatus(), refreshTokenMeta()]);
+      view.renderDraftSummary();
+      if (pendingMcpWrite) await pendingMcpWrite;
+      await Promise.all([refreshConfig({ discardMcpDraft: true }), refreshStatus(), refreshTokenMeta()]);
       await refreshAdminModelCatalog(buildModelCatalogRequestFromForm());
+      if (!state.configSnapshot?.restartRequired) showAdminNotice('저장된 설정을 다시 불러왔습니다.', 'good');
     }, '불러오는 중…');
+    view.renderDraftSummary();
   });
   document.getElementById('resetConfigDraftBtn').addEventListener('click', async () => {
     if (!await confirmAdminAction({ title: '설정 초안을 되돌릴까요?', message: '저장하지 않은 설정 변경이 사라집니다.', confirmLabel: '초안 되돌리기', danger: true })) return;
     resetConfigDraft();
-    showAdminNotice('저장된 설정값으로 폼을 되돌렸습니다. 아직 저장은 하지 않았습니다.', 'neutral');
+    showAdminNotice('변경사항을 되돌렸습니다.', 'neutral');
+    pageTitle()?.focus({ preventScroll: true });
   });
-  document.getElementById('saveConfigBtn').addEventListener('click', saveAdminConfig);
+  document.getElementById('saveConfigBtn').addEventListener('click', saveChanges);
+  document.getElementById('adminReviewSave').addEventListener('click', saveChanges);
+  document.getElementById('adminOpenSearch').addEventListener('click', openSearch);
+  document.getElementById('adminDirtyCount').addEventListener('click', () => {
+    document.getElementById('adminReviewNotice').hidden = true;
+    document.getElementById('adminReviewDialog').showModal();
+    view.renderReview();
+  });
+  function returnToParent() {
+    const previous = state.adminSection;
+    if (state.view !== 'admin' || previous === primaryAdminPage(previous) || document.querySelector('dialog[open]')) return false;
+    selectAdminPage(primaryAdminPage(previous));
+    admin.querySelector(`[data-admin-view="${previous}"]`)?.focus();
+    return true;
+  }
+  document.getElementById('adminBack').addEventListener('click', returnToParent);
+  window.addEventListener('app:navigate-back', returnToParent);
+  document.getElementById('checkAdminConnectionBtn')?.addEventListener('click', event => void runAction(event.currentTarget, controller.checkAdminConnection, '확인 중…'));
   document.getElementById('resetModelGenerationBtn')?.addEventListener('click', () => configForm.resetModelGeneration());
   document.querySelectorAll('[data-generation-preset]').forEach(button => button.addEventListener('click', () => {
     const input = document.getElementById('adminReasoningBudgetTokens');
@@ -171,6 +257,12 @@ function bindAdminEvents({
     trackConfigField(input);
   }));
   document.getElementById('refreshAdminModelCatalogBtn').addEventListener('click', () => {
+    const cleanUrl = value => String(value || '').trim().replace(/\/+$/, '');
+    const running = state.configSnapshot?.applied || state.configSnapshot?.saved;
+    if (cleanUrl(document.getElementById('adminBaseUrl').value) !== cleanUrl(running?.upstream?.baseUrl)) {
+      showAdminNotice('서버 주소를 저장한 뒤 모델 목록을 동기화하세요.', 'warning');
+      return;
+    }
     refreshAdminModelCatalog(buildModelCatalogRequestFromForm({ strict: true })).catch((err) => {
       state.adminModelOptionsError = err.message;
       renderAdminModelCatalog();
@@ -180,57 +272,65 @@ function bindAdminEvents({
     state.adminTokenVisible = !state.adminTokenVisible;
     renderAdminUi();
   });
-  document.getElementById('adminModelSelect').addEventListener('change', () => {
-    renderAdminModelCatalog();
-    syncModelContextWindow();
+  document.getElementById('adminModelSelect').addEventListener('change', event => {
+    syncModelContextWindow(event.target.value);
     renderAdminUi();
   });
-  document.getElementById('view-admin').addEventListener('keydown', (event) => {
-    if (event.key === '/' && !isEditableTarget(event.target)) {
-      event.preventDefault();
-      document.getElementById(state.adminSection === 'skills' ? 'adminSkillQuery' : 'adminSettingsSearch')?.focus();
+  document.getElementById('adminEditModel').addEventListener('change', event => {
+    syncModelContextWindow(event.target.value);
+    renderAdminUi();
+  });
+  document.addEventListener('keydown', event => {
+    if (state.view !== 'admin' || event.isComposing || event.defaultPrevented) return;
+    if (event.altKey) {
+      if (event.key === 'ArrowLeft' && returnToParent()) event.preventDefault();
       return;
     }
-    const searchResult = event.target.closest?.('[data-admin-search-result]');
-    if ((event.target.id === 'adminSettingsSearch' || searchResult) && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
-      const results = Array.from(document.querySelectorAll('[data-admin-search-result]'));
-      if (results.length) { event.preventDefault(); const index = results.indexOf(event.target); results[(index + (event.key === 'ArrowDown' ? 1 : -1) + results.length) % results.length].focus(); }
+    const openDialog = document.querySelector('dialog[open]');
+    const withinFinder = document.getElementById('adminSearchDialog').open;
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' && !openDialog) {
+      event.preventDefault();
+      void saveChanges();
       return;
     }
-    if (event.key === 'Escape' && state.adminNavigationOpen) {
-      state.adminNavigationOpen = false; renderAdminUi(); document.getElementById('adminNavigationToggle')?.focus(); return;
-    }
-    if (event.key === 'Escape' && state.adminSettingsQuery) {
+    if ((!openDialog || withinFinder) && (
+      ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') ||
+      (event.key === '/' && !isEditableTarget(event.target) && !event.ctrlKey && !event.metaKey)
+    )) {
       event.preventDefault();
-      clearAdminSearch();
-      document.getElementById('adminSettingsSearch')?.focus();
+      openSearch();
+      return;
+    }
+    if (withinFinder) {
+      const results = Array.from(admin.querySelectorAll('[data-admin-search-result]'));
+      if (event.target.id === 'adminSettingsSearch' && event.key === 'Enter' && results.length) {
+        event.preventDefault();
+        selectAdminSearchResult(results[0]);
+        return;
+      }
+      const index = results.indexOf(event.target);
+      if ((index >= 0 || event.target.id === 'adminSettingsSearch') && results.length && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
+        event.preventDefault();
+        const next = index < 0 ? (event.key === 'ArrowDown' ? 0 : results.length - 1)
+          : (index + (event.key === 'ArrowDown' ? 1 : -1) + results.length) % results.length;
+        results[next].focus();
+      }
       return;
     }
     if (event.key === 'Escape') {
-      const openMcpMenu = document.querySelector('.admin-mcp-action-menu[open], .admin-skill-action-menu[open]');
-      if (openMcpMenu) {
-        event.preventDefault();
-        openMcpMenu.open = false;
-        openMcpMenu.querySelector('summary')?.focus();
-        return;
-      }
+      const menu = event.target.closest?.('.admin-mcp-action-menu[open], .admin-skill-action-menu[open]');
+      if (menu) { event.preventDefault(); menu.open = false; menu.querySelector('summary')?.focus(); }
+      return;
     }
-    const pageButton = event.target.closest('[data-admin-page]');
-    if (!pageButton || !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
-    const buttons = Array.from(document.querySelectorAll('[data-admin-page]'));
-    const currentIndex = buttons.indexOf(pageButton);
-    if (currentIndex < 0 || !buttons.length) return;
+    const current = event.target.closest?.('[data-admin-page]');
+    if (!current || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+    const buttons = Array.from(admin.querySelectorAll('[data-admin-page]'));
+    const direction = ['ArrowRight', 'ArrowDown'].includes(event.key) ? 1 : -1;
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
+      : (buttons.indexOf(current) + direction + buttons.length) % buttons.length;
     event.preventDefault();
-    const nextIndex = event.key === 'Home'
-      ? 0
-      : event.key === 'End'
-        ? buttons.length - 1
-        : (currentIndex + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
-    const nextButton = buttons[nextIndex];
-    const navigationWasOpen = state.adminNavigationOpen;
-    selectAdminPage(nextButton.dataset.adminPage);
-    if (navigationWasOpen) { state.adminNavigationOpen = true; renderAdminUi(); }
-    nextButton.focus();
+    selectAdminPage(buttons[next].dataset.adminPage);
+    buttons[next].focus();
   });
   document.getElementById('view-admin').addEventListener('click', async (event) => {
     const activeMcpMenu = event.target.closest('.admin-mcp-action-menu, .admin-skill-action-menu');
@@ -242,20 +342,19 @@ function bindAdminEvents({
       selectAdminSearchResult(searchResult);
       return;
     }
-    const pageButton = event.target.closest('[data-admin-page]');
+    if (event.target.closest('[data-admin-close-dialog]')) {
+      event.target.closest('dialog')?.close();
+      return;
+    }
+    const changeButton = event.target.closest('[data-admin-change-id]');
+    if (changeButton) {
+      document.getElementById('adminReviewDialog').close();
+      jumpToField(changeButton.dataset.adminChangeId, changeButton.dataset.adminSearchPage, changeButton.dataset.adminChangeModel);
+      return;
+    }
+    const pageButton = event.target.closest('[data-admin-page], [data-admin-view]');
     if (pageButton) {
-      selectAdminPage(pageButton.dataset.adminPage);
-      return;
-    }
-    if (event.target.closest('[data-admin-clear-filter]')) { state.adminSettingsModifiedOnly = false; renderAdminUi(); return; }
-    if (event.target.closest('#adminNavigationToggle')) {
-      state.adminNavigationOpen = !state.adminNavigationOpen;
-      renderAdminUi();
-      return;
-    }
-    if (event.target.closest('[data-admin-navigation-close]')) {
-      state.adminNavigationOpen = false;
-      renderAdminUi();
+      selectAdminPage(pageButton.dataset.adminPage || pageButton.dataset.adminView);
       return;
     }
     const agenticToolButton = event.target.closest('[data-admin-agentic-tool-action]');
@@ -269,39 +368,51 @@ function bindAdminEvents({
     if (mcpButton) {
       if (state.adminAgenticMcpBusy || state.adminConfigSaving) return;
       const action = mcpButton.dataset.adminMcpAction || '';
-      if (state.adminMcpJsonDirty && ['import-zip','toggle-server','toggle-rag-search','remove','save-manual','install-manifest'].includes(action)) { showAdminNotice('작성 중인 MCP JSON을 먼저 저장하거나 초안 되돌리기로 정리하세요.', 'warning'); return; }
+      if (state.adminMcpJsonDirty && ['import-zip', 'toggle-server', 'toggle-rag-search', 'remove', 'save-manual', 'install-manifest'].includes(action)) {
+        state.adminAgenticMcpError = '작성 중인 MCP JSON을 먼저 저장하거나 되돌리세요.';
+        renderAdminMcpUi();
+        showAdminNotice(state.adminAgenticMcpError, 'warning');
+        return;
+      }
+      if (['details', 'toggle-manual', 'toggle-manifest'].includes(action)) state.adminAgenticMcpError = '';
       const serverId = mcpButton.dataset.adminMcpServerId || '';
+      mcpButton.closest('.admin-mcp-action-menu')?.removeAttribute('open');
       if (action === 'refresh') void refreshAdminAgenticMcp();
       if (action === 'reload') void reloadAdminAgenticMcp();
-      if (action === 'import-zip') void installAdminAgenticMcpZip();
+      if (action === 'import-zip') void writeMcpConfig(installAdminAgenticMcpZip);
       if (action === 'test') void testAdminAgenticMcpServer(serverId);
       if (action === 'details') {
         state.adminAgenticMcpSelectedServerId = serverId;
+        state.adminMcpDetailsOpen = true;
+        renderAdminMcpUi();
+      }
+      if (action === 'close-details') {
+        state.adminMcpDetailsOpen = false;
         renderAdminMcpUi();
       }
       if (action === 'toggle-server') {
-        void setAdminAgenticMcpServerEnabled(serverId, mcpButton.dataset.adminMcpEnabled === 'true');
+        void writeMcpConfig(setAdminAgenticMcpServerEnabled, serverId, mcpButton.dataset.adminMcpEnabled === 'true');
       }
       if (action === 'toggle-rag-search') {
-        void setAdminAgenticMcpServerRagSearchEnabled(
+        void writeMcpConfig(setAdminAgenticMcpServerRagSearchEnabled,
           serverId,
           mcpButton.dataset.adminMcpRagSearchEnabled === 'true'
         );
       }
-      if (action === 'remove') void removeAdminAgenticMcpServer(serverId);
+      if (action === 'remove') void writeMcpConfig(removeAdminAgenticMcpServer, serverId);
       if (action === 'toggle-manual') {
         state.adminAgenticMcpManualOpen = !state.adminAgenticMcpManualOpen;
         renderAdminMcpUi();
         if (state.adminAgenticMcpManualOpen) document.getElementById('adminMcpManualId')?.focus();
       }
-      if (action === 'save-manual') void saveManualAdminAgenticMcpServer();
+      if (action === 'save-manual') void writeMcpConfig(saveManualAdminAgenticMcpServer);
       if (action === 'toggle-manifest') {
         state.adminAgenticMcpManifestOpen = !state.adminAgenticMcpManifestOpen;
         renderAdminMcpUi();
         if (state.adminAgenticMcpManifestOpen) document.getElementById('adminMcpManifestJson')?.focus();
       }
-      if (action === 'install-manifest') void installAdminAgenticMcpManifest();
-      if (action === 'save-json') void saveAdminConfig();
+      if (action === 'install-manifest') void writeMcpConfig(installAdminAgenticMcpManifest);
+      if (action === 'save-json') void saveChanges();
       return;
     }
     const processKillButton = event.target.closest('[data-admin-process-kill]');
@@ -316,6 +427,13 @@ function bindAdminEvents({
       const action = skillActionButton.dataset.adminSkillAction || '';
       const skillKey = skillActionButton.dataset.adminSkillKey || state.adminSelectedSkillKey;
       skillActionButton.closest('.admin-skill-action-menu')?.removeAttribute('open');
+      if (action === 'close') {
+        if (!await confirmAdminSkillDiscard(state)) return;
+        state.adminSkillEditor = null;
+        state.adminSkillEditorError = '';
+        state.adminSelectedSkillKey = '';
+        renderAdminSkills();
+      }
       if (action === 'clear-search') {
         state.adminSkillQuery = '';
         state.adminSkillFilter = 'all';
@@ -369,8 +487,16 @@ function bindAdminEvents({
     if (historyThreadButton) {
       const threadId = String(historyThreadButton.dataset.historyThreadId || '').trim();
       if (!threadId || threadId === state.historyReviewThreadId) return;
-      state.historyReviewThreadId = threadId;
-      void refreshHistory({ preferredHistoryThreadId: threadId });
+      void refreshHistory({ preferredHistoryThreadId: threadId }).catch(err => {
+        const message = `대화 조회 실패: ${err.message}`;
+        const dialog = document.getElementById('adminHistoryDialog');
+        const notice = document.getElementById('adminHistoryDialogNotice');
+        if (dialog?.open && dialog.dataset.threadId === threadId && notice) {
+          notice.textContent = message;
+          notice.hidden = false;
+        }
+        showAdminNotice(message, 'danger');
+      });
       return;
     }
     const rebuildVectorButton = event.target.closest('#adminRebuildVectorIndexBtn');
@@ -397,7 +523,7 @@ function bindAdminEvents({
   document.getElementById('view-admin').addEventListener('input', (event) => {
     if (event.target?.id === 'adminSettingsSearch') {
       state.adminSettingsQuery = String(event.target.value || '');
-      renderAdminUi();
+      view.renderSearchResults();
       return;
     }
     if (event.target?.id === 'adminSkillQuery') {
@@ -425,10 +551,12 @@ function bindAdminEvents({
       return;
     }
     if (event.target?.id === 'adminAgenticMcpJson') {
-      state.adminAgenticMcpJsonDraft = String(event.target.value || '');
-      state.adminMcpJsonDirty = true;
+      const json = String(event.target.value || '');
+      state.adminMcpJsonDirty = json !== view.savedMcpJson();
+      state.adminAgenticMcpJsonDraft = state.adminMcpJsonDirty ? json : '';
       updateAdminMcpSecretWarning();
       view.renderDraftSummary();
+      return;
     }
     if (event.target?.id === 'adminMcpManifestJson') {
       state.adminAgenticMcpManifestDraft = String(event.target.value || '');
@@ -440,7 +568,7 @@ function bindAdminEvents({
   document.getElementById('view-admin').addEventListener('change', (event) => {
     if (event.target?.id === 'adminModifiedOnly') {
       state.adminSettingsModifiedOnly = Boolean(event.target.checked);
-      renderAdminUi();
+      view.renderSearchResults();
       return;
     }
     if (event.target?.id === 'adminSkillOverwriteInput' && state.adminSkillEditor) { state.adminSkillEditor.overwrite = event.target.checked; return; }
@@ -452,7 +580,7 @@ function bindAdminEvents({
     }
     if (event.target?.matches?.('[data-admin-mcp-enabled-toggle]')) {
       if (state.adminMcpJsonDirty) { renderAdminMcpUi(); showAdminNotice('작성 중인 MCP JSON을 먼저 저장하거나 되돌리세요.', 'warning'); return; }
-      void setAdminAgenticMcpEnabled(Boolean(event.target.checked));
+      void writeMcpConfig(setAdminAgenticMcpEnabled, Boolean(event.target.checked));
       return;
     }
     if (event.target?.closest?.('[data-admin-setting-id]')) {
@@ -468,17 +596,9 @@ function bindAdminEvents({
     const numberEl = document.getElementById(numberId);
     const rangeEl = document.getElementById(rangeId);
     if (!numberEl || !rangeEl) return;
-    numberEl.addEventListener('input', () => {
-      renderAdminUi();
-      renderAdminOverview();
-      trackConfigField(numberEl);
-    });
-    numberEl.addEventListener('change', renderAdminOverview);
-    rangeEl.addEventListener('input', (event) => {
-      if (numberEl) {
-        numberEl.value = String(event.target.value || numberEl.value || '');
-      }
-      renderAdminUi();
+    numberEl.addEventListener('input', renderAdminOverview);
+    rangeEl.addEventListener('input', () => {
+      numberEl.value = rangeEl.value;
       renderAdminOverview();
     });
   });
@@ -502,7 +622,25 @@ function bindAdminEvents({
     document.getElementById(id)?.addEventListener('change', renderPreview);
   });
 
-  document.getElementById('saveUpstreamToken').addEventListener('click', saveUpstreamToken);
+  const tokenDialog = document.getElementById('adminTokenDialog');
+  document.getElementById('openAdminTokenDialog').addEventListener('click', () => {
+    const notice = document.getElementById('adminTokenDialogNotice');
+    if (notice) notice.hidden = true;
+    tokenDialog.showModal();
+    document.getElementById('upstreamToken').focus();
+  });
+  document.getElementById('closeAdminTokenDialog').addEventListener('click', () => {
+    if (!state.adminTokenSaving) tokenDialog.close();
+  });
+  tokenDialog.addEventListener('cancel', event => { if (state.adminTokenSaving) event.preventDefault(); });
+  tokenDialog.addEventListener('close', () => {
+    document.getElementById('upstreamToken').value = '';
+    state.adminTokenVisible = false;
+    renderAdminUi();
+  });
+  document.getElementById('saveUpstreamToken').addEventListener('click', async () => {
+    if (await saveUpstreamToken()) tokenDialog.close();
+  });
 
   document.getElementById('checkUpstreamToken').addEventListener('click', event => void runAction(event.currentTarget, refreshTokenMeta, '확인 중…'));
 }

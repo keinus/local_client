@@ -11,244 +11,220 @@ const {
   CdpClient
 } = require('./cdp-smoke-utils');
 
+const adminRoutes = [
+  'settings', 'settings/model', 'settings/search', 'settings/agent',
+  'tools', 'tools/json', 'operations', 'operations/maintenance', 'operations/logs'
+];
+
 function buildExpression() {
   return `
     (async () => {
-      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-      async function waitFor(label, predicate, timeoutMs = 30000, stepMs = 120) {
+      const root = document.getElementById('view-admin');
+      const el = (selector) => root.querySelector(selector);
+      const all = (selector) => Array.from(root.querySelectorAll(selector));
+      const visible = (element) => Boolean(element?.getClientRects().length);
+      const wait = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+      async function waitFor(label, predicate) {
         const started = Date.now();
-        while (Date.now() - started < timeoutMs) {
+        while (Date.now() - started < 20000) {
           const value = await predicate();
           if (value) return value;
-          await wait(stepMs);
+          await wait(60);
         }
-        throw new Error('wait_timeout:' + label);
+        throw new Error('admin_timeout:' + label);
       }
-
+      function expect(condition, message) {
+        if (!condition) throw new Error(message);
+      }
       function click(selector) {
-        const element = document.querySelector(selector);
-        if (!element) throw new Error('missing_element:' + selector);
-        element.click();
-        return element;
+        const button = Array.from(document.querySelectorAll(selector)).find(visible);
+        expect(button && !button.disabled, 'unavailable_action:' + selector);
+        button.click();
       }
-
       function inputValue(selector, value) {
-        const element = document.querySelector(selector);
-        if (!element) throw new Error('missing_element:' + selector);
-        element.value = value;
-        element.dispatchEvent(new Event('input', { bubbles: true }));
-        element.dispatchEvent(new Event('change', { bubbles: true }));
-        return element;
+        const field = el(selector);
+        expect(visible(field), 'hidden_input:' + selector);
+        field.value = value;
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+        field.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      function onRoute(route) {
+        const panels = all('[data-admin-page-panel]');
+        return panels.some(panel => panel.dataset.adminPagePanel === route)
+          && panels.every(panel => panel.hidden === (panel.dataset.adminPagePanel !== route))
+          && el('[data-admin-page="' + route.split('/')[0] + '"]')?.getAttribute('aria-current') === 'page';
+      }
+      async function go(route) {
+        click('[data-admin-page="' + route.split('/')[0] + '"]');
+        if (route.includes('/')) click('[data-admin-view="' + route + '"]');
+        await waitFor('route:' + route, () => onRoute(route));
+      }
+      async function search(query) {
+        if (!el('#adminSearchDialog').open) click('#adminOpenSearch');
+        expect(el('#adminSearchDialog').open && document.activeElement === el('#adminSettingsSearch'), 'search_input_focus');
+        inputValue('#adminSettingsSearch', query);
+      }
+      async function selectResult(id, route) {
+        click('[data-admin-search-result="' + id + '"]');
+        await waitFor('result_destination:' + id, () => onRoute(route) && !el('#adminSearchDialog').open
+          && visible(el('#' + id)) && document.activeElement === el('#' + id));
+        expect(el('#' + id).closest('[data-admin-setting-id]').classList.contains('admin-setting-highlight'), 'result_highlight:' + id);
+      }
+      function countDirtyRows() {
+        return all('[data-admin-dirty="true"]').length;
+      }
+      async function confirmReset() {
+        click('#resetConfigDraftBtn');
+        const dialog = await waitFor('reset_confirmation', () => document.querySelector('dialog.admin-confirm-dialog[open]'));
+        const submit = dialog.querySelector('[value="confirm"]');
+        expect(visible(submit), 'missing_reset_confirmation_action');
+        submit.click();
+        await waitFor('draft_reset', () => !visible(el('#saveConfigBtn')) && countDirtyRows() === 0);
       }
 
-      function dirtyCount() {
-        return document.querySelectorAll('[data-admin-dirty="true"]').length;
-      }
-
-      await waitFor('admin_menu_button', () => document.querySelector('[data-view="admin"]'));
       click('[data-view="admin"]');
-      await waitFor('admin_shell', () => document.querySelector('.admin-control-deck'));
-      await waitFor('admin_config_loaded', () => document.getElementById('adminBaseUrl'));
-      await waitFor('admin_clean', () => dirtyCount() === 0 && document.getElementById('saveConfigBtn')?.disabled === true);
+      await waitFor('primary_settings_button', () => visible(el('[data-admin-page="settings"]')));
+      click('[data-admin-page="settings"]');
+      await waitFor('settings_home', () => onRoute('settings') && visible(el('#adminBaseUrl')));
+      expect(JSON.stringify(all('[data-admin-page]').map(button => button.dataset.adminPage))
+        === JSON.stringify(['settings', 'tools', 'operations']), 'primary_navigation');
+      const routes = [...new Set(all('[data-admin-page-panel]').map(panel => panel.dataset.adminPagePanel))].sort();
+      expect(JSON.stringify(routes) === JSON.stringify(${JSON.stringify([...adminRoutes].sort())}), 'mounted_routes:' + routes.join(','));
+      expect(!el('[data-admin-section]') && !el('#adminNavigationToggle'), 'obsolete_admin_navigation');
 
-      const pageKeys = [
-        'ai-connection', 'retrieval', 'agent-runtime', 'skills',
-        'mcp', 'operations', 'records'
-      ];
-      const adminRoot = document.querySelector('#view-admin');
-      const navigation = {
-        pageCount: document.querySelectorAll('[data-admin-page]').length,
-        panelCount: document.querySelectorAll('[data-admin-page-panel]').length,
-        allPagesPresent: pageKeys.every((key) => Boolean(
-          document.querySelector('[data-admin-page="' + key + '"]')
-          && document.querySelector('[data-admin-page-panel="' + key + '"]')
-        )),
-        oldTabsAbsent: !adminRoot.querySelector('[data-admin-section]') && !adminRoot.querySelector('[role="tablist"]')
-      };
-
-      const originalConfig = await window.appApi.getRuntimeConfig();
-      const originalBaseUrl = String(originalConfig?.saved?.upstream?.baseUrl || document.getElementById('adminBaseUrl')?.value || '');
-      const originalLogRotateMaxFiles = Number(originalConfig?.saved?.logging?.rotateMaxFiles || 5);
-      const originalMcpJson = document.getElementById('adminAgenticMcpJson')?.value || '{}';
-      const baseDraft = originalBaseUrl
-        ? (originalBaseUrl.endsWith('/') ? originalBaseUrl.slice(0, -1) : originalBaseUrl + '/')
-        : 'http://127.0.0.1:8080';
+      const frequent = ['adminBaseUrl', 'adminModelSelect', 'adminRagEnabledDefault', 'adminDocTopKDefault', 'adminAgenticExecutionApproval'];
+      const homeSettings = all('[data-admin-page-panel="settings"] [data-admin-setting-id]').map(row => row.dataset.adminSettingId);
+      expect(JSON.stringify(homeSettings.sort()) === JSON.stringify(frequent.slice().sort()), 'frequent_settings:' + homeSettings.join(','));
+      expect(frequent.every(id => visible(el('#' + id))) && visible(el('#openAdminTokenDialog')), 'frequent_controls');
+      const original = await window.appApi.getRuntimeConfig();
+      const originalBaseUrl = String(original.saved.upstream.baseUrl || '');
+      await waitFor('config_loaded', () => el('#adminBaseUrl').value === originalBaseUrl && el('#saveConfigBtn').disabled);
+      expect(!visible(el('#saveConfigBtn')), 'clean_draft_bar_should_be_hidden');
+      const originalFiles = Number(original.saved.logging.rotateMaxFiles);
+      const alternateFiles = originalFiles === 2 ? 3 : 2;
+      const baseDraft = originalBaseUrl.endsWith('/') ? originalBaseUrl.slice(0, -1) : (originalBaseUrl || 'http://127.0.0.1:8080') + '/';
 
       inputValue('#adminBaseUrl', baseDraft);
-      await waitFor('base_dirty', () => document.querySelector('[data-admin-setting-id="adminBaseUrl"]')?.dataset.adminDirty === 'true');
-      const dirtyAfterBase = {
-        countText: document.getElementById('adminDirtyCount')?.textContent?.trim() || '',
-        label: document.querySelector('[data-admin-setting-id="adminBaseUrl"] .admin-setting-dirty-label')?.textContent?.trim() || '',
-        saveEnabled: document.getElementById('saveConfigBtn')?.disabled === false,
-        saveLabel: document.getElementById('saveConfigBtn')?.textContent?.trim() || ''
-      };
+      const dirtyRow = el('[data-admin-setting-id="adminBaseUrl"]');
+      expect(dirtyRow.dataset.adminDirty === 'true'
+        && getComputedStyle(dirtyRow.querySelector('.admin-setting-label'), '::after').content.includes('변경됨'), 'dirty_row_label');
+      expect(visible(el('#saveConfigBtn')) && !el('#saveConfigBtn').disabled && /1/.test(el('#adminDirtyCount').textContent), 'one_valid_draft');
+      await go('tools');
+      await go('settings');
+      expect(el('#adminBaseUrl').value === baseDraft, 'draft_survives_navigation');
+      click('#adminDirtyCount');
+      const review = el('#adminReviewDialog');
+      expect(review.open && review.querySelector('del')?.textContent === (originalBaseUrl || '자동')
+        && review.querySelector('ins')?.textContent === baseDraft, 'before_after_review');
+      click('[data-admin-change-id="adminBaseUrl"]');
+      await waitFor('review_navigation', () => !review.open && onRoute('settings') && document.activeElement === el('#adminBaseUrl'));
 
-      click('[data-admin-page="retrieval"]');
-      await waitFor('retrieval_page', () => document.querySelector('[data-admin-page-panel="retrieval"]')?.hidden === false);
-      click('[data-admin-page="ai-connection"]');
-      await waitFor('connection_page', () => document.querySelector('[data-admin-page-panel="ai-connection"]')?.hidden === false);
-      const draftSurvivedNavigation = document.getElementById('adminBaseUrl')?.value === baseDraft;
-
-      const modifiedOnly = document.getElementById('adminModifiedOnly');
-      modifiedOnly.checked = true;
-      modifiedOnly.dispatchEvent(new Event('change', { bubbles: true }));
-      const modifiedOnlyVisibleIds = Array.from(document.querySelectorAll('[data-admin-setting-id]'))
-        .filter((row) => row.hidden !== true)
-        .map((row) => row.dataset.adminSettingId);
-      modifiedOnly.checked = false;
-      modifiedOnly.dispatchEvent(new Event('change', { bubbles: true }));
-
-      inputValue('#adminSettingsSearch', 'timeout');
-      await waitFor('timeout_results', () => document.querySelectorAll('[data-admin-search-result]').length >= 2);
-      const timeoutSearch = {
-        connection: Boolean(document.querySelector('[data-admin-search-result="adminUpstreamTimeoutMs"]')),
-        retrieval: Boolean(document.querySelector('[data-admin-search-result="adminWikiEmbeddingTimeoutMs"]'))
-      };
-      click('[data-admin-search-result="adminWikiEmbeddingTimeoutMs"]');
-      await waitFor('search_target_page', () => document.querySelector('[data-admin-page="retrieval"]')?.getAttribute('aria-current') === 'page');
-      await waitFor('search_target_highlight', () => document.querySelector('[data-admin-setting-id="adminWikiEmbeddingTimeoutMs"]')?.classList.contains('admin-setting-highlight'));
-      const searchSelection = {
-        page: document.querySelector('[data-admin-page="retrieval"]')?.getAttribute('aria-current') || '',
-        highlighted: document.querySelector('[data-admin-setting-id="adminWikiEmbeddingTimeoutMs"]')?.classList.contains('admin-setting-highlight') === true,
-        disclosureOpen: document.getElementById('adminWikiEmbeddingTimeoutMs')?.closest('details')?.open === true,
-        resultsClosed: document.getElementById('adminSettingsSearchResults')?.hidden === true
-      };
-
-      click('[data-admin-page="ai-connection"]');
-      const dirtyBeforeToken = dirtyCount();
+      click('#openAdminTokenDialog');
+      expect(el('#adminTokenDialog').open && el('#upstreamToken').type === 'password', 'private_token_entry');
       inputValue('#upstreamToken', 'token-must-not-be-tracked');
-      const tokenBoundary = {
-        dirtyBefore: dirtyBeforeToken,
-        dirtyAfter: dirtyCount()
-      };
+      expect(countDirtyRows() === 1 && /1/.test(el('#adminDirtyCount').textContent), 'token_entered_config_draft');
       inputValue('#upstreamToken', '');
+      click('#closeAdminTokenDialog');
 
-      click('[data-admin-page="retrieval"]');
+      await search('');
+      const filter = el('#adminModifiedOnly');
+      filter.click();
+      const changedIds = all('[data-admin-search-result]').map(hit => hit.dataset.adminSearchResult);
+      expect(JSON.stringify(changedIds) === JSON.stringify(['adminBaseUrl']), 'modified_search:' + changedIds.join(','));
+      expect(frequent.every(id => !el('#' + id).closest('[data-admin-setting-id]').hidden), 'modified_filter_hid_home_rows');
+      filter.click();
+
+      const ids = all('[data-admin-setting-id]').map(row => row.dataset.adminSettingId).filter(id => id !== 'adminAgenticMcpJson');
+      expect(ids.length === 52 && new Set(ids).size === 52, 'mounted_setting_count:' + ids.length);
+      for (const id of ids) {
+        inputValue('#adminSettingsSearch', id);
+        const hit = el('[data-admin-search-result="' + id + '"]');
+        const field = el('#' + id);
+        expect(hit && field && field.closest('[data-admin-setting-id]')?.dataset.adminSettingId === id, 'unreachable_setting:' + id);
+        expect(hit.dataset.adminSearchPage === field.closest('[data-admin-page-panel]')?.dataset.adminPagePanel, 'wrong_search_destination:' + id);
+      }
+      inputValue('#adminSettingsSearch', 'timeout');
+      expect(el('[data-admin-search-result="adminUpstreamTimeoutMs"]') && el('[data-admin-search-result="adminWikiEmbeddingTimeoutMs"]'), 'cross_page_search');
+      await selectResult('adminWikiEmbeddingTimeoutMs', 'settings/search');
+      expect(el('#adminWikiEmbeddingTimeoutMs').closest('details')?.open, 'search_did_not_expand_disclosure');
       inputValue('#adminWikiEmbeddingTimeoutMs', '0');
-      await waitFor('invalid_timeout', () => document.querySelector('[data-admin-field-error-for="adminWikiEmbeddingTimeoutMs"]'));
-      const validation = {
-        saveDisabled: document.getElementById('saveConfigBtn')?.disabled === true,
-        errorText: document.querySelector('[data-admin-field-error-for="adminWikiEmbeddingTimeoutMs"]')?.textContent?.trim() || ''
-      };
-      click('#resetConfigDraftBtn');
-      await waitFor('draft_reset', () => dirtyCount() === 0 && document.getElementById('adminBaseUrl')?.value === originalBaseUrl);
-
-      click('[data-admin-page="records"]');
-      const savedLogRotateMaxFiles = originalLogRotateMaxFiles === 9 ? 8 : originalLogRotateMaxFiles + 1;
-      inputValue('#adminLogRotateMaxFiles', String(savedLogRotateMaxFiles));
       click('#saveConfigBtn');
-      await waitFor('config_saved', () => dirtyCount() === 0 && document.getElementById('adminNotice')?.textContent?.includes('설정을 저장했습니다.'));
-      const savedConfig = await window.appApi.getRuntimeConfig();
-      const saveOutcome = {
-        persisted: Number(savedConfig?.saved?.logging?.rotateMaxFiles || 0) === savedLogRotateMaxFiles,
-        clean: dirtyCount() === 0,
-        buttonDisabled: document.getElementById('saveConfigBtn')?.disabled === true
-      };
+      await waitFor('invalid_timeout', () => visible(el('[data-admin-field-error-for="adminWikiEmbeddingTimeoutMs"]'))
+        && document.activeElement === el('#adminWikiEmbeddingTimeoutMs'));
+      expect((await window.appApi.getRuntimeConfig()).saved.upstream.baseUrl === originalBaseUrl, 'invalid_timeout_persisted_other_draft');
+      await confirmReset();
+      expect(el('#adminBaseUrl').value === originalBaseUrl, 'reset_lost_baseline');
 
-      click('[data-admin-page="ai-connection"]');
-      inputValue('#adminBaseUrl', baseDraft);
-      inputValue('#adminAgenticMcpJson', '{ invalid json');
-      click('#saveConfigBtn');
-      await waitFor('config_rejected', () => document.getElementById('adminNotice')?.textContent?.includes('설정 저장 실패'));
-      const failureOutcome = {
-        dirtyRetained: document.querySelector('[data-admin-setting-id="adminBaseUrl"]')?.dataset.adminDirty === 'true',
-        valueRetained: document.getElementById('adminBaseUrl')?.value === baseDraft,
-        danger: document.getElementById('adminNotice')?.classList.contains('danger') === true
-      };
-      inputValue('#adminAgenticMcpJson', originalMcpJson);
-      click('#resetConfigDraftBtn');
-
-      click('[data-admin-page="records"]');
-      inputValue('#adminLogRotateMaxFiles', String(originalLogRotateMaxFiles));
-      click('#saveConfigBtn');
-      await waitFor('config_restored', () => dirtyCount() === 0 && document.getElementById('adminNotice')?.textContent?.includes('설정을 저장했습니다.'));
-      const restoredConfig = await window.appApi.getRuntimeConfig();
-
-      return {
-        ok: true,
-        navigation,
-        dirtyAfterBase,
-        draftSurvivedNavigation,
-        modifiedOnlyVisibleIds,
-        timeoutSearch,
-        searchSelection,
-        tokenBoundary,
-        validation,
-        saveOutcome,
-        failureOutcome,
-        restored: Number(restoredConfig?.saved?.logging?.rotateMaxFiles || 0) === originalLogRotateMaxFiles
-      };
-    })();
+      await go('operations/logs');
+      inputValue('#adminLogRotateMaxFiles', String(alternateFiles));
+      try {
+        click('#adminDirtyCount');
+        click('#adminReviewSave');
+        await waitFor('config_saved', async () => !visible(el('#saveConfigBtn')) && !el('#adminReviewDialog').open
+          && (await window.appApi.getRuntimeConfig()).saved.logging.rotateMaxFiles === alternateFiles);
+        await go('settings');
+        inputValue('#adminBaseUrl', baseDraft);
+        await go('tools/json');
+        inputValue('#adminAgenticMcpJson', '{ invalid json');
+        click('#saveConfigBtn');
+        await waitFor('json_rejected', () => el('#adminNotice').classList.contains('danger'));
+        expect(el('#adminBaseUrl').value === baseDraft && dirtyRow.dataset.adminDirty === 'true', 'invalid_json_lost_other_draft');
+        expect((await window.appApi.getRuntimeConfig()).saved.upstream.baseUrl === originalBaseUrl, 'invalid_json_persisted_other_draft');
+        await confirmReset();
+        await go('operations/logs');
+        inputValue('#adminLogRotateMaxFiles', String(originalFiles));
+        click('#saveConfigBtn');
+        await waitFor('original_restored', async () => !visible(el('#saveConfigBtn')) && (await window.appApi.getRuntimeConfig()).saved.logging.rotateMaxFiles === originalFiles);
+      } finally {
+        const current = (await window.appApi.getRuntimeConfig()).saved;
+        if (current.logging.rotateMaxFiles === alternateFiles) {
+          current.logging.rotateMaxFiles = originalFiles;
+          await window.appApi.saveRuntimeConfig({ config: current });
+        }
+      }
+      return { ok: true, routes, searchableSettings: ids.length, restoredLogRotateMaxFiles: originalFiles };
+    })()
   `;
 }
 
-function buildLayoutExpression(pageKey = 'ai-connection') {
+function buildLayoutExpression(route) {
   return `
     (async () => {
-      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-      document.querySelector('[data-admin-page="${pageKey}"]')?.click();
-      await wait(40);
-      const view = document.getElementById('view-admin');
-      const deck = document.querySelector('.admin-deck-layout');
-      const pageLayout = document.querySelector('[data-admin-page-panel="${pageKey}"] .admin-page-layout');
-      const pageMain = pageLayout?.querySelector('.admin-page-main');
-      const rail = pageLayout?.querySelector('.admin-status-rail');
-      const navigation = document.getElementById('adminNavigation');
-      const navigationToggle = document.getElementById('adminNavigationToggle');
-      const search = document.getElementById('adminSettingsSearch');
-      const save = document.getElementById('saveConfigBtn');
-      if (!view || !deck || !pageLayout || !pageMain || !navigation || !search || !save) {
-        throw new Error('layout_target_missing');
-      }
-
+      const root = document.getElementById('view-admin');
+      const route = ${JSON.stringify(route)};
+      const primary = route.split('/')[0];
+      const visible = node => Boolean(node?.getClientRects().length);
+      root.querySelector('[data-admin-page="' + primary + '"]').click();
+      if (route !== primary) Array.from(root.querySelectorAll('[data-admin-view="' + route + '"]')).find(visible).click();
+      await new Promise(requestAnimationFrame);
+      const host = root.querySelector('.admin-page-host');
+      const buttons = Array.from(root.querySelectorAll('[data-admin-page]'));
+      const panels = Array.from(root.querySelectorAll('[data-admin-page-panel]'));
+      const search = root.querySelector('#adminOpenSearch');
       search.focus();
-      const searchStyle = getComputedStyle(search);
-      const deckStyle = getComputedStyle(deck);
-      const pageStyle = getComputedStyle(pageLayout);
-      const navigationStyle = getComputedStyle(navigation);
-      const toggleStyle = getComputedStyle(navigationToggle);
-      const mainRect = pageMain.getBoundingClientRect();
-      const layoutRect = pageLayout.getBoundingClientRect();
-      const navigationClosedRect = navigation.getBoundingClientRect();
-      const drawerExpected = window.innerWidth <= 900;
-      let drawerOpened = false;
-      if (drawerExpected) {
-        navigationToggle.click();
-        await wait(220);
-        drawerOpened = navigation.getBoundingClientRect().left >= -1
-          && document.getElementById('view-admin')?.classList.contains('admin-navigation-open');
-        document.querySelector('[data-admin-navigation-close]')?.click();
-        await wait(220);
-      }
-
+      const rect = el => el.getBoundingClientRect();
+      const fits = el => el.scrollWidth <= el.clientWidth + 1;
+      const navTop = rect(buttons[0]).top;
+      const hostRect = rect(host);
+      const style = getComputedStyle(search);
+      const displayedInputs = panels.filter(panel => !panel.hidden).flatMap(panel =>
+        Array.from(panel.querySelectorAll('[data-admin-setting-id] input:not([type="range"]):not([type="checkbox"]), [data-admin-setting-id] select')).filter(visible));
+      const controlHeight = root.clientWidth <= 720 ? 34 : 30;
       return {
-        page: '${pageKey}',
-        width: window.innerWidth,
-        height: window.innerHeight,
-        documentFits: document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1,
-        viewFits: view.scrollWidth <= view.clientWidth + 1,
-        deckFits: deck.scrollWidth <= deck.clientWidth + 1,
-        deckColumns: deckStyle.gridTemplateColumns,
-        pageColumns: pageStyle.gridTemplateColumns,
-        fullWidth: Math.abs(mainRect.width - layoutRect.width) <= 1,
-        duplicateRailAbsent: '${pageKey}' === 'mcp' || !rail,
-        settingControlHeights: Array.from(pageMain.querySelectorAll('.admin-setting-control input:not([type="checkbox"]):not([type="range"]), .admin-setting-control select'))
-          .filter((control) => control.getClientRects().length > 0)
-          .map((control) => Math.round(control.getBoundingClientRect().height)),
-        saveHeight: Math.round(save.getBoundingClientRect().height),
-        searchHeight: Math.round(search.getBoundingClientRect().height),
-        focusOutlineWidth: searchStyle.outlineWidth,
-        focusOutlineStyle: searchStyle.outlineStyle,
-        navigationPosition: navigationStyle.position,
-        navigationClosed: navigationClosedRect.right <= 1 || navigationStyle.transform !== 'none',
-        toggleDisplay: toggleStyle.display,
-        drawerExpected,
-        drawerOpened
+        route, width: innerWidth, height: innerHeight,
+        fits: [document.documentElement, root, host].every(fits),
+        active: panels.some(panel => panel.dataset.adminPagePanel === route && visible(panel))
+          && panels.every(panel => panel.hidden === (panel.dataset.adminPagePanel !== route)),
+        navVisible: buttons.length === 3 && buttons.every(button => visible(button) && Math.abs(rect(button).top - navTop) <= 2
+          && rect(button).left >= 0 && rect(button).right <= innerWidth + 1),
+        searchReachable: visible(search) && document.activeElement === search && style.outlineStyle === 'solid' && style.outlineWidth === '2px',
+        contentBelowNav: hostRect.top >= rect(buttons[0]).bottom && hostRect.height > 100,
+        inputsFit: displayedInputs.every(control => rect(control).width > 0 && rect(control).left >= hostRect.left - 1 && rect(control).right <= hostRect.right + 1),
+        compactControls: displayedInputs.every(control => Math.abs(rect(control).height - controlHeight) <= 1)
       };
-    })();
+    })()
   `;
 }
-
 async function captureAdminScreenshots(client, captureDir) {
   const repoRoot = path.resolve(__dirname, '..', '..');
   const allowedRoot = path.resolve(repoRoot, 'output', 'admin-settings-redesign');
@@ -273,7 +249,7 @@ async function captureAdminScreenshots(client, captureDir) {
     await client.evaluate(`
       (async () => {
         document.querySelector('[data-view="admin"]')?.click();
-        document.querySelector('[data-admin-page="ai-connection"]')?.click();
+        document.querySelector('[data-admin-page="settings"]')?.click();
         await new Promise((resolve) => setTimeout(resolve, 120));
       })();
     `);
@@ -304,31 +280,7 @@ async function main() {
     await client.send('Emulation.setFocusEmulationEnabled', { enabled: true });
     const result = await client.evaluate(buildExpression());
 
-    assert(result?.ok === true, 'expected ok result');
-    assert(result.navigation.pageCount === 7 && result.navigation.panelCount === 7, 'Admin should expose seven pages');
-    assert(result.navigation.allPagesPresent === true, 'Admin page registry is incomplete');
-    assert(result.navigation.oldTabsAbsent === true, 'legacy Admin tabs remained');
-    assert(result.dirtyAfterBase.countText === '변경 1', 'dirty count should update after editing Base URL');
-    assert(result.dirtyAfterBase.label === '변경됨', 'dirty row should show a visible label');
-    assert(result.dirtyAfterBase.saveEnabled === true, 'save should enable for a valid draft');
-    assert(result.dirtyAfterBase.saveLabel === '변경사항 1개 저장', 'save label should include the dirty count');
-    assert(result.draftSurvivedNavigation === true, 'draft should survive page navigation');
-    assert(JSON.stringify(result.modifiedOnlyVisibleIds) === JSON.stringify(['adminBaseUrl']), 'modified-only filter should keep only dirty config rows');
-    assert(result.timeoutSearch.connection === true && result.timeoutSearch.retrieval === true, 'timeout search should span connection and retrieval');
-    assert(result.searchSelection.page === 'page', 'search selection should change the active page');
-    assert(result.searchSelection.highlighted === true, 'search selection should highlight its target');
-    assert(result.searchSelection.disclosureOpen === true, 'search selection should open its advanced disclosure');
-    assert(result.searchSelection.resultsClosed === true, 'search results should close after selection');
-    assert(result.tokenBoundary.dirtyAfter === result.tokenBoundary.dirtyBefore, 'token input must stay outside config dirty tracking');
-    assert(result.validation.saveDisabled === true, 'native-invalid setting should disable save');
-    assert(result.validation.errorText.length > 0, 'native-invalid setting should show an error');
-    assert(result.saveOutcome.persisted === true && result.saveOutcome.clean === true, 'successful save should persist and clear the draft');
-    assert(result.saveOutcome.buttonDisabled === true, 'save should disable after committing');
-    assert(result.failureOutcome.dirtyRetained === true, 'save rejection should retain dirty state');
-    assert(result.failureOutcome.valueRetained === true, 'save rejection should retain the edited value');
-    assert(result.failureOutcome.danger === true, 'save rejection should show a danger notice');
-    assert(result.restored === true, 'Admin smoke should restore the original logging setting');
-
+    assert(result?.ok === true && result.searchableSettings === 52, 'Admin interaction coverage did not finish');
     const viewportCases = [
       { width: 1487, height: 1058 },
       { width: 1440, height: 900 },
@@ -346,29 +298,18 @@ async function main() {
         deviceScaleFactor: 1,
         mobile: false
       });
-      for (const pageKey of ['ai-connection', 'retrieval', 'agent-runtime', 'skills', 'mcp', 'operations', 'records']) {
-        const layout = await client.evaluate(buildLayoutExpression(pageKey));
+      for (const route of adminRoutes) {
+        const layout = await client.evaluate(buildLayoutExpression(route));
         layouts.push(layout);
-        assert(layout.width === viewport.width && layout.height === viewport.height, `viewport override changed: ${viewport.width}`);
-        assert(layout.documentFits && layout.viewFits && layout.deckFits, `Admin clipped horizontally at ${viewport.width}x${viewport.height}`);
-        assert(layout.saveHeight >= 34 && layout.saveHeight <= 36, `Admin save control height changed at ${viewport.width}`);
-        assert(layout.searchHeight >= 34 && layout.searchHeight <= 36, `Admin search control height changed at ${viewport.width}`);
-        assert(layout.focusOutlineWidth === '2px' && layout.focusOutlineStyle === 'solid', `Admin focus ring missing at ${viewport.width}`);
-        assert(layout.fullWidth && layout.duplicateRailAbsent, `${pageKey} should use the full content width without a duplicate status rail`);
-        assert(layout.settingControlHeights.every((height) => height === 36), `${pageKey} setting controls should match the MCP control height`);
-        if (viewport.width > 1180) {
-          assert(layout.deckColumns.split(' ').length >= 2, `Admin desktop navigation column missing at ${viewport.width}`);
-        }
-        if (viewport.width > 900) {
-          assert(layout.navigationPosition !== 'absolute', `Admin navigation should stay inline at ${viewport.width}`);
-          assert(layout.toggleDisplay === 'none', `Admin drawer toggle should stay hidden at ${viewport.width}`);
-        } else {
-          assert(layout.navigationPosition === 'absolute', 'Admin navigation should become a drawer at 900px');
-          assert(layout.toggleDisplay !== 'none' && layout.navigationClosed && layout.drawerOpened, 'Admin navigation drawer behavior changed');
-        }
+        const context = route + ' at ' + viewport.width + 'x' + viewport.height;
+        assert(layout.width === viewport.width && layout.height === viewport.height, 'viewport mismatch: ' + context);
+        assert(layout.fits && layout.inputsFit, 'horizontal clipping: ' + context);
+        assert(layout.compactControls, 'setting control height changed: ' + context);
+        assert(layout.active, 'wrong visible panels: ' + context);
+        assert(layout.navVisible && layout.contentBelowNav, 'primary navigation obscured: ' + context);
+        assert(layout.searchReachable, 'keyboard search focus missing: ' + context);
       }
     }
-
     const captures = process.env.ADMIN_UI_CAPTURE_DIR
       ? await captureAdminScreenshots(client, process.env.ADMIN_UI_CAPTURE_DIR)
       : [];

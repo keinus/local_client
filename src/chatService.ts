@@ -2551,10 +2551,11 @@ function createChatService(options) {
     };
     const appendCompletedHistoryTurn = (assistantText, extra = {}) => {
       if (!persistChatHistory) return;
-      const answerText = String(assistantText || '').trim();
       const metadata: any = buildHistoryMetadata(extra);
+      const rawAnswer = String(assistantText ?? '');
+      const answerText = metadata.source === 'agentic' ? rawAnswer : rawAnswer.trim();
       const hasReasoning = Boolean(String(metadata.reasoning_content || metadata.thinking_content || '').trim());
-      if (!userText || (!answerText && !hasReasoning)) return;
+      if (!userText || (!answerText.trim() && !hasReasoning)) return;
       if (answerText && metadata.rag_trace && !metadata.citation_audit) {
         metadata.citation_audit = auditCitations(answerText, {
           ragTrace: metadata.rag_trace,
@@ -2804,7 +2805,7 @@ function createChatService(options) {
             onEvent: onAgenticEvent,
             createMcpClient: options.createMcpClient
           });
-          const finalText = String(result.finalText || '').trim();
+          const finalText = String(result.finalText ?? '');
           const stats = result.stats || summarizeAgenticEvents(result.events);
           const agenticStatus = String(result.status || stats.status || 'completed');
           try {
