@@ -394,7 +394,6 @@
 }
 #view-agentic .agentic-approval-shortcut button { min-height: 32px; margin-left: auto; }
 #view-agentic :is(.agentic-center-bar, .agentic-center-tabs, .agentic-run-state, .agentic-composer-panel)[hidden] { display: none; }
-:root[data-theme='dark'] #view-agentic :is(.agentic-empty-state .primary, [data-agentic-decision='approve'], [data-agentic-decision='resume']) { color: #151a2d; }
 #view-agentic .agentic-composer-panel .agentic-project-heading { gap: 5px; }
 #view-agentic .agentic-composer-panel .agentic-project-heading strong { font-size: 13px; }
 #view-agentic .agentic-composer-panel :is(.agentic-project-path, .agentic-project-location) { font-size: 11px; }

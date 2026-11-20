@@ -22,6 +22,11 @@ function assertExcludesAny(source, values, label) {
   }
 }
 
+function assertInheritsSharedPalette(source, label) {
+  const override = source.match(/^\s*(--v3-(?:bg|nav(?:-soft)?|surface[\w-]*|line[\w-]*|text(?:-soft|-faint)?|accent[\w-]*|(?:success|warning|danger)(?:-soft)?)|--primary-foreground)\s*:/m);
+  assert(!override, `${label} must inherit ${override?.[1]} from the shared palette`);
+}
+
 function cssRuleBodies(source, selector) {
   const bodies = [];
   const rulePattern = /([^{}]+)\{([^{}]*)\}/g;
@@ -121,6 +126,7 @@ function checkSharedTheme() {
 
 function checkAdminTheme() {
   const admin = read('renderer/styles-v3/70-admin.css');
+  assertInheritsSharedPalette(admin, 'Admin');
   assertIncludes(admin, '--admin-bg: var(--v3-bg);', 'Admin background should delegate to shared tokens');
   assertIncludes(admin, '--admin-accent: var(--v3-accent);', 'Admin accent should delegate to shared tokens');
   assertIncludes(admin, '--admin-accent-strong: var(--v3-accent-strong);', 'Admin strong accent changed');
@@ -143,6 +149,11 @@ function checkChatTheme() {
 
 function checkAgenticTheme() {
   const agentic = read('renderer/styles-v3/50-agentic.css');
+  const workbench = read('renderer/styles-v3/96-agentic-prototype.css');
+  assertInheritsSharedPalette(`${agentic}\n${workbench}`, 'Agentic');
+  assert(!/^\s*--conversation-(?:history|input|selected|send(?:-text)?)\s*:/m.test(workbench),
+    'Agentic workbench must inherit the Chat conversation colors');
+  assert(!workbench.includes('color-scheme: dark;'), 'Agentic history must follow the selected theme');
   assertIncludes(agentic, '#view-agentic {', 'Agentic theme scope missing');
   assertIncludes(agentic, '.agentic-run-canvas', 'Agentic run canvas selector missing');
   assertIncludes(agentic, '.agentic-work-inspector', 'Agentic inspector selector missing');

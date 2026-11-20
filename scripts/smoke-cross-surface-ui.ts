@@ -28,7 +28,7 @@ const VIEW_CASES = Object.freeze([
     key: 'agentic',
     root: '#view-agentic',
     surface: '.agentic-run-canvas',
-    header: '.agentic-workbench-header',
+    header: '.agentic-context-bar',
     focus: '[data-agentic-task-inbox-toggle]',
     requiredGuardSelectors: ['.agentic-run-canvas', '.agentic-work-inspector']
   },
@@ -73,9 +73,6 @@ const THEMES = Object.freeze({
     navBackground: 'rgb(32, 32, 32)',
     accent: '#5d83d6',
     accentStrong: '#82a3ea',
-    agenticAccent: '#9baafb',
-    agenticAccentStrong: '#b4bfff',
-    agenticFocus: 'rgb(180, 191, 255)',
     surfaces: ['rgb(24, 24, 24)', 'rgb(36, 36, 36)', 'rgb(41, 41, 41)'],
     border: 'rgb(52, 52, 52)',
     focus: 'rgb(130, 163, 234)',
@@ -89,9 +86,6 @@ const THEMES = Object.freeze({
     navBackground: 'rgb(240, 240, 240)',
     accent: '#315dcc',
     accentStrong: '#2449a7',
-    agenticAccent: '#4056bb',
-    agenticAccentStrong: '#354aab',
-    agenticFocus: 'rgb(53, 74, 171)',
     surfaces: ['rgb(247, 248, 249)', 'rgb(255, 255, 255)', 'rgb(241, 243, 245)'],
     border: 'rgb(222, 227, 231)',
     focus: 'rgb(36, 73, 167)',
@@ -100,17 +94,6 @@ const THEMES = Object.freeze({
     tableBody: ['rgb(255, 255, 255)', 'rgba(0, 0, 0, 0)']
   }
 });
-
-const ADMIN_THEMES = {
-  dark: {
-    rootBackground: 'rgb(20, 24, 29)', rootColor: 'rgb(237, 241, 245)', surfaces: ['rgb(28, 34, 41)'],
-    header: 'rgb(25, 30, 36)', border: 'rgb(51, 60, 69)', accent: 'rgb(146, 214, 205)'
-  },
-  light: {
-    rootBackground: 'rgb(246, 248, 247)', rootColor: 'rgb(23, 44, 38)', surfaces: ['rgb(255, 255, 255)'],
-    header: 'rgb(237, 241, 239)', border: 'rgb(204, 216, 211)', accent: 'rgb(20, 103, 84)'
-  }
-};
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 const allowedCaptureRoot = path.join(repoRoot, 'output');
@@ -527,8 +510,8 @@ function snapshotExpression(viewCase) {
         headerBorder: headerStyle.borderBottomColor,
         mainControlsBackground: mainControlsStyle?.backgroundColor || '',
         mainControlsHeight: Math.round(mainControls?.getBoundingClientRect?.().height || 0),
-        accentToken: rootStyle.getPropertyValue('--v3-accent').trim(),
-        accentStrongToken: rootStyle.getPropertyValue('--v3-accent-strong').trim(),
+        accentToken: surfaceStyle.getPropertyValue('--v3-accent').trim(),
+        accentStrongToken: surfaceStyle.getPropertyValue('--v3-accent-strong').trim(),
         adminActiveColor: view === 'admin' ? getComputedStyle(root.querySelector('[data-admin-page][aria-current="page"]')).color : '',
         focusOutlineWidth: focusStyle.outlineWidth,
         focusOutlineStyle: focusStyle.outlineStyle,
@@ -603,30 +586,32 @@ function assertSnapshot(snapshot, viewport, viewCase, themeName) {
     `visible view isolation changed for ${viewCase.key}: ${JSON.stringify(snapshot.visibleViewIds)}`
   );
   assert(snapshot.theme === themeName, `${viewCase.key} theme changed: ${snapshot.theme}`);
-  const adminTheme = viewCase.key === 'admin' ? ADMIN_THEMES[themeName] : null;
-  const viewTheme = adminTheme || theme;
-  assert(snapshot.rootBackground === viewTheme.rootBackground, `${viewCase.key} canvas color changed: ${snapshot.rootBackground}`);
-  assert(snapshot.rootColor === viewTheme.rootColor, `${viewCase.key} text color changed: ${snapshot.rootColor}`);
+  assert(snapshot.rootBackground === theme.rootBackground, `${viewCase.key} canvas color changed: ${snapshot.rootBackground}`);
+  assert(snapshot.rootColor === theme.rootColor, `${viewCase.key} text color changed: ${snapshot.rootColor}`);
   assert(snapshot.navBackground === theme.navBackground, `${viewCase.key} global navigation color changed: ${snapshot.navBackground}`);
-  const agentic = viewCase.key === 'agentic';
-  if (adminTheme) {
-    assert(snapshot.adminActiveColor === adminTheme.accent, `Admin active navigation color changed: ${snapshot.adminActiveColor}`);
-    assert(snapshot.headerBackground === adminTheme.header, `Admin command bar color changed: ${snapshot.headerBackground}`);
-  } else {
-    assert(snapshot.accentToken === (agentic ? theme.agenticAccent : theme.accent), `${viewCase.key} accent token changed: ${snapshot.accentToken}`);
-    assert(snapshot.accentStrongToken === (agentic ? theme.agenticAccentStrong : theme.accentStrong), `${viewCase.key} strong accent changed: ${snapshot.accentStrongToken}`);
+  assert(snapshot.accentToken === theme.accent, `${viewCase.key} accent token changed: ${snapshot.accentToken}`);
+  assert(snapshot.accentStrongToken === theme.accentStrong, `${viewCase.key} strong accent changed: ${snapshot.accentStrongToken}`);
+  if (viewCase.key === 'admin') {
+    assert(snapshot.adminActiveColor === theme.focus, `Admin active navigation color changed: ${snapshot.adminActiveColor}`);
+    assert(snapshot.headerBackground === theme.navBackground, `Admin command bar color changed: ${snapshot.headerBackground}`);
+  }
+  if (viewCase.key === 'agentic') {
+    assert(snapshot.headerBackground === theme.rootBackground, `Agentic context bar color changed: ${snapshot.headerBackground}`);
   }
   assert(
-    viewTheme.surfaces.includes(snapshot.surfaceBackground),
+    theme.surfaces.includes(snapshot.surfaceBackground),
     `${viewCase.key} left the approved ${themeName} surface set: ${snapshot.surfaceBackground}`
   );
-  assert(snapshot.headerBorder === viewTheme.border, `${viewCase.key} header divider changed: ${snapshot.headerBorder}`);
+  assert(snapshot.headerBorder === theme.border, `${viewCase.key} header divider changed: ${snapshot.headerBorder}`);
   if (viewport.width <= 760) {
+    const compactAgentic = viewCase.key === 'agentic' && viewport.width <= 719;
+    const headerSurfaces = compactAgentic ? ['rgba(0, 0, 0, 0)'] : theme.surfaces;
     assert(
-      theme.surfaces.includes(snapshot.mainControlsBackground),
+      headerSurfaces.includes(snapshot.mainControlsBackground),
       `${viewCase.key} mobile shell header left the approved surface at ${viewport.width}px: ${snapshot.mainControlsBackground}`
     );
-    assert(snapshot.mainControlsHeight === 54, `${viewCase.key} mobile shell header height changed: ${snapshot.mainControlsHeight}`);
+    assert(snapshot.mainControlsHeight === (compactAgentic ? 50 : 54),
+      `${viewCase.key} mobile shell header height changed: ${snapshot.mainControlsHeight}`);
     assert(snapshot.rootRect.left === 0, `${viewCase.key} mobile navigation took up workspace width`);
   } else {
     assert(snapshot.mainControlsHeight === 0, `${viewCase.key} displayed the mobile shell header on desktop`);
@@ -638,7 +623,7 @@ function assertSnapshot(snapshot, viewport, viewCase, themeName) {
     snapshot.focusOutlineWidth === '2px' && snapshot.focusOutlineStyle === 'solid',
     `${viewCase.key} focus ring changed: ${snapshot.focusOutlineWidth} ${snapshot.focusOutlineStyle}`
   );
-  const expectedFocus = adminTheme?.accent || (agentic ? theme.agenticFocus : viewCase.key === 'workspace' ? theme.focus : theme.primaryFocus);
+  const expectedFocus = viewCase.key === 'knowledge' ? theme.primaryFocus : theme.focus;
   assert(snapshot.focusOutlineColor === expectedFocus, `${viewCase.key} focus color changed: ${snapshot.focusOutlineColor}`);
   for (const guard of snapshot.guardCounts || []) {
     assert(guard.count > 0, `${viewCase.key} required guard matched zero elements at ${viewport.width}px: ${guard.selector}`);

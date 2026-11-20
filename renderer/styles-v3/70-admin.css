@@ -1,28 +1,4 @@
-/* The approved settings palette follows the application theme inside the existing shell. */
-#view-admin,
-.admin-confirm-dialog {
-  --v3-bg: light-dark(#f6f8f7, #14181d);
-  --v3-nav: light-dark(#edf1ef, #191e24);
-  --v3-surface: light-dark(#fff, #1c2229);
-  --v3-surface-soft: light-dark(#f1f5f3, #222932);
-  --v3-surface-strong: light-dark(#e6f0ec, #2b333d);
-  --v3-line: light-dark(#ccd8d3, #333c45);
-  --v3-line-strong: light-dark(#a2b3ac, #46515d);
-  --v3-text: light-dark(#172c26, #edf1f5);
-  --v3-text-soft: light-dark(#445e54, #b0bac6);
-  --v3-text-faint: light-dark(#516c60, #98a6b5);
-  --v3-accent: light-dark(#146754, #92d6cd);
-  --v3-accent-strong: var(--v3-accent);
-  --v3-accent-soft: light-dark(#d5eae2, #243e40);
-  --primary-foreground: light-dark(#fff, #102e2d);
-  --v3-success: light-dark(#216447, #8bd1af);
-  --v3-success-soft: light-dark(#deefe4, #203b32);
-  --v3-warning: light-dark(#855213, #f2c380);
-  --v3-warning-soft: light-dark(#f9edda, #423526);
-  --v3-danger: light-dark(#a63431, #ffada7);
-  --v3-danger-soft: light-dark(#fae7e6, #422c30);
-}
-
+/* Admin settings inherit the shared application palette. */
 #view-admin {
   --admin-bg: var(--v3-bg);
   --admin-surface: var(--v3-surface);
@@ -36,8 +12,8 @@
   --admin-muted: var(--v3-text-soft);
   --admin-warning: var(--v3-warning);
   --admin-danger: var(--v3-danger);
-  --admin-input-bg: light-dark(#fff, #181d23);
-  --admin-line-soft: light-dark(#dce4e0, #2b333d);
+  --admin-input-bg: var(--v3-bg);
+  --admin-line-soft: var(--v3-line);
   --admin-icon-filter: invert(.72);
   --admin-page-inset: clamp(14px, 1.7vw, 28px);
   --admin-control-height: 30px;
@@ -64,7 +40,7 @@
   overflow-wrap: anywhere;
 }
 
-:root[data-theme='light'] #view-admin { --admin-icon-filter: opacity(.65); --admin-primary-icon-filter: invert(1); }
+:root[data-theme='light'] #view-admin { --admin-icon-filter: opacity(.65); }
 
 .admin-shell.admin-control-deck {
   display: grid;
@@ -662,7 +638,7 @@
   background: var(--v3-surface);
   box-shadow: var(--v3-shadow-dialog);
 }
-:is(.admin-dialog, .admin-search-dialog, .admin-resource-dialog, .admin-review-dialog, .admin-confirm-dialog)::backdrop { background: rgba(8, 14, 22, .66); }
+:is(.admin-dialog, .admin-search-dialog, .admin-resource-dialog, .admin-review-dialog, .admin-confirm-dialog)::backdrop { background: rgba(var(--shadow-rgb), .66); }
 .admin-search-dialog { width: min(550px, calc(100% - 20px)); }
 .admin-resource-dialog { width: min(620px, calc(100% - 24px)); }
 .admin-token-dialog { width: min(492px, calc(100% - 24px)); }
@@ -772,7 +748,7 @@
 .admin-mcp-action-menu > summary:hover { border-color: var(--admin-accent-strong); }
 #view-admin .admin-mcp-add-menu > summary {
   border-color: var(--admin-accent);
-  color: var(--primary-foreground);
+  color: light-dark(var(--primary-foreground), var(--v3-bg));
   background: var(--admin-accent);
   font-weight: 650;
 }
@@ -781,11 +757,11 @@
   width: 13px;
   height: 13px;
   flex: none;
-  background: url('assets/icons/lucide/plus.svg') center / contain no-repeat;
-  filter: var(--admin-primary-icon-filter, none);
+  background: currentColor;
+  mask: url('assets/icons/lucide/plus.svg') center / contain no-repeat;
   content: '';
 }
-#adminSkillImportBtn::before { background-image: url('assets/icons/lucide/folder.svg'); filter: var(--admin-icon-filter); }
+#adminSkillImportBtn::before { mask-image: url('assets/icons/lucide/folder.svg'); }
 .admin-mcp-menu-popover {
   position: absolute;
   top: calc(100% + 4px);
