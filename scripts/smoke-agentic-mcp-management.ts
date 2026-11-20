@@ -4,7 +4,8 @@ const os = require('node:os');
 const path = require('node:path');
 const assertStrict = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
-const { defaultConfig, saveRuntimeConfig } = require('../src/config');
+const { defaultConfig, loadRuntimeConfig, saveRuntimeConfig } = require('../src/config');
+const { ensureDataLayout } = require('../src/paths');
 const {
   installMcpManifestPackage,
   installMcpZipPackage,
@@ -133,6 +134,42 @@ function packageEntries(version = '1.0.0') {
     },
     { name: 'mock-mcp/server.js', data: mockServerSource() }
   ];
+}
+
+async function smokeBundledMcpEnablement(root) {
+  const dataRoot = path.join(root, 'ipc-toggle');
+  ensureDataLayout(dataRoot);
+  const runtimeState = { appliedConfig: loadRuntimeConfig(dataRoot) };
+  const host = createMcpProcessHost();
+  const handlers = new Map();
+  const lifecycle = registerIpc({
+    runtimeState, providerKey: '', dataRoot, logFile: '', historyStore: {},
+    ipcMainDelegate: { handle: (channel, handler) => handlers.set(channel, handler) },
+    // Let the first Admin refresh reach the server before the background warm request.
+    configureMcpHost: host.configure,
+    createMcpClient: host.createClient
+  });
+  const event = { senderFrame: { url: ipcTest.trustedRendererUrl() } };
+  const invoke = (channel, payload = {}) => handlers.get(channel)(event, payload);
+  const playwrightStatus = async () => (await invoke('agentic:get-mcp-status')).servers.find(row => row.id === 'playwright');
+  try {
+    await invoke('agentic:set-mcp-enabled', { enabled: true });
+    assertStrict.equal((await playwrightStatus()).state, 'disabled');
+
+    await invoke('agentic:set-mcp-server-enabled', { serverId: 'playwright', enabled: true });
+    const enabled = await playwrightStatus();
+    assertStrict.equal(enabled.state, 'ready', 'the first status refresh after enabling Playwright should report a settled connection');
+    assertStrict.equal(enabled.available, true, enabled.lastError);
+    assertStrict.ok(enabled.tools > 0, 'Playwright should have registered its tools');
+
+    await invoke('agentic:set-mcp-enabled', { enabled: false });
+    assertStrict.equal((await playwrightStatus()).state, 'disabled');
+    await invoke('agentic:set-mcp-enabled', { enabled: true });
+    assertStrict.equal((await playwrightStatus()).state, 'ready', 'enabling MCP globally should reconnect the enabled Playwright server');
+  } finally {
+    await lifecycle.beginShutdown();
+    await host.close();
+  }
 }
 
 async function smokeMcpRemoval(root, zipPath) {
@@ -607,6 +644,7 @@ async function main() {
     await installLifecycle.beginShutdown();
   }
 
+  await smokeBundledMcpEnablement(root);
   await smokeMcpRemoval(root, zipPath);
 
   console.log(JSON.stringify({ ok: true }));

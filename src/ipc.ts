@@ -697,7 +697,15 @@ async function withManagedMcpClient(createMcpClient, purpose, operation) {
 }
 
 async function getManagedMcpStatus(createMcpClient) {
-  return withManagedMcpClient(createMcpClient, 'admin_status', (client) => client.status());
+  return withManagedMcpClient(createMcpClient, 'admin_status', async (client) => {
+    const status = await client.status();
+    const startingServers = status.servers.filter((server) => server.state === 'starting');
+    if (!startingServers.length) return status;
+
+    // Join discovery before the Admin screen renders its connection result.
+    await Promise.allSettled(startingServers.map((server) => client.discoverServer(server.id)));
+    return client.status();
+  });
 }
 
 async function testManagedMcpServer(createMcpClient, serverId) {
