@@ -8,7 +8,7 @@ const esbuild = require('esbuild');
 const { CdpClient, findFreePort, waitForDebugger, assert } = require('./cdp-smoke-utils');
 
 // Exercise the real renderer in isolated Chrome, without provider calls or user data.
-// --baseline builds the affected renderer modules from HEAD without changing the checkout.
+// --baseline loads the affected renderer code and styles from HEAD without changing the checkout.
 async function main() {
   const root = path.resolve(__dirname, '../..');
   const baseline = process.argv.includes('--baseline');
@@ -23,13 +23,17 @@ async function main() {
     'renderer/chat-markdown-viewer.tsx', 'renderer/shared/citations.ts',
     'renderer/features/chat/messages-view.ts', 'renderer/features/chat/sources-view.ts',
     'renderer/features/agentic/transcript.ts', 'renderer/features/agentic/transcript-view.ts',
-    'renderer/features/agentic/view.ts', 'renderer/features/agentic/execution-log-view.ts'
+    'renderer/features/agentic/view.ts', 'renderer/features/agentic/execution-log-view.ts',
+    'renderer/styles-v3/60-knowledge.css'
   ]);
+  const readRendererFile = (file) => baseline && affected.has(file)
+    ? execFileSync('git', ['show', 'HEAD:' + file], { cwd: root, encoding: 'utf8' })
+    : fs.readFileSync(path.join(root, file), 'utf8');
   const plugins = baseline ? [{ name: 'baseline', setup(build) {
     build.onLoad({ filter: /\.[jt]sx?$/ }, (args) => {
       const relative = path.relative(root, args.path).replace(/\\/g, '/');
       if (!affected.has(relative)) return;
-      return { contents: execFileSync('git', ['show', 'HEAD:' + relative], { cwd: root, encoding: 'utf8' }),
+      return { contents: readRendererFile(relative),
         loader: relative.endsWith('tsx') ? 'tsx' : 'ts', resolveDir: path.dirname(args.path) };
     });
   } }] : [];
@@ -50,7 +54,7 @@ async function main() {
     esbuild.build({ ...options, entryPoints: [path.join(root, 'renderer/chat-markdown-viewer.tsx')], jsx: 'automatic', minify: true })
   ]);
   const styles = ['renderer/styles.css', ...fs.readdirSync(path.join(root, 'renderer/styles-v3')).sort()
-    .map((name) => 'renderer/styles-v3/' + name)].map((file) => fs.readFileSync(path.join(root, file), 'utf8')).join('\n');
+    .map((name) => 'renderer/styles-v3/' + name)].map(readRendererFile).join('\n');
   const html = fs.readFileSync(path.join(root, 'renderer/index.html'), 'utf8')
     .replace('</head>', '<link rel="stylesheet" href="/styles.css"></head>')
     .replace('</body>', '<script src="/markdown.js"></script><script src="/app.js"></script></body>');
@@ -153,6 +157,8 @@ async function main() {
       window.ChatMarkdownViewer.renderMarkdown = (...args) => { markdownCalls++; return original(...args); };
       const agenticDurations = [];
       const agenticWork = [];
+      const runPrompt = document.querySelector('[data-agentic-run-message-id="performance-run"][data-agentic-run-message-role="user"]');
+      const settledStep = stable.closest('[data-agentic-transcript-step]');
       for (let i = 0; i < 5; i++) {
         state.agenticRuns = [{ ...state.agenticRuns[0], agenticEvents: [...state.agenticRuns[0].agenticEvents,
           { type: 'tool_result', step: 100, callId: 'new-' + i, tool: 'read_file', output: { ok: true, content: '새 결과 ' + i } }] }];
@@ -161,6 +167,9 @@ async function main() {
         await waitFor(() => document.querySelectorAll('[data-agentic-segment-markdown="assistant"] h2').length === 100);
         await paint(); agenticDurations.push(performance.now() - started);
       }
+      const toolResultStayedLocal = runPrompt.isConnected && settledStep.isConnected &&
+        document.querySelectorAll('[data-agentic-activity-group="step-100"] [data-agentic-segment-kind="tool_result"]').length === 6;
+      const followedLatest = window.__agenticSmokeRender.scrollSnapshot().distanceFromBottom <= 6;
       const agenticReused = stable === document.querySelector('[data-agentic-segment-markdown="assistant"]');
       const thinkingKeptOpen = thinkDetails.isConnected && thinkDetails.open;
       const panelsReused = steadyPanels.every(([selector, node]) => node && node === document.querySelector(selector));
@@ -183,7 +192,7 @@ async function main() {
         chatWorkMedianMs: median(chatWork), agenticWorkMedianMs: median(agenticWork),
         agenticInitialMs, agenticUpdateMedianMs: median(agenticDurations), chatReused, sourceOwner, thinkingExpanded,
         chatSearchWorks, closedThinkingCodeBlocks, agenticClosedCodeBlocks, agenticReused, thinkingKeptOpen,
-        markdownCalls, panelsReused, progressWorkMedianMs: median(progressWork), progressShown,
+        markdownCalls, panelsReused, toolResultStayedLocal, followedLatest, progressWorkMedianMs: median(progressWork), progressShown,
         completed, errors, messageCount: messages.length, eventCount: events.length };
     })()`, 60000);
     errors.push(...result.errors);
@@ -213,10 +222,20 @@ async function main() {
       await paint();
       const activity = document.querySelector('.agentic-step-activity-details');
       const activityOpen = activity.open && activity.textContent.includes('second');
+      const beforeRetry = state.agenticRuns[0];
+      hook.appendEvent({ type: 'tool_result', step: 1, callId: 'tool', tool: 'read_file', output: { ok: true, content: 'retried' } });
+      await paint();
+      state.agenticRuns = [beforeRetry];
+      agenticFeature.render({ preserveMessages: true, refreshRunId: 'live-regression' });
+      const restored = document.querySelector('.agentic-step-activity-details');
+      restored.open = false; await paint();
+      restored.open = true; await paint();
+      const restoredOutput = restored.querySelector('[data-agentic-segment-kind="tool_result"] pre')?.textContent;
+      const toolRollback = Boolean(restoredOutput?.includes('first')) && !restored.textContent.includes('retried');
       hook.completeRun({ runId: 'live-regression', status: 'cancelled', finalText: '중단한 응답 **보존**' });
       await paint();
       const cancelled = document.getElementById('agenticMessages').textContent.includes('중단한 응답');
-      return { streamed, rollback, activityOpen, cancelled };
+      return { streamed, rollback, activityOpen, toolRollback, cancelled };
     })()`);
     if (!baseline) {
       result.readingPanels = await client.evaluate(`(async () => {
@@ -335,8 +354,21 @@ async function main() {
         await paint();
         check([...cards()[1].querySelectorAll('[data-agentic-segment-kind="tool_stream"] pre')].some(row => row.textContent === firstChunk + 'second chunk'),
           'An expanded card must show streamed output beyond its summary preview while the call is still running');
+        const promptBeforeResult = document.querySelector('[data-agentic-run-message-id="grouped-activity"][data-agentic-run-message-role="user"]');
+        const newerCard = cards()[2];
+        const settledResult = cards()[1].querySelector('[data-agentic-segment-kind="tool_result"]');
+        const openSummary = cards()[1].querySelector('summary');
+        openSummary.focus({ preventScroll: true });
+        const scroll = document.getElementById('agenticMessages');
+        scroll.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: true }));
+        scroll.scrollTop = 100;
+        await paint();
+        const readingTop = scroll.scrollTop;
         receive(finish(2, 'slow', { status: 'completed', exitCode: 1, stderr: 'late failure' }));
         await paint();
+        check(promptBeforeResult.isConnected && newerCard === cards()[2] && settledResult.isConnected &&
+          openSummary === document.activeElement, 'A late tool result must preserve other calls and the focused activity summary');
+        check(readingTop > 0 && Math.abs(scroll.scrollTop - readingTop) <= 2, 'A late result must preserve the reading position');
         check(cards().length === 3, 'A second message must start one new card and late results must stay with their call');
         check(cards()[1].querySelector('details').open && cards()[1].innerText.includes('late failure') &&
           cards()[1].querySelector('[data-agentic-segment-kind="tool_stream"] pre') &&
@@ -409,6 +441,8 @@ async function main() {
     assert(result.title && result.url === url, 'Unexpected or blank page');
     assert(result.chatReused && result.sourceOwner && result.thinkingExpanded && result.completed && result.chatSearchWorks && result.nativeInputWorks, 'Conversation behavior regressed');
     if (!baseline) {
+      assert(result.toolResultStayedLocal, 'Appending a tool result must update its activity without replacing the run prompt or settled steps');
+      assert(result.followedLatest, 'A pinned transcript must follow the latest tool result');
       assert(result.closedThinkingCodeBlocks === 0 && result.agenticClosedCodeBlocks === 0, 'Collapsed thinking was parsed eagerly');
       assert(result.agenticReused && result.thinkingKeptOpen, 'Activity refresh replaced settled content');
       assert(result.panelsReused && result.progressShown, 'A run update replaced unchanged workspace panels or missed review progress');

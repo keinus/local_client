@@ -4659,8 +4659,7 @@ Shared tokens, primitives and Markdown remain in their shared modules. */
   color: inherit;
 }
 
-#view-knowledge .knowledge-add-data-mode.active .knowledge-add-data-mode-copy > span,
-#view-knowledge .knowledge-add-data-choice:has(input:checked) > span > span {
+#view-knowledge .knowledge-add-data-mode.active .knowledge-add-data-mode-copy > span {
   color: color-mix(in srgb, var(--v3-text-soft) 86%, var(--v3-text));
 }
 
@@ -5121,6 +5120,8 @@ Shared tokens, primitives and Markdown remain in their shared modules. */
 }
 
 #view-knowledge .knowledge-add-data-choice:has(input:checked) {
+  /* Inherit the color so changes in the Agentic transcript don't invalidate unrelated spans. */
+  --knowledge-choice-description-color: color-mix(in srgb, var(--v3-text-soft) 86%, var(--v3-text));
   border-color: var(--v3-accent-strong);
   background: var(--v3-accent-soft);
 }
@@ -5136,7 +5137,7 @@ Shared tokens, primitives and Markdown remain in their shared modules. */
 }
 
 #view-knowledge .knowledge-add-data-choice > span > span {
-  color: var(--v3-text-soft);
+  color: var(--knowledge-choice-description-color, var(--v3-text-soft));
   font-size: 12px;
   line-height: 1.6;
 }
@@ -9241,6 +9242,7 @@ application's existing surface/color tokens. */
 }
 
 .knowledge-rich-progress p {
+  margin: var(--knowledge-rich-progress-text-margin, revert);
   color: var(--v3-text-soft);
   line-height: 1.8;
   font-size: 13px;
@@ -9263,6 +9265,7 @@ application's existing surface/color tokens. */
 }
 
 .knowledge-rich-progress:has(+ [data-rich-activity] > *) {
+  --knowledge-rich-progress-text-margin: 4px 0;
   padding: 12px 0 20px;
   align-items: flex-start;
   text-align: left;
@@ -9270,10 +9273,6 @@ application's existing surface/color tokens. */
 
 .knowledge-rich-progress:has(+ [data-rich-activity] > *) h3 {
   font-size: 14px;
-  margin: 4px 0;
-}
-
-.knowledge-rich-progress:has(+ [data-rich-activity] > *) p {
   margin: 4px 0;
 }
 
