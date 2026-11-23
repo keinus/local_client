@@ -315,6 +315,7 @@ function checkConfigFormConstruction() {
     'resetModelGeneration',
     'selectModelForField',
     'buildModelCatalogRequestFromForm',
+    'selectModel', 'getDraftConnectionRequest', 'clearAdminConnectionDraft', 'adminConnectionSaveError',
     'captureTrackedBaseline',
     'currentProfileId',
     'readConfigForm',
@@ -1502,6 +1503,8 @@ async function checkAdminControllerConstruction() {
       syncMcpConfig: guard.boundary('syncMcpConfig', () => calls.push(['admin:sync-mcp'])),
       readConfigForm: guard.boundary('readConfigForm', () => configDraft),
       buildModelCatalogRequestFromForm: guard.boundary('buildModelCatalogRequestFromForm', () => ({})),
+      getDraftConnectionRequest: guard.boundary('getDraftConnectionRequest', () => null),
+      adminConnectionSaveError: guard.boundary('adminConnectionSaveError', () => ''),
       currentProfileId: guard.boundary('currentProfileId', () => 'profile-a')
     },
     adminView: {
@@ -1547,6 +1550,7 @@ async function checkAdminControllerConstruction() {
   guard.assertSilent('Admin controller');
   assertExactKeys(controller, [
     'checkAdminConnection',
+    'scheduleAdminConnectionPreview',
     'refreshAdminSkills',
     'installAdminSuperpowersSkillPack',
     'refreshAdminAgenticTools',

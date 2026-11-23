@@ -127,10 +127,19 @@ async function main() {
     checks.push('History/review/source panel toggles and expanded Chat with a docked source panel preserve the grid');
 
     await viewport(c, 1280, 900);
-    const codex = structuredClone(agenticFixture);
-    codex.runs[0].agenticEvents.push({ type: 'codex_thread', output: { engine: 'codex', threadId: 'grid-codex' } });
-    for (const exitCode of [0, 1, null]) codex.runs[0].agenticEvents.push({ type: 'tool_result', tool: 'terminal', output: { type: 'commandExecution', command: 'npm.cmd run build:node && npm.cmd run smoke:agentic-project-layout', cwd: 'D:/study/local_client', aggregatedOutput: 'Build output with a long path: ' + 'path/'.repeat(40), exitCode, status: exitCode == null ? 'inProgress' : 'completed' } });
-    await seed(codex);
+    const commandEvents = [0, 1, null].map(exitCode => ({
+      type: 'tool_result', tool: 'terminal', output: {
+        type: 'commandExecution', command: 'npm.cmd run build:node && npm.cmd run smoke:agentic-project-layout',
+        cwd: 'D:/study/local_client', aggregatedOutput: 'Build output with a long path: ' + 'path/'.repeat(40),
+        exitCode, status: exitCode == null ? 'inProgress' : 'completed'
+      }
+    }));
+    const codexRun = {
+      runId: 'grid-codex-run', threadId: 'grid-codex', status: 'running',
+      agenticEvents: [{ type: 'codex_thread', output: { engine: 'codex', threadId: 'grid-codex' } }, ...commandEvents]
+    };
+    await seed({ ...agenticFixture, threadId: codexRun.threadId, activeRunId: codexRun.runId,
+      selectedRunId: codexRun.runId, running: true, runs: [codexRun] });
     await click(c, '#agenticCenterTab-verification');
     const rows = await c.evaluate(`[...document.querySelectorAll('#agenticVerificationPanel .agentic-verification-list article')].map(e=>({status:e.dataset.agenticVerificationStatus,width:e.querySelector('div').getBoundingClientRect().width,overflow:e.scrollWidth>e.clientWidth+1}))`);
     check(rows.length === 3 && rows.every(row => row.width > 200 && !row.overflow) && rows.map(row => row.status).join() === 'passed,failed,pending', 'Codex verification rows: ' + JSON.stringify(rows));

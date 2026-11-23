@@ -113,8 +113,95 @@ async function checkConfigSaveUrlValidation(): Promise<void> {
   }
 }
 
+async function checkAdminConnectionDraft(): Promise<void> {
+  const { saveRuntimeConfig } = require('../src/config');
+  const { createRuntimeState } = require('../src/runtimeState');
+  const { saveOpenWebUiToken } = require('../src/secretStore');
+  const { registerIpc, __test } = require('../src/ipc');
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pa-connection-draft-smoke-'));
+  const originalFetch = globalThis.fetch;
+  const originalEnvToken = process.env.UPSTREAM_BEARER_TOKEN;
+  const currentUrl = 'http://127.0.0.1:49201/v1?legacy=1';
+  const nextUrl = 'http://127.0.0.1:49202/v1';
+  const headers = [];
+  try {
+    process.env.UPSTREAM_BEARER_TOKEN = 'fixture-env-token';
+    fs.mkdirSync(path.join(dataRoot, 'secrets'));
+    saveOpenWebUiToken(dataRoot, 'default', 'fixture-current-token');
+    const config = saveRuntimeConfig(dataRoot, { upstream: { baseUrl: currentUrl, model: 'current-model', profileId: 'default' } });
+    const runtimeState = createRuntimeState(dataRoot, config);
+    const handlers = new Map();
+    registerIpc({ dataRoot, runtimeState, logFile: '', historyStore: {}, ipcMainDelegate: { handle: (channel, handler) => handlers.set(channel, handler) } });
+    const event = { senderFrame: { url: __test.trustedRendererUrl() } };
+    const list = (payload = undefined) => handlers.get('provider:list-models')(event, payload);
+    const save = (baseUrl, model, token) => handlers.get('config:save')(event, {
+      config: { ...runtimeState.appliedConfig, upstream: { ...runtimeState.appliedConfig.upstream, baseUrl, model } },
+      upstreamConnection: { token }
+    });
+    globalThis.fetch = async (input, init) => {
+      const url = new URL(String(input));
+      const auth = new Headers(init?.headers).get('Authorization');
+      if (url.port === '49201') {
+        strictAssert.ok(auth === 'Bearer fixture-env-token' || auth === 'Bearer fixture-current-token');
+        return Response.json({ data: [{ id: 'current-model' }] });
+      }
+      if (url.port !== '49202') throw new Error('unexpected_fixture_url');
+      headers.push(auth);
+      if (auth !== 'Bearer fixture-next-token') return Response.json({ error: { message: 'Unauthorized' } }, { status: 401 });
+      return Response.json({ data: [{ id: 'next-model' }] });
+    };
+
+    const file = path.join(dataRoot, 'app-config.json');
+    const before = fs.readFileSync(file, 'utf8');
+    strictAssert.equal((await list()).models[0]?.id, 'current-model', 'applied legacy URLs must retain catalog authentication');
+    const denied = await list({ baseUrl: nextUrl, draft: true });
+    strictAssert.deepEqual([...new Set(headers)], [null], 'preview must never send the applied token to a different address');
+    strictAssert.equal(denied.authRequired, true);
+    strictAssert.deepEqual(denied.models, [], 'preview must not offer fallback models');
+    const preview = await list({ baseUrl: nextUrl, draft: true, token: 'fixture-next-token' });
+    strictAssert.equal(preview.models[0]?.id, 'next-model');
+    strictAssert.equal(fs.readFileSync(file, 'utf8'), before, 'preview must not save any config');
+    strictAssert.equal(runtimeState.appliedConfig.upstream.baseUrl, currentUrl);
+    strictAssert.equal(runtimeState.upstreamToken, 'fixture-env-token');
+
+    const saved = await save(nextUrl, 'next-model', 'fixture-next-token');
+    strictAssert.equal(saved.applied.upstream.baseUrl, nextUrl);
+    strictAssert.equal(saved.applied.upstream.model, 'next-model');
+    strictAssert.equal(runtimeState.upstreamToken, 'fixture-next-token');
+    strictAssert.doesNotMatch(fs.readFileSync(file, 'utf8'), /fixture-next-token/);
+    strictAssert.equal((await list()).models[0]?.id, 'next-model');
+    const publicUrl = 'http://127.0.0.1:49203/v1';
+    await handlers.get('config:save')(event, {
+      config: {
+        ...runtimeState.appliedConfig,
+        upstream: { ...runtimeState.appliedConfig.upstream, baseUrl: publicUrl, model: 'public-model', profileId: 'default' }
+      }
+    });
+    strictAssert.equal(runtimeState.upstreamToken, '', 'a tokenless server must not inherit the previous or environment token');
+
+    const renameSync = fs.renameSync;
+    fs.renameSync = (from, to) => {
+      if (to === file) throw new Error('fixture_config_write_failed');
+      return renameSync(from, to);
+    };
+    try {
+      await strictAssert.rejects(save(nextUrl, 'next-model', 'fixture-replacement-token'), /fixture_config_write_failed/);
+    } finally {
+      fs.renameSync = renameSync;
+    }
+    strictAssert.equal(runtimeState.appliedConfig.upstream.baseUrl, publicUrl, 'failed save must retain the applied server');
+    strictAssert.equal((await list({ baseUrl: nextUrl, draft: true })).models[0]?.id, 'next-model', 'failed save must retain the destination token');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalEnvToken === undefined) delete process.env.UPSTREAM_BEARER_TOKEN;
+    else process.env.UPSTREAM_BEARER_TOKEN = originalEnvToken;
+    fs.rmSync(dataRoot, { recursive: true, force: true });
+  }
+}
+
 async function main() {
   await checkConfigSaveUrlValidation();
+  await checkAdminConnectionDraft();
   const repoRoot = path.join(__dirname, '..', '..');
   const ipcPath = path.join(repoRoot, 'src', 'ipc.ts');
   const ipcModuleDir = path.join(repoRoot, 'src', 'ipc');

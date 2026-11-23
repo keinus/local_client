@@ -25,6 +25,7 @@ function createAdminController({
   const {
     renderAdminUi,
     renderAdminOverview,
+    renderAdminModelCatalog,
     renderTokenMeta,
     showAdminNotice
   } = adminView;
@@ -46,6 +47,7 @@ function createAdminController({
     refreshRuntimeModels,
     refreshAdminModelCatalog
   } = modelService;
+  let connectionPreviewTimer;
 
   async function refreshAdminSkills(options = {}) {
     if (typeof getAppApi().listAgenticSkills !== 'function') return;
@@ -747,8 +749,85 @@ function createAdminController({
     renderAdminOverview();
   }
 
+  function scheduleAdminConnectionPreview({ retry = false, tokenChanged = false } = {}) {
+    const request = configForm.getDraftConnectionRequest();
+    const previous = state.adminConnectionDraft;
+    const select = document.getElementById('adminModelSelect');
+    const tokenInput = document.getElementById('adminDraftUpstreamToken');
+    if (!request) {
+      if (!previous) return false;
+      clearTimeout(connectionPreviewTimer);
+      configForm.clearAdminConnectionDraft();
+      configForm.selectModel('adminModelSelect', previous.appliedModel);
+      renderAdminModelCatalog();
+      configForm.trackConfigField(select);
+      return false;
+    }
+
+    const sameAddress = previous?.address === request.address;
+    if (!sameAddress) tokenInput.value = '';
+    const token = tokenInput.value.trim();
+    if (!retry && sameAddress && previous.pathsKey === request.pathsKey && !tokenChanged) return true;
+    clearTimeout(connectionPreviewTimer);
+    const draft = state.adminConnectionDraft = {
+      address: request.address,
+      pathsKey: request.pathsKey,
+      appliedModel: previous ? previous.appliedModel : select.value,
+      selectedModel: sameAddress ? previous.selectedModel : '',
+      authRequired: sameAddress && previous.authRequired,
+      authFailed: false,
+      loading: true,
+      models: [],
+      error: ''
+    };
+    renderAdminModelCatalog();
+    configForm.trackConfigField(select);
+
+    connectionPreviewTimer = setTimeout(async () => {
+      if (state.adminConnectionDraft !== draft) return;
+      let result;
+      try {
+        result = await getAppApi().listProviderModels({ baseUrl: request.baseUrl, apiPaths: request.apiPaths, draft: true, token });
+      } catch {
+        result = null;
+      }
+      if (state.adminConnectionDraft !== draft) return;
+      draft.loading = false;
+      draft.authFailed = Boolean(result?.authRequired);
+      draft.authRequired ||= draft.authFailed;
+      if (result?.sourceUrl && !result.error && !result.fallbackReason && result.models?.length) {
+        draft.models = result.models;
+        if (!draft.models.some(row => row.id === draft.selectedModel)) {
+          draft.selectedModel = draft.models.length === 1 ? draft.models[0].id : '';
+        }
+      } else if (draft.authFailed) {
+        draft.error = token ? '토큰이 거부됐습니다. 토큰을 확인하세요.' : '이 서버의 API 토큰을 입력하세요.';
+      } else {
+        draft.error = result?.fallbackReason === 'model_catalog_empty'
+          ? '서버에 선택할 수 있는 모델이 없습니다.'
+          : '모델 목록을 불러오지 못했습니다. 서버 주소와 상태를 확인하세요.';
+      }
+      renderAdminModelCatalog();
+      if (draft.selectedModel && !draft.error) configForm.syncModelContextWindow(draft.selectedModel);
+      configForm.trackConfigField(select);
+    }, retry ? 0 : 500);
+    return true;
+  }
+
   async function saveAdminConfig() {
     if (state.adminConfigSaving) return;
+    const connectionError = configForm.adminConnectionSaveError();
+    if (connectionError) {
+      if (state.adminSection !== 'settings' || document.getElementById('adminReviewDialog')?.open) {
+        showAdminNotice(connectionError, 'warning');
+        return false;
+      }
+      const draft = state.adminConnectionDraft;
+      const target = draft?.authFailed ? 'adminDraftUpstreamToken'
+        : draft?.models.length ? 'adminModelSelect' : 'adminBaseUrl';
+      document.getElementById(target)?.focus();
+      return false;
+    }
     state.adminConfigSaving = true;
     showAdminNotice('설정을 저장하고 있습니다…', 'neutral');
     renderAdminUi();
@@ -760,7 +839,10 @@ function createAdminController({
       ) {
         showAdminNotice('WebGPU 임베딩 실행 가능 여부를 테스트한 뒤 설정을 저장합니다.', 'neutral');
       }
-      state.configSnapshot = await getAppApi().saveRuntimeConfig({ config });
+      const upstreamConnection = configForm.getDraftConnectionRequest()
+        ? { token: document.getElementById('adminDraftUpstreamToken').value.trim() }
+        : undefined;
+      state.configSnapshot = await getAppApi().saveRuntimeConfig(upstreamConnection ? { config, upstreamConnection } : { config });
       const savedModel = String(
         state.configSnapshot?.saved?.upstream?.model
         || state.configSnapshot?.applied?.upstream?.model
@@ -789,7 +871,7 @@ function createAdminController({
         );
       }
       const followups = await Promise.allSettled([refreshStatus(), refreshTokenMeta(), refreshRuntimeModels(), refreshAdminModelCatalog(buildModelCatalogRequestFromForm())]);
-      if (followups.some(result => result.status === 'rejected') || state.adminModelOptionsError) showAdminNotice('설정은 저장됐지만 연결 상태를 갱신하지 못했습니다. 모델 동기화 또는 상태 새로고침을 다시 실행하세요.', 'warning');
+      if (followups.some(result => result.status === 'rejected') || state.adminModelOptionsError) showAdminNotice('설정은 저장됐지만 연결 상태를 갱신하지 못했습니다. 모델 목록을 새로고침하거나 연결 상태를 다시 확인하세요.', 'warning');
       return true;
     } catch (err) {
       showAdminNotice(`설정 저장 실패: ${err.message}`, 'danger');
@@ -941,6 +1023,7 @@ function createAdminController({
 
   return {
     checkAdminConnection,
+    scheduleAdminConnectionPreview,
     refreshAdminSkills,
     installAdminSuperpowersSkillPack,
     refreshAdminAgenticTools,

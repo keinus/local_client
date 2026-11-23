@@ -185,7 +185,7 @@ function createAgenticView(dependencies: any = {}) {
     if (shell.className !== nextShell.className) shell.className = nextShell.className;
     if (shell.dataset.agenticLayout !== nextShell.dataset.agenticLayout) shell.dataset.agenticLayout = nextShell.dataset.agenticLayout;
     const sameRun = shell.querySelector('[data-agentic-full-log]')?.dataset.scope === nextShell.querySelector('[data-agentic-full-log]')?.dataset.scope;
-    for (const selector of ['.agentic-diff-dock', '.agentic-portrait-review', '.agentic-task-inbox',
+    for (const selector of ['.agentic-diff-dock', '.agentic-task-inbox',
       '.agentic-workbench-header', '.agentic-work-inspector', '.agentic-drawer-scrim', '.agentic-center-bar']) {
       const previous = shell.querySelector(selector);
       const next = nextShell.querySelector(selector);
@@ -586,19 +586,6 @@ function createAgenticView(dependencies: any = {}) {
     </button>`;
   }
 
-  function renderPortraitReview(run, hasWorkspace, mode, summary) {
-    const visible = Boolean(run) && (mode === 'portrait' || mode === 'portrait-wide');
-    return `<section id="agenticPortraitReview" class="agentic-portrait-review" data-agentic-portrait-review
-      aria-label="작업 검토 요약" tabindex="-1"${visible ? '' : ' hidden'}>
-      ${visible ? `<header class="agentic-review-header"><h2>작업 검토</h2>
-        <button type="button" class="secondary slim-btn" data-agentic-inspector-toggle aria-controls="agenticWorkInspector" aria-expanded="${Boolean(state.agenticWorkInspectorOpen)}">자세히 보기</button>
-      </header><div class="agentic-portrait-board">
-        <section class="agentic-portrait-files" aria-label="변경 파일">${renderAgenticReviewGit(hasWorkspace, { inlinePreview: mode === 'portrait-wide' })}</section>
-        ${renderVerificationShortcut(summary)}
-      </div>` : ''}
-    </section>`;
-  }
-
   function renderAgenticReview(run, hasWorkspace, open, mode, verification) {
     const changed = changedFileCount();
     const tabs = [['changes', changed ? `변경 ${formatNumber(changed)}` : '변경'], ['activity', '작업'], ['verification', verification.tabLabel]]
@@ -616,7 +603,7 @@ function createAgenticView(dependencies: any = {}) {
           <div class="agentic-review-tabs" role="group" aria-label="작업 검토 보기">
             ${tabs.map(([tab, label]) => `<button type="button" class="secondary slim-btn" data-agentic-review-tab="${tab}" aria-pressed="${selected === tab}"${tab === 'verification' ? ` title="${escAttr(verification.label)}"` : ''}>${esc(label)}</button>`).join('')}
           </div>
-          ${selected === 'changes' && open ? renderAgenticReviewGit(hasWorkspace, { inlinePreview: mode === 'wide' || mode === 'portrait-wide' || (mode === 'compact' && agenticHistoryDocked()) }) : ''}
+          ${selected === 'changes' && open ? renderAgenticReviewGit(hasWorkspace, { inlinePreview: mode === 'wide' || (mode === 'compact' && agenticHistoryDocked()) }) : ''}
           <div ${selected === 'activity' ? '' : 'hidden'}>
             <div id="agenticTodoInspectorMount">${runWorkspaceView.renderAgenticActivityTree(run)}</div>
             ${renderAgenticWorkspaceScopeSummary()}
@@ -965,7 +952,7 @@ function createAgenticView(dependencies: any = {}) {
             workspaceName: hasWorkspace ? historyView.workspaceIdentity().name : '', workspaceKind: state.agenticWorkspaceKind,
             branch: state.agenticGitStatus?.branch || '', pendingApprovals: headerApprovals,
             newTaskDisabled: inputBlocked || attachmentBusy,
-            historyExpanded, inspectorExpanded, inlineReview: Boolean(run) && mode === 'portrait-wide'
+            historyExpanded, inspectorExpanded
           })}
         </div>
 
@@ -990,7 +977,6 @@ function createAgenticView(dependencies: any = {}) {
             <section id="agenticVerificationPanel" role="tabpanel" aria-labelledby="agenticCenterTab-verification" data-agentic-center-panel="verification" ${centerView === 'verification' ? '' : 'hidden'}>${runWorkspaceView.renderAgenticVerificationView(run, verification)}</section>
             <section id="agenticLogsPanel" role="tabpanel" aria-labelledby="agenticCenterTab-logs" data-agentic-center-panel="logs" ${centerView === 'logs' ? '' : 'hidden'}>${runWorkspaceView.renderAgenticCommandLog(run)}</section>
           </div>
-          ${renderPortraitReview(run, hasWorkspace, mode, verification.label)}
           ${renderAgenticComposer(composerContext)}
         </main>
         <button type="button" class="agentic-drawer-scrim" data-agentic-drawer-scrim aria-label="패널 닫기"></button>

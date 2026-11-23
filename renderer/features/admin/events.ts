@@ -257,12 +257,7 @@ function bindAdminEvents({
     trackConfigField(input);
   }));
   document.getElementById('refreshAdminModelCatalogBtn').addEventListener('click', () => {
-    const cleanUrl = value => String(value || '').trim().replace(/\/+$/, '');
-    const running = state.configSnapshot?.applied || state.configSnapshot?.saved;
-    if (cleanUrl(document.getElementById('adminBaseUrl').value) !== cleanUrl(running?.upstream?.baseUrl)) {
-      showAdminNotice('서버 주소를 저장한 뒤 모델 목록을 동기화하세요.', 'warning');
-      return;
-    }
+    if (controller.scheduleAdminConnectionPreview({ retry: true })) return;
     refreshAdminModelCatalog(buildModelCatalogRequestFromForm({ strict: true })).catch((err) => {
       state.adminModelOptionsError = err.message;
       renderAdminModelCatalog();
@@ -273,9 +268,17 @@ function bindAdminEvents({
     renderAdminUi();
   });
   document.getElementById('adminModelSelect').addEventListener('change', event => {
+    if (state.adminConnectionDraft) state.adminConnectionDraft.selectedModel = event.target.value;
     syncModelContextWindow(event.target.value);
     renderAdminUi();
   });
+  document.getElementById('adminDraftUpstreamToken').addEventListener('input', () =>
+    controller.scheduleAdminConnectionPreview({ tokenChanged: true }));
+  for (const id of ['adminUpstreamModelCatalogPath', 'adminUpstreamChatCompletionsPath', 'adminUpstreamResponsesPath']) {
+    const input = document.getElementById(id);
+    input?.addEventListener('input', () => controller.scheduleAdminConnectionPreview());
+    input?.addEventListener('change', () => controller.scheduleAdminConnectionPreview());
+  }
   document.getElementById('adminEditModel').addEventListener('change', event => {
     syncModelContextWindow(event.target.value);
     renderAdminUi();
@@ -561,7 +564,7 @@ function bindAdminEvents({
     if (event.target?.id === 'adminMcpManifestJson') {
       state.adminAgenticMcpManifestDraft = String(event.target.value || '');
     }
-    if (event.target?.closest?.('[data-admin-setting-id]')) {
+    if (event.target?.id !== 'adminDraftUpstreamToken' && event.target?.closest?.('[data-admin-setting-id]')) {
       trackConfigField(event.target);
     }
   });
@@ -583,7 +586,7 @@ function bindAdminEvents({
       void writeMcpConfig(setAdminAgenticMcpEnabled, Boolean(event.target.checked));
       return;
     }
-    if (event.target?.closest?.('[data-admin-setting-id]')) {
+    if (event.target?.id !== 'adminDraftUpstreamToken' && event.target?.closest?.('[data-admin-setting-id]')) {
       trackConfigField(event.target);
     }
   });
@@ -615,6 +618,7 @@ function bindAdminEvents({
     'adminLogRotateMaxBytes'
   ].forEach((id) => {
     const renderPreview = () => {
+      if (id === 'adminBaseUrl') controller.scheduleAdminConnectionPreview();
       renderAdminOverview();
       if (id === 'adminLogRotateMaxBytes') renderAdminUi();
     };

@@ -2414,7 +2414,6 @@ function buildFocusedWorkspaceExpression(width) {
           inspector: rect(document.querySelector('[data-agentic-work-inspector]')),
           diffDock: rect(document.querySelector('[data-agentic-diff-dock]')),
           answer: rect(document.querySelector('.agentic-answer-viewer')),
-          inlineReview: rect(document.querySelector('[data-agentic-portrait-review]')),
           runCanvas: rect(runCanvas),
           railLeft: runCanvas.getBoundingClientRect().left + runCanvas.clientLeft + Number.parseFloat(messagesStyle.getPropertyValue('--conversation-inset')),
           railRight: runCanvas.getBoundingClientRect().left + runCanvas.clientLeft + runCanvas.clientWidth - Number.parseFloat(messagesStyle.getPropertyValue('--conversation-inset')),
@@ -2585,14 +2584,9 @@ function assertFocusedWorkspaceSnapshot(snapshot, width) {
   assert(snapshot?.initial?.commandBadgeVisible === true, `slash command badge is not visible at ${width}px`);
   assert(snapshot?.initial?.commandLogVisible === false, `command log should not consume live activity height at ${width}px`);
   const bodyHeight = Number(snapshot?.initial?.conversationBodyHeight || 0);
-  if (width >= 720 && width <= geometry.viewportHeight) {
-    const review = geometry.inlineReview;
-    assert(review?.height > 0 && bodyHeight + review.height >= 400 && bodyHeight >= Math.min(400, review.height)
-      && geometry.answer.bottom <= review.top + 1 && review.bottom <= geometry.composer.top + 1,
-      `portrait conversation and review must share at least 400px above the composer at ${width}px: ${JSON.stringify({ bodyHeight, review, composer: geometry.composer })}`);
-  } else {
-    assert(bodyHeight >= 400, `conversation should retain 400px below the persistent project header at ${width}px: ${bodyHeight}`);
-  }
+  assert(bodyHeight >= 400, `conversation should retain 400px below the persistent project header at ${width}px: ${bodyHeight}`);
+  const composerGap = geometry.composer.top - geometry.answer.bottom;
+  assert(composerGap >= -1 && composerGap <= 20, `conversation should reach the composer at ${width}px: ${composerGap}`);
   assert(snapshot?.initial?.todoPresent === true, `work plan missing from DOM at ${width}px`);
   assert(snapshot?.initial?.todoCollapseTogglePresent === false, `work plan collapse control should be removed at ${width}px`);
   assert(snapshot?.initial?.todoDetailsCount === 0, `work plan items should not render disclosure rows at ${width}px`);

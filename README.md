@@ -75,10 +75,9 @@ npm run start
 
 앱이 열리면 `Admin`에서 모델 서버를 연결합니다.
 
-1. upstream `Base URL`을 입력합니다.
-2. token이 필요한 서버라면 upstream token을 저장합니다.
-3. `모델 동기화`로 모델 목록을 가져옵니다.
-4. 기본 모델을 선택하고 설정을 저장합니다.
+1. `서버 주소`를 입력하면 모델 목록을 자동으로 불러옵니다.
+2. 인증이 필요하면 모델 목록 아래에 표시되는 API 토큰 입력란에 값을 넣습니다.
+3. 기본 모델을 선택하고 `변경 저장`을 한 번 누릅니다. 모델이 하나면 자동으로 선택됩니다.
 
 Base URL에는 API 접두 경로까지 입력합니다. Strata·vLLM·LM Studio는 `http://host:port/v1`, Open WebUI의 OpenAI 연결은 `https://host/openai`, reverse proxy가 있다면 `https://host/proxy/v1`처럼 입력합니다. 기본 설정에서는 모델 목록은 `/models`, Chat·RAG·Wiki·Agentic 생성은 `/responses`를 이 주소 뒤에 붙입니다. 서버 유형은 선택하지 않습니다. 호스트 주소만 입력한 기존 설정에는 `/v1`을 붙이며, 고급 옵션의 사용자 지정 API 경로는 계속 사용할 수 있습니다.
 

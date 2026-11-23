@@ -273,7 +273,6 @@
 #view-agentic .agentic-task-inbox.is-docked:not(.is-open) { display: none; }
 #view-agentic .agentic-task-inbox.is-docked.is-open ~ .agentic-drawer-scrim { display: none; }
 #view-agentic .agentic-task-inbox .agentic-task-inbox-head { display: block; padding: 8px 10px 4px; border: 0; }
-#view-agentic .agentic-task-inbox-head h2 { padding: 4px 6px; font-size: 16px; }
 #view-agentic .agentic-task-inbox-head .agentic-task-inbox-actions { justify-content: space-between; }
 #view-agentic .agentic-task-inbox-head button { display: inline-flex; align-items: center; justify-content: center; min-height: 32px; padding: 4px 8px; border: 0; color: var(--v3-text); background: transparent; font-size: 13px; line-height: 20px; }
 #view-agentic .agentic-task-inbox-head button:hover { background: var(--conversation-selected); }

@@ -27,6 +27,28 @@ function saveOpenWebUiToken(dataRoot, profileId, token) {
   saveSecret(dataRoot, tokenFilename(profileId), String(token || ''));
 }
 
+function saveOpenWebUiTokenWithConfig<T>(dataRoot, profileId, token, persistConfig: () => T): T {
+  const secretPath = path.join(dataRoot, 'secrets', tokenFilename(profileId));
+  let previous: Buffer | null = null;
+  try {
+    previous = fs.readFileSync(secretPath);
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+  }
+  try {
+    saveOpenWebUiToken(dataRoot, profileId, token);
+    return persistConfig();
+  } catch (err) {
+    try {
+      if (previous) fs.writeFileSync(secretPath, previous, { mode: 0o600 });
+      else fs.rmSync(secretPath, { force: true });
+    } catch {
+      throw new Error('upstream_token_rollback_failed', { cause: err });
+    }
+    throw err;
+  }
+}
+
 function loadOpenWebUiToken(dataRoot, profileId) {
   const filename = tokenFilename(profileId);
   let secretPath = path.join(dataRoot, 'secrets', filename);
@@ -161,6 +183,7 @@ function decryptSecret(dataRoot, payload) {
 module.exports = {
   loadOpenWebUiToken,
   saveOpenWebUiToken,
+  saveOpenWebUiTokenWithConfig,
   hasOpenWebUiToken,
   tokenFilename,
   loadSecret,

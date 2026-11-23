@@ -121,23 +121,18 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
     const project = String(context.workspaceName || '').trim();
     const branch = String(context.branch || '').trim();
     const statusLabel = `<span class="pill ${escAttr(presentation.tone)}" data-agentic-run-status-label data-agentic-run-status="${escAttr(presentation.status)}">${esc(presentation.statusLabel)}</span>`;
-    const reviewTarget = context.inlineReview
-      ? 'aria-controls="agenticPortraitReview"'
-      : `aria-controls="agenticWorkInspector" aria-expanded="${context.inspectorExpanded === true}"`;
     return `
       <header class="agentic-run-header" data-agentic-run-header tabindex="-1">
         <div class="agentic-context-bar">
-          <div class="agentic-run-identity" role="group" aria-label="현재 작업공간">
-            <img class="agentic-context-mark" src="assets/app-icon.png" width="28" height="28" alt="">
-            <strong lang="en">Agentic</strong>
-            ${project ? `<span class="agentic-path-divider" aria-hidden="true">/</span><span class="agentic-run-project" title="${escAttr(project)}">${esc(project)}</span>` : ''}
-            ${project && branch ? `<span class="agentic-run-branch" title="${escAttr(branch)}"><span class="sr-only">Git 브랜치 </span>${esc(branch)}</span>` : ''}
-            ${project && context.workspaceKind ? `<span class="agentic-workspace-kind">${context.workspaceKind === 'ssh' ? 'SSH' : '로컬'}</span>` : ''}
-          </div>
+          ${project ? `<div class="agentic-run-identity" role="group" aria-label="현재 작업공간">
+            <strong class="agentic-run-project" title="${escAttr(project)}">${esc(project)}</strong>
+            ${branch ? `<span class="agentic-run-branch" title="${escAttr(branch)}"><span class="sr-only">Git 브랜치 </span>${esc(branch)}</span>` : ''}
+            ${context.workspaceKind ? `<span class="agentic-workspace-kind">${context.workspaceKind === 'ssh' ? 'SSH' : '로컬'}</span>` : ''}
+          </div>` : ''}
           <div class="agentic-run-toolbar">
             <button id="agenticTaskInboxToggle" type="button" class="secondary slim-btn agentic-history-trigger" data-agentic-task-inbox-toggle aria-controls="agenticTaskInbox" aria-expanded="${context.historyExpanded === true}">작업 기록</button>
             <button type="button" class="secondary slim-btn" data-agentic-new-task ${context.newTaskDisabled ? 'disabled' : ''}>새 작업</button>
-            <button id="agenticInspectorToggle" type="button" class="secondary slim-btn agentic-drawer-trigger" data-agentic-inspector-toggle ${reviewTarget} ${run ? '' : 'hidden'}>작업 검토</button>
+            <button id="agenticInspectorToggle" type="button" class="secondary slim-btn agentic-drawer-trigger" data-agentic-inspector-toggle aria-controls="agenticWorkInspector" aria-expanded="${context.inspectorExpanded === true}" ${run ? '' : 'hidden'}>작업 검토</button>
           </div>
         </div>
         <div class="agentic-run-heading">

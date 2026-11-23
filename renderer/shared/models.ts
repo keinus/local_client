@@ -5,6 +5,9 @@ function createModelService({
   onRuntimeModelsChanged,
   onAdminModelsChanged
 }) {
+  let runtimeModelRequest = 0;
+  let adminModelRequest = 0;
+
   function fallbackModelId() {
     return String(state.model || state.configSnapshot?.saved?.upstream?.model || 'local-mvp-model').trim() || 'local-mvp-model';
   }
@@ -135,6 +138,7 @@ function createModelService({
   }
 
   async function refreshRuntimeModels() {
+    const request = ++runtimeModelRequest;
     const previousModelOptions = Array.isArray(state.modelOptions) ? state.modelOptions : [];
     state.modelOptionsLoading = true;
     state.modelOptionsError = '';
@@ -142,6 +146,7 @@ function createModelService({
     onRuntimeModelsChanged();
     try {
       const result = await getAppApi().listProviderModels();
+      if (request !== runtimeModelRequest) return;
       const nextModelOptions = Array.isArray(result?.models) ? result.models : [];
       state.modelOptionsSourceUrl = String(result?.sourceUrl || '').trim();
       state.modelOptionsError = String(result?.error || '').trim();
@@ -151,16 +156,20 @@ function createModelService({
           ? previousModelOptions
           : [fallbackModelRecord()];
     } catch (err) {
+      if (request !== runtimeModelRequest) return;
       if (previousModelOptions.length) state.modelOptions = previousModelOptions;
       else state.modelOptions = [fallbackModelRecord()];
       state.modelOptionsError = err.message;
     } finally {
-      state.modelOptionsLoading = false;
-      onRuntimeModelsChanged();
+      if (request === runtimeModelRequest) {
+        state.modelOptionsLoading = false;
+        onRuntimeModelsChanged();
+      }
     }
   }
 
   async function refreshAdminModelCatalog(payload) {
+    const request = ++adminModelRequest;
     state.adminModelOptionsLoading = true;
     state.adminModelOptionsError = '';
     state.adminModelOptionsSourceUrl = '';
@@ -174,6 +183,7 @@ function createModelService({
     }
     try {
       const result = await getAppApi().listProviderModels(payload);
+      if (request !== adminModelRequest) return;
       state.adminModelOptions = Array.isArray(result?.models) ? result.models : [];
       state.adminModelOptionsSourceUrl = String(result?.sourceUrl || '').trim();
       state.adminModelOptionsError = String(result?.error || '').trim();
@@ -181,11 +191,14 @@ function createModelService({
         state.adminModelOptions = [fallbackModelRecord()];
       }
     } catch (err) {
+      if (request !== adminModelRequest) return;
       state.adminModelOptions = [fallbackModelRecord()];
       state.adminModelOptionsError = err.message;
     } finally {
-      state.adminModelOptionsLoading = false;
-      onAdminModelsChanged();
+      if (request === adminModelRequest) {
+        state.adminModelOptionsLoading = false;
+        onAdminModelsChanged();
+      }
     }
   }
 

@@ -70,7 +70,7 @@ const FINDER_TARGETS = Object.freeze([
   field('admin-retrieval-defaults-heading', 'settings', '검색과 실행 기본값', ['근거', 'RAG', '승인']),
   field('openAdminTokenDialog', 'settings', 'API 토큰 등록·교체', ['API 키', '암호', 'token', '인증', 'Bearer', 'JWT', '프로필', '보관']),
   field('checkAdminConnectionBtn', 'settings', '서버 연결 확인', ['응답 시간', '상태', 'ping']),
-  field('refreshAdminModelCatalogBtn', 'settings', '모델 목록 동기화', ['새로고침', '카탈로그']),
+  field('refreshAdminModelCatalogBtn', 'settings', '모델 목록 새로고침', ['동기화', '카탈로그']),
   field('adminEditModel', 'settings/model', '편집할 모델', ['모델별 응답 설정', '생성 옵션']),
   field('admin-routes-heading', 'settings/model', '서버 요청 경로', ['endpoint', '고급 연결']),
   field('admin-file-write-heading', 'settings/model', '긴 파일 쓰기', ['파일 분할', 'chunk']),

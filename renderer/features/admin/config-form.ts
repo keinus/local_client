@@ -2,6 +2,7 @@ const { BYTES_PER_MB } = require('../../shared/attachments');
 const { setValue, setChecked } = require('../../shared/dom');
 const { deepClone } = require('../../shared/format');
 const { createModelGenerationForm } = require('./model-generation-form');
+const { upstreamAddressKey } = require('../../../src/urlUtils');
 
 const MIN_UPSTREAM_MAX_BYTES = 32768;
 const DEFAULT_UPSTREAM_MAX_BYTES = 100 * 1024;
@@ -112,6 +113,8 @@ function createAdminConfigForm({
   }
 
   function generationModelRecord(id) {
+    const previewModel = state.adminConnectionDraft?.models.find(row => row.id === id);
+    if (previewModel) return previewModel;
     // A catalog miss in findAdminModelRecord can inherit the default model's
     // metadata. Only an exact catalog entry or this model's saved metadata applies.
     const catalog = state.adminModelOptions;
@@ -211,6 +214,7 @@ function createAdminConfigForm({
   function readTrackedFieldValue(field) {
     const element = document.getElementById(field.id);
     if (!element) return '';
+    if (field.id === 'adminModelSelect' && state.adminConnectionDraft && !element.value) return savedUpstream().model || '';
     return element.type === 'checkbox' ? Boolean(element.checked) : String(element.value || '');
   }
 
@@ -273,11 +277,8 @@ function createAdminConfigForm({
     if (element.validity && element.validity.valid === false) {
       message = String(element.validationMessage || '올바른 값을 입력하세요.');
     }
-    if (!message && target.id === 'adminBaseUrl' && element.value.trim()) {
-      try {
-        const url = new URL(element.value.trim());
-        if (!['http:', 'https:'].includes(url.protocol) || !url.hostname) throw new Error();
-      } catch { message = 'http:// 또는 https://로 시작하는 서버 주소를 입력하세요.'; }
+    if (!message && target.id === 'adminBaseUrl' && element.value.trim() && !upstreamAddressKey(element.value)) {
+      message = '사용자 정보, 쿼리, 프래그먼트가 없는 HTTP(S) 주소를 입력하세요.';
     }
     if (!message && order && draftState.isDirty(target.id)) {
       const min = document.getElementById(order.min)?.value;
@@ -347,6 +348,7 @@ function createAdminConfigForm({
     const cfg = currentConfig();
     if (!cfg.upstream) return;
     const editModel = keepEditModel ? contextModelId() : '';
+    clearAdminConnectionDraft();
     contextWindowDrafts.clear();
     generationForm.clear();
     const apiPaths = adminApiPaths(cfg);
@@ -429,6 +431,7 @@ function createAdminConfigForm({
   }
 
   function resetConfigDraft() {
+    clearAdminConnectionDraft();
     state.adminAgenticMcpJsonDraft = '';
     state.adminMcpJsonDirty = false;
     setValue('adminAgenticMcpJson', adminAgenticMcpJson(currentConfig()?.agentic || {}));
@@ -589,8 +592,43 @@ function createAdminConfigForm({
     };
   }
 
+  function getDraftConnectionRequest() {
+    const baseUrl = document.getElementById('adminBaseUrl')?.value.trim();
+    const address = upstreamAddressKey(baseUrl);
+    const applied = state.configSnapshot?.applied || state.configSnapshot?.saved || {};
+    if (!address || address === upstreamAddressKey(applied.upstream?.baseUrl)) return null;
+    const apiPaths = { ...applied.apiPaths };
+    for (const [id, key] of [
+      ['adminUpstreamModelCatalogPath', 'upstreamModelCatalogPath'],
+      ['adminUpstreamChatCompletionsPath', 'upstreamChatCompletionsPath'],
+      ['adminUpstreamResponsesPath', 'upstreamResponsesPath']
+    ]) apiPaths[key] = readAdminApiPath(id, key);
+    return { address, baseUrl, apiPaths, pathsKey: JSON.stringify(apiPaths) };
+  }
+
+  function clearAdminConnectionDraft() {
+    state.adminConnectionDraft = null;
+    setValue('adminDraftUpstreamToken', '');
+  }
+
+  function adminConnectionSaveError() {
+    const request = getDraftConnectionRequest();
+    if (!request) return '';
+    const draft = state.adminConnectionDraft;
+    if (!draft || draft.address !== request.address || draft.pathsKey !== request.pathsKey || draft.loading) {
+      return '모델 목록을 불러오는 중입니다.';
+    }
+    if (draft.error) return draft.error;
+    if (!draft.models.some(row => row.id === draft.selectedModel)) return '새 서버에서 사용할 기본 모델을 선택하세요.';
+    return '';
+  }
+
   return {
     buildModelCatalogRequestFromForm,
+    selectModel,
+    getDraftConnectionRequest,
+    clearAdminConnectionDraft,
+    adminConnectionSaveError,
     resetModelGeneration: () => {
       const id = contextModelId();
       if (!id) return;

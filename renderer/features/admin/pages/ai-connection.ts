@@ -72,8 +72,8 @@ function createAdminAiConnectionPage({
           <div class="admin-settings-list">
             ${settingRow('adminBaseUrl', '서버 주소',
               '<input id="adminBaseUrl" type="url" placeholder="http://127.0.0.1:1234/v1" autocomplete="off" spellcheck="false" aria-describedby="adminBaseUrlHint" />',
-              'API 경로 포함 · LM Studio /v1, Open WebUI /openai')}
-            <div class="admin-setting-row admin-token-row">
+              '주소를 입력하면 모델 목록을 불러옵니다. LM Studio /v1, Open WebUI /openai')}
+            <div class="admin-setting-row admin-token-row" id="adminAppliedTokenRow">
               <span class="admin-setting-label">API 토큰</span>
               <div class="admin-setting-control">
                 <span class="admin-inline-controls">
@@ -86,8 +86,13 @@ function createAdminAiConnectionPage({
             ${settingRow('adminModelSelect', '기본 모델', `
               <div class="admin-inline-controls">
                 <select id="adminModelSelect" aria-describedby="adminModelSelectHint"></select>
-                <button type="button" id="refreshAdminModelCatalogBtn" class="secondary slim-btn">목록 동기화</button>
-              </div>`, '새 채팅과 에이전트에 적용')}
+                <button type="button" id="refreshAdminModelCatalogBtn" class="secondary slim-btn">새로고침</button>
+              </div>
+              <div id="adminDraftTokenRow" class="admin-inline-controls" hidden>
+                <label for="adminDraftUpstreamToken" class="sr-only">이 서버의 API 토큰</label>
+                <input id="adminDraftUpstreamToken" type="password" maxlength="32768" autocomplete="off" spellcheck="false" placeholder="이 서버의 API 토큰" aria-describedby="adminModelSelectHint" />
+              </div>
+              <small id="adminModelSelectHint" class="admin-field-hint" role="status">새 채팅과 에이전트에 적용</small>`, '')}
           </div>
         </section>
         ${aiConnectionTokenHtml()}
@@ -180,8 +185,9 @@ function createAdminAiConnectionPage({
 
     const options = availableAdminModelRecords();
     const config = state.configSnapshot?.saved?.upstream || state.configSnapshot?.applied?.upstream || {};
+    const draft = state.adminConnectionDraft;
     const savedModel = String(config.model || '').trim();
-    const defaultId = select.value || savedModel;
+    const defaultId = draft ? draft.selectedModel : select.value || savedModel;
     const editId = editor.value || defaultId || options[0]?.id || fallbackModelId();
     const fetched = Boolean(state.adminModelOptionsSourceUrl && !state.adminModelOptionsError && !state.adminModelOptionsLoading);
     const catalogIds = new Set(options.map((row) => row.id));
@@ -201,12 +207,28 @@ function createAdminAiConnectionPage({
       element.disabled = state.adminModelOptionsLoading;
     }
 
-    updateSelect(select, defaultId, [defaultId, savedModel]);
+    if (draft) {
+      const placeholder = draft.loading ? '모델 목록 불러오는 중…' : draft.models.length ? '기본 모델 선택' : '선택 가능한 모델 없음';
+      select.innerHTML = `<option value="">${placeholder}</option>` + draft.models.map(row =>
+        `<option value="${esc(row.id)}">${esc(row.label || row.id)}</option>`).join('');
+      select.value = draft.models.some(row => row.id === defaultId) ? defaultId : '';
+      select.disabled = draft.loading || !draft.models.length;
+    } else {
+      updateSelect(select, defaultId, [defaultId, savedModel]);
+    }
     updateSelect(editor, editId, [editId, defaultId, savedModel, ...Object.keys(config.modelOverrides || {})]);
-    if (refreshBtn) refreshBtn.disabled = state.adminModelOptionsLoading;
+    if (refreshBtn) {
+      refreshBtn.hidden = Boolean(draft && (!draft.error || draft.authFailed));
+      refreshBtn.disabled = !draft && state.adminModelOptionsLoading;
+      refreshBtn.textContent = draft ? '다시 시도' : '새로고침';
+    }
+    const tokenRow = document.getElementById('adminAppliedTokenRow');
+    if (tokenRow) tokenRow.hidden = Boolean(draft);
+    const draftTokenRow = document.getElementById('adminDraftTokenRow');
+    if (draftTokenRow) draftTokenRow.hidden = !draft?.authRequired;
 
     function modelRecord(id) {
-      return options.find((row) => row.id === id)
+      return draft?.models.find(row => row.id === id) || options.find((row) => row.id === id)
         || (id === savedModel && (!config.modelMeta?.id || config.modelMeta.id === id) ? config.modelMeta : null)
         || { id };
     }
@@ -214,7 +236,9 @@ function createAdminAiConnectionPage({
     const defaultContext = Number(modelRecord(defaultId).contextWindow || 0);
     let defaultHint = '새 채팅과 에이전트에 적용';
     if (defaultContext > 0) defaultHint += ` · 문맥 ${formatNumber(defaultContext)}토큰`;
-    if (state.adminModelOptionsLoading) defaultHint = '모델 목록을 불러오는 중입니다.';
+    if (draft) {
+      defaultHint = draft.loading ? '모델 목록을 불러오는 중입니다.' : draft.error || `연결됨 · 모델 ${draft.models.length}개`;
+    } else if (state.adminModelOptionsLoading) defaultHint = '모델 목록을 불러오는 중입니다.';
     else if (state.adminModelOptionsError) defaultHint = `모델 목록 조회 실패 · ${state.adminModelOptionsError}`;
     else if (defaultId && fetched && !catalogIds.has(defaultId)) defaultHint += ' · 현재 모델 목록에 없음';
     setInfo('adminModelSelectHint', defaultHint);

@@ -149,7 +149,7 @@ async function main() {
       const agenticClosedCodeBlocks = stableThinking.querySelectorAll('pre').length;
       const thinkDetails = stableThinking.closest('details'); thinkDetails.open = true;
       await waitFor(() => stableThinking.querySelector('pre'));
-      const steadyPanels = ['.agentic-diff-dock', '.agentic-portrait-review', '.agentic-inbox-runs',
+      const steadyPanels = ['.agentic-diff-dock', '.agentic-inbox-runs',
         '#agenticChangesPanel', '#agenticVerificationPanel', '.agentic-workspace-breadcrumb']
         .map(selector => [selector, document.querySelector(selector)]);
       let markdownCalls = 0;

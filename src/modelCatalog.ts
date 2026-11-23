@@ -295,11 +295,12 @@ async function fetchModelCatalog({ baseUrl, token, timeoutMs = 60000, fetchImpl 
       const payload = parseJsonSafe(text);
       if (!resp.ok) {
         const message = payload?.error?.message || text || `HTTP ${resp.status}`;
+        const error = Object.assign(new Error(message), { status: resp.status });
         if (resp.status === 404 || resp.status === 405) {
-          lastError = new Error(message);
+          lastError = error;
           continue;
         }
-        throw new Error(message);
+        throw error;
       }
 
       const models = normalizeModelRows(payload);

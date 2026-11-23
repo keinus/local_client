@@ -25,7 +25,11 @@ async function main() {
   });
   const controller = createAdminController({
     state, getAppApi: () => api,
-    configForm: { readConfigForm: () => form, currentProfileId: () => 'default', buildModelCatalogRequestFromForm: () => ({}), syncConfigForm: () => fullSyncs++, syncMcpConfig: () => mcpSyncs++ },
+    configForm: {
+      readConfigForm: () => form, currentProfileId: () => 'default', buildModelCatalogRequestFromForm: () => ({}),
+      getDraftConnectionRequest: () => null, adminConnectionSaveError: () => '',
+      syncConfigForm: () => fullSyncs++, syncMcpConfig: () => mcpSyncs++
+    },
     adminView: { renderAdminUi: noop, renderAdminOverview: noop, renderTokenMeta: noop, showAdminNotice: (message, tone) => notices.push({ message, tone }) },
     jobsView: { renderOpsSummary: noop, renderAdminVectorStatus: noop, renderAdminVectorProgress: noop, formatCompactJobDuration: () => '1s' },
     agenticAdminView: { renderAdminSkills: noop, renderAdminMcpUi: () => mcpRender(), adminMcpInstalledRows: () => [], adminMcpRowById: () => null, adminSkillByKey: () => ({ name: 'test-skill', origin: 'user' }), defaultSkillTemplate: () => '# Skill' },

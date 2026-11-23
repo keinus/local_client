@@ -6,7 +6,7 @@ const { BrowserWindow, dialog, ipcMain: electronIpcMain, shell } = require('elec
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 const { createJobManager } = require('./jobManager');
-const { saveOpenWebUiToken, hasOpenWebUiToken, loadOpenWebUiToken, tokenFilename } = require('./secretStore');
+const { saveOpenWebUiToken, saveOpenWebUiTokenWithConfig, hasOpenWebUiToken, loadOpenWebUiToken, tokenFilename } = require('./secretStore');
 const { defaultConfig, loadRuntimeConfig, saveRuntimeConfig, normalizeRuntimeConfig } = require('./config');
 const { normalizeError } = require('./errors');
 const { fetchModelCatalog, fallbackModelCatalog } = require('./modelCatalog');
@@ -14,7 +14,8 @@ const { normalizeApiPaths } = require('./apiPaths');
 const { llmTransportErrorMessage } = require('./llmTransportErrors');
 const { resolveOpenAiModelProfile } = require('./openAiModelProfile');
 const { shiftSseFrames, extractSseDataLines } = require('./sse');
-const { applyHotReloadConfig, refreshRuntimeTokenState } = require('./runtimeState');
+const { applyHotReloadConfig, refreshRuntimeTokenState, upstreamAddressProfileId } = require('./runtimeState');
+const { upstreamAddressKey } = require('./urlUtils');
 const { runRagWorkerOnce } = require('./ragWorkerRunner');
 const { prepareRag } = require('./ragPreparationService');
 const { resolveRagDocTopK } = require('./ragOptions');
@@ -2322,24 +2323,24 @@ function registerIpc({
     const p = asObject(payload);
     const candidateConfig = normalizeRuntimeConfig(asObject(p.config));
     const baseUrl = candidateConfig.upstream.baseUrl;
+    const address = upstreamAddressKey(baseUrl);
     // Keep legacy invalid URLs loadable and editable until the user replaces or clears them.
-    if (baseUrl !== getAppliedConfig()?.upstream?.baseUrl && baseUrl !== '') {
-      try {
-        if (typeof baseUrl !== 'string') throw new Error();
-        const url = new URL(baseUrl);
-        if (!['http:', 'https:'].includes(url.protocol) || !url.hostname ||
-            url.username || url.password || url.search || url.hash) {
-          throw new Error();
-        }
-      } catch {
-        throw new Error('invalid_config: upstream.baseUrl must be an HTTP(S) URL without credentials, query, or fragment');
-      }
+    if (baseUrl !== getAppliedConfig()?.upstream?.baseUrl && baseUrl !== '' && !address) {
+      throw new Error('invalid_config: upstream.baseUrl must be an HTTP(S) URL without credentials, query, or fragment');
     }
     if (shouldResetEmbeddingHostForConfigSave(getAppliedConfig(), candidateConfig)) {
       resetEmbeddingHost('embedding_config_saved');
     }
     const deviceProbe = await settleSavedEmbeddingDevice(candidateConfig);
-    const savedConfig = saveRuntimeConfig(dataRoot, deviceProbe.config);
+    let token = '';
+    if (address && address !== upstreamAddressKey(getAppliedConfig().upstream?.baseUrl)) {
+      deviceProbe.config.upstream.profileId = upstreamAddressProfileId(address);
+      token = asString(asObject(p.upstreamConnection), 'token', '', 32768).trim();
+    }
+    const persistConfig = () => saveRuntimeConfig(dataRoot, deviceProbe.config);
+    const savedConfig = token
+      ? saveOpenWebUiTokenWithConfig(dataRoot, deviceProbe.config.upstream.profileId, token, persistConfig)
+      : persistConfig();
     if (deviceProbe.probed && deviceProbe.runtimeDevice === 'cpu') {
       resetEmbeddingHost('embedding_device_fallback_cpu');
     }
@@ -2672,15 +2673,17 @@ function registerIpc({
 
   ipcMain.handle('provider:list-models', async (_event, payload) => {
     const p = asObject(payload);
-    const hasExplicitPayload = Object.keys(p).length > 0;
+    const draft = p.draft === true;
     const profileId = asString(p, 'profileId', getUpstreamProfileId(), 128).trim() || 'default';
-    const baseUrl = asString(p, 'baseUrl', config?.upstream?.baseUrl || '', 8192).trim();
+    const appliedBaseUrl = String(config?.upstream?.baseUrl || '').trim();
+    const baseUrl = asString(p, 'baseUrl', appliedBaseUrl, 8192).trim();
     const explicitToken = asString(p, 'token', '', 32768).trim();
     const explicitApiPaths = asObject(p.apiPaths);
     const apiPaths = Object.keys(explicitApiPaths).length ? explicitApiPaths : config?.apiPaths;
-    const fallbackModels = fallbackModelCatalog(config?.upstream?.model);
+    const fallbackModels = draft ? [] : fallbackModelCatalog(config?.upstream?.model);
+    const address = upstreamAddressKey(baseUrl);
 
-    if (!baseUrl) {
+    if (!baseUrl || (draft && !address)) {
       return {
         models: fallbackModels,
         sourceUrl: '',
@@ -2689,14 +2692,19 @@ function registerIpc({
       };
     }
 
-    const token = hasExplicitPayload
-      ? explicitToken || String(config?.upstream?.token || loadOpenWebUiToken(dataRoot, profileId) || '')
-      : getUpstreamToken();
+    const matchesApplied = (address && address === upstreamAddressKey(appliedBaseUrl)) || (!draft && baseUrl === appliedBaseUrl);
+    let token = explicitToken;
+    if (!token && matchesApplied) {
+      token = profileId === getUpstreamProfileId() ? getUpstreamToken() : loadOpenWebUiToken(dataRoot, profileId);
+    } else if (!token && draft) {
+      token = loadOpenWebUiToken(dataRoot, upstreamAddressProfileId(address));
+    }
     try {
       const result = await fetchModelCatalog({
         baseUrl,
         token,
-        timeoutMs: config.upstream.timeoutMs,
+        timeoutMs: draft ? 8000 : config.upstream.timeoutMs,
+        signal: draft ? AbortSignal.timeout(8000) : undefined,
         apiPaths
       });
 
@@ -2711,7 +2719,8 @@ function registerIpc({
         models: fallbackModels,
         sourceUrl: '',
         fallbackReason: 'model_catalog_fetch_failed',
-        error: String(err?.message || err || 'model_catalog_fetch_failed')
+        authRequired: err?.status === 401 || err?.status === 403,
+        error: draft ? 'model_catalog_fetch_failed' : String(err?.message || err || 'model_catalog_fetch_failed')
       };
     }
   });

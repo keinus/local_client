@@ -9,8 +9,9 @@ const screens = [
   { name: 'wqhd', width: 3440, height: 1440, mode: 'ultrawide', diff: 'dock' },
   { name: 'qhd', width: 2560, height: 1440, mode: 'wide', diff: 'inspector' },
   { name: 'fhd', width: 1920, height: 1080, mode: 'desktop', diff: 'center' },
-  { name: 'qhd-portrait', width: 1440, height: 2560, mode: 'portrait-wide', diff: 'inspector' },
+  { name: 'qhd-portrait', width: 1440, height: 2560, mode: 'portrait-wide', diff: 'center' },
   { name: 'fhd-portrait', width: 1080, height: 1920, mode: 'portrait', diff: 'center' },
+  { name: 'restored-portrait', width: 960, height: 974, mode: 'portrait', diff: 'center' },
   { name: 'mobile', width: 390, height: 844, mode: 'compact', diff: 'center' }
 ];
 
@@ -28,7 +29,6 @@ const stages = [
   { id: 'review', content: '결과 검토', status: 'pending' }
 ];
 const promptSelector = '#agenticTaskPrompt';
-const portrait = '[data-agentic-portrait-review]';
 const review = '#agenticWorkInspector';
 const history = '#agenticTaskInbox';
 const dock = '[data-agentic-diff-dock]';
@@ -173,15 +173,16 @@ async function verifyLayout(c, screen, running = false) {
     pageWidth: document.documentElement.scrollWidth, pageHeight: document.documentElement.scrollHeight,
     history: rect(q('#agenticTaskInbox')), inspector: rect(q('#agenticWorkInspector')), dock: rect(q('[data-agentic-diff-dock]')),
     center: rect(q('.agentic-run-canvas')), stage: rect(q('.agentic-center-stage')), composer: rect(q('[data-agentic-composer]')),
-    send: rect(action), overview: rect(q('[data-agentic-portrait-review]')),
+    send: rect(action),
     action: action?.textContent.trim(),
     actionEnabled: Boolean(action && !action.disabled),
     title: rect(title), titleSize: Number.parseFloat(getComputedStyle(title).fontSize),
     runDate: Boolean(q('[data-agentic-run-header] time:not([data-agentic-elapsed])')),
     phaseCard: Boolean(q('[data-agentic-phase-card]')),
     reviewTabs: rect(q('.agentic-review-tabs')),
-    files: rect(q('[data-agentic-portrait-review] .agentic-portrait-files')),
-    verification: rect(q('[data-agentic-portrait-review] .agentic-verify-summary'))
+    project: q('.agentic-run-project')?.textContent.trim(),
+    identity: q('.agentic-run-identity')?.innerText.trim(),
+    historyActions: q('.agentic-task-inbox-head')?.textContent.trim()
   };`);
   const details = screen.name + ' ' + JSON.stringify(m);
   assert(m.mode === screen.mode && m.width === screen.width && m.height === screen.height, 'Incorrect responsive layout: ' + details);
@@ -191,22 +192,19 @@ async function verifyLayout(c, screen, running = false) {
     'Run title should fit in one compact line without dated metadata: ' + details);
   assert(!m.phaseCard && m.actionEnabled && m.action === (running ? '중지' : '실행'),
     'The composer must switch between Run and Stop, and the review must have no standalone progress card: ' + details);
+  const composerGap = m.composer.top - m.stage.bottom;
+  assert(composerGap >= -1 && composerGap <= 20,
+    'The conversation must reach the composer with only its regular margin: ' + details);
+  assert(m.project && m.identity.startsWith(m.project) && m.historyActions === '새 작업',
+    'The project must lead the header and the history must omit the Agentic label: ' + details);
   if (['desktop', 'wide', 'ultrawide'].includes(screen.mode)) {
-    assert(m.history && m.inspector && !m.overview && m.history.right <= m.center.left + 1
+    assert(m.history && m.inspector && m.history.right <= m.center.left + 1
       && m.center.right <= m.inspector.left + 1, 'History, conversation and inspector must be adjacent: ' + details);
     assert(m.history.width >= 180 && m.history.width <= 232 && m.inspector.width >= 248 && m.inspector.width <= 305
       && m.reviewTabs && m.reviewTabs.top - m.inspector.top < 90, 'Side panels must leave room for the conversation: ' + details);
     assert(screen.diff === 'dock' ? m.dock && m.inspector.right <= m.dock.left + 1 : !m.dock, 'Unexpected diff column: ' + details);
   } else {
     assert(!m.history && !m.inspector && !m.dock, 'Collapsed panes cover the single conversation column: ' + details);
-    if (screen.mode === 'compact') assert(!m.overview, 'Mobile should open review in the bottom sheet: ' + details);
-    else {
-      assert(m.overview && m.files && m.verification && m.stage.bottom <= m.overview.top + 1
-        && m.overview.bottom <= m.composer.top + 1, 'Portrait review must sit between conversation and composer: ' + details);
-      const separateColumns = m.files.right <= m.verification.left + 1;
-      assert(screen.mode === 'portrait-wide' ? separateColumns : m.files.bottom <= m.verification.top + 1,
-        'Wide portrait needs two review columns and FHD portrait needs a stacked summary: ' + details);
-    }
   }
 }
 
@@ -282,8 +280,12 @@ async function verifyLiveProgress(c, base) {
 }
 
 async function checkDrawer(c, trigger, panel, bottomSheet = false) {
+  const stage = await read(c, `return rect(q('.agentic-center-stage'));`);
   await click(c, trigger);
   await until(c, `const drawer = q(args.panel); return rect(drawer) && drawer.contains(document.activeElement);`, { panel });
+  assert(await read(c, `const bounds = rect(q('.agentic-center-stage'));
+    return bounds.top === args.stage.top && bounds.bottom === args.stage.bottom && bounds.width === args.stage.width;`, { stage }),
+  'An overlay must leave the conversation geometry intact: ' + panel);
   if (bottomSheet) {
     const r = await read(c, `return rect(q(args.panel));`, { panel });
     assert(r.width >= 365 && r.top > 0 && r.bottom >= 820 && r.bottom <= 845, 'Mobile review should open at the bottom of 390×844: ' + JSON.stringify(r));
@@ -306,11 +308,11 @@ async function captureScreen(h, screen) {
   assert(png.readUInt32BE(16) === screen.width && png.readUInt32BE(20) === screen.height, 'Incorrect screenshot dimensions: ' + file);
 }
 
-async function checkFile(c, screen, file, surface) {
-  const heading = await read(c, `return q(args.surface + ' .agentic-review-git-head strong')?.innerText;`, { surface });
+async function checkFile(c, screen, file) {
+  const heading = await read(c, `return q(args.review + ' .agentic-review-git-head strong')?.innerText;`, { review });
   assert(/변경\s*파일\s*3/.test(heading), screen.name + ' changed-file heading: ' + heading);
-  await click(c, `${surface} [data-agentic-review-file="${file.path}"]`);
-  const target = screen.diff === 'dock' ? dock : screen.diff === 'center' ? '#agenticChangesPanel' : surface;
+  await click(c, `${review} [data-agentic-review-file="${file.path}"]`);
+  const target = screen.diff === 'dock' ? dock : screen.diff === 'center' ? '#agenticChangesPanel' : review;
   const pre = target + ' pre.agentic-git-diff';
   await until(c, `const code = q(args.pre); return code?.textContent.includes(args.after) && !code.closest('[hidden],[inert]');`,
     { pre, after: file.after });
@@ -356,17 +358,15 @@ async function checkScreen(h, screen, index) {
   const c = h.client;
   await viewport(c, screen.width, screen.height);
   await verifyLayout(c, screen, true);
-  const surface = screen.mode.startsWith('portrait') ? portrait : review;
   if (screen.diff === 'center') await captureScreen(h, screen);
   if (screen.mode === 'compact') {
     await checkDrawer(c, '#agenticTaskInboxToggle', history);
-    await checkDrawer(c, '#agenticInspectorToggle', review, true);
+  }
+  if (screen.mode.startsWith('portrait') || screen.mode === 'compact') {
+    await checkDrawer(c, '#agenticInspectorToggle', review, screen.mode === 'compact');
     await click(c, '#agenticInspectorToggle');
   }
-  if (screen.mode === 'portrait') {
-    assert(await read(c, `return !q('[data-agentic-portrait-review] pre.agentic-git-diff');`), 'FHD portrait summary should leave code to the detailed view');
-  }
-  await checkFile(c, screen, files[(index + 1) % files.length], surface);
+  await checkFile(c, screen, files[(index + 1) % files.length]);
   if (screen.diff !== 'center') await captureScreen(h, screen);
   if (screen.mode === 'wide') await checkGitKeyboard(c);
 }

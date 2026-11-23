@@ -186,7 +186,6 @@ function createAgenticHistoryView(dependencies: any = {}) {
           <button type="button" class="secondary slim-btn" data-agentic-history-close aria-label="작업 히스토리 닫기" title="작업 기록 닫기"><span aria-hidden="true">×</span></button>
         </header>
         <div class="agentic-task-inbox-head">
-          <h2 lang="en">Agentic<span class="agentic-brand-period" aria-hidden="true">.</span></h2>
           <div class="agentic-task-inbox-actions">
             <button type="button" class="primary slim-btn" id="newAgenticConversationBtn"${context.newTaskDisabled ? ' disabled' : ''}>새 작업</button>
           </div>

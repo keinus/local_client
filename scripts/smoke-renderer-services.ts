@@ -195,6 +195,20 @@ async function checkModels() {
   assert(state.adminModelOptions.length === 1 && state.adminModelOptions[0].id === 'saved-model', 'admin thrown error fallback changed');
   assert(calls[0][0] === 'admin' && calls[0][1] === true, 'admin loading notification order changed');
   assert(calls.at(-1)[0] === 'admin' && calls.at(-1)[1] === false, 'admin final notification order changed');
+
+  for (const [refresh, key] of [
+    [service.refreshRuntimeModels, 'modelOptions'],
+    [service.refreshAdminModelCatalog, 'adminModelOptions']
+  ] as const) {
+    let finishOld;
+    response = new Promise(resolve => { finishOld = resolve; });
+    const oldRequest = refresh();
+    response = { models: [{ id: 'new-server' }], sourceUrl: 'http://new-server/models' };
+    await refresh();
+    finishOld({ models: [{ id: 'old-server' }], sourceUrl: 'http://old-server/models' });
+    await oldRequest;
+    assert(state[key][0].id === 'new-server', `a late response for an old connection replaced ${key}`);
+  }
 }
 
 async function checkJobs() {

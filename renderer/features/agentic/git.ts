@@ -34,7 +34,7 @@ function createAgenticGit(dependencies: any = {}) {
     const attributes = pane ? [...active.attributes].filter(attr => attr.name.startsWith('data-agentic-') || attr.name === 'aria-label') : [];
     const offsets = [];
     if (keepDiffScroll && doc) {
-      for (const panel of ['#agenticChangesPanel', '#agenticPortraitReview', '#agenticWorkInspector', '[data-agentic-diff-dock]']) {
+      for (const panel of ['#agenticChangesPanel', '#agenticWorkInspector', '[data-agentic-diff-dock]']) {
         const selector = `${panel} pre.agentic-git-diff`;
         const code = doc.querySelector(selector);
         if (code && (code.scrollTop || code.scrollLeft) && !code.closest('[hidden], [inert]') && code.getClientRects().length) {

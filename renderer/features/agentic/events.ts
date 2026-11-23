@@ -110,14 +110,7 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       else queueMicrotask(() => document.getElementById('agenticTaskInboxToggle')?.focus());
       return;
     }
-    const reviewToggle = target?.closest?.('[data-agentic-inspector-toggle]');
-    if (reviewToggle) {
-      if (reviewToggle.getAttribute('aria-controls') === 'agenticPortraitReview') {
-        const overview = host.querySelector('#agenticPortraitReview');
-        overview?.scrollIntoView({ block: 'nearest' });
-        overview?.focus({ preventScroll: true });
-        return;
-      }
+    if (target?.closest?.('[data-agentic-inspector-toggle]')) {
       if (agenticReviewDocked()) {
         state.agenticInspectorCollapsed = !state.agenticInspectorCollapsed;
         actions.render({ preserveMessages: true });
@@ -166,11 +159,10 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       const file = state.agenticGitStatus?.files?.find(row => row.path === filePath);
       if (!workspaceId || !filePath || !file) return;
       const mode = agenticLayoutMode();
-      const center = mode === 'desktop' || mode === 'portrait' || (mode === 'compact' && !agenticHistoryDocked());
+      const center = mode === 'desktop' || mode.startsWith('portrait') || (mode === 'compact' && !agenticHistoryDocked());
       const inline = !center && mode !== 'ultrawide';
       const nextPath = inline && state.agenticGitDiffPath === filePath ? '' : filePath;
-      const panel = center ? '#agenticChangesPanel'
-        : reviewFile.closest('[data-agentic-portrait-review]') ? '[data-agentic-portrait-review]' : '[data-agentic-work-inspector]';
+      const panel = center ? '#agenticChangesPanel' : '[data-agentic-work-inspector]';
       state.agenticReviewDiffPath = nextPath;
       state.agenticGitDiffPath = nextPath;
       if (nextPath) {

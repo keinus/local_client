@@ -83,17 +83,12 @@
   border-bottom: 1px solid var(--v3-line);
 }
 
-#view-agentic .agentic-task-inbox-head h2,
 #view-agentic .agentic-run-title h2,
 #view-agentic .agentic-section-head h3,
 #view-agentic .agentic-git-view-head h3 {
   margin: 0;
   color: var(--v3-text);
   letter-spacing: -0.02em;
-}
-
-#view-agentic .agentic-task-inbox-head h2 {
-  font-size: 17px;
 }
 
 #view-agentic .agentic-task-inbox-actions {

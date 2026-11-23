@@ -12,6 +12,19 @@ function normalizeBaseUrl(baseUrl) {
   }
 }
 
+function upstreamAddressKey(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  try {
+    const url = new URL(value.trim());
+    if (!['http:', 'https:'].includes(url.protocol) || !url.hostname || /[?#]/.test(url.href)
+      || url.username || url.password) return '';
+    return url.href.replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
 module.exports = {
-  normalizeBaseUrl
+  normalizeBaseUrl,
+  upstreamAddressKey
 };

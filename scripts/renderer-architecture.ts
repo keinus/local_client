@@ -23,6 +23,10 @@ const ALLOWED_EXTERNAL_RENDERER_DEPENDENCIES: Array<{
     targetPath: 'src/qwenModelProfile.ts'
   },
   {
+    sourcePath: 'renderer/features/admin/config-form.ts',
+    targetPath: 'src/urlUtils.ts'
+  },
+  {
     sourcePath: 'renderer/features/admin/pages/mcp.ts',
     targetPath: 'src/agentic/agenticConfig.ts'
   },
