@@ -548,7 +548,7 @@ Worker thread와 Electron utility process는 UI와 main process의 응답성을 
 
 | 영역 | 코드 기준 |
 | --- | --- |
-| 런타임·언어 | Electron 41 계열, TypeScript 5.9 계열. Node용 target ES2022·CommonJS, `strict: false`, `noCheck: false` |
+| 런타임·언어 | Electron 43.8.11, TypeScript 5.9 계열. Node용 target ES2022·CommonJS, `strict: false`, `noCheck: false` |
 | main/preload·backend | `tsconfig.json`의 `main.ts`, `preload.ts`, `src/**/*.ts`, `scripts/**/*.ts`를 `build/`로 컴파일 |
 | renderer | Node용 tsconfig에서 제외. `scripts/build-renderer.ts`가 별도 bundle/payload 생성 |
 | UI | renderer feature 모듈, React 19 기반 Markdown viewer, CodeMirror·Mermaid·sanitizer |

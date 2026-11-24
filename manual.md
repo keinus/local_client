@@ -15,7 +15,7 @@ Agentic은 Codex가 만든 답변·계획·도구 실행을 표시합니다. 실
 - npm
 - Windows에서 native module prebuild를 받지 못하는 환경이라면 Python 3, Visual Studio Build Tools C++ 도구
 
-현재 프로젝트는 Electron 41, TypeScript, `better-sqlite3`, LanceDB, Transformers.js를 사용합니다. native module이 Electron ABI와 맞아야 하므로 설치 후 문제가 생기면 native rebuild를 다시 실행합니다.
+현재 프로젝트는 Electron 43.8.11, TypeScript, `better-sqlite3`, LanceDB, Transformers.js를 사용합니다. native module이 Electron ABI와 맞아야 하므로 설치 후 문제가 생기면 native rebuild를 다시 실행합니다.
 
 ### 1.2 의존성 설치
 
