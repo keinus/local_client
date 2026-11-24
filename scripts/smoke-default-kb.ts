@@ -2,9 +2,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { writeZipArchive } = require('../src/wiki/kbZipCodec');
 const { closeAllAppDbs } = require('../src/sqliteDb');
 const {
-  createWikiDoc, deleteWikiFolder, initWiki, knowledgeStoreInternals, listWikiDocs, listWikiFolders, seedBundledDefaultWiki
+  createWikiDoc, deleteWikiFolder, getWikiDoc, initWiki, knowledgeStoreInternals, listWikiDocs, listWikiFolders, seedBundledDefaultWiki
 } = require('../src/wikiStore');
 
 function main() {
@@ -24,15 +25,29 @@ function main() {
       '# 평가 자료', '', '재현 가능한 지표를 기록합니다.'
     ].join('\n'));
 
+    const archiveDocPath = 'wiki/legacy/original.md';
+    const exactBody = '# 원본 문서\r\n\r\n본문은 그대로 보존합니다.\r\n';
+    const archiveFile = path.join(bundle, 'original-wiki.zip');
+    writeZipArchive(archiveFile, [
+      { name: 'kb-export.json', data: JSON.stringify({
+        schemaVersion: 2, exportedAt: '2026-11-24T00:00:00.000Z',
+        docs: [{ layer: 'wiki', path: archiveDocPath, title: '원본 문서', tags: ['legacy'] }],
+        folders: [{ layer: 'wiki', path: 'wiki/legacy', name: '이전 KB' }],
+        sourceLinks: [], claims: [], evidence: []
+      }) },
+      { name: archiveDocPath, data: exactBody }
+    ]);
+
     initWiki(fresh, config);
-    assert.equal(seedBundledDefaultWiki(fresh, bundle, config), 1);
-    const [doc] = listWikiDocs(fresh, { layer: 'wiki' }, config);
+    assert.equal(seedBundledDefaultWiki(fresh, bundle, config), 2);
+    const doc = getWikiDoc(fresh, 'wiki/default-security-kb/index.md', config);
     assert.equal(doc.path, 'wiki/default-security-kb/index.md');
     assert.equal(doc.title, '평가 자료');
     assert.equal(doc.source_uri, sourceUri);
-    assert.equal(listWikiFolders(fresh, { layer: 'wiki' }, config)[0].name, '기본 보안 KB');
+    assert(listWikiFolders(fresh, { layer: 'wiki' }, config).some((folder) => folder.name === '기본 보안 KB'));
     assert.equal(seedBundledDefaultWiki(fresh, bundle, config), 0);
     deleteWikiFolder(fresh, { layer: 'wiki', path: 'wiki/default-security-kb' }, config);
+    deleteWikiFolder(fresh, { layer: 'wiki', path: 'wiki/legacy' }, config);
     knowledgeStoreInternals.openWikiDb(fresh, config).prepare('DELETE FROM wiki_events').run();
     closeAllAppDbs();
     assert.equal(seedBundledDefaultWiki(fresh, bundle, config), 0);
@@ -49,7 +64,21 @@ function main() {
     assert.throws(() => seedBundledDefaultWiki(retry, bundle, config), /default_kb_empty_document/);
     assert.equal(listWikiDocs(retry, { layer: 'wiki' }, config).length, 0);
     fs.unlinkSync(invalidFile);
-    assert.equal(seedBundledDefaultWiki(retry, bundle, config), 1);
+
+    const goodArchive = fs.readFileSync(archiveFile);
+    fs.unlinkSync(archiveFile);
+    assert.throws(() => seedBundledDefaultWiki(retry, bundle, config), { code: 'ENOENT' });
+    assert.equal(listWikiDocs(retry, { layer: 'wiki' }, config).length, 0);
+    fs.writeFileSync(archiveFile, 'invalid archive');
+    assert.throws(() => seedBundledDefaultWiki(retry, bundle, config), /kb_zip_invalid/);
+    assert.equal(listWikiDocs(retry, { layer: 'wiki' }, config).length, 0);
+
+    fs.writeFileSync(archiveFile, goodArchive);
+    assert.equal(seedBundledDefaultWiki(retry, bundle, config), 2);
+    const seeded = listWikiDocs(retry, { layer: 'wiki' }, config);
+    assert.equal(seeded.length, 2);
+    assert.equal(getWikiDoc(retry, archiveDocPath, config).body_markdown, exactBody);
+    assert.equal(seedBundledDefaultWiki(retry, bundle, config), 0);
     console.log(JSON.stringify({ ok: true, suite: 'default-kb' }));
   } finally {
     closeAllAppDbs();

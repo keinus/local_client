@@ -9,6 +9,11 @@ source: https://attack.mitre.org/resources/versions/
 
 개정 기준일은 2026-11-24입니다. 이전 KB에서 사용하던 식별자와 검증 양식을 기반으로, 담당자가 출처를 열어 보고 운영 근거를 기록할 수 있게 구성했습니다.
 
+## 이전 보안 Wiki
+
+- [[wiki/wiki/securitydocs/00-corpus-guide.md|보안 원본 KB 안내]]
+- [[wiki/default-security-kb/original-corpus-notices.md|보안 원본 KB의 출처와 라이선스 고지]]
+
 ## 탐지와 사건 대응
 
 - [[wiki/default-security-kb/detection-evidence-confidence.md|탐지 근거의 신뢰도와 사건 우선순위]]

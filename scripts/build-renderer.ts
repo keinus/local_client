@@ -152,9 +152,11 @@ async function copyDefaultKbResources(rootDir) {
   const source = path.join(rootDir, 'docs', 'default-kb');
   const target = path.join(rootDir, 'build', 'resources', 'default-kb');
   const entries = await fs.readdir(source, { withFileTypes: true });
-  const files = entries.filter((entry) => entry.isFile() && /^[a-z0-9-]+\.md$/.test(entry.name))
+  const archiveName = 'original-wiki.zip';
+  const files = entries.filter((entry) => entry.isFile() && (entry.name === archiveName || /^[a-z0-9-]+\.md$/.test(entry.name)))
     .map((entry) => entry.name);
   if (!files.includes('index.md')) throw new Error('default_kb_index_missing');
+  if (!files.includes(archiveName)) throw new Error('default_kb_original_archive_missing');
   await fs.rm(target, { recursive: true, force: true });
   await Promise.all(files.map((file) => copyFile(path.join(source, file), path.join(target, file))));
 }

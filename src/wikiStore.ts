@@ -2942,9 +2942,13 @@ function seedBundledDefaultWiki(dataRoot, bundleDir, config: any = {}) {
         bodyMarkdown
       }, { searchProjectionEnabled, revisionOrigin: 'import' });
     }
-    rebuildWikiIndex(db);
+    const originalArchive = path.join(bundleDir, 'original-wiki.zip');
+    const originals = importV2KbZip(dataRoot, originalArchive, { conflictPolicy: 'skip' }, config);
+    if (!originals.stats?.wikiImported || originals.stats.skipped) {
+      throw new Error('default_kb_original_archive_incomplete');
+    }
     markInitialized.run();
-    return files.length;
+    return files.length + originals.stats.wikiImported;
   }).immediate());
 
   if (inserted && searchProjectionEnabled) {
@@ -7286,6 +7290,10 @@ function importKbZip(dataRoot, input: any = {}, config = {}) {
   if (require('./knowledge/kbArchiveV3').isV3Archive(zipPath)) {
     return require('./knowledge/kbArchiveV3').importArchive(dataRoot, input, config);
   }
+  return importV2KbZip(dataRoot, zipPath, input, config);
+}
+
+function importV2KbZip(dataRoot, zipPath, input, config) {
   const conflictPolicy = normalizeKbImportConflictPolicy(input);
   const shouldCancel = typeof input.shouldCancel === 'function' ? input.shouldCancel : null;
   const onStatus = typeof input.onStatus === 'function' ? input.onStatus : null;
