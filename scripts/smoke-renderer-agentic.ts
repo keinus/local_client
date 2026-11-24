@@ -555,7 +555,7 @@ function assertRunWorkspaceViewBehavior(factory) {
     { type: 'tool_result', tool: 'terminal', output: { type: 'commandExecution', command: '<check>', cwd: '.', exitCode: 1, status: 'completed' } },
     { type: 'done', output: { engine: 'codex', status: 'completed' } }
   ] });
-  assert.match(nativeHtml, /Codex 응답 완료/);
+  assert.doesNotMatch(nativeHtml, /agentic-completion-evaluation/, 'completed Codex replies do not need a separate verification notice');
   assert.match(nativeHtml, /명령 실행 결과/);
   assert.match(nativeHtml, /&lt;check&gt;/);
   assert(!nativeHtml.includes('종료 평가 대기'), 'native runs must not wait for the removed completion reviewer');
@@ -669,7 +669,7 @@ function assertCodexCommandVerification(factory, format) {
   const view = createAgenticView({ ...base, runWorkspaceView, transcriptView: {}, git: {}, workspace: {}, modelService: {} });
   const outcome = view.renderOutcome(run);
   assert.match(outcome, /명령 1건 · 실패 1건/, 'the terminal conversation outcome must count the nonzero exit');
-  assert.match(outcome, /Codex 응답 완료/, 'command failure does not change the semantic Codex response status');
+  assert.doesNotMatch(outcome, /<header>/, 'completed Codex replies do not need a separate conversation heading');
   const detail = runWorkspaceView.renderAgenticVerificationView(run);
   assert.match(detail, /명령 1건 · 실패 1건/);
   assert.match(detail, /종료 코드 1/);
@@ -1036,7 +1036,7 @@ function assertTranscriptBehavior(createAgenticTranscript) {
     status: 'completed', events: [{ type: 'codex_user_input', output: { kind: 'secret' } }] };
   state.agenticRuns = [legacyQuestion];
   assert.equal(transcript.agenticCurrentActivity(legacyQuestion).runLabel, '답변 필요', 'saved native question must not look finished');
-  assert.equal(transcript.agenticCurrentActivity({ ...legacyQuestion, finalText: '다음에 계속할까요?' }).runLabel, 'Codex 응답 완료',
+  assert.equal(transcript.agenticCurrentActivity({ ...legacyQuestion, finalText: '다음에 계속할까요?' }).runLabel, '완료',
     'an ordinary assistant question is not a native input handoff');
   state.agenticRuns = [question2, legacyQuestion];
   assert.equal(transcript.agenticCurrentActivity(legacyQuestion).runLabel, '답변 보냄');

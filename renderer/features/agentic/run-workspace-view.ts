@@ -349,9 +349,10 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
   function renderAgenticVerificationView(run, verification = agenticVerificationSummary(run)) {
     const { rows, completion } = verification;
     if (verification.native) {
+      const presentation = completionPresentation(completion);
       return `<div class="agentic-verification-view" data-agentic-verification-view>
-        <section class="agentic-completion-evaluation"><header><h3>${esc(completionPresentation(completion).title)}</h3></header>
-          <p class="agentic-completion-summary">요청 처리 결과와 검증 설명은 Codex 답변에서 확인할 수 있습니다.</p></section>
+        ${presentation.showNotice === false ? '' : `<section class="agentic-completion-evaluation"><header><h3>${esc(presentation.title)}</h3></header>
+          <p class="agentic-completion-summary">요청 처리 결과와 검증 설명은 Codex 답변에서 확인할 수 있습니다.</p></section>`}
         <header><div><p class="eyebrow">EXECUTION</p><h3>명령 실행 결과</h3><p class="agentic-completion-summary">${esc(verification.label)}</p></div></header>
         ${rows.length ? `<div class="agentic-verification-list">${rows.map(row => `
           <article data-agentic-verification-status="${escAttr(row.status)}"><span class="agentic-verification-mark" aria-hidden="true"></span><div><strong><code>${esc(row.command || '명령 미확인')}</code></strong>${row.cwd ? `<p>작업 폴더: ${esc(row.cwd)}</p>` : ''}

@@ -14,8 +14,8 @@
 - 영문 보조명: `Private Archive`
 - 코드 패키지: `personal-archive-desktop`
 - 패키징 이름: `PrivateArchive`
-- 현재 버전: `0.7.30`
-- 문서 기준일: `2026-11-18`
+- 현재 버전: `0.7.35`
+- 문서 기준일: `2026-11-24`
 - 주요 기술: Electron, TypeScript, SQLite, LanceDB, Transformers.js, React, OpenAI-compatible API
 - 관련 문서: [사용자 매뉴얼](./manual.md), [제품 요구사항](./prd.md), [기술 사양](./spec.md), [RAG 설계 문서](./rag.md)
 - 문서 탐색: [현행 문서와 과거 기록 구분](./docs/README.md), [코드에서 생성한 설정·API 기준표](./docs/runtime-reference.md)
@@ -126,7 +126,7 @@ Preset 기본값:
 
 ### Knowledge
 
-배포 앱을 빈 Knowledge에서 처음 실행하면 **기본 보안 KB**가 들어옵니다. 이 컬렉션에는 탐지·대응 가이드, RFC 9411 성능 벤치마크, CICIDS2017 평가 문서가 있습니다. 번들 사본을 로컬에 등록하므로 인터넷이나 모델 설정 없이 열 수 있습니다. 이미 문서나 폴더를 사용 중인 Knowledge는 기존 내용을 유지합니다.
+배포 앱은 문서와 폴더가 없는 Knowledge에 기본 보안 Wiki를 처음 한 번 등록합니다. **기본 보안 KB 안내**에서 이전 보안 Wiki 원문, 탐지·대응 가이드, RFC 9411 성능 벤치마크, CICIDS2017 평가 문서를 찾아볼 수 있습니다. 번들 사본을 로컬에 등록하므로 인터넷이나 모델 설정 없이 열 수 있습니다. 이미 문서나 폴더를 사용 중인 Knowledge는 기존 내용을 유지합니다.
 
 Knowledge에서는 Wiki만 관리합니다.
 
@@ -148,6 +148,7 @@ Agentic은 지정한 로컬 또는 SSH 작업공간에서 Codex 작업을 실행
 - 중앙 `대화`·`요청·계획`·`변경`·`검증`·`실행 기록` 탭과 대화 내 `찾기`
 - 검색·실행 선택·새 작업을 지원하는 workspace별 작업 히스토리
 - `작업 검토`의 파일별 Git diff 미리보기, 작업 진행, 검증 결과
+- 실행 상태의 `완료`로 Codex 턴 종료 확인, `검증` 탭에서 명령 출력과 종료 코드 확인
 - `변경 검토`로 여는 전체 Git 파일·diff·stage/worktree 화면
 - 로컬 폴더 또는 SSH로 연결한 Linux 원격 폴더를 workspace로 선택
 - `~/.ssh/config`, 앱 저장 profile, `user@host[:port]` Quick Connect

@@ -528,6 +528,7 @@ function createAgenticView(dependencies: any = {}) {
     const completion = verification.completion;
     const presentation = completionPresentation(completion);
     const title = normalized === 'completed' ? presentation.title : normalized === 'failed' ? '작업 실패' : '작업 취소';
+    const showHeading = normalized !== 'completed' || presentation.showNotice !== false;
     const outcomeStatus = normalized === 'completed' && presentation.taskStatus !== 'complete' ? presentation.taskStatus : normalized;
     const missing = Math.max(incomplete, (completion?.assessment?.requirements || []).filter(row => row.status === 'missing').length
       + (completion?.assessment?.unmetUserRequests || []).length);
@@ -544,7 +545,7 @@ function createAgenticView(dependencies: any = {}) {
     const recoveryBusy = original && (agenticInputBlocked(activeAgenticRun()) || Number(state.agenticAttachmentPendingCount || 0) > 0);
     return `
       <section class="agentic-outcome" data-agentic-outcome data-agentic-outcome-status="${outcomeStatus}" aria-live="polite">
-        <header><strong>${title}</strong>${failure ? `<span>${esc(failure)}</span>` : ''}</header>
+        ${showHeading ? `<header><strong>${title}</strong>${failure ? `<span>${esc(failure)}</span>` : ''}</header>` : ''}
         <dl class="agentic-outcome-summary">
           <div><dt>현재 workspace 변경</dt><dd>${formatNumber(dirty)}개 파일</dd></div>
           <div><dt>검증</dt><dd>${esc(verification.label)}</dd></div>

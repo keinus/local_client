@@ -1,12 +1,12 @@
 # 개인 기록 (Private Archive) 기술 사양
 
-이 문서는 `personal-archive-desktop` `0.7.30` 코드베이스의 현재 구현 사양서이다. 기능별 입력과 결과, 실행 경로, 저장 구조, 외부 연동 계약, 실패 처리와 검증 기준을 정의한다.
+이 문서는 `personal-archive-desktop` `0.7.35` 코드베이스의 현재 구현 사양서이다. 기능별 입력과 결과, 실행 경로, 저장 구조, 외부 연동 계약, 실패 처리와 검증 기준을 정의한다.
 
 - 제품명: `개인 기록`
 - 영문 보조명: `Private Archive`
 - 코드 패키지: `personal-archive-desktop`
 - 패키징 이름: `PrivateArchive`
-- 문서 기준일: `2026-11-18` (Asia/Seoul)
+- 문서 기준일: `2026-11-24` (Asia/Seoul)
 - 코드 기준: `main.ts`, `preload.ts`, `renderer/`, `src/`, `resources/prompts/`, `scripts/`
 - 관련 문서: [README](./README.md), [제품 요구사항](./prd.md), [RAG 설계 문서](./rag.md), [사용자 매뉴얼](./manual.md)
 - 생성 산출물 제외: `build/`, `dist/`, `output/`, `node_modules/`
@@ -302,6 +302,8 @@ Renderer가 만드는 attachment-bearing Chat 요청은 `metadata.rag.enabled=fa
 
 파일·붙여넣기·URL 입력을 공통 Wiki 편집기에서 확인해 직접 편집하거나 `AI로 정리`를 실행한 뒤 저장한다. 일반 편집은 문서 ID·경로와 revision 충돌 검사를 유지한다. KB v3 ZIP은 문서·관계·참조 중인 첨부·입력 스냅샷을 보존하며 기본 복원 정책은 기존 문서 유지다. 구버전 materialize/change set API는 저장 자료를 읽고 적용하는 호환 경로다.
 
+배포 앱은 시작할 때 raw·Wiki 문서와 컬렉션이 비어 있는 Knowledge에 기본 보안 KB를 등록한다. 안내 문서와 `original-wiki.zip`의 기존 Wiki를 하나의 트랜잭션으로 가져온다. 등록이 끝났거나 기존 데이터가 있는 경우 초기화 여부를 기록한다. 검색 프로젝션이 활성화되어 있으면 새 문서의 색인 작업을 예약한다.
+
 ### 9.1 기본 AI 구성과 검수
 
 1. `src/knowledge/importService.ts`가 고정된 원문 스냅샷과 문서 IR을 준비한다. 이미지 분석을 선택한 경우 해당 결과를 작성에 제공한다.
@@ -437,7 +439,7 @@ SSH 작업의 Codex 프로세스와 MCP 연결은 로컬에서 실행한다. `sr
 
 `src/codexResponsesGateway.ts`는 이전 도구 호출의 인수가 JSON 객체로 해석되지 않으면 해당 호출과 짝이 되는 출력을 모델 요청에서 제외한다. Codex는 원래 세션 기록을 보관한다. 공급자가 `namespace` 도구 스키마를 거부하면 게이트웨이는 개별 도구로 변환해 한 번 다시 요청하고 Codex에 원래 도구 식별자를 돌려준다.
 
-`Codex 응답 완료`는 턴 종료 상태다. 검증 화면은 실제 명령 종료 코드와 도구 결과를 표시하며, 과거 실행의 완료 평가 데이터도 계속 렌더링한다. 로컬 이미지 산출물은 경로·형식 검증 후 미리보기에 전달한다.
+실행 상태의 `완료`는 Codex 턴 종료를 표시한다. 검증 화면은 실제 명령 종료 코드와 도구 결과를 표시하며, 과거 실행의 완료 평가 데이터도 계속 렌더링한다. 로컬 이미지 산출물은 경로·형식 검증 후 미리보기에 전달한다.
 
 Windows 초기 환경, SSH 제약, 패키징·검증 범위는 [Codex 실행 엔진](docs/agentic-codex-runtime.md)을 따른다.
 

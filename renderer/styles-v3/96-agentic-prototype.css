@@ -250,7 +250,6 @@
     border-radius: 0 6px 6px 0;
     color: var(--v3-text);
     background: var(--conversation-selected);
-    font-size: max(15px, calc(.94 * var(--ag-unit)));
     line-height: 1.7;
     overflow-wrap: anywhere;
   }

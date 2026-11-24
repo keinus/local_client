@@ -55,8 +55,8 @@ function completionPresentation(evidence: any) {
       const title = labels[evidence.goal.status] || 'Goal 상태 미확인';
       return { taskStatus, title, label: title, tone: evidence.goal.status === 'complete' ? 'good' : 'warning' };
     }
-    const title = evidence.status === 'completed' ? 'Codex 응답 완료'
-      : evidence.status === 'failed' ? 'Codex 실행 실패' : evidence.status === 'cancelled' ? 'Codex 실행 취소' : 'Codex 실행 중';
+    if (evidence.status === 'completed') return { taskStatus, title: '완료', label: '완료', tone: '', showNotice: false };
+    const title = evidence.status === 'failed' ? 'Codex 실행 실패' : evidence.status === 'cancelled' ? 'Codex 실행 취소' : 'Codex 실행 중';
     return { taskStatus, title, label: title, tone: '' };
   }
   if (taskStatus !== 'complete') {
