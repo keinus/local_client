@@ -12,7 +12,7 @@ const { createSshConnectionController } = require('./src/agentic/ssh/sshConnecti
 const { createHistoryStore } = require('./src/historyStore');
 const { createRuntimeState } = require('./src/runtimeState');
 const { closeAllAppDbs, initializeAppDb } = require('./src/sqliteDb');
-const { initWiki } = require('./src/wikiStore');
+const { initWiki, seedBundledDefaultWiki } = require('./src/wikiStore');
 const { closeWikiSearchDbs } = require('./src/wikiSearchStore');
 const { installEmbeddingHost, closeEmbeddingHost } = require('./src/embeddingHost');
 const {
@@ -707,6 +707,14 @@ if (singleInstanceLockAcquired) app.whenReady().then(async () => {
     installEmbeddingHost();
     installWikiSearchProjectionHost();
     initWiki(dataRoot, config);
+    if (app.isPackaged) {
+      try {
+        const wikiCount = seedBundledDefaultWiki(dataRoot, path.join(__dirname, 'resources', 'default-kb'), config);
+        if (wikiCount) logger.info('Installed default KB with ' + wikiCount + ' Wiki pages');
+      } catch (err) {
+        logger.error('Default KB initialization failed: ' + compactError(err));
+      }
+    }
     const historyStore = createHistoryStore(dataRoot, config);
     const runtimeState = createRuntimeState(dataRoot, config);
     mcpProcessHost = createMcpProcessHost();

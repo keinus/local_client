@@ -72,6 +72,7 @@ const suites = [
     nodeScript('smoke-wiki-packing'),
     nodeScript('smoke-composition-tokenizer'),
   nodeScript('smoke-knowledge-quality-ui'),
+  electronScript('smoke-default-kb'),
   electronScript('smoke-knowledge-rag-search'),
   nodeScript('smoke-knowledge-rag-search-ui'),
   nodeScript('smoke-renderer-agentic'),

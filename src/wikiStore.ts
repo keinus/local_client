@@ -2901,6 +2901,58 @@ function initWiki(dataRoot, config: any = {}) {
   return out;
 }
 
+function seedBundledDefaultWiki(dataRoot, bundleDir, config: any = {}) {
+  const cfg = normalizeConfig(config);
+  const folderPath = 'wiki/default-security-kb';
+  const searchProjectionEnabled = shouldScheduleSearchProjectionForConfig(cfg);
+
+  const inserted = withDb(dataRoot, config, (db) => db.transaction(() => {
+    db.exec('CREATE TABLE IF NOT EXISTS wiki_default_kb_state (id INTEGER PRIMARY KEY CHECK (id = 1))');
+    if (db.prepare('SELECT 1 FROM wiki_default_kb_state WHERE id = 1').get()) return 0;
+    const markInitialized = db.prepare('INSERT INTO wiki_default_kb_state (id) VALUES (1)');
+    if (db.prepare("SELECT 1 FROM wiki_docs WHERE layer IN ('raw', 'wiki') LIMIT 1").get()
+      || db.prepare('SELECT 1 FROM wiki_folders LIMIT 1').get()) {
+      markInitialized.run();
+      return 0;
+    }
+
+    const files = fs.readdirSync(bundleDir, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && /^[a-z0-9-]+\.md$/.test(entry.name))
+      .map((entry) => entry.name)
+      .sort();
+    if (!files.length) throw new Error('default_kb_empty_bundle');
+
+    importKbFolderRows(db, [{ layer: 'wiki', path: folderPath, name: '기본 보안 KB' }]);
+    for (const [index, file] of files.entries()) {
+      const parsed = parseMarkdownFrontmatter(fs.readFileSync(path.join(bundleDir, file), 'utf8'));
+      const metadata: Record<string, unknown> = parsed.metadata;
+      const bodyMarkdown = parsed.bodyMarkdown;
+      if (!bodyMarkdown.trim()) {
+        throw new Error('default_kb_empty_document:' + file);
+      }
+      insertDocRow(db, {
+        layer: 'wiki',
+        type: 'concept',
+        path: folderPath + '/' + file,
+        sortOrder: file === 'index.md' ? 0 : index + 1,
+        title: importedMarkdownTitle(bodyMarkdown, metadata, file),
+        summary: String(metadata.summary || ''),
+        sourceUri: String(metadata.source || ''),
+        tags: importedMarkdownTags(metadata),
+        bodyMarkdown
+      }, { searchProjectionEnabled, revisionOrigin: 'import' });
+    }
+    rebuildWikiIndex(db);
+    markInitialized.run();
+    return files.length;
+  }).immediate());
+
+  if (inserted && searchProjectionEnabled) {
+    scheduleSearchProjectionDrain(dataRoot, { limit: Math.max(100, inserted), delayMs: 500 }, config);
+  }
+  return inserted;
+}
+
 function withDb(dataRoot, config, fn) {
   const db = openWikiDb(dataRoot, config);
   return fn(db);
@@ -8500,6 +8552,7 @@ module.exports = {
   DEFAULT_WIKI_CONFIG,
   wikiDbPath,
   initWiki,
+  seedBundledDefaultWiki,
   createWikiDoc,
   updateWikiDoc,
   moveWikiDoc,
