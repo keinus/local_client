@@ -34,6 +34,58 @@ function tableColumns(db, name) {
   return new Set(db.prepare(`PRAGMA table_info(${name})`).all().map((row) => row.name));
 }
 
+function checkScopedConversationHistory(dataRoot) {
+  const store = createAgenticSessionStore(dataRoot);
+  const threadId = 'same-app-thread';
+  const workspaceA = 'project-a';
+  const workspaceB = 'project-b';
+  const seedSession = (id, workspaceId) => createAgenticSession(dataRoot, { id, threadId, workspaceId });
+  const seedRun = (id, sessionId, workspaceId, day) => recordAgenticRun(dataRoot, { runId: id, threadId, sessionId, workspaceId,
+    finalText: id, completedAt: new Date(Date.UTC(2025, 0, day)).toISOString() });
+  const scopedRuns = (workspaceId, limit = 20) => store.listRuns(threadId, limit, { workspaceId, includeMessages: true });
+
+  const own = seedSession('owned-by-b', workspaceB);
+  appendAgenticMessage(dataRoot, own, { role: 'user', content: 'same project transcript' });
+  seedRun('attributable-legacy', own, '', 1);
+  seedRun('owned-by-b-run', own, workspaceB, 2);
+  const ambiguous = seedSession('unattributed', '');
+  seedRun('unattributed-legacy', ambiguous, '', 3);
+  const foreign = seedSession('owned-by-a', workspaceA);
+  seedRun('newer-foreign-run', foreign, workspaceA, 4);
+  const limited = scopedRuns(workspaceB, 1);
+  assert(limited.length === 1 && limited[0].run_id === 'owned-by-b-run', 'scope SQLite history before applying the latest-run limit');
+  const restored = scopedRuns(workspaceB);
+  assert(restored.length === 2 && restored.every(run => run.messages[0]?.content === 'same project transcript'),
+    'restore same-workspace legacy runs only when the session identifies their owner');
+
+  const alias = seedSession('ambiguous-session', workspaceA);
+  appendAgenticMessage(dataRoot, alias, { role: 'user', content: 'unattributable mixed transcript' });
+  seedRun('explicit-a', alias, workspaceA, 5);
+  seedRun('explicit-b', alias, workspaceB, 6);
+  seedRun('ambiguous-legacy', alias, '', 7);
+  for (const [scope, expected] of [[workspaceA, 'explicit-a'], [workspaceB, 'explicit-b']]) {
+    const rows = scopedRuns(scope).filter(run => run.session_id === alias);
+    assert(rows.length === 1 && rows[0].final_text === expected && rows[0].messages.length === 0,
+      'conflicting session owners must retain only the answer explicitly assigned to each workspace');
+  }
+  assert(!store.getRun('explicit-a', { workspaceId: workspaceB }), 'a scoped run lookup must reject a foreign run id');
+  assert(!store.listMessages(threadId, 200, { workspaceId: workspaceA }).some(row => row.content.includes('mixed transcript')),
+    'scoped message lists must discard mixed session rows');
+
+  for (const [scope, id] of [[workspaceA, 'new-a'], [workspaceB, 'new-b'], [workspaceB, 'next-b']]) {
+    store.appendRun({ runId: id, sessionId: 'reused-provider-session', threadId, workspaceId: scope,
+      messages: [{ role: 'user', content: id + ' prompt' }], finalText: id + ' answer' });
+  }
+  const storedA = store.getRun('new-a', { workspaceId: workspaceA });
+  const storedB = store.getRun('new-b', { workspaceId: workspaceB });
+  assert(storedA.session_id !== storedB.session_id && storedB.session_id === store.getRun('next-b', { workspaceId: workspaceB }).session_id,
+    'new writes sharing a provider session id need separate, stable owner-scoped transcripts');
+  assert(storedA.messages.some(row => row.content === 'new-a prompt') && !storedA.messages.some(row => row.content === 'new-b prompt'),
+    'the original session owner must keep its own prompt after a foreign write');
+  assert(storedB.messages.some(row => row.content === 'new-b prompt') && !storedB.messages.some(row => row.content === 'new-a prompt'),
+    'the other owner must retain its own restorable prompt');
+}
+
 function main() {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-session-db-'));
   const db = openAgenticSessionDb(dataRoot);
@@ -245,6 +297,7 @@ function main() {
   assert(listAgenticSessionMessages(dataRoot, 'run_wrapper', 10).length === 4, 'repair must retain original rows');
   assert(reconciledMessages[0]?.content === 'wrapper user reconciled', 'non-incremental reconciliation should keep the current transcript');
 
+  checkScopedConversationHistory(dataRoot);
   console.log(JSON.stringify({ ok: true, dbPath: agenticStateDbPath(dataRoot) }));
 }
 

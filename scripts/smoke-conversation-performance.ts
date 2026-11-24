@@ -238,6 +238,45 @@ async function main() {
       return { streamed, rollback, activityOpen, toolRollback, cancelled };
     })()`);
     if (!baseline) {
+      result.workspaceMemory = await client.evaluate(`(async () => {
+        const hook = window.__agenticSmokeRender;
+        const { state } = window.__performanceTest;
+        const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const waiting = '프로젝트 메모리 반영 중';
+        const check = (value, message) => { if (!value) throw Error(message); };
+        for (const [status, reason] of [['ready', ''], ['failed', 'private-memory-fixture'], ['failed', 'timeout']]) {
+          const runId = 'memory-' + (reason === 'timeout' ? reason : status);
+          const threadId = runId + '-thread';
+          hook.renderRun({ runId, threadId, status: 'running', prompt: '이전 결정을 확인해 주세요.' });
+          const receive = (sequence, output) => hook.receiveRunEvent({ runId, threadId,
+            workspaceId: state.agenticWorkspaceId, sequence, event: { type: 'workspace_memory', output } });
+          const activity = () => document.querySelector('[data-agentic-current-activity]').textContent;
+          const composer = () => document.querySelector('[data-agentic-composer-status]').textContent;
+          receive(1, { status: 'waiting' });
+          await paint();
+          check(activity() === waiting && composer().includes(waiting), 'The first send must show pending workspace memory');
+          receive(2, { status, reason });
+          await paint();
+          check(activity() !== waiting && !composer().includes(waiting), 'A resolved memory check must clear the pending label');
+          const note = () => document.querySelector('#agenticMessages [role="note"]');
+          check(document.querySelector('[data-agentic-run-status-label]').dataset.agenticRunStatus === 'running',
+            'A memory fallback must allow the run to continue');
+          if (status === 'failed') {
+            check(note()?.innerText.includes('프로젝트 메모리') && note().getClientRects().length,
+              'A memory fallback must explain the issue in the affected conversation');
+            if (reason === 'timeout') check(note().innerText.includes('시간'), 'The note must identify a memory timeout');
+          } else {
+            check(!note(), 'Successful preparation must not leave a memory notice');
+          }
+          hook.completeRun({ runId, status: 'completed', finalText: '정상 응답입니다.' });
+          await paint();
+          check(document.getElementById('agenticMessages').innerText.includes('정상 응답입니다.') &&
+            Boolean(note()) === (status === 'failed'), 'The completed answer must preserve only its own fallback notice');
+          check(!document.getElementById('view-agentic').textContent.includes('private-memory-fixture'),
+            'Raw workspace memory details must stay out of the UI');
+        }
+        return true;
+      })()`);
       result.readingPanels = await client.evaluate(`(async () => {
         const { state, agenticFeature } = window.__performanceTest;
         const hook = window.__agenticSmokeRender;

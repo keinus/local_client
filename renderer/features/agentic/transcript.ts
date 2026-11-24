@@ -715,6 +715,7 @@ function createAgenticTranscript(dependencies: any = {}) {
     let reasoningSegment = null;
     let reasoningIsLast = false;
     let imageBoundary = '';
+    let workspaceMemoryNotice = '';
     const appendArtifact = (artifact, step) => {
       if (!artifact) return;
       const existing = artifactRowsByPath.get(artifact.relativePath);
@@ -733,6 +734,14 @@ function createAgenticTranscript(dependencies: any = {}) {
       const type = String(event.type || event.event || '').trim();
       const attemptId = String(event.attemptId || event.attempt_id || '').trim();
       const step = Number(event.step || 0) || 0;
+      if (type === 'workspace_memory') {
+        if (event.output?.status === 'failed') {
+          workspaceMemoryNotice = event.output.reason === 'timeout'
+            ? '프로젝트 메모리 반영 시간이 초과됐습니다. 대화는 계속됩니다.'
+            : '최신 프로젝트 메모리를 반영하지 못했습니다. 대화는 계속됩니다.';
+        }
+        continue;
+      }
       if (type === 'artifact_created') {
         reasoningIsLast = false;
         const output = event.output || {};
@@ -1034,6 +1043,14 @@ function createAgenticTranscript(dependencies: any = {}) {
       }
     }
     if (reasoningSegment) reasoningSegment.streaming = options.active === true && reasoningIsLast;
+    if (workspaceMemoryNotice) {
+      segments.unshift({
+        id: agenticTranscriptSegmentId(runId, 0, 'workspace_memory', 'notice'),
+        kind: 'workspace_memory',
+        step: 0,
+        text: workspaceMemoryNotice
+      });
+    }
     return segments.filter(row => !(row.kind === 'assistant_text' && row.status === 'completed' && !row.text));
   }
 
@@ -1394,6 +1411,10 @@ function createAgenticTranscript(dependencies: any = {}) {
     const events = agenticRunEventList(run);
     function activityFromEvent(event) {
       const type = String(event.type || event.event || '').trim();
+      if (type === 'workspace_memory') {
+        if (event.output?.status === 'waiting') return { ...base, activityLabel: '프로젝트 메모리 반영 중', source: type };
+        if (['ready', 'failed'].includes(event.output?.status)) return base;
+      }
       if (type === 'codex_goal' && event.output?.goal) {
         const presentation = completionPresentation(completionForRun({ goal: event.output.goal }));
         return { ...base, activityLabel: presentation.label, tone: presentation.tone, source: type };

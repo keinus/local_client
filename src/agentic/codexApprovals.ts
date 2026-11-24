@@ -24,15 +24,15 @@ function registerApproval(options, params, operation, respond, emit) {
     cwd: params.cwd || options.workspaceContext?.workspaceRoot || '',
     status: 'pending', request: params, createdAt: new Date().toISOString(),
     engine: 'codex', resumeRequired: false,
-    respond: (approved) => {
-      respond(approved);
+    respond: (approved, reason?) => {
+      respond(approved, reason);
       emit({ type: 'approval_resolved', output: { approval_id: id, approved } });
     }
   };
   row.timer = setTimeout(() => {
     if (row.status !== 'pending') return;
     row.status = 'expired';
-    try { row.respond(false); } catch { /* Closed transports cannot consume late decisions. */ }
+    try { row.respond(false, 'timeout'); } catch { /* Closed transports cannot consume late decisions. */ }
   }, options.agenticConfig?.approvals?.timeoutMs || 300000);
   approvals.set(id, row);
   emit({ type: 'tool_result', tool: row.toolName, callId: params.itemId, step: options.step,
@@ -44,7 +44,7 @@ async function requestCodexToolApproval(options, params, operation, signal, emit
   if (signal.aborted) return false;
   let cancel;
   try {
-    return await new Promise<boolean>((resolve) => {
+    return await new Promise<boolean>((resolve, reject) => {
       let id;
       cancel = () => {
         const row = approvals.get(id);
@@ -55,7 +55,11 @@ async function requestCodexToolApproval(options, params, operation, signal, emit
         resolve(false);
       };
       signal.addEventListener('abort', cancel, { once: true });
-      id = registerApproval(options, params, operation, resolve, emit);
+      id = registerApproval(options, params, operation, (approved, reason) => {
+        if (reason === 'timeout' && options.rejectOnApprovalTimeout) {
+          reject(Object.assign(new Error('codex_approval_timeout'), { name: 'TimeoutError' }));
+        } else resolve(approved);
+      }, emit);
       if (signal.aborted) cancel();
     });
   } finally {

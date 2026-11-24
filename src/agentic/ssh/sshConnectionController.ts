@@ -13,6 +13,7 @@ const { createRemoteWorkspaceSessionManager } = require('./remoteWorkspaceSessio
 const { createSshTransportConnector } = require('./sshTransportConnector');
 const { createSshWorkspaceBackend } = require('./sshWorkspaceBackend');
 const { ensureSshWorkspace, getSshWorkspace, deleteSshWorkspace } = require('./sshWorkspaceRegistry');
+const { refreshWorkspaceMemoryContext } = require('../workspaceRegistry');
 
 const S_IFMT = 0o170000;
 const S_IFDIR = 0o040000;
@@ -448,6 +449,9 @@ class SshConnectionController extends EventEmitter {
       canonicalRoot: workspace.canonicalRoot,
       rootLabel: workspace.rootLabel,
       policy: workspace.policy,
+      currentPolicy: () => refreshWorkspaceMemoryContext(this.dataRoot, {
+        workspaceId: workspace.id, workspaceRoot: workspace.canonicalRoot, kind: 'ssh'
+      }).policy,
       session
     });
     await backend.ensureReady(signal);

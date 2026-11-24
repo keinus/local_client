@@ -67,6 +67,10 @@ function createCodexRuntimePool(options: any = {}) {
         const callbacks = {
           onNotification: message => deliver(entry, 'onNotification', message),
           onRequest: message => deliver(entry, 'onRequest', message),
+          getWorkspaceMemoryReference: (threadId, turnId) => {
+            const owner = entry.owner;
+            return threadId && owner?.threadId === threadId ? owner.handlers.getWorkspaceMemoryReference?.(turnId) : undefined;
+          },
           getProviderDiagnosticReporter: threadId => {
             const owner = entry.owner;
             if (!owner || (threadId && owner.threadId && owner.threadId !== threadId)) return undefined;

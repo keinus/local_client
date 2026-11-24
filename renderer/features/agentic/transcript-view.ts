@@ -468,6 +468,9 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     }
     // HTML parsing normalizes literal CRLF. Keep the original text for Markdown, copy and reuse comparisons.
     const textHtml = esc(segment.text || '').replace(/\r/g, '&#13;');
+    if (kind === 'workspace_memory') {
+      return `<p class="agentic-transcript-segment empty-note" ${attrs} role="note">${textHtml}</p>`;
+    }
     if (kind === 'reasoning') {
       const streaming = options.liveThinking === true;
       return `

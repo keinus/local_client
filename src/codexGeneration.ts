@@ -172,13 +172,15 @@ async function generateWithCodex(dataRoot, options) {
       options.firstResponseTimeoutCode || 'llm_request_first_response_timeout', options.firstResponseTimeoutMs), options.firstResponseTimeoutMs);
     activity();
     const selectedRuntime = { ...runtime, model: body.model || runtime.model };
+    const workspaceMemoryGeneration = options.workspaceMemoryGeneration === true;
     const processSettings = { runtime: selectedRuntime, noLocalTools: true, allowQuestions: false,
+      workspaceMemoryGeneration,
       workspaceContext: { workspaceRoot: cwd, policy: { writeMode: 'deny', executeMode: 'deny' } }
     };
     const processOptions = codexProcessOptions(processSettings, home);
     lease = await runtimePool.acquire({
       key: codexRuntimeKey({ processOptions, runtime: selectedRuntime, maxTokens: body.max_completion_tokens ?? body.max_tokens,
-        temperature: body.temperature, topP: body.top_p }), handlers, signal: controller.signal,
+        temperature: body.temperature, topP: body.top_p, workspaceMemoryGeneration }), handlers, signal: controller.signal,
       start: async (callbacks, lifetime) => {
         let nativeClient, gateway;
         const stop = () => { void nativeClient?.close().catch(() => {}); };
@@ -189,7 +191,7 @@ async function generateWithCodex(dataRoot, options) {
         };
         try {
           lifetime.throwIfAborted();
-          gateway = await openCodexGenerationGateway(selectedRuntime, body, lifetime);
+          gateway = await openCodexGenerationGateway(selectedRuntime, body, lifetime, workspaceMemoryGeneration);
           lifetime.throwIfAborted();
           nativeClient = createCodexClient(spawnCodexProcess(codexProcessOptions({
             ...processSettings, runtime: gateway?.runtime || selectedRuntime

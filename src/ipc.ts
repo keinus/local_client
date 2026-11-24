@@ -39,6 +39,7 @@ const {
 const { readChatAttachmentDataUrl, sanitizeChatAttachmentMetadata, saveChatAttachment } = require('./attachmentStore');
 const {
   ensureAgenticWorkspace,
+  refreshWorkspaceMemoryContext,
   listAgenticWorkspaces,
   getAgenticWorkspace,
   touchAgenticWorkspace,
@@ -409,7 +410,7 @@ function sanitizeAgenticAttachmentList(value) {
     .filter((row) => row.id || row.path || row.thumbnailDataUrl || (row.kind === 'text' && row.name && (row.textLength || row.preview)));
 }
 
-function buildAgenticConversationMessages(dataRoot, threadId, prompt, options: any = {}) {
+function buildAgenticConversationMessages(dataRoot, workspaceId, threadId, prompt, options: any = {}) {
   const currentPrompt = String(prompt || '').trim();
   const normalizedThreadId = String(threadId || '').trim() || 'agentic';
   const maxRuns = Math.max(1, Math.min(20, Number(options.maxRuns || 12)));
@@ -419,6 +420,7 @@ function buildAgenticConversationMessages(dataRoot, threadId, prompt, options: a
     const workspaceRoot = String(options.workspaceRoot || options.workspace_root || '').trim();
     const workspaceRuns = workspaceRoot
       ? listWorkspaceAgenticRuns(workspaceRoot, {
+        workspaceId,
         threadId: normalizedThreadId,
         limit: maxRuns
       })
@@ -426,6 +428,7 @@ function buildAgenticConversationMessages(dataRoot, threadId, prompt, options: a
     const runs = (workspaceRuns.length
       ? workspaceRuns
       : createAgenticSessionStore(dataRoot).listRuns(normalizedThreadId, maxRuns, {
+        workspaceId,
         includeMessages: true,
         messageLimit: maxMessages
       })).reverse();
@@ -459,11 +462,12 @@ function buildAgenticConversationMessages(dataRoot, threadId, prompt, options: a
   return messages.slice(-maxMessages);
 }
 
-function workspaceAgenticThreadModel(workspaceRoot, threadId) {
+function workspaceAgenticThreadModel(workspaceRoot, threadId, workspaceId) {
   const normalizedWorkspaceRoot = String(workspaceRoot || '').trim();
   const normalizedThreadId = String(threadId || '').trim();
   if (!normalizedWorkspaceRoot || !normalizedThreadId) return '';
   const runs = listWorkspaceAgenticRuns(normalizedWorkspaceRoot, {
+    workspaceId,
     threadId: normalizedThreadId,
     limit: 100
   });
@@ -476,7 +480,8 @@ function resolveAgenticThreadModel(options: any = {}) {
   const previousModel = String(options.previousModel || '').trim();
   const workspaceModel = workspaceAgenticThreadModel(
     options.workspaceRoot,
-    options.threadId
+    options.threadId,
+    options.workspaceId
   );
   if (previousModel && workspaceModel && previousModel !== workspaceModel) {
     throw new Error('agentic_thread_model_mismatch');
@@ -777,7 +782,8 @@ function registerIpc({
   wikiApplyChangeSet = applyWikiChangeSet,
   createMcpClient = null,
   configureMcpHost = null,
-  sshConnectionController = null
+  sshConnectionController = null,
+  workspaceMemory = null
 }) {
   const ipcMain = createTrustedIpcMain(ipcMainDelegate, {
     allowMissingSenderUrl: (process as any).type !== 'browser'
@@ -928,16 +934,17 @@ function registerIpc({
     }
   }
   const desktopAgenticRuns = createDesktopRunCoordinator({
-    runService: createAgenticRunService({ registerKbFile: registerAgenticKbFile }),
+    runService: createAgenticRunService({ registerKbFile: registerAgenticKbFile, workspaceMemory }),
     publishEvent: publishDesktopAgenticEvent,
+    onCompletedPersisted: (saved, options) => workspaceMemory?.completed(options, saved),
     persistRun: (snapshot, context) => {
       const workspaceRoot = String(context?.workspaceRoot || '').trim();
       if (!workspaceRoot) throw new Error('workspace_root_required');
-      saveWorkspaceAgenticRun(workspaceRoot, snapshot);
+      return saveWorkspaceAgenticRun(workspaceRoot, snapshot);
     }
   });
 
-  function startDesktopAgenticExecution(input: any = {}) {
+  async function startDesktopAgenticExecution(input: any = {}) {
     const appliedConfig = getAppliedConfig();
     const runtime = buildAgenticRuntime(input.model);
     const modelProfile = resolveOpenAiModelProfile(
@@ -945,51 +952,59 @@ function registerIpc({
       appliedConfig?.upstream?.modelMeta,
       appliedConfig?.upstream?.modelOverrides
     );
-    return desktopAgenticRuns.start({
-      run: {
-        ...input.run,
-        workspaceRoot: agenticWorkspaceStorageRoot(dataRoot, input.workspace)
-      },
-      executeOptions: {
-        runtime: { ...runtime, modelProfile },
-        modelProfile,
-        dataRoot,
-        wikiConfig: appliedConfig?.wiki || {},
-        historyStore,
-        threadId: input.run.threadId,
-        sessionId: input.run.runId,
-        runId: input.run.runId,
-        rawPrompt: input.run.rawPrompt,
-        messages: input.messages,
-        approvalResume: input.approvalResume || null,
-        workspaceContext: {
-          workspaceId: input.workspace.id,
-          workspaceRoot: input.workspace.root,
-          rootLabel: input.workspace.rootLabel,
-          kind: input.workspace.kind || 'local',
-          platform: input.workspace.kind === 'ssh' ? 'linux' : process.platform,
-          backend: input.workspaceBackend || null,
-          projectContext: input.projectContext || null,
-          displayName: input.workspace.displayName,
-          policy: input.workspace.policy,
-          policyHash: input.workspace.policyHash
-        },
-        agenticCommand: input.agenticCommand || null,
-        longForm: input.longForm === true,
-        maxSteps: input.maxSteps,
-        agenticConfig: appliedConfig?.agentic || {},
-        ragConfig: appliedConfig?.rag || {},
-        ragEnabled: appliedConfig?.rag?.enabledDefault !== false,
-        onLog,
-        createMcpClient
-      }
-    });
-  }
-
-  async function prepareWorkspaceExecution(workspace, signal?: AbortSignal) {
-    if (workspace.kind !== 'ssh') return { workspaceBackend: null, projectContext: null };
-    const workspaceBackend = await sshConnections.createWorkspaceBackend(workspace, signal);
-    return { workspaceBackend, projectContext: null };
+    const workspaceStorageRoot = agenticWorkspaceStorageRoot(dataRoot, input.workspace);
+    const workspaceContext = {
+      workspaceId: input.workspace.id,
+      workspaceRoot: input.workspace.canonicalRoot || input.workspace.root,
+      rootLabel: input.workspace.rootLabel,
+      kind: input.workspace.kind || 'local',
+      platform: input.workspace.kind === 'ssh' ? 'linux' : process.platform,
+      backend: null,
+      projectContext: null,
+      displayName: input.workspace.displayName,
+      policy: input.workspace.policy,
+      policyHash: input.workspace.policyHash
+    };
+    const executeOptions: any = {
+      runtime: { ...runtime, modelProfile },
+      modelProfile,
+      dataRoot,
+      workspaceStorageRoot,
+      wikiConfig: appliedConfig?.wiki || {},
+      historyStore,
+      threadId: input.run.threadId,
+      sessionId: input.run.runId,
+      runId: input.run.runId,
+      rawPrompt: input.run.rawPrompt,
+      messages: input.messages,
+      approvalResume: input.approvalResume || null,
+      workspaceContext,
+      agenticCommand: input.agenticCommand || null,
+      longForm: input.longForm === true,
+      maxSteps: input.maxSteps,
+      agenticConfig: appliedConfig?.agentic || {},
+      ragConfig: appliedConfig?.rag || {},
+      ragEnabled: appliedConfig?.rag?.enabledDefault !== false,
+      onLog,
+      createMcpClient
+    };
+    if (workspaceMemory) {
+      executeOptions.refreshWorkspaceMemoryContext = () => ({
+        ...refreshWorkspaceMemoryContext(dataRoot, workspaceContext),
+        executionMode: getAppliedConfig()?.agentic?.approvals?.executionMode
+      });
+      executeOptions.workspaceMemoryDeadline = Date.now() + runtime.timeoutMs;
+      executeOptions.workspaceMemoryCutoff = 0;
+      try { executeOptions.workspaceMemoryCutoff = workspaceMemory.activate(executeOptions) ?? 0; }
+      catch { /* A failed queue lookup can still use the readable project file. */ }
+    }
+    try {
+      if (workspaceContext.kind === 'ssh') workspaceContext.backend = await sshConnections.createWorkspaceBackend(input.workspace);
+      return desktopAgenticRuns.start({ run: { ...input.run, workspaceRoot: workspaceStorageRoot }, executeOptions });
+    } catch (error) {
+      workspaceMemory?.release?.(executeOptions);
+      throw error;
+    }
   }
 
   let ipcShuttingDown = false;
@@ -1996,10 +2011,11 @@ function registerIpc({
     if (!rawPrompt) throw new Error('prompt_required');
     touchAgenticWorkspace(dataRoot, workspaceId);
     const appliedConfig = getAppliedConfig();
-    const prepared = await prepareWorkspaceExecution(workspace);
     const threadId = asString(p, 'threadId', 'agentic', 256).trim() || 'agentic';
+    const workspaceRoot = agenticWorkspaceStorageRoot(dataRoot, workspace);
     const model = resolveAgenticThreadModel({
-      workspaceRoot: agenticWorkspaceStorageRoot(dataRoot, workspace),
+      workspaceId,
+      workspaceRoot,
       threadId,
       requestedModel: asString(p, 'model', '', 256),
       fallbackModel: appliedConfig?.upstream?.model
@@ -2016,13 +2032,12 @@ function registerIpc({
     const currentContent = stripAgenticSlashCommandFromContent(
       normalizeAgenticUserContent(p.userContent, rawPrompt)
     );
-    const messages = buildAgenticConversationMessages(dataRoot, threadId, prompt, {
-      workspaceRoot: agenticWorkspaceStorageRoot(dataRoot, workspace),
+    const messages = buildAgenticConversationMessages(dataRoot, workspaceId, threadId, prompt, {
+      workspaceRoot,
       currentContent
     });
-    const accepted = startDesktopAgenticExecution({
+    const accepted = await startDesktopAgenticExecution({
       workspace,
-      ...prepared,
       model,
       run: {
         ok: true,
@@ -3711,6 +3726,7 @@ function registerIpc({
       const workers = Array.from(activeWorkerByJobId.values());
       await Promise.allSettled([
         desktopAgenticRuns.shutdown(abortReason),
+        workspaceMemory?.shutdown(),
         shutdownCodexRuns(),
         shutdownCodexGeneration(),
         sshConnections.shutdown(),

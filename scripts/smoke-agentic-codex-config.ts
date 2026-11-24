@@ -44,6 +44,13 @@ function main() {
   const isolated = codexProcessOptions({ ...base, noLocalTools: true }, processOptions.cwd);
   assert(isolated.args.includes('permissions.privatearchive.network.enabled=false'), 'isolated Chat/Wiki must not gain network access');
   assert(!isolated.args.includes('default_permissions=":danger-full-access"'));
+  for (const flag of ['features.memories', 'memories.use_memories', 'memories.generate_memories']) {
+    for (const scoped of [{ agenticRun: true }, { agenticRun: true, noLocalTools: true }, { workspaceMemoryGeneration: true, noLocalTools: true }]) {
+      assert(codexProcessOptions({ ...base, ...scoped }, processOptions.cwd).args.includes(`${flag}=false`),
+        `workspace memory must disable ${flag} in local, SSH and summary processes`);
+    }
+    assert(!isolated.args.some(arg => arg.startsWith(`${flag}=`)), 'ordinary Chat/Wiki retains its native configuration');
+  }
   const bundledRg = require.resolve('@vscode/ripgrep-' + process.platform + '-' + process.arch
     + '/bin/' + (process.platform === 'win32' ? 'rg.exe' : 'rg'));
   const executableDirectory = path.dirname(bundledRg);

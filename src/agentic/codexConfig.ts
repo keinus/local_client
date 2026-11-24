@@ -109,6 +109,9 @@ function codexProcessOptions(options, home) {
     model_provider: 'privatearchive', model: runtime.model, 'model_providers.privatearchive': provider,
     ...codexContextConfig(runtime),
     'analytics.enabled': false, 'feedback.enabled': false,
+    ...(options.agenticRun === true || options.workspaceMemoryGeneration === true ? {
+      'features.memories': false, 'memories.use_memories': false, 'memories.generate_memories': false
+    } : {}),
     'shell_environment_policy.exclude': ['PRIVATEARCHIVE_CODEX_*'],
     ...(process.platform === 'win32' && shellEnabled && context.kind !== 'ssh' ? {
       'shell_environment_policy.set.PYTHONUTF8': '1',

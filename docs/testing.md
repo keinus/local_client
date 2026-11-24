@@ -38,6 +38,7 @@ npm.cmd run smoke:all
 | 영역 | 명령 |
 | --- | --- |
 | Codex 프로토콜·설정·실행 수명 | `npm run smoke:agentic-codex-client`, `npm run smoke:agentic-codex-config`, `npm run smoke:agentic-codex-runtime` |
+| 워크스페이스 메모리 저장·복구와 새 대화의 첫 요청 | `npm run smoke:agentic-workspace-memory` |
 | Agentic 실행·승인 표시와 재시작 복원 | `npm run smoke:agentic-completion-ui`, `npm run smoke:agentic-drafts` |
 | Agentic 프로젝트 선택·작업 기록·오류 복구 | `npm run smoke:agentic-project-picker`, `npm run smoke:agentic-history-view`, `npm run smoke:agentic-failure-recovery` |
 | 연결 재사용·취소·장애 후 폐기 | `npm run smoke:codex-connections` |
@@ -55,6 +56,7 @@ npm.cmd run smoke:all
 
 ## 외부 환경과 실측
 
+- Windows에 Ubuntu WSL이 있으면 Node 빌드 후 `node build/scripts/run-electron-node.js build/scripts/smoke-agentic-workspace-memory-file.js --wsl-acl`로 메모리 파일의 Windows 권한과 Linux POSIX ACL 보존을 함께 검사할 수 있습니다.
 - 통제된 Responses 서버 검사와 실제 OSS 모델의 품질·API 호환성 검증을 구분합니다.
 - 검색 성능은 [검색 벤치마크](search-benchmark.md)의 corpus·설치 MCP·모델·실행 환경을 기록해 측정합니다.
 - 실제 SSH 호스트 인증·연결 복구, Windows 설치/업그레이드, Linux 패키지 실행은 해당 환경에서 확인합니다.
