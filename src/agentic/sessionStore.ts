@@ -40,7 +40,7 @@ function projectAgenticMessagesForOpenAi(messages) {
 function createAgenticSessionStore(dataRoot) {
   function appendRun(run: any = {}) {
     const runId = String(run.runId || run.run_id || `agentic-${Date.now()}`);
-    const sessionId = String(run.sessionId || run.session_id || runId);
+    const requestedSessionId = String(run.sessionId || run.session_id || runId);
     const rawMessages = Array.isArray(run.messages) ? run.messages : [];
     const firstSystem = rawMessages.find((message) => String(message?.role || '').trim() === 'system');
     const messages = projectAgenticMessagesForOpenAi(run.messages);
@@ -61,8 +61,8 @@ function createAgenticSessionStore(dataRoot) {
       firstSystem?.promptSnapshotHash ||
       ''
     );
-    createAgenticSession(dataRoot, {
-      id: sessionId,
+    const sessionId = createAgenticSession(dataRoot, {
+      id: requestedSessionId,
       source: 'agentic',
       workspaceId: run.workspaceId || run.workspace_id || '',
       threadId: run.threadId || run.thread_id || 'default',
@@ -71,7 +71,7 @@ function createAgenticSessionStore(dataRoot) {
       promptSnapshotHash,
       startedAt: run.createdAt || run.created_at || Date.now()
     });
-    if (run.persistedIncrementally !== true) {
+    if (run.persistedIncrementally !== true || sessionId !== requestedSessionId) {
       // Repair the request projection atomically while retaining archived raw
       // history. Rebuilding from a compacted in-memory copy would erase evidence.
       repairAgenticContext(dataRoot, sessionId, messages);
@@ -118,13 +118,17 @@ function createAgenticSessionStore(dataRoot) {
     const limit = Math.max(1, Math.min(1000, Number(options.messageLimit || options.message_limit || 200)));
     return {
       ...run,
-      messages: listAgenticSessionMessages(dataRoot, run.session_id, limit)
+      messages: listAgenticSessionMessages(dataRoot, run.session_id, limit, {
+        workspaceId: options.workspaceId || options.workspace_id,
+        threadId: run.thread_id
+      })
     };
   }
 
   function listRuns(threadId = '', limit = 20, options: any = {}) {
     const includeMessages = options.includeMessages === true || options.include_messages === true;
     const runs = listAgenticRuns(dataRoot, threadId, limit, {
+      workspaceId: options.workspaceId || options.workspace_id,
       includeEvents: options.includeEvents === true || options.include_events === true
     });
     return includeMessages
@@ -134,6 +138,7 @@ function createAgenticSessionStore(dataRoot) {
 
   function getRun(runId, options: any = {}) {
     const run = getAgenticRun(dataRoot, runId, {
+      workspaceId: options.workspaceId || options.workspace_id,
       threadId: options.threadId || options.thread_id || '',
       includeEvents: options.includeEvents !== false && options.include_events !== false
     });
@@ -142,14 +147,15 @@ function createAgenticSessionStore(dataRoot) {
       : attachMessages(run, options);
   }
 
-  function listMessages(threadId = '', limit = 200) {
-    const runs = listRuns(threadId, 100).reverse();
+  function listMessages(threadId = '', limit = 200, options: any = {}) {
+    const workspaceId = options.workspaceId || options.workspace_id;
+    const runs = listRuns(threadId, 100, { workspaceId }).reverse();
     const rows = [];
     const seenSessionIds = new Set();
     for (const run of runs) {
       if (!run.session_id || seenSessionIds.has(run.session_id)) continue;
       seenSessionIds.add(run.session_id);
-      for (const message of listAgenticSessionMessages(dataRoot, run.session_id, 1000)) {
+      for (const message of listAgenticSessionMessages(dataRoot, run.session_id, 1000, { workspaceId, threadId: run.thread_id })) {
         rows.push({
           role: message.role,
           content: message.content,

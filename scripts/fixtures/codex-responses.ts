@@ -10,6 +10,13 @@ function replyCodexCall(res, name, args, callId) {
   replyCodexItem(res, { id: callId, type: 'function_call', name, arguments: JSON.stringify(args), call_id: callId, status: 'completed' });
 }
 
+function replyIfWorkspaceMemorySummary(body, res) {
+  const schema = body.text?.format?.schema?.properties;
+  if (!String(body.instructions || '').includes('workspace_memory_summary') && !(schema?.changed && schema.decisions && schema.nextSteps)) return false;
+  replyCodexText(res, JSON.stringify({ changed: false, decisions: [], nextSteps: [] }));
+  return true;
+}
+
 function replyCodexItem(res, item, incompleteReason = '', inputTokens = 20) {
   const response = { id: 'response', object: 'response', created_at: Math.floor(Date.now() / 1000), model: 'oss-test',
     status: incompleteReason ? 'incomplete' : 'completed', output: [item], usage: { input_tokens: inputTokens, output_tokens: 5, total_tokens: inputTokens + 5 },
@@ -45,4 +52,4 @@ async function startCodexResponseServer(handler = null) {
     close: async () => { server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve())); } };
 }
 
-module.exports = { startCodexResponseServer, replyCodexText, replyCodexCall };
+module.exports = { startCodexResponseServer, replyCodexText, replyCodexCall, replyIfWorkspaceMemorySummary };

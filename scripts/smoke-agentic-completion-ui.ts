@@ -17,7 +17,7 @@ const {
 } = require('./cdp-smoke-utils');
 const { resolveDataRoot, ensureDataLayout } = require('../src/paths');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
-const { startCodexResponseServer, replyCodexText } = require('./fixtures/codex-responses');
+const { startCodexResponseServer, replyCodexText, replyIfWorkspaceMemorySummary } = require('./fixtures/codex-responses');
 
 const rootDir = path.resolve(__dirname, '..', '..');
 
@@ -31,9 +31,20 @@ function killElectron(child) {
 }
 
 async function createFakeUpstreamServer() {
-  const upstream = await startCodexResponseServer(() => {});
-  return { ...upstream, state: { get responseWaiting() { return upstream.requests.length > 0; } },
-    releaseResponse: () => { for (const row of upstream.requests) if (!row.res.writableEnded) replyCodexText(row.res, 'agentic completion smoke ok'); } };
+  const foregroundRequests = [];
+  const upstream = await startCodexResponseServer(row => {
+    if (!replyIfWorkspaceMemorySummary(row.body, row.res)) foregroundRequests.push(row);
+  });
+  return {
+    server: upstream.server,
+    baseUrl: upstream.baseUrl,
+    foregroundRequests,
+    releaseResponse() {
+      for (const row of foregroundRequests) {
+        if (!row.res.writableEnded) replyCodexText(row.res, 'agentic completion smoke ok');
+      }
+    }
+  };
 }
 
 function closeServer(server) {
@@ -149,7 +160,8 @@ async function main() {
   };
   const dataRoot = resolveDataRoot({ env });
   ensureDataLayout(dataRoot);
-  const fakeUpstream: any = await createFakeUpstreamServer();
+  const fakeUpstream = await createFakeUpstreamServer();
+  const { foregroundRequests } = fakeUpstream;
   await configureIsolatedApp(dataRoot, {
     upstreamBaseUrl: fakeUpstream.baseUrl,
     upstreamModel: 'oss-test'
@@ -180,8 +192,8 @@ async function main() {
       await client.send('Runtime.enable');
       await client.evaluate(buildCompletionExpression());
       const deadline = Date.now() + 45000;
-      while (!fakeUpstream.state.responseWaiting && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
-      assert(fakeUpstream.state.responseWaiting, 'native Codex response should be pending');
+      while (!foregroundRequests.length && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
+      assert.equal(foregroundRequests.length, 1, 'one native Codex response should be pending');
       const pending: any = await client.evaluate(`new Promise(resolve => setTimeout(() => resolve({
         output: document.getElementById('agenticMessages')?.textContent || '',
         action: ${readRunAction}
@@ -202,10 +214,10 @@ async function main() {
       assert(result?.viewVisible === true, `Agentic view should remain visible after completion: ${JSON.stringify(result)}`);
       assert.deepEqual(result?.completed, { label: '실행', enabled: false, inComposer: true, headerStop: false, outputVisible: true },
         'the cleared composer should disable Run and leave the response visible after completion');
-      assert(fakeUpstream.requests.some((body) => body?.body?.stream === true), 'Agentic smoke should reach the streaming upstream');
+      assert(foregroundRequests.some(row => row.body.stream === true), 'Agentic smoke should reach the streaming upstream');
 
       for (const draft of ['', '다음 실행을 위한 초안']) {
-        const requestCount = fakeUpstream.requests.length;
+        const requestCount = foregroundRequests.length;
         const submitted = await client.evaluate(`(() => {
           const button = document.querySelector('[data-agentic-continue-run]');
           if (!button || button.disabled) return false;
@@ -218,11 +230,11 @@ async function main() {
         })()`);
         assert(submitted, '이어가기 should send immediately while preserving the draft and locking the button');
         const continuationDeadline = Date.now() + 20000;
-        while (fakeUpstream.requests.length === requestCount && Date.now() < continuationDeadline) {
+        while (foregroundRequests.length === requestCount && Date.now() < continuationDeadline) {
           await new Promise(resolve => setTimeout(resolve, 50));
         }
-        assert.equal(fakeUpstream.requests.length, requestCount + 1);
-        const items = fakeUpstream.requests.at(-1).body.input;
+        assert.equal(foregroundRequests.length, requestCount + 1);
+        const items = foregroundRequests.at(-1).body.input;
         const latestUser = items.filter(item => item.role === 'user').at(-1);
         assert.deepEqual(latestUser.content.map(item => item.text), ['계속']);
         assert(JSON.stringify(items).includes('Agentic completion button smoke'), 'Codex should continue the existing conversation');
@@ -238,7 +250,7 @@ async function main() {
         })()`), true, 'the button should unlock without consuming the draft');
       }
 
-      const requestCount = fakeUpstream.requests.length;
+      const requestCount = foregroundRequests.length;
       const draftAfterStop = '중지 후에도 보존할 초안';
       const queuedAfterStop = '중지하면 대기할 후속 지시';
       await client.evaluate(`(() => {
@@ -252,10 +264,10 @@ async function main() {
         return true;
       })()`);
       const stopDeadline = Date.now() + 20000;
-      while (fakeUpstream.requests.length === requestCount && Date.now() < stopDeadline) {
+      while (foregroundRequests.length === requestCount && Date.now() < stopDeadline) {
         await new Promise(resolve => setTimeout(resolve, 50));
       }
-      assert.equal(fakeUpstream.requests.length, requestCount + 1, 'Enter during the run must queue the follow-up without interrupting it');
+      assert.equal(foregroundRequests.length, requestCount + 1, 'Enter during the run must queue the follow-up without interrupting it');
       await waitForEvaluation(client, `document.querySelector('[data-agentic-follow-up-queue] li')?.textContent.includes(${JSON.stringify(queuedAfterStop)})
         && document.getElementById('agenticTaskPrompt')?.value === ''`);
       await client.evaluate(`(() => {
@@ -286,11 +298,11 @@ async function main() {
         return null;
       })()`);
       assert(cancelled && cancelled.draft === draftAfterStop, 'Stop must cancel the actual run, restore Run and preserve the draft');
-      while (!fakeUpstream.requests[requestCount].closed && Date.now() < stopDeadline) {
+      while (!foregroundRequests[requestCount].closed && Date.now() < stopDeadline) {
         await new Promise(resolve => setTimeout(resolve, 50));
       }
-      assert(fakeUpstream.requests[requestCount].closed, 'Stop must close the active model request');
-      assert.equal(fakeUpstream.requests.length, requestCount + 1, 'stopping must not start another run');
+      assert(foregroundRequests[requestCount].closed, 'Stop must close the active model request');
+      assert.equal(foregroundRequests.length, requestCount + 1, 'stopping must not start another run');
 
       if (screenshotPath) {
         const screenshot = await client.send('Page.captureScreenshot', { format: 'png' });
@@ -328,7 +340,8 @@ async function main() {
       } finally {
         restartedClient.close();
       }
-      console.log(JSON.stringify({ ok: true, pending, result, cancelled, draftRestoredAfterRestart: true, upstreamRequests: fakeUpstream.requests.length, screenshotPath }));
+      assert.equal(foregroundRequests.length, 4, 'one initial run, two continuations and one cancelled run should reach the provider');
+      console.log(JSON.stringify({ ok: true, pending, result, cancelled, draftRestoredAfterRestart: true, upstreamRequests: foregroundRequests.length, screenshotPath }));
     } finally {
       client.close();
     }

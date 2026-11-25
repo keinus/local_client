@@ -39,6 +39,7 @@ const {
 const { readChatAttachmentDataUrl, sanitizeChatAttachmentMetadata, saveChatAttachment } = require('./attachmentStore');
 const {
   ensureAgenticWorkspace,
+  refreshWorkspaceMemoryContext,
   listAgenticWorkspaces,
   getAgenticWorkspace,
   touchAgenticWorkspace,
@@ -62,6 +63,7 @@ const {
 } = require('./agentic/imageArtifacts');
 const { createWorkspaceAgenticDraftStore, draftAttachments } = require('./agentic/draftStore');
 const { createAgenticRunService } = require('./agentic/agenticRunService');
+const { createAgenticSessionStore } = require('./agentic/sessionStore');
 const { registerKbFile } = require('./agentic/codexKbRegistration');
 const { LIMITS: KNOWLEDGE_LIMITS } = require('./knowledge/contracts');
 const { listCodexApprovals, getCodexApproval, decideCodexApproval } = require('./agentic/codexApprovals');
@@ -691,7 +693,8 @@ function registerIpc({
   wikiApplyChangeSet = applyWikiChangeSet,
   createMcpClient = null,
   configureMcpHost = null,
-  sshConnectionController = null
+  sshConnectionController = null,
+  workspaceMemory = null
 }) {
   const ipcMain = createTrustedIpcMain(ipcMainDelegate, {
     allowMissingSenderUrl: (process as any).type !== 'browser'
@@ -855,10 +858,11 @@ function registerIpc({
     }
   }
   const desktopAgenticRuns = createDesktopRunCoordinator({
-    runService: createAgenticRunService({ registerKbFile: registerAgenticKbFile }),
+    runService: createAgenticRunService({ registerKbFile: registerAgenticKbFile, workspaceMemory }),
     publishEvent: envelope => publishDesktopAgenticEvent('agentic:run-event', envelope),
     requireInitialPersist: true,
     persistRun: (snapshot, context) => context.history.save(snapshot),
+    onCompletedPersisted: (saved, options) => workspaceMemory?.completed(options, saved),
     onSettled: run => desktopAgenticFollowUps.settled(run),
     onPersistenceError: (error, run) => onLog?.(`agentic_history_write_failed run_id=${run.runId} code=${error?.code || error?.message || 'unknown'}`)
   });
@@ -877,69 +881,111 @@ function registerIpc({
     });
   }
 
-  function startDesktopAgenticExecution(input: any = {}) {
+  async function startDesktopAgenticExecution(input: any = {}) {
+    const { workspace, run } = input;
     const appliedConfig = getAppliedConfig();
-    const runtime = buildAgenticRuntime(input.model);
-    const modelProfile = resolveOpenAiModelProfile(
-      input.model,
-      appliedConfig?.upstream?.modelMeta,
-      appliedConfig?.upstream?.modelOverrides
-    );
-    return desktopAgenticRuns.start({
-      queued: input.queued,
-      history: {
-        async save(snapshot) {
-          if (snapshot.status === 'running' && input.submittedAttachments?.length) {
-            await input.history.saveAttachments(snapshot.runId, input.submittedAttachments);
+    const requestedModel = input.requestedModel;
+    const fallbackModel = appliedConfig?.upstream?.model;
+    const runtime = buildAgenticRuntime(requestedModel || fallbackModel);
+    const workspaceContext = {
+      workspaceId: workspace.id,
+      workspaceRoot: workspace.canonicalRoot || workspace.root,
+      rootLabel: workspace.rootLabel,
+      kind: workspace.kind || 'local',
+      platform: workspace.kind === 'ssh' ? 'linux' : process.platform,
+      backend: null,
+      projectContext: null,
+      displayName: workspace.displayName,
+      policy: workspace.policy,
+      policyHash: workspace.policyHash
+    };
+    const executeOptions: any = {
+      runtime,
+      dataRoot,
+      workspaceStorageRoot: legacySshWorkspaceHistoryRoot(dataRoot, workspace) || workspaceContext.workspaceRoot,
+      workspaceContext,
+      wikiConfig: appliedConfig?.wiki || {},
+      historyStore,
+      threadId: run.threadId,
+      sessionId: run.runId,
+      runId: run.runId,
+      rawPrompt: run.rawPrompt,
+      approvalResume: input.approvalResume || null,
+      agenticCommand: input.agenticCommand || null,
+      longForm: input.longForm === true,
+      maxSteps: input.maxSteps,
+      agenticConfig: appliedConfig?.agentic || {},
+      ragConfig: appliedConfig?.rag || {},
+      ragEnabled: appliedConfig?.rag?.enabledDefault !== false,
+      onLog,
+      createMcpClient
+    };
+    if (workspaceMemory) {
+      executeOptions.refreshWorkspaceMemoryContext = () => ({
+        ...refreshWorkspaceMemoryContext(dataRoot, workspaceContext),
+        executionMode: getAppliedConfig()?.agentic?.approvals?.executionMode
+      });
+      executeOptions.workspaceMemoryDeadline = Date.now() + runtime.timeoutMs;
+      executeOptions.workspaceMemoryCutoff = 0;
+      // Freeze the completed-run cutoff before waiting for an SSH connection.
+      try { executeOptions.workspaceMemoryCutoff = workspaceMemory.activate(executeOptions) ?? 0; }
+      catch { /* A failed queue lookup can still use the readable project file. */ }
+    }
+    try {
+      if (workspace.kind === 'ssh') workspaceContext.backend = await sshConnections.createWorkspaceBackend(workspace);
+      const history = await openHistory(workspace, workspaceContext.backend);
+      const scope = { workspaceId: workspace.id, threadId: run.threadId };
+      const historyScope = history.files.remote ? { threadId: run.threadId } : scope;
+      const { runs: recentRuns, hasMore } = await history.list({ ...historyScope, limit: 12 });
+      const firstStoredModel = runs => runs.find(row => String(row.model || '').trim())?.model;
+      const workspaceModel = firstStoredModel(recentRuns) ||
+        (hasMore ? firstStoredModel((await history.list({ ...historyScope, historyIndex: true })).runs) : '');
+      const model = resolveAgenticThreadModel({ workspaceModel, requestedModel, fallbackModel });
+      const modelProfile = resolveOpenAiModelProfile(model, runtime.modelMeta, runtime.modelOverrides);
+      let priorRuns = recentRuns;
+      if (!priorRuns.length) {
+        try {
+          const legacyStore = createAgenticSessionStore(dataRoot);
+          if (fs.existsSync(legacyStore.getStorePath())) {
+            priorRuns = legacyStore.listRuns(run.threadId, 12, {
+              workspaceId: workspace.id,
+              includeMessages: true,
+              messageLimit: 24
+            });
           }
-          await input.history.save(snapshot);
+        } catch {
+          // Conversations can continue if the legacy history cache is unavailable.
         }
-      },
-      run: {
-        ...input.run,
-        workspaceRoot: input.history.files.root
-      },
-      executeOptions: {
-        runtime: { ...runtime, modelProfile },
-        modelProfile,
-        dataRoot,
-        workspaceFiles: input.history.files,
-        wikiConfig: appliedConfig?.wiki || {},
-        historyStore,
-        threadId: input.run.threadId,
-        sessionId: input.run.runId,
-        runId: input.run.runId,
-        rawPrompt: input.run.rawPrompt,
-        messages: input.messages,
-        approvalResume: input.approvalResume || null,
-        workspaceContext: {
-          workspaceId: input.workspace.id,
-          workspaceRoot: input.workspace.root,
-          rootLabel: input.workspace.rootLabel,
-          kind: input.workspace.kind || 'local',
-          platform: input.workspace.kind === 'ssh' ? 'linux' : process.platform,
-          backend: input.workspaceBackend || null,
-          projectContext: input.projectContext || null,
-          displayName: input.workspace.displayName,
-          policy: input.workspace.policy,
-          policyHash: input.workspace.policyHash
-        },
-        agenticCommand: input.agenticCommand || null,
-        longForm: input.longForm === true,
-        maxSteps: input.maxSteps,
-        agenticConfig: appliedConfig?.agentic || {},
-        ragConfig: appliedConfig?.rag || {},
-        ragEnabled: appliedConfig?.rag?.enabledDefault !== false,
-        onLog,
-        createMcpClient
       }
-    });
-  }
-
-  async function prepareWorkspaceExecution(workspace, signal?: AbortSignal) {
-    if (workspace.kind !== 'ssh') return { workspaceBackend: null, projectContext: null };
-    const workspaceBackend = await sshConnections.createWorkspaceBackend(workspace, signal);
-    return { workspaceBackend, projectContext: null };
+      Object.assign(executeOptions, {
+        runtime: { ...runtime, model, modelProfile },
+        modelProfile,
+        workspaceFiles: history.files,
+        workspaceHistory: history,
+        messages: buildWorkspaceConversationMessages(priorRuns, input.currentContent)
+      });
+      if (ipcShuttingDown) throw new Error('app_shutting_down');
+      if (!input.queued && desktopAgenticFollowUps.isStarting(scope)) throw new Error('agentic_follow_up_busy');
+      const accepted = desktopAgenticRuns.start({
+        queued: input.queued,
+        history: {
+          async save(snapshot) {
+            if (snapshot.status === 'running' && input.submittedAttachments?.length) {
+              await history.saveAttachments(snapshot.runId, input.submittedAttachments);
+            }
+            return await history.save(snapshot);
+          }
+        },
+        run: { ...run, model, workspaceRoot: history.files.root, startedAt: new Date().toISOString() },
+        executeOptions
+      });
+      if (!await desktopAgenticRuns.waitForStart(run.runId)) throw new Error('agentic_workspace_history_write_failed');
+      return accepted;
+    } catch (error) {
+      try { workspaceMemory?.release?.(executeOptions); }
+      catch { /* Release must preserve the startup error. */ }
+      throw error;
+    }
   }
 
   let ipcShuttingDown = false;
@@ -1832,7 +1878,12 @@ function registerIpc({
     const history = await openHistoryById(workspaceId);
     const scopedThreadId = p.threadScoped === true || p.thread_scoped === true ? threadId : '';
     const historyIndex = p.historyIndex === true;
-    const page = await history.list({ threadId: scopedThreadId, historyIndex, limit });
+    const page = await history.list({
+      ...(history.files.remote ? {} : { workspaceId }),
+      threadId: scopedThreadId,
+      historyIndex,
+      limit
+    });
     const activeSnapshots = desktopAgenticRuns.listSnapshots({
       workspaceId,
       ...(scopedThreadId ? { threadId: scopedThreadId } : {})
@@ -1859,7 +1910,7 @@ function registerIpc({
     const workspaceId = asString(p, 'workspaceId', '', 160).trim();
     const history = await openHistoryById(workspaceId);
     const snapshot = desktopAgenticRuns.getSnapshot(runId);
-    const run = snapshot?.workspaceId === workspaceId ? snapshot : await history.get(runId);
+    const run = snapshot?.workspaceId === workspaceId ? snapshot : await history.get(runId, history.files.remote ? {} : { workspaceId });
     return { ok: true, ...readWorkspaceExecutionLog(run, {
       recordId: asString(p, 'recordId', '', 512).trim(),
       after: asNonNegativeInt(p, 'after', 0, Number.MAX_SAFE_INTEGER),
@@ -1879,7 +1930,7 @@ function registerIpc({
     if (scopedActive && threadId && threadId !== scopedActive.threadId) return { ok: true, run: null };
     if (scopedActive && p.includeThreadContext !== true && p.includeAttachments !== true) return { ok: true, run: scopedActive };
     const history = await openHistoryById(workspaceId);
-    const run = scopedActive || await history.get(runId, { threadId });
+    const run = scopedActive || await history.get(runId, { threadId, ...(history.files.remote ? {} : { workspaceId }) });
     const withCurrentStatus = row => {
       if (row?.status !== 'running') return row;
       const live = desktopAgenticRuns.getSnapshot(row.runId);
@@ -1922,18 +1973,6 @@ function registerIpc({
     if (!workspace) throw new Error('workspace_unknown');
     if (!rawPrompt) throw new Error('prompt_required');
     touchAgenticWorkspace(dataRoot, workspaceId);
-    const appliedConfig = getAppliedConfig();
-    const prepared = await prepareWorkspaceExecution(workspace);
-    const history = await openHistory(workspace, prepared.workspaceBackend);
-    const { runs: recentRuns, hasMore } = await history.list({ threadId, limit: 12 });
-    const firstStoredModel = runs => runs.find(run => String(run.model || '').trim())?.model;
-    const workspaceModel = firstStoredModel(recentRuns) ||
-      (hasMore ? firstStoredModel((await history.list({ threadId, historyIndex: true })).runs) : '');
-    const model = resolveAgenticThreadModel({
-      workspaceModel,
-      requestedModel: asString(p, 'model', '', 256),
-      fallbackModel: appliedConfig?.upstream?.model
-    });
     const requestedRunId = asString(p, 'runId', '', 160).trim();
     const runId = /^[A-Za-z0-9_.:-]{1,160}$/.test(requestedRunId)
       ? requestedRunId
@@ -1941,7 +1980,6 @@ function registerIpc({
     if (desktopAgenticRuns.getSnapshot(runId)) {
       throw new Error('agentic_run_already_active');
     }
-    const startedAt = new Date().toISOString();
     const requestAttachments = sanitizeAgenticAttachmentList(p.attachments);
     const submittedAttachments = p.submittedAttachments === undefined ? [] : draftAttachments(p.submittedAttachments);
     const hasAttachments = requestAttachments.length || submittedAttachments.length;
@@ -1952,23 +1990,18 @@ function registerIpc({
     const currentContent = stripAgenticSlashCommandFromContent(
       normalizeAgenticUserContent(p.userContent, rawPrompt)
     );
-    const messages = buildWorkspaceConversationMessages(recentRuns, Array.isArray(currentContent) ? currentContent : prompt);
-    if (ipcShuttingDown) throw new Error('app_shutting_down');
-    if (!queued && desktopAgenticFollowUps.isStarting(scope)) throw new Error('agentic_follow_up_busy');
-    const accepted = startDesktopAgenticExecution({
+    const accepted = await startDesktopAgenticExecution({
       workspace,
-      history,
       queued,
       submittedAttachments,
-      ...prepared,
-      model,
+      requestedModel: asString(p, 'model', '', 256),
+      currentContent: Array.isArray(currentContent) ? currentContent : prompt,
       run: {
         ok: true,
         runId,
         workspaceId,
         workspace: publicAgenticWorkspace(workspace),
         threadId,
-        model,
         status: 'running',
         prompt,
         rawPrompt,
@@ -1982,15 +2015,12 @@ function registerIpc({
           command_name: agenticCommand.command,
           skillNames: agenticSkillNames,
           skill_names: agenticSkillNames
-        } : {}),
-        startedAt
+        } : {})
       },
-      messages,
       agenticCommand,
       longForm: p.longForm === true || p.long_form === true,
       maxSteps: asNonNegativeInt(p, 'maxSteps', 0, Number.MAX_SAFE_INTEGER)
     });
-    if (!await desktopAgenticRuns.waitForStart(runId)) throw new Error('agentic_workspace_history_write_failed');
     // The renderer may reload while a local or SSH start request is in flight.
     if (accepted?.accepted) await clearAcceptedAgenticDraft(p, scope, accepted);
     return agenticCommand ? {
@@ -3691,8 +3721,12 @@ function registerIpc({
       }
       const workers = Array.from(activeWorkerByJobId.values());
       await Promise.allSettled([
-        Promise.allSettled([desktopAgenticRuns.shutdown(abortReason), shutdownCodexRuns(), agenticDrafts.drain()])
-          .then(() => sshConnections.shutdown()),
+        Promise.allSettled([
+          desktopAgenticRuns.shutdown(abortReason),
+          workspaceMemory?.shutdown(),
+          shutdownCodexRuns(),
+          agenticDrafts.drain()
+        ]).then(() => sshConnections.shutdown()),
         shutdownCodexGeneration(),
         knowledgeImports.shutdown(),
         stopBackgroundSearchProjectionDrains(dataRoot, getAppliedConfig()),

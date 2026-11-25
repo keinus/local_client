@@ -3,7 +3,7 @@ const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
 const { spawn } = require('node:child_process');
-const { replyCodexText } = require('./fixtures/codex-responses');
+const { replyCodexText, replyIfWorkspaceMemorySummary } = require('./fixtures/codex-responses');
 const { assert, sleep, findFreePort, createIsolatedElectronEnv, configureIsolatedApp, waitForDebugger, pickPageTarget, CdpClient, ELECTRON_UI_SMOKE_FLAGS } = require('./cdp-smoke-utils');
 
 async function waitFor(client, expression, timeout = 20000) {
@@ -104,7 +104,9 @@ async function createHarness(name, { inspectMain = false, modelRows = [{ id: 'gp
     const chunks = [];
     req.on('data', (chunk) => chunks.push(chunk));
     req.on('end', () => {
-      requests.push(JSON.parse(Buffer.concat(chunks).toString() || '{}'));
+      const body = JSON.parse(Buffer.concat(chunks).toString() || '{}');
+      if (replyIfWorkspaceMemorySummary(body, res)) return;
+      requests.push(body);
       if (responseMode === 'error') {
         res.writeHead(400, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: { message: '의도한 검증 오류' } }));

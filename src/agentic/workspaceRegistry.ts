@@ -6,12 +6,15 @@ const {
   workspaceAgenticDir,
   ensureWorkspacePolicy,
   loadWorkspacePolicy,
+  normalizeWorkspacePolicy,
+  workspacePolicyPath,
   workspacePolicyHash
 } = require('./workspacePolicy');
 const { upsertAgenticWorkspaceInSessionDb } = require('./sessionDb');
 const {
   listSshWorkspaces,
   getSshWorkspace,
+  sshWorkspacePolicyPath,
   touchSshWorkspace
 } = require('./ssh/sshWorkspaceRegistry');
 
@@ -210,6 +213,18 @@ function getAgenticWorkspace(dataRoot, workspaceId) {
   return record ? attachPolicy(record) : getSshWorkspace(dataRoot, id);
 }
 
+function refreshWorkspaceMemoryContext(dataRoot, context) {
+  const workspace = getAgenticWorkspace(dataRoot, context.workspaceId);
+  if (!workspace || (workspace.canonicalRoot || workspace.root) !== context.workspaceRoot
+    || (workspace.kind || 'local') !== (context.kind || 'local')) throw new Error('workspace_changed');
+  // Registry lookups fall back to defaults for display. An unattended write needs the actual policy.
+  const policyFile = workspace.kind === 'ssh' ? sshWorkspacePolicyPath(dataRoot, workspace.id) : workspacePolicyPath(workspace.root);
+  const raw = readJson(policyFile);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('workspace_policy_unavailable');
+  const policy = normalizeWorkspacePolicy(raw);
+  return { ...context, policy, policyHash: workspacePolicyHash(policy), requireWorkspacePolicyFile: true };
+}
+
 function touchAgenticWorkspace(dataRoot, workspaceId) {
   const id = String(workspaceId || '').trim();
   if (!id) throw new Error('workspace_required');
@@ -267,6 +282,7 @@ module.exports = {
   ensureAgenticWorkspace,
   listAgenticWorkspaces,
   getAgenticWorkspace,
+  refreshWorkspaceMemoryContext,
   touchAgenticWorkspace,
   legacySshWorkspaceHistoryRoot,
   publicAgenticWorkspace

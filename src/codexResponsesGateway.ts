@@ -5,6 +5,9 @@ const { once } = require('node:events');
 const { pipeline } = require('node:stream/promises');
 const { codexProviderBaseUrl } = require('./agentic/codexConfig');
 const { readContextRejection } = require('./agentic/codexContext');
+const { DEFAULT_IMAGE_TOKEN_ESTIMATE, estimateTextTokens, resolveContextWindowTokens } = require('./contextWindow/tokenEstimation');
+const { resolveOutputReserveTokens } = require('./contextWindow/requestPreflight');
+const { computeThresholds } = require('./contextWindow/thresholds');
 const { parseJsonSafe } = require('./jsonParsing');
 const { flattenCodexNamespaces, restoreCodexNamespaceEvents, restoreCodexOutput } = require('./agentic/codexNamespaceTools');
 
@@ -51,10 +54,65 @@ function omitMalformedToolHistory(payload) {
     !((item?.type === 'function_call' || item?.type === 'function_call_output') && malformed.has(item.call_id))) };
 }
 
+function estimateResponsesTokens(payload) {
+  let imageTokens = 0;
+  const json = JSON.stringify(payload, (_key, value) => {
+    if (value?.type === 'input_image' || value?.type === 'image_url' || value?.type === 'output_image') {
+      imageTokens += DEFAULT_IMAGE_TOKEN_ESTIMATE;
+      return null;
+    }
+    return value;
+  });
+  return estimateTextTokens(json) + imageTokens;
+}
+
+function fitWorkspaceMemory(payload, runtime, reference) {
+  if (!reference?.text || !Array.isArray(payload?.input)) return payload;
+  const input = payload.input.slice();
+  let index = input.length - 1;
+  while (index >= 0 && input[index]?.role !== 'user') index--;
+  const message = input[index];
+  const part = Array.isArray(message?.content) && message.content.at(-1);
+  // Codex puts the extra input in the same message after the user's own parts.
+  // A single pasted JSON object or a matching value in older history is user data.
+  if (!part || message.content.length < 2 || part.type !== 'input_text' || part.text !== reference.text) return payload;
+  const matches = message.content.filter(item => item?.type === 'input_text' && item.text === reference.text).length;
+  if (matches !== reference.matchingParts) return payload;
+  const content = message.content.slice(0, -1);
+  input[index] = { ...message, content };
+  const withoutMemory = { ...payload, input };
+  const model = payload.model || runtime.model;
+  const window = runtime.contextWindowTokens || resolveContextWindowTokens({ model, modelProfile: runtime.modelProfile });
+  const reserve = resolveOutputReserveTokens({ max_tokens: payload.max_output_tokens }, model, runtime.modelProfile, window);
+  const { hard } = computeThresholds(window, undefined, reserve);
+  // Leave room for the array comma and stay below the hard threshold. Measure after
+  // Codex has added project instructions, tool schemas, environment and native history.
+  const remaining = Math.floor(hard) - estimateResponsesTokens(withoutMemory) - 2;
+  let text = reference.text;
+  while (text && remaining > 0) {
+    const candidate = { ...part, text };
+    const over = estimateTextTokens(JSON.stringify(candidate)) - remaining;
+    if (over <= 0) {
+      if (text === reference.text) return payload;
+      content.push(candidate);
+      break;
+    }
+    const maxTokens = estimateTextTokens(text) - over;
+    if (maxTokens <= 0) break;
+    try { text = reference.fit(maxTokens); } catch { break; }
+    if (typeof text !== 'string' || estimateTextTokens(text) > maxTokens) break;
+  }
+  return withoutMemory;
+}
+
 // Codex owns the turn and request history. Apply the app's explicit generation
 // limits to its Responses request before sending it to the configured provider.
-async function openCodexGenerationGateway(runtime, body, signal) {
+async function openCodexGenerationGateway(runtime, body, signal, workspaceMemoryGeneration = false) {
   const overrides: any = {};
+  if (workspaceMemoryGeneration) {
+    overrides.tools = [];
+    overrides.tool_choice = 'none';
+  }
   const maxTokens = Number(body.max_completion_tokens ?? body.max_tokens);
   if (Number.isSafeInteger(maxTokens) && maxTokens > 0) overrides.max_output_tokens = maxTokens;
   for (const key of ['temperature', 'top_p']) {
@@ -66,7 +124,8 @@ async function openCodexGenerationGateway(runtime, body, signal) {
 
 function openCodexAgenticGateway(runtime = {}, signal, getProviderDiagnosticReporter?, options: any = {}) {
   return openCodexResponsesGateway(runtime, signal, { agentic: true, getProviderDiagnosticReporter,
-    allowedFunctionTools: options.allowedFunctionTools, onModelRequest: options.onModelRequest });
+    allowedFunctionTools: options.allowedFunctionTools, onModelRequest: options.onModelRequest,
+    getWorkspaceMemoryReference: options.getWorkspaceMemoryReference });
 }
 
 function diagnosticId(value) {
@@ -74,7 +133,7 @@ function diagnosticId(value) {
 }
 
 async function openCodexResponsesGateway(runtime, signal, { overrides = {}, agentic = false, getProviderDiagnosticReporter = undefined,
-  allowedFunctionTools = undefined, onModelRequest = undefined }) {
+  allowedFunctionTools = undefined, onModelRequest = undefined, getWorkspaceMemoryReference = undefined }) {
   const baseUrl = codexProviderBaseUrl(runtime);
   const token = crypto.randomBytes(32).toString('hex');
   const apiKey = runtime.token || runtime.apiKey;
@@ -96,7 +155,10 @@ async function openCodexResponsesGateway(runtime, signal, { overrides = {}, agen
     const requestSignal = AbortSignal.any([signal, controller.signal]);
     res.once('close', () => controller.abort());
     const metadata = agentic ? parseJsonSafe(String(req.headers['x-codex-turn-metadata'] || '')) : null;
-    const reportDiagnostic = getProviderDiagnosticReporter?.(req.headers.thread_id || metadata?.thread_id);
+    const threadId = req.headers.thread_id || metadata?.thread_id;
+    const reportDiagnostic = getProviderDiagnosticReporter?.(threadId);
+    const compact = req.url.endsWith('/compact') || metadata?.request_kind === 'compaction';
+    const reference = responseRoute && !compact && getWorkspaceMemoryReference?.(threadId, metadata?.turn_id);
     const startedAt = performance.now();
     let phase = 'gateway_request';
     let modelActivity;
@@ -126,8 +188,9 @@ async function openCodexResponsesGateway(runtime, signal, { overrides = {}, agen
         }
       }
       const send = (body) => {
-        if (responseRoute) modelActivity = onModelRequest?.({ compact: req.url.endsWith('/compact') || metadata?.request_kind === 'compaction' });
+        if (responseRoute) modelActivity = onModelRequest?.({ compact });
         requestSignal.throwIfAborted();
+        const outbound = reference && body ? fitWorkspaceMemory(body, runtime, reference) : body;
         phase = 'upstream_headers';
         upstreamResponse = undefined;
         upstreamAborted = false;
@@ -140,7 +203,7 @@ async function openCodexResponsesGateway(runtime, signal, { overrides = {}, agen
               resolve(reply);
             });
           upstream.once('error', reject);
-          upstream.end(body ? JSON.stringify(body) : undefined);
+          upstream.end(outbound ? JSON.stringify(outbound) : undefined);
         });
       };
       let flat = useFlatTools && payload ? flattenCodexNamespaces(payload) : null;

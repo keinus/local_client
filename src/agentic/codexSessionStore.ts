@@ -13,33 +13,65 @@ const GOAL_FILES = ['goals_1.sqlite', 'goals_1.sqlite-wal'];
 function codexSessionPaths(options: any = {}) {
   if (!options.dataRoot) throw new Error('codex_data_root_required');
   const home = path.join(path.resolve(options.dataRoot), 'agentic', 'codex');
-  const key = crypto.createHash('sha256').update(JSON.stringify([
-    ...(options.workspaceFiles ? [] : [options.workspaceContext?.workspaceId || '', options.workspaceContext?.workspaceRoot || '']),
-    options.threadId || 'default', options.runtime?.baseUrl || '',
-    ...(options.workspaceContext?.kind === 'ssh' ? ['local-codex',
-      options.workspaceContext.policy?.writeMode || 'ask',
-      options.workspaceContext.policy?.executeMode || 'ask'] : [])
+  const context = options.workspaceContext || {};
+  const logicalKey = crypto.createHash('sha256').update(JSON.stringify([
+    context.kind || 'local', context.workspaceId || context.workspaceRoot || '', options.threadId || 'default'
   ])).digest('hex');
-  return { home, key, file: path.join(home, 'app-threads', `${key}.json`) };
+  const firstTurnFile = path.join(home, options.workspaceFiles ? 'first-turns' : 'app-threads', `${logicalKey}.first-turn.json`);
+  const pathsForRoot = (root) => {
+    const key = crypto.createHash('sha256').update(JSON.stringify([
+      ...(options.workspaceFiles ? [] : [context.workspaceId || '', root]), options.threadId || 'default', options.runtime?.baseUrl || '',
+      ...(context.kind === 'ssh' ? ['local-codex', context.policy?.writeMode || 'ask', context.policy?.executeMode || 'ask'] : [])
+    ])).digest('hex');
+    return { home, key, logicalKey, firstTurnFile, file: path.join(home, 'app-threads', `${key}.json`) };
+  };
+  const current = pathsForRoot(context.workspaceRoot || '');
+  // Earlier SSH registrations passed an empty root to Codex. Keep the same thread and isolated local cwd.
+  if (!options.workspaceFiles && context.kind === 'ssh' && context.workspaceId && context.workspaceRoot && !fs.existsSync(current.file)) {
+    const legacy = pathsForRoot('');
+    if (fs.existsSync(legacy.file)) return legacy;
+  }
+  return current;
 }
 
-function readCodexSession(file) {
+function readSessionJson(file) {
   try {
-    const row = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return typeof row.threadId === 'string' && row.threadId ? row : null;
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch (error) {
-    if (error.code === 'ENOENT') return null;
+    if (error.code === 'ENOENT') return undefined;
     throw new Error('codex_session_unreadable');
   }
 }
 
-function saveCodexSession(file, row) {
+function readCodexSession(file) {
+  const row = readSessionJson(file);
+  return typeof row?.threadId === 'string' && (row.threadId || row.firstTurnState === 'pending') ? row : null;
+}
+
+function writeSessionJson(file, row) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const temp = `${file}.${crypto.randomUUID()}.tmp`;
-  fs.writeFileSync(temp, JSON.stringify({ threadId: row.threadId, turnId: row.turnId || '',
+  try {
+    fs.writeFileSync(temp, JSON.stringify(row), { mode: 0o600 });
+    fs.renameSync(temp, file);
+  } catch (error) {
+    try { fs.unlinkSync(temp); } catch { /* The temporary file may not have been created. */ }
+    throw error;
+  }
+}
+
+function saveCodexSession(file, row) {
+  writeSessionJson(file, { threadId: row.threadId, turnId: row.turnId || '',
+    ...(row.firstTurnState ? { firstTurnState: row.firstTurnState } : {}),
     ...(row.pendingUserInput ? { pendingUserInput: row.pendingUserInput } : {}),
-    ...(row.kbRegistrationTool ? { kbRegistrationTool: true } : {}), updatedAt: new Date().toISOString() }), { mode: 0o600 });
-  fs.renameSync(temp, file);
+    ...(row.kbRegistrationTool ? { kbRegistrationTool: true } : {}), updatedAt: new Date().toISOString() });
+}
+
+function readCodexFirstTurn(file) {
+  const row = readSessionJson(file);
+  if (row !== undefined && (!['accepted', 'pending', 'uncertain'].includes(row?.state)
+      || (row.state === 'uncertain' && (typeof row.threadId !== 'string' || !row.threadId)))) throw new Error('codex_first_turn_unreadable');
+  return row;
 }
 
 async function stageWorkspaceCodexSession(files, paths) {
@@ -119,4 +151,4 @@ async function stageWorkspaceCodexSession(files, paths) {
   };
 }
 
-module.exports = { codexSessionPaths, readCodexSession, saveCodexSession, stageWorkspaceCodexSession };
+module.exports = { codexSessionPaths, readCodexSession, saveCodexSession, stageWorkspaceCodexSession, readCodexFirstTurn, saveCodexFirstTurn: writeSessionJson };

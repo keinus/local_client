@@ -990,7 +990,9 @@ function createAgenticRunController(dependencies: any = {}) {
       }
       if (String(state.agenticRunId || '') === runId) state.agenticRunning = true;
       const requiresApproval = agenticEventRequiresApproval(agentic);
-      if (type === 'section_start') {
+      if (type === 'workspace_memory') {
+        transcriptNeedsRender = true;
+      } else if (type === 'section_start') {
         const heading = String(agentic.message || agentic.output?.heading || '').trim();
         const chunk = `${String(selectedAgenticRun()?.liveOutput || '').trim() ? '\n\n' : ''}## ${heading || `Section ${agentic.step || ''}`}\n\n`;
         appendAgenticRunOutput(runId, chunk);

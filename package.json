@@ -1,6 +1,6 @@
 {
   "name": "personal-archive-desktop",
-  "version": "0.7.35",
+  "version": "0.7.37",
   "private": true,
   "description": "Private Archive desktop app for local private knowledge and cited RAG",
   "main": "build/main.js",
@@ -269,6 +269,7 @@
     "evaluate:knowledge-document": "npm run build:node && npm run build:renderer && node build/scripts/run-electron-node.js build/scripts/evaluate-knowledge-document.js",
     "smoke:agentic-codex-client": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-codex-client.js",
     "smoke:agentic-codex-runtime": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-codex-runtime.js",
+    "smoke:agentic-workspace-memory": "npm run build:node && node build/scripts/smoke-all.js --workspace-memory",
     "smoke:agentic-codex-live": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-codex-live.js",
     "smoke:agentic-codex-ssh": "npm run build:node && node build/scripts/smoke-agentic-codex-ssh-local.js",
     "smoke:agentic-codex-package": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-codex-package.js",

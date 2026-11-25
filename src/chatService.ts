@@ -25,7 +25,7 @@ const { assistantPartsFromMessage, messageReasoningText, textFromTextPartsOnly }
 const { auditCitations } = require('./citationAudit');
 const { createAgenticRunId, summarizeAgenticEvents } = require('./agentic/runEvents');
 const { executeAgenticRun } = require('./agentic/agenticRunService');
-const { getAgenticWorkspace, legacySshWorkspaceHistoryRoot } = require('./agentic/workspaceRegistry');
+const { getAgenticWorkspace, legacySshWorkspaceHistoryRoot, refreshWorkspaceMemoryContext } = require('./agentic/workspaceRegistry');
 const { openAgenticWorkspaceHistory, buildWorkspaceConversationMessages } = require('./agentic/workspaceHistory');
 const { formatPrompt } = require('./promptResources');
 const { buildRagResult } = require('./workers/ragWorker');
@@ -2378,6 +2378,7 @@ function createChatService(options) {
     onLog,
     historyStore,
     dataRoot,
+    workspaceMemory,
     resolveAgenticWorkspaceBackend
   } = options;
   const log = typeof onLog === 'function' ? onLog : () => {};
@@ -2385,6 +2386,11 @@ function createChatService(options) {
   log(`rag_modules_preloaded loaded=${preload.loaded.length} errors=${preload.errors.length}`);
   if (preload.errors.length) {
     log(`rag_modules_preload_errors ${preload.errors.join(' | ')}`);
+  }
+
+  function logWorkspaceMemoryError(reqId, operation) {
+    try { log(`req_id=${reqId} workspace_memory_${operation}_failed`); }
+    catch { /* A memory diagnostic must not interrupt a user turn. */ }
   }
 
   function getLiveSettings() {
@@ -2454,9 +2460,9 @@ function createChatService(options) {
       : {};
     const agenticMetadata = body?.metadata?.agentic && typeof body.metadata.agentic === 'object' ? body.metadata.agentic : {};
     const agenticEnabled = agenticMetadata.enabled === true;
+    const modelProfile = resolveOpenAiModelProfile(body.model, { ...live.modelMeta, baseUrl: live.upstreamConfig?.baseUrl }, live.modelOverrides);
     const persistChatHistory = !agenticEnabled;
-    let agenticWorkspaceContext = null;
-    let agenticHistory;
+    let executeOptions: any;
     if (agenticEnabled) {
       const workspaceId = String(agenticMetadata.workspace_id || agenticMetadata.workspaceId || '').trim();
       if (!workspaceId) {
@@ -2468,37 +2474,76 @@ function createChatService(options) {
         jsonError(res, 400, 'Agentic workspace not found', 'agentic_workspace_not_found');
         return;
       }
-      let remoteExecution: any = null;
-      if (workspace.kind === 'ssh') {
-        if (typeof resolveAgenticWorkspaceBackend !== 'function') {
-          jsonError(res, 503, 'SSH workspace runtime unavailable', 'agentic_ssh_workspace_unavailable');
-          return;
+      if (workspace.kind === 'ssh' && typeof resolveAgenticWorkspaceBackend !== 'function') {
+        jsonError(res, 503, 'SSH workspace runtime unavailable', 'agentic_ssh_workspace_unavailable');
+        return;
+      }
+      const legacyHistoryRoot = legacySshWorkspaceHistoryRoot(dataRoot, workspace);
+      const workspaceContext = {
+        workspaceId: workspace.id,
+        workspaceRoot: workspace.canonicalRoot || workspace.root,
+        rootLabel: workspace.rootLabel,
+        kind: workspace.kind || 'local',
+        platform: workspace.kind === 'ssh' ? 'linux' : process.platform,
+        backend: null,
+        projectContext: null,
+        displayName: workspace.displayName,
+        policy: workspace.policy,
+        policyHash: workspace.policyHash
+      };
+      if (live.upstreamBaseUrl) {
+        const runId = agenticRunIdFromClientRequest(clientRequestId) || createAgenticRunId();
+        executeOptions = {
+          dataRoot, runId, sessionId: runId, threadId, modelProfile,
+          runtime: {
+            ...live.upstreamConfig,
+            apiMode: live.agenticConfig?.apiMode || 'responses',
+            model: body.model,
+            modelProfile,
+            modelMeta: live.modelMeta
+          },
+          agenticConfig: live.agenticConfig,
+          workspaceContext,
+          workspaceStorageRoot: legacyHistoryRoot || workspaceContext.workspaceRoot
+        };
+        if (workspaceMemory) {
+          executeOptions.workspaceMemory = workspaceMemory;
+          executeOptions.workspaceMemoryDeadline = Date.now() + live.upstreamTimeoutMs;
+          executeOptions.refreshWorkspaceMemoryContext = () => ({
+            ...refreshWorkspaceMemoryContext(dataRoot, workspaceContext),
+            executionMode: getRuntimeState?.()?.appliedConfig?.agentic?.approvals?.executionMode
+          });
+          res.once('close', () => {
+            try { workspaceMemory.release?.(executeOptions); }
+            catch { logWorkspaceMemoryError(reqId, 'release'); }
+          });
+          // Freeze the completed-run cutoff before waiting for an SSH connection.
+          let cutoff = 0;
+          try { cutoff = workspaceMemory.activate(executeOptions) ?? 0; }
+          catch { logWorkspaceMemoryError(reqId, 'activate'); }
+          executeOptions.workspaceMemoryCutoff = cutoff;
         }
+      }
+      if (workspace.kind === 'ssh') {
         try {
-          remoteExecution = await resolveAgenticWorkspaceBackend(workspace, signal);
+          const remoteExecution = await resolveAgenticWorkspaceBackend(workspace, signal);
+          workspaceContext.backend = remoteExecution?.workspaceBackend || null;
+          workspaceContext.projectContext = remoteExecution?.projectContext || null;
         } catch (err) {
           jsonError(res, 503, err?.message || 'SSH workspace connection failed', 'agentic_ssh_connection_failed');
           return;
         }
       }
       try {
-        agenticHistory = await openAgenticWorkspaceHistory(workspace, remoteExecution?.workspaceBackend, legacySshWorkspaceHistoryRoot(dataRoot, workspace));
+        const history = await openAgenticWorkspaceHistory(workspace, workspaceContext.backend, legacyHistoryRoot);
+        if (executeOptions) {
+          executeOptions.workspaceHistory = history;
+          executeOptions.workspaceFiles = history.files;
+        }
       } catch {
         jsonError(res, 503, 'Agentic workspace history unavailable', 'agentic_workspace_history_unavailable');
         return;
       }
-      agenticWorkspaceContext = {
-        workspaceId: workspace.id,
-        workspaceRoot: workspace.root,
-        rootLabel: workspace.rootLabel,
-        kind: workspace.kind || 'local',
-        platform: workspace.kind === 'ssh' ? 'linux' : process.platform,
-        backend: remoteExecution?.workspaceBackend || null,
-        projectContext: remoteExecution?.projectContext || null,
-        displayName: workspace.displayName,
-        policy: workspace.policy,
-        policyHash: workspace.policyHash
-      };
       body.stream = true;
     }
     const preRagEnabled = Boolean(ragEnabled && !agenticEnabled && !ragAlreadyApplied);
@@ -2523,7 +2568,6 @@ function createChatService(options) {
     const lastUserMessage = [...body.messages].reverse().find((m) => m.role === 'user');
     const userText = extractTextContent(lastUserMessage?.content).trim();
     const queryForRetrieval = userText;
-    const modelProfile = resolveOpenAiModelProfile(body.model, { ...live.modelMeta, baseUrl: live.upstreamConfig?.baseUrl }, live.modelOverrides);
     const buildHistoryMetadata = (extra = {}) => ({
       req_id: reqId,
       ...(body.metadata?.chat_context?.version === 1 ? { chat_context: body.metadata.chat_context } : {}),
@@ -2760,13 +2804,18 @@ function createChatService(options) {
         onLog(`req_id=${reqId} rag_trace ${summarizeRagTrace(ragTrace)}`);
       }
 
-      if (agenticEnabled && live.upstreamBaseUrl) {
-        const runId = agenticRunIdFromClientRequest(clientRequestId) || createAgenticRunId();
+      if (executeOptions) {
+        const { runId, workspaceContext, workspaceHistory } = executeOptions;
+        const { workspaceId } = workspaceContext;
         const runStartedAt = Date.now();
         const streamEvents = [];
         const stopAgenticHeartbeat = startSseHeartbeat(res);
         try {
-          const { runs } = await agenticHistory.list({ threadId, limit: 12 });
+          const { runs } = await workspaceHistory.list({
+            ...(workspaceHistory.files.remote ? {} : { workspaceId }),
+            threadId,
+            limit: 12
+          });
           const messages = runs.length ? buildWorkspaceConversationMessages(runs, lastUserMessage?.content) : body.messages;
           const onAgenticEvent = (event) => {
             const compact = compactAgenticEvent(event);
@@ -2777,31 +2826,16 @@ function createChatService(options) {
               writeAgenticProgressEvent(res, body.model, compact, logStreamEvent);
             }
           };
-          const result = await executeAgenticRun({
-            runtime: {
-              ...live.upstreamConfig,
-              apiMode: live.agenticConfig?.apiMode || 'responses',
-              model: body.model,
-              modelProfile,
-              modelMeta: live.modelMeta
-            },
-            modelProfile,
-            dataRoot,
-            workspaceFiles: agenticHistory.files,
+          Object.assign(executeOptions, {
             wikiConfig: live.wikiConfig,
             historyStore,
-            threadId,
-            sessionId: runId,
-            runId,
             messages,
             approvalResume: body?.metadata?.approval_resume || agenticMetadata.approval_resume || null,
-            workspaceContext: agenticWorkspaceContext,
             agenticCommand: agenticMetadata.command || agenticMetadata.slash_command || agenticMetadata.slashCommand || null,
             longForm: agenticMetadata.long_form === true || agenticMetadata.longForm === true,
             maxSteps: agenticMaxSteps,
             toolTimeoutMs: agenticToolTimeoutMs,
             toolOutputMaxChars: agenticToolOutputMaxChars,
-            agenticConfig: live.agenticConfig,
             ragConfig: live.ragConfig,
             ragEnabled,
             temperature: body.temperature,
@@ -2813,17 +2847,22 @@ function createChatService(options) {
             onEvent: onAgenticEvent,
             createMcpClient: options.createMcpClient
           });
+          const result = await executeAgenticRun(executeOptions);
           const finalText = String(result.finalText ?? '');
           const stats = result.stats || summarizeAgenticEvents(result.events);
           const agenticStatus = String(result.status || stats.status || 'completed');
+          let savedWorkspaceRun;
           try {
-            await agenticHistory.save({
+            savedWorkspaceRun = await workspaceHistory.save({
               runId,
               threadId,
-              workspaceId: agenticWorkspaceContext.workspaceId,
+              workspaceId,
               requestId: reqId,
               model: body.model,
               status: agenticStatus,
+              ok: result.ok,
+              taskStatus: result.taskStatus,
+              completionEvidence: result.completionEvidence,
               prompt: userText,
               finalText,
               events: streamEvents,
@@ -2834,6 +2873,10 @@ function createChatService(options) {
             });
           } catch (storeErr) {
             onLog(`req_id=${reqId} agentic_store_error=${storeErr.message}`);
+          }
+          if (workspaceMemory && savedWorkspaceRun?.status === 'completed') {
+            try { await workspaceMemory.completed(executeOptions, savedWorkspaceRun); }
+            catch { logWorkspaceMemoryError(reqId, 'completed'); }
           }
 
           if (isStream) {
@@ -2873,10 +2916,10 @@ function createChatService(options) {
             error_count: 1
           };
           try {
-            await agenticHistory.save({
+            await workspaceHistory.save({
               runId,
               threadId,
-              workspaceId: agenticWorkspaceContext.workspaceId,
+              workspaceId,
               requestId: reqId,
               model: body.model,
               status: 'failed',

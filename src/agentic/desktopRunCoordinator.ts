@@ -102,15 +102,20 @@ function createDesktopRunCoordinator(options: any = {}) {
   }
 
   async function persist(entry) {
+    let saved;
     try {
-      await options.persistRun?.(publicSnapshot(entry), {
+      saved = await options.persistRun?.(publicSnapshot(entry), {
         workspaceRoot: String(entry.run.workspaceRoot || ''), history: entry.history
       });
-      return true;
     } catch (error) {
       options.onPersistenceError?.(error, entry.run);
       return false;
     }
+    if (saved && entry.terminal && entry.run.status === 'completed' && entry.run.ok) {
+      try { await options.onCompletedPersisted?.(saved, entry.executeOptions); }
+      catch { /* Workspace memory processing does not change the saved run. */ }
+    }
+    return true;
   }
 
   function rememberResult(runId, result) {
@@ -278,6 +283,7 @@ function createDesktopRunCoordinator(options: any = {}) {
     );
     const startedAt = run.startedAt || now();
     const entry: any = {
+      executeOptions,
       run: {
         ...run,
         status: 'running',

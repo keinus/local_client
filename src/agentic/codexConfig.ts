@@ -110,6 +110,9 @@ function codexProcessOptions(options, home) {
     ...codexContextConfig(runtime),
     ...(options.workspaceSession ? { sqlite_home: home, 'features.local_thread_store_compression': false } : {}),
     'analytics.enabled': false, 'feedback.enabled': false,
+    ...(options.agenticRun === true || options.workspaceMemoryGeneration === true ? {
+      'features.memories': false, 'memories.use_memories': false, 'memories.generate_memories': false
+    } : {}),
     'shell_environment_policy.exclude': ['PRIVATEARCHIVE_CODEX_*'],
     ...(process.platform === 'win32' && shellEnabled && context.kind !== 'ssh' ? {
       'shell_environment_policy.set.PYTHONUTF8': '1',

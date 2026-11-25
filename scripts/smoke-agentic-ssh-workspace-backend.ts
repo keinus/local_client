@@ -20,7 +20,7 @@ function missing() {
 }
 
 function fakeRemote(options: any = {}) {
-  const nodes = new Map([
+  const nodes = new Map<string, any>([
     ['/', { type: 'dir', mode: DIR }],
     ['/srv', { type: 'dir', mode: DIR }],
     ['/srv/project', { type: 'dir', mode: DIR }],
@@ -28,7 +28,7 @@ function fakeRemote(options: any = {}) {
     ['/srv/project/src', { type: 'dir', mode: DIR }],
     ['/srv/project/src/note.txt', { type: 'file', mode: FILE, content: Buffer.from('remote backend sentinel\n') }]
   ]);
-  const attrs = (node) => ({ mode: node.mode, size: node.content?.length || 0, mtime: 1 });
+  const attrs = (node) => ({ mode: node.mode, size: node.content?.length || 0, uid: node.uid ?? 1000, gid: node.gid ?? 1000, mtime: 1 });
   const sftp: any = {
     realpath(file, callback) {
       const normalized = posix.normalize(file);
@@ -54,8 +54,28 @@ function fakeRemote(options: any = {}) {
       const node = nodes.get(posix.normalize(file));
       node?.type === 'file' ? callback(null, Buffer.from(node.content)) : callback(missing());
     },
+    open(file, flags, callback) {
+      const node = nodes.get(file);
+      if (flags !== 'r' || node?.type !== 'file') return callback(missing());
+      callback(null, Buffer.from(file));
+    },
+    read(handle, output, offset, length, position, callback) {
+      const data = nodes.get(handle.toString()).content;
+      callback(null, position >= data.length ? 0 : data.copy(output, offset, position, position + length));
+    },
+    close(_handle, callback) { callback(null); },
+    chmod(file, mode, callback) {
+      nodes.get(file).mode = 0o100000 | mode;
+      callback(null);
+    },
+    chown(file, uid, gid, callback) {
+      Object.assign(nodes.get(file), { uid, gid });
+      callback(null);
+    },
     writeFile(file, content, options, callback) {
-      nodes.set(posix.normalize(file), { type: 'file', mode: FILE, content: Buffer.from(content) });
+      const target = posix.normalize(file);
+      if (options.flag === 'wx' && nodes.has(target)) return callback(Object.assign(new Error('File exists'), { code: 4 }));
+      nodes.set(target, { type: 'file', mode: 0o100000 | (options.mode ?? 0o644), content: Buffer.from(content) });
       callback(null);
     },
     mkdir(directory, options, callback) {
@@ -75,7 +95,7 @@ function fakeRemote(options: any = {}) {
   };
   const session = {
     ensureConnected: async () => undefined,
-    withSftp: async (operation) => await operation(sftp),
+    withSftp: async (operation) => await operation(sftp, { exec: input => options.metadataExec?.(input, nodes) }),
     exec: async (input) => {
       if (input.command.includes('command -v rg')) {
         options.onSearch?.(input);
@@ -121,6 +141,8 @@ async function main() {
   assert((await backend.readFile('src/note.txt')).toString('utf8').includes('remote backend sentinel'), 'SSH backend read mismatch');
   await backend.writeFileAtomic('src/new.txt', Buffer.from('remote write\n'), { expectedExists: false });
   assert(remote.nodes.get('/srv/project/src/new.txt')?.content.toString('utf8') === 'remote write\n', 'SSH atomic write mismatch');
+  await backend.writeFileAtomic('missing/subdir/file.txt', 'nested write', { expectedExists: false });
+  assert(remote.nodes.get('/srv/project/missing/subdir/file.txt')?.content.toString() === 'nested write', 'SSH writes should create missing parents');
   const originalWriteFile = remote.sftp.writeFile;
   remote.sftp.writeFile = (_file, _content, _options, callback) => {
     callback(Object.assign(new Error('connection reset'), { code: 'ECONNRESET' }));
@@ -171,8 +193,10 @@ async function main() {
     const history = await openAgenticWorkspaceHistory(sshWorkspace, backend, previousRoot);
     await history.save({ runId: 'recent', threadId: 'shared-thread', prompt: 'SSH history', status: 'running' });
     await history.save({ runId: 'recent', status: 'completed', finalText: 'Workspace answer' });
-    assert([...remote.nodes.keys()].filter(name => /^\/srv\/project\/\.agentic\/history\/runs\/.+\.json$/.test(name)).length === 2,
+    const records = [...remote.nodes].filter(([name]) => /^\/srv\/project\/\.agentic\/history\/runs\/.+\.json$/.test(name));
+    assert(records.length === 2,
       'both the imported record and the new record must live on the SSH workspace');
+    assert(records.every(([, record]) => (record.mode & 0o777) === 0o600), 'SSH history records must be private');
     const reopened = await openAgenticWorkspaceHistory({ ...sshWorkspace, id: 'ws_other_install' }, backend);
     const run = await reopened.get('recent', { threadId: 'shared-thread' });
     assert(run?.finalText === 'Workspace answer' && run?.workspaceId === 'ws_other_install', 'fresh profile must reopen remote history');
@@ -189,8 +213,9 @@ async function main() {
   console.log(JSON.stringify({ ok: true, kind: backend.kind, root: backend.root }));
 }
 
+module.exports = { fakeRemote };
+
 if (require.main === module) main().catch((err) => {
   console.error(`SMOKE FAIL: ${err?.message || err}`);
   process.exit(1);
 });
-module.exports = { fakeRemote };

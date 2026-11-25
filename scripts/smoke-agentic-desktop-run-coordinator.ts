@@ -211,6 +211,7 @@ async function main() {
   assert.equal(publishFailureResult.status, 'completed');
   assert.equal(publishFailurePersisted.at(-1).status, 'completed');
 
+  let failedHistoryEnqueues = 0;
   const persistenceFailureCoordinator = createDesktopRunCoordinator({
     runService: {
       async execute() {
@@ -218,12 +219,33 @@ async function main() {
       }
     },
     persistRun: () => { throw new Error('workspace_unavailable'); },
+    onCompletedPersisted: () => { failedHistoryEnqueues++; },
     publishEvent: () => {}
   });
   persistenceFailureCoordinator.start({ run: baseRun('persist-failure'), executeOptions: {} });
   const persistenceFailureResult = await persistenceFailureCoordinator.waitForRun('persist-failure');
   assert.equal(persistenceFailureResult.status, 'completed');
   assert.equal(persistenceFailureResult.finalText, 'in-memory');
+  assert.equal(failedHistoryEnqueues, 0, 'unwritten history must not enter project memory');
+
+  const memoryOrder = [];
+  const memoryContext = { workspaceContext: { workspaceId: 'workspace-1' } };
+  const memoryCoordinator = createDesktopRunCoordinator({
+    runService: { execute: async () => ({ status: 'completed', finalText: 'a confirmed decision' }) },
+    persistRun(snapshot) {
+      memoryOrder.push('persist-' + snapshot.status);
+      return { ...snapshot, filePath: 'history-record.json' };
+    },
+    onCompletedPersisted(saved, context) {
+      assert.equal(context, memoryContext);
+      assert.equal(saved.filePath, 'history-record.json');
+      memoryOrder.push('enqueue-' + saved.status);
+    },
+    publishEvent(envelope) { if (envelope.event.type === 'run_terminal') memoryOrder.push('finished'); }
+  });
+  memoryCoordinator.start({ run: baseRun('persist-before-memory'), executeOptions: memoryContext });
+  await memoryCoordinator.waitForRun('persist-before-memory');
+  assert.deepEqual(memoryOrder, ['persist-running', 'persist-completed', 'enqueue-completed', 'finished']);
 
   const approvalPublished = [];
   const approvalCoordinator = createDesktopRunCoordinator({

@@ -27,6 +27,10 @@ function isMissingError(err) {
   return code === '2' || code.includes('no such file') || code.includes('not found') || code.includes('enoent');
 }
 
+function staleFile() {
+  return Object.assign(new Error('stale_file'), { code: 'stale_file' });
+}
+
 function isDirectory(attrs: any = {}) {
   return (Number(attrs.mode || 0) & S_IFMT) === S_IFDIR;
 }
@@ -106,12 +110,57 @@ function shQuote(value) {
   return `'${String(value || '').replace(/'/g, `'"'"'`)}'`;
 }
 
+// SFTP v3 does not expose POSIX access ACLs. Operate on verified open file descriptors
+// so a path replacement cannot redirect the metadata write outside the remote workspace.
+const copyPosixAccess = [
+  'import os, stat, sys',
+  'def checked(path):',
+  '    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)',
+  '    info = os.fstat(fd)',
+  '    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or os.readlink("/proc/self/fd/" + str(fd)) != path: sys.exit(1)',
+  '    return fd',
+  'def attrs(fd):',
+  '    return {key: os.getxattr(fd, key) for key in os.listxattr(fd) if not key.startswith("user.")}',
+  'def access(fd):',
+  '    s = os.fstat(fd)',
+  '    return (s.st_uid, s.st_gid, stat.S_IMODE(s.st_mode), attrs(fd))',
+  'src, dst = (checked(path) for path in sys.argv[1:])',
+  'uid, gid, mode, original = access(src)',
+  'old_uid, old_gid, old_mode, inherited = access(dst)',
+  'if old_mode & 0o077 or mode & 0o7000: sys.exit(1)',
+  'key = "system.posix_acl_access"',
+  'if {k:v for k,v in original.items() if k != key} != {k:v for k,v in inherited.items() if k != key}: sys.exit(1)',
+  'if (uid, gid) != (old_uid, old_gid): os.fchown(dst, uid, gid)',
+  'if key in original: os.setxattr(dst, key, original[key])',
+  'elif key in inherited: os.removexattr(dst, key)',
+  'os.fchmod(dst, mode)',
+  'if access(src) != access(dst): sys.exit(1)'
+].join('\n');
+
 function hashBuffer(buffer) {
   return crypto.createHash('sha256').update(buffer).digest('hex');
 }
 
+// Read one extra byte to detect growth after stat without allocating or transferring the whole file.
+async function readBounded(sftp, file: string, maxBytes: number, signal?: AbortSignal) {
+  const handle = await sftpCall(sftp, 'open', file, 'r');
+  try {
+    const buffer = Buffer.allocUnsafe(maxBytes + 1);
+    let count = 0;
+    while (count < buffer.length) {
+      signal?.throwIfAborted();
+      const read = Number(await sftpCall(sftp, 'read', handle, buffer, count, buffer.length - count, count));
+      if (!read) break;
+      count += read;
+    }
+    if (count > maxBytes) throw new Error('workspace_file_too_large');
+    return buffer.subarray(0, count);
+  } finally { await sftpCall(sftp, 'close', handle); }
+}
+
 function isRemoteConnectionLoss(err) {
-  const value = String(err?.code || err?.message || err || '').toLowerCase();
+  if ([6, 7].includes(Number(err?.code))) return true;
+  const value = (String(err?.code || '') + ' ' + String(err?.message || err || '')).toLowerCase();
   return /ssh_connection|econn|epipe|socket|channel.*closed|no response|connection.*lost|connection.*reset/.test(value);
 }
 
@@ -129,6 +178,7 @@ class SshWorkspaceBackend {
   root: string;
   rootLabel: string;
   policy: any;
+  currentPolicy?: () => any;
   session: any;
   canonicalRoot: string;
 
@@ -139,6 +189,7 @@ class SshWorkspaceBackend {
     this.root = posix.normalize(String(options.canonicalRoot || options.root || '').trim());
     this.rootLabel = String(options.rootLabel || posix.basename(this.root) || this.root).trim();
     this.policy = normalizeWorkspacePolicy(options.policy || {});
+    this.currentPolicy = options.currentPolicy;
     this.session = options.session;
     this.canonicalRoot = '';
     if (!this.workspaceId || !posix.isAbsolute(this.root) || !this.session) throw new Error('ssh_workspace_backend_invalid');
@@ -160,7 +211,8 @@ class SshWorkspaceBackend {
     let current = absolutePath;
     while (true) {
       try {
-        return { absolute: current, canonical: String(await sftpCall(sftp, 'realpath', current)) };
+        const canonical = String(await sftpCall(sftp, 'realpath', current));
+        return posix.join(canonical, posix.relative(current, absolutePath));
       } catch (err) {
         if (!isMissingError(err)) throw err;
       }
@@ -171,26 +223,43 @@ class SshWorkspaceBackend {
   }
 
   async resolvePath(relativePath, operation = 'read', options: any = {}) {
+    return await this.session.withSftp(sftp => this.resolveSftpPath(sftp, relativePath, operation, options),
+      options.signal, { readOnly: true });
+  }
+
+  async resolveSftpPath(sftp, relativePath, operation, options) {
     const root = this.canonicalRoot || this.root;
     const relative = workspaceRelativePath(root, relativePath);
     const policy = assertRemotePolicy(root, relative, this.policy, operation);
     const absolutePath = relative === '.' ? root : posix.join(root, relative);
-    return await this.session.withSftp(async (sftp) => {
-      let canonicalPath;
-      try {
-        canonicalPath = String(await sftpCall(sftp, 'realpath', absolutePath));
-      } catch (err) {
-        if (!isMissingError(err) || options.allowMissing !== true) throw err;
-        const parent = await this.nearestExistingRealPath(sftp, posix.dirname(absolutePath));
-        canonicalPath = posix.join(parent.canonical, posix.relative(parent.absolute, absolutePath));
+    let canonicalPath;
+    try {
+      canonicalPath = String(await sftpCall(sftp, 'realpath', absolutePath));
+    } catch (err) {
+      if (!isMissingError(err) || options.allowMissing !== true) throw err;
+      if (options.regularFile) {
+        let link;
+        try { link = await sftpCall(sftp, 'lstat', absolutePath); }
+        catch (statError) { if (!isMissingError(statError)) throw statError; }
+        if (link) throw new Error('workspace_symlink_not_allowed');
       }
-      canonicalPath = posix.normalize(canonicalPath);
-      if (!pathInside(root, canonicalPath)) throw new Error('workspace_path_escape');
-      const canonicalRelative = workspaceRelativePath(root, canonicalPath);
-      if (!policy.allowSymlinks && canonicalRelative !== relative) throw new Error('workspace_symlink_not_allowed');
-      assertRemotePolicy(root, canonicalRelative, policy, operation);
-      return { root, absolutePath, canonicalPath, relativePath: relative };
-    }, options.signal, { readOnly: true });
+      const canonicalParent = await this.nearestExistingRealPath(sftp, posix.dirname(absolutePath));
+      canonicalPath = posix.join(canonicalParent, posix.basename(absolutePath));
+    }
+    canonicalPath = posix.normalize(canonicalPath);
+    if (!pathInside(root, canonicalPath)) throw new Error('workspace_path_escape');
+    const canonicalRelative = workspaceRelativePath(root, canonicalPath);
+    if (!policy.allowSymlinks && canonicalRelative !== relative) throw new Error('workspace_symlink_not_allowed');
+    assertRemotePolicy(root, canonicalRelative, policy, operation);
+    let attrs: any = null;
+    if (options.regularFile) {
+      try { attrs = await sftpCall(sftp, 'lstat', canonicalPath); }
+      catch (err) { if (!isMissingError(err) || !options.allowMissing) throw err; }
+      if (attrs && !isFile(attrs)) throw new Error('path_not_allowed:' + operation);
+      if (attrs && operation === 'write' && !(attrs.mode & 0o222)) throw new Error('path_not_allowed:write');
+      if (attrs && attrs.size > options.maxBytes) throw new Error('workspace_file_too_large');
+    }
+    return { root, absolutePath, canonicalPath, relativePath: relative, attrs };
   }
 
   async lstat(relativePath) {
@@ -236,12 +305,13 @@ class SshWorkspaceBackend {
   }
 
   async readFile(relativePath, options: any = {}) {
-    const target = await this.resolvePath(relativePath, 'read', { signal: options.signal });
+    const maxBytes = Math.max(1, Number(options.maxBytes || options.max_bytes || 16 * 1024 * 1024));
     return await this.session.withSftp(async (sftp) => {
-      const attrs: any = await sftpCall(sftp, 'stat', target.absolutePath);
+      const target = await this.resolveSftpPath(sftp, relativePath, 'read', { regularFile: options.regularFile, maxBytes });
+      const attrs: any = target.attrs || await sftpCall(sftp, 'stat', target.absolutePath);
       if (!isFile(attrs)) throw new Error('not_a_file');
-      const maxBytes = Math.max(1, Number(options.maxBytes || options.max_bytes || 16 * 1024 * 1024));
       if (Number(attrs.size || 0) > maxBytes) throw new Error('workspace_file_too_large');
+      if (options.regularFile) return await readBounded(sftp, target.canonicalPath, maxBytes, options.signal);
       const content: any = await sftpCall(sftp, 'readFile', target.absolutePath);
       const buffer = Buffer.isBuffer(content) ? content : Buffer.from(content || '');
       if (buffer.length > maxBytes) throw new Error('workspace_file_too_large');
@@ -297,42 +367,86 @@ class SshWorkspaceBackend {
     let mutationStarted = false;
     try {
       signal?.throwIfAborted();
-      return await this.session.withSftp(async (sftp) => {
+      return await this.session.withSftp(async (sftp, handle) => {
+        const destination = options.preserveMode ? target.canonicalPath : target.absolutePath;
+        const checksExistence = typeof options.expectedExists === 'boolean';
         const expectedHash = String(options.expectedHash || options.expected_hash || '').trim();
-        if (typeof options.expectedExists === 'boolean' || expectedHash) {
-          let current: Buffer | null = null;
-          try {
-            const value: any = await sftpCall(sftp, 'readFile', target.absolutePath);
-            current = Buffer.isBuffer(value) ? value : Buffer.from(value || '');
-          } catch (err) {
-            if (!isMissingError(err)) throw err;
+        const checkCurrent = async (publish = false) => {
+          const resolved = await this.resolveSftpPath(sftp, target.relativePath, 'write', {
+            allowMissing: true, regularFile: options.preserveMode, maxBytes: options.maxBytes
+          });
+          if (resolved.canonicalPath !== target.canonicalPath) throw staleFile();
+          let attrs = resolved.attrs;
+          if (!options.preserveMode && (checksExistence || expectedHash)) {
+            try { attrs = await sftpCall(sftp, 'stat', destination); }
+            catch (err) { if (!isMissingError(err)) throw err; }
           }
-          if (typeof options.expectedExists === 'boolean' && options.expectedExists !== Boolean(current)) throw new Error('stale_file');
-          if (expectedHash && (!current || hashBuffer(current) !== expectedHash)) throw new Error('stale_file');
-        }
+          if (checksExistence && Boolean(attrs) !== options.expectedExists) throw staleFile();
+          if (expectedHash) {
+            if (!attrs) throw staleFile();
+            if (attrs.size > options.maxBytes) throw new Error('workspace_file_too_large');
+            const value: any = options.preserveMode && options.maxBytes
+              ? await readBounded(sftp, destination, options.maxBytes, signal) : await sftpCall(sftp, 'readFile', destination);
+            const bytes = Buffer.isBuffer(value) ? value : Buffer.from(value || '');
+            if (bytes.length > options.maxBytes) throw new Error('workspace_file_too_large');
+            if (hashBuffer(bytes) !== expectedHash) throw staleFile();
+          }
+          options.beforeCommit?.(resolved, publish);
+          return attrs;
+        };
+        if (buffer.length > options.maxBytes) throw new Error('workspace_file_too_large');
+        const original = await checkCurrent();
+        const shared = options.preserveMode && Boolean(original?.mode & 0o077);
+        if (shared && (!options.assertAclAccess || !handle?.exec)) throw new Error('workspace_memory_acl_unavailable');
+        if (shared) options.assertAclAccess(target);
 
         signal?.throwIfAborted();
-        await this.ensureDirectory(sftp, posix.dirname(target.absolutePath), signal);
+        await this.ensureDirectory(sftp, posix.dirname(destination), signal);
         const tempPath = posix.join(
-          posix.dirname(target.absolutePath),
-          `.${posix.basename(target.absolutePath)}.agentic-${crypto.randomBytes(6).toString('hex')}.tmp`
+          posix.dirname(destination),
+          `.${posix.basename(destination)}.agentic-${crypto.randomBytes(12).toString('hex')}.tmp`
         );
+        let ownsTemp = false;
         try {
           signal?.throwIfAborted();
           mutationStarted = true;
-          await sftpCall(sftp, 'writeFile', tempPath, buffer, { mode: options.mode || 0o644 });
+          await sftpCall(sftp, 'writeFile', tempPath, buffer, { flag: 'wx', mode: options.preserveMode ? 0o600 : options.mode ?? 0o644 });
+          ownsTemp = true;
+          if (shared) {
+            options.assertAclAccess(target);
+            signal?.throwIfAborted();
+            const command = '/usr/bin/python3 -I -S -c ' + shQuote(copyPosixAccess) + ' ' + shQuote(destination) + ' ' + shQuote(tempPath);
+            const result = await handle.exec({ command, timeoutMs: 10000, maxOutputBytes: 1024 }, signal);
+            if (!result?.ok) throw new Error('workspace_memory_acl_unavailable');
+          } else if (original && options.preserveMode) {
+            const temp: any = await sftpCall(sftp, 'lstat', tempPath);
+            if (!isFile(temp) || !Number.isInteger(original.uid) || !Number.isInteger(original.gid)) throw new Error('workspace_memory_acl_unavailable');
+            if (original.uid !== temp.uid || original.gid !== temp.gid) {
+              await sftpCall(sftp, 'chown', tempPath, original.uid, original.gid);
+            }
+            if ((original.mode & 0o7777) !== (temp.mode & 0o7777)) {
+              await sftpCall(sftp, 'chmod', tempPath, original.mode & 0o7777);
+            }
+          }
+          const latest = await checkCurrent(true);
+          if (original && options.preserveMode && (original.mode !== latest?.mode || original.uid !== latest.uid
+            || original.gid !== latest.gid)) throw staleFile();
           signal?.throwIfAborted();
           if (options.expectedExists !== false && typeof sftp.ext_openssh_rename === 'function') {
-            await sftpCall(sftp, 'ext_openssh_rename', tempPath, target.absolutePath);
+            try { await sftpCall(sftp, 'ext_openssh_rename', tempPath, destination); }
+            catch (err) {
+              if (Number(err.code) !== 8 && !/does not support this extended request/i.test(err.message)) throw err;
+              await checkCurrent(true);
+              signal?.throwIfAborted();
+              await sftpCall(sftp, 'rename', tempPath, destination);
+            }
           } else {
-            await sftpCall(sftp, 'rename', tempPath, target.absolutePath);
+            await sftpCall(sftp, 'rename', tempPath, destination);
           }
+          ownsTemp = false;
         } finally {
-          try {
-            await sftpCall(sftp, 'unlink', tempPath);
-          } catch (err) {
-            if (!isMissingError(err)) throw err;
-          }
+          // Cleanup must not mask an ambiguous rename or remove the destination on legacy servers.
+          if (ownsTemp) await sftpCall(sftp, 'unlink', tempPath).catch(() => {});
         }
         return { path: target.relativePath, size: buffer.length, sha256: hashBuffer(buffer) };
       }, signal);

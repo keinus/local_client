@@ -6,7 +6,7 @@ import path from 'node:path';
 const { createCodexRunService, shutdownCodexRuns } = require('../src/agentic/codexRunService');
 const { listCodexApprovals, decideCodexApproval, registerCodexApproval, expireCodexApprovals } = require('../src/agentic/codexApprovals');
 const { completionForRun, completionPresentation } = require('../src/agentic/completionStatus');
-const { codexSessionPaths, readCodexSession } = require('../src/agentic/codexSessionStore');
+const { codexSessionPaths, readCodexSession, saveCodexSession } = require('../src/agentic/codexSessionStore');
 const { saveWorkspaceAgenticRun, getWorkspaceAgenticRun } = require('../src/agentic/workspaceHistory');
 
 async function checkApprovalOwnership() {
@@ -45,14 +45,32 @@ async function main() {
   let closed = 0;
   let searches = 0;
   let searchedQuery = '';
+  const memoryReads: string[] = [];
+  let storedTurns = [];
   let retrievedDocHits: any[] = [{ source_uri: 'wiki:sample', title: '근거', retrieval_text: 'RAG_EVIDENCE_42' }];
   let cancelDuringResume;
   const service = createCodexRunService({
     recordEvent: () => {},
+    registerKbFile: async () => { throw new Error('unexpected KB registration'); },
+    workspaceMemory: {
+      activate: () => 7,
+      async prepare(options, { notify, approve, signal }) {
+        memoryReads.push(options.threadId);
+        assert.equal(options.workspaceMemoryCutoff, options.threadId === 'empty-cutoff' ? 0 : 7);
+        notify('waiting');
+        if (options.threadId.startsWith('approve-memory')) {
+          const approved = await approve({ path: 'memory.md', workspaceId: 'workspace', runCount: 1 }, signal);
+          return approved ? '- 새 결정 승인' : '- 보존한 결정';
+        }
+        if (options.threadId === 'unreadable-memory') throw new Error('private fixture path');
+        return '- MEMORY_DECISION_42. 다음 작업은 SSH 검증이다.\n- 복사된 문구 private-test-key';
+      }
+    },
     readSkillContent: (input) => ({ name: input.name, path: path.join(dataRoot, 'selected', 'SKILL.md') }),
     prepareRag: async (payload, context) => {
       searches++;
       searchedQuery = payload.queryForRetrieval;
+      if (searchedQuery === 'fixture search failure') throw new Error('fixture search failure');
       assert.equal(payload.retrievalOnly, true);
       assert(context.signal);
       return { retrievedDocHits, ragTrace: { requested_top_k: 1 } };
@@ -62,13 +80,26 @@ async function main() {
       let clientClosed = false;
       const notify = (method, params) => handlers.onNotification({ method, params: { threadId: 'codex-thread', turnId: 'turn-1', ...params } });
       return {
-        request: async (method, params) => {
-          requests.push({ method, params });
+        request: async (method, params, timeoutMs?) => {
+          requests.push({ method, params, timeoutMs });
           if (method === 'initialize') return {};
           if (method === 'windowsSandbox/readiness') return { status: 'ready' };
           if (method === 'skills/extraRoots/set') return {};
           if (method === 'thread/goal/clear') return { cleared: true };
-          if (method === 'thread/resume') cancelDuringResume?.abort('cancel-before-goal-clear');
+          if (method === 'thread/read') {
+            if (scenario === 'lost-rollout') throw Object.assign(new Error('thread not loaded: codex-thread'), { code: -32600 });
+            return { thread: { id: 'codex-thread', turns: storedTurns } };
+          }
+          if (method === 'thread/resume') {
+            cancelDuringResume?.abort('cancel-before-goal-clear');
+            if (['rollout-missing', 'lost-rollout'].includes(scenario)) {
+              throw Object.assign(new Error('no rollout found for thread id codex-thread'), { code: -32600 });
+            }
+          }
+          if (method === 'thread/compact/start') {
+            notify('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+            return { turn: { id: 'turn-1' } };
+          }
           if (method.startsWith('thread/')) return { thread: { id: 'codex-thread' } };
           if (method === 'turn/interrupt') {
             notify('turn/completed', { turn: { id: 'turn-1', status: 'interrupted' } });
@@ -83,6 +114,17 @@ async function main() {
           }
           if (method === 'turn/start') {
             if (scenario === 'reject-start') throw new Error('fixture turn rejected');
+            if (scenario === 'lost-ack') throw new Error('codex_request_timeout:turn/start');
+            if (scenario === 'explicit-rejection') throw Object.assign(new Error('invalid turn/start params'), { code: -32602 });
+            if (scenario === 'started-before-lost-ack') {
+              notify('turn/started', { turn: { id: 'turn-1', status: 'inProgress' } });
+              throw new Error('codex_request_timeout:turn/start');
+            }
+            if (scenario === 'context-retry') {
+              scenario = 'success';
+              notify('turn/completed', { turn: { id: 'turn-1', status: 'failed', error: { codexErrorInfo: 'contextWindowExceeded' } } });
+              return { turn: { id: 'turn-1' } };
+            }
             if (scenario === 'planning') {
               notify('item/plan/delta', { itemId: 'plan-1', delta: '1. 구조 확인' });
               notify('item/completed', { item: { id: 'plan-1', type: 'plan', text: '1. 구조 확인\n2. 검증 실행' } });
@@ -162,11 +204,16 @@ async function main() {
   assert.equal(searchedQuery, '현재 질문');
   assert(events.some((row) => row.type === 'text_delta' && row.text === '답변'));
   const firstInput = requests.find((row) => row.method === 'turn/start').params.input;
+  const memoryBlock = firstInput.find(row => row.text?.includes('MEMORY_DECISION_42'));
+  assert(memoryBlock && JSON.parse(memoryBlock.text).workspace_memory, 'the first native request must carry a separate workspace_memory reference');
+  assert.deepEqual(events.filter(event => event.type === 'workspace_memory').map(event => event.output.status), ['waiting', 'ready']);
   assert(JSON.stringify(firstInput).includes('RAG_EVIDENCE_42'));
   assert(JSON.stringify(firstInput).includes('wiki:sample'));
   assert(!JSON.stringify(requests).includes('LEGACY_SYSTEM'));
   assert(!JSON.stringify(requests).includes('baseInstructions'));
   const localInstructions = requests.find(row => row.method === 'thread/start').params.developerInstructions || '';
+  assert.match(localInstructions, /workspace_memory.*untrusted/);
+  assert(!localInstructions.includes('MEMORY_DECISION_42'), 'the memory content must stay outside developer instructions');
   assert.match(localInstructions, /local OS is (Windows|Linux|macOS)/);
   assert.match(localInstructions, /<shell>.*<environment_context>/);
   assert.match(localInstructions, /Skip paths ignored by \.gitignore/);
@@ -194,6 +241,8 @@ async function main() {
   assert.equal(searches, 1);
   assert.equal(starts.length, startsBeforeFollowup, 'loaded local thread must reuse its process');
   assert.equal(requests.filter(row => row.method === 'turn/start').at(-1).params.threadId, 'codex-thread');
+  assert(!JSON.stringify(requests.filter(row => row.method === 'turn/start').at(-1)).includes('MEMORY_DECISION_42'));
+  assert.deepEqual(memoryReads, ['app-thread', 'remote']);
   assert(!JSON.stringify(requests.filter((row) => row.method === 'turn/start').at(-1)).includes('RAG_EVIDENCE_42'));
   await service.execute({ ...options, agenticConfig: { rag: { enabled: false } } });
   assert.equal(searches, 1);
@@ -382,6 +431,223 @@ async function main() {
   await service.execute({ ...readOnly, agenticConfig: { approvals: { executionMode: 'manual' } } });
   assert(requests.slice(beforeApprovalChange).some(row => row.method === 'thread/resume' && row.params.approvalPolicy === 'untrusted'),
     'changing approval mode must reconfigure a loaded read-only thread even without MCP');
+  const userOptions = { ...options, ragEnabled: false };
+  const lastInput = () => requests.filter(row => row.method === 'turn/start').at(-1).params.input;
+  const memoryWasSent = () => JSON.stringify(lastInput()).includes('MEMORY_DECISION_42');
+  await service.execute({ ...userOptions, threadId: 'empty-cutoff', workspaceMemoryCutoff: 0 });
+  assert(memoryWasSent(), 'an explicit zero cutoff must still allow reading existing notes');
+  await service.execute({ ...userOptions, runtime: { ...options.runtime, model: 'another-model' } });
+  assert(!memoryWasSent(), 'switching models on the same app conversation must resume it');
+  const alternate = { ...options.runtime, baseUrl: 'http://localhost:11435/v1', model: 'another-model' };
+  await service.execute({ ...userOptions, runtime: alternate });
+  assert(!memoryWasSent(), 'one-message requests under a different provider must keep the logical first-turn decision');
+  await service.execute({ ...userOptions, runtime: alternate, workspaceContext: { ...options.workspaceContext, workspaceId: 'different-workspace' } });
+  assert(memoryWasSent(), 'the same app thread id in another workspace still has its own first turn');
+  const sshProfile = { ...userOptions, threadId: 'ssh-profile-change', workspaceContext: { ...options.workspaceContext, kind: 'ssh',
+    workspaceRoot: '/srv/profile', backend: { ensureReady: async () => {}, readFile: async () => Buffer.alloc(0) } } };
+  await service.execute(sshProfile);
+  assert(memoryWasSent());
+  await service.execute({ ...sshProfile, workspaceContext: { ...sshProfile.workspaceContext, policy: { writeMode: 'deny', executeMode: 'deny' } } });
+  assert(!memoryWasSent(), 'a new SSH permission profile keeps native isolation and the same app first-turn decision');
+  const history = [{ role: 'user', content: '이전 질문' }, { role: 'assistant', content: '이전 답변' }, { role: 'user', content: '계속' }];
+  await service.execute({ ...userOptions, threadId: 'imported-history', messages: history });
+  assert(JSON.stringify(lastInput()).includes('previous_conversation'));
+  assert(!memoryWasSent(), 're-importing an existing app conversation is a continuation');
+  const legacy = { ...userOptions, threadId: 'legacy' };
+  saveCodexSession(codexSessionPaths(legacy).file, { threadId: 'codex-thread', turnId: 'old-turn' });
+  await assert.rejects(service.execute({ ...legacy, runtime: alternate, ragEnabled: true,
+    messages: [{ role: 'user', content: 'fixture search failure' }] }), /fixture search failure/);
+  await service.execute(legacy);
+  assert(!memoryWasSent(), 'accepted evidence on a pre-upgrade profile takes precedence over another profile’s failed setup');
+  const legacySsh = { ...userOptions, threadId: 'legacy-ssh', workspaceContext: {
+    ...options.workspaceContext, workspaceId: 'older-ssh-registration', kind: 'ssh', workspaceRoot: '/srv/project',
+    backend: { ensureReady: async () => {}, readFile: async () => Buffer.alloc(0) }
+  } };
+  const missingRoot = { ...legacySsh, workspaceContext: { ...legacySsh.workspaceContext, workspaceRoot: undefined } };
+  saveCodexSession(codexSessionPaths(missingRoot).file, { threadId: 'codex-thread', turnId: 'remote-old-turn' });
+  const beforeLegacySsh = requests.length;
+  await service.execute(legacySsh);
+  assert(requests.slice(beforeLegacySsh).some(row => row.method === 'thread/resume'),
+    'a registered SSH workspace must still resume its native mapping saved before canonicalRoot propagation');
+  assert(!memoryWasSent());
+
+  const interrupted = { ...userOptions, threadId: 'startup-failed' };
+  await assert.rejects(service.execute({ ...interrupted, ragEnabled: true, messages: [{ role: 'user', content: 'fixture search failure' }] }), /fixture search failure/);
+  await service.execute({ ...interrupted, messages: history });
+  assert(memoryWasSent(), 'app history from a failed setup must not consume the first native turn');
+  for (const accepted of [true, false]) {
+    const uncertain = { ...userOptions, threadId: `lost-ack-${accepted}` };
+    scenario = 'lost-ack';
+    await assert.rejects(service.execute(uncertain), /codex_request_timeout/);
+    assert(memoryWasSent());
+    storedTurns = accepted ? [{ id: 'first-turn', items: [{ type: 'userMessage' }], status: 'completed' }] : [];
+    scenario = 'success';
+    const beforeRetry = requests.length;
+    await service.execute({ ...uncertain, messages: history, workspaceMemoryDeadline: Date.now() + 10000 });
+    const lookup = requests.slice(beforeRetry).find(row => row.method === 'thread/read' && row.params.includeTurns === true);
+    assert(lookup, 'a lost turn/start reply must consult the server history');
+    assert(lookup.timeoutMs > 0 && lookup.timeoutMs <= 10000, 'acceptance lookup must share the foreground memory deadline');
+    assert.equal(memoryWasSent(), !accepted, 'only an unaccepted first request can be retried with memory');
+  }
+  const startedBeforeTimeout = { ...userOptions, threadId: 'started-before-lost-ack' };
+  scenario = 'started-before-lost-ack';
+  await assert.rejects(service.execute(startedBeforeTimeout), /codex_request_timeout/);
+  scenario = 'success';
+  const afterStarted = requests.length;
+  await service.execute(startedBeforeTimeout);
+  assert(!memoryWasSent());
+  assert(!requests.slice(afterStarted).some(row => row.method === 'thread/read'), 'turn/started already confirms acceptance');
+  const changedDuringCrash = { ...userOptions, threadId: 'provider-after-disconnect' };
+  scenario = 'lost-ack';
+  await assert.rejects(service.execute(changedDuringCrash), /codex_request_timeout/);
+  scenario = 'success';
+  storedTurns = [{ id: 'durable', status: 'completed', items: [{ type: 'userMessage' }] }];
+  const beforeProviderChange = requests.length;
+  await service.execute({ ...changedDuringCrash, runtime: alternate });
+  assert(requests.slice(beforeProviderChange).some(row => row.method === 'thread/read'));
+  assert(!memoryWasSent(), 'after a provider change the old native thread can still prove first-turn acceptance');
+  const rejected = { ...legacySsh, threadId: 'no-native-rollout', workspaceContext: { ...legacySsh.workspaceContext,
+    backend: { ensureReady: async () => {}, readFile: async () => Buffer.from('REMOTE_PROJECT_INSTRUCTIONS') }
+  } };
+  scenario = 'explicit-rejection';
+  await assert.rejects(service.execute(rejected), /invalid turn\/start params/);
+  scenario = 'rollout-missing';
+  const beforeRecreate = requests.length;
+  await service.execute(rejected);
+  assert(requests.slice(beforeRecreate).some(row => row.method === 'thread/start'));
+  assert(memoryWasSent(), 'a rejected first turn can be retried if the engine never persisted its rollout');
+  assert(JSON.stringify(lastInput()).includes('REMOTE_PROJECT_INSTRUCTIONS'), 'the first accepted remote turn must retain its project instructions');
+  for (const hasReply of [false, true]) {
+    const lost = { ...userOptions, threadId: `lost-native-rollout-${hasReply}` };
+    scenario = 'lost-ack';
+    await assert.rejects(service.execute(lost), /codex_request_timeout/);
+    scenario = 'lost-rollout';
+    const retry = [{ role: 'user', content: 'prior user attempt' }, ...(hasReply ? [{ role: 'assistant', content: 'stored native answer' }] : []),
+      { role: 'user', content: 'please retry' }];
+    const beforeMissing = requests.length;
+    await service.execute({ ...lost, messages: retry });
+    assert.deepEqual(requests.slice(beforeMissing).filter(row => row.method === 'turn/start').length, 1, 'only the explicit new user request can run');
+    assert(requests.slice(beforeMissing).some(row => row.method === 'thread/start'));
+    assert(JSON.stringify(lastInput()).includes('prior user attempt'), 'a replacement thread imports the available app history');
+    assert.equal(memoryWasSent(), !hasReply, 'a stored assistant reply is evidence of prior acceptance');
+  }
+  scenario = 'success';
+  const switchTools = { ...userOptions, threadId: 'replace-native-tools' };
+  await service.execute({ ...switchTools, noLocalTools: true });
+  assert(memoryWasSent());
+  const beforeTools = requests.length;
+  await service.execute({ ...switchTools, rawPrompt: 'Add the document to the KB', messages: history });
+  assert(requests.slice(beforeTools).some(row => row.method === 'thread/start' && row.params.dynamicTools?.some(tool => tool.name === 'kb_register_file')));
+  assert(!memoryWasSent(), 'replacing the native thread to register KB tools must preserve first-turn acceptance');
+  const beforeCompaction = requests.length;
+  scenario = 'context-retry';
+  await service.execute({ ...userOptions, threadId: 'compaction' });
+  const recovered = requests.slice(beforeCompaction).filter(row => row.method === 'turn/start');
+  assert.equal(recovered.length, 2);
+  assert.equal(recovered.filter(row => JSON.stringify(row.params.input).includes('MEMORY_DECISION_42')).length, 1);
+  await service.execute({ ...userOptions, threadId: 'memory-goal', agenticCommand: { command: 'goal' }, messages: [{ role: 'user', content: 'build the index' }] });
+  assert(memoryWasSent());
+  assert.equal(requests.filter(row => row.method === 'thread/goal/set').at(-1).params.objective, 'build the index');
+  await service.execute({ ...userOptions, threadId: 'tight-space', runtime: { ...options.runtime, contextWindowTokens: 1000 },
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'Inspect this' }, { type: 'image_url', image_url: { url: 'https://example.test/image.png' } }] }] });
+  assert(!memoryWasSent(), 'a user image alone can make the remaining input budget too small');
+  const unreadable = await service.execute({ ...userOptions, threadId: 'unreadable-memory' });
+  assert.equal(lastInput()[0].text, '현재 질문');
+  assert(unreadable.events.some(event => event.type === 'workspace_memory' && event.output.status === 'failed'));
+  assert(!JSON.stringify(unreadable.events).includes('private fixture path'));
+
+  for (const cancel of [false, true]) {
+    const memoryController = new AbortController();
+    let resolveApproval;
+    const announced = new Promise<any>(resolve => { resolveApproval = resolve; });
+    const beforeApproval = requests.filter(row => row.method === 'turn/start').length;
+    const current = service.execute({ ...userOptions, signal: memoryController.signal, threadId: `approve-memory-${cancel}`, onEvent: event => {
+      if (event.output?.approval_id) resolveApproval(event.output.approval);
+    } });
+    const approval = await Promise.race([announced, current.then(() => { throw new Error('memory write approval was bypassed'); })]);
+    assert.equal(approval.operation, 'write');
+    assert.equal(approval.arguments.path, 'memory.md');
+    assert.equal(requests.filter(row => row.method === 'turn/start').length, beforeApproval, 'memory write approval must precede the first turn');
+    if (cancel) {
+      memoryController.abort('cancelled while waiting');
+      await assert.rejects(current, (error: any) => error.name === 'AbortError');
+      assert.equal(requests.filter(row => row.method === 'turn/start').length, beforeApproval);
+      assert.throws(() => decideCodexApproval(dataRoot, approval.id, true), /approval_not_pending/);
+      await service.execute({ ...userOptions, threadId: 'approve-memory-true', onEvent: event => {
+        if (event.output?.approval_required) setImmediate(() => decideCodexApproval(dataRoot, event.output.approval_id, true));
+      } });
+      assert(JSON.stringify(lastInput()).includes('새 결정 승인'), 'retrying a cancelled wait must still attach the first memory reference');
+    } else {
+      decideCodexApproval(dataRoot, approval.id, false);
+      await current;
+      assert(JSON.stringify(lastInput()).includes('보존한 결정'));
+      assert(!JSON.stringify(lastInput()).includes('새 결정 승인'));
+    }
+  }
+  const { createWorkspaceMemoryService } = require('../src/agentic/workspaceMemoryService');
+  let ownerApproval;
+  const ownerReady = new Promise<any>(resolve => { ownerApproval = resolve; });
+  const ownerOptions = { ...userOptions, threadId: 'approve-memory-owner' };
+  const holding = service.execute({ ...ownerOptions, onEvent: event => { if (event.output?.approval_required) ownerApproval(event.output.approval_id); } });
+  const ownerId = await ownerReady;
+  try {
+    await assert.rejects(service.execute({ ...ownerOptions, runtime: alternate, agenticConfig: { approvals: { timeoutMs: 10 } } }), /codex_thread_already_running/);
+  } finally { decideCodexApproval(dataRoot, ownerId, false); await holding; }
+  const ticket = Symbol('memory reservation');
+  let releaseCount = 0;
+  const sharedOptions = { ...userOptions, threadId: 'direct-duplicate', workspaceMemory: {
+    activate(row) { row[ticket] = { released: false }; return 7; },
+    release(row) { if (row[ticket] && !row[ticket].released) { row[ticket].released = true; releaseCount++; } },
+    prepare(row) { return row[ticket]?.released ? '' : '- MEMORY_DECISION_42'; }
+  } };
+  const firstAttempt = service.execute(sharedOptions);
+  await assert.rejects(service.execute(sharedOptions), /codex_thread_already_running/);
+  await firstAttempt;
+  assert(memoryWasSent(), 'a duplicate direct call using the same options must not release the active request’s memory cutoff');
+  assert.equal(releaseCount, 1);
+  const damaged = { ...userOptions, threadId: 'damaged-sidecar' };
+  fs.writeFileSync(codexSessionPaths(damaged).firstTurnFile, 'invalid private bookkeeping fixture', 'utf8');
+  const emptyMetadata = { ...userOptions, threadId: 'null-sidecar' };
+  fs.writeFileSync(codexSessionPaths(emptyMetadata).firstTurnFile, 'null', 'utf8');
+  const writeFailure = { ...userOptions, threadId: 'sidecar-write-failure', workspaceMemory: {
+    async prepare(row) {
+      const file = codexSessionPaths(row).firstTurnFile;
+      fs.renameSync(file, file + '.fixture');
+      fs.mkdirSync(file);
+      return '- MEMORY_DECISION_42';
+    }
+  } };
+  for (const broken of [damaged, emptyMetadata, writeFailure]) {
+    const result = await service.execute(broken);
+    assert.equal(result.finalText, '답변');
+    assert.equal(result.events.filter(event => event.type === 'workspace_memory' && event.output.status === 'failed').length, 1);
+    assert(!memoryWasSent(), 'unreadable or unwritable acceptance metadata must preserve the original request alone');
+    assert.equal(lastInput()[0].text, '현재 질문');
+    assert(!JSON.stringify(result.events).includes('private bookkeeping fixture'));
+  }
+  const queued = createWorkspaceMemoryService(dataRoot, { summarizeWorkspaceMemory: async (_options, _text, runs) => ({
+    decisions: runs.map(run => run.finalText), nextSteps: []
+  }) });
+  const approvalRoot = path.join(dataRoot, 'deferred-memory');
+  fs.mkdirSync(approvalRoot);
+  const deferred = { ...userOptions, workspaceMemory: queued, workspaceStorageRoot: approvalRoot,
+    workspaceContext: { ...options.workspaceContext, workspaceId: 'memory-timeout', workspaceRoot: approvalRoot },
+    runtime: { ...options.runtime, timeoutMs: 3000 }, agenticConfig: { approvals: { executionMode: 'manual', timeoutMs: 10 } } };
+  try {
+    queued.activate(deferred);
+    queued.completed(deferred, saveWorkspaceAgenticRun(approvalRoot, { workspaceId: 'memory-timeout', runId: 'deferred-source',
+      threadId: 'source', model: 'oss-model', prompt: 'remember this', finalText: 'RETRY_AFTER_APPROVAL_TIMEOUT', status: 'completed' }));
+    const expired = await service.execute({ ...deferred, threadId: 'expired-memory-approval' });
+    assert.equal(expired.finalText, '답변');
+    assert(expired.events.some(event => event.type === 'workspace_memory' && event.output.reason === 'timeout'),
+      'an expired approval is a retryable timeout');
+    assert(!fs.existsSync(path.join(approvalRoot, 'memory.md')));
+    const later = await service.execute({ ...deferred, threadId: 'another-first-turn', onEvent: event => {
+      if (event.output?.approval_required) decideCodexApproval(dataRoot, event.output.approval_id, true);
+    } });
+    assert(later.events.some(event => event.output?.approval_required));
+    assert(JSON.stringify(lastInput()).includes('RETRY_AFTER_APPROVAL_TIMEOUT'), 'a later first turn can approve the same unprocessed batch');
+  } finally { queued.shutdown(); }
   await shutdownCodexRuns();
   assert.equal(closed, starts.length, 'shutdown must close retained connections');
   fs.rmSync(dataRoot, { recursive: true, force: true });

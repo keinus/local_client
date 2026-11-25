@@ -486,9 +486,16 @@ function workspaceRunEntries(workspaceRoot) {
     || b.summary.runId.localeCompare(a.summary.runId));
 }
 
+function matchesWorkspace(run, workspaceId) {
+  // The selected folder identifies old records without a workspace ID; copied records retain their explicit owner.
+  return !workspaceId || !run.workspaceId || run.workspaceId === workspaceId;
+}
+
 function listWorkspaceAgenticRunPage(workspaceRoot, options: any = {}) {
   const threadId = String(options.threadId || options.thread_id || '').trim();
-  const entries = workspaceRunEntries(workspaceRoot).filter(entry => !threadId || entry.summary.threadId === threadId);
+  const workspaceId = String(options.workspaceId || options.workspace_id || '').trim();
+  const entries = workspaceRunEntries(workspaceRoot).filter(({ summary }) => (!threadId || summary.threadId === threadId)
+    && matchesWorkspace(summary, workspaceId));
   if (options.historyIndex === true) return { runs: entries.map(entry => entry.summary), hasMore: false };
   const limit = Math.max(1, Math.min(100, Number(options.limit || 20)));
   const runs = readWorkspaceRunEntries(entries.slice(0, limit));
@@ -516,14 +523,17 @@ function getWorkspaceAgenticRun(workspaceRoot, runId, options: any = {}) {
   const id = String(runId || '').trim();
   if (!id) return null;
   const threadId = String(options.threadId || options.thread_id || '').trim();
+  const workspaceId = String(options.workspaceId || options.workspace_id || '').trim();
+  const matches = run => (!threadId || run.threadId === threadId) && matchesWorkspace(run, workspaceId);
   const direct = readJson(runFilePath(workspaceRoot, id));
   if (direct) {
     const record = normalizeRunRecord(direct);
-    return !threadId || record.threadId === threadId ? record : null;
+    return matches(record) ? record : null;
   }
-  const entry = workspaceRunEntries(workspaceRoot).find(entry => entry.summary.runId === id && (!threadId || entry.summary.threadId === threadId));
+  const entry = workspaceRunEntries(workspaceRoot).find(entry => entry.summary.runId === id && matches(entry.summary));
   const row = entry && readJson(entry.filePath);
-  return row ? normalizeRunRecord(row) : null;
+  const record = row && normalizeRunRecord(row);
+  return record && matches(record) ? record : null;
 }
 
 function compactConversationText(text, limit) {
@@ -661,7 +671,9 @@ async function openAgenticWorkspaceHistory(workspace, backend = null, legacyRoot
     ...attachmentStore,
     save,
     async list(options: any = {}) {
-      const rows = await remoteRuns(options.threadId);
+      const threadId = String(options.threadId || options.thread_id || '').trim();
+      const workspaceId = String(options.workspaceId || options.workspace_id || '').trim();
+      const rows = (await remoteRuns(threadId)).filter(entry => matchesWorkspace(entry.summary, workspaceId));
       if (options.historyIndex === true) return { runs: rows.map(entry => attachWorkspace(entry.summary)), hasMore: false };
       const limit = Math.max(1, Math.min(100, Number(options.limit || 20)));
       return { runs: await readRemoteRows(rows.slice(0, limit)), hasMore: rows.length > limit };
@@ -669,8 +681,11 @@ async function openAgenticWorkspaceHistory(workspace, backend = null, legacyRoot
     async get(runId, options: any = {}) {
       const row = await files.readJson(runName(runId));
       if (!row) return null;
-      const run = attachWorkspace(normalizeRunRecord(row));
-      return run.runId === runId && (!options.threadId || run.threadId === options.threadId) ? run : null;
+      const run = normalizeRunRecord(row);
+      const threadId = String(options.threadId || options.thread_id || '').trim();
+      const workspaceId = String(options.workspaceId || options.workspace_id || '').trim();
+      return run.runId === runId && (!threadId || run.threadId === threadId) && matchesWorkspace(run, workspaceId)
+        ? attachWorkspace(run) : null;
     },
     async context(run) {
       if (!run?.threadId) return [];

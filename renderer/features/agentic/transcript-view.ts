@@ -475,6 +475,9 @@ function createAgenticTranscriptView(dependencies: any = {}) {
         <div class="message-body">${textHtml}</div>
       </article>`;
     }
+    if (kind === 'workspace_memory') {
+      return `<p class="agentic-transcript-segment empty-note" ${attrs} role="note">${textHtml}</p>`;
+    }
     if (kind === 'reasoning') {
       const streaming = options.liveThinking === true;
       return `
